@@ -82,11 +82,22 @@ namespace Platform {
         // Platform-specific optimal gain (v72, fixed — no AGC):
         // nRF52840: hardware PDM pre-decimation gain. SNR peaks at 25-35 in sweep,
         //   32 chosen as mid-range of optimal zone. NN trained with hw_gain_max=40.
-        // ESP32-S3: software post-decimation multiplication — amplifies noise equally.
-        //   30 is the measured upper SNR limit; above this, quantization noise dominates.
-        //   Not unity (0) because the PDM output is very quiet without amplification.
+        // ESP32-S3: a software multiplier after decimation (no gain register; it adds no
+        //   SNR), in dB. 0 = unity, so the S3's samples are at the nRF52840's level and the
+        //   tuning made on the nRF52840 applies unchanged:
+        //   - Datasheets: the XIAO nRF52840 Sense's mic (MSM261D3526H1CPM) is -26 dBFS at
+        //     94 dB SPL with a 120 dB SPL overload point: its full scale is the mic's own
+        //     limit. The nRF52840 PDM adds 3.2 dB (G_PDM,default, PS v1.5) and GAINL 32 takes
+        //     4 dB off, so its PCM sits about 1 dB under the mic's dBFS. The S3 Sense's mic
+        //     (MSM261DGT006, Seeed's datasheet) has no published sensitivity, and the S3's
+        //     PDM-to-PCM scaling isn't documented (no RX gain field on the S3), hence:
+        //   - Measured on the test box, both chips hearing the same playback: at unity the
+        //     S3 reads within 2 dB of the nRF52840 (room silence -1.9 dB, hats -2.1, snares
+        //     0, broadband noise +2). At the old 30 dB (x31.6) it read 28-32 dB hotter and
+        //     clipped 69 % of the noise stimulus' samples and 18 % of the drum stimulus'
+        //     (the nRF52840: none): with a -26 dBFS mic, 30 dB puts full scale near 90 dB SPL.
         #if defined(BLINKY_PLATFORM_ESP32S3)
-        constexpr int DEFAULT_GAIN = 30;
+        constexpr int DEFAULT_GAIN = 0;
         #else
         constexpr int DEFAULT_GAIN = 32;                  // nRF52840: mid-range of SNR optimum (25-35)
         #endif

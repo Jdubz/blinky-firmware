@@ -208,7 +208,7 @@ void Esp32PdmMic::poll() {
     // high-pass (SOC_I2S_SUPPORTS_PDM_RX_HP_FILTER is unset for the ESP32-S3; the chips
     // that have one enable it by default, hp_en = true at 35.5 Hz), so the PCM carries
     // the front end's DC offset: +1260 counts on the box's XIAO ESP32-S3 Sense against
-    // ~40 counts RMS of room noise (`mic raw`). The 30 dB software gain made that DC
+    // ~40 counts RMS of room noise (`mic raw`). The then 30 dB software gain made that DC
     // ~39,800, past full scale, so 99.96% of samples clipped in silence and the level
     // read 1.0. The blocker is the standard first-order one, y[n] = x[n] - x[n-1] +
     // R*y[n-1] (J. O. Smith, "Introduction to Digital Filters", DC blocker), with
