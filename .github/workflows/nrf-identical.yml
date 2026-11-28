@@ -12,8 +12,10 @@
 # the head and in the job summary. The job itself passes either way, because most firmware
 # PRs change the image on purpose. A PR that claims the nRF52840 image is untouched (a
 # refactor, an ESP32-S3-only change) carries the label `expect-nrf-identical`: then CHANGED,
-# or a comparison that couldn't be made, fails the job. Adding or removing that label
-# re-runs this workflow alone.
+# or a comparison that couldn't be made, fails the job and the status. The status is the
+# lasting signal (a later event for another label leaves a skipped run of the job), so a
+# rule that requires this check requires the status. Adding or removing that label re-runs
+# this workflow alone.
 #
 # No change under tools/firmware_paths.json (either commit's list) between base and head:
 # IDENTICAL without building.
@@ -165,8 +167,12 @@ jobs:
           echo "Label \`expect-nrf-identical\`: $expect."
         } >> "$GITHUB_STEP_SUMMARY"
         echo "::notice title=nRF52840 image $verdict::$why"
+        # The status carries the verdict, the job's result doesn't always: a later label event
+        # for another label leaves a skipped run of this job on the same head. So a labelled
+        # PR's CHANGED or UNKNOWN is a failing status too.
         state=success
         [ "$verdict" = UNKNOWN ] && state=error
+        if $expect && [ "$verdict" != IDENTICAL ]; then state=failure; fi
         # A fork PR's token can't post statuses; the summary and the job result still say it.
         gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
           -f state="$state" -f context="nRF52840 image vs base" \
