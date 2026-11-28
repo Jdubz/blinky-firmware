@@ -81,6 +81,8 @@ bool Esp32PdmMic::begin(int channels, long sampleRate) {
     return true;
 }
 
+// i2s_isr_callback_t fixes the signature (non-const event).
+// cppcheck-suppress constParameterCallback
 bool IRAM_ATTR Esp32PdmMic::onRecvQueueOverflow(i2s_chan_handle_t, i2s_event_data_t* event, void* ctx) {
     // I2S ISR: the receive queue was full, so the driver dropped its oldest DMA buffer
     // ("the buffer size that dropped when queue overflow", i2s_types.h).

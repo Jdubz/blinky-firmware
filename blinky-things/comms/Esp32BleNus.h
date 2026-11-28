@@ -39,6 +39,7 @@ public:
 private:
     friend class NusServerCallbacks;
     friend class NusRxCallbacks;
+    friend class NusTxCallbacks;
 
     // NimBLE host task: these only update state and counters. Nothing prints from that
     // task (a write into SerialOut can wait for ring room and stall the BLE host);
