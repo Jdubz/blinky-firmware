@@ -1,0 +1,184 @@
+# Does this PR change the nRF52840 image? (docs/ESP32_REFACTOR_PLAN.md, PR 1)
+#
+# Builds the nRF52840 image at the PR head and at its merge base with staging, both with
+# every per-commit field fixed (scripts/firmware_fingerprint.sh, the same fingerprint
+# staging-build.yml posts as "Firmware fingerprint (nRF52840)"), in the same checkout
+# directory and toolchain, and compares the two. That build is reproducible byte for byte,
+# so no normalising is needed: equal fingerprints mean the same hex and UF2 on a device.
+# The base is built with its own build.sh and packager; only the fingerprint script is the
+# head's.
+#
+# The verdict, IDENTICAL or CHANGED, goes in the commit status "nRF52840 image vs base" on
+# the head and in the job summary. The job itself passes either way, because most firmware
+# PRs change the image on purpose. A PR that claims the nRF52840 image is untouched (a
+# refactor, an ESP32-S3-only change) carries the label `expect-nrf-identical`: then CHANGED,
+# or a comparison that couldn't be made, fails the job and the status. The status is the
+# lasting signal (a later event for another label leaves a skipped run of the job), so a
+# rule that requires this check requires the status. Adding or removing that label re-runs
+# this workflow alone.
+#
+# No change under tools/firmware_paths.json (either commit's list) between base and head:
+# IDENTICAL without building.
+#
+# GitHub-hosted runner only: it builds PR code, and the repository is public.
+name: nRF52840 image
+
+on:
+  pull_request:
+    branches: [ staging ]
+    types: [ opened, synchronize, reopened, ready_for_review, labeled, unlabeled ]
+
+permissions:
+  contents: read
+  pull-requests: read   # the PR's labels at the time of the verdict
+  statuses: write       # the "nRF52840 image vs base" status
+
+# An explicit shell is what turns on pipefail: a failed build piped into tee must fail the step.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    name: nRF52840 image identical to base
+    # Drafts wait for ready_for_review, like the heavy PR Validation jobs. A label event runs
+    # it only for expect-nrf-identical; the status, not this job, keeps the last verdict.
+    if: >-
+      github.event.pull_request.draft != true &&
+      ((github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+       github.event.label.name == 'expect-nrf-identical')
+    runs-on: ubuntu-latest
+    env:
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      PR: ${{ github.event.pull_request.number }}
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+    - name: Checkout the PR head
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        fetch-depth: 0
+
+    - name: Merge base and firmware paths
+      id: base
+      run: |
+        mb=$(git merge-base HEAD "origin/$BASE_REF")
+        echo "sha=$mb" >> "$GITHUB_OUTPUT"
+        echo "merge base: $mb"
+        git diff --name-only --no-renames "$mb" HEAD > "$RUNNER_TEMP/changed.txt"
+        # Either commit's list: a path one of them counts is a path that can change the image.
+        git show "$mb:tools/firmware_paths.json" > "$RUNNER_TEMP/paths-base.json" 2>/dev/null || echo '{"paths":[]}' > "$RUNNER_TEMP/paths-base.json"
+        build=$(python3 - "$RUNNER_TEMP/changed.txt" tools/firmware_paths.json "$RUNNER_TEMP/paths-base.json" <<'PY'
+        import json, sys
+        changed = [l.strip() for l in open(sys.argv[1]) if l.strip()]
+        paths = set()
+        for f in sys.argv[2:]:
+            paths.update(json.load(open(f)).get("paths", []))
+        hit = [c for c in changed if any(c == p or (p.endswith("/") and c.startswith(p)) for p in paths)]
+        print("\n".join(hit), file=sys.stderr)
+        print("true" if hit else "false")
+        PY
+        )
+        echo "build=$build" >> "$GITHUB_OUTPUT"
+        # The head's copy, so the base (which may predate it) is fingerprinted the same way.
+        cp scripts/firmware_fingerprint.sh "$RUNNER_TEMP/firmware_fingerprint.sh"
+
+    - name: Setup Arduino CLI
+      if: steps.base.outputs.build == 'true'
+      uses: arduino/setup-arduino-cli@v2
+      with:
+        version: 1.3.1   # = tools/firmware_toolchain.json arduino_cli
+
+    - name: Setup Python
+      if: steps.base.outputs.build == 'true'
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Fingerprint the head
+      id: head_fp
+      if: steps.base.outputs.build == 'true'
+      run: |
+        pip install adafruit-nrfutil pyserial
+        bash scripts/setup_toolchain.sh
+        bash "$RUNNER_TEMP/firmware_fingerprint.sh" nrf52840 | tee "$RUNNER_TEMP/head.txt"
+        sed -n 's/^nrf52840=//p' "$RUNNER_TEMP/head.txt" | sed 's/^/fp=/' >> "$GITHUB_OUTPUT"
+
+    # Same directory as the head: the core's and libraries' paths are compiled into the image
+    # (assert strings), so both builds must see the same ones. The toolchain is reinstalled
+    # from scratch only when its pins differ.
+    - name: Fingerprint the merge base
+      id: base_fp
+      if: steps.base.outputs.build == 'true'
+      env:
+        MB: ${{ steps.base.outputs.sha }}
+      run: |
+        git checkout --quiet --force "$MB"
+        if ! git diff --quiet "$HEAD_SHA" "$MB" -- tools/firmware_toolchain.json tools/setup_tflite_lib.sh \
+            patches/ scripts/setup_toolchain.sh scripts/apply_core_patches.sh scripts/arduino_env.sh; then
+          echo "toolchain pins differ between head and base: reinstalling"
+          rm -rf .arduino
+        fi
+        bash scripts/setup_toolchain.sh
+        bash "$RUNNER_TEMP/firmware_fingerprint.sh" nrf52840 | tee "$RUNNER_TEMP/base.txt"
+        sed -n 's/^nrf52840=//p' "$RUNNER_TEMP/base.txt" | sed 's/^/fp=/' >> "$GITHUB_OUTPUT"
+
+    - name: Verdict
+      if: always() && steps.base.outcome == 'success'
+      env:
+        BUILD: ${{ steps.base.outputs.build }}
+        MB: ${{ steps.base.outputs.sha }}
+        HEAD_FP: ${{ steps.head_fp.outputs.fp }}
+        BASE_FP: ${{ steps.base_fp.outputs.fp }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        # The labels now, not the event's: a label added after the push still counts.
+        expect=false
+        if labels=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name] | join(",")'); then
+          [[ ",$labels," == *",expect-nrf-identical,"* ]] && expect=true
+        else
+          echo "::warning::can't read the PR's labels; using the event's"
+          [ "${{ contains(github.event.pull_request.labels.*.name, 'expect-nrf-identical') }}" = "true" ] && expect=true
+        fi
+        mb=${MB:0:12}
+        if [ "$BUILD" != "true" ]; then
+          verdict=IDENTICAL; why="no firmware path changed since merge base $mb"
+        elif [[ "$HEAD_FP" =~ ^[0-9a-f]{64}$ && "$BASE_FP" =~ ^[0-9a-f]{64}$ ]]; then
+          if [ "$HEAD_FP" = "$BASE_FP" ]; then
+            verdict=IDENTICAL; why="same as merge base $mb (sha256:${HEAD_FP:0:16})"
+          else
+            verdict=CHANGED; why="differs from merge base $mb (sha256:${BASE_FP:0:12} -> ${HEAD_FP:0:12})"
+          fi
+        else
+          verdict=UNKNOWN; why="a build failed, so no comparison with merge base $mb"
+        fi
+        {
+          echo "## nRF52840 image: $verdict"
+          echo
+          echo "$why."
+          echo
+          echo "| | commit | nRF52840 fingerprint |"
+          echo "|---|---|---|"
+          echo "| head | \`${HEAD_SHA:0:12}\` | \`${HEAD_FP:--}\` |"
+          echo "| merge base | \`$mb\` | \`${BASE_FP:--}\` |"
+          echo
+          echo "Label \`expect-nrf-identical\`: $expect."
+        } >> "$GITHUB_STEP_SUMMARY"
+        echo "::notice title=nRF52840 image $verdict::$why"
+        # The status carries the verdict, the job's result doesn't always: a later label event
+        # for another label leaves a skipped run of this job on the same head. So a labelled
+        # PR's CHANGED or UNKNOWN is a failing status too.
+        state=success
+        [ "$verdict" = UNKNOWN ] && state=error
+        if $expect && [ "$verdict" != IDENTICAL ]; then state=failure; fi
+        # A fork PR's token can't post statuses; the summary and the job result still say it.
+        gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+          -f state="$state" -f context="nRF52840 image vs base" \
+          -f description="$(echo "$verdict: $why" | cut -c1-140)" -f target_url="$RUN_URL" >/dev/null \
+          || echo "::warning::couldn't post the status"
+        if $expect && [ "$verdict" != IDENTICAL ]; then
+          echo "::error title=nRF52840 image $verdict::the PR is labelled expect-nrf-identical"
+          exit 1
+        fi
