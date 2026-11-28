@@ -223,6 +223,9 @@ void setup() {
   // Increase RX buffer to handle large device config JSON commands (default 256 is too small)
 #ifdef BLINKY_PLATFORM_ESP32S3
   Serial.setRxBufferSize(1024);
+#if BLINKY_SERIAL_OUT
+  Serial.setTxBufferSize(SerialOut::HWCDC_TX_BUFFER);  // SerialOut::flush() waits on it
+#endif
 #endif
   Serial.begin(115200);
   delay(1000);  // Give serial time to initialize
