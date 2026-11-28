@@ -3,6 +3,7 @@
 #ifdef BLINKY_PLATFORM_ESP32S3
 
 #include "../../audio/LoopMetrics.h"
+#include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
 #include <driver/gpio.h>
 #include <driver/rmt_encoder.h>
 #include <esp_heap_caps.h>
@@ -11,6 +12,9 @@
 
 Esp32RmtLedStrip* volatile Esp32RmtLedStrip::strips_[MAX_STRIPS] = {nullptr, nullptr, nullptr, nullptr};
 TaskHandle_t Esp32RmtLedStrip::txTask_ = nullptr;
+volatile uint32_t Esp32RmtLedStrip::txErrors_ = 0;
+volatile int Esp32RmtLedStrip::lastTxErr_ = 0;
+uint32_t Esp32RmtLedStrip::txErrorsReported_ = 0;
 
 namespace {
 
@@ -117,7 +121,7 @@ Esp32RmtLedStrip::Esp32RmtLedStrip(uint16_t numPixels, int16_t pin, uint32_t led
       rOffset_(0), gOffset_(0), bOffset_(0),
       pixels_(nullptr), staged_(nullptr), wire_(nullptr),
       chan_(nullptr), encoder_(nullptr), dma_(false), begun_(false), metricsOwner_(false),
-      txErrorLogged_(false), lock_(portMUX_INITIALIZER_UNLOCKED),
+      lock_(portMUX_INITIALIZER_UNLOCKED),
       onWire_(false), stagedFresh_(false),
       handedSeq_(0), stagedSeq_(0), startedSeq_(0), startedMs_(0) {
     // NEO_* color order (lower 8 bits), as Nrf52PwmLedStrip decodes it.
@@ -128,16 +132,16 @@ Esp32RmtLedStrip::Esp32RmtLedStrip(uint16_t numPixels, int16_t pin, uint32_t led
     const bool inRange = rOffset_ <= 2 && gOffset_ <= 2 && bOffset_ <= 2;
     const bool distinct = rOffset_ != gOffset_ && rOffset_ != bOffset_ && gOffset_ != bOffset_;
     if (!inRange || !distinct) {
-        Serial.print(F("[ERROR] Esp32RmtLedStrip: invalid ledType 0x"));
-        Serial.print(ledType, HEX);
-        Serial.println(inRange ? F(" (offsets must be distinct; check device JSON)")
+        BLINKY_SERIAL.print(F("[ERROR] Esp32RmtLedStrip: invalid ledType 0x"));
+        BLINKY_SERIAL.print(ledType, HEX);
+        BLINKY_SERIAL.println(inRange ? F(" (offsets must be distinct; check device JSON)")
                                : F(" (offsets must be 0-2; RGBW types are not supported)"));
         return;
     }
     if (pin < 0 || !GPIO_IS_VALID_OUTPUT_GPIO(pin)) {
-        Serial.print(F("[ERROR] Esp32RmtLedStrip: ledPin "));
-        Serial.print(pin);
-        Serial.println(F(" is not an output GPIO (the ESP32-S3 takes GPIO numbers: D0 = GPIO1)"));
+        BLINKY_SERIAL.print(F("[ERROR] Esp32RmtLedStrip: ledPin "));
+        BLINKY_SERIAL.print(pin);
+        BLINKY_SERIAL.println(F(" is not an output GPIO (the ESP32-S3 takes GPIO numbers: D0 = GPIO1)"));
         return;
     }
     const uint32_t bytes = (uint32_t)numPixels * 3;
@@ -145,11 +149,11 @@ Esp32RmtLedStrip::Esp32RmtLedStrip(uint16_t numPixels, int16_t pin, uint32_t led
     staged_ = allocInternal(bytes);
     wire_ = allocInternal(bytes);
     if (!isValid()) {
-        Serial.print(F("[ERROR] Esp32RmtLedStrip: out of internal RAM for "));
-        Serial.print(numPixels);
-        Serial.print(F(" LEDs (needs "));
-        Serial.print(bytes * 3);
-        Serial.println(F(" bytes)"));
+        BLINKY_SERIAL.print(F("[ERROR] Esp32RmtLedStrip: out of internal RAM for "));
+        BLINKY_SERIAL.print(numPixels);
+        BLINKY_SERIAL.print(F(" LEDs (needs "));
+        BLINKY_SERIAL.print(bytes * 3);
+        BLINKY_SERIAL.println(F(" bytes)"));
         heap_caps_free(pixels_); pixels_ = nullptr;
         heap_caps_free(staged_); staged_ = nullptr;
         heap_caps_free(wire_); wire_ = nullptr;
@@ -177,7 +181,7 @@ Esp32RmtLedStrip::~Esp32RmtLedStrip() {
 void Esp32RmtLedStrip::begin() {
     if (begun_) return;
     if (!isValid()) {
-        Serial.println(F("[ERROR] Esp32RmtLedStrip: not initialized (see the error above); LEDs stay dark"));
+        BLINKY_SERIAL.println(F("[ERROR] Esp32RmtLedStrip: not initialized (see the error above); LEDs stay dark"));
         return;
     }
     int slot = -1;
@@ -185,7 +189,7 @@ void Esp32RmtLedStrip::begin() {
         if (strips_[i] == nullptr) { slot = i; break; }
     }
     if (slot < 0) {
-        Serial.println(F("[ERROR] Esp32RmtLedStrip: no free RMT TX channel"));
+        BLINKY_SERIAL.println(F("[ERROR] Esp32RmtLedStrip: no free RMT TX channel"));
         return;
     }
 
@@ -195,7 +199,7 @@ void Esp32RmtLedStrip::begin() {
         if (xTaskCreatePinnedToCore(txTaskMain, "ledtx", 3072, nullptr, 2, &txTask_,
                                     ARDUINO_RUNNING_CORE) != pdPASS) {
             txTask_ = nullptr;
-            Serial.println(F("[ERROR] Esp32RmtLedStrip: transmit task creation failed; LEDs stay dark"));
+            BLINKY_SERIAL.println(F("[ERROR] Esp32RmtLedStrip: transmit task creation failed; LEDs stay dark"));
             return;
         }
     }
@@ -211,18 +215,18 @@ void Esp32RmtLedStrip::begin() {
     dma_ = (err == ESP_OK);
     if (err != ESP_OK) {
         // The S3 has one DMA-capable RMT TX channel: a second strand takes RMT memory blocks.
-        Serial.print(F("[INFO] Esp32RmtLedStrip: no RMT DMA channel (err="));
-        Serial.print(static_cast<int>(err));
-        Serial.println(F("), using RMT memory"));
+        BLINKY_SERIAL.print(F("[INFO] Esp32RmtLedStrip: no RMT DMA channel (err="));
+        BLINKY_SERIAL.print(static_cast<int>(err));
+        BLINKY_SERIAL.println(F("), using RMT memory"));
         cfg.flags.with_dma = 0;
         cfg.mem_block_symbols = 96;   // two 48-symbol blocks
         err = rmt_new_tx_channel(&cfg, &chan_);
     }
     if (err != ESP_OK) {
         chan_ = nullptr;
-        Serial.print(F("[ERROR] Esp32RmtLedStrip: RMT TX channel failed (err="));
-        Serial.print(static_cast<int>(err));
-        Serial.println(F("); LEDs stay dark"));
+        BLINKY_SERIAL.print(F("[ERROR] Esp32RmtLedStrip: RMT TX channel failed (err="));
+        BLINKY_SERIAL.print(static_cast<int>(err));
+        BLINKY_SERIAL.println(F("); LEDs stay dark"));
         return;
     }
     err = newWsEncoder(RMT_RESOLUTION_HZ, RESET_US, &encoder_);
@@ -231,9 +235,9 @@ void Esp32RmtLedStrip::begin() {
     if (err == ESP_OK) err = rmt_tx_register_event_callbacks(chan_, &cbs, this);
     if (err == ESP_OK) err = rmt_enable(chan_);
     if (err != ESP_OK) {
-        Serial.print(F("[ERROR] Esp32RmtLedStrip: RMT setup failed (err="));
-        Serial.print(static_cast<int>(err));
-        Serial.println(F("); LEDs stay dark"));
+        BLINKY_SERIAL.print(F("[ERROR] Esp32RmtLedStrip: RMT setup failed (err="));
+        BLINKY_SERIAL.print(static_cast<int>(err));
+        BLINKY_SERIAL.println(F("); LEDs stay dark"));
         if (encoder_) { rmt_del_encoder(encoder_); encoder_ = nullptr; }
         rmt_del_channel(chan_);
         chan_ = nullptr;
@@ -249,12 +253,12 @@ void Esp32RmtLedStrip::begin() {
     xTaskResumeAll();
     begun_ = true;
 
-    Serial.print(F("[INFO] Esp32RmtLedStrip: ready, GPIO"));
-    Serial.print(pin_);
-    Serial.print(F(", "));
-    Serial.print(numPixels_);
-    Serial.print(F(" LEDs, RMT "));
-    Serial.println(dma_ ? F("DMA") : F("memory"));
+    BLINKY_SERIAL.print(F("[INFO] Esp32RmtLedStrip: ready, GPIO"));
+    BLINKY_SERIAL.print(pin_);
+    BLINKY_SERIAL.print(F(", "));
+    BLINKY_SERIAL.print(numPixels_);
+    BLINKY_SERIAL.print(F(" LEDs, RMT "));
+    BLINKY_SERIAL.println(dma_ ? F("DMA") : F("memory"));
 }
 
 void Esp32RmtLedStrip::show() {
@@ -269,6 +273,21 @@ void Esp32RmtLedStrip::show() {
     portEXIT_CRITICAL(&lock_);
     if (superseded && metricsOwner_) LoopMetrics::noteLedSuperseded();
     xTaskNotifyGive(txTask_);  // higher priority: with the wire idle it starts the frame now
+
+    // Transmit failures since the last report (counted on the transmit task, logged here):
+    // the first at once, then at most every 10 s, so a failing wire can't flood the port.
+    static uint32_t lastReportMs = 0;
+    const uint32_t errs = txErrors_;
+    if (errs != txErrorsReported_ &&
+        (txErrorsReported_ == 0 || millis() - lastReportMs >= 10000)) {
+        lastReportMs = millis();
+        BLINKY_SERIAL.print(F("[ERROR] Esp32RmtLedStrip: rmt_transmit failed (err="));
+        BLINKY_SERIAL.print(lastTxErr_);
+        BLINKY_SERIAL.print(F("): "));
+        BLINKY_SERIAL.print(errs - txErrorsReported_);
+        BLINKY_SERIAL.println(F(" frame(s) dropped (json info ledTxErrors)"));
+        txErrorsReported_ = errs;
+    }
 }
 
 void Esp32RmtLedStrip::lastStarted(uint32_t& seq, uint32_t& startMs) const {
@@ -363,12 +382,8 @@ void Esp32RmtLedStrip::serviceFromTask() {
         portENTER_CRITICAL(&lock_);
         onWire_ = false;
         portEXIT_CRITICAL(&lock_);
-        if (!txErrorLogged_) {
-            txErrorLogged_ = true;
-            Serial.print(F("[ERROR] Esp32RmtLedStrip: rmt_transmit failed (err="));
-            Serial.print(static_cast<int>(err));
-            Serial.println(F("); frame dropped (logged once)"));
-        }
+        lastTxErr_ = static_cast<int>(err);
+        txErrors_ = txErrors_ + 1;  // this task is the only writer; show() logs it
         return;
     }
     if (metricsOwner_) LoopMetrics::noteLedFrameStarted();

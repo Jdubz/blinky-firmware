@@ -47,6 +47,15 @@ bool Esp32PdmMic::begin(int channels, long sampleRate) {
         rx_handle = nullptr;
         return false;
     }
+    // Count DMA buffers the driver drops when poll() falls behind (registered before
+    // enable, as the driver requires).
+    i2s_event_callbacks_t cbs = {};
+    cbs.on_recv_q_ovf = &Esp32PdmMic::onRecvQueueOverflow;
+    if (i2s_channel_register_event_callback(rx_handle, &cbs, this) != ESP_OK) {
+        i2s_del_channel(rx_handle);
+        rx_handle = nullptr;
+        return false;
+    }
     if (i2s_channel_enable(rx_handle) != ESP_OK) {
         i2s_del_channel(rx_handle);
         rx_handle = nullptr;
@@ -70,6 +79,39 @@ bool Esp32PdmMic::begin(int channels, long sampleRate) {
     }
 
     return true;
+}
+
+// i2s_isr_callback_t fixes the signature (non-const event).
+// cppcheck-suppress constParameterCallback
+bool IRAM_ATTR Esp32PdmMic::onRecvQueueOverflow(i2s_chan_handle_t, i2s_event_data_t* event, void* ctx) {
+    // I2S ISR: the receive queue was full, so the driver dropped its oldest DMA buffer
+    // ("the buffer size that dropped when queue overflow", i2s_types.h).
+    auto* self = static_cast<Esp32PdmMic*>(ctx);
+    self->dmaOverflows_ = self->dmaOverflows_ + 1;
+    self->dmaBytesLost_ = self->dmaBytesLost_ + (uint32_t)event->size;
+    return false;  // no task woken
+}
+
+Esp32PdmMic::RawStats Esp32PdmMic::takeRawStats() {
+    RawStats s = {};
+    s.samples = rawCount_;
+    if (rawCount_ > 0) {
+        const double n = (double)rawCount_;
+        const double mean = (double)rawSum_ / n;
+        const double meanSq = (double)rawSumSq_ / n;
+        const double var = meanSq - mean * mean;
+        s.mean = (float)mean;
+        s.rms = (float)sqrt(meanSq);
+        s.acRms = (float)sqrt(var > 0.0 ? var : 0.0);  // rounding can make var -0
+        s.min = rawMin_;
+        s.max = rawMax_;
+    }
+    rawCount_ = 0;
+    rawSum_ = 0;
+    rawSumSq_ = 0;
+    rawMin_ = 32767;
+    rawMax_ = -32768;
+    return s;
 }
 
 void Esp32PdmMic::end() {
@@ -133,6 +175,18 @@ void Esp32PdmMic::poll() {
     if (bytesRead == 0) return;
 
     stagingCount_ = (int)bytesRead / (int)sizeof(int16_t);
+
+    // Raw statistics, before the gain (`mic raw`). A window nobody reads restarts
+    // after 10 minutes, well before the sums or the count could overflow.
+    if (rawCount_ >= RAW_WINDOW_MAX_SAMPLES) takeRawStats();
+    for (int i = 0; i < stagingCount_; i++) {
+        const int32_t v = staging_[i];
+        rawSum_ += v;
+        rawSumSq_ += (uint64_t)(v * v);
+        if (v < rawMin_) rawMin_ = (int16_t)v;
+        if (v > rawMax_) rawMax_ = (int16_t)v;
+    }
+    rawCount_ += (uint32_t)stagingCount_;
 
     // Software gain (covers full AGC range — no hardware gain available on ESP32-S3)
     if (softwareGain_ > 1.01f) {

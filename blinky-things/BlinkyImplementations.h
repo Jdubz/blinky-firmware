@@ -83,7 +83,6 @@
   #include "comms/BleNus.cpp"
   #include "comms/RecordStream.cpp"
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-  #include "comms/BleAdvertiser.cpp"
   #include "comms/Esp32BleNus.cpp"
 #endif
 
