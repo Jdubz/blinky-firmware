@@ -303,6 +303,9 @@ private:
 
     // Command handlers (extracted from handleSpecialCommand for clarity)
     bool handleJsonCommand(const char* cmd);
+#ifdef BLINKY_PLATFORM_ESP32S3
+    void printCrashJson();                        // `crash`: the last panic's core dump
+#endif
     bool handleBatteryCommand(const char* cmd);
     bool handleStreamCommand(const char* cmd);
     bool handleTestCommand(const char* cmd);
