@@ -11,7 +11,7 @@ By participating in this project, you agree to maintain a respectful and inclusi
 ### Prerequisites
 
 - Git, Python 3 and bash (Git Bash on Windows)
-- The pinned build toolchain: run `bash scripts/setup_toolchain.sh` once. It installs the arduino-cli core, libraries, TFLite and core patches pinned in `tools/firmware_toolchain.json` into `.arduino/`. Don't install libraries anywhere else to "fix" a build.
+- The pinned build toolchain: run `bash scripts/setup_toolchain.sh` once. It installs the arduino-cli core, libraries, TFLite and core patches pinned in `tools/targets/nrf52840.json` into `.arduino/` (`--target esp32s3` for the ESP32-S3's). Don't install libraries anywhere else to "fix" a build.
 - A test device for hardware testing (recommended). Test devices are listed in `devices/test_devices.json`.
 
 **Read [CLAUDE.md](CLAUDE.md) before touching hardware.** It holds the flashing and release rules. In short: never use `arduino-cli upload`, the Arduino IDE Upload button or `adafruit-nrfutil dfu serial` on the nRF52840.

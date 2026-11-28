@@ -1,5 +1,5 @@
 {
-  "_comment": "Pinned toolchain for release builds (.github/workflows/release.yml). Must match what scripts/build.sh uses on the workstations, or a release is not the firmware that was tested. TFLite is pinned in tools/setup_tflite_lib.sh (TFLITE_REF).",
+  "_comment": "GENERATED from tools/targets/nrf52840.json by `python3 tools/build_targets.py sync`: edit that file, not this one. Kept for blinky_time's build service, which reads this file as the toolchain pin a commit asks for.",
   "board_index_url": "https://files.seeedstudio.com/arduino/package_seeeduino_boards_index.json",
   "core": "Seeeduino:nrf52@1.1.10",
   "libraries": [
