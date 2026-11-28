@@ -112,6 +112,16 @@ void SerialOut::flush() {
             xTaskNotifyGive(static_cast<TaskHandle_t>(drainTask_));
             vTaskDelay(1);
         }
+#if defined(ARDUINO_ARCH_ESP32)
+        // Not HWCDC::flush() (see drain()): wait, bounded, until HWCDC's TX ring is empty,
+        // then a tick for the last packet (stash and FIFO, at most 128 bytes) to go out.
+        while (Serial.availableForWrite() < static_cast<int>(HWCDC_TX_BUFFER) && hostAttached() &&
+               millis() - t0 < 300) {
+            vTaskDelay(1);
+        }
+        vTaskDelay(2);
+        return;
+#endif
     }
     Serial.flush();
 }
@@ -146,7 +156,21 @@ void SerialOut::drain() {
             if (n > static_cast<size_t>(avail)) n = static_cast<size_t>(avail);
             const size_t w = Serial.write(&ring_[at], n);  // fits: no spin
             tail_ = tail_ + w;
-            if (used() == 0) Serial.flush();  // send a short tail now
+#if defined(NRF52840_XXAA)
+            // TinyUSB holds a short tail in its FIFO until a flush.
+            if (used() == 0) Serial.flush();
+#endif
+            // ESP32-S3: no HWCDC::flush(). HWCDC's ISR already sends every packet it puts in
+            // the FIFO (it sets WR_DONE after each write, and sends the zero-length packet when
+            // the ring runs dry), and HWCDC::write() arms that ISR after each chunk, so a flush
+            // adds nothing to delivery. What it does add (arduino-esp32 3.3.12, HWCDC.cpp):
+            //   - it sets WR_DONE from this task. The ISR runs on the loop's core (Serial.begin()
+            //     there allocates it) and this task is unpinned, so that write can land between
+            //     the ISR's "FIFO free" check and its write of a byte. The FIFO is then busy and
+            //     drops the byte, but usb_serial_jtag_ll_write_txfifo() has already counted it:
+            //     exactly one byte lost (`heapsed`, `rm`, `connecte`);
+            //   - it waits up to 100 ms holding HWCDC's TX lock, and when the ring doesn't move
+            //     for that long it marks the port disconnected and discards the ring.
         }
         if (waiting_) xSemaphoreGive(static_cast<SemaphoreHandle_t>(space_));
     }
