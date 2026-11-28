@@ -27,6 +27,12 @@ bool Esp32PdmMic::begin(int channels, long sampleRate) {
     // follows will then successfully claim the pins for PDM CLK/DATA.
     gpio_reset_pin((gpio_num_t)PDM_CLK_PIN);
     gpio_reset_pin((gpio_num_t)PDM_DATA_PIN);
+    // gpio_reset_pin() also enables the pin's internal pull-up ("for powersave reasons",
+    // gpio.c), and the I2S setup never turns it off. DATA is driven by the mic for only
+    // half of each clock period and is high-impedance for the other half, so a pull-up
+    // there can bias the bit stream toward 1. Seeed's XIAO ESP32S3 Sense example
+    // (ESP_I2S) and espp's xiao-esp32s3-sense board support leave DATA without a pull.
+    gpio_pullup_dis((gpio_num_t)PDM_DATA_PIN);
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     if (i2s_new_channel(&chan_cfg, NULL, &rx_handle) != ESP_OK) return false;
@@ -56,6 +62,11 @@ bool Esp32PdmMic::begin(int channels, long sampleRate) {
         rx_handle = nullptr;
         return false;
     }
+    // DC blocker coefficient for this sample rate (see poll()).
+    dcR_ = 1.0f - 2.0f * (float)M_PI * DC_BLOCK_HZ / (float)sampleRate;
+    dcPrimed_ = false;
+    countDrops_ = false;  // armed by the first poll() (see onRecvQueueOverflow)
+
     if (i2s_channel_enable(rx_handle) != ESP_OK) {
         i2s_del_channel(rx_handle);
         rx_handle = nullptr;
@@ -87,6 +98,10 @@ bool IRAM_ATTR Esp32PdmMic::onRecvQueueOverflow(i2s_chan_handle_t, i2s_event_dat
     // I2S ISR: the receive queue was full, so the driver dropped its oldest DMA buffer
     // ("the buffer size that dropped when queue overflow", i2s_types.h).
     auto* self = static_cast<Esp32PdmMic*>(ctx);
+    // Before the first poll() the loop isn't reading yet: the DMA queue fills while setup()
+    // finishes (~3 s, 197 buffers on the box's chip). That is the pre-start backlog, not
+    // the loop falling behind, so it isn't counted (as AdaptiveMic::discardBacklog, #275).
+    if (!self->countDrops_) return false;
     self->dmaOverflows_ = self->dmaOverflows_ + 1;
     self->dmaBytesLost_ = self->dmaBytesLost_ + (uint32_t)event->size;
     return false;  // no task woken
@@ -158,6 +173,7 @@ int Esp32PdmMic::read(int16_t* buffer, int maxBytes) {
 
 void Esp32PdmMic::poll() {
     if (!rx_handle) return;
+    countDrops_ = true;  // the loop reads from here on: a dropped DMA buffer is a loss
 
     size_t bytesRead = 0;
     // Return value intentionally ignored — ESP-IDF returns ESP_ERR_TIMEOUT
@@ -188,14 +204,32 @@ void Esp32PdmMic::poll() {
     }
     rawCount_ += (uint32_t)stagingCount_;
 
-    // Software gain (covers full AGC range — no hardware gain available on ESP32-S3)
-    if (softwareGain_ > 1.01f) {
-        for (int i = 0; i < stagingCount_; i++) {
-            float s = staging_[i] * softwareGain_;
-            if      (s >  32767.0f) staging_[i] =  32767;
-            else if (s < -32768.0f) staging_[i] = -32768;
-            else                    staging_[i]  = (int16_t)s;
-        }
+    // DC blocker, then the software gain (#108). The S3's PDM-to-PCM filter has no
+    // high-pass (SOC_I2S_SUPPORTS_PDM_RX_HP_FILTER is unset for the ESP32-S3; the chips
+    // that have one enable it by default, hp_en = true at 35.5 Hz), so the PCM carries
+    // the front end's DC offset: +1260 counts on the box's XIAO ESP32-S3 Sense against
+    // ~40 counts RMS of room noise (`mic raw`). The 30 dB software gain made that DC
+    // ~39,800, past full scale, so 99.96% of samples clipped in silence and the level
+    // read 1.0. The blocker is the standard first-order one, y[n] = x[n] - x[n-1] +
+    // R*y[n-1] (J. O. Smith, "Introduction to Digital Filters", DC blocker), with
+    // R = 1 - 2*pi*fc/fs. Its corner is 20 Hz rather than Espressif's 35.5 Hz default:
+    // only DC has to go, kick fundamentals start around 40-50 Hz, and the nRF52840
+    // chain has no high-pass at all (at 50 Hz this one costs 0.6 dB, 35.5 Hz would 1.8).
+    const float gain = (softwareGain_ > 1.01f) ? softwareGain_ : 1.0f;
+    if (!dcPrimed_) {
+        dcPrevIn_ = staging_[0];  // start settled: no step from 0 to the offset
+        dcPrevOut_ = 0.0f;
+        dcPrimed_ = true;
+    }
+    for (int i = 0; i < stagingCount_; i++) {
+        const float x = staging_[i];
+        const float y = x - dcPrevIn_ + dcR_ * dcPrevOut_;
+        dcPrevIn_ = x;
+        dcPrevOut_ = y;
+        const float s = y * gain;
+        if      (s >  32767.0f) staging_[i] =  32767;
+        else if (s < -32768.0f) staging_[i] = -32768;
+        else                    staging_[i]  = (int16_t)s;
     }
 
     if (callback_) callback_();
