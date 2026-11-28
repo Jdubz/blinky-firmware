@@ -2,7 +2,7 @@
 # Cross-platform Arduino build automation
 #
 # Usage:
-#   make compile                    # Compile (pinned toolchain; scripts/build.sh is preferred)
+#   make compile                    # Compile through scripts/build.sh (no bump; TARGET=<id>)
 #   make monitor PORT=COM3          # Open serial monitor
 #   make clean                      # Clean build artifacts
 #   make list-boards                # List connected boards
@@ -23,9 +23,9 @@
 
 # Configuration
 SKETCH_DIR = blinky-things
-FQBN = Seeeduino:nrf52:xiaonRF52840Sense
-# The ESP32-S3's FQBN and toolchain are pinned in tools/firmware_toolchain_esp32s3.json;
-# esp32-compile builds through scripts/build.sh --esp32 (its own isolated .arduino-esp32s3).
+# Every compile goes through scripts/build.sh, which reads the target's file
+# (tools/targets/<id>.json: toolchain, FQBN, board options, build properties).
+TARGET ?= nrf52840
 BAUD_RATE = 115200
 
 # Default values
@@ -64,7 +64,7 @@ help:
 	@echo "========================================"
 	@echo ""
 	@echo "Available targets:"
-	@echo "  compile      - Compile sketch only (scripts/build.sh is preferred)"
+	@echo "  compile      - Compile through scripts/build.sh --no-bump (TARGET=nrf52840|esp32s3)"
 	@echo "  monitor      - Open serial monitor"
 	@echo "  clean        - Clean build artifacts"
 	@echo "  list-boards  - List connected Arduino boards"
@@ -81,13 +81,14 @@ help:
 	@echo ""
 	@echo "ESP32-S3 (next gen, pinned toolchain in .arduino-esp32s3/):"
 	@echo "  setup-toolchain-esp32s3 - Install it (once per machine)"
-	@echo "  esp32-compile    - Compile for XIAO ESP32-S3 (scripts/build.sh --esp32 --no-bump)"
+	@echo "  esp32-compile    - Compile for XIAO ESP32-S3 (= make compile TARGET=esp32s3)"
 	@echo ""
 	@echo "Setup:"
 	@echo "  setup-toolchain  - Pinned, isolated firmware toolchain in .arduino/ (once per machine)"
 	@echo "  setup-tflite     - Install TFLite Micro Arduino library"
 	@echo ""
 	@echo "Parameters:"
+	@echo "  TARGET       - Build target, tools/targets/<id>.json (default: nrf52840)"
 	@echo "  PORT         - Serial port for monitor (default: COM3)"
 	@echo "  UPLOAD_PORT  - Serial port for bare-chip uf2-upload (default: /dev/ttyACM0)"
 	@echo ""
@@ -103,17 +104,10 @@ check-arduino-cli:
 	@$(ARDUINO_CLI) version || (echo "Arduino CLI not found! Please install it." && exit 1)
 	@echo "Arduino CLI found"
 
-# Compile sketch
+# Compile sketch (scripts/build.sh: pinned toolchain, Version.h, library check; no bump)
 .PHONY: compile
-compile: check-arduino-cli version
-	@echo ""
-	@echo "========================================"
-	@echo "Compiling"
-	@echo "========================================"
-	@echo "Sketch: $(SKETCH_DIR)"
-	@echo "Board: $(FQBN)"
-	@cd $(SKETCH_DIR) && bash ../scripts/in_toolchain.sh $(ARDUINO_CLI) compile --fqbn $(FQBN) $(if $(EXTRA_CPP_FLAGS),--build-property "compiler.cpp.extra_flags=$(EXTRA_CPP_FLAGS)") .
-	@echo "Compilation successful!"
+compile:
+	@bash scripts/build.sh --target $(TARGET) --no-bump
 
 # Upload sketch: arduino-cli upload uses the DFU serial protocol, whose race
 # conditions can brick an nRF52840 (SWD needed to recover). Refused.
@@ -170,17 +164,10 @@ version:
 safety-check:
 	@python3 scripts/pre_compile_safety.py
 
-# Compile to external output directory
+# Compile the nRF52840 to an external output directory (for the UF2 targets below)
 .PHONY: compile-out
-compile-out: safety-check check-arduino-cli version
-	@echo ""
-	@echo "========================================"
-	@echo "Compiling to $(BUILD_OUTPUT_DIR)"
-	@echo "========================================"
-	@echo "Sketch: $(SKETCH_DIR)"
-	@echo "Board: $(FQBN)"
-	@bash scripts/in_toolchain.sh $(ARDUINO_CLI) compile --fqbn $(FQBN) $(if $(EXTRA_CPP_FLAGS),--build-property "compiler.cpp.extra_flags=$(EXTRA_CPP_FLAGS)") --output-dir $(BUILD_OUTPUT_DIR) $(SKETCH_DIR)/
-	@echo "Compilation successful!"
+compile-out: safety-check
+	@bash scripts/build.sh --target nrf52840 --no-bump --output-dir $(BUILD_OUTPUT_DIR)
 
 # UF2 upload: compile + validate + convert + upload. BARE-CHIP RECOVERY ONLY
 # (CLAUDE.md): a bricked device that isn't enrolled yet. It flashes a local
@@ -220,7 +207,7 @@ bootloader-update bootloader-update-all:
 # Pinned, isolated firmware toolchain in .arduino/ (#252): run once per machine.
 .PHONY: setup-toolchain
 setup-toolchain:
-	@bash scripts/setup_toolchain.sh
+	@bash scripts/setup_toolchain.sh --target $(TARGET)
 
 # Install TFLite Micro Arduino library (required for NN=1 builds)
 .PHONY: setup-tflite
@@ -230,7 +217,7 @@ setup-tflite:
 
 # --- ESP32-S3 targets (XIAO ESP32-S3 / Display board) ---
 
-# Pinned ESP32-S3 toolchain (tools/firmware_toolchain_esp32s3.json -> .arduino-esp32s3)
+# Pinned ESP32-S3 toolchain (tools/targets/esp32s3.json -> .arduino-esp32s3)
 .PHONY: setup-toolchain-esp32s3
 setup-toolchain-esp32s3:
 	@bash scripts/setup_toolchain.sh --target esp32s3
@@ -239,7 +226,7 @@ setup-toolchain-esp32s3:
 # (blinky-things.ino.merged.bin: the full flash image at 0x0; blinky-things.ino.bin: the app).
 .PHONY: esp32-compile
 esp32-compile:
-	@bash scripts/build.sh --esp32 --no-bump
+	@bash scripts/build.sh --target esp32s3 --no-bump
 
 # The ESP32-S3 has no UF2 bootloader in this build (default_8MB partitions); it is
 # flashed with esptool through blinky-server, like every device.
