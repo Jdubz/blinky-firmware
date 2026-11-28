@@ -406,11 +406,11 @@ On XIAO ESP32-S3 Sense, the PDM microphone is wired to GPIO42 (CLK) and GPIO41 (
 
 ### DC offset (Esp32PdmMic, #108)
 
-The ESP32-S3's PDM-to-PCM filter has no high-pass (`SOC_I2S_SUPPORTS_PDM_RX_HP_FILTER` is unset for the S3; the chips that have one enable it by default at 35.5 Hz), so its PCM carries the front end's DC offset. On the box's XIAO ESP32-S3 Sense, `mic raw` read a mean of +1260 counts against about 40 counts RMS of room noise. The 30 dB software gain turned that DC into about 39,800, past full scale, so 99.96% of samples clipped in silence and the level read 1.0. `poll()` now runs a first-order DC blocker, `y[n] = x[n] - x[n-1] + R*y[n-1]` with `R = 1 - 2*pi*fc/fs` (J. O. Smith, *Introduction to Digital Filters*, "DC blocker"), before the gain. Its corner is 20 Hz rather than Espressif's 35.5 Hz default, because only DC has to go, kick fundamentals start around 40-50 Hz, and the nRF52840 chain has no high-pass at all. The gain itself is now unity (0 dB): at unity the S3 reads within 2 dB of the nRF52840 for the same sound, where 30 dB read 28-32 dB hotter and still clipped loud sound (`hal/PlatformConstants.h`).
+The ESP32-S3's PDM-to-PCM filter has no high-pass (`SOC_I2S_SUPPORTS_PDM_RX_HP_FILTER` is unset for the S3; the chips that have one enable it by default at 35.5 Hz), so its PCM carries the front end's DC offset. On the box's XIAO ESP32-S3 Sense, `mic raw` read a mean of +1260 counts against about 40 counts RMS of room noise. The then 30 dB software gain turned that DC into about 39,800, past full scale, so 99.96% of samples clipped in silence and the level read 1.0. `poll()` now runs a first-order DC blocker, `y[n] = x[n] - x[n-1] + R*y[n-1]` with `R = 1 - 2*pi*fc/fs` (J. O. Smith, *Introduction to Digital Filters*, "DC blocker"), before the gain. Its corner is 20 Hz rather than Espressif's 35.5 Hz default, because only DC has to go, kick fundamentals start around 40-50 Hz, and the nRF52840 chain has no high-pass at all. The gain itself is now unity (0 dB): at unity the S3 reads within 2 dB of the nRF52840 for the same sound, where 30 dB read 28-32 dB hotter and still clipped loud sound (`hal/PlatformConstants.h`).
 
 ### Software Gain
 
-ESP32-S3 has no hardware PDM gain register. `setGain()` applies a software linear multiplier to PCM samples in `poll()`. The firmware uses a fixed gain of 30 (vs nRF52840's hardware gain of 32).
+ESP32-S3 has no hardware PDM gain register. `setGain()` applies a software linear multiplier to PCM samples in `poll()`. The firmware uses unity gain (`DEFAULT_GAIN = 0`), which matches the nRF52840's level (hardware gain 32) for the same sound; see `hal/PlatformConstants.h`.
 
 ---
 
