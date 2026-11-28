@@ -29,7 +29,9 @@
  * central can reach this console (docs/WEB_FLASHER.md, "Signed OTA").
  */
 
-#ifdef ARDUINO_ARCH_NRF52
+#include "../hal/Platform.h"
+
+#ifdef BLINKY_PLATFORM_NRF52840
 
 #include "../inputs/SerialOut.h"
 #include <Arduino.h>
@@ -679,9 +681,9 @@ private:
     }
 };
 
-#else
+#elif defined(BLINKY_PLATFORM_ESP32S3)
 
-// Stub for non-nRF52 platforms
+// ESP32-S3: no QSPI staging (signed S3 OTA is a later phase, #50)
 // cppcheck-suppress ctuOneDefinitionRuleViolation
 class QspiOtaStaging {
 public:

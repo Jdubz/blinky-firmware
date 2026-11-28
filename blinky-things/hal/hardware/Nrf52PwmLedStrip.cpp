@@ -171,11 +171,7 @@ void Nrf52PwmLedStrip::begin() {
     pwm_->SEQ[0].ENDDELAY = 0;
 
     // Map Arduino pin to nRF GPIO
-#if defined(ARDUINO_ARCH_NRF52840)
-    uint32_t gpio = g_APinDescription[pin_].name;
-#else
     uint32_t gpio = g_ADigitalPinMap[pin_];
-#endif
     pwm_->PSEL.OUT[0] = gpio;
     pwm_->ENABLE = 1;
 

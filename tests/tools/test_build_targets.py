@@ -34,7 +34,7 @@ def test_generated_pin_is_current():
 
 
 def test_platform_macros_exist():
-    detect = (REPO / "blinky-things/hal/PlatformDetect.h").read_text(encoding="utf-8")
+    detect = (REPO / "blinky-things/hal/Platform.h").read_text(encoding="utf-8")
     for i in bt.ids():
         assert f"#define {bt.load(i)['platform_macro']} 1" in detect
 

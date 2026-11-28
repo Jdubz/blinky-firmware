@@ -20,15 +20,22 @@
  * task sees a torn update.
  */
 
-#include "PlatformDetect.h"
+#include "Platform.h"
 #include "../inputs/SerialOut.h"  // BLINKY_SERIAL: run-time logs (#23)
 
-#ifdef BLINKY_PLATFORM_NRF52840
-
 #include <Arduino.h>
+#ifdef BLINKY_PLATFORM_NRF52840
 #include <malloc.h>
 
 extern "C" int dbgHeapTotal(void);  // core utility/debug.cpp: __HeapLimit - __HeapBase
+#elif defined(BLINKY_PLATFORM_ESP32S3)
+// ESP32-S3: the same API and `json info` fields. ESP-IDF FreeRTOS counts stacks in
+// bytes (StackType_t is uint8_t), so stackFreeBytes() reads the same. The heap is the
+// internal-RAM heap (PSRAM is reported nowhere yet): its size, bytes in use now, and the
+// most ever in use (from the minimum free ever). ESP-IDF's heap is locked for every
+// task, so sampleHeap() may run on any task; the loop calls it ~1 Hz as on the nRF52840.
+#include <esp_heap_caps.h>
+#endif
 
 namespace MemTelemetry {
 
@@ -48,7 +55,8 @@ inline uint32_t stackFreeBytes(TaskHandle_t task) {
 struct HeapInfo {
     uint32_t total;  // heap region size
     uint32_t used;   // bytes currently allocated
-    uint32_t peak;   // bytes ever claimed from sbrk (newlib-nano never returns them)
+    uint32_t peak;   // nRF52840: bytes ever claimed from sbrk (newlib-nano never returns
+                     // them); ESP32-S3: the most ever in use
     bool valid;      // false until the loop task has sampled once
 };
 
@@ -57,6 +65,7 @@ inline HeapInfo& heapCache() {
     return cache;
 }
 
+#ifdef BLINKY_PLATFORM_NRF52840
 // Loop task only (see header comment). Refuses, loudly, on any other task.
 inline void sampleHeap() {
     TaskHandle_t loopTask = loopTaskSlot();
@@ -78,53 +87,7 @@ inline void sampleHeap() {
     cache.valid = true;
     xTaskResumeAll();
 }
-
-// Last loop-task sample; safe from any task.
-inline HeapInfo heap() {
-    vTaskSuspendAll();
-    HeapInfo h = heapCache();
-    xTaskResumeAll();
-    return h;
-}
-
-}  // namespace MemTelemetry
-
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-
-// ESP32-S3: the same API and `json info` fields. ESP-IDF FreeRTOS counts stacks in
-// bytes (StackType_t is uint8_t), so stackFreeBytes() reads the same. The heap is the
-// internal-RAM heap (PSRAM is reported nowhere yet): its size, bytes in use now, and the
-// most ever in use (from the minimum free ever). ESP-IDF's heap is locked for every
-// task, so sampleHeap() may run on any task; the loop calls it ~1 Hz as on the nRF52840.
-
-#include <Arduino.h>
-#include <esp_heap_caps.h>
-
-namespace MemTelemetry {
-
-inline TaskHandle_t& loopTaskSlot() {
-    static TaskHandle_t handle = nullptr;
-    return handle;
-}
-
-inline void captureLoopTask() { loopTaskSlot() = xTaskGetCurrentTaskHandle(); }
-
-inline uint32_t stackFreeBytes(TaskHandle_t task) {
-    return static_cast<uint32_t>(uxTaskGetStackHighWaterMark(task)) * sizeof(StackType_t);
-}
-
-struct HeapInfo {
-    uint32_t total;
-    uint32_t used;
-    uint32_t peak;
-    bool valid;
-};
-
-inline HeapInfo& heapCache() {
-    static HeapInfo cache = {0, 0, 0, false};
-    return cache;
-}
-
 inline void sampleHeap() {
     const uint32_t total = static_cast<uint32_t>(heap_caps_get_total_size(MALLOC_CAP_INTERNAL));
     const uint32_t freeNow = static_cast<uint32_t>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
@@ -137,7 +100,9 @@ inline void sampleHeap() {
     cache.valid = true;
     xTaskResumeAll();
 }
+#endif
 
+// Last loop-task sample; safe from any task.
 inline HeapInfo heap() {
     vTaskSuspendAll();
     HeapInfo h = heapCache();
@@ -146,5 +111,3 @@ inline HeapInfo heap() {
 }
 
 }  // namespace MemTelemetry
-
-#endif  // BLINKY_PLATFORM_NRF52840 / BLINKY_PLATFORM_ESP32S3

@@ -4,7 +4,7 @@
 
 #include <string.h>
 
-#if defined(NRF52840_XXAA)
+#ifdef BLINKY_PLATFORM_NRF52840
 #include <class/cdc/cdc_device.h>
 
 // The host has the port open (DTR). Not `Serial`: its operator bool yields
@@ -14,7 +14,7 @@ static inline bool inIsr() { return __get_IPSR() != 0; }
 // Below the loop (TASK_PRIO_LOW); stack in words.
 #define SOUT_TASK_PRIO TASK_PRIO_LOWEST
 #define SOUT_TASK_STACK 384
-#elif defined(ARDUINO_ARCH_ESP32)
+#elif defined(BLINKY_PLATFORM_ESP32S3)
 // The host is reading the USB Serial/JTAG port (SOF seen and data taken).
 static inline bool hostAttached() { return HWCDC::isConnected(); }
 static inline bool inIsr() { return xPortInIsrContext(); }
@@ -154,7 +154,7 @@ void SerialOut::flush() {
             xTaskNotifyGive(static_cast<TaskHandle_t>(drainTask_));
             vTaskDelay(1);
         }
-#if defined(ARDUINO_ARCH_ESP32)
+#ifdef BLINKY_PLATFORM_ESP32S3
         // Not HWCDC::flush() (see drain()): wait, bounded, until HWCDC's TX ring is empty,
         // then a tick for the last packet (stash and FIFO, at most 128 bytes) to go out.
         while (Serial.availableForWrite() < static_cast<int>(HWCDC_TX_BUFFER) && hostAttached() &&
@@ -198,7 +198,7 @@ void SerialOut::drain() {
             if (n > static_cast<size_t>(avail)) n = static_cast<size_t>(avail);
             const size_t w = Serial.write(&ring_[at], n);  // fits: no spin
             tail_ = tail_ + w;
-#if defined(NRF52840_XXAA)
+#ifdef BLINKY_PLATFORM_NRF52840
             // TinyUSB holds a short tail in its FIFO until a flush.
             if (used() == 0) Serial.flush();
 #endif
@@ -218,7 +218,7 @@ void SerialOut::drain() {
     }
 }
 
-#if defined(NRF52840_XXAA)
+#ifdef BLINKY_PLATFORM_NRF52840
 // TinyUSB: "Invoked when space becomes available in TX buffer" (cdc_device.h,
 // TU_ATTR_WEAK; the core doesn't define it). Runs on the usbd task.
 extern "C" {

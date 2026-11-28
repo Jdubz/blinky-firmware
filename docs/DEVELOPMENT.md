@@ -75,7 +75,7 @@ For bare-chip recovery (device not enrolled in fleet), `make uf2-upload UPLOAD_P
 
 ## Platform code
 
-All platform branching goes through `hal/PlatformDetect.h` and its `BLINKY_PLATFORM_*` macros; never use raw `#ifdef ESP32` / `#ifdef NRF52` elsewhere. Platform-specific code sits behind a HAL interface (`hal/interfaces/`, `hal/hardware/`, `hal/DefaultHal.h`), and platform `.cpp` files are guarded at file level. The ESP32-S3 side (macros, HAL pattern, platform differences, pitfalls, building) is in [NEXTGEN_ESP32S3_PLAN.md](NEXTGEN_ESP32S3_PLAN.md#multi-platform-code).
+All platform branching goes through `hal/Platform.h` and its `BLINKY_PLATFORM_*` macros (every file that tests them includes it); never use raw `#ifdef ESP32` / `#ifdef NRF52` elsewhere, and write code that is the same on both platforms once. Platform-specific code sits behind a HAL interface (`hal/interfaces/`, `hal/hardware/`, `hal/DefaultHal.h`), and platform `.cpp` files are guarded at file level. The ESP32-S3 side (macros, HAL pattern, platform differences, pitfalls, building) is in [NEXTGEN_ESP32S3_PLAN.md](NEXTGEN_ESP32S3_PLAN.md#multi-platform-code).
 
 ---
 
@@ -276,7 +276,7 @@ Before merging config changes:
 
 Before merging platform-specific code:
 
-- [ ] Platform detection goes through `hal/PlatformDetect.h` — no raw `#ifdef ESP32` in app code
+- [ ] Platform detection goes through `hal/Platform.h` — no raw `#ifdef ESP32` in app code
 - [ ] Platform `.cpp` files have file-level `#ifdef BLINKY_PLATFORM_*` guards
 - [ ] New HAL interfaces have a default no-op or stub for platforms that don't need them
 - [ ] Struct sizes verified consistent across platforms (or documented as platform-local)

@@ -1,12 +1,14 @@
 #pragma once
 
-#include "PlatformDetect.h"
+#include "Platform.h"
 #include "hardware/ArduinoHal.h"
 
 #ifdef BLINKY_PLATFORM_NRF52840
   #include "hardware/Nrf52PdmMic.h"
+  using PlatformPdmMic = Nrf52PdmMic;
 #elif defined(BLINKY_PLATFORM_ESP32S3)
   #include "hardware/Esp32PdmMic.h"
+  using PlatformPdmMic = Esp32PdmMic;
 #endif
 
 /**
@@ -37,16 +39,9 @@ namespace DefaultHal {
         return instance;
     }
 
-#ifdef BLINKY_PLATFORM_NRF52840
-    inline Nrf52PdmMic& pdm() {
-        static Nrf52PdmMic instance;
+    inline PlatformPdmMic& pdm() {
+        static PlatformPdmMic instance;
         return instance;
     }
-#elif defined(BLINKY_PLATFORM_ESP32S3)
-    inline Esp32PdmMic& pdm() {
-        static Esp32PdmMic instance;
-        return instance;
-    }
-#endif
 
 }  // namespace DefaultHal

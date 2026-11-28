@@ -2,6 +2,7 @@
 #include "../interfaces/IGpio.h"
 #include "../interfaces/IAdc.h"
 #include "../interfaces/ISystemTime.h"
+#include "../Platform.h"
 #include <Arduino.h>
 
 /**
@@ -40,48 +41,28 @@ private:
     uint8_t currentBits_ = 10; // Default to 10-bit for Arduino
 
 public:
+    // Both cores implement analogReadResolution().
     void setResolution(uint8_t bits) override {
         currentBits_ = bits;
-        // Most modern Arduino platforms support analogReadResolution()
-        // Known platforms: SAMD, nRF52, ESP32, STM32, Teensy, etc.
-        #if defined(ARDUINO_ARCH_SAMD) || defined(ARDUINO_ARCH_NRF52) || defined(NRF52) || \
-            defined(ARDUINO_ARCH_MBED) || defined(ESP32) || defined(ARDUINO_ARCH_STM32) || \
-            defined(__SAMD21G18A__) || defined(__SAMD51__) || defined(TEENSYDUINO)
         analogReadResolution(bits);
-        #else
-        // Platform doesn't support analogReadResolution() - will scale in analogRead()
-        (void)bits; // Suppress unused parameter warning
-        #endif
     }
 
     void setReference(uint8_t reference) override {
         if (reference == REF_INTERNAL_2V4) {
-            #if defined(AR_INTERNAL2V4)
-            analogReference(AR_INTERNAL2V4);  // mbed core
-            #elif defined(AR_INTERNAL_2_4)
-            analogReference(AR_INTERNAL_2_4);  // non-mbed Seeed/Adafruit nRF52 core
-            #elif defined(ARDUINO_ARCH_ESP32)
-            // ESP32 has no configurable ADC reference — ignore
-            #else
-            analogReference(AR_INTERNAL);      // fallback
-            #endif
+#ifdef BLINKY_PLATFORM_NRF52840
+            // AR_INTERNAL: the 0.6 V reference x 6 (0..3.6 V). Not AR_INTERNAL_2_4: the
+            // old `#elif defined(AR_INTERNAL_2_4)` never matched (it is an enum in the
+            // Seeeduino core, wiring_analog.h, not a macro), so this is what every build
+            // has run; Platform::Battery::VREF_2V4 (2.76, measured) was calibrated on it.
+            analogReference(AR_INTERNAL);
+#elif defined(BLINKY_PLATFORM_ESP32S3)
+            // No configurable ADC reference on the ESP32-S3.
+#endif
         }
     }
 
     uint16_t analogRead(int pin) override {
-        uint16_t raw = ::analogRead(pin);
-
-        // Workaround for platforms where analogReadResolution() doesn't work
-        // If we want 12-bit but getting 10-bit values, scale up
-        #if !defined(ARDUINO_ARCH_SAMD) && !defined(ARDUINO_ARCH_NRF52) && !defined(NRF52) && \
-            !defined(ARDUINO_ARCH_MBED) && !defined(ESP32) && !defined(ARDUINO_ARCH_STM32) && \
-            !defined(__SAMD21G18A__) && !defined(__SAMD51__) && !defined(TEENSYDUINO)
-        if (currentBits_ == 12 && raw <= 1023) {
-            raw = raw << 2; // Scale 10-bit (0-1023) to 12-bit (0-4092)
-        }
-        #endif
-
-        return raw;
+        return ::analogRead(pin);
     }
 };
 
