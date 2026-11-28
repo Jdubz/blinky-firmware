@@ -46,7 +46,11 @@
  *     line is skipped and counted (streamLinesDropped(), `json info`
  *     streamDropped; NN lines also show it in their "skip" field);
  *   - any other write waits for room, as the old blocking write did, so
- *     command replies and logs are never cut;
+ *     command replies and logs are never cut, but for at most STALL_MS: a
+ *     host that keeps the port open but stops reading would otherwise hold
+ *     the loop until the watchdog resets the chip (#120). Past that, output
+ *     is dropped and counted (stallDroppedBytes()) until the ring drains, and
+ *     a [FALLBACK] line then says how much was lost;
  *   - with no host attached (DTR low) output is discarded, as before
  *     (Adafruit_USBD_CDC::write() returns 0 then).
  *
@@ -77,6 +81,12 @@ public:
     void lineDropped() { linesDropped_++; }
     uint32_t streamLinesDropped() const { return linesDropped_; }
     uint32_t highWater() const { return highWater_; }
+    uint32_t stallDroppedBytes() const { return stallDropped_; }
+    uint32_t stalls() const { return stalls_; }
+
+    // Longest a write waits for a host that has stopped reading (HWCDC::write()'s own
+    // backpressure deadline is 20 x 100 ms). Far under the 15 s watchdogs.
+    static const uint32_t STALL_MS = 2000;
 
     static const size_t RING_SIZE = 8192;
 #if defined(ARDUINO_ARCH_ESP32)
@@ -93,6 +103,7 @@ private:
     static void drainMain(void* self);
     void drain();
     size_t used() const { return head_ - tail_; }  // free-running indices
+    void appendLocked(const uint8_t* data, size_t size);
 
     uint8_t ring_[RING_SIZE];
     volatile uint32_t head_ = 0;  // producers (under mutex_)
@@ -103,5 +114,10 @@ private:
     volatile bool waiting_ = false;  // a writer waits on space_
     uint32_t linesDropped_ = 0;
     uint32_t highWater_ = 0;
+    // Writers only, under mutex_.
+    bool stalled_ = false;          // a wait hit STALL_MS; drop until the ring drains
+    uint32_t stalls_ = 0;
+    uint32_t stallDropped_ = 0;     // bytes dropped while stalled, since boot
+    uint32_t stallReported_ = 0;    // of those, already reported in a [FALLBACK] line
 };
 #endif  // BLINKY_SERIAL_OUT
