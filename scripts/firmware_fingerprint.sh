@@ -9,8 +9,8 @@
 #   bash scripts/firmware_fingerprint.sh nrf52840 esp32s3    # both (staging-build.yml)
 #
 # Builds the checked-out commit with that commit's own build.sh and firmware_release.py,
-# so a copy of this script can fingerprint an older commit (nrf-identical.yml runs the
-# PR head's copy on the merge base). The pinned toolchains must already be installed
+# so a copy of this script can fingerprint an older commit (nrf-identical.yml runs one
+# copy on both the PR head and its merge base). The pinned toolchains must already be installed
 # (scripts/setup_toolchain.sh). Build output goes to stderr; stdout gets only these
 # lines, in GITHUB_OUTPUT form:
 #

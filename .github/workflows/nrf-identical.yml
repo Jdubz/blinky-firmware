@@ -5,8 +5,8 @@
 # staging-build.yml posts as "Firmware fingerprint (nRF52840)"), in the same checkout
 # directory and toolchain, and compares the two. That build is reproducible byte for byte,
 # so no normalising is needed: equal fingerprints mean the same hex and UF2 on a device.
-# The base is built with its own build.sh and packager; only the fingerprint script is the
-# head's.
+# Each commit is built with its own build.sh and packager; only the fingerprint script is
+# shared (this workflow's commit's copy).
 #
 # The verdict, IDENTICAL or CHANGED, goes in the commit status "nRF52840 image vs base" on
 # the head and in the job summary. The job itself passes either way, because most firmware
@@ -82,8 +82,11 @@ jobs:
         PY
         )
         echo "build=$build" >> "$GITHUB_OUTPUT"
-        # The head's copy, so the base (which may predate it) is fingerprinted the same way.
-        cp scripts/firmware_fingerprint.sh "$RUNNER_TEMP/firmware_fingerprint.sh"
+        # One copy of the script for both builds, so head and base are fingerprinted the same
+        # way: this workflow's own commit's (GITHUB_SHA, the PR merged into the base), which
+        # has it even when the head branch or the base predates it.
+        git fetch --quiet --no-tags origin "$GITHUB_SHA"
+        git show "$GITHUB_SHA:scripts/firmware_fingerprint.sh" > "$RUNNER_TEMP/firmware_fingerprint.sh"
 
     - name: Setup Arduino CLI
       if: steps.base.outputs.build == 'true'
