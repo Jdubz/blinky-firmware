@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
-# Install the pinned firmware toolchain into <repo>/.arduino (#252).
+# Install a target's pinned firmware toolchain into its isolated directory (#252).
 #
 #   bash scripts/setup_toolchain.sh                    # nRF52840 (the fleet) -> .arduino
 #   bash scripts/setup_toolchain.sh --target esp32s3   # XIAO ESP32-S3 (next gen) -> .arduino-esp32s3
 #
-# Every machine that builds firmware (workstations, the fleet server, CI, the
-# release workflow) runs this, so every build resolves exactly the same core
-# and libraries: tools/firmware_toolchain.json, TFLite pinned in
-# tools/setup_tflite_lib.sh, the core patches in patches/. scripts/build.sh
-# and the Makefile build only inside this environment.
-#
-# The ESP32-S3 toolchain (tools/firmware_toolchain_esp32s3.json) is the same
-# kind of pin in its own directory: core and libraries only (no TFLite, no
-# core patches; both are nRF52840-specific today).
+# Every machine that builds firmware (workstations, the build host, CI, the release
+# workflow) runs this, so every build resolves exactly the same core and libraries: the
+# target's file, tools/targets/<id>.json (read through tools/build_targets.py), names the
+# arduino-cli version, board index, core, libraries and setup steps. The setup steps are
+# "tflite" (TFLite Micro, pinned in tools/setup_tflite_lib.sh) and "core_patches" (patches/,
+# scripts/apply_core_patches.sh); the nRF52840 has both, the ESP32-S3 neither.
+# scripts/build.sh builds only inside this environment.
 #
 # Idempotent. Fails loudly if anything is missing, extra, or unpatched.
 set -euo pipefail
@@ -20,13 +18,13 @@ cd "$(git rev-parse --show-toplevel)"
 case "${1:-}" in
     "") export BLINKY_TARGET=nrf52840 ;;
     --target)
-        [[ -n "${2:-}" ]] || { echo "ERROR: --target needs nrf52840 or esp32s3" >&2; exit 1; }
+        [[ -n "${2:-}" ]] || { echo "ERROR: --target needs a target id (tools/targets/<id>.json)" >&2; exit 1; }
         export BLINKY_TARGET="$2" ;;
-    *) echo "ERROR: unknown argument '$1' (usage: setup_toolchain.sh [--target nrf52840|esp32s3])" >&2; exit 1 ;;
+    *) echo "ERROR: unknown argument '$1' (usage: setup_toolchain.sh [--target <id>])" >&2; exit 1 ;;
 esac
 source scripts/arduino_env.sh
-NRF=false
-[[ "$BLINKY_TARGET" == nrf52840 ]] && NRF=true
+# The generated copy of the nRF52840 pins (tools/firmware_toolchain.json) must match.
+"$BLINKY_PYTHON" tools/build_targets.py check >/dev/null
 
 if ! command -v arduino-cli >/dev/null 2>&1; then
     echo "ERROR: arduino-cli not found on PATH" >&2
@@ -39,31 +37,34 @@ mkdir -p "$BLINKY_ARDUINO_DIR/data" "$BLINKY_ARDUINO_DIR/user/libraries" "$BLINK
 # file only exists so no user-level config file is read instead.
 printf 'directories: {}\n' > "$BLINKY_ARDUINO_DIR/arduino-cli.yaml"
 
-echo "=== Pinned toolchain -> $BLINKY_ARDUINO_DIR ==="
+echo "=== Pinned toolchain ($BLINKY_TARGET_LABEL) -> $BLINKY_ARDUINO_DIR ==="
 arduino-cli core update-index
 arduino-cli core install "$BLINKY_CORE"
 
 # Plain read loop (macOS ships bash 3.2, which has no mapfile).
-"$BLINKY_PYTHON" -c "import json,sys; print('\n'.join(json.load(open(sys.argv[1]))['libraries']))" \
-    "$(_blinky_native "$BLINKY_TOOLCHAIN_JSON")" | tr -d '\r' > "$BLINKY_ARDUINO_DIR/.libs"
+"$BLINKY_PYTHON" tools/build_targets.py libraries "$BLINKY_TARGET" | tr -d '\r' > "$BLINKY_ARDUINO_DIR/.libs"
 while IFS= read -r lib; do
     [[ -n "$lib" ]] && arduino-cli lib install "$lib"
 done < "$BLINKY_ARDUINO_DIR/.libs"
 rm -f "$BLINKY_ARDUINO_DIR/.libs"
 
-if $NRF; then
-    bash tools/setup_tflite_lib.sh --ci
-    bash scripts/apply_core_patches.sh
-fi
+for step in $BLINKY_SETUP_STEPS; do
+    case "$step" in
+        tflite) bash tools/setup_tflite_lib.sh --ci ;;
+        core_patches) bash scripts/apply_core_patches.sh ;;
+        *) echo "ERROR: unknown setup step '$step'" >&2; exit 1 ;;
+    esac
+done
 
-# Verify: exactly the pinned libraries (plus TFLite on the nRF52840), nothing else.
-"$BLINKY_PYTHON" - "$(_blinky_native "$BLINKY_TOOLCHAIN_JSON")" "$NRF" <<'EOF'
+# Verify: exactly the pinned libraries plus the target's extra_libraries (TFLite on the
+# nRF52840, which its setup step installs), nothing else.
+"$BLINKY_PYTHON" - "$BLINKY_TARGET" <<'EOF'
 import json, subprocess, sys
-tflite = sys.argv[2] == "true"
-want = {}
-for spec in json.load(open(sys.argv[1]))["libraries"]:
-    name, ver = spec.rsplit("@", 1)
-    want[name] = ver
+sys.path.insert(0, "tools")
+import build_targets
+t = build_targets.load(sys.argv[1])
+want = build_targets.pinned_libraries(t)
+extra_ok = set(t["extra_libraries"])
 out = subprocess.run(["arduino-cli", "lib", "list", "--format", "json"],
                      capture_output=True, text=True, encoding="utf-8", errors="replace",
                      check=True).stdout
@@ -77,16 +78,16 @@ bad = []
 for name, ver in want.items():
     if have.get(name) != ver:
         bad.append(f"{name}: want {ver}, have {have.get(name)}")
-extra = sorted(set(have) - set(want) - ({"Arduino_TensorFlowLite"} if tflite else set()))
+extra = sorted(set(have) - set(want) - extra_ok)
 if extra:
     bad.append(f"unexpected libraries: {extra}")
-if tflite and "Arduino_TensorFlowLite" not in have:
-    bad.append("Arduino_TensorFlowLite missing")
+for name in sorted(extra_ok - set(have)):
+    bad.append(f"{name} missing")
 if bad:
     sys.exit("ERROR: toolchain library set wrong:\n  " + "\n  ".join(bad))
 print("  libraries:", ", ".join(f"{k}@{v}" for k, v in sorted(have.items())))
 EOF
-if $NRF; then
+if blinky_has_step core_patches; then
     bash scripts/apply_core_patches.sh --check
 fi
 echo "=== Toolchain ready ($BLINKY_CORE) ==="

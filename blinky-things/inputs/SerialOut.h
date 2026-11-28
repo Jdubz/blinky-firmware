@@ -56,6 +56,8 @@
  * HWCDC::write() waits up to 100 ms per chunk, and up to ~2 s in all, while the
  * host isn't reading; the drain task writes only what availableForWrite() says
  * fits, so it doesn't wait either. "Host attached" is HWCDC::isConnected().
+ * Nothing here calls HWCDC::flush() at run time: from a task it races HWCDC's ISR
+ * for the FIFO and drops bytes (drain(), SerialOut.cpp).
  */
 class SerialOut : public Print {
 public:
@@ -77,6 +79,11 @@ public:
     uint32_t highWater() const { return highWater_; }
 
     static const size_t RING_SIZE = 8192;
+#if defined(ARDUINO_ARCH_ESP32)
+    // HWCDC's TX ring, set before Serial.begin() (the core's default size). flush()
+    // knows that ring is empty when availableForWrite() reports all of it free.
+    static const size_t HWCDC_TX_BUFFER = 256;
+#endif
 
     // TinyUSB's tx-complete callback lands here (usbd task).
     void onTxComplete();
