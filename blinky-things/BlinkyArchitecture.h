@@ -60,7 +60,7 @@
   #include "comms/BleNus.h"
   #include "comms/RecordStream.h"
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-  #include "comms/BleAdvertiser.h"
+  #include "comms/Esp32BleNus.h"
   // No Wi-Fi: the unauthenticated TCP command server was removed until a real,
   // authenticated design lands (docs/NEXTGEN_ESP32S3_PLAN.md).
 #endif

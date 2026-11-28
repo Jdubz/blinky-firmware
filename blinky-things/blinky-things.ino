@@ -116,7 +116,6 @@ RecordStream recordStream;         // Phone record mode: raw PCM + analysis over
 #elif defined(BLINKY_PLATFORM_ESP32S3)
 #include "comms/Esp32BleNus.h"
 #include "hal/MemTelemetry.h"
-BleAdvertiser bleAdvertiser;       // BLE advertising broadcaster (sends fleet commands)
 Esp32BleNus esp32BleNus;           // BLE NUS peripheral (serial-over-BLE for fleet server)
 #endif
 
@@ -735,10 +734,11 @@ void setup() {
     SerialConsole::logDebug(F("BLE scanner initialized"));
   }  // bleReady
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-  // BLE on ESP32-S3 requires external NimBLE-Arduino v2.3.8+ (installed 2.4.0)
+  // BLE on ESP32-S3 requires external NimBLE-Arduino v2.3.8+ (pinned 2.5.2)
   // to fix NimBLE porting layer crash (arduino-esp32 #12357, #12362).
-  bleAdvertiser.begin();
-  console->setBleAdvertiser(&bleAdvertiser);
+  // No fleet broadcaster: BleAdvertiser's `ble broadcast` replaced the advertising data
+  // (dropping the NUS UUID and name) and held the loop ~150 ms, so it is off on the S3
+  // until fleet broadcast is redesigned (the S3 has no fleet scanner either).
   // NUS peripheral — bidirectional serial-over-BLE (same as nRF52840 BleNus), under the
   // nRF52840's name scheme; the hardware-unique part is the eFuse MAC (json info "sn").
   {
