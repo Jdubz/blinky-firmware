@@ -23,10 +23,20 @@
 #include "../hal/MallocLock.h"
 #include "../hal/hardware/Nrf52PwmLedStrip.h"  // ledTxStackFree (#14)
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-#include "../comms/BleAdvertiser.h"
 #include "../comms/Esp32BleNus.h"
 #include "../hal/MemTelemetry.h"
-#include "../hal/hardware/Esp32RmtLedStrip.h"  // ledTxStackFree (#14)
+#include "../hal/DefaultHal.h"                 // Esp32PdmMic: DMA overflows, `mic raw`
+#include "../hal/hardware/Esp32RmtLedStrip.h"  // ledTxStackFree (#14), ledTxErrors
+#endif
+
+// Audio lost since boot. The ESP32-S3 can also lose it before the mic ring: the I2S
+// driver drops whole DMA buffers when the loop falls behind, and those count too.
+#if defined(BLINKY_PLATFORM_ESP32S3)
+#define MIC_OVERRUNS() (AdaptiveMic::getOverrunCount() + DefaultHal::pdm().dmaOverflows())
+#define MIC_SAMPLES_LOST() (AdaptiveMic::getOverrunSamplesLost() + DefaultHal::pdm().dmaSamplesLost())
+#else
+#define MIC_OVERRUNS() AdaptiveMic::getOverrunCount()
+#define MIC_SAMPLES_LOST() AdaptiveMic::getOverrunSamplesLost()
 #endif
 
 extern DeviceConfig config;  // v28: Changed to non-const for runtime loading
@@ -96,6 +106,7 @@ void SerialConsole::setBleNus(BleNus* nus) {
 }
 #elif defined(BLINKY_PLATFORM_ESP32S3)
 void SerialConsole::setEsp32BleNus(Esp32BleNus* nus) {
+    esp32BleNus_ = nus;
     if (nus) {
         // Tee output to both USB Serial and BLE NUS
         out_.setSecondary(nus);  // Esp32BleNus is-a Print (writes to paced ring buffer)
@@ -584,9 +595,9 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
         // overrun events, and let any operator spot a device whose main
         // loop is falling behind the audio stream.
         out_.print(F(",\"audioOverruns\":"));
-        out_.print(AdaptiveMic::getOverrunCount());
+        out_.print(MIC_OVERRUNS());
         out_.print(F(",\"audioSamplesLost\":"));
-        out_.print(AdaptiveMic::getOverrunSamplesLost());
+        out_.print(MIC_SAMPLES_LOST());
         // Clipping telemetry: samples at int16 full scale since boot, and
         // total samples for the denominator. A nonzero clip rate means the
         // PDM path saturated (loud venue / too much hw gain).
@@ -735,6 +746,9 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
             out_.print(MemTelemetry::stackFreeBytes(nullptr));
             out_.print(F(",\"ledTxStackFree\":"));
             out_.print(Esp32RmtLedStrip::txStackFreeBytes());
+            // Frames the RMT refused (never reached the wire); must stay 0.
+            out_.print(F(",\"ledTxErrors\":"));
+            out_.print(Esp32RmtLedStrip::txErrors());
             MemTelemetry::HeapInfo h = MemTelemetry::heap();
             if (h.valid) {
                 out_.print(F(",\"heapTotal\":"));
@@ -1117,6 +1131,34 @@ bool SerialConsole::handleLedsCommand(const char* cmd) {
 
 // === AUDIO CONTROLLER STATUS ===
 bool SerialConsole::handleAudioStatusCommand(const char* cmd) {
+#ifdef BLINKY_PLATFORM_ESP32S3
+    if (strcmp(cmd, "mic raw") == 0) {
+        // The PDM front end as read (before the software gain), since the last call:
+        // DC offset (mean), level (RMS with and without DC), extremes. One JSON line.
+        Esp32PdmMic& pdm = DefaultHal::pdm();
+        const Esp32PdmMic::RawStats s = pdm.takeRawStats();
+        out_.print(F("{\"samples\":"));
+        out_.print(s.samples);
+        out_.print(F(",\"mean\":"));
+        out_.print(s.mean, 1);
+        out_.print(F(",\"rms\":"));
+        out_.print(s.rms, 1);
+        out_.print(F(",\"acRms\":"));
+        out_.print(s.acRms, 1);
+        out_.print(F(",\"min\":"));
+        out_.print(s.min);
+        out_.print(F(",\"max\":"));
+        out_.print(s.max);
+        out_.print(F(",\"gain\":"));
+        out_.print(pdm.softwareGain(), 2);
+        out_.print(F(",\"dmaOverflows\":"));
+        out_.print(pdm.dmaOverflows());
+        out_.print(F(",\"dmaSamplesLost\":"));
+        out_.print(pdm.dmaSamplesLost());
+        out_.println(F("}"));
+        return true;
+    }
+#endif
     if (strcmp(cmd, "music") == 0 || strcmp(cmd, "rhythm") == 0 || strcmp(cmd, "audio") == 0) {
         if (audioCtrl_) {
             const AudioControl& audio = audioCtrl_->getControl();
@@ -2070,7 +2112,7 @@ void SerialConsole::streamTick() {
             // frame, but audio was lost, so the timeline drifts. Replay
             // refuses label scoring when this rises during a capture.
             line.print(F(",\"ovr\":"));
-            line.print(AdaptiveMic::getOverrunCount());
+            line.print(MIC_OVERRUNS());
             line.print(F(",\"mel\":["));
             for (int i = 0; i < SpectralConstants::NUM_MEL_BANDS; i++) {
                 if (i > 0) line.print(',');
@@ -2573,46 +2615,25 @@ bool SerialConsole::handleBleCommand(const char* cmd) {
         return true;
     }
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-    if (*arg == '\0') {
-        // "ble" — show advertiser status
-        if (bleAdvertiser_) {
-            bleAdvertiser_->printDiagnostics(out_);
+    if (*arg == '\0' || strcmp(arg, "status") == 0 || strcmp(arg, "nus") == 0) {
+        // "ble" / "ble status" / "ble nus": NUS state and its loss counters
+        if (esp32BleNus_) {
+            esp32BleNus_->printDiagnostics(out_);
         } else {
-            out_.println(F("[BLE] Advertiser not initialized"));
+            out_.println(F("[BLE] NUS not initialized"));
         }
         return true;
     }
 
-    if (strcmp(arg, "status") == 0) {
-        if (bleAdvertiser_) {
-            bleAdvertiser_->printDiagnostics(out_);
-        } else {
-            out_.println(F("[BLE] Advertiser not initialized"));
-        }
+    if (strncmp(arg, "broadcast", 9) == 0) {
+        // Off on the S3 until fleet broadcast is redesigned: the old advertiser replaced
+        // the NUS advertising data and held the loop ~150 ms per packet.
+        out_.println(F("{\"error\":\"ble broadcast disabled on the ESP32-S3 until fleet broadcast is redesigned\"}"));
         return true;
     }
 
-    if (strncmp(arg, "broadcast ", 10) == 0) {
-        // "ble broadcast <payload>" — send a command to fleet
-        const char* payload = arg + 10;
-        while (*payload == ' ') payload++;
-        if (*payload == '\0') {
-            out_.println(F("Usage: ble broadcast <json_or_command>"));
-            return true;
-        }
-        if (!bleAdvertiser_) {
-            out_.println(F("[BLE] Advertiser not initialized"));
-            return true;
-        }
-        bool ok = bleAdvertiser_->broadcastCommand(payload);
-        if (ok) {
-            out_.print(F("[BLE] Broadcast sent: "));
-            out_.println(payload);
-        } else {
-            out_.println(F("[BLE] Broadcast failed"));
-        }
-        return true;
-    }
+    out_.println(F("Usage: ble [status|nus]"));
+    return true;
 #else
     if (*arg == '\0') {
         out_.println(F("[BLE] Not available on this platform"));

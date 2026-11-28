@@ -62,6 +62,10 @@ public:
     /// The transmit task's minimum free stack ever, in bytes (0 before the first begin()).
     static uint32_t txStackFreeBytes();
 
+    /// Frames rmt_transmit() refused since boot, all strips (json info ledTxErrors). Each
+    /// is a frame that never reached the wire.
+    static uint32_t txErrors() { return txErrors_; }
+
 private:
     static constexpr uint32_t RMT_RESOLUTION_HZ = 10000000;  // 0.1 us ticks
     static constexpr uint32_t RESET_US = 300;
@@ -87,7 +91,6 @@ private:
     bool dma_;
     bool begun_;
     bool metricsOwner_;
-    bool txErrorLogged_;
 
     // Shared between the loop (show), the transmit task and the done interrupt, under lock_.
     portMUX_TYPE lock_;
@@ -100,6 +103,12 @@ private:
 
     static Esp32RmtLedStrip* volatile strips_[MAX_STRIPS];
     static TaskHandle_t txTask_;
+
+    // Transmit failures: counted on the transmit task (it never prints: a write into
+    // SerialOut can wait for ring room and hold the wire), logged by show() on the loop.
+    static volatile uint32_t txErrors_;
+    static volatile int lastTxErr_;
+    static uint32_t txErrorsReported_;
 };
 
 #endif // BLINKY_PLATFORM_ESP32S3

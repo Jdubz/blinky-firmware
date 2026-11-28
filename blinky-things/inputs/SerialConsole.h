@@ -16,7 +16,6 @@ class ConfigStorage;
 class BleScanner;
 class BleNus;
 class RecordStream;
-class BleAdvertiser;
 class Esp32BleNus;
 class Fire;
 class Water;
@@ -232,7 +231,6 @@ public:
     void setResetReason(uint32_t resetReason) { resetReason_ = resetReason; }
     void setRecordStream(RecordStream* rec) { recordStream_ = rec; }
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-    void setBleAdvertiser(BleAdvertiser* adv) { bleAdvertiser_ = adv; }
     void setEsp32BleNus(Esp32BleNus* nus);
     // This boot's reset reason in nRF52840 RESETREAS bits (RebootFrequencyCounter maps
     // esp_reset_reason()), so json info "resetReason" reads the same on both platforms.
@@ -352,7 +350,7 @@ private:
     uint32_t resetReason_ = 0;
     RecordStream* recordStream_ = nullptr;
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-    BleAdvertiser* bleAdvertiser_ = nullptr;
+    Esp32BleNus* esp32BleNus_ = nullptr;
     uint32_t resetReason_ = 0;
 #endif
     ConfigStorage* configStorage_;
