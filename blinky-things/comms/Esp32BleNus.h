@@ -29,7 +29,7 @@ public:
     /// Register callback for received lines.
     void setLineCallback(LineCallback cb) { lineCallback_ = cb; }
 
-    // Print interface (buffered, drained in update())
+    // Print interface (buffered, drained in update(); discarded while no central is connected)
     size_t write(uint8_t c) override;
     size_t write(const uint8_t* data, size_t size) override;
 
@@ -39,12 +39,19 @@ public:
 private:
     friend class NusServerCallbacks;
     friend class NusRxCallbacks;
+    friend class NusTxCallbacks;
 
-    void onConnect(uint16_t connId);
-    void onDisconnect(uint16_t connId);
+    // NimBLE host task: these only update state and counters. Nothing prints from that
+    // task (a write into SerialOut can wait for ring room and stall the BLE host);
+    // update() reports the changes from the loop task.
+    void onConnect(uint16_t connHandle);
+    void onDisconnect(int reason);
+    void onSubscribe(uint16_t subValue);
     void onRxData(const uint8_t* data, size_t len);
+
     void drainTxBuffer();
     void runQueuedCommands();
+    void reportEvents();
 
     NimBLEServer* server_ = nullptr;
     NimBLECharacteristic* txChar_ = nullptr;  // Notify (device → central)
@@ -68,13 +75,33 @@ private:
     volatile uint32_t cmdDropped_ = 0;
     uint32_t cmdDroppedReported_ = 0;
 
-    // TX ring buffer
+    // TX ring buffer: write() (loop task) produces, drainTxBuffer() (loop task) consumes,
+    // onDisconnect() (host task) clears it; all under s_txMux. txGen_ counts clears, so a
+    // chunk sent while the ring was cleared isn't committed against the new contents.
     static const size_t TX_BUF_SIZE = 4096;
     uint8_t txBuf_[TX_BUF_SIZE];
     volatile size_t txHead_ = 0;
     volatile size_t txTail_ = 0;
+    volatile uint32_t txGen_ = 0;
 
-    bool connected_ = false;
-    uint16_t mtu_ = 20;
+    volatile bool connected_ = false;
+    volatile bool subscribed_ = false;        // central enabled TX notifications
+    volatile uint16_t connHandle_ = 0xFFFF;   // BLE_HS_CONN_HANDLE_NONE
+    volatile uint16_t mtu_ = 20;
     uint32_t linesRx_ = 0;
+    uint32_t linesTx_ = 0;
+
+    // Losses, monotonic from boot (`ble` diagnostics):
+    uint32_t txBytesDropped_ = 0;             // write() found the ring full: bytes lost
+    bool txDropLogged_ = false;
+    uint32_t notifyFailed_ = 0;               // notify() refused (e.g. no mbufs); retried, not lost
+    volatile uint32_t rxTruncated_ = 0;       // RX bytes cut: line longer than LINE_BUF_SIZE - 1
+    uint32_t rxTruncatedReported_ = 0;
+
+    // Host-task events, reported by update() on the loop task.
+    volatile uint32_t connects_ = 0;
+    volatile uint32_t disconnects_ = 0;
+    volatile int lastDisconnectReason_ = 0;
+    uint32_t connectsReported_ = 0;
+    uint32_t disconnectsReported_ = 0;
 };

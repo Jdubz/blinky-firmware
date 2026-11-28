@@ -4,6 +4,7 @@
 #ifdef BLINKY_PLATFORM_ESP32S3
 
 #include "../interfaces/IPdmMic.h"
+#include <driver/i2s_common.h>
 
 /**
  * Esp32PdmMic - IPdmMic implementation for XIAO ESP32-S3 Sense
@@ -28,6 +29,15 @@
  *   poll() is called once per frame from AdaptiveMic::update(). It drains
  *   the I2S DMA ring buffer and fires the stored callback.
  *
+ * Nothing is lost silently: when the loop falls behind by more than the DMA ring
+ * (6 x 240 samples, 90 ms at 16 kHz), the driver drops the oldest DMA buffer and
+ * calls on_recv_q_ovf; those buffers are counted (dmaOverflows / dmaSamplesLost) and
+ * json info adds them to audioOverruns / audioSamplesLost.
+ *
+ * Raw statistics (`mic raw`): mean, RMS, min and max of the samples as read, before
+ * the software gain, since the last call. They show the front end itself (DC offset,
+ * level in silence) with no gain or analysis in the way.
+ *
  * Hardware: MSM381ACT PDM mic, CLK=GPIO42, DATA=GPIO41
  */
 class Esp32PdmMic : public IPdmMic {
@@ -47,12 +57,42 @@ public:
     // All four capability queries (hasHardwareGain=false, min=0, max=80, step=1.0)
     // match the IPdmMic defaults, so no overrides are needed here.
 
+    // I2S DMA buffers dropped since boot (the loop didn't read in time), and their samples.
+    uint32_t dmaOverflows() const { return dmaOverflows_; }
+    uint32_t dmaSamplesLost() const { return dmaBytesLost_ / (uint32_t)sizeof(int16_t); }
+
+    struct RawStats {
+        uint32_t samples;
+        float mean;     // DC offset, in raw counts
+        float rms;      // including DC
+        float acRms;    // DC removed
+        int16_t min;
+        int16_t max;
+    };
+    // Statistics of the raw samples since the previous call (at most the last 10 minutes),
+    // then reset. Loop task only.
+    RawStats takeRawStats();
+    float softwareGain() const { return softwareGain_; }
+
 private:
     static constexpr int STAGING_SIZE = 512;   // samples (1024 bytes)
     ReceiveCallback callback_     = nullptr;
     int16_t         staging_[STAGING_SIZE];
     int             stagingCount_ = 0;
     float           softwareGain_ = 1.0f;      // linear; set by setGain()
+
+    // Written by the I2S ISR (on_recv_q_ovf), read by the loop.
+    volatile uint32_t dmaOverflows_ = 0;
+    volatile uint32_t dmaBytesLost_ = 0;
+    static bool onRecvQueueOverflow(i2s_chan_handle_t, i2s_event_data_t* event, void* ctx);
+
+    // Raw statistics accumulated by poll() (loop task).
+    static constexpr uint32_t RAW_WINDOW_MAX_SAMPLES = 16000u * 600u;
+    uint32_t rawCount_ = 0;
+    int64_t  rawSum_   = 0;
+    uint64_t rawSumSq_ = 0;
+    int16_t  rawMin_   = 32767;
+    int16_t  rawMax_   = -32768;
 };
 
 #endif // BLINKY_PLATFORM_ESP32S3
