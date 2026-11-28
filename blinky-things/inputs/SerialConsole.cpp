@@ -492,15 +492,21 @@ bool SerialConsole::handleSpecialCommand(const char* cmd) {
 
 #ifdef BLINKY_PLATFORM_ESP32S3
 static void printJsonString(Print& out, const char* s) {
-    out.print('"');
+    // Quote and backslash as hex, not char literals: tools/validate_syntax.py strips
+    // string literals before char literals, so a quote char literal unbalances its count.
+    out.print(F("\""));
     for (; *s; s++) {
-        const char c = *s;
-        if (c == '"' || c == '\\') { out.print('\\'); out.print(c); }
-        else if (c == '\n') out.print(F("\\n"));
-        else if (static_cast<unsigned char>(c) < 0x20) out.print(' ');
-        else out.print(c);
+        const unsigned char c = static_cast<unsigned char>(*s);
+        if (c == 0x22 || c == 0x5C) {  // quote, backslash: escaped
+            out.print(F("\\"));
+            out.print(static_cast<char>(c));
+        } else if (c < 0x20) {
+            out.print(F(" "));  // control characters (the reason's newlines) as spaces
+        } else {
+            out.print(static_cast<char>(c));
+        }
     }
-    out.print('"');
+    out.print(F("\""));
 }
 
 static void printHex32(Print& out, uint32_t v) {
