@@ -26,7 +26,9 @@
  * DC offset (a first-order DC blocker, 20 Hz corner) before the gain (#108).
  *
  * Gain: No hardware PDM gain register on ESP32-S3. setGain() applies a software
- * linear multiplier to PCM samples in poll(). Does NOT improve SNR.
+ * linear multiplier to PCM samples in poll(). Does NOT improve SNR. The platform
+ * default is unity (Platform::Microphone::DEFAULT_GAIN = 0): at unity the S3's level
+ * matches the nRF52840's for the same sound (PlatformConstants.h has the measurement).
  *
  * Polling model (vs nRF52 interrupt model):
  *   poll() is called once per frame from AdaptiveMic::update(). It drains

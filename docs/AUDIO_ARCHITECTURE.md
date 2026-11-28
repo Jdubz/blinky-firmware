@@ -16,7 +16,7 @@ AudioTracker turns the microphone into one `AudioControl` struct that the genera
 
 **Onset detection:** the task is drum hits (kicks and snares). On devices: SuperFlux (Böck & Widmer, DAFx-13) through the online peak picker of Böck, Krebs & Schedl (ISMIR 2012) (`BLINKY_ONSET_NN_ENABLED=0`). The NN path (FrameOnsetNN through the same picker) is kept only in the host NN harness; it is shelved on the nRF52840 (a tie goes to flux; blinky_time [`docs/ML_IMPROVEMENT_PLAN.md`](https://github.com/Jdubz/blinky_time/blob/master/docs/ML_IMPROVEMENT_PLAN.md), 2026-11-03). NN feasibility is now an ESP32-S3 question (`docs/NEXTGEN_ESP32S3_PLAN.md`). See "Onset Detection" below.
 
-**AGC:** Removed (v72). Hardware gain is fixed at the platform value (`Platform::Microphone::DEFAULT_GAIN`: nRF52840 = 32, ESP32-S3 = 30). Window/range normalization is the only dynamic-range system. There is no noise gate (removed again 2026-10-20).
+**AGC:** Removed (v72). Hardware gain is fixed at the platform value (`Platform::Microphone::DEFAULT_GAIN`: nRF52840 = 32, i.e. GAINL -4 dB; ESP32-S3 = 0, a unity software gain, which puts the S3 at the nRF52840's level for the same sound). Window/range normalization is the only dynamic-range system. There is no noise gate (removed again 2026-10-20).
 
 **How it's measured:** `tests/tracker/` runs the real tracker code on edm/ audio at simulated loop rates. Hit metrics: kick/snare recall (±50 / ±30 ms), on-drum share and drum F against the cleaned drum labels (the CI corpus gate). Consistency: `rep` / `repS`. Rhythm: `lock` (phase consistency at strong onsets), `worst20s`, `bpm`. See `tests/tracker/README.md`.
 
@@ -406,11 +406,11 @@ On XIAO ESP32-S3 Sense, the PDM microphone is wired to GPIO42 (CLK) and GPIO41 (
 
 ### DC offset (Esp32PdmMic, #108)
 
-The ESP32-S3's PDM-to-PCM filter has no high-pass (`SOC_I2S_SUPPORTS_PDM_RX_HP_FILTER` is unset for the S3; the chips that have one enable it by default at 35.5 Hz), so its PCM carries the front end's DC offset. On the box's XIAO ESP32-S3 Sense, `mic raw` read a mean of +1260 counts against about 40 counts RMS of room noise. The 30 dB software gain turned that DC into about 39,800, past full scale, so 99.96% of samples clipped in silence and the level read 1.0. `poll()` now runs a first-order DC blocker, `y[n] = x[n] - x[n-1] + R*y[n-1]` with `R = 1 - 2*pi*fc/fs` (J. O. Smith, *Introduction to Digital Filters*, "DC blocker"), before the gain. Its corner is 20 Hz rather than Espressif's 35.5 Hz default, because only DC has to go, kick fundamentals start around 40-50 Hz, and the nRF52840 chain has no high-pass at all.
+The ESP32-S3's PDM-to-PCM filter has no high-pass (`SOC_I2S_SUPPORTS_PDM_RX_HP_FILTER` is unset for the S3; the chips that have one enable it by default at 35.5 Hz), so its PCM carries the front end's DC offset. On the box's XIAO ESP32-S3 Sense, `mic raw` read a mean of +1260 counts against about 40 counts RMS of room noise. The then 30 dB software gain turned that DC into about 39,800, past full scale, so 99.96% of samples clipped in silence and the level read 1.0. `poll()` now runs a first-order DC blocker, `y[n] = x[n] - x[n-1] + R*y[n-1]` with `R = 1 - 2*pi*fc/fs` (J. O. Smith, *Introduction to Digital Filters*, "DC blocker"), before the gain. Its corner is 20 Hz rather than Espressif's 35.5 Hz default, because only DC has to go, kick fundamentals start around 40-50 Hz, and the nRF52840 chain has no high-pass at all. The gain itself is now unity (0 dB): at unity the S3 reads within 2 dB of the nRF52840 for the same sound, where 30 dB read 28-32 dB hotter and still clipped loud sound (`hal/PlatformConstants.h`).
 
 ### Software Gain
 
-ESP32-S3 has no hardware PDM gain register. `setGain()` applies a software linear multiplier to PCM samples in `poll()`. The firmware uses a fixed gain of 30 (vs nRF52840's hardware gain of 32).
+ESP32-S3 has no hardware PDM gain register. `setGain()` applies a software linear multiplier to PCM samples in `poll()`. The firmware uses unity gain (`DEFAULT_GAIN = 0`), which matches the nRF52840's level (hardware gain 32) for the same sound; see `hal/PlatformConstants.h`.
 
 ---
 
