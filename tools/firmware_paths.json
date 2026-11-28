@@ -20,6 +20,7 @@
     "scripts/arduino_env.sh",
     "scripts/gen_version.sh",
     "scripts/firmware_fingerprint.sh",
+    ".github/workflows/firmware-build.yml",
     ".github/workflows/staging-build.yml",
     ".github/workflows/release.yml"
   ],

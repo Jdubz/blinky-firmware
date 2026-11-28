@@ -55,7 +55,7 @@ jobs:
         # runs the trackers.
         git diff --name-only --no-renames "$range" > changed.txt
         echo "changed ($range):"; cat changed.txt
-        # The ESP32-S3 compile runs when a firmware path changed: tools/firmware_paths.json
+        # The ESP32-S3 build runs when a firmware path changed: tools/firmware_paths.json
         # (the list the box's staging runner and release.yml judge by; a path ending in / is a
         # prefix), plus this workflow.
         fw=$(python3 - <<'PY'
@@ -94,74 +94,57 @@ jobs:
           echo "nothing the tracker harnesses build or read changed: they skip"
         fi
 
+  # Every target's build (.github/workflows/firmware-build.yml: a matrix from tools/targets/,
+  # scripts/build.sh --target <id> --build 0 under each target's pinned toolchain, then the
+  # release validators on the image). A target with "pr_compile": "firmware_change" (the
+  # ESP32-S3) builds only when a firmware path changed (job `changes`); it builds if that job
+  # failed, so a broken diff can't skip it. Heavy: skipped on a draft PR (see `on:`).
+  firmware:
+    name: Firmware
+    needs: changes
+    if: ${{ always() && github.event.pull_request.draft != true }}
+    uses: ./.github/workflows/firmware-build.yml
+    with:
+      ref: ${{ github.sha }}
+      mode: check
+      firmware-changed: ${{ needs.changes.result != 'success' || needs.changes.outputs.firmware == 'true' }}
+
+  # The required checks keep their names: a check from a called workflow is named
+  # "Firmware / Build (<label>)", so these jobs report one target's leg each
+  # (scripts/ci_build_leg.sh). A target the build left out on purpose passes.
   compile:
     name: Compile Firmware
+    needs: firmware
+    if: ${{ always() && github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
-    # Heavy: skipped on a draft PR (see `on:`).
-    if: ${{ github.event.pull_request.draft != true }}
-
+    permissions:
+      contents: read
+      actions: read   # this run's jobs
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v5
+    - uses: actions/checkout@v5
+    - name: nRF52840 build
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BUILD_RESULT: ${{ needs.firmware.result }}
+        PLANNED: ${{ needs.firmware.outputs.targets }}
+      run: bash scripts/ci_build_leg.sh nrf52840 nRF52840
 
-    - name: Setup Arduino CLI
-      uses: arduino/setup-arduino-cli@v2
-      with:
-        version: 1.3.1   # = tools/targets/*.json arduino_cli
-
-    - name: Setup Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.11'
-
-    # The pinned, isolated toolchain (scripts/setup_toolchain.sh, #252), the
-    # same one release builds and every workstation use, so this check
-    # compiles exactly what devices run.
-    - name: Install pinned toolchain
-      run: |
-        pip install adafruit-nrfutil
-        bash scripts/setup_toolchain.sh
-
-    - name: Compile sketch (scripts/build.sh, as releases do)
-      run: bash scripts/build.sh --build 0
-
-  # The XIAO ESP32-S3 build (next gen, #50; docs/NEXTGEN_ESP32S3_PLAN.md) under its own
-  # pinned toolchain (tools/targets/esp32s3.json, .arduino-esp32s3), so the S3
-  # branches can't rot again. Only when a firmware path changed (job `changes`); runs if
-  # that job failed, so a broken diff can't skip it. The image checks are the release's
-  # (firmware_release.py check-esp32s3).
   compile-esp32s3:
     name: Compile Firmware (ESP32-S3)
+    needs: firmware
+    if: ${{ always() && github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
-    needs: changes
-    # Heavy: skipped on a draft PR (see `on:`).
-    if: ${{ always() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.firmware == 'true') }}
-
+    permissions:
+      contents: read
+      actions: read   # this run's jobs
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v5
-
-    - name: Setup Arduino CLI
-      uses: arduino/setup-arduino-cli@v2
-      with:
-        version: 1.3.1   # = tools/targets/*.json arduino_cli
-
-    - name: Setup Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.11'
-
-    # ~1 min (a cache of the installed toolchain took as long to restore).
-    - name: Install pinned ESP32-S3 toolchain
-      run: bash scripts/setup_toolchain.sh --target esp32s3
-
-    - name: Compile sketch (scripts/build.sh --target esp32s3, as releases do)
-      run: bash scripts/build.sh --target esp32s3 --build 0
-
-    - name: Image checks (the release validator)
-      run: |
-        v=$(sed -n 's/^#define FIRMWARE_VERSION "\(.*\)"$/\1/p' blinky-things/types/Version.h)
-        python tools/firmware_release.py check-esp32s3 --dir /tmp/blinky-build-esp32s3 --version "$v"
+    - uses: actions/checkout@v5
+    - name: ESP32-S3 build
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BUILD_RESULT: ${{ needs.firmware.result }}
+        PLANNED: ${{ needs.firmware.outputs.targets }}
+      run: bash scripts/ci_build_leg.sh esp32s3 ESP32-S3
 
   cppcheck:
     name: Static Analysis (cppcheck)

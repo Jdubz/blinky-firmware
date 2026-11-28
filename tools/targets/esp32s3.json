@@ -43,5 +43,6 @@
   "validators": ["esp32s3_image"],
   "fingerprint": ["merged"],
   "upload": "none",
-  "signed_ota": false
+  "signed_ota": false,
+  "pr_compile": "firmware_change"
 }
