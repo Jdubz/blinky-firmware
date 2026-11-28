@@ -39,7 +39,6 @@ eval "$(printf '%s' "$_blinky_env" | tr -d '\r')"
 unset _blinky_env
 
 BLINKY_ARDUINO_DIR="$BLINKY_ROOT/$BLINKY_ARDUINO_DIR_REL"
-BLINKY_TARGET_JSON="$BLINKY_ROOT/tools/targets/$BLINKY_TARGET.json"
 BLINKY_ARDUINO_PACKAGES="$BLINKY_ARDUINO_DIR/data/packages"
 BLINKY_ARDUINO_LIBRARIES="$BLINKY_ARDUINO_DIR/user/libraries"
 

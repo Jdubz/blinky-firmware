@@ -43,8 +43,9 @@ nRF52840 names only, and blinky-server tells the boards apart by `json info`
 "platform" and checks the image bytes.
 
 CLI:
-  firmware_release.py package --hex H --build N --sha SHA --out DIR [--esp32s3-dir D]
-  firmware_release.py check-esp32s3 --dir D --version V   (the S3 image checks alone)
+  firmware_release.py package --target nrf52840=DIR [--target esp32s3=DIR] --build N --sha SHA --out DIR [--dev]
+  firmware_release.py package --hex H --libraries-json L [--toolchain-json T] ...   (the nRF52840 file by file)
+  firmware_release.py check --target ID --dir D --version V   (a target's validators alone)
   firmware_release.py download [--tag bN] [--out DIR]   (default: latest stable)
   firmware_release.py latest-stable
   firmware_release.py mirror --out DIR [--keep N]   (stable releases for the web flasher)
@@ -52,6 +53,11 @@ CLI:
   firmware_release.py verify-signed --tag bN         (signature check, no key needed)
   firmware_release.py is-test-device <device_id>
   firmware_release.py download-staging --sha SHA [--out DIR]   (staging build, test devices only)
+
+Targets: what each build outputs, the release asset names, and which validators check it
+come from its file, tools/targets/<id>.json (tools/build_targets.py). The validators are
+the registry VALIDATORS below; the primary target (nrf52840) gives the manifest its
+top-level toolchain and libraries, and every other target a block under its id.
 
 Every failure exits non-zero with a message; nothing falls back silently.
 """
@@ -67,6 +73,8 @@ import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tools"))
+import build_targets  # noqa: E402  (tools/targets/<id>.json)
 TEST_DEVICES = REPO / "devices" / "test_devices.json"
 TAG_RE = re.compile(r"^b(\d+)$")
 
@@ -161,6 +169,8 @@ def require_test_device(device_id, what):
 
 # ---------------------------------------------------------------- ESP32-S3 ---
 
+# The esp32s3_image validator's knowledge of the chip and the pinned partition table. The
+# build output names and the release asset names come from tools/targets/esp32s3.json.
 ESP32S3 = "esp32s3"
 ESP_IMAGE_MAGIC = 0xE9
 ESP_CHIP_ID_ESP32S3 = 9          # esp_image_header_t.chip_id (ESP-IDF esp_app_format.h)
@@ -168,7 +178,7 @@ ESP32S3_FLASH_SIZE = 8 * 1024 * 1024
 ESP32S3_PARTITION_TABLE = 0x8000
 PARTITION_MAGIC = b"\xAA\x50"
 PARTITION_MD5_MAGIC = b"\xEB\xEB"
-# The default_8MB table (tools/firmware_toolchain_esp32s3.json): (type, subtype) -> (offset, size).
+# The default_8MB table (PartitionScheme in tools/targets/esp32s3.json): (type, subtype) -> (offset, size).
 ESP32S3_LAYOUT = {
     "nvs": ((0x01, 0x02), 0x9000, 0x5000),
     "otadata": ((0x01, 0x00), 0xE000, 0x2000),
@@ -177,14 +187,6 @@ ESP32S3_LAYOUT = {
 }
 ESP32S3_APP_OFFSET = ESP32S3_LAYOUT["app0"][1]
 ESP32S3_APP_SLOT = ESP32S3_LAYOUT["app0"][2]
-# arduino-cli's output names (scripts/build.sh --esp32 -> /tmp/blinky-build-esp32s3).
-ESP32S3_BUILD_MERGED = "blinky-things.ino.merged.bin"
-ESP32S3_BUILD_APP = "blinky-things.ino.bin"
-
-
-def esp32s3_names(build):
-    """(full flash image, app image) release asset names for build N."""
-    return f"blinky-things-b{build}-esp32s3.bin", f"blinky-things-b{build}-esp32s3.app.bin"
 
 
 def _esp_image_chip(data, what):
@@ -240,20 +242,106 @@ def validate_esp32s3(merged, app, version):
         raise ReleaseError(f"app image does not carry version {version!r}")
 
 
-def package_esp32s3(build_dir, build, version, out_dir):
-    """Validate an ESP32-S3 build and copy its two images into out_dir. Returns their paths."""
-    build_dir = Path(build_dir)
-    merged_src = build_dir / ESP32S3_BUILD_MERGED
-    app_src = build_dir / ESP32S3_BUILD_APP
-    for p in (merged_src, app_src):
+# -------------------------------------------------------------- validators ---
+#
+# Each target file (tools/targets/<id>.json) names its validators. A validator gets the
+# target's files by key (its "outputs", plus whatever an earlier validator derived), checks
+# them, and returns the files it derives (the UF2 from the hex). It may also describe the
+# target's block in the manifest, given the release asset name of each file key: a target
+# other than the primary (nrf52840) gets a block under its id, as the ESP32-S3 always has.
+
+def _validate_nrf52840_hex(files, version, work):
+    """The hex through the deploy paths' validators (tools/uf2_upload.py), strict: the hex
+    safety check must actually run (uf2_upload.validate_hex skips it with a warning when
+    pre_upload_check can't be imported). Derives the UF2, validated too."""
+    sys.path.insert(0, str(REPO / "tools"))
+    import pre_upload_check  # noqa: F401  (must import: no skipped safety check)
+    import uf2_upload
+
+    if not uf2_upload.validate_hex(Path(files["hex"])):
+        raise ReleaseError("hex failed safety validation")
+    uf2 = uf2_upload.convert_to_uf2(Path(files["hex"]), Path(work))
+    if not uf2_upload.validate_uf2(uf2):
+        raise ReleaseError("UF2 failed safety validation")
+    return {"uf2": Path(uf2)}
+
+
+def _validate_esp32s3_image(files, version, work):
+    validate_esp32s3(Path(files["merged"]).read_bytes(), Path(files["app"]).read_bytes(), version)
+    return {}
+
+
+def _esp32s3_block(names):
+    nvs = ESP32S3_LAYOUT["nvs"]
+    return {
+        "image": names["merged"],          # full flash image, written at image_offset
+        "image_offset": 0,
+        "app": names["app"],               # the app alone, for ota_0 at app_offset
+        "app_offset": ESP32S3_APP_OFFSET,
+        "chip": ESP32S3,
+        "flash_size": ESP32S3_FLASH_SIZE,
+        "partitions": "default_8MB",
+        "nvs": {"offset": nvs[1], "size": nvs[2]},  # settings + device config live here
+    }
+
+
+# name -> (check(files, version, workdir) -> derived files, manifest block(names) or None)
+VALIDATORS = {
+    "nrf52840_hex": (_validate_nrf52840_hex, None),
+    "esp32s3_image": (_validate_esp32s3_image, _esp32s3_block),
+}
+
+
+def _target(target_id):
+    try:
+        return build_targets.load(target_id)
+    except build_targets.TargetError as e:
+        raise ReleaseError(str(e)) from None
+
+
+def output_files(target, build_dir):
+    """The target's build outputs ("outputs" in its file) in build_dir, which must exist."""
+    files = {k: Path(build_dir) / name for k, name in target["outputs"].items()}
+    for p in files.values():
         if not p.exists():
-            raise ReleaseError(f"ESP32-S3 build output missing: {p}")
-    validate_esp32s3(merged_src.read_bytes(), app_src.read_bytes(), version)
-    merged_name, app_name = esp32s3_names(build)
-    merged_out, app_out = Path(out_dir) / merged_name, Path(out_dir) / app_name
-    shutil.copyfile(merged_src, merged_out)
-    shutil.copyfile(app_src, app_out)
-    return merged_out, app_out
+            raise ReleaseError(f"{target['label']} build output missing: {p}")
+    return files
+
+
+def check_target(target, files, version, work):
+    """Run the target's validators. Returns (every file by key, manifest block or None)."""
+    files = dict(files)
+    block = None
+    for name in target["validators"]:
+        if name not in VALIDATORS:
+            raise ReleaseError(f"{target['id']}: unknown validator {name!r} (known: {', '.join(VALIDATORS)})")
+        check, describe = VALIDATORS[name]
+        files.update(check(files, version, work))
+        if describe is not None:
+            block = describe
+    return files, block
+
+
+def artifact_names(target, build):
+    """{file key: release asset name} for build N ("artifacts" in the target's file)."""
+    return {a["from"]: a["name"].replace("{N}", str(build)) for a in target["artifacts"]}
+
+
+def read_build_record(target, build_dir, version):
+    """build.json, written by scripts/build.sh next to the outputs: the target, the version the
+    compile stamped (it must be the manifest's) and the toolchain the manifest records."""
+    p = Path(build_dir) / "build.json"
+    if not p.exists():
+        raise ReleaseError(f"{p} missing: not a scripts/build.sh output")
+    rec = json.loads(p.read_text(encoding="utf-8"))
+    if rec.get("target") != target["id"]:
+        raise ReleaseError(f"{p}: built for {rec.get('target')!r}, not {target['id']!r}")
+    if rec.get("version") != version:
+        raise ReleaseError(f"{p}: the firmware was stamped {rec.get('version')!r}, "
+                           f"but this package is {version!r}")
+    if not isinstance(rec.get("toolchain"), dict):
+        raise ReleaseError(f"{p}: no toolchain")
+    return rec
 
 
 # ---------------------------------------------------------------- package ---
@@ -267,62 +355,53 @@ def release_pubkey_from_firmware():
     return m.group(1)
 
 
-def package(hex_path, build, sha, out_dir, toolchain, libraries=None, dev=False,
-            esp32s3_dir=None, esp32s3_toolchain=None, esp32s3_libraries=None):
-    """Validate a compiled hex and write release assets + manifest into out_dir.
+def package_version(build, sha, dev):
+    """``dev``: a ``scripts/build.sh --dev`` build (the staging build, CI on every push to
+    staging): version ``b<N>-dev-<sha8>``, as gen_version.sh stamps it. Test devices only."""
+    return f"b{build}-dev-{sha[:8]}" if dev else f"b{build}-{sha[:8]}"
 
-    ``dev``: a ``scripts/build.sh --dev`` hex (the staging build, CI on every push to
-    staging): version ``b<N>-dev-<sha8>``, as gen_version.sh stamps it. Test devices only.
 
-    Same validators the deploy paths run (tools/uf2_upload.py), but strict:
-    the hex safety check must actually run (uf2_upload.validate_hex skips it
-    with a warning when pre_upload_check can't be imported).
+def package(builds, build, sha, out_dir, dev=False):
+    """Validate each target's build and write the release assets + manifest into out_dir.
 
-    ``esp32s3_dir``: an ESP32-S3 build's output (scripts/build.sh --esp32), packaged
-    next to the nRF52840 files (validate_esp32s3()), with its toolchain and libraries.
+    ``builds``: {target id: {"files": {key: path}, "toolchain": dict, "libraries": list}}, the
+    files keyed as the target's "outputs". The primary target (nrf52840) is required: its
+    toolchain and libraries are the manifest's top-level ones, and every other target gets a
+    block under its id (its validator's description, then toolchain and libraries). Targets,
+    their files and platforms are listed in tools/targets order, primary first, so the manifest
+    and asset names are exactly what blinky_time's server and flasher read.
 
     A candidate is NOT signed for OTA here: see sign_release().
     """
-    sys.path.insert(0, str(REPO / "tools"))
-    import pre_upload_check  # noqa: F401  (must import: no skipped safety check)
-    import uf2_upload
-
-    hex_path = Path(hex_path)
+    if build_targets.PRIMARY not in builds:
+        raise ReleaseError(f"no {build_targets.PRIMARY} build: the manifest's primary target is required")
+    unknown = sorted(set(builds) - set(build_targets.ids()))
+    if unknown:
+        raise ReleaseError(f"unknown targets {unknown}")
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    if not uf2_upload.validate_hex(hex_path):
-        raise ReleaseError("hex failed safety validation")
+    version = package_version(build, sha, dev)
+
+    files, platforms, blocks = [], [], {}
     with tempfile.TemporaryDirectory() as tmp:
-        uf2_tmp = uf2_upload.convert_to_uf2(hex_path, Path(tmp))
-        if not uf2_upload.validate_uf2(uf2_tmp):
-            raise ReleaseError("UF2 failed safety validation")
-        hex_out = out_dir / f"blinky-things-b{build}.hex"
-        uf2_out = out_dir / f"blinky-things-b{build}.uf2"
-        shutil.copyfile(hex_path, hex_out)
-        shutil.copyfile(uf2_tmp, uf2_out)
+        for tid in [i for i in build_targets.ids() if i in builds]:
+            target, b = _target(tid), builds[tid]
+            work = Path(tmp) / tid
+            work.mkdir()
+            have, describe = check_target(target, b["files"], version, work)
+            names = artifact_names(target, build)
+            for key, name in names.items():
+                if key not in have:
+                    raise ReleaseError(f"{tid}: artifact {name} comes from {key!r}, which nothing produced")
+                dst = out_dir / name
+                shutil.copyfile(have[key], dst)
+                files.append(dst)
+            platforms.append(tid)
+            if tid != build_targets.PRIMARY:
+                blocks[tid] = {**(describe(names) if describe else {}),
+                               "toolchain": b["toolchain"], "libraries": b["libraries"]}
 
-    version = f"b{build}-dev-{sha[:8]}" if dev else f"b{build}-{sha[:8]}"
-    files = [hex_out, uf2_out]
-    platforms = ["nrf52840"]
-    esp = None
-    if esp32s3_dir is not None:
-        merged_out, app_out = package_esp32s3(esp32s3_dir, build, version, out_dir)
-        files += [merged_out, app_out]
-        platforms.append(ESP32S3)
-        nvs = ESP32S3_LAYOUT["nvs"]
-        esp = {
-            "image": merged_out.name,          # full flash image, written at image_offset
-            "image_offset": 0,
-            "app": app_out.name,               # the app alone, for ota_0 at app_offset
-            "app_offset": ESP32S3_APP_OFFSET,
-            "chip": ESP32S3,
-            "flash_size": ESP32S3_FLASH_SIZE,
-            "partitions": "default_8MB",
-            "nvs": {"offset": nvs[1], "size": nvs[2]},  # settings + device config live here
-            "toolchain": esp32s3_toolchain,
-            "libraries": esp32s3_libraries,
-        }
-
+    primary = builds[build_targets.PRIMARY]
     manifest = {
         "build": int(build),
         "version": version,
@@ -330,15 +409,23 @@ def package(hex_path, build, sha, out_dir, toolchain, libraries=None, dev=False,
         "git_sha": sha,
         "files": {p.name: sha256(p) for p in files},
         "platforms": platforms,
-        "toolchain": toolchain,
+        "toolchain": primary["toolchain"],
         # Libraries the compile actually resolved (tools/check_build_libs.py, #252).
-        "libraries": libraries,
+        "libraries": primary["libraries"],
         **storage_versions(),
+        **blocks,
     }
-    if esp is not None:
-        manifest[ESP32S3] = esp
     (out_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
+
+
+def build_from_dir(target_id, build_dir, version):
+    """A target's entry for package(): scripts/build.sh's output directory (the outputs,
+    libraries.json and build.json)."""
+    target = _target(target_id)
+    rec = read_build_record(target, build_dir, version)
+    libs = json.loads((Path(build_dir) / "libraries.json").read_text(encoding="utf-8"))
+    return {"files": output_files(target, build_dir), "toolchain": rec["toolchain"], "libraries": libs}
 
 
 # --------------------------------------------------------------- download ---
@@ -667,19 +754,25 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("package")
-    p.add_argument("--hex", required=True)
+    p.add_argument("--target", action="append", default=[], metavar="ID=DIR",
+                   help="a target's scripts/build.sh output directory (outputs, libraries.json, "
+                        "build.json); repeat for each target (tools/targets/<id>.json)")
+    p.add_argument("--hex", help="the nRF52840 hex, file by file (with --libraries-json, "
+                                 "--toolchain-json) instead of --target nrf52840=DIR")
     p.add_argument("--build", required=True, type=int)
     p.add_argument("--sha", required=True)
     p.add_argument("--out", required=True)
-    p.add_argument("--toolchain-json", default="{}", help="toolchain versions as JSON")
-    p.add_argument("--libraries-json", required=True,
-                   help="libraries.json written by scripts/build.sh (resolved library set)")
+    p.add_argument("--toolchain-json", default="{}", help="with --hex: the toolchain versions as JSON")
+    p.add_argument("--libraries-json",
+                   help="with --hex: libraries.json written by scripts/build.sh (resolved library set)")
     p.add_argument("--dev", action="store_true",
-                   help="a scripts/build.sh --dev hex: version b<N>-dev-<sha8> (staging, test devices only)")
-    p.add_argument("--esp32s3-dir", help="ESP32-S3 build output (scripts/build.sh --esp32) to package too")
-    p.add_argument("--esp32s3-toolchain-json", default="{}", help="the ESP32-S3 toolchain versions as JSON")
-    ce = sub.add_parser("check-esp32s3")
-    ce.add_argument("--dir", required=True, help="ESP32-S3 build output (scripts/build.sh --esp32)")
+                   help="scripts/build.sh --dev builds: version b<N>-dev-<sha8> (staging, test devices only)")
+    ck = sub.add_parser("check", help="a target's validators on its build output, nothing written")
+    ck.add_argument("--target", required=True, help="tools/targets/<id>.json")
+    ck.add_argument("--dir", required=True, help="the target's scripts/build.sh output directory")
+    ck.add_argument("--version", required=True, help="the version the image must carry (json info)")
+    ce = sub.add_parser("check-esp32s3", help="= check --target esp32s3")
+    ce.add_argument("--dir", required=True, help="ESP32-S3 build output (scripts/build.sh --target esp32s3)")
     ce.add_argument("--version", required=True, help="the version the image must carry (json info)")
     d = sub.add_parser("download")
     d.add_argument("--tag", help="b<N> (default: latest stable)")
@@ -702,22 +795,31 @@ def main():
     args = ap.parse_args()
     try:
         if args.cmd == "package":
-            libs = json.loads(Path(args.libraries_json).read_text(encoding="utf-8"))
-            esp_libs = None
-            if args.esp32s3_dir:
-                esp_libs = json.loads((Path(args.esp32s3_dir) / "libraries.json").read_text(encoding="utf-8"))
-            m = package(args.hex, args.build, args.sha, args.out, json.loads(args.toolchain_json), libs,
-                        dev=args.dev, esp32s3_dir=args.esp32s3_dir,
-                        esp32s3_toolchain=json.loads(args.esp32s3_toolchain_json), esp32s3_libraries=esp_libs)
+            version = package_version(args.build, args.sha, args.dev)
+            builds = {}
+            for spec in args.target:
+                tid, sep, d = spec.partition("=")
+                if not sep or not d or tid in builds:
+                    raise ReleaseError(f"--target {spec!r}: want ID=DIR, once per target")
+                builds[tid] = build_from_dir(tid, d, version)
+            if args.hex:
+                # The primary's files one by one (blinky_time's build service and
+                # scripts/firmware_fingerprint.sh use this form; keep it working).
+                primary = _target(build_targets.PRIMARY)
+                if build_targets.PRIMARY in builds or list(primary["outputs"]) != ["hex"] \
+                        or not args.libraries_json:
+                    raise ReleaseError("--hex: the nRF52840 once, with --libraries-json")
+                builds[build_targets.PRIMARY] = {
+                    "files": {"hex": Path(args.hex)},
+                    "toolchain": json.loads(args.toolchain_json),
+                    "libraries": json.loads(Path(args.libraries_json).read_text(encoding="utf-8"))}
+            m = package(builds, args.build, args.sha, args.out, dev=args.dev)
             print(json.dumps(m, indent=2))
-        elif args.cmd == "check-esp32s3":
-            d = Path(args.dir)
-            for name in (ESP32S3_BUILD_MERGED, ESP32S3_BUILD_APP):
-                if not (d / name).exists():
-                    raise ReleaseError(f"ESP32-S3 build output missing: {d / name}")
-            validate_esp32s3((d / ESP32S3_BUILD_MERGED).read_bytes(), (d / ESP32S3_BUILD_APP).read_bytes(),
-                             args.version)
-            print(f"OK: ESP32-S3 images in {d} (version {args.version})")
+        elif args.cmd in ("check", "check-esp32s3"):
+            target = _target(args.target if args.cmd == "check" else ESP32S3)
+            with tempfile.TemporaryDirectory() as tmp:
+                check_target(target, output_files(target, args.dir), args.version, tmp)
+            print(f"OK: {target['label']} build in {args.dir} (version {args.version})")
         elif args.cmd == "download":
             r = download(args.tag or latest_stable_tag(), args.out)
             print(json.dumps({"tag": r["tag"], "stable": r["stable"], "hex": str(r["hex"]),
