@@ -31,6 +31,11 @@ permissions:
   pull-requests: read   # the PR's labels at the time of the verdict
   statuses: write       # the "nRF52840 image vs base" status
 
+# An explicit shell is what turns on pipefail: a failed build piped into tee must fail the step.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   compare:
     name: nRF52840 image identical to base
