@@ -1,6 +1,6 @@
 # ESP32-S3 / nRF52840 refactor plan
 
-**Status:** approved 2026-11-28. PRs 0–3 done (#106, #109, #110, PR3_NUMBER). The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
+**Status:** approved 2026-11-28. PRs 0–3 done (#106, #109, #110, #117). The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
 
 ## Why
 
@@ -119,7 +119,7 @@ Each PR is small; the core-assignment API lands before the dual-core split.
 | 0 | Done (#106): the unauthenticated Wi-Fi command server removed | identical |
 | 1 | Done (#109): per-target fingerprint statuses; the PR check "nRF52840 image identical to base"; this plan | identical |
 | 2 | S3 bug fixes: `ble broadcast` (non-blocking, restores NUS advertising, or removed), `BLINKY_SERIAL` everywhere, count NUS drops and I2S overflow | identical (S3-only) |
-| 3 | Done (PR3_NUMBER): `tools/targets/*.json` replace the two toolchain pin files; `build.sh --target`; the Makefile goes through it (`in_toolchain.sh` removed) | identical (checked by PR 1) |
+| 3 | Done (#117): `tools/targets/*.json` replace the two toolchain pin files; `build.sh --target`; the Makefile goes through it (`in_toolchain.sh` removed) | identical (checked by PR 1) |
 | 4 | Reusable build workflow + matrix; packager driven by the target files (same manifest) | identical |
 | 5 | Macro cleanup: `BLINKY_PLATFORM_*` only, dead mbed branches deleted, identical branches merged | identical (preprocessor-only) |
 | 6 | `StagedFrameStrip` + `LedFactory` | identical where CRTP allows; otherwise same behaviour, gated by `Hardware test (PR)` |
