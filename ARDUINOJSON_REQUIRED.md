@@ -4,7 +4,7 @@
 
 The runtime device configuration feature requires the **ArduinoJson** library for parsing uploaded JSON configurations.
 
-You don't install it by hand. `scripts/setup_toolchain.sh` installs the version pinned in `tools/firmware_toolchain.json` into the repo's isolated toolchain (`.arduino/`), along with the core and the other libraries:
+You don't install it by hand. `scripts/setup_toolchain.sh` installs the version pinned in `tools/targets/nrf52840.json` (and `tools/targets/esp32s3.json` for the ESP32-S3) into the repo's isolated toolchain (`.arduino/`), along with the core and the other libraries:
 
 ```bash
 bash scripts/setup_toolchain.sh
@@ -14,7 +14,7 @@ bash scripts/setup_toolchain.sh
 
 ## Version Requirements
 
-- **Pinned version**: 7.4.2 (`tools/firmware_toolchain.json`)
+- **Pinned version**: 7.4.2 (`tools/targets/*.json`)
 - The code uses the ArduinoJson 7 API (`JsonDocument`). Versions 6.x and 5.x are not compatible.
 
 ## Usage in Blinky

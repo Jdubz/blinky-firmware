@@ -27,6 +27,8 @@
 #include "../hal/MemTelemetry.h"
 #include "../hal/DefaultHal.h"                 // Esp32PdmMic: DMA overflows, `mic raw`
 #include "../hal/hardware/Esp32RmtLedStrip.h"  // ledTxStackFree (#14), ledTxErrors
+#include <esp_core_dump.h>                     // `crash`: the last panic's core dump
+#include <esp_system.h>                        // esp_reset_reason()
 #endif
 
 // Audio lost since boot. The ESP32-S3 can also lose it before the mic ring: the I2S
@@ -451,6 +453,18 @@ bool SerialConsole::handleSpecialCommand(const char* cmd) {
         return true;
     }
 
+#ifdef BLINKY_PLATFORM_ESP32S3
+    // The last panic's record, from the core dump partition (the core writes one on every
+    // panic, task and interrupt watchdogs included: CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH,
+    // ELF). It survives later boots and app flashes (blinky-server's esptool path writes
+    // only the image, which ends before the partition), until the next panic replaces it.
+    // json info resetReason folds the watchdogs into one bit; this says which and where.
+    if (strcmp(cmd, "crash") == 0) {
+        printCrashJson();
+        return true;
+    }
+#endif
+
     // Dispatch to specialized handlers (order matters for prefix matching)
     // NOTE: handleBeatTrackingCommand is called BEFORE settings registry
     // in handleCommand() to avoid "set" conflicts
@@ -475,6 +489,89 @@ bool SerialConsole::handleSpecialCommand(const char* cmd) {
     if (handleOtaCommand(cmd)) return true;       // QSPI staged OTA
     return false;
 }
+
+#ifdef BLINKY_PLATFORM_ESP32S3
+static void printJsonString(Print& out, const char* s) {
+    // Quote and backslash as hex, not char literals: tools/validate_syntax.py strips
+    // string literals before char literals, so a quote char literal unbalances its count.
+    out.print(F("\""));
+    for (; *s; s++) {
+        const unsigned char c = static_cast<unsigned char>(*s);
+        if (c == 0x22 || c == 0x5C) {  // quote, backslash: escaped
+            out.print(F("\\"));
+            out.print(static_cast<char>(c));
+        } else if (c < 0x20) {
+            out.print(F(" "));  // control characters (the reason's newlines) as spaces
+        } else {
+            out.print(static_cast<char>(c));
+        }
+    }
+    out.print(F("\""));
+}
+
+static void printHex32(Print& out, uint32_t v) {
+    char buf[16];  // "0x%08lx" with its quotes: 12 characters and the NUL
+    snprintf(buf, sizeof(buf), "\"0x%08lx\"", static_cast<unsigned long>(v));
+    out.print(buf);
+}
+
+void SerialConsole::printCrashJson() {
+    // This boot's esp_reset_reason() as is (esp_reset_reason_t: 4 panic, 5 interrupt
+    // watchdog, 6 task watchdog, 7 other watchdog, 3 software, 11 USB, 1 power-on).
+    out_.print(F("{\"espResetReason\":"));
+    out_.print(static_cast<int>(esp_reset_reason()));
+    const esp_err_t chk = esp_core_dump_image_check();
+    out_.print(F(",\"dump\":"));
+    if (chk == ESP_ERR_NOT_FOUND) {
+        out_.println(F("\"none\"}"));
+        return;
+    }
+    if (chk != ESP_OK) {
+        out_.print(F("\"invalid\",\"err\":"));
+        out_.print(static_cast<int>(chk));
+        out_.println('}');
+        return;
+    }
+    out_.print(F("\"ok\""));
+    // Static: ~300 bytes kept off the loop task's stack. Only the loop runs commands.
+    static char reason[200];
+    if (esp_core_dump_get_panic_reason(reason, sizeof(reason)) == ESP_OK) {
+        reason[sizeof(reason) - 1] = '\0';
+        out_.print(F(",\"reason\":"));
+        printJsonString(out_, reason);
+    }
+    static esp_core_dump_summary_t sum;
+    const esp_err_t err = esp_core_dump_get_summary(&sum);
+    if (err != ESP_OK) {
+        out_.print(F(",\"summaryErr\":"));
+        out_.print(static_cast<int>(err));
+        out_.println('}');
+        return;
+    }
+    sum.exc_task[sizeof(sum.exc_task) - 1] = '\0';
+    sum.app_elf_sha256[sizeof(sum.app_elf_sha256) - 1] = '\0';
+    out_.print(F(",\"task\":"));
+    printJsonString(out_, sum.exc_task);
+    out_.print(F(",\"pc\":"));
+    printHex32(out_, sum.exc_pc);
+    out_.print(F(",\"cause\":"));
+    out_.print(sum.ex_info.exc_cause);
+    out_.print(F(",\"vaddr\":"));
+    printHex32(out_, sum.ex_info.exc_vaddr);
+    out_.print(F(",\"bt\":["));
+    const uint32_t depth = sum.exc_bt_info.depth < 16 ? sum.exc_bt_info.depth : 16;
+    for (uint32_t i = 0; i < depth; i++) {
+        if (i) out_.print(',');
+        printHex32(out_, sum.exc_bt_info.bt[i]);
+    }
+    out_.print(F("],\"btCorrupted\":"));
+    out_.print(sum.exc_bt_info.corrupted ? F("true") : F("false"));
+    // The crashed build's ELF SHA-256 prefix: which build's ELF decodes pc and bt.
+    out_.print(F(",\"elfSha\":"));
+    printJsonString(out_, reinterpret_cast<const char*>(sum.app_elf_sha256));
+    out_.println('}');
+}
+#endif
 
 // === JSON API COMMANDS (for web app) ===
 bool SerialConsole::handleJsonCommand(const char* cmd) {
