@@ -65,13 +65,44 @@ size_t SerialOut::write(const uint8_t* data, size_t size) {
     // The whole call under the mutex, waits included, so one write's bytes
     // stay together however full the ring is.
     xSemaphoreTake(m, portMAX_DELAY);
+    if (stalled_ && used() <= RING_SIZE / 2) {
+        // The host reads again: say what was lost, ahead of this write.
+        stalled_ = false;
+        char note[128];
+        const int n = snprintf(note, sizeof(note),
+                               "[FALLBACK] SerialOut: the USB host stopped reading for over %lu ms; "
+                               "%lu byte(s) of output dropped (#120)\r\n",
+                               static_cast<unsigned long>(STALL_MS),
+                               static_cast<unsigned long>(stallDropped_ - stallReported_));
+        stallReported_ = stallDropped_;
+        if (n > 0) appendLocked(reinterpret_cast<const uint8_t*>(note), static_cast<size_t>(n));
+    }
     size_t done = 0;
+    uint32_t waitedFrom = 0;
+    bool waited = false;
     while (done < size) {
         const size_t free = RING_SIZE - used();
         if (free == 0) {
-            // The host isn't draining: wait for room, as the old blocking
-            // write did. Stream lines never get here (roomForLine()).
+            // The host isn't draining: wait for room, as the old blocking write did, but not
+            // forever. A host that keeps the port but stops reading (USB still up, so
+            // HWCDC::isConnected() stays true on the ESP32-S3; DTR stays high on the
+            // nRF52840) held the loop here until the task watchdog reset the chip (#120: the
+            // S3's core dump, "loopTask (CPU 1)" with core 1 idle). After STALL_MS the rest is
+            // dropped and counted, and so is every write that doesn't fit until the ring has
+            // drained, so the loop loses at most STALL_MS once. Stream lines never get here
+            // (roomForLine()).
             if (!hostAttached()) break;  // host went away: discard the rest
+            if (!waited) {
+                waited = true;
+                waitedFrom = millis();
+            }
+            if (stalled_ || millis() - waitedFrom >= STALL_MS) {
+                if (!stalled_) stalls_++;
+                stalled_ = true;
+                stallDropped_ += static_cast<uint32_t>(size - done);
+                done = size;  // reported as written: the caller has nothing to retry
+                break;
+            }
             waiting_ = true;
             xTaskNotifyGive(static_cast<TaskHandle_t>(drainTask_));
             xSemaphoreTake(static_cast<SemaphoreHandle_t>(space_), pdMS_TO_TICKS(10));
@@ -91,6 +122,17 @@ size_t SerialOut::write(const uint8_t* data, size_t size) {
     xSemaphoreGive(m);
     xTaskNotifyGive(static_cast<TaskHandle_t>(drainTask_));
     return done;
+}
+
+void SerialOut::appendLocked(const uint8_t* data, size_t size) {
+    // Under mutex_. Whatever fits now; the caller made room (the ring is at most half full).
+    const size_t free = RING_SIZE - used();
+    const size_t k = size < free ? size : free;
+    const uint32_t at = head_ % RING_SIZE;
+    const size_t first = (k < RING_SIZE - at) ? k : RING_SIZE - at;
+    memcpy(&ring_[at], data, first);
+    memcpy(&ring_[0], data + first, k - first);
+    head_ = head_ + k;
 }
 
 int SerialOut::availableForWrite() {
