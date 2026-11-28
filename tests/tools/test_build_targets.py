@@ -83,6 +83,7 @@ def _write(tmp_path, t):
     {"output_dir": "relative/dir"},
     {"validators": []},
     {"surprise": 1},
+    {"pr_compile": "sometimes"},
 ])
 def test_bad_target_refused(tmp_path, monkeypatch, change):
     t = {**bt.load("esp32s3"), **change}
@@ -131,3 +132,21 @@ def test_check_build_libs_nrf52840_needs_core_tinyusb(tmp_path, monkeypatch):
     libs = [("ArduinoJson", "7.4.2")]   # not every pin need be used on this target
     assert _check(tmp_path, monkeypatch, "nrf52840", _log(t["arduino_dir"], libs) + core_tusb) == 0
     assert _check(tmp_path, monkeypatch, "nrf52840", _log(t["arduino_dir"], libs)) == 1
+
+
+def test_matrix_follows_pr_compile():
+    all_ = bt.matrix(True)
+    assert [m["id"] for m in all_] == bt.ids()
+    assert all(set(m) == {"id", "label", "arduino_cli", "output_dir"} for m in all_)
+    only = [m["id"] for m in bt.matrix(False)]
+    assert only == [i for i in bt.ids() if bt.load(i)["pr_compile"] == "always"]
+    assert "nrf52840" in only and "esp32s3" not in only
+
+
+def test_build_record_cli():
+    out = subprocess.run([sys.executable, "tools/build_targets.py", "build-record", "esp32s3",
+                          "--arduino-cli", "arduino-cli  Version: 1.3.1", "--version", "b9-dev-12345678"],
+                         cwd=REPO, capture_output=True, text=True, check=True).stdout
+    rec = json.loads(out)
+    assert rec["target"] == "esp32s3" and rec["version"] == "b9-dev-12345678"
+    assert rec["toolchain"] == bt.manifest_toolchain(bt.load("esp32s3"), "arduino-cli  Version: 1.3.1")

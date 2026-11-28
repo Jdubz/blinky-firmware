@@ -17,6 +17,11 @@ Commands:
   build_targets.py libraries <id>       the pinned libraries, one per line
   build_targets.py manifest-toolchain <id> --arduino-cli LINE
                                         the toolchain block a release manifest records
+  build_targets.py build-record <id> --arduino-cli LINE --version V
+                                        build.json, which scripts/build.sh writes next to its
+                                        outputs: target, stamped version, manifest toolchain
+  build_targets.py matrix [--firmware-changed true|false]
+                                        the CI build matrix (.github/workflows/firmware-build.yml)
   build_targets.py sync [--check]       write (or check) the generated tools/firmware_toolchain.json
   build_targets.py check                validate every target file and the generated copy
 
@@ -46,6 +51,7 @@ LEGACY_COMMENT = ("GENERATED from tools/targets/nrf52840.json by `python3 tools/
 
 SETUP_STEPS = ("tflite", "core_patches")
 UPLOADS = ("uf2", "none")
+PR_COMPILE = ("always", "firmware_change")
 ID_RE = re.compile(r"^[a-z0-9]+$")
 LIB_RE = re.compile(r"^[^@\s][^@]*@[0-9][0-9A-Za-z.+-]*$")
 OPT_RE = re.compile(r"^[A-Za-z0-9_]+$")
@@ -61,7 +67,7 @@ SCHEMA = {
     "setup_steps": list, "build_properties": list, "defines": dict,
     "output_dir": str, "fingerprint_dir": str,
     "outputs": dict, "artifacts": list, "validators": list, "fingerprint": list,
-    "upload": str, "signed_ota": bool,
+    "upload": str, "signed_ota": bool, "pr_compile": str,
 }
 
 
@@ -106,6 +112,8 @@ def _validate(t, path):
             raise TargetError(f"{where}: {key} must be an absolute path without spaces")
     if t["upload"] not in UPLOADS:
         raise TargetError(f"{where}: upload {t['upload']!r} must be one of {', '.join(UPLOADS)}")
+    if t["pr_compile"] not in PR_COMPILE:
+        raise TargetError(f"{where}: pr_compile {t['pr_compile']!r} must be one of {', '.join(PR_COMPILE)}")
     for a in t["artifacts"]:
         if not (isinstance(a, dict) and set(a) == {"name", "from"} and "{N}" in a["name"]):
             raise TargetError(f"{where}: artifact {a!r} needs a name with {{N}} and a from")
@@ -199,6 +207,21 @@ def manifest_toolchain(t, cli_line):
     return out
 
 
+def matrix(firmware_changed=True):
+    """The CI build matrix: one entry per target, in ids() order. A target with
+    "pr_compile": "firmware_change" is left out when no firmware path changed (PR validation's
+    `changes` job); "always" targets are always in. Empty lists are refused by GitHub, and
+    the primary is always in, so this never is."""
+    out = []
+    for i in ids():
+        t = load(i)
+        if not firmware_changed and t["pr_compile"] != "always":
+            continue
+        out.append({"id": i, "label": t["label"], "arduino_cli": t["arduino_cli"],
+                    "output_dir": t["output_dir"]})
+    return out
+
+
 def legacy_pin():
     """tools/firmware_toolchain.json's content, generated from the primary target."""
     t = load(PRIMARY)
@@ -222,7 +245,8 @@ def sync(check):
 
 def main(argv):
     usage = ("usage: build_targets.py list | env <id> | libraries <id> | "
-             "manifest-toolchain <id> --arduino-cli LINE | sync [--check] | check")
+             "manifest-toolchain <id> --arduino-cli LINE | build-record <id> --arduino-cli LINE --version V | "
+             "matrix [--firmware-changed true|false] | sync [--check] | check")
     if not argv:
         print(usage, file=sys.stderr)
         return 2
@@ -236,6 +260,15 @@ def main(argv):
             print("\n".join(load(rest[0])["libraries"]))
         elif cmd == "manifest-toolchain" and len(rest) == 3 and rest[1] == "--arduino-cli":
             print(json.dumps(manifest_toolchain(load(rest[0]), rest[2]), separators=(",", ":")))
+        elif cmd == "build-record" and len(rest) == 5 and rest[1] == "--arduino-cli" and rest[3] == "--version":
+            if not rest[4]:
+                raise TargetError("build-record: empty version")
+            rec = {"target": rest[0], "version": rest[4],
+                   "toolchain": manifest_toolchain(load(rest[0]), rest[2])}
+            print(json.dumps(rec, indent=2))
+        elif cmd == "matrix" and rest in ([], ["--firmware-changed", "true"], ["--firmware-changed", "false"]):
+            changed = rest != ["--firmware-changed", "false"]
+            print(json.dumps(matrix(changed), separators=(",", ":")))
         elif cmd == "sync" and rest in ([], ["--check"]):
             sync(check=bool(rest))
         elif cmd == "check" and not rest:

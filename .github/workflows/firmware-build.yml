@@ -1,0 +1,147 @@
+# Build the firmware for every target (docs/ESP32_REFACTOR_PLAN.md, PR 4): the one CI build.
+#
+# A reusable workflow, called by PR Validation (mode check), the staging build (mode dev) and
+# the release candidate (mode release). Its matrix comes from tools/targets/*.json at the
+# commit being built (tools/build_targets.py matrix), so a new target is a new file, not a new
+# job. Each leg installs that target's pinned toolchain (scripts/setup_toolchain.sh --target)
+# and builds it with scripts/build.sh --target:
+#   check    --build 0, then the target's release validators (firmware_release.py check)
+#   dev      --dev: version b<N>-dev-<sha8> (the staging build)
+#   release  --build <build>
+# In dev and release mode each leg uploads its build directory (outputs, libraries.json,
+# build.json) as the artifact `firmware-build-<id>`, which the caller packages with
+# `firmware_release.py package --target <id>=<dir>` (build.json carries the version and the
+# manifest's toolchain).
+#
+# The legs are named "Build (<label>)". PR Validation's required checks ("Compile Firmware",
+# "Compile Firmware (ESP32-S3)") are jobs there that report a leg's result, because a check
+# from a called workflow is named "<caller> / <job>".
+#
+# GitHub-hosted runners only: in check mode it builds PR code, and the repository is public.
+name: Firmware build
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build (a full sha).
+        type: string
+        required: true
+      mode:
+        description: check | dev | release
+        type: string
+        required: true
+      build:
+        description: The build number (release mode).
+        type: string
+        default: ''
+      firmware-changed:
+        description: false leaves out targets that build only on a firmware change (pr_compile).
+        type: boolean
+        default: true
+    outputs:
+      targets:
+        description: The target ids built, as a JSON list.
+        value: ${{ jobs.targets.outputs.ids }}
+
+permissions:
+  contents: read
+
+# An explicit shell is what turns on pipefail.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  targets:
+    name: Targets
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+      ids: ${{ steps.m.outputs.ids }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ inputs.ref }}
+
+    - name: Matrix from tools/targets/
+      id: m
+      env:
+        MODE: ${{ inputs.mode }}
+        BUILD: ${{ inputs.build }}
+        CHANGED: ${{ inputs.firmware-changed }}
+      run: |
+        case "$MODE" in
+          check|dev) ;;
+          release) [[ "$BUILD" =~ ^[0-9]+$ ]] || { echo "::error::release mode needs a build number"; exit 1; } ;;
+          *) echo "::error::unknown mode '$MODE'"; exit 1 ;;
+        esac
+        if [ ! -f tools/build_targets.py ]; then
+          echo "::error::this commit has no tools/targets/ (from before docs/ESP32_REFACTOR_PLAN.md PR 3): build it with the workflows of its own time"
+          exit 1
+        fi
+        m=$(python3 tools/build_targets.py matrix --firmware-changed "$CHANGED")
+        echo "matrix=$m" >> "$GITHUB_OUTPUT"
+        echo "ids=$(echo "$m" | jq -c '[.[].id]')" >> "$GITHUB_OUTPUT"
+        echo "$m" | jq .
+
+  build:
+    name: Build (${{ matrix.target.label }})
+    needs: targets
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.targets.outputs.matrix) }}
+    env:
+      TARGET: ${{ matrix.target.id }}
+      OUT: ${{ matrix.target.output_dir }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ inputs.ref }}
+
+    - name: Setup Arduino CLI
+      uses: arduino/setup-arduino-cli@v2
+      with:
+        version: ${{ matrix.target.arduino_cli }}
+
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Install pinned toolchain
+      run: |
+        pip install adafruit-nrfutil pyserial
+        bash scripts/setup_toolchain.sh --target "$TARGET"
+
+    - name: Build
+      env:
+        MODE: ${{ inputs.mode }}
+        BUILD: ${{ inputs.build }}
+      run: |
+        case "$MODE" in
+          check)   bash scripts/build.sh --target "$TARGET" --build 0 ;;
+          dev)     bash scripts/build.sh --target "$TARGET" --dev ;;
+          release) bash scripts/build.sh --target "$TARGET" --build "$BUILD" ;;
+        esac
+
+    # The release validators on the image (an ESP32-S3 image's layout and version, the
+    # nRF52840 hex and its UF2), so a PR can't pass with an image the release would refuse.
+    - name: Image checks (the release validators)
+      if: inputs.mode == 'check'
+      run: |
+        v=$(jq -r .version "$OUT/build.json")
+        python tools/firmware_release.py check --target "$TARGET" --dir "$OUT" --version "$v"
+
+    - name: Upload the build
+      if: inputs.mode != 'check'
+      uses: actions/upload-artifact@v4
+      with:
+        name: firmware-build-${{ matrix.target.id }}
+        path: ${{ matrix.target.output_dir }}/
+        retention-days: 3
+        if-no-files-found: error

@@ -219,6 +219,13 @@ fi
 grep -E "^Sketch uses|^Global variables" "$COMPILE_LOG" || true
 "$PYTHON" tools/check_build_libs.py "$COMPILE_LOG" --target "$BLINKY_TARGET" \
     --out "$OUTPUT_DIR/libraries.json" || exit 1
+# build.json: the target, the version this compile stamped and the toolchain a release
+# manifest records for it (tools/firmware_release.py package --target reads it, and
+# refuses a package whose version differs from what the firmware carries).
+VERSION=$(sed -n 's/^#define FIRMWARE_VERSION "\(.*\)"$/\1/p' blinky-things/types/Version.h)
+CLI_LINE=$("$ARDUINO_CLI" version)
+"$PYTHON" tools/build_targets.py build-record "$BLINKY_TARGET" --arduino-cli "${CLI_LINE%%$'\n'*}" \
+    --version "$VERSION" > "$OUTPUT_DIR/build.json" || exit 1
 
 # Save build number only AFTER successful compile (no gaps on failure)
 if $BUMP; then

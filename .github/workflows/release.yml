@@ -4,7 +4,8 @@
 # master commit; also by hand (`gh workflow run release.yml --ref master`).
 # The commit must be the merge of a staging head that passed the box's
 # hardware test ("Hardware test (staging)" status), with the same tree.
-# Builds it with the pinned toolchain, validates it with the same checks the
+# Builds it with the pinned toolchains (.github/workflows/firmware-build.yml, one
+# leg per tools/targets/ file), validates it with the same checks the
 # deploy paths run, and publishes a GitHub PRE-release `b<N>` with hex, UF2
 # and manifest.json, its notes linking the hardware report. The same commit's
 # XIAO ESP32-S3 build ships next to it (blinky-firmware#50, its own pinned
@@ -39,8 +40,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  candidate:
-    name: Build and publish candidate
+  # The gates and the build number. The build itself is .github/workflows/firmware-build.yml
+  # (every tools/targets/ file, mode release); `publish` packages and releases it.
+  plan:
+    name: Plan the candidate
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.event == 'push' &&
@@ -51,6 +54,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       # The master commit: the run that passed (workflow_run), or master's tip (by hand).
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    outputs:
+      skip: ${{ steps.once.outputs.skip }}
+      build: ${{ steps.num.outputs.build }}
+      prev: ${{ steps.num.outputs.prev }}
+      hw_head: ${{ steps.hw.outputs.head }}
+      hw_url: ${{ steps.hw.outputs.url }}
 
     steps:
     - name: Only from master
@@ -176,82 +185,88 @@ jobs:
         echo "prev=$prev" >> "$GITHUB_OUTPUT"
         echo "Release build b$n (BUILD_NUMBER file $file, highest tag ${tags:-none})"
 
-    - name: Setup Arduino CLI
+    # The build reads tools/targets/ at this commit (docs/ESP32_REFACTOR_PLAN.md, PR 3). A
+    # master commit from before it is built by its own era's release.yml: dispatch that
+    # (`gh workflow run release.yml --ref master` runs master's copy).
+    - name: Target files present
       if: steps.once.outputs.skip != 'true'
+      run: |
+        [ -f tools/build_targets.py ] || {
+          echo "::error title=Release::$SHA has no tools/targets/; run master's own release.yml (gh workflow run release.yml --ref master)"; exit 1; }
+
+  build:
+    name: Build
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/firmware-build.yml
+    with:
+      ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      mode: release
+      build: ${{ needs.plan.outputs.build }}
+
+  publish:
+    name: Package and publish candidate
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      N: ${{ needs.plan.outputs.build }}
+    steps:
+    - name: Checkout (with tags)
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+        fetch-depth: 0
+
+    - name: arduino-cli pin
+      id: cli
+      run: echo "version=$(jq -r .arduino_cli tools/targets/nrf52840.json)" >> "$GITHUB_OUTPUT"
+
+    - name: Setup Arduino CLI
       uses: arduino/setup-arduino-cli@v2
       with:
-        version: 1.3.1   # = tools/targets/*.json arduino_cli
+        version: ${{ steps.cli.outputs.version }}
 
     - name: Setup Python
-      if: steps.once.outputs.skip != 'true'
       uses: actions/setup-python@v5
       with:
         python-version: '3.11'
 
-    - name: Install pinned toolchain
-      if: steps.once.outputs.skip != 'true'
+    # The nRF52840 validator converts the hex with the pinned core's uf2conv.py.
+    - name: Install the nRF52840 toolchain (the UF2 converter)
       run: |
         pip install adafruit-nrfutil pyserial
-        bash scripts/setup_toolchain.sh
+        bash scripts/setup_toolchain.sh --target nrf52840
 
-    # A master commit from before the ESP32-S3 build (no pin file) ships the nRF52840 alone.
-    - name: Install pinned ESP32-S3 toolchain
-      if: steps.once.outputs.skip != 'true'
-      id: s3
-      run: |
-        # tools/targets/esp32s3.json since PR 3 of docs/ESP32_REFACTOR_PLAN.md, the pin file before.
-        if [ ! -f tools/targets/esp32s3.json ] && [ ! -f tools/firmware_toolchain_esp32s3.json ]; then
-          echo "::notice title=ESP32-S3::this commit has no ESP32-S3 toolchain pin; nRF52840 only"
-          exit 0
-        fi
-        bash scripts/setup_toolchain.sh --target esp32s3
-        echo "enabled=true" >> "$GITHUB_OUTPUT"
+    - name: Download the builds
+      uses: actions/download-artifact@v4
+      with:
+        pattern: firmware-build-*
+        path: ${{ runner.temp }}/builds
 
-    - name: Build firmware
-      if: steps.once.outputs.skip != 'true'
-      run: |
-        bash scripts/build.sh --build ${{ steps.num.outputs.build }}
-        if [ "${{ steps.s3.outputs.enabled }}" = "true" ]; then
-          bash scripts/build.sh --esp32 --build ${{ steps.num.outputs.build }}
-        fi
-
+    # build.json in each build carries the version the compile stamped (the packager refuses
+    # one that isn't b<N>-<sha8> of this commit) and the toolchain the manifest records.
     - name: Package and validate
-      if: steps.once.outputs.skip != 'true'
+      env:
+        TARGETS: ${{ needs.build.outputs.targets }}
       run: |
-        TFLITE_REF=$(sed -n 's/^TFLITE_REF="${TFLITE_REF:-\([0-9a-f]*\)}"$/\1/p' tools/setup_tflite_lib.sh)
-        [ -n "$TFLITE_REF" ] || { echo "::error::TFLITE_REF pin not found in setup_tflite_lib.sh"; exit 1; }
-        TC=$(jq -c --arg tflite "$TFLITE_REF" --arg cli "$(arduino-cli version | head -1)" \
-               '{core: .core, libraries: .libraries, fqbn: .fqbn, tflite_ref: $tflite, arduino_cli: $cli}' \
-               tools/firmware_toolchain.json)
-        s3=()
-        if [ "${{ steps.s3.outputs.enabled }}" = "true" ]; then
-          if [ -f tools/targets/esp32s3.json ]; then
-            TC_S3=$(python3 tools/build_targets.py manifest-toolchain esp32s3 --arduino-cli "$(arduino-cli version | head -1)")
-          else
-            TC_S3=$(jq -c --arg cli "$(arduino-cli version | head -1)" \
-                      '{core: .core, libraries: .libraries, fqbn: .fqbn, arduino_cli: $cli}' \
-                      tools/firmware_toolchain_esp32s3.json)
-          fi
-          s3=(--esp32s3-dir /tmp/blinky-build-esp32s3 --esp32s3-toolchain-json "$TC_S3")
-        fi
-        python tools/firmware_release.py package \
-          --hex /tmp/blinky-build/blinky-things.ino.hex \
-          --build ${{ steps.num.outputs.build }} --sha "$SHA" \
-          --out dist --toolchain-json "$TC" \
-          --libraries-json /tmp/blinky-build/libraries.json "${s3[@]}"
+        args=()
+        for t in $(jq -r '.[]' <<<"$TARGETS"); do args+=(--target "$t=$RUNNER_TEMP/builds/firmware-build-$t"); done
+        python tools/firmware_release.py package --build "$N" --sha "$SHA" --out dist "${args[@]}"
         ls -la dist
 
     - name: Release notes
-      if: steps.once.outputs.skip != 'true'
       run: |
-        N=${{ steps.num.outputs.build }}
-        PREV=${{ steps.num.outputs.prev }}
+        PREV=${{ needs.plan.outputs.prev }}
         {
           echo "**Candidate** - not for fleet or new devices until it passes the bench gate and is promoted (docs/RELEASE_PROCESS.md)."
           echo
           echo "Commit: \`$SHA\`"
           echo
-          echo "Hardware test (staging) passed on \`${{ steps.hw.outputs.head }}\`: ${{ steps.hw.outputs.url }}"
+          echo "Hardware test (staging) passed on \`${{ needs.plan.outputs.hw_head }}\`: ${{ needs.plan.outputs.hw_url }}"
           echo
           if [ -f "dist/blinky-things-b$N-esp32s3.bin" ]; then
             echo "Also the XIAO ESP32-S3 build (next gen, not on the fleet; the box's hardware test covers the nRF52840): \`blinky-things-b$N-esp32s3.bin\` (full flash image at 0x0) and \`blinky-things-b$N-esp32s3.app.bin\`."
@@ -273,8 +288,6 @@ jobs:
         cat notes.md
 
     - name: Publish pre-release
-      if: steps.once.outputs.skip != 'true'
       run: |
-        N=${{ steps.num.outputs.build }}
         gh release create "b$N" dist/* --prerelease --target "$SHA" \
           --title "b$N (candidate)" --notes-file notes.md
