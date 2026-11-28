@@ -1,0 +1,139 @@
+# ESP32-S3 / nRF52840 refactor plan
+
+**Status:** approved 2026-11-28. PRs 0 and 1 done (#106, #109). The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
+
+## Why
+
+- **Copied logic.** The LED drivers share about 60% of their code (pixel and staged buffers, latest-wins, sequence counters, metrics, color order, the transmit task); the sketch builds multi-strand strips twice. The crash-loop logic (`RebootFrequencyCounter`, `SafeBootWatchdog`), the NUS line assembler, command queue and TX ring, `json info` / `MemTelemetry`, and the `ConfigStorage` async writer are each copied or interleaved with `#if`s, when only storage, transport or a register differs.
+- **Platform `#if`s against the repo's own rules.** Raw `ARDUINO_ARCH_NRF52`, `ESP32` or `NRF52840_XXAA` instead of `BLINKY_PLATFORM_*`, dead mbed branches, identical code in both branches, and platform branches in application code (`SerialConsole.cpp`, the sketch).
+- **A build pipeline with targets scattered through it.** The nRF FQBN is written in three places and there are two nRF compile paths; per-target `if`s in `build.sh`; per-target blocks repeated in each workflow; the packager hard-codes the S3.
+- **Shared code that assumes one core.** The S3 already runs NimBLE on its own core, and the dual-core split puts audio on the other: `vTaskSuspendAll` stops only the current core, `SerialOut`'s indices rely on volatile ordering, and the watchdog watches only the loop task.
+- **No proof the nRF image is untouched.** One fingerprint covered both images, so an S3-only change looked like an nRF change, and nothing could show before merge that a refactor left the nRF image alone. PR 1 fixes that first, so every later "identical" claim is checked by CI.
+
+## Proposed structure
+
+```
+blinky-things/
+  core/                      platform-neutral, written once
+    led/StagedFrameStrip.h   buffers, latest-wins, metrics, color order; CRTP hooks startWire()/wireDone()
+    led/LedFactory.h         single/two-strand construction (replaces both sketch copies)
+    boot/BootGuard.h         boot-fail policy over IBootRegs + IWatchdog
+    boot/CrashLoopDetector.h fault-reset policy over IPersistentCounter + IResetReason
+    comms/NusLink.h          line assembler, SPSC command queue, TX ring, drop counters over INusTransport
+    storage/ConfigStore      validation, migration, skip-identical, async writer over IConfigBackend
+    diag/DeviceInfo          json info over IPlatformInfo
+    rt/Tasks.h, rt/TaskTable.h   task API and the one task table
+    audio/AudioBus.h         seqlock snapshot + event counters
+  hal/
+    interfaces/  + IBootRegs IWatchdog IResetReason IPersistentCounter INusTransport IConfigBackend IPlatformInfo IFft
+    nrf52840/    PwmWire, PdmMic, JournalBackend, Gpregret2, Wdt, LittleFsCounter, BluefruitNus, Info, CmsisFft, Tasks
+    esp32s3/     RmtWire, PdmMic, NvsBackend, RtcNoInit, TaskWdt, NvsCounter, NimbleNus, Info, Fft, Tasks
+    Platform.h   the one place that picks `namespace platform = nrf52840|esp32s3`
+```
+
+Hot paths (LED encode, FFT) use static polymorphism (CRTP or `using`), not virtual calls, so the nRF code generated stays close to today's.
+
+## Task table
+
+```cpp
+enum class Prio : uint8_t { Background, BelowLoop, Loop, AboveLoop, Listener };  // mapped per platform
+enum class CoreRole : uint8_t { Render, Audio, Any };                             // logical, not core numbers
+enum class Mode : uint8_t { Task, InlineInLoop };   // InlineInLoop: step() is called from loop()
+
+struct TaskSpec {
+  const char* name; void (*entry)(void*); void* arg;
+  uint16_t stackBytes;          // bytes everywhere; the nRF port divides by sizeof(StackType_t)
+  Prio prio; CoreRole core; Mode mode; TaskHandle_t* out;
+};
+
+// rt/TaskTable.h: the one place
+constexpr TaskSpec kTasks[] = {
+  {"ledtx",  LedTx::main,      nullptr, 1024, Prio::AboveLoop,  CoreRole::Render, Mode::Task},
+  {"sout",   SerialOut::main,  nullptr, 1536, Prio::BelowLoop,  CoreRole::Render, Mode::Task},
+  {"cfgw",   ConfigStore::main,nullptr, 4096, Prio::Background, CoreRole::Render, Mode::Task},
+  {"rfcc",   CrashLoop::clear, nullptr, 4096, Prio::Background, CoreRole::Any,    Mode::Task},
+  {"audio",  Listener::main,   nullptr, 8192, Prio::Listener,   CoreRole::Audio,  BLINKY_AUDIO_MODE},
+};
+```
+
+- `platform::coreFor(role)` comes from the target defines `BLINKY_CORE_RENDER` / `BLINKY_CORE_AUDIO`.
+- **nRF52840:** `xTaskCreate` with today's `TASK_PRIO_*` mapping; affinity ignored; audio `InlineInLoop`.
+- **ESP32-S3, single-core profile:** both roles on the loop core (today's behaviour).
+- **ESP32-S3, dual-core profile:** `BLINKY_AUDIO_MODE=Task`, `BLINKY_CORE_AUDIO=1`, `BLINKY_CORE_RENDER=0`, plus the `LoopCore=0` board option. `NEXTGEN_ESP32S3_PLAN.md` puts the renderer on core 0 while the build sets `LoopCore=1` today; making the core a target option settles that as configuration.
+
+## AudioBus
+
+The handoff between listener and renderer described in `NEXTGEN_ESP32S3_PLAN.md`:
+
+- **Snapshot:** the listener publishes the continuous fields, `publishMs`, `onsetSeq`, a ring of the last 8 onset strengths, and `beatCount` through a seqlock.
+- **Bounded read:** the renderer makes at most 3 attempts; if none is consistent, it keeps its last snapshot.
+- **Onsets:** one onset per draw when `onsetSeq` has advanced, at the maximum strength over the skipped sequence numbers, with wrap-safe 32-bit compares.
+- **Stale audio:** past 200 ms, or with no rhythm, the renderer runs organic mode.
+- **Inline mode:** with audio inline (nRF52840, single-core S3), `AudioBus<false>` compiles to a direct reference, so the nRF code generated is unchanged.
+- **Also needed before the split:**
+  - a settings mailbox, so the console's writes to audio parameters are applied at the listener's frame boundary;
+  - TRANSIENT and NN debug lines move to the listener, writing into `SerialOut`, which is already mutex-safe;
+  - the task watchdog watches the audio task and both idle tasks.
+
+## Build target definition
+
+One file per target, `tools/targets/<id>.json`, replacing `tools/firmware_toolchain.json` and `tools/firmware_toolchain_esp32s3.json`:
+
+```json
+{ "id": "esp32s3", "platform_macro": "BLINKY_PLATFORM_ESP32S3",
+  "arduino_dir": ".arduino-esp32s3", "arduino_cli": "1.3.1",
+  "board_index_url": "...", "core": "esp32:esp32@3.3.12",
+  "fqbn": "esp32:esp32:XIAO_ESP32S3",
+  "board_options": {"USBMode":"hwcdc","PSRAM":"opi","PartitionScheme":"default_8MB","LoopCore":"1","EventsCore":"1"},
+  "libraries": ["arduinoFFT@2.0.4","ArduinoJson@7.4.2","NimBLE-Arduino@2.5.2","Adafruit NeoPixel@1.15.1"],
+  "setup_steps": [],
+  "build_properties": [],
+  "defines": {"BLINKY_CORE_RENDER":1,"BLINKY_CORE_AUDIO":1,"BLINKY_AUDIO_MODE":"InlineInLoop"},
+  "outputs": {"merged":"blinky-things.ino.merged.bin","app":"blinky-things.ino.bin"},
+  "artifacts": [{"name":"blinky-things-b{N}-esp32s3.bin","from":"merged"},{"name":"blinky-things-b{N}-esp32s3.app.bin","from":"app"}],
+  "validators": ["esp32s3_image"], "fingerprint": ["merged"], "upload": "none" }
+```
+
+The nRF52840 file has `"setup_steps": ["tflite","core_patches"]` and `"build_properties": ["compiler.c.elf.extra_flags=-Wl,--wrap=flash_nrf5x_event_cb"]`.
+
+- **One script:** `build.sh --target <id>` (`--esp32` stays as an alias), and `setup_toolchain.sh` reads the same file. The Makefile and `in_toolchain.sh` call `build.sh`.
+- **One CI workflow:** a reusable `firmware-build.yml` with a matrix generated from `tools/targets/*.json`, called by PR validation, the staging build and the release.
+- **One packager:** `firmware_release.py` is driven by the target files and a registry of validators. Manifest and asset names stay the same, since blinky_time depends on them.
+- **Per-target fingerprints** (done in PR 1): a status per target next to the combined `Firmware fingerprint`, which the box keys on.
+
+## Checking the nRF52840 image
+
+- `scripts/firmware_fingerprint.sh` builds each image with every per-commit field fixed (`build.sh --fingerprint`) and prints a sha256 per target plus the combined one. That build is reproducible byte for byte: CI builds of different commits with the same code post the same fingerprint, so no stripping or normalising is needed.
+- `staging-build.yml` posts `Firmware fingerprint` (both images, the formula the box and `release.yml` have always read), `Firmware fingerprint (nRF52840)` (hex + UF2) and `Firmware fingerprint (ESP32-S3)` (the full flash image) on every staging head.
+- The PR check **`nRF52840 image identical to base`** (`.github/workflows/nrf-identical.yml`, GitHub-hosted) builds the nRF52840 fingerprint at the PR head and at its merge base, in the same directory and toolchain, and posts the verdict, IDENTICAL or CHANGED, as the status `nRF52840 image vs base` and in the job summary. With no change under `tools/firmware_paths.json` it reports IDENTICAL without building.
+- It passes either way, because most firmware PRs change the image on purpose. **A PR that claims "identical" carries the label `expect-nrf-identical`**, and the check then fails on CHANGED (or when a build failed), as does the status `nRF52840 image vs base`, which is the lasting signal (an event for another label leaves a skipped run of the job). Adding or removing the label re-runs that workflow alone.
+
+## Phased PRs
+
+Each PR is small; the core-assignment API lands before the dual-core split.
+
+| # | PR | nRF52840 image |
+|---|---|---|
+| 0 | Done (#106): the unauthenticated Wi-Fi command server removed | identical |
+| 1 | Done (#109): per-target fingerprint statuses; the PR check "nRF52840 image identical to base"; this plan | identical |
+| 2 | S3 bug fixes: `ble broadcast` (non-blocking, restores NUS advertising, or removed), `BLINKY_SERIAL` everywhere, count NUS drops and I2S overflow | identical (S3-only) |
+| 3 | `tools/targets/*.json` replace the two toolchain pin files; `build.sh --target`; the Makefile and `in_toolchain.sh` go through it | identical (checked by PR 1) |
+| 4 | Reusable build workflow + matrix; packager driven by the target files (same manifest) | identical |
+| 5 | Macro cleanup: `BLINKY_PLATFORM_*` only, dead mbed branches deleted, identical branches merged | identical (preprocessor-only) |
+| 6 | `StagedFrameStrip` + `LedFactory` | identical where CRTP allows; otherwise same behaviour, gated by `Hardware test (PR)` |
+| 7 | `BootGuard` / `CrashLoopDetector` | same behaviour + hardware test |
+| 8 | `NusLink` shared core | same behaviour + hardware test |
+| 9 | `DeviceInfo` / `MemTelemetry` unified (`json info` fields unchanged) | same behaviour + hardware test |
+| 10 | `ConfigStore` over `IConfigBackend` (the S3 gets the async writer; the flash-write stall itself stays out of scope) | same behaviour + hardware test |
+| 11 | `rt/Tasks.h` + task table; the existing 5 tasks migrated, nRF priorities mapped 1:1, S3 pinned as today | same behaviour + hardware test |
+| 12 | `AudioBus` + listener step + settings mailbox, inline everywhere | identical (inline = direct reference) |
+| 13 | Dual-core split = an S3 target profile change (`BLINKY_AUDIO_MODE=Task`, core defines, `LoopCore`) + the task watchdog on the audio task; bench gates 1 and 4 | untouched |
+
+A PR whose last column says "identical" carries `expect-nrf-identical`. Audio-path PRs (6, 12) also run the corpus gate when they touch the harness's dependencies.
+
+## Follow-ups outside this plan's PRs
+
+- **The box and `release.yml` still key on the combined fingerprint,** so an S3-only change still runs the nRF52840 hardware suite and cuts a candidate. Keying the box's skip on `Firmware fingerprint (nRF52840)` (with the S3 suite keyed on the S3 one once the box flashes S3 chips) is a blinky_time change to `scripts/testbox/staging.py`; whether an S3-only change should cut a candidate is a release-policy decision for `release.yml`.
+- **Flash writes that stall both cores** on the S3 (synchronous NVS settings saves, `RebootFrequencyCounter` NVS writes, a non-`IRAM_ATTR` RMT done callback) are flagged, not solved, here.
+- **Download-mode recovery:** confirm on hardware that `RTC_CNTL_FORCE_DOWNLOAD_BOOT` clears after a flash.
+- **Smaller:** `ledPin` means an Arduino pin on the nRF52840 and a GPIO on the S3; the S3 uses ArduinoFFT where the nRF52840 uses CMSIS, and the corpus gate doesn't cover the S3 numerics; the onset-NN stub is chosen by platform, so nRF images link TFLite while the NN is off.
