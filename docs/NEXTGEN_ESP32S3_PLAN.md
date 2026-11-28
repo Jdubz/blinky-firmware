@@ -40,7 +40,7 @@ Core 0 (PRO_CPU): renderer             Core 1 (APP_CPU): listener
 
 ## What carries over
 
-- **Phase A, done (#50):** the current tree builds for the XIAO ESP32-S3 under a pinned toolchain. That toolchain is `tools/firmware_toolchain_esp32s3.json`: arduino-esp32 `3.3.12`, NimBLE-Arduino `2.5.2`, OPI PSRAM, and the `default_8MB` partitions (two OTA app slots, chosen now so OTA won't need a repartition). CI compiles it (`Compile Firmware (ESP32-S3)`), and every staging build and candidate carries `blinky-things-b<N>-esp32s3.bin` (the full flash image at `0x0`) and `.app.bin` (`docs/RELEASE_PROCESS.md`, "The ESP32-S3 image"). It runs single-core: renderer and audio in the normal loop, as on the nRF52840. The nRF52840 build is unchanged (its fingerprint image is byte-identical). What the S3 has in place of the nRF52840's platform code:
+- **Phase A, done (#50):** the current tree builds for the XIAO ESP32-S3 under a pinned toolchain. That toolchain is `tools/targets/esp32s3.json`: arduino-esp32 `3.3.12`, NimBLE-Arduino `2.5.2`, OPI PSRAM, and the `default_8MB` partitions (two OTA app slots, chosen now so OTA won't need a repartition). CI compiles it (`Compile Firmware (ESP32-S3)`), and every staging build and candidate carries `blinky-things-b<N>-esp32s3.bin` (the full flash image at `0x0`) and `.app.bin` (`docs/RELEASE_PROCESS.md`, "The ESP32-S3 image"). It runs single-core: renderer and audio in the normal loop, as on the nRF52840. The nRF52840 build is unchanged (its fingerprint image is byte-identical). What the S3 has in place of the nRF52840's platform code:
   - **LEDs:** `Esp32RmtLedStrip` (RMT; DMA on the one channel that has it). `show()` hands off and never waits, with the same staged-frame / latest-wins contract and `ledFps` / `ledSuperseded` / `ledTxStackFree` as `Nrf52PwmLedStrip`. `ledPin` is a GPIO number (D0 = GPIO1).
   - **Settings and device config:** NVS (`Preferences`, namespace `blinky`), the same `ConfigData` and the same `device upload` JSON. Saves are synchronous NVS writes; whether they hitch a frame is part of the flash-write stall work below.
   - **Serial output:** the `SerialOut` ring and low-priority drain task (#23 / fw#85) on HWCDC. Without it, HWCDC's write waits up to ~2 s for a host that isn't reading.
@@ -189,7 +189,7 @@ The mbed and non-mbed Seeeduino nRF52 cores define different macros. `PlatformDe
 
 ```bash
 ./scripts/build.sh --no-bump          # nRF52840, inside the pinned toolchain
-./scripts/build.sh --esp32 --no-bump  # ESP32-S3, inside its pinned toolchain (.arduino-esp32s3/)
+./scripts/build.sh --target esp32s3 --no-bump  # ESP32-S3, inside its pinned toolchain (.arduino-esp32s3/)
 ```
 
 Or via Makefile: `make compile-out` and `make esp32-compile`. Don't call `arduino-cli compile` directly: it would bypass the pinned toolchains.

@@ -55,7 +55,7 @@ gh workflow run release.yml --ref master     # by hand (master's tip), or: Actio
 `.github/workflows/release.yml`:
 1. **Gates:** refuses unless the commit is on master with a successful `PR Validation` run, and is the merge of a staging head with the same tree whose `Hardware test (staging)` status passed. One candidate per commit: a commit that has one is skipped. A commit with no change under `tools/firmware_paths.json` since the newest `bN` (candidate or stable) is skipped too, with a notice. So is one whose staging head's `Firmware fingerprint` equals the newest `bN`'s (the same image), unless an `unfingerprinted` path changed or the merge's tree differs from its staging head; a missing fingerprint cuts the candidate.
 2. **Build number:** `N = max(BUILD_NUMBER, highest bN tag) + 1`.
-3. **Pinned toolchain:** `tools/firmware_toolchain.json`, TFLite pinned in `tools/setup_tflite_lib.sh`, and the core patches from `scripts/apply_core_patches.sh`.
+3. **Pinned toolchain:** `tools/targets/<id>.json`, TFLite pinned in `tools/setup_tflite_lib.sh`, and the core patches from `scripts/apply_core_patches.sh`.
 4. **Build:** `scripts/build.sh --build N`.
 5. **Package:** `tools/firmware_release.py package`. It runs the same hex/UF2 validators as the deploy paths, strictly (a skipped safety check is an error), and writes `manifest.json`: version, git sha, sha256 per file, toolchain, `SETTINGS_VERSION` / `DEVICE_VERSION`. A candidate is **not** signed for OTA; that happens at promotion, after the gate.
 6. **Publish:** pre-release `bN` with `blinky-things-bN.hex`, `.uf2`, `manifest.json` and the ESP32-S3 pair (below). The notes list the changes since the previous release and **flag a `SETTINGS_VERSION` change**, because that resets saved tuning on every device.
@@ -64,7 +64,7 @@ The PR Validation `Compile Firmware` job installs the same pinned toolchain, so 
 
 ### The ESP32-S3 image (next gen, #50)
 
-Every candidate and staging build also carries the XIAO ESP32-S3 build of the same commit. It is compiled with its own pinned toolchain (`tools/firmware_toolchain_esp32s3.json`, `scripts/build.sh --esp32`) and checked by `firmware_release.py`:
+Every candidate and staging build also carries the XIAO ESP32-S3 build of the same commit. It is compiled with its own pinned toolchain (`tools/targets/esp32s3.json`, `scripts/build.sh --target esp32s3`) and checked by `firmware_release.py`:
 - the bootloader and app are ESP32-S3 images (magic `0xE9`, chip id 9);
 - the partition table at `0x8000` is the pinned `default_8MB` layout;
 - the app fits its slot and sits at `0x10000` in the full image;
@@ -81,12 +81,12 @@ The device decides which image it takes: `json info` `platform` is `nrf52840` or
 
 ## The pinned toolchain (every machine)
 
-Every build (CI, the release workflow, a workstation, the fleet server) uses the same isolated toolchain. **arduino-cli itself is pinned too** (`arduino_cli` in `tools/firmware_toolchain.json`); a different version is refused (CI's setup-arduino-cli used to install the newest release, even a release candidate). Note: Windows and Linux builds of the same commit with identical toolchain versions and libraries differ by ~48 bytes of flash (RAM identical), most likely path-dependent strings. Shipped firmware is unaffected because releases are only ever built by CI. `bash scripts/setup_toolchain.sh` installs the rest into `<repo>/.arduino` (gitignored):
-- the core pinned in `tools/firmware_toolchain.json`;
+Every build (CI, the release workflow, a workstation, the fleet server) uses the same isolated toolchain. **arduino-cli itself is pinned too** (`arduino_cli` in `tools/targets/<id>.json`); a different version is refused (CI's setup-arduino-cli used to install the newest release, even a release candidate). Note: Windows and Linux builds of the same commit with identical toolchain versions and libraries differ by ~48 bytes of flash (RAM identical), most likely path-dependent strings. Shipped firmware is unaffected because releases are only ever built by CI. `bash scripts/setup_toolchain.sh` installs the rest into `<repo>/.arduino` (gitignored):
+- the core pinned in `tools/targets/nrf52840.json` (`tools/firmware_toolchain.json` is its generated copy, for blinky_time's build service);
 - exactly the libraries pinned there, plus TFLite at the commit in `tools/setup_tflite_lib.sh`;
 - the core patches from `scripts/apply_core_patches.sh`.
 
-`scripts/arduino_env.sh` points arduino-cli at that directory through `ARDUINO_DIRECTORIES_*`. `build.sh` and the Makefile (`scripts/in_toolchain.sh`) build only inside it.
+`scripts/arduino_env.sh` points arduino-cli at that directory through `ARDUINO_DIRECTORIES_*`. `build.sh`, and the Makefile through it, build only inside it.
 
 Three layers make the wrong USB library impossible to ship (#252):
 1. **Isolation:** a machine's own Arduino folders are never read, so nothing can shadow a pinned library.

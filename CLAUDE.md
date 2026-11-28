@@ -166,9 +166,9 @@ When you discover a silent fallback, the fix is to (a) assert / panic at the fai
 
 **Always use `scripts/build.sh` to compile.** It regenerates `types/Version.h` (build number + git SHA). Release build numbers are assigned by the release workflow (`docs/RELEASE_PROCESS.md`); local builds are for compile checks and `--dev` test-device flashes only.
 
-**Pinned, isolated toolchain (#252): once per machine, run `bash scripts/setup_toolchain.sh`** (or `make setup-toolchain`). It installs the pinned core, the libraries from `tools/firmware_toolchain.json`, TFLite and the core patches into `.arduino/` (gitignored). The arduino-cli version is pinned in the same file, and any other version is refused.
+**Pinned, isolated toolchain (#252): once per machine, run `bash scripts/setup_toolchain.sh`** (or `make setup-toolchain`). It installs the pinned core, the libraries from `tools/targets/nrf52840.json`, TFLite and the core patches into `.arduino/` (gitignored). The arduino-cli version is pinned in the same file, and any other version is refused. Each build target is one file, `tools/targets/<id>.json` (FQBN, board options, libraries, setup steps, build properties, outputs, artifact names), read by `setup_toolchain.sh --target`, `build.sh --target` and the Makefile through `tools/build_targets.py`. `tools/firmware_toolchain.json` is a generated copy of the nRF52840 pins that blinky_time's build service reads: edit the target file, then `python3 tools/build_targets.py sync`.
 - **Isolated:** `build.sh` and the Makefile compile only inside it, so nothing in a machine's own Arduino folders can shadow a library. That's how an unpatched user-installed TinyUSB 3.4.5 got into b209–b213.
-- **Checked:** `tools/check_build_libs.py` fails the build if any library resolves outside `.arduino/`, or if versions drift from `tools/firmware_toolchain.json`.
+- **Checked:** `tools/check_build_libs.py` fails the build if any library resolves outside `.arduino/`, or if versions drift from the target's file.
 - **Guarded:** the sketch `#error`s if the TinyUSB it links lacks the CDC patch (`BLINKY_TINYUSB_CDC_PATCHED`).
 - **Fixing it:** never "fix" a build by installing libraries elsewhere. Fix the pin, then re-run setup.
 
@@ -177,7 +177,7 @@ When you discover a silent fallback, the fix is to (a) assert / panic at the fai
 ./scripts/build.sh --no-bump                # recompile without incrementing
 ./scripts/build.sh --dev                    # dev build: no bump, version b<N>-dev-<sha>
 ./scripts/build.sh --build N                # exact build number (release CI)
-./scripts/build.sh --esp32 --no-bump        # XIAO ESP32-S3 (next gen): its own pinned toolchain, setup_toolchain.sh --target esp32s3
+./scripts/build.sh --target esp32s3 --no-bump   # XIAO ESP32-S3 (next gen; --esp32 is an alias): its own pinned toolchain, setup_toolchain.sh --target esp32s3
 ```
 
 Devices get firmware through blinky_time's `./scripts/deploy.sh` (fleet, stable only) or `tools/deploy_local.py` (a device on this machine's USB).
