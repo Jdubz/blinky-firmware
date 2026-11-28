@@ -22,6 +22,9 @@
  *      when the full requested size isn't read before timeout, but bytesRead
  *      can be >0 (partial DMA buffer). poll() checks only bytesRead, not err.
  *
+ * DC: the S3's PDM-to-PCM filter has no high-pass, so poll() removes the front end's
+ * DC offset (a first-order DC blocker, 20 Hz corner) before the gain (#108).
+ *
  * Gain: No hardware PDM gain register on ESP32-S3. setGain() applies a software
  * linear multiplier to PCM samples in poll(). Does NOT improve SNR.
  *
@@ -32,10 +35,11 @@
  * Nothing is lost silently: when the loop falls behind by more than the DMA ring
  * (6 x 240 samples, 90 ms at 16 kHz), the driver drops the oldest DMA buffer and
  * calls on_recv_q_ovf; those buffers are counted (dmaOverflows / dmaSamplesLost) and
- * json info adds them to audioOverruns / audioSamplesLost.
+ * json info adds them to audioOverruns / audioSamplesLost. Counting starts at the first
+ * poll(): the queue that fills while setup() finishes is not a loss of the loop's.
  *
  * Raw statistics (`mic raw`): mean, RMS, min and max of the samples as read, before
- * the software gain, since the last call. They show the front end itself (DC offset,
+ * the DC blocker and the software gain, since the last call. They show the front end itself (DC offset,
  * level in silence) with no gain or analysis in the way.
  *
  * Hardware: MSM381ACT PDM mic, CLK=GPIO42, DATA=GPIO41
@@ -69,7 +73,8 @@ public:
         int16_t min;
         int16_t max;
     };
-    // Statistics of the raw samples since the previous call (at most the last 10 minutes),
+    // Statistics of the raw samples (before the DC blocker and the gain) since the
+    // previous call (at most the last 10 minutes),
     // then reset. Loop task only.
     RawStats takeRawStats();
     float softwareGain() const { return softwareGain_; }
@@ -84,7 +89,15 @@ private:
     // Written by the I2S ISR (on_recv_q_ovf), read by the loop.
     volatile uint32_t dmaOverflows_ = 0;
     volatile uint32_t dmaBytesLost_ = 0;
+    volatile bool countDrops_ = false;         // set by the first poll()
     static bool onRecvQueueOverflow(i2s_chan_handle_t, i2s_event_data_t* event, void* ctx);
+
+    // DC blocker state (poll(), loop task).
+    static constexpr float DC_BLOCK_HZ = 20.0f;
+    float dcR_ = 0.0f;
+    float dcPrevIn_ = 0.0f;
+    float dcPrevOut_ = 0.0f;
+    bool  dcPrimed_ = false;
 
     // Raw statistics accumulated by poll() (loop task).
     static constexpr uint32_t RAW_WINDOW_MAX_SAMPLES = 16000u * 600u;
