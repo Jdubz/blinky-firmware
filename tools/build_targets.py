@@ -66,7 +66,7 @@ SCHEMA = {
     "libraries": list, "extra_libraries": list, "every_library_used": bool,
     "setup_steps": list, "build_properties": list, "defines": dict,
     "output_dir": str, "fingerprint_dir": str,
-    "outputs": dict, "artifacts": list, "validators": list, "fingerprint": list,
+    "outputs": dict, "artifacts": list, "validators": list,
     "upload": str, "signed_ota": bool, "pr_compile": str,
 }
 
@@ -119,8 +119,6 @@ def _validate(t, path):
             raise TargetError(f"{where}: artifact {a!r} needs a name with {{N}} and a from")
     if not t["validators"]:
         raise TargetError(f"{where}: no validators: nothing would check what ships")
-    if not t["fingerprint"]:
-        raise TargetError(f"{where}: no fingerprint files")
 
 
 def load(target_id):

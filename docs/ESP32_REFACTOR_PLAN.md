@@ -93,7 +93,7 @@ One file per target, `tools/targets/<id>.json` (done in PR 3), replacing `tools/
   "output_dir": "/tmp/blinky-build-esp32s3", "fingerprint_dir": "/tmp/blinky-fingerprint-esp32s3",
   "outputs": {"merged":"blinky-things.ino.merged.bin","app":"blinky-things.ino.bin"},
   "artifacts": [{"name":"blinky-things-b{N}-esp32s3.bin","from":"merged"},{"name":"blinky-things-b{N}-esp32s3.app.bin","from":"app"}],
-  "validators": ["esp32s3_image"], "fingerprint": ["merged"], "upload": "none", "signed_ota": false,
+  "validators": ["esp32s3_image"], "upload": "none", "signed_ota": false,
   "pr_compile": "firmware_change" }
 ```
 
