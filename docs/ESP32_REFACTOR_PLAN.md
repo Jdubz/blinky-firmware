@@ -151,14 +151,56 @@ Measured on the box's ESP32-S3 (64 LEDs) through blinky-server's command route: 
 | split, listener burn 12 ms/frame | 317.3 | 3200 us | 1234 us | 10.9 ms | 313 |
 | split, listener off (audio disabled) | 995.1 | 1005 us | 222 us | 2.2 ms | 435 |
 
-- **Gate 1 (render isolation): not met yet.** It stays a goal before building fixtures (`docs/NEXTGEN_ESP32S3_PLAN.md`), not a reason to stay single-core: the split is the point of the S3 (owner, 2026-11-29). With audio on, the split renders at 65 % of the audio-disabled rate with twice its jitter; with the listener fully loaded, at 32 % with 5.6 times the jitter, and the LEDs drop from 433 to 313 fps. Audio off also means organic mode, which renders less, so the burn is the clean measure: it adds only listener CPU time, yet halves the render rate. Core 0's work still slows core 1, though both cores are pinned and the listener blocks between steps. The split is still far ahead of single-core (2.3x the fps at a fifth of the jitter; 12x the fps under the burn). The likely cause is what the two cores share on the ESP32-S3 (the cache and the memory and peripheral buses; the burn loop reads the systimer through `micros()` continuously); not yet measured.
+- **Gate 1 (render isolation): at 64 LEDs, met for a listener within its frame budget since #167 and #166 (below).** These numbers are from before them. With audio on, the split rendered at 65 % of the audio-disabled rate with twice its jitter. Under the 12 ms burn it rendered at 32 % with 5.6 times the jitter, and the LEDs dropped from 433 to 313 fps. The split is still far ahead of single-core (2.3x the fps at a fifth of the jitter; 12x the fps under the burn). The cause turned out not to be the cores sharing hardware: see "Dual-core split: render isolation".
 - **Gate 4 (robustness), the measurable parts: met.**
   - A 1.5 s listener stall (`listener stall 1500`) and one held mid-publish (`listener stall 1500 mid`: 1443 reads found the sequence odd and kept the last frame) each entered organic mode once (`staleEpisodes` +1) and came back; the frame-time windows over them stayed at 736-739 fps with a 3.1 ms worst frame.
   - Onsets: over the whole split run (renderer ~645 fps, listener ~140 steps/s on the 62.5 Hz frame clock), `onsetSeq` 218, consumed 218, delivered 217 (plus the one before the renderer's first frame), merged 0: each onset delivered once, none lost or doubled. A renderer slower than the audio frames (merging) is covered by the host test (`tests/unit/test_audio_bus.cpp`, 30 Hz renderer).
   - Settings save: no hitch in either profile (worst frame over the save 10.3 ms single-core vs 10.3 ms without; 2.5 ms split vs 4.5 ms without). OTA isn't built on the S3 yet.
 - **Other:** the split boots and passes the box's hardware checks (resetReason 0, BLE stack up, mic, response); the listener task's stack keeps 4420 of 8192 bytes free; `audioOverruns` doesn't grow with the listener running (it grows while it's off or stalled, as expected).
-- **On (2026-11-29).** The S3 profile runs the split. **Follow-up (render isolation):** find what couples the cores (e.g. the burn with and without `micros()`, the listener's code in IRAM, render with the listener's data in PSRAM vs internal RAM) and measure again.
+- **On (2026-11-29).** The S3 profile runs the split.
 
+## Dual-core split: render isolation (2026-11-29)
+
+**Cause:** not contention between the cores. Two things made the renderer on core 1 slower or more jittery while the listener worked on core 0, and neither is a hardware coupling:
+
+1. **The loop's sleep, `vTaskDelay(1)`, waited for core 0's tick.** In ESP-IDF's FreeRTOS only core 0's tick wakes delayed tasks. For a task pinned to core 1 it only sets a pending yield (`xYieldPending[1]` in `xTaskIncrementTick`, `tasks.c`), and core 1 acts on that at its own tick. ESP-IDF starts core 1's tick half a period after core 0's (`port_systick.c`). So the loop woke 0.5 ms after core 0's tick, and a frame with more than 0.5 ms of work slept a whole extra tick: frames of 1 ms or 2 ms by a few hundred µs of work. Audio-reactive visuals cost more than organic mode (render 420 vs 290 µs a frame), so with the listener on about half the frames took 2 ms. That is the whole drop from ~1000 to ~650 fps, and the jitter. **Fix, #167:** a tick hook on the loop's core notifies the loop (`hal/esp32s3/LoopTick.h`). The loop still blocks every frame for at most one tick, so the idle task runs for the task watchdog, but it now gets the whole tick for its work. The nRF52840 keeps `vTaskDelay(1)`.
+2. **Arduino's `random()` waited on the hardware RNG.** Until `randomSeed()` is called it calls `esp_random()`, which on the S3 spaces reads 1778 APB cycles (~22 µs) apart (`hw_random.c`). The particle generators call it per particle per frame (`ParticleGenerator::stochasticRound`), so with particles alive the renderer waited ~1.3 ms a frame. **Fix, #166:** seed the software generator once in `setup()` (S3 only).
+
+**The suspects, measured one at a time** (box S3, 64 LEDs, Fire, room sound; bench builds off `staging` with `listener burn <us> <kind>`, per-section loop timing and per-task CPU from FreeRTOS run-time stats; not merged):
+
+| Suspect | How | Result |
+|---|---|---|
+| Shared cache, memory or peripheral bus | 12 ms/frame burn as a `micros()` loop, a cycle-counter loop in flash, the same in IRAM, IRAM reading/writing 16 KB of internal RAM, 256 KB of PSRAM, 256 KB of mapped flash | All six cut render fps alike (217-241). A fixed compute probe on core 1 ran in the same cycles under every kind (flash 2260-2555, IRAM 1627-1948 cycles vs 2449 / 1859 with no burn). **Ruled out.** |
+| The burn reading the systimer (`micros()`) | `micros` vs cycle-counter burn | Same (230 vs 231 fps). **Ruled out.** |
+| Listener code not in IRAM | flash vs IRAM burn loop | Same (231 vs 241 fps). **Ruled out** as a coupling. |
+| Listener data in PSRAM | `json placement` (bench) | The tracker (69 KB) is in PSRAM: Arduino puts allocations over 4 KB there. The renderer's objects (pipeline, generators, pixel matrix) are internal. Internal-RAM vs PSRAM burn: same render cost. **Not a coupling**; left as is. |
+| Renderer reading PSRAM or flash data | placement; flash-data burn (DCache misses on core 0) | The renderer's hot data is internal; the flash-data burn didn't slow it. **Ruled out.** |
+| Interrupts and other tasks on core 1 | per-task CPU over 5 s windows | Under the burn, `loopTask` took 72 % of core 1 for 246 fps (2.9 ms a frame) vs 33 % for 670 fps (0.5 ms). The extra time is the loop's own code (render: 0.4 → 2.3 ms), not ISRs or other tasks (ledtx 4-8 %). **Ruled out.** |
+| Is `burn 12000` a fair stand-in? | burn sweep 4000-14000 | **No.** The tracker costs ~6 ms a frame, so 12 ms more overruns the 16 ms frame. From 10000 up the listener takes 2+ frames per step, and the tracker then fires ~7 onsets/s in a quiet room (0 at 0-8000). Fire bursts on each, and the particles make render 0.4 → 2.3 ms. At 4000 and 8000 (core 0 86 % busy) the render cost doesn't change (413 / 414 vs 437 µs). The 12 ms row measured the visuals reacting to false onsets, not core 0 slowing core 1. |
+| Tick-quantized sleep (found) | interval histogram, time in the sleep vs work | Audio on: work 0.5-0.6 ms, but 55-60 % of frames 1.5-2.5 ms. With the core-tick wait: 97 % under 1.5 ms. **Fixed, #167.** |
+| Hardware RNG (found) | `fakeaudio on` (steady bursts), hardware vs seeded RNG | Render 2967 → 1626 µs a frame. **Fixed, #166.** |
+
+**Before / after** (box S3, 64 LEDs, Fire, room sound; 5 s `json frametime` windows, four per row; before: `staging` at 7659131; after: the same with #167 and #166):
+
+| | fps | frame mean | jitter (sd) | frame max | LED fps |
+|---|---|---|---|---|---|
+| before: split, audio on | 652.3 | 1533 us | 470 us | 4.8 ms | 433 |
+| before: split, listener burn 8 ms/frame | 683.5 | 1463 us | 478 us | 2.6 ms | 433 |
+| before: split, listener burn 12 ms/frame | 242.2 | 4132 us | 965 us | 10.7 ms | 246 |
+| before: split, `fakeaudio` bursts | 252.5 | 3962 us | 1097 us | 10.6 ms | 261 |
+| before: split, listener off (audio disabled) | 991.3 | 1009 us | 230 us | 2.1 ms | 435 |
+| after: split, audio on | 983.6 | 1017 us | 177 us | 2.1 ms | 433 |
+| after: split, listener burn 8 ms/frame | 986.9 | 1014 us | 171 us | 2.2 ms | 433 |
+| after: split, listener burn 12 ms/frame | 455.7 | 2196 us | 510 us | 3.8 ms | 409 |
+| after: split, `fakeaudio` bursts | 447.4 | 2235 us | 495 us | 4.4 ms | 415 |
+| after: split, listener off (audio disabled) | 1000.0 | 1000 us | 104 us | 1.6 ms | 435 |
+
+With a listener that fits its frame (burn up to 8 ms on top of the tracker), the renderer now runs at the audio-disabled rate (98-99 %). Its jitter is 170-180 µs against 104 µs; the rest is frames whose own work passes 1 ms. The after build passed the box's hardware checks on the S3. Five settings saves (NVS writes, so both caches off) ran with the tick hook active: worst frame 2.0 ms, no reset.
+
+**Left:**
+- Frames with more than 1 ms of work (particle bursts: Fire render ~1.4 ms with the software RNG) still round up to whole ticks. That cost is in the visuals on core 1, not a coupling. Removing the rounding would mean pacing the loop on something other than the tick (e.g. the LED wire), a design change for the owner.
+- The tracker fires false onsets when the listener takes 2+ frames per step (above). That matters if the onset NN makes the listener heavier: an audio follow-up (P1), not a render one.
+- Gate 1 asks for the largest planned LED count; the box has 64.
 ## Follow-ups outside this plan's PRs
 
 - **The box and `release.yml` still key on the combined fingerprint,** so an S3-only change still runs the nRF52840 hardware suite and cuts a candidate. Keying the box's skip on `Firmware fingerprint (nRF52840)` (with the S3 suite keyed on the S3 one once the box flashes S3 chips) is a blinky_time change to `scripts/testbox/staging.py`; whether an S3-only change should cut a candidate is a release-policy decision for `release.yml`.

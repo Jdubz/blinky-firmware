@@ -53,6 +53,9 @@
 #include "audio/FakeAudio.h"                 // Synthetic audio for visual design/debug
 #include "audio/AudioTracker.h"              // Simplified ACF+Comb+PLL tracker (v74)
 #include "core/audio/AudioListener.h"        // The audio side: settings mailbox, update, AudioBus
+#ifdef BLINKY_PLATFORM_ESP32S3
+#include "hal/esp32s3/LoopTick.h"            // The loop's sleep: until its own core's next tick
+#endif
 
 // Runtime Device Configuration (v28+)
 // Device config is now loaded from flash at boot time instead of compile-time selection.
@@ -196,6 +199,15 @@ void setup() {
   // enters UF2 bootloader for safe firmware upload. Uses GPREGRET2 which
   // persists across all reset types (WDT, soft reset, HardFault).
   SafeBootWatchdog::begin();
+#ifdef BLINKY_PLATFORM_ESP32S3
+  // Arduino's random() reads the hardware RNG until randomSeed() is called, and on the S3
+  // ESP-IDF's esp_random() spaces its reads 1778 APB cycles apart (~22 us, hw_random.c).
+  // The generators call random() per particle per frame (ParticleGenerator::stochasticRound,
+  // spawning), so during bursts the renderer spent ~1.3 ms a frame waiting on it
+  // (docs/ESP32_REFACTOR_PLAN.md, "Dual-core split: render isolation"). The visuals need no
+  // hardware entropy: seed the software generator once (randomSeed(0) would keep the hardware one).
+  randomSeed(esp_random() | 1u);
+#endif
 
   // The hardware WDT is now armed with a 15 s timeout. setup() must
   // either complete within 15 s OR feed the WDT at any phase that
@@ -676,6 +688,12 @@ void setup() {
   // With audio as a task (the ESP32-S3's dual-core profile): the listener starts now, on its
   // core, at the end of setup(). Inline: nothing to start.
   if (audioController) audioListener().startTask();
+#ifdef BLINKY_PLATFORM_ESP32S3
+  // The loop's sleep between frames: until its own core's next tick (hal/esp32s3/LoopTick.h).
+  if (!esp32s3::LoopTick::begin()) {
+    BLINKY_SERIAL.println(F("[ERROR] LoopTick: no tick-hook slot on the loop's core: the loop sleeps with vTaskDelay(1), frames 1-2 ms"));
+  }
+#endif
 }
 
 void loop() {
@@ -789,8 +807,13 @@ void loop() {
   recordStream.onLoop();
 #endif
 
-  // Yield to BLE task after audio processing.
+  // Yield to BLE task after audio processing. On the ESP32-S3: until the loop core's next
+  // tick (vTaskDelay(1) there waits for core 0's tick: hal/esp32s3/LoopTick.h).
+#ifdef BLINKY_PLATFORM_ESP32S3
+  esp32s3::LoopTick::wait();
+#else
   vTaskDelay(1);
+#endif
 
   // Advance fake audio clock when enabled
   fakeAudio.update(dt);
