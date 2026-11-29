@@ -122,7 +122,9 @@ public:
             // cppcheck-suppress knownConditionTrueFalse
             if (Counter::write(0)) {
                 flashCounter_ = 0;
-            } else if (Recovery::kIsBootloader) {  // cppcheck-suppress knownConditionTrueFalse
+            }
+            // cppcheck-suppress knownConditionTrueFalse
+            else if (Recovery::kIsBootloader) {
                 // What's on flash is unknown after a failed write: flashCounter_ stays
                 // non-zero, so tickStable() retries the clear. A normal boot is safer than
                 // a recovery loop; if the bug persists the threshold trips again.
