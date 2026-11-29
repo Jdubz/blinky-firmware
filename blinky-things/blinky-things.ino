@@ -53,6 +53,9 @@
 #include "audio/FakeAudio.h"                 // Synthetic audio for visual design/debug
 #include "audio/AudioTracker.h"              // Simplified ACF+Comb+PLL tracker (v74)
 #include "core/audio/AudioListener.h"        // The audio side: settings mailbox, update, AudioBus
+#ifdef BLINKY_PLATFORM_ESP32S3
+#include "hal/esp32s3/LoopTick.h"            // The loop's sleep: until its own core's next tick
+#endif
 
 // Runtime Device Configuration (v28+)
 // Device config is now loaded from flash at boot time instead of compile-time selection.
@@ -676,6 +679,12 @@ void setup() {
   // With audio as a task (the ESP32-S3's dual-core profile): the listener starts now, on its
   // core, at the end of setup(). Inline: nothing to start.
   if (audioController) audioListener().startTask();
+#ifdef BLINKY_PLATFORM_ESP32S3
+  // The loop's sleep between frames: until its own core's next tick (hal/esp32s3/LoopTick.h).
+  if (!esp32s3::LoopTick::begin()) {
+    BLINKY_SERIAL.println(F("[ERROR] LoopTick: no tick-hook slot on the loop's core: the loop sleeps with vTaskDelay(1), frames 1-2 ms"));
+  }
+#endif
 }
 
 void loop() {
@@ -789,8 +798,13 @@ void loop() {
   recordStream.onLoop();
 #endif
 
-  // Yield to BLE task after audio processing.
+  // Yield to BLE task after audio processing. On the ESP32-S3: until the loop core's next
+  // tick (vTaskDelay(1) there waits for core 0's tick: hal/esp32s3/LoopTick.h).
+#ifdef BLINKY_PLATFORM_ESP32S3
+  esp32s3::LoopTick::wait();
+#else
   vTaskDelay(1);
+#endif
 
   // Advance fake audio clock when enabled
   fakeAudio.update(dt);
