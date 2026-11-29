@@ -4,6 +4,7 @@
 #include "../audio/LoopMetrics.h"
 #include "../inputs/AdaptiveMic.h"
 #include "../types/Version.h"
+#include "../core/rt/Tasks.h"  // the sender's row: rt::TaskId::Record
 
 using namespace RecordProto;
 
@@ -116,10 +117,10 @@ bool RecordStream::start(bool withMel, Print& out) {
     if (payload > MAX_PAYLOAD) payload = MAX_PAYLOAD;
 
     if (!task_) {
-        // Sender task: same priority as loop. It spends its life blocked —
-        // on the task notification while idle, on the HVN semaphore inside
+        // Sender task (`rec`, core/rt/TaskTable.h): same priority as loop. It spends its
+        // life blocked — on the task notification while idle, on the HVN semaphore inside
         // notify() while streaming — so it costs ~nothing between packets.
-        if (xTaskCreate(senderTaskEntry, "rec", 768, this, TASK_PRIO_LOW, &task_) != pdPASS) {
+        if (!rt::start<rt::TaskId::Record>(senderTaskEntry, this, &task_)) {
             task_ = nullptr;
             out.println(F("{\"error\":\"record sender task creation failed (out of heap)\"}"));
             BLINKY_SERIAL.println(F("[FALLBACK] RecordStream sender task creation failed — record refused"));

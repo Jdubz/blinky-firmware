@@ -35,31 +35,34 @@ Hot paths (LED encode, FFT) use static polymorphism (CRTP or `using`), not virtu
 
 ## Task table
 
+Done in PR 11: `core/rt/Tasks.h` (the types and `rt::start<Id>()`), `core/rt/TaskTable.h` (the rows), and the platform's mapping in `hal/<platform>/TaskHal.h`.
+
 ```cpp
 enum class Prio : uint8_t { Background, BelowLoop, Loop, AboveLoop, Listener };  // mapped per platform
 enum class CoreRole : uint8_t { Render, Audio, Any };                             // logical, not core numbers
 enum class Mode : uint8_t { Task, InlineInLoop };   // InlineInLoop: step() is called from loop()
 
-struct TaskSpec {
-  const char* name; void (*entry)(void*); void* arg;
-  uint16_t stackBytes;          // bytes everywhere; the nRF port divides by sizeof(StackType_t)
-  Prio prio; CoreRole core; Mode mode; TaskHandle_t* out;
+struct StackBytes { uint16_t nrf52840; uint16_t esp32s3; };   // 0: no such task on that platform
+struct TaskSpec { TaskId id; const char* name; StackBytes stack; Prio prio; CoreRole core; Mode mode; };
+
+// core/rt/TaskTable.h: the one place
+constexpr TaskSpec kTasks[] = {
+  {TaskId::LedTx,        "ledtx", {1024, 3072}, Prio::AboveLoop,  CoreRole::Render, Mode::Task},
+  {TaskId::SerialOut,    "sout",  {1536, 3072}, Prio::BelowLoop,  CoreRole::Any,    Mode::Task},
+  {TaskId::ConfigWriter, "cfgw",  {4096, 4096}, Prio::Background, CoreRole::Any,    Mode::Task},
+  {TaskId::CrashClear,   "rfcc",  {4096, 4096}, Prio::Background, CoreRole::Any,    Mode::Task},
+  {TaskId::Record,       "rec",   {3072, 0},    Prio::Loop,       CoreRole::Any,    Mode::Task},
 };
 
-// rt/TaskTable.h: the one place
-constexpr TaskSpec kTasks[] = {
-  {"ledtx",  LedTx::main,      nullptr, 1024, Prio::AboveLoop,  CoreRole::Render, Mode::Task},
-  {"sout",   SerialOut::main,  nullptr, 1536, Prio::BelowLoop,  CoreRole::Render, Mode::Task},
-  {"cfgw",   ConfigStore::main,nullptr, 4096, Prio::Background, CoreRole::Render, Mode::Task},
-  {"rfcc",   CrashLoop::clear, nullptr, 4096, Prio::Background, CoreRole::Any,    Mode::Task},
-  {"audio",  Listener::main,   nullptr, 8192, Prio::Listener,   CoreRole::Audio,  BLINKY_AUDIO_MODE},
-};
+rt::start<rt::TaskId::LedTx>(txTaskMain, nullptr, &txTask_);   // the owning module, when it needs the task
 ```
 
-- `platform::coreFor(role)` comes from the target defines `BLINKY_CORE_RENDER` / `BLINKY_CORE_AUDIO`.
-- **nRF52840:** `xTaskCreate` with today's `TASK_PRIO_*` mapping; affinity ignored; audio `InlineInLoop`.
-- **ESP32-S3, single-core profile:** both roles on the loop core (today's behaviour).
-- **ESP32-S3, dual-core profile:** `BLINKY_AUDIO_MODE=Task`, `BLINKY_CORE_AUDIO=1`, `BLINKY_CORE_RENDER=0`, plus the `LoopCore=0` board option. `NEXTGEN_ESP32S3_PLAN.md` puts the renderer on core 0 while the build sets `LoopCore=1` today; making the core a target option settles that as configuration.
+- **Entry and argument at the call site, not in the row.** Several entries are template members (`StagedFrameStrip<Wire, N>::txTaskMain`, `ConfigStore<Backend, N>::writerMain`), and each module starts its task when it needs it (the first strip's `begin()`, the record command, the 5 min crash-counter clear), so the table holds what the platform decides: name, stack, priority, core and mode. `start()` checks at compile time that the row is a `Task` and has a stack on this platform.
+- **Stacks per platform:** the two columns are today's sizes (the nRF52840's were words: 256, 384, 1024, 1024, 768); ESP-IDF's paths need more.
+- `platform::TaskHal::coreFor(role)` comes from the target defines `BLINKY_CORE_RENDER` / `BLINKY_CORE_AUDIO` (`tools/targets/esp32s3.json`); `Any` is `tskNO_AFFINITY`. `BLINKY_CORE_RENDER` must equal the loop's core (`ARDUINO_RUNNING_CORE`, the `LoopCore` board option), checked by a `static_assert`, since the renderer is `loop()`.
+- **nRF52840:** `xTaskCreate` with today's `TASK_PRIO_*` (Background and BelowLoop `TASK_PRIO_LOWEST`, Loop `TASK_PRIO_LOW`, AboveLoop `TASK_PRIO_NORMAL`); affinity ignored; audio `InlineInLoop`.
+- **ESP32-S3, single-core profile:** `BLINKY_CORE_RENDER=1`, `BLINKY_CORE_AUDIO=1`, `LoopCore=1`: `ledtx` pinned to the loop's core, the rest unpinned, as before the table (today's behaviour).
+- **ESP32-S3, dual-core profile (PR 13):** `BLINKY_AUDIO_MODE=Task`, the renderer on core 1 (`BLINKY_CORE_RENDER=1`, `LoopCore=1`, the owner's default) and the listener on core 0 (`BLINKY_CORE_AUDIO=0`), with NimBLE. Both stay target options.
 
 ## AudioBus
 
@@ -128,7 +131,7 @@ Each PR is small; the core-assignment API lands before the dual-core split.
 | 8 | Done (#132): `core/comms/NusLink` (CRTP base: line assembler, command queue, TX ring, drop counters, event logs) over the transports `hal/nrf52840/BluefruitNus` and `hal/esp32s3/NimbleNus`; `comms/BleNus.h` names the platform's as `BleNus` | same behaviour + hardware test |
 | 9 | Done (#134): `core/diag/DeviceInfo` (the `json info` reply, fields unchanged) + `core/diag/MemTelemetry` over `platform::Info` (`hal/nrf52840/InfoHal.h`, `hal/esp32s3/InfoHal.h`); an odd LED count with `ledPin2` set reports `ledMode: "degraded"` with a `[FALLBACK]` line | same behaviour + hardware test |
 | 10 | #136: `core/storage/ConfigStore` (skip-identical + the async writer) under `ConfigStorage` (schema, migration, validation, now platform-free) over `platform::ConfigBackend` (`hal/nrf52840/ConfigBackend`: the settings journal + `/config.bin`; `hal/esp32s3/ConfigBackend`: NVS); on-flash formats unchanged; the S3 gets the async writer (the flash-write stall itself stays out of scope) | same behaviour + hardware test |
-| 11 | `rt/Tasks.h` + task table; the existing 5 tasks migrated, nRF priorities mapped 1:1, S3 pinned as today | same behaviour + hardware test |
+| 11 | `core/rt/Tasks.h` + `core/rt/TaskTable.h` over `platform::TaskHal` (`hal/nrf52840/TaskHal.h`, `hal/esp32s3/TaskHal.h`); the 5 tasks (`ledtx`, `sout`, `cfgw`, `rfcc`, `rec`) migrated, nRF priorities and stacks mapped 1:1, S3 pinned as today; `BLINKY_CORE_RENDER` / `BLINKY_CORE_AUDIO` in `esp32s3.json` | same behaviour + hardware test |
 | 12 | `AudioBus` + listener step + settings mailbox, inline everywhere | identical (inline = direct reference) |
 | 13 | Dual-core split = an S3 target profile change (`BLINKY_AUDIO_MODE=Task`, core defines, `LoopCore`) + the task watchdog on the audio task; bench gates 1 and 4 | untouched |
 

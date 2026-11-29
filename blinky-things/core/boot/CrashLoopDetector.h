@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
 #include "../../inputs/SerialLine.h"  // run-time lines: one write each
+#include "../rt/Tasks.h"              // the clear task's row: rt::TaskId::CrashClear
 
 /**
  * CrashLoopDetector — the crash-loop policy, written once for both platforms
@@ -37,7 +38,8 @@
  *      Where recovery is a bootloader, a failed clear skips it: the device would otherwise
  *      re-enter recovery on every power-on.
  *   3. tickStable(), from loop(): after STABLE_UPTIME_MS, clear the count, only if it isn't
- *      0 already (every healthy boot), and then from a task below the loop, never the loop
+ *      0 already (every healthy boot), and then from a task below the loop (`rfcc` in
+ *      core/rt/TaskTable.h, with the stack the storage's write path needs), never the loop
  *      itself: a flash write can hold the loop for ~1 s (blinky-firmware#4, #191). The task
  *      retries every CLEAR_RETRY_MS until a write lands.
  *
@@ -50,8 +52,6 @@
  *                              A missing or corrupt record reads as 0 (fail-safe: never a
  *                              spurious recovery on first install); logs say which.
  *   bool write(uint8_t value); false on failure (logged)
- *   bool startClearTask(TaskFunction_t);   a one-shot task below the loop, with the stack
- *                                          the storage's write path needs
  * Reason, all static:
  *   uint32_t bits();           this boot's reset reason as RESETREAS bits
  *   void printRaw(Print&);     the platform's own value, for the boot log
@@ -165,7 +165,7 @@ public:
             logCleared();
             return;
         }
-        if (!Counter::startClearTask(clearTaskMain)) {
+        if (!rt::start<rt::TaskId::CrashClear>(clearTaskMain, nullptr, nullptr)) {
             BLINKY_SERIAL.println(F("[FALLBACK] RebootFrequencyCounter: clear task not started, "
                                     "clearing on the loop (it stalls frames, blinky-firmware#4)"));
             if (Counter::write(0)) {

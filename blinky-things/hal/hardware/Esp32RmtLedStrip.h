@@ -61,11 +61,6 @@ private:
         return p;
     }
     static void freeFrame(uint8_t* p) { heap_caps_free(p); }
-    static bool createTxTask(TaskFunction_t fn, TaskHandle_t* out) {
-        // Above the loop task (priority 1), on the loop's core, so a waiting frame starts as
-        // soon as the wire frees, not when the loop yields. Stack in bytes.
-        return xTaskCreatePinnedToCore(fn, "ledtx", 3072, nullptr, 2, out, ARDUINO_RUNNING_CORE) == pdPASS;
-    }
     bool wireBufferReady() const { return wire_ != nullptr; }
     void frameLock() const { portENTER_CRITICAL(&lock_); }
     void frameUnlock() const { portEXIT_CRITICAL(&lock_); }

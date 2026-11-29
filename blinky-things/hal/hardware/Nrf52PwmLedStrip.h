@@ -79,12 +79,6 @@ private:
         return p;
     }
     static void freeFrame(uint8_t* p) { delete[] p; }
-    static bool createTxTask(TaskFunction_t fn, TaskHandle_t* out) {
-        // Above the loop (it must start a waiting frame the moment the wire frees, not when
-        // the loop next yields), equal to the core's callback task, below Bluefruit. It runs
-        // ~0.5 ms per frame at 1024 LEDs. Stack in words.
-        return xTaskCreate(fn, "ledtx", 256, nullptr, TASK_PRIO_NORMAL, out) == pdPASS;
-    }
     bool wireBufferReady() const { return pwmBuffer_ != nullptr; }
     void frameLock() const { vTaskSuspendAll(); }
     void frameUnlock() const { xTaskResumeAll(); }

@@ -247,12 +247,6 @@ struct CrashCounter {
         }
         return true;
     }
-
-    // Below the loop (TASK_PRIO_LOWEST, like the config writer, #191). 1024 words:
-    // LittleFS + the SoftDevice flash path (as the config writer).
-    static bool startClearTask(TaskFunction_t fn) {
-        return xTaskCreate(fn, "rfcc", 1024, nullptr, TASK_PRIO_LOWEST, nullptr) == pdPASS;
-    }
 };
 
 // CrashLoopDetector's recovery: the BLE DFU bootloader, for sealed devices.

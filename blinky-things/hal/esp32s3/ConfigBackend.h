@@ -12,7 +12,8 @@
  * format is the devices' own; changing it loses their config on upgrade. NVS commits each
  * putBytes(), so a reset needs no copy brought up to date (beforeReset() does nothing).
  *
- * Writes run on the config writer task, below the loop. An NVS write still stops the
+ * Writes run on the config writer task (`cfgw`, core/rt/TaskTable.h: idle priority, either
+ * core, the stack NVS needs), below the loop. An NVS write still stops the
  * flash cache on both cores while it runs; that stall is a known follow-up
  * (docs/ESP32_REFACTOR_PLAN.md), not this task's to solve.
  */
@@ -35,11 +36,6 @@ struct ConfigBackend {
     static void printStatus(Print& out);
     // Close the NVS handle before ESP.restart() (`reboot`, after the writer has drained).
     static void end();
-    // Below the loop task (idle priority, either core), with the stack NVS needs, like the
-    // crash counter's clear task.
-    static bool startWriterTask(TaskFunction_t fn, void* arg, TaskHandle_t* out) {
-        return xTaskCreate(fn, "cfgw", 4096, arg, tskIDLE_PRIORITY, out) == pdPASS;
-    }
 };
 
 }  // namespace esp32s3

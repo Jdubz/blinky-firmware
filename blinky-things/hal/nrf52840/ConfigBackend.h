@@ -20,7 +20,12 @@
  *   - The fresh-build check (OPEN_ISSUES §3.4): on the first boot of a new FIRMWARE_BUILD,
  *     LittleFS is reformatted around a snapshot of /config.bin (begin()).
  *
- * Writes run on the config writer task, below the loop (TASK_PRIO_LOWEST, #191).
+ * Writes run on the config writer task (`cfgw`, core/rt/TaskTable.h), below the loop
+ * (TASK_PRIO_LOWEST, #191): it runs only while the loop is blocked (vTaskDelay each
+ * iteration, render waits), and the loop preempts it the moment it wakes, so LittleFS's CPU
+ * work never delays a frame. Time slicing is off, so it shares the lowest level with the
+ * idle task by blocking (on flash completions and its wake semaphore). Its stack covers
+ * LittleFS + the SoftDevice flash path.
  */
 
 #include <Arduino.h>
@@ -44,14 +49,6 @@ struct ConfigBackend {
     static int readCopy(int i, uint8_t* buf, size_t n);
     static void printStatus(Print& out);
     static void end() {}
-    // Below the loop task (TASK_PRIO_LOWEST): it runs only while the loop is blocked
-    // (vTaskDelay each iteration, render waits), and the loop preempts it the moment it
-    // wakes, so LittleFS's CPU work never delays a frame. Time slicing is off, so it
-    // shares the lowest level with the idle task by blocking (on flash completions and
-    // its wake semaphore). 1024 words: LittleFS + the SoftDevice flash path.
-    static bool startWriterTask(TaskFunction_t fn, void* arg, TaskHandle_t* out) {
-        return xTaskCreate(fn, "cfgw", 1024, arg, TASK_PRIO_LOWEST, out) == pdPASS;
-    }
 };
 
 }  // namespace nrf52840
