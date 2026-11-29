@@ -45,7 +45,7 @@ Changes reach master only through `staging`, after a hardware test on the box's 
 
 ## Cutting a release
 
-A merge to master cuts a **candidate** on its own; nothing becomes **stable** without the owner. b217 is the current stable; b215 was the first signed release.
+A merge to master cuts a **candidate** on its own; nothing becomes **stable** without the owner. The current stable is GitHub's *Latest* release (`python tools/firmware_release.py latest-stable` prints it); b215 was the first signed release.
 
 ### 1. Candidate (CI)
 ```bash
