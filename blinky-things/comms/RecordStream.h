@@ -41,7 +41,6 @@
 
 class AudioTracker;
 class AdaptiveMic;
-class BleNus;
 
 namespace RecordProto {
     constexpr uint8_t VERSION = 1;
