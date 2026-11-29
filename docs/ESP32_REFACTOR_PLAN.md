@@ -109,12 +109,12 @@ The nRF52840 file has `"setup_steps": ["tflite","core_patches"]`, `"build_proper
 - **One packager** (done in PR 4): `firmware_release.py package --target <id>=<dir>` reads the target files (outputs, artifact names, validators) and a registry of validators (`nrf52840_hex`: the deploy paths' hex and UF2 checks, deriving the UF2; `esp32s3_image`: the image layout and version, plus the manifest's `esp32s3` block). Manifest and asset names stay byte-for-byte the same, since blinky_time depends on them (`test_package_manifest_contract`). The `--hex` form stays for blinky_time's build service and the fingerprint script.
 - **Per-target fingerprints** (done in PR 1): a status per target next to the combined `Firmware fingerprint`, which the box keys on.
 
-## Checking the nRF52840 image
+## Checking the images
 
 - `scripts/firmware_fingerprint.sh` builds each image with every per-commit field fixed (`build.sh --fingerprint`) and prints a sha256 per target plus the combined one. That build is reproducible byte for byte: CI builds of different commits with the same code post the same fingerprint, so no stripping or normalising is needed.
 - `staging-build.yml` posts `Firmware fingerprint` (both images, the formula the box and `release.yml` have always read), `Firmware fingerprint (nRF52840)` (hex + UF2) and `Firmware fingerprint (ESP32-S3)` (the full flash image) on every staging head.
-- On every PR, `.github/workflows/nrf-identical.yml` (GitHub-hosted) builds the nRF52840 fingerprint at the PR head and at its merge base, in the same directory and toolchain, and posts the verdict, IDENTICAL, CHANGED or UNKNOWN (a build failed), in the description of the status **`nRF52840 image vs base`** and in the job summary. With no change under `tools/firmware_paths.json` it reports IDENTICAL without building.
-- It is information, not a gate: the job and the status always succeed, and the image may change. The box reads the status to skip a PR's hardware test when the image is IDENTICAL; when it changed, the hardware tests run again.
+- On every PR, `.github/workflows/firmware-identical.yml` (GitHub-hosted) builds every target's fingerprint at the PR head and at its merge base, in the same directory and toolchains, and posts the verdict on the combined fingerprint, IDENTICAL, CHANGED or UNKNOWN (a build failed), in the description of the status **`Firmware image vs base`**, with the per-target values in the job summary. With no change under `tools/firmware_paths.json` it reports IDENTICAL without building. (Until 2026-11-28 it was `nrf-identical.yml`, the nRF52840 image only, status `nRF52840 image vs base`: the box's ESP32-S3 now counts in the hardware tests, so a change to its image alone must run them.)
+- It is information, not a gate: the job and the status always succeed, and the images may change. The box reads the status to skip a PR's hardware test when the images are IDENTICAL; when they changed, the hardware tests run again, on both test chips.
 
 ## Phased PRs
 
@@ -137,7 +137,7 @@ Each PR is small; the core-assignment API lands before the dual-core split.
 | 12 | #148: `core/audio/AudioBus` + `AudioListener` (the listener step) + `SettingsMailbox`, inline everywhere (`BLINKY_AUDIO_MODE=InlineInLoop` in `esp32s3.json`); the `audio` row in the task table; TRANSIENT and NN lines moved to the listener | same behaviour + hardware test (inline: a direct reference; the settings path and the moved lines change code) |
 | 13 | Dual-core split = an S3 target profile change (`BLINKY_AUDIO_MODE=Task`, core defines, `LoopCore`) + the task watchdog on the audio task; bench gates 1 and 4 | untouched |
 
-The last column is what each PR expects, not a gate: `nRF52840 image vs base` reports what happened, and a changed image means the hardware tests run again. Audio-path PRs (6, 12) also run the corpus gate when they touch the harness's dependencies.
+The last column is what each PR expects, not a gate: `Firmware image vs base` (`nRF52840 image vs base` before 2026-11-28) reports what happened, and a changed image means the hardware tests run again. Audio-path PRs (6, 12) also run the corpus gate when they touch the harness's dependencies.
 
 ## Follow-ups outside this plan's PRs
 
