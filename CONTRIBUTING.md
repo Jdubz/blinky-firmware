@@ -116,7 +116,7 @@ When contributing code changes:
 
 Work branches from `staging` (the default branch) and merges back by pull request ([docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md), "Staging"):
 
-- **`staging`**: the integration branch. A PR needs CI green, the review addressed and, for a firmware change, the test box's `Hardware test (PR)` green. Every merge is built and run on the test box's chips, and the result is posted as the `Hardware test (staging)` status.
+- **`staging`**: the integration branch. A PR needs CI green, the review addressed and, for a firmware change, the test box's `Hardware test (PR)` green. Every merge is built and run on the test box's chips (its nRF52840 and its ESP32-S3; both count), and the result is posted as the `Hardware test (staging)` status.
 - **`master`**: takes PRs from `staging` only, after the hardware test passes. The test box opens and merges them, with a merge commit. Every merge to master that changes the firmware image cuts a release candidate.
 - **`fix/...`, `feat/...`, `docs/...`**: short-lived branches, one change each.
 

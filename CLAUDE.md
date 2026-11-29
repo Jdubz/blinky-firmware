@@ -2,7 +2,7 @@
 
 This file contains **critical behavior rules only** for the firmware (nRF52840, `blinky-things/`) and its approval and release flow. Architecture and history live in `docs/`. The tooling (blinky-server, blinky-console, ml-training, the test box) lives in [blinky_time](https://github.com/Jdubz/blinky_time), with its own `CLAUDE.md`. The validation corpus and its scorers live in [blinky-corpus](https://github.com/Jdubz/blinky-corpus), the `corpus/` submodule here.
 
-> The deployed fleet is **nRF52840** only. The **next generation** of fixtures will be built on the XIAO ESP32-S3 Sense, dual-core (renderer on one core, audio listener on the other): see `docs/NEXTGEN_ESP32S3_PLAN.md`. Its build is back (#50 phase A, single-core): it has its own pinned toolchain, a CI compile, and an image in every candidate. Don't change deployed-fleet code for it: S3 code goes in platform-guarded HAL implementations, and a shared edit should leave the nRF52840 image the same. The image may change when it has to: the status `nRF52840 image vs base` says IDENTICAL or CHANGED on every PR (information, never a failure), and when it changed the hardware tests run again. The refactor that shares code between the two targets: `docs/ESP32_REFACTOR_PLAN.md`.
+> The deployed fleet is **nRF52840** only. The **next generation** of fixtures will be built on the XIAO ESP32-S3 Sense, dual-core (renderer on one core, audio listener on the other): see `docs/NEXTGEN_ESP32S3_PLAN.md`. Its build is back (#50 phase A, single-core): it has its own pinned toolchain, a CI compile, and an image in every candidate. Don't change deployed-fleet code for it: S3 code goes in platform-guarded HAL implementations, and a shared edit should leave the nRF52840 image the same. The image may change when it has to: the status `Firmware image vs base` (every target's images, combined) says IDENTICAL or CHANGED on every PR (information, never a failure), and when it changed the hardware tests run again. The refactor that shares code between the two targets: `docs/ESP32_REFACTOR_PLAN.md`.
 
 ## Repositories and what crosses between them (blinky_time#357)
 
@@ -220,7 +220,7 @@ No host names, private or tailnet addresses, or mDNS names, in code, docs or tes
 | `docs/GENERATOR_EFFECT_ARCHITECTURE.md` | Generator / Effect / Renderer pattern; animations keep absolute time (`FrameClock`, physics substeps); render safety |
 | `docs/HARDWARE.md` | XIAO nRF52840 Sense / Sense Plus, device layouts, test box grid wiring |
 | `docs/NEXTGEN_ESP32S3_PLAN.md` | Next-gen fixtures on the XIAO ESP32-S3 Sense: dual-core architecture (renderer has priority, audio listener on the other core), NN feasibility (P3), multi-platform code, risks, bench gates |
-| `docs/ESP32_REFACTOR_PLAN.md` | The approved ESP32-S3 / nRF52840 refactor: shared `core/`, per-platform HAL, task table, `AudioBus`, build target files, the `nRF52840 image vs base` status, the phased PRs |
+| `docs/ESP32_REFACTOR_PLAN.md` | The approved ESP32-S3 / nRF52840 refactor: shared `core/`, per-platform HAL, task table, `AudioBus`, build target files, the `Firmware image vs base` status, the phased PRs |
 | `docs/BUILD_GUIDE.md` | Build and installation instructions |
 | `docs/DEVELOPMENT.md` | Firmware development: platform code, `SETTINGS_VERSION`, config safety, review checklist |
 | blinky_time `docs/SAFETY.md` | Flashing safety mechanisms (deploy.sh, blinky-server's single flash path) |

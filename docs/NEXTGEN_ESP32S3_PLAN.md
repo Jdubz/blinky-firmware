@@ -89,7 +89,7 @@ Core 0 (PRO_CPU): renderer             Core 1 (APP_CPU): listener
 
 ## Multi-platform code
 
-Moved from `docs/DEVELOPMENT.md`. One codebase builds for the XIAO nRF52840 Sense (and Sense Plus) and the XIAO ESP32-S3 Sense. CI builds both: `Compile Firmware` on every PR and `Compile Firmware (ESP32-S3)` on every PR that changes a path in `tools/firmware_paths.json`, both images in every staging build and candidate, with a fingerprint for each (`Firmware fingerprint (nRF52840)`, `Firmware fingerprint (ESP32-S3)`), and the PR status `nRF52840 image vs base` says whether a change touched the nRF52840 image. How the shared code, the HAL and the build are being reorganised, PR by PR: `docs/ESP32_REFACTOR_PLAN.md`.
+Moved from `docs/DEVELOPMENT.md`. One codebase builds for the XIAO nRF52840 Sense (and Sense Plus) and the XIAO ESP32-S3 Sense. CI builds both: `Compile Firmware` on every PR and `Compile Firmware (ESP32-S3)` on every PR that changes a path in `tools/firmware_paths.json`, both images in every staging build and candidate, with a fingerprint for each (`Firmware fingerprint (nRF52840)`, `Firmware fingerprint (ESP32-S3)`), and the PR status `Firmware image vs base` says whether a change touched either image. How the shared code, the HAL and the build are being reorganised, PR by PR: `docs/ESP32_REFACTOR_PLAN.md`.
 
 ### Platform Detection
 

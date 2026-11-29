@@ -1,24 +1,27 @@
-# Does this PR change the nRF52840 image? (docs/ESP32_REFACTOR_PLAN.md, PR 1)
+# Does this PR change the firmware images? (docs/ESP32_REFACTOR_PLAN.md, "Checking the images")
 #
-# Builds the nRF52840 image at the PR head and at its merge base with staging, both with
-# every per-commit field fixed (scripts/firmware_fingerprint.sh, the same fingerprint
-# staging-build.yml posts as "Firmware fingerprint (nRF52840)"), in the same checkout
-# directory and toolchain, and compares the two. That build is reproducible byte for byte,
-# so no normalising is needed: equal fingerprints mean the same hex and UF2 on a device.
+# Builds every target's image (tools/build_targets.py list: the nRF52840's and the
+# ESP32-S3's) at the PR head and at its merge base with staging, all with every per-commit
+# field fixed (scripts/firmware_fingerprint.sh), in the same checkout directory and
+# toolchains, and compares the combined fingerprints: the same value staging-build.yml posts
+# as "Firmware fingerprint", which the box and release.yml key on. That build is reproducible
+# byte for byte, so no normalising is needed: equal fingerprints mean the same images on the
+# devices. The per-target fingerprints go in the job summary, to say which image changed.
 # Each commit is built with its own build.sh and packager; only the fingerprint script is
 # shared (this workflow's commit's copy).
 #
 # The verdict, IDENTICAL, CHANGED or UNKNOWN (a build failed), goes in the description of
-# the commit status "nRF52840 image vs base" on the head and in the job summary. It is
+# the commit status "Firmware image vs base" on the head and in the job summary. It is
 # information, not a gate: the job and the status always succeed, because firmware PRs may
-# change the image (when it changes, the hardware tests re-run). The box reads the status to
-# skip a PR's hardware test when the image is IDENTICAL; keep its context name.
+# change the images (when they change, the hardware tests re-run, on both test chips). The
+# box reads the status to skip a PR's hardware test when the images are IDENTICAL; keep its
+# context name.
 #
 # No change under tools/firmware_paths.json (either commit's list) between base and head:
 # IDENTICAL without building.
 #
 # GitHub-hosted runner only: it builds PR code, and the repository is public.
-name: nRF52840 image
+name: Firmware images
 
 on:
   pull_request:
@@ -27,7 +30,7 @@ on:
 
 permissions:
   contents: read
-  statuses: write       # the "nRF52840 image vs base" status
+  statuses: write       # the "Firmware image vs base" status
 
 # An explicit shell is what turns on pipefail: a failed build piped into tee must fail the step.
 defaults:
@@ -36,7 +39,7 @@ defaults:
 
 jobs:
   compare:
-    name: Compare the nRF52840 image with base
+    name: Compare the firmware images with base
     # Drafts wait for ready_for_review, like the heavy PR Validation jobs.
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
@@ -91,20 +94,22 @@ jobs:
       with:
         python-version: '3.11'
 
-    # A failed build is reported as UNKNOWN, not as a failed job.
+    # A failed build is reported as UNKNOWN, not as a failed job. Every target of the commit,
+    # each in its own pinned toolchain; the outputs are the combined and per-target values.
     - name: Fingerprint the head
       id: head_fp
       if: steps.base.outputs.build == 'true'
       continue-on-error: true
       run: |
         pip install adafruit-nrfutil pyserial
-        bash scripts/setup_toolchain.sh
-        bash "$RUNNER_TEMP/firmware_fingerprint.sh" nrf52840 | tee "$RUNNER_TEMP/head.txt"
-        sed -n 's/^nrf52840=//p' "$RUNNER_TEMP/head.txt" | sed 's/^/fp=/' >> "$GITHUB_OUTPUT"
+        targets=$(python3 tools/build_targets.py list)
+        for t in $targets; do bash scripts/setup_toolchain.sh --target "$t"; done
+        bash "$RUNNER_TEMP/firmware_fingerprint.sh" $targets | tee "$RUNNER_TEMP/head.txt"
+        sed -n 's/^combined=/fp=/p; s/^nrf52840=/nrf=/p; s/^esp32s3=/s3=/p' "$RUNNER_TEMP/head.txt" >> "$GITHUB_OUTPUT"
 
-    # Same directory as the head: the core's and libraries' paths are compiled into the image
-    # (assert strings), so both builds must see the same ones. The toolchain is reinstalled
-    # from scratch only when its pins differ.
+    # Same directory as the head: the cores' and libraries' paths are compiled into the images
+    # (assert strings), so both builds must see the same ones. The toolchains are reinstalled
+    # from scratch only when their pins differ.
     - name: Fingerprint the merge base
       id: base_fp
       if: steps.base.outputs.build == 'true'
@@ -113,15 +118,16 @@ jobs:
         MB: ${{ steps.base.outputs.sha }}
       run: |
         git checkout --quiet --force "$MB"
-        if ! git diff --quiet "$HEAD_SHA" "$MB" -- tools/firmware_toolchain.json tools/targets/nrf52840.json \
+        if ! git diff --quiet "$HEAD_SHA" "$MB" -- tools/firmware_toolchain.json tools/targets/ \
             tools/build_targets.py tools/setup_tflite_lib.sh patches/ scripts/setup_toolchain.sh \
             scripts/apply_core_patches.sh scripts/arduino_env.sh; then
           echo "toolchain pins differ between head and base: reinstalling"
-          rm -rf .arduino
+          rm -rf .arduino .arduino-*
         fi
-        bash scripts/setup_toolchain.sh
-        bash "$RUNNER_TEMP/firmware_fingerprint.sh" nrf52840 | tee "$RUNNER_TEMP/base.txt"
-        sed -n 's/^nrf52840=//p' "$RUNNER_TEMP/base.txt" | sed 's/^/fp=/' >> "$GITHUB_OUTPUT"
+        targets=$(python3 tools/build_targets.py list)
+        for t in $targets; do bash scripts/setup_toolchain.sh --target "$t"; done
+        bash "$RUNNER_TEMP/firmware_fingerprint.sh" $targets | tee "$RUNNER_TEMP/base.txt"
+        sed -n 's/^combined=/fp=/p; s/^nrf52840=/nrf=/p; s/^esp32s3=/s3=/p' "$RUNNER_TEMP/base.txt" >> "$GITHUB_OUTPUT"
 
     - name: Verdict
       if: always() && steps.base.outcome == 'success'
@@ -130,6 +136,10 @@ jobs:
         MB: ${{ steps.base.outputs.sha }}
         HEAD_FP: ${{ steps.head_fp.outputs.fp }}
         BASE_FP: ${{ steps.base_fp.outputs.fp }}
+        HEAD_NRF: ${{ steps.head_fp.outputs.nrf }}
+        BASE_NRF: ${{ steps.base_fp.outputs.nrf }}
+        HEAD_S3: ${{ steps.head_fp.outputs.s3 }}
+        BASE_S3: ${{ steps.base_fp.outputs.s3 }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       run: |
         mb=${MB:0:12}
@@ -145,19 +155,19 @@ jobs:
           verdict=UNKNOWN; why="a build failed, so no comparison with merge base $mb"
         fi
         {
-          echo "## nRF52840 image: $verdict"
+          echo "## Firmware images: $verdict"
           echo
           echo "$why."
           echo
-          echo "| | commit | nRF52840 fingerprint |"
-          echo "|---|---|---|"
-          echo "| head | \`${HEAD_SHA:0:12}\` | \`${HEAD_FP:--}\` |"
-          echo "| merge base | \`$mb\` | \`${BASE_FP:--}\` |"
+          echo "| | commit | combined | nRF52840 | ESP32-S3 |"
+          echo "|---|---|---|---|---|"
+          echo "| head | \`${HEAD_SHA:0:12}\` | \`${HEAD_FP:--}\` | \`${HEAD_NRF:0:12}\` | \`${HEAD_S3:0:12}\` |"
+          echo "| merge base | \`$mb\` | \`${BASE_FP:--}\` | \`${BASE_NRF:0:12}\` | \`${BASE_S3:0:12}\` |"
         } >> "$GITHUB_STEP_SUMMARY"
-        echo "::notice title=nRF52840 image $verdict::$why"
+        echo "::notice title=Firmware images $verdict::$why"
         # Always success: the description carries the verdict (the box reads it).
         # A fork PR's token can't post statuses; the summary still says it.
         gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
-          -f state=success -f context="nRF52840 image vs base" \
+          -f state=success -f context="Firmware image vs base" \
           -f description="$(echo "$verdict: $why" | cut -c1-140)" -f target_url="$RUN_URL" >/dev/null \
           || echo "::warning::couldn't post the status"
