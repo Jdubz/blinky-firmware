@@ -394,7 +394,7 @@ Each of these was built and measured, and lost or broke something. Don't re-run 
 
 ## ESP32-S3 Platform Notes
 
-ESP32-S3 support was cut in March 2026; the code below is kept for the next-generation fixtures (`docs/NEXTGEN_ESP32S3_PLAN.md`).
+ESP32-S3 support was cut in March 2026 and came back in Nov 2026 (#50) for the next-generation fixtures (`docs/NEXTGEN_ESP32S3_PLAN.md`).
 
 ### JTAG Pin Conflict (Esp32PdmMic)
 

@@ -8,7 +8,7 @@
 | XIAO nRF52840 Sense Plus | same build as the Sense (`xiaonRF52840Sense`) | same | New devices and the test box chip. Every build must run on both boards ([BOOTLOADER_WORKFLOW.md](BOOTLOADER_WORKFLOW.md) §5a) |
 | XIAO ESP32-S3 Sense | `esp32:esp32:XIAO_ESP32S3` with OPI PSRAM, Hardware CDC and the `default_8MB` partitions (the board options in `tools/targets/esp32s3.json`) | arduino-esp32 `3.3.12`, pinned | Next generation only, see [NEXTGEN_ESP32S3_PLAN.md](NEXTGEN_ESP32S3_PLAN.md). CI compiles it, and every staging build and candidate carries its image |
 
-> The deployed fleet is nRF52840 only. The ESP32-S3 build came back in Nov 2026 (#50, phase A): it runs single-core (renderer and audio in the normal loop, as on the nRF52840). The dual-core split is a later phase.
+> The deployed fleet is nRF52840 only. The ESP32-S3 build came back in Nov 2026 (#50, phase A), single-core at first. Since #158 it runs the dual-core split: the renderer on core 1, the audio listener as a task on core 0 (`tools/targets/esp32s3.json`).
 
 **CRITICAL**: Never use `arduino-cli upload` or `adafruit-nrfutil dfu serial` on the nRF52840. They can brick the device. How to put firmware on a device is in [Flashing](#flashing) below and in blinky_time's [SAFETY.md](https://github.com/Jdubz/blinky_time/blob/master/docs/SAFETY.md).
 
@@ -81,7 +81,7 @@ The partition table (`default_8MB`) is chosen so that OTA with rollback won't ne
 | A device on this machine's USB | `python tools/deploy_local.py --port COMx --device-id <id>` (stable by default; `--dev` / candidates only on a test device in `devices/test_devices.json`) |
 | A personal device, from a browser | `blinky-time.joshwentworth.com/#firmware`, see [WEB_FLASHER.md](WEB_FLASHER.md) |
 | A bricked bare chip, not yet in the fleet | `make uf2-upload UPLOAD_PORT=/dev/ttyACM0` |
-| An ESP32-S3 (test box) | blinky-server's flash path (esptool over USB Serial/JTAG), with the release's or staging build's `blinky-things-b<N>-esp32s3.bin`. The full image covers NVS with `0xFF`, so a flash that keeps the settings and device config skips `0x9000`–`0xDFFF`. Nothing in this repo flashes an S3: `deploy_local.py`, `uf2_upload.py` and `make esp32-uf2-*` refuse it |
+| An ESP32-S3 (test box) | blinky-server's flash path (esptool over USB Serial/JTAG), with the release's or staging build's `blinky-things-b<N>-esp32s3.bin`, or signed OTA ([ESP32S3_OTA.md](ESP32S3_OTA.md)). The full image covers NVS with `0xFF`, so a flash that keeps the settings and device config skips `0x9000`–`0xDFFF`. Nothing in this repo flashes an S3: `deploy_local.py`, `uf2_upload.py` and `make esp32-uf2-*` refuse it |
 | Bootloader | `./scripts/deploy-bootloader.sh`, on a sacrificial device first (see [bootloader/README.md](../bootloader/README.md)) |
 
 Use `deploy_local.py --dry-run` first. Do not use `build.sh --upload` or a manual UF2 drag-and-drop on a configured device: they skip the identity, version and stability checks.
