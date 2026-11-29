@@ -6,6 +6,8 @@
 #include "../generators/Water.h"
 #include "../generators/PlasmaGlobe.h"
 #include "../inputs/AdaptiveMic.h"
+#include "../hal/ConfigBackend.h"
+#include "../core/storage/ConfigStore.h"
 
 class AudioTracker;
 
@@ -13,7 +15,12 @@ class AudioTracker;
 // AudioTracker params persisted via StoredTrackerParams (v74).
 
 /**
- * ConfigStorage - Flash-based configuration persistence for nRF52
+ * ConfigStorage - the persisted settings and device config: the record's schema
+ * (ConfigData), version migration, validation and the mapping to the generators,
+ * mic and tracker, written once for both platforms. How the record reaches flash
+ * is core/storage/ConfigStore (skip-identical + the async writer, #191) over
+ * platform::ConfigBackend (nRF52840: the settings journal + /config.bin in
+ * LittleFS; ESP32-S3: NVS). The on-flash formats are the devices' own.
  *
  * Version Migration Policy:
  *   When CONFIG_VERSION changes, all older configs are intentionally DISCARDED
@@ -25,16 +32,6 @@ class AudioTracker;
  *   If you need to preserve user settings across versions, manually save
  *   current tuning values before upgrading, then restore via serial console.
  */
-// Saves go through a writer task on the nRF52840 (#191): a flash
-// write waits on the SoftDevice for erase/write timeslots, which the BLE
-// scanner keeps scarce, and it used to block the render/audio loop for
-// ~1.5 s per save (one audio overrun each). The ESP32-S3 (NVS) stays synchronous.
-#ifdef BLINKY_PLATFORM_NRF52840
-#define BLINKY_CONFIG_ASYNC_SAVE 1
-#else
-#define BLINKY_CONFIG_ASYNC_SAVE 0
-#endif
-
 class ConfigStorage {
 public:
     static const uint16_t MAGIC_NUMBER = 0x8F1E;
@@ -424,10 +421,9 @@ public:
 
     // Wait (up to timeoutMs) for a queued settings write to reach flash.
     // Call before anything that resets the device, or the write is lost
-    // (#191). Returns false, after logging an error, on timeout. Always
-    // true where saves are synchronous. On nRF52 it then brings /config.bin
-    // up to the settings journal's state (#49), for a firmware flashed next
-    // that predates the journal.
+    // (#191). Returns false, after logging an error, on timeout. On the
+    // nRF52840 it then brings /config.bin up to the settings journal's state
+    // (#49), for a firmware flashed next that predates the journal.
     bool flushPendingSave(uint32_t timeoutMs = 3000);
     bool isValid() const { return valid_; }
     // One line: where settings persist and how (journal page, free bytes,
@@ -481,37 +477,22 @@ public:
                      const AdaptiveMic& mic, AudioTracker* tracker = nullptr);
 
 private:
+    using Backend = platform::ConfigBackend;
     ConfigData data_;
     bool valid_;
     bool dirty_;
     uint32_t lastSaveMs_;
     uint32_t lastDirtyMs_ = 0;
-    uint32_t lastWrittenCrc_ = 0;     // CRC32 of the last ConfigData written this boot
-    bool lastWrittenValid_ = false;
+    ConfigStore<Backend, sizeof(ConfigData)> store_;
 
     bool loadFromFlash();
-    // Persist data_. On nRF52 this queues a snapshot for the writer task and
-    // returns at once; the loop never waits on flash (#191).
+    void stamp();                 // magic + both versions into data_
+    // Persist data_: a snapshot queued for the writer task; the loop never
+    // waits on flash (#191).
     void saveToFlash();
     // Persist data_ now, on the calling task (boot-time paths that re-read
     // and verify the write: quarantine, factory reset).
     void saveToFlashSync();
-#if BLINKY_CONFIG_ASYNC_SAVE
-    bool writeNow(const ConfigData& d);   // the journal append (or /config.bin fallback); logs on failure
-    void prepareJournal();                // boot: journal erases + /config.bin copy (#49)
-    void refreshFileCopy();               // before a reset: /config.bin = the journal's state
-    void startWriter();
-    static void writerMain(void* self);
-    ConfigData pending_;                  // newest snapshot waiting for the writer
-    bool pendingValid_ = false;
-    uint32_t pendingCrc_ = 0;
-    bool writerBusy_ = false;             // a write is on its way to flash
-    uint32_t inflightCrc_ = 0;
-    void* writerTask_ = nullptr;          // TaskHandle_t (kept out of this header)
-    void* writerWake_ = nullptr;          // SemaphoreHandle_t: binary, "work queued"
-    void* stateMutex_ = nullptr;          // SemaphoreHandle_t: guards the fields above + lastWritten*
-    void* writeMutex_ = nullptr;          // SemaphoreHandle_t: one writeNow() at a time (shared configFile)
-#endif
     void loadDefaults();
     void loadDeviceDefaults();    // Reset only device config (LED layout, pins)
     void loadSettingsDefaults();  // Reset only settings (fire, water, lightning, mic, music)
