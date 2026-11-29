@@ -1,5 +1,5 @@
 {
-  "_comment": "The XIAO ESP32-S3 Sense build (next gen, blinky-firmware#50; docs/NEXTGEN_ESP32S3_PLAN.md). Same rules as nrf52840.json, in its own arduino_dir. Board options: OPI PSRAM on, Hardware CDC (USB Serial/JTAG) console, and the default_8MB partition table: nvs 0x9000 (settings + device config), otadata 0xe000, two 3.2 MB OTA app slots at 0x10000 and 0x340000 (OTA with rollback later, no repartition), spiffs 0x670000, coredump 0x7f0000. No TFLite: the onset NN is off on devices, and the S3's NN (ESP-NN kernels) is the later P3 investigation. Every pinned library must be used by the compile (every_library_used): one that isn't is a stale pin. Cores (core/rt/Tasks.h, the task table): BLINKY_CORE_RENDER is the core loop() and the renderer run on and must equal LoopCore (a static_assert checks it); BLINKY_CORE_AUDIO is the audio listener's core; BLINKY_AUDIO_MODE runs it as a task (Task) or inline in loop() (InlineInLoop). Dual-core profile (the owner's default): render on core 1 (the Arduino loop core, LoopCore=1), audio as a task on core 0 with NimBLE. Single-core profile: both cores 1, InlineInLoop.",
+  "_comment": "The XIAO ESP32-S3 Sense build (next gen, blinky-firmware#50; docs/NEXTGEN_ESP32S3_PLAN.md). Same rules as nrf52840.json, in its own arduino_dir. Board options: OPI PSRAM on, Hardware CDC (USB Serial/JTAG) console, and the default_8MB partition table: nvs 0x9000 (settings + device config), otadata 0xe000, two 3.2 MB OTA app slots at 0x10000 and 0x340000 (OTA with rollback later, no repartition), spiffs 0x670000, coredump 0x7f0000. No TFLite: the onset NN is off on devices, and the S3's NN (ESP-NN kernels) is the later P3 investigation. Every pinned library must be used by the compile (every_library_used): one that isn't is a stale pin. Cores (core/rt/Tasks.h, the task table): BLINKY_CORE_RENDER is the core loop() and the renderer run on and must equal LoopCore (a static_assert checks it); BLINKY_CORE_AUDIO is the audio listener's core; BLINKY_AUDIO_MODE runs it as a task (Task) or inline in loop() (InlineInLoop). Single-core profile (this file): both cores 1, InlineInLoop. Dual-core profile: BLINKY_AUDIO_MODE=Task, BLINKY_CORE_AUDIO=0 (render stays on core 1, the Arduino loop core); built and measured (refactor PR 13), not on yet: it misses bench gate 1 (docs/ESP32_REFACTOR_PLAN.md, 'Dual-core split: bench results').",
   "id": "esp32s3",
   "label": "ESP32-S3",
   "platform_macro": "BLINKY_PLATFORM_ESP32S3",
@@ -32,7 +32,7 @@
   "every_library_used": true,
   "setup_steps": [],
   "build_properties": [],
-  "defines": {"BLINKY_CORE_RENDER": 1, "BLINKY_CORE_AUDIO": 0, "BLINKY_AUDIO_MODE": "Task"},
+  "defines": {"BLINKY_CORE_RENDER": 1, "BLINKY_CORE_AUDIO": 1, "BLINKY_AUDIO_MODE": "InlineInLoop"},
   "output_dir": "/tmp/blinky-build-esp32s3",
   "fingerprint_dir": "/tmp/blinky-fingerprint-esp32s3",
   "outputs": {"merged": "blinky-things.ino.merged.bin", "app": "blinky-things.ino.bin"},
