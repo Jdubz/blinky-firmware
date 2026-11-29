@@ -30,9 +30,9 @@ int main() {
 
     for (const VecCase& c : VEC_CASES) {
         ota::Manifest m;
-        ota::Verdict v = ota::parseAndVerify(c.manifest, ota::MANIFEST_LEN, VEC_PUBKEY,
-                                             ota::BOARD_XIAO_NRF52840_SENSE, VEC_CURRENT_BUILD,
-                                             maxSize, m);
+        // c.board: the device checking it (1 nRF52840, 2 ESP32-S3); both share the key.
+        ota::Verdict v = ota::parseAndVerify(c.manifest, ota::MANIFEST_LEN, VEC_PUBKEY, c.board,
+                                             VEC_CURRENT_BUILD, maxSize, m);
         char expected[32];
         // vectors.h names verdicts like the enum (OK, BAD_SIGNATURE, ...);
         // verdictName() is the wire spelling (ok, bad-signature, ...).
@@ -52,6 +52,17 @@ int main() {
     CHECK(m.build == 215 && m.size == sizeof(VEC_IMAGE) && m.loadAddr == ota::APP_LOAD_ADDR,
           "decoded fields: build %u size %u load 0x%x", (unsigned)m.build, (unsigned)m.size,
           (unsigned)m.loadAddr);
+
+    // The ESP32-S3's manifest carries its own load address (ota_0) and board.
+    CHECK(ota::parseAndVerify(VEC_S3_VALID_UPGRADE, ota::MANIFEST_LEN, VEC_PUBKEY,
+                              ota::BOARD_XIAO_ESP32S3_SENSE, VEC_CURRENT_BUILD, maxSize,
+                              m) == ota::Verdict::OK &&
+              m.board == ota::BOARD_XIAO_ESP32S3_SENSE && m.loadAddr == ota::ESP32S3_APP_LOAD_ADDR,
+          "S3 manifest: board %u load 0x%x", (unsigned)m.board, (unsigned)m.loadAddr);
+    CHECK(ota::loadAddrFor(3) == 0, "an unknown board has no load address");
+    // Restore m to the nRF52840 manifest for the hash check below.
+    ota::parseAndVerify(VEC_VALID_UPGRADE, ota::MANIFEST_LEN, VEC_PUBKEY,
+                        ota::BOARD_XIAO_NRF52840_SENSE, VEC_CURRENT_BUILD, maxSize, m);
 
     // The firmware hashes the image as it streams in, in uneven chunks.
     crypto_sha512_ctx ctx;

@@ -182,7 +182,7 @@ void cleanup() {
  * Use instead of bare while(1) loops to prevent memory leaks.
  */
 void haltWithError(const __FlashStringHelper* msg) {
-  Serial.println(msg);
+  BLINKY_SERIAL.println(msg);
   cleanup();
   while(1) { delay(10000); }
 }
@@ -215,20 +215,33 @@ void setup() {
 #endif
 #endif
   Serial.begin(115200);
+#if BLINKY_SERIAL_OUT
+  // From here on every line, setup()'s included, goes through SerialOut: a RAM ring that a
+  // low-priority task feeds to USB, so neither setup() nor the loop ever waits on the host
+  // (#23). First, before setup() prints anything: a direct Serial write blocks while a host
+  // keeps the port but doesn't read. On the ESP32-S3 HWCDC::write() then waits up to 2 s
+  // per call (20 x its 100 ms TX timeout), and after esptool's reset into the app the
+  // host had just been reading (HWCDC counts the port connected) and then nobody reads
+  // until blinky-server reopens it, so setup()'s first few dozen lines held the loop task
+  // past the 15 s task watchdog: "loopTask (CPU 1)", with core 1 idle (the box's S3,
+  // first boot after every flash). Through the ring, setup()'s output waits in RAM for the
+  // host, or is dropped and counted after one STALL_MS wait.
+  SerialOut::instance().begin();
+#endif
   delay(1000);  // Give serial time to initialize
   SafeBootWatchdog::feed();
 
   // Display version information (always show on boot)
-  Serial.println(F("\n=== BLINKY TIME STARTUP ==="));
-  Serial.print(F("Blinky Time ")); Serial.println(F(FIRMWARE_VERSION));
-  Serial.print(F("[INFO] Built: ")); Serial.println(F(FIRMWARE_BUILD_DATE));
+  BLINKY_SERIAL.println(F("\n=== BLINKY TIME STARTUP ==="));
+  BLINKY_SERIAL.print(F("Blinky Time ")); BLINKY_SERIAL.println(F(FIRMWARE_VERSION));
+  BLINKY_SERIAL.print(F("[INFO] Built: ")); BLINKY_SERIAL.println(F(FIRMWARE_BUILD_DATE));
 
   // Debug: detailed boot info
   if (SerialConsole::getGlobalLogLevel() >= LogLevel::DEBUG) {
-    Serial.print(F("[DEBUG] Boot count: "));
-    Serial.print(SafeBootWatchdog::getBootCount());
-    Serial.print(F("/"));
-    Serial.println(SafeBootWatchdog::BOOT_FAIL_THRESHOLD);
+    BLINKY_SERIAL.print(F("[DEBUG] Boot count: "));
+    BLINKY_SERIAL.print(SafeBootWatchdog::getBootCount());
+    BLINKY_SERIAL.print(F("/"));
+    BLINKY_SERIAL.println(SafeBootWatchdog::BOOT_FAIL_THRESHOLD);
   }
 
   // Initialize configuration storage and load device config from flash.
@@ -256,10 +269,19 @@ void setup() {
   if (!validDeviceConfig) {
     config = TEST_CHIP_CONFIG;
     validDeviceConfig = true;
-    Serial.println(F("[INFO] No stored config — using Test Chip defaults"));
+    BLINKY_SERIAL.println(F("[INFO] No stored config — using Test Chip defaults"));
   }
 
-  // Reinitialize serial if configured baud rate differs from default
+  // Reinitialize serial if configured baud rate differs from default. Not with SerialOut:
+  // both of its consoles are USB CDC, where the baud rate means nothing, and Serial.end()
+  // would free HWCDC's ring under SerialOut's drain task.
+#if BLINKY_SERIAL_OUT
+  if (validDeviceConfig && config.serial.baudRate != 115200) {
+    BLINKY_SERIAL.print(F("[INFO] Serial baud rate "));
+    BLINKY_SERIAL.print(config.serial.baudRate);
+    BLINKY_SERIAL.println(F(" ignored: the console is USB CDC"));
+  }
+#else
   if (validDeviceConfig && config.serial.baudRate != 115200) {
     Serial.print(F("[INFO] Switching serial baud rate to: "));
     Serial.println(config.serial.baudRate);
@@ -270,22 +292,23 @@ void setup() {
     delay(500);   // Let serial stabilize
     Serial.println(F("\n[INFO] Serial port reinitialized"));
   }
+#endif
 
   if (!validDeviceConfig) {
     // SAFE MODE: No valid device configuration
-    Serial.println(F("\n!!! SAFE MODE - NO DEVICE CONFIG !!!"));
-    Serial.println(F("LED output DISABLED"));
-    Serial.println(F("Audio analysis ENABLED"));
-    Serial.println(F("Serial console ENABLED"));
-    Serial.println(F("\nUpload device config via serial:"));
-    Serial.println(F("  device upload <JSON>"));
-    Serial.println(F("  Example: device upload {\"deviceId\":\"hat_v1\",\"ledWidth\":89,\"ledHeight\":1,...}"));
-    Serial.println(F("\nOr use the web console to select a device type."));
-    Serial.println(F(""));
+    BLINKY_SERIAL.println(F("\n!!! SAFE MODE - NO DEVICE CONFIG !!!"));
+    BLINKY_SERIAL.println(F("LED output DISABLED"));
+    BLINKY_SERIAL.println(F("Audio analysis ENABLED"));
+    BLINKY_SERIAL.println(F("Serial console ENABLED"));
+    BLINKY_SERIAL.println(F("\nUpload device config via serial:"));
+    BLINKY_SERIAL.println(F("  device upload <JSON>"));
+    BLINKY_SERIAL.println(F("  Example: device upload {\"deviceId\":\"hat_v1\",\"ledWidth\":89,\"ledHeight\":1,...}"));
+    BLINKY_SERIAL.println(F("\nOr use the web console to select a device type."));
+    BLINKY_SERIAL.println(F(""));
   } else {
     // Valid config loaded
-    Serial.print(F("[INFO] Device: "));
-    Serial.println(config.deviceName);
+    BLINKY_SERIAL.print(F("[INFO] Device: "));
+    BLINKY_SERIAL.println(config.deviceName);
 
     // Validate critical configuration parameters
     if (config.matrix.width <= 0 || config.matrix.height <= 0) {
@@ -335,7 +358,7 @@ void setup() {
   SafeBootWatchdog::feed();
   // === LED SYSTEM INITIALIZATION (only if valid device config) ===
   if (validDeviceConfig) {
-    Serial.println(F("\n=== Initializing LED System ==="));
+    BLINKY_SERIAL.println(F("\n=== Initializing LED System ==="));
 
     // Initialize LED strip (must be done in setup, not global scope).
     // The platform's StagedFrameStrip back end (core/led/): Nrf52PwmLedStrip (PWM +
@@ -358,8 +381,8 @@ void setup() {
     leds->show();
     // Basic LED test - light up first few LEDs to verify hardware
     if (SerialConsole::getGlobalLogLevel() >= LogLevel::DEBUG) {
-      Serial.print(F("[DEBUG] LED Test at brightness "));
-      Serial.println(config.matrix.brightness);
+      BLINKY_SERIAL.print(F("[DEBUG] LED Test at brightness "));
+      BLINKY_SERIAL.println(config.matrix.brightness);
     }
     leds->setPixelColor(0, leds->Color(255, 0, 0));  // Should show RED
     leds->setPixelColor(1, leds->Color(0, 255, 0));  // Should show GREEN
@@ -384,20 +407,20 @@ void setup() {
     }
     // Debug: detailed config info
     if (SerialConsole::getGlobalLogLevel() >= LogLevel::DEBUG) {
-      Serial.print(F("[DEBUG] Layout: "));
+      BLINKY_SERIAL.print(F("[DEBUG] Layout: "));
       switch (config.matrix.layoutType) {
-        case MATRIX_LAYOUT:  Serial.print(F("MATRIX")); break;
-        case LINEAR_LAYOUT:  Serial.print(F("LINEAR")); break;
-        case RANDOM_LAYOUT:  Serial.print(F("RANDOM")); break;
-        default:             Serial.print(F("UNKNOWN")); break;
+        case MATRIX_LAYOUT:  BLINKY_SERIAL.print(F("MATRIX")); break;
+        case LINEAR_LAYOUT:  BLINKY_SERIAL.print(F("LINEAR")); break;
+        case RANDOM_LAYOUT:  BLINKY_SERIAL.print(F("RANDOM")); break;
+        default:             BLINKY_SERIAL.print(F("UNKNOWN")); break;
       }
-      Serial.print(F(", Matrix: "));
-      Serial.print(config.matrix.width);
-      Serial.print(F("x"));
-      Serial.print(config.matrix.height);
-      Serial.print(F(" = "));
-      Serial.print(config.matrix.width * config.matrix.height);
-      Serial.println(F(" LEDs"));
+      BLINKY_SERIAL.print(F(", Matrix: "));
+      BLINKY_SERIAL.print(config.matrix.width);
+      BLINKY_SERIAL.print(F("x"));
+      BLINKY_SERIAL.print(config.matrix.height);
+      BLINKY_SERIAL.print(F(" = "));
+      BLINKY_SERIAL.print(config.matrix.width * config.matrix.height);
+      BLINKY_SERIAL.println(F(" LEDs"));
     }
 
     // Initialize RenderPipeline (manages generators, effects, and rendering)
@@ -422,8 +445,8 @@ void setup() {
     // requirement explicit at upload time.
     generatorButton.begin(config.input.buttonPin);
     if (config.input.buttonPin != 0) {
-      Serial.print(F("[INFO] Generator-cycle button on pin D"));
-      Serial.println(config.input.buttonPin);
+      BLINKY_SERIAL.print(F("[INFO] Generator-cycle button on pin D"));
+      BLINKY_SERIAL.println(config.input.buttonPin);
     }
     // Load effect parameters from flash
     if (configStorage.isValid()) {
@@ -453,7 +476,7 @@ void setup() {
     } else {
       SerialConsole::logDebug(F("Using default effect params"));
     }
-    Serial.println(F("=== LED System Ready ===\n"));
+    BLINKY_SERIAL.println(F("=== LED System Ready ===\n"));
   }
   // End of LED system initialization
 
@@ -508,8 +531,8 @@ void setup() {
     // SoftDevice enable failed (most likely: config needs more SRAM than
     // the linker reserves). BLE — including BLE-DFU recovery — is dead.
     // Don't halt: USB CDC/UF2 remain the recovery path. Log loudly.
-    Serial.println(F("[FALLBACK] Bluefruit.begin() FAILED — BLE unavailable (NUS, BLE-DFU, record mode)"));
-    Serial.println(F("[FALLBACK] Likely SoftDevice RAM: check configPrphBandwidth vs linker RAM origin"));
+    BLINKY_SERIAL.println(F("[FALLBACK] Bluefruit.begin() FAILED — BLE unavailable (NUS, BLE-DFU, record mode)"));
+    BLINKY_SERIAL.println(F("[FALLBACK] Likely SoftDevice RAM: check configPrphBandwidth vs linker RAM origin"));
   }
   SafeBootWatchdog::feed();
   // Every BLE service below needs an enabled SoftDevice; skip them all if
@@ -536,8 +559,8 @@ void setup() {
                  (unsigned long)(sn & 0xFFFF));
       }
       Bluefruit.setName(bleName);
-      Serial.print(F("BLE name: "));
-      Serial.println(bleName);
+      BLINKY_SERIAL.print(F("BLE name: "));
+      BLINKY_SERIAL.println(bleName);
     }
     Bluefruit.setTxPower(4);  // 4 dBm for peripheral advertising reach
 
@@ -548,10 +571,10 @@ void setup() {
     {
       err_t bleDfuErr = bleDfu.begin();
       if (bleDfuErr != ERROR_NONE) {
-        Serial.print(F("[FALLBACK] bleDfu.begin() failed err=0x"));
-        Serial.println((unsigned)bleDfuErr, HEX);
-        Serial.println(F("[FALLBACK] Bootloader-mode BLE DFU advertisement may be unavailable."));
-        Serial.println(F("[FALLBACK] App-mode `bootloader ble` command still works via NUS."));
+        BLINKY_SERIAL.print(F("[FALLBACK] bleDfu.begin() failed err=0x"));
+        BLINKY_SERIAL.println((unsigned)bleDfuErr, HEX);
+        BLINKY_SERIAL.println(F("[FALLBACK] Bootloader-mode BLE DFU advertisement may be unavailable."));
+        BLINKY_SERIAL.println(F("[FALLBACK] App-mode `bootloader ble` command still works via NUS."));
       }
     }
     SafeBootWatchdog::feed();
@@ -636,26 +659,20 @@ void setup() {
   // don't count that as an overrun (#275). Last thing before loop().
   if (audioController) {
     const uint32_t dropped = audioController->discardSetupBacklog();
-    Serial.print(F("[BOOT] Mic backlog from setup dropped: "));
-    Serial.print(dropped);
-    Serial.println(F(" samples (not an overrun)"));
+    BLINKY_SERIAL.print(F("[BOOT] Mic backlog from setup dropped: "));
+    BLINKY_SERIAL.print(dropped);
+    BLINKY_SERIAL.println(F(" samples (not an overrun)"));
   }
 
-  Serial.println(F("Ready."));
+  BLINKY_SERIAL.println(F("Ready."));
   // NOTE: SafeBootWatchdog::markStable() is intentionally NOT called here.
   // Deferred to loop() once millis() >= 60000 — a runtime crash that happens
   // after setup() completes but before that point should still count toward
   // the boot-fail threshold and eventually trigger BLE DFU recovery on sealed
   // devices. See docs/BOOTLOADER_WORKFLOW.md §5b (F3).
 
-  Serial.print(F("[BOOT] Watchdog active, boot attempt #"));
-  Serial.println(SafeBootWatchdog::getBootCount());
-#if BLINKY_SERIAL_OUT
-  // From here on the console, the stream and run-time logs write through a
-  // RAM ring that a low-priority task feeds to USB: the loop never waits on
-  // the host (#23). Last, so setup()'s own output keeps its order.
-  SerialOut::instance().begin();
-#endif
+  BLINKY_SERIAL.print(F("[BOOT] Watchdog active, boot attempt #"));
+  BLINKY_SERIAL.println(SafeBootWatchdog::getBootCount());
 }
 
 void loop() {
