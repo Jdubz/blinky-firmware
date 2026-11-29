@@ -1,0 +1,271 @@
+#pragma once
+
+#include <Arduino.h>
+#include "MemTelemetry.h"
+#include "../../types/Version.h"
+#include "../../config/ConfigStorage.h"
+#include "../../render/RenderPipeline.h"
+#include "../../audio/AudioTracker.h"
+#include "../../audio/LoopMetrics.h"
+#include "../../inputs/AdaptiveMic.h"
+#include "../../inputs/SerialOut.h"
+#include "../../comms/BleNus.h"
+
+namespace diag {
+
+/**
+ * DeviceInfo — the `json info` reply, written once for both platforms (hal/DeviceInfo.h
+ * instantiates it over platform::Info). blinky-server, the fleet UI, the deploy tools and
+ * the box's hardware checks read these fields: their names, order and meaning are a wire
+ * protocol (CLAUDE.md), the same on both platforms except where a field says otherwise.
+ *
+ * Info (the platform's facts, hal/<platform>/InfoHal.h), all static:
+ *   const __FlashStringHelper* name();      "platform"
+ *   void serialNumber(char (&)[17]);        "sn", 16 hex digits
+ *   uint32_t heapTotal(); void readHeap(uint32_t& used, uint32_t& peak);
+ *   bool kHeapLoopTaskOnly;                 (MemTelemetry)
+ *   uint32_t mallocIsr();                   "mallocIsr"
+ *   uint32_t micDmaOverflows(), micDmaSamplesLost();   added to the mic ring's overruns
+ *   uint32_t ledTxStackFree();              "ledTxStackFree"
+ *   bool kLedTxErrors; uint32_t ledTxErrors();          "ledTxErrors" (ESP32-S3 only)
+ */
+template <class Info>
+class DeviceInfo {
+public:
+    // What the reply reads that the console owns.
+    struct Sources {
+        ConfigStorage* config = nullptr;
+        RenderPipeline* pipeline = nullptr;
+        AudioTracker* audio = nullptr;
+        const BleNus* nus = nullptr;          // "ble": empty without a BLE stack
+        TaskHandle_t recordTask = nullptr;    // "recStackFree": the record sender, while it runs
+        bool ledDegraded = false;             // "ledMode" (LedFactory)
+        uint32_t resetReason = 0;             // RESETREAS bits (RebootFrequencyCounter)
+    };
+
+    // Audio lost since boot. The ESP32-S3 can also lose it before the mic ring: the I2S
+    // driver drops whole DMA buffers when the loop falls behind, and those count too.
+    static uint32_t micOverruns() { return AdaptiveMic::getOverrunCount() + Info::micDmaOverflows(); }
+    static uint32_t micSamplesLost() {
+        return AdaptiveMic::getOverrunSamplesLost() + Info::micDmaSamplesLost();
+    }
+
+    static void printJson(Print& out, const Sources& src) {
+        out.print(F("{\"version\":\""));
+        out.print(F(FIRMWARE_VERSION));
+        out.print(F("\",\"platform\":\""));
+        out.print(Info::name());
+        out.print(F("\""));
+
+        // Hardware serial number (nRF52840: FICR DEVICEID, the USB serial number;
+        // ESP32-S3: the eFuse MAC)
+        out.print(F(",\"sn\":\""));
+        {
+            char snBuf[17];
+            Info::serialNumber(snBuf);
+            out.print(snBuf);
+        }
+        out.print(F("\""));
+
+        // BLE address
+        out.print(F(",\"ble\":\""));
+        if (src.nus) src.nus->printAddress(out);
+        out.print(F("\""));
+
+        // Device configuration status (v28+)
+        if (src.config && src.config->isDeviceConfigValid()) {
+            const ConfigStorage::StoredDeviceConfig& cfg = src.config->getDeviceConfig();
+            out.print(F(",\"device\":{\"id\":\""));
+            out.print(cfg.deviceId);
+            out.print(F("\",\"name\":\""));
+            out.print(cfg.deviceName);
+            out.print(F("\",\"width\":"));
+            out.print(cfg.ledWidth);
+            out.print(F(",\"height\":"));
+            out.print(cfg.ledHeight);
+            out.print(F(",\"leds\":"));
+            out.print(cfg.ledWidth * cfg.ledHeight);
+            out.print(F(",\"ledPin\":"));
+            out.print(cfg.ledPin);
+            if (cfg.ledPin2 != 0) {
+                out.print(F(",\"ledPin2\":"));
+                out.print(cfg.ledPin2);
+                // ledMode signals whether the multi-strand path is live or
+                // whether init fell back to single-strand on ledPin only —
+                // surfaced so fleet tooling can flag a sealed device whose
+                // LED layout doesn't match its config without log triage
+                // (PR #139 review).
+                out.print(F(",\"ledMode\":\""));
+                out.print(src.ledDegraded ? F("degraded") : F("multistrand"));
+                out.print(F("\""));
+            }
+            out.print(F(",\"configured\":true}"));
+        } else {
+            out.print(F(",\"device\":{\"configured\":false,\"safeMode\":true}"));
+        }
+        // The LEDs' brightness now, and whether the test box's runtime override (`leds`)
+        // set it rather than the device config (render/LedBrightness.h).
+        if (src.pipeline && src.pipeline->ledBrightness().attached()) {
+            out.print(F(",\"ledBrightness\":"));
+            out.print(src.pipeline->ledBrightness().current());
+            out.print(F(",\"ledOverride\":"));
+            out.print(src.pipeline->ledBrightness().overridden() ? F("true") : F("false"));
+        }
+
+        out.print(F(",\"millis\":"));
+        out.print(millis());
+
+        // Audio overrun counters (monotonic from boot). See AdaptiveMic
+        // and ML_IMPROVEMENT_PLAN "Audio sampling overrun" (2026-04-29).
+        // These let server-side validation correlate F1 swings with
+        // overrun events, and let any operator spot a device whose main
+        // loop is falling behind the audio stream.
+        out.print(F(",\"audioOverruns\":"));
+        out.print(micOverruns());
+        out.print(F(",\"audioSamplesLost\":"));
+        out.print(micSamplesLost());
+        // Clipping telemetry: samples at int16 full scale since boot, and
+        // total samples for the denominator. A nonzero clip rate means the
+        // PDM path saturated (loud venue / too much hw gain).
+        out.print(F(",\"clipSamples\":"));
+        out.print(AdaptiveMic::getClipSampleCount());
+        out.print(F(",\"totalSamples\":"));
+        out.print(AdaptiveMic::getTotalSampleCount());
+        if (src.audio) {
+            AudioTracker& a = *src.audio;
+            out.print(F(",\"spectralAccumOverflow\":"));
+            out.print(a.getSpectral().getAccumulatorOverflowSamples());
+            out.print(F(",\"melSaturated\":"));
+            out.print(a.getSpectral().getRawMelSaturatedCount());
+            out.print(F(",\"melTotal\":"));
+            out.print(a.getSpectral().getRawMelTotalCount());
+            // Onset STFT cost per spectral frame, mean and max over the last
+            // closed 5 s window (#178; the staging suite reports it, #349).
+            out.print(F(",\"onsetUs\":"));
+            out.print(a.getSpectral().getOnsetUs());
+            out.print(F(",\"onsetMaxUs\":"));
+            out.print(a.getSpectral().getOnsetMaxUs());
+            // Tempo analysis cost, mean and max over the last closed 5 s window. acf / plp: one
+            // decision's ACF work and its PLP (every acfPeriodMs, spread over that cycle's
+            // frames). acfSlice: all tempo work in one spectral frame, i.e. what one loop
+            // iteration carries (compare maxFrameMs). acfStage: per stage, in AcfStage order
+            // [linearize, pass1, sync, pass2, refine, accent, update]; update is per frame
+            // (incremental ACF tables), the rest per decision. Device micros() is the RTOS tick
+            // (~977 us steps): means are dithered estimates, maxima quantized to ~1 ms.
+            out.print(F(",\"acfUs\":"));
+            out.print(a.getAcfUs());
+            out.print(F(",\"acfMaxUs\":"));
+            out.print(a.getAcfMaxUs());
+            out.print(F(",\"plpUs\":"));
+            out.print(a.getPlpUs());
+            out.print(F(",\"plpMaxUs\":"));
+            out.print(a.getPlpMaxUs());
+            out.print(F(",\"acfSliceUs\":"));
+            out.print(a.getAcfSliceUs());
+            out.print(F(",\"acfSliceMaxUs\":"));
+            out.print(a.getAcfSliceMaxUs());
+            out.print(F(",\"acfStageUs\":["));
+            for (int s = 0; s < AudioTracker::ACF_STAGE_COUNT; s++) {
+                if (s) out.print(',');
+                out.print(a.getAcfStageUs(s));
+            }
+            out.print(F("],\"acfStageMaxUs\":["));
+            for (int s = 0; s < AudioTracker::ACF_STAGE_COUNT; s++) {
+                if (s) out.print(',');
+                out.print(a.getAcfStageMaxUs(s));
+            }
+            out.print(']');
+        }
+
+        // Main-loop fps + frame-time range (#137). The publicly-readable
+        // values are the LAST CLOSED 5 s window — stable from one read to
+        // the next regardless of operator timing. v36-fmax (#136) needs
+        // these as the merge gate (≥30 fps under typical music+LED load).
+        out.print(F(",\"fps\":"));
+        out.print(LoopMetrics::getFps(), 1);
+        out.print(F(",\"minFrameMs\":"));
+        out.print(LoopMetrics::getMinFrameMs());
+        out.print(F(",\"maxFrameMs\":"));
+        out.print(LoopMetrics::getMaxFrameMs());
+        // When that window closed (uptime ms, the same clock as "millis") and how long it
+        // ran, so the host can place it exactly; 0 and 0 until the first window closes.
+        out.print(F(",\"frameWindowEndMs\":"));
+        out.print(LoopMetrics::getLastWindowMs());
+        out.print(F(",\"frameWindowMs\":"));
+        out.print(LoopMetrics::getLastWindowLenMs());
+        // Loop time spent handing frames to the LEDs (#14): mean per show() and max, same window.
+        out.print(F(",\"showUs\":"));
+        out.print(LoopMetrics::getShowUs());
+        out.print(F(",\"showMaxUs\":"));
+        out.print(LoopMetrics::getShowMaxUs());
+        // LED refresh (#14): frames that began transmitting per second in that window, and
+        // frames replaced by a newer one before the wire was free (since boot). A strip
+        // whose wire time (30 us/LED) exceeds the loop's frame time refreshes at the wire's
+        // rate with the newest frame each time; the loop never waits for it.
+        out.print(F(",\"ledFps\":"));
+        out.print(LoopMetrics::getLedFps(), 1);
+        out.print(F(",\"ledSuperseded\":"));
+        out.print(LoopMetrics::getLedSuperseded());
+
+        // Stack / heap headroom (#186, #187). Stack values are the minimum free bytes
+        // ever seen per task. cmdStackFree is whichever task runs this command: the
+        // loop task for USB serial and, since #173, for BLE NUS too (NusLink queues
+        // NUS lines for update()). Fleet broadcast commands also run on the loop
+        // (BleScanner::update).
+        {
+            using Mem = MemTelemetry<Info>;
+            TaskHandle_t loopTask = Mem::loopTaskSlot();
+            if (loopTask) {
+                out.print(F(",\"loopStackFree\":"));
+                out.print(Mem::stackFreeBytes(loopTask));
+            } else {
+                // setup() didn't capture it: a real init-order bug, not a
+                // runtime case. Report it instead of a misleading number.
+                out.print(F(",\"loopStackFree\":null"));
+            }
+            out.print(F(",\"cmdStackFree\":"));
+            out.print(Mem::stackFreeBytes(nullptr));
+            out.print(F(",\"ledTxStackFree\":"));
+            out.print(Info::ledTxStackFree());
+            if (src.recordTask) {  // record mode (nRF52840 only), while a session runs
+                out.print(F(",\"recStackFree\":"));
+                out.print(Mem::stackFreeBytes(src.recordTask));
+            }
+            if (Info::kLedTxErrors) {
+                // Frames the wire refused (never reached the LEDs); must stay 0.
+                out.print(F(",\"ledTxErrors\":"));
+                out.print(Info::ledTxErrors());
+            }
+            // Heap: cached ~1 Hz sample taken on the loop task (MemTelemetry).
+            typename Mem::HeapInfo h = Mem::heap();
+            if (h.valid) {
+                out.print(F(",\"heapTotal\":"));
+                out.print(h.total);
+                out.print(F(",\"heapUsed\":"));
+                out.print(h.used);
+                out.print(F(",\"heapPeak\":"));
+                out.print(h.peak);
+            } else {
+                out.print(F(",\"heapTotal\":null,\"heapUsed\":null,\"heapPeak\":null"));
+            }
+            // Allocations attempted from interrupt context; must stay 0.
+            out.print(F(",\"mallocIsr\":"));
+            out.print(Info::mallocIsr());
+        }
+#if BLINKY_SERIAL_OUT
+        // Stream lines skipped since boot because the USB host wasn't
+        // draining the output ring (#23); must stay 0 with a reading host.
+        out.print(F(",\"streamDropped\":"));
+        out.print(SerialOut::instance().streamLinesDropped());
+#endif
+        // Hardware reset reason of this boot (nRF52 RESETREAS bits: 0x1 pin,
+        // 0x2 watchdog, 0x4 soft reset, 0x8 CPU lockup; 0 = power-on). The
+        // ESP32-S3 maps esp_reset_reason() onto the same bits.
+        out.print(F(",\"resetReason\":"));
+        out.print(src.resetReason);
+
+        out.println(F("}"));
+    }
+};
+
+}  // namespace diag

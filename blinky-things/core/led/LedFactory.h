@@ -10,15 +10,16 @@
  * LedFactory — builds the device's LED strip from its config, on either platform. Strip is
  * the platform's StagedFrameStrip back end (DefaultHal's PlatformLedStrip).
  *
- * Multi-strand: when pin2 is non-zero and the LED count is even, the pixels split evenly
- * across two strands, each on its own peripheral (PWM on the nRF52840, RMT channel on the
- * S3). CompositeLedStrip routes 0..N/2-1 to strand 1 (pin) and N/2..N-1 to strand 2 (pin2);
- * the renderer sees one strip of N pixels, and the two wires run concurrently.
+ * Multi-strand: when pin2 is non-zero, the pixels split evenly across two strands, each on
+ * its own peripheral (PWM on the nRF52840, RMT channel on the S3). CompositeLedStrip routes
+ * 0..N/2-1 to strand 1 (pin) and N/2..N-1 to strand 2 (pin2); the renderer sees one strip
+ * of N pixels, and the two wires run concurrently.
  *
- * If either strand (or the composite) can't be built, both are freed and the whole count
- * goes on pin alone, with `degraded` set: json info reports `ledMode: "degraded"`, so the
- * fleet console sees it without log triage (PR #139 review). Recovery if this path crashes
- * mid-init: RebootFrequencyCounter's quarantine invalidates the config (safe mode next boot).
+ * If the count is odd (no even split), or either strand (or the composite) can't be built,
+ * the whole count goes on pin alone, with a [FALLBACK] line saying why and `degraded` set:
+ * json info reports `ledMode: "degraded"` (the mode it runs), so the fleet console sees it
+ * without log triage (PR #139 review). Recovery if this path crashes mid-init:
+ * RebootFrequencyCounter's quarantine invalidates the config (safe mode next boot).
  *
  * Returns nullptr when even the single strand can't be built (logged); the caller halts.
  */
@@ -27,7 +28,17 @@ namespace LedFactory {
 template <class Strip>
 ILedStrip* create(uint16_t numLeds, int16_t pin, int16_t pin2, uint32_t ledType, bool& degraded) {
     degraded = false;
-    if (pin2 != 0 && (numLeds % 2 == 0)) {
+    if (pin2 != 0 && (numLeds % 2 != 0)) {
+        BLINKY_SERIAL.print(F("[FALLBACK] ledPin2 "));
+        BLINKY_SERIAL.print(pin2);
+        BLINKY_SERIAL.print(F(" set but the LED count "));
+        BLINKY_SERIAL.print(numLeds);
+        BLINKY_SERIAL.print(F(" is odd (two strands need an even split): all on "));
+        BLINKY_SERIAL.print(Strip::pinLabel());
+        BLINKY_SERIAL.print(pin);
+        BLINKY_SERIAL.println(F(", ledMode degraded"));
+        degraded = true;
+    } else if (pin2 != 0) {
         const uint16_t halfLeds = numLeds / 2;
         BLINKY_SERIAL.print(F("[INFO] Multi-strand init: "));
         BLINKY_SERIAL.print(halfLeds);

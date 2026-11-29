@@ -39,6 +39,9 @@ public:
 
     void printDiagnostics(Print& out) const;
 
+    /// The BLE address, as NimBLE formats it (`json info` "ble").
+    void printAddress(Print& out) const { out.print(NimBLEDevice::getAddress().toString().c_str()); }
+
     // --- NusLink transport ---
     static constexpr int kChunksPerUpdate = 1;
     // The loop task (write, drain) vs the NimBLE host task (connect, disconnect), which
