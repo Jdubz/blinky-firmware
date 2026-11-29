@@ -66,6 +66,17 @@ struct RtosWait {
     static uint32_t nowMs() { return millis(); }
 };
 
+namespace detail {
+// Names only a platform with a listener task has (platform::Watchdog::watchCurrentTask(), a
+// Task row for "audio"), reached through this template so they depend on Concurrent: an
+// inline build (the nRF52840) never looks them up.
+template <bool Concurrent>
+struct ListenerTaskNames {
+    using Wdt = platform::Watchdog;
+    static constexpr rt::TaskId kTask = rt::TaskId::Audio;
+};
+}  // namespace detail
+
 template <bool Concurrent>
 class AudioListener {
 public:
@@ -146,15 +157,17 @@ private:
     void attach(std::false_type) { bus_.attach(tracker_->getControl()); }
 
     // --- The listener task (concurrent only) ---
+    using Wdt = typename detail::ListenerTaskNames<Concurrent>::Wdt;
+
     bool startTask(std::false_type) { return true; }
     bool startTask(std::true_type) {
-        if (rt::start<rt::TaskId::Audio>(taskMain, this, &task_)) return true;
+        if (rt::start<detail::ListenerTaskNames<Concurrent>::kTask>(taskMain, this, &task_)) return true;
         BLINKY_SERIAL.println(F("[ERROR] audio listener task not started (out of heap): no audio, visuals in organic mode"));
         return false;
     }
     static void taskMain(void* self) { static_cast<AudioListener*>(self)->run(); }
     void run() {
-        const int err = platform::Watchdog::watchCurrentTask();
+        const int err = Wdt::watchCurrentTask();
         if (err != 0) {
             char line[112];
             snprintf(line, sizeof(line), "[ERROR] audio listener: task watchdog refused it (err %d): a hung listener would go unnoticed", err);
@@ -162,7 +175,7 @@ private:
         }
         uint32_t prevUs = micros();
         for (;;) {
-            platform::Watchdog::feed();
+            Wdt::feed();
             if (off_) {
                 vTaskDelay(pdMS_TO_TICKS(10));
                 prevUs = micros();
@@ -194,7 +207,7 @@ private:
                  static_cast<unsigned long>(ms), mid ? " mid-publish" : "");
         SerialLine::write(BLINKY_SERIAL, line);
         vTaskDelay(pdMS_TO_TICKS(ms));  // blocks: the core's idle task runs, the watchdog is fed after
-        platform::Watchdog::feed();
+        Wdt::feed();
     }
 
     bool handleTaskCommand(const char* cmd, Print& out, std::false_type) {
