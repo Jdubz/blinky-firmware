@@ -10,13 +10,12 @@
 #include "../config/SettingsRegistry.h"
 #include "FixedFloat.h"
 #include "SerialOut.h"
+#include "../comms/BleNus.h"  // BleNus: an alias of the platform's NUS transport
 
 // Forward declarations
 class ConfigStorage;
 class BleScanner;
-class BleNus;
 class RecordStream;
-class Esp32BleNus;
 class Fire;
 class Water;
 class PlasmaGlobe;
@@ -229,11 +228,9 @@ public:
     void setResetReason(uint32_t resetReason) { resetReason_ = resetReason; }
 #ifdef BLINKY_PLATFORM_NRF52840
     void setBleScanner(BleScanner* scanner) { bleScanner_ = scanner; }
-    void setBleNus(BleNus* nus);
     void setRecordStream(RecordStream* rec) { recordStream_ = rec; }
-#elif defined(BLINKY_PLATFORM_ESP32S3)
-    void setEsp32BleNus(Esp32BleNus* nus);
 #endif
+    void setBleNus(BleNus* nus);
     SettingsRegistry& getSettings() { return settings_; }
 
     // Logging control
@@ -347,13 +344,10 @@ private:
     FakeAudio* fakeAudio_ = nullptr;
 #ifdef BLINKY_PLATFORM_NRF52840
     BleScanner* bleScanner_ = nullptr;
+    RecordStream* recordStream_ = nullptr;
+#endif
     BleNus* bleNus_ = nullptr;
     uint32_t resetReason_ = 0;
-    RecordStream* recordStream_ = nullptr;
-#elif defined(BLINKY_PLATFORM_ESP32S3)
-    Esp32BleNus* esp32BleNus_ = nullptr;
-    uint32_t resetReason_ = 0;
-#endif
     ConfigStorage* configStorage_;
     QspiOtaStaging* qspiOta_ = nullptr;
     SettingsRegistry settings_;
