@@ -13,7 +13,8 @@
 #include "../types/Version.h"
 #include "../render/RenderPipeline.h"
 #include "../effects/HueRotationEffect.h"
-#include "../ota/QspiOtaStaging.h"
+#include "../ota/QspiOtaStaging.h"          // OtaUpdater on the nRF52840
+#include "../hal/esp32s3/EspOtaUpdater.h"   // OtaUpdater on the ESP32-S3
 #include <ArduinoJson.h>  // v28: JSON parsing for device config upload
 #include "../comms/BleNus.h"
 #include "../hal/DeviceInfo.h"  // json info (core/diag/DeviceInfo over platform::Info)
@@ -2647,8 +2648,9 @@ void SerialConsole::logError(const __FlashStringHelper* msg) {
     }
 }
 
-// === QSPI STAGED OTA COMMANDS ===
-// Signed OTA only (ota/QspiOtaStaging.h, docs/WEB_FLASHER.md): replies are one
+// === SIGNED OTA COMMANDS ===
+// Signed OTA only (ota/OtaUpdater.h: QspiOtaStaging on the nRF52840, EspOtaUpdater on the
+// ESP32-S3; docs/WEB_FLASHER.md, docs/ESP32S3_OTA.md): replies are one
 // "OK ota ..." / "ERR ota <reason>" line, or one JSON line for `ota status`.
 bool SerialConsole::handleOtaCommand(const char* cmd) {
     if (strncmp(cmd, "ota ", 4) != 0 && strcmp(cmd, "ota") != 0) return false;
@@ -2656,14 +2658,14 @@ bool SerialConsole::handleOtaCommand(const char* cmd) {
     const char* sub = cmd + 3;
     while (*sub == ' ') sub++;
 
-    // Lazy-init QSPI on first ota command
-    if (!qspiOta_) {
-        qspiOta_ = new QspiOtaStaging();
-        // cppcheck-suppress knownConditionTrueFalse -- stub returns false, real impl uses nrfx
-        if (!qspiOta_->begin()) {
-            out_.println(F("ERR ota qspi-init"));
-            delete qspiOta_;
-            qspiOta_ = nullptr;
+    // Lazy-init on the first ota command (QSPI on the nRF52840, the other app slot on the S3)
+    if (!ota_) {
+        ota_ = new OtaUpdater();
+        if (!ota_->begin()) {
+            out_.print(F("ERR ota "));
+            out_.println(OtaUpdater::initError());
+            delete ota_;
+            ota_ = nullptr;
             return true;
         }
     }
@@ -2671,14 +2673,14 @@ bool SerialConsole::handleOtaCommand(const char* cmd) {
     if (strcmp(sub, "status") == 0) {
         uint16_t mtu = 0;
         if (bleNus_) mtu = bleNus_->currentMtu();
-        qspiOta_->printStatusJson(out_, mtu);
+        ota_->printStatusJson(out_, mtu);
         return true;
     }
 
     if (strncmp(sub, "manifest ", 9) == 0) {
         const char* hex = sub + 9;
         while (*hex == ' ') hex++;
-        qspiOta_->beginSigned(hex, out_);
+        ota_->beginSigned(hex, out_);
         return true;
     }
 
@@ -2697,32 +2699,32 @@ bool SerialConsole::handleOtaCommand(const char* cmd) {
             out_.println(F("ERR ota bad-crc-field"));
             return true;
         }
-        qspiOta_->writeChunkSigned(offset, (uint16_t)crc, end + 1, out_);
+        ota_->writeChunkSigned(offset, (uint16_t)crc, end + 1, out_);
         return true;
     }
 
     if (strcmp(sub, "commit") == 0) {
         if (configStorage_) configStorage_->flushPendingSave();  // reset follows (#191)
-        qspiOta_->commitSigned(out_);
+        ota_->commitSigned(out_, bleNus_);
         return true;  // Never reached if the commit succeeds (device resets)
     }
 
     if (strcmp(sub, "abort") == 0) {
-        qspiOta_->abort(out_);
+        ota_->abort(out_);
         return true;
     }
 
     if (strcmp(sub, "selftest") == 0) {
-        qspiOta_->selfTest(out_);
+        ota_->selfTest(out_);
         return true;
     }
 
     out_.println(F("OTA commands (signed images only):"));
     out_.println(F("  ota status                     JSON state"));
-    out_.println(F("  ota manifest <hex>             signed manifest, prepares staging"));
+    out_.println(F("  ota manifest <hex>             signed manifest, prepares the target"));
     out_.println(F("  ota chunk <off> <crc16> <b64>  in-order image chunk"));
     out_.println(F("  ota commit                     verify + apply (device resets)"));
-    out_.println(F("  ota abort                      clear staging"));
-    out_.println(F("  ota selftest                   copy running firmware to QSPI, verify"));
+    out_.println(F("  ota abort                      drop a partial image"));
+    out_.println(F("  ota selftest                   copy running firmware to the target, verify"));
     return true;
 }

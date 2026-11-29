@@ -306,9 +306,9 @@ jobs:
     # beats a device counts with its tempo integrated over wall-clock time (#258).
     - name: Release gate beat-pace arithmetic
       run: |
-        pip install pytest pyserial
+        pip install pytest pyserial cryptography
         python -m pytest -v tests/tools/test_release_gate.py tests/tools/test_staging_download.py tests/tools/test_uf2_upload_ports.py \
-          tests/tools/test_firmware_release_esp32s3.py tests/tools/test_build_targets.py
+          tests/tools/test_firmware_release_esp32s3.py tests/tools/test_build_targets.py tests/tools/test_esp32s3_ota_signing.py
 
   static-init-safety:
     name: Static Init Safety Check

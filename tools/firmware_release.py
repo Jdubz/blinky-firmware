@@ -36,7 +36,12 @@ names, offsets and layout; both files are in "files" with their sha256):
                                       It covers the NVS partition (0x9000, 20 kB:
                                       settings and device config) with 0xFF; a flash
                                       that must keep them skips that range.
-  blinky-things-b<N>-esp32s3.app.bin  the app image alone (ota_0 at 0x10000; OTA later)
+  blinky-things-b<N>-esp32s3.app.bin  the app image alone (ota_0 at 0x10000), and the image
+                                      signed OTA installs into the S3's other app slot
+  blinky-things-b<N>-esp32s3.otam     once signed (with the nRF52840 pair, same gate, same
+                                      key): the app image's signed manifest, board 2
+                                      (tools/ota_manifest.py, docs/ESP32S3_OTA.md); the
+                                      "esp32s3" block names it as "otam"
 Only an ESP32-S3 takes these and only an nRF52840 takes the hex/UF2: the
 tools here (deploy_local.py, release_gate.py, the web flasher mirror) read the
 nRF52840 names only, and blinky-server tells the boards apart by `json info`
@@ -546,11 +551,17 @@ def latest_stable_tag():
     return latest[0]["tagName"]
 
 
-def download(tag, out_dir):
+def esp32s3_otam_name(build):
+    return f"blinky-things-b{build}-esp32s3.otam"
+
+
+def download(tag, out_dir, esp32s3_ota=False):
     """Download a release's manifest and every file it lists, verifying each.
 
     hex and uf2 are required. bin + otam (signed OTA) exist from the first
     signed release on; when present, both must be listed and verified.
+    ``esp32s3_ota``: also the ESP32-S3 app image and, once signed, its .otam
+    (a release whose manifest lists the esp32s3 platform), verified the same way.
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -572,6 +583,14 @@ def download(tag, out_dir):
     if listed_ota and len(listed_ota) != len(ota_names):
         raise ReleaseError(f"{tag}: manifest lists {listed_ota} but not both OTA files")
     names = required + listed_ota
+    s3_names = []
+    if esp32s3_ota and ESP32S3 in (manifest.get("platforms") or []):
+        s3_names = [manifest[ESP32S3]["app"]]
+        if esp32s3_otam_name(n) in files:
+            s3_names.append(esp32s3_otam_name(n))
+        for name in s3_names:
+            (out_dir / name).unlink(missing_ok=True)
+        names += s3_names
     gh("release", "download", tag, "--dir", str(out_dir),
        *[a for name in names for a in ("--pattern", name)])
     for name in names:
@@ -588,6 +607,8 @@ def download(tag, out_dir):
         "uf2": out_dir / f"blinky-things-b{n}.uf2",
         "bin": out_dir / ota_names[0] if listed_ota else None,
         "otam": out_dir / ota_names[1] if listed_ota else None,
+        "esp32s3_app": out_dir / s3_names[0] if s3_names else None,
+        "esp32s3_otam": out_dir / s3_names[1] if len(s3_names) > 1 else None,
         "manifest": manifest,
         "stable": is_stable(tag),
     }
@@ -616,18 +637,28 @@ def gate_records(tag, manifest):
 
 
 def verify_signed(tag, out_dir=None):
-    """The release's OTA pair, checked against the key the firmware trusts. No secret needed."""
+    """The release's OTA pair, checked against the key the firmware trusts, and the ESP32-S3's
+    when the release builds the S3 (signing writes both). No secret needed."""
     import ota_manifest
-    rel = download(tag, out_dir or Path(tempfile.mkdtemp(prefix="blinky-verify-")))
+    rel = download(tag, out_dir or Path(tempfile.mkdtemp(prefix="blinky-verify-")), esp32s3_ota=True)
     if not rel["bin"]:
         raise ReleaseError(f"{tag} is not signed for OTA (no .bin/.otam)")
+    if rel["esp32s3_app"] and not rel["esp32s3_otam"]:
+        raise ReleaseError(f"{tag} builds the ESP32-S3 but its app is not signed for OTA "
+                           f"(no {esp32s3_otam_name(rel['manifest']['build'])}): sign it again")
+    pubkey = bytes.fromhex(release_pubkey_from_firmware())
+    build = rel["manifest"]["build"]
     try:
-        f = ota_manifest.verify(rel["otam"].read_bytes(), bytes.fromhex(release_pubkey_from_firmware()),
-                                rel["bin"].read_bytes())
+        f = ota_manifest.verify(rel["otam"].read_bytes(), pubkey, rel["bin"].read_bytes())
+        if rel["esp32s3_otam"]:
+            s3 = ota_manifest.verify(rel["esp32s3_otam"].read_bytes(), pubkey, rel["esp32s3_app"].read_bytes(),
+                                     board=ota_manifest.BOARD_XIAO_ESP32S3_SENSE)
+            if s3["build"] != build:
+                raise ReleaseError(f"{tag}: ESP32-S3 signed build {s3['build']} != release build {build}")
     except ota_manifest.OtaError as e:
         raise ReleaseError(f"{tag}: OTA signature check failed: {e}")
-    if f["build"] != rel["manifest"]["build"]:
-        raise ReleaseError(f"{tag}: signed build {f['build']} != release build {rel['manifest']['build']}")
+    if f["build"] != build:
+        raise ReleaseError(f"{tag}: signed build {f['build']} != release build {build}")
     return f
 
 
@@ -636,45 +667,60 @@ def sign_release(tag, key_env):
 
     Refuses without a passing gate record for exactly this version: every
     device accepts a validly signed newer build, so signing is what makes a
-    build installable everywhere. Idempotent: an already correctly signed
-    release is left as is.
+    build installable everywhere. Signs the nRF52840 image (bin + otam) and,
+    when the release builds the ESP32-S3, its app image (-esp32s3.otam), with
+    the same key under the same gate. Idempotent: what is already correctly
+    signed is left as is, and only a missing half is signed.
     """
     import ota_manifest
     sys.path.insert(0, str(REPO / "tools"))
     work = Path(tempfile.mkdtemp(prefix="blinky-sign-"))
-    rel = download(tag, work)
+    rel = download(tag, work, esp32s3_ota=True)
     manifest = rel["manifest"]
     passing = gate_records(tag, manifest)
-    if rel["bin"]:
+    sign_nrf = not rel["bin"]
+    sign_s3 = bool(rel["esp32s3_app"]) and not rel["esp32s3_otam"]
+    if not sign_nrf and not sign_s3:
         f = verify_signed(tag)
         print(f"{tag} is already signed (build {f['build']}); nothing to do")
         return manifest
+    n = manifest["build"]
+    uploads = []
     try:
         key = ota_manifest.load_key(key_env=key_env)
         trusted = release_pubkey_from_firmware()
         if ota_manifest.public_hex(key) != trusted:
             raise ReleaseError(f"signing key {ota_manifest.public_hex(key)[:16]}... is not the release key the "
                                f"firmware trusts ({trusted[:16]}..., blinky-things/ota/OtaKeys.h)")
-        start, image = ota_manifest.hex_to_image(rel["hex"].read_text(encoding="ascii"))
-        if start != ota_manifest.APP_LOAD_ADDR:
-            raise ReleaseError(f"hex starts at 0x{start:X}, expected 0x{ota_manifest.APP_LOAD_ADDR:X}")
-        otam = ota_manifest.sign(ota_manifest.unsigned_manifest(image, int(manifest["build"])), key)
-        ota_manifest.verify(otam, bytes.fromhex(trusted), image)
+        if sign_nrf:
+            start, image = ota_manifest.hex_to_image(rel["hex"].read_text(encoding="ascii"))
+            if start != ota_manifest.APP_LOAD_ADDR:
+                raise ReleaseError(f"hex starts at 0x{start:X}, expected 0x{ota_manifest.APP_LOAD_ADDR:X}")
+            otam = ota_manifest.sign(ota_manifest.unsigned_manifest(image, int(n)), key)
+            ota_manifest.verify(otam, bytes.fromhex(trusted), image)
+            bin_out = work / f"blinky-things-b{n}.bin"
+            otam_out = work / f"blinky-things-b{n}.otam"
+            bin_out.write_bytes(image)
+            otam_out.write_bytes(otam)
+            uploads += [bin_out, otam_out]
+        if sign_s3:
+            # The app image is already a release asset (its sha256 checked by download()):
+            # only its manifest is new.
+            s3_otam = ota_manifest.sign_esp32s3_app(rel["esp32s3_app"].read_bytes(), int(n), key)
+            s3_out = work / esp32s3_otam_name(n)
+            s3_out.write_bytes(s3_otam)
+            uploads.append(s3_out)
+            manifest[ESP32S3]["otam"] = s3_out.name
     except ota_manifest.OtaError as e:
         raise ReleaseError(f"OTA signing failed: {e}")
-    n = manifest["build"]
-    bin_out = work / f"blinky-things-b{n}.bin"
-    otam_out = work / f"blinky-things-b{n}.otam"
-    bin_out.write_bytes(image)
-    otam_out.write_bytes(otam)
-    manifest["files"][bin_out.name] = sha256(bin_out)
-    manifest["files"][otam_out.name] = sha256(otam_out)
+    for p in uploads:
+        manifest["files"][p.name] = sha256(p)
     manifest["ota_pubkey"] = trusted
     manifest["ota_signed_after_gate"] = passing
     (work / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    gh("release", "upload", tag, str(bin_out), str(otam_out), str(work / "manifest.json"), "--clobber")
+    gh("release", "upload", tag, *[str(p) for p in uploads], str(work / "manifest.json"), "--clobber")
     f = verify_signed(tag)
-    print(f"signed {tag}: build {f['build']}, {f['size']} bytes, gate {', '.join(passing)}")
+    print(f"signed {tag}: build {f['build']}, {', '.join(p.name for p in uploads)}, gate {', '.join(passing)}")
     return manifest
 
 

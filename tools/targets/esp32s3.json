@@ -42,6 +42,6 @@
   ],
   "validators": ["esp32s3_image"],
   "upload": "none",
-  "signed_ota": false,
+  "signed_ota": true,
   "pr_compile": "firmware_change"
 }

@@ -68,6 +68,10 @@ struct BootRegs {
      * depth. A clear of a non-zero count is logged: the device was N misses away from a
      * forced DFU (at begin() Serial isn't up yet, so it shows from the 60 s clear).
      */
+    // The bootloader installs a staged image only after checking it, and keeps no
+    // rollback state: nothing to confirm.
+    static void confirmApp() {}
+
     static void clearHandshake() {
         uint8_t const cur = NRF_POWER->GPREGRET;
         if ((cur & 0xF0) == 0x10) {
