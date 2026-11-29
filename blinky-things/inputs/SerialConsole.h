@@ -133,7 +133,6 @@ public:
     TeeStream() : a_(&Serial), b_(nullptr) {}
     void setPrimary(Print* p) { a_ = p ? p : &Serial; }
     void setSecondary(Print* p) { b_ = p; }
-    Print* secondary() const { return b_; }
 
     size_t write(uint8_t c) override {
         // Write BLE (secondary) FIRST — it's non-blocking (ring buffer).
@@ -277,8 +276,6 @@ public:
 
     /// Process a command line (from USB serial, BLE NUS, or BLE broadcast).
     void handleCommand(const char* cmd);
-    /// Process a command and route response to a specific output (e.g., TCP client).
-    void handleCommand(const char* cmd, Print& output);
 
 private:
     // Friend declaration for parameter change callback

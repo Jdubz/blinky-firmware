@@ -10,8 +10,8 @@
  *
  * Used for devices like cart-inner that have two physical data pins
  * (e.g. D10 and D9) each driving a separate WS2812B strand. Each
- * underlying strand owns its own PWM peripheral (or NeoPixel object),
- * so writes are independent at the hardware level.
+ * underlying strand owns its own peripheral (a PWM on the nRF52840, an RMT
+ * channel on the ESP32-S3), so writes are independent at the hardware level.
  *
  * Ownership: this class takes ownership of both underlying strips and
  * deletes them in its destructor.
