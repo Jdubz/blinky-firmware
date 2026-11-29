@@ -66,16 +66,15 @@ struct RtosWait {
     static uint32_t nowMs() { return millis(); }
 };
 
-namespace detail {
 // Names only a platform with a listener task has (platform::Watchdog::watchCurrentTask(), a
 // Task row for "audio"), reached through this template so they depend on Concurrent: an
-// inline build (the nRF52840) never looks them up.
+// inline build (the nRF52840) never looks them up. (Not in a namespace `detail`: ArduinoJson
+// pulls its own into the global scope, and the name would be ambiguous.)
 template <bool Concurrent>
-struct ListenerTaskNames {
+struct AudioListenerTaskNames {
     using Wdt = platform::Watchdog;
     static constexpr rt::TaskId kTask = rt::TaskId::Audio;
 };
-}  // namespace detail
 
 template <bool Concurrent>
 class AudioListener {
@@ -157,11 +156,11 @@ private:
     void attach(std::false_type) { bus_.attach(tracker_->getControl()); }
 
     // --- The listener task (concurrent only) ---
-    using Wdt = typename detail::ListenerTaskNames<Concurrent>::Wdt;
+    using Wdt = typename AudioListenerTaskNames<Concurrent>::Wdt;
 
     bool startTask(std::false_type) { return true; }
     bool startTask(std::true_type) {
-        if (rt::start<detail::ListenerTaskNames<Concurrent>::kTask>(taskMain, this, &task_)) return true;
+        if (rt::start<AudioListenerTaskNames<Concurrent>::kTask>(taskMain, this, &task_)) return true;
         BLINKY_SERIAL.println(F("[ERROR] audio listener task not started (out of heap): no audio, visuals in organic mode"));
         return false;
     }
