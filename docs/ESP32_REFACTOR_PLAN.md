@@ -1,6 +1,6 @@
 # ESP32-S3 / nRF52840 refactor plan
 
-**Status:** approved 2026-11-28. PRs 0–8 done (#106, #109, #110, #117, #123, #127, #128, #130, #132); PR 9 is #134. The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
+**Status:** approved 2026-11-28. PRs 0–9 done (#106, #109, #110, #117, #123, #127, #128, #130, #132, #134); PR 10 is in review. The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
 
 ## Why
 
@@ -126,8 +126,8 @@ Each PR is small; the core-assignment API lands before the dual-core split.
 | 6 | Done (#128): `core/led/StagedFrameStrip` (CRTP base; the PWM and RMT drivers are wire back ends) + `core/led/LedFactory` | identical where CRTP allows; otherwise same behaviour, gated by `Hardware test (PR)` |
 | 7 | Done (#130): `core/boot/BootGuard` / `CrashLoopDetector` over static per-platform back ends (`hal/nrf52840/BootHal.h`, `hal/esp32s3/BootHal.h`; `platform::` from `Platform.h`) | same behaviour + hardware test |
 | 8 | Done (#132): `core/comms/NusLink` (CRTP base: line assembler, command queue, TX ring, drop counters, event logs) over the transports `hal/nrf52840/BluefruitNus` and `hal/esp32s3/NimbleNus`; `comms/BleNus.h` names the platform's as `BleNus` | same behaviour + hardware test |
-| 9 | #134: `core/diag/DeviceInfo` (the `json info` reply, fields unchanged) + `core/diag/MemTelemetry` over `platform::Info` (`hal/nrf52840/InfoHal.h`, `hal/esp32s3/InfoHal.h`); an odd LED count with `ledPin2` set reports `ledMode: "degraded"` with a `[FALLBACK]` line | same behaviour + hardware test |
-| 10 | `ConfigStore` over `IConfigBackend` (the S3 gets the async writer; the flash-write stall itself stays out of scope) | same behaviour + hardware test |
+| 9 | Done (#134): `core/diag/DeviceInfo` (the `json info` reply, fields unchanged) + `core/diag/MemTelemetry` over `platform::Info` (`hal/nrf52840/InfoHal.h`, `hal/esp32s3/InfoHal.h`); an odd LED count with `ledPin2` set reports `ledMode: "degraded"` with a `[FALLBACK]` line | same behaviour + hardware test |
+| 10 | `core/storage/ConfigStore` (skip-identical + the async writer) under `ConfigStorage` (schema, migration, validation, now platform-free) over `platform::ConfigBackend` (`hal/nrf52840/ConfigBackend`: the settings journal + `/config.bin`; `hal/esp32s3/ConfigBackend`: NVS); on-flash formats unchanged; the S3 gets the async writer (the flash-write stall itself stays out of scope) | same behaviour + hardware test |
 | 11 | `rt/Tasks.h` + task table; the existing 5 tasks migrated, nRF priorities mapped 1:1, S3 pinned as today | same behaviour + hardware test |
 | 12 | `AudioBus` + listener step + settings mailbox, inline everywhere | identical (inline = direct reference) |
 | 13 | Dual-core split = an S3 target profile change (`BLINKY_AUDIO_MODE=Task`, core defines, `LoopCore`) + the task watchdog on the audio task; bench gates 1 and 4 | untouched |
@@ -137,6 +137,6 @@ The last column is what each PR expects, not a gate: `nRF52840 image vs base` re
 ## Follow-ups outside this plan's PRs
 
 - **The box and `release.yml` still key on the combined fingerprint,** so an S3-only change still runs the nRF52840 hardware suite and cuts a candidate. Keying the box's skip on `Firmware fingerprint (nRF52840)` (with the S3 suite keyed on the S3 one once the box flashes S3 chips) is a blinky_time change to `scripts/testbox/staging.py`; whether an S3-only change should cut a candidate is a release-policy decision for `release.yml`.
-- **Flash writes that stall both cores** on the S3 (synchronous NVS settings saves, `RebootFrequencyCounter` NVS writes, a non-`IRAM_ATTR` RMT done callback) are flagged, not solved, here.
+- **Flash writes that stall both cores** on the S3 (NVS settings saves, on the config writer task since PR 10 but still a flash write that stops both cores' caches, `RebootFrequencyCounter` NVS writes, a non-`IRAM_ATTR` RMT done callback) are flagged, not solved, here.
 - **Download-mode recovery:** confirm on hardware that `RTC_CNTL_FORCE_DOWNLOAD_BOOT` clears after a flash.
 - **Smaller:** `ledPin` means an Arduino pin on the nRF52840 and a GPIO on the S3; the S3 uses ArduinoFFT where the nRF52840 uses CMSIS, and the corpus gate doesn't cover the S3 numerics; the onset-NN stub is chosen by platform, so nRF images link TFLite while the NN is off.

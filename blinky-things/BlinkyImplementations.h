@@ -68,6 +68,11 @@
 #include "config/SettingsJournal.cpp"   // Erase-free settings saves (#49)
 #include "config/NrfJournalFlash.cpp"   // Its nRF52840 flash (SoftDevice API)
 #include "config/ConfigStorage.cpp"     // Persistent settings storage
+#ifdef BLINKY_PLATFORM_NRF52840
+#include "hal/nrf52840/ConfigBackend.cpp"  // Its storage: the settings journal + /config.bin
+#elif defined(BLINKY_PLATFORM_ESP32S3)
+#include "hal/esp32s3/ConfigBackend.cpp"   // Its storage: NVS
+#endif
 #include "config/DeviceConfigLoader.cpp"  // v28: Runtime device config loading
 #include "config/SettingsRegistry.cpp"  // Settings abstraction layer
 
