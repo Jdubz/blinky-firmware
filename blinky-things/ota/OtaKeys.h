@@ -13,7 +13,8 @@
  * BENCH key: for testing the update path on a test device with a local
  * `scripts/build.sh --dev --ota-bench-key` build, without ever signing a
  * dev build with the release key. The private half lives only on the
- * bench machine (~/.blinky/ota-bench-key.pem). A build with the bench key
+ * bench machine, the test box (~/.blinky/ota-bench-key.pem; regenerated
+ * 2026-11-29, the old private half was lost). A build with the bench key
  * must carry a `-dev-` version, so it can never be released.
  */
 
@@ -34,10 +35,10 @@ constexpr bool hasDevTag(const char* s) {
 static_assert(detail::hasDevTag(FIRMWARE_VERSION),
               "BLINKY_OTA_BENCH_KEY is only allowed in -dev- builds (scripts/build.sh --dev)");
 
-// e3f83b8228c6fc8b800c31a7ded171c0b5fd92450021c99b91d26ac09134f658
+// 00e74a43c45f21b1665769c9bfe0d18b4107d88fd8c99dbe3b42919cfe6dc31f
 static const uint8_t TRUSTED_PUBKEY[32] = {
-    0xe3, 0xf8, 0x3b, 0x82, 0x28, 0xc6, 0xfc, 0x8b, 0x80, 0x0c, 0x31, 0xa7, 0xde, 0xd1, 0x71, 0xc0,
-    0xb5, 0xfd, 0x92, 0x45, 0x00, 0x21, 0xc9, 0x9b, 0x91, 0xd2, 0x6a, 0xc0, 0x91, 0x34, 0xf6, 0x58,
+    0x00, 0xe7, 0x4a, 0x43, 0xc4, 0x5f, 0x21, 0xb1, 0x66, 0x57, 0x69, 0xc9, 0xbf, 0xe0, 0xd1, 0x8b,
+    0x41, 0x07, 0xd8, 0x8f, 0xd8, 0xc9, 0x9d, 0xbe, 0x3b, 0x42, 0x91, 0x9c, 0xfe, 0x6d, 0xc3, 0x1f,
 };
 static const char* const TRUSTED_KEY_NAME = "bench";
 #else
