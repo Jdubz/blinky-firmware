@@ -79,7 +79,8 @@ public:
     // Room for a line of `len` bytes right now. False: the host isn't
     // draining, and the caller skips the line and calls lineDropped().
     bool roomForLine(size_t len) const;
-    void lineDropped() { linesDropped_++; }
+    // From any task (the loop's stream and the audio listener's lines): an atomic add.
+    void lineDropped() { __atomic_fetch_add(&linesDropped_, 1u, __ATOMIC_RELAXED); }
     uint32_t streamLinesDropped() const { return linesDropped_; }
     uint32_t highWater() const { return highWater_; }
     uint32_t stallDroppedBytes() const { return stallDropped_; }

@@ -274,6 +274,10 @@ public:
 #endif
     }
 
+    // `stream nn` is on: the audio listener writes one NN line per step with a new frame
+    // (core/audio/AudioListener). Read from the listener; written by the console.
+    static bool nnStreamEnabled() { return instance_ && instance_->streamNN_; }
+
     /// Process a command line (from USB serial, BLE NUS, or BLE broadcast).
     void handleCommand(const char* cmd);
 
@@ -283,7 +287,9 @@ private:
 
     void registerSettings();
     bool handleSpecialCommand(const char* cmd);
-    void restoreDefaults();
+    void restoreDefaults();             // runtime tunables; only through restoreDefaultsOnListener()
+    bool restoreDefaultsOnListener();
+    bool onListener(void (*fn)(void*), void* arg);
     void streamTick();
 
     // Settings registration helpers (extracted from registerSettings for clarity)
@@ -354,10 +360,7 @@ private:
     bool streamEnabled_ = false;
     bool streamDebug_ = false;     // Include debug fields (baselines, raw energy)
     bool streamFast_ = false;      // 100Hz mode for testing
-    bool streamNN_ = false;        // NN diagnostic: stream mel bands + NN output at full frame rate
-    uint32_t lastNNFrameCount_ = 0; // Track last emitted frame for NN stream
-    bool nnStreamFirst_ = true;     // next NN line is the first since `stream nn` (skip = 0)
-    uint32_t nnDroppedFc_ = 0;      // last NN frame counted as dropped (count once, #23)
+    bool streamNN_ = false;        // NN diagnostic (`stream nn`): the audio listener writes it
     uint32_t streamLastMs_ = 0;
     uint32_t batteryLastMs_ = 0;
     static const uint16_t STREAM_PERIOD_MS = 50;        // Normal: ~20Hz for audio

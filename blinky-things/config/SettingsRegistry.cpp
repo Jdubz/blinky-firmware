@@ -1,6 +1,7 @@
 #include "SettingsRegistry.h"
 #include <string.h>
 #include <stdlib.h>
+#include "../types/BlinkyAssert.h"
 
 SettingsRegistry::SettingsRegistry() : numSettings_(0) {
     memset(settings_, 0, sizeof(settings_));
@@ -15,7 +16,44 @@ bool SettingsRegistry::registerSetting(const Setting& setting) {
         out_->println(F("ERROR: Settings registry full"));
         return false;
     }
-    settings_[numSettings_++] = setting;
+    settings_[numSettings_] = setting;
+    settings_[numSettings_].listenerOwned = listenerOwnedNext_;
+    numSettings_++;
+    return true;
+}
+
+void SettingsRegistry::beginListenerOwned() {
+    // Without the port these writes would land mid-frame on the listener's values.
+    BLINKY_ASSERT(listenerPort_ != nullptr,
+        "SettingsRegistry: listener-owned settings registered before setListenerPort()");
+    listenerOwnedNext_ = true;
+}
+
+uint8_t SettingsRegistry::valueBytes(SettingType t) {
+    switch (t) {
+        case SettingType::UINT8:  return sizeof(uint8_t);
+        case SettingType::INT8:   return sizeof(int8_t);
+        case SettingType::UINT16: return sizeof(uint16_t);
+        case SettingType::UINT32: return sizeof(uint32_t);
+        case SettingType::FLOAT:  return sizeof(float);
+        case SettingType::BOOL:   return sizeof(bool);
+    }
+    BLINKY_ASSERT(false, "SettingsRegistry: unhandled SettingType");
+    return 0;
+}
+
+uint32_t SettingsRegistry::currentBits(const Setting& s) const {
+    const uint8_t n = valueBytes(s.type);
+    uint32_t bits = 0;
+    if (s.listenerOwned && listenerPort_ && listenerPort_->peek(s.valuePtr, n, bits)) return bits;
+    memcpy(&bits, s.valuePtr, n);
+    return bits;
+}
+
+bool SettingsRegistry::storeBits(const Setting& s, uint32_t bits) {
+    const uint8_t n = valueBytes(s.type);
+    if (s.listenerOwned && listenerPort_) return listenerPort_->write(s.valuePtr, n, bits);
+    memcpy(s.valuePtr, &bits, n);
     return true;
 }
 
@@ -120,63 +158,65 @@ bool SettingsRegistry::parseBool(const char* str, bool& out) {
     return false;
 }
 
-bool SettingsRegistry::setValue(Setting* s, const char* valueStr) {
+SettingsRegistry::SetResult SettingsRegistry::setValue(Setting* s, const char* valueStr) {
     float floatVal;
     int32_t intVal;
     bool boolVal;
+    uint32_t bits = 0;  // the new value, in its low bytes (storeBits)
 
     switch (s->type) {
-        case SettingType::UINT8:
-            if (!parseInt(valueStr, intVal)) return false;
-            intVal = constrain(intVal, (int32_t)s->minVal, (int32_t)s->maxVal);
-            *((uint8_t*)s->valuePtr) = (uint8_t)intVal;
+        case SettingType::UINT8: {
+            if (!parseInt(valueStr, intVal)) return SetResult::Invalid;
+            const uint8_t v = (uint8_t)constrain(intVal, (int32_t)s->minVal, (int32_t)s->maxVal);
+            memcpy(&bits, &v, sizeof(v));
             break;
-
-        case SettingType::INT8:
-            if (!parseInt(valueStr, intVal)) return false;
-            intVal = constrain(intVal, (int32_t)s->minVal, (int32_t)s->maxVal);
-            *((int8_t*)s->valuePtr) = (int8_t)intVal;
+        }
+        case SettingType::INT8: {
+            if (!parseInt(valueStr, intVal)) return SetResult::Invalid;
+            const int8_t v = (int8_t)constrain(intVal, (int32_t)s->minVal, (int32_t)s->maxVal);
+            memcpy(&bits, &v, sizeof(v));
             break;
-
-        case SettingType::UINT16:
-            if (!parseInt(valueStr, intVal)) return false;
-            intVal = constrain(intVal, (int32_t)s->minVal, (int32_t)s->maxVal);
-            *((uint16_t*)s->valuePtr) = (uint16_t)intVal;
+        }
+        case SettingType::UINT16: {
+            if (!parseInt(valueStr, intVal)) return SetResult::Invalid;
+            const uint16_t v = (uint16_t)constrain(intVal, (int32_t)s->minVal, (int32_t)s->maxVal);
+            memcpy(&bits, &v, sizeof(v));
             break;
-
+        }
         case SettingType::UINT32: {
             uint32_t uintVal;
-            if (!parseUint32(valueStr, uintVal)) return false;
+            if (!parseUint32(valueStr, uintVal)) return SetResult::Invalid;
             // Use manual min/max to avoid signed/unsigned issues
             uint32_t minU = (uint32_t)s->minVal;
             uint32_t maxU = (uint32_t)s->maxVal;
             if (uintVal < minU) uintVal = minU;
             if (uintVal > maxU) uintVal = maxU;
-            *((uint32_t*)s->valuePtr) = uintVal;
+            bits = uintVal;
             break;
         }
-
         case SettingType::FLOAT:
-            if (!parseFloat(valueStr, floatVal)) return false;
+            if (!parseFloat(valueStr, floatVal)) return SetResult::Invalid;
             floatVal = constrain(floatVal, s->minVal, s->maxVal);
-            *((float*)s->valuePtr) = floatVal;
+            memcpy(&bits, &floatVal, sizeof(floatVal));
             break;
 
         case SettingType::BOOL:
-            if (!parseBool(valueStr, boolVal)) return false;
-            *((bool*)s->valuePtr) = boolVal;
+            if (!parseBool(valueStr, boolVal)) return SetResult::Invalid;
+            memcpy(&bits, &boolVal, sizeof(boolVal));
             break;
 
         default:
-            return false;
+            return SetResult::Invalid;
     }
+
+    if (!storeBits(*s, bits)) return SetResult::Refused;
 
     // Call onChange callback if registered
     if (s->onChange) {
         s->onChange();
     }
 
-    return true;
+    return SetResult::Ok;
 }
 
 void SettingsRegistry::printSettingValue(const Setting& s) {
@@ -185,22 +225,22 @@ void SettingsRegistry::printSettingValue(const Setting& s) {
 
     switch (s.type) {
         case SettingType::UINT8:
-            out_->print(*((uint8_t*)s.valuePtr));
+            out_->print(current<uint8_t>(s));
             break;
         case SettingType::INT8:
-            out_->print(*((int8_t*)s.valuePtr));
+            out_->print(current<int8_t>(s));
             break;
         case SettingType::UINT16:
-            out_->print(*((uint16_t*)s.valuePtr));
+            out_->print(current<uint16_t>(s));
             break;
         case SettingType::UINT32:
-            out_->print(*((uint32_t*)s.valuePtr));
+            out_->print(current<uint32_t>(s));
             break;
         case SettingType::FLOAT:
-            out_->print(*((float*)s.valuePtr), 3);
+            out_->print(current<float>(s), 3);
             break;
         case SettingType::BOOL:
-            out_->print(*((bool*)s.valuePtr) ? F("on") : F("off"));
+            out_->print(current<bool>(s) ? F("on") : F("off"));
             break;
     }
 
@@ -276,8 +316,13 @@ bool SettingsRegistry::handleCommand(const char* cmd) {
             return true;
         }
 
-        if (setValue(s, valueBuf)) {
+        const SetResult r = setValue(s, valueBuf);
+        if (r == SetResult::Ok) {
             printSettingValue(*s);
+        } else if (r == SetResult::Refused) {
+            // The audio listener's mailbox is full: it is stalled or far behind.
+            out_->print(F("[ERROR] audio listener busy, not applied: "));
+            out_->println(nameBuf);
         } else {
             out_->print(F("Invalid value: "));
             out_->println(valueBuf);
@@ -500,22 +545,22 @@ void SettingsRegistry::printSettingJson(const Setting& s) {
     // Print value based on type
     switch (s.type) {
         case SettingType::UINT8:
-            out_->print(*((uint8_t*)s.valuePtr));
+            out_->print(current<uint8_t>(s));
             break;
         case SettingType::INT8:
-            out_->print(*((int8_t*)s.valuePtr));
+            out_->print(current<int8_t>(s));
             break;
         case SettingType::UINT16:
-            out_->print(*((uint16_t*)s.valuePtr));
+            out_->print(current<uint16_t>(s));
             break;
         case SettingType::UINT32:
-            out_->print(*((uint32_t*)s.valuePtr));
+            out_->print(current<uint32_t>(s));
             break;
         case SettingType::FLOAT:
-            out_->print(*((float*)s.valuePtr), 3);
+            out_->print(current<float>(s), 3);
             break;
         case SettingType::BOOL:
-            out_->print(*((bool*)s.valuePtr) ? "true" : "false");
+            out_->print(current<bool>(s) ? "true" : "false");
             break;
     }
 

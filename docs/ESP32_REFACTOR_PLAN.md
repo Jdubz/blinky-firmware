@@ -66,17 +66,18 @@ rt::start<rt::TaskId::LedTx>(txTaskMain, nullptr, &txTask_);   // the owning mod
 
 ## AudioBus
 
-The handoff between listener and renderer described in `NEXTGEN_ESP32S3_PLAN.md`:
+The handoff between listener and renderer described in `NEXTGEN_ESP32S3_PLAN.md`. Done in PR 12: `core/audio/AudioBus.h`, `core/audio/SettingsMailbox.h`, `core/audio/AudioListener.h` (`audioListener()`, the build's one listener), unit-tested on the host with two threads (`tests/unit/test_audio_bus.cpp`, in the Tracker Harness job).
 
-- **Snapshot:** the listener publishes the continuous fields, `publishMs`, `onsetSeq`, a ring of the last 8 onset strengths, and `beatCount` through a seqlock.
-- **Bounded read:** the renderer makes at most 3 attempts; if none is consistent, it keeps its last snapshot.
-- **Onsets:** one onset per draw when `onsetSeq` has advanced, at the maximum strength over the skipped sequence numbers, with wrap-safe 32-bit compares.
-- **Stale audio:** past 200 ms, or with no rhythm, the renderer runs organic mode.
-- **Inline mode:** with audio inline (nRF52840, single-core S3), `AudioBus<false>` compiles to a direct reference, so the nRF code generated is unchanged.
-- **Also needed before the split:**
-  - a settings mailbox, so the console's writes to audio parameters are applied at the listener's frame boundary;
-  - TRANSIENT and NN debug lines move to the listener, writing into `SerialOut`, which is already mutex-safe;
-  - the task watchdog watches the audio task and both idle tasks.
+- **The listener's step:** the settings mailbox, then `AudioTracker::update()`, then the frame to the bus, then the TRANSIENT and NN debug lines. Inline, `loop()` calls it where it called `update()`; as a task (PR 13) the listener task calls it on the audio clock.
+- **Snapshot:** the listener publishes `AudioControl` (the continuous fields and `beatCount`), `publishMs`, `onsetSeq`, a ring of the last 8 onset strengths, and the period and pulse time constant, through a seqlock. The frame is copied as relaxed atomic words between the sequence loads and fences (Boehm, "Can seqlocks get along with programming language memory models?", MSPC 2012), so the race is defined behaviour.
+- **Bounded read:** the renderer makes at most 3 attempts; if none is consistent, it keeps its last snapshot (counted).
+- **Onsets:** one onset per draw when `onsetSeq` has advanced, at the maximum strength over the skipped sequence numbers (counted as merged; beyond the ring, counted with no strength), with wrap-safe 32-bit compares. The tracker lists every onset of an update (`getOnsetsThisUpdate()`, one per frame at most) for the listener to count.
+- **Between frames:** the renderer carries the phase along the sample clock (`PhaseClock::outputPhase`, #260) and the pulse envelope's decay from the frame's publish time, as the inline path gets them by reading right after the update.
+- **Stale audio:** past 200 ms the renderer runs organic mode: what the tracker outputs in silence (`AudioControl::smolderEnergy`, no pulse, onset, PLP pulse or rhythm), phase and `beatCount` held. Each episode is reported once (`takeStaleChange()`). (No rhythm is already organic mode: the generators blend on `rhythmStrength`.)
+- **Inline mode:** with audio inline (nRF52840, single-core S3), `AudioBus<false>` is a direct reference to the tracker's `AudioControl`, and `SettingsMailbox<false>` writes and calls at once.
+- **Settings mailbox:** the console's writes to the listener's values (the `audio`, `tracker` and `slots` settings: `SettingsRegistry::beginListenerOwned()`) are applied at the listener's frame boundary; a display shows a write still waiting (`peek`), so `set` then `get` reads back what was set. Compound changes (`restore_runtime_settings`, `load`, `reset slots`) run as a call at the frame boundary while the loop waits (250 ms at most; a stalled listener gets an `[ERROR]` and nothing changes), and `save` first waits for the writes before it. A full ring is refused with an error, never dropped.
+- **Debug lines:** TRANSIENT and NN lines are the listener's, written into `SerialOut` (mutex-safe; its line-drop counter is now an atomic add). The NN stream therefore goes to USB only, no longer also to BLE NUS.
+- **Still for PR 13:** the task watchdog on the audio task and both idle tasks.
 
 ## Build target definition
 
@@ -132,7 +133,7 @@ Each PR is small; the core-assignment API lands before the dual-core split.
 | 9 | Done (#134): `core/diag/DeviceInfo` (the `json info` reply, fields unchanged) + `core/diag/MemTelemetry` over `platform::Info` (`hal/nrf52840/InfoHal.h`, `hal/esp32s3/InfoHal.h`); an odd LED count with `ledPin2` set reports `ledMode: "degraded"` with a `[FALLBACK]` line | same behaviour + hardware test |
 | 10 | Done (#136): `core/storage/ConfigStore` (skip-identical + the async writer) under `ConfigStorage` (schema, migration, validation, now platform-free) over `platform::ConfigBackend` (`hal/nrf52840/ConfigBackend`: the settings journal + `/config.bin`; `hal/esp32s3/ConfigBackend`: NVS); on-flash formats unchanged; the S3 gets the async writer (the flash-write stall itself stays out of scope) | same behaviour + hardware test |
 | 11 | #146: `core/rt/Tasks.h` + `core/rt/TaskTable.h` over `platform::TaskHal` (`hal/nrf52840/TaskHal.h`, `hal/esp32s3/TaskHal.h`); the 5 tasks (`ledtx`, `sout`, `cfgw`, `rfcc`, `rec`) migrated, nRF priorities and stacks mapped 1:1, S3 pinned as today; `BLINKY_CORE_RENDER` / `BLINKY_CORE_AUDIO` in `esp32s3.json` | same behaviour + hardware test |
-| 12 | `AudioBus` + listener step + settings mailbox, inline everywhere | identical (inline = direct reference) |
+| 12 | `core/audio/AudioBus` + `AudioListener` (the listener step) + `SettingsMailbox`, inline everywhere (`BLINKY_AUDIO_MODE=InlineInLoop` in `esp32s3.json`); the `audio` row in the task table; TRANSIENT and NN lines moved to the listener | same behaviour + hardware test (inline: a direct reference; the settings path and the moved lines change code) |
 | 13 | Dual-core split = an S3 target profile change (`BLINKY_AUDIO_MODE=Task`, core defines, `LoopCore`) + the task watchdog on the audio task; bench gates 1 and 4 | untouched |
 
 The last column is what each PR expects, not a gate: `nRF52840 image vs base` reports what happened, and a changed image means the hardware tests run again. Audio-path PRs (6, 12) also run the corpus gate when they touch the harness's dependencies.
