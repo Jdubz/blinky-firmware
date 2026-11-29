@@ -2,6 +2,7 @@
 
 #ifdef BLINKY_PLATFORM_NRF52840
 
+#include <stdio.h>
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL: run-time logs (#23)
 
 namespace nrf52840 {
@@ -192,6 +193,15 @@ void BluefruitNus::onRxData(uint16_t conn_hdl) {
         const uint8_t c = static_cast<uint8_t>(instance_->uart_.read());
         instance_->rxBytes(&c, 1);
     }
+}
+
+void BluefruitNus::printAddress(Print& out) const {
+    uint8_t mac[6];
+    Bluefruit.getAddr(mac);
+    char bleBuf[18];
+    snprintf(bleBuf, sizeof(bleBuf), "%02X:%02X:%02X:%02X:%02X:%02X",
+             mac[5], mac[4], mac[3], mac[2], mac[1], mac[0]);
+    out.print(bleBuf);
 }
 
 void BluefruitNus::printDiagnostics(Print& out) const {

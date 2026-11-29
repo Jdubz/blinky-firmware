@@ -53,6 +53,9 @@ public:
 
     void printDiagnostics(Print& out) const;
 
+    /// The BLE address, "AA:BB:CC:DD:EE:FF" (`json info` "ble").
+    void printAddress(Print& out) const;
+
     // --- NusLink transport ---
     // 4 x 244 B per update at MTU 247 (4 x 20 B at the minimum): ~64 KB/s at a 66 Hz loop.
     static constexpr int kChunksPerUpdate = 4;
