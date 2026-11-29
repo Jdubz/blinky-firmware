@@ -1,6 +1,6 @@
 # ESP32-S3 / nRF52840 refactor plan
 
-**Status:** approved 2026-11-28. PRs 0–9 done (#106, #109, #110, #117, #123, #127, #128, #130, #132, #134); PR 10 is #136. The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
+**Status:** approved 2026-11-28. PRs 0–10 done (#106, #109, #110, #117, #123, #127, #128, #130, #132, #134, #136); PR 11 is #146. The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
 
 ## Why
 
@@ -130,8 +130,8 @@ Each PR is small; the core-assignment API lands before the dual-core split.
 | 7 | Done (#130): `core/boot/BootGuard` / `CrashLoopDetector` over static per-platform back ends (`hal/nrf52840/BootHal.h`, `hal/esp32s3/BootHal.h`; `platform::` from `Platform.h`) | same behaviour + hardware test |
 | 8 | Done (#132): `core/comms/NusLink` (CRTP base: line assembler, command queue, TX ring, drop counters, event logs) over the transports `hal/nrf52840/BluefruitNus` and `hal/esp32s3/NimbleNus`; `comms/BleNus.h` names the platform's as `BleNus` | same behaviour + hardware test |
 | 9 | Done (#134): `core/diag/DeviceInfo` (the `json info` reply, fields unchanged) + `core/diag/MemTelemetry` over `platform::Info` (`hal/nrf52840/InfoHal.h`, `hal/esp32s3/InfoHal.h`); an odd LED count with `ledPin2` set reports `ledMode: "degraded"` with a `[FALLBACK]` line | same behaviour + hardware test |
-| 10 | #136: `core/storage/ConfigStore` (skip-identical + the async writer) under `ConfigStorage` (schema, migration, validation, now platform-free) over `platform::ConfigBackend` (`hal/nrf52840/ConfigBackend`: the settings journal + `/config.bin`; `hal/esp32s3/ConfigBackend`: NVS); on-flash formats unchanged; the S3 gets the async writer (the flash-write stall itself stays out of scope) | same behaviour + hardware test |
-| 11 | `core/rt/Tasks.h` + `core/rt/TaskTable.h` over `platform::TaskHal` (`hal/nrf52840/TaskHal.h`, `hal/esp32s3/TaskHal.h`); the 5 tasks (`ledtx`, `sout`, `cfgw`, `rfcc`, `rec`) migrated, nRF priorities and stacks mapped 1:1, S3 pinned as today; `BLINKY_CORE_RENDER` / `BLINKY_CORE_AUDIO` in `esp32s3.json` | same behaviour + hardware test |
+| 10 | Done (#136): `core/storage/ConfigStore` (skip-identical + the async writer) under `ConfigStorage` (schema, migration, validation, now platform-free) over `platform::ConfigBackend` (`hal/nrf52840/ConfigBackend`: the settings journal + `/config.bin`; `hal/esp32s3/ConfigBackend`: NVS); on-flash formats unchanged; the S3 gets the async writer (the flash-write stall itself stays out of scope) | same behaviour + hardware test |
+| 11 | #146: `core/rt/Tasks.h` + `core/rt/TaskTable.h` over `platform::TaskHal` (`hal/nrf52840/TaskHal.h`, `hal/esp32s3/TaskHal.h`); the 5 tasks (`ledtx`, `sout`, `cfgw`, `rfcc`, `rec`) migrated, nRF priorities and stacks mapped 1:1, S3 pinned as today; `BLINKY_CORE_RENDER` / `BLINKY_CORE_AUDIO` in `esp32s3.json` | same behaviour + hardware test |
 | 12 | `AudioBus` + listener step + settings mailbox, inline everywhere | identical (inline = direct reference) |
 | 13 | Dual-core split = an S3 target profile change (`BLINKY_AUDIO_MODE=Task`, core defines, `LoopCore`) + the task watchdog on the audio task; bench gates 1 and 4 | untouched |
 
