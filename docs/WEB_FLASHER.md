@@ -30,6 +30,8 @@ The update never goes through the bootloader's UF2 drive or its BLE DFU service;
 5. **Install.** The bootloader checks the image's CRC and copies it into internal flash (about 10–15 s).
 6. **Verify.** The page finds the device again by chip serial number, checks it, restores runtime settings and saves, then reports success. It watches the first 75 s of uptime in the background and speaks up only if the device restarts.
 
+The ESP32-S3 takes the same commands and its own signed manifest (board 2, `blinky-things-bN-esp32s3.otam`). It writes the image straight into its other app slot instead of QSPI, switches the boot slot on `ota commit`, and rolls back if the new image resets before 60 s of uptime ([ESP32S3_OTA.md](ESP32S3_OTA.md)).
+
 Why this route:
 - **The UF2 drive can't work for a person on Windows** with bootloader 0.8.0-10. Windows writes `System Volume Information` as the drive mounts, and the bootloader's stuck-transfer check drops the drive 8.5 s later (measured on porkpie_hat). A bootloader fix (0.8.0-11) exists but is parked; see [Recovery](#recovery).
 - **Chrome can't use the bootloader's BLE DFU.** Its Web Bluetooth GATT blocklist bans Nordic legacy DFU (`00001530-…`).

@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 """
-ota_manifest.py - build, sign and verify signed QSPI OTA manifests.
+ota_manifest.py - build, sign and verify signed OTA manifests.
 
-The firmware (blinky-things/ota/OtaManifest.h) refuses to stage an image in
-QSPI unless it first receives a 152-byte manifest signed with the release
-key: magic "BLOT", format, flags, board, build, size, load address, SHA-512
-of the image, Ed25519 signature over the first 88 bytes. Layout is
-documented in OtaManifest.h; this file is the only producer.
+The firmware (blinky-things/ota/OtaManifest.h) refuses to stage an image
+unless it first receives a 152-byte manifest signed with the release key:
+magic "BLOT", format, flags, board, build, size, load address, SHA-512 of the
+image, Ed25519 signature over the first 88 bytes. Layout is documented in
+OtaManifest.h; this file is the only producer.
 
-The image is the raw application binary the bootloader copies to 0x27000:
-the release hex from its first byte (which must be 0x27000) to its last,
-gaps filled with 0xFF (erased flash).
+Boards (BOARDS below; the firmware's loadAddrFor):
+  1 XIAO nRF52840 Sense: the raw application binary the bootloader copies to
+    0x27000: the release hex from its first byte (which must be 0x27000) to its
+    last, gaps filled with 0xFF (erased flash).
+  2 XIAO ESP32-S3 Sense: the release's app image (`-esp32s3.app.bin`, an ESP
+    image the device writes to its other OTA slot), load address 0x10000 (ota_0),
+    at most one 0x330000 slot (docs/ESP32S3_OTA.md).
 
 CLI:
   ota_manifest.py sign --hex H --build N --out-dir D [--key-env VAR | --key-file F]
       writes blinky-things-b<N>.bin and blinky-things-b<N>.otam
-  ota_manifest.py verify --manifest M --bin B --pubkey HEX [--current-build N]
+  ota_manifest.py sign --esp32s3-app A --build N --out-dir D [--key-env VAR | --key-file F]
+      writes blinky-things-b<N>-esp32s3.otam (the app image is already a release asset)
+  ota_manifest.py verify --manifest M --bin B --pubkey HEX [--board nrf52840|esp32s3] [--current-build N]
   ota_manifest.py vectors --out tests/ota/vectors.h
       deterministic test vectors (fixed test key) for tests/ota/ota_manifest_test.cpp
 
@@ -38,9 +44,20 @@ SIGNED_LEN = 88
 MANIFEST_LEN = 152
 FLAG_EMERGENCY_ROLLBACK = 0x0001
 BOARD_XIAO_NRF52840_SENSE = 1
+BOARD_XIAO_ESP32S3_SENSE = 2
 APP_LOAD_ADDR = 0x27000
 # QspiOtaStaging::MAX_FW_SIZE (and the bootloader's own 0xCD000 ceiling)
 MAX_FW_SIZE = 0xCD000
+# The default_8MB table: ota_0 at 0x10000, each app slot 0x330000 (EspOtaUpdater's maxSize).
+ESP32S3_APP_LOAD_ADDR = 0x10000
+ESP32S3_MAX_APP_SIZE = 0x330000
+ESP_IMAGE_MAGIC = 0xE9
+# board id -> (load address, largest image)
+BOARDS = {
+    BOARD_XIAO_NRF52840_SENSE: (APP_LOAD_ADDR, MAX_FW_SIZE),
+    BOARD_XIAO_ESP32S3_SENSE: (ESP32S3_APP_LOAD_ADDR, ESP32S3_MAX_APP_SIZE),
+}
+BOARD_IDS = {"nrf52840": BOARD_XIAO_NRF52840_SENSE, "esp32s3": BOARD_XIAO_ESP32S3_SENSE}
 
 
 class OtaError(Exception):
@@ -98,9 +115,13 @@ def hex_to_image(text):
 
 # --------------------------------------------------------------- manifest ---
 
-def unsigned_manifest(image, build, board=BOARD_XIAO_NRF52840_SENSE, flags=0, load_addr=APP_LOAD_ADDR):
-    if not image or len(image) > MAX_FW_SIZE:
-        raise OtaError(f"image size {len(image)} outside 1..{MAX_FW_SIZE}")
+def unsigned_manifest(image, build, board=BOARD_XIAO_NRF52840_SENSE, flags=0, load_addr=None):
+    """``load_addr`` defaults to the board's (BOARDS); the vectors pass a wrong one on purpose."""
+    default_load, max_size = BOARDS.get(board, (APP_LOAD_ADDR, MAX_FW_SIZE))
+    if load_addr is None:
+        load_addr = default_load
+    if not image or len(image) > max_size:
+        raise OtaError(f"image size {len(image)} outside 1..{max_size}")
     if not 0 < build < 2**32:
         raise OtaError(f"build {build} out of range")
     body = struct.pack("<IHHIIII", MAGIC, FORMAT, flags, board, build, len(image), load_addr)
@@ -125,8 +146,12 @@ def decode(manifest):
             "size": size, "load_addr": load, "sha512": manifest[24:88]}
 
 
-def verify(manifest, pubkey_bytes, image=None, current_build=None):
-    """Same checks, in the same order, as ota::parseAndVerify (+ the image hash)."""
+def verify(manifest, pubkey_bytes, image=None, current_build=None, board=BOARD_XIAO_NRF52840_SENSE):
+    """Same checks, in the same order, as ota::parseAndVerify (+ the image hash), for a device
+    of ``board``."""
+    if board not in BOARDS:
+        raise OtaError(f"unknown board {board}")
+    load_addr, max_size = BOARDS[board]
     f = decode(manifest)
     if f["magic"] != MAGIC:
         raise OtaError("bad magic")
@@ -138,11 +163,11 @@ def verify(manifest, pubkey_bytes, image=None, current_build=None):
         raise OtaError("bad signature")
     if f["flags"] & ~FLAG_EMERGENCY_ROLLBACK:
         raise OtaError(f"unknown flags 0x{f['flags']:04X}")
-    if f["board"] != BOARD_XIAO_NRF52840_SENSE:
-        raise OtaError(f"wrong board {f['board']}")
-    if f["load_addr"] != APP_LOAD_ADDR:
+    if f["board"] != board:
+        raise OtaError(f"wrong board {f['board']} (want {board})")
+    if f["load_addr"] != load_addr:
         raise OtaError(f"bad load address 0x{f['load_addr']:X}")
-    if not 0 < f["size"] <= MAX_FW_SIZE:
+    if not 0 < f["size"] <= max_size:
         raise OtaError(f"bad size {f['size']}")
     if current_build is not None and f["build"] <= current_build and not f["flags"] & FLAG_EMERGENCY_ROLLBACK:
         raise OtaError(f"build {f['build']} is not newer than {current_build}")
@@ -152,6 +177,17 @@ def verify(manifest, pubkey_bytes, image=None, current_build=None):
         if hashlib.sha512(image).digest() != f["sha512"]:
             raise OtaError("image SHA-512 does not match the manifest")
     return f
+
+
+def sign_esp32s3_app(image, build, key, flags=0):
+    """The signed manifest of an ESP32-S3 app image (the release's -esp32s3.app.bin), checked
+    against the key it was signed with. The image must be an ESP app image (magic 0xE9); the
+    release validator (firmware_release.py esp32s3_image) has checked the rest."""
+    if not image or image[0] != ESP_IMAGE_MAGIC:
+        raise OtaError("not an ESP app image (no 0xE9 magic)")
+    manifest = sign(unsigned_manifest(image, build, board=BOARD_XIAO_ESP32S3_SENSE, flags=flags), key)
+    verify(manifest, bytes.fromhex(public_hex(key)), image, board=BOARD_XIAO_ESP32S3_SENSE)
+    return manifest
 
 
 # -------------------------------------------------------------------- keys ---
@@ -208,9 +244,11 @@ def vectors(out):
     image = bytes((i * 7 + 3) & 0xFF for i in range(4099))  # not a multiple of 4
     cur = 214
     cases = []
+    nrf, s3 = BOARD_XIAO_NRF52840_SENSE, BOARD_XIAO_ESP32S3_SENSE
 
-    def add(name, manifest, verdict):
-        cases.append((name, manifest, verdict))
+    def add(name, manifest, verdict, board=nrf):
+        """``board``: the device that checks it (parseAndVerify's board argument)."""
+        cases.append((name, manifest, verdict, board))
 
     good = sign(unsigned_manifest(image, 215), key)
     add("valid_upgrade", good, "OK")
@@ -219,7 +257,8 @@ def vectors(out):
     add("tampered_after_signing", bytes(tampered), "BAD_SIGNATURE")
     other = Ed25519PrivateKey.from_private_bytes(bytes(31) + b"\x01")
     add("signed_by_other_key", sign(unsigned_manifest(image, 215), other), "BAD_SIGNATURE")
-    add("wrong_board", sign(unsigned_manifest(image, 215, board=2), key), "WRONG_BOARD")
+    s3_good = sign(unsigned_manifest(image, 215, board=s3), key)
+    add("wrong_board", s3_good, "WRONG_BOARD")  # an ESP32-S3 update offered to an nRF52840
     add("same_build", sign(unsigned_manifest(image, cur), key), "NOT_NEWER")
     add("older_build", sign(unsigned_manifest(image, 200), key), "NOT_NEWER")
     add("emergency_rollback", sign(unsigned_manifest(image, 200, flags=FLAG_EMERGENCY_ROLLBACK), key), "OK")
@@ -228,6 +267,12 @@ def vectors(out):
     bad_magic = bytearray(good)
     bad_magic[0] ^= 0xFF
     add("bad_magic", bytes(bad_magic), "BAD_MAGIC")
+    # The ESP32-S3 (board 2, docs/ESP32S3_OTA.md): same key, same checks, its own load address.
+    add("s3_valid_upgrade", s3_good, "OK", s3)
+    add("s3_given_nrf_update", good, "WRONG_BOARD", s3)
+    add("s3_nrf_load_addr", sign(unsigned_manifest(image, 215, board=s3, load_addr=APP_LOAD_ADDR), key),
+        "BAD_LOAD_ADDR", s3)
+    add("s3_same_build", sign(unsigned_manifest(image, cur, board=s3), key), "NOT_NEWER", s3)
 
     lines = [
         "// GENERATED by tools/ota_manifest.py vectors - do not edit.\n",
@@ -237,12 +282,13 @@ def vectors(out):
         c_array("VEC_PUBKEY", pub),
         c_array("VEC_IMAGE", image),
     ]
-    for name, m, _ in cases:
+    for name, m, _, _ in cases:
         lines.append(c_array(f"VEC_{name.upper()}", m))
-    lines.append("\nstruct VecCase { const char* name; const uint8_t* manifest; const char* verdict; };\n")
+    lines.append("\nstruct VecCase { const char* name; const uint8_t* manifest; const char* verdict; "
+                 "uint32_t board; };\n")
     lines.append("static const VecCase VEC_CASES[] = {\n")
-    for name, _, verdict in cases:
-        lines.append(f'    {{"{name}", VEC_{name.upper()}, "{verdict}"}},\n')
+    for name, _, verdict, board in cases:
+        lines.append(f'    {{"{name}", VEC_{name.upper()}, "{verdict}", {board}}},\n')
     lines.append("};\n")
     Path(out).write_text("".join(lines), encoding="utf-8", newline="\n")
     return len(cases)
@@ -254,7 +300,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("sign")
-    s.add_argument("--hex", required=True)
+    src = s.add_mutually_exclusive_group(required=True)
+    src.add_argument("--hex", help="nRF52840: the release hex")
+    src.add_argument("--esp32s3-app", help="ESP32-S3: the release's -esp32s3.app.bin")
     s.add_argument("--build", required=True, type=int)
     s.add_argument("--out-dir", required=True)
     s.add_argument("--key-env")
@@ -265,6 +313,7 @@ def main():
     v.add_argument("--manifest", required=True)
     v.add_argument("--bin", required=True)
     v.add_argument("--pubkey", required=True, help="Ed25519 public key, 64 hex chars")
+    v.add_argument("--board", choices=sorted(BOARD_IDS), default="nrf52840")
     v.add_argument("--current-build", type=int)
     g = sub.add_parser("vectors")
     g.add_argument("--out", required=True)
@@ -273,20 +322,25 @@ def main():
     try:
         if args.cmd == "sign":
             key = load_key(args.key_env, args.key_file)
-            start, image = hex_to_image(Path(args.hex).read_text(encoding="ascii"))
-            if start != APP_LOAD_ADDR:
-                raise OtaError(f"hex starts at 0x{start:X}, expected the application start 0x{APP_LOAD_ADDR:X}")
             flags = FLAG_EMERGENCY_ROLLBACK if args.emergency_rollback else 0
-            manifest = sign(unsigned_manifest(image, args.build, flags=flags), key)
-            verify(manifest, bytes.fromhex(public_hex(key)), image)
             out = Path(args.out_dir)
             out.mkdir(parents=True, exist_ok=True)
-            (out / f"blinky-things-b{args.build}.bin").write_bytes(image)
-            (out / f"blinky-things-b{args.build}.otam").write_bytes(manifest)
+            if args.esp32s3_app:
+                image = Path(args.esp32s3_app).read_bytes()
+                manifest = sign_esp32s3_app(image, args.build, key, flags)
+                (out / f"blinky-things-b{args.build}-esp32s3.otam").write_bytes(manifest)
+            else:
+                start, image = hex_to_image(Path(args.hex).read_text(encoding="ascii"))
+                if start != APP_LOAD_ADDR:
+                    raise OtaError(f"hex starts at 0x{start:X}, expected the application start 0x{APP_LOAD_ADDR:X}")
+                manifest = sign(unsigned_manifest(image, args.build, flags=flags), key)
+                verify(manifest, bytes.fromhex(public_hex(key)), image)
+                (out / f"blinky-things-b{args.build}.bin").write_bytes(image)
+                (out / f"blinky-things-b{args.build}.otam").write_bytes(manifest)
             print(f"signed b{args.build}: {len(image)} bytes, key {public_hex(key)[:16]}..., flags 0x{flags:04X}")
         elif args.cmd == "verify":
             f = verify(Path(args.manifest).read_bytes(), bytes.fromhex(args.pubkey),
-                       Path(args.bin).read_bytes(), args.current_build)
+                       Path(args.bin).read_bytes(), args.current_build, BOARD_IDS[args.board])
             print(f"OK: build {f['build']}, {f['size']} bytes, flags 0x{f['flags']:04X}")
         elif args.cmd == "vectors":
             print(f"wrote {vectors(args.out)} cases to {args.out}")

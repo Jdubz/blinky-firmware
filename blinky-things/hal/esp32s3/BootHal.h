@@ -17,6 +17,8 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include <esp_attr.h>
+#include <esp_err.h>
+#include <esp_ota_ops.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 #include <soc/rtc_cntl_reg.h>
@@ -50,6 +52,29 @@ struct BootRegs {
 
     // The nRF52840 bootloader's app-handshake counter has no ROM counterpart.
     static void clearHandshake() {}
+
+    // ESP-IDF app rollback (docs/ESP32S3_OTA.md): an image installed by `ota commit` boots
+    // in the pending-verify state, and the bootloader goes back to the old slot if it resets
+    // before this confirms it (markStable(), at 60 s of uptime). Arduino's own confirmation
+    // at start-up is turned off by verifyRollbackLater() (hal/esp32s3/EspOtaRollback.cpp).
+    // Writes otadata only on that first stable boot; every other boot reads and returns.
+    static void confirmApp() {
+        const esp_partition_t* running = esp_ota_get_running_partition();
+        esp_ota_img_states_t state;
+        if (!running || esp_ota_get_state_partition(running, &state) != ESP_OK ||
+            state != ESP_OTA_IMG_PENDING_VERIFY) {
+            return;
+        }
+        const esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+        char line[96];  // one write: at 60 s, from the loop (#23)
+        if (err == ESP_OK) {
+            snprintf(line, sizeof(line), "[BOOT] OTA image in %s confirmed (rollback cancelled)", running->label);
+        } else {
+            snprintf(line, sizeof(line), "[ERROR] OTA image in %s not confirmed: %s", running->label,
+                     esp_err_to_name(err));
+        }
+        SerialLine::write(BLINKY_SERIAL, line);
+    }
 
     // Park in ROM download mode (USB Serial/JTAG), where blinky-server's esptool path flashes
     // it, until flashed or power-cycled (forced through RTC_CNTL_OPTION1, then a restart;

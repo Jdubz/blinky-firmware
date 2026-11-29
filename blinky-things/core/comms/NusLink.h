@@ -61,6 +61,17 @@ public:
 
     bool isConnected() const { return connected_; }
 
+    /// Send what the TX ring holds now, for up to timeoutMs, before the caller resets the
+    /// chip (`ota commit`): the ring is otherwise drained only by update(), which a reset
+    /// never reaches. Bounded, so a central that stops reading can't hold the reset.
+    void flushTx(uint32_t timeoutMs) {
+        const uint32_t t0 = millis();
+        while (connected_ && txHead_ != txTail_ && millis() - t0 < timeoutMs) {
+            drainTx();
+            delay(2);
+        }
+    }
+
     // --- Print: into the TX ring (loop task) ---
     size_t write(uint8_t c) override { return write(&c, 1); }
 

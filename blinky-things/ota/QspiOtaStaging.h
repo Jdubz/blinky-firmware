@@ -35,10 +35,12 @@
 
 #include "../inputs/SerialOut.h"
 #include <Arduino.h>
+#include "../comms/BleNus.h"
 #include "../hal/SafeBootWatchdog.h"
 #include "../types/Version.h"
 #include "OtaKeys.h"
 #include "OtaManifest.h"
+#include "OtaWire.h"
 
 extern "C" {
   #include <nrf_sdm.h>
@@ -57,6 +59,9 @@ public:
     static constexpr uint32_t MAX_FW_SIZE    = 0xCD000;  // 820 KB absolute max
 
     static constexpr uint8_t GPREGRET_QSPI_APPLY = 0xCC;
+
+    // SerialConsole's reply when begin() fails: "ERR ota <initError()>".
+    static const __FlashStringHelper* initError() { return F("qspi-init"); }
 
     struct __attribute__((packed, aligned(4))) StagingHeader {
         uint32_t size;
@@ -120,20 +125,9 @@ public:
 
     bool isReady() const { return ready_; }
 
-    /**
-     * CRC-16/CCITT — must match bootloader's crc16_compute() exactly.
-     * Initial value 0xFFFF, polynomial embedded in the byte-swap algorithm.
-     */
+    /** CRC-16/CCITT (ota/OtaWire.h); must match the bootloader's crc16_compute() exactly. */
     static uint16_t crc16(const uint8_t* data, uint32_t size, uint16_t initial = 0xFFFF) {
-        uint16_t crc = initial;
-        for (uint32_t i = 0; i < size; i++) {
-            crc = (uint8_t)(crc >> 8) | (crc << 8);
-            crc ^= data[i];
-            crc ^= (uint8_t)(crc & 0xFF) >> 4;
-            crc ^= (crc << 8) << 4;
-            crc ^= ((crc & 0xFF) << 4) << 1;
-        }
-        return crc;
+        return ota::crc16(data, size, initial);
     }
 
     /**
@@ -444,9 +438,10 @@ public:
      * `ota commit`: re-read the staged image from QSPI and check its SHA-512
      * against the signed manifest (catches a QSPI write that silently
      * failed), then write the bootloader's header (size + CRC16 of what is
-     * actually in QSPI) and reset into the bootloader's apply path.
+     * actually in QSPI) and reset into the bootloader's apply path. `nus`:
+     * the BLE link the reply must leave on before the reset (null: USB only).
      */
-    bool commitSigned(Print& out) {
+    bool commitSigned(Print& out, BleNus* nus) {
         if (state_ != State::COMPLETE) {
             out.println(F("ERR ota not-complete"));
             return false;
@@ -501,6 +496,7 @@ public:
         out.print(F("OK ota applying build="));
         out.println(manifest_.build);
         BLINKY_SERIAL.flush();  // the reply out of SerialOut's ring (#23)
+        if (nus) nus->flushTx(500);  // and out of the NUS TX ring, which only update() drains
         delay(100);  // let the reply leave over USB CDC / BLE before the reset
         // Dual-path apply request, as SerialConsole's `bootloader` command:
         // RAM at 0x20007F7C survives the reset but a Windows USB hub
@@ -649,52 +645,9 @@ private:
         return true;
     }
 
-    /**
-     * Minimal base64 decoder. Returns decoded length, or -1 on error.
-     */
     static int base64Decode(const char* in, size_t inLen, uint8_t* out, size_t outMax) {
-        size_t o = 0;
-        uint32_t accum = 0;
-        int bits = 0;
-
-        for (size_t i = 0; i < inLen; i++) {
-            char c = in[i];
-            uint8_t val;
-            if (c >= 'A' && c <= 'Z')      val = c - 'A';
-            else if (c >= 'a' && c <= 'z')  val = c - 'a' + 26;
-            else if (c >= '0' && c <= '9')  val = c - '0' + 52;
-            else if (c == '+')              val = 62;
-            else if (c == '/')              val = 63;
-            else if (c == '=')              break;  // Padding
-            else                            continue;  // Skip whitespace/invalid
-
-            accum = (accum << 6) | val;
-            bits += 6;
-            if (bits >= 8) {
-                bits -= 8;
-                if (o >= outMax) return -1;
-                out[o++] = (uint8_t)(accum >> bits);
-                accum &= (1 << bits) - 1;
-            }
-        }
-        return (int)o;
+        return ota::base64Decode(in, inLen, out, outMax);
     }
-};
-
-#elif defined(BLINKY_PLATFORM_ESP32S3)
-
-// ESP32-S3: no QSPI staging (signed S3 OTA is a later phase, #50)
-// cppcheck-suppress ctuOneDefinitionRuleViolation
-class QspiOtaStaging {
-public:
-    bool begin() { return false; }
-    bool isReady() const { return false; }
-    void printStatusJson(Print& out, uint16_t) { out.println(F("ERR ota not-supported")); }
-    bool selfTest(Print& out) { out.println(F("ERR ota not-supported")); return false; }
-    bool beginSigned(const char*, Print& out) { out.println(F("ERR ota not-supported")); return false; }
-    bool writeChunkSigned(uint32_t, uint16_t, const char*, Print& out) { out.println(F("ERR ota not-supported")); return false; }
-    bool commitSigned(Print& out) { out.println(F("ERR ota not-supported")); return false; }
-    bool abort(Print& out) { out.println(F("ERR ota not-supported")); return false; }
 };
 
 #endif
