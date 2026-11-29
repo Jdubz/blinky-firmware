@@ -87,8 +87,20 @@ Core 1 (APP_CPU): renderer             Core 0 (PRO_CPU): listener
 
 - LED driver choice: RMT versus I2S-parallel DMA, given the number of strands and LEDs per fixture.
 - Whether an NN beats SuperFlux on drum hits at all on the S3 (P3), how large a model the listener can afford, and whether to retrain for the new mic or fine-tune.
-- Fleet transport on ESP32-S3: BLE only, or Wi-Fi/ESP-NOW for fleet features (bonus only, never required).
+- Fleet transport on ESP32-S3: BLE only, or Wi-Fi/ESP-NOW too: see "Wi-Fi (roadmap)" below.
 - When to retire the nRF52 fleet, and whether mixed fleets need any protocol changes.
+
+## Wi-Fi (roadmap, low priority)
+
+Owner, 2026-11-29: every S3 chip has an antenna, and we should use it as well as we can. It starts with **research and planning, not code**: no Wi-Fi development until a plan here is agreed. It's low priority (after the split, signed OTA and render isolation).
+
+The research covers:
+- **What it's for.** Fleet sync and control (ESP-NOW or Wi-Fi between fixtures, timing shared across a fleet), faster OTA than BLE, telemetry to blinky-server, and a single-device page. Rank them by value.
+- **Security.** Nothing on the network without authentication (the removed command server, "Wi-Fi is off" above). Only signed firmware is accepted over any link. Credentials are provisioned without exposing them.
+- **Cost on the device.** The radio shares core 0 with the listener and NimBLE, the Wi-Fi/BLE coexistence arbiter, RAM and PSRAM, power against the fixture battery budget, and flash-write stalls during OTA.
+- **Published references first.** ESP-IDF Wi-Fi, ESP-NOW, coexistence and provisioning docs, plus prior art for LED fleet sync.
+
+Output: a plan section in this file (transport, security model, the work in PR-sized steps, and the bench gates for each). Until then BLE stays the only radio, and nothing may start a network listener.
 
 ## Multi-platform code
 
