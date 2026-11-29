@@ -27,7 +27,6 @@
     {"name": "blinky-things-b{N}.uf2", "from": "uf2"}
   ],
   "validators": ["nrf52840_hex"],
-  "fingerprint": ["hex", "uf2"],
   "upload": "uf2",
   "signed_ota": true,
   "pr_compile": "always"
