@@ -1,6 +1,6 @@
 # ESP32-S3 / nRF52840 refactor plan
 
-**Status:** approved 2026-11-28. PRs 0–11 done (#106, #109, #110, #117, #123, #127, #128, #130, #132, #134, #136, #146); PR 12 is #148. The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
+**Status:** approved 2026-11-28. PRs 0–12 done (#106, #109, #110, #117, #123, #127, #128, #130, #132, #134, #136, #146, #148); PR 13 is #156. The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
 
 ## Why
 
@@ -78,7 +78,7 @@ The handoff between listener and renderer described in `NEXTGEN_ESP32S3_PLAN.md`
 - **Settings mailbox:** the console's writes to the listener's values (the `audio`, `tracker` and `slots` settings: `SettingsRegistry::beginListenerOwned()`) are applied at the listener's frame boundary; a display shows a write still waiting (`peek`), so `set` then `get` reads back what was set. Compound changes (`restore_runtime_settings`, `load`, `reset slots`) run as a call at the frame boundary while the loop waits (250 ms at most; a stalled listener gets an `[ERROR]` and nothing changes), and `save` first waits for the writes before it. A full ring is refused with an error, never dropped.
 - **Debug lines:** TRANSIENT and NN lines are the listener's, written into `SerialOut` (mutex-safe; its line-drop counter is now an atomic add). The NN stream therefore goes to USB only, no longer also to BLE NUS.
 - **Bench commands** (for the split's gates, safe to ship: runtime only, bounded, off after a reboot): `json frametime` (the render loop's frame interval in us over 5 s: mean, standard deviation, min, max: `core/diag/FrameTiming.h`), `json listener` (the listener's mode, steps and step cost; as a task, the bus counters), `listener burn <us>` (busy-wait for every spectral frame a step processes, at most 14 ms a frame: a stand-in for a heavier listener such as the onset NN, to load it fully).
-- **Still for PR 13:** the task watchdog on the audio task and both idle tasks.
+- **As a task (PR 13):** the listener task steps, then sleeps 4 ms (the mic's DMA delivers 240 samples every 15 ms), so its core's idle task runs; the task watchdog watches it (fed every step), both idle tasks and the loop task. The renderer logs one `[FALLBACK]` line when it enters organic mode for stale audio and an `[INFO]` line when frames come back. `listener stall <ms> [mid]` (at most 5 s; `mid` holds the bus sequence odd) and `listener off|on` exist for bench gates 1 and 4; inline builds refuse them.
 
 ## Build target definition
 
@@ -134,10 +134,30 @@ Each PR is small; the core-assignment API lands before the dual-core split.
 | 9 | Done (#134): `core/diag/DeviceInfo` (the `json info` reply, fields unchanged) + `core/diag/MemTelemetry` over `platform::Info` (`hal/nrf52840/InfoHal.h`, `hal/esp32s3/InfoHal.h`); an odd LED count with `ledPin2` set reports `ledMode: "degraded"` with a `[FALLBACK]` line | same behaviour + hardware test |
 | 10 | Done (#136): `core/storage/ConfigStore` (skip-identical + the async writer) under `ConfigStorage` (schema, migration, validation, now platform-free) over `platform::ConfigBackend` (`hal/nrf52840/ConfigBackend`: the settings journal + `/config.bin`; `hal/esp32s3/ConfigBackend`: NVS); on-flash formats unchanged; the S3 gets the async writer (the flash-write stall itself stays out of scope) | same behaviour + hardware test |
 | 11 | Done (#146): `core/rt/Tasks.h` + `core/rt/TaskTable.h` over `platform::TaskHal` (`hal/nrf52840/TaskHal.h`, `hal/esp32s3/TaskHal.h`); the 5 tasks (`ledtx`, `sout`, `cfgw`, `rfcc`, `rec`) migrated, nRF priorities and stacks mapped 1:1, S3 pinned as today; `BLINKY_CORE_RENDER` / `BLINKY_CORE_AUDIO` in `esp32s3.json` | same behaviour + hardware test |
-| 12 | #148: `core/audio/AudioBus` + `AudioListener` (the listener step) + `SettingsMailbox`, inline everywhere (`BLINKY_AUDIO_MODE=InlineInLoop` in `esp32s3.json`); the `audio` row in the task table; TRANSIENT and NN lines moved to the listener | same behaviour + hardware test (inline: a direct reference; the settings path and the moved lines change code) |
-| 13 | Dual-core split = an S3 target profile change (`BLINKY_AUDIO_MODE=Task`, core defines, `LoopCore`) + the task watchdog on the audio task; bench gates 1 and 4 | untouched |
+| 12 | Done (#148): `core/audio/AudioBus` + `AudioListener` (the listener step) + `SettingsMailbox`, inline everywhere (`BLINKY_AUDIO_MODE=InlineInLoop` in `esp32s3.json`); the `audio` row in the task table; TRANSIENT and NN lines moved to the listener | same behaviour + hardware test (inline: a direct reference; the settings path and the moved lines change code) |
+| 13 | #156: the dual-core split, built: the listener task (priority 5, below NimBLE and ESP-IDF on core 0; 4 ms between steps), the task watchdog on it and on both idle tasks, `mic raw` taken at the listener's boundary, `listener stall <ms> [mid]` and `listener off\|on` for the gates. The S3 profile stays single-core (`InlineInLoop`): measured, the split misses bench gate 1 ("Dual-core split: bench results" below) | untouched |
 
 The last column is what each PR expects, not a gate: `Firmware image vs base` (`nRF52840 image vs base` before 2026-11-28) reports what happened, and a changed image means the hardware tests run again. Audio-path PRs (6, 12) also run the corpus gate when they touch the harness's dependencies.
+
+## Dual-core split: bench results (2026-11-29)
+
+Measured on the box's ESP32-S3 (64 LEDs) through blinky-server's command route: `json frametime` over 5 s windows (four per row; jitter = the standard deviation of the frame interval), `json info`, `json listener`. Single-core: `b211-dev-e80e2b98` (step 12 inline). Split: `b211-dev-15ca8c3e` (#156 with `BLINKY_AUDIO_MODE=Task`, render core 1, audio core 0). Room sound only (no stimulus). `listener burn 12000`: 12 ms of busy work per spectral frame on the listener, a stand-in for the onset NN.
+
+| | fps | frame mean | jitter (sd) | frame max | LED fps |
+|---|---|---|---|---|---|
+| single-core, audio on | 277.9 | 3598 us | 2324 us | 10.3 ms | 273 |
+| single-core, listener burn 12 ms/frame | 26.2 | 38152 us | 2248 us | 45.9 ms | 26.5 |
+| split, audio on | 645.4 | 1550 us | 465 us | 4.6 ms | 433 |
+| split, listener burn 12 ms/frame | 317.3 | 3200 us | 1234 us | 10.9 ms | 313 |
+| split, listener off (audio disabled) | 995.1 | 1005 us | 222 us | 2.2 ms | 435 |
+
+- **Gate 1 (render isolation): not met.** With audio on, the split renders at 65 % of the audio-disabled rate with twice its jitter; with the listener fully loaded, at 32 % with 5.6 times the jitter, and the LEDs drop from 433 to 313 fps. Audio off also means organic mode, which renders less, so the burn is the clean measure: it adds only listener CPU time, yet halves the render rate. Core 0's work still slows core 1, though both cores are pinned and the listener blocks between steps. The split is still far ahead of single-core (2.3x the fps at a fifth of the jitter; 12x the fps under the burn). The likely cause is what the two cores share on the ESP32-S3 (the cache and the memory and peripheral buses; the burn loop reads the systimer through `micros()` continuously); not yet measured, so the profile stays single-core.
+- **Gate 4 (robustness), the measurable parts: met.**
+  - A 1.5 s listener stall (`listener stall 1500`) and one held mid-publish (`listener stall 1500 mid`: 1443 reads found the sequence odd and kept the last frame) each entered organic mode once (`staleEpisodes` +1) and came back; the frame-time windows over them stayed at 736-739 fps with a 3.1 ms worst frame.
+  - Onsets: over the whole split run (renderer ~645 fps, listener ~140 steps/s on the 62.5 Hz frame clock), `onsetSeq` 218, consumed 218, delivered 217 (plus the one before the renderer's first frame), merged 0: each onset delivered once, none lost or doubled. A renderer slower than the audio frames (merging) is covered by the host test (`tests/unit/test_audio_bus.cpp`, 30 Hz renderer).
+  - Settings save: no hitch in either profile (worst frame over the save 10.3 ms single-core vs 10.3 ms without; 2.5 ms split vs 4.5 ms without). OTA isn't built on the S3 yet.
+- **Other:** the split boots and passes the box's hardware checks (resetReason 0, BLE stack up, mic, response); the listener task's stack keeps 4420 of 8192 bytes free; `audioOverruns` doesn't grow with the listener running (it grows while it's off or stalled, as expected).
+- **Next, before turning it on:** find what couples the cores (e.g. the burn with and without `micros()`, the listener's code in IRAM, render with the listener's data in PSRAM vs internal RAM), then measure gate 1 again with `BLINKY_AUDIO_MODE=Task`.
 
 ## Follow-ups outside this plan's PRs
 

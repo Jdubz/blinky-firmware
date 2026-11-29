@@ -13,15 +13,18 @@
 ## Architecture: one board, two cores
 
 ```
-Core 0 (PRO_CPU): renderer             Core 1 (APP_CPU): listener
-  generators / effects / pipeline        PDM mic (I2S-PDM DMA)
-  LED output (RMT or I2S DMA)            FFT -> mel -> onset NN (every frame)
-  BLE / fleet / serial console           tempo, phase, PLP pattern
-  reads latest AudioControl ------<----- publishes AudioControl per frame
+Core 1 (APP_CPU): renderer             Core 0 (PRO_CPU): listener
+  Arduino loop(): generators /           PDM mic (I2S-PDM DMA)
+  effects / pipeline                     FFT -> mel -> onset NN (every frame)
+  LED output (RMT, transmit task)        tempo, phase, PLP pattern
+  serial console, NUS lines              NimBLE host + BT controller (ESP-IDF's)
+  reads latest AudioControl ------<----- publishes AudioControl per step
 ```
 
-- **Renderer has priority by construction.** It owns core 0 and never waits on audio. The LED bit timing is done in hardware (RMT/I2S DMA), so a busy core can't corrupt frames.
-- **Listener runs on the audio clock.** It is a task pinned to core 1 and processes every frame, with no catch-up skipping. Its CPU and PSRAM budget allow a larger onset model than the nRF52 can run.
+**Status (2026-11-29):** the split is built (refactor PR 13, #156) but not on: measured on the box, it misses bench gate 1 (core 0's load still slows the renderer on core 1) while it meets gate 4's measurable parts. The numbers and the next steps: `docs/ESP32_REFACTOR_PLAN.md`, "Dual-core split: bench results". The cores are target options (`BLINKY_CORE_RENDER`, `BLINKY_CORE_AUDIO`, `BLINKY_AUDIO_MODE` in `tools/targets/esp32s3.json`; `docs/ESP32_REFACTOR_PLAN.md`, "Task table"). The owner's default: the renderer on core 1, where arduino-esp32 runs `loop()` (`LoopCore=1`), and the listener on core 0, which it shares with the NimBLE host and the BT controller (arduino-esp32 pins both there); they outrank it, so BLE always preempts the listener.
+
+- **Renderer has priority by construction.** It owns its core and never waits on audio. The LED bit timing is done in hardware (RMT/I2S DMA), so a busy core can't corrupt frames.
+- **Listener runs on the audio clock.** It is a task pinned to the other core and processes every frame, with no catch-up skipping. Its CPU and PSRAM budget allow a larger onset model than the nRF52 can run.
 - **Handoff, part 1: a snapshot for the continuous fields.** These are `energy`, `pulse`, `phase`, `plpPulse`, `rhythmStrength` and `onsetDensity`. The listener publishes them each frame through a seqlock or double buffer, with a publish timestamp.
   - The renderer makes a **bounded** number of read attempts, for example 3.
   - If it can't get a consistent copy (the writer is mid-publish or stalled), it reuses its last complete snapshot. It never spins waiting for the writer.

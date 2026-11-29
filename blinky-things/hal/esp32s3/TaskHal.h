@@ -10,7 +10,14 @@
 /**
  * The ESP32-S3's task mapping for core/rt/Tasks.h (ESP-IDF's SMP FreeRTOS, two cores):
  *   prio(level)        0 (tskIDLE_PRIORITY) for Background and BelowLoop, 1 (arduino-esp32's
- *                      loop task) for Loop, 2 for AboveLoop
+ *                      loop task) for Loop, 2 for AboveLoop, 5 for Listener: above every
+ *                      application task, so nothing of ours delays the audio clock on its
+ *                      core, and below what ESP-IDF runs there (arduino-esp32 3.3.12's
+ *                      sdkconfig and NimBLE-Arduino 2.5.2: the NimBLE host task at
+ *                      configMAX_PRIORITIES - 4 = 21 and the BT controller, both pinned to
+ *                      core 0; esp_timer 22, core 0; the IPC tasks 24), so BLE always
+ *                      preempts it. The listener blocks between steps (vTaskDelay), so its
+ *                      core's idle task runs (the task watchdog watches both idle tasks).
  *   coreFor(role)      Render: BLINKY_CORE_RENDER, Audio: BLINKY_CORE_AUDIO (the target
  *                      file's defines, tools/targets/esp32s3.json); Any: tskNO_AFFINITY
  *   stackBytes(s)      the ESP32-S3 column; ESP-IDF takes the stack in bytes
@@ -38,7 +45,8 @@ struct TaskHal {
     static constexpr UBaseType_t prio(rt::Prio p) {
         return (p == rt::Prio::Background || p == rt::Prio::BelowLoop) ? tskIDLE_PRIORITY
              : p == rt::Prio::Loop                                      ? 1
-             : /* rt::Prio::AboveLoop, rt::Prio::Listener */              2;
+             : p == rt::Prio::AboveLoop                                 ? 2
+             : /* rt::Prio::Listener */                                   5;
     }
     static constexpr BaseType_t coreFor(rt::CoreRole r) {
         return r == rt::CoreRole::Render ? BLINKY_CORE_RENDER
