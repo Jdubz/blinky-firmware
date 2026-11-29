@@ -32,4 +32,4 @@
 
 ## Not in scope
 
-Flash auto-suspend, and an S3 bench gate before signing (the S3 is informational in staging; the nRF52840 gate signs the release for both chips).
+Flash auto-suspend (frames dropping during an update is accepted for now; investigating it is low on the roadmap, `docs/NEXTGEN_ESP32S3_PLAN.md` risks), and an S3 bench gate before signing (the S3 is informational in staging; the nRF52840 gate signs the release for both chips).
