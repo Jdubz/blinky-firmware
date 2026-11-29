@@ -71,6 +71,7 @@
 #include "hal/nrf52840/ConfigBackend.cpp"  // Its storage: the settings journal + /config.bin
 #elif defined(BLINKY_PLATFORM_ESP32S3)
 #include "hal/esp32s3/ConfigBackend.cpp"   // Its storage: NVS
+#include "hal/esp32s3/EspOtaRollback.cpp"  // Signed OTA: Arduino leaves a new image to markStable()
 #endif
 #include "config/DeviceConfigLoader.cpp"  // v28: Runtime device config loading
 #include "config/SettingsRegistry.cpp"  // Settings abstraction layer

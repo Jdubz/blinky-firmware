@@ -9,10 +9,13 @@
  *     0     4  magic        "BLOT" (0x544F4C42)
  *     4     2  format       MANIFEST_FORMAT
  *     6     2  flags        FLAG_EMERGENCY_ROLLBACK may be set
- *     8     4  board        BOARD_XIAO_NRF52840_SENSE
+ *     8     4  board        BOARD_XIAO_NRF52840_SENSE (1) or BOARD_XIAO_ESP32S3_SENSE (2)
  *    12     4  build        firmware build number (FIRMWARE_BUILD of the image)
- *    16     4  size         image bytes (raw application binary)
- *    20     4  loadAddr     must be APP_LOAD_ADDR (where the bootloader copies it)
+ *    16     4  size         image bytes (the raw application binary)
+ *    20     4  loadAddr     must be loadAddrFor(board): the nRF52840's application start
+ *                           0x27000 (where its bootloader copies the image), or the
+ *                           ESP32-S3's first app slot 0x10000 (docs/ESP32S3_OTA.md; the
+ *                           S3 writes it to whichever slot is not running)
  *    24    64  sha512       SHA-512 of the image
  *    88    64  signature    Ed25519 (RFC 8032) over bytes [0, 88)
  *
@@ -37,8 +40,19 @@ constexpr size_t MANIFEST_LEN = 152;
 constexpr uint16_t FLAG_EMERGENCY_ROLLBACK = 0x0001;
 constexpr uint16_t KNOWN_FLAGS = FLAG_EMERGENCY_ROLLBACK;
 constexpr uint32_t BOARD_XIAO_NRF52840_SENSE = 1;
+constexpr uint32_t BOARD_XIAO_ESP32S3_SENSE = 2;
 // End of S140 7.3.0 = start of the application (tools/uf2_upload.py SD_END_S140_730).
 constexpr uint32_t APP_LOAD_ADDR = 0x27000;
+// The ESP32-S3's app image (`-esp32s3.app.bin`): the default_8MB table's ota_0 offset, the
+// release manifest's esp32s3 "app_offset". The image runs from either slot (the MMU maps it).
+constexpr uint32_t ESP32S3_APP_LOAD_ADDR = 0x10000;
+
+/** The load address a manifest for `board` must carry (0: no such board). */
+constexpr uint32_t loadAddrFor(uint32_t board) {
+    return board == BOARD_XIAO_NRF52840_SENSE ? APP_LOAD_ADDR
+           : board == BOARD_XIAO_ESP32S3_SENSE ? ESP32S3_APP_LOAD_ADDR
+                                               : 0;
+}
 
 struct Manifest {
     uint16_t format = 0;
@@ -87,7 +101,7 @@ inline uint32_t rd32(const uint8_t* p) {
 /**
  * Verify a raw manifest and decode it into `out`. The signature is checked
  * before any field is trusted; after it, every policy check must pass:
- * our board, the application load address, 0 < size <= maxSize, and a build
+ * our board, its application load address (loadAddrFor), 0 < size <= maxSize, and a build
  * strictly newer than `currentBuild` unless the (signed) emergency-rollback
  * flag is set. `out` is only meaningful when the result is Verdict::OK.
  */
@@ -112,7 +126,7 @@ inline Verdict parseAndVerify(const uint8_t* raw, size_t len, const uint8_t pubk
     // firmware understands: refuse rather than ignore them.
     if (m.flags & ~KNOWN_FLAGS) return Verdict::UNKNOWN_FLAGS;
     if (m.board != board) return Verdict::WRONG_BOARD;
-    if (m.loadAddr != APP_LOAD_ADDR) return Verdict::BAD_LOAD_ADDR;
+    if (m.loadAddr != loadAddrFor(board)) return Verdict::BAD_LOAD_ADDR;
     if (m.size == 0 || m.size > maxSize) return Verdict::BAD_SIZE;
     if (m.build <= currentBuild && !(m.flags & FLAG_EMERGENCY_ROLLBACK)) return Verdict::NOT_NEWER;
     out = m;

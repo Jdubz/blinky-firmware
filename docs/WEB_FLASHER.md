@@ -30,6 +30,8 @@ The update never goes through the bootloader's UF2 drive or its BLE DFU service;
 5. **Install.** The bootloader checks the image's CRC and copies it into internal flash (about 10–15 s).
 6. **Verify.** The page finds the device again by chip serial number, checks it, restores runtime settings and saves, then reports success. It watches the first 75 s of uptime in the background and speaks up only if the device restarts.
 
+The ESP32-S3 is updated over USB with esptool and over Bluetooth with the same signed OTA: see [ESP32-S3](#esp32-s3).
+
 Why this route:
 - **The UF2 drive can't work for a person on Windows** with bootloader 0.8.0-10. Windows writes `System Volume Information` as the drive mounts, and the bootloader's stuck-transfer check drops the drive 8.5 s later (measured on porkpie_hat). A bootloader fix (0.8.0-11) exists but is parked; see [Recovery](#recovery).
 - **Chrome can't use the bootloader's BLE DFU.** Its Web Bluetooth GATT blocklist bans Nordic legacy DFU (`00001530-…`).
@@ -102,6 +104,31 @@ Firebase: /firmware/index.json + /firmware/bN/blinky-things-bN.{hex,uf2,bin,otam
 **Bootloader 0.8.0-11 is parked by owner decision.** It starts the stuck-transfer timer only after the first real UF2 block, which would fix Windows. It is built and passes `verify_bootloader.py`, on branch `fix/uf2-stuck-check-valid-blocks-only` of the bootloader fork (draft PR Jdubz/Adafruit_nRF52_Bootloader#1). It is not flashed anywhere. If it is ever picked up, it goes to a sacrificial device first, through `deploy-bootloader.sh`.
 
 With 0.8.0-11 the drive would also stop timing out back to the app when nothing is copied. It would wait for a file, a reset or an unplug, as upstream Adafruit does. CLAUDE.md and `deploy_local.py`'s messages would have to change with that rollout.
+
+## ESP32-S3
+
+The page tells the chips apart by `json info` `"platform"` (`nrf52840` or `esp32s3`). Over USB, it does this once the port answers. With no app answering, it uses the port's USB identity: the S3's USB Serial/JTAG is `303a:1001` whether the app runs, crashed, or sits in the ROM download mode. Each chip then gets its own files from the release, which are downloaded and checked only after the chip is known.
+
+### USB: esptool (blinky_time #499)
+
+The S3 has no UF2 bootloader. The page writes the release's merged image (`blinky-things-bN-esp32s3.bin`) with Espressif's esptool-js, the browser counterpart of blinky-server's esptool write (`blinky-console/src/services/firmware/esp32Usb.ts`; the server's `hosttools/esp32_flash.py`).
+
+- **Routine update.** The app answers `json info`, so the nRF52840's preflight gates apply: configured, confirmations, 75 s of uptime. The page writes the merged image except the NVS partition, so settings and the device config survive, as on the server. Each region is MD5-verified on the chip, and the nRF52840's post-flash checks follow.
+- **Recovery.** If no app answers, the page reaches the chip through its ROM bootloader, which is always reachable over USB Serial/JTAG. After the operator confirms, it erases the whole chip and writes the image, as the server's auto-recovery does. NVS goes too, so the device comes back **unconfigured** (safe mode), and its configuration has to be restored.
+- **Identity.** In download mode, the chip must be an ESP32-S3 with the MAC its app reported (`json info` `sn`).
+- **Reset sequences, no BOOT button.** Into download mode: esptool's USB-JTAG-Serial reset, which esptool-js picks for `303a:1001` (`default_reset`, as esptool's `--before default-reset`). Out: esptool's hard reset, `D0|R1|W100|R0` (RTS pulse with DTR released), so the chip boots the app.
+
+### Bluetooth: signed OTA ([ESP32S3_OTA.md](ESP32S3_OTA.md))
+
+The S3 takes the nRF52840's signed OTA through its running app over the NUS link. The flow is the same as [above](#how-an-update-works-signed-ota-through-the-running-app), with the S3's own pair from the mirror (`esp32s3_app` and `esp32s3_otam`, the release's `-esp32s3.app.bin` and `blinky-things-bN-esp32s3.otam`). Bluetooth is hidden for both chips (`BLE_UPDATES_ENABLED`).
+
+1. **Manifest.** `ota manifest <hex>`: the same Ed25519 key and checks, with board 2 and load address `0x10000`. The device opens its *other* app slot (`esp_ota_begin`, erased sector by sector as the stream reaches it).
+2. **Image.** `ota chunk` lines of 512 bytes, each with its CRC. They are hashed (SHA-512) and written into that slot as they arrive. The running slot is untouched, and an interrupted transfer resumes from the device's count.
+3. **Commit.** After 75 s of uptime, `ota commit` makes the device run ESP-IDF's image check, re-read the slot and re-check the SHA-512. Only then does it switch the boot slot and restart.
+4. **Rollback.** The new image boots unconfirmed and confirms itself at 60 s of uptime. Any reset before that (a crash, a hang, power loss) makes the bootloader boot the old slot. `ota status` reports the running image's state (`image`: `pending-verify`, then `valid`) and `rollback: true` when this protection is live. NVS is never written by an update.
+5. **Verify.** The page finds the device again and runs the same post-flash checks.
+
+blinky-server's fleet deploy uses the same protocol for an S3 that only Bluetooth reaches (blinky_time #501).
 
 ## Bench results (porkpie_hat, 2026-10-20): what they established
 

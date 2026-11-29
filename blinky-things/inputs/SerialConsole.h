@@ -11,6 +11,7 @@
 #include "FixedFloat.h"
 #include "SerialOut.h"
 #include "../comms/BleNus.h"  // BleNus: an alias of the platform's NUS transport
+#include "../ota/OtaUpdater.h"  // OtaUpdater: the platform's signed-OTA receiver
 
 // Forward declarations
 class ConfigStorage;
@@ -25,7 +26,6 @@ class BatteryMonitor;
 class AudioTracker;
 class RenderPipeline;
 class HueRotationEffect;
-class QspiOtaStaging;
 
 /**
  * SerialConsole - JSON API for web app communication
@@ -352,7 +352,7 @@ private:
     BleNus* bleNus_ = nullptr;
     uint32_t resetReason_ = 0;
     ConfigStorage* configStorage_;
-    QspiOtaStaging* qspiOta_ = nullptr;
+    OtaUpdater* ota_ = nullptr;
     SettingsRegistry settings_;
     TeeStream out_;  // Output tee: Serial + optional BLE NUS
 

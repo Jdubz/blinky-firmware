@@ -23,6 +23,8 @@
  *   uint8_t readCount();          boots since the last markStable() (0 after power-on)
  *   void writeCount(uint8_t);
  *   void clearHandshake();        the bootloader's app-handshake counter, if it has one
+ *   void confirmApp();            at markStable(): confirm a freshly updated image, if the
+ *                                 bootloader can roll one back (S3: ESP-IDF app rollback)
  *   void enterRecovery();         never returns: nRF52840 UF2 / BLE DFU bootloader, S3 ROM download mode
  * Wdt (the hardware watchdog), all static:
  *   int start(uint32_t seconds);  0, or the error that left it unarmed
@@ -70,9 +72,11 @@ public:
         if (wdtStarted_) Wdt::feed();
     }
 
-    // This boot is good: clear the count.
+    // This boot is good: clear the count, and confirm the image to a bootloader that would
+    // otherwise roll it back (docs/ESP32S3_OTA.md).
     static void markStable() {
         Regs::writeCount(0);
+        Regs::confirmApp();
         feed();
     }
 
