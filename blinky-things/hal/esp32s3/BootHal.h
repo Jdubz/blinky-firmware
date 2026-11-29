@@ -7,7 +7,8 @@
  * The ESP32-S3's boot hardware for core/boot/ (BootGuard, CrashLoopDetector), the
  * counterparts of hal/nrf52840/BootHal.h (#50):
  *   BootRegs       the boot count in RTC no-init memory; recovery is the ROM's download mode
- *   Watchdog       the ESP-IDF task watchdog, watching the loop task
+ *   Watchdog       the ESP-IDF task watchdog: both idle tasks, the loop task, and the audio
+ *                  listener's task when it runs as one
  *   ResetReason    esp_reset_reason(), mapped onto the nRF52840's RESETREAS bits
  *   CrashCounter   the crash-loop count in NVS (namespace "blinkyboot")
  *   CrashRecovery  none: the boot goes on into safe mode
@@ -87,20 +88,28 @@ struct BootRegs {
     }
 };
 
-// The core starts the task watchdog (idle task of core 0, 5 s). Keep that, and watch the
-// loop task too (setup() runs on it), with a panic and so a reset on timeout.
+// The core starts the task watchdog (idle task of core 0, 5 s). Reconfigure it to watch both
+// cores' idle tasks (a task that never blocks starves its core's idle task: with the audio
+// listener on core 0 and the renderer on core 1, either), and the loop task (setup() runs on
+// it), with a panic and so a reset on timeout. The audio listener adds itself
+// (watchCurrentTask(), core/audio/AudioListener) and feeds the watchdog every step.
 struct Watchdog {
     static int start(uint32_t seconds) {
         esp_task_wdt_config_t cfg = {};
         cfg.timeout_ms = seconds * 1000UL;
-        cfg.idle_core_mask = 1U << 0;
+        cfg.idle_core_mask = (1U << 0) | (1U << 1);
         cfg.trigger_panic = true;
         esp_err_t err = esp_task_wdt_reconfigure(&cfg);
         if (err == ESP_ERR_INVALID_STATE) err = esp_task_wdt_init(&cfg);
         if (err == ESP_OK) err = esp_task_wdt_add(nullptr);
         return err == ESP_OK ? 0 : static_cast<int>(err);
     }
-    static void feed() { esp_task_wdt_reset(); }
+    static void feed() { esp_task_wdt_reset(); }  // the calling task's
+    // Watch the calling task too. 0, or the ESP-IDF error (the caller logs it).
+    static int watchCurrentTask() {
+        const esp_err_t err = esp_task_wdt_add(nullptr);
+        return err == ESP_OK ? 0 : static_cast<int>(err);
+    }
 };
 
 // esp_reset_reason() in the nRF52840's RESETREAS bits, so `json info` resetReason reads the

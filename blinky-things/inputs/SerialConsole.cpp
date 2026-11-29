@@ -945,8 +945,15 @@ bool SerialConsole::handleAudioStatusCommand(const char* cmd) {
     if (strcmp(cmd, "mic raw") == 0) {
         // The PDM front end as read (before the software gain), since the last call:
         // DC offset (mean), level (RMS with and without DC), extremes. One JSON line.
+        // The statistics belong to the task that polls the mic (the audio listener): taken at
+        // its frame boundary, so the sums can't be read mid-update.
         Esp32PdmMic& pdm = DefaultHal::pdm();
-        const Esp32PdmMic::RawStats s = pdm.takeRawStats();
+        struct Take { Esp32PdmMic* pdm; Esp32PdmMic::RawStats s; } take = {&pdm, {}};
+        if (!onListener([](void* p) { Take* t = static_cast<Take*>(p); t->s = t->pdm->takeRawStats(); }, &take)) {
+            out_.println(F("{\"error\":\"audio listener did not answer (stalled?)\"}"));
+            return true;
+        }
+        const Esp32PdmMic::RawStats& s = take.s;
         out_.print(F("{\"samples\":"));
         out_.print(s.samples);
         out_.print(F(",\"mean\":"));

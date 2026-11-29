@@ -673,6 +673,9 @@ void setup() {
 
   BLINKY_SERIAL.print(F("[BOOT] Watchdog active, boot attempt #"));
   BLINKY_SERIAL.println(SafeBootWatchdog::getBootCount());
+  // With audio as a task (the ESP32-S3's dual-core profile): the listener starts now, on its
+  // core, at the end of setup(). Inline: nothing to start.
+  if (audioController) audioListener().startTask();
 }
 
 void loop() {
@@ -776,8 +779,9 @@ void loop() {
   lastMs = now;
 
   // The audio listener's step: the console's audio changes, the tracker's update (mic +
-  // rhythm tracking), the result to the renderer, the TRANSIENT / NN debug lines.
-  if (audioController) {
+  // rhythm tracking), the result to the renderer, the TRANSIENT / NN debug lines. Inline
+  // here; with audio as a task (the ESP32-S3's dual-core profile) its own task does this.
+  if (Listener::kStepsInLoop && audioController) {
     audioListener().step(dt);
   }
 #ifdef BLINKY_PLATFORM_NRF52840
