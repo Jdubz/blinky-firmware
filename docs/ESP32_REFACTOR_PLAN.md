@@ -1,6 +1,6 @@
 # ESP32-S3 / nRF52840 refactor plan
 
-**Status:** approved 2026-11-28. PRs 0–8 done (#106, #109, #110, #117, #123, #127, #128, #130, #132); PR 9 is in review. The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
+**Status:** approved 2026-11-28. PRs 0–8 done (#106, #109, #110, #117, #123, #127, #128, #130, #132); PR 9 is #134. The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
 
 ## Why
 
@@ -126,7 +126,7 @@ Each PR is small; the core-assignment API lands before the dual-core split.
 | 6 | Done (#128): `core/led/StagedFrameStrip` (CRTP base; the PWM and RMT drivers are wire back ends) + `core/led/LedFactory` | identical where CRTP allows; otherwise same behaviour, gated by `Hardware test (PR)` |
 | 7 | Done (#130): `core/boot/BootGuard` / `CrashLoopDetector` over static per-platform back ends (`hal/nrf52840/BootHal.h`, `hal/esp32s3/BootHal.h`; `platform::` from `Platform.h`) | same behaviour + hardware test |
 | 8 | Done (#132): `core/comms/NusLink` (CRTP base: line assembler, command queue, TX ring, drop counters, event logs) over the transports `hal/nrf52840/BluefruitNus` and `hal/esp32s3/NimbleNus`; `comms/BleNus.h` names the platform's as `BleNus` | same behaviour + hardware test |
-| 9 | `core/diag/DeviceInfo` (the `json info` reply, fields unchanged) + `core/diag/MemTelemetry` over `platform::Info` (`hal/nrf52840/InfoHal.h`, `hal/esp32s3/InfoHal.h`); an odd LED count with `ledPin2` set reports `ledMode: "degraded"` with a `[FALLBACK]` line | same behaviour + hardware test |
+| 9 | #134: `core/diag/DeviceInfo` (the `json info` reply, fields unchanged) + `core/diag/MemTelemetry` over `platform::Info` (`hal/nrf52840/InfoHal.h`, `hal/esp32s3/InfoHal.h`); an odd LED count with `ledPin2` set reports `ledMode: "degraded"` with a `[FALLBACK]` line | same behaviour + hardware test |
 | 10 | `ConfigStore` over `IConfigBackend` (the S3 gets the async writer; the flash-write stall itself stays out of scope) | same behaviour + hardware test |
 | 11 | `rt/Tasks.h` + task table; the existing 5 tasks migrated, nRF priorities mapped 1:1, S3 pinned as today | same behaviour + hardware test |
 | 12 | `AudioBus` + listener step + settings mailbox, inline everywhere | identical (inline = direct reference) |
