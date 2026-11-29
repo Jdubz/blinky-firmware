@@ -19,6 +19,7 @@
 #include "../hal/DeviceInfo.h"  // json info (core/diag/DeviceInfo over platform::Info)
 #include "SerialLine.h"          // log*: one write per line
 #include "../core/audio/AudioListener.h"  // audioListener(): its settings mailbox
+#include "../core/diag/FrameTiming.h"      // json frametime
 #ifdef BLINKY_PLATFORM_NRF52840
 #include "../comms/BleScanner.h"
 #include "../comms/RecordStream.h"
@@ -442,6 +443,7 @@ bool SerialConsole::handleSpecialCommand(const char* cmd) {
     // NOTE: handleBeatTrackingCommand is called BEFORE settings registry
     // in handleCommand() to avoid "set" conflicts
     if (handleJsonCommand(cmd)) return true;
+    if (audioListener().handleCommand(cmd, out_)) return true;  // json listener, listener burn
     if (handleSceneCommand(cmd)) return true;
     if (handleGeneratorCommand(cmd)) return true;
     if (handleEffectCommand(cmd)) return true;
@@ -558,6 +560,12 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
         } else {
             settings_.printSettingsCategoryJson(category);  // Category only
         }
+        return true;
+    }
+
+    // The render loop's frame interval in us over the last 5 s window (core/diag/FrameTiming).
+    if (strcmp(cmd, "json frametime") == 0) {
+        FrameTiming::printJson(out_);
         return true;
     }
 

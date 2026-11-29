@@ -206,6 +206,7 @@ public:
     // listener counts them into AudioBus's onset sequence (core/audio/AudioBus.h).
     static constexpr int MAX_ONSETS_PER_UPDATE = 8;  // = update()'s frame budget
     int getOnsetsThisUpdate() const { return onsetsThisUpdate_; }
+    int getFramesThisUpdate() const { return framesThisUpdate_; }  // spectral frames the last update() processed
     float getUpdateOnset(int i) const { return updateOnsets_[i]; }
 
     // Per-frame observer: called at the end of every processed spectral

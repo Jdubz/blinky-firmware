@@ -43,6 +43,7 @@
 #include "types/Version.h"           // Version information from repository
 #include "hal/DefaultHal.h"          // HAL singleton instances
 #include "audio/LoopMetrics.h"       // Main-loop fps + frame-time observability (#137)
+#include "core/diag/FrameTiming.h"   // The same frame interval in us (json frametime)
 #include "core/led/LedFactory.h"           // single / two-strand LED strip construction
 #include "config/DeviceConfigLoader.h"       // Runtime device config loading
 #include "devices/TestChipConfig.h"           // Fallback config for unconfigured chips
@@ -708,6 +709,7 @@ void loop() {
   // underlying counters are always tracked so any operator can read them.
   // Required for v36-fmax (#136) merge gate: ≥30 fps under typical load.
   LoopMetrics::tick(now);
+  FrameTiming::tick(micros());  // the same interval in us, for `json frametime` (jitter)
   // Heap stats for `json info`, sampled here because on the nRF52840 only the
   // loop task can walk the newlib heap safely. See hal/MemTelemetry.h.
   static uint32_t lastHeapSampleMs = 0;

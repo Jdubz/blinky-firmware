@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Arduino.h>
+#include <stdlib.h>
+#include <string.h>
 #include <type_traits>
 #include "AudioBus.h"
 #include "SettingsMailbox.h"
@@ -26,6 +28,15 @@
  * As a task (Mode::Task, refactor PR 13) the listener task calls step() on the audio clock.
  *
  * The one instance is audioListener() (constructed on first use: no static-init order).
+ *
+ * Console (handleCommand), for the bench gates of the split (docs/NEXTGEN_ESP32S3_PLAN.md):
+ *   json listener          mode, steps, the step's cost (mean / max us over the last 5 s
+ *                          window), the burn setting; as a task also the AudioBus counters
+ *   listener burn <us>     busy-wait this long for every spectral frame a step processed,
+ *                          after the tracker: a stand-in for a heavier listener (the onset
+ *                          NN costs ~12 ms a frame on the nRF52840), to load it fully. 0 (the
+ *                          default, and after a reboot) turns it off; at most kMaxBurnUs a
+ *                          frame. Inline it burns the render core, as the NN did.
  */
 
 // The settings mailbox's bounded wait, on FreeRTOS.
@@ -54,10 +65,39 @@ public:
 
     // The listener's step (see above). dt: seconds since the previous step.
     void step(float dt) {
+        const uint32_t t0 = micros();
         mailbox_.drain();
         tracker_->update(dt);
+        burn();
         publish(std::integral_constant<bool, Concurrent>());
         debugLines(millis());
+        noteStep(micros() - t0, millis());
+    }
+
+    // `json listener` and `listener ...` (see above). False: not a listener command.
+    bool handleCommand(const char* cmd, Print& out) {
+        if (strcmp(cmd, "json listener") == 0 || strcmp(cmd, "listener") == 0) {
+            printJson(out);
+            return true;
+        }
+        if (strncmp(cmd, "listener burn", 13) == 0 && (cmd[13] == ' ' || cmd[13] == '\0')) {
+            const char* arg = cmd + 13;
+            while (*arg == ' ') arg++;
+            char* end = nullptr;
+            const long us = strtol(arg, &end, 10);
+            if (*arg == '\0' || end == arg || *end != '\0' || us < 0 || us > static_cast<long>(kMaxBurnUs)) {
+                out.print(F("{\"error\":\"usage: listener burn <us>, 0.."));
+                out.print(kMaxBurnUs);
+                out.println(F("\"}"));
+                return true;
+            }
+            burnUs_ = static_cast<uint32_t>(us);
+            out.print(F("{\"burnUs\":"));
+            out.print(burnUs_);
+            out.println(F("}"));
+            return true;
+        }
+        return false;
     }
 
     // Renderer: this draw's AudioControl.
@@ -66,8 +106,77 @@ public:
     Mailbox& settings() { return mailbox_; }
     Bus& bus() { return bus_; }
 
+    // A frame's burn: just under a 16 ms spectral frame, so the listener still keeps up.
+    static constexpr uint32_t kMaxBurnUs = 14000;
+
 private:
     void attach(std::false_type) { bus_.attach(tracker_->getControl()); }
+
+    void burn() {
+        const uint32_t us = burnUs_ * static_cast<uint32_t>(tracker_->getFramesThisUpdate());
+        if (us == 0) return;
+        const uint32_t t0 = micros();
+        while (micros() - t0 < us) {
+        }
+    }
+
+    // The step's cost over windows of 5 s: the last closed window's mean and max.
+    void noteStep(uint32_t us, uint32_t nowMs) {
+        steps_++;
+        costSum_ += us;
+        costN_++;
+        if (us > costMax_) costMax_ = us;
+        if (nowMs - costStartMs_ >= 5000) {
+            costMean_ = costSum_ / costN_;  // costN_ >= 1: this step counted
+            costMaxClosed_ = costMax_;
+            costSum_ = costN_ = costMax_ = 0;
+            costStartMs_ = nowMs;
+        }
+    }
+
+    void printJson(Print& out) {
+        out.print(F("{\"mode\":\""));
+        out.print(Concurrent ? F("task") : F("inline"));
+        out.print(F("\",\"steps\":"));
+        out.print(steps_);
+        out.print(F(",\"stepUs\":"));
+        out.print(costMean_);
+        out.print(F(",\"stepMaxUs\":"));
+        out.print(costMaxClosed_);
+        out.print(F(",\"burnUs\":"));
+        out.print(burnUs_);
+        printBusJson(out, std::integral_constant<bool, Concurrent>());
+        out.println(F("}"));
+    }
+    void printBusJson(Print&, std::false_type) {}
+    void printBusJson(Print& out, std::true_type) {
+        const typename Bus::Stats& s = bus_.stats();
+        out.print(F(",\"bus\":{\"published\":"));
+        out.print(s.published);
+        out.print(F(",\"reads\":"));
+        out.print(s.reads);
+        out.print(F(",\"readsKept\":"));
+        out.print(s.readsKept);
+        out.print(F(",\"onsetSeq\":"));
+        out.print(s.onsetSeq);
+        out.print(F(",\"consumed\":"));
+        out.print(s.consumedSeq);
+        out.print(F(",\"delivered\":"));
+        out.print(s.onsetsDelivered);
+        out.print(F(",\"merged\":"));
+        out.print(s.onsetsMerged);
+        out.print(F(",\"pastRing\":"));
+        out.print(s.onsetsPastRing);
+        out.print(F(",\"staleEpisodes\":"));
+        out.print(s.staleEpisodes);
+        out.print(F(",\"stale\":"));
+        out.print(s.stale ? F("true") : F("false"));
+        out.print(F(",\"ageMs\":"));
+        out.print(s.ageMs);
+        out.print(F(",\"mailboxRefused\":"));
+        out.print(mailbox_.refused());
+        out.print(F("}"));
+    }
     void attach(std::true_type) {}
 
     void publish(std::false_type) {}  // inline: the renderer reads the tracker directly
@@ -236,6 +345,13 @@ private:
     bool nnWasOn_ = false;
     uint32_t lastNnFrameCount_ = 0;
     uint32_t nnDroppedFc_ = 0;
+    // Bench: the burn (written by the console, read by the step: one aligned word) and the
+    // step's cost (listener only; read for `json listener` as plain words).
+    volatile uint32_t burnUs_ = 0;
+    uint32_t steps_ = 0;
+    uint32_t costSum_ = 0, costN_ = 0, costMax_ = 0;
+    uint32_t costMean_ = 0, costMaxClosed_ = 0;
+    uint32_t costStartMs_ = 0;
 };
 
 // The build's listener: inline or a task, as the task table's "audio" row says.
