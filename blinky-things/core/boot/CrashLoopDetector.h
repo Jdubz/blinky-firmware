@@ -136,6 +136,9 @@ public:
             // The caller quarantines what may have caused the loop (the device config).
             // Best effort: the hook logs its own errors, and recovery follows either way.
             if (hook_) hook_();
+            // setup() writes through SerialOut's ring: let these lines out before a reset
+            // (bounded).
+            BLINKY_SERIAL.flush();
             Recovery::enter();  // the nRF52840's never returns
             return;
         }

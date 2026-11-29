@@ -41,12 +41,12 @@ void eraseStaleWifiCredentials() {
         nvs_close(h);
     }
     if (err == ESP_OK) {
-        Serial.print(F("[NVS] erased "));
-        Serial.print(keys);
-        Serial.println(F(" stale Wi-Fi credential key(s) (blinky_wifi, unused since #106)"));
+        BLINKY_SERIAL.print(F("[NVS] erased "));
+        BLINKY_SERIAL.print(keys);
+        BLINKY_SERIAL.println(F(" stale Wi-Fi credential key(s) (blinky_wifi, unused since #106)"));
     } else {
-        Serial.print(F("[FALLBACK] NVS: stale Wi-Fi credentials (blinky_wifi) not erased, err="));
-        Serial.println(static_cast<int>(err));
+        BLINKY_SERIAL.print(F("[FALLBACK] NVS: stale Wi-Fi credentials (blinky_wifi) not erased, err="));
+        BLINKY_SERIAL.println(static_cast<int>(err));
     }
 }
 }  // namespace
@@ -58,12 +58,12 @@ void ConfigBackend::begin() {
 
     // Always print NVS diagnostics on ESP32 (not gated on log level)
     // to help diagnose persistence issues during early bring-up
-    Serial.print(F("[NVS] begin="));
-    Serial.print(nvsOk ? F("ok") : F("FAIL"));
-    Serial.print(F(" storedBytes="));
-    Serial.print(nvsOk ? (uint32_t)prefs.getBytesLength(NVS_KEY) : 0);
-    Serial.print(F(" sizeof(ConfigData)="));
-    Serial.println(sizeof(ConfigStorage::ConfigData));
+    BLINKY_SERIAL.print(F("[NVS] begin="));
+    BLINKY_SERIAL.print(nvsOk ? F("ok") : F("FAIL"));
+    BLINKY_SERIAL.print(F(" storedBytes="));
+    BLINKY_SERIAL.print(nvsOk ? (uint32_t)prefs.getBytesLength(NVS_KEY) : 0);
+    BLINKY_SERIAL.print(F(" sizeof(ConfigData)="));
+    BLINKY_SERIAL.println(sizeof(ConfigStorage::ConfigData));
 }
 
 bool ConfigBackend::ready() { return flashOk; }
@@ -75,14 +75,14 @@ size_t ConfigBackend::load(uint8_t* buf, size_t n) {
 }
 
 void ConfigBackend::reportLoaded(const char* deviceName, bool deviceValid) {
-    Serial.print(F("[NVS] Loaded: magic=ok dev="));
-    Serial.print(deviceName);
-    Serial.print(F(" isValid="));
-    Serial.println(deviceValid ? F("true") : F("false"));
+    BLINKY_SERIAL.print(F("[NVS] Loaded: magic=ok dev="));
+    BLINKY_SERIAL.print(deviceName);
+    BLINKY_SERIAL.print(F(" isValid="));
+    BLINKY_SERIAL.println(deviceValid ? F("true") : F("false"));
 }
 
 void ConfigBackend::reportDefaults() {
-    Serial.println(F("[NVS] loadFromFlash failed - using defaults"));
+    BLINKY_SERIAL.println(F("[NVS] loadFromFlash failed - using defaults"));
 }
 
 bool ConfigBackend::write(const uint8_t* d, size_t n) {

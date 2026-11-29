@@ -1,4 +1,5 @@
 #include "IMUHelper.h"
+#include "SerialOut.h"  // BLINKY_SERIAL (#23)
 #include <Wire.h>
 #include <math.h>
 
@@ -18,16 +19,16 @@ bool IMUHelper::begin() {
     delay(500);
 
     if (senseIMU.begin() != 0) {
-        Serial.println(F("IMU Device error"));
+        BLINKY_SERIAL.println(F("IMU Device error"));
         imuReady = false;
         return false;
     } else {
-        Serial.println(F("IMU Device OK!"));
+        BLINKY_SERIAL.println(F("IMU Device OK!"));
         imuReady = true;
         return true;
     }
 #else
-    Serial.println(F("IMU disabled (LSM6DS3 library not installed)"));
+    BLINKY_SERIAL.println(F("IMU disabled (LSM6DS3 library not installed)"));
     imuReady = false;
     return false;
 #endif

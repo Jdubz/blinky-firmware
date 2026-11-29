@@ -128,9 +128,9 @@ void ConfigBackend::begin() {
     flashOk = true;
 
     if (SerialConsole::getGlobalLogLevel() >= LogLevel::DEBUG) {
-        Serial.print(F("[DEBUG] ConfigData: ")); Serial.print(sizeof(ConfigStorage::ConfigData));
-        Serial.print(F("B (MicParams: ")); Serial.print(sizeof(ConfigStorage::StoredMicParams));
-        Serial.println(F("B)"));
+        BLINKY_SERIAL.print(F("[DEBUG] ConfigData: ")); BLINKY_SERIAL.print(sizeof(ConfigStorage::ConfigData));
+        BLINKY_SERIAL.print(F("B (MicParams: ")); BLINKY_SERIAL.print(sizeof(ConfigStorage::StoredMicParams));
+        BLINKY_SERIAL.println(F("B)"));
     }
 
     // ── Flash-freshness check (OPEN_ISSUES §3.4) ───────────────────────
@@ -148,11 +148,11 @@ void ConfigBackend::begin() {
         uint32_t recordedBuild = 0;
         bool haveMarker = readFwBuildMarker(&recordedBuild);
         if (!haveMarker || recordedBuild != FIRMWARE_BUILD) {
-            Serial.print(F("[FRESH-BUILD] firmware build "));
-            Serial.print(FIRMWARE_BUILD);
-            Serial.print(F(" first boot (prev marker="));
-            if (haveMarker) Serial.print(recordedBuild); else Serial.print(F("none"));
-            Serial.println(F(") — reformatting LittleFS"));
+            BLINKY_SERIAL.print(F("[FRESH-BUILD] firmware build "));
+            BLINKY_SERIAL.print(FIRMWARE_BUILD);
+            BLINKY_SERIAL.print(F(" first boot (prev marker="));
+            if (haveMarker) BLINKY_SERIAL.print(recordedBuild); else BLINKY_SERIAL.print(F("none"));
+            BLINKY_SERIAL.println(F(") — reformatting LittleFS"));
 
             // 1. Snapshot the current /config.bin (if any) so we can
             //    restore device identity after the format. We read into
@@ -198,9 +198,9 @@ void ConfigBackend::begin() {
             //    but the next reboot retries (marker unwritten).
             bool formatOk = InternalFS.format();
             if (!formatOk) {
-                Serial.println(F("[FRESH-BUILD] InternalFS.format() FAILED — proceeding without reformat"));
+                BLINKY_SERIAL.println(F("[FRESH-BUILD] InternalFS.format() FAILED — proceeding without reformat"));
             } else {
-                Serial.println(F("[FRESH-BUILD] LittleFS reformatted"));
+                BLINKY_SERIAL.println(F("[FRESH-BUILD] LittleFS reformatted"));
             }
 
             // Refresh configFile pointer's mount association after
@@ -229,12 +229,12 @@ void ConfigBackend::begin() {
                     // The exact bytes read: the same file (its CRC is how the
                     // settings journal knows /config.bin is still its copy).
                     if (wrote == snapshotBytes) {
-                        Serial.println(F("[FRESH-BUILD] /config.bin restored from snapshot"));
+                        BLINKY_SERIAL.println(F("[FRESH-BUILD] /config.bin restored from snapshot"));
                     } else {
-                        Serial.println(F("[FRESH-BUILD] /config.bin restore short-write; device will boot to safe mode"));
+                        BLINKY_SERIAL.println(F("[FRESH-BUILD] /config.bin restore short-write; device will boot to safe mode"));
                     }
                 } else {
-                    Serial.println(F("[FRESH-BUILD] /config.bin restore open failed; device will boot to safe mode"));
+                    BLINKY_SERIAL.println(F("[FRESH-BUILD] /config.bin restore open failed; device will boot to safe mode"));
                 }
             }
 
@@ -244,9 +244,9 @@ void ConfigBackend::begin() {
             //    /config.bin, so we never lose state if interrupted
             //    between steps 1-3 and now.
             if (writeFwBuildMarker(FIRMWARE_BUILD)) {
-                Serial.println(F("[FRESH-BUILD] marker updated; fresh-build path complete"));
+                BLINKY_SERIAL.println(F("[FRESH-BUILD] marker updated; fresh-build path complete"));
             } else {
-                Serial.println(F("[FRESH-BUILD] marker write FAILED — next boot will repeat the fresh-build path"));
+                BLINKY_SERIAL.println(F("[FRESH-BUILD] marker write FAILED — next boot will repeat the fresh-build path"));
             }
         }
     }

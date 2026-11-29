@@ -78,15 +78,15 @@ bool DeviceConfigLoader::loadFromFlash(const ConfigStorage& storage, DeviceConfi
     outConfig.input = input;
 
     if (SerialConsole::getGlobalLogLevel() >= LogLevel::INFO) {
-        Serial.print(F("[INFO] Loaded device: "));
-        Serial.print(stored.deviceName);
-        Serial.print(F(" ("));
-        Serial.print(stored.ledWidth);
-        Serial.print(F("x"));
-        Serial.print(stored.ledHeight);
-        Serial.print(F(" = "));
-        Serial.print(stored.ledWidth * stored.ledHeight);
-        Serial.println(F(" LEDs)"));
+        BLINKY_SERIAL.print(F("[INFO] Loaded device: "));
+        BLINKY_SERIAL.print(stored.deviceName);
+        BLINKY_SERIAL.print(F(" ("));
+        BLINKY_SERIAL.print(stored.ledWidth);
+        BLINKY_SERIAL.print(F("x"));
+        BLINKY_SERIAL.print(stored.ledHeight);
+        BLINKY_SERIAL.print(F(" = "));
+        BLINKY_SERIAL.print(stored.ledWidth * stored.ledHeight);
+        BLINKY_SERIAL.println(F(" LEDs)"));
     }
 
     return true;
