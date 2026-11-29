@@ -5,6 +5,7 @@
 #include "../../hal/interfaces/ILedStrip.h"
 #include "../../audio/LoopMetrics.h"
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
+#include "../rt/Tasks.h"            // the transmit task's row: rt::TaskId::LedTx
 
 /**
  * StagedFrameStrip — the platform-neutral half of a WS2812B driver whose show() never waits
@@ -16,8 +17,9 @@
  *   staged_  3 B/LED  the newest frame handed off by show(), waiting for the wire
  *   - show() copies pixels_ into staged_ under the back end's frame lock and wakes the
  *     transmit task; it never waits on the wire.
- *   - The transmit task (one for every strip, above the loop) starts the staged frame the
- *     moment the wire is idle; the wire's done interrupt wakes it. A newer show() before
+ *   - The transmit task (one for every strip, above the loop; `ledtx` in core/rt/TaskTable.h)
+ *     starts the staged frame the moment the wire is idle; the wire's done interrupt wakes
+ *     it. A newer show() before
  *     then replaces the waiting frame: latest wins, so the wire always carries the freshest
  *     render, back to back, and no frame is ever held for the loop. The replaced frame is
  *     counted (`ledSuperseded`), and so is each started frame (`ledFps`).
@@ -30,7 +32,6 @@
  *   static const __FlashStringHelper* name();       for log lines
  *   static uint8_t* allocFrame(uint32_t bytes);    zeroed, or nullptr
  *   static void freeFrame(uint8_t* p);
- *   static bool createTxTask(TaskFunction_t, TaskHandle_t*);
  *   bool wireBufferReady() const;                    its own buffer was allocated
  *   void frameLock() const / frameUnlock() const;    show() and lastStarted() vs the task
  *   void serviceLock() / serviceUnlock();           the task's claim of staged_
@@ -197,7 +198,7 @@ protected:
     // begin(): the one transmit task for every strip, created by the first.
     bool ensureTxTask() {
         if (txTask_) return true;
-        if (!Wire::createTxTask(txTaskMain, &txTask_)) {
+        if (!rt::start<rt::TaskId::LedTx>(txTaskMain, nullptr, &txTask_)) {
             txTask_ = nullptr;
             BLINKY_SERIAL.print(F("[ERROR] "));
             BLINKY_SERIAL.print(Wire::name());

@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <string.h>
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
+#include "../rt/Tasks.h"            // the writer's row: rt::TaskId::ConfigWriter
 
 /**
  * ConfigStore — how the settings record reaches flash, written once for both platforms
@@ -29,7 +30,7 @@
  *   bool write(const uint8_t* d, size_t n);         the record now, on the calling task; logs on failure
  *   bool prepare(const uint8_t* d, size_t n);       boot: true when flash now holds exactly d
  *   void beforeReset();                             a reset follows
- *   bool startWriterTask(TaskFunction_t, void* arg, TaskHandle_t* out);   below the loop
+ * The writer task is `cfgw` in core/rt/TaskTable.h (below the loop, the backend's stack).
  */
 template <class Backend, size_t N>
 class ConfigStore {
@@ -51,7 +52,7 @@ public:
         writerWake_ = xSemaphoreCreateBinary();
         TaskHandle_t h = nullptr;
         if (stateMutex_ == nullptr || writeMutex_ == nullptr || writerWake_ == nullptr ||
-            !Backend::startWriterTask(writerMain, this, &h)) {
+            !rt::start<rt::TaskId::ConfigWriter>(writerMain, this, &h)) {
             BLINKY_SERIAL.println(F("[FALLBACK] config writer task not started: saves will stall the loop (#191)"));
             writerTask_ = nullptr;
             return;
