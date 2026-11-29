@@ -43,9 +43,7 @@
 #include "types/Version.h"           // Version information from repository
 #include "hal/DefaultHal.h"          // HAL singleton instances
 #include "audio/LoopMetrics.h"       // Main-loop fps + frame-time observability (#137)
-#include "hal/hardware/NeoPixelLedStrip.h"  // LED strip wrapper (Adafruit)
-#include "hal/hardware/Nrf52PwmLedStrip.h"  // Async PWM driver (nRF52840)
-#include "hal/hardware/CompositeLedStrip.h"  // Two-strand composite LED strip
+#include "core/led/LedFactory.h"           // single / two-strand LED strip construction
 #include "config/DeviceConfigLoader.h"       // Runtime device config loading
 #include "devices/TestChipConfig.h"           // Fallback config for unconfigured chips
 #include "hal/Uf2BootloaderOverride.h"       // Fix 1200-baud touch → UF2 mode (not serial DFU)
@@ -53,10 +51,6 @@
 #include "hal/RebootFrequencyCounter.h"      // Flash-backed crash-loop detector (survives power cycles)
 #include "audio/FakeAudio.h"                 // Synthetic audio for visual design/debug
 #include "audio/AudioTracker.h"              // Simplified ACF+Comb+PLL tracker (v74)
-
-#ifdef BLINKY_PLATFORM_ESP32S3
-#include "hal/hardware/Esp32RmtLedStrip.h"  // Async RMT driver (ESP32-S3)
-#endif
 
 // Runtime Device Configuration (v28+)
 // Device config is now loaded from flash at boot time instead of compile-time selection.
@@ -76,9 +70,7 @@ bool validDeviceConfig = false;  // Is device configured and ready?
 LEDMapper ledMapper;
 
 // Hardware abstraction layer for testability
-// Use pointers to avoid static initialization order fiasco
-// Adafruit_NeoPixel allocates memory in constructor - unsafe at global scope
-Adafruit_NeoPixel* neoPixelStrip = nullptr;
+// A pointer, built in setup() (static initialization order fiasco)
 ILedStrip* leds = nullptr;
 // Set true when a multi-strand config (ledPin2 != 0) was requested but
 // the multi-strand alloc failed and we fell back to single-strand on
@@ -183,7 +175,6 @@ void cleanup() {
   delete battery;    battery = nullptr;
   delete audioController; audioController = nullptr;
   delete leds;       leds = nullptr;
-  delete neoPixelStrip; neoPixelStrip = nullptr;
 }
 
 /**
@@ -345,153 +336,22 @@ void setup() {
   if (validDeviceConfig) {
     Serial.println(F("\n=== Initializing LED System ==="));
 
-    // Initialize LED strip (must be done in setup, not global scope)
-    uint16_t numLeds = config.matrix.width * config.matrix.height;
-#ifdef BLINKY_PLATFORM_NRF52840
-    // nRF52840: always use the PWM + EasyDMA driver. RGB-only (no RGBW). show()
-    // never waits on the wire (~30 µs/LED: 1.9 ms at 64 LEDs, ~30 ms at 1024):
-    // a frame starts at once when the wire is idle, else it waits in a staged
-    // copy and a transmit task starts it at SEQEND, the newest frame winning
-    // (#14, Nrf52PwmLedStrip.h). Pre-allocated buffers, no per-frame malloc.
-    //
-    // Verified at 1 LED on b157 fleet test chips (boot, audio loop healthy,
-    // post-boot overrun rate ~0/sec). PWM timing math is count-independent
-    // (each LED is 24 PWM values @ 800 KHz), so 8-16 LED bench setups use
-    // the same code path with no count-dependent thresholds. The hard upper
-    // bound is 1365 LEDs (PWM SEQ[n].CNT 15-bit limit, enforced in begin()).
-    //
-    // Multi-strand: when ledPin2 is non-zero, split the pixel buffer evenly
-    // across two physical strands, each driven by its own PWM peripheral.
-    // CompositeLedStrip dispatches pixel writes (0..N/2-1 → strand 1 on
-    // ledPin; N/2..N-1 → strand 2 on ledPin2) and the renderer sees one
-    // logical strip of N pixels.
-    //
-    // Each Nrf52PwmLedStrip grabs a free PWM via findFreePwm() — nRF52840
-    // has 4 PWM peripherals so a 2-strand config has plenty of headroom.
-    // The two DMAs run concurrently, so a frame's wire time halves.
-    //
-    // Recovery if this path crashes mid-init (the failure mode cart-inner-
-    // old hit on 2026-05-14): RebootFrequencyCounter trips after 5 rapid
-    // reboots → quarantineDeviceConfig() invalidates the offending config →
-    // next boot enters safeMode (no app crash) → operator re-uploads a
-    // corrected config. See feedback_validate_on_recoverable_first.md and
-    // ConfigStorage::quarantineDeviceConfig().
-    bool useComposite = false;
-    if (config.matrix.ledPin2 != 0 && (numLeds % 2 == 0)) {
-      const uint16_t halfLeds = numLeds / 2;
-      Serial.print(F("[INFO] Multi-strand init: "));
-      Serial.print(halfLeds);
-      Serial.print(F(" LEDs on pin D"));
-      Serial.print(config.matrix.ledPin);
-      Serial.print(F(" + "));
-      Serial.print(halfLeds);
-      Serial.print(F(" LEDs on pin D"));
-      Serial.println(config.matrix.ledPin2);
-
-      Serial.println(F("[DEBUG]   alloc strand 1..."));
-      auto* s1 = new(std::nothrow) Nrf52PwmLedStrip(halfLeds, config.matrix.ledPin, config.matrix.ledType);
-      Serial.print(F("[DEBUG]   strand 1 alloc: ptr="));
-      Serial.print((uintptr_t)s1, HEX);
-      Serial.print(F(" valid="));
-      Serial.println(s1 && s1->isValid() ? F("yes") : F("no"));
-
-      Serial.println(F("[DEBUG]   alloc strand 2..."));
-      auto* s2 = new(std::nothrow) Nrf52PwmLedStrip(halfLeds, config.matrix.ledPin2, config.matrix.ledType);
-      Serial.print(F("[DEBUG]   strand 2 alloc: ptr="));
-      Serial.print((uintptr_t)s2, HEX);
-      Serial.print(F(" valid="));
-      Serial.println(s2 && s2->isValid() ? F("yes") : F("no"));
-
-      if (s1 && s1->isValid() && s2 && s2->isValid()) {
-        Serial.println(F("[DEBUG]   wrap in CompositeLedStrip..."));
-        auto* composite = new(std::nothrow) CompositeLedStrip(s1, s2);
-        if (composite) {
-          leds = composite;
-          useComposite = true;
-          Serial.println(F("[INFO]   composite wrap OK"));
-        } else {
-          Serial.println(F("[ERROR] CompositeLedStrip alloc failed — falling back to single-strand"));
-          delete s1;
-          delete s2;
-          ledModeDegraded = true;
-        }
-      } else {
-        Serial.println(F("[ERROR] strand alloc/validity failed — falling back to single-strand"));
-        delete s1;
-        delete s2;
-        ledModeDegraded = true;
-      }
-    }
-    if (!useComposite) {
-      auto* asyncStrip = new(std::nothrow) Nrf52PwmLedStrip(numLeds, config.matrix.ledPin, config.matrix.ledType);
-      leds = asyncStrip;  // Assign before validity check so cleanup() can free it
-      if (!asyncStrip || !asyncStrip->isValid()) {
-        haltWithError(F("ERROR: Async LED strip allocation failed"));
-      }
-      Serial.print(F("[INFO] LED driver: Nrf52PwmLedStrip (async, "));
-      Serial.print(numLeds);
-      Serial.println(F(" LEDs"));
-      if (ledModeDegraded) {
-        Serial.println(F(", DEGRADED — multi-strand requested but fell back to single)"));
-      } else {
-        Serial.println(F(")"));
-      }
-    }
-#elif defined(BLINKY_PLATFORM_ESP32S3)
-    // ESP32-S3: the RMT driver, the counterpart of the nRF52840's PWM + EasyDMA one:
-    // show() hands the frame to a transmit task and never waits on the wire
-    // (Esp32RmtLedStrip.h). ledPin / ledPin2 are GPIO numbers here (D0 = GPIO1).
-    // Two strands split the pixels evenly, as on the nRF52840.
-    bool useComposite = false;
-    if (config.matrix.ledPin2 != 0 && (numLeds % 2 == 0)) {
-      const uint16_t halfLeds = numLeds / 2;
-      Serial.print(F("[INFO] Multi-strand init: "));
-      Serial.print(halfLeds);
-      Serial.print(F(" LEDs on GPIO"));
-      Serial.print(config.matrix.ledPin);
-      Serial.print(F(" + "));
-      Serial.print(halfLeds);
-      Serial.print(F(" LEDs on GPIO"));
-      Serial.println(config.matrix.ledPin2);
-      auto* s1 = new(std::nothrow) Esp32RmtLedStrip(halfLeds, config.matrix.ledPin, config.matrix.ledType);
-      auto* s2 = new(std::nothrow) Esp32RmtLedStrip(halfLeds, config.matrix.ledPin2, config.matrix.ledType);
-      CompositeLedStrip* composite = nullptr;
-      if (s1 && s1->isValid() && s2 && s2->isValid()) {
-        composite = new(std::nothrow) CompositeLedStrip(s1, s2);
-      }
-      if (composite) {
-        leds = composite;
-        useComposite = true;
-      } else {
-        Serial.println(F("[ERROR] multi-strand alloc/validity failed — falling back to single-strand"));
-        delete s1;
-        delete s2;
-        ledModeDegraded = true;
-      }
-    }
-    if (!useComposite) {
-      auto* rmtStrip = new(std::nothrow) Esp32RmtLedStrip(numLeds, config.matrix.ledPin, config.matrix.ledType);
-      leds = rmtStrip;  // Assign before validity check so cleanup() can free it
-      if (!rmtStrip || !rmtStrip->isValid()) {
-        haltWithError(F("ERROR: RMT LED strip allocation failed"));
-      }
-      Serial.print(F("[INFO] LED driver: Esp32RmtLedStrip (async, "));
-      Serial.print(numLeds);
-      Serial.println(ledModeDegraded ? F(" LEDs, DEGRADED — multi-strand requested but fell back to single)")
-                                     : F(" LEDs)"));
-    }
-#else
-    // Non-nRF52840 platforms: Adafruit NeoPixel (blocking bit-bang)
-    neoPixelStrip = new(std::nothrow) Adafruit_NeoPixel(
-        numLeds, config.matrix.ledPin, config.matrix.ledType);
-    if (!neoPixelStrip) {
-      haltWithError(F("ERROR: NeoPixel allocation failed"));
-    }
-    leds = new(std::nothrow) NeoPixelLedStrip(*neoPixelStrip);
+    // Initialize LED strip (must be done in setup, not global scope).
+    // The platform's StagedFrameStrip back end (core/led/): Nrf52PwmLedStrip (PWM +
+    // EasyDMA, Arduino pin numbers) or Esp32RmtLedStrip (RMT, GPIO numbers: D0 = GPIO1).
+    // RGB-only. show() never waits on the wire (~30 us/LED: 1.9 ms at 64 LEDs, ~30 ms at
+    // 1024): a frame starts at once when the wire is idle, else it waits in a staged copy
+    // and the transmit task starts it when the wire frees, the newest frame winning (#14).
+    // Pre-allocated buffers, no per-frame malloc. The nRF52840's hard upper bound is 1365
+    // LEDs (PWM SEQ[n].CNT 15-bit limit, enforced in begin()). ledPin2 != 0 splits the
+    // pixels across two strands (LedFactory.h, which also covers the fallback and the
+    // crash-loop recovery for a config that crashes this path).
+    const uint16_t numLeds = config.matrix.width * config.matrix.height;
+    leds = LedFactory::create<PlatformLedStrip>(numLeds, config.matrix.ledPin, config.matrix.ledPin2,
+                                                config.matrix.ledType, ledModeDegraded);
     if (!leds) {
-      haltWithError(F("ERROR: LED strip wrapper allocation failed"));
+      haltWithError(F("ERROR: LED strip allocation failed"));
     }
-#endif
     leds->begin();
     leds->setBrightness(min((int)config.matrix.brightness, 255));
     leds->show();

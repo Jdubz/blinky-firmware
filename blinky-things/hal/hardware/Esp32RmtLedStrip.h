@@ -3,39 +3,41 @@
 
 #ifdef BLINKY_PLATFORM_ESP32S3
 
-#include "../interfaces/ILedStrip.h"
+#include "../../core/led/StagedFrameStrip.h"
 #include <Arduino.h>
 #include <driver/rmt_tx.h>
+#include <esp_heap_caps.h>
+#include <string.h>
 
 /**
- * Esp32RmtLedStrip — WS2812B driver on the ESP32-S3's RMT peripheral. show() never waits
- * on the wire: the ESP32-S3 counterpart of Nrf52PwmLedStrip (#14), same contract.
+ * Esp32RmtLedStrip — the ESP32-S3's wire back end for StagedFrameStrip (core/led/): WS2812B on
+ * the RMT peripheral. show() never waits on the wire; the frames, latest-wins, the transmit
+ * task and the counters are StagedFrameStrip's, as on the nRF52840 (#14).
  *
- * The wire time is the same 30 us per LED (1.25 us per bit), and the loop must not wait on
- * it. The RMT encodes the frame from a byte buffer in hardware time; a bytes encoder turns
- * each bit into a high/low symbol pair and a copy encoder appends the 300 us latch, so the
- * transaction-done interrupt marks a latched frame (as SEQEND does on the nRF52840).
+ * The wire time is the same 30 us per LED (1.25 us per bit). The RMT encodes the frame from
+ * a byte buffer in hardware time; a bytes encoder turns each bit into a high/low symbol pair
+ * and a copy encoder appends the 300 us latch, so the transaction-done interrupt marks a
+ * latched frame (as SEQEND does on the nRF52840).
  *
  * Buffers (3 B/LED each, internal RAM, allocated once):
- *   pixels_  the render target (setPixelColor), owned by the loop
- *   staged_  the newest frame handed off by show(), waiting for the wire
- *   wire_    the frame the RMT is reading (a transaction reads its buffer until done)
+ *   pixels_, staged_  StagedFrameStrip's
+ *   wire_             the frame the RMT is reading (a transaction reads its buffer until done)
  *
- * show() copies pixels_ into staged_ under a spinlock and notifies the transmit task. That
- * task (above the loop, on the loop's core) starts staged_ at once when the wire is idle,
- * else the frame waits; the done interrupt notifies the task, which starts the newest
- * waiting frame (latest wins; a replaced frame counts as `ledSuperseded`). With the DMA
- * back end (one RMT TX channel on the S3 has it) the encoder refills the RMT memory in
- * larger blocks, so a late interrupt is less likely to stretch a bit; the second strand of
- * a two-strand config runs without DMA.
+ * Locks: one spinlock per strip guards the frame state against the transmit task (above the
+ * loop, on the loop's core) and the done interrupt. With the DMA back end (one RMT TX channel
+ * on the S3 has it) the encoder refills the RMT memory in larger blocks, so a late interrupt
+ * is less likely to stretch a bit; the second strand of a two-strand config runs without DMA.
  *
  * `pin` is a GPIO number (on the XIAO ESP32-S3, D0 = GPIO1), unlike the nRF52840's
  * Arduino pin numbers. `ledType` is Adafruit_NeoPixel's NEO_* color order, RGB only.
  *
- * WS2812B timing at a 10 MHz RMT resolution: T0H 0.4 us / T0L 0.85 us, T1H 0.8 us /
- * T1L 0.45 us (datasheet: +-150 ns), latch 300 us (WS2812B-V5 / SK6812 worst case).
+ * WS2812B timing at a 10 MHz RMT resolution: T0H 0.4 us / T0L 0.8 us, T1H 0.8 us /
+ * T1L 0.4 us (datasheet: +-150 ns), latch 300 us (WS2812B-V5 / SK6812 worst case).
  */
-class Esp32RmtLedStrip : public ILedStrip {
+class Esp32RmtLedStrip : public StagedFrameStrip<Esp32RmtLedStrip, 4> {  // 4 RMT TX channels
+    using Base = StagedFrameStrip<Esp32RmtLedStrip, 4>;
+    friend Base;
+
 public:
     Esp32RmtLedStrip(uint16_t numPixels, int16_t pin, uint32_t ledType = 82);
     ~Esp32RmtLedStrip() override;
@@ -43,72 +45,45 @@ public:
     Esp32RmtLedStrip(const Esp32RmtLedStrip&) = delete;
     Esp32RmtLedStrip& operator=(const Esp32RmtLedStrip&) = delete;
 
-    // ILedStrip interface
     void begin() override;
-    void show() override;
-    void setPixelColor(uint16_t index, uint8_t r, uint8_t g, uint8_t b) override;
-    void setPixelColor(uint16_t index, uint32_t color) override;
-    void clear() override;
-    void setBrightness(uint8_t brightness) override;
-    uint8_t getBrightness() const override;
-    uint16_t numPixels() const override;
-    uint32_t Color(uint8_t r, uint8_t g, uint8_t b) const override;
-    uint32_t framesHanded() const override { return handedSeq_; }
-    void lastStarted(uint32_t& seq, uint32_t& startMs) const override;
 
-    bool isValid() const { return pixels_ != nullptr && staged_ != nullptr && wire_ != nullptr; }
-    bool isBegun() const { return begun_; }
-
-    /// The transmit task's minimum free stack ever, in bytes (0 before the first begin()).
-    static uint32_t txStackFreeBytes();
-
-    /// Frames rmt_transmit() refused since boot, all strips (json info ledTxErrors). Each
-    /// is a frame that never reached the wire.
-    static uint32_t txErrors() { return txErrors_; }
+    static const __FlashStringHelper* name() { return F("Esp32RmtLedStrip"); }
+    static const __FlashStringHelper* pinLabel() { return F("GPIO"); }
 
 private:
     static constexpr uint32_t RMT_RESOLUTION_HZ = 10000000;  // 0.1 us ticks
     static constexpr uint32_t RESET_US = 300;
-    static constexpr int MAX_STRIPS = 4;                       // RMT TX channels on the S3
 
-    static void txTaskMain(void*);
+    // StagedFrameStrip back end
+    static uint8_t* allocFrame(uint32_t bytes) {
+        auto* p = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        if (p) memset(p, 0, bytes);
+        return p;
+    }
+    static void freeFrame(uint8_t* p) { heap_caps_free(p); }
+    static bool createTxTask(TaskFunction_t fn, TaskHandle_t* out) {
+        // Above the loop task (priority 1), on the loop's core, so a waiting frame starts as
+        // soon as the wire frees, not when the loop yields. Stack in bytes.
+        return xTaskCreatePinnedToCore(fn, "ledtx", 3072, nullptr, 2, out, ARDUINO_RUNNING_CORE) == pdPASS;
+    }
+    bool wireBufferReady() const { return wire_ != nullptr; }
+    void frameLock() const { portENTER_CRITICAL(&lock_); }
+    void frameUnlock() const { portEXIT_CRITICAL(&lock_); }
+    void serviceLock() { portENTER_CRITICAL(&lock_); }
+    void serviceUnlock() { portEXIT_CRITICAL(&lock_); }
+    void isrLock() { portENTER_CRITICAL_ISR(&lock_); }
+    void isrUnlock() { portEXIT_CRITICAL_ISR(&lock_); }
+    void captureStaged() { memcpy(wire_, staged_, (uint32_t)numPixels_ * 3); }  // the RMT finished reading wire_
+    int startWire();
+
     static bool onTransDone(rmt_channel_handle_t, const rmt_tx_done_event_data_t*, void* ctx);
-    void serviceFromTask();
 
-    uint16_t numPixels_;
-    int16_t pin_;
-    uint8_t brightness_;
-    uint8_t rOffset_;
-    uint8_t gOffset_;
-    uint8_t bOffset_;
-
-    uint8_t* pixels_;
-    uint8_t* staged_;
     uint8_t* wire_;
-
     rmt_channel_handle_t chan_;
     rmt_encoder_handle_t encoder_;
+    int8_t slot_;
     bool dma_;
-    bool begun_;
-    bool metricsOwner_;
-
-    // Shared between the loop (show), the transmit task and the done interrupt, under lock_.
-    portMUX_TYPE lock_;
-    volatile bool onWire_;
-    volatile bool stagedFresh_;
-    volatile uint32_t handedSeq_;
-    volatile uint32_t stagedSeq_;
-    volatile uint32_t startedSeq_;
-    volatile uint32_t startedMs_;
-
-    static Esp32RmtLedStrip* volatile strips_[MAX_STRIPS];
-    static TaskHandle_t txTask_;
-
-    // Transmit failures: counted on the transmit task (it never prints: a write into
-    // SerialOut can wait for ring room and hold the wire), logged by show() on the loop.
-    static volatile uint32_t txErrors_;
-    static volatile int lastTxErr_;
-    static uint32_t txErrorsReported_;
+    mutable portMUX_TYPE lock_;
 };
 
 #endif // BLINKY_PLATFORM_ESP32S3

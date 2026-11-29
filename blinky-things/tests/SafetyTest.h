@@ -57,8 +57,6 @@ namespace SafetyTest {
         return true;
     }
 
->>>
-
     /**
      * Test heap allocation works correctly
      */
