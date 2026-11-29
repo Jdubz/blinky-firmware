@@ -54,7 +54,7 @@ Before any public page or nearby Bluetooth central could reach that path, it had
 - **Owners need no key.** Their devices carry only the public key.
 - **Only gated releases are signed.** Every device installs a validly signed newer build, so the signature is what makes a build installable everywhere. Candidates are never signed. `release_promote.py` dispatches `sign-release.yml`, which refuses without a passing bench-gate record for exactly that version. It attaches `.bin` + `.otam` and updates `manifest.json`. Promotion then re-verifies the signature itself before tagging the release stable.
 - **Rotation.** Ship, signed with the old key, a firmware whose `OtaKeys.h` carries the new public key.
-- **Bench key.** `scripts/build.sh --dev --ota-bench-key` builds firmware that trusts the bench key (private half in `~/.blinky/ota-bench-key.pem` on the bench machine, the test box). Release builds can't carry it: `OtaKeys.h` `static_assert`s a `-dev-` version. It's for testing the path on a test device without ever signing a dev build with the release key.
+- **Bench key.** `scripts/build.sh --dev --ota-bench-key` builds firmware that trusts the bench key (its private half is on the test box). Release builds can't carry it: `OtaKeys.h` `static_assert`s a `-dev-` version. It's for testing the path on a test device without ever signing a dev build with the release key.
 
 ### What still bypasses signing
 

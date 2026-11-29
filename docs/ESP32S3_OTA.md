@@ -1,6 +1,6 @@
 # Signed OTA on the ESP32-S3
 
-**Status:** design and implementation, 2026-11-28. The ESP32-S3 takes signed updates the way the nRF52840 fleet does: same manifest, same key, same `ota` commands, over the NUS link or USB serial. References: the nRF52840 path (`blinky-things/ota/`, `docs/WEB_FLASHER.md` "Signed OTA"), and ESP-IDF's [OTA API](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-reference/system/ota.html) and its app rollback.
+**Status:** implemented 2026-11-28; a signed update proven end to end on the test box 2026-11-29 ("Bench test" below). b247 is the first stable release signed for the S3. The ESP32-S3 takes signed updates the way the nRF52840 fleet does: same manifest, same key, same `ota` commands, over the NUS link or USB serial. References: the nRF52840 path (`blinky-things/ota/`, `docs/WEB_FLASHER.md` "Signed OTA"), and ESP-IDF's [OTA API](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-reference/system/ota.html) and its app rollback.
 
 ## What stays the same
 
@@ -48,4 +48,4 @@ Proven on the test box's ESP32-S3 on 2026-11-29: a full signed update, b211 to b
 
 ## Not in scope
 
-Flash auto-suspend (frames dropping during an update is accepted for now; investigating it is low on the roadmap, `docs/NEXTGEN_ESP32S3_PLAN.md` risks), and an S3 bench gate before signing (the S3 is informational in staging; the nRF52840 gate signs the release for both chips).
+Flash auto-suspend (frames dropping during an update is accepted for now; investigating it is low on the roadmap, `docs/NEXTGEN_ESP32S3_PLAN.md` risks), and a separate S3 bench gate before signing (the S3's hardware checks are in the staging report that Promote records, but `release_gate.py` and the box's quality suite run on the nRF52840 only).
