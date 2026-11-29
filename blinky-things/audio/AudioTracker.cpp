@@ -135,6 +135,7 @@ const AudioControl& AudioTracker::update(float dt) {
     // Per-update aggregates: update() may process 0..N spectral frames.
     lastPulseStrength_ = 0.0f;
     framesThisUpdate_ = 0;
+    onsetsThisUpdate_ = 0;
 
     // 2. Drain the PDM ring, processing EVERY spectral frame exactly once.
     //
@@ -156,6 +157,8 @@ const AudioControl& AudioTracker::update(float dt) {
     // A full mic ring holds this many frames; draining that many per call
     // means a stall never leaves backlog that would later overrun.
     constexpr int MAX_DRAIN_ITERS = 8;
+    // cppcheck-suppress knownConditionTrueFalse  // a compile-time check: true is the point
+    static_assert(MAX_ONSETS_PER_UPDATE >= MAX_DRAIN_ITERS, "one onset per frame: the onset list must hold a whole update");
     // Drain only the samples already waiting when update() starts. Samples
     // that arrive while we process (one NN inference is ~12 ms, close to the
     // 16 ms frame period) wait for the next update(). Chasing them was the
@@ -255,7 +258,14 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     float pulse = pickOnset(ev, params);
     lastFramePulse_ = pulse;
     if (pulse > lastPulseStrength_) lastPulseStrength_ = pulse;
-    if (pulse > 0.0f) onsetCountInWindow_++;  // onset density counts detected onsets
+    if (pulse > 0.0f) {
+        onsetCountInWindow_++;  // onset density counts detected onsets
+        // At most one onset per frame and MAX_DRAIN_ITERS frames per update() (static_assert
+        // in update()), so the list can't overflow.
+        BLINKY_ASSERT_ONCE(onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE,
+            "AudioTracker: more onsets in one update() than its frame budget (onset dropped)");
+        if (onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE) updateOnsets_[onsetsThisUpdate_++] = pulse;
+    }
 
     // --- Rhythm buffers ---
     // Bass-only flux for ACF period detection — isolates kick energy.
@@ -1644,9 +1654,7 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
     // level and silenced real music.
 
     // Smolder: hash-based deterministic noise (0.12-0.20) for baseline activity.
-    uint32_t h = nowMs;
-    h ^= h >> 16; h *= 0x45d9f3bU; h ^= h >> 16;
-    float smolder = 0.12f + 0.08f * (h & 0xFF) * (1.0f / 255.0f);
+    const float smolder = AudioControl::smolderEnergy(nowMs);
     control_.energy = clampf(max(weightedEnergy, smolder), 0.0f, 1.0f);
     control_.level = clampf(mic_.getLevel(), 0.0f, 1.0f);
 

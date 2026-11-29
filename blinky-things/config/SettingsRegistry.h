@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <string.h>
 
 /**
  * SettingsRegistry - Unified settings management for serial console
@@ -54,6 +55,15 @@ struct Setting {
     float maxVal;               // Maximum allowed value
     SettingCallback onChange;   // Optional callback when value changes
     bool persistent;            // Whether to include in save/load
+    bool listenerOwned;         // The audio listener owns the value (set by registerSetting)
+};
+
+// How the registry reaches values the audio listener owns (core/audio/SettingsMailbox): a
+// write is applied at the listener's frame boundary, and a display shows a write still
+// waiting there. bytes is the value's size (1, 2 or 4); bits holds it in its low bytes.
+struct ListenerSettingsPort {
+    bool (*write)(void* ptr, uint8_t bytes, uint32_t bits);  // false: not accepted (mailbox full)
+    bool (*peek)(const void* ptr, uint8_t bytes, uint32_t& bits);
 };
 
 class SettingsRegistry {
@@ -104,6 +114,12 @@ public:
     // Output stream (defaults to Serial, can be set to tee for BLE NUS)
     void setOutput(Print* out) { out_ = out ? out : &Serial; }
 
+    // Settings registered between these two are the audio listener's: their writes go through
+    // the port (set first; registering one without it is an error).
+    void setListenerPort(const ListenerSettingsPort* port) { listenerPort_ = port; }
+    void beginListenerOwned();
+    void endListenerOwned() { listenerOwnedNext_ = false; }
+
     // Utility
     Setting* findSetting(const char* name);
     uint8_t getSettingCount() const { return numSettings_; }
@@ -116,9 +132,23 @@ private:
     Setting settings_[MAX_SETTINGS];
     uint8_t numSettings_;
     Print* out_ = &Serial;
+    const ListenerSettingsPort* listenerPort_ = nullptr;
+    bool listenerOwnedNext_ = false;
 
     bool registerSetting(const Setting& setting);
-    bool setValue(Setting* s, const char* valueStr);
+    enum class SetResult : uint8_t { Ok, Invalid, Refused };
+    SetResult setValue(Setting* s, const char* valueStr);
+    // The value's size, its current bits (a listener-owned setting's pending write first), and
+    // storing new bits (through the listener's mailbox when it owns the value).
+    static uint8_t valueBytes(SettingType t);
+    uint32_t currentBits(const Setting& s) const;
+    template <typename T> T current(const Setting& s) const {
+        const uint32_t bits = currentBits(s);
+        T v;
+        memcpy(&v, &bits, sizeof(T));
+        return v;
+    }
+    bool storeBits(const Setting& s, uint32_t bits);
     void printSettingValue(const Setting& s);
     void printSettingHelp(const Setting& s);
     void printSettingJson(const Setting& s);  // Helper for JSON output (DRY)

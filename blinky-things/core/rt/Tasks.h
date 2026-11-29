@@ -59,8 +59,8 @@ struct TaskSpec {
 }  // namespace rt
 
 #define BLINKY_RT_TASKS_TYPES 1
+#include "../../hal/TaskHal.h"  // first: the table reads platform::TaskHal::kAudioMode
 #include "TaskTable.h"
-#include "../../hal/TaskHal.h"
 
 namespace rt {
 

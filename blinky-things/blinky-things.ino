@@ -43,6 +43,7 @@
 #include "types/Version.h"           // Version information from repository
 #include "hal/DefaultHal.h"          // HAL singleton instances
 #include "audio/LoopMetrics.h"       // Main-loop fps + frame-time observability (#137)
+#include "core/diag/FrameTiming.h"   // The same frame interval in us (json frametime)
 #include "core/led/LedFactory.h"           // single / two-strand LED strip construction
 #include "config/DeviceConfigLoader.h"       // Runtime device config loading
 #include "devices/TestChipConfig.h"           // Fallback config for unconfigured chips
@@ -51,6 +52,7 @@
 #include "hal/RebootFrequencyCounter.h"      // Flash-backed crash-loop detector (survives power cycles)
 #include "audio/FakeAudio.h"                 // Synthetic audio for visual design/debug
 #include "audio/AudioTracker.h"              // Simplified ACF+Comb+PLL tracker (v74)
+#include "core/audio/AudioListener.h"        // The audio side: settings mailbox, update, AudioBus
 
 // Runtime Device Configuration (v28+)
 // Device config is now loaded from flash at boot time instead of compile-time selection.
@@ -126,7 +128,8 @@ void renderFrame() {
       AudioControl fakeCtrl = fakeAudio.getControl();
       pipeline->render(fakeCtrl);
     } else {
-      const AudioControl& audio = audioController->getControl();
+      // Inline: the tracker's own AudioControl. As a task: the AudioBus snapshot.
+      const AudioControl& audio = audioListener().read(millis());
       pipeline->render(audio);
     }
     const uint32_t showStartUs = micros();
@@ -328,6 +331,7 @@ void setup() {
   } else {
     SerialConsole::logDebug(F("Audio controller initialized"));
   }
+  audioListener().begin(*audioController);
   SafeBootWatchdog::feed();
   // === LED SYSTEM INITIALIZATION (only if valid device config) ===
   if (validDeviceConfig) {
@@ -705,6 +709,7 @@ void loop() {
   // underlying counters are always tracked so any operator can read them.
   // Required for v36-fmax (#136) merge gate: ≥30 fps under typical load.
   LoopMetrics::tick(now);
+  FrameTiming::tick(micros());  // the same interval in us, for `json frametime` (jitter)
   // Heap stats for `json info`, sampled here because on the nRF52840 only the
   // loop task can walk the newlib heap safely. See hal/MemTelemetry.h.
   static uint32_t lastHeapSampleMs = 0;
@@ -753,9 +758,10 @@ void loop() {
   if (dt < Constants::MIN_FRAME_TIME) dt = Constants::MIN_FRAME_TIME;
   lastMs = now;
 
-  // Update unified audio controller (handles mic + rhythm tracking internally)
+  // The audio listener's step: the console's audio changes, the tracker's update (mic +
+  // rhythm tracking), the result to the renderer, the TRANSIENT / NN debug lines.
   if (audioController) {
-    audioController->update(dt);
+    audioListener().step(dt);
   }
 #ifdef BLINKY_PLATFORM_NRF52840
   // Record mode: queue this frame's analysis + periodic status (no-op when idle).
@@ -767,54 +773,6 @@ void loop() {
 
   // Advance fake audio clock when enabled
   fakeAudio.update(dt);
-
-  // Send discrete onset events when debug channel is enabled.
-  // Uses lastPulseStrength (floor-tracking baseline + rising-edge + cooldown)
-  // NOT audio.pulse (continuous envelope for generators — nonzero ~60% of
-  // time during music, which floods the serial port with ~35 events/sec).
-  // Use: "debug transient on" to enable, "debug transient off" to disable
-  if (audioController &&
-      SerialConsole::isDebugChannelEnabled(DebugChannel::TRANSIENT)) {
-    float onsetStrength = audioController->getLastOnsetStrength();
-    if (onsetStrength > 0.0f && !SerialConsole::streamRoom()) {
-      // The host isn't reading: skip this data line whole and count it, as
-      // the stream does (#23), rather than wait for room and stall the loop.
-      SerialConsole::streamLineDropped();
-    } else if (onsetStrength > 0.0f) {
-      // T1.4/T1.5: include gate_mask + spectral feature snapshot at firing
-      // time so offline analysis can classify TPs vs FPs by gate state and
-      // spectral signature without needing persist_raw signal_frame replay.
-      const auto& pf = audioController->getLastPulseFeatures();
-      // One write through the stream's path (#23): a line can't be split,
-      // and the floats skip printf (FixedFloat, same bytes).
-      LineBuffer line(BLINKY_SERIAL);
-      line.print(F("{\"type\":\"TRANSIENT\",\"timestampMs\":"));
-      line.print(now);
-      line.print(F(",\"strength\":"));
-      line.printFloat(onsetStrength, 2);
-      line.print(F(",\"gateMask\":"));
-      line.print((unsigned int)audioController->getLastPulseGateMask());
-      line.print(F(",\"features\":{\"flat\":"));
-      line.printFloat(pf.flatness, 3);
-      line.print(F(",\"rflux\":"));
-      line.printFloat(pf.rawFlux, 3);
-      line.print(F(",\"cent\":"));
-      line.printFloat(pf.centroid, 3);
-      line.print(F(",\"crest\":"));
-      line.printFloat(pf.crest, 3);
-      line.print(F(",\"roll\":"));
-      line.printFloat(pf.rolloff, 3);
-      line.print(F(",\"hfc\":"));
-      line.printFloat(pf.hfc, 3);
-      line.print(F(",\"bassR\":"));
-      line.printFloat(pf.bassRatio, 2);
-      line.print(F(",\"plpP\":"));
-      line.printFloat(pf.plpPulse, 2);
-      line.print(F(",\"plpC\":"));
-      line.printFloat(pf.plpConfidence, 2);
-      line.println(F("}}"));
-    }
-  }
 
   // Track charging-state transitions. Skipped entirely on non-battery
   // devices where `battery` is null — no ADC read, no GPIO poll, no

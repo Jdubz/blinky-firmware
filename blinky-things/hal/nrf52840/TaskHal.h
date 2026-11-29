@@ -15,14 +15,19 @@
  *                      at the idle level share it by blocking.
  *   coreFor(role)      one core: the role is ignored
  *   stackBytes(s)      the nRF52840 column; create() hands FreeRTOS words (StackType_t)
- * The audio listener runs inline in loop() here, so no Listener task exists.
+ * The audio listener runs inline in loop() here (kAudioMode), so no Listener task exists.
  */
 
 #include <Arduino.h>
 
+#ifdef BLINKY_AUDIO_MODE
+#error "BLINKY_AUDIO_MODE is an ESP32-S3 target option: the nRF52840 has one core, audio runs inline"
+#endif
+
 namespace nrf52840 {
 
 struct TaskHal {
+    static constexpr rt::Mode kAudioMode = rt::Mode::InlineInLoop;
     static_assert(rt::kPrioCount == 5, "map the new rt::Prio level here");
     static constexpr UBaseType_t prio(rt::Prio p) {
         return (p == rt::Prio::Background || p == rt::Prio::BelowLoop) ? TASK_PRIO_LOWEST
