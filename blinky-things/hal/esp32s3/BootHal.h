@@ -131,11 +131,6 @@ struct CrashCounter {
         if (!ok) SerialLine::write(BLINKY_SERIAL, "[FALLBACK] RebootFrequencyCounter: NVS write failed");
         return ok;
     }
-
-    // Idle priority, below the loop task; stack in bytes.
-    static bool startClearTask(TaskFunction_t fn) {
-        return xTaskCreate(fn, "rfcc", 4096, nullptr, tskIDLE_PRIORITY, nullptr) == pdPASS;
-    }
 };
 
 // The ROM's download mode is always reachable, so there is no recovery bootloader to enter:

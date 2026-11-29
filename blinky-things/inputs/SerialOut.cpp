@@ -3,6 +3,7 @@
 #if BLINKY_SERIAL_OUT
 
 #include <string.h>
+#include "../core/rt/Tasks.h"  // the drain task's row: rt::TaskId::SerialOut
 
 #ifdef BLINKY_PLATFORM_NRF52840
 #include <class/cdc/cdc_device.h>
@@ -11,16 +12,10 @@
 // when false.
 static inline bool hostAttached() { return tud_cdc_connected(); }
 static inline bool inIsr() { return __get_IPSR() != 0; }
-// Below the loop (TASK_PRIO_LOW); stack in words.
-#define SOUT_TASK_PRIO TASK_PRIO_LOWEST
-#define SOUT_TASK_STACK 384
 #elif defined(BLINKY_PLATFORM_ESP32S3)
 // The host is reading the USB Serial/JTAG port (SOF seen and data taken).
 static inline bool hostAttached() { return HWCDC::isConnected(); }
 static inline bool inIsr() { return xPortInIsrContext(); }
-// Below the loop task (priority 1 on arduino-esp32); stack in bytes.
-#define SOUT_TASK_PRIO tskIDLE_PRIORITY
-#define SOUT_TASK_STACK 3072
 #else
 #error "SerialOut: BLINKY_SERIAL_OUT set for an unhandled platform"
 #endif
@@ -41,10 +36,10 @@ void SerialOut::begin() {
     mutex_ = m;
     space_ = sp;
     TaskHandle_t h = nullptr;
-    // Below the loop (TASK_PRIO_LOW): it runs only while the loop waits
+    // `sout` (core/rt/TaskTable.h), below the loop: it runs only while the loop waits
     // (vTaskDelay each iteration), and the loop preempts it the moment it
     // wakes. It blocks on task notifications, so it costs nothing idle.
-    if (xTaskCreate(drainMain, "sout", SOUT_TASK_STACK, this, SOUT_TASK_PRIO, &h) != pdPASS) {
+    if (!rt::start<rt::TaskId::SerialOut>(drainMain, this, &h)) {
         Serial.println(F("[FALLBACK] SerialOut: drain task not started; USB serial writes stay blocking (#23)"));
         return;
     }
