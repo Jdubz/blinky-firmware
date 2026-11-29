@@ -55,7 +55,11 @@
  *   - with no host attached (DTR low) output is discarded, as before
  *     (Adafruit_USBD_CDC::write() returns 0 then).
  *
- * Before begin() (most of setup()) writes go straight to Serial.
+ * begin() runs right after Serial.begin(), first thing in setup(), so setup()'s lines go
+ * through the ring too (a direct write before it goes straight to Serial). Boot code writes
+ * through BLINKY_SERIAL, never Serial: on the ESP32-S3 a direct HWCDC write waits up to 2 s
+ * while a host keeps the port without reading, and a few dozen of them in setup() tripped
+ * the 15 s task watchdog after every flash (the box's S3, "loopTask (CPU 1)").
  *
  * ESP32-S3 (HWCDC, the USB Serial/JTAG console): the same ring and drain task.
  * HWCDC::write() waits up to 100 ms per chunk, and up to ~2 s in all, while the
@@ -68,7 +72,7 @@ class SerialOut : public Print {
 public:
     static SerialOut& instance();
 
-    // Start the drain task. Call once, late in setup().
+    // Start the drain task. Call once, right after Serial.begin().
     void begin();
 
     size_t write(uint8_t c) override { return write(&c, 1); }
