@@ -237,8 +237,11 @@ static void testThreaded(int writerHz, int readerHz, int seconds) {
     }
     stop.store(true);
     writer.join();
-    // Drain: the last frame accounts for everything published.
-    bus.read(ms());
+    // Drain: the last frame accounts for everything published. This draw counts like any
+    // other: when the writer published onsets after the loop's last draw, it delivers them
+    // (merged into one), and leaving it out of onsetDraws made delivered exceed the draws by
+    // one, intermittently (staging CI, 6a554e6: "delivered 108 vs onset draws 107").
+    if (bus.read(ms()).onset > 0.0f) onsetDraws++;
     const auto& st = bus.stats();
     EXPECT(torn == 0, "%u torn reads", torn);
     EXPECT(st.onsetsDelivered == onsetDraws, "delivered %u vs onset draws %u", st.onsetsDelivered, onsetDraws);
