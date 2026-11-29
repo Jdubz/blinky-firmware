@@ -196,6 +196,15 @@ void setup() {
   // enters UF2 bootloader for safe firmware upload. Uses GPREGRET2 which
   // persists across all reset types (WDT, soft reset, HardFault).
   SafeBootWatchdog::begin();
+#ifdef BLINKY_PLATFORM_ESP32S3
+  // Arduino's random() reads the hardware RNG until randomSeed() is called, and on the S3
+  // ESP-IDF's esp_random() spaces its reads 1778 APB cycles apart (~22 us, hw_random.c).
+  // The generators call random() per particle per frame (ParticleGenerator::stochasticRound,
+  // spawning), so during bursts the renderer spent ~1.3 ms a frame waiting on it
+  // (docs/ESP32_REFACTOR_PLAN.md, "Dual-core split: render isolation"). The visuals need no
+  // hardware entropy: seed the software generator once (randomSeed(0) would keep the hardware one).
+  randomSeed(esp_random() | 1u);
+#endif
 
   // The hardware WDT is now armed with a 15 s timeout. setup() must
   // either complete within 15 s OR feed the WDT at any phase that
