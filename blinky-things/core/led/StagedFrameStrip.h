@@ -305,6 +305,8 @@ private:
         onWire_ = true;  // before the wire starts: its done interrupt clears it
         wire().serviceUnlock();
         const int err = wire().startWire();
+        // Always 0 for the nRF52840's PWM (it can't refuse a frame); the S3's RMT can.
+        // cppcheck-suppress knownConditionTrueFalse
         if (err != 0) {
             wire().serviceLock();
             onWire_ = false;
