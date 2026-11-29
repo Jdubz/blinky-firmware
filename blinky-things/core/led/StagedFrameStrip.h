@@ -1,0 +1,354 @@
+#pragma once
+
+#include <Arduino.h>
+#include <string.h>
+#include "../../hal/interfaces/ILedStrip.h"
+#include "../../audio/LoopMetrics.h"
+#include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
+
+/**
+ * StagedFrameStrip — the platform-neutral half of a WS2812B driver whose show() never waits
+ * on the wire (#14): Nrf52PwmLedStrip (PWM + EasyDMA) and Esp32RmtLedStrip (RMT) are thin
+ * wire back ends over it (CRTP: no virtual call between the two halves).
+ *
+ * Written once here:
+ *   pixels_  3 B/LED  the render target (setPixelColor), owned by the loop
+ *   staged_  3 B/LED  the newest frame handed off by show(), waiting for the wire
+ *   - show() copies pixels_ into staged_ under the back end's frame lock and wakes the
+ *     transmit task; it never waits on the wire.
+ *   - The transmit task (one for every strip, above the loop) starts the staged frame the
+ *     moment the wire is idle; the wire's done interrupt wakes it. A newer show() before
+ *     then replaces the waiting frame: latest wins, so the wire always carries the freshest
+ *     render, back to back, and no frame is ever held for the loop. The replaced frame is
+ *     counted (`ledSuperseded`), and so is each started frame (`ledFps`).
+ *   - Frame sequence numbers (framesHanded(), lastStarted()), NEO_* color order, the
+ *     Adafruit brightness convention, the strip registry, the transmit-task stack figure
+ *     and transmit failures (a frame the wire refused: counted on the task, logged by
+ *     show() on the loop, `ledTxErrors`).
+ *
+ * The back end (class Wire) supplies, all inline:
+ *   static const __FlashStringHelper* name();       for log lines
+ *   static uint8_t* allocFrame(uint32_t bytes);    zeroed, or nullptr
+ *   static void freeFrame(uint8_t* p);
+ *   static bool createTxTask(TaskFunction_t, TaskHandle_t*);
+ *   bool wireBufferReady() const;                    its own buffer was allocated
+ *   void frameLock() const / frameUnlock() const;    show() and lastStarted() vs the task
+ *   void serviceLock() / serviceUnlock();           the task's claim of staged_
+ *   void isrLock() / isrUnlock();                   the done interrupt
+ *   void captureStaged();      under serviceLock(), staged_ whole: take the frame onto the wire buffer
+ *   int startWire();           start it; 0, or the error the wire refused it with
+ * and implements begin() (claims its peripheral, then registerStrip()) and its destructor
+ * (stops the wire: dropStaged(), waits, unregisterStrip(); this class frees the frames).
+ */
+template <class Wire, uint8_t MaxStrips>
+class StagedFrameStrip : public ILedStrip {
+public:
+    // ILedStrip interface
+    void show() override final {
+        if (!begun_) return;
+        const uint32_t bytes = (uint32_t)numPixels_ * 3;
+        wire().frameLock();  // the transmit task can't read a half-copied frame
+        const bool superseded = stagedFresh_;
+        memcpy(staged_, pixels_, bytes);
+        handedSeq_ = handedSeq_ + 1;
+        stagedSeq_ = handedSeq_;
+        stagedFresh_ = true;
+        wire().frameUnlock();
+        if (superseded && metricsOwner_) LoopMetrics::noteLedSuperseded();
+        xTaskNotifyGive(txTask_);  // higher priority: with the wire idle it starts the frame now
+        reportTxErrors();
+    }
+
+    void setPixelColor(uint16_t index, uint8_t r, uint8_t g, uint8_t b) override final {
+        if (!pixels_ || index >= numPixels_) return;
+        if (brightness_) {
+            r = ((uint16_t)r * (uint16_t)brightness_) >> 8;
+            g = ((uint16_t)g * (uint16_t)brightness_) >> 8;
+            b = ((uint16_t)b * (uint16_t)brightness_) >> 8;
+        }
+        uint8_t* p = &pixels_[index * 3];
+        p[rOffset_] = r;
+        p[gOffset_] = g;
+        p[bOffset_] = b;
+    }
+
+    void setPixelColor(uint16_t index, uint32_t color) override final {
+        setPixelColor(index, (uint8_t)(color >> 16), (uint8_t)(color >> 8), (uint8_t)color);
+    }
+
+    void clear() override final {
+        if (pixels_) memset(pixels_, 0, (uint32_t)numPixels_ * 3);
+    }
+
+    // Adafruit convention: store b+1 so internal 0 = max (no scaling).
+    // setBrightness(0) stores 1 (near-off); setBrightness(255) stores 0 (max).
+    void setBrightness(uint8_t brightness) override final { brightness_ = (uint8_t)(brightness + 1); }
+
+    // brightness_ == 0: setBrightness() was never called, max brightness (255).
+    uint8_t getBrightness() const override final { return brightness_ ? (brightness_ - 1) : 255; }
+
+    uint16_t numPixels() const override final { return numPixels_; }
+
+    uint32_t Color(uint8_t r, uint8_t g, uint8_t b) const override final {
+        return ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+    }
+
+    uint32_t framesHanded() const override final { return handedSeq_; }
+
+    void lastStarted(uint32_t& seq, uint32_t& startMs) const override final {
+        wire().frameLock();  // the task writes the pair; read it whole
+        seq = startedSeq_;
+        startMs = startedMs_;
+        wire().frameUnlock();
+    }
+
+    bool isValid() const { return pixels_ != nullptr && staged_ != nullptr && wire().wireBufferReady(); }
+    bool isBegun() const { return begun_; }
+
+    /// True while a frame is on the wire or waiting for it.
+    bool isTransmitting() const { return onWire_ || stagedFresh_; }
+
+    /// The transmit task's minimum free stack ever, in bytes (0 before the first begin()).
+    /// StackType_t is 4 bytes on the nRF52840 and 1 on ESP-IDF.
+    static uint32_t txStackFreeBytes() {
+        return txTask_ ? (uint32_t)uxTaskGetStackHighWaterMark(txTask_) * sizeof(StackType_t) : 0;
+    }
+
+    /// Frames the wire refused since boot, all strips (each never reached the LEDs).
+    static uint32_t txErrors() { return txErrors_; }
+
+protected:
+    // ledType: Adafruit_NeoPixel's NEO_* color order (lower 8 bits; the upper bits, the
+    // 400/800 kHz selector, are ignored: 800 kHz is fixed in the wire timing):
+    //   bits 0-1: byte offset of Blue, 2-3: Green, 4-5: Red, 6-7: White (RGB only).
+    // Defaults to NEO_GRB (82), the standard WS2812B order. The device config's ledType
+    // overrides it: some strips ship as RGB (6), BGR (164), etc.
+    StagedFrameStrip(uint16_t numPixels, int16_t pin, uint32_t ledType)
+        : numPixels_(numPixels), pin_(pin), brightness_(0),
+          rOffset_(0), gOffset_(0), bOffset_(0),
+          pixels_(nullptr), staged_(nullptr), begun_(false), metricsOwner_(false),
+          onWire_(false), stagedFresh_(false),
+          handedSeq_(0), stagedSeq_(0), startedSeq_(0), startedMs_(0) {
+        const uint8_t order = (uint8_t)(ledType & 0xFF);
+        bOffset_ = (order >> 0) & 0x3;
+        gOffset_ = (order >> 2) & 0x3;
+        rOffset_ = (order >> 4) & 0x3;
+        // A 2-bit field can hold 3, but a pixel slot is 3 bytes: an offset of 3 (RGBW
+        // constants) would write into the next pixel. Fail loud (no silent fallbacks): the
+        // back end allocates nothing, isValid() is false, and the caller halts on it.
+        if (!colorOrderOk()) {
+            const bool inRange = rOffset_ <= 2 && gOffset_ <= 2 && bOffset_ <= 2;
+            BLINKY_SERIAL.print(F("[ERROR] "));
+            BLINKY_SERIAL.print(Wire::name());
+            BLINKY_SERIAL.print(F(": invalid ledType 0x"));
+            BLINKY_SERIAL.print(ledType, HEX);
+            BLINKY_SERIAL.print(F(" decoded r="));
+            BLINKY_SERIAL.print(rOffset_);
+            BLINKY_SERIAL.print(F(" g="));
+            BLINKY_SERIAL.print(gOffset_);
+            BLINKY_SERIAL.print(F(" b="));
+            BLINKY_SERIAL.print(bOffset_);
+            BLINKY_SERIAL.println(inRange ? F(" (offsets must be distinct; check device JSON)")
+                                          : F(" (offsets must be 0-2; RGBW types are not supported)"));
+        }
+    }
+
+    ~StagedFrameStrip() override {
+        Wire::freeFrame(staged_);
+        Wire::freeFrame(pixels_);
+    }
+
+    StagedFrameStrip(const StagedFrameStrip&) = delete;
+    StagedFrameStrip& operator=(const StagedFrameStrip&) = delete;
+
+    bool colorOrderOk() const {
+        return rOffset_ <= 2 && gOffset_ <= 2 && bOffset_ <= 2 &&
+               rOffset_ != gOffset_ && rOffset_ != bOffset_ && gOffset_ != bOffset_;
+    }
+
+    // pixels_ and staged_, zeroed. False when either is missing.
+    bool allocFrames() {
+        const uint32_t bytes = (uint32_t)numPixels_ * 3;
+        pixels_ = Wire::allocFrame(bytes);
+        staged_ = Wire::allocFrame(bytes);
+        return pixels_ != nullptr && staged_ != nullptr;
+    }
+
+    // The back end's constructor, when an allocation failed: one line with the total it needed.
+    void logOutOfMemory(uint32_t totalBytes) const {
+        BLINKY_SERIAL.print(F("[ERROR] "));
+        BLINKY_SERIAL.print(Wire::name());
+        BLINKY_SERIAL.print(F(": out of RAM for "));
+        BLINKY_SERIAL.print(numPixels_);
+        BLINKY_SERIAL.print(F(" LEDs (needs "));
+        BLINKY_SERIAL.print(totalBytes);
+        BLINKY_SERIAL.println(F(" bytes)"));
+    }
+
+    // begin(): refuse a strip whose constructor failed (it logged why).
+    bool readyToBegin() const {
+        if (isValid()) return true;
+        BLINKY_SERIAL.print(F("[ERROR] "));
+        BLINKY_SERIAL.print(Wire::name());
+        BLINKY_SERIAL.println(F(": not initialized (see the error above); LEDs stay dark"));
+        return false;
+    }
+
+    // begin(): the one transmit task for every strip, created by the first.
+    bool ensureTxTask() {
+        if (txTask_) return true;
+        if (!Wire::createTxTask(txTaskMain, &txTask_)) {
+            txTask_ = nullptr;
+            BLINKY_SERIAL.print(F("[ERROR] "));
+            BLINKY_SERIAL.print(Wire::name());
+            BLINKY_SERIAL.println(F(": transmit task creation failed (out of heap); LEDs stay dark"));
+            return false;
+        }
+        return true;
+    }
+
+    static bool slotFree(uint8_t slot) { return strips_[slot] == nullptr; }
+
+    static int8_t firstFreeSlot() {
+        for (uint8_t i = 0; i < MaxStrips; i++) {
+            if (strips_[i] == nullptr) return (int8_t)i;
+        }
+        return -1;
+    }
+
+    // begin(), once the wire is set up: the task services the strip from now on. The first
+    // strip begun feeds LoopMetrics' LED counters.
+    void registerStrip(uint8_t slot) {
+        vTaskSuspendAll();
+        metricsOwner_ = true;
+        for (uint8_t i = 0; i < MaxStrips; i++) {
+            if (strips_[i]) metricsOwner_ = false;
+        }
+        strips_[slot] = this;
+        xTaskResumeAll();
+        begun_ = true;
+    }
+
+    void unregisterStrip(uint8_t slot) {
+        if (strips_[slot] == this) strips_[slot] = nullptr;
+    }
+
+    // Destructor: nothing new starts.
+    void dropStaged() {
+        wire().serviceLock();
+        stagedFresh_ = false;
+        wire().serviceUnlock();
+    }
+
+    static StagedFrameStrip* stripAt(uint8_t slot) { return strips_[slot]; }
+
+    // The wire's done interrupt: the frame is latched, the wire is free. Returns whether a
+    // higher-priority task (the transmit task) was woken.
+    static BaseType_t onWireDoneFromIsr(StagedFrameStrip* s) {
+        if (s) {
+            s->wire().isrLock();
+            s->onWire_ = false;
+            s->wire().isrUnlock();
+        }
+        BaseType_t woken = pdFALSE;
+        if (txTask_) vTaskNotifyGiveFromISR(txTask_, &woken);
+        return woken;
+    }
+
+    uint16_t numPixels_;
+    int16_t pin_;
+    uint8_t brightness_;
+    // Byte offsets of R, G, B within each 3-byte pixel slot, decoded once from ledType so
+    // setPixelColor() doesn't re-parse it per pixel.
+    uint8_t rOffset_;
+    uint8_t gOffset_;
+    uint8_t bOffset_;
+
+    uint8_t* pixels_;
+    uint8_t* staged_;
+    bool begun_;
+    bool metricsOwner_;
+
+    // Shared between the loop (show), the transmit task and the done interrupt:
+    volatile bool onWire_;          // set by the task as it starts a frame, cleared at done
+    volatile bool stagedFresh_;     // staged_ holds a frame not yet started (show sets, task clears)
+    volatile uint32_t handedSeq_;   // frames handed to show() so far (loop writes)
+    volatile uint32_t stagedSeq_;   // seq of the frame in staged_ (loop writes)
+    volatile uint32_t startedSeq_;  // seq of the newest frame started (task writes)
+    volatile uint32_t startedMs_;   // millis() it started at (task writes)
+
+private:
+    Wire& wire() { return *static_cast<Wire*>(this); }
+    const Wire& wire() const { return *static_cast<const Wire*>(this); }
+
+    static void txTaskMain(void*) {
+        for (;;) {
+            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  // show() or a finished frame
+            for (uint8_t i = 0; i < MaxStrips; i++) {
+                StagedFrameStrip* s = strips_[i];
+                if (s) s->serviceFromTask();
+            }
+        }
+    }
+
+    // Transmit task only.
+    void serviceFromTask() {
+        wire().serviceLock();
+        if (onWire_ || !stagedFresh_) {
+            wire().serviceUnlock();
+            return;
+        }
+        wire().captureStaged();
+        stagedFresh_ = false;
+        startedSeq_ = stagedSeq_;
+        startedMs_ = millis();
+        onWire_ = true;  // before the wire starts: its done interrupt clears it
+        wire().serviceUnlock();
+        const int err = wire().startWire();
+        if (err != 0) {
+            wire().serviceLock();
+            onWire_ = false;
+            wire().serviceUnlock();
+            lastTxErr_ = err;
+            txErrors_ = txErrors_ + 1;  // this task is the only writer; show() logs it
+            return;
+        }
+        if (metricsOwner_) LoopMetrics::noteLedFrameStarted();
+    }
+
+    // Loop (show()): transmit failures since the last report, counted on the transmit task
+    // (it never prints: a write into SerialOut can wait for ring room and hold the wire).
+    // The first at once, then at most every 10 s, so a failing wire can't flood the port.
+    static void reportTxErrors() {
+        const uint32_t errs = txErrors_;
+        if (errs == txErrorsReported_) return;
+        static uint32_t lastReportMs = 0;
+        if (txErrorsReported_ != 0 && millis() - lastReportMs < 10000) return;
+        lastReportMs = millis();
+        BLINKY_SERIAL.print(F("[ERROR] "));
+        BLINKY_SERIAL.print(Wire::name());
+        BLINKY_SERIAL.print(F(": transmit failed (err="));
+        BLINKY_SERIAL.print(lastTxErr_);
+        BLINKY_SERIAL.print(F("): "));
+        BLINKY_SERIAL.print(errs - txErrorsReported_);
+        BLINKY_SERIAL.println(F(" frame(s) dropped (json info ledTxErrors)"));
+        txErrorsReported_ = errs;
+    }
+
+    static StagedFrameStrip* volatile strips_[MaxStrips];
+    static TaskHandle_t txTask_;
+    static volatile uint32_t txErrors_;
+    static volatile int lastTxErr_;
+    static uint32_t txErrorsReported_;
+};
+
+template <class W, uint8_t N>
+StagedFrameStrip<W, N>* volatile StagedFrameStrip<W, N>::strips_[N] = {};
+template <class W, uint8_t N>
+TaskHandle_t StagedFrameStrip<W, N>::txTask_ = nullptr;
+template <class W, uint8_t N>
+volatile uint32_t StagedFrameStrip<W, N>::txErrors_ = 0;
+template <class W, uint8_t N>
+volatile int StagedFrameStrip<W, N>::lastTxErr_ = 0;
+template <class W, uint8_t N>
+uint32_t StagedFrameStrip<W, N>::txErrorsReported_ = 0;
