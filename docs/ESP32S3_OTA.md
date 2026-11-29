@@ -27,8 +27,24 @@
 ## Release and hosts
 
 - **Release.** `tools/targets/esp32s3.json` has `signed_ota: true`. `firmware_release.py sign` (sign-release.yml, after the bench gate, the same key) signs the S3 app as released and writes `blinky-things-b<N>-esp32s3.otam`. Its sha256 is in `files`, and the manifest's `esp32s3` block names it as `otam`. The image itself is the existing `-esp32s3.app.bin` asset. `verify-signed` checks both halves, and signing fills in a missing S3 half on a release signed before this change.
-- **Hosts (blinky_time).** The console's `otaManifest.ts` accepts board 2 for an `esp32s3` device. Its OTA flow picks the S3 pair, and the mirror carries the pair. blinky-server's fleet BLE deploy sends the same commands over NUS to an S3 that has no USB link.
+- **Hosts (blinky_time).** The console's `otaManifest.ts` accepts board 2 for an `esp32s3` device. Its OTA flow picks the S3 pair, and the mirror carries the pair. blinky-server's fleet BLE deploy sends the same commands over NUS to an S3 that has no USB link. On the test box, a dev deploy with an OTA manifest sends them over the S3's USB serial link instead ("Bench test" below).
 - **Recovery.** A USB flash (blinky-server's esptool path) rewrites otadata to blank, so the chip boots `ota_0` with the new image whichever slot OTA last used.
+
+## Bench test (bench key)
+
+Proven on the test box's ESP32-S3 on 2026-11-29: a full signed update, b211 to b212, both `-dev-` builds trusting the bench key (`ota/OtaKeys.h`). It runs through blinky_time's dev loop (`scripts/testbox/dev.py`, `docs/DEV_LOOP.md`) from a blinky-firmware checkout on the box, with the box in dev mode:
+
+1. **Image A.** `dev.py build origin/staging --ota-bench-key`, then `dev.py flash <A> --device <S3>` (USB, esptool). `ota status` reports `"key":"bench"`.
+2. **Image B.** A local commit that bumps `blinky-things/BUILD_NUMBER`, so the device's newer-build check passes. Never push it: `dev.py` sends it as a bundle. Then `dev.py build HEAD --ota-bench-key`.
+3. **Sign B's app.** `dev.py fetch <B> --out DIR`, then `tools/ota_manifest.py sign --esp32s3-app DIR/blinky-things-b<N>-esp32s3.app.bin --build <N> --out-dir DIR --key-file <the bench key>`.
+4. **Send it.** `dev.py flash <B> --device <S3> --otam DIR/blinky-things-b<N>-esp32s3.otam`. blinky-server sends the pair over the S3's USB serial link (`SERIAL_OTA`, the same client as the BLE update) and waits for `json info` to report B and `ota status` to report `image: valid`.
+5. **Negative.** The same command with a manifest signed by a throwaway key gets `ERR ota bad-signature`, and nothing is installed.
+6. **Afterwards.** Flash the normal staging build (`dev.py build origin/staging`, `dev.py flash`), check that `"key":"release"` is back, then run `dev.py mode queue`.
+
+**Results (2026-11-29).**
+- The 785,440-byte app took about 17 s over USB serial.
+- During the transfer, the render loop dropped from about 640 fps to 137–152 fps. The mean frame went from 1.55 ms to 6.6–7.3 ms, and the longest frame from 2.4–4.9 ms to 44–62 ms. These are the flash stalls above, which the owner accepts for now.
+- B confirmed itself at its 60 s mark: `ota status` reported image `valid`, running `app1`. The confirm write showed up as one 41.5 ms frame.
 
 ## Not in scope
 
