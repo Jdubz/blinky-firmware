@@ -45,7 +45,7 @@ Changes reach master only through `staging`, after a hardware test on the box's 
 
 ## Cutting a release
 
-A merge to master cuts a **candidate** on its own; nothing becomes **stable** without the owner. The current stable is GitHub's *Latest* release (`python tools/firmware_release.py latest-stable` prints it); b215 was the first signed release.
+A merge to master cuts a **candidate** on its own; nothing becomes **stable** without the owner. The current stable is GitHub's *Latest* release (`python tools/firmware_release.py latest-stable` prints it); b215 was the first signed release, and b247 (2026-11-29) the first stable one with the ESP32-S3 images.
 
 ### 1. Candidate (CI)
 ```bash
@@ -73,11 +73,11 @@ Every candidate and staging build also carries the XIAO ESP32-S3 build of the sa
 | Asset | What |
 |---|---|
 | `blinky-things-bN-esp32s3.bin` | Full flash image, 8 MB, written at `0x0`: bootloader, partition table (`0x8000`), blank otadata (`0xe000`, boots app slot 0), app (`0x10000`). It covers the NVS partition (`0x9000`, 20 kB: settings and device config) with `0xFF`: a flash that keeps them skips that range |
-| `blinky-things-bN-esp32s3.app.bin` | The app alone (app slot 0, `0x10000`), for OTA later |
+| `blinky-things-bN-esp32s3.app.bin` | The app alone (app slot 0, `0x10000`), for signed OTA ([ESP32S3_OTA.md](ESP32S3_OTA.md)) |
 
 Both are in `manifest.json` `files` with their sha256. `platforms` is `["nrf52840", "esp32s3"]`. The `esp32s3` block gives `image` / `image_offset`, `app` / `app_offset`, `chip`, `flash_size`, `partitions`, `nvs` (offset and size), and the S3's own `toolchain` and `libraries`. The top-level `toolchain` and `libraries` stay the nRF52840's.
 
-The device decides which image it takes: `json info` `platform` is `nrf52840` or `esp32s3`, and `version` equals the manifest's on both. The tools here read only the nRF52840 names: `deploy_local.py` (which also refuses a device whose `platform` isn't `nrf52840`), `release_gate.py`, `sign-release.yml` and the web flasher mirror. blinky-server's flash path picks the S3 image and checks its bytes. The S3 isn't on the fleet. The box's hardware test covers both: its nRF52840 and its ESP32-S3 run in one run, and a failure on either (its flash included) fails `Hardware test (PR)` or `Hardware test (staging)` and holds the promotion. The S3 is a test chip only, so its image ships unsigned, and nothing promotes or signs it yet (OTA comes later).
+The device decides which image it takes: `json info` `platform` is `nrf52840` or `esp32s3`, and `version` equals the manifest's on both. These tools read only the nRF52840 names: `deploy_local.py` (which also refuses a device whose `platform` isn't `nrf52840`) and `release_gate.py`. blinky-server's flash path picks the S3 image and checks its bytes. The S3 isn't on the fleet. The box's hardware test covers both: its nRF52840 and its ESP32-S3 run in one run, and a failure on either (its flash included) fails `Hardware test (PR)` or `Hardware test (staging)` and holds the promotion. The S3 isn't gated or promoted on its own: Promote signs its app with the nRF52840 pair, under the same gate and key (`blinky-things-bN-esp32s3.otam`, `docs/ESP32S3_OTA.md`).
 
 ## The pinned toolchain (every machine)
 
