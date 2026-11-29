@@ -841,7 +841,7 @@ bool ConfigStorage::quarantineDeviceConfig() {
     // Crash-loop recovery: blow away the `isValid` flag on the stored device
     // config, write to flash synchronously, and verify by re-reading. After
     // this call the caller is expected to reboot (either NVIC_SystemReset or
-    // via SafeBootWatchdog::enterBleDfuBootloader). On the next boot the
+    // via the BLE DFU bootloader, nrf52840::CrashRecovery). On the next boot the
     // firmware sees no valid device config and falls through to safeMode —
     // the same path a freshly-flashed device takes when no config has ever
     // been uploaded.
