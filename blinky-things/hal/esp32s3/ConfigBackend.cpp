@@ -3,6 +3,7 @@
 #ifdef BLINKY_PLATFORM_ESP32S3
 
 #include <Preferences.h>
+#include <nvs.h>
 #include "../../config/ConfigStorage.h"
 #include "../../inputs/SerialConsole.h"
 
@@ -13,9 +14,45 @@ Preferences prefs;
 bool flashOk = false;
 const char* NVS_NAMESPACE = "blinky";
 const char* NVS_KEY       = "cfg";
+
+// The Wi-Fi credentials the removed command server stored (#106, WifiManager's NVS
+// namespace). Nothing reads them since; erase them so no SSID or password stays in flash.
+// One look per boot, read-only: a chip without them (every one after the first boot of
+// this firmware) writes nothing and logs nothing.
+const char* STALE_WIFI_NAMESPACE = "blinky_wifi";
+
+void eraseStaleWifiCredentials() {
+    nvs_iterator_t it = nullptr;
+    if (nvs_entry_find(NVS_DEFAULT_PART_NAME, STALE_WIFI_NAMESPACE, NVS_TYPE_ANY, &it) != ESP_OK) {
+        return;  // ESP_ERR_NVS_NOT_FOUND: nothing stored
+    }
+    unsigned keys = 0;
+    esp_err_t next = ESP_OK;
+    while (next == ESP_OK) {
+        keys++;
+        next = nvs_entry_next(&it);
+    }
+    nvs_release_iterator(it);
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(STALE_WIFI_NAMESPACE, NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_erase_all(h);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    if (err == ESP_OK) {
+        Serial.print(F("[NVS] erased "));
+        Serial.print(keys);
+        Serial.println(F(" stale Wi-Fi credential key(s) (blinky_wifi, unused since #106)"));
+    } else {
+        Serial.print(F("[FALLBACK] NVS: stale Wi-Fi credentials (blinky_wifi) not erased, err="));
+        Serial.println(static_cast<int>(err));
+    }
+}
 }  // namespace
 
 void ConfigBackend::begin() {
+    eraseStaleWifiCredentials();
     bool nvsOk = prefs.begin(NVS_NAMESPACE, /*readOnly=*/false);
     flashOk = nvsOk;
 
