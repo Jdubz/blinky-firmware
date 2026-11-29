@@ -72,6 +72,7 @@
 #elif defined(BLINKY_PLATFORM_ESP32S3)
 #include "hal/esp32s3/ConfigBackend.cpp"   // Its storage: NVS
 #include "hal/esp32s3/EspOtaRollback.cpp"  // Signed OTA: Arduino leaves a new image to markStable()
+#include "hal/esp32s3/LoopTick.cpp"        // The render loop's sleep: until its core's next tick
 #endif
 #include "config/DeviceConfigLoader.cpp"  // v28: Runtime device config loading
 #include "config/SettingsRegistry.cpp"  // Settings abstraction layer
