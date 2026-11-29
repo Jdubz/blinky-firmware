@@ -14,14 +14,15 @@
  *   coreFor(role)      Render: BLINKY_CORE_RENDER, Audio: BLINKY_CORE_AUDIO (the target
  *                      file's defines, tools/targets/esp32s3.json); Any: tskNO_AFFINITY
  *   stackBytes(s)      the ESP32-S3 column; ESP-IDF takes the stack in bytes
+ *   kAudioMode         BLINKY_AUDIO_MODE: InlineInLoop (single-core profile) or Task
  * loop() runs on the core the board option LoopCore picks (ARDUINO_RUNNING_CORE), and the
  * renderer is loop(), so BLINKY_CORE_RENDER must name that core.
  */
 
 #include <Arduino.h>
 
-#if !defined(BLINKY_CORE_RENDER) || !defined(BLINKY_CORE_AUDIO)
-#error "BLINKY_CORE_RENDER / BLINKY_CORE_AUDIO undefined: build with scripts/build.sh --target esp32s3 (tools/targets/esp32s3.json defines them)"
+#if !defined(BLINKY_CORE_RENDER) || !defined(BLINKY_CORE_AUDIO) || !defined(BLINKY_AUDIO_MODE)
+#error "BLINKY_CORE_RENDER / BLINKY_CORE_AUDIO / BLINKY_AUDIO_MODE undefined: build with scripts/build.sh --target esp32s3 (tools/targets/esp32s3.json defines them)"
 #endif
 static_assert((BLINKY_CORE_RENDER == 0 || BLINKY_CORE_RENDER == 1) &&
               (BLINKY_CORE_AUDIO == 0 || BLINKY_CORE_AUDIO == 1),
@@ -32,6 +33,7 @@ static_assert(BLINKY_CORE_RENDER == ARDUINO_RUNNING_CORE,
 namespace esp32s3 {
 
 struct TaskHal {
+    static constexpr rt::Mode kAudioMode = rt::Mode::BLINKY_AUDIO_MODE;
     static_assert(rt::kPrioCount == 5, "map the new rt::Prio level here");
     static constexpr UBaseType_t prio(rt::Prio p) {
         return (p == rt::Prio::Background || p == rt::Prio::BelowLoop) ? tskIDLE_PRIORITY

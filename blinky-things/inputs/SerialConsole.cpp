@@ -18,6 +18,8 @@
 #include "../comms/BleNus.h"
 #include "../hal/DeviceInfo.h"  // json info (core/diag/DeviceInfo over platform::Info)
 #include "SerialLine.h"          // log*: one write per line
+#include "../core/audio/AudioListener.h"  // audioListener(): its settings mailbox
+#include "../core/diag/FrameTiming.h"      // json frametime
 #ifdef BLINKY_PLATFORM_NRF52840
 #include "../comms/BleScanner.h"
 #include "../comms/RecordStream.h"
@@ -58,6 +60,15 @@ void onParamChanged() {
 }
 
 // (onHiResBassChanged removed v67 — BandFlux pipeline removed)
+
+// The settings registry's way to the audio listener's values (its settings mailbox).
+static bool listenerSettingWrite(void* ptr, uint8_t bytes, uint32_t bits) {
+    return audioListener().settings().write(ptr, bytes, bits);
+}
+static bool listenerSettingPeek(const void* ptr, uint8_t bytes, uint32_t& bits) {
+    return audioListener().settings().peek(ptr, bytes, bits);
+}
+static const ListenerSettingsPort kListenerSettingsPort = {listenerSettingWrite, listenerSettingPeek};
 
 // File-scope storage for effect settings (accessible from both register and sync functions)
 static float effectHueShift_ = 0.0f;
@@ -129,12 +140,17 @@ void SerialConsole::registerSettings() {
     // Register effect settings (HueRotation)
     registerEffectSettings();
 
-    // Audio settings
+    // Audio settings: the audio listener's values (AdaptiveMic, AudioTracker, its spectral
+    // analysis), so their writes go through its settings mailbox (core/audio/SettingsMailbox:
+    // applied at its frame boundary; inline, right away).
+    settings_.setListenerPort(&kListenerSettingsPort);
+    settings_.beginListenerOwned();
     registerAudioSettings();
     registerAgcSettings();
     // (registerTransientSettings/registerDetectionSettings/registerEnsembleSettings removed v67)
     // (registerRhythmSettings removed v74 — replaced by AudioTracker)
     registerTrackerSettings();
+    settings_.endListenerOwned();
 }
 
 // === FIRE SETTINGS (Particle-based) ===
@@ -427,6 +443,7 @@ bool SerialConsole::handleSpecialCommand(const char* cmd) {
     // NOTE: handleBeatTrackingCommand is called BEFORE settings registry
     // in handleCommand() to avoid "set" conflicts
     if (handleJsonCommand(cmd)) return true;
+    if (audioListener().handleCommand(cmd, out_)) return true;  // json listener, listener burn
     if (handleSceneCommand(cmd)) return true;
     if (handleGeneratorCommand(cmd)) return true;
     if (handleEffectCommand(cmd)) return true;
@@ -543,6 +560,12 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
         } else {
             settings_.printSettingsCategoryJson(category);  // Category only
         }
+        return true;
+    }
+
+    // The render loop's frame interval in us over the last 5 s window (core/diag/FrameTiming).
+    if (strcmp(cmd, "json frametime") == 0) {
+        FrameTiming::printJson(out_);
         return true;
     }
 
@@ -721,8 +744,8 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
         // Only a fresh start emits unconditionally (skip = 0). Re-sending
         // `stream nn` while it's on must not re-emit the last frame: replay
         // treats a repeated fc as a fatal counter reset.
-        if (!streamNN_) nnStreamFirst_ = true;
-        streamNN_ = true;        // NN stream fires independently on isFrameReady()
+        // (core/audio/AudioListener::nnLine: the first line after a fresh start has skip = 0.)
+        streamNN_ = true;        // one NN line per listener step with a new frame
         streamFast_ = false;
         out_.println(F("OK nn"));
         return true;
@@ -1025,6 +1048,12 @@ bool SerialConsole::handleConfigCommand(const char* cmd) {
 
     if (strcmp(cmd, "save") == 0) {
         if (configStorage_ && fireGenerator_ && waterGenerator_ && plasmaGenerator_ && mic_) {
+            // The audio settings still waiting in the listener's mailbox land first (a call is
+            // applied after every entry before it), so the save holds what was set.
+            if (!onListener([](void*) {}, nullptr)) {
+                out_.println(F("ERROR"));
+                return true;
+            }
             configStorage_->saveConfiguration(
                 fireGenerator_->getParams(),
                 waterGenerator_->getParams(),
@@ -1041,14 +1070,18 @@ bool SerialConsole::handleConfigCommand(const char* cmd) {
 
     if (strcmp(cmd, "load") == 0) {
         if (configStorage_ && fireGenerator_ && waterGenerator_ && plasmaGenerator_ && mic_) {
-            configStorage_->loadConfiguration(
-                fireGenerator_->getParamsMutable(),
-                waterGenerator_->getParamsMutable(),
-                plasmaGenerator_->getParamsMutable(),
-                *mic_,
-                audioCtrl_
-            );
-            out_.println(F("OK"));
+            // Generators and audio alike, at the listener's frame boundary (the loop waits).
+            const bool ok = onListener([](void* c) {
+                SerialConsole* self = static_cast<SerialConsole*>(c);
+                self->configStorage_->loadConfiguration(
+                    self->fireGenerator_->getParamsMutable(),
+                    self->waterGenerator_->getParamsMutable(),
+                    self->plasmaGenerator_->getParamsMutable(),
+                    *self->mic_,
+                    self->audioCtrl_
+                );
+            }, this);
+            out_.println(ok ? F("OK") : F("ERROR"));
         } else {
             out_.println(F("ERROR"));
         }
@@ -1067,9 +1100,7 @@ bool SerialConsole::handleConfigCommand(const char* cmd) {
                      "(only resets runtime tunables; does NOT wipe device identity). "
                      "Old name still works."));
         }
-        restoreDefaults();
-
-        out_.println(F("OK"));
+        out_.println(restoreDefaultsOnListener() ? F("OK") : F("ERROR"));
         return true;
     }
 
@@ -1087,8 +1118,7 @@ bool SerialConsole::handleConfigCommand(const char* cmd) {
         }
         if (configStorage_) {
             configStorage_->factoryReset();
-            restoreDefaults();
-            out_.println(F("OK"));
+            out_.println(restoreDefaultsOnListener() ? F("OK") : F("ERROR"));
         } else {
             out_.println(F("ERROR"));
         }
@@ -1377,6 +1407,19 @@ void SerialConsole::uploadDeviceConfig(const char* jsonStr) {
     out_.print(newConfig.ledWidth * newConfig.ledHeight);
     out_.println(F(" LEDs)"));
     out_.println(F("\n**REBOOT DEVICE TO APPLY CONFIGURATION**"));
+}
+
+// fn(arg) where the audio listener's state may change: at its frame boundary, with the loop
+// waiting (core/audio/SettingsMailbox; inline, right now). False, after an [ERROR] line, when
+// the listener didn't take it in time (stalled): nothing was changed.
+bool SerialConsole::onListener(void (*fn)(void*), void* arg) {
+    if (audioListener().settings().call(fn, arg, Listener::kCallTimeoutMs)) return true;
+    BLINKY_SERIAL.println(F("[ERROR] audio listener did not take the change in time (stalled?): not applied"));
+    return false;
+}
+
+bool SerialConsole::restoreDefaultsOnListener() {
+    return onListener([](void* c) { static_cast<SerialConsole*>(c)->restoreDefaults(); }, this);
 }
 
 void SerialConsole::restoreDefaults() {
@@ -1857,83 +1900,8 @@ void SerialConsole::streamTick() {
 
     uint32_t now = millis();
 
-    // NN diagnostic stream: fires every spectral frame (~62.5 Hz)
-    // Outputs the exact mel bands fed to the NN + NN output for offline validation.
-    // One line per loop update, not per frame: when the loop processes several
-    // frames in one update only the last is emitted. "fc" (spectral frame
-    // count) and "skip" (frames not emitted since the previous NN line) make
-    // those gaps explicit so offline replay can exclude them (#170). Emitting
-    // every frame would add 10-50 ms of formatting per extra frame (#171).
-    // Format: {"type":"NN","ts":<ms>,"fc":<frame>,"skip":<n>,"ovr":<n>,"mel":[NUM_MEL_BANDS floats],"onset":<float>,"nna":<float>,"nn":<0|1>,"bpm":<float>,"phase":<float>,"rstr":<float>,"lvl":<float>,"gain":<float>,"flat":<float>,"rflux":<float>}
-    // "onset" = gated pulse strength (nonzero only on rising-edge pulse events)
-    // "nna" = raw NN activation (continuous 0-1, pre-gating)
-    // "nn" = 1 if NN loaded, 0 if stub/fallback
-    // "bpm" = current estimated tempo
-    if (streamNN_ && audioCtrl_) {
-        const SharedSpectralAnalysis& spectral = audioCtrl_->getSpectral();
-        uint32_t fc = spectral.getFrameCount();
-        // cppcheck-suppress knownConditionTrueFalse  // always room off the nRF52840 (no SerialOut)
-        if ((nnStreamFirst_ || fc != lastNNFrameCount_) && !streamRoom()) {
-            // The host isn't draining: skip this frame's line, counted once.
-            // lastNNFrameCount_ stays, so the next line's "skip" covers it.
-            if (fc != nnDroppedFc_) {
-                nnDroppedFc_ = fc;
-                streamLineDropped();
-            }
-        } else if (nnStreamFirst_ || fc != lastNNFrameCount_) {
-            uint32_t skip = nnStreamFirst_ ? 0 : fc - lastNNFrameCount_ - 1;
-            nnStreamFirst_ = false;
-            lastNNFrameCount_ = fc;
-            const float* mel = spectral.getRawMelBands();
-
-            line.print(F("{\"type\":\"NN\",\"ts\":"));
-            line.print(now);
-            line.print(F(",\"fc\":"));
-            line.print(fc);
-            line.print(F(",\"skip\":"));
-            line.print(skip);
-            // Mic-ring overruns since boot: fc still counts up by one per
-            // frame, but audio was lost, so the timeline drifts. Replay
-            // refuses label scoring when this rises during a capture.
-            line.print(F(",\"ovr\":"));
-            line.print(DeviceInfo::micOverruns());
-            line.print(F(",\"mel\":["));
-            for (int i = 0; i < SpectralConstants::NUM_MEL_BANDS; i++) {
-                if (i > 0) line.print(',');
-                line.printFloat(mel[i], 4);
-            }
-            // onset = last pulse strength (gated — only nonzero on rising-edge pulse events)
-            line.print(F("],\"onset\":"));
-            line.printFloat(audioCtrl_->getLastOnsetStrength(), 4);
-            // nna = raw NN activation (pre-gating, continuous 0-1)
-            line.print(F(",\"nna\":"));
-            line.printFloat(audioCtrl_->getFrameOnsetNN().getLastOnset(), 4);
-            line.print(F(",\"nn\":"));
-            line.print(audioCtrl_->getFrameOnsetNN().isReady() ? 1 : 0);
-            line.print(F(",\"bpm\":"));
-            line.printFloat(audioCtrl_->getCurrentBpm(), 1);
-            line.print(F(",\"phase\":"));
-            line.printFloat(audioCtrl_->getControl().phase, 4);
-            line.print(F(",\"rstr\":"));
-            line.printFloat(audioCtrl_->getControl().rhythmStrength, 3);
-            line.print(F(",\"lvl\":"));
-            line.printFloat(mic_->getLevel(), 3);
-            line.print(F(",\"gain\":"));
-            line.print(mic_->getHwGain());
-            // Hybrid features — the exact values fed into the NN this frame.
-            // b136+: "flat" here is the RAW (pre-compressor) flatness the NN
-            // actually consumes, which matches the Python training pipeline.
-            // Pre-b136 captures stream `getSpectralFlatness()` (compressed)
-            // here instead — that was a train-inference mismatch (gap 4).
-            // Offline replay of old captures via replay_device_capture.py
-            // must read the firmware build stamp before trusting these values.
-            line.print(F(",\"flat\":"));
-            line.printFloat(spectral.getRawFlatness(), 4);
-            line.print(F(",\"rflux\":"));
-            line.printFloat(spectral.getRawSpectralFlux(), 4);
-            line.println(F("}"));
-        }
-    }
+    // The NN diagnostic stream (`stream nn`) is the audio listener's: it is written where the
+    // frame is made (core/audio/AudioListener::nnLine), through SerialOut.
 
     // STATUS update at ~1Hz
     static uint32_t lastStatusMs = 0;
@@ -2564,8 +2532,8 @@ bool SerialConsole::handleBeatTrackingCommand(const char* cmd) {
 
     // "reset pattern" / "reset slots" - zero all slot cache state (for test automation)
     if (strcmp(cmd, "reset pattern") == 0 || strcmp(cmd, "reset slots") == 0) {
-        audioCtrl_->resetSlots();
-        out_.println(F("OK"));
+        const bool ok = onListener([](void* t) { static_cast<AudioTracker*>(t)->resetSlots(); }, audioCtrl_);
+        out_.println(ok ? F("OK") : F("ERROR"));
         return true;
     }
 

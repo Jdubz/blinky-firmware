@@ -202,6 +202,13 @@ public:
     // getLastOnsetStrength() is the max over all frames of the last update().
     float getLastFramePulse() const { return lastFramePulse_; }
 
+    // Every onset the last update() fired, in order (one per frame at most): the audio
+    // listener counts them into AudioBus's onset sequence (core/audio/AudioBus.h).
+    static constexpr int MAX_ONSETS_PER_UPDATE = 8;  // = update()'s frame budget
+    int getOnsetsThisUpdate() const { return onsetsThisUpdate_; }
+    int getFramesThisUpdate() const { return framesThisUpdate_; }  // spectral frames the last update() processed
+    float getUpdateOnset(int i) const { return updateOnsets_[i]; }
+
     // Per-frame observer: called at the end of every processed spectral
     // frame (loop task, inside update()). Record mode uses it to log every
     // frame — not just the last one of each update().
@@ -414,6 +421,8 @@ private:
     float odfPeakHold_ = 0.0f;        // Peak-hold of spectral flux: energy synthesis + presence gate
     float lastPulseStrength_ = 0.0f;  // Max pulse fired by any frame processed in the last update()
     float lastFramePulse_ = 0.0f;     // Pulse fired by the most recent frame
+    float updateOnsets_[MAX_ONSETS_PER_UPDATE] = {0};  // onsets of the last update(), in order
+    int onsetsThisUpdate_ = 0;
     FrameHook frameHook_ = nullptr;
     void* frameHookCtx_ = nullptr;
     uint32_t lastPulseFrame_ = 0;     // frameClock_ of the last onset (rhythm presence)

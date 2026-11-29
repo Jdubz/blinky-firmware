@@ -22,11 +22,15 @@
  *   rfcc   the crash counter's one-shot clear (core/boot/CrashLoopDetector), as cfgw.
  *   rec    phone record mode's BLE sender (comms/RecordStream; nRF52840 only), at the loop's
  *          level: it spends its life blocked on a notification or the HVN semaphore.
+ *   audio  the audio listener (core/audio/AudioListener). Its mode is the platform's
+ *          kAudioMode: InlineInLoop on the nRF52840 (one core: loop() calls its step()), and
+ *          the target's BLINKY_AUDIO_MODE on the ESP32-S3. The 8 KB stack is the loop task's
+ *          (CONFIG_ARDUINO_LOOP_STACK_SIZE), where the tracker runs today.
  */
 
 namespace rt {
 
-enum class TaskId : uint8_t { LedTx, SerialOut, ConfigWriter, CrashClear, Record };
+enum class TaskId : uint8_t { LedTx, SerialOut, ConfigWriter, CrashClear, Record, Audio };
 
 constexpr TaskSpec kTasks[] = {
     // id                  name     stack {nRF, S3}  prio              core              mode
@@ -35,10 +39,11 @@ constexpr TaskSpec kTasks[] = {
     {TaskId::ConfigWriter, "cfgw",  {4096, 4096},    Prio::Background, CoreRole::Any,    Mode::Task},
     {TaskId::CrashClear,   "rfcc",  {4096, 4096},    Prio::Background, CoreRole::Any,    Mode::Task},
     {TaskId::Record,       "rec",   {3072, 0},       Prio::Loop,       CoreRole::Any,    Mode::Task},
+    {TaskId::Audio,        "audio", {0, 8192},       Prio::Listener,   CoreRole::Audio,  platform::TaskHal::kAudioMode},
 };
 
 constexpr size_t kTaskCount = sizeof(kTasks) / sizeof(kTasks[0]);
-static_assert(kTaskCount == static_cast<size_t>(TaskId::Record) + 1,
+static_assert(kTaskCount == static_cast<size_t>(TaskId::Audio) + 1,
               "a TaskId without a row in kTasks, or a row without a TaskId");
 
 // C++11 constexpr (the nRF52840 core builds with -std=gnu++11): one return statement.
@@ -47,5 +52,9 @@ constexpr bool tableInOrder(size_t i) {
                            : (kTasks[i].id == static_cast<TaskId>(i) && tableInOrder(i + 1));
 }
 static_assert(tableInOrder(0), "kTasks rows must be in TaskId order");
+
+// The audio listener runs as a task (core/audio/AudioListener: AudioBus<true>) or inline in
+// loop() (AudioBus<false>, a direct reference).
+constexpr bool kAudioTask = kTasks[static_cast<size_t>(TaskId::Audio)].mode == Mode::Task;
 
 }  // namespace rt

@@ -95,4 +95,16 @@ struct AudioControl {
     inline float phaseToPulse() const {
         return plpPulse;
     }
+
+    /**
+     * The energy floor ("smolder"): hash-based deterministic noise in 0.12-0.20, so the
+     * visuals keep a baseline of activity in silence. AudioTracker floors energy with it,
+     * and the renderer's organic mode (core/audio/AudioBus, stale audio) uses it as the
+     * energy, so a stalled listener looks like silence.
+     */
+    static inline float smolderEnergy(uint32_t nowMs) {
+        uint32_t h = nowMs;
+        h ^= h >> 16; h *= 0x45d9f3bU; h ^= h >> 16;
+        return 0.12f + 0.08f * (h & 0xFF) * (1.0f / 255.0f);
+    }
 };
