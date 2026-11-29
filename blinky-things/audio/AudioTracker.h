@@ -1,7 +1,7 @@
 #pragma once
 
 #include "AudioControl.h"
-#include "../hal/PlatformDetect.h"
+#include "../hal/Platform.h"
 
 // Onset NN build switch. OFF on devices: on the edm/ corpus with the hat's
 // CPU cost model (tests/tracker), tuned spectral flux scores F1 0.542 at

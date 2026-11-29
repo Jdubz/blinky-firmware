@@ -2,7 +2,7 @@
 
 // newlib heap lock for the nRF52 core: see MallocLock.cpp (#223).
 
-#include "PlatformDetect.h"
+#include "Platform.h"
 
 #ifdef BLINKY_PLATFORM_NRF52840
 

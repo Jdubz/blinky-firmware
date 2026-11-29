@@ -21,6 +21,7 @@
 // NOTE: Adafruit_NeoPixel must be first. PDM.h is included separately in
 // Nrf52PdmMic.cpp to avoid pinDefinitions.h redefinition (Seeeduino mbed platform bug)
 #include <Adafruit_NeoPixel.h>
+#include "hal/Platform.h"
 
 // Pinned-toolchain guard (#252). The TinyUSB this build links must carry the
 // CDC patch (TX FIFO never overwritable; stock TinyUSB silently drops all
@@ -28,7 +29,7 @@
 // BLINKY_TINYUSB_CDC_PATCHED in cdc_device.h, so any other TinyUSB (a
 // user-installed copy shadowed the core's in b209-b213) fails right here
 // instead of shipping.
-#if defined(ARDUINO_ARCH_NRF52)
+#ifdef BLINKY_PLATFORM_NRF52840
 #include <Adafruit_TinyUSB.h>
 #ifndef BLINKY_TINYUSB_CDC_PATCHED
 #error "Unpatched TinyUSB: build with scripts/build.sh after scripts/setup_toolchain.sh (pinned toolchain, #252)"
@@ -104,9 +105,9 @@ BatteryMonitor* battery = nullptr;
 IMUHelper imu;                     // IMU sensor interface; auto-initializes, uses stub mode if LSM6DS3 not installed
 ConfigStorage configStorage;       // Persistent settings storage
 SerialConsole* console = nullptr;  // Serial command interface
+#include "hal/MemTelemetry.h"
 #ifdef BLINKY_PLATFORM_NRF52840
 #include <services/BLEDfu.h>
-#include "hal/MemTelemetry.h"
 #include "hal/MallocLock.h"
 BLEDfu bleDfu;                     // BLE DFU service (wireless firmware updates)
 BleScanner bleScanner;             // BLE passive scanner (receives fleet broadcasts)
@@ -115,7 +116,6 @@ bool bleReady = false;             // Bluefruit.begin() succeeded (SoftDevice en
 RecordStream recordStream;         // Phone record mode: raw PCM + analysis over BLE (docs/PHONE_RECORD_MODE_PLAN.md)
 #elif defined(BLINKY_PLATFORM_ESP32S3)
 #include "comms/Esp32BleNus.h"
-#include "hal/MemTelemetry.h"
 Esp32BleNus esp32BleNus;           // BLE NUS peripheral (serial-over-BLE for fleet server)
 #endif
 
@@ -197,13 +197,9 @@ void haltWithError(const __FlashStringHelper* msg) {
 }
 
 void setup() {
-#ifdef BLINKY_PLATFORM_NRF52840
-  // The core runs setup() inside its "loop" task; record the handle so
-  // `json info` can report that task's stack headroom from any task.
+  // The core runs setup() inside its "loop" task (both platforms); record the
+  // handle so `json info` can report that task's stack headroom from any task.
   MemTelemetry::captureLoopTask();
-#elif defined(BLINKY_PLATFORM_ESP32S3)
-  MemTelemetry::captureLoopTask();  // as on the nRF52840: setup() runs on the loop task
-#endif
   // CRITICAL: Hardware watchdog + boot counter — catches HardFaults, heap
   // exhaustion, infinite loops. After 3 consecutive failed boots, automatically
   // enters UF2 bootloader for safe firmware upload. Uses GPREGRET2 which
@@ -630,11 +626,7 @@ void setup() {
   console->setAudioController(audioController);
   console->setFakeAudio(&fakeAudio);
   console->begin();
-#ifdef BLINKY_PLATFORM_NRF52840
-  console->setResetReason(RebootFrequencyCounter::getLastResetReason());
-#elif defined(BLINKY_PLATFORM_ESP32S3)
   console->setResetReason(RebootFrequencyCounter::getLastResetReason());  // RESETREAS bits
-#endif
   SerialConsole::logDebug(F("Serial console initialized"));
   // Initialize BLE (nRF52840 only)
 #ifdef BLINKY_PLATFORM_NRF52840
@@ -856,22 +848,16 @@ void loop() {
   // underlying counters are always tracked so any operator can read them.
   // Required for v36-fmax (#136) merge gate: ≥30 fps under typical load.
   LoopMetrics::tick(now);
+  // Heap stats for `json info`, sampled here because on the nRF52840 only the
+  // loop task can walk the newlib heap safely. See hal/MemTelemetry.h.
+  static uint32_t lastHeapSampleMs = 0;
+  if (lastHeapSampleMs == 0 || now - lastHeapSampleMs >= 1000) {
+    lastHeapSampleMs = now ? now : 1;
+    MemTelemetry::sampleHeap();
 #ifdef BLINKY_PLATFORM_NRF52840
-  // Heap stats for `json info`, sampled here because only the loop task can
-  // walk the (unlocked) newlib heap safely. See hal/MemTelemetry.h.
-  static uint32_t lastHeapSampleMs = 0;
-  if (lastHeapSampleMs == 0 || now - lastHeapSampleMs >= 1000) {
-    lastHeapSampleMs = now ? now : 1;
-    MemTelemetry::sampleHeap();
     MallocLock::reportIsrAllocs();
-  }
-#elif defined(BLINKY_PLATFORM_ESP32S3)
-  static uint32_t lastHeapSampleMs = 0;
-  if (lastHeapSampleMs == 0 || now - lastHeapSampleMs >= 1000) {
-    lastHeapSampleMs = now ? now : 1;
-    MemTelemetry::sampleHeap();
-  }
 #endif
+  }
   static uint32_t lastFpsLogMs = 0;
   if (SerialConsole::getGlobalLogLevel() >= LogLevel::INFO &&
       LoopMetrics::getLastWindowMs() != lastFpsLogMs &&

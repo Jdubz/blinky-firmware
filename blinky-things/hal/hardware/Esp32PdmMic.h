@@ -1,5 +1,5 @@
 #pragma once
-#include "../PlatformDetect.h"
+#include "../Platform.h"
 
 #ifdef BLINKY_PLATFORM_ESP32S3
 

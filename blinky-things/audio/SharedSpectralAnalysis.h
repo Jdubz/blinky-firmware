@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 #include <math.h>  // isfinite() used by safeIsFinite() inline member
-#include "../hal/PlatformDetect.h"
+#include "../hal/Platform.h"
 #include "../hal/interfaces/ISystemTime.h"
 
 /**

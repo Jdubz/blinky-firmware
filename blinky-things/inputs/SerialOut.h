@@ -1,12 +1,13 @@
 #pragma once
 
 #include <Arduino.h>
+#include "../hal/Platform.h"
 
 // The native nRF52840 core with TinyUSB, and the ESP32-S3 with its console on the
 // USB Serial/JTAG peripheral (HWCDC; not host builds).
-#if defined(USE_TINYUSB) && defined(NRF52840_XXAA)
+#if defined(BLINKY_PLATFORM_NRF52840) && defined(USE_TINYUSB)
 #define BLINKY_SERIAL_OUT 1
-#elif defined(ARDUINO_ARCH_ESP32) && defined(ARDUINO_USB_MODE) && defined(ARDUINO_USB_CDC_ON_BOOT) && \
+#elif defined(BLINKY_PLATFORM_ESP32S3) && defined(ARDUINO_USB_MODE) && defined(ARDUINO_USB_CDC_ON_BOOT) && \
     ARDUINO_USB_MODE == 1 && ARDUINO_USB_CDC_ON_BOOT == 1
 #define BLINKY_SERIAL_OUT 1
 #else
@@ -89,7 +90,7 @@ public:
     static const uint32_t STALL_MS = 2000;
 
     static const size_t RING_SIZE = 8192;
-#if defined(ARDUINO_ARCH_ESP32)
+#ifdef BLINKY_PLATFORM_ESP32S3
     // HWCDC's TX ring, set before Serial.begin() (the core's default size). flush()
     // knows that ring is empty when availableForWrite() reports all of it free.
     static const size_t HWCDC_TX_BUFFER = 256;

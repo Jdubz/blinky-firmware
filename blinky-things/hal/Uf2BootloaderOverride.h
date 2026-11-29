@@ -11,7 +11,9 @@
  * double-reset detection which uses the same address.
  */
 
-#ifdef ARDUINO_ARCH_NRF52
+#include "Platform.h"
+
+#ifdef BLINKY_PLATFORM_NRF52840
 
 #include <Arduino.h>
 #include <class/cdc/cdc_device.h>
@@ -48,4 +50,4 @@ void tud_cdc_line_state_cb(uint8_t instance, bool dtr, bool rts) {
 
 }  // extern "C"
 
-#endif  // ARDUINO_ARCH_NRF52
+#endif  // BLINKY_PLATFORM_NRF52840

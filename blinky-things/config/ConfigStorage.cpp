@@ -1,18 +1,11 @@
 #include "ConfigStorage.h"
-#include "../tests/SafetyTest.h"
 #include "../inputs/SerialConsole.h"
 #include "../audio/AudioTracker.h"
 #include "../types/BlinkyAssert.h"
 #include "../types/Version.h"
 
-// Flash storage for nRF52 mbed core
-#if defined(ARDUINO_ARCH_MBED) || defined(TARGET_NAME) || defined(MBED_CONF_TARGET_NAME)
-#include "FlashIAP.h"
-static mbed::FlashIAP flash;
-static bool flashOk = false;
-static uint32_t flashAddr = 0;
-// Flash storage for native nRF52 platform (Seeeduino:nrf52)
-#elif defined(ARDUINO_ARCH_NRF52) || defined(NRF52) || defined(NRF52840_XXAA)
+// Flash storage on the nRF52840: LittleFS (Seeeduino:nrf52's InternalFS)
+#ifdef BLINKY_PLATFORM_NRF52840
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
 using namespace Adafruit_LittleFS_Namespace;
@@ -46,7 +39,7 @@ static const char* bootSource = "defaults";
 static uint32_t bootErases = 0;
 static bool bootFileRewritten = false;  // /config.bin was behind the journal at boot
 // Flash storage for ESP32-S3 via NVS (Non-Volatile Storage) Preferences API
-#elif defined(ESP32)
+#elif defined(BLINKY_PLATFORM_ESP32S3)
 #include <Preferences.h>
 static Preferences prefs;
 static bool flashOk = false;
@@ -58,7 +51,7 @@ ConfigStorage::ConfigStorage() : valid_(false), dirty_(false), lastSaveMs_(0) {
     memset(&data_, 0, sizeof(data_));
 }
 
-#if defined(ARDUINO_ARCH_NRF52) || defined(NRF52) || defined(NRF52840_XXAA)
+#ifdef BLINKY_PLATFORM_NRF52840
 // Read the firmware-freshness marker. Returns true if the marker file
 // exists and contains a complete uint32_t; sets *outBuild on success.
 // A missing/short/unreadable marker is "first boot ever" semantically,
@@ -111,35 +104,7 @@ static bool writeFwBuildMarker(uint32_t build) {
 #endif
 
 void ConfigStorage::begin() {
-#if defined(ARDUINO_ARCH_MBED) || defined(TARGET_NAME) || defined(MBED_CONF_TARGET_NAME)
-    if (flash.init() == 0) {
-        flashOk = true;
-        // Use last 4KB of flash
-        flashAddr = flash.get_flash_start() + flash.get_flash_size() - 4096;
-
-        if (SerialConsole::getGlobalLogLevel() >= LogLevel::DEBUG) {
-            Serial.print(F("[DEBUG] Flash at 0x")); Serial.println(flashAddr, HEX);
-            Serial.print(F("[DEBUG] ConfigData: ")); Serial.print(sizeof(ConfigData));
-            Serial.print(F("B (MicParams: ")); Serial.print(sizeof(StoredMicParams));
-            Serial.println(F("B)"));
-        }
-
-        // CRITICAL: Validate flash address before ANY operations
-        // This prevents bootloader corruption
-        if (!SafetyTest::isFlashAddressSafe(flashAddr, 4096)) {
-            SerialConsole::logError(F("UNSAFE FLASH ADDRESS - operations disabled"));
-            flashOk = false;  // Disable all flash operations
-        } else {
-            SerialConsole::logDebug(F("Flash address validated"));
-
-            if (loadFromFlash()) {
-                SerialConsole::logDebug(F("Config loaded from flash"));
-                valid_ = true;
-                return;
-            }
-        }
-    }
-#elif defined(ARDUINO_ARCH_NRF52) || defined(NRF52) || defined(NRF52840_XXAA)
+#ifdef BLINKY_PLATFORM_NRF52840
     // Initialize InternalFS (should already be initialized by core)
     InternalFS.begin();
 
@@ -288,7 +253,7 @@ void ConfigStorage::begin() {
         prepareJournal();
         return;
     }
-#elif defined(ESP32)
+#elif defined(BLINKY_PLATFORM_ESP32S3)
     bool nvsOk = prefs.begin(NVS_NAMESPACE, /*readOnly=*/false);
     flashOk = nvsOk;
 
@@ -455,11 +420,7 @@ bool ConfigStorage::loadFromFlash() {
 
     uint32_t bytesRead = 0;
 
-#if defined(ARDUINO_ARCH_MBED) || defined(TARGET_NAME) || defined(MBED_CONF_TARGET_NAME)
-    if (!flashOk) return false;
-    if (flash.read(&temp, flashAddr, sizeof(ConfigData)) != 0) return false;
-    bytesRead = sizeof(ConfigData);  // FlashIAP reads exactly what is asked
-#elif defined(ARDUINO_ARCH_NRF52) || defined(NRF52) || defined(NRF52840_XXAA)
+#ifdef BLINKY_PLATFORM_NRF52840
     if (!flashOk || configFile == nullptr) return false;
 
     // /config.bin: read however many bytes are stored (may be less than
@@ -497,7 +458,7 @@ bool ConfigStorage::loadFromFlash() {
 
     // Nothing useful was read
     if (bytesRead < MIN_DEVICE_BYTES) return false;
-#elif defined(ESP32)
+#elif defined(BLINKY_PLATFORM_ESP32S3)
     if (!flashOk) return false;
 
     size_t stored = prefs.getBytesLength(NVS_KEY);
@@ -563,33 +524,7 @@ static uint32_t crc32Bytes(const uint8_t* p, size_t n) {
 }
 
 void ConfigStorage::saveToFlash() {
-#if defined(ARDUINO_ARCH_MBED) || defined(TARGET_NAME) || defined(MBED_CONF_TARGET_NAME)
-    if (!flashOk) {
-        SerialConsole::logWarn(F("Flash not available"));
-        return;
-    }
-
-    // CRITICAL: Double-check flash address safety before EVERY write
-    // This is the last line of defense against bootloader corruption
-    uint32_t sectorSize = flash.get_sector_size(flashAddr);
-    SafetyTest::assertFlashSafe(flashAddr, sectorSize);
-
-    data_.magic = MAGIC_NUMBER;
-    data_.deviceVersion = DEVICE_VERSION;
-    data_.settingsVersion = SETTINGS_VERSION;
-
-    if (flash.erase(flashAddr, sectorSize) != 0) {
-        SerialConsole::logError(F("Flash erase failed"));
-        return;
-    }
-
-    if (flash.program(&data_, flashAddr, sizeof(ConfigData)) != 0) {
-        SerialConsole::logError(F("Flash write failed"));
-        return;
-    }
-
-    SerialConsole::logDebug(F("Config saved to flash"));
-#elif defined(ARDUINO_ARCH_NRF52) || defined(NRF52) || defined(NRF52840_XXAA)
+#ifdef BLINKY_PLATFORM_NRF52840
     if (!flashOk || configFile == nullptr) {
         SerialConsole::logWarn(F("Flash not available"));
         return;
@@ -625,7 +560,7 @@ void ConfigStorage::saveToFlash() {
     pendingValid_ = true;
     xSemaphoreGive(mtx);
     xSemaphoreGive(static_cast<SemaphoreHandle_t>(writerWake_));
-#elif defined(ESP32)
+#elif defined(BLINKY_PLATFORM_ESP32S3)
     if (!flashOk) {
         SerialConsole::logWarn(F("Flash not available"));
         return;
@@ -642,8 +577,6 @@ void ConfigStorage::saveToFlash() {
     }
 
     SerialConsole::logDebug(F("Config saved to NVS"));
-#else
-    SerialConsole::logWarn(F("No flash on this platform"));
 #endif
 }
 
@@ -945,7 +878,7 @@ bool ConfigStorage::quarantineDeviceConfig() {
     // correct under cppcheck's worldview, but exactly the desired runtime
     // behaviour: if we can't verify, treat as failure.
     bool persisted_valid = true;
-#if defined(ARDUINO_ARCH_NRF52) || defined(NRF52) || defined(NRF52840_XXAA)
+#ifdef BLINKY_PLATFORM_NRF52840
     // Both copies must say invalid: the journal (what this firmware loads)
     // and /config.bin (what a pre-journal recovery firmware loads, #49).
     bool journalValid = false;
@@ -972,7 +905,7 @@ bool ConfigStorage::quarantineDeviceConfig() {
         }
     }
     persisted_valid = persisted_valid || journalValid;
-#elif defined(ESP32)
+#elif defined(BLINKY_PLATFORM_ESP32S3)
     // ESP32 path: read back via NVS to verify. Best-effort.
     ConfigData verify = {};
     if (prefs.getBytes(NVS_KEY, &verify, sizeof(ConfigData)) == sizeof(ConfigData)) {
@@ -993,7 +926,7 @@ bool ConfigStorage::quarantineDeviceConfig() {
 }
 
 void ConfigStorage::end() {
-#ifdef ESP32
+#ifdef BLINKY_PLATFORM_ESP32S3
     // Closes the NVS Preferences handle and flushes any pending writes.
     // IMPORTANT: This is only called from SerialConsole's "reboot" command.
     // Watchdog resets, hard faults, stack overflows, and other uncontrolled

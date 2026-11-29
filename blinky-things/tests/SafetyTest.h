@@ -57,33 +57,7 @@ namespace SafetyTest {
         return true;
     }
 
-    /**
-     * Test flash configuration safety
-     * CRITICAL: Run this BEFORE any flash operations
-     */
-    inline TestResult testFlashSafety() {
-        TestResult result = {true, "Flash Safety", "OK"};
-
-#if defined(ARDUINO_ARCH_MBED)
-        // Get actual flash configuration
-        extern uint32_t __flash_start__;  // Linker symbol
-
-        // The config storage should use last 4KB of flash
-        // On nRF52840: flash starts at 0x0, ends at 0x100000 (1MB)
-        // Safe config region: 0xFF000 (last 4KB)
-        uint32_t expectedConfigAddr = FLASH_END - 4096;  // 0xFF000
-
-        // Verify we're not accidentally targeting bootloader region
-        // This is a compile-time sanity check
-        if (expectedConfigAddr < BOOTLOADER_END) {
-            result.passed = false;
-            result.message = "CRITICAL: Config addr in bootloader region!";
-            return result;
-        }
-#endif
-
-        return result;
-    }
+>>>
 
     /**
      * Test heap allocation works correctly
@@ -214,7 +188,6 @@ namespace SafetyTest {
         }
 
         TestResult tests[] = {
-            testFlashSafety(),
             testHeapAllocation(),
             testStackUsage(),
             testArrayBounds(),

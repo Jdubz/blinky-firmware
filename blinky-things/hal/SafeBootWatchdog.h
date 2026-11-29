@@ -34,7 +34,9 @@
  *   }
  */
 
-#ifdef ARDUINO_ARCH_NRF52
+#include "Platform.h"
+
+#ifdef BLINKY_PLATFORM_NRF52840
 
 #include <Arduino.h>
 #include "../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
@@ -313,7 +315,7 @@ namespace SafeBootWatchdog {
 
 }  // namespace SafeBootWatchdog
 
-#elif defined(ESP32)
+#elif defined(BLINKY_PLATFORM_ESP32S3)
 
 // XIAO ESP32-S3 (next gen, #50): the same three parts on ESP-IDF.
 //   - Boot counter: RTC slow memory left uninitialised at boot (RTC_NOINIT_ATTR).
@@ -404,16 +406,4 @@ namespace SafeBootWatchdog {
 
 }  // namespace SafeBootWatchdog
 
-#else
-
-// Stub for non-nRF52 platforms
-namespace SafeBootWatchdog {
-    inline void begin() {}
-    inline void feed() {}
-    inline void markStable() {}
-    inline void clearBootAttemptCounter() {}
-    inline uint8_t getBootCount() { return 0; }
-    inline bool isWdtActive() { return false; }
-}
-
-#endif  // ARDUINO_ARCH_NRF52 / ESP32
+#endif  // BLINKY_PLATFORM_NRF52840 / BLINKY_PLATFORM_ESP32S3
