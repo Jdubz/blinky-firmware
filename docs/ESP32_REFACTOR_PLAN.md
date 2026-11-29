@@ -1,6 +1,6 @@
 # ESP32-S3 / nRF52840 refactor plan
 
-**Status:** approved 2026-11-28. PRs 0–4 done (#106, #109, #110, #117, #123). The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
+**Status:** approved 2026-11-28. PRs 0–5 done (#106, #109, #110, #117, #123, #127); PR 6 is #128. The goal is the dual-core ESP32-S3 (`docs/NEXTGEN_ESP32S3_PLAN.md`) on a codebase where the shared logic is written once and only peripheral code is per platform, without touching the deployed nRF52840 fleet's image until a PR means to.
 
 ## Why
 
@@ -122,8 +122,8 @@ Each PR is small; the core-assignment API lands before the dual-core split.
 | 2 | Done (#110): S3 bug fixes: `ble broadcast` (non-blocking, restores NUS advertising, or removed), `BLINKY_SERIAL` everywhere, count NUS drops and I2S overflow | identical (S3-only) |
 | 3 | Done (#117): `tools/targets/*.json` replace the two toolchain pin files; `build.sh --target`; the Makefile goes through it (`in_toolchain.sh` removed) | identical |
 | 4 | Done (#123): reusable build workflow + matrix; packager driven by the target files and a validator registry (same manifest); the image status made informational | identical |
-| 5 | Macro cleanup: `BLINKY_PLATFORM_*` only, dead mbed branches deleted, identical branches merged | identical (preprocessor-only) |
-| 6 | `StagedFrameStrip` + `LedFactory` | identical where CRTP allows; otherwise same behaviour, gated by `Hardware test (PR)` |
+| 5 | Done (#127): macro cleanup, `hal/Platform.h` the one place that selects the platform, `BLINKY_PLATFORM_*` only, dead mbed branches deleted, identical branches merged | identical (preprocessor-only) |
+| 6 | #128: `core/led/StagedFrameStrip` (CRTP base; the PWM and RMT drivers are wire back ends) + `core/led/LedFactory` | identical where CRTP allows; otherwise same behaviour, gated by `Hardware test (PR)` |
 | 7 | `BootGuard` / `CrashLoopDetector` | same behaviour + hardware test |
 | 8 | `NusLink` shared core | same behaviour + hardware test |
 | 9 | `DeviceInfo` / `MemTelemetry` unified (`json info` fields unchanged) | same behaviour + hardware test |

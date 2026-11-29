@@ -1,12 +1,19 @@
 #pragma once
 
-#include "PlatformDetect.h"
+#include "Platform.h"
 #include "hardware/ArduinoHal.h"
 
+// The platform picks each peripheral's type; the code that uses them is written once.
 #ifdef BLINKY_PLATFORM_NRF52840
   #include "hardware/Nrf52PdmMic.h"
+  #include "hardware/Nrf52PwmLedStrip.h"
+  using PlatformPdmMic = Nrf52PdmMic;
+  using PlatformLedStrip = Nrf52PwmLedStrip;   // LedFactory::create<PlatformLedStrip>()
 #elif defined(BLINKY_PLATFORM_ESP32S3)
   #include "hardware/Esp32PdmMic.h"
+  #include "hardware/Esp32RmtLedStrip.h"
+  using PlatformPdmMic = Esp32PdmMic;
+  using PlatformLedStrip = Esp32RmtLedStrip;
 #endif
 
 /**
@@ -37,16 +44,9 @@ namespace DefaultHal {
         return instance;
     }
 
-#ifdef BLINKY_PLATFORM_NRF52840
-    inline Nrf52PdmMic& pdm() {
-        static Nrf52PdmMic instance;
+    inline PlatformPdmMic& pdm() {
+        static PlatformPdmMic instance;
         return instance;
     }
-#elif defined(BLINKY_PLATFORM_ESP32S3)
-    inline Esp32PdmMic& pdm() {
-        static Esp32PdmMic instance;
-        return instance;
-    }
-#endif
 
 }  // namespace DefaultHal

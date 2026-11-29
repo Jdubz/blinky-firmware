@@ -79,7 +79,9 @@
  * See docs/BOOTLOADER_WORKFLOW.md §5b (F4) for design rationale.
  */
 
-#ifdef ARDUINO_ARCH_NRF52
+#include "Platform.h"
+
+#ifdef BLINKY_PLATFORM_NRF52840
 
 #include <Arduino.h>
 #include <Adafruit_LittleFS.h>
@@ -422,7 +424,7 @@ namespace RebootFrequencyCounter {
 
 }  // namespace RebootFrequencyCounter
 
-#elif defined(ESP32)
+#elif defined(BLINKY_PLATFORM_ESP32S3)
 
 // XIAO ESP32-S3 (next gen, #50): the same detector on NVS (namespace "blinkyboot"),
 // which keeps it across power cycles like the nRF52840's LittleFS file. Fault resets
@@ -596,13 +598,4 @@ namespace RebootFrequencyCounter {
 
 }  // namespace RebootFrequencyCounter
 
-#else
-
-// Stub for non-nRF52 platforms
-namespace RebootFrequencyCounter {
-    inline void checkAndIncrement() {}
-    inline void tickStable(uint32_t) {}
-    inline uint8_t getBootCount() { return 0; }
-}
-
-#endif  // ARDUINO_ARCH_NRF52 / ESP32
+#endif  // BLINKY_PLATFORM_NRF52840 / BLINKY_PLATFORM_ESP32S3

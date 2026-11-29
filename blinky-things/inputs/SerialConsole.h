@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
-#include "../hal/PlatformDetect.h"
+#include "../hal/Platform.h"
 #include "../audio/FakeAudio.h"
 #include "../generators/Fire.h"
 #include "../generators/Water.h"
@@ -222,19 +222,17 @@ public:
     void setBatteryMonitor(BatteryMonitor* battery) { battery_ = battery; }
     void setAudioController(AudioTracker* audioCtrl) { audioCtrl_ = audioCtrl; }
     void setFakeAudio(FakeAudio* fa) { fakeAudio_ = fa; }
+    // RESETREAS captured at boot (RebootFrequencyCounter, which only the .ino
+    // may include; the ESP32-S3 maps esp_reset_reason() onto the same bits).
+    // Reported as json info "resetReason" so a crash-reset is diagnosable after
+    // the fact (#173).
+    void setResetReason(uint32_t resetReason) { resetReason_ = resetReason; }
 #ifdef BLINKY_PLATFORM_NRF52840
     void setBleScanner(BleScanner* scanner) { bleScanner_ = scanner; }
     void setBleNus(BleNus* nus);
-    // RESETREAS captured at boot (RebootFrequencyCounter, which only the .ino
-    // may include). Reported as json info "resetReason" so a crash-reset is
-    // diagnosable after the fact (#173).
-    void setResetReason(uint32_t resetReason) { resetReason_ = resetReason; }
     void setRecordStream(RecordStream* rec) { recordStream_ = rec; }
 #elif defined(BLINKY_PLATFORM_ESP32S3)
     void setEsp32BleNus(Esp32BleNus* nus);
-    // This boot's reset reason in nRF52840 RESETREAS bits (RebootFrequencyCounter maps
-    // esp_reset_reason()), so json info "resetReason" reads the same on both platforms.
-    void setResetReason(uint32_t resetReason) { resetReason_ = resetReason; }
 #endif
     SettingsRegistry& getSettings() { return settings_; }
 

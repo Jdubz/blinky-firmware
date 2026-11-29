@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include "../hal/Platform.h"
 #include "../generators/Fire.h"
 #include "../generators/Water.h"
 #include "../generators/PlasmaGlobe.h"
@@ -24,12 +25,11 @@ class AudioTracker;
  *   If you need to preserve user settings across versions, manually save
  *   current tuning values before upgrading, then restore via serial console.
  */
-// Saves go through a writer task on the native nRF52 core (#191): a flash
+// Saves go through a writer task on the nRF52840 (#191): a flash
 // write waits on the SoftDevice for erase/write timeslots, which the BLE
 // scanner keeps scarce, and it used to block the render/audio loop for
-// ~1.5 s per save (one audio overrun each). Other platforms stay synchronous.
-#if !(defined(ARDUINO_ARCH_MBED) || defined(TARGET_NAME) || defined(MBED_CONF_TARGET_NAME)) && \
-    (defined(ARDUINO_ARCH_NRF52) || defined(NRF52) || defined(NRF52840_XXAA))
+// ~1.5 s per save (one audio overrun each). The ESP32-S3 (NVS) stays synchronous.
+#ifdef BLINKY_PLATFORM_NRF52840
 #define BLINKY_CONFIG_ASYNC_SAVE 1
 #else
 #define BLINKY_CONFIG_ASYNC_SAVE 0

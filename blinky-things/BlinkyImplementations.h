@@ -51,7 +51,7 @@
 #include "hal/hardware/Nrf52PwmLedStrip.cpp"  // Async PWM driver (nRF52840, for high-LED-count devices)
 // NOTE: Nrf52PdmMic.cpp is in sketch root for separate compilation (avoids pinDefinitions.h conflict on nRF52 mbed core)
 // On ESP32-S3 the I2S library has no such conflict so Esp32PdmMic.cpp compiles normally here.
-#include "hal/PlatformDetect.h"
+#include "hal/Platform.h"
 #ifdef BLINKY_PLATFORM_ESP32S3
   #include "hal/hardware/Esp32PdmMic.cpp"
   #include "hal/hardware/Esp32RmtLedStrip.cpp"  // Async RMT driver (ESP32-S3)
@@ -76,7 +76,6 @@
 #include "audio/AudioTracker.cpp"
 
 // Communications implementations
-#include "hal/PlatformDetect.h"
 #ifdef BLINKY_PLATFORM_NRF52840
   #include "hal/MallocLock.cpp"  // newlib __malloc_lock: task-safe heap (#223)
   #include "comms/BleScanner.cpp"

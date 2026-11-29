@@ -93,35 +93,35 @@ Moved from `docs/DEVELOPMENT.md`. One codebase builds for the XIAO nRF52840 Sens
 
 ### Platform Detection
 
-All platform-specific branching flows through `hal/PlatformDetect.h`:
+`hal/Platform.h` is the one place that selects the platform:
 
 ```cpp
-#if defined(ESP32)
-  #define BLINKY_PLATFORM_ESP32S3  1
-#elif defined(ARDUINO_ARCH_MBED) || defined(ARDUINO_ARCH_NRF52) || \
-      defined(NRF52) || defined(NRF52840_XXAA)
+#if defined(CONFIG_IDF_TARGET_ESP32S3) || \
+    defined(ARDUINO_SEEED_XIAO_ESP32S3) || defined(ARDUINO_XIAO_ESP32S3)
+  #define BLINKY_PLATFORM_ESP32S3 1
+#elif defined(ESP32)
+  #define BLINKY_PLATFORM_ESP32S3 1
+#elif defined(ARDUINO_ARCH_NRF52) || defined(NRF52) || defined(NRF52840_XXAA)
   #define BLINKY_PLATFORM_NRF52840 1
 #else
-  #error "Unsupported platform. Add detection to hal/PlatformDetect.h"
+  #error "Unsupported platform. Add detection to hal/Platform.h"
 #endif
 ```
 
 **Rules:**
-- Never use raw `#ifdef ESP32` or `#ifdef NRF52` outside `PlatformDetect.h`
-- Always use `BLINKY_PLATFORM_*` macros in application code
-- Add new platforms to `PlatformDetect.h` first, then implement HAL
+- Never test the core's macros (`ARDUINO_ARCH_*`, `ESP32`, `NRF52`, `NRF52840_XXAA`) outside `Platform.h`
+- Always use `BLINKY_PLATFORM_*`, and include `hal/Platform.h` in every file that does: a file that tests `BLINKY_PLATFORM_*` without it compiles as neither platform
+- Code that is the same on both platforms is written once, outside any platform branch
+- Add new platforms to `Platform.h` first, then implement HAL
 
 ### Platform Detection Macros Reference
 
 | Core | Key Macros Defined |
 |------|--------------------|
-| Seeeduino nRF52 (non-mbed) | `NRF52840_XXAA`, `NRF52` |
-| Seeeduino mbed | `ARDUINO_ARCH_MBED`, `ARDUINO_ARCH_NRF52840` |
-| arduino-esp32 | `ESP32`, `ARDUINO_ARCH_ESP32` |
-| SAMD (Arduino Zero etc.) | `ARDUINO_ARCH_SAMD` |
-| AVR | `__AVR__`, `ARDUINO_ARCH_AVR` |
+| Seeeduino nRF52 (`Seeeduino:nrf52`, Adafruit-based) | `ARDUINO_ARCH_NRF52`, `NRF52`, `NRF52840_XXAA` |
+| arduino-esp32 | `ESP32`, `ARDUINO_ARCH_ESP32`, `ARDUINO_XIAO_ESP32S3` (board) |
 
-Note: `ARDUINO_ARCH_*` macros come from `platform.txt` as `-DARDUINO_ARCH_{build.arch}`. They are only present when that core is installed and selected.
+Note: `ARDUINO_ARCH_*` macros come from `platform.txt` as `-DARDUINO_ARCH_{build.arch}`. They are only present when that core is installed and selected. The mbed core (`Seeeduino:mbed`) is not supported (`docs/BUILD_GUIDE.md`). Host builds (tests, simulator) pass `-DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840`.
 
 ### Adding Platform-Specific Code
 
@@ -135,19 +135,20 @@ hal/
 └── DefaultHal.h                ← factory: returns correct impl at compile time
 ```
 
-The `DefaultHal.h` factory pattern:
+The `DefaultHal.h` factory pattern: the platform picks the type, the factory is written once:
 ```cpp
 #ifdef BLINKY_PLATFORM_NRF52840
-  inline Nrf52PdmMic& pdm() { static Nrf52PdmMic i; return i; }
+  using PlatformPdmMic = Nrf52PdmMic;
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-  inline Esp32PdmMic& pdm() { static Esp32PdmMic i; return i; }
+  using PlatformPdmMic = Esp32PdmMic;
 #endif
+inline PlatformPdmMic& pdm() { static PlatformPdmMic i; return i; }
 ```
 
 **Guard .cpp files at the file level:**
 ```cpp
 // Nrf52PdmMic.cpp
-#include "hal/PlatformDetect.h"
+#include "hal/Platform.h"
 #ifdef BLINKY_PLATFORM_NRF52840
 #include <PDM.h>
 // ... all nRF52-specific implementation ...
@@ -182,8 +183,8 @@ The nRF52 (ARM Cortex-M4) and ESP32-S3 (Xtensa LX7) compilers may pad structs di
 - Validate struct size with `static_assert` (will fail at compile time if padding changed)
 - Each platform has a separate NVS namespace / flash region
 
-**`ARDUINO_ARCH_NRF52` vs `NRF52840_XXAA`**
-The mbed and non-mbed Seeeduino nRF52 cores define different macros. `PlatformDetect.h` handles both. Do not add new detection logic outside that file.
+**Testing a core macro directly**
+`ARDUINO_ARCH_NRF52`, `NRF52840_XXAA` and `ESP32` are the core's. Test `BLINKY_PLATFORM_*` instead; detection lives only in `Platform.h`.
 
 ### Compiling for Both Platforms
 

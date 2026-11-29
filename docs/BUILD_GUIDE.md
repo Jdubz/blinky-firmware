@@ -116,13 +116,15 @@ Config files are private, one per device ID (`<deviceId>.json`), never committed
 
 ## Multi-Platform Architecture
 
-Platform detection is compile-time, in `hal/PlatformDetect.h`:
+Platform detection is compile-time, in `hal/Platform.h`, the one place that reads the core's macros:
 
 ```cpp
-#if defined(ESP32)
+#if defined(CONFIG_IDF_TARGET_ESP32S3) || defined(ARDUINO_XIAO_ESP32S3) || ...
   #define BLINKY_PLATFORM_ESP32S3 1
-#elif defined(ARDUINO_ARCH_MBED) || defined(NRF52) || ...
+#elif defined(ARDUINO_ARCH_NRF52) || defined(NRF52) || defined(NRF52840_XXAA)
   #define BLINKY_PLATFORM_NRF52840 1
+#else
+  #error "Unsupported platform. Add detection to hal/Platform.h"
 #endif
 ```
 

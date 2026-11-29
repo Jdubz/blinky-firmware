@@ -1,10 +1,10 @@
 #pragma once
 
 #include "SettingsJournal.h"
+#include "../hal/Platform.h"
 
-// The settings journal's flash on the native nRF52840 core (blinky-firmware#49).
-#if !(defined(ARDUINO_ARCH_MBED) || defined(TARGET_NAME) || defined(MBED_CONF_TARGET_NAME)) && \
-    (defined(ARDUINO_ARCH_NRF52) || defined(NRF52) || defined(NRF52840_XXAA))
+// The settings journal's flash on the nRF52840 (blinky-firmware#49).
+#ifdef BLINKY_PLATFORM_NRF52840
 #define BLINKY_SETTINGS_JOURNAL 1
 
 /**

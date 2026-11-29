@@ -4,48 +4,41 @@
 #include "../hal/interfaces/IAdc.h"
 #include "../hal/interfaces/ISystemTime.h"
 #include "../hal/PlatformConstants.h"
-#include "../hal/PlatformDetect.h"
+#include "../hal/Platform.h"
 
-// Default pins for XIAO BLE / Sense (override via Config if your core differs)
-// ESP32-S3: no onboard battery circuit — all pins set to -1 (disables battery monitoring)
+// Default pins for XIAO BLE / Sense (override via Config if your core differs).
+// nRF52840: Arduino pin numbers on the Seeeduino core (its variant.h also defines
+// PIN_VBAT 32). ESP32-S3: no onboard battery circuit, all -1 (battery monitoring off).
 #ifndef PIN_VBAT
-  #if defined(BLINKY_PLATFORM_ESP32S3)
+  #ifdef BLINKY_PLATFORM_NRF52840
+    #define PIN_VBAT        32       // ADC input for VBAT divider - P0.31 = pin 32
+  #elif defined(BLINKY_PLATFORM_ESP32S3)
     #define PIN_VBAT        (-1)     // No battery ADC on XIAO ESP32-S3
-  #elif defined(P0_31)
-    #define PIN_VBAT        P0_31    // ADC input for VBAT divider (mbed core)
-  #else
-    #define PIN_VBAT        32       // ADC input for VBAT divider (non-mbed core) - P0.31 = pin 32
   #endif
 #endif
 #ifndef VBAT_ENABLE_PIN
-  #if defined(BLINKY_PLATFORM_ESP32S3)
+  #ifdef BLINKY_PLATFORM_NRF52840
+    #define VBAT_ENABLE_PIN 14       // LOW = enable divider to ADC, HIGH = disable
+  #elif defined(BLINKY_PLATFORM_ESP32S3)
     #define VBAT_ENABLE_PIN (-1)     // No battery enable pin on XIAO ESP32-S3
-  #elif defined(P0_14)
-    #define VBAT_ENABLE_PIN P0_14    // LOW = enable divider to ADC, HIGH = disable (mbed)
-  #else
-    #define VBAT_ENABLE_PIN 14       // LOW = enable divider to ADC, HIGH = disable (non-mbed)
   #endif
 #endif
 
 // HICHG (fast-charge) control:
 #ifndef HICHG_PIN_DEFAULT
-  #if defined(BLINKY_PLATFORM_ESP32S3)
-    #define HICHG_PIN_DEFAULT (-1)   // No charge control on XIAO ESP32-S3
-  #elif defined(P0_13)
-    #define HICHG_PIN_DEFAULT P0_13
-  #else
+  #ifdef BLINKY_PLATFORM_NRF52840
     #define HICHG_PIN_DEFAULT 22
+  #elif defined(BLINKY_PLATFORM_ESP32S3)
+    #define HICHG_PIN_DEFAULT (-1)   // No charge control on XIAO ESP32-S3
   #endif
 #endif
 
 // CHG status pin:
 #ifndef CHG_STATUS_PIN_DEFAULT
-  #if defined(BLINKY_PLATFORM_ESP32S3)
+  #ifdef BLINKY_PLATFORM_NRF52840
+    #define CHG_STATUS_PIN_DEFAULT 23     // green LED indicator
+  #elif defined(BLINKY_PLATFORM_ESP32S3)
     #define CHG_STATUS_PIN_DEFAULT (-1)  // No charge status pin on XIAO ESP32-S3
-  #elif defined(P0_17)
-    #define CHG_STATUS_PIN_DEFAULT P0_17  // (mbed core)
-  #else
-    #define CHG_STATUS_PIN_DEFAULT 23     // (non-mbed core) - green LED indicator
   #endif
 #endif
 
@@ -67,12 +60,12 @@ public:
     // Behavior (defaults from PlatformConstants)
     bool hichgActiveLow   = Platform::Charging::HICHG_ACTIVE_LOW;
     bool chgActiveLow     = Platform::Charging::CHG_ACTIVE_LOW;
-    bool useInternal2V4Ref= true;   // use AR_INTERNAL2V4 if available
+    bool useInternal2V4Ref= true;   // IAdc::REF_INTERNAL_2V4 (ArduinoAdc::setReference)
     uint8_t adcBits       = Platform::Adc::DEFAULT_RESOLUTION;
     uint8_t samples       = Platform::Adc::DEFAULT_SAMPLES;
     float dividerRatio    = Platform::Battery::DIVIDER_RATIO;
 
-    // Reference voltage when using AR_INTERNAL2V4
+    // Reference voltage with useInternal2V4Ref (see PlatformConstants.h)
     float vrefVolts       = Platform::Battery::VREF_2V4;
 
     // Simple low-pass for update()

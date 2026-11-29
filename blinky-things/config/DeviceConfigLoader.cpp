@@ -1,6 +1,6 @@
 #include "DeviceConfigLoader.h"
 #include "../inputs/SerialConsole.h"
-#include "../hal/PlatformDetect.h"
+#include "../hal/Platform.h"
 #include "../hal/PlatformConstants.h"
 
 // Static storage for deviceName string only (since DeviceConfig.deviceName is const char*)

@@ -1,6 +1,6 @@
 #include "SerialConsole.h"
 #include "FixedFloat.h"
-#include "../hal/PlatformDetect.h"
+#include "../hal/Platform.h"
 #include "../types/BlinkyAssert.h"
 #include "../config/TotemDefaults.h"
 #include "AdaptiveMic.h"
@@ -596,8 +596,6 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
         out_.print(F("nrf52840"));
 #elif defined(BLINKY_PLATFORM_ESP32S3)
         out_.print(F("esp32s3"));
-#else
-        out_.print(F("unknown"));
 #endif
         out_.print(F("\""));
 
@@ -777,12 +775,12 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
         out_.print(F(",\"ledSuperseded\":"));
         out_.print(LoopMetrics::getLedSuperseded());
 
-#ifdef BLINKY_PLATFORM_NRF52840
-        // Stack / heap headroom (#186, #187). Stack values are the minimum
-        // free bytes ever seen per task. cmdStackFree is whichever task runs
-        // this command: the loop task for USB serial and, since #173, for
-        // BLE NUS too (BleNus queues NUS lines for update()). Fleet broadcast
-        // commands also run on the loop (BleScanner::update).
+        // Stack / heap headroom (#186, #187), the same fields on both platforms so
+        // blinky-server reads them alike. Stack values are the minimum free bytes
+        // ever seen per task. cmdStackFree is whichever task runs this command: the
+        // loop task for USB serial and, since #173, for BLE NUS too (BleNus queues
+        // NUS lines for update()). Fleet broadcast commands also run on the loop
+        // (BleScanner::update).
         {
             TaskHandle_t loopTask = MemTelemetry::loopTaskSlot();
             if (loopTask) {
@@ -796,11 +794,18 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
             out_.print(F(",\"cmdStackFree\":"));
             out_.print(MemTelemetry::stackFreeBytes(nullptr));
             out_.print(F(",\"ledTxStackFree\":"));
+#ifdef BLINKY_PLATFORM_NRF52840
             out_.print(Nrf52PwmLedStrip::txStackFreeBytes());
-            if (recordStream_ && recordStream_->senderTask()) {
+            if (recordStream_ && recordStream_->senderTask()) {  // record mode: nRF52840 only
                 out_.print(F(",\"recStackFree\":"));
                 out_.print(MemTelemetry::stackFreeBytes(recordStream_->senderTask()));
             }
+#elif defined(BLINKY_PLATFORM_ESP32S3)
+            out_.print(Esp32RmtLedStrip::txStackFreeBytes());
+            // Frames the RMT refused (never reached the wire); must stay 0.
+            out_.print(F(",\"ledTxErrors\":"));
+            out_.print(Esp32RmtLedStrip::txErrors());
+#endif
             // Heap: cached ~1 Hz sample taken on the loop task (MemTelemetry.h).
             MemTelemetry::HeapInfo h = MemTelemetry::heap();
             if (h.valid) {
@@ -813,10 +818,16 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
             } else {
                 out_.print(F(",\"heapTotal\":null,\"heapUsed\":null,\"heapPeak\":null"));
             }
+#ifdef BLINKY_PLATFORM_NRF52840
             // Allocations attempted from interrupt context; the heap lock can't
             // protect those (hal/MallocLock.cpp). Must stay 0.
             out_.print(F(",\"mallocIsr\":"));
             out_.print(MallocLock_isrAllocCount);
+#elif defined(BLINKY_PLATFORM_ESP32S3)
+            // ESP-IDF's allocator refuses allocations from interrupt context outright
+            // (it asserts), so none can be attempted and survive to be counted.
+            out_.print(F(",\"mallocIsr\":0"));
+#endif
         }
 #if BLINKY_SERIAL_OUT
         // Stream lines skipped since boot because the USB host wasn't
@@ -825,49 +836,10 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
         out_.print(SerialOut::instance().streamLinesDropped());
 #endif
         // Hardware reset reason of this boot (nRF52 RESETREAS bits: 0x1 pin,
-        // 0x2 watchdog, 0x4 soft reset, 0x8 CPU lockup; 0 = power-on).
+        // 0x2 watchdog, 0x4 soft reset, 0x8 CPU lockup; 0 = power-on). The
+        // ESP32-S3 maps esp_reset_reason() onto the same bits.
         out_.print(F(",\"resetReason\":"));
         out_.print(resetReason_);
-#elif defined(BLINKY_PLATFORM_ESP32S3)
-        // The same fields as the nRF52840 above, so blinky-server reads both alike
-        // (recStackFree: record mode is nRF52840-only).
-        {
-            TaskHandle_t loopTask = MemTelemetry::loopTaskSlot();
-            if (loopTask) {
-                out_.print(F(",\"loopStackFree\":"));
-                out_.print(MemTelemetry::stackFreeBytes(loopTask));
-            } else {
-                out_.print(F(",\"loopStackFree\":null"));
-            }
-            out_.print(F(",\"cmdStackFree\":"));
-            out_.print(MemTelemetry::stackFreeBytes(nullptr));
-            out_.print(F(",\"ledTxStackFree\":"));
-            out_.print(Esp32RmtLedStrip::txStackFreeBytes());
-            // Frames the RMT refused (never reached the wire); must stay 0.
-            out_.print(F(",\"ledTxErrors\":"));
-            out_.print(Esp32RmtLedStrip::txErrors());
-            MemTelemetry::HeapInfo h = MemTelemetry::heap();
-            if (h.valid) {
-                out_.print(F(",\"heapTotal\":"));
-                out_.print(h.total);
-                out_.print(F(",\"heapUsed\":"));
-                out_.print(h.used);
-                out_.print(F(",\"heapPeak\":"));
-                out_.print(h.peak);
-            } else {
-                out_.print(F(",\"heapTotal\":null,\"heapUsed\":null,\"heapPeak\":null"));
-            }
-            // ESP-IDF's allocator refuses allocations from interrupt context outright
-            // (it asserts), so none can be attempted and survive to be counted.
-            out_.print(F(",\"mallocIsr\":0"));
-        }
-#if BLINKY_SERIAL_OUT
-        out_.print(F(",\"streamDropped\":"));
-        out_.print(SerialOut::instance().streamLinesDropped());
-#endif
-        out_.print(F(",\"resetReason\":"));
-        out_.print(resetReason_);
-#endif
 
         out_.println(F("}"));
         return true;
@@ -2731,11 +2703,6 @@ bool SerialConsole::handleBleCommand(const char* cmd) {
 
     out_.println(F("Usage: ble [status|nus]"));
     return true;
-#else
-    if (*arg == '\0') {
-        out_.println(F("[BLE] Not available on this platform"));
-        return true;
-    }
 #endif
 
     out_.println(F("Usage: ble [scan|status|broadcast <payload>]"));

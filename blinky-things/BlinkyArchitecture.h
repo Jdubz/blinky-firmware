@@ -54,7 +54,7 @@
 
 // Communications
 #include "comms/BleProtocol.h"
-#include "hal/PlatformDetect.h"
+#include "hal/Platform.h"
 #ifdef BLINKY_PLATFORM_NRF52840
   #include "comms/BleScanner.h"
   #include "comms/BleNus.h"
