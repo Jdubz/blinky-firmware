@@ -40,7 +40,8 @@ public:
     // slot on this core. wait() then sleeps with vTaskDelay(1), as before.
     static bool begin();
 
-    // Until this core's next tick: at most one tick, never zero.
+    // Until this core's next tick: at most one tick (near zero if a tick lands just before
+    // the wait, as with vTaskDelay(1) called just before a tick).
     static void wait();
 
 private:
