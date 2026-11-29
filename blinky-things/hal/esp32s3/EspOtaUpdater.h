@@ -43,6 +43,12 @@
 #include "../../ota/OtaWire.h"
 #include "../../types/Version.h"
 
+namespace esp32s3 {
+// hal/esp32s3/EspOtaRollback.cpp: set when Arduino asked whether to leave a new image
+// unconfirmed (its rollback path is on, and our override is linked).
+extern bool rollbackDeferred;
+}  // namespace esp32s3
+
 class EspOtaUpdater {
 public:
     static constexpr uint32_t MAX_CHUNK = 512;
@@ -231,7 +237,9 @@ public:
         out.print(target_ ? target_->label : "?");
         out.print(F("\",\"image\":\""));
         out.print(imageStateName(running));
-        out.println(F("\"}}"));
+        out.print(F("\",\"rollback\":"));
+        out.print(esp32s3::rollbackDeferred ? F("true") : F("false"));
+        out.println(F("}}"));
     }
 
     /** `ota abort`: drop a partial image; the running slot was never touched. */
