@@ -147,7 +147,7 @@ See [DEVELOPMENT.md](DEVELOPMENT.md) for more.
 
 ## Build Output
 
-A b215 release image is about 485 KB (`blinky-things-b215.bin`: 484,764 bytes). The ESP32-S3 app is about 1.3 MB of its 3.2 MB slot. The application slot leaves room for the bootloader and settings; `arduino-cli` prints the exact use and limit at the end of every build.
+A b215 release image is about 485 KB (`blinky-things-b215.bin`: 484,764 bytes). The ESP32-S3 app is about 0.75 MB of its 3.2 MB slot (22%). The application slot leaves room for the bootloader and settings; `arduino-cli` prints the exact use and limit at the end of every build.
 
 ---
 

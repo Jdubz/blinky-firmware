@@ -14,7 +14,7 @@ The fleet server, web console, ML training and the test box live in [blinky_time
 
 ## Flow
 
-Feature PRs target `staging`. Every merge to `staging` is built by CI (`staging-build.yml`) and run on the test box's chips. The box posts the `Hardware test (staging)` status and a report, and on a pass it opens and merges the PR to `master`. Every merge to `master` cuts a release candidate (`release.yml`). The owner promotes a candidate to stable (`tools/release_promote.py`), and only stable releases reach the fleet. Details: [docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md).
+Feature PRs target `staging`. Every merge to `staging` is built by CI (`staging-build.yml`) and run on the test box's chips. The box posts the `Hardware test (staging)` status and a report, and on a pass it opens and merges the PR to `master`. Every merge to `master` that changes the firmware image cuts a release candidate (`release.yml`). The owner promotes a candidate to stable (`tools/release_promote.py`), and only stable releases reach the fleet. Details: [docs/RELEASE_PROCESS.md](docs/RELEASE_PROCESS.md).
 
 ## Build
 
