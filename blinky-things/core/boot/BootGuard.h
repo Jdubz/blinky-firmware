@@ -53,9 +53,10 @@ public:
         Regs::writeCount(static_cast<uint8_t>(bootCount_ + 1));
 
         // If setup() hangs, the watchdog resets the chip.
+        // Always 0 for the nRF52840's WDT (it can't refuse); the S3's task watchdog can.
         const int err = Wdt::start(WDT_TIMEOUT_SECONDS);
-        wdtStarted_ = (err == 0);
-        if (!wdtStarted_) {
+        wdtStarted_ = (err == 0);  // cppcheck-suppress knownConditionTrueFalse
+        if (!wdtStarted_) {        // cppcheck-suppress knownConditionTrueFalse
             BLINKY_SERIAL.print(F("[FALLBACK] SafeBootWatchdog: watchdog not armed (err="));
             BLINKY_SERIAL.print(err);
             BLINKY_SERIAL.println(F("): a hung loop will not reset the chip"));
