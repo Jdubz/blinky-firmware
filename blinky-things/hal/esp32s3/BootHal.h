@@ -21,6 +21,7 @@
 #include <esp_task_wdt.h>
 #include <soc/rtc_cntl_reg.h>
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
+#include "../../inputs/SerialLine.h"  // run-time lines: one write each
 
 namespace esp32s3 {
 
@@ -102,7 +103,8 @@ struct ResetReason {
 };
 
 // NVS keeps the count across power cycles like the nRF52840's LittleFS file. A failed
-// NVS access is logged; read() returning false leaves detection degraded for the boot.
+// NVS access is logged (one write each, SerialLine: the clear task writes at run time);
+// read() returning false leaves detection degraded for the boot.
 struct CrashCounter {
     static const char* nvsNamespace() { return "blinkyboot"; }
     static const char* nvsKey() { return "freq"; }
@@ -110,7 +112,7 @@ struct CrashCounter {
     static bool read(uint8_t& out) {
         Preferences p;
         if (!p.begin(nvsNamespace(), /*readOnly=*/false)) {
-            BLINKY_SERIAL.println(F("[FALLBACK] RebootFrequencyCounter: NVS open failed"));
+            SerialLine::write(BLINKY_SERIAL, "[FALLBACK] RebootFrequencyCounter: NVS open failed");
             return false;
         }
         out = p.getUChar(nvsKey(), 0);
@@ -121,12 +123,12 @@ struct CrashCounter {
     static bool write(uint8_t value) {
         Preferences p;
         if (!p.begin(nvsNamespace(), /*readOnly=*/false)) {
-            BLINKY_SERIAL.println(F("[FALLBACK] RebootFrequencyCounter: NVS open failed"));
+            SerialLine::write(BLINKY_SERIAL, "[FALLBACK] RebootFrequencyCounter: NVS open failed");
             return false;
         }
         const bool ok = p.putUChar(nvsKey(), value) == sizeof(uint8_t);
         p.end();
-        if (!ok) BLINKY_SERIAL.println(F("[FALLBACK] RebootFrequencyCounter: NVS write failed"));
+        if (!ok) SerialLine::write(BLINKY_SERIAL, "[FALLBACK] RebootFrequencyCounter: NVS write failed");
         return ok;
     }
 

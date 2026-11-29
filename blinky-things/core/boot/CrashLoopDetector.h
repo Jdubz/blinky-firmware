@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <stdio.h>
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
+#include "../../inputs/SerialLine.h"  // run-time lines: one write each
 
 /**
  * CrashLoopDetector — the crash-loop policy, written once for both platforms
@@ -199,13 +200,13 @@ private:
         vTaskDelete(nullptr);
     }
 
-    // At run time, from the loop or the clear task: one write, so another task's output
-    // can't land inside the line.
+    // At run time, from the loop or the clear task: one write (SerialLine), so another
+    // task's output can't land inside the line.
     static void logCleared() {
         char line[64];
         snprintf(line, sizeof(line), "[BOOT] RebootFrequencyCounter cleared (%lumin stable uptime)",
                  static_cast<unsigned long>(STABLE_UPTIME_MS / 60000UL));
-        BLINKY_SERIAL.println(line);
+        SerialLine::write(BLINKY_SERIAL, line);
     }
 
     static OnThresholdHook hook_;

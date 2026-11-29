@@ -17,6 +17,7 @@
 #include <ArduinoJson.h>  // v28: JSON parsing for device config upload
 #include "../comms/BleNus.h"
 #include "../hal/DeviceInfo.h"  // json info (core/diag/DeviceInfo over platform::Info)
+#include "SerialLine.h"          // log*: one write per line
 #ifdef BLINKY_PLATFORM_NRF52840
 #include "../comms/BleScanner.h"
 #include "../comms/RecordStream.h"
@@ -374,15 +375,6 @@ void SerialConsole::update() {
 
     // JSON streaming for web app
     streamTick();
-}
-
-void SerialConsole::handleCommand(const char* cmd, Print& output) {
-    // Temporarily redirect output to the specified Print target (another transport).
-    // Saves and restores the TeeStream's secondary to avoid permanent state change.
-    Print* savedSecondary = out_.secondary();
-    out_.setSecondary(&output);
-    handleCommand(cmd);
-    out_.setSecondary(savedSecondary);
 }
 
 void SerialConsole::handleCommand(const char* cmd) {
@@ -2661,35 +2653,29 @@ bool SerialConsole::handleBeatTrackingCommand(const char* cmd) {
 
 // === LOGGING HELPERS ===
 // These are static methods — use instance_->out_ when available, fall back to Serial.
+// One write per line (SerialLine): the config writer task logs through these too, and a
+// line it prints must not split a reply the loop is printing, nor be split by one.
 void SerialConsole::logDebug(const __FlashStringHelper* msg) {
     if (getGlobalLogLevel() >= LogLevel::DEBUG) {
-        Print& p = instance_ ? (Print&)instance_->out_ : Serial;
-        p.print(F("[DEBUG] "));
-        p.println(msg);
+        SerialLine::write(instance_ ? (Print&)instance_->out_ : Serial, "[DEBUG] ", reinterpret_cast<const char*>(msg));
     }
 }
 
 void SerialConsole::logInfo(const __FlashStringHelper* msg) {
     if (getGlobalLogLevel() >= LogLevel::INFO) {
-        Print& p = instance_ ? (Print&)instance_->out_ : Serial;
-        p.print(F("[INFO] "));
-        p.println(msg);
+        SerialLine::write(instance_ ? (Print&)instance_->out_ : Serial, "[INFO] ", reinterpret_cast<const char*>(msg));
     }
 }
 
 void SerialConsole::logWarn(const __FlashStringHelper* msg) {
     if (getGlobalLogLevel() >= LogLevel::WARN) {
-        Print& p = instance_ ? (Print&)instance_->out_ : Serial;
-        p.print(F("[WARN] "));
-        p.println(msg);
+        SerialLine::write(instance_ ? (Print&)instance_->out_ : Serial, "[WARN] ", reinterpret_cast<const char*>(msg));
     }
 }
 
 void SerialConsole::logError(const __FlashStringHelper* msg) {
     if (getGlobalLogLevel() >= LogLevel::ERROR) {
-        Print& p = instance_ ? (Print&)instance_->out_ : Serial;
-        p.print(F("[ERROR] "));
-        p.println(msg);
+        SerialLine::write(instance_ ? (Print&)instance_->out_ : Serial, "[ERROR] ", reinterpret_cast<const char*>(msg));
     }
 }
 

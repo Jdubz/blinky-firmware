@@ -18,6 +18,7 @@
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
+#include "../../inputs/SerialLine.h"  // run-time lines: one write each
 
 extern "C" {
   #include <nrf_sdm.h>
@@ -75,7 +76,7 @@ struct BootRegs {
             __ISB();
             char line[64];  // one write: at 60 s, from the loop (#23)
             snprintf(line, sizeof(line), "[BOOT] Cleared BL boot-attempt counter (was 0x%X)", cur);
-            BLINKY_SERIAL.println(line);
+            SerialLine::write(BLINKY_SERIAL, line);
         }
     }
 
@@ -215,14 +216,14 @@ struct CrashCounter {
             snprintf(line, sizeof(line),
                      "[FALLBACK] RebootFrequencyCounter: CRC mismatch (read=0x%X expected=0x%X) — treating as 0",
                      rec.crc16, expected);
-            BLINKY_SERIAL.println(line);
+            SerialLine::write(BLINKY_SERIAL, line);
             return true;
         }
         out = rec.counter;
         return true;
     }
 
-    // Logs on failure (one write each: the clear task calls this at run time).
+    // Logs on failure (one write each, SerialLine: the clear task calls this at run time).
     static bool write(uint8_t value) {
         using namespace Adafruit_LittleFS_Namespace;
         Record rec = { RECORD_MAGIC, value, {0, 0, 0}, 0 };
@@ -232,7 +233,7 @@ struct CrashCounter {
         InternalFS.remove(fileName());
         File f(InternalFS);
         if (!f.open(fileName(), FILE_O_WRITE)) {
-            BLINKY_SERIAL.println(F("[FALLBACK] RebootFrequencyCounter: file open failed"));
+            SerialLine::write(BLINKY_SERIAL, "[FALLBACK] RebootFrequencyCounter: file open failed");
             return false;
         }
         const size_t written = f.write(reinterpret_cast<const uint8_t*>(&rec), sizeof(rec));
@@ -241,7 +242,7 @@ struct CrashCounter {
             char line[80];
             snprintf(line, sizeof(line), "[FALLBACK] RebootFrequencyCounter: short write (%u/%u bytes)",
                      static_cast<unsigned>(written), static_cast<unsigned>(sizeof(rec)));
-            BLINKY_SERIAL.println(line);
+            SerialLine::write(BLINKY_SERIAL, line);
             return false;
         }
         return true;
