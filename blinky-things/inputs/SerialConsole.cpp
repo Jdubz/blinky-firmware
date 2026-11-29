@@ -15,15 +15,14 @@
 #include "../effects/HueRotationEffect.h"
 #include "../ota/QspiOtaStaging.h"
 #include <ArduinoJson.h>  // v28: JSON parsing for device config upload
+#include "../comms/BleNus.h"
 #ifdef BLINKY_PLATFORM_NRF52840
 #include "../comms/BleScanner.h"
-#include "../comms/BleNus.h"
 #include "../comms/RecordStream.h"
 #include "../hal/MemTelemetry.h"
 #include "../hal/MallocLock.h"
 #include "../hal/hardware/Nrf52PwmLedStrip.h"  // ledTxStackFree (#14)
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-#include "../comms/Esp32BleNus.h"
 #include "../hal/MemTelemetry.h"
 #include "../hal/DefaultHal.h"                 // Esp32PdmMic: DMA overflows, `mic raw`
 #include "../hal/hardware/Esp32RmtLedStrip.h"  // ledTxStackFree (#14), ledTxErrors
@@ -94,31 +93,12 @@ SerialConsole::SerialConsole(RenderPipeline* pipeline, AdaptiveMic* mic)
     }
 }
 
-#ifdef BLINKY_PLATFORM_NRF52840
 void SerialConsole::setBleNus(BleNus* nus) {
     bleNus_ = nus;
-    if (nus) {
-        // Tee output to both USB Serial and BLE NUS
-        out_.setSecondary(nus);  // BleNus is-a Print (writes to paced ring buffer)
-        settings_.setOutput(&out_);
-    } else {
-        out_.setSecondary(nullptr);
-        settings_.setOutput(&out_);
-    }
+    // Tee output to both USB Serial and BLE NUS: BleNus is-a Print (a paced ring buffer)
+    out_.setSecondary(nus);
+    settings_.setOutput(&out_);
 }
-#elif defined(BLINKY_PLATFORM_ESP32S3)
-void SerialConsole::setEsp32BleNus(Esp32BleNus* nus) {
-    esp32BleNus_ = nus;
-    if (nus) {
-        // Tee output to both USB Serial and BLE NUS
-        out_.setSecondary(nus);  // Esp32BleNus is-a Print (writes to paced ring buffer)
-        settings_.setOutput(&out_);
-    } else {
-        out_.setSecondary(nullptr);
-        settings_.setOutput(&out_);
-    }
-}
-#endif
 
 void SerialConsole::begin() {
     // Note: Serial.begin() should be called by main setup() before this
@@ -2115,9 +2095,7 @@ void SerialConsole::streamTick() {
     // silently discard the output, but float-to-string formatting and JSON
     // construction cost 10-50ms/frame — pure waste in production.
     bool hasClient = Serial;  // USB CDC: true when host has port open
-#ifdef BLINKY_PLATFORM_NRF52840
     if (bleNus_) hasClient = hasClient || bleNus_->isConnected();
-#endif
     if (!hasClient) return;
 
     // Buffer each line and write it once, instead of a write per formatted
@@ -2686,8 +2664,8 @@ bool SerialConsole::handleBleCommand(const char* cmd) {
 #elif defined(BLINKY_PLATFORM_ESP32S3)
     if (*arg == '\0' || strcmp(arg, "status") == 0 || strcmp(arg, "nus") == 0) {
         // "ble" / "ble status" / "ble nus": NUS state and its loss counters
-        if (esp32BleNus_) {
-            esp32BleNus_->printDiagnostics(out_);
+        if (bleNus_) {
+            bleNus_->printDiagnostics(out_);
         } else {
             out_.println(F("[BLE] NUS not initialized"));
         }
@@ -2993,9 +2971,7 @@ bool SerialConsole::handleOtaCommand(const char* cmd) {
 
     if (strcmp(sub, "status") == 0) {
         uint16_t mtu = 0;
-#ifdef BLINKY_PLATFORM_NRF52840
         if (bleNus_) mtu = bleNus_->currentMtu();
-#endif
         qspiOta_->printStatusJson(out_, mtu);
         return true;
     }

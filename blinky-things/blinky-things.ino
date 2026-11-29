@@ -103,13 +103,10 @@ SerialConsole* console = nullptr;  // Serial command interface
 #include "hal/MallocLock.h"
 BLEDfu bleDfu;                     // BLE DFU service (wireless firmware updates)
 BleScanner bleScanner;             // BLE passive scanner (receives fleet broadcasts)
-BleNus bleNus;                     // BLE NUS peripheral (serial-over-BLE for fleet server)
 bool bleReady = false;             // Bluefruit.begin() succeeded (SoftDevice enabled)
 RecordStream recordStream;         // Phone record mode: raw PCM + analysis over BLE (docs/PHONE_RECORD_MODE_PLAN.md)
-#elif defined(BLINKY_PLATFORM_ESP32S3)
-#include "comms/Esp32BleNus.h"
-Esp32BleNus esp32BleNus;           // BLE NUS peripheral (serial-over-BLE for fleet server)
 #endif
+BleNus bleNus;                     // BLE NUS peripheral (serial-over-BLE for fleet server)
 
 uint32_t lastMs = 0;
 bool prevChargingState = false;
@@ -594,7 +591,7 @@ void setup() {
   // No fleet broadcaster: BleAdvertiser's `ble broadcast` replaced the advertising data
   // (dropping the NUS UUID and name) and held the loop ~150 ms, so it is off on the S3
   // until fleet broadcast is redesigned (the S3 has no fleet scanner either).
-  // NUS peripheral — bidirectional serial-over-BLE (same as nRF52840 BleNus), under the
+  // NUS peripheral — bidirectional serial-over-BLE (as on the nRF52840), under the
   // nRF52840's name scheme; the hardware-unique part is the eFuse MAC (json info "sn").
   {
     char bleName[32];
@@ -608,16 +605,16 @@ void setup() {
     } else {
       snprintf(bleName, sizeof(bleName), "Blinky-%04lX", (unsigned long)(sn & 0xFFFF));
     }
-    esp32BleNus.begin(bleName);
+    bleNus.begin(bleName);
   }
-  esp32BleNus.setLineCallback([](const char* line) {
+  bleNus.setLineCallback([](const char* line) {
       if (console) {
           console->handleCommand(line);
       }
   });
   // Wire BLE NUS TX as TeeStream secondary — serial output goes to both
   // USB Serial and BLE NUS, enabling bidirectional serial-over-BLE.
-  console->setEsp32BleNus(&esp32BleNus);
+  console->setBleNus(&bleNus);
   // No Wi-Fi. The unauthenticated TCP command server (and the credential commands
   // that started it) is gone until a real, authenticated design lands
   // (docs/NEXTGEN_ESP32S3_PLAN.md). Nothing in the sketch uses the WiFi library, so the
@@ -887,7 +884,7 @@ void loop() {
     bleNus.setLastAckedCommandId(bleScanner.getLastAcceptedCommandId());
   }  // bleReady
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-  esp32BleNus.update();  // Drain BLE NUS TX buffer
+  bleNus.update();  // NUS peripheral (serial-over-BLE)
 #endif
 
   // Battery monitoring - periodic voltage check. Gated on `battery`

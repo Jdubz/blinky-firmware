@@ -16,8 +16,10 @@ blinky-things/
 ├── OtaMonocypher*.c               # Vendored Monocypher (Ed25519) units for signed OTA
 ├── audio/                         # AudioTracker (tempo, PLP phase, onsets),
 │                                  #   SharedSpectralAnalysis, FrameOnsetNN + model data
-├── comms/                         # BLE: NUS serial, fleet scanner, phone record stream
-│                                  #   (Esp32BleNus: the ESP32-S3; no fleet broadcast, no Wi-Fi)
+├── comms/                         # BLE: NUS serial (BleNus), fleet scanner, phone record stream
+│                                  #   (the ESP32-S3: NUS only; no fleet broadcast, no Wi-Fi)
+├── core/                          # Platform-neutral logic written once: led/, boot/,
+│                                  #   comms/NusLink (over hal/<platform>/ back ends)
 ├── config/                        # ConfigStorage (flash), SettingsRegistry, DeviceConfigLoader
 ├── devices/                       # DeviceConfig struct + TestChipConfig (fallback for
 │                                  #   unconfigured chips); other *Config.h are legacy

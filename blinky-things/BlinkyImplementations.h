@@ -79,10 +79,10 @@
 #ifdef BLINKY_PLATFORM_NRF52840
   #include "hal/MallocLock.cpp"  // newlib __malloc_lock: task-safe heap (#223)
   #include "comms/BleScanner.cpp"
-  #include "comms/BleNus.cpp"
+  #include "hal/nrf52840/BluefruitNus.cpp"  // NUS transport (core/comms/NusLink)
   #include "comms/RecordStream.cpp"
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-  #include "comms/Esp32BleNus.cpp"
+  #include "hal/esp32s3/NimbleNus.cpp"     // NUS transport (core/comms/NusLink)
 #endif
 
 // Test implementations (only when testing enabled)

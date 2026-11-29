@@ -1,9 +1,14 @@
-#include "BleNus.h"
-#include "../inputs/SerialOut.h"  // BLINKY_SERIAL: run-time logs (#23)
+#include "BluefruitNus.h"
 
-BleNus* BleNus::instance_ = nullptr;
+#ifdef BLINKY_PLATFORM_NRF52840
 
-void BleNus::begin() {
+#include "../../inputs/SerialOut.h"  // BLINKY_SERIAL: run-time logs (#23)
+
+namespace nrf52840 {
+
+BluefruitNus* BluefruitNus::instance_ = nullptr;
+
+void BluefruitNus::begin() {
     instance_ = this;
 
     // Bluefruit.begin(1, 0) must already have been called by main sketch.
@@ -27,7 +32,7 @@ void BleNus::begin() {
     BLINKY_SERIAL.println(F("[BLE] NUS peripheral started"));
 }
 
-void BleNus::startAdvertising() {
+void BluefruitNus::startAdvertising() {
     Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
     Bluefruit.Advertising.addTxPower();
     Bluefruit.Advertising.addService(uart_);
@@ -60,7 +65,7 @@ void BleNus::startAdvertising() {
     Bluefruit.Advertising.start(0);            // Advertise forever
 }
 
-void BleNus::setLastAckedCommandId(uint16_t newId) {
+void BluefruitNus::setLastAckedCommandId(uint16_t newId) {
     if (newId == lastAdvertisedCmdId_) {
         return;  // No change — skip the expensive scan-response rebuild.
     }
@@ -88,42 +93,27 @@ void BleNus::setLastAckedCommandId(uint16_t newId) {
     Bluefruit.ScanResponse.addManufacturerData(ackData, sizeof(ackData));
 }
 
-// --- Print interface: write into ring buffer ---
-
-size_t BleNus::write(uint8_t c) {
-    return write(&c, 1);
-}
-
-size_t BleNus::write(const uint8_t* data, size_t size) {
-    // Not connected: no central to deliver to — discarding is correct, not a loss.
-    if (!connected_) return size;
-    for (size_t i = 0; i < size; i++) {
-        size_t nextHead = (txHead_ + 1) % TX_BUF_SIZE;
-        if (nextHead == txTail_) {
-            // Ring full: the central isn't draining fast enough. The rest of
-            // this write is lost (mid-line), so count it and say so once —
-            // a truncated JSON line downstream must be attributable.
-            txBytesDropped_ += (uint32_t)(size - i);
-            if (!txDropLogged_) {
-                txDropLogged_ = true;
-                BLINKY_SERIAL.println(F("[FALLBACK] BleNus TX ring full — dropping output (see 'ble' tx_dropped)"));
-            }
-            break;
-        }
-        txBuf_[txHead_] = data[i];
-        txHead_ = nextHead;
-    }
-    // Report full size: Print callers don't handle short writes, and the
-    // loss is accounted for above.
-    return size;
-}
-
-uint16_t BleNus::currentMtu() const {
-    if (!connected_) return 0;
-    BLEConnection* conn = Bluefruit.Connection(connHandle_);
+uint16_t BluefruitNus::currentMtu() const {
+    if (!isConnected()) return 0;
+    BLEConnection* conn = Bluefruit.Connection(connHandle());
     if (!conn) return 0;
     const uint16_t mtu = conn->getMtu();
     return mtu < MAX_ATT_MTU ? mtu : MAX_ATT_MTU;
+}
+
+// --- NusLink transport ---
+
+bool BluefruitNus::txReady(uint16_t conn) {
+    return Bluefruit.Connection(conn) != nullptr && uart_.notifyEnabled(conn);
+}
+
+// Capped at the SoftDevice's ceiling (#173): getMtu() reported 527 for a Windows central,
+// and copying 524 bytes into a 244-byte chunk smashed the stack and reset the device on any
+// reply longer than ~244 B.
+uint16_t BluefruitNus::txPayload(uint16_t conn) const {
+    (void)conn;
+    const uint16_t mtu = currentMtu();
+    return mtu >= 23 ? static_cast<uint16_t>(mtu - 3) : 20;
 }
 
 // --- Non-blocking notify (#189) ---
@@ -147,9 +137,13 @@ struct ExposeMember {
 template struct ExposeMember<HvnSem, &BLEConnection::_hvn_sem>;
 }  // namespace
 
-bool BleNus::notifyNoWait(BLEConnection* conn, const uint8_t* data, uint16_t len) {
-    if (!uart_.notifyEnabled(connHandle_)) return false;
-    SemaphoreHandle_t sem = conn->*hvnSemMember(HvnSem());
+// One notification on the NUS TX characteristic, or false at once when no HVN buffer is
+// free: NusLink keeps the bytes and the next update() retries (counted as notify_failed,
+// which this platform's `ble` lines don't print: a full HVN queue is its normal pacing).
+bool BluefruitNus::txNotify(uint16_t conn, const uint8_t* data, uint16_t len) {
+    BLEConnection* c = Bluefruit.Connection(conn);
+    if (!c) return false;
+    SemaphoreHandle_t sem = c->*hvnSemMember(HvnSem());
     if (xSemaphoreTake(sem, 0) != pdTRUE) return false;  // queue full: next update() retries
     uint16_t sent = len;
     ble_gatts_hvx_params_t hvx = {};
@@ -158,7 +152,7 @@ bool BleNus::notifyNoWait(BLEConnection* conn, const uint8_t* data, uint16_t len
     hvx.offset = 0;
     hvx.p_len = &sent;
     hvx.p_data = data;
-    if (sd_ble_gatts_hvx(connHandle_, &hvx) != NRF_SUCCESS) {
+    if (sd_ble_gatts_hvx(conn, &hvx) != NRF_SUCCESS) {
         xSemaphoreGive(sem);  // nothing queued: the buffer's completion will never come
         return false;
     }
@@ -167,96 +161,11 @@ bool BleNus::notifyNoWait(BLEConnection* conn, const uint8_t* data, uint16_t len
     return sent == len;
 }
 
-// --- Drain TX ring buffer: send one chunk per call ---
+// --- Bluefruit callbacks (its callback task) ---
 
-void BleNus::drainTxBuffer() {
-    if (!connected_ || txHead_ == txTail_) return;
-
-    BLEConnection* conn = Bluefruit.Connection(connHandle_);
-    if (!conn) return;
-
-    // Capped at the SoftDevice's ceiling (#173): getMtu() reported 527 for
-    // a Windows central, and copying 524 bytes into the 244-byte chunk below
-    // smashed the stack and reset the device on any reply longer than ~244 B.
-    uint16_t mtu_payload = static_cast<uint16_t>(currentMtu() - 3);
-    if (mtu_payload < 20) mtu_payload = 20;
-
-    // Send up to MAX_CHUNKS_PER_UPDATE chunks to improve throughput. Each is
-    // sent without waiting (notifyNoWait): a full HVN queue ends this update
-    // and the rest waits in the ring, so the loop never stalls on BLE (#189).
-    // 4 chunks × 20 bytes = 80 bytes per update at min MTU, or 4 × 244 = 976
-    // bytes at max MTU. At 66 Hz loop, that's ~5 KB/s (min MTU) or ~64 KB/s
-    // (max MTU).
-    static const int MAX_CHUNKS_PER_UPDATE = 4;
-
-    for (int i = 0; i < MAX_CHUNKS_PER_UPDATE && txHead_ != txTail_; i++) {
-        uint8_t chunk[MAX_ATT_MTU - 3];  // max notification payload
-        static_assert(sizeof(chunk) == MAX_ATT_MTU - 3, "chunk sized to the SoftDevice MTU");
-        size_t count = 0;
-        size_t tail = txTail_;
-
-        while (count < mtu_payload && count < sizeof(chunk) && tail != txHead_) {
-            chunk[count++] = txBuf_[tail];
-            tail = (tail + 1) % TX_BUF_SIZE;
-        }
-
-        if (count == 0) break;
-
-        // No free HVN buffer (or the central unsubscribed): stop, retry next update()
-        if (!notifyNoWait(conn, chunk, static_cast<uint16_t>(count))) break;
-
-        txTail_ = tail;
-        for (size_t j = 0; j < count; j++) {
-            if (chunk[j] == '\n') linesTx_++;
-        }
-    }
-}
-
-void BleNus::update() {
-    // Commands received over NUS run here, on the loop task (#173).
-    runQueuedCommands();
-    // Drain TX buffer — send one chunk per loop iteration.
-    // This paces output to avoid overwhelming the SoftDevice TX queue.
-    drainTxBuffer();
-}
-
-void BleNus::runQueuedCommands() {
-    // Bounded: lines queued while these run wait for the next loop tick.
-    for (uint8_t n = 0; n < CMD_QUEUE_DEPTH; n++) {
-        const uint8_t tail = cmdTail_;
-        if (tail == cmdHead_) break;  // empty
-        __DMB();                      // read the slot only after seeing it published
-        if (lineCallback_) lineCallback_(cmdQueue_[tail]);
-        __DMB();                      // finish with the slot before freeing it
-        cmdTail_ = static_cast<uint8_t>((tail + 1) % CMD_QUEUE_DEPTH);
-    }
-    const uint32_t dropped = cmdDropped_;
-    if (dropped != cmdDroppedReported_) {
-        BLINKY_SERIAL.print(F("[BLE] NUS command queue full: "));
-        BLINKY_SERIAL.print(dropped - cmdDroppedReported_);
-        BLINKY_SERIAL.println(F(" line(s) dropped"));
-        cmdDroppedReported_ = dropped;
-    }
-}
-
-void BleNus::writeLine(const char* line) {
-    // Write through the Print interface (into ring buffer)
-    size_t len = strlen(line);
-    if (len > 0) {
-        write((const uint8_t*)line, len);
-    }
-    write((uint8_t)'\n');
-}
-
-void BleNus::onConnect(uint16_t conn_hdl) {
+void BluefruitNus::onConnect(uint16_t conn_hdl) {
     if (!instance_) return;
-    instance_->connHandle_ = conn_hdl;
-    instance_->connected_ = true;
-    instance_->connectTimeMs_ = millis();
-    instance_->lineLen_ = 0;
-    // Clear TX buffer on new connection
-    instance_->txHead_ = 0;
-    instance_->txTail_ = 0;
+    instance_->linkUp(conn_hdl);
 
     // Request maximum MTU for better throughput (default is 23, max is 247).
     // Only effective because setup() calls configPrphBandwidth(BANDWIDTH_MAX)
@@ -266,64 +175,31 @@ void BleNus::onConnect(uint16_t conn_hdl) {
     // keeps its existing PHY/data-length behaviour.)
     BLEConnection* conn = Bluefruit.Connection(conn_hdl);
     if (conn) {
-        conn->requestMtuExchange(247);
+        conn->requestMtuExchange(MAX_ATT_MTU);
     }
-
-    BLINKY_SERIAL.println(F("[BLE] NUS client connected"));
 }
 
-void BleNus::onDisconnect(uint16_t conn_hdl, uint8_t reason) {
+void BluefruitNus::onDisconnect(uint16_t conn_hdl, uint8_t reason) {
     (void)conn_hdl;
     if (!instance_) return;
-    instance_->connHandle_ = BLE_CONN_HANDLE_INVALID;
-    instance_->connected_ = false;
-    instance_->lineLen_ = 0;
-    // Clear TX buffer
-    instance_->txHead_ = 0;
-    instance_->txTail_ = 0;
-
-    BLINKY_SERIAL.print(F("[BLE] NUS client disconnected, reason=0x"));
-    BLINKY_SERIAL.println(reason, HEX);
+    instance_->linkDown(reason);
 }
 
-void BleNus::onRxData(uint16_t conn_hdl) {
+void BluefruitNus::onRxData(uint16_t conn_hdl) {
     (void)conn_hdl;
     if (!instance_) return;
-
     while (instance_->uart_.available()) {
-        char c = (char)instance_->uart_.read();
-        instance_->processRxByte(c);
+        const uint8_t c = static_cast<uint8_t>(instance_->uart_.read());
+        instance_->rxBytes(&c, 1);
     }
 }
 
-void BleNus::processRxByte(char c) {
-    if (c == '\n' || c == '\r') {
-        if (lineLen_ > 0) {
-            lineBuf_[lineLen_] = '\0';
-            // Queue for the loop task; never run the command here (#173).
-            const uint8_t head = cmdHead_;
-            const uint8_t next = static_cast<uint8_t>((head + 1) % CMD_QUEUE_DEPTH);
-            if (next == cmdTail_) {
-                cmdDropped_ = cmdDropped_ + 1;  // full: keep order, drop the newest
-            } else {
-                memcpy(cmdQueue_[head], lineBuf_, lineLen_ + 1);
-                __DMB();  // slot contents visible before it's published
-                cmdHead_ = next;
-            }
-            linesRx_++;
-            lineLen_ = 0;
-        }
-    } else if (lineLen_ < LINE_BUF_SIZE - 1) {
-        lineBuf_[lineLen_++] = c;
-    }
-}
-
-void BleNus::printDiagnostics(Print& out) const {
+void BluefruitNus::printDiagnostics(Print& out) const {
     // Connection state
     out.print(F("[BLE] NUS: "));
-    if (connected_) {
+    if (isConnected()) {
         out.println(F("connected"));
-        BLEConnection* conn = Bluefruit.Connection(connHandle_);
+        BLEConnection* conn = Bluefruit.Connection(connHandle());
         if (conn) {
             out.print(F("[BLE]   MTU="));
             out.print(conn->getMtu());
@@ -338,9 +214,9 @@ void BleNus::printDiagnostics(Print& out) const {
             out.println(F("dBm"));
         }
         out.print(F("[BLE]   tx_dropped="));
-        out.println(txBytesDropped_);
+        out.println(txDropped());
         out.print(F("[BLE]   conn_uptime="));
-        out.print((millis() - connectTimeMs_) / 1000);
+        out.print((millis() - linkUpMs()) / 1000);
         out.println(F("s"));
     } else {
         out.println(F("disconnected"));
@@ -374,16 +250,19 @@ void BleNus::printDiagnostics(Print& out) const {
     out.println(F("[BLE] services: NUS DFU DIS"));
 
     // TX buffer utilization
-    size_t used = (txHead_ >= txTail_) ? (txHead_ - txTail_) : (TX_BUF_SIZE - txTail_ + txHead_);
     out.print(F("[BLE] tx_buf="));
-    out.print(used);
+    out.print(txPending());
     out.print(F("/"));
     out.println(TX_BUF_SIZE);
 
     out.print(F("[BLE] lines_rx="));
-    out.print(linesRx_);
+    out.print(linesRx());
     out.print(F(" lines_tx="));
-    out.print(linesTx_);
+    out.print(linesTx());
     out.print(F(" cmd_dropped="));
-    out.println(cmdDropped_);
+    out.println(cmdDropped());
 }
+
+}  // namespace nrf52840
+
+#endif  // BLINKY_PLATFORM_NRF52840
