@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Arduino.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <type_traits>
@@ -9,8 +10,11 @@
 #include "../rt/Tasks.h"
 #include "../../audio/AudioTracker.h"
 #include "../../inputs/SerialOut.h"      // BLINKY_SERIAL (#23)
+#include "../../inputs/SerialLine.h"     // the listener task's log lines: one write each
 #include "../../inputs/SerialConsole.h"  // LineBuffer, debug channels, stream room
 #include "../../hal/DeviceInfo.h"        // micOverruns() for the NN line
+#include "../../hal/BootHal.h"           // platform::Watchdog: the listener task is watched
+#include "../../config/Constants.h"      // MIN_FRAME_TIME
 
 /**
  * AudioListener — the audio side of the renderer/listener split
@@ -25,7 +29,12 @@
  * Inline (Mode::InlineInLoop: the nRF52840, and the ESP32-S3's single-core profile) loop()
  * calls step() where it called AudioTracker::update(), and read() is the tracker's own
  * AudioControl by reference: the same work in the same order as before the split.
- * As a task (Mode::Task, refactor PR 13) the listener task calls step() on the audio clock.
+ * As a task (Mode::Task: the ESP32-S3's dual-core profile, BLINKY_AUDIO_MODE=Task) the
+ * listener task (`audio` in core/rt/TaskTable.h: pinned to BLINKY_CORE_AUDIO, priority above
+ * every application task and below ESP-IDF's and NimBLE's) calls step() on its own core, then
+ * sleeps kStepSleepMs: the mic's DMA delivers 240 samples every 15 ms, so a step every few ms
+ * adds at most that much latency, and the core's idle task runs between steps. The task
+ * watchdog watches it (fed every step) next to both idle tasks and the loop task.
  *
  * The one instance is audioListener() (constructed on first use: no static-init order).
  *
@@ -37,6 +46,15 @@
  *                          NN costs ~12 ms a frame on the nRF52840), to load it fully. 0 (the
  *                          default, and after a reboot) turns it off; at most kMaxBurnUs a
  *                          frame. Inline it burns the render core, as the NN did.
+ * As a task only (inline they would stall the renderer, so they are refused):
+ *   listener stall <ms> [mid]   one stall of the listener task (vTaskDelay: its core idles),
+ *                          at most kMaxStallMs; `mid` stalls it mid-publish, the AudioBus
+ *                          sequence odd, so every read in that time fails (bench gate 4: the
+ *                          visuals must go on in organic mode)
+ *   listener off|on        stop and restart the listener's steps (audio disabled, for bench
+ *                          gate 1's comparison). While off the mic's DMA overflows (counted
+ *                          in audioOverruns), console audio changes wait and compound ones
+ *                          fail, and the renderer runs organic mode.
  */
 
 // The settings mailbox's bounded wait, on FreeRTOS.
@@ -97,11 +115,26 @@ public:
             out.println(F("}"));
             return true;
         }
-        return false;
+        return handleTaskCommand(cmd, out, std::integral_constant<bool, Concurrent>());
     }
 
     // Renderer: this draw's AudioControl.
-    const AudioControl& read(uint32_t nowMs) { return bus_.read(nowMs); }
+    const AudioControl& read(uint32_t nowMs) {
+        const AudioControl& a = bus_.read(nowMs);
+        reportStale(nowMs, std::integral_constant<bool, Concurrent>());
+        return a;
+    }
+
+    // loop() calls step() itself (inline), or the listener task does.
+    static constexpr bool kStepsInLoop = !Concurrent;
+
+    // At the end of setup(): start the listener task (as a task; inline there is none).
+    // False, logged, if FreeRTOS refused it (the renderer then runs organic mode: no audio).
+    bool startTask() { return startTask(std::integral_constant<bool, Concurrent>()); }
+
+    // Between steps (ms): a quarter of a spectral frame.
+    static constexpr uint32_t kStepSleepMs = 4;
+    static constexpr uint32_t kMaxStallMs = 5000;  // far under the 15 s task watchdog
 
     Mailbox& settings() { return mailbox_; }
     Bus& bus() { return bus_; }
@@ -111,6 +144,123 @@ public:
 
 private:
     void attach(std::false_type) { bus_.attach(tracker_->getControl()); }
+
+    // --- The listener task (concurrent only) ---
+    bool startTask(std::false_type) { return true; }
+    bool startTask(std::true_type) {
+        if (rt::start<rt::TaskId::Audio>(taskMain, this, &task_)) return true;
+        BLINKY_SERIAL.println(F("[ERROR] audio listener task not started (out of heap): no audio, visuals in organic mode"));
+        return false;
+    }
+    static void taskMain(void* self) { static_cast<AudioListener*>(self)->run(); }
+    void run() {
+        const int err = platform::Watchdog::watchCurrentTask();
+        if (err != 0) {
+            char line[112];
+            snprintf(line, sizeof(line), "[ERROR] audio listener: task watchdog refused it (err %d): a hung listener would go unnoticed", err);
+            SerialLine::write(BLINKY_SERIAL, line);
+        }
+        uint32_t prevUs = micros();
+        for (;;) {
+            platform::Watchdog::feed();
+            if (off_) {
+                vTaskDelay(pdMS_TO_TICKS(10));
+                prevUs = micros();
+                continue;
+            }
+            const uint32_t nowUs = micros();
+            float dt = (nowUs - prevUs) * 1e-6f;
+            prevUs = nowUs;
+            if (dt < Constants::MIN_FRAME_TIME) dt = Constants::MIN_FRAME_TIME;
+            const uint32_t stall = takeStall(false);
+            if (stall) stallFor(stall, false);
+            step(dt);
+            vTaskDelay(pdMS_TO_TICKS(kStepSleepMs));
+        }
+    }
+
+    // A pending `listener stall` (one word: ms, bit 31 = mid-publish), taken once where it
+    // applies: at the start of a step, or between the bus's two publish halves.
+    static constexpr uint32_t kStallMid = 0x80000000u;
+    uint32_t takeStall(bool mid) {
+        const uint32_t s = stall_;
+        if (s == 0 || ((s & kStallMid) != 0) != mid) return 0;
+        stall_ = 0;
+        return s & ~kStallMid;
+    }
+    void stallFor(uint32_t ms, bool mid) {
+        char line[80];
+        snprintf(line, sizeof(line), "[BENCH] audio listener: stalling %lu ms%s",
+                 static_cast<unsigned long>(ms), mid ? " mid-publish" : "");
+        SerialLine::write(BLINKY_SERIAL, line);
+        vTaskDelay(pdMS_TO_TICKS(ms));  // blocks: the core's idle task runs, the watchdog is fed after
+        platform::Watchdog::feed();
+    }
+
+    bool handleTaskCommand(const char* cmd, Print& out, std::false_type) {
+        if (strncmp(cmd, "listener ", 9) != 0) return false;
+        out.println(F("{\"error\":\"audio runs inline in loop() in this build: no listener task to stall or stop\"}"));
+        return true;
+    }
+    bool handleTaskCommand(const char* cmd, Print& out, std::true_type) {
+        if (strcmp(cmd, "listener off") == 0 || strcmp(cmd, "listener on") == 0) {
+            off_ = (cmd[10] == 'f');
+            BLINKY_SERIAL.println(off_ ? F("[BENCH] audio listener off: no audio, visuals in organic mode")
+                                       : F("[BENCH] audio listener on"));
+            out.print(F("{\"off\":"));
+            out.print(off_ ? F("true") : F("false"));
+            out.println(F("}"));
+            return true;
+        }
+        if (strncmp(cmd, "listener stall", 14) == 0 && (cmd[14] == ' ' || cmd[14] == '\0')) {
+            const char* arg = cmd + 14;
+            while (*arg == ' ') arg++;
+            char* end = nullptr;
+            const long ms = strtol(arg, &end, 10);
+            while (*end == ' ') end++;
+            const bool mid = strcmp(end, "mid") == 0;
+            if (end == arg || (*end != '\0' && !mid) || ms < 1 || ms > static_cast<long>(kMaxStallMs)) {
+                out.print(F("{\"error\":\"usage: listener stall <ms> [mid], 1.."));
+                out.print(kMaxStallMs);
+                out.println(F("\"}"));
+                return true;
+            }
+            stall_ = static_cast<uint32_t>(ms) | (mid ? kStallMid : 0u);
+            out.print(F("{\"stallMs\":"));
+            out.print(ms);
+            out.print(F(",\"mid\":"));
+            out.print(mid ? F("true") : F("false"));
+            out.println(F("}"));
+            return true;
+        }
+        if (strncmp(cmd, "listener ", 9) == 0) {
+            out.println(F("{\"error\":\"usage: listener burn <us> | stall <ms> [mid] | off | on\"}"));
+            return true;
+        }
+        return false;
+    }
+
+    // Renderer: say when it enters organic mode for stale audio, and when audio is back.
+    void reportStale(uint32_t, std::false_type) {}
+    void reportStale(uint32_t nowMs, std::true_type) {
+        const typename Bus::Stats& s = bus_.stats();
+        if (s.staleEpisodes != staleLogged_) {  // a new episode (never the boot wait)
+            staleLogged_ = s.staleEpisodes;
+            staleSinceMs_ = nowMs - s.ageMs;
+            inStale_ = true;
+            char line[128];
+            snprintf(line, sizeof(line),
+                     "[FALLBACK] AudioBus: no audio frame for %lu ms (listener stalled or off): visuals in organic mode",
+                     static_cast<unsigned long>(s.ageMs));
+            SerialLine::write(BLINKY_SERIAL, line);  // one write: the listener task writes too
+        } else if (inStale_ && !s.stale) {
+            inStale_ = false;
+            char line[96];
+            snprintf(line, sizeof(line), "[INFO] AudioBus: audio frames again after %lu ms",
+                     static_cast<unsigned long>(nowMs - staleSinceMs_));
+            SerialLine::write(BLINKY_SERIAL, line);
+        }
+    }
 
     void burn() {
         const uint32_t us = burnUs_ * static_cast<uint32_t>(tracker_->getFramesThisUpdate());
@@ -136,7 +286,7 @@ private:
 
     void printJson(Print& out) {
         out.print(F("{\"mode\":\""));
-        out.print(Concurrent ? F("task") : F("inline"));
+        out.print(Concurrent ? (off_ ? F("off") : F("task")) : F("inline"));
         out.print(F("\",\"steps\":"));
         out.print(steps_);
         out.print(F(",\"stepUs\":"));
@@ -175,12 +325,14 @@ private:
         out.print(s.ageMs);
         out.print(F(",\"mailboxRefused\":"));
         out.print(mailbox_.refused());
-        out.print(F("}"));
+        out.print(F("},\"stackFree\":"));  // the listener task's least free stack, bytes
+        out.print(task_ ? static_cast<uint32_t>(uxTaskGetStackHighWaterMark(task_)) * sizeof(StackType_t) : 0u);
     }
     void attach(std::true_type) {}
 
     void publish(std::false_type) {}  // inline: the renderer reads the tracker directly
     void publish(std::true_type) {
+        const uint32_t midStall = takeStall(true);
         for (int i = 0; i < tracker_->getOnsetsThisUpdate(); i++) {
             onsetSeq_++;
             onsetRing_[onsetSeq_ % AudioFrame::kOnsetRing] = tracker_->getUpdateOnset(i);
@@ -192,6 +344,12 @@ private:
         memcpy(f.onsetStrength, onsetRing_, sizeof(onsetRing_));
         f.periodFrames = tracker_->getPlpPeriodF();
         f.pulseDecayMs = tracker_->pulseDecayMs;
+        if (midStall) {
+            bus_.beginPublish();  // sequence odd: every read fails until finishPublish
+            stallFor(midStall, true);
+            bus_.finishPublish(f);
+            return;
+        }
         bus_.publish(f);
     }
 
@@ -348,6 +506,14 @@ private:
     // Bench: the burn (written by the console, read by the step: one aligned word) and the
     // step's cost (listener only; read for `json listener` as plain words).
     volatile uint32_t burnUs_ = 0;
+    // Bench, as a task: the pending stall and the off switch (console writes, listener reads).
+    volatile uint32_t stall_ = 0;
+    volatile bool off_ = false;
+    TaskHandle_t task_ = nullptr;
+    // Renderer: stale-audio reporting.
+    uint32_t staleLogged_ = 0;
+    uint32_t staleSinceMs_ = 0;
+    bool inStale_ = false;
     uint32_t steps_ = 0;
     uint32_t costSum_ = 0, costN_ = 0, costMax_ = 0;
     uint32_t costMean_ = 0, costMaxClosed_ = 0;

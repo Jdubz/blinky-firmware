@@ -77,7 +77,8 @@ public:
     };
     // Statistics of the raw samples (before the DC blocker and the gain) since the
     // previous call (at most the last 10 minutes),
-    // then reset. Loop task only.
+    // then reset. The polling task only (the audio listener: SerialConsole takes them through
+    // its settings mailbox, at its frame boundary).
     RawStats takeRawStats();
     float softwareGain() const { return softwareGain_; }
 
@@ -94,14 +95,14 @@ private:
     volatile bool countDrops_ = false;         // set by the first poll()
     static bool onRecvQueueOverflow(i2s_chan_handle_t, i2s_event_data_t* event, void* ctx);
 
-    // DC blocker state (poll(), loop task).
+    // DC blocker state (poll(), on the audio listener: the loop task, or its own task).
     static constexpr float DC_BLOCK_HZ = 20.0f;
     float dcR_ = 0.0f;
     float dcPrevIn_ = 0.0f;
     float dcPrevOut_ = 0.0f;
     bool  dcPrimed_ = false;
 
-    // Raw statistics accumulated by poll() (loop task).
+    // Raw statistics accumulated by poll() (the audio listener).
     static constexpr uint32_t RAW_WINDOW_MAX_SAMPLES = 16000u * 600u;
     uint32_t rawCount_ = 0;
     int64_t  rawSum_   = 0;
