@@ -34,3 +34,16 @@
 #else
   #error "Unsupported platform. Add detection to hal/Platform.h"
 #endif
+
+// `platform::` names the selected platform's HAL types (hal/nrf52840/, hal/esp32s3/), so
+// code that combines them with a core/ policy names no platform:
+//   using SafeBootWatchdog = BootGuard<platform::BootRegs, platform::Watchdog>;
+#ifdef __cplusplus
+#ifdef BLINKY_PLATFORM_NRF52840
+namespace nrf52840 {}
+namespace platform = nrf52840;
+#elif defined(BLINKY_PLATFORM_ESP32S3)
+namespace esp32s3 {}
+namespace platform = esp32s3;
+#endif
+#endif
