@@ -2,13 +2,21 @@
 
 ## First-time setup
 
-After cloning (`git clone --recurse-submodules`, or `git submodule update --init` in an existing clone), install the pinned firmware toolchain once (`bash scripts/setup_toolchain.sh`; see [BUILD_GUIDE.md](BUILD_GUIDE.md)). Then install the git pre-push hook, which runs cppcheck with CI's settings when cppcheck is installed:
+After cloning (`git clone --recurse-submodules`, or `git submodule update --init` in an existing clone), install the pinned firmware toolchain once (`bash scripts/setup_toolchain.sh`; see [BUILD_GUIDE.md](BUILD_GUIDE.md)). Then install the git hooks, once per clone (scratch clones included):
 
 ```bash
 ./scripts/install-hooks.sh
 ```
 
-The hook source is in `hooks/pre-push`; the script copies it into `.git/hooks/`. Bypass for a single push with `git push --no-verify` (use sparingly — every CI failure that the hook would have caught is a wasted round-trip).
+It points `core.hooksPath` at `hooks/`. The hooks run `scripts/fast_checks.sh`, which runs CI's fast checks with CI's arguments, on what changed:
+
+- **pre-commit**, on the staged files, in about 1.5 s:
+  - the topology check;
+  - include guards on changed headers;
+  - and, when firmware changed, `tools/validate_syntax.py` and `scripts/check_static_init.py`.
+- **pre-push**, on everything each pushed branch changes (so it catches `--no-verify` commits): the same checks plus cppcheck, which takes about 14 s on the test box. cppcheck runs only at CI's pinned 2.16.0, because other versions disagree with CI; without it, the hook says so and CI runs it. The hook also warns when the `.git` pack passes 500 MB.
+
+Bypass once with `--no-verify` (sparingly: every CI failure the hook would have caught is a wasted round trip).
 
 The fleet server, console and ML training are [blinky_time](https://github.com/Jdubz/blinky_time)'s; their development guide is that repo's `docs/DEVELOPMENT.md`.
 
