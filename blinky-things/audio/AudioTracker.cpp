@@ -128,6 +128,7 @@ uint32_t AudioTracker::discardSetupBacklog() {
 
 const AudioControl& AudioTracker::update(float dt) {
     uint32_t nowMs = time_.millis();
+    updateStartUs_ = time_.micros();
 
     // 1. Mic input
     mic_.update(dt);
@@ -166,6 +167,7 @@ const AudioControl& AudioTracker::update(float dt) {
     // ran the NN, and update() returned only after MAX_DRAIN_ITERS frames,
     // starving the renderer (hat_v1 b210: 12 fps, 62.4 inferences/s).
     uint32_t samplesBudget = mic_.getPendingSamples();
+    pendingAtStart_ = samplesBudget;
     for (int drainIter = 0; drainIter < MAX_DRAIN_ITERS && samplesBudget > 0; drainIter++) {
         uint32_t overrunsBefore = AdaptiveMic::getOverrunCount();
         uint32_t want = static_cast<uint32_t>(spectral_.samplesNeeded());
@@ -259,6 +261,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     lastFramePulse_ = pulse;
     if (pulse > lastPulseStrength_) lastPulseStrength_ = pulse;
     if (pulse > 0.0f) {
+        if (onsetsThisUpdate_ == 0) firstPickUs_ = time_.micros();  // latency budget
         onsetCountInWindow_++;  // onset density counts detected onsets
         // At most one onset per frame and MAX_DRAIN_ITERS frames per update() (static_assert
         // in update()), so the list can't overflow.

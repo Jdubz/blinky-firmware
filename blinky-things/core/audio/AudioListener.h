@@ -32,8 +32,11 @@
  * As a task (Mode::Task: the ESP32-S3's dual-core profile, BLINKY_AUDIO_MODE=Task) the
  * listener task (`audio` in core/rt/TaskTable.h: pinned to BLINKY_CORE_AUDIO, priority above
  * every application task and below ESP-IDF's and NimBLE's) calls step() on its own core, then
- * sleeps kStepSleepMs: the mic's DMA delivers 240 samples every 15 ms, so a step every few ms
- * adds at most that much latency, and the core's idle task runs between steps. The task
+ * blocks until the mic delivers its next DMA buffer (IPdmMic::waitForData). On the ESP32-S3 a
+ * DMA buffer is exactly one analysis frame, so the listener steps the moment a frame is whole
+ * (it used to poll every 4 ms against 240-sample buffers: up to 18 ms late). The core's idle
+ * task runs while it waits. A wait that times out (kWaitTimeoutMs: no DMA buffer, the mic has
+ * stopped) is counted (`json listener` waitTimeouts) and the step runs anyway. The task
  * watchdog watches it (fed every step) next to both idle tasks and the loop task.
  *
  * The one instance is audioListener() (constructed on first use: no static-init order).
@@ -98,6 +101,7 @@ public:
         tracker_->update(dt);
         burn();
         publish(std::integral_constant<bool, Concurrent>());
+        noteOnsetLatency();
         debugLines(millis());
         noteStep(micros() - t0, millis());
     }
@@ -132,6 +136,7 @@ public:
     const AudioControl& read(uint32_t nowMs) {
         const AudioControl& a = bus_.read(nowMs);
         reportStale(nowMs, std::integral_constant<bool, Concurrent>());
+        noteRenderRead();
         return a;
     }
 
@@ -143,7 +148,8 @@ public:
     bool startTask() { return startTask(std::integral_constant<bool, Concurrent>()); }
 
     // Between steps (ms): a quarter of a spectral frame.
-    static constexpr uint32_t kStepSleepMs = 4;
+    static constexpr uint32_t kStepSleepMs = 4;      // only if the mic can't wake the task
+    static constexpr uint32_t kWaitTimeoutMs = 100;  // ~6 DMA buffers: the mic has stopped
     static constexpr uint32_t kMaxStallMs = 5000;  // far under the 15 s task watchdog
 
     Mailbox& settings() { return mailbox_; }
@@ -172,6 +178,12 @@ private:
             snprintf(line, sizeof(line), "[ERROR] audio listener: task watchdog refused it (err %d): a hung listener would go unnoticed", err);
             SerialLine::write(BLINKY_SERIAL, line);
         }
+        // The mic must be able to wake this task (the ESP32-S3's I2S DMA can). Without it the
+        // listener would step on a timer again: say so, and do that.
+        const bool waits = tracker_->getMicForTuning().supportsWaitForData();
+        if (!waits) {
+            SerialLine::write(BLINKY_SERIAL, "[ERROR] audio listener: the mic can't wake it (IPdmMic::waitForData); stepping every 4 ms, frames up to 4 ms late");
+        }
         uint32_t prevUs = micros();
         for (;;) {
             Wdt::feed();
@@ -187,7 +199,11 @@ private:
             const uint32_t stall = takeStall(false);
             if (stall) stallFor(stall, false);
             step(dt);
-            vTaskDelay(pdMS_TO_TICKS(kStepSleepMs));
+            if (!waits) {
+                vTaskDelay(pdMS_TO_TICKS(kStepSleepMs));
+            } else if (!tracker_->getMicForTuning().waitForData(kWaitTimeoutMs)) {
+                waitTimeouts_++;
+            }
         }
     }
 
@@ -296,6 +312,64 @@ private:
         }
     }
 
+    // -- the onset latency budget (`json listener` onsetLatency) ----------------------------
+    // For every step that fired an onset, since boot: how long its mic samples had waited
+    // before the step (backlog), the step's work before the first onset was decided (pre),
+    // from that decision until the renderer can see it (post: the rest of the update and the
+    // publish), and until the renderer next read the audio (render). Each as mean and max, us.
+    struct LatencyStat {
+        uint64_t sum = 0;
+        uint32_t max = 0;
+        void add(uint32_t us) {
+            sum += us;
+            if (us > max) max = us;
+        }
+    };
+
+    void noteOnsetLatency() {
+        if (tracker_->getOnsetsThisUpdate() <= 0) return;
+        const uint32_t now = micros();
+        const uint32_t pick = tracker_->getFirstPickUs();
+        // 16 kHz: 62.5 us per sample waiting (SpectralConstants::SAMPLE_RATE).
+        latBacklog_.add(static_cast<uint32_t>(tracker_->getPendingAtStart() * 1000000ULL /
+                                              static_cast<uint32_t>(SpectralConstants::SAMPLE_RATE)));
+        latPre_.add(pick - tracker_->getUpdateStartUs());
+        latPost_.add(now - pick);
+        latN_++;
+        __atomic_store_n(&visibleUs_, now, __ATOMIC_RELAXED);
+        __atomic_store_n(&visibleSeq_, latN_, __ATOMIC_RELEASE);
+    }
+
+    // The renderer's side (its own core under the split): the first read after a step that
+    // fired an onset.
+    void noteRenderRead() {
+        const uint32_t seq = __atomic_load_n(&visibleSeq_, __ATOMIC_ACQUIRE);
+        if (seq == renderSeenSeq_) return;
+        renderSeenSeq_ = seq;
+        latRender_.add(micros() - __atomic_load_n(&visibleUs_, __ATOMIC_RELAXED));
+        latRenderN_++;
+    }
+
+    static void printStat(Print& out, const __FlashStringHelper* name, const LatencyStat& st, uint32_t n) {
+        out.print(F(",\""));
+        out.print(name);
+        out.print(F("\":["));
+        out.print(n ? static_cast<uint32_t>(st.sum / n) : 0);
+        out.print(F(","));
+        out.print(st.max);
+        out.print(F("]"));
+    }
+
+    void printLatencyJson(Print& out) {
+        out.print(F(",\"onsetLatency\":{\"n\":"));
+        out.print(latN_);
+        printStat(out, F("backlogUs"), latBacklog_, latN_);
+        printStat(out, F("prePickUs"), latPre_, latN_);
+        printStat(out, F("postPickUs"), latPost_, latN_);
+        printStat(out, F("toRenderUs"), latRender_, latRenderN_);
+        out.print(F("}"));
+    }
+
     void printJson(Print& out) {
         out.print(F("{\"mode\":\""));
         out.print(Concurrent ? (off_ ? F("off") : F("task")) : F("inline"));
@@ -307,6 +381,9 @@ private:
         out.print(costMaxClosed_);
         out.print(F(",\"burnUs\":"));
         out.print(burnUs_);
+        out.print(F(",\"waitTimeouts\":"));
+        out.print(waitTimeouts_);
+        printLatencyJson(out);
         printBusJson(out, std::integral_constant<bool, Concurrent>());
         out.println(F("}"));
     }
@@ -527,6 +604,13 @@ private:
     uint32_t staleSinceMs_ = 0;
     bool inStale_ = false;
     uint32_t steps_ = 0;
+    uint32_t waitTimeouts_ = 0;  // the task's waits for a DMA buffer that timed out
+    // The onset latency budget (noteOnsetLatency, noteRenderRead).
+    LatencyStat latBacklog_, latPre_, latPost_, latRender_;
+    uint32_t latN_ = 0, latRenderN_ = 0;
+    uint32_t visibleUs_ = 0;      // when the newest onset step became visible (step's core)
+    uint32_t visibleSeq_ = 0;     // latN_ at that moment (release: visibleUs_ first)
+    uint32_t renderSeenSeq_ = 0;  // the renderer's side
     uint32_t costSum_ = 0, costN_ = 0, costMax_ = 0;
     uint32_t costMean_ = 0, costMaxClosed_ = 0;
     uint32_t costStartMs_ = 0;
