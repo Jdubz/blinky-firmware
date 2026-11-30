@@ -208,6 +208,13 @@ public:
     int getOnsetsThisUpdate() const { return onsetsThisUpdate_; }
     int getFramesThisUpdate() const { return framesThisUpdate_; }  // spectral frames the last update() processed
     float getUpdateOnset(int i) const { return updateOnsets_[i]; }
+    // Latency budget (`json listener` onsetLatency): when the last update() started, when it
+    // decided its first onset (pickOnset fired), and the mic samples already waiting when it
+    // started (each waited that long before any processing). The pick time is valid only when
+    // getOnsetsThisUpdate() > 0.
+    uint32_t getUpdateStartUs() const { return updateStartUs_; }
+    uint32_t getFirstPickUs() const { return firstPickUs_; }
+    uint32_t getPendingAtStart() const { return pendingAtStart_; }
 
     // Per-frame observer: called at the end of every processed spectral
     // frame (loop task, inside update()). Record mode uses it to log every
@@ -423,6 +430,9 @@ private:
     float lastFramePulse_ = 0.0f;     // Pulse fired by the most recent frame
     float updateOnsets_[MAX_ONSETS_PER_UPDATE] = {0};  // onsets of the last update(), in order
     int onsetsThisUpdate_ = 0;
+    uint32_t updateStartUs_ = 0;   // time_.micros() at update() entry
+    uint32_t firstPickUs_ = 0;     // time_.micros() when this update() fired its first onset
+    uint32_t pendingAtStart_ = 0;  // mic samples waiting at update() entry
     FrameHook frameHook_ = nullptr;
     void* frameHookCtx_ = nullptr;
     uint32_t lastPulseFrame_ = 0;     // frameClock_ of the last onset (rhythm presence)
