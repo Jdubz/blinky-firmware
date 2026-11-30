@@ -13,6 +13,10 @@ This file contains **critical behavior rules only** for the firmware (nRF52840, 
 - **Model headers** (`blinky-things/audio/*_model_data.h`) come from blinky_time's ml-training, whose export writes them into its own run output. Shipping a model is a PR here that copies the header in; `tools/check_model_input.py` checks it.
 - **The corpus** is the `corpus/` submodule. Label or scoring changes are a PR to blinky-corpus, then a bump here.
 
+## Git hooks: CI's fast checks run before every commit
+
+Run `./scripts/install-hooks.sh` in every clone, scratch clones included: `hooks/pre-commit` and `hooks/pre-push` run `scripts/fast_checks.sh` (topology, include guards, syntax, static init, and cppcheck 2.16.0 on push) on what changed (`docs/DEVELOPMENT.md`, "First-time setup"). A hook failure is a CI failure caught early: fix it, don't `--no-verify` past it.
+
 ## CRITICAL: Upload Safety (nRF52840)
 
 **NEVER use `arduino-cli upload` or `adafruit-nrfutil dfu serial` on nRF52840.** The DFU serial protocol has race conditions that can brick devices, requiring SWD hardware to recover.
