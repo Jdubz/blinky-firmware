@@ -5,6 +5,9 @@
 
 #include "../interfaces/IPdmMic.h"
 #include <driver/i2s_common.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include "../../audio/SharedSpectralAnalysis.h"  // SpectralConstants::FFT_SIZE
 
 /**
  * Esp32PdmMic - IPdmMic implementation for XIAO ESP32-S3 Sense
@@ -32,10 +35,15 @@
  *
  * Polling model (vs nRF52 interrupt model):
  *   poll() is called once per frame from AdaptiveMic::update(). It drains
- *   the I2S DMA ring buffer and fires the stored callback.
+ *   the I2S DMA ring buffer and fires the stored callback. A DMA buffer is exactly one
+ *   analysis frame (DMA_FRAME_SAMPLES = SpectralConstants::FFT_SIZE), so a frame is
+ *   whole the moment its buffer completes, and the buffer's interrupt (on_recv) wakes the
+ *   listener task blocked in waitForData() (core/audio/AudioListener.h, as a task). Frames
+ *   stay aligned with DMA buffers because every read takes whole buffers (begin()'s check
+ *   too); a ring overrun (counted, `audioOverruns`) is the one thing that can shift them.
  *
  * Nothing is lost silently: when the loop falls behind by more than the DMA ring
- * (6 x 240 samples, 90 ms at 16 kHz), the driver drops the oldest DMA buffer and
+ * (6 x 256 samples, 96 ms at 16 kHz), the driver drops the oldest DMA buffer and
  * calls on_recv_q_ovf; those buffers are counted (dmaOverflows / dmaSamplesLost) and
  * json info adds them to audioOverruns / audioSamplesLost. Counting starts at the first
  * poll(): the queue that fills while setup() finishes is not a loss of the loop's.
@@ -58,6 +66,8 @@ public:
     int  available() override;
     int  read(int16_t* buffer, int maxBytes) override;
     void poll() override;
+    bool supportsWaitForData() const override { return true; }
+    bool waitForData(uint32_t timeoutMs) override;
 
     // Hardware capability: ESP32-S3 has no PDM gain register — software gain only.
     // All four capability queries (hasHardwareGain=false, min=0, max=80, step=1.0)
@@ -83,7 +93,14 @@ public:
     float softwareGain() const { return softwareGain_; }
 
 private:
-    static constexpr int STAGING_SIZE = 512;   // samples (1024 bytes)
+    // One DMA buffer per analysis frame (see the class comment), six of them (96 ms).
+    static constexpr uint32_t DMA_FRAME_SAMPLES = SpectralConstants::FFT_SIZE;
+    static constexpr uint32_t DMA_BUFFERS = 6;
+    static constexpr int STAGING_SIZE = 512;   // samples (1024 bytes): two DMA buffers
+    static_assert(STAGING_SIZE % DMA_FRAME_SAMPLES == 0, "poll() must take whole DMA buffers");
+    // The task blocked in waitForData() (the listener), woken by onRecv() from the I2S ISR.
+    volatile TaskHandle_t waiter_ = nullptr;
+    static bool onRecv(i2s_chan_handle_t, i2s_event_data_t* event, void* ctx);
     ReceiveCallback callback_     = nullptr;
     int16_t         staging_[STAGING_SIZE];
     int             stagingCount_ = 0;

@@ -161,6 +161,28 @@ Under this repo's audio rules, it's a change that needs measuring on the corpus 
 
 **Order:** (a) comes with the design. (b) is a generator change that can follow it. (c) is a P1/P2 audio item with its own measurement. Each one keeps every frame on its slot.
 
+**Measured: where a hit's time goes before the renderer shows it (2026-11-30).** `json listener` reports `onsetLatency` for every listener step that fired an onset, since boot. Measured on the box after 5 edm/ tracks (`b211-dev-a3595b9c`); each value is mean / max in ms, over 1385 onset steps on the nRF52840 and 1001 on the ESP32-S3:
+
+| stage | nRF52840 | ESP32-S3 | what it is |
+|---|---|---|---|
+| `backlogUs`: samples waiting at the update's start | 16.0 / 16.0 | 15.0 / **32.0** | one frame (16 ms of audio); more means a frame waited |
+| `prePickUs`: update start → onset decided | **5.3** / 5.9 | **5.8** / 6.5 | the onset STFT (2.4–2.8 ms, `json info` `onsetUs`), then the 256-point FFT and features the picker's gates read, then the pick |
+| `postPickUs`: onset decided → renderer can see it | 1.5 / 4.9 | 1.4 / 4.6 | the rest of the update (ACF slice, PLP, pattern) and the publish |
+| `toRenderUs`: visible → renderer reads it | 1.2 / 2.0 | 1.5 / 3.8 | nRF52840: the loop's `vTaskDelay(1)` before rendering; S3: the render loop's tick |
+
+**What follows, by mean time saved:**
+1. **S3: a DMA block the size of the frame.**
+   - The S3's I2S DMA delivers 240 samples every 15 ms (6 buffers), but a frame is 256 samples. So a frame's last sample usually waits in a block that isn't complete: 0–14 ms, about 7 ms on average, since gcd(256, 240) = 16 samples = 1 ms.
+   - The listener also polls every 4 ms (`kStepSleepMs`).
+   - The nRF52840's PDM library delivers 256-sample blocks, which is why its backlog is exactly one frame.
+   - **The fix:** 256-sample (or 128) DMA buffers, and a listener woken by the DMA's receive callback instead of polling. That's about 7–9 ms mean on the S3 alone. The samples are the same, so it isn't an algorithm change.
+2. **S3: a faster FFT.** The S3 uses ArduinoFFT where the nRF52840 uses CMSIS (`ESP32_REFACTOR_PLAN.md`), yet its pre-pick time is longer despite a faster core. ESP-DSP's FFT is Espressif's tuned one, and it would cut part of the 5.8 ms. It changes numerics, so the corpus gate must cover the S3 first (a known gap).
+3. **Hand the onset over at the pick (early hand-off):** 1.4–1.5 ms mean, up to ~5 ms when an ACF slice follows. It's most useful inside the 60 fps design, where the late latch reads it. It is scheduling, not detection logic.
+4. **nRF52840: render before the loop's yield:** ~1 ms. The 60 fps design's renderer task replaces this anyway.
+5. **Audio steps on the slot clock (c, above):** ~8 ms mean, the largest structural item. It is an audio-pipeline change with its own measurement.
+
+The pick's own compute (pre-pick) is the analysis itself. It shrinks only with a faster FFT or less feature work before the gates.
+
 ## What changes in the checks
 
 The frame clock makes smoothness a counted, yes-or-no property:
