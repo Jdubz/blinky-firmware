@@ -120,6 +120,12 @@ public:
 
     /// Frame-clock mode, for every strip of this back end (before the clock starts).
     static void setClocked(bool on) { clocked_ = on; }
+
+    /// The late hit layer (render/HitLayer.h), on the frame clock: asked at each present for a
+    /// lift 0..1, which brightens every pixel of the frame about to start toward the strip's
+    /// brightness. nullptr: none.
+    using LateLayer = float (*)();
+    static void setLateLayer(LateLayer f) { lateLayer_ = f; }
     static bool isClocked() { return clocked_; }
 
     /// The frame clock's present event, from its ISR: open the slot (every strip has a fresh
@@ -339,12 +345,15 @@ private:
 
     // Transmit task only.
     void serviceFromTask() {
+        // Asked before the lock: it reads the audio side's shared words, never under a spinlock.
+        const float lift = (clocked_ && slotOpen_ && lateLayer_) ? lateLayer_() : 0.0f;
         wire().serviceLock();
         if (onWire_ || !stagedFresh_ || (clocked_ && !slotOpen_)) {
             wire().serviceUnlock();
             return;
         }
         slotOpen_ = false;
+        if (lift > 0.0f) liftStaged(lift);
         wire().captureStaged();
         stagedFresh_ = false;
         startedSeq_ = stagedSeq_;
@@ -365,6 +374,18 @@ private:
         if (metricsOwner_) {
             LoopMetrics::noteLedFrameStarted();
             if (clocked_) PresentStats::noteStart(micros());
+        }
+    }
+
+    // The late hit layer's flash, on staged_ (the task holds it under serviceLock): each byte
+    // toward the strip's brightness cap by `lift`, so it never exceeds the configured level.
+    void liftStaged(float lift) {
+        const uint32_t cap = getBrightness();
+        const uint32_t k = static_cast<uint32_t>(lift * 256.0f);
+        const uint32_t bytes = (uint32_t)numPixels_ * 3;
+        for (uint32_t i = 0; i < bytes; i++) {
+            const uint32_t v = staged_[i];
+            if (v < cap) staged_[i] = static_cast<uint8_t>(v + (((cap - v) * k) >> 8));
         }
     }
 
@@ -389,6 +410,7 @@ private:
 
     static StagedFrameStrip* volatile strips_[MaxStrips];
     static volatile bool clocked_;
+    static LateLayer volatile lateLayer_;
     static TaskHandle_t txTask_;
     static volatile uint32_t txErrors_;
     static volatile int lastTxErr_;
@@ -399,6 +421,8 @@ template <class W, uint8_t N>
 StagedFrameStrip<W, N>* volatile StagedFrameStrip<W, N>::strips_[N] = {};
 template <class W, uint8_t N>
 volatile bool StagedFrameStrip<W, N>::clocked_ = false;
+template <class W, uint8_t N>
+typename StagedFrameStrip<W, N>::LateLayer volatile StagedFrameStrip<W, N>::lateLayer_ = nullptr;
 template <class W, uint8_t N>
 TaskHandle_t StagedFrameStrip<W, N>::txTask_ = nullptr;
 template <class W, uint8_t N>

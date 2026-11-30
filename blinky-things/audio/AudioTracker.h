@@ -208,6 +208,8 @@ public:
     int getOnsetsThisUpdate() const { return onsetsThisUpdate_; }
     int getFramesThisUpdate() const { return framesThisUpdate_; }  // spectral frames the last update() processed
     float getUpdateOnset(int i) const { return updateOnsets_[i]; }
+    // When onset i of the last update() happened: its audio frame's completion, micros().
+    uint32_t getUpdateOnsetUs(int i) const { return updateOnsetUs_[i]; }
     // Latency budget (`json listener` onsetLatency): when the last update() started, when it
     // decided its first onset (pickOnset fired), and the mic samples already waiting when it
     // started (each waited that long before any processing). The pick time is valid only when
@@ -429,6 +431,9 @@ private:
     float lastPulseStrength_ = 0.0f;  // Max pulse fired by any frame processed in the last update()
     float lastFramePulse_ = 0.0f;     // Pulse fired by the most recent frame
     float updateOnsets_[MAX_ONSETS_PER_UPDATE] = {0};  // onsets of the last update(), in order
+    uint32_t updateOnsetUs_[MAX_ONSETS_PER_UPDATE] = {0};  // their frames' completion, micros()
+    uint32_t currentFrameEndUs_ = 0;  // the frame processFrame() is on: when it completed
+    uint32_t lastPulseUs_ = 0;        // when the strongest onset of the last update() happened
     int onsetsThisUpdate_ = 0;
     uint32_t updateStartUs_ = 0;   // time_.micros() at update() entry
     uint32_t firstPickUs_ = 0;     // time_.micros() when this update() fired its first onset

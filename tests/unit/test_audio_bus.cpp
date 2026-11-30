@@ -326,7 +326,33 @@ static void testMailboxConcurrent() {
     EXPECT(ran == 0, "a withdrawn call never runs");
 }
 
+// The hit layer's inputs (render/HitLayer.h): an onset's time travels with its strength, the
+// strongest's time reaches the renderer, and a peek from another task sees a hit the renderer's
+// frames haven't consumed yet (bodySeq) until the next read takes it.
+static void testOnsetTimeAndLateHit() {
+    std::printf("onset time and late hit\n");
+    Bus bus;
+    bus.publish(frame(1000, 0));
+    EXPECT(bus.read(1000).onset == 0.0f && bus.read(1000).onsetUs == 0, "no onset, no time");
+    std::vector<float> ring(8, 0.0f);
+    ring[1] = 0.4f;
+    ring[2] = 0.9f;
+    AudioFrame f = frame(1016, 2, ring);
+    f.onsetUs[1] = 1005000;
+    f.onsetUs[2] = 1012000;
+    bus.publish(f);
+    uint32_t seq = 0, us = 0;
+    float strength = 0.0f;
+    EXPECT(bus.peekNewestOnset(seq, strength, us), "peek reads");
+    EXPECT(seq == 2 && std::fabs(strength - 0.9f) < 1e-6f && us == 1012000, "newest onset 2, 0.9 at 1012000");
+    EXPECT((int32_t)(seq - bus.bodySeq()) > 0, "not yet drawn: a late hit");
+    const AudioControl& a = bus.read(1017);
+    EXPECT(std::fabs(a.onset - 0.9f) < 1e-6f && a.onsetUs == 1012000, "the strongest and its time");
+    EXPECT(bus.bodySeq() == 2, "drawn: no late hit now");
+}
+
 int main() {
+    testOnsetTimeAndLateHit();
     testInline();
     testOrganicBeforeFirstFrame();
     testOneOnsetPerDraw();

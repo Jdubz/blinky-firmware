@@ -10,6 +10,7 @@
 #include "../types/BlinkyAssert.h"
 #include <Arduino.h>
 #include "../render/RenderClock.h"  // the time this frame is rendered for
+#include "../render/HitClock.h"    // HitClock: a hit's response from the hit's own time
 
 Fire::Fire()
     : params_(), paletteBias_(0.0f),
@@ -90,7 +91,9 @@ void Fire::generate(PixelMatrix& matrix, const AudioControl& audio) {
     // decaying fast, so each hit on the strip is a distinct flash rather than
     // following the pulse envelope into the next hit (#280).
     if (audio.onset > linearHitEnv_) {
-        linearHitEnv_ = audio.onset;
+        // From the hit's own time (HitClock): already decayed by the time since it, so it
+        // takes over from the late hit layer's flash instead of starting a second one.
+        linearHitEnv_ = audio.onset * expf(-HitClock::since(audio) / kLinearHitTau);
     } else {
         linearHitEnv_ *= expf(-dt / kLinearHitTau);
     }

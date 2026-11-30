@@ -46,6 +46,7 @@
 #include "core/diag/FrameTiming.h"   // The same frame interval in us (json frametime)
 #include "core/led/LedFactory.h"           // single / two-strand LED strip construction
 #include "render/RenderClock.h"            // the time a frame is rendered for (the frame clock's slot)
+#include "render/HitLayer.h"               // the late hit layer (frame clock)
 #include "config/DeviceConfigLoader.h"       // Runtime device config loading
 #include "devices/TestChipConfig.h"           // Fallback config for unconfigured chips
 #include "hal/Uf2BootloaderOverride.h"       // Fix 1200-baud touch → UF2 mode (not serial DFU)
@@ -123,6 +124,17 @@ FakeAudio fakeAudio;  // Synthetic 120 BPM audio for visual design/debug ("fakea
 bool edgeFrameArmed = false;   // a test-pattern edge waits for its frame to start (#14)
 uint32_t edgeFrameSeq = 0;     // that frame's ILedStrip sequence number
 void stampStartedEdge();
+
+#ifdef BLINKY_PLATFORM_ESP32S3
+// The late hit layer's question, from the LED transmit task at each present: the newest hit the
+// body hasn't drawn, as a lift (render/HitLayer.h). 0: none.
+float hitLayerLift() {
+  float strength = 0.0f;
+  uint32_t hitUs = 0;
+  if (!audioListener().lateHit(strength, hitUs)) return 0.0f;
+  return HitLayer::liftFor(strength, hitUs, micros());
+}
+#endif
 
 void renderFrame() {
   // Generate -> Effect -> Render -> Display pipeline
@@ -703,6 +715,9 @@ void setup() {
   if (validDeviceConfig && leds) {
     PlatformLedStrip::setClocked(true);
     frameClock = esp32s3::PresentClock::begin(&PlatformLedStrip::presentFromIsr);
+    // The late hit layer (render/HitLayer.h): a hit decided after this slot's body was rendered
+    // still flashes in it, lifted at the present event.
+    if (frameClock) PlatformLedStrip::setLateLayer(&hitLayerLift);
     if (!frameClock) {
       PlatformLedStrip::setClocked(false);
       BLINKY_SERIAL.println(F("[ERROR] PresentClock: no hardware timer: the loop free-runs on the tick, frames not paced at 60 fps"));

@@ -1,4 +1,5 @@
 #include "SerialConsole.h"
+#include "../render/HitLayer.h"               // hitlayer: the late hit layer's strength and stats
 #include "FixedFloat.h"
 #include "../hal/Platform.h"
 #include "../types/BlinkyAssert.h"
@@ -445,6 +446,7 @@ bool SerialConsole::handleSpecialCommand(const char* cmd) {
     // in handleCommand() to avoid "set" conflicts
     if (handleJsonCommand(cmd)) return true;
     if (audioListener().handleCommand(cmd, out_)) return true;  // json listener, listener burn
+    if (HitLayer::handleCommand(cmd, out_)) return true;        // hitlayer [0-100] (frame clock)
     if (handleSceneCommand(cmd)) return true;
     if (handleGeneratorCommand(cmd)) return true;
     if (handleEffectCommand(cmd)) return true;
