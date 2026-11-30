@@ -118,6 +118,49 @@ If frame *n+1* isn't ready by its slot, the LEDs keep showing frame *n*: one vis
 
 Android's library does the same: a late frame waits for the display, it doesn't queue extra frames behind it.
 
+### 6. Cutting the delay without leaving the slot grid
+
+Owner, 2026-11-30: *"is there a way to reduce that 12ms delay and have the frame show on time? calculating slightly early is acceptable, what we want to avoid is playing frames at a faster framerate."*
+
+Computing early is free: the frame clock still decides when a frame appears, so nothing can play fast. The delay comes from **two independent waits**:
+- **The audio frame.** The tracker decides in 256-sample steps (16 ms at 16 kHz). The onset STFT's two 128-sample sub-frames are computed together at the end of each step (`SharedSpectralAnalysis`, `ONSET_FRAMES_PER_FRAME`). A hit waits for the end of its step: 8 ms on average. Today's calibration already includes this wait.
+- **The display slot.** The detection then waits for the next latch: 8.3 ms on average, plus *L*.
+
+Sound to light (the variable part; the wire, mic and compute are fixed and calibrated):
+
+| design | mean | how |
+|---|---|---|
+| today, nRF52840 | ~11 ms | 8 (audio step) + ~3 (half a loop) |
+| today, ESP32-S3 | ~9 ms | 8 + ~1 |
+| §3 as written (*L* = 4 ms) | ~20 ms | 8 + 8.3 + 4 |
+| **(a)** a tighter *L* | ~18 ms | *L* from the measured render, ~2 ms at 64 LEDs |
+| **(b)** a late hit layer | ~16.6 ms | the hit applied at *T* − ~0.3 ms |
+| **(c)** audio steps on the slot clock, with (b) | **~8.6 ms** | the two waits merge: 8.3 + 0.3 |
+
+**(a) A tighter latch margin.** *L* is the render's measured worst case, plus the encode, plus jitter. At 64 LEDs the render is 0.4–1.4 ms on the S3 and ~2 ms on the nRF52840 (30 µs/LED). Measure first (First steps, 1). If a slot is ever missed, the counter shows it.
+
+**(b) A late hit layer.** This is the late-latch and time-warp idea from VR (Carmack, "Latency mitigation strategies"; post-render warp with late input sampling, Kim et al. 2020).
+- Render the frame's body early, with a safe margin.
+- About 0.3 ms before the slot, apply a cheap layer from the newest detection: a per-pixel brightness lift or flash envelope, multiplied over the body. At 545 LEDs that is a few tens of µs.
+- The generator's full response (particles, ripples) starts in the next frame's body.
+
+The expensive render then gets all the margin it wants, and only the cheap layer has to be late. The cost is design work: each generator's hit response splits into an instant layer and a body. That is a visual decision (`VISUALIZER_GOALS.md`).
+
+**(c) Run the audio steps on the slot clock.** Today a hit waits for the end of its audio step, then separately for the next slot. If each audio step ends just before a latch, those two waits become one:
+- the hit waits for the step that ends at *T − L*, which is 8.3 ms on average;
+- then it is shown at *T*.
+
+That brings sound-to-light back to today's figure or better, with every frame on the grid. The cost is in the audio pipeline: its steps become 60 Hz instead of 62.5 Hz.
+- That means a hop of 266⅔ samples at 16 kHz (267, 267, 266, …). Counting samples, not time, keeps it locked even if the mic's clock and the frame clock differ.
+- Everything counted in frames moves: ACF lags, tempo, PLP and the pattern tracker's periods.
+- The mel front end contract (`tests/parity/spec/`, `hop_length` 256) is shared with blinky_time's ml-training.
+
+Under this repo's audio rules, it's a change that needs measuring on the corpus before and after, with both detectors. A display at 62.5 Hz would get the same merge with no audio change at all, but the target is 60 Hz.
+
+**Not proposed: showing a predicted hit before it's heard.** The rhythm tracker could pre-render an expected hit. When the hit doesn't come, though, the result is a flash with no drum, a false positive that breaks the pattern.
+
+**Order:** (a) comes with the design. (b) is a generator change that can follow it. (c) is a P1/P2 audio item with its own measurement. Each one keeps every frame on its slot.
+
 ## What changes in the checks
 
 The frame clock makes smoothness a counted, yes-or-no property:
@@ -155,5 +198,6 @@ The frame clock makes smoothness a counted, yes-or-no property:
 - D. Klein, J. Spjut, B. Boudaoud, J. Kim, [Variable Frame Timing Affects Perception of Smoothness in First-Person Gaming](https://research.nvidia.com/publication/2024-08_variable-frame-timing-affects-perception-smoothness-first-person-gaming) (IEEE CoG 2024; [arXiv](https://arxiv.org/abs/2306.01691)): 12 ms swings in frame time lower perceived smoothness, 4 ms swings much less.
 - Nordic, [nRF52840 PWM](https://docs.nordicsemi.com/r/bundle/ps_nrf52840/page/pwm.html) (`TASKS_SEQSTART`), and the S140 7.3.0 `nrf_soc.h` (PPI channels 17–31 and groups 4–5 reserved with the SoftDevice on). Seeeduino nRF52 core: `USE_LFXO` in every XIAO nRF52840 variant; FreeRTOS on RTC1 at 1024 Hz (checked in 1.1.12; the build pins 1.1.10).
 - Espressif, ESP32-S3 [GPTimer](https://docs.espressif.com/projects/esp-idf/en/v5.4.1/esp32s3/api-reference/peripherals/gptimer.html) and [RMT](https://docs.espressif.com/projects/esp-idf/en/v5.3/esp32s3/api-reference/peripherals/rmt.html) ("IRAM Safe" in both).
+- John Carmack, [Latency mitigation strategies](https://danluu.com/latency-mitigation/) (2013; archived), and J. Kim et al., [Post-Render Warp with Late Input Sampling Improves Aiming Under High Latency Conditions](https://research.nvidia.com/publication/2020-07_post-render-warp-late-input-sampling-improves-aiming-under-high-latency) (HPG 2020): sample input as late as possible, render early and correct late.
 - [Fadecandy](https://github.com/scanlime/fadecandy): keyframe interpolation and temporal dithering need a ~400 Hz hardware frame rate.
 - WLED [#4244](https://github.com/wled/WLED/pull/4244): WLED paces frames to a target rate in `strip.service()`, separately from the rate it measures in `strip.show()`.
