@@ -218,6 +218,7 @@ No host names, private or tailnet addresses, or mDNS names, in code, docs or tes
 | `docs/GLOSSARY.md` | Musical, firmware and metric terms (drum hit vs onset vs beat, δ, `repS`) |
 | `docs/ONSET_DETECTION_LITERATURE_2026_05_02.md` | The papers the deployed onset design rests on, plus published onset/drum-detection systems for the shelved NN — quote this before claiming "the literature says X" |
 | `docs/ADAPTIVE_DETECTION_RESEARCH_2026_11.md` | Research: per-track adaptation of the flux detector (band weights, per-class pattern prior, bounded pattern-aware δ, the NN as a sparse teacher), judged against the corpus's ADTOF correction evidence. Not a plan |
+| `docs/LED_FRAME_PACING_RESEARCH_2026_11.md` | Research: exactly 60 fps on both chips (owner, 2026-11-30): a hardware frame clock, clock-started presentation, a late-latching renderer above audio, dt = 1/60, late frames counted and never caught up. Not a plan |
 | `docs/GENERATOR_EFFECT_ARCHITECTURE.md` | Generator / Effect / Renderer pattern; animations keep absolute time (`FrameClock`, physics substeps); render safety |
 | `docs/HARDWARE.md` | XIAO nRF52840 Sense / Sense Plus, device layouts, test box grid wiring |
 | `docs/NEXTGEN_ESP32S3_PLAN.md` | Next-gen fixtures on the XIAO ESP32-S3 Sense: dual-core architecture (renderer has priority, audio listener on the other core), NN feasibility (P3), multi-platform code, risks, bench gates |
