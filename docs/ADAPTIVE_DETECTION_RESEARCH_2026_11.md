@@ -19,7 +19,13 @@ From two complete human reviews (edm-trap-electro, reggaeton-fuego-lento), a par
    - A per-slot threshold lowered the bar in the track's common slots. It found 13 of the 28 snares ADTOF missed on dnb (it had called them hi-hats).
    - The same threshold let reggaeton's ghost double peaks back in where its upper bound was too permissive. A nudge has to be bounded both ways.
 5. **Hats and percussion co-firing with a hat are most false snares on trap:** 58 of 61. The pattern-break signal catches them without any hat model.
-6. **More models are not the fix.** ADTOF on a drum stem was worse on snares (precision 0.61 and 0.72) and shared most of the mix run's false snares.
+6. **Two more complete reviews (2026-11-30) add a failure mode and a warning.**
+   - **techno-machine-drum:** ADTOF labels the kick as a snare too. 67 of its 82 false snares sit on a kick, with 94% of their energy below 150 Hz.
+     - Those doubles *are* the repeating pattern, so the pattern break can't see them. Applied there, it removes real snares instead (recall 0.98 → 0.86).
+     - The track also has two real snare sounds, "a hard clap and a soft snare" (the owner's note): one template per class would miss one of them.
+   - **dnb-energetic-breakbeat:** every false snare broke the pattern (the filter sweeps in the owner's note). Its real snares co-fire with hats, so a "confident snare" reference picked from the detector's own hits chose the wrong class, and track-relative crack came out inverted.
+   - The corpus doc has the numbers.
+7. **More models are not the fix.** ADTOF on a drum stem was worse on snares (precision 0.61 and 0.72) and shared most of the mix run's false snares.
 
 ## Our detector, as it is
 
@@ -43,7 +49,7 @@ Paths are under `blinky-things/audio/`.
 - **Literature:**
   - Stowell & Plumbley (ICMC 2007) normalise each band by a slowly decaying per-band peak, so each band is judged against the playing track (gains of over 10 F-points for some detection functions; abstract).
   - Böck, Krebs & Schedl (ISMIR 2012) find log compression and more bands raise online flux F from 74.5 to 80.3, mostly through precision. They note that whole-signal normalisation can't be done online, only local averages.
-- **Against the evidence:** evidence 1 says a snare is defined by *its track's* spectrum. Our sum treats bands 0–84 equally on every track.
+- **Against the evidence:** evidence 1 says a snare is defined by *its track's* spectrum. Our sum treats bands 0–84 equally on every track. Evidence 6 says where those weights come from matters: seeded from the detector's own hits, they learned the wrong class on dnb. They need an anchor or a teacher (technique 4).
 - **The nudge:** keep SuperFlux and the picker exactly as they are, but let the sum's per-band weights drift slowly toward where *this track's* confident drum hits put their flux, and away from where hat-like onsets do.
   - **It needn't be real time.** An update per bar or per phrase, from accumulated per-band differences at picks, is enough. The weights then "point" the existing detector at the track's kick and snare bands.
   - **Anchoring:** the uniform weights are the anchor, as in every successful adaptation below. The weights are blended back toward uniform and bounded, so a bad update can't mute a band.
@@ -54,6 +60,9 @@ Paths are under `blinky-things/audio/`.
   - Gillet: snare F 59.6, up to 67.0 with the true pattern, and only ~60–61 learned from the system's own output. The gain "depends on the reliability of the acoustic scores".
   - On acoustic kits; EDM's rigid patterns are the favourable case (unverified).
 - **Against the evidence:** evidence 3 is exactly this prior, measured: the pattern break is the strongest snare signal we have.
+  - Evidence 6 bounds it: a per-class fold has to be built from hits that really are that class.
+  - Kicks double-counted as snares (techno-machine-drum) would build a "snare" fold on the kick slots and defend the doubles.
+  - So the snare fold should exclude onsets that coincide with a kick, or come from the teacher's classes.
 - **The nudge:** the same `onsetPatternBias` slot, with one fold *per class* (kick from bass flux as now, snare from the snare-like onsets of technique 1 or 4) instead of one bass fold.
   - That turns the current mild penalty on snares into support for the track's snare slots. The δ multiplier already exists, so it replaces a mechanism rather than adding a knob.
   - It works at whatever period the tracker holds, a beat or a bar. Per-class folds keep kick and snare apart even when the period is one beat.
@@ -71,6 +80,9 @@ Paths are under `blinky-things/audio/`.
   - Yoshii, Goto & Okuno (ISMIR 2004 / TASLP 2007, https://archives.ismir.net/ismir2004/paper/000172.pdf) adapt seed drum templates to each song.
   - Wu & Lerch's partially fixed NMF (ISMIR 2015) blends template updates back toward fixed templates: snare F from 0.585 to 0.617, through precision.
 - **Against the evidence:** our NN tied flux as a *detector*. Evidence 1 and 5 say what's missing is *what kind* of hit, per track, and the NN's input (mel bands, 144 ms receptive field) sees exactly that.
+  - Evidence 6 is the strongest case for it. Every self-seeded heuristic failed on some track: the crack reference on dnb, the pattern on techno-machine-drum.
+  - A teacher trained on the corrected labels is the anchor those heuristics lacked.
+  - Two snare sounds in one track argue for more than one template per class (Battenberg 2012; Wu & Lerch 2015 found one snare template limiting).
 - **The nudge:**
   - A small kick/snare/other output on the NN (the code already supports 4 channels) is run only at flux's picks, or a sample of them, off the LED path. Its labels set technique 1's band weights and technique 2's per-class folds.
   - Flux stays the detector and keeps its latency. The NN only tells it, per track, which bands and slots are the snare's.
