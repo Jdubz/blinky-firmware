@@ -12,7 +12,7 @@
  * docs/LED_FRAME_PACING_RESEARCH_2026_11.md).
  *
  * A GPTimer counting microseconds from the crystal raises two events per slot n:
- *   - render (T(n) - kLeadUs): wakes the loop task blocked in waitRenderSlot(), which sets
+ *   - render (T(n) - leadUs(), sized from the measured render time): wakes the loop task blocked in waitRenderSlot(), which sets
  *     RenderClock to T(n) (the moment the frame will appear) and renders it with the newest
  *     audio (the late latch, §3);
  *   - present (T(n)): the LED driver's hook (StagedFrameStrip::presentFromIsr) starts the
@@ -37,9 +37,20 @@ namespace esp32s3 {
 class PresentClock {
 public:
     static constexpr uint32_t kHz = 60;
-    // Render lead: the slot's frame is rendered this long before it appears. The S3 renders 64
-    // LEDs in 0.4-1.4 ms; json info renderLeadUs and framesLate show the margin.
-    static constexpr uint32_t kLeadUs = 4000;
+    // Render lead: the slot's frame is rendered this long before it appears, sized from the
+    // measured render time (render + show(), PresentStats' decaying peak): peak x 1.5 + 1 ms,
+    // within [kLeadMinUs, kLeadMaxUs]. Generous on purpose: a few ms of latency aren't visible
+    // (owner, 2026-11-30), a late frame is. With x 1.25 + 0.5 ms and a 17 s peak, Fire's rare
+    // 2.9 ms renders found a 3.4 ms lead and one slot went late. Measured on the box's S3 at 64 LEDs (2026-11-30), window
+    // max per generator under steady bursts: Fire 3.05 ms, Water 2.0, PlasmaGlobe 0.9, Audio
+    // 0.5, so a fixed 4 ms left Fire under 1 ms; render time also grows with the LED count. It
+    // starts at kLeadStartUs until frames have been timed. json info: renderLeadUs, renderMaxUs.
+    static constexpr uint32_t kLeadStartUs = 5000;
+    // The render peak's seed at start (decays to the measured one): a 7 ms lead at first.
+    static constexpr uint32_t kRenderPeakSeedUs = 4000;
+    static constexpr uint32_t kLeadMinUs = 2000;
+    static constexpr uint32_t kLeadMaxUs = 10000;
+    static uint32_t leadUs() { return leadUs_; }
     // The first slot this long after begin(): setup's tail runs first.
     static constexpr uint32_t kFirstUs = 50000;
 
@@ -66,6 +77,7 @@ private:
     static bool nextIsPresent_;           // which of its two events is next (ISR)
     static volatile uint64_t renderSlotUs_;  // presentation time (esp_timer us) of the slot woken for
     static uint32_t waitTimeouts_;
+    static volatile uint32_t leadUs_;     // the current render lead (the loop sets, the ISR reads)
 };
 
 }  // namespace esp32s3

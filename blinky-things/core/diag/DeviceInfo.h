@@ -1,6 +1,9 @@
 #pragma once
 
 #include "PresentStats.h"  // frame clock: frameClockHz, framesLate, presentation timing
+#ifdef BLINKY_PLATFORM_ESP32S3
+#include "../../hal/esp32s3/PresentClock.h"  // renderLeadUs
+#endif
 #include <Arduino.h>
 #include "MemTelemetry.h"
 #include "../../types/Version.h"
@@ -218,6 +221,16 @@ public:
         out.print(PresentStats::intervalUs());
         out.print(F(",\"presentErrMaxUs\":"));
         out.print(PresentStats::errMaxUs());
+        // The renderer's work per frame (render + show()): last window's max and since boot. On
+        // the frame clock the render lead (renderLeadUs) must cover it, or slots go late.
+        out.print(F(",\"renderMaxUs\":"));
+        out.print(PresentStats::renderMaxUs());
+        out.print(F(",\"renderMaxEverUs\":"));
+        out.print(PresentStats::renderMaxEverUs());
+#ifdef BLINKY_PLATFORM_ESP32S3
+        out.print(F(",\"renderLeadUs\":"));
+        out.print(esp32s3::PresentClock::leadUs());
+#endif
 
         // Stack / heap headroom (#186, #187). Stack values are the minimum free bytes
         // ever seen per task. cmdStackFree is whichever task runs this command: the

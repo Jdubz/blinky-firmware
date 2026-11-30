@@ -9,7 +9,7 @@
  * HitLayer — the late hit layer and the hit clock (owner, 2026-11-30: "prototype the hit layer
  * with timestamps and catch-up"; docs/LED_FRAME_PACING_RESEARCH_2026_11.md §6 (b)).
  *
- * On the frame clock a frame's body is rendered kLeadUs before its slot. A hit decided after
+ * On the frame clock a frame's body is rendered PresentClock::leadUs() before its slot. A hit decided after
  * that would wait a whole slot. The layer shows it in this frame anyway: at the present event the
  * LED transmit task asks liftFor() for the newest hit the body hasn't drawn, and lifts every
  * pixel of the staged frame toward the strip's brightness by

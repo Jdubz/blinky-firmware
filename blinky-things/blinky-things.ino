@@ -44,6 +44,7 @@
 #include "hal/DefaultHal.h"          // HAL singleton instances
 #include "audio/LoopMetrics.h"       // Main-loop fps + frame-time observability (#137)
 #include "core/diag/FrameTiming.h"   // The same frame interval in us (json frametime)
+#include "core/diag/PresentStats.h"  // render time per frame (the frame clock's render lead)
 #include "core/led/LedFactory.h"           // single / two-strand LED strip construction
 #include "render/RenderClock.h"            // the time a frame is rendered for (the frame clock's slot)
 #include "render/HitLayer.h"               // the late hit layer (frame clock)
@@ -139,6 +140,7 @@ float hitLayerLift() {
 void renderFrame() {
   // Generate -> Effect -> Render -> Display pipeline
   if (pipeline && audioController) {
+    const uint32_t renderStartUs = micros();  // the render lead must cover render + show()
     stampStartedEdge();  // before handing off a newer frame
     pipeline->testPattern().update(millis());
     if (fakeAudio.isEnabled()) {
@@ -152,7 +154,9 @@ void renderFrame() {
     }
     const uint32_t showStartUs = micros();
     leds->show();
-    LoopMetrics::noteShowUs(micros() - showStartUs);
+    const uint32_t shownUs = micros();
+    LoopMetrics::noteShowUs(shownUs - showStartUs);
+    PresentStats::noteRender(shownUs - renderStartUs, shownUs);
     // A test-pattern flash edge in this frame: remember the frame, then stamp the edge
     // with the time that frame (or a newer one that replaced it) began transmitting.
     TestPattern& tp = pipeline->testPattern();

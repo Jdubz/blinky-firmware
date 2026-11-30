@@ -16,6 +16,7 @@ uint64_t PresentClock::slot_ = 0;
 bool PresentClock::nextIsPresent_ = false;
 volatile uint64_t PresentClock::renderSlotUs_ = 0;
 uint32_t PresentClock::waitTimeouts_ = 0;
+volatile uint32_t PresentClock::leadUs_ = PresentClock::kLeadStartUs;
 
 bool PresentClock::begin(PresentHook hook) {
     if (timer_ || !hook) return false;
@@ -30,7 +31,7 @@ bool PresentClock::begin(PresentHook hook) {
     gptimer_event_callbacks_t cbs = {};
     cbs.on_alarm = &PresentClock::onAlarm;
     gptimer_alarm_config_t first = {};
-    first.alarm_count = presentAt(0) - kLeadUs;
+    first.alarm_count = presentAt(0) - leadUs_;
     slot_ = 0;
     nextIsPresent_ = false;
     if (gptimer_register_event_callbacks(t, &cbs, nullptr) != ESP_OK ||
@@ -49,11 +50,20 @@ bool PresentClock::begin(PresentHook hook) {
     gptimer_get_raw_count(t, &count);
     t0Us_ = esp_timer_get_time() - static_cast<int64_t>(count);
     PresentStats::setClock(kHz, 1000000u / kHz);
+    PresentStats::seedRenderPeak(kRenderPeakSeedUs);
     timer_ = t;  // active() from here
     return true;
 }
 
 void PresentClock::waitRenderSlot() {
+    // The lead for the coming slots, from the measured render time (see kLeadStartUs).
+    const uint32_t peak = PresentStats::renderPeakUs();
+    if (peak) {
+        uint32_t lead = peak + peak / 2 + 1000;
+        if (lead < kLeadMinUs) lead = kLeadMinUs;
+        if (lead > kLeadMaxUs) lead = kLeadMaxUs;
+        leadUs_ = lead;
+    }
     if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)) == 0) {
         waitTimeouts_++;  // the clock stopped: render anyway, on the time we have
     }
@@ -75,7 +85,8 @@ bool PresentClock::onAlarm(gptimer_handle_t timer, const gptimer_alarm_event_dat
     // The next event. If the ISR ran late enough that it has already passed, skip ahead: every
     // skipped slot is late (its frame never presented), and a render event in the past becomes
     // the next slot's, so the schedule never runs fast to catch up.
-    uint64_t next = nextIsPresent_ ? presentAt(slot_) : presentAt(slot_) - kLeadUs;
+    const uint32_t lead = leadUs_;
+    uint64_t next = nextIsPresent_ ? presentAt(slot_) : presentAt(slot_) - lead;
     while (next <= now + 50) {
         if (nextIsPresent_) {
             // Its present time passed with the render woken but no present: late.
@@ -85,7 +96,7 @@ bool PresentClock::onAlarm(gptimer_handle_t timer, const gptimer_alarm_event_dat
         } else {
             nextIsPresent_ = true;  // too late to render for it: wait for its present
         }
-        next = nextIsPresent_ ? presentAt(slot_) : presentAt(slot_) - kLeadUs;
+        next = nextIsPresent_ ? presentAt(slot_) : presentAt(slot_) - lead;
     }
     gptimer_alarm_config_t a = {};
     a.alarm_count = next;

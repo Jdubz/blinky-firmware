@@ -34,6 +34,16 @@ struct State {
     // The last closed window (read by json info).
     volatile uint32_t lastIntervalUs = 0;
     volatile uint32_t lastErrMaxUs = 0;
+    // The renderer's work per frame (render + show(), the loop task): the render lead must
+    // cover it. Window max (WINDOW_US) and the max since boot.
+    uint32_t renderWindowStartUs = 0;
+    uint32_t renderMax = 0;
+    volatile uint32_t lastRenderMaxUs = 0;
+    volatile uint32_t renderMaxEverUs = 0;
+    // A decaying peak of the render time (each frame: max(this frame, peak - peak/16384), so a
+    // peak fades over ~16k frames, ~4.5 min at 60 fps: long enough that Fire's rare bursts stay
+    // covered between them): what the frame clock sizes its lead from.
+    volatile uint32_t renderPeakUs = 0;
 };
 
 inline State& state() {
@@ -78,6 +88,29 @@ inline void noteStart(uint32_t nowUs) {
     }
 }
 
+// The loop task: one frame's render took `us` (ending at nowUs).
+inline void noteRender(uint32_t us, uint32_t nowUs) {
+    State& s = state();
+    const uint32_t decayed = s.renderPeakUs - (s.renderPeakUs >> 14);
+    s.renderPeakUs = us > decayed ? us : decayed;
+    if (us > s.renderMax) s.renderMax = us;
+    if (us > s.renderMaxEverUs) s.renderMaxEverUs = us;
+    if (nowUs - s.renderWindowStartUs >= WINDOW_US) {
+        s.lastRenderMaxUs = s.renderMax;
+        s.renderMax = 0;
+        s.renderWindowStartUs = nowUs;
+    }
+}
+
+inline uint32_t renderMaxUs() { return state().lastRenderMaxUs; }
+inline uint32_t renderPeakUs() { return state().renderPeakUs; }
+// The frame clock, at start: the peak begins conservative and decays toward the measured one.
+// From zero, the first quiet frames (no hits yet) would size the lead to its minimum and the
+// first burst would miss its slot (one late frame per boot, seen on the box 2026-11-30).
+inline void seedRenderPeak(uint32_t us) {
+    if (us > state().renderPeakUs) state().renderPeakUs = us;
+}
+inline uint32_t renderMaxEverUs() { return state().renderMaxEverUs; }
 inline uint32_t hz() { return state().hz; }
 inline uint32_t framesLate() { return state().framesLate; }
 inline uint32_t intervalUs() { return state().lastIntervalUs; }
