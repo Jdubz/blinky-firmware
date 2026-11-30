@@ -1,43 +1,11 @@
-#!/bin/bash
-#
-# Install git hooks for blinky_time project
-#
-# Usage: ./scripts/install-hooks.sh
-#
-
-set -e
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(dirname "$SCRIPT_DIR")"
-HOOKS_SRC="$REPO_ROOT/hooks"
-HOOKS_DST="$REPO_ROOT/.git/hooks"
-
-echo "Installing git hooks..."
-
-# Check if we're in a git repository
-if [ ! -d "$REPO_ROOT/.git" ]; then
-    echo "Error: Not a git repository"
-    exit 1
-fi
-
-# Create hooks directory if it doesn't exist
-mkdir -p "$HOOKS_DST"
-
-# Install each hook
-for hook in "$HOOKS_SRC"/*; do
-    if [ -f "$hook" ]; then
-        hook_name=$(basename "$hook")
-        echo "  Installing $hook_name..."
-        cp "$hook" "$HOOKS_DST/$hook_name"
-        chmod +x "$HOOKS_DST/$hook_name"
-    fi
-done
-
-echo ""
-echo "✅ Git hooks installed successfully!"
-echo ""
-echo "Installed hooks:"
-ls -la "$HOOKS_DST" | grep -v "\.sample$" | tail -n +4
-
-echo ""
-echo "To skip hooks temporarily, use: git push --no-verify"
+#!/usr/bin/env bash
+# Install the git hooks (hooks/pre-commit, hooks/pre-push: scripts/fast_checks.sh, CI's fast
+# checks on the changed files). Once per clone, scratch clones included.
+# cppcheck must be CI's pinned 2.16.0 to run locally (build it as pr-validation.yml does);
+# without it the pre-push hook says so and CI runs it.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+git config core.hooksPath hooks
+chmod +x hooks/* scripts/fast_checks.sh
+echo "hooks: core.hooksPath = hooks ($(ls hooks | tr '\n' ' '))"
+if command -v cppcheck >/dev/null 2>&1; then echo "cppcheck: $(cppcheck --version)"; else echo "cppcheck: not installed (CI runs it)"; fi

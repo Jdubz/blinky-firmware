@@ -1,76 +1,24 @@
-#!/bin/bash
-#
-# Pre-push hook: runs cppcheck before allowing push
-# Install with: ./scripts/install-hooks.sh
-#
+#!/usr/bin/env bash
+# Pre-push: CI's fast checks on everything each pushed branch changes (scripts/fast_checks.sh;
+# this also catches commits made with --no-verify), cppcheck included when firmware changed.
+# Install with scripts/install-hooks.sh. Bypass once with `git push --no-verify` (every CI
+# failure the hook would have caught is a wasted round trip).
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+ZERO=0000000000000000000000000000000000000000
 
-set -e
+# The .git pack once grew to 37 GB (unreachable objects from reflog, no gc): warn past 500 MB.
+PACK_KB=$(git count-objects -v 2>/dev/null | awk '/size-pack:/ {print $2}')
+if [ -n "$PACK_KB" ] && [ "$PACK_KB" -gt 512000 ]; then
+    echo $'\033[1;33m'"! git pack is $((PACK_KB / 1024)) MB: git reflog expire --expire=30.days.ago --all && git gc --prune=30.days.ago"$'\033[0m'
+fi
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
-
-echo -e "${YELLOW}Running pre-push checks...${NC}"
-
-# Find the repository root
-REPO_ROOT="$(git rev-parse --show-toplevel)"
-cd "$REPO_ROOT"
-
-# Run cppcheck if installed; SKIP only this section if missing (do NOT
-# exit 0 here — the server checks below MUST still run, otherwise
-# ruff/mypy regressions slip through to CI. Caught 2026-05-19 when a
-# format-only failure made it to PR #145 because the hook bailed at
-# this point on a box without cppcheck.)
-if command -v cppcheck &> /dev/null; then
-    echo "Running cppcheck static analysis..."
-
-    # Run cppcheck with same settings as CI
-    CPPCHECK_ARGS=(
-        --enable=warning,style,performance,portability
-        --error-exitcode=1
-        --inline-suppr
-        -I blinky-things/
-        --std=c++14
-        --platform=native
-        --quiet
-    )
-
-    # Add suppressions file if it exists
-    if [ -f ".cppcheck-suppressions" ]; then
-        CPPCHECK_ARGS+=(--suppressions-list=.cppcheck-suppressions)
-    fi
-
-    # Run cppcheck
-    if cppcheck "${CPPCHECK_ARGS[@]}" blinky-things/ 2>&1; then
-        echo -e "${GREEN}✅ cppcheck passed${NC}"
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+    [ "$local_sha" = "$ZERO" ] && continue # a branch deletion
+    if [ "$remote_sha" = "$ZERO" ]; then
+        base="$(git merge-base origin/staging "$local_sha" 2>/dev/null || echo origin/staging)"
     else
-        echo -e "${RED}❌ cppcheck found issues${NC}"
-        echo ""
-        echo "Fix the issues above before pushing, or use:"
-        echo "  git push --no-verify  (to skip this check)"
-        exit 1
+        base="$remote_sha"
     fi
-else
-    echo -e "${YELLOW}⚠️  cppcheck not installed, skipping static analysis${NC}"
-    echo "   Install with: sudo apt install cppcheck (Linux)"
-    echo "                 brew install cppcheck (macOS)"
-    echo "                 choco install cppcheck (Windows)"
-fi
-
-# --- Git pack size check ---
-# The .git pack once grew to 37 GB (repo is 0.2 GB on GitHub). This was caused
-# by unreachable objects from reflog accumulating without gc. Warn if pack
-# exceeds 500 MB — don't run gc synchronously (can take minutes and stall push).
-PACK_SIZE_KB=$(git count-objects -v 2>/dev/null | awk '/size-pack:/ {print $2}')
-PACK_LIMIT_KB=512000  # 500 MB
-if [ -n "$PACK_SIZE_KB" ] && [ "$PACK_SIZE_KB" -gt "$PACK_LIMIT_KB" ] 2>/dev/null; then
-    PACK_MB=$((PACK_SIZE_KB / 1024))
-    echo -e "${YELLOW}⚠️  Git pack is ${PACK_MB} MB (limit: $((PACK_LIMIT_KB / 1024)) MB)${NC}"
-    echo -e "${YELLOW}   Run: git reflog expire --expire=30.days.ago --all && git gc --prune=30.days.ago${NC}"
-fi
-
-
-echo -e "${GREEN}✅ All pre-push checks passed${NC}"
-exit 0
+    scripts/fast_checks.sh --range "$base..$local_sha"
+done
