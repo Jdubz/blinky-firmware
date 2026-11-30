@@ -485,6 +485,7 @@ Channels: `transient`, `rhythm`, `audio`, `generator`, `ensemble`, `all`.
 - `docs/AUDIO-TUNING-GUIDE.md` - Every tunable parameter, test procedures, metrics
 - blinky_time [`blinky-test-player/PARAMETER_TUNING_HISTORY.md`](https://github.com/Jdubz/blinky_time/blob/master/blinky-test-player/PARAMETER_TUNING_HISTORY.md) - Calibration history
 - `docs/ONSET_DETECTION_LITERATURE_2026_05_02.md` - The papers the design rests on
+- `docs/ADAPTIVE_DETECTION_RESEARCH_2026_11.md` - Research: adapting the flux detector to each track, against the corpus's ADTOF correction evidence
 - `docs/GENERATOR_EFFECT_ARCHITECTURE.md` - Generator design patterns
 - `docs/VISUALIZER_GOALS.md` - Design philosophy (visual quality over metrics)
 - `tests/tracker/README.md` - Host tracker harness and CPU cost model
