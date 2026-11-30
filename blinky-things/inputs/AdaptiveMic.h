@@ -176,6 +176,9 @@ public:
   // be analysed; counting it made every boot report an overrun (#275).
   // Returns the number of samples dropped.
   uint32_t discardBacklog();
+  // The listener task's wait for the next block of samples (IPdmMic::waitForData).
+  bool supportsWaitForData() const { return pdm_.supportsWaitForData(); }
+  bool waitForData(uint32_t timeoutMs) { return pdm_.waitForData(timeoutMs); }
 
   // Record-mode tap: called from the PDM ISR with every block of samples and
   // the absolute index of block[0]. Must be ISR-safe and O(n). nullptr = off.

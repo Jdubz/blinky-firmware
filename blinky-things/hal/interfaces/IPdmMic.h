@@ -35,6 +35,13 @@ public:
     // ESP32: reads I2S DMA buffer into staging and fires the stored callback.
     virtual void poll() {}
 
+    // Block the calling task until the mic has delivered a new block of samples, or
+    // timeoutMs passes. True: data arrived. A platform whose mic can wake its reader
+    // (the ESP32-S3's I2S DMA) overrides it; the others are never asked (their listener runs
+    // inline in loop(), core/audio/AudioListener.h), and the default says so loudly.
+    virtual bool supportsWaitForData() const { return false; }
+    virtual bool waitForData(uint32_t timeoutMs) { (void)timeoutMs; return false; }
+
     // ---- Capability queries ----
     // True if setGain() adjusts real hardware registers (pre-decimation, improves SNR).
     // False if gain is applied in software post-decimation (does not improve SNR).
