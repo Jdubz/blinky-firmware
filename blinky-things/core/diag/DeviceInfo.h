@@ -32,6 +32,8 @@ namespace diag {
  *   uint32_t micDmaOverflows(), micDmaSamplesLost();   added to the mic ring's overruns
  *   uint32_t ledTxStackFree();              "ledTxStackFree"
  *   bool kLedTxErrors; uint32_t ledTxErrors();          "ledTxErrors" (ESP32-S3 only)
+ *   void sampleCpu(); void printCpuAndPsram(Print&);    "cpuLoad", "taskCpu", "psramTotal",
+ *                                           "psramUsed" (ESP32-S3 only; sampled ~1 Hz by loop())
  */
 template <class Info>
 class DeviceInfo {
@@ -287,6 +289,8 @@ public:
             // Allocations attempted from interrupt context; must stay 0.
             out.print(F(",\"mallocIsr\":"));
             out.print(Info::mallocIsr());
+            // Per-core load, the busiest tasks, and PSRAM (ESP32-S3 only).
+            Info::printCpuAndPsram(out);
         }
 #if BLINKY_SERIAL_OUT
         // Stream lines skipped since boot because the USB host wasn't

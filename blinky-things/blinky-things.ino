@@ -795,6 +795,7 @@ void loop() {
   if (lastHeapSampleMs == 0 || now - lastHeapSampleMs >= 1000) {
     lastHeapSampleMs = now ? now : 1;
     MemTelemetry::sampleHeap();
+    platform::Info::sampleCpu();  // json info cpuLoad / taskCpu (ESP32-S3; a no-op on the nRF52840)
 #ifdef BLINKY_PLATFORM_NRF52840
     MallocLock::reportIsrAllocs();
 #endif
