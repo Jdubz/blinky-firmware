@@ -1,0 +1,98 @@
+#include "PresentClock.h"
+
+#ifdef BLINKY_PLATFORM_ESP32S3
+
+#include <esp_timer.h>
+#include "../../core/diag/PresentStats.h"
+#include "../../render/RenderClock.h"
+
+namespace esp32s3 {
+
+gptimer_handle_t PresentClock::timer_ = nullptr;
+TaskHandle_t PresentClock::loopTask_ = nullptr;
+PresentClock::PresentHook PresentClock::hook_ = nullptr;
+int64_t PresentClock::t0Us_ = 0;
+uint64_t PresentClock::slot_ = 0;
+bool PresentClock::nextIsPresent_ = false;
+volatile uint64_t PresentClock::renderSlotUs_ = 0;
+uint32_t PresentClock::waitTimeouts_ = 0;
+
+bool PresentClock::begin(PresentHook hook) {
+    if (timer_ || !hook) return false;
+    hook_ = hook;
+    loopTask_ = xTaskGetCurrentTaskHandle();
+    gptimer_config_t cfg = {};
+    cfg.clk_src = GPTIMER_CLK_SRC_DEFAULT;
+    cfg.direction = GPTIMER_COUNT_UP;
+    cfg.resolution_hz = 1000000;  // microseconds
+    gptimer_handle_t t = nullptr;
+    if (gptimer_new_timer(&cfg, &t) != ESP_OK) return false;
+    gptimer_event_callbacks_t cbs = {};
+    cbs.on_alarm = &PresentClock::onAlarm;
+    gptimer_alarm_config_t first = {};
+    first.alarm_count = presentAt(0) - kLeadUs;
+    slot_ = 0;
+    nextIsPresent_ = false;
+    if (gptimer_register_event_callbacks(t, &cbs, nullptr) != ESP_OK ||
+        gptimer_enable(t) != ESP_OK ||
+        gptimer_set_alarm_action(t, &first) != ESP_OK) {
+        gptimer_del_timer(t);
+        return false;
+    }
+    if (gptimer_start(t) != ESP_OK) {
+        gptimer_disable(t);
+        gptimer_del_timer(t);
+        return false;
+    }
+    // Map timer counts onto esp_timer (millis/micros): read both back to back.
+    uint64_t count = 0;
+    gptimer_get_raw_count(t, &count);
+    t0Us_ = esp_timer_get_time() - static_cast<int64_t>(count);
+    PresentStats::setClock(kHz, 1000000u / kHz);
+    timer_ = t;  // active() from here
+    return true;
+}
+
+void PresentClock::waitRenderSlot() {
+    if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)) == 0) {
+        waitTimeouts_++;  // the clock stopped: render anyway, on the time we have
+    }
+    RenderClock::setSlot(renderSlotUs_);
+}
+
+bool PresentClock::onAlarm(gptimer_handle_t timer, const gptimer_alarm_event_data_t* edata, void*) {
+    BaseType_t woken = pdFALSE;
+    const uint64_t now = edata->count_value;
+    if (!nextIsPresent_) {
+        renderSlotUs_ = static_cast<uint64_t>(t0Us_) + presentAt(slot_);
+        if (loopTask_) vTaskNotifyGiveFromISR(loopTask_, &woken);
+        nextIsPresent_ = true;
+    } else {
+        if (hook_ && hook_()) woken = pdTRUE;
+        slot_++;
+        nextIsPresent_ = false;
+    }
+    // The next event. If the ISR ran late enough that it has already passed, skip ahead: every
+    // skipped slot is late (its frame never presented), and a render event in the past becomes
+    // the next slot's, so the schedule never runs fast to catch up.
+    uint64_t next = nextIsPresent_ ? presentAt(slot_) : presentAt(slot_) - kLeadUs;
+    while (next <= now + 50) {
+        if (nextIsPresent_) {
+            // Its present time passed with the render woken but no present: late.
+            PresentStats::lateSlotFromIsr();
+            slot_++;
+            nextIsPresent_ = false;
+        } else {
+            nextIsPresent_ = true;  // too late to render for it: wait for its present
+        }
+        next = nextIsPresent_ ? presentAt(slot_) : presentAt(slot_) - kLeadUs;
+    }
+    gptimer_alarm_config_t a = {};
+    a.alarm_count = next;
+    gptimer_set_alarm_action(timer, &a);
+    return woken == pdTRUE;
+}
+
+}  // namespace esp32s3
+
+#endif  // BLINKY_PLATFORM_ESP32S3

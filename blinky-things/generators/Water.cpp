@@ -9,6 +9,7 @@
 #include "../physics/MatrixForceAdapter.h"
 #include "../physics/LinearForceAdapter.h"
 #include <Arduino.h>
+#include "../render/RenderClock.h"  // the time this frame is rendered for
 
 Water::Water() : params_(), noiseTime_(0.0f), background_(nullptr) {}
 
@@ -54,7 +55,7 @@ void Water::generate(PixelMatrix& matrix, const AudioControl& audio) {
     // Real time, never clamped (#259): the noise clock takes the whole gap;
     // the ripple wave equation steps at its fixed rate over at most
     // FrameTiming::MAX_PHYSICS_SPAN_S of it.
-    const float dt = waterClock_.tick(millis());
+    const float dt = waterClock_.tick(RenderClock::nowUs());
     const float frames60 = dt * 60.0f;  // "how many 60 fps frames elapsed"
 
     // Beat state for this frame (shared with spawnParticles via the base).

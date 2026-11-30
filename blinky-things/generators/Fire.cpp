@@ -9,6 +9,7 @@
 #include "../physics/LinearForceAdapter.h"
 #include "../types/BlinkyAssert.h"
 #include <Arduino.h>
+#include "../render/RenderClock.h"  // the time this frame is rendered for
 
 Fire::Fire()
     : params_(), paletteBias_(0.0f),
@@ -50,7 +51,7 @@ void Fire::generate(PixelMatrix& matrix, const AudioControl& audio) {
     // Real frame time, never clamped (#259): the noise clock and the
     // closed-form envelopes below take the whole gap; the particle physics
     // further down integrates it in bounded substeps.
-    const float dt = frameClock_.tick(millis());
+    const float dt = frameClock_.tick(RenderClock::nowUs());
 
     // PR #149 review: removed Fire's internal matrix.clear() — the pipeline
     // already clears at RenderPipeline.cpp before calling generate(), so

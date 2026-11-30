@@ -1,5 +1,6 @@
 #pragma once
 
+#include "PresentStats.h"  // frame clock: frameClockHz, framesLate, presentation timing
 #include <Arduino.h>
 #include "MemTelemetry.h"
 #include "../../types/Version.h"
@@ -206,6 +207,17 @@ public:
         out.print(LoopMetrics::getLedFps(), 1);
         out.print(F(",\"ledSuperseded\":"));
         out.print(LoopMetrics::getLedSuperseded());
+        // A hardware frame clock (the ESP32-S3's 60 fps PresentClock; 0: free-running): its rate,
+        // the slots with no new frame since boot (a repeated frame), and how the frames reached
+        // the wire in the last closed window (mean interval, worst deviation from the period).
+        out.print(F(",\"frameClockHz\":"));
+        out.print(PresentStats::hz());
+        out.print(F(",\"framesLate\":"));
+        out.print(PresentStats::framesLate());
+        out.print(F(",\"presentIntervalUs\":"));
+        out.print(PresentStats::intervalUs());
+        out.print(F(",\"presentErrMaxUs\":"));
+        out.print(PresentStats::errMaxUs());
 
         // Stack / heap headroom (#186, #187). Stack values are the minimum free bytes
         // ever seen per task. cmdStackFree is whichever task runs this command: the

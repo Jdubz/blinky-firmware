@@ -6,6 +6,7 @@
 #include "../../audio/LoopMetrics.h"
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
 #include "../rt/Tasks.h"            // the transmit task's row: rt::TaskId::LedTx
+#include "../diag/PresentStats.h"   // a frame clock's late slots and presentation timing
 
 /**
  * StagedFrameStrip — the platform-neutral half of a WS2812B driver whose show() never waits
@@ -23,6 +24,12 @@
  *     then replaces the waiting frame: latest wins, so the wire always carries the freshest
  *     render, back to back, and no frame is ever held for the loop. The replaced frame is
  *     counted (`ledSuperseded`), and so is each started frame (`ledFps`).
+ *   - On a hardware frame clock (setClocked(true): the ESP32-S3's PresentClock) a frame
+ *     starts only at the clock's present event (presentFromIsr), never when show() hands it
+ *     over: the wire starts on the slot. A slot opens only if every strip has a fresh frame
+ *     and an idle wire, so a multi-strip fixture never shows a torn frame; otherwise no strip
+ *     starts, the LEDs keep the last frame and the slot is counted late (PresentStats). A frame
+ *     staged after its slot waits for the next one: frames are never shown faster to catch up.
  *   - Frame sequence numbers (framesHanded(), lastStarted()), NEO_* color order, the
  *     Adafruit brightness convention, the strip registry, the transmit-task stack figure
  *     and transmit failures (a frame the wire refused: counted on the task, logged by
@@ -56,7 +63,9 @@ public:
         stagedFresh_ = true;
         wire().frameUnlock();
         if (superseded && metricsOwner_) LoopMetrics::noteLedSuperseded();
-        xTaskNotifyGive(txTask_);  // higher priority: with the wire idle it starts the frame now
+        // Free-running, the task starts it now (higher priority, wire idle). On a frame clock
+        // the present event starts it, at its slot.
+        if (!clocked_) xTaskNotifyGive(txTask_);
         reportTxErrors();
     }
 
@@ -108,6 +117,41 @@ public:
 
     /// True while a frame is on the wire or waiting for it.
     bool isTransmitting() const { return onWire_ || stagedFresh_; }
+
+    /// Frame-clock mode, for every strip of this back end (before the clock starts).
+    static void setClocked(bool on) { clocked_ = on; }
+    static bool isClocked() { return clocked_; }
+
+    /// The frame clock's present event, from its ISR: open the slot (every strip has a fresh
+    /// frame and an idle wire) or count it late, then wake the transmit task to start the
+    /// frames. Returns whether it woke a higher-priority task.
+    static BaseType_t presentFromIsr() {
+        bool ready = true;
+        bool any = false;
+        for (uint8_t i = 0; i < MaxStrips; i++) {
+            StagedFrameStrip* s = strips_[i];
+            if (!s) continue;
+            any = true;
+            s->wire().isrLock();
+            if (s->onWire_ || !s->stagedFresh_) ready = false;
+            s->wire().isrUnlock();
+        }
+        if (!any) return pdFALSE;
+        if (!ready) {
+            PresentStats::lateSlotFromIsr();
+            return pdFALSE;
+        }
+        for (uint8_t i = 0; i < MaxStrips; i++) {
+            StagedFrameStrip* s = strips_[i];
+            if (!s) continue;
+            s->wire().isrLock();
+            s->slotOpen_ = true;
+            s->wire().isrUnlock();
+        }
+        BaseType_t woken = pdFALSE;
+        if (txTask_) vTaskNotifyGiveFromISR(txTask_, &woken);
+        return woken;
+    }
 
     /// The transmit task's minimum free stack ever, in bytes (0 before the first begin()).
     /// StackType_t is 4 bytes on the nRF52840 and 1 on ESP-IDF.
@@ -277,6 +321,7 @@ protected:
     volatile uint32_t stagedSeq_;   // seq of the frame in staged_ (loop writes)
     volatile uint32_t startedSeq_;  // seq of the newest frame started (task writes)
     volatile uint32_t startedMs_;   // millis() it started at (task writes)
+    volatile bool slotOpen_ = false;  // frame clock: the present event allows one start (ISR sets, task clears)
 
 private:
     Wire& wire() { return *static_cast<Wire*>(this); }
@@ -295,10 +340,11 @@ private:
     // Transmit task only.
     void serviceFromTask() {
         wire().serviceLock();
-        if (onWire_ || !stagedFresh_) {
+        if (onWire_ || !stagedFresh_ || (clocked_ && !slotOpen_)) {
             wire().serviceUnlock();
             return;
         }
+        slotOpen_ = false;
         wire().captureStaged();
         stagedFresh_ = false;
         startedSeq_ = stagedSeq_;
@@ -316,7 +362,10 @@ private:
             txErrors_ = txErrors_ + 1;  // this task is the only writer; show() logs it
             return;
         }
-        if (metricsOwner_) LoopMetrics::noteLedFrameStarted();
+        if (metricsOwner_) {
+            LoopMetrics::noteLedFrameStarted();
+            if (clocked_) PresentStats::noteStart(micros());
+        }
     }
 
     // Loop (show()): transmit failures since the last report, counted on the transmit task
@@ -339,6 +388,7 @@ private:
     }
 
     static StagedFrameStrip* volatile strips_[MaxStrips];
+    static volatile bool clocked_;
     static TaskHandle_t txTask_;
     static volatile uint32_t txErrors_;
     static volatile int lastTxErr_;
@@ -347,6 +397,8 @@ private:
 
 template <class W, uint8_t N>
 StagedFrameStrip<W, N>* volatile StagedFrameStrip<W, N>::strips_[N] = {};
+template <class W, uint8_t N>
+volatile bool StagedFrameStrip<W, N>::clocked_ = false;
 template <class W, uint8_t N>
 TaskHandle_t StagedFrameStrip<W, N>::txTask_ = nullptr;
 template <class W, uint8_t N>

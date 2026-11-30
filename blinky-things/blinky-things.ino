@@ -45,6 +45,7 @@
 #include "audio/LoopMetrics.h"       // Main-loop fps + frame-time observability (#137)
 #include "core/diag/FrameTiming.h"   // The same frame interval in us (json frametime)
 #include "core/led/LedFactory.h"           // single / two-strand LED strip construction
+#include "render/RenderClock.h"            // the time a frame is rendered for (the frame clock's slot)
 #include "config/DeviceConfigLoader.h"       // Runtime device config loading
 #include "devices/TestChipConfig.h"           // Fallback config for unconfigured chips
 #include "hal/Uf2BootloaderOverride.h"       // Fix 1200-baud touch → UF2 mode (not serial DFU)
@@ -55,6 +56,7 @@
 #include "core/audio/AudioListener.h"        // The audio side: settings mailbox, update, AudioBus
 #ifdef BLINKY_PLATFORM_ESP32S3
 #include "hal/esp32s3/LoopTick.h"            // The loop's sleep: until its own core's next tick
+#include "hal/esp32s3/PresentClock.h"        // The 60 fps hardware frame clock
 #endif
 
 // Runtime Device Configuration (v28+)
@@ -132,7 +134,8 @@ void renderFrame() {
       pipeline->render(fakeCtrl);
     } else {
       // Inline: the tracker's own AudioControl. As a task: the AudioBus snapshot.
-      const AudioControl& audio = audioListener().read(millis());
+      // At the time the frame is rendered for (on the frame clock: when it will appear).
+      const AudioControl& audio = audioListener().read(RenderClock::nowMs());
       pipeline->render(audio);
     }
     const uint32_t showStartUs = micros();
@@ -221,7 +224,10 @@ void setup() {
   // Initialize serial with default baud rate (config not loaded yet)
   // Increase RX buffer to handle large device config JSON commands (default 256 is too small)
 #ifdef BLINKY_PLATFORM_ESP32S3
-  Serial.setRxBufferSize(1024);
+  // 4 KB: on the 60 fps frame clock the console is read once a frame (16.7 ms), and HWCDC drops
+  // the rest of a USB packet when its queue is full (no flow control): a 1-2 KB config line
+  // must fit between two reads.
+  Serial.setRxBufferSize(4096);
 #if BLINKY_SERIAL_OUT
   Serial.setTxBufferSize(SerialOut::HWCDC_TX_BUFFER);  // SerialOut::flush() waits on it
 #endif
@@ -689,8 +695,20 @@ void setup() {
   // core, at the end of setup(). Inline: nothing to start.
   if (audioController) audioListener().startTask();
 #ifdef BLINKY_PLATFORM_ESP32S3
-  // The loop's sleep between frames: until its own core's next tick (hal/esp32s3/LoopTick.h).
-  if (!esp32s3::LoopTick::begin()) {
+  // The 60 fps frame clock (hal/esp32s3/PresentClock.h; owner, 2026-11-30: exactly 60 fps):
+  // the loop renders each slot's frame at the clock's render event and the LED driver starts it
+  // at the present event. Only with LEDs to present (a device in safe mode free-runs). Without
+  // it the loop sleeps until its core's next tick (hal/esp32s3/LoopTick.h), as before.
+  bool frameClock = false;
+  if (validDeviceConfig && leds) {
+    PlatformLedStrip::setClocked(true);
+    frameClock = esp32s3::PresentClock::begin(&PlatformLedStrip::presentFromIsr);
+    if (!frameClock) {
+      PlatformLedStrip::setClocked(false);
+      BLINKY_SERIAL.println(F("[ERROR] PresentClock: no hardware timer: the loop free-runs on the tick, frames not paced at 60 fps"));
+    }
+  }
+  if (!frameClock && !esp32s3::LoopTick::begin()) {
     BLINKY_SERIAL.println(F("[ERROR] LoopTick: no tick-hook slot on the loop's core: the loop sleeps with vTaskDelay(1), frames 1-2 ms"));
   }
 #endif
@@ -812,7 +830,13 @@ void loop() {
   // render instead (below): a hit the audio step just decided reaches the LEDs in this same
   // pass, not ~1 ms later (the onset latency budget, `json listener` toRenderUs: 1.2 ms mean).
 #ifdef BLINKY_PLATFORM_ESP32S3
-  esp32s3::LoopTick::wait();
+  // On the frame clock: until the next slot's render event (it sets RenderClock to the slot's
+  // presentation time). Otherwise until the loop core's next tick.
+  if (esp32s3::PresentClock::active()) {
+    esp32s3::PresentClock::waitRenderSlot();
+  } else {
+    esp32s3::LoopTick::wait();
+  }
 #endif
 
   // Advance fake audio clock when enabled
