@@ -807,12 +807,12 @@ void loop() {
   recordStream.onLoop();
 #endif
 
-  // Yield to BLE task after audio processing. On the ESP32-S3: until the loop core's next
-  // tick (vTaskDelay(1) there waits for core 0's tick: hal/esp32s3/LoopTick.h).
+  // The loop's yield. On the ESP32-S3: until the loop core's next tick (vTaskDelay(1) there
+  // waits for core 0's tick: hal/esp32s3/LoopTick.h). On the nRF52840 it comes after the
+  // render instead (below): a hit the audio step just decided reaches the LEDs in this same
+  // pass, not ~1 ms later (the onset latency budget, `json listener` toRenderUs: 1.2 ms mean).
 #ifdef BLINKY_PLATFORM_ESP32S3
   esp32s3::LoopTick::wait();
-#else
-  vTaskDelay(1);
 #endif
 
   // Advance fake audio clock when enabled
@@ -865,6 +865,12 @@ void loop() {
       lastHeartbeat = now;
     }
   }
+
+#ifndef BLINKY_PLATFORM_ESP32S3
+  // Yield to the BLE and other tasks once a pass, after the audio step and the render (see
+  // the ESP32-S3's wait above): the same one-tick yield as before, later in the pass.
+  vTaskDelay(1);
+#endif
 
   // Handle serial commands via SerialConsole (always active)
   if (console) {
