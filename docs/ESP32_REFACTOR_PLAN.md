@@ -198,7 +198,7 @@ Measured on the box's ESP32-S3 (64 LEDs) through blinky-server's command route: 
 With a listener that fits its frame (burn up to 8 ms on top of the tracker), the renderer now runs at the audio-disabled rate (98-99 %). Its jitter is 170-180 µs against 104 µs; the rest is frames whose own work passes 1 ms. The after build passed the box's hardware checks on the S3. Five settings saves (NVS writes, so both caches off) ran with the tick hook active: worst frame 2.0 ms, no reset.
 
 **Left:**
-- Frames with more than 1 ms of work (particle bursts: Fire render ~1.4 ms with the software RNG) still round up to whole ticks. That cost is in the visuals on core 1, not a coupling. Removing the rounding would mean pacing the loop on something other than the tick (e.g. the LED wire), a design change for the owner.
+- Frames with more than 1 ms of work (particle bursts: Fire render ~1.4 ms with the software RNG) still round up to whole ticks. That cost is in the visuals on core 1, not a coupling. Removing the rounding would mean pacing the loop on something other than the tick (e.g. the LED wire), a design change for the owner. Superseded (owner, 2026-11-30: the goal is exactly 60 fps): `LED_FRAME_PACING_RESEARCH_2026_11.md` proposes a 60 Hz hardware frame clock instead.
 - The tracker fires false onsets when the listener takes 2+ frames per step (above). That matters if the onset NN makes the listener heavier: an audio follow-up (P1), not a render one.
 - Gate 1 asks for the largest planned LED count; the box has 64.
 
