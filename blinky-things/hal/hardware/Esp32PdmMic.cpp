@@ -35,6 +35,12 @@ bool Esp32PdmMic::begin(int channels, long sampleRate) {
     gpio_pullup_dis((gpio_num_t)PDM_DATA_PIN);
 
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+    // One DMA buffer = one analysis frame (DMA_FRAME_SAMPLES, the spectral FFT size): the
+    // default 240 left a frame's last sample waiting in an unfinished buffer for 0-14 ms
+    // (gcd(256, 240) = 16 samples), ~7 ms on average (the onset latency budget, `json
+    // listener`). The nRF52840's PDM library hands over 256-sample buffers the same way.
+    chan_cfg.dma_frame_num = DMA_FRAME_SAMPLES;
+    chan_cfg.dma_desc_num = DMA_BUFFERS;
     if (i2s_new_channel(&chan_cfg, NULL, &rx_handle) != ESP_OK) return false;
 
     i2s_pdm_rx_config_t pdm_cfg = {
@@ -57,6 +63,7 @@ bool Esp32PdmMic::begin(int channels, long sampleRate) {
     // enable, as the driver requires).
     i2s_event_callbacks_t cbs = {};
     cbs.on_recv_q_ovf = &Esp32PdmMic::onRecvQueueOverflow;
+    cbs.on_recv = &Esp32PdmMic::onRecv;  // wakes the reader waiting in waitForData()
     if (i2s_channel_register_event_callback(rx_handle, &cbs, this) != ESP_OK) {
         i2s_del_channel(rx_handle);
         rx_handle = nullptr;
@@ -73,10 +80,12 @@ bool Esp32PdmMic::begin(int channels, long sampleRate) {
         return false;
     }
 
-    // Verify data is actually flowing. The DMA fills one buffer every ~15ms
-    // (240 samples at 16 kHz). If no data arrives within 500ms, the pin
-    // release above didn't work or the mic hardware is absent.
-    int16_t verifyBuf[64];
+    // Verify data is actually flowing. The DMA fills one buffer every 16 ms
+    // (DMA_FRAME_SAMPLES at 16 kHz). If no data arrives within 500ms, the pin
+    // release above didn't work or the mic hardware is absent. It reads one whole DMA
+    // buffer: a partial read would leave every later analysis frame straddling two DMA
+    // buffers, so each frame's end would wait for the next buffer (up to 16 ms).
+    static int16_t verifyBuf[DMA_FRAME_SAMPLES];  // static: 512 B off the setup stack
     size_t bytesRead = 0;
     // Return value intentionally ignored — ESP-IDF returns ESP_ERR_TIMEOUT
     // for partial reads even when bytesRead > 0. Only bytesRead matters.
@@ -171,6 +180,26 @@ int Esp32PdmMic::read(int16_t* buffer, int maxBytes) {
     return toCopy;
 }
 
+// I2S ISR: a DMA buffer is complete (one analysis frame of samples). Wakes the task
+// waiting in waitForData(), so the listener steps the moment a frame is whole.
+// cppcheck-suppress constParameterCallback
+bool IRAM_ATTR Esp32PdmMic::onRecv(i2s_chan_handle_t, i2s_event_data_t*, void* ctx) {
+    auto* self = static_cast<Esp32PdmMic*>(ctx);
+    TaskHandle_t t = self->waiter_;
+    if (!t) return false;
+    BaseType_t woken = pdFALSE;
+    vTaskNotifyGiveFromISR(t, &woken);
+    return woken == pdTRUE;  // the driver yields to the woken task on return
+}
+
+bool Esp32PdmMic::waitForData(uint32_t timeoutMs) {
+    if (!rx_handle) return false;
+    if (!waiter_) waiter_ = xTaskGetCurrentTaskHandle();  // one reader: the listener task
+    // Data already queued (the reader was busy when the buffer completed) is a pending
+    // notification, so this returns at once.
+    return ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(timeoutMs)) > 0;
+}
+
 void Esp32PdmMic::poll() {
     if (!rx_handle) return;
     countDrops_ = true;  // the loop reads from here on: a dropped DMA buffer is a loss
@@ -178,7 +207,7 @@ void Esp32PdmMic::poll() {
     size_t bytesRead = 0;
     // Return value intentionally ignored — ESP-IDF returns ESP_ERR_TIMEOUT
     // for partial reads even when bytesRead > 0. Only bytesRead matters.
-    // 1ms timeout: DMA fills a buffer every ~15ms at 16kHz/240 samples.
+    // 1ms timeout: DMA fills a buffer every 16 ms (DMA_FRAME_SAMPLES at 16 kHz).
     // timeout=0 risked missing partial buffers; 1ms drains any available
     // data without meaningfully impacting frame latency.
     (void)i2s_channel_read(rx_handle, staging_,

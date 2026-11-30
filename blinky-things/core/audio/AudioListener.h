@@ -32,8 +32,11 @@
  * As a task (Mode::Task: the ESP32-S3's dual-core profile, BLINKY_AUDIO_MODE=Task) the
  * listener task (`audio` in core/rt/TaskTable.h: pinned to BLINKY_CORE_AUDIO, priority above
  * every application task and below ESP-IDF's and NimBLE's) calls step() on its own core, then
- * sleeps kStepSleepMs: the mic's DMA delivers 240 samples every 15 ms, so a step every few ms
- * adds at most that much latency, and the core's idle task runs between steps. The task
+ * blocks until the mic delivers its next DMA buffer (IPdmMic::waitForData). On the ESP32-S3 a
+ * DMA buffer is exactly one analysis frame, so the listener steps the moment a frame is whole
+ * (it used to poll every 4 ms against 240-sample buffers: up to 18 ms late). The core's idle
+ * task runs while it waits. A wait that times out (kWaitTimeoutMs: no DMA buffer, the mic has
+ * stopped) is counted (`json listener` waitTimeouts) and the step runs anyway. The task
  * watchdog watches it (fed every step) next to both idle tasks and the loop task.
  *
  * The one instance is audioListener() (constructed on first use: no static-init order).
@@ -145,7 +148,8 @@ public:
     bool startTask() { return startTask(std::integral_constant<bool, Concurrent>()); }
 
     // Between steps (ms): a quarter of a spectral frame.
-    static constexpr uint32_t kStepSleepMs = 4;
+    static constexpr uint32_t kStepSleepMs = 4;      // only if the mic can't wake the task
+    static constexpr uint32_t kWaitTimeoutMs = 100;  // ~6 DMA buffers: the mic has stopped
     static constexpr uint32_t kMaxStallMs = 5000;  // far under the 15 s task watchdog
 
     Mailbox& settings() { return mailbox_; }
@@ -174,6 +178,12 @@ private:
             snprintf(line, sizeof(line), "[ERROR] audio listener: task watchdog refused it (err %d): a hung listener would go unnoticed", err);
             SerialLine::write(BLINKY_SERIAL, line);
         }
+        // The mic must be able to wake this task (the ESP32-S3's I2S DMA can). Without it the
+        // listener would step on a timer again: say so, and do that.
+        const bool waits = tracker_->getMicForTuning().supportsWaitForData();
+        if (!waits) {
+            SerialLine::write(BLINKY_SERIAL, "[ERROR] audio listener: the mic can't wake it (IPdmMic::waitForData); stepping every 4 ms, frames up to 4 ms late");
+        }
         uint32_t prevUs = micros();
         for (;;) {
             Wdt::feed();
@@ -189,7 +199,11 @@ private:
             const uint32_t stall = takeStall(false);
             if (stall) stallFor(stall, false);
             step(dt);
-            vTaskDelay(pdMS_TO_TICKS(kStepSleepMs));
+            if (!waits) {
+                vTaskDelay(pdMS_TO_TICKS(kStepSleepMs));
+            } else if (!tracker_->getMicForTuning().waitForData(kWaitTimeoutMs)) {
+                waitTimeouts_++;
+            }
         }
     }
 
@@ -367,6 +381,8 @@ private:
         out.print(costMaxClosed_);
         out.print(F(",\"burnUs\":"));
         out.print(burnUs_);
+        out.print(F(",\"waitTimeouts\":"));
+        out.print(waitTimeouts_);
         printLatencyJson(out);
         printBusJson(out, std::integral_constant<bool, Concurrent>());
         out.println(F("}"));
@@ -588,6 +604,7 @@ private:
     uint32_t staleSinceMs_ = 0;
     bool inStale_ = false;
     uint32_t steps_ = 0;
+    uint32_t waitTimeouts_ = 0;  // the task's waits for a DMA buffer that timed out
     // The onset latency budget (noteOnsetLatency, noteRenderRead).
     LatencyStat latBacklog_, latPre_, latPost_, latRender_;
     uint32_t latN_ = 0, latRenderN_ = 0;
