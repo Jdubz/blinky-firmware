@@ -130,6 +130,10 @@ void stampStartedEdge();
 // The late hit layer's question, from the LED transmit task at each present: the newest hit the
 // body hasn't drawn, as a lift (render/HitLayer.h). 0: none.
 float hitLayerLift() {
+  // Not over a test pattern (the camera's lights walk and edge timing read exact pixels), and
+  // not with fake audio on (the frame's body never read the bus, so every real onset would
+  // look late).
+  if (!pipeline || pipeline->testPattern().active() || fakeAudio.isEnabled()) return 0.0f;
   float strength = 0.0f;
   uint32_t hitUs = 0;
   if (!audioListener().lateHit(strength, hitUs)) return 0.0f;

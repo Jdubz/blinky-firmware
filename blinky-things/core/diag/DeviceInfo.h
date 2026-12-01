@@ -228,8 +228,19 @@ public:
         out.print(F(",\"renderMaxEverUs\":"));
         out.print(PresentStats::renderMaxEverUs());
 #ifdef BLINKY_PLATFORM_ESP32S3
-        out.print(F(",\"renderLeadUs\":"));
-        out.print(esp32s3::PresentClock::leadUs());
+        // The frame clock's render lead, and its two faults (never expected): render waits
+        // that timed out (the clock stopped) and renders moved past a slot already gone (the
+        // loop overran). All null when the clock isn't running.
+        if (esp32s3::PresentClock::active()) {
+            out.print(F(",\"renderLeadUs\":"));
+            out.print(esp32s3::PresentClock::leadUs());
+            out.print(F(",\"clockWaitTimeouts\":"));
+            out.print(esp32s3::PresentClock::waitTimeouts());
+            out.print(F(",\"pastSlotWakes\":"));
+            out.print(esp32s3::PresentClock::pastSlotWakes());
+        } else {
+            out.print(F(",\"renderLeadUs\":null,\"clockWaitTimeouts\":null,\"pastSlotWakes\":null"));
+        }
 #endif
 
         // Stack / heap headroom (#186, #187). Stack values are the minimum free bytes

@@ -155,6 +155,20 @@ static void testStale() {
     EXPECT(!bus.stats().stale && bus.takeStaleChange(), "back: reported");
 }
 
+// On the frame clock the renderer reads for the time its frame will appear (RenderClock),
+// which can be earlier than the newest publish (a render for a slot the loop reached late).
+// That frame is fresh: age 0, never a wrapped ~49-day age read as stale (fw#187 review).
+static void testReadBeforePublish() {
+    std::printf("read for a time before the newest publish\n");
+    Bus bus;
+    bus.publish(frame(1020, 0));
+    const AudioControl& a = bus.read(1017);
+    EXPECT(!bus.stats().stale, "3 ms before the publish: not stale");
+    EXPECT(bus.stats().ageMs == 0, "age 0, not wrapped (%u)", static_cast<unsigned>(bus.stats().ageMs));
+    EXPECT(a.rhythmStrength > 0.0f, "the real frame, not organic mode");
+    EXPECT(bus.stats().staleEpisodes == 0, "no stale episode");
+}
+
 static void testMidPublishStall() {
     std::printf("writer stalled mid-publish\n");
     Bus bus;
@@ -359,6 +373,7 @@ int main() {
     testMergedAtMax();
     testWrap();
     testStale();
+    testReadBeforePublish();
     testMidPublishStall();
     testCarryForward();
     testThreaded(62, 240, 2);   // renderer faster than audio (the S3: ~250 fps vs 62.5 Hz)

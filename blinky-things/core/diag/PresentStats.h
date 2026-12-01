@@ -42,8 +42,9 @@ struct State {
     volatile uint32_t renderMaxEverUs = 0;
     // A decaying peak of the render time (each frame: max(this frame, peak - peak/16384), so a
     // peak fades over ~16k frames, ~4.5 min at 60 fps: long enough that Fire's rare bursts stay
-    // covered between them): what the frame clock sizes its lead from.
-    volatile uint32_t renderPeakUs = 0;
+    // covered between them): what the frame clock sizes its lead from. In us << 8: in whole us
+    // the decay step (peak >> 14) is 0 for any peak under 16 ms, and the peak never fell.
+    volatile uint32_t renderPeakQ8 = 0;
 };
 
 inline State& state() {
@@ -91,8 +92,9 @@ inline void noteStart(uint32_t nowUs) {
 // The loop task: one frame's render took `us` (ending at nowUs).
 inline void noteRender(uint32_t us, uint32_t nowUs) {
     State& s = state();
-    const uint32_t decayed = s.renderPeakUs - (s.renderPeakUs >> 14);
-    s.renderPeakUs = us > decayed ? us : decayed;
+    const uint32_t decayed = s.renderPeakQ8 - (s.renderPeakQ8 >> 14);
+    const uint32_t q = (us > 0xFFFFFFu ? 0xFFFFFFu : us) << 8;  // a render past 16 s saturates
+    s.renderPeakQ8 = q > decayed ? q : decayed;
     if (us > s.renderMax) s.renderMax = us;
     if (us > s.renderMaxEverUs) s.renderMaxEverUs = us;
     if (nowUs - s.renderWindowStartUs >= WINDOW_US) {
@@ -103,12 +105,13 @@ inline void noteRender(uint32_t us, uint32_t nowUs) {
 }
 
 inline uint32_t renderMaxUs() { return state().lastRenderMaxUs; }
-inline uint32_t renderPeakUs() { return state().renderPeakUs; }
+inline uint32_t renderPeakUs() { return state().renderPeakQ8 >> 8; }
 // The frame clock, at start: the peak begins conservative and decays toward the measured one.
 // From zero, the first quiet frames (no hits yet) would size the lead to its minimum and the
 // first burst would miss its slot (one late frame per boot, seen on the box 2026-11-30).
 inline void seedRenderPeak(uint32_t us) {
-    if (us > state().renderPeakUs) state().renderPeakUs = us;
+    const uint32_t q = (us > 0xFFFFFFu ? 0xFFFFFFu : us) << 8;
+    if (q > state().renderPeakQ8) state().renderPeakQ8 = q;
 }
 inline uint32_t renderMaxEverUs() { return state().renderMaxEverUs; }
 inline uint32_t hz() { return state().hz; }

@@ -130,7 +130,11 @@ public:
         }
         stats_.published = published_.load(std::memory_order_relaxed);
 
-        const uint32_t age = haveFrame_ ? nowMs - last_.publishMs : UINT32_MAX;
+        // nowMs is the time the frame is rendered for (RenderClock), which can be before the
+        // newest publish (a render for a slot the loop reached late): that is age 0, not a
+        // wrapped 49-day age that would read as stale.
+        const int32_t signedAge = haveFrame_ ? static_cast<int32_t>(nowMs - last_.publishMs) : 0;
+        const uint32_t age = haveFrame_ ? (signedAge > 0 ? static_cast<uint32_t>(signedAge) : 0u) : UINT32_MAX;
         stats_.ageMs = age;
         const bool stale = !haveFrame_ || age > kStaleMs;
         if (stale != stats_.stale) {

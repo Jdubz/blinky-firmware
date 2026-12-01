@@ -336,17 +336,26 @@ private:
     static void txTaskMain(void*) {
         for (;;) {
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  // show() or a finished frame
+            // The late layer's lift, asked once per wake (before any lock: it reads the audio
+            // side's shared words) and given to every strand alike: asked per strand, an onset
+            // published between two strands would lift one and not the other (a torn frame),
+            // and the layer would count one present twice.
+            bool anyOpen = false;
             for (uint8_t i = 0; i < MaxStrips; i++) {
                 StagedFrameStrip* s = strips_[i];
-                if (s) s->serviceFromTask();
+                if (s && s->clocked_ && s->slotOpen_) anyOpen = true;
+            }
+            const LateLayer layer = lateLayer_;
+            const float lift = (anyOpen && layer) ? layer() : 0.0f;
+            for (uint8_t i = 0; i < MaxStrips; i++) {
+                StagedFrameStrip* s = strips_[i];
+                if (s) s->serviceFromTask(lift);
             }
         }
     }
 
     // Transmit task only.
-    void serviceFromTask() {
-        // Asked before the lock: it reads the audio side's shared words, never under a spinlock.
-        const float lift = (clocked_ && slotOpen_ && lateLayer_) ? lateLayer_() : 0.0f;
+    void serviceFromTask(float lift) {
         wire().serviceLock();
         if (onWire_ || !stagedFresh_ || (clocked_ && !slotOpen_)) {
             wire().serviceUnlock();

@@ -2,7 +2,9 @@
 
 #ifdef BLINKY_PLATFORM_ESP32S3
 
+#include <Arduino.h>
 #include <esp_timer.h>
+#include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
 #include "../../core/diag/PresentStats.h"
 #include "../../render/RenderClock.h"
 
@@ -16,6 +18,7 @@ uint64_t PresentClock::slot_ = 0;
 bool PresentClock::nextIsPresent_ = false;
 volatile uint64_t PresentClock::renderSlotUs_ = 0;
 uint32_t PresentClock::waitTimeouts_ = 0;
+uint32_t PresentClock::pastSlotWakes_ = 0;
 volatile uint32_t PresentClock::leadUs_ = PresentClock::kLeadStartUs;
 
 bool PresentClock::begin(PresentHook hook) {
@@ -65,18 +68,42 @@ void PresentClock::waitRenderSlot() {
         leadUs_ = lead;
     }
     if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)) == 0) {
-        waitTimeouts_++;  // the clock stopped: render anyway, on the time we have
+        // The clock stopped: render anyway, for now (a frozen slot time would stop every
+        // animation's clock too), and say so once: presents have stopped, the LEDs hold.
+        if (waitTimeouts_++ == 0) {
+            BLINKY_SERIAL.println(F("[ERROR] PresentClock: no render event for 100 ms (the frame clock stopped): rendering on the loop's own time, frames not presented"));
+        }
+        RenderClock::setSlot(static_cast<uint64_t>(esp_timer_get_time()));
+        return;
     }
-    RenderClock::setSlot(renderSlotUs_);
+    // A render woken for a slot whose present time has already passed (the loop reached its
+    // wait late, after the event fired): render for the next slot instead. Rendering for a
+    // time in the past would put the audio's newest frame "in the future" and the slot's own
+    // present has gone anyway (counted late by the ISR).
+    uint64_t slotUs = renderSlotUs_;
+    const uint64_t now = static_cast<uint64_t>(esp_timer_get_time());
+    while (slotUs <= now) {
+        slotUs += 1000000ULL / kHz;
+        pastSlotWakes_++;
+    }
+    RenderClock::setSlot(slotUs);
 }
 
 bool PresentClock::onAlarm(gptimer_handle_t timer, const gptimer_alarm_event_data_t* edata, void*) {
     BaseType_t woken = pdFALSE;
     const uint64_t now = edata->count_value;
     if (!nextIsPresent_) {
-        renderSlotUs_ = static_cast<uint64_t>(t0Us_) + presentAt(slot_);
-        if (loopTask_) vTaskNotifyGiveFromISR(loopTask_, &woken);
-        nextIsPresent_ = true;
+        if (now + 50 >= presentAt(slot_)) {
+            // The render event ran after its slot's present time (the ISR was held off: a
+            // flash write disables the cache): too late to render for it. The slot is late;
+            // the skip-ahead below finds the next render event.
+            PresentStats::lateSlotFromIsr();
+            slot_++;
+        } else {
+            renderSlotUs_ = static_cast<uint64_t>(t0Us_) + presentAt(slot_);
+            if (loopTask_) vTaskNotifyGiveFromISR(loopTask_, &woken);
+            nextIsPresent_ = true;
+        }
     } else {
         if (hook_ && hook_()) woken = pdTRUE;
         slot_++;

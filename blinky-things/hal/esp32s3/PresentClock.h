@@ -44,7 +44,8 @@ public:
     // 2.9 ms renders found a 3.4 ms lead and one slot went late. Measured on the box's S3 at 64 LEDs (2026-11-30), window
     // max per generator under steady bursts: Fire 3.05 ms, Water 2.0, PlasmaGlobe 0.9, Audio
     // 0.5, so a fixed 4 ms left Fire under 1 ms; render time also grows with the LED count. It
-    // starts at kLeadStartUs until frames have been timed. json info: renderLeadUs, renderMaxUs.
+    // starts from kRenderPeakSeedUs (a 7 ms lead) and decays to the measured peak; kLeadStartUs
+    // only until the first wait. json info: renderLeadUs, renderMaxUs.
     static constexpr uint32_t kLeadStartUs = 5000;
     // The render peak's seed at start (decays to the measured one): a 7 ms lead at first.
     static constexpr uint32_t kRenderPeakSeedUs = 4000;
@@ -62,8 +63,10 @@ public:
     // that slot's presentation time. A render that missed its slot finds the next event already
     // pending and returns at once: it renders for the next slot, never the missed one.
     static void waitRenderSlot();
-    // Render waits that timed out (the clock stopped): json info, never expected.
+    // Render waits that timed out (the clock stopped; logged once): json info, never expected.
     static uint32_t waitTimeouts() { return waitTimeouts_; }
+    // Renders woken for a slot already past, moved to the next slot (the loop overran): json info.
+    static uint32_t pastSlotWakes() { return pastSlotWakes_; }
 
 private:
     static bool onAlarm(gptimer_handle_t timer, const gptimer_alarm_event_data_t* edata, void* ctx);
@@ -77,6 +80,7 @@ private:
     static bool nextIsPresent_;           // which of its two events is next (ISR)
     static volatile uint64_t renderSlotUs_;  // presentation time (esp_timer us) of the slot woken for
     static uint32_t waitTimeouts_;
+    static uint32_t pastSlotWakes_;
     static volatile uint32_t leadUs_;     // the current render lead (the loop sets, the ISR reads)
 };
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "RenderClock.h"
 #include <Arduino.h>
 #include <math.h>
 #include <stdint.h>
@@ -30,7 +31,7 @@ struct State {
     volatile uint8_t strengthPct = 35;
     float tauS = 0.06f;
     volatile uint32_t applied = 0;     // frames the layer lifted
-    volatile uint32_t ageSumUs = 0;    // sum of (present - hit) over those, us
+    volatile uint64_t ageSumUs = 0;    // sum of (present - hit) over those, us
     volatile uint32_t ageMaxUs = 0;
 };
 
@@ -69,14 +70,18 @@ inline bool handleCommand(const char* cmd, Print& out) {
         }
         st.strengthPct = static_cast<uint8_t>(v);
     }
-    out.print(F("{\"strengthPct\":"));
+    // active: whether the layer runs at all (only on the frame clock; free-running builds,
+    // the nRF52840 among them, have no late layer whatever the strength says).
+    out.print(F("{\"active\":"));
+    out.print(RenderClock::clocked() ? F("true") : F("false"));
+    out.print(F(",\"strengthPct\":"));
     out.print(st.strengthPct);
     out.print(F(",\"tauMs\":"));
     out.print(static_cast<uint32_t>(st.tauS * 1000.0f));
     out.print(F(",\"applied\":"));
     out.print(st.applied);
     out.print(F(",\"ageMeanUs\":"));
-    out.print(st.applied ? st.ageSumUs / st.applied : 0);
+    out.print(static_cast<uint32_t>(st.applied ? st.ageSumUs / st.applied : 0));
     out.print(F(",\"ageMaxUs\":"));
     out.print(st.ageMaxUs);
     out.println(F("}"));

@@ -11,6 +11,9 @@
  */
 namespace HitClock {
 inline float since(const AudioControl& a) {
+    // Only on the frame clock, where the late hit layer flashes first and the body takes over
+    // from it. Free-running (the nRF52840) a hit's response starts at full strength, as before.
+    if (!RenderClock::clocked()) return 0.0f;
     if (!(a.onset > 0.0f) || a.onsetUs == 0) return 0.0f;
     const int32_t d = static_cast<int32_t>(RenderClock::nowUs() - a.onsetUs);
     if (d <= 0) return 0.0f;
