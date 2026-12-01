@@ -218,6 +218,35 @@ public:
     uint32_t getFirstPickUs() const { return firstPickUs_; }
     uint32_t getPendingAtStart() const { return pendingAtStart_; }
 
+    // Load shedding (core/audio/LoadGovernor.h; the audio listener sets it before each
+    // update()). halfExpensive: the detector's expensive per-frame work (the onset NN) runs on
+    // at most every other frame; noExpensive: on none; deferTempo: tempo decisions start every other ACF
+    // cycle. The NN's input window takes every frame either way. Default: nothing shed.
+    void setLoadShed(bool halfExpensive, bool noExpensive, bool deferTempo) {
+        shedHalfExpensive_ = halfExpensive;
+        shedAllExpensive_ = noExpensive;
+        shedDeferTempo_ = deferTempo;
+    }
+    // Frames of the last update() that were allowed the expensive work (the NN guard and the
+    // shedding both applied): `listener burn` burns once for each, as the NN would run.
+    int getExpensiveFramesThisUpdate() const { return expensiveFramesThisUpdate_; }
+
+    // The whole audio frame's cost, so the stages add up to the listener's step (`json info`;
+    // mean / max us over the last closed 5 s window, like onsetUs):
+    //   mic       mic_.update(), per update() (the I2S/PDM read and conversion)
+    //   spectral  SharedSpectralAnalysis::process() per spectral frame: the 256-point FFT,
+    //             the mel bands, and the onset front end (onsetUs is the part of it)
+    //   frame     one spectral frame end to end: samples in, process(), processFrame()
+    //             (onset decision, rhythm buffers, the tempo slice: acfSliceUs is part of it)
+    //   update    the whole update(): mic, every frame, pattern slots, output synthesis
+    uint32_t getMicUs() const { return micCost_.mean; }
+    uint32_t getSpectralUs() const { return spectralCost_.mean; }
+    uint32_t getSpectralMaxUs() const { return spectralCost_.maxClosed; }
+    uint32_t getFrameUs() const { return frameCost_.mean; }
+    uint32_t getFrameMaxUs() const { return frameCost_.maxClosed; }
+    uint32_t getUpdateUs() const { return updateCost_.mean; }
+    uint32_t getUpdateMaxUs() const { return updateCost_.maxClosed; }
+
     // Per-frame observer: called at the end of every processed spectral
     // frame (loop task, inside update()). Record mode uses it to log every
     // frame — not just the last one of each update().
@@ -570,6 +599,17 @@ private:
     CostWindow plpCost_;
     CostWindow acfSliceCost_;
     CostWindow acfStageCost_[ACF_STAGE_COUNT];
+    CostWindow micCost_;
+    CostWindow spectralCost_;
+    CostWindow frameCost_;
+    CostWindow updateCost_;
+
+    // === Load shedding (setLoadShed) ===
+    bool shedHalfExpensive_ = false;
+    bool shedAllExpensive_ = false;
+    bool shedDeferTempo_ = false;
+    int expensiveFramesThisUpdate_ = 0;
+    uint16_t framesSinceExpensive_ = 0xFFFF;  // frames since one ran the expensive work
 
 
     // === Pattern slot cache (v82) ===
