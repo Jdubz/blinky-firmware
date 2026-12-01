@@ -155,6 +155,11 @@ public:
     Mailbox& settings() { return mailbox_; }
     Bus& bus() { return bus_; }
 
+    // The late hit layer (render/HitLayer.h, the LED transmit task): the newest hit the
+    // renderer's frames haven't drawn yet, its strength and when it happened. As a task only
+    // (inline, the renderer reads the tracker itself, so there is no later hit to show).
+    bool lateHit(float& strength, uint32_t& us) const { return lateHit(strength, us, std::integral_constant<bool, Concurrent>()); }
+
     // A frame's burn: just under a 16 ms spectral frame, so the listener still keeps up.
     static constexpr uint32_t kMaxBurnUs = 14000;
 
@@ -419,18 +424,27 @@ private:
     }
     void attach(std::true_type) {}
 
+    bool lateHit(float&, uint32_t&, std::false_type) const { return false; }
+    bool lateHit(float& strength, uint32_t& us, std::true_type) const {
+        uint32_t seq = 0;
+        if (!bus_.peekNewestOnset(seq, strength, us)) return false;
+        return static_cast<int32_t>(seq - bus_.bodySeq()) > 0 && strength > 0.0f;
+    }
+
     void publish(std::false_type) {}  // inline: the renderer reads the tracker directly
     void publish(std::true_type) {
         const uint32_t midStall = takeStall(true);
         for (int i = 0; i < tracker_->getOnsetsThisUpdate(); i++) {
             onsetSeq_++;
             onsetRing_[onsetSeq_ % AudioFrame::kOnsetRing] = tracker_->getUpdateOnset(i);
+            onsetUsRing_[onsetSeq_ % AudioFrame::kOnsetRing] = tracker_->getUpdateOnsetUs(i);
         }
         AudioFrame f;
         f.control = tracker_->getControl();
         f.publishMs = millis();
         f.onsetSeq = onsetSeq_;
         memcpy(f.onsetStrength, onsetRing_, sizeof(onsetRing_));
+        memcpy(f.onsetUs, onsetUsRing_, sizeof(onsetUsRing_));
         f.periodFrames = tracker_->getPlpPeriodF();
         f.pulseDecayMs = tracker_->pulseDecayMs;
         if (midStall) {
@@ -588,6 +602,7 @@ private:
     // Concurrent only: the onset sequence the bus carries.
     uint32_t onsetSeq_ = 0;
     float onsetRing_[AudioFrame::kOnsetRing] = {0};
+    uint32_t onsetUsRing_[AudioFrame::kOnsetRing] = {0};
     // NN stream state (listener only).
     bool nnWasOn_ = false;
     uint32_t lastNnFrameCount_ = 0;

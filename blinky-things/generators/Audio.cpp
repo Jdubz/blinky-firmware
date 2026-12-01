@@ -1,6 +1,7 @@
 #include "Audio.h"
 #include "../types/BlinkyAssert.h"
 #include <Arduino.h>
+#include "../render/RenderClock.h"  // the time this frame is rendered for
 
 Audio::Audio()
     : params_()
@@ -29,7 +30,7 @@ void Audio::generate(PixelMatrix& matrix, const AudioControl& audio) {
     // them time-scaled so this debug view reads the same at any loop speed.
     // Real frame time, never clamped (#259); every decay below is
     // closed-form (powf(rate, frames60)), so any gap is exact.
-    const float dt = audioClock_.tick(millis());
+    const float dt = audioClock_.tick(RenderClock::nowUs());
     const float frames60 = dt * 60.0f;
 
     // Update smoothed energy

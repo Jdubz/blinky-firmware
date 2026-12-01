@@ -9,6 +9,8 @@
 #include "../physics/LinearForceAdapter.h"
 #include "../types/BlinkyAssert.h"
 #include <Arduino.h>
+#include "../render/RenderClock.h"  // the time this frame is rendered for
+#include "../render/HitClock.h"    // HitClock: a hit's response from the hit's own time
 
 Fire::Fire()
     : params_(), paletteBias_(0.0f),
@@ -50,7 +52,7 @@ void Fire::generate(PixelMatrix& matrix, const AudioControl& audio) {
     // Real frame time, never clamped (#259): the noise clock and the
     // closed-form envelopes below take the whole gap; the particle physics
     // further down integrates it in bounded substeps.
-    const float dt = frameClock_.tick(millis());
+    const float dt = frameClock_.tick(RenderClock::nowUs());
 
     // PR #149 review: removed Fire's internal matrix.clear() — the pipeline
     // already clears at RenderPipeline.cpp before calling generate(), so
@@ -88,10 +90,15 @@ void Fire::generate(PixelMatrix& matrix, const AudioControl& audio) {
     // Linear hit glow: triggered by the discrete onset (its 0-1 strength),
     // decaying fast, so each hit on the strip is a distinct flash rather than
     // following the pulse envelope into the next hit (#280).
-    if (audio.onset > linearHitEnv_) {
-        linearHitEnv_ = audio.onset;
-    } else {
-        linearHitEnv_ *= expf(-dt / kLinearHitTau);
+    {
+        // The glow carried from earlier hits, and this frame's hit from its own time
+        // (HitClock: already decayed by the time since it, so it takes over from the late hit
+        // layer's flash instead of starting a second one). The larger wins: a new hit never
+        // makes the frame dimmer than no hit would.
+        const float carried = linearHitEnv_ * expf(-dt / kLinearHitTau);
+        const float hit = audio.onset > 0.0f
+            ? audio.onset * expf(-HitClock::since(audio) / kLinearHitTau) : 0.0f;
+        linearHitEnv_ = hit > carried ? hit : carried;
     }
     sinceBurstS_ += dt;
 

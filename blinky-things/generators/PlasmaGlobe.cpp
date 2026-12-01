@@ -1,5 +1,6 @@
 #include "PlasmaGlobe.h"
 #include <Arduino.h>
+#include "../render/RenderClock.h"  // the time this frame is rendered for
 
 PlasmaGlobe::PlasmaGlobe()
     : params_(), noiseTime_(0.0f), pulseEnvelope_(0.0f),
@@ -74,7 +75,7 @@ void PlasmaGlobe::generate(PixelMatrix& matrix, const AudioControl& audio) {
     // Real frame time, never clamped (#259). It used to treat any gap over
     // 0.5 s as 16 ms, which dropped the whole gap. Drift and the closed-form
     // decays take the whole gap; orb motion integrates it in substeps.
-    const float dt = frameClock_.tick(millis());
+    const float dt = frameClock_.tick(RenderClock::nowUs());
 
     // --- Time advancement (dt-based for frame-rate independence) ---
     float speedMod = 0.7f + 0.3f * audio.energy;
