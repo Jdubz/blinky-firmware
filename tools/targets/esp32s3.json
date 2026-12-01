@@ -24,7 +24,6 @@
   },
   "libraries": [
     "Adafruit NeoPixel@1.15.1",
-    "arduinoFFT@2.0.4",
     "ArduinoJson@7.4.2",
     "NimBLE-Arduino@2.5.2"
   ],
