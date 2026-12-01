@@ -22,6 +22,7 @@
  *                      file's defines, tools/targets/esp32s3.json); Any: tskNO_AFFINITY
  *   stackBytes(s)      the ESP32-S3 column; ESP-IDF takes the stack in bytes
  *   kAudioMode         BLINKY_AUDIO_MODE: InlineInLoop (single-core profile) or Task
+ *   Spinlock           a cross-core critical section (portMUX), for state two cores share
  * loop() runs on the core the board option LoopCore picks (ARDUINO_RUNNING_CORE), and the
  * renderer is loop(), so BLINKY_CORE_RENDER must name that core.
  */
@@ -59,6 +60,19 @@ struct TaskHal {
                        UBaseType_t prio, BaseType_t core, TaskHandle_t* out) {
         return xTaskCreatePinnedToCore(entry, name, bytes, arg, prio, out, core) == pdPASS;
     }
+
+    // A short critical section shared by tasks on both cores (ESP-IDF's portMUX: interrupts
+    // off on this core, spinning while the other core holds it). Hold it for a few loads and
+    // stores, never across a call that can block.
+    class Spinlock {
+    public:
+        Spinlock() : mux_(portMUX_INITIALIZER_UNLOCKED) {}
+        void lock() { portENTER_CRITICAL(&mux_); }
+        void unlock() { portEXIT_CRITICAL(&mux_); }
+
+    private:
+        portMUX_TYPE mux_;
+    };
 };
 
 }  // namespace esp32s3
