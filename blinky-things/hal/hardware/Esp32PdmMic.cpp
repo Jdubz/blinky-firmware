@@ -193,7 +193,16 @@ bool IRAM_ATTR Esp32PdmMic::onRecv(i2s_chan_handle_t, i2s_event_data_t*, void* c
 }
 
 bool Esp32PdmMic::waitForData(uint32_t timeoutMs) {
-    if (!rx_handle) return false;
+    if (!rx_handle) {
+        // No channel: begin() failed (no data from the mic) or end() ran, so no buffer will
+        // ever wake the reader. Block for the whole timeout anyway: returning at once would
+        // make the listener (pinned above every application task) spin, starve its core's
+        // idle task and trip the task watchdog, a reboot every boot. The listener counts the
+        // timeout and steps on silence, as it did inline before it became a task.
+        const TickType_t t = pdMS_TO_TICKS(timeoutMs);
+        vTaskDelay(t ? t : 1);
+        return false;
+    }
     if (!waiter_) waiter_ = xTaskGetCurrentTaskHandle();  // one reader: the listener task
     // Data already queued (the reader was busy when the buffer completed) is a pending
     // notification, so this returns at once.
@@ -204,22 +213,26 @@ void Esp32PdmMic::poll() {
     if (!rx_handle) return;
     countDrops_ = true;  // the loop reads from here on: a dropped DMA buffer is a loss
 
-    size_t bytesRead = 0;
-    // Return value intentionally ignored — ESP-IDF returns ESP_ERR_TIMEOUT
-    // for partial reads even when bytesRead > 0. Only bytesRead matters.
-    // 1ms timeout: DMA fills a buffer every 16 ms (DMA_FRAME_SAMPLES at 16 kHz).
-    // timeout=0 risked missing partial buffers; 1ms drains any available
-    // data without meaningfully impacting frame latency.
-    (void)i2s_channel_read(rx_handle, staging_,
-                           STAGING_SIZE * sizeof(int16_t),
-                           &bytesRead, 1);
+    // One DMA buffer per read, and every buffer the driver has queued, oldest first, so a
+    // frame never waits behind another and a backlog (after a stall) drains in one poll.
+    // The first read may wait one tick (pdMS_TO_TICKS(1)): the driver calls on_recv, which
+    // wakes the listener, before it queues the buffer (ESP-IDF v5.5 i2s_dma_rx_callback),
+    // and the I2S interrupt runs on the other core, so the listener can get here first. The
+    // others take only what is already queued (timeout 0): a buffer still filling is the
+    // next wake's. At most DMA_BUFFERS reads: the driver's queue holds DMA_BUFFERS - 1.
+    // Return value intentionally ignored: ESP-IDF returns ESP_ERR_TIMEOUT when it read less
+    // than asked; bytesRead says what arrived.
+    for (uint32_t i = 0; i < DMA_BUFFERS; i++) {
+        size_t bytesRead = 0;
+        (void)i2s_channel_read(rx_handle, staging_, sizeof(staging_), &bytesRead, i == 0 ? 1 : 0);
+        if (bytesRead == 0) return;
+        deliver((int)bytesRead / (int)sizeof(int16_t));
+    }
+}
 
-    // ESP-IDF i2s_channel_read() returns ESP_ERR_TIMEOUT when the requested
-    // size wasn't fully read before timeout, but bytesRead may still be >0
-    // (partial DMA buffer). Only discard if truly no data arrived.
-    if (bytesRead == 0) return;
-
-    stagingCount_ = (int)bytesRead / (int)sizeof(int16_t);
+// One DMA buffer, read into staging_: statistics, DC blocker, gain, then the callback.
+void Esp32PdmMic::deliver(int samples) {
+    stagingCount_ = samples;
 
     // Raw statistics, before the gain (`mic raw`). A window nobody reads restarts
     // after 10 minutes, well before the sums or the count could overflow.

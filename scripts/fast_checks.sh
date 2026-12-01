@@ -11,7 +11,9 @@
 # include guards (Code Quality), tools/validate_syntax.py (Syntax Validation),
 # scripts/check_static_init.py (Static Init Safety Check), and on push cppcheck at CI's pinned
 # 2.16.0 (Static Analysis). A tool missing here is said on every run, never silently passed.
-# Bypass once with --no-verify.
+# --staged and --range check a snapshot of what is committed (the index) or pushed (the range's
+# last commit), not the working tree, so `git add -p` and unrelated unstaged work don't change
+# the verdict. Bypass once with --no-verify.
 
 set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
@@ -24,18 +26,42 @@ NC=$'\033[0m'
 CPPCHECK_PIN="2.16.0" # CI's (pr-validation.yml, Static Analysis)
 
 CPPCHECK=0
+SNAP_FROM="" # what the checks read: "index", a commit, or "" for the working tree
 case "${1:-}" in
---staged) FILES="$(git diff --cached --name-only --diff-filter=ACMR)" ;;
+--staged) FILES="$(git diff --cached --name-only --diff-filter=ACMR)"; SNAP_FROM=index ;;
 --range)
     [ -n "${2:-}" ] || { echo "usage: $0 --range A..B" >&2; exit 2; }
-    FILES="$(git diff --name-only --diff-filter=ACMR "$2")"
+    if ! FILES="$(git diff --name-only --diff-filter=ACMR "$2")"; then
+        echo "${RED}✗ can't list the files changed in $2: both ends must be commits in this repo (git fetch?)${NC}" >&2
+        exit 2
+    fi
+    SNAP_FROM="${2##*..}"
     CPPCHECK=1
     ;;
 --all) FILES="$(git ls-files)"; CPPCHECK=1 ;;
-*) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+*) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 
 [ -n "$FILES" ] || exit 0
+
+# The snapshot: the firmware tree (the syntax, static-init and cppcheck scans read all of it),
+# the topology allowlist and the files to check, written out of the index or, for a range, out
+# of a throwaway index of its last commit. Never git stash: the stash is shared by every
+# worktree and session. All git calls happen here, before the cd: in the main checkout a
+# hook's GIT_INDEX_FILE is a relative path.
+GIT_DIR_ABS="$(git rev-parse --absolute-git-dir)"
+if [ -n "$SNAP_FROM" ]; then
+    SNAP="$(mktemp -d "${TMPDIR:-/tmp}/fast-checks.XXXXXX")"
+    trap 'rm -rf "$SNAP" "$SNAP.index"' EXIT
+    if [ "$SNAP_FROM" != index ]; then
+        export GIT_INDEX_FILE="$SNAP.index"
+        git read-tree "$SNAP_FROM"
+    fi
+    { git ls-files -z -- blinky-things .topology-allowlist; printf '%s\n' "$FILES" | tr '\n' '\0'; } |
+        sort -zu | git checkout-index -z --stdin --prefix="$SNAP/"
+    cd "$SNAP"
+fi
+
 FAILED=0
 fail() { echo "${RED}✗ $1${NC}"; FAILED=1; }
 ok() { echo "${GREEN}✓ $1${NC}"; }
@@ -56,13 +82,13 @@ if [ -n "$FW" ]; then
     if [ -z "$missing" ]; then ok "include guards"; else fail "include guards missing:$missing"; fi
 
     # Syntax Validation and Static Init Safety Check: CI runs them over the whole tree (~1.5 s).
-    if out="$(python3 tools/validate_syntax.py blinky-things/ 2>&1)"; then
+    if out="$(python3 "$ROOT/tools/validate_syntax.py" blinky-things/ 2>&1)"; then
         ok "syntax validation"
     else
         printf '%s\n' "$out" | tail -20
         fail "syntax validation (tools/validate_syntax.py blinky-things/)"
     fi
-    if out="$(python3 scripts/check_static_init.py blinky-things/ 2>&1)"; then
+    if out="$(python3 "$ROOT/scripts/check_static_init.py" blinky-things/ 2>&1)"; then
         ok "static init safety"
     else
         printf '%s\n' "$out" | tail -20
@@ -73,7 +99,7 @@ if [ -n "$FW" ]; then
     if [ "$CPPCHECK" -eq 1 ]; then
         if command -v cppcheck >/dev/null 2>&1 && [ "$(cppcheck --version)" = "Cppcheck $CPPCHECK_PIN" ]; then
             if cppcheck --enable=warning,style,performance,portability --error-exitcode=1 \
-                --suppressions-list=.cppcheck-suppressions --inline-suppr -I blinky-things/ \
+                --suppressions-list="$ROOT/.cppcheck-suppressions" --inline-suppr -I blinky-things/ \
                 --std=c++14 --platform=native --quiet -j"$(nproc 2>/dev/null || echo 2)" blinky-things/; then
                 ok "cppcheck $CPPCHECK_PIN"
             else
@@ -88,8 +114,9 @@ fi
 # Documentation Check: no network topology (the repo is public), the changed files only.
 ALL="$(pick '.')"
 if [ -n "$ALL" ]; then
+    # It takes the repo root from git: here, the snapshot (or the working tree).
     # shellcheck disable=SC2086  # one path per line, no spaces in this repo's paths
-    if out="$(python3 scripts/check_topology.py $ALL 2>&1)"; then
+    if out="$(GIT_DIR="$GIT_DIR_ABS" GIT_WORK_TREE="$PWD" python3 "$ROOT/scripts/check_topology.py" $ALL 2>&1)"; then
         ok "topology"
     else
         printf '%s\n' "$out"
