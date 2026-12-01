@@ -7,6 +7,7 @@
 #include <type_traits>
 #include "AudioBus.h"
 #include "SettingsMailbox.h"
+#include "LoadGovernor.h"
 #include "../rt/Tasks.h"
 #include "../../audio/AudioTracker.h"
 #include "../../inputs/SerialOut.h"      // BLINKY_SERIAL (#23)
@@ -44,7 +45,10 @@
  *
  * Console (handleCommand), for the bench gates of the split (docs/NEXTGEN_ESP32S3_PLAN.md):
  *   json listener          mode, steps, the step's cost (mean / max us over the last 5 s
- *                          window), the burn setting; as a task also the AudioBus counters
+ *                          window), the burn setting, the load governor ("gov": level,
+ *                          smoothed cost a frame, frames at each level, raises/lowers,
+ *                          worst backlog; core/audio/LoadGovernor.h); as a task also the
+ *                          AudioBus counters
  *   listener burn <us>     busy-wait this long for every spectral frame a step processed,
  *                          after the tracker: a stand-in for a heavier listener (the onset
  *                          NN costs ~12 ms a frame on the nRF52840), to load it fully. 0 (the
@@ -114,12 +118,15 @@ public:
     void step(float dt) {
         const uint32_t t0 = micros();
         mailbox_.drain();
+        tracker_->setLoadShed(gov_.halfExpensive(), gov_.noExpensive(), gov_.deferTempo());
         tracker_->update(dt);
         burn();
         publish(std::integral_constant<bool, Concurrent>());
         noteOnsetLatency();
         debugLines(millis());
-        noteStep(micros() - t0, millis());
+        const uint32_t cost = micros() - t0;
+        noteStep(cost, millis());
+        governStep(cost);
     }
 
     // `json listener` and `listener ...` (see above). False: not a listener command.
@@ -220,6 +227,10 @@ private:
             const uint32_t stall = takeStall(false);
             if (stall) stallFor(stall, false);
             step(dt);
+            // At the governor's top level the listener can't keep up even shedding: give the
+            // core's idle task one tick, so the task watchdog (which watches it) never resets
+            // the chip for a busy core. Audio is being lost by then anyway (overruns count it).
+            if (gov_.mustYield()) vTaskDelay(1);
             if (!waits) {
                 vTaskDelay(pdMS_TO_TICKS(kStepSleepMs));
             } else if (!tracker_->getMicForTuning().waitForData(kWaitTimeoutMs)) {
@@ -318,11 +329,33 @@ private:
         }
     }
 
+    // Once for every frame allowed the expensive work, as the NN it stands in for would run: the
+    // NN guard and the load governor's shedding apply to it too.
     void burn() {
-        const uint32_t us = burnUs_ * static_cast<uint32_t>(tracker_->getFramesThisUpdate());
+        const uint32_t us = burnUs_ * static_cast<uint32_t>(tracker_->getExpensiveFramesThisUpdate());
         if (us == 0) return;
         const uint32_t t0 = micros();
         while (micros() - t0 < us) {
+        }
+    }
+
+    // The load governor (core/audio/LoadGovernor.h): this step's cost, its frames, and the
+    // frames' worth of mic samples waiting when it began (1 = up to date). A change of level
+    // is logged: it is rare, and it means the listener is shedding work (or stopped).
+    void governStep(uint32_t costUs) {
+        const uint32_t fft = static_cast<uint32_t>(SpectralConstants::FFT_SIZE);
+        const uint32_t backlog = (tracker_->getPendingAtStart() + fft - 1) / fft;
+        const LoadGovernor::Level before = gov_.level();
+        gov_.noteStep(costUs, static_cast<uint32_t>(tracker_->getFramesThisUpdate()), backlog);
+        if (gov_.level() != before) {
+            static const char* const kNames[LoadGovernor::kLevels] = {
+                "full", "NN on every other frame", "+ tempo decisions halved", "shedding all NN work, yielding"};
+            char line[128];
+            snprintf(line, sizeof(line), "[%s] audio load: level %d (%s), %lu us a frame, backlog %lu",
+                     gov_.level() > before ? "WARN" : "INFO", static_cast<int>(gov_.level()),
+                     kNames[gov_.level()], static_cast<unsigned long>(gov_.emaUs()),
+                     static_cast<unsigned long>(backlog));
+            SerialLine::write(BLINKY_SERIAL, line);
         }
     }
 
@@ -430,9 +463,34 @@ private:
         out.print(burnUs_);
         out.print(F(",\"waitTimeouts\":"));
         out.print(waitTimeouts_);
+        printGovernorJson(out);
         printLatencyJson(out, std::integral_constant<bool, Concurrent>());
         printBusJson(out, std::integral_constant<bool, Concurrent>());
         out.println(F("}"));
+    }
+    // "gov": the load governor's level, its smoothed cost a frame (us), the frames processed
+    // at each level since boot, its raises and lowers (backlogRaises: raised by backlog, not
+    // cost), and the worst backlog seen (frames' worth of samples waiting at a step).
+    void printGovernorJson(Print& out) {
+        const LoadGovernor::Stats& g = gov_.stats();
+        out.print(F(",\"gov\":{\"level\":"));
+        out.print(static_cast<int>(gov_.level()));
+        out.print(F(",\"frameUs\":"));
+        out.print(gov_.emaUs());
+        out.print(F(",\"framesAt\":["));
+        for (int i = 0; i < LoadGovernor::kLevels; i++) {
+            if (i) out.print(',');
+            out.print(g.framesAt[i]);
+        }
+        out.print(F("],\"raises\":"));
+        out.print(g.raises);
+        out.print(F(",\"lowers\":"));
+        out.print(g.lowers);
+        out.print(F(",\"backlogRaises\":"));
+        out.print(g.backlogRaises);
+        out.print(F(",\"maxBacklog\":"));
+        out.print(g.maxBacklog);
+        out.print('}');
     }
     void printBusJson(Print&, std::false_type) {}
     void printBusJson(Print& out, std::true_type) {
@@ -652,6 +710,7 @@ private:
     // Bench: the burn (written by the console, read by the step: one aligned word) and the
     // step's cost (listener only; read for `json listener` as plain words).
     volatile uint32_t burnUs_ = 0;
+    LoadGovernor gov_;  // the listener's own: read and written by step() only
     // Bench, as a task: the pending stall and the off switch (console writes, listener reads).
     volatile uint32_t stall_ = 0;
     volatile bool off_ = false;
