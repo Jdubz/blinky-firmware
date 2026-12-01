@@ -49,8 +49,11 @@
  *                          smoothed cost a frame, frames at each level, raises/lowers,
  *                          worst backlog; core/audio/LoadGovernor.h); as a task also the
  *                          AudioBus counters
- *   listener burn <us>     busy-wait this long for every spectral frame a step processed,
- *                          after the tracker: a stand-in for a heavier listener (the onset
+ *   listener gov off|on    pin the load governor at Full (off) to measure an ungoverned
+ *                          listener, or let it govern again (on, the default after a reboot)
+ *   listener burn <us>     busy-wait this long for every spectral frame allowed the expensive
+ *                          work (the NN guard: an update's last frame; and the load governor's
+ *                          shedding), after the tracker: a stand-in for a heavier listener (the onset
  *                          NN costs ~12 ms a frame on the nRF52840), to load it fully. 0 (the
  *                          default, and after a reboot) turns it off; at most kMaxBurnUs a
  *                          frame. Inline it burns the render core, as the NN did.
@@ -133,6 +136,13 @@ public:
     bool handleCommand(const char* cmd, Print& out) {
         if (strcmp(cmd, "json listener") == 0 || strcmp(cmd, "listener") == 0) {
             printJson(out);
+            return true;
+        }
+        if (strcmp(cmd, "listener gov off") == 0 || strcmp(cmd, "listener gov on") == 0) {
+            gov_.pin(cmd[14] == 'f');
+            out.print(F("{\"governor\":\""));
+            out.print(gov_.pinned() ? F("pinned at full") : F("governing"));
+            out.println(F("\"}"));
             return true;
         }
         if (strncmp(cmd, "listener burn", 13) == 0 && (cmd[13] == ' ' || cmd[13] == '\0')) {
@@ -344,7 +354,9 @@ private:
     // is logged: it is rare, and it means the listener is shedding work (or stopped).
     void governStep(uint32_t costUs) {
         const uint32_t fft = static_cast<uint32_t>(SpectralConstants::FFT_SIZE);
-        const uint32_t backlog = (tracker_->getPendingAtStart() + fft - 1) / fft;
+        // Backlog only as a task: inline (the nRF52840) the samples wait behind the loop's
+        // render and saves, not the listener's work, and shedding audio work wouldn't help.
+        const uint32_t backlog = Concurrent ? (tracker_->getPendingAtStart() + fft - 1) / fft : 1;
         const LoadGovernor::Level before = gov_.level();
         gov_.noteStep(costUs, static_cast<uint32_t>(tracker_->getFramesThisUpdate()), backlog);
         if (gov_.level() != before) {
@@ -475,6 +487,8 @@ private:
         const LoadGovernor::Stats& g = gov_.stats();
         out.print(F(",\"gov\":{\"level\":"));
         out.print(static_cast<int>(gov_.level()));
+        out.print(F(",\"pinned\":"));
+        out.print(gov_.pinned() ? F("true") : F("false"));
         out.print(F(",\"frameUs\":"));
         out.print(gov_.emaUs());
         out.print(F(",\"framesAt\":["));

@@ -32,11 +32,12 @@
  * Raise one level when the smoothed cost passes kRaisePermille of the frame period, or the
  * backlog reaches kBacklogFrames; then hold kRaiseHoldFrames so the shed work shows up in the
  * average before raising again (a backlog that is still growing raises through the hold). Lower one level after a calm stretch (cost below
- * kLowerPermille) of kCalmFrames (1 s).
+ * kLowerPermille, 67.5%: just under the raise line, so the level below is tried as soon as
+ * it might fit) of kCalmFrames (1 s). With a wider gap a shed level could stick: level 1 costs
+ * base + E/2, which stays above 50% for a 5.4–6.8 ms E even though Full (base + E) fits.
  *
- * Hysteresis alone can't stop every oscillation: from DeferTempo to Shed the second half of the
- * expensive work goes, so with a big enough E (> ~14.5 ms here) Shed is calm and DeferTempo is
- * hot, and the governor would bounce between them every second. So stepping down backs off:
+ * The narrow gap means a level below that doesn't fit is found by trying it: it goes hot and
+ * the governor raises again. So stepping down backs off:
  * a raise within kReboundFrames (4 s) of a lower doubles the calm stretch needed (to at most
  * kMaxCalmFrames, 32 s), and kResetFrames (60 s) without a raise resets it. Each probe of the
  * level below costs at most one hold (16 frames) above budget, and they come at most every
@@ -52,7 +53,7 @@ public:
 
     static constexpr uint32_t kFramePeriodUs = 16000;   // 256 samples at 16 kHz
     static constexpr uint32_t kRaisePermille = 750;
-    static constexpr uint32_t kLowerPermille = 500;
+    static constexpr uint32_t kLowerPermille = 675;
     static constexpr uint32_t kCalmFrames = 62;         // ~1 s of frames
     static constexpr uint32_t kRaiseHoldFrames = 16;    // one EMA time constant
     static constexpr uint32_t kBacklogFrames = 3;       // 2 frames late
@@ -73,6 +74,7 @@ public:
     // One listener step: its cost (us), the frames it processed, and the frames' worth of mic
     // samples waiting when it started. A step with no frame changes nothing.
     void noteStep(uint32_t costUs, uint32_t frames, uint32_t backlogFrames) {
+        if (pinned_) return;
         if (backlogFrames > stats_.maxBacklog) stats_.maxBacklog = backlogFrames;
         if (frames == 0) return;
         stats_.framesAt[level_] += frames;
@@ -122,12 +124,23 @@ public:
         }
     }
 
-    // What to shed at this level (AudioTracker::setLoadShed takes the first three; the tracker
-    // picks the frames, by parity, for halfExpensive).
+    // What to shed at this level (AudioTracker::setLoadShed takes the first three; for
+    // halfExpensive the tracker keeps at least one frame between two that run the work).
     bool halfExpensive() const { return level_ == HalfExpensive || level_ == DeferTempo; }
     bool noExpensive() const { return level_ == Shed; }
     bool deferTempo() const { return level_ >= DeferTempo; }
     bool mustYield() const { return level_ == Shed; }
+
+    // A bench switch (`listener gov off`): hold Full and stop reacting, to measure an
+    // ungoverned listener. Releasing it resumes from Full.
+    void pin(bool on) {
+        pinned_ = on;
+        if (on) {
+            level_ = Full;
+            calmFrames_ = holdFrames_ = 0;
+        }
+    }
+    bool pinned() const { return pinned_; }
 
     Level level() const { return level_; }
     uint32_t emaUs() const { return emaScaled_ >> kEmaShift; }
@@ -142,5 +155,6 @@ private:
     uint32_t lastRaiseAt_ = 0;
     uint32_t lastLowerAt_ = 0;
     uint32_t backlogAtRaise_ = 0;
+    bool pinned_ = false;
     Stats stats_;
 };

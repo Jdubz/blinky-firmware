@@ -220,13 +220,19 @@ const AudioControl& AudioTracker::update(float dt) {
         // inference can't turn the next frame into "the newest" again.
         bool moreFramesPending =
             samplesBudget >= static_cast<uint32_t>(SpectralConstants::FFT_SIZE);
-        // Load shedding (setLoadShed, core/audio/LoadGovernor.h) on top of that guard, by the
-        // frame this will be (processFrame advances frameClock_).
-        const uint32_t frameIndex = frameClock_ + 1;
-        const bool shedAllows = !shedAllExpensive_ && (!shedHalfExpensive_ || (frameIndex & 1u) == 0);
+        // Load shedding (setLoadShed, core/audio/LoadGovernor.h) on top of that guard. Half:
+        // at least one frame without the expensive work since the last one that had it
+        // (counted, not by frame parity: with the guard picking each update's last frame, a
+        // run of 2-frame updates would always land on one parity, all or nothing).
+        const bool shedAllows = !shedAllExpensive_ && (!shedHalfExpensive_ || framesSinceExpensive_ >= 1);
         const bool expensive =
             (!moreFramesPending || drainIter == MAX_DRAIN_ITERS - 1) && shedAllows;
-        if (expensive) expensiveFramesThisUpdate_++;
+        if (expensive) {
+            expensiveFramesThisUpdate_++;
+            framesSinceExpensive_ = 0;
+        } else if (framesSinceExpensive_ < 0xFFFF) {
+            framesSinceExpensive_++;
+        }
         processFrame(expensive, elapsedFrames);
         framesThisUpdate_++;
         frameCost_.add(time_.micros() - tFrame, time_.millis());

@@ -220,7 +220,7 @@ public:
 
     // Load shedding (core/audio/LoadGovernor.h; the audio listener sets it before each
     // update()). halfExpensive: the detector's expensive per-frame work (the onset NN) runs on
-    // even frames only; noExpensive: on none; deferTempo: tempo decisions start every other ACF
+    // at most every other frame; noExpensive: on none; deferTempo: tempo decisions start every other ACF
     // cycle. The NN's input window takes every frame either way. Default: nothing shed.
     void setLoadShed(bool halfExpensive, bool noExpensive, bool deferTempo) {
         shedHalfExpensive_ = halfExpensive;
@@ -609,6 +609,7 @@ private:
     bool shedAllExpensive_ = false;
     bool shedDeferTempo_ = false;
     int expensiveFramesThisUpdate_ = 0;
+    uint16_t framesSinceExpensive_ = 0xFFFF;  // frames since one ran the expensive work
 
 
     // === Pattern slot cache (v82) ===

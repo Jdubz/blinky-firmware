@@ -95,7 +95,7 @@ static void testHoldBetweenRaises() {
 }
 
 // The listener's queue: work that runs past its frame delays the next one, and the mic's DMA
-// ring (8 frames on the ESP32-S3) holds what waits. backlog = frames' worth of samples waiting
+// ring (6 buffers of one frame each on the ESP32-S3) holds what waits. backlog = frames' worth of samples waiting
 // when a step starts (1 = up to date), what the listener hands the governor.
 struct Queue {
     uint32_t lateUs = 0;
@@ -105,7 +105,7 @@ struct Queue {
         lateUs = busy > LoadGovernor::kFramePeriodUs ? busy - LoadGovernor::kFramePeriodUs : 0;
     }
 };
-static constexpr uint32_t kRingFrames = 8;
+static constexpr uint32_t kRingFrames = 6;  // Esp32PdmMic DMA_BUFFERS
 
 // Sweep the expensive work's cost: once settled the backlog must stay well inside the ring
 // (no audio lost, little latency added), whatever E is.
@@ -136,18 +136,25 @@ static void testSweepSettles() {
         EXPECT(g.stats().raises - g.stats().lowers == static_cast<uint32_t>(g.level()),
                "E=%u: raises - lowers must equal the level", e);
     }
-    // Where one level is a steady answer, it holds it outright: E = 9 ms settles at
-    // HalfExpensive (4.3 + 0.9 + 4.5 = 9.7 ms) and never moves again.
+    // Where one level is the steady answer and the one below doesn't fit, it sits there and
+    // tries the level below only as often as the backoff allows: E = 9 ms, HalfExpensive
+    // (4.3 + 0.9 + 4.5 = 9.7 ms) while Full (14.2 ms) is too hot.
     LoadGovernor h;
-    uint32_t changesLate = 0;
+    uint32_t changesLate = 0, atHalf = 0;
     LoadGovernor::Level prev = h.level();
-    for (uint32_t n = 0; n < 20000; n++) {
+    const uint32_t kN = 40000, kFrom = 10000;
+    for (uint32_t n = 0; n < kN; n++) {
         h.noteStep(frameCost(h, 9000, n), 1, 1);
-        if (n > 2000 && h.level() != prev) changesLate++;
+        if (n >= kFrom) {
+            if (h.level() != prev) changesLate++;
+            if (h.level() == LoadGovernor::HalfExpensive) atHalf++;
+        }
         prev = h.level();
     }
-    EXPECT(h.level() == LoadGovernor::HalfExpensive && changesLate == 0,
-           "E=9 ms: steady at HalfExpensive (level %d, %u late changes)", static_cast<int>(h.level()), changesLate);
+    const uint32_t judged = kN - kFrom;
+    EXPECT(atHalf * 100 >= judged * 97, "E=9 ms: at HalfExpensive %u of %u frames", atHalf, judged);
+    EXPECT(changesLate <= 2 * (judged / LoadGovernor::kMaxCalmFrames + 1),
+           "E=9 ms: %u level changes in %u frames: probing faster than the backoff", changesLate, judged);
 }
 
 static void testBackoff() {
@@ -193,12 +200,38 @@ static void testRecovery() {
     EXPECT(g.stats().lowers == 3, "three lowers (%u)", g.stats().lowers);
     EXPECT(firstLower >= LoadGovernor::kCalmFrames, "no lower before a calm second (%u)", firstLower);
     EXPECT(n >= 3 * LoadGovernor::kCalmFrames, "one level a calm second (%u frames)", n);
-    // Between the thresholds (50–75%) it holds its level: neither raise nor lower.
+    // Between the thresholds (67.5–75%) it holds its level: neither raise nor lower.
     LoadGovernor h;
     while (h.level() != LoadGovernor::HalfExpensive) h.noteStep(40000, 1, 1);
-    for (int i = 0; i < 2000; i++) h.noteStep(10000, 1, 1);  // 62.5% of the frame
+    for (int i = 0; i < 2000; i++) h.noteStep(11500, 1, 1);  // 71.9% of the frame
     EXPECT(h.level() == LoadGovernor::HalfExpensive, "holds between the thresholds (level %d)",
            static_cast<int>(h.level()));
+}
+
+// A short spike must not leave a shed level behind when Full fits: for an expensive cost E
+// with base + E under the raise line, the governor must come back to Full after the spike.
+static void testSpikeRecovers() {
+    std::printf("a spike doesn't stick\n");
+    for (uint32_t e = 0; e <= 6700; e += 100) {   // Full = 5.2 + E ms, under 12 up to E = 6.8
+        LoadGovernor g;
+        for (uint32_t n = 0; n < 200; n++) g.noteStep(frameCost(g, e, n), 1, 1);
+        for (uint32_t n = 0; n < 40; n++) g.noteStep(frameCost(g, e, n) + 9000, 1, 1);  // the spike
+        EXPECT(g.level() != LoadGovernor::Full, "E=%u: the spike should raise", e);
+        for (uint32_t n = 0; n < 20000; n++) g.noteStep(frameCost(g, e, n), 1, 1);
+        EXPECT(g.level() == LoadGovernor::Full, "E=%u: still at level %d after the spike", e,
+               static_cast<int>(g.level()));
+    }
+}
+
+static void testPin() {
+    std::printf("pinned\n");
+    LoadGovernor g;
+    g.pin(true);
+    for (int i = 0; i < 2000; i++) g.noteStep(40000, 1, 9);
+    EXPECT(g.level() == LoadGovernor::Full && g.stats().raises == 0, "pinned: stays at Full");
+    g.pin(false);
+    for (int i = 0; i < 200; i++) g.noteStep(40000, 1, 1);
+    EXPECT(g.level() != LoadGovernor::Full, "released: governs again");
 }
 
 static void testNoFrameStep() {
@@ -218,6 +251,8 @@ int main() {
     testBackoff();
     testBacklogRaises();
     testRecovery();
+    testSpikeRecovers();
+    testPin();
     testNoFrameStep();
     if (g_failed) {
         std::printf("%d check(s) FAILED\n", g_failed);
