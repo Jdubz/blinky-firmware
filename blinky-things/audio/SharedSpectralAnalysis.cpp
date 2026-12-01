@@ -16,8 +16,68 @@
 static arm_rfft_fast_instance_f32 rfftInstance;
 static bool rfftInitialized = false;
 static arm_rfft_fast_instance_f32 onsetRfftInstance;  // ONSET_FFT_SIZE, set up in begin()
+#elif defined(BLINKY_PLATFORM_ESP32S3)
+// ESP-DSP (Espressif's DSP library, bundled with arduino-esp32 as espressif__esp-dsp): its
+// radix-2 complex FFT has an ESP32-S3 SIMD build (dsps_fft2r_fc32 -> _aes3). It replaced
+// ArduinoFFT, whose generic radix-2 left the S3 slower than the nRF52840 at the same work
+// (the onset latency budget, `json listener` prePickUs: 5.8 vs 5.3 ms). Only magnitudes are
+// used downstream, so the FFTs agree up to float rounding.
+#include "esp_dsp.h"
+// Twiddles for the largest FFT here (the onset STFT); smaller FFTs use the same table. The
+// S3's SIMD build (_aes3) loads 16 bytes at a time: both buffers must be 16-byte aligned.
+alignas(16) static float dspTwiddles_[SpectralConstants::ONSET_FFT_SIZE];
+alignas(16) static float dspWork_[2 * SpectralConstants::ONSET_FFT_SIZE];  // interleaved re, im
+static bool dspReady_ = false;
+static void dspRealFftRaw(const float* in, int n) {
+    for (int i = 0; i < n; i++) {
+        dspWork_[2 * i] = in[i];
+        dspWork_[2 * i + 1] = 0.0f;
+    }
+    dsps_fft2r_fc32(dspWork_, n);
+    dsps_bit_rev_fc32(dspWork_, n);
+}
+// One-time check against a direct DFT of a fixed signal (two tones and an offset, 256 points):
+// a wrong FFT (layout, alignment, scaling) fails loudly here instead of quietly feeding the
+// detector bad spectra.
+static void dspSelfCheck() {
+    constexpr int N = SpectralConstants::FFT_SIZE;
+    static float x[N];
+    for (int n = 0; n < N; n++) {
+        x[n] = 0.25f + sinf(2.0f * 3.14159265f * 5.0f * n / N) +
+               0.5f * cosf(2.0f * 3.14159265f * 37.0f * n / N);
+    }
+    dspRealFftRaw(x, N);
+    float worst = 0.0f;
+    for (int k = 0; k < N / 2; k++) {
+        double re = 0.0, im = 0.0;
+        for (int n = 0; n < N; n++) {
+            const double a = -2.0 * 3.14159265358979 * k * n / N;
+            re += x[n] * cos(a);
+            im += x[n] * sin(a);
+        }
+        const float ref = (float)sqrt(re * re + im * im);
+        const float got = sqrtf(dspWork_[2 * k] * dspWork_[2 * k] + dspWork_[2 * k + 1] * dspWork_[2 * k + 1]);
+        const float err = fabsf(got - ref);
+        if (err > worst) worst = err;
+    }
+    // Peaks are N/2 = 128 (bin 5) and 64 (bin 37); float rounding stays far below 0.01.
+    BLINKY_ASSERT(worst < 0.01f, "ESP-DSP FFT disagrees with a direct DFT (self-check)");
+}
+static void dspInit() {
+    if (dspReady_) return;
+    const esp_err_t err = dsps_fft2r_init_fc32(dspTwiddles_, SpectralConstants::ONSET_FFT_SIZE);
+    BLINKY_ASSERT(err == ESP_OK, "ESP-DSP FFT init failed");
+    dspReady_ = (err == ESP_OK);
+    if (dspReady_) dspSelfCheck();
+}
+// Forward FFT of n real samples (n a power of two, <= ONSET_FFT_SIZE) into dspWork_ as
+// interleaved complex bins 0..n-1 (bin k at [2k], [2k+1]).
+static void dspRealFft(const float* in, int n) {
+    dspInit();
+    dspRealFftRaw(in, n);
+}
 #else
-#include <arduinoFFT.h>
+#error "SharedSpectralAnalysis: no FFT for this platform (add one; never a silent placeholder)"
 #endif
 
 // Band-weighted spectral flux constants.
@@ -231,6 +291,8 @@ void SharedSpectralAnalysis::begin() {
 #if defined(BLINKY_PLATFORM_NRF52840) && !defined(BLINKY_PARITY_HARNESS) && !defined(BLINKY_HOST_HARNESS)
     BLINKY_ASSERT(arm_rfft_fast_init_f32(&onsetRfftInstance, N) == ARM_MATH_SUCCESS,
                   "onset rfft init failed");
+#elif defined(BLINKY_PLATFORM_ESP32S3) && !defined(BLINKY_PARITY_HARNESS) && !defined(BLINKY_HOST_HARNESS)
+    dspInit();  // the FFT twiddles, once, here rather than on the first frame
 #endif
     onsetTablesReady_ = true;
     reset();
@@ -513,11 +575,15 @@ void SharedSpectralAnalysis::computeFFT() {
         vReal_[i] = fftOutput[2 * i];
         vImag_[i] = fftOutput[2 * i + 1];
     }
-#else
-    // Fallback: ArduinoFFT (ESP32-S3 and other platforms)
-    ArduinoFFT<float> fft(vReal_, vImag_, SpectralConstants::FFT_SIZE,
-                          SpectralConstants::SAMPLE_RATE);
-    fft.compute(FFTDirection::Forward);
+#elif defined(BLINKY_PLATFORM_ESP32S3)
+    // ESP-DSP complex FFT of the real frame: bins 0..NUM_BINS-1, DC imaginary = 0 (the CMSIS
+    // branch's layout).
+    dspRealFft(vReal_, SpectralConstants::FFT_SIZE);
+    for (int i = 0; i < SpectralConstants::NUM_BINS; i++) {
+        vReal_[i] = dspWork_[2 * i];
+        vImag_[i] = dspWork_[2 * i + 1];
+    }
+    vImag_[0] = 0.0f;
 #endif
 }
 
@@ -679,17 +745,15 @@ void SharedSpectralAnalysis::computeOnsetFFT() {
 #elif defined(BLINKY_PLATFORM_NRF52840)
     // CMSIS-DSP real FFT (modifies its input).
     arm_rfft_fast_f32(&onsetRfftInstance, onsetIn_, onsetOut_, 0);
-#else
-    // ArduinoFFT (ESP32-S3 and other platforms), repacked to the rfft layout.
+#elif defined(BLINKY_PLATFORM_ESP32S3)
+    // ESP-DSP, packed to the CMSIS rfft layout: [Re0, Re(N/2), Re1, Im1, ...].
     constexpr int N = SpectralConstants::ONSET_FFT_SIZE;
-    float im[N] = {0};
-    ArduinoFFT<float> fft(onsetIn_, im, N, SpectralConstants::SAMPLE_RATE);
-    fft.compute(FFTDirection::Forward);
-    onsetOut_[0] = onsetIn_[0];
-    onsetOut_[1] = onsetIn_[N / 2];
+    dspRealFft(onsetIn_, N);
+    onsetOut_[0] = dspWork_[0];
+    onsetOut_[1] = dspWork_[2 * (N / 2)];
     for (int k = 1; k < N / 2; k++) {
-        onsetOut_[2 * k] = onsetIn_[k];
-        onsetOut_[2 * k + 1] = im[k];
+        onsetOut_[2 * k] = dspWork_[2 * k];
+        onsetOut_[2 * k + 1] = dspWork_[2 * k + 1];
     }
 #endif
 }
