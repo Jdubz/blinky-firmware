@@ -13,12 +13,17 @@ if [ -n "$PACK_KB" ] && [ "$PACK_KB" -gt 512000 ]; then
     echo $'\033[1;33m'"! git pack is $((PACK_KB / 1024)) MB: git reflog expire --expire=30.days.ago --all && git gc --prune=30.days.ago"$'\033[0m'
 fi
 
-while read -r _local_ref local_sha _remote_ref remote_sha; do
+while read -r _local_ref local_sha remote_ref remote_sha; do
     [ "$local_sha" = "$ZERO" ] && continue # a branch deletion
     if [ "$remote_sha" = "$ZERO" ]; then
         base="$(git merge-base origin/staging "$local_sha" 2>/dev/null || echo origin/staging)"
-    else
+    elif git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
         base="$remote_sha"
+    else
+        # The remote's tip isn't here (someone else pushed and this repo hasn't fetched, e.g. a
+        # force-push of a rebase): check what the push carries on top of staging instead.
+        base="$(git merge-base origin/staging "$local_sha" 2>/dev/null || echo origin/staging)"
+        echo $'\033[1;33m'"! ${remote_ref}: its tip ${remote_sha:0:12} isn't in this repo (not fetched): checking ${base:0:12}..${local_sha:0:12} (since origin/staging)"$'\033[0m'
     fi
     scripts/fast_checks.sh --range "$base..$local_sha"
 done
