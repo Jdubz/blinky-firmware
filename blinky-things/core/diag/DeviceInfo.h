@@ -147,6 +147,23 @@ public:
             out.print(a.getSpectral().getRawMelTotalCount());
             // Onset STFT cost per spectral frame, mean and max over the last
             // closed 5 s window (#178; the staging suite reports it, #349).
+            // The whole audio frame (AudioTracker: mic, spectral, frame, update), mean / max
+            // us over the last closed 5 s window, so the stages add up to the listener's step
+            // (`json listener` stepUs). spectral holds onset; frame holds spectral and acfSlice.
+            out.print(F(",\"micUs\":"));
+            out.print(a.getMicUs());
+            out.print(F(",\"spectralUs\":"));
+            out.print(a.getSpectralUs());
+            out.print(F(",\"spectralMaxUs\":"));
+            out.print(a.getSpectralMaxUs());
+            out.print(F(",\"frameUs\":"));
+            out.print(a.getFrameUs());
+            out.print(F(",\"frameMaxUs\":"));
+            out.print(a.getFrameMaxUs());
+            out.print(F(",\"updateUs\":"));
+            out.print(a.getUpdateUs());
+            out.print(F(",\"updateMaxUs\":"));
+            out.print(a.getUpdateMaxUs());
             out.print(F(",\"onsetUs\":"));
             out.print(a.getSpectral().getOnsetUs());
             out.print(F(",\"onsetMaxUs\":"));

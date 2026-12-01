@@ -1,6 +1,6 @@
 # Next-gen fixtures: XIAO ESP32-S3 Sense, dual-core
 
-**Status (2026-11-29):** the ESP32-S3 builds, runs the dual-core split, takes signed OTA (`docs/ESP32S3_OTA.md`) and is hardware-tested on the box alongside the nRF52840. Still ahead: render isolation at the largest planned LED count (met at 64 LEDs), the flash-write stall work (low priority: frames dropping during an OTA is accepted for now) and the NN investigation. Decided 2026-10-15. The current fleet stays on the XIAO nRF52840 (Sense and Sense Plus); nothing here changes deployed devices. The next generation of fixtures is built on the XIAO ESP32-S3 Sense. Owner priority P3 (2026-11-23): ESP32-S3 dual-core, and NN feasibility there.
+**Status (2026-11-30):** the ESP32-S3 builds, runs the dual-core split on a 60 fps hardware frame clock (#187), takes signed OTA (`docs/ESP32S3_OTA.md`) and is hardware-tested on the box alongside the nRF52840. Still ahead: render isolation at the largest planned LED count (met at 64 LEDs), the flash-write stall work (low priority: frames dropping during an OTA is accepted for now) and the NN investigation. Decided 2026-10-15. The current fleet stays on the XIAO nRF52840 (Sense and Sense Plus); nothing here changes deployed devices. The next generation of fixtures is built on the XIAO ESP32-S3 Sense. Owner priority P3 (2026-11-23): ESP32-S3 dual-core, and NN feasibility there.
 
 **The onset NN is shelved on the current fleet.** On the nRF52840 it at best ties SuperFlux on the drum metrics, and a tie goes to flux. Whether a drum-hit NN earns its place on the S3 (its CPU and PSRAM headroom, every-frame inference, beating SuperFlux on kick/snare recall, on-drum share and `repS`) is the P3 investigation. The plan below assumes an NN listener; if the investigation says no, the listener core runs SuperFlux and the architecture is unchanged.
 
@@ -24,6 +24,20 @@ Core 1 (APP_CPU): renderer             Core 0 (PRO_CPU): listener
 **Status (2026-11-29):** the split is on (refactor PR 13, #156, built it; the S3 profile switched to it after). Measured on the box it renders 2.3x faster than single-core at a fifth of the jitter, and 12x faster with the listener loaded; what looked like core 0's load slowing core 1 was the loop's tick-timed sleep and the hardware RNG, both fixed (#167, #166): with the listener on, the renderer now runs at 98 % of the audio-disabled rate. The numbers: `docs/ESP32_REFACTOR_PLAN.md`, "Dual-core split: bench results" and "Dual-core split: render isolation". The cores are target options (`BLINKY_CORE_RENDER`, `BLINKY_CORE_AUDIO`, `BLINKY_AUDIO_MODE` in `tools/targets/esp32s3.json`; `docs/ESP32_REFACTOR_PLAN.md`, "Task table"). The owner's default: the renderer on core 1, where arduino-esp32 runs `loop()` (`LoopCore=1`), and the listener on core 0, which it shares with the NimBLE host and the BT controller (arduino-esp32 pins both there); they outrank it, so BLE always preempts the listener.
 
 - **Renderer has priority by construction.** It owns its core and never waits on audio. The LED bit timing is done in hardware (RMT/I2S DMA), so a busy core can't corrupt frames.
+### Measured load and the listener's budget (2026-11-30)
+
+Measured on the box's S3 (64 LEDs, the 60 fps frame clock, #187) with `json info` `cpuLoad` / `taskCpu` (#188), calibrated against a known load (`listener burn`: +6.25 % of core 0 per extra ms a frame, measured 6.05–6.8 %):
+
+| | core 0 (listener) | core 1 (renderer) |
+|---|---|---|
+| load | 27 %, every generator | 5–12 % (Fire the heaviest, 2.8 ms max render) |
+| per frame | 4.4 ms of 16 ms: mic 0.3, spectral front end 2.8 (FFT + mel 1.4, onset 1.4), tempo slice 0.9, buffers and publish 0.3 (`json info` micUs, spectralUs, onsetUs, acfSliceUs, frameUs, updateUs, #190) | ~1.5 ms of 16.7 ms |
+| ceiling | ~11 ms more a frame; ~12 ms more overran the mic DMA, and a core held busy past the 5 s task watchdog reset the chip | ~88 % free |
+
+Tempo tracking stays on core 0 with the listener: the sliding-window ACF spreads each decision over its 100 ms cycle, so it costs ~0.9 ms a frame (3 ms peaks) and leaves core 1 to the frame clock alone. The budget for an onset NN is ~7 ms a frame (core 0 under ~75 %): about 0.9 M int8 MACs at ESP-NN speed, ~4x the shelved model.
+
+The listener sheds load instead of overrunning (`core/audio/LoadGovernor.h`, #190): above 75 % of the frame or on a growing backlog it runs the expensive per-frame work (the NN) on every other frame, then halves the tempo decision rate, then drops the expensive work and yields a tick a step so core 0's idle task always runs. The mic, the spectral front end and onset detection's cheap path are never shed. `json listener` `gov` reports it; `listener gov off` pins it for measurements. Measured: a 14 ms burn a frame runs at level 2 with no overruns, where it used to reset the chip.
+
 - **Listener runs on the audio clock.** It is a task pinned to the other core and processes every frame, with no catch-up skipping. Its CPU and PSRAM budget allow a larger onset model than the nRF52 can run.
 - **Handoff, part 1: a snapshot for the continuous fields.** These are `energy`, `pulse`, `phase`, `plpPulse`, `rhythmStrength` and `onsetDensity`. The listener publishes them each frame through a seqlock or double buffer, with a publish timestamp.
   - The renderer makes a **bounded** number of read attempts, for example 3.
@@ -55,7 +69,7 @@ Core 1 (APP_CPU): renderer             Core 0 (PRO_CPU): listener
   - **Removed:** the unsigned network firmware paths (the ArduinoOTA listener with a shared password, and `wifi ota <url>`). Only signed, released firmware reaches a device; signed S3 OTA is `docs/ESP32S3_OTA.md`.
   - **Wi-Fi is off.** The March 2026 Wi-Fi TCP command server (mDNS-advertised, started once `wifi ssid` / `wifi pass` were set) handed the full console to anyone on the network, unauthenticated. It is removed from the build with its credential commands (`WifiManager`, `WifiCommandServer`); `wifi` now answers with an error, and nothing initialises the radio, so BLE is the only radio on. A real, authenticated network design comes later, as its own plan; until then nothing may start a network listener.
   - **Verified on hardware:** the box flashes its S3 (blinky-server's esptool path; signed OTA proven too), and the hardware checks (mic, LEDs, BLE, response) run on it with the nRF52840.
-- **Portable code:** generators, effects, render pipeline, `AudioTracker`, `SharedSpectralAnalysis` (needs an ESP-DSP FFT in place of CMSIS), `FrameOnsetNN` (TFLite Micro, using ESP-NN kernels), and the settings/config storage logic.
+- **Portable code:** generators, effects, render pipeline, `AudioTracker`, `SharedSpectralAnalysis` (ESP-DSP's FFT in place of CMSIS since #184), `FrameOnsetNN` (TFLite Micro, using ESP-NN kernels), and the settings/config storage logic.
 - **Tooling:** the `tests/tracker` harness and corpus gate are platform-independent, and the validation corpus stays `corpus/edm/` (CLAUDE.md).
 - **Release discipline:** the same channels apply (stable / candidate / dev, `docs/RELEASE_PROCESS.md`). The S3 image ships in every candidate. It isn't gated or promoted on its own, and it is signed for OTA with the nRF52840 pair, under the same gate and key (`docs/ESP32S3_OTA.md`).
 
@@ -86,7 +100,7 @@ Core 1 (APP_CPU): renderer             Core 0 (PRO_CPU): listener
 ## Open questions
 
 - LED driver choice: RMT versus I2S-parallel DMA, given the number of strands and LEDs per fixture.
-- Whether an NN beats SuperFlux on drum hits at all on the S3 (P3), how large a model the listener can afford, and whether to retrain for the new mic or fine-tune.
+- Whether an NN beats SuperFlux on drum hits at all on the S3 (P3), and whether to retrain for the new mic or fine-tune. How large a model the listener can afford is measured: ~7 ms a frame (above). Before training, the training corpus's drum labels are being refined with what the owner's reviews of the 18 test tracks showed (blinky-corpus `docs/DRUM_LABEL_FINDINGS.md`).
 - Fleet transport on ESP32-S3: BLE only, or Wi-Fi/ESP-NOW too: see "Wi-Fi (roadmap)" below.
 - When to retire the nRF52 fleet, and whether mixed fleets need any protocol changes.
 

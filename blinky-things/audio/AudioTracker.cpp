@@ -132,11 +132,13 @@ const AudioControl& AudioTracker::update(float dt) {
 
     // 1. Mic input
     mic_.update(dt);
+    micCost_.add(time_.micros() - updateStartUs_, nowMs);
 
     // Per-update aggregates: update() may process 0..N spectral frames.
     lastPulseStrength_ = 0.0f;
     lastPulseUs_ = 0;
     framesThisUpdate_ = 0;
+    expensiveFramesThisUpdate_ = 0;
     onsetsThisUpdate_ = 0;
 
     // 2. Drain the PDM ring, processing EVERY spectral frame exactly once.
@@ -170,6 +172,7 @@ const AudioControl& AudioTracker::update(float dt) {
     uint32_t samplesBudget = mic_.getPendingSamples();
     pendingAtStart_ = samplesBudget;
     for (int drainIter = 0; drainIter < MAX_DRAIN_ITERS && samplesBudget > 0; drainIter++) {
+        const uint32_t tFrame = time_.micros();
         uint32_t overrunsBefore = AdaptiveMic::getOverrunCount();
         uint32_t want = static_cast<uint32_t>(spectral_.samplesNeeded());
         if (want > samplesBudget) want = samplesBudget;
@@ -181,7 +184,9 @@ const AudioControl& AudioTracker::update(float dt) {
         if (samplesRead == 0) break;  // ring empty
         spectral_.addSamples(sampleBuffer, samplesRead);
         if (!spectral_.hasSamples()) break;  // partial window — rest arrives next update()
+        const uint32_t tSpectral = time_.micros();
         spectral_.process();
+        spectralCost_.add(time_.micros() - tSpectral, time_.millis());
         BLINKY_HOST_COST(HostCost::FRAME);
         // When this frame completed: the samples still waiting behind it (already there when
         // update() started) arrived after it, at the sample rate.
@@ -215,8 +220,22 @@ const AudioControl& AudioTracker::update(float dt) {
         // inference can't turn the next frame into "the newest" again.
         bool moreFramesPending =
             samplesBudget >= static_cast<uint32_t>(SpectralConstants::FFT_SIZE);
-        processFrame(!moreFramesPending || drainIter == MAX_DRAIN_ITERS - 1, elapsedFrames);
+        // Load shedding (setLoadShed, core/audio/LoadGovernor.h) on top of that guard. Half:
+        // at least one frame without the expensive work since the last one that had it
+        // (counted, not by frame parity: with the guard picking each update's last frame, a
+        // run of 2-frame updates would always land on one parity, all or nothing).
+        const bool shedAllows = !shedAllExpensive_ && (!shedHalfExpensive_ || framesSinceExpensive_ >= 1);
+        const bool expensive =
+            (!moreFramesPending || drainIter == MAX_DRAIN_ITERS - 1) && shedAllows;
+        if (expensive) {
+            expensiveFramesThisUpdate_++;
+            framesSinceExpensive_ = 0;
+        } else if (framesSinceExpensive_ < 0xFFFF) {
+            framesSinceExpensive_++;
+        }
+        processFrame(expensive, elapsedFrames);
         framesThisUpdate_++;
+        frameCost_.add(time_.micros() - tFrame, time_.millis());
     }
 
     // 3. No silence detection. Every detector tried (relative level, a
@@ -246,6 +265,7 @@ const AudioControl& AudioTracker::update(float dt) {
     // 5. Output synthesis
     synthesizeOutputs(dt, nowMs);
 
+    if (framesThisUpdate_ > 0) updateCost_.add(time_.micros() - updateStartUs_, time_.millis());
     return control_;
 }
 
@@ -335,7 +355,10 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     framesSinceAcf_++;
     int acfPeriodFrames = static_cast<int>(acfPeriodMs * OSS_FRAME_RATE / 1000.0f + 0.5f);
     if (acfPeriodFrames < 1) acfPeriodFrames = 1;
-    const bool startDecision = framesSinceAcf_ >= acfPeriodFrames && ossCount_ >= 100;
+    // Load shedding (setLoadShed): a decision every other cycle. The job itself keeps its
+    // own schedule (acfJobPeriodFrames_ is set at the snapshot), so nothing runs late.
+    const int startAfter = shedDeferTempo_ ? acfPeriodFrames * 2 : acfPeriodFrames;
+    const bool startDecision = framesSinceAcf_ >= startAfter && ossCount_ >= 100;
     if (startDecision) {
         framesSinceAcf_ = 0;
         // A cycle shortened at runtime (acfPeriodMs) can start before the last
