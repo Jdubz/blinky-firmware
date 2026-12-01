@@ -47,6 +47,7 @@ struct AudioFrame {
     uint32_t onsetSeq;         // onsets since boot (wraps)
     static constexpr int kOnsetRing = 8;
     float onsetStrength[kOnsetRing];  // strength of onset n at [n % kOnsetRing]
+    uint32_t onsetUs[kOnsetRing];     // when onset n happened (micros()) at [n % kOnsetRing]
     float periodFrames;        // rhythm period (spectral frames): carries the phase forward
     float pulseDecayMs;        // pulse envelope time constant: carries the pulse forward
 };
@@ -129,7 +130,11 @@ public:
         }
         stats_.published = published_.load(std::memory_order_relaxed);
 
-        const uint32_t age = haveFrame_ ? nowMs - last_.publishMs : UINT32_MAX;
+        // nowMs is the time the frame is rendered for (RenderClock), which can be before the
+        // newest publish (a render for a slot the loop reached late): that is age 0, not a
+        // wrapped 49-day age that would read as stale.
+        const int32_t signedAge = haveFrame_ ? static_cast<int32_t>(nowMs - last_.publishMs) : 0;
+        const uint32_t age = haveFrame_ ? (signedAge > 0 ? static_cast<uint32_t>(signedAge) : 0u) : UINT32_MAX;
         stats_.ageMs = age;
         const bool stale = !haveFrame_ || age > kStaleMs;
         if (stale != stats_.stale) {
@@ -150,9 +155,29 @@ public:
             out_.pulse = last_.control.pulse * expf(-static_cast<float>(age) / last_.pulseDecayMs);
             if (out_.pulse < 0.01f) out_.pulse = 0.0f;  // the tracker's own floor
         }
-        out_.onset = takeOnset();
+        out_.onset = takeOnset(out_.onsetUs);
         return out_;
     }
+
+    // --- Any other reader (the LED transmit task's late hit layer) ---
+    // The newest onset the listener has published (sequence number, strength, time), from a
+    // consistent copy; false if none could be read. Reads only the shared words: safe beside
+    // read() on another task.
+    bool peekNewestOnset(uint32_t& seq, float& strength, uint32_t& us) const {
+        AudioFrame f;
+        for (int i = 0; i < kReadAttempts; i++) {
+            if (tryRead(f) == Copy::Got) {
+                seq = f.onsetSeq;
+                strength = f.onsetStrength[seq % kOnsetRing];
+                us = f.onsetUs[seq % kOnsetRing];
+                return true;
+            }
+        }
+        return false;
+    }
+    // The onsets the renderer's frames have consumed (its last read): a newer one is a hit the
+    // body hasn't drawn yet.
+    uint32_t bodySeq() const { return bodySeq_.load(std::memory_order_acquire); }
 
     // True once after the renderer enters or leaves organic mode (the caller logs it).
     bool takeStaleChange() {
@@ -170,7 +195,7 @@ private:
 
     // One attempt. Busy: the writer was mid-publish or published under us. Empty: nothing
     // published yet (not a failed read).
-    Copy tryRead(AudioFrame& f) {
+    Copy tryRead(AudioFrame& f) const {
         if (published_.load(std::memory_order_relaxed) == 0) return Copy::Empty;
         const uint32_t s1 = seq_.load(std::memory_order_acquire);
         if (s1 & 1u) return Copy::Busy;
@@ -183,13 +208,16 @@ private:
         return Copy::Got;
     }
 
-    // One onset per draw: the strongest of the ones since the last draw that carried one.
-    float takeOnset() {
+    // One onset per draw: the strongest of the ones since the last draw that carried one, and
+    // when it happened (us).
+    float takeOnset(uint32_t& us) {
+        us = 0;
         const uint32_t seq = last_.onsetSeq;
         stats_.onsetSeq = seq;
         if (!onsetSynced_) {  // the first frame: onsets before it are not this renderer's
             consumedSeq_ = seq;
             onsetSynced_ = true;
+            bodySeq_.store(consumedSeq_, std::memory_order_release);
         }
         const int32_t pending = static_cast<int32_t>(seq - consumedSeq_);
         if (pending <= 0) {  // nothing new (a negative value can't come from one writer)
@@ -200,13 +228,17 @@ private:
         float strongest = 0.0f;
         for (uint32_t k = 0; k < inRing; k++) {
             const float s = last_.onsetStrength[(seq - k) % kOnsetRing];
-            if (s > strongest) strongest = s;
+            if (s > strongest) {
+                strongest = s;
+                us = last_.onsetUs[(seq - k) % kOnsetRing];
+            }
         }
         stats_.onsetsDelivered++;
         stats_.onsetsMerged += static_cast<uint32_t>(pending) - 1;
         stats_.onsetsPastRing += static_cast<uint32_t>(pending) - inRing;
         consumedSeq_ = seq;
         stats_.consumedSeq = consumedSeq_;
+        bodySeq_.store(consumedSeq_, std::memory_order_release);
         return strongest;
     }
 
@@ -224,6 +256,7 @@ private:
     std::atomic<uint32_t> seq_{0};
     std::atomic<uint32_t> words_[kWords] = {};
     std::atomic<uint32_t> published_{0};
+    std::atomic<uint32_t> bodySeq_{0};  // consumedSeq_, for the late hit layer (another task)
 
     // Reader-only state.
     AudioFrame last_ = {};

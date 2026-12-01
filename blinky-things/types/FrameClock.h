@@ -45,16 +45,18 @@ namespace FrameTiming {
 }
 
 /**
- * Real seconds between ticks. The first tick (after construction or
- * restart()) returns 0: nothing has elapsed yet, and an assumed 1/60 s would
- * be invented time. Never clamped (uint32 millis wrap is handled).
+ * Real seconds between ticks, from a microsecond clock: RenderClock::nowUs(), the time the
+ * frame is rendered for (on a frame clock, the slot's presentation time, so dt is exactly the
+ * slot period). The first tick (after construction or restart()) returns 0: nothing has
+ * elapsed yet, and an assumed 1/60 s would be invented time. Never clamped (uint32 wrap is
+ * handled: differences are modular).
  */
 class FrameClock {
 public:
-    float tick(uint32_t nowMs) {
-        const float dt = started_ ? static_cast<float>(static_cast<uint32_t>(nowMs - lastMs_)) * 0.001f
+    float tick(uint32_t nowUs) {
+        const float dt = started_ ? static_cast<float>(static_cast<uint32_t>(nowUs - lastUs_)) * 1e-6f
                                   : 0.0f;
-        lastMs_ = nowMs;
+        lastUs_ = nowUs;
         started_ = true;
         return dt;
     }
@@ -62,6 +64,6 @@ public:
     void restart() { started_ = false; }
 
 private:
-    uint32_t lastMs_ = 0;
+    uint32_t lastUs_ = 0;
     bool started_ = false;
 };

@@ -1,5 +1,9 @@
 #pragma once
 
+#include "PresentStats.h"  // frame clock: frameClockHz, framesLate, presentation timing
+#ifdef BLINKY_PLATFORM_ESP32S3
+#include "../../hal/esp32s3/PresentClock.h"  // renderLeadUs
+#endif
 #include <Arduino.h>
 #include "MemTelemetry.h"
 #include "../../types/Version.h"
@@ -206,6 +210,38 @@ public:
         out.print(LoopMetrics::getLedFps(), 1);
         out.print(F(",\"ledSuperseded\":"));
         out.print(LoopMetrics::getLedSuperseded());
+        // A hardware frame clock (the ESP32-S3's 60 fps PresentClock; 0: free-running): its rate,
+        // the slots with no new frame since boot (a repeated frame), and how the frames reached
+        // the wire in the last closed window (mean interval, worst deviation from the period).
+        out.print(F(",\"frameClockHz\":"));
+        out.print(PresentStats::hz());
+        out.print(F(",\"framesLate\":"));
+        out.print(PresentStats::framesLate());
+        out.print(F(",\"presentIntervalUs\":"));
+        out.print(PresentStats::intervalUs());
+        out.print(F(",\"presentErrMaxUs\":"));
+        out.print(PresentStats::errMaxUs());
+        // The renderer's work per frame (render + show()): last window's max and since boot. On
+        // the frame clock the render lead (renderLeadUs) must cover it, or slots go late.
+        out.print(F(",\"renderMaxUs\":"));
+        out.print(PresentStats::renderMaxUs());
+        out.print(F(",\"renderMaxEverUs\":"));
+        out.print(PresentStats::renderMaxEverUs());
+#ifdef BLINKY_PLATFORM_ESP32S3
+        // The frame clock's render lead, and its two faults (never expected): render waits
+        // that timed out (the clock stopped) and renders moved past a slot already gone (the
+        // loop overran). All null when the clock isn't running.
+        if (esp32s3::PresentClock::active()) {
+            out.print(F(",\"renderLeadUs\":"));
+            out.print(esp32s3::PresentClock::leadUs());
+            out.print(F(",\"clockWaitTimeouts\":"));
+            out.print(esp32s3::PresentClock::waitTimeouts());
+            out.print(F(",\"pastSlotWakes\":"));
+            out.print(esp32s3::PresentClock::pastSlotWakes());
+        } else {
+            out.print(F(",\"renderLeadUs\":null,\"clockWaitTimeouts\":null,\"pastSlotWakes\":null"));
+        }
+#endif
 
         // Stack / heap headroom (#186, #187). Stack values are the minimum free bytes
         // ever seen per task. cmdStackFree is whichever task runs this command: the
