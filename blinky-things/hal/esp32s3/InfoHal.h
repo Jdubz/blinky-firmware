@@ -11,7 +11,8 @@
  *   heapTotal() / readHeap()   the internal-RAM heap: its size, bytes in use now, and the
  *                       most ever in use (from the minimum free ever)
  *   sampleCpu() / printCpuAndPsram()   "cpuLoad" and "taskCpu" (CpuLoad.h, sampled ~1 Hz from
- *                       loop()), and the PSRAM heap ("psramTotal", "psramUsed")
+ *                       loop()), the sampler's own cost ("cpuSampleMaxUs", "cpuSampleSkips"),
+ *                       and the PSRAM heap ("psramTotal", "psramUsed")
  *   kHeapLoopTaskOnly   false: ESP-IDF's heap is locked for every task
  *   mallocIsr()         0: ESP-IDF's allocator refuses allocations from interrupt context
  *                       outright (it asserts), so none can be attempted and survive to be
@@ -83,8 +84,14 @@ struct Info {
                 printPermille(out, w.tasks[i].permille);
             }
             out.print('}');
+            // How long the once-a-second task walk held the kernel lock (worst in the window),
+            // and samples skipped because more tasks ran than CpuLoad tracks.
+            out.print(F(",\"cpuSampleMaxUs\":"));
+            out.print(w.sampleMaxUs);
+            out.print(F(",\"cpuSampleSkips\":"));
+            out.print(w.sampleSkips);
         } else {
-            out.print(F(",\"cpuLoad\":null,\"taskCpu\":null"));
+            out.print(F(",\"cpuLoad\":null,\"taskCpu\":null,\"cpuSampleMaxUs\":null,\"cpuSampleSkips\":null"));
         }
         const size_t psTotal = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
         out.print(F(",\"psramTotal\":"));

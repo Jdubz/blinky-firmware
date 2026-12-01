@@ -17,14 +17,21 @@
  *               them (IDLE excluded), so a task that moves between cores (CoreRole::Any)
  *               still reads as one number
  * The counters are 32-bit microseconds (wrap after ~71 min); deltas over a 1 s sample are
- * wrap-safe. uxTaskGetSystemState holds the scheduler for one walk of ~20 tasks (tens of
- * microseconds), once a second, on the loop task.
+ * wrap-safe. A delta larger than the sample's elapsed time is dropped: it means the handle
+ * now belongs to a different task (one deleted, another created at the same TCB address
+ * between two samples), and its counter isn't comparable.
+ * uxTaskGetSystemState walks every task under the kernel lock (with each task's unused-stack
+ * scan), once a second on the loop task. How long it holds the lock is measured, the worst
+ * over the window: `json info` "cpuSampleMaxUs". It fills the array only if the array holds
+ * every task (it returns 0 otherwise), so the array is sized well above today's ~20 tasks and
+ * a skipped sample is counted ("cpuSampleSkips").
  */
 
 #include <Arduino.h>
 #include <string.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <esp_timer.h>
 
 namespace esp32s3 {
 
@@ -32,7 +39,7 @@ class CpuLoad {
 public:
     static constexpr uint32_t kWindowMs = 5000;
     static constexpr int kMaxTasks = 8;     // reported in taskCpu
-    static constexpr int kMaxTracked = 32;  // tasks followed between samples
+    static constexpr int kMaxTracked = 48;  // tasks followed between samples (~20 today)
 
     struct TaskShare {
         char name[configMAX_TASK_NAME_LEN];
@@ -43,16 +50,22 @@ public:
         TaskShare tasks[kMaxTasks];
         uint8_t taskCount;
         bool valid;  // false until the first window closes
+        uint32_t sampleMaxUs;   // the longest uxTaskGetSystemState walk in the window
+        uint32_t sampleSkips;   // samples skipped since boot (more tasks than kMaxTracked)
     };
 
     // ~1 Hz, from loop().
     static void sample() {
         State& s = state();
-        UBaseType_t n = uxTaskGetNumberOfTasks();
-        if (n > kMaxTracked) n = kMaxTracked;  // the rest go uncounted this sample
         uint32_t total = 0;
-        n = uxTaskGetSystemState(s.status, n, &total);
-        if (n == 0) return;  // the array was too small for the live task count: skip
+        const int64_t t0 = esp_timer_get_time();
+        const UBaseType_t n = uxTaskGetSystemState(s.status, kMaxTracked, &total);
+        const uint32_t walkUs = static_cast<uint32_t>(esp_timer_get_time() - t0);
+        if (walkUs > s.sampleMaxUs) s.sampleMaxUs = walkUs;
+        if (n == 0) {  // more tasks than kMaxTracked: the call fills nothing
+            s.sampleSkips++;
+            return;
+        }
 
         if (s.started) {
             const uint32_t elapsed = total - s.lastTotal;
@@ -62,6 +75,7 @@ public:
                 const uint32_t prev = prevCounter(s, t.xHandle);
                 if (prev == kUnknown) continue;  // new since the last sample
                 const uint32_t delta = t.ulRunTimeCounter - prev;
+                if (delta > elapsed) continue;  // the handle is a new task's: not comparable
                 const bool idle = strncmp(t.pcTaskName, "IDLE", 4) == 0;
                 if (idle && t.xCoreID >= 0 && t.xCoreID < 2) {
                     s.idleUs[t.xCoreID] += delta;
@@ -111,6 +125,8 @@ private:
         uint64_t idleUs[2];
         Accum accum[kMaxTracked];
         int accumCount;
+        uint32_t sampleMaxUs;
+        uint32_t sampleSkips;
     };
 
     static State& state() {
@@ -174,12 +190,15 @@ private:
             w.taskCount = static_cast<uint8_t>(k + 1);
         }
         w.valid = true;
+        w.sampleMaxUs = s.sampleMaxUs;
+        w.sampleSkips = s.sampleSkips;
         portENTER_CRITICAL(&lock());
         closed() = w;
         portEXIT_CRITICAL(&lock());
 
         s.windowStartMs = now ? now : 1;
         s.windowUs = 0;
+        s.sampleMaxUs = 0;
         s.idleUs[0] = s.idleUs[1] = 0;
         s.accumCount = 0;
     }
