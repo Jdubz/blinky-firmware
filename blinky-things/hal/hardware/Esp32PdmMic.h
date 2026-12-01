@@ -34,13 +34,16 @@
  * matches the nRF52840's for the same sound (PlatformConstants.h has the measurement).
  *
  * Polling model (vs nRF52 interrupt model):
- *   poll() is called once per frame from AdaptiveMic::update(). It drains
- *   the I2S DMA ring buffer and fires the stored callback. A DMA buffer is exactly one
- *   analysis frame (DMA_FRAME_SAMPLES = SpectralConstants::FFT_SIZE), so a frame is
- *   whole the moment its buffer completes, and the buffer's interrupt (on_recv) wakes the
- *   listener task blocked in waitForData() (core/audio/AudioListener.h, as a task). Frames
- *   stay aligned with DMA buffers because every read takes whole buffers (begin()'s check
- *   too); a ring overrun (counted, `audioOverruns`) is the one thing that can shift them.
+ *   poll() is called once per frame from AdaptiveMic::update(). It drains the I2S DMA
+ *   ring buffer (every queued buffer, one read each) and fires the stored callback per
+ *   buffer. A DMA buffer is exactly one analysis frame (DMA_FRAME_SAMPLES =
+ *   SpectralConstants::FFT_SIZE), so a frame is whole the moment its buffer completes, and
+ *   the buffer's interrupt (on_recv) wakes the listener task blocked in waitForData()
+ *   (core/audio/AudioListener.h, as a task). With no I2S channel (the mic failed to start)
+ *   waitForData() still blocks for its timeout, so the listener never spins (that would
+ *   starve its core's idle task: a task watchdog reset). Frames stay aligned with DMA
+ *   buffers because every read takes whole buffers (begin()'s check too); a ring overrun
+ *   (counted, `audioOverruns`) is the one thing that can shift them.
  *
  * Nothing is lost silently: when the loop falls behind by more than the DMA ring
  * (6 x 256 samples, 96 ms at 16 kHz), the driver drops the oldest DMA buffer and
@@ -96,8 +99,9 @@ private:
     // One DMA buffer per analysis frame (see the class comment), six of them (96 ms).
     static constexpr uint32_t DMA_FRAME_SAMPLES = SpectralConstants::FFT_SIZE;
     static constexpr uint32_t DMA_BUFFERS = 6;
-    static constexpr int STAGING_SIZE = 512;   // samples (1024 bytes): two DMA buffers
-    static_assert(STAGING_SIZE % DMA_FRAME_SAMPLES == 0, "poll() must take whole DMA buffers");
+    // poll() reads one whole DMA buffer at a time (every one queued) into staging_.
+    static constexpr int STAGING_SIZE = (int)DMA_FRAME_SAMPLES;
+    void deliver(int samples);  // one buffer in staging_: stats, DC blocker, gain, callback
     // The task blocked in waitForData() (the listener), woken by onRecv() from the I2S ISR.
     volatile TaskHandle_t waiter_ = nullptr;
     static bool onRecv(i2s_chan_handle_t, i2s_event_data_t* event, void* ctx);

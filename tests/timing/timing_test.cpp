@@ -57,13 +57,15 @@ static bool near(float a, float b, float tol) { return std::fabs(a - b) <= tol; 
 
 static void testFrameClock() {
     FrameClock c;
-    CHECK(c.tick(1000) == 0.0f, "first tick must be 0 (no invented 1/60 s)");
-    CHECK(near(c.tick(1010), 0.010f, 1e-6f), "10 ms tick");
-    CHECK(near(c.tick(3010), 2.0f, 1e-6f), "a 2 s gap is never clamped");
+    // Microseconds (RenderClock::nowUs()).
+    CHECK(c.tick(1000000) == 0.0f, "first tick must be 0 (no invented 1/60 s)");
+    CHECK(near(c.tick(1010000), 0.010f, 1e-6f), "10 ms tick");
+    CHECK(near(c.tick(3010000), 2.0f, 1e-5f), "a 2 s gap is never clamped");
+    CHECK(near(c.tick(3026667), 0.016667f, 1e-6f), "one 60 Hz slot");
     c.tick(0xFFFFFFF0u);
-    CHECK(near(c.tick(0x10u), 0.032f, 1e-6f), "millis wrap");
+    CHECK(near(c.tick(0x10u), 0.000032f, 1e-9f), "uint32 wrap");
     c.restart();
-    CHECK(c.tick(5000) == 0.0f, "restart: next tick is 0 again");
+    CHECK(c.tick(5000000) == 0.0f, "restart: next tick is 0 again");
 }
 
 static void testPhysicsSteps() {

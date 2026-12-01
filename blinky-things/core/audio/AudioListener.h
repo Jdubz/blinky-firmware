@@ -36,8 +36,9 @@
  * DMA buffer is exactly one analysis frame, so the listener steps the moment a frame is whole
  * (it used to poll every 4 ms against 240-sample buffers: up to 18 ms late). The core's idle
  * task runs while it waits. A wait that times out (kWaitTimeoutMs: no DMA buffer, the mic has
- * stopped) is counted (`json listener` waitTimeouts) and the step runs anyway. The task
- * watchdog watches it (fed every step) next to both idle tasks and the loop task.
+ * stopped or never started) is counted (`json listener` waitTimeouts; the first is logged)
+ * and the step runs anyway; the wait blocks even with no mic, so the listener never spins.
+ * The task watchdog watches it (fed every step) next to both idle tasks and the loop task.
  *
  * The one instance is audioListener() (constructed on first use: no static-init order).
  *
@@ -79,8 +80,23 @@ struct AudioListenerTaskNames {
     static constexpr rt::TaskId kTask = rt::TaskId::Audio;
 };
 
+// The lock between the listener's latency sums and the console that prints them: a spinlock
+// (platform::TaskHal::Spinlock, the ESP32-S3's portMUX) when the listener is a task on the
+// other core; inline both are one task and it is empty (an empty base: no storage, so the
+// inline listener is laid out as before). Hal keeps the name dependent, so an inline build
+// (the nRF52840, which has no Spinlock) never looks it up.
+template <bool Concurrent, typename Hal = platform::TaskHal>
+struct AudioListenerStatLock : Hal::Spinlock {};
+template <typename Hal>
+struct AudioListenerStatLock<false, Hal> {
+    void lock() {}
+    void unlock() {}
+};
+
 template <bool Concurrent>
-class AudioListener {
+class AudioListener : private AudioListenerStatLock<Concurrent> {
+    using StatLock = AudioListenerStatLock<Concurrent>;
+
 public:
     using Bus = AudioBus<Concurrent>;
     using Mailbox = SettingsMailbox<Concurrent, RtosWait>;
@@ -155,6 +171,11 @@ public:
     Mailbox& settings() { return mailbox_; }
     Bus& bus() { return bus_; }
 
+    // The late hit layer (render/HitLayer.h, the LED transmit task): the newest hit the
+    // renderer's frames haven't drawn yet, its strength and when it happened. As a task only
+    // (inline, the renderer reads the tracker itself, so there is no later hit to show).
+    bool lateHit(float& strength, uint32_t& us) const { return lateHit(strength, us, std::integral_constant<bool, Concurrent>()); }
+
     // A frame's burn: just under a 16 ms spectral frame, so the listener still keeps up.
     static constexpr uint32_t kMaxBurnUs = 14000;
 
@@ -202,7 +223,14 @@ private:
             if (!waits) {
                 vTaskDelay(pdMS_TO_TICKS(kStepSleepMs));
             } else if (!tracker_->getMicForTuning().waitForData(kWaitTimeoutMs)) {
-                waitTimeouts_++;
+                if (waitTimeouts_++ == 0) {
+                    // Once: every later timeout is only counted (`json listener` waitTimeouts).
+                    char line[160];
+                    snprintf(line, sizeof(line),
+                             "[ERROR] audio listener: no mic data in %lu ms (the mic stopped, or never started): stepping on silence, visuals without audio",
+                             static_cast<unsigned long>(kWaitTimeoutMs));
+                    SerialLine::write(BLINKY_SERIAL, line);
+                }
             }
         }
     }
@@ -331,11 +359,15 @@ private:
         const uint32_t now = micros();
         const uint32_t pick = tracker_->getFirstPickUs();
         // 16 kHz: 62.5 us per sample waiting (SpectralConstants::SAMPLE_RATE).
-        latBacklog_.add(static_cast<uint32_t>(tracker_->getPendingAtStart() * 1000000ULL /
-                                              static_cast<uint32_t>(SpectralConstants::SAMPLE_RATE)));
-        latPre_.add(pick - tracker_->getUpdateStartUs());
+        const uint32_t backlogUs = static_cast<uint32_t>(tracker_->getPendingAtStart() * 1000000ULL /
+                                                         static_cast<uint32_t>(SpectralConstants::SAMPLE_RATE));
+        const uint32_t preUs = pick - tracker_->getUpdateStartUs();
+        StatLock::lock();  // as a task the console copies these on the other core (printLatencyJson)
+        latBacklog_.add(backlogUs);
+        latPre_.add(preUs);
         latPost_.add(now - pick);
         latN_++;
+        StatLock::unlock();
         __atomic_store_n(&visibleUs_, now, __ATOMIC_RELAXED);
         __atomic_store_n(&visibleSeq_, latN_, __ATOMIC_RELEASE);
     }
@@ -360,12 +392,27 @@ private:
         out.print(F("]"));
     }
 
-    void printLatencyJson(Print& out) {
+    // Inline the listener's side is this task's own: printed as it stands.
+    void printLatencyJson(Print& out, std::false_type) {
+        printLatency(out, latBacklog_, latPre_, latPost_, latN_);
+    }
+    // As a task, one consistent copy of it: the listener writes these on its own core, and a
+    // 64-bit sum read mid-update (two 32-bit loads) or a count from another step would print
+    // a wrong mean. The renderer's side (toRenderUs) is the console's own task either way.
+    void printLatencyJson(Print& out, std::true_type) {
+        StatLock::lock();
+        const LatencyStat backlog = latBacklog_, pre = latPre_, post = latPost_;
+        const uint32_t n = latN_;
+        StatLock::unlock();
+        printLatency(out, backlog, pre, post, n);
+    }
+    void printLatency(Print& out, const LatencyStat& backlog, const LatencyStat& pre,
+                      const LatencyStat& post, uint32_t n) const {
         out.print(F(",\"onsetLatency\":{\"n\":"));
-        out.print(latN_);
-        printStat(out, F("backlogUs"), latBacklog_, latN_);
-        printStat(out, F("prePickUs"), latPre_, latN_);
-        printStat(out, F("postPickUs"), latPost_, latN_);
+        out.print(n);
+        printStat(out, F("backlogUs"), backlog, n);
+        printStat(out, F("prePickUs"), pre, n);
+        printStat(out, F("postPickUs"), post, n);
         printStat(out, F("toRenderUs"), latRender_, latRenderN_);
         out.print(F("}"));
     }
@@ -383,7 +430,7 @@ private:
         out.print(burnUs_);
         out.print(F(",\"waitTimeouts\":"));
         out.print(waitTimeouts_);
-        printLatencyJson(out);
+        printLatencyJson(out, std::integral_constant<bool, Concurrent>());
         printBusJson(out, std::integral_constant<bool, Concurrent>());
         out.println(F("}"));
     }
@@ -419,18 +466,27 @@ private:
     }
     void attach(std::true_type) {}
 
+    bool lateHit(float&, uint32_t&, std::false_type) const { return false; }
+    bool lateHit(float& strength, uint32_t& us, std::true_type) const {
+        uint32_t seq = 0;
+        if (!bus_.peekNewestOnset(seq, strength, us)) return false;
+        return static_cast<int32_t>(seq - bus_.bodySeq()) > 0 && strength > 0.0f;
+    }
+
     void publish(std::false_type) {}  // inline: the renderer reads the tracker directly
     void publish(std::true_type) {
         const uint32_t midStall = takeStall(true);
         for (int i = 0; i < tracker_->getOnsetsThisUpdate(); i++) {
             onsetSeq_++;
             onsetRing_[onsetSeq_ % AudioFrame::kOnsetRing] = tracker_->getUpdateOnset(i);
+            onsetUsRing_[onsetSeq_ % AudioFrame::kOnsetRing] = tracker_->getUpdateOnsetUs(i);
         }
         AudioFrame f;
         f.control = tracker_->getControl();
         f.publishMs = millis();
         f.onsetSeq = onsetSeq_;
         memcpy(f.onsetStrength, onsetRing_, sizeof(onsetRing_));
+        memcpy(f.onsetUs, onsetUsRing_, sizeof(onsetUsRing_));
         f.periodFrames = tracker_->getPlpPeriodF();
         f.pulseDecayMs = tracker_->pulseDecayMs;
         if (midStall) {
@@ -588,6 +644,7 @@ private:
     // Concurrent only: the onset sequence the bus carries.
     uint32_t onsetSeq_ = 0;
     float onsetRing_[AudioFrame::kOnsetRing] = {0};
+    uint32_t onsetUsRing_[AudioFrame::kOnsetRing] = {0};
     // NN stream state (listener only).
     bool nnWasOn_ = false;
     uint32_t lastNnFrameCount_ = 0;
@@ -607,7 +664,7 @@ private:
     uint32_t waitTimeouts_ = 0;  // the task's waits for a DMA buffer that timed out
     // The onset latency budget (noteOnsetLatency, noteRenderRead).
     LatencyStat latBacklog_, latPre_, latPost_, latRender_;
-    uint32_t latN_ = 0, latRenderN_ = 0;
+    uint32_t latN_ = 0, latRenderN_ = 0;  // StatLock guards latN_ and the first three
     uint32_t visibleUs_ = 0;      // when the newest onset step became visible (step's core)
     uint32_t visibleSeq_ = 0;     // latN_ at that moment (release: visibleUs_ first)
     uint32_t renderSeenSeq_ = 0;  // the renderer's side

@@ -14,7 +14,9 @@ It points `core.hooksPath` at `hooks/`. The hooks run `scripts/fast_checks.sh`, 
   - the topology check;
   - include guards on changed headers;
   - and, when firmware changed, `tools/validate_syntax.py` and `scripts/check_static_init.py`.
-- **pre-push**, on everything each pushed branch changes (so it catches `--no-verify` commits): the same checks plus cppcheck, which takes about 14 s on the test box. cppcheck runs only at CI's pinned 2.16.0, because other versions disagree with CI; without it, the hook says so and CI runs it. The hook also warns when the `.git` pack passes 500 MB.
+- **pre-push**, on everything each pushed branch changes (so it catches `--no-verify` commits): the same checks plus cppcheck, which takes about 14 s on the test box. cppcheck runs only at CI's pinned 2.16.0, because other versions disagree with CI; without it, the hook says so and CI runs it. The hook also warns when the `.git` pack passes 500 MB. When a branch's remote tip isn't in your repo (someone pushed and you haven't fetched), it checks what the push adds since its merge base with `origin/staging`, and says so.
+
+Both hooks check what is committed or pushed, not the working tree: the files are written out of the index (pre-commit) or the pushed commit (pre-push) into a temporary directory and checked there, so a `git add -p` commit is checked as committed and unrelated unstaged work can't fail it. They never use `git stash` (the stash is shared by every worktree).
 
 Bypass once with `--no-verify` (sparingly: every CI failure the hook would have caught is a wasted round trip).
 

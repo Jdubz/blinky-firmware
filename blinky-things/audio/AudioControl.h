@@ -48,6 +48,12 @@ struct AudioControl {
     // Use for: Bursts, flashes — one visual event per drum hit
     float onset = 0.0f;
 
+    // When that onset happened: the esp_timer time (micros(), low 32 bits) its audio frame
+    // completed, the audio side's best moment of the hit. Valid when onset > 0. Generators use it
+    // to start a hit's response from the hit, not from the frame that first saw it (HitClock),
+    // and the late hit layer to age its flash (render/HitLayer.h).
+    uint32_t onsetUs = 0;
+
     // === PHASE ===
     // Rhythm-cycle phase (0.0 - 1.0), 0 = accent. Advances once per audio
     // frame at the detected (fractional) period and is pulled toward the

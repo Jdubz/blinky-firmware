@@ -135,6 +135,7 @@ const AudioControl& AudioTracker::update(float dt) {
 
     // Per-update aggregates: update() may process 0..N spectral frames.
     lastPulseStrength_ = 0.0f;
+    lastPulseUs_ = 0;
     framesThisUpdate_ = 0;
     onsetsThisUpdate_ = 0;
 
@@ -182,6 +183,11 @@ const AudioControl& AudioTracker::update(float dt) {
         if (!spectral_.hasSamples()) break;  // partial window — rest arrives next update()
         spectral_.process();
         BLINKY_HOST_COST(HostCost::FRAME);
+        // When this frame completed: the samples still waiting behind it (already there when
+        // update() started) arrived after it, at the sample rate.
+        currentFrameEndUs_ = updateStartUs_ - static_cast<uint32_t>(
+            static_cast<uint64_t>(samplesBudget) * 1000000ULL /
+            static_cast<uint32_t>(SpectralConstants::SAMPLE_RATE));
         // Absolute mic-sample index at which this window ended. Shared
         // timeline with the record stream (RecordStream).
         const uint32_t frameEnd = mic_.getExternalReadIndex();
@@ -259,7 +265,10 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // --- Discrete onset + activation: shared peak picking and gates ---
     float pulse = pickOnset(ev, params);
     lastFramePulse_ = pulse;
-    if (pulse > lastPulseStrength_) lastPulseStrength_ = pulse;
+    if (pulse > lastPulseStrength_) {
+        lastPulseStrength_ = pulse;
+        lastPulseUs_ = currentFrameEndUs_;
+    }
     if (pulse > 0.0f) {
         if (onsetsThisUpdate_ == 0) firstPickUs_ = time_.micros();  // latency budget
         onsetCountInWindow_++;  // onset density counts detected onsets
@@ -267,7 +276,10 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         // in update()), so the list can't overflow.
         BLINKY_ASSERT_ONCE(onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE,
             "AudioTracker: more onsets in one update() than its frame budget (onset dropped)");
-        if (onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE) updateOnsets_[onsetsThisUpdate_++] = pulse;
+        if (onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE) {
+            updateOnsetUs_[onsetsThisUpdate_] = currentFrameEndUs_;
+            updateOnsets_[onsetsThisUpdate_++] = pulse;
+        }
     }
 
     // --- Rhythm buffers ---
@@ -1709,6 +1721,7 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
     control_.beatCount = beatCount_;
     control_.plpPulse = patternValueAt(phaseNow) * rhythmPresence;
     control_.onset = lastPulseStrength_;
+    control_.onsetUs = lastPulseStrength_ > 0.0f ? lastPulseUs_ : 0;
 
     // --- Rhythm Strength ---
     // Driven by ACF periodicity strength, present only while hits are.

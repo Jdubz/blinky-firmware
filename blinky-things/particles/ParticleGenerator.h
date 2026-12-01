@@ -9,6 +9,7 @@
 #include "../physics/ForceAdapter.h"
 #include "../physics/BackgroundModel.h"
 #include <Arduino.h>
+#include "../render/RenderClock.h"  // the time this frame is rendered for
 
 /**
  * ParticleGenerator - Base class for particle-based generators
@@ -92,7 +93,7 @@ public:
         // Real frame time (#259). Spawning is edge-triggered, so it runs
         // once per frame; forces and particles integrate the same span in
         // bounded substeps, so a late frame lands where it belongs in time.
-        const float frameDt = frameClock_.tick(millis());
+        const float frameDt = frameClock_.tick(RenderClock::nowUs());
         spawnParticles(FrameTiming::physicsSpan(frameDt));
         const FrameTiming::Steps steps = FrameTiming::physicsSteps(frameDt);
         for (int i = 0; i < steps.count; i++) {

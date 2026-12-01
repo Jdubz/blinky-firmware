@@ -49,6 +49,11 @@ struct Info {
 
     static uint32_t mallocIsr() { return MallocLock_isrAllocCount; }
 
+    // No "cpuLoad" / "taskCpu" / PSRAM fields: the core's FreeRTOS keeps no run-time stats,
+    // and there is no PSRAM.
+    static void sampleCpu() {}
+    template <class P> static void printCpuAndPsram(P&) {}
+
     static uint32_t micDmaOverflows() { return 0; }
     static uint32_t micDmaSamplesLost() { return 0; }
 

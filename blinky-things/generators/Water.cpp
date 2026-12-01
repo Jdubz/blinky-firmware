@@ -9,6 +9,8 @@
 #include "../physics/MatrixForceAdapter.h"
 #include "../physics/LinearForceAdapter.h"
 #include <Arduino.h>
+#include "../render/RenderClock.h"  // the time this frame is rendered for
+#include "../render/HitClock.h"    // HitClock: a hit's response from the hit's own time
 
 Water::Water() : params_(), noiseTime_(0.0f), background_(nullptr) {}
 
@@ -54,7 +56,7 @@ void Water::generate(PixelMatrix& matrix, const AudioControl& audio) {
     // Real time, never clamped (#259): the noise clock takes the whole gap;
     // the ripple wave equation steps at its fixed rate over at most
     // FrameTiming::MAX_PHYSICS_SPAN_S of it.
-    const float dt = waterClock_.tick(millis());
+    const float dt = waterClock_.tick(RenderClock::nowUs());
     const float frames60 = dt * 60.0f;  // "how many 60 fps frames elapsed"
 
     // Beat state for this frame (shared with spawnParticles via the base).
@@ -173,7 +175,8 @@ void Water::generate(PixelMatrix& matrix, const AudioControl& audio) {
             // Clamp before the cast: float->uint8 out of range is undefined
             // behaviour (inputs are 0..1 from AudioTracker, but scripted /
             // amplified AudioControl can exceed that).
-            float gi = s * audio.energy * 200.0f;
+            // From the hit's own time (HitClock): the glow's own decay over the time since it.
+            float gi = s * audio.energy * 200.0f * powf(0.95f, HitClock::since(audio) * 60.0f);
             uint8_t intensity = (uint8_t)(gi < 0.0f ? 0.0f : (gi > 255.0f ? 255.0f : gi));
             glowBuffer_[pos] = max(glowBuffer_[pos], intensity);
             // Spread to neighbors
