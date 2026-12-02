@@ -22,11 +22,13 @@
  *   pwmBuffer_       48 B/LED  the duty pattern EasyDMA reads, plus a 300 us reset tail
  *
  * The transmit task owns pwmBuffer_: when the wire is idle it encodes staged_ and starts the
- * sequence at once, so with an idle wire the frame is on the wire before show() returns.
+ * sequence at once, so with an idle wire the frame is on the wire before show() returns (or,
+ * on the frame clock's hardware start, arms the PPI and the compare starts it).
  * The PWM's SEQEND interrupt marks the wire free and wakes the task. Locks: show() holds the
  * scheduler (not interrupts) while it copies, so the task can't read a half-copied frame;
- * the task and the ISR need none on this single core (the task outranks the loop, the only
- * show() caller, and the ISR writes one flag).
+ * the task and the PWM ISR need none on this single core (the task outranks the loop, the only
+ * show() caller, and that ISR writes one flag). With the hardware start the frame clock's ISR
+ * also records the started frame, under StagedFrameStrip's generation count.
  *
  * Why not a second pattern buffer (render-ahead double buffering): +48 B/LED, which the heap
  * doesn't have (1024 LEDs don't fit even one, see docs), and it buys nothing a 3 B/LED staged
@@ -109,6 +111,7 @@ private:
     static constexpr uint8_t kPpiGroup = 3;
     static bool setupHardwareStart(volatile uint32_t* presentEvent);
     static bool armAll();
+    static void disarmAll();
     bool startedFromIsr() {
         if (!pwm_->EVENTS_SEQSTARTED[0]) return false;
         pwm_->EVENTS_SEQSTARTED[0] = 0;

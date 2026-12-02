@@ -26,7 +26,8 @@
  *     crystal, with no CPU in between, so no interrupt, SoftDevice radio event or task can delay
  *     it (§2). The channel is one-shot (a PPI group the same event disables), so a buffer being
  *     re-encoded is never started. The interrupt that follows only does the bookkeeping
- *     (presented, with the tick's exact time, or late).
+ *     (presented, booked at the compare's tick: the hardware starts the wire then, so
+ *     presentIntervalUs shows the tick grid, not a measured jitter; or late).
  * Without the hardware start (the PPI channels taken), prepare runs at P(n) itself and the
  * transmit task starts the wire, as on the ESP32-S3.
  *
@@ -48,13 +49,13 @@ class PresentClock {
 public:
     static constexpr uint32_t kHz = 60;
     // The render lead, sized as on the ESP32-S3 (its PresentClock.h has the measurements): the
-    // render peak x 1.5 + 1 ms, plus the prepare margin when the wire starts in hardware (the
-    // frame must be staged before the prepare event), within [kLeadMinUs, kLeadMaxUs]. Measured
-    // on the box's nRF52840 at 64 LEDs (2026-12-01): renderMaxUs 5.9 ms.
-    static constexpr uint32_t kLeadStartUs = 10000;
+    // render peak x 1.5 + 1 ms, within [kLeadMinUs, kLeadMaxUs], counted back from the prepare (the
+    // render event is at prepare - lead, so the frame is staged before the prepare event). Measured
+    // on the box's nRF52840 at 64 LEDs (2026-12-01): renderMaxUs 5.9 ms, renderLeadUs 9.7 ms.
+    static constexpr uint32_t kLeadStartUs = 8000;
     static constexpr uint32_t kRenderPeakSeedUs = 6000;
     static constexpr uint32_t kLeadMinUs = 2000;
-    static constexpr uint32_t kLeadMaxUs = 14000;
+    static constexpr uint32_t kLeadMaxUs = 12000;
     // Prepare before the present: the transmit task's wake (a SoftDevice radio event can hold it
     // off) plus the encode (~0.5 ms at 1024 LEDs). A frame not armed by P(n) is late.
     static constexpr uint32_t kPrepareUs = 2000;

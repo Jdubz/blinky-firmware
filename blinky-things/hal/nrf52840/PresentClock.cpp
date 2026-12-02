@@ -115,11 +115,12 @@ void PresentClock::waitRenderSlot() {
     // The lead for the coming slots, from the measured render time (see kLeadStartUs).
     const uint32_t peak = PresentStats::renderPeakUs();
     if (peak) {
-        uint32_t lead = peak + peak / 2 + 1000 + (hw_ ? kPrepareUs : 0);
+        uint32_t lead = peak + peak / 2 + 1000;
         if (lead < kLeadMinUs) lead = kLeadMinUs;
         if (lead > kLeadMaxUs) lead = kLeadMaxUs;
         leadUs_ = lead;
     }
+    const TickType_t before = xTaskGetTickCount();
     if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)) == 0) {
         // The clock stopped: render anyway (a frozen slot time would stop every animation's
         // clock too), and say so once: presents have stopped, the LEDs hold. From millis()
@@ -138,11 +139,27 @@ void PresentClock::waitRenderSlot() {
     uint64_t slotUs = renderSlotUs_;
     const uint64_t nowUs = tickUs(nowTicks());
     taskEXIT_CRITICAL();
-    while (slotUs <= nowUs) {
+    // With the hardware start a slot can't be armed after its prepare: render for one whose prepare
+    // is still ahead.
+    const uint64_t prepUs = hw_ ? kPrepareUs : 0;
+    while (slotUs <= nowUs + prepUs) {
         slotUs += 1000000ULL / kHz;
         pastSlotWakes_++;
     }
+    // millis() is the FreeRTOS tick count in ms, and the 32-bit count wraps every 48.5 days, which
+    // makes millis() jump back. The audio is stamped with millis(), so follow the jump: re-anchor
+    // tick 0 when the two bases part by more than a second (once per wrap; logged).
+    const int64_t drift = static_cast<int64_t>(static_cast<uint64_t>(millis()) * 1000ULL) - static_cast<int64_t>(nowUs);
+    if (drift > 1000000 || drift < -1000000) {
+        t0Us_ = static_cast<uint64_t>(static_cast<int64_t>(t0Us_) + drift);
+        slotUs = static_cast<uint64_t>(static_cast<int64_t>(slotUs) + drift);
+        BLINKY_SERIAL.println(F("[INFO] PresentClock: millis() wrapped; slot times re-anchored to it"));
+    }
     RenderClock::setSlot(slotUs);
+    // The loop is the listener's only way to the CPU (it sits below the loop): a wait that didn't
+    // block (the loop overran its slot, e.g. at a large LED count) gives it a tick, or the listener
+    // would starve, its heartbeat stale, and the watchdog reset the chip. The frame is late already.
+    if (xTaskGetTickCount() == before) vTaskDelay(1);
 }
 
 bool PresentClock::armStillInTime() {
@@ -156,12 +173,22 @@ void PresentClock::onIrq() {
     // Each compare's work when its event fired, or when it's due with no event (arm() pended the
     // interrupt by hand: a compare written within a tick may never fire). Compare 1 only with the
     // hardware start (its event still sets without it: cleared, nothing to do).
+    // A compare neither fired nor due (pended a tick early) is armed again, so it can't be lost:
+    // arm() re-pends it while it's within a tick, until it's due.
     if (hw_) {
-        if (NRF_RTC2->EVENTS_COMPARE[1] || nowTicks() >= armedAt[1]) onPresentCompare();
+        if (NRF_RTC2->EVENTS_COMPARE[1] || nowTicks() >= armedAt[1]) {
+            onPresentCompare();
+        } else {
+            arm(1, armedAt[1]);
+        }
     } else {
         NRF_RTC2->EVENTS_COMPARE[1] = 0;
     }
-    if (NRF_RTC2->EVENTS_COMPARE[0] || nowTicks() >= armedAt[0]) onSlotCompare();
+    if (NRF_RTC2->EVENTS_COMPARE[0] || nowTicks() >= armedAt[0]) {
+        onSlotCompare();
+    } else {
+        arm(0, armedAt[0]);
+    }
 }
 
 void PresentClock::onSlotCompare() {
@@ -221,16 +248,17 @@ void PresentClock::onPresentCompare() {
     NRF_RTC2->EVENTS_COMPARE[1] = 0;
     (void)NRF_RTC2->EVENTS_COMPARE[1];
     const uint64_t now = nowTicks();
-    if (now < armedAt[1]) {  // not due yet (a pend for compare 0 found this flag stale)
+    if (now < armedAt[1]) {  // not due yet: armed again (onIrq), nothing to book
+        arm(1, armedAt[1]);
         return;
     }
     if (hw_ && hw_->presented) hw_->presented(static_cast<uint32_t>(tickUs(presentAt(presentSlot_))));
     presentSlot_++;
     // A present held off past the next slot's: that slot had no compare, so nothing started in
-    // it (an armed frame starts at the next one): late.
+    // it. Not counted here: compare 0's state machine counts every slot it couldn't serve, and
+    // counting here too would count one slot twice.
     uint64_t next = presentAt(presentSlot_);
     while (next <= now + kMinAheadTicks) {
-        PresentStats::lateSlotFromIsr();
         presentSlot_++;
         next = presentAt(presentSlot_);
     }

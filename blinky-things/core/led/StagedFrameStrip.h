@@ -50,10 +50,12 @@
  *   void isrLock() / isrUnlock();                   the done interrupt
  *   void captureStaged();      under serviceLock(), staged_ whole: take the frame onto the wire buffer
  *   int startWire();           start it; 0, or the error the wire refused it with
- * and, only for the hardware start (instantiated only where it's used):
+ * and, for the hardware start (every back end defines them; the ESP32-S3's are stubs, since
+ * txTaskMain instantiates armEncoded() everywhere):
  *   static bool setupHardwareStart(volatile uint32_t* event);   route the clock's event to every strip
  *   static bool armAll();      arm every strip for the coming present, if still in time
  *   bool startedFromIsr();     the present interrupt: did this strip's wire start (and clear it)
+ *   static void disarmAll();   the transmit task: take back an arm the present didn't fire
  * and implements begin() (claims its peripheral, then registerStrip()) and its destructor
  * (stops the wire: dropStaged(), waits, unregisterStrip(); this class frees the frames).
  */
@@ -115,10 +117,18 @@ public:
     uint32_t framesHanded() const override final { return handedSeq_; }
 
     void lastStarted(uint32_t& seq, uint32_t& startMs) const override final {
-        wire().frameLock();  // the task writes the pair; read it whole
-        seq = startedSeq_;
-        startMs = startedMs_;
-        wire().frameUnlock();
+        // The pair is written by the task, or with the hardware start by the present interrupt,
+        // which the frame lock (the scheduler) doesn't hold off: read it under the writers'
+        // generation count (odd while a write is in progress; a reader preempted mid-read retries).
+        for (;;) {
+            wire().frameLock();
+            const uint32_t g1 = startedGen_;
+            seq = startedSeq_;
+            startMs = startedMs_;
+            const uint32_t g2 = startedGen_;
+            wire().frameUnlock();
+            if (g1 == g2 && !(g1 & 1u)) return;
+        }
     }
 
     bool isValid() const { return pixels_ != nullptr && staged_ != nullptr && wire().wireBufferReady(); }
@@ -183,14 +193,29 @@ public:
     /// started, or count the slot late when one was opened and nothing started.
     static void presentedFromIsr(uint32_t startUs) {
         bool started = false;
+        bool missed = false;
         for (uint8_t i = 0; i < MaxStrips; i++) {
             StagedFrameStrip* s = strips_[i];
             if (!s || !s->armed_) continue;
             if (s->wire().startedFromIsr()) {
                 s->armed_ = false;
+                s->startedGen_ = s->startedGen_ + 1;  // odd: lastStarted() retries
                 s->startedSeq_ = s->armedSeq_;
                 s->startedMs_ = millis();
+                s->startedGen_ = s->startedGen_ + 1;
                 started = true;
+            } else {
+                missed = true;  // armed, and this present didn't start it (armed too late)
+            }
+        }
+        if (missed && !started) {
+            // The group may still be enabled and would start this (now stale) frame at the next
+            // present. The interrupt can't call the SoftDevice: the transmit task disarms it.
+            disarmRequested_ = true;
+            if (txTask_) {
+                BaseType_t woken = pdFALSE;
+                vTaskNotifyGiveFromISR(txTask_, &woken);
+                portYIELD_FROM_ISR(woken);
             }
         }
         if (started) {
@@ -379,6 +404,8 @@ protected:
     volatile bool encoded_ = false;
     volatile bool armed_ = false;
     volatile uint32_t armedSeq_ = 0;
+    uint32_t liftedSeq_ = 0;              // the staged frame the late layer last lifted (task)
+    volatile uint32_t startedGen_ = 0;    // odd while startedSeq_/startedMs_ are being written
 
 private:
     Wire& wire() { return *static_cast<Wire*>(this); }
@@ -387,6 +414,7 @@ private:
     static void txTaskMain(void*) {
         for (;;) {
             ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  // show() or a finished frame
+            if (disarmRequested_) disarmMissed();
             // The late layer's lift, asked once per wake (before any lock: it reads the audio
             // side's shared words) and given to every strand alike: asked per strand, an onset
             // published between two strands would lift one and not the other (a torn frame),
@@ -403,6 +431,27 @@ private:
                 if (s) s->serviceFromTask(lift);
             }
             if (hwStart_) armEncoded();
+        }
+    }
+
+    // Transmit task, hardware start: an arm the present didn't fire (enabled after its compare).
+    // Disarm the group and give the frames back to staged_, so the next prepare encodes the newest
+    // instead of the stale one starting a slot late.
+    static void disarmMissed() {
+        disarmRequested_ = false;
+        Wire::disarmAll();
+        for (uint8_t i = 0; i < MaxStrips; i++) {
+            StagedFrameStrip* s = strips_[i];
+            if (!s || !s->armed_) continue;
+            s->wire().serviceLock();
+            if (!s->wire().startedFromIsr()) {
+                s->armed_ = false;
+                s->onWire_ = false;
+                s->stagedFresh_ = true;  // staged_ still holds this frame, or a newer one
+            } else {
+                s->armed_ = false;       // it did start after all: its SEQEND will free the wire
+            }
+            s->wire().serviceUnlock();
         }
     }
 
@@ -441,7 +490,11 @@ private:
             return;
         }
         slotOpen_ = false;
-        if (lift > 0.0f) liftStaged(lift);
+        // Once per frame: a frame put back after a failed arm is already lifted.
+        if (lift > 0.0f && liftedSeq_ != stagedSeq_) {
+            liftStaged(lift);
+            liftedSeq_ = stagedSeq_;
+        }
         wire().captureStaged();
         stagedFresh_ = false;
         if (hwStart_ && clocked_) {
@@ -453,8 +506,10 @@ private:
             wire().serviceUnlock();
             return;
         }
+        startedGen_ = startedGen_ + 1;
         startedSeq_ = stagedSeq_;
         startedMs_ = millis();
+        startedGen_ = startedGen_ + 1;
         onWire_ = true;  // before the wire starts: its done interrupt clears it
         wire().serviceUnlock();
         const int err = wire().startWire();
@@ -509,6 +564,7 @@ private:
     static volatile bool clocked_;
     static volatile bool hwStart_;      // the clock starts the wire (PPI): arm, don't start
     static volatile bool slotPending_;  // hardware start: a slot opened, its present not yet seen
+    static volatile bool disarmRequested_;  // hardware start: the present found an arm it didn't fire
     static LateLayer volatile lateLayer_;
     static TaskHandle_t txTask_;
     static volatile uint32_t txErrors_;
@@ -524,6 +580,8 @@ template <class W, uint8_t N>
 volatile bool StagedFrameStrip<W, N>::hwStart_ = false;
 template <class W, uint8_t N>
 volatile bool StagedFrameStrip<W, N>::slotPending_ = false;
+template <class W, uint8_t N>
+volatile bool StagedFrameStrip<W, N>::disarmRequested_ = false;
 template <class W, uint8_t N>
 typename StagedFrameStrip<W, N>::LateLayer volatile StagedFrameStrip<W, N>::lateLayer_ = nullptr;
 template <class W, uint8_t N>

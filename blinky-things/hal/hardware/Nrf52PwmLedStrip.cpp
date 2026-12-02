@@ -239,9 +239,32 @@ bool Nrf52PwmLedStrip::setupHardwareStart(volatile uint32_t* presentEvent) {
 // the compare stays armed and starts at the next slot (one late slot, counted).
 bool Nrf52PwmLedStrip::armAll() {
     if (!nrf52840::PresentClock::armStillInTime()) return false;
-    if (sdEnabled()) return sd_ppi_group_task_enable(kPpiGroup) == NRF_SUCCESS;
-    NRF_PPI->TASKS_CHG[kPpiGroup].EN = 1;
-    return true;
+    const bool sd = sdEnabled();
+    if (sd) {
+        if (sd_ppi_group_task_enable(kPpiGroup) != NRF_SUCCESS) return false;
+    } else {
+        NRF_PPI->TASKS_CHG[kPpiGroup].EN = 1;
+    }
+    // The check and the enable aren't atomic: a SoftDevice event between them can push the enable
+    // past the compare, and the stale frame would start a slot late. Still in time: armed. Not, and
+    // nothing started: take it back (the frame returns to staged_ for the next slot).
+    if (nrf52840::PresentClock::armStillInTime()) return true;
+    bool anyStarted = false;
+    for (uint8_t i = 0; i < PWM_COUNT; i++) {
+        Nrf52PwmLedStrip* s = static_cast<Nrf52PwmLedStrip*>(stripAt(i));
+        if (s && s->pwm_->EVENTS_SEQSTARTED[0]) anyStarted = true;
+    }
+    if (anyStarted) return true;  // the compare fired with the group on: it did start
+    disarmAll();
+    return false;
+}
+
+void Nrf52PwmLedStrip::disarmAll() {
+    if (sdEnabled()) {
+        sd_ppi_group_task_disable(kPpiGroup);
+    } else {
+        NRF_PPI->TASKS_CHG[kPpiGroup].DIS = 1;
+    }
 }
 
 int8_t Nrf52PwmLedStrip::findFreePwm() {
