@@ -30,6 +30,9 @@ concurrency:
 
 jobs:
   kit:
+    # Only what staging carries: a dispatch from another branch would publish an unmerged
+    # bootloader under a permanent tag, and point the box's SWD restore at it.
+    if: github.ref == 'refs/heads/staging'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -37,27 +40,48 @@ jobs:
         run: git submodule update --init bootloader/src
       - name: Build the kit
         run: python3 tools/bootloader_kit.py kit
-      - name: Publish it (once per version)
+      - name: Publish it (once per version), and point bootloader-kit-current at it
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version=$(python3 -c 'import json; print(json.load(open("kit/bootloader-kit.json"))["version"])')
           tag="bootloader-${version}"
+          # The bytes that matter: the two hex files' sha256 (the JSON's layout can change with the
+          # tooling without changing what gets flashed).
+          shas() { python3 -c 'import json,sys; f=json.load(open(sys.argv[1]))["files"]; print(f["softdevice"]["sha256"], f["bootloader"]["sha256"])' "$1"; }
           if gh release view "$tag" >/dev/null 2>&1; then
+            draft=$(gh release view "$tag" --json isDraft -q .isDraft)
+            names=$(gh release view "$tag" --json assets -q '[.assets[].name] | sort | join(" ")')
+            want=$(cd kit && ls | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')
+            if [ "$draft" = "true" ] || [ "$names" != "$want" ]; then
+              echo "::error::$tag exists but is a draft or incomplete (assets: $names; want: $want). Delete it by hand and rerun."
+              exit 1
+            fi
             mkdir -p published
             gh release download "$tag" --pattern bootloader-kit.json --dir published
-            if cmp -s kit/bootloader-kit.json published/bootloader-kit.json; then
-              echo "$tag is already published with the same files"
-              exit 0
+            if [ "$(shas kit/bootloader-kit.json)" != "$(shas published/bootloader-kit.json)" ]; then
+              echo "::error::$tag is published with different bootloader bytes. A bootloader version is never re-released: build a new version."
+              exit 1
             fi
-            echo "::error::$tag is published with different files. A bootloader version is never re-released: build a new version."
-            diff kit/bootloader-kit.json published/bootloader-kit.json || true
-            exit 1
+            echo "$tag is already published with the same bootloader"
+          else
+            gh release create "$tag" kit/* \
+              --target "$GITHUB_SHA" \
+              --prerelease --latest=false \
+              --title "Bootloader kit ${version}" \
+              --notes "The fleet bootloader ${version} for an SWD restore (tools/bootloader_kit.py): the SoftDevice hex, the bootloader hex and bootloader-kit.json with their sha256. Not firmware: firmware releases are \`b<N>\`."
+            echo "published $tag"
           fi
-          gh release create "$tag" kit/* \
-            --target "$GITHUB_SHA" \
-            --prerelease --latest=false \
-            --title "Bootloader kit ${version}" \
-            --notes "The fleet bootloader ${version} for an SWD restore (tools/bootloader_kit.py): the SoftDevice hex, the bootloader hex and bootloader-kit.json with their sha256. Not firmware: firmware releases are \`b<N>\`."
-          echo "published $tag"
+          # The pointer: the kit staging's bootloader is, which the box's SWD restore takes (not the
+          # highest version: a bootloader reverted on staging must take the box back with it).
+          printf '{"tag": "%s"}\n' "$tag" > current.json
+          if gh release view bootloader-kit-current >/dev/null 2>&1; then
+            gh release upload bootloader-kit-current current.json --clobber
+          else
+            gh release create bootloader-kit-current current.json \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Bootloader kit: current" \
+              --notes "Names the bootloader kit release that staging's bootloader is (current.json). Updated by bootloader-kit.yml."
+          fi
+          echo "bootloader-kit-current -> $tag"
