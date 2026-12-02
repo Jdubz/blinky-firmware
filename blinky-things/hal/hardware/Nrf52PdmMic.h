@@ -4,6 +4,7 @@
 #ifdef BLINKY_PLATFORM_NRF52840
 
 #include "../interfaces/IPdmMic.h"
+#include <Arduino.h>  // FreeRTOS (TaskHandle_t): the listener task's wait
 
 // NOTE: PDM.h is NOT included here to avoid pinDefinitions.h redefinition
 // bug in Seeeduino mbed platform. Implementation is in Nrf52PdmMic.cpp.
@@ -28,6 +29,17 @@ public:
     // differentiating properties are overridden here.
     bool  hasHardwareGain() const override { return true; }
     float getGainStepDb()   const override { return 0.5f; }
+
+    // The listener task's wait (core/audio/AudioListener, a task below the loop on this chip):
+    // the PDM library delivers 256-sample blocks (16 ms at 16 kHz), one analysis frame, from its
+    // interrupt; the callback onReceive() was given runs first, then the waiting task is woken.
+    bool supportsWaitForData() const override { return true; }
+    bool waitForData(uint32_t timeoutMs) override;
+
+private:
+    static void onPdmBlock();              // the PDM interrupt's callback (the library's)
+    static ReceiveCallback userCallback_;  // the one onReceive() was given (AdaptiveMic's)
+    static volatile TaskHandle_t waiter_;  // the task blocked in waitForData() (the listener)
 };
 
 #endif // BLINKY_PLATFORM_NRF52840

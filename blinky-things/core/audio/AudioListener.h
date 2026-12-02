@@ -27,13 +27,15 @@
  *   3. the result to the renderer through the AudioBus;
  *   4. the per-onset and per-frame debug lines (TRANSIENT, the NN stream), through SerialOut.
  *
- * Inline (Mode::InlineInLoop: the nRF52840, and the ESP32-S3's single-core profile) loop()
- * calls step() where it called AudioTracker::update(), and read() is the tracker's own
- * AudioControl by reference: the same work in the same order as before the split.
- * As a task (Mode::Task: the ESP32-S3's dual-core profile, BLINKY_AUDIO_MODE=Task) the
- * listener task (`audio` in core/rt/TaskTable.h: pinned to BLINKY_CORE_AUDIO, priority above
- * every application task and below ESP-IDF's and NimBLE's) calls step() on its own core, then
- * blocks until the mic delivers its next DMA buffer (IPdmMic::waitForData). On the ESP32-S3 a
+ * Inline (Mode::InlineInLoop: the ESP32-S3's single-core profile) loop() calls step() where it
+ * called AudioTracker::update(), and read() is the tracker's own AudioControl by reference: the
+ * same work in the same order as before the split.
+ * As a task (Mode::Task) the listener task (`audio` in core/rt/TaskTable.h) calls step(), then
+ * blocks until the mic delivers its next block (IPdmMic::waitForData):
+ *   - ESP32-S3 dual-core profile (BLINKY_AUDIO_MODE=Task): pinned to BLINKY_CORE_AUDIO, priority
+ *     above every application task and below ESP-IDF's and NimBLE's, on a core of its own;
+ *   - nRF52840: on the one core, BELOW the loop, so the renderer woken by the 60 fps frame clock
+ *     preempts it (hal/nrf52840/TaskHal.h); the PDM library's 256-sample block wakes it. On the ESP32-S3 a
  * DMA buffer is exactly one analysis frame, so the listener steps the moment a frame is whole
  * (it used to poll every 4 ms against 240-sample buffers: up to 18 ms late). The core's idle
  * task runs while it waits. A wait that times out (kWaitTimeoutMs: no DMA buffer, the mic has
@@ -354,11 +356,17 @@ private:
     // is logged: it is rare, and it means the listener is shedding work (or stopped).
     void governStep(uint32_t costUs) {
         const uint32_t fft = static_cast<uint32_t>(SpectralConstants::FFT_SIZE);
-        // Backlog only as a task: inline (the nRF52840) the samples wait behind the loop's
-        // render and saves, not the listener's work, and shedding audio work wouldn't help.
+        // Backlog only as a task: inline (the ESP32-S3's single-core profile) the samples wait
+        // behind the loop's render and saves, not the listener's work, and shedding audio work
+        // wouldn't help.
         const uint32_t backlog = Concurrent ? (tracker_->getPendingAtStart() + fft - 1) / fft : 1;
         const LoadGovernor::Level before = gov_.level();
-        gov_.noteStep(costUs, static_cast<uint32_t>(tracker_->getFramesThisUpdate()), backlog);
+        // Where the listener shares its core with the renderer (the nRF52840: a task below the
+        // loop), a step's wall time includes the renderer's and the SoftDevice's, so it can't say
+        // whether the listener keeps up: only the backlog can, and the governor sheds on that
+        // alone (cost 0: never "hot", and it lowers once the backlog is gone).
+        const uint32_t cost = platform::TaskHal::kListenerOwnsCore ? costUs : 0u;
+        gov_.noteStep(cost, static_cast<uint32_t>(tracker_->getFramesThisUpdate()), backlog);
         if (gov_.level() != before) {
             static const char* const kNames[LoadGovernor::kLevels] = {
                 "full", "NN on every other frame", "+ tempo decisions halved", "shedding all NN work, yielding"};

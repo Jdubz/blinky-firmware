@@ -56,9 +56,9 @@
 #include "audio/FakeAudio.h"                 // Synthetic audio for visual design/debug
 #include "audio/AudioTracker.h"              // Simplified ACF+Comb+PLL tracker (v74)
 #include "core/audio/AudioListener.h"        // The audio side: settings mailbox, update, AudioBus
+#include "hal/PresentClock.h"                 // The 60 fps hardware frame clock (GPTimer / RTC2)
 #ifdef BLINKY_PLATFORM_ESP32S3
 #include "hal/esp32s3/LoopTick.h"            // The loop's sleep: until its own core's next tick
-#include "hal/esp32s3/PresentClock.h"        // The 60 fps hardware frame clock
 #endif
 
 // Runtime Device Configuration (v28+)
@@ -126,7 +126,6 @@ bool edgeFrameArmed = false;   // a test-pattern edge waits for its frame to sta
 uint32_t edgeFrameSeq = 0;     // that frame's ILedStrip sequence number
 void stampStartedEdge();
 
-#ifdef BLINKY_PLATFORM_ESP32S3
 // The late hit layer's question, from the LED transmit task at each present: the newest hit the
 // body hasn't drawn, as a lift (render/HitLayer.h). 0: none.
 float hitLayerLift() {
@@ -139,7 +138,6 @@ float hitLayerLift() {
   if (!audioListener().lateHit(strength, hitUs)) return 0.0f;
   return HitLayer::liftFor(strength, hitUs, micros());
 }
-#endif
 
 void renderFrame() {
   // Generate -> Effect -> Render -> Display pipeline
@@ -714,23 +712,24 @@ void setup() {
   // With audio as a task (the ESP32-S3's dual-core profile): the listener starts now, on its
   // core, at the end of setup(). Inline: nothing to start.
   if (audioController) audioListener().startTask();
-#ifdef BLINKY_PLATFORM_ESP32S3
-  // The 60 fps frame clock (hal/esp32s3/PresentClock.h; owner, 2026-11-30: exactly 60 fps):
-  // the loop renders each slot's frame at the clock's render event and the LED driver starts it
-  // at the present event. Only with LEDs to present (a device in safe mode free-runs). Without
-  // it the loop sleeps until its core's next tick (hal/esp32s3/LoopTick.h), as before.
+  // The 60 fps frame clock (hal/PresentClock.h; owner, 2026-11-30: exactly 60 fps): the loop
+  // renders each slot's frame at the clock's render event and the LED driver starts it at the
+  // present event. Only with LEDs to present (a device in safe mode free-runs). Without it the
+  // loop sleeps until its core's next tick on the ESP32-S3 (hal/esp32s3/LoopTick.h), or one
+  // slot's time on the nRF52840 (its listener runs below the loop and needs the rest).
   bool frameClock = false;
   if (validDeviceConfig && leds) {
     PlatformLedStrip::setClocked(true);
-    frameClock = esp32s3::PresentClock::begin(&PlatformLedStrip::presentFromIsr);
+    frameClock = platform::PresentClock::begin(&PlatformLedStrip::presentFromIsr);
     // The late hit layer (render/HitLayer.h): a hit decided after this slot's body was rendered
     // still flashes in it, lifted at the present event.
     if (frameClock) PlatformLedStrip::setLateLayer(&hitLayerLift);
     if (!frameClock) {
       PlatformLedStrip::setClocked(false);
-      BLINKY_SERIAL.println(F("[ERROR] PresentClock: no hardware timer: the loop free-runs on the tick, frames not paced at 60 fps"));
+      BLINKY_SERIAL.println(F("[ERROR] PresentClock: no hardware frame clock: the loop free-runs, frames not paced at 60 fps"));
     }
   }
+#ifdef BLINKY_PLATFORM_ESP32S3
   if (!frameClock && !esp32s3::LoopTick::begin()) {
     BLINKY_SERIAL.println(F("[ERROR] LoopTick: no tick-hook slot on the loop's core: the loop sleeps with vTaskDelay(1), frames 1-2 ms"));
   }
@@ -840,7 +839,8 @@ void loop() {
 
   // The audio listener's step: the console's audio changes, the tracker's update (mic +
   // rhythm tracking), the result to the renderer, the TRANSIENT / NN debug lines. Inline
-  // here; with audio as a task (the ESP32-S3's dual-core profile) its own task does this.
+  // here (the ESP32-S3's single-core profile); as a task (the nRF52840, below the loop; the
+  // ESP32-S3's dual-core profile, on its own core) the listener task does this.
   if (Listener::kStepsInLoop && audioController) {
     audioListener().step(dt);
   }
@@ -849,19 +849,18 @@ void loop() {
   recordStream.onLoop();
 #endif
 
-  // The loop's yield. On the ESP32-S3: until the loop core's next tick (vTaskDelay(1) there
-  // waits for core 0's tick: hal/esp32s3/LoopTick.h). On the nRF52840 it comes after the
-  // render instead (below): a hit the audio step just decided reaches the LEDs in this same
-  // pass, not ~1 ms later (the onset latency budget, `json listener` toRenderUs: 1.2 ms mean).
-#ifdef BLINKY_PLATFORM_ESP32S3
-  // On the frame clock: until the next slot's render event (it sets RenderClock to the slot's
-  // presentation time). Otherwise until the loop core's next tick.
-  if (esp32s3::PresentClock::active()) {
-    esp32s3::PresentClock::waitRenderSlot();
+  // The loop's wait. On the frame clock: until the next slot's render event (it sets RenderClock to the slot's
+  // presentation time). Otherwise until the loop core's next tick (ESP32-S3), or one slot's
+  // time (nRF52840: the listener runs below the loop and needs the CPU the loop leaves).
+  if (platform::PresentClock::active()) {
+    platform::PresentClock::waitRenderSlot();
   } else {
+#ifdef BLINKY_PLATFORM_ESP32S3
     esp32s3::LoopTick::wait();
-  }
+#else
+    vTaskDelay(pdMS_TO_TICKS(16));
 #endif
+  }
 
   // Advance fake audio clock when enabled
   fakeAudio.update(dt);
@@ -914,11 +913,6 @@ void loop() {
     }
   }
 
-#ifndef BLINKY_PLATFORM_ESP32S3
-  // Yield to the BLE and other tasks once a pass, after the audio step and the render (see
-  // the ESP32-S3's wait above): the same one-tick yield as before, later in the pass.
-  vTaskDelay(1);
-#endif
 
   // Handle serial commands via SerialConsole (always active)
   if (console) {
