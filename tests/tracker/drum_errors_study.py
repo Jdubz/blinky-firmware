@@ -89,11 +89,28 @@ def match(ref: np.ndarray, est: np.ndarray, tol: float) -> tuple[np.ndarray, np.
     return rm, em
 
 
+def det_features(frames: np.ndarray, t_det: np.ndarray) -> list[list[float]]:
+    """Per detection (harness clock), the frame dump's row nearest in time, FEATURE_COLS only."""
+    ft = frames["t"].astype(float)
+    if ft.max() > 1e4:  # the dump's clock in ms
+        ft = ft / 1000.0
+    cols = [c for c in frames.dtype.names if c not in ("t",)]
+    global FEATURE_COLS
+    FEATURE_COLS = cols
+    idx = np.clip(np.searchsorted(ft, t_det), 0, len(ft) - 1)
+    return [[round(float(frames[c][i]), 5) for c in cols] for i in idx]
+
+
+FEATURE_COLS: list[str] = []
+
+
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
-    rows = run_harness(exe, pcm, tmpd / f"{stem}.csv", fps, 0.25, 1)
+    ff = tmpd / f"{stem}_frames.csv"
+    rows = run_harness(exe, pcm, tmpd / f"{stem}.csv", fps, 0.25, 1, [f"--frame-features={ff}"])
+    frames = np.genfromtxt(ff, delimiter=",", names=True)
     det, strength = edges(rows)
     end = float(rows["t_ms"][-1] / 1000.0)
     sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
@@ -152,6 +169,9 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             # Every detection (label clock), its onset strength and whether it matched a drum hit, and
             # every hit: enough to score any re-decision of these detections offline.
             "det": [[round(float(t), 4), round(float(v), 4), bool(m)] for t, v, m in zip(det, strength, dm)],
+            # The detector's own features at each detection's frame (the harness's --frame-features dump):
+            # what a firmware verifier could use. Columns: FEATURE_COLS.
+            "det_features": det_features(frames, det + lag),
             "hit_times": [round(float(t), 4) for t in hits]}
 
 
@@ -193,7 +213,8 @@ def main() -> int:
     text = "\n".join(lines)
     print("\n" + text)
     if a.json:
-        a.json.write_text(json.dumps({"tracks": rows, "misses": dict(tot_m), "false": dict(tot_f)}, indent=1))
+        a.json.write_text(json.dumps({"tracks": rows, "misses": dict(tot_m), "false": dict(tot_f),
+                                      "feature_cols": FEATURE_COLS}, indent=1))
     import os
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
