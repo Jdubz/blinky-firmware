@@ -81,7 +81,7 @@ struct RtosWait {
 
 // Names only a platform with a listener task has (platform::Watchdog::watchCurrentTask(), a
 // Task row for "audio"), reached through this template so they depend on Concurrent: an
-// inline build (the nRF52840) never looks them up. (Not in a namespace `detail`: ArduinoJson
+// inline build (the ESP32-S3's single-core profile) never looks them up. (Not in a namespace `detail`: ArduinoJson
 // pulls its own into the global scope, and the name would be ambiguous.)
 template <bool Concurrent>
 struct AudioListenerTaskNames {
@@ -93,7 +93,7 @@ struct AudioListenerTaskNames {
 // (platform::TaskHal::Spinlock, the ESP32-S3's portMUX) when the listener is a task on the
 // other core; inline both are one task and it is empty (an empty base: no storage, so the
 // inline listener is laid out as before). Hal keeps the name dependent, so an inline build
-// (the nRF52840, which has no Spinlock) never looks it up.
+// (the ESP32-S3's single-core profile) never looks it up.
 template <bool Concurrent, typename Hal = platform::TaskHal>
 struct AudioListenerStatLock : Hal::Spinlock {};
 template <typename Hal>
