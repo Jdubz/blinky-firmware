@@ -73,13 +73,24 @@ struct BootRegs {
     static void confirmApp() {}
 
     static void clearHandshake() {
-        uint8_t const cur = NRF_POWER->GPREGRET;
+        uint8_t sd_en = 0;
+        sd_softdevice_is_enabled(&sd_en);
+        uint32_t cur = 0;
+        if (sd_en) {
+            sd_power_gpregret_get(0, &cur);  // the SoftDevice owns POWER while it runs
+        } else {
+            cur = NRF_POWER->GPREGRET;
+        }
         if ((cur & 0xF0) == 0x10) {
-            NRF_POWER->GPREGRET = 0;
+            if (sd_en) {
+                sd_power_gpregret_clr(0, 0xFF);
+            } else {
+                NRF_POWER->GPREGRET = 0;
+            }
             __DSB();
             __ISB();
             char line[64];  // one write: at 60 s, from the loop (#23)
-            snprintf(line, sizeof(line), "[BOOT] Cleared BL boot-attempt counter (was 0x%X)", cur);
+            snprintf(line, sizeof(line), "[BOOT] Cleared BL boot-attempt counter (was 0x%X)", static_cast<unsigned>(cur));
             SerialLine::write(BLINKY_SERIAL, line);
         }
     }

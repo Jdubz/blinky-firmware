@@ -26,9 +26,9 @@
  *          kAudioMode: a task on the nRF52840, below the loop (the renderer, on the 60 fps frame
  *          clock, preempts it: hal/nrf52840/TaskHal.h), and the target's BLINKY_AUDIO_MODE on the
  *          ESP32-S3. The S3's 8 KB is its loop task's stack (CONFIG_ARDUINO_LOOP_STACK_SIZE),
- *          where the tracker ran. The nRF52840's 5 KB: the loop task ran the tracker, the render
- *          and the console with 1348 B to spare (json info loopStackFree, 2026-12-01), and its
- *          heap has ~24 KB free; `json listener` reports the stack's high-water mark to tune it.
+ *          where the tracker ran. The nRF52840's 4 KB: the listener used 2.9 KB of a first 5 KB on the
+ *          box (json listener stackFree 2180, 2026-12-01), and every KB of heap is ~14 LEDs of
+ *          the LED budget (~71 B/LED); `json listener` reports the high-water mark.
  */
 
 namespace rt {
@@ -42,7 +42,7 @@ constexpr TaskSpec kTasks[] = {
     {TaskId::ConfigWriter, "cfgw",  {4096, 4096},    Prio::Background, CoreRole::Any,    Mode::Task},
     {TaskId::CrashClear,   "rfcc",  {4096, 4096},    Prio::Background, CoreRole::Any,    Mode::Task},
     {TaskId::Record,       "rec",   {3072, 0},       Prio::Loop,       CoreRole::Any,    Mode::Task},
-    {TaskId::Audio,        "audio", {5120, 8192},    Prio::Listener,   CoreRole::Audio,  platform::TaskHal::kAudioMode},
+    {TaskId::Audio,        "audio", {4096, 8192},    Prio::Listener,   CoreRole::Audio,  platform::TaskHal::kAudioMode},
 };
 
 constexpr size_t kTaskCount = sizeof(kTasks) / sizeof(kTasks[0]);
