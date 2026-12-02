@@ -1,4 +1,9 @@
 #include "Nrf52PwmLedStrip.h"
+extern "C" {
+#include <nrf_sdm.h>  // sd_softdevice_is_enabled
+#include <nrf_soc.h>  // sd_ppi_*: the PPI belongs to the SoftDevice while it's enabled
+}
+#include "../nrf52840/PresentClock.h"  // armStillInTime(): the hardware start's deadline
 
 #ifdef BLINKY_PLATFORM_NRF52840
 
@@ -162,6 +167,80 @@ void Nrf52PwmLedStrip::captureStaged() {
         out += 4;
     }
     // The reset tail after the data was written once at construction and never changes.
+}
+
+// ---------------------------------------------------------------------------
+// Hardware start (PPI): the frame clock's compare starts the wire
+// ---------------------------------------------------------------------------
+
+namespace {
+bool sdEnabled() {
+    uint8_t en = 0;
+    sd_softdevice_is_enabled(&en);
+    return en != 0;
+}
+}  // namespace
+
+bool Nrf52PwmLedStrip::setupHardwareStart(volatile uint32_t* presentEvent) {
+    uint32_t strips = 0;  // the strip channels, one per begun strip (its PWM instance)
+    for (uint8_t i = 0; i < PWM_COUNT; i++) {
+        if (stripAt(i)) strips |= 1u << (kPpiFirstChannel + i);
+    }
+    if (!strips || !presentEvent) return false;
+    const uint32_t ours = strips | (1u << kPpiDisableChannel);
+    const bool sd = sdEnabled();
+    // Refuse channels or a group anything else already uses.
+    uint32_t enabled = 0, group = 0;
+    if (sd) {
+        if (sd_ppi_channel_enable_get(&enabled) != NRF_SUCCESS ||
+            sd_ppi_group_get(kPpiGroup, &group) != NRF_SUCCESS) return false;
+    } else {
+        enabled = NRF_PPI->CHEN;
+        group = NRF_PPI->CHG[kPpiGroup];
+    }
+    if ((enabled & ours) || group) return false;
+    for (uint8_t i = 0; i < PWM_COUNT; i++) {
+        Nrf52PwmLedStrip* s = static_cast<Nrf52PwmLedStrip*>(stripAt(i));
+        if (!s) continue;
+        const uint8_t ch = kPpiFirstChannel + i;
+        // The sequence the PPI starts: set once, never changes (startWire() writes the same).
+        s->pwm_->SEQ[0].PTR = (uint32_t)s->pwmBuffer_;
+        s->pwm_->SEQ[0].CNT = s->pwmBufferLen_;
+        s->pwm_->EVENTS_SEQSTARTED[0] = 0;
+        if (sd) {
+            if (sd_ppi_channel_assign(ch, presentEvent, &s->pwm_->TASKS_SEQSTART[0]) != NRF_SUCCESS) return false;
+        } else {
+            NRF_PPI->CH[ch].EEP = (uint32_t)presentEvent;
+            NRF_PPI->CH[ch].TEP = (uint32_t)&s->pwm_->TASKS_SEQSTART[0];
+        }
+    }
+    if (sd) {
+        if (sd_ppi_channel_assign(kPpiDisableChannel, presentEvent,
+                                  &NRF_PPI->TASKS_CHG[kPpiGroup].DIS) != NRF_SUCCESS ||
+            sd_ppi_group_assign(kPpiGroup, strips) != NRF_SUCCESS ||
+            sd_ppi_group_task_disable(kPpiGroup) != NRF_SUCCESS ||
+            sd_ppi_channel_enable_set(1u << kPpiDisableChannel) != NRF_SUCCESS) return false;
+    } else {
+        NRF_PPI->CH[kPpiDisableChannel].EEP = (uint32_t)presentEvent;
+        NRF_PPI->CH[kPpiDisableChannel].TEP = (uint32_t)&NRF_PPI->TASKS_CHG[kPpiGroup].DIS;
+        NRF_PPI->CHG[kPpiGroup] = strips;
+        NRF_PPI->TASKS_CHG[kPpiGroup].DIS = 1;
+        NRF_PPI->CHENSET = 1u << kPpiDisableChannel;
+    }
+    BLINKY_SERIAL.print(F("[INFO] Nrf52PwmLedStrip: the frame clock starts the wire (PPI channels 0x"));
+    BLINKY_SERIAL.print(ours, HEX);
+    BLINKY_SERIAL.println(F(")"));
+    return true;
+}
+
+// The transmit task: arm every strip for the coming present (the group's ENABLE), if it is still
+// ahead. The deadline check and the enable aren't atomic: an enable a SoftDevice event pushes past
+// the compare stays armed and starts at the next slot (one late slot, counted).
+bool Nrf52PwmLedStrip::armAll() {
+    if (!nrf52840::PresentClock::armStillInTime()) return false;
+    if (sdEnabled()) return sd_ppi_group_task_enable(kPpiGroup) == NRF_SUCCESS;
+    NRF_PPI->TASKS_CHG[kPpiGroup].EN = 1;
+    return true;
 }
 
 int8_t Nrf52PwmLedStrip::findFreePwm() {

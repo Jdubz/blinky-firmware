@@ -720,7 +720,15 @@ void setup() {
   bool frameClock = false;
   if (validDeviceConfig && leds) {
     PlatformLedStrip::setClocked(true);
+#ifdef BLINKY_PLATFORM_NRF52840
+    // The wire started by the clock's compare through the PPI (hal/nrf52840/PresentClock.h):
+    // without free PPI channels it falls back to the transmit task starting it, as on the S3.
+    static const nrf52840::PresentClock::HardwareStart hwStart = {
+        &PlatformLedStrip::enableHardwareStart, &PlatformLedStrip::presentedFromIsr};
+    frameClock = platform::PresentClock::begin(&PlatformLedStrip::presentFromIsr, &hwStart);
+#else
     frameClock = platform::PresentClock::begin(&PlatformLedStrip::presentFromIsr);
+#endif
     // The late hit layer (render/HitLayer.h): a hit decided after this slot's body was rendered
     // still flashes in it, lifted at the present event.
     if (frameClock) PlatformLedStrip::setLateLayer(&hitLayerLift);

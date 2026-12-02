@@ -30,6 +30,11 @@
  *     and an idle wire, so a multi-strip fixture never shows a torn frame; otherwise no strip
  *     starts, the LEDs keep the last frame and the slot is counted late (PresentStats). A frame
  *     staged after its slot waits for the next one: frames are never shown faster to catch up.
+ *   - With the hardware start too (the nRF52840, whose PPI lets the clock's
+ *     compare start the PWM itself; enableHardwareStart()) the present event comes ~2 ms early as a prepare: the task
+ *     encodes every strip and arms the wire (Wire::armAll) if the slot's present is still ahead,
+ *     the hardware starts it on the tick, and presentedFromIsr() does the bookkeeping. A frame not
+ *     armed in time goes back to staged_ for the next slot; the slot is counted late.
  *   - Frame sequence numbers (framesHanded(), lastStarted()), NEO_* color order, the
  *     Adafruit brightness convention, the strip registry, the transmit-task stack figure
  *     and transmit failures (a frame the wire refused: counted on the task, logged by
@@ -45,6 +50,10 @@
  *   void isrLock() / isrUnlock();                   the done interrupt
  *   void captureStaged();      under serviceLock(), staged_ whole: take the frame onto the wire buffer
  *   int startWire();           start it; 0, or the error the wire refused it with
+ * and, only for the hardware start (instantiated only where it's used):
+ *   static bool setupHardwareStart(volatile uint32_t* event);   route the clock's event to every strip
+ *   static bool armAll();      arm every strip for the coming present, if still in time
+ *   bool startedFromIsr();     the present interrupt: did this strip's wire start (and clear it)
  * and implements begin() (claims its peripheral, then registerStrip()) and its destructor
  * (stops the wire: dropStaged(), waits, unregisterStrip(); this class frees the frames).
  */
@@ -154,9 +163,46 @@ public:
             s->slotOpen_ = true;
             s->wire().isrUnlock();
         }
+        if (hwStart_) slotPending_ = true;  // presentedFromIsr() counts it late if nothing starts
         BaseType_t woken = pdFALSE;
         if (txTask_) vTaskNotifyGiveFromISR(txTask_, &woken);
         return woken;
+    }
+
+    /// The hardware start (the nRF52840's PPI): route the clock's present event to every strip's
+    /// wire. On success the task arms instead of starting, and the clock calls presentedFromIsr().
+    /// (Named apart from the back end's setupHardwareStart(), which this calls: the derived
+    /// name would hide it.)
+    static bool enableHardwareStart(volatile uint32_t* presentEvent) {
+        if (!Wire::setupHardwareStart(presentEvent)) return false;
+        hwStart_ = true;
+        return true;
+    }
+
+    /// The present interrupt, after the hardware started the armed strips at startUs: record what
+    /// started, or count the slot late when one was opened and nothing started.
+    static void presentedFromIsr(uint32_t startUs) {
+        bool started = false;
+        for (uint8_t i = 0; i < MaxStrips; i++) {
+            StagedFrameStrip* s = strips_[i];
+            if (!s || !s->armed_) continue;
+            if (s->wire().startedFromIsr()) {
+                s->armed_ = false;
+                s->startedSeq_ = s->armedSeq_;
+                s->startedMs_ = millis();
+                started = true;
+            }
+        }
+        if (started) {
+            for (uint8_t i = 0; i < MaxStrips; i++) {
+                StagedFrameStrip* s = strips_[i];
+                if (s && s->metricsOwner_) LoopMetrics::noteLedFrameStarted();
+            }
+            PresentStats::noteStart(startUs);
+        } else if (slotPending_) {
+            PresentStats::lateSlotFromIsr();
+        }
+        slotPending_ = false;
     }
 
     /// The transmit task's minimum free stack ever, in bytes (0 before the first begin()).
@@ -328,6 +374,11 @@ protected:
     volatile uint32_t startedSeq_;  // seq of the newest frame started (task writes)
     volatile uint32_t startedMs_;   // millis() it started at (task writes)
     volatile bool slotOpen_ = false;  // frame clock: the present event allows one start (ISR sets, task clears)
+    // Hardware start: encoded for the coming slot (task), armed on the PPI (task sets, the
+    // present interrupt clears once it started), and the sequence number it carries.
+    volatile bool encoded_ = false;
+    volatile bool armed_ = false;
+    volatile uint32_t armedSeq_ = 0;
 
 private:
     Wire& wire() { return *static_cast<Wire*>(this); }
@@ -351,6 +402,34 @@ private:
                 StagedFrameStrip* s = strips_[i];
                 if (s) s->serviceFromTask(lift);
             }
+            if (hwStart_) armEncoded();
+        }
+    }
+
+    // Transmit task, hardware start: arm every strip encoded for this slot at once (one PPI
+    // group, so a multi-strand fixture starts whole or not at all), if the slot's present is
+    // still ahead. Too late: the frames go back to staged_ (unless show() already put a newer
+    // one there) and the present interrupt counts the slot late.
+    static void armEncoded() {
+        bool any = false;
+        for (uint8_t i = 0; i < MaxStrips; i++) {
+            StagedFrameStrip* s = strips_[i];
+            if (s && s->encoded_) any = true;
+        }
+        if (!any) return;
+        const bool armed = Wire::armAll();
+        for (uint8_t i = 0; i < MaxStrips; i++) {
+            StagedFrameStrip* s = strips_[i];
+            if (!s || !s->encoded_) continue;
+            s->wire().serviceLock();
+            s->encoded_ = false;
+            if (armed) {
+                s->armed_ = true;
+            } else {
+                s->onWire_ = false;
+                s->stagedFresh_ = true;  // staged_ still holds this frame, or a newer one
+            }
+            s->wire().serviceUnlock();
         }
     }
 
@@ -365,6 +444,15 @@ private:
         if (lift > 0.0f) liftStaged(lift);
         wire().captureStaged();
         stagedFresh_ = false;
+        if (hwStart_ && clocked_) {
+            // Encoded; armed with the other strips once all are (txTaskMain), started by the
+            // hardware on the tick. The wire buffer is busy from here: nothing re-encodes it.
+            armedSeq_ = stagedSeq_;
+            encoded_ = true;
+            onWire_ = true;
+            wire().serviceUnlock();
+            return;
+        }
         startedSeq_ = stagedSeq_;
         startedMs_ = millis();
         onWire_ = true;  // before the wire starts: its done interrupt clears it
@@ -419,6 +507,8 @@ private:
 
     static StagedFrameStrip* volatile strips_[MaxStrips];
     static volatile bool clocked_;
+    static volatile bool hwStart_;      // the clock starts the wire (PPI): arm, don't start
+    static volatile bool slotPending_;  // hardware start: a slot opened, its present not yet seen
     static LateLayer volatile lateLayer_;
     static TaskHandle_t txTask_;
     static volatile uint32_t txErrors_;
@@ -430,6 +520,10 @@ template <class W, uint8_t N>
 StagedFrameStrip<W, N>* volatile StagedFrameStrip<W, N>::strips_[N] = {};
 template <class W, uint8_t N>
 volatile bool StagedFrameStrip<W, N>::clocked_ = false;
+template <class W, uint8_t N>
+volatile bool StagedFrameStrip<W, N>::hwStart_ = false;
+template <class W, uint8_t N>
+volatile bool StagedFrameStrip<W, N>::slotPending_ = false;
 template <class W, uint8_t N>
 typename StagedFrameStrip<W, N>::LateLayer volatile StagedFrameStrip<W, N>::lateLayer_ = nullptr;
 template <class W, uint8_t N>

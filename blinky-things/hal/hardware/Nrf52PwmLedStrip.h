@@ -94,6 +94,28 @@ private:
         return 0;
     }
 
+    // StagedFrameStrip's hardware start (docs/LED_FRAME_PACING_RESEARCH_2026_11.md, §2): the frame
+    // clock's present compare starts every strip's PWM through the PPI, with no CPU in between.
+    //   - one channel per PWM instance (kPpiFirstChannel + instance): event -> TASKS_SEQSTART[0],
+    //     all in group kPpiGroup;
+    //   - one more channel on the same event -> that group's DISABLE, always on: each arm fires
+    //     exactly once, so a buffer being re-encoded is never started;
+    //   - armAll(): the group's ENABLE, so every strand is armed at once (no torn frame).
+    // Channels 0-16 and groups 0-3 are the application's with the SoftDevice on (S140 nrf_soc.h);
+    // these are taken from the top, and refused (the transmit task starts the wire instead) if
+    // anything else already uses them. Through the SoftDevice's PPI API when it's enabled.
+    static constexpr uint8_t kPpiFirstChannel = 12;   // PWM0..3 -> channels 12..15
+    static constexpr uint8_t kPpiDisableChannel = 16;
+    static constexpr uint8_t kPpiGroup = 3;
+    static bool setupHardwareStart(volatile uint32_t* presentEvent);
+    static bool armAll();
+    bool startedFromIsr() {
+        if (!pwm_->EVENTS_SEQSTARTED[0]) return false;
+        pwm_->EVENTS_SEQSTARTED[0] = 0;
+        (void)pwm_->EVENTS_SEQSTARTED[0];
+        return true;
+    }
+
     static int8_t findFreePwm();
 
     uint16_t* pwmBuffer_;       // PWM duty pattern: numPixels_ * 24 + RESET_PERIODS
