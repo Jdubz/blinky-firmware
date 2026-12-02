@@ -1,0 +1,63 @@
+name: Bootloader kit
+
+# Publishes the fleet bootloader as the release `bootloader-<version>` (tools/bootloader_kit.py):
+# the SoftDevice hex, the bootloader hex and bootloader-kit.json with their sha256. The test box's
+# blinky-server builds an SWD golden image from it (plus a stable release's app) when USB recovery
+# gives up on its nRF52840 (blinky_time docs/TEST_BOX.md, "Recovery chain").
+#
+# A pre-release that is never Latest, with a tag outside `b<N>`: every firmware tool lists only
+# `b<N>` tags and takes the stable from Latest (tools/firmware_release.py), so this can't be
+# mistaken for firmware. One release per bootloader version, never replaced: a second run for the
+# same version checks the published kit is byte-identical and fails loudly if it isn't.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [staging]
+    paths:
+      - bootloader/update-bootloader-qspi-ota-default.uf2
+      - bootloader/src
+      - tools/bootloader_kit.py
+      - tools/swd_image.py
+      - .github/workflows/bootloader-kit.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bootloader-kit
+  cancel-in-progress: false
+
+jobs:
+  kit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Fetch the bootloader source (for the SoftDevice hex)
+        run: git submodule update --init bootloader/src
+      - name: Build the kit
+        run: python3 tools/bootloader_kit.py kit
+      - name: Publish it (once per version)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json; print(json.load(open("kit/bootloader-kit.json"))["version"])')
+          tag="bootloader-${version}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            mkdir -p published
+            gh release download "$tag" --pattern bootloader-kit.json --dir published
+            if cmp -s kit/bootloader-kit.json published/bootloader-kit.json; then
+              echo "$tag is already published with the same files"
+              exit 0
+            fi
+            echo "::error::$tag is published with different files. A bootloader version is never re-released: build a new version."
+            diff kit/bootloader-kit.json published/bootloader-kit.json || true
+            exit 1
+          fi
+          gh release create "$tag" kit/* \
+            --target "$GITHUB_SHA" \
+            --prerelease --latest=false \
+            --title "Bootloader kit ${version}" \
+            --notes "The fleet bootloader ${version} for an SWD restore (tools/bootloader_kit.py): the SoftDevice hex, the bootloader hex and bootloader-kit.json with their sha256. Not firmware: firmware releases are \`b<N>\`."
+          echo "published $tag"
