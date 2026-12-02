@@ -85,29 +85,41 @@ struct BootRegs {
     }
 
     /**
-     * Enter the bootloader via the RAM magic (never returns).
+     * Enter the bootloader (never returns). The ONE implementation: the `bootloader`
+     * command, the 1200-baud touch and BootGuard's recovery all come here.
      *
-     * The magic goes to 0x20007F7C (the bootloader's double-reset address): RAM survives
-     * the reset, unlike GPREGRET, which a USB hub's port power cycle can clear; our
-     * bootloader checks it before GPREGRET, which carries the stock bootloader's value as
-     * a fallback. Also clears the boot count, so the next normal boot doesn't re-enter.
+     * Two requests, read by the bootloader in this order (bootloader/src/src/main.c,
+     * check_dfu_mode):
+     *   RAM 0x20007F7C   our bootloader's DFU_RAM_MAGIC_UF2 0xBEEF0057 / _BLE 0xBEEF00A8.
+     *                    RAM survives the reset; a USB hub's port power cycle can't clear it.
+     *   GPREGRET         DFU_MAGIC_UF2_RESET 0x57 / DFU_MAGIC_OTA_RESET 0xA8: the stock
+     *                    (Adafruit, Seeed factory) bootloaders' request, kept as a fallback.
+     * Until 2026-12 the UF2 path wrote 0x5A1AD5 to RAM, which is DFU_DBL_RESET_MAGIC: every
+     * bootloader honours it only after a reset-PIN double tap, never after this soft reset.
+     * And it wrote GPREGRET directly while the SoftDevice owns POWER. So no bootloader
+     * took the request, and the box's flashes only reached UF2 through uf2_upload's
+     * port power-cycle fallback (blinky_time#219).
+     *
+     * Also clears the boot count (GPREGRET2), so the next normal boot doesn't re-enter.
      */
-    static void enterBootloaderWithMagic(uint8_t magic) {
-        volatile uint32_t* bootloader_ram = (volatile uint32_t*)0x20007F7C;
-        if (magic == 0x57) {
-            *bootloader_ram = 0x5A1AD5;    // DFU_DBL_RESET_MAGIC — RAM path (stock + custom bootloader)
-            NRF_POWER->GPREGRET = 0x57;    // GPREGRET path — stock bootloader fallback, survives hub power-cycle
-        } else if (magic == 0xA8) {
-            *bootloader_ram = 0xBEEF00A8;  // BLE DFU mode (custom bootloader only)
-            NRF_POWER->GPREGRET = 0xA8;    // DFU_MAGIC_OTA_RESET — stock bootloader fallback
-        }
+    static constexpr uint32_t kRamMagicUf2 = 0xBEEF0057;   // DFU_RAM_MAGIC_UF2
+    static constexpr uint32_t kRamMagicBle = 0xBEEF00A8;   // DFU_RAM_MAGIC_BLE
+    static constexpr uint8_t kGpregretUf2 = 0x57;          // DFU_MAGIC_UF2_RESET
+    static constexpr uint8_t kGpregretBle = 0xA8;          // DFU_MAGIC_OTA_RESET
 
-        // Clear boot counter
+    static void enterBootloader(uint32_t ramMagic, uint8_t gpregret) {
+        volatile uint32_t* bootloader_ram = (volatile uint32_t*)0x20007F7C;
+        *bootloader_ram = ramMagic;
+
         uint8_t sd_en = 0;
         sd_softdevice_is_enabled(&sd_en);
         if (sd_en) {
+            // The SoftDevice owns POWER: GPREGRET goes through its API, as GPREGRET2 does.
+            sd_power_gpregret_clr(0, 0xFF);
+            sd_power_gpregret_set(0, gpregret);
             sd_power_gpregret_clr(1, 0xFF);
         } else {
+            NRF_POWER->GPREGRET = gpregret;
             NRF_POWER->GPREGRET2 = 0;
         }
 
@@ -116,10 +128,10 @@ struct BootRegs {
     }
 
     // UF2 mass storage (never returns): copy a .uf2 over USB to recover.
-    static void enterUf2() { enterBootloaderWithMagic(0x57); }
+    static void enterUf2() { enterBootloader(kRamMagicUf2, kGpregretUf2); }
 
     // BLE DFU (never returns): the fleet server pushes firmware wirelessly.
-    static void enterBleDfu() { enterBootloaderWithMagic(0xA8); }
+    static void enterBleDfu() { enterBootloader(kRamMagicBle, kGpregretBle); }
 
     /**
      * BootGuard's recovery (never returns). UF2 when a USB cable is attached (VBUSDETECT:

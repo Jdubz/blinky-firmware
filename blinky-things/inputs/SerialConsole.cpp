@@ -18,7 +18,10 @@
 #include "../hal/esp32s3/EspOtaUpdater.h"   // OtaUpdater on the ESP32-S3
 #include <ArduinoJson.h>  // v28: JSON parsing for device config upload
 #include "../comms/BleNus.h"
-#include "../hal/DeviceInfo.h"  // json info (core/diag/DeviceInfo over platform::Info)
+#include "../hal/DeviceInfo.h"
+#ifdef BLINKY_PLATFORM_NRF52840
+#include "../hal/nrf52840/BootHal.h"  // BootRegs::enterUf2 / enterBleDfu: the bootloader request
+#endif  // json info (core/diag/DeviceInfo over platform::Info)
 #include "SerialLine.h"          // log*: one write per line
 #include "../core/audio/AudioListener.h"  // audioListener(): its settings mailbox
 #include "../core/diag/FrameTiming.h"      // json frametime
@@ -1162,25 +1165,10 @@ bool SerialConsole::handleConfigCommand(const char* cmd) {
         // Into the USB FIFO (bounded, #23), as before the output ring;
         // reaching the host stays best-effort.
         BLINKY_SERIAL.flush();
-        {
-            // Dual-path bootloader entry for maximum reliability:
-            // RAM (0x20007F7C): survives system reset but may be cleared by USB hub
-            //   power-cycling on Windows (VIA Labs 2109:2813 documented issue).
-            //   UF2: DFU_DBL_RESET_MAGIC (0x5A1AD5) — stock + custom bootloader.
-            //   BLE DFU: 0xBEEF00A8 — custom bootloader only.
-            // GPREGRET: retention register, survives brief hub power-cycle.
-            //   0x57 = DFU_MAGIC_UF2_RESET — stock Adafruit bootloader UF2 entry.
-            volatile uint32_t* bootloader_ram = (volatile uint32_t*)0x20007F7C;
-            if (bleMode) {
-                *bootloader_ram = 0xBEEF00A8;
-                NRF_POWER->GPREGRET = 0xA8;  // DFU_MAGIC_OTA_RESET — stock bootloader fallback if RAM cleared
-            } else {
-                *bootloader_ram = 0x5A1AD5;
-                NRF_POWER->GPREGRET = 0x57;  // DFU_MAGIC_UF2_RESET — stock bootloader fallback if RAM cleared
-            }
-            __DSB(); __ISB();
-            NVIC_SystemReset();
-        }
+        // One implementation of the request (hal/nrf52840/BootHal.h): our bootloader's RAM
+        // magic plus GPREGRET for stock bootloaders, set through the SoftDevice. Never returns.
+        if (bleMode) nrf52840::BootRegs::enterBleDfu();
+        else nrf52840::BootRegs::enterUf2();
 #else
         out_.println(F("UF2 bootloader not available on this platform"));
 #endif
