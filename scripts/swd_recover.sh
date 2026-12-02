@@ -50,11 +50,18 @@ ocd() {
     return 1
 }
 
+# The probe's lock, shared with the test box's blinky-server (its hosttools/swd_restore.py takes the
+# same file): held for this whole run, so the server's SWD escalation can't start between this
+# script's OpenOCD sessions (between its erase and its program).
+SWD_LOCK=/tmp/blinky-swd-probe.lock
+
 check_tools() {
     command -v openocd >/dev/null || die "openocd not installed (sudo apt install openocd)"
     if pgrep -x openocd >/dev/null; then
         die "another openocd is running (pid $(pgrep -x openocd | tr '\n' ' ')); two sessions on one probe wedge it"
     fi
+    exec 9>"$SWD_LOCK"
+    flock -n 9 || die "the SWD probe is in use ($SWD_LOCK is locked: the box's server may be restoring the chip)"
 }
 
 cmd_probe() {
