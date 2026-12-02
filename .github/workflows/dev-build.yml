@@ -1,0 +1,147 @@
+# Build one commit's dev package on demand (docs/RELEASE_PROCESS.md, "Dev builds on GitHub").
+#
+# The test box builds firmware PR heads and its dev loop's commits on the build service
+# (blinky_time docs/DEV_LOOP.md). When that service can't be reached or isn't configured, the
+# box dispatches this workflow instead (blinky_time scripts/testbox/dev.py, GitHubBuilds):
+#
+#   gh workflow run -R Jdubz/blinky-firmware dev-build.yml -f sha=<40-hex sha>
+#
+# It compiles that commit for every target with the pinned toolchains (firmware-build.yml, mode
+# dev), packages it with the release validators exactly as staging-build.yml does
+# (tools/firmware_release.py package --dev), and uploads the artifact `dev-firmware-<sha>`:
+# version b<N>-dev-<sha8>, unsigned, a dev-channel build that only test devices take. The box's
+# server downloads it and verifies it with the same checks as a staging artifact
+# (verify-dev-package), refusing one that a run of another workflow or event uploaded.
+#
+# TRUST: it builds only a commit on a branch of this repository, which only the owner can push.
+# GitHub serves a fork PR's commits from this repository by sha too (refs/pull/N/head), so "the
+# sha exists" is not enough: the Trust job checks out every branch (never the sha itself) and
+# refuses a sha that `git branch -r --contains` finds on none of them, before anything checks
+# the sha out. The box never sends a fork PR's head (the first guard); this is the second.
+# Dispatching needs write access to the repository. GitHub-hosted runners only.
+#
+# The run's name carries the sha ("Dev build <sha>"): the box finds the run for a commit by it,
+# since the API doesn't show a dispatch's inputs.
+name: Dev build
+run-name: Dev build ${{ inputs.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: The commit to build (a full 40-hex sha, on a branch of this repository).
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# One build per commit at a time: a second dispatch for the same sha waits for the first.
+concurrency:
+  group: dev-build-${{ inputs.sha }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  trust:
+    name: Trust (a commit on a branch of this repository)
+    runs-on: ubuntu-latest
+    steps:
+    - name: A full sha
+      env:
+        SHA: ${{ inputs.sha }}
+      run: |
+        [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::not a full 40-hex sha: '$SHA'"; exit 1; }
+
+    # Every branch, from the default ref: never the sha itself, which would fetch a fork PR's
+    # commit by sha. A commit that isn't on any branch is then simply not in this clone.
+    - name: Checkout every branch
+      uses: actions/checkout@v5
+      with:
+        fetch-depth: 0
+
+    - name: On a branch of this repository
+      env:
+        SHA: ${{ inputs.sha }}
+      run: |
+        if ! git cat-file -e "$SHA^{commit}" 2>/dev/null; then
+          echo "::error::$SHA is on no branch of ${{ github.repository }}: refusing to build it"
+          exit 1
+        fi
+        branches=$(git branch -r --contains "$SHA" | sed 's/^[* ]*//' | grep -v -- ' -> ' || true)
+        if [ -z "$branches" ]; then
+          echo "::error::$SHA is on no branch of ${{ github.repository }}: refusing to build it"
+          exit 1
+        fi
+        echo "$SHA is on:"
+        echo "$branches"
+
+  build:
+    name: Build
+    needs: trust
+    uses: ./.github/workflows/firmware-build.yml
+    with:
+      ref: ${{ inputs.sha }}
+      mode: dev
+
+  package:
+    name: Package and upload
+    needs: [trust, build]
+    runs-on: ubuntu-latest
+    env:
+      SHA: ${{ inputs.sha }}
+    steps:
+    - name: Checkout the commit
+      uses: actions/checkout@v5
+      with:
+        ref: ${{ inputs.sha }}
+
+    - name: arduino-cli pin
+      id: cli
+      run: echo "version=$(jq -r .arduino_cli tools/targets/nrf52840.json)" >> "$GITHUB_OUTPUT"
+
+    - name: Setup Arduino CLI
+      uses: arduino/setup-arduino-cli@v2
+      with:
+        version: ${{ steps.cli.outputs.version }}
+
+    - name: Setup Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    # The nRF52840 validator converts the hex with the pinned core's uf2conv.py.
+    - name: Install the nRF52840 toolchain (the UF2 converter)
+      run: |
+        pip install adafruit-nrfutil pyserial
+        bash scripts/setup_toolchain.sh --target nrf52840
+
+    - name: Download the builds
+      uses: actions/download-artifact@v4
+      with:
+        pattern: firmware-build-*
+        path: ${{ runner.temp }}/builds
+
+    # As staging-build.yml: build.json in each build carries the version the compile stamped
+    # (the packager refuses one that isn't b<N>-dev-<sha8> of this commit) and the toolchain.
+    - name: Package and validate
+      env:
+        TARGETS: ${{ needs.build.outputs.targets }}
+      run: |
+        N=$(tr -d '[:space:]' < blinky-things/BUILD_NUMBER)
+        args=()
+        for t in $(jq -r '.[]' <<<"$TARGETS"); do args+=(--target "$t=$RUNNER_TEMP/builds/firmware-build-$t"); done
+        python tools/firmware_release.py package --dev --build "$N" --sha "$SHA" --out dist "${args[@]}"
+        ls -la dist
+
+    - name: Upload
+      uses: actions/upload-artifact@v4
+      with:
+        name: dev-firmware-${{ inputs.sha }}
+        path: dist/
+        # The box takes it within minutes of the build; it dispatches again for an expired one.
+        retention-days: 3
+        if-no-files-found: error
