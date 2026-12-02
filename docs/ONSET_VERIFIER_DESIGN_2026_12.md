@@ -1,0 +1,79 @@
+# An onset verifier: design note (2026-12-02)
+
+A design for blinky-firmware#8, not yet built. It adds a second stage that checks each candidate onset against what the track's real drum hits look like, and drops the ones that look like something else (mostly hi-hats). Every number here is measured against the owner's complete reviews only (blinky-corpus `edm/drums_human/`, 11 tracks on 2026-12-02); unreviewed tracks' labels are not accurate and play no part.
+
+## 1. The problem, measured
+
+The `drum_errors` tracker study (`tests/tracker/drum_errors_study.py`, `tracker-study.yml`; #208), at device level and 60 fps:
+
+- **Recall is high and precision is low:** 5,087 detections against 3,020 drum hits (a kick and a snare together are one hit). Pooled precision 0.536, recall 0.902, drum F 0.672.
+- **The false detections are mostly hats.** 1,667 of the 2,362 fall where the human pattern has no kick or snare, 1,227 of those on 8th and 16th offbeats. 456 more fall in a pattern slot with nothing in it that bar; 239 are timing near-misses (50–100 ms).
+- **Strength separates them only relative to each track.** False hits are weaker than real ones on most tracks, but a false hit on trance-goa-mantra (median 0.62) is as strong as a real one on edm-trap-electro (0.61). A per-track strength threshold chosen with the labels would lift mean drum F from 0.667 to 0.742; a label-free running-median threshold gains nothing (0.664), since the right threshold runs from 0.30 to 0.85.
+- **Misses are concentrated:** edm-trap-electro (kick recall 0.51), dubstep-edm-halftime (0.57 / 0.50) and techno-dub-groove; every other track is above 0.96. A verifier can't add a missed hit; those are a separate problem (section 7).
+
+So the root cause of most lost drum F is a detector that fires on any sharp onset, hats included, with no notion of what this track's kicks and snares sound like.
+
+## 2. What the literature says
+
+- **Detect, then classify.** Automatic drum transcription has long split the task into an onset stage and a per-onset classifier: Wu et al.'s review (IEEE/ACM TASLP 2018; `ONSET_DETECTION_LITERATURE_2026_05_02.md`) calls this family segment-and-classify, alongside separation-based, match-and-adapt and activation-based methods. Gillet & Richard (IEEE TASLP 2008, "Transcription and separation of drum signals from polyphonic music") classify each detected onset from spectral features. Our picker is already the onset stage; the verifier is the classifier, reduced to one question (a kick or snare, or not).
+- **Adapt to the track, anchored.** Drum sounds differ per track (the owner: "every track's snare sounds different"). Yoshii, Goto & Okuno (TASLP 2007) adapt seed templates to each song. Every adaptation that worked was anchored: Dittmar & Gärtner (DAFx 2014) found fully adaptive templates worse than fixed ones, and Arazo et al. (2019) show self-training fits its own mistakes without trusted anchors (`ADAPTIVE_DETECTION_RESEARCH_2026_11.md` §4). Here the anchor is twofold: weights fixed offline on human-reviewed hits, and per-track statistics taken from the track's strongest detections, not all of them.
+- **Normalize against the track.** Stowell & Plumbley (ICMC 2007) normalize each band against the playing track; the verifier normalizes its features the same way (section 3), which is what makes one set of weights work across tracks with different levels and timbres.
+
+## 3. The design
+
+**Where it sits.** In `AudioTracker::pickOnset`, after the detector and the picker have produced a candidate, before it becomes an onset. One place for both detectors (SuperFlux and the NN), through the `OnsetDetector` abstraction, as CLAUDE.md requires.
+
+**Its inputs.** The features `SharedSpectralAnalysis` already computes at the candidate's frame (the harness's `--frame-features` dump), no new DSP. The 8 that separate real hits from false ones best on the reviewed tracks (within-track AUC, true vs false): HFC (0.78), low-band energy `e1` (0.76), flux (0.76), bass flux (0.73), the candidate's onset strength (0.71), band flux `f0`, band energy `e0`, centroid.
+
+**Track-relative, causal, anchored normalization.** For each feature, a running estimate of where the track's confident detections sit and how much its detections vary:
+- a running 75th percentile of onset strength (stochastic approximation, one float);
+- for detections above it (the anchors), an exponential moving average of each feature (α = 1/32);
+- over all detections, an exponential moving average of each feature's absolute deviation (α = 1/32).
+
+A candidate's input is `(x − anchor mean) / (1.25 × mean abs deviation)`, clipped to ±6. No buffer: 8 features × 3 floats plus the quantile is about 100 bytes, against ~8.7 KB for a 64-detection window of 34 features. It also scored better (below).
+
+**The decision.** A logistic model: 8 weights and a bias, fixed offline, one dot product and a sigmoid per candidate (tens of operations a few times per second). Keep the candidate if p ≥ 0.3.
+
+**Measured** (offline, on the study's per-detection output; weights fitted leave-one-track-out):
+
+| | mean drum F | tracks below today's detector |
+|---|---|---|
+| today | 0.667 | — |
+| verifier, 34 features, 64-detection window | 0.715 | 3 |
+| verifier, 34 features, running averages | 0.751 | 3 |
+| **verifier, 8 features, running averages** | **0.761** | 2 |
+
+Per track (today → 8 features, running averages): amapiano 0.81 → 0.87, dnb-energetic 0.82 → 0.92, dnb-liquid 0.85 → 0.86, **dubstep 0.67 → 0.59**, **trap 0.54 → 0.53**, reggaeton 0.34 → 0.63, techno-deep-ambience 0.79 → 0.90, techno-dub-groove 0.54 → 0.64, techno-machine-drum 0.82 → 0.89, trance-goa 0.48 → 0.64, trance-party 0.67 → 0.90.
+
+**Not yet held out:** the 8 features, the threshold and α were chosen with all 11 tracks visible. The weights are held out; the choices are not. The adoption run (section 6) nests them.
+
+## 4. What it replaces
+
+CLAUDE.md asks that a new stage replace a mechanism, not stack on one. The picker has two decision mechanisms left after #280:
+
+- **The picker's delta** (`fluxDelta`, `pulseOnsetFloor`) is today the only precision control: it was swept for the best drum F, trading misses for hats. With a verifier, delta stops deciding and only proposes: it is re-set for recall (candidates are cheap to reject) and the verifier carries precision. Same parameter, one job instead of two; its new value comes from the adoption sweep, inside this design.
+- **The rhythm-pattern bias** (`onsetPatternBias`) also rejects candidates, by position. The owner wants it (it is how musical repetition shows), so it stays. Measure whether, once the verifier exists, the bias still adds drum F or repetition consistency (`repS`); if it doesn't, the owner decides whether it goes. The PLP pattern value at the candidate could instead be a verifier input, folding the two into one decision. That's an open choice for the owner.
+
+## 5. Failure modes to fix before it ships
+
+- **dubstep-edm-halftime (0.67 → 0.59):** its detections are already 88% real, so normalizing against them makes the weaker real hits look below average. Candidates to test: abstain while the track's detections look mostly real (for example, when few candidates fall on 8th/16th offbeats of the tracker's own grid); or weight anchors by pattern agreement instead of strength alone.
+- **edm-trap-electro (0.54 → 0.53):** its false hits are as strong as its real ones and its misses dominate (kick recall 0.51). The verifier can only hold it level; the misses need their own look (section 7).
+- **Adoption is never below today's detector on any reviewed track** (section 6), so both must be fixed or the verifier must abstain there.
+
+## 6. How it's adopted
+
+1. **Offline, on the study output,** leave-one-track-out with the feature set, threshold and α chosen inside each fold (nested). Adopt only if mean drum F rises and no reviewed track falls more than 0.01. Report `repS` beside it.
+2. **In the host harness,** built into `pickOnset` behind a setting (off by default), for both detectors, the same reviewed tracks, device level, 35/60/90 fps. The numbers must match the offline ones.
+3. **On the box:** the PR hardware test, then the staging quality suite, with the verifier on.
+4. **The weights** are fitted by a script in `tests/tracker/` from the study output and written to a generated header with a check that the header matches the script's output. They are refitted and re-scored, the same way, as the owner completes reviews; a refit replaces the header only if it passes step 1.
+
+## 7. Out of scope here
+
+- **Missed kicks on trap and dubstep.** Trap's 808 kicks and dubstep's halftime kicks are missed at the picker, before any verifier. Next: look at their frames in the study output (onset strength and delta at the missed kicks).
+- **Telling kicks from snares.** The task is drum hits; which drum doesn't matter (CLAUDE.md).
+- **The NN as a teacher** (`ADAPTIVE_DETECTION_RESEARCH_2026_11.md` §4). The verifier is the cheaper version of the same idea: a classifier trained on corrected labels, applied only at candidates.
+
+## Open questions for the owner
+
+- Does the verifier replace the pattern bias, take the pattern value as an input, or sit beside it (section 4)?
+- Is a drum-F gain with `repS` unchanged enough, or must `repS` rise too?
