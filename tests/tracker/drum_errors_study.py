@@ -40,6 +40,7 @@ from blinky_scoring import adtof_refine as R  # noqa: E402
 from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels, score_drums  # noqa: E402
 
 NEAR_MISS_S = 0.100
+SAME_HIT_S = 0.030  # a kick and a snare this close are one drum hit to a detector (one onset)
 DENSE_S = 0.100
 PATTERN_SLOT = 0.25
 
@@ -54,10 +55,26 @@ def reviewed() -> list[str]:
     return out
 
 
-def edges(rows: np.ndarray) -> np.ndarray:
+def edges(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Onset edges after warm-up: their times and the onset strength the harness reports."""
     t = rows["t_ms"] / 1000.0
     on = rows["onset"] > 0
-    return t[on & ~np.concatenate([[False], on[:-1]]) & (t >= WARMUP_S)]
+    e = on & ~np.concatenate([[False], on[:-1]]) & (t >= WARMUP_S)
+    return t[e], rows["onset"][e]
+
+
+def drum_hits(kicks: np.ndarray, snares: np.ndarray) -> tuple[np.ndarray, list[str]]:
+    """Kicks and snares as drum hits: a kick and a snare within SAME_HIT_S are one hit ("kick+snare")."""
+    ev = sorted([(float(k), "kick") for k in kicks] + [(float(x), "snare") for x in snares])
+    times: list[float] = []
+    cls: list[str] = []
+    for t, c in ev:
+        if times and t - times[-1] <= SAME_HIT_S and c not in cls[-1].split("+"):
+            cls[-1] = "kick+snare"
+            continue
+        times.append(t)
+        cls.append(c)
+    return np.array(times), cls
 
 
 def match(ref: np.ndarray, est: np.ndarray, tol: float) -> tuple[np.ndarray, np.ndarray]:
@@ -77,30 +94,29 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
     rows = run_harness(exe, pcm, tmpd / f"{stem}.csv", fps, 0.25, 1)
-    det = edges(rows)
+    det, strength = edges(rows)
     end = float(rows["t_ms"][-1] / 1000.0)
     sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
     lag = (sc.lag_ms or 0.0) / 1000.0
     det = det - lag  # onto the label clock
     kicks = np.array([k for k in labels.kicks if WARMUP_S <= k <= end])
     snares = np.array([s for s in labels.snares if WARMUP_S <= s <= end])
-    hits = np.sort(np.concatenate([kicks, snares]))
-    cls = {float(k): "kick" for k in kicks} | {float(s): "snare" for s in snares}
+    hits, hcls = drum_hits(kicks, snares)
     hm, dm = match(hits, det, DRUM_TOL_SEC)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     step, origin = g["beat_s"] / 4, g["origin_s"]
     share_all, _, _, _ = R.slot_shares(hits, np.asarray(labels.kicks), origin, step)
     misses, fps_ = Counter(), Counter()
     miss_rows = []
-    for h, ok in zip(hits, hm):
+    for h, ok, c in zip(hits, hm, hcls):
         if ok:
             continue
-        c = cls[float(h)]
         others = hits[(hits != h) & (abs(hits - h) <= DENSE_S)]
         sl = int(R.slot_of(h, origin, step)[0])
         kind = "dense" if len(others) else ("common slot" if share_all[sl] >= 0.5 else "rare slot")
         misses[(c, kind)] += 1
         miss_rows.append({"t": round(float(h), 3), "class": c, "kind": kind, "slot_share": round(float(share_all[sl]), 2)})
+    grid_pos = Counter()  # where the off-pattern false hits fall in the beat: on it, the 8th, a 16th
     for d, ok in zip(det, dm):
         if ok:
             continue
@@ -112,17 +128,27 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             fps_["pattern slot, nothing there"] += 1
         else:
             fps_["off pattern"] += 1
-    nk, ns = len(kicks), len(snares)
-    rk = float(hm[np.isin(hits, kicks)].sum()) / max(1, nk)
-    rs = float(hm[np.isin(hits, snares)].sum()) / max(1, ns)
+            ph = (d - origin) / step
+            off_grid = abs(ph - round(ph)) * step > 0.030
+            grid_pos["off the 16th grid" if off_grid else ("beat" if round(ph) % 4 == 0 else "8th" if round(ph) % 2 == 0 else "16th")] += 1
+    # Onset strength (the harness's onset column) of true vs false detections: a threshold can only
+    # separate them if the false ones are weaker.
+    st_true, st_false = strength[dm], strength[~dm]
+    q = lambda a: [round(float(np.percentile(a, p)), 3) for p in (25, 50, 75)] if len(a) else []  # noqa: E731
+    is_k = np.array(["kick" in c for c in hcls])
+    is_s = np.array(["snare" in c for c in hcls])
+    nk, ns = int(is_k.sum()), int(is_s.sum())
+    rk = float(hm[is_k].sum()) / max(1, nk)
+    rs = float(hm[is_s].sum()) / max(1, ns)
     prec = float(dm.sum()) / max(1, len(det))
     rec = float(hm.sum()) / max(1, len(hits))
     return {"track": stem, "lag_ms": sc.lag_ms, "bpm": g["bpm"], "kicks": nk, "snares": ns, "detections": int(len(det)),
             "kick_r": round(rk, 3), "snare_r": round(rs, 3), "precision": round(prec, 3),
             "drum_f": round(2 * prec * rec / (prec + rec), 3) if prec + rec else 0.0,
             "misses": {f"{c} / {k}": n for (c, k), n in sorted(misses.items())},
-            "false": dict(fps_), "miss_rows": miss_rows,
-            "matched": int(hm.sum()), "unmatched_det": int((~dm).sum())}
+            "false": dict(fps_), "off_pattern_position": dict(grid_pos), "miss_rows": miss_rows,
+            "strength_true_q": q(st_true), "strength_false_q": q(st_false),
+            "matched": int(hm.sum()), "unmatched_det": int((~dm).sum()), "hits": int(len(hits))}
 
 
 def main() -> int:
@@ -140,23 +166,26 @@ def main() -> int:
             r = rows[-1]
             print(f"{stem:28s} drumF {r['drum_f']:.3f}  kickR {r['kick_r']:.3f}  snareR {r['snare_r']:.3f}  "
                   f"prec {r['precision']:.3f}  det {r['detections']}  lag {r['lag_ms']}", flush=True)
-    tot_m, tot_f = Counter(), Counter()
+    tot_m, tot_f, tot_p = Counter(), Counter(), Counter()
     for r in rows:
         tot_m.update(r["misses"])
         tot_f.update(r["false"])
-    hits = sum(r["kicks"] + r["snares"] for r in rows)
+        tot_p.update(r["off_pattern_position"])
+    hits = sum(r["hits"] for r in rows)
     det = sum(r["detections"] for r in rows)
     matched = sum(r["matched"] for r in rows)
     p, rc = matched / max(1, det), matched / max(1, hits)
     lines = ["## Drum errors on the reviewed tracks", "",
              f"{len(rows)} complete reviews, {hits} human kicks + snares, {det} detections at {a.fps:.0f} fps (device level).",
              f"Pooled: precision {p:.3f}, recall {rc:.3f}, drum F {2 * p * rc / (p + rc):.3f}.", "",
-             "| track | drum F | kick R | snare R | precision | missed | false |", "|---|---|---|---|---|---|---|"]
+             "| track | drum F | kick R | snare R | precision | missed | false | strength, true (q25/50/75) | strength, false |",
+             "|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         lines.append(f"| {r['track']} | {r['drum_f']:.3f} | {r['kick_r']:.3f} | {r['snare_r']:.3f} | {r['precision']:.3f} | "
-                     f"{r['kicks'] + r['snares'] - r['matched']} | {r['unmatched_det']} |")
+                     f"{r['hits'] - r['matched']} | {r['unmatched_det']} | {r['strength_true_q']} | {r['strength_false_q']} |")
     lines += ["", "**Misses** (class / kind): " + ", ".join(f"{k} {v}" for k, v in tot_m.most_common()),
-              "", "**False detections:** " + ", ".join(f"{k} {v}" for k, v in tot_f.most_common())]
+              "", "**False detections:** " + ", ".join(f"{k} {v}" for k, v in tot_f.most_common()),
+              "", "**Off-pattern false detections, where in the beat:** " + ", ".join(f"{k} {v}" for k, v in tot_p.most_common())]
     text = "\n".join(lines)
     print("\n" + text)
     if a.json:
