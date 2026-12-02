@@ -1,11 +1,12 @@
 #include "Nrf52PwmLedStrip.h"
+
+#ifdef BLINKY_PLATFORM_NRF52840
+
 extern "C" {
 #include <nrf_sdm.h>  // sd_softdevice_is_enabled
 #include <nrf_soc.h>  // sd_ppi_*: the PPI belongs to the SoftDevice while it's enabled
 }
 #include "../nrf52840/PresentClock.h"  // armStillInTime(): the hardware start's deadline
-
-#ifdef BLINKY_PLATFORM_NRF52840
 
 static_assert(PWM_COUNT == 4, "nRF52840 MDK: PWM0..PWM3");
 
