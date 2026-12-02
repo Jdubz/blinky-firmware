@@ -6,12 +6,13 @@
  * RenderClock — the time a frame is rendered for (owner, 2026-11-30: exactly 60 fps;
  * docs/LED_FRAME_PACING_RESEARCH_2026_11.md, §4: animation time is the slot's time).
  *
- * On a hardware frame clock (the ESP32-S3's PresentClock) it is the presentation time of the
- * slot being rendered: the moment the frame will appear, on the esp_timer clock (the one
- * millis() and micros() read). Generators advance by it (FrameClock), so dt is exactly the slot
+ * On a hardware frame clock (hal/PresentClock.h: the ESP32-S3's GPTimer, the nRF52840's RTC2) it
+ * is the presentation time of the slot being rendered: the moment the frame will appear, on
+ * millis()'s base (the ESP32-S3's esp_timer; the nRF52840's FreeRTOS tick, on the same crystal as
+ * its RTC2). Generators advance by it (FrameClock), so dt is exactly the slot
  * period and motion speed is exact; the renderer reads the audio at it (AudioListener::read).
  *
- * Free-running (the nRF52840 today, or an S3 whose clock didn't start) it is millis(), in
+ * Free-running (a chip whose clock didn't start) it is millis(), in
  * microseconds: the same dt as before the frame clock, to the millisecond, so those builds
  * behave exactly as they did.
  *

@@ -41,6 +41,8 @@ static_assert(BLINKY_CORE_RENDER == ARDUINO_RUNNING_CORE,
 namespace esp32s3 {
 
 struct TaskHal {
+    // As a task the listener has core 0 to itself: its step's wall time is its CPU time.
+    static constexpr bool kListenerOwnsCore = true;
     static constexpr rt::Mode kAudioMode = rt::Mode::BLINKY_AUDIO_MODE;
     static_assert(rt::kPrioCount == 5, "map the new rt::Prio level here");
     static constexpr UBaseType_t prio(rt::Prio p) {
