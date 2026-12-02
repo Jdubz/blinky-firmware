@@ -1,53 +1,30 @@
 #pragma once
 /**
- * Uf2BootloaderOverride.h - Enter UF2 bootloader on 1200-baud touch
+ * Uf2BootloaderOverride.h - Enter the UF2 bootloader on a 1200-baud touch
  *
- * Overrides TinyUSB's weak tud_cdc_line_state_cb. On 1200-baud DTR drop,
- * writes a magic value to RAM and resets. The custom bootloader checks this
- * RAM location before GPREGRET, providing reliable bootloader entry even
- * through USB hubs that power-cycle ports during reset.
+ * Overrides TinyUSB's weak tud_cdc_line_state_cb. On a DTR drop at 1200 baud it asks the
+ * bootloader for UF2 mode and resets, through the one implementation of that request,
+ * BootRegs::enterUf2() (hal/nrf52840/BootHal.h): our bootloader's RAM magic at
+ * 0x20007F7C, plus GPREGRET 0x57 for stock bootloaders, set through the SoftDevice API.
  *
- * RAM at 0x20007F7C survives system reset — proven by the bootloader's own
- * double-reset detection which uses the same address.
+ * Runs in TinyUSB's device task (thread mode), where SoftDevice calls are allowed.
  */
-
 #include "Platform.h"
-
 #ifdef BLINKY_PLATFORM_NRF52840
-
 #include <Arduino.h>
 #include <class/cdc/cdc_device.h>
-
-// RAM-based bootloader entry: same address as DFU_DBL_RESET_MEM in the
-// Adafruit bootloader. UF2 uses DFU_DBL_RESET_MAGIC (0x5A1AD5) — recognized
-// by both the stock Adafruit v0.6.1 bootloader and the custom bootloader
-// (which checks 0x5A1AD5 as a fallback after its own magic). Writing to RAM
-// avoids GPREGRET which USB hubs may clear during port power-cycle on reset.
-#define BOOTLOADER_RAM_ADDR    ((volatile uint32_t*)0x20007F7C)
-#define BOOTLOADER_RAM_UF2     0x5A1AD5   // DFU_DBL_RESET_MAGIC — stock + custom bootloader
-#define BOOTLOADER_RAM_BLE     0xBEEF00A8 // Custom bootloader only (BLE DFU)
+#include "nrf52840/BootHal.h"
 
 extern "C" {
-
 void tud_cdc_line_state_cb(uint8_t instance, bool dtr, bool rts) {
     (void)rts;
-
-    if (!dtr) {
-        if (instance == 0) {
-            cdc_line_coding_t coding;
-            tud_cdc_get_line_coding(&coding);
-
-            if (coding.bit_rate == 1200) {
-                *BOOTLOADER_RAM_ADDR = BOOTLOADER_RAM_UF2;  // RAM path (custom + stock bootloader)
-                NRF_POWER->GPREGRET = 0x57;                  // GPREGRET path (stock bootloader fallback, survives hub power-cycle)
-                __DSB();
-                __ISB();
-                NVIC_SystemReset();
-            }
+    if (!dtr && instance == 0) {
+        cdc_line_coding_t coding;
+        tud_cdc_get_line_coding(&coding);
+        if (coding.bit_rate == 1200) {
+            nrf52840::BootRegs::enterUf2();  // never returns
         }
     }
 }
-
 }  // extern "C"
-
 #endif  // BLINKY_PLATFORM_NRF52840
