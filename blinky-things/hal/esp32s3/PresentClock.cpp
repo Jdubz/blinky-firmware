@@ -104,6 +104,12 @@ bool PresentClock::onAlarm(gptimer_handle_t timer, const gptimer_alarm_event_dat
             if (loopTask_) vTaskNotifyGiveFromISR(loopTask_, &woken);
             nextIsPresent_ = true;
         }
+    } else if (now + 50 >= presentAt(slot_ + 1)) {
+        // The present ran so late that the next slot's time has come (a flash write held the
+        // ISR off): this frame is obsolete. Count the slot late, start nothing.
+        PresentStats::lateSlotFromIsr();
+        slot_++;
+        nextIsPresent_ = false;
     } else {
         if (hook_ && hook_()) woken = pdTRUE;
         slot_++;

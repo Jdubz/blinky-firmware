@@ -267,13 +267,19 @@ void RecordStream::onIsrSamples(const int16_t* samples, int count, uint32_t firs
 }
 
 // ---------------------------------------------------------------------------
-// Loop-task producer (FRAME + STATUS)
+// The two producers: FRAME (the tracker's frame hook, on the audio listener task) and STATUS
+// (onLoop(), the loop task, which outranks the listener on the nRF52840)
 // ---------------------------------------------------------------------------
 
 bool RecordStream::pushSecondary(const uint8_t* data, uint16_t len, uint32_t session) {
+    // The whole enqueue in one critical section: the loop can preempt the listener mid-copy, and
+    // without it both would claim the same slot (one packet lost, the other torn). A slot is a
+    // short packet, so interrupts stay masked for a few microseconds.
+    taskENTER_CRITICAL();
     uint16_t next = (uint16_t)((qHead_ + 1) % QUEUE_SLOTS);
     if (next == qTail_) {
         framesDropped_++;
+        taskEXIT_CRITICAL();
         return false;
     }
     Slot& s = queue_[qHead_];
@@ -283,6 +289,7 @@ bool RecordStream::pushSecondary(const uint8_t* data, uint16_t len, uint32_t ses
     __DMB();  // slot contents visible before the head advance
     qHead_ = next;
     framesQueued_++;
+    taskEXIT_CRITICAL();
     return true;
 }
 

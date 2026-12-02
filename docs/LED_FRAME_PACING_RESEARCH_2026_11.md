@@ -1,5 +1,7 @@
 # LED frame pacing: exactly 60 fps (research, 2026-11-30)
 
+**Status (2026-12):** built on both chips. The ESP32-S3's GPTimer clock: blinky-firmware#187. The nRF52840's RTC2 clock, with the audio listener as a task below the renderer: phase 1 (the present event wakes the LED task, as on the S3). Phase 2, the PPI-started PWM of §2 (zero CPU between the compare and the wire), is next.
+
 Owner, 2026-11-30: *"the leds need to be consistent - our goal is exactly 60 fps. research the most dependable and reliable design for smooth animations without dropping frames or playing too fast."*
 
 This is research and a proposed design, not a plan with PRs yet. It covers both chips: the nRF52840 fleet and the ESP32-S3. It replaces the open owner decision "pace the S3 loop on the LED wire instead of the tick" (`ESP32_REFACTOR_PLAN.md`, "Dual-core split: render isolation"). That was a step toward the same goal, and this design answers it.

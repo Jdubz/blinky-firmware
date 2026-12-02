@@ -69,6 +69,7 @@
 #include "config/ConfigStorage.cpp"     // Persistent settings storage
 #ifdef BLINKY_PLATFORM_NRF52840
 #include "hal/nrf52840/ConfigBackend.cpp"  // Its storage: the settings journal + /config.bin
+#include "hal/nrf52840/PresentClock.cpp"  // The 60 fps hardware frame clock (RTC2: render + present events)
 #elif defined(BLINKY_PLATFORM_ESP32S3)
 #include "hal/esp32s3/ConfigBackend.cpp"   // Its storage: NVS
 #include "hal/esp32s3/EspOtaRollback.cpp"  // Signed OTA: Arduino leaves a new image to markStable()

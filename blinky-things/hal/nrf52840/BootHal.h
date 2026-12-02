@@ -152,7 +152,15 @@ struct BootRegs {
 };
 
 // The hardware WDT. Once started it can't be stopped (nRF52 design).
+//
+// One chip-wide timer, fed by the loop. A task that asks to be watched (watchCurrentTask(): the
+// audio listener, as on the ESP32-S3's task watchdog) feeds a heartbeat instead, and the loop's
+// feed reloads the WDT only while that heartbeat is fresh (kWatchedStallMs): a hung listener
+// stops the reloads and the WDT resets the chip, like a hung loop. The WDT's configuration is
+// fixed once it runs, so this needs no second reload register.
 struct Watchdog {
+    static constexpr uint32_t kWatchedStallMs = 5000;  // the ESP32-S3 task watchdog's timeout
+
     static int start(uint32_t seconds) {
         NRF_WDT->CONFIG = 1;  // Run during SLEEP, pause during HALT (debug)
         NRF_WDT->CRV = seconds * 32768;  // 32.768 kHz clock
@@ -160,7 +168,33 @@ struct Watchdog {
         NRF_WDT->TASKS_START = 1;
         return 0;
     }
-    static void feed() { NRF_WDT->RR[0] = 0x6E524635; }  // WDT reload magic value
+    // From the task to watch, once: from now on it must feed() at least every kWatchedStallMs.
+    static int watchCurrentTask() {
+        watched() = xTaskGetCurrentTaskHandle();
+        watchedFedMs() = millis();
+        return 0;
+    }
+    static void feed() {
+        TaskHandle_t const self = xTaskGetCurrentTaskHandle();
+        TaskHandle_t const w = watched();
+        if (w && self == w) {
+            watchedFedMs() = millis();  // the watched task's heartbeat
+            return;
+        }
+        // A watched task that stopped feeding: let the WDT run out.
+        if (w && millis() - watchedFedMs() > kWatchedStallMs) return;
+        NRF_WDT->RR[0] = 0x6E524635;  // WDT reload magic value
+    }
+
+private:
+    static TaskHandle_t& watched() {
+        static TaskHandle_t t = nullptr;
+        return t;
+    }
+    static volatile uint32_t& watchedFedMs() {
+        static volatile uint32_t ms = 0;
+        return ms;
+    }
 };
 
 /**
