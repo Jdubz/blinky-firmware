@@ -148,7 +148,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             "misses": {f"{c} / {k}": n for (c, k), n in sorted(misses.items())},
             "false": dict(fps_), "off_pattern_position": dict(grid_pos), "miss_rows": miss_rows,
             "strength_true_q": q(st_true), "strength_false_q": q(st_false),
-            "matched": int(hm.sum()), "unmatched_det": int((~dm).sum()), "hits": int(len(hits))}
+            "matched": int(hm.sum()), "unmatched_det": int((~dm).sum()), "hits": int(len(hits)),
+            # Every detection (label clock), its onset strength and whether it matched a drum hit, and
+            # every hit: enough to score any re-decision of these detections offline.
+            "det": [[round(float(t), 4), round(float(v), 4), bool(m)] for t, v, m in zip(det, strength, dm)],
+            "hit_times": [round(float(t), 4) for t in hits]}
 
 
 def main() -> int:
