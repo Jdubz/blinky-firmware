@@ -102,10 +102,9 @@ void PresentClock::waitRenderSlot() {
         if (waitTimeouts_++ == 0) {
             BLINKY_SERIAL.println(F("[ERROR] PresentClock: no render event for 100 ms (the frame clock stopped): rendering on the loop's own time, frames not presented"));
         }
-        taskENTER_CRITICAL();
-        const uint64_t now = nowTicks();
-        taskEXIT_CRITICAL();
-        RenderClock::setSlot(t0Us_ + now * 1000000ULL / kTickHz);
+        // millis() (RTC1), not RTC2's counter: the counter is what may have stopped, and a frozen
+        // slot time would freeze every animation too.
+        RenderClock::setSlot(static_cast<uint64_t>(millis()) * 1000ULL);
         return;
     }
     // A render woken for a slot whose present has already passed (the loop reached its wait
@@ -144,6 +143,12 @@ void PresentClock::onCompare() {
             if (loopTask_) vTaskNotifyGiveFromISR(loopTask_, &woken);
             nextIsPresent_ = true;
         }
+    } else if (now + kMinAheadTicks >= presentAt(slot_ + 1)) {
+        // The present ran so late that the next slot's time has come: this frame is obsolete
+        // and showing it now would be early for nothing. Count the slot late, start nothing.
+        PresentStats::lateSlotFromIsr();
+        slot_++;
+        nextIsPresent_ = false;
     } else {
         if (hook_ && hook_()) woken = pdTRUE;
         slot_++;

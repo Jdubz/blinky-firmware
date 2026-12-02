@@ -146,7 +146,7 @@ public:
 private:
     static void onIsrSamples(const int16_t* samples, int count, uint32_t firstIndex);
     static void onFrameHook(void* ctx);
-    void onFrame();             // one FRAME packet per spectral frame (loop task)
+    void onFrame();             // one FRAME packet per spectral frame (the listener task)
     static void senderTaskEntry(void* arg);
     void senderLoop();
     bool sendPacket(const uint8_t* data, uint16_t len);
