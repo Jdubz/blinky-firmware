@@ -70,6 +70,12 @@ private:
     void isrUnlock() { portEXIT_CRITICAL_ISR(&lock_); }
     void captureStaged() { memcpy(wire_, staged_, (uint32_t)numPixels_ * 3); }  // the RMT finished reading wire_
     int startWire();
+    // StagedFrameStrip's hardware start: the S3 has no event-task matrix (ETM is on the
+    // C6/H2/P4), so a peripheral can't start the RMT: never set up, nothing to arm.
+    static bool setupHardwareStart(volatile uint32_t*) { return false; }
+    static bool armAll() { return false; }
+    static void disarmAll() {}
+    bool startedFromIsr() { return false; }
 
     static bool onTransDone(rmt_channel_handle_t, const rmt_tx_done_event_data_t*, void* ctx);
 
