@@ -1,0 +1,75 @@
+"""Trust Q for the LED gate (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.11, phase 4a), reference.
+
+Q is built only from signals that earned a vote on the reviews (plan section 9): fold peakiness and S3's repPred.
+Each gets a monotone map to P(the next cycle's kicks are predicted) (T3 >= 0.5), fitted by isotonic regression on
+other tracks (leave one track out in the study). The maps combine by min (failure flags pull Q down) or product,
+and Q then falls at once and rises with a time constant (TAU_RISE_S), as the plan specifies.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+TAU_RISE_S = 2.0
+
+
+def pav_fit(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Isotonic (non-decreasing) regression of y on x by pool-adjacent-violators: (block upper x, block value)."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y)
+    x, y = x[ok], y[ok]
+    if not len(x):
+        return np.array([np.inf]), np.array([np.nan])
+    o = np.argsort(x, kind="mergesort")
+    x, y = x[o], y[o]
+    vals, wts, ends = [], [], []
+    for xi, yi in zip(x, y):
+        vals.append(yi)
+        wts.append(1.0)
+        ends.append(xi)
+        while len(vals) > 1 and vals[-2] > vals[-1]:
+            w = wts[-2] + wts[-1]
+            v = (vals[-2] * wts[-2] + vals[-1] * wts[-1]) / w
+            vals[-2:], wts[-2:], ends[-2:] = [v], [w], [ends[-1]]
+    return np.array(ends), np.array(vals)
+
+
+def pav_predict(model: tuple[np.ndarray, np.ndarray], x) -> np.ndarray:
+    """The fitted step function at x (nan in, nan out); beyond the last block, the last value."""
+    ends, vals = model
+    x = np.asarray(x, float)
+    out = np.full(x.shape, np.nan)
+    ok = np.isfinite(x)
+    idx = np.clip(np.searchsorted(ends, x[ok], side="left"), 0, len(vals) - 1)
+    out[ok] = vals[idx]
+    return out
+
+
+def combine(parts: list[np.ndarray], how: str = "min") -> np.ndarray:
+    """Per sample, the min or product of the available (finite) parts; nan if none."""
+    m = np.vstack([np.asarray(p, float) for p in parts])
+    fin = np.isfinite(m)
+    if how == "min":
+        out = np.where(fin, m, np.inf).min(axis=0)
+    else:
+        out = np.where(fin, m, 1.0).prod(axis=0)
+    out[~fin.any(axis=0)] = np.nan
+    return out
+
+
+def dynamics(target: np.ndarray, t: np.ndarray, tau_rise: float = TAU_RISE_S) -> np.ndarray:
+    """Q follows a falling target at once and a rising one with time constant tau_rise (s); nan holds."""
+    q = np.full(len(target), np.nan)
+    cur, last_t = math.nan, None
+    for i, (x, ti) in enumerate(zip(target, t)):
+        if np.isfinite(x):
+            if math.isnan(cur) or x <= cur:
+                cur = float(x)
+            else:
+                dt = 0.0 if last_t is None else ti - last_t
+                cur += (1.0 - math.exp(-dt / tau_rise)) * (float(x) - cur)
+        q[i] = cur
+        last_t = ti
+    return q
