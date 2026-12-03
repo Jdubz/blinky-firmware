@@ -182,6 +182,8 @@ public:
     };
     using AcfTraceHook = void (*)(void* ctx, const AcfTrace& trace);
     void setAcfTraceHook(AcfTraceHook hook, void* ctx) { acfTraceHook_ = hook; acfTraceCtx_ = ctx; }
+    // Test read (tests/tracker confidence study): the accent-aligned pattern, getPlpPatternLen() bins.
+    const float* getPlpPatternForTest() const { return plpPattern_; }
 #endif
 
     // Alias for JSON audio stream ("onset" field)

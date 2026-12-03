@@ -9,6 +9,9 @@
 // Output: CSV, one row per simulated loop iteration:
 //   t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,
 //   plp_conf,plp_value,act   (pattern-bias inputs and picker activation, #340)
+//   periodicity,acf_peak,reliability,beat_stability,nn_agree,source,slot,accent_phase,pattern_len
+//            (the tracker's confidences and their context, coupled-rhythm plan phase 1)
+// --pattern-dump=PATH: at each phase wrap, t_ms,period_f,len and the accent-aligned pattern (len values).
 //
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
@@ -184,6 +187,7 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
 }
 }  // namespace AcfTraceDump
 static const char* g_acfTrace = nullptr;
+static const char* g_patternDump = nullptr;  // --pattern-dump=PATH
 
 // Shared onset gate overrides (negative = keep the firmware default).
 static double g_onsetPatternBias = -1.0;
@@ -212,6 +216,10 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--acf-trace=", 12) == 0) {
                 g_acfTrace = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--pattern-dump=", 15) == 0) {
+                g_patternDump = eq + 1;
                 continue;
             }
             const double v = std::atof(eq + 1);
@@ -253,7 +261,8 @@ int main(int rawArgc, char** rawArgv) {
     FILE* out = std::fopen(argv[2], "w");
     if (!out) { std::perror(argv[2]); return 1; }
     std::fprintf(out, "t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,"
-                      "plp_conf,plp_value,act\n");
+                      "plp_conf,plp_value,act,periodicity,acf_peak,reliability,beat_stability,nn_agree,"
+                      "source,slot,accent_phase,pattern_len\n");
 
     HostTime time;
     HostPdm pdm;
@@ -311,6 +320,16 @@ int main(int rawArgc, char** rawArgv) {
         tracker.setAcfTraceHook(AcfTraceDump::hook, nullptr);
     }
 
+    FILE* patternOut = nullptr;
+    if (g_patternDump) {
+        patternOut = std::fopen(g_patternDump, "w");
+        if (!patternOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_patternDump);
+            return 2;
+        }
+    }
+    float prevPhase = 0.0f;
+
     std::mt19937 rng(seed);
     std::normal_distribution<double> nd(0.0, 1.0);
     const double meanPeriodUs = 1e6 / loopFps;
@@ -337,7 +356,8 @@ int main(int rawArgc, char** rawArgv) {
         if (dt > 0.1f) dt = 0.1f;   // same clamp as the firmware loop
         const AudioControl& c = tracker.update(dt);
         uint32_t frames = tracker.getSpectral().getFrameCount();
-        std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+        std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
+                          "%.4f,%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -345,10 +365,23 @@ int main(int rawArgc, char** rawArgv) {
                      // What the pattern bias read at the last frame: its confidence and the
                      // pattern at the current phase (bias = 1 + onsetPatternBias * conf * (1 - value)
                      // above conf 0.3), and the picker's activation (#340).
-                     tracker.getPlpConfidence(), tracker.getPlpPulseValue(), tracker.getOnsetActivation());
+                     tracker.getPlpConfidence(), tracker.getPlpPulseValue(), tracker.getOnsetActivation(),
+                     tracker.getPeriodicityStrength(), tracker.getAcfPeakStrength(), tracker.getPlpReliability(),
+                     tracker.getBeatStability(), tracker.getPlpNNAgreement(), tracker.getPlpBestSource(),
+                     tracker.getActiveSlotId(), tracker.getPlpAccentPhase(), tracker.getPlpPatternLen());
+        // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
+        if (patternOut && c.phase < prevPhase - 0.5f) {
+            const int len = tracker.getPlpPatternLen();
+            const float* pat = tracker.getPlpPatternForTest();
+            std::fprintf(patternOut, "%.3f,%.3f,%d", time.us / 1000.0, tracker.getPlpPeriodF(), len);
+            for (int j = 0; j < len; j++) std::fprintf(patternOut, ",%.3f", pat[j]);
+            std::fputc('\n', patternOut);
+        }
+        prevPhase = c.phase;
         prevFrames = frames;
     }
     std::fclose(out);
+    if (patternOut) std::fclose(patternOut);
     if (FrameDump::out) std::fclose(FrameDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (costModel) {
