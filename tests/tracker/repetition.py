@@ -12,9 +12,13 @@ the rate, < 0 = the pattern changed. A hit in bin b is scored against max(p[b-1]
 +-1 bin tolerance), and a gap is scored only where no hit lies within one bin. Unlike Large & Jones'
 focus, a missing expected hit counts against the prediction.
 
-No hits for FREEZE_S seconds freezes the counts (a breakdown, not a run of misses), for at most
-FREEZE_MAX_S. A sustained drop of repPred below its own slow average while hits are present is a
-novelty event: the counts are scaled by NOVELTY_KEEP (a partial reset).
+No hits for FREEZE_S seconds freezes the counts (a breakdown, not a run of misses). Longer than FREEZE_MAX_S
+is taken as a new track: the counts reset (IDyOM empties its short-term model per piece; a stream has no
+pieces). A sustained drop of repPred below its own slow average while hits are present is a novelty event:
+the counts are scaled by NOVELTY_KEEP (a partial reset). Counts above COUNT_CEIL halve (p unchanged), so
+"build up" memory (t_half_s None or long, the section-memory design after phase 0) never overflows the
+firmware's uint16 Q8 storage. A change of cycle length remaps the counts within a period family (x2, x4
+either way) and resets them across families (remap()).
 
 Phase 0 runs it on the owner's labelled kicks and snares; phase 2 on un-biased kick-band events.
 """
@@ -29,7 +33,8 @@ import numpy as np
 BIN_S = 0.032          # 2 spectral frames
 PRIOR = 0.5            # Jeffreys prior on each bin's hit rate
 FREEZE_S = 2.0         # no hits this long: freeze the counts
-FREEZE_MAX_S = 30.0    # ... for at most this long, then decay resumes
+FREEZE_MAX_S = 30.0    # ... longer than this: a new track, reset
+COUNT_CEIL = 200.0     # a bin's alpha + beta above this halves both
 NOVELTY_EMA_S = 8.0    # repPred's slow average
 NOVELTY_MARGIN = 0.3   # repPred this far below it ...
 NOVELTY_CYCLES = 2     # ... for this many consecutive scored cycles
@@ -37,7 +42,9 @@ NOVELTY_KEEP = 0.25    # counts kept on a novelty event
 
 
 def n_bins(cycle_s: float) -> int:
-    return max(1, math.ceil(cycle_s / BIN_S))
+    """Bins of about BIN_S over the cycle, a multiple of 4, so a remap within a period family (x2, x4 either
+    way) is an exact multiple or divisor of the old count."""
+    return 4 * max(1, math.ceil(cycle_s / (4 * BIN_S)))
 
 
 def cycle_hits(times: np.ndarray, start: float, cycle_s: float, nb: int) -> np.ndarray:
@@ -87,16 +94,19 @@ class Repetition:
 
     def step(self, hits: np.ndarray) -> dict:
         """Score this cycle, then update. Returns {"rep": repPred or nan, "scored", "frozen", "novelty", "n"}."""
-        out = {"rep": float("nan"), "scored": False, "frozen": False, "novelty": False,
+        out = {"rep": float("nan"), "scored": False, "frozen": False, "novelty": False, "reset": False,
                "n": float((self.alpha + self.beta).mean())}
         if hits.any():
             self.quiet_s = 0.0
             self.frozen_s = 0.0
         else:
             self.quiet_s += self.cycle_s
-        if self.quiet_s >= FREEZE_S and self.frozen_s < FREEZE_MAX_S:
+        if self.quiet_s >= FREEZE_S:
             self.frozen_s += self.cycle_s
             out["frozen"] = True
+            if self.frozen_s >= FREEZE_MAX_S:
+                out["reset"] = True
+                self.reset()
             return out
         if self.alpha.sum() + self.beta.sum() > 0 and hits.any():
             rep, _, _ = score(self.alpha, self.beta, hits)
@@ -120,4 +130,43 @@ class Repetition:
         lam = self.lam
         self.alpha = lam * self.alpha + hits
         self.beta = lam * self.beta + ~hits
+        over = (self.alpha + self.beta) > COUNT_CEIL
+        self.alpha[over] *= 0.5
+        self.beta[over] *= 0.5
         return out
+
+    def reset(self) -> None:
+        self.alpha = np.zeros(self.nb)
+        self.beta = np.zeros(self.nb)
+        self.ema, self.below = float("nan"), 0
+
+    def p(self) -> np.ndarray:
+        return (self.alpha + PRIOR) / (self.alpha + self.beta + 2 * PRIOR)
+
+    def remap(self, cycle_s: float, family_tol: float = 0.04) -> str:
+        """The locked cycle changed to cycle_s. Within a family (x2 or x4 longer or shorter) the counts follow
+        the pattern exactly, keeping the evidence per second: a longer cycle has m times the bins and tiles the
+        old counts divided by m; a shorter one has 1/m the bins, each the sum of the old cycle's m matching bins. Across families the counts reset (and the bin
+        count is set afresh). Returns "same", "remap" or "reset"."""
+        old_nb, old_s = self.nb, self.cycle_s
+        r = cycle_s / old_s
+        m = next((k for k in (1.0, 2.0, 4.0, 0.5, 0.25) if abs(r / k - 1.0) <= family_tol), None)
+        self.cycle_s = cycle_s
+        if m == 1.0:
+            return "same"
+        if m is None or (m < 1.0 and old_nb % int(round(1 / m))):
+            self.nb = n_bins(cycle_s)
+            self.reset()
+            return "reset"
+        if m > 1.0:
+            k = int(round(m))
+            self.nb = old_nb * k
+            # Each new position was observed once per k old cycles: same p, 1/k of the evidence.
+            self.alpha, self.beta = np.tile(self.alpha, k) / k, np.tile(self.beta, k) / k
+        else:
+            k = int(round(1 / m))
+            self.nb = old_nb // k
+            # Each new position was observed k times per old cycle: the counts add (p averages by weight).
+            self.alpha = self.alpha.reshape(k, self.nb).sum(axis=0)
+            self.beta = self.beta.reshape(k, self.nb).sum(axis=0)
+        return "remap"

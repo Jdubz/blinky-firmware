@@ -3,6 +3,7 @@
 import math
 
 import numpy as np
+import pytest
 
 import repetition as R
 
@@ -90,3 +91,76 @@ def test_no_forgetting_option():
     for _ in range(5):
         rep.step(mask(16, [0]))
     assert math.isclose(rep.alpha[0], 5.0)
+
+
+# --- section memory (plan 4.7, revised after phase 0) ----------------------------------------------------
+
+
+def test_count_ceiling_keeps_p_and_bounds_counts():
+    nb = 16
+    rep = R.Repetition(nb, 0.5, None)
+    pat = mask(nb, [0, 4, 8, 12])
+    for _ in range(10000):
+        rep.step(pat)
+    assert (rep.alpha + rep.beta).max() <= R.COUNT_CEIL + 1
+    unbounded_p = (10000 + R.PRIOR) / (10000 + 2 * R.PRIOR)
+    assert rep.p()[0] == pytest.approx(unbounded_p, abs=5e-3)
+    assert rep.p()[1] < 0.01
+
+
+def test_silence_beyond_30s_resets_and_shorter_freezes():
+    nb = 16
+    rep = R.Repetition(nb, 0.5, None)
+    for _ in range(20):
+        rep.step(mask(nb, [0, 8]))
+    for _ in range(40):                 # 20 s of silence: frozen, kept
+        rep.step(np.zeros(nb, bool))
+    assert rep.alpha.sum() > 0
+    outs = [rep.step(np.zeros(nb, bool)) for _ in range(30)]  # past 30 s in all
+    assert any(o["reset"] for o in outs) and rep.alpha.sum() == 0
+
+
+def test_remap_beat_to_bar_predicts_like_a_bar_tracker():
+    beat, bar = 0.5, 2.0
+    nb_beat, nb_bar = R.n_bins(beat), R.n_bins(bar)
+    b = R.Repetition(nb_beat, beat, None)
+    w = R.Repetition(nb_bar, bar, None)
+    for _ in range(32):
+        b.step(mask(nb_beat, [0]))
+    quarters = [int(x) for x in np.round(nb_bar * np.arange(4) / 4)]  # where real quarter-bar hits land
+    for _ in range(8):
+        w.step(mask(nb_bar, quarters))
+    assert b.remap(bar) == "remap"
+    nxt = mask(nb_bar, quarters)
+    assert b.step(nxt)["rep"] == pytest.approx(w.step(nxt)["rep"], abs=0.1)
+
+
+def test_remap_bar_to_beat_averages():
+    bar = 2.0
+    nb_bar = R.n_bins(bar)
+    w = R.Repetition(nb_bar, bar, None)
+    for _ in range(16):
+        w.step(mask(nb_bar, [0, int(np.round(nb_bar / 2))]))   # kicks on 1 and 3: every second beat
+    assert w.remap(0.5) == "remap"
+    assert w.p()[0] == pytest.approx(0.5, abs=0.05)
+
+
+def test_cross_family_change_resets():
+    rep = R.Repetition(16, 0.5, None)
+    for _ in range(20):
+        rep.step(mask(16, [0]))
+    assert rep.remap(0.75) == "reset" and rep.alpha.sum() == 0
+
+
+def test_a_fill_lowers_one_bar_without_reset():
+    nb = 64
+    rep = R.Repetition(nb, 2.0, None)
+    groove = mask(nb, [0, 16, 32, 48])
+    reps = []
+    for i in range(64):
+        o = rep.step(mask(nb, [0, 8, 24, 40, 44, 56, 60]) if i % 8 == 7 else groove)
+        reps.append(o)
+    fills = [o["rep"] for i, o in enumerate(reps) if i % 8 == 7 and i > 16]
+    grooves = [o["rep"] for i, o in enumerate(reps) if i % 8 == 0 and i > 16]
+    assert max(fills) < min(grooves)
+    assert not any(o["novelty"] or o["reset"] for o in reps)

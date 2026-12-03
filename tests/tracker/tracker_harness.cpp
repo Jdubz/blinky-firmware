@@ -178,7 +178,7 @@ const AudioTracker* tracker = nullptr;
 void hook(void*, const AudioTracker::AcfTrace& t) {
     const AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth};
     const AcfRefDecision r = acfReferenceDecision(t.sources, t.counts, prm);
-    std::fprintf(out, "%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.7f,%.7f,%.7f,%.7f\n",
+    std::fprintf(out, "%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.7f,%.7f,%.7f,%.7f",
                  t.snapFrame, t.applyFrame, t.valid ? 1 : 0, r.valid ? 1 : 0,
                  t.valid ? t.period : 0, r.valid ? r.period : 0,
                  t.valid ? t.multiplier : 0, r.valid ? r.multiplier : 0,
@@ -187,6 +187,24 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
                  t.valid ? t.accentBin : 0.0f, r.valid ? r.accentBin : 0.0f,
                  t.valid ? t.snapTargetPhase : 0.0f, r.valid ? r.targetPhase : 0.0f,
                  t.strength, r.strength);
+    // Each source's own best beat lag (normalized autocorrelation, lags 20-80 frames): the per-source votes
+    // of the coupled-rhythm plan's agreement signal (S2).
+    for (int src = 0; src < 3; src++) {
+        const float* x = t.sources[src];
+        const int n = t.counts[src];
+        double e0 = 0.0;
+        for (int i = 0; i < n; i++) e0 += static_cast<double>(x[i]) * x[i];
+        int bestLag = 0;
+        double best = 0.0;
+        for (int lag = 20; lag <= 80 && lag < n; lag++) {
+            double r = 0.0;
+            for (int i = 0; i + lag < n; i++) r += static_cast<double>(x[i]) * x[i + lag];
+            r = e0 > 0.0 ? r / e0 : 0.0;
+            if (r > best) { best = r; bestLag = lag; }
+        }
+        std::fprintf(out, ",%d,%.5f", bestLag, best);
+    }
+    std::fputc('\n', out);
 }
 }  // namespace AcfTraceDump
 static const char* g_acfTrace = nullptr;
@@ -339,7 +357,7 @@ int main(int rawArgc, char** rawArgv) {
         }
         std::fprintf(AcfTraceDump::out, "snap_frame,apply_frame,new_valid,ref_valid,new_period,ref_period,"
                      "new_mult,ref_mult,new_src,ref_src,new_period_f,ref_period_f,new_accent,ref_accent,"
-                     "new_phase,ref_phase,new_strength,ref_strength\n");
+                     "new_phase,ref_phase,new_strength,ref_strength,src0_lag,src0_r,src1_lag,src1_r,src2_lag,src2_r\n");
         AcfTraceDump::tracker = &tracker;
         tracker.setAcfTraceHook(AcfTraceDump::hook, nullptr);
     }
