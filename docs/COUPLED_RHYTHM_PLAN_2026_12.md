@@ -552,7 +552,7 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 
 | Step | Change | Target | Notes |
 |---|---|---|---|
-| **4a** | Generators gate beat-synced effects on **Q** instead of `rhythmStrength` | Beat effects only where T1/T3 pass | Touches no detection. Built behind `beatgatetrust` (off). **No gain on the chips (2026-12-03, §9): stays off** |
+| **4a** | Generators gate beat-synced effects on **Q** instead of `rhythmStrength` | Beat effects only where T1/T3 pass | Touches no detection. Built behind `beatgatetrust` (off). **On the chips (2026-12-03, §9): small gain on the nRF, a loss on the S3 (Q depends on the mic); stays off** |
 | **4b** | Slot cache: no confidence boost on recall; recall seeds S3 at `n₀ = 2`; reset on a lock change; save gate on Q | T3 after breakdowns; no self-reinforcement | Fixes the decrease bug |
 | **4c** | S1 controls the period | Flips per minute, T1, T2, T3 | Needs phase 2's flipping and stably-wrong results |
 | **4d** | Pattern bias gated or scaled by Q (and, later, shaped by `p_b`), bounded, a strong onset overrides | T4 precision without recall loss | Moves earlier if D2 shows harm on low-T3 tracks |
@@ -896,24 +896,24 @@ After 4g merged and two code reviews were fixed, every study was re-run. The S3 
 
 This agrees with the leave-one-track-out design (0.44 and 0.03 at Water's share). The gain is real for Water and negligible for Fire.
 
-**On the box (2026-12-03): no gain on the chips; `beatgatetrust` stays off.** blinky_time `scripts/testbox/camera/beat_gate_review.py` (bt#559): each of the 11 reviewed tracks, 90 s, Water, once with each setting, both chips (nRF52840 `b211-dev-a4178eb3`, ESP32-S3 the same tree), the box camera on both grids, and the chips' stream (phase, rhythm strength, Q) tapped. Beats are the phase wraps; a beat is "on a hit" within 70 ms of a human kick or snare, after the run's measured lag and relative to the run's steady beat offset (as T3's offset search), inside drum sections only. Both rules are scored on every run: the tracker doesn't depend on the setting.
+**On the box (2026-12-03): a small gain on the nRF, a large loss on the ESP32-S3; `beatgatetrust` stays off.** blinky_time `scripts/testbox/camera/beat_gate_review.py` (bt#559, corrected in bt#560): each of the 11 reviewed tracks, 90 s from the track's validation seek, Water, once with each setting, both chips (nRF52840 `b211-dev-a4178eb3`, ESP32-S3 the same tree), the box camera on both grids, and the chips' stream (phase, rhythm strength, Q) tapped. Beats are the phase wraps. A beat is "on a hit" within 70 ms of a human kick or snare, after the run's measured lag and seek and relative to the run's steady beat offset (as T3's offset search), inside drum sections only. Both rules are scored on every run, since the tracker doesn't depend on the setting.
 
 | chip | rule (Water 0.3) | beats shown | wrong when shown | on-hit beats missed |
 |---|---|---|---|---|
-| nRF52840 | `rhythmStrength` | 1598 / 2472 | **0.216** | **0.242** |
-| nRF52840 | Q | 1531 / 2472 | 0.239 | 0.295 |
-| ESP32-S3 | `rhythmStrength` | 1609 / 2513 | **0.247** | **0.240** |
-| ESP32-S3 | Q | 1077 / 2513 | 0.292 | 0.521 |
+| nRF52840 | `rhythmStrength` | 1535 / 2391 | 0.233 | 0.280 |
+| nRF52840 | Q | 1502 / 2391 | **0.210** | **0.276** |
+| ESP32-S3 | `rhythmStrength` | 1582 / 2466 | 0.282 | **0.272** |
+| ESP32-S3 | Q | 1062 / 2466 | 0.267 | 0.501 |
 
-Fire (0.5): Q opens on 241 (nRF) and 148 (S3) of about 2,500 beats against about 850 for `rhythmStrength`, at the same precision, so it misses 87–93% of the on-hit beats.
+Fire (0.5): Q opens on 228 (nRF) and 141 (S3) of about 2,400 beats, against about 825 for `rhythmStrength`, at a similar share wrong. So it misses 88–93% of the on-hit beats.
 
-- **The offline gain doesn't reach the chips.** On the nRF, Q is slightly worse on both measures. This measure is per beat, not T3's per window, so the two aren't the same number, but they don't even agree in sign.
-- **Q doesn't carry across mics.** Same firmware, same tracks: the S3's Q is far lower on trance-goa (median 0.02 against the nRF's 0.22), trance-party (0.02 / 0.15) and techno-deep (0.03 / 0.38), while rhythm strength matches. Its inputs read lower on the S3: fold peakiness 0.84–0.85 against 0.88–0.91, `repPred` 0.34 against 0.52 on goa. The maps are steep in that range and were fitted on the harness's clean audio. Any Q map needs scale-free inputs or per-platform fitting before it can gate anything.
+- **On the nRF the gain is real but small:** 2 points fewer wrong, the same missed. The offline study predicted 10 and 16 points; this per-beat measure isn't T3's per-window one, but it is much smaller. Single tracks move a lot: techno-machine shows 6 of 109 beats on rhythm strength and 78 on Q, at 0.26 wrong.
+- **Q doesn't carry across mics.** Same firmware, same tracks: the S3's Q is far lower on trance-goa (median 0.02 against the nRF's 0.22), trance-party (0.02 / 0.15) and techno-deep (0.03 / 0.38), while rhythm strength matches. Its inputs read lower on the S3: fold peakiness 0.84–0.85 against 0.88–0.91, and `repPred` 0.34 against 0.52 on goa. The maps are steep in that range and were fitted on the harness's clean audio. Any Q map needs scale-free inputs, or fitting per platform, before it can gate anything.
 - **The camera can't see the difference on the 8x8 grids.** The rise after beats where only the live rule opened is no larger than after beats where only the other one did (nRF 4472 against 4873; S3 4376 against 4782). The grid's response follows the music's intensity: highest when both open, lowest when both are closed. Water's beat wave, three cells on one edge plus some drops, is lost in its per-hit ripples at this size.
-- **Found on the way: on the box, the beat locks a 16th off the kick on some tracks**, on both chips and in both runs. Beat offset from the human kicks and snares: techno-deep −115 ms, techno-machine −150, dubstep −141 to −155, goa +55 to +62, techno-dub +194. The harness on the clean file gives 7–48 ms (D3). On techno-deep the beats sit on the chip's own detections, and those detections sit 120 ms before the kicks: one 16th at 125 BPM, the hat before each kick. kickR50 is still 0.87, so the kick is detected; the accent the phase locks to is not the kick. The likely cause is the box's playback path (a small speaker and the mic, so the kick's bass is weaker relative to the hats), which the harness never hears. Not yet investigated. It matters for every beat-synced effect, and real rigs differ.
-- **An incident during the run:** the ESP32-S3's USB serial stopped sending for 110 s after a brief host-side read gap (both chips skipped 2–4 stream lines at once). Its firmware kept running (no reset, `streamDropped` 600); the server's reconnect brought it back. That was the first such alert in the box's log. Follow-up: the S3's USB serial output should recover by itself after a short host stall.
+- **The beat sits on the kick on the box.** Steady offsets from the human hits are −9 to +20 ms on the tracks the tracker locks; only dubstep and dnb-energetic, the wrong-period tracks, read further off. An earlier version of this section reported 16th-note offsets (techno-deep −115 ms); that was the review leaving out the validation seek (3 s on techno-deep, 3 s mod the 480 ms beat ≈ 120 ms). It was confirmed by timing the nRF directly: its mel stream and phase against the player's DAC start, played from 0 s, put the beat on the kick (+0 ms with the calibrated 55 ms path, R 1.00).
+- **An incident during the run:** the ESP32-S3's USB serial stopped sending for 110 s after a brief host-side read gap (both chips skipped 2–4 stream lines at once). Its firmware kept running (no reset, `streamDropped` 600), and the server's reconnect brought it back. It was the first such alert in the box's log. Follow-up: the S3's USB serial output should recover by itself after a short host stall.
 
-**4a next:** keep `beatgatetrust` off. Before any Q gates the LEDs: make its inputs scale-free (peakiness against the track's own range, as the verifier normalizes) or fit per platform, and judge on the chips, not only the harness. The 16th-off phase on the box is a separate and bigger problem for beat effects; it needs D3's diagnostic run on the box's own recordings.
+**4a next:** keep `beatgatetrust` off. Before any Q gates the LEDs, make its inputs scale-free (peakiness against the track's own range, as the verifier normalizes) or fit them per platform, and judge on both chips, not only the harness.
 
 ## 10. Open questions
 
