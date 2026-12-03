@@ -222,6 +222,8 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 
 **Design:**
 - A second Böck online picker on the bass flux that feeds rhythm source 0 (bins 1–6, about 62–375 Hz), with **no pattern bias**.
+- **Music-present gate** (added in phase 2): an event counts only within 2 s after an un-biased SuperFlux onset, from the flux picker with its own δ and no pattern bias. Without it, at the fitted δ, the picker fired about 50 times a minute on pink noise.
+- These events are **bass** events. On tracks with moving bass lines their precision against the kicks is 0.31–0.49 (§9).
 - Settings (SuperFlux's online values at 62.5 fps): look back 30 ms, average over 100 ms, minimum gap 50 ms. δ is fitted once against human kicks, leave one track out.
 - **Output:** event frame, sub-frame time and strength.
 - It never reaches `control.onset` or the LEDs.
@@ -245,17 +247,17 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 
 ### 4.5 S1: period supervisor (Davies & Plumbley 2007; Krebs 2015)
 
-**Design:**
-- Today's decision is the memoryless general estimate `g`.
-- **Lock `L`:**
-  - same family as `g` at ratio 1 (within ±4%): track it;
-  - same family at ×2 or ×4: hold `L`;
-  - a different family (including ×3 and ×3/2): count toward a challenger;
-  - switch once the challenger has held for `T_switch` (start 4.5 s), applied at the next cycle boundary, phase re-anchored from the fold.
-- **Re-open:** `T_switch` halves while `repPred` (S3) has collapsed with kick events present.
-- **Stably-wrong case:** if the S2 kick-period vote disagrees with `L` for `T_switch` while kick events are present, `L` is treated as a challenger to the kick period.
-- **Reported:** `lockSupport`, `challengerS`, `switches`.
-- **Cost:** about 24 B.
+**Design** (revised in phase 2, §9; `tests/tracker/rhythm_ref.py` is the reference):
+- Today's decision is the memoryless general estimate `g`, one every 100 ms.
+- Decisions with no kick events in the last 2 s are ignored, so the lock holds through breakdowns.
+- **Lock:** a family must hold 60% of a full `T_switch` window (start 4.5 s). Until then, `L` follows `g`.
+- **Switch:** when another family holds 60% of the window and `L`'s family has fallen below 20%. The switch applies at the next cycle boundary, and phase is re-anchored from the fold.
+- Within `L`'s family, `L` tracks `g` at ratio 1 and holds at ×2 and ×4.
+- **Re-open:** the window halves while `repPred` (S3) has collapsed with kick events present.
+- **Why a share, not a streak:** Davies' rule switches on 3 consecutive consistent frames of 1.5 s. Ours flip family 8–89 times a minute, so a streak never survives `T_switch` and a wrong first lock sticks. The share over the window is the same rule, robust to the flipping.
+- **No vote takeover:** it ping-ponged against the decisions and was mixed on the reviews. A stably wrong lock is flagged by S2, not acted on.
+- **Reported:** `lockSupport`, `switches`.
+- **Cost:** about 24 B plus the window, 45 decisions of 2 B, about 90 B.
 
 **Test plan:**
 - **L1** (decision sequences, 100 ms apart):
