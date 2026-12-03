@@ -61,7 +61,7 @@ from run_tracker_eval import DEVICE_LEVEL_DB, WARMUP_S, find_ffmpeg  # noqa: E40
 
 LEVELS = (-60.0, -50.0, -40.0)
 BASE = DEVICE_LEVEL_DB
-VARIANTS = ("norm", "raw", "both")
+VARIANTS = ("norm", "raw", "both", "inv", "inv_both")
 WARM = 16                     # held-out candidates judged by the global threshold while a rule's state fills
 LOGIT_CLIP = 8.0              # scores are handled as logits in [-8, 8]
 HIST_BINS = 32                # the running histogram (otsu, ki): 32 bins over the clipped logit
@@ -148,12 +148,30 @@ def features_b(fr: np.ndarray, n: np.ndarray) -> tuple[list[str], np.ndarray]:
     return names, np.hstack([X, extra])
 
 
-def variant_matrix(X: np.ndarray, Z: np.ndarray, variant: str) -> np.ndarray:
-    return {"norm": Z, "raw": X, "both": np.hstack([X, Z])}[variant]
+# Features that are absolute magnitudes (flux, activation, HFC and onset strength scale with the playback level);
+# every other feature is a dB difference, a share, a ratio or a frequency, so a level change leaves it unchanged up to
+# the dump's resolution. The report measures each feature's shift from -60 to -40 dB to check this split.
+LEVEL_DEPENDENT = ("strength", "act", "superflux", "flux", "bassflux", "rawflux", "highflux", "hfc", "noise_flux")
+
+
+def _inv(names: list[str]) -> list[int]:
+    return [j for j, n in enumerate(names) if n not in LEVEL_DEPENDENT]
+
+
+def variant_matrix(X: np.ndarray, Z: np.ndarray, variant: str, names: list[str]) -> np.ndarray:
+    """The score's input for a variant: norm (track-normalised), raw, both, inv (raw, level-invariant features only),
+    inv_both (inv plus every normalised feature)."""
+    if X.shape[1] != len(names):
+        raise ValueError("names do not match the feature columns")
+    inv = _inv(names)
+    return {"norm": lambda: Z, "raw": lambda: X, "both": lambda: np.hstack([X, Z]), "inv": lambda: X[:, inv],
+            "inv_both": lambda: np.hstack([X[:, inv], Z])}[variant]()
 
 
 def variant_names(names: list[str], variant: str) -> list[str]:
-    return {"norm": names, "raw": names, "both": names + [f"z_{n}" for n in names]}[variant]
+    inv = [names[j] for j in _inv(names)]
+    z = [f"z_{n}" for n in names]
+    return {"norm": names, "raw": names, "both": names + z, "inv": inv, "inv_both": inv + z}[variant]
 
 
 # --- decision rules (causal, label-free, on the track's own score sequence) ----------------------------------------
@@ -492,7 +510,7 @@ def score_with(weights: dict, X: np.ndarray, Z: np.ndarray, names: list[str]) ->
     """The committed final model on candidates' raw (X) and normalised (Z) features."""
     if names != weights["base_feature_names"]:
         raise ValueError("feature names differ from the weights file's")
-    return S.predict(np.asarray(weights["w"], float), variant_matrix(X, Z, weights["variant"]))
+    return S.predict(np.asarray(weights["w"], float), variant_matrix(X, Z, weights["variant"], names))
 
 
 # --- the study -------------------------------------------------------------------------------------------------------
@@ -501,11 +519,11 @@ def score_with(weights: dict, X: np.ndarray, Z: np.ndarray, names: list[str]) ->
 def model_tracks(rows: list[dict], variant: str, drop: list[int] | None = None) -> list[dict]:
     out = []
     for r in rows:
-        X, Z = r["_model_raw"]["Z"], r["_model"]["Z"]
+        X, Z, names = r["_model_raw"]["Z"], r["_model"]["Z"], r["feature_names"]
         if drop:
             keep = [j for j in range(X.shape[1]) if j not in set(drop)]
-            X, Z = X[:, keep], Z[:, keep]
-        out.append({**r["_model"], "Z": variant_matrix(X, Z, variant)})
+            X, Z, names = X[:, keep], Z[:, keep], [names[j] for j in keep]
+        out.append({**r["_model"], "Z": variant_matrix(X, Z, variant, names)})
     return out
 
 
@@ -571,7 +589,7 @@ def ablation(rows: list[dict], variant: str, lam: float, tau: float, rule: str, 
     """Drop-one leave-one-track-out at a fixed L2 weight, threshold and rule (fixed_chooser): the change in mean
     held-out within-track AUROC and rule F when each feature (both its raw and normalised column in "both") is left
     out."""
-    slim = [{"_model": r["_model"], "_model_raw": r["_model_raw"]} for r in rows]
+    slim = [{"_model": r["_model"], "_model_raw": r["_model_raw"], "feature_names": r["feature_names"]} for r in rows]
     sys.stdout.flush()
     got = list(map_tracks(_drop_job, [(slim, variant, drop, lam, tau, rule, hyper)
                                       for drop in [None] + [[j] for j in range(len(names))]]))
@@ -604,6 +622,22 @@ def pattern(rows: list[dict], events: list[np.ndarray]) -> list[dict]:
     return out
 
 
+def level_shift(rows_by_level: dict, names: list[str]) -> dict[str, float]:
+    """Per feature: mean over tracks of |median(-40 dB) - median(-60 dB)| / std(-50 dB), on every scored candidate's
+    raw value (how far a 20 dB level change moves the feature, in units of its within-track spread)."""
+    lo, mid, hi = (rows_by_level[L] for L in LEVELS)
+    out = {}
+    for j, nm in enumerate(names):
+        v = []
+        for a, b, c in zip(lo, mid, hi):
+            xa, xb, xc = (np.asarray(r["cand"]["X"], float)[:, j] for r in (a, b, c))
+            sd = xb.std()
+            if sd > 0:
+                v.append(abs(np.median(xc) - np.median(xa)) / sd)
+        out[nm] = mean_of(v)
+    return out
+
+
 def f3(v) -> str:
     return S.f3(v)
 
@@ -630,6 +664,12 @@ def report(rows_by_level, res, summ, abl, kit, pat, final, names, fps) -> str:
                 t = T[(vv, L_, mode)]
                 L.append(f"| {vv} | {L_:.0f} | {mode} | " + " | ".join(f3(t[r]) for r in RULES) +
                          f" | {f3(t['oracle'])} | {f3(t['auroc'])} |")
+    L += ["", "### Fixed weights meeting a level change (from -50: mean over -60/-50/-40 dB, and the worst level)", "",
+          "| variant | " + " | ".join(f"{r} mean / worst" for r in RULES) + " |", "|---|" + "---|" * len(RULES)]
+    for vv in VARIANTS:
+        L.append(f"| {vv} | " + " | ".join(
+            f"{f3(np.mean([T[(vv, L_, 'from50')][r] for L_ in LEVELS]))} / "
+            f"{f3(min(T[(vv, L_, 'from50')][r] for L_ in LEVELS))}" for r in RULES) + " |")
     a = res[v][BASE]["matched"]
     L += ["", f"### Per track at -50 dB, variant {v} (held out)", "",
           "| track | snare share | AUROC | " + " | ".join(RULES) + " | oracle tau | bands (pre-port) | chip |",
@@ -674,8 +714,11 @@ def report(rows_by_level, res, summ, abl, kit, pat, final, names, fps) -> str:
           "Single-feature within-track AUROC (raw), real snares against every other candidate; sign = tracks above 0.5. "
           "Fold weights: mean standardised weight over the 11 folds of the chosen variant and the folds with its sign. "
           "Drop-one: change in mean held-out AUROC and rule F when the feature is left out (fixed lambda and rule "
-          "hyper-parameters; negative = the feature helps).", "",
-          "| feature | AUROC | sign | fold weight | same sign | drop-one dAUROC | dF |", "|---|---|---|---|---|---|---|"]
+          "hyper-parameters; negative = the feature helps). Level shift: mean over tracks of |median at -40 dB - "
+          "median at -60 dB| over the track's spread at -50 dB (raw values; * = in LEVEL_DEPENDENT).", "",
+          "| feature | AUROC | sign | fold weight | same sign | drop-one dAUROC | dF | level shift |",
+          "|---|---|---|---|---|---|---|---|"]
+    shift = level_shift(rows_by_level, names)
     folds = res[v][BASE]["folds"]
     vn = variant_names(names, v)
     W = np.array([m["w_std"][1:] for m in folds])
@@ -687,7 +730,7 @@ def report(rows_by_level, res, summ, abl, kit, pat, final, names, fps) -> str:
         d = abl["drop"][nm]
         L.append(f"| {nm} | {f3(mean_of(au))} | {sum(x > 0.5 for x in au if not math.isnan(x))}/{N} | "
                  + "/".join(f"{x:+.2f}" for x in wm) + " | " + "/".join(f"{x}" for x in ss) +
-                 f" | {d['d_auroc']:+.4f} | {d['d_f']:+.4f} |")
+                 f" | {d['d_auroc']:+.4f} | {d['d_f']:+.4f} | {shift[nm]:.2f}{'*' if nm in LEVEL_DEPENDENT else ''} |")
     helps = [nm for nm in names if abl["drop"][nm]["d_auroc"] < 0 or abl["drop"][nm]["d_f"] < 0]
     L += ["", f"Drop-one base: AUROC {f3(abl['full']['auroc'])}, F {f3(abl['full']['f'])}. Features whose removal "
           f"lowers held-out AUROC or F ({len(helps)}/{len(names)}): {', '.join(helps)}"]
@@ -781,7 +824,7 @@ def main() -> int:
         kit = {}
         for L in LEVELS:
             k = kit_candidates(a.harness, L, Path(tmp), a.fps)
-            p = S.predict(np.asarray(final["w"]), variant_matrix(k["X"], k["Z"], v))
+            p = S.predict(np.asarray(final["w"]), variant_matrix(k["X"], k["Z"], v, k["names"]))
             thr = trajectories(rule, p, {"tau": final["tau"], "pi": final["pi"]})[tuple(final["hyper"])]
             dec = decide(p, thr)
             kit[L] = {"ranking": kit_ranking(p, k["cls"]), "lag": k["lag"], "truth": k["truth_counts"],

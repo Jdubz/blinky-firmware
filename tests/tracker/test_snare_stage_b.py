@@ -370,11 +370,31 @@ def test_fixed_chooser_fits_only_the_weights():
 
 
 def test_variants():
-    X, Z = np.ones((3, 2)), np.zeros((3, 2))
-    assert B.variant_matrix(X, Z, "both").shape == (3, 4)
-    assert B.variant_names(["a", "b"], "both") == ["a", "b", "z_a", "z_b"]
+    X, Z = np.arange(6.0).reshape(2, 3), -np.arange(6.0).reshape(2, 3)
+    names = ["a", "hfc", "b"]                         # hfc is an absolute magnitude
+    assert B.variant_matrix(X, Z, "both", names).shape == (2, 6)
+    assert B.variant_names(names, "both") == names + ["z_a", "z_hfc", "z_b"]
+    assert np.array_equal(B.variant_matrix(X, Z, "inv", names), X[:, [0, 2]])
+    assert B.variant_names(names, "inv") == ["a", "b"]
+    assert B.variant_names(names, "inv_both") == ["a", "b", "z_a", "z_hfc", "z_b"]
+    assert B.variant_matrix(X, Z, "inv_both", names).shape == (2, 5)
     with pytest.raises(KeyError):
-        B.variant_matrix(X, Z, "pattern")
+        B.variant_matrix(X, Z, "pattern", names)
+    with pytest.raises(ValueError):
+        B.variant_matrix(X, Z, "raw", names[:2])
+
+
+def test_level_dependent_features_exist():
+    names, _ = B.features_b(dump(20), np.array([5]))
+    assert set(B.LEVEL_DEPENDENT) <= set(names)
+
+
+def test_level_shift_measures_a_scaled_feature():
+    rng = np.random.default_rng(10)
+    base = rng.normal(0, 1, (200, 2))
+    rows = {L: [{"cand": {"X": (base * [1, 1] + [0, 0.5 * (L + 50) / 10]).tolist()}}] for L in B.LEVELS}
+    sh = B.level_shift(rows, ["still", "moves"])
+    assert sh["still"] == pytest.approx(0.0, abs=1e-9) and sh["moves"] == pytest.approx(1.0 / base[:, 1].std(), rel=1e-6)
 
 
 def test_kit_ranking():
