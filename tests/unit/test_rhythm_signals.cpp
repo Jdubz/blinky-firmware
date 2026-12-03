@@ -9,7 +9,7 @@
  *   4. A cycle off the lock reports no repPred (hasRepPred false), not the last value.
  *   6. Built with -Ofast too (the firmware core's flags, -ffinite-math-only): "not measured" is a flag, so the
  *      checks hold where NaN tests would be compiled away.
- *   5. A cycle too long for S3's bins is counted (the tracker logs it once).
+ *   5. A cycle too long for S3's bins is counted (the stream's s3x).
  *
  * Compile and run (CI: pr-validation.yml, "Tracker Harness"):
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals

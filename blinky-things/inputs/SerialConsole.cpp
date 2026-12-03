@@ -2088,6 +2088,8 @@ void SerialConsole::streamTick() {
                         if (!have[vi]) line.print(F("null"));
                         else line.printFloat(vals[vi], 3);
                     }
+                    line.print(F(",\"s3x\":"));   // cycles too long for S3's bins (not measured, by design)
+                    line.print(rs.s3SkippedLong());
                 }
                 line.print(F(",\"sl\":{\"id\":"));
                 line.print(audioCtrl_->getActiveSlotId());
