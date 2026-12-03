@@ -56,6 +56,15 @@ def test_kick_events_are_unbiased(tmp_path_factory):
     assert np.array_equal(on, off)
 
 
+@pytest.mark.parametrize("name", ["A4", "A5", "A6"])
+def test_high_events_find_the_snares(name, tmp_path_factory):
+    """4.6's high-band events on the chip's signal (getHighFlux) at the chip's delta land on the snares. Hats share
+    the band, so only recall is asked. Until 2026-12-03 the delta was the kick one (0.02) and they never fired."""
+    truth, _, _, _, _, sig = outputs(name, tmp_path_factory)
+    sc = P.event_score(sig["eh"], np.asarray([s for s in truth.snares if s >= 0.1]))
+    assert len(sig["eh"]) > 0 and sc["recall"] >= 0.9, sc
+
+
 # --- 4.5 S1 ----------------------------------------------------------------------------------------------
 
 

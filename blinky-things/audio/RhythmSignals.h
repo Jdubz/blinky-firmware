@@ -30,7 +30,10 @@ public:
     static constexpr int PRE_AVG = 6;            // picker: frames averaged for the threshold (100 ms)
     static constexpr int MIN_GAP = 3;            // picker: frames between events (50 ms)
     static constexpr float KICK_DELTA = 0.02f;   // bass-flux picker delta (leave-one-track-out fit, phase 2)
-    static constexpr float HIGH_DELTA = 0.02f;   // high-band picker delta
+    // high-band picker delta, on getHighFlux (a per-bin mean, peaks 0.003-0.02): the leave-one-track-out fit
+    // against the human snares, all tracks (phase2_study.py, plan section 9, "Fixed 2026-12-03"); the kick delta, 0.02,
+    // never fired on it
+    static constexpr float HIGH_DELTA = 0.002745f;
     static constexpr float PRESENCE_DELTA = 8.0f;  // the flux detector's delta, on SuperFlux
     static constexpr int PRESENCE_AVG = 12;
     static constexpr int PRESENCE_MIN_GAP = 2;
@@ -81,6 +84,7 @@ public:
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
     uint32_t lastKickFrame() const { return kickCount_ ? kicks_[(kickHead_ + KICK_RING - 1) % KICK_RING] : 0; }
     uint32_t kickEvents() const { return kickTotal_; }
+    uint32_t highEvents() const { return highTotal_; }   // traced, so L3 parity checks the high-band picker itself
 
     void reset() { *this = RhythmSignals(); }
 
@@ -95,6 +99,7 @@ public:
             push(kicks_, KICK_RING, kickHead_, kickCount_, frame);
             kickTotal_++;
         }
+        if (high) highTotal_++;
         if (kick || high) push(merged_, MERGED_RING, mergedHead_, mergedCount_, frame);  // one entry per frame
         // Q falls to its target at once and rises toward it with a 2 s time constant.
         if (haveTarget_) {
@@ -515,7 +520,7 @@ private:
     bool havePresence_ = false;
     uint32_t kicks_[KICK_RING] = {0}, merged_[MERGED_RING] = {0};
     int kickHead_ = 0, kickCount_ = 0, mergedHead_ = 0, mergedCount_ = 0;
-    uint32_t kickTotal_ = 0;
+    uint32_t kickTotal_ = 0, highTotal_ = 0;
     // S1
     uint32_t winFrame_[SUP_WIN] = {0};   // full frames: a long quiet gap can't alias old entries into the span
     float winG_[SUP_WIN] = {0};
