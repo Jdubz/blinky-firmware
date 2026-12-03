@@ -1852,8 +1852,8 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
 
     // --- Beat trust and the beat gate (plan 4a) ---
     {
-        const float q = rhythmSignalsEnabled ? rhythmSignals_.trust() : NAN;
-        control_.beatTrust = (isnan(q) ? 0.0f : q) * rhythmPresence;
+        const bool haveQ = rhythmSignalsEnabled && rhythmSignals_.hasTrust();
+        control_.beatTrust = (haveQ ? rhythmSignals_.trust() : 0.0f) * rhythmPresence;
         control_.beatGate = beatGateTrust ? trustToGate(control_.beatTrust) : control_.rhythmStrength;
     }
 

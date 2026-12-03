@@ -2075,14 +2075,17 @@ void SerialConsole::streamTick() {
                 // period and support, S2's agreement (period in force / lock), S3's predictability and evidence,
                 // fold peakiness ("fpk": "pk" is the mic peak in "a"). null until measured.
                 {
+                    // null while not measured: the has...() flags, never a NaN test (the firmware builds -Ofast).
                     const RhythmSignals& rs = audioCtrl_->getRhythmSignals();
                     const float vals[8] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
                                            rs.repPred(), rs.repN(), rs.peakiness(), rs.trust()};
+                    const bool have[8] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
+                                          rs.hasRepPred(), rs.hasRepN(), rs.hasPeakiness(), rs.hasTrust()};
                     static const char* const keys[8] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
                                                         ",\"rp\":", ",\"rn\":", ",\"fpk\":", ",\"tq\":"};
                     for (int vi = 0; vi < 8; vi++) {
                         line.print(keys[vi]);
-                        if (isnan(vals[vi])) line.print(F("null"));
+                        if (!have[vi]) line.print(F("null"));
                         else line.printFloat(vals[vi], 3);
                     }
                 }
