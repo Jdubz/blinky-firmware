@@ -6,7 +6,9 @@
  *      (no float precision decay, no counter overflow, frame differences across the wrap).
  *   2. A long quiet gap (> 65536 frames) can't alias old supervisor entries back into the window.
  *   3. A halving remap of counts at the ceiling keeps the bin's p (no uint16 wrap on the next hit).
- *   4. A cycle off the lock reports no repPred (nan), not the last value.
+ *   4. A cycle off the lock reports no repPred (hasRepPred false), not the last value.
+ *   6. Built with -Ofast too (the firmware core's flags, -ffinite-math-only): "not measured" is a flag, so the
+ *      checks hold where NaN tests would be compiled away.
  *   5. A cycle too long for S3's bins is counted (the tracker logs it once).
  *
  * Compile and run (CI: pr-validation.yml, "Tracker Harness"):
@@ -48,7 +50,7 @@ static void drive(RhythmSignals& r, uint32_t base, int frames, int period, float
     }
 }
 
-static bool same(float a, float b) { return (std::isnan(a) && std::isnan(b)) || a == b; }
+static bool same(float a, float b) { return a == b; }   // no NaN in RhythmSignals: plain equality
 
 static void testUptime() {
     const uint32_t bases[3] = {0u, 1u << 25, 0xFFFFFFFFu - 3000u};
@@ -56,12 +58,13 @@ static void testUptime() {
     for (int k = 0; k < 3; k++) drive(r[k], bases[k], 6000, 30, 30.0f, 30);
     for (int k = 1; k < 3; k++) {
         CHECK(same(r[k].lockPeriod(), r[0].lockPeriod()), "lock base %d: %f vs %f", k, r[k].lockPeriod(), r[0].lockPeriod());
-        CHECK(same(r[k].repPred(), r[0].repPred()), "repPred base %d: %f vs %f", k, r[k].repPred(), r[0].repPred());
+        CHECK(r[k].hasRepPred() == r[0].hasRepPred() && same(r[k].repPred(), r[0].repPred()),
+              "repPred base %d: %f vs %f", k, r[k].repPred(), r[0].repPred());
         CHECK(same(r[k].repN(), r[0].repN()), "repN base %d: %f vs %f", k, r[k].repN(), r[0].repN());
         CHECK(r[k].kickEvents() == r[0].kickEvents(), "events base %d: %u vs %u", k, r[k].kickEvents(), r[0].kickEvents());
-        CHECK(same(r[k].agree(), r[0].agree()), "agree base %d", k);
+        CHECK(r[k].hasAgree() == r[0].hasAgree() && same(r[k].agree(), r[0].agree()), "agree base %d", k);
     }
-    CHECK(r[0].repPred() > 0.85f, "steady repPred %f", r[0].repPred());
+    CHECK(r[0].hasRepPred() && r[0].repPred() > 0.85f, "steady repPred %f", r[0].repPred());
     CHECK(r[0].locked() && r[0].lockPeriod() == 30.0f, "locked at 30: %f", r[0].lockPeriod());
 }
 
@@ -92,17 +95,17 @@ static void testRemapAtCeilingKeepsP() {
 static void testOffLockReportsNan() {
     RhythmSignals r;
     drive(r, 0, 3000, 30, 30.0f, 30);
-    CHECK(!std::isnan(r.repPred()), "scored while on the lock");
+    CHECK(r.hasRepPred(), "scored while on the lock");
     // the tracker's cycles wander to 45 (another family) while S1 holds 30: the cycles are skipped
     drive(r, 3000, 300, 30, 30.0f, 45);
-    CHECK(std::isnan(r.repPred()), "off-lock repPred should be nan, is %f", r.repPred());
+    CHECK(!r.hasRepPred(), "off-lock cycles report no repPred (has %d, %f)", r.hasRepPred(), r.repPred());
 }
 
 static void testLongCycleCounted() {
     RhythmSignals r;
     drive(r, 0, 2000, 200, 200.0f, 200);              // 200-frame (3.2 s) cycles: more than 88 bins
     CHECK(r.s3SkippedLong() > 0, "long cycles counted: %u", r.s3SkippedLong());
-    CHECK(std::isnan(r.repPred()), "no repPred for them");
+    CHECK(!r.hasRepPred(), "no repPred for them");
 }
 
 int main() {

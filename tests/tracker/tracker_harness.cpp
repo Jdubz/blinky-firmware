@@ -236,8 +236,11 @@ FILE* out = nullptr;
 void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     std::fprintf(out, "%c", kind);
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
+    // "not measured" prints nan (the harness isn't built with fast-math; the firmware uses the has...() flags)
+    const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
     std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u\n", r.lockPeriod(), r.locked() ? 1 : 0,
-                 r.lockSupport(), r.agree(), r.agreeLock(), r.repPred(), r.repN(), r.peakiness(),
+                 v(r.hasLockSupport(), r.lockSupport()), v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()),
+                 v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()), v(r.hasPeakiness(), r.peakiness()),
                  static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()));
 }
 }  // namespace SignalsTrace
@@ -453,6 +456,8 @@ int main(int rawArgc, char** rawArgv) {
         if (dt < 0.001f) dt = 0.001f;
         if (dt > 0.1f) dt = 0.1f;   // same clamp as the firmware loop
         const AudioControl& c = tracker.update(dt);
+        const RhythmSignals& rs = tracker.getRhythmSignals();
+        const auto rsv = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f\n",
@@ -468,10 +473,10 @@ int main(int rawArgc, char** rawArgv) {
                      tracker.getPlpNNAgreement(), tracker.getPlpBestSource(),
                      tracker.getActiveSlotId(), tracker.getPlpAccentPhase(), tracker.getPlpPatternLen(),
                      tracker.getPlpPhase(),
-                     tracker.getRhythmSignals().lockPeriod(), tracker.getRhythmSignals().lockSupport(),
-                     tracker.getRhythmSignals().agree(), tracker.getRhythmSignals().agreeLock(),
-                     tracker.getRhythmSignals().repPred(), tracker.getRhythmSignals().repN(),
-                     tracker.getRhythmSignals().peakiness());
+                     rsv(rs.lockPeriod() > 0.0f, rs.lockPeriod()), rsv(rs.hasLockSupport(), rs.lockSupport()),
+                     rsv(rs.hasAgree(), rs.agree()), rsv(rs.hasAgreeLock(), rs.agreeLock()),
+                     rsv(rs.hasRepPred(), rs.repPred()), rsv(rs.hasRepN(), rs.repN()),
+                     rsv(rs.hasPeakiness(), rs.peakiness()));
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();

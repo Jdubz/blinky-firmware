@@ -10,7 +10,9 @@
 //   onPattern   every PLP analysis: fold peakiness (4.10)
 //
 // The Python mirror (tests/tracker/rhythm_signals_ref.py) replays the same calls and must give the same outputs
-// (plan L3). Header-only: no build list changes. Times are spectral frames (62.5 per second) on the tracker's
+// (plan L3). No NaN anywhere: the firmware core builds with -Ofast (-ffinite-math-only), which lets the compiler
+// drop NaN tests, so "not measured" is an explicit flag (has...()) and no arithmetic can make a NaN.
+// Header-only: no build list changes. Times are spectral frames (62.5 per second) on the tracker's
 // audio clock (frames processed plus frames lost to overruns), the clock the phase advances on; differences are
 // taken as integers before any float, so precision doesn't decay with uptime.
 
@@ -55,12 +57,19 @@ public:
     // --- outputs (reported) ---
     float lockPeriod() const { return L_; }
     bool locked() const { return locked_; }
+    // Each value is meaningful only while its has...() is true (no NaN: see the header).
     float lockSupport() const { return support_; }
+    bool hasLockSupport() const { return haveSupport_; }
     float agree() const { return agree_; }          // votes in the family of the period in force (today's decision)
+    bool hasAgree() const { return haveAgree_; }
     float agreeLock() const { return agreeLock_; }  // ... in the lock's family
-    float repPred() const { return repPred_; }      // last scored cycle's predictability (nan when not scored)
+    bool hasAgreeLock() const { return haveAgreeLock_; }
+    float repPred() const { return repPred_; }      // the last cycle's predictability (has: that cycle was scored)
+    bool hasRepPred() const { return haveRep_; }
     float repN() const { return repN_; }
+    bool hasRepN() const { return haveRepN_; }
     float peakiness() const { return peakiness_; }
+    bool hasPeakiness() const { return havePeak_; }
     uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (logged once)
     uint32_t lastKickFrame() const { return kickCount_ ? kicks_[(kickHead_ + KICK_RING - 1) % KICK_RING] : 0; }
@@ -92,8 +101,8 @@ public:
         votes[nv++] = ioiPeriod(merged_, MERGED_RING, mergedHead_, mergedCount_, frame);
         const bool reopen = evidence && recentReps_ == NOVELTY_CYCLES && recentMax_ < 0.0f;
         decide(frame, g, reopen, evidence);
-        agree_ = agreement(g > 0.0f ? g : 0.0f, votes, nv);
-        agreeLock_ = agreement(L_, votes, nv);
+        haveAgree_ = agreement(g, votes, nv, agree_);
+        haveAgreeLock_ = agreement(L_, votes, nv, agreeLock_);
     }
 
     // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
@@ -121,6 +130,7 @@ public:
             sum += p[i];
         }
         peakiness_ = (mx <= 0.0f || mn == mx) ? 0.0f : (mx - sum / n) / mx;
+        havePeak_ = true;
     }
 
     static bool sameFamily(float a, float b) {
@@ -201,15 +211,18 @@ private:
         return s / c;
     }
 
-    static float agreement(float P, const float* votes, int nv) {
-        if (!(P > 0.0f)) return NAN;
+    // Share of the votes with evidence in P's family into `out`; false (out untouched) with no P or no evidence.
+    static bool agreement(float P, const float* votes, int nv, float& out) {
+        if (!(P > 0.0f)) return false;
         int n = 0, a = 0;
         for (int i = 0; i < nv; i++) {
             if (!(votes[i] > 0.0f)) continue;
             n++;
             if (sameFamily(votes[i], P)) a++;
         }
-        return n ? (float)a / n : NAN;
+        if (!n) return false;
+        out = (float)a / n;
+        return true;
     }
 
     // --- S1 ---
@@ -248,7 +261,8 @@ private:
         const bool agreeL = sameFamily(g, L_);
         const float dt = (float)(frame - lastSupportFrame_);
         const float a = 1.0f - expf(-dt / SUPPORT_TAU);
-        support_ = isnan(support_) ? (agreeL ? 1.0f : 0.0f) : support_ + a * ((agreeL ? 1.0f : 0.0f) - support_);
+        support_ = haveSupport_ ? support_ + a * ((agreeL ? 1.0f : 0.0f) - support_) : (agreeL ? 1.0f : 0.0f);
+        haveSupport_ = true;
         lastSupportFrame_ = frame;
         if (agreeL && ratioOne(g, L_)) L_ = g;
         if (full && !(pending_ > 0.0f)) {
@@ -309,7 +323,7 @@ private:
     void s3Reset() {
         memset(alpha_, 0, sizeof(alpha_));
         memset(beta_, 0, sizeof(beta_));
-        ema_ = NAN;
+        haveEma_ = false;
         below_ = 0;
     }
 
@@ -349,7 +363,7 @@ private:
     }
 
     void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart) {
-        repPred_ = NAN;   // until this cycle is scored: a skipped cycle reports no value, not the last one
+        haveRep_ = false;   // until this cycle is scored: a skipped cycle reports no value, not the last one
         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) return;   // off the lock: skip, don't reset
         if (!s3Active_) {
             nb_ = nBins(periodF);
@@ -386,15 +400,14 @@ private:
         repN_ = 0.0f;
         for (int i = 0; i < nb_; i++) repN_ += (alpha_[i] + beta_[i]) / 256.0f;
         repN_ /= nb_;
+        haveRepN_ = true;
         if (quiet_ >= FREEZE) {
             frozen_ += periodF;
             if (frozen_ >= FREEZE_MAX) s3Reset();
-            repPred_ = NAN;
             return;
         }
         uint32_t sumA = 0, sumAll = 0;
         for (int i = 0; i < nb_; i++) { sumA += alpha_[i]; sumAll += alpha_[i] + beta_[i]; }
-        repPred_ = NAN;
         if (sumAll > 0 && any) {
             const float r = (sumA / 256.0f + 0.5f) / (sumAll / 256.0f + 1.0f);
             float ic = 0.0f, ic0 = 0.0f;
@@ -414,7 +427,8 @@ private:
             }
             if (ic0 > 0.0f) {
                 repPred_ = 1.0f - ic / ic0;
-                if (isnan(ema_)) ema_ = repPred_;
+                haveRep_ = true;
+                if (!haveEma_) { ema_ = repPred_; haveEma_ = true; }
                 else {
                     below_ = repPred_ < ema_ - NOVELTY_MARGIN ? below_ + 1 : 0;
                     ema_ += (1.0f - expf(-periodF / NOVELTY_EMA)) * (repPred_ - ema_);
@@ -468,19 +482,23 @@ private:
     float L_ = 0.0f, pending_ = 0.0f;
     bool locked_ = false;
     uint16_t switches_ = 0;
-    float support_ = NAN;
+    float support_ = 0.0f;
+    bool haveSupport_ = false;
     uint32_t lastSupportFrame_ = 0;
     // S2
-    float agree_ = NAN, agreeLock_ = NAN;
+    float agree_ = 0.0f, agreeLock_ = 0.0f;
+    bool haveAgree_ = false, haveAgreeLock_ = false;
     // S3
     uint16_t alpha_[MAX_BINS] = {0}, beta_[MAX_BINS] = {0};
     int nb_ = 0;
     float cycle_ = 0.0f;
     bool s3Active_ = false;
-    float quiet_ = 0.0f, frozen_ = 0.0f, ema_ = NAN;
+    float quiet_ = 0.0f, frozen_ = 0.0f, ema_ = 0.0f;
+    bool haveEma_ = false;
     int below_ = 0;
-    float repPred_ = NAN, repN_ = NAN;
-    float recent_[2] = {NAN, NAN};
+    float repPred_ = 0.0f, repN_ = 0.0f;
+    bool haveRep_ = false, haveRepN_ = false;
+    float recent_[2] = {0.0f, 0.0f};
     float recentMax_ = 0.0f;
     int recentReps_ = 0;
     bool havePrev_ = false;
@@ -488,5 +506,6 @@ private:
     float prevBack_ = 0.0f, prevPeriod_ = 0.0f, prevLock_ = 0.0f;
     uint32_t s3SkippedLong_ = 0;
     // peakiness
-    float peakiness_ = NAN;
+    float peakiness_ = 0.0f;
+    bool havePeak_ = false;
 };
