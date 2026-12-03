@@ -517,7 +517,7 @@ In order:
 
 **Owner checkpoint:** D1 decides whether phase 2 leads with kick evidence or with decisions (S1, S5). D2 decides whether gating the bias joins phase 4 early.
 
-### Phase 2: reference implementations offline
+### Phase 2: reference implementations offline (done, §9)
 
 - **What:** in this order, since D1 found the period decision to be the bottleneck: the kick events (§4.4), S1, S2 (with the kick-plus-snare vote), S5, S3 (revised) and fold peakiness, in Python, each with its L1, L2 and L5 tests. S4 last. Before S5, the D3 follow-up: test whether the accent fold's integer period explains the 19–29 ms residual on 4 tracks, with synthetic tempos of different fractional beat lengths.
 - **Parameters:** they start from the literature and phase 0.
@@ -525,6 +525,12 @@ In order:
 - **Owner checkpoint:** which signals go on the chip.
 
 ### Phase 3: on the chip, reported only
+
+**Owner checkpoint after phase 2 (§9):** which signals go on the chip as reported fields. The recommendation:
+- port S2 `agree`, S3 `repPred` (following S1's lock) and fold peakiness, the three best flags, so the chip carries them;
+- port S1 as a reported lock and `lock_support`, since S3 needs its lock;
+- make 4g (the accent fold at the fractional period) the first phase 4 step to propose, since it is a measured bug.
+
 
 - **Work:** port the chosen signals, then add stream fields (`lsup`, `agr`, `rp`, `rn`, `sync`, `dph`, `peak`) and harness columns.
 - **Gates:**
@@ -545,6 +551,7 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 | **4d** | Pattern bias gated or scaled by Q (and, later, shaped by `p_b`), bounded, a strong onset overrides | T4 precision without recall loss | Moves earlier if D2 shows harm on low-T3 tracks |
 | **4e** | The verifier as a vote | Its design doc's gates | Only if its shadow numbers earn it |
 | **4f** | Phase correction weighted by S5 (a B-Keeper-style accuracy gate), with a bounded gain | T2, T3 | Closed loop L7: needs a stability test (a step displacement on A7 must settle without oscillation within 4 cycles) |
+| **4g** | Fold the accent at the fractional period (`plpPeriodF_`), not the integer one | The accent residual on synthetic tempos (§9, D3 follow-up) falls to within one frame at every tempo; T2, T3 on the reviews | A correctness bug in a proven path, confirmed at correlation 0.95: the cheapest real improvement phase 2 found |
 
 ## 8. Costs (nRF52840, the tighter chip)
 
@@ -726,6 +733,97 @@ Per track:
 - **Its effect is about the same in windows where the pattern was right and where it was wrong** (dnb-liquid +0.027 / +0.023). So the hypothesis that it hurts where the pattern is wrong is not supported, and gating it by trust can recover at most the ~1.5 points on dubstep and trap.
 - **This supersedes the earlier "neutral" measurement** (pre-#178, older labels).
 - **Consequence:** 4d stays where it is in the order. The bias is net positive on the reviews, and its improvement is a refinement, not a fix.
+
+### Phase 2: the reference signals on the reviewed tracks (2026-12-03)
+
+All L1 and L2 tests pass: 38 known-answer tests and 26 synthetic-audio scenario tests. The L2 tests found four design faults before any result was trusted, fixed as follows:
+- **S1 holds through breakdowns** only with **evidence gating**: decisions without kick events in the last 2 s are ignored. In silence the ACF decided ×2 and ×3 periods.
+- **S3 follows S1's lock:** on the raw period it reset twice in a breakdown.
+- **Kick events need a music-present gate:** un-biased SuperFlux onsets within 2 s. At the fitted δ the bass-flux picker fired about 50 times a minute on pink noise.
+- **The synthetic generator listed hits after the audio's end.**
+
+**S1 period supervisor**, revised. Every 100 ms, today's decision flips family 8–89 times a minute on the reviews, so Davies' streak rule (written for 1.5 s decisions) never survived T_switch, and a wrong first lock stayed stuck. The revised rule:
+- lock when a family holds 60% of a full 4.5 s window;
+- switch when another family holds 60% and the lock's family is below 20%;
+- apply the switch at the next cycle boundary.
+
+The vote takeover is removed: it ping-ponged against the decisions, and fixed reggaeton but broke trap.
+
+| track | flips/min, today | switches/min, S1 | T1 today | T1 S1 |
+|---|---|---|---|---|
+| amapiano | 39.7 | 2.3 | 0.49 | 0.54 |
+| dnb-energetic | 88.9 | 2.6 | 0.33 | **0.21** |
+| dnb-liquid | 33.6 | 0.6 | 0.71 | 0.82 |
+| dubstep | 69.2 | 1.0 | 0.22 | **0.14** |
+| trap | 68.4 | 2.1 | 0.73 | 0.90 |
+| reggaeton | 44.1 | 4.7 | 0.75 | 0.89 |
+| techno-deep | 7.9 | 0 | 0.98 | 1.00 |
+| techno-dub | 49.3 | 1.8 | 0.67 | 0.76 |
+| techno-machine | 88.2 | 0.9 | 0.72 | 0.84 |
+| goa | 8.8 | 0 | 0.99 | 1.00 |
+| trance-party | 23.1 | 0 | 0.95 | 1.00 |
+
+- **Fewer flips:** S1 cuts flips from 8–89 a minute to 0–4.7.
+- **Better on 9 tracks:** it raises T1 on 9 tracks (mean 0.69 → 0.74), by up to +0.17.
+- **Worse on the two stably-wrong tracks**, dnb-energetic and dubstep. There it locks the dominant wrong family and holds it, where today's flipping was at least sometimes right. This is the risk §4.5 named.
+- **It fails its acceptance rule** (no track down by more than 0.02), so it is not ready to take control.
+- D1 already showed that the fix for those two tracks is in the decision itself, not the supervisor. Given the human kicks, the decision still picked wrong periods; with kicks and snares it found the drum & bass ones.
+
+**Kick events**, un-biased bass-flux picker, δ 0.02 leave one track out:
+- recall 0.60–1.00, precision 0.31–0.97;
+- excellent on four-on-the-floor (techno-machine F 0.98, techno-deep 0.90);
+- poor where bass lines move under the kicks: reggaeton precision 0.31, dnb-liquid 0.35, amapiano 0.49.
+
+So the "kick-band" events are bass events.
+
+**S3 section memory:**
+- **It is a good confidence signal:** `repPred` has T3 AUROC 0.83, 8/2 within tracks, low-quartile ratio 1.93.
+- **It is a poor predictor of where the kicks land.** Its bins predict next-cycle kicks worse than the PLP fold on 9 of 11 tracks; it is better only on goa (0.92 vs 0.79). Its evidence is the bass events above, so its pattern includes bass notes.
+- The fold, built from the same bass flux but at the tracker's period and phase, predicts better.
+
+**S5 synchrony:**
+- a weak confidence signal (T3 AUROC 0.67, 6/4);
+- its `dPhaseMs` agrees in sign with D3's residual: −15 to −17 ms on techno-deep, techno-dub and trance-party, where the predictions are late.
+
+The L2 scenario A7 showed a finding about the tracker itself:
+- **After a 40 ms kick displacement, the tracker's phase overshoots** and runs 20–62 ms early for about 10 s before settling. It does the same when the displacement ends.
+- **This is a large phase error that phase correction itself creates.** Phase is the largest loss in T3.
+- It is a phase 4 candidate (4f), with the stability test the plan already names.
+
+**D3 follow-up, the integer-period accent fold: confirmed on synthetic tempos.**
+
+| BPM | period − integer (frames) | predicted shift ms | residual ms |
+|---|---|---|---|
+| 120 | 0.25 | −13 | −1 |
+| 122 | −0.26 | 14 | 18 |
+| 123 | 0.50 | −26 | −8 |
+| 125 | 0.00 | 0 | 7 |
+| 126.7 | −0.41 | 22 | 19 |
+| 128 | 0.30 | −16 | −3 |
+| 131.3 | 0.57 | −30 | −26 |
+| 135 | −0.23 | 12 | 14 |
+
+- **Correlation 0.95:** the accent fold uses the integer period while the phase runs at the fractional one, so the accent shifts by up to about 26 ms depending on the tempo.
+- **This is a correctness bug in a proven path.** The fix is to fold at the fractional period, as a phase 4 step with its own L7 (4g, below).
+
+**Each signal against correctness** (as phase 1; none clears the §6 bar):
+
+| signal | T1 AUROC | T1 tracks +/− | T1 low-q | T3 AUROC | T3 tracks +/− | T3 low-q |
+|---|---|---|---|---|---|---|
+| S2 `agree` | 0.73 | 8/1 | 1.93 | 0.78 | 6/4 | 1.41 |
+| S1 `lock_support` | 0.68 | 6/3 | 1.74 | 0.76 | 7/2 | 1.53 |
+| S3 `repPred` | 0.69 | 7/2 | 1.84 | **0.83** | 8/2 | 1.93 |
+| S3 `repN` | 0.63 | 7/2 | 1.75 | 0.70 | 5/5 | 1.61 |
+| S5 `sync` | 0.61 | 6/3 | 1.41 | 0.67 | 6/4 | 1.36 |
+| fold peakiness | 0.66 | 4/5 | 2.84 | 0.79 | **10/0** | 1.88 |
+| `plpConfidence_` (today) | 0.72 | 7/2 | 2.07 | 0.76 | 8/2 | 1.48 |
+
+**What phase 2 says:**
+1. **For tempo,** S2's agreement is the best flag of a wrong period: 8/1 within tracks, low-quartile ratio 1.93, just short of the bar.
+2. **For pattern and phase,** `repPred` and fold peakiness are the best flags. Peakiness is the more consistent of the two (10/0).
+3. **S1 is not ready to take control:** it locks the wrong family on the stably-wrong tracks.
+4. **The cheapest real improvement found is a bug fix:** folding the accent at the fractional period.
+5. **The kick-band events are bass events.** Anything built on them inherits bass-line noise on the reggaeton, amapiano and dnb-liquid kind of track.
 
 ## 10. Open questions
 
