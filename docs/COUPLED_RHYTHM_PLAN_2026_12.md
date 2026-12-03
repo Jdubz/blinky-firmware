@@ -535,7 +535,11 @@ In order:
 - make 4g (the accent fold at the fractional period) the first phase 4 step to propose, since it is a measured bug.
 
 
-- **Work:** port the chosen signals, then add stream fields (`lsup`, `agr`, `rp`, `rn`, `sync`, `dph`, `peak`) and harness columns.
+- **Work:** port the chosen signals, then add stream fields and harness columns.
+- **Built (2026-12-03):** `blinky-things/audio/RhythmSignals.h`. Ported: the music-gated kick and high-band events, S1 (reported lock and `lockSupport`), S2 (`agree` against the period in force and `agree_lock` against the lock), S3 section memory following the lock, and fold peakiness. About 1.26 KB of state.
+  - Debug stream fields: `lp`, `lsup`, `agr`, `agl`, `rp`, `rn`, `pk` (null until measured).
+  - Harness columns: `lock_period` … `peakiness`.
+  - S5 synchrony was not ported (owner's phase 3 choice).
 - **Gates:**
   - L3 parity;
   - L4 byte-identical existing outputs;
