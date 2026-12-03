@@ -71,7 +71,7 @@ public:
     float peakiness() const { return peakiness_; }
     bool hasPeakiness() const { return havePeak_; }
     uint16_t switches() const { return switches_; }
-    uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (logged once)
+    uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
     uint32_t lastKickFrame() const { return kickCount_ ? kicks_[(kickHead_ + KICK_RING - 1) % KICK_RING] : 0; }
     uint32_t kickEvents() const { return kickTotal_; }
 
