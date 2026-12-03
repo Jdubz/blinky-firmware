@@ -318,6 +318,9 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         bassContrast = powf(bassFlux, odfContrast);
     }
     bassContrast = clampf(bassContrast, 0.0f, 1.0f);
+#ifdef BLINKY_HOST_HARNESS
+    if (rhythmOverrideHook_) bassContrast = rhythmOverrideHook_(rhythmOverrideCtx_, 0, bassContrast);
+#endif
 
     addOssSample(bassContrast);
     pushRhythmSample(0, bassContrast);
@@ -328,8 +331,12 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     cachedBassEnergy_ = 0.0f;
     for (int i = 0; i <= 5; i++) cachedBassEnergy_ += mel[i];
     cachedBassEnergy_ /= 6.0f;
-    addBassSample(cachedBassEnergy_);
-    pushRhythmSample(1, cachedBassEnergy_);
+    float rhythmSource1 = cachedBassEnergy_;
+#ifdef BLINKY_HOST_HARNESS
+    if (rhythmOverrideHook_) rhythmSource1 = rhythmOverrideHook_(rhythmOverrideCtx_, 1, rhythmSource1);
+#endif
+    addBassSample(rhythmSource1);
+    pushRhythmSample(1, rhythmSource1);
 
     // Tempo/phase source 2 is the mic level in BOTH modes, never the NN
     // activation. The NN fires on every percussive hit, off-beat hats
@@ -338,6 +345,9 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // onset detection (pickOnset); tempo tracking stays on the
     // signals it was tuned on.
     nnOnsetBuffer_[nnWriteIdx_] = mic_.getLevel();
+#ifdef BLINKY_HOST_HARNESS
+    if (rhythmOverrideHook_) nnOnsetBuffer_[nnWriteIdx_] = rhythmOverrideHook_(rhythmOverrideCtx_, 2, nnOnsetBuffer_[nnWriteIdx_]);
+#endif
     pushRhythmSample(2, nnOnsetBuffer_[nnWriteIdx_]);
     nnWriteIdx_ = (nnWriteIdx_ + 1) % NN_BUFFER_SIZE;
     if (nnCount_ < NN_BUFFER_SIZE) nnCount_++;

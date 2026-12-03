@@ -184,6 +184,10 @@ public:
     void setAcfTraceHook(AcfTraceHook hook, void* ctx) { acfTraceHook_ = hook; acfTraceCtx_ = ctx; }
     // Test read (tests/tracker confidence study): the accent-aligned pattern, getPlpPatternLen() bins.
     const float* getPlpPatternForTest() const { return plpPattern_; }
+    // Test hook (coupled-rhythm plan D1): replace the value pushed into rhythm source `src` (0 bass flux,
+    // 1 bass energy, 2 mic level) for this frame, e.g. with an oracle built from human kicks.
+    using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
+    void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
 #endif
 
     // Alias for JSON audio stream ("onset" field)
@@ -554,6 +558,8 @@ private:
 #ifdef BLINKY_HOST_HARNESS
     AcfTraceHook acfTraceHook_ = nullptr;
     void* acfTraceCtx_ = nullptr;
+    RhythmOverrideHook rhythmOverrideHook_ = nullptr;
+    void* rhythmOverrideCtx_ = nullptr;
 #endif
     uint32_t lastFrameEndSampleIdx_ = 0;  // See getLastFrameEndSampleIdx()
     bool haveFrameEnd_ = false;           // lastFrameEndSampleIdx_ is a real frame end (PhaseClock)

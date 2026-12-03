@@ -12,6 +12,9 @@
 //   periodicity,acf_peak,reliability,beat_stability,nn_agree,source,slot,accent_phase,pattern_len
 //            (the tracker's confidences and their context, coupled-rhythm plan phase 1)
 // --pattern-dump=PATH: at each phase wrap, t_ms,period_f,len and the accent-aligned pattern (len values).
+// --rhythm-oracle=PATH: one pulse time (s, audio clock) per line; the rhythm sources named by
+//   --rhythm-oracle-sources (default "0"; "012" = all three) read 1.0 in the frame holding each pulse and
+//   0.5 in the next, 0 elsewhere, instead of their signals (coupled-rhythm plan D1).
 //
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
@@ -188,6 +191,19 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
 }  // namespace AcfTraceDump
 static const char* g_acfTrace = nullptr;
 static const char* g_patternDump = nullptr;  // --pattern-dump=PATH
+static const char* g_rhythmOracle = nullptr;        // --rhythm-oracle=PATH
+static const char* g_rhythmOracleSources = "0";     // --rhythm-oracle-sources=0|01|012
+
+namespace RhythmOracle {
+std::vector<float> byFrame;   // value per spectral frame (frame = frame-end sample / 256)
+bool sources[3] = {false, false, false};
+const AudioTracker* tracker = nullptr;
+float hook(void*, int src, float value) {
+    if (src < 0 || src > 2 || !sources[src]) return value;
+    const uint32_t f = tracker->getLastFrameEndSampleIdx() / 256;
+    return f < byFrame.size() ? byFrame[f] : 0.0f;
+}
+}  // namespace RhythmOracle
 
 // Shared onset gate overrides (negative = keep the firmware default).
 static double g_onsetPatternBias = -1.0;
@@ -220,6 +236,14 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--pattern-dump=", 15) == 0) {
                 g_patternDump = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--rhythm-oracle=", 16) == 0) {
+                g_rhythmOracle = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--rhythm-oracle-sources=", 24) == 0) {
+                g_rhythmOracleSources = eq + 1;
                 continue;
             }
             const double v = std::atof(eq + 1);
@@ -262,7 +286,7 @@ int main(int rawArgc, char** rawArgv) {
     if (!out) { std::perror(argv[2]); return 1; }
     std::fprintf(out, "t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,"
                       "plp_conf,plp_value,act,periodicity,acf_peak,reliability,beat_stability,nn_agree,"
-                      "source,slot,accent_phase,pattern_len\n");
+                      "source,slot,accent_phase,pattern_len,plp_phase\n");
 
     HostTime time;
     HostPdm pdm;
@@ -320,6 +344,28 @@ int main(int rawArgc, char** rawArgv) {
         tracker.setAcfTraceHook(AcfTraceDump::hook, nullptr);
     }
 
+    if (g_rhythmOracle) {
+        FILE* f = std::fopen(g_rhythmOracle, "r");
+        if (!f) {
+            std::fprintf(stderr, "cannot open %s\n", g_rhythmOracle);
+            return 2;
+        }
+        double ts;
+        while (std::fscanf(f, "%lf", &ts) == 1) {
+            if (ts < 0) continue;
+            const size_t fr = static_cast<size_t>(std::ceil(ts * SAMPLE_RATE / 256.0));
+            if (RhythmOracle::byFrame.size() < fr + 2) RhythmOracle::byFrame.resize(fr + 2, 0.0f);
+            RhythmOracle::byFrame[fr] = 1.0f;
+            if (RhythmOracle::byFrame[fr + 1] < 0.5f) RhythmOracle::byFrame[fr + 1] = 0.5f;
+        }
+        std::fclose(f);
+        for (const char* c = g_rhythmOracleSources; *c; c++) {
+            if (*c >= '0' && *c <= '2') RhythmOracle::sources[*c - '0'] = true;
+        }
+        RhythmOracle::tracker = &tracker;
+        tracker.setRhythmOverrideHook(RhythmOracle::hook, nullptr);
+    }
+
     FILE* patternOut = nullptr;
     if (g_patternDump) {
         patternOut = std::fopen(g_patternDump, "w");
@@ -357,7 +403,7 @@ int main(int rawArgc, char** rawArgv) {
         const AudioControl& c = tracker.update(dt);
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d\n",
+                          "%.4f,%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -368,7 +414,8 @@ int main(int rawArgc, char** rawArgv) {
                      tracker.getPlpConfidence(), tracker.getPlpPulseValue(), tracker.getOnsetActivation(),
                      tracker.getPeriodicityStrength(), tracker.getAcfPeakStrength(), tracker.getPlpReliability(),
                      tracker.getBeatStability(), tracker.getPlpNNAgreement(), tracker.getPlpBestSource(),
-                     tracker.getActiveSlotId(), tracker.getPlpAccentPhase(), tracker.getPlpPatternLen());
+                     tracker.getActiveSlotId(), tracker.getPlpAccentPhase(), tracker.getPlpPatternLen(),
+                     tracker.getPlpPhase());
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();
