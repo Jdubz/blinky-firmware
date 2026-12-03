@@ -115,7 +115,7 @@ def test_repetition_remembers_through_a_breakdown(tmp_path_factory):
     k = np.asarray(truth.kicks)
     for start, period_s, pred, _, _ in sig["cycles"]:
         if back <= start < back + 4 and len(pred):
-            fold.append(round(float(np.min(abs(k[:, None] - pred[None, :]))), 3))
+            fold.append(round(float(np.median(np.min(abs(k[:, None] - pred[None, :]), axis=0))), 3))
     assert np.mean(reps(sig, back, back + 4)) >= 0.7, {"cycles": near, "fold_nearest_kick_s": fold}
 
 
