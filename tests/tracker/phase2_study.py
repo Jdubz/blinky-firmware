@@ -1,0 +1,410 @@
+#!/usr/bin/env python3
+"""Coupled-rhythm plan phase 2: the reference signals on the owner's complete reviews (docs/COUPLED_RHYTHM_PLAN_2026_12.md).
+
+One harness run per reviewed track (frame dump, tempo-decision trace with per-source lags, pattern dump), then
+every reference signal (tests/tracker/rhythm_ref.py, repetition.py) replayed offline:
+
+  kick events      4.4  un-biased picker on the bass flux; delta fitted leave-one-track-out against the human
+                        kicks; recall/precision per track (the ceiling for everything built on them)
+  S1 supervisor    4.5  flips per minute and T1, raw vs supervised vs supervised with the votes
+  S2 agreement     4.6  votes: the three sources' own lags, the kick-event period, the kick + high-band period
+  S5 synchrony     4.8  kick events against the predicted kick positions; dPhaseMs
+  S3 repetition    4.7  section memory over the tracker's cycles; T3 predicted from its bins vs from the fold
+  peakiness        4.10
+
+and each signal's per-window mean scored like phase 1 (confidence_study.evaluate).
+
+    python tests/tracker/phase2_study.py --harness build/tracker_harness [--fps 60] [--json out.json]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import confidence_study as C  # noqa: E402
+import repetition as REP  # noqa: E402
+import rhythm_ref as RR  # noqa: E402
+from drum_errors_study import match, reviewed  # noqa: E402
+from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
+
+HIGH_BANDS = ["f6", "f7", "f8", "f9", "f10"]       # 1.25-8 kHz half-wave flux (frame dump bands)
+DELTA_GRID = np.round(np.arange(0.01, 0.31, 0.01), 3)
+EVENT_TOL = 0.050
+DEFAULT_DELTA_K = 0.02                             # the leave-one-track-out fit on the reviews (phase 2, §9)
+DEFAULT_DELTA_H = 0.02
+S3_T_HALF = None                                   # section memory: build up (phase 0)
+REOPEN_CYCLES = 2
+NEW_SIGNALS = ["lock_support", "agree", "agree_lock", "sync", "rep_pred", "rep_n", "peakiness"]
+
+
+# --- harness ---------------------------------------------------------------------------------------------
+
+
+def harness_outputs(exe: str, pcm: Path, tmpd: Path, tag: str, fps: float = 60.0, extra=()):
+    out, pd, ff, at = (tmpd / f"{tag}.csv", tmpd / f"{tag}_pat.csv", tmpd / f"{tag}_frames.csv", tmpd / f"{tag}_acf.csv")
+    rows = run_harness(exe, pcm, out, fps, 0.25, 1, [f"--pattern-dump={pd}", f"--frame-features={ff}",
+                                                     f"--acf-trace={at}", *extra])
+    frames = np.genfromtxt(ff, delimiter=",", names=True)
+    acf = np.atleast_1d(np.genfromtxt(at, delimiter=",", names=True))
+    return rows, C.read_patterns(pd), frames, acf
+
+
+# --- events ----------------------------------------------------------------------------------------------
+
+
+PRESENCE_DELTA = 8.0       # the flux detector's delta (OnsetDetector.h), on the SuperFlux ODF
+PRESENCE_AVG = 12          # its averaging window, doubled for SuperFlux's 2 values a frame
+PRESENCE_S = 2.0
+
+
+def presence_times(frames: np.ndarray) -> np.ndarray:
+    """Un-biased SuperFlux onsets (the flux picker without the pattern bias): music is present near them. The
+    flux detector doesn't fire on steady noise (#280), so they gate the kick events (phase 2, A9)."""
+    return frames["t"].astype(float)[RR.pick_events(frames["superflux"].astype(float), PRESENCE_DELTA,
+                                                    pre_avg=PRESENCE_AVG, min_gap=2)]
+
+
+def gated(events: np.ndarray, presence: np.ndarray) -> np.ndarray:
+    if not len(events) or not len(presence):
+        return events[:0]
+    i = np.searchsorted(presence, events, side="right") - 1
+    ok = (i >= 0) & (events - presence[np.clip(i, 0, len(presence) - 1)] <= PRESENCE_S)
+    return events[ok]
+
+
+def kick_events(frames: np.ndarray, delta: float) -> np.ndarray:
+    ev = frames["t"].astype(float)[RR.pick_events(frames["bassflux"].astype(float), delta)]
+    return gated(ev, presence_times(frames))
+
+
+def high_events(frames: np.ndarray, delta: float) -> np.ndarray:
+    x = sum(frames[b].astype(float) for b in HIGH_BANDS)
+    return gated(frames["t"].astype(float)[RR.pick_events(x, delta)], presence_times(frames))
+
+
+def event_score(events: np.ndarray, kicks: np.ndarray) -> dict:
+    """Recall/precision of events against kicks after removing the median latency (events sit at flux peaks)."""
+    if not len(events) or not len(kicks):
+        return {"recall": 0.0, "precision": 0.0, "f": 0.0, "latency_ms": None}
+    near = [e - kicks[np.argmin(abs(kicks - e))] for e in events]
+    near = [x for x in near if -0.05 <= x <= 0.12]
+    lat = float(np.median(near)) if near else 0.0
+    km, em = match(kicks, np.sort(events - lat), EVENT_TOL)
+    r, p = float(km.mean()), float(em.mean())
+    return {"recall": round(r, 3), "precision": round(p, 3), "f": round(2 * p * r / (p + r), 3) if p + r else 0.0,
+            "latency_ms": round(lat * 1000, 1)}
+
+
+# --- cycles from the pattern dump ------------------------------------------------------------------------
+
+
+def cycles_of(rows: np.ndarray, pats: list) -> list[tuple[float, float, np.ndarray, np.ndarray, float]]:
+    """(start s, period s, predicted kick times, pattern, period frames) per tracker cycle, on the audio clock."""
+    t = rows["t_ms"] / 1000.0
+    out = []
+    for tw, period_f, pat in pats:
+        i = int(np.clip(np.searchsorted(t, tw), 0, len(t) - 1))
+        period_s = period_f / RR.FPS
+        start = tw - float(rows["phase"][i]) * period_s
+        pk = C.peaks(pat)
+        out.append((start, period_s, start + pk / max(1, len(pat)) * period_s, pat, period_f))
+    return out
+
+
+# --- the signals -----------------------------------------------------------------------------------------
+
+
+def section_memory(cyc, ek, t_half, lock_of=None) -> list[dict]:
+    """S3 over the tracker's cycles: the prediction for each cycle is the counts before it. With lock_of (time ->
+    S1's lock, frames), S3 follows the lock (plan 5.2): a cycle whose period is outside the lock's family is
+    skipped (the tracker has wandered off the lock: nothing to learn, nothing reset), and changes within the
+    family remap exactly."""
+    rep, out = None, []
+    for start, period_s, _, _, period_f in cyc:
+        if lock_of is not None:
+            L = lock_of(start)
+            if L is not None and not RR.same_family(period_f, L):
+                out.append({"t": start, "period_f": period_f, "rep": float("nan"), "n": float("nan"),
+                            "p": rep.p().copy() if rep is not None else np.zeros(REP.n_bins(period_s)),
+                            "novelty": False, "reset": False, "remap": "off-lock"})
+                continue
+        how = "start"
+        if rep is None:
+            rep = REP.Repetition(REP.n_bins(period_s), period_s, t_half)
+        elif abs(period_s / rep.cycle_s - 1.0) > 1e-3:
+            how = rep.remap(period_s)
+        else:
+            how = "same"
+        p_before = rep.p().copy()
+        o = rep.step(REP.cycle_hits(ek, start, period_s, rep.nb))
+        out.append({"t": start, "period_f": period_f, "rep": o["rep"], "n": o["n"], "p": p_before,
+                    "novelty": o["novelty"], "reset": o["reset"], "remap": how})
+    return out
+
+
+def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAULT_DELTA_H, t_half=S3_T_HALF) -> dict:
+    ek = kick_events(frames, delta_k)
+    eh = high_events(frames, delta_h)
+    ekh = np.sort(np.concatenate([ek, eh]))
+    cyc = cycles_of(rows, pats)
+
+    s3 = section_memory(cyc, ek, t_half)
+    # S5 over the kick events, against each event's cycle's predictions (and the neighbouring cycles')
+    sync, s5 = RR.Synchrony(), []
+    starts = np.array([c[0] for c in cyc])
+    for e in ek:
+        i = int(np.searchsorted(starts, e, side="right")) - 1
+        if i < 0:
+            continue
+        start, period_s, pred = cyc[i][0], cyc[i][1], cyc[i][2]
+        if not len(pred):
+            continue
+        pos = np.concatenate([pred - period_s, pred, pred + period_s])
+        d = RR.nearest_offset(e, pos)
+        sync.update(d)
+        s5.append((float(e), sync.s, sync.d_ms, d))
+
+    # S1 + S2 over the decisions; cycle boundaries are the tracker's wraps
+    sup = RR.Supervisor()
+    dec = []
+    wrap_t = starts
+    wi = 0
+    rep_t = np.array([x["t"] for x in s3])
+    for d in acf:
+        t = float(d["apply_frame"]) / RR.FPS
+        while wi < len(wrap_t) and wrap_t[wi] <= t:
+            sup.boundary()
+            wi += 1
+        g = float(d["new_period_f"]) if int(d["new_valid"]) == 1 else None
+        votes = [float(d[f"src{s}_lag"]) if float(d[f"src{s}_r"]) > 0.05 else None for s in range(3)]
+        pk, pkh = RR.ioi_period(ek, t), RR.ioi_period(ekh, t)
+        votes += [pk * RR.FPS if pk else None, pkh * RR.FPS if pkh else None]
+        j = int(np.searchsorted(rep_t, t, side="right"))
+        recent = [x["rep"] for x in s3[max(0, j - REOPEN_CYCLES):j] if not np.isnan(x["rep"])]
+        events_now = bool(((ek > t - 2.0) & (ek <= t)).any())
+        reopen = events_now and len(recent) == REOPEN_CYCLES and max(recent) < 0.0
+        L = sup.decide(t, g, reopen=reopen, evidence=events_now)
+        # S2 against the period in force: today's decision g (the lock L once S1 controls the period, 4c);
+        # both are reported so the phase 3 port can match either.
+        dec.append({"t": t, "g": g, "L": L, "agree": RR.agreement(g, votes), "agree_lock": RR.agreement(L, votes),
+                    "lock_support": sup.lock_support(), "votes": votes})
+    dec_t = np.array([d["t"] for d in dec])
+    def lock_of(t):  # noqa: E306
+        i = int(np.searchsorted(dec_t, t, side="right")) - 1
+        return dec[i]["L"] if i >= 0 else None
+    s3_raw = s3
+    s3 = section_memory(cyc, ek, t_half, lock_of=lock_of)
+    return {"ek": ek, "eh": eh, "cycles": cyc, "s3": s3, "s3_raw": s3_raw, "s5": s5, "dec": dec,
+            "switches": sup.switches}
+
+
+def flips_per_min(periods: list[float | None], t: list[float]) -> float:
+    prev, n = None, 0
+    for p in periods:
+        if p is None:
+            continue
+        if prev is not None and not RR.same_family(p, prev):
+            n += 1
+        prev = p
+    span = (t[-1] - t[0]) / 60 if len(t) > 1 else 0
+    return n / span if span > 0 else float("nan")
+
+
+def t1_of(dec_t: np.ndarray, dec_L: list, row_t: np.ndarray, beat_s: float) -> np.ndarray:
+    """Per row: the period in force (step function of the decisions) within 4% of the beat x {1/2,1,2,4}."""
+    L = np.array([np.nan if x is None else x for x in dec_L], float)
+    idx = np.searchsorted(dec_t, row_t, side="right") - 1
+    cur = np.where(idx >= 0, L[np.clip(idx, 0, len(L) - 1)], np.nan)
+    beat_f = beat_s * RR.FPS
+    ok = np.zeros(len(row_t), bool)
+    for m in (0.5, 1.0, 2.0, 4.0):
+        ok |= np.abs(cur / (beat_f * m) - 1.0) <= C.TOL
+    return ok
+
+
+def window_means(wins: list[dict], sig: dict, lag: float, row_t: np.ndarray, t1_sup: np.ndarray) -> None:
+    """Add each new signal's mean (and the supervised T1s) to the phase-1 windows, on their clock (audio - lag)."""
+    dt = np.array([d["t"] for d in sig["dec"]]) - lag
+    st = np.array([x["t"] for x in sig["s3"]]) - lag
+    et = np.array([x[0] for x in sig["s5"]]) - lag
+    tl = row_t - lag
+    def mean_in(times, vals, w0, w1):  # noqa: E306
+        m = (times >= w0) & (times < w1)
+        v = np.asarray(vals, float)[m] if m.any() else np.array([])
+        v = v[np.isfinite(v)]
+        return float(v.mean()) if len(v) else float("nan")
+    for w in wins:
+        w0, w1 = w["t0"], w["t0"] + C.WIN_S
+        w["lock_support"] = mean_in(dt, [d["lock_support"] for d in sig["dec"]], w0, w1)
+        w["agree"] = mean_in(dt, [d["agree"] for d in sig["dec"]], w0, w1)
+        w["agree_lock"] = mean_in(dt, [d["agree_lock"] for d in sig["dec"]], w0, w1)
+        w["sync"] = mean_in(et, [x[1] for x in sig["s5"]], w0, w1)
+        w["dphase_ms"] = mean_in(et, [x[2] for x in sig["s5"]], w0, w1)
+        w["rep_pred"] = mean_in(st, [x["rep"] for x in sig["s3"]], w0, w1)
+        w["rep_n"] = mean_in(st, [x["n"] for x in sig["s3"]], w0, w1)
+        w["peakiness"] = mean_in(st, [RR.peakiness(c[3]) for c in sig["cycles"]], w0, w1)
+        rm = (tl >= w0) & (tl < w1)
+        w["T1_sup"] = float(t1_sup[rm].mean()) if rm.any() else float("nan")
+
+
+# --- per track -------------------------------------------------------------------------------------------
+
+
+def prepare(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
+    from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
+    from blinky_scoring.drum_scoring import load_drum_labels, score_drums
+    pcm = tmpd / f"{stem}.pcm"
+    decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
+    labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
+    rows, pats, frames, acf = harness_outputs(exe, pcm, tmpd, stem, fps)
+    t = rows["t_ms"] / 1000.0
+    end = float(t[-1])
+    det, _ = C.edges(rows)
+    sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
+    lag = (sc.lag_ms or 0.0) / 1000.0
+    kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
+    snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
+    g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
+    return {"stem": stem, "rows": rows, "pats": pats, "frames": frames, "acf": acf, "lag": lag, "det": det - lag,
+            "kicks": kicks, "snares": snares, "beat_s": g["beat_s"], "end": end}
+
+
+def fit_delta(tracks: list[dict], key: str = "k") -> dict[str, float]:
+    """Leave-one-track-out delta for the kick picker: for each track, the delta that maximizes the mean event F
+    against the human kicks on the other tracks."""
+    f = {tr["stem"]: [event_score(kick_events(tr["frames"], d), tr["kicks"])["f"] for d in DELTA_GRID]
+         for tr in tracks}
+    out = {}
+    for tr in tracks:
+        others = np.array([f[s] for s in f if s != tr["stem"]])
+        out[tr["stem"]] = float(DELTA_GRID[int(np.argmax(others.mean(axis=0)))])
+    return out
+
+
+def study_track(tr: dict, delta_k: float) -> dict:
+    rows, pats = tr["rows"], tr["pats"]
+    sig = run_signals(rows, pats, tr["frames"], tr["acf"], delta_k=delta_k, delta_h=delta_k)
+    wins, _, _ = C.score_windows(rows, pats, tr["kicks"], tr["snares"], tr["det"], tr["lag"], tr["beat_s"], tr["end"])
+    # score_windows reads each pattern's row-time wrap; feed the S3 bins at the same wrap times as the fold
+    s3_pats = [(tw, pf, x["p"]) for (tw, pf, _), x in zip(pats, sig["s3"])]
+    wins_s3, _, _ = C.score_windows(rows, s3_pats, tr["kicks"], tr["snares"], tr["det"], tr["lag"], tr["beat_s"], tr["end"])
+    row_t = rows["t_ms"] / 1000.0
+    dec_t = np.array([d["t"] for d in sig["dec"]])
+    t1_sup = t1_of(dec_t, [d["L"] for d in sig["dec"]], row_t, tr["beat_s"])
+    window_means(wins, sig, tr["lag"], row_t, t1_sup)
+    for w, w3 in zip(wins, wins_s3):
+        w["T3_s3"] = w3["T3"]
+    mean = lambda k: round(float(np.nanmean([w[k] for w in wins])), 3)  # noqa: E731
+    return {"track": tr["stem"], "delta_k": delta_k, "events": event_score(sig["ek"], tr["kicks"]),
+            "flips_raw": round(flips_per_min([d["g"] for d in sig["dec"]], list(dec_t)), 2),
+            "switches_sup": round(sig["switches"] / max(1e-9, (dec_t[-1] - dec_t[0]) / 60), 2),
+            "T1": mean("T1"), "T1_sup": mean("T1_sup"),
+            "T3": mean("T3"), "T3_s3": mean("T3_s3"), "dphase_ms": mean("dphase_ms"), "windows": wins}
+
+
+def f3(v) -> str:
+    return "-" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:.3f}" if isinstance(v, float) else str(v)
+
+
+def report(rows: list[dict], sig_eval: list[dict]) -> str:
+    L = ["## Phase 2: reference signals on the reviewed tracks", "",
+         "### Kick events (un-biased picker on the bass flux, delta leave-one-track-out)", "",
+         "| track | delta | recall | precision | F | latency ms |", "|---|---|---|---|---|---|"]
+    for r in rows:
+        e = r["events"]
+        L.append(f"| {r['track']} | {r['delta_k']} | {e['recall']} | {e['precision']} | {e['f']} | {e['latency_ms']} |")
+    L += ["", "### S1: period supervisor", "",
+          "| track | flips/min raw | switches/min S1 | T1 raw | T1 S1 |",
+          "|---|---|---|---|---|"]
+    for r in rows:
+        L.append(f"| {r['track']} | {r['flips_raw']} | {r['switches_sup']} | {f3(r['T1'])} | {f3(r['T1_sup'])} |")
+    L += ["", "### S3 vs the fold: next-cycle kick prediction (T3), and S5's dPhaseMs", "",
+          "| track | T3 fold | T3 S3 bins | dPhaseMs |", "|---|---|---|---|"]
+    for r in rows:
+        L.append(f"| {r['track']} | {f3(r['T3'])} | {f3(r['T3_s3'])} | {f3(r['dphase_ms'])} |")
+    L += ["", "### Each signal against correctness (as phase 1)", "",
+          "| signal | T1 AUROC | T1 tracks +/- | T1 low-q ratio | T3 AUROC | T3 tracks +/- | T3 low-q ratio | rho T2 | rho T3 | vote |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
+    for s in sig_eval:
+        vote = ", ".join(k[-2:] for k in ("votes_T1", "votes_T3") if s[k]) or "no"
+        L.append(f"| {s['signal']} | {f3(s['T1_auroc'])} | {s['T1_tracks_pos_neg'][0]}/{s['T1_tracks_pos_neg'][1]} | "
+                 f"{f3(s['T1_lowq_fail_ratio'])} | {f3(s['T3_auroc'])} | {s['T3_tracks_pos_neg'][0]}/{s['T3_tracks_pos_neg'][1]} | "
+                 f"{f3(s['T3_lowq_fail_ratio'])} | {f3(s['T2_spearman'])} | {f3(s['T3_spearman'])} | {vote} |")
+    return "\n".join(L)
+
+
+def synthetic_debug(exe: str, names: list[str], tmpd: Path) -> dict:
+    """Full traces of the reference signals on synthetic scenarios, for diagnosing L2 failures in one run."""
+    import synth as SY
+    out = {}
+    for name in names:
+        pcm, truth = SY.scenario(name)
+        p = tmpd / f"{name}.pcm"
+        pcm.tofile(p)
+        rows, pats, frames, acf = harness_outputs(exe, p, tmpd, name)
+        sig = run_signals(rows, pats, frames, acf)
+        k = np.asarray(truth.kicks)
+        ek = sig["ek"]
+        missed = [round(float(x), 3) for x in k if not len(ek) or np.min(abs(ek - x - 0.015)) > EVENT_TOL]
+        out[name] = {
+            "sections": truth.sections, "beat_frames": round(truth.beat_s * RR.FPS, 3) if truth.beat_s else None,
+            "events": len(ek), "kicks": len(k), "missed_kicks": missed,
+            "decisions": [(round(d["t"], 2), None if d["g"] is None else round(d["g"], 2),
+                           None if d["L"] is None else round(d["L"], 2)) for d in sig["dec"]][::5],
+            "cycles": [(round(c[0], 3), round(c[1] * RR.FPS, 2), [round(float(x), 3) for x in c[2]]) for c in sig["cycles"]],
+            "s3": [(round(x["t"], 2), round(x["period_f"], 2), x["remap"], None if not np.isfinite(x["rep"]) else round(x["rep"], 3))
+                   for x in sig["s3"]],
+            "s5": [(round(x[0], 3), round(x[3] * 1000, 1), round(x[2], 1)) for x in sig["s5"]],
+            "event_t": [round(float(x), 3) for x in ek],
+            "phase_rows": [(round(float(t) / 1000, 3), round(float(ph), 4)) for t, ph in zip(rows["t_ms"][::6], rows["phase"][::6])],
+        }
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--harness", required=True)
+    ap.add_argument("--fps", type=float, default=60.0)
+    ap.add_argument("--ffmpeg")
+    ap.add_argument("--json", type=Path)
+    ap.add_argument("--synthetic", help="comma-separated scenarios: print full traces instead of the study")
+    a = ap.parse_args()
+    if a.synthetic:
+        with tempfile.TemporaryDirectory() as tmp:
+            dbg = synthetic_debug(a.harness, a.synthetic.split(","), Path(tmp))
+        for name, d in dbg.items():
+            print(f"== {name}: events {d['events']} kicks {d['kicks']} missed {d['missed_kicks'][:20]}")
+        if a.json:
+            a.json.write_text(json.dumps(dbg, default=float))
+        return 0
+    ffmpeg = find_ffmpeg(a.ffmpeg)
+    with tempfile.TemporaryDirectory() as tmp:
+        tracks = [prepare(s, a.harness, a.fps, ffmpeg, Path(tmp)) for s in reviewed()]
+    deltas = fit_delta(tracks)
+    rows = []
+    for tr in tracks:
+        rows.append(study_track(tr, deltas[tr["stem"]]))
+        r = rows[-1]
+        print(f"{r['track']:28s} events F {r['events']['f']}  T1 {r['T1']} -> {r['T1_sup']}  "
+              f"T3 {r['T3']} vs S3 {r['T3_s3']}", flush=True)
+    sig_eval = C.evaluate(rows, NEW_SIGNALS + ["plp_conf"])
+    text = report(rows, sig_eval)
+    print("\n" + text)
+    if a.json:
+        a.json.write_text(json.dumps({"tracks": rows, "signals": sig_eval}, indent=1, default=float))
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+            fh.write(text + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -259,11 +259,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             "T4_precision": mean("T4_precision"), "T4_kick_recall": mean("T4_kick_recall")}
 
 
-def evaluate(tracks: list[dict]) -> list[dict]:
+def evaluate(tracks: list[dict], signals: list[str] | None = None) -> list[dict]:
     allw = [w for tr in tracks for w in tr["windows"]]
     col = lambda k, ws=allw: np.array([w[k] for w in ws], float)  # noqa: E731
     out = []
-    for s in SIGNALS:
+    for s in (signals or SIGNALS):
         r = {"signal": s}
         for tgt, thr in (("T1", 0.5), ("T3", 0.5)):
             v = col(tgt)

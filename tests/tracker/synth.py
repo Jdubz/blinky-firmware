@@ -71,7 +71,7 @@ class Track:
         i = int(round(t * SR))
         s = self.sounds[cls] * gain
         j = min(len(self.x), i + len(s))
-        if i < 0 or i >= len(self.x):
+        if i < 0 or t >= self.truth.duration:      # the truth lists only what the rendered audio holds
             return
         self.x[i:j] += s[: j - i]
         {"K": self.truth.kicks, "S": self.truth.snares, "H": self.truth.hats}[cls].append(round(i / SR, 6))
@@ -121,7 +121,12 @@ def pink(n: int, rng: np.random.Generator) -> np.ndarray:
 
 
 def scenario(name: str, seed: int = 0) -> tuple[np.ndarray, Truth]:
-    """A1..A10 of the plan's section 3.2."""
+    """A1..A10 of the plan's section 3.2, and "steady:<bpm>" (A1's pattern at any tempo, 60 s)."""
+    if name.startswith("steady:"):
+        bpm = float(name.split(":", 1)[1])
+        tr = Track(60, seed)
+        tr.bars(FOUR_FLOOR, bpm, 0.0, int(60 / (4 * 60 / bpm)) + 1)
+        return tr.render(), tr.truth
     if name == "A1":
         tr = Track(60, seed)
         tr.bars(FOUR_FLOOR, 128, 0.0, 32)
