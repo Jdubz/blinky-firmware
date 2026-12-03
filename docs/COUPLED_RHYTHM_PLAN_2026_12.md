@@ -889,6 +889,13 @@ After 4g merged and two code reviews were fixed, every study was re-run. The S3 
 - **Off by default: no behaviour change until the owner turns it on.**
 - **Tests:** parity of Q (L3), the L4 byte-identity with the signals off, a C++ check that Q falls at once and rises slowly, and the gate comparison on the firmware's own Q (in-sample).
 
+**The firmware's own Q** (the harness's `beat_trust`, with the chip's dynamics; its maps were fitted on all tracks, so these numbers are in-sample):
+- **Water:** wrong when open 0.54 → **0.44**; missed good windows 0.19 → **0.02**.
+- **Fire:** 0.28 → 0.27.
+- **PlasmaGlobe:** unchanged.
+
+This agrees with the leave-one-track-out design (0.44 and 0.03 at Water's share). The gain is real for Water and negligible for Fire.
+
 **Still to do for 4a:**
 - The owner's camera check of the two generators with `beatgatetrust` on: the secondary review, with its delay budget.
 - Then the owner's decision on the default.
