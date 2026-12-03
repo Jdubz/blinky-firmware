@@ -110,7 +110,7 @@ Several signals need "where did kick-band hits land", and R3 forbids taking that
   - **Hit:** `α ← λα + 1`, `β ← λβ`.
   - **No hit:** `α ← λα`, `β ← λβ + 1`.
 - `λ = 0.5^(cycle_s / T_half)`, so the memory is the same number of **seconds** whatever multiple is locked.
-- `T_half` starts at 8 s (about 4 bars at 120 BPM). Phase 0 measures how fast patterns change in the reviewed music.
+- `T_half` starts at 32 s: on the labelled music, longer memory always predicted better (phase 0, §8).
 - The total `n = α + β` is bounded by `1/(1 − λ)`, so the predicted probability `p_b = α/(α + β)` can never reach 0 or 1. The cap is structural (R4).
 
 **Reported output, computed per cycle before the counts update:**
@@ -349,7 +349,93 @@ The ESP32-S3 has ample room on core 0 (27% used).
 
 ## 8. Results
 
-Filled in as phases complete: phase 0's table, phase 1's signal table, phase 2's comparisons, and the owner's decision at each checkpoint.
+Filled in as phases complete. Full tables: the `tracker-study.yml` runs `repetition_labels` and `confidence` (artifact `study`).
+
+### Phase 0: the labelled music itself (2026-12-03, 11 complete reviews)
+
+Repetition tracker on the human kicks and snares, separately, at the human bar (bins of 32 ms).
+
+**Mean `repPred` over tracks, by half-life:**
+
+| class | 1 s | 2 s | 4 s | 8 s | 16 s | 32 s | no forgetting |
+|---|---|---|---|---|---|---|---|
+| kick | −0.09 | 0.15 | 0.37 | 0.54 | 0.62 | 0.66 | 0.69 |
+| snare | −0.32 | 0.00 | 0.30 | 0.50 | 0.61 | 0.67 | 0.71 |
+
+**Per track at 8 s, kick and snare:**
+
+| track | kick | snare |
+|---|---|---|
+| amapiano | 0.56 | 0.51 |
+| dnb-energetic | 0.38 | 0.63 |
+| dnb-liquid | 0.50 | 0.73 |
+| dubstep | 0.33 | 0.46 |
+| trap | 0.62 | 0.63 |
+| reggaeton | 0.54 | 0.52 |
+| techno-deep | 0.56 | 0.47 |
+| techno-dub | 0.57 | 0.35 |
+| techno-machine | 0.57 | 0.34 |
+| goa | 0.65 | 0.56 |
+| trance-party | 0.62 | 0.33 |
+
+**What it says:**
+- **The music rewards long memory.** Every track and both classes predict best with no forgetting. Even 8 s gives up about 0.15 against 32 s. The plan's 8 s starting `T_half` is too short: start at 32 s and let novelty handle section changes.
+- **Kicks are not more repetitive than snares overall.** Kicks are more predictable on 7 of 11 tracks, but by a small margin (0.54 vs 0.50 at 8 s; 0.69 vs 0.71 with no forgetting). It depends on the genre: in techno and trance the kick is the steady part, in drum & bass the snare is. So the owner's finding that only kicks are reliable is about *detection*, not about the music repeating. A snare repetition tracker would have as much to learn from as a kick one, if snares could be detected without bias.
+- **Even perfect labels top out near 0.7.** Bars vary (fills, two-bar patterns folded on one bar), so `repPred` is not a "has it locked" flag near 1. Thresholds must be set relative to this ceiling.
+- **Novelty almost never fired** on the labels (two events in 11 tracks). The labelled patterns rarely change abruptly, so phase 0 gives no truth to tune S4 against. S4 stays in the plan as a guard, unjudged.
+
+### Phase 1: do the existing confidences predict being right? (2026-12-03)
+
+**How often the tracker is right:** 11 tracks, 1278 windows of 4 s, device level.
+
+| track | T1 period ok | T2 kick phase excess | T3 next-cycle kick F | T4 precision | T4 kick recall |
+|---|---|---|---|---|---|
+| amapiano | 0.49 | 0.16 | 0.30 | 0.69 | 0.98 |
+| dnb-energetic | 0.33 | −0.02 | 0.18 | 0.71 | 0.95 |
+| dnb-liquid | 0.71 | 0.06 | 0.33 | 0.79 | 0.97 |
+| dubstep | 0.22 | 0.01 | 0.20 | 0.91 | 0.57 |
+| trap | 0.73 | 0.06 | 0.33 | 0.46 | 0.50 |
+| reggaeton | 0.75 | 0.29 | 0.15 | 0.27 | 1.00 |
+| techno-deep | 0.98 | 0.51 | 0.83 | 0.76 | 0.98 |
+| techno-dub | 0.67 | 0.15 | 0.42 | 0.43 | 0.77 |
+| techno-machine | 0.72 | −0.07 | 0.32 | 0.80 | 0.98 |
+| goa | 0.99 | 0.54 | 0.78 | 0.32 | 1.00 |
+| trance-party | 0.95 | 0.48 | 0.65 | 0.57 | 0.98 |
+
+- **The owner's suspicion holds:** the tracker's own model of tempo, phase and pattern predicts the next cycle's kicks well (T3 > 0.6) on only 3 of 11 tracks: the steady techno and trance. On the other 8 it is 0.15–0.42.
+- **The period is right only about two-thirds of the time:** under half on amapiano (0.49), dnb-energetic (0.33) and dubstep (0.22).
+- **A constant offset:** the best T3 alignment needed a constant offset of 16–56 ms (median 40 ms) on every track. Part of it may be the harness's phase being extrapolated to draw time. To check in phase 2 before it is read as a phase bias.
+
+**Each signal against correctness:**
+
+| signal | T1 AUROC | T1 tracks +/− | T1 low-q ratio | T3 AUROC | T3 tracks +/− | T3 low-q ratio | ρ T2 | ρ T3 |
+|---|---|---|---|---|---|---|---|---|
+| `plpConfidence_` | 0.72 | 7/2 | 2.07 | 0.78 | 7/2 | 1.42 | 0.61 | 0.44 |
+| `rhythmStrength` (LEDs) | 0.72 | 6/3 | 1.45 | 0.79 | 4/5 | 1.34 | 0.64 | 0.47 |
+| `periodicityStrength_` | 0.72 | 7/2 | 1.32 | 0.76 | 4/5 | 1.24 | 0.64 | 0.35 |
+| ACF peak | 0.72 | 7/2 | 1.28 | 0.76 | 4/5 | 1.23 | 0.64 | 0.35 |
+| `plpMeanReliability_` | 0.47 | 3/6 | 0.46 | 0.74 | 7/2 | 1.30 | 0.23 | 0.53 |
+| `beatStability_` | 0.46 | 5/4 | 0.51 | 0.42 | 4/5 | 0.77 | −0.08 | −0.13 |
+| `plpNNAgreement_` | 0.54 | 6/3 | 1.46 | 0.49 | 7/2 | 1.15 | −0.14 | 0.00 |
+| fold peakiness | 0.66 | 4/5 | 2.81 | 0.78 | 8/1 | 1.77 | 0.30 | 0.51 |
+| slot active | 0.58 | 7/2 | 1.51 | 0.63 | 5/3 | 1.31 | 0.51 | 0.29 |
+
+Tracks +/− count only tracks with both right and wrong windows. Presence (onset recency) is 1 almost always and carries no information.
+
+**What it says:**
+- **No existing signal earns a vote** under the §5 bar.
+- **The LEDs' gate signals mostly tell tracks apart, not moments.** `rhythmStrength`, `periodicityStrength_` and the ACF peak reach a pooled AUROC of about 0.72–0.79. But within a track, on T3, they point the right way on only 4 tracks and the wrong way on 5. Easy tracks score high and hard tracks low; inside a track they don't say when the tracker is wrong. That is the LED gate today.
+- **`plpConfidence_` (the bias's gate) is the best existing signal.** It points the right way within 7 tracks on both targets, and its bottom quartile fails twice as often on T1. It is still short of the per-track bar.
+- **Fold peakiness, the closest analogue to Grosche's PLP amplitude, is the best predictor of T3** (8 of 9 tracks, AUROC 0.78), as the literature suggests. It is not exported today.
+- **`plpMeanReliability_` predicts T3 within tracks (7/2) but not the period.** It is a weak repetition signal that S3 must beat.
+- **`beatStability_` and `plpNNAgreement_` carry no information.** Candidates for retirement.
+
+**Consequences for phase 2:**
+1. Start `T_half` at 32 s.
+2. Keep kicks as the on-chip evidence (detectable), and note that snares repeat as much.
+3. Add fold peakiness to the candidate signals.
+4. Judge every new signal mainly on per-track signs, since pooled AUROC here reflects differences between tracks.
+5. Check the 40 ms offset.
 
 ## 9. Open questions
 
