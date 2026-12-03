@@ -154,10 +154,11 @@ def features_b(fr: np.ndarray, n: np.ndarray) -> tuple[list[str], np.ndarray]:
     return names, np.hstack([X, extra])
 
 
-# Features that are absolute magnitudes (flux, activation, HFC and onset strength scale with the playback level);
-# every other feature is a dB difference, a share, a ratio or a frequency, so a level change leaves it unchanged up to
-# the dump's resolution. The report measures each feature's shift from -60 to -40 dB to check this split.
-LEVEL_DEPENDENT = ("strength", "act", "superflux", "flux", "bassflux", "rawflux", "highflux", "hfc", "noise_flux")
+# Features that move with the playback level, by measurement (level_shift(), CI run 47219712362: a 20 dB change moves
+# each of these by 1.0-11.6 of its within-track spread, every other feature by 0.04-0.30). They are the absolute
+# flux and HFC magnitudes; the onset strength, the detector activation and SuperFlux (0.08-0.16) are not among them,
+# nor any dB difference, share, ratio or frequency. The report re-measures the split on every run.
+LEVEL_DEPENDENT = ("flux", "bassflux", "rawflux", "highflux", "hfc", "noise_flux")
 
 
 def _inv(names: list[str]) -> list[int]:
