@@ -36,6 +36,24 @@ COUNT_CEIL_Q8 = 200 * 256
 FREEZE, FREEZE_MAX = F(2.0) * FPS, F(30.0) * FPS
 NOVELTY_EMA, NOVELTY_MARGIN, NOVELTY_CYCLES = F(8.0) * FPS, F(0.3), 2
 NAN = F("nan")
+TRUST_RISE = F(0.00796808)
+PEAK_X = [F(v) for v in (0.5191, 0.6859, 0.728, 0.7692, 0.8197, 0.8429, 0.8604, 0.8714,
+                         0.8808, 0.8888, 0.8957, 0.905, 0.9175, 0.9249, 0.9284, 0.9728)]
+PEAK_Y = [F(v) for v in (0.0, 0.0, 0.0, 0.0167, 0.0217, 0.0972, 0.2222, 0.4732,
+                         0.5472, 0.5842, 0.5842, 0.5842, 0.6538, 0.8273, 0.8273, 0.8273)]
+REP_X = [F(v) for v in (-1.2559, -0.3169, -0.0446, 0.0612, 0.1428, 0.1952, 0.2441, 0.3035,
+                        0.3459, 0.4013, 0.4633, 0.5274, 0.6056, 0.7196, 0.8074, 0.9526)]
+REP_Y = [F(v) for v in (0.0, 0.0667, 0.0727, 0.1356, 0.1356, 0.2574, 0.3269, 0.3805,
+                        0.3805, 0.5, 0.6693, 0.6693, 0.6892, 0.9048, 0.9524, 1.0)]
+
+
+def lut(xs, ys, x):
+    if math.isnan(x):
+        return NAN
+    i = 0
+    while i + 1 < len(xs) and xs[i + 1] <= x:
+        i += 1
+    return ys[i]
 
 
 def same_family(a, b) -> bool:
@@ -192,6 +210,7 @@ class RhythmSignals:
         self.recent, self.recent_reps, self.recent_max = [NAN, NAN], 0, F(0)
         self.have_prev, self.prev = False, (0, F(0), F(0), F(0))
         self.peakiness = NAN
+        self.trust_target, self.trust = NAN, NAN
 
     # --- calls ---
     def on_frame(self, frame, bass, high, sflux):
@@ -205,6 +224,11 @@ class RhythmSignals:
             self.kick_total += 1
         if kick or hi:
             self.merged.push(frame)
+        if not math.isnan(self.trust_target):
+            if math.isnan(self.trust) or self.trust_target <= self.trust:
+                self.trust = self.trust_target
+            else:
+                self.trust = F(self.trust + TRUST_RISE * F(self.trust_target - self.trust))
 
     def on_decision(self, frame, g, lags, strs):
         evidence = bool(self.kicks.items) and frame - self.kicks.items[-1] <= EVIDENCE_FRAMES
@@ -221,6 +245,7 @@ class RhythmSignals:
             self.switches += 1
         if self.have_prev:
             self._score_cycle(*self.prev)
+        self._update_trust_target()
         self.have_prev = True
         self.prev = (int(frame), F(back), F(period), self.L)
 
@@ -233,6 +258,16 @@ class RhythmSignals:
             mx, mn = max(mx, x), min(mn, x)
             s = F(s + x)
         self.peakiness = F(0) if (mx <= 0 or mn == mx) else F((mx - F(s / F(len(p)))) / mx)
+        self._update_trust_target()
+
+    def _update_trust_target(self):
+        a, b = lut(PEAK_X, PEAK_Y, self.peakiness), lut(REP_X, REP_Y, self.rep_pred)
+        if math.isnan(a):
+            self.trust_target = b
+        elif math.isnan(b):
+            self.trust_target = a
+        else:
+            self.trust_target = a if a < b else b
 
     # --- S1 ---
     def _decide(self, frame, g, reopen, evidence):
@@ -423,7 +458,7 @@ class RhythmSignals:
 
     def outputs(self) -> tuple:
         return (self.L, int(self.locked), self.support, self.agree, self.agree_lock, self.rep_pred, self.rep_n,
-                self.peakiness, self.switches, self.kick_total)
+                self.peakiness, self.switches, self.kick_total, self.trust)
 
 
 def parse_trace(path):
@@ -435,7 +470,7 @@ def parse_trace(path):
         kind, ins = parts[0], [float(x) for x in parts[1:]]
         o = tail.split(",")
         outs = (float(o[0]), int(o[1]), float(o[2]), float(o[3]), float(o[4]), float(o[5]), float(o[6]), float(o[7]),
-                int(o[8]), int(o[9]))
+                int(o[8]), int(o[9]), float(o[10]))
         out.append((kind, ins, outs))
     return out
 
@@ -459,7 +494,7 @@ def replay(trace) -> list[tuple]:
 def compare(trace, mirror, tol=1e-4) -> dict:
     """Per output field, the number of calls where the firmware and the mirror differ (nan == nan)."""
     names = ["lock_period", "locked", "lock_support", "agree", "agree_lock", "rep_pred", "rep_n", "peakiness",
-             "switches", "kick_events"]
+             "switches", "kick_events", "trust"]
     bad = {n: 0 for n in names}
     first = {}
     for k, ((kind, ins, fw), py) in enumerate(zip(trace, mirror)):

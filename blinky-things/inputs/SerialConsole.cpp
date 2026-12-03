@@ -294,6 +294,8 @@ void SerialConsole::registerTrackerSettings() {
         "Epoch-fold variance suppression (higher=more aggressive)", 0.0f, 50.0f, onParamChanged);
     settings_.registerFloat("plpdecay", &audioCtrl_->plpDecayRate, "tracker",
         "Epoch-fold recency decay rate (0.3=1.2s half-life at 120bpm)", 0.05f, 1.0f, onParamChanged);
+    settings_.registerBool("beatgatetrust", &audioCtrl_->beatGateTrust, "tracker",
+        "Beat-synced effects gate on the trust Q, not rhythmStrength (plan 4a; runtime only)");
     settings_.registerBool("plpfoldfrac", &audioCtrl_->plpFoldFractional, "tracker",
         "Fold accent + pattern at the fractional period (plan 4g; 0 = integer, the old fold)");
 
@@ -1449,6 +1451,7 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->plpVarianceSens = 0.0f;
         audioCtrl_->plpDecayRate = 0.2f;
         audioCtrl_->plpFoldFractional = true;  // plan 4g (runtime only, not persisted)
+        audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
         // Pulse detection
         audioCtrl_->pulseOnsetFloor = AudioTracker::PULSE_ONSET_FLOOR_DEFAULT;
         audioCtrl_->fluxDelta = FluxOnsetDetector::DELTA_DEFAULT;
@@ -2074,13 +2077,13 @@ void SerialConsole::streamTick() {
                 {
                     // null while not measured: the has...() flags, never a NaN test (the firmware builds -Ofast).
                     const RhythmSignals& rs = audioCtrl_->getRhythmSignals();
-                    const float vals[7] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
-                                           rs.repPred(), rs.repN(), rs.peakiness()};
-                    const bool have[7] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
-                                          rs.hasRepPred(), rs.hasRepN(), rs.hasPeakiness()};
-                    static const char* const keys[7] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
-                                                        ",\"rp\":", ",\"rn\":", ",\"fpk\":"};
-                    for (int vi = 0; vi < 7; vi++) {
+                    const float vals[8] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
+                                           rs.repPred(), rs.repN(), rs.peakiness(), rs.trust()};
+                    const bool have[8] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
+                                          rs.hasRepPred(), rs.hasRepN(), rs.hasPeakiness(), rs.hasTrust()};
+                    static const char* const keys[8] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
+                                                        ",\"rp\":", ",\"rn\":", ",\"fpk\":", ",\"tq\":"};
+                    for (int vi = 0; vi < 8; vi++) {
                         line.print(keys[vi]);
                         if (!have[vi]) line.print(F("null"));
                         else line.printFloat(vals[vi], 3);

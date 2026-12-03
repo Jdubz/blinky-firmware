@@ -229,6 +229,7 @@ float hook(void*, int src, float value) {
 static double g_onsetPatternBias = -1.0;
 static double g_plpFoldInteger = -1.0;  // --plp-fold-integer=1: the pre-4g integer-period fold (A/B)
 static double g_noRhythmSignals = -1.0; // --no-rhythm-signals=1: don't compute them (plan L4)
+static double g_beatGateTrust = -1.0;   // --beat-gate-trust=1: beat effects gate on the trust Q (plan 4a)
 static const char* g_signalsTrace = nullptr;  // --signals-trace=PATH: every RhythmSignals call (plan L3)
 
 namespace SignalsTrace {
@@ -238,10 +239,10 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
     // "not measured" prints nan (the harness isn't built with fast-math; the firmware uses the has...() flags)
     const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
-    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u\n", r.lockPeriod(), r.locked() ? 1 : 0,
+    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u,%.9g\n", r.lockPeriod(), r.locked() ? 1 : 0,
                  v(r.hasLockSupport(), r.lockSupport()), v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()),
                  v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()), v(r.hasPeakiness(), r.peakiness()),
-                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()));
+                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()), v(r.hasTrust(), r.trust()));
 }
 }  // namespace SignalsTrace
 static double g_onsetMaxFrames = -1.0;
@@ -294,6 +295,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--onset-pattern-bias=", 21) == 0) g_onsetPatternBias = v;
             else if (std::strncmp(a, "--plp-fold-integer=", 19) == 0) g_plpFoldInteger = v;
             else if (std::strncmp(a, "--no-rhythm-signals=", 20) == 0) g_noRhythmSignals = v;
+            else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
             else if (std::strncmp(a, "--onset-min-gap=", 16) == 0) g_onsetMinGap = v;
             else if (std::strncmp(a, "--flux-avg-frames=", 18) == 0) g_fluxAvgFrames = v;
@@ -330,7 +332,7 @@ int main(int rawArgc, char** rawArgv) {
     std::fprintf(out, "t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,"
                       "plp_conf,plp_value,act,periodicity,acf_peak,reliability,nn_agree,"
                       "source,slot,accent_phase,pattern_len,plp_phase,"
-                      "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness\n");
+                      "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate\n");
 
     HostTime time;
     HostPdm pdm;
@@ -355,6 +357,7 @@ int main(int rawArgc, char** rawArgv) {
     if (g_onsetPatternBias >= 0) tracker.onsetPatternBias = static_cast<float>(g_onsetPatternBias);
     if (g_plpFoldInteger > 0) tracker.plpFoldFractional = false;
     if (g_noRhythmSignals > 0) tracker.rhythmSignalsEnabled = false;
+    if (g_beatGateTrust > 0) tracker.beatGateTrust = true;
     if (g_signalsTrace) {
         SignalsTrace::out = std::fopen(g_signalsTrace, "w");
         if (!SignalsTrace::out) {
@@ -460,7 +463,7 @@ int main(int rawArgc, char** rawArgv) {
         const auto rsv = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f\n",
+                          "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -476,7 +479,7 @@ int main(int rawArgc, char** rawArgv) {
                      rsv(rs.lockPeriod() > 0.0f, rs.lockPeriod()), rsv(rs.hasLockSupport(), rs.lockSupport()),
                      rsv(rs.hasAgree(), rs.agree()), rsv(rs.hasAgreeLock(), rs.agreeLock()),
                      rsv(rs.hasRepPred(), rs.repPred()), rsv(rs.hasRepN(), rs.repN()),
-                     rsv(rs.hasPeakiness(), rs.peakiness()));
+                     rsv(rs.hasPeakiness(), rs.peakiness()), c.beatTrust, c.beatGate);
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();

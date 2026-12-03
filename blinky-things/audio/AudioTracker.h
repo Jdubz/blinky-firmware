@@ -307,6 +307,9 @@ public:
     // Coupled-rhythm signals, reported only (plan phase 3): nothing in the tracker reads them. false = not
     // computed (harness --no-rhythm-signals=1 proves the existing outputs don't depend on them, plan L4).
     bool rhythmSignalsEnabled = true;
+    // Plan 4a: beat-synced effects gate on the trust Q (control.beatGate = Q rescaled) instead of rhythmStrength.
+    // Off by default (the owner turns it on after the before/after); runtime setting beatgatetrust.
+    bool beatGateTrust = false;
 
     // NN profiling
     bool nnProfile = false;
@@ -670,6 +673,7 @@ private:
     static float sampleLinear(const float* x, float idx);  // x at a fractional index (interpolated)
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
     void signalsCycle(float period);              // a counted accent starts a cycle for rhythmSignals_
+    static float trustToGate(float q);            // Q onto the rhythmStrength gate scale (plan 4a)
     const float* acfSource(int src) const;       // linearized, mean-subtracted snapshot of a source
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)

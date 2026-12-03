@@ -130,7 +130,7 @@ void Water::generate(PixelMatrix& matrix, const AudioControl& audio) {
             curr[pos] = (int16_t)(s * 500);
         }
         // Stronger impulse on beat
-        if (beatHappened() && audio.rhythmStrength > 0.3f) {
+        if (beatHappened() && audio.beatGate > 0.3f) {  // rhythmStrength, or trust Q (plan 4a)
             // Edge sweep: inject along one edge
             for (int i = 0; i < min(3, rippleSize); i++) {
                 curr[i] = (int16_t)(audio.energy * 800);
@@ -228,7 +228,7 @@ void Water::spawnParticles(float dt) {
 
     // Wave burst on beat (scales with rhythmStrength, device width, and onset density)
     // Onset density scales burst: dance (4-6/s) = full wave, ambient (0-1/s) = gentle drip
-    if (beatHappened() && audio_.rhythmStrength > 0.3f) {
+    if (beatHappened() && audio_.beatGate > 0.3f) {  // rhythmStrength, or trust Q (plan 4a)
         float densityScale = 0.5f + 0.5f * min(audio_.onsetDensity / 6.0f, 1.0f);
         uint8_t waveDrops = (uint8_t)min(8.0f, max(2.0f, 0.5f * crossDim_ * (1.0f + audio_.rhythmStrength)));
         dropCount += (uint8_t)(waveDrops * (0.5f + 0.5f * audio_.energy) * audio_.rhythmStrength * densityScale);

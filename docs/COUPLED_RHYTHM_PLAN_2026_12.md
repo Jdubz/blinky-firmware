@@ -552,7 +552,7 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 
 | Step | Change | Target | Notes |
 |---|---|---|---|
-| **4a** | Generators gate beat-synced effects on **Q** instead of `rhythmStrength` | Beat effects only where T1/T3 pass | Touches no detection |
+| **4a** | Generators gate beat-synced effects on **Q** instead of `rhythmStrength` | Beat effects only where T1/T3 pass | Touches no detection. Built behind `beatgatetrust` (off); §9 |
 | **4b** | Slot cache: no confidence boost on recall; recall seeds S3 at `n₀ = 2`; reset on a lock change; save gate on Q | T3 after breakdowns; no self-reinforcement | Fixes the decrease bug |
 | **4c** | S1 controls the period | Flips per minute, T1, T2, T3 | Needs phase 2's flipping and stably-wrong results |
 | **4d** | Pattern bias gated or scaled by Q (and, later, shaped by `p_b`), bounded, a strong onset overrides | T4 precision without recall loss | Moves earlier if D2 shows harm on low-T3 tracks |
@@ -853,6 +853,52 @@ After 4g merged and two code reviews were fixed, every study was re-run. The S3 
 - In the Python reference, S3's `repPred` now also earns a T3 vote: 0.84, 9/0, 2.10.
 - The firmware's lock (S1, reported only) raises T1 on 8 tracks: reggaeton 0.75 → 1.00, trap 0.73 → 0.89, techno-dub 0.67 → 0.88, techno-machine 0.72 → 0.87, dnb-liquid 0.71 → 0.79. It is worse on the two stably-wrong tracks: dnb-energetic 0.33 → 0.29, dubstep 0.22 → 0.14.
 - **What it says:** the chip now carries the two best "is the pattern about to be wrong?" flags, peakiness and `repPred`, both at or near the bar. They are candidates for 4a, the LED gate on Q. S1 is still not ready to take the period.
+
+### 4a: the trust Q and the beat gate (2026-12-03)
+
+**Offline** (`trust_study.py`; maps fitted leaving one track out):
+
+| Q variant | T3 AUROC | T3 tracks +/− | T3 low-q ratio |
+|---|---|---|---|
+| peakiness at the cycle start | 0.82 | 9/0 | 2.13 |
+| S3 `repPred` (firmware) | 0.82 | 8/1 | 1.99 |
+| **Q = min of the two maps** | **0.87** | **9/0** | **2.10** |
+| product of the two maps | 0.87 | 8/1 | 2.08 |
+| `rhythmStrength` (today's gate) | 0.77 | 5/4 | 1.37 |
+
+- **Q beats its best component** (0.82) within tracks, as the plan requires for combining.
+- **Peakiness works better taken at the cycle start than at each analysis** (0.85 against 0.82 for the firmware-only combination), so the firmware now takes it there.
+
+**The gate**, with Q and `rhythmStrength` open on the same share of windows:
+
+| generator (threshold) | open share | wrong when open: `rhythmStrength` / Q | right windows missed: `rhythmStrength` / Q |
+|---|---|---|---|
+| PlasmaGlobe (0.2) | 0.89 | 0.55 / 0.60 | 0.00 / 0.00 |
+| Water (0.3) | 0.70 | **0.54 / 0.44** | **0.19 / 0.03** |
+| Fire (0.5) | 0.36 | 0.28 / 0.25 | 0.35 / 0.33 |
+
+- **Where it helps:** at Water's share, Q cuts the beat effects that fire while the next cycle's kicks aren't predicted from 54% to 44% of open windows, and cuts the missed good windows from 19% to 3%. At Fire's share, the gain is small.
+- **Where it doesn't:** at PlasmaGlobe's share (open 89% of the time) Q doesn't help, so PlasmaGlobe stays on `rhythmStrength`.
+
+**On the chip:**
+- `RhythmSignals::trust()`: fold peakiness at each cycle start and `repPred` through the two 16-knot maps (fitted on all reviewed tracks); the minimum of the available ones; it falls at once and rises with a 2 s time constant.
+- `control.beatTrust` = Q × rhythm presence.
+- `control.beatGate` = `rhythmStrength` by default. With `beatgatetrust` on, it is Q mapped piecewise-linearly so that Water's 0.3 opens at Q 0.051 and Fire's 0.5 at Q 0.462, the same shares as today.
+- Fire's locked beat and Water's beat waves gate on `beatGate`.
+- Stream field `tq`; harness columns `beat_trust`, `beat_gate`; harness `--beat-gate-trust=1`.
+- **Off by default: no behaviour change until the owner turns it on.**
+- **Tests:** parity of Q (L3), the L4 byte-identity with the signals off, a C++ check that Q falls at once and rises slowly, and the gate comparison on the firmware's own Q (in-sample).
+
+**The firmware's own Q** (the harness's `beat_trust`, with the chip's dynamics; its maps were fitted on all tracks, so these numbers are in-sample):
+- **Water:** wrong when open 0.54 → **0.44**; missed good windows 0.19 → **0.02**.
+- **Fire:** 0.28 → 0.27.
+- **PlasmaGlobe:** unchanged.
+
+This agrees with the leave-one-track-out design (0.44 and 0.03 at Water's share). The gain is real for Water and negligible for Fire.
+
+**Still to do for 4a:**
+- The owner's camera check of the two generators with `beatgatetrust` on: the secondary review, with its delay budget.
+- Then the owner's decision on the default.
 
 ## 10. Open questions
 

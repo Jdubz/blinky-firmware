@@ -100,6 +100,7 @@ public:
         // Patterns describe loudness with their energy envelope; Fire's
         // continuous layer reads AudioControl::level.
         audio.level = audio.energy;
+        audio.beatGate = audio.rhythmStrength;  // the gate's default source (AudioTracker::beatGateTrust off)
         return audio;
     }
 
