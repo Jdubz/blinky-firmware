@@ -60,13 +60,34 @@ def harness_outputs(exe: str, pcm: Path, tmpd: Path, tag: str, fps: float = 60.0
 # --- events ----------------------------------------------------------------------------------------------
 
 
+PRESENCE_DELTA = 8.0       # the flux detector's delta (OnsetDetector.h), on the SuperFlux ODF
+PRESENCE_AVG = 12          # its averaging window, doubled for SuperFlux's 2 values a frame
+PRESENCE_S = 2.0
+
+
+def presence_times(frames: np.ndarray) -> np.ndarray:
+    """Un-biased SuperFlux onsets (the flux picker without the pattern bias): music is present near them. The
+    flux detector doesn't fire on steady noise (#280), so they gate the kick events (phase 2, A9)."""
+    return frames["t"].astype(float)[RR.pick_events(frames["superflux"].astype(float), PRESENCE_DELTA,
+                                                    pre_avg=PRESENCE_AVG, min_gap=2)]
+
+
+def gated(events: np.ndarray, presence: np.ndarray) -> np.ndarray:
+    if not len(events) or not len(presence):
+        return events[:0]
+    i = np.searchsorted(presence, events, side="right") - 1
+    ok = (i >= 0) & (events - presence[np.clip(i, 0, len(presence) - 1)] <= PRESENCE_S)
+    return events[ok]
+
+
 def kick_events(frames: np.ndarray, delta: float) -> np.ndarray:
-    return frames["t"].astype(float)[RR.pick_events(frames["bassflux"].astype(float), delta)]
+    ev = frames["t"].astype(float)[RR.pick_events(frames["bassflux"].astype(float), delta)]
+    return gated(ev, presence_times(frames))
 
 
 def high_events(frames: np.ndarray, delta: float) -> np.ndarray:
     x = sum(frames[b].astype(float) for b in HIGH_BANDS)
-    return frames["t"].astype(float)[RR.pick_events(x, delta)]
+    return gated(frames["t"].astype(float)[RR.pick_events(x, delta)], presence_times(frames))
 
 
 def event_score(events: np.ndarray, kicks: np.ndarray) -> dict:
@@ -101,16 +122,20 @@ def cycles_of(rows: np.ndarray, pats: list) -> list[tuple[float, float, np.ndarr
 # --- the signals -----------------------------------------------------------------------------------------
 
 
-def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAULT_DELTA_H, t_half=S3_T_HALF) -> dict:
-    ek = kick_events(frames, delta_k)
-    eh = high_events(frames, delta_h)
-    ekh = np.sort(np.concatenate([ek, eh]))
-    cyc = cycles_of(rows, pats)
-
-    # S3 over the tracker's cycles (prediction for each cycle = counts before it), and its pattern for T3
-    rep, s3 = None, []
-    reps_recent: list[float] = []
+def section_memory(cyc, ek, t_half, lock_of=None) -> list[dict]:
+    """S3 over the tracker's cycles: the prediction for each cycle is the counts before it. With lock_of (time ->
+    S1's lock, frames), S3 follows the lock (plan 5.2): a cycle whose period is outside the lock's family is
+    skipped (the tracker has wandered off the lock: nothing to learn, nothing reset), and changes within the
+    family remap exactly."""
+    rep, out = None, []
     for start, period_s, _, _, period_f in cyc:
+        if lock_of is not None:
+            L = lock_of(start)
+            if L is not None and not RR.same_family(period_f, L):
+                out.append({"t": start, "period_f": period_f, "rep": float("nan"), "n": float("nan"),
+                            "p": rep.p().copy() if rep is not None else np.zeros(REP.n_bins(period_s)),
+                            "novelty": False, "reset": False, "remap": "off-lock"})
+                continue
         how = "start"
         if rep is None:
             rep = REP.Repetition(REP.n_bins(period_s), period_s, t_half)
@@ -120,9 +145,18 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
             how = "same"
         p_before = rep.p().copy()
         o = rep.step(REP.cycle_hits(ek, start, period_s, rep.nb))
-        s3.append({"t": start, "period_f": period_f, "rep": o["rep"], "n": o["n"], "p": p_before,
-                   "novelty": o["novelty"], "reset": o["reset"], "remap": how})
+        out.append({"t": start, "period_f": period_f, "rep": o["rep"], "n": o["n"], "p": p_before,
+                    "novelty": o["novelty"], "reset": o["reset"], "remap": how})
+    return out
 
+
+def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAULT_DELTA_H, t_half=S3_T_HALF) -> dict:
+    ek = kick_events(frames, delta_k)
+    eh = high_events(frames, delta_h)
+    ekh = np.sort(np.concatenate([ek, eh]))
+    cyc = cycles_of(rows, pats)
+
+    s3 = section_memory(cyc, ek, t_half)
     # S5 over the kick events, against each event's cycle's predictions (and the neighbouring cycles')
     sync, s5 = RR.Synchrony(), []
     starts = np.array([c[0] for c in cyc])
@@ -158,11 +192,17 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         recent = [x["rep"] for x in s3[max(0, j - REOPEN_CYCLES):j] if not np.isnan(x["rep"])]
         events_now = bool(((ek > t - 2.0) & (ek <= t)).any())
         reopen = events_now and len(recent) == REOPEN_CYCLES and max(recent) < 0.0
-        L = sup.decide(t, g, reopen=reopen)
-        Lv = sup_v.decide(t, g, reopen=reopen, vote=RR.majority(votes) if events_now else None)
+        L = sup.decide(t, g, reopen=reopen, evidence=events_now)
+        Lv = sup_v.decide(t, g, reopen=reopen, vote=RR.majority(votes) if events_now else None, evidence=events_now)
         dec.append({"t": t, "g": g, "L": L, "Lv": Lv, "agree": RR.agreement(g, votes),
                     "lock_support": sup.lock_support(), "votes": votes})
-    return {"ek": ek, "eh": eh, "cycles": cyc, "s3": s3, "s5": s5, "dec": dec,
+    dec_t = np.array([d["t"] for d in dec])
+    def lock_of(t):  # noqa: E306
+        i = int(np.searchsorted(dec_t, t, side="right")) - 1
+        return dec[i]["L"] if i >= 0 else None
+    s3_raw = s3
+    s3 = section_memory(cyc, ek, t_half, lock_of=lock_of)
+    return {"ek": ek, "eh": eh, "cycles": cyc, "s3": s3, "s3_raw": s3_raw, "s5": s5, "dec": dec,
             "switches": sup.switches, "switches_v": sup_v.switches}
 
 

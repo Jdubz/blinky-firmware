@@ -245,3 +245,22 @@ def test_peakiness():
     p = np.zeros(20)
     p[0] = 1
     assert R.peakiness(p) == pytest.approx(1 - 1 / 20)
+
+
+def test_decisions_without_evidence_hold_the_lock():
+    """A3: in a breakdown the ACF still decides (x2, x3 periods from silence); without kick events those
+    decisions must neither track nor build a challenger."""
+    s = R.Supervisor(t_switch=4.5)
+    t = 0.0
+    for _ in range(30):
+        t += 0.1
+        s.decide(t, 30.0, evidence=True)
+    for _ in range(150):          # 15 s of x3 decisions in silence
+        t += 0.1
+        s.decide(t, 90.0, evidence=False)
+        s.boundary()
+    assert s.L == 30.0 and s.switches == 0
+    for _ in range(20):           # the music returns
+        t += 0.1
+        s.decide(t, 30.5, evidence=True)
+    assert s.L == 30.5 and s.switches == 0

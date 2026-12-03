@@ -87,10 +87,16 @@ class Supervisor:
     switches: int = 0
     history: deque = field(default_factory=deque)   # (t, agrees with L)
 
-    def decide(self, t: float, g: float | None, reopen: bool = False, vote: float | None = None) -> float | None:
+    def decide(self, t: float, g: float | None, reopen: bool = False, vote: float | None = None,
+               evidence: bool = True) -> float | None:
         """One decision. g: today's period (None = no candidate). reopen: repetition collapsed with events
-        present (halves T_switch). vote: the agreement majority's period, if any (the stably-wrong rule)."""
+        present (halves T_switch). vote: the agreement majority's period, if any (the stably-wrong rule).
+        evidence: kick events in the last 2 s. A decision without evidence (a silent ACF window) neither
+        tracks nor counts toward a challenger: the lock holds through breakdowns (phase 2, A3)."""
         if g is None or not g > 0:
+            return self.L
+        if self.L is not None and not evidence:
+            self.challenger = self.vote_challenger = None
             return self.L
         if self.L is None:
             self.L = g

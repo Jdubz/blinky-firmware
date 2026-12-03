@@ -71,7 +71,7 @@ class Track:
         i = int(round(t * SR))
         s = self.sounds[cls] * gain
         j = min(len(self.x), i + len(s))
-        if i < 0 or i >= len(self.x):
+        if i < 0 or t >= self.truth.duration:      # the truth lists only what the rendered audio holds
             return
         self.x[i:j] += s[: j - i]
         {"K": self.truth.kicks, "S": self.truth.snares, "H": self.truth.hats}[cls].append(round(i / SR, 6))

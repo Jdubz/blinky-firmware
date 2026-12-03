@@ -34,7 +34,8 @@ def outputs(name, tmp_path_factory, extra=()):
 @pytest.mark.parametrize("name", ["A1", "A2", "A10"])
 def test_kick_events_find_the_kicks(name, tmp_path_factory):
     truth, _, _, frames, _, sig = outputs(name, tmp_path_factory)
-    sc = P.event_score(sig["ek"], np.asarray(truth.kicks))
+    # A kick in the first 0.1 s can't be picked: the picker's threshold needs 100 ms of history.
+    sc = P.event_score(sig["ek"], np.asarray([k for k in truth.kicks if k >= 0.1]))
     assert sc["recall"] >= 0.98 and sc["precision"] >= 0.98, sc
 
 
@@ -85,12 +86,17 @@ def test_synchrony_sees_displaced_kicks_and_the_tracker_realigns(tmp_path_factor
     back near its earlier level. (dPhaseMs, an event average at eta 0.2, only reaches a fraction of a step that
     the tracker corrects this fast: phase 2, section 9.)"""
     truth, _, _, _, _, sig = outputs("A7", tmp_path_factory)
-    t0 = truth.sections[0]
+    t0, t1 = truth.sections
     raw = [(x[0], x[3] * 1000) for x in sig["s5"]]
     before = np.median([d for t, d in raw if t0 - 8 < t < t0])
     first = [d for t, d in raw if t0 < t < t0 + 1.0]
-    settled = np.median([d for t, d in raw if t0 + 6 < t < t0 + 12])
+    hunting = [d for t, d in raw if t0 + 1 < t < t0 + 8]
+    settled = np.median([d for t, d in raw if t1 - 6 < t < t1])
     assert max(first) - before >= 30.0, (before, first)
+    # The tracker's phase then overshoots and hunts (20-60 ms early for several seconds, phase 2 section 9):
+    # S5 must see it ...
+    assert max(abs(d) for d in hunting) >= 20.0, hunting
+    # ... and see it settle before the displaced section ends.
     assert abs(settled - before) <= 12.0, (before, settled)
 
 
