@@ -42,7 +42,7 @@ DEFAULT_DELTA_K = 0.02                             # the leave-one-track-out fit
 DEFAULT_DELTA_H = 0.02
 S3_T_HALF = None                                   # section memory: build up (phase 0)
 REOPEN_CYCLES = 2
-NEW_SIGNALS = ["lock_support", "agree", "sync", "rep_pred", "rep_n", "peakiness"]
+NEW_SIGNALS = ["lock_support", "agree", "agree_lock", "sync", "rep_pred", "rep_n", "peakiness"]
 
 
 # --- harness ---------------------------------------------------------------------------------------------
@@ -192,7 +192,9 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         events_now = bool(((ek > t - 2.0) & (ek <= t)).any())
         reopen = events_now and len(recent) == REOPEN_CYCLES and max(recent) < 0.0
         L = sup.decide(t, g, reopen=reopen, evidence=events_now)
-        dec.append({"t": t, "g": g, "L": L, "agree": RR.agreement(g, votes),
+        # S2 against the period in force: today's decision g (the lock L once S1 controls the period, 4c);
+        # both are reported so the phase 3 port can match either.
+        dec.append({"t": t, "g": g, "L": L, "agree": RR.agreement(g, votes), "agree_lock": RR.agreement(L, votes),
                     "lock_support": sup.lock_support(), "votes": votes})
     dec_t = np.array([d["t"] for d in dec])
     def lock_of(t):  # noqa: E306
@@ -243,6 +245,7 @@ def window_means(wins: list[dict], sig: dict, lag: float, row_t: np.ndarray, t1_
         w0, w1 = w["t0"], w["t0"] + C.WIN_S
         w["lock_support"] = mean_in(dt, [d["lock_support"] for d in sig["dec"]], w0, w1)
         w["agree"] = mean_in(dt, [d["agree"] for d in sig["dec"]], w0, w1)
+        w["agree_lock"] = mean_in(dt, [d["agree_lock"] for d in sig["dec"]], w0, w1)
         w["sync"] = mean_in(et, [x[1] for x in sig["s5"]], w0, w1)
         w["dphase_ms"] = mean_in(et, [x[2] for x in sig["s5"]], w0, w1)
         w["rep_pred"] = mean_in(st, [x["rep"] for x in sig["s3"]], w0, w1)

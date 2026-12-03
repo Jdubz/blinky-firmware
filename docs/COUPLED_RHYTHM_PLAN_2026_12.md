@@ -285,7 +285,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 
 **Design:**
 - Votes: each ACF source's own best beat lag; the kick-event period (the mode of the inter-event histogram over 8 s, 32 bins of 16 ms); and, since D1 found kicks alone mislead on breakbeats while kicks with snares mislead on trap (§9), a kick-plus-snare-band event period from an un-biased high-band picker beside the kick one. Their agreement or disagreement arbitrates between them.
-- `agree` = votes in `L`'s family ÷ votes with evidence.
+- `agree` = votes in the family of **the period in force** ÷ votes with evidence. Today that is the raw decision `g`; once S1 controls the period (4c) it is the lock `L`. Phase 2 reports both: `agree` against `g`, `agree_lock` against `L`.
 - The kick-period vote also feeds S1's stably-wrong rule.
 - **Cost:** about 70 B.
 
