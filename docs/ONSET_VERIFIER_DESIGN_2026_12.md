@@ -1,6 +1,8 @@
 # An onset verifier: design note (2026-12-02)
 
-A design for blinky-firmware#8, not yet built. It adds a second stage that checks each candidate onset against what the track's real drum hits look like, and drops the ones that look like something else (mostly hi-hats). Every number here is measured against the owner's complete reviews only (blinky-corpus `edm/drums_human/`, 11 tracks on 2026-12-02); unreviewed tracks' labels are not accurate and play no part.
+A design for blinky-firmware#8, not yet built. It adds a second stage that scores each candidate onset by whether it sounds like the track's real drum hits. Hi-hats are not a target (owner): the detector fires on them anyway, and this score is a way to tell them apart.
+
+**Owner, 2026-12-02: a signal beside the proven mechanisms, not a decision.** Until it is shown reliable, on hardware as well as offline, the verifier only computes and reports its score at each onset. No LED, picker, pattern-bias, tempo or repetition decision uses it. If it proves reliable, the owner decides what it may inform, and how it should assist and be corrected by the other estimators (tempo, phase, pattern, an on-chip repetition measure; research in progress). Every number here is measured against the owner's complete reviews only (blinky-corpus `edm/drums_human/`, 11 tracks on 2026-12-02); unreviewed tracks' labels are not accurate and play no part.
 
 ## 1. The problem, measured
 
@@ -25,6 +27,8 @@ So the root cause of most lost drum F is a detector that fires on any sharp onse
 
 **Its inputs.** The features `SharedSpectralAnalysis` already computes at the candidate's frame (the harness's `--frame-features` dump), no new DSP. The 8 that separate real hits from false ones best on the reviewed tracks (within-track AUC, true vs false): HFC (0.78), low-band energy `e1` (0.76), flux (0.76), bass flux (0.73), the candidate's onset strength (0.71), band flux `f0`, band energy `e0`, centroid.
 
+**What it knows about "this track", honestly: little.** The weights are fixed, fitted on other tracks' reviews. The only per-track part is the normalization below: each feature is compared with running averages over roughly the last 30 detections (10–20 s of music), anchored on the strongest of them. So "this track" means "the recent loud detections", and it assumes those are drum hits. That assumption is what fails on edm-trap-electro and dubstep-edm-halftime, whose hats are as loud as their hits. It learns nothing lasting about a track's kick or snare sound.
+
 **Track-relative, causal, anchored normalization.** For each feature, a running estimate of where the track's confident detections sit and how much its detections vary:
 - a running 75th percentile of onset strength (stochastic approximation, one float);
 - for detections above it (the anchors), an exponential moving average of each feature (α = 1/32);
@@ -32,7 +36,7 @@ So the root cause of most lost drum F is a detector that fires on any sharp onse
 
 A candidate's input is `(x − anchor mean) / (1.25 × mean abs deviation)`, clipped to ±6. No buffer: 8 features × 3 floats plus the quantile is about 100 bytes, against ~8.7 KB for a 64-detection window of 34 features. It also scored better (below).
 
-**The decision.** A logistic model: 8 weights and a bias, fixed offline, one dot product and a sigmoid per candidate (tens of operations a few times per second). Keep the candidate if p ≥ 0.3.
+**The score.** A logistic model: 8 weights and a bias, fixed offline, one dot product and a sigmoid per candidate (tens of operations a few times per second). Offline, "keep the candidate if p ≥ 0.3" is how its value is measured below; on the device the score is only reported (owner, above).
 
 **Measured** (offline, on the study's per-detection output; weights fitted leave-one-track-out):
 
@@ -47,7 +51,7 @@ Per track (today → 8 features, running averages): amapiano 0.81 → 0.87, dnb-
 
 **Not yet held out:** the 8 features, the threshold and α were chosen with all 11 tracks visible. The weights are held out; the choices are not. The adoption run (section 6) nests them.
 
-## 4. What it replaces
+## 4. What it would replace, if it proves reliable (not now)
 
 CLAUDE.md asks that a new stage replace a mechanism, not stack on one. The picker has two decision mechanisms left after #280:
 
@@ -63,9 +67,10 @@ CLAUDE.md asks that a new stage replace a mechanism, not stack on one. The picke
 ## 6. How it's adopted
 
 1. **Offline, on the study output,** leave-one-track-out with the feature set, threshold and α chosen inside each fold (nested). Adopt only if mean drum F rises and no reviewed track falls more than 0.01. Report `repS` beside it.
-2. **In the host harness,** built into `pickOnset` behind a setting (off by default), for both detectors, the same reviewed tracks, device level, 35/60/90 fps. The numbers must match the offline ones.
-3. **On the box:** the PR hardware test, then the staging quality suite, with the verifier on.
-4. **The weights** are fitted by a script in `tests/tracker/` from the study output and written to a generated header with a check that the header matches the script's output. They are refitted and re-scored, the same way, as the owner completes reviews; a refit replaces the header only if it passes step 1.
+2. **In the host harness,** the score computed in `pickOnset` and written out per onset, changing nothing it picks, for both detectors, the same reviewed tracks, device level, 35/60/90 fps. The offline numbers must reproduce from it.
+3. **On the box:** the score reported per onset (a stream field), changing nothing; the box's runs show whether it behaves on the device as it did offline, including its consistency across repeats.
+4. **Only then,** and only as the owner decides, may it influence anything.
+5. **The weights** are fitted by a script in `tests/tracker/` from the study output and written to a generated header with a check that the header matches the script's output. They are refitted and re-scored, the same way, as the owner completes reviews; a refit replaces the header only if it passes step 1.
 
 ## 7. Out of scope here
 
