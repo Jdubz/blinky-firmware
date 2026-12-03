@@ -164,3 +164,40 @@ def test_a_fill_lowers_one_bar_without_reset():
     grooves = [o["rep"] for i, o in enumerate(reps) if i % 8 == 0 and i > 16]
     assert max(fills) < min(grooves)
     assert not any(o["novelty"] or o["reset"] for o in reps)
+
+
+def test_one_bin_jitter_snaps_to_the_established_bin():
+    """Plan 4g exposed it: a kick near a bin edge alternates between neighbours; it must not split into two ~50%
+    bins."""
+    nb = 16
+    rep = R.Repetition(nb, 0.5, None)
+    for _ in range(10):
+        rep.step(mask(nb, [4]))
+    reps = [rep.step(mask(nb, [4] if i % 2 else [5]))["rep"] for i in range(30)]
+    assert rep.p()[4] > 0.9 and rep.p()[5] < 0.1
+    assert np.mean(reps[10:]) > 0.85
+
+
+def test_a_pattern_moved_two_bins_migrates():
+    nb = 16
+    rep = R.Repetition(nb, 0.5, None)
+    for _ in range(10):
+        rep.step(mask(nb, [4]))
+    for _ in range(30):
+        rep.step(mask(nb, [6]))
+    assert rep.p()[6] > 0.5
+
+
+def test_mutant_without_snap_splits_the_bin():
+    nb = 16
+    orig = R.snap
+    R.snap = lambda hits, p: hits
+    try:
+        rep = R.Repetition(nb, 0.5, None)
+        for _ in range(10):
+            rep.step(mask(nb, [4]))
+        for i in range(30):
+            rep.step(mask(nb, [4] if i % 2 else [5]))
+        assert rep.p()[5] > 0.3   # without snapping the hit splits: the jitter test above catches it
+    finally:
+        R.snap = orig

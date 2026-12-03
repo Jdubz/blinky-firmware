@@ -169,7 +169,7 @@ def mode_bias(stem, exe, fps, ffmpeg, tmpd) -> dict:
 FRACTIONAL_BPMS = [120.0, 122.0, 123.0, 125.0, 126.7, 128.0, 131.3, 135.0]
 
 
-def mode_fractional(exe: str, fps: float, tmpd: Path) -> list[dict]:
+def mode_fractional(exe: str, fps: float, tmpd: Path, extra: tuple = ()) -> list[dict]:
     """D3 follow-up on synthetic four-on-the-floor: does the accent's residual follow the gap between the
     fractional period and the integer period the accent fold uses (shift ~ sum_k k w_k / sum w_k * delta)?"""
     import synth as SY
@@ -182,7 +182,7 @@ def mode_fractional(exe: str, fps: float, tmpd: Path) -> list[dict]:
         pcm_arr.tofile(pcm)
         at, pd, ff = tmpd / f"s{bpm}_acf.csv", tmpd / f"s{bpm}_pat.csv", tmpd / f"s{bpm}_frames.csv"
         rows = run_harness(exe, pcm, tmpd / f"s{bpm}.csv", fps, 0.25, 1,
-                           [f"--acf-trace={at}", f"--pattern-dump={pd}", f"--frame-features={ff}"])
+                           [f"--acf-trace={at}", f"--pattern-dump={pd}", f"--frame-features={ff}", *extra])
         acf = np.atleast_1d(np.genfromtxt(at, delimiter=",", names=True))
         frames = np.genfromtxt(ff, delimiter=",", names=True)
         k = np.asarray(truth.kicks)
@@ -198,6 +198,28 @@ def mode_fractional(exe: str, fps: float, tmpd: Path) -> list[dict]:
         out.append({"bpm": bpm, "period_f": round(float(np.median(late["new_period_f"])), 3) if len(late) else None,
                     "delta_frames": round(dlt, 3), "predicted_shift_ms": round(-gain * dlt / 62.5 * 1000, 1),
                     "residual_ms": round((off - (delay - lag)) * 1000, 1)})
+    return out
+
+
+def mode_fold(stem, exe, fps, ffmpeg, tmpd) -> dict:
+    """Plan 4g's L7: the accent and pattern folded at the fractional period (now) vs the integer period
+    (--plp-fold-integer=1), on one track: T1-T3, the D3 residual, and drum F of the picked onsets."""
+    from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
+    labels = labels_for(stem)
+    out = {"track": stem}
+    for name, extra in (("fractional", []), ("integer", ["--plp-fold-integer=1"])):
+        rows, pats, frames = load(stem, exe, fps, ffmpeg, tmpd, extra, name)
+        end, det, lag, kicks, snares, sc = aligned(rows, labels)
+        g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
+        wins, off, _ = C.score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end)
+        wins0, _, _ = C.score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end, search_offset=False)
+        delay = bassflux_delay(frames, kicks)
+        hits, _ = drum_hits(kicks, snares)
+        hm, dm = match(hits, det, DRUM_TOL_SEC)
+        p, r = float(dm.mean()) if len(dm) else 0.0, float(hm.mean()) if len(hm) else 0.0
+        out[name] = {**summary(wins), "T3_no_offset_search": summary(wins0)["T3"],
+                     "residual_ms": round((off - (delay - lag)) * 1000, 1),
+                     "drum_f": round(2 * p * r / (p + r), 3) if p + r else 0.0}
     return out
 
 
@@ -224,6 +246,21 @@ def report(mode: str, rows: list[dict]) -> str:
         for v in ("real", "O1", "O2", "O3"):
             m = {k: np.nanmean([np.nan if r[v][k] is None else r[v][k] for r in rows]) for k in ("T1", "T2", "T3")}
             lines.append(f"| **mean {v}** | {m['T1']:.3f} / {m['T2']:.3f} / {m['T3']:.3f} | | | |")
+    elif mode == "fold":
+        lines = ["## 4g: accent and pattern folded at the fractional period vs the integer period", "",
+                 "| track | T1 int / frac | T2 int / frac | T3 int / frac | T3 (no offset search) int / frac | "
+                 "D3 residual ms int / frac | drum F int / frac |", "|---|---|---|---|---|---|---|"]
+        for r in rows:
+            i, fr = r["integer"], r["fractional"]
+            pair = lambda k: f"{f(i[k])} / {f(fr[k])}"  # noqa: E731
+            lines.append(f"| {r['track']} | {pair('T1')} | {pair('T2')} | {pair('T3')} | {pair('T3_no_offset_search')} | "
+                         f"{pair('residual_ms')} | {pair('drum_f')} |")
+        for k in ("T1", "T2", "T3", "T3_no_offset_search", "drum_f"):
+            a_, b_ = (np.nanmean([np.nan if r[v][k] is None else r[v][k] for r in rows]) for v in ("integer", "fractional"))
+            lines.append(f"| **mean {k}** | {a_:.3f} / {b_:.3f} | | | | | |")
+        res = [(abs(r["integer"]["residual_ms"]), abs(r["fractional"]["residual_ms"])) for r in rows]
+        lines += ["", f"Median |D3 residual|: integer {np.median([x for x, _ in res]):.1f} ms, fractional "
+                  f"{np.median([y for _, y in res]):.1f} ms."]
     else:
         lines = ["## D2: the pattern bias on vs off", "",
                  "| track | T3-good share | drum F on / off | precision on / off | kick R on / off | snare R on / off | "
@@ -240,7 +277,7 @@ def report(mode: str, rows: list[dict]) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mode", required=True, choices=["offset", "oracle", "bias", "fractional"])
+    ap.add_argument("--mode", required=True, choices=["offset", "oracle", "bias", "fractional", "fold"])
     ap.add_argument("--harness", required=True)
     ap.add_argument("--fps", type=float, default=60.0)
     ap.add_argument("--ffmpeg")
@@ -250,12 +287,17 @@ def main() -> int:
     if a.mode == "fractional":
         with tempfile.TemporaryDirectory() as tmp:
             rows = mode_fractional(a.harness, a.fps, Path(tmp))
+            old_fold = mode_fractional(a.harness, a.fps, Path(tmp), ("--plp-fold-integer=1",))
+        for r, o in zip(rows, old_fold):
+            r["residual_integer_fold_ms"] = o["residual_ms"]
         lines = ["## D3 follow-up: does the residual follow the integer-period fold?", "",
-                 "| BPM | period (frames) | period - integer | predicted shift ms | residual ms |", "|---|---|---|---|---|"]
+                 "| BPM | period (frames) | period - integer | predicted shift ms | residual ms, integer fold | "
+                 "residual ms, fractional fold (4g) |", "|---|---|---|---|---|---|"]
         for r in rows:
-            lines.append(f"| {r['bpm']} | {r['period_f']} | {r['delta_frames']} | {r['predicted_shift_ms']} | {r['residual_ms']} |")
+            lines.append(f"| {r['bpm']} | {r['period_f']} | {r['delta_frames']} | {r['predicted_shift_ms']} | "
+                         f"{r['residual_integer_fold_ms']} | {r['residual_ms']} |")
         pr = np.array([r["predicted_shift_ms"] for r in rows], float)
-        rs = np.array([r["residual_ms"] for r in rows], float)
+        rs = np.array([r["residual_integer_fold_ms"] for r in rows], float)
         ok = np.isfinite(pr) & np.isfinite(rs)
         if ok.sum() >= 3:
             lines += ["", f"Correlation predicted vs residual: {np.corrcoef(pr[ok], rs[ok])[0, 1]:.2f}."]
@@ -267,7 +309,7 @@ def main() -> int:
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
                 fh.write(text + "\n")
         return 0
-    fn = {"offset": mode_offset, "oracle": mode_oracle, "bias": mode_bias}[a.mode]
+    fn = {"offset": mode_offset, "oracle": mode_oracle, "bias": mode_bias, "fold": mode_fold}[a.mode]
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
         for stem in reviewed():

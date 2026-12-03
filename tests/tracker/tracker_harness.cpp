@@ -176,7 +176,8 @@ namespace AcfTraceDump {
 FILE* out = nullptr;
 const AudioTracker* tracker = nullptr;
 void hook(void*, const AudioTracker::AcfTrace& t) {
-    const AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth};
+    const AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth,
+                           tracker->plpFoldFractional};
     const AcfRefDecision r = acfReferenceDecision(t.sources, t.counts, prm);
     std::fprintf(out, "%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.7f,%.7f,%.7f,%.7f",
                  t.snapFrame, t.applyFrame, t.valid ? 1 : 0, r.valid ? 1 : 0,
@@ -225,6 +226,7 @@ float hook(void*, int src, float value) {
 
 // Shared onset gate overrides (negative = keep the firmware default).
 static double g_onsetPatternBias = -1.0;
+static double g_plpFoldInteger = -1.0;  // --plp-fold-integer=1: the pre-4g integer-period fold (A/B)
 static double g_onsetMaxFrames = -1.0;
 static double g_onsetMinGap = -1.0;
 static double g_fluxAvgFrames = -1.0;
@@ -269,6 +271,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--frame-cost-us=", 16) == 0) g_frameCostUs = v;
             else if (std::strncmp(a, "--render-cost-us=", 17) == 0) g_renderCostUs = v;
             else if (std::strncmp(a, "--onset-pattern-bias=", 21) == 0) g_onsetPatternBias = v;
+            else if (std::strncmp(a, "--plp-fold-integer=", 19) == 0) g_plpFoldInteger = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
             else if (std::strncmp(a, "--onset-min-gap=", 16) == 0) g_onsetMinGap = v;
             else if (std::strncmp(a, "--flux-avg-frames=", 18) == 0) g_fluxAvgFrames = v;
@@ -327,6 +330,7 @@ int main(int rawArgc, char** rawArgv) {
         return 2;
     }
     if (g_onsetPatternBias >= 0) tracker.onsetPatternBias = static_cast<float>(g_onsetPatternBias);
+    if (g_plpFoldInteger > 0) tracker.plpFoldFractional = false;
     if (g_onsetMaxFrames >= 0) tracker.onsetMaxFrames = static_cast<uint8_t>(g_onsetMaxFrames);
     if (g_onsetMinGap >= 0) tracker.onsetMinGapFrames = static_cast<uint8_t>(g_onsetMinGap);
     if (g_fluxAvgFrames >= 0) tracker.fluxAverageFrames = static_cast<uint8_t>(g_fluxAvgFrames);
