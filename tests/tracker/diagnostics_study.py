@@ -4,8 +4,9 @@
   --mode offset   D3  where the constant T3 offset comes from: T3's offset with the output phase (the
                       generators' phase, extrapolated to the row's time) and with the internal phase (as of
                       the last frame); the delay from each human kick to the bass-flux peak the accent is
-                      folded from; the detection lag that aligns the clocks. Expected:
-                      offset(output) ~= bass-flux delay - detection lag.
+                      folded from; the onset detector's latency, which the scorer removes. The harness and
+                      the labels share the audio clock, so if the accent sits on the bass-flux peak:
+                      offset(output) ~= bass-flux delay - detection latency.
   --mode oracle   D1  input or decisions? The tracker re-run with its rhythm sources replaced by pulses at the
                       human kicks (placed at each track's own kick -> bass-flux delay, so latency is unchanged):
                       O1 source 0, O2 all three sources, O3 kicks and snares into all three. T1-T3 per variant.
@@ -96,10 +97,13 @@ def mode_offset(stem, exe, fps, ffmpeg, tmpd) -> dict:
     internal = rows.copy()
     internal["phase"] = rows["plp_phase"]
     _, off_int, _ = C.score_windows(internal, pats, kicks, snares, det, lag, g["beat_s"], end)
-    delay = bassflux_delay(frames, kicks + lag)
+    # The harness and the labels share the audio clock; `lag` is the onset detector's latency, which the scorer
+    # removes from the predictions. So T3's offset = (predicted kick - kick) - lag, and if the accent sits on
+    # the bass-flux peak, offset = delay - lag.
+    delay = bassflux_delay(frames, kicks)
     return {"track": stem, "lag_ms": round(lag * 1000, 1), "bassflux_delay_ms": round(delay * 1000, 1),
             "offset_output_ms": round(off_out * 1000, 1), "offset_internal_ms": round(off_int * 1000, 1),
-            "expected_ms": round((delay - lag) * 1000, 1),
+            "phase_after_kick_ms": round((off_out + lag) * 1000, 1), "expected_ms": round((delay - lag) * 1000, 1),
             "residual_ms": round((off_out - (delay - lag)) * 1000, 1)}
 
 
@@ -109,12 +113,12 @@ def mode_oracle(stem, exe, fps, ffmpeg, tmpd) -> dict:
     rows, pats, frames = load(stem, exe, fps, ffmpeg, tmpd, [], "base")
     end, det, lag, kicks, snares, _ = aligned(rows, labels)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-    delay = bassflux_delay(frames, kicks + lag)
+    delay = bassflux_delay(frames, kicks)  # audio clock: labels and harness share it
     out = {"track": stem, "delay_ms": round(delay * 1000, 1)}
     wins, _, _ = C.score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end)
     out["real"] = summary(wins)
-    all_k = np.asarray(labels.kicks, float) + lag
-    all_ks = np.sort(np.concatenate([all_k, np.asarray(labels.snares, float) + lag]))
+    all_k = np.asarray(labels.kicks, float)
+    all_ks = np.sort(np.concatenate([all_k, np.asarray(labels.snares, float)]))
     for name, times, srcs in (("O1", all_k, "0"), ("O2", all_k, "012"), ("O3", all_ks, "012")):
         of = tmpd / f"{stem}_{name}.txt"
         np.savetxt(of, oracle_times(times, delay), fmt="%.6f")
@@ -170,10 +174,10 @@ def report(mode: str, rows: list[dict]) -> str:
     if mode == "offset":
         lines = ["## D3: where the T3 offset comes from", "",
                  "| track | detection lag ms | kick -> bass-flux peak ms | expected ms | T3 offset, output phase | "
-                 "T3 offset, internal phase | residual ms |", "|---|---|---|---|---|---|---|"]
+                 "T3 offset, internal phase | residual ms | phase 0 after the kick ms |", "|---|---|---|---|---|---|---|---|"]
         for r in rows:
             lines.append(f"| {r['track']} | {r['lag_ms']} | {r['bassflux_delay_ms']} | {r['expected_ms']} | "
-                         f"{r['offset_output_ms']} | {r['offset_internal_ms']} | {r['residual_ms']} |")
+                         f"{r['offset_output_ms']} | {r['offset_internal_ms']} | {r['residual_ms']} | {r['phase_after_kick_ms']} |")
         res = [r["residual_ms"] for r in rows]
         lines += ["", f"Median residual (offset - (bass-flux delay - detection lag)): {np.median(res):.1f} ms."]
     elif mode == "oracle":

@@ -102,8 +102,8 @@ def test_offset_decomposition_on_a1(a1):
     """D3's arithmetic: T3 offset (output phase) ~= kick->bass-flux delay - detection lag, within a frame."""
     _, _, truth, (rows, pats, frames, _) = a1
     (_, off, _), lag = scored(rows, pats, truth)
-    delay = D.bassflux_delay(frames, np.asarray(truth.kicks) + lag)
-    assert off == pytest.approx(delay - lag, abs=0.016)
+    delay = D.bassflux_delay(frames, np.asarray(truth.kicks))  # audio clock, shared by harness and truth
+    assert off == pytest.approx(delay - lag, abs=0.016), f"offset {off:.4f} delay {delay:.4f} lag {lag:.4f}"
 
 
 def test_bias_only_removes_detections(a1):
