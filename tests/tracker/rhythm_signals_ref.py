@@ -19,7 +19,8 @@ import numpy as np
 F = np.float32
 FPS = F(62.5)
 PRE_MAX, PRE_AVG, MIN_GAP = 2, 6, 3
-KICK_DELTA = HIGH_DELTA = F(0.02)
+KICK_DELTA = F(0.02)
+HIGH_DELTA = F(0.002745)   # RhythmSignals.h: the snare fit on getHighFlux (phase2_study.py, plan §9, 2026-12-03)
 PRESENCE_DELTA, PRESENCE_AVG, PRESENCE_MIN_GAP = F(8.0), 12, 2
 PRESENCE_FRAMES = EVIDENCE_FRAMES = 125
 KICK_RING, MERGED_RING = 32, 48
@@ -198,6 +199,7 @@ class RhythmSignals:
         self.last_presence, self.have_presence = 0, False
         self.kicks, self.merged = Ring(KICK_RING), Ring(MERGED_RING)
         self.kick_total = 0
+        self.high_total = 0
         self.win = []                       # (frame & 0xffff, g)
         self.L, self.pending, self.locked, self.switches = F(0), F(0), False, 0
         self.support, self.last_support_frame = NAN, 0
@@ -222,6 +224,8 @@ class RhythmSignals:
         if kick:
             self.kicks.push(frame)
             self.kick_total += 1
+        if hi:
+            self.high_total += 1
         if kick or hi:
             self.merged.push(frame)
         if not math.isnan(self.trust_target):
@@ -458,7 +462,7 @@ class RhythmSignals:
 
     def outputs(self) -> tuple:
         return (self.L, int(self.locked), self.support, self.agree, self.agree_lock, self.rep_pred, self.rep_n,
-                self.peakiness, self.switches, self.kick_total, self.trust)
+                self.peakiness, self.switches, self.kick_total, self.trust, self.high_total)
 
 
 def parse_trace(path):
@@ -470,7 +474,7 @@ def parse_trace(path):
         kind, ins = parts[0], [float(x) for x in parts[1:]]
         o = tail.split(",")
         outs = (float(o[0]), int(o[1]), float(o[2]), float(o[3]), float(o[4]), float(o[5]), float(o[6]), float(o[7]),
-                int(o[8]), int(o[9]), float(o[10]))
+                int(o[8]), int(o[9]), float(o[10]), int(o[11]))
         out.append((kind, ins, outs))
     return out
 
@@ -494,7 +498,7 @@ def replay(trace) -> list[tuple]:
 def compare(trace, mirror, tol=1e-4) -> dict:
     """Per output field, the number of calls where the firmware and the mirror differ (nan == nan)."""
     names = ["lock_period", "locked", "lock_support", "agree", "agree_lock", "rep_pred", "rep_n", "peakiness",
-             "switches", "kick_events", "trust"]
+             "switches", "kick_events", "trust", "high_events"]
     bad = {n: 0 for n in names}
     first = {}
     for k, ((kind, ins, fw), py) in enumerate(zip(trace, mirror)):
