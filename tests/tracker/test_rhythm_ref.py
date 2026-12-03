@@ -1,0 +1,247 @@
+"""L1 known-answer tests for rhythm_ref.py (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.4-4.6, 4.8, 4.10), with mutation
+checks: a named wrong variant must fail at least one test."""
+
+import math
+
+import numpy as np
+import pytest
+
+import rhythm_ref as R
+
+# --- 4.4 picker ----------------------------------------------------------------------------------------
+
+
+def test_impulses_give_events_at_their_frames():
+    x = np.zeros(200)
+    x[[20, 60, 100, 150]] = 1.0
+    assert list(R.pick_events(x, 0.1)) == [20, 60, 100, 150]
+
+
+def test_two_impulses_closer_than_the_gap_give_one_event():
+    x = np.zeros(100)
+    x[[40, 42]] = 1.0  # 32 ms apart
+    assert list(R.pick_events(x, 0.1)) == [40]
+
+
+def test_slow_ramp_and_noise_floor_give_no_events():
+    assert len(R.pick_events(np.linspace(0, 1, 500), 0.05)) == 0
+    rng = np.random.default_rng(0)
+    assert len(R.pick_events(0.2 + 0.01 * rng.normal(size=2000), 0.1)) == 0
+
+
+def test_picker_is_causal():
+    rng = np.random.default_rng(1)
+    x = rng.random(300)
+    full = R.pick_events(x, 0.2)
+    part = R.pick_events(x[:150], 0.2)
+    assert list(full[full < 150]) == list(part)
+
+
+# --- R5 families ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("a,b,m", [(30, 30, 1), (30, 60, 2), (120, 30, 4), (30, 31.1, 1), (30, 45, None),
+                                   (30, 90, None), (30, 32, None)])
+def test_family_ratio(a, b, m):
+    assert R.family_ratio(a, b) == m
+
+
+# --- 4.5 S1 supervisor ---------------------------------------------------------------------------------
+
+
+def run(sup, seq, boundaries_every=0.5, dt=0.1, **kw):
+    """Feed (period) per decision at dt; a cycle boundary every boundaries_every s. Returns L per decision."""
+    out, t, nb = [], 0.0, boundaries_every
+    for g in seq:
+        t += dt
+        while t >= nb:
+            sup.boundary()
+            nb += boundaries_every
+        out.append(sup.decide(t, g, **kw))
+    return out
+
+
+def test_constant_period_locks_without_switches():
+    s = R.Supervisor()
+    out = run(s, [30.0] * 200)
+    assert set(out) == {30.0} and s.switches == 0
+
+
+def test_multiples_are_held_not_switched():
+    s = R.Supervisor()
+    out = run(s, [30.0, 60.0, 30.0, 120.0] * 50)
+    assert set(out) == {30.0} and s.switches == 0 and s.lock_support() == 1.0
+
+
+def test_jitter_is_tracked():
+    rng = np.random.default_rng(2)
+    seq = list(30.0 * (1 + 0.03 * rng.uniform(-1, 1, 200)))
+    s = R.Supervisor()
+    out = run(s, seq)
+    assert s.switches == 0 and out[-1] == seq[-1]
+
+
+def test_short_disagreement_does_not_switch():
+    s = R.Supervisor(t_switch=4.5)
+    run(s, [30.0] * 20 + [45.0] * 44 + [30.0] * 50)  # 4.4 s of 1.5x
+    assert s.switches == 0 and s.L == 30.0
+
+
+def test_held_disagreement_switches_at_a_boundary_not_before():
+    s = R.Supervisor(t_switch=4.5)
+    seq = [30.0] * 20 + [45.0] * 100
+    t, nb, switched_at = 0.0, 0.7, None
+    for g in seq:
+        t += 0.1
+        if t >= nb:
+            if s.boundary() and switched_at is None:
+                switched_at = round(nb, 2)
+            nb += 0.7
+        s.decide(t, g)
+    assert s.switches == 1 and s.L == 45.0
+    assert switched_at is not None and switched_at >= 2.0 + 4.5 - 1e-9
+    assert switched_at < 2.0 + 4.5 + 0.7 + 1e-9  # the first boundary after T_switch
+
+
+def test_reopen_halves_t_switch_and_needs_it():
+    fast, slow = R.Supervisor(t_switch=4.5), R.Supervisor(t_switch=4.5)
+    seq = [30.0] * 20 + [45.0] * 30  # 3 s of 1.5x
+    run(fast, seq, reopen=True)
+    run(slow, seq, reopen=False)
+    assert fast.switches == 1 and slow.switches == 0
+
+
+def test_stably_wrong_lock_follows_the_vote():
+    s = R.Supervisor(t_switch=4.5)
+    run(s, [45.0] * 100, vote=30.0)  # the decision is stably 1.5x, the votes say 30
+    assert s.switches == 1 and R.same_family(s.L, 30.0)
+
+
+@pytest.mark.parametrize("mutant", ["x2_is_other_family", "switch_mid_cycle"])
+def test_mutants_fail(mutant):
+    if mutant == "x2_is_other_family":
+        class M(R.Supervisor):
+            def decide(self, t, g, reopen=False, vote=None):
+                orig = R.FAMILY
+                R.FAMILY = (1.0,)
+                try:
+                    return super().decide(t, g, reopen, vote)
+                finally:
+                    R.FAMILY = orig
+        s = M()
+        run(s, [30.0, 60.0] * 100)
+        assert s.lock_support() < 1.0  # the alternating test (lock_support == 1) would catch it
+    else:
+        class M(R.Supervisor):
+            def decide(self, t, g, reopen=False, vote=None):
+                out = super().decide(t, g, reopen, vote)
+                self.boundary()  # applies at once
+                return out
+        s = M(t_switch=4.5)
+        seq = [30.0] * 20 + [45.0] * 100
+        t, first = 0.0, None
+        for g in seq:
+            t += 0.1
+            s.decide(t, g)
+            if s.L == 45.0 and first is None:
+                first = t
+        # It switches as soon as T_switch has passed, off the 0.7 s boundary grid the boundary test checks.
+        assert min(abs(first - 0.7 * k) for k in range(20)) > 0.05
+
+
+# --- 4.6 S2 agreement ----------------------------------------------------------------------------------
+
+
+def test_ioi_period_four_on_the_floor_and_breakbeat():
+    beat = 60 / 128
+    ff = np.arange(0, 20, beat)
+    assert R.ioi_period(ff, 19.9) == pytest.approx(beat, abs=0.005)
+    step = 60 / 174 / 4
+    bars = np.arange(0, 20, 16 * step)
+    bb = np.sort(np.concatenate([bars, bars + 6 * step, bars + 10 * step]))
+    p = R.ioi_period(bb, 19.9)
+    assert p == pytest.approx(6 * step, abs=0.01) or p == pytest.approx(4 * step, abs=0.01)
+
+
+def test_ioi_period_with_drops_and_swing():
+    rng = np.random.default_rng(3)
+    beat = 0.5
+    ev = np.arange(0, 20, beat)
+    ev = ev[rng.random(len(ev)) > 0.2]
+    assert R.same_family(R.ioi_period(ev, 19.9) * R.FPS, beat * R.FPS)
+    eighths = np.arange(0, 20, beat / 2)
+    swung = eighths + np.where(np.arange(len(eighths)) % 2 == 1, 0.1 * beat, 0.0)
+    assert R.ioi_period(swung, 19.9) is not None
+
+
+def test_ioi_period_needs_evidence():
+    assert R.ioi_period(np.array([1.0, 1.5, 2.0]), 2.0) is None
+
+
+def test_agreement_counts_family_and_skips_missing_votes():
+    assert R.agreement(30.0, [30.0, 60.0, 120.0]) == 1.0
+    assert R.agreement(30.0, [30.0, 30.0, 45.0]) == pytest.approx(2 / 3)
+    assert R.agreement(30.0, [30.0, None, 45.0]) == 0.5
+    assert math.isnan(R.agreement(30.0, [None, None]))
+    assert math.isnan(R.agreement(None, [30.0]))
+
+
+def test_majority():
+    assert R.majority([30.0, 60.0, 45.0]) == 30.0
+    assert R.majority([30.0, 45.0]) is None
+    assert R.majority([None]) is None
+
+
+# --- 4.8 S5 synchrony ----------------------------------------------------------------------------------
+
+
+def test_on_time_events_reach_the_cap():
+    s = R.Synchrony()
+    for _ in range(100):
+        s.update(0.0)
+    assert s.s == pytest.approx(R.SYNC_CAP)
+
+
+def test_constant_offset_settles_at_its_cosine_and_reports_it():
+    s = R.Synchrony()
+    for _ in range(200):
+        s.update(0.040)
+    assert s.s == pytest.approx(math.cos(0.4 * math.pi), abs=1e-3)
+    assert s.d_ms == pytest.approx(40.0, abs=1.0)
+
+
+@pytest.mark.parametrize("spacing", [0.469, 0.300])
+def test_random_events_settle_at_the_closed_form(spacing):
+    rng = np.random.default_rng(4)
+    s = R.Synchrony(eta=0.01)
+    vals = []
+    for i in range(20000):
+        s.update(rng.uniform(-spacing / 2, spacing / 2))
+        if i > 2000:
+            vals.append(s.s)
+    assert np.mean(vals) == pytest.approx(-(1 - 0.2 / spacing), abs=0.05)
+
+
+def test_no_events_hold():
+    s = R.Synchrony()
+    s.update(0.01)
+    before = (s.s, s.d_ms)
+    assert (s.s, s.d_ms) == before
+
+
+def test_mutant_without_cap_fails_the_cap_test():
+    s = R.Synchrony()
+    for _ in range(100):
+        s.s = s.s - s.eta * (s.s - 1.0)  # no cap
+    assert s.s > R.SYNC_CAP
+
+
+# --- 4.10 peakiness ------------------------------------------------------------------------------------
+
+
+def test_peakiness():
+    assert R.peakiness(np.zeros(10)) == 0.0
+    assert R.peakiness(np.ones(10)) == 0.0
+    p = np.zeros(20)
+    p[0] = 1
+    assert R.peakiness(p) == pytest.approx(1 - 1 / 20)

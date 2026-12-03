@@ -166,6 +166,41 @@ def mode_bias(stem, exe, fps, ffmpeg, tmpd) -> dict:
     return out
 
 
+FRACTIONAL_BPMS = [120.0, 122.0, 123.0, 125.0, 126.7, 128.0, 131.3, 135.0]
+
+
+def mode_fractional(exe: str, fps: float, tmpd: Path) -> list[dict]:
+    """D3 follow-up on synthetic four-on-the-floor: does the accent's residual follow the gap between the
+    fractional period and the integer period the accent fold uses (shift ~ sum_k k w_k / sum w_k * delta)?"""
+    import synth as SY
+    w = np.exp(-0.2 * np.arange(12))
+    gain = float((np.arange(12) * w).sum() / w.sum())          # ~4 frames of shift per frame of delta
+    out = []
+    for bpm in FRACTIONAL_BPMS:
+        pcm_arr, truth = SY.scenario(f"steady:{bpm}")
+        pcm = tmpd / f"steady_{bpm}.pcm"
+        pcm_arr.tofile(pcm)
+        at, pd, ff = tmpd / f"s{bpm}_acf.csv", tmpd / f"s{bpm}_pat.csv", tmpd / f"s{bpm}_frames.csv"
+        rows = run_harness(exe, pcm, tmpd / f"s{bpm}.csv", fps, 0.25, 1,
+                           [f"--acf-trace={at}", f"--pattern-dump={pd}", f"--frame-features={ff}"])
+        acf = np.atleast_1d(np.genfromtxt(at, delimiter=",", names=True))
+        frames = np.genfromtxt(ff, delimiter=",", names=True)
+        k = np.asarray(truth.kicks)
+        det, _ = edges(rows)
+        near = [d - k[np.argmin(abs(k - d))] for d in det]
+        near = [x for x in near if abs(x) < 0.1]
+        lag = float(np.median(near)) if near else 0.0
+        end = float(rows["t_ms"][-1] / 1000.0)
+        _, off, _ = C.score_windows(rows, C.read_patterns(pd), k, np.zeros(0), det - lag, lag, truth.beat_s, end)
+        delay = bassflux_delay(frames, k)
+        late = acf[(acf["new_valid"] == 1) & (acf["apply_frame"] / 62.5 > 20.0)]
+        dlt = float(np.median(late["new_period_f"] - late["new_period"])) if len(late) else float("nan")
+        out.append({"bpm": bpm, "period_f": round(float(np.median(late["new_period_f"])), 3) if len(late) else None,
+                    "delta_frames": round(dlt, 3), "predicted_shift_ms": round(-gain * dlt / 62.5 * 1000, 1),
+                    "residual_ms": round((off - (delay - lag)) * 1000, 1)})
+    return out
+
+
 def f(v):
     return "-" if v is None else f"{v:.3f}" if isinstance(v, float) else str(v)
 
@@ -205,13 +240,33 @@ def report(mode: str, rows: list[dict]) -> str:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mode", required=True, choices=["offset", "oracle", "bias"])
+    ap.add_argument("--mode", required=True, choices=["offset", "oracle", "bias", "fractional"])
     ap.add_argument("--harness", required=True)
     ap.add_argument("--fps", type=float, default=60.0)
     ap.add_argument("--ffmpeg")
     ap.add_argument("--json", type=Path)
     a = ap.parse_args()
     ffmpeg = find_ffmpeg(a.ffmpeg)
+    if a.mode == "fractional":
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = mode_fractional(a.harness, a.fps, Path(tmp))
+        lines = ["## D3 follow-up: does the residual follow the integer-period fold?", "",
+                 "| BPM | period (frames) | period - integer | predicted shift ms | residual ms |", "|---|---|---|---|---|"]
+        for r in rows:
+            lines.append(f"| {r['bpm']} | {r['period_f']} | {r['delta_frames']} | {r['predicted_shift_ms']} | {r['residual_ms']} |")
+        pr = np.array([r["predicted_shift_ms"] for r in rows], float)
+        rs = np.array([r["residual_ms"] for r in rows], float)
+        ok = np.isfinite(pr) & np.isfinite(rs)
+        if ok.sum() >= 3:
+            lines += ["", f"Correlation predicted vs residual: {np.corrcoef(pr[ok], rs[ok])[0, 1]:.2f}."]
+        text = "\n".join(lines)
+        print(text)
+        if a.json:
+            a.json.write_text(json.dumps({"mode": a.mode, "rows": rows}, indent=1, default=float))
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+                fh.write(text + "\n")
+        return 0
     fn = {"offset": mode_offset, "oracle": mode_oracle, "bias": mode_bias}[a.mode]
     rows = []
     with tempfile.TemporaryDirectory() as tmp:
