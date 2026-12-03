@@ -176,7 +176,8 @@ namespace AcfTraceDump {
 FILE* out = nullptr;
 const AudioTracker* tracker = nullptr;
 void hook(void*, const AudioTracker::AcfTrace& t) {
-    const AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth};
+    const AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth,
+                           tracker->plpFoldFractional};
     const AcfRefDecision r = acfReferenceDecision(t.sources, t.counts, prm);
     std::fprintf(out, "%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.7f,%.7f,%.7f,%.7f",
                  t.snapFrame, t.applyFrame, t.valid ? 1 : 0, r.valid ? 1 : 0,
