@@ -63,12 +63,15 @@ def cycle_hits(times: np.ndarray, start: float, cycle_s: float, nb: int) -> np.n
     return m
 
 
-def score(alpha: np.ndarray, beta: np.ndarray, hits: np.ndarray) -> tuple[float, float, float]:
-    """(repPred, IC, IC0) of one cycle's hit mask under the counts. repPred is nan when IC0 is 0."""
+def score(alpha: np.ndarray, beta: np.ndarray, hits: np.ndarray, tol: int = 1) -> tuple[float, float, float]:
+    """(repPred, IC, IC0) of one cycle's hit mask under the counts. repPred is nan when IC0 is 0. tol: the +-bins a
+    hit may sit from the bin that expects it (1, S3's 32 ms bins; 0 for coarse bins such as 16th slots)."""
+    if tol not in (0, 1):
+        raise ValueError(f"tol must be 0 or 1, not {tol}")
     p = (alpha + PRIOR) / (alpha + beta + 2 * PRIOR)
     r = (alpha.sum() + PRIOR) / (alpha.sum() + beta.sum() + 2 * PRIOR)
-    q = np.maximum(np.maximum(np.roll(p, 1), p), np.roll(p, -1))
-    covered = hits | np.roll(hits, 1) | np.roll(hits, -1)
+    q = np.maximum(np.maximum(np.roll(p, 1), p), np.roll(p, -1)) if tol else p
+    covered = (hits | np.roll(hits, 1) | np.roll(hits, -1)) if tol else hits
     gap = ~covered
     ic = float(-np.log2(q[hits]).sum() - np.log2(1.0 - p[gap]).sum())
     ic0 = float(-np.log2(r) * hits.sum() - np.log2(1.0 - r) * gap.sum())
@@ -95,11 +98,13 @@ def snap(hits: np.ndarray, p: np.ndarray) -> np.ndarray:
 
 @dataclass
 class Repetition:
-    """One tracker over a fixed cycle (cycle_s, nb bins). t_half_s None = no forgetting."""
+    """One tracker over a fixed cycle (cycle_s, nb bins). t_half_s None = no forgetting. tol: score()'s bin
+    tolerance; with 0 there is no snap() either (the snare 16th-slot table, SNARE_DETECTION_RESEARCH stage A)."""
 
     nb: int
     cycle_s: float
     t_half_s: float | None
+    tol: int = 1
     alpha: np.ndarray = field(init=False)
     beta: np.ndarray = field(init=False)
     quiet_s: float = 0.0        # time since the last hit
@@ -133,7 +138,7 @@ class Repetition:
                 self.reset()
             return out
         if self.alpha.sum() + self.beta.sum() > 0 and hits.any():
-            rep, _, _ = score(self.alpha, self.beta, hits)
+            rep, _, _ = score(self.alpha, self.beta, hits, self.tol)
             if not math.isnan(rep):
                 out["rep"], out["scored"] = rep, True
                 self.cycles_scored += 1
@@ -151,7 +156,8 @@ class Repetition:
                     self.below = 0
                     self.alpha *= NOVELTY_KEEP
                     self.beta *= NOVELTY_KEEP
-        hits = snap(hits, self.p())
+        if self.tol:
+            hits = snap(hits, self.p())
         lam = self.lam
         self.alpha = lam * self.alpha + hits
         self.beta = lam * self.beta + ~hits
