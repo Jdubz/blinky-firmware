@@ -590,6 +590,8 @@ private:
     // === Frame clock ===
     uint32_t frameClock_ = 0;         // Spectral frames processed since boot
     RhythmSignals rhythmSignals_;     // coupled-rhythm signals, reported only
+    uint32_t signalFrame_ = 0;        // their clock: frames of audio (processed + lost to overruns), as the phase
+    bool s3LongLogged_ = false;       // the [FALLBACK] for cycles too long for S3, once
     int srcBestLag_[3] = {0, 0, 0};   // each rhythm source's best beat lag in the last pass 1 (S2's votes)
     float srcBestStr_[3] = {0.0f, 0.0f, 0.0f};
     int framesThisUpdate_ = 0;        // Frames processed by the last update() (0 = no new audio)

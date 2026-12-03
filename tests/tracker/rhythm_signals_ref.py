@@ -99,7 +99,7 @@ class Ring:
 
 
 def ioi_period(ring: Ring, now: int):
-    ev = [e for e in ring.items if e <= now and F(now - e) < IOI_WINDOW]
+    ev = [e for e in ring.items if F((now - e) & 0xFFFFFFFF) < IOI_WINDOW]
     if len(ev) < IOI_MIN_COUNT + 1:
         return F(0)
     counts = [0] * IOI_BINS
@@ -177,7 +177,7 @@ class RhythmSignals:
         self.quiet, self.frozen, self.ema, self.below = F(0), F(0), NAN, 0
         self.rep_pred, self.rep_n = NAN, NAN
         self.recent, self.recent_reps, self.recent_max = [NAN, NAN], 0, F(0)
-        self.have_prev, self.prev = False, (F(0), F(0), F(0))
+        self.have_prev, self.prev = False, (0, F(0), F(0), F(0))
         self.peakiness = NAN
 
     # --- calls ---
@@ -202,14 +202,14 @@ class RhythmSignals:
         self.agree = agreement(F(g) if g > 0 else F(0), votes)
         self.agree_lock = agreement(self.L, votes)
 
-    def on_cycle(self, start, period):
+    def on_cycle(self, frame, back, period):
         if self.pending > 0:
             self.L, self.pending = self.pending, F(0)
             self.switches += 1
         if self.have_prev:
             self._score_cycle(*self.prev)
         self.have_prev = True
-        self.prev = (F(start), F(period), self.L)
+        self.prev = (int(frame), F(back), F(period), self.L)
 
     def on_pattern(self, p):
         p = [F(x) for x in p]
@@ -226,12 +226,12 @@ class RhythmSignals:
         span = T_SWITCH / F(2) if reopen else T_SWITCH
         if not g > 0 or not evidence:
             return
-        self.win.append((frame & 0xFFFF, g))
+        self.win.append((frame, g))
         if len(self.win) > SUP_WIN:
             self.win.pop(0)
         gs, oldest = [], 0
-        for f16, gv in self.win:
-            age = ((frame & 0xFFFF) - f16) & 0xFFFF
+        for fr, gv in self.win:
+            age = (frame - fr) & 0xFFFFFFFF
             if F(age) <= span:
                 if not gs:
                     oldest = age
@@ -308,7 +308,7 @@ class RhythmSignals:
     def _p(self, i):
         return F(F(F(self.alpha[i]) / F(256) + F(0.5)) / F(F(self.alpha[i] + self.beta[i]) / F(256) + F(1)))
 
-    def _score_cycle(self, start, period, lock_at_start):
+    def _score_cycle(self, start_frame, back, period, lock_at_start):
         self.rep_pred = NAN
         if lock_at_start > 0 and not same_family(period, lock_at_start):
             return
@@ -331,10 +331,13 @@ class RhythmSignals:
         hits = [False] * nb
         any_hit = False
         for e in self.kicks.items:
-            e = F(e)
-            if e < start or e >= start + period:
+            d = (e - start_frame) & 0xFFFFFFFF          # (int32_t)(uint32 difference), then the fractional start
+            if d >= 2 ** 31:
+                d -= 2 ** 32
+            rel = F(F(d) + back)
+            if rel < 0 or rel >= period:
                 continue
-            v = float(F(F(e - start) / period * F(nb)))   # lroundf: half away from zero
+            v = float(F(rel / period * F(nb)))   # lroundf: half away from zero
             b = (int(math.floor(v + 0.5)) if v >= 0 else -int(math.floor(-v + 0.5))) % nb
             hits[b] = True
             any_hit = True
@@ -431,7 +434,7 @@ def replay(trace) -> list[tuple]:
         elif kind == "D":
             rs.on_decision(int(ins[0]), ins[1], [int(x) for x in ins[2:5]], ins[5:8])
         elif kind == "C":
-            rs.on_cycle(ins[0], ins[1])
+            rs.on_cycle(int(ins[0]), ins[1], ins[2])
         elif kind == "P":
             rs.on_pattern(ins)
         res.append(rs.outputs())

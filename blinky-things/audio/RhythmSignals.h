@@ -10,13 +10,17 @@
 //   onPattern   every PLP analysis: fold peakiness (4.10)
 //
 // The Python mirror (tests/tracker/rhythm_signals_ref.py) replays the same calls and must give the same outputs
-// (plan L3). Header-only: no build list changes. Times are spectral frames (62.5 per second).
+// (plan L3). Header-only: no build list changes. Times are spectral frames (62.5 per second) on the tracker's
+// audio clock (frames processed plus frames lost to overruns), the clock the phase advances on; differences are
+// taken as integers before any float, so precision doesn't decay with uptime.
 
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
 
 class RhythmSignals {
+    friend struct RhythmSignalsTest;   // tests/unit/test_rhythm_signals.cpp reads S3's counts
+
 public:
     // --- constants (plan section 4; the phase 2 values) ---
     static constexpr float FPS = 62.5f;
@@ -58,6 +62,7 @@ public:
     float repN() const { return repN_; }
     float peakiness() const { return peakiness_; }
     uint16_t switches() const { return switches_; }
+    uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (logged once)
     uint32_t lastKickFrame() const { return kickCount_ ? kicks_[(kickHead_ + KICK_RING - 1) % KICK_RING] : 0; }
     uint32_t kickEvents() const { return kickTotal_; }
 
@@ -91,17 +96,18 @@ public:
         agreeLock_ = agreement(L_, votes, nv);
     }
 
-    // A phase wrap at (fractional) frame `start` begins a cycle of `periodF` frames: S1's pending switch applies,
-    // and the cycle that just ended is scored and learned by S3.
-    void onCycle(float start, float periodF) {
+    // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
+    // pending switch applies, and the cycle that just ended is scored and learned by S3.
+    void onCycle(uint32_t frame, float back, float periodF) {
         if (pending_ > 0.0f) {
             L_ = pending_;
             pending_ = 0.0f;
             switches_++;
         }
-        if (havePrev_) scoreCycle(prevStart_, prevPeriod_, prevLock_);
+        if (havePrev_) scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_);
         havePrev_ = true;
-        prevStart_ = start;
+        prevFrame_ = frame;
+        prevBack_ = back;
         prevPeriod_ = periodF;
         prevLock_ = L_;
     }
@@ -132,20 +138,26 @@ private:
     template <int N>
     struct Picker {
         float hist[N] = {0};
-        int n = 0;                 // frames seen
+        int head = 0;              // next write
+        int filled = 0;            // entries held (saturates at N: no counter to overflow)
         uint32_t last = 0;
         bool any = false;
+        // The newest k values, oldest first, are hist[(head - k + i) mod N] for i = 0..k-1.
         bool step(float x, float delta, int preMax, int preAvg, int minGap, uint32_t frame) {
-            hist[n % N] = x;
-            n++;
-            const int a = n - 1 - preMax < 0 ? 0 : n - 1 - preMax;
-            const int b = n - 1 - preAvg < 0 ? 0 : n - 1 - preAvg;
+            hist[head] = x;
+            head = (head + 1) % N;
+            if (filled < N) filled++;
+            const int kMax = preMax + 1 < filled ? preMax + 1 : filled;
+            const int kAvg = preAvg + 1 < filled ? preAvg + 1 : filled;
             float mx = -1e30f, sum = 0.0f;
-            for (int i = a; i < n; i++) if (hist[i % N] > mx) mx = hist[i % N];
-            for (int i = b; i < n; i++) sum += hist[i % N];
+            for (int i = 0; i < kMax; i++) {
+                const float v = hist[(head - kMax + i + N) % N];
+                if (v > mx) mx = v;
+            }
+            for (int i = 0; i < kAvg; i++) sum += hist[(head - kAvg + i + N) % N];
             if (x < mx) return false;
-            if (x < sum / (n - b) + delta) return false;
-            if (any && (int)(frame - last) < minGap) return false;
+            if (x < sum / kAvg + delta) return false;
+            if (any && frame - last < (uint32_t)minGap) return false;
             last = frame;
             any = true;
             return true;
@@ -162,27 +174,25 @@ private:
     // Mode of consecutive inter-event intervals within the last IOI_WINDOW frames (of the ring's events), refined
     // by the mean of the intervals in the modal bin; 0 without IOI_MIN_COUNT intervals.
     static float ioiPeriod(const uint32_t* ring, int size, int head, int count, uint32_t now) {
-        int idx[MERGED_RING];
-        int m = 0;
-        for (int k = count - 1; k >= 0; k--) {             // oldest first
-            const int i = (head + size - 1 - k) % size;
-            if (ring[i] <= now && (float)(now - ring[i]) < IOI_WINDOW) idx[m++] = i;
-        }
-        if (m < IOI_MIN_COUNT + 1) return 0.0f;
         uint8_t counts[IOI_BINS] = {0};
         float d[MERGED_RING];
-        int bins[MERGED_RING];
-        int nd = 0;
-        for (int i = 1; i < m; i++) {
-            const float di = (float)(ring[idx[i]] - ring[idx[i - 1]]);
+        uint8_t bins[MERGED_RING];
+        int nd = 0, m = 0;
+        uint32_t prev = 0;
+        for (int k = count - 1; k >= 0; k--) {             // oldest first, inside the window
+            const uint32_t e = ring[(head + size - 1 - k) % size];
+            if (!((float)(now - e) < IOI_WINDOW)) continue;   // unsigned age: right across the counter's wrap
+            if (m++ == 0) { prev = e; continue; }
+            const float di = (float)(e - prev);
+            prev = e;
             if (di < IOI_MIN || di >= IOI_MAX) continue;
             const int b = (int)((di - IOI_MIN) / IOI_BIN);
             if (b < 0 || b >= IOI_BINS) continue;
             d[nd] = di;
-            bins[nd++] = b;
+            bins[nd++] = (uint8_t)b;
             counts[b]++;
         }
-        if (nd < IOI_MIN_COUNT) return 0.0f;
+        if (m < IOI_MIN_COUNT + 1 || nd < IOI_MIN_COUNT) return 0.0f;
         int top = 0;
         for (int b = 1; b < IOI_BINS; b++) if (counts[b] > counts[top]) top = b;
         float s = 0.0f;
@@ -206,17 +216,17 @@ private:
     void decide(uint32_t frame, float g, bool reopen, bool evidence) {
         const float span = reopen ? T_SWITCH / 2.0f : T_SWITCH;
         if (!(g > 0.0f) || !evidence) return;
-        winFrame_[winHead_] = (uint16_t)frame;
+        winFrame_[winHead_] = frame;
         winG_[winHead_] = g;
         winHead_ = (winHead_ + 1) % SUP_WIN;
         if (winCount_ < SUP_WIN) winCount_++;
         // the entries within the span, oldest first
         float gs[SUP_WIN];
         int n = 0;
-        uint16_t oldest = 0;   // age of the oldest entry in the span
+        uint32_t oldest = 0;   // age of the oldest entry in the span
         for (int k = winCount_ - 1; k >= 0; k--) {
             const int i = (winHead_ + SUP_WIN - 1 - k) % SUP_WIN;
-            const uint16_t age = (uint16_t)((uint16_t)frame - winFrame_[i]);
+            const uint32_t age = frame - winFrame_[i];
             if ((float)age <= span) {
                 if (n == 0) oldest = age;
                 gs[n++] = winG_[i];
@@ -253,7 +263,7 @@ private:
     // The largest family among gs (first-seen order breaks ties): its size; rep = its latest member.
     static int topFamily(const float* gs, int n, float& rep) {
         float reps[SUP_WIN];
-        int counts[SUP_WIN];
+        uint8_t counts[SUP_WIN];
         int nf = 0;
         for (int i = 0; i < n; i++) {
             int f = 0;
@@ -315,19 +325,19 @@ private:
         return true;
     }
 
-    void scoreCycle(float start, float periodF, float lockAtStart) {
+    void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart) {
         repPred_ = NAN;   // until this cycle is scored: a skipped cycle reports no value, not the last one
         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) return;   // off the lock: skip, don't reset
         if (!s3Active_) {
             nb_ = nBins(periodF);
-            if (nb_ > MAX_BINS) return;
+            if (nb_ > MAX_BINS) { s3SkippedLong_++; return; }
             cycle_ = periodF;
             s3Reset();
             s3Active_ = true;
         } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f) {
             if (!s3Remap(periodF)) {
                 nb_ = nBins(periodF);
-                if (nb_ > MAX_BINS) { s3Active_ = false; return; }
+                if (nb_ > MAX_BINS) { s3Active_ = false; s3SkippedLong_++; return; }
                 cycle_ = periodF;
                 s3Reset();
             }
@@ -335,9 +345,10 @@ private:
         bool hits[MAX_BINS] = {false};
         bool any = false;
         for (int k = 0; k < kickCount_; k++) {
-            const float e = (float)kicks_[(kickHead_ + KICK_RING - 1 - k) % KICK_RING];
-            if (e < start || e >= start + periodF) continue;
-            int b = (int)lroundf((e - start) / periodF * nb_) % nb_;
+            // The kick's time in the cycle: an integer difference first, then the fractional start.
+            const float rel = (float)(int32_t)(kicks_[(kickHead_ + KICK_RING - 1 - k) % KICK_RING] - startFrame) + back;
+            if (rel < 0.0f || rel >= periodF) continue;
+            int b = (int)lroundf(rel / periodF * nb_) % nb_;
             hits[b] = true;
             any = true;
         }
@@ -423,7 +434,7 @@ private:
     int kickHead_ = 0, kickCount_ = 0, mergedHead_ = 0, mergedCount_ = 0;
     uint32_t kickTotal_ = 0;
     // S1
-    uint16_t winFrame_[SUP_WIN] = {0};   // low 16 bits of the frame: spans of a few seconds compare exactly
+    uint32_t winFrame_[SUP_WIN] = {0};   // full frames: a long quiet gap can't alias old entries into the span
     float winG_[SUP_WIN] = {0};
     int winHead_ = 0, winCount_ = 0;
     float L_ = 0.0f, pending_ = 0.0f;
@@ -445,7 +456,9 @@ private:
     float recentMax_ = 0.0f;
     int recentReps_ = 0;
     bool havePrev_ = false;
-    float prevStart_ = 0.0f, prevPeriod_ = 0.0f, prevLock_ = 0.0f;
+    uint32_t prevFrame_ = 0;
+    float prevBack_ = 0.0f, prevPeriod_ = 0.0f, prevLock_ = 0.0f;
+    uint32_t s3SkippedLong_ = 0;
     // peakiness
     float peakiness_ = NAN;
 };

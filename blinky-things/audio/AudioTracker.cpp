@@ -1,4 +1,5 @@
 #include "AudioTracker.h"
+#include "../inputs/SerialOut.h"  // BLINKY_SERIAL: run-time logs
 #include "../types/BlinkyAssert.h"
 #include "HostCostHook.h"
 #include <math.h>
@@ -275,6 +276,12 @@ const AudioControl& AudioTracker::update(float dt) {
 
 void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     frameClock_++;
+    // The rhythm signals' clock advances as the phase does: by the audio this frame covers (1 normally, more
+    // after an overrun dropped samples), so kick times and cycle starts stay on one clock.
+    {
+        const long adv = lroundf(elapsedFrames);
+        signalFrame_ += static_cast<uint32_t>(adv < 1 ? 1 : adv);
+    }
 
     // --- Onset evidence for this frame (the detector in use) ---
     // Only onset detection reads it; the rhythm buffers below take bass flux,
@@ -308,10 +315,10 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // overwhelm the kick pattern (especially in breakbeat/DnB).
     float bassFlux = spectral_.getBassFlux();
     if (rhythmSignalsEnabled) {
-        rhythmSignals_.onFrame(frameClock_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux());
+        rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux());
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
-            const float in[4] = {static_cast<float>(frameClock_), bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux()};
+            const float in[4] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux()};
             signalsTraceHook_(signalsTraceCtx_, 'F', in, 4, rhythmSignals_);
         }
 #endif
@@ -1145,23 +1152,31 @@ void AudioTracker::addBassSample(float bassEnergy) {
 
 void AudioTracker::signalsCycle(float period) {
     if (!rhythmSignalsEnabled) return;
-    // The cycle began where the phase crossed 0 (fractional frames before this frame's end).
-    const float start = static_cast<float>(frameClock_) - plpPhase_ * period;
-    rhythmSignals_.onCycle(start, period);
+    // The cycle began where the phase crossed 0: phase x period frames before this frame's end.
+    const float back = plpPhase_ * period;
+    rhythmSignals_.onCycle(signalFrame_, back, period);
+    if (rhythmSignals_.s3SkippedLong() > 0 && !s3LongLogged_) {
+        s3LongLogged_ = true;
+        if (Serial) {
+            BLINKY_SERIAL.print(F("[FALLBACK] AudioTracker.cpp signalsCycle: cycle of "));
+            BLINKY_SERIAL.print(static_cast<int>(period + 0.5f));
+            BLINKY_SERIAL.println(F(" frames is too long for S3's bins (max 2.8 s): rp/rn not measured for it"));
+        }
+    }
 #ifdef BLINKY_HOST_HARNESS
     if (signalsTraceHook_) {
-        const float in[2] = {start, period};
-        signalsTraceHook_(signalsTraceCtx_, 'C', in, 2, rhythmSignals_);
+        const float in[3] = {static_cast<float>(signalFrame_), back, period};
+        signalsTraceHook_(signalsTraceCtx_, 'C', in, 3, rhythmSignals_);
     }
 #endif
 }
 
 void AudioTracker::signalsDecision(float periodF) {
     if (!rhythmSignalsEnabled) return;
-    rhythmSignals_.onDecision(frameClock_, periodF, srcBestLag_, srcBestStr_);
+    rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_);
 #ifdef BLINKY_HOST_HARNESS
     if (signalsTraceHook_) {
-        const float in[8] = {static_cast<float>(frameClock_), periodF,
+        const float in[8] = {static_cast<float>(signalFrame_), periodF,
                              static_cast<float>(srcBestLag_[0]), static_cast<float>(srcBestLag_[1]),
                              static_cast<float>(srcBestLag_[2]), srcBestStr_[0], srcBestStr_[1], srcBestStr_[2]};
         signalsTraceHook_(signalsTraceCtx_, 'D', in, 8, rhythmSignals_);

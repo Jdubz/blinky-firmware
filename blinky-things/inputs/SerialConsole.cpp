@@ -2079,13 +2079,13 @@ void SerialConsole::streamTick() {
                 line.printFloat(audioCtrl_->getBeatStability(), 3);
                 // Coupled-rhythm signals, reported only (docs/COUPLED_RHYTHM_PLAN_2026_12.md phase 3): S1's lock
                 // period and support, S2's agreement (period in force / lock), S3's predictability and evidence,
-                // fold peakiness. null until measured.
+                // fold peakiness ("fpk": "pk" is the mic peak in "a"). null until measured.
                 {
                     const RhythmSignals& rs = audioCtrl_->getRhythmSignals();
                     const float vals[7] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
                                            rs.repPred(), rs.repN(), rs.peakiness()};
                     static const char* const keys[7] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
-                                                        ",\"rp\":", ",\"rn\":", ",\"pk\":"};
+                                                        ",\"rp\":", ",\"rn\":", ",\"fpk\":"};
                     for (int vi = 0; vi < 7; vi++) {
                         line.print(keys[vi]);
                         if (isnan(vals[vi])) line.print(F("null"));

@@ -72,7 +72,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_rhythm_signals\.cpp$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -500,6 +500,14 @@ jobs:
         g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
           -fno-sanitize-recover=all -Iblinky-things tests/unit/test_sliding_acf.cpp -o build/test_sliding_acf
         build/test_sliding_acf
+
+    # RhythmSignals (plan phase 3): the long-run cases the 60 s parity clips can't reach: uptime and the counter's
+    # wrap, a quiet gap past 16-bit frame aliasing, a remap at the count ceiling, off-lock and too-long cycles.
+    - name: RhythmSignals long-run checks (UBSan)
+      run: |
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+          -fno-sanitize-recover=all -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
+        build/test_rhythm_signals
 
     # The listener/renderer handoff (blinky-things/core/audio/AudioBus.h, SettingsMailbox.h):
     # one onset per draw, merged at the maximum when skipped, the seqlock's bounded read, organic
