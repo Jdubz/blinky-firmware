@@ -75,16 +75,23 @@ def test_supervisor_tracks_the_tempo_step(tmp_path_factory):
 
 def test_synchrony_high_on_steady(tmp_path_factory):
     _, _, _, _, _, sig = outputs("A1", tmp_path_factory)
-    late = [s for t, s, _ in sig["s5"] if t > 15]
+    late = [x[1] for x in sig["s5"] if x[0] > 15]
     assert np.mean(late) >= 0.9
 
 
-def test_synchrony_reports_displaced_kicks(tmp_path_factory):
+def test_synchrony_sees_displaced_kicks_and_the_tracker_realigns(tmp_path_factory):
+    """Kicks move 40 ms late at t0. The first kick events after t0 land about 40 ms after their predicted
+    positions (S5's raw delta); the tracker's phase then follows them, so within a few seconds the raw delta is
+    back near its earlier level. (dPhaseMs, an event average at eta 0.2, only reaches a fraction of a step that
+    the tracker corrects this fast: phase 2, section 9.)"""
     truth, _, _, _, _, sig = outputs("A7", tmp_path_factory)
     t0 = truth.sections[0]
-    before = [d for t, _, d in sig["s5"] if t0 - 8 < t < t0]
-    after = [d for t, _, d in sig["s5"] if t0 < t < t0 + 6]
-    assert max(after) - np.median(before) >= 25.0
+    raw = [(x[0], x[3] * 1000) for x in sig["s5"]]
+    before = np.median([d for t, d in raw if t0 - 8 < t < t0])
+    first = [d for t, d in raw if t0 < t < t0 + 1.0]
+    settled = np.median([d for t, d in raw if t0 + 6 < t < t0 + 12])
+    assert max(first) - before >= 30.0, (before, first)
+    assert abs(settled - before) <= 12.0, (before, settled)
 
 
 # --- 4.7 S3 ----------------------------------------------------------------------------------------------
@@ -102,7 +109,14 @@ def test_repetition_high_on_steady(tmp_path_factory):
 def test_repetition_remembers_through_a_breakdown(tmp_path_factory):
     truth, _, _, _, _, sig = outputs("A3", tmp_path_factory)
     back = truth.sections[1]
-    assert np.mean(reps(sig, back, back + 4)) >= 0.7
+    near = [(round(x["t"], 2), round(x["period_f"], 2), x["remap"], round(x["rep"], 2) if np.isfinite(x["rep"]) else None)
+            for x in sig["s3"] if back - 4 <= x["t"] < back + 6]
+    fold = []  # the fold's own prediction after the return: does the tracker's phase still fit the kicks?
+    k = np.asarray(truth.kicks)
+    for start, period_s, pred, _, _ in sig["cycles"]:
+        if back <= start < back + 4 and len(pred):
+            fold.append(round(float(np.min(abs(k[:, None] - pred[None, :]))), 3))
+    assert np.mean(reps(sig, back, back + 4)) >= 0.7, {"cycles": near, "fold_nearest_kick_s": fold}
 
 
 def test_repetition_drops_at_a_section_change(tmp_path_factory):

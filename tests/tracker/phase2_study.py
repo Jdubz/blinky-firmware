@@ -38,8 +38,8 @@ from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffm
 HIGH_BANDS = ["f6", "f7", "f8", "f9", "f10"]       # 1.25-8 kHz half-wave flux (frame dump bands)
 DELTA_GRID = np.round(np.arange(0.01, 0.31, 0.01), 3)
 EVENT_TOL = 0.050
-DEFAULT_DELTA_K = 0.05
-DEFAULT_DELTA_H = 0.05
+DEFAULT_DELTA_K = 0.02                             # the leave-one-track-out fit on the reviews (phase 2, §9)
+DEFAULT_DELTA_H = 0.02
 S3_T_HALF = None                                   # section memory: build up (phase 0)
 REOPEN_CYCLES = 2
 NEW_SIGNALS = ["lock_support", "agree", "sync", "rep_pred", "rep_n", "peakiness"]
@@ -111,14 +111,17 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
     rep, s3 = None, []
     reps_recent: list[float] = []
     for start, period_s, _, _, period_f in cyc:
+        how = "start"
         if rep is None:
             rep = REP.Repetition(REP.n_bins(period_s), period_s, t_half)
         elif abs(period_s / rep.cycle_s - 1.0) > 1e-3:
-            rep.remap(period_s)
+            how = rep.remap(period_s)
+        else:
+            how = "same"
         p_before = rep.p().copy()
         o = rep.step(REP.cycle_hits(ek, start, period_s, rep.nb))
         s3.append({"t": start, "period_f": period_f, "rep": o["rep"], "n": o["n"], "p": p_before,
-                   "novelty": o["novelty"], "reset": o["reset"]})
+                   "novelty": o["novelty"], "reset": o["reset"], "remap": how})
 
     # S5 over the kick events, against each event's cycle's predictions (and the neighbouring cycles')
     sync, s5 = RR.Synchrony(), []
@@ -133,7 +136,7 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         pos = np.concatenate([pred - period_s, pred, pred + period_s])
         d = RR.nearest_offset(e, pos)
         sync.update(d)
-        s5.append((float(e), sync.s, sync.d_ms))
+        s5.append((float(e), sync.s, sync.d_ms, d))
 
     # S1 + S2 over the decisions; cycle boundaries are the tracker's wraps
     sup, sup_v = RR.Supervisor(), RR.Supervisor()
