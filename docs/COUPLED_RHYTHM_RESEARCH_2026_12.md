@@ -2,6 +2,8 @@
 
 Research, not a plan. The owner (2026-12-02): we over-trust the tempo, phase and pattern estimates; every estimator should assist and correct the others, none independent; and the chip should track reliability and repetition itself ("the more times a pattern has repeated recently, the more likely it is to happen again"). This note maps what our firmware does today, what published systems did, and what transfers to a Cortex-M4 and an ESP32-S3. New signals start as reported-only, beside the proven mechanisms, until measured reliable (owner, the same day).
 
+Companions: the full verified evidence is in `COUPLED_RHYTHM_LITERATURE_2026_12.md`, the estimator-by-estimator map in `RHYTHM_ESTIMATOR_MAP_2026_12.md`, and the plan built on both in `COUPLED_RHYTHM_PLAN_2026_12.md`.
+
 ## 1. What we have: tempo, phase and pattern are open-loop and trusted
 
 Read from staging (`blinky-things/audio/AudioTracker.cpp`, `AT` below; line numbers as of 2026-12-02):
