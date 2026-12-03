@@ -132,9 +132,9 @@ def section_memory(cyc, ek, t_half, lock_of=None) -> list[dict]:
         if lock_of is not None:
             L = lock_of(start)
             if L is not None and not RR.same_family(period_f, L):
+                # Off the lock S3 predicts nothing (an empty pattern), not its old bins stretched over this period.
                 out.append({"t": start, "period_f": period_f, "rep": float("nan"), "n": float("nan"),
-                            "p": rep.p().copy() if rep is not None else np.zeros(REP.n_bins(period_s)),
-                            "novelty": False, "reset": False, "remap": "off-lock"})
+                            "p": np.zeros(REP.n_bins(period_s)), "novelty": False, "reset": False, "remap": "off-lock"})
                 continue
         how = "start"
         if rep is None:

@@ -275,6 +275,12 @@ const AudioControl& AudioTracker::update(float dt) {
 
 void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     frameClock_++;
+    // The rhythm signals' clock advances as the phase does: by the audio this frame covers (1 normally, more
+    // after an overrun dropped samples), so kick times and cycle starts stay on one clock.
+    {
+        const long adv = lroundf(elapsedFrames);
+        signalFrame_ += static_cast<uint32_t>(adv < 1 ? 1 : adv);
+    }
 
     // --- Onset evidence for this frame (the detector in use) ---
     // Only onset detection reads it; the rhythm buffers below take bass flux,
@@ -307,6 +313,15 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // Hi-hats/snares in the high band create non-periodic ACF peaks that
     // overwhelm the kick pattern (especially in breakbeat/DnB).
     float bassFlux = spectral_.getBassFlux();
+    if (rhythmSignalsEnabled) {
+        rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux());
+#ifdef BLINKY_HOST_HARNESS
+        if (signalsTraceHook_) {
+            const float in[4] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux()};
+            signalsTraceHook_(signalsTraceCtx_, 'F', in, 4, rhythmSignals_);
+        }
+#endif
+    }
     float bassContrast;
     if (odfContrast == 2.0f) {
         bassContrast = bassFlux * bassFlux;
@@ -600,6 +615,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     AcfPeak beatPeaks[ACF_TOP_N] = {};
     float zeroLags[3] = {0.0f, 0.0f, 0.0f};  // zero-lag energy, once per source (pass 1 and syncopation)
 
+    for (int src = 0; src < 3; src++) { srcBestLag_[src] = 0; srcBestStr_[src] = 0.0f; }
     for (int src = 0; src < 3; src++) {
         int count = sourceCounts[src];
         if (count < ACF_MAX_LAG * 2) continue;
@@ -637,6 +653,8 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                         peakStrength = prevAcf - 0.25f * (prevPrevAcf - acfVal) * delta;
                     }
                 }
+
+                if (peakStrength > srcBestStr_[src]) { srcBestStr_[src] = peakStrength; srcBestLag_[src] = peakLag; }
 
                 // Insert into top-N with 10% minimum period separation
                 bool tooClose = false;
@@ -917,6 +935,7 @@ void AudioTracker::acfDecide() {
             acfTraceHook_(acfTraceCtx_, tr);
         }
 #endif
+        signalsDecision(0.0f);
         const uint32_t t = time_.micros() - tRefine;
         acfStageCost_[ACF_STAGE_REFINE].add(t, time_.millis());
         acfJobUs_ += t;
@@ -1058,6 +1077,7 @@ void AudioTracker::acfDecide() {
 
     plpBestPeriod_ = bestPeriod;
     plpPeriodF_ = periodF;
+    signalsDecision(periodF);
     plpBestSource_ = static_cast<uint8_t>(bestSource);
     plpAccentBin_ = bestAccentBin;
     plpAccentPhase_ = bestAccentBin / static_cast<float>(bestPeriod);  // diagnostic
@@ -1129,6 +1149,35 @@ void AudioTracker::addBassSample(float bassEnergy) {
     if (bassCount_ < BASS_BUFFER_SIZE) bassCount_++;
 }
 
+void AudioTracker::signalsCycle(float period) {
+    if (!rhythmSignalsEnabled) return;
+    // The cycle began where the phase crossed 0: phase x period frames before this frame's end.
+    const float back = plpPhase_ * period;
+    rhythmSignals_.onCycle(signalFrame_, back, period);
+    // A cycle longer than S3's 88 bins (2.8 s) isn't measured: by design (slow bar-length locks, and the periods the
+    // ACF decides in silence), not a fault, so not a [FALLBACK] (the hardware test fails on those). It is visible:
+    // rp is null for it and the stream's "s3x" counts them.
+#ifdef BLINKY_HOST_HARNESS
+    if (signalsTraceHook_) {
+        const float in[3] = {static_cast<float>(signalFrame_), back, period};
+        signalsTraceHook_(signalsTraceCtx_, 'C', in, 3, rhythmSignals_);
+    }
+#endif
+}
+
+void AudioTracker::signalsDecision(float periodF) {
+    if (!rhythmSignalsEnabled) return;
+    rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_);
+#ifdef BLINKY_HOST_HARNESS
+    if (signalsTraceHook_) {
+        const float in[8] = {static_cast<float>(signalFrame_), periodF,
+                             static_cast<float>(srcBestLag_[0]), static_cast<float>(srcBestLag_[1]),
+                             static_cast<float>(srcBestLag_[2]), srcBestStr_[0], srcBestStr_[1], srcBestStr_[2]};
+        signalsTraceHook_(signalsTraceCtx_, 'D', in, 8, rhythmSignals_);
+    }
+#endif
+}
+
 float AudioTracker::sampleLinear(const float* x, float idx) {
     // Callers keep idx in [0, count - 1]: the newest epoch starts at an integer index, older ones lower.
     const int i = static_cast<int>(idx);
@@ -1151,9 +1200,10 @@ void AudioTracker::updatePlpAnalysis() {
     if (ossCount < patLen * 2) return;
 
     // --- 2. Epoch fold for pattern extraction ---
-    // Epoch-fold broadband spectral flux (bass-contrast weighted) at the ACF period.
-    // Band selection was tested (mid/high flux) but regressed on 8-10/18 tracks;
-    // broadband is the sole PLP source. Uses ungated flux — NN-independent (Grosche 2011).
+    // Epoch-fold the bass-flux OSS (epochFoldLinear_, a copy of rhythm source 0: bass flux
+    // ^ odfContrast) at the ACF period, fractional since plan 4g. (Mid/high flux bands
+    // were tried as the fold source and regressed on 8-10/18 tracks.) Ungated by onsets,
+    // NN-independent (Grosche 2011).
     //
     // Improvements over basic mean fold:
     //   1. NN-confidence-weighted epochs (high NN activation = more trustworthy)
@@ -1290,6 +1340,12 @@ void AudioTracker::updatePlpAnalysis() {
             for (int j = 0; j < patLen; j++) plpPattern_[j] = 0.0f;
         }
         plpPatternLen_ = patLen;
+        if (rhythmSignalsEnabled) {
+            rhythmSignals_.onPattern(plpPattern_, patLen);
+#ifdef BLINKY_HOST_HARNESS
+            if (signalsTraceHook_) signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, patLen, rhythmSignals_);
+#endif
+        }
 
         // Cross-correlation with the source-2 fold (mic level since #155, not
         // the NN) for pattern validation. High agreement = the flux pattern
@@ -1362,6 +1418,10 @@ void AudioTracker::correctPlpPhase(float targetPhase, float gain) {
     float p = plpPhase_ + gain * err;
     if (p >= 1.0f) {
         p -= 1.0f;
+        if (!skipNextWrap_) {   // the accent this correction crosses starts a cycle, as countBeat() counts it
+            plpPhase_ = p;
+            signalsCycle((plpPeriodF_ > 1.0f) ? plpPeriodF_ : 33.0f);
+        }
         countBeat();            // corrected forward across the accent
     } else if (p < 0.0f) {
         p += 1.0f;
@@ -1379,6 +1439,9 @@ void AudioTracker::advancePlpPhase(float frames) {
     float period = (plpPeriodF_ > 1.0f) ? plpPeriodF_ : 33.0f;
     const PhaseClock::Advance a = PhaseClock::advance(plpPhase_, frames, period);
     plpPhase_ = a.phase;
+    // A cycle starts at each accent the beat counter counts: not at the re-crossing after a backward correction
+    // (skipNextWrap_), which countBeat() skips too.
+    if (a.accents > 0 && !skipNextWrap_) signalsCycle(period);
     if (a.accents > 0) {
         countBeat();  // the first accent crossed (honours skipNextWrap_)
         // Any more only after a long overrun: each was a real beat.
@@ -1386,14 +1449,6 @@ void AudioTracker::advancePlpPhase(float frames) {
     }
 
     plpPulseValue_ = patternValueAt(plpPhase_);
-
-    // Beat stability: pattern amplitude at accent vs running EMA
-    if (plpPhase_ < 0.05f || plpPhase_ > 0.95f) {
-        float peakAmp = plpPulseValue_;
-        static constexpr float STABILITY_ALPHA = 0.1f;
-        plpPeakEma_ += STABILITY_ALPHA * (peakAmp - plpPeakEma_);
-        beatStability_ = (plpPeakEma_ > 0.01f) ? clampf(peakAmp / plpPeakEma_, 0.0f, 1.5f) : 0.0f;
-    }
 }
 
 float AudioTracker::patternValueAt(float phase) const {

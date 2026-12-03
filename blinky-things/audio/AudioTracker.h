@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RhythmSignals.h"
 #include "AudioControl.h"
 #include "../hal/Platform.h"
 
@@ -84,7 +85,7 @@ struct PatternSlot {
  * ACF + PLP architecture:
  *   Period path:  spectral flux + bass energy → ACF → beat period → bar multipliers
  *   Onset path:   FrameOnsetNN → pulse detection (visual sparks)
- *   Pattern path:  PLP epoch-folds NN-gated flux at detected period → repeating pattern
+ *   Pattern path:  PLP epoch-folds the bass-flux OSS at the detected (fractional) period → repeating pattern
  *
  * Key design: Period estimation uses multi-source ACF (bass + flux, NN-independent).
  * Beat-level ACF peaks are multiplied (2×/3×/4×) to find bar-level candidates.
@@ -135,7 +136,6 @@ public:
     int getPlpBestSource() const { return plpBestSource_; }
     float getPlpNNAgreement() const { return plpNNAgreement_; }
     float getPlpReliability() const { return plpMeanReliability_; }
-    float getBeatStability() const { return beatStability_; }
     float getOnsetDensity() const { return onsetDensity_; }
     float getBpmMin() const { return bpmMin; }
     float getBpmMax() const { return bpmMax; }
@@ -186,6 +186,10 @@ public:
     const float* getPlpPatternForTest() const { return plpPattern_; }
     // Test hook (coupled-rhythm plan D1): replace the value pushed into rhythm source `src` (0 bass flux,
     // 1 bass energy, 2 mic level) for this frame, e.g. with an oracle built from human kicks.
+    // Test hook (plan L3): every call into RhythmSignals ('F' frame, 'D' decision, 'C' cycle, 'P' pattern) with
+    // its inputs, after the call, so the Python mirror can replay them and compare the outputs.
+    using SignalsTraceHook = void (*)(void* ctx, char kind, const float* in, int n, const RhythmSignals& out);
+    void setSignalsTraceHook(SignalsTraceHook hook, void* ctx) { signalsTraceHook_ = hook; signalsTraceCtx_ = ctx; }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
 #endif
@@ -261,6 +265,7 @@ public:
 
     // Pattern slot cache (v82)
     int getActiveSlotId() const { return activeSlot_; }
+    const RhythmSignals& getRhythmSignals() const { return rhythmSignals_; }
     const struct PatternSlot& getSlot(int i) const { return slots_[i]; }
     static constexpr int getSlotCount() { return SLOT_COUNT; }
     void resetSlots();
@@ -280,9 +285,9 @@ public:
     float bpmMax = 200.0f;
     float tempoSmoothing = 0.85f;
     float tempoPriorWidth = 0.8f;      // Beat-lag prior width in octaves around 120 BPM (0 = off).
-    float syncopatedCandidateScale = 1.0f;  // Bar candidates derived from 1.5/2.5-beat peaks; score scale (0 = off) (#166)
                                        // tests/tracker sweep: 0.8 lifts valid-tempo time 0.60 -> 0.67
-                                       // and phase alignment 0.079 -> 0.103 vs off.
+                                       // and phase alignment 0.079 -> 0.103 vs off (as fw#26 records).
+    float syncopatedCandidateScale = 1.0f;  // Bar candidates derived from 1.5/2.5-beat peaks; score scale (0 = off) (#166)
     uint16_t acfPeriodMs = 100;
 
     // Rhythm activation
@@ -299,6 +304,9 @@ public:
     // period put each older epoch (period - integer) frames off, shifting the accent by ~4x that with the
     // recency weights: up to ~26 ms, by tempo (correlation 0.95 on synthetic tempos). false = the old fold.
     bool plpFoldFractional = true;
+    // Coupled-rhythm signals, reported only (plan phase 3): nothing in the tracker reads them. false = not
+    // computed (harness --no-rhythm-signals=1 proves the existing outputs don't depend on them, plan L4).
+    bool rhythmSignalsEnabled = true;
 
     // NN profiling
     bool nnProfile = false;
@@ -457,8 +465,6 @@ private:
     float acfPeakStrength_ = 0.0f;                   // Normalized ACF peak of winning period (0-1)
     int plpBestPeriod_ = 33;                   // Winning period from ACF + epoch-fold scoring (frames)
     float plpAccentPhase_ = 0.0f;             // Epoch-fold accent position (0-1 within period)
-    float plpPeakEma_ = 0.0f;                // EMA of PLP peak amplitudes (beat stability tracking)
-    float beatStability_ = 0.0f;              // Current PLP peak / peak EMA (0=disrupted, 1=locked)
     uint8_t plpBestSource_ = 0;                // 0=flux, 1=bass, 2=nn (which source won)
     uint16_t beatCount_ = 0;                    // Beat counter (increments on phase wrap)
 
@@ -562,6 +568,8 @@ private:
 #ifdef BLINKY_HOST_HARNESS
     AcfTraceHook acfTraceHook_ = nullptr;
     void* acfTraceCtx_ = nullptr;
+    SignalsTraceHook signalsTraceHook_ = nullptr;
+    void* signalsTraceCtx_ = nullptr;
     RhythmOverrideHook rhythmOverrideHook_ = nullptr;
     void* rhythmOverrideCtx_ = nullptr;
 #endif
@@ -578,6 +586,10 @@ private:
 
     // === Frame clock ===
     uint32_t frameClock_ = 0;         // Spectral frames processed since boot
+    RhythmSignals rhythmSignals_;     // coupled-rhythm signals, reported only
+    uint32_t signalFrame_ = 0;        // their clock: frames of audio (processed + lost to overruns), as the phase
+    int srcBestLag_[3] = {0, 0, 0};   // each rhythm source's best beat lag in the last pass 1 (S2's votes)
+    float srcBestStr_[3] = {0.0f, 0.0f, 0.0f};
     int framesThisUpdate_ = 0;        // Frames processed by the last update() (0 = no new audio)
     int framesSinceAcf_ = 0;          // ACF/PLP analysis cadence is counted in frames
 
@@ -656,6 +668,8 @@ private:
     void pushRhythmSample(int src, float x);    // incremental ACF table (deferred apply)
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
     static float sampleLinear(const float* x, float idx);  // x at a fractional index (interpolated)
+    void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
+    void signalsCycle(float period);              // a counted accent starts a cycle for rhythmSignals_
     const float* acfSource(int src) const;       // linearized, mean-subtracted snapshot of a source
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)

@@ -2068,15 +2068,26 @@ void SerialConsole::streamTick() {
                 line.printFloat(audioCtrl_->getPlpNNAgreement(), 3);
                 line.print(F(",\"rel\":"));
                 line.printFloat(audioCtrl_->getPlpReliability(), 3);
-                // beatStability: rolling stability of inter-beat intervals.
-                // Audit D10 (T1.4-rollup completion 2026-04-25) — already
-                // computed by AudioTracker, was previously only visible via
-                // interactive SerialConsole. Now streamed alongside the
-                // other PLP diagnostics so validation captures it for
-                // offline analysis (e.g. correlate per-beat confidence
-                // against beatStability).
-                line.print(F(",\"bs\":"));
-                line.printFloat(audioCtrl_->getBeatStability(), 3);
+                // Coupled-rhythm signals, reported only (docs/COUPLED_RHYTHM_PLAN_2026_12.md phase 3): S1's lock
+                // period and support, S2's agreement (period in force / lock), S3's predictability and evidence,
+                // fold peakiness ("fpk": "pk" is the mic peak in "a"). null until measured.
+                {
+                    // null while not measured: the has...() flags, never a NaN test (the firmware builds -Ofast).
+                    const RhythmSignals& rs = audioCtrl_->getRhythmSignals();
+                    const float vals[7] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
+                                           rs.repPred(), rs.repN(), rs.peakiness()};
+                    const bool have[7] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
+                                          rs.hasRepPred(), rs.hasRepN(), rs.hasPeakiness()};
+                    static const char* const keys[7] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
+                                                        ",\"rp\":", ",\"rn\":", ",\"fpk\":"};
+                    for (int vi = 0; vi < 7; vi++) {
+                        line.print(keys[vi]);
+                        if (!have[vi]) line.print(F("null"));
+                        else line.printFloat(vals[vi], 3);
+                    }
+                    line.print(F(",\"s3x\":"));   // cycles too long for S3's bins (not measured, by design)
+                    line.print(rs.s3SkippedLong());
+                }
                 line.print(F(",\"sl\":{\"id\":"));
                 line.print(audioCtrl_->getActiveSlotId());
                 line.print(F(",\"conf\":["));
@@ -2471,8 +2482,6 @@ bool SerialConsole::handleBeatTrackingCommand(const char* cmd) {
         { const char* srcNames[] = {"flux", "bass", "nn"};
           out_.print(F("PLP Source: "));
           out_.println(srcNames[audioCtrl_->getPlpBestSource()]); }
-        out_.print(F("Beat Stability: "));
-        out_.println(audioCtrl_->getBeatStability(), 3);
         out_.print(F("Pulse: "));
         out_.println(audioCtrl_->getLastPulseStrength(), 3);
         out_.print(F("Onset Density: "));

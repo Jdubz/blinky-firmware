@@ -9,7 +9,7 @@
 // Output: CSV, one row per simulated loop iteration:
 //   t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,
 //   plp_conf,plp_value,act   (pattern-bias inputs and picker activation, #340)
-//   periodicity,acf_peak,reliability,beat_stability,nn_agree,source,slot,accent_phase,pattern_len
+//   periodicity,acf_peak,reliability,nn_agree,source,slot,accent_phase,pattern_len
 //            (the tracker's confidences and their context, coupled-rhythm plan phase 1)
 // --pattern-dump=PATH: at each phase wrap, t_ms,period_f,len and the accent-aligned pattern (len values).
 // --rhythm-oracle=PATH: one pulse time (s, audio clock) per line; the rhythm sources named by
@@ -162,6 +162,7 @@ void hook(void*) {
         const float n = static_cast<float>(EDGES[b + 1] - EDGES[b]);
         std::fprintf(out, ",%.5f,%.5f", e / n, f / n);
     }
+    std::fprintf(out, ",%.6f", s.getHighFlux());
     std::fputc('\n', out);
     for (int i = 0; i < SpectralConstants::NUM_BINS; i++) prev[i] = m[i];
 }
@@ -227,6 +228,22 @@ float hook(void*, int src, float value) {
 // Shared onset gate overrides (negative = keep the firmware default).
 static double g_onsetPatternBias = -1.0;
 static double g_plpFoldInteger = -1.0;  // --plp-fold-integer=1: the pre-4g integer-period fold (A/B)
+static double g_noRhythmSignals = -1.0; // --no-rhythm-signals=1: don't compute them (plan L4)
+static const char* g_signalsTrace = nullptr;  // --signals-trace=PATH: every RhythmSignals call (plan L3)
+
+namespace SignalsTrace {
+FILE* out = nullptr;
+void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
+    std::fprintf(out, "%c", kind);
+    for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
+    // "not measured" prints nan (the harness isn't built with fast-math; the firmware uses the has...() flags)
+    const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
+    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u\n", r.lockPeriod(), r.locked() ? 1 : 0,
+                 v(r.hasLockSupport(), r.lockSupport()), v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()),
+                 v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()), v(r.hasPeakiness(), r.peakiness()),
+                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()));
+}
+}  // namespace SignalsTrace
 static double g_onsetMaxFrames = -1.0;
 static double g_onsetMinGap = -1.0;
 static double g_fluxAvgFrames = -1.0;
@@ -254,6 +271,10 @@ int main(int rawArgc, char** rawArgv) {
                 g_acfTrace = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--signals-trace=", 16) == 0) {
+                g_signalsTrace = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--pattern-dump=", 15) == 0) {
                 g_patternDump = eq + 1;
                 continue;
@@ -272,6 +293,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--render-cost-us=", 17) == 0) g_renderCostUs = v;
             else if (std::strncmp(a, "--onset-pattern-bias=", 21) == 0) g_onsetPatternBias = v;
             else if (std::strncmp(a, "--plp-fold-integer=", 19) == 0) g_plpFoldInteger = v;
+            else if (std::strncmp(a, "--no-rhythm-signals=", 20) == 0) g_noRhythmSignals = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
             else if (std::strncmp(a, "--onset-min-gap=", 16) == 0) g_onsetMinGap = v;
             else if (std::strncmp(a, "--flux-avg-frames=", 18) == 0) g_fluxAvgFrames = v;
@@ -306,8 +328,9 @@ int main(int rawArgc, char** rawArgv) {
     FILE* out = std::fopen(argv[2], "w");
     if (!out) { std::perror(argv[2]); return 1; }
     std::fprintf(out, "t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,"
-                      "plp_conf,plp_value,act,periodicity,acf_peak,reliability,beat_stability,nn_agree,"
-                      "source,slot,accent_phase,pattern_len,plp_phase\n");
+                      "plp_conf,plp_value,act,periodicity,acf_peak,reliability,nn_agree,"
+                      "source,slot,accent_phase,pattern_len,plp_phase,"
+                      "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness\n");
 
     HostTime time;
     HostPdm pdm;
@@ -331,6 +354,15 @@ int main(int rawArgc, char** rawArgv) {
     }
     if (g_onsetPatternBias >= 0) tracker.onsetPatternBias = static_cast<float>(g_onsetPatternBias);
     if (g_plpFoldInteger > 0) tracker.plpFoldFractional = false;
+    if (g_noRhythmSignals > 0) tracker.rhythmSignalsEnabled = false;
+    if (g_signalsTrace) {
+        SignalsTrace::out = std::fopen(g_signalsTrace, "w");
+        if (!SignalsTrace::out) {
+            std::fprintf(stderr, "cannot open %s\n", g_signalsTrace);
+            return 2;
+        }
+        tracker.setSignalsTraceHook(SignalsTrace::hook, nullptr);
+    }
     if (g_onsetMaxFrames >= 0) tracker.onsetMaxFrames = static_cast<uint8_t>(g_onsetMaxFrames);
     if (g_onsetMinGap >= 0) tracker.onsetMinGapFrames = static_cast<uint8_t>(g_onsetMinGap);
     if (g_fluxAvgFrames >= 0) tracker.fluxAverageFrames = static_cast<uint8_t>(g_fluxAvgFrames);
@@ -348,6 +380,7 @@ int main(int rawArgc, char** rawArgv) {
         }
         std::fprintf(FrameDump::out, "t,pulse,act,superflux,flux,bassflux,rawflux,flat,crest,cent,roll,hfc");
         for (int b = 0; b < FrameDump::NB; b++) std::fprintf(FrameDump::out, ",e%d,f%d", b, b);
+        std::fprintf(FrameDump::out, ",highflux");
         std::fputc('\n', FrameDump::out);
         FrameDump::tracker = &tracker;
         tracker.setFrameHook(FrameDump::hook, nullptr);
@@ -423,9 +456,11 @@ int main(int rawArgc, char** rawArgv) {
         if (dt < 0.001f) dt = 0.001f;
         if (dt > 0.1f) dt = 0.1f;   // same clamp as the firmware loop
         const AudioControl& c = tracker.update(dt);
+        const RhythmSignals& rs = tracker.getRhythmSignals();
+        const auto rsv = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f\n",
+                          "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -435,9 +470,13 @@ int main(int rawArgc, char** rawArgv) {
                      // above conf 0.3), and the picker's activation (#340).
                      tracker.getPlpConfidence(), tracker.getPlpPulseValue(), tracker.getOnsetActivation(),
                      tracker.getPeriodicityStrength(), tracker.getAcfPeakStrength(), tracker.getPlpReliability(),
-                     tracker.getBeatStability(), tracker.getPlpNNAgreement(), tracker.getPlpBestSource(),
+                     tracker.getPlpNNAgreement(), tracker.getPlpBestSource(),
                      tracker.getActiveSlotId(), tracker.getPlpAccentPhase(), tracker.getPlpPatternLen(),
-                     tracker.getPlpPhase());
+                     tracker.getPlpPhase(),
+                     rsv(rs.lockPeriod() > 0.0f, rs.lockPeriod()), rsv(rs.hasLockSupport(), rs.lockSupport()),
+                     rsv(rs.hasAgree(), rs.agree()), rsv(rs.hasAgreeLock(), rs.agreeLock()),
+                     rsv(rs.hasRepPred(), rs.repPred()), rsv(rs.hasRepN(), rs.repN()),
+                     rsv(rs.hasPeakiness(), rs.peakiness()));
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();
@@ -451,6 +490,7 @@ int main(int rawArgc, char** rawArgv) {
     }
     std::fclose(out);
     if (patternOut) std::fclose(patternOut);
+    if (SignalsTrace::out) std::fclose(SignalsTrace::out);
     if (FrameDump::out) std::fclose(FrameDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (costModel) {
