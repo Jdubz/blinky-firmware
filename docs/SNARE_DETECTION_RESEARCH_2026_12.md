@@ -163,7 +163,7 @@ snare events (s ≥ τ, timbre only) ──► slot occupancy per 16th of the lo
 
 - **R3 holds** as long as nothing downstream of the occupancy reaches the score, the threshold or the candidates.
   - The pattern-break flag is a reported *verdict*, as the corpus suspect map is: it never deletes an event from the counts.
-  - The un-biased candidates are the same R3 guarantee as the kick events (plan §4.4). Its test carries over: events byte-identical with the pattern bias at 0 and at 0.3.
+  - The un-biased candidates are the same R3 guarantee as the kick events (plan §4.4). On the chip, candidates from a picker the bias never reaches keep that test (events byte-identical with the pattern bias at 0 and at 0.3). Offline, stage A ran the main picker with the bias off (§7).
 - **Anchoring the per-track part, in order of safety:**
   1. **Track-relative normalisation only** (as the verifier). The weights are the anchor; nothing per-track is learned beyond scale and offset. This is the first build.
   2. **Then, if 1 leaves a measured gap:** up to two snare prototypes per track (two, because of the "hard clap and soft snare" track), updated only from candidates the *fixed* score already rates confident. Each update is blended back toward the offline mean prototype, Dittmar & Gärtner's semi-adaptive form and Wu & Lerch's partial fixing, and bounded.
@@ -239,7 +239,7 @@ Everything except the second S3 instance fits under 1 KB together with the verif
 
 Offline work runs in CI (`tracker-study.yml`) or on the Spark, never on the test box.
 
-**Stage A: offline reference, timbre only** (Python on the harness's `--frame-features` dump plus un-biased candidate times; no firmware change).
+**Stage A: offline reference, timbre only** (Python on the harness's `--frame-features` dump plus un-biased candidate times; no firmware change). **Done 2026-12-03; results in §7.**
 1. **Coverage ceiling:** the share of human snares with an un-biased candidate within ±50 ms, per track. If it is low on a track, no classifier fixes it; that is a detection problem (as trap's and dubstep's kicks are).
 2. **Single features:** within-track AUROC of each §2 feature, real snares against every other candidate (kicks, hats, other), and the sign per track. Report each feature's sign consistency across tracks. The score uses every feature, its weights fitted leave one track out (owner: as many features as possible; none is a gate).
 3. **The score:** logistic, leave one track out, features and τ chosen inside each fold. Report per-track snare P/R/F, the high-band events' P/R/F beside it, and ADTOF's for context.
@@ -252,7 +252,8 @@ Offline work runs in CI (`tracker-study.yml`) or on the Spark, never on the test
 - **L2 synthetic audio,** extending the plan's §3.2 fixture:
   - a snare (band-passed noise + 180/330 Hz body), a hat (high-passed short noise), a tom (decaying tone, no noise), a clap (noise bursts, no body), a layered clap+snare, a bass note;
   - pass when snares and clap+snares score above τ and hats, toms and bass notes below, at −60/−50/−40 dB.
-- **R3 test:** events byte-identical at pattern bias 0 and 0.3.
+- **R3 test:** the candidates come from a run with the pattern bias off (`--onset-pattern-bias=0`; the bias does change which onsets are picked, so the picks at 0 and 0.3 are not expected to match). Stage A's tests hold every harness call in the study to that (`test_snare_stage_a.py`).
+- **Before choosing the normalisation** (§7): the score with and without the track-relative normalisation at −60/−50/−40 dB on the reviews, since the raw-feature score won at the one level stage A ran.
 - **Mutation:** a variant that reads picked (biased) onsets, or feeds occupancy into the score, must fail.
 
 **Stage C: per-track prototypes** (only if A leaves a gap on named tracks).
@@ -284,6 +285,93 @@ Offline work runs in CI (`tracker-study.yml`) or on the Spark, never on the test
 2. **No bar.** No stage has a pass mark: do the best we can, without getting stuck on any one feature. The measurements in §5 choose what to keep and what to try next; they don't decide whether to go on.
 3. **The occupancy form:** whichever performs best, if it fits. Both are measured offline on the reviews: the 32-slot table against a second S3 instance.
 4. **Both chips, as many features as possible.** Every feature goes on both chips. Only if the nRF52840 really can't fit them, measure each feature's impact and decide which ones the nRF keeps.
+
+## 7. Stage A results (2026-12-03)
+
+Tracker-study CI run 47205365857 (`tracker-study.yml`, study `snare_stage_a`; `tests/tracker/snare_stage_a_study.py`, tested by `tests/tracker/test_snare_stage_a.py`). The 11 complete reviews from blinky-corpus main, 1,485 human snares, scored after the 10 s warm-up inside the reviewed ranges. Device level (−50 dB), 60 fps. Candidates: the SuperFlux picker with the pattern bias off, 5,245 of them. Each candidate's time is put on the label clock with blinky_scoring's lag search, then re-centred on the matched offsets: the search alone put trance-goa-mantra at −20 ms with every match 34 ms off centre (the first run). After re-centring, the matched offsets' medians are within ±2.3 ms of 0 on every track. Everything is measured and reported. None of it is a pass mark (owner, §6).
+
+### 7.1 Per track
+
+Snare F at ±50 ms, matched one-to-one. *Score*: the logistic score on all 38 normalised features, leave one track out, with the L2 weight and τ chosen by an inner leave-one-track-out. *Bands*: phase 2's un-biased high-band events (1.25–8 kHz band flux, δ 0.02). *Floor*: every candidate called a snare. *Top*: whether the score's 16th-slot occupancy has the same top slot as the human snares, within one 16th (human grid from `track_grid`). *At top*: the share of bars in which the score puts a snare in the human top slot.
+
+| track | snares | coverage | score P / R / F | bands F | floor F | ADTOF stock F | top | at top | L1 |
+|---|---|---|---|---|---|---|---|---|---|
+| amapiano-vibez | 573 | 1.000 | 0.92 / 0.60 / **0.722** | 0.906 | 0.692 | 0.972 | yes | 0.81 | 1.85 |
+| dnb-energetic-breakbeat | 155 | 0.968 | 0.80 / 0.64 / **0.710** | 0.462 | 0.494 | 0.785 | yes | 0.62 | 1.00 |
+| dnb-liquid-jungle | 157 | 1.000 | 0.89 / 0.36 / **0.509** | 0.759 | 0.684 | 0.794 | yes | 0.53 | 1.94 |
+| dubstep-edm-halftime | 66 | **0.500** | 0.18 / 0.11 / **0.135** | 0.231 | 0.335 | 0.504 | no | 0.12 | 1.27 |
+| edm-trap-electro | 178 | **0.725** | 0.57 / 0.55 / **0.562** | 0.404 | 0.404 | 0.848 | no | 0.77 | 2.39 |
+| reggaeton-fuego-lento | 54 | 1.000 | 0.23 / 0.83 / **0.360** | 0.384 | 0.167 | 0.872 | yes | 0.77 | 1.98 |
+| techno-deep-ambience | 60 | 0.783 | 0.43 / 0.73 / **0.540** | 0 (no events) | 0.251 | 0.658 | yes | 0.50 | 0.94 |
+| techno-dub-groove | 56 | 0.911 | 0.28 / 0.91 / **0.425** | 0.462 | 0.180 | 0.537 | no | 0.73 | 2.84 |
+| techno-machine-drum | 49 | 0.939 | 0.31 / 0.90 / **0.456** | 0.444 | 0.234 | 0.536 | no | 0.51 | 1.45 |
+| trance-goa-mantra | 80 | 1.000 | 0.36 / 1.00 / **0.530** | 0.324 | 0.217 | 0.894 | yes | 0.89 | 2.67 |
+| trance-party | 57 | 0.947 | 0.21 / 0.68 / **0.322** | 0.283 | 0.240 | 0.477 | no | 0.62 | 2.54 |
+| **mean** | | **0.888** | 0.47 / 0.66 / **0.479** | **0.424** | **0.354** | 0.716 | 6/11 | 0.62 | 1.90 |
+
+ADTOF's F is context only (DRUM_LABEL_FINDINGS, stock picks): a large offline network, not a chip baseline.
+
+### 7.2 What the numbers say
+
+- **Coverage is the ceiling on three tracks.** Mean 0.888. The un-biased candidates cover every human snare on 4 tracks and miss half of dubstep's (0.500), a quarter of trap's (0.725) and a fifth of deep-ambience's (0.783). Kick coverage is low on the same two (dubstep 0.594, trap 0.540): the known picker misses (`ONSET_VERIFIER_DESIGN_2026_12.md` §7), not a classifier problem. RhythmSignals' presence picker covers less (mean 0.740), so on the chip the candidates should come from the main picker's settings with the bias left out, not from the presence picker.
+- **The noise band carries the snare; the body band barely does.** Within-track AUROC, real snares against every other candidate, normalised (raw is within 0.03 for every feature). The sign count is the tracks with AUROC above 0.5.
+
+  | feature | AUROC | sign | vs kick-only | vs non-drum |
+  |---|---|---|---|---|
+  | noise share (1.25–5 kHz of the frame) | 0.725 | 10/11 | 0.733 | 0.662 |
+  | high flux (`getHighFlux`) | 0.724 | 9/11 | 0.704 | 0.696 |
+  | noise attack, 1–2 frames | 0.703 | 10/11 (raw 11/11) | 0.674 | 0.689 |
+  | 25% spectral percentile (11-band) | 0.702 | 10/11 | 0.688 | 0.709 |
+  | HFC | 0.702 | 10/11 | 0.589 | 0.777 |
+  | noise decay over 2 frames (snares sustain) | 0.697 | 10/11 | 0.755 | 0.641 |
+  | flatness | 0.685 | 10/11 | 0.764 | 0.611 |
+  | attack in 1.25–1.75 kHz | 0.660 | 11/11 | 0.610 | 0.691 |
+  | centroid | 0.615 | 9/11 | 0.742 | 0.493 |
+  | body × noise (both rise) | 0.588 | 9/11 | 0.523 | 0.620 |
+  | body rise (187–437 Hz) | 0.513 | 5/11 | 0.372 | 0.619 |
+  | crest (inverted) | 0.354 | 2/11 | 0.415 | 0.291 |
+  | low-band share (inverted) | 0.358 | 2/11 | 0.389 | 0.321 |
+
+  - Every noise-band feature, HFC, flatness, rolloff and the 25% percentile have the same sign on 10 or 11 of 11 tracks (the 50% percentile on 8).
+  - The shell tone doesn't separate in these mixes. Bass, kick harmonics and toms share its band, as §2 warned.
+  - Spectral shape (centroid, flatness, the 50% percentile) tells snares from kicks. HFC and onset strength tell them from non-drum candidates. A score needs both kinds.
+  - The 50% percentile is coarse: the dump has 11 bands, not the spectrum, so it is interpolated within a band.
+- **The score ranks well within a track; one threshold doesn't fit every track.** Mean within-track AUROC 0.854 (0.711–0.975, except dubstep at 0.461). Mean F 0.479. It is above the floor on 9 of 11 tracks and above the band events on 6 of 11.
+  - The best threshold for each track alone would give 0.636 (an upper bound that uses the labels).
+  - The snare share of the candidates runs from 0.09 (reggaeton) to 0.53 (amapiano). So a fixed τ is too strict on amapiano and dnb-liquid (recall 0.60 and 0.36), and too loose on the five tracks where snares are at most 14% of the candidates (precision 0.21–0.36).
+  - On dubstep, normalising against detections that are mostly real inverts the score, the verifier's failure mode (`ONSET_VERIFIER_DESIGN_2026_12.md` §5).
+- **The track-relative normalisation cost more than it gave here.** The same score on raw features, standardised inside each fold: mean F 0.552, AUROC 0.904, better than the normalised score on 10 of 11 tracks. It collapsed on deep-ambience (0.132), the quietest track (high flux at most 0.0032). Every track here plays at one level, so this doesn't test what the normalisation is for: level and mic changes. Stage B measures both at −60/−50/−40 dB before the chip gets either.
+- **The pattern is mostly found where coverage allows.** The score's top occupancy slot matches the human one on 6 of 11 tracks. It puts a snare in the human top slot in 62% of bars on average, and the occupancy L1 is 1.90 (band events: 6 of 11, L1 2.38).
+  - Two misses are near ties in the score's map: trance-party (0.70 in its top slot, 0.62 in the human one) and techno-dub-groove (0.77 against 0.73). Techno-machine-drum's human map has no clear top (0.36).
+  - Trap's top slot is 4 where the human one is 9 (at top 0.77): its hats fill slot 4.
+  - Dubstep has no pattern to find at coverage 0.5.
+- **Repetition: S3 is the better form on detected snares.** Mean snare repPred:
+
+  | events | S3 (one bar, 32 ms bins), no forgetting | 32-slot 16th table (two bars), no forgetting | S3, T½ 8 s | table, T½ 8 s |
+  |---|---|---|---|---|
+  | human snares | 0.713 | 0.683 | 0.503 | 0.548 |
+  | the score's events | **0.416** | 0.247 | — | — |
+  | band events | 0.460 | 0.299 | — | — |
+
+  - On the score's events, S3 is ahead on all 11 tracks. On the human snares the two forms are close: S3 leads on 7 of 11 without forgetting, and the table leads at 8 s.
+  - At the 16th table's coarse bins, a false event in an empty slot costs more against the base rate.
+  - The human-snare S3 numbers reproduce phase 0 (0.50 at 8 s, 0.71 without forgetting), an independent check of the code path.
+  - By the owner's rule (whichever performs best, if it fits): S3, about 550 B against 128 B.
+- **The chip's own high-band events never fire.** `RhythmSignals` picks `getHighFlux()` with δ 0.02. On the reviews that flux peaks at 0.003–0.020 per track, and the picker needs about 0.023, so there are 0 events on every track.
+  - Phase 2 fitted δ 0.02 on the sum of the dump's 1.25–8 kHz band fluxes, a larger signal; the port changed the input and kept δ.
+  - So on the chip, S2's "kick + high-band" vote is kicks only.
+  - The band-sum events (phase 2's) stand in as the baseline above. The port needs its own fix and measurement (plan §4.4, phase 3).
+
+### 7.3 Next, by measurement
+
+1. **Stage B:**
+   - a track-relative decision rule in place of the fixed τ (for example, a running quantile of the score over the candidates; it uses no pattern, so R3 holds), measured leave one track out against the 0.479 and the 0.636 bound;
+   - and the normalisation question above, at three levels.
+   Keep every feature in the score (owner, §6). By sign consistency and AUROC, the noise band (share, attack, sustain), HFC, the low percentile, flatness, rolloff and centroid carry it. The body-band features are the first candidates to drop if the nRF needs room.
+2. **Coverage on dubstep and trap** is the picker's miss problem (shared with kicks), not this score's.
+3. **Stage C prototypes wait.** The measured gap is the threshold and the normalisation, not a missing per-track timbre model. Prototypes are revisited only if a gap remains after stage B, on named tracks.
+4. **Stage E uses the S3 form** for snare repetition.
+5. **Fix the chip's high-band events** before stage F's S2 vote, or any snare baseline on the chip, relies on them.
 
 ## Sources
 
