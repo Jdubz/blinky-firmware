@@ -453,12 +453,13 @@ def harness_frames(exe: str, pcm: Path, tmpd: Path, tag: str, fps: float) -> np.
     return np.genfromtxt(ff, delimiter=",", names=True)
 
 
-def track_candidates(fr: np.ndarray) -> tuple[np.ndarray, list[str], np.ndarray, np.ndarray, np.ndarray]:
-    """A frame dump's candidates (frames with 2 frames of context each side), their features, normalised
-    features and the normaliser's degenerate counts."""
+def track_candidates(fr: np.ndarray, feature_fn: Callable = features
+                     ) -> tuple[np.ndarray, list[str], np.ndarray, np.ndarray, np.ndarray]:
+    """A frame dump's candidates (frames with 2 frames of context each side), their features (feature_fn, default
+    features()), normalised features and the normaliser's degenerate counts."""
     n = candidate_frames(fr["pulse"])
     n = n[(n >= 2) & (n <= len(fr) - 3)]
-    names, X = features(fr, n)
+    names, X = feature_fn(fr, n)
     Z, degenerate = normalise(X, fr["pulse"].astype(float)[n])
     return n, names, X, Z, degenerate
 
@@ -472,17 +473,20 @@ def window_mask(t: np.ndarray, ranges: list, start: float, end: float) -> np.nda
     return inr & (t >= start) & (t < end)
 
 
-def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
+def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, level_db: float = DEVICE_LEVEL_DB,
+                feature_fn: Callable = features) -> dict:
+    """One reviewed track at playback level level_db (dB re the mastered file; the device's is the default), its
+    candidates' features from feature_fn (snare stage B adds to features())."""
     from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the study needs it
     pcm = tmpd / f"{stem}.pcm"
-    decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
+    decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, level_db)
     hpath = CORPUS / "drums_human" / f"{stem}.drums.json"
     labels = load_drum_labels(hpath, CORPUS / f"{stem}.onsets_consensus.json")
     ranges = json.loads(hpath.read_text())["reviewed_ranges"]
     fr = harness_frames(exe, pcm, tmpd, stem, fps)
     t_audio = fr["t"].astype(float)
     end = float(t_audio[-1])
-    n, names, X, Z, degenerate = track_candidates(fr)
+    n, names, X, Z, degenerate = track_candidates(fr, feature_fn)
 
     # The candidates' lag onto the label clock (blinky_scoring's lag search against kicks + snares).
     lab_w = labels.window(WARMUP_S, end)
@@ -565,6 +569,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "_model_raw": {"name": stem, "Z": Xw[zs], "y": y[zs], "t": tw[zs], "snares": snares},
         "_zs": zs,
         "_ctx": {"origin": origin, "step": step, "bars": bars, "start": start_s, "end": end - lag},
+        "_fr": fr, "_ranges": ranges, "_lag": lag,   # for later stages' baselines (not written to the JSON)
     }
 
 
