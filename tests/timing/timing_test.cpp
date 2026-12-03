@@ -165,6 +165,7 @@ static AudioControl steadyAudio() {
     a.onset = 0.0f;
     a.phase = 0.25f;
     a.rhythmStrength = 0.6f;
+    a.beatGate = a.rhythmStrength;  // the gate's default source (beatgatetrust off), as the tracker sets it
     a.plpPulse = 0.5f;
     a.onsetDensity = 3.0f;
     return a;
