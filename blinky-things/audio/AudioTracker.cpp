@@ -1,5 +1,4 @@
 #include "AudioTracker.h"
-#include "../inputs/SerialOut.h"  // BLINKY_SERIAL: run-time logs
 #include "../types/BlinkyAssert.h"
 #include "HostCostHook.h"
 #include <math.h>
@@ -1155,14 +1154,9 @@ void AudioTracker::signalsCycle(float period) {
     // The cycle began where the phase crossed 0: phase x period frames before this frame's end.
     const float back = plpPhase_ * period;
     rhythmSignals_.onCycle(signalFrame_, back, period);
-    if (rhythmSignals_.s3SkippedLong() > 0 && !s3LongLogged_) {
-        s3LongLogged_ = true;
-        if (Serial) {
-            BLINKY_SERIAL.print(F("[FALLBACK] AudioTracker.cpp signalsCycle: cycle of "));
-            BLINKY_SERIAL.print(static_cast<int>(period + 0.5f));
-            BLINKY_SERIAL.println(F(" frames is too long for S3's bins (max 2.8 s): rp/rn not measured for it"));
-        }
-    }
+    // A cycle longer than S3's 88 bins (2.8 s) isn't measured: by design (slow bar-length locks, and the periods the
+    // ACF decides in silence), not a fault, so not a [FALLBACK] (the hardware test fails on those). It is visible:
+    // rp is null for it and the stream's "s3x" counts them.
 #ifdef BLINKY_HOST_HARNESS
     if (signalsTraceHook_) {
         const float in[3] = {static_cast<float>(signalFrame_), back, period};
