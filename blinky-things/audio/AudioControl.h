@@ -87,6 +87,14 @@ struct AudioControl {
     // Use for: Choosing between music mode vs organic mode behavior
     float rhythmStrength = 0.0f;
 
+    // === BEAT TRUST / BEAT GATE (coupled-rhythm plan 4a) ===
+    // beatTrust: Q, the measured trust that the next cycle's kicks are predicted (fold peakiness and S3
+    // repetition through maps fitted on the owner's reviews), x rhythm presence. 0-1.
+    // beatGate: what beat-synced effects gate on. rhythmStrength by default; Q rescaled so each generator's
+    // threshold opens the same share of the time when AudioTracker::beatGateTrust is on (setting beatgatetrust).
+    float beatTrust = 0.0f;
+    float beatGate = 0.0f;
+
     // === ONSET DENSITY ===
     // Smoothed onsets per second (EMA, typical range 0-10+)
     // Dance music: 2-6/s, ambient: 0-1/s, complex: 4-10/s

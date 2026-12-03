@@ -335,7 +335,7 @@ void Fire::spawnParticles(float dt) {
     burstBeatCount_ = audio_.beatCount;
     float onsetStrength = (audio_.onset > audio_.pulse) ? audio_.onset : audio_.pulse;
     bool onsetBurst = (audio_.onset > 0.0f) && (onsetStrength >= params_.burstThreshold);
-    bool lockedBeat = beatTick && rs > 0.5f;
+    bool lockedBeat = beatTick && audio_.beatGate > 0.5f;  // rhythmStrength, or trust Q (plan 4a)
     // Strip: at most one burst per kLinearBurstMinGap so hits stay distinct
     // (#280). Matrix layouts keep every burst.
     const bool rateOk = (height_ > 1) || (sinceBurstS_ >= kLinearBurstMinGap);
