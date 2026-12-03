@@ -239,10 +239,11 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
     // "not measured" prints nan (the harness isn't built with fast-math; the firmware uses the has...() flags)
     const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
-    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u,%.9g\n", r.lockPeriod(), r.locked() ? 1 : 0,
+    std::fprintf(out, "|%.9g,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%u,%u,%.9g,%u\n", r.lockPeriod(), r.locked() ? 1 : 0,
                  v(r.hasLockSupport(), r.lockSupport()), v(r.hasAgree(), r.agree()), v(r.hasAgreeLock(), r.agreeLock()),
                  v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()), v(r.hasPeakiness(), r.peakiness()),
-                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()), v(r.hasTrust(), r.trust()));
+                 static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()), v(r.hasTrust(), r.trust()),
+                 static_cast<unsigned>(r.highEvents()));
 }
 }  // namespace SignalsTrace
 static double g_onsetMaxFrames = -1.0;

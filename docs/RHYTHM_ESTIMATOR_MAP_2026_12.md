@@ -22,7 +22,7 @@ Still as described: the period decision is applied blindly (G1), `plpConfidence_
 ### B17. RhythmSignals (`audio/RhythmSignals.h`, plan phase 3), reported only
 
 1. **Computes**, on its own audio clock `signalFrame_` (frames processed plus frames lost to overruns, as the phase advances):
-   - **Events:** un-biased kick events (Böck picker on the bass flux, δ 0.02) and high-band events, counted only within 2 s of an un-biased SuperFlux onset ("music present").
+   - **Events:** un-biased kick events (Böck picker on the bass flux, δ 0.02) and high-band events (the same picker on `getHighFlux`, δ 0.002745, fitted against the human snares; 0.02 until 2026-12-03, when it never fired), counted only within 2 s of an un-biased SuperFlux onset ("music present").
    - **S1:** a reported lock that switches when another period family holds 60% of a 4.5 s window of decisions with evidence and the lock's family is below 20%, at a cycle boundary. Families keep a centroid and fold by ×2 and ×4. Also `lockSupport`, an 8 s exponential average.
    - **S2:** `agree`, the votes (each source's best lag, the kick-event and kick + high-band event periods) in the family of the period in force; and `agreeLock`, the same against the lock.
    - **S3:** section memory over each cycle (cycles start at counted accents, `signalsCycle`). Q8 hit/miss counts per bin of about 32 ms, at most 88 bins, no forgetting, a count ceiling, an exact remap within a family, a reset across families or after 30 s of silence, a partial reset on novelty, and one-bin jitter snapped. Outputs `repPred` and `repN`.
