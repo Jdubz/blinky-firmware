@@ -371,7 +371,7 @@ ADTOF's F is context only (DRUM_LABEL_FINDINGS, stock picks): a large offline ne
 2. **Coverage on dubstep and trap** is the picker's miss problem (shared with kicks), not this score's.
 3. **Stage C prototypes wait.** The measured gap is the threshold and the normalisation, not a missing per-track timbre model. Prototypes are revisited only if a gap remains after stage B, on named tracks.
 4. **Stage E uses the S3 form** for snare repetition.
-5. **Fix the chip's high-band events** before stage F's S2 vote, or any snare baseline on the chip, relies on them.
+5. **Fix the chip's high-band events** before stage F's S2 vote, or any snare baseline on the chip, relies on them. *Done 2026-12-03: δ fitted to 0.002745, mean snare F 0.40 (coupled-rhythm plan §9).*
 
 ## Sources
 
