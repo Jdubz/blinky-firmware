@@ -519,7 +519,7 @@ In order:
 
 ### Phase 2: reference implementations offline
 
-- **What:** in this order, since D1 found the period decision to be the bottleneck: the kick events (§4.4), S1, S2 (with the kick-plus-snare vote), S5, S3 (revised) and fold peakiness, in Python, each with its L1, L2 and L5 tests. S4 last. Before S5, the D3 follow-up: read the accent and phase-target arithmetic for the ~27 ms (1.5–2 frame) residual.
+- **What:** in this order, since D1 found the period decision to be the bottleneck: the kick events (§4.4), S1, S2 (with the kick-plus-snare vote), S5, S3 (revised) and fold peakiness, in Python, each with its L1, L2 and L5 tests. S4 last. Before S5, the D3 follow-up: test whether the accent fold's integer period explains the 19–29 ms residual on 4 tracks, with synthetic tempos of different fractional beat lengths.
 - **Parameters:** they start from the literature and phase 0.
 - **One fit:** the kick δ, leave one track out.
 - **Owner checkpoint:** which signals go on the chip.
@@ -652,27 +652,34 @@ Tracks +/− count only tracks with both right and wrong windows. Presence (onse
 
 ### D3: where the T3 offset comes from (2026-12-03)
 
-| track | detection lag | kick → bass-flux peak | expected (peak − lag) | T3 offset | residual |
+The harness and the labels share the audio clock. "Detection lag" is the onset detector's latency, which the scorer removes from predictions. A first version of this diagnostic subtracted that latency twice and reported a spurious 27 ms. The table is from the corrected run.
+
+All values in ms; "residual" = T3 offset − (bass-flux delay − detection lag).
+
+| track | detection lag | kick → bass-flux peak | T3 offset | residual | phase 0 after the kick |
 |---|---|---|---|---|---|
-| amapiano | 21 | 9 | −12 | −1 | 11 |
-| dnb-energetic | 28 | 13 | −15 | 43 | 58 |
-| dnb-liquid | 29 | 42 | 13 | 27 | 14 |
-| dubstep | 29 | 13 | −17 | 48 | 65 |
-| trap | 27 | 51 | 24 | 4 | −20 |
-| reggaeton | 22 | 10 | −12 | 16 | 28 |
-| techno-deep | 24 | 8 | −16 | 11 | 27 |
-| techno-dub | 27 | 12 | −15 | 22 | 37 |
-| techno-machine | 23 | 8 | −16 | 16 | 32 |
-| goa | 20 | 8 | −12 | 7 | 18 |
-| trance-party | 23 | 8 | −14 | 17 | 31 |
+| amapiano | 21 | 19 | −1 | 2 | 20 |
+| dnb-energetic | 28 | 32 | 43 | 39 | 71 |
+| dnb-liquid | 29 | 27 | 27 | 29 | 56 |
+| dubstep | 29 | 37 | 48 | 41 | 77 |
+| trap | 27 | 20 | 4 | 11 | 31 |
+| reggaeton | 22 | 28 | 16 | 10 | 37 |
+| techno-deep | 24 | 31 | 11 | 5 | 35 |
+| techno-dub | 27 | 22 | 22 | 28 | 50 |
+| techno-machine | 23 | 18 | 16 | 22 | 40 |
+| goa | 20 | 26 | 7 | 1 | 27 |
+| trance-party | 23 | 20 | 17 | 19 | 39 |
 
-All values in ms.
-
-- **The output phase is not the cause:** in the harness the output and internal phases give the same offset on every track.
-- **The bass-flux timing doesn't explain it either.** The bass-flux peak lands 8–13 ms after a kick on most tracks, earlier than the onset detector's 20–29 ms lag. That alone predicts an offset of about −15 ms.
-- **The tracker's predicted kicks sit about 27 ms (median) after the bass-flux peaks:** 18–37 ms on the 6 tracks with a stable period. That is about 1.5–2 spectral frames, consistent across those tracks, so it looks systematic.
-- The larger residuals (58, 65 ms) are on the tracks whose period is mostly wrong, where an offset means little.
-- **Next:** read the accent and phase-target arithmetic (`AT.cpp` accent fold and phase target) for a frame-alignment error of 1–2 frames, using A1 (where the expected value is known). S5's `dPhaseMs` will measure the same quantity live.
+**What it says:**
+- **The output phase is not the cause:** the output and internal phases give the same offset on every track in the harness.
+- **The accent is designed to sit on the bass-flux peak, and on synthetic A1 it does** (within one frame; `test_rhythm_harness.py`).
+- **On real tracks it often doesn't.** On 5 tracks the residual is under 11 ms: amapiano, goa, techno-deep, reggaeton, trap. On trance-party, techno-machine, techno-dub and dnb-liquid it is 19–29 ms (1.2–1.8 frames late). On the two mostly-wrong-period tracks it is 39–41 ms, where an offset means little.
+- **Phase 0 lands 20–50 ms after the kick on the tracks with a stable period** (median 37 ms). That is the bass-flux peak delay (18–31 ms) plus the residual. Beat-synced LED effects therefore trail the kick by that much.
+- **A candidate cause, from reading the code, untested:** the accent fold (`AT.cpp`, "Accent position from the TRANSIENT source") folds epochs at the *integer* period `bestPeriod` while the phase runs at the fractional `plpPeriodF_`. Each older epoch then lands Δ = periodF − bestPeriod frames off. With the recency weights exp(−0.2·k), the fold peak shifts by about 4.5·Δ frames, which is up to about 2 frames, and it varies by track with the fractional part of the period. That matches the spread above.
+- **Next (phase 2, before S5):**
+  - Test the cause with synthetic tempos whose beat lengths have different fractional parts (e.g. 120, 123, 126.7 BPM), as an L2 scenario. The residual should follow Δ if this is the cause.
+  - If it is, the fix (folding at the fractional period) is a phase 4 behaviour change, with its own L7.
+  - A fixed lead equal to the bass-flux delay, aligning phase 0 with the kick itself, is a separate owner decision about LED timing.
 
 ### D1: the tracker on the human kicks: input or decisions? (2026-12-03)
 
