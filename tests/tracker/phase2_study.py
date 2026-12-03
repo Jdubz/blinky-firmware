@@ -305,13 +305,50 @@ def report(rows: list[dict], sig_eval: list[dict]) -> str:
     return "\n".join(L)
 
 
+def synthetic_debug(exe: str, names: list[str], tmpd: Path) -> dict:
+    """Full traces of the reference signals on synthetic scenarios, for diagnosing L2 failures in one run."""
+    import synth as SY
+    out = {}
+    for name in names:
+        pcm, truth = SY.scenario(name)
+        p = tmpd / f"{name}.pcm"
+        pcm.tofile(p)
+        rows, pats, frames, acf = harness_outputs(exe, p, tmpd, name)
+        sig = run_signals(rows, pats, frames, acf)
+        k = np.asarray(truth.kicks)
+        ek = sig["ek"]
+        missed = [round(float(x), 3) for x in k if not len(ek) or np.min(abs(ek - x - 0.015)) > EVENT_TOL]
+        out[name] = {
+            "sections": truth.sections, "beat_frames": round(truth.beat_s * RR.FPS, 3) if truth.beat_s else None,
+            "events": len(ek), "kicks": len(k), "missed_kicks": missed,
+            "decisions": [(round(d["t"], 2), None if d["g"] is None else round(d["g"], 2),
+                           None if d["L"] is None else round(d["L"], 2)) for d in sig["dec"]][::5],
+            "cycles": [(round(c[0], 3), round(c[1] * RR.FPS, 2), [round(float(x), 3) for x in c[2]]) for c in sig["cycles"]],
+            "s3": [(round(x["t"], 2), round(x["period_f"], 2), x["remap"], None if not np.isfinite(x["rep"]) else round(x["rep"], 3))
+                   for x in sig["s3"]],
+            "s5": [(round(x[0], 3), round(x[3] * 1000, 1), round(x[2], 1)) for x in sig["s5"]],
+            "event_t": [round(float(x), 3) for x in ek],
+            "phase_rows": [(round(float(t) / 1000, 3), round(float(ph), 4)) for t, ph in zip(rows["t_ms"][::6], rows["phase"][::6])],
+        }
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--harness", required=True)
     ap.add_argument("--fps", type=float, default=60.0)
     ap.add_argument("--ffmpeg")
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--synthetic", help="comma-separated scenarios: print full traces instead of the study")
     a = ap.parse_args()
+    if a.synthetic:
+        with tempfile.TemporaryDirectory() as tmp:
+            dbg = synthetic_debug(a.harness, a.synthetic.split(","), Path(tmp))
+        for name, d in dbg.items():
+            print(f"== {name}: events {d['events']} kicks {d['kicks']} missed {d['missed_kicks'][:20]}")
+        if a.json:
+            a.json.write_text(json.dumps(dbg, default=float))
+        return 0
     ffmpeg = find_ffmpeg(a.ffmpeg)
     with tempfile.TemporaryDirectory() as tmp:
         tracks = [prepare(s, a.harness, a.fps, ffmpeg, Path(tmp)) for s in reviewed()]
