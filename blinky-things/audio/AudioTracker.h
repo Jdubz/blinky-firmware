@@ -671,6 +671,7 @@ private:
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
     static float sampleLinear(const float* x, float idx);  // x at a fractional index (interpolated)
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
+    void signalsCycle(float period);              // a counted accent starts a cycle for rhythmSignals_
     const float* acfSource(int src) const;       // linearized, mean-subtracted snapshot of a source
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)

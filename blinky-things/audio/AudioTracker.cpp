@@ -1143,6 +1143,19 @@ void AudioTracker::addBassSample(float bassEnergy) {
     if (bassCount_ < BASS_BUFFER_SIZE) bassCount_++;
 }
 
+void AudioTracker::signalsCycle(float period) {
+    if (!rhythmSignalsEnabled) return;
+    // The cycle began where the phase crossed 0 (fractional frames before this frame's end).
+    const float start = static_cast<float>(frameClock_) - plpPhase_ * period;
+    rhythmSignals_.onCycle(start, period);
+#ifdef BLINKY_HOST_HARNESS
+    if (signalsTraceHook_) {
+        const float in[2] = {start, period};
+        signalsTraceHook_(signalsTraceCtx_, 'C', in, 2, rhythmSignals_);
+    }
+#endif
+}
+
 void AudioTracker::signalsDecision(float periodF) {
     if (!rhythmSignalsEnabled) return;
     rhythmSignals_.onDecision(frameClock_, periodF, srcBestLag_, srcBestStr_);
@@ -1395,6 +1408,10 @@ void AudioTracker::correctPlpPhase(float targetPhase, float gain) {
     float p = plpPhase_ + gain * err;
     if (p >= 1.0f) {
         p -= 1.0f;
+        if (!skipNextWrap_) {   // the accent this correction crosses starts a cycle, as countBeat() counts it
+            plpPhase_ = p;
+            signalsCycle((plpPeriodF_ > 1.0f) ? plpPeriodF_ : 33.0f);
+        }
         countBeat();            // corrected forward across the accent
     } else if (p < 0.0f) {
         p += 1.0f;
@@ -1412,17 +1429,9 @@ void AudioTracker::advancePlpPhase(float frames) {
     float period = (plpPeriodF_ > 1.0f) ? plpPeriodF_ : 33.0f;
     const PhaseClock::Advance a = PhaseClock::advance(plpPhase_, frames, period);
     plpPhase_ = a.phase;
-    if (a.accents > 0 && rhythmSignalsEnabled) {
-        // The cycle began where the phase crossed 0 inside this frame (fractional frames).
-        const float start = static_cast<float>(frameClock_) - plpPhase_ * period;
-        rhythmSignals_.onCycle(start, period);
-#ifdef BLINKY_HOST_HARNESS
-        if (signalsTraceHook_) {
-            const float in[2] = {start, period};
-            signalsTraceHook_(signalsTraceCtx_, 'C', in, 2, rhythmSignals_);
-        }
-#endif
-    }
+    // A cycle starts at each accent the beat counter counts: not at the re-crossing after a backward correction
+    // (skipNextWrap_), which countBeat() skips too.
+    if (a.accents > 0 && !skipNextWrap_) signalsCycle(period);
     if (a.accents > 0) {
         countBeat();  // the first accent crossed (honours skipNextWrap_)
         // Any more only after a long overrun: each was a real beat.
