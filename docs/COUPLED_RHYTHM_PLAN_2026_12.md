@@ -354,7 +354,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 - **L1:**
   - events exactly at predicted positions: s rises to the 0.95 cap and stays there;
   - all events +40 ms: s settles at cos(0.4π) ≈ 0.31 and `dPhaseMs` at +40 ± 1;
-  - events uniformly random: s averages near 0 (within ±0.1 over 1000 events);
+  - events uniformly random: s settles at the closed form −(1 − 200 ms / D) for predicted positions D apart: within ±100 ms the clamped cosine averages 0, and every event beyond that counts −1. That is −0.57 at D = 469 ms (128 BPM, four-on-the-floor). The test checks within ±0.05 over 1000 events, at two spacings;
   - no events: s and `dPhaseMs` hold.
 - **L2:**
   - A1: `sync` ≥ 0.9 after lock;
