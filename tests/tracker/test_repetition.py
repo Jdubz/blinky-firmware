@@ -14,11 +14,15 @@ def mask(nb, idx):
     return m
 
 
-def test_cycle_hits_nearest_bin_and_circular():
+def test_cycle_hits_nearest_bin_and_cycle_edges():
     nb = R.n_bins(0.5)  # 16 bins of ~31 ms
-    m = R.cycle_hits(np.array([0.0, 0.124, 0.499]), 0.0, 0.5, nb)
-    assert m[0] and m[4]  # 0.499 s rounds to bin 16 = bin 0
-    assert m.sum() == 2
+    m = R.cycle_hits(np.array([0.0, 0.124, 0.492]), 0.0, 0.5, nb)
+    assert m[0] and m[4]
+    assert m.sum() == 2   # 0.492 s is within half a bin of the next start: the next cycle's
+    nxt = R.cycle_hits(np.array([0.492]), 0.5, 0.5, nb)
+    assert nxt[0] and nxt.sum() == 1
+    early = R.cycle_hits(np.array([-0.008]), 0.0, 0.5, nb)
+    assert early[0]      # a kick just before this start is this cycle's bin 0
 
 
 def test_repeating_pattern_is_predicted_and_a_change_is_not():

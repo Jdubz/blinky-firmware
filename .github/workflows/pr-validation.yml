@@ -72,7 +72,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_rhythm_signals\.cpp$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -471,7 +471,7 @@ jobs:
       run: python -m pytest -q tests/tracker/test_synth.py
 
     - name: Coupled-rhythm reference signals, known-answer tests (plan 4.4-4.10)
-      run: python -m pytest -q tests/tracker/test_rhythm_ref.py tests/tracker/test_phase2_study.py
+      run: python -m pytest -q tests/tracker/test_rhythm_ref.py tests/tracker/test_phase2_study.py tests/tracker/test_no_nan_tests.py
 
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
@@ -500,6 +500,18 @@ jobs:
         g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
           -fno-sanitize-recover=all -Iblinky-things tests/unit/test_sliding_acf.cpp -o build/test_sliding_acf
         build/test_sliding_acf
+
+    # RhythmSignals (plan phase 3): the long-run cases the 60 s parity clips can't reach: uptime and the counter's
+    # wrap, a quiet gap past 16-bit frame aliasing, a remap at the count ceiling, off-lock and too-long cycles.
+    - name: RhythmSignals long-run checks (UBSan; -O1 and the firmware core's -Ofast)
+      run: |
+        # -Ofast too: the firmware core builds with it (-ffinite-math-only drops NaN tests); 2026-12-03 the
+        # signals used NaN for "not measured" and the nRF printed nan into its stream (no audio lines parsed).
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
+          build/test_rhythm_signals
+        done
 
     # The listener/renderer handoff (blinky-things/core/audio/AudioBus.h, SettingsMailbox.h):
     # one onset per draw, merged at the maximum when skipped, the seqlock's bounded read, organic
@@ -532,6 +544,9 @@ jobs:
 
     - name: Coupled-rhythm harness hooks and diagnostics on synthetic audio (plan 3.1, 4.1-4.3)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_harness.py tests/tracker/test_phase2_harness.py
+
+    - name: On-chip rhythm signals, mirror parity and no influence (plan phase 3, L3 + L4)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_signals_parity.py
 
     - name: UBSan stress (silence, gap, clip, noise, hum, clicks at 15/60/250 fps)
       run: python tests/tracker/run_stress.py --harness build/tracker_harness_ubsan

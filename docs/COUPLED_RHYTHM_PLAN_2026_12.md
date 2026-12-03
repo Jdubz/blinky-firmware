@@ -535,7 +535,11 @@ In order:
 - make 4g (the accent fold at the fractional period) the first phase 4 step to propose, since it is a measured bug.
 
 
-- **Work:** port the chosen signals, then add stream fields (`lsup`, `agr`, `rp`, `rn`, `sync`, `dph`, `peak`) and harness columns.
+- **Work:** port the chosen signals, then add stream fields and harness columns.
+- **Built (2026-12-03):** `blinky-things/audio/RhythmSignals.h`. Ported: the music-gated kick and high-band events, S1 (reported lock and `lockSupport`), S2 (`agree` against the period in force and `agree_lock` against the lock), S3 section memory following the lock, and fold peakiness. About 1.38 KB of state (measured on the host; the hardware test reports the heap).
+  - Debug stream fields: `lp`, `lsup`, `agr`, `agl`, `rp`, `rn`, `fpk` (null until measured; `pk` is the mic peak in "a").
+  - Harness columns: `lock_period` … `peakiness`.
+  - S5 synchrony was not ported (owner's phase 3 choice).
 - **Gates:**
   - L3 parity;
   - L4 byte-identical existing outputs;
@@ -828,6 +832,27 @@ The L2 scenario A7 showed a finding about the tracker itself:
 3. **S1 is not ready to take control:** it locks the wrong family on the stably-wrong tracks.
 4. **The cheapest real improvement found is a bug fix:** folding the accent at the fractional period.
 5. **The kick-band events are bass events.** Anything built on them inherits bass-line noise on the reggaeton, amapiano and dnb-liquid kind of track.
+
+### Phase 3 and the post-review re-run (2026-12-03)
+
+After 4g merged and two code reviews were fixed, every study was re-run. The S3 fixes were the cycle edges (a kick just before the next start was credited to the wrong cycle) and the period families (a centroid, so ×2 steps don't chain and tempo jitter doesn't split).
+
+**Phase 0, corrected binning:** kick `repPred` is 0.58 against 0.50 for snares at 8 s, and 0.73 against 0.71 with no forgetting. Kicks are ahead on 7 of 11 tracks. The conclusion holds: kicks repeat slightly more, by genre.
+
+**The firmware's own signals on the reviews** (`RhythmSignals`, read from the harness columns):
+
+| signal | T1 AUROC | T1 tracks +/− | T3 AUROC | T3 tracks +/− | T3 low-q ratio |
+|---|---|---|---|---|---|
+| fold peakiness (pattern dump at wrap) | 0.78 | 6/3 | **0.85** | **9/0** | **2.12** (earns a T3 vote) |
+| firmware `repPred` | 0.72 | 7/2 | 0.86 | 7/1 | 2.14 |
+| firmware fold peakiness (at analysis) | 0.77 | 6/3 | 0.82 | 8/1 | 2.13 |
+| firmware `lockSupport` | 0.71 | 5/4 | 0.79 | 4/4 | 1.77 |
+| firmware `agree` | 0.66 | 7/2 | 0.75 | 7/2 | 1.36 |
+| `plpConfidence_` (today) | 0.71 | 7/2 | 0.75 | 7/2 | 1.49 |
+
+- In the Python reference, S3's `repPred` now also earns a T3 vote: 0.84, 9/0, 2.10.
+- The firmware's lock (S1, reported only) raises T1 on 8 tracks: reggaeton 0.75 → 1.00, trap 0.73 → 0.89, techno-dub 0.67 → 0.88, techno-machine 0.72 → 0.87, dnb-liquid 0.71 → 0.79. It is worse on the two stably-wrong tracks: dnb-energetic 0.33 → 0.29, dubstep 0.22 → 0.14.
+- **What it says:** the chip now carries the two best "is the pattern about to be wrong?" flags, peakiness and `repPred`, both at or near the bar. They are candidates for 4a, the LED gate on Q. S1 is still not ready to take the period.
 
 ## 10. Open questions
 
