@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Coupled-rhythm plan phase 1b diagnostics, on the owner's complete reviews (docs/COUPLED_RHYTHM_PLAN_2026_12.md):
+
+  --mode offset   D3  where the constant T3 offset comes from: T3's offset with the output phase (the
+                      generators' phase, extrapolated to the row's time) and with the internal phase (as of
+                      the last frame); the delay from each human kick to the bass-flux peak the accent is
+                      folded from; the onset detector's latency, which the scorer removes. The harness and
+                      the labels share the audio clock, so if the accent sits on the bass-flux peak:
+                      offset(output) ~= bass-flux delay - detection latency.
+  --mode oracle   D1  input or decisions? The tracker re-run with its rhythm sources replaced by pulses at the
+                      human kicks (placed at each track's own kick -> bass-flux delay, so latency is unchanged):
+                      O1 source 0, O2 all three sources, O3 kicks and snares into all three. T1-T3 per variant.
+  --mode bias     D2  the pattern bias on vs off: drum F, kick and snare recall, precision per track, and
+                      the same inside windows where the bias-on run's T3 >= 0.5 and < 0.5.
+
+    python tests/tracker/diagnostics_study.py --mode offset --harness build/tracker_harness [--json out.json]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import confidence_study as C  # noqa: E402
+from drum_errors_study import drum_hits, edges, match, reviewed  # noqa: E402
+from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
+from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels, score_drums  # noqa: E402
+
+PEAK_SEARCH_S = 0.100
+
+
+def bassflux_delay(frames: np.ndarray, kicks_h: np.ndarray) -> float:
+    """Median delay (s) from each kick (harness clock) to the bass-flux maximum within PEAK_SEARCH_S after it."""
+    ft = frames["t"].astype(float)
+    bf = frames["bassflux"].astype(float)
+    d = []
+    for k in kicks_h:
+        m = (ft >= k) & (ft <= k + PEAK_SEARCH_S)
+        if m.sum() >= 2:
+            d.append(float(ft[m][np.argmax(bf[m])] - k))
+    return float(np.median(d)) if d else float("nan")
+
+
+def oracle_times(kicks_h: np.ndarray, delay: float) -> np.ndarray:
+    """Pulse times for --rhythm-oracle: each kick moved to where its bass-flux peak lands."""
+    return np.sort(kicks_h + delay)
+
+
+def load(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, extra: list[str], tag: str):
+    pcm = tmpd / f"{stem}.pcm"
+    if not pcm.exists():
+        decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
+    pd = tmpd / f"{stem}_{tag}_patterns.csv"
+    ff = tmpd / f"{stem}_{tag}_frames.csv"
+    rows = run_harness(exe, pcm, tmpd / f"{stem}_{tag}.csv", fps, 0.25, 1,
+                       [f"--pattern-dump={pd}", f"--frame-features={ff}", *extra])
+    return rows, C.read_patterns(pd), np.genfromtxt(ff, delimiter=",", names=True)
+
+
+def labels_for(stem: str):
+    return load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
+
+
+def aligned(rows, labels):
+    t = rows["t_ms"] / 1000.0
+    end = float(t[-1])
+    det, strength = edges(rows)
+    sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
+    lag = (sc.lag_ms or 0.0) / 1000.0
+    kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
+    snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
+    return end, det - lag, lag, kicks, snares, sc
+
+
+def summary(wins: list[dict]) -> dict:
+    out = {}
+    for k in ("T1", "T2", "T3", "T4_precision", "T4_kick_recall"):
+        v = np.array([w[k] for w in wins], float)
+        out[k] = round(float(np.nanmean(v)), 3) if np.isfinite(v).any() else None
+    return out
+
+
+def mode_offset(stem, exe, fps, ffmpeg, tmpd) -> dict:
+    from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
+    labels = labels_for(stem)
+    rows, pats, frames = load(stem, exe, fps, ffmpeg, tmpd, [], "base")
+    end, det, lag, kicks, snares, _ = aligned(rows, labels)
+    g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
+    _, off_out, _ = C.score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end)
+    internal = rows.copy()
+    internal["phase"] = rows["plp_phase"]
+    _, off_int, _ = C.score_windows(internal, pats, kicks, snares, det, lag, g["beat_s"], end)
+    # The harness and the labels share the audio clock; `lag` is the onset detector's latency, which the scorer
+    # removes from the predictions. So T3's offset = (predicted kick - kick) - lag, and if the accent sits on
+    # the bass-flux peak, offset = delay - lag.
+    delay = bassflux_delay(frames, kicks)
+    return {"track": stem, "lag_ms": round(lag * 1000, 1), "bassflux_delay_ms": round(delay * 1000, 1),
+            "offset_output_ms": round(off_out * 1000, 1), "offset_internal_ms": round(off_int * 1000, 1),
+            "phase_after_kick_ms": round((off_out + lag) * 1000, 1), "expected_ms": round((delay - lag) * 1000, 1),
+            "residual_ms": round((off_out - (delay - lag)) * 1000, 1)}
+
+
+def mode_oracle(stem, exe, fps, ffmpeg, tmpd) -> dict:
+    from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
+    labels = labels_for(stem)
+    rows, pats, frames = load(stem, exe, fps, ffmpeg, tmpd, [], "base")
+    end, det, lag, kicks, snares, _ = aligned(rows, labels)
+    g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
+    delay = bassflux_delay(frames, kicks)  # audio clock: labels and harness share it
+    out = {"track": stem, "delay_ms": round(delay * 1000, 1)}
+    wins, _, _ = C.score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end)
+    out["real"] = summary(wins)
+    all_k = np.asarray(labels.kicks, float)
+    all_ks = np.sort(np.concatenate([all_k, np.asarray(labels.snares, float)]))
+    for name, times, srcs in (("O1", all_k, "0"), ("O2", all_k, "012"), ("O3", all_ks, "012")):
+        of = tmpd / f"{stem}_{name}.txt"
+        np.savetxt(of, oracle_times(times, delay), fmt="%.6f")
+        r, p, _ = load(stem, exe, fps, ffmpeg, tmpd, [f"--rhythm-oracle={of}", f"--rhythm-oracle-sources={srcs}"], name)
+        w, _, _ = C.score_windows(r, p, kicks, snares, det, lag, g["beat_s"], end)  # the real run's detections
+        out[name] = summary(w)
+    return out
+
+
+def mode_bias(stem, exe, fps, ffmpeg, tmpd) -> dict:
+    from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
+    labels = labels_for(stem)
+    rows_on, pats_on, _ = load(stem, exe, fps, ffmpeg, tmpd, [], "on")
+    end, det_on, lag, kicks, snares, _ = aligned(rows_on, labels)
+    rows_off, _, _ = load(stem, exe, fps, ffmpeg, tmpd, ["--onset-pattern-bias=0"], "off")
+    det_off, _ = edges(rows_off)
+    det_off = det_off - lag  # same clock alignment as the bias-on run
+    g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
+    wins, _, _ = C.score_windows(rows_on, pats_on, kicks, snares, det_on, lag, g["beat_s"], end)
+    good = [(w["t0"], w["t0"] + C.WIN_S) for w in wins if w["T3"] >= 0.5]
+    hits, hcls = drum_hits(kicks, snares)
+    is_k = np.array(["kick" in c for c in hcls])
+    is_s = np.array(["snare" in c for c in hcls])
+
+    def in_good(x):
+        return np.array([any(a <= v < b for a, b in good) for v in x], bool)
+
+    def scores(det, sel_h, sel_d):
+        h, d = hits[sel_h], det[sel_d]
+        if not len(h) or not len(d):
+            return None
+        hm, dm = match(h, d, DRUM_TOL_SEC)
+        p, r = float(dm.mean()), float(hm.mean())
+        return {"drum_f": round(2 * p * r / (p + r), 3) if p + r else 0.0, "precision": round(p, 3),
+                "kick_r": round(float(hm[is_k[sel_h]].mean()), 3) if is_k[sel_h].any() else None,
+                "snare_r": round(float(hm[is_s[sel_h]].mean()), 3) if is_s[sel_h].any() else None,
+                "detections": int(len(d))}
+
+    out = {"track": stem, "good_window_share": round(len(good) / max(1, len(wins)), 3)}
+    hg = in_good(hits)
+    for name, det in (("on", det_on), ("off", det_off)):
+        dg = in_good(det)
+        out[name] = {"all": scores(det, np.ones(len(hits), bool), np.ones(len(det), bool)),
+                     "T3_good": scores(det, hg, dg), "T3_bad": scores(det, ~hg, ~dg)}
+    return out
+
+
+def f(v):
+    return "-" if v is None else f"{v:.3f}" if isinstance(v, float) else str(v)
+
+
+def report(mode: str, rows: list[dict]) -> str:
+    if mode == "offset":
+        lines = ["## D3: where the T3 offset comes from", "",
+                 "| track | detection lag ms | kick -> bass-flux peak ms | expected ms | T3 offset, output phase | "
+                 "T3 offset, internal phase | residual ms | phase 0 after the kick ms |", "|---|---|---|---|---|---|---|---|"]
+        for r in rows:
+            lines.append(f"| {r['track']} | {r['lag_ms']} | {r['bassflux_delay_ms']} | {r['expected_ms']} | "
+                         f"{r['offset_output_ms']} | {r['offset_internal_ms']} | {r['residual_ms']} | {r['phase_after_kick_ms']} |")
+        res = [r["residual_ms"] for r in rows]
+        lines += ["", f"Median residual (offset - (bass-flux delay - detection lag)): {np.median(res):.1f} ms."]
+    elif mode == "oracle":
+        lines = ["## D1: the tracker on the human kicks (input or decisions?)", "",
+                 "| track | real T1 / T2 / T3 | O1 (src 0) | O2 (all sources) | O3 (kicks + snares) |", "|---|---|---|---|---|"]
+        for r in rows:
+            cell = lambda s: f"{f(s['T1'])} / {f(s['T2'])} / {f(s['T3'])}"  # noqa: E731
+            lines.append(f"| {r['track']} | {cell(r['real'])} | {cell(r['O1'])} | {cell(r['O2'])} | {cell(r['O3'])} |")
+        for v in ("real", "O1", "O2", "O3"):
+            m = {k: np.nanmean([np.nan if r[v][k] is None else r[v][k] for r in rows]) for k in ("T1", "T2", "T3")}
+            lines.append(f"| **mean {v}** | {m['T1']:.3f} / {m['T2']:.3f} / {m['T3']:.3f} | | | |")
+    else:
+        lines = ["## D2: the pattern bias on vs off", "",
+                 "| track | T3-good share | drum F on / off | precision on / off | kick R on / off | snare R on / off | "
+                 "drum F on / off (T3 good) | drum F on / off (T3 bad) |", "|---|---|---|---|---|---|---|---|"]
+        for r in rows:
+            a, b = r["on"]["all"], r["off"]["all"]
+            g1, g2 = r["on"]["T3_good"], r["off"]["T3_good"]
+            b1, b2 = r["on"]["T3_bad"], r["off"]["T3_bad"]
+            pair = lambda x, y, k: f"{f(x[k]) if x else '-'} / {f(y[k]) if y else '-'}"  # noqa: E731
+            lines.append(f"| {r['track']} | {r['good_window_share']} | {pair(a, b, 'drum_f')} | {pair(a, b, 'precision')} | "
+                         f"{pair(a, b, 'kick_r')} | {pair(a, b, 'snare_r')} | {pair(g1, g2, 'drum_f')} | {pair(b1, b2, 'drum_f')} |")
+    return "\n".join(lines)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--mode", required=True, choices=["offset", "oracle", "bias"])
+    ap.add_argument("--harness", required=True)
+    ap.add_argument("--fps", type=float, default=60.0)
+    ap.add_argument("--ffmpeg")
+    ap.add_argument("--json", type=Path)
+    a = ap.parse_args()
+    ffmpeg = find_ffmpeg(a.ffmpeg)
+    fn = {"offset": mode_offset, "oracle": mode_oracle, "bias": mode_bias}[a.mode]
+    rows = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for stem in reviewed():
+            rows.append(fn(stem, a.harness, a.fps, ffmpeg, Path(tmp)))
+            print(json.dumps(rows[-1])[:300], flush=True)
+    text = report(a.mode, rows)
+    print("\n" + text)
+    if a.json:
+        a.json.write_text(json.dumps({"mode": a.mode, "tracks": rows}, indent=1, default=float))
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+            fh.write(text + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

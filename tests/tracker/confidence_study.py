@@ -36,7 +36,6 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from drum_errors_study import drum_hits, edges, match, reviewed  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
-from blinky_scoring import adtof_refine as R  # noqa: E402
 from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels, score_drums  # noqa: E402
 
 WIN_S, HOP_S = 4.0, 1.0
@@ -68,6 +67,19 @@ def peaks(pat: np.ndarray) -> np.ndarray:
         return np.zeros(0, int)
     left, right = np.roll(pat, 1), np.roll(pat, -1)
     return np.flatnonzero((pat >= left) & (pat > right) & (pat >= PEAK_MIN))
+
+
+def pairs(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[float, float]]:
+    """One-to-one matches, closest first, as (ref time, est time). `est` must be sorted."""
+    cand = sorted((abs(r - est[j]), i, j) for i, r in enumerate(ref)
+                  for j in range(np.searchsorted(est, r - tol), np.searchsorted(est, r + tol, side="right")))
+    ur, ue, out = set(), set(), []
+    for _, i, j in cand:
+        if i not in ur and j not in ue:
+            ur.add(i)
+            ue.add(j)
+            out.append((float(ref[i]), float(est[j])))
+    return out
 
 
 def lock(ph: np.ndarray) -> float:
@@ -112,25 +124,14 @@ def low_quartile_ratio(score: np.ndarray, ok: np.ndarray) -> float:
     return float(f_lo / f_hi) if f_hi > 0 else float("inf") if f_lo > 0 else float("nan")
 
 
-def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
-    pcm = tmpd / f"{stem}.pcm"
-    decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
-    labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
-    pd = tmpd / f"{stem}_patterns.csv"
-    rows = run_harness(exe, pcm, tmpd / f"{stem}.csv", fps, 0.25, 1, [f"--pattern-dump={pd}"])
-    pats = read_patterns(pd)
+def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.ndarray, det: np.ndarray,
+                  lag: float, beat_s: float, end: float, search_offset: bool = True) -> tuple[list[dict], float, int]:
+    """Per-window T1-T4 and signal means. Clocks: rows and pattern times are the harness clock (s via t_ms),
+    kicks/snares/det the label clock; harness = label + lag. Returns (windows, T3 offset s, cycles)."""
     t = rows["t_ms"] / 1000.0
-    end = float(t[-1])
-    det, _ = edges(rows)
-    sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
-    lag = (sc.lag_ms or 0.0) / 1000.0  # harness clock = label clock + lag
-    det = det - lag
-    kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
-    snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
+    beat_frames = beat_s * FPS_SPECTRAL
     hits, hcls = drum_hits(kicks, snares)
     is_kick = np.array(["kick" in c for c in hcls])
-    g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-    beat_frames = g["beat_s"] * FPS_SPECTRAL
 
     # T1 per row
     ok_row = np.zeros(len(rows), bool)
@@ -146,25 +147,34 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         pk = peaks(pat)
         cycles.append((start, period_s, start + pk / max(1, len(pat)) * period_s))
 
-    def cycle_f(off: float, c) -> tuple[int, int, int]:
-        start, period_s, pred = c
-        lo, hi = start - lag - off, start - lag - off + period_s
-        act = kicks[(kicks >= lo) & (kicks < hi)]
-        pr = np.sort(pred - lag - off)
-        if len(act) == 0 or len(pr) == 0:
-            return 0, len(pr), len(act)
-        am, _ = match(act, pr, DRUM_TOL_SEC)
-        return int(am.sum()), len(pr), len(act)
+    # Predicted kicks over the whole track, matched one-to-one to the human kicks globally (per-cycle matching
+    # would drop a kick that sits on a cycle boundary into the cycle that didn't predict it). Only kicks inside
+    # the span the cycles cover count.
+    pred_h = np.sort(np.concatenate([c[2] for c in cycles])) if cycles else np.zeros(0)
+    span = (cycles[0][0] - lag, cycles[-1][0] + cycles[-1][1] - lag) if cycles else (0.0, 0.0)
+    act_all = kicks[(kicks >= span[0]) & (kicks < span[1])]
+
+    def matched(off: float) -> list[tuple[float, float]]:
+        return pairs(act_all, pred_h - lag - off, DRUM_TOL_SEC)
 
     def total_f(off: float) -> float:
-        m = n = 0
-        for c in cycles:
-            a, p, q = cycle_f(off, c)
-            m, n = m + a, n + p + q
-        return 2 * m / n if n else 0.0
+        n = len(act_all) + len(pred_h)
+        return 2 * len(matched(off)) / n if n else 0.0
 
-    offset = float(max(OFFSET_SEARCH_S, key=total_f)) if cycles else 0.0
-    cyc_scores = [(c[0] - lag - offset, *cycle_f(offset, c)) for c in cycles]
+    offset = 0.0
+    if cycles and search_offset:
+        # F is flat over a tolerance-wide plateau: take its middle, then refine by the median timing error of
+        # the matched pairs (the first maximum alone would report the plateau's edge, not the offset).
+        fs = np.array([total_f(o) for o in OFFSET_SEARCH_S])
+        off0 = float(np.median(OFFSET_SEARCH_S[fs >= fs.max() - 1e-9]))
+        res = [p - a for a, p in matched(off0)]
+        offset = off0 + (float(np.median(res)) if res else 0.0)
+    # Each pair is counted in the window of its human kick, each unmatched kick or prediction in its own: a pair
+    # that straddles a window edge then counts as one hit, not as a miss in one window and a false one in the next.
+    mp = matched(offset)
+    pair_t = np.array([a for a, _ in mp])
+    un_pred = np.setdiff1d(pred_h - lag - offset, np.array([p for _, p in mp]))
+    un_act = np.setdiff1d(act_all, pair_t)
 
     # rows' time on the label clock
     tl = t - lag
@@ -195,10 +205,12 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             rec["T2"] = float(lock(phase[idx]) - nul)
         else:
             rec["T2"] = float("nan")
-        cs = [c for c in cyc_scores if w0 <= c[0] < w1]
-        m = sum(c[1] for c in cs)
-        n = sum(c[2] + c[3] for c in cs)
-        rec["T3"] = 2 * m / n if n else float("nan")
+        if w0 >= span[0] and w1 <= span[1]:
+            m = int(((pair_t >= w0) & (pair_t < w1)).sum())
+            u = int(((un_pred >= w0) & (un_pred < w1)).sum() + ((un_act >= w0) & (un_act < w1)).sum())
+            rec["T3"] = 2 * m / (2 * m + u) if m + u else float("nan")
+        else:
+            rec["T3"] = float("nan")
         dw = det[(det >= w0) & (det < w1)]
         hw = (hits >= w0) & (hits < w1)
         if len(dw) and hw.any():
@@ -215,13 +227,34 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         rec["peakiness"] = float(np.nanmean(pat_peaky[pm])) if pm.any() else float("nan")
         wins.append(rec)
         w0 += HOP_S
+    return wins, offset, len(cycles)
+
+
+def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
+    from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
+    pcm = tmpd / f"{stem}.pcm"
+    decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
+    labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
+    pd = tmpd / f"{stem}_patterns.csv"
+    rows = run_harness(exe, pcm, tmpd / f"{stem}.csv", fps, 0.25, 1, [f"--pattern-dump={pd}"])
+    pats = read_patterns(pd)
+    t = rows["t_ms"] / 1000.0
+    end = float(t[-1])
+    det, _ = edges(rows)
+    sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
+    lag = (sc.lag_ms or 0.0) / 1000.0  # harness clock = label clock + lag
+    det = det - lag
+    kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
+    snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
+    g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
+    wins, offset, ncycles = score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end)
 
     def mean(k):
         v = np.array([w[k] for w in wins], float)
         return round(float(np.nanmean(v)), 3) if np.isfinite(v).any() else None
 
     return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], "lag_ms": sc.lag_ms,
-            "t3_offset_ms": round(offset * 1000, 1), "cycles": len(cycles), "windows": wins,
+            "t3_offset_ms": round(offset * 1000, 1), "cycles": ncycles, "windows": wins,
             "T1": mean("T1"), "T2": mean("T2"), "T3": mean("T3"),
             "T4_precision": mean("T4_precision"), "T4_kick_recall": mean("T4_kick_recall")}
 
