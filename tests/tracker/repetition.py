@@ -20,6 +20,9 @@ the counts are scaled by NOVELTY_KEEP (a partial reset). Counts above COUNT_CEIL
 firmware's uint16 Q8 storage. A change of cycle length remaps the counts within a period family (x2, x4
 either way) and resets them across families (remap()).
 
+Before learning, a hit one bin off a bin that already expects it moves there (snap()): the scoring's +-1-bin
+tolerance applied to learning.
+
 Phase 0 runs it on the owner's labelled kicks and snares; phase 2 on un-biased kick-band events.
 """
 
@@ -48,12 +51,15 @@ def n_bins(cycle_s: float) -> int:
 
 
 def cycle_hits(times: np.ndarray, start: float, cycle_s: float, nb: int) -> np.ndarray:
-    """Hits in [start, start + cycle_s), each credited to its nearest bin (circular), as a bool mask."""
+    """Hits in the cycle, each credited to its nearest bin, as a bool mask. The cycle collects from half a bin before
+    its start to half a bin before its end: a kick just before the next start is the next cycle's bin 0, not this
+    cycle's (a circular round put it here, one cycle early, and the next cycle saw a miss)."""
+    half = cycle_s / nb / 2
     t = np.asarray(times, float)
-    t = t[(t >= start) & (t < start + cycle_s)]
+    t = t[(t >= start - half) & (t < start + cycle_s - half)]
     m = np.zeros(nb, bool)
     if len(t):
-        m[np.round((t - start) / cycle_s * nb).astype(int) % nb] = True
+        m[np.clip(np.round((t - start) / cycle_s * nb).astype(int), 0, nb - 1)] = True
     return m
 
 

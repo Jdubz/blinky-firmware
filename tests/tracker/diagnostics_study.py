@@ -12,6 +12,10 @@
                       O1 source 0, O2 all three sources, O3 kicks and snares into all three. T1-T3 per variant.
   --mode bias     D2  the pattern bias on vs off: drum F, kick and snare recall, precision per track, and
                       the same inside windows where the bias-on run's T3 >= 0.5 and < 0.5.
+  --mode fractional   D3 follow-up on synthetic four-on-the-floor tempos: the accent residual against the shift the
+                      integer-period fold predicts, with the fractional fold (4g) and the old one.
+  --mode fold     4g's before/after on the reviews: T1-T3, the accent residual and drum F with the accent and
+                      pattern folded at the fractional vs the integer period.
 
     python tests/tracker/diagnostics_study.py --mode offset --harness build/tracker_harness [--json out.json]
 """
@@ -215,8 +219,10 @@ def mode_fold(stem, exe, fps, ffmpeg, tmpd) -> dict:
         wins0, _, _ = C.score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end, search_offset=False)
         delay = bassflux_delay(frames, kicks)
         hits, _ = drum_hits(kicks, snares)
+        if not len(det) or not len(hits):
+            raise SystemExit(f"{stem} ({name}): {len(det)} detections, {len(hits)} hits: a broken run, not drum F 0")
         hm, dm = match(hits, det, DRUM_TOL_SEC)
-        p, r = float(dm.mean()) if len(dm) else 0.0, float(hm.mean()) if len(hm) else 0.0
+        p, r = float(dm.mean()), float(hm.mean())
         out[name] = {**summary(wins), "T3_no_offset_search": summary(wins0)["T3"],
                      "residual_ms": round((off - (delay - lag)) * 1000, 1),
                      "drum_f": round(2 * p * r / (p + r), 3) if p + r else 0.0}

@@ -131,8 +131,10 @@ def main() -> int:
             v = [r[cls]["sweep"][key]["rep_mean"] for r in rows if r[cls] and r[cls]["sweep"][key]["rep_mean"] is not None]
             means.append(f"{np.mean(v):.3f}" if v else "-")
         lines.append(f"| {cls} | " + " | ".join(means) + " |")
-    pk = [r["kick"]["at_8s"]["rep_mean"] for r in rows if r["kick"] and r["snare"]]
-    ps = [r["snare"]["at_8s"]["rep_mean"] for r in rows if r["kick"] and r["snare"]]
+    both = [r for r in rows if r["kick"] and r["snare"] and r["kick"]["at_8s"]["rep_mean"] is not None
+            and r["snare"]["at_8s"]["rep_mean"] is not None]
+    pk = [r["kick"]["at_8s"]["rep_mean"] for r in both]
+    ps = [r["snare"]["at_8s"]["rep_mean"] for r in both]
     wins = sum(k > s for k, s in zip(pk, ps))
     lines += ["", f"Kicks more predictable than snares on {wins} of {len(pk)} tracks with both "
               f"(mean {np.mean(pk):.3f} vs {np.mean(ps):.3f} at {REPORT_T_HALF:g} s)."]

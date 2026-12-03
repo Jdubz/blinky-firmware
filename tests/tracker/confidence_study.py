@@ -189,9 +189,13 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
             sig_rows[s_] = rows[col]
     lock_ok = None
     if "lock_period" in names:
-        lock_ok = np.zeros(len(rows), bool)
+        # nan before the firmware's first lock (lock_period 0): no lock yet is not a wrong lock
+        lp = np.where(rows["lock_period"] > 0, rows["lock_period"], np.nan)
+        lock_ok = np.full(len(rows), np.nan)
+        hit = np.zeros(len(rows), bool)
         for m in (0.5, 1.0, 2.0, 4.0):
-            lock_ok |= np.abs(rows["lock_period"] / (beat_frames * m) - 1.0) <= TOL
+            hit |= np.abs(lp / (beat_frames * m) - 1.0) <= TOL
+        lock_ok[np.isfinite(lp)] = hit[np.isfinite(lp)]
     per = rows["periodicity"]
     sig_rows["presence"] = np.where(per > 1e-6, rows["rhythm"] / np.maximum(per, 1e-6), np.nan)
     sig_rows["slot_active"] = (rows["slot"] >= 0).astype(float)
@@ -210,7 +214,8 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
         rec = {"t0": round(w0, 2)}
         rec["T1"] = float(ok_row[rm].mean())
         if lock_ok is not None:
-            rec["T1_lock"] = float(lock_ok[rm].mean())
+            v = lock_ok[rm]
+            rec["T1_lock"] = float(np.nanmean(v)) if np.isfinite(v).any() else float("nan")
         kw = kicks[(kicks >= w0) & (kicks < w1)]
         if len(kw) >= 4:
             idx = np.clip(np.searchsorted(tl, kw), 0, len(tl) - 1)
@@ -320,7 +325,7 @@ def main() -> int:
             r = tracks[-1]
             print(f"{stem:28s} T1 {f3(r['T1'])}  T2 {f3(r['T2'])}  T3 {f3(r['T3'])}  "
                   f"P {f3(r['T4_precision'])}  kickR {f3(r['T4_kick_recall'])}  windows {len(r['windows'])}", flush=True)
-    w0 = tracks[0]["windows"][0] if tracks and tracks[0]["windows"] else {}
+    w0 = next((tr["windows"][0] for tr in tracks if tr["windows"]), {})
     fw = [k for k in FW_SIGNALS if k in w0]
     sig = evaluate(tracks, SIGNALS + fw)
     nw = sum(len(tr["windows"]) for tr in tracks)
@@ -349,8 +354,9 @@ def main() -> int:
         lines += ["", "### The firmware's S1 lock (reported only) against today's period", "",
                   "| track | T1 today | T1 lock |", "|---|---|---|"]
         for r in tracks:
-            t1l = np.nanmean([w.get("T1_lock", np.nan) for w in r["windows"]])
-            lines.append(f"| {r['track']} | {f3(r['T1'])} | {t1l:.3f} |")
+            v = np.array([w.get("T1_lock", np.nan) for w in r["windows"]], float)
+            t1l = float(np.nanmean(v)) if np.isfinite(v).any() else None
+            lines.append(f"| {r['track']} | {f3(r['T1'])} | {f3(t1l)} |")
     text = "\n".join(lines)
     print("\n" + text)
     if a.json:

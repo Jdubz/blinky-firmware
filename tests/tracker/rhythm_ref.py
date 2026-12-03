@@ -71,6 +71,16 @@ def same_family(a: float, b: float, tol: float = FAMILY_TOL) -> bool:
     return family_ratio(a, b, tol) is not None
 
 
+def fold_to(g: float, c: float, tol: float = FAMILY_TOL) -> float | None:
+    """g moved by x1, x2 or x4 (either way) to the value nearest c, if that is within tol of c; else None."""
+    best = None
+    for f in (1.0, 2.0, 0.5, 4.0, 0.25):
+        v = g * f
+        if abs(v / c - 1.0) <= tol and (best is None or abs(v / c - 1.0) < abs(best / c - 1.0)):
+            best = v
+    return best
+
+
 # --- 4.5 S1 period supervisor -------------------------------------------------------------------------
 
 
@@ -101,25 +111,33 @@ class Supervisor:
     votes: deque = field(default_factory=deque)     # (t, vote), over the last T_switch
 
     @staticmethod
-    def _families(gs: list[float]) -> list[tuple[float, int]]:
-        """(representative, count) per family, largest first; the representative is the latest member."""
-        out: list[list] = []
+    def _families(gs: list[float]) -> list[tuple[float, int, float]]:
+        """(representative, count, centroid) per family, largest first (ties: first seen). Each family keeps a centroid; a value
+        joins if, moved by x1, x2 or x4 either way, it is within FAMILY_TOL of the centroid (fold_to). Tempo jitter
+        stays one family, and x2 steps can't chain one past x4 (240 is x8 of a 30 centroid). The representative is
+        the latest member."""
+        out: list[list] = []   # [centroid, latest, count]
         for g in gs:
             for f in out:
-                if same_family(g, f[0]):
-                    f[0], f[1] = g, f[1] + 1
+                v = fold_to(g, f[0])
+                if v is not None:
+                    f[0] = (f[0] * f[2] + v) / (f[2] + 1)
+                    f[1], f[2] = g, f[2] + 1
                     break
             else:
-                out.append([g, 1])
-        return sorted(((f[0], f[1]) for f in out), key=lambda x: -x[1])
+                out.append([g, g, 1])
+        return sorted(((f[1], f[2], f[0]) for f in out), key=lambda x: -x[1])
 
     def _takeover(self, items: list[float]) -> float | None:
+        """The top family's latest member, if it should take the lock: it holds LOCK_SHARE of the window, the lock
+        doesn't fold onto its centroid, and fewer than LOCK_LOSE of the window fold onto the lock."""
         if not items:
             return None
-        fams = self._families(items)
-        top, n = fams[0]
-        mine = sum(c for r, c in fams if self.L is not None and same_family(r, self.L))
-        if not same_family(top, self.L) and n >= LOCK_SHARE * len(items) and mine < LOCK_LOSE * len(items):
+        top, n, cent = self._families(items)[0]
+        if self.L is not None and fold_to(self.L, cent) is not None:
+            return None
+        mine = sum(1 for x in items if self.L is not None and fold_to(x, self.L) is not None)
+        if n >= LOCK_SHARE * len(items) and mine < LOCK_LOSE * len(items):
             return top
         return None
 
@@ -145,7 +163,7 @@ class Supervisor:
             self.L = g
             fams = self._families([x for _, x in self.window])
             if full and fams[0][1] >= LOCK_SHARE * len(self.window):
-                self.L = g if same_family(g, fams[0][0]) else fams[0][0]
+                self.L = g if fold_to(g, fams[0][2]) is not None else fams[0][0]
                 self.locked = True
             return self.L
         m = family_ratio(g, self.L)

@@ -290,3 +290,10 @@ def test_decisions_without_evidence_hold_the_lock():
         t += 0.1
         s.decide(t, 30.5, evidence=True)
     assert s.L == 30.5 and s.switches == 0
+
+
+def test_families_do_not_chain_past_x4():
+    fams = R.Supervisor._families([30.0, 60.0, 120.0, 240.0])
+    assert max(f[1] for f in fams) == 3          # 240 is x8 of 30: its own family
+    jitter = R.Supervisor._families([29.4, 30.0, 30.6, 30.9, 31.2])
+    assert len(jitter) == 1                       # +-3% drift stays one family

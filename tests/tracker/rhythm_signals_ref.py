@@ -31,7 +31,7 @@ T_SWITCH = F(4.5) * FPS
 SUP_WIN = 48
 LOCK_SHARE, LOCK_LOSE = F(0.6), F(0.2)
 SUPPORT_TAU = F(8.0) * FPS
-BIN, MAX_BINS = F(2.0), 88
+BIN_FRAMES, MAX_BINS = F(2.0), 88
 COUNT_CEIL_Q8 = 200 * 256
 FREEZE, FREEZE_MAX = F(2.0) * FPS, F(30.0) * FPS
 NOVELTY_EMA, NOVELTY_MARGIN, NOVELTY_CYCLES = F(8.0) * FPS, F(0.3), 2
@@ -141,24 +141,37 @@ def agreement(P, votes) -> float:
     return F(F(a) / F(n)) if n else NAN
 
 
+def fold_to(g, c):
+    best, best_err = F(0), F(1e30)
+    for f in (F(1.0), F(2.0), F(0.5), F(4.0), F(0.25)):
+        v = F(F(g) * f)
+        err = F(abs(F(v / F(c)) - F(1)))
+        if err <= FAMILY_TOL and err < best_err:
+            best, best_err = v, err
+    return best
+
+
 def top_family(gs):
-    reps, counts = [], []
+    cent, reps, counts = [], [], []
     for g in gs:
-        for f in range(len(reps)):
-            if same_family(g, reps[f]):
+        for f in range(len(cent)):
+            v = fold_to(g, cent[f])
+            if v > 0:
+                cent[f] = F(F(F(cent[f] * F(counts[f])) + v) / F(counts[f] + 1))
                 reps[f] = g
                 counts[f] += 1
                 break
         else:
+            cent.append(F(g))
             reps.append(g)
             counts.append(1)
-    if not reps:
-        return 0, F(0)
+    if not cent:
+        return 0, F(0), F(0)
     best = 0
-    for f in range(1, len(reps)):
+    for f in range(1, len(cent)):
         if counts[f] > counts[best]:
             best = f
-    return counts[best], reps[best]
+    return counts[best], reps[best], cent[best]
 
 
 class RhythmSignals:
@@ -239,9 +252,9 @@ class RhythmSignals:
         full = F(oldest) >= span - F(0.15) * FPS
         if not self.locked:
             self.L = g
-            top, rep = top_family(gs)
+            top, rep, cent = top_family(gs)
             if full and F(top) >= LOCK_SHARE * F(len(gs)):
-                self.L = g if same_family(g, rep) else rep
+                self.L = g if fold_to(g, cent) > 0 else rep
                 self.locked = True
                 self.last_support_frame = frame
             return
@@ -254,15 +267,15 @@ class RhythmSignals:
         if agree_l and ratio_one(g, self.L):
             self.L = g
         if full and not self.pending > 0:
-            top, rep = top_family(gs)
-            mine = sum(1 for x in gs if same_family(x, self.L))
-            if not same_family(rep, self.L) and F(top) >= LOCK_SHARE * F(len(gs)) and F(mine) < LOCK_LOSE * F(len(gs)):
+            top, rep, cent = top_family(gs)
+            mine = sum(1 for x in gs if fold_to(x, self.L) > 0)
+            if not fold_to(self.L, cent) > 0 and F(top) >= LOCK_SHARE * F(len(gs)) and F(mine) < LOCK_LOSE * F(len(gs)):
                 self.pending = rep
 
     # --- S3 ---
     @staticmethod
     def _n_bins(period):
-        nb = 4 * int(math.ceil(F(period / (F(4) * BIN))))
+        nb = 4 * int(math.ceil(F(period / (F(4) * BIN_FRAMES))))
         return max(nb, 4)
 
     def _s3_reset(self):
@@ -335,10 +348,12 @@ class RhythmSignals:
             if d >= 2 ** 31:
                 d -= 2 ** 32
             rel = F(F(d) + back)
-            if rel < 0 or rel >= period:
+            half = F(F(period / F(nb)) * F(0.5))
+            if rel < -half or rel >= period - half:
                 continue
             v = float(F(rel / period * F(nb)))   # lroundf: half away from zero
-            b = (int(math.floor(v + 0.5)) if v >= 0 else -int(math.floor(-v + 0.5))) % nb
+            b = int(math.floor(v + 0.5)) if v >= 0 else -int(math.floor(-v + 0.5))
+            b = min(max(b, 0), nb - 1)
             hits[b] = True
             any_hit = True
         if any_hit:

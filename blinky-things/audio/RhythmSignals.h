@@ -45,7 +45,7 @@ public:
     static constexpr int SUP_WIN = 48;                 // S1 window entries (4.8 s of 100 ms decisions)
     static constexpr float LOCK_SHARE = 0.6f, LOCK_LOSE = 0.2f;
     static constexpr float SUPPORT_TAU = 8.0f * FPS;   // lockSupport: exponential average, 8 s
-    static constexpr float BIN = 2.0f;                 // S3: bin width (frames, 32 ms)
+    static constexpr float BIN_FRAMES = 2.0f;                 // S3: bin width (frames, 32 ms)
     static constexpr int MAX_BINS = 88;                // S3: cycles up to 2.8 s (a 4-beat bar from 86 BPM)
     static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
     static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
@@ -235,10 +235,10 @@ private:
         const bool full = (float)oldest >= span - 0.15f * FPS;
         if (!locked_) {
             L_ = g;
-            float rep;
-            int top = topFamily(gs, n, rep);
+            float rep, cent;
+            int top = topFamily(gs, n, rep, cent);
             if (full && top >= LOCK_SHARE * n) {
-                L_ = sameFamily(g, rep) ? g : rep;
+                L_ = foldTo(g, cent) > 0.0f ? g : rep;
                 locked_ = true;
                 lastSupportFrame_ = frame;
             }
@@ -252,34 +252,57 @@ private:
         lastSupportFrame_ = frame;
         if (agreeL && ratioOne(g, L_)) L_ = g;
         if (full && !(pending_ > 0.0f)) {
-            float rep;
-            const int top = topFamily(gs, n, rep);
+            float rep, cent;
+            const int top = topFamily(gs, n, rep, cent);
             int mine = 0;
-            for (int i = 0; i < n; i++) if (sameFamily(gs[i], L_)) mine++;
-            if (!sameFamily(rep, L_) && top >= LOCK_SHARE * n && mine < LOCK_LOSE * n) pending_ = rep;
+            for (int i = 0; i < n; i++) if (foldTo(gs[i], L_) > 0.0f) mine++;
+            if (!(foldTo(L_, cent) > 0.0f) && top >= LOCK_SHARE * n && mine < LOCK_LOSE * n) pending_ = rep;
         }
     }
 
-    // The largest family among gs (first-seen order breaks ties): its size; rep = its latest member.
-    static int topFamily(const float* gs, int n, float& rep) {
-        float reps[SUP_WIN];
+    // g moved by x1, x2 or x4 (either way) to the value nearest c, if within FAMILY_TOL of c; else 0.
+    static float foldTo(float g, float c) {
+        const float fs[5] = {1.0f, 2.0f, 0.5f, 4.0f, 0.25f};
+        float best = 0.0f, bestErr = 1e30f;
+        for (int i = 0; i < 5; i++) {
+            const float v = g * fs[i];
+            const float err = fabsf(v / c - 1.0f);
+            if (err <= FAMILY_TOL && err < bestErr) { best = v; bestErr = err; }
+        }
+        return best;
+    }
+
+    // The largest family among gs (first-seen order breaks ties): its size; rep = its latest member. Each family keeps
+    // a centroid; a value joins if, folded by x1/x2/x4, it is within FAMILY_TOL of it (rhythm_ref._families): jitter
+    // stays one family and x2 steps can't chain one past x4.
+    static int topFamily(const float* gs, int n, float& rep, float& centroid) {
+        float cent[SUP_WIN], reps[SUP_WIN];
         uint8_t counts[SUP_WIN];
         int nf = 0;
         for (int i = 0; i < n; i++) {
             int f = 0;
-            for (; f < nf; f++) if (sameFamily(gs[i], reps[f])) break;
-            if (f == nf) { reps[nf] = gs[i]; counts[nf++] = 1; }
-            else { reps[f] = gs[i]; counts[f]++; }
+            float v = 0.0f;
+            for (; f < nf; f++) {
+                v = foldTo(gs[i], cent[f]);
+                if (v > 0.0f) break;
+            }
+            if (f == nf) { cent[nf] = reps[nf] = gs[i]; counts[nf++] = 1; }
+            else {
+                cent[f] = (cent[f] * counts[f] + v) / (counts[f] + 1);
+                reps[f] = gs[i];
+                counts[f]++;
+            }
         }
         int best = 0;
         for (int f = 1; f < nf; f++) if (counts[f] > counts[best]) best = f;
         rep = nf ? reps[best] : 0.0f;
+        centroid = nf ? cent[best] : 0.0f;
         return nf ? counts[best] : 0;
     }
 
     // --- S3 ---
     static int nBins(float periodF) {
-        const int nb = 4 * (int)ceilf(periodF / (4.0f * BIN));
+        const int nb = 4 * (int)ceilf(periodF / (4.0f * BIN_FRAMES));
         return nb < 4 ? 4 : nb;
     }
 
@@ -346,9 +369,14 @@ private:
         bool any = false;
         for (int k = 0; k < kickCount_; k++) {
             // The kick's time in the cycle: an integer difference first, then the fractional start.
+            // The cycle collects from half a bin before its start to half a bin before its end: a kick just before
+            // the next start is the next cycle's bin 0 (repetition.py cycle_hits).
             const float rel = (float)(int32_t)(kicks_[(kickHead_ + KICK_RING - 1 - k) % KICK_RING] - startFrame) + back;
-            if (rel < 0.0f || rel >= periodF) continue;
-            int b = (int)lroundf(rel / periodF * nb_) % nb_;
+            const float half = periodF / nb_ * 0.5f;
+            if (rel < -half || rel >= periodF - half) continue;
+            int b = (int)lroundf(rel / periodF * nb_);
+            if (b < 0) b = 0;
+            if (b > nb_ - 1) b = nb_ - 1;
             hits[b] = true;
             any = true;
         }
