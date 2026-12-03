@@ -1448,6 +1448,7 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->plpSignalFloor = 0.10f;
         audioCtrl_->plpVarianceSens = 0.0f;
         audioCtrl_->plpDecayRate = 0.2f;
+        audioCtrl_->plpFoldFractional = true;  // plan 4g (runtime only, not persisted)
         // Pulse detection
         audioCtrl_->pulseOnsetFloor = AudioTracker::PULSE_ONSET_FLOOR_DEFAULT;
         audioCtrl_->fluxDelta = FluxOnsetDetector::DELTA_DEFAULT;
