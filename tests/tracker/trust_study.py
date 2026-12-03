@@ -141,12 +141,22 @@ def main() -> int:
               "combined Q: beat it within tracks."]
     choice = max((r for r in ev if r["signal"] in VARIANTS), key=lambda r: (r["T3_tracks_pos_neg"][0], r["T3_auroc"]))
     gates = gate_table(tracks, choice["signal"])
+    # The firmware's own Q (RhythmSignals trust x presence, the harness's beat_trust column): the same comparison
+    # (L7 offline, on the chip's implementation with the maps fitted on all tracks: in-sample).
+    fw_gates = gate_table(tracks, "beat_trust") if any("beat_trust" in w for ws in tracks.values() for w in ws) else []
     lines += ["", f"### The gate: rhythmStrength vs {choice['signal']} at the same open share", "",
               f"| generator | rhythm thr | open share | wrong when open: rhythm | wrong when open: {choice['signal']} | "
               f"right windows missed: rhythm | right windows missed: {choice['signal']} |", "|---|---|---|---|---|---|---|"]
     for g in gates:
         lines.append(f"| {g['generator']} | {g['rhythm_thr']} | {g['rhythm']['open_share']} | {g['rhythm']['wrong_when_open']} | "
                      f"{g[choice['signal']]['wrong_when_open']} | {g['rhythm']['right_missed']} | {g[choice['signal']]['right_missed']} |")
+    if fw_gates:
+        lines += ["", "### The gate on the firmware's Q (beat_trust; maps fitted on all tracks, so in-sample)", "",
+                  "| generator | open share | wrong when open: rhythm | wrong when open: firmware Q | right missed: rhythm | "
+                  "right missed: firmware Q |", "|---|---|---|---|---|---|"]
+        for g in fw_gates:
+            lines.append(f"| {g['generator']} | {g['rhythm']['open_share']} | {g['rhythm']['wrong_when_open']} | "
+                         f"{g['beat_trust']['wrong_when_open']} | {g['rhythm']['right_missed']} | {g['beat_trust']['right_missed']} |")
     # The firmware's maps: each component fitted on all reviewed tracks, compressed to 16 knots.
     allw = [w for ws in tracks.values() for w in ws]
     y = np.array([w["T3"] >= 0.5 if np.isfinite(w["T3"]) else np.nan for w in allw], float)

@@ -105,12 +105,33 @@ static void testLongCycleCounted() {
     CHECK(std::isnan(r.repPred()), "no repPred for them");
 }
 
+static void testTrustFallsAtOnceRisesSlowly() {
+    RhythmSignals r;
+    drive(r, 0, 3000, 30, 30.0f, 30);                 // steady: repPred high, Q up
+    const float high = r.trust();
+    CHECK(!std::isnan(high) && high > 0.3f, "Q on steady kicks %f", high);
+    // the pattern goes flat (peakiness 0 -> the map's floor): Q follows down at once
+    float flat[30];
+    for (float& v : flat) v = 1.0f;
+    r.onPattern(flat, 30);
+    r.onFrame(3000, 0.0f, 0.0f, 0.0f);
+    CHECK(r.trust() <= 0.0001f, "Q after a flat pattern %f", r.trust());
+    // a peaked pattern again: Q rises with a 2 s time constant, not at once
+    float peak[30] = {0};
+    peak[0] = 1.0f;
+    r.onPattern(peak, 30);
+    for (int f = 0; f < 125; f++) r.onFrame(3001 + f, 0.0f, 0.0f, 0.0f);   // 2 s
+    const float target = r.trust();
+    CHECK(target > 0.0f && target < high, "Q 2 s into the rise %f (from 0 toward %f)", target, high);
+}
+
 int main() {
     testUptime();
     testQuietGapCantAlias();
     testRemapAtCeilingKeepsP();
     testOffLockReportsNan();
     testLongCycleCounted();
+    testTrustFallsAtOnceRisesSlowly();
     if (failures) {
         std::printf("%d RhythmSignals check(s) failed\n", failures);
         return 1;

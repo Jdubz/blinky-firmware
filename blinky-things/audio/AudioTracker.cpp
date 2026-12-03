@@ -1150,8 +1150,29 @@ void AudioTracker::addBassSample(float bassEnergy) {
     if (bassCount_ < BASS_BUFFER_SIZE) bassCount_++;
 }
 
+float AudioTracker::trustToGate(float q) {
+    // Q onto the rhythmStrength scale the generators' thresholds use, monotone and piecewise linear through the
+    // points where each threshold opens the same share of windows on the reviews (tests/tracker/trust_study.py):
+    // Water 0.3 <-> Q 0.051, Fire 0.5 <-> Q 0.462.
+    static const float QX[4] = {0.0f, 0.051f, 0.462f, 1.0f};
+    static const float GY[4] = {0.0f, 0.3f, 0.5f, 1.0f};
+    if (!(q > 0.0f)) return 0.0f;
+    if (q >= 1.0f) return 1.0f;
+    int i = 0;
+    while (i < 2 && q > QX[i + 1]) i++;
+    return GY[i] + (q - QX[i]) * (GY[i + 1] - GY[i]) / (QX[i + 1] - QX[i]);
+}
+
 void AudioTracker::signalsCycle(float period) {
     if (!rhythmSignalsEnabled) return;
+    // Fold peakiness of the pattern the coming cycle is predicted with (at the cycle start: plan 4a found it a
+    // better trust input there than at each analysis).
+    if (plpPatternLen_ > 0) {
+        rhythmSignals_.onPattern(plpPattern_, plpPatternLen_);
+#ifdef BLINKY_HOST_HARNESS
+        if (signalsTraceHook_) signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, plpPatternLen_, rhythmSignals_);
+#endif
+    }
     // The cycle began where the phase crossed 0: phase x period frames before this frame's end.
     const float back = plpPhase_ * period;
     rhythmSignals_.onCycle(signalFrame_, back, period);
@@ -1346,12 +1367,6 @@ void AudioTracker::updatePlpAnalysis() {
             for (int j = 0; j < patLen; j++) plpPattern_[j] = 0.0f;
         }
         plpPatternLen_ = patLen;
-        if (rhythmSignalsEnabled) {
-            rhythmSignals_.onPattern(plpPattern_, patLen);
-#ifdef BLINKY_HOST_HARNESS
-            if (signalsTraceHook_) signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, patLen, rhythmSignals_);
-#endif
-        }
 
         // Cross-correlation with the source-2 fold (mic level since #155, not
         // the NN) for pattern validation. High agreement = the flux pattern
@@ -1835,6 +1850,13 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
     // Driven by ACF periodicity strength, present only while hits are.
     control_.rhythmStrength = periodicityStrength_ * rhythmPresence;
 
+    // --- Beat trust and the beat gate (plan 4a) ---
+    {
+        const float q = rhythmSignalsEnabled ? rhythmSignals_.trust() : NAN;
+        control_.beatTrust = (isnan(q) ? 0.0f : q) * rhythmPresence;
+        control_.beatGate = beatGateTrust ? trustToGate(control_.beatTrust) : control_.rhythmStrength;
+    }
+
     // --- Onset Density ---
     // Detected onsets per second (counted in processFrame). It used to count
     // rising edges of the pulse envelope through 0.1, which dense hits keep
@@ -1859,5 +1881,7 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
         control_.onset         = clampf(control_.onset         * audioAmp, 0.0f, 1.0f);
         control_.plpPulse      = clampf(control_.plpPulse      * audioAmp, 0.0f, 1.0f);
         control_.rhythmStrength= clampf(control_.rhythmStrength* audioAmp, 0.0f, 1.0f);
+        control_.beatTrust     = clampf(control_.beatTrust     * audioAmp, 0.0f, 1.0f);
+        control_.beatGate      = clampf(control_.beatGate      * audioAmp, 0.0f, 1.0f);
     }
 }

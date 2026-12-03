@@ -47,7 +47,7 @@ NULL_DRAWS = 20
 
 ROW_SIGNALS = ["plp_conf", "rhythm", "periodicity", "acf_peak", "reliability", "nn_agree"]  # beatStability retired (phase 1)
 # The firmware's coupled-rhythm signals (plan phase 3), when the harness writes them.
-FW_SIGNALS = ["lock_support", "agree", "agree_lock", "rep_pred", "rep_n", "fw_peakiness"]
+FW_SIGNALS = ["lock_support", "agree", "agree_lock", "rep_pred", "rep_n", "fw_peakiness", "beat_trust"]
 SIGNALS = ROW_SIGNALS + ["presence", "slot_active", "peakiness"]
 
 

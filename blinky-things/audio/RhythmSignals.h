@@ -51,6 +51,11 @@ public:
     static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
     static constexpr float NOVELTY_EMA = 8.0f * FPS, NOVELTY_MARGIN = 0.3f;
     static constexpr int NOVELTY_CYCLES = 2;
+    // Trust Q (plan 4a, 4.11): monotone maps from fold peakiness (at the cycle start) and S3's repPred to
+    // P(the next cycle's kicks are predicted), fitted on the owner's reviews (tests/tracker/trust_study.py, all
+    // tracks, 16 knots); Q = the min of the available maps, falling at once and rising with a 2 s time constant.
+    static constexpr int TRUST_KNOTS = 16;    // the maps' tables live in updateTrustTarget() (function-local)
+    static constexpr float TRUST_RISE = 0.00796808f;   // 1 - exp(-1 / (2 s x 62.5 fps)) per frame
 
     // --- outputs (reported) ---
     float lockPeriod() const { return L_; }
@@ -61,6 +66,7 @@ public:
     float repPred() const { return repPred_; }      // last scored cycle's predictability (nan when not scored)
     float repN() const { return repN_; }
     float peakiness() const { return peakiness_; }
+    float trust() const { return trust_; }           // Q (nan until the first map is available)
     uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (logged once)
     uint32_t lastKickFrame() const { return kickCount_ ? kicks_[(kickHead_ + KICK_RING - 1) % KICK_RING] : 0; }
@@ -80,6 +86,11 @@ public:
             kickTotal_++;
         }
         if (kick || high) push(merged_, MERGED_RING, mergedHead_, mergedCount_, frame);  // one entry per frame
+        // Q falls to its target at once and rises toward it with a 2 s time constant.
+        if (!isnan(trustTarget_)) {
+            if (isnan(trust_) || trustTarget_ <= trust_) trust_ = trustTarget_;
+            else trust_ += TRUST_RISE * (trustTarget_ - trust_);
+        }
     }
 
     // g: today's period (frames; <= 0 = no candidate). srcLag/srcStr: each source's best beat lag from pass 1.
@@ -105,6 +116,7 @@ public:
             switches_++;
         }
         if (havePrev_) scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_);
+        updateTrustTarget();
         havePrev_ = true;
         prevFrame_ = frame;
         prevBack_ = back;
@@ -121,6 +133,7 @@ public:
             sum += p[i];
         }
         peakiness_ = (mx <= 0.0f || mn == mx) ? 0.0f : (mx - sum / n) / mx;
+        updateTrustTarget();
     }
 
     static bool sameFamily(float a, float b) {
@@ -453,6 +466,31 @@ private:
 
     float p(int i) const { return (alpha_[i] / 256.0f + 0.5f) / ((alpha_[i] + beta_[i]) / 256.0f + 1.0f); }
 
+    // The last knot at or below x (the first knot below it); nan in, nan out.
+    static float lut(const float* xs, const float* ys, float x) {
+        if (isnan(x)) return NAN;
+        int i = 0;
+        while (i + 1 < TRUST_KNOTS && xs[i + 1] <= x) i++;
+        return ys[i];
+    }
+
+    void updateTrustTarget() {
+        // Fitted on the owner's reviews (tests/tracker/trust_study.py, all tracks, 16 knots: x, P(T3 ok)).
+        static const float PEAK_X[TRUST_KNOTS] = {0.5191f, 0.6859f, 0.728f, 0.7692f, 0.8197f, 0.8429f, 0.8604f, 0.8714f,
+                                                  0.8808f, 0.8888f, 0.8957f, 0.905f, 0.9175f, 0.9249f, 0.9284f, 0.9728f};
+        static const float PEAK_Y[TRUST_KNOTS] = {0.0f, 0.0f, 0.0f, 0.0167f, 0.0217f, 0.0972f, 0.2222f, 0.4732f,
+                                                  0.5472f, 0.5842f, 0.5842f, 0.5842f, 0.6538f, 0.8273f, 0.8273f, 0.8273f};
+        static const float REP_X[TRUST_KNOTS] = {-1.2559f, -0.3169f, -0.0446f, 0.0612f, 0.1428f, 0.1952f, 0.2441f, 0.3035f,
+                                                 0.3459f, 0.4013f, 0.4633f, 0.5274f, 0.6056f, 0.7196f, 0.8074f, 0.9526f};
+        static const float REP_Y[TRUST_KNOTS] = {0.0f, 0.0667f, 0.0727f, 0.1356f, 0.1356f, 0.2574f, 0.3269f, 0.3805f,
+                                                 0.3805f, 0.5f, 0.6693f, 0.6693f, 0.6892f, 0.9048f, 0.9524f, 1.0f};
+        const float a = lut(PEAK_X, PEAK_Y, peakiness_);
+        const float b = lut(REP_X, REP_Y, repPred_);
+        if (isnan(a)) trustTarget_ = b;
+        else if (isnan(b)) trustTarget_ = a;
+        else trustTarget_ = a < b ? a : b;
+    }
+
     // pickers and events
     Picker<16> presence_;            // needs PRESENCE_AVG + 1 = 13
     Picker<8> kickPick_, highPick_;   // need PRE_AVG + 1 = 7
@@ -487,6 +525,7 @@ private:
     uint32_t prevFrame_ = 0;
     float prevBack_ = 0.0f, prevPeriod_ = 0.0f, prevLock_ = 0.0f;
     uint32_t s3SkippedLong_ = 0;
-    // peakiness
+    // peakiness and trust
     float peakiness_ = NAN;
+    float trustTarget_ = NAN, trust_ = NAN;
 };
