@@ -64,13 +64,34 @@ def run(sup, seq, boundaries_every=0.5, dt=0.1, **kw):
 def test_constant_period_locks_without_switches():
     s = R.Supervisor()
     out = run(s, [30.0] * 200)
-    assert set(out) == {30.0} and s.switches == 0
+    assert set(out) == {30.0} and s.switches == 0 and s.locked
+
+
+def test_first_lock_waits_for_a_dominant_family():
+    """No lock on the first decision: a family must hold LOCK_SHARE of a full window."""
+    s = R.Supervisor(t_switch=4.5)
+    run(s, [30.0, 45.0] * 30)            # 6 s split evenly: nothing dominates
+    assert not s.locked
+    run(s, [45.0] * 60)
+    assert s.locked and R.same_family(s.L, 45.0)
+
+
+def test_wrong_first_lock_recovers_under_flipping():
+    """The phase 2 failure: raw decisions flipping among families. The family that holds most of the window
+    takes over a wrong lock once the lock's family has nearly vanished."""
+    rng = np.random.default_rng(5)
+    s = R.Supervisor(t_switch=4.5)
+    run(s, [45.0] * 60)                  # locks 45 (wrong)
+    seq = [30.0 if rng.random() < 0.75 else (60.0 if rng.random() < 0.5 else 22.0) for _ in range(150)]
+    run(s, seq)                          # 75% x1 of 30, the rest x2 (in family) or 22 (another family)
+    assert R.same_family(s.L, 30.0) and s.switches == 1
 
 
 def test_multiples_are_held_not_switched():
     s = R.Supervisor()
     out = run(s, [30.0, 60.0, 30.0, 120.0] * 50)
-    assert set(out) == {30.0} and s.switches == 0 and s.lock_support() == 1.0
+    after = out[60:]                     # once locked, one value is held whichever multiple g shows
+    assert s.locked and len(set(after)) == 1 and s.switches == 0 and s.lock_support() == 1.0
 
 
 def test_jitter_is_tracked():
@@ -83,13 +104,13 @@ def test_jitter_is_tracked():
 
 def test_short_disagreement_does_not_switch():
     s = R.Supervisor(t_switch=4.5)
-    run(s, [30.0] * 20 + [45.0] * 44 + [30.0] * 50)  # 4.4 s of 1.5x
+    run(s, [30.0] * 50 + [45.0] * 30 + [30.0] * 50)  # 3 s of 1.5x: the lock's family keeps over LOCK_LOSE
     assert s.switches == 0 and s.L == 30.0
 
 
 def test_held_disagreement_switches_at_a_boundary_not_before():
     s = R.Supervisor(t_switch=4.5)
-    seq = [30.0] * 20 + [45.0] * 100
+    seq = [30.0] * 50 + [45.0] * 100
     t, nb, switched_at = 0.0, 0.7, None
     for g in seq:
         t += 0.1
@@ -99,46 +120,51 @@ def test_held_disagreement_switches_at_a_boundary_not_before():
             nb += 0.7
         s.decide(t, g)
     assert s.switches == 1 and s.L == 45.0
-    assert switched_at is not None and switched_at >= 2.0 + 4.5 - 1e-9
-    assert switched_at < 2.0 + 4.5 + 0.7 + 1e-9  # the first boundary after T_switch
+    # 45 takes over when 30 falls below LOCK_LOSE of the 4.5 s window (about 3.6 s after the change at 5.0 s),
+    # and applies at the next 0.7 s boundary.
+    assert switched_at is not None and 5.0 + 0.8 * 4.5 - 0.2 <= switched_at <= 5.0 + 4.5 + 0.7
+    assert abs(switched_at / 0.7 - round(switched_at / 0.7)) < 1e-6
 
 
 def test_reopen_halves_t_switch_and_needs_it():
     fast, slow = R.Supervisor(t_switch=4.5), R.Supervisor(t_switch=4.5)
-    seq = [30.0] * 20 + [45.0] * 30  # 3 s of 1.5x
+    seq = [30.0] * 50 + [45.0] * 30  # 3 s of 1.5x: enough for the halved window, not the full one
     run(fast, seq, reopen=True)
     run(slow, seq, reopen=False)
     assert fast.switches == 1 and slow.switches == 0
 
 
-def test_stably_wrong_lock_follows_the_vote():
+def test_votes_do_not_move_the_lock():
+    """The vote takeover was removed (it ping-ponged against the decisions; mixed on the reviews): a stably
+    wrong lock is flagged by S2's agreement, not acted on."""
     s = R.Supervisor(t_switch=4.5)
-    run(s, [45.0] * 100, vote=30.0)  # the decision is stably 1.5x, the votes say 30
-    assert s.switches == 1 and R.same_family(s.L, 30.0)
+    run(s, [45.0] * 150, vote=30.0)
+    assert R.same_family(s.L, 45.0) and s.switches == 0
+    assert R.agreement(s.L, [30.0, 30.0, 30.0]) == 0.0
 
 
 @pytest.mark.parametrize("mutant", ["x2_is_other_family", "switch_mid_cycle"])
 def test_mutants_fail(mutant):
     if mutant == "x2_is_other_family":
         class M(R.Supervisor):
-            def decide(self, t, g, reopen=False, vote=None):
+            def decide(self, t, g, reopen=False, vote=None, evidence=True):
                 orig = R.FAMILY
                 R.FAMILY = (1.0,)
                 try:
-                    return super().decide(t, g, reopen, vote)
+                    return super().decide(t, g, reopen, vote, evidence)
                 finally:
                     R.FAMILY = orig
         s = M()
         run(s, [30.0, 60.0] * 100)
-        assert s.lock_support() < 1.0  # the alternating test (lock_support == 1) would catch it
+        assert not (s.locked and s.lock_support() == 1.0)  # the multiples test would catch it
     else:
         class M(R.Supervisor):
-            def decide(self, t, g, reopen=False, vote=None):
-                out = super().decide(t, g, reopen, vote)
+            def decide(self, t, g, reopen=False, vote=None, evidence=True):
+                out = super().decide(t, g, reopen, vote, evidence)
                 self.boundary()  # applies at once
                 return out
         s = M(t_switch=4.5)
-        seq = [30.0] * 20 + [45.0] * 100
+        seq = [30.0] * 50 + [45.0] * 100
         t, first = 0.0, None
         for g in seq:
             t += 0.1

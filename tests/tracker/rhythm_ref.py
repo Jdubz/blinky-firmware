@@ -74,58 +74,88 @@ def same_family(a: float, b: float, tol: float = FAMILY_TOL) -> bool:
 # --- 4.5 S1 period supervisor -------------------------------------------------------------------------
 
 
+LOCK_SHARE = 0.6        # a family holding this share of the window's decisions may lock or take over
+LOCK_LOSE = 0.2         # ... once the locked family has fallen below this share
+
+
 @dataclass
 class Supervisor:
+    """S1. Today's decision is the memoryless general estimate g (one every 100 ms). The lock L changes family
+    only when, over the last T_switch seconds of decisions with evidence, another family holds LOCK_SHARE and L's
+    family has fallen below LOCK_LOSE; the switch applies at the next cycle boundary. Within L's family L tracks
+    g (ratio 1) or holds (ratio 2, 4). Until the first lock, L follows g.
+
+    Davies & Plumbley's rule (switch when the new period is outside the lock's band and consistent for 3 frames)
+    was written for 1.5 s decisions. Ours come every 100 ms and flip family 8-89 times a minute on the reviews
+    (phase 2), so a consecutive streak almost never survives T_switch and a wrong first lock stays stuck: the
+    share over the window is the same rule, robust to that flipping."""
+
     t_switch: float = 4.5
     t_support: float = 8.0
     L: float | None = None
-    challenger: float | None = None
-    ch_since: float = 0.0
-    vote_challenger: float | None = None
-    vote_since: float = 0.0
+    locked: bool = False
     pending: float | None = None
     switches: int = 0
-    history: deque = field(default_factory=deque)   # (t, agrees with L)
+    window: deque = field(default_factory=deque)    # (t, g) with evidence, over the last T_switch
+    history: deque = field(default_factory=deque)   # (t, agrees with L), over the last T_support
+    votes: deque = field(default_factory=deque)     # (t, vote), over the last T_switch
+
+    @staticmethod
+    def _families(gs: list[float]) -> list[tuple[float, int]]:
+        """(representative, count) per family, largest first; the representative is the latest member."""
+        out: list[list] = []
+        for g in gs:
+            for f in out:
+                if same_family(g, f[0]):
+                    f[0], f[1] = g, f[1] + 1
+                    break
+            else:
+                out.append([g, 1])
+        return sorted(((f[0], f[1]) for f in out), key=lambda x: -x[1])
+
+    def _takeover(self, items: list[float]) -> float | None:
+        if not items:
+            return None
+        fams = self._families(items)
+        top, n = fams[0]
+        mine = sum(c for r, c in fams if self.L is not None and same_family(r, self.L))
+        if not same_family(top, self.L) and n >= LOCK_SHARE * len(items) and mine < LOCK_LOSE * len(items):
+            return top
+        return None
 
     def decide(self, t: float, g: float | None, reopen: bool = False, vote: float | None = None,
                evidence: bool = True) -> float | None:
         """One decision. g: today's period (None = no candidate). reopen: repetition collapsed with events
-        present (halves T_switch). vote: the agreement majority's period, if any (the stably-wrong rule).
-        evidence: kick events in the last 2 s. A decision without evidence (a silent ACF window) neither
-        tracks nor counts toward a challenger: the lock holds through breakdowns (phase 2, A3)."""
-        if g is None or not g > 0:
+        present (halves T_switch). vote: recorded only. A vote takeover (the stably-wrong rule) ping-ponged
+        against the decisions and was mixed on the reviews (phase 2: reggaeton fixed, trap broken), so a stably
+        wrong lock is flagged by S2's agreement, not acted on. evidence: kick events in the last 2 s; a decision
+        without them (a silent ACF window) is ignored, so the lock holds through breakdowns (phase 2, A3)."""
+        span = self.t_switch / 2 if reopen else self.t_switch
+        if g is None or not g > 0 or not evidence:
             return self.L
-        if self.L is not None and not evidence:
-            self.challenger = self.vote_challenger = None
-            return self.L
-        if self.L is None:
+        self.window.append((t, g))
+        while self.window and self.window[0][0] < t - span:
+            self.window.popleft()
+        if vote is not None and vote > 0:
+            self.votes.append((t, vote))
+        while self.votes and self.votes[0][0] < t - span:
+            self.votes.popleft()
+        full = t - self.window[0][0] >= span - 0.15
+        if not self.locked:
             self.L = g
+            fams = self._families([x for _, x in self.window])
+            if full and fams[0][1] >= LOCK_SHARE * len(self.window):
+                self.L = g if same_family(g, fams[0][0]) else fams[0][0]
+                self.locked = True
             return self.L
-        need = self.t_switch / 2 if reopen else self.t_switch
         m = family_ratio(g, self.L)
         self.history.append((t, m is not None))
         while self.history and self.history[0][0] < t - self.t_support:
             self.history.popleft()
-        if m is not None:
-            if m == 1.0:
-                self.L = g                      # track the tempo within the family
-            self.challenger = None
-        else:
-            if self.challenger is None or not same_family(g, self.challenger):
-                self.challenger, self.ch_since = g, t
-            else:
-                self.challenger = g
-            if t - self.ch_since >= need:
-                self.pending = self.challenger
-        if vote is not None and vote > 0 and not same_family(vote, self.L):
-            if self.vote_challenger is None or not same_family(vote, self.vote_challenger):
-                self.vote_challenger, self.vote_since = vote, t
-            else:
-                self.vote_challenger = vote
-            if t - self.vote_since >= need and self.pending is None:
-                self.pending = self.vote_challenger
-        else:
-            self.vote_challenger = None
+        if m == 1.0:
+            self.L = g                      # track the tempo within the family
+        if full and self.pending is None:
+            self.pending = self._takeover([x for _, x in self.window])
         return self.L
 
     def boundary(self) -> bool:
@@ -133,7 +163,6 @@ class Supervisor:
         if self.pending is None:
             return False
         self.L, self.pending = self.pending, None
-        self.challenger = self.vote_challenger = None
         self.switches += 1
         return True
 

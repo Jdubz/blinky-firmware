@@ -173,7 +173,7 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         s5.append((float(e), sync.s, sync.d_ms, d))
 
     # S1 + S2 over the decisions; cycle boundaries are the tracker's wraps
-    sup, sup_v = RR.Supervisor(), RR.Supervisor()
+    sup = RR.Supervisor()
     dec = []
     wrap_t = starts
     wi = 0
@@ -182,7 +182,6 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         t = float(d["apply_frame"]) / RR.FPS
         while wi < len(wrap_t) and wrap_t[wi] <= t:
             sup.boundary()
-            sup_v.boundary()
             wi += 1
         g = float(d["new_period_f"]) if int(d["new_valid"]) == 1 else None
         votes = [float(d[f"src{s}_lag"]) if float(d[f"src{s}_r"]) > 0.05 else None for s in range(3)]
@@ -193,8 +192,7 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         events_now = bool(((ek > t - 2.0) & (ek <= t)).any())
         reopen = events_now and len(recent) == REOPEN_CYCLES and max(recent) < 0.0
         L = sup.decide(t, g, reopen=reopen, evidence=events_now)
-        Lv = sup_v.decide(t, g, reopen=reopen, vote=RR.majority(votes) if events_now else None, evidence=events_now)
-        dec.append({"t": t, "g": g, "L": L, "Lv": Lv, "agree": RR.agreement(g, votes),
+        dec.append({"t": t, "g": g, "L": L, "agree": RR.agreement(g, votes),
                     "lock_support": sup.lock_support(), "votes": votes})
     dec_t = np.array([d["t"] for d in dec])
     def lock_of(t):  # noqa: E306
@@ -203,7 +201,7 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
     s3_raw = s3
     s3 = section_memory(cyc, ek, t_half, lock_of=lock_of)
     return {"ek": ek, "eh": eh, "cycles": cyc, "s3": s3, "s3_raw": s3_raw, "s5": s5, "dec": dec,
-            "switches": sup.switches, "switches_v": sup_v.switches}
+            "switches": sup.switches}
 
 
 def flips_per_min(periods: list[float | None], t: list[float]) -> float:
@@ -230,8 +228,7 @@ def t1_of(dec_t: np.ndarray, dec_L: list, row_t: np.ndarray, beat_s: float) -> n
     return ok
 
 
-def window_means(wins: list[dict], sig: dict, lag: float, row_t: np.ndarray, t1_sup: np.ndarray,
-                 t1_supv: np.ndarray) -> None:
+def window_means(wins: list[dict], sig: dict, lag: float, row_t: np.ndarray, t1_sup: np.ndarray) -> None:
     """Add each new signal's mean (and the supervised T1s) to the phase-1 windows, on their clock (audio - lag)."""
     dt = np.array([d["t"] for d in sig["dec"]]) - lag
     st = np.array([x["t"] for x in sig["s3"]]) - lag
@@ -253,7 +250,6 @@ def window_means(wins: list[dict], sig: dict, lag: float, row_t: np.ndarray, t1_
         w["peakiness"] = mean_in(st, [RR.peakiness(c[3]) for c in sig["cycles"]], w0, w1)
         rm = (tl >= w0) & (tl < w1)
         w["T1_sup"] = float(t1_sup[rm].mean()) if rm.any() else float("nan")
-        w["T1_supv"] = float(t1_supv[rm].mean()) if rm.any() else float("nan")
 
 
 # --- per track -------------------------------------------------------------------------------------------
@@ -300,16 +296,14 @@ def study_track(tr: dict, delta_k: float) -> dict:
     row_t = rows["t_ms"] / 1000.0
     dec_t = np.array([d["t"] for d in sig["dec"]])
     t1_sup = t1_of(dec_t, [d["L"] for d in sig["dec"]], row_t, tr["beat_s"])
-    t1_supv = t1_of(dec_t, [d["Lv"] for d in sig["dec"]], row_t, tr["beat_s"])
-    window_means(wins, sig, tr["lag"], row_t, t1_sup, t1_supv)
+    window_means(wins, sig, tr["lag"], row_t, t1_sup)
     for w, w3 in zip(wins, wins_s3):
         w["T3_s3"] = w3["T3"]
     mean = lambda k: round(float(np.nanmean([w[k] for w in wins])), 3)  # noqa: E731
     return {"track": tr["stem"], "delta_k": delta_k, "events": event_score(sig["ek"], tr["kicks"]),
             "flips_raw": round(flips_per_min([d["g"] for d in sig["dec"]], list(dec_t)), 2),
             "switches_sup": round(sig["switches"] / max(1e-9, (dec_t[-1] - dec_t[0]) / 60), 2),
-            "switches_supv": round(sig["switches_v"] / max(1e-9, (dec_t[-1] - dec_t[0]) / 60), 2),
-            "T1": mean("T1"), "T1_sup": mean("T1_sup"), "T1_supv": mean("T1_supv"),
+            "T1": mean("T1"), "T1_sup": mean("T1_sup"),
             "T3": mean("T3"), "T3_s3": mean("T3_s3"), "dphase_ms": mean("dphase_ms"), "windows": wins}
 
 
@@ -325,11 +319,10 @@ def report(rows: list[dict], sig_eval: list[dict]) -> str:
         e = r["events"]
         L.append(f"| {r['track']} | {r['delta_k']} | {e['recall']} | {e['precision']} | {e['f']} | {e['latency_ms']} |")
     L += ["", "### S1: period supervisor", "",
-          "| track | flips/min raw | switches/min S1 | switches/min S1+votes | T1 raw | T1 S1 | T1 S1+votes |",
-          "|---|---|---|---|---|---|---|"]
+          "| track | flips/min raw | switches/min S1 | T1 raw | T1 S1 |",
+          "|---|---|---|---|---|"]
     for r in rows:
-        L.append(f"| {r['track']} | {r['flips_raw']} | {r['switches_sup']} | {r['switches_supv']} | {f3(r['T1'])} | "
-                 f"{f3(r['T1_sup'])} | {f3(r['T1_supv'])} |")
+        L.append(f"| {r['track']} | {r['flips_raw']} | {r['switches_sup']} | {f3(r['T1'])} | {f3(r['T1_sup'])} |")
     L += ["", "### S3 vs the fold: next-cycle kick prediction (T3), and S5's dPhaseMs", "",
           "| track | T3 fold | T3 S3 bins | dPhaseMs |", "|---|---|---|---|"]
     for r in rows:
@@ -397,7 +390,7 @@ def main() -> int:
     for tr in tracks:
         rows.append(study_track(tr, deltas[tr["stem"]]))
         r = rows[-1]
-        print(f"{r['track']:28s} events F {r['events']['f']}  T1 {r['T1']} -> {r['T1_sup']} / {r['T1_supv']}  "
+        print(f"{r['track']:28s} events F {r['events']['f']}  T1 {r['T1']} -> {r['T1_sup']}  "
               f"T3 {r['T3']} vs S3 {r['T3_s3']}", flush=True)
     sig_eval = C.evaluate(rows, NEW_SIGNALS + ["plp_conf"])
     text = report(rows, sig_eval)
