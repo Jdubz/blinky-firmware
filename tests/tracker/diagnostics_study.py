@@ -30,7 +30,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
 from drum_errors_study import drum_hits, edges, match, reviewed  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
-from blinky_scoring import adtof_refine as R  # noqa: E402
 from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels, score_drums  # noqa: E402
 
 PEAK_SEARCH_S = 0.100
@@ -88,6 +87,7 @@ def summary(wins: list[dict]) -> dict:
 
 
 def mode_offset(stem, exe, fps, ffmpeg, tmpd) -> dict:
+    from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
     labels = labels_for(stem)
     rows, pats, frames = load(stem, exe, fps, ffmpeg, tmpd, [], "base")
     end, det, lag, kicks, snares, _ = aligned(rows, labels)
@@ -104,6 +104,7 @@ def mode_offset(stem, exe, fps, ffmpeg, tmpd) -> dict:
 
 
 def mode_oracle(stem, exe, fps, ffmpeg, tmpd) -> dict:
+    from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
     labels = labels_for(stem)
     rows, pats, frames = load(stem, exe, fps, ffmpeg, tmpd, [], "base")
     end, det, lag, kicks, snares, _ = aligned(rows, labels)
@@ -124,6 +125,7 @@ def mode_oracle(stem, exe, fps, ffmpeg, tmpd) -> dict:
 
 
 def mode_bias(stem, exe, fps, ffmpeg, tmpd) -> dict:
+    from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
     labels = labels_for(stem)
     rows_on, pats_on, _ = load(stem, exe, fps, ffmpeg, tmpd, [], "on")
     end, det_on, lag, kicks, snares, _ = aligned(rows_on, labels)
