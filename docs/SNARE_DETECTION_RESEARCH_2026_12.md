@@ -17,7 +17,7 @@ Numbers are copied as printed. Where a paper shows per-class results only in a f
 
 ## 0. The answer in brief
 
-- **Yes, detect snares separately, as a reported-only signal, but do not track snare repetition on the chip until an offline reference has shown its snare events give the human snare pattern on the reviews.**
+- **Yes, detect snares separately, as a reported-only signal, and track snare repetition from those events too, built offline first and measured against the human snare pattern on the reviews** (no pass mark: the owner, §6).
 - **Detect, then classify, on an un-biased candidate stream.** The candidates come from the un-biased SuperFlux picker the chip already runs (`RhythmSignals`, the music-present gate, plan §4.4). Each one gets a "snare-role" score from about 10 cheap timbre features, normalised against the track, with weights fixed offline on the reviews. The pattern never enters the score. Slot occupancy is counted from those timbre-only events, and the pattern-break flag is applied downstream of the counts and never feeds them. That keeps R3.
 - **What the literature says works best for snares in electronic music:** anchored per-track adaptation and per-track context, not a better fixed model. Snares are the weakest of the three main drums everywhere (§1). The large published gains came from per-track examples: Yoshii 2004 snare F 0.74 → 0.88; Sandvold 2004 snare accuracy 70.9% → 93.1%; Wang 2020 few-shot on RBMA13 0.47 → 0.56. Each was anchored by a seed or by human-checked examples. Unanchored self-adaptation lost (Gillet & Richard 2005: 84.0% → 74.3%).
 - **Judge it on the pattern as well as on the hits.** Per-hit snare F on the chip will very likely sit below ADTOF's (mean 0.716 on the 11 reviews), which is itself a large offline network. Pattern tracking needs the snare *slots*, not every hit. The corpus's pattern-break rule recovered the snare pattern from ADTOF's imperfect snares (precision about 0.75) on 13 of 18 tracks.
@@ -187,7 +187,7 @@ snare events (s ≥ τ, timbre only) ──► slot occupancy per 16th of the lo
 
 Detection is the only thing missing, and the chip already has the un-biased candidates and most of the features.
 
-**Should it track snare repetition?** Not yet. Only after the offline reference shows that its timbre-only snare events reproduce the human snare *pattern* on the reviews (stage A gates, §5). Influence on anything stays the owner's call (R1).
+**Should it track snare repetition?** Yes, reported only, after the offline reference: how well its timbre-only snare events reproduce the human snare *pattern* on the reviews is measured and reported (§5), not used as a gate (owner, §6). Influence on anything stays the owner's call (R1).
 
 **The un-biased stream:** candidates from the un-biased SuperFlux picker, the timbre score with fixed weights, a fixed threshold, no pattern input (§3).
 
@@ -241,12 +241,11 @@ Offline work runs in CI (`tracker-study.yml`) or on the Spark, never on the test
 
 **Stage A: offline reference, timbre only** (Python on the harness's `--frame-features` dump plus un-biased candidate times; no firmware change).
 1. **Coverage ceiling:** the share of human snares with an un-biased candidate within ±50 ms, per track. If it is low on a track, no classifier fixes it; that is a detection problem (as trap's and dubstep's kicks are).
-2. **Single features:** within-track AUROC of each §2 feature, real snares against every other candidate (kicks, hats, other), and the sign per track. Keep features with the same sign on ≥ 9 of 11 tracks (the plan's vote bar).
+2. **Single features:** within-track AUROC of each §2 feature, real snares against every other candidate (kicks, hats, other), and the sign per track. Report each feature's sign consistency across tracks. The score uses every feature, its weights fitted leave one track out (owner: as many features as possible; none is a gate).
 3. **The score:** logistic, leave one track out, features and τ chosen inside each fold. Report per-track snare P/R/F, the high-band events' P/R/F beside it, and ADTOF's for context.
 4. **The pattern:** occupancy maps from the score's events against the human maps (top slot, L1) per track, on the human grid and then on S1's lock.
 5. **Decides:**
-   - **Go to B** if the occupancy top slot matches the human one on ≥ 9 of 11 tracks, and snare F beats the high-band events on every track.
-   - The F level itself is reported, not gated. The use is the pattern, and phase 0 says even perfect labels top out near 0.7 `repPred`.
+   - **No pass mark** (owner, §6): the occupancy match (top slot, L1) and snare F against the high-band events, per track, choose the features and the next step. The use is the pattern, and phase 0 says even perfect labels top out near 0.7 `repPred`.
 
 **Stage B: tests for the reference** (the plan's §3 layers).
 - **L1 known-answer:** a step in each feature on synthetic spectra; normalisation converges; τ crossing.
@@ -279,14 +278,12 @@ Offline work runs in CI (`tracker-study.yml`) or on the Spark, never on the test
 
 ---
 
-## 6. Open questions for the owner
+## 6. The owner's answers (2026-12-03)
 
-1. **Role or sound?** Is a clap or rim that does not sit in the snare's role (off-beat percussion, a clap loop) a snare? The reviews call off-pattern hits false, which only position can decide. This doc assumes role.
-2. **Stage A's gate:** is "the human snare pattern on ≥ 9 of 11 tracks" the right bar for going on, with hit F reported but not gated?
-3. **The occupancy form on the chip:** a 32-slot table (128 B) or a second S3 instance (~550 B)?
-4. **Is a snare score worth carrying on the nRF52840 at all,** or only on the ESP32-S3, where HPSS or a small per-candidate network could also be tried?
-
----
+1. **Role, not sound.** A clap or rim that doesn't play the snare's role is not a snare. Guidance, not a rule to codify: in dance music the important snare almost always falls on beat 3, and some genres add snare hits for syncopation. Occupancy is still measured per track, never assumed.
+2. **No bar.** No stage has a pass mark: do the best we can, without getting stuck on any one feature. The measurements in §5 choose what to keep and what to try next; they don't decide whether to go on.
+3. **The occupancy form:** whichever performs best, if it fits. Both are measured offline on the reviews: the 32-slot table against a second S3 instance.
+4. **Both chips, as many features as possible.** Every feature goes on both chips. Only if the nRF52840 really can't fit them, measure each feature's impact and decide which ones the nRF keeps.
 
 ## Sources
 
