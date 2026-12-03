@@ -1,6 +1,8 @@
-# Coupled rhythm estimators: the plan (2026-12-02)
+# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03)
 
 **Owner direction (2026-12-02):** we over-estimate how reliable tempo, phase and pattern detection are. These estimators should assist and correct each other; none is independent. The chip should track reliability and repetition itself, something like `repS`: the more times a pattern has repeated recently, the more likely it is to happen again. New signals live beside the proven mechanisms, reported only, until they are shown to be reliable. Only then may they influence the pattern bias or anything else, and the owner decides each such step.
+
+**Owner direction (2026-12-03):** update the plan from the phase 0 and 1 measurements. Every feature comes with a full test plan, so that we know the implementation is right.
 
 **Inputs:**
 - `RHYTHM_ESTIMATOR_MAP_2026_12.md`: every estimator, edge and confidence today.
@@ -10,11 +12,24 @@
 
 **What done looks like:**
 - At every moment the chip carries a measured answer to "how much should tempo, phase and pattern be trusted right now?".
-- It also tracks how predictable the kick pattern has been over the last few seconds.
+- It also tracks how predictable the kick pattern has been in this section.
 - Each coupling between estimators is one-way, bounded and justified by a measurement on the owner's reviews.
 - The LEDs use beat-synced effects only when that trust is earned.
 
 Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved step at a time.
+
+### What changed in this revision (from §9's phase 0 and 1 results)
+
+| Finding | Change |
+|---|---|
+| With the period right **and** the phase stable (T2 > 0.2), the tracker predicts the next cycle's kicks at F 0.74, near what the labels allow. With the period right but the phase unstable, 0.41. With the period wrong, 0.26. **Phase is the largest single loss**, and the plan left phase alone. (T2 measures phase stability, not alignment; a constant offset is D3's question.) | New **S5 phase synchrony** signal; new diagnostic **D3** for the constant 16–56 ms offset; phase becomes a phase 4 candidate. |
+| On 6 tracks the period flips between right and wrong within windows; on dubstep (55% of windows) and dnb-energetic (40%) it is wrong and stable. | S1 is tested on the two cases separately. On stably wrong tracks a supervisor would hold the error, so the S2 kick-period vote must be able to re-open the lock. |
+| The labelled music predicts best with **no forgetting** on every track, as IDyOM's per-piece short-term model does. | S3 becomes **section memory**: counts build up (T_half ≥ 32 s, with a count ceiling) and reset on events (lock change, long silence, novelty), not by fast decay. |
+| The pattern bias is active where the pattern is wrong on dnb-liquid (92% of the time active; 68% of those windows wrong), reggaeton and amapiano. Vogl 2017: beat-informed drum gains vanish when the beat estimate is poor. | New diagnostic **D2**: bias on vs off per reviewed track, split by whether the pattern was right. |
+| Meier 2024 found the onset activation, not the PLP stage, to be the bottleneck. We don't know whether ours is the bass-flux input or the decisions. | New diagnostic **D1**: run the tracker on the human kicks as its rhythm input. |
+| Existing signals separate easy tracks from hard ones, not right moments from wrong ones within a track. Only fold peakiness (Grosche's analogue) works within tracks. | Every signal is judged mainly on per-track signs. Fold peakiness is exported. |
+| Novelty fired twice in 11 labelled tracks: there is no truth to tune it against. | S4 drops to lowest priority; it stays reported only. |
+| Snares repeat as much as kicks; the literature's priors helped snares most. | Kicks stay the on-chip evidence (they are detectable). Snares are an open question for the owner (§10). |
 
 ---
 
@@ -24,330 +39,529 @@ Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved s
 |---|---|---|
 | R1 | Every new signal ships **reported only**: stream and harness fields, no edge into picking, period, phase, the bias or the LEDs. Influence is a separate change the owner approves. | Owner, 2026-12-02 |
 | R2 | **Truth is only the complete human reviews** (`blinky-corpus edm/drums_human/`, `complete: true`; 11 tracks today). **Kicks are the primary target. Snares are measured separately. Hats are never a target.** | Owner, 2026-12-02 |
-| R3 | **No estimator updates from evidence its own output shaped.** In particular, picked onsets (which the pattern bias shapes) never feed the pattern, repetition counts, tempo or agreement. Those use an **un-biased kick-band event stream** (§3.0). | Literature §6: self-reinforcement is never measured anywhere, and the published systems avoid it by design |
-| R4 | **Confidence never reaches certainty.** Counts are leaky, priors are capped, and a similarity drop triggers a partial reset. | Large & Jones b = 0.95; IDyOM escape; Krebs 2015 collapse |
-| R5 | **Time constants are in seconds; pattern positions are slots of whatever period is locked.** Periods related by ×2 or ×4 count as agreeing (the octave is not an issue); stability of the held multiple is what matters. | Owner, 2026-11-30 |
-| R6 | **Budgets:** under 1 KB new RAM on the nRF52840 (about 25 KB free; every 71 B costs one LED of the ceiling), well under 0.2 ms per frame on average, and nothing new in the render path. `frames_late` stays 0. The same code runs on both chips. | HARDWARE.md; LED 60 fps rule |
-| R7 | **A confidence is judged only by whether it predicts correctness on the reviews.** Never by `repS`, and never by agreement with another of our own signals. | Literature §3 (Holzapfel asymmetry); repS is consistency, not correctness |
+| R3 | **No estimator updates from evidence its own output shaped.** Picked onsets (which the pattern bias shapes) never feed the pattern, repetition counts, tempo, phase signals or agreement. Those use an **un-biased kick-band event stream** (§4.4). | Literature §6 |
+| R4 | **Confidence never reaches certainty.** Counts are capped, the synchrony is capped at 0.95, and a similarity drop or event triggers a reset. | Large & Jones; IDyOM escape; Krebs 2015 |
+| R5 | **Time constants are in seconds; pattern positions are slots of whatever period is locked.** Periods related by ×2 or ×4 count as agreeing; stability of the held multiple is what matters. | Owner, 2026-11-30 |
+| R6 | **Budgets:** under 1 KB new RAM on the nRF52840 (every 71 B costs one LED of the ~420 ceiling), well under 0.2 ms per frame on average, nothing new in the render path, `frames_late` 0, the same code on both chips. | HARDWARE.md; LED 60 fps rule |
+| R7 | **A confidence is judged only by whether it predicts correctness on the reviews**, mainly within tracks. Never by `repS`, never by agreement with another of our signals. | Phase 1; Holzapfel asymmetry |
 | R8 | **One influence change at a time**, each behind a setting, each with its own before/after on the reviews. | CLAUDE.md root-cause rule |
+| R9 | **No feature is "done" until every test layer in §3 that applies to it passes.** A measurement made with an untested tool is not a result. | Owner, 2026-12-03; 2026-11-04 ("our first measurements are always wrong") |
 
 ## 2. The systems, today and planned
 
 | System | Today (map ref) | Problem | Plan |
 |---|---|---|---|
-| **Onset picker + pattern bias** | SuperFlux → Böck picker; δ × (1 + 0.3·conf·(1 − pattern)) above conf 0.3 (B4, B5) | Gated by `plpConfidence_`, which measures nothing about correctness. The bias is measured as neutral (before #178). | Unchanged in phases 0–3. In phase 4d it may be scaled by measured trust and shaped by repetition. |
-| **ACF tempo + period decision** | 3 sources → candidates → best period applied every 100 ms (B6–B8) | Applied blindly: no strength floor, no margin, no cross-source agreement, no hysteresis. | It becomes the memoryless **general estimator** under a **period supervisor** (S1). Reported in phase 3; in control in phase 4c. |
-| **Phase / accent** | Fold-derived target, gain 0.3, or a snap on a > 10% period change (B8, B10) | Corrected unconditionally; the accent is accepted at a 1e-6 margin. | Unchanged. It inherits the supervisor's stability and is scored by T2 (§5). |
-| **PLP pattern fold** | Bass-flux fold, ≤ 12 epochs, at the chosen period (B9) | Folded from un-biased evidence (good), but its confidence ignores repetition. | Unchanged. It becomes the input to the trust measurements. `plpMeanReliability_` is measured as an existing repetition signal. |
-| **Slot cache** | 4 × 16-bin patterns; recall/reinforce/new/seed (B11) | Recall raises confidence from stored evidence (a self-reinforcing loop). Seeding is permanent. The BPM reset can't fire on a tempo decrease. | Becomes the **section memory**: on recall it seeds the repetition counts as a weak prior and never raises confidence. It resets on a supervisor lock change (phase 4b). |
-| **Fixed templates** | 8 templates seeded into slots | Permanent writes into slots. | Becomes the **long-term prior**, weakest of the three (§4.3). |
-| **Confidences** | `periodicityStrength_` (LEDs), `plpConfidence_` (bias, slots), `plpMeanReliability_`, `beatStability_`, `plpNNAgreement_` (unused or telemetry only) | None has been tested against correctness. | Phase 1 measures all of them. Those that predict get a vote; the rest are retired. |
-| **LED gates** | Generators gate `beatCount` and `plpPulse` on `rhythmStrength` = ACF height × onset recency (B10) | ACF height read 0.45–0.77 in room noise. | Phase 4a: gate on the measured trust **Q** (§4.2). |
-| **Onset verifier** | Designed, shadow only | — | One more reported signal: its score per onset, measured beside the rest. |
-| **New: period supervisor** | — | — | S1 |
-| **New: agreement** | — | — | S2 |
-| **New: kick repetition tracker** | — | — | S3 (the owner's on-chip "repS-like" tracker) |
-| **New: novelty** | — | — | S4 |
+| **Onset picker + pattern bias** | SuperFlux → Böck picker; δ × (1 + 0.3·conf·(1 − pattern)) above conf 0.3 (B4, B5) | Gated by `plpConfidence_`; active where the pattern is wrong on 3 tracks | D2 measures it per track. Phase 4: gate or scale by measured trust |
+| **ACF tempo + period decision** | Best period applied every 100 ms (B6–B8) | Applied blindly; flips on 6 tracks; stably wrong on 2 | The memoryless general estimate under **S1**, re-opened by **S2** |
+| **Phase / accent** | Fold-derived target, gain 0.3 or a snap (B8, B10) | **The largest loss** (T3 0.41 with the period right but the phase unstable); a constant 16–56 ms offset (alignment) | **S5** measures it; **D3** explains the offset; phase 4 candidate |
+| **PLP pattern fold** | Bass-flux fold, ≤ 12 epochs (B9) | Fine when period and phase are right (T3 0.74) | Unchanged; fold peakiness exported (§4.10) |
+| **Slot cache** | 4 × 16-bin patterns (B11) | Recall raises confidence from stored evidence; the BPM reset can't fire on a decrease | Section memory between sections: seeds S3, never raises confidence (4b) |
+| **Fixed templates** | 8 templates seeded into slots | Permanent writes | The weakest long-term prior (§5.3) |
+| **Confidences** | `periodicityStrength_`, `plpConfidence_`, `plpMeanReliability_`, `beatStability_`, `plpNNAgreement_` | Measured (§9): none earns a vote; `beatStability_` and `plpNNAgreement_` carry nothing | The informative ones stay inputs; the two empty ones are retired in a cleanup PR |
+| **LED gates** | `rhythmStrength` = ACF height × onset recency | Tells tracks apart, not moments (within-track T3 signs 4/5) | Phase 4a: gate on **Q** |
+| **Onset verifier** | Designed, shadow only | — | One more reported signal |
 
-## 3. The new signals (all reported only until phase 4)
+## 3. How every feature is tested
 
-### 3.0 The shared input: un-biased kick-band events
+The owner asked for test plans that guarantee the implementation is right. "Right" has three parts, and each needs its own tests:
 
-Several signals need "where did kick-band hits land", and R3 forbids taking that from the picked onsets.
+1. **The code does what the design says.** Synthetic inputs with known answers.
+2. **The firmware matches the reference.** The Python reference and the C++ produce the same numbers on the same input.
+3. **The measurement is valid.** The scorer gives known answers on known cases before its numbers on real tracks are believed.
 
-- **Detector:** a second, cheap Böck online picker on the bass flux that already feeds rhythm source 0 (bins 1–6, about 62–375 Hz, so hats are excluded by construction). It has its own fixed δ and **no pattern bias**.
-- **Windows in milliseconds:** look back about 30 ms, average over about 100 ms, minimum gap about 50 ms. These are SuperFlux's online settings (Böck & Widmer 2013) converted at 62.5 fps.
-- **δ** is fitted once against the human kicks on the reviews (phase 2), the one detector parameter fitted to truth.
-- **Cost:** about 6 floats of history and O(1) per frame.
-- **Output:** event times (frame index plus sub-frame time) and strengths.
-- **Not** a new onset path: it never reaches the LEDs or `control.onset`.
+### 3.1 Test layers
 
-### S1. Period supervisor (Davies & Plumbley 2007; Krebs 2015)
+Each feature in §4 says which layers apply and what each must show.
 
-- **Purpose:** stop trusting each 100 ms decision blindly, and hold the period stable.
-- **Input:** today's decision, unchanged, as the general estimate `g` each decision.
-- **State:** a lock `L` (period in frames), a challenger `C` with its held time, and a support history.
-- **Relation test, octave-free (R5):**
-  - `g` and `L` are in the **same family** if g/L or L/g is within ±4% of 1, 2 or 4.
-  - ±4% is the tempo metric's tolerance.
-  - A ratio of 3 or 3/2 counts as a different family: a 4/4 pattern does not fold the same on a 3-beat cycle.
-  - Verify this choice on the reviews; all 11 are 4/4 material.
-- **Update rule, at each decision:**
-  - **Same family with ratio 1:** track it, `L ← g` (fine tempo tracking as today).
-  - **Same family with ratio 2 or 4:** keep `L`. The multiple is held, because the pattern folds the same.
-  - **Different family:** count it toward the challenger `C`; restart the count if `g` leaves `C`'s family.
-  - **Switch** once `C` has held for `T_switch` seconds. Apply it **at the next cycle boundary**, then re-anchor phase from the fold (today's snap).
-- **Parameters:**
-  - `T_switch` starts at 4.5 s, Davies' 3 frames at his 1.5 s hop (*derived*).
-  - `T_support` is the averaging window for `lockSupport`; it starts at 8 s.
-  - Both are measured in phase 2.
-- **Re-open (the corrective loop L1, §4.4):** while `repPred` (S3) has collapsed **and** kick events are present, `T_switch` halves. Silence or a breakdown never re-opens the lock.
-- **Reported:** `lockSupport` (share of the last `T_support` seconds of decisions in `L`'s family); `challengerS` (seconds held); `switches` (count).
-- **Cost:** about 24 B, O(1) per decision.
+| Layer | What | Where it runs | Passes when |
+|---|---|---|---|
+| **L0 scorer validation** | The measurement tool on synthetic truth: a perfect tracker, a phase-shifted one, a wrong-period one, a random one, each with its expected score | `pytest`, PR validation | Every case gives its expected value within a stated tolerance |
+| **L1 unit, known answer** | The Python reference on synthetic event/decision/pattern sequences built to have one right answer, including the failure cases the design names | `pytest`, PR validation | All pass, **and** at least one test fails on a known-wrong variant (the mutation check, §3.3) |
+| **L2 audio scenarios** | The full host harness on synthesized audio (§3.2) with known tempo, pattern and events | `pytest` with the harness, PR validation | The feature's stated expectation per scenario |
+| **L3 parity** | The C++ (host harness build) against the Python reference on the same input: synthetic scenarios and the 11 reviewed tracks | CI job | Integer outputs (events, locks, bins) identical; floats within stated tolerance |
+| **L4 no influence** | With the feature compiled in, every pre-existing harness column on the full corpus is byte-identical to the build without it | CI job (phase 3) | `cmp` equal on every track |
+| **L5 measurement** | The feature's signal against T1–T4 on the reviews, with the §6 bar | `tracker-study.yml` | Reported. Earns a vote only by clearing the bar |
+| **L6 on device** | Fields present and in range on both test chips; RAM and per-stage cost; `frames_late` 0 | Hardware gate | Ranges hold, cost within budget, no late frames |
+| **L7 influence A/B** (phase 4 only) | Setting off vs on, on the reviews and the corpus gate | `tracker-study.yml` + PR validation | The step's target improves and no gate regresses |
 
-### S2. Agreement between hypotheses (Zapata 2012/2014; Holzapfel 2012)
+### 3.2 Shared fixture: synthetic audio (`tests/tracker/synth.py`)
 
-- **Purpose:** a failure flag. Low agreement reliably predicts failure; high agreement is weaker evidence of success.
-- **Votes:**
-  - each ACF source's own best beat lag (pass 1 already finds them; export the per-source top peak);
-  - the **kick-event period**: the mode of a histogram of intervals between kick events over the last 8 s, 32 bins of 16 ms (about 64 B).
-- **Output:** `agree` = votes in `L`'s family ÷ votes with evidence (a source counts as having evidence when its ACF peak exceeds pass 1's 0.05).
-- **Asymmetry:** in any later trust signal, disagreement lowers trust immediately and agreement raises it slowly (§4.2).
-- **Cost:** about 70 B; O(1) per kick event plus O(3) per decision.
+One generator for every L2 test. It writes 16 kHz PCM for the harness and a truth file (event times per class, the beat grid, the section boundaries).
 
-### S3. Kick repetition tracker: the on-chip "has this repeated?" (owner's idea; IDyOM STM, cache models, Large & Jones cap)
+- **Sounds:**
+  - kick: a decaying 50–60 Hz sine with a click;
+  - snare: a band-passed noise burst with a body tone;
+  - hat: high-passed noise, short.
+  - Levels are set to the corpus's device level (−50 dB).
+- **Patterns** (16 steps per bar):
+  - four-on-the-floor;
+  - breakbeat (kicks on 1 and the "and" of 2, snares on 2 and 4);
+  - half-time (snare on 3);
+  - a 2-bar pattern;
+  - a one-bar fill every 8 bars.
+- **Scenarios:**
 
-**Purpose:** answer "how well did the last few seconds of kicks predict this cycle?" and "how reliably does each position fire?". This is the owner's rule as a measurable quantity.
+  | id | Scenario | Exercises |
+  |---|---|---|
+  | A1 | Steady 128 BPM, four-on-the-floor, hats on 8ths | Everything: the baseline that must be right |
+  | A2 | A1 with a tempo step to 132 BPM at 30 s | Period tracking, S1 ratio-1 tracking, S3 reset |
+  | A3 | A1 with a 16 s breakdown (no drums) at 30 s, then the same pattern | Freeze, recall, S1 must not re-open |
+  | A4 | A1, then breakbeat at the same tempo from 30 s | Section change: S3 reset, S4 |
+  | A5 | Breakbeat at 174 BPM with a fill every 8 bars | Fills must not reset S3 or fire S4 |
+  | A6 | Half-time feel at 140 BPM (kick 1, snare 3) | A period multiple that should be held |
+  | A7 | Kicks displaced +40 ms from the grid for 16 bars | S5 must report the offset; T2 must see it |
+  | A8 | Hats only, no kicks | The kick-event detector must stay silent |
+  | A9 | Room noise only (pink noise at −50 dB) | All signals at their floor; no locks claimed |
+  | A10 | A1 with kicks randomly dropped at 20% | Robustness of S3, S5 and the kick-period vote |
 
-**Bins:**
-- The locked cycle (`L`, which may be a beat, half-bar or bar) is cut into bins of **2 spectral frames (32 ms)**, so a cycle has `ceil(L/2)` bins, at most 132.
-- The bin width is in seconds and the bin index is a position in the locked cycle (R5).
-- Each kick event (§3.0) is credited to its nearest bin. A bin is hit at most once per cycle.
+- **Tests of the generator itself:** the truth file matches the rendered audio (energy peaks within 2 ms of the listed times), and the same seed gives byte-identical output.
 
-**Counts:**
-- Per bin, leaky Beta counts `α_b` (hits) and `β_b` (misses), each with prior 0.5 (Jeffreys).
-- They update once per cycle, at the wrap:
-  - **Hit:** `α ← λα + 1`, `β ← λβ`.
-  - **No hit:** `α ← λα`, `β ← λβ + 1`.
-- `λ = 0.5^(cycle_s / T_half)`, so the memory is the same number of **seconds** whatever multiple is locked.
-- `T_half` starts at 32 s: on the labelled music, longer memory always predicted better (phase 0, §8).
-- The total `n = α + β` is bounded by `1/(1 − λ)`, so the predicted probability `p_b = α/(α + β)` can never reach 0 or 1. The cap is structural (R4).
+### 3.3 Mutation checks: proving the tests can fail
 
-**Reported output, computed per cycle before the counts update:**
-- **`repPred`:** the information content of this cycle's hit pattern under the counts, compared with a baseline that knows only the overall hit rate. It is `1 − IC/IC₀`:
-  - 1: every hit and every gap was predicted;
-  - 0: no better than chance;
-  - below 0: the pattern changed.
-  - Prediction uses a ±1-bin tolerance (±32 ms, in seconds): a hit in bin b is scored against max(p_{b−1}, p_b, p_{b+1}).
-  - Unlike Large & Jones' κ, **missing an expected kick counts against it**.
-- **`repN`:** the evidence at the predicted bins (mean n over bins with p > 0.5). "How many recent cycles stand behind the prediction."
-- **`repMap`** (debug stream only): the bins with p > 0.5, as a bitmask.
+A test suite that passes on a broken implementation proves nothing. For each feature, at least one named wrong variant must fail at least one test. These variants are kept in the test file as parametrized "must fail" cases. Examples already met in this work:
+- S3 freezing per cycle instead of per 2 s of silence (it pushes half-filled bins toward p = 1);
+- a candidate-merge that chains (`adtof_adapt`).
 
-**Breakdowns:**
-- **No kick events for 2 s** (in seconds, not cycles) freezes the counts instead of counting every bin as a miss. A per-cycle rule would be wrong: locked to one beat with a kick every other beat, half the cycles are empty, and freezing on them would push those bins' p toward 1.
-- The freeze is capped at 30 s; after that, decay resumes.
-- A breakdown is a section change, not a failed prediction. When the kicks return, the counts still hold the old pattern ("likely to happen again"), and the slot cache covers longer gaps.
+## 4. Features, each with its test plan
 
-**Lock changes (from S1):**
-- A switch within the same family remaps the counts instead of discarding them: beat → bar tiles the beat bins 4×; bar → beat averages the quarters.
-- A switch to a different family resets the counts to the prior.
-- A slot recall seeds the counts from the recalled pattern as a weak prior worth 2 cycles (`n₀ = 2`), so current evidence overrides it within a few cycles (§4.3).
+### 4.0 The scorer (`confidence_study.py`, phase 1's tool): validate before trusting
 
-**Cost:**
-- RAM: 132 bins × 2 × uint16 Q8 = 528 B, plus a 17 B hit bitset.
-- CPU: O(bins) once per cycle (a cycle is ≥ 0.3 s), with log2 from a 256-entry table: well under 0.5 ms per cycle, placed in the decision slice.
+Phase 1's numbers came from a scorer that has no tests yet. Until it does, they are provisional.
 
-**Kicks vs snares:**
-- The chip tracks kicks only (owner: only kicks come close to detectable and reliable).
-- Whether snares repeat as reliably in this music is answered in phase 0 from the labels.
-- Whether they can be detected without bias is the verifier's question.
-- A second instance on a high band is a later option, not part of this plan.
+**Design:** unchanged (§6). The metric functions get factored so they can be called on synthetic data:
+- T1–T4 per window;
+- AUROC, Spearman and the low-quartile ratio;
+- the T3 offset search.
 
-### S4. Novelty: section-change flag (Foote 2000, bar lags only)
+**Test plan:**
+- **L0, the scorer on synthetic tracker output** (a CSV and pattern dump written by the test, no harness):
+  - a perfect tracker (period = beat, phase at the true kicks, pattern peaks at the kick slots): T1 = 1, T3 = 1, and T2 = 1 minus the random-time null. With about 8 kicks in a 4 s window that null is about 0.4, so **T2's ceiling is about 0.6, not 1**: the best phase 1 tracks (0.51–0.54) are near it. The test computes the null's expected value and checks T2 against it;
+  - the same with the phase shifted by a constant half beat: **T2 unchanged** (it measures how concentrated the kicks are in phase, so it is blind to a constant offset), while T3 without the offset search drops to about 0. This documents that T2 is phase *stability* and T3's offset search hides constant *alignment* errors, which D3 must explain;
+  - a phase that drifts through a full cycle in each window: T2 near 0;
+  - the same with a constant 40 ms shift: T3 = 1 after the offset search, with offset 40 ± 4 ms; and T3 ≈ 0.5 or less with the search disabled;
+  - a wrong period (×1.5): T1 = 0, and T3 low;
+  - a random phase: T2 within ±0.05 of 0 over 20 seeds.
+- **L0, the statistics:**
+  - AUROC equals the closed form on a hand case and a brute-force count over all success/failure pairs on 1000 random cases (no new dependency);
+  - ties give 0.5;
+  - Spearman agrees with a reference implementation;
+  - the low-quartile ratio is right on a hand case.
+- **L0, clock alignment:** a synthetic detection lag of 30 ms is recovered by the existing lag search, and rows, detections and cycles shift together.
+- **Mutation:** dropping the lag shift from the cycles, or indexing the pattern from bin 1, must fail.
+- **Then:** re-run phase 1 and confirm §9's tables. If any number changes, §9 is corrected and the change explained.
 
-- **Purpose:** detect that the pattern just changed, so S3 resets partially and S1 may re-open.
-- **Rule:** `novelty` fires when `repPred` falls below its own slow average (8 s EMA) by a margin for 2 consecutive cycles **while kick events are present**.
-- **On fire:** multiply `α`, `β` by 0.25 (a partial reset: the old pattern stays as a weak prior).
-- **Parameters:** the margin and the two-cycle rule are measured in phase 2 against human-label pattern changes (phase 0 finds them).
-- **Cost:** 8 B.
+### 4.1 D1: input or decisions? Run the tracker on the human kicks (Meier 2024)
 
-### Existing signals measured in phase 1 (no new code)
+**Question:** is the tracker wrong because the bass flux it reads is a poor kick signal, or because its decisions (period choice, phase correction) are poor? Meier found the onset activation was the bottleneck for real-time PLP (74.7 with the real activation vs 91.9 with the true one).
 
-- `periodicityStrength_`
-- `plpConfidence_`
-- `plpMeanReliability_`: per-bin consistency of the fold across epochs, **already a repetition measure** over 12.7 s. S3 must beat it to earn its RAM.
-- `beatStability_`
-- `plpNNAgreement_`
-- the fold's peak-to-mean contrast: the analogue of Grosche's PLP amplitude, derivable from the fold before normalisation
-- `rhythmPresence`
+**Design (harness only, `BLINKY_HOST_HARNESS`):**
+- A hook replaces the value pushed into rhythm source 0, and therefore into the OSS ring that the ACF, the accent fold and the PLP fold read, with an oracle activation built from the human kicks.
+- The oracle activation is a 2-frame raised pulse at each kick, placed at the frame where the real bass-flux peak for that kick lands. That frame is measured on the track itself as the median kick-to-peak delay, so the oracle carries the same latency.
+- Variants:
+  - O1: source 0 only;
+  - O2: all three sources (sources 1 and 2 get the same oracle);
+  - O3: the human kicks and snares together.
+- Device builds are untouched.
 
-## 4. How the systems interact
+**Decision rule:**
+- If O2 lifts T1 and T2 near their ceilings on most tracks, the input is the bottleneck, and the work goes to kick evidence (§4.4).
+- If O2 still flips or locks wrong, the decisions are the bottleneck, and the work goes to S1, S5 and phase correction.
+- Mixed results are reported per track.
 
-### 4.1 Target graph
+**Test plan:**
+- **L2:**
+  - with the oracle on synthetic A1 (truth from the generator), T1 = 1 and T2 ≥ 0.8;
+  - with the oracle built from *shifted* kicks (+40 ms), T3's offset search finds +40 ms;
+  - with the hook off, the harness output is byte-identical to today's build.
+- **L0:** the oracle builder places pulses at the right frames on a synthetic kick list (frame index = round((t + delay)·62.5)).
+- **Mutation:** an oracle without the latency term must shift T3's offset by the delay.
+- **L5:** T1–T3 per track for real input, O1, O2 and O3, in one table.
+
+### 4.2 D2: does the pattern bias help or hurt, per track?
+
+**Question:** measured as neutral overall (pre-#178). Phase 1 shows it active where the pattern is wrong on 3 tracks. Vogl predicts that hurts.
+
+**Design:**
+- A `bias_tracks` option on the reviewed tracks: the harness at the default bias, and again with `--onset-pattern-bias=0`.
+- Both runs are scored with the `drum_errors` matching.
+- Reported per track: drum F, kick recall, snare recall, precision.
+- The same numbers are also given within windows where T3 ≥ 0.5 and where T3 < 0.5 (T3 from the bias-on run).
+- `pattern_bias_study.py` predates the reviews and scores against the older cleaned labels. D2 replaces its use for this question.
+
+**Test plan:**
+- **L2:**
+  - on A1, the bias only removes detections: at least 99% of bias-on detections have a bias-off detection within one frame, and every exception is listed with its pattern value (a raised δ can shift the minimum-gap timing, so exact identity is not guaranteed);
+  - on A1, the removed detections sit where the pattern value is low (median below 0.5); on-pattern kicks are never removed.
+- **L0:** the windowed split assigns each detection to exactly one window class. The counts add up to the totals.
+- **Determinism:** two runs with the same settings are byte-identical.
+- **L5:** the per-track table, plus the split.
+  - It answers whether the bias helps on the steady tracks and hurts on dnb-liquid, reggaeton and amapiano.
+  - If it does, gating the bias by a measured trust signal becomes a phase 4 candidate ahead of 4d.
+
+### 4.3 D3: the constant 16–56 ms offset
+
+**Question:** the best T3 alignment needed a positive constant offset on every track (median 40 ms). Candidates:
+- (a) the harness's `phase` column is `control.phase`, extrapolated to draw time, not the internal `plpPhase_`;
+- (b) the accent bin is chosen at the bass-flux peak, which lags the kick onset;
+- (c) the detection lag used to align clocks is not the phase's lag.
+
+**Design:**
+- Add `plp_phase` (internal) as a harness column.
+- Compute T3's offset from each of the two phases.
+- On synthetic A1, measure the bass-flux peak delay after each true kick.
+
+**Test plan:**
+- **L2, on A1:**
+  - report the delay from true kick to bass-flux peak;
+  - report the offset from internal and from output phase;
+  - the expected value of each is computed from the frame and extrapolation arithmetic, and the measured value must match it within one frame (16 ms).
+- **L2, on A7:** the measured offset moves by 40 ms.
+- **Result:** a decomposition of the 40 ms into its parts. If it is all explained by (a) and (b), T3 is re-scored with the explanation and no offset search. If something is left over, that remainder is a real phase error and goes to S5 and phase 4.
+
+### 4.4 Un-biased kick-band events (the input S1–S5 share)
+
+**Design:**
+- A second Böck online picker on the bass flux that feeds rhythm source 0 (bins 1–6, about 62–375 Hz), with **no pattern bias**.
+- Settings (SuperFlux's online values at 62.5 fps): look back 30 ms, average over 100 ms, minimum gap 50 ms. δ is fitted once against human kicks, leave one track out.
+- **Output:** event frame, sub-frame time and strength.
+- It never reaches `control.onset` or the LEDs.
+- **Cost:** about 32 B, O(1) per frame.
+
+**Test plan:**
+- **L1** (Python reference on bass-flux sequences):
+  - impulses at known frames → events at those frames;
+  - two impulses 40 ms apart → one event (minimum gap);
+  - a slow ramp → no event;
+  - a constant floor with noise → no event above the fitted δ.
+- **L2:**
+  - A1 and A2: kick recall ≥ 0.98, median timing error ≤ 1 frame, no event without a kick within 50 ms;
+  - A8 (hats only): **zero events**;
+  - A9 (noise): fewer than 1 event per 10 s;
+  - A10: recall of the kicks present ≥ 0.98.
+- **R3 test** (the key one): on every reviewed track, events are byte-identical with `--onset-pattern-bias` at 0 and at 0.3. Any difference means the input is not un-biased.
+- **L3:** the C++ event frames equal the Python reference's on A1–A10 and the 11 tracks.
+- **L5:** kick recall and precision against the human kicks per track. This sets the ceiling for everything built on the events.
+- **Mutation:** a variant that reads the biased picks must fail the R3 test.
+
+### 4.5 S1: period supervisor (Davies & Plumbley 2007; Krebs 2015)
+
+**Design:**
+- Today's decision is the memoryless general estimate `g`.
+- **Lock `L`:**
+  - same family as `g` at ratio 1 (within ±4%): track it;
+  - same family at ×2 or ×4: hold `L`;
+  - a different family (including ×3 and ×3/2): count toward a challenger;
+  - switch once the challenger has held for `T_switch` (start 4.5 s), applied at the next cycle boundary, phase re-anchored from the fold.
+- **Re-open:** `T_switch` halves while `repPred` (S3) has collapsed with kick events present.
+- **Stably-wrong case:** if the S2 kick-period vote disagrees with `L` for `T_switch` while kick events are present, `L` is treated as a challenger to the kick period.
+- **Reported:** `lockSupport`, `challengerS`, `switches`.
+- **Cost:** about 24 B.
+
+**Test plan:**
+- **L1** (decision sequences, 100 ms apart):
+  - `g` constant: `L = g`, zero switches;
+  - `g` alternating L, 2L, L, 4L: zero switches, `L` held, `lockSupport` = 1;
+  - `g` jitters ±3%: `L` tracks, zero switches;
+  - `g` jumps to 1.5L for `T_switch` − 0.1 s then back: zero switches;
+  - `g` jumps to 1.5L and stays: one switch, applied at the first cycle boundary at or after `T_switch` and never before;
+  - re-open: with `repPred` collapsed and events present, the switch comes at `T_switch`/2; with no events, at `T_switch`;
+  - stably wrong: `g` constant at the wrong family while the kick vote says otherwise: a switch to the kick family after `T_switch`.
+- **L2:**
+  - A1: zero switches after lock;
+  - A2: `L` tracks 128 → 132 with zero switches (ratio 1);
+  - A3: zero switches through the breakdown;
+  - A6: the held multiple doesn't flip;
+  - A4: zero switches (same tempo).
+- **L3:** on the recorded `--acf-trace` decision sequence of every reviewed track, the C++ lock sequence equals the Python replay's.
+- **L5:**
+  - on the 6 flipping tracks: flips per minute and T1, raw vs supervised;
+  - on dubstep and dnb-energetic: T1 raw vs supervised vs supervised with the kick-vote re-open.
+  - Acceptance for building it on the chip (phase 3): fewer flips on the flipping tracks, T1 lower by no more than 0.02 on any track, and a stated result on the stably wrong ones.
+- **Mutation:** a supervisor that treats ×2 as a different family must fail the alternating test; one that switches mid-cycle must fail the boundary test.
+
+### 4.6 S2: agreement between hypotheses (Zapata; Holzapfel)
+
+**Design:**
+- Votes: each ACF source's own best beat lag, and the kick-event period (the mode of the inter-event histogram over 8 s, 32 bins of 16 ms).
+- `agree` = votes in `L`'s family ÷ votes with evidence.
+- The kick-period vote also feeds S1's stably-wrong rule.
+- **Cost:** about 70 B.
+
+**Test plan:**
+- **L1:**
+  - three sources at the same lag: `agree` = 1;
+  - one at 1.5×: 2/3;
+  - one at ×2: still 1;
+  - a source below the 0.05 evidence floor is excluded;
+  - kick histogram mode is right for a straight four-on-the-floor train, for a breakbeat (mode at the beat or half-beat, both in family), for 20% drops, and for swing at 60%.
+- **L2:**
+  - A1: `agree` = 1 after lock;
+  - A9: no votes with evidence, `agree` undefined, reported as such (not 0, not 1).
+- **L3:** per-source best lags and `agree` identical to the reference on the 11 tracks.
+- **L5:** AUROC and per-track signs for T1. Expectation from Holzapfel: low agreement predicts failure better than high agreement predicts success, so the low-quartile ratio is the headline.
+- **Mutation:** counting ×2 as disagreement must fail.
+
+### 4.7 S3: kick repetition tracker as section memory (owner's idea; IDyOM STM)
+
+**Design, revised from phase 0:**
+- Per 32 ms bin of the locked cycle, Beta counts of hits and misses from kick events.
+- Counts build up with T_half ≥ 32 s. With a count ceiling: when a bin's count exceeds 200, both counts halve, so p is unchanged and the uint16 Q8 storage never overflows.
+- **Resets** (IDyOM empties its short-term model per piece; a stream has no pieces, so events stand in):
+  - a supervisor lock change: remap within the family (beat → bar tiles, bar → beat averages); reset across families;
+  - a silence longer than 30 s (likely a new track): reset;
+  - a novelty event (S4): partial reset ×0.25.
+- **Silences of 2–30 s freeze the counts.**
+- **Output:**
+  - `repPred` = 1 − IC/IC₀ per cycle, with a ±1-bin tolerance and missed expected hits counted;
+  - `repN`;
+  - `repMap` (debug).
+- **Cost:** about 550 B.
+
+**Test plan:**
+- **L1:** the 8 existing tests (`test_repetition.py`), plus:
+  - the count ceiling: 10,000 cycles of the same pattern, no value above the ceiling, and p equal to the unbounded p within 1e-6;
+  - remap: a beat-cycle pattern remapped to a bar gives the same `repPred` on the next bar as a bar tracker that saw the same history;
+  - cross-family reset: counts at prior after a ×3/2 switch;
+  - a silence over 30 s resets; 2–30 s freezes;
+  - fills: one different bar in 8 lowers `repPred` for that bar only, with no reset.
+- **L1 regression:** phase 0 re-run on the labels with the revised design reproduces its no-forgetting column within 0.01, the cross-check that "build up" ≈ "no forgetting" on this music.
+- **L2:**
+  - A1: `repPred` ≥ 0.9 after 8 bars;
+  - A3: `repPred` back above 0.8 within 2 bars of the drums returning (memory kept);
+  - A4: `repPred` drops below 0 at the change, then recovers;
+  - A5: no reset at fills;
+  - A10: `repPred` stays above 0.5 with 20% drops.
+- **L3:** counts, `repPred` and `repN` identical to the reference (it mirrors the Q8 quantization) on A1–A10 and the 11 tracks' event streams.
+- **L5:**
+  - `repPred` on detected kick events vs on the human kicks per track: how close the chip gets to the music's ceiling;
+  - T3 predicted from S3's bins vs from the PLP fold;
+  - AUROC and per-track signs; and against `plpMeanReliability_`, which it must beat.
+- **Mutation:** the per-cycle freeze, and a variant without the ±1-bin tolerance, must each fail at least one test.
+
+### 4.8 S5: phase synchrony (new; Large & Jones 1999, B-Keeper)
+
+**Why:** phase is the largest loss (§9), and no current signal measures it.
+
+**Design:**
+- For each kick event, Δ = signed time from the nearest predicted kick position (the fold's peaks ≥ 0.5, placed by the current phase and period), clamped to ±100 ms.
+- Synchrony, the Large & Jones update in time units: s ← s − η(s − cos(π·Δ/100 ms)), capped at 0.95. η starts at 0.2 (Large & Palmer's focus rate).
+- A second average gives the **mean signed Δ** (ms): a running estimate of the phase bias, which D3 and phase 4 need.
+- s changes only on events. Missed predictions are S3's job, so the two don't double-count.
+- **Reported:** `sync`, `dPhaseMs`.
+- **Cost:** about 16 B.
+
+**Test plan:**
+- **L1:**
+  - events exactly at predicted positions: s rises to the 0.95 cap and stays there;
+  - all events +40 ms: s settles at cos(0.4π) ≈ 0.31 and `dPhaseMs` at +40 ± 1;
+  - events uniformly random: s settles at the closed form −(1 − 200 ms / D) for predicted positions D apart: within ±100 ms the clamped cosine averages 0, and every event beyond that counts −1. That is −0.57 at D = 469 ms (128 BPM, four-on-the-floor). The test checks within ±0.05 over 1000 events, at two spacings;
+  - no events: s and `dPhaseMs` hold.
+- **L2:**
+  - A1: `sync` ≥ 0.9 after lock;
+  - A7: `dPhaseMs` moves by +40 ms while the displacement lasts and back after;
+  - A3: holds through the breakdown.
+- **L3:** identical to the reference within 1e-5 on A1–A10 and the 11 tracks.
+- **L5:** AUROC and per-track signs against T2 and T3. It is expected to be the best predictor of T3 among the new signals, since it measures the loss T3 is most sensitive to.
+- **Mutation:** a variant that uses the biased picks must fail the R3 test of §4.4 (it shares the event input); one without the cap must fail the cap test.
+
+### 4.9 S4: novelty (lowest priority)
+
+**Design:** unchanged. `repPred` below its 8 s average by 0.3 for 2 cycles, with kick events present, fires a partial reset of S3. Reported only.
+
+**Test plan:**
+- **L1:** existing novelty test.
+- **L2:**
+  - fires within 2 bars of the change on A4;
+  - **does not fire** on A5 (fills) or A10 (drops).
+- **L5:** event rate per track, reported; no truth to judge it against (§9).
+- Not built on the chip unless A4/A5 pass and the owner wants it.
+
+### 4.10 Fold peakiness (export an existing quantity)
+
+**Design:** 1 − mean of the normalized PLP pattern, computed at each analysis. Phase 1 found it the best existing predictor of T3 within tracks (8 of 9).
+
+**Test plan:**
+- **L1:** flat pattern → 0; a single spike → 1 − 1/len; two equal spikes → 1 − 2/len.
+- **L3:** equals the value computed from the harness's pattern dump on the 11 tracks.
+- **L4:** the existing columns are unchanged.
+- **L5:** already measured (§9); re-measured with the rest after §4.0's scorer tests.
+
+### 4.11 Trust Q (phase 4a)
+
+**Design:** formed only from signals that earned a vote in L5. Failure flags pull it down at once; support rises slowly (a time constant starting at 2 s). Monotone maps are fitted on the reviews, leave one track out.
+
+**Test plan:**
+- **L1:**
+  - an immediate fall when any voting failure flag drops;
+  - the rise time constant is right within 10%;
+  - bounded to [0, 1].
+- **L5:**
+  - leave-one-track-out AUROC of Q, against each component alone;
+  - Q must beat its best component within tracks, or it isn't worth combining.
+- **L7:**
+  - generators gating on Q vs `rhythmStrength`: beat-synced effects drop in windows where T1 or T3 fail, and are kept where they pass;
+  - per-track table;
+  - camera check as the secondary review, with its delay budget.
+
+## 5. How the systems interact
+
+### 5.1 Target graph
 
 ```
    mic ──► spectral ──► SuperFlux ODF ──► picker ──► onsets ──► LEDs (pulse, hits)
                 │                           ▲
                 │                           │ (4d) bias = f(Q, p_b)          ✗ onsets never feed back (R3)
                 │                           │
-                ├─► bass flux ──► kick events (un-biased, §3.0)
+                ├─► bass flux ──► kick events (un-biased, §4.4)
                 │        │              │
-                │        │              ├──► S2 agreement (kick-period vote)
-                │        │              └──► S3 repetition counts ──► repPred, repN, p_b
-                │        │                          ▲   │
-                │        │                 seed n₀=2│   └──► S4 novelty ──► partial reset (S3)
-                │        │                          │                  └──► re-open (S1)
-                │        ▼                          │
+                │        │              ├──► S2 agreement (kick-period vote) ──► S1 (stably-wrong re-open)
+                │        │              ├──► S3 section memory ──► repPred, repN, p_b
+                │        │              │          ▲     └──► S4 novelty ──► partial reset (S3), re-open (S1)
+                │        │              │  seed n₀ │
+                │        │              └──► S5 phase synchrony ◄── predicted kick positions (fold + phase)
+                │        ▼                          │                    └──► sync, dPhaseMs
                 ├─► 3 ACF sources ──► general estimate g ──► S1 supervisor ──► lock L
-                │                         │                                     │
-                │                         └──► S2 agreement (source votes)       ▼
-                │                                                    phase, fold, pattern
-                │                                                               │
-                │                                                   slot cache (section memory)
+                │                         └──► S2 (source votes)                │
+                │                                                               ▼
+                │                                                   phase, fold, pattern (+ peakiness)
+                │                                                   slot cache (section memory between sections)
                 │                                                   templates (long-term prior)
                 ▼
-   Q = trust(lockSupport, agree, repPred, …)  ──► (4a) LED beat-effect gate
-                                              └─► (4d) bias scale
+   Q = trust(votes that earned it)  ──► (4a) LED beat-effect gate
+                                     └─► (4d) bias scale / gate
 ```
 
-### 4.2 The interaction matrix
+### 5.2 The interaction matrix
 
 What flows from each row to each column. "today" = exists now; "rep" = reported side by side, no influence (phase 3); "4x" = influence in that owner-approved step; "✗" = forbidden.
 
-| from ↓ / to → | Picker / bias | Supervisor (period) | Phase | Pattern fold | Repetition (S3) | Slot cache | Trust Q | LED gates |
+| from ↓ / to → | Picker / bias | Supervisor (period) | Phase | Pattern fold | Section memory (S3) | Slot cache | Trust Q | LED gates |
 |---|---|---|---|---|---|---|---|---|
 | **Picked onsets** | — | ✗ (R3) | ✗ | ✗ | ✗ | ✗ | ✗ | today (pulse, hits) |
-| **Kick events (§3.0)** | ✗ (no new path) | rep: kick-period vote (S2) | — | — | rep: counts | — | rep | — |
+| **Kick events (§4.4)** | ✗ (no new path) | rep: kick-period vote (S2) | rep: S5 | — | rep: counts | — | rep | — |
 | **ACF general estimate** | — | rep (S1 input); today it *is* the period | today | today | — | — | rep (S2 votes) | — |
 | **Supervisor lock** | — | — | 4c (replaces the raw decision) | 4c | rep: bins follow `L`; remap/reset on switch | 4b: reset on switch (fixes the decrease bug) | rep (`lockSupport`) | — |
-| **Pattern fold** | today (bias reads it) | — | today (accent) | — | — | today | rep (contrast, reliability) | today (`plpPulse`) |
-| **Repetition (S3)** | 4d: shape by `p_b` | rep: re-open on collapse (L1) | — | — | — | — | rep (`repPred`, `repN`) | — |
-| **Novelty (S4)** | — | rep: re-open | — | — | rep: partial reset | 4b: consult | rep | — |
+| **Pattern fold** | today (bias reads it) | — | today (accent) | — | — | today | rep (peakiness, reliability) | today (`plpPulse`) |
+| **S5 synchrony** | — | — | 4f: phase correction weighting (if earned) | — | — | — | rep (`sync`) | — |
+| **S3 repetition** | 4d: shape by `p_b` | rep: re-open on collapse (L1) | — | — | — | — | rep (`repPred`, `repN`) | — |
+| **S4 novelty** | — | rep: re-open | — | — | rep: partial reset | 4b: consult | rep | — |
 | **Slot cache** | — | — | — | today: recall blends pattern | 4b: seed `n₀ = 2` | — | **✗ (no confidence from stored evidence)** | — |
 | **Templates** | — | — | — | today (seed) | 4b: weakest prior | today | ✗ | — |
-| **Trust Q** | 4d: bias scale | — | — | — | — | 4b: save gate | — | 4a: replaces `rhythmStrength` |
+| **Trust Q** | 4d: bias scale / gate | — | — | — | — | 4b: save gate | — | 4a: replaces `rhythmStrength` |
 | **Verifier score** | ✗ until the owner approves | — | — | — | — | — | rep | — |
-| **`repS` (offline)** | ✗ never a tuning target for on-chip signals (R7) | — | — | — | ✗ | — | ✗ | — |
+| **`repS` (offline)** | ✗ never a tuning target (R7) | — | — | — | ✗ | — | ✗ | — |
 
-**Trust Q (phase 4a, form decided by the phase 1–2 measurements):**
-- Its shape follows the asymmetry the literature supports: failure flags pull it down at once, repetition and support raise it slowly.
-- A candidate:
-  ```
-  Q_target = gate(agree) × g(lockSupport) × h(repPred, repN)
-  Q ← Q_target                      if Q_target < Q   (immediate fall)
-  Q ← Q + k·(Q_target − Q)          otherwise         (slow rise; time constant starts at 2 s)
-  ```
-- `gate`, `g` and `h` are monotone maps fitted on the reviews **only from signals that earned a vote in phase 1–2**. Signals that don't predict correctness are left out, not down-weighted.
-
-### 4.3 The pattern model as three memories (IDyOM's structure)
-
-The owner's rule, "repeated recently, so more likely", matches IDyOM's short-term model, which takes over as a piece repeats. It is published for melody, not drums (literature §4).
+### 5.3 The pattern model as three memories (IDyOM's structure)
 
 | Memory | Horizon | Ours | Role |
 |---|---|---|---|
-| Short-term | Seconds (`T_half`) | S3 counts | What the last few cycles did |
-| Section | Minutes, until reset | Slot cache | Patterns heard earlier in this set: recall after a breakdown |
+| Short-term | This section (builds up; resets on events) | S3 counts | What this section's cycles did |
+| Between sections | Minutes, until reset | Slot cache | Patterns heard earlier in this set: recall after a breakdown longer than the freeze |
 | Long-term | Fixed | 8 templates | Genre prior, weakest |
 
-- **Combination (phase 4d only):** weight each memory's per-bin prediction by its certainty, `w = H^(−b)` (IDyOM's rule; b was 2–16 there, so b is measured here).
-- Early in a section the short-term counts are uncertain and the section and long-term memories dominate. As the pattern repeats, the counts take over.
-- Stored memories (slot cache, templates) contribute **predictions, never confidence** (forbidden edge in §4.2).
+- **Combination (phase 4d only):** weight each memory's per-bin prediction by its certainty, `w = H^(−b)` (IDyOM's rule; b was 2–16 there, so it is measured here).
+- Stored memories contribute **predictions, never confidence**.
 
-### 4.4 Loops: each one and why it is safe
+### 5.4 Loops: each one and why it is safe
 
-| Loop | Path | Type | Why it can't run away |
-|---|---|---|---|
-| **L1** wrong-lock recovery | lock → bins → `repPred` → supervisor re-open | Corrective (negative) | Kick events don't depend on the lock, so a wrong lock lowers `repPred`, which loosens the lock. It is gated on kick events being present, so silence never unlocks. |
-| **L2** bias | pattern → bias → picks | Open | Picks never feed back (R3). Phase 3 proves it: existing harness columns are byte-identical. |
-| **L3** slot recall (today) | recall → `plpConfidence_` ↑ → bias and save gates → reinforce | **Self-reinforcing today** | Phase 4b removes the confidence boost. Recall only seeds the counts at `n₀ = 2`, which evidence overrides. |
-| **L4** repetition-shaped bias (4d) | counts → bias → picks | Open | Counts come from kick events, not picks. |
-| **L5** trust → LEDs (4a) | Q → generators | Output only | Nothing reads the LEDs back. |
-| **L6** novelty → reset | `repPred` drop → partial reset → `repPred` | Corrective | Fires only on a sustained drop with kick events present; a partial reset keeps a weak prior. |
+| Loop | Path | Type | Why it can't run away | Tested by |
+|---|---|---|---|---|
+| **L1** wrong-lock recovery | lock → bins → `repPred` → S1 re-open | Corrective | Kick events don't depend on the lock; gated on events being present | §4.5 re-open tests; A3 |
+| **L1b** stably wrong | kick period (S2) → S1 challenger | Corrective | The kick period comes from un-biased events | §4.5 stably-wrong test; L5 on dubstep, dnb-energetic |
+| **L2** bias | pattern → bias → picks | Open | Picks never feed back (R3) | §4.4 R3 test; L4 |
+| **L3** slot recall (today) | recall → `plpConfidence_` ↑ → gates → reinforce | **Self-reinforcing today** | 4b removes the boost; recall only seeds S3 at `n₀ = 2` | 4b's L1 and L7 |
+| **L4** repetition-shaped bias (4d) | counts → bias → picks | Open | Counts come from kick events | §4.4 R3 test |
+| **L5** trust → LEDs (4a) | Q → generators | Output only | Nothing reads the LEDs back | — |
+| **L6** novelty → reset | `repPred` drop → partial reset | Corrective | A sustained drop with events present; a partial reset | §4.9 A4/A5 |
+| **L7** phase weighting (4f) | S5 → phase correction → predicted positions → S5 | **Closed** | S5's events are un-biased, but its reference positions come from the phase it would correct: a wrong phase corrected toward the events is the intent, but the gain must be bounded and the loop gain measured (stability test in 4f's L7) | 4f's L7 |
 
 Forbidden edges, collected: picked onsets into any estimator (R3); stored evidence into any confidence (L3); `repS` as a tuning target (R7); agreement used as truth (R7); hats as a target (R2); the verifier into picking until the owner approves (R1).
 
-## 5. How correctness is measured (all on the 11 complete reviews)
+## 6. How correctness is measured (all on the 11 complete reviews)
 
-Truth comes from the human kicks and snares only.
-- **Grid:** `blinky_scoring.adtof_refine.track_grid` fit to the human hits. Tracks with a poor fit (`fit_within_12ms` low) are flagged, and are reported but excluded from pooled numbers.
+Truth is the human kicks and snares only.
+- **Grid:** `track_grid` on the human hits; tracks with a poor fit are reported but kept out of pooled numbers.
 - **Windows:** 4 s with a 1 s hop, after warm-up.
 
 | Target | Definition | Scores |
 |---|---|---|
-| **T1 period** | The tracker's period is within ±4% of the human beat × {½, 1, 2, 4} (the tempo metric's rule, per window) | Tempo, supervisor |
-| **T2 phase** | Phase-lock of human kicks at the tracker phase in the window, minus a random-time null (the `lock`/`excess` definitions, windowed) | Phase |
-| **T3 next-cycle kick prediction** | At each cycle wrap, the tracker's predicted kick positions for the next cycle against the human kicks in it, ±50 ms, F | Tempo + phase + pattern **jointly**: if any one is wrong, T3 fails |
-| **T4 detection** | Windowed kick recall and precision of the picked onsets (the `drum_errors` matching) | The bias (phase 4d) |
-
-For T3, the predicted positions come from:
-- the PLP fold: its maxima above half its range;
-- S3: the bins with p > 0.5.
+| **T1 period** | The tracker's period within ±4% of the human beat × {½, 1, 2, 4}, per window (fails < 0.5) | Tempo, S1 |
+| **T2 phase stability** | Phase-lock of human kicks at the tracker phase in the window (max over m = 1, 2, 4), minus a random-time null. Blind to a constant offset; its ceiling with about 8 kicks per window is about 0.6 | Phase stability, S5 `sync` |
+| **T3 next-cycle kick prediction** | At each wrap, predicted kick positions for the coming cycle against the human kicks, ±50 ms, F (fails < 0.5). The offset search stays until D3 explains the offset | Tempo + phase + pattern jointly |
+| **T4 detection** | Windowed precision of the picked onsets, and kick recall | The bias (D2, 4d) |
 
 **How a signal earns a vote (proposed bar; the owner may change it):**
-- **AUROC ≥ 0.7** for predicting failure on T1 (wrong period) or T3 (next-cycle kick F below 0.5), pooled.
-- The **same sign on at least 9 of 11 tracks**.
-- **Low-signal precision:** windows with the signal in its bottom quartile fail at least twice as often as the rest (Holzapfel's asymmetry: the failure flag is what matters).
-- Spearman correlation against T2 and T3 is reported beside it.
+- **Within tracks first:** the same sign of AUROC (higher means right) on at least 9 of the tracks that have both right and wrong windows.
+- **Low-quartile failure ratio ≥ 2** (Holzapfel's asymmetry).
+- **Pooled AUROC ≥ 0.7.** It is reported, but phase 1 showed that it mostly measures differences between tracks.
+- No fitting beyond monotone maps and thresholds, checked leave one track out.
 
-No fitting beyond monotone maps and thresholds: with 11 tracks, anything richer would overfit. Thresholds are cross-checked leave-one-track-out.
+## 7. Phases
 
-## 6. Phases
+### Phase 0: done (§9)
 
-### Phase 0: what the music itself does (labels only, no firmware)
+Repetition of the labelled kicks and snares.
 
-- **Work:** on each reviewed track, at the human grid:
-  - run S3's counting on the **human** kicks and snares separately;
-  - record `repPred` per cycle, its distribution, and how often patterns change.
-- **Answers:**
-  - **Kicks vs snares:** is the owner's hypothesis that kicks repeat more reliably true in this music? This is the ceiling for any detector.
-  - **Pattern change rate:** how often patterns change, which sets `T_half` from the music, not from our detector.
-  - **Section changes:** where they occur, which is the truth for S4.
-- **Where:** a script in `tests/tracker/`, reading the corpus. No harness needed.
-- **Output:** a per-track table, appended to this doc's §8.
+### Phase 1: done, provisional until §4.0 passes (§9)
 
-### Phase 1: measure the confidences we already have (harness columns only)
+Existing confidences against correctness.
 
-- **Work:**
-  - Add the existing confidences listed in §3 to the harness CSV, plus the active slot id and the accent phase.
-  - Add a per-cycle pattern dump for T3.
-  - Write the T1–T4 scorer (`tests/tracker/confidence_study.py`), reusing the `drum_errors` matching and the grid fit.
-  - Add it as a `tracker-study.yml` option, like `drum_errors`.
-- **Output:** for each existing signal and target, AUROC, low-quartile failure ratio, per-track signs, and Spearman.
-- **Decision (mine, reported to the owner):** which existing signals earn a vote; which are retired (dead code then goes in a cleanup PR).
-- **No firmware change:** `tests/` only.
+### Phase 1b: validate and diagnose (no firmware change)
+
+In order:
+1. **§4.0 scorer tests**, then re-run phase 1.
+2. **§3.2 synthetic audio fixture** with its own tests.
+3. **D3 (§4.3)**: the offset.
+4. **D1 (§4.1)**: input or decisions.
+5. **D2 (§4.2)**: the bias per track.
+
+**Owner checkpoint:** D1 decides whether phase 2 leads with kick evidence or with decisions (S1, S5). D2 decides whether gating the bias joins phase 4 early.
 
 ### Phase 2: reference implementations offline
 
-- **Work:**
-  - Write S1–S4 and the kick-event detector (§3.0) in Python in `tests/tracker/`, reading the harness's frame dump (bass flux per frame) and the ACF trace. The trace gains each source's own best lag, a harness-only change.
-  - Start the parameters from the literature and phase 0: `T_switch` 4.5 s, `T_half` from phase 0, bins of 32 ms, cap by λ.
-  - Fit the kick δ against human kicks (the one detector fit).
-  - Score everything with the phase 1 scorer.
-- **Output:** the same table for S1–S4.
-- **Comparisons that decide what is built:**
-  - S3 against `plpMeanReliability_`: does the new tracker beat the existing repetition measure?
-  - S1's simulated lock against today's raw decisions on T1 and T3: does the supervisor help before it's ever on a chip?
-  - T3 from S3's bins against T3 from the PLP fold: is the repetition model a better predictor of the next cycle's kicks?
+- **What:** the kick events (§4.4), S5, S1, S2, S3 (revised) and fold peakiness, in Python, each with its L1, L2 and L5 tests. S4 last.
+- **Parameters:** they start from the literature and phase 0.
+- **One fit:** the kick δ, leave one track out.
 - **Owner checkpoint:** which signals go on the chip.
 
 ### Phase 3: on the chip, reported only
 
-- **Work:**
-  - Port the chosen signals into `AudioTracker`, with no edge into existing state.
-  - Add stream fields to the debug `m` object (`lsup`, `agr`, `rp`, `rn`, `nov`) and harness CSV columns.
-- **Proof of no influence:** on a full corpus run, the existing harness columns are **byte-identical** before and after.
-- **Parity:** the host harness values match the Python reference within float tolerance (a CI test).
-- **Cost:** measured on both chips (RAM from `json info`; CPU from the per-stage costs). `frames_late` stays 0.
-- **Release:** the usual hardware gate and a staging release. The owner promotes.
+- **Work:** port the chosen signals, then add stream fields (`lsup`, `agr`, `rp`, `rn`, `sync`, `dph`, `peak`) and harness columns.
+- **Gates:**
+  - L3 parity;
+  - L4 byte-identical existing outputs;
+  - L6 on both chips;
+  - the usual hardware gate and a staging release. The owner promotes.
 
 ### Phase 4: influence, one owner-approved step at a time
 
-Each step sits behind a setting. Each is judged on:
-- its own target (below);
-- no regression on: the tempo gate, phase excess, drum F on the reviews, `repS`, `frames_late`, or cost.
+Each step sits behind a setting. It must pass L7 on its own target, with no regression on the tempo gate, phase excess, drum F on the reviews, `repS`, `frames_late` or cost.
 
-| Step | Change | Targets | Why this order |
+| Step | Change | Target | Notes |
 |---|---|---|---|
-| **4a** | Generators gate beat-synced effects on **Q** instead of `rhythmStrength` | Fewer beat effects when T1/T3 fail; camera check as a secondary review | Touches no detection; fixes the most visible over-trust |
-| **4b** | Slot cache: recall stops raising confidence; recall seeds S3 at `n₀ = 2`; reset on a supervisor lock change; the save gate uses Q | T3 after breakdowns; no self-reinforcement | Removes the one self-reinforcing loop; fixes the decrease bug |
-| **4c** | The supervisor controls the period (hysteresis, cycle-boundary switches) | T1 stability (switches per minute), T2, T3 | Changes the proven path, so it waits for phase 2 evidence |
-| **4d** | Pattern bias: scale by Q instead of `plpConfidence_`; shape by the three-memory prediction `p_b`; keep it bounded (today's maximum ×1.3); a strong onset overrides it (threshold measured in phase 2) | T4 kick precision without recall loss | The owner's repetition rule, influencing detection; expect a few F points at most (Gillet, Ueda) |
-| **4e** | The verifier as a vote in Q or the bias | Its own design doc's gates | Only if its shadow measurements earn it |
+| **4a** | Generators gate beat-synced effects on **Q** instead of `rhythmStrength` | Beat effects only where T1/T3 pass | Touches no detection |
+| **4b** | Slot cache: no confidence boost on recall; recall seeds S3 at `n₀ = 2`; reset on a lock change; save gate on Q | T3 after breakdowns; no self-reinforcement | Fixes the decrease bug |
+| **4c** | S1 controls the period | Flips per minute, T1, T2, T3 | Needs phase 2's flipping and stably-wrong results |
+| **4d** | Pattern bias gated or scaled by Q (and, later, shaped by `p_b`), bounded, a strong onset overrides | T4 precision without recall loss | Moves earlier if D2 shows harm on low-T3 tracks |
+| **4e** | The verifier as a vote | Its design doc's gates | Only if its shadow numbers earn it |
+| **4f** | Phase correction weighted by S5 (a B-Keeper-style accuracy gate), with a bounded gain | T2, T3 | Closed loop L7: needs a stability test (a step displacement on A7 must settle without oscillation within 4 cycles) |
 
-## 7. Costs (nRF52840, the tighter chip)
+## 8. Costs (nRF52840, the tighter chip)
 
 | Item | RAM | CPU |
 |---|---|---|
-| Kick-event picker (§3.0) | ~32 B | O(1) per frame |
+| Kick-event picker (§4.4) | ~32 B | O(1) per frame |
 | S1 supervisor | ~24 B | O(1) per decision |
 | S2 agreement | ~70 B | O(1) per event, O(3) per decision |
-| S3 repetition | ~550 B | O(≤ 132) per cycle, < 0.5 ms |
+| S3 section memory | ~550 B | O(≤ 132) per cycle, < 0.5 ms |
+| S5 synchrony | ~16 B | O(1) per event |
 | S4 novelty | ~8 B | O(1) per cycle |
+| Fold peakiness | 4 B | O(len) per analysis |
 | **Total** | **≈ 0.7 KB** (about 10 LEDs of the ~420 ceiling) | well under 0.1 ms per frame on average |
 
-The ESP32-S3 has ample room on core 0 (27% used).
+The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothing on devices.
 
-## 8. Results
+## 9. Results
 
 Filled in as phases complete. Full tables: the `tracker-study.yml` runs `repetition_labels` and `confidence` (artifact `study`).
 
@@ -423,7 +637,7 @@ Repetition tracker on the human kicks and snares, separately, at the human bar (
 Tracks +/− count only tracks with both right and wrong windows. Presence (onset recency) is 1 almost always and carries no information.
 
 **What it says:**
-- **No existing signal earns a vote** under the §5 bar.
+- **No existing signal earns a vote** under the §6 bar.
 - **The LEDs' gate signals mostly tell tracks apart, not moments.** `rhythmStrength`, `periodicityStrength_` and the ACF peak reach a pooled AUROC of about 0.72–0.79. But within a track, on T3, they point the right way on only 4 tracks and the wrong way on 5. Easy tracks score high and hard tracks low; inside a track they don't say when the tracker is wrong. That is the LED gate today.
 - **`plpConfidence_` (the bias's gate) is the best existing signal.** It points the right way within 7 tracks on both targets, and its bottom quartile fails twice as often on T1. It is still short of the per-track bar.
 - **Fold peakiness, the closest analogue to Grosche's PLP amplitude, is the best predictor of T3** (8 of 9 tracks, AUROC 0.78), as the literature suggests. It is not exported today.
@@ -437,15 +651,15 @@ Tracks +/− count only tracks with both right and wrong windows. Presence (onse
 4. Judge every new signal mainly on per-track signs, since pooled AUROC here reflects differences between tracks.
 5. Check the 40 ms offset.
 
-## 9. Open questions
+## 10. Open questions
 
-1. **Snares** (owner: maybe ignore them too). Phase 0 says whether they repeat as reliably as kicks in this music. If they do, the open question is detection, not repetition.
-2. **The ×3 family.** Are 3-beat cycles ever right on the reviewed material, or is every ×3 lock an error? Phase 0 and phase 2 answer it.
+1. **Snares.** Phase 0 shows they repeat as much as kicks, and the literature's rhythm priors helped snares most. Detection is what limits them. Should the chip ever track snare repetition, once a snare signal can be detected without bias (the verifier, a high band)? This is the owner's call.
+2. **The ×3 family.** Are 3-beat cycles ever right on the reviewed material, or is every ×3 lock an error? S1's L5 run answers it.
 3. **Q's final shape.** Decided by which signals earn a vote, not chosen in advance.
-4. **`T_half` per genre.** One value or two (e.g. techno vs breakbeat)? Phase 0's per-track change rates say whether one value fits.
+4. **What D1 says.** If the input is the bottleneck, phase 2 leads with kick evidence. If the decisions are, it leads with S1 and S5.
 5. **`repS` after phase 3.** It stays an offline label-free consistency metric. `repPred` is the on-chip predictability of un-biased kick events. They share no inputs and are never tuned against each other.
 
-## 10. Housekeeping found by the map (separate small PRs, no behaviour change)
+## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
 - `AudioControl.h:75, 81-82` documents a confidence fallback and a `max()` that don't exist.
 - `plpVarianceSens` is persisted and settable but never read.
