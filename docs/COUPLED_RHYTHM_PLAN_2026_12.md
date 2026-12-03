@@ -39,7 +39,7 @@ Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved s
 |---|---|---|
 | R1 | Every new signal ships **reported only**: stream and harness fields, no edge into picking, period, phase, the bias or the LEDs. Influence is a separate change the owner approves. | Owner, 2026-12-02 |
 | R2 | **Truth is only the complete human reviews** (`blinky-corpus edm/drums_human/`, `complete: true`; 11 tracks today). **Kicks are the primary target. Snares are measured separately. Hats are never a target.** | Owner, 2026-12-02 |
-| R3 | **No estimator updates from evidence its own output shaped.** Picked onsets (which the pattern bias shapes) never feed the pattern, repetition counts, tempo, phase signals or agreement. Those use an **un-biased kick-band event stream** (§4.1). | Literature §6 |
+| R3 | **No estimator updates from evidence its own output shaped.** Picked onsets (which the pattern bias shapes) never feed the pattern, repetition counts, tempo, phase signals or agreement. Those use an **un-biased kick-band event stream** (§4.4). | Literature §6 |
 | R4 | **Confidence never reaches certainty.** Counts are capped, the synchrony is capped at 0.95, and a similarity drop or event triggers a reset. | Large & Jones; IDyOM escape; Krebs 2015 |
 | R5 | **Time constants are in seconds; pattern positions are slots of whatever period is locked.** Periods related by ×2 or ×4 count as agreeing; stability of the held multiple is what matters. | Owner, 2026-11-30 |
 | R6 | **Budgets:** under 1 KB new RAM on the nRF52840 (every 71 B costs one LED of the ~420 ceiling), well under 0.2 ms per frame on average, nothing new in the render path, `frames_late` 0, the same code on both chips. | HARDWARE.md; LED 60 fps rule |
@@ -54,7 +54,7 @@ Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved s
 | **Onset picker + pattern bias** | SuperFlux → Böck picker; δ × (1 + 0.3·conf·(1 − pattern)) above conf 0.3 (B4, B5) | Gated by `plpConfidence_`; active where the pattern is wrong on 3 tracks | D2 measures it per track. Phase 4: gate or scale by measured trust |
 | **ACF tempo + period decision** | Best period applied every 100 ms (B6–B8) | Applied blindly; flips on 6 tracks; stably wrong on 2 | The memoryless general estimate under **S1**, re-opened by **S2** |
 | **Phase / accent** | Fold-derived target, gain 0.3 or a snap (B8, B10) | **The largest loss** (T3 0.41 with the period right but the phase unstable); a constant 16–56 ms offset (alignment) | **S5** measures it; **D3** explains the offset; phase 4 candidate |
-| **PLP pattern fold** | Bass-flux fold, ≤ 12 epochs (B9) | Fine when period and phase are right (T3 0.74) | Unchanged; fold peakiness exported (§4.7) |
+| **PLP pattern fold** | Bass-flux fold, ≤ 12 epochs (B9) | Fine when period and phase are right (T3 0.74) | Unchanged; fold peakiness exported (§4.10) |
 | **Slot cache** | 4 × 16-bin patterns (B11) | Recall raises confidence from stored evidence; the BPM reset can't fire on a decrease | Section memory between sections: seeds S3, never raises confidence (4b) |
 | **Fixed templates** | 8 templates seeded into slots | Permanent writes | The weakest long-term prior (§5.3) |
 | **Confidences** | `periodicityStrength_`, `plpConfidence_`, `plpMeanReliability_`, `beatStability_`, `plpNNAgreement_` | Measured (§9): none earns a vote; `beatStability_` and `plpNNAgreement_` carry nothing | The informative ones stay inputs; the two empty ones are retired in a cleanup PR |
@@ -164,7 +164,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 - Device builds are untouched.
 
 **Decision rule:**
-- If O2 lifts T1 and T2 near their ceilings on most tracks, the input is the bottleneck, and the work goes to kick evidence (§4.2).
+- If O2 lifts T1 and T2 near their ceilings on most tracks, the input is the bottleneck, and the work goes to kick evidence (§4.4).
 - If O2 still flips or locks wrong, the decisions are the bottleneck, and the work goes to S1, S5 and phase correction.
 - Mixed results are reported per track.
 
