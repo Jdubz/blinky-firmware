@@ -903,6 +903,7 @@ This agrees with the leave-one-track-out design (0.44 and 0.03 at Water's share)
 ## 10. Open questions
 
 1. **Snares.** Phase 0 shows they repeat as much as kicks, and the literature's rhythm priors helped snares most. Detection is what limits them. Should the chip ever track snare repetition, once a snare signal can be detected without bias (the verifier, a high band)? This is the owner's call.
+   - **Researched 2026-12-03** (`SNARE_DETECTION_RESEARCH_2026_12.md`; the owner wants snare detection improved: the band is full of other percussion). Recommendation: a reported-only snare-role score on the un-biased candidates (track-relative timbre features, weights fixed offline on the reviews); snare repetition only after an offline reference reproduces the human snare pattern on the reviews. Its §6 lists the owner's questions.
 2. **The ×3 family.** Are 3-beat cycles ever right on the reviewed material, or is every ×3 lock an error? S1's L5 run answers it.
 3. **Q's final shape.** Decided by which signals earn a vote, not chosen in advance.
 4. **D1 answered it:** the period decision is the bottleneck, not the kick signal (§9). Phase 2 leads with S1 and S2, and S2 gains a kick-plus-snare-band vote.
