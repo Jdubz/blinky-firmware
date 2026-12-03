@@ -260,6 +260,31 @@ def near(t: np.ndarray, ref: np.ndarray, tol: float = TOL) -> np.ndarray:
     return d <= tol
 
 
+def nearest_offset(t: np.ndarray, ref: np.ndarray) -> np.ndarray:
+    """Signed offset of each t from its nearest ref (t - ref)."""
+    t, ref = np.asarray(t, float), np.sort(np.asarray(ref, float))
+    if not len(ref):
+        raise ValueError("no reference times")
+    i = np.clip(np.searchsorted(ref, t), 1, len(ref) - 1) if len(ref) > 1 else np.zeros(len(t), int)
+    lo, hi = ref[np.maximum(i - 1, 0)], ref[i]
+    return np.where(np.abs(t - lo) <= np.abs(t - hi), t - lo, t - hi)
+
+
+def refine_lag(t: np.ndarray, ref: np.ndarray, lag0: float, tol: float = TOL, iters: int = 4) -> float:
+    """From a starting lag, re-centre: the median signed offset of the candidates within +-tol of a reference hit
+    is added to the lag, a few times. blinky_scoring's lag search maximises the match count on a 10 ms grid; on a
+    track with dense candidates it can settle where every match sits off-centre (trance-goa-mantra: -20 ms, with the
+    matches' median offset +34 ms, the first CI run of this study)."""
+    lag = lag0
+    for _ in range(iters):
+        o = nearest_offset(np.asarray(t, float) - lag, ref)
+        o = o[np.abs(o) <= tol]
+        if not len(o):
+            raise ValueError("no candidate within tol of a reference hit")
+        lag += float(np.median(o))
+    return lag
+
+
 def coverage(ref: np.ndarray, cand: np.ndarray, tol: float = TOL) -> float:
     """Share of ref with any candidate within +-tol (not one-to-one: the ceiling for a classifier)."""
     return float(near(ref, cand, tol).mean()) if len(ref) else float("nan")
@@ -323,6 +348,19 @@ def choose(train: list[dict], lambdas=LAMBDAS, taus=TAUS) -> dict:
     f, lam, tau = best
     w = fit_logistic(np.vstack([t["Z"] for t in train]), np.concatenate([t["y"] for t in train]), lam)
     return {"w": w, "lam": lam, "tau": float(tau), "inner_f": f}
+
+
+def choose_raw(train: list[dict]) -> dict:
+    """choose() on raw features standardised with the training tracks' pooled mean and spread (fitted inside the
+    fold), its weights mapped back onto the raw scale: the same score without the track-relative normalisation."""
+    X = np.vstack([t["Z"] for t in train])
+    mu, sd = X.mean(0), X.std(0)
+    sd[sd == 0] = 1.0                                # a constant feature: weight 0 either way
+    m = choose([{**t, "Z": (t["Z"] - mu) / sd} for t in train])
+    w = m["w"].copy()
+    w[1:] = m["w"][1:] / sd
+    w[0] = m["w"][0] - float((m["w"][1:] * mu / sd).sum())
+    return {**m, "w": w}
 
 
 def loto(tracks: list[dict], chooser: Callable[[list[dict]], dict] = choose) -> list[dict]:
@@ -451,7 +489,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     sc = score_drums([(float(x), 1.0) for x in t_audio[n] if x >= WARMUP_S], lab_w, end - WARMUP_S)
     if sc.lag_ms is None or not sc.lag_estimated:
         raise SystemExit(f"{stem}: no lag measured for the candidates ({sc.lag})")
-    lag = sc.lag_ms / 1000.0
+    lag = refine_lag(t_audio[n][t_audio[n] >= WARMUP_S], sorted(lab_w.kicks + lab_w.snares), sc.lag_ms / 1000.0)
     ct = t_audio[n] - lag
     w = window_mask(ct, ranges, WARMUP_S, end - lag)
     kicks_all, snares_all = np.asarray(labels.kicks, float), np.asarray(labels.snares, float)
@@ -471,10 +509,10 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     cls = np.where(y, "snare", np.where(ns, "dup", np.where(nk, "kick", "other")))
 
     # An independent check of the lag: matched candidates' signed offsets should centre on 0.
-    rm_k, em_k = match(kicks, tw, TOL)
+    _, em_k = match(kicks, tw, TOL)
+
     def offsets(ref, mask):
-        o = [tw[j] - ref[np.argmin(np.abs(ref - tw[j]))] for j in np.flatnonzero(mask)]
-        return round(float(np.median(o)) * 1000, 1) if o else None
+        return round(float(np.median(nearest_offset(tw[mask], ref))) * 1000, 1) if mask.any() else None
 
     feats = {}
     for j, f in enumerate(names):
@@ -498,10 +536,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     _, bs = slot_bar(snares, origin, step)
     bars = sorted(set(bk.tolist()) | set(bs.tolist()))
     occ_h = occupancy(snares, origin, step, bars)
-    occ_hb = occupancy(hb, origin, step, bars)
+    occ_hb = occupancy(hb2, origin, step, bars)
     start_s = max(WARMUP_S, float(ranges[0][0]))
     return {
-        "track": stem, "lag_ms": round(sc.lag_ms, 1), "lag_source": sc.lag.as_dict() if sc.lag else None,
+        "track": stem, "lag_ms": round(lag * 1000, 1), "lag_search_ms": round(sc.lag_ms, 1),
+        "lag_source": sc.lag.as_dict() if sc.lag else None,
         "offset_ms_snare": offsets(snares, y), "offset_ms_kick": offsets(kicks, em_k),
         "duration_s": round(end - lag - WARMUP_S, 1), "snares": int(len(snares)), "kicks": int(len(kicks)),
         "candidates": int(len(tw)), "unscored_warmup": int((~zs).sum()), "cand_per_s": round(len(tw) / max(1e-9, end - lag - WARMUP_S), 2),
@@ -511,17 +550,19 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "chance_coverage": round(1 - math.exp(-len(tw) / max(1e-9, end - lag - WARMUP_S) * 2 * TOL), 3),
         "all_candidates": prf(snares, tw), "high_band": prf(snares, hb), "high_band_p2": prf(snares, hb2),
         "highflux_q": [round(float(np.percentile(hf, q)), 6) for q in (50, 90, 99, 99.9)],
+        "highflux_max": round(float(hf.max()), 6),
         "presence_per_s": round(len(pres) / max(1e-9, end), 2),
         "features": feats, "degenerate": {f: int(c) for f, c in zip(names, degenerate) if c},
         "grid": g, "bars": len(bars), "occ_human": occ_h.round(3).tolist(), "occ_high": occ_hb.round(3).tolist(),
         "high_top_match": top_slot_match(occ_hb, occ_h), "high_l1": round(l1(occ_hb, occ_h), 3),
         "rep_human": rep_forms(snares, origin, g["beat_s"], start_s, end - lag),
-        "rep_high": rep_forms(hb, origin, g["beat_s"], start_s, end - lag),
+        "rep_high": rep_forms(hb2, origin, g["beat_s"], start_s, end - lag),   # the band events (the chip's are empty)
         "band_median_e": [round(float(np.median(fr[f"e{b}"])), 6) for b in range(NB)],
         # For later stages (refits without the harness): every scored candidate.
         "feature_names": names,
         "cand": {"t": tw.round(4).tolist(), "cls": cls.tolist(), "X": Xw.round(4).tolist(), "Z": Zw.round(3).tolist()},
         "_model": {"name": stem, "Z": Zw[zs], "y": y[zs], "t": tw[zs], "snares": snares},
+        "_model_raw": {"name": stem, "Z": Xw[zs], "y": y[zs], "t": tw[zs], "snares": snares},
         "_zs": zs,
         "_ctx": {"origin": origin, "step": step, "bars": bars, "start": start_s, "end": end - lag},
     }
@@ -543,13 +584,19 @@ def f3(v) -> str:
 def evaluate_score(rows: list[dict]) -> None:
     """LOTO the score and attach its per-track results to rows (in place)."""
     folds = loto([r["_model"] for r in rows])
-    for r, fo in zip(rows, folds):
+    folds_raw = loto([r["_model_raw"] for r in rows], choose_raw)
+    for r, fo, fr_ in zip(rows, folds, folds_raw):
+        mr = r["_model_raw"]
+        r["score_raw"] = prf(mr["snares"], mr["t"][fr_["p"] >= fr_["tau"]])
+        r["score_raw"]["auroc"] = auroc(fr_["p"], mr["y"])
         m, c = r["_model"], r["_ctx"]
         ev = m["t"][fo["p"] >= fo["tau"]]
         occ = occupancy(ev, c["origin"], c["step"], c["bars"])
         occ_h = np.asarray(r["occ_human"])
         r["score"] = prf(m["snares"], ev)
         r["score"].update({"tau": fo["tau"], "lam": fo["lam"], "auroc": auroc(fo["p"], m["y"])})
+        # Upper bound, uses the held-out labels: the best threshold for this track alone.
+        r["score"]["oracle_tau_f"] = max(prf(m["snares"], m["t"][fo["p"] >= tau])["f"] for tau in TAUS)
         r["weights"] = dict(zip(["bias"] + r["feature_names"], np.round(fo["w"], 4).tolist()))
         r["occ_score"] = occ.round(3).tolist()
         r["score_top_match"] = top_slot_match(occ, occ_h)
@@ -568,6 +615,8 @@ def report(rows: list[dict], fps: float) -> str:
          f"{N} complete reviews, {sum(r['snares'] for r in rows)} human snares, "
          f"{sum(r['candidates'] for r in rows)} un-biased candidates (pattern bias 0) at {fps:.0f} fps, device level.",
          "", "### Coverage ceiling (human snares with a candidate within +-50 ms)", "",
+         "Lag: blinky_scoring's lag search, then re-centred on the matched offsets (refine_lag); the offsets below are "
+         "after it and should sit near 0.", "",
          "| track | snares | cand/s | lag ms | snare offset ms | kick offset ms | coverage | chance | presence picker | kick coverage |",
          "|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
@@ -593,27 +642,33 @@ def report(rows: list[dict], fps: float) -> str:
     L += ["", "### The score: logistic, leave one track out (lambda and tau chosen inside each fold)", "",
           "High-band: the chip's RhythmSignals events (getHighFlux, delta 0.02); bands: phase 2's (1.25-8 kHz dump band "
           "flux, delta 0.02). Events per track in brackets.", "",
-          "| track | score P | R | F | AUROC | tau | high-band P | R | F | bands F | every candidate P | F | ADTOF stock F |",
-          "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+          "Oracle tau F: the best threshold for the track alone (uses its labels: an upper bound, not a result).", "",
+          "| track | score P | R | F | oracle tau F | AUROC | tau | raw-feature score F | chip high-band F | bands P | R | F | every candidate P | F | ADTOF stock F |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
-        s, h, a = r["score"], r["high_band"], r["all_candidates"]
-        L.append(f"| {r['track']} | {f3(s['p'])} | {f3(s['r'])} | {f3(s['f'])} | {f3(s['auroc'])} | {s['tau']} | "
-                 f"{f3(h['p'])} | {f3(h['r'])} | {f3(h['f'])} ({h['n_est']}) | {f3(r['high_band_p2']['f'])} "
-                 f"({r['high_band_p2']['n_est']}) | {f3(a['p'])} | {f3(a['f'])} | "
+        s, h, b, a = r["score"], r["high_band"], r["high_band_p2"], r["all_candidates"]
+        L.append(f"| {r['track']} | {f3(s['p'])} | {f3(s['r'])} | {f3(s['f'])} | {f3(s['oracle_tau_f'])} | "
+                 f"{f3(s['auroc'])} | {s['tau']} | {f3(r['score_raw']['f'])} | {f3(h['f'])} ({h['n_est']}) | {f3(b['p'])} | {f3(b['r'])} | "
+                 f"{f3(b['f'])} ({b['n_est']}) | {f3(a['p'])} | {f3(a['f'])} | "
                  f"{f3(ADTOF_STOCK_F.get(r['track']))} |")
     mean = lambda k, q: nanmean(r[k][q] for r in rows)  # noqa: E731
     L.append(f"| **mean** | {f3(mean('score', 'p'))} | {f3(mean('score', 'r'))} | **{f3(mean('score', 'f'))}** | "
-             f"{f3(mean('score', 'auroc'))} | | {f3(mean('high_band', 'p'))} | {f3(mean('high_band', 'r'))} | "
-             f"**{f3(mean('high_band', 'f'))}** | {f3(mean('high_band_p2', 'f'))} | {f3(mean('all_candidates', 'p'))} | **{f3(mean('all_candidates', 'f'))}** | "
+             f"{f3(mean('score', 'oracle_tau_f'))} | {f3(mean('score', 'auroc'))} | | {f3(mean('score_raw', 'f'))} | "
+             f"{f3(mean('high_band', 'f'))} | "
+             f"{f3(mean('high_band_p2', 'p'))} | {f3(mean('high_band_p2', 'r'))} | **{f3(mean('high_band_p2', 'f'))}** | "
+             f"{f3(mean('all_candidates', 'p'))} | **{f3(mean('all_candidates', 'f'))}** | "
              f"{f3(nanmean(ADTOF_STOCK_F.get(r['track']) for r in rows))} |")
     wmean = {k: nanmean(r["weights"][k] for r in rows) for k in ["bias"] + names}
     top = sorted(names, key=lambda k: -abs(wmean[k]))[:12]
     L += ["", "Largest mean fold weights: " + ", ".join(f"{k} {wmean[k]:+.2f}" for k in top)]
+    beats = lambda k: sum(r["score"]["f"] > r[k]["f"] for r in rows)  # noqa: E731
+    L += ["", f"Score F above the band events on {beats('high_band_p2')}/{N} tracks, above every candidate on "
+          f"{beats('all_candidates')}/{N}."]
     L += ["", "### The pattern: 16th-slot occupancy on the human grid", "",
           "Top match: the two maps' top slots within one 16th. At human top: the share of bars in which the score puts a "
           "snare in the human top slot (a backbeat's slots 4 and 12 are near-ties, so the strict top match can miss).", "",
           "| track | human top slot (share) | score top slot (share) | top match | score at human top | L1 | "
-          "high-band top match | L1 |",
+          "bands top match | L1 |",
           "|---|---|---|---|---|---|---|---|"]
     for r in rows:
         h, s = np.asarray(r["occ_human"]), np.asarray(r["occ_score"])
@@ -625,7 +680,7 @@ def report(rows: list[dict], fps: float) -> str:
              f"{nanmean(r['high_l1'] for r in rows):.2f} |")
     L += ["", "### Snare repetition (repPred): S3 reference vs the 32-slot 16th table", "",
           "| track | human S3 inf | human table inf | human S3 8 s | human table 8 s | score S3 inf | score table inf | "
-          "high-band S3 inf | high-band table inf |", "|---|---|---|---|---|---|---|---|---|"]
+          "bands S3 inf | bands table inf |", "|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         h, s, b = r["rep_human"], r["rep_score"], r["rep_high"]
         L.append(f"| {r['track']} | {f3(h['s3_inf']['mean'])} | {f3(h['table_inf']['mean'])} | {f3(h['s3_8']['mean'])} | "

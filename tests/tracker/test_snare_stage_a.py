@@ -393,3 +393,31 @@ def test_synthetic_breakbeat_snares_are_covered_and_sound_like_snares(tmp_path):
     sel = is_s | is_k
     assert S.auroc(X[w][sel, j], is_s[sel]) >= 0.8
     assert S.auroc(Z[w][sel, j], is_s[sel]) >= 0.8
+
+
+# --- the lag --------------------------------------------------------------------------------------------------
+
+
+def test_nearest_offset_is_signed():
+    assert list(S.nearest_offset(np.array([0.9, 1.04, 1.6]), np.array([1.0, 2.0]))) == pytest.approx([-0.1, 0.04, -0.4])
+
+
+def test_refine_lag_recentres_an_off_centre_start():
+    """The trance-goa-mantra case: the search's lag is 34 ms off, every match still inside +-50 ms."""
+    rng = np.random.default_rng(9)
+    hits = np.sort(rng.random(200) * 100)
+    cand = np.sort(np.concatenate([hits + 0.014 + rng.normal(0, 0.003, 200), rng.random(300) * 100]))
+    assert S.refine_lag(cand, hits, -0.020) == pytest.approx(0.014, abs=0.002)
+    assert S.refine_lag(cand, hits, 0.014) == pytest.approx(0.014, abs=0.002)
+    with pytest.raises(ValueError):
+        S.refine_lag(np.array([50.0]), np.array([1.0]), 0.0)
+
+
+def test_choose_raw_maps_weights_back_to_the_raw_scale():
+    """Standardising inside the fold and mapping back gives the same predictions on raw features."""
+    tracks = private_tracks(k=3, n=150)
+    scaled = [{**t, "Z": t["Z"] * np.array([100.0, 0.01, 5.0]) + np.array([3.0, -2.0, 50.0])} for t in tracks]
+    m = S.choose_raw(scaled[:2])
+    m0 = S.choose(tracks[:2])
+    assert m["tau"] == m0["tau"]
+    assert S.predict(m["w"], scaled[2]["Z"]) == pytest.approx(S.predict(m0["w"], tracks[2]["Z"]), abs=0.05)
