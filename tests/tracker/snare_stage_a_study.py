@@ -458,8 +458,12 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     snares = snares_all[window_mask(snares_all, ranges, WARMUP_S, end - lag)]
     kicks = kicks_all[window_mask(kicks_all, ranges, WARMUP_S, end - lag)]
     Zw, Xw, tw = Z[w], X[w], ct[w]
-    if np.isnan(Zw).any():
-        raise SystemExit(f"{stem}: a scored candidate has no normalised features (fewer than {MIN_SEEN} before it)")
+    bad = [f for j, f in enumerate(names) if np.isnan(X[:, j]).any()]
+    if bad:
+        raise SystemExit(f"{stem}: NaN in features {bad} (the frame dump has NaN at a candidate)")
+    # The normaliser's own warm-up (its first MIN_SEEN candidates) can fall after WARMUP_S on a track with a quiet
+    # intro: those candidates have no z, so the score can't pick them (they still count for coverage and the floor).
+    zs = ~np.isnan(Zw).any(axis=1)
 
     _, em = match(snares, tw, TOL)                 # one-to-one, closest first
     y = em
@@ -476,13 +480,17 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     for j, f in enumerate(names):
         feats[f] = {}
         for tag, M in (("raw", Xw), ("norm", Zw)):
-            x = M[:, j]
-            feats[f][tag] = {"all": auroc(x, y),
-                             "vs_kick": auroc(x[y | (cls == "kick")], y[y | (cls == "kick")]),
-                             "vs_other": auroc(x[y | (cls == "other")], y[y | (cls == "other")])}
+            x, yy, cc = M[zs, j], y[zs], cls[zs]   # the same candidates for raw and normalised
+            feats[f][tag] = {"all": auroc(x, yy),
+                             "vs_kick": auroc(x[yy | (cc == "kick")], yy[yy | (cc == "kick")]),
+                             "vs_other": auroc(x[yy | (cc == "other")], yy[yy | (cc == "other")])}
 
     hb = high_events(fr) - lag
     hb = hb[window_mask(hb, ranges, WARMUP_S, end - lag)]
+    # Phase 2's high-band events (the 1.25-8 kHz dump bands' flux summed), beside the chip's getHighFlux ones.
+    hb2 = P2.high_events(fr, P2.DEFAULT_DELTA_H) - lag
+    hb2 = hb2[window_mask(hb2, ranges, WARMUP_S, end - lag)]
+    hf = fr["highflux"].astype(float)
     pres = P2.presence_times(fr) - lag
     g = R.track_grid(kicks_all, snares_all, end)
     step, origin = g["beat_s"] / 4, g["origin_s"]
@@ -496,12 +504,14 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "track": stem, "lag_ms": round(sc.lag_ms, 1), "lag_source": sc.lag.as_dict() if sc.lag else None,
         "offset_ms_snare": offsets(snares, y), "offset_ms_kick": offsets(kicks, em_k),
         "duration_s": round(end - lag - WARMUP_S, 1), "snares": int(len(snares)), "kicks": int(len(kicks)),
-        "candidates": int(len(tw)), "cand_per_s": round(len(tw) / max(1e-9, end - lag - WARMUP_S), 2),
+        "candidates": int(len(tw)), "unscored_warmup": int((~zs).sum()), "cand_per_s": round(len(tw) / max(1e-9, end - lag - WARMUP_S), 2),
         "class_counts": {c: int((cls == c).sum()) for c in ("snare", "dup", "kick", "other")},
         "coverage": coverage(snares, tw), "coverage_presence": coverage(snares, pres),
         "coverage_kick": coverage(kicks, tw),
         "chance_coverage": round(1 - math.exp(-len(tw) / max(1e-9, end - lag - WARMUP_S) * 2 * TOL), 3),
-        "all_candidates": prf(snares, tw), "high_band": prf(snares, hb),
+        "all_candidates": prf(snares, tw), "high_band": prf(snares, hb), "high_band_p2": prf(snares, hb2),
+        "highflux_q": [round(float(np.percentile(hf, q)), 6) for q in (50, 90, 99, 99.9)],
+        "presence_per_s": round(len(pres) / max(1e-9, end), 2),
         "features": feats, "degenerate": {f: int(c) for f, c in zip(names, degenerate) if c},
         "grid": g, "bars": len(bars), "occ_human": occ_h.round(3).tolist(), "occ_high": occ_hb.round(3).tolist(),
         "high_top_match": top_slot_match(occ_hb, occ_h), "high_l1": round(l1(occ_hb, occ_h), 3),
@@ -511,7 +521,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         # For later stages (refits without the harness): every scored candidate.
         "feature_names": names,
         "cand": {"t": tw.round(4).tolist(), "cls": cls.tolist(), "X": Xw.round(4).tolist(), "Z": Zw.round(3).tolist()},
-        "_model": {"name": stem, "Z": Zw, "y": y, "t": tw, "snares": snares},
+        "_model": {"name": stem, "Z": Zw[zs], "y": y[zs], "t": tw[zs], "snares": snares},
+        "_zs": zs,
         "_ctx": {"origin": origin, "step": step, "bars": bars, "start": start_s, "end": end - lag},
     }
 
@@ -545,7 +556,9 @@ def evaluate_score(rows: list[dict]) -> None:
         r["score_l1"] = round(l1(occ, occ_h), 3)
         r["score_at_human_top"] = round(float(occ[int(np.argmax(occ_h))]), 3)
         r["rep_score"] = rep_forms(ev, c["origin"], r["grid"]["beat_s"], c["start"], c["end"])
-        r["cand"]["p"] = np.round(fo["p"], 4).tolist()
+        p = np.full(len(r["cand"]["t"]), np.nan)
+        p[r["_zs"]] = fo["p"]
+        r["cand"]["p"] = [None if np.isnan(x) else round(float(x), 4) for x in p]
 
 
 def report(rows: list[dict], fps: float) -> str:
@@ -578,17 +591,20 @@ def report(rows: list[dict], fps: float) -> str:
     for _, f, an, sn, vk, vo, ar, sr in sorted(stats, reverse=True):
         L.append(f"| {f} | {f3(an)} | {sn}/{N} | {f3(vk)} | {f3(vo)} | {f3(ar)} | {sr}/{N} |")
     L += ["", "### The score: logistic, leave one track out (lambda and tau chosen inside each fold)", "",
-          "| track | score P | R | F | AUROC | tau | high-band P | R | F | every candidate P | F | ADTOF stock F |",
-          "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+          "High-band: the chip's RhythmSignals events (getHighFlux, delta 0.02); bands: phase 2's (1.25-8 kHz dump band "
+          "flux, delta 0.02). Events per track in brackets.", "",
+          "| track | score P | R | F | AUROC | tau | high-band P | R | F | bands F | every candidate P | F | ADTOF stock F |",
+          "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         s, h, a = r["score"], r["high_band"], r["all_candidates"]
         L.append(f"| {r['track']} | {f3(s['p'])} | {f3(s['r'])} | {f3(s['f'])} | {f3(s['auroc'])} | {s['tau']} | "
-                 f"{f3(h['p'])} | {f3(h['r'])} | {f3(h['f'])} | {f3(a['p'])} | {f3(a['f'])} | "
+                 f"{f3(h['p'])} | {f3(h['r'])} | {f3(h['f'])} ({h['n_est']}) | {f3(r['high_band_p2']['f'])} "
+                 f"({r['high_band_p2']['n_est']}) | {f3(a['p'])} | {f3(a['f'])} | "
                  f"{f3(ADTOF_STOCK_F.get(r['track']))} |")
     mean = lambda k, q: nanmean(r[k][q] for r in rows)  # noqa: E731
     L.append(f"| **mean** | {f3(mean('score', 'p'))} | {f3(mean('score', 'r'))} | **{f3(mean('score', 'f'))}** | "
              f"{f3(mean('score', 'auroc'))} | | {f3(mean('high_band', 'p'))} | {f3(mean('high_band', 'r'))} | "
-             f"**{f3(mean('high_band', 'f'))}** | {f3(mean('all_candidates', 'p'))} | **{f3(mean('all_candidates', 'f'))}** | "
+             f"**{f3(mean('high_band', 'f'))}** | {f3(mean('high_band_p2', 'f'))} | {f3(mean('all_candidates', 'p'))} | **{f3(mean('all_candidates', 'f'))}** | "
              f"{f3(nanmean(ADTOF_STOCK_F.get(r['track']) for r in rows))} |")
     wmean = {k: nanmean(r["weights"][k] for r in rows) for k in ["bias"] + names}
     top = sorted(names, key=lambda k: -abs(wmean[k]))[:12]
@@ -639,7 +655,9 @@ def main() -> int:
             r = study_track(stem, a.harness, a.fps, ffmpeg, Path(tmp))
             rows.append(r)
             print(f"{stem:28s} snares {r['snares']:4d}  cand {r['candidates']:5d}  lag {r['lag_ms']} ms  "
-                  f"coverage {r['coverage']:.3f}  high-band F {r['high_band']['f']:.3f}", flush=True)
+                  f"coverage {r['coverage']:.3f}  high-band F {r['high_band']['f']:.3f} ({r['high_band']['n_est']} ev; "
+                  f"bands {r['high_band_p2']['f']:.3f}, {r['high_band_p2']['n_est']} ev)  highflux q50/90/99/99.9 "
+                  f"{r['highflux_q']}  presence/s {r['presence_per_s']}  unscored warm-up {r['unscored_warmup']}", flush=True)
     evaluate_score(rows)
     text = report(rows, a.fps)
     print("\n" + text)
