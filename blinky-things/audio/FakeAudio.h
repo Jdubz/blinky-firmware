@@ -101,6 +101,8 @@ public:
         // Cosine pulse: 1.0 at phase=0 (on-beat), 0.0 at phase=0.5 (off-beat)
         ac.plpPulse      = 0.5f * (1.0f + cosf(ac.phase * 2.0f * 3.14159265f));
         ac.rhythmStrength = 0.85f;
+        ac.beatTrust     = 0.0f;              // no trust Q from fake audio
+        ac.beatGate      = ac.rhythmStrength; // the gate's default source (beatgatetrust off)
         ac.onsetDensity  = 4.0f;   // Typical dance music: 4 onsets/s
         return ac;
     }
