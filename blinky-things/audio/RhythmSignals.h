@@ -305,8 +305,9 @@ private:
             for (int i = 0; i < nn; i++) {
                 uint32_t a = 0, b = 0;
                 for (int j = 0; j < k; j++) { a += alpha_[i + j * nn]; b += beta_[i + j * nn]; }
-                alpha_[i] = a > 65535 ? 65535 : (uint16_t)a;
-                beta_[i] = b > 65535 ? 65535 : (uint16_t)b;
+                while (a + b > COUNT_CEIL_Q8) { a /= 2; b /= 2; }   // the ceiling, keeping the ratio
+                alpha_[i] = (uint16_t)a;
+                beta_[i] = (uint16_t)b;
             }
             nb_ = nn;
         }
@@ -315,6 +316,7 @@ private:
     }
 
     void scoreCycle(float start, float periodF, float lockAtStart) {
+        repPred_ = NAN;   // until this cycle is scored: a skipped cycle reports no value, not the last one
         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) return;   // off the lock: skip, don't reset
         if (!s3Active_) {
             nb_ = nBins(periodF);

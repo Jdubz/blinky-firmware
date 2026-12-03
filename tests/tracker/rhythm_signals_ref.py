@@ -295,9 +295,12 @@ class RhythmSignals:
             if self.nb % k:
                 return False
             nn = self.nb // k
-            na = [min(65535, sum(self.alpha[i + j * nn] for j in range(k))) for i in range(nn)]
-            nbt = [min(65535, sum(self.beta[i + j * nn] for j in range(k))) for i in range(nn)]
-            self.alpha[:nn], self.beta[:nn] = na, nbt
+            for i in range(nn):
+                a = sum(self.alpha[i + j * nn] for j in range(k))
+                b = sum(self.beta[i + j * nn] for j in range(k))
+                while a + b > COUNT_CEIL_Q8:
+                    a, b = a // 2, b // 2
+                self.alpha[i], self.beta[i] = a, b
             self.nb = nn
         self.cycle = F(period)
         return True
@@ -306,6 +309,7 @@ class RhythmSignals:
         return F(F(F(self.alpha[i]) / F(256) + F(0.5)) / F(F(self.alpha[i] + self.beta[i]) / F(256) + F(1)))
 
     def _score_cycle(self, start, period, lock_at_start):
+        self.rep_pred = NAN
         if lock_at_start > 0 and not same_family(period, lock_at_start):
             return
         if not self.s3_active:
