@@ -22,8 +22,9 @@ track out. What stage B adds:
                             score distribution (online, Cappe & Moulines 2009) and the posteriors re-weighted
               Every rule's hyper-parameters are chosen inside each fold (an inner leave-one-track-out on the training
               tracks' out-of-fold scores); the held-out track's first WARM candidates use the global threshold.
-  variants    the score on track-normalised features (stage A's), on raw features standardised inside the fold, and
-              on both together
+  variants    the score on track-normalised features (stage A's), on raw features standardised inside the fold, on
+              both together, on the level-invariant raw features (LEVEL_DEPENDENT left out), and on those plus every
+              normalised feature
   levels      every reviewed track at -60, -50 (the device level) and -40 dB re the mastered file. "matched": the
               model is fitted and tested at that level; "from -50": the fold's -50 dB model and rule applied to the
               held-out track at the other level (what a venue level change does to fixed weights)
