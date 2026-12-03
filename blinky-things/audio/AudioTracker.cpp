@@ -307,6 +307,15 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // Hi-hats/snares in the high band create non-periodic ACF peaks that
     // overwhelm the kick pattern (especially in breakbeat/DnB).
     float bassFlux = spectral_.getBassFlux();
+    if (rhythmSignalsEnabled) {
+        rhythmSignals_.onFrame(frameClock_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux());
+#ifdef BLINKY_HOST_HARNESS
+        if (signalsTraceHook_) {
+            const float in[4] = {static_cast<float>(frameClock_), bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux()};
+            signalsTraceHook_(signalsTraceCtx_, 'F', in, 4, rhythmSignals_);
+        }
+#endif
+    }
     float bassContrast;
     if (odfContrast == 2.0f) {
         bassContrast = bassFlux * bassFlux;
@@ -600,6 +609,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     AcfPeak beatPeaks[ACF_TOP_N] = {};
     float zeroLags[3] = {0.0f, 0.0f, 0.0f};  // zero-lag energy, once per source (pass 1 and syncopation)
 
+    for (int src = 0; src < 3; src++) { srcBestLag_[src] = 0; srcBestStr_[src] = 0.0f; }
     for (int src = 0; src < 3; src++) {
         int count = sourceCounts[src];
         if (count < ACF_MAX_LAG * 2) continue;
@@ -637,6 +647,8 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                         peakStrength = prevAcf - 0.25f * (prevPrevAcf - acfVal) * delta;
                     }
                 }
+
+                if (peakStrength > srcBestStr_[src]) { srcBestStr_[src] = peakStrength; srcBestLag_[src] = peakLag; }
 
                 // Insert into top-N with 10% minimum period separation
                 bool tooClose = false;
@@ -917,6 +929,7 @@ void AudioTracker::acfDecide() {
             acfTraceHook_(acfTraceCtx_, tr);
         }
 #endif
+        signalsDecision(0.0f);
         const uint32_t t = time_.micros() - tRefine;
         acfStageCost_[ACF_STAGE_REFINE].add(t, time_.millis());
         acfJobUs_ += t;
@@ -1058,6 +1071,7 @@ void AudioTracker::acfDecide() {
 
     plpBestPeriod_ = bestPeriod;
     plpPeriodF_ = periodF;
+    signalsDecision(periodF);
     plpBestSource_ = static_cast<uint8_t>(bestSource);
     plpAccentBin_ = bestAccentBin;
     plpAccentPhase_ = bestAccentBin / static_cast<float>(bestPeriod);  // diagnostic
@@ -1127,6 +1141,19 @@ void AudioTracker::addBassSample(float bassEnergy) {
     bassBuffer_[bassWriteIdx_] = bassEnergy;
     bassWriteIdx_ = (bassWriteIdx_ + 1) % BASS_BUFFER_SIZE;
     if (bassCount_ < BASS_BUFFER_SIZE) bassCount_++;
+}
+
+void AudioTracker::signalsDecision(float periodF) {
+    if (!rhythmSignalsEnabled) return;
+    rhythmSignals_.onDecision(frameClock_, periodF, srcBestLag_, srcBestStr_);
+#ifdef BLINKY_HOST_HARNESS
+    if (signalsTraceHook_) {
+        const float in[8] = {static_cast<float>(frameClock_), periodF,
+                             static_cast<float>(srcBestLag_[0]), static_cast<float>(srcBestLag_[1]),
+                             static_cast<float>(srcBestLag_[2]), srcBestStr_[0], srcBestStr_[1], srcBestStr_[2]};
+        signalsTraceHook_(signalsTraceCtx_, 'D', in, 8, rhythmSignals_);
+    }
+#endif
 }
 
 float AudioTracker::sampleLinear(const float* x, float idx) {
@@ -1290,6 +1317,12 @@ void AudioTracker::updatePlpAnalysis() {
             for (int j = 0; j < patLen; j++) plpPattern_[j] = 0.0f;
         }
         plpPatternLen_ = patLen;
+        if (rhythmSignalsEnabled) {
+            rhythmSignals_.onPattern(plpPattern_, patLen);
+#ifdef BLINKY_HOST_HARNESS
+            if (signalsTraceHook_) signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, patLen, rhythmSignals_);
+#endif
+        }
 
         // Cross-correlation with the source-2 fold (mic level since #155, not
         // the NN) for pattern validation. High agreement = the flux pattern
@@ -1379,6 +1412,17 @@ void AudioTracker::advancePlpPhase(float frames) {
     float period = (plpPeriodF_ > 1.0f) ? plpPeriodF_ : 33.0f;
     const PhaseClock::Advance a = PhaseClock::advance(plpPhase_, frames, period);
     plpPhase_ = a.phase;
+    if (a.accents > 0 && rhythmSignalsEnabled) {
+        // The cycle began where the phase crossed 0 inside this frame (fractional frames).
+        const float start = static_cast<float>(frameClock_) - plpPhase_ * period;
+        rhythmSignals_.onCycle(start, period);
+#ifdef BLINKY_HOST_HARNESS
+        if (signalsTraceHook_) {
+            const float in[2] = {start, period};
+            signalsTraceHook_(signalsTraceCtx_, 'C', in, 2, rhythmSignals_);
+        }
+#endif
+    }
     if (a.accents > 0) {
         countBeat();  // the first accent crossed (honours skipNextWrap_)
         // Any more only after a long overrun: each was a real beat.

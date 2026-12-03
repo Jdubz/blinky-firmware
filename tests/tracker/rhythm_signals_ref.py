@@ -1,0 +1,441 @@
+"""Python mirror of blinky-things/audio/RhythmSignals.h (docs/COUPLED_RHYTHM_PLAN_2026_12.md phase 3, L3 parity).
+
+It replays the harness's --signals-trace (every call the tracker made into RhythmSignals, with its inputs) and must
+reproduce the outputs logged after each call. Arithmetic is single precision (numpy float32) in the firmware's
+order, so comparisons and sums match; logarithms may differ in the last bit (parity tolerance).
+
+The algorithms are the phase 2 references (rhythm_ref.py, repetition.py) adapted for the chip: event rings of 32 and
+48, a 48-entry supervisor window, lockSupport as an 8 s exponential average, section memory in Q8 counts with no
+forgetting, at most 88 bins.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+
+F = np.float32
+FPS = F(62.5)
+PRE_MAX, PRE_AVG, MIN_GAP = 2, 6, 3
+KICK_DELTA = HIGH_DELTA = F(0.02)
+PRESENCE_DELTA, PRESENCE_AVG, PRESENCE_MIN_GAP = F(8.0), 12, 2
+PRESENCE_FRAMES = EVIDENCE_FRAMES = 125
+KICK_RING, MERGED_RING = 32, 48
+IOI_WINDOW = F(8.0) * FPS
+IOI_MIN, IOI_MAX, IOI_BIN = F(0.10) * FPS, F(1.024) * FPS, F(0.016) * FPS
+IOI_BINS, IOI_MIN_COUNT = 58, 4
+FAMILY_TOL = F(0.04)
+T_SWITCH = F(4.5) * FPS
+SUP_WIN = 48
+LOCK_SHARE, LOCK_LOSE = F(0.6), F(0.2)
+SUPPORT_TAU = F(8.0) * FPS
+BIN, MAX_BINS = F(2.0), 88
+COUNT_CEIL_Q8 = 200 * 256
+FREEZE, FREEZE_MAX = F(2.0) * FPS, F(30.0) * FPS
+NOVELTY_EMA, NOVELTY_MARGIN, NOVELTY_CYCLES = F(8.0) * FPS, F(0.3), 2
+NAN = F("nan")
+
+
+def same_family(a, b) -> bool:
+    a, b = F(a), F(b)
+    if not (a > 0 and b > 0):
+        return False
+    r = a / b if a > b else b / a
+    return bool(abs(r - F(1)) <= FAMILY_TOL or abs(r / F(2) - F(1)) <= FAMILY_TOL or abs(r / F(4) - F(1)) <= FAMILY_TOL)
+
+
+def ratio_one(a, b) -> bool:
+    a, b = F(a), F(b)
+    r = a / b if a > b else b / a
+    return bool(abs(r - F(1)) <= FAMILY_TOL)
+
+
+@dataclass
+class Picker:
+    size: int
+    hist: list = field(default_factory=list)
+    n: int = 0
+    last: int = 0
+    any: bool = False
+
+    def __post_init__(self):
+        self.hist = [F(0)] * self.size
+
+    def step(self, x, delta, pre_max, pre_avg, min_gap, frame) -> bool:
+        x = F(x)
+        self.hist[self.n % self.size] = x
+        self.n += 1
+        n = self.n
+        a, b = max(0, n - 1 - pre_max), max(0, n - 1 - pre_avg)
+        mx = F(-1e30)
+        for i in range(a, n):
+            if self.hist[i % self.size] > mx:
+                mx = self.hist[i % self.size]
+        s = F(0)
+        for i in range(b, n):
+            s = F(s + self.hist[i % self.size])
+        if x < mx:
+            return False
+        if x < F(s / F(n - b)) + delta:
+            return False
+        if self.any and frame - self.last < min_gap:
+            return False
+        self.last, self.any = frame, True
+        return True
+
+
+class Ring:
+    def __init__(self, size):
+        self.size, self.items = size, []
+
+    def push(self, frame):
+        if self.items and self.items[-1] == frame:
+            return
+        self.items.append(frame)
+        if len(self.items) > self.size:
+            self.items.pop(0)
+
+
+def ioi_period(ring: Ring, now: int):
+    ev = [e for e in ring.items if e <= now and F(now - e) < IOI_WINDOW]
+    if len(ev) < IOI_MIN_COUNT + 1:
+        return F(0)
+    counts = [0] * IOI_BINS
+    d, bins = [], []
+    for i in range(1, len(ev)):
+        di = F(ev[i] - ev[i - 1])
+        if di < IOI_MIN or di >= IOI_MAX:
+            continue
+        b = int(F((di - IOI_MIN) / IOI_BIN))
+        if b < 0 or b >= IOI_BINS:
+            continue
+        d.append(di)
+        bins.append(b)
+        counts[b] += 1
+    if len(d) < IOI_MIN_COUNT:
+        return F(0)
+    top = 0
+    for b in range(1, IOI_BINS):
+        if counts[b] > counts[top]:
+            top = b
+    s, c = F(0), 0
+    for di, b in zip(d, bins):
+        if b == top:
+            s = F(s + di)
+            c += 1
+    return F(s / F(c))
+
+
+def agreement(P, votes) -> float:
+    P = F(P)
+    if not P > 0:
+        return NAN
+    n = a = 0
+    for v in votes:
+        if not v > 0:
+            continue
+        n += 1
+        a += same_family(v, P)
+    return F(F(a) / F(n)) if n else NAN
+
+
+def top_family(gs):
+    reps, counts = [], []
+    for g in gs:
+        for f in range(len(reps)):
+            if same_family(g, reps[f]):
+                reps[f] = g
+                counts[f] += 1
+                break
+        else:
+            reps.append(g)
+            counts.append(1)
+    if not reps:
+        return 0, F(0)
+    best = 0
+    for f in range(1, len(reps)):
+        if counts[f] > counts[best]:
+            best = f
+    return counts[best], reps[best]
+
+
+class RhythmSignals:
+    def __init__(self):
+        self.presence, self.kick_pick, self.high_pick = Picker(16), Picker(8), Picker(8)
+        self.last_presence, self.have_presence = 0, False
+        self.kicks, self.merged = Ring(KICK_RING), Ring(MERGED_RING)
+        self.kick_total = 0
+        self.win = []                       # (frame & 0xffff, g)
+        self.L, self.pending, self.locked, self.switches = F(0), F(0), False, 0
+        self.support, self.last_support_frame = NAN, 0
+        self.agree, self.agree_lock = NAN, NAN
+        self.alpha = [0] * MAX_BINS
+        self.beta = [0] * MAX_BINS
+        self.nb, self.cycle, self.s3_active = 0, F(0), False
+        self.quiet, self.frozen, self.ema, self.below = F(0), F(0), NAN, 0
+        self.rep_pred, self.rep_n = NAN, NAN
+        self.recent, self.recent_reps, self.recent_max = [NAN, NAN], 0, F(0)
+        self.have_prev, self.prev = False, (F(0), F(0), F(0))
+        self.peakiness = NAN
+
+    # --- calls ---
+    def on_frame(self, frame, bass, high, sflux):
+        if self.presence.step(sflux, PRESENCE_DELTA, PRE_MAX, PRESENCE_AVG, PRESENCE_MIN_GAP, frame):
+            self.last_presence, self.have_presence = frame, True
+        present = self.have_presence and frame - self.last_presence <= PRESENCE_FRAMES
+        kick = self.kick_pick.step(bass, KICK_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) and present
+        hi = self.high_pick.step(high, HIGH_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) and present
+        if kick:
+            self.kicks.push(frame)
+            self.kick_total += 1
+        if kick or hi:
+            self.merged.push(frame)
+
+    def on_decision(self, frame, g, lags, strs):
+        evidence = bool(self.kicks.items) and frame - self.kicks.items[-1] <= EVIDENCE_FRAMES
+        votes = [F(lags[s]) if (F(strs[s]) > F(0.05) and lags[s] > 0) else F(0) for s in range(3)]
+        votes += [ioi_period(self.kicks, frame), ioi_period(self.merged, frame)]
+        reopen = evidence and self.recent_reps == NOVELTY_CYCLES and self.recent_max < 0
+        self._decide(frame, F(g), reopen, evidence)
+        self.agree = agreement(F(g) if g > 0 else F(0), votes)
+        self.agree_lock = agreement(self.L, votes)
+
+    def on_cycle(self, start, period):
+        if self.pending > 0:
+            self.L, self.pending = self.pending, F(0)
+            self.switches += 1
+        if self.have_prev:
+            self._score_cycle(*self.prev)
+        self.have_prev = True
+        self.prev = (F(start), F(period), self.L)
+
+    def on_pattern(self, p):
+        p = [F(x) for x in p]
+        if not p:
+            return
+        mx, mn, s = p[0], p[0], F(0)
+        for x in p:
+            mx, mn = max(mx, x), min(mn, x)
+            s = F(s + x)
+        self.peakiness = F(0) if (mx <= 0 or mn == mx) else F((mx - F(s / F(len(p)))) / mx)
+
+    # --- S1 ---
+    def _decide(self, frame, g, reopen, evidence):
+        span = T_SWITCH / F(2) if reopen else T_SWITCH
+        if not g > 0 or not evidence:
+            return
+        self.win.append((frame & 0xFFFF, g))
+        if len(self.win) > SUP_WIN:
+            self.win.pop(0)
+        gs, oldest = [], 0
+        for f16, gv in self.win:
+            age = ((frame & 0xFFFF) - f16) & 0xFFFF
+            if F(age) <= span:
+                if not gs:
+                    oldest = age
+                gs.append(gv)
+        full = F(oldest) >= span - F(0.15) * FPS
+        if not self.locked:
+            self.L = g
+            top, rep = top_family(gs)
+            if full and F(top) >= LOCK_SHARE * F(len(gs)):
+                self.L = g if same_family(g, rep) else rep
+                self.locked = True
+                self.last_support_frame = frame
+            return
+        agree_l = same_family(g, self.L)
+        dt = F(frame - self.last_support_frame)
+        a = F(1) - F(np.exp(-dt / SUPPORT_TAU))
+        x = F(1) if agree_l else F(0)
+        self.support = x if math.isnan(self.support) else F(self.support + a * (x - self.support))
+        self.last_support_frame = frame
+        if agree_l and ratio_one(g, self.L):
+            self.L = g
+        if full and not self.pending > 0:
+            top, rep = top_family(gs)
+            mine = sum(1 for x in gs if same_family(x, self.L))
+            if not same_family(rep, self.L) and F(top) >= LOCK_SHARE * F(len(gs)) and F(mine) < LOCK_LOSE * F(len(gs)):
+                self.pending = rep
+
+    # --- S3 ---
+    @staticmethod
+    def _n_bins(period):
+        nb = 4 * int(math.ceil(F(period / (F(4) * BIN))))
+        return max(nb, 4)
+
+    def _s3_reset(self):
+        self.alpha, self.beta = [0] * MAX_BINS, [0] * MAX_BINS
+        self.ema, self.below = NAN, 0
+
+    def _s3_remap(self, period):
+        r = F(period / self.cycle)
+        m = 0.0
+        for k in (1.0, 2.0, 4.0, 0.5, 0.25):
+            if abs(r / F(k) - F(1)) <= FAMILY_TOL:
+                m = k
+                break
+        if m == 1.0:
+            self.cycle = F(period)
+            return True
+        if m == 0.0:
+            return False
+        if m > 1.0:
+            k = int(m + 0.5)
+            if self.nb * k > MAX_BINS:
+                return False
+            a, b = self.alpha[:self.nb], self.beta[:self.nb]
+            for i in range(self.nb * k - 1, -1, -1):
+                self.alpha[i] = a[i % self.nb] // k
+                self.beta[i] = b[i % self.nb] // k
+            self.nb *= k
+        else:
+            k = int(1.0 / m + 0.5)
+            if self.nb % k:
+                return False
+            nn = self.nb // k
+            na = [min(65535, sum(self.alpha[i + j * nn] for j in range(k))) for i in range(nn)]
+            nbt = [min(65535, sum(self.beta[i + j * nn] for j in range(k))) for i in range(nn)]
+            self.alpha[:nn], self.beta[:nn] = na, nbt
+            self.nb = nn
+        self.cycle = F(period)
+        return True
+
+    def _p(self, i):
+        return F(F(F(self.alpha[i]) / F(256) + F(0.5)) / F(F(self.alpha[i] + self.beta[i]) / F(256) + F(1)))
+
+    def _score_cycle(self, start, period, lock_at_start):
+        if lock_at_start > 0 and not same_family(period, lock_at_start):
+            return
+        if not self.s3_active:
+            self.nb = self._n_bins(period)
+            if self.nb > MAX_BINS:
+                return
+            self.cycle = period
+            self._s3_reset()
+            self.s3_active = True
+        elif abs(F(period / self.cycle) - F(1)) > F(1e-3):
+            if not self._s3_remap(period):
+                self.nb = self._n_bins(period)
+                if self.nb > MAX_BINS:
+                    self.s3_active = False
+                    return
+                self.cycle = period
+                self._s3_reset()
+        nb = self.nb
+        hits = [False] * nb
+        any_hit = False
+        for e in self.kicks.items:
+            e = F(e)
+            if e < start or e >= start + period:
+                continue
+            v = float(F(F(e - start) / period * F(nb)))   # lroundf: half away from zero
+            b = (int(math.floor(v + 0.5)) if v >= 0 else -int(math.floor(-v + 0.5))) % nb
+            hits[b] = True
+            any_hit = True
+        if any_hit:
+            self.quiet, self.frozen = F(0), F(0)
+        else:
+            self.quiet = F(self.quiet + period)
+        rn = F(0)
+        for i in range(nb):
+            rn = F(rn + F(F(self.alpha[i] + self.beta[i]) / F(256)))
+        self.rep_n = F(rn / F(nb))
+        if self.quiet >= FREEZE:
+            self.frozen = F(self.frozen + period)
+            if self.frozen >= FREEZE_MAX:
+                self._s3_reset()
+            self.rep_pred = NAN
+            return
+        sum_a = sum(self.alpha[:nb])
+        sum_all = sum(self.alpha[i] + self.beta[i] for i in range(nb))
+        self.rep_pred = NAN
+        if sum_all > 0 and any_hit:
+            r = F(F(F(sum_a) / F(256) + F(0.5)) / F(F(sum_all) / F(256) + F(1)))
+            ic, ic0 = F(0), F(0)
+            for i in range(nb):
+                ip, inn = (i + nb - 1) % nb, (i + 1) % nb
+                covered = hits[i] or hits[ip] or hits[inn]
+                if hits[i]:
+                    q = max(self._p(i), self._p(ip), self._p(inn))
+                    ic = F(ic - F(np.log2(q)))
+                    ic0 = F(ic0 - F(np.log2(r)))
+                elif not covered:
+                    ic = F(ic - F(np.log2(F(1) - self._p(i))))
+                    ic0 = F(ic0 - F(np.log2(F(1) - r)))
+            if ic0 > 0:
+                self.rep_pred = F(F(1) - F(ic / ic0))
+                if math.isnan(self.ema):
+                    self.ema = self.rep_pred
+                else:
+                    self.below = self.below + 1 if self.rep_pred < self.ema - NOVELTY_MARGIN else 0
+                    self.ema = F(self.ema + F(F(1) - F(np.exp(-period / NOVELTY_EMA))) * F(self.rep_pred - self.ema))
+                if self.below >= NOVELTY_CYCLES:
+                    self.below = 0
+                    for i in range(nb):
+                        self.alpha[i] //= 4
+                        self.beta[i] //= 4
+                if self.recent_reps < NOVELTY_CYCLES:
+                    self.recent_reps += 1
+                self.recent = [self.rep_pred, self.recent[0]]
+                self.recent_max = max(self.recent[0], self.recent[1]) if self.recent_reps >= 2 else self.recent[0]
+        for i in range(nb):
+            if hits[i]:
+                self.alpha[i] += 256
+            else:
+                self.beta[i] += 256
+            if self.alpha[i] + self.beta[i] > COUNT_CEIL_Q8:
+                self.alpha[i] //= 2
+                self.beta[i] //= 2
+
+    def outputs(self) -> tuple:
+        return (self.L, int(self.locked), self.support, self.agree, self.agree_lock, self.rep_pred, self.rep_n,
+                self.peakiness, self.switches, self.kick_total)
+
+
+def parse_trace(path):
+    """[(kind, inputs, logged outputs)] from --signals-trace."""
+    out = []
+    for line in open(path):
+        head, tail = line.rstrip("\n").split("|")
+        parts = head.split(",")
+        kind, ins = parts[0], [float(x) for x in parts[1:]]
+        o = tail.split(",")
+        outs = (float(o[0]), int(o[1]), float(o[2]), float(o[3]), float(o[4]), float(o[5]), float(o[6]), float(o[7]),
+                int(o[8]), int(o[9]))
+        out.append((kind, ins, outs))
+    return out
+
+
+def replay(trace) -> list[tuple]:
+    """The mirror's outputs after each traced call."""
+    rs, res = RhythmSignals(), []
+    for kind, ins, _ in trace:
+        if kind == "F":
+            rs.on_frame(int(ins[0]), ins[1], ins[2], ins[3])
+        elif kind == "D":
+            rs.on_decision(int(ins[0]), ins[1], [int(x) for x in ins[2:5]], ins[5:8])
+        elif kind == "C":
+            rs.on_cycle(ins[0], ins[1])
+        elif kind == "P":
+            rs.on_pattern(ins)
+        res.append(rs.outputs())
+    return res
+
+
+def compare(trace, mirror, tol=1e-4) -> dict:
+    """Per output field, the number of calls where the firmware and the mirror differ (nan == nan)."""
+    names = ["lock_period", "locked", "lock_support", "agree", "agree_lock", "rep_pred", "rep_n", "peakiness",
+             "switches", "kick_events"]
+    bad = {n: 0 for n in names}
+    first = {}
+    for k, ((kind, ins, fw), py) in enumerate(zip(trace, mirror)):
+        for n, a, b in zip(names, fw, py):
+            a, b = float(a), float(b)
+            same = (math.isnan(a) and math.isnan(b)) or (not math.isnan(a) and not math.isnan(b) and
+                                                         abs(a - b) <= tol * max(1.0, abs(a)))
+            if not same:
+                bad[n] += 1
+                first.setdefault(n, (k, kind, a, b))
+    return {"calls": len(trace), "mismatches": bad, "first": first}

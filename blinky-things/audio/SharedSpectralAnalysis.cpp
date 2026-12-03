@@ -479,12 +479,14 @@ void SharedSpectralAnalysis::process() {
         bassFlux_ = bassFlux / BASS_BIN_COUNT;
         float normMidFlux = midFlux / MID_BIN_COUNT;
         float normHighFlux = highFlux / HIGH_BIN_COUNT;
+        highFlux_ = normHighFlux;
         spectralFlux_ = bassFluxWeight * bassFlux_
                        + midFluxWeight * normMidFlux
                        + highFluxWeight * normHighFlux;
     } else {
         spectralFlux_ = 0.0f;
         bassFlux_ = 0.0f;
+        highFlux_ = 0.0f;
     }
 
     // Save compressed magnitudes for next frame's flux computation.

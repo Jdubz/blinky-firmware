@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RhythmSignals.h"
 #include "AudioControl.h"
 #include "../hal/Platform.h"
 
@@ -186,6 +187,10 @@ public:
     const float* getPlpPatternForTest() const { return plpPattern_; }
     // Test hook (coupled-rhythm plan D1): replace the value pushed into rhythm source `src` (0 bass flux,
     // 1 bass energy, 2 mic level) for this frame, e.g. with an oracle built from human kicks.
+    // Test hook (plan L3): every call into RhythmSignals ('F' frame, 'D' decision, 'C' cycle, 'P' pattern) with
+    // its inputs, after the call, so the Python mirror can replay them and compare the outputs.
+    using SignalsTraceHook = void (*)(void* ctx, char kind, const float* in, int n, const RhythmSignals& out);
+    void setSignalsTraceHook(SignalsTraceHook hook, void* ctx) { signalsTraceHook_ = hook; signalsTraceCtx_ = ctx; }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
 #endif
@@ -261,6 +266,7 @@ public:
 
     // Pattern slot cache (v82)
     int getActiveSlotId() const { return activeSlot_; }
+    const RhythmSignals& getRhythmSignals() const { return rhythmSignals_; }
     const struct PatternSlot& getSlot(int i) const { return slots_[i]; }
     static constexpr int getSlotCount() { return SLOT_COUNT; }
     void resetSlots();
@@ -299,6 +305,9 @@ public:
     // period put each older epoch (period - integer) frames off, shifting the accent by ~4x that with the
     // recency weights: up to ~26 ms, by tempo (correlation 0.95 on synthetic tempos). false = the old fold.
     bool plpFoldFractional = true;
+    // Coupled-rhythm signals, reported only (plan phase 3): nothing in the tracker reads them. false = not
+    // computed (harness --no-rhythm-signals=1 proves the existing outputs don't depend on them, plan L4).
+    bool rhythmSignalsEnabled = true;
 
     // NN profiling
     bool nnProfile = false;
@@ -562,6 +571,8 @@ private:
 #ifdef BLINKY_HOST_HARNESS
     AcfTraceHook acfTraceHook_ = nullptr;
     void* acfTraceCtx_ = nullptr;
+    SignalsTraceHook signalsTraceHook_ = nullptr;
+    void* signalsTraceCtx_ = nullptr;
     RhythmOverrideHook rhythmOverrideHook_ = nullptr;
     void* rhythmOverrideCtx_ = nullptr;
 #endif
@@ -578,6 +589,9 @@ private:
 
     // === Frame clock ===
     uint32_t frameClock_ = 0;         // Spectral frames processed since boot
+    RhythmSignals rhythmSignals_;     // coupled-rhythm signals, reported only
+    int srcBestLag_[3] = {0, 0, 0};   // each rhythm source's best beat lag in the last pass 1 (S2's votes)
+    float srcBestStr_[3] = {0.0f, 0.0f, 0.0f};
     int framesThisUpdate_ = 0;        // Frames processed by the last update() (0 = no new audio)
     int framesSinceAcf_ = 0;          // ACF/PLP analysis cadence is counted in frames
 
@@ -656,6 +670,7 @@ private:
     void pushRhythmSample(int src, float x);    // incremental ACF table (deferred apply)
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
     static float sampleLinear(const float* x, float idx);  // x at a fractional index (interpolated)
+    void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
     const float* acfSource(int src) const;       // linearized, mean-subtracted snapshot of a source
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)

@@ -1,0 +1,432 @@
+#pragma once
+// Coupled-rhythm signals, reported only (docs/COUPLED_RHYTHM_PLAN_2026_12.md, phase 3).
+//
+// Fed by AudioTracker at four points, it computes signals that nothing else reads yet:
+//   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on un-biased
+//               SuperFlux onsets ("music present", plan 4.4)
+//   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
+//               period in force and with the lock (4.6)
+//   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7)
+//   onPattern   every PLP analysis: fold peakiness (4.10)
+//
+// The Python mirror (tests/tracker/rhythm_signals_ref.py) replays the same calls and must give the same outputs
+// (plan L3). Header-only: no build list changes. Times are spectral frames (62.5 per second).
+
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
+class RhythmSignals {
+public:
+    // --- constants (plan section 4; the phase 2 values) ---
+    static constexpr float FPS = 62.5f;
+    static constexpr int PRE_MAX = 2;            // picker: frames looked back for the maximum (30 ms)
+    static constexpr int PRE_AVG = 6;            // picker: frames averaged for the threshold (100 ms)
+    static constexpr int MIN_GAP = 3;            // picker: frames between events (50 ms)
+    static constexpr float KICK_DELTA = 0.02f;   // bass-flux picker delta (leave-one-track-out fit, phase 2)
+    static constexpr float HIGH_DELTA = 0.02f;   // high-band picker delta
+    static constexpr float PRESENCE_DELTA = 8.0f;  // the flux detector's delta, on SuperFlux
+    static constexpr int PRESENCE_AVG = 12;
+    static constexpr int PRESENCE_MIN_GAP = 2;
+    static constexpr uint32_t PRESENCE_FRAMES = 125;   // events count within 2 s after an un-biased onset
+    static constexpr uint32_t EVIDENCE_FRAMES = 125;   // S1: kick events in the last 2 s
+    static constexpr int KICK_RING = 32;         // kick events kept (8 s at up to 4 a second)
+    static constexpr int MERGED_RING = 48;       // kick + high-band events kept (8 s at up to 6 a second)
+    static constexpr float IOI_WINDOW = 8.0f * FPS;
+    static constexpr float IOI_MIN = 0.10f * FPS, IOI_MAX = 1.024f * FPS, IOI_BIN = 0.016f * FPS;
+    static constexpr int IOI_BINS = 58;
+    static constexpr int IOI_MIN_COUNT = 4;
+    static constexpr float FAMILY_TOL = 0.04f;
+    static constexpr float T_SWITCH = 4.5f * FPS;      // S1 window (frames)
+    static constexpr int SUP_WIN = 48;                 // S1 window entries (4.8 s of 100 ms decisions)
+    static constexpr float LOCK_SHARE = 0.6f, LOCK_LOSE = 0.2f;
+    static constexpr float SUPPORT_TAU = 8.0f * FPS;   // lockSupport: exponential average, 8 s
+    static constexpr float BIN = 2.0f;                 // S3: bin width (frames, 32 ms)
+    static constexpr int MAX_BINS = 88;                // S3: cycles up to 2.8 s (a 4-beat bar from 86 BPM)
+    static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
+    static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
+    static constexpr float NOVELTY_EMA = 8.0f * FPS, NOVELTY_MARGIN = 0.3f;
+    static constexpr int NOVELTY_CYCLES = 2;
+
+    // --- outputs (reported) ---
+    float lockPeriod() const { return L_; }
+    bool locked() const { return locked_; }
+    float lockSupport() const { return support_; }
+    float agree() const { return agree_; }          // votes in the family of the period in force (today's decision)
+    float agreeLock() const { return agreeLock_; }  // ... in the lock's family
+    float repPred() const { return repPred_; }      // last scored cycle's predictability (nan when not scored)
+    float repN() const { return repN_; }
+    float peakiness() const { return peakiness_; }
+    uint16_t switches() const { return switches_; }
+    uint32_t lastKickFrame() const { return kickCount_ ? kicks_[(kickHead_ + KICK_RING - 1) % KICK_RING] : 0; }
+    uint32_t kickEvents() const { return kickTotal_; }
+
+    void reset() { *this = RhythmSignals(); }
+
+    // ---------------------------------------------------------------------------------------------------
+    void onFrame(uint32_t frame, float bassFlux, float highFlux, float superFlux) {
+        if (presence_.step(superFlux, PRESENCE_DELTA, PRE_MAX, PRESENCE_AVG, PRESENCE_MIN_GAP, frame))
+            lastPresence_ = frame, havePresence_ = true;
+        const bool present = havePresence_ && frame - lastPresence_ <= PRESENCE_FRAMES;
+        const bool kick = kickPick_.step(bassFlux, KICK_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) && present;
+        const bool high = highPick_.step(highFlux, HIGH_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) && present;
+        if (kick) {
+            push(kicks_, KICK_RING, kickHead_, kickCount_, frame);
+            kickTotal_++;
+        }
+        if (kick || high) push(merged_, MERGED_RING, mergedHead_, mergedCount_, frame);  // one entry per frame
+    }
+
+    // g: today's period (frames; <= 0 = no candidate). srcLag/srcStr: each source's best beat lag from pass 1.
+    void onDecision(uint32_t frame, float g, const int srcLag[3], const float srcStr[3]) {
+        const bool evidence = kickCount_ && frame - lastKickFrame() <= EVIDENCE_FRAMES;
+        float votes[5];
+        int nv = 0;
+        for (int s = 0; s < 3; s++) votes[nv++] = (srcStr[s] > 0.05f && srcLag[s] > 0) ? (float)srcLag[s] : 0.0f;
+        votes[nv++] = ioiPeriod(kicks_, KICK_RING, kickHead_, kickCount_, frame);
+        votes[nv++] = ioiPeriod(merged_, MERGED_RING, mergedHead_, mergedCount_, frame);
+        const bool reopen = evidence && recentReps_ == NOVELTY_CYCLES && recentMax_ < 0.0f;
+        decide(frame, g, reopen, evidence);
+        agree_ = agreement(g > 0.0f ? g : 0.0f, votes, nv);
+        agreeLock_ = agreement(L_, votes, nv);
+    }
+
+    // A phase wrap at (fractional) frame `start` begins a cycle of `periodF` frames: S1's pending switch applies,
+    // and the cycle that just ended is scored and learned by S3.
+    void onCycle(float start, float periodF) {
+        if (pending_ > 0.0f) {
+            L_ = pending_;
+            pending_ = 0.0f;
+            switches_++;
+        }
+        if (havePrev_) scoreCycle(prevStart_, prevPeriod_, prevLock_);
+        havePrev_ = true;
+        prevStart_ = start;
+        prevPeriod_ = periodF;
+        prevLock_ = L_;
+    }
+
+    void onPattern(const float* p, int n) {
+        if (n <= 0) return;
+        float mx = p[0], mn = p[0], sum = 0.0f;
+        for (int i = 0; i < n; i++) {
+            if (p[i] > mx) mx = p[i];
+            if (p[i] < mn) mn = p[i];
+            sum += p[i];
+        }
+        peakiness_ = (mx <= 0.0f || mn == mx) ? 0.0f : (mx - sum / n) / mx;
+    }
+
+    static bool sameFamily(float a, float b) {
+        if (!(a > 0.0f && b > 0.0f)) return false;
+        const float r = a > b ? a / b : b / a;
+        return fabsf(r - 1.0f) <= FAMILY_TOL || fabsf(r / 2.0f - 1.0f) <= FAMILY_TOL || fabsf(r / 4.0f - 1.0f) <= FAMILY_TOL;
+    }
+    static bool ratioOne(float a, float b) {
+        const float r = a > b ? a / b : b / a;
+        return fabsf(r - 1.0f) <= FAMILY_TOL;
+    }
+
+private:
+    // --- online Böck picker (the Python pick_events, causal) ---
+    template <int N>
+    struct Picker {
+        float hist[N] = {0};
+        int n = 0;                 // frames seen
+        uint32_t last = 0;
+        bool any = false;
+        bool step(float x, float delta, int preMax, int preAvg, int minGap, uint32_t frame) {
+            hist[n % N] = x;
+            n++;
+            const int a = n - 1 - preMax < 0 ? 0 : n - 1 - preMax;
+            const int b = n - 1 - preAvg < 0 ? 0 : n - 1 - preAvg;
+            float mx = -1e30f, sum = 0.0f;
+            for (int i = a; i < n; i++) if (hist[i % N] > mx) mx = hist[i % N];
+            for (int i = b; i < n; i++) sum += hist[i % N];
+            if (x < mx) return false;
+            if (x < sum / (n - b) + delta) return false;
+            if (any && (int)(frame - last) < minGap) return false;
+            last = frame;
+            any = true;
+            return true;
+        }
+    };
+
+    static void push(uint32_t* ring, int size, int& head, int& count, uint32_t frame) {
+        if (count && ring[(head + size - 1) % size] == frame) return;
+        ring[head] = frame;
+        head = (head + 1) % size;
+        if (count < size) count++;
+    }
+
+    // Mode of consecutive inter-event intervals within the last IOI_WINDOW frames (of the ring's events), refined
+    // by the mean of the intervals in the modal bin; 0 without IOI_MIN_COUNT intervals.
+    static float ioiPeriod(const uint32_t* ring, int size, int head, int count, uint32_t now) {
+        int idx[MERGED_RING];
+        int m = 0;
+        for (int k = count - 1; k >= 0; k--) {             // oldest first
+            const int i = (head + size - 1 - k) % size;
+            if (ring[i] <= now && (float)(now - ring[i]) < IOI_WINDOW) idx[m++] = i;
+        }
+        if (m < IOI_MIN_COUNT + 1) return 0.0f;
+        uint8_t counts[IOI_BINS] = {0};
+        float d[MERGED_RING];
+        int bins[MERGED_RING];
+        int nd = 0;
+        for (int i = 1; i < m; i++) {
+            const float di = (float)(ring[idx[i]] - ring[idx[i - 1]]);
+            if (di < IOI_MIN || di >= IOI_MAX) continue;
+            const int b = (int)((di - IOI_MIN) / IOI_BIN);
+            if (b < 0 || b >= IOI_BINS) continue;
+            d[nd] = di;
+            bins[nd++] = b;
+            counts[b]++;
+        }
+        if (nd < IOI_MIN_COUNT) return 0.0f;
+        int top = 0;
+        for (int b = 1; b < IOI_BINS; b++) if (counts[b] > counts[top]) top = b;
+        float s = 0.0f;
+        int c = 0;
+        for (int i = 0; i < nd; i++) if (bins[i] == top) s += d[i], c++;
+        return s / c;
+    }
+
+    static float agreement(float P, const float* votes, int nv) {
+        if (!(P > 0.0f)) return NAN;
+        int n = 0, a = 0;
+        for (int i = 0; i < nv; i++) {
+            if (!(votes[i] > 0.0f)) continue;
+            n++;
+            if (sameFamily(votes[i], P)) a++;
+        }
+        return n ? (float)a / n : NAN;
+    }
+
+    // --- S1 ---
+    void decide(uint32_t frame, float g, bool reopen, bool evidence) {
+        const float span = reopen ? T_SWITCH / 2.0f : T_SWITCH;
+        if (!(g > 0.0f) || !evidence) return;
+        winFrame_[winHead_] = (uint16_t)frame;
+        winG_[winHead_] = g;
+        winHead_ = (winHead_ + 1) % SUP_WIN;
+        if (winCount_ < SUP_WIN) winCount_++;
+        // the entries within the span, oldest first
+        float gs[SUP_WIN];
+        int n = 0;
+        uint16_t oldest = 0;   // age of the oldest entry in the span
+        for (int k = winCount_ - 1; k >= 0; k--) {
+            const int i = (winHead_ + SUP_WIN - 1 - k) % SUP_WIN;
+            const uint16_t age = (uint16_t)((uint16_t)frame - winFrame_[i]);
+            if ((float)age <= span) {
+                if (n == 0) oldest = age;
+                gs[n++] = winG_[i];
+            }
+        }
+        const bool full = (float)oldest >= span - 0.15f * FPS;
+        if (!locked_) {
+            L_ = g;
+            float rep;
+            int top = topFamily(gs, n, rep);
+            if (full && top >= LOCK_SHARE * n) {
+                L_ = sameFamily(g, rep) ? g : rep;
+                locked_ = true;
+                lastSupportFrame_ = frame;
+            }
+            return;
+        }
+        // lockSupport: exponential average (tau 8 s) of "this decision is in the lock's family"
+        const bool agreeL = sameFamily(g, L_);
+        const float dt = (float)(frame - lastSupportFrame_);
+        const float a = 1.0f - expf(-dt / SUPPORT_TAU);
+        support_ = isnan(support_) ? (agreeL ? 1.0f : 0.0f) : support_ + a * ((agreeL ? 1.0f : 0.0f) - support_);
+        lastSupportFrame_ = frame;
+        if (agreeL && ratioOne(g, L_)) L_ = g;
+        if (full && !(pending_ > 0.0f)) {
+            float rep;
+            const int top = topFamily(gs, n, rep);
+            int mine = 0;
+            for (int i = 0; i < n; i++) if (sameFamily(gs[i], L_)) mine++;
+            if (!sameFamily(rep, L_) && top >= LOCK_SHARE * n && mine < LOCK_LOSE * n) pending_ = rep;
+        }
+    }
+
+    // The largest family among gs (first-seen order breaks ties): its size; rep = its latest member.
+    static int topFamily(const float* gs, int n, float& rep) {
+        float reps[SUP_WIN];
+        int counts[SUP_WIN];
+        int nf = 0;
+        for (int i = 0; i < n; i++) {
+            int f = 0;
+            for (; f < nf; f++) if (sameFamily(gs[i], reps[f])) break;
+            if (f == nf) { reps[nf] = gs[i]; counts[nf++] = 1; }
+            else { reps[f] = gs[i]; counts[f]++; }
+        }
+        int best = 0;
+        for (int f = 1; f < nf; f++) if (counts[f] > counts[best]) best = f;
+        rep = nf ? reps[best] : 0.0f;
+        return nf ? counts[best] : 0;
+    }
+
+    // --- S3 ---
+    static int nBins(float periodF) {
+        const int nb = 4 * (int)ceilf(periodF / (4.0f * BIN));
+        return nb < 4 ? 4 : nb;
+    }
+
+    void s3Reset() {
+        memset(alpha_, 0, sizeof(alpha_));
+        memset(beta_, 0, sizeof(beta_));
+        ema_ = NAN;
+        below_ = 0;
+    }
+
+    // Exact remap within a period family (counts keep their evidence per second); false = reset needed.
+    bool s3Remap(float periodF) {
+        const float r = periodF / cycle_;
+        const float ks[5] = {1.0f, 2.0f, 4.0f, 0.5f, 0.25f};
+        float m = 0.0f;
+        for (float k : ks) if (fabsf(r / k - 1.0f) <= FAMILY_TOL) { m = k; break; }
+        if (m == 1.0f) { cycle_ = periodF; return true; }
+        if (m == 0.0f) return false;
+        if (m > 1.0f) {
+            const int k = (int)(m + 0.5f);
+            if (nb_ * k > MAX_BINS) return false;
+            for (int i = nb_ * k - 1; i >= 0; i--) {
+                alpha_[i] = alpha_[i % nb_] / k;
+                beta_[i] = beta_[i % nb_] / k;
+            }
+            nb_ *= k;
+        } else {
+            const int k = (int)(1.0f / m + 0.5f);
+            if (nb_ % k) return false;
+            const int nn = nb_ / k;
+            for (int i = 0; i < nn; i++) {
+                uint32_t a = 0, b = 0;
+                for (int j = 0; j < k; j++) { a += alpha_[i + j * nn]; b += beta_[i + j * nn]; }
+                alpha_[i] = a > 65535 ? 65535 : (uint16_t)a;
+                beta_[i] = b > 65535 ? 65535 : (uint16_t)b;
+            }
+            nb_ = nn;
+        }
+        cycle_ = periodF;
+        return true;
+    }
+
+    void scoreCycle(float start, float periodF, float lockAtStart) {
+        if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) return;   // off the lock: skip, don't reset
+        if (!s3Active_) {
+            nb_ = nBins(periodF);
+            if (nb_ > MAX_BINS) return;
+            cycle_ = periodF;
+            s3Reset();
+            s3Active_ = true;
+        } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f) {
+            if (!s3Remap(periodF)) {
+                nb_ = nBins(periodF);
+                if (nb_ > MAX_BINS) { s3Active_ = false; return; }
+                cycle_ = periodF;
+                s3Reset();
+            }
+        }
+        bool hits[MAX_BINS] = {false};
+        bool any = false;
+        for (int k = 0; k < kickCount_; k++) {
+            const float e = (float)kicks_[(kickHead_ + KICK_RING - 1 - k) % KICK_RING];
+            if (e < start || e >= start + periodF) continue;
+            int b = (int)lroundf((e - start) / periodF * nb_) % nb_;
+            hits[b] = true;
+            any = true;
+        }
+        // freeze / reset on silence
+        if (any) { quiet_ = 0.0f; frozen_ = 0.0f; }
+        else quiet_ += periodF;
+        repN_ = 0.0f;
+        for (int i = 0; i < nb_; i++) repN_ += (alpha_[i] + beta_[i]) / 256.0f;
+        repN_ /= nb_;
+        if (quiet_ >= FREEZE) {
+            frozen_ += periodF;
+            if (frozen_ >= FREEZE_MAX) s3Reset();
+            repPred_ = NAN;
+            return;
+        }
+        uint32_t sumA = 0, sumAll = 0;
+        for (int i = 0; i < nb_; i++) { sumA += alpha_[i]; sumAll += alpha_[i] + beta_[i]; }
+        repPred_ = NAN;
+        if (sumAll > 0 && any) {
+            const float r = (sumA / 256.0f + 0.5f) / (sumAll / 256.0f + 1.0f);
+            float ic = 0.0f, ic0 = 0.0f;
+            for (int i = 0; i < nb_; i++) {
+                const int ip = (i + nb_ - 1) % nb_, in = (i + 1) % nb_;
+                const bool covered = hits[i] || hits[ip] || hits[in];
+                if (hits[i]) {
+                    float q = p(i);
+                    if (p(ip) > q) q = p(ip);
+                    if (p(in) > q) q = p(in);
+                    ic -= log2f(q);
+                    ic0 -= log2f(r);
+                } else if (!covered) {
+                    ic -= log2f(1.0f - p(i));
+                    ic0 -= log2f(1.0f - r);
+                }
+            }
+            if (ic0 > 0.0f) {
+                repPred_ = 1.0f - ic / ic0;
+                if (isnan(ema_)) ema_ = repPred_;
+                else {
+                    below_ = repPred_ < ema_ - NOVELTY_MARGIN ? below_ + 1 : 0;
+                    ema_ += (1.0f - expf(-periodF / NOVELTY_EMA)) * (repPred_ - ema_);
+                }
+                if (below_ >= NOVELTY_CYCLES) {
+                    below_ = 0;
+                    for (int i = 0; i < nb_; i++) { alpha_[i] /= 4; beta_[i] /= 4; }
+                }
+                if (recentReps_ < NOVELTY_CYCLES) recentReps_++;
+                recent_[1] = recent_[0];
+                recent_[0] = repPred_;
+                recentMax_ = recentReps_ >= 2 ? fmaxf(recent_[0], recent_[1]) : recent_[0];
+            }
+        }
+        // learn (no forgetting: build-up section memory), with the count ceiling
+        for (int i = 0; i < nb_; i++) {
+            if (hits[i]) alpha_[i] += 256; else beta_[i] += 256;
+            if ((uint32_t)alpha_[i] + beta_[i] > COUNT_CEIL_Q8) { alpha_[i] /= 2; beta_[i] /= 2; }
+        }
+    }
+
+    float p(int i) const { return (alpha_[i] / 256.0f + 0.5f) / ((alpha_[i] + beta_[i]) / 256.0f + 1.0f); }
+
+    // pickers and events
+    Picker<16> presence_;            // needs PRESENCE_AVG + 1 = 13
+    Picker<8> kickPick_, highPick_;   // need PRE_AVG + 1 = 7
+    uint32_t lastPresence_ = 0;
+    bool havePresence_ = false;
+    uint32_t kicks_[KICK_RING] = {0}, merged_[MERGED_RING] = {0};
+    int kickHead_ = 0, kickCount_ = 0, mergedHead_ = 0, mergedCount_ = 0;
+    uint32_t kickTotal_ = 0;
+    // S1
+    uint16_t winFrame_[SUP_WIN] = {0};   // low 16 bits of the frame: spans of a few seconds compare exactly
+    float winG_[SUP_WIN] = {0};
+    int winHead_ = 0, winCount_ = 0;
+    float L_ = 0.0f, pending_ = 0.0f;
+    bool locked_ = false;
+    uint16_t switches_ = 0;
+    float support_ = NAN;
+    uint32_t lastSupportFrame_ = 0;
+    // S2
+    float agree_ = NAN, agreeLock_ = NAN;
+    // S3
+    uint16_t alpha_[MAX_BINS] = {0}, beta_[MAX_BINS] = {0};
+    int nb_ = 0;
+    float cycle_ = 0.0f;
+    bool s3Active_ = false;
+    float quiet_ = 0.0f, frozen_ = 0.0f, ema_ = NAN;
+    int below_ = 0;
+    float repPred_ = NAN, repN_ = NAN;
+    float recent_[2] = {NAN, NAN};
+    float recentMax_ = 0.0f;
+    int recentReps_ = 0;
+    bool havePrev_ = false;
+    float prevStart_ = 0.0f, prevPeriod_ = 0.0f, prevLock_ = 0.0f;
+    // peakiness
+    float peakiness_ = NAN;
+};

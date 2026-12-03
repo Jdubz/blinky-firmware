@@ -391,6 +391,7 @@ public:
      * Normalized by bass bin count for consistent scaling.
      */
     float getBassFlux() const { return bassFlux_; }
+    float getHighFlux() const { return highFlux_; }  // 2-8 kHz half-wave flux, per bin (coupled-rhythm high-band events)
 
     /**
      * Get spectral flatness (Wiener entropy) of current frame.
@@ -560,6 +561,7 @@ private:
     float spectralCentroid_;
     float spectralFlux_;
     float bassFlux_;           // Bass-only spectral flux (bins 1-6, kicks only)
+    float highFlux_ = 0.0f;    // High-band spectral flux (bins 33-127), normalized per bin
     float rawSpectralFlux_;    // SuperFlux from pre-compressor mags (for NN hybrid input)
     // Onset STFT (#178): sample history, FFT buffers (members, off the 4 KB
     // loop stack), and the SuperFlux state.

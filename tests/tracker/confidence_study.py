@@ -46,6 +46,8 @@ OFFSET_SEARCH_S = np.arange(-0.100, 0.1001, 0.004)
 NULL_DRAWS = 20
 
 ROW_SIGNALS = ["plp_conf", "rhythm", "periodicity", "acf_peak", "reliability", "beat_stability", "nn_agree"]
+# The firmware's coupled-rhythm signals (plan phase 3), when the harness writes them.
+FW_SIGNALS = ["lock_support", "agree", "agree_lock", "rep_pred", "rep_n", "fw_peakiness"]
 SIGNALS = ROW_SIGNALS + ["presence", "slot_active", "peakiness"]
 
 
@@ -180,6 +182,16 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
     tl = t - lag
     phase = rows["phase"]
     sig_rows = {s: rows[s] for s in ROW_SIGNALS}
+    names = rows.dtype.names or ()
+    for s_ in FW_SIGNALS:
+        col = "peakiness" if s_ == "fw_peakiness" else s_
+        if col in names:
+            sig_rows[s_] = rows[col]
+    lock_ok = None
+    if "lock_period" in names:
+        lock_ok = np.zeros(len(rows), bool)
+        for m in (0.5, 1.0, 2.0, 4.0):
+            lock_ok |= np.abs(rows["lock_period"] / (beat_frames * m) - 1.0) <= TOL
     per = rows["periodicity"]
     sig_rows["presence"] = np.where(per > 1e-6, rows["rhythm"] / np.maximum(per, 1e-6), np.nan)
     sig_rows["slot_active"] = (rows["slot"] >= 0).astype(float)
@@ -197,6 +209,8 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
             continue
         rec = {"t0": round(w0, 2)}
         rec["T1"] = float(ok_row[rm].mean())
+        if lock_ok is not None:
+            rec["T1_lock"] = float(lock_ok[rm].mean())
         kw = kicks[(kicks >= w0) & (kicks < w1)]
         if len(kw) >= 4:
             idx = np.clip(np.searchsorted(tl, kw), 0, len(tl) - 1)
@@ -306,7 +320,9 @@ def main() -> int:
             r = tracks[-1]
             print(f"{stem:28s} T1 {f3(r['T1'])}  T2 {f3(r['T2'])}  T3 {f3(r['T3'])}  "
                   f"P {f3(r['T4_precision'])}  kickR {f3(r['T4_kick_recall'])}  windows {len(r['windows'])}", flush=True)
-    sig = evaluate(tracks)
+    w0 = tracks[0]["windows"][0] if tracks and tracks[0]["windows"] else {}
+    fw = [k for k in FW_SIGNALS if k in w0]
+    sig = evaluate(tracks, SIGNALS + fw)
     nw = sum(len(tr["windows"]) for tr in tracks)
     lines = ["## Phase 1: do the tracker's confidences predict being right?", "",
              f"{len(tracks)} complete reviews, {nw} windows of {WIN_S:g} s (hop {HOP_S:g} s), device level, {a.fps:.0f} fps.", "",
@@ -329,6 +345,12 @@ def main() -> int:
                      f"{f3(r['T1_lowq_fail_ratio'])} | {f3(r['T3_auroc'])} | {r['T3_tracks_pos_neg'][0]}/{r['T3_tracks_pos_neg'][1]} | "
                      f"{f3(r['T3_lowq_fail_ratio'])} | {f3(r['T2_spearman'])} | {f3(r['T3_spearman'])} | "
                      f"{f3(r['T4_precision_spearman'])} | {f3(r['T4_kick_recall_spearman'])} | {vote} |")
+    if "T1_lock" in w0:
+        lines += ["", "### The firmware's S1 lock (reported only) against today's period", "",
+                  "| track | T1 today | T1 lock |", "|---|---|---|"]
+        for r in tracks:
+            t1l = np.nanmean([w.get("T1_lock", np.nan) for w in r["windows"]])
+            lines.append(f"| {r['track']} | {f3(r['T1'])} | {t1l:.3f} |")
     text = "\n".join(lines)
     print("\n" + text)
     if a.json:
