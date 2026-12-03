@@ -285,7 +285,9 @@ private:
         const float r = periodF / cycle_;
         const float ks[5] = {1.0f, 2.0f, 4.0f, 0.5f, 0.25f};
         float m = 0.0f;
-        for (float k : ks) if (fabsf(r / k - 1.0f) <= FAMILY_TOL) { m = k; break; }
+        int ki = 0;
+        while (ki < 5 && fabsf(r / ks[ki] - 1.0f) > FAMILY_TOL) ki++;
+        if (ki < 5) m = ks[ki];
         if (m == 1.0f) { cycle_ = periodF; return true; }
         if (m == 0.0f) return false;
         if (m > 1.0f) {
