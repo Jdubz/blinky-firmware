@@ -104,6 +104,10 @@ def _prior_mean(x: np.ndarray, n: np.ndarray, k: int = PROM_FRAMES) -> np.ndarra
     return (cs[n] - cs[lo]) / np.maximum(1, n - lo)
 
 
+NEW_FEATURES = ("rawflux", "top_share", "noise_vs_top_db", "band_flatness", "noise_flatness", "spread_hz", "p75_hz",
+                "decay1_noise", "decay2_top", "noise_flux", "prominence_db", "noise_prominence_db")
+
+
 def features_b(fr: np.ndarray, n: np.ndarray) -> tuple[list[str], np.ndarray]:
     """Stage A's features plus cheap ones it missed, all from the frame dump at and around the candidate frame:
 
@@ -142,6 +146,8 @@ def features_b(fr: np.ndarray, n: np.ndarray) -> tuple[list[str], np.ndarray]:
         "prominence_db": S.db(allT[n]) - S.db(_prior_mean(allT, n)),
         "noise_prominence_db": S.db(noise[n]) - S.db(_prior_mean(noise, n)),
     }
+    if tuple(cols) != NEW_FEATURES:
+        raise AssertionError("NEW_FEATURES must list features_b's additions in order")
     names = names + list(cols)
     assert_timbre_only(names)
     extra = np.stack([cols[k] for k in cols], axis=1) if len(n) else np.zeros((0, len(cols)))
@@ -738,6 +744,10 @@ def report(rows_by_level, res, summ, abl, kit, pat, final, names, fps) -> str:
         L += [f"Kept set ({len(helps)} features), full leave-one-track-out with the rule: mean F "
               f"{f3(abl['kept']['f'])} (all features {f3(abl['kept']['f_all'])}); AUROC {f3(abl['kept']['auroc'])}. "
               "The set was chosen on the same held-out tracks, so this is optimistic."]
+    if "stage_a_check" in abl:
+        c = abl["stage_a_check"]
+        L += [f"Check: stage A's features only, global threshold: normalised {f3(c['norm'])}, raw {f3(c['raw'])} (stage A's "
+              "run 47205365857: 0.479 and 0.552)."]
     # pattern
     g = pattern(rows, [x["global"]["events"] for x in res[v][BASE]["matched"]])
     L += ["", f"### Pattern and repetition at -50 dB ({v})", "",
@@ -818,6 +828,15 @@ def main() -> int:
             ap_ = [apply_rules(m, t) for m, t in zip(loto_b(tracks, v != "norm"), tracks)]
             abl["kept"] = {"f": mean_of(x[rule]["f"] for x in ap_), "auroc": mean_of(x["auroc"] for x in ap_),
                            "f_all": mean_of(x[rule]["f"] for x in res[v][BASE]["matched"])}
+        # Independent check of the pipeline: stage A's 38 features only, global threshold, should reproduce stage A's
+        # run (47205365857: normalised 0.479, raw 0.552) on the same candidates.
+        new = [j for j, nm in enumerate(names) if nm in NEW_FEATURES]
+        abl["stage_a_check"] = {}
+        for vv in ("norm", "raw"):
+            tracks = model_tracks(rows, vv, new)
+            ap_ = [apply_rules(m, t, ("global",)) for m, t in
+                   zip(loto_b(tracks, vv != "norm", lambda tr, std: choose_b(tr, std, ("global",))), tracks)]
+            abl["stage_a_check"][vv] = mean_of(x["global"]["f"] for x in ap_)
         print("ablation: done", flush=True)
         pat = pattern(rows, [x[rule]["events"] for x in res[v][BASE]["matched"]])
         final = final_model(rows, v, rule, names)

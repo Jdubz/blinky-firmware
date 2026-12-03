@@ -33,7 +33,7 @@ def test_features_b_extends_stage_a_in_order():
     fr = dump(20)
     na, Xa = S.features(fr, np.array([5, 9]))
     nb, Xb = B.features_b(fr, np.array([5, 9]))
-    assert nb[: len(na)] == na and len(nb) == len(na) + 12
+    assert nb[: len(na)] == na and tuple(nb[len(na):]) == B.NEW_FEATURES
     assert np.array_equal(Xb[:, : len(na)], Xa)
 
 
