@@ -147,10 +147,23 @@ def main() -> int:
     for g in gates:
         lines.append(f"| {g['generator']} | {g['rhythm_thr']} | {g['rhythm']['open_share']} | {g['rhythm']['wrong_when_open']} | "
                      f"{g[choice['signal']]['wrong_when_open']} | {g['rhythm']['right_missed']} | {g[choice['signal']]['right_missed']} |")
+    # The firmware's maps: each component fitted on all reviewed tracks, compressed to 16 knots.
+    allw = [w for ws in tracks.values() for w in ws]
+    y = np.array([w["T3"] >= 0.5 if np.isfinite(w["T3"]) else np.nan for w in allw], float)
+    final = {}
+    for name in ("peak_wrap", "rep"):
+        x = np.array([w.get(COMPONENTS[name], np.nan) for w in allw], float)
+        final[name] = T.compress(T.pav_fit(x, y), x)
+    lines += ["", "### Firmware maps (all reviewed tracks, 16 knots: x, P(T3 ok))", ""]
+    for name, (xs, ys) in final.items():
+        lines.append(f"- {name}: x = {xs}")
+        lines.append(f"  y = {ys}")
+    lines.append(f"- matched Q thresholds (equal open share): " +
+                 ", ".join(f"{g['generator']} {g['rhythm_thr']} -> {g['q_thr']}" for g in gates))
     text = "\n".join(lines)
     print("\n" + text)
     if a.json:
-        a.json.write_text(json.dumps({"signals": ev, "gates": gates,
+        a.json.write_text(json.dumps({"signals": ev, "gates": gates, "firmware_maps": final,
                                       "windows": {s: ws for s, ws in tracks.items()}}, indent=1, default=float))
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:

@@ -48,3 +48,16 @@ def test_dynamics_fall_at_once_rise_slowly():
     assert q[i] == pytest.approx(0.2 + 0.7 * (1 - math.exp(-(i - 50 + 1) * 0.1 / 2.0)), abs=1e-9)
     assert q[90] == 0.0
     assert np.nanmax(q) <= 0.9 + 1e-9
+
+
+def test_compressed_lookup_is_monotone_and_close_to_the_fit():
+    rng = np.random.default_rng(1)
+    x = rng.random(2000)
+    y = (rng.random(2000) < x).astype(float)
+    m = T.pav_fit(x, y)
+    xs, ys = T.compress(m, x, 16)
+    assert len(xs) <= 16 and all(b >= a for a, b in zip(ys, ys[1:]))
+    grid = np.linspace(0.05, 0.95, 50)
+    err = np.abs(np.array([T.lut(xs, ys, g) for g in grid]) - T.pav_predict(m, grid))
+    assert np.median(err) < 0.1
+    assert math.isnan(T.lut(xs, ys, float("nan")))

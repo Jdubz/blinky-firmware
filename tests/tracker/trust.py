@@ -73,3 +73,21 @@ def dynamics(target: np.ndarray, t: np.ndarray, tau_rise: float = TAU_RISE_S) ->
         q[i] = cur
         last_t = ti
     return q
+
+
+def compress(model: tuple[np.ndarray, np.ndarray], x_train: np.ndarray, knots: int = 16) -> tuple[list, list]:
+    """The fitted step function as `knots` (x, y) points for the firmware: x at quantiles of the training data, y the
+    fit there (non-decreasing). Between knots the firmware takes the left knot's y (a step, like the fit)."""
+    x = np.asarray(x_train, float)
+    x = x[np.isfinite(x)]
+    xs = np.unique(np.quantile(x, np.linspace(0, 1, knots)))
+    ys = np.maximum.accumulate(pav_predict(model, xs))
+    return [round(float(v), 4) for v in xs], [round(float(v), 4) for v in ys]
+
+
+def lut(xs: list, ys: list, x: float) -> float:
+    """The firmware lookup: y of the last knot at or below x (the first knot's y below it); nan in, nan out."""
+    if not np.isfinite(x):
+        return float("nan")
+    i = int(np.searchsorted(np.asarray(xs), x, side="right")) - 1
+    return float(ys[max(0, i)])
