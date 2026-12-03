@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""Coupled-rhythm plan phase 1: do the tracker's confidences predict being right?
+(docs/COUPLED_RHYTHM_PLAN_2026_12.md section 5)
+
+Truth is ONLY the owner's complete reviews (blinky-corpus edm/drums_human/, "complete": true). Each runs
+once through the harness at device level. Windows of WIN_S with a HOP_S hop after warm-up; in each:
+
+  T1 period   share of rows whose period is within +-4% of the human beat x {1/2, 1, 2, 4}; fails < 0.5
+  T2 phase    phase-lock of the human kicks at the tracker phase (max over m = 1, 2, 4 of
+              |mean exp(2 pi i m phase)|) minus the same for random times
+  T3 predict  at each phase wrap, the pattern's peaks (local maxima >= 0.5) placed over the coming cycle
+              against the human kicks in it, +-50 ms one-to-one, F; one constant offset per track is
+              searched (+-100 ms) so latency is not counted as failure; fails < 0.5
+  T4 detect   precision of the picked onsets against human kicks + snares, and kick recall
+
+and each signal's mean over the window. A signal is scored by AUROC (does a higher value mean success?)
+for T1 and T3, pooled and per track; by the failure rate in its bottom quartile over the rest; and by
+Spearman against T2, T3 and T4. Proposed bar for a vote (plan section 5): pooled AUROC >= 0.7, the same
+sign on >= 9 of 11 tracks, bottom-quartile failure ratio >= 2. Windows overlap, so per-window counts are
+not independent samples; the per-track signs are the robust part.
+
+    python tests/tracker/confidence_study.py --harness build/tracker_harness [--fps 60] [--json out.json]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from drum_errors_study import drum_hits, edges, match, reviewed  # noqa: E402
+from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
+from blinky_scoring import adtof_refine as R  # noqa: E402
+from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels, score_drums  # noqa: E402
+
+WIN_S, HOP_S = 4.0, 1.0
+FPS_SPECTRAL = 62.5
+TOL = 0.04
+PEAK_MIN = 0.5
+OFFSET_SEARCH_S = np.arange(-0.100, 0.1001, 0.004)
+NULL_DRAWS = 20
+
+ROW_SIGNALS = ["plp_conf", "rhythm", "periodicity", "acf_peak", "reliability", "beat_stability", "nn_agree"]
+SIGNALS = ROW_SIGNALS + ["presence", "slot_active", "peakiness"]
+
+
+def read_patterns(path: Path) -> list[tuple[float, float, np.ndarray]]:
+    out = []
+    if not path.exists():
+        return out
+    for line in path.read_text().splitlines():
+        v = line.split(",")
+        if len(v) < 3:
+            continue
+        n = int(v[2])
+        out.append((float(v[0]) / 1000.0, float(v[1]), np.array([float(x) for x in v[3:3 + n]])))
+    return out
+
+
+def peaks(pat: np.ndarray) -> np.ndarray:
+    if len(pat) < 3:
+        return np.zeros(0, int)
+    left, right = np.roll(pat, 1), np.roll(pat, -1)
+    return np.flatnonzero((pat >= left) & (pat > right) & (pat >= PEAK_MIN))
+
+
+def lock(ph: np.ndarray) -> float:
+    return max(abs(np.exp(2j * np.pi * m * ph).mean()) for m in (1, 2, 4))
+
+
+def auroc(score: np.ndarray, ok: np.ndarray) -> float:
+    """P(score of a success > score of a failure); nan if either class is empty."""
+    s, y = np.asarray(score, float), np.asarray(ok, bool)
+    good = ~np.isnan(s)
+    s, y = s[good], y[good]
+    npos, nneg = int(y.sum()), int((~y).sum())
+    if npos == 0 or nneg == 0:
+        return float("nan")
+    order = np.argsort(s, kind="mergesort")
+    ranks = np.empty(len(s))
+    ranks[order] = np.arange(1, len(s) + 1)
+    for v in np.unique(s):  # average ties
+        m = s == v
+        ranks[m] = ranks[m].mean()
+    return float((ranks[y].sum() - npos * (npos + 1) / 2) / (npos * nneg))
+
+
+def spearman(a: np.ndarray, b: np.ndarray) -> float:
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    good = ~(np.isnan(a) | np.isnan(b))
+    a, b = a[good], b[good]
+    if len(a) < 5 or np.ptp(a) == 0 or np.ptp(b) == 0:
+        return float("nan")
+    ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
+    return float(np.corrcoef(ra, rb)[0, 1])
+
+
+def low_quartile_ratio(score: np.ndarray, ok: np.ndarray) -> float:
+    s, y = np.asarray(score, float), np.asarray(ok, bool)
+    good = ~np.isnan(s)
+    s, y = s[good], y[good]
+    if len(s) < 8:
+        return float("nan")
+    lo = s <= np.percentile(s, 25)
+    f_lo, f_hi = 1 - y[lo].mean(), 1 - y[~lo].mean()
+    return float(f_lo / f_hi) if f_hi > 0 else float("inf") if f_lo > 0 else float("nan")
+
+
+def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
+    pcm = tmpd / f"{stem}.pcm"
+    decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
+    labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
+    pd = tmpd / f"{stem}_patterns.csv"
+    rows = run_harness(exe, pcm, tmpd / f"{stem}.csv", fps, 0.25, 1, [f"--pattern-dump={pd}"])
+    pats = read_patterns(pd)
+    t = rows["t_ms"] / 1000.0
+    end = float(t[-1])
+    det, _ = edges(rows)
+    sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
+    lag = (sc.lag_ms or 0.0) / 1000.0  # harness clock = label clock + lag
+    det = det - lag
+    kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
+    snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
+    hits, hcls = drum_hits(kicks, snares)
+    is_kick = np.array(["kick" in c for c in hcls])
+    g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
+    beat_frames = g["beat_s"] * FPS_SPECTRAL
+
+    # T1 per row
+    ok_row = np.zeros(len(rows), bool)
+    for m in (0.5, 1.0, 2.0, 4.0):
+        ok_row |= np.abs(rows["period_f"] / (beat_frames * m) - 1.0) <= TOL
+
+    # T3 per cycle: predicted kicks (harness clock) and the cycle span
+    cycles = []
+    for tw, period_f, pat in pats:
+        i = int(np.clip(np.searchsorted(t, tw), 0, len(t) - 1))
+        period_s = period_f / FPS_SPECTRAL
+        start = tw - float(rows["phase"][i]) * period_s  # the wrap instant
+        pk = peaks(pat)
+        cycles.append((start, period_s, start + pk / max(1, len(pat)) * period_s))
+
+    def cycle_f(off: float, c) -> tuple[int, int, int]:
+        start, period_s, pred = c
+        lo, hi = start - lag - off, start - lag - off + period_s
+        act = kicks[(kicks >= lo) & (kicks < hi)]
+        pr = np.sort(pred - lag - off)
+        if len(act) == 0 or len(pr) == 0:
+            return 0, len(pr), len(act)
+        am, _ = match(act, pr, DRUM_TOL_SEC)
+        return int(am.sum()), len(pr), len(act)
+
+    def total_f(off: float) -> float:
+        m = n = 0
+        for c in cycles:
+            a, p, q = cycle_f(off, c)
+            m, n = m + a, n + p + q
+        return 2 * m / n if n else 0.0
+
+    offset = float(max(OFFSET_SEARCH_S, key=total_f)) if cycles else 0.0
+    cyc_scores = [(c[0] - lag - offset, *cycle_f(offset, c)) for c in cycles]
+
+    # rows' time on the label clock
+    tl = t - lag
+    phase = rows["phase"]
+    sig_rows = {s: rows[s] for s in ROW_SIGNALS}
+    per = rows["periodicity"]
+    sig_rows["presence"] = np.where(per > 1e-6, rows["rhythm"] / np.maximum(per, 1e-6), np.nan)
+    sig_rows["slot_active"] = (rows["slot"] >= 0).astype(float)
+    pat_t = np.array([c[0] - lag for c in cycles]) if cycles else np.zeros(0)
+    pat_peaky = np.array([1.0 - float(p[2].mean()) if len(p[2]) else np.nan for p in pats])
+
+    rng = np.random.default_rng(1)
+    wins = []
+    w0 = WARMUP_S
+    while w0 + WIN_S <= end - lag:
+        w1 = w0 + WIN_S
+        rm = (tl >= w0) & (tl < w1)
+        if rm.sum() < 10:
+            w0 += HOP_S
+            continue
+        rec = {"t0": round(w0, 2)}
+        rec["T1"] = float(ok_row[rm].mean())
+        kw = kicks[(kicks >= w0) & (kicks < w1)]
+        if len(kw) >= 4:
+            idx = np.clip(np.searchsorted(tl, kw), 0, len(tl) - 1)
+            nul = np.mean([lock(phase[rng.integers(np.flatnonzero(rm)[0], np.flatnonzero(rm)[-1] + 1, len(kw))])
+                           for _ in range(NULL_DRAWS)])
+            rec["T2"] = float(lock(phase[idx]) - nul)
+        else:
+            rec["T2"] = float("nan")
+        cs = [c for c in cyc_scores if w0 <= c[0] < w1]
+        m = sum(c[1] for c in cs)
+        n = sum(c[2] + c[3] for c in cs)
+        rec["T3"] = 2 * m / n if n else float("nan")
+        dw = det[(det >= w0) & (det < w1)]
+        hw = (hits >= w0) & (hits < w1)
+        if len(dw) and hw.any():
+            hm, dm = match(hits[hw], dw, DRUM_TOL_SEC)
+            rec["T4_precision"] = float(dm.mean())
+            kk = is_kick[hw]
+            rec["T4_kick_recall"] = float(hm[kk].mean()) if kk.any() else float("nan")
+        else:
+            rec["T4_precision"] = rec["T4_kick_recall"] = float("nan")
+        for s, v in sig_rows.items():
+            vv = v[rm]
+            rec[s] = float(np.nanmean(vv)) if np.isfinite(vv).any() else float("nan")
+        pm = (pat_t >= w0) & (pat_t < w1)
+        rec["peakiness"] = float(np.nanmean(pat_peaky[pm])) if pm.any() else float("nan")
+        wins.append(rec)
+        w0 += HOP_S
+
+    def mean(k):
+        v = np.array([w[k] for w in wins], float)
+        return round(float(np.nanmean(v)), 3) if np.isfinite(v).any() else None
+
+    return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], "lag_ms": sc.lag_ms,
+            "t3_offset_ms": round(offset * 1000, 1), "cycles": len(cycles), "windows": wins,
+            "T1": mean("T1"), "T2": mean("T2"), "T3": mean("T3"),
+            "T4_precision": mean("T4_precision"), "T4_kick_recall": mean("T4_kick_recall")}
+
+
+def evaluate(tracks: list[dict]) -> list[dict]:
+    allw = [w for tr in tracks for w in tr["windows"]]
+    col = lambda k, ws=allw: np.array([w[k] for w in ws], float)  # noqa: E731
+    out = []
+    for s in SIGNALS:
+        r = {"signal": s}
+        for tgt, thr in (("T1", 0.5), ("T3", 0.5)):
+            v = col(tgt)
+            keep = ~np.isnan(v)
+            ok = v >= thr
+            r[f"{tgt}_auroc"] = auroc(col(s)[keep], ok[keep])
+            r[f"{tgt}_lowq_fail_ratio"] = low_quartile_ratio(col(s)[keep], ok[keep])
+            pos = neg = 0
+            for tr in tracks:
+                tv = col(tgt, tr["windows"])
+                kk = ~np.isnan(tv)
+                a = auroc(col(s, tr["windows"])[kk], tv[kk] >= thr)
+                if not np.isnan(a):
+                    pos, neg = pos + (a > 0.5), neg + (a < 0.5)
+            r[f"{tgt}_tracks_pos_neg"] = [int(pos), int(neg)]
+        for tgt in ("T2", "T3", "T4_precision", "T4_kick_recall"):
+            r[f"{tgt}_spearman"] = spearman(col(s), col(tgt))
+        r["votes_T1"] = bool(r["T1_auroc"] >= 0.7 and r["T1_tracks_pos_neg"][0] >= 9 and r["T1_lowq_fail_ratio"] >= 2)
+        r["votes_T3"] = bool(r["T3_auroc"] >= 0.7 and r["T3_tracks_pos_neg"][0] >= 9 and r["T3_lowq_fail_ratio"] >= 2)
+        out.append(r)
+    return out
+
+
+def f3(v) -> str:
+    return "-" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:.3f}" if isinstance(v, float) else str(v)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--harness", required=True)
+    ap.add_argument("--fps", type=float, default=60.0)
+    ap.add_argument("--ffmpeg")
+    ap.add_argument("--json", type=Path)
+    a = ap.parse_args()
+    ffmpeg = find_ffmpeg(a.ffmpeg)
+    tracks = []
+    with tempfile.TemporaryDirectory() as tmp:
+        for stem in reviewed():
+            tracks.append(study_track(stem, a.harness, a.fps, ffmpeg, Path(tmp)))
+            r = tracks[-1]
+            print(f"{stem:28s} T1 {f3(r['T1'])}  T2 {f3(r['T2'])}  T3 {f3(r['T3'])}  "
+                  f"P {f3(r['T4_precision'])}  kickR {f3(r['T4_kick_recall'])}  windows {len(r['windows'])}", flush=True)
+    sig = evaluate(tracks)
+    nw = sum(len(tr["windows"]) for tr in tracks)
+    lines = ["## Phase 1: do the tracker's confidences predict being right?", "",
+             f"{len(tracks)} complete reviews, {nw} windows of {WIN_S:g} s (hop {HOP_S:g} s), device level, {a.fps:.0f} fps.", "",
+             "### How often the tracker is right", "",
+             "| track | grid fit | T1 period ok | T2 kick phase excess | T3 next-cycle kick F | T4 precision | T4 kick recall | T3 offset ms |",
+             "|---|---|---|---|---|---|---|---|"]
+    for r in tracks:
+        lines.append(f"| {r['track']} | {r['grid_fit_12ms']:.2f} | {f3(r['T1'])} | {f3(r['T2'])} | {f3(r['T3'])} | "
+                     f"{f3(r['T4_precision'])} | {f3(r['T4_kick_recall'])} | {r['t3_offset_ms']} |")
+    lines += ["", "### Each signal against correctness", "",
+              "AUROC: probability a right window has a higher value than a wrong one (0.5 = no information). "
+              "Tracks +/-: tracks where the AUROC is above / below 0.5. Low-q ratio: failure rate in the "
+              "bottom quartile over the rest.", "",
+              "| signal | T1 AUROC | T1 tracks +/- | T1 low-q ratio | T3 AUROC | T3 tracks +/- | T3 low-q ratio | "
+              "rho T2 | rho T3 | rho P | rho kickR | vote |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    for r in sig:
+        vote = ", ".join(k[-2:] for k in ("votes_T1", "votes_T3") if r[k]) or "no"
+        lines.append(f"| {r['signal']} | {f3(r['T1_auroc'])} | {r['T1_tracks_pos_neg'][0]}/{r['T1_tracks_pos_neg'][1]} | "
+                     f"{f3(r['T1_lowq_fail_ratio'])} | {f3(r['T3_auroc'])} | {r['T3_tracks_pos_neg'][0]}/{r['T3_tracks_pos_neg'][1]} | "
+                     f"{f3(r['T3_lowq_fail_ratio'])} | {f3(r['T2_spearman'])} | {f3(r['T3_spearman'])} | "
+                     f"{f3(r['T4_precision_spearman'])} | {f3(r['T4_kick_recall_spearman'])} | {vote} |")
+    text = "\n".join(lines)
+    print("\n" + text)
+    if a.json:
+        a.json.write_text(json.dumps({"tracks": tracks, "signals": sig}, indent=1, default=float))
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+            f.write(text + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
