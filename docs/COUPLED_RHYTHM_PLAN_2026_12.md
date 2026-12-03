@@ -313,6 +313,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - a silence longer than 30 s (likely a new track): reset;
   - a novelty event (S4): partial reset ×0.25.
 - **Silences of 2–30 s freeze the counts.**
+- **One-bin jitter snaps to the established bin** (added with 4g): kick events sit on 16 ms frame times while cycle starts are fractional, so a kick near a bin edge alternates between neighbours and would split into two bins at about 50% each. A hit moves to a neighbour that isn't hit, expects a hit (p > 0.5) and expects it more. This is the scoring's ±1-bin tolerance applied to learning. A pattern that moves two or more bins still migrates.
 - **Output:**
   - `repPred` = 1 − IC/IC₀ per cycle, with a ±1-bin tolerance and missed expected hits counted;
   - `repN`;

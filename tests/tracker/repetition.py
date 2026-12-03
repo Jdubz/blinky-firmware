@@ -69,6 +69,24 @@ def score(alpha: np.ndarray, beta: np.ndarray, hits: np.ndarray) -> tuple[float,
     return (1.0 - ic / ic0 if ic0 > 0 else float("nan")), ic, ic0
 
 
+def snap(hits: np.ndarray, p: np.ndarray) -> np.ndarray:
+    """Hits jittered by one bin go to the bin that already expects them. Kick events sit on 16 ms frame times while
+    cycle starts are fractional, so a kick near a bin edge alternates between two neighbours and each would learn
+    ~50% (synthetic A1 after plan 4g). A hit in bin b moves to b-1 or b+1 when that neighbour isn't hit, expects a
+    hit (p > 0.5) and expects it more than b. The same +-1-bin tolerance the scoring uses; a pattern that moves two
+    or more bins still migrates."""
+    out = hits.copy()
+    nb = len(hits)
+    for b in np.flatnonzero(hits):
+        best, pb = b, p[b]
+        for nbr in ((b - 1) % nb, (b + 1) % nb):
+            if not hits[nbr] and not out[nbr] and p[nbr] > 0.5 and p[nbr] > pb:
+                best, pb = nbr, p[nbr]
+        if best != b:
+            out[b], out[best] = False, True
+    return out
+
+
 @dataclass
 class Repetition:
     """One tracker over a fixed cycle (cycle_s, nb bins). t_half_s None = no forgetting."""
@@ -127,6 +145,7 @@ class Repetition:
                     self.below = 0
                     self.alpha *= NOVELTY_KEEP
                     self.beta *= NOVELTY_KEEP
+        hits = snap(hits, self.p())
         lam = self.lam
         self.alpha = lam * self.alpha + hits
         self.beta = lam * self.beta + ~hits
