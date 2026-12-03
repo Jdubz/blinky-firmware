@@ -85,7 +85,7 @@ struct PatternSlot {
  * ACF + PLP architecture:
  *   Period path:  spectral flux + bass energy → ACF → beat period → bar multipliers
  *   Onset path:   FrameOnsetNN → pulse detection (visual sparks)
- *   Pattern path:  PLP epoch-folds NN-gated flux at detected period → repeating pattern
+ *   Pattern path:  PLP epoch-folds the bass-flux OSS at the detected (fractional) period → repeating pattern
  *
  * Key design: Period estimation uses multi-source ACF (bass + flux, NN-independent).
  * Beat-level ACF peaks are multiplied (2×/3×/4×) to find bar-level candidates.
@@ -136,7 +136,6 @@ public:
     int getPlpBestSource() const { return plpBestSource_; }
     float getPlpNNAgreement() const { return plpNNAgreement_; }
     float getPlpReliability() const { return plpMeanReliability_; }
-    float getBeatStability() const { return beatStability_; }
     float getOnsetDensity() const { return onsetDensity_; }
     float getBpmMin() const { return bpmMin; }
     float getBpmMax() const { return bpmMax; }
@@ -286,9 +285,9 @@ public:
     float bpmMax = 200.0f;
     float tempoSmoothing = 0.85f;
     float tempoPriorWidth = 0.8f;      // Beat-lag prior width in octaves around 120 BPM (0 = off).
-    float syncopatedCandidateScale = 1.0f;  // Bar candidates derived from 1.5/2.5-beat peaks; score scale (0 = off) (#166)
                                        // tests/tracker sweep: 0.8 lifts valid-tempo time 0.60 -> 0.67
-                                       // and phase alignment 0.079 -> 0.103 vs off.
+                                       // and phase alignment 0.079 -> 0.103 vs off (as fw#26 records).
+    float syncopatedCandidateScale = 1.0f;  // Bar candidates derived from 1.5/2.5-beat peaks; score scale (0 = off) (#166)
     uint16_t acfPeriodMs = 100;
 
     // Rhythm activation
@@ -466,8 +465,6 @@ private:
     float acfPeakStrength_ = 0.0f;                   // Normalized ACF peak of winning period (0-1)
     int plpBestPeriod_ = 33;                   // Winning period from ACF + epoch-fold scoring (frames)
     float plpAccentPhase_ = 0.0f;             // Epoch-fold accent position (0-1 within period)
-    float plpPeakEma_ = 0.0f;                // EMA of PLP peak amplitudes (beat stability tracking)
-    float beatStability_ = 0.0f;              // Current PLP peak / peak EMA (0=disrupted, 1=locked)
     uint8_t plpBestSource_ = 0;                // 0=flux, 1=bass, 2=nn (which source won)
     uint16_t beatCount_ = 0;                    // Beat counter (increments on phase wrap)
 

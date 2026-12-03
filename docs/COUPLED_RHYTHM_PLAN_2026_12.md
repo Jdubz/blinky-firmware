@@ -57,7 +57,7 @@ Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved s
 | **PLP pattern fold** | Bass-flux fold, ≤ 12 epochs (B9) | Fine when period and phase are right (T3 0.74) | Unchanged; fold peakiness exported (§4.10) |
 | **Slot cache** | 4 × 16-bin patterns (B11) | Recall raises confidence from stored evidence; the BPM reset can't fire on a decrease | Section memory between sections: seeds S3, never raises confidence (4b) |
 | **Fixed templates** | 8 templates seeded into slots | Permanent writes | The weakest long-term prior (§5.3) |
-| **Confidences** | `periodicityStrength_`, `plpConfidence_`, `plpMeanReliability_`, `beatStability_`, `plpNNAgreement_` | Measured (§9): none earns a vote; `beatStability_` and `plpNNAgreement_` carry nothing | The informative ones stay inputs; the two empty ones are retired in a cleanup PR |
+| **Confidences** | `periodicityStrength_`, `plpConfidence_`, `plpMeanReliability_`, `plpNNAgreement_` (`beatStability_` retired 2026-12-03) | Measured (§9): fold peakiness now earns a T3 vote; `plpNNAgreement_` carries nothing but feeds `plpConfidence_` | `plpNNAgreement_` goes with 4a/4d, since removing it changes the bias gate |
 | **LED gates** | `rhythmStrength` = ACF height × onset recency | Tells tracks apart, not moments (within-track T3 signs 4/5) | Phase 4a: gate on **Q** |
 | **Onset verifier** | Designed, shadow only | — | One more reported signal |
 
@@ -864,13 +864,13 @@ After 4g merged and two code reviews were fixed, every study was re-run. The S3 
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
-- `AudioControl.h:75, 81-82` documents a confidence fallback and a `max()` that don't exist.
-- `plpVarianceSens` is persisted and settable but never read.
-- Stale comments:
-  - `AT.cpp:1134-1136`: the PLP fold is bass flux, not broadband flux.
-  - `AT.h:87`: "NN-gated flux".
-  - The `beatStability_` stream comment.
-- `AUDIO_ARCHITECTURE.md:189`: the slot check runs "every 4 beats"; it is every 4 cycles.
-- `AT.h:278-279` and fw#26 attribute the same 0.60 → 0.67 to different changes.
+- ~~`AudioControl.h:75, 81-82` documents a confidence fallback and a `max()` that don't exist.~~ Fixed 2026-12-03.
+- `plpVarianceSens` is persisted and settable but never read. Removing it needs a settings-version bump; left for a settings PR.
+- ~~Stale comments~~ (fixed 2026-12-03):
+  - ~~`AT.cpp:1134-1136`: the PLP fold is bass flux, not broadband flux.~~
+  - ~~`AT.h:87`: "NN-gated flux".~~
+  - ~~The `beatStability_` stream comment.~~ `beatStability_` retired.
+- ~~`AUDIO_ARCHITECTURE.md:189`: the slot check runs "every 4 beats"; it is every 4 cycles.~~ Fixed 2026-12-03.
+- ~~`AT.h:278-279` and fw#26 attribute the same 0.60 → 0.67 to different changes.~~ The note was on the wrong line; it belongs to `tempoPriorWidth`, as fw#26 says. Moved 2026-12-03.
 - Source 2 writes the same mic level into every frame of a multi-frame update (`AT.cpp:134, 340`). This is a behaviour item: measure it, then fix it in its own PR.
 - The BPM-jump slot reset can't fire on a tempo decrease. This is a behaviour item, fixed by 4b's lock-change reset.

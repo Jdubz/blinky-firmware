@@ -1200,9 +1200,10 @@ void AudioTracker::updatePlpAnalysis() {
     if (ossCount < patLen * 2) return;
 
     // --- 2. Epoch fold for pattern extraction ---
-    // Epoch-fold broadband spectral flux (bass-contrast weighted) at the ACF period.
-    // Band selection was tested (mid/high flux) but regressed on 8-10/18 tracks;
-    // broadband is the sole PLP source. Uses ungated flux — NN-independent (Grosche 2011).
+    // Epoch-fold the bass-flux OSS (epochFoldLinear_, a copy of rhythm source 0: bass flux
+    // ^ odfContrast) at the ACF period, fractional since plan 4g. (Mid/high flux bands
+    // were tried as the fold source and regressed on 8-10/18 tracks.) Ungated by onsets,
+    // NN-independent (Grosche 2011).
     //
     // Improvements over basic mean fold:
     //   1. NN-confidence-weighted epochs (high NN activation = more trustworthy)
@@ -1448,14 +1449,6 @@ void AudioTracker::advancePlpPhase(float frames) {
     }
 
     plpPulseValue_ = patternValueAt(plpPhase_);
-
-    // Beat stability: pattern amplitude at accent vs running EMA
-    if (plpPhase_ < 0.05f || plpPhase_ > 0.95f) {
-        float peakAmp = plpPulseValue_;
-        static constexpr float STABILITY_ALPHA = 0.1f;
-        plpPeakEma_ += STABILITY_ALPHA * (peakAmp - plpPeakEma_);
-        beatStability_ = (plpPeakEma_ > 0.01f) ? clampf(peakAmp / plpPeakEma_, 0.0f, 1.5f) : 0.0f;
-    }
 }
 
 float AudioTracker::patternValueAt(float phase) const {
