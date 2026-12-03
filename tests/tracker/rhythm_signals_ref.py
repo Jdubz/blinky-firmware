@@ -380,8 +380,18 @@ class RhythmSignals:
                     self.recent_reps += 1
                 self.recent = [self.rep_pred, self.recent[0]]
                 self.recent_max = max(self.recent[0], self.recent[1]) if self.recent_reps >= 2 else self.recent[0]
+        learn = list(hits)
         for i in range(nb):
-            if hits[i]:
+            if not hits[i]:
+                continue
+            best, pb = i, self._p(i)
+            for j in ((i + nb - 1) % nb, (i + 1) % nb):
+                if not hits[j] and not learn[j] and self._p(j) > F(0.5) and self._p(j) > pb:
+                    best, pb = j, self._p(j)
+            if best != i:
+                learn[i], learn[best] = False, True
+        for i in range(nb):
+            if learn[i]:
                 self.alpha[i] += 256
             else:
                 self.beta[i] += 256

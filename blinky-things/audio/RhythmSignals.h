@@ -388,9 +388,24 @@ private:
                 recentMax_ = recentReps_ >= 2 ? fmaxf(recent_[0], recent_[1]) : recent_[0];
             }
         }
+        // One-bin jitter goes to the bin that already expects it (repetition.py snap(), plan 4.7): a kick near
+        // a bin edge must not split into two ~50% bins.
+        bool learn[MAX_BINS];
+        for (int i = 0; i < nb_; i++) learn[i] = hits[i];
+        for (int i = 0; i < nb_; i++) {
+            if (!hits[i]) continue;
+            int best = i;
+            float pb = p(i);
+            const int nbrs[2] = {(i + nb_ - 1) % nb_, (i + 1) % nb_};
+            for (int k = 0; k < 2; k++) {
+                const int j = nbrs[k];
+                if (!hits[j] && !learn[j] && p(j) > 0.5f && p(j) > pb) { best = j; pb = p(j); }
+            }
+            if (best != i) { learn[i] = false; learn[best] = true; }
+        }
         // learn (no forgetting: build-up section memory), with the count ceiling
         for (int i = 0; i < nb_; i++) {
-            if (hits[i]) alpha_[i] += 256; else beta_[i] += 256;
+            if (learn[i]) alpha_[i] += 256; else beta_[i] += 256;
             if ((uint32_t)alpha_[i] + beta_[i] > COUNT_CEIL_Q8) { alpha_[i] /= 2; beta_[i] /= 2; }
         }
     }
