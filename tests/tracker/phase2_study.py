@@ -6,6 +6,8 @@ every reference signal (tests/tracker/rhythm_ref.py, repetition.py) replayed off
 
   kick events      4.4  un-biased picker on the bass flux; delta fitted leave-one-track-out against the human
                         kicks; recall/precision per track (the ceiling for everything built on them)
+  high events      4.6  the same picker on the chip's high-band flux (getHighFlux: 2-8 kHz, per bin); delta
+                        fitted leave-one-track-out against the human snares
   S1 supervisor    4.5  flips per minute and T1, raw vs supervised vs supervised with the votes
   S2 agreement     4.6  votes: the three sources' own lags, the kick-event period, the kick + high-band period
   S5 synchrony     4.8  kick events against the predicted kick positions; dPhaseMs
@@ -32,17 +34,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
 import repetition as REP  # noqa: E402
 import rhythm_ref as RR  # noqa: E402
+import rhythm_signals_ref as RSR  # noqa: E402
 from drum_errors_study import match, reviewed  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
 
-HIGH_BANDS = ["f6", "f7", "f8", "f9", "f10"]       # 1.25-8 kHz half-wave flux (frame dump bands)
+HIGH_BANDS = ["f6", "f7", "f8", "f9", "f10"]       # 1.25-8 kHz half-wave flux (frame dump bands): pre-port only
+PREPORT_DELTA_H = 0.02                             # the pre-port reference's delta (the kick fit, never fitted for highs)
 DELTA_GRID = np.round(np.arange(0.01, 0.31, 0.01), 3)
+# getHighFlux is a per-bin mean over 95 bins: on the reviews its 99th percentile is 0.003-0.010 and its 99.9th
+# 0.003-0.019 (snare stage A), so the high delta is searched on a log grid two decades below the kick one.
+HIGH_DELTA_GRID = np.round(np.geomspace(0.0002, 0.03, 45), 6)
 EVENT_TOL = 0.050
 DEFAULT_DELTA_K = 0.02                             # the leave-one-track-out fit on the reviews (phase 2, §9)
-DEFAULT_DELTA_H = 0.02
+DEFAULT_DELTA_H = RSR.HIGH_DELTA                   # the chip's (the all-tracks fit against the snares, §9)
 S3_T_HALF = None                                   # section memory: build up (phase 0)
 REOPEN_CYCLES = 2
-NEW_SIGNALS = ["lock_support", "agree", "agree_lock", "sync", "rep_pred", "rep_n", "peakiness"]
+NEW_SIGNALS = ["lock_support", "agree", "agree_lock", "agree_kick_only", "sync", "rep_pred", "rep_n", "peakiness"]
 
 
 # --- harness ---------------------------------------------------------------------------------------------
@@ -85,9 +92,19 @@ def kick_events(frames: np.ndarray, delta: float) -> np.ndarray:
     return gated(ev, presence_times(frames))
 
 
-def high_events(frames: np.ndarray, delta: float) -> np.ndarray:
+def high_events_preport(frames: np.ndarray, delta: float = PREPORT_DELTA_H) -> np.ndarray:
+    """The pre-port reference (phase 2 before 2026-12-03): the picker on the SUM of the frame dump's 1.25-8 kHz band
+    fluxes, a different signal from the chip's. Kept as snare stage A's baseline; phase 2 and the chip use
+    high_events."""
     x = sum(frames[b].astype(float) for b in HIGH_BANDS)
     return gated(frames["t"].astype(float)[RR.pick_events(x, delta)], presence_times(frames))
+
+
+def high_events(frames: np.ndarray, delta: float) -> np.ndarray:
+    """The chip's high-band events: the picker on getHighFlux (the frame dump's last column), the signal
+    RhythmSignals::onFrame gets, gated on presence like the kick events."""
+    ev = frames["t"].astype(float)[RR.pick_events(frames["highflux"].astype(float), delta)]
+    return gated(ev, presence_times(frames))
 
 
 def event_score(events: np.ndarray, kicks: np.ndarray) -> dict:
@@ -187,6 +204,8 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         votes = [float(d[f"src{s}_lag"]) if float(d[f"src{s}_r"]) > 0.05 else None for s in range(3)]
         pk, pkh = RR.ioi_period(ek, t), RR.ioi_period(ekh, t)
         votes += [pk * RR.FPS if pk else None, pkh * RR.FPS if pkh else None]
+        # the chip before 2026-12-03: no high-band events, so the merged vote was the kick vote
+        votes_k = votes[:4] + [votes[3]]
         j = int(np.searchsorted(rep_t, t, side="right"))
         recent = [x["rep"] for x in s3[max(0, j - REOPEN_CYCLES):j] if not np.isnan(x["rep"])]
         events_now = bool(((ek > t - 2.0) & (ek <= t)).any())
@@ -195,6 +214,7 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         # S2 against the period in force: today's decision g (the lock L once S1 controls the period, 4c);
         # both are reported so the phase 3 port can match either.
         dec.append({"t": t, "g": g, "L": L, "agree": RR.agreement(g, votes), "agree_lock": RR.agreement(L, votes),
+                    "agree_kick_only": RR.agreement(g, votes_k),
                     "lock_support": sup.lock_support(), "votes": votes})
     dec_t = np.array([d["t"] for d in dec])
     def lock_of(t):  # noqa: E306
@@ -246,6 +266,7 @@ def window_means(wins: list[dict], sig: dict, lag: float, row_t: np.ndarray, t1_
         w["lock_support"] = mean_in(dt, [d["lock_support"] for d in sig["dec"]], w0, w1)
         w["agree"] = mean_in(dt, [d["agree"] for d in sig["dec"]], w0, w1)
         w["agree_lock"] = mean_in(dt, [d["agree_lock"] for d in sig["dec"]], w0, w1)
+        w["agree_kick_only"] = mean_in(dt, [d["agree_kick_only"] for d in sig["dec"]], w0, w1)
         w["sync"] = mean_in(et, [x[1] for x in sig["s5"]], w0, w1)
         w["dphase_ms"] = mean_in(et, [x[2] for x in sig["s5"]], w0, w1)
         w["rep_pred"] = mean_in(st, [x["rep"] for x in sig["s3"]], w0, w1)
@@ -277,21 +298,25 @@ def prepare(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
             "kicks": kicks, "snares": snares, "beat_s": g["beat_s"], "end": end}
 
 
-def fit_delta(tracks: list[dict], key: str = "k") -> dict[str, float]:
-    """Leave-one-track-out delta for the kick picker: for each track, the delta that maximizes the mean event F
-    against the human kicks on the other tracks."""
-    f = {tr["stem"]: [event_score(kick_events(tr["frames"], d), tr["kicks"])["f"] for d in DELTA_GRID]
-         for tr in tracks}
+def fit_delta(tracks: list[dict], key: str = "k", curve: dict | None = None) -> dict[str, float]:
+    """Leave-one-track-out delta for a picker: for each track, the delta that maximizes the mean event F on the
+    other tracks, against the human kicks (key "k": bass flux) or snares (key "h": the chip's high-band flux).
+    Key "all" in the result is the fit on every track (the chip's constant)."""
+    grid, ev, ref = (DELTA_GRID, kick_events, "kicks") if key == "k" else (HIGH_DELTA_GRID, high_events, "snares")
+    f = {tr["stem"]: [event_score(ev(tr["frames"], d), tr[ref])["f"] for d in grid] for tr in tracks}
     out = {}
     for tr in tracks:
         others = np.array([f[s] for s in f if s != tr["stem"]])
-        out[tr["stem"]] = float(DELTA_GRID[int(np.argmax(others.mean(axis=0)))])
+        out[tr["stem"]] = float(grid[int(np.argmax(others.mean(axis=0)))])
+    out["all"] = float(grid[int(np.argmax(np.array(list(f.values())).mean(axis=0)))])
+    if curve is not None:   # the mean F over the tracks at each grid delta, for the record
+        curve.update({float(d): round(float(m), 4) for d, m in zip(grid, np.array(list(f.values())).mean(axis=0))})
     return out
 
 
-def study_track(tr: dict, delta_k: float) -> dict:
+def study_track(tr: dict, delta_k: float, delta_h: float = DEFAULT_DELTA_H) -> dict:
     rows, pats = tr["rows"], tr["pats"]
-    sig = run_signals(rows, pats, tr["frames"], tr["acf"], delta_k=delta_k, delta_h=delta_k)
+    sig = run_signals(rows, pats, tr["frames"], tr["acf"], delta_k=delta_k, delta_h=delta_h)
     wins, _, _ = C.score_windows(rows, pats, tr["kicks"], tr["snares"], tr["det"], tr["lag"], tr["beat_s"], tr["end"])
     # score_windows reads each pattern's row-time wrap; feed the S3 bins at the same wrap times as the fold
     s3_pats = [(tw, pf, x["p"]) for (tw, pf, _), x in zip(pats, sig["s3"])]
@@ -303,7 +328,11 @@ def study_track(tr: dict, delta_k: float) -> dict:
     for w, w3 in zip(wins, wins_s3):
         w["T3_s3"] = w3["T3"]
     mean = lambda k: round(float(np.nanmean([w[k] for w in wins])), 3)  # noqa: E731
+    eh_chip = high_events(tr["frames"], DEFAULT_DELTA_H)
     return {"track": tr["stem"], "delta_k": delta_k, "events": event_score(sig["ek"], tr["kicks"]),
+            "delta_h": delta_h, "high_events": {**event_score(sig["eh"], tr["snares"]), "n": len(sig["eh"]),
+                                                "snares": len(tr["snares"])},
+            "high_events_chip": {**event_score(eh_chip, tr["snares"]), "n": len(eh_chip)},
             "flips_raw": round(flips_per_min([d["g"] for d in sig["dec"]], list(dec_t)), 2),
             "switches_sup": round(sig["switches"] / max(1e-9, (dec_t[-1] - dec_t[0]) / 60), 2),
             "T1": mean("T1"), "T1_sup": mean("T1_sup"),
@@ -314,13 +343,24 @@ def f3(v) -> str:
     return "-" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:.3f}" if isinstance(v, float) else str(v)
 
 
-def report(rows: list[dict], sig_eval: list[dict]) -> str:
+def report(rows: list[dict], sig_eval: list[dict], fit_h: dict | None = None) -> str:
     L = ["## Phase 2: reference signals on the reviewed tracks", "",
          "### Kick events (un-biased picker on the bass flux, delta leave-one-track-out)", "",
          "| track | delta | recall | precision | F | latency ms |", "|---|---|---|---|---|---|"]
     for r in rows:
         e = r["events"]
         L.append(f"| {r['track']} | {r['delta_k']} | {e['recall']} | {e['precision']} | {e['f']} | {e['latency_ms']} |")
+    L += ["", "### High-band events against the snares (picker on getHighFlux, delta leave-one-track-out; "
+          f"all-tracks fit {fit_h['all'] if fit_h else '-'}, chip HIGH_DELTA {DEFAULT_DELTA_H:g})", "",
+          "| track | delta | recall | precision | F | latency ms | events | snares | F at chip delta |",
+          "|---|---|---|---|---|---|---|---|---|"]
+    for r in rows:
+        e, c = r["high_events"], r["high_events_chip"]
+        L.append(f"| {r['track']} | {r['delta_h']} | {e['recall']} | {e['precision']} | {e['f']} | {e['latency_ms']} | "
+                 f"{e['n']} | {e['snares']} | {c['f']} |")
+    hf = [r["high_events"]["f"] for r in rows]
+    L.append(f"| mean (range) | | | | {np.mean(hf):.3f} ({min(hf):.3f}-{max(hf):.3f}) | | | | "
+             f"{np.mean([r['high_events_chip']['f'] for r in rows]):.3f} |")
     L += ["", "### S1: period supervisor", "",
           "| track | flips/min raw | switches/min S1 | T1 raw | T1 S1 |",
           "|---|---|---|---|---|"]
@@ -388,18 +428,26 @@ def main() -> int:
     ffmpeg = find_ffmpeg(a.ffmpeg)
     with tempfile.TemporaryDirectory() as tmp:
         tracks = [prepare(s, a.harness, a.fps, ffmpeg, Path(tmp)) for s in reviewed()]
-    deltas = fit_delta(tracks)
+    curve_h: dict = {}
+    deltas, deltas_h = fit_delta(tracks), fit_delta(tracks, "h", curve_h)
+    hq = {tr["stem"]: [round(float(np.percentile(tr["frames"]["highflux"], q)), 6) for q in (50, 90, 99, 99.9)]
+          for tr in tracks}
     rows = []
     for tr in tracks:
-        rows.append(study_track(tr, deltas[tr["stem"]]))
+        rows.append(study_track(tr, deltas[tr["stem"]], deltas_h[tr["stem"]]))
         r = rows[-1]
-        print(f"{r['track']:28s} events F {r['events']['f']}  T1 {r['T1']} -> {r['T1_sup']}  "
+        print(f"{r['track']:28s} events F {r['events']['f']}  high F {r['high_events']['f']} "
+              f"({r['high_events']['n']} ev, delta {r['delta_h']})  T1 {r['T1']} -> {r['T1_sup']}  "
               f"T3 {r['T3']} vs S3 {r['T3_s3']}", flush=True)
     sig_eval = C.evaluate(rows, NEW_SIGNALS + ["plp_conf"])
-    text = report(rows, sig_eval)
+    text = report(rows, sig_eval, deltas_h)
     print("\n" + text)
+    print("\nhigh delta: mean F over the tracks per grid delta " + ", ".join(f"{d:g}:{v}" for d, v in curve_h.items()))
+    print("highflux q50/90/99/99.9 per track " + json.dumps(hq))
     if a.json:
-        a.json.write_text(json.dumps({"tracks": rows, "signals": sig_eval}, indent=1, default=float))
+        a.json.write_text(json.dumps({"tracks": rows, "signals": sig_eval, "delta_k": deltas, "delta_h": deltas_h,
+                                      "high_f_curve": curve_h, "highflux_q": hq},
+                                     indent=1, default=float))
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
             fh.write(text + "\n")

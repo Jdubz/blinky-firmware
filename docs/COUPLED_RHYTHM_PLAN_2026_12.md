@@ -915,6 +915,29 @@ Fire (0.5): Q opens on 228 (nRF) and 141 (S3) of about 2,400 beats, against abou
 
 **4a next:** keep `beatgatetrust` off. Before any Q gates the LEDs, make its inputs scale-free (peakiness against the track's own range, as the verifier normalizes) or fit them per platform, and judge on both chips, not only the harness.
 
+### Fixed 2026-12-03: the high-band picker
+
+**The chip's high-band events never fired.** `RhythmSignals` picked `getHighFlux()` (2–8 kHz flux per bin, peaks 0.003–0.02 on the reviews) at the kick delta, 0.02. So S2's kick + high-band vote (4.6) was kicks only on the chip, and the firmware `agree` above was measured without it.
+
+- **Root cause:** phase 2's reference picked a different signal, the sum of the frame dump's 1.25–8 kHz band fluxes, and was never fitted for highs (it reused the kick delta). The port kept 0.02 on the chip's smaller signal. The mirror copied it, so L3 parity passed.
+- **Fix:** phase 2 now picks the chip's own signal (`highflux`). Its delta is fitted leave one track out against the human snares, like the kick one, and `HIGH_DELTA` is the all-tracks fit, **0.002745**. The folds chose 0.0024–0.0031, and mean F peaks broadly at 0.0022–0.0031. The old band-sum reference stays as `high_events_preport`, snare stage A's baseline.
+- **Events against the snares** at the chip delta: mean F **0.40** (0 before the fix), range 0–0.86. Best on amapiano (0.86) and dnb-liquid (0.83). Weakest where hats share the band (goa 0.32, precision 0.19) and on dubstep (0.26). techno-deep gives none: its high band never reaches the delta (99.9th percentile 0.003). Leave-one-track-out F is 0.40 too. These are high-band events, not snares: hats fire them as well.
+- **S2 with a live high vote:**
+
+| signal | T1 AUROC | T1 tracks +/− | T1 low-q | T3 AUROC | T3 tracks +/− | T3 low-q |
+|---|---|---|---|---|---|---|
+| reference `agree`, kicks only (the chip before) | 0.70 | 7/2 | 1.81 | 0.74 | 7/2 | 1.40 |
+| reference `agree`, live high vote | 0.73 | 8/1 | 1.92 | 0.75 | 7/2 | 1.39 |
+| firmware `agree`, before | 0.66 | 7/2 | 1.74 | 0.75 | 7/2 | 1.36 |
+| firmware `agree`, after | 0.70 | 7/2 | 1.95 | 0.76 | 7/2 | 1.36 |
+| firmware `agree_lock`, before → after | 0.63 → 0.65 | 7/2 | 1.44 → 1.60 | 0.71 → 0.72 | 4/5 → 6/3 | 1.35 → 1.31 |
+
+- **What it says:** the high vote does what §4.6 expected, a little. It raises S2's tempo flag (firmware T1 AUROC 0.66 → 0.70, low-quartile ratio 1.74 → 1.95), which now matches the phase 2 reference. It still misses the §6 bar (7/2 tracks). Nothing reads `agree` yet (R1).
+- **Tests that catch it now** (R9):
+  - L1 C++ and Python: events at the signal's real scale.
+  - L2, reference and firmware: snare recall ≥ 0.9 on A4–A6.
+  - L3: the traced `highEvents()` count.
+
 ## 10. Open questions
 
 1. **Snares.** Phase 0 shows they repeat as much as kicks, and the literature's rhythm priors helped snares most. Detection is what limits them. Should the chip ever track snare repetition, once a snare signal can be detected without bias (the verifier, a high band)? This is the owner's call.

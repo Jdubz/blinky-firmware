@@ -10,6 +10,8 @@
  *   6. Built with -Ofast too (the firmware core's flags, -ffinite-math-only): "not measured" is a flag, so the
  *      checks hold where NaN tests would be compiled away.
  *   5. A cycle too long for S3's bins is counted (the stream's s3x).
+ *   7. The high-band picker fires at the scale of its real input (getHighFlux, a per-bin mean: peaks of 0.003-0.02
+ *      on the reviews). Until 2026-12-03 HIGH_DELTA was the kick delta (0.02) and it never fired on the chip.
  *
  * Compile and run (CI: pr-validation.yml, "Tracker Harness"):
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
@@ -128,6 +130,25 @@ static void testTrustFallsAtOnceRisesSlowly() {
     CHECK(target > 0.0f && target < high, "Q 2 s into the rise %f (from 0 toward %f)", target, high);
 }
 
+// A snare every 30 frames on a quiet high band, at real scale: the median reviewed track's 99th-percentile
+// getHighFlux is 0.006 and its median 0.0001 (snare stage A). Music is present (SuperFlux onsets with each snare).
+static void testHighBandFiresAtRealScale() {
+    RhythmSignals r;
+    const float base = 0.0001f, snare = 0.006f;
+    const int period = 30, n = 40;
+    for (int f = 0; f < period * n; f++) {
+        const bool hit = f % period == period - 1;
+        r.onFrame(static_cast<uint32_t>(f), 0.0f, hit ? snare : base, hit ? 20.0f : 0.0f);
+    }
+    CHECK(r.highEvents() == static_cast<uint32_t>(n), "high-band events at real scale: %u of %d snares",
+          r.highEvents(), n);
+    CHECK(r.kickEvents() == 0, "no kick events without bass flux: %u", r.kickEvents());
+    // A steady band (no transient) gives none.
+    RhythmSignals q;
+    for (int f = 0; f < period * n; f++) q.onFrame(static_cast<uint32_t>(f), 0.0f, snare, f % period == 0 ? 20.0f : 0.0f);
+    CHECK(q.highEvents() == 0, "high-band events on a steady band: %u", q.highEvents());
+}
+
 int main() {
     testUptime();
     testQuietGapCantAlias();
@@ -135,6 +156,7 @@ int main() {
     testOffLockReportsNan();
     testLongCycleCounted();
     testTrustFallsAtOnceRisesSlowly();
+    testHighBandFiresAtRealScale();
     if (failures) {
         std::printf("%d RhythmSignals check(s) failed\n", failures);
         return 1;

@@ -77,8 +77,9 @@ MIN_SEEN = 8                 # candidates before a z is given (all fall in the 1
 LAMBDAS = (0.01, 0.1, 1.0, 10.0)
 TAUS = tuple(np.round(np.arange(0.05, 0.96, 0.05), 2))
 
-# The chip's un-biased high-band events (RhythmSignals.h: HIGH_DELTA on getHighFlux, gated on presence).
-HIGH_DELTA = 0.02
+# The chip's un-biased high-band events as stage A measured them (RhythmSignals.h before 2026-12-03: delta 0.02 on
+# getHighFlux, gated on presence; 0 events). The chip's delta is now fitted (rhythm_signals_ref.HIGH_DELTA).
+HIGH_DELTA = P2.PREPORT_DELTA_H
 
 # Repetition forms (research doc section 4, cost table; owner's answer 3).
 S3_WARMUP_S_BARS = 4         # bars of activity before cycles are scored (repetition_labels_study.WARMUP_BARS)
@@ -526,7 +527,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     hb = high_events(fr) - lag
     hb = hb[window_mask(hb, ranges, WARMUP_S, end - lag)]
     # Phase 2's high-band events (the 1.25-8 kHz dump bands' flux summed), beside the chip's getHighFlux ones.
-    hb2 = P2.high_events(fr, P2.DEFAULT_DELTA_H) - lag
+    hb2 = P2.high_events_preport(fr, P2.PREPORT_DELTA_H) - lag
     hb2 = hb2[window_mask(hb2, ranges, WARMUP_S, end - lag)]
     hf = fr["highflux"].astype(float)
     pres = P2.presence_times(fr) - lag
