@@ -9,7 +9,7 @@
 // Output: CSV, one row per simulated loop iteration:
 //   t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,
 //   plp_conf,plp_value,act   (pattern-bias inputs and picker activation, #340)
-//   periodicity,acf_peak,reliability,beat_stability,nn_agree,source,slot,accent_phase,pattern_len
+//   periodicity,acf_peak,reliability,nn_agree,source,slot,accent_phase,pattern_len
 //            (the tracker's confidences and their context, coupled-rhythm plan phase 1)
 // --pattern-dump=PATH: at each phase wrap, t_ms,period_f,len and the accent-aligned pattern (len values).
 // --rhythm-oracle=PATH: one pulse time (s, audio clock) per line; the rhythm sources named by
@@ -325,7 +325,7 @@ int main(int rawArgc, char** rawArgv) {
     FILE* out = std::fopen(argv[2], "w");
     if (!out) { std::perror(argv[2]); return 1; }
     std::fprintf(out, "t_ms,phase,plp_pulse,pulse,onset,beat_count,bpm,period_f,rhythm,frames,level,energy,"
-                      "plp_conf,plp_value,act,periodicity,acf_peak,reliability,beat_stability,nn_agree,"
+                      "plp_conf,plp_value,act,periodicity,acf_peak,reliability,nn_agree,"
                       "source,slot,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness\n");
 
@@ -455,7 +455,7 @@ int main(int rawArgc, char** rawArgv) {
         const AudioControl& c = tracker.update(dt);
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f\n",
+                          "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -465,7 +465,7 @@ int main(int rawArgc, char** rawArgv) {
                      // above conf 0.3), and the picker's activation (#340).
                      tracker.getPlpConfidence(), tracker.getPlpPulseValue(), tracker.getOnsetActivation(),
                      tracker.getPeriodicityStrength(), tracker.getAcfPeakStrength(), tracker.getPlpReliability(),
-                     tracker.getBeatStability(), tracker.getPlpNNAgreement(), tracker.getPlpBestSource(),
+                     tracker.getPlpNNAgreement(), tracker.getPlpBestSource(),
                      tracker.getActiveSlotId(), tracker.getPlpAccentPhase(), tracker.getPlpPatternLen(),
                      tracker.getPlpPhase(),
                      tracker.getRhythmSignals().lockPeriod(), tracker.getRhythmSignals().lockSupport(),

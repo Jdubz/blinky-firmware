@@ -18,7 +18,7 @@ import synth as S
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 SCENARIOS = [f"A{i}" for i in range(1, 11)]
-PRE_EXISTING_COLUMNS = 25   # t_ms .. plp_phase; the signal columns are appended after them
+PRE_EXISTING_COLUMNS = 24   # t_ms .. plp_phase; the signal columns are appended after them
 
 
 def run(tmp, name, extra=()):

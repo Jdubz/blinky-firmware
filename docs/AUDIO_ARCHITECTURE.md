@@ -191,7 +191,7 @@ corpus audio at simulated loop rates).
 
 Every step reads the snapshot, so each decision is the one the old inline code made at the snapshot frame (`tests/tracker/acf_equivalence.py`: all 23,581 decisions on edm/ identical); it is applied 4 frames (64 ms) later. Shorter cycles compress the slots (P = 1 runs everything in one frame); a cycle shortened at runtime finishes the running decision first.
 
-**Every 4 beats:** pattern slot check (recall, reinforce or allocate; template seeding for new slots) when PLP confidence > 0.1.
+**Every 4 cycles** (a cycle is the locked period, a beat or a bar): pattern slot check (recall, reinforce or allocate; template seeding for new slots) when PLP confidence > 0.1.
 
 ### Evolution: Why ACF+PLP, and Why PLL Failed
 
