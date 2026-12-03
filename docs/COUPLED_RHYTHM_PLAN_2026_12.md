@@ -22,7 +22,7 @@ Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved s
 
 | Finding | Change |
 |---|---|
-| With the period **and** phase right, the tracker predicts the next cycle's kicks at F 0.74, near what the labels allow. With the period right but phase off, 0.41. With the period wrong, 0.26. **Phase is the largest single loss**, and the plan left phase alone. | New **S5 phase synchrony** signal; new diagnostic **D3** for the constant 16–56 ms offset; phase becomes a phase 4 candidate. |
+| With the period right **and** the phase stable (T2 > 0.2), the tracker predicts the next cycle's kicks at F 0.74, near what the labels allow. With the period right but the phase unstable, 0.41. With the period wrong, 0.26. **Phase is the largest single loss**, and the plan left phase alone. (T2 measures phase stability, not alignment; a constant offset is D3's question.) | New **S5 phase synchrony** signal; new diagnostic **D3** for the constant 16–56 ms offset; phase becomes a phase 4 candidate. |
 | On 6 tracks the period flips between right and wrong within windows; on dubstep (55% of windows) and dnb-energetic (40%) it is wrong and stable. | S1 is tested on the two cases separately. On stably wrong tracks a supervisor would hold the error, so the S2 kick-period vote must be able to re-open the lock. |
 | The labelled music predicts best with **no forgetting** on every track, as IDyOM's per-piece short-term model does. | S3 becomes **section memory**: counts build up (T_half ≥ 32 s, with a count ceiling) and reset on events (lock change, long silence, novelty), not by fast decay. |
 | The pattern bias is active where the pattern is wrong on dnb-liquid (92% of the time active; 68% of those windows wrong), reggaeton and amapiano. Vogl 2017: beat-informed drum gains vanish when the beat estimate is poor. | New diagnostic **D2**: bias on vs off per reviewed track, split by whether the pattern was right. |
@@ -53,7 +53,7 @@ Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved s
 |---|---|---|---|
 | **Onset picker + pattern bias** | SuperFlux → Böck picker; δ × (1 + 0.3·conf·(1 − pattern)) above conf 0.3 (B4, B5) | Gated by `plpConfidence_`; active where the pattern is wrong on 3 tracks | D2 measures it per track. Phase 4: gate or scale by measured trust |
 | **ACF tempo + period decision** | Best period applied every 100 ms (B6–B8) | Applied blindly; flips on 6 tracks; stably wrong on 2 | The memoryless general estimate under **S1**, re-opened by **S2** |
-| **Phase / accent** | Fold-derived target, gain 0.3 or a snap (B8, B10) | **The largest loss** (T3 0.41 with the period right); a constant 16–56 ms offset | **S5** measures it; **D3** explains the offset; phase 4 candidate |
+| **Phase / accent** | Fold-derived target, gain 0.3 or a snap (B8, B10) | **The largest loss** (T3 0.41 with the period right but the phase unstable); a constant 16–56 ms offset (alignment) | **S5** measures it; **D3** explains the offset; phase 4 candidate |
 | **PLP pattern fold** | Bass-flux fold, ≤ 12 epochs (B9) | Fine when period and phase are right (T3 0.74) | Unchanged; fold peakiness exported (§4.7) |
 | **Slot cache** | 4 × 16-bin patterns (B11) | Recall raises confidence from stored evidence; the BPM reset can't fire on a decrease | Section memory between sections: seeds S3, never raises confidence (4b) |
 | **Fixed templates** | 8 templates seeded into slots | Permanent writes | The weakest long-term prior (§5.3) |
@@ -135,8 +135,9 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 
 **Test plan:**
 - **L0, the scorer on synthetic tracker output** (a CSV and pattern dump written by the test, no harness):
-  - a perfect tracker (period = beat, phase at the true kicks, pattern peaks at the kick slots): T1 = 1, T2 ≥ 0.9, T3 = 1;
-  - the same with the phase shifted by half a beat: T3 ≈ 0, T2 ≈ 0 for m = 1 but high for m = 2 (documents what T2's max over m hides);
+  - a perfect tracker (period = beat, phase at the true kicks, pattern peaks at the kick slots): T1 = 1, T3 = 1, and T2 = 1 minus the random-time null. With about 8 kicks in a 4 s window that null is about 0.4, so **T2's ceiling is about 0.6, not 1**: the best phase 1 tracks (0.51–0.54) are near it. The test computes the null's expected value and checks T2 against it;
+  - the same with the phase shifted by a constant half beat: **T2 unchanged** (it measures how concentrated the kicks are in phase, so it is blind to a constant offset), while T3 without the offset search drops to about 0. This documents that T2 is phase *stability* and T3's offset search hides constant *alignment* errors, which D3 must explain;
+  - a phase that drifts through a full cycle in each window: T2 near 0;
   - the same with a constant 40 ms shift: T3 = 1 after the offset search, with offset 40 ± 4 ms; and T3 ≈ 0.5 or less with the search disabled;
   - a wrong period (×1.5): T1 = 0, and T3 low;
   - a random phase: T2 within ±0.05 of 0 over 20 seeds.
@@ -485,7 +486,7 @@ Truth is the human kicks and snares only.
 | Target | Definition | Scores |
 |---|---|---|
 | **T1 period** | The tracker's period within ±4% of the human beat × {½, 1, 2, 4}, per window (fails < 0.5) | Tempo, S1 |
-| **T2 phase** | Phase-lock of human kicks at the tracker phase in the window, minus a random-time null | Phase, S5 |
+| **T2 phase stability** | Phase-lock of human kicks at the tracker phase in the window (max over m = 1, 2, 4), minus a random-time null. Blind to a constant offset; its ceiling with about 8 kicks per window is about 0.6 | Phase stability, S5 `sync` |
 | **T3 next-cycle kick prediction** | At each wrap, predicted kick positions for the coming cycle against the human kicks, ±50 ms, F (fails < 0.5). The offset search stays until D3 explains the offset | Tempo + phase + pattern jointly |
 | **T4 detection** | Windowed precision of the picked onsets, and kick recall | The bias (D2, 4d) |
 
