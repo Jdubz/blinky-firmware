@@ -813,6 +813,7 @@ The L2 scenario A7 showed a finding about the tracker itself:
 | signal | T1 AUROC | T1 tracks +/− | T1 low-q | T3 AUROC | T3 tracks +/− | T3 low-q |
 |---|---|---|---|---|---|---|
 | S2 `agree` | 0.73 | 8/1 | 1.93 | 0.78 | 6/4 | 1.41 |
+| S2 `agree_lock` (against S1's lock) | 0.70 | 8/1 | 1.67 | 0.76 | 8/2 | 1.43 |
 | S1 `lock_support` | 0.68 | 6/3 | 1.74 | 0.76 | 7/2 | 1.53 |
 | S3 `repPred` | 0.69 | 7/2 | 1.84 | **0.83** | 8/2 | 1.93 |
 | S3 `repN` | 0.63 | 7/2 | 1.75 | 0.70 | 5/5 | 1.61 |
@@ -821,7 +822,7 @@ The L2 scenario A7 showed a finding about the tracker itself:
 | `plpConfidence_` (today) | 0.72 | 7/2 | 2.07 | 0.76 | 8/2 | 1.48 |
 
 **What phase 2 says:**
-1. **For tempo,** S2's agreement is the best flag of a wrong period: 8/1 within tracks, low-quartile ratio 1.93, just short of the bar.
+1. **For tempo,** S2's agreement with the period in force is the best flag of a wrong period: 8/1 within tracks, low-quartile ratio 1.93 against today's decision, just short of the bar. Against S1's lock it is 8/1 and 1.67.
 2. **For pattern and phase,** `repPred` and fold peakiness are the best flags. Peakiness is the more consistent of the two (10/0).
 3. **S1 is not ready to take control:** it locks the wrong family on the stably-wrong tracks.
 4. **The cheapest real improvement found is a bug fix:** folding the accent at the fractional period.
