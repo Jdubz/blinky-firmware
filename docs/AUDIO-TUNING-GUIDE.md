@@ -175,6 +175,7 @@ Every parameter below is a serial setting: `set <name> <value>`, `get <name>`, `
 | `plpnovgain` | 1.0 | 0.1-5.0 | yes | Pattern power-law exponent (>1 sharpens) |
 | `plpsigfloor` | 0.10 | 0.01-0.5 | yes | Smoothed mic level for full PLP confidence |
 | `plpdecay` | 0.2 | 0.05-1.0 | yes | Epoch-fold recency decay |
+| `plpfoldfrac` | on | bool | runtime | Fold the accent and the PLP pattern at the fractional period (coupled-rhythm plan 4g); off = the old integer-period fold, for A/B only |
 | `plpvarsens` | 0.0 | 0.0-50.0 | yes | Not read by the current tracker code |
 | `activationthreshold` | 0.3 | 0.0-1.0 | yes | Not read by the current tracker code |
 | `emicweight` | 0.30 | 0.0-1.0 | yes | Energy: mic level weight |

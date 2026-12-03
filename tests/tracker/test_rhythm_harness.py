@@ -114,3 +114,15 @@ def test_bias_only_removes_detections(a1):
     kept = [np.min(abs(off - d)) <= 0.020 for d in on] if len(off) else []
     assert len(on) <= len(off)
     assert np.mean(kept) >= 0.99
+
+
+def test_fractional_fold_puts_the_accent_on_the_bass_flux_peak(tmp_path_factory):
+    """Plan 4g: with the accent and pattern folded at the fractional period, the D3 residual is within a frame
+    at tempos whose period sits far from an integer (it was 14-30 ms with the integer fold); and the harness's
+    --plp-fold-integer=1 brings the old shift back, so the A/B switch is real."""
+    tmp = tmp_path_factory.mktemp("frac")
+    new = {r["bpm"]: r for r in D.mode_fractional(EXE, 60.0, tmp)}
+    old = {r["bpm"]: r for r in D.mode_fractional(EXE, 60.0, tmp, ("--plp-fold-integer=1",))}
+    for bpm in (122.0, 126.7, 131.3, 135.0):
+        assert abs(new[bpm]["residual_ms"]) <= 16.0, (bpm, new[bpm])
+        assert abs(old[bpm]["residual_ms"]) > abs(new[bpm]["residual_ms"]), (bpm, old[bpm], new[bpm])

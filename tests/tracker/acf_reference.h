@@ -15,6 +15,7 @@ struct AcfRefParams {
     float plpDecayRate;
     float syncopatedCandidateScale;
     float tempoPriorWidth;
+    bool foldFractional = true;  // plan 4g: fold the accent at the fractional period (AudioTracker::plpFoldFractional)
 };
 
 struct AcfRefDecision {
@@ -35,6 +36,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     static constexpr float OSS_FRAMES_PER_MIN = 62.5f * 60.0f;
     auto clampf = [](float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); };
     const float plpDecayRate = prm.plpDecayRate;
+    const bool foldFractional = prm.foldFractional;
     const float syncopatedCandidateScale = prm.syncopatedCandidateScale;
     const float tempoPriorWidth = prm.tempoPriorWidth;
     static float scratchFold[MAX_PATTERN_LEN];
@@ -444,9 +446,16 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         memset(fold, 0, bestPeriod * sizeof(float));
         float totalWeight = 0.0f;
         int epochs = 0;
-        for (int offset = ossCount_ - bestPeriod; offset >= 0; offset -= bestPeriod) {
+        // As the firmware (plan 4g): epochs at multiples of the fractional period, read between samples.
+        const float step = foldFractional ? periodF : static_cast<float>(bestPeriod);
+        for (float start = static_cast<float>(ossCount_ - bestPeriod); start >= 0.0f; start -= step) {
             float weight = expf(-plpDecayRate * epochs);
-            for (int j = 0; j < bestPeriod; j++) fold[j] += ossLinear_[offset + j] * weight;
+            for (int j = 0; j < bestPeriod; j++) {
+                const float idx = start + j;
+                const int i = static_cast<int>(idx);
+                const float f = idx - static_cast<float>(i);
+                fold[j] += (f > 0.0f ? ossLinear_[i] + f * (ossLinear_[i + 1] - ossLinear_[i]) : ossLinear_[i]) * weight;
+            }
             totalWeight += weight;
             epochs++;
         }

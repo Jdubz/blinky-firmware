@@ -295,6 +295,10 @@ public:
     float plpVarianceSens = 0.0f;      // Epoch-fold variance suppression (0=disabled, sweep showed best autoCorr)
     float plpDecayRate = 0.2f;         // Epoch-fold recency decay (sweep: 0.2 best plp@T+autoCorr)
     float plpPhaseGain = 0.3f;         // Fraction of measured phase error removed per analysis (~every 100 ms)
+    // Fold the accent and the PLP pattern at the fractional period (coupled-rhythm plan 4g). The integer
+    // period put each older epoch (period - integer) frames off, shifting the accent by ~4x that with the
+    // recency weights: up to ~26 ms, by tempo (correlation 0.95 on synthetic tempos). false = the old fold.
+    bool plpFoldFractional = true;
 
     // NN profiling
     bool nnProfile = false;
@@ -651,6 +655,7 @@ private:
     void addBassSample(float bassEnergy);
     void pushRhythmSample(int src, float x);    // incremental ACF table (deferred apply)
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
+    static float sampleLinear(const float* x, float idx);  // x at a fractional index (interpolated)
     const float* acfSource(int src) const;       // linearized, mean-subtracted snapshot of a source
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)
