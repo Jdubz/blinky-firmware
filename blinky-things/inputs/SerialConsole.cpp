@@ -294,6 +294,8 @@ void SerialConsole::registerTrackerSettings() {
         "Epoch-fold variance suppression (higher=more aggressive)", 0.0f, 50.0f, onParamChanged);
     settings_.registerFloat("plpdecay", &audioCtrl_->plpDecayRate, "tracker",
         "Epoch-fold recency decay rate (0.3=1.2s half-life at 120bpm)", 0.05f, 1.0f, onParamChanged);
+    settings_.registerBool("plpfoldfrac", &audioCtrl_->plpFoldFractional, "tracker",
+        "Fold accent + pattern at the fractional period (plan 4g; 0 = integer, the old fold)");
 
     // Rhythm activation
     settings_.registerFloat("activationthreshold", &audioCtrl_->activationThreshold, "tracker",

@@ -1018,9 +1018,12 @@ void AudioTracker::acfDecide() {
         memset(fold, 0, bestPeriod * sizeof(float));
         float totalWeight = 0.0f;
         int epochs = 0;
-        for (int offset = ossCount - bestPeriod; offset >= 0; offset -= bestPeriod) {
+        // Epoch k starts k periods before the newest one. At the fractional period (4g) its frames are
+        // read between samples; at the integer period each older epoch drifted (period - integer) frames.
+        const float step = plpFoldFractional ? periodF : static_cast<float>(bestPeriod);
+        for (float start = static_cast<float>(ossCount - bestPeriod); start >= 0.0f; start -= step) {
             float weight = expf(-plpDecayRate * epochs);
-            for (int j = 0; j < bestPeriod; j++) fold[j] += ossLinear_[offset + j] * weight;
+            for (int j = 0; j < bestPeriod; j++) fold[j] += sampleLinear(ossLinear_, start + j) * weight;
             totalWeight += weight;
             epochs++;
         }
@@ -1126,6 +1129,13 @@ void AudioTracker::addBassSample(float bassEnergy) {
     if (bassCount_ < BASS_BUFFER_SIZE) bassCount_++;
 }
 
+float AudioTracker::sampleLinear(const float* x, float idx) {
+    // Callers keep idx in [0, count - 1]: the newest epoch starts at an integer index, older ones lower.
+    const int i = static_cast<int>(idx);
+    const float f = idx - static_cast<float>(i);
+    return f > 0.0f ? x[i] + f * (x[i + 1] - x[i]) : x[i];
+}
+
 void AudioTracker::updatePlpAnalysis() {
     // --- 1. Use raw period from ACF (not BPM-smoothed) ---
     int patLen = plpBestPeriod_;
@@ -1155,8 +1165,12 @@ void AudioTracker::updatePlpAnalysis() {
         int count = ossCount;  // epochFoldLinear_: raw OSS, linearized at the snapshot
 
         // Count epochs for Winsorized mean
+        // Epoch k starts k periods before the newest one: at the fractional period (4g) when the period
+        // is the decision's (patLen not clamped), else at the integer patLen.
+        const float step = (plpFoldFractional && patLen == plpBestPeriod_ && plpPeriodF_ > 1.0f)
+                               ? plpPeriodF_ : static_cast<float>(patLen);
         int numEpochs = 0;
-        for (int offset = count - patLen; offset >= 0; offset -= patLen) numEpochs++;
+        for (float start = static_cast<float>(count - patLen); start >= 0.0f; start -= step) numEpochs++;
         if (numEpochs < 2) return;
 
         // Epoch fold with NN-confidence weighting + collect per-epoch values for Winsorizing
@@ -1177,12 +1191,12 @@ void AudioTracker::updatePlpAnalysis() {
         {
             float w = 1.0f;
             int ep = 0;
-            for (int offset = count - patLen; offset >= 0 && ep < actualEpochs; offset -= patLen) {
+            for (float start = static_cast<float>(count - patLen); start >= 0.0f && ep < actualEpochs; start -= step) {
                 // Mean source-2 (mic level) value for this epoch
                 float nnMean = 0.0f;
                 if (nnCount >= count) {
                     for (int j = 0; j < patLen; j++) {
-                        nnMean += nnLinear_[offset + j];
+                        nnMean += sampleLinear(nnLinear_, start + j);
                     }
                     nnMean /= patLen;
                 }
@@ -1199,8 +1213,8 @@ void AudioTracker::updatePlpAnalysis() {
         for (int j = 0; j < patLen; j++) {
             // Collect this bin's value across all epochs
             int ep = 0;
-            for (int offset = count - patLen; offset >= 0 && ep < actualEpochs; offset -= patLen) {
-                epochVals[ep] = epochFoldLinear_[offset + j];
+            for (float start = static_cast<float>(count - patLen); start >= 0.0f && ep < actualEpochs; start -= step) {
+                epochVals[ep] = sampleLinear(epochFoldLinear_, start + j);
                 ep++;
             }
 
@@ -1285,9 +1299,9 @@ void AudioTracker::updatePlpAnalysis() {
             memset(nnFold, 0, patLen * sizeof(float));
             float nnWeight = 0.0f;
             float w = 1.0f;
-            for (int offset = nnCount - patLen; offset >= 0; offset -= patLen) {
+            for (float start = static_cast<float>(nnCount - patLen); start >= 0.0f; start -= step) {
                 for (int j = 0; j < patLen; j++) {
-                    nnFold[j] += nnLinear_[offset + j] * w;
+                    nnFold[j] += sampleLinear(nnLinear_, start + j) * w;
                 }
                 nnWeight += w;
                 w *= decayFactor;
