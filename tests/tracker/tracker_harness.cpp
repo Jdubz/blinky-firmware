@@ -139,8 +139,9 @@ namespace HostCost { void (*onWork)(int) = nullptr; }
 // One row per spectral frame, written from AudioTracker's frame hook: the
 // frame's end time, the picker's output (pulse > 0 = onset at this frame:
 // the online picker has no look-ahead), the detector activation, the
-// SuperFlux ODF, global spectral features, and
-// energy + half-wave flux in 11 log-spaced bands of the compressed magnitudes.
+// SuperFlux ODF, global spectral features,
+// energy + half-wave flux in 11 log-spaced bands of the compressed magnitudes,
+// the high-band flux, and the 11 bands' mean raw (pre-compressor) magnitude.
 namespace FrameDump {
 constexpr int NB = 11;
 constexpr int EDGES[NB + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128};  // FFT bins, 62.5 Hz each
@@ -167,6 +168,15 @@ void hook(void*) {
         std::fprintf(out, ",%.5f,%.5f", e / n, f / n);
     }
     std::fprintf(out, ",%.6f", s.getHighFlux());
+    // The same bands' mean magnitude before the soft-knee compressor (getPreWhitenMagnitudes): the band levels M3
+    // reads (plan 4.15). The compressor's gain (instant attack, 2 s release) dips every band after any loud frame,
+    // which would read as ducking after the louder events whatever the music does.
+    const float* raw = s.getPreWhitenMagnitudes();
+    for (int b = 0; b < NB; b++) {
+        float e = 0.0f;
+        for (int i = EDGES[b]; i < EDGES[b + 1]; i++) e += raw[i];
+        std::fprintf(out, ",%.6g", e / static_cast<float>(EDGES[b + 1] - EDGES[b]));
+    }
     std::fputc('\n', out);
     for (int i = 0; i < SpectralConstants::NUM_BINS; i++) prev[i] = m[i];
 }
@@ -467,6 +477,7 @@ int main(int rawArgc, char** rawArgv) {
         std::fprintf(FrameDump::out, "t,pulse,act,superflux,flux,bassflux,rawflux,flat,crest,cent,roll,hfc");
         for (int b = 0; b < FrameDump::NB; b++) std::fprintf(FrameDump::out, ",e%d,f%d", b, b);
         std::fprintf(FrameDump::out, ",highflux");
+        for (int b = 0; b < FrameDump::NB; b++) std::fprintf(FrameDump::out, ",r%d", b);
         std::fputc('\n', FrameDump::out);
         FrameDump::tracker = &tracker;
         tracker.setFrameHook(FrameDump::hook, nullptr);
