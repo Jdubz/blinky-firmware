@@ -54,7 +54,10 @@ def test_harness_is_deterministic(a1):
 
 
 def test_oracle_hook_passthrough_is_byte_identical(a1):
-    """The hook installed but overriding no source changes nothing."""
+    """The hook installed but overriding no source changes nothing: the same build with the hook not installed (no
+    --rhythm-oracle) and installed as a passthrough. A build without the hook compiled in can't be made: the hook
+    sits under BLINKY_HOST_HARNESS, which also selects the plain DFT and the NN stub the harness needs; device builds
+    compile without it (the #ifdef in AudioTracker.cpp)."""
     tmp, pcm, truth, base = a1
     of = tmp / "o.txt"
     np.savetxt(of, np.asarray(truth.kicks), fmt="%.6f")
@@ -69,7 +72,19 @@ def test_a1_baseline_tracker_is_right(a1):
     assert np.nanmean([w["T3"] for w in wins]) >= 0.7
 
 
+def t2_ceiling(truth) -> float:
+    """T2's ceiling on a scenario: 1 minus the random-time null for the kicks a 4 s window holds (the scorer's
+    lock; about 0.6 at 8-9 kicks, plan 4.0)."""
+    k = np.asarray(truth.kicks)
+    starts = np.arange(C.WARMUP_S, k.max() - C.WIN_S, C.HOP_S)
+    n = [int(((k >= w) & (k < w + C.WIN_S)).sum()) for w in starts]
+    rng = np.random.default_rng(0)
+    return 1.0 - float(np.mean([C.lock(rng.random(m)) for m in n for _ in range(200)]))
+
+
 def test_oracle_on_true_kicks_locks(a1):
+    """Plan 4.1 L2: with the oracle on A1, T1 = 1 and T2 within 0.05 of its ceiling (1 minus the random null, about
+    0.6 here; the plan's old "T2 >= 0.8" was above what T2 can reach)."""
     tmp, pcm, truth, (rows, _, frames, _) = a1
     det, _ = C.edges(rows)
     lag = lag_of(det, np.asarray(truth.kicks))
@@ -78,8 +93,53 @@ def test_oracle_on_true_kicks_locks(a1):
     np.savetxt(of, D.oracle_times(np.asarray(truth.kicks), delay), fmt="%.6f")
     r, p, _, _ = run(tmp, pcm, "o2", [f"--rhythm-oracle={of}", "--rhythm-oracle-sources=012"])
     (wins, _, _), _ = scored(r, p, truth, extra_lag=lag)
-    assert np.nanmean([w["T1"] for w in wins]) >= 0.95
-    assert np.nanmean([w["T3"] for w in wins]) >= 0.9
+    t1, t2, t3 = (np.nanmean([w[k] for w in wins]) for k in ("T1", "T2", "T3"))
+    ceil = t2_ceiling(truth)
+    assert 0.55 < ceil < 0.65
+    assert t1 == 1.0, (t1, t2, t3)
+    assert t2 >= ceil - 0.05, (t2, ceil)
+    assert t3 >= 0.9, (t1, t2, t3)
+
+
+def test_oracle_pulses_land_in_the_frames_oracle_frames_names(a1):
+    """Plan 4.1 L0 through the harness: every pulse reads 1.0 in frame round((t + delay) * 62.5) and 0.5 in the next,
+    as diagnostics_study.oracle_frames says (the ceil placement put about half of them a frame late)."""
+    tmp, pcm, truth, (_, _, frames, _) = a1
+    k = np.asarray(truth.kicks)
+    delay = D.bassflux_delay(frames, k)
+    times = D.oracle_times(k, delay)
+    of, dump = tmp / "o_place.txt", tmp / "o_place_dump.csv"
+    np.savetxt(of, times, fmt="%.6f")
+    run(tmp, pcm, "o_place", [f"--rhythm-oracle={of}", "--rhythm-oracle-sources=012", f"--rhythm-oracle-dump={dump}"])
+    got = np.atleast_2d(np.loadtxt(dump, delimiter=","))
+    last = int(frames["t"][-1] * 62.5 + 0.5)
+    want = D.oracle_frames(times)
+    want = want[want <= last]
+    ones, halves = got[got[:, 1] == 1.0, 0].astype(int), got[got[:, 1] == 0.5, 0].astype(int)
+    assert list(ones) == list(want)
+    assert set(halves) == set(want + 1) - set(want) - {last + 1}
+    # and the old placement would differ for a good share of them
+    assert (np.ceil(times * 62.5).astype(int)[: len(want)] != want).mean() > 0.2
+
+
+def test_oracle_without_the_latency_term_moves_the_offset_by_the_delay(a1):
+    """Plan 4.1 mutation: an oracle built without the kick -> bass-flux delay puts every pulse `delay` early, and
+    T3's offset search must report it (within a frame)."""
+    tmp, pcm, truth, (rows, _, frames, _) = a1
+    det, _ = C.edges(rows)
+    k = np.asarray(truth.kicks)
+    lag = lag_of(det, k)
+    delay = D.bassflux_delay(frames, k)
+    offs = {}
+    for name, d in (("with", delay), ("without", 0.0)):
+        of = tmp / f"olat_{name}.txt"
+        np.savetxt(of, D.oracle_times(k, d), fmt="%.6f")
+        r, p, _, _ = run(tmp, pcm, f"olat_{name}", [f"--rhythm-oracle={of}", "--rhythm-oracle-sources=012"])
+        (_, offs[name], _), _ = scored(r, p, truth, extra_lag=lag)
+    # A1's delay is under a frame (13.6 ms), so the pulses move by 0 or 1 frame each; the tracker's phase follows
+    # their mean. Half the delay as tolerance, so an oracle that moved nothing would fail.
+    assert delay > 0.008, delay
+    assert offs["with"] - offs["without"] == pytest.approx(delay, abs=delay / 2), (offs, delay)
 
 
 def test_oracle_shift_moves_the_T3_offset(a1):
@@ -106,14 +166,123 @@ def test_offset_decomposition_on_a1(a1):
     assert off == pytest.approx(delay - lag, abs=0.016), f"offset {off:.4f} delay {delay:.4f} lag {lag:.4f}"
 
 
-def test_bias_only_removes_detections(a1):
-    tmp, pcm, _, (rows_on, _, _, _) = a1
+FRAME_S = 1 / 62.5
+
+
+@pytest.fixture(scope="module")
+def ghosts(tmp_path_factory):
+    """A1 plus off-pattern ghost hats: two per bar on odd 16ths (A1's hats are on the off-beat 8ths), at levels spread
+    over 30 dB. On A1 itself the bias changes nothing (213 detections either way, CI 2026-12-04): every onset is far
+    from the picker's threshold, so the bias's at most 1.3x delta can't move it, and a test there tests nothing.
+    Graded ghosts put some onsets inside that band, off the pattern, where the bias is meant to act."""
+    tmp = tmp_path_factory.mktemp("ghosts")
+    tr = S.Track(60, seed=0)
+    tr.bars(S.FOUR_FLOOR, 128, 0.0, 32)
+    rng = np.random.default_rng(5)
+    step = 60 / 128 / 4
+    for b in range(32):
+        for s in rng.choice([1, 3, 5, 7, 9, 11, 13, 15], 2, replace=False):
+            tr.hit("H", b * 16 * step + s * step, float(10 ** rng.uniform(-1.5, 0.0)))
+    pcm = tr.render()
+    rows_on = run(tmp, pcm, "on", ["--onset-pattern-bias=0.3"])[0]
     rows_off = run(tmp, pcm, "off", ["--onset-pattern-bias=0"])[0]
+    return tr.truth, rows_on, rows_off
+
+
+def at_rows(rows, times, col):
+    t = rows["t_ms"] / 1000.0
+    return rows[col][np.clip(np.searchsorted(t, times), 0, len(t) - 1)]
+
+
+def test_bias_only_removes_detections(ghosts):
+    """Plan 4.2 L2 (A1 with ghost hats): at least 99% of the bias-on detections have a bias-off detection within one
+    frame, every exception is listed with its pattern value, and the bias did remove something (else the test tests
+    nothing)."""
+    _, rows_on, rows_off = ghosts
     on, _ = C.edges(rows_on)
     off, _ = C.edges(rows_off)
-    kept = [np.min(abs(off - d)) <= 0.020 for d in on] if len(off) else []
-    assert len(on) <= len(off)
-    assert np.mean(kept) >= 0.99
+    near = np.array([np.min(np.abs(off - d)) <= FRAME_S + 1e-6 for d in on]) if len(off) else np.zeros(len(on), bool)
+    exceptions = [(round(float(t), 3), round(float(v), 3)) for t, v in zip(on[~near], at_rows(rows_on, on[~near], "plp_value"))]
+    assert len(on) < len(off), (len(on), len(off))
+    assert near.mean() >= 0.99, {"exceptions (t, pattern value)": exceptions}
+
+
+def test_bias_removes_off_pattern_detections_only(ghosts):
+    """Plan 4.2 L2 (A1 with ghost hats): the detections the bias removed sit where the pattern is low (median value
+    below 0.5), and no detection of a true kick is removed."""
+    truth, rows_on, rows_off = ghosts
+    on, _ = C.edges(rows_on)
+    off, _ = C.edges(rows_off)
+    removed = np.array([d for d in off if not len(on) or np.min(np.abs(on - d)) > FRAME_S + 1e-6])
+    assert len(removed), "the bias removed nothing"
+    vals = at_rows(rows_off, removed, "plp_value")
+    assert np.median(vals) < 0.5, list(zip(np.round(removed, 3), np.round(vals, 3)))
+    k = np.asarray(truth.kicks)
+    lag = lag_of(off, k)
+    kick_dets = [d for d in off if np.min(np.abs(k - (d - lag))) <= 0.05]
+    lost = [round(float(d), 3) for d in kick_dets if not len(on) or np.min(np.abs(on - d)) > FRAME_S + 1e-6]
+    assert not lost, lost
+
+
+# --- D3: the internal phase column and A7 -------------------------------------------------------------------------
+
+
+def test_plp_phase_is_the_internal_phase(a1):
+    """Plan 4.3: the plp_phase column is plpPhase_ as of the last frame; the phase column extrapolates it along the
+    samples heard since (PhaseClock::outputPhase: + samples / 256 / period, at most 4 frames, held at 0.9999 below
+    an accent). So wherever the output isn't held, 0 <= phase - plp_phase <= 4 / period_f, and the extrapolation is
+    not always 0 (or the column would be the output phase under another name)."""
+    _, _, _, (rows, _, _, _) = a1
+    ok = (rows["period_f"] > 1) & (rows["phase"] < 0.9999) & (rows["t_ms"] > 5000)
+    d = np.mod(rows["phase"][ok] - rows["plp_phase"][ok] + 0.5, 1.0) - 0.5   # wrap-safe difference
+    lim = 4.0 / rows["period_f"][ok]
+    bad = np.flatnonzero((d < -2e-5) | (d > lim + 2e-5))
+    assert not len(bad), [(float(rows["t_ms"][ok][i]), float(d[i]), float(lim[i])) for i in bad[:10]]
+    assert d.max() > 1e-3, d.max()
+
+
+def test_offset_from_the_internal_phase_follows_the_extrapolation(a1):
+    """Plan 4.3 L2 on A1: T3's offset from the internal phase is the output phase's plus the median extrapolation at
+    the cycle starts (the predictions from the earlier phase sit that much later), within the offset search's 4 ms
+    step."""
+    _, _, truth, (rows, pats, _, _) = a1
+    (_, off_out, _), lag = scored(rows, pats, truth)
+    internal = rows.copy()
+    internal["phase"] = rows["plp_phase"]
+    (_, off_int, _), _ = scored(internal, pats, truth, extra_lag=lag)
+    t = rows["t_ms"] / 1000.0
+    idx = np.clip(np.searchsorted(t, [tw for tw, _, _ in pats]), 0, len(t) - 1)
+    ext = np.mod(rows["phase"][idx] - rows["plp_phase"][idx] + 0.5, 1.0) - 0.5
+    expect = float(np.median(ext * rows["period_f"][idx] / 62.5))
+    assert off_int - off_out == pytest.approx(expect, abs=0.004), (off_out, off_int, expect)
+
+
+@pytest.mark.parametrize("phase_col", ["phase", "plp_phase"])
+def test_a7_offset_moves_by_the_displacement(tmp_path_factory, phase_col):
+    """Plan 4.3 L2 on A7: kicks move 40 ms late for 16 bars. Against the undisplaced grid, T3's offset (from either
+    phase) moves by 40 ms once the tracker has followed them (the last 18 s of the displaced section; it hunts for
+    several seconds first, phase 2 section 9); against the kicks themselves it stays put."""
+    tmp = tmp_path_factory.mktemp("a7")
+    pcm, truth = S.scenario("A7")
+    rows, pats, _, _ = run(tmp, pcm, "a7")
+    if phase_col == "plp_phase":
+        rows = rows.copy()
+        rows["phase"] = rows["plp_phase"]
+    k = np.asarray(truth.kicks)
+    t0, t1 = truth.sections
+    grid = np.where((k >= t0) & (k < t1), k - 0.040, k)
+    det, _ = C.edges(rows)
+    lag = lag_of(det, k)
+    end = float(rows["t_ms"][-1] / 1000.0)
+
+    def offset(lo, hi, ref):
+        sub = [p for p in pats if lo <= p[0] < hi]
+        return C.score_windows(rows, sub, ref, np.zeros(0), det - lag, lag, truth.beat_s, end)[1]
+
+    before_g, during_g = offset(12.0, t0 - 1.0, grid), offset(t1 - 18.0, t1, grid)
+    before_k, during_k = offset(12.0, t0 - 1.0, k), offset(t1 - 18.0, t1, k)
+    assert during_g - before_g == pytest.approx(0.040, abs=0.008), (before_g, during_g)
+    assert during_k - before_k == pytest.approx(0.0, abs=0.008), (before_k, during_k)
 
 
 def test_fractional_fold_puts_the_accent_on_the_bass_flux_peak(tmp_path_factory):
