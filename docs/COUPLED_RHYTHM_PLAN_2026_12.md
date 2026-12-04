@@ -1329,6 +1329,36 @@ The L2 scenario A7 showed a finding about the tracker itself:
 4. **The cheapest real improvement found is a bug fix:** folding the accent at the fractional period.
 5. **The kick-band events are bass events.** Anything built on them inherits bass-line noise on the reggaeton, amapiano and dnb-liquid kind of track.
 
+### 4g: the accent fold at the fractional period (L7, 2026-12-03)
+
+Before and after, from PR #225 (the reviews, with `--plp-fold-integer=1` as "before"):
+
+| | integer fold (before) | fractional fold (4g) |
+|---|---|---|
+| synthetic accent residual, 8 tempos | −26 … +19 ms | 6–8 ms at every tempo |
+| reviews, T3 next-cycle kick prediction (mean) | 0.416 | **0.463** |
+| reviews, T2 phase stability (mean) | 0.198 | **0.220** |
+| reviews, T1 period | 0.686 | 0.686 |
+| reviews, drum F | 0.667 | 0.667 |
+| reviews, median accent residual | 19.1 ms | **8.3 ms** |
+
+**Not in #225:** the `repS` / phase-excess / tempo-gate comparison that phase 4 asks of every step (§7) was not done there beyond the CI floors. It needed no new tooling, so it was run afterwards with `tracker-ab.yml` (staging, `opts=--plp-fold-integer=1`). This is the pinned corpus's 18 tracks at 35/60/90 fps, scored against the ADTOF labels as the corpus gate is:
+
+| | integer fold | fractional fold (4g) |
+|---|---|---|
+| phase excess (mean) | 0.078 | 0.081 |
+| lock / worst 20 s | 0.170 / 0.156 | 0.174 / 0.160 |
+| tempo gate | 0.688 | 0.688 |
+| `repS` | 0.714 | 0.713 |
+| kick recall ±50 ms / drum F | 0.890 / 0.620 | 0.889 / 0.620 |
+
+No gate regresses. Phase excess and lock rise slightly, and `repS` and kick recall move by 0.001.
+
+**Tests (R9):**
+- L2 (independent): the residual is within a frame at four tempos far from an integer period, and larger with the old fold (`test_rhythm_harness.py`).
+- L3: the ACF equivalence gate compares with `acf_reference.h`, which #225 changed to fold like the firmware, so it can't catch a mistake the two share. Since 2026-12-04 `fold_reference.py` folds from the definition instead (numpy, epochs at the fractional period). `test_fold_reference.py` checks that reference on pulse trains, then checks the firmware's accent against it on six tempos (the harness's `--acf-snapshots`). The integer fold must fail both checks.
+- Mutation: done.
+
 ### Phase 3 and the post-review re-run (2026-12-03)
 
 After 4g merged and two code reviews were fixed, every study was re-run. The S3 fixes were the cycle edges (a kick just before the next start was credited to the wrong cycle) and the period families (a centroid, so ×2 steps don't chain and tempo jitter doesn't split).
