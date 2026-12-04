@@ -235,6 +235,14 @@ All ten together are about 1.5–2 KB on the nRF52840, over R6's 1 KB. The owner
 3. **Section boundaries on the reviewed tracks.** Phrase and structure signals have no truth today (novelty fired twice in 11 tracks). They can be derived from the kick and snare labels (bars whose pattern changes), taken from an offline teacher (never as truth), or marked by the owner (a few per track). Which?
 4. **Hats as period evidence.** Hats stay non-targets. Using their regular grid only to constrain which periods are legal (candidate 2), reported only first: agreed?
 
+
+### The owner's answers (2026-12-04)
+
+1. **No new model training for now.** "Focus on the programmatic detection first, then see where the system can most effectively use NN assistance." Candidates 11–12 and the offline teachers wait.
+2. **Phrase and section prediction:** useful, low priority, and it follows answer 3.
+3. **Section truth comes first, in this order:** section markers in the drum reviewer (blinky_time `labels-service`); then automatic seed markers from the kick and snare labels and harmonic changes (seeds, never truth); then the owner corrects them on the 18 test tracks.
+4. **The hi-hat grid:** yes, test whether it actually helps the full system as a signal (reported only; hats stay non-targets). It gets a design and a full test plan before any measurement.
+
 ---
 
 ## 8. How this connects to the plan
