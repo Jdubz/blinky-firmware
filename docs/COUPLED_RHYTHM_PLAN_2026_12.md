@@ -1039,6 +1039,13 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 
 The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothing on devices.
 
+**Measured on the chips (L6, 2026-12-04), over budget:**
+- The ported `RhythmSignals` holds **1412 B** of state (`rsBytes` in `json info`). That is over R6's 1 KB, and twice the 0.7 KB estimated above. It was about 1.38 KB at phase 3, before the high band. At 71 B per LED it costs about 20 LEDs of the nRF52840's ~420.
+- Its time per spectral frame (`rsUs`, the mean of the worst 5 s window) is 84–118 µs: the box's hardware checks, both chips, idle and with the response stimulus.
+  - The estimate above was "well under 0.1 ms"; R6's budget is "well under 0.2 ms".
+  - The ESP32-S3's worst single frame (`rsMaxUs`) read 282 µs while idle.
+- No action yet (coordinator, 2026-12-04). The nRF52840's worst frame under music is recorded by blinky_time's hardware checks since blinky_time#566.
+
 **New candidates from the pattern-recognition research** (research §4.1; *derived* estimates, not measured):
 
 | Item | RAM | CPU |
