@@ -4,9 +4,10 @@ It replays the harness's --signals-trace (every call the tracker made into Rhyth
 reproduce the outputs logged after each call. Arithmetic is single precision (numpy float32) in the firmware's
 order, so comparisons and sums match; logarithms may differ in the last bit (parity tolerance).
 
-The algorithms are the phase 2 references (rhythm_ref.py, repetition.py) adapted for the chip: event rings of 32 and
-48, a 48-entry supervisor window, lockSupport as an 8 s exponential average, section memory in Q8 counts with no
-forgetting, at most 88 bins.
+The algorithms are the phase 2 references (rhythm_ref.py, repetition.py) adapted for the chip: kick and high-band
+event rings of the newest 96 each (frames mod 65536, dropped at 32768 frames old), a 48-entry supervisor window that
+holds every decision of the last T_switch (S1 reads at most one per 6 frames), lockSupport as an 8 s exponential
+average, section memory in Q8 counts with no forgetting, at most 88 bins.
 """
 
 from __future__ import annotations
@@ -23,14 +24,16 @@ KICK_DELTA = F(0.02)
 HIGH_DELTA = F(0.002745)   # RhythmSignals.h: the snare fit on getHighFlux (phase2_study.py, plan §9, 2026-12-03)
 PRESENCE_DELTA, PRESENCE_AVG, PRESENCE_MIN_GAP = F(8.0), 12, 2
 PRESENCE_FRAMES = EVIDENCE_FRAMES = 125
-KICK_RING, MERGED_RING = 32, 48
+EVENT_RING, EVENT_KEEP = 96, 32768
 IOI_WINDOW = F(8.0) * FPS
 IOI_MIN, IOI_MAX, IOI_BIN = F(0.10) * FPS, F(1.024) * FPS, F(0.016) * FPS
 IOI_BINS, IOI_MIN_COUNT = 58, 4
 FAMILY_TOL = F(0.04)
 T_SWITCH = F(4.5) * FPS
+FULL_TOL = F(0.15) * FPS
+S1_MIN_GAP = 6
 SUP_WIN = 48
-LOCK_SHARE, LOCK_LOSE = F(0.6), F(0.2)
+SHARE_NUM, LOSE_NUM, SHARE_DEN = 3, 1, 5
 SUPPORT_TAU = F(8.0) * FPS
 BIN_FRAMES, MAX_BINS = F(2.0), 88
 COUNT_CEIL_Q8 = 200 * 256
@@ -57,18 +60,23 @@ def lut(xs, ys, x):
     return ys[i]
 
 
+def within(x, y) -> bool:
+    x, y = F(x), F(y)
+    return bool(abs(F(x - y)) <= F(FAMILY_TOL * y))
+
+
 def same_family(a, b) -> bool:
     a, b = F(a), F(b)
     if not (a > 0 and b > 0):
         return False
-    r = a / b if a > b else b / a
-    return bool(abs(r - F(1)) <= FAMILY_TOL or abs(r / F(2) - F(1)) <= FAMILY_TOL or abs(r / F(4) - F(1)) <= FAMILY_TOL)
+    hi, lo = (a, b) if a > b else (b, a)
+    return within(hi, lo) or within(hi, F(2) * lo) or within(hi, F(4) * lo)
 
 
 def ratio_one(a, b) -> bool:
     a, b = F(a), F(b)
-    r = a / b if a > b else b / a
-    return bool(abs(r - F(1)) <= FAMILY_TOL)
+    hi, lo = (a, b) if a > b else (b, a)
+    return within(hi, lo)
 
 
 @dataclass
@@ -106,19 +114,26 @@ class Picker:
 
 
 class Ring:
-    def __init__(self, size):
+    """The newest EVENT_RING event frames (full frames here; the chip stores them mod 65536 and drops one once
+    EVENT_KEEP frames old, which keeps every age it reads exact)."""
+
+    def __init__(self, size=EVENT_RING):
         self.size, self.items = size, []
 
     def push(self, frame):
-        if self.items and self.items[-1] == frame:
-            return
         self.items.append(frame)
         if len(self.items) > self.size:
             self.items.pop(0)
 
+    def prune(self, now):
+        while self.items and ((now - self.items[0]) & 0xFFFFFFFF) >= EVENT_KEEP:
+            self.items.pop(0)
 
-def ioi_period(ring: Ring, now: int):
-    ev = [e for e in ring.items if F((now - e) & 0xFFFFFFFF) < IOI_WINDOW]
+
+def ioi_period(rings, now: int):
+    """rings: one ring, or two merged (one event per frame)."""
+    items = sorted(set(e for r in rings for e in r.items))
+    ev = [e for e in items if F((now - e) & 0xFFFFFFFF) < IOI_WINDOW]
     if len(ev) < IOI_MIN_COUNT + 1:
         return F(0)
     counts = [0] * IOI_BINS
@@ -164,8 +179,8 @@ def fold_to(g, c):
     best, best_err = F(0), F(1e30)
     for f in (F(1.0), F(2.0), F(0.5), F(4.0), F(0.25)):
         v = F(F(g) * f)
-        err = F(abs(F(v / F(c)) - F(1)))
-        if err <= FAMILY_TOL and err < best_err:
+        err = F(abs(F(v - F(c))))
+        if within(v, c) and err < best_err:
             best, best_err = v, err
     return best
 
@@ -197,7 +212,9 @@ class RhythmSignals:
     def __init__(self):
         self.presence, self.kick_pick, self.high_pick = Picker(16), Picker(8), Picker(8)
         self.last_presence, self.have_presence = 0, False
-        self.kicks, self.merged = Ring(KICK_RING), Ring(MERGED_RING)
+        self.kicks, self.highs = Ring(), Ring()
+        self.last_kick, self.have_kick, self.last_frame, self.have_frame = 0, False, 0, False
+        self.run_start = 0
         self.kick_total = 0
         self.high_total = 0
         self.win = []                       # (frame & 0xffff, g)
@@ -221,13 +238,18 @@ class RhythmSignals:
         present = self.have_presence and frame - self.last_presence <= PRESENCE_FRAMES
         kick = self.kick_pick.step(bass, KICK_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) and present
         hi = self.high_pick.step(high, HIGH_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) and present
+        if self.have_frame and ((frame - self.last_frame) & 0xFFFFFFFF) >= EVENT_KEEP:
+            self.kicks.items, self.highs.items = [], []
+        self.kicks.prune(frame)
+        self.highs.prune(frame)
+        self.last_frame, self.have_frame = frame, True
         if kick:
             self.kicks.push(frame)
+            self.last_kick, self.have_kick = frame, True
             self.kick_total += 1
         if hi:
+            self.highs.push(frame)
             self.high_total += 1
-        if kick or hi:
-            self.merged.push(frame)
         if not math.isnan(self.trust_target):
             if math.isnan(self.trust) or self.trust_target <= self.trust:
                 self.trust = self.trust_target
@@ -235,9 +257,9 @@ class RhythmSignals:
                 self.trust = F(self.trust + TRUST_RISE * F(self.trust_target - self.trust))
 
     def on_decision(self, frame, g, lags, strs):
-        evidence = bool(self.kicks.items) and frame - self.kicks.items[-1] <= EVIDENCE_FRAMES
+        evidence = self.have_kick and ((frame - self.last_kick) & 0xFFFFFFFF) <= EVIDENCE_FRAMES
         votes = [F(lags[s]) if (F(strs[s]) > F(0.05) and lags[s] > 0) else F(0) for s in range(3)]
-        votes += [ioi_period(self.kicks, frame), ioi_period(self.merged, frame)]
+        votes += [ioi_period([self.kicks], frame), ioi_period([self.kicks, self.highs], frame)]
         reopen = evidence and self.recent_reps == NOVELTY_CYCLES and self.recent_max < 0
         self._decide(frame, F(g), reopen, evidence)
         # agreement needs music, like S1's decisions (RhythmSignals.h, 2026-12-04)
@@ -249,7 +271,7 @@ class RhythmSignals:
             self.L, self.pending = self.pending, F(0)
             self.switches += 1
         if self.have_prev:
-            self._score_cycle(*self.prev)
+            self._score_cycle(*self.prev, int(frame))
             if math.isnan(self.rep_pred):   # re-open reads the last two ended cycles, both scored
                 self.recent_reps = 0
         self._update_trust_target()
@@ -281,21 +303,19 @@ class RhythmSignals:
         span = T_SWITCH / F(2) if reopen else T_SWITCH
         if not g > 0 or not evidence:
             return
+        if self.win and ((frame - self.win[-1][0]) & 0xFFFFFFFF) < S1_MIN_GAP:
+            return
+        if not self.win or not F((frame - self.win[-1][0]) & 0xFFFFFFFF) <= span:
+            self.run_start = frame
         self.win.append((frame, g))
         if len(self.win) > SUP_WIN:
             self.win.pop(0)
-        gs, oldest = [], 0
-        for fr, gv in self.win:
-            age = (frame - fr) & 0xFFFFFFFF
-            if F(age) <= span:
-                if not gs:
-                    oldest = age
-                gs.append(gv)
-        full = F(oldest) >= span - F(0.15) * FPS
+        gs = [gv for fr, gv in self.win if F((frame - fr) & 0xFFFFFFFF) <= span]
+        full = F((frame - self.run_start) & 0xFFFFFFFF) >= span - FULL_TOL
         if not self.locked:
             self.L = g
             top, rep, cent = top_family(gs)
-            if full and F(top) >= LOCK_SHARE * F(len(gs)):
+            if full and top * SHARE_DEN >= SHARE_NUM * len(gs):
                 self.L = g if fold_to(g, cent) > 0 else rep
                 self.locked = True
                 self.last_support_frame = frame
@@ -311,7 +331,8 @@ class RhythmSignals:
         if full and not self.pending > 0:
             top, rep, cent = top_family(gs)
             mine = sum(1 for x in gs if fold_to(x, self.L) > 0)
-            if not fold_to(self.L, cent) > 0 and F(top) >= LOCK_SHARE * F(len(gs)) and F(mine) < LOCK_LOSE * F(len(gs)):
+            if (not fold_to(self.L, cent) > 0 and top * SHARE_DEN >= SHARE_NUM * len(gs)
+                    and mine * SHARE_DEN < LOSE_NUM * len(gs)):
                 self.pending = rep
 
     # --- S3 ---
@@ -325,10 +346,9 @@ class RhythmSignals:
         self.ema, self.below = NAN, 0
 
     def _s3_remap(self, period):
-        r = F(period / self.cycle)
         m = 0.0
         for k in (1.0, 2.0, 4.0, 0.5, 0.25):
-            if abs(r / F(k) - F(1)) <= FAMILY_TOL:
+            if within(period, F(F(k) * self.cycle)):
                 m = k
                 break
         if m == 1.0:
@@ -363,9 +383,32 @@ class RhythmSignals:
     def _p(self, i):
         return F(F(F(self.alpha[i]) / F(256) + F(0.5)) / F(F(self.alpha[i] + self.beta[i]) / F(256) + F(1)))
 
-    def _score_cycle(self, start_frame, back, period, lock_at_start):
+    def _kick_rel(self, e, start_frame, back):
+        d = (e - start_frame) & 0xFFFFFFFF          # (int32_t)(uint32 difference), then the fractional start
+        if d >= 2 ** 31:
+            d -= 2 ** 32
+        return F(F(d) + back)
+
+    def _silence(self, any_hit, period):
+        if any_hit:
+            self.quiet, self.frozen = F(0), F(0)
+        else:
+            self.quiet = F(self.quiet + period)
+        if not self.quiet >= FREEZE:
+            return False
+        self.frozen = F(self.frozen + period)
+        if self.frozen >= FREEZE_MAX:
+            self._s3_reset()
+        return True
+
+    def _score_cycle(self, start_frame, back, period, lock_at_start, now):
         self.rep_pred = NAN
         if lock_at_start > 0 and not same_family(period, lock_at_start):
+            if self.s3_active:   # off the lock: the silence clock runs over the cycle's own bins (plan 4.7)
+                half = F(F(period / F(self._n_bins(period))) * F(0.5))
+                any_hit = any(not (r < -half or r >= period - half)
+                              for r in (self._kick_rel(e, start_frame, back) for e in self.kicks.items))
+                self._silence(any_hit, period)
             return
         if not self.s3_active:
             self.nb = self._n_bins(period)
@@ -386,10 +429,7 @@ class RhythmSignals:
         hits = [False] * nb
         any_hit = False
         for e in self.kicks.items:
-            d = (e - start_frame) & 0xFFFFFFFF          # (int32_t)(uint32 difference), then the fractional start
-            if d >= 2 ** 31:
-                d -= 2 ** 32
-            rel = F(F(d) + back)
+            rel = self._kick_rel(e, start_frame, back)
             half = F(F(period / F(nb)) * F(0.5))
             if rel < -half or rel >= period - half:
                 continue
@@ -398,18 +438,11 @@ class RhythmSignals:
             b = min(max(b, 0), nb - 1)
             hits[b] = True
             any_hit = True
-        if any_hit:
-            self.quiet, self.frozen = F(0), F(0)
-        else:
-            self.quiet = F(self.quiet + period)
         rn = F(0)
         for i in range(nb):
             rn = F(rn + F(F(self.alpha[i] + self.beta[i]) / F(256)))
         self.rep_n = F(rn / F(nb))
-        if self.quiet >= FREEZE:
-            self.frozen = F(self.frozen + period)
-            if self.frozen >= FREEZE_MAX:
-                self._s3_reset()
+        if self._silence(any_hit, period):
             self.rep_pred = NAN
             return
         sum_a = sum(self.alpha[:nb])

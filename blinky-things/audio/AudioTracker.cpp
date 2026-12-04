@@ -568,6 +568,33 @@ void AudioTracker::runAcfJob(bool finishAll) {
 // patterns over single-beat periods. The ACF values come from the exact
 // incremental tables (SlidingAcf.h) instead of per-decision loops.
 
+// S2's per-source vote (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.6): each ACF source's best beat lag is the lag in
+// ACF_MIN_LAG..ACF_MAX_LAG (every lag, below count) where its mean-subtracted autocorrelation over its zero-lag value
+// is largest, the definition phase 2 measured S2 with (the harness's --acf-trace src*_lag). Until 2026-12-04 the vote
+// was pass 1's strongest local maximum on its 2-lag grid, parabolically refined, which is not that lag (on
+// techno-minimal-01 source 0 voted outside the study's family on every decision; plan 4.6). The largest value wins;
+// equal values go to the shorter lag, whatever order the lags are read in. srcBestStr_ stays 0 (no vote) when no lag
+// is above 0, or the source is silent or constant (zero-lag energy below 1e-10, as pass 1).
+void AudioTracker::sourceVoteAt(int src, int lag, float r) {
+    if (r > srcBestStr_[src] || (r == srcBestStr_[src] && r > 0.0f && lag < srcBestLag_[src])) {
+        srcBestStr_[src] = r;
+        srcBestLag_[src] = lag;
+    }
+}
+
+// step 1: reads every lag (pass 1 skipped the source; zeroLag is read here). step 2: the lags pass 1 doesn't read,
+// the odd ones and ACF_MAX_LAG (pass 1 stops at count / 2 - 1, below 80 for a count of 160 or 161; reading a lag
+// twice gives the same value, so it changes nothing).
+void AudioTracker::sourceVote(int src, int count, int step, float zeroLag) {
+    if (count <= ACF_MIN_LAG) return;
+    if (step == 1) zeroLag = acfCentered(src, 0);
+    if (zeroLag < 1e-10f) return;
+    const int first = step == 1 ? ACF_MIN_LAG : ACF_MIN_LAG + 1;
+    for (int lag = first; lag <= ACF_MAX_LAG && lag < count; lag += step)
+        sourceVoteAt(src, lag, acfCentered(src, lag) / zeroLag);
+    if (step == 2 && ACF_MAX_LAG < count) sourceVoteAt(src, ACF_MAX_LAG, acfCentered(src, ACF_MAX_LAG) / zeroLag);
+}
+
 void AudioTracker::acfSnapshot(int periodFrames) {
     const uint32_t tLin = time_.micros();
     acfSnapFrame_ = frameClock_;
@@ -618,12 +645,18 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     for (int src = 0; src < 3; src++) { srcBestLag_[src] = 0; srcBestStr_[src] = 0.0f; }
     for (int src = 0; src < 3; src++) {
         int count = sourceCounts[src];
-        if (count < ACF_MAX_LAG * 2) continue;
+        if (count < ACF_MAX_LAG * 2) {
+            if (rhythmSignalsEnabled) sourceVote(src, count, 1, 0.0f);   // pass 1 skips it: every lag here
+            continue;
+        }
 
         // Zero-lag energy for normalization (unbiased ACF)
         float zeroLag = acfCentered(src, 0);
         zeroLags[src] = zeroLag;
         if (zeroLag < 1e-10f) continue;
+        // S2's vote from this source (plan 4.6): pass 1 reads the even lags below; the odd ones are read here. Same
+        // source and lag tier as pass 1, so its cached head/tail sums (and so its values) are unchanged.
+        if (rhythmSignalsEnabled) sourceVote(src, count, 2, zeroLag);
 
         // Scan ACF with local-maximum peak detection.
         // Extend one step past ACF_MAX_LAG so a peak AT the boundary is detected
@@ -632,6 +665,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         float prevAcf = 0.0f, prevPrevAcf = 0.0f;
         for (int lag = ACF_MIN_LAG; lag <= scanEnd; lag += ACF_STEP) {
             float acfVal = acfCentered(src, lag) / zeroLag;
+            if (rhythmSignalsEnabled && lag <= ACF_MAX_LAG) sourceVoteAt(src, lag, acfVal);
 
             // Peak: previous sample was a local maximum above threshold
             // Only record if the peak lag is within the valid scan range
@@ -653,8 +687,6 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                         peakStrength = prevAcf - 0.25f * (prevPrevAcf - acfVal) * delta;
                     }
                 }
-
-                if (peakStrength > srcBestStr_[src]) { srcBestStr_[src] = peakStrength; srcBestLag_[src] = peakLag; }
 
                 // Insert into top-N with 10% minimum period separation
                 bool tooClose = false;
