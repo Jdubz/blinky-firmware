@@ -550,6 +550,11 @@ jobs:
     - name: Tempo decisions equal the batch ACF (edm/)
       run: python tests/tracker/acf_equivalence.py --harness build/tracker_harness
 
+    # acf_reference.h was changed to fold like the firmware in the same PR as 4g (#225), so the gate above can't catch
+    # a mistake they share: the accent fold against a numpy fold written from its definition.
+    - name: Accent fold at the fractional period vs an independent fold (plan 4g, L1 + L3)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_fold_reference.py
+
     - name: Onset STFT matches a numpy SuperFlux (#178)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_onset_stft.py
 
