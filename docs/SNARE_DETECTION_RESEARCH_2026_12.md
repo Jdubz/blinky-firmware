@@ -375,13 +375,18 @@ ADTOF's F is context only (DRUM_LABEL_FINDINGS, stock picks): a large offline ne
 
 ## 8. Stage B results (2026-12-03)
 
-Tracker-study CI run **47224858759** (`tracker-study.yml`, study `snare_stage_b`; `tests/tracker/snare_stage_b_study.py`, which imports stage A's code, tested by `tests/tracker/test_snare_stage_b.py`). Same truth (the 11 complete reviews, 1,485 snares at −50 dB), the same un-biased candidates (pattern bias 0), the same lag handling and the same leave-one-track-out logistic score as §7. Every track was played at **−60, −50 and −40 dB** re the mastered file (`decode`'s level; −50 dB is the device level, `run_tracker_eval.DEVICE_LEVEL_DB`); 4,726 / 5,245 / 5,379 candidates. Everything is reported, none of it is a pass mark (owner, §6).
+**Two runs, two truth sets.**
+- Tracker-study CI run **47231284802** (`tracker-study.yml`, study `snare_stage_b`) is the headline. Two new complete reviews landed on blinky-corpus main during this work (afrobeat-feelgood-groove, trance-infected-vibes), so it scores **13 complete reviews, 1,896 snares**.
+- Run **47224858759**, the same code an hour earlier, scored the 11 reviews of §7.
+- Where they disagree it is said, because that disagreement is the measure of how stable a choice is on this little truth.
 
-**Pipeline check:** on stage A's 38 features with the global threshold, the study reproduces stage A's run exactly (normalised 0.479, raw 0.552). Two earlier runs of this study (47215475386, 47219712362) differ only in the variants measured; their shared numbers are identical.
+The study is `tests/tracker/snare_stage_b_study.py`, which imports stage A's code, tested by `tests/tracker/test_snare_stage_b.py`. It keeps §7's candidates (pattern bias 0), lag handling and leave-one-track-out logistic score. Every track was played at **−60, −50 and −40 dB** re the mastered file (`decode`'s level; −50 dB is the device level); 5,986 / 6,595 / 6,752 candidates on the 13 tracks. Everything is reported, none of it is a pass mark (owner, §6).
+
+**Pipeline check:** stage A's 38 features with the global threshold reproduce stage A's run exactly on the 11 reviews (normalised 0.479, raw 0.552, run 47224858759). On the 13 they give 0.480 and 0.566.
 
 ### 8.1 The decision rule
 
-Each rule sets a per-track threshold from the held-out track's **own score sequence**, causally and without labels, pattern or position (R3): it sees only the logit of each score and the fold's global τ (used for the first 16 candidates). Hyper-parameters are chosen inside each fold by an inner leave-one-track-out.
+Each rule sets a per-track threshold from the held-out track's **own score sequence**, causally and without labels, pattern or position (R3). It sees only each score's logit and the fold's global τ, which it uses for the first 16 candidates. Hyper-parameters are chosen inside each fold by an inner leave-one-track-out.
 - *global*: stage A's one threshold.
 - *quantile*: a running quantile of the scores (stage A's `RunningQuantile`).
 - *median+MAD*: running median plus k running mean absolute deviations (the adaptive-threshold form of onset picking, Bello et al. 2005).
@@ -389,103 +394,115 @@ Each rule sets a per-track threshold from the held-out track's **own score seque
 - *KI*: Kittler & Illingworth's (1986) minimum-error split of the same histogram.
 - *prior EM*: Saerens, Latinne & Decaestecker (2002): the track's snare prior re-estimated from the scores by EM (online, one step per candidate, Cappé & Moulines 2009) and the posteriors re-weighted.
 
-Mean held-out snare F at −50 dB (fitted and tested at −50; oracle τ = the best single threshold per track, an upper bound that uses the labels):
+Mean held-out snare F at −50 dB, fitted and tested at −50 dB. 13 reviews, with the 11 in brackets. Oracle τ is the best single threshold per track, an upper bound that uses the labels.
 
-| features | global | quantile | median+MAD | **Otsu** | KI | prior EM | oracle τ | AUROC |
+| features | global | quantile | median+MAD | Otsu | KI | prior EM | oracle τ | AUROC |
 |---|---|---|---|---|---|---|---|---|
-| normalised (stage A's form) | 0.532 | 0.498 | 0.522 | **0.589** | 0.427 | 0.492 | 0.658 | 0.890 |
-| raw | **0.633** | 0.530 | 0.552 | 0.623 | 0.498 | 0.563 | 0.750 | 0.935 |
-| raw + normalised | 0.598 | 0.529 | 0.537 | 0.597 | 0.518 | 0.552 | 0.704 | 0.926 |
-| level-invariant raw | 0.549 | 0.533 | 0.550 | 0.613 | 0.529 | 0.552 | 0.711 | 0.932 |
-| **level-invariant raw + normalised** | 0.598 | 0.556 | 0.527 | **0.631** | 0.503 | 0.551 | 0.729 | 0.936 |
+| normalised (stage A's form) | 0.529 (0.532) | 0.516 | 0.525 | **0.582 (0.589)** | 0.445 | 0.525 (0.492) | 0.676 | 0.889 |
+| raw | **0.647 (0.633)** | 0.535 | 0.565 | 0.618 (0.623) | 0.488 | 0.626 (0.563) | 0.738 | 0.936 |
+| raw + normalised | 0.628 (0.598) | 0.535 | 0.549 | 0.616 (0.597) | 0.433 | 0.621 (0.552) | 0.729 | 0.928 |
+| level-invariant raw | 0.609 (0.549) | 0.538 | 0.557 | 0.588 (0.613) | 0.498 | 0.579 (0.552) | 0.703 | 0.927 |
+| level-invariant raw + normalised | 0.610 (0.598) | 0.554 | 0.556 | 0.609 (0.631) | 0.486 | 0.621 (0.551) | 0.724 | 0.928 |
 
-- **Otsu is the only rule that beats the global threshold, and only on the normalised scores.** There it closes 45% of the gap to the oracle (0.532 → 0.589 of 0.658). On the raw scores it gives nothing (0.623 vs 0.633); raw scores already sit at a similar place on every track. On the chosen features it closes 25% (0.598 → 0.631 of 0.729) and is better on 7 of 11 tracks.
-- **The rest lose.** A fixed quantile or median+MAD fixes the share of candidates called snares, which runs from 0.09 to 0.53. KI fits two Gaussians to a distribution that isn't two Gaussians. Prior EM moved the prior the wrong way on two tracks (deep-ambience 0.031, trance-party 0.000): it assumes the class-conditional score distributions are the same on every track (Saerens' premise), and across tracks they are not.
-- **Otsu is cheap:** a 32-bin histogram (128 B), O(32) per candidate.
+- **Otsu is the one rule that reliably beats the global threshold, and only on the normalised scores:** 0.529 → 0.582 on the 13 reviews and 0.532 → 0.589 on the 11. That closes 36–45% of the gap to the oracle.
+- **On the better features no rule is reliably ahead.** On level-invariant raw + normalised, Otsu gains +0.033 on the 11 reviews and −0.001 on the 13. Prior EM goes from −0.047 to +0.011. Read together, the threshold gap (about 0.11 to the oracle) is **not closed** by any of the six rules once the features are good.
+- **Prior EM collapses on single tracks:** trance-party 0.154 (13) and 0.000 (11), deep-ambience 0.031 (11). It assumes the class-conditional score distributions are the same on every track (Saerens' premise), and across tracks they are not.
+- **The other rules lose everywhere.** A fixed quantile or median+MAD fixes the share of candidates called snares, which runs from 0.09 to 0.53. KI fits two Gaussians to a distribution that isn't two.
+- **Otsu is cheap:** a 32-bin histogram (128 B) and O(32) per candidate.
 
 ### 8.2 Raw vs track-normalised, across levels
 
-The realistic case is fixed weights meeting a changed level: the fold's −50 dB model and rule applied to the held-out track at −60 and −40 dB. Mean over the three levels / worst level:
+The chip's case is fixed weights meeting a changed level: the fold's −50 dB model and rule applied to the held-out track at −60 and −40 dB. The table gives the mean over the three levels / the worst level, 13 reviews (the 11 in brackets, Otsu only):
 
-| features | global | Otsu | |
+| features | global | Otsu | prior EM |
 |---|---|---|---|
-| normalised | 0.520 / 0.511 | 0.581 / 0.569 | level-robust, weaker |
-| raw | 0.559 / 0.503 | 0.590 / 0.535 | best at one level, loses at −40 dB (Otsu 0.623 → 0.535) |
-| raw + normalised | 0.536 / 0.427 | 0.535 / 0.419 | the worst at −40 dB |
-| level-invariant raw | 0.552 / 0.547 | 0.621 / 0.613 | |
-| **level-invariant raw + normalised** | **0.586 / 0.568** | **0.636 / 0.631** | best mean and best worst level |
+| normalised | 0.522 / 0.515 | 0.580 / 0.574 (0.581 / 0.569) | 0.516 / 0.503 |
+| raw | 0.549 / 0.494 | 0.590 / 0.552 (0.590 / 0.535) | 0.486 / 0.372 |
+| raw + normalised | 0.560 / 0.499 | 0.601 / 0.558 (0.535 / 0.419) | 0.526 / 0.468 |
+| level-invariant raw | 0.615 / 0.609 | 0.594 / 0.588 (0.621 / 0.613) | 0.579 / 0.574 |
+| **level-invariant raw + normalised** | 0.603 / 0.593 | **0.615 / 0.609 (0.636 / 0.631)** | 0.616 / 0.607 |
 
-- **Why raw breaks:** six features are absolute magnitudes. A 20 dB level change moves HFC by 11.6 within-track spreads, raw flux 2.4, noise-band flux 1.9, high flux 1.9, flux 1.7 and bass flux 1.05; every other feature moves by 0.04–0.30 (onset strength, the detector activation and SuperFlux included). The first run's raw model scored the synthetic hats at 1.0 at −40 dB (run 47215475386).
-- **The fix is to leave them out of the raw half, not to normalise everything.** "Level-invariant raw" is the raw score without those six (dB rises, shares, ratios, frequencies, decays). Adding every normalised feature to it gives the best score at every level (matched: 0.655 / 0.631 / 0.631 at −60 / −50 / −40). The normalised half still carries the six magnitudes, track-relative.
-- **The normalisation's own weakness is still there.** It inverts on dubstep (normalised Otsu 0.216), where most candidates are drums.
+- **Raw is best at one level and breaks at another.** The raw score has the best single −50 dB number (0.647), but with −50 dB weights it falls to 0.494 at −40 dB.
+  - Why: six features are absolute magnitudes. A 20 dB level change moves HFC by 11.1 within-track spreads, raw flux 2.4, noise-band flux 1.9, high flux 1.8, flux 1.7 and bass flux about 1.0. Every other feature moves by 0.04–0.31, including onset strength, the detector activation and SuperFlux (`level_shift`, both runs).
+  - The first run's raw model scored the synthetic hats at 1.0 at −40 dB (run 47215475386).
+- **Normalising everything is robust but weak** (0.580 / 0.574 with Otsu), and it still inverts on dubstep (normalised Otsu 0.216 on the 11 reviews), where most candidates are drums.
+- **Leave the six magnitudes out of the raw half.** "Level-invariant raw" is the raw score without them: dB rises, shares, ratios, frequencies, decays. It holds at every level.
+  - Adding every normalised feature (the six magnitudes come back track-relative) gives the best mean and worst level on both truth sets with Otsu: 0.615 / 0.609 (13) and 0.636 / 0.631 (11).
+  - On the 13 reviews, level-invariant raw alone with the global threshold ties it (0.615 / 0.609); on the 11 it is behind (0.552 / 0.547 with the measured split of the six).
 
-### 8.3 Per track (level-invariant raw + normalised, −50 dB, held out)
+### 8.3 Per track (level-invariant raw + normalised, −50 dB, held out, 13 reviews)
 
-| track | snare share | AUROC | global | Otsu | oracle τ | bands (pre-port) | stage A score |
-|---|---|---|---|---|---|---|---|
-| amapiano-vibez | 0.53 | 0.971 | 0.917 | 0.937 | 0.937 | 0.906 | 0.722 |
-| dnb-energetic-breakbeat | 0.33 | 0.978 | 0.807 | 0.847 | 0.902 | 0.462 | 0.710 |
-| dnb-liquid-jungle | 0.52 | 0.974 | 0.903 | 0.864 | 0.924 | 0.759 | 0.509 |
-| dubstep-edm-halftime | 0.26 | 0.759 | 0.364 | 0.264 | 0.412 | 0.231 | 0.135 |
-| edm-trap-electro | 0.28 | 0.953 | 0.715 | 0.698 | 0.721 | 0.404 | 0.562 |
-| reggaeton-fuego-lento | 0.09 | 0.975 | 0.593 | 0.543 | 0.732 | 0.384 | 0.360 |
-| techno-deep-ambience | 0.15 | 0.950 | 0.405 | 0.656 | 0.678 | 0 | 0.540 |
-| techno-dub-groove | 0.10 | 0.961 | 0.493 | 0.509 | 0.646 | 0.462 | 0.425 |
-| techno-machine-drum | 0.13 | 0.945 | 0.405 | 0.528 | 0.702 | 0.444 | 0.456 |
-| trance-goa-mantra | 0.12 | 0.997 | 0.567 | 0.645 | 0.949 | 0.324 | 0.530 |
-| trance-party | 0.14 | 0.831 | 0.410 | 0.446 | 0.410 | 0.283 | 0.322 |
-| **mean** | | **0.936** | 0.598 | **0.631** | 0.729 | 0.424 | 0.479 |
+| track | snare share | AUROC | global | Otsu | prior EM | oracle τ | bands (pre-port) | chip (fitted δ) |
+|---|---|---|---|---|---|---|---|---|
+| afrobeat-feelgood-groove | 0.43 | 0.933 | 0.758 | 0.756 | 0.790 | 0.813 | 0.588 | 0.581 |
+| amapiano-vibez | 0.53 | 0.974 | 0.925 | 0.934 | 0.892 | 0.942 | 0.906 | 0.876 |
+| dnb-energetic-breakbeat | 0.33 | 0.981 | 0.702 | 0.833 | 0.789 | 0.902 | 0.462 | 0.343 |
+| dnb-liquid-jungle | 0.52 | 0.984 | 0.917 | 0.908 | 0.925 | 0.945 | 0.759 | 0.849 |
+| dubstep-edm-halftime | 0.26 | 0.687 | 0.319 | 0.163 | 0.361 | 0.385 | 0.231 | 0.255 |
+| edm-trap-electro | 0.28 | 0.957 | 0.695 | 0.710 | 0.643 | 0.721 | 0.404 | 0.424 |
+| reggaeton-fuego-lento | 0.09 | 0.981 | 0.614 | 0.545 | 0.676 | 0.777 | 0.384 | 0.520 |
+| techno-deep-ambience | 0.15 | 0.946 | 0.667 | 0.628 | 0.685 | 0.689 | 0 | 0 |
+| techno-dub-groove | 0.10 | 0.970 | 0.638 | 0.540 | 0.599 | 0.680 | 0.462 | 0.316 |
+| techno-machine-drum | 0.13 | 0.931 | 0.388 | 0.500 | 0.369 | 0.661 | 0.444 | 0.417 |
+| trance-goa-mantra | 0.12 | 0.998 | 0.648 | 0.613 | 0.758 | 0.951 | 0.324 | 0.333 |
+| trance-infected-vibes | 0.10 | 0.888 | 0.384 | 0.365 | 0.426 | 0.506 | 0.466 | 0.459 |
+| trance-party | 0.14 | 0.831 | 0.279 | 0.424 | 0.154 | 0.446 | 0.283 | 0.258 |
+| **mean** | | **0.928** | 0.610 | 0.609 | 0.621 | 0.724 | 0.439 | 0.433 |
 
-- **Stage A's 0.479 is now 0.631**, and the spread is 0.264 (dubstep) to 0.937 (amapiano). Above stage A and above the pre-port band events on every track.
+- **Stage A's 0.479 is about 0.61–0.63 now**, whichever rule. The gain is the features (§8.2, §8.4), not the threshold. On the 11 reviews, the chosen score with Otsu was above stage A's and the pre-port band events on every track (mean 0.631, 0.264–0.937).
 - **What is left, by track:**
-  - The threshold, where the ranking is near perfect: trance-goa (AUROC 0.997; F 0.645 against 0.949 at its own best threshold), machine-drum (0.528 vs 0.702), reggaeton (0.543 vs 0.732) and dub-groove (0.509 vs 0.646). These are the four tracks where snares are 9–13% of the candidates; Otsu's split still sits too low on them.
-  - The timbre, on two tracks: trance-party (AUROC 0.831) and dubstep (0.759, with coverage 0.50, §7.2).
-- **Baselines:** the pre-port band events (1.25–8 kHz band-flux sum, δ 0.02, `phase2_study.high_events_preport` once the high-band fix lands) give 0.144 / 0.424 / 0.412 at −60 / −50 / −40 dB. The chip's own `getHighFlux` events at δ 0.02 fire only at −40 dB (mean F 0.160); the high-band picker fix is a separate change, so this run measured the pre-fix chip baseline.
+  - **The threshold, where the ranking is near perfect.** Trance-goa (AUROC 0.998: F 0.61–0.76 against 0.951 at its own best threshold), machine-drum (0.37–0.50 vs 0.661), reggaeton (0.55–0.68 vs 0.777), dub-groove (0.54–0.64 vs 0.680). These are tracks where snares are 9–13% of the candidates.
+  - **The timbre, on three tracks:** dubstep (AUROC 0.687, coverage 0.50, §7.2), trance-party (0.831) and the new trance-infected-vibes (0.888, oracle only 0.506).
+- **Baselines** (mean F at −60 / −50 / −40 dB):
+  - The pre-port band events (1.25–8 kHz band-flux sum, δ 0.02, `phase2_study.high_events_preport`): 0.150 / 0.439 / 0.422.
+  - **The chip's own `getHighFlux` events at the fitted δ 0.002745** (#242, merged before this run): 0.136 / 0.433 / 0.384, level as a fixed δ on an absolute flux would make them.
+  - Before #242 the chip's events fired only at −40 dB (0.160; run 47224858759).
 
 ### 8.4 Features
 
 Stage A's 38 features plus 12 cheap ones from the frame dump: raw flux, 5–8 kHz share, noise band against the 5–8 kHz band (dB), 11-band and noise-band flatness, spectral spread, 75% percentile, 1-frame noise decay, 2-frame 5–8 kHz decay, noise-band flux, and the frame's and the noise band's prominence over the second before (dB).
-- **The new ones carry weight.** Single-feature within-track AUROC (raw): noise-band flux 0.778, noise prominence 0.749, 5–8 kHz decay 0.735 (hats die fast), prominence 0.697, 1-frame noise decay 0.698. Each has the same sign on 10 of 11 tracks.
-- **Drop-one (held out, fixed choices):** every change is small (|ΔF| ≤ 0.017, |ΔAUROC| ≤ 0.009). The model leans most on:
-  - the noise band's 2-frame decay (ΔF −0.017) and the body band's (−0.011): snares sustain;
-  - the noise prominence and the detector activation (−0.011 each);
-  - the body share and the noise against the 5–8 kHz band (−0.008 to −0.009);
-  - the 5–8 kHz decay (ΔAUROC −0.009).
-  41 of 50 features lower held-out AUROC or F when removed. A model on those 41 reaches 0.651, but they were chosen on the same held-out tracks, so that is optimistic.
-- **Keep all 50** (owner: as many features as possible). None is measurably harmful: the nine that "help" when removed do so by at most +0.004 F. Sign consistency: every noise-band feature, flatness, HFC, rolloff, the 25% percentile and all the new decays and prominences have the same sign on 10 or 11 tracks. The body-band rises and noise-outlasts-body (6–7 of 11) remain the first to drop if the nRF52840 needs room.
-- **Cost on the chip** (*derived*): 94 weights in flash; the normalisation's state for 50 features (anchor mean and MAD, 400 B) and the Otsu histogram (128 B), about 0.55 KB of RAM. That is inside R6's 1 KB, but it is most of it.
+- **The new ones carry weight.** Single-feature within-track AUROC (raw, 13 reviews): noise-band flux 0.785, noise prominence 0.766, prominence 0.720, 5–8 kHz decay 0.679 (hats die fast). Each has the same sign on 11–12 of 13 tracks.
+- **Drop-one** (held out, fixed choices, 13 reviews): the noise prominence is the one feature the model clearly leans on (ΔF −0.032, ΔAUROC −0.008). Every other change is small (|ΔF| ≤ 0.011). Next come attack2 (−0.011), the 1-frame noise decay and the noise flatness (−0.009 each), HFC and the 5–8 kHz decay (−0.008 each). On the 11 reviews, the noise and body decays led (−0.017, −0.011).
+- **Keep all 50** (owner: as many features as possible). 37 of 50 lower held-out AUROC or F when removed (41 of 50 on the 11 reviews), and none is clearly harmful: the largest gain from removing one is +0.007 F. A model on the 37 reaches 0.632 (0.651 on the 11), but they were chosen on the same held-out tracks, so that is optimistic.
+- **Sign consistency:** every noise-band feature, flatness, HFC, rolloff, the 25% percentile and the new decays and prominences have the same sign on 11–13 of 13 tracks. The body-band rises and noise-outlasts-body (8–9 of 13) are the first to drop if the nRF52840 needs room.
+- **Cost on the chip** (*derived*): 94 weights in flash. The normalisation's state for 50 features (anchor mean and MAD, 400 B) and the Otsu histogram (128 B) take about 0.55 KB of RAM: inside R6's 1 KB, but most of it.
 
 ### 8.5 Synthetic snare-role kit (L2)
 
-`synth.kit_track`: a snare (1–5 kHz noise plus 180/330 Hz body), a hat, a tom (a decaying tone, no noise), a clap (three band-passed noise bursts and a tail, no body), a layered clap+snare, a bass note and a kick. Two alternating bars at 120 BPM, 40 s, at −60/−50/−40 dB, through the harness with the bias off, scored by the final model (fitted on every review at −50 dB, `tests/tracker/snare_stage_b_weights.json`).
-- **At every level:** median score snare 0.996–0.998, clap+snare 0.992–0.995; hat, tom, bass and kick 0.000. AUROC 1.000. Otsu's events are only the snares and clap+snares (19 + 9).
-- The raw model failed this at −40 dB (hats at 1.0, AUROC 0.617; run 47215475386); the chosen variant does not.
-- **A lone clap scores 0.000.** A clap with no snare body isn't a snare to this score. The owner counts a clap in the snare's role as a snare (§6), and the score can't see role, so a lone clap in the snare's role will be missed. The reviewed tracks' claps are layered on snares (trance-party, machine-drum).
-- The PR-validation L2 test (`test_snare_stage_b.py -k synthetic_kit`) holds the committed weights to this ranking at all three levels.
+`synth.kit_track` plays a snare (1–5 kHz noise plus 180/330 Hz body), a hat, a tom (a decaying tone, no noise), a clap (three band-passed noise bursts and a tail, no body), a layered clap+snare, a bass note and a kick. Two alternating bars at 120 BPM for 40 s, at −60/−50/−40 dB, through the harness with the bias off. The final model scores it: fitted on every review at −50 dB, `tests/tracker/snare_stage_b_weights.json`, from the 13-review run.
+- **At every level, in both runs:** median score snare 0.995–0.998, clap+snare 0.992–0.997; hat, tom, bass and kick 0.000–0.001. AUROC 1.000. Each run's rule fires on exactly the snares and the clap+snares (19 + 9).
+- The raw model failed this at −40 dB (hats at 1.0, AUROC 0.617; run 47215475386).
+- **A lone clap scores 0.08–0.15 (0.000 on the 11-review model).** A clap without a snare body isn't a snare to this score. The owner counts a clap playing the snare's role as a snare (§6), and the score can't see role, so a lone clap in that role will be missed. The reviewed tracks' claps are layered on snares.
+- PR validation's L2 test (`test_snare_stage_b.py -k synthetic_kit`) holds the committed weights to this ranking at all three levels.
 
 ### 8.6 Pattern and repetition from the improved events (−50 dB)
 
-| events | top slot match | at human top | occupancy L1 | S3 repPred (no forgetting) | 32-slot table |
-|---|---|---|---|---|---|
-| human snares | — | — | — | 0.713 | 0.683 |
-| stage A score (§7) | 6/11 | 0.62 | 1.90 | 0.416 | 0.247 |
-| stage B, global threshold | 9/11 | 0.67 | 1.31 | 0.485 | 0.353 |
-| stage B, Otsu | 7/11 | 0.67 | 1.10 | 0.471 | 0.325 |
+| events | truth | top slot match | at human top | occupancy L1 | S3 repPred (no forgetting) | 32-slot table |
+|---|---|---|---|---|---|---|
+| human snares | 11 / 13 | — | — | — | 0.713 / 0.705 | 0.683 / 0.678 |
+| stage A score (§7) | 11 | 6/11 | 0.62 | 1.90 | 0.416 | 0.247 |
+| stage B, global threshold | 11 | 9/11 | 0.67 | 1.31 | 0.485 | 0.353 |
+| stage B, Otsu | 11 | 7/11 | 0.67 | 1.10 | 0.471 | 0.325 |
+| stage B, global threshold | 13 | 10/13 | 0.66 | 1.40 | 0.471 | 0.316 |
+| stage B, prior EM | 13 | 10/13 | 0.67 | 1.30 | 0.477 | 0.328 |
 
-- **The better events find the pattern more often.** Occupancy L1 falls from 1.90 to 1.10, and S3 `repPred` rises from 0.416 to 0.471 (to 0.485 with the global threshold). The human ceiling is 0.713.
-- **Otsu's events miss the top slot more than the global threshold's** (7 against 9 of 11). They have higher recall (0.757 against 0.739) and add events elsewhere in the bar: trap's top slot becomes its hats' slot 4, deep-ambience's becomes 12.
+- **The better events find the pattern more often.** Occupancy L1 falls from 1.90 to 1.1–1.4, the top slot matches on 9 of 11 and 10 of 13 (stage A: 6 of 11), and S3 `repPred` rises from 0.416 to 0.47–0.49. The human ceiling is 0.71.
+- **The rule barely matters here.** The misses that remain are machine-drum (its human map has no clear top), deep-ambience, trance-party and, with Otsu on the 11 reviews, trap (its hats' slot 4).
 - **S3 still beats the 16th table on every event stream**, as in §7.
 
 ### 8.7 What to keep, and next
 
 - **Keep:**
-  - the level-invariant raw features plus every normalised feature, all 50;
-  - Otsu on the running logit histogram (α 1/256–1/32, bias +1.0 to +1.5 logit in the folds; the final model has 1/256 and +1.5);
+  - the level-invariant raw features plus every normalised feature, all 50 (best mean and best worst level on both truth sets);
+  - **Otsu on the running logit histogram as the decision rule.** It is the only rule at or above the global threshold on both truth sets with these features (worst level 0.609 vs 0.593 on 13; 0.631 vs 0.568 on 11), and it never collapses as prior EM does. The 13-review run's automatic pick was prior EM, by 0.001 in mean over levels. The weights file records that pick; the score's weights don't depend on the rule.
   - S3 for snare repetition.
-- **Drop:** the raw absolute magnitudes as raw inputs (they stay as normalised inputs), the plain raw+normalised combination, and the quantile, median+MAD, KI and prior-EM rules.
-- **Stage C (per-track prototypes) is not indicated.** The gap that remains on named tracks is the threshold, where the ranking is already 0.95–0.997: trance-goa, machine-drum, reggaeton and dub-groove. A timbre prototype doesn't move a threshold. The two tracks with a timbre gap are dubstep, whose ceiling is coverage (0.50, the picker's miss problem shared with kicks), and trance-party (AUROC 0.83).
-- **Recommended next step: stage D, reported only.** Port the score (94 weights, the anchored normalisation, the Otsu histogram) to both chips as stream and harness fields, behind the §5 stage D gates: L3 parity on the 11 tracks, L4 byte-identical outputs, L6 on both chips, heap and `frames_late` 0.
-- **An open question for later:** a threshold that lands right on sparse-snare tracks. On the four tracks above, Otsu's split sits below the oracle's. Any fix must stay label-free and pattern-free; it goes back to the literature first.
+- **Drop:**
+  - the six absolute magnitudes as *raw* inputs (they stay as normalised inputs);
+  - plain raw + normalised;
+  - the quantile, median+MAD, KI and prior-EM rules.
+- **Stage C (per-track prototypes) is not indicated.** The gap that remains on named tracks is the threshold, on tracks whose ranking is already 0.93–0.998: trance-goa, machine-drum, reggaeton and dub-groove. A timbre prototype does not move a threshold. The timbre gaps are dubstep, whose ceiling is coverage (the picker's misses, shared with kicks), trance-party and trance-infected-vibes. Stage C would have to beat stage B on those without losing elsewhere, and the literature predicts +1–3 points at best (§1.2).
+- **Recommended next step: stage D, reported only.** Port the score (94 weights, the anchored normalisation, the Otsu histogram) to both chips as stream and harness fields, behind §5's stage D gates: L3 parity on the reviews, L4 byte-identical outputs, L6 on both chips, heap and `frames_late` 0.
+- **An open question, research first:** a threshold that lands right on sparse-snare tracks. On the four tracks above every rule tried sits well below the oracle. Any fix must stay label-free and pattern-free.
 
 ## Sources
 

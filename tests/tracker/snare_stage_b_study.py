@@ -720,7 +720,8 @@ def report(rows_by_level, res, summ, abl, kit, pat, final, names, fps) -> str:
     # features
     L += ["", "### Features at -50 dB", "",
           "Single-feature within-track AUROC (raw), real snares against every other candidate; sign = tracks above 0.5. "
-          "Fold weights: mean standardised weight over the 11 folds of the chosen variant and the folds with its sign. "
+          "Fold weights: mean standardised weight over the folds of the chosen variant (raw/normalised column) and the "
+          "folds with its sign. "
           "Drop-one: change in mean held-out AUROC and rule F when the feature is left out (fixed lambda and rule "
           "hyper-parameters; negative = the feature helps). Level shift: mean over tracks of |median at -40 dB - "
           "median at -60 dB| over the track's spread at -50 dB (raw values; * = in LEVEL_DEPENDENT).", "",
