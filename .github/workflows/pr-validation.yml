@@ -490,6 +490,11 @@ jobs:
     - name: M1-M3 and the section 6 scorer extensions, known-answer and mutation tests (plan 4.13-4.15, 6)
       run: python -m pytest -q -rs tests/tracker/test_scorer_extensions.py tests/tracker/test_ceiling_study.py tests/tracker/test_swing_study.py tests/tracker/test_ducking_study.py
 
+    # The two-cycle memory's form (b), the pattern-sequence table (plan 4.18): L1 on the reference (M1's BarSequence
+    # with S3's rules), every mutant must fail; the L5 study's scoring.
+    - name: Pattern-sequence table, known-answer and mutation tests (plan 4.18 L1)
+      run: python -m pytest -q -rs tests/tracker/test_pattern_sequence.py tests/tracker/test_pattern_sequence_study.py
+
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
     - name: ACF equivalence gate tests
@@ -586,6 +591,13 @@ jobs:
     # that must fail it.
     - name: On-chip rhythm signals, firmware L2 on synthetic scenarios (plan 4.4-4.10)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rx tests/tracker/test_rhythm_signals_l2.py
+
+    # The chip's pattern-sequence table (plan 4.18 (b)) against its reference: driven directly on random streams and
+    # the 10,000-cycle ceiling (L3), the full harness on A1-A13 (L3, L4, L2), each with mutants that must fail.
+    # Its labels case (the chip's table equals M1's PS on the complete reviews) skips here while the corpus pin
+    # predates the reviews; tracker-study.yml's test gate runs it on corpus main, skips refused.
+    - name: Pattern-sequence table, C++ vs the reference, L4, L2 (plan 4.18)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_pattern_sequence_parity.py tests/tracker/test_pattern_sequence_harness.py
 
     - name: On-chip rhythm signals vs the independent references and the mirror, R3, L4 (every corpus track)
       run: python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness --json rhythm_signals_corpus.json
