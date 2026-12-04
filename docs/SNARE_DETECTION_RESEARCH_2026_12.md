@@ -11,7 +11,7 @@ Research, not a plan. It answers the snare question in `COUPLED_RHYTHM_PLAN_2026
 
 Numbers are copied as printed. Where a paper shows per-class results only in a figure, that is said.
 
-**Ground rules that apply** (`COUPLED_RHYTHM_PLAN_2026_12.md` §1): new signals are reported only (R1); truth is the 11 complete human reviews, snares are measured on their own, hats are never a target (R2); no estimator learns from evidence its own output shaped (R3); under 1 KB of new RAM and well under 0.2 ms per frame on the nRF52840 (R6).
+**Ground rules that apply** (`COUPLED_RHYTHM_PLAN_2026_12.md` §1): new signals are reported only (R1); truth is the 11 complete human reviews, snares are measured on their own, hats are never a target (R2); no estimator learns from evidence its own output shaped (R3); under 1 KB of new RAM (since 2026-12-04: total rhythm state under 4 KB) and well under 0.2 ms per frame on the nRF52840 (R6).
 
 ---
 
@@ -217,7 +217,7 @@ Detection is the only thing missing, and the chip already has the un-biased cand
 | Snare occupancy per 16th of the locked cycle (32 slots × 2 × uint16) | +128 B | O(1) per event, O(32) per cycle |
 | Or a second S3 instance (88 bins, Beta counts, as built for kicks) | +~550 B | < 0.5 ms per cycle (as S3) |
 
-Everything except the second S3 instance fits under 1 KB together with the verifier's ~100 B. A second S3 instance plus the score is about 0.85 KB: inside R6, but most of a budget other signals also need. The 32-slot table is the cheaper first form.
+Everything except the second S3 instance fits under 1 KB together with the verifier's ~100 B. A second S3 instance plus the score is about 0.85 KB: inside R6, but most of a budget other signals also need (as R6 stood then; since 2026-12-04 it is 4 KB of total rhythm state, which leaves room for both). The 32-slot table is the cheaper first form.
 
 **Risks:**
 - **Fills.** Fills break patterns on purpose. The pattern-break flag stays a verdict, never a deletion, and occupancy counts are long-memory (≥ 32 s) so a fill bar barely moves them (phase 0: no forgetting predicts best).
@@ -465,7 +465,7 @@ Stage A's 38 features plus 12 cheap ones from the frame dump: raw flux, 5–8 kH
 - **Drop-one** (held out, fixed choices, 13 reviews): the noise prominence is the one feature the model clearly leans on (ΔF −0.032, ΔAUROC −0.008). Every other change is small (|ΔF| ≤ 0.011). Next come attack2 (−0.011), the 1-frame noise decay and the noise flatness (−0.009 each), HFC and the 5–8 kHz decay (−0.008 each). On the 11 reviews, the noise and body decays led (−0.017, −0.011).
 - **Keep all 50** (owner: as many features as possible). 37 of 50 lower held-out AUROC or F when removed (41 of 50 on the 11 reviews), and none is clearly harmful: the largest gain from removing one is +0.007 F. A model on the 37 reaches 0.632 (0.651 on the 11), but they were chosen on the same held-out tracks, so that is optimistic.
 - **Sign consistency:** every noise-band feature, flatness, HFC, rolloff, the 25% percentile and the new decays and prominences have the same sign on 11–13 of 13 tracks. The body-band rises and noise-outlasts-body (8–9 of 13) are the first to drop if the nRF52840 needs room.
-- **Cost on the chip** (*derived*): 94 weights in flash. The normalisation's state for 50 features (anchor mean and MAD, 400 B) and the Otsu histogram (128 B) take about 0.55 KB of RAM: inside R6's 1 KB, but most of it.
+- **Cost on the chip** (*derived*): 94 weights in flash. The normalisation's state for 50 features (anchor mean and MAD, 400 B) and the Otsu histogram (128 B) take about 0.55 KB of RAM: inside R6's 1 KB, but most of it (since 2026-12-04 R6 is 4 KB of total rhythm state).
 
 ### 8.5 Synthetic snare-role kit (L2)
 
