@@ -1,0 +1,369 @@
+"""The chip's cycle choice against its reference on a harness run (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.24, L3), its
+L4 check and its mutants, and the --cc-dump reader the study uses.
+
+The harness traces every RhythmSignals call (--signals-trace; the choice's three fields follow the table's four) and
+dumps the choice's whole state after every cycle call (--cc-dump: exact Q8 counts). This module replays the same
+cycles with S3's reference (repetition.Repetition, driven as rhythm_xref drives it: the firmware's cycles, lock and
+kick events) and the cycle choice's reference (cycle_choice_ref.CycleChoiceRef), in RhythmSignals::scoreCycle's
+order, and compares after every cycle call: the choice, the challenger, the lead, every predictor's sums, every
+candidate's length, pointer and counts, and the traced fields.
+
+Firmware-only by design, as for S3: Q8 counts (exact while every count is a multiple of 1/256: whole cycles, S3's
+ceiling halvings and novelty quarters of whole counts). While the reference's counts are all exact, counts and
+pointers must be identical and sums within SUM_TOL; once any count is inexact (a long run of novelty quarters or
+halvings truncating in Q8) that formation's comparisons stop and the cycles are counted. A choice decided within
+float rounding of a boundary (the 0.05 margin, the 4.5 s lead, a tie; float32 on the chip, float64 here) may go
+either way: from such a decision to the next new section, the choice and the lead are not compared (counted).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+import cycle_choice_ref as R
+import repetition as REP
+import rhythm_ref as RR
+import rhythm_xref as X
+
+FPS = 62.5
+TRACE_AT = 16           # the choice's 3 trace fields after the mirror's 12 and the table's 4
+SUM_TOL = 1e-4          # relative: float32 sums of a few hundred decayed terms
+CC_COLUMNS = ("cc_mult", "cc_f", "cc_f1")
+
+
+def cc_fields(sig: Path) -> list[tuple]:
+    """(ccm, ccf or nan, cc1 or nan) of every trace line."""
+    out = []
+    for line in Path(sig).read_text().splitlines():
+        o = line.split("|")[1].split(",")
+        if len(o) < TRACE_AT + 3:
+            raise ValueError(f"trace line without the cycle choice's fields: {line[:80]}")
+        out.append((float(o[TRACE_AT]), float(o[TRACE_AT + 1]), float(o[TRACE_AT + 2])))
+    return out
+
+
+@dataclass
+class Cand:
+    on: bool
+    mult: int
+    n: int
+    ptr: int
+    M: float
+    D: float
+    a: np.ndarray       # Q8 / 256: whole cycles
+    b: np.ndarray
+
+
+@dataclass
+class Dump:
+    frame: int
+    back: float
+    period: float
+    active: bool
+    nb: int
+    cycle: float
+    chosen: int
+    challenger: int
+    lead: float
+    M0: float
+    D0: float
+    s3a: np.ndarray
+    s3b: np.ndarray
+    cands: list = field(default_factory=list)
+
+    @property
+    def start(self) -> float:
+        return self.frame - self.back
+
+
+def _counts(part: str) -> tuple[np.ndarray, np.ndarray]:
+    a, b = part.split(";")
+    f = (lambda s: np.array([int(x) for x in s.split(",")], float) / 256.0 if s else np.zeros(0))  # noqa: E731
+    return f(a), f(b)
+
+
+def read_dump(path: Path) -> list[Dump]:
+    out = []
+    for line in Path(path).read_text().splitlines():
+        parts = line.split("|")
+        h = parts[0].split(",")
+        s3a, s3b = _counts(parts[1])
+        d = Dump(frame=int(float(h[0])), back=float(h[1]), period=float(h[2]), active=h[3] == "1", nb=int(h[4]),
+                 cycle=float(h[5]), chosen=int(h[6]), challenger=int(h[7]), lead=float(h[8]), M0=float(h[9]),
+                 D0=float(h[10]), s3a=s3a, s3b=s3b)
+        for p in parts[2:]:
+            head, ca, cb = p.split(";")
+            on, mult, n, ptr, M, D = head.split(",")
+            a, b = _counts(f"{ca};{cb}")
+            d.cands.append(Cand(on == "1", int(mult), int(n), int(ptr), float(M), float(D), a, b))
+        out.append(d)
+    return out
+
+
+def lround(x: float) -> int:
+    """C's lroundf for the positive values the chip rounds (half away from zero)."""
+    return int(math.floor(x + 0.5))
+
+
+class Replay:
+    """S3 (Repetition) and the cycle choice (CycleChoiceRef) over the firmware's cycles, as RhythmSignals::scoreCycle
+    orders them. rep None = S3 inactive."""
+
+    def __init__(self):
+        self.rep: REP.Repetition | None = None
+        self.cc = R.CycleChoiceRef()
+        self.quiet = (0.0, 0.0)
+        self.close = False          # a near-boundary decision since the section began
+        self.log: list[dict] = []
+
+    def _form(self) -> None:
+        self.cc.form(self.rep.nb)
+        self.close = False
+
+    def _activate(self, nb: int, period_s: float, old: REP.Repetition | None = None) -> None:
+        self.rep = REP.Repetition(nb, period_s, None)
+        self.rep.quiet_s, self.rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else self.quiet
+        self._form()
+
+    def cycle(self, start_f: float, period_f: float, lock: float, kicks: list[int]) -> None:
+        period_s = period_f / FPS
+        ev = {"start": start_f, "period": period_f, "on_lock": True, "frozen": False, "novelty": False,
+              "formed": False, "scored": None, "hits": None}
+        self.log.append(ev)
+        if lock > 0 and not RR.same_family(period_f, lock):
+            ev["on_lock"] = False
+            if self.rep is not None:
+                hit = bool(REP.cycle_hits(np.asarray(kicks, float) / FPS, start_f / FPS, period_s,
+                                          REP.n_bins(period_s)).any())
+                if self.rep.silence(hit, period_s) == "reset":
+                    self._form()
+                    ev["formed"] = True
+                self.cc.advance(lround(period_f * self.rep.nb / (self.rep.cycle_s * FPS)))
+            return
+        if self.rep is None:
+            nb = REP.n_bins(period_s)
+            if nb > X.MAX_BINS:
+                return
+            self._activate(nb, period_s)
+            ev["formed"] = True
+        elif abs(period_f / (self.rep.cycle_s * FPS) - 1.0) > 1e-3:
+            how = self.rep.remap(period_s)
+            ev["remap"] = how
+            if self.rep.nb > X.MAX_BINS:
+                nb = REP.n_bins(period_s)
+                if how == "reset" or nb > X.MAX_BINS:
+                    self.quiet = (self.rep.quiet_s, self.rep.frozen_s)
+                    self.rep = None
+                    self.cc.reset()
+                    return
+                self._activate(nb, period_s, self.rep)
+                ev["formed"] = True
+            elif how == "reset":
+                self._form()
+                ev["formed"] = True
+        rep = self.rep
+        half = period_f / rep.nb / 2
+        in_cycle = [k for k in kicks if start_f - half <= k < start_f + period_f - half]
+        hits = REP.cycle_hits(np.asarray(in_cycle, float) / FPS, start_f / FPS, period_s, rep.nb)
+        a, b = rep.alpha.copy(), rep.beta.copy()
+        o = rep.step(hits)
+        ev.update(novelty=o["novelty"], frozen=o["frozen"], hits=hits)
+        if o["reset"]:
+            self._form()
+            ev["formed"] = True
+        if o["frozen"]:
+            self.cc.advance(rep.nb)
+            return
+        ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"])
+        if o["novelty"]:
+            self.close = False
+        self.close = self.close or self.cc.close
+
+
+def _exact(cc: R.CycleChoiceRef) -> bool:
+    for c in cc.cands:
+        if c is None:
+            continue
+        for v in (c.a, c.b):
+            q = v * 256.0
+            if not np.all(np.abs(q - np.round(q)) < 1e-6):
+                return False
+    return True
+
+
+def _rel(a: float, b: float, tol: float = SUM_TOL) -> bool:
+    return abs(a - b) <= tol * max(1.0, abs(a), abs(b))
+
+
+def _nan_eq(a: float, b: float, tol: float = SUM_TOL) -> bool:
+    if math.isnan(a) or math.isnan(b):
+        return math.isnan(a) and math.isnan(b)
+    return _rel(a, b, tol)
+
+
+def compare_state(d: Dump, rp: Replay) -> list:
+    """The dumped state against the reference's after the same cycle call (counts exact)."""
+    bad = []
+    cc = rp.cc
+    active = rp.rep is not None
+    if d.active != active:
+        return [("active", d.active, active)]
+    if not active:
+        return bad
+    if d.nb != rp.rep.nb:
+        return [("nb", d.nb, rp.rep.nb)]
+    for k, (c, rc) in enumerate(zip(d.cands, cc.cands)):
+        if c.on != (rc is not None):
+            bad.append((f"cand{k} on", c.on, rc is not None))
+            continue
+        if rc is None:
+            continue
+        if c.n != rc.n or c.ptr != rc.ptr:
+            bad.append((f"cand{k} n/ptr", (c.n, c.ptr), (rc.n, rc.ptr)))
+        if not (np.array_equal(c.a, rc.a) and np.array_equal(c.b, rc.b)):
+            i = int(np.flatnonzero((c.a != rc.a) | (c.b != rc.b))[0])
+            bad.append((f"cand{k} counts", i, (c.a[i], c.b[i]), (rc.a[i], rc.b[i])))
+        if not (_rel(c.M, cc.M[k + 1]) and _rel(c.D, cc.D[k + 1])):
+            bad.append((f"cand{k} sums", (c.M, c.D), (cc.M[k + 1], cc.D[k + 1])))
+    if not (_rel(d.M0, cc.M[0]) and _rel(d.D0, cc.D[0])):
+        bad.append(("1x sums", (d.M0, d.D0), (cc.M[0], cc.D[0])))
+    if not rp.close:
+        if d.chosen != cc.chosen or d.challenger != cc.challenger or not _rel(d.lead, cc.lead):
+            bad.append(("choice", (d.chosen, d.challenger, d.lead), (cc.chosen, cc.challenger, cc.lead)))
+    return bad
+
+
+def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
+    fields = cc_fields(sig)
+    dumps = read_dump(dump_path)
+    rp = Replay()
+    kicks: list[int] = []
+    pk = 0
+    prev = None
+    out = {"cycles": 0, "compared": 0, "inexact": 0, "close": 0, "mismatch": [], "field_mismatch": [],
+           "chosen_bar": 0, "formed": 0, "dumps": len(dumps), "log": rp.log}
+    ci = 0
+    for i, ((kind, ins, o), fw) in enumerate(zip(run.trace, fields, strict=True)):
+        if kind == "F":
+            if o[X.O_KICKS] > pk:
+                kicks.append(int(ins[0]))
+            pk = o[X.O_KICKS]
+            continue
+        if kind != "C":
+            continue
+        frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
+        if prev is not None:
+            out["cycles"] += 1
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks)
+        prev = (frame, back, period, o[X.O_L])
+        d = dumps[ci]
+        ci += 1
+        if d.frame != frame:
+            out["mismatch"].append((i, "dump frame", d.frame, frame))
+            continue
+        out["chosen_bar"] += d.chosen != 0
+        if not (_exact(rp.cc) and (rp.rep is None or X._q8_exact(rp.rep))):
+            out["inexact"] += 1
+            continue
+        out["close"] += rp.close
+        out["compared"] += 1
+        bad = compare_state(d, rp)
+        if bad:
+            out["mismatch"].append((i, frame, bad[:3]))
+        # the traced fields: ccm from the chosen candidate; the Fs from the sums
+        nb = rp.rep.nb if rp.rep is not None else 0
+        want = (rp.cc.chosen_mult(nb) if rp.rep is not None else 1.0, rp.cc.f(rp.cc.chosen), rp.cc.f(0))
+        if rp.close:
+            want = (fw[0], fw[1], want[2])
+        if not (_rel(fw[0], want[0], 1e-6) and _nan_eq(fw[1], want[1]) and _nan_eq(fw[2], want[2])):
+            out["field_mismatch"].append((i, frame, fw, want))
+    if ci != len(dumps):
+        out["mismatch"].append(("dump rows", ci, len(dumps)))
+    out["formed"] = sum(e["formed"] for e in rp.log)
+    return out
+
+
+def failures(x: dict) -> list[str]:
+    f = []
+    if x["mismatch"]:
+        f.append(f"cycle choice differs from the reference ({len(x['mismatch'])}): {x['mismatch'][:3]}")
+    if x["field_mismatch"]:
+        f.append(f"traced fields differ ({len(x['field_mismatch'])}): {x['field_mismatch'][:3]}")
+    if x["cycles"] and x["compared"] < 0.5 * x["cycles"]:
+        f.append(f"compared only {x['compared']} of {x['cycles']} cycles (inexact {x['inexact']})")
+    return f
+
+
+# --- L4 ------------------------------------------------------------------------------------------------------------
+
+
+def l4_check(on: dict[str, Path], off: dict[str, Path], ps_dump: tuple[Path, Path] | None = None) -> dict:
+    """With the cycle choice off (--no-cycle-choice=1) every other output is byte-identical: the harness rows without
+    its 3 columns, the trace without its 3 fields, the pattern dump, the frame dump, the acf trace (and the
+    pattern-sequence dump when given)."""
+    def rows(path):  # noqa: E306
+        lines = Path(path).read_text().splitlines()
+        head = lines[0].split(",")
+        keep = [i for i, c in enumerate(head) if c not in CC_COLUMNS]
+        return [",".join(ln.split(",")[i] for i in keep) for ln in lines]
+
+    def trace(path):  # noqa: E306
+        out = []
+        for ln in Path(path).read_text().splitlines():
+            head, tail = ln.split("|")
+            t = tail.split(",")
+            out.append(head + "|" + ",".join(t[:TRACE_AT] + t[TRACE_AT + 3:]))
+        return out
+    r = {"rows_identical": rows(on["rows"]) == rows(off["rows"]),
+         "trace_identical": trace(on["sig"]) == trace(off["sig"])}
+    for k in ("pat", "frames", "acf"):
+        r[f"{k}_identical"] = Path(on[k]).read_bytes() == Path(off[k]).read_bytes()
+    if ps_dump is not None:
+        r["psdump_identical"] = ps_dump[0].read_bytes() == ps_dump[1].read_bytes()
+    r["choice_on"] = any(not math.isnan(f[2]) for f in cc_fields(on["sig"]))
+    r["choice_off"] = all(f[0] == 1.0 and math.isnan(f[1]) and math.isnan(f[2]) for f in cc_fields(off["sig"]))
+    return r
+
+
+# --- mutants (plan 3.3): wrong variants of the reference that the replay must catch ---------------------------------
+
+
+class _patch(X._patch):
+    pass
+
+
+def mutant_failures(run: X.Run, sig: Path, dump_path: Path, name: str) -> list[str]:
+    if name == "no_snap":
+        with _patch(R, "segment_snap", lambda h, p: h.copy()):
+            return failures(replay(run, sig, dump_path))
+    if name == "frozen_not_advanced":
+        orig = Replay.cycle
+
+        def cyc(self, *a, **k):
+            adv = self.cc.advance
+            self.cc.advance = lambda bins: None
+            try:
+                return orig(self, *a, **k)
+            finally:
+                self.cc.advance = adv
+        with _patch(Replay, "cycle", cyc):
+            return failures(replay(run, sig, dump_path))
+    if name == "peak_min_0.5":
+        with _patch(R, "PEAK_MIN", 0.5):
+            return failures(replay(run, sig, dump_path))
+    if name == "tau_8s":
+        with _patch(R, "TAU_S", 8.0):
+            return failures(replay(run, sig, dump_path))
+    raise KeyError(name)
+
+
+MUTANTS = {
+    "no_snap": "no +-1-bin snap before a candidate learns",
+    "frozen_not_advanced": "the pointers don't move on frozen or off-lock cycles",
+    "peak_min_0.5": "predicted hits read at p >= 0.5, not 0.4",
+    "tau_8s": "the F sums decay with 8 s, not 16 s",
+}

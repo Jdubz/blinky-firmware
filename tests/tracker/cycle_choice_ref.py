@@ -1,0 +1,292 @@
+"""Reference for the cycle choice (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.24, §7 item 9; the chip's
+blinky-things/audio/CycleChoice.h), for L1 and L3.
+
+Written from the plan's section, not from the C++: float64 numpy, counts in whole cycles (the chip keeps Q8), S3's
+own reference code where S3 already defines a rule (repetition.snap, repetition.PRIOR, repetition.COUNT_CEIL), and a
+maximum matching by augmenting paths where the chip scans greedily. What it implements:
+
+  candidates   x4, x2, x3 of S3's cycle (nb0 bins) when S3's counts (re)form, allocated in that order from POOL bins
+               while they fit; circular bars of Beta counts (Jeffreys prior); lengths fixed until S3's next reset; a
+               candidate no longer than S3's current cycle is dormant (not learned, not scored, not choosable)
+  phase        a pointer per candidate: the bar bin where the next S3 cycle starts; every cycle S3 sees while active
+               advances it (by S3's bins on the lock, learned or frozen; by the cycle's own length in S3's bins,
+               rounded, off the lock)
+  reading      predicted hits: circular local maxima (>= left, > right) with p >= 0.4 among bins learned at least once
+  scoring      before learning, each predictor's prediction of the cycle against its hits: maximum one-to-one
+               matching within +-1 bin, not circular; M += m, D += hits + predictions, both decayed by
+               exp(-T / 16 s); F = 2M / D
+  the choice   the challenger (highest F other than the incumbent, undefined F as 0, ties to the shorter cycle) that
+               leads by more than 0.05 for 4.5 s of cycles becomes the incumbent; a dormant incumbent hands back to 1x
+  sections     S3's novelty: counts x0.25 and a new section (1x, sums zeroed); S3's reset: re-form
+  learning     at the pointer, S3's snap (repetition.snap) inside the cycle's segment only, then the counts and S3's
+               ceiling (alpha + beta over 200 halves both)
+
+Predictor index: 0 = S3's 1x, k = 1..3 = candidate slot k - 1 (x4, x2, x3).
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+import repetition as REP
+
+POOL = 216
+MULTS = (4, 2, 3)            # allocation order
+TAU_S = 16.0
+MARGIN = 0.05
+DWELL_S = 4.5
+FPS = 62.5
+PEAK_MIN = 0.4
+HORIZONS = (1, 2, 4)
+
+
+def prob(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return (a + REP.PRIOR) / (a + b + 2 * REP.PRIOR)
+
+
+def read(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Predicted hits of a circular pattern of counts: learned, >= left, > right, p >= 0.4."""
+    p = prob(np.asarray(a, float), np.asarray(b, float))
+    learned = (np.asarray(a) + np.asarray(b)) > 0
+    return learned & (p >= np.roll(p, 1)) & (p > np.roll(p, -1)) & (p >= PEAK_MIN)
+
+
+def max_matching(hits: np.ndarray, pred: np.ndarray) -> int:
+    """Maximum one-to-one matching of hit bins and predicted bins at most one bin apart, not circular (Kuhn's
+    augmenting paths)."""
+    hs = [int(i) for i in np.flatnonzero(hits)]
+    ps = [int(j) for j in np.flatnonzero(pred)]
+    owner: dict[int, int] = {}
+
+    def augment(h: int, seen: set) -> bool:
+        for q in ps:
+            if abs(q - h) <= 1 and q not in seen:
+                seen.add(q)
+                if q not in owner or augment(owner[q], seen):
+                    owner[q] = h
+                    return True
+        return False
+
+    return sum(augment(h, set()) for h in hs)
+
+
+def segment_snap(hits: np.ndarray, p: np.ndarray) -> np.ndarray:
+    """S3's snap (repetition.snap) inside one cycle's segment: padded with a bin that is never hit and never expects
+    a hit on either side, so no hit moves out of the segment and the ends don't wrap onto each other."""
+    h = np.r_[False, hits, False]
+    q = np.r_[0.0, p, 0.0]
+    return REP.snap(h, q)[1:-1]
+
+
+class Candidate:
+    def __init__(self, mult: int, n: int):
+        self.mult, self.n = mult, n
+        self.a = np.zeros(n)
+        self.b = np.zeros(n)
+        self.ptr = 0
+
+    def awake(self, nb: int) -> bool:
+        return self.n > nb
+
+    def seg(self, start: int, nb: int) -> np.ndarray:
+        return (start + np.arange(nb)) % self.n
+
+    def predict(self, nb: int, h: int = 1) -> np.ndarray:
+        """Predicted hits of the cycle h ahead (nb bins): the bar's reading from pointer + (h - 1) nb."""
+        return read(self.a, self.b)[self.seg(self.ptr + (h - 1) * nb, nb)]
+
+    def learn(self, hits: np.ndarray) -> None:
+        idx = self.seg(self.ptr, len(hits))
+        h = segment_snap(np.asarray(hits, bool), prob(self.a, self.b)[idx])
+        self.a[idx] += h
+        self.b[idx] += ~h
+        over = self.a + self.b > REP.COUNT_CEIL
+        self.a[over] *= 0.5
+        self.b[over] *= 0.5
+
+
+class CycleChoiceRef:
+    def __init__(self):
+        self.reset()
+
+    def reset(self) -> None:
+        self.cands: list[Candidate | None] = [None] * len(MULTS)
+        self.formed = False
+        self.new_section()
+
+    def new_section(self) -> None:
+        self.M = [0.0] * (len(MULTS) + 1)
+        self.D = [0.0] * (len(MULTS) + 1)
+        self.chosen = 0
+        self.challenger = -1
+        self.lead = 0.0
+        self.close = False
+
+    # --- S3's events ---
+    def form(self, nb0: int) -> None:
+        self.reset()
+        self.formed = True
+        used = 0
+        for k, m in enumerate(MULTS):
+            if used + m * nb0 <= POOL:
+                self.cands[k] = Candidate(m, m * nb0)
+                used += m * nb0
+
+    def novelty(self) -> None:
+        for c in self.cands:
+            if c is not None:
+                c.a *= 0.25
+                c.b *= 0.25
+        self.new_section()
+
+    def advance(self, bins: int) -> None:
+        if not self.formed or bins <= 0:
+            return
+        for c in self.cands:
+            if c is not None:
+                c.ptr = (c.ptr + bins) % c.n
+
+    # --- reads ---
+    def f(self, k: int) -> float:
+        return 2 * self.M[k] / self.D[k] if self.D[k] > 0 else float("nan")
+
+    def length(self, k: int, nb: int) -> int:
+        return nb if k == 0 else self.cands[k - 1].n
+
+    def available(self, k: int, nb: int) -> bool:
+        return k == 0 or (self.cands[k - 1] is not None and self.cands[k - 1].awake(nb))
+
+    def chosen_mult(self, nb: int) -> float:
+        return 1.0 if self.chosen == 0 or nb <= 0 else self.cands[self.chosen - 1].n / nb
+
+    # --- one learned cycle ---
+    def predictions(self, s3a: np.ndarray, s3b: np.ndarray, nb: int, h: int = 1) -> dict[int, np.ndarray]:
+        """Every available predictor's predicted hits for the cycle h ahead (1x: S3's reading at every horizon)."""
+        out = {0: read(s3a, s3b)}
+        for k, c in enumerate(self.cands, start=1):
+            if c is not None and c.awake(nb):
+                out[k] = c.predict(nb, h)
+        return out
+
+    def cycle(self, hits: np.ndarray, s3a: np.ndarray, s3b: np.ndarray, period_f: float, novel: bool) -> dict:
+        """A cycle S3 learns: S3's counts (whole cycles) before this cycle's novelty and learning. Returns what was
+        scored (per predictor: matches, d)."""
+        hits = np.asarray(hits, bool)
+        nb = len(hits)
+        if not self.formed:
+            return {}
+        for k, c in enumerate(self.cands, start=1):
+            if c is not None and not c.awake(nb):
+                self.M[k] = self.D[k] = 0.0
+                if self.chosen == k:
+                    self.chosen, self.challenger, self.lead = 0, -1, 0.0
+                if self.challenger == k:
+                    self.challenger, self.lead = -1, 0.0
+        T = period_f / FPS
+        lam = math.exp(-T / TAU_S)
+        scored = {}
+        for k, pred in self.predictions(np.asarray(s3a, float), np.asarray(s3b, float), nb).items():
+            m = max_matching(hits, pred)
+            d = int(hits.sum() + pred.sum())
+            self.M[k] = lam * self.M[k] + m
+            self.D[k] = lam * self.D[k] + d
+            scored[k] = (m, d)
+        self.choose(nb, T)
+        if novel:
+            self.novelty()
+        for c in self.cands:
+            if c is None:
+                continue
+            if c.awake(nb):
+                c.learn(hits)
+            c.ptr = (c.ptr + nb) % c.n
+        return scored
+
+    def choose(self, nb: int, T: float) -> None:
+        def f0(k):  # noqa: E306
+            v = self.f(k)
+            return 0.0 if math.isnan(v) else v
+        others = [k for k in range(len(MULTS) + 1) if k != self.chosen and self.available(k, nb)]
+        self.close = False   # this decision within float rounding of a boundary (float32 and float64 may differ)
+        if not others:
+            self.challenger, self.lead = -1, 0.0
+            return
+        best = max(others, key=lambda k: (f0(k), -self.length(k, nb)))
+        self.close = abs(f0(best) - f0(self.chosen) - MARGIN) < 1e-4 or any(
+            abs(f0(k) - f0(best)) < 1e-4 for k in others if k != best)
+        if f0(best) > f0(self.chosen) + MARGIN:   # the chip's form of the test (not a difference against MARGIN)
+            self.lead = self.lead + T if best == self.challenger else T
+            self.challenger = best
+            self.close = self.close or abs(self.lead - DWELL_S) < 1e-4
+            if self.lead >= DWELL_S:
+                self.chosen, self.challenger, self.lead = best, -1, 0.0
+        else:
+            self.challenger, self.lead = -1, 0.0
+
+
+class Driver:
+    """S3's reference (repetition.Repetition, no forgetting) and the cycle choice over cycles given in time, as
+    RhythmSignals::scoreCycle orders them: the L1 driver. One call per ended cycle (start s, period s, on the lock or
+    not), against kick times (s). Records, per cycle, what was scored and the state after it."""
+
+    MAX_BINS = 88
+
+    def __init__(self, kicks: np.ndarray):
+        self.kicks = np.asarray(kicks, float)
+        self.rep: REP.Repetition | None = None
+        self.cc = CycleChoiceRef()
+        self.log: list[dict] = []
+
+    def cycle(self, start: float, period: float, on_lock: bool = True) -> dict:
+        ev = {"start": start, "period": period, "on_lock": on_lock, "scored": None, "frozen": False,
+              "novelty": False, "reset": False, "formed": False}
+        self.log.append(ev)
+        rep = self.rep
+        if not on_lock:
+            if rep is not None:
+                hits = REP.cycle_hits(self.kicks, start, period, REP.n_bins(period))
+                if rep.silence(bool(hits.any()), period) == "reset":
+                    self._form()
+                self.cc.advance(int(math.floor(period / rep.cycle_s * rep.nb + 0.5)))
+            return self._state(ev)
+        if rep is None:
+            nb = REP.n_bins(period)
+            if nb > self.MAX_BINS:
+                return self._state(ev)
+            self.rep = rep = REP.Repetition(nb, period, None)
+            self._form()
+            ev["formed"] = True
+        elif abs(period / rep.cycle_s - 1.0) > 1e-3:
+            how = rep.remap(period)
+            ev["remap"] = how
+            if how == "reset":
+                self._form()
+                ev["formed"] = True
+        hits = REP.cycle_hits(self.kicks, start, period, rep.nb)
+        a, b = rep.alpha.copy(), rep.beta.copy()
+        o = rep.step(hits)
+        ev.update(novelty=o["novelty"], reset=o["reset"], frozen=o["frozen"])
+        if o["reset"]:
+            self._form()
+            ev["formed"] = True
+        if o["frozen"]:
+            self.cc.advance(rep.nb)
+            return self._state(ev)
+        ev["scored"] = self.cc.cycle(hits, a, b, period * FPS, o["novelty"])
+        ev["hits"] = hits
+        return self._state(ev)
+
+    def _form(self) -> None:
+        self.cc.form(self.rep.nb)
+
+    def _state(self, ev: dict) -> dict:
+        ev.update(chosen=self.cc.chosen, challenger=self.cc.challenger, lead=self.cc.lead,
+                  F=[self.cc.f(k) for k in range(len(MULTS) + 1)],
+                  ptr=[c.ptr if c is not None else None for c in self.cc.cands])
+        return ev
+
+    def run_grid(self, period: float, n: int, t0: float = 0.0) -> list[dict]:
+        """n cycles of `period` s on the lock from t0."""
+        return [self.cycle(t0 + i * period, period) for i in range(n)]

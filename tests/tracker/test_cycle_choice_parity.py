@@ -1,0 +1,234 @@
+"""L3 for the cycle choice (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.24): the chip's CycleChoice.h driven directly
+(tracker_harness --cc-driver) against the reference (cycle_choice_ref.CycleChoiceRef) on random command streams:
+formation at several bin counts, learned cycles with random hits and random S3 counts (the 1x's reading), freezes
+and off-lock advances (A), S3's cycle changing under the candidates (dormancy and waking), novelty (N), re-formation
+(F) and resets (X), and a 10,000-cycle run past the ceiling. After every command: the choice, the challenger, the
+lead, every sum, and every candidate's length, pointer and counts.
+
+Counts must be identical while the reference's are exact in Q8 (multiples of 1/256); sums within 1e-4 (relative);
+the choice and lead except from a decision within float rounding of a boundary to the next new section (float32 on
+the chip, float64 here). Mutants of the reference must fail it.
+
+Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+
+import numpy as np
+import pytest
+
+import cycle_choice_ref as R
+
+EXE = os.environ.get("TRACKER_HARNESS")
+pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
+
+
+def parse_state(line: str) -> dict:
+    parts = line.strip().split("|")
+    h = parts[0].split(",")
+    st = {"chosen": int(h[0]), "challenger": int(h[1]), "lead": float(h[2]), "M": [float(h[3])], "D": [float(h[4])],
+          "cands": []}
+    for p in parts[1:]:
+        head, a, b = p.split(";")
+        on, mult, n, ptr, M, D = head.split(",")
+        st["M"].append(float(M))
+        st["D"].append(float(D))
+        ints = (lambda s: np.array([int(x) for x in s.split(",")], float) / 256.0 if s else np.zeros(0))  # noqa: E731
+        st["cands"].append({"on": on == "1", "n": int(n), "ptr": int(ptr), "a": ints(a), "b": ints(b)})
+    return st
+
+
+def run_driver(cmds: list[str]) -> list[str]:
+    r = subprocess.run([EXE, "--cc-driver"], input="\n".join(cmds) + "\n", capture_output=True, text=True, check=True)
+    return r.stdout.splitlines()
+
+
+def exact(ref: R.CycleChoiceRef) -> bool:
+    for c in ref.cands:
+        if c is None:
+            continue
+        for v in (c.a, c.b):
+            if not np.all(np.abs(v * 256 - np.round(v * 256)) < 1e-6):
+                return False
+    return True
+
+
+def compare(ref: R.CycleChoiceRef, st: dict, close: bool) -> list:
+    bad = []
+    for k, (c, rc) in enumerate(zip(st["cands"], ref.cands)):
+        if c["on"] != (rc is not None):
+            bad.append(("on", k))
+            continue
+        if rc is None:
+            continue
+        if c["n"] != rc.n or c["ptr"] != rc.ptr:
+            bad.append(("n/ptr", k, (c["n"], c["ptr"]), (rc.n, rc.ptr)))
+        if not (np.array_equal(c["a"], rc.a) and np.array_equal(c["b"], rc.b)):
+            bad.append(("counts", k))
+    for k in range(4):
+        for x, y in ((st["M"][k], ref.M[k]), (st["D"][k], ref.D[k])):
+            if abs(x - y) > 1e-4 * max(1.0, abs(x), abs(y)):
+                bad.append(("sums", k, x, y))
+    if not close and (st["chosen"] != ref.chosen or st["challenger"] != ref.challenger
+                      or abs(st["lead"] - ref.lead) > 1e-4 * max(1.0, ref.lead)):
+        bad.append(("choice", (st["chosen"], st["challenger"], st["lead"]), (ref.chosen, ref.challenger, ref.lead)))
+    return bad
+
+
+def random_stream(seed: int, n: int = 600) -> list[tuple]:
+    """(command, args) tuples: the same stream for the chip and the reference."""
+    rng = np.random.default_rng(seed)
+    out = []
+    nb0 = int(rng.choice([12, 16, 24, 32, 56]))
+    out.append(("F", nb0))
+    nb = nb0
+    # a structured pattern (so candidates predict) with noise, and S3 counts that drift
+    period_bars = int(rng.choice([1, 2, 3, 4]))
+    pat = rng.random((period_bars, 88)) < 0.08
+    s3a = rng.integers(0, 40, 88) * 256
+    s3n = s3a + rng.integers(0, 40, 88) * 256
+    for t in range(n):
+        u = rng.random()
+        if u < 0.03:
+            out.append(("A", int(rng.integers(1, 3 * nb))))
+            continue
+        if u < 0.035:
+            out.append(("N",))
+            continue
+        if u < 0.042:
+            nb0 = int(rng.choice([12, 16, 24, 32]))
+            nb = nb0
+            out.append(("F", nb0))
+            continue
+        if u < 0.044:
+            out.append(("X",))
+            out.append(("F", nb0))
+            continue
+        if u < 0.06:   # S3's cycle moves within the family (x2, x1/2): candidates sleep or wake
+            nb = int(rng.choice([nb0 // 2 if nb0 % 8 == 0 else nb0, nb0, 2 * nb0]))
+            nb = min(nb, 88)
+        hits = pat[t % period_bars][:nb] ^ (rng.random(nb) < 0.03)
+        period = float(rng.uniform(20, 90))
+        novel = int(rng.random() < 0.004)
+        a1 = s3a[:nb].copy()
+        b1 = (s3n[:nb] - s3a[:nb]).copy()
+        out.append(("C", nb, period, novel, hits, a1, b1))
+        s3a[:nb] += hits * 256
+        s3n[:nb] += 256
+        over = s3n > 200 * 256
+        s3a[over] //= 2
+        s3n[over] //= 2
+    return out
+
+
+def to_cmd(c: tuple) -> str:
+    if c[0] in ("F", "A"):
+        return f"{c[0]} {c[1]}"
+    if c[0] in ("N", "X"):
+        return c[0]
+    _, nb, period, novel, hits, a1, b1 = c
+    bits = "".join("1" if h else "0" for h in hits)
+    # the float32 value's float64 repr: parsed back into a float it is the same float32
+    return (f"C {nb} {float(np.float32(period))!r} {novel} {bits} " + ",".join(str(int(x)) for x in a1) + " "
+            + ",".join(str(int(x)) for x in b1))
+
+
+def apply(ref: R.CycleChoiceRef, c: tuple) -> None:
+    if c[0] == "F":
+        ref.form(c[1])
+    elif c[0] == "A":
+        ref.advance(c[1])
+    elif c[0] == "N":
+        ref.novelty()
+    elif c[0] == "X":
+        ref.reset()
+    else:
+        _, nb, period, novel, hits, a1, b1 = c
+        ref.cycle(np.asarray(hits, bool), a1 / 256.0, b1 / 256.0, float(np.float32(period)), bool(novel))
+
+
+def check_stream(stream: list[tuple]) -> dict:
+    lines = run_driver([to_cmd(c) for c in stream])
+    assert len(lines) == len(stream)
+    ref = R.CycleChoiceRef()
+    close, out = False, {"compared": 0, "inexact": 0, "close": 0, "bad": [], "chosen_bar": 0}
+    for c, line in zip(stream, lines):
+        apply(ref, c)
+        if c[0] in ("F", "X", "N"):
+            close = False
+        if c[0] == "C":
+            close = close or ref.close
+        if not exact(ref):
+            out["inexact"] += 1
+            continue
+        st = parse_state(line)
+        out["compared"] += 1
+        out["close"] += close
+        out["chosen_bar"] += st["chosen"] != 0
+        bad = compare(ref, st, close)
+        if bad:
+            out["bad"].append((c[0], bad[:3]))
+    return out
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_random_streams_match(seed):
+    x = check_stream(random_stream(seed))
+    assert not x["bad"], x["bad"][:3]
+    assert x["compared"] > 300, x
+
+
+def test_streams_exercise_the_choice():
+    """Not vacuous: across the streams a candidate is chosen on many states."""
+    assert sum(check_stream(random_stream(s))["chosen_bar"] for s in range(8)) > 200
+
+
+def test_ceiling_10000_cycles_match():
+    hits = np.zeros(16, bool)
+    stream = [("F", 16)]
+    a1, b1 = np.zeros(16, int), np.zeros(16, int)
+    for t in range(10000):
+        h = hits.copy()
+        h[0] = t % 4 == 0
+        stream.append(("C", 16, 31.25, 0, h, a1, b1))
+    x = check_stream(stream)
+    assert not x["bad"] and x["compared"] > 9000, x
+
+
+def test_segment_reads_match():
+    """The P command (a candidate's predicted bits over any segment) against the reference's reading."""
+    stream = random_stream(11, 300)
+    cmds = [to_cmd(c) for c in stream]
+    ref = R.CycleChoiceRef()
+    for c in stream:
+        apply(ref, c)
+    probes = [(k, f, nb) for k in range(3) if ref.cands[k] is not None for f in (0, 5, 17) for nb in (8, 16, 30)]
+    out = run_driver(cmds + [f"P {k} {f} {nb}" for k, f, nb in probes])[len(cmds):]
+    for (k, f, nb), bits in zip(probes, out):
+        c = ref.cands[k]
+        want = R.read(c.a, c.b)[(f + np.arange(nb)) % c.n]
+        assert bits == "".join("1" if w else "0" for w in want), (k, f, nb)
+
+
+# --- mutants: the same comparison must fail -------------------------------------------------------------------------
+
+
+def _mutated(name):
+    import test_cycle_choice as T
+    return T.MUTANTS[name]()
+
+
+@pytest.mark.parametrize("name", ["non_causal", "not_phase_aligned", "snap_wraps_the_cycle", "circular_matching",
+                                  "no_hysteresis", "ties_to_longer"])
+def test_mutants_fail_parity(name):
+    with _mutated(name):
+        bad = sum(len(check_stream(random_stream(s))["bad"]) for s in range(4))
+    assert bad, f"{name} matched the chip on every stream"
+
+
+def test_float_repr():
+    assert to_cmd(("C", 2, 31.25, 0, np.array([True, False]), np.array([0, 256]), np.array([256, 0]))) == \
+        "C 2 31.25 0 10 0,256 256,0"

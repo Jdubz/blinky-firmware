@@ -11,6 +11,8 @@ bias at 0 (R3), and the signals switched off (L4). It fails when, on any track:
   - a pre-existing output changes with the signals off (L4);
   - the pattern-sequence table (plan 4.18 (b)) differs from its reference (pattern_sequence_xref.replay), or anything
     else changes with the table off (its L4);
+  - the cycle choice (plan 4.24) differs from its reference (cycle_choice_xref.replay), or anything else changes with
+    it off (its L4, the pattern-sequence dump included);
 and when a named wrong variant (rhythm_xref.MUTANTS, and R3's biased-picks mutant) is caught on no track.
 
 The parity needs audio, not labels, so it runs on all 18 tracks: the owner's complete reviews are among them.
@@ -31,6 +33,7 @@ from functools import partial
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cycle_choice_xref as CX  # noqa: E402
 import pattern_sequence_xref as PX  # noqa: E402
 import rhythm_signals_ref as M  # noqa: E402
 import rhythm_xref as X  # noqa: E402
@@ -44,7 +47,10 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     pcm = d / "in.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
     dump = d / "psdump.csv"
-    base = X.harness(exe, pcm, d / "base", ["--onset-pattern-bias=0.3", f"--ps-dump={dump}"])
+    ccdump, ps_off = d / "ccdump.csv", d / "psdump_nocc.csv"
+    base = X.harness(exe, pcm, d / "base", ["--onset-pattern-bias=0.3", f"--ps-dump={dump}", f"--cc-dump={ccdump}"])
+    no_cc = X.harness(exe, pcm, d / "nocc", ["--onset-pattern-bias=0.3", "--no-cycle-choice=1",
+                                             f"--ps-dump={ps_off}"])
     no_table = X.harness(exe, pcm, d / "notable", ["--onset-pattern-bias=0.3", "--no-pattern-sequence=1"])
     bias0 = X.harness(exe, pcm, d / "bias0", ["--onset-pattern-bias=0"])
     off = X.harness(exe, pcm, d / "off", ["--onset-pattern-bias=0.3", "--no-rhythm-signals=1"])
@@ -65,6 +71,12 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     if not (all(v for k, v in ps_l4.items() if k.endswith("_identical")) and ps_l4["table_off"]):
         fails.append(f"table L4: {ps_l4}")
     ps_caught = [m for m in PX.MUTANTS if PX.mutant_failures(run, base["sig"], dump, m)]
+    cc = CX.replay(run, base["sig"], ccdump)
+    fails += [f"cycle choice: {f}" for f in CX.failures(cc)]
+    cc_l4 = CX.l4_check(base, no_cc, (dump, ps_off))
+    if not (all(v for k, v in cc_l4.items() if k.endswith("_identical")) and cc_l4["choice_off"]):
+        fails.append(f"cycle choice L4: {cc_l4}")
+    cc_caught = [m for m in CX.MUTANTS if CX.mutant_failures(run, base["sig"], ccdump, m)]
     caught = [m for m in X.MUTANTS if X.mutant_failures(run, m)]
     r3_mutant = X.r3_mutant_check(base, bias0)
     for p in d.rglob("*"):   # keep the runner's disk small: the pcm and the dumps are tens of MB per track
@@ -72,9 +84,12 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
             p.unlink()
     table = {"cycles": ps["cycles"], "scored": ps["scored_fw"], "chosen_table": ps["chosen_table"],
              "max_stored": ps["max_stored"], "inexact": ps["inexact_cycles"]}
-    return {"track": stem, "failures": fails, "summary": {**X.summary(x), "table": table}, "r3": r3, "l4": l4,
+    choice = {"compared": cc["compared"], "inexact": cc["inexact"], "close": cc["close"],
+              "chosen_bar": cc["chosen_bar"], "formed": cc["formed"]}
+    return {"track": stem, "failures": fails, "summary": {**X.summary(x), "table": table, "choice": choice},
+            "r3": r3, "l4": l4,
             "mirror_calls": mirror["calls"], "mutants_caught": caught, "r3_mutant_caught": r3_mutant,
-            "table_mutants_caught": ps_caught}
+            "table_mutants_caught": ps_caught, "choice_mutants_caught": cc_caught}
 
 
 def main() -> int:
@@ -103,6 +118,7 @@ def main() -> int:
         bad += bool(r["failures"])
     uncaught = [m for m in X.MUTANTS if not any(m in r["mutants_caught"] for r in results)]
     uncaught += [m for m in PX.MUTANTS if not any(m in r["table_mutants_caught"] for r in results)]
+    uncaught += [m for m in CX.MUTANTS if not any(m in r["choice_mutants_caught"] for r in results)]
     if uncaught:
         print(f"FAIL mutants passed parity on every track: {uncaught}")
     r3_mut = any(r["r3_mutant_caught"] for r in results)
