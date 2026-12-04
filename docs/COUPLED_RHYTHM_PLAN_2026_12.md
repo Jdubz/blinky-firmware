@@ -264,10 +264,12 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - A9 (noise): fewer than 1 event per 10 s;
   - A10: recall of the kicks present ≥ 0.98.
 - **R3 test** (the key one): on every reviewed track, events are byte-identical with `--onset-pattern-bias` at 0 and at 0.3. Any difference means the input is not un-biased.
+  - It runs where the harness and corpus main are both present: `tracker-study.yml`'s test gate. The PR pin has no reviews. The test also checks that the picks differ on at least one track, so the comparison can see a difference.
+  - On synthetic audio it runs on A1 and on A1 plus graded off-pattern ghost hats. The bias changes no pick on A1 itself, so A1 alone can't tell a biased input from an un-biased one.
 - **L3:** the C++ event frames equal the Python reference's on A1–A10 and the 11 tracks.
 - **L5:** kick recall and precision against the human kicks per track. This sets the ceiling for everything built on the events.
 - **Leak test** for the δ fits (kick δ, and the high band's `HIGH_DELTA` in §4.6): on a known event-F table, `phase2_study.fit_delta` gives each track the δ that is best on the *other* tracks, never its own, and "all" (the chip's constant) is the fit on every track. A fit that sees the held-out track fails (`test_phase2_study.py`).
-- **Mutation:** a variant that reads the biased picks must fail the R3 test.
+- **Mutation:** a variant that reads the biased picks must fail the R3 test. On the ghost-hat scenario the picks differ between bias 0.3 and 0.
 
 ### 4.5 S1: period supervisor (Davies & Plumbley 2007; Krebs 2015)
 
@@ -277,7 +279,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 - **Lock:** a family must hold 60% of a full `T_switch` window (start 4.5 s). Until then, `L` follows `g`.
 - **Switch:** when another family holds 60% of the window and `L`'s family has fallen below 20%. The switch applies at the next cycle boundary, and phase is re-anchored from the fold.
 - Within `L`'s family, `L` tracks `g` at ratio 1 and holds at ×2 and ×4.
-- **Re-open:** the window halves while `repPred` (S3) has collapsed with kick events present.
+- **Re-open:** the window halves while `repPred` (S3) has collapsed with kick events present: the last 2 cycles that have ended, of the S3 that follows the lock (§4.7), are below 0. The reference runs S3 online, so each cycle is scored once it ends, against the lock in force at its start. That adds no circularity in time: a cycle's lock comes from decisions before it. One consequence: while the tracker's cycle is outside the lock's family, the lock-following S3 has no `repPred`, so the re-open can't fire there and the switch waits for the full window. Until 2026-12-04 the reference read the raw-period S3 instead, which the chip never had.
 - **Why a share, not a streak:** Davies' rule switches on 3 consecutive consistent frames of 1.5 s. Ours flip family 8–89 times a minute, so a streak never survives `T_switch` and a wrong first lock sticks. The share over the window is the same rule, robust to the flipping.
 - **No vote takeover:** it ping-ponged against the decisions and was mixed on the reviews. A stably wrong lock is flagged by S2, not acted on.
 - **Reported:** `lockSupport`, `switches`.
@@ -288,13 +290,13 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - `g` constant: `L = g`, zero switches;
   - `g` alternating L, 2L, L, 4L: zero switches, `L` held, `lockSupport` = 1;
   - `g` jitters ±3%: `L` tracks, zero switches;
-  - `g` jumps to 1.5L for `T_switch` − 0.1 s then back: zero switches;
-  - `g` jumps to 1.5L and stays: one switch, applied at the first cycle boundary at or after `T_switch` and never before;
-  - re-open: with `repPred` collapsed and events present, the switch comes at `T_switch`/2; with no events, at `T_switch`;
-  - stably wrong: `g` constant at the wrong family while the kick vote says otherwise: a switch to the kick family after `T_switch`.
+  - `g` jumps to 1.5L for 3 s, then back: zero switches. Under the share rule the switch is due once 80% of the window has turned over (the lock's family below 20%), about 3.6 s, so 3 s is the "just short" case (the old "`T_switch` − 0.1 s" was a streak-rule figure);
+  - `g` jumps to 1.5L and stays: one switch, due when 80% of the window has turned over (0.8 `T_switch` = 3.6 s after the jump). It applies at the next cycle boundary, never before;
+  - re-open: with `repPred` collapsed (the last 2 *completed* cycles below 0), the window halves and the switch is due at 0.8 `T_switch`/2 = 1.8 s. Without the collapse it is due at 3.6 s. Tested in `Supervisor` and end to end through `phase2_study.run_signals` on synthetic tracker output. A decision with no kick events in the last 2 s is dropped before the re-open could matter, so the evidence gate is what "no events" tests: through a 10 s breakdown in which `g` sits in another family, no switch;
+  - stably wrong: `g` constant at the wrong family while the kick vote says otherwise: **no switch** (the vote takeover was removed in phase 2, §4.5 design). S2's `agree` flags it instead (`test_votes_do_not_move_the_lock`).
 - **L2:**
   - A1: zero switches after lock;
-  - A2: `L` tracks 128 → 132 with zero switches (ratio 1);
+  - A2: `L` tracks 128 → 132 with zero switches (ratio 1): the median lock within 1% of each tempo's beat, before and after the step. The step is 3.1%, so a held lock fails;
   - A3: zero switches through the breakdown;
   - A6: the held multiple doesn't flip;
   - A4: zero switches (same tempo).
@@ -303,7 +305,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - on the 6 flipping tracks: flips per minute and T1, raw vs supervised;
   - on dubstep and dnb-energetic: T1 raw vs supervised vs supervised with the kick-vote re-open.
   - Acceptance for building it on the chip (phase 3): fewer flips on the flipping tracks, T1 lower by no more than 0.02 on any track, and a stated result on the stably wrong ones.
-- **Mutation:** a supervisor that treats ×2 as a different family must fail the alternating test; one that switches mid-cycle must fail the boundary test.
+- **Mutation:** a supervisor that treats ×2 as a different family must fail the alternating test; one that switches mid-cycle must fail the boundary test; one that holds instead of tracking at ratio 1 must fail the tempo-step test; one whose re-open doesn't halve the window must fail the timing test; one without the evidence gate must fail the breakdown test.
 
 ### 4.6 S2: agreement between hypotheses (Zapata; Holzapfel)
 
@@ -318,15 +320,15 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - three sources at the same lag: `agree` = 1;
   - one at 1.5×: 2/3;
   - one at ×2: still 1;
-  - a source below the 0.05 evidence floor is excluded;
-  - kick histogram mode is right for a straight four-on-the-floor train, for a breakbeat (mode at the beat or half-beat, both in family), for 20% drops, and for swing at 60%.
+  - a source at or below the 0.05 evidence floor is excluded (r 0.06 counts, 0.05 doesn't; through `run_signals`);
+  - kick histogram mode is right for a straight four-on-the-floor train, for a breakbeat (mode at the beat or half-beat, both in family), and for 20% drops;
+  - swing at 60%: four-on-the-floor plus a swung kick on the "and" of 4 keeps the beat as its mode. Swung 8ths alone have no beat-long interval: the mode is one of the two swing intervals (0.6 or 0.4 beat), out of the beat's family, so the vote counts as a disagreement.
 - **L2:**
   - A1: `agree` = 1 after lock;
-  - A9: no votes with evidence, `agree` undefined, reported as such (not 0, not 1).
+  - A9: `agree` undefined, reported as such (not 0, not 1). Like S1's decisions, agreement needs music: with no kick events in the last 2 s it is nan. On room noise the ACF sources still clear the 0.05 floor and the decision stays valid, so the reference read 0–0.7 on A9 until this test (fixed 2026-12-04 in `phase2_study.run_signals`). The chip's `agree` needs the same gate (a port step, not done).
 - **L3:** per-source best lags and `agree` identical to the reference on the 11 tracks.
+- **Mutation:** counting ×2 as disagreement fails the family test (`FAMILY` = (1,)); agreement without the music gate fails the no-events test.
 - **L5:** AUROC and per-track signs for T1. Expectation from Holzapfel: low agreement predicts failure better than high agreement predicts success, so the low-quartile ratio is the headline.
-- **Mutation:** counting ×2 as disagreement must fail.
-
 ### 4.7 S3: kick repetition tracker as section memory (owner's idea; IDyOM STM)
 
 **Design, revised from phase 0:**
@@ -346,18 +348,19 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 
 **Test plan:**
 - **L1:** the 8 existing tests (`test_repetition.py`), plus:
-  - the count ceiling: 10,000 cycles of the same pattern, no value above the ceiling, and p equal to the unbounded p within 1e-6;
+  - the count ceiling: 10,000 cycles of the same pattern, no value above the ceiling, and each bin's count ratio α/(α+β) equal to the unbounded one within 1e-12. p itself, the posterior mean with the Jeffreys prior, (α + 0.5)/(α + β + 1), can't match within 1e-6: halving the counts doubles the prior's weight. It moves by at most 0.5/(n + 1) with n ≥ 100, so the test bounds it by that (about 5e-3). A bin hit 3 cycles in 4 keeps its 0.75 ratio within one cycle's evidence;
+  - empty cycles count as misses: kicks on every other beat on a beat cycle give bin 0 p ≈ 0.5. A per-cycle freeze would push it toward 1;
   - remap: a beat-cycle pattern remapped to a bar gives the same `repPred` on the next bar as a bar tracker that saw the same history;
   - cross-family reset: counts at prior after a ×3/2 switch;
   - a silence over 30 s resets; 2–30 s freezes;
   - fills: one different bar in 8 lowers `repPred` for that bar only, with no reset.
-- **L1 regression:** phase 0 re-run on the labels with the revised design reproduces its no-forgetting column within 0.01, the cross-check that "build up" ≈ "no forgetting" on this music.
+- **L1 regression:** phase 0 re-run on the labels with the revised design (the count ceiling) reproduces the no-forgetting run without the ceiling within 0.01 per class, the cross-check that "build up" ≈ "no forgetting" on this music. It needs corpus main. At one count per bar the ceiling is reached only after 200 bars, so on the reviews the two are nearly identical, while a ceiling of 20 (the must-fail case) is not (kick 0.711 vs 0.758). §9's phase 0 column itself predates the cycle-edge fix and is provisional.
 - **L2:**
-  - A1: `repPred` ≥ 0.9 after 8 bars;
+  - A1: `repPred` ≥ 0.9 on every scored cycle after 8 bars of learning (from 16 s; with no forgetting it rises, 0.898 at 15.0 s);
   - A3: `repPred` back above 0.8 within 2 bars of the drums returning (memory kept);
-  - A4: `repPred` drops below 0 at the change, then recovers;
-  - A5: no reset at fills;
-  - A10: `repPred` stays above 0.5 with 20% drops.
+  - A4: `repPred` drops below 0 at the change, then recovers above 0 (better than the hit rate) but not to A1's level, about 0.1–0.2. **A finding for pattern tracking:** the locked cycle is a beat, since the tracker's period range ends at 80 frames, below a bar at any tempo over 94 BPM. On a beat cycle a one-bar breakbeat (kicks on steps 0, 6, 10) is four different beats, so S3 can't learn a bar-long pattern;
+  - A5: no reset and no novelty at fills;
+  - A10: `repPred` stays above 0.5 (every scored cycle after 8 bars) with 20% drops.
 - **L3:** counts, `repPred` and `repN` identical to the reference (it mirrors the Q8 quantization) on A1–A10 and the 11 tracks' event streams.
 - **L5:**
   - `repPred` on detected kick events vs on the human kicks per track: how close the chip gets to the music's ceiling;
@@ -382,14 +385,14 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - events exactly at predicted positions: s rises to the 0.95 cap and stays there;
   - all events +40 ms: s settles at cos(0.4π) ≈ 0.31 and `dPhaseMs` at +40 ± 1;
   - events uniformly random: s settles at the closed form −(1 − 200 ms / D) for predicted positions D apart: within ±100 ms the clamped cosine averages 0, and every event beyond that counts −1. That is −0.57 at D = 469 ms (128 BPM, four-on-the-floor). The test checks within ±0.05 over 1000 events, at two spacings;
-  - no events: s and `dPhaseMs` hold.
+  - no events: s and `dPhaseMs` hold. Synchrony keeps no clock, so after any gap the next update depends only on the last state. Through `run_signals`, across a 10 s gap in the kicks, the first update continues exactly from the state before it; a variant that leaks toward 0 with time fails.
 - **L2:**
   - A1: `sync` ≥ 0.9 after lock;
-  - A7: `dPhaseMs` moves by +40 ms while the displacement lasts and back after;
-  - A3: holds through the breakdown.
+  - A7: `dPhaseMs` moves toward +40 ms when the kicks move, until the tracker's phase follows them. That takes a few events, so at η 0.2 it reaches only part of the step (≥ +10 ms within 1.5 s). It sees the tracker's overshoot as a negative excursion and is back within 8 ms of its earlier level before the section ends. "Moves by +40 ms while the displacement lasts" assumed a tracker that doesn't follow; the raw per-event Δ does show the full 40 ms on the first events (`test_synchrony_sees_displaced_kicks_and_the_tracker_realigns`);
+  - A3: holds through the breakdown (no update in the silence; the first update after continues from the last state).
 - **L3:** identical to the reference within 1e-5 on A1–A10 and the 11 tracks.
 - **L5:** AUROC and per-track signs against T2 and T3. It is expected to be the best predictor of T3 among the new signals, since it measures the loss T3 is most sensitive to.
-- **Mutation:** a variant that uses the biased picks must fail the R3 test of §4.4 (it shares the event input); one without the cap must fail the cap test.
+- **Mutation:** a variant that uses the biased picks must fail the R3 test of §4.4 (it shares the event input); one without the cap (a mutated copy of `Synchrony`) must fail the cap test.
 
 ### 4.9 S4: novelty (lowest priority)
 
@@ -397,7 +400,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 
 **Test plan:**
 - **L1:** existing novelty test.
-- **L2:**
+- **L2** (reference, `test_phase2_harness.py`):
   - fires within 2 bars of the change on A4;
   - **does not fire** on A5 (fills) or A10 (drops).
 - **L5:** event rate per track, reported; no truth to judge it against (§9).
@@ -408,8 +411,8 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 **Design:** 1 − mean of the normalized PLP pattern, computed at each analysis. Phase 1 found it the best existing predictor of T3 within tracks (8 of 9).
 
 **Test plan:**
-- **L1:** flat pattern → 0; a single spike → 1 − 1/len; two equal spikes → 1 − 2/len.
-- **L3:** equals the value computed from the harness's pattern dump on the 11 tracks.
+- **L1:** flat pattern → 0; a single spike → 1 − 1/len; two equal spikes → 1 − 2/len; the same for a pattern scaled below 1 (the max normalizes). Mutation: 1 − mean without the max fails the scaled case.
+- **L3:** the firmware samples peakiness at each PLP analysis (the start of the cycle it predicts), not at the pattern dump's wrap. So "equals the pattern-dump value" doesn't hold by design. L3 compares against a reference evaluated at the same analysis instants.
 - **L4:** the existing columns are unchanged.
 - **L5:** already measured (§9); re-measured with the rest after §4.0's scorer tests.
 
@@ -670,6 +673,8 @@ Filled in as phases complete. Full tables: the `tracker-study.yml` runs `repetit
 
 ### Phase 0: the labelled music itself (2026-12-03, 11 complete reviews)
 
+**Provisional: re-measure after the test gaps close (2026-12-04).** These tables predate the S3 cycle-edge fix: a kick just before the next cycle start was credited to the wrong cycle. Only the later line under "Phase 3" (kick 0.58 / 0.73) was re-run.
+
 Repetition tracker on the human kicks and snares, separately, at the human bar (bins of 32 ms).
 
 **Mean `repPred` over tracks, by half-life:**
@@ -837,6 +842,11 @@ Per track:
 - **Consequence:** 4d stays where it is in the order. The bias is net positive on the reviews, and its improvement is a refinement, not a fix.
 
 ### Phase 2: the reference signals on the reviewed tracks (2026-12-03)
+
+**Provisional: re-measure after the test gaps close (2026-12-04).**
+- S3 "bins predict worse than the fold on 9 of 11" and `repPred` 0.83, 8/2 predate the snap fix (#225) and the cycle-edge and family fixes (#226). The bins-vs-fold comparison was never re-run, and §7 cites it.
+- The S1 re-open in `run_signals` read the `repPred` of the cycle still in progress, up to one cycle of look-ahead, and from the raw-period S3 rather than the lock-following one (both fixed 2026-12-04, §4.5). The supervised T1 and switch counts below carry both.
+- S2's `agree` had no music gate: it was defined on silence and noise (fixed 2026-12-04, §4.6). The S2 rows below carry it.
 
 All L1 and L2 tests pass: 38 known-answer tests and 26 synthetic-audio scenario tests. The L2 tests found four design faults before any result was trusted, fixed as follows:
 - **S1 holds through breakdowns** only with **evidence gating**: decisions without kick events in the last 2 s are ignored. In silence the ACF decided ×2 and ×3 periods.

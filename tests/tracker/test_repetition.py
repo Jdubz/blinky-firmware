@@ -101,15 +101,69 @@ def test_no_forgetting_option():
 
 
 def test_count_ceiling_keeps_p_and_bounds_counts():
+    """10,000 cycles: no count above the ceiling. Halving keeps each bin's count ratio alpha / (alpha + beta) exactly;
+    p, the posterior mean with the Jeffreys prior, (alpha + 0.5) / (alpha + beta + 1), moves by the prior's doubled
+    weight: at most 0.5 / (n + 1) with n >= COUNT_CEIL / 2 after a halving, about 5e-3. So "p equal to the unbounded p
+    within 1e-6" (the plan's first wording) can't hold for any ceiling; the ratio is what the ceiling preserves."""
     nb = 16
     rep = R.Repetition(nb, 0.5, None)
+    free = R.Repetition(nb, 0.5, None)
     pat = mask(nb, [0, 4, 8, 12])
-    for _ in range(10000):
+    halved = 0
+    orig = R.COUNT_CEIL
+    for i in range(10000):
+        before = (rep.alpha + rep.beta).copy()
         rep.step(pat)
-    assert (rep.alpha + rep.beta).max() <= R.COUNT_CEIL + 1
-    unbounded_p = (10000 + R.PRIOR) / (10000 + 2 * R.PRIOR)
-    assert rep.p()[0] == pytest.approx(unbounded_p, abs=5e-3)
-    assert rep.p()[1] < 0.01
+        if (rep.alpha + rep.beta).max() < before.max():
+            halved += 1
+        R.COUNT_CEIL = float("inf")
+        try:
+            free.step(pat)
+        finally:
+            R.COUNT_CEIL = orig
+    assert halved > 0
+    n = rep.alpha + rep.beta
+    assert n.max() <= R.COUNT_CEIL + 1
+    ratio, free_ratio = rep.alpha / n, free.alpha / (free.alpha + free.beta)
+    assert np.allclose(ratio, free_ratio, atol=1e-12, rtol=0)            # 1 at the hit bins, 0 elsewhere
+    bound = R.PRIOR / (R.COUNT_CEIL / 2 + 1)
+    assert np.abs(rep.p() - free.p()).max() <= bound + 1e-12
+    assert rep.p()[0] == pytest.approx(free.p()[0], abs=5e-3) and rep.p()[1] < 0.01
+
+
+def test_count_ceiling_keeps_a_mixed_bins_ratio():
+    """A bin hit in 3 of every 4 cycles: halving keeps its ratio, so it stays within one cycle's evidence of 0.75."""
+    nb = 16
+    rep = R.Repetition(nb, 0.5, None)
+    for i in range(4000):
+        rep.step(mask(nb, [0] if i % 4 else [8]))      # bin 0 hit 3 cycles in 4 (bin 8 keeps the cycle scored)
+        n = rep.alpha[0] + rep.beta[0]
+        assert n <= R.COUNT_CEIL + 1
+    assert rep.alpha[0] / (rep.alpha[0] + rep.beta[0]) == pytest.approx(0.75, abs=2.0 / (R.COUNT_CEIL / 2))
+
+
+def test_alternate_empty_cycles_count_as_misses():
+    """Kicks on every other beat, on a beat cycle: the empty cycles are misses (0.5 s is no breakdown), so bin 0's p
+    settles near 0.5. A tracker that froze on each empty cycle would push it toward 1 (plan 3.3's named mutant)."""
+    nb = 16
+    rep = R.Repetition(nb, 0.5, None, tol=0)
+    for i in range(200):
+        rep.step(mask(nb, [0]) if i % 2 == 0 else np.zeros(nb, bool))
+    assert rep.p()[0] == pytest.approx(0.5, abs=0.05)
+
+
+def test_mutant_per_cycle_freeze_fails(monkeypatch):
+    monkeypatch.setattr(R, "FREEZE_S", 1e-9)       # freezes on any empty cycle
+    with pytest.raises(AssertionError):
+        test_alternate_empty_cycles_count_as_misses()
+
+
+def test_mutant_without_the_scoring_tolerance_fails(monkeypatch):
+    """The +-1-bin tolerance in score() removed (the hit must sit in the very bin): test_one_bin_tolerance fails."""
+    real = R.score
+    monkeypatch.setattr(R, "score", lambda a, b, h, tol=1: real(a, b, h, 0))
+    with pytest.raises(AssertionError):
+        test_one_bin_tolerance()
 
 
 def test_silence_beyond_30s_resets_and_shorter_freezes():
@@ -205,3 +259,46 @@ def test_mutant_without_snap_splits_the_bin():
         assert rep.p()[5] > 0.3   # without snapping the hit splits: the jitter test above catches it
     finally:
         R.snap = orig
+
+
+def phase0_means(ceil: float) -> dict:
+    """Phase 0's no-forgetting mean repPred per class over the complete reviews, with the count ceiling at `ceil`
+    (skips without corpus main: the reviews and blinky_scoring.adtof_refine)."""
+    RL = pytest.importorskip("repetition_labels_study", reason="corpus pin predates blinky_scoring.adtof_refine",
+                             exc_type=ImportError)
+    from blinky_scoring import adtof_refine as AR
+    from blinky_scoring.drum_scoring import load_drum_labels
+    try:
+        stems = RL.reviewed()
+    except SystemExit:
+        pytest.skip("no complete human reviews in this corpus checkout")
+    orig = R.COUNT_CEIL
+    R.COUNT_CEIL = ceil
+    try:
+        per = {"kick": [], "snare": []}
+        for stem in stems:
+            lab = load_drum_labels(RL.CORPUS / "drums_human" / f"{stem}.drums.json",
+                                   RL.CORPUS / f"{stem}.onsets_consensus.json")
+            k, s = np.asarray(lab.kicks, float), np.asarray(lab.snares, float)
+            end = float(max(k.max() if len(k) else 0, s.max() if len(s) else 0)) + 1.0
+            g = AR.track_grid(k, s, end)
+            for cls, times in (("kick", k), ("snare", s)):
+                if len(times) >= 8:
+                    r = RL.run_class(times, g["origin_s"], 4 * g["beat_s"], end, None)
+                    if r["rep_mean"] is not None:
+                        per[cls].append(r["rep_mean"])
+    finally:
+        R.COUNT_CEIL = orig
+    return {c: float(np.mean(v)) for c, v in per.items()}
+
+
+@pytest.mark.parametrize("ceil,must_pass", [(R.COUNT_CEIL, True), (20.0, False)], ids=["design", "mutant_ceiling_20"])
+def test_phase0_build_up_reproduces_no_forgetting(ceil, must_pass):
+    """Plan 4.7 L1 regression, on the owner's labels (corpus main): phase 0's no-forgetting run with the
+    section-memory design's count ceiling gives the same mean repPred per class as without a ceiling, within 0.01: the
+    check that "build up" is "no forgetting" on this music. At one count per bar the ceiling's 200 is reached only
+    after 200 bars, longer than most reviewed tracks, so the two are nearly identical; a ceiling of 20 (the mutant)
+    is not (kick 0.711 vs 0.758 on 15 reviews, 2026-12-04)."""
+    free, capped = phase0_means(float("inf")), phase0_means(ceil)
+    close = all(abs(capped[c] - free[c]) <= 0.01 for c in ("kick", "snare"))
+    assert close == must_pass, (capped, free)
