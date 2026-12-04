@@ -260,7 +260,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 - **Lock:** a family must hold 60% of a full `T_switch` window (start 4.5 s). Until then, `L` follows `g`.
 - **Switch:** when another family holds 60% of the window and `L`'s family has fallen below 20%. The switch applies at the next cycle boundary, and phase is re-anchored from the fold.
 - Within `L`'s family, `L` tracks `g` at ratio 1 and holds at ×2 and ×4.
-- **Re-open:** the window halves while `repPred` (S3) has collapsed with kick events present.
+- **Re-open:** the window halves while `repPred` (S3) has collapsed with kick events present: the last 2 cycles that have ended, of the S3 that follows the lock (§4.7), are below 0. The reference runs S3 online, so each cycle is scored once it ends, against the lock in force at its start. That adds no circularity in time: a cycle's lock comes from decisions before it. One consequence: while the tracker's cycle is outside the lock's family, the lock-following S3 has no `repPred`, so the re-open can't fire there and the switch waits for the full window. Until 2026-12-04 the reference read the raw-period S3 instead, which the chip never had.
 - **Why a share, not a streak:** Davies' rule switches on 3 consecutive consistent frames of 1.5 s. Ours flip family 8–89 times a minute, so a streak never survives `T_switch` and a wrong first lock sticks. The share over the window is the same rule, robust to the flipping.
 - **No vote takeover:** it ping-ponged against the decisions and was mixed on the reviews. A stably wrong lock is flagged by S2, not acted on.
 - **Reported:** `lockSupport`, `switches`.
@@ -767,7 +767,8 @@ Per track:
 
 **Provisional: re-measure after the test gaps close (2026-12-04).**
 - S3 "bins predict worse than the fold on 9 of 11" and `repPred` 0.83, 8/2 predate the snap fix (#225) and the cycle-edge and family fixes (#226). The bins-vs-fold comparison was never re-run, and §7 cites it.
-- The S1 re-open in `run_signals` read the `repPred` of the cycle still in progress, up to one cycle of look-ahead (fixed 2026-12-04, §4.5). The supervised T1 and switch counts below carry it.
+- The S1 re-open in `run_signals` read the `repPred` of the cycle still in progress, up to one cycle of look-ahead, and from the raw-period S3 rather than the lock-following one (both fixed 2026-12-04, §4.5). The supervised T1 and switch counts below carry both.
+- S2's `agree` had no music gate: it was defined on silence and noise (fixed 2026-12-04, §4.6). The S2 rows below carry it.
 
 All L1 and L2 tests pass: 38 known-answer tests and 26 synthetic-audio scenario tests. The L2 tests found four design faults before any result was trusted, fixed as follows:
 - **S1 holds through breakdowns** only with **evidence gating**: decisions without kick events in the last 2 s are ignored. In silence the ACF decided ×2 and ×3 periods.

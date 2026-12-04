@@ -74,17 +74,18 @@ BEAT_F = BEAT_S * 62.5        # 31.25 frames
 OTHER_F = 1.5 * BEAT_F         # another family
 
 
-def synthetic_outputs(kicks, g_of, dur=40.0, src_r=0.0, src0_lag=None):
+def synthetic_outputs(kicks, g_of, dur=40.0, src_r=0.0, src0_lag=None, cycle_of=None):
     """What harness_outputs would return for a tracker locked to a 0.5 s beat cycle: rows at 60 fps with the phase,
     a pattern dump at each wrap, a frame dump with a bass-flux and SuperFlux impulse at each kick (the kick events
     and their presence gate), and a decision every 100 ms from g_of(t) (None = no valid decision). src0_lag/src_r: the
     first ACF source's own lag and its evidence (the others have none)."""
     t = np.arange(0.0, dur, 1 / 60)
+    period = np.array([cycle_of(x) for x in t]) if cycle_of else np.full(len(t), BEAT_S)   # the tracker's cycle (s)
     rows = np.zeros(len(t), dtype=[("t_ms", float), ("phase", float)])
-    rows["t_ms"], rows["phase"] = t * 1000.0, np.mod(t / BEAT_S, 1.0)
+    rows["t_ms"], rows["phase"] = t * 1000.0, np.mod(np.concatenate([[0.0], np.cumsum(np.diff(t) / period[1:])]), 1.0)
     pat = np.zeros(31)
     pat[0] = 1.0
-    pats = [(float(t[i]), BEAT_F, pat) for i in range(1, len(t)) if rows["phase"][i] < rows["phase"][i - 1]]
+    pats = [(float(t[i]), float(period[i] * 62.5), pat) for i in range(1, len(t)) if rows["phase"][i] < rows["phase"][i - 1]]
     n = int(dur * 62.5)
     names = ["t", "bassflux", "superflux", "highflux"] + P.HIGH_BANDS
     frames = np.zeros(n, dtype=[(k, float) for k in names])
@@ -246,3 +247,53 @@ def test_mutant_synchrony_that_leaks_between_events_fails(monkeypatch):
     monkeypatch.setattr(RR, "Synchrony", Leak)
     with pytest.raises(AssertionError):
         test_synchrony_holds_through_a_breakdown()
+
+
+def test_s3_online_follows_the_lock_like_the_batch():
+    """run_signals builds the lock-following S3 online (each cycle once it ends, against the lock at its start). The
+    batch section_memory with the finished decisions' lock gives the same cycles: the online order adds no
+    look-ahead and loses nothing."""
+    g_of = lambda t: BEAT_F if t < 20.0 else OTHER_F  # noqa: E731
+    cyc_of = lambda t: BEAT_S if t < 20.0 else 1.5 * BEAT_S  # noqa: E731
+    rng = np.random.default_rng(4)
+    kicks = np.concatenate([beat_kicks(0.0, 20.0), np.sort(rng.uniform(20.0, 40.0, 40))])
+    sig = P.run_signals(*synthetic_outputs(kicks, g_of, cycle_of=cyc_of))
+    dt = np.array([d["t"] for d in sig["dec"]])
+
+    def lock_of(t0):
+        i = int(np.searchsorted(dt, t0, side="right")) - 1
+        return sig["dec"][i]["L"] if i >= 0 else None
+    batch = P.section_memory(sig["cycles"], sig["ek"], P.S3_T_HALF, lock_of=lock_of)
+    assert [(x["t"], x["remap"]) for x in batch] == [(x["t"], x["remap"]) for x in sig["s3"]]
+    assert np.allclose([x["rep"] for x in batch], [x["rep"] for x in sig["s3"]], equal_nan=True)
+    assert any(x["remap"] == "off-lock" for x in sig["s3"])
+
+
+def reopen_case():
+    """At 20 s the tracker's cycle moves to 1.5 beats (another family) with g, and the kicks scatter. The lock still
+    holds the beat, so the lock-following S3 skips those cycles (no repPred): no re-open, and the switch comes at the
+    full window's 3.6 s. The raw-period S3 resets on the new cycle and scores the scattered kicks below 0, which
+    would re-open S1 and switch at 1.8 s."""
+    g_of = lambda t: BEAT_F if t < 20.0 else OTHER_F  # noqa: E731
+    cyc_of = lambda t: BEAT_S if t < 20.0 else 1.5 * BEAT_S  # noqa: E731
+    rng = np.random.default_rng(4)
+    kicks = np.concatenate([beat_kicks(0.0, 20.0), np.sort(rng.uniform(20.0, 40.0, 60))])
+    return P.run_signals(*synthetic_outputs(kicks, g_of, cycle_of=cyc_of))
+
+
+def test_reopen_reads_the_lock_following_s3():
+    """Plan 4.5/4.7: S1's re-open reads S3 as S3 runs on the chip, following S1's lock."""
+    sig = reopen_case()
+    raw_after = [x["rep"] for x in sig["s3_raw"] if 20.5 <= x["t"] < 22.0 and np.isfinite(x["rep"])]
+    assert raw_after and max(raw_after) < 0.0, raw_after          # the unlocked S3 would re-open here
+    assert not any(d["reopen"] for d in sig["dec"] if 20.0 <= d["t"] < 23.0)
+    ts = first_switch(sig)
+    assert ts is not None and 20.0 + 3.6 - 0.15 <= ts <= 20.0 + 4.5 + 0.75, ts
+
+
+def test_mutant_reopen_reading_the_unlocked_s3_fails(monkeypatch):
+    """The phase 2 reference before 2026-12-04 read the raw-period (unlocked) S3."""
+    real = P.SectionMemory.step
+    monkeypatch.setattr(P.SectionMemory, "step", lambda self, cycle, L=None: real(self, cycle, None))
+    with pytest.raises(AssertionError):
+        test_reopen_reads_the_lock_following_s3()
