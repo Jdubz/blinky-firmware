@@ -284,15 +284,29 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 
 **Design** (revised in phase 2, §9; `tests/tracker/rhythm_ref.py` is the reference):
 - Today's decision is the memoryless general estimate `g`, one every 100 ms.
-- Decisions with no kick events in the last 2 s are ignored, so the lock holds through breakdowns.
+- Decisions with no kick events in the last 2 s are ignored, so the lock holds through breakdowns. **"In the last 2 s"** means a kick event at most 125 frames before the decision, inclusive (decided 2026-12-04: the chip counted a kick exactly 2 s back, the reference didn't; inclusive matches the presence gate of §4.4, which is also "within 2 s", inclusive). Both sides compare integer frames.
 - **Lock:** a family must hold 60% of a full `T_switch` window (start 4.5 s). Until then, `L` follows `g`.
 - **Switch:** when another family holds 60% of the window and `L`'s family has fallen below 20%. The switch applies at the next cycle boundary, and phase is re-anchored from the fold.
 - Within `L`'s family, `L` tracks `g` at ratio 1 and holds at ×2 and ×4.
+- **The window, exactly** (decided 2026-12-04; `rhythm_ref.Supervisor`, `RhythmSignals::decide`):
+  - It holds the decisions S1 has read in the last `T_switch`. S1 reads a decision (with evidence and a candidate) only if it comes at least 6 frames (96 ms) after the last one it read. At the default `acfPeriodMs` (100 ms) that is every decision. At 50 ms it is every other one.
+  - **Full** once the run of entries it holds has lasted the span − 0.15 s. A run starts at an entry that finds no other entry within the span.
+  - **Shares are integer tests.** A family of n out of N entries holds 60% when 5n ≥ 3N, so exactly 60% counts. The lock's family is below 20% when 5n < N.
+  - **Family boundaries are inclusive and cross-multiplied:** x is within 4% of m·y when |x − m·y| ≤ 0.04·m·y. An exact 4% (integer lags 26 and 25, or 48, 52 and 104 against 25) is in the family. This applies to `same_family`, `fold_to`, ratio-1 tracking and S3's remap.
+  - **Why exact forms:** the old forms put exact ties on different sides in single and double precision. |r − 1| ≤ 0.04 rounded 26/25 below 1.04 in float and above it in double. `0.6f · 45` rounded to 27.000002, so 27 of 45 didn't lock on the chip. The parity tests needed tie exceptions for both; they need none now.
+- **`acfPeriodMs` (fixed 2026-12-04).** S1 silently never locked at some decision spacings. Two causes:
+  - At 3–5 frames (`acfPeriodMs` ≤ 88 ms), the chip's 48 entries spanned 235 frames, less than the 272 a full window needs.
+  - At spacings with no multiple in [271.9, 281.25] frames (15, 18, 19, 22 and 24 frames: `acfPeriodMs` near 240–384 ms, or a load-shed 120–190 ms), the old "full" test needed an entry within 0.15 s of the span's start, which never came. The reference had this too.
+  - **Fix:** the 6-frame read rule bounds the entries in a `T_switch` at 47, so the 48-entry ring holds them all (a `static_assert`). The run rule makes "full" reachable at any spacing. S1 locks within one read decision of 4.35 s at every spacing from 3 to 62 frames: `acfPeriodMs` 50–500, and load shedding's ×2. The default (6 frames) is unchanged.
+- **The window through a re-open (decided 2026-12-04, found on A13).** "The window halves" halves the span the shares are taken over, not the history.
+  - The decisions older than the half span stay in the window and count again when the re-open ends. The chip did this; the reference dropped them, so after a re-open its window refilled from half.
+  - **Why:** the decisions are the same evidence whatever S3 says. With them dropped, how much evidence S1 judged on after a re-open depended on how long the re-open had lasted, and a switch could follow from half the decisions once the re-open was over.
+  - Now a re-open that ends before its halved window turns over leaves the switch where no re-open would put it, 0.8 `T_switch` after the change.
 - **Re-open:** the window halves while `repPred` (S3) has collapsed with kick events present: the last 2 cycles that have ended, of the S3 that follows the lock (§4.7), are below 0. The reference runs S3 online, so each cycle is scored once it ends, against the lock in force at its start. That adds no circularity in time: a cycle's lock comes from decisions before it. One consequence: while the tracker's cycle is outside the lock's family, the lock-following S3 has no `repPred`, so the re-open can't fire there and the switch waits for the full window. Until 2026-12-04 the reference read the raw-period S3 instead, which the chip never had.
 - **Why a share, not a streak:** Davies' rule switches on 3 consecutive consistent frames of 1.5 s. Ours flip family 8–89 times a minute, so a streak never survives `T_switch` and a wrong first lock sticks. The share over the window is the same rule, robust to the flipping.
 - **No vote takeover:** it ping-ponged against the decisions and was mixed on the reviews. A stably wrong lock is flagged by S2, not acted on.
 - **Reported:** `lockSupport`, `switches`.
-- **Cost:** about 24 B plus the window, 45 decisions of 2 B, about 90 B.
+- **Cost:** about 24 B plus the window: 48 entries of a 4 B frame and a 4 B period, 384 B (the earlier "45 decisions of 2 B" was the design estimate, not what was built).
 
 **Test plan:**
 - **L1** (decision sequences, 100 ms apart):
@@ -314,7 +328,20 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - on the 6 flipping tracks: flips per minute and T1, raw vs supervised;
   - on dubstep and dnb-energetic: T1 raw vs supervised vs supervised with the kick-vote re-open.
   - Acceptance for building it on the chip (phase 3): fewer flips on the flipping tracks, T1 lower by no more than 0.02 on any track, and a stated result on the stably wrong ones.
-- **Mutation:** a supervisor that treats ×2 as a different family must fail the alternating test; one that switches mid-cycle must fail the boundary test; one that holds instead of tracking at ratio 1 must fail the tempo-step test; one whose re-open doesn't halve the window must fail the timing test; one without the evidence gate must fail the breakdown test.
+- **L1, the exact boundaries and the window** (2026-12-04; Python reference `test_rhythm_ref.py`, `test_phase2_study.py`; the mirror `test_rhythm_signals_mirror.py`; the chip `tests/unit/test_rhythm_signals.cpp`; the same cases on all three):
+  - evidence: a kick 125 frames back counts, 126 doesn't;
+  - families at exactly 4% (×1, ×2 either way, ×4) are in, a hair past is out, in double and in float;
+  - 27 of 45 entries (exactly 60%) lock, 26 don't;
+  - S1 locks at every decision spacing of 3–62 frames, within one read decision of 4.35 s, and its window reaches back a whole `T_switch`;
+  - a re-open of 1.7 s that then ends switches at the change + 3.6 s, as with no re-open; one of 2.0 s switches during it.
+- **L3:** the xref replays one rule each; the evidence, share and window "rule switches" and the tie exceptions are gone.
+- **Mutation:** a supervisor that treats ×2 as a different family must fail the alternating test; one that switches mid-cycle must fail the boundary test; one that holds instead of tracking at ratio 1 must fail the tempo-step test; one whose re-open doesn't halve the window must fail the timing test; one without the evidence gate must fail the breakdown test. Since 2026-12-04:
+  - an exclusive evidence boundary fails the 125-frame test;
+  - the ratio form of the family test, or an exclusive boundary, fails the 4% test;
+  - a strict or single-precision share fails the 60% test;
+  - the old "full" fails the cadence test at 15 frames;
+  - a window without the 6-frame rule doesn't reach back `T_switch` at 3 frames;
+  - a re-open that drops the older entries switches at 7.6 s, not 8.8 s.
 
 ### 4.6 S2: agreement between hypotheses (Zapata; Holzapfel)
 
@@ -322,7 +349,29 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 - Votes: each ACF source's own best beat lag; the kick-event period (the mode of the inter-event histogram over 8 s, 32 bins of 16 ms); and, since D1 found kicks alone mislead on breakbeats while kicks with snares mislead on trap (§9), a kick-plus-snare-band event period from an un-biased high-band picker beside the kick one. Their agreement or disagreement arbitrates between them.
 - `agree` = votes in the family of **the period in force** ÷ votes with evidence. Today that is the raw decision `g`; once S1 controls the period (4c) it is the lock `L`. Phase 2 reports both: `agree` against `g`, `agree_lock` against `L`.
 - The kick-period vote also feeds S1's stably-wrong rule.
-- **Cost:** about 70 B.
+- **A source's vote, exactly** (2026-12-04):
+  - It is the lag in 20–80 frames, every integer lag below the window's length, where the source's mean-subtracted autocorrelation over its zero-lag value is largest. Equal values go to the shorter lag.
+  - It counts when that value is above 0.05. A silent or constant source (zero-lag energy below 1e-10) has none.
+  - This is what phase 2 measured S2 with (the harness's `--acf-trace` `src*_lag`, now computed this way and printed in full) and what `rhythm_ref.best_beat_lag` defines.
+- **The chip voted something else until 2026-12-04. The chip was wrong, not the reference.**
+  - It voted pass 1's strongest local maximum on pass 1's 2-lag grid, parabolically refined (`srcBestLag_`).
+  - That is a different quantity: it never reads odd lags or the range's edges, and it ranks the refined peaks, not the values.
+  - On techno-minimal-01 its source-0 vote sat outside the study's family on every decision (1.5 beats). On a synthetic 29-frame beat it votes 58 where the largest value is at 29 (`test_mutant_grid_peak_fails`).
+  - Now `AudioTracker::sourceVote` takes the maximum over every lag. It reuses pass 1's even-lag values and reads the odd ones and lag 80 itself, from the same integer ACF tables.
+  - The harness also prints the old rule (`src*_lag_grid`), so the corpus run reports how often it left the definition's family per track.
+- **The event votes, exactly:**
+  - Over the events less than 8 s old: (t − 8 s, t], so an event exactly 500 frames old is out.
+  - Intervals in [100 ms, 1.024 s): one of exactly 64 frames is out.
+  - The modal 16 ms bin; ties go to the shorter bin.
+  - All on integer frames on both sides (`rhythm_ref.ioi_period_frames`). In seconds the 8 s and 1.024 s edges were decided by rounding.
+- **Event rings (decided 2026-12-04).** Each vote reads at most the newest 96 kick events, and the newest 96 high-band events for the merged vote (their union, one per frame). That is 8 s at 12 events a second, 16th notes at 180 BPM. Defined so on both sides: the study applies the same caps.
+  - **Why it mattered:** the chip kept 32 kick and 48 merged events. On techno-minimal-01 (865 kick events in 127 s, 6.8 a second against about 2.1 kicks a second at 127.7 BPM) the kick ring bound on 1234 of 1272 decisions, so the 8 s vote read about 4.7 s.
+  - **The cause is the events, not the ring:** the bass-flux picker fires on the bass notes too (§4.4, §9: the "kick" events are bass events).
+    - The kick ring bound on 6 of 18 tracks: trance-infected (6.3 a second, 843 decisions), techno-minimal-emotion (612) and amapiano (333) besides techno-minimal-01.
+    - The merged ring bound on 9, most on techno-minimal-01 (1225), trance-infected (815), trance-goa (805) and dnb-energetic (654).
+    - (staging 7c17d95's corpus run.)
+  - **Storage:** the rings store frames mod 65536 and drop an event 32768 frames old (8.7 min), so a stored age is never ambiguous; nothing reads an event older than about 6 s. They cost 384 B against the old 320 B (§8).
+  - S3 reads the kick ring too. Its longest cycle (176 frames) at the picker's densest (an event every 3 frames) holds 58, inside the ring.
 
 **Test plan:**
 - **L1:**
@@ -335,8 +384,18 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 - **L2:**
   - A1: `agree` = 1 after lock;
   - A9: `agree` undefined, reported as such (not 0, not 1). Like S1's decisions, agreement needs music: with no kick events in the last 2 s it is nan. On room noise the ACF sources still clear the 0.05 floor and the decision stays valid, so the reference read 0–0.7 on A9 until this test (fixed 2026-12-04 in `phase2_study.run_signals`). The chip's `agree` needs the same gate (a port step, not done).
-- **L3:** per-source best lags and `agree` identical to the reference on the 11 tracks.
-- **Mutation:** counting ×2 as disagreement fails the family test (`FAMILY` = (1,)); agreement without the music gate fails the no-events test.
+- **L1 (2026-12-04):**
+  - `best_beat_lag` on odd, even and edge-of-range cases; the old grid rule fails them;
+  - the vote's boundaries: an event exactly 500 frames old is out, 499 in; an interval of exactly 64 frames is out, 63 in;
+  - the ring edge: 97 events in 494 frames vote 7 from the newest 96 and 9 from all 97; the unbounded and 32-event variants fail;
+  - each on the reference, the mirror and the chip.
+- **L3:** per-source best lags and `agree` identical to the reference on the 11 tracks. Since 2026-12-04 this is asserted on every scenario and corpus track (`rhythm_xref.source_votes_vs_study`, every decision, every source):
+  - **What must match:** the same vote or no vote, the same lag, and values within tol.
+  - **tol** = 2e-5 + the bound the chip's Q24 samples put on its value, 2⁻²³ (1 + |r|) Σ|x| / C[0]. The harness prints it per source (`src*_rtol`). It reaches 1e-4 and more on a quiet source: synthetic A8's hats at the device level differed by 2e-4 at the same lag.
+  - **Precision ties:** two lags equal within 2 tol are a precision tie, recognised from the study's own runner-up (`src*_lag2`), and so is a value within tol of the 0.05 floor. These are counted and listed. They are not boundary ties: the definition has none left.
+  - `agree` is exact: integer-frame votes and the cross-multiplied family test leave nothing for the two precisions to decide.
+  - On A1, A6, A12 and A13, source 0's snapshot gives `best_beat_lag`, and the study and the chip both equal it.
+- **Mutation:** counting ×2 as disagreement fails the family test (`FAMILY` = (1,)); agreement without the music gate fails the no-events test. Since 2026-12-04, source votes snapped to pass 1's even grid fail the source-vote parity (`s2_src_even_lags`).
 - **L5:** AUROC and per-track signs for T1. Expectation from Holzapfel: low agreement predicts failure better than high agreement predicts success, so the low-quartile ratio is the headline.
 ### 4.7 S3: kick repetition tracker as section memory (owner's idea; IDyOM STM)
 
@@ -348,6 +407,12 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - a silence longer than 30 s (likely a new track): reset;
   - a novelty event (S4): partial reset ×0.25.
 - **Silences of 2–30 s freeze the counts.**
+- **The silence clock runs on every cycle, on or off the lock** (decided 2026-12-04; a design gap, fixed on both sides).
+  - **The gap:** a cycle outside the lock's family is skipped (nothing scored, learned or remapped), and until 2026-12-04 it skipped the silence clock too.
+  - In silence S1 holds the lock (no evidence) while the ACF decides ×2 and ×3 periods, so the tracker's cycles wander off the lock exactly when the clock should run. A new track arriving after more than 30 s of silence then kept the old track's counts.
+  - **The intent:** "a silence longer than 30 s (likely a new track): reset" is about time without kicks, not about the lock.
+  - **The rule now:** every cycle that ends while S3 is active advances the clock. An off-lock cycle counts as hit if a kick lies in its own bins' window (from half a bin before its start to half a bin before its end, at its own bin count), and as silent otherwise. 30 s more after the 2 s freeze resets the counts, as on the lock.
+  - Unchanged: before S3's first cycle, or while it is off because the cycles are too long for its bins, there are no counts to reset and the clock waits (`Repetition.silence`, `RhythmSignals::silenceStep`).
 - **One-bin jitter snaps to the established bin** (added with 4g): kick events sit on 16 ms frame times while cycle starts are fractional, so a kick near a bin edge alternates between neighbours and would split into two bins at about 50% each. A hit moves to a neighbour that isn't hit, expects a hit (p > 0.5) and expects it more. This is the scoring's ±1-bin tolerance applied to learning. A pattern that moves two or more bins still migrates.
 - **Output:**
   - `repPred` = 1 − IC/IC₀ per cycle, with a ±1-bin tolerance and missed expected hits counted;
@@ -362,6 +427,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - remap: a beat-cycle pattern remapped to a bar gives the same `repPred` on the next bar as a bar tracker that saw the same history;
   - cross-family reset: counts at prior after a ×3/2 switch;
   - a silence over 30 s resets; 2–30 s freezes;
+  - the same with the tracker's cycles off the lock (2026-12-04): 35 s of silence while the cycles run at 1.5 beats resets (the counts are empty when the kicks return), 20 s keeps them; reference (`SectionMemory`), mirror and chip;
   - fills: one different bar in 8 lowers `repPred` for that bar only, with no reset.
 - **L1 regression:** phase 0 re-run on the labels with the revised design (the count ceiling) reproduces the no-forgetting run without the ceiling within 0.01 per class, the cross-check that "build up" ≈ "no forgetting" on this music. It needs corpus main. At one count per bar the ceiling is reached only after 200 bars, so on the reviews the two are nearly identical, while a ceiling of 20 (the must-fail case) is not (kick 0.711 vs 0.758). §9's phase 0 column itself predates the cycle-edge fix and is provisional.
 - **L2:**
@@ -402,7 +468,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - `repPred` on detected kick events vs on the human kicks per track: how close the chip gets to the music's ceiling;
   - T3 predicted from S3's bins vs from the PLP fold;
   - AUROC and per-track signs; and against `plpMeanReliability_`, which it must beat.
-- **Mutation:** the per-cycle freeze, and a variant without the ±1-bin tolerance, must each fail at least one test.
+- **Mutation:** the per-cycle freeze, and a variant without the ±1-bin tolerance, must each fail at least one test. Since 2026-12-04, off-lock cycles that skip the silence clock fail the off-lock silence test.
 
 ### 4.8 S5: phase synchrony (new; Large & Jones 1999, B-Keeper)
 
@@ -1073,6 +1139,14 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
   - The ESP32-S3's worst single frame (`rsMaxUs`) read 282 µs while idle.
 - No action yet (coordinator, 2026-12-04). The nRF52840's worst frame under music is recorded by blinky_time's hardware checks since blinky_time#566.
 
+**The 2026-12-04 parity fixes** (§4.5–§4.7). Measured as `sizeof(RhythmSignals)` on the host, whose layout gives the nRF52840's 1412 B:
+- **RAM: 1412 → 1480 B, +68 B** (about one LED of the ~420).
+  - Event rings: 2 × 96 uint16 frames, 388 B with their counts, against 336 B for the old 32 + 48 uint32 rings.
+  - Plus the last kick's and last frame's full frames and S1's run start, 12 B.
+  - Why 96, not the 8 s at the picker's ceiling (one event per 3 frames: 167 per ring, 668 B): no corpus track averages over 6.8 kick events a second, 12 a second is 16th notes at 180 BPM, and past it the vote reads the newest 96 by definition on both sides.
+- **CPU, derived, not measured (L6 measures it):**
+  - **S2's source votes** read about 31 more ACF lags per source per decision (the odd lags and lag 80; pass 1 already reads the even ones). That is about 93 table reads with a soft-float double each, roughly 0.2–0.4 ms in the decision's snapshot frame, every 100 ms (about 0.05 ms a frame on average). It is not in `rsUs`: the reads are in the tracker's ACF stage, gated on the signals being on.
+  - **The event votes** walk up to 192 events twice per decision instead of 80 once: a few µs.
 **New candidates from the pattern-recognition research** (research §4.1; *derived* estimates, not measured):
 
 | Item | RAM | CPU |
@@ -1395,6 +1469,8 @@ No gate regresses. Phase excess and lock rise slightly, and `repS` and kick reca
 
 ### Phase 3 and the post-review re-run (2026-12-03)
 
+**Provisional: the firmware `agree`, `lockSupport` and lock (T1) rows predate the 2026-12-04 parity fixes (below, "Changed 2026-12-04: the parity fixes"). Re-measure before using them.**
+
 After 4g merged and two code reviews were fixed, every study was re-run. The S3 fixes were the cycle edges (a kick just before the next start was credited to the wrong cycle) and the period families (a centroid, so ×2 steps don't chain and tempo jitter doesn't split).
 
 **Phase 0, corrected binning:** kick `repPred` is 0.58 against 0.50 for snares at 8 s, and 0.73 against 0.71 with no forgetting. Kicks are ahead on 7 of 11 tracks. The conclusion holds: kicks repeat slightly more, by genre.
@@ -1415,6 +1491,8 @@ After 4g merged and two code reviews were fixed, every study was re-run. The S3 
 - **What it says:** the chip now carries the two best "is the pattern about to be wrong?" flags, peakiness and `repPred`, both at or near the bar. They are candidates for 4a, the LED gate on Q. S1 is still not ready to take the period.
 
 ### 4a: the trust Q and the beat gate (2026-12-03)
+
+**Provisional: re-measure with the rest (2026-12-04).** The Q maps read firmware `repPred` and peakiness. The parity fixes change `repPred` only after 30 s of silence with the cycles off the lock (none expected on the reviews), but the full re-measure replaces these numbers.
 
 **Offline** (`trust_study.py`; maps fitted leaving one track out):
 
@@ -1476,6 +1554,8 @@ Fire (0.5): Q opens on 228 (nRF) and 141 (S3) of about 2,400 beats, against abou
 **4a next:** parked with the LEDs (owner, 2026-12-03); `beatgatetrust` stays off. If it returns: Q's inputs must be scale-free (peakiness against the track's own range, as the verifier normalizes) or fitted per platform, judged on both chips.
 
 ### Fixed 2026-12-03: the high-band picker
+
+**Provisional: the `agree` tables below predate the 2026-12-04 parity fixes (source votes, event rings, boundaries). The event F numbers move a little too: the study's presence gate now counts an event exactly 2 s after an onset (it dropped about 1 in 100 of those). Re-measure.**
 
 **The chip's high-band events never fired.** `RhythmSignals` picked `getHighFlux()` (2–8 kHz flux per bin, peaks 0.003–0.02 on the reviews) at the kick delta, 0.02. So S2's kick + high-band vote (4.6) was kicks only on the chip, and the firmware `agree` above was measured without it.
 
@@ -1579,6 +1659,22 @@ Both are reported-only fields, matched to the reference as it was corrected the 
 - **`agree`, `agree_lock` (`agr`, `agl`) are undefined without kick events in the last 2 s**, the gate S1's decisions already use. On room noise (synthetic A9) the ACF still decides a period and its source votes clear the 0.05 floor, so the chip reported about 0.3 there; plan 4.6 expects undefined. Found by the firmware L2 test (`test_rhythm_signals_l2.py`).
 - **S1's re-open reads the last two ended cycles, and both must be scored.** The chip read the last two scored cycles however far back, so a collapse from before a breakdown or an off-lock stretch could halve the window after it. It never read a cycle still running (no look-ahead).
 - **The firmware `agree` / `agree_lock` / `lockSupport` numbers above predate both changes.** On the 8 corpus tracks checked offline, the gate changes `agree` on 1–31% of decisions. The re-open rule changes the lock on amapiano, breakbeat-drive, dnb-energetic, dubstep and garage. Re-measure before using them.
+
+### Changed 2026-12-04: the parity fixes (reported-only signals; §4.5–§4.7)
+
+Seven disagreements between the chip and the Python references, each decided once in §4.5–§4.7 and implemented the same on both sides. Each has a known-answer test on the reference, the mirror and the chip, and a wrong variant that must fail. The parity tests carry no tie exceptions now; the source votes' float-vs-double precision ties are counted and listed (§4.6 L3).
+
+| # | Change | Side that was wrong | Earlier numbers it affects (all provisional until the re-measure) |
+|---|---|---|---|
+| 1 | S2's source votes are each source's best beat lag over every lag 20–80 | **the chip** (pass 1's grid peak) | every firmware `agree` / `agree_lock` (phase 3 table; the high-band fix's firmware rows; the 8-track check above) |
+| 2 | Event votes over the newest 96 kick and 96 high-band events, on integer frames | the chip's 32/48 rings bound on 6 and 9 of 18 tracks; the study unbounded | firmware `agree` on techno-minimal-01, trance-infected, techno-minimal-emotion, amapiano, trance-goa, dnb-energetic and the rest the rings bound; the study's S2 rows only where 8 s held over 96 events |
+| 3 | Evidence: a kick at most 125 frames back, inclusive | **the reference** (strict < 2 s, in seconds) | phase 2's S1 table (T1 S1, switches) and S2 rows: decisions exactly 2 s after a kick |
+| 4 | A re-open halves the span read, keeps the older entries | **the reference** (dropped them) | phase 2's S1 table, where a re-open ended before a switch |
+| 5 | Boundaries: families inclusive and cross-multiplied, shares as integer tests, the 8 s window and the 64-frame interval on integer frames | both (each side's arithmetic decided exact ties its own way) | S1 on both sides where an exact 4% or 60% occurred; S2 where a vote sat on a boundary (the xref listed 0–2 per track) |
+| 6 | S1 reads at most one decision per 96 ms; "full" by the run's length | both (the chip's 48 entries at ≤ 88 ms; both sides' "full" at spacings of 15, 18, 19, 22, 24 frames) | nothing at the default 100 ms except where evidence gaps sat at the window's start: S1 rows on both sides (firmware lock T1, `lockSupport`; phase 2's S1 table) |
+| 7 | S3's silence clock runs on off-lock cycles | both (a design gap) | `repPred` after over 30 s of silence with the cycles off the lock (not expected on the reviews); the 4a Q maps read `repPred` |
+
+Also the study's presence gate (§4.4) now compares integer frames. An event exactly 125 frames after an onset counts, as on the chip; in seconds the gate dropped it for about 1 in 100 onset frames. This touches phase 2's kick- and high-event scores, the δ fits, and snare stage A's baseline by at most a few events per track.
 
 ## 10. Open questions
 

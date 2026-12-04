@@ -38,17 +38,29 @@ public:
     static constexpr int PRESENCE_AVG = 12;
     static constexpr int PRESENCE_MIN_GAP = 2;
     static constexpr uint32_t PRESENCE_FRAMES = 125;   // events count within 2 s after an un-biased onset
-    static constexpr uint32_t EVIDENCE_FRAMES = 125;   // S1: kick events in the last 2 s
-    static constexpr int KICK_RING = 32;         // kick events kept (8 s at up to 4 a second)
-    static constexpr int MERGED_RING = 48;       // kick + high-band events kept (8 s at up to 6 a second)
-    static constexpr float IOI_WINDOW = 8.0f * FPS;
+    static constexpr uint32_t EVIDENCE_FRAMES = 125;   // S1 and S2: a kick event at most 2 s (125 frames) back
+    // Kick and high-band events kept, each ring the newest EVENT_RING (plan 4.6, 8): 8 s at 12 a second (16th notes
+    // at 180 BPM). The busiest corpus track averages 6.8 kick events a second (techno-minimal-01: bass notes fire
+    // them too), where the old 32-event ring bound on 97% of its decisions. Past 12 a second the votes read the
+    // newest 96 events, defined so on both sides (rhythm_ref.EVENT_RING). Frames are stored mod 65536: an event is
+    // dropped once EVENT_KEEP frames old (nothing reads one older than about 6 s), so a stored age is never ambiguous.
+    static constexpr int EVENT_RING = 96;
+    static constexpr uint32_t EVENT_KEEP = 32768;
+    static constexpr float IOI_WINDOW = 8.0f * FPS;   // the votes' window: events less than 8 s (500 frames) old
     static constexpr float IOI_MIN = 0.10f * FPS, IOI_MAX = 1.024f * FPS, IOI_BIN = 0.016f * FPS;
     static constexpr int IOI_BINS = 58;
     static constexpr int IOI_MIN_COUNT = 4;
     static constexpr float FAMILY_TOL = 0.04f;
     static constexpr float T_SWITCH = 4.5f * FPS;      // S1 window (frames)
-    static constexpr int SUP_WIN = 48;                 // S1 window entries (4.8 s of 100 ms decisions)
-    static constexpr float LOCK_SHARE = 0.6f, LOCK_LOSE = 0.2f;
+    static constexpr float FULL_TOL = 0.15f * FPS;     // S1: the window is full once its run spans T_switch - 0.15 s
+    // S1 reads at most one decision per S1_MIN_GAP frames (96 ms), so the 48-entry window holds every decision of the
+    // last T_switch at any acfPeriodMs (50-500 ms; at 50 ms it reads every other decision). Plan 4.5.
+    static constexpr int S1_MIN_GAP = 6;
+    static constexpr int SUP_WIN = 48;                 // S1 window entries
+    static_assert((SUP_WIN - 1) * S1_MIN_GAP > T_SWITCH, "S1's window must hold every entry of the last T_switch");
+    // Shares as exact integer tests (plan 4.5): a family holds LOCK_SHARE (3/5) when 5 x count >= 3 x n, and the
+    // lock's family is below LOCK_LOSE (1/5) when 5 x count < n. (0.6f * n rounded above 3k for some n = 5k.)
+    static constexpr int SHARE_NUM = 3, LOSE_NUM = 1, SHARE_DEN = 5;
     static constexpr float SUPPORT_TAU = 8.0f * FPS;   // lockSupport: exponential average, 8 s
     static constexpr float BIN_FRAMES = 2.0f;                 // S3: bin width (frames, 32 ms)
     static constexpr int MAX_BINS = 88;                // S3: cycles up to 2.8 s (a 4-beat bar from 86 BPM)
@@ -82,7 +94,7 @@ public:
     bool hasTrust() const { return haveTrust_; }
     uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
-    uint32_t lastKickFrame() const { return kickCount_ ? kicks_[(kickHead_ + KICK_RING - 1) % KICK_RING] : 0; }
+    uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
     uint32_t kickEvents() const { return kickTotal_; }
     uint32_t highEvents() const { return highTotal_; }   // traced, so L3 parity checks the high-band picker itself
 
@@ -95,12 +107,22 @@ public:
         const bool present = havePresence_ && frame - lastPresence_ <= PRESENCE_FRAMES;
         const bool kick = kickPick_.step(bassFlux, KICK_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) && present;
         const bool high = highPick_.step(highFlux, HIGH_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) && present;
+        // Drop events EVENT_KEEP frames old (all of them after a jump that long), so every stored age is < 65536.
+        if (haveFrame_ && frame - lastFrame_ >= EVENT_KEEP) kicks_.count = highs_.count = 0;
+        kicks_.prune(frame);
+        highs_.prune(frame);
+        lastFrame_ = frame;
+        haveFrame_ = true;
         if (kick) {
-            push(kicks_, KICK_RING, kickHead_, kickCount_, frame);
+            kicks_.push(frame);
+            lastKick_ = frame;
+            haveKick_ = true;
             kickTotal_++;
         }
-        if (high) highTotal_++;
-        if (kick || high) push(merged_, MERGED_RING, mergedHead_, mergedCount_, frame);  // one entry per frame
+        if (high) {
+            highs_.push(frame);
+            highTotal_++;
+        }
         // Q falls to its target at once and rises toward it with a 2 s time constant.
         if (haveTarget_) {
             if (!haveTrust_ || trustTarget_ <= trust_) trust_ = trustTarget_;
@@ -109,14 +131,17 @@ public:
         }
     }
 
-    // g: today's period (frames; <= 0 = no candidate). srcLag/srcStr: each source's best beat lag from pass 1.
+    // g: today's period (frames; <= 0 = no candidate). srcLag/srcStr: each ACF source's best beat lag, the lag in
+    // 20-80 frames (every one) where its normalized autocorrelation is largest, and that value (plan 4.6;
+    // AudioTracker::acfSnapshot).
     void onDecision(uint32_t frame, float g, const int srcLag[3], const float srcStr[3]) {
-        const bool evidence = kickCount_ && frame - lastKickFrame() <= EVIDENCE_FRAMES;
+        // A kick event at most 2 s back, inclusive (plan 4.5): age <= 125 frames.
+        const bool evidence = haveKick_ && frame - lastKick_ <= EVIDENCE_FRAMES;
         float votes[5];
         int nv = 0;
         for (int s = 0; s < 3; s++) votes[nv++] = (srcStr[s] > 0.05f && srcLag[s] > 0) ? (float)srcLag[s] : 0.0f;
-        votes[nv++] = ioiPeriod(kicks_, KICK_RING, kickHead_, kickCount_, frame);
-        votes[nv++] = ioiPeriod(merged_, MERGED_RING, mergedHead_, mergedCount_, frame);
+        votes[nv++] = ioiPeriod(kicks_, nullptr, frame);
+        votes[nv++] = ioiPeriod(kicks_, &highs_, frame);
         const bool reopen = evidence && recentReps_ == NOVELTY_CYCLES && recentMax_ < 0.0f;
         decide(frame, g, reopen, evidence);
         // Like S1's decisions, agreement needs music: without kick events in the last 2 s it is undefined. On room
@@ -135,7 +160,7 @@ public:
             switches_++;
         }
         if (havePrev_) {
-            scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_);
+            scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_, frame);
             // S1's re-open reads the last two ENDED cycles, both scored (phase2_study.completed_reps): an unscored
             // cycle (off the lock, frozen, too long) ends the run, so a collapse from before a breakdown can't
             // re-open the lock after it.
@@ -162,14 +187,19 @@ public:
         updateTrustTarget();
     }
 
+    // Families (R5, plan 4.5): x within FAMILY_TOL of m * y means |x - m y| <= FAMILY_TOL * m y, inclusive. In this
+    // cross-multiplied form an exact 4% (integer lags 26 and 25, 52 and 25) is exact in single and double precision
+    // alike, so the chip and the references put it on the same side (|r - 1| <= 0.04 didn't: 26/25 rounds below 1.04 in
+    // float and above it in double).
+    static bool within(float x, float y) { return fabsf(x - y) <= FAMILY_TOL * y; }
     static bool sameFamily(float a, float b) {
         if (!(a > 0.0f && b > 0.0f)) return false;
-        const float r = a > b ? a / b : b / a;
-        return fabsf(r - 1.0f) <= FAMILY_TOL || fabsf(r / 2.0f - 1.0f) <= FAMILY_TOL || fabsf(r / 4.0f - 1.0f) <= FAMILY_TOL;
+        const float hi = a > b ? a : b, lo = a > b ? b : a;
+        return within(hi, lo) || within(hi, 2.0f * lo) || within(hi, 4.0f * lo);
     }
     static bool ratioOne(float a, float b) {
-        const float r = a > b ? a / b : b / a;
-        return fabsf(r - 1.0f) <= FAMILY_TOL;
+        const float hi = a > b ? a : b, lo = a > b ? b : a;
+        return within(hi, lo);
     }
 
 private:
@@ -203,41 +233,94 @@ private:
         }
     };
 
-    static void push(uint32_t* ring, int size, int& head, int& count, uint32_t frame) {
-        if (count && ring[(head + size - 1) % size] == frame) return;
-        ring[head] = frame;
-        head = (head + 1) % size;
-        if (count < size) count++;
-    }
+    // The newest EVENT_RING event frames, mod 65536 (EVENT_KEEP keeps every stored age below that).
+    struct EventRing {
+        uint16_t f[EVENT_RING] = {0};
+        uint8_t head = 0;          // next write
+        uint8_t count = 0;
+        // The age (frames) of the k-th newest event (k = 0: the newest) at `now`.
+        uint16_t age(int k, uint32_t now) const {
+            return (uint16_t)((uint16_t)now - f[(head + EVENT_RING - 1 - k) % EVENT_RING]);
+        }
+        void push(uint32_t frame) {
+            f[head] = (uint16_t)frame;
+            head = (uint8_t)((head + 1) % EVENT_RING);
+            if (count < EVENT_RING) count++;
+        }
+        void prune(uint32_t now) {
+            while (count && age(count - 1, now) >= EVENT_KEEP) count--;
+        }
+    };
+    static_assert(EVENT_RING <= 255, "EventRing counts in uint8_t");
 
-    // Mode of consecutive inter-event intervals within the last IOI_WINDOW frames (of the ring's events), refined
-    // by the mean of the intervals in the modal bin; 0 without IOI_MIN_COUNT intervals.
-    static float ioiPeriod(const uint32_t* ring, int size, int head, int count, uint32_t now) {
+    // Walks the events of ring a, or of a and b merged (one event per frame), that are less than IOI_WINDOW old at
+    // `now`, oldest first, as ages.
+    struct WindowWalk {
+        const EventRing* a;
+        const EventRing* b;
+        uint32_t now;
+        int ka, kb;                // the next index of each ring (counting back from its newest), -1 = done
+        WindowWalk(const EventRing* a_, const EventRing* b_, uint32_t now_) : a(a_), b(b_), now(now_) {
+            ka = start(a);
+            kb = start(b);
+        }
+        int start(const EventRing* r) const {
+            if (!r) return -1;
+            int k = r->count - 1;
+            // (t - 8 s, t]: an event exactly 500 frames old is out
+            while (k >= 0 && !((float)r->age(k, now) < IOI_WINDOW)) k--;
+            return k;
+        }
+        bool next(int& ageOut) {
+            if (ka < 0 && kb < 0) return false;
+            const int x = ka >= 0 ? a->age(ka, now) : -1, y = kb >= 0 ? b->age(kb, now) : -1;
+            // The older first; equal ages are one frame: one event.
+            if (x >= y) {
+                ageOut = x;
+                ka--;
+                if (y == x) kb--;
+            } else {
+                ageOut = y;
+                kb--;
+            }
+            return true;
+        }
+    };
+
+    // Mode of consecutive inter-event intervals among the events less than IOI_WINDOW old (ring a, or a and b
+    // merged), refined by the mean of the intervals in the modal bin (ties: the shortest bin); 0 without
+    // IOI_MIN_COUNT intervals. An interval of exactly IOI_MAX (64 frames) is out. Two walks, no per-interval storage.
+    static float ioiPeriod(const EventRing& a, const EventRing* b, uint32_t now) {
         uint8_t counts[IOI_BINS] = {0};
-        float d[MERGED_RING];
-        uint8_t bins[MERGED_RING];
-        int nd = 0, m = 0;
-        uint32_t prev = 0;
-        for (int k = count - 1; k >= 0; k--) {             // oldest first, inside the window
-            const uint32_t e = ring[(head + size - 1 - k) % size];
-            if (!((float)(now - e) < IOI_WINDOW)) continue;   // unsigned age: right across the counter's wrap
-            if (m++ == 0) { prev = e; continue; }
-            const float di = (float)(e - prev);
-            prev = e;
-            if (di < IOI_MIN || di >= IOI_MAX) continue;
-            const int b = (int)((di - IOI_MIN) / IOI_BIN);
-            if (b < 0 || b >= IOI_BINS) continue;
-            d[nd] = di;
-            bins[nd++] = (uint8_t)b;
-            counts[b]++;
+        int nd = 0, m = 0, prev = 0, age = 0;
+        WindowWalk w(&a, b, now);
+        while (w.next(age)) {
+            if (m++ > 0) {
+                const int b0 = ioiBin(prev - age);
+                if (b0 >= 0) { counts[b0]++; nd++; }
+            }
+            prev = age;
         }
         if (m < IOI_MIN_COUNT + 1 || nd < IOI_MIN_COUNT) return 0.0f;
         int top = 0;
-        for (int b = 1; b < IOI_BINS; b++) if (counts[b] > counts[top]) top = b;
+        for (int i = 1; i < IOI_BINS; i++) if (counts[i] > counts[top]) top = i;
         float s = 0.0f;
         int c = 0;
-        for (int i = 0; i < nd; i++) if (bins[i] == top) s += d[i], c++;
+        m = 0;
+        WindowWalk w2(&a, b, now);
+        while (w2.next(age)) {
+            if (m++ > 0 && ioiBin(prev - age) == top) { s += (float)(prev - age); c++; }
+            prev = age;
+        }
         return s / c;
+    }
+
+    // The histogram bin of an interval of `d` frames, or -1 outside [IOI_MIN, IOI_MAX).
+    static int ioiBin(int d) {
+        const float di = (float)d;
+        if (di < IOI_MIN || di >= IOI_MAX) return -1;
+        const int b = (int)((di - IOI_MIN) / IOI_BIN);
+        return b < IOI_BINS ? b : -1;
     }
 
     // Share of the votes with evidence in P's family into `out`; false (out untouched) with no P or no evidence.
@@ -255,9 +338,15 @@ private:
     }
 
     // --- S1 ---
+    // Plan 4.5. The window is the decisions S1 read in the last T_switch, kept whole; a re-open halves the span the
+    // shares are taken over, and the older entries count again once it ends (a view, not a deletion). It is full once
+    // the run of entries it holds has lasted span - 0.15 s; a run starts at an entry that finds no other in the span.
     void decide(uint32_t frame, float g, bool reopen, bool evidence) {
         const float span = reopen ? T_SWITCH / 2.0f : T_SWITCH;
         if (!(g > 0.0f) || !evidence) return;
+        const int newest = (winHead_ + SUP_WIN - 1) % SUP_WIN;
+        if (winCount_ && frame - winFrame_[newest] < (uint32_t)S1_MIN_GAP) return;   // at most one per 96 ms
+        if (!winCount_ || !((float)(frame - winFrame_[newest]) <= span)) runStart_ = frame;
         winFrame_[winHead_] = frame;
         winG_[winHead_] = g;
         winHead_ = (winHead_ + 1) % SUP_WIN;
@@ -265,21 +354,16 @@ private:
         // the entries within the span, oldest first
         float gs[SUP_WIN];
         int n = 0;
-        uint32_t oldest = 0;   // age of the oldest entry in the span
         for (int k = winCount_ - 1; k >= 0; k--) {
             const int i = (winHead_ + SUP_WIN - 1 - k) % SUP_WIN;
-            const uint32_t age = frame - winFrame_[i];
-            if ((float)age <= span) {
-                if (n == 0) oldest = age;
-                gs[n++] = winG_[i];
-            }
+            if ((float)(frame - winFrame_[i]) <= span) gs[n++] = winG_[i];
         }
-        const bool full = (float)oldest >= span - 0.15f * FPS;
+        const bool full = (float)(frame - runStart_) >= span - FULL_TOL;
         if (!locked_) {
             L_ = g;
             float rep, cent;
             int top = topFamily(gs, n, rep, cent);
-            if (full && top >= LOCK_SHARE * n) {
+            if (full && top * SHARE_DEN >= SHARE_NUM * n) {
                 L_ = foldTo(g, cent) > 0.0f ? g : rep;
                 locked_ = true;
                 lastSupportFrame_ = frame;
@@ -299,18 +383,20 @@ private:
             const int top = topFamily(gs, n, rep, cent);
             int mine = 0;
             for (int i = 0; i < n; i++) if (foldTo(gs[i], L_) > 0.0f) mine++;
-            if (!(foldTo(L_, cent) > 0.0f) && top >= LOCK_SHARE * n && mine < LOCK_LOSE * n) pending_ = rep;
+            if (!(foldTo(L_, cent) > 0.0f) && top * SHARE_DEN >= SHARE_NUM * n && mine * SHARE_DEN < LOSE_NUM * n)
+                pending_ = rep;
         }
     }
 
-    // g moved by x1, x2 or x4 (either way) to the value nearest c, if within FAMILY_TOL of c; else 0.
+    // g moved by x1, x2 or x4 (either way) to the value nearest c, if within FAMILY_TOL of c (within(), inclusive);
+    // else 0.
     static float foldTo(float g, float c) {
         const float fs[5] = {1.0f, 2.0f, 0.5f, 4.0f, 0.25f};
         float best = 0.0f, bestErr = 1e30f;
         for (int i = 0; i < 5; i++) {
             const float v = g * fs[i];
-            const float err = fabsf(v / c - 1.0f);
-            if (err <= FAMILY_TOL && err < bestErr) { best = v; bestErr = err; }
+            const float err = fabsf(v - c);
+            if (within(v, c) && err < bestErr) { best = v; bestErr = err; }
         }
         return best;
     }
@@ -358,11 +444,10 @@ private:
 
     // Exact remap within a period family (counts keep their evidence per second); false = reset needed.
     bool s3Remap(float periodF) {
-        const float r = periodF / cycle_;
         const float ks[5] = {1.0f, 2.0f, 4.0f, 0.5f, 0.25f};
         float m = 0.0f;
         int ki = 0;
-        while (ki < 5 && fabsf(r / ks[ki] - 1.0f) > FAMILY_TOL) ki++;
+        while (ki < 5 && !within(periodF, ks[ki] * cycle_)) ki++;
         if (ki < 5) m = ks[ki];
         if (m == 1.0f) { cycle_ = periodF; return true; }
         if (m == 0.0f) return false;
@@ -391,9 +476,43 @@ private:
         return true;
     }
 
-    void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart) {
+    // The kick (frame, from the ring's age at `now`) relative to a cycle start (startFrame - back): an integer
+    // difference first, then the fractional start.
+    float kickRel(int k, uint32_t now, uint32_t startFrame, float back) const {
+        const uint32_t e = now - kicks_.age(k, now);
+        return (float)(int32_t)(e - startFrame) + back;
+    }
+
+    // Any kick in a cycle of nb bins: from half a bin before its start to half a bin before its end.
+    bool anyKick(uint32_t startFrame, float back, float periodF, int nb, uint32_t now) const {
+        const float half = periodF / nb * 0.5f;
+        for (int k = 0; k < kicks_.count; k++) {
+            const float rel = kickRel(k, now, startFrame, back);
+            if (!(rel < -half || rel >= periodF - half)) return true;
+        }
+        return false;
+    }
+
+    // S3's silence clock (plan 4.7): no kick for FREEZE (2 s) freezes the counts, FREEZE_MAX (30 s) more resets them.
+    // Every cycle that ends while S3 is active advances it, scored or off the lock. Returns true while frozen.
+    bool silenceStep(bool any, float periodF) {
+        if (any) { quiet_ = 0.0f; frozen_ = 0.0f; }
+        else quiet_ += periodF;
+        if (!(quiet_ >= FREEZE)) return false;
+        frozen_ += periodF;
+        if (frozen_ >= FREEZE_MAX) s3Reset();
+        return true;
+    }
+
+    void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint32_t now) {
         haveRep_ = false;   // until this cycle is scored: a skipped cycle reports no value, not the last one
-        if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) return;   // off the lock: skip, don't reset
+        if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) {
+            // Off the lock: nothing scored, learned, remapped or reset by the period; but the silence clock runs, over
+            // the cycle's own bins, so a new track arriving after 30 s of silence resets S3 even while the tracker's
+            // cycles wander off the lock (they do in silence, where the ACF decides x2 and x3 periods). Plan 4.7.
+            if (s3Active_) silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
+            return;
+        }
         if (!s3Active_) {
             nb_ = nBins(periodF);
             if (nb_ > MAX_BINS) { s3SkippedLong_++; return; }
@@ -410,11 +529,10 @@ private:
         }
         bool hits[MAX_BINS] = {false};
         bool any = false;
-        for (int k = 0; k < kickCount_; k++) {
-            // The kick's time in the cycle: an integer difference first, then the fractional start.
+        for (int k = 0; k < kicks_.count; k++) {
             // The cycle collects from half a bin before its start to half a bin before its end: a kick just before
             // the next start is the next cycle's bin 0 (repetition.py cycle_hits).
-            const float rel = (float)(int32_t)(kicks_[(kickHead_ + KICK_RING - 1 - k) % KICK_RING] - startFrame) + back;
+            const float rel = kickRel(k, now, startFrame, back);
             const float half = periodF / nb_ * 0.5f;
             if (rel < -half || rel >= periodF - half) continue;
             int b = (int)lroundf(rel / periodF * nb_);
@@ -423,18 +541,11 @@ private:
             hits[b] = true;
             any = true;
         }
-        // freeze / reset on silence
-        if (any) { quiet_ = 0.0f; frozen_ = 0.0f; }
-        else quiet_ += periodF;
         repN_ = 0.0f;
         for (int i = 0; i < nb_; i++) repN_ += (alpha_[i] + beta_[i]) / 256.0f;
         repN_ /= nb_;
         haveRepN_ = true;
-        if (quiet_ >= FREEZE) {
-            frozen_ += periodF;
-            if (frozen_ >= FREEZE_MAX) s3Reset();
-            return;
-        }
+        if (silenceStep(any, periodF)) return;   // freeze / reset on silence
         uint32_t sumA = 0, sumAll = 0;
         for (int i = 0; i < nb_; i++) { sumA += alpha_[i]; sumAll += alpha_[i] + beta_[i]; }
         if (sumAll > 0 && any) {
@@ -527,13 +638,15 @@ private:
     Picker<8> kickPick_, highPick_;   // need PRE_AVG + 1 = 7
     uint32_t lastPresence_ = 0;
     bool havePresence_ = false;
-    uint32_t kicks_[KICK_RING] = {0}, merged_[MERGED_RING] = {0};
-    int kickHead_ = 0, kickCount_ = 0, mergedHead_ = 0, mergedCount_ = 0;
+    EventRing kicks_, highs_;
+    uint32_t lastKick_ = 0, lastFrame_ = 0;   // full frames: S1's evidence, and the jump check of the rings
+    bool haveKick_ = false, haveFrame_ = false;
     uint32_t kickTotal_ = 0, highTotal_ = 0;
     // S1
     uint32_t winFrame_[SUP_WIN] = {0};   // full frames: a long quiet gap can't alias old entries into the span
     float winG_[SUP_WIN] = {0};
     int winHead_ = 0, winCount_ = 0;
+    uint32_t runStart_ = 0;              // the first entry of the window's current run
     float L_ = 0.0f, pending_ = 0.0f;
     bool locked_ = false;
     uint16_t switches_ = 0;

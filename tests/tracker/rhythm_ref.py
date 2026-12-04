@@ -6,7 +6,9 @@ Python, offline, reported only. Each is what a firmware port must match (L3 pari
   same_family      R5   periods related by x1, x2 or x4 (within +-4%) agree; x3 and x3/2 do not
   Supervisor       4.5  S1: a lock under the memoryless decision, switches only on held disagreement, at cycle
                         boundaries; re-opened when repetition collapses or the votes disagree
-  ioi_period       4.6  the event period: mode of consecutive inter-event intervals over a window
+  ioi_period       4.6  the event period: mode of consecutive inter-event intervals over a window (seconds);
+  ioi_period_frames     the same on integer frames, the newest EVENT_RING events (what S2 votes with)
+  best_beat_lag    4.6  an ACF source's vote: the lag in 20-80 frames where its normalized autocorrelation peaks
   agreement        4.6  S2: share of votes with evidence in the lock's family
   Synchrony        4.8  S5: Large & Jones synchrony of events against predicted kick positions, capped, plus
                         the running mean signed timing error (dPhaseMs)
@@ -56,13 +58,20 @@ def pick_events(x: np.ndarray, delta: float, pre_max: int = PRE_MAX, pre_avg: in
 # --- R5 period families -------------------------------------------------------------------------------
 
 
+def within(x: float, y: float, tol: float = FAMILY_TOL) -> bool:
+    """x within tol of y (y > 0), inclusive, cross-multiplied: |x - y| <= tol * y. Plan 4.5: an exact 4% (integer lags
+    26 and 25) is in, and this form computes it exactly in single and double precision alike (|x / y - 1| <= tol
+    doesn't: 26/25 rounds below 1.04 in float and above it in double), so the chip and the references agree on it."""
+    return abs(x - y) <= tol * y
+
+
 def family_ratio(a: float, b: float, tol: float = FAMILY_TOL) -> float | None:
     """The family multiple (1, 2 or 4) relating two periods, or None if they are not in one family."""
     if not (a > 0 and b > 0):
         return None
-    r = max(a, b) / min(a, b)
+    hi, lo = max(a, b), min(a, b)
     for m in FAMILY:
-        if abs(r / m - 1.0) <= tol:
+        if within(hi, m * lo, tol):
             return m
     return None
 
@@ -72,11 +81,12 @@ def same_family(a: float, b: float, tol: float = FAMILY_TOL) -> bool:
 
 
 def fold_to(g: float, c: float, tol: float = FAMILY_TOL) -> float | None:
-    """g moved by x1, x2 or x4 (either way) to the value nearest c, if that is within tol of c; else None."""
+    """g moved by x1, x2 or x4 (either way) to the value nearest c, if that is within tol of c (within()); else None.
+    Equal distances: the first of x1, x2, x1/2, x4, x1/4."""
     best = None
     for f in (1.0, 2.0, 0.5, 4.0, 0.25):
         v = g * f
-        if abs(v / c - 1.0) <= tol and (best is None or abs(v / c - 1.0) < abs(best / c - 1.0)):
+        if within(v, c, tol) and (best is None or abs(v - c) < abs(best - c)):
             best = v
     return best
 
@@ -86,6 +96,19 @@ def fold_to(g: float, c: float, tol: float = FAMILY_TOL) -> float | None:
 
 LOCK_SHARE = 0.6        # a family holding this share of the window's decisions may lock or take over
 LOCK_LOSE = 0.2         # ... once the locked family has fallen below this share
+# The shares as exact integer tests (plan 4.5): n of N holds LOCK_SHARE when 5n >= 3N (an exact 60% does) and is
+# below LOCK_LOSE when 5n < N. The chip's 0.6f * N rounded above 3k for some N = 5k, so 27 of 45 didn't lock there.
+SHARE_Q, LOSE_Q = (3, 5), (1, 5)
+MIN_GAP_S = 5.5 / FPS   # S1 reads a decision at least 6 frames (96 ms) after the last one it read (> 5.5 frames)
+FULL_TOL_S = 0.15       # the window is full once its run of entries has lasted span - 0.15 s
+
+
+def holds(n: int, total: int, q: tuple[int, int] = SHARE_Q) -> bool:
+    return n * q[1] >= q[0] * total
+
+
+def below(n: int, total: int, q: tuple[int, int] = LOSE_Q) -> bool:
+    return n * q[1] < q[0] * total
 
 
 @dataclass
@@ -98,7 +121,14 @@ class Supervisor:
     Davies & Plumbley's rule (switch when the new period is outside the lock's band and consistent for 3 frames)
     was written for 1.5 s decisions. Ours come every 100 ms and flip family 8-89 times a minute on the reviews
     (phase 2), so a consecutive streak almost never survives T_switch and a wrong first lock stays stuck: the
-    share over the window is the same rule, robust to that flipping."""
+    share over the window is the same rule, robust to that flipping.
+
+    The window (plan 4.5, 2026-12-04): the decisions S1 read in the last T_switch, at most one per 96 ms (MIN_GAP_S:
+    every decision at the default 100 ms; every other one at acfPeriodMs 50). A re-open halves the span the shares
+    are taken over; the older entries stay and count again when it ends. The window is full once its run of entries
+    has lasted span - 0.15 s, a run starting at an entry that finds no other in the span. Until 2026-12-04 "full"
+    needed an entry within 0.15 s of the span's start, which decision spacings of 15, 18, 19, 22 frames ... never give
+    (S1 never locked at those acfPeriodMs), and a re-open dropped the older entries for good."""
 
     t_switch: float = 4.5
     t_support: float = 8.0
@@ -106,7 +136,8 @@ class Supervisor:
     locked: bool = False
     pending: float | None = None
     switches: int = 0
-    window: deque = field(default_factory=deque)    # (t, g) with evidence, over the last T_switch
+    window: deque = field(default_factory=deque)    # (t, g) read, over the last T_switch
+    run_start: float = 0.0                          # the first entry of the window's current run
     history: deque = field(default_factory=deque)   # (t, agrees with L), over the last T_support
     votes: deque = field(default_factory=deque)     # (t, vote), over the last T_switch
 
@@ -137,7 +168,7 @@ class Supervisor:
         if self.L is not None and fold_to(self.L, cent) is not None:
             return None
         mine = sum(1 for x in items if self.L is not None and fold_to(x, self.L) is not None)
-        if n >= LOCK_SHARE * len(items) and mine < LOCK_LOSE * len(items):
+        if holds(n, len(items)) and below(mine, len(items)):
             return top
         return None
 
@@ -151,18 +182,23 @@ class Supervisor:
         span = self.t_switch / 2 if reopen else self.t_switch
         if g is None or not g > 0 or not evidence:
             return self.L
+        if self.window and t - self.window[-1][0] <= MIN_GAP_S:
+            return self.L                   # S1 reads at most one decision per 96 ms
+        if not self.window or t - self.window[-1][0] > span:
+            self.run_start = t              # no entry in the span: a new run
         self.window.append((t, g))
-        while self.window and self.window[0][0] < t - span:
+        while self.window and self.window[0][0] < t - self.t_switch:
             self.window.popleft()
         if vote is not None and vote > 0:
             self.votes.append((t, vote))
-        while self.votes and self.votes[0][0] < t - span:
+        while self.votes and self.votes[0][0] < t - self.t_switch:
             self.votes.popleft()
-        full = t - self.window[0][0] >= span - 0.15
+        view = [x for tx, x in self.window if tx >= t - span]
+        full = t - self.run_start >= span - FULL_TOL_S
         if not self.locked:
             self.L = g
-            fams = self._families([x for _, x in self.window])
-            if full and fams[0][1] >= LOCK_SHARE * len(self.window):
+            fams = self._families(view)
+            if full and holds(fams[0][1], len(view)):
                 self.L = g if fold_to(g, fams[0][2]) is not None else fams[0][0]
                 self.locked = True
             return self.L
@@ -173,7 +209,7 @@ class Supervisor:
         if m == 1.0:
             self.L = g                      # track the tempo within the family
         if full and self.pending is None:
-            self.pending = self._takeover([x for _, x in self.window])
+            self.pending = self._takeover(view)
         return self.L
 
     def boundary(self) -> bool:
@@ -196,6 +232,11 @@ IOI_WINDOW_S = 8.0
 IOI_BIN_S = 0.016
 IOI_MIN_S, IOI_MAX_S = 0.10, 1.024     # 58 bins of 16 ms
 IOI_MIN_COUNT = 4
+# On integer frames (what the chip and the study have): events less than 500 frames old, intervals in [6.25, 64)
+# frames, bins of 1 frame from 6.25. Every boundary is then exact: an event exactly 8 s old is out, an interval of
+# exactly 64 frames is out, and no integer interval sits on a bin edge.
+IOI_WINDOW_F, IOI_MIN_F, IOI_MAX_F, IOI_BIN_F = 500, 6.25, 64.0, 1.0
+EVENT_RING = 96        # each vote reads at most the newest 96 kick (and 96 high-band) events: 8 s at 12 a second
 
 
 def ioi_period(event_t: np.ndarray, t: float, window: float = IOI_WINDOW_S) -> float | None:
@@ -213,6 +254,55 @@ def ioi_period(event_t: np.ndarray, t: float, window: float = IOI_WINDOW_S) -> f
     counts = np.bincount(bins)
     top = int(np.argmax(counts))
     return float(d[bins == top].mean())
+
+
+def ioi_period_frames(events, now: int, ring: int | None = EVENT_RING) -> float | None:
+    """The event period (frames) at frame `now` from integer event frames: ioi_period's rule on the events less than
+    IOI_WINDOW_F frames old, of the newest `ring` events at or before now (None: all). Plan 4.6: the chip keeps the
+    newest EVENT_RING of each kind, and so does this. A merged vote passes the union of the two rings (one per frame)."""
+    e = np.asarray(sorted(set(int(x) for x in events if int(x) <= now)), np.int64)
+    if ring is not None:
+        e = e[-ring:]
+    e = e[now - e < IOI_WINDOW_F]
+    if len(e) < IOI_MIN_COUNT + 1:
+        return None
+    d = np.diff(e).astype(float)
+    d = d[(d >= IOI_MIN_F) & (d < IOI_MAX_F)]
+    if len(d) < IOI_MIN_COUNT:
+        return None
+    bins = ((d - IOI_MIN_F) / IOI_BIN_F).astype(int)
+    top = int(np.argmax(np.bincount(bins)))
+    return float(d[bins == top].mean())
+
+
+def merged_ring(kicks, highs, now: int, ring: int = EVENT_RING) -> list[int]:
+    """The union (one event per frame) of the newest `ring` kick and the newest `ring` high-band events at or before
+    now: the events the merged vote reads."""
+    k = sorted(int(x) for x in kicks if int(x) <= now)[-ring:]
+    h = sorted(int(x) for x in highs if int(x) <= now)[-ring:]
+    return sorted(set(k) | set(h))
+
+
+ACF_MIN_LAG, ACF_MAX_LAG = 20, 80
+ZERO_LAG_MIN = 1e-10
+
+
+def best_beat_lag(x) -> tuple[int, float]:
+    """An ACF source's S2 vote (plan 4.6): the lag in ACF_MIN_LAG..ACF_MAX_LAG (every lag, below len(x)) where the
+    mean-subtracted autocorrelation sum_i x_i x_{i+lag} over its zero-lag value is largest (the shorter lag on equal
+    values), and that value. (0, 0.0) when no lag is above 0 or the source is silent or constant (zero-lag energy
+    below 1e-10). x: the source's snapshot, mean-subtracted (as the tracker holds it). It votes when the value is
+    above 0.05."""
+    x = np.asarray(x, float)
+    e0 = float(x @ x)
+    best, lag = 0.0, 0
+    if e0 < ZERO_LAG_MIN:
+        return 0, 0.0
+    for k in range(ACF_MIN_LAG, min(ACF_MAX_LAG, len(x) - 1) + 1):
+        r = float(x[:-k] @ x[k:]) / e0
+        if r > best:
+            best, lag = r, k
+    return lag, best
 
 
 def agreement(L: float | None, votes: list[float | None]) -> float:
