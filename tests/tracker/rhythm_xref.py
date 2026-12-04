@@ -182,30 +182,36 @@ def compare_events_study(run: Run, which: str, tol_frames: int = 1) -> dict:
 
 
 def _reopen(rule: str, scored: list[float | None]) -> bool:
-    """The re-open condition over S3's per-cycle repPred history (None = not scored).
-    reference (phase2_study.run_signals): the last 2 cycles both scored, both < 0.
-    firmware (RhythmSignals::onDecision): the last 2 SCORED cycles (however far back) both < 0."""
-    if rule == "reference":
-        last = scored[-2:]
-        return len(last) == 2 and all(v is not None for v in last) and max(last) < 0.0
-    vals = [v for v in scored if v is not None][-2:]
-    return len(vals) == 2 and max(vals) < 0.0
+    """The re-open condition over S3's per-cycle repPred history (None = not scored): the last 2 ENDED cycles both
+    scored and both < 0 (phase2_study's online, lock-following S3 since #251; the firmware since 2026-12-04, which
+    before read the last 2 scored cycles however far back: rule "firmware_before"). Both read the lock-following S3,
+    whose repPred the replay takes from the firmware's trace."""
+    if rule == "firmware_before":
+        vals = [v for v in scored if v is not None][-2:]
+        return len(vals) == 2 and max(vals) < 0.0
+    last = scored[-2:]
+    return len(last) == 2 and all(v is not None for v in last) and max(last) < 0.0
 
 
 def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: str = "firmware",
-                      share_rule: str = "firmware") -> dict:
+                      share_rule: str = "firmware", window_rule: str = "firmware") -> dict:
     """rhythm_ref.Supervisor fed the firmware's own decisions (D calls: frame, g), cycle boundaries (C calls) and
     evidence (its kick events), compared after every decision with the firmware's traced lock.
 
     The rules where the firmware and the reference were written differently are switches, so each is checked on
     its own (the firmware's choice) and its effect on the lock sequence is reported (the reference's):
       evidence_rule  firmware: the last kick event at most 125 frames back; reference: strictly less than 2 s
-      reopen_rule    see _reopen
+      reopen_rule    see _reopen ("firmware" and "reference" are the same rule since 2026-12-04)
       share_rule     firmware: top >= 0.6f * n in single precision, which rounds the product above 3k for some
                      n = 5k (an exact 60% doesn't lock there); reference: double precision (it does). With
                      "firmware" the reference's share constants round their products as the firmware's do
-                     (_float32_share); its rule is otherwise untouched."""
-    sup = RR.Supervisor()
+                     (_float32_share); its rule is otherwise untouched.
+      window_rule    firmware: a re-open halves the span the decision reads, and the entries older than the half
+                     span stay in its 48-entry ring, so they count again once the re-open ends; reference: decide()
+                     pops them, and the window refills over the next T_switch / 2. Found on A13 (a re-open before
+                     the first lock: the firmware locked at 7.0 s, the reference later). With "firmware" the popped
+                     entries go back into the reference's window after the decision (_keep_window)."""
+    sup = _keep_window()() if window_rule == "firmware" else RR.Supervisor()
     kicks: list[int] = []
     reps: list[float | None] = []
     prev_kicks = 0
@@ -229,9 +235,9 @@ def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: st
                 ev_ref = bool(kicks) and frame - kicks[-1] < EVIDENCE_FRAMES
                 out["evidence_rule_diff"] += ev_fw != ev_ref
                 ev = ev_fw if evidence_rule == "firmware" else ev_ref
-                ro_fw, ro_ref = _reopen("firmware", reps), _reopen("reference", reps)
+                ro_fw, ro_ref = _reopen("firmware", reps), _reopen("firmware_before", reps)
                 out["reopen_rule_diff"] += (ev and ro_fw) != (ev and ro_ref)
-                ro = ev and (ro_fw if reopen_rule == "firmware" else ro_ref)
+                ro = ev and _reopen(reopen_rule, reps)
                 if g > 0 and ev:   # the firmware's window: does its 48-entry cap ever bind?
                     win_frames.append(frame)
                     span = (RR.Supervisor.t_switch / (2 if ro else 1)) * FPS
@@ -255,6 +261,23 @@ def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: st
     out["switches_ref"] = sup.switches
     out["support_check"] = _support_check(out.pop("support"))
     return out
+
+
+def _keep_window() -> type:
+    """rhythm_ref.Supervisor (as patched at call time, so the mutants still apply) whose re-open halves the span a
+    decision reads without dropping the older entries from the window (the firmware's ring keeps them)."""
+    base = RR.Supervisor
+
+    class KeepWindow(base):
+        def decide(self, t, g, reopen=False, vote=None, evidence=True):
+            keep = list(self.window)
+            L = super().decide(t, g, reopen=reopen, vote=vote, evidence=evidence)
+            if reopen and keep:
+                gone = [w for w in keep if w[0] >= t - self.t_switch and w not in self.window]
+                self.window.extendleft(reversed(gone))
+            return L
+
+    return KeepWindow
 
 
 class _F32(float):
@@ -357,8 +380,11 @@ def replay_agreement(run: Run) -> dict:
             out["ring_vote_changed"] += v_ring[3:] != v_full[3:]
             P_g = g if g > 0 else None
             P_l = o[O_L] if o[O_L] > 0 else None
-            a, al = RR.agreement(P_g, v_ring), RR.agreement(P_l, v_ring)
-            out["ring_agree_changed"] += not _same(a, RR.agreement(P_g, v_full))
+            # agreement needs music: kick events in the last 2 s (S1's evidence, <= 125 frames), else undefined
+            music = bool(kicks) and frame - kicks[-1] <= EVIDENCE_FRAMES
+            a = RR.agreement(P_g, v_ring) if music else math.nan
+            al = RR.agreement(P_l, v_ring) if music else math.nan
+            out["ring_agree_changed"] += not _same(a, RR.agreement(P_g, v_full) if music else math.nan)
             out["decisions"] += 1
             out["series"].append((t, a, al))
             for got, want, P_, key in ((o[O_AGREE], a, P_g, "agree_mismatch"), (o[O_AGREE_L], al, P_l, "agree_lock_mismatch")):
@@ -637,7 +663,7 @@ def cross_reference(run: Run) -> dict:
         "kick_study": compare_events_study(run, "kick"),
         "high_study": compare_events_study(run, "high"),
         "s1": replay_supervisor(run),
-        "s1_reference_rules": replay_supervisor(run, "reference", "reference", "reference"),
+        "s1_reference_rules": replay_supervisor(run, "reference", "reference", "reference", "reference"),
         "s2": replay_agreement(run),
         "s2_sources": source_votes_vs_study(run),
         "s3": replay_section_memory(run),
