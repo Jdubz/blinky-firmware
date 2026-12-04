@@ -98,7 +98,8 @@ int usage() {
         "  --onset-detector=NAME  spectral-flux | onset-nn (NN builds)\n"
         "  --frame-features=PATH  per-frame feature dump\n"
         "  --acf-trace=PATH  each tempo decision next to the old batch code's on the same snapshot\n"
-        "  --rhythm-oracle=PATH [--rhythm-oracle-sources=012] [--rhythm-oracle-dump=PATH]  D1 oracle input\n");
+        "  --rhythm-oracle=PATH [--rhythm-oracle-sources=012] [--rhythm-oracle-dump=PATH]  D1 oracle input\n"
+        "  --acf-snapshots=PATH  each valid decision's source-0 snapshot, period and accent (plan 4g)\n");
     return 2;
 }
 
@@ -178,8 +179,18 @@ static const char* g_frameFeatures = nullptr;
 // same snapshot. tests/tracker/acf_equivalence.py summarizes them.
 namespace AcfTraceDump {
 FILE* out = nullptr;
+FILE* snapshots = nullptr;   // --acf-snapshots=PATH: each valid decision's source-0 snapshot (plan 4g, L3)
 const AudioTracker* tracker = nullptr;
 void hook(void*, const AudioTracker::AcfTrace& t) {
+    // The accent fold reads rhythm source 0's mean-subtracted snapshot (acfSource(0)): dump it with the decision's
+    // period, fractional period and accent, so an independent fold (tests/tracker/fold_reference.py) can check it.
+    if (snapshots && t.valid) {
+        std::fprintf(snapshots, "%u,%d,%.9g,%.9g,%.9g,%d", t.snapFrame, t.period, t.periodF, t.accentBin,
+                     tracker->plpDecayRate, t.counts[0]);
+        for (int i = 0; i < t.counts[0]; i++) std::fprintf(snapshots, ",%.9g", t.sources[0][i]);
+        std::fputc('\n', snapshots);
+    }
+    if (!out) return;
     const AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth,
                            tracker->plpFoldFractional};
     const AcfRefDecision r = acfReferenceDecision(t.sources, t.counts, prm);
@@ -213,6 +224,7 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
 }
 }  // namespace AcfTraceDump
 static const char* g_acfTrace = nullptr;
+static const char* g_acfSnapshots = nullptr;  // --acf-snapshots=PATH
 static const char* g_patternDump = nullptr;  // --pattern-dump=PATH
 static const char* g_rhythmOracle = nullptr;        // --rhythm-oracle=PATH
 static const char* g_rhythmOracleSources = "0";     // --rhythm-oracle-sources=0|01|012
@@ -279,6 +291,10 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--acf-trace=", 12) == 0) {
                 g_acfTrace = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--acf-snapshots=", 16) == 0) {
+                g_acfSnapshots = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--signals-trace=", 16) == 0) {
@@ -402,6 +418,15 @@ int main(int rawArgc, char** rawArgv) {
         tracker.setFrameHook(FrameDump::hook, nullptr);
     }
 
+    if (g_acfSnapshots) {
+        AcfTraceDump::snapshots = std::fopen(g_acfSnapshots, "w");
+        if (!AcfTraceDump::snapshots) {
+            std::fprintf(stderr, "cannot open %s\n", g_acfSnapshots);
+            return 2;
+        }
+        AcfTraceDump::tracker = &tracker;
+        tracker.setAcfTraceHook(AcfTraceDump::hook, nullptr);
+    }
     if (g_acfTrace) {
         AcfTraceDump::out = std::fopen(g_acfTrace, "w");
         if (!AcfTraceDump::out) {
@@ -523,6 +548,7 @@ int main(int rawArgc, char** rawArgv) {
     if (FrameDump::out) std::fclose(FrameDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);
+    if (AcfTraceDump::snapshots) std::fclose(AcfTraceDump::snapshots);
     if (costModel) {
         const double secs = time.us / 1e6;
         std::fprintf(stderr, "[COST] loops=%llu sim_s=%.1f fps=%.1f nn_per_s=%.1f nn_cpu=%.0f%%\n",
