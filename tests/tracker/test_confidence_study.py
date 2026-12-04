@@ -248,7 +248,7 @@ def mutate(fn, *edits):
 
 # Each mutant: (target, edits). They are the scorer bugs the plan names (4.0) plus two the review of the tests found.
 MUTANTS = {
-    "cycles_ignore_the_lag": (C.score_windows, [("pred_h - lag - off", "pred_h - off")]),  # both uses
+    "cycles_ignore_the_lag": (C.score_windows, [("t3_windows(pred_h - lag,", "t3_windows(pred_h,")]),
     "pattern_bins_from_1": (C.score_windows, [("start + pk / max(1, len(pat))", "start + (pk + 1) / max(1, len(pat))")]),
     "rows_ignore_the_lag": (C.score_windows, [("tl = t - lag", "tl = t")]),
     "t2_without_the_null": (C.score_windows, [("lock(phase[idx]) - nul", "lock(phase[idx])")]),

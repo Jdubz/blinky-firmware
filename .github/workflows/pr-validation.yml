@@ -479,6 +479,11 @@ jobs:
     - name: Coupled-rhythm reference signals, known-answer tests (plan 4.4-4.10)
       run: python -m pytest -q tests/tracker/test_rhythm_ref.py tests/tracker/test_phase2_study.py tests/tracker/test_trust.py tests/tracker/test_no_nan_tests.py
 
+    # Its track_grid test is skipped while the corpus pin predates blinky_scoring.adtof_refine (skipif on the module);
+    # tracker-study.yml's test gate runs the whole suite on corpus main, skips refused, before any study measures.
+    - name: D4 pattern-loss oracles, known-answer and mutation tests (plan 4.12)
+      run: python -m pytest -q -rs tests/tracker/test_pattern_loss_study.py
+
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
     - name: ACF equivalence gate tests
@@ -559,6 +564,9 @@ jobs:
 
     - name: On-chip rhythm signals, mirror parity and no influence (plan phase 3, L3 + L4)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_signals_parity.py
+
+    - name: D4 pattern-loss oracles on synthetic audio (harness, plan 4.12 L2)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_pattern_loss_study.py -k l2
 
     - name: UBSan stress (silence, gap, clip, noise, hum, clicks at 15/60/250 fps)
       run: python tests/tracker/run_stress.py --harness build/tracker_harness_ubsan
