@@ -63,3 +63,63 @@ def test_high_delta_is_the_chips():
     assert chip["KICK_DELTA"] == pytest.approx(float(RSR.KICK_DELTA), rel=1e-6)
     assert P.DEFAULT_DELTA_K == pytest.approx(float(RSR.KICK_DELTA), rel=1e-6)
     assert P.HIGH_DELTA_GRID.min() <= chip["HIGH_DELTA"] <= P.HIGH_DELTA_GRID.max()
+
+
+# --- fit_delta: leave one track out, no leak -------------------------------------------------------------------------
+
+
+def f_table(key):
+    """A known event-F table (the picker and scorer stubbed out): track j's F is 1.0 at its own grid index and 0
+    elsewhere, plus 0.3 for every track at index 5. Leaving track j out, the other three's mean peaks at one of THEIR
+    own indices (1/3 against 0.3); track j's own index gets 0 from them. On all four, index 5 wins (0.3 against 1/4)."""
+    grid = P.DELTA_GRID if key == "k" else P.HIGH_DELTA_GRID
+    own = {"a": 2, "b": 9, "c": 17, "d": 24}
+    table = {}
+    for name, i in own.items():
+        f = np.zeros(len(grid))
+        f[i] = 1.0
+        f[5] += 0.3
+        table[name] = f
+    return grid, own, table
+
+
+def fit_with_table(monkeypatch, key, impl=None):
+    grid, own, table = f_table(key)
+    ev = "kick_events" if key == "k" else "high_events"
+    monkeypatch.setattr(P, ev, lambda frames, d: (frames, float(d)))
+    monkeypatch.setattr(P, "event_score", lambda e, ref: {"f": float(table[e[0]][int(np.argmin(np.abs(grid - e[1])))])})
+    tracks = [{"stem": n, "frames": n, "kicks": None, "snares": None} for n in own]
+    return grid, own, table, (impl or P.fit_delta)(tracks, key)
+
+
+@pytest.mark.parametrize("key", ["k", "h"])
+def test_fit_delta_leaves_the_track_out(monkeypatch, key):
+    """Plan 4.4 / 4.6: the kick delta (0.02) and the high delta (HIGH_DELTA) fits. Each track's delta maximizes the
+    mean F of the OTHER tracks, never its own (on this table its own index would win if it were included); "all" is
+    the fit on every track."""
+    grid, own, table, out = fit_with_table(monkeypatch, key)
+    for name, i in own.items():
+        others = np.mean([table[n] for n in own if n != name], axis=0)
+        assert out[name] == pytest.approx(float(grid[int(np.argmax(others))]))
+        assert out[name] != pytest.approx(float(grid[i]))
+    allmean = np.mean(list(table.values()), axis=0)
+    assert out["all"] == pytest.approx(float(grid[int(np.argmax(allmean))]))
+
+
+def test_mutant_fit_delta_that_sees_the_held_out_track_fails(monkeypatch):
+    def leaky(tracks, key="k", curve=None):
+        grid, ev, ref = (P.DELTA_GRID, P.kick_events, "kicks") if key == "k" else (P.HIGH_DELTA_GRID, P.high_events, "snares")
+        f = {tr["stem"]: [P.event_score(ev(tr["frames"], d), tr[ref])["f"] for d in grid] for tr in tracks}
+        out = {}
+        for tr in tracks:   # weights its own track double: it "knows" the held-out track
+            m = np.mean([f[s] for s in f], axis=0) + np.array(f[tr["stem"]])
+            out[tr["stem"]] = float(grid[int(np.argmax(m))])
+        out["all"] = float(grid[int(np.argmax(np.mean(list(f.values()), axis=0)))])
+        return out
+    orig = P.fit_delta
+    P.fit_delta = leaky
+    try:
+        with pytest.raises(AssertionError):
+            test_fit_delta_leaves_the_track_out(monkeypatch, "k")
+    finally:
+        P.fit_delta = orig
