@@ -440,6 +440,8 @@ def source_votes_vs_study(run: Run) -> dict:
     n = min(len(d_rows), len(acf))
     for s in range(3):
         both = fam = lag = only_fw = only_study = 0
+        ratios: dict = {}
+        parity = {"fw_even_study_odd": 0, "other": 0}
         for ins, a in zip(d_rows[:n], acf[:n]):
             fw = ins[2 + s] if (ins[5 + s] > 0.05 and ins[2 + s] > 0) else None
             st = float(a[f"src{s}_lag"]) if float(a[f"src{s}_r"]) > 0.05 else None
@@ -447,13 +449,18 @@ def source_votes_vs_study(run: Run) -> dict:
                 both += 1
                 fam += RR.same_family(fw, st)
                 lag += abs(fw - st) <= 1
+                if not RR.same_family(fw, st):
+                    k = f"{int(fw)}/{int(st)}"
+                    ratios[k] = ratios.get(k, 0) + 1
+                    parity["fw_even_study_odd" if int(fw) % 2 == 0 and int(st) % 2 == 1 else "other"] += 1
             elif fw:
                 only_fw += 1
             elif st:
                 only_study += 1
+        top = sorted(ratios.items(), key=lambda kv: -kv[1])[:4]
         out["sources"].append({"both": both, "same_family": fam / both if both else float("nan"),
                                "same_lag": lag / both if both else float("nan"), "only_fw": only_fw,
-                               "only_study": only_study})
+                               "only_study": only_study, "off_family_lags_fw_study": top, "off_family_parity": parity})
     return out
 
 
@@ -727,6 +734,8 @@ def summary(x: dict) -> dict:
         "s2_ring_bound_kick": x["s2"]["ring_bound_kick"], "s2_ring_bound_merged": x["s2"]["ring_bound_merged"],
         "s2_ring_agree_changed": x["s2"]["ring_agree_changed"], "s2_decisions": x["s2"]["decisions"],
         "src_votes_same_family_vs_study": [round(v["same_family"], 3) for v in src],
+        "src_off_family_lags_fw_study": [v["off_family_lags_fw_study"] for v in src],
+        "src_off_family_parity": [v["off_family_parity"] for v in src],
         "s3_scored": x["s3"]["scored_fw"], "s3_skipped_long": x["s3"]["skipped_long"],
         "s3_inexact_cycles": x["s3"]["inexact_cycles"],
         "peak_dump_close": f"{x['peakiness']['dump_close']}/{x['peakiness']['dump_close'] + x['peakiness']['dump_far']}",
