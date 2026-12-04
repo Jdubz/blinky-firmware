@@ -174,7 +174,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - ties give 0.5;
   - Spearman agrees with an independent implementation written in the test (tie-averaged ranks, then Pearson; scipy isn't a dependency) on 300 random cases with ties and nans, and with a hand case. This found a bug, fixed 2026-12-04: tied values got arbitrary distinct ranks;
   - the low-quartile ratio is right on a hand case;
-  - `evaluate()`: the per-track signs (a tie or a track with one class counts neither way), and the vote rule at each bar on hand-built tracks: pooled AUROC ≥ 0.7, the same sign on ≥ 9 tracks, low-quartile ratio ≥ 2, each inclusive. One case passes every bar but the pooled AUROC, which is 0.608 by hand and by brute force.
+  - `evaluate()`: the per-track signs (a tie or a track with one class counts neither way), and the vote rule at each bar on hand-built tracks: pooled AUROC ≥ 0.7, the same sign on ≥ ⌈9/11 · n⌉ of the n judgeable tracks (`track_bar`, checked against exact fractions for n up to 59; ties count toward n, tracks with one class don't), low-quartile ratio ≥ 2, each inclusive. One case passes every bar but the pooled AUROC, which is 0.608 by hand and by brute force.
 - **L0, clock alignment:** a synthetic detection lag of 30 ms is recovered by the existing lag search (blinky_scoring's, through `confidence_study.score_track`), and rows, detections and cycles shift together. A signal step lands in its label-clock window, T4 precision is 1 and T3's offset is 0. The same test at 80 ms, beyond the match tolerance, catches a stage left on the harness clock.
 - **Mutation** (mutated copies of the scorer's own code, `test_confidence_study.py`): cycles without the lag shift; the pattern indexed from bin 1; rows without the lag shift; detections without it; T2 without its null; the null drawn at the kicks; and in `evaluate()`, ties counted as positive, each bar made exclusive, the pooled AUROC from one track. Each fails a test.
 - **Then:** re-run phase 1 and confirm §9's tables. If any number changes, §9 is corrected and the change explained.
@@ -1001,17 +1001,16 @@ Truth is the human kicks and snares only.
 | **T3s next-cycle snare prediction (headline)** | The same for snares, once the tracker predicts snare positions (the snare score, `SNARE_DETECTION_RESEARCH_2026_12.md`) | Pattern tracking, snares |
 | **T4 detection** | Windowed precision of the picked onsets, and kick recall | The bias (D2, 4d) |
 
-**How a signal earns a vote (proposed bar; the owner may change it):**
-- **Within tracks first:** the same sign of AUROC (higher means right) on at least 9 of the tracks that have both right and wrong windows.
+**How a signal earns a vote (the owner decided the track bar on 2026-12-04; the other bars are as proposed):**
+- **Within tracks first:** the same sign of AUROC (higher means right) on at least ⌈9/11 · n⌉ of the n judgeable tracks, those with both right and wrong windows: 9 of 10 or 11, 10 of 12, 11 of 13, 12 of 14, 13 of 15.
 - **Low-quartile failure ratio ≥ 2** (Holzapfel's asymmetry).
 - **Pooled AUROC ≥ 0.7.** It is reported, but phase 1 showed that it mostly measures differences between tracks.
 - No fitting beyond monotone maps and thresholds, checked leave one track out.
 
-**Proposed, for the owner (2026-12-04): a proportional track bar.** The 9 was set when 11 tracks had reviews: 9 of 11, about 82%. With 15 reviews, 13 tracks are judgeable on T3 and 10 on T1, and a fixed 9 is 69% of 13, so the bar loosens as reviews are added.
-- **The proposal:** the same sign on at least ⌈9/11 · n⌉ of the n judgeable tracks: 9 of 10 or 11, 10 of 12, 11 of 13, 12 of 14, 13 of 15.
+**Why the track bar is proportional (owner's decision, 2026-12-04).** The fixed 9 was set when 11 tracks had reviews: 9 of 11, about 82%. With 15 reviews, 13 tracks are judgeable on T3 and 10 on T1, and a fixed 9 is 69% of 13, so a fixed count loosens as reviews are added. ⌈9/11 · n⌉ keeps the 82%.
 - **Unchanged:** the low-quartile ratio and the pooled AUROC.
-- **Today the two forms differ only at 10 of 13 tracks:** `repN` and the firmware's Q earn a T3 vote under the fixed 9 and not under the proportional bar (§9 reports both).
-- Until the owner decides, §9 gives every signal's result under both, and `evaluate()` keeps the fixed 9.
+- **What it changed on the 15 reviews:** only `repN` and the firmware's Q, at 10 of 13 tracks on T3. They voted under the fixed 9 and don't under the proportional bar.
+- **In code:** `confidence_study.track_bar(n)`, used by `evaluate()` for every study that votes (phase 1, phase 2, trust). Its L0 tests and mutants (floor, rounding, one over, the fixed 9, n over all tracks, ties left out of n) are in `test_confidence_study.py`.
 
 ### Extensions for pattern prediction (2026-12-04; research §3)
 
@@ -1321,9 +1320,9 @@ The pooled means and the counts leave out reggaeton: its grid fits at 0.90, belo
 - **T1 is unchanged.**
 - **T4 moved by at most 0.01** with #249's matching once per track (amapiano kick recall 0.977 → 0.986).
 
-**Each signal against correctness: harness and firmware signals** (`confidence`, 15 tracks). Tracks +/− count only the judgeable tracks, those with both right and wrong windows: 10 for T1, 13 for T3. A track whose AUROC is exactly 0.5 counts neither way. Two bars:
-- **abs:** §6's bar as written, the same sign on at least 9 tracks;
-- **prop:** the proportional form proposed in §6, at least ⌈9/11 · n⌉ of n judgeable tracks: 9 of 10 for T1, 11 of 13 for T3.
+**Each signal against correctness: harness and firmware signals** (`confidence`, 15 tracks). Tracks +/− count only the judgeable tracks, those with both right and wrong windows: 10 for T1, 13 for T3. A track whose AUROC is exactly 0.5 counts neither way, but counts toward n. Two bars are shown:
+- **prop:** §6's bar, the owner's decision on 2026-12-04: at least ⌈9/11 · n⌉ of n judgeable tracks, 9 of 10 for T1 and 11 of 13 for T3. **This is the vote.**
+- **abs:** the old fixed 9 tracks, kept for comparison with earlier tables.
 
 Both bars also need a pooled AUROC ≥ 0.7 and a low-quartile ratio ≥ 2.
 
@@ -1351,7 +1350,7 @@ Presence (onset recency) is 1 almost always and carries no information.
 - **Five signals earn a vote under both bars:**
   - for T3, fold peakiness (both readings), firmware `repPred` and `plpMeanReliability_`;
   - for T1, firmware `agree`.
-- **Two more earn one under the absolute bar only:** `repN` and the firmware's Q, each at 10 of 13 tracks. The proportional bar (11 of 13) would drop them.
+- **`repN` and the firmware's Q don't earn a vote:** each is at 10 of 13 tracks, short of the proportional bar's 11. They would have voted under the old fixed 9.
 - **Old → new:**
   - **`plpMeanReliability_` now earns a T3 vote** (0.76, 7/3, 1.35 on the 11 → 0.89, 11/2, 2.72). Two causes:
     - 4g raised it on the 11 (0.88, 7/2, 2.25 there today);
