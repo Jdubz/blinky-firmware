@@ -56,7 +56,7 @@ Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved s
 | R3 | **No estimator updates from evidence its own output shaped.** Picked onsets (which the pattern bias shapes) never feed the pattern, repetition counts, tempo, phase signals or agreement. Those use an **un-biased kick-band event stream** (§4.4). | Literature §6 |
 | R4 | **Confidence never reaches certainty.** Counts are capped, the synchrony is capped at 0.95, and a similarity drop or event triggers a reset. | Large & Jones; IDyOM escape; Krebs 2015 |
 | R5 | **Time constants are in seconds; pattern positions are slots of whatever period is locked.** Periods related by ×2 or ×4 count as agreeing; stability of the held multiple is what matters. | Owner, 2026-11-30 |
-| R6 | **Budgets:** under 1 KB new RAM on the nRF52840 (every 71 B costs one LED of the ~420 ceiling), well under 0.2 ms per frame on average, nothing new in the render path, `frames_late` 0, the same code on both chips. | HARDWARE.md; LED 60 fps rule |
+| R6 | **Budgets:** total rhythm state (`rsBytes`: `RhythmSignals` plus any new rhythm structures) **under 4 KB on the nRF52840**, about 56 LEDs at 71 B each of the ~420 ceiling, which keeps more than 120 LEDs spare on the largest fleet nRF device (240 LEDs; the hats and cart strips are 70–104); well under 0.2 ms per frame on average; nothing new in the render path; `frames_late` 0; the same code on both chips. The 32×32 display (1024 LEDs) needs RAM work regardless (HARDWARE.md). Was "under 1 KB new RAM" until the owner raised it on 2026-12-04, when `RhythmSignals` already held 1480 B. | HARDWARE.md; LED 60 fps rule; owner, 2026-12-04 |
 | R7 | **A confidence is judged only by whether it predicts correctness on the reviews**, mainly within tracks. Never by `repS`, never by agreement with another of our signals. | Phase 1; Holzapfel asymmetry |
 | R8 | **One influence change at a time**, each behind a setting, each with its own before/after on the reviews. | CLAUDE.md root-cause rule |
 | R9 | **No feature is "done" until every test layer in §3 that applies to it passes.** A measurement made with an untested tool is not a result. | Owner, 2026-12-03; 2026-11-04 ("our first measurements are always wrong") |
@@ -1171,12 +1171,12 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 
 The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothing on devices.
 
-**Measured on the chips (L6, 2026-12-04), over budget:**
-- The ported `RhythmSignals` holds **1412 B** of state (`rsBytes` in `json info`). That is over R6's 1 KB, and twice the 0.7 KB estimated above. It was about 1.38 KB at phase 3, before the high band. At 71 B per LED it costs about 20 LEDs of the nRF52840's ~420.
+**Measured on the chips (L6, 2026-12-04), within R6's 4 KB** (over the 1 KB R6 had until the owner raised it the same day):
+- The ported `RhythmSignals` held **1412 B** of state (`rsBytes` in `json info`), twice the 0.7 KB estimated above. It was about 1.38 KB at phase 3, before the high band. At 71 B per LED it costs about 20 LEDs of the nRF52840's ~420.
 - Its time per spectral frame (`rsUs`, the mean of the worst 5 s window) is 84–118 µs: the box's hardware checks, both chips, idle and with the response stimulus.
   - The estimate above was "well under 0.1 ms"; R6's budget is "well under 0.2 ms".
   - The ESP32-S3's worst single frame (`rsMaxUs`) read 282 µs while idle.
-- No action yet (coordinator, 2026-12-04). The nRF52840's worst frame under music is recorded by blinky_time's hardware checks since blinky_time#566.
+- No action needed: the owner raised R6 to 4 KB of total rhythm state on 2026-12-04. The nRF52840's worst frame under music is recorded by blinky_time's hardware checks since blinky_time#566.
 
 **The 2026-12-04 parity fixes** (§4.5–§4.7). Measured as `sizeof(RhythmSignals)` on the host, whose layout gives the nRF52840's 1412 B:
 - **RAM: 1412 → 1480 B, +68 B** (about one LED of the ~420).
@@ -1201,7 +1201,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 | Deferred (§4.23): chord-change score, crash | ≈ 0.2 KB, ≈ 16 B | — |
 
 **The nRF52840 budget:**
-- All ten candidates come to about 1.5–2 KB by the research's estimate. The rows above sum to about 1.0–1.8 KB, depending on the hat history and the two-bar form. Either way, building all of them goes over R6's 1 KB, and 1–2 KB is about 14–28 LEDs of the ~420 ceiling (71 B each).
+- All ten candidates come to about 1.5–2 KB by the research's estimate. The rows above sum to about 1.0–1.8 KB, depending on the hat history and the two-bar form. On top of `RhythmSignals`' 1480 B that is about 2.5–3.5 KB of rhythm state: **within R6's 4 KB** (raised from 1 KB of new RAM by the owner, 2026-12-04), with about 0.5–1.5 KB to spare. 4 KB is about 56 LEDs of the ~420 ceiling (71 B each); the largest fleet nRF device has 240 LEDs.
 - The table's ≈ 0.7 KB is the design estimate for the signals above. The built `RhythmSignals` measures about 1.38 KB of state on the host (§7, phase 3).
 - **The owner's rule:** implement as many features as possible on both chips, and trim the nRF by measured impact. Each feature's measured gain (L5) against its measured cost on the nRF (L6) decides whether it stays there. Nothing is dropped from the nRF in advance, and trimming applies to the nRF only.
 
