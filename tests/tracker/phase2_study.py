@@ -194,7 +194,7 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
     dec = []
     wrap_t = starts
     wi = 0
-    rep_t = np.array([x["t"] for x in s3])
+    rep_end = np.array([c[0] + c[1] for c in cyc])     # a cycle's repPred is known once it has ended
     for d in acf:
         t = float(d["apply_frame"]) / RR.FPS
         while wi < len(wrap_t) and wrap_t[wi] <= t:
@@ -206,8 +206,7 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         votes += [pk * RR.FPS if pk else None, pkh * RR.FPS if pkh else None]
         # the chip before 2026-12-03: no high-band events, so the merged vote was the kick vote
         votes_k = votes[:4] + [votes[3]]
-        j = int(np.searchsorted(rep_t, t, side="right"))
-        recent = [x["rep"] for x in s3[max(0, j - REOPEN_CYCLES):j] if not np.isnan(x["rep"])]
+        recent = completed_reps(s3, rep_end, t)
         events_now = bool(((ek > t - 2.0) & (ek <= t)).any())
         reopen = events_now and len(recent) == REOPEN_CYCLES and max(recent) < 0.0
         L = sup.decide(t, g, reopen=reopen, evidence=events_now)
@@ -224,6 +223,14 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
     s3 = section_memory(cyc, ek, t_half, lock_of=lock_of)
     return {"ek": ek, "eh": eh, "cycles": cyc, "s3": s3, "s3_raw": s3_raw, "s5": s5, "dec": dec,
             "switches": sup.switches}
+
+
+def completed_reps(s3: list[dict], rep_end: np.ndarray, t: float, n: int = REOPEN_CYCLES) -> list[float]:
+    """S3's repPred of the last n cycles that had ended by t (nan ones dropped): what S1's re-open may read at a
+    decision. A cycle is scored from its own hits, so one still running has no repPred yet. (Until 2026-12-04 the
+    cycles that had *started* by t were read: up to one cycle of look-ahead.) rep_end[i]: the end of s3[i]'s cycle."""
+    j = int(np.searchsorted(rep_end, t, side="right"))
+    return [x["rep"] for x in s3[max(0, j - n):j] if not np.isnan(x["rep"])]
 
 
 def flips_per_min(periods: list[float | None], t: list[float]) -> float:
