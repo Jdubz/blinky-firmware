@@ -119,6 +119,7 @@ void PresentClock::waitRenderSlot() {
         if (lead < kLeadMinUs) lead = kLeadMinUs;
         if (lead > kLeadMaxUs) lead = kLeadMaxUs;
         leadUs_ = lead;
+        PresentStats::noteLead(lead);
     }
     const TickType_t before = xTaskGetTickCount();
     if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)) == 0) {
@@ -205,7 +206,7 @@ void PresentClock::onSlotCompare() {
             // The render event ran too close to (or after) its slot's prepare (the SoftDevice
             // held the interrupt off): too late to render for it. The slot is late; the
             // skip-ahead below finds the next render event.
-            PresentStats::lateSlotFromIsr();
+            PresentStats::lateSlotFromIsr(PresentStats::Late::RenderHeldOff);
             slot_++;
         } else {
             renderSlotUs_ = slotUsAt(slot_);
@@ -215,7 +216,7 @@ void PresentClock::onSlotCompare() {
     } else if (now + kMinAheadTicks >= prepareAt(slot_ + 1)) {
         // The prepare ran so late that the next slot's own prepare has come: this frame is
         // obsolete. Count the slot late, open nothing.
-        PresentStats::lateSlotFromIsr();
+        PresentStats::lateSlotFromIsr(PresentStats::Late::PrepareLate);
         slot_++;
         nextIsPrepare_ = false;
     } else {
@@ -230,7 +231,7 @@ void PresentClock::onSlotCompare() {
     uint64_t next = nextIsPrepare_ ? prepareAt(slot_) : prepareAt(slot_) - lead;
     while (next <= now + kMinAheadTicks) {
         if (nextIsPrepare_) {
-            PresentStats::lateSlotFromIsr();
+            PresentStats::lateSlotFromIsr(PresentStats::Late::Skipped);
             slot_++;
             nextIsPrepare_ = false;
         } else {
