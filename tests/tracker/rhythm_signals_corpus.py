@@ -9,6 +9,8 @@ bias at 0 (R3), and the signals switched off (L4). It fails when, on any track:
   - the firmware differs from its mirror (rhythm_signals_ref.py);
   - the events or RhythmSignals' per-frame inputs change with the pattern bias (R3);
   - a pre-existing output changes with the signals off (L4);
+  - the pattern-sequence table (plan 4.18 (b)) differs from its reference (pattern_sequence_xref.replay), or anything
+    else changes with the table off (its L4);
 and when a named wrong variant (rhythm_xref.MUTANTS, and R3's biased-picks mutant) is caught on no track.
 
 The parity needs audio, not labels, so it runs on all 18 tracks: the owner's complete reviews are among them.
@@ -29,6 +31,7 @@ from functools import partial
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import pattern_sequence_xref as PX  # noqa: E402
 import rhythm_signals_ref as M  # noqa: E402
 import rhythm_xref as X  # noqa: E402
 from parallel import DEFAULT_JOBS, map_tracks  # noqa: E402
@@ -40,7 +43,9 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     d.mkdir(parents=True, exist_ok=True)
     pcm = d / "in.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
-    base = X.harness(exe, pcm, d / "base", ["--onset-pattern-bias=0.3"])
+    dump = d / "psdump.csv"
+    base = X.harness(exe, pcm, d / "base", ["--onset-pattern-bias=0.3", f"--ps-dump={dump}"])
+    no_table = X.harness(exe, pcm, d / "notable", ["--onset-pattern-bias=0.3", "--no-pattern-sequence=1"])
     bias0 = X.harness(exe, pcm, d / "bias0", ["--onset-pattern-bias=0"])
     off = X.harness(exe, pcm, d / "off", ["--onset-pattern-bias=0.3", "--no-rhythm-signals=1"])
     run = X.load(base)
@@ -54,13 +59,22 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
         fails.append(f"R3: {r3}")
     if not all(v for k, v in l4.items() if k.endswith("_identical")):
         fails.append(f"L4: {l4}")
+    ps = PX.replay(run, base["sig"], dump)
+    fails += [f"table: {f}" for f in PX.failures(ps)]
+    ps_l4 = PX.l4_check(base, no_table)
+    if not (all(v for k, v in ps_l4.items() if k.endswith("_identical")) and ps_l4["table_off"]):
+        fails.append(f"table L4: {ps_l4}")
+    ps_caught = [m for m in PX.MUTANTS if PX.mutant_failures(run, base["sig"], dump, m)]
     caught = [m for m in X.MUTANTS if X.mutant_failures(run, m)]
     r3_mutant = X.r3_mutant_check(base, bias0)
     for p in d.rglob("*"):   # keep the runner's disk small: the pcm and the dumps are tens of MB per track
         if p.is_file():
             p.unlink()
-    return {"track": stem, "failures": fails, "summary": X.summary(x), "r3": r3, "l4": l4,
-            "mirror_calls": mirror["calls"], "mutants_caught": caught, "r3_mutant_caught": r3_mutant}
+    table = {"cycles": ps["cycles"], "scored": ps["scored_fw"], "chosen_table": ps["chosen_table"],
+             "max_stored": ps["max_stored"], "inexact": ps["inexact_cycles"]}
+    return {"track": stem, "failures": fails, "summary": {**X.summary(x), "table": table}, "r3": r3, "l4": l4,
+            "mirror_calls": mirror["calls"], "mutants_caught": caught, "r3_mutant_caught": r3_mutant,
+            "table_mutants_caught": ps_caught}
 
 
 def main() -> int:
@@ -88,6 +102,7 @@ def main() -> int:
             print(f"     - {f}")
         bad += bool(r["failures"])
     uncaught = [m for m in X.MUTANTS if not any(m in r["mutants_caught"] for r in results)]
+    uncaught += [m for m in PX.MUTANTS if not any(m in r["table_mutants_caught"] for r in results)]
     if uncaught:
         print(f"FAIL mutants passed parity on every track: {uncaught}")
     r3_mut = any(r["r3_mutant_caught"] for r in results)

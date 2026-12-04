@@ -190,6 +190,8 @@ public:
     // its inputs, after the call, so the Python mirror can replay them and compare the outputs.
     using SignalsTraceHook = void (*)(void* ctx, char kind, const float* in, int n, const RhythmSignals& out);
     void setSignalsTraceHook(SignalsTraceHook hook, void* ctx) { signalsTraceHook_ = hook; signalsTraceCtx_ = ctx; }
+    // Test switch (plan 4.18, L4): the pattern-sequence table off; every other output must stay byte-identical.
+    void setPatternSequenceForTest(bool on) { rhythmSignals_.setPatternSequence(on); }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
 #endif
