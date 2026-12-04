@@ -50,14 +50,17 @@ def test_family_ratio(a, b, m):
 
 
 def run(sup, seq, boundaries_every=0.5, dt=0.1, **kw):
-    """Feed (period) per decision at dt; a cycle boundary every boundaries_every s. Returns L per decision."""
-    out, t, nb = [], 0.0, boundaries_every
+    """Feed (period) per decision at dt; a cycle boundary every boundaries_every s. Returns L per decision. A second
+    call on the same supervisor continues its clock (time never runs backwards)."""
+    t0 = getattr(sup, "_test_t", 0.0)
+    out, t, nb = [], t0, t0 + boundaries_every
     for g in seq:
         t += dt
         while t >= nb:
             sup.boundary()
             nb += boundaries_every
         out.append(sup.decide(t, g, **kw))
+    sup._test_t = t
     return out
 
 
@@ -418,3 +421,293 @@ def test_mutant_reopen_that_does_not_halve_fails():
             test_switch_timing_follows_the_share_rule(reopen=True)
     finally:
         R.Supervisor = orig
+
+
+# --- exact boundaries (plan 4.5, 4.6; 2026-12-04): each defined once, inclusive or exclusive, and computed exactly ------
+
+
+def check_family_boundaries(family_ratio=None, within=None):
+    family_ratio, within = family_ratio or R.family_ratio, within or R.within
+    assert within(26.0, 25.0) and not within(26.001, 25.0)        # exactly 4% is in
+    assert family_ratio(25.0, 26.0) == 1.0 and family_ratio(25.0, 26.001) is None
+    assert family_ratio(25.0, 52.0) == 2.0 and family_ratio(25.0, 48.0) == 2.0      # x2 +- 4% exactly
+    assert family_ratio(25.0, 52.001) is None and family_ratio(25.0, 47.999) is None
+    assert family_ratio(104.0, 25.0) == 4.0 and family_ratio(25.0, 104.001) is None  # x4 + 4% exactly
+
+
+def test_family_boundary_is_inclusive_and_exact():
+    """Exactly 4% (integer lags 26 and 25; 52, 48 and 104 against 25) is in the family. The cross-multiplied test
+    computes it exactly in double here and in single precision on the chip (test_rhythm_signals_mirror.py)."""
+    check_family_boundaries()
+    assert R.fold_to(26.0, 25.0) == 26.0 and R.fold_to(13.0, 25.0) == 26.0
+
+
+def test_mutant_exclusive_family_boundary_fails():
+    with pytest.raises(AssertionError):
+        check_family_boundaries(within=lambda x, y, tol=R.FAMILY_TOL: abs(x - y) < tol * y)
+
+
+def test_mutant_ratio_family_test_fails():
+    """|r / m - 1| <= tol, the form before 2026-12-04: in double, 26 / 25 - 1 is above 0.04, so an exact 4% was out
+    here and in on the chip (float rounds 26 / 25 below 1.04)."""
+    def ratio_form(a, b, tol=R.FAMILY_TOL):
+        if not (a > 0 and b > 0):
+            return None
+        r = max(a, b) / min(a, b)
+        return next((m for m in R.FAMILY if abs(r / m - 1.0) <= tol), None)
+    with pytest.raises(AssertionError):
+        check_family_boundaries(family_ratio=ratio_form)
+
+
+def exact_share_frames(n_lock):
+    """45 decisions spanning 272 frames (4 gaps of 8, 40 of 6): the window is full at the last one (272 >= 271.875)
+    and holds all 45. n_lock of them are 30 (the rest 45)."""
+    frames = np.cumsum([1000] + [8] * 4 + [6] * 40)
+    return frames, [45.0] * (45 - n_lock) + [30.0] * n_lock
+
+
+def lock_at_exact_share(n_lock, cls=None):
+    s = (cls or R.Supervisor)()
+    frames, gs = exact_share_frames(n_lock)
+    for f, g in zip(frames, gs):
+        s.decide(f / R.FPS, g)
+    return s.locked
+
+
+def test_exactly_60_percent_locks():
+    """27 of 45 is exactly 60%: it locks (inclusive); 26 of 45 doesn't. The chip's 0.6f * 45 rounded to 27.000002, so
+    until 2026-12-04 an exact 60% didn't lock there when it did here."""
+    assert lock_at_exact_share(27) and not lock_at_exact_share(26)
+
+
+def test_mutant_share_in_single_precision_fails(monkeypatch):
+    """The chip before 2026-12-04: top >= 0.6f * n."""
+    monkeypatch.setattr(R, "holds", lambda n, total, q=R.SHARE_Q: n >= float(np.float32(0.6) * np.float32(total)))
+    with pytest.raises(AssertionError):
+        test_exactly_60_percent_locks()
+
+
+def test_mutant_strict_share_fails(monkeypatch):
+    monkeypatch.setattr(R, "holds", lambda n, total, q=R.SHARE_Q: n * q[1] > q[0] * total)
+    with pytest.raises(AssertionError):
+        test_exactly_60_percent_locks()
+
+
+def check_ioi_boundaries(ioi=None):
+    ioi = ioi or R.ioi_period_frames
+    # five events 30 frames apart, the oldest exactly 500 frames old: it is out, so four events (three intervals)
+    assert ioi([0, 30, 60, 90, 120], 500) is None
+    assert ioi([1, 31, 61, 91, 121], 500) == 30.0       # the oldest 499 frames old: in
+    # an interval of exactly 64 frames is out, 63 is in
+    assert ioi([0, 64, 128, 192, 256], 300) is None
+    assert ioi([0, 63, 126, 189, 252], 300) == 63.0
+
+
+def test_ioi_window_and_interval_boundaries():
+    """The vote's window is (t - 8 s, t]: an event exactly 500 frames old is out. An interval of exactly IOI_MAX (64
+    frames) is out. On integer frames both are exact (in seconds, 8.0 and 1.024 were decided by rounding)."""
+    check_ioi_boundaries()
+
+
+def test_mutant_inclusive_ioi_window_fails(monkeypatch):
+    monkeypatch.setattr(R, "IOI_WINDOW_F", 501)
+    with pytest.raises(AssertionError):
+        check_ioi_boundaries()
+
+
+def test_mutant_inclusive_ioi_max_fails(monkeypatch):
+    monkeypatch.setattr(R, "IOI_MAX_F", 64.5)
+    with pytest.raises(AssertionError):
+        check_ioi_boundaries()
+
+
+# --- S2's event rings (plan 4.6, 2026-12-04) ----------------------------------------------------------------------
+
+
+def ring_edge_events():
+    """97 events in 494 frames (all inside 8 s at the newest): the oldest interval is 9 frames, then twenty 7s,
+    twenty 9s and fifty-five 3s (too short to count). All 96 intervals: 21 nines and 20 sevens, mode 9. The newest 96
+    events: 20 each, a tie, which the shorter bin wins: 7."""
+    gaps = [9] + [3, 7] * 20 + [3, 9] * 20 + [3] * 15
+    return list(np.cumsum([100] + gaps))
+
+
+def test_kick_vote_reads_the_newest_96_events():
+    ev = ring_edge_events()
+    assert len(ev) == R.EVENT_RING + 1 and ev[-1] - ev[0] < R.IOI_WINDOW_F
+    assert R.ioi_period_frames(ev, ev[-1]) == 7.0
+    assert R.ioi_period_frames(ev[1:], ev[-1]) == 7.0                   # 96 events: the ring doesn't bind
+    assert R.ioi_period_frames(ev, ev[-1], ring=None) == 9.0            # the unbounded 8 s
+
+
+def test_mutant_vote_over_the_unbounded_window_fails(monkeypatch):
+    monkeypatch.setattr(R, "EVENT_RING", 10 ** 6)
+    real = R.ioi_period_frames
+    monkeypatch.setattr(R, "ioi_period_frames", lambda e, now, ring=R.EVENT_RING: real(e, now, ring))
+    with pytest.raises(AssertionError):
+        test_kick_vote_reads_the_newest_96_events()
+
+
+def test_merged_ring_is_the_union_of_the_two_rings():
+    kicks, highs = list(range(0, 300, 3)), [1, 2, 299, 300]       # 100 kicks: the newest 96 are 12..297
+    m = R.merged_ring(kicks, highs, 299)
+    assert m[0] == 1 and 9 not in m and 12 in m and m[-1] == 299 and len(m) == len(set(m))
+
+
+# --- S1's window (plan 4.5, 2026-12-04) ------------------------------------------------------------------------------
+
+
+def lock_time_at_cadence(every_frames, cls=None):
+    """Decisions of 30 every `every_frames` frames: the time S1 locks (None: never in 20 s)."""
+    s = (cls or R.Supervisor)()
+    for k in range(1, int(20 * R.FPS / every_frames)):
+        t = k * every_frames / R.FPS
+        s.decide(t, 30.0)
+        if s.locked:
+            return t
+    return None
+
+
+CADENCES = [3, 4, 5, 6, 7, 9, 10, 12, 15, 18, 19, 22, 24, 31, 62]   # acfPeriodMs 50-500, and load shedding's x2
+
+
+def test_s1_locks_at_every_decision_cadence():
+    """acfPeriodMs is 50-500 ms (3-31 frames a decision; load shedding doubles it). At every cadence S1 locks once the
+    run has lasted T_switch - 0.15 s: within one read decision of 4.35 s after the first. Before
+    2026-12-04 "full" needed an entry within 0.15 s of the span's start, which spacings of 15, 18, 19, 22, 24 frames
+    never give: S1 never locked there."""
+    for c in CADENCES:
+        t, t0 = lock_time_at_cadence(c), c / R.FPS
+        read = c * math.ceil(6 / c)                 # the spacing S1 reads at: 6, 8, 10 frames for 3, 4, 5
+        assert t is not None and t0 + 4.35 <= t <= t0 + 4.35 + read / R.FPS, (c, t)
+
+
+def test_mutant_full_needing_an_entry_near_the_span_start_fails():
+    class Old(R.Supervisor):
+        """The pre-2026-12-04 fullness: the oldest entry in the span within 0.15 s of its start."""
+        def decide(self, t, g, reopen=False, vote=None, evidence=True):
+            span = self.t_switch / 2 if reopen else self.t_switch
+            view = [tx for tx, _ in self.window if tx >= t - span]
+            self.run_start = view[0] if view else t
+            return super().decide(t, g, reopen, vote, evidence)
+    assert lock_time_at_cadence(15, Old) is None
+    with pytest.raises(AssertionError):
+        for c in CADENCES:
+            assert lock_time_at_cadence(c, Old) is not None
+
+
+def test_s1_reads_at_most_one_decision_per_96_ms():
+    """At acfPeriodMs 50 (3 frames) S1 reads every other decision: its window never holds more than 47 entries of the
+    last T_switch, what the chip's 48-entry ring keeps."""
+    s = R.Supervisor()
+    worst = 0
+    for k in range(1, 600):
+        s.decide(k * 3 / R.FPS, 30.0)
+        worst = max(worst, len(s.window))
+    assert worst == 47
+
+
+class DropOnReopen(R.Supervisor):
+    """The pre-2026-12-04 reference: a re-open dropped the entries older than its half span, for good."""
+    def decide(self, t, g, reopen=False, vote=None, evidence=True):
+        L = super().decide(t, g, reopen, vote, evidence)
+        span = self.t_switch / 2 if reopen else self.t_switch
+        while self.window and self.window[0][0] < t - span:
+            self.window.popleft()
+        return L
+
+
+def switch_after_short_reopen(n_reopen, cls=None):
+    """Locked at 30 for 5 s; then 45 (another family), the first n_reopen decisions with the re-open on. A boundary
+    before every decision. The time of the switch."""
+    s, t = (cls or R.Supervisor)(), 0.0
+    for g, ro in [(30.0, False)] * 50 + [(45.0, True)] * n_reopen + [(45.0, False)] * 60:
+        t = round(t + 0.1, 10)
+        s.boundary()
+        s.decide(t, g, reopen=ro)
+        if s.switches:
+            return t
+    return None
+
+
+def test_a_reopen_that_ends_keeps_the_older_entries():
+    """Plan 4.5: the window halves while repPred has collapsed; the decisions older than the half span stay and count
+    again when it ends. A re-open of 1.7 s (shorter than the 1.8 s the halved window needs to turn over) then leaves
+    the switch due 0.8 T_switch after the change, as with no re-open (5.1 + 3.6 s, applied at the next boundary). A
+    re-open of 2.0 s switches during it."""
+    assert switch_after_short_reopen(17) == switch_after_short_reopen(0) == 8.8
+    assert switch_after_short_reopen(20) == 7.0
+
+
+def test_mutant_reopen_that_drops_the_older_entries_fails():
+    assert switch_after_short_reopen(17, DropOnReopen) == 7.6
+    orig = R.Supervisor
+    R.Supervisor = DropOnReopen
+    try:
+        with pytest.raises(AssertionError):
+            assert switch_after_short_reopen(17, R.Supervisor) == 8.8
+    finally:
+        R.Supervisor = orig
+
+
+# --- S2's source votes (plan 4.6, 2026-12-04) --------------------------------------------------------------------
+
+
+def onset_train(beat, n=792, tail=0.5, hat=0.0):
+    x = np.zeros(n)
+    k = np.arange(0, n, beat)
+    x[np.round(k).astype(int) % n] += 1.0
+    if hat:
+        x[np.round(k + beat / 2).astype(int) % n] += hat
+    y = x + tail * np.roll(x, 1)
+    return y - y.mean()
+
+
+def grid_peak(x):
+    """The pre-2026-12-04 chip's vote: pass 1's strongest local maximum on its 2-lag grid (lags 20..min(82, n/2 - 1),
+    a peak above 0.05), parabolically refined (the harness's src*_lag_grid)."""
+    x = np.asarray(x, float)
+    e0, n = float(x @ x), len(x)
+    acf = {k: float(x[:-k] @ x[k:]) / e0 for k in range(20, min(82, n // 2 - 1) + 1)}
+    best, lag, prev, pp = 0.0, 0, 0.0, 0.0
+    for k in range(20, min(82, n // 2 - 1) + 1, 2):
+        v = acf[k]
+        if prev > pp and prev > v and prev > 0.05 and 20 <= k - 2 <= 80:
+            pk, st, den = k - 2, prev, pp - 2 * prev + v
+            if abs(den) > 1e-10:
+                d = 0.5 * (pp - v) / den
+                if -1 < d < 1:
+                    r = pk + int(round(d * 2))
+                    pk = r if 20 <= r <= 80 else pk
+                    st = prev - 0.25 * (pp - v) * d
+            if st > best:
+                best, lag = st, pk
+        pp, prev = prev, v
+    return lag, best
+
+
+def check_best_beat_lag(fn):
+    assert fn(onset_train(29.0))[0] == 29          # an odd beat lag
+    assert fn(onset_train(31.0))[0] == 31
+    assert fn(onset_train(64.0))[0] == 64
+    rng = np.random.default_rng(7)
+    smooth = np.convolve(rng.normal(size=900), np.ones(60) / 60, mode="valid")
+    lag, r = fn(smooth - smooth.mean())
+    assert lag == 20 and r > 0.4                     # still falling at the range's start: its edge is the maximum
+
+
+def test_best_beat_lag():
+    """An ACF source's vote is the largest normalized autocorrelation at any lag 20-80 (every lag, the range's edges
+    included). A silent or constant source has none."""
+    check_best_beat_lag(R.best_beat_lag)
+    assert R.best_beat_lag(np.zeros(500)) == (0, 0.0)
+    assert R.best_beat_lag(np.full(500, 1e-7)) == (0, 0.0)          # zero-lag energy below 1e-10
+    lag, r = R.best_beat_lag(onset_train(29.0))
+    assert r == pytest.approx(float(onset_train(29.0)[:-29] @ onset_train(29.0)[29:]) / float(onset_train(29.0) @ onset_train(29.0)))
+
+
+def test_mutant_grid_peak_fails():
+    """The chip's vote until 2026-12-04 (pass 1's grid peak): on a 29-frame beat it votes 58, on a 31-frame one 62."""
+    assert grid_peak(onset_train(29.0))[0] == 58 and grid_peak(onset_train(31.0))[0] == 62
+    with pytest.raises(AssertionError):
+        check_best_beat_lag(grid_peak)

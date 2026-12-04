@@ -357,3 +357,86 @@ def test_mutant_fit_delta_that_sees_the_held_out_track_fails(monkeypatch):
             test_fit_delta_leaves_the_track_out(monkeypatch, "k")
     finally:
         P.fit_delta = orig
+
+
+# --- exact boundaries and S3's silence clock (plan 4.4-4.7, 2026-12-04) ------------------------------------------
+
+
+def check_evidence(evidence):
+    ev = np.array([100, 400])
+    assert evidence(ev, 225) and not evidence(ev, 226)       # a kick exactly 2 s (125 frames) back counts
+    assert evidence(ev, 100) and not evidence(ev, 99)
+    assert evidence(ev, 525) and not evidence(ev, 526)
+
+
+def test_evidence_is_inclusive_at_2_s():
+    """S1's and S2's music gate: a kick event at most 125 frames back, inclusive (plan 4.5), on integer frames. Until
+    2026-12-04 this side read "less than 2 s" in seconds and the chip "at most 125 frames"."""
+    check_evidence(P.evidence)
+
+
+def test_mutant_exclusive_evidence_fails():
+    def strict(e, frame):
+        e = e[e <= frame]
+        return bool(len(e)) and int(frame - e[-1]) < 125
+    with pytest.raises(AssertionError):
+        check_evidence(strict)
+
+
+def check_presence_gate(gated):
+    t = lambda k: float(f"{k * 0.016:.4f}")  # noqa: E731     # frame k's time as the frame dump prints it
+    pres = np.array([t(141)])
+    ev = np.array([t(141 + 125), t(141 + 126)])
+    assert list(gated(ev, pres)) == [ev[0]]                    # exactly 2 s after the onset: in; a frame later: out
+
+
+def test_presence_gate_is_inclusive_at_2_s_on_frames():
+    """An event at most 2 s (125 frames) after an un-biased onset counts, as on the chip. In seconds 4.256 - 2.256 is
+    2.0000000000000004: the study's gate dropped an event exactly 125 frames after an onset for about 1 in 100 onset
+    frames."""
+    check_presence_gate(P.gated)
+
+
+def test_mutant_presence_gate_in_seconds_fails():
+    def seconds(events, presence):
+        i = np.searchsorted(presence, events, side="right") - 1
+        return events[(i >= 0) & (events - presence[np.clip(i, 0, len(presence) - 1)] <= P.PRESENCE_S)]
+    with pytest.raises(AssertionError):
+        check_presence_gate(seconds)
+
+
+def silence_case(silence_s):
+    """S3 following a lock on a 0.5 s beat: 20 s of kicks on every beat, then `silence_s` without kicks while the
+    tracker's cycles run at 0.75 s (another family: off the lock, as cycles wander in silence), then kicks again on
+    the beat. Returns the first on-lock cycle after the silence and the last one before it."""
+    cycles, t = [], 0.0
+    for period_s, until in ((BEAT_S, 20.0), (1.5 * BEAT_S, 20.0 + silence_s), (BEAT_S, 30.0 + silence_s)):
+        while t < until - 1e-9:
+            cycles.append((t, period_s, np.array([t]), None, period_s * 62.5))
+            t += period_s
+    back = 20.0 + silence_s
+    kicks = np.array([c[0] for c in cycles if c[0] < 20.0 or c[0] >= back])
+    sm = P.SectionMemory(kicks, P.S3_T_HALF)
+    out = [(c[0], sm.step(c, BEAT_F)) for c in cycles]
+    before = [o for t0, o in out if t0 < 20.0][-1]
+    after = next(o for t0, o in out if t0 >= back)
+    return before, after, out
+
+
+def test_s3_silence_resets_even_off_the_lock():
+    """Plan 4.7: a silence longer than 30 s (likely a new track) resets S3, and 2-30 s freezes it, whatever the lock
+    does: the clock runs on cycles off the lock too, over their own bins. 35 s of silence with the cycles off the lock
+    resets (the counts are empty when the kicks return); 20 s keeps them."""
+    before, after, out = silence_case(35.0)
+    assert before["n"] > 30 and after["n"] == 0.0, (before["n"], after["n"])
+    assert any(o["reset"] and o["remap"] == "off-lock" for _, o in out)
+    before, after, _ = silence_case(20.0)
+    assert after["n"] >= before["n"] > 30
+
+
+def test_mutant_off_lock_cycles_without_the_silence_clock_fail(monkeypatch):
+    """The reference before 2026-12-04 (and the chip): an off-lock cycle returned before the silence clock, so a new
+    track arriving while the cycles wandered off the lock kept the old track's counts."""
+    monkeypatch.setattr(P.REP.Repetition, "silence", lambda self, any_hit, cycle_s: "")
+    with pytest.raises(AssertionError):
+        test_s3_silence_resets_even_off_the_lock()

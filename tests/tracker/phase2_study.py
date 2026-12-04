@@ -79,12 +79,29 @@ def presence_times(frames: np.ndarray) -> np.ndarray:
                                                     pre_avg=PRESENCE_AVG, min_gap=2)]
 
 
+def frames_of(times) -> np.ndarray:
+    """Times on the 16 ms frame grid (the frame dump's t, decision frames / 62.5) as integer frames, so every 2 s and
+    8 s boundary is compared exactly (in seconds, 3.016 - 1.016 is not 2.0)."""
+    return np.round(np.asarray(times, float) * RR.FPS).astype(np.int64)
+
+
+PRESENCE_FRAMES = int(round(PRESENCE_S * RR.FPS))   # 125
+EVIDENCE_FRAMES = 125      # S1 and S2: a kick event at most 2 s back, inclusive (plan 4.5)
+
+
 def gated(events: np.ndarray, presence: np.ndarray) -> np.ndarray:
+    """Events at most 2 s (125 frames, inclusive) after an un-biased SuperFlux onset."""
     if not len(events) or not len(presence):
         return events[:0]
     i = np.searchsorted(presence, events, side="right") - 1
-    ok = (i >= 0) & (events - presence[np.clip(i, 0, len(presence) - 1)] <= PRESENCE_S)
+    ok = (i >= 0) & (frames_of(events) - frames_of(presence[np.clip(i, 0, len(presence) - 1)]) <= PRESENCE_FRAMES)
     return events[ok]
+
+
+def evidence(event_frames: np.ndarray, frame: int) -> bool:
+    """S1's (and S2's) music gate: a kick event at most EVIDENCE_FRAMES (2 s) before `frame`, inclusive (plan 4.5)."""
+    e = event_frames[event_frames <= frame]
+    return bool(len(e)) and int(frame - e[-1]) <= EVIDENCE_FRAMES
 
 
 def kick_events(frames: np.ndarray, delta: float) -> np.ndarray:
@@ -143,7 +160,8 @@ class SectionMemory:
     """S3 over the tracker's cycles, one cycle at a time: the prediction for each cycle is the counts before it. Given
     S1's lock at the cycle's start (frames; None = no lock yet, or don't follow), S3 follows the lock (plan 4.7, 5.2): a
     cycle whose period is outside the lock's family is skipped (the tracker has wandered off the lock: nothing to
-    learn, nothing reset), and changes within the family remap exactly."""
+    learn, nothing remapped), and changes within the family remap exactly. A skipped cycle still runs the silence
+    clock, over its own bins (Repetition.silence), so 30 s without kicks resets the counts even off the lock."""
 
     def __init__(self, ek: np.ndarray, t_half):
         self.ek, self.t_half, self.rep = ek, t_half, None
@@ -152,8 +170,11 @@ class SectionMemory:
         start, period_s, _, _, period_f = cycle
         if L is not None and not RR.same_family(period_f, L):
             # Off the lock S3 predicts nothing (an empty pattern), not its old bins stretched over this period.
+            nb = REP.n_bins(period_s)
+            reset = self.rep is not None and self.rep.silence(REP.cycle_hits(self.ek, start, period_s, nb).any(),
+                                                              period_s) == "reset"
             return {"t": start, "period_f": period_f, "rep": float("nan"), "n": float("nan"),
-                    "p": np.zeros(REP.n_bins(period_s)), "novelty": False, "reset": False, "remap": "off-lock"}
+                    "p": np.zeros(nb), "novelty": False, "reset": reset, "remap": "off-lock"}
         how = "start"
         if self.rep is None:
             self.rep = REP.Repetition(REP.n_bins(period_s), period_s, self.t_half)
@@ -176,7 +197,7 @@ def section_memory(cyc, ek, t_half, lock_of=None) -> list[dict]:
 def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAULT_DELTA_H, t_half=S3_T_HALF) -> dict:
     ek = kick_events(frames, delta_k)
     eh = high_events(frames, delta_h)
-    ekh = np.sort(np.concatenate([ek, eh]))
+    ek_f, eh_f = frames_of(ek), frames_of(eh)
     cyc = cycles_of(rows, pats)
 
     s3_raw = section_memory(cyc, ek, t_half)   # S3 on the raw period, for the record (phase 2 compared both)
@@ -218,12 +239,13 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
             s3.append(sm.step(cyc[len(s3)], lock_at(cyc[len(s3)][0])))
         g = float(d["new_period_f"]) if int(d["new_valid"]) == 1 else None
         votes = [float(d[f"src{s}_lag"]) if float(d[f"src{s}_r"]) > 0.05 else None for s in range(3)]
-        pk, pkh = RR.ioi_period(ek, t), RR.ioi_period(ekh, t)
-        votes += [pk * RR.FPS if pk else None, pkh * RR.FPS if pkh else None]
+        # the event votes on integer frames, each over the newest EVENT_RING events, as the chip keeps them (plan 4.6)
+        fr = int(d["apply_frame"])
+        votes += [RR.ioi_period_frames(ek_f, fr), RR.ioi_period_frames(RR.merged_ring(ek_f, eh_f, fr), fr, None)]
         # the chip before 2026-12-03: no high-band events, so the merged vote was the kick vote
         votes_k = votes[:4] + [votes[3]]
         recent = completed_reps(s3, rep_end, t)
-        events_now = bool(((ek > t - 2.0) & (ek <= t)).any())
+        events_now = evidence(ek_f, fr)
         reopen = events_now and len(recent) == REOPEN_CYCLES and max(recent) < 0.0
         L = sup.decide(t, g, reopen=reopen, evidence=events_now)
         # S2 against the period in force: today's decision g (the lock L once S1 controls the period, 4c);
