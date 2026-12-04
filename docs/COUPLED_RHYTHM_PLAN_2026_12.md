@@ -615,7 +615,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - 16ths with every fourth accented (open hats): τ stays 7.3;
   - 16ths with 20% dropped: τ unchanged;
   - pink noise, and a constant: absent;
-  - H2 on a triplet tatum (τ = beat/3): it drops the beat, the documented limit. The L5 "no loss" bar must catch it on swung tracks;
+  - a triplet tatum (τ = beat/3): H1 keeps the beat (3τ passes); H2 drops it, the documented limit, which the L5 "no loss" bar must catch on swung tracks;
   - swung 16ths (60%): τ at the 8th, derived in the test (swing breaks the 16th regularity);
   - `tatumOk`: P = 4τ and 6τ pass; 5τ fails; 4.2τ (5% off) fails; 4.1τ (2.5% off) passes; a bar, 16τ at 128 BPM, passes after the reduction (to 8τ);
   - the vote: τ = 7.3 → 29.3 frames; τ = 5.4 → 21.6; τ = 14.6 → 29.2. Each is in the beat's family and not in 1.5× the beat's.
