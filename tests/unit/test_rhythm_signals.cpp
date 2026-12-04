@@ -660,7 +660,8 @@ static void testTableRemapAndReset() {
 // S3's clock with 128-frame (2.048 s) cycles: every empty cycle is frozen (quiet >= 2 s on the first), and the one that
 // takes the frozen time to 30 s resets. 20 s of empty cycles changes nothing in the table; 35 s empties it.
 static void testTableSilence() {
-    for (int secs : {20, 35}) {
+    static const int SECS[2] = {20, 35};
+    for (int secs : SECS) {
         RhythmSignals r;
         uint32_t f = warm(r);
         for (int i = 0; i < 10; i++) runCycle(r, f, BAR, i % 2 ? A11B : A11A, 3);
