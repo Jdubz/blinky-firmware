@@ -658,8 +658,9 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 - **L5:** the per-track table on the complete reviews.
 
 **As built (2026-12-04; `tests/tracker/swing_study.py`, study `swing`; tests `test_swing_study.py`).**
-- **Found while testing: `track_grid` can hide swing.** It fits a straight 16th grid, and swung off-16ths sit near a 16th-triplet grid. On a synthetic groove (breakbeat kicks and backbeat snares, plus a kick on step 11 and a ghost snare on 15 swung 30 ms) it chose 192 BPM for 128 with a perfect fit, and the swing read about 0. So M2 checks the tempo first (`swing_grid`): swing never moves the beats, where EDM's kicks and snares sit, so the grid is kept unless 2/3 or 3/2 of its tempo puts at least 5% more of the hits within 12 ms of a beat grid; every tempo, `track_grid`'s included, is scored at the origin found for it (the straight hits' 16th phase, then the 16th of the beat holding the most hits), and the winner's origin is used. The first version scored `track_grid`'s tempo at `track_grid`'s own origin; the PR review found that origin is not always on the beat phase holding the most hits (on 4 reviewed tracks it held about a quarter of the hits against 0.56–0.79), so wrong tempos won there. The table reports how many 16ths the origin moved from `track_grid`'s: an odd shift means `track_grid`'s off-16ths were the on-16ths. (A `track_grid` origin off the downbeat moves M1's and D4's bar lines by that much too; their bars still repeat with the pattern.) An end-to-end test (`track_grid`, the check, the offsets) recovers 0, 20, 30 and 39 ms within 2 ms.
-- **The limit, stated:** with every beat's last 16th swung to the triplet, the hits fit the true and the 3/2 tempo's beats equally; the tie keeps `track_grid`'s grid and M2 reads no swing on such a track. The study prints the corpus manifest's tempo beside the grid's so a 3/2 lock is visible. The same lock would put M1's and D4's bars wrong on such a track.
+- **Found while testing: `track_grid` can hide swing.** It fits a straight 16th grid, and swung off-16ths sit near a 16th-triplet grid. On a synthetic groove (breakbeat kicks and backbeat snares, plus a kick on step 11 and a ghost snare on 15 swung 30 ms) it chose 192 BPM for 128 with a perfect fit, and the swing read about 0. So M2 checks the tempo first (`swing_grid`): swing never moves the beats, where EDM's kicks and snares sit, so the grid is kept unless 2/3 or 3/2 of its tempo puts at least 5% more of the hits within 12 ms of a beat grid; every tempo, `track_grid`'s included, is scored at the origin found for it (the straight hits' 16th phase, then the 16th of the beat holding the most hits), and the winner's origin is used. The first version scored `track_grid`'s tempo at `track_grid`'s own origin; the PR review found that origin is not always on the beat phase holding the most hits (on 4 reviewed tracks it held about a quarter of the hits against 0.56–0.79), so wrong tempos won there. The table reports how many 16ths the origin moved from `track_grid`'s: an odd shift means `track_grid`'s off-16ths were the on-16ths. (A `track_grid` origin off the downbeat moves M1's and D4's bar lines by that much too; their bars still repeat with the pattern.) `track_grid` itself was fixed in blinky-corpus#57 (§9, "The human grid fixed"): its beats are now the 16th phase holding the most onsets, so the shift is 0 on every review. An end-to-end test (`track_grid`, the check, the offsets) recovers 0, 20, 30 and 39 ms within 2 ms.
+- **The limit, stated, and settled since blinky-corpus#57:** with every beat's last 16th swung to the triplet, the hits fit the true and the 3/2 tempo's beats equally, so the beats can't settle it and `swing_grid` keeps what it is given. The bar can: the pattern repeats every 4 true beats, which is 6 beats at 3/2 the tempo. `track_grid` now checks that (`three_halves`: 3/2 or 2/3 of the fitted tempo where the hits repeat at that tempo's bar by 0.2 more), gives 128 on that case, and M2 reads the 39 ms (test). The study still prints the corpus manifest's tempo beside the grid's.
+- **`beat_origin` counts onsets** (a kick and a clap together once), as `track_grid` does since #57: counting hits put edm-trap-electro's beat on its kick-and-clap unison (known answer and mutant in `test_swing_study`).
 - **Beside the plan's numbers:** the median offset at each of the four 16ths of the beat, so 8th-note swing (the "and" late: position 2, inside the even-position control) shows too.
 - **Assignment:** floor(x + 1/2), so exact halves go up on every platform (`np.round` rounds them to even).
 
@@ -1253,15 +1254,15 @@ Every reviewed-track study was re-run after the test gaps closed (§7 items 1 an
 
 | track | grid fit | T1 | **T3** | D4 today | refold | O-timing | O-pattern | both | O-timing bar | both bar | dominant |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| afrobeat | 0.97 | 0.53 | **0.43** | 0.44 | 0.45 | 0.83 | 0.48 | 0.75 | 0.88 | 0.90 | timing |
+| afrobeat | 0.97 | 0.53 | **0.43** | 0.44 | 0.45 | 0.82 | 0.48 | 0.70 | 0.89 | 0.90 | timing |
 | amapiano | 1.00 | 0.49 | **0.31** | 0.49 | 0.54 | 0.54 | 0.53 | 0.57 | 0.58 | 0.84 | neither |
 | dnb-energetic | 0.99 | 0.33 | **0.18** | 0.25 | 0.27 | 0.27 | 0.23 | 0.30 | 0.38 | 0.53 | neither |
 | dnb-liquid | 0.99 | 0.71 | **0.46** | 0.54 | 0.56 | 0.65 | 0.76 | 0.85 | 0.70 | 0.96 | pattern |
-| dubstep | 0.98 | 0.22 | **0.18** | 0.23 | 0.26 | 0.40 | 0.21 | 0.43 | 0.45 | 0.58 | timing |
+| dubstep | 0.98 | 0.22 | **0.18** | 0.23 | 0.26 | 0.42 | 0.21 | 0.42 | 0.43 | 0.57 | timing |
 | trap | 1.00 | 0.73 | **0.31** | 0.31 | 0.32 | 0.36 | 0.28 | 0.44 | 0.67 | 0.98 | neither |
-| reggaeton (out of the pool) | 0.90 | 0.75 | **0.23** | 0.34 | 0.40 | 0.54 | 0.42 | 0.45 | 0.60 | 0.72 | timing |
+| reggaeton (out of the pool) | 0.90 | 0.75 | **0.23** | 0.34 | 0.40 | 0.53 | 0.42 | 0.45 | 0.59 | 0.72 | timing |
 | techno-deep | 1.00 | 0.98 | **0.82** | 0.92 | 0.93 | 0.95 | 0.93 | 0.95 | 0.95 | 0.95 | neither |
-| techno-dub | 1.00 | 0.67 | **0.55** | 0.58 | 0.64 | 0.73 | 0.52 | 0.76 | 0.61 | 0.85 | timing |
+| techno-dub | 1.00 | 0.67 | **0.55** | 0.58 | 0.64 | 0.74 | 0.52 | 0.76 | 0.62 | 0.85 | timing |
 | techno-machine | 1.00 | 0.72 | **0.34** | 0.42 | 0.43 | 0.52 | 0.27 | 0.48 | 0.80 | 0.81 | timing |
 | techno-minimal-01 | 1.00 | 1.00 | **0.56** | 0.59 | 0.57 | 0.62 | 0.94 | 0.97 | 0.66 | 0.97 | pattern |
 | techno-minimal-emotion | 1.00 | 1.00 | **0.69** | 0.69 | 0.68 | 0.65 | 0.88 | 0.99 | 0.62 | 0.99 | pattern |
@@ -1272,6 +1273,8 @@ Every reviewed-track study was re-run after the test gaps closed (§7 items 1 an
 | mean (all 15) | | 0.74 | 0.49 | 0.55 | 0.56 | 0.63 | 0.61 | 0.72 | 0.68 | 0.86 | |
 
 The pooled means and the counts leave out reggaeton: its grid fits at 0.90, below §6's 0.95. "Dominant": the oracle that recovers more T3 from D4's today does so by more than 0.05, and itself recovers more than 0.05.
+
+**On the fixed human grid** (blinky-corpus#57, run 47409864335): the O-timing and "both" columns moved on four of the five tracks whose bar moved, by at most 0.05 (trap's bar moved a whole beat, and its row is identical): afrobeat "both" 0.75 → 0.70, dubstep O-timing 0.40 → 0.42 and its bar 0.45 → 0.43. The rows above are the re-run's. The other 11 tracks are identical. So are the pooled means to two places (O-timing 0.640 → 0.641, both 0.739 → 0.735, both bar 0.872 → 0.873), the snare means and every track's "dominant". O-timing's offset search over the cycle absorbed most of the old origin's error; "both bar"'s offset fell from 15, −14 and −12 ms to under 3 ms on afrobeat, dubstep and reggaeton.
 
 **Snares (T3s), the human snare pattern, 14 tracks (today's tracker predicts no snares):**
 - at the tracker's cycles: 0.45 (0.13–0.82);
@@ -1285,7 +1288,7 @@ The pooled means and the counts leave out reggaeton: its grid fits at 0.90, belo
   - fixing the timing gains 0.08 (0.06 against the emulated fold, `refold`);
   - fixing the pattern gains 0.06.
 - **Per track it splits:**
-  - timing on 4: afrobeat +0.39, dubstep +0.18, techno-dub +0.15, techno-machine +0.10; reggaeton, outside the pool, +0.20;
+  - timing on 4: afrobeat +0.38, dubstep +0.19, techno-dub +0.16, techno-machine +0.10; reggaeton, outside the pool, +0.19 (on the old grid: +0.39, +0.18, +0.15, +0.10, +0.20);
   - pattern content on 4: techno-minimal-01 +0.35, trance-infected +0.31, dnb-liquid +0.22, techno-minimal-emotion +0.19;
   - neither on 6.
 - **Where the pattern is the loss, the evidence is the cause: confirmed by D1.**
@@ -1296,7 +1299,7 @@ The pooled means and the counts leave out reggaeton: its grid fits at 0.90, belo
   - Their timing is already right (T1 0.99–1.00), and their kick events are bass events: kick-event precision 0.25, 0.35 and 0.29 (phase 2).
   - dnb-liquid is the exception: with the human kicks its period breaks (T1 0.71 → 0.59) and T3 falls to 0.39.
 - **The cycle length is a third loss, confirmed.** At O-timing, a 4-beat bar instead of the tracker's multiple:
-  - predicts better on 10 of 15 tracks: trap 0.36 → 0.67, techno-machine 0.52 → 0.80, dnb-energetic +0.11, and +0.04 to +0.06 on seven more;
+  - predicts better on 10 of 15 tracks: trap 0.36 → 0.67, techno-machine 0.52 → 0.80, dnb-energetic +0.11, and +0.02 to +0.07 on seven more (+0.04 to +0.06 on the old grid; dubstep +0.05 → +0.02);
   - predicts worse on 4: trance-party −0.18, techno-dub −0.12, goa and techno-minimal-emotion −0.04. Fewer bar-long epochs fit the fold's 792-frame buffer;
   - is the same on techno-deep.
 
@@ -1667,21 +1670,23 @@ Repetition tracker on the human kicks and snares, separately, at the human bar (
 
 | class | 1 s | 2 s | 4 s | 8 s | 16 s | 32 s | no forgetting |
 |---|---|---|---|---|---|---|---|
-| kick | −0.02 | 0.22 | 0.44 | 0.60 | 0.68 | 0.72 | 0.76 |
-| snare | −0.37 | −0.04 | 0.28 | 0.49 | 0.61 | 0.66 | 0.71 |
+| kick | −0.02 | 0.22 | 0.44 | 0.60 | 0.69 | 0.73 | 0.76 |
+| snare | −0.36 | −0.03 | 0.29 | 0.50 | 0.62 | 0.67 | 0.72 |
 
 **Per track at 8 s, kick and snare:**
 
 | track | kick | snare | | track | kick | snare |
 |---|---|---|---|---|---|---|
-| afrobeat | 0.41 | 0.41 | | techno-dub | 0.61 | 0.35 |
+| afrobeat | 0.42 | 0.41 | | techno-dub | 0.60 | 0.39 |
 | amapiano | 0.53 | 0.53 | | techno-machine | 0.64 | 0.25 |
 | dnb-energetic | 0.39 | 0.68 | | techno-minimal-01 | 0.73 | 0.53 |
 | dnb-liquid | 0.67 | 0.76 | | techno-minimal-emotion | 0.72 | 0.41 |
-| dubstep | 0.32 | 0.44 | | goa | 0.71 | 0.56 |
-| trap | 0.63 | 0.64 | | trance-infected | 0.72 | 0.54 |
-| reggaeton | 0.52 | 0.51 | | trance-party | 0.68 | 0.33 |
+| dubstep | 0.34 | 0.44 | | goa | 0.71 | 0.56 |
+| trap | 0.65 | 0.66 | | trance-infected | 0.72 | 0.54 |
+| reggaeton | 0.53 | 0.56 | | trance-party | 0.68 | 0.33 |
 | techno-deep | 0.69 | 0.47 | | | | |
+
+**On the fixed human grid** (blinky-corpus#57, run 47409881089; "The human grid fixed", below): the five tracks whose bar moved changed by at most 0.05 at 8 s, all up but techno-dub's kick (0.61 → 0.60). Reggaeton's snare rose most (0.51 → 0.56), then techno-dub's snare (0.35 → 0.39). The means rise by at most 0.01. Kicks now lead on 10 of 15, not 11: reggaeton's snare passes its kick. No conclusion below changes.
 
 **Old → new:** the first table predated the cycle-edge fix (a kick just before the next cycle start was credited to the wrong cycle).
 - **On the same 11 tracks:** kick 0.54 → 0.58 at 8 s and 0.69 → 0.73 with no forgetting; snares unchanged (0.50, 0.71). The phase 3 re-run had found the same.
@@ -1808,6 +1813,8 @@ The tools and their tests: #279 and #281 (§4.13–4.15, "As built"). Each numbe
 - M2: its L0 known answers and mutants, and the end-to-end tests through `track_grid` with the swing check.
 - M3: its L0 known answers and mutants, its L2 on the harness (A12p pad AUROC ≥ 0.9, A12 within 0.5 ± 0.1), the kick events' own tests (§4.4), and blinky_scoring's lag search.
 
+**Re-run on the fixed human grid (2026-12-04; blinky-corpus#57, corpus main `b8aa699`; this section's "The human grid fixed" has the fix).** M1 (ceiling, run 47409869590), M2 (swing, 47409876142), phase 0 (repetition_labels, 47409881089) and D4 (pattern_loss, 47409864335), each after its test gate passed with nothing skipped. The M1 and M2 tables below are the re-run's; old → new is given where a number moved. The tempo didn't move on any review, so the studies that use only the beat (phase 1, D1–D3, phase 2, 4a) are unchanged and weren't re-run.
+
 **Two faults were found before these numbers, both fixed with a test first:**
 - M2 scored `track_grid`'s tempo at `track_grid`'s own origin while the alternatives got an origin search, so wrong tempos could win. The PR review found it on 4 reviews; the shipped version gives every tempo the same search.
 - M1's first run read predicted hits at p ≥ 0.5. A kick on every other bar then flipped with the parity of the bars seen, F near 0 or near 1 by which bar came first (dubstep: P1 0.04). That run is discarded; M1 now reads at 0.4 (#281).
@@ -1818,35 +1825,43 @@ Kick F per bar (±50 ms, the labels' own clock), mean over the scored bars:
 
 | track | bars | P1 | P2 | P4 | PS | P2 − P1 | PS − P1 | repPred P1 / P2 |
 |---|---|---|---|---|---|---|---|---|
-| afrobeat-feelgood-groove | 68 | 0.875 | 0.874 | 0.867 | 0.875 | −0.002 | −0.001 | 0.665 / 0.629 |
+| afrobeat-feelgood-groove | 68 | 0.878 | 0.873 | 0.866 | 0.876 | −0.005 | −0.002 | 0.664 / 0.625 |
 | amapiano-vibez | 69 | 0.888 | 0.838 | 0.743 | 0.886 | −0.051 | −0.002 | 0.651 / 0.597 |
 | dnb-energetic-breakbeat | 62 | 0.555 | 0.900 | 0.948 | 0.911 | **+0.345** | **+0.356** | 0.528 / 0.718 |
 | dnb-liquid-jungle | 52 | 0.978 | 0.978 | 0.978 | 0.978 | 0.000 | 0.000 | 0.841 / 0.725 |
-| dubstep-edm-halftime | 56 | 0.506 | 0.946 | 0.946 | 0.904 | **+0.441** | **+0.398** | 0.471 / 0.720 |
-| edm-trap-electro | 57 | 0.977 | 0.977 | 0.977 | 0.975 | 0.000 | −0.003 | 0.812 / 0.762 |
-| reggaeton-fuego-lento | 47 | 0.823 | 0.823 | 0.823 | 0.844 | 0.000 | +0.021 | 0.711 / 0.477 |
+| dubstep-edm-halftime | 55 | 0.484 | 0.956 | 0.950 | 0.962 | **+0.472** | **+0.478** | 0.481 / 0.745 |
+| edm-trap-electro | 58 | 0.973 | 0.973 | 0.965 | 0.969 | 0.000 | −0.004 | 0.835 / 0.748 |
+| reggaeton-fuego-lento | 47 | 0.823 | 0.794 | 0.773 | 0.865 | −0.028 | +0.043 | 0.717 / 0.493 |
 | techno-deep-ambience | 53 | 0.932 | 0.932 | 0.932 | 0.932 | 0.000 | 0.000 | 0.871 / 0.773 |
-| techno-dub-groove | 45 | 0.872 | 0.895 | 0.867 | 0.860 | +0.023 | −0.012 | 0.731 / 0.681 |
+| techno-dub-groove | 45 | 0.864 | 0.847 | 0.856 | 0.862 | −0.017 | −0.002 | 0.722 / 0.657 |
 | techno-machine-drum | 51 | 0.861 | 0.869 | 0.817 | 0.879 | +0.008 | +0.018 | 0.726 / 0.682 |
 | techno-minimal-01 | 56 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 | 0.000 | 0.909 / 0.830 |
 | techno-minimal-emotion | 60 | 0.979 | 0.979 | 0.979 | 0.979 | 0.000 | 0.000 | 0.900 / 0.823 |
 | trance-goa-mantra | 53 | 0.962 | 0.962 | 0.960 | 0.962 | 0.000 | 0.000 | 0.860 / 0.777 |
 | trance-infected-vibes | 45 | 0.987 | 0.987 | 0.987 | 0.987 | 0.000 | 0.000 | 0.858 / 0.779 |
 | trance-party | 50 | 0.931 | 0.931 | 0.931 | 0.931 | 0.000 | 0.000 | 0.830 / 0.739 |
-| **mean** (grid fit ≥ 0.95) | | 0.879 | 0.933 | 0.924 | 0.933 | | | 0.761 / 0.731 |
+| **mean** (grid fit ≥ 0.95) | | 0.877 | 0.930 | 0.922 | 0.937 | | | 0.763 / 0.730 |
 
-Snares, the same way: means P1 0.897, P2 0.906, P4 0.897, PS 0.895. P2 beats P1 by more than 0.05 only on techno-deep-ambience (+0.13, over 20 scored bars); PS on none.
+Snares, the same way: means P1 0.901, P2 0.908, P4 0.900, PS 0.899 (0.897, 0.906, 0.897, 0.895 on the old grid). P2 beats P1 by more than 0.05 only on techno-deep-ambience (+0.13, over 20 scored bars); PS on none.
+
+**Old grid → fixed grid (M1):** only the five tracks whose origin moved changed:
+- dubstep: P1 0.506 → 0.484, P2 0.946 → 0.956, PS 0.904 → 0.962;
+- reggaeton: P2 0.823 → 0.794, P4 0.823 → 0.773, PS 0.844 → 0.865 (PS − P1 +0.043, still under 0.05);
+- techno-dub: P2 0.895 → 0.847 (P2 − P1 +0.023 → −0.017);
+- trap and afrobeat: within 0.012 (afrobeat's snare P1 0.782 → 0.820).
+
+The kick means move by at most 0.004, and the tracks past the two-bar rule are the same two.
 
 **What it says:**
 - **The labels predict the next bar's kicks at F 0.88 with one-bar memory.** Phase 0's 0.7 is repPred, which also counts the gaps; at ±50 ms on the hits the one-bar ceiling is higher. On 12 of 15 tracks it is above 0.85.
 - **The multi-bar gain is two tracks, and large there:** dnb-energetic-breakbeat and dubstep-edm-halftime. Both have kicks that repeat every two grid bars, so P1 holds them near p = 0.5 and predicts them in every bar (F ≈ 0.5). P2 and PS reach 0.90–0.95.
 - **Elsewhere a longer memory gains nothing and learns more slowly:** P2's repPred is below P1's on 13 of 15 tracks, and P2 costs 0.05 F on amapiano. P4 is never more than 0.05 above P2.
-- **PS matches P2 on the mean** (0.933 each), within 0.05 of it on every track.
+- **PS matches P2 on the mean** (0.937 against 0.930; 0.933 each on the old grid), within 0.05 of it on every track but reggaeton (+0.071).
 - **Horizons:** P1 decays with the horizon only on amapiano (0.88 → 0.81 at h = 4) and techno-machine (0.86 → 0.82). Elsewhere the labelled patterns are steady enough that a four-bar-old memory predicts as well as last bar's, and P2 is flat at every horizon.
 - **The phrase part is waiting:** no track has reviewed section markers yet. Nothing is scored.
 
 **What it decides (proposed): the two-bar memory (§4.18) is built.** P2 and PS beat P1 by more than 0.05 F on dnb-energetic-breakbeat and dubstep-edm-halftime, the tracks named. Points for the owner:
-- **Form (b), the pattern-sequence table, matches form (a) on the labels** (PS 0.933, P2 0.933) at 64 B against about 0.55 KB on the nRF52840 (§8). On cost, (b) is proposed.
+- **Form (b), the pattern-sequence table, matches form (a) on the labels** (PS 0.937, P2 0.930) at 64 B against about 0.55 KB on the nRF52840 (§8). On cost, (b) is proposed.
 - **1× must stay the choice on most tracks** (P2's slower learning, amapiano). §4.18's per-section choice by `repPred` is therefore needed in either form.
 - **The gain was measured at the human grid's bar.** On the chip the held cycle is about a beat (§4.7), so it depends on item 9 (a bar-length cycle) as §4.18 says.
 
@@ -1859,7 +1874,7 @@ Kicks and snares together, at the nearest 16th of the human grid after the swing
 | afrobeat-feelgood-groove | 93 | −0.9 | 0.0 / −2.5 / 0.3 / −0.5 |
 | amapiano-vibez | 156 | 0.2 | −0.1 / 0.4 / 0.1 / 0.0 |
 | dnb-energetic-breakbeat | 59 | 0.4 | −0.1 / 0.5 / 0.2 / 0.0 |
-| edm-trap-electro | 184 | 3.6 | −0.3 / −1.2 / −1.1 / 4.2 |
+| edm-trap-electro | 197 | −3.6 | −1.2 / −1.1 / 4.2 / −0.3 |
 | techno-dub-groove | 68 | 2.6 | −0.1 / − / −0.6 / 2.3 |
 | techno-machine-drum | 56 | 6.1 | −0.7 / 3.5 / 5.6 / 5.6 |
 | techno-minimal-emotion | 2 | 17.8 | −0.0 / 30.7 / − / 4.9 |
@@ -1870,9 +1885,11 @@ Kicks and snares together, at the nearest 16th of the human grid after the swing
 **What it decides: swing-aware slots (§4.22) are not built.** No track's off − on is above 25 ms with at least 20 off-16th hits; the largest with enough hits is 6.1 ms (techno-machine-drum), about a third of a frame. Seven of the reviewed tracks have no off-16th kick or snare at all. The one late "and" is reggaeton's (position 2 of its grid beat, +13.7 ms): 8th-note swing inside the on-16th control, under a frame and below the bar.
 - The garage track, where swing was most expected, has no complete review yet.
 - No on-16th median is more than a frame off (none flagged). The decision holds either way round the parity (every |off − on| is small).
-- **About `track_grid`:**
-  - Its origin was not on the beat phase holding the most hits on 5 tracks. On edm-trap-electro (3 16ths) and techno-dub-groove (1) it sat an odd number of 16ths off, which swaps the off- and on-16ths. On afrobeat, dubstep and reggaeton it sat an 8th off. M1's and D4's bar lines sit off the downbeat by the same amounts; their bars still repeat with the pattern.
-  - The corpus manifest's tempo for edm-trap-electro (240.7) disagrees with the grid's (139). It is not a 3/2 lock; the manifest's consensus tempo looks wrong there.
+- **About `track_grid` (fixed in blinky-corpus#57; "The human grid fixed", below):**
+  - On the old grid, the origin was not on the beat phase holding the most hits on 5 tracks. On the fixed grid every origin shift is 0.
+  - **edm-trap-electro was the one misread.** Its beats were right all along. The "3 16ths" counted its kick-and-clap unison twice: 128 hits against 122, but 70 onsets against 122. At that phase one beat of every bar holds no kick, snare or even ADTOF hi-hat. Its off − on is now −3.6 ms over 197 off-16th hits (it was +3.6 over 184, with the classes swapped), and its late 16th is the a of the beat (+4.2).
+  - The decision holds as before: the largest |off − on| with enough hits is 6.1 ms.
+  - **The manifest's 240.7 BPM for edm-trap-electro was wrong; 139.0 is right.** The 240.7 came from the consensus beat labels of 2026-03-13. They were regenerated the next day to 139.5 (the archived copy), but the manifest wasn't. The human grid fits 139.00 with every hit within 12 ms. #57 sets the manifest to 139.0 and says where it comes from. No `pattern_gt.json` exists for the track, so no tempo score read the bad value.
 
 #### M3: ducking after kicks against bass notes
 
@@ -1906,6 +1923,60 @@ The dip after each un-biased kick-band event, K (a human kick within ±50 ms) ag
 **What it decides (proposed): the rule for the pumping index (§4.19) is met on the pad band** (12 of 14 against the two-thirds asked), so §4.19 would be built, reported only, on the pad band.
 - **The owner may prefer to hold it.** Its own deciding measurement (§4.19 L5: kick-event precision on reggaeton, dnb-liquid and amapiano with events ranked by `duck`) is the use that matters, and on two of those three tracks B events dip more than K. Only reggaeton looks likely to gain.
 - **A caveat on reading the table:** B events are mostly bass-note onsets, which raise the level after them. On A12 (no sidechain) the measure reads 0.5 ± 0.1 (L2), but real bass lines differ, so a small AUROC above 0.5 is weak evidence of pumping.
+
+### The human grid fixed (2026-12-04, blinky-corpus#57)
+
+M1 and M2 found two faults in `track_grid`, the grid fitted to the human kicks and snares. D4's bar columns, M1, M2, phase 0, §6's human-bar numbers and the section seeds all count bars on it. Both faults are fixed in the corpus, from what the labels can decide, with L0 known answers and must-fail mutants (`tests/test_track_grid.py` there).
+
+- **The beats.** `bar_phase` tried only the four beats from `fit_grid`'s `t0`, which is a point of the 16th grid, not a beat. The beats are now the 16th phase whose positions hold an onset most often (Povel & Essens' clock):
+  - a kick and a snare together are one onset;
+  - only onsets on the straight grid (12 ms) count, so swing can't move the beats.
+- **Bar 1.** It is the beat with the most kicks on 1, plus snares on 2 and 4 where they are a backbeat: on both, in at least half the bars with a snare on either.
+  - A lone clap a bar gets no beat. There is no beat-3 rule.
+  - Ties go to the kicks' entries: the first kick, and the first after 2 bars without one.
+  - **The limit:** a half-bar-symmetric pattern whose kicks come in on beat 3 reads half a bar off.
+- **The 3/2 tempo.** #279 called the heavy-triplet case undecidable, and from the beats it is. The bar decides it: the pattern repeats every 4 true beats, which is 6 at 3/2 the tempo. `three_halves` keeps 3/2 or 2/3 of the fit where the hits repeat at that tempo's bar (or two bars) by 0.2 more.
+  - The human labels never locked to 3/2: the BPM is unchanged on all 15 reviews.
+  - It undoes ADTOF's 192 BPM on techno-minimal-emotion (below) and all 6 clip-level locks of the corpus's 30 s clip check (68 of 68 clips now fit).
+
+**Per review, old → new** (the BPM and the 16th fit are unchanged on all 15):
+
+| track | origin moved | why |
+|---|---|---|
+| afrobeat-feelgood-groove | +2 16ths | Its four-on-the-floor kicks were on the old grid's "and"s. Bar 1 is the beat with the most kicks (70 vs 61/59/58). |
+| dubstep-edm-halftime | +2 16ths | The old beats put the clap on an "and". The kicks tie on three beats and the one clap a bar is no backbeat, so the kicks' entries (3 of 3) decide: kick on 1, clap on 3. |
+| edm-trap-electro | one beat | The beats were right; M2's "3 16ths" was the double-counted unison (M2, above). Bar 1 moves to the kick: the old score took the lone clap as a snare on 2. Now: kick on 1, clap on 3. |
+| reggaeton-fuego-lento | an 8th and a beat | The beats are on the kicks (onsets 117 vs 30). Bar 1 is the beat with the most kicks (47 vs 33). |
+| techno-dub-groove | a 16th and a beat | Its four-on-the-floor kicks were on the old off-16ths (167 vs 68 onsets). Bar 1 by kicks: 49 vs 48/36/33. |
+| the other 10 | 0 | |
+
+A cross-check, not truth: the archived consensus beat labels' downbeats agree with the new bar 1 on every review but techno-minimal-01, where the consensus itself splits 62/54.
+
+**The reviewer's three notes** (the drawn grid's bar 1 a beat off on afrobeat-feelgood-groove and techno-machine-drum; techno-minimal-emotion drawn at 192 BPM against labels at 128). The drawn grid is not this grid: the reviewer draws the suspect map's (`edm/drums_suspect/`), fitted to ADTOF's hits. The section seeds use the human grid.
+- **techno-minimal-emotion:** ADTOF's kicks and snares fit 192, a 3/2 lock. The human labels fit 128, and the fixed code gives 128 on ADTOF's hits too (a corpus test).
+- **techno-machine-drum:** ADTOF puts false snares on beats 1 and 3, which read as a backbeat a beat early. The fixed code still puts ADTOF's bar 1 there. On the human labels, old and new, bar 1 is the beat with the kicks (52 vs 49), where the consensus downbeats are too.
+- **afrobeat-feelgood-groove:** the drawn bar line sits 6 16ths before the new human bar 1, off the beats.
+- **What changes what the owner sees:** the fix changes the drawn grid only when the suspect maps are regenerated (that needs the Spark features), or if the reviewer draws the seed file's human grid on reviewed tracks. Neither is done here.
+- **The section seeds** were regenerated on the new grid (#57). No owner markers existed to move.
+
+**What the re-runs changed** (M1, M2, phase 0 and D4 above; old → new in each):
+- **No conclusion and no §7 decision changes:**
+  - D4's split is the same (timing 4, pattern 4, neither 6), and so is the bar-against-multiple count (10 better, 4 worse).
+  - M1's two-bar rule is met on the same two tracks (dubstep's P2 − P1 is now +0.47).
+  - M2's largest |off − on| with enough hits is still 6.1 ms, so no swing-aware slots.
+  - Phase 0's means move by at most 0.01.
+- **Also re-run,** because they read the origin:
+  - **`drum_errors` (47411991951):** only the place in the beat of the off-pattern false detections moved, which now reads on the true beats: on the beat 326 → 186, 8th 1026 → 1051, 16th 1013 → 1128. Every count, rate and miss kind is identical.
+  - **`snare_stage_a` (47411987313):** its detection tables (F, AUROC, the fold weights) are identical. Its pattern table moved on the 5 tracks:
+    - the score's top slot matches the human one on 6 of 15 (was 7): trap's three near-equal snare slots now rank differently;
+    - the band events' top slot matches on 9 of 15 (was 8);
+    - the S3 and 32-slot table repPred means move by at most 0.007 (human S3 no forgetting 0.711 → 0.718).
+
+    The snare research's numbers (its 11-track tables) aren't affected.
+- **Not re-run, and why:**
+  - Phase 1 (`confidence`), D1–D3 (`oracle`, `bias_tracks`, `offset`, `fold`), `phase2` and 4a (`trust`) read only the grid's beat, and no tempo moved.
+  - `snare_stage_b`'s score path never touches the grid (`test_snare_stage_b` checks it), so its weights and detections can't move. Only its pattern report reads the origin, and it would move as stage A's did.
+- **M3** doesn't use the grid.
 
 ## 10. Open questions
 
