@@ -279,6 +279,31 @@ def test_analyze_today_is_the_confidence_study_s_T3():
     assert r["multiple_share"]["1"] == 1.0
 
 
+@pytest.mark.parametrize("lag_error", [-0.060, 0.060])
+def test_d4_does_not_rest_on_the_lag_search(lag_error):
+    """The run's lag (score_drums' lag search, not yet tested) only moves the tracker's cycles to the label clock;
+    T3's offset search absorbs a constant error in it. With the lag 60 ms wrong either way (beyond the +-50 ms match), every variant's T3 is
+    unchanged."""
+    k = np.arange(0.0, DUR, BEAT)
+    sn = bar_hits(S.FOUR_FLOOR_CLAP["S"], BEAT)
+    rows, pats = harness_style(0.030)
+    good = D.analyze(rows, pats, frame_dump(k), k, sn, 0.0, BEAT, DUR, 0.030, k)
+    bad = D.analyze(rows, pats, frame_dump(k), k, sn, 0.0, BEAT, DUR, 0.030 + lag_error, k)
+    for v in D.KICK_VARIANTS + D.SNARE_VARIANTS:
+        assert bad[v] == pytest.approx(good[v], abs=0.01), (v, good[v], bad[v])
+
+
+@pytest.mark.parametrize("lag_error", [-0.060, 0.060])
+def test_mutant_without_the_offset_search_feels_the_lag_error(lag_error):
+    """Must-fail companion of the test above: it is T3's offset search that absorbs the lag error. Without it the
+    same 60 ms error moves today's predictions outside the +-50 ms match (a 40 ms error would stay inside it)."""
+    k = np.arange(0.0, DUR, BEAT)
+    rows, pats = harness_style(0.030)
+    good = D.analyze(rows, pats, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030, k, search_offset=False)
+    bad = D.analyze(rows, pats, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030 + lag_error, k, search_offset=False)
+    assert good["today"] > 0.97 and bad["today"] < 0.03
+
+
 def test_analyze_catches_a_today_that_isnt_the_scorer_s():
     k = np.arange(0.0, DUR, BEAT)
     rows, pats = harness_style(0.0)
@@ -432,14 +457,20 @@ def test_l2_fold_emulation_matches_the_dumped_pattern(tmp_path_factory):
     assert n > 50 and ok / n >= 0.9, (ok, n)
 
 
+# The human pattern at the human bar, per scenario: (kick F, snare F). A5 is breakbeat (kicks 0, 6, 10; snares 4, 12)
+# with a fill every 8th bar (kick 0; snares 4, 6, 8, 10-15), whose hits are 1 bar in 8 (p ~ 0.125: never predicted).
+# Per 8 bars: kicks 7 x 3 + 1 = 22, predicted 24, matched 22: F = 44/46 = 0.957; snares 7 x 2 + 9 = 23, predicted 16,
+# matched 16: F = 32/39 = 0.821. A6 is half-time (kick 0, snare 8), every bar alike: 1 and 1.
+BAR_CEILINGS = {"A5": (44 / 46, 32 / 39), "A6": (1.0, 1.0)}
+
+
 @pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 @pytest.mark.parametrize("name", ["A5", "A6"])
 def test_l2_breakbeat_and_half_time_ceilings(name, tmp_path_factory):
-    """The human pattern at the human bar predicts these scenarios' kicks and snares (A5's fill every 8 bars costs
-    a little)."""
     _, _, _, _, _, r = scenario_run(name, tmp_path_factory)
-    assert r["both_bar"] > 0.85, r
-    assert r["s_both_bar"] > 0.85, r
+    kick, snare = BAR_CEILINGS[name]
+    assert r["both_bar"] == pytest.approx(kick, abs=0.04), r
+    assert r["s_both_bar"] == pytest.approx(snare, abs=0.04), r
 
 
 @pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
