@@ -24,6 +24,18 @@ BREAKBEAT = {"K": [0, 6, 10], "S": [4, 12], "H": [0, 2, 4, 6, 8, 10, 12, 14]}
 HALF_TIME = {"K": [0], "S": [8], "H": [0, 2, 4, 6, 8, 10, 12, 14]}
 FILL = {"K": [0], "S": [4, 6, 8, 10, 11, 12, 13, 14, 15], "H": []}
 HATS_ONLY = {"K": [], "S": [], "H": [0, 2, 4, 6, 8, 10, 12, 14]}
+# A11: a pattern that repeats every 2 bars, not every bar (the second bar moves a kick and adds a snare pickup).
+TWO_BAR = [{"K": [0, 8, 10], "S": [4, 12], "H": [2, 6, 10, 14]},
+           {"K": [0, 3, 8], "S": [4, 12, 14], "H": [2, 6, 10, 14]}]
+# A13: sparse breakbeat kicks alone. The kick train's autocorrelation has no peak at the beat (4 steps): per bar its
+# intervals are 6, 4 and 6 steps (and 10, 12 across), so in the tempo range it peaks at 6 or 10 steps, 1.5x and 2.5x
+# the beat. Material a period decision reading the kicks gets wrong and holds (D1: dnb-energetic, dubstep).
+SPARSE_BREAK = {"K": [0, 6, 10], "S": [], "H": []}
+# A12: a moving bass line under A1's kicks: notes on these steps, one pitch per bar from BASS_LINE_HZ in turn. Step 0
+# sounds with the kick; the rest fall between kicks (the bass events the un-biased kick picker can't tell from kicks:
+# reggaeton, amapiano, dnb-liquid in phase 2).
+BASS_STEPS = [0, 3, 6, 10, 13]
+BASS_LINE_HZ = [55.0, 65.4, 73.4, 49.0]
 
 
 @dataclass
@@ -102,11 +114,11 @@ def clap(rng: np.random.Generator) -> np.ndarray:
     return 0.4 * band_noise(rng, n, 800.0, 3000.0) * env
 
 
-def bass_note(rng: np.random.Generator) -> np.ndarray:
-    """Bass note: 55 Hz with harmonics up to about 1 kHz, a 10 ms attack, a slow decay; no noise."""
+def bass_note(rng: np.random.Generator, f0: float = 55.0) -> np.ndarray:
+    """Bass note: f0 (55 Hz) with harmonics up to about 1 kHz, a 10 ms attack, a slow decay; no noise."""
     n = int(0.40 * SR)
     t = np.arange(n) / SR
-    tone = sum(np.sin(2 * np.pi * 55 * k * t) / k for k in range(1, 19))
+    tone = sum(np.sin(2 * np.pi * f0 * k * t) / k for k in range(1, int(1000 / f0) + 1))
     return 0.6 * tone * np.minimum(1.0, t / 0.010) * np.exp(-t / 0.25)
 
 
@@ -117,11 +129,19 @@ KIT_BARS = [{"K": [0], "H": [2, 6, 14], "B": [4], "T": [8], "CS": [12], "N": [10
 
 
 class Track:
-    def __init__(self, seconds: float, seed: int = 0):
+    """solo: render only these classes' sounds (the truth still lists every hit), for checking each class's listed
+    times against the audio (test_synth.py)."""
+
+    def __init__(self, seconds: float, seed: int = 0, solo: str | None = None):
         self.rng = np.random.default_rng(seed)
         self.x = np.zeros(int(seconds * SR) + SR)
         self.truth = Truth(beat_s=0.0, duration=seconds)
+        self.solo = solo
         self.sounds = {"K": kick(self.rng), "S": snare(self.rng), "H": hat(self.rng)}
+        # The plan's snare (3.2): band-passed noise with a body tone (snare_bp, the kit's), from its own generator so
+        # self.rng's draws, and with them every scenario's other audio and A10's dropped kicks, stay as they were. The
+        # differenced-noise snare() above is still drawn for that reason; it is not rendered.
+        self.sounds["S"] = snare_bp(np.random.default_rng([seed, 11]))
 
     def hit(self, cls: str, t: float, gain: float = 1.0) -> None:
         i = int(round(t * SR))
@@ -129,7 +149,8 @@ class Track:
         j = min(len(self.x), i + len(s))
         if i < 0 or t >= self.truth.duration:      # the truth lists only what the rendered audio holds
             return
-        self.x[i:j] += s[: j - i]
+        if self.solo is None or cls in self.solo.split(","):
+            self.x[i:j] += s[: j - i]
         lists = {"K": self.truth.kicks, "S": self.truth.snares, "H": self.truth.hats}
         (lists[cls] if cls in lists else self.truth.others.setdefault(cls, [])).append(round(i / SR, 6))
 
@@ -169,6 +190,9 @@ class Track:
         return np.clip(np.round(pcm), -32768, 32767).astype("<i2")
 
 
+_Track = Track
+
+
 def kit_track(seconds: float = 40.0, bpm: float = 120.0, seed: int = 0) -> Track:
     """The snare-role kit (KIT_BARS, alternating) at bpm. Hats go to truth.hats, kicks to truth.kicks, the rest to
     truth.others by KIT_BARS key (B snare, C clap, CS clap+snare, T tom, N bass). The kit's sounds come from their own
@@ -195,8 +219,13 @@ def pink(n: int, rng: np.random.Generator) -> np.ndarray:
     return y / np.sqrt(np.mean(y ** 2))
 
 
-def scenario(name: str, seed: int = 0) -> tuple[np.ndarray, Truth]:
-    """A1..A10 of the plan's section 3.2, and "steady:<bpm>" (A1's pattern at any tempo, 60 s)."""
+def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndarray, Truth]:
+    """A1..A13 of the plan's section 3.2, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
+    these classes (comma-separated Track keys, e.g. "S" or "H,N"); the truth is the full scenario's."""
+
+    def Track(seconds, seed_):  # noqa: N802 (the scenarios below read as before)
+        return _Track(seconds, seed_, solo)
+
     if name.startswith("steady:"):
         bpm = float(name.split(":", 1)[1])
         tr = Track(60, seed)
@@ -251,6 +280,26 @@ def scenario(name: str, seed: int = 0) -> tuple[np.ndarray, Truth]:
     elif name == "A10":
         tr = Track(60, seed)
         tr.bars(FOUR_FLOOR, 128, 0.0, 32, drop=0.2)
+    elif name == "A11":
+        tr = Track(60, seed)
+        t, b = 0.0, 0
+        while t < 60:
+            t = tr.bars(TWO_BAR[b % 2], 124, t, 1)
+            b += 1
+    elif name == "A12":
+        tr = Track(60, seed)
+        rng = np.random.default_rng([seed, 12])
+        tr.sounds.update({f"N{i}": bass_note(rng, f) for i, f in enumerate(BASS_LINE_HZ)})
+        tr.bars(FOUR_FLOOR, 128, 0.0, 32)
+        step = 60 / 128 / 4
+        for b in range(32):
+            for st in BASS_STEPS:
+                tr.hit(f"N{b % len(BASS_LINE_HZ)}", b * 16 * step + st * step)
+        bass = sorted(x for k in list(tr.truth.others) if k.startswith("N") for x in tr.truth.others.pop(k))
+        tr.truth.others["bass"] = bass
+    elif name == "A13":
+        tr = Track(60, seed)
+        tr.bars(SPARSE_BREAK, 172, 0.0, 44)
     else:
         raise ValueError(f"unknown scenario {name}")
     return tr.render(), tr.truth

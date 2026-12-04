@@ -95,7 +95,7 @@ One generator for every L2 test. It writes 16 kHz PCM for the harness and a trut
 
 - **Sounds:**
   - kick: a decaying 50–60 Hz sine with a click;
-  - snare: a band-passed noise burst with a body tone;
+  - snare: a band-passed noise burst with a body tone (1–5 kHz wire noise, 180 and 330 Hz shell modes: `snare_bp`, the kit's; since 2026-12-04 in A1–A13 too, replacing a differenced-noise burst);
   - hat: high-passed noise, short.
   - Levels are set to the corpus's device level (−50 dB).
 - **Patterns** (16 steps per bar):
@@ -103,14 +103,16 @@ One generator for every L2 test. It writes 16 kHz PCM for the harness and a trut
   - breakbeat (kicks on 1 and the "and" of 2, snares on 2 and 4);
   - half-time (snare on 3);
   - a 2-bar pattern;
-  - a one-bar fill every 8 bars.
+  - a one-bar fill every 8 bars;
+  - sparse breakbeat kicks alone (1, the "and" of 2, the "and" of 3);
+  - a moving bass line under four-on-the-floor kicks.
 - **Scenarios:**
 
   | id | Scenario | Exercises |
   |---|---|---|
   | A1 | Steady 128 BPM, four-on-the-floor, hats on 8ths | Everything: the baseline that must be right |
   | A2 | A1 with a tempo step to 132 BPM at 30 s | Period tracking, S1 ratio-1 tracking, S3 reset |
-  | A3 | A1 with a 16 s breakdown (no drums) at 30 s, then the same pattern | Freeze, recall, S1 must not re-open |
+  | A3 | A1 with an 8-bar (15 s) breakdown (no drums) at 30 s, then the same pattern | Freeze, recall, S1 must not re-open |
   | A4 | A1, then breakbeat at the same tempo from 30 s | Section change: S3 reset, S4 |
   | A5 | Breakbeat at 174 BPM with a fill every 8 bars | Fills must not reset S3 or fire S4 |
   | A6 | Half-time feel at 140 BPM (kick 1, snare 3) | A period multiple that should be held |
@@ -118,8 +120,19 @@ One generator for every L2 test. It writes 16 kHz PCM for the harness and a trut
   | A8 | Hats only, no kicks | The kick-event detector must stay silent |
   | A9 | Room noise only (pink noise at −50 dB) | All signals at their floor; no locks claimed |
   | A10 | A1 with kicks randomly dropped at 20% | Robustness of S3, S5 and the kick-period vote |
+  | A11 | A 2-bar pattern at 124 BPM: bar 2 moves a kick (step 10 → 3) and adds a snare pickup | S3 on a bar-cycle vs a 2-bar pattern; T3 when one bar doesn't predict the next |
+  | A12 | A1 plus a moving bass line: notes on steps 0, 3, 6, 10, 13 of each bar, one pitch per bar (55, 65.4, 73.4, 49 Hz) | The main real failure of the kick events: bass notes in the kick band (reggaeton, amapiano, dnb-liquid). The picker finds the kicks but fires on the notes too (precision under 0.9) |
+  | A13 | Sparse breakbeat kicks alone (steps 0, 6, 10) at 172 BPM | A stably wrong period: the kick train's autocorrelation peaks at 1.5× or 2.5× the beat, not at it (D1). Today the decision sits off the beat's family and S1 holds it (`test_synth_scenarios_harness.py`); kick evidence alone can't fix it |
 
-- **Tests of the generator itself:** the truth file matches the rendered audio (energy peaks within 2 ms of the listed times), and the same seed gives byte-identical output.
+  A3's breakdown is 8 bars (15 s), not the 16 s first written: the drums return on the grid, as in real music. A 16 s gap would put them 62 ms off the old grid and test phase re-acquisition, not memory. A1–A10 keep their audio and truth; only A4–A6, which have snares, changed with the band-passed snare.
+
+- **Tests of the generator itself** (`test_synth.py`):
+  - The same seed gives byte-identical output (A1–A13).
+  - The truth matches the rendered audio, for kicks, snares and hats. Each class is rendered alone (`solo`, with the full scenario's truth), and its onsets must fall within 2 ms of the listed times. A truth shifted by 5 ms fails. A12's bass notes ramp in under the previous note's tail, so they are found by matched filtering, within 1 ms.
+  - The snare has under 1% of its energy above 6 kHz; the old one had over 20%.
+  - A11 repeats every 2 bars and not every bar.
+  - A12's pitch moves bar to bar.
+  - A13's kick autocorrelation in the tracker's lag range peaks outside the beat's family.
 
 ### 3.3 Mutation checks: proving the tests can fail
 
