@@ -142,7 +142,7 @@ def test_wrong_evidence_loses_only_pattern():
 def test_wrong_period():
     """Cycles of 1.5 beats over kicks on every beat. today: 1 of 3 kicks per 2 cycles matched, F = 0.4.
     O-timing: the period snaps to x2 and the grid fixes it. O-pattern: the kicks alternate between {0, 2/3} and
-    {1/3} of the cycle, so p ~ 0.5 at all three (>= REP_PRED_MIN) and all are predicted: per 2 cycles 3 kicks, 6
+    {1/3} of the cycle, so p ~ 0.5 at all three, the top of the normalized pattern, and all are predicted: per 2 cycles 3 kicks, 6
     predictions, 3 matched: F = 2/3."""
     k = np.arange(0.0, DUR, BEAT)
     s, _ = run(cycles(BEAT, mult=1.5), k, k, BEAT)
@@ -164,8 +164,9 @@ def test_snare_ceiling_depends_on_the_cycle_length():
 
 
 def test_alternating_bin_is_predicted_whichever_cycle_comes_first():
-    """The parity case REP_PRED_MIN exists for: a hit every other beat-long cycle, starting with a hit or a miss,
-    is predicted in every cycle either way (F 2/3), never only in the empty cycles."""
+    """A hit every other beat-long cycle, starting with a hit or a miss, is predicted in every cycle either way
+    (F 2/3), never only in the empty cycles: an absolute threshold near 0.5 would flip with the parity of the cycles
+    seen (repetition_predictions)."""
     cyc = [(b * BEAT, BEAT) for b in range(int(DUR / BEAT))]
     for first in (0.0, BEAT):
         hits = np.arange(first, DUR, 2 * BEAT)
@@ -181,6 +182,39 @@ def test_peaks_matches_the_scorer_s_rule():
         assert np.array_equal(D.peaks(pat), C.peaks(pat))
 
 
+def check_same_content_same_score(repetition_predictions=None) -> bool:
+    """When the fold's evidence is exactly the human kicks, the two patterns carry the same content, so on the same
+    cycles O-timing and both must score alike, at any cycle length: here half-time kicks (one a bar) in beat-long
+    cycles, where the pattern doesn't fit the cycle. Both read the beat's first bin as the top and predict it in
+    every beat: 1 kick in 4 predictions, F = 2/5."""
+    beat = BEAT
+    k = bar_hits(S.HALF_TIME["K"], beat)
+    orig = D.repetition_predictions
+    try:
+        if repetition_predictions is not None:
+            D.repetition_predictions = repetition_predictions
+        s, _ = run(cycles(beat, mult=1), k, k, beat)
+    finally:
+        D.repetition_predictions = orig
+    return (abs(s["both"] - s["o_timing"]) <= 0.05 and abs(s["both_bar"] - s["o_timing_bar"]) <= 0.05
+            and s["both"] == pytest.approx(0.4, abs=0.03))
+
+
+def test_same_content_scores_the_same():
+    assert check_same_content_same_score()
+
+
+def absolute_reading(times, cyc):
+    """The first CI run's reading: bins with p >= 0.4, absolute (it abstains where the pattern doesn't fit)."""
+    cyc5 = [(c[0], c[1], None, None, c[1] * FPS) for c in cyc]
+    mem = P2.section_memory(cyc5, np.asarray(times, float), P2.S3_T_HALF)
+    return [D.peak_times(c[0], c[1], m["p"], 0.4) for c, m in zip(cyc, mem)]
+
+
+def test_mutant_absolute_reading_fails_the_same_content_check():
+    assert not check_same_content_same_score(absolute_reading)
+
+
 def test_no_snare_variants_without_snares():
     k = np.arange(0.0, DUR, BEAT)
     ft, oss = frames_at(k)
@@ -189,13 +223,14 @@ def test_no_snare_variants_without_snares():
 
 
 def test_unpredictable_kicks_have_a_low_ceiling():
-    """Kicks at random 16ths (p = 0.3 each): nothing repeats, so even the human pattern at the human grid can't
-    predict them."""
+    """Kicks at random 16ths (p = 0.3 each, independent): nothing repeats. Any prediction made before the cycle lands
+    on a kick with probability 0.3 (the +-50 ms match covers one 16th slot at 120 BPM), so precision is 0.3 and
+    F <= 2 x 0.3 x 1 / 1.3 = 0.46 whatever the recall: even the human pattern at the human grid stays below 0.5."""
     rng = np.random.default_rng(5)
     k = np.array([b * 4 * BEAT + s_ * BEAT / 4 for b in range(int(DUR / (4 * BEAT))) for s_ in range(16)
                   if rng.random() < 0.3])
     s, _ = run(cycles(BEAT, mult=4), k, k, BEAT)
-    assert s["both_bar"] < 0.4 and s["o_pattern"] < 0.4
+    assert s["both_bar"] < 0.5 and s["o_pattern"] < 0.5
 
 
 # --- L0: timing helpers -----------------------------------------------------------------------------------------
@@ -340,7 +375,7 @@ def check_no_peeking(repetition_predictions) -> bool:
         s, _ = run(cycles(BEAT, mult=4), k, k, BEAT)
     finally:
         D.repetition_predictions = orig
-    return s["both_bar"] < 0.4 and s["o_pattern"] < 0.4
+    return s["both_bar"] < 0.5 and s["o_pattern"] < 0.5   # the causal bound (test above); a peeker gets ~1
 
 
 def check_slot_index(peak_times) -> bool:

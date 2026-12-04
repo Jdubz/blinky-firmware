@@ -54,7 +54,6 @@ FOLD_DECAY = 0.2            # plpDecayRate (recency weight exp(-0.2 k))
 ODF_CONTRAST = 1.25         # odfContrast: the fold reads clamp(bassflux ^ 1.25, 0, 1)
 FPS = C.FPS_SPECTRAL
 MULTIPLES = (0.5, 1.0, 2.0, 4.0)
-REP_PRED_MIN = 0.4          # a repetition bin is predicted at p >= 0.4 (below 0.5: see repetition_predictions)
 DOMINANT_MARGIN = 0.05      # a loss "dominates" when its oracle recovers this much more T3 than the other
 
 KICK_VARIANTS = ["today", "refold", "o_timing", "o_pattern", "both", "o_timing_bar", "both_bar"]
@@ -157,18 +156,25 @@ def fold_predictions(ft: np.ndarray, oss: np.ndarray, cycles) -> list[np.ndarray
     return out
 
 
-def repetition_predictions(times: np.ndarray, cycles) -> list[np.ndarray]:
-    """S3's section memory (phase2_study.section_memory, no forgetting) over the human hits at these cycles: each
-    cycle's prediction is the counts before it, read as its peaks (p local maxima >= REP_PRED_MIN).
+def normalized(p: np.ndarray) -> np.ndarray:
+    """Min-max to [0, 1], zeros when flat: the tracker's normalization of its fold (updatePlpAnalysis)."""
+    p = np.asarray(p, float)
+    rng = p.max() - p.min() if len(p) else 0.0
+    return (p - p.min()) / rng if rng > 1e-10 else np.zeros(len(p))
 
-    Why 0.4 and not 0.5: a bin hit in every other cycle (a backbeat snare in beat-long cycles, a two-bar figure in
-    one-bar cycles) has p oscillating around 0.5 with the parity of the cycles seen, so a 0.5 threshold predicts it
-    either in every hit cycle or in none, depending on which came first (F 2/3 or 0 by a coin flip). F is maximized
-    by predicting where p >= F*/2 (Lipton, Elkan & Narayanaswamy 2014), about 0.35-0.45 for F* 0.7-0.9, and 0.4
-    predicts such a bin every cycle."""
+
+def repetition_predictions(times: np.ndarray, cycles) -> list[np.ndarray]:
+    """S3's section memory (phase2_study.section_memory, no forgetting) over the human hits at these cycles. Each
+    cycle is predicted from the counts before it: the hit probabilities p, min-max normalized and read as the tracker
+    reads its fold (peaks >= 0.5). The same reading on both patterns, so the oracle swaps only the content.
+
+    (An absolute reading, p >= some threshold, abstains where the human pattern doesn't fit the cycle, e.g. a
+    syncopated kick in beat-long cycles, while the tracker's relative reading always predicts its strongest bins: the
+    comparison would then be between readings, not contents. A threshold near 0.5 also predicts a bin hit every other
+    cycle either in every hit cycle or in none, by which came first, as p oscillates around 0.5.)"""
     cyc5 = [(c[0], c[1], None, None, c[1] * FPS) for c in cycles]
     mem = P2.section_memory(cyc5, np.asarray(times, float), P2.S3_T_HALF)
-    return [peak_times(c[0], c[1], m["p"], REP_PRED_MIN) for c, m in zip(cycles, mem)]
+    return [peak_times(c[0], c[1], normalized(m["p"])) for c, m in zip(cycles, mem)]
 
 
 def tracker_predictions(cycles) -> list[np.ndarray]:
@@ -264,11 +270,15 @@ def summarize(t3: dict) -> dict:
 
 
 def dominant(gain_timing: float, gain_pattern: float, margin: float = DOMINANT_MARGIN) -> str:
+    """Which oracle recovers more T3 from today. Neither, unless the better one recovers more than `margin` (an
+    oracle that does worse than today doesn't make the other dominate); mixed when they are within `margin`."""
+    if max(gain_timing, gain_pattern) <= margin:
+        return "neither"
     if gain_timing > gain_pattern + margin:
         return "timing"
     if gain_pattern > gain_timing + margin:
         return "pattern"
-    return "mixed" if max(gain_timing, gain_pattern) > margin else "neither"
+    return "mixed"
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
