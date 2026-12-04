@@ -134,6 +134,40 @@ def test_reopen_halves_t_switch_and_needs_it():
     assert fast.switches == 1 and slow.switches == 0
 
 
+def switch_time(seq, boundary=0.7, **kw):
+    """Feed decisions every 0.1 s, a cycle boundary every `boundary` s; the boundary where the lock changed family."""
+    s = R.Supervisor(t_switch=4.5)
+    t, nb, at = 0.0, boundary, None
+    for g in seq:
+        t += 0.1
+        if t >= nb:
+            if s.boundary() and at is None:
+                at = round(nb, 2)
+            nb += boundary
+        s.decide(t, g, **kw)
+    return at, s
+
+
+@pytest.mark.parametrize("reopen", [False, True])
+def test_switch_timing_follows_the_share_rule(reopen):
+    """The switch is due when the challenger holds LOCK_SHARE and the lock's family is under LOCK_LOSE of the window,
+    i.e. once 80% of the window has turned over: 0.8 T_switch after the change (3.6 s), or 0.8 T_switch/2 (1.8 s) when
+    repetition has collapsed (re-open), and it applies at the next boundary. Never before."""
+    span = 4.5 / 2 if reopen else 4.5
+    at, s = switch_time([30.0] * 50 + [45.0] * 100, reopen=reopen)
+    assert s.switches == 1 and s.L == 45.0
+    due = 5.0 + (1 - R.LOCK_LOSE) * span
+    assert due - 0.15 <= at <= due + 0.1 + 0.7, (at, due)
+
+
+def test_supervisor_tracks_a_tempo_step_at_ratio_one():
+    """A2 in decisions: 128 -> 132 BPM (3.1%) is the same family, so L follows g exactly (ratio 1), not held."""
+    a, b = 60 / 128 * R.FPS, 60 / 132 * R.FPS
+    s = R.Supervisor()
+    out = run(s, [a] * 100 + [b] * 100)
+    assert s.switches == 0 and out[-1] == b and out[99] == a
+
+
 def test_votes_do_not_move_the_lock():
     """The vote takeover was removed (it ping-ponged against the decisions; mixed on the reviews): a stably
     wrong lock is flagged by S2's agreement, not acted on."""
@@ -141,6 +175,27 @@ def test_votes_do_not_move_the_lock():
     run(s, [45.0] * 150, vote=30.0)
     assert R.same_family(s.L, 45.0) and s.switches == 0
     assert R.agreement(s.L, [30.0, 30.0, 30.0]) == 0.0
+
+
+def mutant_class(cls, *edits):
+    """A copy of cls with its methods' source edited (old, new), in rhythm_ref's namespace."""
+    import inspect
+    import textwrap
+    src = textwrap.dedent(inspect.getsource(cls))
+    for old, new in edits:
+        assert old in src, f"mutation site gone: {old!r}"
+        src = src.replace(old, new)
+    ns = dict(vars(R))
+    exec(compile(src, f"<mutant {cls.__name__}>", "exec"), ns)
+    return ns[cls.__name__]
+
+
+def test_mutant_supervisor_that_holds_within_the_family_fails():
+    M = mutant_class(R.Supervisor, ("self.L = g                      # track the tempo within the family", "pass"))
+    a, b = 60 / 128 * R.FPS, 60 / 132 * R.FPS
+    s = M()
+    out = run(s, [a] * 100 + [b] * 100)
+    assert out[-1] != b      # test_supervisor_tracks_a_tempo_step_at_ratio_one catches it
 
 
 @pytest.mark.parametrize("mutant", ["x2_is_other_family", "switch_mid_cycle"])
@@ -195,16 +250,41 @@ def test_ioi_period_with_drops_and_swing():
     ev = np.arange(0, 20, beat)
     ev = ev[rng.random(len(ev)) > 0.2]
     assert R.same_family(R.ioi_period(ev, 19.9) * R.FPS, beat * R.FPS)
-    eighths = np.arange(0, 20, beat / 2)
-    swung = eighths + np.where(np.arange(len(eighths)) % 2 == 1, 0.1 * beat, 0.0)
-    assert R.ioi_period(swung, 19.9) is not None
+
+
+def test_ioi_period_swing_at_60_percent():
+    """Swing 60%: the off-beat 8th sits at 0.6 of the beat. A four-on-the-floor kick with a swung kick on the "and"
+    of 4 keeps the beat as its mode (intervals 1, 1, 1, 0.6, 0.4 beats per bar). Swung 8ths alone have no beat-long
+    interval: their mode is one of the two swing intervals, 0.6 or 0.4 beat (equal counts; which one wins depends on
+    where the 8 s window starts), both out of the beat's family, so S2 counts such a vote as a disagreement."""
+    beat = 0.5
+    bars = np.arange(0, 20, 4 * beat)
+    kicks = np.sort(np.concatenate([bars + i * beat for i in range(4)] + [bars + 3.6 * beat]))
+    assert R.ioi_period(kicks, 19.9) == pytest.approx(beat, abs=0.008)
+    eighths = np.sort(np.concatenate([np.arange(0, 20, beat), np.arange(0, 20, beat) + 0.6 * beat]))
+    for t in (19.9, 19.7):
+        p = R.ioi_period(eighths, t)
+        assert min(abs(p - 0.4 * beat), abs(p - 0.6 * beat)) <= 0.008, p
+        assert not R.same_family(p * R.FPS, beat * R.FPS)
 
 
 def test_ioi_period_needs_evidence():
     assert R.ioi_period(np.array([1.0, 1.5, 2.0]), 2.0) is None
 
 
+def check_agreement_family():
+    assert R.agreement(30.0, [30.0, 60.0, 120.0]) == 1.0
+    assert R.agreement(60.0, [30.0, 15.0, 60.0]) == 1.0
+
+
+def test_mutant_agreement_counting_x2_as_disagreement_fails(monkeypatch):
+    monkeypatch.setattr(R, "FAMILY", (1.0,))
+    with pytest.raises(AssertionError):
+        check_agreement_family()
+
+
 def test_agreement_counts_family_and_skips_missing_votes():
+    check_agreement_family()
     assert R.agreement(30.0, [30.0, 60.0, 120.0]) == 1.0
     assert R.agreement(30.0, [30.0, 30.0, 45.0]) == pytest.approx(2 / 3)
     assert R.agreement(30.0, [30.0, None, 45.0]) == 0.5
@@ -221,11 +301,17 @@ def test_majority():
 # --- 4.8 S5 synchrony ----------------------------------------------------------------------------------
 
 
-def test_on_time_events_reach_the_cap():
-    s = R.Synchrony()
+def check_cap(cls):
+    s = cls()
+    vals = []
     for _ in range(100):
         s.update(0.0)
-    assert s.s == pytest.approx(R.SYNC_CAP)
+        vals.append(s.s)
+    assert max(vals) <= R.SYNC_CAP and s.s == pytest.approx(R.SYNC_CAP)
+
+
+def test_on_time_events_reach_the_cap():
+    check_cap(R.Synchrony)
 
 
 def test_constant_offset_settles_at_its_cosine_and_reports_it():
@@ -249,28 +335,52 @@ def test_random_events_settle_at_the_closed_form(spacing):
 
 
 def test_no_events_hold():
+    """s and dPhaseMs change only on events: Synchrony keeps no clock, so the update after any gap depends only on
+    the state the last event left. A fresh Synchrony set to that state gives the same next value, whatever passed
+    between (the time-based leak mutant in test_phase2_study.py fails the same property through run_signals)."""
     s = R.Synchrony()
-    s.update(0.01)
-    before = (s.s, s.d_ms)
-    assert (s.s, s.d_ms) == before
+    for d in (0.01, 0.02, -0.005, 0.03):
+        s.update(d)
+    fresh = R.Synchrony(s=s.s, d_ms=s.d_ms, n=s.n)
+    s.update(0.015)
+    fresh.update(0.015)
+    assert (s.s, s.d_ms) == (fresh.s, fresh.d_ms)
+    assert set(vars(R.Synchrony())) == {"eta", "s", "d_ms", "n"}   # no hidden time state
 
 
 def test_mutant_without_cap_fails_the_cap_test():
-    s = R.Synchrony()
-    for _ in range(100):
-        s.s = s.s - s.eta * (s.s - 1.0)  # no cap
-    assert s.s > R.SYNC_CAP
+    M = mutant_class(R.Synchrony, ("self.s = min(SYNC_CAP, self.s - self.eta * (self.s - math.cos(math.pi * u)))",
+                                   "self.s = self.s - self.eta * (self.s - math.cos(math.pi * u))"))
+    with pytest.raises(AssertionError):
+        check_cap(M)
 
 
 # --- 4.10 peakiness ------------------------------------------------------------------------------------
 
 
-def test_peakiness():
-    assert R.peakiness(np.zeros(10)) == 0.0
-    assert R.peakiness(np.ones(10)) == 0.0
+def check_peakiness(fn):
+    assert fn(np.zeros(10)) == 0.0
+    assert fn(np.ones(10)) == 0.0
     p = np.zeros(20)
     p[0] = 1
-    assert R.peakiness(p) == pytest.approx(1 - 1 / 20)
+    assert fn(p) == pytest.approx(1 - 1 / 20)
+    two = np.zeros(20)
+    two[[3, 11]] = 1
+    assert fn(two) == pytest.approx(1 - 2 / 20)
+    assert fn(0.4 * two) == pytest.approx(1 - 2 / 20)      # scale-free: (max - mean) / max
+
+
+def test_peakiness():
+    check_peakiness(R.peakiness)
+
+
+def test_mutant_peakiness_without_the_max_fails():
+    """1 - mean without dividing by the max: right only for a pattern already normalized to 1."""
+    def mutant(p):
+        p = np.asarray(p, float)
+        return 0.0 if p.max() <= 0 or p.min() == p.max() else float(1 - p.mean())
+    with pytest.raises(AssertionError):
+        check_peakiness(mutant)
 
 
 def test_decisions_without_evidence_hold_the_lock():
@@ -297,3 +407,14 @@ def test_families_do_not_chain_past_x4():
     assert max(f[1] for f in fams) == 3          # 240 is x8 of 30: its own family
     jitter = R.Supervisor._families([29.4, 30.0, 30.6, 30.9, 31.2])
     assert len(jitter) == 1                       # +-3% drift stays one family
+
+
+def test_mutant_reopen_that_does_not_halve_fails():
+    M = mutant_class(R.Supervisor, ("span = self.t_switch / 2 if reopen else self.t_switch", "span = self.t_switch"))
+    orig = R.Supervisor
+    R.Supervisor = M
+    try:
+        with pytest.raises(AssertionError):
+            test_switch_timing_follows_the_share_rule(reopen=True)
+    finally:
+        R.Supervisor = orig
