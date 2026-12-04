@@ -525,7 +525,7 @@ static void testTableAbab() {
     r.onCycle(f, 0.0f, static_cast<float>(BAR));   // scores cycle 99 (B): 100 learned, 50 A, 50 B
     const PatternSequence& ps = RhythmSignalsTest::ps(r);
     CHECK(ps.stored() == 2 && ps.last() == 1, "ABAB: stored %d last %d (want 2, 1)", ps.stored(), ps.last());
-    float w[PatternSequence::K];
+    float w[PatternSequence::K] = {0.0f, 0.0f, 0.0f, 0.0f};
     CHECK(ps.weights(1, w), "ABAB: a prediction");
     const float wantA = (49 + 0.5f) / (49 + 1.0f);   // 49 B->A transitions, 0.5 per cell over 2 patterns
     CHECK(std::fabs(w[0] - wantA) < 1e-6f, "ABAB: after B, A %f (want %f)", w[0], wantA);
@@ -558,7 +558,7 @@ static void testTableAbac() {
     for (int i = 0; i < 81; i++) runCycle(r, f, BAR, seq[i % 4], 3);
     r.onCycle(f, 0.0f, static_cast<float>(BAR));   // 81 learned, ending on A: 20 A->B, 20 A->C
     const PatternSequence& ps = RhythmSignalsTest::ps(r);
-    float w[PatternSequence::K];
+    float w[PatternSequence::K] = {0.0f, 0.0f, 0.0f, 0.0f};
     CHECK(ps.stored() == 3 && ps.weights(1, w), "ABAC: stored %d", ps.stored());
     const float want = (20 + 0.5f) / (40 + 1.5f);
     CHECK(std::fabs(w[1] - want) < 1e-6f && std::fabs(w[2] - want) < 1e-6f, "ABAC: after A, B %f C %f (want %f)", w[1],

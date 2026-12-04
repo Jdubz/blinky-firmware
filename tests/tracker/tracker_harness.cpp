@@ -338,7 +338,7 @@ void psDump(const float* in, const RhythmSignals& r) {
     const int hs[3] = {1, 2, 4};
     for (int h : hs) {
         std::fputc('|', psOut);
-        float w[PatternSequence::K];
+        float w[PatternSequence::K] = {0.0f, 0.0f, 0.0f, 0.0f};
         if (!r.s3Active() || !ps.weights(h, w)) continue;
         for (int i = 0; i < nb; i++) std::fprintf(psOut, i ? ",%.9g" : "%.9g", ps.mix(w, i));
     }
@@ -409,7 +409,7 @@ static int psDriver() {
             if (ps.score(hits, nb, r, out)) std::printf("%.9g\n", out);
             else std::puts("nan");
         } else if (line[0] == 'P' && std::sscanf(line + 1, "%d %d", &h, &nb) == 2) {
-            float w[PatternSequence::K];
+            float w[PatternSequence::K] = {0.0f, 0.0f, 0.0f, 0.0f};
             if (!ps.weights(h, w)) {
                 std::puts("-");
                 continue;

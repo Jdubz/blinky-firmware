@@ -77,7 +77,7 @@ public:
         for (int step = 1; step < h; step++) {
             float nw[K] = {0.0f, 0.0f, 0.0f, 0.0f};
             for (int j = 0; j < k_; j++) {
-                float r[K];
+                float r[K] = {0.0f, 0.0f, 0.0f, 0.0f};
                 row(j, r);
                 for (int l = 0; l < k_; l++) nw[l] += w[j] * r[l];
             }
@@ -97,7 +97,7 @@ public:
     // missed expected hits counted, against the same base-rate IC0 (r from S3's counts), so it compares with repPred
     // directly. False with no prediction or ic0 <= 0.
     bool score(const bool* hits, int nb, float r, float& out) const {
-        float w[K];
+        float w[K] = {0.0f, 0.0f, 0.0f, 0.0f};
         if (!weights(1, w)) return false;
         float ic = 0.0f, ic0 = 0.0f;
         for (int i = 0; i < nb; i++) {
