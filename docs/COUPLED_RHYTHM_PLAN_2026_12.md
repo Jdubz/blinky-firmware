@@ -602,8 +602,8 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - a **tatum vote**, τ lifted by powers of 2 into the ACF's beat-lag range (20–80 frames), so it sits in its beat's family by construction. It is reported as `agree_t`, agreement with the tatum vote included, beside the unchanged `agree`.
 - **What each catches** (derived): a ×1.5 period is 6 sixteenths or 3 eighths, an allowed ratio, so `tatumOk` can't reject it; the vote can, since ×1.5 is outside the tatum's ×2/×4 family. A ×2.5 period (10 sixteenths, 5 eighths) fails `tatumOk`. A13's kick train peaks at 1.5× or 2.5× the beat (§3.2), so both are needed.
 - **The what-if for L5:** a harness-only hook (`BLINKY_HOST_HARNESS`, like D1's oracle) with two filters, each switchable on its own, applied to the period candidates before the decision. Device builds are untouched, and both filters are off by default.
-  - **H1** drops candidates that fail `tatumOk`. It catches ×2.5-type errors.
-  - **H2** drops candidates outside the tatum vote's ×2/×4 family. It catches ×1.5-type errors, which pass `tatumOk`.
+  - **H1, narrow:** drops candidates that fail `tatumOk`. It catches ×2.5-type errors (10 sixteenths), not ×1.5 (6 sixteenths pass), and it keeps the beat under a triplet tatum (3τ passes).
+  - **H2, broad:** keeps only candidates in the tatum vote's ×2/×4 family. It catches everything outside that family: ×1.5 and ×2.5 (which reduces to 1.25 of the beat) alike.
   - **H2's risk** (derived): a triplet tatum (shuffle, 12/8) lifted by powers of 2 lands at 2/3 or 4/3 of the beat, outside the beat's family, so H2 would drop the right beat there. That is why the two are measured separately.
 - **Cost:** about 17 multiply-adds per frame and 0.3–0.6 KB with an int16 history (research §2.1, derived). Both chips.
 - **Risks:** no hats (techno-deep's high band never reaches the event delta, §9), shuffled hats, syncopated hat patterns. On those the tatum must read absent, not wrong.
@@ -621,7 +621,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - the vote: τ = 7.3 → 29.3 frames; τ = 5.4 → 21.6; τ = 14.6 → 29.2. Each is in the beat's family and not in 1.5× the beat's.
 - **L2** (the harness on synthetic audio):
   - A1 (hats on 8ths): τ at the 8th within 2% after 4 s; `tatumOk` true on the locked beat; `agree_t` = 1;
-  - **A13h, new:** A13 with closed hats on every 16th. Generator tests as §3.2: truth within 2 ms when rendered alone; byte-identical by seed. Expectations: τ at the 16th; on every decision outside the beat's family, `tatumOk` is false or the tatum vote disagrees; the test records the multiple of the beat at which each decision sits. With H1 on, every ×2.5-type decision moves into the beat's family; with H2 on, every ×1.5-type decision does; with both, every decision outside the family does, and T3 rises;
+  - **A13h, new:** A13 with closed hats on every 16th. Generator tests as §3.2: truth within 2 ms when rendered alone; byte-identical by seed. Expectations: τ at the 16th; on every decision outside the beat's family, `tatumOk` is false or the tatum vote disagrees; the test records the multiple of the beat at which each decision sits. With H1 on, every ×2.5-type decision moves into the beat's family and ×1.5-type decisions stay; with H2 on, every decision outside the family moves into it, and T3 rises;
   - A1, A5 and A6 with H1, H2 and both on: the decision sequence is identical to the hook off (no loss where the period is right);
   - A8 (hats only): τ present, and agreement still nan (no kick events, §4.6);
   - A9: τ absent; through A3's breakdown, τ absent and `tatumOk` null.
@@ -632,7 +632,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - `tatumOk` and `agree_t` as failure flags against T1 and T3 (§6 bar).
   - A pass makes "candidates filtered by the tatum" a phase 4 proposal, the owner's call.
 - **L6:** fields present and in range on both chips; the per-frame cost within R6.
-- **Mutation:** τ searched over the beat range (20–80 frames) fails the 16ths case; `tatumOk` without the reduction fails the bar case; `tatumOk` without the ±4% tolerance fails the 4.1τ case; a vote not lifted by powers of 2 fails the family case; either filter on by default fails L4; H1 alone fails A13h's ×1.5 case and H2 alone its ×2.5 case; a tatum read from the picked onsets fails the R3 test of §4.4 (the ghost-hat scenario).
+- **Mutation:** τ searched over the beat range (20–80 frames) fails the 16ths case; `tatumOk` without the reduction fails the bar case; `tatumOk` without the ±4% tolerance fails the 4.1τ case; a vote not lifted by powers of 2 fails the family case; either filter on by default fails L4; H1 standing in for H2 fails A13h's ×1.5 case; a tatum read from the picked onsets fails the R3 test of §4.4 (the ghost-hat scenario).
 
 ### 4.17 A pattern-template phase filter (PIPPET), beside today's phase
 
