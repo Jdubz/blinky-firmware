@@ -151,28 +151,57 @@ def test_fitted_grid_recovers_the_swing(off_delay, odd):
 
 
 @pytest.mark.skipif(R is None, reason="needs blinky_scoring.adtof_refine (blinky-corpus main)")
-def test_track_grid_alone_hides_swing():
-    """Why the swing check exists: on the two-in-seven groove 30 ms late, track_grid alone fits 3/2 the tempo and the
-    swing reads near 0. (If track_grid stops doing this, the check is harmless and this test says so.)"""
+def test_track_grid_alone_keeps_the_true_tempo_of_a_swung_groove():
+    """On the two-in-seven groove 30 ms late, track_grid before blinky-corpus#57 fitted 3/2 the tempo and the swing read
+    near 0 (why swing_grid exists). Since #57 its own 3/2 check at the bar keeps 128, and the swing reads at its grid."""
     k, s = groove(0.030)
     t = np.concatenate([k, s])
     g = R.track_grid(k, s, float(t.max()) + 1.0)
-    assert g["beat_s"] == pytest.approx(BEAT * 2 / 3, rel=1e-3)
-    assert abs(M.swing(t, g["beat_s"], g["origin_s"])["diff_ms"]) < 10.0
+    assert g["beat_s"] == pytest.approx(BEAT, rel=1e-3)
+    assert M.swing(t, g["beat_s"], g["origin_s"])["diff_ms"] == pytest.approx(30.0, abs=2.0)
 
 
 @pytest.mark.skipif(R is None, reason="needs blinky_scoring.adtof_refine (blinky-corpus main)")
-def test_heavy_triplet_swing_is_ambiguous_and_keeps_track_grids_grid():
-    """The limit, documented: every off-16th of the beat's last 16th swung to the triplet (four of nine hits). The 3/2
-    tempo's beats then hold as many hits as the true tempo's (3 a bar each), so the hits alone can't tell 128 BPM
-    swung from 192 straight; the tie keeps track_grid's 192, and M2 reads no swing there. The study prints the
-    corpus manifest's tempo beside the grid's so such a lock is visible."""
+def test_heavy_triplet_swing_is_settled_by_track_grids_bar_check():
+    """Every off-16th of the beat's last 16th swung to the triplet (four of nine hits). The 3/2 tempo's beats hold as
+    many hits as the true tempo's (3 a bar each), so the beats alone can't tell 128 BPM swung from 192 straight, and
+    swing_grid keeps whatever it is given. The bar can: the pattern repeats every 4 beats at 128 and every 6 at 192.
+    track_grid (blinky-corpus#57) checks that and gives 128, and M2 reads the 39 ms."""
     k, s = groove(0.039, ODD["four"])
     t = np.concatenate([k, s])
+    assert M.beat_fit(t, BEAT, M.beat_origin(t, BEAT)) == pytest.approx(
+        M.beat_fit(t, BEAT * 2 / 3, M.beat_origin(t, BEAT * 2 / 3)))
     g = R.track_grid(k, s, float(t.max()) + 1.0)
-    assert g["beat_s"] == pytest.approx(BEAT * 2 / 3, rel=1e-3)
-    assert M.beat_fit(t, BEAT, M.beat_origin(t, BEAT)) == pytest.approx(M.beat_fit(t, g["beat_s"], g["origin_s"]))
-    assert M.swing_grid(t, g["beat_s"], g["origin_s"])[2] == "track_grid"
+    assert g["beat_s"] == pytest.approx(BEAT, rel=1e-3)
+    beat, origin, which = M.swing_grid(t, g["beat_s"], g["origin_s"])
+    assert which == "track_grid"
+    assert M.swing(t, beat, origin)["diff_ms"] == pytest.approx(39.06, abs=2.0)
+
+
+def unison_groove():
+    """edm-trap-electro's pattern: kick on 1, a kick and a clap together on the a-of-1, the clap on 3, a kick on the
+    and-of-3, a clap on the e-of-4, and a kick on the a-of-2 every other bar. Counting hits, the a-of-each-beat phase
+    holds more (the unison counts twice); counting onsets, the beats do."""
+    kicks, snares = [], []
+    for b in range(48):
+        for sl in (0, 3, 10) + ((7,) if b % 2 == 0 else ()):
+            kicks.append(0.25 + b * 4 * BEAT + sl * STEP)
+        for sl in (3, 8, 13):
+            snares.append(0.25 + b * 4 * BEAT + sl * STEP)
+    return np.concatenate([kicks, snares])
+
+
+def test_beat_origin_counts_a_kick_and_clap_together_once():
+    origin = M.beat_origin(unison_groove(), BEAT)
+    ph = ((origin - 0.25) / BEAT) % 1
+    assert min(ph, 1 - ph) * BEAT < 0.001
+
+
+def test_mutant_counting_hits_puts_the_beat_on_the_unison(monkeypatch):
+    monkeypatch.setattr(M, "onsets", lambda t: np.sort(np.asarray(t, float)))
+    origin = M.beat_origin(unison_groove(), BEAT)
+    ph = ((origin - 0.25) / BEAT) % 1
+    assert min(ph, 1 - ph) * BEAT > 0.05
 
 
 def test_swing_grid_keeps_a_straight_grid():

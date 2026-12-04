@@ -13,16 +13,15 @@ suspect. Beside the plan's numbers: the median at each of the four 16ths of the 
 swing (the "and" late: position 2, which the even-position control includes) shows too.
 
 The grid's tempo is checked against swing first (swing_grid). track_grid fits a straight 16th grid, and swung
-off-16ths sit near a 16th-triplet grid: on a synthetic groove with two off-16ths in seven hits 30 ms late, it chose 3/2
-the tempo (192 for 128 BPM) with a perfect fit, and the swing vanished from the offsets. Swing never moves the beats,
-where EDM's kicks and snares sit, so the tempo is kept from track_grid unless 2/3 or 3/2 of it puts clearly more hits
-(BEAT_MARGIN) within 12 ms of its beat grid, each tempo at the origin beat_origin finds for it (the straight hits'
-16th phase, then the 16th of the beat holding the most hits); the winner's origin is used. The table gives how many
-16ths that origin sits from track_grid's: an odd shift means track_grid's origin wasn't on a beat and its off-16ths
-were the on-16ths.
-(An 8th grid doesn't settle it: with heavy triplet swing the 3/2 tempo's 8ths are the swung positions. With every
-beat's last 16th swung to the triplet the beats can't settle it either: the hits fit both tempos' beats equally, the
-tie keeps track_grid's, and M2 reads no swing there; test_swing_study shows the case.)
+off-16ths sit near a 16th-triplet grid: on a synthetic groove with two off-16ths in seven hits 30 ms late, track_grid
+before blinky-corpus#57 chose 3/2 the tempo (192 for 128 BPM) with a perfect fit, and the swing vanished from the
+offsets. Since #57 track_grid checks a 3/2 lock at the bar itself (the pattern repeats every 4 true beats, 6 at 3/2
+the tempo), which also settles every beat's last 16th swung to the triplet, where the beats tie. swing_grid stays as a
+second check: swing never moves the beats, where EDM's kicks and snares sit, so the tempo is kept from track_grid
+unless 2/3 or 3/2 of it puts clearly more hits (BEAT_MARGIN) within 12 ms of its beat grid, each tempo at the origin
+beat_origin finds for it (the straight hits' 16th phase, then the 16th of the beat holding the most onsets, a kick
+and a snare together being one); the winner's origin is used. The table gives how many 16ths that origin sits from
+track_grid's: an odd shift would mean track_grid's off-16ths were the on-16ths (none since #57 on the reviews).
 
     python tests/tracker/swing_study.py [--json out.json]
 
@@ -66,10 +65,17 @@ def beat_fit(t: np.ndarray, beat_s: float, origin: float) -> float:
     return grid_fit(t, beat_s, origin)
 
 
+def onsets(t: np.ndarray) -> np.ndarray:
+    """The hits as onsets: a hit within BEAT_TOL_S of the one before (a kick and a snare together) is the same onset."""
+    ts = np.sort(np.asarray(t, float))
+    return ts[np.concatenate([[True], np.diff(ts) > BEAT_TOL_S])] if len(ts) else ts
+
+
 def beat_origin(t: np.ndarray, beat_s: float) -> float:
     """The grid's origin at a tempo: the 16th-grid phase (1 ms steps over one 16th) that puts the most
     hits within BEAT_TOL_S, moved by their median residual (swung off-16ths, off that grid, don't pull it), then the one
-    of its four 16ths that puts the most hits on the beat (ties to the first)."""
+    of its four 16ths that puts the most onsets on the beat (a kick and a snare within BEAT_TOL_S are one onset, as in
+    track_grid: counting both put the beat on edm-trap-electro's kick-and-clap unison; ties to the first)."""
     step = beat_s / 4
     cands = np.arange(0.0, step, 0.001)
     o = float(cands[int(np.argmax([grid_fit(t, step, c) for c in cands]))])
@@ -77,7 +83,8 @@ def beat_origin(t: np.ndarray, beat_s: float) -> float:
     res = (r - np.floor(r + 0.5)) * step
     near = np.abs(res) <= BEAT_TOL_S
     o += float(np.median(res[near])) if near.any() else 0.0
-    fits = [beat_fit(t, beat_s, o + k * step) for k in range(4)]
+    on = onsets(t)
+    fits = [beat_fit(on, beat_s, o + k * step) for k in range(4)]
     return o + int(np.argmax(fits)) * step
 
 
@@ -175,7 +182,7 @@ def report(rows: list[dict]) -> str:
          f"{len(rows)} complete reviews, kicks and snares together, each at its nearest 16th of the human grid. "
          "Offsets in ms (+ late). Every track is reported, whatever its grid fit.", "",
          "The manifest's tempo (groundTruthBpm, from the consensus onsets) is printed beside the grid's: a ratio of "
-         "3/2 or 2/3 would be the triplet lock swing_grid looks for (and can't settle under heavy triplet swing).", "",
+         "3/2 or 2/3 would be a triplet lock (track_grid checks it at the bar, swing_grid at the beat).", "",
          "| track | BPM (grid) | manifest BPM | origin shift (16ths) | 16th (ms) | grid fit | off-16th hits | off median | off IQR | "
          "on-16th hits | on median | "
          "on IQR | off - on | origin flagged | median at 16th 0 / 1 / 2 / 3 of the beat |",
