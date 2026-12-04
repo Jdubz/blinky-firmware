@@ -1006,6 +1006,63 @@ Fire (0.5): Q opens on 228 (nRF) and 141 (S3) of about 2,400 beats, against abou
   - L2, reference and firmware: snare recall ≥ 0.9 on A4–A6.
   - L3: the traced `highEvents()` count.
 
+### D4: where pattern prediction is lost (2026-12-04)
+
+`tracker-study.yml` study `pattern_loss`, run 47274637697 (staging 64512b7 plus this PR, corpus main 61c43d4: 15 complete reviews). Design and tests: §4.12. The run passed the test gate first (300 tests, the D4 file's L0, L2 and mutation tests included, with no skips).
+
+**What these numbers rest on:** `confidence_study.t3_windows` (the T3 match and offset search, tested in §4.0's L0 and in D4's own cases), S3's `section_memory`, the emulated fold (L0, plus L2 against the dumped pattern) and `track_grid` (D4's L0, on corpus main). Not `evaluate()` or the vote rule. The run's lag comes from the lag search, which is untested, but D4's T3 doesn't change when the lag is 60 ms wrong (tested).
+
+**The first runs were wrong twice, both caught before this one:**
+- The human pattern was read with an absolute threshold, which abstains where the tracker's reading always predicts. "Both" fell to 0 on dubstep and dnb-energetic.
+- The windows depended on the variants (79 of 250 dropped on amapiano).
+
+Both are fixed and tested (§4.12).
+
+T3 (next-cycle kick F) per track, over the 4 s windows that hold a human kick. Timing = the cycles; pattern = where in the cycle the kicks are expected. O-timing and both use the human grid at the tracker's multiple of the beat; the bar columns use 4 beats.
+
+| track | T1 | today | refold | O-timing | O-pattern | both | O-timing bar | both bar | dominant |
+|---|---|---|---|---|---|---|---|---|---|
+| afrobeat | 0.53 | 0.44 | 0.45 | 0.83 | 0.48 | 0.74 | 0.88 | 0.86 | timing |
+| amapiano | 0.49 | 0.49 | 0.54 | 0.54 | 0.53 | 0.57 | 0.58 | 0.84 | neither |
+| dnb-energetic | 0.33 | 0.25 | 0.27 | 0.27 | 0.26 | 0.30 | 0.38 | 0.53 | neither |
+| dnb-liquid | 0.71 | 0.54 | 0.56 | 0.65 | 0.76 | 0.85 | 0.70 | 0.96 | pattern |
+| dubstep | 0.22 | 0.23 | 0.26 | 0.40 | 0.25 | 0.43 | 0.45 | 0.58 | timing |
+| trap | 0.73 | 0.31 | 0.32 | 0.36 | 0.30 | 0.44 | 0.67 | 0.97 | neither |
+| reggaeton | 0.75 | 0.34 | 0.40 | 0.54 | 0.39 | 0.46 | 0.60 | 0.71 | timing |
+| techno-deep | 0.98 | 0.92 | 0.93 | 0.95 | 0.93 | 0.95 | 0.95 | 0.95 | neither |
+| techno-dub | 0.67 | 0.58 | 0.64 | 0.73 | 0.52 | 0.75 | 0.61 | 0.86 | timing |
+| techno-machine | 0.72 | 0.42 | 0.43 | 0.52 | 0.28 | 0.48 | 0.80 | 0.81 | timing |
+| techno-minimal-01 | 1.00 | 0.59 | 0.57 | 0.62 | 0.94 | 0.97 | 0.66 | 0.97 | pattern |
+| techno-minimal-emotion | 1.00 | 0.69 | 0.68 | 0.65 | 0.88 | 0.99 | 0.62 | 0.98 | pattern |
+| goa | 0.99 | 0.95 | 0.96 | 0.96 | 0.95 | 0.97 | 0.92 | 0.96 | neither |
+| trance-infected | 0.99 | 0.63 | 0.60 | 0.63 | 0.91 | 0.98 | 0.68 | 0.97 | pattern |
+| trance-party | 0.95 | 0.88 | 0.86 | 0.86 | 0.87 | 0.92 | 0.68 | 0.91 | neither |
+| **mean** | 0.74 | **0.55** | 0.56 | **0.63** | **0.62** | **0.72** | 0.68 | 0.86 | |
+
+"Dominant": the oracle that recovers more T3 from today, by more than 0.05, if it recovers more than 0.05 itself.
+
+**Snares (T3s), the human snare pattern:** at the tracker's cycles 0.43 mean (0.13–0.81), at the human grid at the tracker's multiple 0.58 (0.28–0.94), at the human bar **0.86** (0.62–0.99). Today's tracker predicts no snares, so there is no today or O-timing for them.
+
+**What it says:**
+- **Neither loss dominates overall.** Fixing the timing gains 0.08 on average (0.07 against the emulated fold, `refold`). Fixing the pattern gains 0.07.
+- **Per track it splits.**
+  - Timing dominates on 5 tracks: afrobeat +0.39, reggaeton +0.20, dubstep +0.18, techno-dub +0.15, techno-machine +0.10.
+  - Pattern content dominates on 4: techno-minimal-01 +0.35, trance-infected +0.29, dnb-liquid +0.22, techno-minimal-emotion +0.19.
+  - Neither dominates on 6.
+  - Phase 1's "timing dominates" holds on 5 of 15 tracks, not overall.
+- **Where the pattern is the loss, the timing is already right.** On techno-minimal-01, techno-minimal-emotion and trance-infected, T1 is 0.99–1.00. The human pattern at the tracker's own cycles predicts at 0.88–0.94, but the bass-flux fold at the same cycles only at 0.59–0.69.
+  - Their kick events have precision 0.25–0.35 (bass lines, phase 2's finding).
+  - D1 agrees: the human kicks as input raise T3 to 0.80–0.99 on these tracks.
+  - On these tracks the evidence is the loss.
+- **The cycle length is a third loss.** On trap, the bass-flux fold predicts at 0.36 on the tracker's cycles, which are one beat 72% of the time. At the bar it predicts at 0.67, and the human pattern at 0.97. techno-machine goes from 0.52 to 0.80 the same way. A pattern that spans the bar can't be predicted on a beat-long cycle, whatever the phase. The bar isn't free for the fold, though: trance-party loses 0.18 there, since fewer bar-long epochs fit the 792-frame buffer.
+- **The ceiling with today's evidence is 0.68 at the bar, against 0.86 for the human pattern.** On 11 of 15 tracks the evidence leaves at least 0.1 at the bar.
+- **dnb-energetic is hard even for the oracles:** 0.30 at the human grid on the tracker's multiple, 0.53 at the bar. Its kicks vary (phase 0 kick `repPred` 0.39).
+- **Snares are as predictable as kicks at the bar** (0.86 both). At the tracker's cycles they reach only 0.43, mostly because a backbeat needs at least two beats.
+- **Checks:**
+  - The emulated fold is within 0.07 of the tracker's own on every track, so O-timing measures today's evidence.
+  - On dnb-energetic and dubstep, O-timing's offset is about −130 ms: there the fold's peak isn't the kick.
+- **For §7 (order unchanged):** D4 puts the evidence (items 3 and 6) and the cycle length (item 5, judged by T3) beside phase stability (item 4). Phase stability is not ahead of them.
+
 ## 10. Open questions
 
 1. **Snares.** Phase 0 shows they repeat as much as kicks, and the literature's rhythm priors helped snares most. Detection is what limits them. Should the chip ever track snare repetition, once a snare signal can be detected without bias (the verifier, a high band)? This is the owner's call.
