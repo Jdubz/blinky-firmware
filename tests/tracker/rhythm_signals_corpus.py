@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""RhythmSignals on every corpus track: L3 parity (against the independent references and the mirror), R3, L4
+(docs/COUPLED_RHYTHM_PLAN_2026_12.md 3.1, 4.4-4.10). The synthetic scenarios' version is
+test_rhythm_signals_reference.py; rhythm_xref.py says what each comparison checks.
+
+Per track, three harness runs at the device level: the pattern bias at 0.3 with every dump (the parity input), the
+bias at 0 (R3), and the signals switched off (L4). It fails when, on any track:
+  - the firmware's outputs differ from the references beyond the documented firmware-only choices (rhythm_xref.failures);
+  - the firmware differs from its mirror (rhythm_signals_ref.py);
+  - the events or RhythmSignals' per-frame inputs change with the pattern bias (R3);
+  - a pre-existing output changes with the signals off (L4);
+and when a named wrong variant (rhythm_xref.MUTANTS, and R3's biased-picks mutant) is caught on no track.
+
+The parity needs audio, not labels, so it runs on all 18 tracks: the owner's complete reviews are among them.
+The reported differences (reference-rule replays, source votes vs the study's, the rings' effect, the boxcar
+lockSupport, the pattern-dump peakiness) are printed per track and written to --json.
+
+    python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness [--tracks a b] [--json out.json]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import tempfile
+from functools import partial
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rhythm_signals_ref as M  # noqa: E402
+import rhythm_xref as X  # noqa: E402
+from parallel import DEFAULT_JOBS, map_tracks  # noqa: E402
+from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, decode, find_ffmpeg  # noqa: E402
+
+
+def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
+    d = Path(tmp) / stem
+    d.mkdir(parents=True, exist_ok=True)
+    pcm = d / "in.pcm"
+    decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
+    base = X.harness(exe, pcm, d / "base", ["--onset-pattern-bias=0.3"])
+    bias0 = X.harness(exe, pcm, d / "bias0", ["--onset-pattern-bias=0"])
+    off = X.harness(exe, pcm, d / "off", ["--onset-pattern-bias=0.3", "--no-rhythm-signals=1"])
+    run = X.load(base)
+    x = X.cross_reference(run)
+    mirror = M.compare(run.trace, M.replay(run.trace))
+    r3, l4 = X.r3_check(base, bias0), X.l4_check(base, off)
+    fails = X.failures(x)
+    if any(mirror["mismatches"].values()):
+        fails.append(f"mirror: {mirror['mismatches']} first {mirror['first']}")
+    if not (r3["inputs_identical"] and r3["events_identical"]):
+        fails.append(f"R3: {r3}")
+    if not all(v for k, v in l4.items() if k.endswith("_identical")):
+        fails.append(f"L4: {l4}")
+    caught = [m for m in X.MUTANTS if X.mutant_failures(run, m)]
+    r3_mutant = X.r3_mutant_check(base, bias0)
+    for p in d.rglob("*"):   # keep the runner's disk small: the pcm and the dumps are tens of MB per track
+        if p.is_file():
+            p.unlink()
+    return {"track": stem, "failures": fails, "summary": X.summary(x), "r3": r3, "l4": l4,
+            "mirror_calls": mirror["calls"], "mutants_caught": caught, "r3_mutant_caught": r3_mutant}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--harness", required=True)
+    ap.add_argument("--tracks", nargs="*")
+    ap.add_argument("--ffmpeg")
+    ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS)
+    ap.add_argument("--json", type=Path)
+    a = ap.parse_args()
+    stems = a.tracks or sorted(p.stem for p in CORPUS.glob("*.mp3"))
+    if not stems:
+        print(f"no corpus tracks under {CORPUS}: init the corpus submodule", file=sys.stderr)
+        return 2
+    ffmpeg = find_ffmpeg(a.ffmpeg)
+    sys.stdout.flush()
+    with tempfile.TemporaryDirectory() as tmp:
+        results = list(map_tracks(partial(check_track, exe=a.harness, ffmpeg=ffmpeg, tmp=tmp), stems, a.jobs))
+    bad = 0
+    for r in results:
+        status = "FAIL" if r["failures"] else "ok"
+        print(f"{status:4s} {r['track']:28s} {json.dumps(r['summary'])}")
+        print(f"     R3 bias changed onsets: {r['r3']['bias_changed_onsets']}  mutants caught: {r['mutants_caught']}")
+        for f in r["failures"]:
+            print(f"     - {f}")
+        bad += bool(r["failures"])
+    uncaught = [m for m in X.MUTANTS if not any(m in r["mutants_caught"] for r in results)]
+    if uncaught:
+        print(f"FAIL mutants passed parity on every track: {uncaught}")
+    r3_mut = any(r["r3_mutant_caught"] for r in results)
+    if not r3_mut:
+        print("FAIL R3's biased-picks mutant was caught on no track (the bias changed nothing)")
+    if a.json:
+        a.json.write_text(json.dumps(results, indent=1, default=str))
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+            fh.write("### RhythmSignals vs the independent references, R3, L4 (corpus)\n\n```\n")
+            for r in results:
+                fh.write(f"{'FAIL' if r['failures'] else 'ok':4s} {r['track']:28s} {json.dumps(r['summary'])}\n")
+            fh.write("```\n")
+    print(f"{len(results) - bad}/{len(results)} tracks pass")
+    return 1 if bad or uncaught or not r3_mut else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
