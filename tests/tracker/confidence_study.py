@@ -34,6 +34,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import repetition as REP  # noqa: E402
 from drum_errors_study import drum_hits, edges, reviewed  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
 from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels, score_drums  # noqa: E402
@@ -152,24 +153,27 @@ def window_starts(tl: np.ndarray, end: float) -> list[float]:
 
 
 def t3_windows(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, starts: list[float],
-               search_offset: bool = True) -> tuple[list[float], float]:
+               search_offset: bool = True, tol: float = DRUM_TOL_SEC,
+               offset: float | None = None) -> tuple[list[float], float]:
     """T3 per window: predicted hit times (label clock) against the human hits (kicks for T3, snares for T3s),
-    +-DRUM_TOL_SEC one-to-one, F. Only hits inside `span` (the stretch the predictions cover) count, and only
-    windows inside it are scored (nan otherwise). Returns (T3 per window start, the track's offset s)."""
+    +-tol (DRUM_TOL_SEC, 50 ms; T3_30 passes 30 ms) one-to-one, F. Only hits inside `span` (the stretch the
+    predictions cover) count, and only windows inside it are scored (nan otherwise). offset: use this offset (s) as
+    is, no search (the horizons reuse horizon 1's). Returns (T3 per window start, the track's offset s)."""
     pred = np.sort(np.asarray(pred, float))
     act_all = hits[(hits >= span[0]) & (hits < span[1])]
 
     # Matched globally, not per cycle: per-cycle matching would drop a hit that sits on a cycle boundary into
     # the cycle that didn't predict it.
     def matched(off: float) -> list[tuple[float, float]]:
-        return pairs(act_all, pred - off, DRUM_TOL_SEC)
+        return pairs(act_all, pred - off, tol)
 
     def total_f(off: float) -> float:
         n = len(act_all) + len(pred)
         return 2 * len(matched(off)) / n if n else 0.0
 
-    offset = 0.0
-    if len(pred) and search_offset:
+    offset_given = offset is not None
+    offset = float(offset) if offset_given else 0.0
+    if len(pred) and search_offset and not offset_given:
         # F is flat over a tolerance-wide plateau: take its middle, then refine by the median timing error of
         # the matched pairs (the first maximum alone would report the plateau's edge, not the offset).
         fs = np.array([total_f(o) for o in OFFSET_SEARCH_S])
@@ -192,6 +196,71 @@ def t3_windows(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, st
         else:
             out.append(float("nan"))
     return out, offset
+
+
+# --- Extensions for pattern prediction (plan section 6, 2026-12-04): beside T3, changing none of it ----------------
+
+HORIZONS = (1, 2, 4)
+TOL_TIGHT = 0.030          # T3 at +-30 ms beside +-50 ms (Davies & Boeck 2014)
+
+
+def horizon_predictions(cycles: list[tuple[float, float, np.ndarray]],
+                        h: int) -> tuple[np.ndarray, tuple[float, float]]:
+    """T3 at horizon h: at each wrap, the kicks predicted for the cycle h cycles ahead. cycles: (start, period s,
+    the times this wrap predicts in its own cycle) per wrap, as score_windows builds them. The cycle h ahead is this
+    wrap's pattern placed by this wrap's period and phase, extrapolated (h - 1) periods from this wrap: no later wrap
+    is read. h = 1 is T3. Returns (predicted times, sorted; the span they cover: from the first wrap's target cycle to
+    the end of the last's)."""
+    if h < 1:
+        raise ValueError(f"horizon must be >= 1, not {h}")
+    if not cycles:
+        return np.zeros(0), (0.0, 0.0)
+    pred = np.sort(np.concatenate([np.asarray(c[2], float) + (h - 1) * c[1] for c in cycles]))
+    return pred, (cycles[0][0] + (h - 1) * cycles[0][1], cycles[-1][0] + h * cycles[-1][1])
+
+
+def t3_tight(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, starts: list[float],
+             offset: float) -> list[float]:
+    """T3 at +-TOL_TIGHT (30 ms) beside T3's +-50 ms, at T3's own offset (the track's latency is the same at either
+    tolerance; a search at 30 ms would move it to fit the tighter window)."""
+    return t3_windows(pred, span, hits, starts, tol=TOL_TIGHT, offset=offset)[0]
+
+
+def t3_horizons(cycles: list[tuple[float, float, np.ndarray]], hits: np.ndarray, starts: list[float],
+                horizons=HORIZONS, search_offset: bool = True, tol: float = DRUM_TOL_SEC) -> dict:
+    """T3 per window at each horizon, on the windows every horizon covers (nan elsewhere), so the horizons are
+    compared on the same music. The offset is searched once, at horizon 1, and applied unchanged at every horizon: a
+    constant latency doesn't depend on how far ahead a prediction reaches, and a search per horizon would absorb the
+    drift the horizons exist to show. Returns {h: [T3 per window]} plus "offset" (s)."""
+    pred1, span1 = horizon_predictions(cycles, 1)
+    _, off = t3_windows(pred1, span1, hits, starts, search_offset=search_offset and len(pred1) > 0, tol=tol)
+    per = {}
+    for h in horizons:
+        pred, span = horizon_predictions(cycles, h)
+        per[h], _ = t3_windows(pred, span, hits, starts, tol=tol, offset=off)
+    common = np.all([np.isfinite(np.asarray(v, float)) for v in per.values()], axis=0) if per else np.zeros(0, bool)
+    out = {h: [float(x) if c else float("nan") for x, c in zip(v, common)] for h, v in per.items()}
+    out["offset"] = off
+    return out
+
+
+def brier(p_cycles: list[np.ndarray], cycles: list[tuple[float, float]], hits: np.ndarray) -> dict:
+    """The probabilistic slot score (plan section 6): for a predictor that gives a hit probability per bin of each
+    cycle (S3's alpha/(alpha + beta), the multi-bar memory), the mean over every bin of every cycle of (p - y)^2, y = 1
+    where a human hit falls in the bin (repetition.cycle_hits: nearest bin, collected from half a bin before the
+    start). No +-1-bin snap, so timing counts too. Beside it the base-rate predictor's score on the same bins (r, the
+    share of bins hit, everywhere: r(1 - r)). Returns {"brier", "base", "bins"}; nan with no bins."""
+    se, ys = [], []
+    for p, (start, period_s) in zip(p_cycles, cycles, strict=True):
+        p = np.asarray(p, float)
+        y = REP.cycle_hits(np.asarray(hits, float), start, period_s, len(p)).astype(float)
+        se.append((p - y) ** 2)
+        ys.append(y)
+    if not se:
+        return {"brier": float("nan"), "base": float("nan"), "bins": 0}
+    y = np.concatenate(ys)
+    r = float(y.mean())
+    return {"brier": float(np.concatenate(se).mean()), "base": float(((r - y) ** 2).mean()), "bins": int(len(y))}
 
 
 def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.ndarray, det: np.ndarray,
@@ -247,6 +316,11 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
 
     starts = window_starts(tl, end - lag)
     t3, offset = t3_windows(pred_h - lag, span, kicks, starts, search_offset=bool(cycles) and search_offset)
+    # The section 6 extensions, beside T3 (which they leave unchanged): T3 at +-30 ms with T3's offset, and the
+    # horizons on their common windows (T3_h1 is T3 on those windows).
+    t3_30 = t3_tight(pred_h - lag, span, kicks, starts, offset)
+    hz = t3_horizons([(c[0] - lag, c[1], c[2] - lag) for c in cycles], kicks, starts,
+                     search_offset=bool(cycles) and search_offset)
 
     # T4 likewise: detections matched to the human hits once over the track; each pair is counted in its hit's
     # window, each unmatched detection or hit in its own (per-window matching made a pair straddling an edge a miss
@@ -258,7 +332,7 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
 
     rng = np.random.default_rng(1)
     wins = []
-    for w0, t3w in zip(starts, t3):
+    for i, (w0, t3w) in enumerate(zip(starts, t3)):
         w1 = w0 + WIN_S
         rm = (tl >= w0) & (tl < w1)
         rec = {"t0": round(w0, 2)}
@@ -275,6 +349,9 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
         else:
             rec["T2"] = float("nan")
         rec["T3"] = t3w
+        rec["T3_30"] = t3_30[i]
+        for h in HORIZONS:
+            rec[f"T3_h{h}"] = hz[h][i]
         dw = (det_t >= w0) & (det_t < w1)
         hw = (hits >= w0) & (hits < w1)
         if dw.any() and hw.any():
