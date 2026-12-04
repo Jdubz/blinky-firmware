@@ -1047,12 +1047,12 @@ Fire (0.5): Q opens on 228 (nRF) and 141 (S3) of about 2,400 beats, against abou
 
 **Provisional until the test-gap PRs land and the full re-measure confirms these numbers.**
 
-`tracker-study.yml` study `pattern_loss`, run 47276073866 (staging 64512b7 plus this PR, corpus main 61c43d4: 15 complete reviews). Design and tests: §4.12. The run passed the test gate first: 305 tests, no skips, the C++ units included.
+`tracker-study.yml` study `pattern_loss`, run 47282425065 (staging 52e440f plus this PR, corpus main 61c43d4: 15 complete reviews). Design and tests: §4.12. The run passed the test gate first: 408 tests on corpus main, no skips, the C++ units included. Its table is identical to the run before staging's test-gap PRs were merged in (47276073866).
 
 **What these numbers rest on:**
 - D4's own L0, L2, mutation and leakage tests (§4.12).
 - `confidence_study.t3_windows`: the T3 match and offset search, tested in §4.0's L0 and in D4's cases.
-- The lag-robustness check: D4's T3 doesn't change with the lag 60 ms wrong, so the untested lag search doesn't enter.
+- The lag: `confidence_study.detection_lag`, whose search §4.0 now tests (a synthetic 30 and 80 ms lag recovered). D4 doesn't depend on its accuracy anyway: its T3 is unchanged with the lag 60 ms wrong (tested).
 - Not `evaluate()` or the vote rule.
 
 **Four earlier runs were wrong, each caught before this one and now covered by a test:**
