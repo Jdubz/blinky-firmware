@@ -139,32 +139,38 @@ def cycles_of(rows: np.ndarray, pats: list) -> list[tuple[float, float, np.ndarr
 # --- the signals -----------------------------------------------------------------------------------------
 
 
-def section_memory(cyc, ek, t_half, lock_of=None) -> list[dict]:
-    """S3 over the tracker's cycles: the prediction for each cycle is the counts before it. With lock_of (time ->
-    S1's lock, frames), S3 follows the lock (plan 5.2): a cycle whose period is outside the lock's family is
-    skipped (the tracker has wandered off the lock: nothing to learn, nothing reset), and changes within the
-    family remap exactly."""
-    rep, out = None, []
-    for start, period_s, _, _, period_f in cyc:
-        if lock_of is not None:
-            L = lock_of(start)
-            if L is not None and not RR.same_family(period_f, L):
-                # Off the lock S3 predicts nothing (an empty pattern), not its old bins stretched over this period.
-                out.append({"t": start, "period_f": period_f, "rep": float("nan"), "n": float("nan"),
-                            "p": np.zeros(REP.n_bins(period_s)), "novelty": False, "reset": False, "remap": "off-lock"})
-                continue
+class SectionMemory:
+    """S3 over the tracker's cycles, one cycle at a time: the prediction for each cycle is the counts before it. Given
+    S1's lock at the cycle's start (frames; None = no lock yet, or don't follow), S3 follows the lock (plan 4.7, 5.2): a
+    cycle whose period is outside the lock's family is skipped (the tracker has wandered off the lock: nothing to
+    learn, nothing reset), and changes within the family remap exactly."""
+
+    def __init__(self, ek: np.ndarray, t_half):
+        self.ek, self.t_half, self.rep = ek, t_half, None
+
+    def step(self, cycle, L: float | None = None) -> dict:
+        start, period_s, _, _, period_f = cycle
+        if L is not None and not RR.same_family(period_f, L):
+            # Off the lock S3 predicts nothing (an empty pattern), not its old bins stretched over this period.
+            return {"t": start, "period_f": period_f, "rep": float("nan"), "n": float("nan"),
+                    "p": np.zeros(REP.n_bins(period_s)), "novelty": False, "reset": False, "remap": "off-lock"}
         how = "start"
-        if rep is None:
-            rep = REP.Repetition(REP.n_bins(period_s), period_s, t_half)
-        elif abs(period_s / rep.cycle_s - 1.0) > 1e-3:
-            how = rep.remap(period_s)
+        if self.rep is None:
+            self.rep = REP.Repetition(REP.n_bins(period_s), period_s, self.t_half)
+        elif abs(period_s / self.rep.cycle_s - 1.0) > 1e-3:
+            how = self.rep.remap(period_s)
         else:
             how = "same"
-        p_before = rep.p().copy()
-        o = rep.step(REP.cycle_hits(ek, start, period_s, rep.nb))
-        out.append({"t": start, "period_f": period_f, "rep": o["rep"], "n": o["n"], "p": p_before,
-                    "novelty": o["novelty"], "reset": o["reset"], "remap": how})
-    return out
+        p_before = self.rep.p().copy()
+        o = self.rep.step(REP.cycle_hits(self.ek, start, period_s, self.rep.nb))
+        return {"t": start, "period_f": period_f, "rep": o["rep"], "n": o["n"], "p": p_before,
+                "novelty": o["novelty"], "reset": o["reset"], "remap": how}
+
+
+def section_memory(cyc, ek, t_half, lock_of=None) -> list[dict]:
+    """SectionMemory over every cycle; with lock_of (time -> S1's lock), following the lock at each cycle's start."""
+    sm = SectionMemory(ek, t_half)
+    return [sm.step(c, lock_of(c[0]) if lock_of is not None else None) for c in cyc]
 
 
 def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAULT_DELTA_H, t_half=S3_T_HALF) -> dict:
@@ -173,7 +179,7 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
     ekh = np.sort(np.concatenate([ek, eh]))
     cyc = cycles_of(rows, pats)
 
-    s3 = section_memory(cyc, ek, t_half)
+    s3_raw = section_memory(cyc, ek, t_half)   # S3 on the raw period, for the record (phase 2 compared both)
     # S5 over the kick events, against each event's cycle's predictions (and the neighbouring cycles')
     sync, s5 = RR.Synchrony(), []
     starts = np.array([c[0] for c in cyc])
@@ -194,36 +200,53 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
     dec = []
     wrap_t = starts
     wi = 0
-    rep_t = np.array([x["t"] for x in s3])
+    rep_end = np.array([c[0] + c[1] for c in cyc])     # a cycle's repPred is known once it has ended
+    # S3 follows S1's lock (plan 4.7) and S1's re-open reads that S3, as the chip does: run online, each cycle scored
+    # once it has ended, against the lock in force at its start (decisions before it, so no circularity in time).
+    sm, s3, dec_t = SectionMemory(ek, t_half), [], []
+
+    def lock_at(t0):
+        i = int(np.searchsorted(np.asarray(dec_t), t0, side="right")) - 1
+        return dec[i]["L"] if i >= 0 else None
+
     for d in acf:
         t = float(d["apply_frame"]) / RR.FPS
         while wi < len(wrap_t) and wrap_t[wi] <= t:
             sup.boundary()
             wi += 1
+        while len(s3) < len(cyc) and rep_end[len(s3)] <= t:
+            s3.append(sm.step(cyc[len(s3)], lock_at(cyc[len(s3)][0])))
         g = float(d["new_period_f"]) if int(d["new_valid"]) == 1 else None
         votes = [float(d[f"src{s}_lag"]) if float(d[f"src{s}_r"]) > 0.05 else None for s in range(3)]
         pk, pkh = RR.ioi_period(ek, t), RR.ioi_period(ekh, t)
         votes += [pk * RR.FPS if pk else None, pkh * RR.FPS if pkh else None]
         # the chip before 2026-12-03: no high-band events, so the merged vote was the kick vote
         votes_k = votes[:4] + [votes[3]]
-        j = int(np.searchsorted(rep_t, t, side="right"))
-        recent = [x["rep"] for x in s3[max(0, j - REOPEN_CYCLES):j] if not np.isnan(x["rep"])]
+        recent = completed_reps(s3, rep_end, t)
         events_now = bool(((ek > t - 2.0) & (ek <= t)).any())
         reopen = events_now and len(recent) == REOPEN_CYCLES and max(recent) < 0.0
         L = sup.decide(t, g, reopen=reopen, evidence=events_now)
         # S2 against the period in force: today's decision g (the lock L once S1 controls the period, 4c);
-        # both are reported so the phase 3 port can match either.
-        dec.append({"t": t, "g": g, "L": L, "agree": RR.agreement(g, votes), "agree_lock": RR.agreement(L, votes),
-                    "agree_kick_only": RR.agreement(g, votes_k),
+        # both are reported so the phase 3 port can match either. Like S1's decisions, agreement needs music: without
+        # kick events in the last 2 s it is undefined (nan). On room noise the ACF sources still find "periodicity"
+        # above the 0.05 floor and the decision stays valid, so agree read 0-0.7 on A9 until 2026-12-04 (plan 4.6 L2).
+        agree = lambda period, v: RR.agreement(period, v) if events_now else float("nan")  # noqa: E731
+        dec.append({"t": t, "g": g, "L": L, "agree": agree(g, votes), "agree_lock": agree(L, votes),
+                    "agree_kick_only": agree(g, votes_k), "reopen": reopen, "events": events_now,
                     "lock_support": sup.lock_support(), "votes": votes})
-    dec_t = np.array([d["t"] for d in dec])
-    def lock_of(t):  # noqa: E306
-        i = int(np.searchsorted(dec_t, t, side="right")) - 1
-        return dec[i]["L"] if i >= 0 else None
-    s3_raw = s3
-    s3 = section_memory(cyc, ek, t_half, lock_of=lock_of)
+        dec_t.append(t)
+    while len(s3) < len(cyc):                           # cycles ending after the last decision
+        s3.append(sm.step(cyc[len(s3)], lock_at(cyc[len(s3)][0])))
     return {"ek": ek, "eh": eh, "cycles": cyc, "s3": s3, "s3_raw": s3_raw, "s5": s5, "dec": dec,
             "switches": sup.switches}
+
+
+def completed_reps(s3: list[dict], rep_end: np.ndarray, t: float, n: int = REOPEN_CYCLES) -> list[float]:
+    """S3's repPred of the last n cycles that had ended by t (nan ones dropped): what S1's re-open may read at a
+    decision. A cycle is scored from its own hits, so one still running has no repPred yet. (Until 2026-12-04 the
+    cycles that had *started* by t were read: up to one cycle of look-ahead.) rep_end[i]: the end of s3[i]'s cycle."""
+    j = int(np.searchsorted(rep_end, t, side="right"))
+    return [x["rep"] for x in s3[max(0, j - n):j] if not np.isnan(x["rep"])]
 
 
 def flips_per_min(periods: list[float | None], t: list[float]) -> float:
