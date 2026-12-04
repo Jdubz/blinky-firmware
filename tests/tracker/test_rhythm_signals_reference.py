@@ -70,10 +70,10 @@ def test_signals_do_not_influence_the_tracker(name, tmp_path_factory):
     assert all(v for k, v in r.items() if k.endswith("_identical")), r
 
 
-# The mutants the synthetic scenarios can catch. s1_x2_other_family needs a decision sequence that alternates
-# between multiples, which A1-A10 don't have (their decisions hold one period): rhythm_signals_corpus.py requires it
-# caught on the corpus instead.
-SYNTHETIC_MUTANTS = [m for m in X.MUTANTS if m != "s1_x2_other_family"]
+# The mutants the synthetic scenarios can catch. The two S1 ones need decisions that move between multiples and a
+# switch, which A1-A10 don't have since the band-passed snare (#252: A5's lock no longer moves at its fills):
+# rhythm_signals_corpus.py requires them caught on the corpus instead.
+SYNTHETIC_MUTANTS = [m for m in X.MUTANTS if m not in ("s1_x2_other_family", "s1_switch_mid_cycle")]
 
 
 @pytest.mark.parametrize("mutant", SYNTHETIC_MUTANTS)
