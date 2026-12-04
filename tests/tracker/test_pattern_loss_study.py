@@ -215,6 +215,21 @@ def test_mutant_absolute_reading_fails_the_same_content_check():
     assert not check_same_content_same_score(absolute_reading)
 
 
+def test_windows_are_those_holding_kicks():
+    """A 20 s breakdown (no kicks) in which the tracker keeps predicting: every variant is averaged over the same
+    windows, those holding a kick, so the breakdown's false predictions (an FP-only question) are left out."""
+    k = np.arange(0.0, DUR, BEAT)
+    k = k[(k < 20.0) | (k >= 40.0)]
+    ft, oss = frames_at(k)
+    starts = C.window_starts(ft, DUR)
+    t3 = D.variants(cycles(BEAT), ft, oss, k, np.zeros(0), 0.0, BEAT, starts)
+    s = D.summarize(t3)
+    want = sum(1 for w in starts if ((k >= w) & (k < w + C.WIN_S)).any())
+    assert s["windows"] == want < len(starts)
+    assert s["today"] > 0.85
+    assert np.nanmean(t3["today"]) < s["today"] - 0.1   # all windows, the breakdown's zeros included
+
+
 def test_no_snare_variants_without_snares():
     k = np.arange(0.0, DUR, BEAT)
     ft, oss = frames_at(k)

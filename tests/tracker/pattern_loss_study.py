@@ -213,6 +213,18 @@ def variants(cyc, ft, oss, kicks, snares, origin, beat_s, starts, search_offset:
         out[k], off = C.t3_windows(concat(p), span, hits, starts, search_offset=search_offset)
         offs[k] = round(off * 1000, 1)
     out["offset_ms"] = offs
+    # The windows every variant is averaged over: inside the span and holding at least one human hit of the class.
+    # A window without kicks only counts false predictions, and which variants predict in a breakdown differs
+    # (the fold keeps folding the bass; the section memory resets after 30 s quiet): a set that depended on the
+    # variants would compare them on different music.
+    w = np.asarray(starts, float)
+    inside = (w >= span[0]) & (w + C.WIN_S <= span[1])
+
+    def holding(hits):
+        h = np.sort(np.asarray(hits, float))
+        return inside & (np.searchsorted(h, w + C.WIN_S) > np.searchsorted(h, w))
+    out["kick_windows"] = holding(kicks).tolist()
+    out["snare_windows"] = holding(snares).tolist()
     return out
 
 
@@ -245,21 +257,25 @@ def analyze(rows, pats, frames, kicks_all, snares_all, origin, beat_s, end, lag,
     return {"T1": round(float(np.nanmean([w["T1"] for w in wins])), 3),
             "multiple_share": {f"{m:g}": round(mults.count(m) / max(1, len(mults)), 3) for m in MULTIPLES},
             "offset_ms": t3["offset_ms"], **summarize(t3),
-            "windows_t3": {k: v for k, v in t3.items() if k != "offset_ms"}, "cycles": cyc}
+            "windows_t3": {k: v for k, v in t3.items() if k != "offset_ms"}, "window_t0": [w["t0"] for w in wins],
+            "cycles": cyc}
 
 
 def summarize(t3: dict) -> dict:
-    """Per-variant means over the windows every kick variant scored (snares over their own common windows), the
-    two gains from today, the two losses from the ceiling, and which loss dominates."""
+    """Per-variant means over the windows holding a human kick (snare variants: a human snare; variants()), the two
+    gains from today, the two losses from the ceiling, and which loss dominates."""
+    kw = np.asarray(t3["kick_windows"], bool)
     k = np.array([t3[v] for v in KICK_VARIANTS], float)
-    keep = np.all(np.isfinite(k), axis=0)
-    out = {v: (round(float(k[i][keep].mean()), 3) if keep.any() else None) for i, v in enumerate(KICK_VARIANTS)}
-    out["windows"] = int(keep.sum())
+    if kw.any() and not np.all(np.isfinite(k[:, kw])):
+        raise AssertionError("a kick variant has no T3 in a window holding kicks")
+    out = {v: (round(float(k[i][kw].mean()), 3) if kw.any() else None) for i, v in enumerate(KICK_VARIANTS)}
+    out["windows"] = int(kw.sum())
     sv = [v for v in SNARE_VARIANTS if v in t3]
     if sv:
+        sw = np.asarray(t3["snare_windows"], bool)
         s = np.array([t3[v] for v in sv], float)
-        ks = np.all(np.isfinite(s), axis=0)
-        out.update({v: (round(float(s[i][ks].mean()), 3) if ks.any() else None) for i, v in enumerate(sv)})
+        out.update({v: (round(float(s[i][sw].mean()), 3) if sw.any() else None) for i, v in enumerate(sv)})
+        out["snare_windows"] = int(sw.sum())
     if out["today"] is not None:
         out["gain_timing"] = round(out["o_timing"] - out["today"], 3)     # fix timing, keep today's evidence
         out["gain_pattern"] = round(out["o_pattern"] - out["today"], 3)   # fix the pattern, keep today's timing
@@ -308,7 +324,8 @@ def report(rows: list[dict]) -> str:
         return float(np.mean(v)) if v else None
 
     L = ["## D4: where pattern prediction is lost", "",
-         f"{len(rows)} complete reviews. T3 per track, mean over the windows every kick variant scored. "
+         f"{len(rows)} complete reviews. T3 per track, mean over the windows (4 s) that hold a human kick (snares: a "
+         "human snare), the same windows for every variant. "
          "Timing = the cycles (period and phase); pattern = where in the cycle kicks are expected.", "",
          "| track | grid fit | T1 | today | refold | O-timing | O-pattern | both | O-timing bar | both bar | "
          "gain timing | gain pattern | dominant |",
