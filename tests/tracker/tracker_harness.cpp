@@ -13,8 +13,10 @@
 //            (the tracker's confidences and their context, coupled-rhythm plan phase 1)
 // --pattern-dump=PATH: at each phase wrap, t_ms,period_f,len and the accent-aligned pattern (len values).
 // --rhythm-oracle=PATH: one pulse time (s, audio clock) per line; the rhythm sources named by
-//   --rhythm-oracle-sources (default "0"; "012" = all three) read 1.0 in the frame holding each pulse and
-//   0.5 in the next, 0 elsewhere, instead of their signals (coupled-rhythm plan D1).
+//   --rhythm-oracle-sources (default "0"; "012" = all three) read 1.0 in the frame whose end is nearest each
+//   pulse (frame = round(t * 62.5), diagnostics_study.oracle_frames) and 0.5 in the next, 0 elsewhere,
+//   instead of their signals (coupled-rhythm plan D1). --rhythm-oracle-dump=PATH logs "frame,value" for
+//   every frame where the first overridden source read a pulse (the L0/L2 check of the placement).
 //
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
@@ -95,7 +97,8 @@ int usage() {
         "  --flux-delta=X  SuperFlux picker delta (overrides the positional fluxDelta)\n"
         "  --onset-detector=NAME  spectral-flux | onset-nn (NN builds)\n"
         "  --frame-features=PATH  per-frame feature dump\n"
-        "  --acf-trace=PATH  each tempo decision next to the old batch code's on the same snapshot\n");
+        "  --acf-trace=PATH  each tempo decision next to the old batch code's on the same snapshot\n"
+        "  --rhythm-oracle=PATH [--rhythm-oracle-sources=012] [--rhythm-oracle-dump=PATH]  D1 oracle input\n");
     return 2;
 }
 
@@ -213,15 +216,20 @@ static const char* g_acfTrace = nullptr;
 static const char* g_patternDump = nullptr;  // --pattern-dump=PATH
 static const char* g_rhythmOracle = nullptr;        // --rhythm-oracle=PATH
 static const char* g_rhythmOracleSources = "0";     // --rhythm-oracle-sources=0|01|012
+static const char* g_rhythmOracleDump = nullptr;    // --rhythm-oracle-dump=PATH
 
 namespace RhythmOracle {
 std::vector<float> byFrame;   // value per spectral frame (frame = frame-end sample / 256)
 bool sources[3] = {false, false, false};
+int firstSource = -1;         // the dump logs this source's reads
+FILE* dump = nullptr;
 const AudioTracker* tracker = nullptr;
 float hook(void*, int src, float value) {
     if (src < 0 || src > 2 || !sources[src]) return value;
     const uint32_t f = tracker->getLastFrameEndSampleIdx() / 256;
-    return f < byFrame.size() ? byFrame[f] : 0.0f;
+    const float v = f < byFrame.size() ? byFrame[f] : 0.0f;
+    if (dump && src == firstSource && v > 0.0f) std::fprintf(dump, "%u,%.1f\n", f, v);
+    return v;
 }
 }  // namespace RhythmOracle
 
@@ -287,6 +295,10 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--rhythm-oracle-sources=", 24) == 0) {
                 g_rhythmOracleSources = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--rhythm-oracle-dump=", 21) == 0) {
+                g_rhythmOracleDump = eq + 1;
                 continue;
             }
             const double v = std::atof(eq + 1);
@@ -412,7 +424,10 @@ int main(int rawArgc, char** rawArgv) {
         double ts;
         while (std::fscanf(f, "%lf", &ts) == 1) {
             if (ts < 0) continue;
-            const size_t fr = static_cast<size_t>(std::ceil(ts * SAMPLE_RATE / 256.0));
+            // The nearest frame end (half up), not the frame holding ts: the oracle's times are kick + the
+            // median kick -> bass-flux-peak-frame-END delay, which sits about half a frame above the peak's
+            // own latency, so ceil put about half the pulses one frame late (fixed 2026-12-04).
+            const size_t fr = static_cast<size_t>(std::floor(ts * SAMPLE_RATE / 256.0 + 0.5));
             if (RhythmOracle::byFrame.size() < fr + 2) RhythmOracle::byFrame.resize(fr + 2, 0.0f);
             RhythmOracle::byFrame[fr] = 1.0f;
             if (RhythmOracle::byFrame[fr + 1] < 0.5f) RhythmOracle::byFrame[fr + 1] = 0.5f;
@@ -420,6 +435,16 @@ int main(int rawArgc, char** rawArgv) {
         std::fclose(f);
         for (const char* c = g_rhythmOracleSources; *c; c++) {
             if (*c >= '0' && *c <= '2') RhythmOracle::sources[*c - '0'] = true;
+        }
+        for (int i = 2; i >= 0; i--) {
+            if (RhythmOracle::sources[i]) RhythmOracle::firstSource = i;
+        }
+        if (g_rhythmOracleDump) {
+            RhythmOracle::dump = std::fopen(g_rhythmOracleDump, "w");
+            if (!RhythmOracle::dump) {
+                std::fprintf(stderr, "cannot open %s\n", g_rhythmOracleDump);
+                return 2;
+            }
         }
         RhythmOracle::tracker = &tracker;
         tracker.setRhythmOverrideHook(RhythmOracle::hook, nullptr);
@@ -497,6 +522,7 @@ int main(int rawArgc, char** rawArgv) {
     if (SignalsTrace::out) std::fclose(SignalsTrace::out);
     if (FrameDump::out) std::fclose(FrameDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
+    if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);
     if (costModel) {
         const double secs = time.us / 1e6;
         std::fprintf(stderr, "[COST] loops=%llu sim_s=%.1f fps=%.1f nn_per_s=%.1f nn_cpu=%.0f%%\n",

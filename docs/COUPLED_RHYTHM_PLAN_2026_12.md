@@ -156,16 +156,18 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - a perfect tracker (period = beat, phase at the true kicks, pattern peaks at the kick slots): T1 = 1, T3 = 1, and T2 = 1 minus the random-time null. With about 8 kicks in a 4 s window that null is about 0.4, so **T2's ceiling is about 0.6, not 1**: the best phase 1 tracks (0.51–0.54) are near it. The test computes the null's expected value and checks T2 against it;
   - the same with the phase shifted by a constant half beat: **T2 unchanged** (it measures how concentrated the kicks are in phase, so it is blind to a constant offset), while T3 without the offset search drops to about 0. This documents that T2 is phase *stability* and T3's offset search hides constant *alignment* errors, which D3 must explain;
   - a phase that drifts through a full cycle in each window: T2 near 0;
-  - the same with a constant 40 ms shift: T3 = 1 after the offset search, with offset 40 ± 4 ms; and T3 ≈ 0.5 or less with the search disabled;
+  - the same with a constant 40 ms shift: T3 = 1 after the offset search, with offset 40 ± 4 ms. With the search disabled T3 stays 1, since 40 ms is inside the ±50 ms match; an 80 ms shift is the case that gives T3 = 0 without the search;
   - a wrong period (×1.5): T1 = 0, and T3 low;
-  - a random phase: T2 within ±0.05 of 0 over 20 seeds.
+  - a random phase over 20 seeds: the mean over the seeds within ±0.03 of 0, and the spread equal to the null's, which the test computes independently. Per window, the standard deviation is within 20% of the null's and the 5th, 50th and 95th percentiles within 0.05. Across seeds the standard deviation is 0.01–0.05. Windows overlap, so a single seed's mean varies by about 0.03–0.04, and "each seed within ±0.05" is not a valid bar;
+  - T4 matches the detections once over the track and counts each pair in its human hit's window, as T3 does. A pair straddling a window edge is one hit (fixed 2026-12-04; per-window matching counted it as a miss plus a false hit).
 - **L0, the statistics:**
   - AUROC equals the closed form on a hand case and a brute-force count over all success/failure pairs on 1000 random cases (no new dependency);
   - ties give 0.5;
-  - Spearman agrees with a reference implementation;
-  - the low-quartile ratio is right on a hand case.
-- **L0, clock alignment:** a synthetic detection lag of 30 ms is recovered by the existing lag search, and rows, detections and cycles shift together.
-- **Mutation:** dropping the lag shift from the cycles, or indexing the pattern from bin 1, must fail.
+  - Spearman agrees with an independent implementation written in the test (tie-averaged ranks, then Pearson; scipy isn't a dependency) on 300 random cases with ties and nans, and with a hand case. This found a bug, fixed 2026-12-04: tied values got arbitrary distinct ranks;
+  - the low-quartile ratio is right on a hand case;
+  - `evaluate()`: the per-track signs (a tie or a track with one class counts neither way), and the vote rule at each bar on hand-built tracks: pooled AUROC ≥ 0.7, the same sign on ≥ 9 tracks, low-quartile ratio ≥ 2, each inclusive. One case passes every bar but the pooled AUROC, which is 0.608 by hand and by brute force.
+- **L0, clock alignment:** a synthetic detection lag of 30 ms is recovered by the existing lag search (blinky_scoring's, through `confidence_study.score_track`), and rows, detections and cycles shift together. A signal step lands in its label-clock window, T4 precision is 1 and T3's offset is 0. The same test at 80 ms, beyond the match tolerance, catches a stage left on the harness clock.
+- **Mutation** (mutated copies of the scorer's own code, `test_confidence_study.py`): cycles without the lag shift; the pattern indexed from bin 1; rows without the lag shift; detections without it; T2 without its null; the null drawn at the kicks; and in `evaluate()`, ties counted as positive, each bar made exclusive, the pooled AUROC from one track. Each fails a test.
 - **Then:** re-run phase 1 and confirm §9's tables. If any number changes, §9 is corrected and the change explained.
 
 ### 4.1 D1: input or decisions? Run the tracker on the human kicks (Meier 2024)
@@ -188,11 +190,11 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 
 **Test plan:**
 - **L2:**
-  - with the oracle on synthetic A1 (truth from the generator), T1 = 1 and T2 ≥ 0.8;
+  - with the oracle on synthetic A1 (truth from the generator), T1 = 1 and T2 within 0.05 of its ceiling. The ceiling is 1 minus the random-time null for the kicks a window holds, about 0.6 at 128 BPM (§4.0). The earlier "T2 ≥ 0.8" was above what T2 can reach;
   - with the oracle built from *shifted* kicks (+40 ms), T3's offset search finds +40 ms;
-  - with the hook off, the harness output is byte-identical to today's build.
-- **L0:** the oracle builder places pulses at the right frames on a synthetic kick list (frame index = round((t + delay)·62.5)).
-- **Mutation:** an oracle without the latency term must shift T3's offset by the delay.
+  - with the hook installed as a passthrough, the harness output is byte-identical to the same build without the hook installed. A build without the hook compiled in can't be made: it sits under `BLINKY_HOST_HARNESS`, which also selects the plain DFT and the NN stub the harness needs. Device builds compile without it.
+- **L0:** the oracle builder places pulses at the right frames on a synthetic kick list: frame index = round((t + delay)·62.5), the nearest frame end (`diagnostics_study.oracle_frames`). It is tested in Python and through the harness (`--rhythm-oracle-dump`). This found a bug, fixed 2026-12-04: the harness took the frame holding t (ceil). `delay` is measured to frame-end times, so it sits about half a frame above the peak's own latency, and ceil put about half the pulses one frame late.
+- **Mutation:** an oracle without the latency term must shift T3's offset by the delay (L2), and must fail the L0 placement test, as must the ceil placement.
 - **L5:** T1–T3 per track for real input, O1, O2 and O3, in one table.
 
 ### 4.2 D2: does the pattern bias help or hurt, per track?
@@ -208,9 +210,11 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 
 **Test plan:**
 - **L2:**
-  - on A1, the bias only removes detections: at least 99% of bias-on detections have a bias-off detection within one frame, and every exception is listed with its pattern value (a raised δ can shift the minimum-gap timing, so exact identity is not guaranteed);
-  - on A1, the removed detections sit where the pattern value is low (median below 0.5); on-pattern kicks are never removed.
-- **L0:** the windowed split assigns each detection to exactly one window class. The counts add up to the totals.
+  - These run on A1 plus off-pattern ghost hats at graded levels (two per bar on odd 16ths, over 30 dB). On A1 itself the bias changes nothing (213 detections either way): every onset is far from the picker's threshold, and the bias raises δ by at most 1.3×. So A1 would test nothing.
+  - the bias only removes detections: at least 99% of bias-on detections have a bias-off detection within one frame, and every exception is listed with its pattern value (a raised δ can shift the minimum-gap timing, so exact identity is not guaranteed);
+  - the bias removes at least one detection (otherwise the test above tests nothing);
+  - the removed detections sit where the pattern value is low (median below 0.5); on-pattern kicks are never removed.
+- **L0:** the windowed split assigns each detection to exactly one window class. The counts add up to the totals. Detections are matched to the hits once over the track, and each pair counts in its hit's class, as the scorer does for T3. A pair straddling a window edge is one hit. This was fixed 2026-12-04, with a test the old per-class matching fails: it counted such a pair as a miss in one class and a false hit in the other.
 - **Determinism:** two runs with the same settings are byte-identical.
 - **L5:** the per-track table, plus the split.
   - It answers whether the bias helps on the steady tracks and hurts on dnb-liquid, reggaeton and amapiano.
@@ -233,7 +237,8 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - report the delay from true kick to bass-flux peak;
   - report the offset from internal and from output phase;
   - the expected value of each is computed from the frame and extrapolation arithmetic, and the measured value must match it within one frame (16 ms).
-- **L2, on A7:** the measured offset moves by 40 ms.
+- **L2, the `plp_phase` column:** wherever the output phase isn't held below an accent, 0 ≤ phase − plp_phase ≤ 4 frames / period (`PhaseClock::outputPhase`), and the difference is not always 0. T3's offset from the internal phase equals the output phase's plus the median extrapolation at the cycle starts, within 4 ms.
+- **L2, on A7:** measured against the undisplaced grid, the offset from either phase moves by 40 ms once the tracker has followed the displaced kicks (the last 18 s of the section). Measured against the kicks themselves, it stays put.
 - **Result:** a decomposition of the 40 ms into its parts. If it is all explained by (a) and (b), T3 is re-scored with the explanation and no offset search. If something is left over, that remainder is a real phase error and goes to S5 and phase 4.
 
 ### 4.4 Un-biased kick-band events (the input S1–S5 share)
@@ -651,6 +656,8 @@ The first run's scorer had three flaws that §4.0's tests found:
 
 The tables below are from the corrected scorer. T1, T2 and T4 are unchanged; T3 moved by up to 0.04; the offsets changed substantially.
 
+**Provisional: re-measure after the test gaps close (2026-12-04).** Two more scorer faults were found and fixed after these tables were made (§4.0). Spearman gave tied values arbitrary ranks, which affects the ρ columns, most for tied signals such as slot active. T4 matched within each window, so a pair straddling an edge counted as a miss plus a false hit. The T1, T3, AUROC and track-sign columns don't use either.
+
 **How often the tracker is right:** 11 tracks, 1278 windows of 4 s, device level.
 
 | track | T1 period ok | T2 phase stability | T3 next-cycle kick F | T4 precision | T4 kick recall | T3 offset ms |
@@ -727,6 +734,8 @@ All values in ms; "residual" = T3 offset − (bass-flux delay − detection lag)
 
 ### D1: the tracker on the human kicks: input or decisions? (2026-12-03)
 
+**Provisional: re-measure after the test gaps close (2026-12-04).** The harness placed oracle pulses with ceil, so about half of them landed a frame late (§4.1, fixed). The oracle runs below carry that jitter.
+
 The rhythm sources were replaced by pulses at the human kicks, each placed at its own track's kick → bass-flux delay.
 - O1: source 0 only.
 - O2: all three sources.
@@ -753,6 +762,8 @@ Per track:
   - The kick-event input (§4.4) stays, since it also helps T3.
 
 ### D2: the pattern bias on vs off, per reviewed track (2026-12-03)
+
+**Provisional: re-measure after the test gaps close (2026-12-04).** The split by T3 window class matched within each class, so pairs across a window edge counted as a miss plus a false hit (§4.2, fixed). The "about the same in right and wrong windows" conclusion rests on that split. The whole-track columns are unchanged.
 
 | track | drum F on / off | precision on / off | kick R on / off |
 |---|---|---|---|
