@@ -205,6 +205,23 @@ def test_phase_alignment_through_an_off_lock_cycle():
     assert e["hits"][8] and e["scored"][X4] == (1, 2)
 
 
+def test_phase_alignment_through_a_phase_correction():
+    """The tracker's phase moves: after cycle 40 the next cycle starts 0.1 s late (3.2 bins). The pointer steps by the
+    time to the next start (19 bins, not 16), so the bar keeps time: the kick at 22 s lands at bin 13 of the cycle that
+    began at 21.6 s, and x4 predicts it there (bar bin 0 = 22 s mod 2 s). Counted by wraps, x4 would place it at
+    bin 16, outside that cycle."""
+    kicks = np.arange(0, 40) * 4 * T
+    d = R.Driver(kicks)
+    for i in range(40):
+        d.cycle(i * T, T)
+    e = d.cycle(40 * T, T, next_start=40 * T + T + 0.1)
+    assert e["ptr"][0] == (41 * 16 + 3) % 64
+    e = d.cycle(20.6, T)
+    e = d.cycle(21.1, T)
+    e = d.cycle(21.6, T)
+    assert e["hits"][13] and e["scored"][X4] == (1, 2)
+
+
 def test_remap_keeps_candidates_and_a_dormant_incumbent_hands_back():
     # kicks every 2 beats: x2 predicts exactly, 1x at p ~ 0.5 every beat (F 2/3); x2 and x4 tie, x2 is shorter
     kicks = np.arange(0, 100) * 2 * T
@@ -341,6 +358,7 @@ def _checks():
                      ("fill", test_a_fill_keeps_the_bar),
                      ("freeze", test_phase_alignment_through_a_freeze),
                      ("off_lock", test_phase_alignment_through_an_off_lock_cycle),
+                     ("phase_correction", test_phase_alignment_through_a_phase_correction),
                      ("remap", test_remap_keeps_candidates_and_a_dormant_incumbent_hands_back),
                      ("reset", test_cross_family_reset_and_long_silence_reform),
                      ("novelty", test_novelty_quarters_the_counts_and_restarts_the_section),
@@ -365,16 +383,13 @@ def _patch(obj, name, value):
         setattr(obj, name, old)
 
 
-def _non_causal(self, hits, s3a, s3b, period_f, novel):
+def _non_causal(self, hits, s3a, s3b, period_f, novel, to_next=None):
     """Learns the cycle before scoring it."""
     hits = np.asarray(hits, bool)
     nb = len(hits)
     for c in self.cands:
         if c is not None and c.awake(nb):
             c.learn(hits)
-    for c in self.cands:
-        if c is not None:
-            c.ptr = (c.ptr - 0) % c.n
     scored = {}
     lam = math.exp(-period_f / R.FPS / R.TAU_S)
     for k, pred in self.predictions(np.asarray(s3a, float), np.asarray(s3b, float), nb).items():
@@ -384,9 +399,7 @@ def _non_causal(self, hits, s3a, s3b, period_f, novel):
     self.choose(nb, period_f / R.FPS)
     if novel:
         self.novelty()
-    for c in self.cands:
-        if c is not None:
-            c.ptr = (c.ptr + nb) % c.n
+    self.advance(nb if to_next is None else to_next)
     return scored
 
 
@@ -429,11 +442,18 @@ def _circular_matching(hits, pred):
 
 
 _orig_length = R.CycleChoiceRef.length
+_orig_cycle = R.CycleChoiceRef.cycle
+
+
+def _wrap_counted(self, hits, s3a, s3b, period_f, novel, to_next=None):
+    """The pointer counts wraps (S3's bins per cycle) instead of following time."""
+    return _orig_cycle(self, hits, s3a, s3b, period_f, novel, None)
 
 MUTANTS = {
     "non_causal": lambda: _patch(R.CycleChoiceRef, "cycle", _non_causal),
     "not_phase_aligned": lambda: _patch(R.CycleChoiceRef, "form", _form_half_off),
     "no_advance_frozen_or_off_lock": lambda: _patch(R.CycleChoiceRef, "advance", lambda self, bins: None),
+    "wrap_counted_pointer": lambda: _patch(R.CycleChoiceRef, "cycle", _wrap_counted),
     "no_hysteresis": lambda: _multi([(R, "DWELL_S", 0.0), (R, "MARGIN", 0.0)]),
     "ties_to_longer": lambda: _patch(R.CycleChoiceRef, "length", lambda self, k, nb: -_orig_length(self, k, nb)),
     "circular_matching": lambda: _patch(R, "max_matching", _circular_matching),

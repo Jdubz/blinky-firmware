@@ -9,8 +9,8 @@ maximum matching by augmenting paths where the chip scans greedily. What it impl
                while they fit; circular bars of Beta counts (Jeffreys prior); lengths fixed until S3's next reset; a
                candidate no longer than S3's current cycle is dormant (not learned, not scored, not choosable)
   phase        a pointer per candidate: the bar bin where the next S3 cycle starts; every cycle S3 sees while active
-               advances it (by S3's bins on the lock, learned or frozen; by the cycle's own length in S3's bins,
-               rounded, off the lock)
+               advances it by the time from its start to the next cycle's start in S3's bins, rounded (S3's bins for
+               contiguous cycles): the bar is anchored at a held wrap and follows time
   reading      predicted hits: circular local maxima (>= left, > right) with p >= 0.4 among bins learned at least once
   scoring      before learning, each predictor's prediction of the cycle against its hits: maximum one-to-one
                matching within +-1 bin, not circular; M += m, D += hits + predictions, both decayed by
@@ -142,7 +142,7 @@ class CycleChoiceRef:
         self.new_section()
 
     def advance(self, bins: int) -> None:
-        if not self.formed or bins <= 0:
+        if not self.formed:
             return
         for c in self.cands:
             if c is not None:
@@ -170,9 +170,11 @@ class CycleChoiceRef:
                 out[k] = c.predict(nb, h)
         return out
 
-    def cycle(self, hits: np.ndarray, s3a: np.ndarray, s3b: np.ndarray, period_f: float, novel: bool) -> dict:
-        """A cycle S3 learns: S3's counts (whole cycles) before this cycle's novelty and learning. Returns what was
-        scored (per predictor: matches, d)."""
+    def cycle(self, hits: np.ndarray, s3a: np.ndarray, s3b: np.ndarray, period_f: float, novel: bool,
+              to_next: int | None = None) -> dict:
+        """A cycle S3 learns: S3's counts (whole cycles) before this cycle's novelty and learning; to_next: the bins
+        from its start to the next cycle's (default: its own bins, contiguous cycles). Returns what was scored (per
+        predictor: matches, d)."""
         hits = np.asarray(hits, bool)
         nb = len(hits)
         if not self.formed:
@@ -197,11 +199,9 @@ class CycleChoiceRef:
         if novel:
             self.novelty()
         for c in self.cands:
-            if c is None:
-                continue
-            if c.awake(nb):
+            if c is not None and c.awake(nb):
                 c.learn(hits)
-            c.ptr = (c.ptr + nb) % c.n
+        self.advance(nb if to_next is None else to_next)
         return scored
 
     def choose(self, nb: int, T: float) -> None:
@@ -241,7 +241,9 @@ class Driver:
         self.cc = CycleChoiceRef()
         self.log: list[dict] = []
 
-    def cycle(self, start: float, period: float, on_lock: bool = True) -> dict:
+    def cycle(self, start: float, period: float, on_lock: bool = True, next_start: float | None = None) -> dict:
+        """next_start: when the next cycle begins (default start + period: contiguous cycles)."""
+        nxt = start + period if next_start is None else next_start
         ev = {"start": start, "period": period, "on_lock": on_lock, "scored": None, "frozen": False,
               "novelty": False, "reset": False, "formed": False}
         self.log.append(ev)
@@ -251,7 +253,7 @@ class Driver:
                 hits = REP.cycle_hits(self.kicks, start, period, REP.n_bins(period))
                 if rep.silence(bool(hits.any()), period) == "reset":
                     self._form()
-                self.cc.advance(int(math.floor(period / rep.cycle_s * rep.nb + 0.5)))
+                self.cc.advance(self._bins(nxt - start))
             return self._state(ev)
         if rep is None:
             nb = REP.n_bins(period)
@@ -274,14 +276,19 @@ class Driver:
             self._form()
             ev["formed"] = True
         if o["frozen"]:
-            self.cc.advance(rep.nb)
+            self.cc.advance(self._bins(nxt - start))
             return self._state(ev)
-        ev["scored"] = self.cc.cycle(hits, a, b, period * FPS, o["novelty"])
+        ev["scored"] = self.cc.cycle(hits, a, b, period * FPS, o["novelty"], self._bins(nxt - start))
         ev["hits"] = hits
         return self._state(ev)
 
     def _form(self) -> None:
         self.cc.form(self.rep.nb)
+
+    def _bins(self, span: float) -> int:
+        """A span of time in S3's current bins, rounded half away from zero."""
+        x = span / self.rep.cycle_s * self.rep.nb
+        return int(math.floor(x + 0.5)) if x >= 0 else -int(math.floor(-x + 0.5))
 
     def _state(self, ev: dict) -> dict:
         ev.update(chosen=self.cc.chosen, challenger=self.cc.challenger, lead=self.cc.lead,

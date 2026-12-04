@@ -474,7 +474,8 @@ static int psDriver() {
 //   F nb0                              form
 //   A bins                             advance
 //   N                                  novelty
-//   C nb periodF novel hits a1 b1      a learned cycle (hits: one '0'/'1' per bin; a1, b1: S3's Q8 counts, ','-separated)
+//   C nb periodF novel next hits a1 b1 a learned cycle (next: bins to the next cycle's start; hits: one '0'/'1' per bin;
+//                                      a1, b1: S3's Q8 counts, ','-separated)
 //   P c from nb                        candidate c's predicted bits over nb bins from bar bin `from` (no state line)
 static int ccDriver() {
     static CycleChoice cc;
@@ -502,7 +503,7 @@ static int ccDriver() {
         std::putchar('\n');
     };
     while (std::fgets(line, sizeof line, stdin)) {
-        int nb = 0, bins = 0, novel = 0, c = 0, from = 0;
+        int nb = 0, bins = 0, novel = 0, c = 0, from = 0, next = 0;
         float period = 0.0f;
         if (line[0] == 'X') {
             cc.reset();
@@ -514,14 +515,14 @@ static int ccDriver() {
             cc.novelty();
         } else if (line[0] == 'C') {
             char bits[256], as[4096], bs[4096];
-            if (std::sscanf(line + 1, "%d %f %d %255s %4095s %4095s", &nb, &period, &novel, bits, as, bs) != 6 ||
+            if (std::sscanf(line + 1, "%d %f %d %d %255s %4095s %4095s", &nb, &period, &novel, &next, bits, as, bs) != 7 ||
                 nb <= 0 || nb > CycleChoice::MAX_SEG || static_cast<int>(std::strlen(bits)) != nb ||
                 !readInts(as, a1, nb) || !readInts(bs, b1, nb)) {
                 std::fprintf(stderr, "cc-driver: bad command: %s", line);
                 return 2;
             }
             for (int i = 0; i < nb; i++) hits[i] = bits[i] == '1';
-            cc.cycle(hits, nb, a1, b1, period, novel != 0);
+            cc.cycle(hits, nb, a1, b1, period, novel != 0, next);
         } else if (line[0] == 'P' && std::sscanf(line + 1, "%d %d %d", &c, &from, &nb) == 3 && c >= 0 &&
                    c < CycleChoice::NC && cc.on(c) && nb > 0 && nb <= CycleChoice::MAX_SEG) {
             bool pred[CycleChoice::MAX_SEG];

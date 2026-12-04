@@ -197,7 +197,7 @@ public:
             switches_++;
         }
         if (havePrev_) {
-            scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_, frame);
+            scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_, frame, back);
             // S1's re-open reads the last two ENDED cycles, both scored (phase2_study.completed_reps): an unscored
             // cycle (off the lock, frozen, too long) ends the run, so a collapse from before a breakdown can't
             // re-open the lock after it.
@@ -553,7 +553,14 @@ private:
         return true;
     }
 
-    void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint32_t now) {
+    // The cycle choice's pointer step (plan 4.24): from this cycle's start to the next one's (it began at now - nextBack),
+    // in S3's current bins, rounded.
+    int toNextBins(uint32_t startFrame, float back, uint32_t now, float nextBack) const {
+        const float span = (float)(int32_t)(now - startFrame) + back - nextBack;
+        return (int)lroundf(span * (float)nb_ / cycle_);
+    }
+
+    void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint32_t now, float nextBack) {
         haveRep_ = false;   // until this cycle is scored: a skipped cycle reports no value, not the last one
         havePs_ = false;
         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) {
@@ -563,7 +570,7 @@ private:
             if (s3Active_) silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
             ps_.breakChain();   // the table's next cycle has no predecessor (plan 4.18)
             // The cycle choice's bars follow time through the excursion: its length in S3's bins (plan 4.24).
-            if (s3Active_ && ccOn_) cc_.advance((int)lroundf(periodF * nb_ / cycle_));
+            if (s3Active_ && ccOn_) cc_.advance(toNextBins(startFrame, back, now, nextBack));
             return;
         }
         if (!s3Active_) {
@@ -599,7 +606,7 @@ private:
         repN_ /= nb_;
         haveRepN_ = true;
         if (silenceStep(any, periodF)) {   // freeze / reset on silence
-            if (ccOn_) cc_.advance(nb_);   // the cycle choice's pointers keep the bar's phase (plan 4.24)
+            if (ccOn_) cc_.advance(toNextBins(startFrame, back, now, nextBack));   // the bars keep time (plan 4.24)
             return;
         }
         bool novel = false;
@@ -647,7 +654,7 @@ private:
         }
         // The cycle choice (plan 4.24): every predictor's prediction of this cycle from the counts before it (S3's before
         // its novelty x0.25), then its own learning.
-        if (ccOn_) cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel);
+        if (ccOn_) cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack));
         if (novel)
             for (int i = 0; i < nb_; i++) { alpha_[i] /= 4; beta_[i] /= 4; }
         // One-bin jitter goes to the bin that already expects it (repetition.py snap(), plan 4.7): a kick near

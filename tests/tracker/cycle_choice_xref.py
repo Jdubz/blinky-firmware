@@ -105,8 +105,16 @@ def read_dump(path: Path) -> list[Dump]:
 
 
 def lround(x: float) -> int:
-    """C's lroundf for the positive values the chip rounds (half away from zero)."""
-    return int(math.floor(x + 0.5))
+    """C's lroundf (half away from zero)."""
+    return int(math.floor(x + 0.5)) if x >= 0 else -int(math.floor(-x + 0.5))
+
+
+def to_next_bins(start_frame: int, back: float, now: int, next_back: float, nb: int, cycle_f: float) -> int:
+    """RhythmSignals::toNextBins in float32 (firmware-only: the rounding of the pointer step): from a cycle's start
+    (start_frame - back) to the next one's (now - next_back) in S3's bins."""
+    f = np.float32
+    span = f(f(np.int32(now - start_frame)) + f(back)) - f(next_back)
+    return lround(float(f(f(span * f(nb)) / f(cycle_f))))
 
 
 class Replay:
@@ -118,18 +126,29 @@ class Replay:
         self.cc = R.CycleChoiceRef()
         self.quiet = (0.0, 0.0)
         self.close = False          # a near-boundary decision since the section began
+        self.cycle_f = 0.0          # S3's cycle_ (frames, float32 as on the chip): set where the chip sets it
         self.log: list[dict] = []
 
     def _form(self) -> None:
         self.cc.form(self.rep.nb)
         self.close = False
 
+    def _step(self, cyc: tuple, nxt: tuple) -> int:
+        return to_next_bins(cyc[0], cyc[1], nxt[0], nxt[1], self.rep.nb, self.cycle_f)
+
     def _activate(self, nb: int, period_s: float, old: REP.Repetition | None = None) -> None:
         self.rep = REP.Repetition(nb, period_s, None)
         self.rep.quiet_s, self.rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else self.quiet
         self._form()
 
-    def cycle(self, start_f: float, period_f: float, lock: float, kicks: list[int]) -> None:
+    def cycle(self, start_f: float, period_f: float, lock: float, kicks: list[int], cyc: tuple = None,
+              nxt: tuple = None) -> None:
+        """One ended cycle: start (frames), period, the lock at its start, the kick event frames; cyc = (its start
+        frame, back) and nxt = (the next cycle's call frame, back), for the pointer step."""
+        if cyc is None:
+            cyc = (int(round(start_f)), float(round(start_f) - start_f))
+        if nxt is None:
+            nxt = (cyc[0] + int(round(period_f)), cyc[1] + round(period_f) - period_f)
         period_s = period_f / FPS
         ev = {"start": start_f, "period": period_f, "on_lock": True, "frozen": False, "novelty": False,
               "formed": False, "scored": None, "hits": None}
@@ -142,15 +161,17 @@ class Replay:
                 if self.rep.silence(hit, period_s) == "reset":
                     self._form()
                     ev["formed"] = True
-                self.cc.advance(lround(period_f * self.rep.nb / (self.rep.cycle_s * FPS)))
+                self.cc.advance(self._step(cyc, nxt))
             return
         if self.rep is None:
             nb = REP.n_bins(period_s)
             if nb > X.MAX_BINS:
                 return
+            self.cycle_f = period_f
             self._activate(nb, period_s)
             ev["formed"] = True
-        elif abs(period_f / (self.rep.cycle_s * FPS) - 1.0) > 1e-3:
+        elif abs(np.float32(period_f) / np.float32(self.cycle_f) - np.float32(1.0)) > np.float32(1e-3):
+            self.cycle_f = period_f
             how = self.rep.remap(period_s)
             ev["remap"] = how
             if self.rep.nb > X.MAX_BINS:
@@ -176,9 +197,9 @@ class Replay:
             self._form()
             ev["formed"] = True
         if o["frozen"]:
-            self.cc.advance(rep.nb)
+            self.cc.advance(self._step(cyc, nxt))
             return
-        ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"])
+        ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"], self._step(cyc, nxt))
         if o["novelty"]:
             self.close = False
         self.close = self.close or self.cc.close
@@ -258,7 +279,7 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             out["cycles"] += 1
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks)
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back))
         prev = (frame, back, period, o[X.O_L])
         d = dumps[ci]
         ci += 1

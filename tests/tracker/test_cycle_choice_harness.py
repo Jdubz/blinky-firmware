@@ -178,7 +178,7 @@ def ideal_choice(name, tmp_path_factory) -> list[dict]:
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], frames)
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], frames, (prev[0], prev[1]), (frame, back))
         prev = (frame, back, period, o[X.O_L])
         if rp.rep is None:
             continue

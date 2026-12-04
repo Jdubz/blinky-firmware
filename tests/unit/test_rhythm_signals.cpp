@@ -715,7 +715,7 @@ static void ccRun(CycleChoice& cc, const bool* kick, int n, int* chosen) {
     for (int t = 0; t < n; t++) {
         bool hits[16] = {false};
         hits[0] = kick[t];
-        cc.cycle(hits, 16, a1, b1, 31.25f, false);
+        cc.cycle(hits, 16, a1, b1, 31.25f, false, 16);
         for (int i = 0; i < 16; i++) {
             if (hits[i]) a1[i] += 256; else b1[i] += 256;
         }
@@ -777,7 +777,7 @@ static void testCycleChoiceDormantAndNovelty() {
     uint16_t a1[32] = {0}, b1[32] = {0};
     bool hits[32] = {false};
     hits[0] = true;
-    cc.cycle(hits, 32, a1, b1, 62.5f, false);                    // S3's cycle doubles: x2 (32 bins) is dormant
+    cc.cycle(hits, 32, a1, b1, 62.5f, false, 32);                // S3's cycle doubles: x2 (32 bins) is dormant
     CHECK(cc.chosen() == 0 && cc.sumD(2) == 0.0f, "a dormant incumbent hands back to 1x (%d)", cc.chosen());
     CHECK(cc.bins(0) == 64 && cc.bins(1) == 32 && cc.bins(2) == 48, "lengths fixed");
     const uint16_t a0 = cc.alphaAt(0, 0), b0 = cc.betaAt(0, 0);

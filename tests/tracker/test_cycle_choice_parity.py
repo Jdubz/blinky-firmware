@@ -115,7 +115,8 @@ def random_stream(seed: int, n: int = 600) -> list[tuple]:
         novel = int(rng.random() < 0.004)
         a1 = s3a[:nb].copy()
         b1 = (s3n[:nb] - s3a[:nb]).copy()
-        out.append(("C", nb, period, novel, hits, a1, b1))
+        nxt = nb + int(rng.choice([0, 0, 0, 0, -3, 2, 5]))   # contiguous mostly; phase corrections either way
+        out.append(("C", nb, period, novel, hits, a1, b1, nxt))
         s3a[:nb] += hits * 256
         s3n[:nb] += 256
         over = s3n > 200 * 256
@@ -129,10 +130,10 @@ def to_cmd(c: tuple) -> str:
         return f"{c[0]} {c[1]}"
     if c[0] in ("N", "X"):
         return c[0]
-    _, nb, period, novel, hits, a1, b1 = c
+    _, nb, period, novel, hits, a1, b1, nxt = c
     bits = "".join("1" if h else "0" for h in hits)
     # the float32 value's float64 repr: parsed back into a float it is the same float32
-    return (f"C {nb} {float(np.float32(period))!r} {novel} {bits} " + ",".join(str(int(x)) for x in a1) + " "
+    return (f"C {nb} {float(np.float32(period))!r} {novel} {nxt} {bits} " + ",".join(str(int(x)) for x in a1) + " "
             + ",".join(str(int(x)) for x in b1))
 
 
@@ -146,8 +147,8 @@ def apply(ref: R.CycleChoiceRef, c: tuple) -> None:
     elif c[0] == "X":
         ref.reset()
     else:
-        _, nb, period, novel, hits, a1, b1 = c
-        ref.cycle(np.asarray(hits, bool), a1 / 256.0, b1 / 256.0, float(np.float32(period)), bool(novel))
+        _, nb, period, novel, hits, a1, b1, nxt = c
+        ref.cycle(np.asarray(hits, bool), a1 / 256.0, b1 / 256.0, float(np.float32(period)), bool(novel), nxt)
 
 
 def check_stream(stream: list[tuple]) -> dict:
@@ -193,7 +194,7 @@ def test_ceiling_10000_cycles_match():
     for t in range(10000):
         h = hits.copy()
         h[0] = t % 4 == 0
-        stream.append(("C", 16, 31.25, 0, h, a1, b1))
+        stream.append(("C", 16, 31.25, 0, h, a1, b1, 16))
     x = check_stream(stream)
     # the x4 bars' bins pass the ceiling at their 201st learning (cycle 804); repeated halvings make the reference's
     # counts inexact in Q8 after about 2000 cycles, where the comparison stops (the xref module's rule)
@@ -232,5 +233,5 @@ def test_mutants_fail_parity(name):
 
 
 def test_float_repr():
-    assert to_cmd(("C", 2, 31.25, 0, np.array([True, False]), np.array([0, 256]), np.array([256, 0]))) == \
-        "C 2 31.25 0 10 0,256 256,0"
+    assert to_cmd(("C", 2, 31.25, 0, np.array([True, False]), np.array([0, 256]), np.array([256, 0]), 3)) == \
+        "C 2 31.25 0 3 10 0,256 256,0"

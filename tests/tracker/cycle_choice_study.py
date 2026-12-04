@@ -226,7 +226,12 @@ class WhatIf:
             elif ev["frozen"] or ev.get("scored") is None:
                 t.write(p0, step, None)
             elif c.awake(len(ev["hits"])):
-                t.write(p0, len(ev["hits"]), ev["hits"])
+                # the pointer steps by the time to the next cycle's start: an overlap (a backward phase correction)
+                # keeps the first bins, a gap is written as bins without kicks
+                nb = len(ev["hits"])
+                t.write(p0, min(nb, step), ev["hits"][:min(nb, step)])
+                if step > nb:
+                    t.write((p0 + nb) % c.n, step - nb, np.zeros(step - nb, bool))
             else:
                 t.write(p0, step, None)
 
@@ -260,7 +265,7 @@ def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float) -> tup
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             before = {k: c.ptr for k, c in enumerate(rp.cc.cands, start=1) if c is not None}
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks)
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back))
             wi.after_cycle(rp, before)
         prev = (frame, back, period, o[X.O_L])
         d, ps = cc_dumps[ci], ps_dumps[ci]
@@ -290,7 +295,7 @@ def snare_wraps(run: X.Run, snare_frames: list[int], beat_f: float) -> list[Wrap
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], snare_frames)
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], snare_frames, (prev[0], prev[1]), (frame, back))
         prev = (frame, back, period, o[X.O_L])
         if rp.rep is None:
             continue

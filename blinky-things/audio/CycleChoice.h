@@ -11,8 +11,10 @@
 // learned, not scored, not choosable, its counts kept.
 //
 // Phase: each candidate's pointer is the bin of its bar where the next S3 cycle starts. Every cycle S3 sees while
-// active advances it: by S3's bins on the lock (learned or frozen), by the cycle's own length in S3's bins (rounded)
-// off the lock. Every held wrap is a slot boundary; no downbeat is needed.
+// active advances it by the time from that cycle's start to the next one's, in S3's bins, rounded: S3's bins for
+// contiguous cycles, more or fewer across a phase correction or an off-lock cycle. The bar is anchored at a held wrap
+// and then follows time, so a cycle that starts off the beat writes its hits where they fell in time (plan 4.24, as
+// built: the A11 L2 test found wrap-counted slots polluted by the tracker's phase corrections). No downbeat is needed.
 //
 // Each cycle S3 learns: (1) score, causally: S3's 1x and every awake candidate's prediction of the cycle (from the
 // counts before it: circular local maxima, >= left and > right, with p >= 0.4, among bins learned at least once) is
@@ -85,16 +87,22 @@ public:
         newSection();
     }
 
-    // A cycle not learned (frozen on the lock, or off the lock): the pointers move by `bins` of S3's bins.
+    // The pointers move by `bins` of S3's bins (any sign: a phase correction can start the next cycle before this one
+    // ends). Alone for a cycle not learned (frozen on the lock, or off the lock); cycle() calls it for a learned one.
     void advance(int bins) {
-        if (!formed_ || bins <= 0) return;
-        for (int c = 0; c < NC; c++)
-            if (cand_[c].on) cand_[c].ptr = (uint8_t)((cand_[c].ptr + bins) % cand_[c].n);
+        if (!formed_) return;
+        for (int c = 0; c < NC; c++) {
+            if (!cand_[c].on) continue;
+            const int n = cand_[c].n;
+            cand_[c].ptr = (uint8_t)(((cand_[c].ptr + bins) % n + n) % n);
+        }
     }
 
-    // A cycle S3 learns (nb bins, its hits; S3's counts a1/b1 before this cycle's novelty and learning; T = the
-    // cycle's length in frames; novel = S3's novelty event fired on this cycle): score, choose, learn, advance.
-    void cycle(const bool* hits, int nb, const uint16_t* a1, const uint16_t* b1, float periodF, bool novel) {
+    // A cycle S3 learns (nb bins, its hits; S3's counts a1/b1 before this cycle's novelty and learning; periodF = the
+    // cycle's length in frames; novel = S3's novelty event fired on this cycle; toNext = the bins from its start to the
+    // next cycle's start): score, choose, learn, advance.
+    void cycle(const bool* hits, int nb, const uint16_t* a1, const uint16_t* b1, float periodF, bool novel,
+               int toNext) {
         if (!formed_ || nb <= 0 || nb > MAX_SEG) return;
         // dormant candidates: sums zeroed; a dormant incumbent hands back to the 1x at once
         for (int c = 0; c < NC; c++) {
@@ -121,11 +129,9 @@ public:
         // (3) S3's novelty
         if (novel) novelty();
         // (4) learn, (5) advance
-        for (int c = 0; c < NC; c++) {
-            if (!cand_[c].on) continue;
-            if (awake(c, nb)) learn(c, hits, nb);
-            cand_[c].ptr = (uint8_t)((cand_[c].ptr + nb) % cand_[c].n);
-        }
+        for (int c = 0; c < NC; c++)
+            if (cand_[c].on && awake(c, nb)) learn(c, hits, nb);
+        advance(toNext);
     }
 
     // --- reads (reported fields, the harness's dump, the driver) ---
