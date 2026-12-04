@@ -802,7 +802,7 @@ It was shown in simulations only, with no fit to data. It is unimodal, its templ
 
 **Question:** phase 0 says two-bar patterns folded on one bar are part of why perfect labels stop near 0.7 (§9). Can section memory hold a pattern longer than the cycle it follows? Built only if M1 (§4.13) shows P2 or PS beating P1.
 
-**Which cycle S3 follows is open.** S3 follows the tracker's held cycle. The claim that this cycle is always a beat is being checked in §4.7 (A4) and is not settled here. A "2×" hypothesis is two bars only where the held cycle is a bar (§10).
+**Which cycle S3 follows is open.** S3 follows the tracker's held cycle (§4.24 adds bar-length predictions beside it without moving it). The claim that this cycle is always a beat is being checked in §4.7 (A4) and is not settled here. A "2×" hypothesis is two bars only where the held cycle is a bar (§10).
 
 **Design** (two forms, chosen by M1's result):
 - **(a) Multi-cycle S3:** counts at 2× (and 4×) the held cycle beside the 1× counts. Each section uses the hypothesis with the higher `repPred` so far; ties go to the shorter one. S3's bin cap doubles (88 → 176 bins of 32 ms, about 5.6 s). The 2× counts follow S3's remap, reset, freeze and ceiling rules (§4.7).
@@ -956,6 +956,77 @@ Nothing structural (M1's phrase part, §4.21, S4's truth) is measured before ste
 - **Chord-change score** (candidate 8; Goto-style spectral change per beat, about 0.2 KB). The evidence on dance music is weak: a chroma-only heuristic was 8 points worse on Ballroom (Durand 2017), and chroma systems do worse where bars are defined by rhythm (Böck & Davies 2020). It was only ever an input to the multi-cue vote (§4.21b), itself low priority. Real chroma and bass pitch (candidate 12) need a 4096-sample window, on the S3 only, and wait for 8 to show value. Offline harmonic-change seeds (§4.20) are a different use.
 - **Crash at phrase starts** (candidate 10). Evidence only from pop MIDI (a crash on a downbeat about 3× as likely to start a top-level phrase; Jiang 2022), with no audio or EDM measurement. It waits until phrase boundaries have truth (§4.20) and M1 has run, then is measured by its hit rate at those boundaries, and dropped if near chance.
 - **The S3 rhythm network and the offline teachers** (candidates 11–12, research §4.2–4.3). Owner answer 1: no new model training for now. Programmatic detection comes first, then a look at where NN assistance helps most. If it returns, CLAUDE.md's rule still applies (no beat-tracker output as training targets): a pattern-continuation target from the human or ADTOF drum labels avoids beat labels entirely (research §2.9).
+
+### 4.24 Cycle choice: predict over a bar where that predicts better (§7 item 9)
+
+**Question:** the tracker's cycle is about a beat most of the time (§4.7), while a 4-beat bar predicts better than the tracker's multiple on 10 of 15 tracks at the human grid (D4, §9: trap 0.36 → 0.67, techno-machine 0.52 → 0.80) and worse on 4 (trance-party −0.18, techno-dub −0.12). M1's two-bar gain (+0.35, +0.47 F on dnb-energetic and dubstep) needs a cycle at least a bar long, and the chip holds a beat (dubstep, 94% of cycles) or two beats (dnb-energetic, 75%). Can the chip choose, causally and per section, the cycle that has been predicting the kicks better?
+
+**Reported only (R1).** A shadow prediction beside S3's. It moves no period, phase or bias, and nothing the LEDs read. S3's counts and outputs (`rp`, `rn`), the pattern-sequence table's (`rps`, `rpc`, `psk`) and every other existing output are byte-identical with it on or off (L4). The same header runs on both chips.
+
+**What the design rests on:**
+- **Memory longer than the beat, phase-aligned to it:** a bar-pointer state holds the position in the bar, and its patterns live at that position (Whiteley 2006 [V]). Bar patterns are folds of one bar (Dixon 2004 [V]). Here the bar is m of S3's cycles, cut at the tracker's own wraps, so no downbeat is needed: a pattern that repeats every m cycles folds the same from any of them (patterns fold the same at any period multiple: `COUPLED_RHYTHM_LITERATURE_2026_12.md`'s preamble).
+- **The bar length is the decision that matters:** "a wrong class means a wrong bar length" (Holzapfel 2014, with errata [V]). Peeters 2005 [V] found ratios 1/3, 2/3, 1, 2, 3 and 4 of the beat the most informative for rhythm, so ×3 is a candidate beside ×2 and ×4.
+- **Choose by realised prediction, causally:** each candidate is judged by how its predictions made before each cycle scored once the cycle arrived. This is the prequential principle (Dawid 1984 [U]), and IDyOM's short-term model "takes control as the piece repeats" by its predictive record (Pearce 2005 [V]). Recent cycles weigh more, since the best predictor changes with the section (Herbster & Warmuth 1998, "tracking the best expert" [U]).
+- **The score is F on the predicted hits, not repPred.** T3 scores F (§6), and §9 found that summed repPred chooses the table on dubstep, where it doesn't help, and loses 0.035 on techno-minimal-emotion, where the table alone gains 0.069. #290 proposed F; it is the rule here.
+- **Switching needs a lead held over time:** Davies & Plumbley 2007 [V] switch only when the new state is consistent for about 4.5 s (S1's `T_switch`); Robertson 2011 [V] uses hysteresis. Whiteley 2006 changes meter and pattern only at a bar line; here every candidate predicts every held cycle, so a switch at any wrap changes only which prediction is read.
+- **Horizons:** MIREX Patterns for Prediction (Janssen 2019 [V]) scores accuracy against distance into the future; a cycle that is right decays slowly (§6).
+
+**Design (`blinky-things/audio/CycleChoice.h`, owned by `RhythmSignals`, driven from S3's `scoreCycle` with S3's own per-cycle kick hits: un-biased kick events, R3):**
+- **The candidates are ×2, ×3 and ×4 of S3's cycle when they form.** They form whenever S3's counts reset: activation, a cross-family reset, the 30 s silence. At that moment S3's cycle has nb₀ bins (S3's 32 ms bins), and candidate m is a circular bar of m·nb₀ of the same bins, with Beta counts per bin (Q8 α and β as S3's, Jeffreys prior).
+  - **Storage:** one pool of 216 bins (864 B), allocated in the order ×4, ×2, ×3 while it fits. 216 = 9 × 24 holds all three on dnb-energetic's two-beat cycle (24 bins, so ×4 is 96 bins, two bars at 174 BPM). On a beat cycle at 128 BPM (16 bins) all three fit (144). On a two-beat cycle at 128 BPM (32 bins) ×4 and ×2 fit and ×3 does not.
+  - **Their lengths are fixed in time until S3's next reset.** S3's within-family remaps (×2, ×½, ×4, ×¼; same bin width) don't move them: a bar of four beats stays four beats when the tracker flips between one and two beats (dnb-energetic's ×1/×2 flips). A candidate no longer than S3's current cycle is dormant: not learned, not scored, not choosable (its counts kept).
+  - **The limit:** what the candidates span depends on S3's cycle when they formed. Formed on a beat: 2, 3 and 4 beats (a bar, not two). Formed on two beats: 4, 6 and 8 beats (a bar and two bars). Formed on half a beat: 1, 1.5 and 2 beats, so no bar. L2 and L5 report which (the held cycle and the candidate lengths in human beats).
+- **Phase-aligned to the held phase:** each candidate keeps a pointer, the bin of its bar where the next S3 cycle starts. Every cycle S3 sees while active advances it:
+  - a cycle on the lock (learned or frozen) by S3's bins, nb (every wrap is a slot boundary);
+  - a cycle off the lock (which S3 skips) by its own length in S3's bins, rounded: lround(period × nb / S3's cycle). The bar's phase follows time through the excursion, within half a bin.
+- **Learning (each cycle S3 learns: on the lock, not frozen):** S3's hit mask for the cycle (nb bins, its collection window) is written at the pointer, circularly, into each awake candidate. Before writing, S3's ±1-bin snap (§4.7) against the candidate's p at those bins, within the cycle's segment only: a hit never moves into another cycle's bins. Then α += hit, β += miss per bin, S3's ceiling (α + β over 200 halves both), and the pointer advances.
+- **Prediction of the coming cycle:** a candidate's predicted hits are its bar's circular local maxima (≥ left, > right) with p ≥ 0.4 (M1's reading, §4.13), among bins learned at least once (α + β > 0: an unvisited segment's flat 0.5 would otherwise put a spurious peak at its edge); the coming cycle's are those in the nb bins from its pointer. h cycles ahead: from pointer + (h − 1)·nb. S3's 1× is read the same way on S3's own p (the same at every horizon). Every comparison is exact in the Q8 integers (cross-multiplied), so the chip and the reference read the same bins.
+- **Scoring, causal:** at each cycle S3 learns, before anything learns it, the 1× and every awake candidate's prediction of that cycle (from the counts before it) is matched against its hits: the maximum one-to-one matching within ±1 bin, not circular (a hit at the cycle's first bin and a prediction at its last are a cycle apart). Per predictor c: matches m_c, and d_c = hits + predictions. Leaky sums in seconds: M_c ← λM_c + m_c, D_c ← λD_c + d_c, λ = exp(−T/τ), T the cycle's length in seconds, τ = 16 s (about one 8-bar phrase at 120 BPM: a one-bar fill weighs about an eighth). F_c = 2M_c/D_c, undefined while D_c = 0. Cycles with no hits count (a predicted kick that doesn't come is a false prediction).
+- **The choice and its hysteresis (R5: seconds):**
+  - the incumbent starts as 1× at every new section;
+  - after each scored cycle, the challenger is the predictor with the highest F other than the incumbent (undefined F counts as 0; ties to the shorter cycle);
+  - while the same challenger leads the incumbent by more than 0.05 (D4's margin), its lead time grows by the cycle's length; otherwise it restarts at 0;
+  - after 4.5 s of lead (S1's `T_switch`, Davies & Plumbley's ≈ 4.5 s), the challenger becomes the incumbent;
+  - a dormant incumbent hands back to 1× at once.
+- **Sections, as S3 (§4.7):**
+  - S3's reset (activation, cross-family, 30 s of silence): the candidates re-form, and the section restarts (1×, sums zeroed);
+  - S3's novelty event: the candidates' counts ×0.25 as S3's, and the section restarts;
+  - S3's freeze (2–30 s without kicks): nothing learns or scores; the pointers advance;
+  - S3's within-family remap: the candidates keep their counts and lengths, the sums carry on, and the 1× carries on with S3's remapped counts.
+- **What S3 and the pattern-sequence table follow: unchanged, S3's held cycle.** The candidates add predictions; they don't move S3. Moving the table to the chosen cycle would change its outputs (`rps`, `rpc`, `psk`), and a second table on the chip would cost about 750 B more (§8). So **whether the two-bar table should follow the chosen cycle is measured offline first:** L5 runs the table's reference (`pattern_sequence_ref.TableRef`, which L3 shows equals the chip's table) over each candidate's bars, from the chip's kick events, and reads the chosen candidate's. That is a two-bar memory on dnb-energetic and dubstep if a bar is chosen there. Moving the chip's table is a later step, only if that measurement earns it.
+- **Snares:** none in the choice (kicks only, as S3). No beat-3 rule, or any rule about where a snare falls.
+- **Reported:** stream `ccm` (the chosen cycle in S3 cycles: 1 for the 1×, else the candidate's length ÷ S3's cycle), `ccf` (the chosen predictor's F; null while undefined), `cc1` (the 1×'s F; null while undefined). Harness columns `cc_mult`, `cc_f`, `cc_f1`; the trace's fields after the table's four; `--cc-dump=PATH` (after every cycle call: the choice, each candidate's length, pointer, awake flag, sums and bar p); `--no-cycle-choice=1`; `--cc-driver` (the header driven directly, as `--ps-driver`).
+- **Cost (derived; L6 measures):** about 0.93 KB (the 864 B pool, pointers, sums and the choice), so `rsBytes` about 3.2 KB of R6's 4 KB. Per learned cycle a few hundred integer comparisons and one pass over at most 216 bins: tens of µs on the nRF52840, about 1–2 µs per frame on average.
+
+**Test plan** (every layer before any measurement, R9; expected values derived in the tests from the inputs, never from the reference's output):
+- **L1, the reference** (`tests/tracker/cycle_choice_ref.py`, written from this section, float64 numpy, independent of the C++: S3's own `repetition.snap` and `n_bins`, a maximum matching by augmenting paths where the chip uses a greedy scan; `test_cycle_choice.py`), known answers on a beat cycle (nb = 16) unless named:
+  - **a beat-periodic one-bar pattern** (a kick on every beat): 1× from the second cycle, ×2 from the third, ×4 from the fifth each predict every cycle exactly (F 1 per cycle); no candidate ever leads by more than 0.05, so 1× is chosen on every cycle;
+  - **a pattern that only repeats at the bar** (a kick on beat 1 of 4): 1× predicts a kick only in its first cycles (the 2nd, 3rd and 6th; after that its p stays below 0.4), so its F → 0; ×4 predicts every cycle from the second bar (F → 1); ×2 predicts the kick on every other beat (F 2/3). ×4 is chosen at the cycle derived from the sums, λ and 4.5 s;
+  - **×3 meter** (a kick on beat 1 of 3): ×3 chosen at its derived cycle; ×2 and ×4 don't fold it;
+  - **a section change** (32 beats of a kick per beat, then a kick on beat 1 of 4): ×4 chosen within the derived number of bars after the change;
+  - **a fill** (×4 chosen; one bar in 8 different): the choice stays ×4, nothing resets;
+  - **phase alignment:** frozen cycles (a 4 s gap on the lock) and an off-lock cycle of 1.5 S3 cycles keep the bar aligned: the first bar after them is predicted exactly;
+  - **S3's rules:** a within-family remap keeps counts, lengths and sums; a candidate no longer than S3's cycle is dormant, and a dormant incumbent hands back to 1×; a cross-family reset and the 30 s silence re-form; novelty ×0.25 and the section restarts; the ceiling holds over 10,000 cycles;
+  - **the pool:** 16-bin and 24-bin cycles get all three candidates; 32 bins get ×4 and ×2; 56 bins (a 2-beat cycle at 67 BPM) get ×2 alone;
+  - **matching and reading:** known small cases (one-to-one, ±1 bin, not across the cycle's edge; plateaus; p exactly 0.4);
+  - **hysteresis:** a lead of more than 0.05 held 4.5 s switches, held less doesn't; a lead of exactly 0.05 never does; ties go to the shorter cycle;
+  - **causality:** changing the hits from cycle k on changes no prediction, sum or choice before cycle k;
+  - **horizons:** h ahead reads pointer + (h − 1)·nb.
+- **Mutation (§3.3), kept as must-fail cases running the real reference:** scoring after learning (non-causal); a candidate whose pointer starts half a cycle off the held wraps (not phase-aligned); pointers that don't advance on frozen or off-lock cycles; no hysteresis (switch on any lead at once); ties to the longer cycle; matching circular across the cycle's edge; the snap crossing into the neighbouring cycle's bins; no re-form at S3's reset; the section not restarted at novelty.
+- **L2, the harness on synthetic audio** (`test_cycle_choice_harness.py`). Each test first records which multiple of the beat S3's cycle is and the candidates' lengths in beats, then asserts for that cycle:
+  - A1: 1× chosen on every cycle (`ccm` 1), and the chosen prediction is 1×'s;
+  - A11 (two-bar pattern at 124 BPM; the tracker held two beats on 88% of cycles in #287's run): with candidates formed on two beats, the 8-beat (two-bar) candidate is chosen within the bound derived from A11's truth, and its predictions meet A11's moved kick where 1×'s can't; formed on a beat, no two-bar candidate exists and no gain is expected (the limit, documented);
+  - A4 (four-on-the-floor, then a one-bar breakbeat from 30 s): 1× before the change; after it the bar candidate is chosen within the derived bound if S3's cycle is a beat;
+  - A5 (breakbeat at 174 BPM, a fill every 8 bars): once the bar is chosen, the fills don't switch it away;
+  - A1–A13: the fields in range on every cycle (`ccm` in [1, 8], F in [0, 1]).
+  A new scenario is added only if these leave a rule unexercised on audio.
+- **L3, parity of the C++ with the reference** (`test_cycle_choice_parity.py`): `--cc-driver` against the reference on random streams (formation, learning, freezes, off-lock advances, remaps, dormancy, novelty, resets, the 10,000-cycle ceiling): every count, pointer and predicted bin identical while the Q8 counts are exact; sums within 1e-5; the choice identical except within 1e-4 of the margin. The full harness on A1–A13 and on all 18 corpus tracks (`rhythm_signals_corpus.py`): the reference replays the chip's cycles, lock and kick events, and every field and dumped prediction is compared after every cycle call.
+- **L4, no influence:** with `--no-cycle-choice=1`, every pre-existing output is byte-identical (the harness rows without the new columns, the trace without the new fields, the pattern-sequence dump, the pattern dump, the frame dump, the ACF trace) on A1–A13 and all 18 corpus tracks; and the choice really was on in one run and off in the other.
+- **L6, on both chips (the PR's hardware gate):** `ccm`, `ccf` and `cc1` present and in range (blinky_time's rhythm-signals check, as for `rps`); `rsBytes` under 4 KB; `rsUs` within 200 µs; `frames_late` 0.
+- **L0 of the study** (`test_cycle_choice_study.py`): predictions placed over the coming cycle and extrapolated by horizon (no later wrap read); the fixed bar (the predictor nearest 4 human beats, within 4%) picked correctly; the offline table over a candidate's bars predicts an A B A B bar sequence; a look-ahead mutant fails.
+- **L5, only after every layer above passes** (`tracker-study.yml`, study `cycle_choice`, test gate on): per complete review, T3 at horizons 1, 2 and 4 and T3s (the reference driven by the human snares at the chip's cycles) for today's multiple (S3's 1×), the fixed bar and the chosen cycle; the share of cycles each candidate is chosen, in human beats; the offline table on the chosen cycle against M1's P2 and PS on dnb-energetic and dubstep. **Proposed bar (the owner may change it): mean T3 up (chosen against 1×), and no track down by more than 0.02.** It stays reported only; any influence is a separate owner decision.
+
+**If a test contradicts this design,** the PR says so and this section records it, as §4.18's "What the tests found" does.
 
 ## 5. How the systems interact
 
@@ -1156,7 +1227,7 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 6. **Snares in the pattern** (was 3). The snare score (snare stage D, reported only) gives the tracker snare evidence; then a snare section memory beside S3's kicks and T3s. Phase 0: snares repeat as much as kicks.
 7. **Phase stability (4f)** (was 4). The overshoot after a kick displacement (A7) and the unstable-phase windows are pattern-prediction loss directly. Its design candidate is the pattern-template phase filter (§4.17), built as a shadow phase beside today's and scored on T2 and T3 before 4f is proposed.
 8. **The period, judged by T3** (was 5). S1 and the kick + snare vote are kept or dropped by what they do to T3, not T1. On dubstep and dnb-energetic the question is whether the held period folds a predictable pattern. Item 5's result feeds this one. The re-measure bounds what S1's family flips can add to T3 at about +0.03 on the mean (§9, phase 2), so the cycle length (item 9) is the larger question.
-9. **Predict over a bar-length cycle where that predicts better** (new, 2026-12-04; reported only; its design and full test plan come first, nothing is built yet).
+9. **Predict over a bar-length cycle where that predicts better** (new, 2026-12-04; reported only; **next, ahead of item 5, by the owner's choice on 2026-12-04**, see below). Designed in §4.24 with its full test plan; nothing is built yet.
    - **Why:** the tracker's cycle is about a beat most of the time (§4.7). D4's re-measure confirmed the cycle length as a third loss. At the human grid, a 4-beat bar predicts better than the tracker's multiple on 10 of 15 tracks (trap 0.36 → 0.67, techno-machine 0.52 → 0.80) and worse on 4 (trance-party −0.18, techno-dub −0.12; fewer bar-long epochs fit the fold's buffer).
    - **So the choice can't be a fixed bar:** it is made causally, per track or section, by which cycle has been predicting better. It moves no period that the LEDs or the bias use.
    - It sits beside item 8: both decide the cycle the pattern is held on. It decides what item 10's two-bar memory means (§4.18).
@@ -1167,6 +1238,10 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 11. **Section truth** (new; §4.20; owner answer 3). Markers in the drum reviewer and seed markers (both done), then the owner's corrections on the 18 test tracks. It runs in parallel in blinky_time, and is a prerequisite for item 12 and for M1's phrase part.
 12. **Phrase position, multi-cue bar voting, breakdown and drop events** (new; §4.21; owner answer 2: low priority, after item 11).
 13. **Swing-aware slots** (new; §4.22), only if M2 finds a track above about 25 ms.
+
+**Order of work (owner, 2026-12-04): item 9 comes next, ahead of item 5 (the hi-hat grid).** The numbers stay, so references to them hold. Why:
+- **The two-bar memory (#287, §4.18) can't show M1's gain on the chip** because the tracker holds a cycle about a beat long: on dubstep a beat on 94% of cycles, on dnb-energetic two beats on 75%. A two-cycle memory there spans two or four beats, not two bars, so M1's +0.35 and +0.47 F at the human bar can't appear (§9, "The two-cycle memory, form (b)").
+- **A bar beat the tracker's multiple on 10 of 15 tracks** at the human grid (D4, §9). The cycle length is a measured loss on most tracks, while the hat grid (item 5) is a period signal whose gain is unmeasured.
 
 Items 6, 7, 8 and 10 (were 3–6) keep their order among themselves. They move down only because new items go above them: the test gaps and the re-run as the owner's "test before measuring", and M1–M3 and the hat grid as the owner's ordering (2026-12-04).
 
@@ -1230,6 +1305,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 | Multi-cue bar vote (§4.21b) | ≈ 0.2 KB | O(1) per frame |
 | Breakdown and drop events (§4.21c) | ≈ 16 B | O(1) per frame |
 | Swing offset (§4.22) | ≈ 16 B | O(1) per event |
+| Cycle choice (§4.24) | ≈ 0.93 KB (a 216-bin pool of ×2, ×3, ×4 bars, 864 B) | one pass over ≤ 216 bins per learned cycle, ≈ 1–2 µs per frame |
 | Deferred (§4.23): chord-change score, crash | ≈ 0.2 KB, ≈ 16 B | — |
 
 **The pattern-sequence table, measured (L6, 2026-12-04, #287 on both test chips, `b211-dev-98c99416`):**
