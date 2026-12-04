@@ -43,7 +43,7 @@ Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved s
 | # | Rule | Source |
 |---|---|---|
 | R1 | Every new signal ships **reported only**: stream and harness fields, no edge into picking, period, phase, the bias or the LEDs. Influence is a separate change the owner approves. | Owner, 2026-12-02 |
-| R2 | **Truth is only the complete human reviews** (`blinky-corpus edm/drums_human/`, `complete: true`; 11 tracks today). **Kicks are the primary target. Snares are measured separately. Hats are never a target.** | Owner, 2026-12-02 |
+| R2 | **Truth is only the complete human reviews** (`blinky-corpus edm/drums_human/`, `complete: true`; 15 tracks on 2026-12-03, and the studies take whatever is complete at run time). **Kicks are the primary target. Snares are measured separately. Hats are never a target.** | Owner, 2026-12-02 |
 | R3 | **No estimator updates from evidence its own output shaped.** Picked onsets (which the pattern bias shapes) never feed the pattern, repetition counts, tempo, phase signals or agreement. Those use an **un-biased kick-band event stream** (§4.4). | Literature §6 |
 | R4 | **Confidence never reaches certainty.** Counts are capped, the synchrony is capped at 0.95, and a similarity drop or event triggers a reset. | Large & Jones; IDyOM escape; Krebs 2015 |
 | R5 | **Time constants are in seconds; pattern positions are slots of whatever period is locked.** Periods related by ×2 or ×4 count as agreeing; stability of the held multiple is what matters. | Owner, 2026-11-30 |
@@ -434,6 +434,58 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - per-track table;
   - camera check as the secondary review, with its delay budget.
 
+### 4.12 D4: where is pattern prediction lost? (oracle substitution, as D1)
+
+**Question:** when the tracker fails to predict the next cycle's kicks (T3), is it the timing (where each cycle starts and how long it is: period and phase) or the pattern content (where in the cycle it expects kicks, from the bass-flux fold)? Phase 1 suggests timing: T3 0.74 with the phase stable, 0.41 without. D4 measures it per track, offline, with no firmware change.
+
+**Design (`tests/tracker/pattern_loss_study.py`, study `pattern_loss`):**
+- A prediction is a list of cycles (start, length) and, for each, the kick times it expects. Each half comes from the tracker or from the review:
+
+  | variant | cycles | expected kicks |
+  |---|---|---|
+  | today | the tracker's (pattern dump at each wrap) | the tracker's fold peaks |
+  | O-timing | the human grid | the bass-flux fold on those cycles (today's evidence) |
+  | O-pattern | the tracker's | the human kicks' pattern at those cycles |
+  | both | the human grid | the human kicks' pattern (the ceiling with this pattern model) |
+
+- **The human grid:** `track_grid` on the human kicks and snares (beat and origin). Its cycles last the tracker's own multiple of the beat at that moment (its period snapped to ×½, 1, 2 or 4), so O-timing replaces period and phase but keeps the tracker's choice of multiple. Variants at a fixed 4-beat bar (`*_bar`) show what that choice costs.
+- **The bass-flux fold, emulated** (`fold_pattern`): `updatePlpAnalysis` on clamp(bassflux^1.25) from the frame dump: up to 12 epochs that fit in the 792-frame buffer, recency weights exp(−0.2k), Winsorized from 4 epochs, the CV blend toward the fold mean, min-max normalized, one bin per frame; peaks ≥ 0.5 as the tracker's. A `refold` column runs it on the tracker's own cycles and must come out near today, or O-timing isn't the tracker's evidence.
+- **The human pattern** (`repetition_predictions`): S3's section memory (`phase2_study.section_memory`, no forgetting, as phase 0 found best) over the human kicks at the given cycles, learned from the whole label history (the scored hits start after warm-up, as the fold reads its whole buffer). Each cycle is predicted from the counts **before** it. A cycle whose collection window runs past the next cycle's start isn't learned: the tracker's cycles overlap after a backward phase correction, and learning one would put hits after the next start into the next prediction. The hit probabilities are min-max normalized and read as the tracker reads its fold (peaks ≥ 0.5), so the oracle swaps only the content, not the reading. The first CI run read p absolutely (bins with p ≥ 0.4). That reading abstains where the human pattern doesn't fit the cycle (a syncopated kick in beat-long cycles), while the tracker's reading always predicts its strongest bins. It put "both" at 0.00 on dubstep and dnb-energetic, below O-timing, so it compared readings, not contents.
+- **Scoring:** T3 with the validated scorer (`confidence_study.t3_windows`, factored out of `score_windows` with no change): ±50 ms one-to-one, the per-track offset search. Every variant is averaged over the same windows: those inside the tracker's span that hold at least one human kick (for snares, a snare). A window without kicks only counts false predictions, and which variants predict in a breakdown differs, so a variant-dependent set would compare them on different music. So D4's today is phase 1's T3 without the kickless windows, and higher where the tracker predicts through breakdowns. `analyze()` refuses to report if its today differs from `confidence_study`'s T3 on the same run.
+- **Snares (T3s):** O-pattern and both with the human snares. Today's tracker predicts no snares, so there is no today or O-timing for them.
+- **Pooled numbers** (means, dominance counts) leave out tracks whose human grid fits below 0.95 (`track_grid`'s share of hits within 12 ms of its 16th grid, §6). All tracks stay in the per-track tables, with an all-tracks mean beside the pooled one.
+- **Which loss dominates, per track:** the oracle that recovers more T3 from today (gain timing = O-timing − today, gain pattern = O-pattern − today), by more than 0.05. It is "neither" unless the better oracle itself recovers more than 0.05 (an oracle that does worse than today doesn't make the other dominate), and "mixed" when the two are within 0.05. The ceiling view (both − O-pattern, both − O-timing) is reported beside it.
+- **What D4's numbers rest on:** `t3_windows` (§4.0 L0: perfect, shifted and wrong-period trackers, the offset search; plus D4's own cases below), S3's repetition counts (`repetition.py`, S3's L1; D4's own causal loop over them), `track_grid` (D4's L0 below), and `confidence_study.detection_lag` (§4.0 L0). Not `evaluate()` or the vote rule. The run's lag only moves the tracker's cycles to the label clock, and the offset search absorbs a constant error in it: a test shows D4's T3 unchanged with the lag 60 ms wrong.
+
+**Decision rule:**
+- Timing dominates on most tracks: phase stability (4f) and the period (item 5) come before snares in the pattern (§7, "Next, pattern first").
+- Pattern content dominates: better evidence (the verifier, kick events) comes first.
+- O-timing near both: today's evidence is enough once the timing is right.
+
+**Test plan** (`tests/tracker/test_pattern_loss_study.py`):
+- **L0, the oracles on known answers** (synthetic cycles, bass-flux frames and hits, no harness):
+  - a perfect click track: every variant > 0.97, dominant "neither", offsets within 6 ms (the fold variants within one frame late);
+  - a breakbeat at 174 BPM (a fractional 86.2-frame bar): every variant > 0.95;
+  - cycles 60 ms late with the right pattern: absorbed by the offset search (today > 0.97, offset 60 ± 6 ms); without the search, today < 0.03 while O-timing and both > 0.97;
+  - cycles whose start wanders ±120 ms with the right pattern: today < 0.7, O-timing and both > 0.97, O-pattern < 0.8, dominant "timing";
+  - breakbeat kicks with a bass line on every beat as the evidence, exact bars: today, refold and O-timing = 1/3 (4 predicted, 2 kicks, 1 match), O-pattern and both > 0.97, dominant "pattern";
+  - a wrong period (1.5 beats): today 0.4, O-timing and both > 0.97, O-pattern 2/3 (derivations in the tests);
+  - backbeat snares: 2/3 at beat-long cycles, 1 at the bar; kicks at random 16ths (p 0.3): both below 0.5, the bound for any causal prediction (precision 0.3, so F ≤ 0.46);
+  - the timing helpers (snap to a multiple, grid cycles stay on the grid) and the dominance rule.
+- **L0, causality:** on overlapping cycles (starts wandering ±0.1 s), each cycle's human pattern and fold are unchanged when every hit from its start on is removed (the unmodified `section_memory`, which learns overlapping cycles, is a must-fail mutant); the oracles learn the warm-up (the first scored bar is predicted); the fold at a cycle start sees no evidence that begins at that start; the first breakbeat bar after four-on-the-floor is predicted as four-on-the-floor; an every-other-cycle bin is predicted every cycle whichever cycle came first.
+- **L0, the windows:** in a 20 s breakdown where the tracker keeps predicting, every variant is averaged over the windows holding kicks, and today there is above its all-window mean.
+- **L0, same content, same score:** when the fold's evidence is exactly the human kicks, O-timing and both score alike on the same cycles, even where the pattern doesn't fit the cycle (half-time kicks in beat-long cycles: F 2/5 for both).
+- **L0, the scorer path:** `analyze()`'s today equals `confidence_study`'s T3 on harness-style rows with a 30 ms lag, and a wrong today makes it raise; the lag-error test above.
+- **L0, the human grid:** `track_grid` recovers the synthetic beat within 0.1% and its origin on a beat within 5 ms on A1, A5, A6 and A10. It needs `blinky_scoring.adtof_refine`, which the corpus pin predates, so in PR validation it is skipped while that module is absent (a `skipif` on the module, so it runs once the pin moves). `tracker-study.yml`'s test gate runs it on corpus main, where nothing may skip.
+- **L2, the harness on synthetic audio:**
+  - A1: both and both-bar > 0.95, O-timing > 0.9, refold within 0.05 of today;
+  - A1: the emulated fold's main peak within 1.5 frames of the dumped pattern's in ≥ 90% of cycles after warm-up;
+  - A5 (breakbeat with a fill every 8 bars) and A6 (half-time): both-bar at the derived ceilings (A5 kicks 44/46, snares 32/39; A6 1 and 1) within 0.04;
+  - A7 (kicks 40 ms late for 16 bars): both-bar > 0.9, O-timing ≥ today − 0.02.
+- **Mutation (§3.3), kept as parametrized must-fail cases:** the cycles left on the harness clock (latency dropped); a pattern oracle that predicts each cycle from its own hits (peeking); an off-by-one slot index; the offset search disabled under a 60 ms lag error; the first run's absolute reading of the human pattern (it fails the same-content check); learning overlapping cycles (it fails the causality check); training only on the scored hits (it misses the first scored bar).
+- **The test gate:** every `tracker-study.yml` run first runs the whole `tests/tracker` suite with the harness, always on corpus main (then the corpus goes back to what the study reads), and the tracker's C++ unit tests. Any failure or skip fails the job before a study runs.
+- **L5:** per track: T1, today, refold, O-timing, O-pattern, both, the bar variants, the gains and the dominant loss; snares; the tracker's multiples and the offsets.
+
 ## 5. How the systems interact
 
 ### 5.1 Target graph
@@ -508,7 +560,7 @@ What flows from each row to each column. "today" = exists now; "rep" = reported 
 
 Forbidden edges, collected: picked onsets into any estimator (R3); stored evidence into any confidence (L3); `repS` as a tuning target (R7); agreement used as truth (R7); hats as a target (R2); the verifier into picking until the owner approves (R1).
 
-## 6. How correctness is measured (all on the 11 complete reviews)
+## 6. How correctness is measured (on all complete reviews)
 
 Truth is the human kicks and snares only.
 - **Grid:** `track_grid` on the human hits; tracks with a poor fit are reported but kept out of pooled numbers.
@@ -579,7 +631,7 @@ In order:
 
 Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings. All reported only or offline until a phase 4 step is approved.
 
-1. **Re-run every study on all complete reviews** (13 since 2026-12-03: trance-infected-vibes and afrobeat-feelgood-groove joined), T3 as the headline.
+1. **Re-run every study on all complete reviews** (15 on 2026-12-03: trance-infected-vibes, afrobeat-feelgood-groove, techno-minimal-01 and techno-minimal-emotion joined; the studies take whatever is complete at run time), T3 as the headline.
 2. **D4: where pattern prediction is lost.** Oracle substitution, as D1: give the tracker the human period and phase (from `track_grid`) and score T3 (the pattern-content ceiling with today's evidence); give it the human pattern at its own period and phase (the timing loss). Phase 1 says timing dominates (T3 0.74 with the phase stable, 0.41 without); D4 measures it per track and says where to invest.
 3. **Snares in the pattern.** The snare score (snare stage D, reported only) gives the tracker snare evidence; then a snare section memory beside S3's kicks and T3s. Phase 0: snares repeat as much as kicks.
 4. **Phase stability (4f).** The overshoot after a kick displacement (A7) and the unstable-phase windows are pattern-prediction loss directly.
@@ -990,6 +1042,81 @@ Fire (0.5): Q opens on 228 (nRF) and 141 (S3) of about 2,400 beats, against abou
   - L1 C++ and Python: events at the signal's real scale.
   - L2, reference and firmware: snare recall ≥ 0.9 on A4–A6.
   - L3: the traced `highEvents()` count.
+
+### D4: where pattern prediction is lost (2026-12-04; provisional)
+
+**Provisional until the test-gap PRs land and the full re-measure confirms these numbers.**
+
+`tracker-study.yml` study `pattern_loss`, run 47282425065 (staging 52e440f plus this PR, corpus main 61c43d4: 15 complete reviews). Design and tests: §4.12. The run passed the test gate first: 408 tests on corpus main, no skips, the C++ units included. Its table is identical to the run before staging's test-gap PRs were merged in (47276073866).
+
+**What these numbers rest on:**
+- D4's own L0, L2, mutation and leakage tests (§4.12).
+- `confidence_study.t3_windows`: the T3 match and offset search, tested in §4.0's L0 and in D4's cases.
+- The lag: `confidence_study.detection_lag`, whose search §4.0 now tests (a synthetic 30 and 80 ms lag recovered). D4 doesn't depend on its accuracy anyway: its T3 is unchanged with the lag 60 ms wrong (tested).
+- Not `evaluate()` or the vote rule.
+
+**Four earlier runs were wrong, each caught before this one and now covered by a test:**
+- The human pattern was read with an absolute threshold. It abstains where the tracker's reading always predicts, and put "both" at 0 on dubstep and dnb-energetic.
+- The windows depended on the variants (79 of 250 dropped on amapiano).
+- The human pattern learned tracker cycles that overlap the next one, so later hits reached a prediction.
+- It didn't learn the warm-up.
+
+T3 (next-cycle kick F) per track, over the 4 s windows that hold a human kick. Timing = the cycles; pattern = where in the cycle the kicks are expected. O-timing and both use the human grid at the tracker's multiple of the beat; the bar columns use 4 beats.
+
+| track | grid fit | T1 | today | refold | O-timing | O-pattern | both | O-timing bar | both bar | dominant |
+|---|---|---|---|---|---|---|---|---|---|---|
+| afrobeat | 0.97 | 0.53 | 0.44 | 0.45 | 0.83 | 0.48 | 0.75 | 0.88 | 0.90 | timing |
+| amapiano | 1.00 | 0.49 | 0.49 | 0.54 | 0.54 | 0.53 | 0.57 | 0.58 | 0.84 | neither |
+| dnb-energetic | 0.99 | 0.33 | 0.25 | 0.27 | 0.27 | 0.23 | 0.30 | 0.38 | 0.53 | neither |
+| dnb-liquid | 0.99 | 0.71 | 0.54 | 0.56 | 0.65 | 0.76 | 0.85 | 0.70 | 0.96 | pattern |
+| dubstep | 0.98 | 0.22 | 0.23 | 0.26 | 0.40 | 0.21 | 0.43 | 0.45 | 0.58 | timing |
+| trap | 1.00 | 0.73 | 0.31 | 0.32 | 0.36 | 0.28 | 0.44 | 0.67 | 0.98 | neither |
+| reggaeton (out of the pool) | 0.90 | 0.75 | 0.34 | 0.40 | 0.54 | 0.42 | 0.45 | 0.60 | 0.72 | timing |
+| techno-deep | 1.00 | 0.98 | 0.92 | 0.93 | 0.95 | 0.93 | 0.95 | 0.95 | 0.95 | neither |
+| techno-dub | 1.00 | 0.67 | 0.58 | 0.64 | 0.73 | 0.52 | 0.76 | 0.61 | 0.85 | timing |
+| techno-machine | 1.00 | 0.72 | 0.42 | 0.43 | 0.52 | 0.27 | 0.48 | 0.80 | 0.81 | timing |
+| techno-minimal-01 | 1.00 | 1.00 | 0.59 | 0.57 | 0.62 | 0.94 | 0.97 | 0.66 | 0.97 | pattern |
+| techno-minimal-emotion | 1.00 | 1.00 | 0.69 | 0.68 | 0.65 | 0.88 | 0.99 | 0.62 | 0.99 | pattern |
+| goa | 1.00 | 0.99 | 0.95 | 0.96 | 0.96 | 0.95 | 0.97 | 0.92 | 0.97 | neither |
+| trance-infected | 1.00 | 0.99 | 0.63 | 0.60 | 0.63 | 0.93 | 0.98 | 0.68 | 0.98 | pattern |
+| trance-party | 1.00 | 0.95 | 0.88 | 0.86 | 0.86 | 0.87 | 0.92 | 0.68 | 0.92 | neither |
+| **mean (14 tracks)** | | 0.74 | **0.56** | 0.58 | **0.64** | **0.63** | **0.74** | 0.68 | 0.87 | |
+
+The pooled mean and the counts below leave out reggaeton: its grid fits at 0.90, below §6's 0.95. With it, the means are within 0.02.
+
+"Dominant" means the oracle that recovers more T3 from today does so by more than 0.05, and itself recovers more than 0.05.
+
+**Snares (T3s), the human snare pattern, 14 tracks:**
+- at the tracker's cycles: 0.45 mean (0.13–0.82);
+- at the human grid, at the tracker's multiple: 0.61 (0.38–0.94);
+- at the human bar: **0.87** (0.62–0.99).
+
+Today's tracker predicts no snares, so there is no today or O-timing for them.
+
+**What it says:**
+- **Neither loss dominates overall.** Fixing the timing gains 0.08 on average (0.06 against the emulated fold, `refold`). Fixing the pattern gains 0.06.
+- **Per track it splits:**
+  - timing on 4 (afrobeat +0.39, dubstep +0.18, techno-dub +0.15, techno-machine +0.10; reggaeton, outside the pool, +0.20);
+  - pattern content on 4 (techno-minimal-01 +0.35, trance-infected +0.31, dnb-liquid +0.22, techno-minimal-emotion +0.19);
+  - neither on 6.
+  - Phase 1's "timing dominates" holds on some tracks, not overall.
+- **Where the pattern is the loss, the timing is already right.**
+  - On techno-minimal-01, techno-minimal-emotion and trance-infected, T1 is 0.99–1.00.
+  - At the tracker's own cycles, the human pattern predicts at 0.88–0.94 and the bass-flux fold at 0.59–0.69.
+  - Phase 2 found that the kick-band events are bass events where bass lines move. D1's check of this on these tracks waits for the re-measure.
+  - On these tracks the evidence is the loss.
+- **The cycle length is a third loss.**
+  - On trap the tracker's cycle is one beat 72% of the time. There the bass-flux fold predicts at 0.36 and the human pattern at 0.44. At the bar they reach 0.67 and 0.98.
+  - techno-machine goes from 0.52 to 0.80 the same way.
+  - A pattern that spans the bar can't be predicted on a beat-long cycle, whatever the phase.
+  - The bar isn't free for the fold: trance-party loses 0.18 there, since fewer bar-long epochs fit the 792-frame buffer.
+- **The ceiling with today's evidence is 0.68 at the bar, against 0.87 for the human pattern.** At the bar, the evidence leaves at least 0.1 on 10 of the 14 tracks.
+- **dnb-energetic is hard even for the oracles:** 0.30 at the human grid on the tracker's multiple, 0.53 at the bar. Its kicks vary (phase 0 kick `repPred` 0.38).
+- **Snares are as predictable as kicks at the bar** (0.87 each). At the tracker's cycles they reach only 0.45, mostly because a backbeat needs at least two beats.
+- **Checks:**
+  - The emulated fold is within 0.07 of the tracker's own on every track, so O-timing measures today's evidence.
+  - On dnb-energetic and dubstep, O-timing's offset is about −130 ms: there the fold's peak isn't the kick.
+- **For §7 (order unchanged):** D4 puts the evidence (items 3 and 6) and the cycle length (item 5, judged by T3) beside phase stability (item 4). Phase stability is not ahead of them.
 
 ## 10. Open questions
 
