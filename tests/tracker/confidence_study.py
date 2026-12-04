@@ -15,8 +15,9 @@ once through the harness at device level. Windows of WIN_S with a HOP_S hop afte
 
 and each signal's mean over the window. A signal is scored by AUROC (does a higher value mean success?)
 for T1 and T3, pooled and per track; by the failure rate in its bottom quartile over the rest; and by
-Spearman against T2, T3 and T4. Proposed bar for a vote (plan section 5): pooled AUROC >= 0.7, the same
-sign on >= 9 of 11 tracks, bottom-quartile failure ratio >= 2. Windows overlap, so per-window counts are
+Spearman against T2, T3 and T4. The bar for a vote (plan section 6): pooled AUROC >= 0.7, the same sign on
+at least ceil(9/11 n) of the n judgeable tracks (the owner's proportional bar, 2026-12-04; see track_bar),
+bottom-quartile failure ratio >= 2. Windows overlap, so per-window counts are
 not independent samples; the per-track signs are the robust part.
 
     python tests/tracker/confidence_study.py --harness build/tracker_harness [--fps 60] [--json out.json]
@@ -412,6 +413,13 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             "T4_precision": mean("T4_precision"), "T4_kick_recall": mean("T4_kick_recall")}
 
 
+def track_bar(n: int) -> int:
+    """Tracks that must share a signal's sign: ceil(9/11 * n) of the n judgeable tracks (those with both right and
+    wrong windows, so a defined AUROC; ties count toward n). The 9 of 11 the plan started with, kept as a share as
+    reviews are added (owner, 2026-12-04). Integer arithmetic, so no float rounding at exact multiples."""
+    return -(-9 * n // 11)
+
+
 def evaluate(tracks: list[dict], signals: list[str] | None = None) -> list[dict]:
     allw = [w for tr in tracks for w in tr["windows"]]
     col = lambda k, ws=allw: np.array([w[k] for w in ws], float)  # noqa: E731
@@ -424,18 +432,21 @@ def evaluate(tracks: list[dict], signals: list[str] | None = None) -> list[dict]
             ok = v >= thr
             r[f"{tgt}_auroc"] = auroc(col(s)[keep], ok[keep])
             r[f"{tgt}_lowq_fail_ratio"] = low_quartile_ratio(col(s)[keep], ok[keep])
-            pos = neg = 0
+            pos = neg = judge = 0
             for tr in tracks:
                 tv = col(tgt, tr["windows"])
                 kk = ~np.isnan(tv)
                 a = auroc(col(s, tr["windows"])[kk], tv[kk] >= thr)
                 if not np.isnan(a):
-                    pos, neg = pos + (a > 0.5), neg + (a < 0.5)
+                    pos, neg, judge = pos + (a > 0.5), neg + (a < 0.5), judge + 1
             r[f"{tgt}_tracks_pos_neg"] = [int(pos), int(neg)]
+            r[f"{tgt}_tracks_judgeable"] = int(judge)
         for tgt in ("T2", "T3", "T4_precision", "T4_kick_recall"):
             r[f"{tgt}_spearman"] = spearman(col(s), col(tgt))
-        r["votes_T1"] = bool(r["T1_auroc"] >= 0.7 and r["T1_tracks_pos_neg"][0] >= 9 and r["T1_lowq_fail_ratio"] >= 2)
-        r["votes_T3"] = bool(r["T3_auroc"] >= 0.7 and r["T3_tracks_pos_neg"][0] >= 9 and r["T3_lowq_fail_ratio"] >= 2)
+        r["votes_T1"] = bool(r["T1_auroc"] >= 0.7 and r["T1_tracks_pos_neg"][0] >= track_bar(r["T1_tracks_judgeable"])
+                            and r["T1_lowq_fail_ratio"] >= 2)
+        r["votes_T3"] = bool(r["T3_auroc"] >= 0.7 and r["T3_tracks_pos_neg"][0] >= track_bar(r["T3_tracks_judgeable"])
+                            and r["T3_lowq_fail_ratio"] >= 2)
         out.append(r)
     return out
 
