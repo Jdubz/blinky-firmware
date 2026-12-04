@@ -9,11 +9,20 @@
 - **LED-facing work is parked:** 4a (the beat gate on Q) stays built and off, and no more LED or camera work until the owner brings it back. Trust signals are judged by whether they predict pattern-prediction failures, for the tracker's own use.
 - **Next steps are ranked by what they add to pattern prediction** (§7, "Next, pattern first").
 
+**Owner direction (2026-12-04): "Record the research findings and update the plan accordingly."** The research is `PATTERN_RECOGNITION_RESEARCH_2026_12.md`; the owner's answers are its §7. In brief:
+1. **No new model training for now.** Programmatic detection first, then see where NN assistance helps most. The S3 rhythm network and the offline teachers are deferred, not planned (§4.23).
+2. **Phrase and section prediction:** useful, low priority, and it follows answer 3 (§4.21).
+3. **Section truth first:** section markers in the drum reviewer (blinky_time's labels-service), then automatic seed markers from the kick and snare labels and harmonic changes, then the owner corrects them on the 18 test tracks (§4.20).
+4. **The hi-hat grid:** test whether it helps the full system as a signal, reported only; hats stay non-targets (§4.16).
+
+And: "be very careful about building carefully and testing thoroughly to guarantee the implementation is correct before measuring." Every new item in §4.13–4.23 has its test layers (R9, §3). On the nRF52840, as many features as possible go on both chips, and the nRF is trimmed by measured impact (§8).
+
 **Inputs:**
 - `RHYTHM_ESTIMATOR_MAP_2026_12.md`: every estimator, edge and confidence today.
 - `COUPLED_RHYTHM_LITERATURE_2026_12.md`: the verified literature.
 - `COUPLED_RHYTHM_RESEARCH_2026_12.md`: the summary.
 - `ONSET_VERIFIER_DESIGN_2026_12.md`: the verifier, a shadow signal that joins this scheme.
+- `PATTERN_RECOGNITION_RESEARCH_2026_12.md` and `PATTERN_RECOGNITION_LITERATURE_2026_12.md`: signals beyond kicks, snares and bass energy, ranked, with the measurements that decide them (§4.13–4.23).
 
 **What done looks like:**
 - At every moment the chip carries a measured answer to "how much should tempo, phase and pattern be trusted right now?".
@@ -486,6 +495,314 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 - **The test gate:** every `tracker-study.yml` run first runs the whole `tests/tracker` suite with the harness, always on corpus main (then the corpus goes back to what the study reads), and the tracker's C++ unit tests. Any failure or skip fails the job before a study runs.
 - **L5:** per track: T1, today, refold, O-timing, O-pattern, both, the bar variants, the gains and the dominant loss; snares; the tracker's multiples and the offsets.
 
+### 4.13 M1: the ceiling decomposition (labels only)
+
+**Question:** even the human labels predict the next bar's kicks only to `repPred` ≈ 0.7 (phase 0, §9). How much of the gap to 1.0 is two-bar patterns folded on one bar, and how much is fills? Where in the phrase do the bars that break the section's pattern fall? M1 decides the two-bar memory (§4.18) and phrase position (§4.21). Research §4.0, §1 ("the ceiling").
+
+**Design (offline, the human labels only; no harness, no firmware):**
+- Input: the human kicks and snares of each complete review, at the human bar, as phase 0.
+- Predictors, each S3's section memory (`phase2_study.section_memory`, no forgetting, as phase 0 found best), each predicting the next bar from past bars only:
+  - **P1:** cycles of 1 bar (phase 0's setting);
+  - **P2, P4:** cycles of 2 and 4 bars, so bar n + 1 is predicted from bars n − 1, n − 3, … (P2) or n − 3, n − 7, … (P4);
+  - **PS, a bar-sequence model:** the track's bars clustered online into at most 4 stored patterns (Dixon's k = 4, research §2.2), and a 4 × 4 count table of which stored bar follows which (candidate 3's table form).
+- **Phrase position:** bar index mod 8 and mod 16, counted from the first downbeat of each section. A bar "breaks" the section's pattern when P1's prediction of it scores F < 0.5 (T3's fail mark). Reported: the share of breaks at each phrase position.
+- **Section starts come only from the owner's reviewed markers** (`sections_reviewed: true`, §4.20). The phrase part waits for them. Seeds may exercise the code path, never give a result.
+- **Scores:** per predicted bar, kick F at ±50 ms (T3's matching, no offset search: the labels share one clock) and `repPred`; the same for snares. Also P1 and P2 at horizons 1, 2 and 4 bars (§6 extensions).
+
+**What it decides (proposed bars; the owner may change them):**
+- **The two-bar memory (§4.18) is built** only if P2 or PS beats P1 by more than 0.05 F (D4's margin) on at least one track, and the tracks where it does are named.
+- **Phrase position (§4.21a) is built** only if breaks concentrate in the last bar of a phrase: at least twice the uniform share (1/8 for bar 8, 1/16 for bar 16; the same ratio as §6's low-quartile bar) on most tracks. Tracks with fewer than 4 breaks are reported, not counted: research §5 warns there are few phrase events per track, so M1 may not decide this on its own.
+
+**Test plan** (L0 only: M1 is a measurement tool on labels, so its known answers are synthetic labels):
+- **L0, known answers:**
+  - a steady one-bar pattern for 64 bars: P1 = P2 = P4 = PS = 1 after warm-up; no breaks;
+  - A11's two-bar pattern as labels (bar 2 moves a kick from step 10 to 3 and adds a snare pickup): P2, P4 and PS = 1 after warm-up; P1 below 1, at the value derived in the test from the one moved kick and the pickup;
+  - a one-bar fill every 8 bars: every break at phrase position 7 (mod 8), and at 7 and 15 (mod 16);
+  - a fill every 7 bars: breaks spread over the positions, the share at position 7 near 1/8, so the bar is not met;
+  - a section marker moved one bar later: the break histogram shifts by one position;
+  - an extra bar before a section (producers add them; Rocha 2013): the count restarts at the marker, so the histogram doesn't move;
+  - PS on the sequence A B A C repeating: after B and after C it predicts A with p → 1; after A, B and C at 0.5 each;
+  - **causality:** shuffling the bars after bar n doesn't change any prediction up to bar n + 1.
+- **L0 regression:** on the current complete reviews, P1's `repPred` equals the `repetition_labels` study's no-forgetting value per class within 0.01.
+- **Mutation:**
+  - P2 that ignores its cycle length (folds at 1 bar) fails the A11 case;
+  - phrase position counted from the track start, not the marker, fails the moved-marker and extra-bar cases;
+  - a 1-based phrase index fails the fill-every-8 case;
+  - PS that sees the bar it predicts fails the causality case.
+- **L5:** the per-track table (P1, P2, P4, PS; the break histogram) on the complete reviews, after §7 items 1 and 2. No fitting.
+
+### 4.14 M2: swing offsets per track (labels only)
+
+**Question:** do the human off-16th hits sit late enough off the straight grid to put hits in the wrong slot? Measured swing in groove music is about 9–40 ms (Senn 2016, Danielsen 2023; research §2.3), 1–2.5 frames: inside T3's ±50 ms and inside a 16th slot (about 113 ms at 133 BPM), except triplet swing, which moves an off-16th a third of a slot. No peer-reviewed swing measurement exists for garage, amapiano or afrobeat. M2 decides swing-aware slots (§4.22).
+
+**Design (offline, labels only):**
+- The 16th grid from `track_grid` (beat and origin) on each review's kicks and snares.
+- Each hit goes to its nearest 16th position. Per track: the median offset of the hits on off-16ths (odd positions), the same for on-16ths (even positions) as the control, their difference, the counts, and the IQR.
+- **Every track is reported, including those whose straight-grid fit is low.** A swung track fits a straight 16th grid poorly by construction, so leaving out low-fit tracks (as pooled numbers do, §6) would hide the effect M2 looks for. A track whose on-16th median is more than one frame off zero is flagged: its grid origin is suspect.
+
+**What it decides:** swing-aware slots are built only if some track's off-16th offset, less its on-16th offset, is above about 25 ms (research §4.1, candidate 9), with at least 20 off-16th hits (proposed).
+
+**Test plan:**
+- **L0, known answers** (synthetic hit lists):
+  - straight 16ths: both medians 0 ± 1 ms;
+  - off-16ths delayed 30 ms: off median 30 ± 1 ms, on median 0;
+  - triplet swing at 128 BPM: the off-16th lands at 2/3 of the 8th, 39 ms late (156 against 117 ms; derived): 39 ± 1 ms;
+  - uniform jitter of ±10 ms on top: medians within 2 ms (over 200 hits or more);
+  - the grid origin 20 ms off: both medians 20, difference 0, and the track flagged;
+  - 10% of off-16th hits at +50 ms on a straight track: the median stays within 2 ms of 0;
+  - a hit at 0.49 of a 16th from a position goes to that position, deterministically.
+- **Mutation:** hits assigned to the nearest 8th fail the 30 ms case; the mean in place of the median fails the outlier case; no on-16th control fails the origin case.
+- **L5:** the per-track table on the complete reviews.
+
+### 4.15 M3: ducking after kicks against bass notes (labels and the frame dump)
+
+**Question:** in much EDM the bass and pads duck under each kick (sidechain compression), and a bass note does not duck itself. Does the level dip 30–300 ms after an event tell human kicks from bass-only events? No detector is published: one paper describes kick-keyed pumping qualitatively (Brøvig-Hanssen 2020) and gives no ms, dB or time constants (research §2.4; literature §1.4). We have the kick truth to measure it. M3 decides the pumping index (§4.19).
+
+**Design (offline; the harness's frame dump, no firmware change):**
+- Events: the un-biased kick-band events (§4.4). Classes:
+  - **K:** within ±50 ms of a human kick, after the clock alignment of §4.0;
+  - **B:** matching no human kick (bass-only; plentiful where kick-event precision is 0.31–0.49, §9).
+- Per event and per band, the **dip**: the band's level over the 100 ms before the event (a start value), less the minimum of its sustained level 30–300 ms after, in dB (so a track's loudness cancels).
+  - "Sustained" means a short minimum filter over the band level, so the kick's own transient in the low band doesn't count as level. Its length is fixed on the synthetic scenario A12p below, never on the reviews.
+  - Bands: the frame dump's bands covering about 60–250 Hz (low) and a pad band above the kick's energy (mid), named in the study before the run. The pad band is expected to be the cleaner cue, since the kick has little energy there.
+- Score: within-track AUROC of the dip, K against B, per band; per-track signs; pooled.
+
+**What it decides (proposed):** the pumping index (§4.19) is built only if K dips more than B (AUROC > 0.5) on at least two-thirds of the tracks that have both classes, with the per-track AUROC reported on reggaeton, dnb-liquid and amapiano, where the kick events need it most. Pumping is a production choice. A track without it should read near 0.5, and that is not a failure.
+
+**Test plan:**
+- **L0** (synthetic band levels, no audio):
+  - a 6 dB dip 50–250 ms after each K event and none after B: AUROC 1;
+  - no dips: AUROC 0.5 within the sampling spread the test computes;
+  - dips after both: 0.5;
+  - a decay that starts before the event: no dip counted (the baseline ends at the event);
+  - a 30 ms detection lag between the clocks, recovered as in §4.0: the classes are right.
+- **L2** (synthetic audio):
+  - **A12p, new:** A12 plus a sustained pad, with the pad and bass ducked by a kick-keyed gain envelope. Depth and release are set in the generator and listed in its truth file (no published values exist). Generator tests (as §3.2): byte-identical by seed; the pad's level dips after every kick by the set depth within 0.5 dB and not after bass notes; A12's own audio and truth unchanged.
+  - A12p: AUROC ≥ 0.9 in the pad band.
+  - A12 as it is: AUROC within 0.5 ± 0.1 (no sidechain, so no separation).
+- **Mutation:** B defined as all events (K included) fails the AUROC 1 case; a baseline window that runs past the event fails the decay case; no lag alignment fails the lag case.
+- **L5:** the per-track table.
+
+### 4.16 The hi-hat grid (tatum) as period evidence (owner answer 4)
+
+**Why:** D1 found the period decision to be the bottleneck. Given perfect kicks, it still picks wrong periods on syncopated material. Kicks with snares fix the drum & bass periods but break trap and amapiano (§9). The tatum, the fastest regular pulse (usually hats on 8ths or 16ths), stays regular when the kick is syncopated, and a beat is a small whole number of tatums (research §2.1):
+- Seppänen 2006 chose beat and tatum jointly, with priors favouring beat/tatum ratios 2, 4, 6, 8, causal and in fixed point on phones. It never scored the tatum itself.
+- Dittmar 2015: grid timing from an autocorrelation of the hat signal correlates about 0.9 with truth, from picked onsets 0.66.
+- Ours: S2's high-band vote already raises its tempo flag (firmware T1 AUROC 0.66 → 0.70, §9).
+
+**Owner (2026-12-04):** test whether it helps the full system, reported only. Hats stay non-targets: nothing scores against hats. **It is judged by T3 and T3s**, with T1 as the diagnostic.
+
+**Not a "Don't retry" item.** The band-specific epoch fold that regressed 8–10 of 18 tracks (`AUDIO_ARCHITECTURE.md`) replaced the fold's source. Here the high band only marks and votes on period candidates. The fold stays on bass flux.
+
+**Design** (the Python reference first, then the chip if it earns it):
+- **Tatum ACF:** an autocorrelation of the chip's existing 2–8 kHz flux (`getHighFlux()`, the high-band picker's signal, §9) over 2–4 s, at lags of one 16th to one 8th (about 4–20 frames at 62.5 fps), with parabolic interpolation as the tempo ACF has.
+- **Outputs (reported):**
+  - `tatum`: its period τ in frames; null when the peak is under an evidence floor, set on A9 (noise) so that noise reads absent;
+  - `tatumOk`: whether the period in force, reduced by powers of 2 into the beat-lag range (20–80 frames, so a held bar or 2-beat cycle counts as its beat's family, R5), is k·τ for k in {2, 3, 4, 6, 8} (research candidate 2), within ±4% (T1's tolerance);
+  - a **tatum vote**, τ lifted by powers of 2 into the ACF's beat-lag range (20–80 frames), so it sits in its beat's family by construction. It is reported as `agree_t`, agreement with the tatum vote included, beside the unchanged `agree`.
+- **What each catches** (derived): a ×1.5 period is 6 sixteenths or 3 eighths, an allowed ratio, so `tatumOk` can't reject it; the vote can, since ×1.5 is outside the tatum's ×2/×4 family. A ×2.5 period (10 sixteenths, 5 eighths) fails `tatumOk`. A13's kick train peaks at 1.5× or 2.5× the beat (§3.2), so both are needed.
+- **The what-if for L5:** a harness-only hook (`BLINKY_HOST_HARNESS`, like D1's oracle) drops period candidates that fail `tatumOk` before the decision. Device builds are untouched, and the hook is off by default.
+- **Cost:** about 17 multiply-adds per frame and 0.3–0.6 KB with an int16 history (research §2.1, derived). Both chips.
+- **Risks:** no hats (techno-deep's high band never reaches the event delta, §9), shuffled hats, syncopated hat patterns. On those the tatum must read absent, not wrong.
+
+**Test plan:**
+- **L1** (the reference on synthetic high-flux sequences):
+  - impulses every 7.3 frames (16ths at 128 BPM): τ = 7.3 ± 0.1 frames;
+  - every 14.6 frames (8ths): τ = 14.6 ± 0.1;
+  - 16ths with every fourth accented (open hats): τ stays 7.3;
+  - 16ths with 20% dropped: τ unchanged;
+  - pink noise, and a constant: absent;
+  - swung 16ths (60%): τ at the 8th, derived in the test (swing breaks the 16th regularity);
+  - `tatumOk`: P = 4τ and 6τ pass; 5τ fails; 4.2τ (5% off) fails; 4.1τ (2.5% off) passes; a bar, 16τ at 128 BPM, passes after the reduction (to 8τ);
+  - the vote: τ = 7.3 → 29.3 frames; τ = 5.4 → 21.6; τ = 14.6 → 29.2. Each is in the beat's family and not in 1.5× the beat's.
+- **L2** (the harness on synthetic audio):
+  - A1 (hats on 8ths): τ at the 8th within 2% after 4 s; `tatumOk` true on the locked beat; `agree_t` = 1;
+  - **A13h, new:** A13 with closed hats on every 16th. Generator tests as §3.2: truth within 2 ms when rendered alone; byte-identical by seed. Expectations: τ at the 16th; on every decision outside the beat's family, `tatumOk` is false or the tatum vote disagrees; with the hook on, the decision moves into the beat's family and T3 rises;
+  - A1, A5 and A6 with the hook on: the decision sequence is identical to the hook off (no loss where the period is right);
+  - A8 (hats only): τ present, and agreement still nan (no kick events, §4.6);
+  - A9: τ absent; through A3's breakdown, τ absent and `tatumOk` null.
+- **L3:** the C++ τ within 1e-3 frames and `tatumOk` identical to the reference, on A1–A13, A13h and the reviews.
+- **L4:** every existing harness column byte-identical with it compiled in and the hook off.
+- **L5, the deciding measurement:**
+  - the what-if on the reviews: T3 and T3s per track, hook on against off, T1 beside them. The bar: T3 up on the flipping and stably-wrong tracks; no track's T3 down by more than 0.02 (S1's acceptance rule); no loss on the steady techno and trance tracks;
+  - `tatumOk` and `agree_t` as failure flags against T1 and T3 (§6 bar).
+  - A pass makes "candidates filtered by the tatum" a phase 4 proposal, the owner's call.
+- **L6:** fields present and in range on both chips; the per-frame cost within R6.
+- **Mutation:** τ searched over the beat range (20–80 frames) fails the 16ths case; `tatumOk` without the reduction fails the bar case; `tatumOk` without the ±4% tolerance fails the 4.1τ case; a vote not lifted by powers of 2 fails the family case; the hook on by default fails L4; a tatum read from the picked onsets fails the R3 test of §4.4 (the ghost-hat scenario).
+
+### 4.17 A pattern-template phase filter (PIPPET), beside today's phase
+
+**Why:** phase is the largest loss: T3 0.74 with the period right and the phase stable, 0.41 with it unstable. After a 40 ms kick displacement, today's correction overshoots and runs 20–62 ms early for about 10 s (A7, §9). Today a hit that doesn't arrive carries no information. PIPPET (Cannon 2021; research §2.8, literature §4.3) is a causal Bayesian phase filter whose expectation template is a bar pattern:
+- an expected hit that doesn't arrive moves the estimate;
+- its gain falls as its variance falls (as it becomes certain);
+- it is the published form of 4f (research §6).
+It was shown in simulations only, with no fit to data. It is unimodal, its template isn't learned, and strong syncopation after silence breaks it.
+
+**This sits in a "Don't retry" family.** `AUDIO_ARCHITECTURE.md` lists a forward filter, a particle filter and an HMM phase tracker (removed v64), and the PLL (phase consistency about 0.04; replaced by PLP in v6). The new reason is measured: the phase loss in T3 and the A7 overshoot (§9), found with tools those removals didn't have (T2, T3, A7). So it runs **beside today's phase, reported only**, and replaces nothing until it wins on its own L7 as 4f (§7, phase 4).
+
+**Design** (`rhythm_ref.py`-style reference first):
+- **State:** phase mean μ and variance V, 2 numbers. The tempo comes from the period in force, not from the filter (PATIPPET's 5-number form is not used).
+- **Template:** λ(φ) = λ₀ + Σᵢ λᵢ·N(φ; φᵢ, vᵢ), from today's fold: φᵢ at the fold's peaks ≥ 0.5 (S5's predicted positions), λᵢ from the peak height, vᵢ from its width. At most 16 terms.
+- **Update:** between events, μ and V follow the expected-event rate (the hazard Λ); at an event, a jump toward the slot that most likely caused it, mixed with the background λ₀ (Cannon's equations, literature §4.3).
+- **Observations:** the un-biased kick events (§4.4). A variant adds the high-band events as a second stream with its own template on the same phase (mPIPPET).
+- **Constants** (σ², λ₀, the variance floor): Cannon gives no fitted values, so they are set on the synthetic scenarios (A1's settling, A7's step) and then fixed. Never fitted on the reviews.
+- **R3 and the loop:** the fold is bass flux, not picks, so the template is un-biased. While reported only, the fold still folds at today's phase, so the filter never shapes its own template. The loop closes only in 4f (L8, §5.4).
+- **Reported:** `pfPhase`, `pfVar` (phase confidence), `pfDiffMs` (the filter's phase less today's, in ms).
+- **Cost:** about 0.1 KB; at most 16 Gaussian terms per frame, about 12 µs on the nRF52840 (research, derived). Both chips.
+- The discrete alternative (a forward-filtered 16–64-state bar-position model, research candidate 1) is the fallback only if the Gaussian form fails its L1 stability tests.
+
+**Test plan:**
+- **L1** (the reference on synthetic event sequences at a known period):
+  - events exactly on the template's slots: μ within one frame of the true phase; V falls and settles;
+  - **a missing strong hit** (the beat-1 kick dropped once): μ differs from the run with the hit present, with the sign Cannon's equations give (derived in the test), and V rises;
+  - **a +40 ms step** in the events: μ follows within 4 cycles and overshoots by at most one frame (16 ms). This is 4f's stability rule (§7);
+  - uniformly random events: V grows to its bound, no lock claimed;
+  - an event beyond 3√vᵢ from every slot moves μ by under 0.1 frame (it is attributed to the background);
+  - a 10 s gap: V grows through it; after the events return on the grid, μ is within one frame in 2 cycles;
+  - two streams (kicks on 1 and 3, highs on 2 and 4): μ stays on the truth, and V falls faster than with kicks alone.
+- **L2** (the harness on synthetic audio):
+  - A1: `pfDiffMs` within one frame of 0 after lock (it agrees with today's phase where today's is right);
+  - **A7, the headline case:** `pfPhase` follows the 40 ms displacement within 4 cycles, with overshoot of at most one frame. Today's phase runs 20–62 ms early for about 10 s (§9);
+  - A3: holds through the breakdown and is back within one frame within 2 bars of the return;
+  - A10 (20% drops): within one frame (random absences don't drag it);
+  - A5: no jump beyond one frame at fills;
+  - A12: within one frame (the template includes the bass slots, as the fold does);
+  - A9: no lock claimed (`pfVar` at its bound).
+- **L3:** within 1e-5 of the reference on A1–A13 and the reviews.
+- **L4:** existing columns byte-identical with it compiled in.
+- **L5, the deciding measurement:** T2, T3 and T3s on the reviews with `pfPhase` in place of today's phase, per-track signs; `pfVar` against T3 (AUROC, low-quartile ratio, §6 bar). The bar for proposing 4f: T3 up on most tracks, no track down by more than 0.02. Porting it to the chip, even reported, is an owner checkpoint, since it is in the "Don't retry" family.
+- **L7 (4f, if approved):** the filter's phase drives the fold and the predictions behind a setting. T2 and T3 on the reviews, no gate regresses, and the A7 step settles within 4 cycles with the loop closed.
+- **Mutation:** a filter that ignores absences (as Large & Jones do) fails the missing-hit case; a fixed gain (no variance) fails the "V falls" case; no background term fails the far-event case; a template from the picked onsets fails the R3 test of §4.4.
+
+### 4.18 Two-bar pattern memory (conditional on M1)
+
+**Question:** phase 0 says two-bar patterns folded on one bar are part of why perfect labels stop near 0.7 (§9). Can section memory hold a pattern longer than the cycle it follows? Built only if M1 (§4.13) shows P2 or PS beating P1.
+
+**Which cycle S3 follows is open.** S3 follows the tracker's held cycle. The claim that this cycle is always a beat is being checked in §4.7 (A4) and is not settled here. A "2×" hypothesis is two bars only where the held cycle is a bar (§10).
+
+**Design** (two forms, chosen by M1's result):
+- **(a) Multi-cycle S3:** counts at 2× (and 4×) the held cycle beside the 1× counts. Each section uses the hypothesis with the higher `repPred` so far; ties go to the shorter one. S3's bin cap doubles (88 → 176 bins of 32 ms, about 5.6 s). The 2× counts follow S3's remap, reset, freeze and ceiling rules (§4.7).
+- **(b) A pattern-sequence table:** a 4 × 4 table of which slot-cache pattern follows which (research candidate 3; Dixon 2004's bar clusters).
+- **Reported:** `rp2` (`repPred` at 2×), the chosen multiple. S3's existing outputs are unchanged (L4).
+- **Cost:** +0.55 KB for (a), 64 B for (b) (research, derived).
+
+**Test plan:**
+- **L1:**
+  - A11's events on a bar cycle: 2× wins after warm-up, and its next-cycle prediction scores F = 1;
+  - A1's events: 1× is chosen on every cycle (2× ties after saturation and learns more slowly before);
+  - (b) on A B A B: after A, B with p → 1; on A B A C: B and C at 0.5 each;
+  - each S3 rule applied to the 2× counts: remap within the family, reset across families, a silence over 30 s resets, 2–30 s freezes, the count ceiling holds over 10,000 cycles;
+  - fills (one bar in 8 different): neither hypothesis resets, and a fill doesn't make 2× win.
+- **L2:**
+  - A11: the test first records which cycle the tracker holds, then asserts for that cycle. On a bar cycle: 2× wins within 16 bars, and T3 from it beats 1× (the margin derived from the moved kick). On a beat cycle: no gain expected, which documents the limit;
+  - A1: 1× chosen; `repPred` identical to today's;
+  - A4: both hypotheses reset at the change.
+- **L3, L4:** as S3 (§4.7).
+- **L5:** T3 at horizons 1, 2 and 4 (§6 extensions) and T3s on the tracks M1 names, chosen hypothesis against 1×; `rp2` against M1's P2 on the labels (how close the chip gets to the music's ceiling). The bar: T3 up on M1's tracks, no track down by more than 0.02.
+- **Mutation:** 2× counts that alias onto the 1× bins fail the A11 case; ties broken toward 2× fail the A1 case; no reset across families fails the reset case.
+
+### 4.19 Sidechain pumping as kick evidence (conditional on M3)
+
+**Why:** the "kick-band" events are bass events where bass lines move under the kicks (precision 0.31 on reggaeton, 0.35 on dnb-liquid, 0.49 on amapiano, §9), which is why S3's bins lose to the fold. A ducking score per event could say which events are kicks. Built only if M3 (§4.15) separates kicks from bass notes.
+
+**Design:**
+- Per un-biased kick event, the dip M3 defines (the same reference function, frozen from M3), in the low and pad bands 30–300 ms after the event: a per-event score `duck`, in dB relative to the band's own level just before (scale-free). Research §5: Q didn't carry across mics, so every new score needs scale-free inputs.
+- A 16-bin fold of the dips per slot (research candidate 5).
+- **It is confirmation, not detection:** the duck follows the kick by tens of ms, so the score is ready up to 300 ms after the event. That suits S3, which updates at cycle ends, not the picker.
+- **Reported only.** Weighting S3's evidence by `duck` would be a later phase 4 step.
+- **Cost:** about 0.1 KB (research, derived). Both chips.
+
+**Test plan:**
+- **L1** (synthetic band levels): a 6 dB dip gives `duck` 6 ± 0.1 dB; no dip gives 0; a dip that starts before the event gives 0; the same levels 20 dB lower give the same `duck`.
+- **L2:**
+  - A12p (§4.15): `duck` separates kick events from bass-note events, AUROC ≥ 0.9, at the device level (−50 dB) and 20 dB below it;
+  - A12 as it is: AUROC within 0.5 ± 0.1;
+  - A1: `duck` near 0 (no sidechain).
+- **L3:** within 1e-4 dB of the reference on A1–A13, A12p and the reviews.
+- **L4:** byte-identical existing columns.
+- **L5, the deciding measurement:** kick-event precision on reggaeton, dnb-liquid and amapiano with events ranked by `duck`; within-track AUROC, kick against bass event, per track. Then offline: S3's bins with events weighted by `duck` against unweighted, T3 against the fold (the "9 of 11" comparison, §9). The bar: the AUROC sign right on most tracks that pump (tracks near 0.5 without pumping are expected); T3 from S3's bins up on the moving-bass tracks.
+- **L6:** both chips, cost within R6.
+- **Mutation:** `duck` on the raw level (not relative) fails the −20 dB case; a window that starts at the event (not 30 ms after) fails A1, where the kick's own decay fills the window; events from the picked onsets fail the R3 test of §4.4.
+
+### 4.20 Section truth (owner answer 3; prerequisite for the structure items)
+
+**Why:** phrase and structure signals have no truth today: novelty fired twice in 11 labelled tracks (§9). The owner's order (2026-12-04):
+1. Section markers in the drum reviewer, in blinky_time's labels-service: per-track section start markers, with optional types (intro, build, drop, breakdown, outro, other) and a `sections_reviewed` flag. Being built now.
+2. Automatic seed markers from the kick and snare labels and from harmonic changes. Seeds, never truth.
+3. The owner corrects them on the 18 test tracks.
+
+Nothing structural (M1's phrase part, §4.21, S4's truth) is measured before step 3 on a track.
+
+**What this plan needs from it:**
+- **The reader:** studies take section starts only from reviews with `sections_reviewed: true`, the same rule as `complete: true` for drums (R2). A track with seeds only is skipped and listed, never scored.
+- **The seed rules** (where they live is the labels-service's call; their tests go with them):
+  - a seed where the bar pattern of the kick and snare labels changes and stays changed for at least 2 bars, placed on the downbeat;
+  - a breakdown seed where the kicks stop for several bars, and a drop seed where they return (Yadati 2018: a break is "usually marked by the removal of the bass drum");
+  - a harmonic-change seed from an offline chroma novelty (offline, so the chip's pitch limit, research §2.5, doesn't apply).
+- **The seeds are scored** once the owner has corrected them: hit rate within 0.5 s and 3 s (mir_eval's boundary measure, literature §6) against the owner's markers. Reported only: it says how good a starting point the seeds are.
+
+**Test plan (the seed rules and the reader):**
+- **L0:**
+  - a pattern change at bar 33 → one seed at bar 33;
+  - a one-bar fill → no seed;
+  - a 16-bar gap in the kicks → a breakdown seed at its start and a drop seed at its end;
+  - an extra bar before a section (Rocha 2013) → the seed on the actual change, not on the 8-bar grid;
+  - the reader: a track with `sections_reviewed: false` is skipped and listed; one with true and no types still gives its starts.
+- **Mutation:** a seed rule that fires on single-bar changes fails the fill case; seeds snapped to an 8-bar grid fail the extra-bar case; a reader that falls back to seeds when markers are missing fails the skip case (no silent fallback).
+
+### 4.21 Phrase position, multi-cue bar voting, breakdown and drop events (low priority; after section truth)
+
+**Owner answer 2:** phrase and section prediction are useful, low priority, and follow section truth (§4.20). These are written at the level the evidence allows. The designs firm up after M1's phrase part has run on the owner's reviewed sections.
+
+**What the evidence says** (research §2.6, §2.7):
+- EDM phrasing is regular but not strict: 156 of 160 dnb songs had every boundary on a multiple of 8 bars (Vande Veire 2018); most EDM-CUE tracks follow 16-bar, then 8-bar phrasing (Argüello 2024); 81% of Harmonix segments start on a downbeat.
+- Producers add extra bars (Rocha 2013); 36% of an every-4-bars rule's misses are tracks with no strict 4-bar period (Zehren 2020).
+- No causal structure tracker is published (Nieto 2020).
+- Long accumulation wins for bar phase: a per-beat downbeat classifier right 75.4% of the time is right 95.3–98.1% summed over the song (Vande Veire).
+
+**(a) Phrase position** (candidate 4):
+- **Design:** a bar counter mod 8 and 16, re-phased when a breakdown or drop (c) lands within a bar of the predicted boundary. Reported: phrase position, and "change expected" in a phrase's last bar. Its later use: S3 doesn't reset on a fill in a phrase's last bar (4x). It counts bars only where the held cycle's relation to the bar is known (§4.7, §10). About 16 B.
+- **Decided by M1:** do breaks concentrate in bars 8 and 16?
+- **L1:** 64 bars with a drop at bar 33 → re-phased there; a breakdown one bar early (an extra bar) → re-phased to it; a breakdown 3 bars off the grid → not re-phased; "change expected" only in bars 8 and 16.
+- **L2:** A5's fills fall where "change expected" is true.
+- **L5:** T3 across phrase boundaries; S3 reset counts on A5 and the reviews; predicted boundaries against the owner's markers (hit rate within one bar).
+- **Mutation:** no re-phasing fails the drop case; re-phasing at any distance fails the 3-bars-off case.
+
+**(b) Multi-cue bar-position vote** (candidate 6):
+- **Design:** per slot, leaky sums of low-band and high-band onsets with a time constant in seconds, minutes long (Goto's 0.99 per beat is about 100 beats). The peak gives a bar-phase vote independent of the accent. Spectral change (candidate 8) is not an input while 8 is deferred (§4.23). About 0.2 KB.
+- **Caution:** the slots are placed by today's phase, so its vote on that phase is a closed loop if it is ever used (L10, §5.4).
+- **Decided by:** whether its disagreement with the accent flags wrong T3 windows (AUROC, §6 bar). Then, possibly, as an observation in the phase filter (§4.17).
+- **L1:** low-band onsets on beat 1 and high on 2 and 4 → the peak at slot 0; the accent shifted one beat → disagreement of one beat; the time constant within 10% on a step change; a breakbeat that restarts on 1 and 3 → two peaks, documented without a claim about which is beat 1 (literature §2.5: beat 1 against 3 is the recurring failure).
+- **L2:** A1, A4 and A6.
+- **Mutation:** a pure sum (no leak) fails the time-constant case; slots placed by the vote's own output fail the independence case.
+
+**(c) Breakdown and drop events** (candidate 7):
+- **Design:** a breakdown when kick events are absent for several seconds; a drop when kicks and the low band return after it. The threshold is in seconds (R5), set on the owner's typed markers. The chip already sees both as rhythm presence and S3's freeze. About 16 B.
+- **Its use:** recall after sections (4b's slot cache): after a breakdown, does the pattern that returns match the stored one? Yadati 2018: 80% of drops sit on a structure boundary. Vande Veire: a low-to-high loudness change matched the drop in 82.4% of 160 dnb songs.
+- **L1:** kicks absent 15 s, then back → one breakdown, and one drop at the return frame ±1; a 1 s gap → nothing; the same gap at a different tempo → the same events (seconds, not cycles).
+- **L2:** A3 → one breakdown and one drop, within one cycle of the drums' return.
+- **L5:** events against the owner's markers (hit rate within 0.5 s and 3 s, and types where given); T3 in the 15 s after a drop, with and without slot-cache recall (4b).
+- **Mutation:** a threshold in cycles fails the tempo case.
+
+### 4.22 Swing-aware slots (conditional on M2)
+
+**Why:** on swung material (garage, amapiano, afrobeat) off-16th hits land late, and a large enough offset puts them in the wrong slot. Research §2.3 rates it low priority: typical swing stays inside T3's ±50 ms and inside a 16th slot. Built only if M2 (§4.14) finds a track above about 25 ms.
+
+**Design:** a per-track offset for the odd 16th slots, estimated in the periodicity domain on the high-band flux (Dittmar 2015: the ACF beat picked onsets) and held as a slowly changing per-track constant (Fuentes 2019: microtiming profiles change very slowly). It is applied where events go into slots (S3's bins) and where predictions are placed. About 16 B.
+
+**Test plan:**
+- **L1:** off-16ths 30 ms late → offset 30 ± 2 ms; straight → 0; triplet swing at 128 BPM → 39 ± 2 ms (as M2); swung hits then land in their own slot.
+- **L2:** **A1s, new:** A1 with its off-16th hits delayed by a set offset (generator tests as §3.2). The offset is found within 2 ms. On A1 itself it is 0 and T3 is unchanged.
+- **L3, L4:** as the other signals.
+- **L5:** T3 and T3s on the tracks M2 names, with and without the offset.
+- **Mutation:** the offset applied to the even slots fails the 30 ms case; an estimate from the picked onsets fails the R3 test of §4.4.
+
+### 4.23 Deferred, not planned
+
+- **Chord-change score** (candidate 8; Goto-style spectral change per beat, about 0.2 KB). The evidence on dance music is weak: a chroma-only heuristic was 8 points worse on Ballroom (Durand 2017), and chroma systems do worse where bars are defined by rhythm (Böck & Davies 2020). It was only ever an input to the multi-cue vote (§4.21b), itself low priority. Real chroma and bass pitch (candidate 12) need a 4096-sample window, on the S3 only, and wait for 8 to show value. Offline harmonic-change seeds (§4.20) are a different use.
+- **Crash at phrase starts** (candidate 10). Evidence only from pop MIDI (a crash on a downbeat about 3× as likely to start a top-level phrase; Jiang 2022), with no audio or EDM measurement. It waits until phrase boundaries have truth (§4.20) and M1 has run, then is measured by its hit rate at those boundaries, and dropped if near chance.
+- **The S3 rhythm network and the offline teachers** (candidates 11–12, research §4.2–4.3). Owner answer 1: no new model training for now. Programmatic detection comes first, then a look at where NN assistance helps most. If it returns, CLAUDE.md's rule still applies (no beat-tracker output as training targets): a pattern-continuation target from the human or ADTOF drum labels avoids beat labels entirely (research §2.9).
+
 ## 5. How the systems interact
 
 ### 5.1 Target graph
@@ -521,10 +838,10 @@ What flows from each row to each column. "today" = exists now; "rep" = reported 
 | from ↓ / to → | Picker / bias | Supervisor (period) | Phase | Pattern fold | Section memory (S3) | Slot cache | Trust Q | LED gates |
 |---|---|---|---|---|---|---|---|---|
 | **Picked onsets** | — | ✗ (R3) | ✗ | ✗ | ✗ | ✗ | ✗ | today (pulse, hits) |
-| **Kick events (§4.4)** | ✗ (no new path) | rep: kick-period vote (S2) | rep: S5 | — | rep: counts | — | rep | — |
+| **Kick events (§4.4)** | ✗ (no new path) | rep: kick-period vote (S2) | rep: S5; the phase filter's observations (§4.17) | — | rep: counts | — | rep | — |
 | **ACF general estimate** | — | rep (S1 input); today it *is* the period | today | today | — | — | rep (S2 votes) | — |
 | **Supervisor lock** | — | — | 4c (replaces the raw decision) | 4c | rep: bins follow `L`; remap/reset on switch | 4b: reset on switch (fixes the decrease bug) | rep (`lockSupport`) | — |
-| **Pattern fold** | today (bias reads it) | — | today (accent) | — | — | today | rep (peakiness, reliability) | today (`plpPulse`) |
+| **Pattern fold** | today (bias reads it) | — | today (accent); rep: the phase filter's template (§4.17) | — | — | today | rep (peakiness, reliability) | today (`plpPulse`) |
 | **S5 synchrony** | — | — | 4f: phase correction weighting (if earned) | — | — | — | rep (`sync`) | — |
 | **S3 repetition** | 4d: shape by `p_b` | rep: re-open on collapse (L1) | — | — | — | — | rep (`repPred`, `repN`) | — |
 | **S4 novelty** | — | rep: re-open | — | — | rep: partial reset | 4b: consult | rep | — |
@@ -533,6 +850,14 @@ What flows from each row to each column. "today" = exists now; "rep" = reported 
 | **Trust Q** | 4d: bias scale / gate | — | — | — | — | 4b: save gate | — | 4a: replaces `rhythmStrength` |
 | **Verifier score** | ✗ until the owner approves | — | — | — | — | — | rep | — |
 | **`repS` (offline)** | ✗ never a tuning target (R7) | — | — | — | ✗ | — | ✗ | — |
+| **Tatum, the hat grid (§4.16)** | ✗ (no new path) | rep: `tatumOk` mark and the tatum vote (`agree_t`); 4x: candidates filtered by the tatum, if L5 earns it | — | — | — | — | rep | — |
+| **Phase filter (§4.17)** | — | — | rep: shadow phase `pfPhase`; 4f: replaces today's correction, if it wins L7 | — | — | — | rep (`pfVar`) | — |
+| **Multi-bar memory (§4.18)** | 4d: via `p_b`, as S3 | — | — | — | rep: 2× hypothesis beside 1× | — | rep (`rp2`) | — |
+| **Pumping score (§4.19)** | ✗ (no new path) | — | — | — | 4x: weight S3's evidence by `duck` | — | rep | — |
+| **Phrase position, breakdown/drop (§4.21)** | — | — | — | — | 4x: no reset on a fill in a phrase's last bar | 4b: recall at a drop | rep | — |
+| **Multi-cue bar vote (§4.21)** | — | — | rep: bar-phase vote; 4x: an observation in the phase filter | — | — | — | rep | — |
+| **Swing offset (§4.22)** | — | — | — | 4x: slot offsets | 4x: slot offsets | — | — | — |
+| **Section markers and seeds (offline, §4.20)** | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ (markers are L5 truth only; seeds are never truth) |
 
 ### 5.3 The pattern model as three memories (IDyOM's structure)
 
@@ -557,8 +882,13 @@ What flows from each row to each column. "today" = exists now; "rep" = reported 
 | **L5** trust → LEDs (4a) | Q → generators | Output only | Nothing reads the LEDs back | — |
 | **L6** novelty → reset | `repPred` drop → partial reset | Corrective | A sustained drop with events present; a partial reset | §4.9 A4/A5 |
 | **L7** phase weighting (4f) | S5 → phase correction → predicted positions → S5 | **Closed** | S5's events are un-biased, but its reference positions come from the phase it would correct: a wrong phase corrected toward the events is the intent, but the gain must be bounded and the loop gain measured (stability test in 4f's L7) | 4f's L7 |
+| **L8** phase-filter template (§4.17, 4f) | fold → template → filter phase → (in 4f) fold epochs → fold | Open while reported (the fold still folds at today's phase); **closed** in 4f | The template is bass flux, not picks; the variance floor bounds the gain; nothing reads `pfPhase` until L7 | §4.17 A7 step (settles within 4 cycles, overshoot ≤ 1 frame); L4; 4f's L7 |
+| **L9** tatum → period (§4.16) | high-band flux → tatum → mark and vote → period | Open | The tatum reads raw high-band flux, which depends on neither the period nor the picks | §4.16 L4; the R3 mutation |
+| **L10** bar vote → phase (§4.21b, in §4.17) | onsets placed by the phase → per-slot sums → bar-phase vote → phase | **Closed**, as L7 | Leaky sums over minutes; a bounded observation weight; reported only | §4.21b independence test; L7 |
+| **L11** phrase position → S3 resets (§4.21a) | breakdown/drop events → phrase counter → no S3 reset on a phrase-final fill | Open | The events come from kick presence, not from S3; at most one bar per phrase is spared | §4.21a L1; A5 |
+| **L12** pumping → S3 evidence (§4.19) | band levels after kick events → `duck` → S3 weights | Open | The band levels depend on neither S3 nor the picks | §4.19 L4; the R3 mutation |
 
-Forbidden edges, collected: picked onsets into any estimator (R3); stored evidence into any confidence (L3); `repS` as a tuning target (R7); agreement used as truth (R7); hats as a target (R2); the verifier into picking until the owner approves (R1).
+Forbidden edges, collected: picked onsets into any estimator (R3); stored evidence into any confidence (L3); `repS` as a tuning target (R7); agreement used as truth (R7); hats as a target (R2), also when their grid serves as period evidence (§4.16); section seeds or any teacher's output as truth (R2, §4.20, §4.23); the verifier into picking until the owner approves (R1).
 
 ## 6. How correctness is measured (on all complete reviews)
 
@@ -579,6 +909,32 @@ Truth is the human kicks and snares only.
 - **Low-quartile failure ratio ≥ 2** (Holzapfel's asymmetry).
 - **Pooled AUROC ≥ 0.7.** It is reported, but phase 1 showed that it mostly measures differences between tracks.
 - No fitting beyond monotone maps and thresholds, checked leave one track out.
+
+### Extensions for pattern prediction (2026-12-04; research §3)
+
+These are added beside the definitions above and change none of them. Each is a scorer extension (`confidence_study.py`), and no number from it is used before its L0 tests pass (§4.0's rule).
+
+| Extension | Definition | Why |
+|---|---|---|
+| **T3 at horizons 1, 2 and 4 cycles** | At each wrap, the kicks predicted for the cycle h cycles ahead (today's pattern, placed by today's period and phase, extrapolated from this wrap; no later wrap is used), scored as T3. h = 1 is T3 | MIREX Patterns for Prediction: accuracy falls with distance into the future (Janssen 2019). A pattern model that is right decays slowly; one merely locked to the last cycle does not |
+| **T3 at ±30 ms** beside ±50 ms | T3's matching at ±30 ms | Davies & Böck 2014: listener ratings correlate best at tighter tolerances than the defaults; ±50 ms hides phase loss |
+| **A probabilistic slot score** beside F | For predictors that give a hit probability per bin (S3's α/(α+β), the multi-bar memory of §4.18): the Brier score per bin of the predicted cycle, against whether a human kick falls in that bin. Reported with the base-rate predictor's Brier as the reference. Brier is bounded, so it needs no clipping (log-loss would) | A calibrated "maybe" should score better than a confident miss. The ±1-bin snap of §4.7 is not applied, so the score also carries timing: it sits beside T3, never instead of it |
+
+**L0 tests** (synthetic tracker output, as §4.0):
+- **Horizons:**
+  - a perfect tracker: 1 at every horizon;
+  - a two-bar pattern predicted by a copy of the last bar, on a bar cycle: horizons 2 and 4 score 1, horizon 1 below 1 (the value derived in the test);
+  - a period 4% long, offset search off: the score falls with the horizon as the drift passes ±50 ms (the values derived in the test from 4% of the cycle per cycle).
+- **±30 ms:**
+  - a constant 40 ms shift, offset search off: 1 at ±50 ms, 0 at ±30 ms;
+  - uniform jitter of ±40 ms: 1 at ±50 ms, 0.75 ± 0.03 at ±30 ms (the share within 30 ms).
+- **Brier:**
+  - a certain, correct predictor: 0;
+  - the base rate r everywhere: r(1 − r);
+  - 0.5 everywhere: 0.25;
+  - a confident, wrong predictor: 1;
+  - a bin hit 3 cycles in 4: p = 0.75 scores 0.1875, better than p = 1 (0.25).
+- **Mutation:** horizons that read the wrap of cycle k + h (look-ahead) fail the 4%-period case, since later wraps undo the drift; ±30 using ±50 fails the jitter case; Brier with the bins offset by one fails the certain-predictor case.
 
 ## 7. Phases
 
@@ -629,14 +985,26 @@ In order:
 
 ### Next, pattern first (2026-12-03)
 
-Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings. All reported only or offline until a phase 4 step is approved.
+Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, revised 2026-12-04 with the pattern-recognition research and the owner's answers. All reported only or offline until a phase 4 step is approved. Every item is built and tested at every layer that applies before anything is measured with it (R9).
 
-1. **Re-run every study on all complete reviews** (15 on 2026-12-03: trance-infected-vibes, afrobeat-feelgood-groove, techno-minimal-01 and techno-minimal-emotion joined; the studies take whatever is complete at run time), T3 as the headline.
-2. **D4: where pattern prediction is lost.** Oracle substitution, as D1: give the tracker the human period and phase (from `track_grid`) and score T3 (the pattern-content ceiling with today's evidence); give it the human pattern at its own period and phase (the timing loss). Phase 1 says timing dominates (T3 0.74 with the phase stable, 0.41 without); D4 measures it per track and says where to invest.
-3. **Snares in the pattern.** The snare score (snare stage D, reported only) gives the tracker snare evidence; then a snare section memory beside S3's kicks and T3s. Phase 0: snares repeat as much as kicks.
-4. **Phase stability (4f).** The overshoot after a kick displacement (A7) and the unstable-phase windows are pattern-prediction loss directly.
-5. **The period, judged by T3.** S1 and the kick + snare vote are kept or dropped by what they do to T3, not T1. On dubstep and dnb-energetic the question is whether the held period folds a predictable pattern.
-6. **Section memory that predicts** (S3's bins lose to the fold on 9 of 11 tracks because their evidence is bass events): better kick evidence (the verifier, `ONSET_VERIFIER_DESIGN_2026_12.md`) and 4b's slot-cache seeding.
+1. **Close the test gaps** (new, 2026-12-04). §9's tables carry "provisional: re-measure after the test gaps close" notes. Those gaps (the RhythmSignals units, firmware L2 and L3 against the independent references, and the scorer faults found on 2026-12-04) close first. It comes first because a measurement made with an untested tool is not a result (R9).
+2. **Re-run every study on all complete reviews** (was 1; 15 on 2026-12-03: trance-infected-vibes, afrobeat-feelgood-groove, techno-minimal-01 and techno-minimal-emotion joined; the studies take whatever is complete at run time), T3 as the headline.
+3. **D4: where pattern prediction is lost** (was 2). Oracle substitution, as D1: give the tracker the human period and phase (from `track_grid`) and score T3 (the pattern-content ceiling with today's evidence); give it the human pattern at its own period and phase (the timing loss). Phase 1 says timing dominates (T3 0.74 with the phase stable, 0.41 without); D4 measures it per track and says where to invest. First run 2026-12-04 (§9, provisional until the re-run): neither loss dominates overall, and it splits per track (timing on 4, pattern on 4, neither on 6). So its decision rule leaves items 6–8 in their order.
+4. **M1, M2 and M3: the label-only measurements** (new; §4.13–4.15). The first new measurements, each with its L0 tests first. M1 sits beside D4: D4 splits timing from content, and M1 splits the content ceiling into multi-bar and phrase parts. M1's phrase part waits for item 10. The §6 extensions (horizons, ±30 ms, Brier) get their L0 tests here, since M1 uses the horizons.
+5. **The hi-hat grid as period evidence** (new; §4.16; owner answer 4). Judged by T3 and T3s through the harness-only what-if, with T1 as the diagnostic.
+6. **Snares in the pattern** (was 3). The snare score (snare stage D, reported only) gives the tracker snare evidence; then a snare section memory beside S3's kicks and T3s. Phase 0: snares repeat as much as kicks.
+7. **Phase stability (4f)** (was 4). The overshoot after a kick displacement (A7) and the unstable-phase windows are pattern-prediction loss directly. Its design candidate is the pattern-template phase filter (§4.17), built as a shadow phase beside today's and scored on T2 and T3 before 4f is proposed.
+8. **The period, judged by T3** (was 5). S1 and the kick + snare vote are kept or dropped by what they do to T3, not T1. On dubstep and dnb-energetic the question is whether the held period folds a predictable pattern. Item 5's result feeds this one.
+9. **Section memory that predicts** (was 6; S3's bins lose to the fold on 9 of 11 tracks because their evidence is bass events): better kick evidence (the verifier, `ONSET_VERIFIER_DESIGN_2026_12.md`) and 4b's slot-cache seeding. Two new parts, each only if its measurement says so:
+   - the pumping score as kick evidence (§4.19), if M3 separates kicks from bass notes;
+   - the two-bar memory (§4.18), if M1 shows multi-bar gains. It depends on which cycle S3 follows (§4.7, §10).
+10. **Section truth** (new; §4.20; owner answer 3). Markers in the drum reviewer (blinky_time, being built now), then seed markers, then the owner's corrections on the 18 test tracks. It runs in parallel in blinky_time, and is a prerequisite for item 11 and for M1's phrase part.
+11. **Phrase position, multi-cue bar voting, breakdown and drop events** (new; §4.21; owner answer 2: low priority, after item 10).
+12. **Swing-aware slots** (new; §4.22), only if M2 finds a track above about 25 ms.
+
+Items 6–9 (were 3–6) keep their order among themselves. They move down only because new items go above them: the test gaps and the re-run as the owner's "test before measuring", and M1–M3 and the hat grid as the owner's ordering (2026-12-04).
+
+**Deferred, not planned** (§4.23): the S3 rhythm network and the offline teachers (owner answer 1), the chord-change score and the crash at phrase starts.
 
 ### Phase 4: influence, one owner-approved step at a time
 
@@ -649,7 +1017,7 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 | **4c** | S1 controls the period | Flips per minute, T1, T2, T3 | Needs phase 2's flipping and stably-wrong results |
 | **4d** | Pattern bias gated or scaled by Q (and, later, shaped by `p_b`), bounded, a strong onset overrides | T4 precision without recall loss | Moves earlier if D2 shows harm on low-T3 tracks |
 | **4e** | The verifier as a vote | Its design doc's gates | Only if its shadow numbers earn it |
-| **4f** | Phase correction weighted by S5 (a B-Keeper-style accuracy gate), with a bounded gain | T2, T3 | Closed loop L7: needs a stability test (a step displacement on A7 must settle without oscillation within 4 cycles) |
+| **4f** | Phase correction weighted by S5 (a B-Keeper-style accuracy gate), with a bounded gain | T2, T3 | Closed loop L7: needs a stability test (a step displacement on A7 must settle without oscillation within 4 cycles). Design candidate: the phase filter (§4.17), run beside today's phase first (loop L8) |
 | **4g** | Fold the accent at the fractional period (`plpPeriodF_`), not the integer one | The accent residual on synthetic tempos (§9, D3 follow-up) falls to within one frame at every tempo; T2, T3 on the reviews | A correctness bug in a proven path, confirmed at correlation 0.95: the cheapest real improvement phase 2 found |
 
 ## 8. Costs (nRF52840, the tighter chip)
@@ -666,6 +1034,25 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 | **Total** | **≈ 0.7 KB** (about 10 LEDs of the ~420 ceiling) | well under 0.1 ms per frame on average |
 
 The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothing on devices.
+
+**New candidates from the pattern-recognition research** (research §4.1; *derived* estimates, not measured):
+
+| Item | RAM | CPU |
+|---|---|---|
+| Hi-hat (tatum) grid (§4.16) | 0.3–0.6 KB (int16 history) | ≈ 17 multiply-adds per frame |
+| Phase filter (§4.17) | ≈ 0.1 KB | ≤ 16 Gaussian terms per frame, ≈ 12 µs |
+| Two-bar memory (§4.18) | +0.55 KB (S3's bins doubled), or 64 B (a 4 × 4 table) | as S3, per cycle |
+| Pumping score (§4.19) | ≈ 0.1 KB | O(1) per frame and per event |
+| Phrase position (§4.21a) | ≈ 16 B | O(1) per bar |
+| Multi-cue bar vote (§4.21b) | ≈ 0.2 KB | O(1) per frame |
+| Breakdown and drop events (§4.21c) | ≈ 16 B | O(1) per frame |
+| Swing offset (§4.22) | ≈ 16 B | O(1) per event |
+| Deferred (§4.23): chord-change score, crash | ≈ 0.2 KB, ≈ 16 B | — |
+
+**The nRF52840 budget:**
+- All ten candidates come to about 1.5–2 KB by the research's estimate. The rows above sum to about 1.0–1.8 KB, depending on the hat history and the two-bar form. Either way, building all of them goes over R6's 1 KB, and 1–2 KB is about 14–28 LEDs of the ~420 ceiling (71 B each).
+- The table's ≈ 0.7 KB is the design estimate for the signals above. The built `RhythmSignals` measures about 1.38 KB of state on the host (§7, phase 3).
+- **The owner's rule:** implement as many features as possible on both chips, and trim the nRF by measured impact. Each feature's measured gain (L5) against its measured cost on the nRF (L6) decides whether it stays there. Nothing is dropped from the nRF in advance, and trimming applies to the nRF only.
 
 ## 9. Results
 
@@ -1126,7 +1513,18 @@ Today's tracker predicts no snares, so there is no today or O-timing for them.
 3. **Q's final shape.** Decided by which signals earn a vote, not chosen in advance.
 4. **D1 answered it:** the period decision is the bottleneck, not the kick signal (§9). Phase 2 leads with S1 and S2, and S2 gains a kick-plus-snare-band vote.
 5. **`repS` after phase 3.** It stays an offline label-free consistency metric. `repPred` is the on-chip predictability of un-biased kick events. They share no inputs and are never tuned against each other.
-6. **Signals beyond kicks, snares and bass energy:** researched 2026-12-03 (`PATTERN_RECOGNITION_RESEARCH_2026_12.md`): ranked candidates (a phase filter with the fold as template, a tatum constraint on the period, multi-bar memory and phrase position), the label-only measurements M1–M3 that decide them, and its §7 owner questions.
+6. **Signals beyond kicks, snares and bass energy** (`PATTERN_RECOGNITION_RESEARCH_2026_12.md`, researched 2026-12-03). Its four owner questions are **answered** (2026-12-04, its §7):
+   - a teacher for an S3 rhythm network: **answered**, no new model training for now (§4.23);
+   - phrase-level prediction in scope: **answered**, useful, low priority, after section truth (§4.21);
+   - section boundaries on the reviewed tracks: **answered**, the owner's markers in the drum reviewer, with seeds to correct (§4.20);
+   - hats as period evidence: **answered**, yes, reported only, judged on the full system (§4.16).
+
+   Still open:
+   - **Can S3's held cycle be a bar** on the tracks with bar-long patterns? The claim in §4.7 is being checked there. It decides what the two-bar memory's "2×" means (§4.18) and whether phrase position can count bars (§4.21a).
+   - **Can M1 decide the phrase items** with so few phrase events per track (research §5)? If it can't, phrase position and the crash stay unbuilt rather than being built on thin evidence.
+   - **Which features stay on the nRF52840**, once each is measured (§8). The owner's rule: as many as possible, trimmed by measured impact.
+   - **The phase filter on the chip.** It is in the "Don't retry" family (§4.17), so porting it, even reported only, is an owner checkpoint after its offline L5.
+   - **When to look at NN assistance again** (owner answer 1: after programmatic detection). If a rhythm network returns, its targets must respect CLAUDE.md's rule against beat-tracker output (§4.23).
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
