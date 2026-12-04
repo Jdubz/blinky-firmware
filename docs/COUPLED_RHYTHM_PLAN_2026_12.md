@@ -1120,7 +1120,7 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 1. **Close the test gaps** (done 2026-12-04: #249–#253, #255, #256, #262, #272). The RhythmSignals units, firmware L2 and L3 against the independent references, and the scorer faults found on 2026-12-04. It came first because a measurement made with an untested tool is not a result (R9).
 2. **Re-run every study on all complete reviews** (done 2026-12-04, §9: 15 reviews, T3 as the headline). trance-infected-vibes, afrobeat-feelgood-groove, techno-minimal-01 and techno-minimal-emotion joined; the studies take whatever is complete at run time.
 3. **D4: where pattern prediction is lost** (was 2). Oracle substitution, as D1: give the tracker the human period and phase (from `track_grid`) and score T3 (the pattern-content ceiling with today's evidence); give it the human pattern at its own period and phase (the timing loss). Phase 1 says timing dominates (T3 0.74 with the phase stable, 0.41 without); D4 measures it per track and says where to invest. Done 2026-12-04, and confirmed unchanged by the re-run (§9): neither loss dominates overall, and it splits per track (timing on 4, pattern on 4, neither on 6). So its decision rule leaves items 6–8 in their order.
-4. **M1, M2 and M3: the label-only measurements** (new; §4.13–4.15). The first new measurements, each with its L0 tests first. M1 sits beside D4: D4 splits timing from content, and M1 splits the content ceiling into multi-bar and phrase parts. M1's phrase part waits for item 11. The §6 extensions (horizons, ±30 ms, Brier) get their L0 tests here, since M1 uses the horizons.
+4. **M1, M2 and M3: the label-only measurements** (done 2026-12-04, §9: #279, #281; M1's phrase part waits for item 11). The §6 extensions (horizons, ±30 ms, Brier) are built and tested with them. Their decision rules, applied as proposals for the owner (§9): the two-bar memory's rule is met (two tracks), the pumping index's is met on the pad band (12 of 14 tracks, but not on two of the three moving-bass tracks it was for), the swing slots' is not.
 5. **The hi-hat grid as period evidence** (new; §4.16; owner answer 4). Judged by T3 and T3s through the harness-only what-if, with T1 as the diagnostic.
 6. **Snares in the pattern** (was 3). The snare score (snare stage D, reported only) gives the tracker snare evidence; then a snare section memory beside S3's kicks and T3s. Phase 0: snares repeat as much as kicks.
 7. **Phase stability (4f)** (was 4). The overshoot after a kick displacement (A7) and the unstable-phase windows are pattern-prediction loss directly. Its design candidate is the pattern-template phase filter (§4.17), built as a shadow phase beside today's and scored on T2 and T3 before 4f is proposed.
@@ -1798,6 +1798,114 @@ Seven disagreements between the chip and the Python references, each decided onc
 | 7 | S3's silence clock runs on off-lock cycles | both (a design gap) | nothing visible; `repPred` moved with the lock instead (4a above) |
 
 The study's presence gate (§4.4) now compares integer frames, as on the chip. The kick- and high-event scores are unchanged at three decimals.
+
+### M1, M2, M3: the label-only measurements (2026-12-04)
+
+The tools and their tests: #279 and #281 (§4.13–4.15, "As built"). Each number below was run in `tracker-study.yml` on corpus main (`cd68691`), after its test gate passed with nothing skipped (647 tests for M1's run, 634 for M2's and M3's). 15 complete reviews. Full tables: the runs' `study` artifact. The decision rules are the plan's and are proposed, not final; the owner decides each.
+
+**What each number rests on:**
+- M1: its L0 known answers (synthetic labels: steady, A11, fills, moved and extra-bar markers, PS's table, causality, both phases of an every-other-bar hit), the L0 regression (P1's repPred equals phase 0's `repetition_labels` value within 0.01 on every review), and its mutants. Its horizons are its own per bar.
+- M2: its L0 known answers and mutants, and the end-to-end tests through `track_grid` with the swing check.
+- M3: its L0 known answers and mutants, its L2 on the harness (A12p pad AUROC ≥ 0.9, A12 within 0.5 ± 0.1), the kick events' own tests (§4.4), and blinky_scoring's lag search.
+
+**Two faults were found before these numbers, both fixed with a test first:**
+- M2 scored `track_grid`'s tempo at `track_grid`'s own origin while the alternatives got an origin search, so wrong tempos could win. The PR review found it on 4 reviews; the shipped version gives every tempo the same search.
+- M1's first run read predicted hits at p ≥ 0.5. A kick on every other bar then flipped with the parity of the bars seen, F near 0 or near 1 by which bar came first (dubstep: P1 0.04). That run is discarded; M1 now reads at 0.4 (#281).
+
+#### M1: the ceiling decomposition
+
+Kick F per bar (±50 ms, the labels' own clock), mean over the scored bars:
+
+| track | bars | P1 | P2 | P4 | PS | P2 − P1 | PS − P1 | repPred P1 / P2 |
+|---|---|---|---|---|---|---|---|---|
+| afrobeat-feelgood-groove | 68 | 0.875 | 0.874 | 0.867 | 0.875 | −0.002 | −0.001 | 0.665 / 0.629 |
+| amapiano-vibez | 69 | 0.888 | 0.838 | 0.743 | 0.886 | −0.051 | −0.002 | 0.651 / 0.597 |
+| dnb-energetic-breakbeat | 62 | 0.555 | 0.900 | 0.948 | 0.911 | **+0.345** | **+0.356** | 0.528 / 0.718 |
+| dnb-liquid-jungle | 52 | 0.978 | 0.978 | 0.978 | 0.978 | 0.000 | 0.000 | 0.841 / 0.725 |
+| dubstep-edm-halftime | 56 | 0.506 | 0.946 | 0.946 | 0.904 | **+0.441** | **+0.398** | 0.471 / 0.720 |
+| edm-trap-electro | 57 | 0.977 | 0.977 | 0.977 | 0.975 | 0.000 | −0.003 | 0.812 / 0.762 |
+| reggaeton-fuego-lento | 47 | 0.823 | 0.823 | 0.823 | 0.844 | 0.000 | +0.021 | 0.711 / 0.477 |
+| techno-deep-ambience | 53 | 0.932 | 0.932 | 0.932 | 0.932 | 0.000 | 0.000 | 0.871 / 0.773 |
+| techno-dub-groove | 45 | 0.872 | 0.895 | 0.867 | 0.860 | +0.023 | −0.012 | 0.731 / 0.681 |
+| techno-machine-drum | 51 | 0.861 | 0.869 | 0.817 | 0.879 | +0.008 | +0.018 | 0.726 / 0.682 |
+| techno-minimal-01 | 56 | 1.000 | 1.000 | 1.000 | 1.000 | 0.000 | 0.000 | 0.909 / 0.830 |
+| techno-minimal-emotion | 60 | 0.979 | 0.979 | 0.979 | 0.979 | 0.000 | 0.000 | 0.900 / 0.823 |
+| trance-goa-mantra | 53 | 0.962 | 0.962 | 0.960 | 0.962 | 0.000 | 0.000 | 0.860 / 0.777 |
+| trance-infected-vibes | 45 | 0.987 | 0.987 | 0.987 | 0.987 | 0.000 | 0.000 | 0.858 / 0.779 |
+| trance-party | 50 | 0.931 | 0.931 | 0.931 | 0.931 | 0.000 | 0.000 | 0.830 / 0.739 |
+| **mean** (grid fit ≥ 0.95) | | 0.879 | 0.933 | 0.924 | 0.933 | | | 0.761 / 0.731 |
+
+Snares, the same way: means P1 0.897, P2 0.906, P4 0.897, PS 0.895. P2 beats P1 by more than 0.05 only on techno-deep-ambience (+0.13, over 20 scored bars); PS on none.
+
+**What it says:**
+- **The labels predict the next bar's kicks at F 0.88 with one-bar memory.** Phase 0's 0.7 is repPred, which also counts the gaps; at ±50 ms on the hits the one-bar ceiling is higher. On 12 of 15 tracks it is above 0.85.
+- **The multi-bar gain is two tracks, and large there:** dnb-energetic-breakbeat and dubstep-edm-halftime. Both have kicks that repeat every two grid bars, so P1 holds them near p = 0.5 and predicts them in every bar (F ≈ 0.5). P2 and PS reach 0.90–0.95.
+- **Elsewhere a longer memory gains nothing and learns more slowly:** P2's repPred is below P1's on 13 of 15 tracks, and P2 costs 0.05 F on amapiano. P4 is never more than 0.05 above P2.
+- **PS matches P2 on the mean** (0.933 each), within 0.05 of it on every track.
+- **Horizons:** P1 decays with the horizon only on amapiano (0.88 → 0.81 at h = 4) and techno-machine (0.86 → 0.82). Elsewhere the labelled patterns are steady enough that a four-bar-old memory predicts as well as last bar's, and P2 is flat at every horizon.
+- **The phrase part is waiting:** no track has reviewed section markers yet. Nothing is scored.
+
+**What it decides (proposed): the two-bar memory (§4.18) is built.** P2 and PS beat P1 by more than 0.05 F on dnb-energetic-breakbeat and dubstep-edm-halftime, the tracks named. Points for the owner:
+- **Form (b), the pattern-sequence table, matches form (a) on the labels** (PS 0.933, P2 0.933) at 64 B against about 0.55 KB on the nRF52840 (§8). On cost, (b) is proposed.
+- **1× must stay the choice on most tracks** (P2's slower learning, amapiano). §4.18's per-section choice by `repPred` is therefore needed in either form.
+- **The gain was measured at the human grid's bar.** On the chip the held cycle is about a beat (§4.7), so it depends on item 9 (a bar-length cycle) as §4.18 says.
+
+#### M2: swing per track
+
+Kicks and snares together, at the nearest 16th of the human grid after the swing check:
+
+| track | off-16th hits | off − on (ms) | the medians at the 4 16ths of the beat (ms) |
+|---|---|---|---|
+| afrobeat-feelgood-groove | 93 | −0.9 | 0.0 / −2.5 / 0.3 / −0.5 |
+| amapiano-vibez | 156 | 0.2 | −0.1 / 0.4 / 0.1 / 0.0 |
+| dnb-energetic-breakbeat | 59 | 0.4 | −0.1 / 0.5 / 0.2 / 0.0 |
+| edm-trap-electro | 184 | 3.6 | −0.3 / −1.2 / −1.1 / 4.2 |
+| techno-dub-groove | 68 | 2.6 | −0.1 / − / −0.6 / 2.3 |
+| techno-machine-drum | 56 | 6.1 | −0.7 / 3.5 / 5.6 / 5.6 |
+| techno-minimal-emotion | 2 | 17.8 | −0.0 / 30.7 / − / 4.9 |
+| trance-party | 1 | −4.7 | 0.0 / − / − / −4.7 |
+| reggaeton-fuego-lento | 0 | − | −0.3 / − / 13.7 / − |
+| the other 6 | 0 | − | the on-16ths within ±2.7 ms |
+
+**What it decides: swing-aware slots (§4.22) are not built.** No track's off − on is above 25 ms with at least 20 off-16th hits; the largest with enough hits is 6.1 ms (techno-machine-drum), about a third of a frame. Seven of the reviewed tracks have no off-16th kick or snare at all. The one late "and" is reggaeton's (position 2 of its grid beat, +13.7 ms): 8th-note swing inside the on-16th control, under a frame and below the bar.
+- The garage track, where swing was most expected, has no complete review yet.
+- No on-16th median is more than a frame off (none flagged). The decision holds either way round the parity (every |off − on| is small).
+- **About `track_grid`:**
+  - Its origin was not on the beat phase holding the most hits on 5 tracks. On edm-trap-electro (3 16ths) and techno-dub-groove (1) it sat an odd number of 16ths off, which swaps the off- and on-16ths. On afrobeat, dubstep and reggaeton it sat an 8th off. M1's and D4's bar lines sit off the downbeat by the same amounts; their bars still repeat with the pattern.
+  - The corpus manifest's tempo for edm-trap-electro (240.7) disagrees with the grid's (139). It is not a 3/2 lock; the manifest's consensus tempo looks wrong there.
+
+#### M3: ducking after kicks against bass notes
+
+The dip after each un-biased kick-band event, K (a human kick within ±50 ms) against B (none), within-track AUROC (above 0.5: K dips more). Events with the next one within about 130 ms aren't scored.
+
+| track | K / B scored | pad AUROC (spread) | K / B median dip (dB) | low AUROC |
+|---|---|---|---|---|
+| afrobeat-feelgood-groove | 206 / 133 | 0.581 (0.032) | 0.5 / 0.0 | 0.391 |
+| amapiano-vibez | 256 / 275 | **0.445** (0.025) | 0.0 / 0.0 | 0.330 |
+| dnb-energetic-breakbeat | 126 / 95 | 0.817 (0.039) | 4.4 / 0.5 | 0.245 |
+| dnb-liquid-jungle | 46 / 93 | **0.406** (0.052) | 0.0 / 0.4 | 0.335 |
+| dubstep-edm-halftime | 86 / 48 | 0.767 (0.052) | 3.3 / 0.9 | 0.103 |
+| edm-trap-electro | 122 / 28 | 0.886 (0.061) | 3.6 / 0.0 | 0.379 |
+| reggaeton-fuego-lento | 65 / 111 | 0.639 (0.045) | 6.1 / 3.6 | 0.474 |
+| techno-deep-ambience | 192 / 19 | 0.819 (0.070) | 3.2 / 0.8 | 0.860 |
+| techno-dub-groove | 166 / 23 | 0.528 (0.064) | 1.2 / 1.1 | 0.487 |
+| techno-machine-drum | 218 / 7 | 0.712 (0.111) | 0.6 / 0.0 | 0.232 |
+| techno-minimal-01 | 218 / 176 | 0.751 (0.029) | 2.7 / 0.0 | 0.401 |
+| techno-minimal-emotion | 145 / 152 | 0.788 (0.034) | 2.3 / 0.0 | 0.555 |
+| trance-goa-mantra | 183 / 75 | 0.633 (0.040) | 2.8 / 0.4 | 0.137 |
+| trance-infected-vibes | 150 / 35 | 0.678 (0.054) | 1.5 / 0.0 | 0.433 |
+| trance-party | 174 / 22 | 0.686 (0.065) | 2.3 / 0.6 | 0.502 |
+
+**What it says:**
+- **Pad band:** K dips more than B on 12 of the 14 tracks with at least 10 events of each class (techno-machine-drum has 7 B). Pooled AUROC 0.648.
+- **Low band:** 3 of 14, pooled 0.401. The kick's own energy fills the low band after a kick, so the bass's duck can't be seen there, as §4.15 expected.
+- **The strongest separations are on four-on-the-floor tracks with few B events** (trap, techno-deep, techno-minimal), where the kick events are already precise.
+- **On the three moving-bass tracks M3 was for, it is mixed:** reggaeton 0.64 (K 6.1 dB against B 3.6), amapiano 0.45 and dnb-liquid 0.41 (B dips more).
+- **Within the spread:** techno-dub-groove (0.53) is within one spread of 0.5.
+
+**What it decides (proposed): the rule for the pumping index (§4.19) is met on the pad band** (12 of 14 against the two-thirds asked), so §4.19 would be built, reported only, on the pad band.
+- **The owner may prefer to hold it.** Its own deciding measurement (§4.19 L5: kick-event precision on reggaeton, dnb-liquid and amapiano with events ranked by `duck`) is the use that matters, and on two of those three tracks B events dip more than K. Only reggaeton looks likely to gain.
+- **A caveat on reading the table:** B events are mostly bass-note onsets, which raise the level after them. On A12 (no sidechain) the measure reads 0.5 ± 0.1 (L2), but real bass lines differ, so a small AUROC above 0.5 is weak evidence of pumping.
 
 ## 10. Open questions
 
