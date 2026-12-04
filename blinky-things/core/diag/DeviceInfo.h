@@ -326,6 +326,17 @@ public:
         // draining the output ring (#23); must stay 0 with a reading host.
         out.print(F(",\"streamDropped\":"));
         out.print(SerialOut::instance().streamLinesDropped());
+        // Writes (command replies, logs: stream lines never wait) that blocked for ring room since
+        // boot, the longest wait (ms), the ring's high water (bytes of 8192), and stalls (a wait
+        // that hit STALL_MS and dropped): a wait on the loop task delays its next render.
+        out.print(F(",\"serialWaits\":"));
+        out.print(SerialOut::instance().waits());
+        out.print(F(",\"serialWaitMaxMs\":"));
+        out.print(SerialOut::instance().waitMaxMs());
+        out.print(F(",\"serialHighWater\":"));
+        out.print(SerialOut::instance().highWater());
+        out.print(F(",\"serialStalls\":"));
+        out.print(SerialOut::instance().stalls());
 #endif
         // Hardware reset reason of this boot (nRF52 RESETREAS bits: 0x1 pin,
         // 0x2 watchdog, 0x4 soft reset, 0x8 CPU lockup; 0 = power-on). The
