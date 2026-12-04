@@ -168,6 +168,7 @@ def replay(run: X.Run, sig: Path, dump_path: Path | None) -> dict:
     out = {"cycles": 0, "scored_fw": 0, "scored_ref": 0, "field_mismatch": [], "pred_mismatch": [],
            "inexact_cycles": 0, "chosen_table": 0, "max_stored": 0, "dumps": 0, "log": rp.log}
     ci = 0
+    diverged, life = False, None   # sticky per table lifetime (a reset makes a new BarSequence): see the parity test
     for i, ((kind, ins, o), fw) in enumerate(zip(run.trace, fields, strict=True)):
         if kind == "F":
             if o[X.O_KICKS] > pk:
@@ -181,7 +182,11 @@ def replay(run: X.Run, sig: Path, dump_path: Path | None) -> dict:
             out["cycles"] += 1
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks)
         prev = (frame, back, period, o[X.O_L])
-        exact = all(X._q8_exact(_as_rep(a, b)) for a, b in _counts(rp)) and (rp.rep is None or X._q8_exact(rp.rep))
+        if rp.table is not None and id(rp.table.bs) != life:
+            life, diverged = id(rp.table.bs), False
+        diverged = diverged or not (all(X._q8_exact(_as_rep(a, b)) for a, b in _counts(rp))
+                                    and (rp.rep is None or X._q8_exact(rp.rep)))
+        exact = not diverged
         out["inexact_cycles"] += not exact
         tol = 1e-4 if exact else Q8_TOL
         ref = rp.fields()
@@ -279,8 +284,8 @@ class _patch(X._patch):
 
 def mutant_failures(run: X.Run, sig: Path, dump_path: Path | None, name: str) -> list[str]:
     import ceiling_study as CS
-    if name == "sim_new_0.7":
-        with _patch(CS.BarSequence.__init__, "__defaults__", (CS.PS_CLUSTERS, 0.7)):
+    if name == "sim_new_0.95":
+        with _patch(CS.BarSequence.__init__, "__defaults__", (CS.PS_CLUSTERS, 0.95)):
             return failures(replay(run, sig, dump_path))
     if name == "peak_min_0.5":
         with _patch(CS, "PEAK_MIN", 0.5):
@@ -295,7 +300,8 @@ def mutant_failures(run: X.Run, sig: Path, dump_path: Path | None, name: str) ->
 
 
 MUTANTS = {
-    "sim_new_0.7": "a cycle founds a new pattern below F 0.7, not M1's 0.8",
+    "sim_new_0.95": "a cycle founds a new pattern below F 0.95, not M1's 0.8 (0.7 changed nothing on A1-A13; the "
+                    "driver parity test catches it)",
     "peak_min_0.5": "a stored pattern's hits read at p >= 0.5, not M1's 0.4",
     "no_snap": "no +-1-bin snap before learning (S3's and BarSequence's)",
     "chain_kept_off_lock": "a cycle off the lock doesn't break the chain",

@@ -49,7 +49,9 @@ def run_driver(cmds: list[str]) -> list[str]:
 
 def exact(t: R.TableRef) -> bool:
     """Every count a multiple of 1/256 (the chip's Q8 is then exact: it truncates only where the reference's halving
-    leaves a finer fraction). rtol 0: allclose's default relative tolerance hid half a Q8 step on counts near 200."""
+    leaves a finer fraction). rtol 0: allclose's default relative tolerance hid half a Q8 step on counts near 200.
+    The callers keep it sticky until a reset: once the chip has truncated, its halvings can fall a cycle apart from the
+    reference's, and the reference can come back to a multiple of 1/256 while the two still differ."""
     def q8(x):
         x = np.asarray(x, float) * 256
         return bool(np.all(np.abs(x - np.round(x)) < 1e-6))
@@ -64,11 +66,13 @@ class Stream:
         self.t = R.TableRef(nb, cycle_s(nb))
         self.cmds: list[str] = []
         self.want: list = []        # per command: None ("ok"), ("pred", array|None, exact), ("score", x), ("learn", tuple)
+        self.diverged = False       # the chip's Q8 has truncated since the last reset: sticky (see exact)
         self.cmds.append(f"R {nb}")
         self.want.append(None)
 
     def reset(self, nb: int) -> None:
         self.nb = nb
+        self.diverged = False
         self.t.reset(nb, self.t.bs.bar_s)   # a remap can leave a bin count n_bins doesn't give (88 / 4 = 22)
         self.cmds.append(f"R {nb}")
         self.want.append(None)
@@ -88,7 +92,8 @@ class Stream:
         self.want.append(None)
 
     def cycle(self, hits: np.ndarray, r: float) -> None:
-        ex = exact(self.t)
+        self.diverged = self.diverged or not exact(self.t)
+        ex = not self.diverged
         for h in R.HORIZONS:
             self.cmds.append(f"P {h} {self.nb}")
             self.want.append(("pred", self.t.predict(h), ex))
