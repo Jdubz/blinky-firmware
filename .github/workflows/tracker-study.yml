@@ -52,20 +52,20 @@ jobs:
           blinky-things/types/BlinkyAssert.cpp -o build/tracker_harness
 
     # The test gate (coupled-rhythm plan R9: a measurement made with an untested tool is not a result). Before any
-    # study runs: the whole tests/tracker suite with the harness, on the corpus the study reads, and the tracker's
-    # C++ unit tests as PR validation runs them. Any failure fails the job and no study runs. So does any skip, with
-    # one exception: on the corpus pin (the studies not switched to main above), the track_grid tests skip because
-    # the pin predates blinky_scoring.adtof_refine; that skip, and only it, is allowed there. On corpus main nothing
-    # may skip.
-    - name: Test gate (tests/tracker with the harness, tracker C++ units)
+    # study runs: the whole tests/tracker suite with the harness and the tracker's C++ unit tests as PR validation
+    # runs them. The suite always runs on corpus main (the reviews, adtof_refine and every reviewed-track test need
+    # it), then the corpus goes back to what this study reads. Any failure or any skip fails the job and no study
+    # runs.
+    - name: Test gate (tests/tracker with the harness on corpus main, tracker C++ units)
       shell: bash
       run: |
+        study_corpus=$(git -C corpus rev-parse HEAD)
+        git -C corpus fetch --depth 1 origin main
+        git -C corpus checkout --detach FETCH_HEAD
+        git -C corpus log --oneline -1
         TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker | tee pytest.txt
-        skips=$(grep '^SKIPPED' pytest.txt || true)
-        if [ ! -f corpus/blinky_scoring/adtof_refine.py ]; then
-          skips=$(printf '%s\n' "$skips" | grep -v 'blinky_scoring.adtof_refine is absent' || true)
-        fi
-        if [ -n "$skips" ]; then printf '%s\n' "$skips"; echo "::error::tests skipped in the study's test gate"; exit 1; fi
+        if grep -q '^SKIPPED' pytest.txt; then grep '^SKIPPED' pytest.txt; echo "::error::tests skipped in the study's test gate"; exit 1; fi
+        git -C corpus checkout --detach "$study_corpus"
         UB="-fsanitize=undefined,float-cast-overflow,float-divide-by-zero -fno-sanitize-recover=all"
         # one command per line: under bash -e a failure inside `a && b` that isn't the last command doesn't stop
         g++ -std=c++17 -Wall -Wextra -Werror -O1 -g $UB -Iblinky-things tests/unit/test_sliding_acf.cpp -o build/test_sliding_acf

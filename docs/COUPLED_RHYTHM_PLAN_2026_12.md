@@ -476,14 +476,14 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 - **L0, the windows:** in a 20 s breakdown where the tracker keeps predicting, every variant is averaged over the windows holding kicks, and today there is above its all-window mean.
 - **L0, same content, same score:** when the fold's evidence is exactly the human kicks, O-timing and both score alike on the same cycles, even where the pattern doesn't fit the cycle (half-time kicks in beat-long cycles: F 2/5 for both).
 - **L0, the scorer path:** `analyze()`'s today equals `confidence_study`'s T3 on harness-style rows with a 30 ms lag, and a wrong today makes it raise; the lag-error test above.
-- **L0, the human grid:** `track_grid` recovers the synthetic beat within 0.1% and its origin on a beat within 5 ms on A1, A5, A6 and A10. It needs `blinky_scoring.adtof_refine`, which the corpus pin predates, so in PR validation it is skipped while that module is absent (a `skipif` on the module, so it runs once the pin moves). `tracker-study.yml` runs it on corpus main, where it must pass.
+- **L0, the human grid:** `track_grid` recovers the synthetic beat within 0.1% and its origin on a beat within 5 ms on A1, A5, A6 and A10. It needs `blinky_scoring.adtof_refine`, which the corpus pin predates, so in PR validation it is skipped while that module is absent (a `skipif` on the module, so it runs once the pin moves). `tracker-study.yml`'s test gate runs it on corpus main, where nothing may skip.
 - **L2, the harness on synthetic audio:**
   - A1: both and both-bar > 0.95, O-timing > 0.9, refold within 0.05 of today;
   - A1: the emulated fold's main peak within 1.5 frames of the dumped pattern's in ≥ 90% of cycles after warm-up;
   - A5 (breakbeat with a fill every 8 bars) and A6 (half-time): both-bar at the derived ceilings (A5 kicks 44/46, snares 32/39; A6 1 and 1) within 0.04;
   - A7 (kicks 40 ms late for 16 bars): both-bar > 0.9, O-timing ≥ today − 0.02.
 - **Mutation (§3.3), kept as parametrized must-fail cases:** the cycles left on the harness clock (latency dropped); a pattern oracle that predicts each cycle from its own hits (peeking); an off-by-one slot index; the offset search disabled under a 60 ms lag error; the first run's absolute reading of the human pattern (it fails the same-content check); learning overlapping cycles (it fails the causality check); training only on the scored hits (it misses the first scored bar).
-- **The test gate:** every `tracker-study.yml` run first runs the whole `tests/tracker` suite with the harness, on the corpus it measures, and the tracker's C++ unit tests. Any failure fails the job before a study runs, and so does any skip. The one exception: studies that read the corpus pin may skip the `track_grid` tests (the pin predates the module). `pattern_loss` reads corpus main, where nothing may skip.
+- **The test gate:** every `tracker-study.yml` run first runs the whole `tests/tracker` suite with the harness, always on corpus main (then the corpus goes back to what the study reads), and the tracker's C++ unit tests. Any failure or skip fails the job before a study runs.
 - **L5:** per track: T1, today, refold, O-timing, O-pattern, both, the bar variants, the gains and the dominant loss; snares; the tracker's multiples and the offsets.
 
 ## 5. How the systems interact

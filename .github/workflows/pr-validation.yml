@@ -480,7 +480,7 @@ jobs:
       run: python -m pytest -q tests/tracker/test_rhythm_ref.py tests/tracker/test_phase2_study.py tests/tracker/test_trust.py tests/tracker/test_no_nan_tests.py
 
     # Its track_grid test is skipped while the corpus pin predates blinky_scoring.adtof_refine (skipif on the module);
-    # tracker-study.yml runs the whole file on corpus main, skips refused, before the D4 study measures anything.
+    # tracker-study.yml's test gate runs the whole suite on corpus main, skips refused, before any study measures.
     - name: D4 pattern-loss oracles, known-answer and mutation tests (plan 4.12)
       run: python -m pytest -q -rs tests/tracker/test_pattern_loss_study.py
 
