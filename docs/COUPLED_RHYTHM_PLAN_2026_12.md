@@ -824,8 +824,8 @@ It was shown in simulations only, with no fit to data. It is unimodal, its templ
 ### 4.20 Section truth (owner answer 3; prerequisite for the structure items)
 
 **Why:** phrase and structure signals have no truth today: novelty fired twice in 11 labelled tracks (§9). The owner's order (2026-12-04):
-1. Section markers in the drum reviewer, in blinky_time's labels-service: per-track section start markers, with optional types (intro, build, drop, breakdown, outro, other) and a `sections_reviewed` flag. Being built now.
-2. Automatic seed markers from the kick and snare labels and from harmonic changes. Seeds, never truth.
+1. Section markers in the drum reviewer, in blinky_time's labels-service: per-track section start markers, with optional types (intro, build, drop, breakdown, outro, other) and a `sections_reviewed` flag. Done (blinky_time#565).
+2. Automatic seed markers from the kick and snare labels and from harmonic changes. Seeds, never truth. Done (blinky-corpus#56, blinky_time#567): the seeds are `edm/section_seeds/<stem>.json` in the corpus (`scripts/section_seeds.py`, rules in `blinky_scoring/section_seeds.py`), drawn hollow in the reviewer for the owner to use, move, retype or ignore; the studies' reader is `blinky_scoring.sections.load_reviewed_sections`, with the L0 and mutation tests below in the corpus.
 3. The owner corrects them on the 18 test tracks.
 
 Nothing structural (M1's phrase part, §4.21, S4's truth) is measured before step 3 on a track.
@@ -1105,7 +1105,7 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 10. **Section memory that predicts** (was 6; S3's bins lose to the fold on 12 of 15 tracks because their evidence is bass events): better kick evidence (the verifier, `ONSET_VERIFIER_DESIGN_2026_12.md`) and 4b's slot-cache seeding. Two new parts, each only if its measurement says so:
    - the pumping score as kick evidence (§4.19), if M3 separates kicks from bass notes;
    - the two-bar memory (§4.18), if M1 shows multi-bar gains. It depends on which cycle S3 follows (§4.7, §10, item 9).
-11. **Section truth** (new; §4.20; owner answer 3). Markers in the drum reviewer (blinky_time, being built now), then seed markers, then the owner's corrections on the 18 test tracks. It runs in parallel in blinky_time, and is a prerequisite for item 12 and for M1's phrase part.
+11. **Section truth** (new; §4.20; owner answer 3). Markers in the drum reviewer and seed markers (both done), then the owner's corrections on the 18 test tracks. It runs in parallel in blinky_time, and is a prerequisite for item 12 and for M1's phrase part.
 12. **Phrase position, multi-cue bar voting, breakdown and drop events** (new; §4.21; owner answer 2: low priority, after item 11).
 13. **Swing-aware slots** (new; §4.22), only if M2 finds a track above about 25 ms.
 
