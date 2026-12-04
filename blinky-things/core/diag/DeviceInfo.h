@@ -234,6 +234,22 @@ public:
         out.print(PresentStats::hz());
         out.print(F(",\"framesLate\":"));
         out.print(PresentStats::framesLate());
+        // Why (diagnostics): per kind since boot, in PresentStats::Late order [render held off,
+        // prepare late, skipped, not staged, wire busy, armed too late], and the render timing at
+        // the last late slot (lastLateWhy -1: none yet).
+        out.print(F(",\"framesLateBy\":["));
+        for (uint8_t k = 0; k < PresentStats::kLateKinds; k++) {
+            if (k) out.print(',');
+            out.print(PresentStats::lateBy(k));
+        }
+        out.print(F("],\"lastLateWhy\":"));
+        out.print(PresentStats::lastLateWhy() == 0xFF ? -1 : static_cast<int>(PresentStats::lastLateWhy()));
+        out.print(F(",\"lastLateRenderUs\":"));
+        out.print(PresentStats::lastLateRenderUs());
+        out.print(F(",\"lastLateRenderPeakUs\":"));
+        out.print(PresentStats::lastLateRenderPeakUs());
+        out.print(F(",\"lastLateLeadUs\":"));
+        out.print(PresentStats::lastLateLeadUs());
         out.print(F(",\"presentIntervalUs\":"));
         out.print(PresentStats::intervalUs());
         out.print(F(",\"presentErrMaxUs\":"));
