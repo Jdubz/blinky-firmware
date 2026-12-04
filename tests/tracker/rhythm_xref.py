@@ -691,7 +691,7 @@ def summary(x: dict) -> dict:
     s1r, src = x["s1_reference_rules"], x["s2_sources"]["sources"]
     return {
         "kick_events": x["kick_exact"]["fw"], "high_events": x["high_exact"]["fw"],
-        "event_ties": len(x["kick_exact"]["diffs"]) + len(x["high_exact"]["diffs"]),
+        "event_diffs": len(x["kick_exact"]["diffs"]) + len(x["high_exact"]["diffs"]),
         "s1_switches": x["s1"]["switches_fw"],
         "s1_ref_rules_lock_diff": len(s1r["lock_mismatch"]) + len(s1r["locked_mismatch"]),
         "s1_ref_rules_switches": s1r["switches_ref"],
