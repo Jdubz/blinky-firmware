@@ -330,6 +330,8 @@ def _same(a: float, b: float, tol: float = 1e-6) -> bool:
 
 
 SRC_TIE = 2e-5   # the chip's r (float, from Q24 integer ACF tables) vs the study's (double, from the float snapshot)
+# On top of it, per decision and source, the study's src*_rtol: the bound Q24 quantization puts on the chip's r
+# (tracker_harness.cpp: 2^-23 (1 + |r|) sum|x| / C[0]), which reaches 1e-4 on a quiet source (synthetic A8).
 
 
 def source_votes_vs_study(run: Run) -> dict:
@@ -338,10 +340,11 @@ def source_votes_vs_study(run: Run) -> dict:
     lag is the lag in 20-80 frames (every lag) where its normalized autocorrelation is largest, a vote above 0.05.
 
     Asserted (failures): at every decision, per source, the same vote/no-vote, the same lag and the chip's value within
-    SRC_TIE of the study's. The two compute in different precisions, so where two lags' values are equal within
-    SRC_TIE either may be the largest, and a value within SRC_TIE of the 0.05 floor may vote on one side only: such a
-    decision is a precision tie (counted, listed), recognised from the study's own values: the chip's lag is the
-    study's runner-up (src*_lag2) and the two values are within SRC_TIE, or a value sits within SRC_TIE of 0.05.
+    tol of the study's, tol = SRC_TIE + the study's src*_rtol (the bound the chip's Q24 samples put on its value). The
+    two compute in different precisions, so where two lags' values are equal within tol either may be the largest,
+    and a value within tol of the 0.05 floor may vote on one side only: such a decision is a precision tie (counted,
+    listed), recognised from the study's own values: the chip's lag is the study's runner-up (src*_lag2) and the two
+    values are within 2 tol, or a value sits within tol of 0.05.
     Until 2026-12-04 the chip voted pass 1's strongest local maximum on its 2-lag grid instead (techno-minimal-01's
     source 0: a 1.5-beat lag on every decision)."""
     d_rows = [ins for k, ins, _ in run.trace if k == "D"]
@@ -357,6 +360,7 @@ def source_votes_vs_study(run: Run) -> dict:
             fw_lag, fw_r = int(ins[2 + s]), float(ins[5 + s])
             st_lag, st_r = int(a[f"src{s}_lag"]), float(a[f"src{s}_r"])
             st_lag2, st_r2 = int(a[f"src{s}_lag2"]), float(a[f"src{s}_r2"])
+            tol = SRC_TIE + float(a[f"src{s}_rtol"])
             grid = int(a[f"src{s}_lag_grid"])      # the pre-2026-12-04 chip's rule, for the record
             if grid and st_r > 0.05:
                 grid_both += 1
@@ -379,15 +383,15 @@ def source_votes_vs_study(run: Run) -> dict:
                 only_study += 1
             if fw is None and st is None:
                 continue                                   # neither votes
-            close = abs(fw_r - st_r) <= SRC_TIE
+            close = abs(fw_r - st_r) <= tol
             if fw and st and fw == st and close:
                 continue                                   # the same vote
-            rec = (i, s, fw_lag, round(fw_r, 7), st_lag, round(st_r, 7))
+            rec = (i, s, fw_lag, round(fw_r, 7), st_lag, round(st_r, 7), f"tol {tol:.2g}")
             if fw and st:
                 # another lag: the study's runner-up, equal to its best within precision (and the chip's value too)
-                tie = fw != st and fw == st_lag2 and abs(st_r - st_r2) <= SRC_TIE and close
+                tie = fw != st and fw == st_lag2 and abs(st_r - st_r2) <= 2 * tol and close
             else:
-                tie = abs(fw_r - 0.05) <= SRC_TIE or abs(st_r - 0.05) <= SRC_TIE   # one side under the floor
+                tie = abs(fw_r - 0.05) <= tol or abs(st_r - 0.05) <= tol   # one side under the floor
             (out["precision_ties"] if tie else out["mismatch"]).append(rec)
         top = sorted(ratios.items(), key=lambda kv: -kv[1])[:4]
         out["sources"].append({"both": both, "same_family": fam / both if both else float("nan"),

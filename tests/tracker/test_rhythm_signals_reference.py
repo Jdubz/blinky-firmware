@@ -110,7 +110,8 @@ def test_source_vote_is_the_best_beat_lag(name, tmp_path):
             continue
         lag, r = RR.best_beat_lag(x)
         assert (int(a["src0_lag"]), float(a["src0_r"])) == (lag, pytest.approx(r, abs=1e-6)), (int(a["snap_frame"]), lag, r)
-        if r > 0.05 + X.SRC_TIE:
-            assert int(ins[2]) == lag and abs(ins[5] - r) <= X.SRC_TIE, (int(a["snap_frame"]), ins[2], ins[5], lag, r)
+        tol = X.SRC_TIE + float(a["src0_rtol"])
+        if r > 0.05 + tol and r - float(a["src0_r2"]) > 2 * tol:   # a clear vote (not a precision tie)
+            assert int(ins[2]) == lag and abs(ins[5] - r) <= tol, (int(a["snap_frame"]), ins[2], ins[5], lag, r, tol)
         checked += 1
     assert checked > 100

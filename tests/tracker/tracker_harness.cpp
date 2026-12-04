@@ -214,13 +214,20 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
     // src*_lag_grid: the pre-2026-12-04 chip's vote, for the record (rhythm_xref reports how often it left the
     // definition's family): pass 1's strongest local maximum on its 2-lag grid (lags 20..min(82, n/2 - 1), counts of
     // at least 160, a peak above 0.05), parabolically refined.
+    // src*_rtol: how far the firmware's value may sit from this one. The firmware's ACF tables hold the samples in
+    // Q24 (SlidingAcf.h: |error| <= 2^-24 each), so its C[l] is within 2^-24 (sum|x_i| + sum|x_i+l|) <= 2^-23 sum|x| of
+    // the exact one, and r = C[l] / C[0] within 2^-23 (1 + |r|) sum|x| / C[0], plus float rounding (1e-6). On a quiet
+    // source (synthetic A8's hats at the device level) that is 1e-4 and more.
     int lag2[3] = {0, 0, 0}, lagGrid[3] = {0, 0, 0};
-    double r2[3] = {0.0, 0.0, 0.0};
+    double r2[3] = {0.0, 0.0, 0.0}, rtol[3] = {0.0, 0.0, 0.0};
     for (int src = 0; src < 3; src++) {
         const float* x = t.sources[src];
         const int n = t.counts[src];
-        double e0 = 0.0;
-        for (int i = 0; i < n; i++) e0 += static_cast<double>(x[i]) * x[i];
+        double e0 = 0.0, sabs = 0.0;
+        for (int i = 0; i < n; i++) {
+            e0 += static_cast<double>(x[i]) * x[i];
+            sabs += std::fabs(static_cast<double>(x[i]));
+        }
         int bestLag = 0;
         double best = 0.0;
         double acf[83] = {0.0};
@@ -241,6 +248,7 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
             }
         }
         std::fprintf(out, ",%d,%.9g", bestLag, best);
+        rtol[src] = e0 >= 1e-10 ? std::ldexp(1.0, -23) * (1.0 + std::fabs(best)) * sabs / e0 + 1e-6 : 0.0;
         const int scanEnd = n / 2 - 1 < 82 ? n / 2 - 1 : 82;
         double gridBest = 0.0, prev = 0.0, prevPrev = 0.0;
         for (int lag = 20; n >= 160 && e0 >= 1e-10 && lag <= scanEnd; lag += 2) {
@@ -265,6 +273,7 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
     }
     for (int src = 0; src < 3; src++) std::fprintf(out, ",%d,%.9g", lag2[src], r2[src]);
     for (int src = 0; src < 3; src++) std::fprintf(out, ",%d", lagGrid[src]);
+    for (int src = 0; src < 3; src++) std::fprintf(out, ",%.3g", rtol[src]);
     std::fputc('\n', out);
 }
 }  // namespace AcfTraceDump
@@ -482,7 +491,7 @@ int main(int rawArgc, char** rawArgv) {
                      "new_mult,ref_mult,new_src,ref_src,new_period_f,ref_period_f,new_accent,ref_accent,"
                      "new_phase,ref_phase,new_strength,ref_strength,src0_lag,src0_r,src1_lag,src1_r,src2_lag,src2_r,"
                      "src0_lag2,src0_r2,src1_lag2,src1_r2,src2_lag2,src2_r2,"
-                     "src0_lag_grid,src1_lag_grid,src2_lag_grid\n");
+                     "src0_lag_grid,src1_lag_grid,src2_lag_grid,src0_rtol,src1_rtol,src2_rtol\n");
         AcfTraceDump::tracker = &tracker;
         tracker.setAcfTraceHook(AcfTraceDump::hook, nullptr);
     }

@@ -390,8 +390,9 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - the ring edge: 97 events in 494 frames vote 7 from the newest 96 and 9 from all 97; the unbounded and 32-event variants fail;
   - each on the reference, the mirror and the chip.
 - **L3:** per-source best lags and `agree` identical to the reference on the 11 tracks. Since 2026-12-04 this is asserted on every scenario and corpus track (`rhythm_xref.source_votes_vs_study`, every decision, every source):
-  - **What must match:** the same vote or no vote, the same lag, and values within 2e-5.
-  - **Precision ties:** the chip computes in float from integer ACF tables, the study in double from the float snapshot. Two lags equal within 2e-5 are a precision tie, recognised from the study's own runner-up (`src*_lag2`), and so is a value within 2e-5 of the 0.05 floor. These are counted and listed. They are not boundary ties: the definition has none left.
+  - **What must match:** the same vote or no vote, the same lag, and values within tol.
+  - **tol** = 2e-5 + the bound the chip's Q24 samples put on its value, 2⁻²³ (1 + |r|) Σ|x| / C[0]. The harness prints it per source (`src*_rtol`). It reaches 1e-4 and more on a quiet source: synthetic A8's hats at the device level differed by 2e-4 at the same lag.
+  - **Precision ties:** two lags equal within 2 tol are a precision tie, recognised from the study's own runner-up (`src*_lag2`), and so is a value within tol of the 0.05 floor. These are counted and listed. They are not boundary ties: the definition has none left.
   - `agree` is exact: integer-frame votes and the cross-multiplied family test leave nothing for the two precisions to decide.
   - On A1, A6, A12 and A13, source 0's snapshot gives `best_beat_lag`, and the study and the chip both equal it.
 - **Mutation:** counting ×2 as disagreement fails the family test (`FAMILY` = (1,)); agreement without the music gate fails the no-events test. Since 2026-12-04, source votes snapped to pass 1's even grid fail the source-vote parity (`s2_src_even_lags`).
