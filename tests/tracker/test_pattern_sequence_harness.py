@@ -193,9 +193,9 @@ def test_a1_chooses_1x_on_every_cycle(tmp_path_factory):
 
 def test_a4_restarts_the_section_at_the_change(tmp_path_factory):
     """A4: four-on-the-floor, then breakbeat at the same tempo from 30 s. The change is a new section for both
-    hypotheses: within 8 cycles of it S3 sees a novelty event or a reset (the choice restarts with it), and the table
-    founds a pattern for the breakbeat (more patterns stored after the change than before, or a pattern index not
-    used before)."""
+    hypotheses: within 8 cycles of it S3 sees a novelty event or a reset, and the choice restarts with it (1x on the
+    cycle after, both sums at 0). The table keeps its stored patterns (no reset at a novelty event, by design): on
+    the synthetic audio it already holds 4 before the change, so the breakbeat's beats join them."""
     on, _, run, dump = runs("A4", tmp_path_factory)
     x = PX.replay(run, on["sig"], dump)
     log = x["log"]
@@ -203,6 +203,8 @@ def test_a4_restarts_the_section_at_the_change(tmp_path_factory):
     after = [e for e in log if e["start"] / FPS >= t_change - 0.5]
     first8 = after[:8]
     assert any(e["novelty"] or e["reset"] or e["remap"] in ("reset", "remap") for e in first8), first8
-    before_j = {e["j"] for e in log if e["start"] / FPS < t_change and e["j"] is not None}
-    after_j = {e["j"] for e in after if e["j"] is not None}
-    assert after_j - before_j or any(e["reset"] or e["remap"] == "reset" for e in after), (before_j, after_j)
+    fields = [f for (k, _, _), f in zip(run.trace, PX.ps_fields(on["sig"])) if k == "C"]
+    restart = [i for i, e in enumerate(log) if e["start"] / FPS >= t_change - 0.5 and
+               (e["novelty"] or e["reset"] or e["remap"] in ("reset", "remap"))][0]
+    # log[i] is the cycle ended at C call i + 1: the chip's fields after that call
+    assert fields[restart + 1][1] == 1, (restart, fields[restart + 1])

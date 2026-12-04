@@ -48,8 +48,12 @@ def run_driver(cmds: list[str]) -> list[str]:
 
 
 def exact(t: R.TableRef) -> bool:
-    return all(np.allclose(a * 256, np.round(a * 256), atol=1e-6) and np.allclose(b * 256, np.round(b * 256), atol=1e-6)
-               for a, b in zip(t.bs.alpha, t.bs.beta)) and np.allclose(t.bs.table * 256, np.round(t.bs.table * 256))
+    """Every count a multiple of 1/256 (the chip's Q8 is then exact: it truncates only where the reference's halving
+    leaves a finer fraction). rtol 0: allclose's default relative tolerance hid half a Q8 step on counts near 200."""
+    def q8(x):
+        x = np.asarray(x, float) * 256
+        return bool(np.all(np.abs(x - np.round(x)) < 1e-6))
+    return all(q8(a) and q8(b) for a, b in zip(t.bs.alpha, t.bs.beta)) and q8(t.bs.table)
 
 
 class Stream:

@@ -132,7 +132,10 @@ class Replay:
                     return
                 self._activate(nb, period_s, self.rep)
             elif how == "remap":
-                assert self.table.bs.nb == old_nb and abs(self.table.bs.bar_s - old_s) < 1e-12
+                # S3's cycle length drifts within 4% between remaps (Repetition.remap's "same" keeps the new
+                # length, as RhythmSignals::s3Remap does): the table remaps from S3's length, as the chip's does
+                assert self.table.bs.nb == old_nb, (self.table.bs.nb, old_nb)
+                self.table.bs.bar_s = old_s
                 self.table.remap(period_s)
             elif how == "reset":
                 self.table.reset(self.rep.nb, period_s)
