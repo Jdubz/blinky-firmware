@@ -568,7 +568,7 @@ jobs:
     # The mirror above copies the C++ (it copied the dead high band too). These compare the firmware's own outputs
     # with the phase 2 references written before the port (rhythm_ref.py, repetition.py, phase2_study.py's
     # pickers), plus R3 (events unchanged by the pattern bias) and L4, each comparison with a mutant it must catch.
-    - name: On-chip rhythm signals vs the independent references, R3, L4 (synthetic A1-A10)
+    - name: On-chip rhythm signals vs the independent references, R3, L4 (synthetic A1-A13)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_signals_reference.py
 
     # The plan's per-scenario expectations (4.4-4.7, 4.10) on the firmware's own outputs, each with a wrong variant
