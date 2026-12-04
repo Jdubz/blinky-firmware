@@ -11,7 +11,7 @@ on:
       study:
         description: "which study"
         type: choice
-        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a]
+        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b]
       fps:
         description: "simulated loop rate"
         default: "60"
@@ -28,11 +28,11 @@ jobs:
     - uses: actions/checkout@v5
     - name: Corpus submodule
       run: git submodule update --init --depth 1 corpus
-    # drum_errors, repetition_labels, confidence, snare_stage_a (and the rest listed) score against the owner's complete reviews only
+    # drum_errors, repetition_labels, confidence, snare_stage_a/b (and the rest listed) score against the owner's complete reviews only
     # (blinky-corpus edm/drums_human/), so they read the corpus's current main, not the pin: the reviews
     # land there every few minutes.
     - name: Corpus main (reviewed-track studies)
-      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a"]'), inputs.study)
+      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b"]'), inputs.study)
       run: git -C corpus fetch --depth 1 origin main && git -C corpus checkout --detach FETCH_HEAD && git -C corpus log --oneline -1
 
     - uses: actions/setup-python@v5
@@ -63,6 +63,7 @@ jobs:
           offset|oracle|fractional|fold) extra=(--mode "$STUDY"); STUDY=diagnostics ;;
           bias_tracks) extra=(--mode bias); STUDY=diagnostics ;;
           phase2_synthetic) extra=(--synthetic A2,A3,A7,A9,A1); STUDY=phase2 ;;
+          snare_stage_b) extra=(--weights-out snare_stage_b_weights.json) ;;  # the final model, committed for the L2 test
         esac
         python "tests/tracker/${STUDY}_study.py" --harness build/tracker_harness --fps "$FPS" \
           --json study.json "${extra[@]}" | tee study.txt
@@ -74,3 +75,4 @@ jobs:
         path: |
           study.txt
           study.json
+          snare_stage_b_weights.json
