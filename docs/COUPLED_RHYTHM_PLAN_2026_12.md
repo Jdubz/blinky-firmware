@@ -1066,6 +1066,13 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 
 The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothing on devices.
 
+**Measured on the chips (L6, 2026-12-04), over budget:**
+- The ported `RhythmSignals` holds **1412 B** of state (`rsBytes` in `json info`). That is over R6's 1 KB, and twice the 0.7 KB estimated above. It was about 1.38 KB at phase 3, before the high band. At 71 B per LED it costs about 20 LEDs of the nRF52840's ~420.
+- Its time per spectral frame (`rsUs`, the mean of the worst 5 s window) is 84–118 µs: the box's hardware checks, both chips, idle and with the response stimulus.
+  - The estimate above was "well under 0.1 ms"; R6's budget is "well under 0.2 ms".
+  - The ESP32-S3's worst single frame (`rsMaxUs`) read 282 µs while idle.
+- No action yet (coordinator, 2026-12-04). The nRF52840's worst frame under music is recorded by blinky_time's hardware checks since blinky_time#566.
+
 **New candidates from the pattern-recognition research** (research §4.1; *derived* estimates, not measured):
 
 | Item | RAM | CPU |
@@ -1356,6 +1363,36 @@ The L2 scenario A7 showed a finding about the tracker itself:
 4. **The cheapest real improvement found is a bug fix:** folding the accent at the fractional period.
 5. **The kick-band events are bass events.** Anything built on them inherits bass-line noise on the reggaeton, amapiano and dnb-liquid kind of track.
 
+### 4g: the accent fold at the fractional period (L7, 2026-12-03)
+
+Before and after, from PR #225 (the reviews, with `--plp-fold-integer=1` as "before"):
+
+| | integer fold (before) | fractional fold (4g) |
+|---|---|---|
+| synthetic accent residual, 8 tempos | −26 … +19 ms | 6–8 ms at every tempo |
+| reviews, T3 next-cycle kick prediction (mean) | 0.416 | **0.463** |
+| reviews, T2 phase stability (mean) | 0.198 | **0.220** |
+| reviews, T1 period | 0.686 | 0.686 |
+| reviews, drum F | 0.667 | 0.667 |
+| reviews, median accent residual | 19.1 ms | **8.3 ms** |
+
+**Not in #225:** the `repS` / phase-excess / tempo-gate comparison that phase 4 asks of every step (§7) was not done there beyond the CI floors. It needed no new tooling, so it was run afterwards with `tracker-ab.yml` (staging, `opts=--plp-fold-integer=1`). This is the pinned corpus's 18 tracks at 35/60/90 fps, scored against the ADTOF labels as the corpus gate is:
+
+| | integer fold | fractional fold (4g) |
+|---|---|---|
+| phase excess (mean) | 0.078 | 0.081 |
+| lock / worst 20 s | 0.170 / 0.156 | 0.174 / 0.160 |
+| tempo gate | 0.688 | 0.688 |
+| `repS` | 0.714 | 0.713 |
+| kick recall ±50 ms / drum F | 0.890 / 0.620 | 0.889 / 0.620 |
+
+No gate regresses. Phase excess and lock rise slightly, and `repS` and kick recall move by 0.001.
+
+**Tests (R9):**
+- L2 (independent): the residual is within a frame at four tempos far from an integer period, and larger with the old fold (`test_rhythm_harness.py`).
+- L3: the ACF equivalence gate compares with `acf_reference.h`, which #225 changed to fold like the firmware, so it can't catch a mistake the two share. Since 2026-12-04 `fold_reference.py` folds from the definition instead (numpy, epochs at the fractional period). `test_fold_reference.py` checks that reference on pulse trains, then checks the firmware's accent against it on six tempos (the harness's `--acf-snapshots`). The integer fold must fail both checks.
+- Mutation: done.
+
 ### Phase 3 and the post-review re-run (2026-12-03)
 
 After 4g merged and two code reviews were fixed, every study was re-run. The S3 fixes were the cycle edges (a kick just before the next start was credited to the wrong cycle) and the period families (a centroid, so ×2 steps don't chain and tempo jitter doesn't split).
@@ -1535,6 +1572,13 @@ Today's tracker predicts no snares, so there is no today or O-timing for them.
   - The emulated fold is within 0.07 of the tracker's own on every track, so O-timing measures today's evidence.
   - On dnb-energetic and dubstep, O-timing's offset is about −130 ms: there the fold's peak isn't the kick.
 - **For §7 (order unchanged):** D4 puts the evidence (items 3 and 6) and the cycle length (item 5, judged by T3) beside phase stability (item 4). Phase stability is not ahead of them.
+
+### Changed 2026-12-04: the chip's agreement needs kick events; S1's re-open reads ended cycles
+
+Both are reported-only fields, matched to the reference as it was corrected the same day (`phase2_study.run_signals`):
+- **`agree`, `agree_lock` (`agr`, `agl`) are undefined without kick events in the last 2 s**, the gate S1's decisions already use. On room noise (synthetic A9) the ACF still decides a period and its source votes clear the 0.05 floor, so the chip reported about 0.3 there; plan 4.6 expects undefined. Found by the firmware L2 test (`test_rhythm_signals_l2.py`).
+- **S1's re-open reads the last two ended cycles, and both must be scored.** The chip read the last two scored cycles however far back, so a collapse from before a breakdown or an off-lock stretch could halve the window after it. It never read a cycle still running (no look-ahead).
+- **The firmware `agree` / `agree_lock` / `lockSupport` numbers above predate both changes.** On the 8 corpus tracks checked offline, the gate changes `agree` on 1–31% of decisions. The re-open rule changes the lock on amapiano, breakbeat-drive, dnb-energetic, dubstep and garage. Re-measure before using them.
 
 ## 10. Open questions
 
