@@ -595,7 +595,7 @@ private:
     uint32_t frameClock_ = 0;         // Spectral frames processed since boot
     RhythmSignals rhythmSignals_;     // coupled-rhythm signals, reported only
     uint32_t signalFrame_ = 0;        // their clock: frames of audio (processed + lost to overruns), as the phase
-    int srcBestLag_[3] = {0, 0, 0};   // each rhythm source's best beat lag in the last pass 1 (S2's votes)
+    int srcBestLag_[3] = {0, 0, 0};   // each rhythm source's best beat lag at the last snapshot (S2's votes, plan 4.6)
     float srcBestStr_[3] = {0.0f, 0.0f, 0.0f};
     int framesThisUpdate_ = 0;        // Frames processed by the last update() (0 = no new audio)
     int framesSinceAcf_ = 0;          // ACF/PLP analysis cadence is counted in frames
@@ -682,6 +682,8 @@ private:
     static float trustToGate(float q);            // Q onto the rhythmStrength gate scale (plan 4a)
     const float* acfSource(int src) const;       // linearized, mean-subtracted snapshot of a source
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates
+    void sourceVote(int src, int count, int step, float zeroLag);   // S2's per-source vote (srcBestLag_)
+    void sourceVoteAt(int src, int lag, float r);
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)
     void acfDecide();                            // refinement, accent fold, apply period + phase
     void runAcfJob(bool finishAll);              // the steps due at this frame offset

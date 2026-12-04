@@ -243,6 +243,22 @@ public:
         out.print(PresentStats::hz());
         out.print(F(",\"framesLate\":"));
         out.print(PresentStats::framesLate());
+        // Why (diagnostics): per kind since boot, in PresentStats::Late order [render held off,
+        // prepare late, skipped, not staged, wire busy, armed too late], and the render timing at
+        // the last late slot (lastLateWhy -1: none yet).
+        out.print(F(",\"framesLateBy\":["));
+        for (uint8_t k = 0; k < PresentStats::kLateKinds; k++) {
+            if (k) out.print(',');
+            out.print(PresentStats::lateBy(k));
+        }
+        out.print(F("],\"lastLateWhy\":"));
+        out.print(PresentStats::lastLateWhy() == 0xFF ? -1 : static_cast<int>(PresentStats::lastLateWhy()));
+        out.print(F(",\"lastLateRenderUs\":"));
+        out.print(PresentStats::lastLateRenderUs());
+        out.print(F(",\"lastLateRenderPeakUs\":"));
+        out.print(PresentStats::lastLateRenderPeakUs());
+        out.print(F(",\"lastLateLeadUs\":"));
+        out.print(PresentStats::lastLateLeadUs());
         out.print(F(",\"presentIntervalUs\":"));
         out.print(PresentStats::intervalUs());
         out.print(F(",\"presentErrMaxUs\":"));
@@ -319,6 +335,17 @@ public:
         // draining the output ring (#23); must stay 0 with a reading host.
         out.print(F(",\"streamDropped\":"));
         out.print(SerialOut::instance().streamLinesDropped());
+        // Writes (command replies, logs: stream lines never wait) that blocked for ring room since
+        // boot, the longest wait (ms), the ring's high water (bytes of 8192), and stalls (a wait
+        // that hit STALL_MS and dropped): a wait on the loop task delays its next render.
+        out.print(F(",\"serialWaits\":"));
+        out.print(SerialOut::instance().waits());
+        out.print(F(",\"serialWaitMaxMs\":"));
+        out.print(SerialOut::instance().waitMaxMs());
+        out.print(F(",\"serialHighWater\":"));
+        out.print(SerialOut::instance().highWater());
+        out.print(F(",\"serialStalls\":"));
+        out.print(SerialOut::instance().stalls());
 #endif
         // Hardware reset reason of this boot (nRF52 RESETREAS bits: 0x1 pin,
         // 0x2 watchdog, 0x4 soft reset, 0x8 CPU lockup; 0 = power-on). The

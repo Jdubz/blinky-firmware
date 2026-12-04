@@ -153,17 +153,19 @@ public:
     static BaseType_t presentFromIsr() {
         bool ready = true;
         bool any = false;
+        bool busy = false;
         for (uint8_t i = 0; i < MaxStrips; i++) {
             StagedFrameStrip* s = strips_[i];
             if (!s) continue;
             any = true;
             s->wire().isrLock();
+            if (s->onWire_) busy = true;
             if (s->onWire_ || !s->stagedFresh_) ready = false;
             s->wire().isrUnlock();
         }
         if (!any) return pdFALSE;
         if (!ready) {
-            PresentStats::lateSlotFromIsr();
+            PresentStats::lateSlotFromIsr(busy ? PresentStats::Late::WireBusy : PresentStats::Late::NotStaged);
             return pdFALSE;
         }
         for (uint8_t i = 0; i < MaxStrips; i++) {
@@ -225,7 +227,7 @@ public:
             }
             PresentStats::noteStart(startUs);
         } else if (slotPending_) {
-            PresentStats::lateSlotFromIsr();
+            PresentStats::lateSlotFromIsr(PresentStats::Late::ArmedTooLate);
         }
         slotPending_ = false;
     }

@@ -477,12 +477,18 @@ jobs:
       run: python -m pytest -q tests/tracker/test_snare_stage_b.py
 
     - name: Coupled-rhythm reference signals, known-answer tests (plan 4.4-4.10)
-      run: python -m pytest -q tests/tracker/test_rhythm_ref.py tests/tracker/test_phase2_study.py tests/tracker/test_trust.py tests/tracker/test_no_nan_tests.py
+      run: python -m pytest -q tests/tracker/test_rhythm_ref.py tests/tracker/test_phase2_study.py tests/tracker/test_trust.py tests/tracker/test_no_nan_tests.py tests/tracker/test_rhythm_signals_mirror.py
 
     # Its track_grid test is skipped while the corpus pin predates blinky_scoring.adtof_refine (skipif on the module);
     # tracker-study.yml's test gate runs the whole suite on corpus main, skips refused, before any study measures.
     - name: D4 pattern-loss oracles, known-answer and mutation tests (plan 4.12)
       run: python -m pytest -q -rs tests/tracker/test_pattern_loss_study.py
+
+    # The label-only measurements M1-M3 (plan 4.13-4.15) and the scorer's pattern-prediction extensions (plan section
+    # 6: horizons, +-30 ms, Brier). Their reviewed-track and track_grid tests skip while the corpus pin predates the
+    # reviews and adtof_refine; tracker-study.yml's test gate runs them on corpus main, skips refused.
+    - name: M1-M3 and the section 6 scorer extensions, known-answer and mutation tests (plan 4.13-4.15, 6)
+      run: python -m pytest -q -rs tests/tracker/test_scorer_extensions.py tests/tracker/test_ceiling_study.py tests/tracker/test_swing_study.py tests/tracker/test_ducking_study.py
 
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
@@ -586,6 +592,9 @@ jobs:
 
     - name: D4 pattern-loss oracles on synthetic audio (harness, plan 4.12 L2)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_pattern_loss_study.py -k l2
+
+    - name: M3 ducking on synthetic audio, A12p and A12 (harness, plan 4.15 L2)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_ducking_study.py -k l2
 
     - name: UBSan stress (silence, gap, clip, noise, hum, clicks at 15/60/250 fps)
       run: python tests/tracker/run_stress.py --harness build/tracker_harness_ubsan

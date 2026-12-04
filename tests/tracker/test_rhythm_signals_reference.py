@@ -86,3 +86,32 @@ def test_r3_mutant_is_caught(tmp_path_factory):
     """Plan 4.4: events read from the biased picks fail the R3 check (on A1, where the bias moves picks)."""
     base, bias0, _, _ = runs("A1", tmp_path_factory)
     assert X.r3_mutant_check(base, bias0)
+
+
+@pytest.mark.parametrize("name", ["A1", "A6", "A12", "A13"])
+def test_source_vote_is_the_best_beat_lag(name, tmp_path):
+    """Plan 4.6, S2's source votes, against a Python definition: on every valid decision, source 0's snapshot (the
+    harness's --acf-snapshots) gives rhythm_ref.best_beat_lag, and both the study's vote (the acf trace) and the chip's
+    (its D call) are that lag, the values equal within float precision. A13's sparse breakbeat puts the largest ACF
+    values off the beat, A12's bass line adds a second family."""
+    import fold_reference as FR
+    import rhythm_ref as RR
+    pcm, _ = S.scenario(name)
+    p = tmp_path / "in.pcm"
+    pcm.tofile(p)
+    files = X.harness(EXE, p, tmp_path / "run", [f"--acf-snapshots={tmp_path / 'snap.csv'}"])
+    run = X.load(files)
+    snaps = {s["snap"]: s["x"] for s in FR.read_snapshots(tmp_path / "snap.csv")}
+    d_rows = [ins for k, ins, _ in run.trace if k == "D"]
+    checked = 0
+    for ins, a in zip(d_rows, run.acf):
+        x = snaps.get(int(a["snap_frame"]))
+        if x is None or int(a["new_valid"]) != 1:
+            continue
+        lag, r = RR.best_beat_lag(x)
+        assert (int(a["src0_lag"]), float(a["src0_r"])) == (lag, pytest.approx(r, abs=1e-6)), (int(a["snap_frame"]), lag, r)
+        tol = X.SRC_TIE + float(a["src0_rtol"])
+        if r > 0.05 + tol and r - float(a["src0_r2"]) > 2 * tol:   # a clear vote (not a precision tie)
+            assert int(ins[2]) == lag and abs(ins[5] - r) <= tol, (int(a["snap_frame"]), ins[2], ins[5], lag, r, tol)
+        checked += 1
+    assert checked > 100

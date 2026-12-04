@@ -139,8 +139,9 @@ namespace HostCost { void (*onWork)(int) = nullptr; }
 // One row per spectral frame, written from AudioTracker's frame hook: the
 // frame's end time, the picker's output (pulse > 0 = onset at this frame:
 // the online picker has no look-ahead), the detector activation, the
-// SuperFlux ODF, global spectral features, and
-// energy + half-wave flux in 11 log-spaced bands of the compressed magnitudes.
+// SuperFlux ODF, global spectral features,
+// energy + half-wave flux in 11 log-spaced bands of the compressed magnitudes,
+// the high-band flux, and the 11 bands' mean raw (pre-compressor) magnitude.
 namespace FrameDump {
 constexpr int NB = 11;
 constexpr int EDGES[NB + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128};  // FFT bins, 62.5 Hz each
@@ -167,6 +168,15 @@ void hook(void*) {
         std::fprintf(out, ",%.5f,%.5f", e / n, f / n);
     }
     std::fprintf(out, ",%.6f", s.getHighFlux());
+    // The same bands' mean magnitude before the soft-knee compressor (getPreWhitenMagnitudes): the band levels M3
+    // reads (plan 4.15). The compressor's gain (instant attack, 2 s release) dips every band after any loud frame,
+    // which would read as ducking after the louder events whatever the music does.
+    const float* raw = s.getPreWhitenMagnitudes();
+    for (int b = 0; b < NB; b++) {
+        float e = 0.0f;
+        for (int i = EDGES[b]; i < EDGES[b + 1]; i++) e += raw[i];
+        std::fprintf(out, ",%.6g", e / static_cast<float>(EDGES[b + 1] - EDGES[b]));
+    }
     std::fputc('\n', out);
     for (int i = 0; i < SpectralConstants::NUM_BINS; i++) prev[i] = m[i];
 }
@@ -203,23 +213,77 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
                  t.valid ? t.accentBin : 0.0f, r.valid ? r.accentBin : 0.0f,
                  t.valid ? t.snapTargetPhase : 0.0f, r.valid ? r.targetPhase : 0.0f,
                  t.strength, r.strength);
-    // Each source's own best beat lag (normalized autocorrelation, lags 20-80 frames): the per-source votes
-    // of the coupled-rhythm plan's agreement signal (S2).
+    // Each source's own best beat lag (plan 4.6): the lag in 20-80 frames (every lag, below n) where its
+    // mean-subtracted autocorrelation over its zero-lag value is largest (the first on equal values), and that value;
+    // no lag (0) for a silent or constant source (zero-lag energy below 1e-10). The per-source votes of the
+    // coupled-rhythm plan's agreement signal (S2), computed here in double from the snapshot; the firmware computes the
+    // same from its integer ACF tables (AudioTracker::sourceVote), and rhythm_xref.py compares the two. The value is
+    // printed in full: phase 2 reads "r > 0.05" from it. The runner-up (the largest value at any other lag, the
+    // src*_lag2 / src*_r2 columns) lets the comparison tell a precision tie (two lags equal within float precision)
+    // from a wrong lag.
+    // src*_lag_grid: the pre-2026-12-04 chip's vote, for the record (rhythm_xref reports how often it left the
+    // definition's family): pass 1's strongest local maximum on its 2-lag grid (lags 20..min(82, n/2 - 1), counts of
+    // at least 160, a peak above 0.05), parabolically refined.
+    // src*_rtol: how far the firmware's value may sit from this one. The firmware's ACF tables hold the samples in
+    // Q24 (SlidingAcf.h: |error| <= 2^-24 each), so its C[l] is within 2^-24 (sum|x_i| + sum|x_i+l|) <= 2^-23 sum|x| of
+    // the exact one, and r = C[l] / C[0] within 2^-23 (1 + |r|) sum|x| / C[0], plus float rounding (1e-6). On a quiet
+    // source (synthetic A8's hats at the device level) that is 1e-4 and more.
+    int lag2[3] = {0, 0, 0}, lagGrid[3] = {0, 0, 0};
+    double r2[3] = {0.0, 0.0, 0.0}, rtol[3] = {0.0, 0.0, 0.0};
     for (int src = 0; src < 3; src++) {
         const float* x = t.sources[src];
         const int n = t.counts[src];
-        double e0 = 0.0;
-        for (int i = 0; i < n; i++) e0 += static_cast<double>(x[i]) * x[i];
+        double e0 = 0.0, sabs = 0.0;
+        for (int i = 0; i < n; i++) {
+            e0 += static_cast<double>(x[i]) * x[i];
+            sabs += std::fabs(static_cast<double>(x[i]));
+        }
         int bestLag = 0;
         double best = 0.0;
-        for (int lag = 20; lag <= 80 && lag < n; lag++) {
+        double acf[83] = {0.0};
+        for (int lag = 20; lag <= 82 && lag < n && e0 >= 1e-10; lag++) {
             double r = 0.0;
             for (int i = 0; i + lag < n; i++) r += static_cast<double>(x[i]) * x[i + lag];
-            r = e0 > 0.0 ? r / e0 : 0.0;
-            if (r > best) { best = r; bestLag = lag; }
+            r /= e0;
+            acf[lag] = r;
+            if (lag > 80) continue;
+            if (r > best) {
+                lag2[src] = bestLag;
+                r2[src] = best;
+                best = r;
+                bestLag = lag;
+            } else if (r > r2[src]) {
+                lag2[src] = lag;
+                r2[src] = r;
+            }
         }
-        std::fprintf(out, ",%d,%.5f", bestLag, best);
+        std::fprintf(out, ",%d,%.9g", bestLag, best);
+        rtol[src] = e0 >= 1e-10 ? std::ldexp(1.0, -23) * (1.0 + std::fabs(best)) * sabs / e0 + 1e-6 : 0.0;
+        const int scanEnd = n / 2 - 1 < 82 ? n / 2 - 1 : 82;
+        double gridBest = 0.0, prev = 0.0, prevPrev = 0.0;
+        for (int lag = 20; n >= 160 && e0 >= 1e-10 && lag <= scanEnd; lag += 2) {
+            const double v = acf[lag];
+            if (prev > prevPrev && prev > v && prev > 0.05 && lag - 2 >= 20 && lag - 2 <= 80) {
+                int pk = lag - 2;
+                double st = prev;
+                const double den = prevPrev - 2.0 * prev + v;
+                if (std::fabs(den) > 1e-10) {
+                    const double d = 0.5 * (prevPrev - v) / den;
+                    if (d > -1.0 && d < 1.0) {
+                        const int refined = pk + static_cast<int>(std::round(d * 2.0));
+                        if (refined >= 20 && refined <= 80) pk = refined;
+                        st = prev - 0.25 * (prevPrev - v) * d;
+                    }
+                }
+                if (st > gridBest) { gridBest = st; lagGrid[src] = pk; }
+            }
+            prevPrev = prev;
+            prev = v;
+        }
     }
+    for (int src = 0; src < 3; src++) std::fprintf(out, ",%d,%.9g", lag2[src], r2[src]);
+    for (int src = 0; src < 3; src++) std::fprintf(out, ",%d", lagGrid[src]);
+    for (int src = 0; src < 3; src++) std::fprintf(out, ",%.3g", rtol[src]);
     std::fputc('\n', out);
 }
 }  // namespace AcfTraceDump
@@ -413,6 +477,7 @@ int main(int rawArgc, char** rawArgv) {
         std::fprintf(FrameDump::out, "t,pulse,act,superflux,flux,bassflux,rawflux,flat,crest,cent,roll,hfc");
         for (int b = 0; b < FrameDump::NB; b++) std::fprintf(FrameDump::out, ",e%d,f%d", b, b);
         std::fprintf(FrameDump::out, ",highflux");
+        for (int b = 0; b < FrameDump::NB; b++) std::fprintf(FrameDump::out, ",r%d", b);
         std::fputc('\n', FrameDump::out);
         FrameDump::tracker = &tracker;
         tracker.setFrameHook(FrameDump::hook, nullptr);
@@ -435,7 +500,9 @@ int main(int rawArgc, char** rawArgv) {
         }
         std::fprintf(AcfTraceDump::out, "snap_frame,apply_frame,new_valid,ref_valid,new_period,ref_period,"
                      "new_mult,ref_mult,new_src,ref_src,new_period_f,ref_period_f,new_accent,ref_accent,"
-                     "new_phase,ref_phase,new_strength,ref_strength,src0_lag,src0_r,src1_lag,src1_r,src2_lag,src2_r\n");
+                     "new_phase,ref_phase,new_strength,ref_strength,src0_lag,src0_r,src1_lag,src1_r,src2_lag,src2_r,"
+                     "src0_lag2,src0_r2,src1_lag2,src1_r2,src2_lag2,src2_r2,"
+                     "src0_lag_grid,src1_lag_grid,src2_lag_grid,src0_rtol,src1_rtol,src2_rtol\n");
         AcfTraceDump::tracker = &tracker;
         tracker.setAcfTraceHook(AcfTraceDump::hook, nullptr);
     }
