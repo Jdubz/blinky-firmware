@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import phase2_study as P
+import rhythm_ref as RR
 
 
 def test_t1_follows_the_period_in_force():
@@ -63,6 +64,239 @@ def test_high_delta_is_the_chips():
     assert chip["KICK_DELTA"] == pytest.approx(float(RSR.KICK_DELTA), rel=1e-6)
     assert P.DEFAULT_DELTA_K == pytest.approx(float(RSR.KICK_DELTA), rel=1e-6)
     assert P.HIGH_DELTA_GRID.min() <= chip["HIGH_DELTA"] <= P.HIGH_DELTA_GRID.max()
+
+
+# --- run_signals end to end on synthetic tracker output (no harness) ------------------------------------------------
+
+
+BEAT_S = 0.5
+BEAT_F = BEAT_S * 62.5        # 31.25 frames
+OTHER_F = 1.5 * BEAT_F         # another family
+
+
+def synthetic_outputs(kicks, g_of, dur=40.0, src_r=0.0, src0_lag=None, cycle_of=None):
+    """What harness_outputs would return for a tracker locked to a 0.5 s beat cycle: rows at 60 fps with the phase,
+    a pattern dump at each wrap, a frame dump with a bass-flux and SuperFlux impulse at each kick (the kick events
+    and their presence gate), and a decision every 100 ms from g_of(t) (None = no valid decision). src0_lag/src_r: the
+    first ACF source's own lag and its evidence (the others have none)."""
+    t = np.arange(0.0, dur, 1 / 60)
+    period = np.array([cycle_of(x) for x in t]) if cycle_of else np.full(len(t), BEAT_S)   # the tracker's cycle (s)
+    rows = np.zeros(len(t), dtype=[("t_ms", float), ("phase", float)])
+    rows["t_ms"], rows["phase"] = t * 1000.0, np.mod(np.concatenate([[0.0], np.cumsum(np.diff(t) / period[1:])]), 1.0)
+    pat = np.zeros(31)
+    pat[0] = 1.0
+    pats = [(float(t[i]), float(period[i] * 62.5), pat) for i in range(1, len(t)) if rows["phase"][i] < rows["phase"][i - 1]]
+    n = int(dur * 62.5)
+    names = ["t", "bassflux", "superflux", "highflux"] + P.HIGH_BANDS
+    frames = np.zeros(n, dtype=[(k, float) for k in names])
+    frames["t"] = np.arange(n) / 62.5
+    fi = np.round(np.asarray(kicks) * 62.5).astype(int)
+    fi = fi[(fi >= 0) & (fi < n)]
+    frames["bassflux"][fi], frames["superflux"][fi] = 1.0, 20.0
+    dt = np.arange(0.1, dur, 0.1)
+    acf_names = ["apply_frame", "new_valid", "new_period_f"] + [f"src{s}_{k}" for s in range(3) for k in ("lag", "r")]
+    acf = np.zeros(len(dt), dtype=[(k, float) for k in acf_names])
+    acf["apply_frame"] = np.round(dt * 62.5)
+    for i, x in enumerate(dt):
+        g = g_of(float(x))
+        acf["new_valid"][i], acf["new_period_f"][i] = (1, g) if g else (0, 0.0)
+    acf["src0_lag"] = BEAT_F if src0_lag is None else src0_lag
+    acf["src0_r"] = src_r
+    return rows, pats, frames, acf
+
+
+def first_switch(sig):
+    return next((d["t"] for d in sig["dec"] if d["L"] and not RR.same_family(d["L"], BEAT_F)), None)
+
+
+def beat_kicks(lo, hi, offset=0.0):
+    return np.arange(lo, hi, BEAT_S) + offset
+
+
+def test_reopen_reads_only_cycles_that_have_ended():
+    """A cycle's repPred is scored from its own hits, so at a decision S1 may read only cycles that ended by then."""
+    s3 = [{"t": 0.0, "rep": 0.9}, {"t": 0.5, "rep": -1.0}, {"t": 1.0, "rep": -0.5}, {"t": 1.5, "rep": 0.2}]
+    ends = np.array([0.5, 1.0, 1.5, 2.0])
+    assert P.completed_reps(s3, ends, 1.2) == [0.9, -1.0]          # the cycle from 1.0 is still running
+    assert P.completed_reps(s3, ends, 1.5) == [-1.0, -0.5]
+    assert P.completed_reps(s3, ends, 0.4) == []
+
+
+def test_mutant_reopen_reading_started_cycles_fails():
+    """The pre-2026-12-04 reference: cycles that had started by t (one cycle of look-ahead)."""
+    def started(s3, rep_end, t, n=P.REOPEN_CYCLES):
+        j = int(np.searchsorted(np.array([x["t"] for x in s3]), t, side="right"))
+        return [x["rep"] for x in s3[max(0, j - n):j] if not np.isnan(x["rep"])]
+    orig = P.completed_reps
+    P.completed_reps = started
+    try:
+        with pytest.raises(AssertionError):
+            test_reopen_reads_only_cycles_that_have_ended()
+    finally:
+        P.completed_reps = orig
+
+
+def test_run_signals_reopens_when_repetition_collapses_with_events():
+    """S1's re-open through run_signals: g moves to another family at 20 s. With the kicks scattered off the beat from
+    the same moment (S3's repPred stays below 0, events present) the switch is due at 0.8 * T_switch/2 = 1.8 s after
+    the change; with the kicks unchanged (no collapse) at 0.8 * T_switch = 3.6 s. Both apply at the next boundary."""
+    g_of = lambda t: BEAT_F if t < 20.0 else OTHER_F  # noqa: E731
+    rng = np.random.default_rng(4)
+    late = beat_kicks(20.0, 40.0) + rng.uniform(0.1, 0.4, 40) * BEAT_S
+    fast = P.run_signals(*synthetic_outputs(np.concatenate([beat_kicks(0.0, 20.0), late]), g_of))
+    slow = P.run_signals(*synthetic_outputs(beat_kicks(0.0, 40.0), g_of))
+    # the collapse the re-open reads: the cycles completed by the due time (20.0-22.0) all below 0
+    rep_after = [x["rep"] for x in fast["s3_raw"] if 20.0 <= x["t"] < 22.0 and np.isfinite(x["rep"])]
+    assert len(rep_after) == 4 and max(rep_after) < 0.0, rep_after
+    tf, ts = first_switch(fast), first_switch(slow)
+    assert tf is not None and 20.0 + 1.8 - 0.15 <= tf <= 20.0 + 2.25 + 0.6, tf
+    assert ts is not None and 20.0 + 3.6 - 0.15 <= ts <= 20.0 + 4.5 + 0.6, ts
+    assert fast["switches"] == slow["switches"] == 1
+
+
+def test_run_signals_ignores_decisions_without_events():
+    """The evidence gate: g moves to another family for 10 s while the kicks stop (a breakdown): no switch, and the
+    lock is back on the beat when they return. (A re-open needs events too, but a decision without events is dropped
+    before the re-open could matter, so the evidence gate is what this tests.)"""
+    g_of = lambda t: OTHER_F if 20.0 <= t < 30.0 else BEAT_F  # noqa: E731
+    kicks = np.concatenate([beat_kicks(0.0, 20.0), beat_kicks(30.0, 40.0)])
+    sig = P.run_signals(*synthetic_outputs(kicks, g_of))
+    assert sig["switches"] == 0 and first_switch(sig) is None
+    assert all(RR.same_family(d["L"], BEAT_F) for d in sig["dec"] if d["t"] > 6.0)
+
+
+def test_agreement_is_undefined_without_events():
+    """S2 needs music too (plan 4.6 L2, A9): with no kick events in the last 2 s, agree is nan even though the ACF
+    source still votes above the floor and the decision is valid (room noise does both)."""
+    kicks = np.concatenate([beat_kicks(0.0, 20.0), beat_kicks(30.0, 40.0)])
+    sig = P.run_signals(*synthetic_outputs(kicks, lambda t: BEAT_F, src_r=0.5))
+    silent = [d for d in sig["dec"] if 22.5 < d["t"] < 29.5]
+    music = [d for d in sig["dec"] if 12.0 < d["t"] < 19.5]
+    assert silent and all(d["votes"][0] == BEAT_F and d["g"] for d in silent)
+    assert all(np.isnan(d["agree"]) and np.isnan(d["agree_lock"]) for d in silent)
+    assert all(d["agree"] == 1.0 for d in music)
+
+
+def test_mutant_agreement_without_the_music_gate_fails(monkeypatch):
+    """The reference before 2026-12-04: agree from whatever votes clear the floor."""
+    real = P.run_signals
+
+    def ungated(*a, **k):
+        out = real(*a, **k)
+        for d in out["dec"]:
+            d["agree"], d["agree_lock"] = RR.agreement(d["g"], d["votes"]), RR.agreement(d["L"], d["votes"])
+        return out
+    monkeypatch.setattr(P, "run_signals", ungated)
+    with pytest.raises(AssertionError):
+        test_agreement_is_undefined_without_events()
+
+
+def test_mutant_without_the_evidence_gate_fails(monkeypatch):
+    real = RR.Supervisor.decide
+    monkeypatch.setattr(RR.Supervisor, "decide", lambda self, t, g, reopen=False, vote=None, evidence=True:
+                        real(self, t, g, reopen, vote, True))
+    with pytest.raises(AssertionError):
+        test_run_signals_ignores_decisions_without_events()
+
+
+@pytest.mark.parametrize("r,counted", [(0.06, True), (0.05, False), (0.0, False)])
+def test_source_votes_need_evidence_above_0_05(r, counted):
+    """S2's evidence floor: an ACF source votes only with r > 0.05. Here source 0 votes for another family: with r 0.06
+    it lowers `agree` below 1; at 0.05 or below it is excluded and the kick votes agree (1)."""
+    sig = P.run_signals(*synthetic_outputs(beat_kicks(0.0, 30.0), lambda t: BEAT_F, dur=30.0, src_r=r,
+                                           src0_lag=OTHER_F))
+    late = [d for d in sig["dec"] if d["t"] > 12.0]
+    assert late
+    if counted:
+        assert all(d["votes"][0] == OTHER_F and d["agree"] < 1.0 for d in late)
+    else:
+        assert all(d["votes"][0] is None and d["agree"] == 1.0 for d in late)
+
+
+def test_synchrony_holds_through_a_breakdown():
+    """S5 changes only on events: across a 10 s gap in the kicks, the first update after it continues exactly from
+    the state the last event before it left (Large & Jones's update, no decay in between)."""
+    kicks = np.concatenate([beat_kicks(0.0, 20.0), beat_kicks(30.0, 40.0)]) + 0.020
+    sig = P.run_signals(*synthetic_outputs(kicks, lambda t: BEAT_F))
+    s5 = sig["s5"]
+    i = next(j for j, x in enumerate(s5) if x[0] >= 29.0)
+    (_, s_b, d_b, _), (_, s_a, d_a, delta) = s5[i - 1], s5[i]
+    assert s5[i][0] - s5[i - 1][0] > 9.0                                     # the gap
+    ref = RR.Synchrony(s=s_b, d_ms=d_b)
+    ref.update(delta)
+    assert (s_a, d_a) == pytest.approx((ref.s, ref.d_ms), abs=1e-12)
+    assert s_b > 0.5
+
+
+def test_mutant_synchrony_that_leaks_between_events_fails(monkeypatch):
+    """A plausible wrong design: s decays toward 0 with the time since the last event."""
+    seen = {"t": None}
+    real_nearest = RR.nearest_offset
+
+    def nearest(e, positions):
+        seen["t"] = e
+        return real_nearest(e, positions)
+
+    class Leak(RR.Synchrony):
+        def update(self, delta_s):
+            if getattr(self, "_t", None) is not None:
+                self.s *= np.exp(-(seen["t"] - self._t) / 2.0)
+            self._t = seen["t"]
+            super().update(delta_s)
+    monkeypatch.setattr(RR, "nearest_offset", nearest)
+    monkeypatch.setattr(RR, "Synchrony", Leak)
+    with pytest.raises(AssertionError):
+        test_synchrony_holds_through_a_breakdown()
+
+
+def test_s3_online_follows_the_lock_like_the_batch():
+    """run_signals builds the lock-following S3 online (each cycle once it ends, against the lock at its start). The
+    batch section_memory with the finished decisions' lock gives the same cycles: the online order adds no
+    look-ahead and loses nothing."""
+    g_of = lambda t: BEAT_F if t < 20.0 else OTHER_F  # noqa: E731
+    cyc_of = lambda t: BEAT_S if t < 20.0 else 1.5 * BEAT_S  # noqa: E731
+    rng = np.random.default_rng(4)
+    kicks = np.concatenate([beat_kicks(0.0, 20.0), np.sort(rng.uniform(20.0, 40.0, 40))])
+    sig = P.run_signals(*synthetic_outputs(kicks, g_of, cycle_of=cyc_of))
+    dt = np.array([d["t"] for d in sig["dec"]])
+
+    def lock_of(t0):
+        i = int(np.searchsorted(dt, t0, side="right")) - 1
+        return sig["dec"][i]["L"] if i >= 0 else None
+    batch = P.section_memory(sig["cycles"], sig["ek"], P.S3_T_HALF, lock_of=lock_of)
+    assert [(x["t"], x["remap"]) for x in batch] == [(x["t"], x["remap"]) for x in sig["s3"]]
+    assert np.allclose([x["rep"] for x in batch], [x["rep"] for x in sig["s3"]], equal_nan=True)
+    assert any(x["remap"] == "off-lock" for x in sig["s3"])
+
+
+def reopen_case():
+    """At 20 s the tracker's cycle moves to 1.5 beats (another family) with g, and the kicks scatter. The lock still
+    holds the beat, so the lock-following S3 skips those cycles (no repPred): no re-open, and the switch comes at the
+    full window's 3.6 s. The raw-period S3 resets on the new cycle and scores the scattered kicks below 0, which
+    would re-open S1 and switch at 1.8 s."""
+    g_of = lambda t: BEAT_F if t < 20.0 else OTHER_F  # noqa: E731
+    cyc_of = lambda t: BEAT_S if t < 20.0 else 1.5 * BEAT_S  # noqa: E731
+    rng = np.random.default_rng(4)
+    kicks = np.concatenate([beat_kicks(0.0, 20.0), np.sort(rng.uniform(20.0, 40.0, 60))])
+    return P.run_signals(*synthetic_outputs(kicks, g_of, cycle_of=cyc_of))
+
+
+def test_reopen_reads_the_lock_following_s3():
+    """Plan 4.5/4.7: S1's re-open reads S3 as S3 runs on the chip, following S1's lock."""
+    sig = reopen_case()
+    raw_after = [x["rep"] for x in sig["s3_raw"] if 20.5 <= x["t"] < 22.0 and np.isfinite(x["rep"])]
+    assert raw_after and max(raw_after) < 0.0, raw_after          # the unlocked S3 would re-open here
+    assert not any(d["reopen"] for d in sig["dec"] if 20.0 <= d["t"] < 23.0)
+    ts = first_switch(sig)
+    assert ts is not None and 20.0 + 3.6 - 0.15 <= ts <= 20.0 + 4.5 + 0.75, ts
+
+
+def test_mutant_reopen_reading_the_unlocked_s3_fails(monkeypatch):
+    """The phase 2 reference before 2026-12-04 read the raw-period (unlocked) S3."""
+    real = P.SectionMemory.step
+    monkeypatch.setattr(P.SectionMemory, "step", lambda self, cycle, L=None: real(self, cycle, None))
+    with pytest.raises(AssertionError):
+        test_reopen_reads_the_lock_following_s3()
 
 
 # --- fit_delta: leave one track out, no leak -------------------------------------------------------------------------
