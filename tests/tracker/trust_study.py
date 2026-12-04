@@ -84,6 +84,13 @@ def add_q(train: list[dict], test: list[dict]) -> None:
         w["Q_min"], w["Q_prod"], w["Q_min_fw"] = float(q_min[i]), float(q_prod[i]), float(q_min_fw[i])
 
 
+def loto_q(tracks: dict[str, list[dict]]) -> None:
+    """Leave one track out: each track's Q variants come from maps fitted on the other tracks' windows only."""
+    for stem in tracks:
+        train = [w for s, ws in tracks.items() if s != stem for w in ws]
+        add_q(train, tracks[stem])
+
+
 def gate_table(tracks: dict[str, list[dict]], signal: str) -> list[dict]:
     """At each generator threshold: rhythmStrength's open share, and the signal's threshold giving the same pooled
     share; for both, the share of open windows whose T3 fails (wrong-open) and the share of all windows."""
@@ -124,9 +131,7 @@ def main() -> int:
         for stem in reviewed():
             tracks[stem] = track_windows(stem, a.harness, a.fps, ffmpeg, Path(tmp))
             print(f"{stem:28s} windows {len(tracks[stem])}", flush=True)
-    for stem in tracks:                                   # leave one track out
-        train = [w for s, ws in tracks.items() if s != stem for w in ws]
-        add_q(train, tracks[stem])
+    loto_q(tracks)
     trk = [{"track": s, "windows": ws} for s, ws in tracks.items()]
     ev = C.evaluate(trk, VARIANTS + ["rhythm", "plp_conf"])
     best = max((r for r in ev if r["signal"] in ("peak_wrap", "peak_fw", "rep")), key=lambda r: r["T3_auroc"])

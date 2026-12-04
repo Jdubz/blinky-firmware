@@ -5,7 +5,7 @@ import pytest
 
 import synth as S
 
-ALL = [f"A{i}" for i in range(1, 11)]
+ALL = [f"A{i}" for i in range(1, 14)]
 
 
 @pytest.mark.parametrize("name", ALL)
@@ -68,3 +68,128 @@ def test_noise_scenario_has_no_events():
     pcm, a9 = S.scenario("A9")
     assert not a9.kicks and not a9.snares and not a9.hats
     assert np.sqrt(np.mean(pcm.astype(float) ** 2)) > 0
+
+
+def onset_env(pcm, t, frame=0.0005):
+    """Where the energy (0.5 ms frames) first rises 5% of the way from the level just before t (5-15 ms before) to the
+    peak after it (30 ms): a previous hit's tail sits in the 'before' level, so close hits don't fool it."""
+    x = pcm.astype(float) ** 2
+    n = int(frame * S.SR)
+
+    def e(a, b):
+        i0, i1 = max(0, int(a * S.SR)), int(b * S.SR)
+        seg = x[i0:i1]
+        k = len(seg) // n
+        return seg[: k * n].reshape(k, n).mean(axis=1), i0
+
+    pre, _ = e(t - 0.015, t - 0.005)
+    post, i0 = e(t - 0.005, t + 0.030)
+    lo = pre.mean() if len(pre) else 0.0
+    thr = lo + 0.05 * (post.max() - lo)
+    return (i0 + int(np.argmax(post > thr)) * n) / S.SR
+
+
+TRUTH_CASES = [("A1", "H", "hats"), ("A4", "S", "snares"), ("A4", "H", "hats"), ("A5", "S", "snares"),
+               ("A6", "S", "snares"), ("A11", "S", "snares"), ("A11", "K", "kicks"), ("A13", "K", "kicks")]
+
+
+@pytest.mark.parametrize("name,solo,cls", TRUTH_CASES, ids=[f"{n}-{c}" for n, _, c in TRUTH_CASES])
+def test_truth_matches_the_audio_per_class(name, solo, cls):
+    """Every listed snare and hat time (not only kicks) is where that class's sound starts in the audio: the scenario
+    rendered with only that class (solo; the truth is the full scenario's) has an onset within 2 ms of each."""
+    full_pcm, full = S.scenario(name)
+    pcm, tr = S.scenario(name, solo=solo)
+    assert vars(tr) == vars(full)                                    # solo changes the audio only
+    times = [t for t in getattr(tr, cls) if 0.02 < t < tr.duration - 0.05]
+    assert len(times) > 20
+    err = np.array([onset_env(pcm, t) - t for t in times])
+    assert np.median(np.abs(err)) <= 0.001 and np.abs(err).max() <= 0.002, (err.min(), err.max())
+
+
+def test_truth_bass_notes_match_the_audio():
+    """A12's bass notes ramp in over 10 ms under the last note's tail, so their onset is found by matched filtering:
+    the solo bass audio correlated with each note's own waveform (bass_note at that bar's pitch) peaks within 1 ms of
+    the listed time."""
+    pcm, tr = S.scenario("A12", solo="N0,N1,N2,N3")
+    x = pcm.astype(float)
+    bar = 16 * 60 / 128 / 4
+    errs = []
+    for t in tr.others["bass"]:
+        if not 0.02 < t < tr.duration - 0.5:
+            continue
+        b = int(round(t / (bar / 16))) // 16                          # the note's bar (times are sample-rounded)
+        tpl = S.bass_note(None, S.BASS_LINE_HZ[b % len(S.BASS_LINE_HZ)])[: int(0.1 * S.SR)]
+        i = int(round(t * S.SR))
+        lags = np.arange(-int(0.005 * S.SR), int(0.005 * S.SR) + 1)
+        c = [np.dot(x[i + L: i + L + len(tpl)], tpl) for L in lags]
+        errs.append(lags[int(np.argmax(c))] / S.SR)
+    assert len(errs) > 100 and np.abs(errs).max() <= 0.001, (min(errs), max(errs))
+
+
+def test_truth_check_catches_a_shifted_truth():
+    """The per-class check can fail: a truth list 5 ms off the audio is caught."""
+    pcm, tr = S.scenario("A4", solo="S")
+    err = [abs(onset_env(pcm, t + 0.005) - (t + 0.005)) for t in tr.snares if 0.02 < t < tr.duration - 0.05]
+    assert max(err) > 0.002
+
+
+def test_snare_is_band_passed():
+    """Plan 3.2: the A scenarios' snare is band-passed noise (1-5 kHz) with a body tone: under 1% of its energy
+    above 6 kHz. The differenced-noise snare it replaced had about a third there."""
+    def above_6k(x):
+        w = np.abs(np.fft.rfft(x)) ** 2
+        f = np.fft.rfftfreq(len(x), 1 / S.SR)
+        return w[f > 6000].sum() / w.sum()
+    tr = S.Track(1, seed=0)
+    assert above_6k(tr.sounds["S"]) < 0.01
+    assert above_6k(S.snare(np.random.default_rng(0))) > 0.2          # the old one (the must-fail variant)
+
+
+def test_two_bar_pattern_repeats_every_two_bars_not_one():
+    """A11: the kicks of bar n and bar n + 2 coincide (relative to the bar); bar n and n + 1 don't."""
+    _, tr = S.scenario("A11")
+    bar = 4 * 60 / 124
+    k = np.asarray(tr.kicks)
+    idx = np.round(k / (bar / 16)).astype(int)                       # the 16th each kick sits on (sample-rounded times)
+    steps = [tuple(idx[idx // 16 == b] % 16) for b in range(int(55 / bar))]
+    assert all(steps[i] == steps[i + 2] for i in range(len(steps) - 2))
+    assert all(steps[i] != steps[i + 1] for i in range(len(steps) - 1))
+    assert tr.beat_s == pytest.approx(60 / 124)
+
+
+def test_moving_bass_line_under_the_kicks():
+    """A12: A1's kicks and hats unchanged, plus bass notes on BASS_STEPS of every bar, one pitch per bar in turn, so
+    the bass band holds notes between the kicks (and one with each downbeat kick). The pitch moves: the dominant
+    frequency of successive bars' notes follows BASS_LINE_HZ."""
+    _, a1 = S.scenario("A1")
+    pcm, tr = S.scenario("A12", solo="N0,N1,N2,N3")
+    assert tr.kicks == a1.kicks and tr.hats == a1.hats
+    step = 60 / 128 / 4
+    bass = np.asarray(tr.others["bass"])
+    assert len(bass) == 32 * len(S.BASS_STEPS)
+    rel = np.round((bass % (16 * step)) / step).astype(int) % 16
+    assert set(rel) == set(S.BASS_STEPS)
+    for b in range(4):
+        t = b * 16 * step + 3 * step                                   # a note between kicks
+        seg = pcm[int(t * S.SR): int((t + 0.25) * S.SR)].astype(float)
+        f = np.fft.rfftfreq(len(seg), 1 / S.SR)
+        w = np.abs(np.fft.rfft(seg * np.hanning(len(seg))))
+        f0 = f[np.argmax(np.where((f > 30) & (f < 120), w, 0))]
+        assert f0 == pytest.approx(S.BASS_LINE_HZ[b], abs=4.0), (b, f0)
+
+
+def test_sparse_breakbeat_kicks_prefer_a_non_beat_period():
+    """A13: the kick train's autocorrelation over the tracker's lag range (20-80 frames) peaks outside the beat's
+    family (x1, x2, x4 within 4%): a period decision reading the kicks is stably wrong on it."""
+    _, tr = S.scenario("A13")
+    fps = 62.5
+    x = np.zeros(int(tr.duration * fps) + 1)
+    x[np.round(np.asarray(tr.kicks) * fps).astype(int)] = 1.0
+    lags = np.arange(20, 81)
+    acf = np.array([np.dot(x[:-L], x[L:]) for L in lags])
+    best = lags[int(np.argmax(acf))]
+    beat_f = tr.beat_s * fps
+    ratio = max(best, beat_f) / min(best, beat_f)
+    assert not any(abs(ratio / m - 1) <= 0.04 for m in (1, 2, 4)), (best, beat_f)
+    # and the beat's own lag has about half the peak
+    assert acf[int(np.argmin(np.abs(lags - beat_f)))] < 0.7 * acf.max()     # 1 pair a bar at 4 steps, 2 at 6
