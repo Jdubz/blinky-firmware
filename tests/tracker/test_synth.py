@@ -5,7 +5,7 @@ import pytest
 
 import synth as S
 
-ALL = [f"A{i}" for i in range(1, 14)]
+ALL = [f"A{i}" for i in range(1, 14)] + ["A12p"]
 
 
 @pytest.mark.parametrize("name", ALL)
@@ -193,3 +193,66 @@ def test_sparse_breakbeat_kicks_prefer_a_non_beat_period():
     assert not any(abs(ratio / m - 1) <= 0.04 for m in (1, 2, 4)), (best, beat_f)
     # and the beat's own lag has about half the peak
     assert acf[int(np.argmin(np.abs(lags - beat_f)))] < 0.7 * acf.max()     # 1 pair a bar at 4 steps, 2 at 6
+
+
+def rms_db(x):
+    return 10 * np.log10(np.mean(x.astype(float) ** 2))
+
+
+def test_a12p_pad_ducks_by_the_set_depth_after_every_kick():
+    """A12p (plan 4.15): the pad alone (solo "P") dips by the truth's depth after every kick: its level in the hold
+    (15-55 ms after the kick: the fall takes 5 ms, the hold 60) against the 50 ms before the kick, within 0.5 dB."""
+    pcm, tr = S.scenario("A12p", solo="P")
+    sc = tr.sidechain
+    assert sc == S.SIDECHAIN and sc["depth_db"] > 0
+    got = []
+    for k in tr.kicks:
+        if not 0.1 < k < tr.duration - 0.2:
+            continue
+        before = pcm[int((k - 0.055) * S.SR): int((k - 0.005) * S.SR)]
+        hold = pcm[int((k + sc["attack_s"] + 0.010) * S.SR): int((k + sc["attack_s"] + sc["hold_s"] - 0.010) * S.SR)]
+        got.append(rms_db(before) - rms_db(hold))
+    assert len(got) > 100
+    assert np.abs(np.array(got) - sc["depth_db"]).max() <= 0.5, (min(got), max(got))
+
+
+def test_a12p_pad_does_not_duck_after_bass_notes():
+    """After a bass note clear of every kick's envelope (attack + hold + release before it, the next kick more than
+    100 ms after), the pad's level 15-55 ms after the note equals the 50 ms before it within 0.5 dB."""
+    pcm, tr = S.scenario("A12p", solo="P")
+    sc = tr.sidechain
+    env = sc["attack_s"] + sc["hold_s"] + sc["release_s"]
+    k = np.asarray(tr.kicks)
+    got = []
+    for b in tr.others["bass"]:
+        prev, nxt = k[k <= b + 1e-6], k[k > b + 1e-6]
+        if not len(prev) or b - prev.max() < env + 0.06 or (len(nxt) and nxt.min() - b < 0.1) or b > tr.duration - 0.2:
+            continue
+        before = pcm[int((b - 0.055) * S.SR): int((b - 0.005) * S.SR)]
+        after = pcm[int((b + 0.015) * S.SR): int((b + 0.055) * S.SR)]
+        got.append(rms_db(after) - rms_db(before))
+    assert len(got) >= 30                                  # the note on step 3 of each bar
+    assert np.abs(got).max() <= 0.5, (min(got), max(got))
+
+
+def test_a12p_leaves_a12_unchanged():
+    """A12's audio and truth are A12p's without the pad and the sidechain: A12p's builder with depth 0 and no pad
+    renders A12 bit for bit, and A12p's truth lists A12's kicks, hats and bass notes, plus its sidechain."""
+    a12, t12 = S.scenario("A12")
+    tr = S.moving_bass(S.Track(60, 0), 0, pad=False, sidechain={**S.SIDECHAIN, "depth_db": 0.0})
+    assert tr.render().tobytes() == a12.tobytes()
+    _, tp = S.scenario("A12p")
+    assert tp.kicks == t12.kicks and tp.hats == t12.hats and tp.others == t12.others
+    assert t12.sidechain == {} and tp.sidechain == S.SIDECHAIN
+
+
+def test_sidechain_gain_shape():
+    """The envelope as specified: 0 dB before a kick, -depth through the hold, halfway back at the release's middle,
+    0 dB after it."""
+    sc = S.SIDECHAIN
+    g = 20 * np.log10(S.sidechain_gain(S.SR, [0.1], **sc))
+    at = lambda t: g[int(round(t * S.SR))]   # noqa: E731
+    assert at(0.09) == 0.0
+    assert at(0.1 + sc["attack_s"] + sc["hold_s"] / 2) == pytest.approx(-sc["depth_db"])
+    assert at(0.1 + sc["attack_s"] + sc["hold_s"] + sc["release_s"] / 2) == pytest.approx(-sc["depth_db"] / 2, abs=0.01)
+    assert at(0.1 + sc["attack_s"] + sc["hold_s"] + sc["release_s"] + 0.01) == 0.0

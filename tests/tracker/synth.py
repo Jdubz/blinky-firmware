@@ -36,6 +36,13 @@ SPARSE_BREAK = {"K": [0, 6, 10], "S": [], "H": []}
 # reggaeton, amapiano, dnb-liquid in phase 2).
 BASS_STEPS = [0, 3, 6, 10, 13]
 BASS_LINE_HZ = [55.0, 65.4, 73.4, 49.0]
+# A12p (plan 4.15, M3): A12 plus a sustained pad, with the pad and the bass ducked under each kick by a kick-keyed gain
+# envelope (sidechain compression). No published depth or time constants exist for EDM pumping (Broevig-Hanssen 2020
+# describes it qualitatively; research 2.4), so these are set here and listed in the truth (Truth.sidechain): the gain
+# falls DEPTH_DB over ATTACK_S from each kick, holds HOLD_S, and returns to 0 dB linearly in dB over RELEASE_S.
+PAD_HZ = [440.0, 554.37, 659.26]       # an A major triad, above the kick's and the bass's fundamentals
+PAD_AMP = 0.2                          # each partial's amplitude (a kick peaks near 1)
+SIDECHAIN = {"depth_db": 6.0, "attack_s": 0.005, "hold_s": 0.060, "release_s": 0.150}
 
 
 @dataclass
@@ -47,6 +54,7 @@ class Truth:
     sections: list[float] = field(default_factory=list)   # times where the pattern or tempo changes
     duration: float = 0.0
     others: dict[str, list[float]] = field(default_factory=dict)   # the kit's other classes (kit_track)
+    sidechain: dict[str, float] = field(default_factory=dict)      # A12p's ducking envelope (SIDECHAIN), else empty
 
 
 def kick(rng: np.random.Generator) -> np.ndarray:
@@ -137,6 +145,8 @@ class Track:
         self.x = np.zeros(int(seconds * SR) + SR)
         self.truth = Truth(beat_s=0.0, duration=seconds)
         self.solo = solo
+        self.duck: np.ndarray | None = None      # a per-sample gain the ducked classes are multiplied by (A12p)
+        self.ducked: set[str] = set()
         self.sounds = {"K": kick(self.rng), "S": snare(self.rng), "H": hat(self.rng)}
         # The plan's snare (3.2): band-passed noise with a body tone (snare_bp, the kit's), from its own generator so
         # self.rng's draws, and with them every scenario's other audio and A10's dropped kicks, stay as they were. The
@@ -150,6 +160,8 @@ class Track:
         if i < 0 or t >= self.truth.duration:      # the truth lists only what the rendered audio holds
             return
         if self.solo is None or cls in self.solo.split(","):
+            if self.duck is not None and cls in self.ducked:
+                s = s[: j - i] * self.duck[i:j]
             self.x[i:j] += s[: j - i]
         lists = {"K": self.truth.kicks, "S": self.truth.snares, "H": self.truth.hats}
         (lists[cls] if cls in lists else self.truth.others.setdefault(cls, [])).append(round(i / SR, 6))
@@ -210,6 +222,25 @@ def kit_track(seconds: float = 40.0, bpm: float = 120.0, seed: int = 0) -> Track
     return tr
 
 
+def sidechain_gain(n: int, kicks: list[float], depth_db: float, attack_s: float, hold_s: float,
+                   release_s: float) -> np.ndarray:
+    """A kick-keyed ducking gain per sample (linear): 0 dB, then from each kick a fall of depth_db over attack_s, a hold
+    of hold_s and a linear-in-dB return over release_s. Where two kicks' envelopes overlap the deeper one wins. With
+    depth_db 0 every sample is exactly 1.0, so ducked audio is bit-identical to unducked."""
+    t = np.arange(n) / SR
+    db = np.zeros(n)
+    for k in kicks:
+        i0, i1 = int(round(k * SR)), min(n, int(round((k + attack_s + hold_s + release_s) * SR)) + 1)
+        if i0 >= n:
+            continue
+        u = t[i0:i1] - t[i0]
+        env = np.where(u < attack_s, -depth_db * u / attack_s,
+                       np.where(u < attack_s + hold_s, -depth_db,
+                                -depth_db * np.clip(1.0 - (u - attack_s - hold_s) / release_s, 0.0, 1.0)))
+        db[i0:i1] = np.minimum(db[i0:i1], env)
+    return 10.0 ** (db / 20.0)
+
+
 def pink(n: int, rng: np.random.Generator) -> np.ndarray:
     w = np.fft.rfft(rng.normal(0, 1, n))
     f = np.arange(len(w))
@@ -219,8 +250,34 @@ def pink(n: int, rng: np.random.Generator) -> np.ndarray:
     return y / np.sqrt(np.mean(y ** 2))
 
 
+def moving_bass(tr: Track, seed: int, pad: bool = False, sidechain: dict | None = None) -> Track:
+    """A12 (pad False, no sidechain): A1's kicks and hats with a moving bass line (BASS_STEPS, BASS_LINE_HZ). A12p: the
+    same plus a sustained pad (PAD_HZ, solo key "P"), the pad and the bass multiplied by sidechain_gain keyed on the
+    kicks. The kicks and hats are never ducked. With sidechain depth 0 and no pad it is A12, bit for bit: the gain is
+    exactly 1.0 and the bass is added in the same order."""
+    rng = np.random.default_rng([seed, 12])
+    tr.sounds.update({f"N{i}": bass_note(rng, f) for i, f in enumerate(BASS_LINE_HZ)})
+    step = 60 / 128 / 4
+    tr.bars(FOUR_FLOOR, 128, 0.0, 32)
+    if sidechain is not None:   # keyed on the kicks as rendered (truth.kicks: their sample-rounded times)
+        tr.duck = sidechain_gain(len(tr.x), tr.truth.kicks, **sidechain)
+        tr.ducked = {f"N{i}" for i in range(len(BASS_LINE_HZ))} | {"P"}
+        tr.truth.sidechain = dict(sidechain)
+    for b in range(32):
+        for st in BASS_STEPS:
+            tr.hit(f"N{b % len(BASS_LINE_HZ)}", b * 16 * step + st * step)
+    bass = sorted(x for k in list(tr.truth.others) if k.startswith("N") for x in tr.truth.others.pop(k))
+    tr.truth.others["bass"] = bass
+    if pad and (tr.solo is None or "P" in tr.solo.split(",")):
+        n = int(tr.truth.duration * SR)
+        t = np.arange(n) / SR
+        p = PAD_AMP * sum(np.sin(2 * np.pi * f * t) for f in PAD_HZ)
+        tr.x[:n] += p * (tr.duck[:n] if tr.duck is not None else 1.0)
+    return tr
+
+
 def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndarray, Truth]:
-    """A1..A13 of the plan's section 3.2, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
+    """A1..A13 and A12p of the plan's sections 3.2 and 4.15, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
     these classes (comma-separated Track keys, e.g. "S" or "H,N"); the truth is the full scenario's."""
 
     def Track(seconds, seed_):  # noqa: N802 (the scenarios below read as before)
@@ -287,16 +344,9 @@ def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndar
             t = tr.bars(TWO_BAR[b % 2], 124, t, 1)
             b += 1
     elif name == "A12":
-        tr = Track(60, seed)
-        rng = np.random.default_rng([seed, 12])
-        tr.sounds.update({f"N{i}": bass_note(rng, f) for i, f in enumerate(BASS_LINE_HZ)})
-        tr.bars(FOUR_FLOOR, 128, 0.0, 32)
-        step = 60 / 128 / 4
-        for b in range(32):
-            for st in BASS_STEPS:
-                tr.hit(f"N{b % len(BASS_LINE_HZ)}", b * 16 * step + st * step)
-        bass = sorted(x for k in list(tr.truth.others) if k.startswith("N") for x in tr.truth.others.pop(k))
-        tr.truth.others["bass"] = bass
+        tr = moving_bass(Track(60, seed), seed)
+    elif name == "A12p":
+        tr = moving_bass(Track(60, seed), seed, pad=True, sidechain=SIDECHAIN)
     elif name == "A13":
         tr = Track(60, seed)
         tr.bars(SPARSE_BREAK, 172, 0.0, 44)
