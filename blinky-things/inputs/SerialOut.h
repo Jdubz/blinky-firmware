@@ -89,6 +89,11 @@ public:
     uint32_t highWater() const { return highWater_; }
     uint32_t stallDroppedBytes() const { return stallDropped_; }
     uint32_t stalls() const { return stalls_; }
+    // Writes that had to wait for ring room (the host behind), and the longest such wait (ms):
+    // a wait under STALL_MS blocks the writer (the loop task, for command replies and logs)
+    // without counting as a stall.
+    uint32_t waits() const { return waits_; }
+    uint32_t waitMaxMs() const { return waitMaxMs_; }
 
     // Longest a write waits for a host that has stopped reading (HWCDC::write()'s own
     // backpressure deadline is 20 x 100 ms). Far under the 15 s watchdogs.
@@ -120,6 +125,8 @@ private:
     volatile bool waiting_ = false;  // a writer waits on space_
     uint32_t linesDropped_ = 0;
     uint32_t highWater_ = 0;
+    uint32_t waits_ = 0;
+    uint32_t waitMaxMs_ = 0;
     // Writers only, under mutex_.
     bool stalled_ = false;          // a wait hit STALL_MS; drop until the ring drains
     uint32_t stalls_ = 0;
