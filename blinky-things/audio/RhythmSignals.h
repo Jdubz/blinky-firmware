@@ -274,9 +274,15 @@ private:
         bool next(int& ageOut) {
             if (ka < 0 && kb < 0) return false;
             const int x = ka >= 0 ? a->age(ka, now) : -1, y = kb >= 0 ? b->age(kb, now) : -1;
-            ageOut = x > y ? x : y;    // the older first; equal ages are one frame: one event
-            if (x == ageOut) ka--;
-            if (y == ageOut) kb--;
+            // The older first; equal ages are one frame: one event.
+            if (x >= y) {
+                ageOut = x;
+                ka--;
+                if (y == x) kb--;
+            } else {
+                ageOut = y;
+                kb--;
+            }
             return true;
         }
     };
