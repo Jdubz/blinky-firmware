@@ -648,13 +648,14 @@ static void testTableRemapAndReset() {
     CHECK(stored == 2 && bad == 0 && tab == 0 && r.psChoice() == 1 && !r.hasPsPred(),
           "remap x4: stored %d (want 2), %d counts not tiled / 4, table %u (want 0: it restarts), choice %d, scored %d",
           stored, bad, tab, r.psChoice(), r.hasPsPred());
-    // across the family (x3/2): everything resets, and the cycle that ends is the first learned
+    // across the family (x3/4: 96 frames, 48 bins; x3/2 would be 96 bins, past S3's cap, which deactivates S3
+    // instead): everything resets, and the cycle that ends is the first learned
     for (int t = 0; t < BAR; t++, f++) frame(r, f, t == 0);
-    r.onCycle(f, 0.0f, 192.0f);
-    for (int t = 0; t < 192; t++, f++) frame(r, f, t == 0);
-    r.onCycle(f, 0.0f, 192.0f);
+    r.onCycle(f, 0.0f, 96.0f);
+    for (int t = 0; t < 96; t++, f++) frame(r, f, t == 0);
+    r.onCycle(f, 0.0f, 96.0f);
     CHECK(ps.stored() == 1 && ps.last() == 0 && RhythmSignalsTest::psN(r, 1) == 0,
-          "x3/2: stored %d last %d (want 1, 0: reset, then one cycle)", ps.stored(), ps.last());
+          "x3/4: stored %d last %d (want 1, 0: reset, then one cycle)", ps.stored(), ps.last());
 }
 
 // S3's clock with 128-frame (2.048 s) cycles: every empty cycle is frozen (quiet >= 2 s on the first), and the one that
