@@ -34,6 +34,7 @@ class Truth:
     hats: list[float] = field(default_factory=list)
     sections: list[float] = field(default_factory=list)   # times where the pattern or tempo changes
     duration: float = 0.0
+    others: dict[str, list[float]] = field(default_factory=dict)   # the kit's other classes (kit_track)
 
 
 def kick(rng: np.random.Generator) -> np.ndarray:
@@ -60,6 +61,61 @@ def hat(rng: np.random.Generator) -> np.ndarray:
     return 0.25 * noise * np.exp(-t / 0.015)
 
 
+def band_noise(rng: np.random.Generator, n: int, lo_hz: float, hi_hz: float) -> np.ndarray:
+    """White noise band-passed to lo_hz..hi_hz (an FFT mask), unit RMS."""
+    w = np.fft.rfft(rng.normal(0, 1, n))
+    f = np.fft.rfftfreq(n, 1 / SR)
+    w[(f < lo_hz) | (f > hi_hz)] = 0
+    y = np.fft.irfft(w, n)
+    return y / np.sqrt(np.mean(y ** 2))
+
+
+# The snare-role kit of SNARE_DETECTION_RESEARCH_2026_12.md section 5 (stage B, L2). Each is a stand-in with the
+# property the research names, not a model of a real drum machine.
+
+
+def snare_bp(rng: np.random.Generator) -> np.ndarray:
+    """Snare: wire noise band-passed 1-5 kHz plus the shell's (0,1) modes near 180 and 330 Hz (Sound On Sound,
+    Synth Secrets 36), the body decaying faster than the noise."""
+    n = int(0.25 * SR)
+    t = np.arange(n) / SR
+    noise = band_noise(rng, n, 1000.0, 5000.0) * np.exp(-t / 0.06)
+    body = np.sin(2 * np.pi * 180 * t) * np.exp(-t / 0.04) + 0.6 * np.sin(2 * np.pi * 330 * t) * np.exp(-t / 0.03)
+    return 0.35 * noise + 0.5 * body
+
+
+def tom(rng: np.random.Generator) -> np.ndarray:
+    """Tom: a decaying tone with a small pitch drop, no noise."""
+    n = int(0.35 * SR)
+    t = np.arange(n) / SR
+    f = 110.0 + 30.0 * np.exp(-t / 0.05)
+    return np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-t / 0.15)
+
+
+def clap(rng: np.random.Generator) -> np.ndarray:
+    """Clap: three short band-passed (0.8-3 kHz) noise bursts 10 ms apart, then a decaying tail (the TR-808's
+    repeating envelope plus "reverberation"; the spacing is a stand-in), no body."""
+    n = int(0.20 * SR)
+    t = np.arange(n) / SR
+    env = sum(np.where(t >= d, np.exp(-(t - d) / 0.004), 0.0) for d in (0.0, 0.010, 0.020))
+    env = env + 0.5 * np.where(t >= 0.030, np.exp(-(t - 0.030) / 0.05), 0.0)
+    return 0.4 * band_noise(rng, n, 800.0, 3000.0) * env
+
+
+def bass_note(rng: np.random.Generator) -> np.ndarray:
+    """Bass note: 55 Hz with harmonics up to about 1 kHz, a 10 ms attack, a slow decay; no noise."""
+    n = int(0.40 * SR)
+    t = np.arange(n) / SR
+    tone = sum(np.sin(2 * np.pi * 55 * k * t) / k for k in range(1, 19))
+    return 0.6 * tone * np.minimum(1.0, t / 0.010) * np.exp(-t / 0.25)
+
+
+KIT_CLASSES = {"B": "snare", "C": "clap", "CS": "clap+snare", "H": "hat", "T": "tom", "N": "bass"}
+# Two bars of 16 steps: every class on its own step, a kick on each downbeat, hats between.
+KIT_BARS = [{"K": [0], "H": [2, 6, 14], "B": [4], "T": [8], "CS": [12], "N": [10]},
+            {"K": [0], "H": [2, 6, 14], "C": [4], "N": [8], "B": [12], "T": [10]}]
+
+
 class Track:
     def __init__(self, seconds: float, seed: int = 0):
         self.rng = np.random.default_rng(seed)
@@ -74,7 +130,8 @@ class Track:
         if i < 0 or t >= self.truth.duration:      # the truth lists only what the rendered audio holds
             return
         self.x[i:j] += s[: j - i]
-        {"K": self.truth.kicks, "S": self.truth.snares, "H": self.truth.hats}[cls].append(round(i / SR, 6))
+        lists = {"K": self.truth.kicks, "S": self.truth.snares, "H": self.truth.hats}
+        (lists[cls] if cls in lists else self.truth.others.setdefault(cls, [])).append(round(i / SR, 6))
 
     def bars(self, pattern: dict, bpm: float, start: float, n_bars: int, *, kick_shift: float = 0.0,
              drop: float = 0.0, swing: float = 0.5) -> float:
@@ -100,15 +157,33 @@ class Track:
     def section(self, t: float) -> None:
         self.truth.sections.append(round(t, 6))
 
-    def render(self) -> np.ndarray:
+    def render(self, level_db: float = DEVICE_LEVEL_DB) -> np.ndarray:
+        """int16 PCM: the mix at MIX_RMS_DBFS, then level_db (the device level by default)."""
         x = self.x[: int(self.truth.duration * SR)]
         rms = float(np.sqrt(np.mean(x ** 2))) if np.any(x) else 0.0
         if rms > 0:
             x = x / rms * 10 ** (MIX_RMS_DBFS / 20)
         else:                                            # silence or noise-only scenarios scale themselves
             pass
-        pcm = x * 32768.0 * 10 ** (DEVICE_LEVEL_DB / 20)
+        pcm = x * 32768.0 * 10 ** (level_db / 20)
         return np.clip(np.round(pcm), -32768, 32767).astype("<i2")
+
+
+def kit_track(seconds: float = 40.0, bpm: float = 120.0, seed: int = 0) -> Track:
+    """The snare-role kit (KIT_BARS, alternating) at bpm. Hats go to truth.hats, kicks to truth.kicks, the rest to
+    truth.others by KIT_BARS key (B snare, C clap, CS clap+snare, T tom, N bass). The kit's sounds come from their own
+    generator, so the A scenarios' audio is unchanged."""
+    tr = Track(seconds, seed)
+    rng = np.random.default_rng([seed, 7])
+    sn = snare_bp(rng)
+    tr.sounds.update({"B": sn, "T": tom(rng), "C": clap(rng), "N": bass_note(rng)})
+    c = tr.sounds["C"]
+    tr.sounds["CS"] = np.pad(c, (0, max(0, len(sn) - len(c)))) + np.pad(sn, (0, max(0, len(c) - len(sn))))
+    t, b = 0.0, 0
+    while t < seconds:
+        t = tr.bars(KIT_BARS[b % 2], bpm, t, 1)
+        b += 1
+    return tr
 
 
 def pink(n: int, rng: np.random.Generator) -> np.ndarray:
