@@ -66,6 +66,7 @@ void PresentClock::waitRenderSlot() {
         if (lead < kLeadMinUs) lead = kLeadMinUs;
         if (lead > kLeadMaxUs) lead = kLeadMaxUs;
         leadUs_ = lead;
+        PresentStats::noteLead(lead);
     }
     if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)) == 0) {
         // The clock stopped: render anyway, for now (a frozen slot time would stop every
@@ -97,7 +98,7 @@ bool PresentClock::onAlarm(gptimer_handle_t timer, const gptimer_alarm_event_dat
             // The render event ran after its slot's present time (the ISR was held off: a
             // flash write disables the cache): too late to render for it. The slot is late;
             // the skip-ahead below finds the next render event.
-            PresentStats::lateSlotFromIsr();
+            PresentStats::lateSlotFromIsr(PresentStats::Late::RenderHeldOff);
             slot_++;
         } else {
             renderSlotUs_ = static_cast<uint64_t>(t0Us_) + presentAt(slot_);
@@ -107,7 +108,7 @@ bool PresentClock::onAlarm(gptimer_handle_t timer, const gptimer_alarm_event_dat
     } else if (now + 50 >= presentAt(slot_ + 1)) {
         // The present ran so late that the next slot's time has come (a flash write held the
         // ISR off): this frame is obsolete. Count the slot late, start nothing.
-        PresentStats::lateSlotFromIsr();
+        PresentStats::lateSlotFromIsr(PresentStats::Late::PrepareLate);
         slot_++;
         nextIsPresent_ = false;
     } else {
@@ -123,7 +124,7 @@ bool PresentClock::onAlarm(gptimer_handle_t timer, const gptimer_alarm_event_dat
     while (next <= now + 50) {
         if (nextIsPresent_) {
             // Its present time passed with the render woken but no present: late.
-            PresentStats::lateSlotFromIsr();
+            PresentStats::lateSlotFromIsr(PresentStats::Late::Skipped);
             slot_++;
             nextIsPresent_ = false;
         } else {

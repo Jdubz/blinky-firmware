@@ -428,6 +428,42 @@ def test_evaluate_votes_at_nine_tracks_not_eight():
     assert eight["T3_tracks_pos_neg"] == [8, 0] and not eight["votes_T3"] and not eight["votes_T1"]
 
 
+def test_track_bar_is_the_smallest_count_at_nine_elevenths():
+    """The owner's proportional bar (2026-12-04): the smallest k with k/n >= 9/11, found by exact fractions, and the
+    values the plan lists (9 of 10 or 11, 10 of 12, 11 of 13, 12 of 14, 13 of 15)."""
+    from fractions import Fraction
+    for n in range(1, 60):
+        k = next(k for k in range(n + 1) if Fraction(k, n) >= Fraction(9, 11))
+        assert C.track_bar(n) == k, n
+    assert [C.track_bar(n) for n in (10, 11, 12, 13, 14, 15)] == [9, 9, 10, 11, 12, 13]
+    assert C.track_bar(22) == 18 and C.track_bar(0) == 0     # exact multiple: no rounding up past it
+
+
+def test_evaluate_bar_grows_with_judgeable_tracks():
+    """13 judgeable tracks need 11 (the fixed 9 would have passed 10). Ties are judgeable (AUROC 0.5 is defined), so
+    they raise the bar; tracks with no failing window are not, so they don't."""
+    ten = C.evaluate(tracks_of(["pos"] * 10 + ["tie"] * 3), ["s"])[0]
+    eleven = C.evaluate(tracks_of(["pos"] * 11 + ["tie"] * 2), ["s"])[0]
+    for r in (ten, eleven):    # the pooled bars pass, so only the track count decides
+        assert r["T3_auroc"] >= 0.7 and r["T3_lowq_fail_ratio"] >= 2 and r["T1_auroc"] >= 0.7
+        assert r["T3_tracks_judgeable"] == 13 and r["T1_tracks_judgeable"] == 13
+    assert ten["T3_tracks_pos_neg"] == [10, 0] and not ten["votes_T3"] and not ten["votes_T1"]
+    assert eleven["T3_tracks_pos_neg"] == [11, 0] and eleven["votes_T3"] and eleven["votes_T1"]
+    unjudged = C.evaluate(tracks_of(["pos"] * 9 + ["tie"] * 2 + ["one"] * 4), ["s"])[0]
+    assert unjudged["T3_tracks_judgeable"] == 11 and unjudged["T3_tracks_pos_neg"] == [9, 0]
+    assert unjudged["T3_auroc"] >= 0.7 and unjudged["T3_lowq_fail_ratio"] >= 2
+    assert unjudged["votes_T3"] and unjudged["votes_T1"]
+
+
+def test_evaluate_small_corpus_bar():
+    """With 5 judgeable tracks the bar is 5 (9/11 of 5 = 4.09): 4 of 5 doesn't vote, 5 of 5 does."""
+    four = C.evaluate(tracks_of(["pos"] * 4 + ["tie"]), ["s"])[0]
+    five = C.evaluate(tracks_of(["pos"] * 5), ["s"])[0]
+    assert four["T3_tracks_judgeable"] == 5 and five["T3_tracks_judgeable"] == 5
+    assert four["T3_auroc"] >= 0.7 and four["T3_lowq_fail_ratio"] >= 2
+    assert not four["votes_T3"] and five["votes_T3"]
+
+
 def test_evaluate_low_quartile_ratio_bar_is_two_inclusive():
     """All 11 tracks positive. Bottom quartile (s <= 1) all fail. Above it, 3 of 6 failing gives exactly 2 (votes);
     4 of 6 gives 1.5 (doesn't)."""
@@ -473,7 +509,10 @@ def test_evaluate_rule_is_inclusive_at_each_bar(monkeypatch):
 
 EVAL_MUTANTS = {
     "ties_count_as_positive": [("pos + (a > 0.5)", "pos + (a >= 0.5)")],
-    "needs_ten_tracks": [('r["T3_tracks_pos_neg"][0] >= 9', 'r["T3_tracks_pos_neg"][0] > 9')],
+    "bar_exclusive": [('r["T3_tracks_pos_neg"][0] >= track_bar', 'r["T3_tracks_pos_neg"][0] > track_bar')],
+    "fixed_nine": [('>= track_bar(r["T3_tracks_judgeable"])', '>= 9')],
+    "bar_over_all_tracks": [('track_bar(r["T3_tracks_judgeable"])', 'track_bar(len(tracks))')],
+    "ties_not_judgeable": [("judge + 1", "judge + (a != 0.5)")],
     "ratio_exclusive": [('r["T3_lowq_fail_ratio"] >= 2', 'r["T3_lowq_fail_ratio"] > 2')],
     "auroc_exclusive": [('r["T3_auroc"] >= 0.7', 'r["T3_auroc"] > 0.7')],
     "pooled_from_the_first_track": [('allw = [w for tr in tracks for w in tr["windows"]]', 'allw = tracks[0]["windows"]')],
@@ -484,6 +523,7 @@ EVAL_MUTANTS = {
 def test_mutant_evaluate_fails(name, monkeypatch):
     m = mutate(C.evaluate, *EVAL_MUTANTS[name])
     tests = [test_evaluate_counts_track_signs, test_evaluate_votes_at_nine_tracks_not_eight,
+             test_evaluate_bar_grows_with_judgeable_tracks, test_evaluate_small_corpus_bar,
              test_evaluate_low_quartile_ratio_bar_is_two_inclusive, test_evaluate_pooled_auroc_bar]
     failed = []
     monkeypatch.setattr(C, "evaluate", m)
@@ -498,3 +538,17 @@ def test_mutant_evaluate_fails(name, monkeypatch):
         except AssertionError:
             failed.append("inclusive")
     assert failed, f"mutant {name} passed every evaluate test"
+
+
+TRACK_BAR_MUTANTS = {
+    "floor": [("-(-9 * n // 11)", "9 * n // 11")],
+    "rounded": [("-(-9 * n // 11)", "round(9 * n / 11)")],
+    "one_over": [("-(-9 * n // 11)", "9 * n // 11 + 1")],
+}
+
+
+@pytest.mark.parametrize("name", list(TRACK_BAR_MUTANTS))
+def test_mutant_track_bar_fails(name, monkeypatch):
+    monkeypatch.setattr(C, "track_bar", mutate(C.track_bar, *TRACK_BAR_MUTANTS[name]))
+    with pytest.raises(AssertionError):
+        test_track_bar_is_the_smallest_count_at_nine_elevenths()

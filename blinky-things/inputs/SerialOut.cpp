@@ -114,6 +114,11 @@ size_t SerialOut::write(const uint8_t* data, size_t size) {
         done += k;
         if (used() > highWater_) highWater_ = used();
     }
+    if (waited) {
+        waits_++;
+        const uint32_t w = millis() - waitedFrom;
+        if (w > waitMaxMs_) waitMaxMs_ = w;
+    }
     xSemaphoreGive(m);
     xTaskNotifyGive(static_cast<TaskHandle_t>(drainTask_));
     return done;
