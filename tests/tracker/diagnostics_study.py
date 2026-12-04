@@ -53,8 +53,18 @@ def bassflux_delay(frames: np.ndarray, kicks_h: np.ndarray) -> float:
 
 
 def oracle_times(kicks_h: np.ndarray, delay: float) -> np.ndarray:
-    """Pulse times for --rhythm-oracle: each kick moved to where its bass-flux peak lands."""
-    return np.sort(kicks_h + delay)
+    """Pulse times for --rhythm-oracle: each kick moved to where its bass-flux peak lands, to the microsecond (the
+    file's precision, so oracle_frames of these is what the harness reads)."""
+    return np.round(np.sort(np.asarray(kicks_h, float) + delay), 6)
+
+
+def oracle_frames(times: np.ndarray) -> np.ndarray:
+    """The spectral frame (frame-end sample / 256) the harness puts each --rhythm-oracle pulse in: the nearest frame
+    end, round(t * 62.5), half up as the harness's lround. `delay` (bassflux_delay) is measured to frame-end times, so
+    for a kick at k this is round((k + delay) * 62.5), the frame its real bass-flux peak lands in. (Until 2026-12-04
+    the harness took the frame holding t, ceil(t * 62.5): with the median delay that put about half the pulses one
+    frame late.)"""
+    return np.floor(np.asarray(times, float) * 62.5 + 0.5).astype(int)
 
 
 def load(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, extra: list[str], tag: str):
@@ -147,27 +157,44 @@ def mode_bias(stem, exe, fps, ffmpeg, tmpd) -> dict:
     is_k = np.array(["kick" in c for c in hcls])
     is_s = np.array(["snare" in c for c in hcls])
 
-    def in_good(x):
-        return np.array([any(a <= v < b for a, b in good) for v in x], bool)
-
-    def scores(det, sel_h, sel_d):
-        h, d = hits[sel_h], det[sel_d]
-        if not len(h) or not len(d):
-            return None
-        hm, dm = match(h, d, DRUM_TOL_SEC)
-        p, r = float(dm.mean()), float(hm.mean())
-        return {"drum_f": round(2 * p * r / (p + r), 3) if p + r else 0.0, "precision": round(p, 3),
-                "kick_r": round(float(hm[is_k[sel_h]].mean()), 3) if is_k[sel_h].any() else None,
-                "snare_r": round(float(hm[is_s[sel_h]].mean()), 3) if is_s[sel_h].any() else None,
-                "detections": int(len(d))}
-
     out = {"track": stem, "good_window_share": round(len(good) / max(1, len(wins)), 3)}
-    hg = in_good(hits)
     for name, det in (("on", det_on), ("off", det_off)):
-        dg = in_good(det)
-        out[name] = {"all": scores(det, np.ones(len(hits), bool), np.ones(len(det), bool)),
-                     "T3_good": scores(det, hg, dg), "T3_bad": scores(det, ~hg, ~dg)}
+        out[name] = split_scores(hits, is_k, is_s, det, good)
     return out
+
+
+def in_windows(x: np.ndarray, windows: list[tuple[float, float]]) -> np.ndarray:
+    """Per time, whether any [a, b) window holds it."""
+    return np.array([any(a <= v < b for a, b in windows) for v in np.asarray(x, float)], bool)
+
+
+def split_scores(hits: np.ndarray, is_k: np.ndarray, is_s: np.ndarray, det: np.ndarray,
+                 good: list[tuple[float, float]]) -> dict:
+    """D2's scores of the detections against the human hits, over the track ("all") and split by T3 window class
+    ("T3_good": inside a window where T3 >= 0.5, "T3_bad": the rest). The detections are matched to the hits once,
+    over the whole track (one-to-one, closest first, +-DRUM_TOL_SEC); each pair then counts in the class of its human
+    hit's time, each unmatched hit or detection in its own. So every detection and every hit is in exactly one class,
+    and a pair straddling a window edge is one hit, not a miss in one class and a false hit in the other (the flaw
+    matching within each class had until 2026-12-04; the scorer's T3 rule, confidence_study.score_windows)."""
+    det = np.sort(np.asarray(det, float))
+    hm, dm = np.zeros(len(hits), bool), np.zeros(len(det), bool)
+    det_t = det.copy()                  # each detection's class time: its hit's if matched
+    for i, j in C.pair_index(hits, det, DRUM_TOL_SEC):
+        hm[i], dm[j], det_t[j] = True, True, hits[i]
+    hg, dg = in_windows(hits, good), in_windows(det_t, good)
+
+    def scores(sel_h, sel_d):
+        if not sel_h.any() or not sel_d.any():
+            return None
+        p, r = float(dm[sel_d].mean()), float(hm[sel_h].mean())
+        k, s_ = sel_h & is_k, sel_h & is_s
+        return {"drum_f": round(2 * p * r / (p + r), 3) if p + r else 0.0, "precision": round(p, 3),
+                "kick_r": round(float(hm[k].mean()), 3) if k.any() else None,
+                "snare_r": round(float(hm[s_].mean()), 3) if s_.any() else None,
+                "detections": int(sel_d.sum()), "matched": int(dm[sel_d].sum()), "hits": int(sel_h.sum())}
+
+    every_h, every_d = np.ones(len(hits), bool), np.ones(len(det), bool)
+    return {"all": scores(every_h, every_d), "T3_good": scores(hg, dg), "T3_bad": scores(~hg, ~dg)}
 
 
 FRACTIONAL_BPMS = [120.0, 122.0, 123.0, 125.0, 126.7, 128.0, 131.3, 135.0]
