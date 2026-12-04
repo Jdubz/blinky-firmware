@@ -52,27 +52,35 @@ jobs:
           blinky-things/types/BlinkyAssert.cpp -o build/tracker_harness
 
     # The test gate (coupled-rhythm plan R9: a measurement made with an untested tool is not a result). Before any
-    # study runs: the whole tests/tracker suite with the harness, on the corpus the study reads (so the tests that
-    # need corpus main, like D4's track_grid test, run here), and the tracker's C++ unit tests as PR validation
-    # runs them. Any failure, or any skip (with the harness built, nothing should skip), fails the job and no
-    # study runs.
+    # study runs: the whole tests/tracker suite with the harness, on the corpus the study reads, and the tracker's
+    # C++ unit tests as PR validation runs them. Any failure fails the job and no study runs. So does any skip, with
+    # one exception: on the corpus pin (the studies not switched to main above), the track_grid tests skip because
+    # the pin predates blinky_scoring.adtof_refine; that skip, and only it, is allowed there. On corpus main nothing
+    # may skip.
     - name: Test gate (tests/tracker with the harness, tracker C++ units)
       shell: bash
       run: |
         TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker | tee pytest.txt
-        if grep -qE '[0-9]+ skipped' pytest.txt; then echo "::error::tests skipped in the study's test gate"; exit 1; fi
+        skips=$(grep '^SKIPPED' pytest.txt || true)
+        if [ ! -f corpus/blinky_scoring/adtof_refine.py ]; then
+          skips=$(printf '%s\n' "$skips" | grep -v 'blinky_scoring.adtof_refine is absent' || true)
+        fi
+        if [ -n "$skips" ]; then printf '%s\n' "$skips"; echo "::error::tests skipped in the study's test gate"; exit 1; fi
         UB="-fsanitize=undefined,float-cast-overflow,float-divide-by-zero -fno-sanitize-recover=all"
-        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g $UB -Iblinky-things tests/unit/test_sliding_acf.cpp \
-          -o build/test_sliding_acf && build/test_sliding_acf
+        # one command per line: under bash -e a failure inside `a && b` that isn't the last command doesn't stop
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g $UB -Iblinky-things tests/unit/test_sliding_acf.cpp -o build/test_sliding_acf
+        build/test_sliding_acf
         for opt in -O1 -Ofast; do
-          g++ -std=c++17 -Wall -Wextra -Werror $opt -g $UB -Iblinky-things tests/unit/test_rhythm_signals.cpp \
-            -o build/test_rhythm_signals && build/test_rhythm_signals
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g $UB -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
+          build/test_rhythm_signals
         done
         g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all -pthread \
           -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 -Iblinky-simulator/include \
-          -Iblinky-things tests/unit/test_audio_bus.cpp -o build/test_audio_bus && build/test_audio_bus
+          -Iblinky-things tests/unit/test_audio_bus.cpp -o build/test_audio_bus
+        build/test_audio_bus
         g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
-          -Iblinky-things tests/unit/test_load_governor.cpp -o build/test_load_governor && build/test_load_governor
+          -Iblinky-things tests/unit/test_load_governor.cpp -o build/test_load_governor
+        build/test_load_governor
 
     - name: Run study
       shell: bash  # -o pipefail: a failed study fails the step through tee

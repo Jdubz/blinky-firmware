@@ -459,7 +459,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - A5 (breakbeat with a fill every 8 bars) and A6 (half-time): both-bar at the derived ceilings (A5 kicks 44/46, snares 32/39; A6 1 and 1) within 0.04;
   - A7 (kicks 40 ms late for 16 bars): both-bar > 0.9, O-timing ≥ today − 0.02.
 - **Mutation (§3.3), kept as parametrized must-fail cases:** the cycles left on the harness clock (latency dropped); a pattern oracle that predicts each cycle from its own hits (peeking); an off-by-one slot index; the offset search disabled under a 60 ms lag error; the first run's absolute reading of the human pattern (it fails the same-content check).
-- **The test gate:** every `tracker-study.yml` run first runs the whole `tests/tracker` suite with the harness, on the corpus it measures, and the tracker's C++ unit tests. Any failure or skip fails the job before a study runs.
+- **The test gate:** every `tracker-study.yml` run first runs the whole `tests/tracker` suite with the harness, on the corpus it measures, and the tracker's C++ unit tests. Any failure fails the job before a study runs, and so does any skip. The one exception: studies that read the corpus pin may skip the `track_grid` tests (the pin predates the module). `pattern_loss` reads corpus main, where nothing may skip.
 - **L5:** per track: T1, today, refold, O-timing, O-pattern, both, the bar variants, the gains and the dominant loss; snares; the tracker's multiples and the offsets.
 
 ## 5. How the systems interact
