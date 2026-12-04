@@ -13,6 +13,7 @@
  *   9. The trust Q's rise time constant (2 s) within 10% (plan 4.11).
  *  10. Firmware-only choices pinned: the 32-event kick ring, the 88-bin cap's edge, lockSupport's 8 s exponential
  *      time constant, the 48-entry supervisor window (and the decision spacing it needs).
+ *  11. S1's re-open reads the last two ended cycles, both scored: cycles off the lock can't re-open it.
  *   8. Agreement needs kick events in the last 2 s, like S1's decisions (undefined on room noise).
  *   7. The high-band picker fires at the scale of its real input (getHighFlux, a per-bin mean: peaks of 0.003-0.02
  *      on the reviews). Until 2026-12-03 HIGH_DELTA was the kick delta (0.02) and it never fired on the chip.
@@ -274,6 +275,42 @@ static void testAgreeNeedsKickEvents() {
     CHECK(r.hasAgree(), "agree once kicks return");
 }
 
+// S1's re-open (plan 4.5) reads the last two ENDED cycles, both scored by the lock-following S3. Locked at 30 with
+// kicks on beat 1, the kicks then move off it (10 / 20 frames into alternate cycles: repPred collapses below 0)
+// and at frame T the decisions move to 45 (another family). With the tracker's cycles still at 30 the collapse
+// re-opens the lock: the window halves and the switch comes about 120 frames after T. With the cycles at 45 (outside
+// the lock's family) S3 scores nothing, so the re-open can't fire and the switch waits for the full window (about
+// 270 frames). The chip before 2026-12-04 kept the last two scored values across the unscored cycles and switched at
+// 135 (plan 4.5: the reference, phase2_study.SectionMemory, does as the chip does now).
+static uint32_t reopenSwitchFrame(bool offLock) {
+    RhythmSignals r;
+    const uint32_t T = 3090;
+    const float str[3] = {0.5f, 0.5f, 0.5f};
+    for (uint32_t f = 0; f < 4500; f++) {
+        const uint32_t c = f / 30;
+        const bool kick = f < 3000 ? f % 30 == 0 : f % 30 == (c % 2 ? 10u : 20u);
+        r.onFrame(f, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
+        const float g = f <= T ? 30.0f : 45.0f;
+        const int lag[3] = {static_cast<int>(g), static_cast<int>(g), static_cast<int>(g)};
+        if (f % 6 == 0) r.onDecision(f, g, lag, str);
+        if (f <= T || !offLock) {
+            if (f % 30 == 0) r.onCycle(f, 0.0f, 30.0f);
+        } else if ((f - T) % 45 == 0) {
+            r.onCycle(f, 0.0f, 45.0f);
+        }
+        if (r.switches() > 0) return f - T;
+    }
+    return 0;
+}
+
+static void testReopenNeedsScoredEndedCycles() {
+    const uint32_t onLock = reopenSwitchFrame(false), offLock = reopenSwitchFrame(true);
+    CHECK(onLock > 0 && onLock <= 160, "re-opened (cycles on the lock): switch %u frames after the change, want <= 160",
+          onLock);
+    CHECK(offLock >= 230, "cycles off the lock can't re-open: switch %u frames after the change, want the full window "
+          "(>= 230)", offLock);
+}
+
 int main() {
     testUptime();
     testQuietGapCantAlias();
@@ -287,6 +324,7 @@ int main() {
     testBinCapEdge();
     testLockSupportTimeConstant();
     testSupervisorWindowNeedsDecisionsAtLeast6FramesApart();
+    testReopenNeedsScoredEndedCycles();
     if (failures) {
         std::printf("%d RhythmSignals check(s) failed\n", failures);
         return 1;
