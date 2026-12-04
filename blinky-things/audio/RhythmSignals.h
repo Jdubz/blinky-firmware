@@ -119,8 +119,11 @@ public:
         votes[nv++] = ioiPeriod(merged_, MERGED_RING, mergedHead_, mergedCount_, frame);
         const bool reopen = evidence && recentReps_ == NOVELTY_CYCLES && recentMax_ < 0.0f;
         decide(frame, g, reopen, evidence);
-        haveAgree_ = agreement(g, votes, nv, agree_);
-        haveAgreeLock_ = agreement(L_, votes, nv, agreeLock_);
+        // Like S1's decisions, agreement needs music: without kick events in the last 2 s it is undefined. On room
+        // noise the ACF still decides a period and its source votes clear the 0.05 floor (agree read about 0.3 on the
+        // synthetic A9 until 2026-12-04; plan 4.6 expects undefined).
+        haveAgree_ = evidence && agreement(g, votes, nv, agree_);
+        haveAgreeLock_ = evidence && agreement(L_, votes, nv, agreeLock_);
     }
 
     // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
@@ -131,7 +134,13 @@ public:
             pending_ = 0.0f;
             switches_++;
         }
-        if (havePrev_) scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_);
+        if (havePrev_) {
+            scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_);
+            // S1's re-open reads the last two ENDED cycles, both scored (phase2_study.completed_reps): an unscored
+            // cycle (off the lock, frozen, too long) ends the run, so a collapse from before a breakdown can't
+            // re-open the lock after it.
+            if (!haveRep_) recentReps_ = 0;
+        }
         updateTrustTarget();
         havePrev_ = true;
         prevFrame_ = frame;

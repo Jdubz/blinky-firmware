@@ -240,8 +240,9 @@ class RhythmSignals:
         votes += [ioi_period(self.kicks, frame), ioi_period(self.merged, frame)]
         reopen = evidence and self.recent_reps == NOVELTY_CYCLES and self.recent_max < 0
         self._decide(frame, F(g), reopen, evidence)
-        self.agree = agreement(F(g) if g > 0 else F(0), votes)
-        self.agree_lock = agreement(self.L, votes)
+        # agreement needs music, like S1's decisions (RhythmSignals.h, 2026-12-04)
+        self.agree = agreement(F(g) if g > 0 else F(0), votes) if evidence else NAN
+        self.agree_lock = agreement(self.L, votes) if evidence else NAN
 
     def on_cycle(self, frame, back, period):
         if self.pending > 0:
@@ -249,6 +250,8 @@ class RhythmSignals:
             self.switches += 1
         if self.have_prev:
             self._score_cycle(*self.prev)
+            if math.isnan(self.rep_pred):   # re-open reads the last two ended cycles, both scored
+                self.recent_reps = 0
         self._update_trust_target()
         self.have_prev = True
         self.prev = (int(frame), F(back), F(period), self.L)
