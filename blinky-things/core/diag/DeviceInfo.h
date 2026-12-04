@@ -196,6 +196,15 @@ public:
                 out.print(a.getAcfStageMaxUs(s));
             }
             out.print(']');
+            // Coupled-rhythm signals (RhythmSignals, reported only; plan L6): their time per spectral frame, mean /
+            // max us over the same window (a frame with a decision or a cycle start carries S1/S2 or S3), and their
+            // state's size in bytes (static, part of AudioTracker: the heap figures don't include it).
+            out.print(F(",\"rsUs\":"));
+            out.print(a.getRhythmSignalsUs());
+            out.print(F(",\"rsMaxUs\":"));
+            out.print(a.getRhythmSignalsMaxUs());
+            out.print(F(",\"rsBytes\":"));
+            out.print(static_cast<uint32_t>(sizeof(RhythmSignals)));
         }
 
         // Main-loop fps + frame-time range (#137). The publicly-readable

@@ -256,6 +256,10 @@ public:
     uint32_t getFrameMaxUs() const { return frameCost_.maxClosed; }
     uint32_t getUpdateUs() const { return updateCost_.mean; }
     uint32_t getUpdateMaxUs() const { return updateCost_.maxClosed; }
+    // RhythmSignals (coupled-rhythm plan, L6): every call in a spectral frame (its picks, a decision's S1/S2, a
+    // cycle's S3 and peakiness), summed per frame; mean / max us over the last closed window, like the costs above.
+    uint32_t getRhythmSignalsUs() const { return rsCost_.mean; }
+    uint32_t getRhythmSignalsMaxUs() const { return rsCost_.maxClosed; }
 
     // Per-frame observer: called at the end of every processed spectral
     // frame (loop task, inside update()). Record mode uses it to log every
@@ -630,6 +634,8 @@ private:
     CostWindow spectralCost_;
     CostWindow frameCost_;
     CostWindow updateCost_;
+    CostWindow rsCost_;
+    uint32_t rsFrameUs_ = 0;   // this frame's RhythmSignals time so far
 
     // === Load shedding (setLoadShed) ===
     bool shedHalfExpensive_ = false;

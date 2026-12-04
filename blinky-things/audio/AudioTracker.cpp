@@ -236,6 +236,8 @@ const AudioControl& AudioTracker::update(float dt) {
         processFrame(expensive, elapsedFrames);
         framesThisUpdate_++;
         frameCost_.add(time_.micros() - tFrame, time_.millis());
+        if (rhythmSignalsEnabled) rsCost_.add(rsFrameUs_, time_.millis());
+        rsFrameUs_ = 0;
     }
 
     // 3. No silence detection. Every detector tried (relative level, a
@@ -314,7 +316,9 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // overwhelm the kick pattern (especially in breakbeat/DnB).
     float bassFlux = spectral_.getBassFlux();
     if (rhythmSignalsEnabled) {
+        const uint32_t tRs = time_.micros();
         rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux());
+        rsFrameUs_ += time_.micros() - tRs;
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
             const float in[4] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux()};
@@ -1164,6 +1168,7 @@ float AudioTracker::trustToGate(float q) {
 
 void AudioTracker::signalsCycle(float period) {
     if (!rhythmSignalsEnabled) return;
+    const uint32_t tRs = time_.micros();
     // Fold peakiness of the pattern the coming cycle is predicted with (at the cycle start: plan 4a found it a
     // better trust input there than at each analysis).
     if (plpPatternLen_ > 0) {
@@ -1175,6 +1180,7 @@ void AudioTracker::signalsCycle(float period) {
     // The cycle began where the phase crossed 0: phase x period frames before this frame's end.
     const float back = plpPhase_ * period;
     rhythmSignals_.onCycle(signalFrame_, back, period);
+    rsFrameUs_ += time_.micros() - tRs;
     // A cycle longer than S3's 88 bins (2.8 s) isn't measured: by design (slow bar-length locks, and the periods the
     // ACF decides in silence), not a fault, so not a [FALLBACK] (the hardware test fails on those). It is visible:
     // rp is null for it and the stream's "s3x" counts them.
@@ -1188,7 +1194,9 @@ void AudioTracker::signalsCycle(float period) {
 
 void AudioTracker::signalsDecision(float periodF) {
     if (!rhythmSignalsEnabled) return;
+    const uint32_t tRs = time_.micros();
     rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_);
+    rsFrameUs_ += time_.micros() - tRs;
 #ifdef BLINKY_HOST_HARNESS
     if (signalsTraceHook_) {
         const float in[8] = {static_cast<float>(signalFrame_), periodF,
