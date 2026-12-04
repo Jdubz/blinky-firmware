@@ -210,7 +210,7 @@ def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: st
     reps: list[float | None] = []
     prev_kicks = 0
     out = {"decisions": 0, "lock_mismatch": [], "locked_mismatch": [], "switches_fw": 0, "switches_ref": 0,
-           "window_overflow": 0, "evidence_rule_diff": 0, "reopen_rule_diff": 0, "support": []}
+           "window_overflow": 0, "evidence_rule_diff": 0, "reopen_rule_diff": 0, "support": [], "series": []}
     win_frames: list[int] = []
     fw_support_prev = None
     with _float32_share(share_rule == "firmware"):
@@ -241,6 +241,7 @@ def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: st
                 was_locked = sup.locked
                 L = sup.decide(frame / FPS, g if g > 0 else None, reopen=ro, evidence=ev)
                 out["decisions"] += 1
+                out["series"].append((frame / FPS, 0.0 if L is None else L, sup.locked, sup.switches))
                 fw_L, fw_locked = o[O_L], bool(o[O_LOCKED])
                 ref_L = 0.0 if L is None else L
                 if abs(fw_L - ref_L) > 1e-4 * max(1.0, abs(ref_L)):
@@ -320,12 +321,15 @@ def replay_agreement(run: Run) -> dict:
     reference's full 8 s (`ring_*`): how many decisions the rings bound, and at how many the vote or agree differs.
 
     A mismatch where a vote sits exactly on the +-4% family boundary (integer lags make exact ratios such as 26/25
-    or 52/25 common) is a tie: single precision puts 1.04 inside, double precision just outside. Ties are listed
-    apart; anything else is unexplained."""
+    or 52/25 common), or where an event sits exactly on the vote window's edge or an interval on IOI_MAX (_ioi_tie),
+    is a tie: the firmware's arithmetic and the reference's double-precision seconds put the exact boundary on
+    opposite sides.
+    Ties are listed apart; anything else is unexplained."""
     kicks, merged = [], []
     pk = ph = 0
     out = {"decisions": 0, "agree_mismatch": [], "agree_lock_mismatch": [], "ties": [],
-           "ring_bound_kick": 0, "ring_bound_merged": 0, "ring_vote_changed": 0, "ring_agree_changed": 0}
+           "ring_bound_kick": 0, "ring_bound_merged": 0, "ring_vote_changed": 0, "ring_agree_changed": 0,
+           "series": []}
     for i, (kind, ins, o) in enumerate(run.trace):
         if kind == "F":
             fr = int(ins[0])
@@ -356,12 +360,27 @@ def replay_agreement(run: Run) -> dict:
             a, al = RR.agreement(P_g, v_ring), RR.agreement(P_l, v_ring)
             out["ring_agree_changed"] += not _same(a, RR.agreement(P_g, v_full))
             out["decisions"] += 1
+            out["series"].append((t, a, al))
             for got, want, P_, key in ((o[O_AGREE], a, P_g, "agree_mismatch"), (o[O_AGREE_L], al, P_l, "agree_lock_mismatch")):
                 if _same(got, want):
                     continue
                 rec = (i, frame, got, want, P_, v_ring)
-                (out["ties"] if _family_tie(P_, v_ring) else out[key]).append(rec)
+                tie = _family_tie(P_, v_ring) or _ioi_tie(kicks[-KICK_RING:], frame) or _ioi_tie(merged[-MERGED_RING:], frame)
+                (out["ties"] if tie else out[key]).append(rec)
     return out
+
+
+def _ioi_tie(ring: list[int], frame: int) -> bool:
+    """An exact boundary of the inter-event vote, which the firmware decides in integer frames and the reference in
+    double-precision seconds (frames / 62.5), where it can land an ulp either side:
+      - an event exactly 8 s (500 frames) old: the window is (t - 8 s, t]; the firmware excludes it exactly
+        (500 < 500 is false), the reference's `e > t - 8.0` includes it when t - 8.0 rounds below e (seen on
+        afrobeat, dnb-liquid and garage);
+      - an interval of exactly IOI_MAX (64 frames): the firmware excludes it exactly (64.0f >= 64.0f)."""
+    if any(frame - e == int(8 * FPS) for e in ring):
+        return True
+    ev = [e for e in ring if frame - e < 8 * FPS]
+    return any(b - a == 64 for a, b in zip(ev, ev[1:]))
 
 
 def _family_tie(P_: float | None, votes: list) -> bool:
@@ -431,7 +450,8 @@ def replay_section_memory(run: Run) -> dict:
     rep = None
     prev = None
     out = {"cycles": 0, "scored_fw": 0, "scored_ref": 0, "rep_mismatch": [], "repn_mismatch": [], "skipped_long": 0,
-           "ring_bound": 0, "inexact_cycles": 0}
+           "ring_bound": 0, "inexact_cycles": 0, "series": []}
+    last_n = math.nan   # repN holds through a skipped cycle
     for i, (kind, ins, o) in enumerate(run.trace):
         if kind == "F":
             if o[O_KICKS] > pk:
@@ -450,6 +470,8 @@ def replay_section_memory(run: Run) -> dict:
                 out["inexact_cycles"] += 1
             tol = 1e-4 if exact else Q8_TOL
             fw_rep, fw_n = o[O_REP], o[O_REPN]
+            last_n = last_n if r_n is None else r_n
+            out["series"].append(((prev[0] - prev[1]) / FPS, r_rep, last_n))   # the scored cycle's start
             out["scored_fw"] += not math.isnan(fw_rep)
             out["scored_ref"] += not math.isnan(r_rep)
             if not _same(fw_rep, r_rep, tol):
@@ -492,12 +514,14 @@ def _score_one(rep, prev, kicks, out):
         rep = _fresh(nb, period_s, out)
     elif abs(period_f / (rep.cycle_s * FPS) - 1.0) > 1e-3:
         how = rep.remap(period_s)
-        if how == "reset" or rep.nb > MAX_BINS:
-            if rep.nb > MAX_BINS or REP.n_bins(period_s) > MAX_BINS:
+        if rep.nb > MAX_BINS:
+            # RhythmSignals::s3Remap refuses a remap past the cap; the cycle then resets to its own bin count, or
+            # deactivates S3 (counted) when that is past the cap too. A reset (cross-family) past the cap deactivates.
+            nb = REP.n_bins(period_s)
+            if how == "reset" or nb > MAX_BINS:
                 out["_quiet"] = (rep.quiet_s, rep.frozen_s)
                 return math.nan, None, None, 1
-            if how != "reset":   # a remap past the cap: the firmware resets instead
-                rep = _fresh(REP.n_bins(period_s), period_s, out, rep)
+            rep = _fresh(nb, period_s, out, rep)
     # the firmware sees only its last 32 kicks
     half = period_f / rep.nb / 2
     in_cycle = [k for k in kicks if start_f - half <= k < start_f + period_f - half]
@@ -789,7 +813,6 @@ def mutant_failures(run: Run, name: str) -> list[str]:
 
 def r3_mutant_check(base: dict[str, Path], bias0: dict[str, Path]) -> bool:
     """R3's mutation (plan 4.4): events taken from the picked onsets (the frame dump's pulse column, which the
-    pattern bias shapes) instead of the un-biased pickers. True when the R3 check catches it (the events differ)."""
-    pa = np.genfromtxt(base["frames"], delimiter=",", names=True)["pulse"] > 0
-    pb = np.genfromtxt(bias0["frames"], delimiter=",", names=True)["pulse"] > 0
-    return bool(len(pa) != len(pb) or np.any(pa != pb))
+    pattern bias shapes) instead of the un-biased pickers. True when the R3 comparison catches it: the picks differ
+    between the two runs (r3_check's bias_changed_onsets is the same comparison on the same column)."""
+    return r3_check(base, bias0)["bias_changed_onsets"]
