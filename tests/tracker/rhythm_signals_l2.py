@@ -96,6 +96,40 @@ def check_kick_events(events: np.ndarray, kicks: np.ndarray, recall: float = 0.9
     return out
 
 
+def check_bass_leak(events: np.ndarray, kicks: np.ndarray, bass: list[float]) -> dict:
+    """A12 (a moving bass line under A1's kicks): the kick events still find the kicks (recall >= 0.95) but bass notes
+    fire them too: precision under 0.9 and at least 20% of the bass notes away from a kick picked (the precision loss
+    phase 2 measured on reggaeton, amapiano and dnb-liquid). If this stopped holding, the scenario would no longer
+    exercise that failure (or the picker would have learned to tell bass from kicks)."""
+    kicks = np.asarray([k for k in kicks if k >= 0.1])
+    km, em, err = kick_errors(events, kicks)
+    lat = float(np.median(err)) if len(err) else 0.0
+    lone = [b for b in bass if np.min(np.abs(kicks - b)) > MATCH_S]
+    hit = [b for b in lone if len(events) and np.min(np.abs(np.asarray(events) - lat - b)) <= MATCH_S]
+    out = {"recall": round(float(km.mean()), 3), "precision": round(float(em.mean()), 3) if len(em) else None,
+           "bass_notes_picked": f"{len(hit)}/{len(lone)}"}
+    _need(km.mean() >= 0.95, f"kick recall under 0.95: {out}")
+    _need(len(em) and em.mean() < 0.9, f"no bass leak (precision >= 0.9): {out}")
+    _need(len(hit) >= 0.2 * len(lone), f"bass notes don't fire the picker: {out}")
+    return out
+
+
+def check_wrong_period_held(dec: list, beat_s: float, after_s: float = 15.0) -> dict:
+    """A13 (sparse breakbeat kicks): the decision sits outside the beat's family most of the time, S1 locks that wrong
+    family and holds it (at most one switch): the stably wrong case (dubstep, dnb-energetic) the plan says kick
+    evidence alone can't fix."""
+    beat_f = beat_s * FPS
+    late = [d for d in dec if d[0] > after_s]
+    g_ok = [RR.same_family(d[1], beat_f) for d in late if d[1] > 0]
+    L_ok = [RR.same_family(d[2], beat_f) for d in late if d[2] > 0 and d[3]]
+    out = {"g_in_family": round(float(np.mean(g_ok)), 3) if g_ok else None,
+           "lock_in_family": round(float(np.mean(L_ok)), 3) if L_ok else None, "switches": dec[-1][6]}
+    _need(g_ok and np.mean(g_ok) < 0.5, f"the decision is mostly on the beat's family: {out}")
+    _need(L_ok and np.mean(L_ok) < 0.5, f"the lock is mostly on the beat's family: {out}")
+    _need(dec[-1][6] <= 1, f"the lock didn't hold: {out}")
+    return out
+
+
 def check_few_events(events: np.ndarray, duration_s: float, per_10s: float) -> dict:
     """A8 (hats only): zero; A9 (noise): fewer than 1 per 10 s."""
     n = len(events)

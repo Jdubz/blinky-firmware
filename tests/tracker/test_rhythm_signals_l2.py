@@ -6,9 +6,7 @@ Every check also runs on a named wrong variant's series and must fail there (pla
 reference replays of rhythm_xref.py, which reproduce the firmware's outputs exactly (L3, test_rhythm_signals_reference.py),
 with one rule broken.
 
-One expectation the firmware doesn't meet is a strict xfail (it turns into a failure when fixed, so the marker must
-go then): A5's "fills don't reset S3" (the fills move S1's lock, and the lock change resets S3). A9's "agree
-undefined on noise" was the other until the music gate (2026-12-04). Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
+A12 and A13 (synth.py, 2026-12-04) exist to show a failure: their tests require the failure to still be there. Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
 """
 
 import contextlib
@@ -105,6 +103,16 @@ def test_kick_events_keep_up_with_dropped_kicks(tmp_path_factory):
     fails(L.check_kick_events, s.kicks[::2], np.asarray(truth.kicks), 0.98, False)
 
 
+def test_bass_line_leaks_into_the_kick_events(tmp_path_factory):
+    """A12: the firmware's kick events find the kicks, and bass notes fire them too (plan 3.2 A12; the reference's
+    test_synth_scenarios_harness.py asks the same of phase 2's picker). Wrong variant: a picker that fires only on the
+    kicks, which no longer shows the failure the scenario exists for."""
+    _, s, truth = scenario("A12", tmp_path_factory)
+    L.check_bass_leak(s.kicks, np.asarray(truth.kicks), truth.others["bass"])
+    only_kicks = np.asarray([k + 0.011 for k in truth.kicks if k >= 0.1])
+    fails(L.check_bass_leak, only_kicks, np.asarray(truth.kicks), truth.others["bass"])
+
+
 def test_no_kick_events_on_hats_only(tmp_path_factory):
     """A8: zero events. Wrong variant: events from the full-band SuperFlux picker (the presence picker) instead of
     the bass flux, which fires on the hats."""
@@ -174,6 +182,17 @@ def test_lock_holds_through_the_breakdown(tmp_path_factory):
     run, s, _ = scenario("A3", tmp_path_factory)
     L.check_holds_switches(s.dec)
     fails(L.check_holds_switches, supervisor_switches_without_evidence_gate(run))
+
+
+def test_sparse_kicks_hold_a_wrong_period(tmp_path_factory):
+    """A13: the decision mostly outside the beat's family, S1 locking and holding that family (plan 3.2 A13: the stably
+    wrong case; S2 flags it, nothing acts on it). Wrong variant: decisions on the beat (the series with g and the lock
+    at the true beat), which no longer shows the failure."""
+    _, s, truth = scenario("A13", tmp_path_factory)
+    L.check_wrong_period_held(s.dec, truth.beat_s)
+    beat_f = truth.beat_s * X.FPS
+    on_beat = [(d[0], beat_f if d[1] > 0 else d[1], beat_f if d[2] > 0 else d[2], d[3], d[4], d[5], d[6]) for d in s.dec]
+    fails(L.check_wrong_period_held, on_beat, truth.beat_s)
 
 
 def test_lock_follows_the_tempo_step_at_ratio_1(tmp_path_factory):
@@ -254,20 +273,23 @@ def test_repetition_drops_at_a_section_change_and_recovers(tmp_path_factory):
 
 
 def test_fills_fire_no_novelty_reset(tmp_path_factory):
-    """A5: across each fill, no drop of S3's counts except the cross-family reset of an S1 switch (see the strict
-    xfail below). Wrong variant: novelty that fires on one cycle 0.1 below the average (plan: 0.3 for 2 cycles)."""
+    """A5: across each fill, no drop of S3's counts except the cross-family reset of an S1 switch (the test below
+    allows none). Wrong variant: novelty that fires on one cycle 0.1 below the average (plan: 0.3 for 2 cycles)."""
     run, s, _ = scenario("A5", tmp_path_factory)
     L.check_no_reset_at_fills(s.cyc, A5_FILLS, A5_BAR, True)
     fails(L.check_no_reset_at_fills, s3_series(run, s, (REP, "NOVELTY_MARGIN", 0.1), (REP, "NOVELTY_CYCLES", 1)),
           A5_FILLS, A5_BAR, True)
 
 
-@pytest.mark.xfail(strict=True, reason="on A5 the tracker's period is 1.5 beats (the breakbeat's kick interval); at "
-                   "the fills at 31.7 s and 42.8 s it moves to 8 beats and back, S1 follows (switches at 33.9 s and "
-                   "43.0 s) and each lock change resets S3 across families, so fills do reset S3 (plan 4.7 A5)")
 def test_fills_do_not_reset_section_memory(tmp_path_factory):
-    _, s, _ = scenario("A5", tmp_path_factory)
+    """A5: no drop of S3's counts across a fill, whatever the cause (no lock change either). With A5's first snare (a
+    differenced-noise burst with a 185 Hz body) the fills moved the tracker's period from 1.5 beats to 8 beats and back,
+    S1 followed and each lock change reset S3; with the band-passed snare (synth.py, 2026-12-04) the lock holds.
+    Wrong variant: novelty that fires on one cycle 0.1 below the average."""
+    run, s, _ = scenario("A5", tmp_path_factory)
     L.check_no_reset_at_fills(s.cyc, A5_FILLS, A5_BAR, False)
+    fails(L.check_no_reset_at_fills, s3_series(run, s, (REP, "NOVELTY_MARGIN", 0.1), (REP, "NOVELTY_CYCLES", 1)),
+          A5_FILLS, A5_BAR, False)
 
 
 # --- 4.10 peakiness --------------------------------------------------------------------------------------

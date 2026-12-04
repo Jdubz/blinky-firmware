@@ -1,5 +1,5 @@
 """L3 parity of the firmware's RhythmSignals against the independent phase 2 references, R3 and L4, on the synthetic
-scenarios A1-A10 (docs/COUPLED_RHYTHM_PLAN_2026_12.md 3.1, 4.4-4.10). rhythm_xref.py says what each comparison
+scenarios A1-A13 (docs/COUPLED_RHYTHM_PLAN_2026_12.md 3.1, 4.4-4.10). rhythm_xref.py says what each comparison
 checks and which firmware-only choices it allows for; rhythm_signals_corpus.py runs the same on every corpus track.
 
 test_rhythm_signals_parity.py checks the C++ against its mirror; a mirror copies the C++'s mistakes (the dead high
@@ -18,7 +18,7 @@ import synth as S
 
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
-SCENARIOS = [f"A{i}" for i in range(1, 11)]
+SCENARIOS = [f"A{i}" for i in range(1, 14)]
 _cache: dict = {}
 
 
@@ -70,10 +70,9 @@ def test_signals_do_not_influence_the_tracker(name, tmp_path_factory):
     assert all(v for k, v in r.items() if k.endswith("_identical")), r
 
 
-# The mutants the synthetic scenarios can catch. The two S1 ones need decisions that move between multiples and a
-# switch, which A1-A10 don't have since the band-passed snare (#252: A5's lock no longer moves at its fills):
-# rhythm_signals_corpus.py requires them caught on the corpus instead.
-SYNTHETIC_MUTANTS = [m for m in X.MUTANTS if m not in ("s1_x2_other_family", "s1_switch_mid_cycle")]
+# Every mutant has a scenario that catches it: s1_x2_other_family and s1_switch_mid_cycle need decisions that move
+# between multiples and a switch, which A12's bass line gives (A1-A10 hold one period).
+SYNTHETIC_MUTANTS = list(X.MUTANTS)
 
 
 @pytest.mark.parametrize("mutant", SYNTHETIC_MUTANTS)

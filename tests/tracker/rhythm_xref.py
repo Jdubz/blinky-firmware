@@ -183,9 +183,9 @@ def compare_events_study(run: Run, which: str, tol_frames: int = 1) -> dict:
 
 def _reopen(rule: str, scored: list[float | None]) -> bool:
     """The re-open condition over S3's per-cycle repPred history (None = not scored): the last 2 ENDED cycles both
-    scored and both < 0 (phase2_study.completed_reps; the firmware since 2026-12-04, which before read the last 2
-    scored cycles however far back: rule "firmware_before"). The reference's run_signals reads its unlocked S3 there,
-    the firmware its lock-following S3: the replay feeds both rules the firmware's own repPred."""
+    scored and both < 0 (phase2_study's online, lock-following S3 since #251; the firmware since 2026-12-04, which
+    before read the last 2 scored cycles however far back: rule "firmware_before"). Both read the lock-following S3,
+    whose repPred the replay takes from the firmware's trace."""
     if rule == "firmware_before":
         vals = [v for v in scored if v is not None][-2:]
         return len(vals) == 2 and max(vals) < 0.0
@@ -194,7 +194,7 @@ def _reopen(rule: str, scored: list[float | None]) -> bool:
 
 
 def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: str = "firmware",
-                      share_rule: str = "firmware") -> dict:
+                      share_rule: str = "firmware", window_rule: str = "firmware") -> dict:
     """rhythm_ref.Supervisor fed the firmware's own decisions (D calls: frame, g), cycle boundaries (C calls) and
     evidence (its kick events), compared after every decision with the firmware's traced lock.
 
@@ -205,8 +205,13 @@ def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: st
       share_rule     firmware: top >= 0.6f * n in single precision, which rounds the product above 3k for some
                      n = 5k (an exact 60% doesn't lock there); reference: double precision (it does). With
                      "firmware" the reference's share constants round their products as the firmware's do
-                     (_float32_share); its rule is otherwise untouched."""
-    sup = RR.Supervisor()
+                     (_float32_share); its rule is otherwise untouched.
+      window_rule    firmware: a re-open halves the span the decision reads, and the entries older than the half
+                     span stay in its 48-entry ring, so they count again once the re-open ends; reference: decide()
+                     pops them, and the window refills over the next T_switch / 2. Found on A13 (a re-open before
+                     the first lock: the firmware locked at 7.0 s, the reference later). With "firmware" the popped
+                     entries go back into the reference's window after the decision (_keep_window)."""
+    sup = _keep_window()() if window_rule == "firmware" else RR.Supervisor()
     kicks: list[int] = []
     reps: list[float | None] = []
     prev_kicks = 0
@@ -256,6 +261,23 @@ def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: st
     out["switches_ref"] = sup.switches
     out["support_check"] = _support_check(out.pop("support"))
     return out
+
+
+def _keep_window() -> type:
+    """rhythm_ref.Supervisor (as patched at call time, so the mutants still apply) whose re-open halves the span a
+    decision reads without dropping the older entries from the window (the firmware's ring keeps them)."""
+    base = RR.Supervisor
+
+    class KeepWindow(base):
+        def decide(self, t, g, reopen=False, vote=None, evidence=True):
+            keep = list(self.window)
+            L = super().decide(t, g, reopen=reopen, vote=vote, evidence=evidence)
+            if reopen and keep:
+                gone = [w for w in keep if w[0] >= t - self.t_switch and w not in self.window]
+                self.window.extendleft(reversed(gone))
+            return L
+
+    return KeepWindow
 
 
 class _F32(float):
@@ -641,7 +663,7 @@ def cross_reference(run: Run) -> dict:
         "kick_study": compare_events_study(run, "kick"),
         "high_study": compare_events_study(run, "high"),
         "s1": replay_supervisor(run),
-        "s1_reference_rules": replay_supervisor(run, "reference", "reference", "reference"),
+        "s1_reference_rules": replay_supervisor(run, "reference", "reference", "reference", "reference"),
         "s2": replay_agreement(run),
         "s2_sources": source_votes_vs_study(run),
         "s3": replay_section_memory(run),
