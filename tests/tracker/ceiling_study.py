@@ -25,8 +25,8 @@ bar n's start. The same for snares.
 
 Phrase position: bar index mod 8 and mod 16, counted from the latest reviewed section marker (every marker is a phrase
 boundary in the corpus's format). A bar "breaks" the pattern when P1's prediction of it scores F < 0.5 (T3's fail
-mark). Section starts come only from markers with "sections_reviewed": true (plan 4.20); a track without them is
-listed as waiting, never scored.
+mark). Section starts come only from markers with "sections_reviewed": true, read by the corpus's reader
+(blinky_scoring.sections, plan 4.20); a track without them is listed as waiting, never scored.
 
     python tests/tracker/ceiling_study.py [--json out.json]
 
@@ -344,12 +344,12 @@ def score_class(times: np.ndarray, origin: float, bar_s: float, end: float, cycl
 
 
 def read_sections(path: Path) -> tuple[bool, list[float]]:
-    """(reviewed, marker times) from a human label file. Markers count only with "sections_reviewed": true (plan
-    4.20): a file with seeds or unreviewed markers gives (False, []), never its markers."""
-    d = json.loads(Path(path).read_text())
-    if d.get("sections_reviewed") is not True:
-        return False, []
-    return True, sorted(float(m["time"]) for m in d.get("sections") or [])
+    """(reviewed, marker times) from a human label file, through the corpus's reader
+    (blinky_scoring.sections.reviewed_starts, plan 4.20): markers count only with "sections_reviewed": true, typed or
+    not; seeds are never read. A file that isn't the label checks' shape raises."""
+    from blinky_scoring.sections import reviewed_starts  # newer than the corpus pin: only the studies need it
+    got = reviewed_starts(json.loads(Path(path).read_text()), Path(path).name)
+    return (False, []) if got is None else (True, [s.time for s in got])
 
 
 def phrase_origin(origin: float, beat_s: float, first_marker: float) -> float:

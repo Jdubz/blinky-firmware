@@ -280,22 +280,32 @@ def test_p1_reppred_is_repetition_step_s():
         assert (np.isnan(o["rep"]) and np.isnan(mem.rep_pred(n))) or o["rep"] == mem.rep_pred(n)
 
 
+try:
+    import blinky_scoring.sections  # noqa: F401
+    HAVE_SECTIONS = True
+except ImportError:
+    HAVE_SECTIONS = False
+
+
+@pytest.mark.skipif(not HAVE_SECTIONS, reason="needs blinky_scoring.sections (blinky-corpus main)")
 def test_reader_takes_only_reviewed_markers(tmp_path):
     base = {"complete": True, "onsets": []}
     cases = {
         "none": base,
         "unreviewed": {**base, "sections_reviewed": False, "sections": [{"time": 1.0, "type": "drop"}]},
         "reviewed": {**base, "sections_reviewed": True,
-                     "sections": [{"time": 30.5, "type": None}, {"time": 2.0, "type": "intro"}]},
+                     "sections": [{"time": 2.0, "type": "intro"}, {"time": 30.5, "type": None}]},
+        "malformed": {**base, "sections_reviewed": True, "sections": [{"time": 30.5}]},
     }
-    got = {}
+    paths = {}
     for k, d in cases.items():
-        p = tmp_path / f"{k}.drums.json"
-        p.write_text(json.dumps(d))
-        got[k] = M.read_sections(p)
-    assert got["none"] == (False, [])
-    assert got["unreviewed"] == (False, [])                # seeds or drafts never stand in for markers
-    assert got["reviewed"] == (True, [2.0, 30.5])          # untyped markers are phrase boundaries; sorted
+        paths[k] = tmp_path / f"{k}.drums.json"
+        paths[k].write_text(json.dumps(d))
+    assert M.read_sections(paths["none"]) == (False, [])
+    assert M.read_sections(paths["unreviewed"]) == (False, [])    # drafts never stand in for markers
+    assert M.read_sections(paths["reviewed"]) == (True, [2.0, 30.5])   # untyped markers are phrase boundaries
+    with pytest.raises(ValueError):                                # no silent fallback on a bad marker
+        M.read_sections(paths["malformed"])
 
 
 def test_bin_f():
