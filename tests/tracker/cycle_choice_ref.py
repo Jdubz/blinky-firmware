@@ -214,8 +214,10 @@ class CycleChoiceRef:
             self.challenger, self.lead = -1, 0.0
             return
         best = max(others, key=lambda k: (f0(k), -self.length(k, nb)))
+        # (an exact tie is no rounding risk: equal sums are equal in float32 and float64, and both break it to the
+        # shorter cycle)
         self.close = abs(f0(best) - f0(self.chosen) - MARGIN) < 1e-4 or any(
-            abs(f0(k) - f0(best)) < 1e-4 for k in others if k != best)
+            0 < abs(f0(k) - f0(best)) < 1e-4 for k in others if k != best)
         if f0(best) > f0(self.chosen) + MARGIN:   # the chip's form of the test (not a difference against MARGIN)
             self.lead = self.lead + T if best == self.challenger else T
             self.challenger = best

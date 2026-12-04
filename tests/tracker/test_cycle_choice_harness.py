@@ -131,6 +131,12 @@ def record(name, tmp_path_factory) -> dict:
         rows.append({"t": start, "chosen": d.chosen, "beats": lens, "score": sc,
                      "s3_beats": d.cycle / beat_f})
     out = {"scenario": name, "formed": formed, "rows": rows}
+    # the chip's own view, every 4th dump: S3's cycle in beats, the choice, challenger and lead, each predictor's F
+    for d in dumps[::4]:
+        fs = [round(2 * d.M0 / d.D0, 3) if d.D0 > 0 else None] + [
+            round(2 * c.M / c.D, 3) if c.on and c.D > 0 else None for c in d.cands]
+        print(f"  {name} t={d.start / FPS:.1f} s3={d.cycle / beat_f:.2f}b chosen={d.chosen} ch={d.challenger} "
+              f"lead={d.lead:.2f} F={fs}")
     print(json.dumps({"scenario": name, "formed": formed,
                       "chosen_share": round(float(np.mean([r["chosen"] != 0 for r in rows])), 3) if rows else None}))
     return out
@@ -170,8 +176,9 @@ def test_l2_a11_two_bar_candidate(tmp_path_factory):
     fc = pooled_f(tail, lambda r: r["chosen"])
     if two_bar:
         k = two_bar[0]
-        assert np.mean([r["chosen"] == k for r in tail]) >= 0.5, rec["formed"]
-        assert fc > f1 + R.MARGIN, (fc, f1)
+        truth = {j: round(pooled_f(tail, lambda r, j=j: j), 3) for j in range(4)}
+        assert np.mean([r["chosen"] == k for r in tail]) >= 0.5, (rec["formed"], truth)
+        assert fc > f1 + R.MARGIN, (fc, f1, truth)
     else:
         assert fc >= f1 - 0.02, (fc, f1, rec["formed"])
 

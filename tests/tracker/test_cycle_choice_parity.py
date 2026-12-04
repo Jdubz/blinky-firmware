@@ -195,7 +195,9 @@ def test_ceiling_10000_cycles_match():
         h[0] = t % 4 == 0
         stream.append(("C", 16, 31.25, 0, h, a1, b1))
     x = check_stream(stream)
-    assert not x["bad"] and x["compared"] > 9000, x
+    # the x4 bars' bins pass the ceiling at their 201st learning (cycle 804); repeated halvings make the reference's
+    # counts inexact in Q8 after about 2000 cycles, where the comparison stops (the xref module's rule)
+    assert not x["bad"] and x["compared"] > 1500, x
 
 
 def test_segment_reads_match():
