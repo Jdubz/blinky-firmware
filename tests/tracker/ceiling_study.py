@@ -19,8 +19,8 @@ firmware. Predictors, each predicting the next bar from past bars only:
 Scores per predicted bar (the same bars for every predictor): kick F at +-50 ms (T3's one-to-one matching,
 confidence_study.pair_index; no offset search: the labels share one clock), repPred (P1, P2, P4: repetition.score on
 the bar's counts) and the Brier slot score (plan section 6). A probability pattern is read as predicted hits where it
-is a local maximum >= 0.5 (pattern_loss_study.peaks on the probabilities themselves): a hit where one is more likely
-than not. P1 and P2 also at horizons 1, 2 and 4 bars (plan section 6): bar n + h - 1 from the memory as it stands at
+is a local maximum >= PEAK_MIN, 0.4 (pattern_loss_study.peaks on the probabilities themselves): about as likely as
+not, and read the same whichever bar of an every-other-bar hit came first (PEAK_MIN's comment). P1 and P2 also at horizons 1, 2 and 4 bars (plan section 6): bar n + h - 1 from the memory as it stands at
 bar n's start. The same for snares.
 
 Phrase position: bar index mod 8 and mod 16, counted from the latest reviewed section marker (every marker is a phrase
@@ -56,7 +56,10 @@ CYCLES = {"P1": 1, "P2": 2, "P4": 4}     # the section-memory predictors: cycle 
 PREDICTORS = ["P1", "P2", "P4", "PS"]
 HORIZON_PREDICTORS = ["P1", "P2"]
 WARMUP_BARS = 4             # phase 0's (repetition_labels_study.WARMUP_BARS): scoring starts at the 5th active bar
-PEAK_MIN = 0.5              # a predicted hit: a local maximum of the hit probability at or above this
+PEAK_MIN = 0.4              # a predicted hit: a local maximum of the hit probability at or above this. Not 0.5: a
+                            # bin hit every other bar sits within one count of 0.5 (Jeffreys: 0.5 or 0.5 - 0.5/(n + 1)),
+                            # and at 0.5 it was predicted in alternate bars in lockstep with the pattern (F near 0 or
+                            # near 1 by which bar came first). At 0.4 it is predicted in every bar from the 5th seen.
 BREAK_F = 0.5               # T3's fail mark: a bar P1 predicts below it breaks the pattern
 PHRASES = (8, 16)
 MIN_BREAKS = 4              # tracks with fewer breaks are reported, not counted (research section 5)

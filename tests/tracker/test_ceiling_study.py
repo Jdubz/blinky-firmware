@@ -53,16 +53,16 @@ def a11_bars(cls, n=64):
 
 def expected_p1_two_bar(n_bars, a_steps, b_steps, h=1, first_target=4):
     """P1 folds A11's two bars on one. Its memory at bar n's start (0-based, A on even n) has seen ceil(n/2) A bars and
-    floor(n/2) B bars, without forgetting. A step in both bars has p -> 1; a step only in A has p = (ceil(n/2) + 1/2) /
-    (n + 1), only in B (floor(n/2) + 1/2) / (n + 1) (S3's Jeffreys prior). It is predicted when p >= 0.5: A's own steps
-    always (ceil(n/2) >= n/2), B's own only when n is even (equal counts, p exactly 0.5). Bar T at horizon h is
-    predicted from the memory at n = T - h + 1. F per bar from the matches, mean over the target bars."""
+    floor(n/2) B bars, without forgetting. A step in both bars has p -> 1; a step only in A or only in B has p =
+    (count + 1/2) / (n + 1) with count ceil(n/2) or floor(n/2): 0.5, or 0.5 -+ 0.5/(n + 1), at least 0.4 from n = 4 on.
+    So from the scored bars on, P1 predicts both bars' steps in every bar, at every horizon (the memory at bar
+    T - h + 1 is past n = 4 too). F per bar from the matches, mean over the target bars."""
     a, b = set(a_steps), set(b_steps)
     f = []
     for T in range(first_target, n_bars):
-        n = T - h + 1
+        assert T - h + 1 >= 4
         actual = a if T % 2 == 0 else b
-        pred = (a | b) if n % 2 == 0 else a
+        pred = a | b
         m = len(actual & pred)
         f.append(2 * m / (len(actual) + len(pred)))
     return float(np.mean(f))
@@ -74,33 +74,32 @@ def test_two_bar_pattern_needs_two_bar_memory():
     for name in ("P2", "P4", "PS"):
         assert r[name]["f"] == pytest.approx(1.0), name
     exp = expected_p1_two_bar(64, S.TWO_BAR[0]["K"], S.TWO_BAR[1]["K"])
-    assert exp == pytest.approx((6 / 7 + 2 / 3) / 2)        # A bars 3 of 4 predicted right, B bars 2 of 3
+    assert exp == pytest.approx(6 / 7)                     # every bar: its 3 kicks among the 4 predicted
     assert r["P1"]["f"] == pytest.approx(exp, abs=1e-9)
     assert r["P1"]["f"] < 1.0
 
 
 def test_two_bar_snare_pickup():
-    """A11's snares (B adds a pickup on step 14): the same derivation gives 4/5 in every bar for P1."""
+    """A11's snares (B adds a pickup on step 14): the same derivation predicts 4, 12 and 14 in every bar: A bars 4/5,
+    B bars 1."""
     r = score(a11_bars("S"))
     exp = expected_p1_two_bar(64, S.TWO_BAR[0]["S"], S.TWO_BAR[1]["S"])
-    assert exp == pytest.approx(0.8)
+    assert exp == pytest.approx(0.9)
     assert r["P1"]["f"] == pytest.approx(exp, abs=1e-9)
     assert r["P2"]["f"] == pytest.approx(1.0)
 
 
 def test_two_bar_pattern_horizons():
     """P2 at horizon h predicts bar T from the memory at bar T - h + 1, whose slot for T holds the bars of T's parity
-    before it: exact at every horizon. P1 at horizon h: the derivation above with n = T - h + 1, on the bars every
-    horizon reaches (from the 4th bar after the first scored one). At h = 2 an even memory (the tie, both moved kicks
-    predicted) meets an odd (B) bar, and an odd memory (A's kicks) an A bar: (6/7 + 1)/2, better than h = 1."""
+    before it: exact at every horizon. P1 at horizon h: the derivation above, on the bars every horizon reaches (from
+    the 4th bar after the first scored one): 6/7 at every horizon (its one slot doesn't age)."""
     r = score(a11_bars("K"))
     first_target = 4 + max((1, 2, 4)) - 1
     for h in (1, 2, 4):
         assert r["P2"]["horizons"][h] == pytest.approx(1.0), h
         exp = expected_p1_two_bar(64, S.TWO_BAR[0]["K"], S.TWO_BAR[1]["K"], h, first_target)
         assert r["P1"]["horizons"][h] == pytest.approx(exp, abs=1e-9), h
-    assert expected_p1_two_bar(64, S.TWO_BAR[0]["K"], S.TWO_BAR[1]["K"], 2, first_target) == pytest.approx(
-        (6 / 7 + 1) / 2, abs=0.01)
+    assert expected_p1_two_bar(64, S.TWO_BAR[0]["K"], S.TWO_BAR[1]["K"], 4, first_target) == pytest.approx(6 / 7)
 
 
 def fill_bars(n, every, fill=(0, 3), first_fill=None):
@@ -394,3 +393,34 @@ def test_report_renders_waiting_and_reviewed_tracks():
     assert "Waiting for reviewed section markers: w." in text
     assert "| v | kick | 8 |" in text
     assert M.report([row("w", "waiting")]).count("Waiting: no track has reviewed section markers") == 1
+
+
+ALTERNATING = {"even": ([0, 8], [0]), "odd": ([0], [0, 8])}
+
+
+@pytest.mark.parametrize("phase", sorted(ALTERNATING))
+def test_an_every_other_bar_hit_reads_the_same_whichever_bar_comes_first(phase):
+    """A kick on step 0 every bar and one on step 8 every other bar, starting with or without it. P1 holds step 8 at
+    p within one count of 0.5, and the reading (p >= PEAK_MIN, 0.4) predicts it in every bar from the warm-up on either
+    way: bars with both kicks score 1, bars with one 2 x 1 / (2 + 1) = 2/3, mean 5/6 over the 60 scored bars (30 of
+    each). At 0.5 the prediction flipped with the parity of the bars seen, in lockstep with the pattern: 5/6 one way
+    round, 2/3 the other (the first M1 run read a dubstep kick on every other grid bar as F 0.04 that way)."""
+    a, b = ALTERNATING[phase]
+    r = score([a if i % 2 == 0 else b for i in range(64)])
+    assert r["P1"]["f"] == pytest.approx(5 / 6, abs=1e-9)
+    assert r["P2"]["f"] == pytest.approx(1.0)
+
+
+def test_a_kick_every_other_bar_is_half_for_p1_and_whole_for_p2():
+    """Kicks only on alternate bars (the bars between are one-bar drop-outs, scored): P1 predicts the kick every bar
+    (F 1 where it comes, 0 where it doesn't: 0.5), P2 only where it comes (1)."""
+    r = score([[0] if i % 2 == 0 else [] for i in range(64)])
+    assert r["P1"]["f"] == pytest.approx(0.5, abs=0.02)
+    assert r["P2"]["f"] == pytest.approx(1.0)
+
+
+def test_mutant_reading_at_half_fails_the_parity_case(monkeypatch):
+    monkeypatch.setattr(M, "PEAK_MIN", 0.5)
+    a, b = ALTERNATING["odd"]
+    r = score([a if i % 2 == 0 else b for i in range(64)])
+    assert r["P1"]["f"] != pytest.approx(5 / 6, abs=0.01)
