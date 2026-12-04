@@ -136,8 +136,10 @@ def test_oracle_without_the_latency_term_moves_the_offset_by_the_delay(a1):
         np.savetxt(of, D.oracle_times(k, d), fmt="%.6f")
         r, p, _, _ = run(tmp, pcm, f"olat_{name}", [f"--rhythm-oracle={of}", "--rhythm-oracle-sources=012"])
         (_, offs[name], _), _ = scored(r, p, truth, extra_lag=lag)
-    assert delay > 0.016, delay
-    assert offs["with"] - offs["without"] == pytest.approx(delay, abs=0.016), (offs, delay)
+    # A1's delay is under a frame (13.6 ms), so the pulses move by 0 or 1 frame each; the tracker's phase follows
+    # their mean. Half the delay as tolerance, so an oracle that moved nothing would fail.
+    assert delay > 0.008, delay
+    assert offs["with"] - offs["without"] == pytest.approx(delay, abs=delay / 2), (offs, delay)
 
 
 def test_oracle_shift_moves_the_T3_offset(a1):
@@ -167,10 +169,24 @@ def test_offset_decomposition_on_a1(a1):
 FRAME_S = 1 / 62.5
 
 
-def bias_runs(a1):
-    tmp, pcm, truth, (rows_on, _, _, _) = a1
+@pytest.fixture(scope="module")
+def ghosts(tmp_path_factory):
+    """A1 plus off-pattern ghost hats: two per bar on odd 16ths (A1's hats are on the off-beat 8ths), at levels spread
+    over 30 dB. On A1 itself the bias changes nothing (213 detections either way, CI 2026-12-04): every onset is far
+    from the picker's threshold, so the bias's at most 1.3x delta can't move it, and a test there tests nothing.
+    Graded ghosts put some onsets inside that band, off the pattern, where the bias is meant to act."""
+    tmp = tmp_path_factory.mktemp("ghosts")
+    tr = S.Track(60, seed=0)
+    tr.bars(S.FOUR_FLOOR, 128, 0.0, 32)
+    rng = np.random.default_rng(5)
+    step = 60 / 128 / 4
+    for b in range(32):
+        for s in rng.choice([1, 3, 5, 7, 9, 11, 13, 15], 2, replace=False):
+            tr.hit("H", b * 16 * step + s * step, float(10 ** rng.uniform(-1.5, 0.0)))
+    pcm = tr.render()
+    rows_on = run(tmp, pcm, "on", ["--onset-pattern-bias=0.3"])[0]
     rows_off = run(tmp, pcm, "off", ["--onset-pattern-bias=0"])[0]
-    return truth, rows_on, rows_off
+    return tr.truth, rows_on, rows_off
 
 
 def at_rows(rows, times, col):
@@ -178,10 +194,11 @@ def at_rows(rows, times, col):
     return rows[col][np.clip(np.searchsorted(t, times), 0, len(t) - 1)]
 
 
-def test_bias_only_removes_detections(a1):
-    """Plan 4.2 L2 on A1: at least 99% of the bias-on detections have a bias-off detection within one frame, every
-    exception is listed with its pattern value, and the bias did remove something (else the test tests nothing)."""
-    _, rows_on, rows_off = bias_runs(a1)
+def test_bias_only_removes_detections(ghosts):
+    """Plan 4.2 L2 (A1 with ghost hats): at least 99% of the bias-on detections have a bias-off detection within one
+    frame, every exception is listed with its pattern value, and the bias did remove something (else the test tests
+    nothing)."""
+    _, rows_on, rows_off = ghosts
     on, _ = C.edges(rows_on)
     off, _ = C.edges(rows_off)
     near = np.array([np.min(np.abs(off - d)) <= FRAME_S + 1e-6 for d in on]) if len(off) else np.zeros(len(on), bool)
@@ -190,14 +207,14 @@ def test_bias_only_removes_detections(a1):
     assert near.mean() >= 0.99, {"exceptions (t, pattern value)": exceptions}
 
 
-def test_bias_removes_off_pattern_detections_only(a1):
-    """Plan 4.2 L2 on A1: the detections the bias removed sit where the pattern is low (median value below 0.5), and
-    no detection of a true kick is removed."""
-    truth, rows_on, rows_off = bias_runs(a1)
+def test_bias_removes_off_pattern_detections_only(ghosts):
+    """Plan 4.2 L2 (A1 with ghost hats): the detections the bias removed sit where the pattern is low (median value
+    below 0.5), and no detection of a true kick is removed."""
+    truth, rows_on, rows_off = ghosts
     on, _ = C.edges(rows_on)
     off, _ = C.edges(rows_off)
     removed = np.array([d for d in off if not len(on) or np.min(np.abs(on - d)) > FRAME_S + 1e-6])
-    assert len(removed), "the bias removed nothing on A1"
+    assert len(removed), "the bias removed nothing"
     vals = at_rows(rows_off, removed, "plp_value")
     assert np.median(vals) < 0.5, list(zip(np.round(removed, 3), np.round(vals, 3)))
     k = np.asarray(truth.kicks)

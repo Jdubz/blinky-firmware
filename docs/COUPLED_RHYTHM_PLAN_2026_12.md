@@ -197,9 +197,10 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 
 **Test plan:**
 - **L2:**
-  - on A1, the bias only removes detections: at least 99% of bias-on detections have a bias-off detection within one frame, and every exception is listed with its pattern value (a raised δ can shift the minimum-gap timing, so exact identity is not guaranteed);
-  - on A1, the bias removes at least one detection (otherwise the test above tests nothing);
-  - on A1, the removed detections sit where the pattern value is low (median below 0.5); on-pattern kicks are never removed.
+  - These run on A1 plus off-pattern ghost hats at graded levels (two per bar on odd 16ths, over 30 dB). On A1 itself the bias changes nothing (213 detections either way): every onset is far from the picker's threshold, and the bias raises δ by at most 1.3×. So A1 would test nothing.
+  - the bias only removes detections: at least 99% of bias-on detections have a bias-off detection within one frame, and every exception is listed with its pattern value (a raised δ can shift the minimum-gap timing, so exact identity is not guaranteed);
+  - the bias removes at least one detection (otherwise the test above tests nothing);
+  - the removed detections sit where the pattern value is low (median below 0.5); on-pattern kicks are never removed.
 - **L0:** the windowed split assigns each detection to exactly one window class. The counts add up to the totals. Detections are matched to the hits once over the track, and each pair counts in its hit's class, as the scorer does for T3. A pair straddling a window edge is one hit. This was fixed 2026-12-04, with a test the old per-class matching fails: it counted such a pair as a miss in one class and a false hit in the other.
 - **Determinism:** two runs with the same settings are byte-identical.
 - **L5:** the per-track table, plus the split.
