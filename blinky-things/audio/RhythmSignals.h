@@ -6,7 +6,8 @@
 //               SuperFlux onsets ("music present", plan 4.4)
 //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
 //               period in force and with the lock (4.6)
-//   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7)
+//   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7), and the
+//               pattern-sequence table over S3's cycles (4.18 form (b), PatternSequence.h)
 //   onPattern   every PLP analysis: fold peakiness (4.10)
 //
 // The Python mirror (tests/tracker/rhythm_signals_ref.py) replays the same calls and must give the same outputs
@@ -19,6 +20,8 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+
+#include "PatternSequence.h"
 
 class RhythmSignals {
     friend struct RhythmSignalsTest;   // tests/unit/test_rhythm_signals.cpp reads S3's counts
@@ -65,6 +68,8 @@ public:
     static constexpr float BIN_FRAMES = 2.0f;                 // S3: bin width (frames, 32 ms)
     static constexpr int MAX_BINS = 88;                // S3: cycles up to 2.8 s (a 4-beat bar from 86 BPM)
     static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
+    static_assert(PatternSequence::MAX_BINS == MAX_BINS && PatternSequence::CEIL_Q8 == COUNT_CEIL_Q8,
+                  "the pattern-sequence table follows S3's bins and ceiling");
     static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
     static constexpr float NOVELTY_EMA = 8.0f * FPS, NOVELTY_MARGIN = 0.3f;
     static constexpr int NOVELTY_CYCLES = 2;
@@ -97,6 +102,22 @@ public:
     uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
     uint32_t kickEvents() const { return kickTotal_; }
     uint32_t highEvents() const { return highTotal_; }   // traced, so L3 parity checks the high-band picker itself
+    // The pattern-sequence table (plan 4.18, form (b); reported only): repPred of the last cycle under the table's
+    // prediction (has: that cycle was scored by S3 and the table had a prediction), the hypothesis chosen for the
+    // coming cycle (1: S3's 1x counts, 2: the table; the one with the higher repPred summed over the section so far,
+    // ties to 1x) and the patterns stored.
+    float psPred() const { return psPred_; }
+    bool hasPsPred() const { return havePs_; }
+    uint8_t psChoice() const { return choice_; }
+    int psStored() const { return ps_.stored(); }
+    // Host and test reads (the harness's prediction dump): S3's state and the table.
+    const PatternSequence& patternSequence() const { return ps_; }
+    bool s3Active() const { return s3Active_; }
+    int s3Bins() const { return nb_; }
+    float s3Cycle() const { return cycle_; }
+    float s3P(int i) const { return p(i); }
+    // Off (the harness's L4 check): the table neither learns nor reports; nothing else changes.
+    void setPatternSequence(bool on) { psOn_ = on; }
 
     void reset() { *this = RhythmSignals(); }
 
@@ -440,6 +461,14 @@ private:
         memset(beta_, 0, sizeof(beta_));
         haveEma_ = false;
         below_ = 0;
+        ps_.reset();   // the table follows S3's resets (plan 4.18)
+        newSection();
+    }
+
+    // A new section for the hypothesis choice: S3 reset, remapped or saw a novelty event.
+    void newSection() {
+        sum1_ = sumPs_ = 0.0f;
+        choice_ = 1;
     }
 
     // Exact remap within a period family (counts keep their evidence per second); false = reset needed.
@@ -458,11 +487,13 @@ private:
                 alpha_[i] = alpha_[i % nb_] / k;
                 beta_[i] = beta_[i % nb_] / k;
             }
+            ps_.remap(nb_, k, true);
             nb_ *= k;
         } else {
             const int k = (int)(1.0f / m + 0.5f);
             if (nb_ % k) return false;
             const int nn = nb_ / k;
+            ps_.remap(nb_, k, false);
             for (int i = 0; i < nn; i++) {
                 uint32_t a = 0, b = 0;
                 for (int j = 0; j < k; j++) { a += alpha_[i + j * nn]; b += beta_[i + j * nn]; }
@@ -473,6 +504,7 @@ private:
             nb_ = nn;
         }
         cycle_ = periodF;
+        newSection();
         return true;
     }
 
@@ -506,11 +538,13 @@ private:
 
     void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint32_t now) {
         haveRep_ = false;   // until this cycle is scored: a skipped cycle reports no value, not the last one
+        havePs_ = false;
         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) {
             // Off the lock: nothing scored, learned, remapped or reset by the period; but the silence clock runs, over
             // the cycle's own bins, so a new track arriving after 30 s of silence resets S3 even while the tracker's
             // cycles wander off the lock (they do in silence, where the ACF decides x2 and x3 periods). Plan 4.7.
             if (s3Active_) silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
+            ps_.breakChain();   // the table's next cycle has no predecessor (plan 4.18)
             return;
         }
         if (!s3Active_) {
@@ -568,15 +602,20 @@ private:
             if (ic0 > 0.0f) {
                 repPred_ = 1.0f - ic / ic0;
                 haveRep_ = true;
+                // The table's prediction of this cycle, scored as repPred (same hits, tolerance and IC0).
+                if (psOn_) havePs_ = ps_.score(hits, nb_, r, psPred_);
                 if (!haveEma_) { ema_ = repPred_; haveEma_ = true; }
                 else {
                     below_ = repPred_ < ema_ - NOVELTY_MARGIN ? below_ + 1 : 0;
                     ema_ += (1.0f - expf(-periodF / NOVELTY_EMA)) * (repPred_ - ema_);
                 }
+                if (havePs_) { sum1_ += repPred_; sumPs_ += psPred_; }
                 if (below_ >= NOVELTY_CYCLES) {
                     below_ = 0;
                     for (int i = 0; i < nb_; i++) { alpha_[i] /= 4; beta_[i] /= 4; }
+                    newSection();
                 }
+                choice_ = sumPs_ > sum1_ + PatternSequence::CHOICE_TIE ? 2 : 1;
                 if (recentReps_ < NOVELTY_CYCLES) recentReps_++;
                 recent_[1] = recent_[0];
                 recent_[0] = repPred_;
@@ -603,6 +642,7 @@ private:
             if (learn[i]) alpha_[i] += 256; else beta_[i] += 256;
             if ((uint32_t)alpha_[i] + beta_[i] > COUNT_CEIL_Q8) { alpha_[i] /= 2; beta_[i] /= 2; }
         }
+        if (psOn_) ps_.learn(hits, nb_);   // on the cycle's own hits; it snaps against its own pattern
     }
 
     float p(int i) const { return (alpha_[i] / 256.0f + 0.5f) / ((alpha_[i] + beta_[i]) / 256.0f + 1.0f); }
@@ -673,6 +713,11 @@ private:
     uint32_t prevFrame_ = 0;
     float prevBack_ = 0.0f, prevPeriod_ = 0.0f, prevLock_ = 0.0f;
     uint32_t s3SkippedLong_ = 0;
+    // the pattern-sequence table (plan 4.18 (b))
+    PatternSequence ps_;
+    float psPred_ = 0.0f, sum1_ = 0.0f, sumPs_ = 0.0f;
+    bool havePs_ = false, psOn_ = true;
+    uint8_t choice_ = 1;
     // peakiness and trust
     float peakiness_ = 0.0f;
     bool havePeak_ = false;
