@@ -1,0 +1,89 @@
+"""L3 parity of the firmware's RhythmSignals against the independent phase 2 references, R3 and L4, on the synthetic
+scenarios A1-A10 (docs/COUPLED_RHYTHM_PLAN_2026_12.md 3.1, 4.4-4.10). rhythm_xref.py says what each comparison
+checks and which firmware-only choices it allows for; rhythm_signals_corpus.py runs the same on every corpus track.
+
+test_rhythm_signals_parity.py checks the C++ against its mirror; a mirror copies the C++'s mistakes (the dead high
+band passed it). These tests check the C++ against code written before the port. Each comparison has a named wrong
+variant that must fail it (plan 3.3, test_mutant_is_caught).
+
+Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
+"""
+
+import os
+
+import pytest
+
+import rhythm_xref as X
+import synth as S
+
+EXE = os.environ.get("TRACKER_HARNESS")
+pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
+SCENARIOS = [f"A{i}" for i in range(1, 11)]
+_cache: dict = {}
+
+
+def runs(name, tmp_path_factory):
+    """(base files, bias-0 files, signals-off files, base Run) for a scenario, one harness pass each."""
+    if name not in _cache:
+        tmp = tmp_path_factory.mktemp(name)
+        pcm, _ = S.scenario(name)
+        p = tmp / "in.pcm"
+        pcm.tofile(p)
+        base = X.harness(EXE, p, tmp / "base", ["--onset-pattern-bias=0.3"])
+        bias0 = X.harness(EXE, p, tmp / "bias0", ["--onset-pattern-bias=0"])
+        off = X.harness(EXE, p, tmp / "off", ["--onset-pattern-bias=0.3", "--no-rhythm-signals=1"])
+        _cache[name] = (base, bias0, off, X.load(base))
+    return _cache[name]
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_firmware_matches_the_independent_reference(name, tmp_path_factory):
+    """Kick and high-band events identical to rhythm_ref's picker on the same inputs and within one frame of
+    phase2_study's; S1's lock sequence, lockSupport's closed form, S2's agree, S3's repPred/repN and peakiness as the
+    references compute them from the firmware's own inputs."""
+    run = runs(name, tmp_path_factory)[3]
+    x = X.cross_reference(run)
+    assert X.failures(x) == [], X.summary(x)
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_events_are_unbiased(name, tmp_path_factory):
+    """R3: kick and high-band events (and every per-frame input of RhythmSignals) byte-identical with the pattern
+    bias at 0.3 and at 0."""
+    base, bias0, _, _ = runs(name, tmp_path_factory)
+    r = X.r3_check(base, bias0)
+    assert r["inputs_identical"] and r["events_identical"], r
+
+
+def test_the_bias_changes_the_picks_so_r3_is_not_vacuous(tmp_path_factory):
+    """The bias must change the delivered onsets somewhere, or the R3 test above compares two identical runs."""
+    changed = [n for n in SCENARIOS if X.r3_check(*runs(n, tmp_path_factory)[:2])["bias_changed_onsets"]]
+    assert "A1" in changed and len(changed) >= 5, changed
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_signals_do_not_influence_the_tracker(name, tmp_path_factory):
+    """L4: with the signals off, the pre-existing rows' columns, the pattern dump, the frame dump and the acf trace are
+    byte-identical."""
+    base, _, off, _ = runs(name, tmp_path_factory)
+    r = X.l4_check(base, off)
+    assert all(v for k, v in r.items() if k.endswith("_identical")), r
+
+
+# The mutants the synthetic scenarios can catch. The two S1 ones need decisions that move between multiples and a
+# switch, which A1-A10 don't have since the band-passed snare (#252: A5's lock no longer moves at its fills):
+# rhythm_signals_corpus.py requires them caught on the corpus instead.
+SYNTHETIC_MUTANTS = [m for m in X.MUTANTS if m not in ("s1_x2_other_family", "s1_switch_mid_cycle")]
+
+
+@pytest.mark.parametrize("mutant", SYNTHETIC_MUTANTS)
+def test_mutant_is_caught(mutant, tmp_path_factory):
+    """Plan 3.3: each named wrong variant fails the parity on at least one scenario."""
+    caught = [n for n in SCENARIOS if X.mutant_failures(runs(n, tmp_path_factory)[3], mutant)]
+    assert caught, f"{mutant} ({X.MUTANTS[mutant]}) passed parity on every scenario"
+
+
+def test_r3_mutant_is_caught(tmp_path_factory):
+    """Plan 4.4: events read from the biased picks fail the R3 check (on A1, where the bias moves picks)."""
+    base, bias0, _, _ = runs("A1", tmp_path_factory)
+    assert X.r3_mutant_check(base, bias0)
