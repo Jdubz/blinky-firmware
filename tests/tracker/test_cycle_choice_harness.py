@@ -185,8 +185,13 @@ def ideal_choice(name, tmp_path_factory) -> list[dict]:
         nb = rp.rep.nb
         s3b = rp.rep.cycle_s * FPS / beat_f
         ch = rp.cc.chosen
+        ev = rp.log[-1] if rp.log else {}
         out.append({"t": (frame - back) / FPS, "s3_beats": s3b, "chosen": ch,
-                    "chosen_beats": s3b * (1.0 if ch == 0 else rp.cc.cands[ch - 1].n / nb)})
+                    "chosen_beats": s3b * (1.0 if ch == 0 else rp.cc.cands[ch - 1].n / nb),
+                    "F": [None if math.isnan(rp.cc.f(k)) else round(rp.cc.f(k), 2) for k in range(4)],
+                    "scored": ev.get("scored"), "novelty": ev.get("novelty"), "formed": ev.get("formed"),
+                    "hits": np.flatnonzero(ev["hits"]).tolist() if ev.get("hits") is not None else None,
+                    "lead": round(rp.cc.lead, 2), "ch": rp.cc.challenger})
     return out
 
 
@@ -206,6 +211,9 @@ def test_l2_a11_two_bar_candidate(tmp_path_factory):
     ideal = ideal_choice("A11", tmp_path_factory)
     two_bar = [r for r in ideal if abs(r["chosen_beats"] / 8.0 - 1.0) <= 0.04]
     print("  A11 ideal: first two-bar choice at", two_bar[0]["t"] if two_bar else None)
+    for r in ideal[:40]:
+        print(f"  A11 ideal t={r['t']:.2f} s3={r['s3_beats']:.3f} hits={r['hits']} scored={r['scored']} "
+              f"F={r['F']} ch={r['ch']} lead={r['lead']} chosen={r['chosen']} nov={r['novelty']} formed={r['formed']}")
     assert two_bar and two_bar[0]["t"] <= 15.0, [(round(r["t"], 1), r["chosen_beats"]) for r in ideal[::4]]
     steady = []
     for r in ideal:
