@@ -572,7 +572,7 @@ jobs:
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_signals_reference.py
 
     # The plan's per-scenario expectations (4.4-4.7, 4.10) on the firmware's own outputs, each with a wrong variant
-    # that must fail it; the two it doesn't meet (A9 agree, A5 fills) are strict xfails.
+    # that must fail it; the one it doesn't meet (A5 fills) is a strict xfail.
     - name: On-chip rhythm signals, firmware L2 on synthetic scenarios (plan 4.4-4.10)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rx tests/tracker/test_rhythm_signals_l2.py
 

@@ -6,9 +6,9 @@ Every check also runs on a named wrong variant's series and must fail there (pla
 reference replays of rhythm_xref.py, which reproduce the firmware's outputs exactly (L3, test_rhythm_signals_reference.py),
 with one rule broken.
 
-Two expectations the firmware doesn't meet are strict xfails (they turn into failures when fixed, so the marker must
-go then): A9's agree (defined on pink noise) and A5's "fills don't reset S3" (the fills move S1's lock, and the lock
-change resets S3). Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
+One expectation the firmware doesn't meet is a strict xfail (it turns into a failure when fixed, so the marker must
+go then): A5's "fills don't reset S3" (the fills move S1's lock, and the lock change resets S3). A9's "agree
+undefined on noise" was the other until the music gate (2026-12-04). Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
 """
 
 import contextlib
@@ -199,18 +199,19 @@ def test_agree_is_one_on_steady_four_on_the_floor(tmp_path_factory):
     fails(L.check_agree_one, dec_with(s, agree_of=[a for _, a, _ in ser]))
 
 
-@pytest.mark.xfail(strict=True, reason="the firmware reports agree on pink noise (about 0.3): the ACF decides a "
-                   "period and its source votes clear the 0.05 evidence floor on noise, so 'no votes with evidence' "
-                   "never holds (plan 4.6 A9 expects undefined)")
 def test_agree_is_undefined_on_noise(tmp_path_factory):
-    _, s, _ = scenario("A9", tmp_path_factory)
+    """A9: no votes with evidence, agree undefined. Until 2026-12-04 the chip reported about 0.3 on pink noise: the
+    ACF decides a period there and its source votes clear the 0.05 floor. Agreement now needs kick events in the last
+    2 s, as S1's decisions do. Wrong variant: the chip before (agreement without the music gate, the reference's
+    agreement on the same votes)."""
+    run, s, _ = scenario("A9", tmp_path_factory)
     L.check_agree_undefined(s.dec)
-
-
-def test_agree_undefined_check_can_fail():
-    """The A9 check itself: defined values fail it, all-nan passes."""
-    L.check_agree_undefined([(6.0, 30.0, 0.0, False, float("nan"), float("nan"), 0)])
-    fails(L.check_agree_undefined, [(6.0, 30.0, 0.0, False, 0.5, float("nan"), 0)])
+    ungated = []
+    for kind, ins, o in run.trace:
+        if kind == "D":
+            src = [float(ins[2 + k]) if (ins[5 + k] > 0.05 and ins[2 + k] > 0) else None for k in range(3)]
+            ungated.append(RR.agreement(ins[1] if ins[1] > 0 else None, src))
+    fails(L.check_agree_undefined, dec_with(s, agree_of=ungated))
 
 
 # --- 4.7 S3 ----------------------------------------------------------------------------------------------

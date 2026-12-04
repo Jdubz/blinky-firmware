@@ -10,6 +10,7 @@
  *   6. Built with -Ofast too (the firmware core's flags, -ffinite-math-only): "not measured" is a flag, so the
  *      checks hold where NaN tests would be compiled away.
  *   5. A cycle too long for S3's bins is counted (the stream's s3x).
+ *   8. Agreement needs kick events in the last 2 s, like S1's decisions (undefined on room noise).
  *   7. The high-band picker fires at the scale of its real input (getHighFlux, a per-bin mean: peaks of 0.003-0.02
  *      on the reviews). Until 2026-12-03 HIGH_DELTA was the kick delta (0.02) and it never fired on the chip.
  *
@@ -149,6 +150,22 @@ static void testHighBandFiresAtRealScale() {
     CHECK(q.highEvents() == 0, "high-band events on a steady band: %u", q.highEvents());
 }
 
+// S2 needs music (2026-12-04): agree and agreeLock are undefined at a decision without kick events in the last 2 s
+// (S1's evidence), even with source votes and a decided period; defined again once kicks return.
+static void testAgreeNeedsKickEvents() {
+    RhythmSignals r;
+    drive(r, 0, 3000, 30, 30.0f, 30);                 // locked, kicks every 30 frames
+    CHECK(r.hasAgree() && r.agree() == 1.0f && r.hasAgreeLock(), "agree with kicks: has %d %f", r.hasAgree(), r.agree());
+    const int lag[3] = {30, 30, 30};
+    const float str[3] = {0.5f, 0.5f, 0.5f};
+    uint32_t f = 3000;
+    for (; f < 3000 + 125; f++) r.onFrame(f, 0.0f, 0.0f, 0.0f);   // the last kick was at 2970: 155 frames by the end
+    r.onDecision(f, 30.0f, lag, str);
+    CHECK(!r.hasAgree() && !r.hasAgreeLock(), "agree without kick events in 2 s: has %d / %d", r.hasAgree(), r.hasAgreeLock());
+    drive(r, f + 1, 300, 30, 30.0f, 30);              // kicks again
+    CHECK(r.hasAgree(), "agree once kicks return");
+}
+
 int main() {
     testUptime();
     testQuietGapCantAlias();
@@ -157,6 +174,7 @@ int main() {
     testLongCycleCounted();
     testTrustFallsAtOnceRisesSlowly();
     testHighBandFiresAtRealScale();
+    testAgreeNeedsKickEvents();
     if (failures) {
         std::printf("%d RhythmSignals check(s) failed\n", failures);
         return 1;

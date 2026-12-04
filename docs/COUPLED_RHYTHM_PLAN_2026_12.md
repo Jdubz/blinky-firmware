@@ -1509,6 +1509,13 @@ Today's tracker predicts no snares, so there is no today or O-timing for them.
   - On dnb-energetic and dubstep, O-timing's offset is about −130 ms: there the fold's peak isn't the kick.
 - **For §7 (order unchanged):** D4 puts the evidence (items 3 and 6) and the cycle length (item 5, judged by T3) beside phase stability (item 4). Phase stability is not ahead of them.
 
+### Changed 2026-12-04: the chip's agreement needs kick events; S1's re-open reads ended cycles
+
+Both are reported-only fields, matched to the reference as it was corrected the same day (`phase2_study.run_signals`):
+- **`agree`, `agree_lock` (`agr`, `agl`) are undefined without kick events in the last 2 s**, the gate S1's decisions already use. On room noise (synthetic A9) the ACF still decides a period and its source votes clear the 0.05 floor, so the chip reported about 0.3 there; plan 4.6 expects undefined. Found by the firmware L2 test (`test_rhythm_signals_l2.py`).
+- **S1's re-open reads the last two ended cycles, and both must be scored.** The chip read the last two scored cycles however far back, so a collapse from before a breakdown or an off-lock stretch could halve the window after it. It never read a cycle still running (no look-ahead).
+- **The firmware `agree` / `agree_lock` / `lockSupport` numbers above predate both changes.** On the 8 corpus tracks checked offline, the gate changes `agree` on 1–31% of decisions. The re-open rule changes the lock on amapiano, breakbeat-drive, dnb-energetic, dubstep and garage. Re-measure before using them.
+
 ## 10. Open questions
 
 1. **Snares.** Phase 0 shows they repeat as much as kicks, and the literature's rhythm priors helped snares most. Detection is what limits them. Should the chip ever track snare repetition, once a snare signal can be detected without bias (the verifier, a high band)? This is the owner's call.

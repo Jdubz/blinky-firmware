@@ -182,14 +182,15 @@ def compare_events_study(run: Run, which: str, tol_frames: int = 1) -> dict:
 
 
 def _reopen(rule: str, scored: list[float | None]) -> bool:
-    """The re-open condition over S3's per-cycle repPred history (None = not scored).
-    reference (phase2_study.run_signals): the last 2 cycles both scored, both < 0.
-    firmware (RhythmSignals::onDecision): the last 2 SCORED cycles (however far back) both < 0."""
-    if rule == "reference":
-        last = scored[-2:]
-        return len(last) == 2 and all(v is not None for v in last) and max(last) < 0.0
-    vals = [v for v in scored if v is not None][-2:]
-    return len(vals) == 2 and max(vals) < 0.0
+    """The re-open condition over S3's per-cycle repPred history (None = not scored): the last 2 ENDED cycles both
+    scored and both < 0 (phase2_study.completed_reps; the firmware since 2026-12-04, which before read the last 2
+    scored cycles however far back: rule "firmware_before"). The reference's run_signals reads its unlocked S3 there,
+    the firmware its lock-following S3: the replay feeds both rules the firmware's own repPred."""
+    if rule == "firmware_before":
+        vals = [v for v in scored if v is not None][-2:]
+        return len(vals) == 2 and max(vals) < 0.0
+    last = scored[-2:]
+    return len(last) == 2 and all(v is not None for v in last) and max(last) < 0.0
 
 
 def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: str = "firmware",
@@ -200,7 +201,7 @@ def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: st
     The rules where the firmware and the reference were written differently are switches, so each is checked on
     its own (the firmware's choice) and its effect on the lock sequence is reported (the reference's):
       evidence_rule  firmware: the last kick event at most 125 frames back; reference: strictly less than 2 s
-      reopen_rule    see _reopen
+      reopen_rule    see _reopen ("firmware" and "reference" are the same rule since 2026-12-04)
       share_rule     firmware: top >= 0.6f * n in single precision, which rounds the product above 3k for some
                      n = 5k (an exact 60% doesn't lock there); reference: double precision (it does). With
                      "firmware" the reference's share constants round their products as the firmware's do
@@ -229,9 +230,9 @@ def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: st
                 ev_ref = bool(kicks) and frame - kicks[-1] < EVIDENCE_FRAMES
                 out["evidence_rule_diff"] += ev_fw != ev_ref
                 ev = ev_fw if evidence_rule == "firmware" else ev_ref
-                ro_fw, ro_ref = _reopen("firmware", reps), _reopen("reference", reps)
+                ro_fw, ro_ref = _reopen("firmware", reps), _reopen("firmware_before", reps)
                 out["reopen_rule_diff"] += (ev and ro_fw) != (ev and ro_ref)
-                ro = ev and (ro_fw if reopen_rule == "firmware" else ro_ref)
+                ro = ev and _reopen(reopen_rule, reps)
                 if g > 0 and ev:   # the firmware's window: does its 48-entry cap ever bind?
                     win_frames.append(frame)
                     span = (RR.Supervisor.t_switch / (2 if ro else 1)) * FPS
@@ -357,8 +358,11 @@ def replay_agreement(run: Run) -> dict:
             out["ring_vote_changed"] += v_ring[3:] != v_full[3:]
             P_g = g if g > 0 else None
             P_l = o[O_L] if o[O_L] > 0 else None
-            a, al = RR.agreement(P_g, v_ring), RR.agreement(P_l, v_ring)
-            out["ring_agree_changed"] += not _same(a, RR.agreement(P_g, v_full))
+            # agreement needs music: kick events in the last 2 s (S1's evidence, <= 125 frames), else undefined
+            music = bool(kicks) and frame - kicks[-1] <= EVIDENCE_FRAMES
+            a = RR.agreement(P_g, v_ring) if music else math.nan
+            al = RR.agreement(P_l, v_ring) if music else math.nan
+            out["ring_agree_changed"] += not _same(a, RR.agreement(P_g, v_full) if music else math.nan)
             out["decisions"] += 1
             out["series"].append((t, a, al))
             for got, want, P_, key in ((o[O_AGREE], a, P_g, "agree_mismatch"), (o[O_AGREE_L], al, P_l, "agree_lock_mismatch")):
