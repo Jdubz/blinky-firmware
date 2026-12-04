@@ -243,7 +243,8 @@ static void testLockSupportTimeConstant() {
 // 282 frames and it locks; every 5 frames (acfPeriodMs <= 88) they span 235 and S1 never locks. acfPeriodMs is a
 // persisted setting (50-500 ms): below about 90 ms S1 is silently off. Pinned here; reported, not changed.
 static void testSupervisorWindowNeedsDecisionsAtLeast6FramesApart() {
-    for (int every : {6, 5}) {
+    const int spacings[2] = {6, 5};
+    for (int every : spacings) {
         RhythmSignals r;
         const int lag[3] = {30, 30, 30};
         const float str[3] = {0.5f, 0.5f, 0.5f};
