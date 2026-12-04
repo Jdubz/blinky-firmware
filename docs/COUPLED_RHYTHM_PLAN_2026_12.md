@@ -28,7 +28,7 @@ And: "be very careful about building carefully and testing thoroughly to guarant
 - At every moment the chip carries a measured answer to "how much should tempo, phase and pattern be trusted right now?".
 - It also tracks how predictable the kick pattern has been in this section.
 - Each coupling between estimators is one-way, bounded and justified by a measurement on the owner's reviews.
-- It predicts the next cycle's kicks and snares well on most of the reviewed tracks, not only the steady four-on-the-floor ones (today 3 of 11 above T3 0.6).
+- It predicts the next cycle's kicks and snares well on most of the reviewed tracks, not only the steady four-on-the-floor ones (today 4 of 15 above T3 0.6, §9).
 
 Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved step at a time.
 
@@ -71,7 +71,7 @@ Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved s
 | **PLP pattern fold** | Bass-flux fold, ≤ 12 epochs (B9) | Fine when period and phase are right (T3 0.74) | Unchanged; fold peakiness exported (§4.10) |
 | **Slot cache** | 4 × 16-bin patterns (B11) | Recall raises confidence from stored evidence; the BPM reset can't fire on a decrease | Section memory between sections: seeds S3, never raises confidence (4b) |
 | **Fixed templates** | 8 templates seeded into slots | Permanent writes | The weakest long-term prior (§5.3) |
-| **Confidences** | `periodicityStrength_`, `plpConfidence_`, `plpMeanReliability_`, `plpNNAgreement_` (`beatStability_` retired 2026-12-03) | Measured (§9): fold peakiness now earns a T3 vote; `plpNNAgreement_` carries nothing but feeds `plpConfidence_` | `plpNNAgreement_` goes with 4a/4d, since removing it changes the bias gate |
+| **Confidences** | `periodicityStrength_`, `plpConfidence_`, `plpMeanReliability_`, `plpNNAgreement_` (`beatStability_` retired 2026-12-03) | Measured (§9, 15 reviews): fold peakiness, `repPred` and `plpMeanReliability_` earn T3 votes, S2 `agree` a T1 vote; `plpNNAgreement_` carries nothing but feeds `plpConfidence_` | `plpNNAgreement_` goes with 4a/4d, since removing it changes the bias gate |
 | **LED gates** | `rhythmStrength` = ACF height × onset recency | Tells tracks apart, not moments (within-track T3 signs 4/5) | Phase 4a: gate on **Q** |
 | **Onset verifier** | Designed, shadow only | — | One more reported signal |
 
@@ -153,7 +153,7 @@ A test suite that passes on a broken implementation proves nothing. For each fea
 
 ### 4.0 The scorer (`confidence_study.py`, phase 1's tool): validate before trusting
 
-Phase 1's numbers came from a scorer that has no tests yet. Until it does, they are provisional.
+Phase 1's numbers came from a scorer that had no tests yet. The tests below landed on 2026-12-04, and §9 was re-measured with them.
 
 **Design:** unchanged (§6). The metric functions get factored so they can be called on synthetic data:
 - T1–T4 per window;
@@ -429,7 +429,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - a silence over 30 s resets; 2–30 s freezes;
   - the same with the tracker's cycles off the lock (2026-12-04): 35 s of silence while the cycles run at 1.5 beats resets (the counts are empty when the kicks return), 20 s keeps them; reference (`SectionMemory`), mirror and chip;
   - fills: one different bar in 8 lowers `repPred` for that bar only, with no reset.
-- **L1 regression:** phase 0 re-run on the labels with the revised design (the count ceiling) reproduces the no-forgetting run without the ceiling within 0.01 per class, the cross-check that "build up" ≈ "no forgetting" on this music. It needs corpus main. At one count per bar the ceiling is reached only after 200 bars, so on the reviews the two are nearly identical, while a ceiling of 20 (the must-fail case) is not (kick 0.711 vs 0.758). §9's phase 0 column itself predates the cycle-edge fix and is provisional.
+- **L1 regression:** phase 0 re-run on the labels with the revised design (the count ceiling) reproduces the no-forgetting run without the ceiling within 0.01 per class, the cross-check that "build up" ≈ "no forgetting" on this music. It needs corpus main. At one count per bar the ceiling is reached only after 200 bars, so on the reviews the two are nearly identical, while a ceiling of 20 (the must-fail case) is not (kick 0.711 vs 0.758). §9's phase 0 tables were re-measured with the cycle-edge fix (2026-12-04).
 - **L2:**
   - A1: `repPred` ≥ 0.9 on every scored cycle after 8 bars of learning (from 16 s; with no forgetting it rises, 0.898 at 15.0 s);
   - A3: `repPred` back above 0.8 within 2 bars of the drums returning (memory kept);
@@ -440,7 +440,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
       - the 120 BPM log-Gaussian tempo prior is applied to the *beat* lag (period ÷ multiplier), so it is the same for a peak's ×1 and ×4 candidates;
       - the ACF strength is the peak's too, so it is also the same.
       - So a peak's ×4 (bar) candidate beats its ×1 only if the bar fold's variance is more than 4 times the beat fold's, and ×2 only if it is more than twice. Four identical beats fold to the same variance, so on four-on-the-floor the beat always wins. The bar wins only where the beats within a bar differ strongly in the bass-flux source.
-    - **On the reviews** (D4, `pattern_loss`, 15 complete reviews; share of tracker cycles nearest each multiple of the human beat, by log ratio, no tolerance; provisional like §9):
+    - **On the reviews** (D4, `pattern_loss`, 15 complete reviews; share of tracker cycles nearest each multiple of the human beat, by log ratio, no tolerance; confirmed by the 2026-12-04 re-measure, §9):
 
       | track | ×½ | ×1 | ×2 | ×4 |
       |---|---|---|---|---|
@@ -560,7 +560,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 - **What D4's numbers rest on:** `t3_windows` (§4.0 L0: perfect, shifted and wrong-period trackers, the offset search; plus D4's own cases below), S3's repetition counts (`repetition.py`, S3's L1; D4's own causal loop over them), `track_grid` (D4's L0 below), and `confidence_study.detection_lag` (§4.0 L0). Not `evaluate()` or the vote rule. The run's lag only moves the tracker's cycles to the label clock, and the offset search absorbs a constant error in it: a test shows D4's T3 unchanged with the lag 60 ms wrong.
 
 **Decision rule:**
-- Timing dominates on most tracks: phase stability (4f) and the period (item 5) come before snares in the pattern (§7, "Next, pattern first").
+- Timing dominates on most tracks: phase stability (4f) and the period (item 8) come before snares in the pattern (§7, "Next, pattern first").
 - Pattern content dominates: better evidence (the verifier, kick events) comes first.
 - O-timing near both: today's evidence is enough once the timing is right.
 
@@ -1007,6 +1007,12 @@ Truth is the human kicks and snares only.
 - **Pooled AUROC ≥ 0.7.** It is reported, but phase 1 showed that it mostly measures differences between tracks.
 - No fitting beyond monotone maps and thresholds, checked leave one track out.
 
+**Proposed, for the owner (2026-12-04): a proportional track bar.** The 9 was set when 11 tracks had reviews: 9 of 11, about 82%. With 15 reviews, 13 tracks are judgeable on T3 and 10 on T1, and a fixed 9 is 69% of 13, so the bar loosens as reviews are added.
+- **The proposal:** the same sign on at least ⌈9/11 · n⌉ of the n judgeable tracks: 9 of 10 or 11, 10 of 12, 11 of 13, 12 of 14, 13 of 15.
+- **Unchanged:** the low-quartile ratio and the pooled AUROC.
+- **Today the two forms differ only at 10 of 13 tracks:** `repN` and the firmware's Q earn a T3 vote under the fixed 9 and not under the proportional bar (§9 reports both).
+- Until the owner decides, §9 gives every signal's result under both, and `evaluate()` keeps the fixed 9.
+
 ### Extensions for pattern prediction (2026-12-04; research §3)
 
 These are added beside the definitions above and change none of them. Each is a scorer extension (`confidence_study.py`), and no number from it is used before its L0 tests pass (§4.0's rule).
@@ -1084,22 +1090,28 @@ In order:
 
 Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, revised 2026-12-04 with the pattern-recognition research and the owner's answers. All reported only or offline until a phase 4 step is approved. Every item is built and tested at every layer that applies before anything is measured with it (R9).
 
-1. **Close the test gaps** (new, 2026-12-04). §9's tables carry "provisional: re-measure after the test gaps close" notes. Those gaps (the RhythmSignals units, firmware L2 and L3 against the independent references, and the scorer faults found on 2026-12-04) close first. It comes first because a measurement made with an untested tool is not a result (R9).
-2. **Re-run every study on all complete reviews** (was 1; 15 on 2026-12-03: trance-infected-vibes, afrobeat-feelgood-groove, techno-minimal-01 and techno-minimal-emotion joined; the studies take whatever is complete at run time), T3 as the headline.
-3. **D4: where pattern prediction is lost** (was 2). Oracle substitution, as D1: give the tracker the human period and phase (from `track_grid`) and score T3 (the pattern-content ceiling with today's evidence); give it the human pattern at its own period and phase (the timing loss). Phase 1 says timing dominates (T3 0.74 with the phase stable, 0.41 without); D4 measures it per track and says where to invest. First run 2026-12-04 (§9, provisional until the re-run): neither loss dominates overall, and it splits per track (timing on 4, pattern on 4, neither on 6). So its decision rule leaves items 6–8 in their order.
-4. **M1, M2 and M3: the label-only measurements** (new; §4.13–4.15). The first new measurements, each with its L0 tests first. M1 sits beside D4: D4 splits timing from content, and M1 splits the content ceiling into multi-bar and phrase parts. M1's phrase part waits for item 10. The §6 extensions (horizons, ±30 ms, Brier) get their L0 tests here, since M1 uses the horizons.
+1. **Close the test gaps** (done 2026-12-04: #249–#253, #255, #256, #262, #272). The RhythmSignals units, firmware L2 and L3 against the independent references, and the scorer faults found on 2026-12-04. It came first because a measurement made with an untested tool is not a result (R9).
+2. **Re-run every study on all complete reviews** (done 2026-12-04, §9: 15 reviews, T3 as the headline). trance-infected-vibes, afrobeat-feelgood-groove, techno-minimal-01 and techno-minimal-emotion joined; the studies take whatever is complete at run time.
+3. **D4: where pattern prediction is lost** (was 2). Oracle substitution, as D1: give the tracker the human period and phase (from `track_grid`) and score T3 (the pattern-content ceiling with today's evidence); give it the human pattern at its own period and phase (the timing loss). Phase 1 says timing dominates (T3 0.74 with the phase stable, 0.41 without); D4 measures it per track and says where to invest. Done 2026-12-04, and confirmed unchanged by the re-run (§9): neither loss dominates overall, and it splits per track (timing on 4, pattern on 4, neither on 6). So its decision rule leaves items 6–8 in their order.
+4. **M1, M2 and M3: the label-only measurements** (new; §4.13–4.15). The first new measurements, each with its L0 tests first. M1 sits beside D4: D4 splits timing from content, and M1 splits the content ceiling into multi-bar and phrase parts. M1's phrase part waits for item 11. The §6 extensions (horizons, ±30 ms, Brier) get their L0 tests here, since M1 uses the horizons.
 5. **The hi-hat grid as period evidence** (new; §4.16; owner answer 4). Judged by T3 and T3s through the harness-only what-if, with T1 as the diagnostic.
 6. **Snares in the pattern** (was 3). The snare score (snare stage D, reported only) gives the tracker snare evidence; then a snare section memory beside S3's kicks and T3s. Phase 0: snares repeat as much as kicks.
 7. **Phase stability (4f)** (was 4). The overshoot after a kick displacement (A7) and the unstable-phase windows are pattern-prediction loss directly. Its design candidate is the pattern-template phase filter (§4.17), built as a shadow phase beside today's and scored on T2 and T3 before 4f is proposed.
-8. **The period, judged by T3** (was 5). S1 and the kick + snare vote are kept or dropped by what they do to T3, not T1. On dubstep and dnb-energetic the question is whether the held period folds a predictable pattern. Item 5's result feeds this one.
-9. **Section memory that predicts** (was 6; S3's bins lose to the fold on 9 of 11 tracks because their evidence is bass events): better kick evidence (the verifier, `ONSET_VERIFIER_DESIGN_2026_12.md`) and 4b's slot-cache seeding. Two new parts, each only if its measurement says so:
+8. **The period, judged by T3** (was 5). S1 and the kick + snare vote are kept or dropped by what they do to T3, not T1. On dubstep and dnb-energetic the question is whether the held period folds a predictable pattern. Item 5's result feeds this one. The re-measure bounds what S1's family flips can add to T3 at about +0.03 on the mean (§9, phase 2), so the cycle length (item 9) is the larger question.
+9. **Predict over a bar-length cycle where that predicts better** (new, 2026-12-04; reported only; its design and full test plan come first, nothing is built yet).
+   - **Why:** the tracker's cycle is about a beat most of the time (§4.7). D4's re-measure confirmed the cycle length as a third loss. At the human grid, a 4-beat bar predicts better than the tracker's multiple on 10 of 15 tracks (trap 0.36 → 0.67, techno-machine 0.52 → 0.80) and worse on 4 (trance-party −0.18, techno-dub −0.12; fewer bar-long epochs fit the fold's buffer).
+   - **So the choice can't be a fixed bar:** it is made causally, per track or section, by which cycle has been predicting better. It moves no period that the LEDs or the bias use.
+   - It sits beside item 8: both decide the cycle the pattern is held on. It decides what item 10's two-bar memory means (§4.18).
+10. **Section memory that predicts** (was 6; S3's bins lose to the fold on 12 of 15 tracks because their evidence is bass events): better kick evidence (the verifier, `ONSET_VERIFIER_DESIGN_2026_12.md`) and 4b's slot-cache seeding. Two new parts, each only if its measurement says so:
    - the pumping score as kick evidence (§4.19), if M3 separates kicks from bass notes;
-   - the two-bar memory (§4.18), if M1 shows multi-bar gains. It depends on which cycle S3 follows (§4.7, §10).
-10. **Section truth** (new; §4.20; owner answer 3). Markers in the drum reviewer (blinky_time, being built now), then seed markers, then the owner's corrections on the 18 test tracks. It runs in parallel in blinky_time, and is a prerequisite for item 11 and for M1's phrase part.
-11. **Phrase position, multi-cue bar voting, breakdown and drop events** (new; §4.21; owner answer 2: low priority, after item 10).
-12. **Swing-aware slots** (new; §4.22), only if M2 finds a track above about 25 ms.
+   - the two-bar memory (§4.18), if M1 shows multi-bar gains. It depends on which cycle S3 follows (§4.7, §10, item 9).
+11. **Section truth** (new; §4.20; owner answer 3). Markers in the drum reviewer (blinky_time, being built now), then seed markers, then the owner's corrections on the 18 test tracks. It runs in parallel in blinky_time, and is a prerequisite for item 12 and for M1's phrase part.
+12. **Phrase position, multi-cue bar voting, breakdown and drop events** (new; §4.21; owner answer 2: low priority, after item 11).
+13. **Swing-aware slots** (new; §4.22), only if M2 finds a track above about 25 ms.
 
-Items 6–9 (were 3–6) keep their order among themselves. They move down only because new items go above them: the test gaps and the re-run as the owner's "test before measuring", and M1–M3 and the hat grid as the owner's ordering (2026-12-04).
+Items 6, 7, 8 and 10 (were 3–6) keep their order among themselves. They move down only because new items go above them: the test gaps and the re-run as the owner's "test before measuring", and M1–M3 and the hat grid as the owner's ordering (2026-12-04).
+
+**The re-measure (2026-12-04) changes no ranking.** D4's split is unchanged (timing 4, pattern 4, neither 6), so its decision rule keeps the order. It adds one item: item 9, inserted beside item 8 because D4 confirmed the cycle length as a loss.
 
 **Deferred, not planned** (§4.23): the S3 rhythm network and the offline teachers (owner answer 1), the chord-change score and the crash at phrase starts.
 
@@ -1168,289 +1180,229 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 
 ## 9. Results
 
-Filled in as phases complete. Full tables: the `tracker-study.yml` runs `repetition_labels` and `confidence` (artifact `study`).
+Filled in as phases complete. Full tables: the `tracker-study.yml` runs below (artifact `study`).
 
-### Phase 0: the labelled music itself (2026-12-03, 11 complete reviews)
+### The re-measure (2026-12-04): what every number in this section rests on
 
-**Provisional: re-measure after the test gaps close (2026-12-04).** These tables predate the S3 cycle-edge fix: a kick just before the next cycle start was credited to the wrong cycle. Only the later line under "Phase 3" (kick 0.58 / 0.73) was re-run.
+Every reviewed-track study was re-run after the test gaps closed (§7 items 1 and 2). These numbers replace the provisional ones.
+- **Code:** staging `eeb246c`, with every test-gap PR merged: #248 (D4 and the test gate), #249, #250, #251, #252, #253, #255, #256, #262 and #272.
+- **Truth:** blinky-corpus main `9388bde`, **15 complete reviews**: the 11 the first tables used, plus afrobeat-feelgood-groove, techno-minimal-01, techno-minimal-emotion and trance-infected-vibes. 1714 windows of 4 s, device level, 60 fps.
+- **The test gate passed first on every run:** 542 tests on corpus main, no skips, and the tracker's C++ units (SlidingAcf, RhythmSignals at -O1 and -Ofast, AudioBus, LoadGovernor).
+- **Runs:**
 
-Repetition tracker on the human kicks and snares, separately, at the human bar (bins of 32 ms).
+  | study | run | | study | run |
+  |---|---|---|---|---|
+  | `pattern_loss` (D4) | 47318390522 | | `bias_tracks` (D2) | 47318424507 |
+  | `confidence` (phase 1, firmware signals) | 47318395588 | | `fold` (4g on the reviews) | 47318429095 |
+  | `phase2` | 47318400089 | | `trust` (4a offline) | 47318433144 |
+  | `repetition_labels` (phase 0) | 47318404899 | | `snare_stage_a` | 47318437287 |
+  | `drum_errors` | 47318408887 | | `snare_stage_b` | 47318443054 |
+  | `offset` (D3) | 47318413979 | | `fractional` (D3 follow-up, synthetic) | 47318447942 |
+  | `oracle` (D1) | 47318419953 | | `phase2_synthetic` | 47318453289 |
 
-**Mean `repPred` over tracks, by half-life:**
+- **Not re-run:** 4a's LED-gate comparisons and the box review (the LEDs are parked).
+- **A "before" for the test-gap PRs:** the same studies on staging `64512b7` with the same 15 reviews (runs 47270784759 to 47271104380) and D4's provisional run (47282425065). Where a fix moved a number, that pair isolates it.
 
-| class | 1 s | 2 s | 4 s | 8 s | 16 s | 32 s | no forgetting |
-|---|---|---|---|---|---|---|---|
-| kick | −0.09 | 0.15 | 0.37 | 0.54 | 0.62 | 0.66 | 0.69 |
-| snare | −0.32 | 0.00 | 0.30 | 0.50 | 0.61 | 0.67 | 0.71 |
+**What moved, overall:**
+- **The tracker's own outputs did not move.** T1–T3, D3, D4, drum F and the 4g comparison are the same as the `64512b7` runs to the last digit; T4 moved by at most 0.01 (below). The test-gap PRs changed the study tools, the harness's oracle and the reported-only signals, not the tracker.
+- **Most changes from what this section said come from two things:**
+  - four more reviews;
+  - 4g (#225), which the phase 1, D1, D2 and D3 tables predated. Those tables were made with the integer fold.
+- **What the test-gap fixes themselves moved:**
+  - S1 in the reference, on 5 tracks (#251, #272);
+  - the firmware's `agree` (#253, #272);
+  - the D1 oracle runs (the pulse placement, #249);
+  - Spearman's ρ for tied signals (#249);
+  - T4, by at most 0.01 (#249).
 
-**Per track at 8 s, kick and snare:**
+  Each is shown where it lands.
 
-| track | kick | snare |
-|---|---|---|
-| amapiano | 0.56 | 0.51 |
-| dnb-energetic | 0.38 | 0.63 |
-| dnb-liquid | 0.50 | 0.73 |
-| dubstep | 0.33 | 0.46 |
-| trap | 0.62 | 0.63 |
-| reggaeton | 0.54 | 0.52 |
-| techno-deep | 0.56 | 0.47 |
-| techno-dub | 0.57 | 0.35 |
-| techno-machine | 0.57 | 0.34 |
-| goa | 0.65 | 0.56 |
-| trance-party | 0.62 | 0.33 |
+### T3: next-cycle kick prediction, and where it is lost (D4)
+
+**The headline.** T3 is the next cycle's kick F against the human kicks (±50 ms, §6). "T3" here is phase 1's, over all windows after warm-up. D4's columns are over the windows that hold a human kick, the same windows for every variant (§4.12).
+- Timing = the cycles: period and phase.
+- Pattern = where in the cycle kicks are expected.
+- O-timing and both use the human grid at the tracker's multiple of the beat; the bar columns use 4 beats.
+
+| track | grid fit | T1 | **T3** | D4 today | refold | O-timing | O-pattern | both | O-timing bar | both bar | dominant |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| afrobeat | 0.97 | 0.53 | **0.43** | 0.44 | 0.45 | 0.83 | 0.48 | 0.75 | 0.88 | 0.90 | timing |
+| amapiano | 1.00 | 0.49 | **0.31** | 0.49 | 0.54 | 0.54 | 0.53 | 0.57 | 0.58 | 0.84 | neither |
+| dnb-energetic | 0.99 | 0.33 | **0.18** | 0.25 | 0.27 | 0.27 | 0.23 | 0.30 | 0.38 | 0.53 | neither |
+| dnb-liquid | 0.99 | 0.71 | **0.46** | 0.54 | 0.56 | 0.65 | 0.76 | 0.85 | 0.70 | 0.96 | pattern |
+| dubstep | 0.98 | 0.22 | **0.18** | 0.23 | 0.26 | 0.40 | 0.21 | 0.43 | 0.45 | 0.58 | timing |
+| trap | 1.00 | 0.73 | **0.31** | 0.31 | 0.32 | 0.36 | 0.28 | 0.44 | 0.67 | 0.98 | neither |
+| reggaeton (out of the pool) | 0.90 | 0.75 | **0.23** | 0.34 | 0.40 | 0.54 | 0.42 | 0.45 | 0.60 | 0.72 | timing |
+| techno-deep | 1.00 | 0.98 | **0.82** | 0.92 | 0.93 | 0.95 | 0.93 | 0.95 | 0.95 | 0.95 | neither |
+| techno-dub | 1.00 | 0.67 | **0.55** | 0.58 | 0.64 | 0.73 | 0.52 | 0.76 | 0.61 | 0.85 | timing |
+| techno-machine | 1.00 | 0.72 | **0.34** | 0.42 | 0.43 | 0.52 | 0.27 | 0.48 | 0.80 | 0.81 | timing |
+| techno-minimal-01 | 1.00 | 1.00 | **0.56** | 0.59 | 0.57 | 0.62 | 0.94 | 0.97 | 0.66 | 0.97 | pattern |
+| techno-minimal-emotion | 1.00 | 1.00 | **0.69** | 0.69 | 0.68 | 0.65 | 0.88 | 0.99 | 0.62 | 0.99 | pattern |
+| goa | 1.00 | 0.99 | **0.92** | 0.95 | 0.96 | 0.96 | 0.95 | 0.97 | 0.92 | 0.97 | neither |
+| trance-infected | 1.00 | 0.99 | **0.59** | 0.63 | 0.60 | 0.63 | 0.93 | 0.98 | 0.68 | 0.98 | pattern |
+| trance-party | 1.00 | 0.95 | **0.79** | 0.88 | 0.86 | 0.86 | 0.87 | 0.92 | 0.68 | 0.92 | neither |
+| **mean (14, pooled)** | | 0.74 | **0.51** | **0.56** | 0.58 | **0.64** | **0.63** | **0.74** | 0.68 | 0.87 | |
+| mean (all 15) | | 0.74 | 0.49 | 0.55 | 0.56 | 0.63 | 0.61 | 0.72 | 0.68 | 0.86 | |
+
+The pooled means and the counts leave out reggaeton: its grid fits at 0.90, below §6's 0.95. "Dominant": the oracle that recovers more T3 from D4's today does so by more than 0.05, and itself recovers more than 0.05.
+
+**Snares (T3s), the human snare pattern, 14 tracks (today's tracker predicts no snares):**
+- at the tracker's cycles: 0.45 (0.13–0.82);
+- at the human grid, at the tracker's multiple: 0.61 (0.38–0.94);
+- at the human bar: **0.87** (0.62–0.99).
 
 **What it says:**
-- **The music rewards long memory.** Every track and both classes predict best with no forgetting. Even 8 s gives up about 0.15 against 32 s. The plan's 8 s starting `T_half` is too short: start at 32 s and let novelty handle section changes.
-- **Kicks are not more repetitive than snares overall.** Kicks are more predictable on 7 of 11 tracks, but by a small margin (0.54 vs 0.50 at 8 s; 0.69 vs 0.71 with no forgetting). It depends on the genre: in techno and trance the kick is the steady part, in drum & bass the snare is. So the owner's finding that only kicks are reliable is about *detection*, not about the music repeating. A snare repetition tracker would have as much to learn from as a kick one, if snares could be detected without bias.
-- **Even perfect labels top out near 0.7.** Bars vary (fills, two-bar patterns folded on one bar), so `repPred` is not a "has it locked" flag near 1. Thresholds must be set relative to this ceiling.
-- **Novelty almost never fired** on the labels (two events in 11 tracks). The labelled patterns rarely change abruptly, so phase 0 gives no truth to tune S4 against. S4 stays in the plan as a guard, unjudged.
+- **The tracker predicts the next cycle's kicks well on 4 of 15 tracks** (T3 > 0.6): techno-deep, goa, trance-party and techno-minimal-emotion. On 8 it is below 0.5. The mean is 0.49, and 0.51 pooled.
+  - On the 11 earlier reviews the mean is 0.463, against 0.416 in phase 1's first table. That is 4g (#225), not a test fix: the first table was made with the integer fold. Per track, see "Phase 1" below.
+- **D4 is confirmed: its table is identical to the provisional run.** Neither loss dominates overall:
+  - fixing the timing gains 0.08 (0.06 against the emulated fold, `refold`);
+  - fixing the pattern gains 0.06.
+- **Per track it splits:**
+  - timing on 4: afrobeat +0.39, dubstep +0.18, techno-dub +0.15, techno-machine +0.10; reggaeton, outside the pool, +0.20;
+  - pattern content on 4: techno-minimal-01 +0.35, trance-infected +0.31, dnb-liquid +0.22, techno-minimal-emotion +0.19;
+  - neither on 6.
+- **Where the pattern is the loss, the evidence is the cause: confirmed by D1.**
+  - D4 left this check for the re-measure. Given the human kicks as its rhythm input (D1's O2, below), the tracker's T3 rises on three of the four tracks:
+    - techno-minimal-01: 0.56 → 0.93;
+    - techno-minimal-emotion: 0.69 → 0.99;
+    - trance-infected: 0.59 → 0.92.
+  - Their timing is already right (T1 0.99–1.00), and their kick events are bass events: kick-event precision 0.25, 0.35 and 0.29 (phase 2).
+  - dnb-liquid is the exception: with the human kicks its period breaks (T1 0.71 → 0.59) and T3 falls to 0.39.
+- **The cycle length is a third loss, confirmed.** At O-timing, a 4-beat bar instead of the tracker's multiple:
+  - predicts better on 10 of 15 tracks: trap 0.36 → 0.67, techno-machine 0.52 → 0.80, dnb-energetic +0.11, and +0.04 to +0.06 on seven more;
+  - predicts worse on 4: trance-party −0.18, techno-dub −0.12, goa and techno-minimal-emotion −0.04. Fewer bar-long epochs fit the fold's 792-frame buffer;
+  - is the same on techno-deep.
 
-### Phase 1: do the existing confidences predict being right? (2026-12-03; re-run with the validated scorer)
+  The tracker's cycle is about a beat most of the time on every track but dnb-liquid (§4.7's table, now confirmed). So a fixed bar is not the answer. Choosing the cycle that predicts better is (§7, new item 9).
+- **The ceiling with today's evidence is 0.68 at the bar, against 0.87 for the human pattern** (both bar). At the bar the evidence leaves at least 0.1 on 10 of the 14 tracks.
+- **dnb-energetic is hard even for the oracles:** 0.30 at the human grid on the tracker's multiple, 0.53 at the bar. Its kicks vary: phase 0 kick `repPred` is 0.39.
+- **Snares are as predictable as kicks at the bar** (0.87 each). At the tracker's cycles they reach only 0.45, mostly because a backbeat needs at least two beats.
+- **Checks:**
+  - The emulated fold is within 0.07 of the tracker's own on every track, so O-timing measures today's evidence.
+  - **On dnb-energetic and dubstep, O-timing's offset is −134 and −127 ms (confirmed).** The offset search places the fold's predictions about 130 ms early, about 0.4 beat at 180 BPM. On the human grid the fold's peak is not the kick there. Both are the wrong-period tracks (T1 0.33 and 0.22): the bass-flux fold learned on the tracker's wrong cycles, so its strongest bin, placed on the grid, is another sound.
 
-The first run's scorer had three flaws that §4.0's tests found:
-- the T3 offset search reported the edge of a flat region of equal scores;
-- per-cycle matching dropped kicks that sat on cycle boundaries;
-- matched pairs that straddled a window edge counted as a miss plus a false hit.
+**What these numbers rest on:**
+- D4's own L0, L2, mutation and leakage tests (§4.12).
+- `confidence_study.t3_windows`: the T3 match and offset search, tested in §4.0's L0 and in D4's cases.
+- `track_grid` (D4's L0), and the test gate on every run.
+- The lag: `confidence_study.detection_lag` (§4.0's L0). D4's T3 is unchanged with the lag 60 ms wrong (tested), which matters on techno-minimal-01 (D3, below).
+- Not `evaluate()` or the vote rule.
 
-The tables below are from the corrected scorer. T1, T2 and T4 are unchanged; T3 moved by up to 0.04; the offsets changed substantially.
+### Phase 1: how often the tracker is right, and which signals predict it
 
-**Provisional: re-measure after the test gaps close (2026-12-04).** Two more scorer faults were found and fixed after these tables were made (§4.0). Spearman gave tied values arbitrary ranks, which affects the ρ columns, most for tied signals such as slot active. T4 matched within each window, so a pair straddling an edge counted as a miss plus a false hit. The T1, T3, AUROC and track-sign columns don't use either.
-
-**How often the tracker is right:** 11 tracks, 1278 windows of 4 s, device level.
+**How often the tracker is right:** 15 tracks, 1714 windows of 4 s, device level.
 
 | track | T1 period ok | T2 phase stability | T3 next-cycle kick F | T4 precision | T4 kick recall | T3 offset ms |
 |---|---|---|---|---|---|---|
-| amapiano | 0.49 | 0.16 | 0.31 | 0.69 | 0.98 | −1 |
-| dnb-energetic | 0.33 | −0.02 | 0.16 | 0.71 | 0.95 | 43 |
-| dnb-liquid | 0.71 | 0.06 | 0.34 | 0.79 | 0.97 | 27 |
-| dubstep | 0.22 | 0.01 | 0.19 | 0.91 | 0.57 | 48 |
-| trap | 0.73 | 0.06 | 0.34 | 0.46 | 0.50 | 4 |
-| reggaeton | 0.75 | 0.29 | 0.18 | 0.27 | 1.00 | 16 |
-| techno-deep | 0.98 | 0.51 | 0.83 | 0.76 | 0.98 | 11 |
-| techno-dub | 0.67 | 0.15 | 0.46 | 0.43 | 0.77 | 22 |
-| techno-machine | 0.72 | −0.07 | 0.33 | 0.80 | 0.98 | 16 |
-| goa | 0.99 | 0.54 | 0.79 | 0.32 | 1.00 | 7 |
-| trance-party | 0.95 | 0.48 | 0.67 | 0.57 | 0.98 | 17 |
+| afrobeat | 0.53 | 0.20 | 0.43 | 0.63 | 0.92 | 1 |
+| amapiano | 0.49 | 0.18 | 0.31 | 0.70 | 0.99 | 0 |
+| dnb-energetic | 0.33 | −0.02 | 0.18 | 0.71 | 0.95 | 57 |
+| dnb-liquid | 0.71 | 0.10 | 0.46 | 0.79 | 0.97 | 9 |
+| dubstep | 0.22 | 0.04 | 0.18 | 0.91 | 0.57 | 59 |
+| trap | 0.73 | 0.05 | 0.31 | 0.46 | 0.50 | 3 |
+| reggaeton | 0.75 | 0.37 | 0.23 | 0.27 | 1.00 | 13 |
+| techno-deep | 0.98 | 0.51 | 0.82 | 0.76 | 0.98 | 11 |
+| techno-dub | 0.67 | 0.14 | 0.55 | 0.43 | 0.78 | 4 |
+| techno-machine | 0.72 | 0.02 | 0.34 | 0.80 | 0.98 | 2 |
+| techno-minimal-01 | 1.00 | 0.53 | 0.56 | 0.30 | 0.97 | 40 |
+| techno-minimal-emotion | 1.00 | 0.51 | 0.69 | 0.38 | 0.85 | 5 |
+| goa | 0.99 | 0.54 | 0.92 | 0.32 | 1.00 | 14 |
+| trance-infected | 0.99 | 0.50 | 0.59 | 0.29 | 0.99 | 8 |
+| trance-party | 0.95 | 0.49 | 0.79 | 0.57 | 0.99 | 4 |
+| **mean** | 0.74 | 0.28 | 0.49 | 0.55 | 0.89 | |
 
-- **The owner's suspicion holds:** the tracker's model of tempo, phase and pattern predicts the next cycle's kicks well (T3 > 0.6) on only 3 of 11 tracks, the steady techno and trance. On the other 8 it is 0.16–0.46.
-- **The period is right about two-thirds of the time:** under half on amapiano, dnb-energetic and dubstep.
-- **T2's ceiling is about 0.6** (§4.0), so the steady tracks (0.48–0.54) are near it.
+**Old → new on the 11 earlier tracks: T2, T3 and the offsets moved, all from 4g (#225).** The first table was made with the integer fold, and its numbers equal the integer column of the 4g table below.
+- **T3:**
+  - dnb-liquid 0.34 → 0.46, techno-dub 0.46 → 0.55, goa 0.79 → 0.92, trance-party 0.67 → 0.79, reggaeton 0.18 → 0.23;
+  - trap 0.34 → 0.31;
+  - the rest within 0.02.
+- **T2:** reggaeton 0.29 → 0.37, techno-machine −0.07 → 0.02, dnb-liquid 0.06 → 0.10.
+- **Offsets:** dnb-liquid 27 → 9 ms, techno-dub 22 → 4, techno-machine 16 → 2, trance-party 17 → 4.
+- **T1 is unchanged.**
+- **T4 moved by at most 0.01** with #249's matching once per track (amapiano kick recall 0.977 → 0.986).
 
-**Each signal against correctness:**
+**Each signal against correctness: harness and firmware signals** (`confidence`, 15 tracks). Tracks +/− count only the judgeable tracks, those with both right and wrong windows: 10 for T1, 13 for T3. A track whose AUROC is exactly 0.5 counts neither way. Two bars:
+- **abs:** §6's bar as written, the same sign on at least 9 tracks;
+- **prop:** the proportional form proposed in §6, at least ⌈9/11 · n⌉ of n judgeable tracks: 9 of 10 for T1, 11 of 13 for T3.
 
-| signal | T1 AUROC | T1 tracks +/− | T1 low-q ratio | T3 AUROC | T3 tracks +/− | T3 low-q ratio | ρ T2 | ρ T3 |
-|---|---|---|---|---|---|---|---|---|
-| `plpConfidence_` | 0.72 | 7/2 | 2.07 | 0.76 | 8/2 | 1.48 | 0.61 | 0.45 |
-| `rhythmStrength` (LEDs) | 0.72 | 6/3 | 1.45 | 0.77 | 6/4 | 1.34 | 0.64 | 0.47 |
-| `periodicityStrength_` | 0.72 | 7/2 | 1.32 | 0.74 | 5/5 | 1.19 | 0.64 | 0.36 |
-| ACF peak | 0.72 | 7/2 | 1.28 | 0.74 | 5/5 | 1.19 | 0.64 | 0.36 |
-| `plpMeanReliability_` | 0.47 | 3/6 | 0.46 | 0.76 | 7/3 | 1.35 | 0.23 | 0.55 |
-| `beatStability_` | 0.46 | 5/4 | 0.51 | 0.43 | 6/4 | 0.76 | −0.08 | −0.12 |
-| `plpNNAgreement_` | 0.54 | 6/3 | 1.46 | 0.51 | 8/2 | 1.22 | −0.14 | 0.03 |
-| **fold peakiness** | 0.66 | 4/5 | 2.81 | **0.79** | **10/0** | 1.88 | 0.30 | 0.53 |
-| slot active | 0.58 | 7/2 | 1.51 | 0.62 | 7/2 | 1.28 | 0.45 | 0.31 |
+Both bars also need a pooled AUROC ≥ 0.7 and a low-quartile ratio ≥ 2.
 
-Tracks +/− count only tracks with both right and wrong windows. Presence (onset recency) is 1 almost always and carries no information.
+| signal | T1 AUROC | T1 +/− | T1 low-q | T3 AUROC | T3 +/− | T3 low-q | ρ T2 | ρ T3 | vote, abs | vote, prop |
+|---|---|---|---|---|---|---|---|---|---|---|
+| fold peakiness (pattern dump at wrap) | 0.79 | 7/3 | 4.59 | 0.81 | **12/1** | 2.74 | 0.38 | 0.60 | **T3** | **T3** |
+| firmware fold peakiness (cycle start) | 0.79 | 7/3 | 4.39 | 0.80 | **12/1** | 2.69 | 0.38 | 0.57 | **T3** | **T3** |
+| firmware `repPred` | 0.78 | 7/3 | 2.77 | 0.87 | **11/1** | 2.76 | 0.69 | 0.68 | **T3** | **T3** |
+| `plpMeanReliability_` | 0.74 | 5/5 | 2.49 | 0.89 | **11/2** | 2.72 | 0.67 | 0.73 | **T3** | **T3** |
+| firmware `agree` | 0.79 | **9/1** | 3.01 | 0.77 | 8/4 | 2.02 | 0.68 | 0.52 | **T1** | **T1** |
+| firmware `repN` | 0.61 | 6/4 | 1.30 | 0.74 | 10/3 | 2.14 | 0.51 | 0.40 | T3 | no |
+| firmware Q (`beat_trust`, in-sample maps) | 0.78 | 7/3 | 3.64 | 0.82 | 10/3 | 2.48 | 0.47 | 0.61 | T3 | no |
+| firmware `lockSupport` | 0.80 | 6/4 | 2.88 | 0.83 | 5/5 | 2.18 | 0.75 | 0.54 | no | no |
+| firmware `agree_lock` | 0.72 | 7/3 | 2.13 | 0.74 | 6/6 | 1.93 | 0.57 | 0.50 | no | no |
+| `plpConfidence_` (the bias's gate) | 0.78 | 8/2 | 2.75 | 0.80 | 10/3 | 1.86 | 0.66 | 0.51 | no | no |
+| `rhythmStrength` (LEDs) | 0.80 | 7/3 | 2.19 | 0.82 | 8/5 | 1.77 | 0.73 | 0.57 | no | no |
+| `periodicityStrength_` | 0.80 | 8/2 | 2.35 | 0.80 | 7/6 | 1.71 | 0.73 | 0.49 | no | no |
+| ACF peak | 0.80 | 8/2 | 2.35 | 0.80 | 7/6 | 1.72 | 0.73 | 0.49 | no | no |
+| slot active | 0.64 | 8/2 | 2.10 | 0.66 | 8/2 | 1.68 | 0.52 | 0.32 | no | no |
+| `plpNNAgreement_` | 0.50 | 7/3 | 1.46 | 0.46 | 9/4 | 1.20 | −0.24 | −0.10 | no | no |
 
-**What it says:**
-- **No existing signal earns a vote** under the §6 bar.
-- **Fold peakiness is the closest:** within every judgeable track it points the right way on T3 (10/0), with AUROC 0.79; its bottom quartile fails 1.88× as often (the bar is 2). It is the closest analogue to Grosche's PLP amplitude, the one confidence the literature validated moment to moment.
-- **The LED gate's signals tell tracks apart, not moments.** `rhythmStrength`, `periodicityStrength_` and the ACF peak have pooled AUROC 0.72–0.77, but within tracks they split 5/5 to 6/4 on T3.
-- **`plpConfidence_` (the bias's gate) is the best existing gate signal** (7/2 on T1, 8/2 on T3), still short of the per-track bar.
-- **`beatStability_` and `plpNNAgreement_` carry no information.** Candidates for retirement.
-
-### D3: where the T3 offset comes from (2026-12-03)
-
-The harness and the labels share the audio clock. "Detection lag" is the onset detector's latency, which the scorer removes from predictions. A first version of this diagnostic subtracted that latency twice and reported a spurious 27 ms. The table is from the corrected run.
-
-All values in ms; "residual" = T3 offset − (bass-flux delay − detection lag).
-
-| track | detection lag | kick → bass-flux peak | T3 offset | residual | phase 0 after the kick |
-|---|---|---|---|---|---|
-| amapiano | 21 | 19 | −1 | 2 | 20 |
-| dnb-energetic | 28 | 32 | 43 | 39 | 71 |
-| dnb-liquid | 29 | 27 | 27 | 29 | 56 |
-| dubstep | 29 | 37 | 48 | 41 | 77 |
-| trap | 27 | 20 | 4 | 11 | 31 |
-| reggaeton | 22 | 28 | 16 | 10 | 37 |
-| techno-deep | 24 | 31 | 11 | 5 | 35 |
-| techno-dub | 27 | 22 | 22 | 28 | 50 |
-| techno-machine | 23 | 18 | 16 | 22 | 40 |
-| goa | 20 | 26 | 7 | 1 | 27 |
-| trance-party | 23 | 20 | 17 | 19 | 39 |
+Presence (onset recency) is 1 almost always and carries no information.
 
 **What it says:**
-- **The output phase is not the cause:** the output and internal phases give the same offset on every track in the harness.
-- **The accent is designed to sit on the bass-flux peak, and on synthetic A1 it does** (within one frame; `test_rhythm_harness.py`).
-- **On real tracks it often doesn't.** On 5 tracks the residual is under 11 ms: amapiano, goa, techno-deep, reggaeton, trap. On trance-party, techno-machine, techno-dub and dnb-liquid it is 19–29 ms (1.2–1.8 frames late). On the two mostly-wrong-period tracks it is 39–41 ms, where an offset means little.
-- **Phase 0 lands 20–50 ms after the kick on the tracks with a stable period** (median 37 ms). That is the bass-flux peak delay (18–31 ms) plus the residual. Beat-synced LED effects therefore trail the kick by that much.
-- **A candidate cause, from reading the code, untested:** the accent fold (`AT.cpp`, "Accent position from the TRANSIENT source") folds epochs at the *integer* period `bestPeriod` while the phase runs at the fractional `plpPeriodF_`. Each older epoch then lands Δ = periodF − bestPeriod frames off. With the recency weights exp(−0.2·k), the fold peak shifts by about 4.5·Δ frames, which is up to about 2 frames, and it varies by track with the fractional part of the period. That matches the spread above.
-- **Next (phase 2, before S5):**
-  - Test the cause with synthetic tempos whose beat lengths have different fractional parts (e.g. 120, 123, 126.7 BPM), as an L2 scenario. The residual should follow Δ if this is the cause.
-  - If it is, the fix (folding at the fractional period) is a phase 4 behaviour change, with its own L7.
-  - A fixed lead equal to the bass-flux delay, aligning phase 0 with the kick itself, is a separate owner decision about LED timing.
+- **Five signals earn a vote under both bars:**
+  - for T3, fold peakiness (both readings), firmware `repPred` and `plpMeanReliability_`;
+  - for T1, firmware `agree`.
+- **Two more earn one under the absolute bar only:** `repN` and the firmware's Q, each at 10 of 13 tracks. The proportional bar (11 of 13) would drop them.
+- **Old → new:**
+  - **`plpMeanReliability_` now earns a T3 vote** (0.76, 7/3, 1.35 on the 11 → 0.89, 11/2, 2.72). Two causes:
+    - 4g raised it on the 11 (0.88, 7/2, 2.25 there today);
+    - the four new tracks all point the right way.
+  - **The firmware `agree` now earns a T1 vote** (0.66, 7/2, 1.74 in phase 3 → 0.79, 9/1, 3.01).
+    - On the same 15 reviews before the test-gap PRs it was 0.73, 8/2, 2.85. The music gate (#253) and the parity fixes (#272) moved it.
+    - It now matches the reference's `agree` (0.79, 9/1, 3.05, phase 2 below).
+  - **Fold peakiness and `repPred` were near or at the bar on the 11** (peakiness 0.85, 9/0, 2.12 still). The 15 confirm them with more tracks.
+- **The LED gate's signals still tell tracks apart, not moments:** `rhythmStrength`, `periodicityStrength_` and the ACF peak split 7/6 to 8/5 on T3.
+- **`plpNNAgreement_` still carries nothing** (T3 AUROC 0.46).
+- **Spearman's ρ for tied signals moved with #249's tie-averaged ranks.** On the same 15 tracks: presence ρ T2 0.44 → 0.03, slot active ρ T3 0.40 → 0.32. The AUROC and sign columns don't use ρ and are unchanged.
 
-### D1: the tracker on the human kicks: input or decisions? (2026-12-03)
+**What these numbers rest on:** §4.0's L0 (T1–T4, AUROC, Spearman with ties, the low-quartile ratio, `evaluate()`'s signs and bars, clock alignment) and its mutation checks. The firmware columns rest on RhythmSignals' L1–L4 (§4.4–§4.7: C++ units, firmware L2 on A1–A13, L3 parity against the independent references, L4 byte-identity).
 
-**Provisional: re-measure after the test gaps close (2026-12-04).** The harness placed oracle pulses with ceil, so about half of them landed a frame late (§4.1, fixed). The oracle runs below carry that jitter.
+### 4g on the reviews: the fold at the fractional period, per track
 
-The rhythm sources were replaced by pulses at the human kicks, each placed at its own track's kick → bass-flux delay.
-- O1: source 0 only.
-- O2: all three sources.
-- O3: kicks and snares into all three.
+`fold` study, 15 tracks: the tracker as built (fractional fold) against `--plp-fold-integer=1`.
 
-| | T1 period | T2 stability | T3 kick prediction |
-|---|---|---|---|
-| real input | 0.686 | 0.198 | 0.416 |
-| O1 | 0.666 | 0.241 | 0.492 |
-| O2 | 0.609 | 0.256 | 0.550 |
-| O3 | 0.596 | 0.260 | 0.453 |
-
-Per track:
-- **Perfect kick input improves the pattern on some tracks:** T3 0.34 → 0.82 on trap and 0.18 → 0.55 on reggaeton with O2.
-- **It does not improve the period on average:** T1 0.69 → 0.61, and with O2 dnb-energetic falls to 0.00, amapiano to 0.31, dubstep to 0.17.
-- **Adding snares (O3) fixes the drum & bass periods but breaks trap and amapiano:** dnb-energetic 0.60, dnb-liquid 0.87, trap 0.26, amapiano 0.15.
-
-**What it says:**
-- **The period decision is the bottleneck, not the kick signal.** Given perfect kicks, the ACF candidate scoring still chooses wrong periods on syncopated material. A sparse kick train (breakbeat kicks on 1, the "and" of 2, and 3) has its strongest periodicity off the beat.
-- **Which evidence finds the beat depends on the genre:** kicks for four-on-the-floor, kicks with snares for breakbeats. This is Goto's finding (snare backbeat gates the drum knowledge) and fw#26 (wrong multiple on DnB and garage).
-- **Consequences:**
-  - Phase 2 leads with the decisions: S1 and S2.
-  - S2 gets a kick-plus-snare-band period vote beside the kick vote, so agreement between them can arbitrate.
-  - The kick-event input (§4.4) stays, since it also helps T3.
-
-### D2: the pattern bias on vs off, per reviewed track (2026-12-03)
-
-**Provisional: re-measure after the test gaps close (2026-12-04).** The split by T3 window class matched within each class, so pairs across a window edge counted as a miss plus a false hit (§4.2, fixed). The "about the same in right and wrong windows" conclusion rests on that split. The whole-track columns are unchanged.
-
-| track | drum F on / off | precision on / off | kick R on / off |
-|---|---|---|---|
-| techno-deep | 0.791 / 0.736 | 0.690 / 0.610 | 0.984 / 0.984 |
-| trance-party | 0.665 / 0.625 | 0.509 / 0.461 | 0.983 / 0.989 |
-| dnb-liquid | 0.854 / 0.829 | 0.755 / 0.712 | 0.964 / 0.982 |
-| goa | 0.478 / 0.466 | 0.314 / 0.303 | 1.000 / 1.000 |
-| amapiano, dnb-energetic, reggaeton, techno-dub, techno-machine | within ±0.004 | | |
-| dubstep | 0.675 / 0.686 | 0.883 / 0.885 | 0.573 / 0.594 |
-| trap | 0.542 / 0.557 | 0.457 / 0.464 | 0.508 / 0.540 |
-
-**What it says:**
-- **The bias helps:** mean drum F +0.011, up to +0.055 on techno-deep, all through precision.
-- **It costs a little on dubstep and trap** (−0.011, −0.015), through kick recall.
-- **Its effect is about the same in windows where the pattern was right and where it was wrong** (dnb-liquid +0.027 / +0.023). So the hypothesis that it hurts where the pattern is wrong is not supported, and gating it by trust can recover at most the ~1.5 points on dubstep and trap.
-- **This supersedes the earlier "neutral" measurement** (pre-#178, older labels).
-- **Consequence:** 4d stays where it is in the order. The bias is net positive on the reviews, and its improvement is a refinement, not a fix.
-
-### Phase 2: the reference signals on the reviewed tracks (2026-12-03)
-
-**Provisional: re-measure after the test gaps close (2026-12-04).**
-- S3 "bins predict worse than the fold on 9 of 11" and `repPred` 0.83, 8/2 predate the snap fix (#225) and the cycle-edge and family fixes (#226). The bins-vs-fold comparison was never re-run, and §7 cites it.
-- The S1 re-open in `run_signals` read the `repPred` of the cycle still in progress, up to one cycle of look-ahead, and from the raw-period S3 rather than the lock-following one (both fixed 2026-12-04, §4.5). The supervised T1 and switch counts below carry both.
-- S2's `agree` had no music gate: it was defined on silence and noise (fixed 2026-12-04, §4.6). The S2 rows below carry it.
-
-All L1 and L2 tests pass: 38 known-answer tests and 26 synthetic-audio scenario tests. The L2 tests found four design faults before any result was trusted, fixed as follows:
-- **S1 holds through breakdowns** only with **evidence gating**: decisions without kick events in the last 2 s are ignored. In silence the ACF decided ×2 and ×3 periods.
-- **S3 follows S1's lock:** on the raw period it reset twice in a breakdown.
-- **Kick events need a music-present gate:** un-biased SuperFlux onsets within 2 s. At the fitted δ the bass-flux picker fired about 50 times a minute on pink noise.
-- **The synthetic generator listed hits after the audio's end.**
-
-**S1 period supervisor**, revised. Every 100 ms, today's decision flips family 8–89 times a minute on the reviews, so Davies' streak rule (written for 1.5 s decisions) never survived T_switch, and a wrong first lock stayed stuck. The revised rule:
-- lock when a family holds 60% of a full 4.5 s window;
-- switch when another family holds 60% and the lock's family is below 20%;
-- apply the switch at the next cycle boundary.
-
-The vote takeover is removed: it ping-ponged against the decisions, and fixed reggaeton but broke trap.
-
-| track | flips/min, today | switches/min, S1 | T1 today | T1 S1 |
+| track | T3 integer → 4g | T3 without the offset search | T2 integer → 4g | D3 residual ms |
 |---|---|---|---|---|
-| amapiano | 39.7 | 2.3 | 0.49 | 0.54 |
-| dnb-energetic | 88.9 | 2.6 | 0.33 | **0.21** |
-| dnb-liquid | 33.6 | 0.6 | 0.71 | 0.82 |
-| dubstep | 69.2 | 1.0 | 0.22 | **0.14** |
-| trap | 68.4 | 2.1 | 0.73 | 0.90 |
-| reggaeton | 44.1 | 4.7 | 0.75 | 0.89 |
-| techno-deep | 7.9 | 0 | 0.98 | 1.00 |
-| techno-dub | 49.3 | 1.8 | 0.67 | 0.76 |
-| techno-machine | 88.2 | 0.9 | 0.72 | 0.84 |
-| goa | 8.8 | 0 | 0.99 | 1.00 |
-| trance-party | 23.1 | 0 | 0.95 | 1.00 |
+| afrobeat | 0.37 → 0.43 | 0.37 → 0.43 | 0.20 → 0.20 | −15 → 3 |
+| amapiano | 0.31 → 0.31 | 0.31 → 0.31 | 0.16 → 0.18 | 2 → 2 |
+| dnb-energetic | 0.16 → 0.18 | 0.16 → 0.16 | −0.02 → −0.02 | 39 → 53 |
+| dnb-liquid | 0.34 → **0.46** | 0.33 → 0.46 | 0.06 → 0.10 | 29 → 11 |
+| dubstep | 0.19 → 0.18 | 0.17 → 0.17 | 0.01 → 0.04 | 41 → 51 |
+| trap | 0.34 → **0.31** | 0.33 → 0.31 | 0.06 → 0.05 | 11 → 10 |
+| reggaeton | 0.18 → 0.23 | 0.18 → 0.23 | 0.29 → 0.37 | 10 → 7 |
+| techno-deep | 0.83 → 0.82 | 0.83 → 0.82 | 0.51 → 0.51 | 5 → 5 |
+| techno-dub | 0.46 → **0.55** | 0.44 → 0.55 | 0.15 → 0.14 | 28 → 10 |
+| techno-machine | 0.33 → 0.34 | 0.32 → 0.34 | −0.07 → 0.02 | 22 → 7 |
+| techno-minimal-01 | 0.43 → **0.56** | 0.40 → 0.56 | 0.53 → 0.53 | −45 → 6 |
+| techno-minimal-emotion | 0.60 → **0.69** | 0.60 → 0.69 | 0.46 → 0.51 | −2 → 4 |
+| goa | 0.79 → **0.92** | 0.79 → 0.92 | 0.54 → 0.54 | 1 → 8 |
+| trance-infected | 0.78 → **0.59** | 0.78 → 0.57 | 0.55 → 0.50 | 16 → 11 |
+| trance-party | 0.67 → **0.79** | 0.67 → 0.79 | 0.48 → 0.49 | 19 → 7 |
+| **mean** | **0.450 → 0.491** | 0.444 → 0.486 | 0.261 → 0.277 | median \|residual\| 15.7 → 7.2 |
 
-- **Fewer flips:** S1 cuts flips from 8–89 a minute to 0–4.7.
-- **Better on 9 tracks:** it raises T1 on 9 tracks (mean 0.69 → 0.74), by up to +0.17.
-- **Worse on the two stably-wrong tracks**, dnb-energetic and dubstep. There it locks the dominant wrong family and holds it, where today's flipping was at least sometimes right. This is the risk §4.5 named.
-- **It fails its acceptance rule** (no track down by more than 0.02), so it is not ready to take control.
-- D1 already showed that the fix for those two tracks is in the decision itself, not the supervisor. Given the human kicks, the decision still picked wrong periods; with kicks and snares it found the drum & bass ones.
+T1 is the same under both folds on every track. Drum F is 0.626 → 0.627.
 
-**Kick events**, un-biased bass-flux picker, δ 0.02 leave one track out:
-- recall 0.60–1.00, precision 0.31–0.97;
-- excellent on four-on-the-floor (techno-machine F 0.98, techno-deep 0.90);
-- poor where bass lines move under the kicks: reggaeton precision 0.31, dnb-liquid 0.35, amapiano 0.49.
+**What it says:**
+- **4g holds on 15 reviews:** T3 +0.041 on the mean (it was +0.047 on the 11).
+  - It is better by more than 0.02 on 9 tracks and worse on 2: trance-infected −0.19, trap −0.03.
+  - The median accent residual halves.
+- **The flag is confirmed: 4g makes trance-infected worse,** 0.78 → 0.59, and T2 falls there too (0.55 → 0.50).
+  - It is not the offset search: without it T3 falls the same way (0.78 → 0.57).
+  - Its residual is small under both folds (16 and 11 ms).
+  - Nothing in this study's outputs says why. It reports T1–T3, the residual and drum F, not which kicks each fold predicts. One candidate: on trance-infected the kick events are bass events (precision 0.29), and folding at the fractional period may sharpen a bass-note bin past the 0.5 peak threshold, adding a predicted kick each cycle.
+  - **Follow-up (a tool):** report T3's precision and recall, and the predicted kicks per cycle, for each fold in `fold` mode.
+- **No step back:** 4g stays. It is a correctness fix (the synthetic residual is within a frame at every tempo, below), and it is net +0.04 on the reviews. trance-infected's loss is the evidence question of D4's pattern tracks, not the fold's arithmetic.
 
-So the "kick-band" events are bass events.
-
-**S3 section memory:**
-- **It is a good confidence signal:** `repPred` has T3 AUROC 0.83, 8/2 within tracks, low-quartile ratio 1.93.
-- **It is a poor predictor of where the kicks land.** Its bins predict next-cycle kicks worse than the PLP fold on 9 of 11 tracks; it is better only on goa (0.92 vs 0.79). Its evidence is the bass events above, so its pattern includes bass notes.
-- The fold, built from the same bass flux but at the tracker's period and phase, predicts better.
-
-**S5 synchrony:**
-- a weak confidence signal (T3 AUROC 0.67, 6/4);
-- its `dPhaseMs` agrees in sign with D3's residual: −15 to −17 ms on techno-deep, techno-dub and trance-party, where the predictions are late.
-
-The L2 scenario A7 showed a finding about the tracker itself:
-- **After a 40 ms kick displacement, the tracker's phase overshoots** and runs 20–62 ms early for about 10 s before settling. It does the same when the displacement ends.
-- **This is a large phase error that phase correction itself creates.** Phase is the largest loss in T3.
-- It is a phase 4 candidate (4f), with the stability test the plan already names.
-
-**D3 follow-up, the integer-period accent fold: confirmed on synthetic tempos.**
-
-| BPM | period − integer (frames) | predicted shift ms | residual ms |
-|---|---|---|---|
-| 120 | 0.25 | −13 | −1 |
-| 122 | −0.26 | 14 | 18 |
-| 123 | 0.50 | −26 | −8 |
-| 125 | 0.00 | 0 | 7 |
-| 126.7 | −0.41 | 22 | 19 |
-| 128 | 0.30 | −16 | −3 |
-| 131.3 | 0.57 | −30 | −26 |
-| 135 | −0.23 | 12 | 14 |
-
-- **Correlation 0.95:** the accent fold uses the integer period while the phase runs at the fractional one, so the accent shifts by up to about 26 ms depending on the tempo.
-- **This is a correctness bug in a proven path.** The fix is to fold at the fractional period, as a phase 4 step with its own L7 (4g, below).
-
-**Each signal against correctness** (as phase 1; none clears the §6 bar):
-
-| signal | T1 AUROC | T1 tracks +/− | T1 low-q | T3 AUROC | T3 tracks +/− | T3 low-q |
-|---|---|---|---|---|---|---|
-| S2 `agree` | 0.73 | 8/1 | 1.93 | 0.78 | 6/4 | 1.41 |
-| S2 `agree_lock` (against S1's lock) | 0.70 | 8/1 | 1.67 | 0.76 | 8/2 | 1.43 |
-| S1 `lock_support` | 0.68 | 6/3 | 1.74 | 0.76 | 7/2 | 1.53 |
-| S3 `repPred` | 0.69 | 7/2 | 1.84 | **0.83** | 8/2 | 1.93 |
-| S3 `repN` | 0.63 | 7/2 | 1.75 | 0.70 | 5/5 | 1.61 |
-| S5 `sync` | 0.61 | 6/3 | 1.41 | 0.67 | 6/4 | 1.36 |
-| fold peakiness | 0.66 | 4/5 | 2.84 | 0.79 | **10/0** | 1.88 |
-| `plpConfidence_` (today) | 0.72 | 7/2 | 2.07 | 0.76 | 8/2 | 1.48 |
-
-**What phase 2 says:**
-1. **For tempo,** S2's agreement with the period in force is the best flag of a wrong period: 8/1 within tracks, low-quartile ratio 1.93 against today's decision, just short of the bar. Against S1's lock it is 8/1 and 1.67.
-2. **For pattern and phase,** `repPred` and fold peakiness are the best flags. Peakiness is the more consistent of the two (10/0).
-3. **S1 is not ready to take control:** it locks the wrong family on the stably-wrong tracks.
-4. **The cheapest real improvement found is a bug fix:** folding the accent at the fractional period.
-5. **The kick-band events are bass events.** Anything built on them inherits bass-line noise on the reggaeton, amapiano and dnb-liquid kind of track.
-
-### 4g: the accent fold at the fractional period (L7, 2026-12-03)
-
-Before and after, from PR #225 (the reviews, with `--plp-fold-integer=1` as "before"):
-
-| | integer fold (before) | fractional fold (4g) |
-|---|---|---|
-| synthetic accent residual, 8 tempos | −26 … +19 ms | 6–8 ms at every tempo |
-| reviews, T3 next-cycle kick prediction (mean) | 0.416 | **0.463** |
-| reviews, T2 phase stability (mean) | 0.198 | **0.220** |
-| reviews, T1 period | 0.686 | 0.686 |
-| reviews, drum F | 0.667 | 0.667 |
-| reviews, median accent residual | 19.1 ms | **8.3 ms** |
-
-**Not in #225:** the `repS` / phase-excess / tempo-gate comparison that phase 4 asks of every step (§7) was not done there beyond the CI floors. It needed no new tooling, so it was run afterwards with `tracker-ab.yml` (staging, `opts=--plp-fold-integer=1`). This is the pinned corpus's 18 tracks at 35/60/90 fps, scored against the ADTOF labels as the corpus gate is:
+The 18-track corpus gate (`tracker-ab.yml`, ADTOF labels, run after #225) is unchanged by the test-gap PRs, which didn't touch the tracker:
 
 | | integer fold | fractional fold (4g) |
 |---|---|---|
@@ -1460,221 +1412,365 @@ Before and after, from PR #225 (the reviews, with `--plp-fold-integer=1` as "bef
 | `repS` | 0.714 | 0.713 |
 | kick recall ±50 ms / drum F | 0.890 / 0.620 | 0.889 / 0.620 |
 
-No gate regresses. Phase excess and lock rise slightly, and `repS` and kick recall move by 0.001.
+No gate regresses.
+
+**Synthetic tempos (`fractional`, unchanged):**
+
+| BPM | period − integer (frames) | predicted shift ms | residual ms, integer fold | residual ms, 4g |
+|---|---|---|---|---|
+| 120 | 0.25 | −13 | −1 | 7 |
+| 122 | −0.26 | 14 | 18 | 8 |
+| 123 | 0.50 | −26 | −8 | 8 |
+| 125 | 0.00 | 0 | 7 | 7 |
+| 126.7 | −0.41 | 22 | 19 | 6 |
+| 128 | 0.30 | −16 | −3 | 8 |
+| 131.3 | 0.57 | −30 | −26 | 8 |
+| 135 | −0.23 | 12 | 14 | 6 |
+
+The integer fold's residual follows the predicted shift (correlation 0.95). 4g's sits at 6–8 ms at every tempo.
 
 **Tests (R9):**
 - L2 (independent): the residual is within a frame at four tempos far from an integer period, and larger with the old fold (`test_rhythm_harness.py`).
-- L3: the ACF equivalence gate compares with `acf_reference.h`, which #225 changed to fold like the firmware, so it can't catch a mistake the two share. Since 2026-12-04 `fold_reference.py` folds from the definition instead (numpy, epochs at the fractional period). `test_fold_reference.py` checks that reference on pulse trains, then checks the firmware's accent against it on six tempos (the harness's `--acf-snapshots`). The integer fold must fail both checks.
+- L3: `fold_reference.py` folds from the definition (numpy, epochs at the fractional period). `test_fold_reference.py` checks that reference on pulse trains, then checks the firmware's accent against it on six tempos. The integer fold must fail both checks.
 - Mutation: done.
 
-### Phase 3 and the post-review re-run (2026-12-03)
+### D3: where the T3 offset comes from (after 4g)
 
-**Provisional: the firmware `agree`, `lockSupport` and lock (T1) rows predate the 2026-12-04 parity fixes (below, "Changed 2026-12-04: the parity fixes"). Re-measure before using them.**
+All values in ms; "residual" = T3 offset − (bass-flux delay − detection lag).
 
-After 4g merged and two code reviews were fixed, every study was re-run. The S3 fixes were the cycle edges (a kick just before the next start was credited to the wrong cycle) and the period families (a centroid, so ×2 steps don't chain and tempo jitter doesn't split).
-
-**Phase 0, corrected binning:** kick `repPred` is 0.58 against 0.50 for snares at 8 s, and 0.73 against 0.71 with no forgetting. Kicks are ahead on 7 of 11 tracks. The conclusion holds: kicks repeat slightly more, by genre.
-
-**The firmware's own signals on the reviews** (`RhythmSignals`, read from the harness columns):
-
-| signal | T1 AUROC | T1 tracks +/− | T3 AUROC | T3 tracks +/− | T3 low-q ratio |
+| track | detection lag | kick → bass-flux peak | T3 offset | residual | phase 0 after the kick |
 |---|---|---|---|---|---|
-| fold peakiness (pattern dump at wrap) | 0.78 | 6/3 | **0.85** | **9/0** | **2.12** (earns a T3 vote) |
-| firmware `repPred` | 0.72 | 7/2 | 0.86 | 7/1 | 2.14 |
-| firmware fold peakiness (at analysis) | 0.77 | 6/3 | 0.82 | 8/1 | 2.13 |
-| firmware `lockSupport` | 0.71 | 5/4 | 0.79 | 4/4 | 1.77 |
-| firmware `agree` | 0.66 | 7/2 | 0.75 | 7/2 | 1.36 |
-| `plpConfidence_` (today) | 0.71 | 7/2 | 0.75 | 7/2 | 1.49 |
-
-- In the Python reference, S3's `repPred` now also earns a T3 vote: 0.84, 9/0, 2.10.
-- The firmware's lock (S1, reported only) raises T1 on 8 tracks: reggaeton 0.75 → 1.00, trap 0.73 → 0.89, techno-dub 0.67 → 0.88, techno-machine 0.72 → 0.87, dnb-liquid 0.71 → 0.79. It is worse on the two stably-wrong tracks: dnb-energetic 0.33 → 0.29, dubstep 0.22 → 0.14.
-- **What it says:** the chip now carries the two best "is the pattern about to be wrong?" flags, peakiness and `repPred`, both at or near the bar. They are candidates for 4a, the LED gate on Q. S1 is still not ready to take the period.
-
-### 4a: the trust Q and the beat gate (2026-12-03)
-
-**Provisional: re-measure with the rest (2026-12-04).** The Q maps read firmware `repPred` and peakiness. The parity fixes change `repPred` only after 30 s of silence with the cycles off the lock (none expected on the reviews), but the full re-measure replaces these numbers.
-
-**Offline** (`trust_study.py`; maps fitted leaving one track out):
-
-| Q variant | T3 AUROC | T3 tracks +/− | T3 low-q ratio |
-|---|---|---|---|
-| peakiness at the cycle start | 0.82 | 9/0 | 2.13 |
-| S3 `repPred` (firmware) | 0.82 | 8/1 | 1.99 |
-| **Q = min of the two maps** | **0.87** | **9/0** | **2.10** |
-| product of the two maps | 0.87 | 8/1 | 2.08 |
-| `rhythmStrength` (today's gate) | 0.77 | 5/4 | 1.37 |
-
-- **Q beats its best component** (0.82) within tracks, as the plan requires for combining.
-- **Peakiness works better taken at the cycle start than at each analysis** (0.85 against 0.82 for the firmware-only combination), so the firmware now takes it there.
-
-**The gate**, with Q and `rhythmStrength` open on the same share of windows:
-
-| generator (threshold) | open share | wrong when open: `rhythmStrength` / Q | right windows missed: `rhythmStrength` / Q |
-|---|---|---|---|
-| PlasmaGlobe (0.2) | 0.89 | 0.55 / 0.60 | 0.00 / 0.00 |
-| Water (0.3) | 0.70 | **0.54 / 0.44** | **0.19 / 0.03** |
-| Fire (0.5) | 0.36 | 0.28 / 0.25 | 0.35 / 0.33 |
-
-- **Where it helps:** at Water's share, Q cuts the beat effects that fire while the next cycle's kicks aren't predicted from 54% to 44% of open windows, and cuts the missed good windows from 19% to 3%. At Fire's share, the gain is small.
-- **Where it doesn't:** at PlasmaGlobe's share (open 89% of the time) Q doesn't help, so PlasmaGlobe stays on `rhythmStrength`.
-
-**On the chip:**
-- `RhythmSignals::trust()`: fold peakiness at each cycle start and `repPred` through the two 16-knot maps (fitted on all reviewed tracks); the minimum of the available ones; it falls at once and rises with a 2 s time constant.
-- `control.beatTrust` = Q × rhythm presence.
-- `control.beatGate` = `rhythmStrength` by default. With `beatgatetrust` on, it is Q mapped piecewise-linearly so that Water's 0.3 opens at Q 0.051 and Fire's 0.5 at Q 0.462, the same shares as today.
-- Fire's locked beat and Water's beat waves gate on `beatGate`.
-- Stream field `tq`; harness columns `beat_trust`, `beat_gate`; harness `--beat-gate-trust=1`.
-- **Off by default: no behaviour change until the owner turns it on.**
-- **Tests:** parity of Q (L3), the L4 byte-identity with the signals off, a C++ check that Q falls at once and rises slowly, and the gate comparison on the firmware's own Q (in-sample).
-
-**The firmware's own Q** (the harness's `beat_trust`, with the chip's dynamics; its maps were fitted on all tracks, so these numbers are in-sample):
-- **Water:** wrong when open 0.54 → **0.44**; missed good windows 0.19 → **0.02**.
-- **Fire:** 0.28 → 0.27.
-- **PlasmaGlobe:** unchanged.
-
-This agrees with the leave-one-track-out design (0.44 and 0.03 at Water's share). The gain is real for Water and negligible for Fire.
-
-**On the box (2026-12-03): a small gain on the nRF, a large loss on the ESP32-S3; `beatgatetrust` stays off.** blinky_time `scripts/testbox/camera/beat_gate_review.py` (bt#559, corrected in bt#560): each of the 11 reviewed tracks, 90 s from the track's validation seek, Water, once with each setting, both chips (nRF52840 `b211-dev-a4178eb3`, ESP32-S3 the same tree), the box camera on both grids, and the chips' stream (phase, rhythm strength, Q) tapped. Beats are the phase wraps. A beat is "on a hit" within 70 ms of a human kick or snare, after the run's measured lag and seek and relative to the run's steady beat offset (as T3's offset search), inside drum sections only. Both rules are scored on every run, since the tracker doesn't depend on the setting.
-
-| chip | rule (Water 0.3) | beats shown | wrong when shown | on-hit beats missed |
-|---|---|---|---|---|
-| nRF52840 | `rhythmStrength` | 1535 / 2391 | 0.233 | 0.280 |
-| nRF52840 | Q | 1502 / 2391 | **0.210** | **0.276** |
-| ESP32-S3 | `rhythmStrength` | 1582 / 2466 | 0.282 | **0.272** |
-| ESP32-S3 | Q | 1062 / 2466 | 0.267 | 0.501 |
-
-Fire (0.5): Q opens on 228 (nRF) and 141 (S3) of about 2,400 beats, against about 825 for `rhythmStrength`, at a similar share wrong. So it misses 88–93% of the on-hit beats.
-
-- **On the nRF the gain is real but small:** 2 points fewer wrong, the same missed. The offline study predicted 10 and 16 points; this per-beat measure isn't T3's per-window one, but it is much smaller. Single tracks move a lot: techno-machine shows 6 of 109 beats on rhythm strength and 78 on Q, at 0.26 wrong.
-- **Q doesn't carry across mics.** Same firmware, same tracks: the S3's Q is far lower on trance-goa (median 0.02 against the nRF's 0.22), trance-party (0.02 / 0.15) and techno-deep (0.03 / 0.38), while rhythm strength matches. Its inputs read lower on the S3: fold peakiness 0.84–0.85 against 0.88–0.91, and `repPred` 0.34 against 0.52 on goa. The maps are steep in that range and were fitted on the harness's clean audio. Any Q map needs scale-free inputs, or fitting per platform, before it can gate anything.
-- **The camera can't see the difference on the 8x8 grids.** The rise after beats where only the live rule opened is no larger than after beats where only the other one did (nRF 4472 against 4873; S3 4376 against 4782). The grid's response follows the music's intensity: highest when both open, lowest when both are closed. Water's beat wave, three cells on one edge plus some drops, is lost in its per-hit ripples at this size.
-- **The beat sits on the kick on the box.** Steady offsets from the human hits are −9 to +20 ms on the tracks the tracker locks; only dubstep and dnb-energetic, the wrong-period tracks, read further off. An earlier version of this section reported 16th-note offsets (techno-deep −115 ms); that was the review leaving out the validation seek (3 s on techno-deep, 3 s mod the 480 ms beat ≈ 120 ms). It was confirmed by timing the nRF directly: its mel stream and phase against the player's DAC start, played from 0 s, put the beat on the kick (+0 ms with the calibrated 55 ms path, R 1.00).
-- **An incident during the run:** the ESP32-S3's USB serial stopped sending for 110 s after a brief host-side read gap (both chips skipped 2–4 stream lines at once). Its firmware kept running (no reset, `streamDropped` 600), and the server's reconnect brought it back. It was the first such alert in the box's log. Follow-up: the S3's USB serial output should recover by itself after a short host stall.
-
-**4a next:** parked with the LEDs (owner, 2026-12-03); `beatgatetrust` stays off. If it returns: Q's inputs must be scale-free (peakiness against the track's own range, as the verifier normalizes) or fitted per platform, judged on both chips.
-
-### Fixed 2026-12-03: the high-band picker
-
-**Provisional: the `agree` tables below predate the 2026-12-04 parity fixes (source votes, event rings, boundaries). The event F numbers move a little too: the study's presence gate now counts an event exactly 2 s after an onset (it dropped about 1 in 100 of those). Re-measure.**
-
-**The chip's high-band events never fired.** `RhythmSignals` picked `getHighFlux()` (2–8 kHz flux per bin, peaks 0.003–0.02 on the reviews) at the kick delta, 0.02. So S2's kick + high-band vote (4.6) was kicks only on the chip, and the firmware `agree` above was measured without it.
-
-- **Root cause:** phase 2's reference picked a different signal, the sum of the frame dump's 1.25–8 kHz band fluxes, and was never fitted for highs (it reused the kick delta). The port kept 0.02 on the chip's smaller signal. The mirror copied it, so L3 parity passed.
-- **Fix:** phase 2 now picks the chip's own signal (`highflux`). Its delta is fitted leave one track out against the human snares, like the kick one, and `HIGH_DELTA` is the all-tracks fit, **0.002745**. The folds chose 0.0024–0.0031, and mean F peaks broadly at 0.0022–0.0031. The old band-sum reference stays as `high_events_preport`, snare stage A's baseline.
-- **Events against the snares** at the chip delta: mean F **0.40** (0 before the fix), range 0–0.86. Best on amapiano (0.86) and dnb-liquid (0.83). Weakest where hats share the band (goa 0.32, precision 0.19) and on dubstep (0.26). techno-deep gives none: its high band never reaches the delta (99.9th percentile 0.003). Leave-one-track-out F is 0.40 too. These are high-band events, not snares: hats fire them as well.
-- **S2 with a live high vote:**
-
-| signal | T1 AUROC | T1 tracks +/− | T1 low-q | T3 AUROC | T3 tracks +/− | T3 low-q |
-|---|---|---|---|---|---|---|
-| reference `agree`, kicks only (the chip before) | 0.70 | 7/2 | 1.81 | 0.74 | 7/2 | 1.40 |
-| reference `agree`, live high vote | 0.73 | 8/1 | 1.92 | 0.75 | 7/2 | 1.39 |
-| firmware `agree`, before | 0.66 | 7/2 | 1.74 | 0.75 | 7/2 | 1.36 |
-| firmware `agree`, after | 0.70 | 7/2 | 1.95 | 0.76 | 7/2 | 1.36 |
-| firmware `agree_lock`, before → after | 0.63 → 0.65 | 7/2 | 1.44 → 1.60 | 0.71 → 0.72 | 4/5 → 6/3 | 1.35 → 1.31 |
-
-- **What it says:** the high vote does what §4.6 expected, a little. It raises S2's tempo flag (firmware T1 AUROC 0.66 → 0.70, low-quartile ratio 1.74 → 1.95), which now matches the phase 2 reference. It still misses the §6 bar (7/2 tracks). Nothing reads `agree` yet (R1).
-- **Tests that catch it now** (R9):
-  - L1 C++ and Python: events at the signal's real scale.
-  - L2, reference and firmware: snare recall ≥ 0.9 on A4–A6.
-  - L3: the traced `highEvents()` count.
-
-### D4: where pattern prediction is lost (2026-12-04; provisional)
-
-**Provisional until the test-gap PRs land and the full re-measure confirms these numbers.**
-
-`tracker-study.yml` study `pattern_loss`, run 47282425065 (staging 52e440f plus this PR, corpus main 61c43d4: 15 complete reviews). Design and tests: §4.12. The run passed the test gate first: 408 tests on corpus main, no skips, the C++ units included. Its table is identical to the run before staging's test-gap PRs were merged in (47276073866).
-
-**What these numbers rest on:**
-- D4's own L0, L2, mutation and leakage tests (§4.12).
-- `confidence_study.t3_windows`: the T3 match and offset search, tested in §4.0's L0 and in D4's cases.
-- The lag: `confidence_study.detection_lag`, whose search §4.0 now tests (a synthetic 30 and 80 ms lag recovered). D4 doesn't depend on its accuracy anyway: its T3 is unchanged with the lag 60 ms wrong (tested).
-- Not `evaluate()` or the vote rule.
-
-**Four earlier runs were wrong, each caught before this one and now covered by a test:**
-- The human pattern was read with an absolute threshold. It abstains where the tracker's reading always predicts, and put "both" at 0 on dubstep and dnb-energetic.
-- The windows depended on the variants (79 of 250 dropped on amapiano).
-- The human pattern learned tracker cycles that overlap the next one, so later hits reached a prediction.
-- It didn't learn the warm-up.
-
-T3 (next-cycle kick F) per track, over the 4 s windows that hold a human kick. Timing = the cycles; pattern = where in the cycle the kicks are expected. O-timing and both use the human grid at the tracker's multiple of the beat; the bar columns use 4 beats.
-
-| track | grid fit | T1 | today | refold | O-timing | O-pattern | both | O-timing bar | both bar | dominant |
-|---|---|---|---|---|---|---|---|---|---|---|
-| afrobeat | 0.97 | 0.53 | 0.44 | 0.45 | 0.83 | 0.48 | 0.75 | 0.88 | 0.90 | timing |
-| amapiano | 1.00 | 0.49 | 0.49 | 0.54 | 0.54 | 0.53 | 0.57 | 0.58 | 0.84 | neither |
-| dnb-energetic | 0.99 | 0.33 | 0.25 | 0.27 | 0.27 | 0.23 | 0.30 | 0.38 | 0.53 | neither |
-| dnb-liquid | 0.99 | 0.71 | 0.54 | 0.56 | 0.65 | 0.76 | 0.85 | 0.70 | 0.96 | pattern |
-| dubstep | 0.98 | 0.22 | 0.23 | 0.26 | 0.40 | 0.21 | 0.43 | 0.45 | 0.58 | timing |
-| trap | 1.00 | 0.73 | 0.31 | 0.32 | 0.36 | 0.28 | 0.44 | 0.67 | 0.98 | neither |
-| reggaeton (out of the pool) | 0.90 | 0.75 | 0.34 | 0.40 | 0.54 | 0.42 | 0.45 | 0.60 | 0.72 | timing |
-| techno-deep | 1.00 | 0.98 | 0.92 | 0.93 | 0.95 | 0.93 | 0.95 | 0.95 | 0.95 | neither |
-| techno-dub | 1.00 | 0.67 | 0.58 | 0.64 | 0.73 | 0.52 | 0.76 | 0.61 | 0.85 | timing |
-| techno-machine | 1.00 | 0.72 | 0.42 | 0.43 | 0.52 | 0.27 | 0.48 | 0.80 | 0.81 | timing |
-| techno-minimal-01 | 1.00 | 1.00 | 0.59 | 0.57 | 0.62 | 0.94 | 0.97 | 0.66 | 0.97 | pattern |
-| techno-minimal-emotion | 1.00 | 1.00 | 0.69 | 0.68 | 0.65 | 0.88 | 0.99 | 0.62 | 0.99 | pattern |
-| goa | 1.00 | 0.99 | 0.95 | 0.96 | 0.96 | 0.95 | 0.97 | 0.92 | 0.97 | neither |
-| trance-infected | 1.00 | 0.99 | 0.63 | 0.60 | 0.63 | 0.93 | 0.98 | 0.68 | 0.98 | pattern |
-| trance-party | 1.00 | 0.95 | 0.88 | 0.86 | 0.86 | 0.87 | 0.92 | 0.68 | 0.92 | neither |
-| **mean (14 tracks)** | | 0.74 | **0.56** | 0.58 | **0.64** | **0.63** | **0.74** | 0.68 | 0.87 | |
-
-The pooled mean and the counts below leave out reggaeton: its grid fits at 0.90, below §6's 0.95. With it, the means are within 0.02.
-
-"Dominant" means the oracle that recovers more T3 from today does so by more than 0.05, and itself recovers more than 0.05.
-
-**Snares (T3s), the human snare pattern, 14 tracks:**
-- at the tracker's cycles: 0.45 mean (0.13–0.82);
-- at the human grid, at the tracker's multiple: 0.61 (0.38–0.94);
-- at the human bar: **0.87** (0.62–0.99).
-
-Today's tracker predicts no snares, so there is no today or O-timing for them.
+| afrobeat | 22 | 20 | 1 | 3 | 23 |
+| amapiano | 21 | 19 | 0 | 2 | 21 |
+| dnb-energetic | 28 | 32 | 57 | 53 | 84 |
+| dnb-liquid | 29 | 27 | 9 | 11 | 38 |
+| dubstep | 29 | 37 | 59 | 51 | 88 |
+| trap | 27 | 20 | 3 | 10 | 30 |
+| reggaeton | 22 | 28 | 13 | 7 | 35 |
+| techno-deep | 24 | 31 | 11 | 5 | 35 |
+| techno-dub | 27 | 22 | 4 | 10 | 32 |
+| techno-machine | 23 | 18 | 2 | 7 | 25 |
+| techno-minimal-01 | **−10** | 24 | 40 | 6 | 30 |
+| techno-minimal-emotion | 23 | 24 | 5 | 4 | 28 |
+| goa | 20 | 26 | 14 | 8 | 34 |
+| trance-infected | 26 | 24 | 8 | 11 | 35 |
+| trance-party | 23 | 20 | 4 | 7 | 27 |
 
 **What it says:**
-- **Neither loss dominates overall.** Fixing the timing gains 0.08 on average (0.06 against the emulated fold, `refold`). Fixing the pattern gains 0.06.
-- **Per track it splits:**
-  - timing on 4 (afrobeat +0.39, dubstep +0.18, techno-dub +0.15, techno-machine +0.10; reggaeton, outside the pool, +0.20);
-  - pattern content on 4 (techno-minimal-01 +0.35, trance-infected +0.31, dnb-liquid +0.22, techno-minimal-emotion +0.19);
-  - neither on 6.
-  - Phase 1's "timing dominates" holds on some tracks, not overall.
-- **Where the pattern is the loss, the timing is already right.**
-  - On techno-minimal-01, techno-minimal-emotion and trance-infected, T1 is 0.99–1.00.
-  - At the tracker's own cycles, the human pattern predicts at 0.88–0.94 and the bass-flux fold at 0.59–0.69.
-  - Phase 2 found that the kick-band events are bass events where bass lines move. D1's check of this on these tracks waits for the re-measure.
-  - On these tracks the evidence is the loss.
-- **The cycle length is a third loss.**
-  - On trap the tracker's cycle is one beat 72% of the time. There the bass-flux fold predicts at 0.36 and the human pattern at 0.44. At the bar they reach 0.67 and 0.98.
-  - techno-machine goes from 0.52 to 0.80 the same way.
-  - A pattern that spans the bar can't be predicted on a beat-long cycle, whatever the phase.
-  - The bar isn't free for the fold: trance-party loses 0.18 there, since fewer bar-long epochs fit the 792-frame buffer.
-- **The ceiling with today's evidence is 0.68 at the bar, against 0.87 for the human pattern.** At the bar, the evidence leaves at least 0.1 on 10 of the 14 tracks.
-- **dnb-energetic is hard even for the oracles:** 0.30 at the human grid on the tracker's multiple, 0.53 at the bar. Its kicks vary (phase 0 kick `repPred` 0.38).
-- **Snares are as predictable as kicks at the bar** (0.87 each). At the tracker's cycles they reach only 0.45, mostly because a backbeat needs at least two beats.
-- **Checks:**
-  - The emulated fold is within 0.07 of the tracker's own on every track, so O-timing measures today's evidence.
-  - On dnb-energetic and dubstep, O-timing's offset is about −130 ms: there the fold's peak isn't the kick.
-- **For §7 (order unchanged):** D4 puts the evidence (items 3 and 6) and the cycle length (item 5, judged by T3) beside phase stability (item 4). Phase stability is not ahead of them.
+- **4g removed the 19–29 ms residuals.** On trance-party, techno-machine, techno-dub and dnb-liquid they are 7–11 ms now (were 19, 22, 28 and 29). The median residual is 7 ms.
+- **Only the two wrong-period tracks are far off** (51–53 ms), where an offset means little.
+- **Phase 0 lands 21–38 ms after the kick on the tracks with a stable period** (median 31 ms). That is the bass-flux peak's delay (18–31 ms) plus the residual.
+- **The output phase is not the cause:** the output and internal phases give the same offset on every track.
+- **techno-minimal-01's detection lag of −10 ms is a scorer artifact, not a negative latency.**
+  - The lag search (blinky_scoring's `estimate_lag`) logs it as **ambiguous**: −10 ms (245 matches) against 220 ms (237), which McNemar's test can't tell apart. Its detections are dense (T4 precision 0.30), so the match count is flat.
+  - A tie goes to the lag nearest the simulated rig's prior of 0 ms. That is the −10 ms plateau, not the detector's 20–29 ms. The refinement was then rejected, so the value is exactly the grid's −10.
+  - The true lag is about 23 ms. This track's T3 offset (40 ms) is the other tracks' 2–14 ms plus the 33 ms error, and its residual (6 ms) and phase after the kick (30 ms) come out normal, because both subtract the same lag.
+  - **Effect:** none on T1–T3, D3's residual or D4 (the offset search absorbs a constant lag error; D4 tests it at 60 ms). T4 and drum F on this one track are scored 33 ms off centre, inside the ±50 ms match.
+  - Two other tracks' searches were ambiguous too (22 vs 200 ms, 27 vs 270 ms). On both, the tie-break picked the detector's lag.
+  - **Follow-up:** give the studies the harness's known lag (e.g. a simulated-rig prior near the detector's 20–29 ms, or a measured one), so a flat search can't pick −10 ms.
+
+**What these numbers rest on:** D3's L2 on A1 and A7 and the `plp_phase` column's L2 (§4.3); `detection_lag`'s L0 (§4.0).
+
+### D1: the tracker on the human kicks: input or decisions?
+
+The rhythm sources were replaced by pulses at the human kicks, each placed at its own track's kick → bass-flux delay.
+- O1: source 0 only.
+- O2: all three sources.
+- O3: kicks and snares into all three.
+
+| | T1 period | T2 stability | T3 kick prediction |
+|---|---|---|---|
+| real input (15 / 11) | 0.737 / 0.686 | 0.277 / 0.220 | 0.491 / 0.463 |
+| O1 | 0.753 / 0.676 | 0.304 / 0.227 | 0.597 / 0.489 |
+| O2 | 0.704 / 0.604 | 0.326 / 0.248 | 0.630 / 0.523 |
+| O3 | 0.684 / 0.577 | 0.333 / 0.258 | 0.570 / 0.443 |
+
+**Per track:**
+- **Perfect kick input improves the pattern on some tracks**, with O2:
+  - trap 0.31 → 0.62, reggaeton 0.23 → 0.50;
+  - the three pattern-loss tracks of D4: techno-minimal-01 0.56 → 0.93, techno-minimal-emotion 0.69 → 0.99, trance-infected 0.59 → 0.92.
+- **It does not improve the period on average** (T1 0.74 → 0.70): with O2, dnb-energetic falls to 0.00, amapiano to 0.33, dubstep to 0.18, techno-machine to 0.27.
+- **Adding snares (O3) fixes the drum & bass periods but breaks trap and amapiano:** dnb-energetic 0.64, dnb-liquid 0.87, trap 0.22, amapiano 0.11.
+- **afrobeat is the one track where the input is the period's bottleneck:** T1 0.53 → 0.99 with O1.
+
+**Old → new:**
+- **Real input's T3 is +0.047 on the 11** (0.416 → 0.463): that's 4g.
+- **The oracles' T1 moved on two tracks with the pulse placement fix** (#249: round, not ceil). Against the same 15 reviews before it:
+  - dnb-liquid O2 0.38 → 0.59;
+  - dnb-energetic O3 0.43 → 0.64.
+- **The oracles' mean T3 moved by up to 0.03.** On the 11, O2's T3 is 0.523 (0.550 in the first table, which was also before 4g).
+
+**What it says (unchanged):** the period decision is the bottleneck, not the kick signal, on most tracks. Given perfect kicks, the ACF candidate scoring still chooses wrong periods on syncopated material. Which evidence finds the beat depends on the genre: kicks for four-on-the-floor, kicks with snares for breakbeats. **New:** on the three steady tracks where D4 found the pattern to be the loss, the kick input is the bottleneck for T3.
+
+**What these numbers rest on:** D1's L0 (the oracle's frame placement, Python and harness) and L2 (A1, shifted kicks, the passthrough byte-identity), and its mutation checks (§4.1).
+
+### D2: the pattern bias on vs off, per reviewed track
+
+Drum F with the bias at its default and at 0 (`bias_tracks`), and the same inside windows where the bias-on run's T3 ≥ 0.5 (right) and < 0.5 (wrong).
+
+| track | drum F on / off | precision on / off | kick R on / off | Δ drum F, T3 right | Δ drum F, T3 wrong |
+|---|---|---|---|---|---|
+| techno-deep | 0.791 / 0.736 | 0.690 / 0.610 | 0.984 / 0.984 | +0.058 | – |
+| trance-party | 0.667 / 0.625 | 0.508 / 0.461 | 0.989 / 0.989 | +0.043 | +0.015 |
+| dnb-liquid | 0.850 / 0.829 | 0.750 / 0.712 | 0.964 / 0.982 | +0.018 | +0.032 |
+| goa | 0.480 / 0.466 | 0.316 / 0.303 | 1.000 / 1.000 | +0.014 | – |
+| techno-minimal-emotion | 0.477 / 0.469 | 0.330 / 0.320 | 0.857 / 0.878 | +0.009 | **−0.018** |
+| techno-minimal-01 | 0.439 / 0.434 | 0.284 / 0.280 | 0.968 / 0.972 | +0.006 | **−0.019** |
+| afrobeat | 0.715 / 0.711 | 0.597 / 0.589 | 0.923 / 0.923 | +0.009 | 0.000 |
+| amapiano | 0.812 / 0.806 | 0.685 / 0.676 | 0.991 / 0.994 | +0.004 | +0.008 |
+| dnb-energetic, reggaeton, techno-dub, techno-machine, trance-infected | within ±0.005 | | | | |
+| dubstep | 0.675 / 0.686 | 0.883 / 0.885 | 0.573 / 0.594 | – | −0.011 |
+| trap | 0.542 / 0.557 | 0.457 / 0.464 | 0.508 / 0.540 | −0.010 | −0.016 |
+
+"–": the track has no windows of that class.
+
+**What it says:**
+- **The bias helps:** mean drum F +0.010 (up on 10 tracks, down on 2), up to +0.055 on techno-deep, all through precision.
+- **It costs a little on dubstep and trap** (−0.011, −0.015), through kick recall.
+- **Changed: it helps less where the pattern is wrong.**
+  - On the 10 tracks with both kinds of window, it adds +0.008 in the right windows and +0.001 in the wrong ones.
+  - On the 11 earlier tracks the two stay alike (+0.008 / +0.007), as the first table said.
+  - The difference is two new tracks: on techno-minimal-01 and techno-minimal-emotion the bias costs about 0.02 in the windows where the pattern is wrong and helps in the right ones. That is Vogl's prediction, seen on two tracks.
+  - The first table's split also predated 4g, which moved windows between the classes. The window-edge fix (#249) moved the split by at most 0.002 (amapiano).
+- **Consequence, unchanged in kind:** 4d stays where it is. The bias is net positive. Gating it by trust could recover about 0.02 in the wrong windows of the two minimal tracks plus the ~1.5 points on dubstep and trap.
+
+**What these numbers rest on:** D2's L2 (A1 with graded ghost hats: the bias only removes detections, and removes off-pattern ones) and L0 (each detection in one window class, pairs matched once per track), and determinism (§4.2).
+
+### Phase 2: the reference signals on the reviewed tracks
+
+**S1 period supervisor** (revised rule, §4.5):
+
+| track | flips/min, today | switches/min, S1 | T1 today | T1 S1 | old → new T1 S1 |
+|---|---|---|---|---|---|
+| afrobeat | 56.2 | 3.5 | 0.53 | 0.51 | (new track) |
+| amapiano | 39.7 | 2.3 | 0.49 | **0.48** | 0.54 → 0.48 |
+| dnb-energetic | 88.9 | 3.0 | 0.33 | **0.29** | 0.21 → 0.29 |
+| dnb-liquid | 33.6 | 0.6 | 0.71 | 0.79 | 0.82 → 0.79 |
+| dubstep | 69.2 | 1.0 | 0.22 | **0.14** | 0.14 |
+| trap | 68.4 | 2.1 | 0.73 | 0.89 | 0.90 → 0.89 |
+| reggaeton | 44.1 | 0.5 | 0.75 | 0.76 | 0.89 → 0.76 |
+| techno-deep | 7.9 | 0 | 0.98 | 1.00 | 1.00 |
+| techno-dub | 49.3 | 0.6 | 0.67 | 0.88 | 0.76 → 0.88 |
+| techno-machine | 88.2 | 0.9 | 0.72 | 0.84 | 0.84 |
+| techno-minimal-01 | 0.5 | 0 | 1.00 | 1.00 | (new track) |
+| techno-minimal-emotion | 0 | 0 | 1.00 | 1.00 | (new track) |
+| goa | 8.8 | 0 | 0.99 | 1.00 | 1.00 |
+| trance-infected | 11.4 | 0 | 0.99 | 1.00 | (new track) |
+| trance-party | 23.1 | 0 | 0.95 | 1.00 | 1.00 |
+
+- **Fewer flips:** S1 cuts flips from up to 89 a minute to at most 3.5.
+- **T1:** mean 0.737 → 0.772. Better on 9 tracks (by more than 0.02 on 5); worse on dnb-energetic (−0.04), dubstep (−0.08), afrobeat (−0.02) and amapiano (−0.01).
+- **It still fails its acceptance rule** (no track down by more than 0.02): it locks the dominant wrong family on the stably wrong tracks.
+- **Old → new: the reference's S1 fixes moved 5 tracks.** On the same 15 reviews before the test-gap PRs:
+  - trap 0.73 → 0.89, techno-dub 0.81 → 0.88;
+  - amapiano 0.54 → 0.48, afrobeat 0.50 → 0.51, dnb-energetic 0.28 → 0.29.
+
+  The fixes are #251's re-open, which reads ended cycles of the lock-following S3, and #272's evidence, window and boundary rules. The rest of the change from the first table (reggaeton 0.89 → 0.76) predates them: the run before the test-gap PRs already read 0.76.
+- **A disagreement to check: reggaeton.** From 86 s to the end (26 windows), the study's S1 scores T1 = 0 while the chip's lock column scores 1.
+  - It is the only track where the two differ beyond the first seconds; the chip's lock T1 there is 1.00 (phase 3, below).
+  - Either the study's lock leaves the beat's family, or it becomes undefined there: `t1_of` scores an undefined lock as wrong, not missing. The L3 parity tests compare the chip with the mirror replay (`rhythm_xref`), not with `phase2_study.run_signals`.
+  - **Follow-up:** compare `run_signals`' lock sequence with the chip's on reggaeton, and make `t1_of` skip an undefined lock.
+- **S1 by T3: not measurable from these outputs.** S1 is reported only, so the tracker's cycles, and T3, always follow today's period.
+  - **A bound from the windows:** S1 changes which period is right in 227 of 1709 windows (13%). It is right on 134 where today's period is wrong, and wrong on 93 where today's is right.
+  - Today's T3 in both sets is about 0.20, against 0.57 where both are right.
+  - Even if every one of S1's 134 windows predicted as well as the steady ones, the mean T3 would rise by at most about 0.03 (134 × 0.37 / 1709), less what the 93 would lose.
+  - Measuring it needs the harness to run the tracker's cycles on the lock (4c's L7), a follow-up tool. The bound says S1's T1 gain is worth little to the pattern. The question for the period is the cycle length (D4), not the family flips.
+
+**Kick events** (un-biased bass-flux picker, δ 0.02 leave one track out; unchanged by the integer-frame presence gate at three decimals):
+- recall 0.60–1.00, precision 0.25–0.97;
+- excellent on four-on-the-floor (techno-machine F 0.98, techno-deep 0.90);
+- poor where bass lines move under the kicks: techno-minimal-01 precision 0.25, trance-infected 0.29, reggaeton 0.31, dnb-liquid 0.35, techno-minimal-emotion 0.35, amapiano 0.49.
+
+So the "kick-band" events are bass events, on 6 of 15 tracks now.
+
+**S3 section memory vs the fold, next-cycle kick prediction (T3):**
+
+| track | fold | S3 bins | | track | fold | S3 bins |
+|---|---|---|---|---|---|---|
+| afrobeat | 0.43 | 0.30 | | techno-dub | 0.55 | 0.14 |
+| amapiano | 0.31 | 0.12 | | techno-machine | 0.34 | 0.32 |
+| dnb-energetic | 0.18 | 0.07 | | techno-minimal-01 | 0.56 | **0.61** |
+| dnb-liquid | 0.46 | **0.56** | | techno-minimal-emotion | 0.69 | 0.52 |
+| dubstep | 0.18 | 0.01 | | goa | 0.92 | 0.90 |
+| trap | 0.31 | 0.04 | | trance-infected | 0.59 | 0.59 |
+| reggaeton | 0.23 | 0.00 | | trance-party | 0.79 | 0.62 |
+| techno-deep | 0.82 | 0.82 | | **mean** | **0.49** | **0.37** |
+
+- **S3's bins lose to the fold on 12 of 15 tracks (confirmed).** They win on dnb-liquid and techno-minimal-01, and tie on trance-infected.
+  - The first table said 9 of 11, with goa the one win; on the same 11 it is now 10 of 11, and goa is a loss (0.90 against the fold's 0.92).
+  - The changes are the snap and the cycle-edge and family fixes (#225, #226), plus 4g, which raised the fold.
+- **The cause is unchanged:** S3's evidence is the bass events above, so its pattern includes bass notes. The fold, built from the same bass flux but at the tracker's period and phase, predicts better.
+- **As a confidence, S3 is the best signal there is** (`repPred`: T3 13/0, below).
+
+**S5 synchrony** (unchanged): its `dPhaseMs` is −13 to −21 ms on goa, techno-deep and techno-minimal-01, −8 to −10 ms on techno-dub, techno-machine, trance-party and trance-infected, and within ±5 ms on 7 tracks. Trap reads +11. It agrees in sign with D3's residual where the predictions are late.
+
+**The tracker's phase overshoots (L2 scenario A7, unchanged).** After a 40 ms kick displacement, the phase runs 20–62 ms early for about 10 s before it settles. It does the same when the displacement ends. Phase correction itself creates this error; it is 4f's case (§7 item 7).
+
+**Each reference signal against correctness** (15 tracks; bars as in phase 1):
+
+| signal | T1 AUROC | T1 +/− | T1 low-q | T3 AUROC | T3 +/− | T3 low-q | vote, abs | vote, prop |
+|---|---|---|---|---|---|---|---|---|
+| S3 `repPred` | 0.76 | 5/5 | 2.92 | **0.85** | **13/0** | 2.93 | **T3** | **T3** |
+| fold peakiness | 0.79 | 7/3 | 4.59 | 0.81 | **12/1** | 2.74 | **T3** | **T3** |
+| S2 `agree` (live high vote) | 0.79 | **9/1** | 3.05 | 0.77 | 7/5 | 2.01 | **T1** | **T1** |
+| S3 `repN` | 0.64 | 7/3 | 1.80 | 0.72 | 10/3 | 2.24 | T3 | no |
+| S1 `lock_support` | 0.77 | 8/2 | 2.53 | 0.83 | 8/2 | 2.23 | no | no |
+| S2 `agree`, kicks only | 0.75 | 8/2 | 2.86 | 0.76 | 8/4 | 2.04 | no | no |
+| S2 `agree_lock` | 0.74 | 7/3 | 2.34 | 0.73 | 6/6 | 1.98 | no | no |
+| S5 `sync` | 0.66 | 7/3 | 1.69 | 0.69 | 9/4 | 1.64 | no | no |
+| `plpConfidence_` (today) | 0.78 | 8/2 | 2.75 | 0.80 | 10/3 | 1.86 | no | no |
+
+- **Old → new (the first table: 11 tracks):**
+  - `repPred` 0.83, 8/2, 1.93 → 0.85, 13/0, 2.93: it now votes, as the phase 3 re-run already found (9/0 on the 11).
+  - S2 `agree` 0.73, 8/1, 1.93 → 0.79, 9/1, 3.05: it now votes for T1.
+  - `lock_support` 0.68, 6/3 → 0.77, 8/2 on T1: closer, still short.
+- **What phase 2 says, revised:**
+  1. **For tempo,** S2's agreement with the period in force flags a wrong period, and earns the T1 vote (reference and chip alike).
+  2. **For pattern and phase,** `repPred` and fold peakiness are the best flags, and both earn the T3 vote. `repPred` is the more consistent now (13/0).
+  3. **S1 is not ready to take control:** it locks the wrong family on the stably wrong tracks.
+  4. **The kick-band events are bass events** on 6 of 15 tracks. Anything built on them inherits bass-line noise.
+
+**What these numbers rest on:** the reference's L1 (known-answer units for S1–S5, the events and the boundaries, §4.4–§4.8), L2 (A1–A13 through the harness), its mutation checks, the δ fit's leak test, the R3 byte-identity test on every reviewed track (in the test gate), and §4.0's scorer tests.
+
+### Phase 0: the labelled music itself (15 complete reviews)
+
+Repetition tracker on the human kicks and snares, separately, at the human bar (bins of 32 ms), with the cycle-edge fix.
+
+**Mean `repPred` over tracks, by half-life:**
+
+| class | 1 s | 2 s | 4 s | 8 s | 16 s | 32 s | no forgetting |
+|---|---|---|---|---|---|---|---|
+| kick | −0.02 | 0.22 | 0.44 | 0.60 | 0.68 | 0.72 | 0.76 |
+| snare | −0.37 | −0.04 | 0.28 | 0.49 | 0.61 | 0.66 | 0.71 |
+
+**Per track at 8 s, kick and snare:**
+
+| track | kick | snare | | track | kick | snare |
+|---|---|---|---|---|---|---|
+| afrobeat | 0.41 | 0.41 | | techno-dub | 0.61 | 0.35 |
+| amapiano | 0.53 | 0.53 | | techno-machine | 0.64 | 0.25 |
+| dnb-energetic | 0.39 | 0.68 | | techno-minimal-01 | 0.73 | 0.53 |
+| dnb-liquid | 0.67 | 0.76 | | techno-minimal-emotion | 0.72 | 0.41 |
+| dubstep | 0.32 | 0.44 | | goa | 0.71 | 0.56 |
+| trap | 0.63 | 0.64 | | trance-infected | 0.72 | 0.54 |
+| reggaeton | 0.52 | 0.51 | | trance-party | 0.68 | 0.33 |
+| techno-deep | 0.69 | 0.47 | | | | |
+
+**Old → new:** the first table predated the cycle-edge fix (a kick just before the next cycle start was credited to the wrong cycle).
+- **On the same 11 tracks:** kick 0.54 → 0.58 at 8 s and 0.69 → 0.73 with no forgetting; snares unchanged (0.50, 0.71). The phase 3 re-run had found the same.
+- **Per track:** techno-machine 0.57 → 0.64, goa 0.65 → 0.71, techno-deep 0.56 → 0.69, dnb-liquid 0.50 → 0.67, trance-party 0.62 → 0.68.
+- **With the 4 new tracks** (three steady four-on-the-floor), kicks lead on 11 of 15 (7 of the 11).
+
+**What it says:**
+- **The music rewards long memory** (unchanged). Every track and both classes predict best with no forgetting, and 8 s gives up 0.12–0.17 against 32 s. S3 builds up counts with `T_half` ≥ 32 s.
+- **Kicks are slightly more predictable than snares, by genre.** In techno and trance the kick is the steady part, in drum & bass the snare is.
+- **Even perfect labels top out near 0.7–0.76.** Bars vary (fills, two-bar patterns folded on one bar), so `repPred` is not a "has it locked" flag near 1.
+- **Novelty almost never fired** on the labels: S4 stays unjudged.
+
+**What these numbers rest on:** S3's L1 (the 8 repetition tests, the count ceiling, cycle edges, families) and its L1 regression (§4.7).
+
+### Phase 3: the chip's S1 lock (reported only)
+
+The firmware's lock against today's period (`confidence`; T1 over the windows after the first lock):
+
+| track | T1 today | T1 lock | | track | T1 today | T1 lock |
+|---|---|---|---|---|---|---|
+| afrobeat | 0.53 | 0.51 | | techno-dub | 0.67 | 0.87 |
+| amapiano | 0.49 | 0.49 | | techno-machine | 0.72 | 0.87 |
+| dnb-energetic | 0.33 | **0.31** | | techno-minimal-01 | 1.00 | 1.00 |
+| dnb-liquid | 0.71 | 0.79 | | techno-minimal-emotion | 1.00 | 1.00 |
+| dubstep | 0.22 | **0.14** | | goa | 0.99 | 1.00 |
+| trap | 0.73 | 0.89 | | trance-infected | 0.99 | 1.00 |
+| reggaeton | 0.75 | 1.00 | | trance-party | 0.95 | 1.00 |
+| techno-deep | 0.98 | 1.00 | | | | |
+
+- **The lock raises T1 on 9 tracks** (reggaeton 0.75 → 1.00, techno-dub 0.67 → 0.87, trap 0.73 → 0.89, techno-machine 0.72 → 0.87, dnb-liquid 0.71 → 0.79). It is worse on the two stably wrong tracks (dnb-energetic 0.33 → 0.31, dubstep 0.22 → 0.14), on afrobeat (−0.02) and amapiano (−0.01).
+- **Old → new:** the chip-side fixes (#253's re-open on ended cycles, #272's parity fixes) moved the chip's lock by at most 0.015 in T1 (dnb-energetic 0.29 → 0.31, amapiano 0.50 → 0.49).
+- **The chip carries the two best "is the pattern about to be wrong?" flags,** peakiness and `repPred`, and both earn the T3 vote on 15 reviews (phase 1's table). S1 is still not ready to take the period.
+
+### 4a: the trust Q (offline; the beat gate is parked)
+
+**Offline** (`trust_study.py`; maps fitted leaving one track out). Q is judged here for the tracker's own use: whether it predicts pattern-prediction failure.
+
+| Q variant | T3 AUROC | T3 +/− | T3 low-q | T1 AUROC | T1 +/− | vote, abs | vote, prop |
+|---|---|---|---|---|---|---|---|
+| peakiness at the cycle start | 0.73 | 12/1 | 2.72 | 0.73 | 8/2 | T3 | T3 |
+| firmware peakiness | 0.71 | 11/2 | 2.66 | 0.72 | 8/2 | T3 | T3 |
+| S3 `repPred` (firmware) | 0.84 | 12/1 | 2.76 | 0.75 | 7/3 | T3 | T3 |
+| **Q = min of the two maps** | **0.83** | **13/0** | **2.73** | 0.79 | 8/2 | **T3** | **T3** |
+| product of the two maps | 0.83 | 12/1 | 2.69 | 0.80 | 9/1 | T1, T3 | T1, T3 |
+| Q = min, firmware inputs | 0.83 | 13/0 | 2.57 | 0.78 | 8/2 | T3 | T3 |
+| `rhythmStrength` (today's gate) | 0.82 | 8/5 | 1.77 | 0.80 | 7/3 | no | no |
+
+- **Q still beats its components within tracks** (13/0 against 12/1), though not on pooled AUROC: `repPred` alone is 0.84.
+- **Old → new (the first table: 11 tracks):** Q_min 0.87, 9/0, 2.10 → 0.83, 13/0, 2.73. The 4 new tracks lower the pooled AUROC and raise the signs and the low-quartile ratio.
+- **The test-gap fixes moved Q by at most 0.007 in AUROC.** On the same 15 reviews before them, Q_min was 0.830 and `repPred` 0.837. The firmware's `repPred` follows the chip's lock, and the parity fixes moved the lock (phase 3 above). That is a second path from #272 to `repPred` besides change 7 (silence on off-lock cycles), which the first note expected to touch nothing on the reviews.
+
+**Not re-measured: the beat gate and the box review** (LEDs parked, owner 2026-12-03). `beatgatetrust` stays off. What was found on the box (2026-12-03, 11 reviews) still stands:
+- a small gain on the nRF52840 (Water: wrong when shown 0.233 → 0.210, on-hit beats missed 0.280 → 0.276);
+- a large loss on the ESP32-S3 (on-hit beats missed 0.272 → 0.501), because Q's inputs read lower on its mic (fold peakiness 0.84–0.85 against 0.88–0.91; `repPred` 0.34 against 0.52 on goa) and the maps are steep there;
+- the camera couldn't see the difference on the 8x8 grids;
+- the beat sits on the kick on the box (steady offsets −9 to +20 ms on the locked tracks, once the validation seek is counted).
+
+**On the chip** (unchanged): `RhythmSignals::trust()` is the minimum of the two 16-knot maps (fold peakiness at each cycle start, `repPred`), falling at once and rising with a 2 s time constant. `control.beatTrust` = Q × rhythm presence; `control.beatGate` = `rhythmStrength` unless `beatgatetrust` is on. Stream field `tq`; harness columns `beat_trust`, `beat_gate`. If 4a returns, Q's inputs must be scale-free or fitted per platform, judged on both chips.
+
+### The high band and S2's live high vote (fixed 2026-12-03)
+
+**The chip's high-band events never fired before 2026-12-03.** `RhythmSignals` picked `getHighFlux()` (2–8 kHz flux per bin, peaks 0.003–0.02) at the kick delta, 0.02. Phase 2's reference had picked a different signal and was never fitted for highs, the port kept 0.02, and the mirror copied it, so L3 passed.
+
+The fix: phase 2 picks the chip's own signal (`highflux`), with a delta fitted leave one track out against the human snares. `HIGH_DELTA` is the all-tracks fit, **0.002745**: the folds chose 0.0024–0.0031.
+
+**Events against the snares** at the chip delta, 15 tracks:
+- **Mean F 0.41** (0–0.86), the same as on the 11.
+- Best on amapiano (0.86) and dnb-liquid (0.83).
+- Weakest where hats share the band: goa 0.32 (precision 0.19), trance-party 0.25, techno-minimal-01 0.32. Dubstep reads 0.26.
+- techno-deep gives none: its high band never reaches the delta.
+- These are high-band events, not snares: hats fire them as well.
+
+**S2 with the live high vote,** 15 tracks:
+
+| signal | T1 AUROC | T1 +/− | T1 low-q | T3 AUROC | T3 +/− | T3 low-q |
+|---|---|---|---|---|---|---|
+| reference `agree`, kicks only | 0.75 | 8/2 | 2.86 | 0.76 | 8/4 | 2.04 |
+| reference `agree`, live high vote | **0.79** | **9/1** | **3.05** | 0.77 | 7/5 | 2.01 |
+| firmware `agree` | **0.79** | **9/1** | **3.01** | 0.77 | 8/4 | 2.02 |
+| firmware `agree_lock` | 0.72 | 7/3 | 2.13 | 0.74 | 6/6 | 1.93 |
+
+- **The high vote does what §4.6 expected:** it lifts S2's tempo flag over the kicks-only vote (8/2 → 9/1), and now clears the T1 bar.
+- **The chip matches the reference.** Before the parity fixes the firmware `agree` was 0.70, 7/2, 1.95 on the 11, and 0.73, 8/2, 2.85 on the same 15 reviews. Nothing reads `agree` yet (R1).
+- **What these numbers rest on:**
+  - L1, C++ and Python: events at the signal's real scale.
+  - L2, reference and firmware: snare recall ≥ 0.9 on A4–A6.
+  - L3: the traced `highEvents()` count, and the source votes on every decision (§4.6).
+
+**Snare stages A and B, re-run on 15 reviews** (the snare score's own record is `SNARE_DETECTION_RESEARCH_2026_12.md` §7–§8, written at 11 and 13 reviews):
+- **Stage A** is unchanged by the test-gap PRs: held-out score F 0.493, AUROC 0.863.
+- **Stage B** (level-invariant raw + normalised) gives 0.625 / 0.622, the mean and worst over −60/−50/−40 dB. It now chooses the global threshold; at 13 reviews it was 0.603 / 0.593, with Otsu at 0.615 / 0.609.
+- **The committed weights are stale:** `tests/tracker/snare_stage_b_weights.json` was fitted on 13 reviews with the prior-EM rule, and the 15-review run chooses the global rule.
+- Refreshing the weights and the snare document's numbers is a follow-up for the snare work. Nothing on the chip reads the score yet.
 
 ### Changed 2026-12-04: the chip's agreement needs kick events; S1's re-open reads ended cycles
 
 Both are reported-only fields, matched to the reference as it was corrected the same day (`phase2_study.run_signals`):
 - **`agree`, `agree_lock` (`agr`, `agl`) are undefined without kick events in the last 2 s**, the gate S1's decisions already use. On room noise (synthetic A9) the ACF still decides a period and its source votes clear the 0.05 floor, so the chip reported about 0.3 there; plan 4.6 expects undefined. Found by the firmware L2 test (`test_rhythm_signals_l2.py`).
 - **S1's re-open reads the last two ended cycles, and both must be scored.** The chip read the last two scored cycles however far back, so a collapse from before a breakdown or an off-lock stretch could halve the window after it. It never read a cycle still running (no look-ahead).
-- **The firmware `agree` / `agree_lock` / `lockSupport` numbers above predate both changes.** On the 8 corpus tracks checked offline, the gate changes `agree` on 1–31% of decisions. The re-open rule changes the lock on amapiano, breakbeat-drive, dnb-energetic, dubstep and garage. Re-measure before using them.
+- **Re-measured above:** the firmware `agree` now earns the T1 vote, and the chip's lock moved by at most 0.015 in T1.
 
 ### Changed 2026-12-04: the parity fixes (reported-only signals; §4.5–§4.7)
 
 Seven disagreements between the chip and the Python references, each decided once in §4.5–§4.7 and implemented the same on both sides. Each has a known-answer test on the reference, the mirror and the chip, and a wrong variant that must fail. The parity tests carry no tie exceptions now; the source votes' float-vs-double precision ties are counted and listed (§4.6 L3).
 
-| # | Change | Side that was wrong | Earlier numbers it affects (all provisional until the re-measure) |
+| # | Change | Side that was wrong | What it moved in the re-measure |
 |---|---|---|---|
-| 1 | S2's source votes are each source's best beat lag over every lag 20–80 | **the chip** (pass 1's grid peak) | every firmware `agree` / `agree_lock` (phase 3 table; the high-band fix's firmware rows; the 8-track check above) |
-| 2 | Event votes over the newest 96 kick and 96 high-band events, on integer frames | the chip's 32/48 rings bound on 6 and 9 of 18 tracks; the study unbounded | firmware `agree` on techno-minimal-01, trance-infected, techno-minimal-emotion, amapiano, trance-goa, dnb-energetic and the rest the rings bound; the study's S2 rows only where 8 s held over 96 events |
-| 3 | Evidence: a kick at most 125 frames back, inclusive | **the reference** (strict < 2 s, in seconds) | phase 2's S1 table (T1 S1, switches) and S2 rows: decisions exactly 2 s after a kick |
-| 4 | A re-open halves the span read, keeps the older entries | **the reference** (dropped them) | phase 2's S1 table, where a re-open ended before a switch |
-| 5 | Boundaries: families inclusive and cross-multiplied, shares as integer tests, the 8 s window and the 64-frame interval on integer frames | both (each side's arithmetic decided exact ties its own way) | S1 on both sides where an exact 4% or 60% occurred; S2 where a vote sat on a boundary (the xref listed 0–2 per track) |
-| 6 | S1 reads at most one decision per 96 ms; "full" by the run's length | both (the chip's 48 entries at ≤ 88 ms; both sides' "full" at spacings of 15, 18, 19, 22, 24 frames) | nothing at the default 100 ms except where evidence gaps sat at the window's start: S1 rows on both sides (firmware lock T1, `lockSupport`; phase 2's S1 table) |
-| 7 | S3's silence clock runs on off-lock cycles | both (a design gap) | `repPred` after over 30 s of silence with the cycles off the lock (not expected on the reviews); the 4a Q maps read `repPred` |
+| 1 | S2's source votes are each source's best beat lag over every lag 20–80 | **the chip** (pass 1's grid peak) | firmware `agree`, with 2 and the music gate: T1 0.73, 8/2 → 0.79, 9/1 on the same 15 reviews |
+| 2 | Event votes over the newest 96 kick and 96 high-band events, on integer frames | the chip's 32/48 rings bound on 6 and 9 of 18 tracks; the study unbounded | with 1 |
+| 3 | Evidence: a kick at most 125 frames back, inclusive | **the reference** (strict < 2 s, in seconds) | phase 2's S1, with 4–6 and #251's re-open: trap 0.73 → 0.89, techno-dub 0.81 → 0.88, amapiano 0.54 → 0.48 |
+| 4 | A re-open halves the span read, keeps the older entries | **the reference** (dropped them) | with 3 |
+| 5 | Boundaries: families inclusive and cross-multiplied, shares as integer tests, the 8 s window and the 64-frame interval on integer frames | both (each side's arithmetic decided exact ties its own way) | with 3 |
+| 6 | S1 reads at most one decision per 96 ms; "full" by the run's length | both | the chip's lock: at most 0.015 in T1 |
+| 7 | S3's silence clock runs on off-lock cycles | both (a design gap) | nothing visible; `repPred` moved with the lock instead (4a above) |
 
-Also the study's presence gate (§4.4) now compares integer frames. An event exactly 125 frames after an onset counts, as on the chip; in seconds the gate dropped it for about 1 in 100 onset frames. This touches phase 2's kick- and high-event scores, the δ fits, and snare stage A's baseline by at most a few events per track.
+The study's presence gate (§4.4) now compares integer frames, as on the chip. The kick- and high-event scores are unchanged at three decimals.
 
 ## 10. Open questions
 
