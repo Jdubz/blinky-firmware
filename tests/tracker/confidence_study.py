@@ -126,6 +126,60 @@ def low_quartile_ratio(score: np.ndarray, ok: np.ndarray) -> float:
     return float(f_lo / f_hi) if f_hi > 0 else float("inf") if f_lo > 0 else float("nan")
 
 
+def window_starts(tl: np.ndarray, end: float) -> list[float]:
+    """Window starts (label clock) from warm-up in HOP_S steps while the window fits before `end`, skipping
+    windows with fewer than 10 rows. tl: the rows' times on the label clock."""
+    out, w0 = [], WARMUP_S
+    while w0 + WIN_S <= end:
+        if (((tl >= w0) & (tl < w0 + WIN_S)).sum()) >= 10:
+            out.append(w0)
+        w0 += HOP_S
+    return out
+
+
+def t3_windows(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, starts: list[float],
+               search_offset: bool = True) -> tuple[list[float], float]:
+    """T3 per window: predicted hit times (label clock) against the human hits (kicks for T3, snares for T3s),
+    +-DRUM_TOL_SEC one-to-one, F. Only hits inside `span` (the stretch the predictions cover) count, and only
+    windows inside it are scored (nan otherwise). Returns (T3 per window start, the track's offset s)."""
+    pred = np.sort(np.asarray(pred, float))
+    act_all = hits[(hits >= span[0]) & (hits < span[1])]
+
+    # Matched globally, not per cycle: per-cycle matching would drop a hit that sits on a cycle boundary into
+    # the cycle that didn't predict it.
+    def matched(off: float) -> list[tuple[float, float]]:
+        return pairs(act_all, pred - off, DRUM_TOL_SEC)
+
+    def total_f(off: float) -> float:
+        n = len(act_all) + len(pred)
+        return 2 * len(matched(off)) / n if n else 0.0
+
+    offset = 0.0
+    if len(pred) and search_offset:
+        # F is flat over a tolerance-wide plateau: take its middle, then refine by the median timing error of
+        # the matched pairs (the first maximum alone would report the plateau's edge, not the offset).
+        fs = np.array([total_f(o) for o in OFFSET_SEARCH_S])
+        off0 = float(np.median(OFFSET_SEARCH_S[fs >= fs.max() - 1e-9]))
+        res = [p - a for a, p in matched(off0)]
+        offset = off0 + (float(np.median(res)) if res else 0.0)
+    # Each pair is counted in the window of its human hit, each unmatched hit or prediction in its own: a pair
+    # that straddles a window edge then counts as one hit, not as a miss in one window and a false one in the next.
+    mp = matched(offset)
+    pair_t = np.array([a for a, _ in mp])
+    un_pred = np.setdiff1d(pred - offset, np.array([p for _, p in mp]))
+    un_act = np.setdiff1d(act_all, pair_t)
+    out = []
+    for w0 in starts:
+        w1 = w0 + WIN_S
+        if w0 >= span[0] and w1 <= span[1]:
+            m = int(((pair_t >= w0) & (pair_t < w1)).sum())
+            u = int(((un_pred >= w0) & (un_pred < w1)).sum() + ((un_act >= w0) & (un_act < w1)).sum())
+            out.append(2 * m / (2 * m + u) if m + u else float("nan"))
+        else:
+            out.append(float("nan"))
+    return out, offset
+
+
 def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.ndarray, det: np.ndarray,
                   lag: float, beat_s: float, end: float, search_offset: bool = True) -> tuple[list[dict], float, int]:
     """Per-window T1-T4 and signal means. Clocks: rows and pattern times are the harness clock (s via t_ms),
@@ -149,34 +203,9 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
         pk = peaks(pat)
         cycles.append((start, period_s, start + pk / max(1, len(pat)) * period_s))
 
-    # Predicted kicks over the whole track, matched one-to-one to the human kicks globally (per-cycle matching
-    # would drop a kick that sits on a cycle boundary into the cycle that didn't predict it). Only kicks inside
-    # the span the cycles cover count.
+    # Predicted kicks over the whole track, matched one-to-one to the human kicks globally (t3_windows).
     pred_h = np.sort(np.concatenate([c[2] for c in cycles])) if cycles else np.zeros(0)
     span = (cycles[0][0] - lag, cycles[-1][0] + cycles[-1][1] - lag) if cycles else (0.0, 0.0)
-    act_all = kicks[(kicks >= span[0]) & (kicks < span[1])]
-
-    def matched(off: float) -> list[tuple[float, float]]:
-        return pairs(act_all, pred_h - lag - off, DRUM_TOL_SEC)
-
-    def total_f(off: float) -> float:
-        n = len(act_all) + len(pred_h)
-        return 2 * len(matched(off)) / n if n else 0.0
-
-    offset = 0.0
-    if cycles and search_offset:
-        # F is flat over a tolerance-wide plateau: take its middle, then refine by the median timing error of
-        # the matched pairs (the first maximum alone would report the plateau's edge, not the offset).
-        fs = np.array([total_f(o) for o in OFFSET_SEARCH_S])
-        off0 = float(np.median(OFFSET_SEARCH_S[fs >= fs.max() - 1e-9]))
-        res = [p - a for a, p in matched(off0)]
-        offset = off0 + (float(np.median(res)) if res else 0.0)
-    # Each pair is counted in the window of its human kick, each unmatched kick or prediction in its own: a pair
-    # that straddles a window edge then counts as one hit, not as a miss in one window and a false one in the next.
-    mp = matched(offset)
-    pair_t = np.array([a for a, _ in mp])
-    un_pred = np.setdiff1d(pred_h - lag - offset, np.array([p for _, p in mp]))
-    un_act = np.setdiff1d(act_all, pair_t)
 
     # rows' time on the label clock
     tl = t - lag
@@ -202,15 +231,13 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
     pat_t = np.array([c[0] - lag for c in cycles]) if cycles else np.zeros(0)
     pat_peaky = np.array([1.0 - float(p[2].mean()) if len(p[2]) else np.nan for p in pats])
 
+    starts = window_starts(tl, end - lag)
+    t3, offset = t3_windows(pred_h - lag, span, kicks, starts, search_offset=bool(cycles) and search_offset)
     rng = np.random.default_rng(1)
     wins = []
-    w0 = WARMUP_S
-    while w0 + WIN_S <= end - lag:
+    for w0, t3w in zip(starts, t3):
         w1 = w0 + WIN_S
         rm = (tl >= w0) & (tl < w1)
-        if rm.sum() < 10:
-            w0 += HOP_S
-            continue
         rec = {"t0": round(w0, 2)}
         rec["T1"] = float(ok_row[rm].mean())
         if lock_ok is not None:
@@ -224,12 +251,7 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
             rec["T2"] = float(lock(phase[idx]) - nul)
         else:
             rec["T2"] = float("nan")
-        if w0 >= span[0] and w1 <= span[1]:
-            m = int(((pair_t >= w0) & (pair_t < w1)).sum())
-            u = int(((un_pred >= w0) & (un_pred < w1)).sum() + ((un_act >= w0) & (un_act < w1)).sum())
-            rec["T3"] = 2 * m / (2 * m + u) if m + u else float("nan")
-        else:
-            rec["T3"] = float("nan")
+        rec["T3"] = t3w
         dw = det[(det >= w0) & (det < w1)]
         hw = (hits >= w0) & (hits < w1)
         if len(dw) and hw.any():
@@ -245,7 +267,6 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
         pm = (pat_t >= w0) & (pat_t < w1)
         rec["peakiness"] = float(np.nanmean(pat_peaky[pm])) if pm.any() else float("nan")
         wins.append(rec)
-        w0 += HOP_S
     return wins, offset, len(cycles)
 
 
