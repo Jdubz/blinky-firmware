@@ -358,7 +358,34 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 - **L2:**
   - A1: `repPred` ≥ 0.9 on every scored cycle after 8 bars of learning (from 16 s; with no forgetting it rises, 0.898 at 15.0 s);
   - A3: `repPred` back above 0.8 within 2 bars of the drums returning (memory kept);
-  - A4: `repPred` drops below 0 at the change, then recovers above 0 (better than the hit rate) but not to A1's level, about 0.1–0.2. A one-bar breakbeat (kicks on steps 0, 6, 10) repeats only on a bar-long cycle: on a beat or 2-beat cycle successive cycles hold different kicks, and S3 has nothing stable to learn. S3 follows whatever cycle the tracker holds, and nothing limits that cycle to a beat. The ACF scans beat lags of 20–80 frames, but each peak spawns ×2, ×3, ×4 and syncopation candidates up to 264 frames, and S3 takes cycles up to 88 bins (2.8 s). Which cycle the tracker holds on A4's breakbeat is not recorded in any existing output; it needs a harness run. A1 holds the beat (29.3 frames on every cycle, phase 2 synthetic run 2026-12-03). On the reviewed tracks, the share of tracker cycles nearest each multiple of the human beat (log ratio, no tolerance; D4 run 2026-12-04, before #248 merged) is: bar (×4) 49% on dnb-liquid; ×2 58% on dnb-energetic and 35% on techno-machine; the beat 86–100% on the steady techno and trance tracks;
+  - A4: `repPred` drops below 0 at the change, then recovers above 0 (better than the hit rate) but not to A1's level, about 0.1–0.2. A one-bar breakbeat (kicks on steps 0, 6, 10) repeats only on a bar-long cycle: on a beat or 2-beat cycle successive cycles hold different kicks, and S3 has nothing stable to learn. Which cycle the tracker holds on A4's breakbeat is not recorded in any existing output; it needs a harness run.
+  - **What cycle S3 learns on, in the firmware:** S3 follows whatever cycle the tracker holds (88 bins, cycles up to 2.8 s). Nothing limits that cycle to a beat. The ACF scans beat lags of 20–80 frames, but each of its top peaks becomes a candidate at ×1, ×2, ×3 and ×4 (plus syncopation-derived ones), up to 264 frames with two epochs in the buffer.
+    - **Why the beat usually wins** (`AudioTracker::acfScoreCandidates`):
+      - a candidate's score is the ACF peak strength × the standard deviation of its recency-weighted epoch fold ÷ √multiplier;
+      - the 120 BPM log-Gaussian tempo prior is applied to the *beat* lag (period ÷ multiplier), so it is the same for a peak's ×1 and ×4 candidates;
+      - the ACF strength is the peak's too, so it is also the same.
+      - So a peak's ×4 (bar) candidate beats its ×1 only if the bar fold's variance is more than 4 times the beat fold's, and ×2 only if it is more than twice. Four identical beats fold to the same variance, so on four-on-the-floor the beat always wins. The bar wins only where the beats within a bar differ strongly in the bass-flux source.
+    - **On the reviews** (D4, `pattern_loss`, 15 complete reviews; share of tracker cycles nearest each multiple of the human beat, by log ratio, no tolerance; provisional like §9):
+
+      | track | ×½ | ×1 | ×2 | ×4 |
+      |---|---|---|---|---|
+      | afrobeat | 0.30 | 0.54 | 0.11 | 0.04 |
+      | amapiano | 0.01 | 0.88 | 0.10 | 0.01 |
+      | dnb-energetic | 0 | 0.36 | 0.58 | 0.06 |
+      | dnb-liquid | 0 | 0.06 | 0.46 | 0.49 |
+      | dubstep | 0 | 0.88 | 0.05 | 0.07 |
+      | trap | 0 | 0.72 | 0.23 | 0.06 |
+      | reggaeton | 0 | 0.78 | 0.08 | 0.14 |
+      | techno-deep | 0 | 0.86 | 0.08 | 0.06 |
+      | techno-dub | 0 | 0.87 | 0.05 | 0.08 |
+      | techno-machine | 0 | 0.61 | 0.35 | 0.04 |
+      | techno-minimal-01 | 0 | 1.00 | 0 | 0.00 |
+      | techno-minimal-emotion | 0 | 1.00 | 0 | 0 |
+      | goa | 0 | 0.95 | 0.03 | 0.01 |
+      | trance-infected | 0 | 0.94 | 0.04 | 0.03 |
+      | trance-party | 0 | 0.92 | 0.04 | 0.05 |
+
+      "Nearest" includes wrong periods (dubstep's T1 is 0.22), so the ×1 column is not "right at the beat". The cycle is shorter than a bar most of the time on every track but dnb-liquid. Where the pattern is bar-long, that costs prediction. In D4's O-timing variant (the fold on cycles placed on the human grid), moving the cycle from the beat to a 4-beat bar raises T3 on trap from 0.36 to 0.67, and on techno-machine from 0.52 to 0.80. A1 holds the beat on every cycle (phase 2 synthetic run, 2026-12-03).
   - A5: no reset and no novelty at fills;
   - A10: `repPred` stays above 0.5 (every scored cycle after 8 bars) with 20% drops.
 - **L3:** counts, `repPred` and `repN` identical to the reference (it mirrors the Q8 quantization) on A1–A10 and the 11 tracks' event streams.
