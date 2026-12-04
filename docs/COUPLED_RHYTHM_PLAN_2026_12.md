@@ -999,6 +999,7 @@ Fire (0.5): Q opens on 228 (nRF) and 141 (S3) of about 2,400 beats, against abou
 3. **Q's final shape.** Decided by which signals earn a vote, not chosen in advance.
 4. **D1 answered it:** the period decision is the bottleneck, not the kick signal (§9). Phase 2 leads with S1 and S2, and S2 gains a kick-plus-snare-band vote.
 5. **`repS` after phase 3.** It stays an offline label-free consistency metric. `repPred` is the on-chip predictability of un-biased kick events. They share no inputs and are never tuned against each other.
+6. **Signals beyond kicks, snares and bass energy:** researched 2026-12-03 (`PATTERN_RECOGNITION_RESEARCH_2026_12.md`): ranked candidates (a phase filter with the fold as template, a tatum constraint on the period, multi-bar memory and phrase position), the label-only measurements M1–M3 that decide them, and its §7 owner questions.
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
