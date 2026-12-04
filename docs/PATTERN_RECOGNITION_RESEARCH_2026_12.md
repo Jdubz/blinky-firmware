@@ -8,7 +8,7 @@ Companions:
 - The verified evidence is in `PATTERN_RECOGNITION_LITERATURE_2026_12.md` (about 90 sources; how each was read, numbers as printed).
 - It builds on `COUPLED_RHYTHM_RESEARCH_2026_12.md` and `COUPLED_RHYTHM_LITERATURE_2026_12.md` (joint models, coupling, agreement, repetition and expectation), the plan's measurements (`COUPLED_RHYTHM_PLAN_2026_12.md` §9) and `SNARE_DETECTION_RESEARCH_2026_12.md`. Those are not repeated. Where this note extends or contradicts them, it says so (§6).
 
-Ground rules that apply (plan §1): new signals are reported only (R1); truth is the owner's complete reviews, kicks and snares only, hats never a target (R2); no estimator learns from evidence its own output shaped (R3); under 1 KB of new RAM and well under 0.2 ms per frame on the nRF52840 (R6); a signal is judged by whether it predicts pattern-prediction success on the reviews (R7). The owner's guidance (snares on beat 3, octave multiples don't matter, pattern bias is wanted) is used as guidance, not codified.
+Ground rules that apply (plan §1): new signals are reported only (R1); truth is the owner's complete reviews, kicks and snares only, hats never a target (R2); no estimator learns from evidence its own output shaped (R3); total rhythm state under 4 KB (1 KB of new RAM until the owner raised it on 2026-12-04) and well under 0.2 ms per frame on the nRF52840 (R6); a signal is judged by whether it predicts pattern-prediction success on the reviews (R7). The owner's guidance (snares on beat 3, octave multiples don't matter, pattern bias is wanted) is used as guidance, not codified.
 
 ---
 
@@ -185,7 +185,7 @@ These use only the human labels and decide whether candidates 3, 4, 5 and 9 are 
 | **9** | **Swing-aware slots**: a per-track offset of odd 16th slots | Pattern content, swung genres | Fuentes 2019 (slow profiles); Dittmar 2015 | ≈ 16 B | **M2**; only if some track shows offsets above ≈ 25 ms |
 | **10** | **Crash at phrase boundaries**: a long-decay high-band transient on a downbeat | Phrase position | Pop MIDI only, 3× (Jiang 2022) | ≈ 16 B | Its hit rate at the phrase boundaries M1 finds; dropped if near chance |
 
-All ten together are about 1.5–2 KB on the nRF52840, over R6's 1 KB. The owner's rule applies: as many as possible on both chips, the nRF trimmed by measured impact.
+All ten together are about 1.5–2 KB on the nRF52840: over R6's 1 KB as written then, within its 4 KB of total rhythm state since 2026-12-04 (with `RhythmSignals`' 1480 B, about 3–3.5 KB). The owner's rule applies: as many as possible on both chips, the nRF trimmed by measured impact.
 
 ### 4.2 S3 only
 
