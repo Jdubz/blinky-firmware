@@ -4,6 +4,11 @@
 
 **Owner direction (2026-12-03):** update the plan from the phase 0 and 1 measurements. Every feature comes with a full test plan, so that we know the implementation is right.
 
+**Owner direction (2026-12-03, later): the goal is pattern tracking, not tempo tracking, and the LEDs wait.** "We dont actually care what the tempo is if we can accurately identify, track, and predict musical patterns." So:
+- **The headline measure is pattern prediction:** the next cycle's kicks and snares against the human reviews (T3, with T3s for snares, §6). Tempo correctness (T1) is a diagnostic of why a prediction failed, never a goal: a period that folds and predicts the pattern is right whatever its multiple.
+- **LED-facing work is parked:** 4a (the beat gate on Q) stays built and off, and no more LED or camera work until the owner brings it back. Trust signals are judged by whether they predict pattern-prediction failures, for the tracker's own use.
+- **Next steps are ranked by what they add to pattern prediction** (§7, "Next, pattern first").
+
 **Inputs:**
 - `RHYTHM_ESTIMATOR_MAP_2026_12.md`: every estimator, edge and confidence today.
 - `COUPLED_RHYTHM_LITERATURE_2026_12.md`: the verified literature.
@@ -14,7 +19,7 @@
 - At every moment the chip carries a measured answer to "how much should tempo, phase and pattern be trusted right now?".
 - It also tracks how predictable the kick pattern has been in this section.
 - Each coupling between estimators is one-way, bounded and justified by a measurement on the owner's reviews.
-- The LEDs use beat-synced effects only when that trust is earned.
+- It predicts the next cycle's kicks and snares well on most of the reviewed tracks, not only the steady four-on-the-floor ones (today 3 of 11 above T3 0.6).
 
 Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved step at a time.
 
@@ -488,9 +493,10 @@ Truth is the human kicks and snares only.
 
 | Target | Definition | Scores |
 |---|---|---|
-| **T1 period** | The tracker's period within ±4% of the human beat × {½, 1, 2, 4}, per window (fails < 0.5) | Tempo, S1 |
+| **T1 period (diagnostic)** | The tracker's period within ±4% of the human beat × {½, 1, 2, 4}, per window (fails < 0.5). Explains T3 failures; never a target | Tempo, S1 |
 | **T2 phase stability** | Phase-lock of human kicks at the tracker phase in the window (max over m = 1, 2, 4), minus a random-time null. Blind to a constant offset; its ceiling with about 8 kicks per window is about 0.6 | Phase stability, S5 `sync` |
-| **T3 next-cycle kick prediction** | At each wrap, predicted kick positions for the coming cycle against the human kicks, ±50 ms, F (fails < 0.5). The offset search stays until D3 explains the offset | Tempo + phase + pattern jointly |
+| **T3 next-cycle kick prediction (headline)** | At each wrap, predicted kick positions for the coming cycle against the human kicks, ±50 ms, F (fails < 0.5). The offset search stays until D3 explains the offset | Pattern tracking: tempo + phase + pattern jointly |
+| **T3s next-cycle snare prediction (headline)** | The same for snares, once the tracker predicts snare positions (the snare score, `SNARE_DETECTION_RESEARCH_2026_12.md`) | Pattern tracking, snares |
 | **T4 detection** | Windowed precision of the picked onsets, and kick recall | The bias (D2, 4d) |
 
 **How a signal earns a vote (proposed bar; the owner may change it):**
@@ -546,13 +552,24 @@ In order:
   - L6 on both chips;
   - the usual hardware gate and a staging release. The owner promotes.
 
+### Next, pattern first (2026-12-03)
+
+Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings. All reported only or offline until a phase 4 step is approved.
+
+1. **Re-run every study on all complete reviews** (13 since 2026-12-03: trance-infected-vibes and afrobeat-feelgood-groove joined), T3 as the headline.
+2. **D4: where pattern prediction is lost.** Oracle substitution, as D1: give the tracker the human period and phase (from `track_grid`) and score T3 (the pattern-content ceiling with today's evidence); give it the human pattern at its own period and phase (the timing loss). Phase 1 says timing dominates (T3 0.74 with the phase stable, 0.41 without); D4 measures it per track and says where to invest.
+3. **Snares in the pattern.** The snare score (snare stage D, reported only) gives the tracker snare evidence; then a snare section memory beside S3's kicks and T3s. Phase 0: snares repeat as much as kicks.
+4. **Phase stability (4f).** The overshoot after a kick displacement (A7) and the unstable-phase windows are pattern-prediction loss directly.
+5. **The period, judged by T3.** S1 and the kick + snare vote are kept or dropped by what they do to T3, not T1. On dubstep and dnb-energetic the question is whether the held period folds a predictable pattern.
+6. **Section memory that predicts** (S3's bins lose to the fold on 9 of 11 tracks because their evidence is bass events): better kick evidence (the verifier, `ONSET_VERIFIER_DESIGN_2026_12.md`) and 4b's slot-cache seeding.
+
 ### Phase 4: influence, one owner-approved step at a time
 
 Each step sits behind a setting. It must pass L7 on its own target, with no regression on the tempo gate, phase excess, drum F on the reviews, `repS`, `frames_late` or cost.
 
 | Step | Change | Target | Notes |
 |---|---|---|---|
-| **4a** | Generators gate beat-synced effects on **Q** instead of `rhythmStrength` | Beat effects only where T1/T3 pass | Touches no detection. Built behind `beatgatetrust` (off). **On the chips (2026-12-03, §9): small gain on the nRF, a loss on the S3 (Q depends on the mic); stays off** |
+| **4a** | Generators gate beat-synced effects on **Q** instead of `rhythmStrength` | Beat effects only where T1/T3 pass | **Parked (owner, 2026-12-03: LEDs wait).** Built behind `beatgatetrust` (off). On the chips: small gain on the nRF, a loss on the S3 (Q depends on the mic) |
 | **4b** | Slot cache: no confidence boost on recall; recall seeds S3 at `n₀ = 2`; reset on a lock change; save gate on Q | T3 after breakdowns; no self-reinforcement | Fixes the decrease bug |
 | **4c** | S1 controls the period | Flips per minute, T1, T2, T3 | Needs phase 2's flipping and stably-wrong results |
 | **4d** | Pattern bias gated or scaled by Q (and, later, shaped by `p_b`), bounded, a strong onset overrides | T4 precision without recall loss | Moves earlier if D2 shows harm on low-T3 tracks |
@@ -913,7 +930,7 @@ Fire (0.5): Q opens on 228 (nRF) and 141 (S3) of about 2,400 beats, against abou
 - **The beat sits on the kick on the box.** Steady offsets from the human hits are −9 to +20 ms on the tracks the tracker locks; only dubstep and dnb-energetic, the wrong-period tracks, read further off. An earlier version of this section reported 16th-note offsets (techno-deep −115 ms); that was the review leaving out the validation seek (3 s on techno-deep, 3 s mod the 480 ms beat ≈ 120 ms). It was confirmed by timing the nRF directly: its mel stream and phase against the player's DAC start, played from 0 s, put the beat on the kick (+0 ms with the calibrated 55 ms path, R 1.00).
 - **An incident during the run:** the ESP32-S3's USB serial stopped sending for 110 s after a brief host-side read gap (both chips skipped 2–4 stream lines at once). Its firmware kept running (no reset, `streamDropped` 600), and the server's reconnect brought it back. It was the first such alert in the box's log. Follow-up: the S3's USB serial output should recover by itself after a short host stall.
 
-**4a next:** keep `beatgatetrust` off. Before any Q gates the LEDs, make its inputs scale-free (peakiness against the track's own range, as the verifier normalizes) or fit them per platform, and judge on both chips, not only the harness.
+**4a next:** parked with the LEDs (owner, 2026-12-03); `beatgatetrust` stays off. If it returns: Q's inputs must be scale-free (peakiness against the track's own range, as the verifier normalizes) or fitted per platform, judged on both chips.
 
 ### Fixed 2026-12-03: the high-band picker
 
