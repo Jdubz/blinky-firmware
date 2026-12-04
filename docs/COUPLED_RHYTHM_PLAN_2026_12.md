@@ -266,6 +266,7 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
 - **R3 test** (the key one): on every reviewed track, events are byte-identical with `--onset-pattern-bias` at 0 and at 0.3. Any difference means the input is not un-biased.
 - **L3:** the C++ event frames equal the Python reference's on A1–A10 and the 11 tracks.
 - **L5:** kick recall and precision against the human kicks per track. This sets the ceiling for everything built on the events.
+- **Leak test** for the δ fits (kick δ, and the high band's `HIGH_DELTA` in §4.6): on a known event-F table, `phase2_study.fit_delta` gives each track the δ that is best on the *other* tracks, never its own, and "all" (the chip's constant) is the fit on every track. A fit that sees the held-out track fails (`test_phase2_study.py`).
 - **Mutation:** a variant that reads the biased picks must fail the R3 test.
 
 ### 4.5 S1: period supervisor (Davies & Plumbley 2007; Krebs 2015)
@@ -423,7 +424,8 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - bounded to [0, 1].
 - **L5:**
   - leave-one-track-out AUROC of Q, against each component alone;
-  - Q must beat its best component within tracks, or it isn't worth combining.
+  - Q must beat its best component within tracks, or it isn't worth combining;
+  - the leave-one-track-out loop (`trust_study.loto_q`) has a leak test like snare stage A's. On tracks that a monotone map can only learn from themselves, every held-out AUROC is exactly 0.5; a loop that fits on all tracks scores above 0.54 on every track (`test_trust.py`).
 - **L7:**
   - generators gating on Q vs `rhythmStrength`: beat-synced effects drop in windows where T1 or T3 fail, and are kept where they pass;
   - per-track table;
@@ -987,6 +989,7 @@ Fire (0.5): Q opens on 228 (nRF) and 141 (S3) of about 2,400 beats, against abou
 3. **Q's final shape.** Decided by which signals earn a vote, not chosen in advance.
 4. **D1 answered it:** the period decision is the bottleneck, not the kick signal (§9). Phase 2 leads with S1 and S2, and S2 gains a kick-plus-snare-band vote.
 5. **`repS` after phase 3.** It stays an offline label-free consistency metric. `repPred` is the on-chip predictability of un-biased kick events. They share no inputs and are never tuned against each other.
+6. **Signals beyond kicks, snares and bass energy:** researched 2026-12-03 (`PATTERN_RECOGNITION_RESEARCH_2026_12.md`): ranked candidates (a phase filter with the fold as template, a tatum constraint on the period, multi-bar memory and phrase position), the label-only measurements M1–M3 that decide them, and its §7 owner questions.
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
