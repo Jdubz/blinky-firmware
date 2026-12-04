@@ -46,6 +46,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
 import phase2_study as P2  # noqa: E402
+import repetition as REP  # noqa: E402
 
 # The firmware's fold (AudioTracker::updatePlpAnalysis), emulated
 FOLD_MAX_EPOCHS = 12        # MAX_EPOCHS
@@ -54,6 +55,9 @@ FOLD_DECAY = 0.2            # plpDecayRate (recency weight exp(-0.2 k))
 ODF_CONTRAST = 1.25         # odfContrast: the fold reads clamp(bassflux ^ 1.25, 0, 1)
 FPS = C.FPS_SPECTRAL
 MULTIPLES = (0.5, 1.0, 2.0, 4.0)
+POOL_MIN_FIT = 0.95         # plan section 6: tracks whose human grid fits poorly stay out of pooled numbers. The fit is
+                            # track_grid's share of hits within 12 ms of its 16th grid; below 0.95 the grid that
+                            # O-timing and both stand on misplaces 1 hit in 20 or more.
 DOMINANT_MARGIN = 0.05      # a loss "dominates" when its oracle recovers this much more T3 than the other
 
 KICK_VARIANTS = ["today", "refold", "o_timing", "o_pattern", "both", "o_timing_bar", "both_bar"]
@@ -172,9 +176,29 @@ def repetition_predictions(times: np.ndarray, cycles) -> list[np.ndarray]:
     syncopated kick in beat-long cycles, while the tracker's relative reading always predicts its strongest bins: the
     comparison would then be between readings, not contents. A threshold near 0.5 also predicts a bin hit every other
     cycle either in every hit cycle or in none, by which came first, as p oscillates around 0.5.)"""
-    cyc5 = [(c[0], c[1], None, None, c[1] * FPS) for c in cycles]
-    mem = P2.section_memory(cyc5, np.asarray(times, float), P2.S3_T_HALF)
-    return [peak_times(c[0], c[1], normalized(m["p"])) for c, m in zip(cycles, mem)]
+    return [peak_times(c[0], c[1], normalized(p)) for c, p in zip(cycles, section_memory_causal(times, cycles))]
+
+
+def section_memory_causal(times: np.ndarray, cycles) -> list[np.ndarray]:
+    """phase2_study.section_memory without a lock (create, remap on a period change, p before each cycle's update),
+    made causal for overlapping cycles: a cycle whose collection window (repetition.cycle_hits: to half a bin before
+    its end) runs past the next cycle's start isn't learned. The tracker's cycles overlap after a backward phase
+    correction, and learning such a cycle would put hits after the next cycle's start into the next cycle's
+    prediction. Cycles that tile (the human grid's) end half a bin before the next start and are always learned."""
+    times = np.asarray(times, float)
+    rep, out = None, []
+    for i, c in enumerate(cycles):
+        start, period_s = c[0], c[1]
+        if rep is None:
+            rep = REP.Repetition(REP.n_bins(period_s), period_s, P2.S3_T_HALF)
+        elif abs(period_s / rep.cycle_s - 1.0) > 1e-3:
+            rep.remap(period_s)
+        out.append(rep.p().copy())
+        half = period_s / rep.nb / 2
+        if i + 1 < len(cycles) and start + period_s - half > cycles[i + 1][0] + 1e-9:
+            continue   # its window runs past the next cycle's start: not learned
+        rep.step(REP.cycle_hits(times, start, period_s, rep.nb))
+    return out
 
 
 def tracker_predictions(cycles) -> list[np.ndarray]:
@@ -188,10 +212,15 @@ def concat(preds: list[np.ndarray]) -> np.ndarray:
 # --- the study, per track ------------------------------------------------------------------------------------
 
 
-def variants(cyc, ft, oss, kicks, snares, origin, beat_s, starts, search_offset: bool = True) -> dict:
+def variants(cyc, ft, oss, kicks, snares, origin, beat_s, starts, search_offset: bool = True,
+             train_kicks=None, train_snares=None) -> dict:
     """T3 per window for every variant, on the same windows and the tracker's span (the stretch its cycles cover).
-    cyc: tracker cycles (label clock); ft, oss: frame times (label clock) and the OSS. Returns {variant: [T3 per
-    window]} plus "offset_ms" per variant. search_offset False: no T3 offset search (the tests' latency checks)."""
+    cyc: tracker cycles (label clock); ft, oss: frame times (label clock) and the OSS. kicks, snares: the hits scored
+    (after warm-up); train_kicks, train_snares: the hits the human-pattern oracles learn from (the whole history, as
+    the tracker's fold reads the whole buffer; default: the scored hits). Returns {variant: [T3 per window]} plus
+    "offset_ms" per variant. search_offset False: no T3 offset search (the tests' latency checks)."""
+    tk = kicks if train_kicks is None else np.asarray(train_kicks, float)
+    ts = snares if train_snares is None else np.asarray(train_snares, float)
     span = (cyc[0][0], cyc[-1][0] + cyc[-1][1])
     gc = grid_cycles(origin, beat_s, span, multiple_at(cyc, beat_s))
     gc_bar = grid_cycles(origin, beat_s, span, lambda t: 4.0)
@@ -199,15 +228,15 @@ def variants(cyc, ft, oss, kicks, snares, origin, beat_s, starts, search_offset:
         "today": (tracker_predictions(cyc), kicks),
         "refold": (fold_predictions(ft, oss, cyc), kicks),
         "o_timing": (fold_predictions(ft, oss, gc), kicks),
-        "o_pattern": (repetition_predictions(kicks, cyc), kicks),
-        "both": (repetition_predictions(kicks, gc), kicks),
+        "o_pattern": (repetition_predictions(tk, cyc), kicks),
+        "both": (repetition_predictions(tk, gc), kicks),
         "o_timing_bar": (fold_predictions(ft, oss, gc_bar), kicks),
-        "both_bar": (repetition_predictions(kicks, gc_bar), kicks),
+        "both_bar": (repetition_predictions(tk, gc_bar), kicks),
     }
     if len(snares) >= 8:
-        preds["s_o_pattern"] = (repetition_predictions(snares, cyc), snares)
-        preds["s_both"] = (repetition_predictions(snares, gc), snares)
-        preds["s_both_bar"] = (repetition_predictions(snares, gc_bar), snares)
+        preds["s_o_pattern"] = (repetition_predictions(ts, cyc), snares)
+        preds["s_both"] = (repetition_predictions(ts, gc), snares)
+        preds["s_both_bar"] = (repetition_predictions(ts, gc_bar), snares)
     out, offs = {}, {}
     for k, (p, hits) in preds.items():
         out[k], off = C.t3_windows(concat(p), span, hits, starts, search_offset=search_offset)
@@ -248,7 +277,8 @@ def analyze(rows, pats, frames, kicks_all, snares_all, origin, beat_s, end, lag,
     cyc = tracker_cycles(rows, pats, lag)
     ft = frames["t"].astype(float)   # the frame dump's audio clock is the label clock
     oss = np.clip(frames["bassflux"].astype(float) ** ODF_CONTRAST, 0.0, 1.0)
-    t3 = variants(cyc, ft, oss, kicks, snares, origin, beat_s, [w["t0"] for w in wins], search_offset)
+    t3 = variants(cyc, ft, oss, kicks, snares, origin, beat_s, [w["t0"] for w in wins], search_offset,
+                  train_kicks=np.asarray(kicks_all, float), train_snares=np.asarray(snares_all, float))
     # today's T3 must equal the confidence study's (same scorer, predictions and windows): checks this file's
     # cycles and clocks against the validated path on every run
     if not np.allclose(np.array(t3["today"], float), np.array([w["T3"] for w in wins], float), equal_nan=True):
@@ -318,10 +348,16 @@ def f3(v) -> str:
     return "-" if v is None or (isinstance(v, float) and np.isnan(v)) else f"{v:.3f}" if isinstance(v, float) else str(v)
 
 
+def pooled(rows: list[dict], key: str, min_fit: float = POOL_MIN_FIT) -> float | None:
+    """The mean of a per-track number over the tracks whose human grid fits (plan section 6)."""
+    v = [r[key] for r in rows if r.get(key) is not None and r["grid_fit_12ms"] >= min_fit]
+    return float(np.mean(v)) if v else None
+
+
 def report(rows: list[dict]) -> str:
-    def mean(k):
-        v = [r[k] for r in rows if r.get(k) is not None]
-        return float(np.mean(v)) if v else None
+    mean = lambda k: pooled(rows, k)   # noqa: E731
+    mean_all = lambda k: pooled(rows, k, min_fit=-1.0)   # noqa: E731
+    out_of_pool = [r["track"] for r in rows if r["grid_fit_12ms"] < POOL_MIN_FIT]
 
     L = ["## D4: where pattern prediction is lost", "",
          f"{len(rows)} complete reviews. T3 per track, mean over the windows (4 s) that hold a human kick (snares: a "
@@ -337,6 +373,10 @@ def report(rows: list[dict]) -> str:
                  f"{r.get('dominant', '-')} |")
     L.append("| **mean** | | " + " | ".join(f3(mean(k)) for k in ["T1"] + KICK_VARIANTS + ["gain_timing", "gain_pattern"])
              + " | |")
+    L.append("| mean, all tracks | | " + " | ".join(f3(mean_all(k)) for k in ["T1"] + KICK_VARIANTS
+                                                   + ["gain_timing", "gain_pattern"]) + " | |")
+    L += ["", f"Pooled means and counts leave out tracks whose human grid fits below {POOL_MIN_FIT} (plan section 6): "
+          + (", ".join(out_of_pool) if out_of_pool else "none") + "."]
     L += ["", "### Snares (T3s): the human snare pattern at the tracker's cycles and at the human grid", "",
           "Today's tracker predicts no snares: there is no today or O-timing column.", "",
           "| track | O-pattern | both | both bar |", "|---|---|---|---|"]
@@ -350,7 +390,8 @@ def report(rows: list[dict]) -> str:
         ms, o = r["multiple_share"], r["offset_ms"]
         L.append(f"| {r['track']} | " + " | ".join(f3(ms[f'{m:g}']) for m in MULTIPLES) + " | "
                  + " | ".join(str(o.get(k, '-')) for k in ("today", "refold", "o_timing", "o_pattern", "both")) + " |")
-    counts = {d: sum(r.get("dominant") == d for r in rows) for d in ("timing", "pattern", "mixed", "neither")}
+    counts = {d: sum(r.get("dominant") == d for r in rows if r["grid_fit_12ms"] >= POOL_MIN_FIT)
+              for d in ("timing", "pattern", "mixed", "neither")}
     L += ["", "Dominant loss (the oracle that recovers more T3 from today, by more than "
           f"{DOMINANT_MARGIN}): " + ", ".join(f"{k} {v}" for k, v in counts.items()) + "."]
     return "\n".join(L)

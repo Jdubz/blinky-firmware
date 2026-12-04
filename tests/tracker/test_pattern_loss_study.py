@@ -230,6 +230,65 @@ def test_windows_are_those_holding_kicks():
     assert np.nanmean(t3["today"]) < s["today"] - 0.1   # all windows, the breakdown's zeros included
 
 
+def overlapping_cycles(seed=1):
+    """Fixed 0.5 s cycles whose starts wander +-0.1 s: neighbours overlap after a backward step, as the tracker's
+    do after a phase correction."""
+    rng = np.random.default_rng(seed)
+    st = np.sort(np.arange(int(DUR / BEAT)) * BEAT + rng.uniform(-0.1, 0.1, int(DUR / BEAT)))
+    return [(float(x), BEAT) for x in st]
+
+
+def check_causal(memory) -> bool:
+    """Each cycle's pattern is the same whether or not the hits from its start on exist."""
+    rng = np.random.default_rng(1)
+    hits = np.sort(rng.uniform(0, DUR, 150))
+    cyc = overlapping_cycles()
+    full = memory(hits, cyc)
+    return all(np.allclose(full[j], memory(hits[hits < cyc[j][0]], cyc)[j]) for j in range(1, len(cyc)))
+
+
+def leaky_memory(times, cyc):
+    """phase2_study.section_memory as is: it learns a cycle that overlaps the next one."""
+    cyc5 = [(c[0], c[1], None, None, c[1] * FPS) for c in cyc]
+    return [m["p"] for m in P2.section_memory(cyc5, np.asarray(times, float), P2.S3_T_HALF)]
+
+
+def test_human_pattern_uses_only_the_past_on_overlapping_cycles():
+    assert check_causal(D.section_memory_causal)
+
+
+def test_mutant_learning_overlapping_cycles_leaks():
+    assert not check_causal(leaky_memory)
+
+
+def test_fold_uses_only_the_past_on_overlapping_cycles():
+    rng = np.random.default_rng(2)
+    ft, oss = frames_at(np.sort(rng.uniform(0, DUR, 150)))
+    for start, per in overlapping_cycles()[20::7]:
+        cut = np.where(ft < start, oss, 0.0)
+        a, b = D.fold_pattern(ft, oss, start, per), D.fold_pattern(ft, cut, start, per)
+        assert a is not None and np.allclose(a, b)
+
+
+def test_human_pattern_learns_from_the_warm_up():
+    """The oracles learn from the whole label history (as the fold reads the whole buffer), and only the scored hits
+    start after warm-up: the first scored bar is already predicted."""
+    k = bar_hits(S.BREAKBEAT["K"], BEAT)
+    ft, oss = frames_at(k)
+    st = C.window_starts(ft, DUR)
+    ks = k[k >= C.WARMUP_S]
+    full = D.variants(cycles(BEAT, mult=4), ft, oss, ks, np.zeros(0), 0.0, BEAT, st, train_kicks=k)
+    late = D.variants(cycles(BEAT, mult=4), ft, oss, ks, np.zeros(0), 0.0, BEAT, st)   # mutant: warm-up unseen
+    assert full["both_bar"][0] == pytest.approx(1.0) and late["both_bar"][0] < 0.8
+
+
+def test_pooled_means_leave_out_poor_grids():
+    rows = [{"track": "a", "grid_fit_12ms": 1.0, "today": 0.8}, {"track": "b", "grid_fit_12ms": 0.99, "today": 0.6},
+            {"track": "c", "grid_fit_12ms": 0.80, "today": 0.0}]
+    assert D.pooled(rows, "today") == pytest.approx(0.7)
+    assert D.pooled(rows, "today", min_fit=-1) == pytest.approx(1.4 / 3)
+
+
 def test_no_snare_variants_without_snares():
     k = np.arange(0.0, DUR, BEAT)
     ft, oss = frames_at(k)
