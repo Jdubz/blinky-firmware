@@ -274,9 +274,8 @@ def test_repetition_remembers_through_a_breakdown(tmp_path_factory):
 
 def test_repetition_drops_at_a_section_change_then_recovers(tmp_path_factory):
     """A4: repPred drops below 0 at the change to breakbeat, then recovers above 0 (better than the hit rate), but
-    not to A1's level: the locked cycle is a beat (the tracker's period range ends at 80 frames, below a bar at any
-    tempo over 94 BPM), and on a beat cycle a one-bar breakbeat (kicks on steps 0, 6, 10) is four different beats.
-    S3 can't learn a bar-long pattern on a beat-long cycle (CI 2026-12-04: about 0.1-0.2 over the last 10 s)."""
+    not to A1's level (about 0.1-0.2 over the last 10 s, CI 2026-12-04). A one-bar breakbeat (kicks on steps 0, 6, 10)
+    repeats only on a bar-long cycle; which cycle the tracker holds here is not checked by this test."""
     truth, _, _, _, _, sig = outputs("A4", tmp_path_factory)
     ch = truth.sections[0]
     assert min(reps(sig, ch, ch + 4)) < 0.0
