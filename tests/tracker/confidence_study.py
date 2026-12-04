@@ -34,7 +34,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from drum_errors_study import drum_hits, edges, match, reviewed  # noqa: E402
+from drum_errors_study import drum_hits, edges, reviewed  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
 from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels, score_drums  # noqa: E402
 
@@ -71,8 +71,8 @@ def peaks(pat: np.ndarray) -> np.ndarray:
     return np.flatnonzero((pat >= left) & (pat > right) & (pat >= PEAK_MIN))
 
 
-def pairs(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[float, float]]:
-    """One-to-one matches, closest first, as (ref time, est time). `est` must be sorted."""
+def pair_index(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[int, int]]:
+    """One-to-one matches within tol, closest first, as (ref index, est index). `est` must be sorted."""
     cand = sorted((abs(r - est[j]), i, j) for i, r in enumerate(ref)
                   for j in range(np.searchsorted(est, r - tol), np.searchsorted(est, r + tol, side="right")))
     ur, ue, out = set(), set(), []
@@ -80,8 +80,13 @@ def pairs(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[float, flo
         if i not in ur and j not in ue:
             ur.add(i)
             ue.add(j)
-            out.append((float(ref[i]), float(est[j])))
+            out.append((i, j))
     return out
+
+
+def pairs(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[float, float]]:
+    """One-to-one matches, closest first, as (ref time, est time). `est` must be sorted."""
+    return [(float(ref[i]), float(est[j])) for i, j in pair_index(ref, est, tol)]
 
 
 def lock(ph: np.ndarray) -> float:
@@ -96,23 +101,32 @@ def auroc(score: np.ndarray, ok: np.ndarray) -> float:
     npos, nneg = int(y.sum()), int((~y).sum())
     if npos == 0 or nneg == 0:
         return float("nan")
-    order = np.argsort(s, kind="mergesort")
-    ranks = np.empty(len(s))
-    ranks[order] = np.arange(1, len(s) + 1)
-    for v in np.unique(s):  # average ties
-        m = s == v
-        ranks[m] = ranks[m].mean()
+    ranks = avg_ranks(s)
     return float((ranks[y].sum() - npos * (npos + 1) / 2) / (npos * nneg))
 
 
+def avg_ranks(x: np.ndarray) -> np.ndarray:
+    """Ranks 1..n, ties given the mean of the ranks they span (the convention Spearman's rho and the Mann-Whitney
+    AUROC both need)."""
+    x = np.asarray(x, float)
+    order = np.argsort(x, kind="mergesort")
+    ranks = np.empty(len(x))
+    ranks[order] = np.arange(1, len(x) + 1)
+    for v in np.unique(x):
+        m = x == v
+        ranks[m] = ranks[m].mean()
+    return ranks
+
+
 def spearman(a: np.ndarray, b: np.ndarray) -> float:
+    """Spearman's rho: Pearson's correlation of the tie-averaged ranks. (Until 2026-12-04 ties got arbitrary
+    distinct ranks, argsort of argsort, which biases rho on tied data such as 0/1 signals and F values.)"""
     a, b = np.asarray(a, float), np.asarray(b, float)
     good = ~(np.isnan(a) | np.isnan(b))
     a, b = a[good], b[good]
     if len(a) < 5 or np.ptp(a) == 0 or np.ptp(b) == 0:
         return float("nan")
-    ra, rb = np.argsort(np.argsort(a)), np.argsort(np.argsort(b))
-    return float(np.corrcoef(ra, rb)[0, 1])
+    return float(np.corrcoef(avg_ranks(a), avg_ranks(b))[0, 1])
 
 
 def low_quartile_ratio(score: np.ndarray, ok: np.ndarray) -> float:
@@ -233,6 +247,15 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
 
     starts = window_starts(tl, end - lag)
     t3, offset = t3_windows(pred_h - lag, span, kicks, starts, search_offset=bool(cycles) and search_offset)
+
+    # T4 likewise: detections matched to the human hits once over the track; each pair is counted in its hit's
+    # window, each unmatched detection or hit in its own (per-window matching made a pair straddling an edge a miss
+    # in one window and a false hit in the next).
+    det = np.sort(np.asarray(det, float))
+    det_t, det_m, hit_m = det.copy(), np.zeros(len(det), bool), np.zeros(len(hits), bool)
+    for i, j in pair_index(hits, det, DRUM_TOL_SEC):
+        det_t[j], det_m[j], hit_m[i] = hits[i], True, True
+
     rng = np.random.default_rng(1)
     wins = []
     for w0, t3w in zip(starts, t3):
@@ -252,13 +275,12 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
         else:
             rec["T2"] = float("nan")
         rec["T3"] = t3w
-        dw = det[(det >= w0) & (det < w1)]
+        dw = (det_t >= w0) & (det_t < w1)
         hw = (hits >= w0) & (hits < w1)
-        if len(dw) and hw.any():
-            hm, dm = match(hits[hw], dw, DRUM_TOL_SEC)
-            rec["T4_precision"] = float(dm.mean())
-            kk = is_kick[hw]
-            rec["T4_kick_recall"] = float(hm[kk].mean()) if kk.any() else float("nan")
+        if dw.any() and hw.any():
+            rec["T4_precision"] = float(det_m[dw].mean())
+            kk = hw & is_kick
+            rec["T4_kick_recall"] = float(hit_m[kk].mean()) if kk.any() else float("nan")
         else:
             rec["T4_precision"] = rec["T4_kick_recall"] = float("nan")
         for s, v in sig_rows.items():
@@ -268,6 +290,25 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
         rec["peakiness"] = float(np.nanmean(pat_peaky[pm])) if pm.any() else float("nan")
         wins.append(rec)
     return wins, offset, len(cycles)
+
+
+def detection_lag(det_h: np.ndarray, labels, end: float) -> float:
+    """The onset detector's lag (s; harness clock = label clock + lag): blinky_scoring's lag search (score_drums)
+    of the detections (harness clock) against the human kicks + snares after warm-up."""
+    sc = score_drums(list(zip(det_h, np.ones(len(det_h)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
+    return (sc.lag_ms or 0.0) / 1000.0
+
+
+def score_track(rows: np.ndarray, pats: list, det_h: np.ndarray, labels, beat_s: float, end: float,
+                search_offset: bool = True) -> tuple[list[dict], float, int, float]:
+    """One track on one clock: the lag searched from the detections, then the detections (det_h - lag), the rows
+    and the cycles (score_windows) all moved onto the label clock by it. Returns (windows, T3 offset s, cycles,
+    lag s)."""
+    lag = detection_lag(det_h, labels, end)
+    kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
+    snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
+    wins, offset, ncycles = score_windows(rows, pats, kicks, snares, det_h - lag, lag, beat_s, end, search_offset)
+    return wins, offset, ncycles, lag
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
@@ -281,19 +322,14 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     t = rows["t_ms"] / 1000.0
     end = float(t[-1])
     det, _ = edges(rows)
-    sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
-    lag = (sc.lag_ms or 0.0) / 1000.0  # harness clock = label clock + lag
-    det = det - lag
-    kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
-    snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-    wins, offset, ncycles = score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end)
+    wins, offset, ncycles, lag = score_track(rows, pats, det, labels, g["beat_s"], end)
 
     def mean(k):
         v = np.array([w[k] for w in wins], float)
         return round(float(np.nanmean(v)), 3) if np.isfinite(v).any() else None
 
-    return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], "lag_ms": sc.lag_ms,
+    return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], "lag_ms": round(lag * 1000, 1),
             "t3_offset_ms": round(offset * 1000, 1), "cycles": ncycles, "windows": wins,
             "T1": mean("T1"), "T2": mean("T2"), "T3": mean("T3"),
             "T4_precision": mean("T4_precision"), "T4_kick_recall": mean("T4_kick_recall")}

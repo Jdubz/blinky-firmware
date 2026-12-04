@@ -61,3 +61,62 @@ def test_compressed_lookup_is_monotone_and_close_to_the_fit():
     err = np.abs(np.array([T.lut(xs, ys, g) for g in grid]) - T.pav_predict(m, grid))
     assert np.median(err) < 0.1
     assert math.isnan(T.lut(xs, ys, float("nan")))
+
+
+# --- leave one track out (trust_study.loto_q): no leak --------------------------------------------------------------
+
+
+def private_q_tracks(k=4, n=80):
+    """Track j's component values occupy their own range [j, j + 1); within it, the upper half succeeds more often
+    (rates rising track to track, so one monotone map fits all tracks). Fitted on the other tracks only, the map is
+    flat over track j's range (pav_predict is a step, and no block ends inside it), so its within-track AUROC is
+    exactly 0.5. Fitted with track j included, it ranks track j's upper half first: a leak shows."""
+    tracks = {}
+    for j in range(k):
+        x = j + (np.arange(n) + 0.5) / n
+        lo, hi = 0.1 + 0.2 * j, 0.2 + 0.2 * j
+        rate = np.where(np.arange(n) < n // 2, lo, hi)
+        ok = (np.arange(n) % 10) < np.round(rate * 10)            # deterministic, the half's rate in each 10
+        tracks[f"t{j}"] = [{"peakiness": float(v), "fw_peakiness": float(v), "rep_pred": float(v),
+                            "T3": 1.0 if y else 0.0} for v, y in zip(x, ok)]
+    return tracks
+
+
+def leaky_loto_q(tracks):
+    """The mutant: the maps fitted on every track, the held-out one included."""
+    import trust_study as TS
+    allw = [w for ws in tracks.values() for w in ws]
+    for ws in tracks.values():
+        TS.add_q(allw, ws)
+
+
+def within_track_aurocs(tracks, key):
+    import confidence_study as C
+    return [C.auroc(np.array([w[key] for w in ws]), np.array([w["T3"] >= 0.5 for w in ws])) for ws in tracks.values()]
+
+
+@pytest.mark.parametrize("impl,must_pass", [("loto_q", True), ("leaky", False)])
+def test_trust_study_loto_shows_no_leak(impl, must_pass):
+    """Plan 4.11 L5's leave-one-track-out (Q 0.87 in section 9) can't see the held-out track: every component and Q's
+    held-out AUROC is 0.5 on tracks a map can only learn from themselves. Modelled on snare stage A's
+    test_held_out_scores_show_no_leak."""
+    import trust_study as TS
+    tracks = private_q_tracks()
+    (TS.loto_q if impl == "loto_q" else leaky_loto_q)(tracks)
+    for key in ("peak_wrap", "peak_fw", "rep", "Q_min", "Q_prod"):
+        a = within_track_aurocs(tracks, key)
+        if must_pass:
+            assert max(abs(x - 0.5) for x in a) < 1e-9, (key, a)
+        else:
+            assert min(a) > 0.54, (key, a)                              # every track's own half learned
+
+
+def test_trust_study_loto_trains_on_the_other_tracks_only(monkeypatch):
+    import trust_study as TS
+    tracks = private_q_tracks()
+    seen = []
+    real = TS.add_q
+    monkeypatch.setattr(TS, "add_q", lambda train, test: (seen.append((len(train), id(test))), real(train, test))[1])
+    TS.loto_q(tracks)
+    assert [s[0] for s in seen] == [3 * 80] * 4
+    assert [s[1] for s in seen] == [id(ws) for ws in tracks.values()]

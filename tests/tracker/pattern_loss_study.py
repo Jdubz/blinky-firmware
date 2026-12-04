@@ -258,12 +258,10 @@ def variants(cyc, ft, oss, kicks, snares, origin, beat_s, starts, search_offset:
 
 
 def detection_lag(rows: np.ndarray, labels, end: float) -> tuple[float, np.ndarray]:
-    """The run's detection lag (s; harness clock = label clock + lag) and the picked onsets on the label clock, as
-    confidence_study.study_track measures them (score_drums against the labels after warm-up). labels: DrumLabels."""
-    from blinky_scoring.drum_scoring import score_drums
+    """The run's detection lag (s; harness clock = label clock + lag) and the picked onsets on the label clock:
+    confidence_study.detection_lag, the lag search its score_track uses. labels: DrumLabels."""
     det, _ = C.edges(rows)
-    sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(C.WARMUP_S, end), end - C.WARMUP_S)
-    lag = (sc.lag_ms or 0.0) / 1000.0
+    lag = C.detection_lag(det, labels, end)
     return lag, det - lag
 
 

@@ -464,8 +464,8 @@ jobs:
     - name: Repetition tracker reference tests (coupled-rhythm plan S3)
       run: python -m pytest -q tests/tracker/test_repetition.py
 
-    - name: Confidence-study scorer validation (coupled-rhythm plan 4.0)
-      run: python -m pytest -q tests/tracker/test_confidence_study.py
+    - name: Confidence-study scorer validation and D1/D2 L0 (coupled-rhythm plan 4.0-4.2)
+      run: python -m pytest -q tests/tracker/test_confidence_study.py tests/tracker/test_diagnostics_study.py
 
     - name: Synthetic audio fixture tests (coupled-rhythm plan 3.2)
       run: python -m pytest -q tests/tracker/test_synth.py
@@ -554,7 +554,7 @@ jobs:
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_onset_stft.py
 
     - name: Coupled-rhythm harness hooks and diagnostics on synthetic audio (plan 3.1, 4.1-4.3)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_harness.py tests/tracker/test_phase2_harness.py
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_harness.py tests/tracker/test_phase2_harness.py tests/tracker/test_synth_scenarios_harness.py
 
     - name: Snare stage A on synthetic snares (harness, pattern bias off)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_a.py -k synthetic
