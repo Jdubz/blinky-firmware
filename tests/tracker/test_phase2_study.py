@@ -164,6 +164,32 @@ def test_run_signals_ignores_decisions_without_events():
     assert all(RR.same_family(d["L"], BEAT_F) for d in sig["dec"] if d["t"] > 6.0)
 
 
+def test_agreement_is_undefined_without_events():
+    """S2 needs music too (plan 4.6 L2, A9): with no kick events in the last 2 s, agree is nan even though the ACF
+    source still votes above the floor and the decision is valid (room noise does both)."""
+    kicks = np.concatenate([beat_kicks(0.0, 20.0), beat_kicks(30.0, 40.0)])
+    sig = P.run_signals(*synthetic_outputs(kicks, lambda t: BEAT_F, src_r=0.5))
+    silent = [d for d in sig["dec"] if 22.5 < d["t"] < 29.5]
+    music = [d for d in sig["dec"] if 12.0 < d["t"] < 19.5]
+    assert silent and all(d["votes"][0] == BEAT_F and d["g"] for d in silent)
+    assert all(np.isnan(d["agree"]) and np.isnan(d["agree_lock"]) for d in silent)
+    assert all(d["agree"] == 1.0 for d in music)
+
+
+def test_mutant_agreement_without_the_music_gate_fails(monkeypatch):
+    """The reference before 2026-12-04: agree from whatever votes clear the floor."""
+    real = P.run_signals
+
+    def ungated(*a, **k):
+        out = real(*a, **k)
+        for d in out["dec"]:
+            d["agree"], d["agree_lock"] = RR.agreement(d["g"], d["votes"]), RR.agreement(d["L"], d["votes"])
+        return out
+    monkeypatch.setattr(P, "run_signals", ungated)
+    with pytest.raises(AssertionError):
+        test_agreement_is_undefined_without_events()
+
+
 def test_mutant_without_the_evidence_gate_fails(monkeypatch):
     real = RR.Supervisor.decide
     monkeypatch.setattr(RR.Supervisor, "decide", lambda self, t, g, reopen=False, vote=None, evidence=True:

@@ -211,9 +211,12 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         reopen = events_now and len(recent) == REOPEN_CYCLES and max(recent) < 0.0
         L = sup.decide(t, g, reopen=reopen, evidence=events_now)
         # S2 against the period in force: today's decision g (the lock L once S1 controls the period, 4c);
-        # both are reported so the phase 3 port can match either.
-        dec.append({"t": t, "g": g, "L": L, "agree": RR.agreement(g, votes), "agree_lock": RR.agreement(L, votes),
-                    "agree_kick_only": RR.agreement(g, votes_k),
+        # both are reported so the phase 3 port can match either. Like S1's decisions, agreement needs music: without
+        # kick events in the last 2 s it is undefined (nan). On room noise the ACF sources still find "periodicity"
+        # above the 0.05 floor and the decision stays valid, so agree read 0-0.7 on A9 until 2026-12-04 (plan 4.6 L2).
+        agree = lambda period, v: RR.agreement(period, v) if events_now else float("nan")  # noqa: E731
+        dec.append({"t": t, "g": g, "L": L, "agree": agree(g, votes), "agree_lock": agree(L, votes),
+                    "agree_kick_only": agree(g, votes_k), "reopen": reopen, "events": events_now,
                     "lock_support": sup.lock_support(), "votes": votes})
     dec_t = np.array([d["t"] for d in dec])
     def lock_of(t):  # noqa: E306

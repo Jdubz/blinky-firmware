@@ -306,9 +306,9 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - swing at 60%: four-on-the-floor plus a swung kick on the "and" of 4 keeps the beat as its mode. Swung 8ths alone have no beat-long interval: the mode is one of the two swing intervals (0.6 or 0.4 beat), out of the beat's family, so the vote counts as a disagreement.
 - **L2:**
   - A1: `agree` = 1 after lock;
-  - A9: no votes with evidence, `agree` undefined, reported as such (not 0, not 1).
+  - A9: `agree` undefined, reported as such (not 0, not 1). Like S1's decisions, agreement needs music: with no kick events in the last 2 s it is nan. On room noise the ACF sources still clear the 0.05 floor and the decision stays valid, so the reference read 0–0.7 on A9 until this test (fixed 2026-12-04 in `phase2_study.run_signals`). The chip's `agree` needs the same gate (a port step, not done).
 - **L3:** per-source best lags and `agree` identical to the reference on the 11 tracks.
-- **Mutation:** counting ×2 as disagreement fails the family test (`FAMILY` = (1,)).
+- **Mutation:** counting ×2 as disagreement fails the family test (`FAMILY` = (1,)); agreement without the music gate fails the no-events test.
 - **L5:** AUROC and per-track signs for T1. Expectation from Holzapfel: low agreement predicts failure better than high agreement predicts success, so the low-quartile ratio is the headline.
 ### 4.7 S3: kick repetition tracker as section memory (owner's idea; IDyOM STM)
 
@@ -337,9 +337,9 @@ Phase 1's numbers came from a scorer that has no tests yet. Until it does, they 
   - fills: one different bar in 8 lowers `repPred` for that bar only, with no reset.
 - **L1 regression:** phase 0 re-run on the labels with the revised design (the count ceiling) reproduces the no-forgetting run without the ceiling within 0.01 per class, the cross-check that "build up" ≈ "no forgetting" on this music. It needs corpus main. At one count per bar the ceiling is reached only after 200 bars, so on the reviews the two are nearly identical, while a ceiling of 20 (the must-fail case) is not (kick 0.711 vs 0.758). §9's phase 0 column itself predates the cycle-edge fix and is provisional.
 - **L2:**
-  - A1: `repPred` ≥ 0.9 on every scored cycle after 8 bars;
+  - A1: `repPred` ≥ 0.9 on every scored cycle after 8 bars of learning (from 16 s; with no forgetting it rises, 0.898 at 15.0 s);
   - A3: `repPred` back above 0.8 within 2 bars of the drums returning (memory kept);
-  - A4: `repPred` drops below 0 at the change, then recovers (mean ≥ 0.5 over the last 10 s);
+  - A4: `repPred` drops below 0 at the change, then recovers above 0 (better than the hit rate) but not to A1's level, about 0.1–0.2. **A finding for pattern tracking:** the locked cycle is a beat, since the tracker's period range ends at 80 frames, below a bar at any tempo over 94 BPM. On a beat cycle a one-bar breakbeat (kicks on steps 0, 6, 10) is four different beats, so S3 can't learn a bar-long pattern;
   - A5: no reset and no novelty at fills;
   - A10: `repPred` stays above 0.5 (every scored cycle after 8 bars) with 20% drops.
 - **L3:** counts, `repPred` and `repN` identical to the reference (it mirrors the Q8 quantization) on A1–A10 and the 11 tracks' event streams.
