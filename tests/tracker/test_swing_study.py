@@ -176,9 +176,41 @@ def test_heavy_triplet_swing_is_ambiguous_and_keeps_track_grids_grid():
 
 
 def test_swing_grid_keeps_a_straight_grid():
-    """Straight hits at the true tempo: neither alternative fits the 8ths better, the grid is kept as given."""
-    t = sixteenths()
-    assert M.swing_grid(t, BEAT, 0.0) == (BEAT, 0.0, "track_grid")
+    """Straight hits at the true tempo: neither alternative fits the beats better, the tempo is kept, the origin on
+    the beat."""
+    beat, origin, which = M.swing_grid(sixteenths(), BEAT, 0.0)
+    assert which == "track_grid" and beat == BEAT and origin == pytest.approx(0.0, abs=1e-9)
+
+
+def test_an_incumbent_origin_off_the_beat_keeps_its_tempo_and_moves_to_the_beat():
+    """track_grid's origin one 16th off the beat (on its 16th grid, as track_grid gives it): scored at that origin the
+    true tempo would look worse than a wrong one. Every candidate is scored at its searched origin, so the true tempo
+    stays, the origin moves back to the beat (3 16ths after the given origin, the next beat's), and the swing reads
+    right."""
+    k, s = groove(0.030)
+    t = np.concatenate([k, s])
+    beat, origin, which = M.swing_grid(t, BEAT, 0.25 + STEP)
+    assert which == "track_grid" and beat == BEAT
+    ph = ((origin - 0.25) / BEAT) % 1
+    assert min(ph, 1 - ph) * BEAT < 0.001
+    assert M.shift_16ths(origin, 0.25 + STEP, BEAT) == 3
+    assert M.swing(t, beat, origin)["diff_ms"] == pytest.approx(30.0, abs=1.0)
+
+
+def test_mutant_incumbent_scored_at_its_given_origin_fails(monkeypatch):
+    """The bug the review of #279 found: the incumbent scored at track_grid's origin while the alternatives get the
+    search. With the origin a 16th off the beat, a wrong tempo wins."""
+    orig = M.beat_origin
+    calls = {"n": 0}
+
+    def first_call_keeps_the_given_origin(t, beat_s):
+        calls["n"] += 1
+        return 0.25 + STEP if calls["n"] == 1 else orig(t, beat_s)
+    monkeypatch.setattr(M, "beat_origin", first_call_keeps_the_given_origin)
+    k, s = groove(0.030)
+    t = np.concatenate([k, s])
+    beat, _, which = M.swing_grid(t, BEAT, 0.25 + STEP)
+    assert which != "track_grid" or beat != BEAT
 
 
 def test_mutant_without_the_swing_check_fails(monkeypatch):

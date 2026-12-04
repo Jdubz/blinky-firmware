@@ -16,7 +16,10 @@ The grid's tempo is checked against swing first (swing_grid). track_grid fits a 
 off-16ths sit near a 16th-triplet grid: on a synthetic groove with two off-16ths in seven hits 30 ms late, it chose 3/2
 the tempo (192 for 128 BPM) with a perfect fit, and the swing vanished from the offsets. Swing never moves the beats,
 where EDM's kicks and snares sit, so the tempo is kept from track_grid unless 2/3 or 3/2 of it puts clearly more hits
-(BEAT_MARGIN) within 12 ms of its beat grid; then that tempo is used, its origin from the straight hits (beat_origin).
+(BEAT_MARGIN) within 12 ms of its beat grid, each tempo at the origin beat_origin finds for it (the straight hits'
+16th phase, then the 16th of the beat holding the most hits); the winner's origin is used. The table gives how many
+16ths that origin sits from track_grid's: an odd shift means track_grid's origin wasn't on a beat and its off-16ths
+were the on-16ths.
 (An 8th grid doesn't settle it: with heavy triplet swing the 3/2 tempo's 8ths are the swung positions. With every
 beat's last 16th swung to the triplet the beats can't settle it either: the hits fit both tempos' beats equally, the
 tie keeps track_grid's, and M2 reads no swing there; test_swing_study shows the case.)
@@ -64,7 +67,7 @@ def beat_fit(t: np.ndarray, beat_s: float, origin: float) -> float:
 
 
 def beat_origin(t: np.ndarray, beat_s: float) -> float:
-    """An origin for a tempo track_grid didn't fit: the 16th-grid phase (1 ms steps over one 16th) that puts the most
+    """The grid's origin at a tempo: the 16th-grid phase (1 ms steps over one 16th) that puts the most
     hits within BEAT_TOL_S, moved by their median residual (swung off-16ths, off that grid, don't pull it), then the one
     of its four 16ths that puts the most hits on the beat (ties to the first)."""
     step = beat_s / 4
@@ -79,9 +82,14 @@ def beat_origin(t: np.ndarray, beat_s: float) -> float:
 
 
 def swing_grid(t: np.ndarray, beat_s: float, origin: float) -> tuple[float, float, str]:
-    """(beat_s, origin, which): track_grid's grid, or 2/3 or 3/2 of its tempo when that fits clearly more hits to a
-    beat grid (see the module docstring)."""
-    best = (beat_fit(t, beat_s, origin), beat_s, origin, "track_grid")
+    """(beat_s, origin, which): track_grid's tempo, or 2/3 or 3/2 of it when that fits clearly more hits to a beat grid
+    (see the module docstring). Every candidate, track_grid's own included, is scored at the origin beat_origin finds
+    for it: track_grid's origin is on its 16th grid but not always on the beat phase holding the most hits (on
+    reviewed tracks it held a quarter of the hits where the best phase held 0.56-0.79), and scoring the incumbent at
+    it while the alternatives get the search swapped correct tempos for wrong ones (review of #279). `origin` is
+    unused for the choice; the shift from it is reported (study_track)."""
+    o0 = beat_origin(t, beat_s)
+    best = (beat_fit(t, beat_s, o0), beat_s, o0, "track_grid")
     for f, name in ((1.5, "x2/3 tempo"), (2 / 3, "x3/2 tempo")):
         b = beat_s * f
         o = beat_origin(t, b)
@@ -89,6 +97,12 @@ def swing_grid(t: np.ndarray, beat_s: float, origin: float) -> tuple[float, floa
         if share > best[0] + BEAT_MARGIN:
             best = (share, b, o, name)
     return best[1], best[2], best[3]
+
+
+def shift_16ths(origin: float, ref: float, beat_s: float) -> int:
+    """How many 16ths (0-3) the origin sits after ref's beat phase: odd means the two grids disagree on which 16ths
+    are off-16ths."""
+    return int(np.floor((origin - ref) / (beat_s / 4) + 0.5)) % 4
 
 
 def assign(t: np.ndarray, origin: float, step: float) -> np.ndarray:
@@ -144,7 +158,9 @@ def study_track(stem: str) -> dict:
     hits = np.concatenate([kicks, snares])
     beat_s, origin, which = swing_grid(hits, g["beat_s"], g["origin_s"])
     manifest = json.loads((CORPUS / "track_manifest.json").read_text()).get(stem, {})
+    shift = shift_16ths(origin, g["origin_s"], beat_s) if which == "track_grid" else None
     return {"track": stem, "bpm": round(60.0 / beat_s, 2), "track_grid_bpm": g["bpm"], "grid": which,
+            "origin_shift_16ths": shift,
             "manifest_bpm": manifest.get("groundTruthBpm"),
             "grid_fit_12ms": g["fit_within_12ms"], "sixteenth_ms": round(beat_s / 4 * 1000, 1),
             **swing(hits, beat_s, origin)}
@@ -160,14 +176,16 @@ def report(rows: list[dict]) -> str:
          "Offsets in ms (+ late). Every track is reported, whatever its grid fit.", "",
          "The manifest's tempo (groundTruthBpm, from the consensus onsets) is printed beside the grid's: a ratio of "
          "3/2 or 2/3 would be the triplet lock swing_grid looks for (and can't settle under heavy triplet swing).", "",
-         "| track | BPM (grid) | manifest BPM | 16th (ms) | grid fit | off-16th hits | off median | off IQR | "
+         "| track | BPM (grid) | manifest BPM | origin shift (16ths) | 16th (ms) | grid fit | off-16th hits | off median | off IQR | "
          "on-16th hits | on median | "
          "on IQR | off - on | origin flagged | median at 16th 0 / 1 / 2 / 3 of the beat |",
-         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+         "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         grid = ("" if r.get("grid", "track_grid") == "track_grid"
                 else f" ({r['grid']}; track_grid {r['track_grid_bpm']:.1f})")
-        L.append(f"| {r['track']} | {r['bpm']:.1f}{grid} | {f1(r.get('manifest_bpm'))} | {r['sixteenth_ms']} | "
+        sh = r.get("origin_shift_16ths")
+        L.append(f"| {r['track']} | {r['bpm']:.1f}{grid} | {f1(r.get('manifest_bpm'))} | {'-' if sh is None else sh} | "
+                 f"{r['sixteenth_ms']} | "
                  f"{r['grid_fit_12ms']:.2f} | {r['off_hits']} | "
                  f"{f1(r['off_median_ms'])} | {f1(r['off_iqr_ms'])} | {r['on_hits']} | {f1(r['on_median_ms'])} | "
                  f"{f1(r['on_iqr_ms'])} | {f1(r['diff_ms'])} | {'yes' if r['origin_flag'] else 'no'} | "
