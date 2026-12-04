@@ -1,0 +1,283 @@
+"""Known-answer tests of the Python mirror of RhythmSignals.h (rhythm_signals_ref.py), no harness: the same cases as the
+C++ units (tests/unit/test_rhythm_signals.cpp) for the 2026-12-04 parity fixes (docs/COUPLED_RHYTHM_PLAN_2026_12.md
+4.5-4.7), each with a wrong variant that must fail (plan 3.3). The mirror is single precision in the firmware's order,
+so these pin the boundaries as the chip computes them; L3 parity (test_rhythm_signals_parity.py) then holds the C++
+to the mirror on the harness traces.
+"""
+
+import numpy as np
+import pytest
+
+import rhythm_signals_ref as M
+
+F = M.F
+
+
+def frame(r, f, kick=False):
+    r.on_frame(f, 1.0 if kick else 0.0, 0.0, 20.0 if kick else 0.0)
+
+
+# --- families and shares in single precision ---------------------------------------------------------------------
+
+
+def check_float_families(same_family):
+    assert same_family(F(25), F(26)) and not same_family(F(25), F(26.001))
+    assert same_family(F(25), F(52)) and same_family(F(25), F(48)) and not same_family(F(25), F(52.01))
+    assert same_family(F(104), F(25)) and not same_family(F(104.01), F(25))
+
+
+def test_exact_4_percent_is_in_the_family_in_single_precision():
+    """The chip's arithmetic (float32): |x - m y| <= 0.04 m y puts an exact 4% inside, as the double reference does."""
+    check_float_families(M.same_family)
+    assert M.fold_to(F(26), F(25)) == F(26)
+
+
+def test_mutant_ratio_form_in_single_precision_fails():
+    """|r / m - 1| <= 0.04f, the chip's form before 2026-12-04: each exact boundary fell wherever the rounding of r
+    put it."""
+    def ratio_form(a, b):
+        a, b = F(a), F(b)
+        r = a / b if a > b else b / a
+        return bool(abs(r - F(1)) <= M.FAMILY_TOL or abs(r / F(2) - F(1)) <= M.FAMILY_TOL
+                    or abs(r / F(4) - F(1)) <= M.FAMILY_TOL)
+    with pytest.raises(AssertionError):
+        check_float_families(ratio_form)
+
+
+def exact_share(n30, rs=None):
+    """45 decisions over 272 frames (full at the last), n30 of them 30, the rest 45: S1 called directly."""
+    r = rs or M.RhythmSignals()
+    frames = np.cumsum([1000] + [8] * 4 + [6] * 40)
+    for f, g in zip(frames, [45.0] * (45 - n30) + [30.0] * n30):
+        r._decide(int(f), F(g), False, True)
+    return r
+
+
+def test_exactly_60_percent_locks_on_the_chip():
+    """27 of 45 locks (5 x 27 >= 3 x 45), 26 doesn't. The chip's `top >= 0.6f * n` rounded 0.6f * 45 to 27.000002."""
+    assert exact_share(27).locked and not exact_share(26).locked
+    assert F(0.6) * F(45) > 27
+
+
+def test_mutant_float_share_fails(monkeypatch):
+    class Old(M.RhythmSignals):
+        def _decide(self, frame, g, reopen, evidence):
+            # the share as the chip computed it before 2026-12-04, emulated by scaling the integer test
+            orig = M.SHARE_NUM, M.SHARE_DEN
+            M.SHARE_NUM, M.SHARE_DEN = float(F(0.6) * F(45)), 45
+            try:
+                super()._decide(frame, g, reopen, evidence)
+            finally:
+                M.SHARE_NUM, M.SHARE_DEN = orig
+    assert not exact_share(27, Old()).locked
+    with pytest.raises(AssertionError):
+        assert exact_share(27, Old()).locked
+
+
+# --- S1 at every decision cadence (plan 4.5) ------------------------------------------------------------------------
+
+
+def lock_frame(every, cls=M.RhythmSignals):
+    r = cls()
+    for f in range(1250):
+        frame(r, f, f % 30 == 0)
+        if f % every == 0:
+            r.on_decision(f, 30.0, [30] * 3, [0.5] * 3)
+            if r.locked:
+                return f
+    return None
+
+
+CADENCES = [3, 4, 5, 6, 7, 9, 10, 12, 15, 18, 19, 22, 24, 31, 62]
+
+
+def test_s1_locks_at_every_decision_cadence():
+    """acfPeriodMs 50-500 (3-31 frames; x2 with load shedding): S1 locks about 4.35 s after the first decision with
+    evidence (the first kick event is at frame 30). Before 2026-12-04 it never locked at 3-5 frames (the 48-entry
+    window spanned 235 frames < 272) nor at 15, 18, 19, 22, 24 (no entry within 0.15 s of the span's start)."""
+    for c in CADENCES:
+        f = lock_frame(c)
+        assert f is not None and 300 <= f <= 30 + c + 272 + max(c, 10), (c, f)
+
+
+def check_window_spans_t_switch(every):
+    """After 10 s of decisions every `every` frames, the 48-entry window still reaches back to the start of the last
+    T_switch: its oldest entry is at least 281.25 - 6 frames old, and every entry of the span is kept."""
+    r = M.RhythmSignals()
+    for f in range(625):
+        frame(r, f, f % 30 == 0)
+        if f % every == 0:
+            r.on_decision(f, 30.0, [30] * 3, [0.5] * 3)
+    last = r.win[-1][0]
+    ages = [last - fr for fr, _ in r.win]
+    assert max(ages) > float(M.T_SWITCH) - M.S1_MIN_GAP, (every, max(ages))
+
+
+def test_window_spans_t_switch_at_every_cadence():
+    for c in CADENCES:
+        check_window_spans_t_switch(c)
+
+
+def test_mutant_window_without_the_6_frame_rule_fails(monkeypatch):
+    """Every decision read at acfPeriodMs 50 (3 frames): 48 entries span 141 frames, so the shares were over the
+    last 2.3 s, not T_switch (and before 2026-12-04's run rule, S1 never locked there)."""
+    monkeypatch.setattr(M, "S1_MIN_GAP", 0)
+    with pytest.raises(AssertionError):
+        check_window_spans_t_switch(3)
+
+
+# --- S1's window through a re-open (plan 4.5) -----------------------------------------------------------------------
+
+
+class DropOnReopen(M.RhythmSignals):
+    def _decide(self, frame, g, reopen, evidence):
+        super()._decide(frame, g, reopen, evidence)
+        span = M.T_SWITCH / F(2) if reopen else M.T_SWITCH
+        self.win = [(fr, gv) for fr, gv in self.win if F(frame - fr) <= span]
+
+
+def switch_index(n_reopen, cls=M.RhythmSignals):
+    """Locked at 30 (50 decisions 6 frames apart), then 45 with the re-open on for the first n_reopen decisions; a
+    cycle boundary before each decision. The decision (counted from the change) at which the switch has applied."""
+    r = cls()
+    for i, (g, ro) in enumerate([(30.0, False)] * 50 + [(45.0, True)] * n_reopen + [(45.0, False)] * 60):
+        f = 6 * (i + 1)
+        r.on_cycle(f, 0.0, 30.0)
+        r._decide(f, F(g), ro, True)
+        if r.switches:
+            return i - 50
+    return None
+
+
+def test_a_reopen_that_ends_keeps_the_older_entries():
+    """The window halves while repPred has collapsed; the older entries count again when the re-open ends. A re-open
+    of 17 decisions (shorter than the halved window's turnover) leaves the switch where no re-open puts it; one of 20
+    switches during it. (A13 found the chip keeping them and the reference dropping them.)"""
+    assert switch_index(17) == switch_index(0) == 38
+    assert switch_index(20) == 20
+
+
+def test_mutant_reopen_that_drops_the_older_entries_fails():
+    assert switch_index(17, DropOnReopen) == 29
+    with pytest.raises(AssertionError):
+        assert switch_index(17, DropOnReopen) == switch_index(0, DropOnReopen)
+
+
+# --- evidence and the event votes (plan 4.5, 4.6) -------------------------------------------------------------------
+
+
+def agree_after_gap(gap):
+    """A kick at frame 30 (the picker's first), then a decision `gap` frames later: is agree defined (evidence)?"""
+    r = M.RhythmSignals()
+    for f in range(31 + gap):
+        frame(r, f, f == 30)
+    r.on_decision(30 + gap, 30.0, [30] * 3, [0.5] * 3)
+    return not np.isnan(r.agree)
+
+
+def test_evidence_is_inclusive_at_125_frames():
+    assert agree_after_gap(125) and not agree_after_gap(126)
+
+
+def test_mutant_exclusive_evidence_fails(monkeypatch):
+    monkeypatch.setattr(M, "EVIDENCE_FRAMES", 124)
+    with pytest.raises(AssertionError):
+        test_evidence_is_inclusive_at_125_frames()
+
+
+def ring_edge(ring=M.EVENT_RING):
+    """The 97 events of test_rhythm_ref.ring_edge_events through the pickers: the newest 96 vote 7, all 97 vote 9."""
+    gaps = [9] + [3, 7] * 20 + [3, 9] * 20 + [3] * 15
+    ev = list(np.cumsum([100] + gaps))
+    r = M.RhythmSignals()
+    r.kicks.size = ring
+    for f in range(ev[-1] + 1):
+        frame(r, f, f in ev)
+    return r.kick_total, M.ioi_period([r.kicks], ev[-1])
+
+
+def test_kick_vote_reads_the_newest_96_events():
+    assert ring_edge() == (97, F(7))
+
+
+def test_mutant_ring_of_32_or_unbounded_fails():
+    assert ring_edge(10 ** 6)[1] == F(9)
+    with pytest.raises(AssertionError):
+        assert ring_edge(10 ** 6) == (97, F(7))
+    with pytest.raises(AssertionError):
+        assert ring_edge(32) == (97, F(7))
+
+
+def vote_with_events(events, now):
+    r = M.RhythmSignals()
+    r.kicks.items = list(events)
+    return M.ioi_period([r.kicks], now)
+
+
+def test_ioi_window_and_interval_boundaries_on_the_chip():
+    assert vote_with_events([0, 30, 60, 90, 120], 500) == 0     # the oldest exactly 500 frames old: out, 3 intervals
+    assert vote_with_events([1, 31, 61, 91, 121], 500) == 30
+    assert vote_with_events([0, 64, 128, 192, 256], 300) == 0   # a 64-frame interval: out
+    assert vote_with_events([0, 63, 126, 189, 252], 300) == 63
+
+
+def test_old_events_are_dropped_at_32768_frames():
+    """The chip stores frames mod 65536; an event EVENT_KEEP (32768) frames old is dropped, and a jump that long in the
+    frame clock drops them all, so no stored age is ambiguous. Nothing reads an event older than about 6 s."""
+    r = M.RhythmSignals()
+    frame(r, 0)
+    for f in (30, 60):
+        frame(r, f, True)
+    frame(r, 30 + 32767)
+    assert r.kicks.items == [30, 60]                             # 32767 frames old: kept
+    frame(r, 30 + 32768)
+    assert r.kicks.items == [60]
+    frame(r, 60 + 32768 + 40000)
+    assert r.kicks.items == [] and r.last_kick == 60
+
+
+# --- S3's silence clock off the lock (plan 4.7) ---------------------------------------------------------------------
+
+
+def repn_after_silence(silence_frames, cls=M.RhythmSignals):
+    """Locked at 30 with a kick every 30 frames for 3000 frames; then `silence_frames` with no kicks, no decisions
+    (no evidence: S1 holds) and the tracker's cycles at 45 (off the lock); then kicks and 30-frame cycles again.
+    repN after each of the first three cycle calls back (the first scores the last cycle off the lock)."""
+    r = cls()
+    f = 0
+    while f < 3000:
+        frame(r, f, f % 30 == 0)
+        if f % 6 == 0:
+            r.on_decision(f, 30.0, [30] * 3, [0.5] * 3)
+        if f % 30 == 0:
+            r.on_cycle(f, 0.0, 30.0)
+        f += 1
+    assert r.locked and r.L == F(30)
+    end = 3000 + silence_frames
+    while f < end:
+        frame(r, f)
+        if (f - 3000) % 45 == 0:
+            r.on_cycle(f, 0.0, 45.0)
+        f += 1
+    out = []
+    while len(out) < 3:
+        frame(r, f, (f - end) % 30 == 0)
+        if (f - end) % 30 == 0:
+            r.on_cycle(f, 0.0, 30.0)
+            out.append(float(r.rep_n))
+        f += 1
+    return out, r.L
+
+
+def test_s3_resets_after_30_s_of_silence_off_the_lock():
+    """35 s (2190 frames) of silence with the cycles off the lock resets S3: the first cycle back sees empty counts
+    (repN 0), the next one cycle's worth (1). 20 s freezes it: the counts are kept (about 100 cycles' worth)."""
+    n, L = repn_after_silence(2190)
+    assert n[1:] == [0.0, 1.0] and L == F(30), n
+    assert min(repn_after_silence(1250)[0]) > 50
+
+
+def test_mutant_off_lock_without_the_silence_clock_fails(monkeypatch):
+    monkeypatch.setattr(M.RhythmSignals, "_silence", lambda self, any_hit, period: False)
+    with pytest.raises(AssertionError):
+        test_s3_resets_after_30_s_of_silence_off_the_lock()

@@ -125,17 +125,9 @@ class Repetition:
         """Score this cycle, then update. Returns {"rep": repPred or nan, "scored", "frozen", "novelty", "n"}."""
         out = {"rep": float("nan"), "scored": False, "frozen": False, "novelty": False, "reset": False,
                "n": float((self.alpha + self.beta).mean())}
-        if hits.any():
-            self.quiet_s = 0.0
-            self.frozen_s = 0.0
-        else:
-            self.quiet_s += self.cycle_s
-        if self.quiet_s >= FREEZE_S:
-            self.frozen_s += self.cycle_s
-            out["frozen"] = True
-            if self.frozen_s >= FREEZE_MAX_S:
-                out["reset"] = True
-                self.reset()
+        quiet = self.silence(bool(hits.any()), self.cycle_s)
+        if quiet:
+            out["frozen"], out["reset"] = True, quiet == "reset"
             return out
         if self.alpha.sum() + self.beta.sum() > 0 and hits.any():
             rep, _, _ = score(self.alpha, self.beta, hits, self.tol)
@@ -166,6 +158,24 @@ class Repetition:
         self.beta[over] *= 0.5
         return out
 
+    def silence(self, any_hit: bool, cycle_s: float) -> str:
+        """The silence clock, one cycle of cycle_s: no hits for FREEZE_S freezes the counts, FREEZE_MAX_S more resets
+        them. step() runs it on every cycle it scores; a caller that skips a cycle (S3 off the lock, plan 4.7) runs it
+        alone, with that cycle's own hits, so a long silence resets whatever the lock does. Returns "" (not frozen),
+        "frozen" or "reset"."""
+        if any_hit:
+            self.quiet_s = 0.0
+            self.frozen_s = 0.0
+        else:
+            self.quiet_s += cycle_s
+        if self.quiet_s < FREEZE_S:
+            return ""
+        self.frozen_s += cycle_s
+        if self.frozen_s >= FREEZE_MAX_S:
+            self.reset()
+            return "reset"
+        return "frozen"
+
     def reset(self) -> None:
         self.alpha = np.zeros(self.nb)
         self.beta = np.zeros(self.nb)
@@ -180,8 +190,8 @@ class Repetition:
         old counts divided by m; a shorter one has 1/m the bins, each the sum of the old cycle's m matching bins. Across families the counts reset (and the bin
         count is set afresh). Returns "same", "remap" or "reset"."""
         old_nb, old_s = self.nb, self.cycle_s
-        r = cycle_s / old_s
-        m = next((k for k in (1.0, 2.0, 4.0, 0.5, 0.25) if abs(r / k - 1.0) <= family_tol), None)
+        # within family_tol of k x the old cycle, cross-multiplied and inclusive, as rhythm_ref.within (plan 4.5)
+        m = next((k for k in (1.0, 2.0, 4.0, 0.5, 0.25) if abs(cycle_s - k * old_s) <= family_tol * k * old_s), None)
         self.cycle_s = cycle_s
         if m == 1.0:
             return "same"

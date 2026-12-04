@@ -11,16 +11,18 @@ measured with, which were written before the port and share no code with it:
   S1         rhythm_ref.Supervisor driven by the firmware's decisions, cycle boundaries and kick events
   lockSupport the reference's 8 s boxcar share vs the firmware's 8 s exponential average (a firmware-only choice:
              checked against its own closed form, the boxcar difference is reported)
-  S2         rhythm_ref.ioi_period + agreement on the firmware's votes; the source votes themselves against the
-             study's (the acf trace's per-source lags)
+  S2         rhythm_ref.ioi_period_frames + agreement on the firmware's votes; the source votes themselves against
+             the study's (the acf trace's per-source lags), asserted since 2026-12-04
   S3         repetition.Repetition (float counts, no ring, no bin cap) driven by the firmware's cycles, lock and
              kick events
   peakiness  rhythm_ref.peakiness on the firmware's pattern; and against the harness pattern dump at the wrap
 
-Where the firmware differs from the reference by design (single-precision arithmetic, Q8 counts, event rings of
-32/48, a 48-entry supervisor window, the 88-bin cap, the exponential lockSupport, the cycle-start peakiness), each
-comparison names the difference and either checks that it never bound on the input (rings, window, cap) or bounds
-it with a tolerance stated next to it. Every disagreement is listed, not only counted.
+Where the firmware differs from the reference by design (single-precision arithmetic, Q8 counts, the 88-bin cap, the
+exponential lockSupport, the cycle-start peakiness), each comparison names the difference and either checks that it
+never bound on the input (the cap, S3's kick ring, S1's window) or bounds it with a tolerance stated next to it. The
+event rings (the newest 96 of each kind) are part of the design on both sides (plan 4.6). Every boundary (the 4%
+families, the 60% and 20% shares, the 2 s evidence, the 8 s window, the 64-frame interval) is defined once and computed
+exactly on both sides, so no comparison needs a tie exception (2026-12-04). Every disagreement is listed.
 """
 
 from __future__ import annotations
@@ -42,9 +44,8 @@ FPS = 62.5
 KICK_DELTA = 0.02                  # RhythmSignals::KICK_DELTA (phase2_study.DEFAULT_DELTA_K, the LOTO fit)
 HIGH_DELTA = 0.002745              # RhythmSignals::HIGH_DELTA (phase2_study.DEFAULT_DELTA_H, the all-tracks fit)
 PRESENCE_FRAMES = 125              # phase2_study.PRESENCE_S (2 s) in frames
-EVIDENCE_FRAMES = 125              # S1's "kick events in the last 2 s"
-KICK_RING, MERGED_RING = 32, 48    # RhythmSignals' event rings
-SUP_WIN = 48                       # RhythmSignals' supervisor window entries
+EVIDENCE_FRAMES = 125              # S1's and S2's music gate: a kick event at most 2 s back, inclusive (plan 4.5)
+SUP_WIN = 48                       # RhythmSignals' supervisor window entries (every decision S1 read in T_switch)
 MAX_BINS = 88                      # RhythmSignals' S3 bin cap
 SUPPORT_TAU = 8.0 * FPS            # RhythmSignals' lockSupport time constant (frames)
 # trace output columns (rhythm_signals_ref.parse_trace)
@@ -184,8 +185,8 @@ def compare_events_study(run: Run, which: str, tol_frames: int = 1) -> dict:
 def _reopen(rule: str, scored: list[float | None]) -> bool:
     """The re-open condition over S3's per-cycle repPred history (None = not scored): the last 2 ENDED cycles both
     scored and both < 0 (phase2_study's online, lock-following S3 since #251; the firmware since 2026-12-04, which
-    before read the last 2 scored cycles however far back: rule "firmware_before"). Both read the lock-following S3,
-    whose repPred the replay takes from the firmware's trace."""
+    before read the last 2 scored cycles however far back: rule "firmware_before", reported). Both read the
+    lock-following S3, whose repPred the replay takes from the firmware's trace."""
     if rule == "firmware_before":
         vals = [v for v in scored if v is not None][-2:]
         return len(vals) == 2 and max(vals) < 0.0
@@ -193,119 +194,55 @@ def _reopen(rule: str, scored: list[float | None]) -> bool:
     return len(last) == 2 and all(v is not None for v in last) and max(last) < 0.0
 
 
-def replay_supervisor(run: Run, reopen_rule: str = "firmware", evidence_rule: str = "firmware",
-                      share_rule: str = "firmware", window_rule: str = "firmware") -> dict:
+def replay_supervisor(run: Run, reopen_rule: str = "firmware") -> dict:
     """rhythm_ref.Supervisor fed the firmware's own decisions (D calls: frame, g), cycle boundaries (C calls) and
-    evidence (its kick events), compared after every decision with the firmware's traced lock.
+    evidence (its kick events: one at most 125 frames back, inclusive, plan 4.5), compared after every decision with
+    the firmware's traced lock. One rule each since 2026-12-04, the same on both sides (plan 4.5): the evidence
+    boundary, the shares as integer tests, the window kept whole through a re-open, the run rule for "full", at most
+    one decision read per 6 frames. reopen_rule "firmware_before" replays the chip's pre-2026-12-04 re-open (reported).
 
-    The rules where the firmware and the reference were written differently are switches, so each is checked on
-    its own (the firmware's choice) and its effect on the lock sequence is reported (the reference's):
-      evidence_rule  firmware: the last kick event at most 125 frames back; reference: strictly less than 2 s
-      reopen_rule    see _reopen ("firmware" and "reference" are the same rule since 2026-12-04)
-      share_rule     firmware: top >= 0.6f * n in single precision, which rounds the product above 3k for some
-                     n = 5k (an exact 60% doesn't lock there); reference: double precision (it does). With
-                     "firmware" the reference's share constants round their products as the firmware's do
-                     (_float32_share); its rule is otherwise untouched.
-      window_rule    firmware: a re-open halves the span the decision reads, and the entries older than the half
-                     span stay in its 48-entry ring, so they count again once the re-open ends; reference: decide()
-                     pops them, and the window refills over the next T_switch / 2. Found on A13 (a re-open before
-                     the first lock: the firmware locked at 7.0 s, the reference later). With "firmware" the popped
-                     entries go back into the reference's window after the decision (_keep_window)."""
-    sup = _keep_window()() if window_rule == "firmware" else RR.Supervisor()
+    The firmware's 48-entry window must hold every decision S1 read in the last T_switch: the reference's window (kept
+    over T_switch) is checked against that bound at every decision (window_overflow)."""
+    sup = RR.Supervisor()
     kicks: list[int] = []
     reps: list[float | None] = []
     prev_kicks = 0
     out = {"decisions": 0, "lock_mismatch": [], "locked_mismatch": [], "switches_fw": 0, "switches_ref": 0,
-           "window_overflow": 0, "evidence_rule_diff": 0, "reopen_rule_diff": 0, "support": [], "series": []}
-    win_frames: list[int] = []
-    fw_support_prev = None
-    with _float32_share(share_rule == "firmware"):
-        for i, (kind, ins, o) in enumerate(run.trace):
-            if kind == "F":
-                if o[O_KICKS] > prev_kicks:
-                    kicks.append(int(ins[0]))
-                prev_kicks = o[O_KICKS]
-            elif kind == "C":
-                sup.boundary()
-                reps.append(None if math.isnan(o[O_REP]) else float(o[O_REP]))
-                out["switches_fw"] = o[O_SW]
-            elif kind == "D":
-                frame, g = int(ins[0]), float(ins[1])
-                ev_fw = bool(kicks) and frame - kicks[-1] <= EVIDENCE_FRAMES
-                ev_ref = bool(kicks) and frame - kicks[-1] < EVIDENCE_FRAMES
-                out["evidence_rule_diff"] += ev_fw != ev_ref
-                ev = ev_fw if evidence_rule == "firmware" else ev_ref
-                ro_fw, ro_ref = _reopen("firmware", reps), _reopen("firmware_before", reps)
-                out["reopen_rule_diff"] += (ev and ro_fw) != (ev and ro_ref)
-                ro = ev and _reopen(reopen_rule, reps)
-                if g > 0 and ev:   # the firmware's window: does its 48-entry cap ever bind?
-                    win_frames.append(frame)
-                    span = (RR.Supervisor.t_switch / (2 if ro else 1)) * FPS
-                    if sum(1 for f in win_frames if frame - f <= span) > SUP_WIN:
-                        out["window_overflow"] += 1
-                    win_frames = win_frames[-200:]
-                was_locked = sup.locked
-                L = sup.decide(frame / FPS, g if g > 0 else None, reopen=ro, evidence=ev)
-                out["decisions"] += 1
-                out["series"].append((frame / FPS, 0.0 if L is None else L, sup.locked, sup.switches))
-                fw_L, fw_locked = o[O_L], bool(o[O_LOCKED])
-                ref_L = 0.0 if L is None else L
-                if abs(fw_L - ref_L) > 1e-4 * max(1.0, abs(ref_L)):
-                    out["lock_mismatch"].append((i, frame, fw_L, ref_L))
-                if fw_locked != sup.locked:
-                    out["locked_mismatch"].append((i, frame, fw_locked, sup.locked))
-                # lockSupport: the firmware's exponential average, recomputed here from the reference's
-                # agreement history (its own closed form), and the reference's boxcar share beside it
-                if was_locked and sup.locked and g > 0 and ev:
-                    out["support"].append((frame, o[O_SUP], sup.lock_support(), sup.history[-1][1]))
+           "window_overflow": 0, "reopen_rule_diff": 0, "support": [], "series": []}
+    for i, (kind, ins, o) in enumerate(run.trace):
+        if kind == "F":
+            if o[O_KICKS] > prev_kicks:
+                kicks.append(int(ins[0]))
+            prev_kicks = o[O_KICKS]
+        elif kind == "C":
+            sup.boundary()
+            reps.append(None if math.isnan(o[O_REP]) else float(o[O_REP]))
+            out["switches_fw"] = o[O_SW]
+        elif kind == "D":
+            frame, g = int(ins[0]), float(ins[1])
+            ev = bool(kicks) and frame - kicks[-1] <= EVIDENCE_FRAMES
+            ro_fw, ro_before = _reopen("firmware", reps), _reopen("firmware_before", reps)
+            out["reopen_rule_diff"] += (ev and ro_fw) != (ev and ro_before)
+            ro = ev and _reopen(reopen_rule, reps)
+            was_locked = sup.locked
+            L = sup.decide(frame / FPS, g if g > 0 else None, reopen=ro, evidence=ev)
+            out["window_overflow"] += len(sup.window) > SUP_WIN
+            out["decisions"] += 1
+            out["series"].append((frame / FPS, 0.0 if L is None else L, sup.locked, sup.switches))
+            fw_L, fw_locked = o[O_L], bool(o[O_LOCKED])
+            ref_L = 0.0 if L is None else L
+            if abs(fw_L - ref_L) > 1e-4 * max(1.0, abs(ref_L)):
+                out["lock_mismatch"].append((i, frame, fw_L, ref_L))
+            if fw_locked != sup.locked:
+                out["locked_mismatch"].append((i, frame, fw_locked, sup.locked))
+            # lockSupport: the firmware's exponential average, recomputed here from the reference's agreement
+            # history (its own closed form), and the reference's boxcar share beside it. history grows only on a
+            # decision S1 read (not dropped by the 6-frame rule).
+            if was_locked and sup.locked and g > 0 and ev and sup.history and sup.history[-1][0] == frame / FPS:
+                out["support"].append((frame, o[O_SUP], sup.lock_support(), sup.history[-1][1]))
     out["switches_ref"] = sup.switches
     out["support_check"] = _support_check(out.pop("support"))
     return out
-
-
-def _keep_window() -> type:
-    """rhythm_ref.Supervisor (as patched at call time, so the mutants still apply) whose re-open halves the span a
-    decision reads without dropping the older entries from the window (the firmware's ring keeps them)."""
-    base = RR.Supervisor
-
-    class KeepWindow(base):
-        def decide(self, t, g, reopen=False, vote=None, evidence=True):
-            keep = list(self.window)
-            L = super().decide(t, g, reopen=reopen, vote=vote, evidence=evidence)
-            if reopen and keep:
-                gone = [w for w in keep if w[0] >= t - self.t_switch and w not in self.window]
-                self.window.extendleft(reversed(gone))
-            return L
-
-    return KeepWindow
-
-
-class _F32(float):
-    """A share constant whose product with a count rounds as the firmware's single-precision `0.6f * n` does."""
-
-    def __mul__(self, n):
-        return float(np.float32(np.float32(float(self)) * np.float32(n)))
-
-    __rmul__ = __mul__
-
-
-class _float32_share:
-    """Make rhythm_ref's share tests round as the firmware's: `top >= 0.6f * n` in single precision rounds the
-    product to the nearest float, which is above 3k for some n = 5k (45: 27 + 1 ulp, so exactly 60% doesn't lock)
-    and exactly 3k for others (5, 10: a tie, rounded to even). The reference multiplies in double precision."""
-
-    def __init__(self, on: bool):
-        self.on = on
-
-    def __enter__(self):
-        if self.on:
-            self.saved = (RR.LOCK_SHARE, RR.LOCK_LOSE)
-            RR.LOCK_SHARE, RR.LOCK_LOSE = _F32(0.6), _F32(0.2)
-        return self
-
-    def __exit__(self, *exc):
-        if self.on:
-            RR.LOCK_SHARE, RR.LOCK_LOSE = self.saved
 
 
 def _support_check(rows: list) -> dict:
@@ -335,91 +272,55 @@ def _support_check(rows: list) -> dict:
 
 def replay_agreement(run: Run) -> dict:
     """S2 on the firmware's own votes, by the reference: the source votes are the firmware's (the D call's lags and
-    strengths, > 0.05), the kick vote rhythm_ref.ioi_period over the firmware's kick events, the merged vote over its
-    kick + high-band events (one per frame), agreement() against today's decision g and against the traced lock.
+    strengths, > 0.05), the kick vote rhythm_ref.ioi_period_frames over the firmware's kick events, the merged vote over
+    the union of its kick and high-band events (one per frame), each over the newest EVENT_RING (plan 4.6: the chip's
+    rings, defined so on both sides), agreement() against today's decision g and against the traced lock. Exact: the
+    votes are on integer frames and the family test is cross-multiplied (rhythm_ref.within), so no boundary is left for
+    single and double precision to decide differently (until 2026-12-04 this listed "ties" at exactly 4%, at an event
+    exactly 8 s old and at a 64-frame interval).
 
-    The firmware keeps only the last 32 kick / 48 merged events ("8 s at up to 4 / 6 a second"), so where the 8 s
-    window held more, its vote is over the newest 32 / 48. The comparison gives the reference the same events
-    (exact parity of the S2 algorithm, `*_mismatch`) and reports separately what the rings change against the
-    reference's full 8 s (`ring_*`): how many decisions the rings bound, and at how many the vote or agree differs.
-
-    A mismatch where a vote sits exactly on the +-4% family boundary (integer lags make exact ratios such as 26/25
-    or 52/25 common), or where an event sits exactly on the vote window's edge or an interval on IOI_MAX (_ioi_tie),
-    is a tie: the firmware's arithmetic and the reference's double-precision seconds put the exact boundary on
-    opposite sides.
-    Ties are listed apart; anything else is unexplained."""
-    kicks, merged = [], []
+    Reported: the decisions where an 8 s window held more than EVENT_RING events of a kind (`ring_bound_*`), and at how
+    many the votes or agree differ from the reference's unbounded 8 s (`ring_*_changed`)."""
+    kicks, highs = [], []
     pk = ph = 0
-    out = {"decisions": 0, "agree_mismatch": [], "agree_lock_mismatch": [], "ties": [],
-           "ring_bound_kick": 0, "ring_bound_merged": 0, "ring_vote_changed": 0, "ring_agree_changed": 0,
+    out = {"decisions": 0, "agree_mismatch": [], "agree_lock_mismatch": [],
+           "ring_bound_kick": 0, "ring_bound_high": 0, "ring_vote_changed": 0, "ring_agree_changed": 0,
            "series": []}
     for i, (kind, ins, o) in enumerate(run.trace):
         if kind == "F":
             fr = int(ins[0])
-            k, h = o[O_KICKS] > pk, o[O_HIGHS] > ph
-            pk, ph = o[O_KICKS], o[O_HIGHS]
-            if k:
+            if o[O_KICKS] > pk:
                 kicks.append(fr)
-            if (k or h) and (not merged or merged[-1] != fr):
-                merged.append(fr)
+            if o[O_HIGHS] > ph:
+                highs.append(fr)
+            pk, ph = o[O_KICKS], o[O_HIGHS]
         elif kind == "D":
             frame, g = int(ins[0]), float(ins[1])
-            t = frame / FPS
             src = [float(ins[2 + s]) if (ins[5 + s] > 0.05 and ins[2 + s] > 0) else None for s in range(3)]
 
-            def votes(kr, mr):
-                vk = RR.ioi_period(np.asarray(kr, float) / FPS, t)
-                vm = RR.ioi_period(np.asarray(mr, float) / FPS, t)
-                return src + [vk * FPS if vk else None, vm * FPS if vm else None]
+            def votes(ring):
+                vk = RR.ioi_period_frames(kicks, frame, ring)
+                merged = RR.merged_ring(kicks, highs, frame, ring) if ring else sorted(set(kicks) | set(highs))
+                return src + [vk, RR.ioi_period_frames(merged, frame, None)]
 
-            v_ring = votes(kicks[-KICK_RING:], merged[-MERGED_RING:])
-            v_full = votes(kicks, merged)
-            win = lambda ev: sum(1 for e in ev[-200:] if frame - e < 8 * FPS)  # noqa: E731
-            out["ring_bound_kick"] += win(kicks) > KICK_RING
-            out["ring_bound_merged"] += win(merged) > MERGED_RING
+            v_ring, v_full = votes(RR.EVENT_RING), votes(None)
+            win = lambda ev: sum(1 for e in ev[-400:] if frame - e < RR.IOI_WINDOW_F)  # noqa: E731
+            out["ring_bound_kick"] += win(kicks) > RR.EVENT_RING
+            out["ring_bound_high"] += win(highs) > RR.EVENT_RING
             out["ring_vote_changed"] += v_ring[3:] != v_full[3:]
             P_g = g if g > 0 else None
             P_l = o[O_L] if o[O_L] > 0 else None
-            # agreement needs music: kick events in the last 2 s (S1's evidence, <= 125 frames), else undefined
+            # agreement needs music: a kick event at most 125 frames back (S1's evidence), else undefined
             music = bool(kicks) and frame - kicks[-1] <= EVIDENCE_FRAMES
             a = RR.agreement(P_g, v_ring) if music else math.nan
             al = RR.agreement(P_l, v_ring) if music else math.nan
             out["ring_agree_changed"] += not _same(a, RR.agreement(P_g, v_full) if music else math.nan)
             out["decisions"] += 1
-            out["series"].append((t, a, al))
+            out["series"].append((frame / FPS, a, al))
             for got, want, P_, key in ((o[O_AGREE], a, P_g, "agree_mismatch"), (o[O_AGREE_L], al, P_l, "agree_lock_mismatch")):
-                if _same(got, want):
-                    continue
-                rec = (i, frame, got, want, P_, v_ring)
-                tie = _family_tie(P_, v_ring) or _ioi_tie(kicks[-KICK_RING:], frame) or _ioi_tie(merged[-MERGED_RING:], frame)
-                (out["ties"] if tie else out[key]).append(rec)
+                if not _same(got, want):
+                    out[key].append((i, frame, got, want, P_, v_ring))
     return out
-
-
-def _ioi_tie(ring: list[int], frame: int) -> bool:
-    """An exact boundary of the inter-event vote, which the firmware decides in integer frames and the reference in
-    double-precision seconds (frames / 62.5), where it can land an ulp either side:
-      - an event exactly 8 s (500 frames) old: the window is (t - 8 s, t]; the firmware excludes it exactly
-        (500 < 500 is false), the reference's `e > t - 8.0` includes it when t - 8.0 rounds below e (seen on
-        afrobeat, dnb-liquid and garage);
-      - an interval of exactly IOI_MAX (64 frames): the firmware excludes it exactly (64.0f >= 64.0f)."""
-    if any(frame - e == int(8 * FPS) for e in ring):
-        return True
-    ev = [e for e in ring if frame - e < 8 * FPS]
-    return any(b - a == 64 for a, b in zip(ev, ev[1:]))
-
-
-def _family_tie(P_: float | None, votes: list) -> bool:
-    """A vote within 1e-6 of the +-4% boundary of P's family (x1, x2, x4)."""
-    if P_ is None:
-        return False
-    for v in votes:
-        if v is None:
-            continue
-        r = max(v, P_) / min(v, P_)
-        if any(abs(abs(r / m - 1.0) - RR.FAMILY_TOL) < 1e-6 for m in RR.FAMILY):
-            return True
-    return False
 
 
 def _same(a: float, b: float, tol: float = 1e-6) -> bool:
@@ -428,39 +329,72 @@ def _same(a: float, b: float, tol: float = 1e-6) -> bool:
     return abs(a - b) <= tol
 
 
+SRC_TIE = 2e-5   # the chip's r (float, from Q24 integer ACF tables) vs the study's (double, from the float snapshot)
+
+
 def source_votes_vs_study(run: Run) -> dict:
-    """The firmware's per-source votes (its pass-1 ACF peaks, srcBestLag_: centered autocorrelation, local maxima
-    above 0.05 every 2 lags, parabolic refinement) against the votes the phase 2 study used (the harness's acf
-    trace: the uncentred normalized autocorrelation's best lag over every lag 20-80). A port difference: S2 was
-    measured with the study's, and the chip computes its own. Reported per source: decisions where both have a vote,
-    the share in the same family, the share at the same lag (+-1)."""
+    """The firmware's per-source votes (AudioTracker::sourceVote, from its integer ACF tables) against the study's (the
+    harness's acf trace: the same definition, computed in double from the snapshot): plan 4.6, each source's best beat
+    lag is the lag in 20-80 frames (every lag) where its normalized autocorrelation is largest, a vote above 0.05.
+
+    Asserted (failures): at every decision, per source, the same vote/no-vote, the same lag and the chip's value within
+    SRC_TIE of the study's. The two compute in different precisions, so where two lags' values are equal within
+    SRC_TIE either may be the largest, and a value within SRC_TIE of the 0.05 floor may vote on one side only: such a
+    decision is a precision tie (counted, listed), recognised from the study's own values: the chip's lag is the
+    study's runner-up (src*_lag2) and the two values are within SRC_TIE, or a value sits within SRC_TIE of 0.05.
+    Until 2026-12-04 the chip voted pass 1's strongest local maximum on its 2-lag grid instead (techno-minimal-01's
+    source 0: a 1.5-beat lag on every decision)."""
     d_rows = [ins for k, ins, _ in run.trace if k == "D"]
     acf = run.acf
-    out = {"decisions": len(d_rows), "acf_rows": len(acf), "sources": []}
+    out = {"decisions": len(d_rows), "acf_rows": len(acf), "sources": [], "mismatch": [], "precision_ties": []}
     n = min(len(d_rows), len(acf))
     for s in range(3):
         both = fam = lag = only_fw = only_study = 0
         ratios: dict = {}
-        parity = {"fw_even_study_odd": 0, "other": 0}
-        for ins, a in zip(d_rows[:n], acf[:n]):
-            fw = ins[2 + s] if (ins[5 + s] > 0.05 and ins[2 + s] > 0) else None
-            st = float(a[f"src{s}_lag"]) if float(a[f"src{s}_r"]) > 0.05 else None
+        grid_both = grid_fam = 0
+        grid_pairs: dict = {}
+        for i, (ins, a) in enumerate(zip(d_rows[:n], acf[:n])):
+            fw_lag, fw_r = int(ins[2 + s]), float(ins[5 + s])
+            st_lag, st_r = int(a[f"src{s}_lag"]), float(a[f"src{s}_r"])
+            st_lag2, st_r2 = int(a[f"src{s}_lag2"]), float(a[f"src{s}_r2"])
+            grid = int(a[f"src{s}_lag_grid"])      # the pre-2026-12-04 chip's rule, for the record
+            if grid and st_r > 0.05:
+                grid_both += 1
+                grid_fam += RR.same_family(grid, st_lag)
+                if not RR.same_family(grid, st_lag):
+                    k = f"{grid}/{st_lag}"
+                    grid_pairs[k] = grid_pairs.get(k, 0) + 1
+            fw = fw_lag if (fw_r > 0.05 and fw_lag > 0) else None
+            st = st_lag if st_r > 0.05 else None
             if fw and st:
                 both += 1
                 fam += RR.same_family(fw, st)
-                lag += abs(fw - st) <= 1
+                lag += fw == st
                 if not RR.same_family(fw, st):
-                    k = f"{int(fw)}/{int(st)}"
+                    k = f"{fw}/{st}"
                     ratios[k] = ratios.get(k, 0) + 1
-                    parity["fw_even_study_odd" if int(fw) % 2 == 0 and int(st) % 2 == 1 else "other"] += 1
             elif fw:
                 only_fw += 1
             elif st:
                 only_study += 1
+            if fw is None and st is None:
+                continue                                   # neither votes
+            close = abs(fw_r - st_r) <= SRC_TIE
+            if fw and st and fw == st and close:
+                continue                                   # the same vote
+            rec = (i, s, fw_lag, round(fw_r, 7), st_lag, round(st_r, 7))
+            if fw and st:
+                # another lag: the study's runner-up, equal to its best within precision (and the chip's value too)
+                tie = fw != st and fw == st_lag2 and abs(st_r - st_r2) <= SRC_TIE and close
+            else:
+                tie = abs(fw_r - 0.05) <= SRC_TIE or abs(st_r - 0.05) <= SRC_TIE   # one side under the floor
+            (out["precision_ties"] if tie else out["mismatch"]).append(rec)
         top = sorted(ratios.items(), key=lambda kv: -kv[1])[:4]
         out["sources"].append({"both": both, "same_family": fam / both if both else float("nan"),
                                "same_lag": lag / both if both else float("nan"), "only_fw": only_fw,
-                               "only_study": only_study, "off_family_lags_fw_study": top, "off_family_parity": parity})
+                               "only_study": only_study, "off_family_lags_fw_study": top,
+                               "grid_same_family": grid_fam / grid_both if grid_both else float("nan"),
+                               "grid_off_family_lags": sorted(grid_pairs.items(), key=lambda kv: -kv[1])[:3]})
     return out
 
 
@@ -476,8 +410,9 @@ def replay_section_memory(run: Run) -> dict:
     Firmware-only, by design: counts in Q8 (exact while every count is a multiple of 1/256: increments of 1, halving
     at the ceiling and the novelty x0.25 of whole counts; a remap divides by k and truncates), so repPred and repN are
     compared within 1e-4 while the reference's counts are all multiples of 1/256 and within Q8_TOL after; cycles
-    longer than 88 bins skipped (applied here too and counted); the last 32 kick events (cycles where an event in the
-    cycle had left the ring are counted: there the firmware saw fewer kicks by design)."""
+    longer than 88 bins skipped (applied here too and counted); the newest 96 kick events (cycles where an event in the
+    cycle had left the ring are counted, and fail: S3 must see every kick of the cycle it scores). An off-lock cycle
+    runs the silence clock over its own bins (plan 4.7), as Repetition.silence."""
     kicks: list[int] = []
     pk = 0
     rep = None
@@ -537,9 +472,13 @@ def _score_one(rep, prev, kicks, out):
     repN or None, the tracker (None = inactive), 1 if skipped as too long)."""
     frame, back, period_f, lock = prev
     start_f = frame - back
-    if lock > 0 and not RR.same_family(period_f, lock):
-        return math.nan, None, rep, 0          # off the lock: skipped, nothing reset, repN unchanged
     period_s = period_f / FPS
+    if lock > 0 and not RR.same_family(period_f, lock):
+        # off the lock: skipped, repN unchanged; the silence clock runs over the cycle's own bins (plan 4.7)
+        if rep is not None:
+            rep.silence(bool(REP.cycle_hits(np.asarray(kicks, float) / FPS, start_f / FPS, period_s,
+                                            REP.n_bins(period_s)).any()), period_s)
+        return math.nan, None, rep, 0
     if rep is None:
         nb = REP.n_bins(period_s)
         if nb > MAX_BINS:
@@ -555,10 +494,10 @@ def _score_one(rep, prev, kicks, out):
                 out["_quiet"] = (rep.quiet_s, rep.frozen_s)
                 return math.nan, None, None, 1
             rep = _fresh(nb, period_s, out, rep)
-    # the firmware sees only its last 32 kicks
+    # the firmware sees only its newest 96 kicks
     half = period_f / rep.nb / 2
     in_cycle = [k for k in kicks if start_f - half <= k < start_f + period_f - half]
-    if in_cycle and kicks.index(in_cycle[0]) < len(kicks) - KICK_RING:
+    if in_cycle and kicks.index(in_cycle[0]) < len(kicks) - RR.EVENT_RING:
         out["ring_bound"] += 1
     hits = REP.cycle_hits(np.asarray(in_cycle, float) / FPS, start_f / FPS, period_s, rep.nb)
     o = rep.step(hits)
@@ -670,7 +609,7 @@ def cross_reference(run: Run) -> dict:
         "kick_study": compare_events_study(run, "kick"),
         "high_study": compare_events_study(run, "high"),
         "s1": replay_supervisor(run),
-        "s1_reference_rules": replay_supervisor(run, "reference", "reference", "reference", "reference"),
+        "s1_reopen_before": replay_supervisor(run, "firmware_before"),
         "s2": replay_agreement(run),
         "s2_sources": source_votes_vs_study(run),
         "s3": replay_section_memory(run),
@@ -680,8 +619,10 @@ def cross_reference(run: Run) -> dict:
 
 def failures(x: dict) -> list[str]:
     """What cross_reference's result fails on (empty = parity holds). The asserted parts are the firmware against
-    the reference with the firmware's documented choices applied; the reference-rule replays, the source votes
-    against the study's, the ring effects, the boxcar lockSupport and the pattern-dump peakiness are reported."""
+    the reference with the firmware's documented choices applied (single precision, Q8 counts, the 88-bin cap, the
+    exponential lockSupport, the cycle-start peakiness), and the source votes against the study's; the old re-open
+    rule's replay, the rings' effect against an unbounded 8 s, the boxcar lockSupport and the pattern-dump peakiness
+    are reported."""
     f = []
     if not x["contiguous"]:
         f.append("frames not contiguous: the picker comparison counts calls, the firmware frames")
@@ -705,6 +646,10 @@ def failures(x: dict) -> list[str]:
     sc = s1["support_check"]
     if sc["n"] and sc["ema_max_err"] > 1e-5:
         f.append(f"lockSupport: off its exponential closed form by {sc['ema_max_err']:.3g}")
+    src = x["s2_sources"]
+    if src["mismatch"]:
+        f.append(f"S2: {len(src['mismatch'])} source vote(s) differ from the study's (decision, source, chip lag, r, "
+                 f"study lag, r): {src['mismatch'][:5]}")
     s2 = x["s2"]
     if s2["agree_mismatch"] or s2["agree_lock_mismatch"]:
         f.append(f"S2: agree differs from the reference on the same votes: {s2['agree_mismatch'][:3]} "
@@ -713,7 +658,7 @@ def failures(x: dict) -> list[str]:
     if s3["rep_mismatch"] or s3["repn_mismatch"] or s3["scored_fw"] != s3["scored_ref"]:
         f.append(f"S3: repPred/repN differ from repetition.Repetition: {s3['rep_mismatch'][:3]} {s3['repn_mismatch'][:3]}")
     if s3["ring_bound"]:
-        f.append(f"S3: the 32-kick ring dropped kicks of {s3['ring_bound']} scored cycle(s)")
+        f.append(f"S3: the 96-kick ring dropped kicks of {s3['ring_bound']} scored cycle(s)")
     if x["peakiness"]["exact_mismatch"]:
         f.append(f"peakiness differs from rhythm_ref.peakiness: {x['peakiness']['exact_mismatch'][:3]}")
     return f
@@ -721,21 +666,20 @@ def failures(x: dict) -> list[str]:
 
 def summary(x: dict) -> dict:
     """The reported (not asserted) differences, one line's worth."""
-    s1r, src = x["s1_reference_rules"], x["s2_sources"]["sources"]
+    s1b, src = x["s1_reopen_before"], x["s2_sources"]
     return {
         "kick_events": x["kick_exact"]["fw"], "high_events": x["high_exact"]["fw"],
         "event_diffs": len(x["kick_exact"]["diffs"]) + len(x["high_exact"]["diffs"]),
         "s1_switches": x["s1"]["switches_fw"],
-        "s1_ref_rules_lock_diff": len(s1r["lock_mismatch"]) + len(s1r["locked_mismatch"]),
-        "s1_ref_rules_switches": s1r["switches_ref"],
-        "evidence_rule_diff": x["s1"]["evidence_rule_diff"], "reopen_rule_diff": x["s1"]["reopen_rule_diff"],
+        "s1_reopen_before_lock_diff": len(s1b["lock_mismatch"]) + len(s1b["locked_mismatch"]),
+        "reopen_rule_diff": x["s1"]["reopen_rule_diff"],
         "lsup_boxcar_mean_diff": round(x["s1"]["support_check"].get("boxcar_mean_diff", float("nan")), 3),
-        "s2_family_ties": len(x["s2"]["ties"]),
-        "s2_ring_bound_kick": x["s2"]["ring_bound_kick"], "s2_ring_bound_merged": x["s2"]["ring_bound_merged"],
+        "s2_ring_bound_kick": x["s2"]["ring_bound_kick"], "s2_ring_bound_high": x["s2"]["ring_bound_high"],
         "s2_ring_agree_changed": x["s2"]["ring_agree_changed"], "s2_decisions": x["s2"]["decisions"],
-        "src_votes_same_family_vs_study": [round(v["same_family"], 3) for v in src],
-        "src_off_family_lags_fw_study": [v["off_family_lags_fw_study"] for v in src],
-        "src_off_family_parity": [v["off_family_parity"] for v in src],
+        "src_votes_same_lag_vs_study": [round(v["same_lag"], 3) for v in src["sources"]],
+        "src_precision_ties": len(src["precision_ties"]),
+        "src_grid_rule_same_family": [round(v["grid_same_family"], 3) for v in src["sources"]],
+        "src_grid_off_family_lags": [v["grid_off_family_lags"] for v in src["sources"]],
         "s3_scored": x["s3"]["scored_fw"], "s3_skipped_long": x["s3"]["skipped_long"],
         "s3_inexact_cycles": x["s3"]["inexact_cycles"],
         "peak_dump_close": f"{x['peakiness']['dump_close']}/{x['peakiness']['dump_close'] + x['peakiness']['dump_far']}",
@@ -764,6 +708,14 @@ class _patch:
 def _dead_high_band(run: Run) -> Run:
     """The chip before 2026-12-03: the high-band picker never fired (its traced count stays 0)."""
     tr = [(k, ins, o[:O_HIGHS] + (0,)) for k, ins, o in run.trace]
+    return Run(trace=tr, frames=run.frames, acf=run.acf, pats=run.pats, rows_path=run.rows_path, files=run.files)
+
+
+def _even_lag_votes(run: Run) -> Run:
+    """The chip's source votes on pass 1's 2-lag grid (the pre-2026-12-04 chip read only even lags): an odd lag
+    becomes the even one below it."""
+    tr = [(k, (ins[:2] + [x - (int(x) % 2) for x in ins[2:5]] + ins[5:]) if k == "D" else ins, o)
+          for k, ins, o in run.trace]
     return Run(trace=tr, frames=run.frames, acf=run.acf, pats=run.pats, rows_path=run.rows_path, files=run.files)
 
 
@@ -801,6 +753,7 @@ MUTANTS = {
     "s1_x2_other_family": "the supervisor treats x2 / x4 as different families (plan 4.5 mutation)",
     "s1_switch_mid_cycle": "the supervisor switches at the decision, not the cycle boundary (plan 4.5 mutation)",
     "s2_x2_disagrees": "agreement counts x2 as disagreement (plan 4.6 mutation)",
+    "s2_src_even_lags": "the source votes read only even lags (pass 1's grid, the pre-2026-12-04 chip)",
     "s3_no_snap": "section memory without the +-1-bin snap (plan 4.7 mutation)",
     "s3_freeze_per_cycle": "section memory freezes on every empty cycle, not after 2 s of silence (plan 4.7 mutation)",
     "peakiness_over_mean": "peakiness normalized by the mean instead of the maximum",
@@ -827,6 +780,8 @@ def mutant_failures(run: Run, name: str) -> list[str]:
         with _patch(RR, "same_family", _x1_family):
             x = cross_reference(run)
         return [f for f in failures(x) if f.startswith("S2")]
+    if name == "s2_src_even_lags":
+        return [f for f in failures(cross_reference(_even_lag_votes(run))) if f.startswith("S2")]
     if name == "s3_no_snap":
         with _patch(REP, "snap", _no_snap):
             return failures(cross_reference(run))

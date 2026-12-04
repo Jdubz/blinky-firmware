@@ -11,9 +11,15 @@
  *      checks hold where NaN tests would be compiled away.
  *   5. A cycle too long for S3's bins is counted (the stream's s3x).
  *   9. The trust Q's rise time constant (2 s) within 10% (plan 4.11).
- *  10. Firmware-only choices pinned: the 32-event kick ring, the 88-bin cap's edge, lockSupport's 8 s exponential
- *      time constant, the 48-entry supervisor window (and the decision spacing it needs).
+ *  10. Firmware-only choices pinned: the 88-bin cap's edge, lockSupport's 8 s exponential time constant.
  *  11. S1's re-open reads the last two ended cycles, both scored: cycles off the lock can't re-open it.
+ *  12. The 2026-12-04 parity fixes (plan 4.5-4.7), each at its boundary: the event rings (the newest 96: the vote at
+ *      the binding edge, every kick of the longest cycle S3 scores, events dropped at 32768 frames); S1 locks at every
+ *      decision cadence (acfPeriodMs 50-500) and its window spans T_switch; a re-open that ends keeps the older
+ *      entries; the evidence boundary (125 frames, inclusive); exact 4% families, an exact 60% share, an event exactly
+ *      8 s old and a 64-frame interval; S3's 30 s silence reset with the cycles off the lock.
+ *      tests/tracker/test_rhythm_signals_mirror.py runs the same cases on the Python mirror, with a wrong variant of
+ *      each that must fail.
  *   8. Agreement needs kick events in the last 2 s, like S1's decisions (undefined on room noise).
  *   7. The high-band picker fires at the scale of its real input (getHighFlux, a per-bin mean: peaks of 0.003-0.02
  *      on the reviews). Until 2026-12-03 HIGH_DELTA was the kick delta (0.02) and it never fired on the chip.
@@ -45,7 +51,18 @@ struct RhythmSignalsTest {
     static uint16_t alpha(const RhythmSignals& r, int i) { return r.alpha_[i]; }
     static uint16_t beta(const RhythmSignals& r, int i) { return r.beta_[i]; }
     static float trustTarget(const RhythmSignals& r) { return r.trustTarget_; }
+    static void decide(RhythmSignals& r, uint32_t f, float g, bool reopen) { r.decide(f, g, reopen, true); }
+    static float kickVote(const RhythmSignals& r, uint32_t now) { return RhythmSignals::ioiPeriod(r.kicks_, nullptr, now); }
+    static void pushKick(RhythmSignals& r, uint32_t f) { r.kicks_.push(f); }
+    static int kicksKept(const RhythmSignals& r) { return r.kicks_.count; }
+    static uint32_t oldestWindowAge(const RhythmSignals& r) {
+        const int newest = (r.winHead_ + RhythmSignals::SUP_WIN - 1) % RhythmSignals::SUP_WIN;
+        const int oldest = (r.winHead_ + RhythmSignals::SUP_WIN - r.winCount_) % RhythmSignals::SUP_WIN;
+        return r.winFrame_[newest] - r.winFrame_[oldest];
+    }
 };
+
+static void frame(RhythmSignals& r, uint32_t f, bool kick) { r.onFrame(f, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f); }
 
 // Four-on-the-floor kicks every `period` frames from frame `base`, a decision every 6 frames, a cycle at each kick.
 static void drive(RhythmSignals& r, uint32_t base, int frames, int period, float decisionPeriod, int cyclePeriod) {
@@ -185,26 +202,73 @@ static void testHighBandFiresAtRealScale() {
 
 // Firmware-only choices of the port (rhythm_xref.py applies them to the reference; these pin them):
 
-// The kick ring keeps the last 32 events (KICK_RING, "8 s at up to 4 a second"). A 120-frame cycle with a kick every
-// 3 frames has 39 events (frame 0 can't pick: no history); when the cycle is scored only the newest 32 (frames
-// 24..117) remain, so the bins of frames 3..21 learn misses. Real tracks reach 7 events a second (techno-minimal),
-// where S2's 8 s kick vote covers about 4.5 s; S3's cycles stay well inside the ring.
-static void testKickRingKeeps32() {
+// S3 sees every kick of the longest cycle it scores (176 frames, 88 bins) at the densest the picker allows (one per 3
+// frames): 58 kicks, each learned as a hit in its own bin. The old 32-event ring kept the newest 32 (frames 24..117
+// learned misses). The rings keep the newest EVENT_RING (96): 8 s at 12 events a second.
+static void testS3SeesEveryKickOfALongCycle() {
     RhythmSignals r;
-    for (int f = 0; f <= 120; f++) {
-        if (f % 120 == 0) r.onCycle(static_cast<uint32_t>(f), 0.0f, 120.0f);
-        const bool kick = f % 3 == 0;
-        r.onFrame(static_cast<uint32_t>(f), kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
+    for (int f = 0; f <= 176; f++) {
+        if (f % 176 == 0) r.onCycle(static_cast<uint32_t>(f), 0.0f, 176.0f);
+        frame(r, static_cast<uint32_t>(f), f % 3 == 0);
     }
-    CHECK(r.kickEvents() == 40, "kick events %u (frames 3..120)", r.kickEvents());
-    CHECK(RhythmSignalsTest::nb(r) == 60, "bins %d", RhythmSignalsTest::nb(r));
-    // frame 24 -> bin 12 (kept); frames 3, 6, 21 -> bins 2, 3, 11 (dropped by the ring); frame 117 -> bin 59 (kept)
-    CHECK(RhythmSignalsTest::alpha(r, 12) == 256 && RhythmSignalsTest::alpha(r, 59) == 256, "kept kicks learned hits");
-    const int dropped[3] = {2, 3, 11};
-    for (int b : dropped)
-        CHECK(RhythmSignalsTest::alpha(r, b) == 0 && RhythmSignalsTest::beta(r, b) == 256,
-              "bin %d (a kick older than the ring's 32) learned a miss: alpha %u beta %u", b,
-              RhythmSignalsTest::alpha(r, b), RhythmSignalsTest::beta(r, b));
+    int hits = 0;
+    for (int i = 0; i < RhythmSignalsTest::nb(r); i++) hits += RhythmSignalsTest::alpha(r, i) == 256;
+    CHECK(r.kickEvents() == 58 && RhythmSignalsTest::nb(r) == 88 && hits == 58,
+          "kicks %u, bins %d, bins that learned a hit %d (want 58)", r.kickEvents(), RhythmSignalsTest::nb(r), hits);
+}
+
+// The kick vote at the ring's edge (plan 4.6): 97 events in 494 frames, all inside 8 s. Intervals: 9 (the oldest),
+// then twenty 7s, twenty 9s and fifty-five 3s (too short to count). Over all 97 the mode is 9 (21 against 20); the
+// ring keeps the newest 96, where 7 and 9 tie and the shorter bin wins: 7. rhythm_ref.ioi_period_frames does the same.
+static void testKickVoteReadsTheNewest96() {
+    int gaps[96], n = 0;
+    gaps[n++] = 9;
+    for (int i = 0; i < 20; i++) { gaps[n++] = 3; gaps[n++] = 7; }
+    for (int i = 0; i < 20; i++) { gaps[n++] = 3; gaps[n++] = 9; }
+    while (n < 96) gaps[n++] = 3;
+    bool ev[700] = {false};
+    uint32_t f = 100;
+    ev[f] = true;
+    for (int g : gaps) { f += static_cast<uint32_t>(g); ev[f] = true; }
+    RhythmSignals r;
+    for (uint32_t k = 0; k <= f; k++) frame(r, k, ev[k]);
+    CHECK(r.kickEvents() == 97 && RhythmSignalsTest::kicksKept(r) == 96, "events %u kept %d", r.kickEvents(),
+          RhythmSignalsTest::kicksKept(r));
+    const float v = RhythmSignalsTest::kickVote(r, f);
+    CHECK(v == 7.0f, "kick vote at the ring's edge %f, want 7 (the newest 96; all 97 would give 9)", v);
+}
+
+// The vote's window and interval boundaries (plan 4.6): an event exactly 500 frames (8 s) old is out, one 499 old is
+// in; an interval of exactly 64 frames (IOI_MAX) is out, 63 is in.
+static float voteOf(const uint32_t* e, int n, uint32_t now) {
+    RhythmSignals r;
+    for (int i = 0; i < n; i++) RhythmSignalsTest::pushKick(r, e[i]);
+    return RhythmSignalsTest::kickVote(r, now);
+}
+
+static void testIoiBoundaries() {
+    const uint32_t a[5] = {0, 30, 60, 90, 120}, b[5] = {1, 31, 61, 91, 121};
+    const uint32_t c[5] = {0, 64, 128, 192, 256}, d[5] = {0, 63, 126, 189, 252};
+    CHECK(voteOf(a, 5, 500) == 0.0f, "the oldest event exactly 500 frames old must be out: vote %f", voteOf(a, 5, 500));
+    CHECK(voteOf(b, 5, 500) == 30.0f, "499 frames old is in: vote %f", voteOf(b, 5, 500));
+    CHECK(voteOf(c, 5, 300) == 0.0f, "a 64-frame interval is out: vote %f", voteOf(c, 5, 300));
+    CHECK(voteOf(d, 5, 300) == 63.0f, "a 63-frame interval is in: vote %f", voteOf(d, 5, 300));
+}
+
+// Events are stored mod 65536 and dropped once EVENT_KEEP (32768) frames old, and all of them after a jump that long in
+// the frame clock: no stored age is ambiguous. S1's evidence keeps the last kick's full frame.
+static void testEventsDroppedAt32768() {
+    RhythmSignals r;
+    frame(r, 0, false);
+    frame(r, 30, true);
+    frame(r, 60, true);
+    frame(r, 30 + 32767, false);
+    CHECK(RhythmSignalsTest::kicksKept(r) == 2, "32767 frames old: kept (%d)", RhythmSignalsTest::kicksKept(r));
+    frame(r, 30 + 32768, false);
+    CHECK(RhythmSignalsTest::kicksKept(r) == 1, "32768 frames old: dropped (%d)", RhythmSignalsTest::kicksKept(r));
+    frame(r, 60 + 32768 + 40000, false);
+    CHECK(RhythmSignalsTest::kicksKept(r) == 0 && r.lastKickFrame() == 60, "after a jump: kept %d, last kick %u",
+          RhythmSignalsTest::kicksKept(r), r.lastKickFrame());
 }
 
 // S3's bin cap (MAX_BINS 88, 32 ms bins): a 176-frame cycle has exactly 88 bins and is scored; 177 frames needs 92
@@ -239,24 +303,127 @@ static void testLockSupportTimeConstant() {
     CHECK(r.lockPeriod() == 30.0f && r.switches() == 0, "no cycle boundary: the lock holds (%f)", r.lockPeriod());
 }
 
-// S1's window keeps 48 entries (SUP_WIN, "4.8 s of 100 ms decisions"), and S1 locks only once the window spans
-// T_switch - 0.15 s (271.9 frames). With a decision every 6 frames (acfPeriodMs 100, the default) 48 entries span
-// 282 frames and it locks; every 5 frames (acfPeriodMs <= 88) they span 235 and S1 never locks. acfPeriodMs is a
-// persisted setting (50-500 ms): below about 90 ms S1 is silently off. Pinned here; reported, not changed.
-static void testSupervisorWindowNeedsDecisionsAtLeast6FramesApart() {
-    const int spacings[2] = {6, 5};
-    for (int every : spacings) {
+// S1 at every decision cadence (plan 4.5): acfPeriodMs is 50-500 ms (3-31 frames; load shedding doubles it). S1 reads
+// at most one decision per 6 frames, so its 48 entries hold the whole T_switch, and the window is full once its run has
+// lasted T_switch - 0.15 s. It locks about 4.35 s after the first decision with evidence (the first kick event is at
+// frame 30). Until 2026-12-04 it never locked at 3-5 frames (48 entries spanned 235 frames < 272) nor at 15, 18, 19,
+// 22, 24 (no entry within 0.15 s of the span's start), silently.
+static void testS1LocksAtEveryCadence() {
+    const int cadences[15] = {3, 4, 5, 6, 7, 9, 10, 12, 15, 18, 19, 22, 24, 31, 62};
+    for (int every : cadences) {
         RhythmSignals r;
         const int lag[3] = {30, 30, 30};
         const float str[3] = {0.5f, 0.5f, 0.5f};
-        for (uint32_t f = 0; f < 1250; f++) {           // 20 s
-            const bool kick = f % 30 == 0;
-            r.onFrame(f, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
+        int lockedAt = -1;
+        for (uint32_t f = 0; f < 1250 && lockedAt < 0; f++) {
+            frame(r, f, f % 30 == 0);
+            if (f % every == 0) {
+                r.onDecision(f, 30.0f, lag, str);
+                if (r.locked()) lockedAt = static_cast<int>(f);
+            }
+        }
+        const int late = 30 + every + 272 + (every > 10 ? every : 10);
+        CHECK(lockedAt >= 300 && lockedAt <= late, "decisions every %d frames: locked at frame %d, want 300..%d", every,
+              lockedAt, late);
+        for (uint32_t f = 1250; f < 1900; f++) {
+            frame(r, f, f % 30 == 0);
             if (f % every == 0) r.onDecision(f, 30.0f, lag, str);
         }
-        if (every == 6) CHECK(r.locked(), "decisions every 6 frames: locked %d", r.locked());
-        else CHECK(!r.locked(), "decisions every 5 frames: 48 entries span 235 frames < 272, locked %d", r.locked());
+        const uint32_t span = RhythmSignalsTest::oldestWindowAge(r);
+        CHECK(span > 281.25f - 6.0f, "decisions every %d frames: the window reaches back %u frames, want T_switch", every,
+              span);
     }
+}
+
+// An exact 60% share locks (plan 4.5): 45 decisions over 272 frames (full at the last, all 45 in the span), 27 of them
+// 30. 5 x 27 >= 3 x 45. The old `top >= 0.6f * n` rounded 0.6f * 45 to 27.000002 and didn't lock. 26 of 45 doesn't.
+static bool exactShareLocks(int n30) {
+    RhythmSignals r;
+    uint32_t f = 1000;
+    for (int i = 0; i < 45; i++) {
+        if (i > 0) f += i <= 4 ? 8u : 6u;
+        RhythmSignalsTest::decide(r, f, i >= 45 - n30 ? 30.0f : 45.0f, false);
+    }
+    return r.locked();
+}
+
+static void testExact60PercentLocks() {
+    CHECK(exactShareLocks(27), "27 of 45 (exactly 60%%) must lock");
+    CHECK(!exactShareLocks(26), "26 of 45 must not lock");
+}
+
+// Families at exactly 4% (plan 4.5): |x - m y| <= 0.04 m y, inclusive and exact in float. The old |r / m - 1| form left
+// 48 against 25 (x2 - 4%) out.
+static void testFamilyBoundariesExact() {
+    CHECK(RhythmSignals::sameFamily(25.0f, 26.0f) && !RhythmSignals::sameFamily(25.0f, 26.001f), "x1 + 4%%");
+    CHECK(RhythmSignals::sameFamily(25.0f, 52.0f) && RhythmSignals::sameFamily(25.0f, 48.0f), "x2 +- 4%%");
+    CHECK(!RhythmSignals::sameFamily(25.0f, 52.01f) && !RhythmSignals::sameFamily(25.0f, 47.99f), "past x2 +- 4%%");
+    CHECK(RhythmSignals::sameFamily(104.0f, 25.0f) && !RhythmSignals::sameFamily(104.01f, 25.0f), "x4 + 4%%");
+    CHECK(RhythmSignals::ratioOne(26.0f, 25.0f) && !RhythmSignals::ratioOne(26.001f, 25.0f), "ratio one at 4%%");
+}
+
+// A re-open that ends keeps the older entries (plan 4.5): locked at 30 (50 decisions 6 frames apart), then 45 with the
+// re-open on for the first n decisions, a cycle boundary before each. With 17 (shorter than the halved window's
+// turnover) the switch applies where it does with none, 38 decisions after the change; with 20 it switches during the
+// re-open (20). Dropping the older entries at the re-open (the reference before 2026-12-04) switched at 29.
+static int switchIndex(int nReopen) {
+    RhythmSignals r;
+    for (int i = 0; i < 50 + nReopen + 60; i++) {
+        const uint32_t f = 6u * static_cast<uint32_t>(i + 1);
+        r.onCycle(f, 0.0f, 30.0f);
+        RhythmSignalsTest::decide(r, f, i < 50 ? 30.0f : 45.0f, i >= 50 && i < 50 + nReopen);
+        if (r.switches() > 0) return i - 50;
+    }
+    return -1;
+}
+
+static void testReopenEndKeepsTheOlderEntries() {
+    CHECK(switchIndex(0) == 38, "no re-open: switch at %d, want 38", switchIndex(0));
+    CHECK(switchIndex(17) == 38, "a re-open that ends: switch at %d, want 38 (as with none)", switchIndex(17));
+    CHECK(switchIndex(20) == 20, "a re-open that lasts: switch at %d, want 20", switchIndex(20));
+}
+
+// S1's and S2's evidence (plan 4.5): a kick event at most 125 frames back, inclusive. Seen through agree, which needs it.
+static bool agreeAfterGap(uint32_t gap) {
+    RhythmSignals r;
+    for (uint32_t f = 0; f <= 30 + gap; f++) frame(r, f, f == 30);
+    const int lag[3] = {30, 30, 30};
+    const float str[3] = {0.5f, 0.5f, 0.5f};
+    r.onDecision(30 + gap, 30.0f, lag, str);
+    return r.hasAgree();
+}
+
+static void testEvidenceInclusiveAt125() {
+    CHECK(agreeAfterGap(125) && !agreeAfterGap(126), "evidence at 125 frames %d (want 1), at 126 %d (want 0)",
+          agreeAfterGap(125), agreeAfterGap(126));
+}
+
+// S3's 30 s silence reset with the tracker's cycles off the lock (plan 4.7): locked at 30 with a kick every 30 frames,
+// then 35 s (2190 frames) without kicks or decisions (S1 holds) while the cycles run at 45, then kicks and 30-frame
+// cycles again. The first cycle back sees empty counts (repN 0), the next one cycle's worth (1). Before 2026-12-04
+// off-lock cycles skipped the silence clock and the new track inherited the old counts. 20 s of silence only freezes.
+static void repNAfterSilence(uint32_t silence, float out[3]) {
+    RhythmSignals r;
+    drive(r, 0, 3000, 30, 30.0f, 30);
+    uint32_t f = 3000;
+    const uint32_t end = 3000 + silence;
+    for (; f < end; f++) {
+        frame(r, f, false);
+        if ((f - 3000) % 45 == 0) r.onCycle(f, 0.0f, 45.0f);
+    }
+    for (int n = 0; n < 3; f++) {
+        const bool beat = (f - end) % 30 == 0;
+        frame(r, f, beat);
+        if (beat) { r.onCycle(f, 0.0f, 30.0f); out[n++] = r.repN(); }
+    }
+}
+
+static void testS3ResetsAfterSilenceOffTheLock() {
+    float a[3], b[3];
+    repNAfterSilence(2190, a);
+    CHECK(a[1] == 0.0f && a[2] == 1.0f, "35 s of silence off the lock: repN back %f, %f (want 0, 1)", a[1], a[2]);
+    repNAfterSilence(1250, b);
+    CHECK(b[1] > 50.0f && b[2] > 50.0f, "20 s of silence freezes: repN back %f, %f (want the counts kept)", b[1], b[2]);
 }
 
 // S2 needs music (2026-12-04): agree and agreeLock are undefined at a decision without kick events in the last 2 s
@@ -320,10 +487,18 @@ int main() {
     testTrustFallsAtOnceRisesSlowly();
     testHighBandFiresAtRealScale();
     testAgreeNeedsKickEvents();
-    testKickRingKeeps32();
+    testS3SeesEveryKickOfALongCycle();
+    testKickVoteReadsTheNewest96();
+    testIoiBoundaries();
+    testEventsDroppedAt32768();
     testBinCapEdge();
     testLockSupportTimeConstant();
-    testSupervisorWindowNeedsDecisionsAtLeast6FramesApart();
+    testS1LocksAtEveryCadence();
+    testExact60PercentLocks();
+    testFamilyBoundariesExact();
+    testReopenEndKeepsTheOlderEntries();
+    testEvidenceInclusiveAt125();
+    testS3ResetsAfterSilenceOffTheLock();
     testReopenNeedsScoredEndedCycles();
     if (failures) {
         std::printf("%d RhythmSignals check(s) failed\n", failures);
