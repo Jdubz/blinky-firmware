@@ -45,6 +45,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
+import harness_lag as HL  # noqa: E402
 import phase2_study as P2  # noqa: E402
 import repetition as REP  # noqa: E402
 
@@ -257,12 +258,12 @@ def variants(cyc, ft, oss, kicks, snares, origin, beat_s, starts, search_offset:
     return out
 
 
-def detection_lag(rows: np.ndarray, labels, end: float) -> tuple[float, np.ndarray]:
-    """The run's detection lag (s; harness clock = label clock + lag) and the picked onsets on the label clock:
-    confidence_study.detection_lag, the lag search its score_track uses. labels: DrumLabels."""
+def detection_lag(rows: np.ndarray, labels, end: float, known_s: float, what: str) -> tuple[HL.LagCheck, np.ndarray]:
+    """The run's detection lag (harness clock = label clock + lag; the known one, harness_lag, with the search as a
+    cross-check: confidence_study.detection_lag) and the picked onsets on the label clock. labels: DrumLabels."""
     det, _ = C.edges(rows)
-    lag = C.detection_lag(det, labels, end)
-    return lag, det - lag
+    chk = C.detection_lag(det, labels, end, known_s, what)
+    return chk, det - chk.lag_s
 
 
 def analyze(rows, pats, frames, kicks_all, snares_all, origin, beat_s, end, lag, det,
@@ -335,10 +336,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     rows, pats, frames, _ = P2.harness_outputs(exe, pcm, tmpd, stem, fps)
     end = float(rows["t_ms"][-1] / 1000.0)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-    lag, det = detection_lag(rows, labels, end)
+    chk, det = detection_lag(rows, labels, end, HL.ONSET_S, f"{stem} onsets")
+    lag = chk.lag_s
     r = analyze(rows, pats, frames, labels.kicks, labels.snares, g["origin_s"], g["beat_s"], end, lag, det)
     r.pop("cycles")
-    return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], "lag_ms": round(lag * 1000, 1),
+    return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], **chk.as_dict(),
             **r}
 
 
@@ -410,7 +412,7 @@ def main() -> int:
             rows.append(r)
             print(f"{stem:28s} today {f3(r['today'])}  refold {f3(r['refold'])}  O-timing {f3(r['o_timing'])}  "
                   f"O-pattern {f3(r['o_pattern'])}  both {f3(r['both'])}  {r.get('dominant')}", flush=True)
-    text = report(rows)
+    text = "\n".join([report(rows), ""] + HL.summary([HL.LagCheck.from_dict(r, r["track"]) for r in rows]))
     print("\n" + text)
     if a.json:
         a.json.write_text(json.dumps({"tracks": rows}, indent=1, default=float))

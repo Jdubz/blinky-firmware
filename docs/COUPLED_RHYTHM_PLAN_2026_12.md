@@ -1,4 +1,4 @@
-# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03)
+# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03 and 2026-12-04)
 
 **Owner direction (2026-12-02):** we over-estimate how reliable tempo, phase and pattern detection are. These estimators should assist and correct each other; none is independent. The chip should track reliability and repetition itself, something like `repS`: the more times a pattern has repeated recently, the more likely it is to happen again. New signals live beside the proven mechanisms, reported only, until they are shown to be reliable. Only then may they influence the pattern bias or anything else, and the owner decides each such step.
 
@@ -175,7 +175,15 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - Spearman agrees with an independent implementation written in the test (tie-averaged ranks, then Pearson; scipy isn't a dependency) on 300 random cases with ties and nans, and with a hand case. This found a bug, fixed 2026-12-04: tied values got arbitrary distinct ranks;
   - the low-quartile ratio is right on a hand case;
   - `evaluate()`: the per-track signs (a tie or a track with one class counts neither way), and the vote rule at each bar on hand-built tracks: pooled AUROC ≥ 0.7, the same sign on ≥ ⌈9/11 · n⌉ of the n judgeable tracks (`track_bar`, checked against exact fractions for n up to 59; ties count toward n, tracks with one class don't), low-quartile ratio ≥ 2, each inclusive. One case passes every bar but the pooled AUROC, which is 0.608 by hand and by brute force.
-- **L0, clock alignment:** a synthetic detection lag of 30 ms is recovered by the existing lag search (blinky_scoring's, through `confidence_study.score_track`), and rows, detections and cycles shift together. A signal step lands in its label-clock window, T4 precision is 1 and T3's offset is 0. The same test at 80 ms, beyond the match tolerance, catches a stage left on the harness clock.
+- **L0, clock alignment:** a synthetic detection lag of 30 ms, given as the known lag, is used exactly (`confidence_study.detection_lag`, then `score_track`), the search agrees with it, and rows, detections and cycles shift together. A signal step lands in its label-clock window, T4 precision is 1 and T3's offset is 0. The same test at 80 ms, beyond the match tolerance, catches a stage left on the harness clock. A wrong known lag is used and flagged, never replaced by the search.
+- **L0, the known lag** (`harness_lag.py`, `test_harness_lag.py`; since 2026-12-05). The studies score the reviews at the rig's calibrated lags (onsets 23.7 ms, kick events 21.7 ms), and the search is a cross-check only (§9, "The known detection lag"). The tests:
+  - the exact lag is used, and the search agrees with it;
+  - techno-minimal-01's case (two peaks McNemar can't separate, the 0 ms prior taking −10 ms) takes the known lag, flagged;
+  - a clear search 80 ms away never replaces the known lag;
+  - no lag from the search is flagged;
+  - the 20 ms disagreement threshold, the STALE summary, and the constants against their calibration medians;
+  - four must-fail mutants: falling back to the search, trusting a clear search, the known lag as a tie-break prior, and no flag;
+  - a source check that every study scoring the reviews takes the known lag and none searches one itself, and an AST check that every `detection_lag` call passes one.
 - **Mutation** (mutated copies of the scorer's own code, `test_confidence_study.py`): cycles without the lag shift; the pattern indexed from bin 1; rows without the lag shift; detections without it; T2 without its null; the null drawn at the kicks; and in `evaluate()`, ties counted as positive, each bar made exclusive, the pooled AUROC from one track. Each fails a test.
 - **Then:** re-run phase 1 and confirm §9's tables. If any number changes, §9 is corrected and the change explained.
 
@@ -1217,6 +1225,26 @@ In order:
 
 ### Next, pattern first (2026-12-03)
 
+**Where the list stands (2026-12-04, end of day).** Details per item below; results in §9.
+
+| Item | State |
+|---|---|
+| 1. Close the test gaps | Done |
+| 2. Re-run every study on all complete reviews | Done (15 reviews) |
+| 3. D4: where pattern prediction is lost | Done: timing 4, pattern 4, neither 6 |
+| 4. M1, M2, M3 | Done. Two-bar memory's rule met (2 tracks); pumping met on the pad band with a caveat; swing not met. M1's phrase part waits for item 11 |
+| 9. Bar-length cycle | **In progress (next, owner 2026-12-04):** designed (§4.24), being built and tested; L5 after R9 |
+| 5. Hi-hat grid | To do, after item 9 |
+| 6. Snares in the pattern | To do; snare stage D waits for the owner's go. The pattern-sequence table's T3s (0.21 → 0.44 with human snares, §9) bears on it |
+| 7. Phase stability (4f) | To do |
+| 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
+| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. Better kick evidence and the pumping score to do |
+| 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections** |
+| 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
+| 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
+
+Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
+
 Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, revised 2026-12-04 with the pattern-recognition research and the owner's answers. All reported only or offline until a phase 4 step is approved. Every item is built and tested at every layer that applies before anything is measured with it (R9).
 
 1. **Close the test gaps** (done 2026-12-04: #249–#253, #255, #256, #262, #272). The RhythmSignals units, firmware L2 and L3 against the independent references, and the scorer faults found on 2026-12-04. It came first because a measurement made with an untested tool is not a result (R9).
@@ -1363,6 +1391,70 @@ Every reviewed-track study was re-run after the test gaps closed (§7 items 1 an
 
   Each is shown where it lands.
 
+### The known detection lag (2026-12-05): what moved
+
+Until 2026-12-05 every study searched each track's detection lag from its own detections (blinky_scoring's simulated-rig search, tie-break prior 0 ms). On techno-minimal-01 that search was ambiguous and took −10 ms (D3, below). The kick events' search against kicks + snares gave −57.7 and −20.0 ms on the two techno-minimal tracks.
+
+**The known lag now** (`tests/tracker/harness_lag.py`, §4.0's L0). The harness feeds the audio straight in, so the lag behind the labels is the detector's delay plus where the reviewers place a hit. That is a property of the rig, removed as one calibrated constant the way madmom's `delay` is, never fitted per file.
+- **Onsets: 23.7 ms**, the median of the searches on the 14 reviews other than techno-minimal-01 (20.0–29.2 ms).
+- **Kick events: 21.7 ms**, the median of the 15 searches against kicks (16.0–32.2 ms).
+- The search stays as a cross-check. A track more than 20 ms from the known lag is printed and flagged in the JSON; each report gives the median of the unambiguous searches, marked STALE if it is more than 5 ms off.
+- On these runs it flagged two tracks: techno-minimal-01's onsets (−10 ms, ambiguous with 220) and techno-minimal-emotion's kick events (−72.1 ms; its coarse search sat at the window's −50 ms edge). The medians were 23.7 ms for onsets and 19.1 ms for kick events (20.4 without the flagged track), both inside 5 ms.
+
+**Runs:** each study ran on #296's head after its test gate passed with nothing skipped. A control run of each study on the base (`aded2f6`, corpus main `b8aa699`) reproduces the old numbers exactly. So every old → new below is the lag alone.
+
+| study | new run | control | | study | new run | control |
+|---|---|---|---|---|---|---|
+| `confidence` | 47457883625 | 47462759107 | | `phase2` | 47457901580 | 47462774603 |
+| `drum_errors` | 47462512963 | 47462761888 | | `trust` | 47457905301 | 47462777301 |
+| `offset` (D3) | 47457889830 | 47462764219 | | `pattern_loss` (D4) | 47457908351 | 47462780034 |
+| `oracle` (D1) | 47457892850 | 47462766769 | | `pattern_sequence` | 47457910982 | 47462782647 |
+| `bias_tracks` (D2) | 47457895673 | 47462769354 | | `ducking` (M3) | 47457913806 | 47462785144 |
+| `fold` (4g) | 47457898856 | 47462772188 | | | | |
+
+**What can't have moved, and why:**
+- **The tracker's own outputs** (rows, pattern and frame dumps): the lag is applied only in scoring.
+- **T3, D4's "today" and O-timing:** the ±100 ms offset search absorbs a constant shift, up to its 4 ms grid. Only dubstep's T3 moved (0.183 → 0.185).
+- **T1:** a window shifts by the lag change, a few rows at most. Only dnb-energetic moved (0.331 → 0.330).
+- **D3's residual and phase after the kick:** both subtract the lag that the offset absorbs. Only the 4 ms grid moved them: dubstep 51 → 55 and 88 → 92 ms, techno-minimal-emotion 4 → 2 and 28 → 27 ms.
+- **Drum F and T4 where the lag changed by under 6 ms:** a ±50 ms match changes only for pairs near its edge. All identical except afrobeat's T4 precision (0.628 → 0.629).
+- **Untouched:**
+  - the label-only studies (phase 0, M1, M2);
+  - snare stages A and B (their own candidates, re-centred by `refine_lag`; stage A already had techno-minimal-01 at 15.2 ms);
+  - frame_phase and pattern_bias (every corpus track, kick_weighted labels where there's no review);
+  - the synthetic modes, which keep the search.
+
+**What moved, per track** (old → new):
+- **Phase 1** (the table below):
+  - techno-minimal-01: T4 kick recall 0.967 → 0.988, precision 0.296 → 0.302, T3 offset 40 → 7 ms;
+  - every track's T3 offset moved by its old lag minus 23.7 ms;
+  - T2 moved by at most 0.013 on 12 tracks (dnb-liquid 0.097 → 0.084, dnb-energetic −0.017 → −0.026).
+  - **Every vote is the same.** Firmware fold peakiness on T3 went 12/1 → 11/1: goa's AUROC is 0.502 → 0.500, a tie. 11 of 13 still meets the bar exactly. Low-quartile ratios moved by at most 0.03, ρ by at most 0.012.
+- **drum_errors:** drum F moved only on techno-minimal-01, 0.439 → 0.449 (kick R 0.968 → 0.991, snare R 0.949 → 0.983, precision 0.284 → 0.291). The mean stays 0.627.
+  - Off-pattern false detections by place: off the 16th grid 590 → 311, 16th 1128 → 1272, 8th 1051 → 1226, beat 186 → 183. That track's 33 ms error had pushed its detections off the grid.
+  - Near misses 588 → 545, off pattern 2955 → 2992.
+- **D2:** only techno-minimal-01 moved (its row below): drum F on / off 0.439 / 0.434 → 0.449 / 0.444; Δ in T3-right windows +0.006 → +0.007, in T3-wrong windows −0.019 → −0.017.
+- **D1** (table below; 15 tracks):
+  - mean T3: O1 0.597 → 0.599, O2 0.630 → 0.623, O3 0.570 → 0.574; T2 by at most 0.002.
+  - One track drives it: dnb-energetic O1 0.198 → 0.237, O2 0.167 → 0.062, O3 0.076 → 0.148. It is a wrong-period track whose oracle T3s are near chance, and a 4 ms shift swings them. Every other track moved by at most 0.004.
+- **4g (fold):** the means are unchanged but integer T3 (0.450 → 0.449). Integer-fold residuals moved by up to 4 ms (techno-dub 27.6 → 23.6). techno-minimal-01's integer T3 without the offset search went 0.402 → 0.368.
+- **D4** (table below):
+  - "today" moved only on dubstep (0.225 → 0.228);
+  - the emulated fold by up to 0.05: trap 0.322 → 0.275, techno-minimal-01 0.569 → 0.596, dnb-liquid 0.559 → 0.579;
+  - O-pattern by up to 0.02: reggaeton 0.421 → 0.441, techno-dub 0.516 → 0.530;
+  - "both" on afrobeat 0.705 → 0.691;
+  - the snare O-pattern by up to 0.025 (techno-dub 0.447 → 0.422).
+  - These columns place the tracker's cycles (moved by the lag) on the frame dump or the human pattern (not moved), so the offset search doesn't absorb the shift.
+  - "Dominant" is the same on every track. Pooled means: O-timing 0.641 → 0.642, O-pattern 0.626 → 0.628, both 0.735 → 0.734.
+- **Phase 2:** S2's T3 signs moved by one track each (agree 7/5 → 8/4, agree kicks only 8/4 → 9/3, agree_lock 6/6 → 7/5). Pooled AUROCs, the T1 columns and every vote are unchanged; `dPhaseMs` moved by at most 0.04 ms.
+- **4a:** Q on the firmware inputs went 13/0 → 12/1 on T3 (AUROC 0.825 → 0.823); `repPred`'s low-quartile ratio went 2.76 → 2.51. Votes are unchanged.
+  - The refitted maps move by at most 0.02 in y, and Fire's matched threshold 0.477 → 0.470.
+  - The chip's maps aren't refitted: the beat gate is parked and Q is reported only.
+- **Pattern sequence (§4.18's L5):** kick T3 moved on two tracks (dnb-energetic chosen 0.080 → 0.067; techno-minimal-emotion table 0.613 → 0.608).
+  - The snare T3s, placed with the lag, moved more: techno-minimal-emotion 1x 0.000 → 0.103 and chosen 0.572 → 0.605; techno-dub 1x 0.000 → 0.076; goa chosen 0.810 → 0.776.
+  - Every L5 bar verdict is unchanged (not met at any horizon).
+- **M3:** pad band 12 → 11 of 14 (techno-dub-groove 0.528 → 0.494, within its spread). The rule is still met (10 needed). Pooled 0.648 → 0.637; low band 3 → 2 of 14. Per track it moved by up to 0.06; see M3 below for why M3 is sensitive to the lag.
+
 ### T3: next-cycle kick prediction, and where it is lost (D4)
 
 **The headline.** T3 is the next cycle's kick F against the human kicks (±50 ms, §6). "T3" here is phase 1's, over all windows after warm-up. D4's columns are over the windows that hold a human kick, the same windows for every variant (§4.12).
@@ -1372,22 +1464,22 @@ Every reviewed-track study was re-run after the test gaps closed (§7 items 1 an
 
 | track | grid fit | T1 | **T3** | D4 today | refold | O-timing | O-pattern | both | O-timing bar | both bar | dominant |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| afrobeat | 0.97 | 0.53 | **0.43** | 0.44 | 0.45 | 0.82 | 0.48 | 0.70 | 0.89 | 0.90 | timing |
-| amapiano | 1.00 | 0.49 | **0.31** | 0.49 | 0.54 | 0.54 | 0.53 | 0.57 | 0.58 | 0.84 | neither |
-| dnb-energetic | 0.99 | 0.33 | **0.18** | 0.25 | 0.27 | 0.27 | 0.23 | 0.30 | 0.38 | 0.53 | neither |
-| dnb-liquid | 0.99 | 0.71 | **0.46** | 0.54 | 0.56 | 0.65 | 0.76 | 0.85 | 0.70 | 0.96 | pattern |
-| dubstep | 0.98 | 0.22 | **0.18** | 0.23 | 0.26 | 0.42 | 0.21 | 0.42 | 0.43 | 0.57 | timing |
-| trap | 1.00 | 0.73 | **0.31** | 0.31 | 0.32 | 0.36 | 0.28 | 0.44 | 0.67 | 0.98 | neither |
-| reggaeton (out of the pool) | 0.90 | 0.75 | **0.23** | 0.34 | 0.40 | 0.53 | 0.42 | 0.45 | 0.59 | 0.72 | timing |
+| afrobeat | 0.97 | 0.53 | **0.43** | 0.44 | 0.46 | 0.82 | 0.48 | 0.69 | 0.89 | 0.90 | timing |
+| amapiano | 1.00 | 0.49 | **0.31** | 0.49 | 0.54 | 0.54 | 0.52 | 0.57 | 0.58 | 0.84 | neither |
+| dnb-energetic | 0.99 | 0.33 | **0.18** | 0.25 | 0.27 | 0.27 | 0.22 | 0.29 | 0.38 | 0.53 | neither |
+| dnb-liquid | 0.99 | 0.71 | **0.46** | 0.54 | 0.58 | 0.65 | 0.77 | 0.85 | 0.70 | 0.96 | pattern |
+| dubstep | 0.98 | 0.22 | **0.18** | 0.23 | 0.25 | 0.42 | 0.21 | 0.42 | 0.43 | 0.57 | timing |
+| trap | 1.00 | 0.73 | **0.31** | 0.31 | 0.28 | 0.36 | 0.27 | 0.44 | 0.67 | 0.98 | neither |
+| reggaeton (out of the pool) | 0.90 | 0.75 | **0.23** | 0.34 | 0.40 | 0.53 | 0.44 | 0.45 | 0.59 | 0.72 | timing |
 | techno-deep | 1.00 | 0.98 | **0.82** | 0.92 | 0.93 | 0.95 | 0.93 | 0.95 | 0.95 | 0.95 | neither |
-| techno-dub | 1.00 | 0.67 | **0.55** | 0.58 | 0.64 | 0.74 | 0.52 | 0.76 | 0.62 | 0.85 | timing |
+| techno-dub | 1.00 | 0.67 | **0.55** | 0.58 | 0.64 | 0.74 | 0.53 | 0.76 | 0.62 | 0.85 | timing |
 | techno-machine | 1.00 | 0.72 | **0.34** | 0.42 | 0.43 | 0.52 | 0.27 | 0.48 | 0.80 | 0.81 | timing |
-| techno-minimal-01 | 1.00 | 1.00 | **0.56** | 0.59 | 0.57 | 0.62 | 0.94 | 0.97 | 0.66 | 0.97 | pattern |
-| techno-minimal-emotion | 1.00 | 1.00 | **0.69** | 0.69 | 0.68 | 0.65 | 0.88 | 0.99 | 0.62 | 0.99 | pattern |
+| techno-minimal-01 | 1.00 | 1.00 | **0.56** | 0.59 | 0.60 | 0.62 | 0.95 | 0.97 | 0.66 | 0.97 | pattern |
+| techno-minimal-emotion | 1.00 | 1.00 | **0.69** | 0.69 | 0.69 | 0.65 | 0.88 | 0.99 | 0.62 | 0.99 | pattern |
 | goa | 1.00 | 0.99 | **0.92** | 0.95 | 0.96 | 0.96 | 0.95 | 0.97 | 0.92 | 0.97 | neither |
-| trance-infected | 1.00 | 0.99 | **0.59** | 0.63 | 0.60 | 0.63 | 0.93 | 0.98 | 0.68 | 0.98 | pattern |
+| trance-infected | 1.00 | 0.99 | **0.59** | 0.63 | 0.59 | 0.63 | 0.93 | 0.98 | 0.68 | 0.98 | pattern |
 | trance-party | 1.00 | 0.95 | **0.79** | 0.88 | 0.86 | 0.86 | 0.87 | 0.92 | 0.68 | 0.92 | neither |
-| **mean (14, pooled)** | | 0.74 | **0.51** | **0.56** | 0.58 | **0.64** | **0.63** | **0.74** | 0.68 | 0.87 | |
+| **mean (14, pooled)** | | 0.74 | **0.51** | **0.56** | 0.58 | **0.64** | **0.63** | **0.73** | 0.68 | 0.87 | |
 | mean (all 15) | | 0.74 | 0.49 | 0.55 | 0.56 | 0.63 | 0.61 | 0.72 | 0.68 | 0.86 | |
 
 The pooled means and the counts leave out reggaeton: its grid fits at 0.90, below §6's 0.95. "Dominant": the oracle that recovers more T3 from D4's today does so by more than 0.05, and itself recovers more than 0.05.
@@ -1433,7 +1525,7 @@ The pooled means and the counts leave out reggaeton: its grid fits at 0.90, belo
 - D4's own L0, L2, mutation and leakage tests (§4.12).
 - `confidence_study.t3_windows`: the T3 match and offset search, tested in §4.0's L0 and in D4's cases.
 - `track_grid` (D4's L0), and the test gate on every run.
-- The lag: `confidence_study.detection_lag` (§4.0's L0). D4's T3 is unchanged with the lag 60 ms wrong (tested), which matters on techno-minimal-01 (D3, below).
+- The lag: the harness's known lag (`harness_lag`, §4.0's L0) since 2026-12-05. D4's T3 ("today") is unchanged with the lag 60 ms wrong (tested); its refold and O-pattern columns are not, and moved by up to 0.05 with the known lag ("The known detection lag", above).
 - Not `evaluate()` or the vote rule.
 
 ### Phase 1: how often the tracker is right, and which signals predict it
@@ -1442,22 +1534,24 @@ The pooled means and the counts leave out reggaeton: its grid fits at 0.90, belo
 
 | track | T1 period ok | T2 phase stability | T3 next-cycle kick F | T4 precision | T4 kick recall | T3 offset ms |
 |---|---|---|---|---|---|---|
-| afrobeat | 0.53 | 0.20 | 0.43 | 0.63 | 0.92 | 1 |
-| amapiano | 0.49 | 0.18 | 0.31 | 0.70 | 0.99 | 0 |
-| dnb-energetic | 0.33 | −0.02 | 0.18 | 0.71 | 0.95 | 57 |
-| dnb-liquid | 0.71 | 0.10 | 0.46 | 0.79 | 0.97 | 9 |
-| dubstep | 0.22 | 0.04 | 0.18 | 0.91 | 0.57 | 59 |
-| trap | 0.73 | 0.05 | 0.31 | 0.46 | 0.50 | 3 |
-| reggaeton | 0.75 | 0.37 | 0.23 | 0.27 | 1.00 | 13 |
-| techno-deep | 0.98 | 0.51 | 0.82 | 0.76 | 0.98 | 11 |
-| techno-dub | 0.67 | 0.14 | 0.55 | 0.43 | 0.78 | 4 |
-| techno-machine | 0.72 | 0.02 | 0.34 | 0.80 | 0.98 | 2 |
-| techno-minimal-01 | 1.00 | 0.53 | 0.56 | 0.30 | 0.97 | 40 |
-| techno-minimal-emotion | 1.00 | 0.51 | 0.69 | 0.38 | 0.85 | 5 |
-| goa | 0.99 | 0.54 | 0.92 | 0.32 | 1.00 | 14 |
-| trance-infected | 0.99 | 0.50 | 0.59 | 0.29 | 0.99 | 8 |
-| trance-party | 0.95 | 0.49 | 0.79 | 0.57 | 0.99 | 4 |
-| **mean** | 0.74 | 0.28 | 0.49 | 0.55 | 0.89 | |
+| afrobeat | 0.53 | 0.19 | 0.43 | 0.63 | 0.92 | −1 |
+| amapiano | 0.49 | 0.17 | 0.31 | 0.70 | 0.99 | −3 |
+| dnb-energetic | 0.33 | −0.03 | 0.18 | 0.71 | 0.95 | 61 |
+| dnb-liquid | 0.71 | 0.08 | 0.46 | 0.79 | 0.97 | 14 |
+| dubstep | 0.22 | 0.04 | 0.19 | 0.91 | 0.57 | 68 |
+| trap | 0.73 | 0.06 | 0.31 | 0.46 | 0.50 | 6 |
+| reggaeton | 0.75 | 0.37 | 0.23 | 0.27 | 1.00 | 11 |
+| techno-deep | 0.98 | 0.51 | 0.82 | 0.76 | 0.98 | 12 |
+| techno-dub | 0.67 | 0.14 | 0.55 | 0.43 | 0.78 | 8 |
+| techno-machine | 0.72 | 0.03 | 0.34 | 0.80 | 0.98 | 1 |
+| techno-minimal-01 | 1.00 | 0.53 | 0.56 | 0.30 | **0.99** | **7** |
+| techno-minimal-emotion | 1.00 | 0.51 | 0.69 | 0.38 | 0.85 | 3 |
+| goa | 0.99 | 0.54 | 0.92 | 0.32 | 1.00 | 11 |
+| trance-infected | 0.99 | 0.50 | 0.59 | 0.29 | 0.99 | 11 |
+| trance-party | 0.95 | 0.49 | 0.79 | 0.57 | 0.99 | 3 |
+| **mean** | 0.74 | 0.28 | 0.49 | 0.55 | 0.90 | |
+
+**At the known lag (2026-12-05, run 47457883625):** T4 and the T3 offset of techno-minimal-01 (0.97 → 0.99 kick recall, 40 → 7 ms), every offset, and T2 by up to 0.013 moved ("The known detection lag", above). The rest of this section's old → new is from before.
 
 **Old → new on the 11 earlier tracks: T2, T3 and the offsets moved, all from 4g (#225).** The first table was made with the integer fold, and its numbers equal the integer column of the 4g table below.
 - **T3:**
@@ -1584,38 +1678,36 @@ The integer fold's residual follows the predicted shift (correlation 0.95). 4g's
 
 ### D3: where the T3 offset comes from (after 4g)
 
-All values in ms; "residual" = T3 offset − (bass-flux delay − detection lag).
+All values in ms; "residual" = T3 offset − (bass-flux delay − detection lag). Since 2026-12-05 the detection lag is the harness's known 23.7 ms on every track (`harness_lag.ONSET_S`; "The known detection lag", above). The search's per-track lag, which this table used before, is the cross-check column. The T3 offset moved by (the search's lag − 23.7) on every track; the residual and the phase after the kick subtract the same lag, so they can't move beyond the offset search's 4 ms grid (run 47457889830; before: 47318413979).
 
-| track | detection lag | kick → bass-flux peak | T3 offset | residual | phase 0 after the kick |
+| track | the search's lag (cross-check) | kick → bass-flux peak | T3 offset | residual | phase 0 after the kick |
 |---|---|---|---|---|---|
-| afrobeat | 22 | 20 | 1 | 3 | 23 |
-| amapiano | 21 | 19 | 0 | 2 | 21 |
-| dnb-energetic | 28 | 32 | 57 | 53 | 84 |
-| dnb-liquid | 29 | 27 | 9 | 11 | 38 |
-| dubstep | 29 | 37 | 59 | 51 | 88 |
-| trap | 27 | 20 | 3 | 10 | 30 |
-| reggaeton | 22 | 28 | 13 | 7 | 35 |
-| techno-deep | 24 | 31 | 11 | 5 | 35 |
-| techno-dub | 27 | 22 | 4 | 10 | 32 |
-| techno-machine | 23 | 18 | 2 | 7 | 25 |
-| techno-minimal-01 | **−10** | 24 | 40 | 6 | 30 |
-| techno-minimal-emotion | 23 | 24 | 5 | 4 | 28 |
-| goa | 20 | 26 | 14 | 8 | 34 |
-| trance-infected | 26 | 24 | 8 | 11 | 35 |
-| trance-party | 23 | 20 | 4 | 7 | 27 |
+| afrobeat | 22 | 20 | 1 → −1 | 3 | 23 |
+| amapiano | 21 | 19 | 0 → −3 | 2 | 21 |
+| dnb-energetic | 28 | 32 | 57 → 61 | 53 | 84 |
+| dnb-liquid | 29 | 27 | 9 → 14 | 11 | 38 |
+| dubstep | 29 | 37 | 59 → 68 | 51 → 55 | 88 → 92 |
+| trap | 27 | 20 | 3 → 6 | 10 | 30 |
+| reggaeton | 22 | 28 | 13 → 11 | 7 | 35 |
+| techno-deep | 24 | 31 | 11 → 12 | 5 | 35 |
+| techno-dub | 27 | 22 | 4 → 8 | 10 | 32 |
+| techno-machine | 23 | 18 | 2 → 1 | 7 | 25 |
+| techno-minimal-01 | **−10 (ambiguous with 220)** | 24 | **40 → 7** | 6 → 7 | 30 |
+| techno-minimal-emotion | 23 | 24 | 5 → 3 | 4 → 2 | 28 → 27 |
+| goa | 20 | 26 | 14 → 11 | 8 | 34 |
+| trance-infected | 26 | 24 | 8 → 11 | 11 | 35 |
+| trance-party | 23 | 20 | 4 → 3 | 7 | 27 |
 
 **What it says:**
 - **4g removed the 19–29 ms residuals.** On trance-party, techno-machine, techno-dub and dnb-liquid they are 7–11 ms now (were 19, 22, 28 and 29). The median residual is 7 ms.
 - **Only the two wrong-period tracks are far off** (51–53 ms), where an offset means little.
 - **Phase 0 lands 21–38 ms after the kick on the tracks with a stable period** (median 31 ms). That is the bass-flux peak's delay (18–31 ms) plus the residual.
 - **The output phase is not the cause:** the output and internal phases give the same offset on every track.
-- **techno-minimal-01's detection lag of −10 ms is a scorer artifact, not a negative latency.**
+- **techno-minimal-01's detection lag of −10 ms was a scorer artifact, not a negative latency. Resolved 2026-12-05.**
   - The lag search (blinky_scoring's `estimate_lag`) logs it as **ambiguous**: −10 ms (245 matches) against 220 ms (237), which McNemar's test can't tell apart. Its detections are dense (T4 precision 0.30), so the match count is flat.
-  - A tie goes to the lag nearest the simulated rig's prior of 0 ms. That is the −10 ms plateau, not the detector's 20–29 ms. The refinement was then rejected, so the value is exactly the grid's −10.
-  - The true lag is about 23 ms. This track's T3 offset (40 ms) is the other tracks' 2–14 ms plus the 33 ms error, and its residual (6 ms) and phase after the kick (30 ms) come out normal, because both subtract the same lag.
-  - **Effect:** none on T1–T3, D3's residual or D4 (the offset search absorbs a constant lag error; D4 tests it at 60 ms). T4 and drum F on this one track are scored 33 ms off centre, inside the ±50 ms match.
-  - Two other tracks' searches were ambiguous too (22 vs 200 ms, 27 vs 270 ms). On both, the tie-break picked the detector's lag.
-  - **Follow-up:** give the studies the harness's known lag (e.g. a simulated-rig prior near the detector's 20–29 ms, or a measured one), so a flat search can't pick −10 ms.
+  - A tie went to the lag nearest the simulated rig's prior of 0 ms: the −10 ms plateau, not the detector's 20–29 ms.
+  - The studies now score every review at the harness's known lag, 23.7 ms, with the search as a cross-check that flags this track on every run. This track's T3 offset is now 7 ms, among the other tracks' −3 to 14 ms. Its residual and phase after the kick were already normal, because both subtract the same lag.
+  - The median residual is still 7.2 ms.
 
 **What these numbers rest on:** D3's L2 on A1 and A7 and the `plp_phase` column's L2 (§4.3); `detection_lag`'s L0 (§4.0).
 
@@ -1628,10 +1720,10 @@ The rhythm sources were replaced by pulses at the human kicks, each placed at it
 
 | | T1 period | T2 stability | T3 kick prediction |
 |---|---|---|---|
-| real input (15 / 11) | 0.737 / 0.686 | 0.277 / 0.220 | 0.491 / 0.463 |
-| O1 | 0.753 / 0.676 | 0.304 / 0.227 | 0.597 / 0.489 |
-| O2 | 0.704 / 0.604 | 0.326 / 0.248 | 0.630 / 0.523 |
-| O3 | 0.684 / 0.577 | 0.333 / 0.258 | 0.570 / 0.443 |
+| real input (15 / 11) | 0.737 / 0.685 | 0.276 / 0.219 | 0.491 / 0.463 |
+| O1 | 0.753 / 0.676 | 0.302 / 0.225 | 0.599 / 0.492 |
+| O2 | 0.704 / 0.604 | 0.325 / 0.246 | 0.623 / 0.514 |
+| O3 | 0.684 / 0.577 | 0.334 / 0.259 | 0.574 / 0.450 |
 
 **Per track:**
 - **Perfect kick input improves the pattern on some tracks**, with O2:
@@ -1663,7 +1755,7 @@ Drum F with the bias at its default and at 0 (`bias_tracks`), and the same insid
 | dnb-liquid | 0.850 / 0.829 | 0.750 / 0.712 | 0.964 / 0.982 | +0.018 | +0.032 |
 | goa | 0.480 / 0.466 | 0.316 / 0.303 | 1.000 / 1.000 | +0.014 | – |
 | techno-minimal-emotion | 0.477 / 0.469 | 0.330 / 0.320 | 0.857 / 0.878 | +0.009 | **−0.018** |
-| techno-minimal-01 | 0.439 / 0.434 | 0.284 / 0.280 | 0.968 / 0.972 | +0.006 | **−0.019** |
+| techno-minimal-01 | 0.449 / 0.444 | 0.291 / 0.286 | 0.991 / 0.995 | +0.007 | **−0.017** |
 | afrobeat | 0.715 / 0.711 | 0.597 / 0.589 | 0.923 / 0.923 | +0.009 | 0.000 |
 | amapiano | 0.812 / 0.806 | 0.685 / 0.676 | 0.991 / 0.994 | +0.004 | +0.008 |
 | dnb-energetic, reggaeton, techno-dub, techno-machine, trance-infected | within ±0.005 | | | | |
@@ -1760,11 +1852,11 @@ So the "kick-band" events are bass events, on 6 of 15 tracks now.
 |---|---|---|---|---|---|---|---|---|
 | S3 `repPred` | 0.76 | 5/5 | 2.92 | **0.85** | **13/0** | 2.93 | **T3** | **T3** |
 | fold peakiness | 0.79 | 7/3 | 4.59 | 0.81 | **12/1** | 2.74 | **T3** | **T3** |
-| S2 `agree` (live high vote) | 0.79 | **9/1** | 3.05 | 0.77 | 7/5 | 2.01 | **T1** | **T1** |
+| S2 `agree` (live high vote) | 0.79 | **9/1** | 3.05 | 0.77 | 8/4 | 2.01 | **T1** | **T1** |
 | S3 `repN` | 0.64 | 7/3 | 1.80 | 0.72 | 10/3 | 2.24 | T3 | no |
 | S1 `lock_support` | 0.77 | 8/2 | 2.53 | 0.83 | 8/2 | 2.23 | no | no |
-| S2 `agree`, kicks only | 0.75 | 8/2 | 2.86 | 0.76 | 8/4 | 2.04 | no | no |
-| S2 `agree_lock` | 0.74 | 7/3 | 2.34 | 0.73 | 6/6 | 1.98 | no | no |
+| S2 `agree`, kicks only | 0.75 | 8/2 | 2.86 | 0.76 | 9/3 | 2.04 | no | no |
+| S2 `agree_lock` | 0.74 | 7/3 | 2.34 | 0.73 | 7/5 | 1.98 | no | no |
 | S5 `sync` | 0.66 | 7/3 | 1.69 | 0.69 | 9/4 | 1.64 | no | no |
 | `plpConfidence_` (today) | 0.78 | 8/2 | 2.75 | 0.80 | 10/3 | 1.86 | no | no |
 
@@ -1846,13 +1938,13 @@ The firmware's lock against today's period (`confidence`; T1 over the windows af
 |---|---|---|---|---|---|---|---|
 | peakiness at the cycle start | 0.73 | 12/1 | 2.72 | 0.73 | 8/2 | T3 | T3 |
 | firmware peakiness | 0.71 | 11/2 | 2.66 | 0.72 | 8/2 | T3 | T3 |
-| S3 `repPred` (firmware) | 0.84 | 12/1 | 2.76 | 0.75 | 7/3 | T3 | T3 |
+| S3 `repPred` (firmware) | 0.84 | 12/1 | 2.51 | 0.75 | 7/3 | T3 | T3 |
 | **Q = min of the two maps** | **0.83** | **13/0** | **2.73** | 0.79 | 8/2 | **T3** | **T3** |
 | product of the two maps | 0.83 | 12/1 | 2.69 | 0.80 | 9/1 | T1, T3 | T1, T3 |
-| Q = min, firmware inputs | 0.83 | 13/0 | 2.57 | 0.78 | 8/2 | T3 | T3 |
+| Q = min, firmware inputs | 0.82 | 12/1 | 2.57 | 0.78 | 8/2 | T3 | T3 |
 | `rhythmStrength` (today's gate) | 0.82 | 8/5 | 1.77 | 0.80 | 7/3 | no | no |
 
-- **Q still beats its components within tracks** (13/0 against 12/1), though not on pooled AUROC: `repPred` alone is 0.84.
+- **Q still beats its components within tracks** (13/0 against 12/1), though not on pooled AUROC: `repPred` alone is 0.84. On the firmware inputs it is 12/1 since the known lag (13/0 before; "The known detection lag", above).
 - **Old → new (the first table: 11 tracks):** Q_min 0.87, 9/0, 2.10 → 0.83, 13/0, 2.73. The 4 new tracks lower the pooled AUROC and raise the signs and the low-quartile ratio.
 - **The test-gap fixes moved Q by at most 0.007 in AUROC.** On the same 15 reviews before them, Q_min was 0.830 and `repPred` 0.837. The firmware's `repPred` follows the chip's lock, and the parity fixes moved the lock (phase 3 above). That is a second path from #272 to `repPred` besides change 7 (silence on off-lock cycles), which the first note expected to touch nothing on the reviews.
 
@@ -1881,8 +1973,8 @@ The fix: phase 2 picks the chip's own signal (`highflux`), with a delta fitted l
 
 | signal | T1 AUROC | T1 +/− | T1 low-q | T3 AUROC | T3 +/− | T3 low-q |
 |---|---|---|---|---|---|---|
-| reference `agree`, kicks only | 0.75 | 8/2 | 2.86 | 0.76 | 8/4 | 2.04 |
-| reference `agree`, live high vote | **0.79** | **9/1** | **3.05** | 0.77 | 7/5 | 2.01 |
+| reference `agree`, kicks only | 0.75 | 8/2 | 2.86 | 0.76 | 9/3 | 2.04 |
+| reference `agree`, live high vote | **0.79** | **9/1** | **3.05** | 0.77 | 8/4 | 2.01 |
 | firmware `agree` | **0.79** | **9/1** | **3.01** | 0.77 | 8/4 | 2.02 |
 | firmware `agree_lock` | 0.72 | 7/3 | 2.13 | 0.74 | 6/6 | 1.93 |
 
@@ -2090,34 +2182,35 @@ Kicks and snares together, at the nearest 16th of the human grid after the swing
 
 #### M3: ducking after kicks against bass notes
 
-The dip after each un-biased kick-band event, K (a human kick within ±50 ms) against B (none), within-track AUROC (above 0.5: K dips more). Events with the next one within about 130 ms aren't scored.
+The dip after each un-biased kick-band event, K (a human kick within ±50 ms) against B (none), within-track AUROC (above 0.5: K dips more). Events with the next one within about 130 ms aren't scored. Since 2026-12-05 the events are placed at the harness's known kick-event lag, 21.7 ms, not each track's searched lag (run 47457913806; the old table: 47391929368; old → new in "The known detection lag", above).
 
 | track | K / B scored | pad AUROC (spread) | K / B median dip (dB) | low AUROC |
 |---|---|---|---|---|
-| afrobeat-feelgood-groove | 206 / 133 | 0.581 (0.032) | 0.5 / 0.0 | 0.391 |
-| amapiano-vibez | 256 / 275 | **0.445** (0.025) | 0.0 / 0.0 | 0.330 |
-| dnb-energetic-breakbeat | 126 / 95 | 0.817 (0.039) | 4.4 / 0.5 | 0.245 |
-| dnb-liquid-jungle | 46 / 93 | **0.406** (0.052) | 0.0 / 0.4 | 0.335 |
-| dubstep-edm-halftime | 86 / 48 | 0.767 (0.052) | 3.3 / 0.9 | 0.103 |
-| edm-trap-electro | 122 / 28 | 0.886 (0.061) | 3.6 / 0.0 | 0.379 |
-| reggaeton-fuego-lento | 65 / 111 | 0.639 (0.045) | 6.1 / 3.6 | 0.474 |
-| techno-deep-ambience | 192 / 19 | 0.819 (0.070) | 3.2 / 0.8 | 0.860 |
-| techno-dub-groove | 166 / 23 | 0.528 (0.064) | 1.2 / 1.1 | 0.487 |
-| techno-machine-drum | 218 / 7 | 0.712 (0.111) | 0.6 / 0.0 | 0.232 |
-| techno-minimal-01 | 218 / 176 | 0.751 (0.029) | 2.7 / 0.0 | 0.401 |
-| techno-minimal-emotion | 145 / 152 | 0.788 (0.034) | 2.3 / 0.0 | 0.555 |
-| trance-goa-mantra | 183 / 75 | 0.633 (0.040) | 2.8 / 0.4 | 0.137 |
+| afrobeat-feelgood-groove | 207 / 132 | 0.519 (0.032) | 0.0 / 0.0 | 0.369 |
+| amapiano-vibez | 256 / 275 | **0.440** (0.025) | 0.0 / 0.0 | 0.333 |
+| dnb-energetic-breakbeat | 126 / 95 | 0.835 (0.039) | 4.2 / 0.6 | 0.233 |
+| dnb-liquid-jungle | 45 / 94 | **0.425** (0.053) | 0.0 / 0.4 | 0.350 |
+| dubstep-edm-halftime | 87 / 47 | 0.753 (0.052) | 3.3 / 0.0 | 0.116 |
+| edm-trap-electro | 122 / 28 | 0.891 (0.061) | 3.6 / 0.0 | 0.404 |
+| reggaeton-fuego-lento | 64 / 92 | 0.589 (0.047) | 6.2 / 4.4 | 0.460 |
+| techno-deep-ambience | 192 / 19 | 0.794 (0.070) | 2.7 / 0.8 | 0.763 |
+| techno-dub-groove | 167 / 22 | **0.494** (0.066) | 0.7 / 1.0 | 0.480 |
+| techno-machine-drum | 218 / 7 | 0.670 (0.111) | 0.5 / 0.0 | 0.224 |
+| techno-minimal-01 | 218 / 168 | 0.726 (0.030) | 2.6 / 0.0 | 0.387 |
+| techno-minimal-emotion | 135 / 151 | 0.777 (0.034) | 2.4 / 0.0 | 0.561 |
+| trance-goa-mantra | 183 / 75 | 0.661 (0.040) | 3.1 / 0.1 | 0.134 |
 | trance-infected-vibes | 150 / 35 | 0.678 (0.054) | 1.5 / 0.0 | 0.433 |
-| trance-party | 174 / 22 | 0.686 (0.065) | 2.3 / 0.6 | 0.502 |
+| trance-party | 174 / 22 | 0.684 (0.065) | 2.3 / 0.8 | 0.480 |
 
 **What it says:**
-- **Pad band:** K dips more than B on 12 of the 14 tracks with at least 10 events of each class (techno-machine-drum has 7 B). Pooled AUROC 0.648.
-- **Low band:** 3 of 14, pooled 0.401. The kick's own energy fills the low band after a kick, so the bass's duck can't be seen there, as §4.15 expected.
+- **Pad band:** K dips more than B on 11 of the 14 tracks with at least 10 events of each class (techno-machine-drum has 7 B). Pooled AUROC 0.637. It was 12 of 14 and 0.648 at the searched lags: techno-dub-groove went from 0.528 to 0.494, within its spread of 0.5 both times.
+- **Low band:** 2 of 14, pooled 0.379 (3 of 14, 0.401 at the searched lags). The kick's own energy fills the low band after a kick, so the bass's duck can't be seen there, as §4.15 expected.
 - **The strongest separations are on four-on-the-floor tracks with few B events** (trap, techno-deep, techno-minimal), where the kick events are already precise.
-- **On the three moving-bass tracks M3 was for, it is mixed:** reggaeton 0.64 (K 6.1 dB against B 3.6), amapiano 0.45 and dnb-liquid 0.41 (B dips more).
-- **Within the spread:** techno-dub-groove (0.53) is within one spread of 0.5.
+- **On the three moving-bass tracks M3 was for, it is mixed:** reggaeton 0.59 (K 6.2 dB against B 4.4), amapiano 0.44 and dnb-liquid 0.43 (B dips more).
+- **Within the spread:** techno-dub-groove (0.49) is within one spread of 0.5.
+- **M3 reads each track's lag error directly.** Its dip window starts 30 ms after each event's onset, so moving a track's events by its searched lag minus 21.7 ms (−5.7 to +10.5 ms) moved the AUROC by up to 0.06: afrobeat 0.581 → 0.519, reggaeton 0.639 → 0.589, goa 0.633 → 0.661. It is a sensitivity of the measure, not a finding about pumping.
 
-**What it decides (proposed): the rule for the pumping index (§4.19) is met on the pad band** (12 of 14 against the two-thirds asked), so §4.19 would be built, reported only, on the pad band.
+**What it decides (proposed): the rule for the pumping index (§4.19) is met on the pad band** (11 of 14 against the two-thirds asked, 10), so §4.19 would be built, reported only, on the pad band.
 - **The owner may prefer to hold it.** Its own deciding measurement (§4.19 L5: kick-event precision on reggaeton, dnb-liquid and amapiano with events ranked by `duck`) is the use that matters, and on two of those three tracks B events dip more than K. Only reggaeton looks likely to gain.
 - **A caveat on reading the table:** B events are mostly bass-note onsets, which raise the level after them. On A12 (no sidechain) the measure reads 0.5 ± 0.1 (L2), but real bass lines differ, so a small AUROC above 0.5 is weak evidence of pumping.
 
@@ -2195,6 +2288,14 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
    - **Which features stay on the nRF52840**, once each is measured (§8). The owner's rule: as many as possible, trimmed by measured impact.
    - **The phase filter on the chip.** It is in the "Don't retry" family (§4.17), so porting it, even reported only, is an owner checkpoint after its offline L5.
    - **When to look at NN assistance again** (owner answer 1: after programmatic detection). If a rhythm network returns, its targets must respect CLAUDE.md's rule against beat-tracker output (§4.23).
+
+7. **Loose ends (2026-12-04), being investigated.** Each is found, not yet explained. Each gets a root cause before any fix, and a fix gets its tests before any number moves (R9).
+   - **trance-infected-vibes under 4g:** T3 0.78 → 0.59 with the fractional fold, the only large loss (trap −0.03 is the other). It is not the offset search (0.78 → 0.57 without it). The study's outputs don't show the cause; T3's precision and recall and the predicted kicks per cycle under each fold should.
+   - **reggaeton-fuego-lento from 86 s:** the study's S1 scores T1 = 0 on 26 windows where the chip's lock scores 1 (0.76 against 1.00 for the track). The L3 parity tests compare the chip with the mirror, not with the study's S1. It may instead be the study's T1 scoring counting an undefined lock as wrong.
+   - **The studies search for the detection lag** that the harness already knows. On techno-minimal-01 the search was ambiguous (−10 ms against 220 ms), and the tie went to the wrong one: the true lag is about 23 ms, so that track's T4 and drum F are scored 33 ms off centre. T1–T3 and D4 are unaffected.
+   - **Stale snare weights:** `tests/tracker/snare_stage_b_weights.json` was fitted on 13 reviews with the prior-EM rule; on 15 reviews the run chooses the global threshold (0.625 / 0.622). A refit, with its leak test, comes before any snare work (item 6).
+   - **The nRF52840's late frame:** `frames_late` 1 in the lights phase of some hardware runs since 2026-12-03 22:00 (none in 37 runs before; never on the ESP32-S3). Box load and #258's `micros()` reads are ruled out. #271's counters (`framesLateBy`, `lastLateWhy`, the `SerialOut` wait counters) are on staging now and say why the next one happened.
+   - **The render-activity check** on the nRF52840 has been marginal since 4g (0.050–0.056 against its 0.051 bar). Not yet looked at: whether the check's bar, the render, or 4g's effect on what the generators see is the cause.
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
