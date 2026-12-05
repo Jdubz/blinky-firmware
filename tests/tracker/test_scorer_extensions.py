@@ -58,7 +58,7 @@ def test_two_bar_pattern_copied_from_the_last_bar():
     match and one unmatched (F = 2 x 1 / (2 x 1 + 1) = 2/3), and every window, made of whole half bars, scores 2/3.
     Horizons 2 and 4 predict a bar of the same parity as the copied one: 1."""
     kicks, cyc = two_bar_case()
-    out = C.t3_horizons(cyc, kicks, STARTS, search_offset=False)
+    out = C.t3_horizons(cyc, kicks, STARTS)
     assert window_mean(out[1]) == pytest.approx(2 / 3, abs=1e-9)
     assert min(x for x in out[1] if np.isfinite(x)) == pytest.approx(2 / 3, abs=1e-9)
     assert window_mean(out[2]) == pytest.approx(1.0)
@@ -86,7 +86,7 @@ def expected_long_period(h):
 
 def test_period_four_percent_long_falls_with_the_horizon():
     kicks, cyc = long_period_case()
-    out = C.t3_horizons(cyc, kicks, STARTS, search_offset=False)
+    out = C.t3_horizons(cyc, kicks, STARTS)
     exp = {h: expected_long_period(h) for h in C.HORIZONS}
     assert exp == {1: 1.0, 2: 0.5, 4: 0.0}          # the derivation itself: 0/20 ms, 40/60 ms, 120/140 ms late
     for h in C.HORIZONS:
@@ -98,7 +98,7 @@ def test_period_four_percent_long_through_score_windows():
     the cycle start, cycles one beat): the start's prediction drifts 20 ms per horizon step: h 1 and 2 within 50 ms,
     h 4 60 ms off (derived as above with p = 0 and CYCLE = one beat)."""
     rows, pats = tracker(lambda t: t / BEAT, period_f=1.04 * BEAT * C.FPS_SPECTRAL)
-    wins, _, _ = score(rows, pats, kicks_every_beat(), search=False)
+    wins, _, _ = score(rows, pats, kicks_every_beat())
     assert col(wins, "T3_h1").mean() == pytest.approx(1.0, abs=0.02)
     assert col(wins, "T3_h2").mean() == pytest.approx(1.0, abs=0.02)
     assert col(wins, "T3_h4").mean() == pytest.approx(0.0, abs=0.02)
@@ -119,19 +119,21 @@ def horizon_lookahead(cycles, h):
 def test_mutant_lookahead_horizon_fails(monkeypatch):
     monkeypatch.setattr(C, "horizon_predictions", horizon_lookahead)
     kicks, cyc = long_period_case()
-    out = C.t3_horizons(cyc, kicks, STARTS, search_offset=False)
+    out = C.t3_horizons(cyc, kicks, STARTS)
     assert window_mean(out[2]) != pytest.approx(expected_long_period(2), abs=0.05)
 
 
-def test_horizon_offset_is_searched_once_at_horizon_one():
-    """A constant 60 ms latency on a perfect tracker: the search finds it at horizon 1 and every horizon scores 1 with
-    it (a per-horizon search isn't needed, and isn't done)."""
+@pytest.mark.parametrize("latency, want", [(0.030, 1.0), (0.060, 0.0)])
+def test_horizons_are_scored_at_the_known_lag(latency, want):
+    """A constant latency on a perfect tracker: every horizon is scored at T3's offset (the known lag), so 30 ms scores
+    1 at every horizon and 60 ms (beyond +-50 ms) 0. Until 2026-12-05 the offset was searched at horizon 1 and kept at
+    every horizon, which absorbed the 60 ms."""
     kicks, cyc = long_period_case()
-    cyc = [(s + 0.06, CYCLE, s + 0.06 + np.array([0.0, 0.5])) for s, _, _ in cyc]
+    cyc = [(s + latency, CYCLE, s + latency + np.array([0.0, 0.5])) for s, _, _ in cyc]
     out = C.t3_horizons(cyc, kicks, STARTS)
-    assert out["offset"] == pytest.approx(0.06, abs=0.004)
+    assert set(out) == set(C.HORIZONS)                  # no "offset" entry: nothing is searched
     for h in C.HORIZONS:
-        assert window_mean(out[h]) == pytest.approx(1.0), h
+        assert window_mean(out[h]) == pytest.approx(want), h
 
 
 def test_horizon_rejects_zero():
@@ -143,8 +145,8 @@ def test_horizon_rejects_zero():
 
 
 def test_constant_40ms_shift_passes_at_50_and_fails_at_30():
-    """Through score_windows, offset search off: every prediction 40 ms late."""
-    wins, _, _ = score(*tracker(lambda t: (t - 0.040) / BEAT), kicks_every_beat(), search=False)
+    """Through score_windows, at the known lag: every prediction 40 ms late."""
+    wins, _, _ = score(*tracker(lambda t: (t - 0.040) / BEAT), kicks_every_beat())
     assert col(wins, "T3").min() == pytest.approx(1.0)
     assert col(wins, "T3_30").max() == pytest.approx(0.0)
 
