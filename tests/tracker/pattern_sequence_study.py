@@ -43,6 +43,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
+import harness_lag as HL  # noqa: E402
 import pattern_sequence_xref as PX  # noqa: E402
 import rhythm_xref as X  # noqa: E402
 from drum_errors_study import reviewed  # noqa: E402
@@ -180,8 +181,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     dumps = PX.read_dump(dump)
     kick_ev = X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)] / FPS
     end = float(len(run.f_rows)) / FPS
-    lag = C.detection_lag(kick_ev, labels, end)
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
+    # The kick events' known lag behind the human kicks (harness_lag; the search is the cross-check only: against
+    # kicks + snares it gave -57.7 and -20.0 ms on the two techno-minimal tracks)
+    chk = HL.known(kick_ev[kick_ev >= WARMUP_S], kicks, end - WARMUP_S, HL.KICK_EVENT_S, f"{stem} kick events")
+    lag = chk.lag_s
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     g = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     starts = window_starts(end - lag)
@@ -196,7 +200,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     pcm.unlink(missing_ok=True)
     dump.unlink(missing_ok=True)
     return {
-        "track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], "lag_ms": round(lag * 1000, 1),
+        "track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], **chk.as_dict(),
         "held": held_shares(dumps, g["beat_s"] * FPS), "wraps": len(wraps),
         "table_chosen_share": round(float(np.mean([w.choice == 2 for w in wraps])), 3) if wraps else None,
         "table_predicts_share": round(float(np.mean([1 in w.ph for w in wraps])), 3) if wraps else None,
@@ -298,7 +302,7 @@ def main() -> int:
             rows.append(study_track(stem, a.harness, a.fps, ffmpeg, Path(tmp)))
             r = rows[-1]
             print(f"{stem}: held {r['held']} T3 {r['T3']} chosen share {r['table_chosen_share']}", flush=True)
-    text = report(rows)
+    text = "\n".join([report(rows), ""] + HL.summary([HL.LagCheck.from_dict(r, r["track"]) for r in rows]))
     print()
     print(text)
     print()
