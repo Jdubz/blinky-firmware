@@ -54,7 +54,30 @@ constexpr bool delayed(uint8_t f) {
 }
 enum Ring : uint8_t { RING_NONE = 0, RING_NOISE = 1, RING_BOTH = 2 };
 
-inline float db(float x) { return 20.0f * log10f(x + EPS_DB); }
+// Float-only log2 and exp2 (the M4F's newlib float log/exp can go through soft double: about 10 us a call there, 40-odd
+// calls a candidate). log2: frexp to m in [sqrt(1/2), sqrt(2)), then 2/ln2 * atanh((m-1)/(m+1)) to the y^9 term
+// (|y| <= 0.172, the next term < 2e-9): relative error about 1e-7, the float's own. exp2: 2^n * a degree-6 polynomial
+// on [0, 1) (Horner, minimax-free Taylor around 0.5: error < 3e-8). For x <= 0 log2 returns -150 (below the dB
+// floor, which EPS_DB keeps every input above). tests/unit/test_snare_score.cpp checks both against the libm.
+inline float log2Fast(float x) {
+    if (!(x > 0.0f)) return -150.0f;
+    int e = 0;
+    float m = frexpf(x, &e);           // x = m * 2^e, m in [0.5, 1)
+    if (m < 0.70710678f) { m *= 2.0f; e -= 1; }
+    const float y = (m - 1.0f) / (m + 1.0f), y2 = y * y;
+    const float s = y * (1.0f + y2 * (1.0f / 3 + y2 * (1.0f / 5 + y2 * (1.0f / 7 + y2 * (1.0f / 9)))));
+    return static_cast<float>(e) + 2.8853900817779268f * s;   // 2 / ln 2
+}
+inline float exp2Fast(float x) {
+    if (x < -126.0f) return 0.0f;
+    if (x > 127.0f) x = 127.0f;
+    const float fl = floorf(x);
+    const float f = x - fl - 0.5f;     // in [-0.5, 0.5)
+    const float t = f * 0.69314718f;   // e^t = 2^f
+    const float p = 1.0f + t * (1.0f + t * (0.5f + t * (1.0f / 6 + t * (1.0f / 24 + t * (1.0f / 120 + t * (1.0f / 720))))));
+    return ldexpf(p * 1.41421356f, static_cast<int>(fl));   // 2^(fl + 0.5) * 2^f
+}
+inline float db(float x) { return 6.0205999f * log2Fast(x + EPS_DB); }   // 20 log10(x + EPS_DB)
 
 // The frequency below which a share q of the band totals lies, linear within a band; the lowest edge when empty.
 inline float percentileHz(const float* T, float q) {
@@ -80,10 +103,10 @@ inline float flatness(const float* E, int b0, int b1) {
     for (int b = b0; b < b1; b++) {
         const float w = static_cast<float>(EDGES[b + 1] - EDGES[b]);
         sw += w;
-        lg += logf(E[b] + EPS_DB) * w;
+        lg += log2Fast(E[b] + EPS_DB) * w;
         ar += (E[b] + EPS_DB) * w;
     }
-    return expf(lg / sw) / (ar / sw);
+    return exp2Fast(lg / sw) / (ar / sw);   // the geometric mean, in base 2
 }
 }  // namespace SnareFeat
 
@@ -238,7 +261,7 @@ private:
         const float dPall = db(ps.all), dPnoise = db(ps.noise), dPbody = db(ps.body);
         x[ATTACK1] = dAll - dPall;
         // one log per band: 20 log10 of the ratio (the reference's difference of dBs, to float rounding)
-        for (int b = 0; b < NB; b++) x[ATTACK1_B0 + b] = 20.0f * log10f((T[b] + EPS_DB) / (P[b] + EPS_DB));
+        for (int b = 0; b < NB; b++) x[ATTACK1_B0 + b] = 6.0205999f * log2Fast((T[b] + EPS_DB) / (P[b] + EPS_DB));
         x[NOISE_ATTACK1] = dNoise - dPnoise;
         x[BODY_RISE1] = dBody - dPbody;
         x[BODY_X_NOISE] = x[BODY_RISE1] < x[NOISE_ATTACK1] ? x[BODY_RISE1] : x[NOISE_ATTACK1];
@@ -315,7 +338,7 @@ private:
         if (pend_.scored) {
             logit_ = l;
             const float lc = l > 30.0f ? 30.0f : (l < -30.0f ? -30.0f : l);   // expf stays finite (-Ofast)
-            p_ = 1.0f / (1.0f + expf(-lc));
+            p_ = 1.0f / (1.0f + exp2Fast(-lc * 1.44269504f));   // e^-l = 2^(-l / ln 2)
             lastEvent_ = l >= C::LOGIT_TAU;
             hasP_ = true;
             scored_++;

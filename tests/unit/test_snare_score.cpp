@@ -61,6 +61,27 @@ static bool finite(float x) {
     return (u & 0x7F800000u) != 0x7F800000u;
 }
 
+static void testFastLogExp() {
+    // log2Fast against the libm over 60 decades (the snare inputs: energies from 1e-5 up), exp2Fast over its range
+    double worstL = 0.0, worstE = 0.0;
+    for (int i = -400; i <= 200; i++) {
+        const float x = std::pow(10.0f, i / 10.0f);
+        const double err = std::fabs(SnareFeat::log2Fast(x) - std::log2((double)x));
+        if (err > worstL) worstL = err;
+    }
+    for (int i = -3000; i <= 3000; i++) {
+        const float x = i / 100.0f;
+        const double ref = std::exp2((double)x);
+        const double rel = std::fabs(SnareFeat::exp2Fast(x) - ref) / ref;
+        if (rel > worstE) worstE = rel;
+    }
+    std::printf("log2Fast worst abs error %.3g, exp2Fast worst rel error %.3g\n", worstL, worstE);
+    CHECK(worstL < 2e-6, "log2Fast error %g", worstL);     // 1.2e-5 dB: L3 allows 1e-4
+    CHECK(worstE < 1e-6, "exp2Fast error %g", worstE);
+    CHECK(SnareFeat::log2Fast(0.0f) == -150.0f && SnareFeat::exp2Fast(-200.0f) == 0.0f, "edges");
+    CHECK(std::fabs(SnareFeat::db(0.1f) - 20.0 * std::log10(0.1 + 1e-5)) < 1e-4, "db %g", SnareFeat::db(0.1f));
+}
+
 static void testLayout() {
     using S = SnareScoreT<SnareCfgFull>;
     std::printf("sizeof(SnareScoreT<SnareCfgFull>) = %zu, <SnareCfgNrf> = %zu\n", sizeof(S),
@@ -237,7 +258,7 @@ static void testEventIsTheLogitAgainstTau() {
             ev += s.lastEvent();
             CHECK(s.lastEvent() == (s.logit() >= SnareCfgFull::LOGIT_TAU), "event vs logit at %d", k);
             const float lc = s.logit() > 30.0f ? 30.0f : (s.logit() < -30.0f ? -30.0f : s.logit());
-            CHECK(std::fabs(s.p() - 1.0f / (1.0f + std::exp(-lc))) < 1e-6f, "p vs logit at %d", k);
+            CHECK(std::fabs(s.p() - 1.0f / (1.0f + std::exp(-lc))) < 2e-6f, "p vs logit at %d", k);
         }
     }
     CHECK(checked > 150, "checked %d", checked);
@@ -245,6 +266,7 @@ static void testEventIsTheLogitAgainstTau() {
 }
 
 int main() {
+    testFastLogExp();
     testLayout();
     testCandidatesAndTiming();
     testKnownFeatures();
