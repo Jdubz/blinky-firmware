@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 import ducking_study as D
+import harness_lag as HL
 import phase2_study as P2
 import synth as S
 
@@ -126,11 +127,11 @@ def lag_case():
     return kicks, pickups, events
 
 
-def test_a_30ms_lag_is_recovered_and_the_classes_are_right():
+def test_a_known_30ms_lag_puts_the_events_back_and_the_classes_are_right():
     kicks, pickups, events = lag_case()
     fr = frames_of(lambda t: 0.0)
-    r = D.analyze(fr, events, kicks, DUR, t_min=0.0)
-    assert r["lag_ms"] == pytest.approx(30.0, abs=1.0)
+    r = D.analyze(fr, events, kicks, DUR, lag=0.030, t_min=0.0)
+    assert r["lag_ms"] == 30.0
     assert r["K"] == len(kicks) and r["B"] == len(pickups)
 
 
@@ -152,10 +153,10 @@ def test_mutant_baseline_running_past_the_event_fails_the_release_case(monkeypat
     assert D.dip(fr["t"], D.band_level_db(fr, "pad"), 10.0) > 1.0
 
 
-def test_mutant_without_lag_alignment_fails_the_lag_case(monkeypatch):
-    monkeypatch.setattr(D, "event_lag", lambda ev, kicks, dur: 0.0)
+def test_mutant_without_lag_alignment_fails_the_lag_case():
+    """The same case with the events left on the harness clock (lag 0): a pickup, 40 ms before its kick, passes."""
     kicks, pickups, events = lag_case()
-    r = D.analyze(frames_of(lambda t: 0.0), events, kicks, DUR, t_min=0.0)
+    r = D.analyze(frames_of(lambda t: 0.0), events, kicks, DUR, lag=0.0, t_min=0.0)
     assert r["B"] != len(pickups)
 
 
@@ -182,7 +183,9 @@ def harness(name, tmp_path_factory):
         pcm.tofile(p)
         rows, _, frames, _ = P2.harness_outputs(EXE, p, tmp, "run")
         ek = P2.kick_events(frames, P2.DEFAULT_DELTA_K)
-        _cache[name] = (truth, D.analyze(frames, ek, np.asarray(truth.kicks), float(rows["t_ms"][-1] / 1000.0)))
+        end = float(rows["t_ms"][-1] / 1000.0)
+        lag = HL.searched(ek, truth.kicks, end, name)   # synthetic: exact truth, the detector's own lag
+        _cache[name] = (truth, D.analyze(frames, ek, np.asarray(truth.kicks), end, lag))
     return _cache[name]
 
 

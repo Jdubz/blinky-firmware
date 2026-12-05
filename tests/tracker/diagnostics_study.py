@@ -33,9 +33,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
+import harness_lag as HL  # noqa: E402
 from drum_errors_study import drum_hits, edges, match, reviewed  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
-from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels, score_drums  # noqa: E402
+from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels  # noqa: E402
 
 PEAK_SEARCH_S = 0.100
 
@@ -82,15 +83,17 @@ def labels_for(stem: str):
     return load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
 
 
-def aligned(rows, labels):
+def aligned(rows, labels, what: str):
+    """The run's picked onsets moved onto the label clock by the known onset lag (harness_lag.ONSET_S; the search is
+    the cross-check only): (end, detections, lag, kicks, snares, the LagCheck)."""
     t = rows["t_ms"] / 1000.0
     end = float(t[-1])
     det, strength = edges(rows)
-    sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
-    lag = (sc.lag_ms or 0.0) / 1000.0
+    chk = C.detection_lag(det, labels, end, HL.ONSET_S, what)
+    lag = chk.lag_s
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
-    return end, det - lag, lag, kicks, snares, sc
+    return end, det - lag, lag, kicks, snares, chk
 
 
 def summary(wins: list[dict]) -> dict:
@@ -105,7 +108,7 @@ def mode_offset(stem, exe, fps, ffmpeg, tmpd) -> dict:
     from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
     labels = labels_for(stem)
     rows, pats, frames = load(stem, exe, fps, ffmpeg, tmpd, [], "base")
-    end, det, lag, kicks, snares, _ = aligned(rows, labels)
+    end, det, lag, kicks, snares, chk = aligned(rows, labels, f"{stem} onsets")
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     _, off_out, _ = C.score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end)
     internal = rows.copy()
@@ -115,7 +118,7 @@ def mode_offset(stem, exe, fps, ffmpeg, tmpd) -> dict:
     # removes from the predictions. So T3's offset = (predicted kick - kick) - lag, and if the accent sits on
     # the bass-flux peak, offset = delay - lag.
     delay = bassflux_delay(frames, kicks)
-    return {"track": stem, "lag_ms": round(lag * 1000, 1), "bassflux_delay_ms": round(delay * 1000, 1),
+    return {"track": stem, **chk.as_dict(), "bassflux_delay_ms": round(delay * 1000, 1),
             "offset_output_ms": round(off_out * 1000, 1), "offset_internal_ms": round(off_int * 1000, 1),
             "phase_after_kick_ms": round((off_out + lag) * 1000, 1), "expected_ms": round((delay - lag) * 1000, 1),
             "residual_ms": round((off_out - (delay - lag)) * 1000, 1)}
@@ -125,10 +128,10 @@ def mode_oracle(stem, exe, fps, ffmpeg, tmpd) -> dict:
     from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
     labels = labels_for(stem)
     rows, pats, frames = load(stem, exe, fps, ffmpeg, tmpd, [], "base")
-    end, det, lag, kicks, snares, _ = aligned(rows, labels)
+    end, det, lag, kicks, snares, chk = aligned(rows, labels, f"{stem} onsets")
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     delay = bassflux_delay(frames, kicks)  # audio clock: labels and harness share it
-    out = {"track": stem, "delay_ms": round(delay * 1000, 1)}
+    out = {"track": stem, "delay_ms": round(delay * 1000, 1), **chk.as_dict()}
     wins, _, _ = C.score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end)
     out["real"] = summary(wins)
     all_k = np.asarray(labels.kicks, float)
@@ -146,7 +149,7 @@ def mode_bias(stem, exe, fps, ffmpeg, tmpd) -> dict:
     from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
     labels = labels_for(stem)
     rows_on, pats_on, _ = load(stem, exe, fps, ffmpeg, tmpd, [], "on")
-    end, det_on, lag, kicks, snares, _ = aligned(rows_on, labels)
+    end, det_on, lag, kicks, snares, chk = aligned(rows_on, labels, f"{stem} onsets")
     rows_off, _, _ = load(stem, exe, fps, ffmpeg, tmpd, ["--onset-pattern-bias=0"], "off")
     det_off, _ = edges(rows_off)
     det_off = det_off - lag  # same clock alignment as the bias-on run
@@ -157,7 +160,7 @@ def mode_bias(stem, exe, fps, ffmpeg, tmpd) -> dict:
     is_k = np.array(["kick" in c for c in hcls])
     is_s = np.array(["snare" in c for c in hcls])
 
-    out = {"track": stem, "good_window_share": round(len(good) / max(1, len(wins)), 3)}
+    out = {"track": stem, "good_window_share": round(len(good) / max(1, len(wins)), 3), **chk.as_dict()}
     for name, det in (("on", det_on), ("off", det_off)):
         out[name] = split_scores(hits, is_k, is_s, det, good)
     return out
@@ -324,7 +327,7 @@ def mode_fold(stem, exe, fps, ffmpeg, tmpd) -> dict:
     out = {"track": stem}
     for name, extra in (("fractional", []), ("integer", ["--plp-fold-integer=1"])):
         rows, pats, frames = load(stem, exe, fps, ffmpeg, tmpd, extra, name)
-        end, det, lag, kicks, snares, sc = aligned(rows, labels)
+        end, det, lag, kicks, snares, chk = aligned(rows, labels, f"{stem} onsets ({name})")
         g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
         wins, off, _ = C.score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end)
         wins0, _, _ = C.score_windows(rows, pats, kicks, snares, det, lag, g["beat_s"], end, search_offset=False)
@@ -353,7 +356,8 @@ def mode_fold(stem, exe, fps, ffmpeg, tmpd) -> dict:
                      "pred_per_cycle": round(det_["per_cycle"]["mean"], 3),
                      "pred_per_cycle_share": [round(x, 3) for x in det_["per_cycle"]["share"]],
                      "position": det_["position"], "windows": det_["windows"], "mean_pattern": mean_pattern(pats),
-                     "cycles": [(round(c[0], 3), round(c[1] * C.FPS_SPECTRAL, 2), c[3], c[2].tolist()) for c in cyc]}
+                     "cycles": [(round(c[0], 3), round(c[1] * C.FPS_SPECTRAL, 2), c[3], c[2].tolist()) for c in cyc],
+                     **chk.as_dict()}
     return out
 
 
@@ -364,10 +368,12 @@ def f(v):
 def report(mode: str, rows: list[dict]) -> str:
     if mode == "offset":
         lines = ["## D3: where the T3 offset comes from", "",
-                 "| track | detection lag ms | kick -> bass-flux peak ms | expected ms | T3 offset, output phase | "
-                 "T3 offset, internal phase | residual ms | phase 0 after the kick ms |", "|---|---|---|---|---|---|---|---|"]
+                 "| track | detection lag ms (known) | the search's lag ms | kick -> bass-flux peak ms | expected ms | "
+                 "T3 offset, output phase | "
+                 "T3 offset, internal phase | residual ms | phase 0 after the kick ms |", "|---|---|---|---|---|---|---|---|---|"]
         for r in rows:
-            lines.append(f"| {r['track']} | {r['lag_ms']} | {r['bassflux_delay_ms']} | {r['expected_ms']} | "
+            amb = " (ambiguous)" if r["lag_search_ambiguous"] else ""
+            lines.append(f"| {r['track']} | {r['lag_ms']} | {r['lag_search_ms']}{amb} | {r['bassflux_delay_ms']} | {r['expected_ms']} | "
                          f"{r['offset_output_ms']} | {r['offset_internal_ms']} | {r['residual_ms']} | {r['phase_after_kick_ms']} |")
         res = [r["residual_ms"] for r in rows]
         lines += ["", f"Median residual (offset - (bass-flux delay - detection lag)): {np.median(res):.1f} ms."]
@@ -462,7 +468,9 @@ def main() -> int:
         for stem in reviewed():
             rows.append(fn(stem, a.harness, a.fps, ffmpeg, Path(tmp)))
             print(json.dumps(rows[-1])[:300], flush=True)
-    text = report(a.mode, rows)
+    checks = ([HL.LagCheck.from_dict(r[v], f"{r['track']} ({v})") for r in rows for v in ("fractional", "integer")]
+              if a.mode == "fold" else [HL.LagCheck.from_dict(r, r["track"]) for r in rows])
+    text = "\n".join([report(a.mode, rows), ""] + HL.summary(checks))
     print("\n" + text)
     if a.json:
         a.json.write_text(json.dumps({"mode": a.mode, "tracks": rows}, indent=1, default=float))

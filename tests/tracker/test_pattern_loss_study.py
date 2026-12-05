@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 import confidence_study as C
+import harness_lag as HL
 import pattern_loss_study as D
 import phase2_study as P2
 import synth as S
@@ -531,7 +532,10 @@ def scenario_run(name, tmp_path_factory):
         pcm.tofile(p)
         rows, pats, frames, _ = P2.harness_outputs(EXE, p, tmp, "run")
         end = float(rows["t_ms"][-1] / 1000.0)
-        lag, det = D.detection_lag(rows, DrumLabels(truth.kicks, truth.snares, truth.hats), end)
+        det_h, _ = C.edges(rows)
+        lab = DrumLabels(truth.kicks, truth.snares, truth.hats).window(C.WARMUP_S, end)
+        lag = HL.searched(det_h, sorted(lab.kicks + lab.snares), end - C.WARMUP_S, name)   # synthetic: exact truth
+        det = det_h - lag
         r = D.analyze(rows, pats, frames, truth.kicks, truth.snares, 0.0, truth.beat_s, end, lag, det)
         _cache[name] = (truth, rows, pats, frames, lag, r)
     return _cache[name]

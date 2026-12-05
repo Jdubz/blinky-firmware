@@ -32,6 +32,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
+import harness_lag as HL  # noqa: E402
 import repetition as REP  # noqa: E402
 import rhythm_ref as RR  # noqa: E402
 import rhythm_signals_ref as RSR  # noqa: E402
@@ -326,7 +327,7 @@ def window_means(wins: list[dict], sig: dict, lag: float, row_t: np.ndarray, t1_
 
 def prepare(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
-    from blinky_scoring.drum_scoring import load_drum_labels, score_drums
+    from blinky_scoring.drum_scoring import load_drum_labels
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
@@ -334,12 +335,13 @@ def prepare(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     t = rows["t_ms"] / 1000.0
     end = float(t[-1])
     det, _ = C.edges(rows)
-    sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
-    lag = (sc.lag_ms or 0.0) / 1000.0
+    chk = C.detection_lag(det, labels, end, HL.ONSET_S, f"{stem} onsets")
+    lag = chk.lag_s
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-    return {"stem": stem, "rows": rows, "pats": pats, "frames": frames, "acf": acf, "lag": lag, "det": det - lag,
+    return {"stem": stem, "rows": rows, "pats": pats, "frames": frames, "acf": acf, "lag": lag, "lag_check": chk,
+            "det": det - lag,
             "kicks": kicks, "snares": snares, "beat_s": g["beat_s"], "end": end}
 
 
@@ -374,7 +376,8 @@ def study_track(tr: dict, delta_k: float, delta_h: float = DEFAULT_DELTA_H) -> d
         w["T3_s3"] = w3["T3"]
     mean = lambda k: round(float(np.nanmean([w[k] for w in wins])), 3)  # noqa: E731
     eh_chip = high_events(tr["frames"], DEFAULT_DELTA_H)
-    return {"track": tr["stem"], "delta_k": delta_k, "events": event_score(sig["ek"], tr["kicks"]),
+    return {"track": tr["stem"], **tr["lag_check"].as_dict(), "delta_k": delta_k,
+            "events": event_score(sig["ek"], tr["kicks"]),
             "delta_h": delta_h, "high_events": {**event_score(sig["eh"], tr["snares"]), "n": len(sig["eh"]),
                                                 "snares": len(tr["snares"])},
             "high_events_chip": {**event_score(eh_chip, tr["snares"]), "n": len(eh_chip)},
@@ -485,7 +488,7 @@ def main() -> int:
               f"({r['high_events']['n']} ev, delta {r['delta_h']})  T1 {r['T1']} -> {r['T1_sup']}  "
               f"T3 {r['T3']} vs S3 {r['T3_s3']}", flush=True)
     sig_eval = C.evaluate(rows, NEW_SIGNALS + ["plp_conf"])
-    text = report(rows, sig_eval, deltas_h)
+    text = "\n".join([report(rows, sig_eval, deltas_h), ""] + HL.summary([tr["lag_check"] for tr in tracks]))
     print("\n" + text)
     print("\nhigh delta: mean F over the tracks per grid delta " + ", ".join(f"{d:g}:{v}" for d, v in curve_h.items()))
     print("highflux q50/90/99/99.9 per track " + json.dumps(hq))
