@@ -8,7 +8,7 @@ dumps. The evidence streams:
 
   human   the human snares at the chip's own cycles and lock: the perfect-evidence ceiling, exactly as the plan's
           section 9 measured it (pattern_sequence_study / cycle_choice_study's snare_wraps)
-  full    the chip's snare events (p >= tau) from the ESP32-S3's full configuration (--snare-full-dump)
+  s3      the chip's snare events (p >= tau) from the ESP32-S3's configuration (--snare-full-dump, standalone)
   nrf     the same from the nRF52840's configuration (--snare-dump, RhythmSignals' instance on the host)
 
 The chip's events are causal: an event counts for a cycle only if it was decided (2 frames after its candidate) by the
@@ -60,7 +60,7 @@ DECISION_FRAMES = 2       # the snare score decides 2 frames after the candidate
 TOL = 0.05
 HORIZONS = C.HORIZONS
 FORMS = ("1x", "table", "chosen", "bar")
-EVIDENCE = ("human", "full", "nrf")
+EVIDENCE = ("human", "s3", "nrf")
 
 Provider = Callable[[int], list]
 
@@ -208,7 +208,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     if len(snares) >= 8:
         out["T3s"]["human"] = t3s(run, constant(human), snares, starts, kchk.lag_s, beat_f)
     win = SA.window_mask(snares, ranges, WARMUP_S, end)
-    for tag, path in (("full", snf), ("nrf", sn)):
+    for tag, path in (("s3", snf), ("nrf", sn)):
         ev = chip_events(SX.read_dump(path))
         ev_t = np.asarray([n / FPS for n, _ in ev], float)
         chk = HL.known(ev_t[ev_t >= WARMUP_S], snares, end - WARMUP_S, HL.ONSET_S, f"{stem} {tag} snare events")
@@ -239,17 +239,17 @@ def mean_of(rows, get) -> float | None:
 
 def report(rows: list[dict]) -> str:
     L = ["## Snares in the pattern: the chip's snare events as memory evidence (T3s, reported only)", "",
-         f"{len(rows)} complete reviews. Evidence: human snares (the ceiling), the ESP32-S3's full score (full), the "
+         f"{len(rows)} complete reviews. Evidence: human snares (the ceiling), the ESP32-S3's configuration (s3), the "
          "nRF52840's (nrf); events causal (decided by the cycle's scoring frame).", "",
          "### Snare events against the human snares (F at +-50 ms, reviewed window)", "",
-         "| track | snares | full P / R / F | nrf P / R / F |", "|---|---|---|---|"]
+         "| track | snares | s3 P / R / F | nrf P / R / F |", "|---|---|---|---|"]
     for r in rows:
         e = r["events"]
         L.append(f"| {r['track']} | {r['snares']} | " + " | ".join(
-            f"{f3(e[t]['p'])} / {f3(e[t]['r'])} / {f3(e[t]['f'])}" for t in ("full", "nrf")) + " |")
+            f"{f3(e[t]['p'])} / {f3(e[t]['r'])} / {f3(e[t]['f'])}" for t in ("s3", "nrf")) + " |")
     L.append("| **mean** | | " + " | ".join(
         f"{f3(mean_of(rows, lambda r: r['events'][t]['p']))} / {f3(mean_of(rows, lambda r: r['events'][t]['r']))} / "
-        f"**{f3(mean_of(rows, lambda r: r['events'][t]['f']))}**" for t in ("full", "nrf")) + " |")
+        f"**{f3(mean_of(rows, lambda r: r['events'][t]['f']))}**" for t in ("s3", "nrf")) + " |")
     for h in HORIZONS:
         L += ["", f"### T3s at h = {h}: 1x / table / chosen / bar (oracle)", "",
               "| track | " + " | ".join(EVIDENCE) + " |", "|---|---|---|---|"]
@@ -263,13 +263,13 @@ def report(rows: list[dict]) -> str:
             " / ".join(f"**{f3(mean_of(rows, lambda r: (r['T3s'].get(ev) or {}).get(f'{f}_h{h}')))}**" for f in FORMS)
             for ev in EVIDENCE) + " |")
     L += ["", "### Role verdict (D.1): events where the chosen memory predicted a snare (+-50 ms), reported only", "",
-          "| track | full events / in share / precision in / out | nrf events / in share / precision in / out |",
+          "| track | s3 events / in share / precision in / out | nrf events / in share / precision in / out |",
           "|---|---|---|"]
     for r in rows:
         L.append(f"| {r['track']} | " + " | ".join(
             f"{(r['role'].get(t) or {}).get('events', '-')} / {f3((r['role'].get(t) or {}).get('in_share'))} / "
             f"{f3((r['role'].get(t) or {}).get('prec_in'))} / {f3((r['role'].get(t) or {}).get('prec_out'))}"
-            for t in ("full", "nrf")) + " |")
+            for t in ("s3", "nrf")) + " |")
     return "\n".join(L)
 
 
