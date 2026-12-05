@@ -6,9 +6,9 @@ the level dip after an event tell human kicks from bass-only events? No detector
 describes kick-keyed pumping qualitatively; research 2.4), so this measures it on the owner's reviews, offline, from
 the harness's frame dump. No firmware change.
 
-Events: the un-biased kick-band events (plan 4.4; phase2_study.kick_events at the chip's delta). Their lag against
-the human kicks is found by blinky_scoring's lag search (lag.estimate_lag, the one score_drums runs for plan 4.0's
-alignment), and each event, moved onto the label clock, is
+Events: the un-biased kick-band events (plan 4.4; phase2_study.kick_events at the chip's delta). Their lag behind
+the human kicks is the known one (harness_lag.KICK_EVENT_S; blinky_scoring's lag search is the cross-check only), and
+each event, moved onto the label clock, is
   K  within +-50 ms of a human kick, or
   B  matching no human kick (bass-only, plentiful where kick-event precision is 0.31-0.49).
 
@@ -57,10 +57,10 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
+import harness_lag as HL  # noqa: E402
 import phase2_study as P2  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg  # noqa: E402
 from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels  # noqa: E402
-from blinky_scoring.lag import SIMULATED, estimate_lag  # noqa: E402
 
 FRAME_S = 1.0 / C.FPS_SPECTRAL          # a frame dump row: the frame ending at its t
 BAND_EDGES = [1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128]   # tracker_harness.cpp FrameDump::EDGES (FFT bins)
@@ -119,14 +119,6 @@ def dips(ft: np.ndarray, level: np.ndarray, onsets: np.ndarray) -> np.ndarray:
     return np.array([dip(ft, level, o, n) for o, n in zip(on, nxt)])
 
 
-def event_lag(events_h: np.ndarray, kicks: np.ndarray, duration: float) -> float:
-    """The events' lag behind the human kicks (s; harness clock = label clock + lag): blinky_scoring's lag search, as
-    score_drums runs it for plan 4.0's alignment, against the kicks (K is about kicks)."""
-    est = estimate_lag([(float(t), 1.0) for t in events_h], [float(k) for k in kicks], duration,
-                       search=SIMULATED, tol_s=DRUM_TOL_SEC)
-    return est.lag_ms / 1000.0
-
-
 def classes(events_label: np.ndarray, kicks: np.ndarray, tol: float = DRUM_TOL_SEC) -> np.ndarray:
     """True (K) where a human kick is within +-tol of the event (label clock), False (B) where none is."""
     k = np.sort(np.asarray(kicks, float))
@@ -156,12 +148,12 @@ def auroc_spread(n_k: int, n_b: int) -> float:
     return math.sqrt((n_k + n_b + 1) / (12.0 * n_k * n_b)) if n_k and n_b else float("nan")
 
 
-def analyze(frames: np.ndarray, events_h: np.ndarray, kicks: np.ndarray, end: float, lag: float | None = None,
+def analyze(frames: np.ndarray, events_h: np.ndarray, kicks: np.ndarray, end: float, lag: float,
             t_min: float = WARMUP_S) -> dict:
     """M3 on one track. frames: the harness frame dump (with r0..r10); events_h: the kick events (harness clock);
-    kicks: the human kicks (label clock). lag: None searches it (event_lag). Events from t_min on (label clock)."""
+    kicks: the human kicks (label clock); lag: the events' lag (s; harness clock = label clock + lag). Events from
+    t_min on (label clock)."""
     ev = np.sort(np.asarray(events_h, float))
-    lag = event_lag(ev, kicks, end) if lag is None else lag
     # Each event's onset on the label clock. The harness reads the decoded audio from its first sample, so the frame
     # dump's clock is the label clock (up to the decoder's offset of a few ms): the windows are anchored there too.
     onsets = ev - lag
@@ -191,7 +183,10 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     rows, _, frames, _ = P2.harness_outputs(exe, pcm, tmpd, stem, fps)
     end = float(rows["t_ms"][-1] / 1000.0)
     ek = P2.kick_events(frames, P2.DEFAULT_DELTA_K)
-    return {"track": stem, **analyze(frames, ek, np.asarray(labels.kicks, float), end)}
+    kicks = np.asarray(labels.kicks, float)
+    kw = kicks[(kicks >= WARMUP_S) & (kicks <= end)]
+    chk = HL.known(ek[ek >= WARMUP_S], kw, end - WARMUP_S, HL.KICK_EVENT_S, f"{stem} kick events")
+    return {"track": stem, **analyze(frames, ek, kicks, end, chk.lag_s), **chk.as_dict()}
 
 
 def f3(v) -> str:
@@ -222,7 +217,7 @@ def pooled_auroc(rows: list[dict], band: str) -> float:
 def report(rows: list[dict]) -> str:
     L = ["## M3: ducking after kicks against bass notes", "",
          f"{len(rows)} complete reviews. Events: the un-biased kick-band events after {WARMUP_S:g} s; K within +-50 ms of a "
-         "human kick after the lag search, B none. Dip: the level falls below both its level before the event and the "
+         "human kick after the known lag, B none. Dip: the level falls below both its level before the event and the "
          "level it returns to before the next event (dB, 0 when it doesn't). AUROC > 0.5: K dips more.", "",
          "K and B: events scored / all (an event with the next one within about 130 ms isn't scored).", "",
          "| track | lag (ms) | K | B | pad AUROC | (spread) | K median dip | B median dip | K / B dipping > 1 dB | "
@@ -255,7 +250,7 @@ def main() -> int:
             rows.append(r)
             print(f"{stem:28s} K {r['K']:4d} B {r['B']:4d}  pad AUROC {f3(r['pad']['auroc'])}  "
                   f"low AUROC {f3(r['low']['auroc'])}", flush=True)
-    text = report(rows)
+    text = "\n".join([report(rows), ""] + HL.summary([HL.LagCheck.from_dict(r, r["track"]) for r in rows]))
     print("\n" + text)
     if a.json:
         a.json.write_text(json.dumps({"tracks": rows}, indent=1, default=float))

@@ -35,10 +35,11 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import harness_lag as HL  # noqa: E402
 import repetition as REP  # noqa: E402
 from drum_errors_study import drum_hits, edges, reviewed  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
-from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels, score_drums  # noqa: E402
+from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels  # noqa: E402
 
 WIN_S, HOP_S = 4.0, 1.0
 FPS_SPECTRAL = 62.5
@@ -370,23 +371,22 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
     return wins, offset, len(cycles)
 
 
-def detection_lag(det_h: np.ndarray, labels, end: float) -> float:
-    """The onset detector's lag (s; harness clock = label clock + lag): blinky_scoring's lag search (score_drums)
-    of the detections (harness clock) against the human kicks + snares after warm-up."""
-    sc = score_drums(list(zip(det_h, np.ones(len(det_h)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
-    return (sc.lag_ms or 0.0) / 1000.0
+def detection_lag(det_h: np.ndarray, labels, end: float, known_s: float, what: str) -> HL.LagCheck:
+    """The detections' lag (s; harness clock = label clock + lag): the known lag `known_s` (harness_lag: ONSET_S for
+    the picked onsets, KICK_EVENT_S for the kick events), with blinky_scoring's search of the detections against the
+    human kicks + snares after warm-up as the cross-check only (plan 10 item 7: a flat search picked -10 ms on
+    techno-minimal-01)."""
+    lab = labels.window(WARMUP_S, end)
+    return HL.known(det_h, sorted(lab.kicks + lab.snares), end - WARMUP_S, known_s, what)
 
 
-def score_track(rows: np.ndarray, pats: list, det_h: np.ndarray, labels, beat_s: float, end: float,
-                search_offset: bool = True) -> tuple[list[dict], float, int, float]:
-    """One track on one clock: the lag searched from the detections, then the detections (det_h - lag), the rows
-    and the cycles (score_windows) all moved onto the label clock by it. Returns (windows, T3 offset s, cycles,
-    lag s)."""
-    lag = detection_lag(det_h, labels, end)
+def score_track(rows: np.ndarray, pats: list, det_h: np.ndarray, labels, beat_s: float, end: float, lag: float,
+                search_offset: bool = True) -> tuple[list[dict], float, int]:
+    """One track on one clock: the detections (det_h - lag), the rows and the cycles (score_windows) all moved onto
+    the label clock by the known lag. Returns (windows, T3 offset s, cycles)."""
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
-    wins, offset, ncycles = score_windows(rows, pats, kicks, snares, det_h - lag, lag, beat_s, end, search_offset)
-    return wins, offset, ncycles, lag
+    return score_windows(rows, pats, kicks, snares, det_h - lag, lag, beat_s, end, search_offset)
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
@@ -401,13 +401,14 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     end = float(t[-1])
     det, _ = edges(rows)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-    wins, offset, ncycles, lag = score_track(rows, pats, det, labels, g["beat_s"], end)
+    chk = detection_lag(det, labels, end, HL.ONSET_S, f"{stem} onsets")
+    wins, offset, ncycles = score_track(rows, pats, det, labels, g["beat_s"], end, chk.lag_s)
 
     def mean(k):
         v = np.array([w[k] for w in wins], float)
         return round(float(np.nanmean(v)), 3) if np.isfinite(v).any() else None
 
-    return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], "lag_ms": round(lag * 1000, 1),
+    return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], **chk.as_dict(),
             "t3_offset_ms": round(offset * 1000, 1), "cycles": ncycles, "windows": wins,
             "T1": mean("T1"), "T2": mean("T2"), "T3": mean("T3"),
             "T4_precision": mean("T4_precision"), "T4_kick_recall": mean("T4_kick_recall")}
@@ -502,6 +503,7 @@ def main() -> int:
             v = np.array([w.get("T1_lock", np.nan) for w in r["windows"]], float)
             t1l = float(np.nanmean(v)) if np.isfinite(v).any() else None
             lines.append(f"| {r['track']} | {f3(r['T1'])} | {f3(t1l)} |")
+    lines += [""] + HL.summary([HL.LagCheck.from_dict(r, r["track"]) for r in tracks])
     text = "\n".join(lines)
     print("\n" + text)
     if a.json:

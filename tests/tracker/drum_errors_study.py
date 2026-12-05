@@ -7,7 +7,7 @@ skipped, and hats (never reviewed) are not used.
 
 Each reviewed track runs once through the harness at device level (the corpus gate's settings).
 Detections (onset edges after warm-up) are matched one-to-one to the human kicks and snares within
-+-50 ms, after removing the run's lag (blinky_scoring.drum_scoring's lag search). Then:
++-50 ms, after removing the harness's known onset lag (harness_lag.ONSET_S; the lag search is a cross-check). Then:
 
   misses       per class (kick / snare), and for each: whether another human hit lies within 100 ms
                (a dense pair the picker merges), and its 16th slot's share of bars in the human pattern
@@ -36,7 +36,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
-from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels, score_drums  # noqa: E402
+from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels  # noqa: E402
+import harness_lag as HL  # noqa: E402
 
 NEAR_MISS_S = 0.100
 SAME_HIT_S = 0.030  # a kick and a snare this close are one drum hit to a detector (one onset)
@@ -113,9 +114,9 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     frames = np.genfromtxt(ff, delimiter=",", names=True)
     det, strength = edges(rows)
     end = float(rows["t_ms"][-1] / 1000.0)
-    sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
-    lag = (sc.lag_ms or 0.0) / 1000.0
-    det = det - lag  # onto the label clock
+    lab = labels.window(WARMUP_S, end)
+    chk = HL.known(det, sorted(lab.kicks + lab.snares), end - WARMUP_S, HL.ONSET_S, f"{stem} onsets")
+    det = det - chk.lag_s  # onto the label clock: the known lag (the search is the cross-check only)
     kicks = np.array([k for k in labels.kicks if WARMUP_S <= k <= end])
     snares = np.array([s for s in labels.snares if WARMUP_S <= s <= end])
     hits, hcls = drum_hits(kicks, snares)
@@ -159,7 +160,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     rs = float(hm[is_s].sum()) / max(1, ns)
     prec = float(dm.sum()) / max(1, len(det))
     rec = float(hm.sum()) / max(1, len(hits))
-    return {"track": stem, "lag_ms": sc.lag_ms, "bpm": g["bpm"], "kicks": nk, "snares": ns, "detections": int(len(det)),
+    return {"track": stem, **chk.as_dict(), "bpm": g["bpm"], "kicks": nk, "snares": ns, "detections": int(len(det)),
             "kick_r": round(rk, 3), "snare_r": round(rs, 3), "precision": round(prec, 3),
             "drum_f": round(2 * prec * rec / (prec + rec), 3) if prec + rec else 0.0,
             "misses": {f"{c} / {k}": n for (c, k), n in sorted(misses.items())},

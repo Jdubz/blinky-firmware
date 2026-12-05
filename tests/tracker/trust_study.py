@@ -34,6 +34,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
+import harness_lag as HL  # noqa: E402
 import trust as T  # noqa: E402
 from drum_errors_study import reviewed  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg, run_harness  # noqa: E402
@@ -43,9 +44,12 @@ COMPONENTS = {"peak_wrap": "peakiness", "peak_fw": "fw_peakiness", "rep": "rep_p
 VARIANTS = ["peak_wrap", "peak_fw", "rep", "Q_min", "Q_prod", "Q_min_fw"]
 
 
+LAG_CHECKS: list[HL.LagCheck] = []  # each track's lag check, for the report
+
+
 def track_windows(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> list[dict]:
     from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
-    from blinky_scoring.drum_scoring import load_drum_labels, score_drums
+    from blinky_scoring.drum_scoring import load_drum_labels
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
@@ -55,14 +59,15 @@ def track_windows(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> l
     t = rows["t_ms"] / 1000.0
     end = float(t[-1])
     det, _ = C.edges(rows)
-    sc = score_drums(list(zip(det, np.ones(len(det)), strict=True)), labels.window(WARMUP_S, end), end - WARMUP_S)
-    lag = (sc.lag_ms or 0.0) / 1000.0
+    chk = C.detection_lag(det, labels, end, HL.ONSET_S, f"{stem} onsets")
+    lag = chk.lag_s
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     wins, _, _ = C.score_windows(rows, pats, kicks, snares, det - lag, lag, g["beat_s"], end)
     for w in wins:
         w["track"] = stem
+    LAG_CHECKS.append(chk)
     return wins
 
 
@@ -175,10 +180,12 @@ def main() -> int:
         lines.append(f"  y = {ys}")
     lines.append(f"- matched Q thresholds (equal open share): " +
                  ", ".join(f"{g['generator']} {g['rhythm_thr']} -> {g['q_thr']}" for g in gates))
+    lines += [""] + HL.summary(LAG_CHECKS)
     text = "\n".join(lines)
     print("\n" + text)
     if a.json:
-        a.json.write_text(json.dumps({"signals": ev, "gates": gates, "firmware_maps": final,
+        a.json.write_text(json.dumps({"lag": {c.what: c.as_dict() for c in LAG_CHECKS}, "signals": ev, "gates": gates,
+                                      "firmware_maps": final,
                                       "windows": {s: ws for s, ws in tracks.items()}}, indent=1, default=float))
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:

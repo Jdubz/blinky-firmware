@@ -259,10 +259,11 @@ MUTANTS = {
 }
 
 
-def lag_case(lag, score_windows=None, score_track=None):
+def lag_case(lag, score_windows=None, score_track=None, known=None):
     """Kicks every beat plus irregular snares; every hit detected `lag` late on the harness clock, the tracker's rows
-    and cycles on the harness clock too, and one signal column stepping 0 -> 1 at label time 20 s. The scorer must
-    find the lag and put all three back on the label clock."""
+    and cycles on the harness clock too, and one signal column stepping 0 -> 1 at label time 20 s. The scorer takes
+    the known lag (`known`, default the true one; the search only cross-checks it) and must put all three back on the
+    label clock with it. Returns (windows, T3 offset, the LagCheck)."""
     from blinky_scoring.types import DrumLabels
     rng = np.random.default_rng(3)
     k = kicks_every_beat()
@@ -276,23 +277,36 @@ def lag_case(lag, score_windows=None, score_track=None):
     if score_windows is not None:   # the mutated score_windows under the real score_track
         st = mutate(C.score_track, ("score_windows(", "_sw("))
         st.__globals__["_sw"] = fns["score_windows"]
-    wins, off, _, found = st(rows, pats, det_h, DrumLabels(list(k), list(sn), []), BEAT, DUR + lag)
-    return wins, off, found
+    labels = DrumLabels(list(k), list(sn), [])
+    chk = C.detection_lag(det_h, labels, DUR + lag, lag if known is None else known, "lag case")
+    wins, off, _ = st(rows, pats, det_h, labels, BEAT, DUR + lag, chk.lag_s)
+    return wins, off, chk
 
 
 @pytest.mark.parametrize("lag", [0.030, 0.080])
-def test_lag_search_moves_rows_detections_and_cycles_together(lag):
+def test_known_lag_moves_rows_detections_and_cycles_together(lag):
     """Plan 4.0 L0, clock alignment: a 30 ms detection lag (and 80 ms, beyond the match tolerance, so a stage left
-    on the harness clock fails outright) is found by the lag search, and the rows, the detections and the cycles
-    all move by it."""
-    wins, off, found = lag_case(lag)
-    assert found == pytest.approx(lag, abs=0.002)
+    on the harness clock fails outright), given as the known lag, is used exactly, the search agrees with it, and the
+    rows, the detections and the cycles all move by it."""
+    wins, off, chk = lag_case(lag)
+    assert chk.lag_s == lag                                         # the known lag, exactly
+    assert chk.search_s == pytest.approx(lag, abs=0.002) and not chk.disagrees   # the cross-check agrees
     assert abs(off) <= 0.004                                        # cycles: no residual offset
     assert col(wins, "T3").min() == pytest.approx(1.0)
     assert col(wins, "T4_precision").min() == 1.0                   # detections
     assert col(wins, "T4_kick_recall").min() == 1.0
     step = {w["t0"]: w["rhythm"] for w in wins}                     # rows: the step lands at label 20.0 exactly
     assert step[20.0] == 1.0 and step[16.0] == 0.0 and 0 < step[17.0] < 1
+
+
+def test_a_wrong_known_lag_is_used_and_flagged_not_replaced_by_the_search():
+    """The detections are 80 ms late but the known lag says 20 ms: the scorer still scores at 20 ms (every detection
+    60 ms from its hit, outside the +-50 ms match, so T4 precision is 0), and the search's 80 ms is reported as a
+    disagreement."""
+    wins, _, chk = lag_case(0.080, known=0.020)
+    assert chk.lag_s == 0.020 and chk.disagrees
+    assert chk.search_s == pytest.approx(0.080, abs=0.002)
+    assert col(wins, "T4_precision").max() == 0.0
 
 
 @pytest.mark.parametrize("name", list(MUTANTS))
@@ -302,8 +316,8 @@ def test_mutant_scorers_fail(name):
     caught = []
     for lag in (0.030, 0.080):
         try:
-            wins, off, found = lag_case(lag, **({"score_track": m} if target is C.score_track else {"score_windows": m}))
-            assert found == pytest.approx(lag, abs=0.002)
+            wins, off, chk = lag_case(lag, **({"score_track": m} if target is C.score_track else {"score_windows": m}))
+            assert chk.lag_s == lag
             assert abs(off) <= 0.004
             assert col(wins, "T3").min() == pytest.approx(1.0)
             assert col(wins, "T4_precision").min() == 1.0
