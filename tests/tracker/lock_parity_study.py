@@ -82,6 +82,17 @@ def run_track(stem: str, exe: str, ffmpeg: str, tmpd: Path, fps: float) -> dict:
         fw_k = [int(run.f_rows[n][1][0]) for n in X.fw_event_rows(run)]
         out["kicks_chip"] = [round(k / X.FPS, 3) for k in fw_k if lo <= k <= hi]
         out["patterns"] = [(round(tw, 3), pf, len(p)) for tw, pf, p in run.pats if lo / X.FPS <= tw <= hi / X.FPS]
+    # The whole run, compactly: per decision (frame, chip g, chip lock, chip locked, chip re-open, study lock, study
+    # re-open), and per chip cycle (C call frame, back, period, the lock after the call, locked) beside the study's
+    # cycles (start s, period, repPred, how) and the lock its S3 used (the study's lock at the cycle start).
+    out["series"] = [(c["frame"], c["g"], c["L"], c["locked"], c["reopen"], s["L"], s["reopen"]) for c, s in zip(chip, study)]
+    out["chip_cycles"] = [(int(ins[0]), round(ins[1], 3), round(ins[2], 3), o[X.O_L], o[X.O_LOCKED], o[X.O_REP])
+                          for k, ins, o in run.trace if k == "C"]
+    dt = [x["t"] for x in sig["dec"]]
+    lock_at = lambda t0: (sig["dec"][int(np.searchsorted(dt, t0, side="right")) - 1]["L"]  # noqa: E731
+                          if np.searchsorted(dt, t0, side="right") > 0 else None)
+    out["study_cycles"] = [(round(x["t"], 4), round(x["period_f"], 3), x["rep"], x["remap"], lock_at(x["t"]))
+                           for x in sig["s3"]]
     for p in d.rglob("*"):   # the dumps are tens of MB per track
         if p.is_file():
             p.unlink()
