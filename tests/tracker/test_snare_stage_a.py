@@ -355,11 +355,14 @@ def harness_calls_ok(src: str) -> bool:
 
 def test_study_runs_the_harness_with_the_bias_off():
     assert "--onset-pattern-bias=0" in S.harness_extra(Path("x.csv"))
+    assert "--onset-pattern-bias=0" in S.harness_extra(Path("x.csv"), exact=True)
+    assert "--frame-features-exact=1" in S.harness_extra(Path("x.csv"), exact=True)
+    assert "--frame-features-exact=1" not in S.harness_extra(Path("x.csv"))   # stages A and B: the rounded dump
     assert harness_calls_ok(SRC)
 
 
 @pytest.mark.parametrize("mutant", [
-    'run_harness(exe, pcm, tmpd / f"{tag}.csv", fps, 0.25, 1, harness_extra(ff))',
+    'run_harness(exe, pcm, tmpd / f"{tag}.csv", fps, 0.25, 1, harness_extra(ff, exact))',
 ])
 def test_r3_check_fails_on_a_run_without_harness_extra(mutant):
     assert mutant in SRC

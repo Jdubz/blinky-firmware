@@ -106,6 +106,7 @@ int usage() {
         "  --flux-delta=X  SuperFlux picker delta (overrides the positional fluxDelta)\n"
         "  --onset-detector=NAME  spectral-flux | onset-nn (NN builds)\n"
         "  --frame-features=PATH  per-frame feature dump\n"
+        "  --frame-features-exact=1  the frame dump at 9 significant digits (float32 round trip; snare stage D)\n"
         "  --acf-trace=PATH  each tempo decision next to the old batch code's on the same snapshot\n"
         "  --rhythm-oracle=PATH [--rhythm-oracle-sources=012] [--rhythm-oracle-dump=PATH]  D1 oracle input\n"
         "  --acf-snapshots=PATH  each valid decision's source-0 snapshot, period and accent (plan 4g)\n"
@@ -163,11 +164,16 @@ static_assert(NB == KickEvidence::NB, "the frame dump's bands are the kick evide
 FILE* out = nullptr;
 const AudioTracker* tracker = nullptr;
 float prev[SpectralConstants::NUM_BINS] = {0};
+// --frame-features-exact=1 (snare stage D, SNARE_DETECTION_RESEARCH_2026_12.md 9 D.3): every value at %.9g, which
+// round-trips a float32, so a reference reads what the chip computed. Off: the rounded columns the studies were fitted
+// on, unchanged.
+bool exact = false;
 
 void hook(void*) {
     const SharedSpectralAnalysis& s = tracker->getSpectral();
     const float* m = s.getMagnitudes();
-    std::fprintf(out, "%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,%.4f,%.4f,%.4f,%.4f,%.5f",
+    std::fprintf(out, exact ? "%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g"
+                            : "%.4f,%.4f,%.4f,%.5f,%.5f,%.5f,%.5f,%.4f,%.4f,%.4f,%.4f,%.5f",
                  tracker->getLastFrameEndSampleIdx() / 16000.0, tracker->getLastFramePulse(),
                  tracker->getOnsetActivation(), s.getSuperFlux(), s.getSpectralFlux(), s.getBassFlux(),
                  s.getRawSpectralFlux(), s.getRawFlatness(), s.getRawCrest(),
@@ -180,9 +186,9 @@ void hook(void*) {
             if (d > 0.0f) f += d;
         }
         const float n = static_cast<float>(EDGES[b + 1] - EDGES[b]);
-        std::fprintf(out, ",%.5f,%.5f", e / n, f / n);
+        std::fprintf(out, exact ? ",%.9g,%.9g" : ",%.5f,%.5f", e / n, f / n);
     }
-    std::fprintf(out, ",%.6f", s.getHighFlux());
+    std::fprintf(out, exact ? ",%.9g" : ",%.6f", s.getHighFlux());
     // The same bands' mean magnitude before the soft-knee compressor (getPreWhitenMagnitudes): the band levels M3
     // reads (plan 4.15). The compressor's gain (instant attack, 2 s release) dips every band after any loud frame,
     // which would read as ducking after the louder events whatever the music does.
@@ -190,7 +196,7 @@ void hook(void*) {
     for (int b = 0; b < NB; b++) {
         float e = 0.0f;
         for (int i = EDGES[b]; i < EDGES[b + 1]; i++) e += raw[i];
-        std::fprintf(out, ",%.6g", e / static_cast<float>(EDGES[b + 1] - EDGES[b]));
+        std::fprintf(out, exact ? ",%.9g" : ",%.6g", e / static_cast<float>(EDGES[b + 1] - EDGES[b]));
     }
     std::fputc('\n', out);
     for (int i = 0; i < SpectralConstants::NUM_BINS; i++) prev[i] = m[i];
@@ -613,6 +619,10 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--frame-features=", 17) == 0) {
                 g_frameFeatures = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--frame-features-exact=", 23) == 0) {
+                FrameDump::exact = std::atoi(eq + 1) != 0;
                 continue;
             }
             if (std::strncmp(a, "--acf-trace=", 12) == 0) {

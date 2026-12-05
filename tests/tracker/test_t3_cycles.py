@@ -133,8 +133,8 @@ def scenario(tmp_path: Path):
     return reports, phases, cycles, kicks
 
 
-def score(rows, cycles, kicks, search=False):
-    return C.score_windows(rows, cycles, kicks, np.zeros(0), kicks, LAG, P / FPS, DUR, search_offset=search)
+def score(rows, cycles, kicks):
+    return C.score_windows(rows, cycles, kicks, np.zeros(0), kicks, LAG, P / FPS, DUR)
 
 
 def t3(wins) -> np.ndarray:
@@ -189,16 +189,15 @@ def test_the_dump_misses_two_cycles_and_adds_three(tmp_path):
 
 
 def test_t3_is_one_on_exactly_the_tracker_cycles(tmp_path):
-    """Kicks on every cycle the tracker starts, one predicted at each start: T3 1 in every window (with the offset
-    search on and off, the offset 0), and score_windows counts exactly the tracker's cycles."""
+    """Kicks on every cycle the tracker starts, one predicted at each start: T3 1 in every window (at the known lag;
+    the offset search's cross-check finds 0), and score_windows counts exactly the tracker's cycles."""
     reports, phases, cycles, kicks = scenario(tmp_path)
     rows = rows_of(phases)
-    for search in (False, True):
-        wins, off, n = score(rows, cycles, kicks, search)
-        v = t3(wins)
-        assert n == len(reports)
-        assert np.isfinite(v).sum() > 40 and np.nanmin(v) == pytest.approx(1.0), search
-        assert abs(off) <= 0.002
+    wins, chk, n = score(rows, cycles, kicks)
+    v = t3(wins)
+    assert n == len(reports)
+    assert np.isfinite(v).sum() > 40 and np.nanmin(v) == pytest.approx(1.0)
+    assert abs(chk.search_s) <= 0.002 and not chk.disagrees
 
 
 def test_t3_on_the_dump_wraps_is_the_derived_value(tmp_path):

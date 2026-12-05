@@ -68,11 +68,10 @@ def cycles(beat, mult=1.0, dur=DUR, shift=0.0, jitter=0.0, slots=(0.0,), seed=0)
     return out
 
 
-def run(cyc, kicks, oss_times, beat, snares=(), origin=0.0, search=True):
+def run(cyc, kicks, oss_times, beat, snares=(), origin=0.0):
     ft, oss = frames_at(oss_times)
     starts = C.window_starts(ft, DUR)
-    t3 = D.variants(cyc, ft, oss, np.asarray(kicks, float), np.asarray(snares, float), origin, beat, starts,
-                    search_offset=search)
+    t3 = D.variants(cyc, ft, oss, np.asarray(kicks, float), np.asarray(snares, float), origin, beat, starts)
     return D.summarize(t3), t3["offset_ms"]
 
 
@@ -102,17 +101,13 @@ def test_breakbeat_at_a_fractional_tempo_is_folded_and_repeated():
         assert s[v] > 0.95, (v, s)
 
 
-def test_constant_phase_error_is_the_offset_search_s_job():
-    """60 ms late cycles with the right pattern: T3's offset search absorbs it (as section 6 defines T3)."""
+def test_constant_phase_error_is_lost_only_to_timing():
+    """60 ms late cycles with the right pattern. T3 is scored at the known lag (section 6, since 2026-12-05), so the
+    error costs today what 60 ms costs at +-50 ms; the offset search (the cross-check) reports the 60 ms. Until then
+    the search absorbed it."""
     k = np.arange(0.0, DUR, BEAT)
     s, off = run(cycles(BEAT, shift=0.060), k, k, BEAT)
-    assert s["today"] > 0.97 and abs(off["today"] - 60) <= 6
-    assert s["o_pattern"] > 0.97 and abs(off["o_pattern"]) <= 6   # the human pattern is learned at the shifted bin
-
-
-def test_constant_phase_error_without_the_search_is_lost_only_to_timing():
-    k = np.arange(0.0, DUR, BEAT)
-    s, _ = run(cycles(BEAT, shift=0.060), k, k, BEAT, search=False)
+    assert abs(off["today"] - 60) <= 6 and abs(off["o_pattern"]) <= 6   # the cross-check: the human pattern is learned at the shifted bin
     assert s["today"] < 0.03                          # every prediction 60 ms off, beyond +-50 ms
     assert s["o_timing"] > 0.97 and s["both"] > 0.97  # the human grid fixes it
     # the human kicks at the tracker's cycles fix it too: a constant offset is learned into the pattern
@@ -392,27 +387,15 @@ def test_analyze_today_is_the_confidence_study_s_T3():
 
 
 @pytest.mark.parametrize("lag_error", [-0.060, 0.060])
-def test_d4_does_not_rest_on_the_lag_search(lag_error):
-    """The run's lag (score_drums' lag search, not yet tested) only moves the tracker's cycles to the label clock;
-    T3's offset search absorbs a constant error in it. With the lag 60 ms wrong either way (beyond the +-50 ms match), every variant's T3 is
-    unchanged."""
-    k = np.arange(0.0, DUR, BEAT)
-    sn = bar_hits(S.FOUR_FLOOR_CLAP["S"], BEAT)
-    rows, cycles = harness_style(0.030)
-    good = D.analyze(rows, cycles, frame_dump(k), k, sn, 0.0, BEAT, DUR, 0.030, k)
-    bad = D.analyze(rows, cycles, frame_dump(k), k, sn, 0.0, BEAT, DUR, 0.030 + lag_error, k)
-    for v in D.KICK_VARIANTS + D.SNARE_VARIANTS:
-        assert bad[v] == pytest.approx(good[v], abs=0.01), (v, good[v], bad[v])
-
-
-@pytest.mark.parametrize("lag_error", [-0.060, 0.060])
-def test_mutant_without_the_offset_search_feels_the_lag_error(lag_error):
-    """Must-fail companion of the test above: it is T3's offset search that absorbs the lag error. Without it the
-    same 60 ms error moves today's predictions outside the +-50 ms match (a 40 ms error would stay inside it)."""
+def test_d4_feels_a_wrong_lag(lag_error):
+    """The run's lag moves the tracker's cycles to the label clock, and T3 is scored at it with no offset search
+    (section 6, since 2026-12-05). With the known lag right today is 1; 60 ms wrong either way (beyond the +-50 ms
+    match) it is 0. (Until 2026-12-05 the offset search absorbed such an error; a 40 ms error would stay inside the
+    match.)"""
     k = np.arange(0.0, DUR, BEAT)
     rows, cycles = harness_style(0.030)
-    good = D.analyze(rows, cycles, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030, k, search_offset=False)
-    bad = D.analyze(rows, cycles, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030 + lag_error, k, search_offset=False)
+    good = D.analyze(rows, cycles, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030, k)
+    bad = D.analyze(rows, cycles, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030 + lag_error, k)
     assert good["today"] > 0.97 and bad["today"] < 0.03
 
 
@@ -432,13 +415,13 @@ def test_analyze_catches_a_today_that_isnt_the_scorer_s():
 
 
 def check_latency(label_cycles) -> bool:
-    """With an 80 ms lag and no offset search, today is 1 only if the cycles move to the label clock."""
+    """With an 80 ms lag (T3 at the known lag, no offset search), today is 1 only if the cycles move to the label
+    clock."""
     k = np.arange(0.0, DUR, BEAT)
     rows, cycles = harness_style(0.080)
     cyc = label_cycles(cycles, 0.080)
     ft, oss = frames_at(k)
-    t3 = D.variants(cyc, ft, oss, k[k >= C.WARMUP_S], np.zeros(0), 0.0, BEAT, C.window_starts(ft, DUR),
-                    search_offset=False)
+    t3 = D.variants(cyc, ft, oss, k[k >= C.WARMUP_S], np.zeros(0), 0.0, BEAT, C.window_starts(ft, DUR))
     return D.summarize(t3)["today"] > 0.97
 
 

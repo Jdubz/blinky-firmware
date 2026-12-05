@@ -11,7 +11,7 @@ on:
       study:
         description: "which study"
         type: choice
-        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, pattern_loss, ceiling, swing, ducking, pattern_sequence, lock_parity, cycle_choice]
+        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, snare_stage_d, pattern_loss, ceiling, swing, ducking, pattern_sequence, lock_parity, cycle_choice]
       fps:
         description: "simulated loop rate"
         default: "60"
@@ -23,7 +23,7 @@ jobs:
   study:
     name: Tracker study (${{ inputs.study }})
     runs-on: ubuntu-latest
-    timeout-minutes: 150  # the test gate first, then the study (snare_stage_b alone takes about 85 min after a 10 min gate)
+    timeout-minutes: 180  # the test gate first, then the study (snare_stage_b alone takes about 85 min after a 10 min gate; snare_stage_d fits 15 variants)
     steps:
     - uses: actions/checkout@v5
     - name: Corpus submodule
@@ -32,7 +32,7 @@ jobs:
     # (blinky-corpus edm/drums_human/), so they read the corpus's current main, not the pin: the reviews
     # land there every few minutes.
     - name: Corpus main (reviewed-track studies)
-      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "pattern_loss", "ceiling", "swing", "ducking", "pattern_sequence", "lock_parity", "cycle_choice"]'), inputs.study)
+      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "snare_stage_d", "pattern_loss", "ceiling", "swing", "ducking", "pattern_sequence", "lock_parity", "cycle_choice"]'), inputs.study)
       run: git -C corpus fetch --depth 1 origin main && git -C corpus checkout --detach FETCH_HEAD && git -C corpus log --oneline -1
 
     - uses: actions/setup-python@v5
@@ -95,6 +95,7 @@ jobs:
           bias_tracks) extra=(--mode bias); STUDY=diagnostics ;;
           phase2_synthetic) extra=(--synthetic A2,A3,A7,A9,A1); STUDY=phase2 ;;
           snare_stage_b) extra=(--weights-out snare_stage_b_weights.json) ;;  # the final model, committed for the L2 test
+          snare_stage_d) extra=(--weights-out snare_stage_d_weights) ;;  # the chips' final models (snare doc 9, D.6)
         esac
         python "tests/tracker/${STUDY}_study.py" --harness build/tracker_harness --fps "$FPS" \
           --json study.json "${extra[@]}" | tee study.txt
@@ -107,3 +108,4 @@ jobs:
           study.txt
           study.json
           snare_stage_b_weights.json
+          snare_stage_d_weights/
