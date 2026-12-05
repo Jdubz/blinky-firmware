@@ -4,6 +4,8 @@ A design for blinky-firmware#8, not yet built. It adds a second stage that score
 
 **Owner, 2026-12-02: a signal beside the proven mechanisms, not a decision.** Until it is shown reliable, on hardware as well as offline, the verifier only computes and reports its score at each onset. No LED, picker, pattern-bias, tempo or repetition decision uses it. If it proves reliable, the owner decides what it may inform, and how it should assist and be corrected by the other estimators (tempo, phase, pattern, an on-chip repetition measure; research in progress). Every number here is measured against the owner's complete reviews only (blinky-corpus `edm/drums_human/`, 11 tracks on 2026-12-02); unreviewed tracks' labels are not accurate and play no part.
 
+**2026-12-05: the kick-against-bass half is designed separately.** The owner made better kick input the next step of the coupled-rhythm plan. Its question is different from this note's: not drum hit against hat at the picker, but kick against bass note among the un-biased kick-band events that S3, the pattern-sequence table and the cycle choice learn from. It is `COUPLED_RHYTHM_PLAN_2026_12.md` §4.25: a percussive confirmation of each kick event (median-filter harmonic/percussive separation, FitzGerald 2010; Driedger et al. 2014), with no fitted weights, reported only. This note's verifier is unchanged.
+
 ## 1. The problem, measured
 
 The `drum_errors` tracker study (`tests/tracker/drum_errors_study.py`, `tracker-study.yml`; #208), at device level and 60 fps:

@@ -1,4 +1,4 @@
-# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03 and 2026-12-04)
+# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03, 2026-12-04 and 2026-12-05)
 
 **Owner direction (2026-12-02):** we over-estimate how reliable tempo, phase and pattern detection are. These estimators should assist and correct each other; none is independent. The chip should track reliability and repetition itself, something like `repS`: the more times a pattern has repeated recently, the more likely it is to happen again. New signals live beside the proven mechanisms, reported only, until they are shown to be reliable. Only then may they influence the pattern bias or anything else, and the owner decides each such step.
 
@@ -1062,6 +1062,125 @@ Nothing structural (M1's phrase part, §4.21, S4's truth) is measured before ste
 
 **Tests as run:** L1 `test_cycle_choice.py` 36 (the known answers, 11 must-fail mutants); study L0 `test_cycle_choice_study.py` 12; C++ units in `test_rhythm_signals.cpp` (4 groups, -O1 and -Ofast); L3 `test_cycle_choice_parity.py` (8 random streams with phase steps and skipped cycles, the tie stream, the 10,000-cycle ceiling, segment reads, 7 mutants); `test_cycle_choice_harness.py` (A1–A13: L3, L4, fields in range, 4 replay mutants, 2 chip-side mutants, L2 on A1, A11, A4, A5); `rhythm_signals_corpus.py` on all 18 tracks (L3, L4).
 
+### 4.25 Kick evidence: a percussive confirmation of each kick event (§7 item 10; next, owner 2026-12-05)
+
+**Question:** the un-biased kick events (§4.4) are bass-flux events. Wherever a bass line moves under the kicks, its notes fire them as well. Kick-event precision is 0.31 on reggaeton, 0.35 on dnb-liquid, 0.49 on amapiano, and 0.25–0.35 on techno-minimal-01, techno-minimal-emotion and trance-infected (§9, phase 2). Three things learn from those events, and with perfect evidence each one works:
+- S3's section memory;
+- the pattern-sequence table (§4.18);
+- the cycle choice (§4.24): T3s 0.21 → 0.41 with the human snares.
+
+On the chip's events none of them predicts the human kicks better. A predictor that folds the bass notes better is not one that predicts the kicks better (§9, "The cycle choice"). D1 shows the same from the input side: given the human kicks, T3 rises from 0.48, 0.69 and 0.56 to 0.96, 0.99 and 0.92 on the three pattern-loss tracks whose timing is already right. Can each kick event say, from the spectrum alone, whether it was a drum hit or a bass note?
+
+**Reported only (R1).** The score is computed and reported per kick event (stream, harness columns, trace) and fed to the offline what-if below. On the chip nothing reads it: not S1–S3, the table, the cycle choice, the picker, the bias, the period, the phase or the LEDs. Every existing output is byte-identical with it on or off (L4). The same header runs on both chips.
+
+**What the design rests on:**
+- **A kick overlaps the bass in frequency, not in shape.** Wu et al.'s review of drum transcription (TASLP 2018 [V]) names the overlap directly: "the KD may overlap with bass guitar", and a kick's activation "may also contain the interference from a bass guitar". The low band can't separate them. In the same review a kick at 55 Hz has an "initial transient … followed by a slow decay spread over several hundred milliseconds". So the decay of the low band isn't a reliable cue either; 808 kicks decay slower still.
+- **What has worked is removing the harmonic part before detecting.** Yoshii, Goto & Okuno (TASLP 2007 [V]) suppress the harmonic structure of the spectrogram before matching drum templates: bass drum onsets at 83% on 70 songs. Wu et al. cite this as the example of preprocessing that helps. Gillet & Richard (ISMIR 2005; TASLP 2008 [V]) remove the band-wise harmonic ("deterministic") part with a noise-subspace projection first. Both run offline, at FFT sizes the chip doesn't have.
+- **The cheap form of that separation is harmonic/percussive separation by median filtering** (FitzGerald, DAFx 2010 [V]). Harmonic sound is horizontal in the spectrogram: steady in time, so a median along time keeps it. Percussive sound is vertical: broadband and short, so a median along frequency keeps it. Driedger, Müller & Disch (ISMIR 2014 [V]) make the mask strict with a separation factor β ≥ 1: a bin is percussive only if its percussive estimate is at least β times the harmonic one (β = 1 is FitzGerald's mask). They evaluate β from 1 to 10, and the reference implementation in Müller's FMP notebooks (C8S1, harmonic-residual-percussive separation [V]) defaults to β = 2. FitzGerald's median is non-causal (17 frames, ±8 at a 23 ms hop). Real-time versions shorten the time median and accept a delay; the percussive estimate holds up better than the harmonic one (the Zen implementation's notes [U]).
+- **Applied to one event:** a kick is a percussive column at the event frame above the kick band: beater, click and the body's attack spread across the spectrum. A bass note's partials above the kick band are horizontal: they last as long as the note. A drum hit's broadband attack is the classic percussive cue (HFC, Masri 1996; Bello et al. 2005 [V]; Duxbury et al. 2002's transient/steady split [V]).
+
+**Design (`blinky-things/audio/KickEvidence.h`, owned by `RhythmSignals`, fed from `onFrame`):**
+- **Input: the 11 band levels before the compressor.** `AudioTracker` passes `onFrame` the 11 bands' mean magnitude of `getPreWhitenMagnitudes()`, the frame dump's `r0`–`r10` (FFT bins 1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128: 62.5 Hz to 8 kHz).
+  - They are pre-compressor because the soft-knee compressor (instant attack, 2 s release) lowers every band after any loud frame. That would make a loud event look percussive whatever it is: M3 found the same (§4.15, "As built").
+  - The band means are computed in `AudioTracker` (`KickEvidence::bandMeans`) and traced as inputs, so L3 replays them.
+- **Per frame, in Q8 dB:**
+  - L_b = round(256 · 6.0206 · log2(max(m_b, 10⁻¹²))) for the 8 bands above the kick band, b = 3…10 (437 Hz–8 kHz), clamped to ±127 dB;
+  - the frame's loudest band M = the same of max over all 11 band means (the log is monotone, so this equals the max of the rounded levels).
+  - These go into a ring of the last 2K + 1 = 9 frames (int16).
+  - The reference models every float32 step and the rounding (round half away from zero, `lroundf`).
+- **Per kick event at frame t** (the existing un-biased, music-gated events: R3; queued until the frame K = 4 later, a 64 ms delay):
+  - **Floor (one per event):** F = max(M over t−1…t+1) − 60 dB. Every level below F is raised to F before it is used.
+    - Without a floor, a band that is empty except for the attack's spectral splatter reads as percussive.
+    - 60 dB is about the microphone's signal-to-noise ratio (the XIAO's PDM microphone is specified near 64 dB). It is relative to the event's own loudest band, so it is scale-free.
+  - **Percussive margin per band:** m_b = max(u_b(t−1), u_b(t), u_b(t+1)) − median(u_b(t−4…t+4)), where u_b = max(L_b, F).
+    - The median of 9 frames is the harmonic (time-median) estimate. It ignores anything shorter than 5 frames (80 ms).
+    - The ±1 frame peak allows for the click landing a frame before or after the bass-flux peak the picker fires on.
+  - **The event's percussiveness P:** the lower median of the 8 margins (the 5th largest). P ≥ β means a majority of the upper bands (5 of 8) rose at least β above their own sustained level. This is the frequency-median (vertical) side of FitzGerald's filter, taken over bands.
+  - **Kick:** P ≥ β, with **β = 2 (6.02 dB, Driedger et al.'s separation factor at the FMP default)**: in Q8, P ≥ 1541.
+  - An event within K frames of the ring's start (fewer than 9 frames held) is not scored ("abstained", counted).
+- **Why these constants:** β is the published separation factor at its reference default, and the floor is the microphone's range, so nothing is fitted.
+  - K = 4: a bass note has to last longer than K + 1 = 5 frames (80 ms) to read as harmonic. A 16th note at 174 BPM lasts 86 ms, and FitzGerald's ±185 ms would class shorter notes as percussive.
+  - The upper bands start at band 3 (437 Hz): the kick's fundamental and the bass's lowest partials live below it.
+  - The majority rule (5 of 8): a hat lifts the top 2–3 bands, so on its own it can't confirm a bass note.
+  - All of these were set from the papers and the band layout before any run. A numpy emulation of the frame analysis on A12 checked that they behave on synthetic audio (kicks 20 dB, solo bass notes 2–3 dB, the same at −60, −50 and −40 dB). They are not tuned on the reviews.
+- **What it can't do (expected, and reported in L5):**
+  - A snare or clap on a bass note is a broadband percussive column too: about 1–5 kHz noise, 4–5 of the 8 bands. It may read as a kick. The snare score (snare stage D) could later tell them apart; that would be a new coupling, and the owner's decision.
+  - A bass sound with a hard attack that falls more than 6 dB within 80 ms (amapiano's log drum, plucked basses) is percussive, and reads as a kick.
+  - A kick with no attack above 437 Hz (some 808s) reads as a bass note.
+  - The synthetic fixture's hat (`synth.hat`, differenced white noise) is broadband, only about 18 dB down at 875 Hz. On the otherwise empty upper bands of A12, a hat on a bass note reads as a kick. Real closed hats sit above about 5 kHz. L2 adds a band-limited hat for this case (A12h, below), and A12's hat steps are reported, not asserted.
+- **Reported:**
+  - **Per event:** P (dB), the number of percussive bands, and the kick flag. Trace fields after the cycle choice's: the decided event's frame, P (Q8), n and the flag, plus the decided, confirmed and abstained totals.
+  - **Stream:** `kcf`, an exponential average of the kick flag over decided events (time constant 8 s, as `lockSupport`), null before the first decision. `kpd`, the last decided event's P in dB.
+  - **Harness:** columns `kick_conf_share` and `kick_p_db`. `--no-kick-evidence=1` turns it off (L4).
+  - The decisions themselves reach the studies through the trace.
+- **Cost (derived; L6 measures):**
+  - **RAM:** the ring, 9 × 9 int16 = 162 B; the pending events, 3 × uint16; totals and the last outputs, about 24 B. About 190 B in all, so `rsBytes` goes from 3164 to about 3350 B, 82% of R6's 4 KB. The snare score (snare stage D) is budgeted against what is left (agreed with its author).
+  - **CPU:** per frame, 9 `log2f`, the band sums (127 adds) and a ring write: about 10–15 µs on the nRF52840. That is inside `rsUs`'s 200 µs (118–149 µs today), but the largest new per-frame cost so far, so L6 reports it. Per event, eight medians of 9 and one of 8, under 5 µs.
+
+**The offline what-if (L5; it changes nothing on the chip):**
+- S3's reference and the cycle choice's (`cycle_choice_xref.Replay`, which L3 shows equals the chip), and the table's (`pattern_sequence_xref.Replay`), are driven at the chip's own cycles and lock (as the snare T3s are, §9) by three event streams:
+  1. **all of the chip's kick events:** today's evidence;
+  2. **the confirmed events** (kick flag set; the abstained ones stay in);
+  3. **the human kicks** (placed at the known lag): perfect evidence, the ceiling.
+- T3 at h = 1, 2 and 4 for the 1× (S3's counts), the table's choice, the cycle choice's chosen cycle and the fixed-bar oracle.
+- Stream 1 must reproduce the chip's own predictions exactly (the replay check the cycle-choice study already makes). Otherwise the what-if isn't measuring the chip.
+- T3s is untouched by construction (kick evidence never sees snares). It is reported from the same runs so the T3/T3s picture stays complete.
+
+**Test plan** (every layer before any measurement, R9; expected values derived in the tests from the inputs, never from the reference's output):
+- **L1, the reference** (`tests/tracker/kick_evidence_ref.py`, written from this section, separate from the C++ mirror; `test_kick_evidence.py`). Known answers on synthetic band-level sequences (no audio), each built so the answer follows from the definition:
+  - **an impulse:** an impulse of +X dB in all 8 upper bands for one frame at t, on a flat background: P = X (in Q8), n = 8, a kick for X ≥ 6.02 dB and not for X = 6.00;
+  - **a sustained note:** a step up by 20 dB in all 8 bands at t, lasting at least 5 frames, after silence (at the floor) or after another level: P = 0, not a kick. This is the harmonic case, and the key one;
+  - **a short note:** a step lasting 4 frames reads as percussive (P = 20 dB), the documented limit of K = 4;
+  - **the majority:** +30 dB impulses in 4 of the 8 bands give P = 0 and no kick; in 5 of the 8, P = 30 dB and a kick;
+  - **the floor:** an event 40 dB louder in band 0 than anything else, with empty upper bands that rise only by splatter: every upper level is at F, P = 0. With F computed per frame instead (the mutant below), P > 0;
+  - **scale:** every band ×10^(±20/20) gives the same P within 1 Q8 LSB (the log's rounding) and the same flag;
+  - **the click a frame early:** the impulse at t − 1 still gives P = X; at t − 2 it gives P = 0;
+  - **causality and delay:** the decision is made on the call K frames after the event and reads nothing later (changing frame t + 5 changes nothing; changing t + 4 changes the median);
+  - **the start:** an event in the first K frames of the ring is abstained;
+  - **two events 3 frames apart** (the picker's minimum gap): each is decided with its own window, in order;
+  - **a reset** empties the ring and the queue;
+  - **the band means** (`band_means`): known magnitudes give the per-band means at the frame dump's edges.
+- **Mutation (§3.3), kept as must-fail cases running the real reference:**
+  - a causal-only harmonic estimate (median of t − 8…t, no look-ahead) fails the sustained-note case;
+  - no harmonic estimate (the rise over the previous frame) fails it too;
+  - the mean over bands, not the lower median, fails the majority case;
+  - the floor per frame, not per event, fails the floor case;
+  - the peak at t only fails the click-a-frame-early case;
+  - deciding at t + 3 fails the causality case;
+  - β applied as ≥ 6 dB without the Q8 constant fails the 6.00 dB edge (rounding the threshold the wrong way).
+- **The synthetic fixture** (`synth.py`):
+  - **A12h, new:** A12 with its hats band-limited to 6–8 kHz (`hat_hi`; a closed hat's band), everything else identical.
+  - Generator tests (as §3.2): byte-identical by seed; A12h's hats have under 1% of their energy below 4 kHz; A12h equals A12 bit for bit with the hats solo-muted.
+- **L2, the harness on synthetic audio** (`test_kick_evidence_harness.py`; kick events matched to the truth within ±1 frame):
+  - **A1:** at least 95% of the kick events at kicks confirmed, at −60, −50 and −40 dB;
+  - **A12h:** at least 95% of the events at kicks confirmed, and at least 90% of the events at bass notes without a kick rejected. The AUROC of P, kick events against bass-note events, is at least 0.95;
+  - **A12p** (the sidechain): the same two expectations;
+  - **A12** as it is: bass notes alone (steps 3 and 13) at least 90% rejected. Steps 6 and 10 (the fixture's broadband hat on the note) are reported, not asserted;
+  - **the kit** (`kit_track`): kick events at the tom and the lone bass note at least 90% rejected, at the kick at least 95% confirmed. Kick events at snares and claps are reported: expected confirmed, the known limit;
+  - **A8, A9:** the fields stay in range (A8 has no kick events);
+  - **scale:** A12h at −60 and −40 dB gives the same decisions as at −50 dB on at least 98% of events.
+- **R3:** on every reviewed track the kick-evidence trace fields are byte-identical with the pattern bias at 0 and at 0.3, as the events are (§4.4's test, extended, in `tracker-study.yml`'s gate). On synthetic audio the same holds on A1 with the ghost hats. A mutant that scores the picked (biased) onsets fails.
+- **L3, the C++ against the reference** (`test_kick_evidence_parity.py`):
+  - a driver (`--ke-driver`) on random band streams with events, steps, impulses, empty bands and resets;
+  - the full harness on A1–A13, A12h, A12p and the kit, and on all 18 corpus tracks (`rhythm_signals_corpus.py`).
+  - The Python mirror replays the traced band means and events, and every decision must match: frame, n and flag identical; P identical, or within 1 Q8 LSB where `log2f` and numpy's float32 log2 round a level differently (at most 1 frame in 10⁴; counted, and a run over 3 per track fails); a flag may differ only where P is within 1 LSB of β.
+  - Chip-side mutants on the recorded output fail: P off by 2 LSB, a flag inverted.
+- **L4, no influence:** with `--no-kick-evidence=1`, every pre-existing output is byte-identical on A1–A13 and all 18 corpus tracks: the harness rows without the two new columns, the trace without the new fields, and the pattern, cycle-choice, pattern-sequence, frame and ACF dumps. The feature was really on in one run and off in the other.
+- **L0 of the study** (`test_kick_evidence_study.py`):
+  - the event classes (K: a human kick within ±50 ms after the known kick-event lag; B: none) on known event and label lists;
+  - the AUROC and the precision and recall on known cases (a perfect score gives AUROC 1, a constant one 0.5);
+  - the what-if driven by stream 1 reproduces the chip's own wraps on a synthetic run;
+  - driven by the truth on A12h, the 1× predicts every kick (T3 1);
+  - a mutant that filters events with a label (an oracle leak) fails a test built to catch it.
+- **L5, only after every layer above passes** (`tracker-study.yml`, study `kick_evidence`, test gate on), per complete review:
+  - **events:** kick-event precision and recall against the human kicks, all events against the confirmed ones; the AUROC of P, K against B, within track, and its sign; the share confirmed;
+  - **pattern:** the what-if's T3 at h = 1, 2 and 4 for each predictor and each stream, and T3s from the same runs.
+  - **Proposed bar (the owner may change it):** stream 2 against stream 1 for the cycle choice's chosen cycle at h = 1: mean T3 up, and no track down by more than 0.02. The 1× and the table are reported beside it on the same rule. The event-level AUROC must be above 0.5 on most tracks with both classes (at least 10 of each) for the score to count as kick evidence at all.
+  - It stays reported only. Feeding the confirmed events to S3, the table or the cycle choice on the chip is a later step, the owner's decision.
+- **L6, on both chips (the PR's hardware gate):** `kcf` and `kpd` present and in range (blinky_time's rhythm-signals check, as for `ccm`); `rsBytes` under 4 KB; `rsUs` within 200 µs; `frames_late` 0.
+
+**If a test contradicts this design,** the PR says so and this section records it, as §4.24's "What the tests found" does.
+
 ## 5. How the systems interact
 
 ### 5.1 Target graph
@@ -1261,11 +1380,11 @@ In order:
 | 4. M1, M2, M3 | Done. Two-bar memory's rule met (2 tracks); pumping met on the pad band with a caveat; swing not met. M1's phrase part waits for item 11 |
 | T3 at the known lag (owner, 2026-12-05) | Done: the offset search is a cross-check only (§6, §4.0); the numbers are in §9, "T3 at the known lag" |
 | 9. Bar-length cycle | **In progress (next, owner 2026-12-04):** designed (§4.24), being built and tested; L5 after R9 |
-| 5. Hi-hat grid | To do, after item 9 |
+| 5. Hi-hat grid | To do, after item 10's kick evidence (owner, 2026-12-05) |
 | 6. Snares in the pattern | **In progress (owner approved snare stage D, 2026-12-05):** designed with its full test plan (`SNARE_DETECTION_RESEARCH_2026_12.md` §9); reported only. The pattern-sequence table's T3s (0.21 → 0.44 with human snares, §9) bears on it |
 | 7. Phase stability (4f) | To do |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
-| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. Better kick evidence and the pumping score to do |
+| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence is next (owner, 2026-12-05):** designed (§4.25) with its full test plan; built and tested before any L5. The pumping score to do |
 | 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections** |
 | 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
 | 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
@@ -1287,7 +1406,7 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
    - **So the choice can't be a fixed bar:** it is made causally, per track or section, by which cycle has been predicting better. It moves no period that the LEDs or the bias use.
    - It sits beside item 8: both decide the cycle the pattern is held on. It decides what item 10's two-bar memory means (§4.18).
    - **The two-cycle memory's L5 (2026-12-04, §9) says item 9 should come next for kicks.** M1's two-bar gain (+0.35, +0.47 F at the human bar) needs a bar-length cycle, and the chip doesn't hold one on either track.
-10. **Section memory that predicts** (was 6; S3's bins lose to the fold on 11 of 15 tracks because their evidence is bass events): better kick evidence (the verifier, `ONSET_VERIFIER_DESIGN_2026_12.md`) and 4b's slot-cache seeding. Two new parts, each only if its measurement says so:
+10. **Section memory that predicts** (was 6; S3's bins lose to the fold on 11 of 15 tracks because their evidence is bass events): better kick evidence (§4.25, a percussive confirmation of each kick event: the verifier's kick-against-bass half, `ONSET_VERIFIER_DESIGN_2026_12.md`; next, by the owner's choice on 2026-12-05) and 4b's slot-cache seeding. Two new parts, each only if its measurement says so:
    - the pumping score as kick evidence (§4.19), if M3 separates kicks from bass notes;
    - the two-bar memory (§4.18), if M1 shows multi-bar gains. It depends on which cycle S3 follows (§4.7, §10, item 9). **Built 2026-12-04 as form (b), the pattern-sequence table, reported only (#287).** Its L5 (§9) misses the bar: on M1's two tracks the chip holds a beat (dubstep, 94% of cycles) or two beats (dnb-energetic, 75%), not two bars. Chosen against 1× it gains +0.010 and 0.000 there, and loses 0.035 and 0.034 on techno-minimal-emotion and trance-infected. It stays reported only. Its kick gain waits on item 9. With perfect snare evidence at the chip's cycles, the table predicts snares far better than 1× (T3s 0.21 → 0.44 on the mean), which bears on item 6.
 11. **Section truth** (new; §4.20; owner answer 3). Markers in the drum reviewer and seed markers (both done), then the owner's corrections on the 18 test tracks. It runs in parallel in blinky_time, and is a prerequisite for item 12 and for M1's phrase part.
@@ -1298,7 +1417,9 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 - **The two-bar memory (#287, §4.18) can't show M1's gain on the chip** because the tracker holds a cycle about a beat long: on dubstep a beat on 94% of cycles, on dnb-energetic two beats on 75%. A two-cycle memory there spans two or four beats, not two bars, so M1's +0.35 and +0.47 F at the human bar can't appear (§9, "The two-cycle memory, form (b)").
 - **A bar beat the tracker's multiple on 10 of 15 tracks** at the human grid (D4, §9). The cycle length is a measured loss on most tracks, while the hat grid (item 5) is a period signal whose gain is unmeasured.
 
-**After item 9 (2026-12-05):** item 5 (the hi-hat grid) is next, as the owner ordered. Item 9's L5 adds weight to item 10's better kick evidence, since both the cycle choice and the two-cycle table are limited by it.
+**After item 9 (2026-12-05):** item 5 (the hi-hat grid) was next, as the owner ordered. Item 9's L5 adds weight to item 10's better kick evidence, since both the cycle choice and the two-cycle table are limited by it.
+
+**Order of work (owner, 2026-12-05): better kick input comes next, ahead of item 5.** The kick evidence of item 10 (§4.25) goes first. S3's memory, the pattern-sequence table and the cycle choice each work with perfect evidence (T3s 0.21 → 0.41 with the human snares), and on the chip each is limited by kick events that count bass notes as kicks. The verifier's other half, drum hits against hats in the picker (`ONSET_VERIFIER_DESIGN_2026_12.md`), is unchanged and not part of this step.
 
 Items 6, 7, 8 and 10 (were 3–6) keep their order among themselves. They move down only because new items go above them: the test gaps and the re-run as the owner's "test before measuring", and M1–M3 and the hat grid as the owner's ordering (2026-12-04).
 
@@ -1363,6 +1484,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 | Breakdown and drop events (§4.21c) | ≈ 16 B | O(1) per frame |
 | Swing offset (§4.22) | ≈ 16 B | O(1) per event |
 | Cycle choice (§4.24) | ≈ 0.93 KB (a 216-bin pool of ×2, ×3, ×4 bars, 864 B) | one pass over ≤ 216 bins per learned cycle, ≈ 1–2 µs per frame |
+| Kick evidence (§4.25) | ≈ 190 B (a 9-frame ring of 9 Q8 band levels, 162 B; 3 pending events; totals) | 9 `log2f` and 127 adds per frame, ≈ 10–15 µs; < 5 µs per event |
 | Deferred (§4.23): chord-change score, crash | ≈ 0.2 KB, ≈ 16 B | — |
 
 **The pattern-sequence table, measured (L6, 2026-12-04, #287 on both test chips, `b211-dev-98c99416`):**
