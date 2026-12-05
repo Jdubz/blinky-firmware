@@ -187,6 +187,31 @@ def test_streams_exercise_the_choice():
     assert sum(check_stream(random_stream(s))["chosen_bar"] for s in range(8)) > 200
 
 
+def tie_stream(n: int = 60) -> list[tuple]:
+    """Four empty cycles, then a kick on every other beat (bin 0 of a 16-bin beat cycle), S3's counts as S3 keeps
+    them. After the empty cycles x2 and x4 score alike on every cycle (x2's even slot and x4's slots 0 and 2 each
+    first predict the kick at p = 0.5, from cycle 8 and 10 alike; the odd slots never), so their sums are equal: an
+    exact tie the choice must break to the shorter, x2, once they lead the 1x (F 2/3: p near 1/2 every beat). Random
+    streams almost never tie exactly, so this one carries the tie rule."""
+    out = [("F", 16)]
+    a1, n1 = np.zeros(16, int), np.zeros(16, int)
+    for t in range(n):
+        h = np.zeros(16, bool)
+        h[0] = t >= 4 and t % 2 == 0
+        out.append(("C", 16, 31.25, 0, h, a1.copy(), (n1 - a1).copy(), 16))
+        a1 += h * 256
+        n1 += 256
+    return out
+
+
+def test_tie_stream_matches_and_breaks_to_the_shorter():
+    stream = tie_stream()
+    x = check_stream(stream)
+    assert not x["bad"] and x["compared"] == len(stream), x
+    st = parse_state(run_driver([to_cmd(c) for c in stream])[-1])
+    assert st["chosen"] == 2 and st["M"][1] == st["M"][2] and st["D"][1] == st["D"][2]
+
+
 def test_ceiling_10000_cycles_match():
     hits = np.zeros(16, bool)
     stream = [("F", 16)]
@@ -228,7 +253,7 @@ def _mutated(name):
                                   "no_hysteresis", "ties_to_longer"])
 def test_mutants_fail_parity(name):
     with _mutated(name):
-        bad = sum(len(check_stream(random_stream(s))["bad"]) for s in range(4))
+        bad = sum(len(check_stream(st)["bad"]) for st in [random_stream(s) for s in range(4)] + [tie_stream()])
     assert bad, f"{name} matched the chip on every stream"
 
 

@@ -41,6 +41,25 @@ def analytic(kick_cycles, mult, n):
     return out
 
 
+def analytic_bins(cycle_bins, mult, n):
+    """analytic() for patterns with kicks in several bins at least 3 apart (so no +-1 interaction, and a bin with
+    no kicks never peaks): cycle_bins[t] = the kicked bins of beat cycle t. Each bin follows the module docstring's
+    formula on its own; matches and d add over the bins."""
+    bins = sorted({b for c in cycle_bins for b in c})
+    out = []
+    for t in range(n):
+        same = [u for u in range(t) if u % mult == t % mult]
+        m = d = 0
+        for b in bins:
+            j, k = len(same), sum(b in cycle_bins[u] for u in same)
+            pred = j >= 1 and k > 0 and (k + 0.5) / (j + 1) >= 0.4
+            hit = b in cycle_bins[t]
+            m += pred and hit
+            d += int(hit) + int(pred)
+        out.append((m, d))
+    return out
+
+
 def expected_choice(seqs, lengths, T, n):
     """The choice's rule on given (m, d) sequences: the incumbent per cycle."""
     K = len(seqs)
@@ -169,6 +188,30 @@ def test_section_change_chooses_x4_within_the_derived_bars():
     # x4's empty slots hold 8 kicks in 8 visits at the change: they keep predicting until (8.5)/(9 + j) < 0.4,
     # j = 13 misses, so x4 is exact from the 14th bar after the change; 1x keeps predicting every beat for 32 bars.
     assert 32 + 4 * 13 < first < 32 + 4 * 20
+    assert [e["chosen"] for e in evs] == want
+
+
+def test_a11_two_bar_kicks_on_two_beat_cycles_choose_the_two_bar_candidate_at_cycle_13():
+    """A11's kicks (synth.TWO_BAR: bar 1 on 16ths 0, 8, 10; bar 2 on 0, 3, 8) at 124 BPM on exact two-beat cycles (32
+    bins, 4 per 16th): cycle by cycle the kicked bins are {0}, {0, 8}, {0, 12}, {0}, repeating. The 1x predicts bin 0
+    from cycle 1 and bin 8 once (cycle 2, at p 0.5), then misses the extra kick every other cycle (F -> 0.8). The
+    x4 candidate (8 beats, two bars) predicts nothing in its first pass (cycles 0-3: d = the hits) and every kick
+    after it (F -> 1). Its leaky F first leads the 1x's by more than 0.05 at cycle 9 (its first pass's misses still
+    weigh exp(-T k / 16 s)); 5 cycles of 0.968 s reach 4.5 s at cycle 13. (The 15 s bound first written in the L2
+    test assumed the lead starts at cycle 4, when x4 first predicts: wrong, it ignored the leaky sums.)"""
+    period = 2 * 60 / 124
+    pat = [[0], [0, 8], [0, 12], [0]]
+    n = 40
+    cb = [pat[t % 4] for t in range(n)]
+    kicks = [period * t + b / 32 * period for t in range(n) for b in cb[t]]
+    d = R.Driver(np.asarray(kicks))
+    evs = d.run_grid(period, n)
+    assert [c.n if c else None for c in d.cc.cands] == [128, 64, None]
+    seqs = [analytic_bins(cb, m, n) for m in (1, 4, 2)]
+    for k in range(3):
+        assert [e["scored"][k] for e in evs] == seqs[k], k
+    want = expected_choice(seqs, [32, 128, 64], period, n)
+    assert want.index(X4) == 13
     assert [e["chosen"] for e in evs] == want
 
 
