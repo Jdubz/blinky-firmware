@@ -236,8 +236,19 @@ const AudioControl& AudioTracker::update(float dt) {
         processFrame(expensive, elapsedFrames);
         framesThisUpdate_++;
         frameCost_.add(time_.micros() - tFrame, time_.millis());
-        if (rhythmSignalsEnabled) rsCost_.add(rsFrameUs_, time_.millis());
+        if (rhythmSignalsEnabled) {
+            // Ticks of the fine cost clock (ISystemTime::costTicks: CPU cycles on the nRF52840), as us.
+            const uint32_t tpu = time_.costTicksPerUs();
+            const uint32_t now = time_.millis();
+            rsCost_.add(rsFrameUs_ / tpu, now);
+            snCost_.add(snFrameUs_ / tpu, now);
+            for (int k = 0; k < RS_SITES; k++) {
+                rsSiteCost_[k].add(rsSiteTicks_[k] / tpu, now);
+                rsSiteTicks_[k] = 0;
+            }
+        }
         rsFrameUs_ = 0;
+        snFrameUs_ = 0;
     }
 
     // 3. No silence detection. Every detector tried (relative level, a
@@ -316,14 +327,28 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // overwhelm the kick pattern (especially in breakbeat/DnB).
     float bassFlux = spectral_.getBassFlux();
     if (rhythmSignalsEnabled) {
-        const uint32_t tRs = time_.micros();
+        const uint32_t tRs = time_.costTicks();
         // The kick evidence's input (plan 4.25): the 11 bands' mean magnitude before the compressor.
         static_assert(KickEvidence::LAST_BIN_END == SpectralConstants::NUM_BINS,
                       "the kick evidence's bands end at the last bin");
         float rawBands[KickEvidence::NB];
         KickEvidence::bandMeans(spectral_.getPreWhitenMagnitudes(), rawBands);
         rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux(), rawBands);
-        rsFrameUs_ += time_.micros() - tRs;
+        const uint32_t tFr = time_.costTicks();
+        rsSiteTicks_[RS_SITE_FRAME] += tFr - tRs;
+        // The snare score (stage D, reported only): the un-biased shadow picker's candidates and this frame's spectrum,
+        // the inputs the host harness's frame dump records under the same names.
+        const SnareFrame sf{unbiasedPulse_, spectral_.getMagnitudes(), onsetActivation_, spectral_.getSuperFlux(),
+                            spectral_.getSpectralFlux(), bassFlux, spectral_.getHighFlux(), spectral_.getRawHFC(),
+                            spectral_.getRawFlatness(), spectral_.getRawCrest(), spectral_.getSpectralCentroid(),
+                            spectral_.getRawRolloff(), spectral_.getRawSpectralFlux(),
+                            spectral_.getSnareNoiseBandFlux(), spectral_.getSnareBandFluxSum()};
+        const uint32_t tSn = time_.costTicks();
+        rhythmSignals_.onSnareFrame(signalFrame_, sf);
+        const uint32_t tEnd = time_.costTicks();
+        snFrameUs_ = tEnd - tSn;
+        rsSiteTicks_[RS_SITE_SNARE] += tEnd - tSn;
+        rsFrameUs_ += (tFr - tRs) + (tEnd - tSn);
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
             float in[4 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(),
@@ -1207,7 +1232,7 @@ float AudioTracker::trustToGate(float q) {
 
 void AudioTracker::signalsCycle(float period) {
     if (!rhythmSignalsEnabled) return;
-    const uint32_t tRs = time_.micros();
+    const uint32_t tRs = time_.costTicks();
     // Fold peakiness of the pattern the coming cycle is predicted with (at the cycle start: plan 4a found it a
     // better trust input there than at each analysis).
     if (plpPatternLen_ > 0) {
@@ -1219,7 +1244,9 @@ void AudioTracker::signalsCycle(float period) {
     // The cycle began where the phase crossed 0: phase x period frames before this frame's end.
     const float back = plpPhase_ * period;
     rhythmSignals_.onCycle(signalFrame_, back, period);
-    rsFrameUs_ += time_.micros() - tRs;
+    const uint32_t dCy = time_.costTicks() - tRs;
+    rsFrameUs_ += dCy;
+    rsSiteTicks_[RS_SITE_CYCLE] += dCy;
     // A cycle longer than S3's 88 bins (2.8 s) isn't measured: by design (slow bar-length locks, and the periods the
     // ACF decides in silence), not a fault, so not a [FALLBACK] (the hardware test fails on those). It is visible:
     // rp is null for it and the stream's "s3x" counts them.
@@ -1233,9 +1260,11 @@ void AudioTracker::signalsCycle(float period) {
 
 void AudioTracker::signalsDecision(float periodF) {
     if (!rhythmSignalsEnabled) return;
-    const uint32_t tRs = time_.micros();
+    const uint32_t tRs = time_.costTicks();
     rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_);
-    rsFrameUs_ += time_.micros() - tRs;
+    const uint32_t dDe = time_.costTicks() - tRs;
+    rsFrameUs_ += dDe;
+    rsSiteTicks_[RS_SITE_DECISION] += dDe;
 #ifdef BLINKY_HOST_HARNESS
     if (signalsTraceHook_) {
         const float in[8] = {static_cast<float>(signalFrame_), periodF,
@@ -1554,6 +1583,8 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
         // frame's time, so it lasts the same at any loop rate.
         const uint32_t skipped = static_cast<uint32_t>(detector_->evidenceRate());
         if (pickerStepsSinceOnset_ < UINT32_MAX / 2) pickerStepsSinceOnset_ += skipped;
+        if (shadowStepsSinceOnset_ < UINT32_MAX / 2) shadowStepsSinceOnset_ += skipped;
+        unbiasedPulse_ = 0.0f;
         return 0.0f;
     }
 
@@ -1595,6 +1626,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     const int steps = (ev.count <= ONSET_EVIDENCE_MAX) ? ev.count : ONSET_EVIDENCE_MAX;
 
     float maxAct = 0.0f;
+    float shadowPulse = 0.0f;
     for (int s = 0; s < steps; s++) {
         const float o = ev.odf[s];
         bool isMax = true;
@@ -1613,6 +1645,15 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
         // pulse envelope, on the same 0-1 scale whichever detector runs.
         const float act = clampf(detector_->activation(o, mean, delta), 0.0f, 1.0f);
         if (act > maxAct) maxAct = act;
+
+        // The un-biased shadow (snare stage D, SNARE_DETECTION_RESEARCH_2026_12.md 9 D.2): the same step without the
+        // pattern bias, with its own gap. It reads the same ODF history and touches nothing the picker uses, so the
+        // picks above are unchanged; at onsetPatternBias 0 it equals them step for step. Reported-only signals read it.
+        if (shadowStepsSinceOnset_ < UINT32_MAX / 2) shadowStepsSinceOnset_++;
+        if (isMax && o > 0.0f && o >= mean + delta && shadowStepsSinceOnset_ > w5) {
+            if (act > shadowPulse) shadowPulse = act;
+            shadowStepsSinceOnset_ = 0;
+        }
 
         if (isMax && o > 0.0f && o >= threshold && gapOk) {
             if (act > pulseStrength) pulseStrength = act;
@@ -1644,6 +1685,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
         odfHistory_[0] = o;
     }
     onsetActivation_ = maxAct;
+    unbiasedPulse_ = shadowPulse;
 
     return pulseStrength;
 }

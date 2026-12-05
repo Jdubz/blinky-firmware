@@ -79,6 +79,20 @@ public:
         return ::micros();
     }
 
+#if defined(BLINKY_PLATFORM_NRF52840)
+    // The DWT cycle counter (64 MHz): micros() here is the FreeRTOS tick (~977 us steps), too coarse for the cost
+    // windows, and a span the tick-woken audio task times can lock to the tick's phase. Enabled on first use (and again
+    // if anything turned it off); it wraps every 67 s, and costs are taken as uint32 differences of a few ms at most.
+    uint32_t costTicks() const override {
+        if (!(DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk)) {
+            CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+            DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+        }
+        return DWT->CYCCNT;
+    }
+    uint32_t costTicksPerUs() const override { return SystemCoreClock / 1000000u; }
+#endif
+
     void delay(uint32_t ms) override {
         ::delay(ms);
     }

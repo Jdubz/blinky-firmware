@@ -452,15 +452,19 @@ def test_harness_exact_dump_rounds_to_the_old_one_and_feeds_both_paths(tmp_path)
     assert old.dtype.names == new.dtype.names and len(old) == len(new)
     for c in old.dtype.names:
         a, b = old[c].astype(float), new[c].astype(float)
-        step = 1e-4 if c in ("t", "pulse", "act", "flat", "crest", "cent", "roll") else 1e-5
+        step = 1e-4 if c in ("t", "pulse", "act", "flat", "crest", "cent", "roll", "upulse") else 1e-5
         if (c[0] == "r" and c[1:].isdigit()) or c == "highflux":   # %.6g and %.6f
             assert np.allclose(a, b, rtol=1e-5, atol=1e-6), c
         else:
             assert np.all(np.abs(a - b) <= step / 2 + 1e-12), c
     assert any(np.any(np.abs(new[f"e{b}"] - np.round(new[f"e{b}"], 5)) > 0) for b in range(S.NB))
-    fr = np.zeros(len(new), dtype=new.dtype.descr + [("upulse", float)])
-    for c in new.dtype.names:
-        fr[c] = new[c]
-    fr["upulse"] = fr["pulse"]
+    if "upulse" in new.dtype.names:      # the shadow picker's column (the firmware's): equal to pulse at bias 0
+        assert np.array_equal(new["upulse"], new["pulse"])
+        fr = new
+    else:
+        fr = np.zeros(len(new), dtype=new.dtype.descr + [("upulse", float)])
+        for c in new.dtype.names:
+            fr[c] = new[c]
+        fr["upulse"] = fr["pulse"]
     out = compare(fr, WEIGHTS, R.FULL)
     assert len(out) > 20
