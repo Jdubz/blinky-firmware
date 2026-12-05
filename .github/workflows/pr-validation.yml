@@ -619,6 +619,9 @@ jobs:
     - name: Snare score on the chip (stage D) - L3 both configurations, R3, L4, L2 kit, chip-side mutants
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -s tests/tracker/test_snare_score_harness.py
 
+    - name: Snare memory study L0 (plan 7 item 6; snare doc 9 D.7) - causal evidence, role matching, the loops
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_memory_study.py
+
     - name: On-chip rhythm signals, mirror parity and no influence (plan phase 3, L3 + L4)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_signals_parity.py
 
