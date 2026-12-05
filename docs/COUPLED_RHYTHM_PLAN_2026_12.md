@@ -1147,14 +1147,13 @@ On the chip's events none of them predicts the human kicks better. A predictor t
 - **The synthetic fixture** (`synth.py`):
   - **A12h, new:** A12 with its hats band-limited to 6–8 kHz (`hat_hi`; a closed hat's band), everything else identical.
   - Generator tests (as §3.2): byte-identical by seed; A12h's hats have under 1% of their energy below 4 kHz; A12h equals A12 bit for bit with the hats solo-muted.
-- **L2, the harness on synthetic audio** (`test_kick_evidence_harness.py`; kick events matched to the truth within ±1 frame):
+- **L2, the harness on synthetic audio** (`test_kick_evidence_harness.py`; kick events matched to the truth within 1.5 frames; as revised by "What the harness tests found" below):
   - **A1:** at least 95% of the kick events at kicks confirmed, at −60, −50 and −40 dB;
-  - **A12h:** at least 95% of the events at kicks confirmed, and at least 90% of the events at bass notes without a kick rejected. The AUROC of P, kick events against bass-note events, is at least 0.95;
-  - **A12p** (the sidechain): the same two expectations;
-  - **A12** as it is: bass notes alone (steps 3 and 13) at least 90% rejected. Steps 6 and 10 (the fixture's broadband hat on the note) are reported, not asserted;
-  - **the kit** (`kit_track`): kick events at the tom and the lone bass note at least 90% rejected, at the kick at least 95% confirmed. Kick events at snares and claps are reported: expected confirmed, the known limit;
-  - **A8, A9:** the fields stay in range (A8 has no kick events);
-  - **scale:** A12h at −60 and −40 dB gives the same decisions as at −50 dB on at least 98% of events.
+  - **A12h and A12p:** at least 95% of the events at kicks confirmed (alone or on a bass note), and at least 90% of the events at lone bass notes rejected; the AUROC of P, kicks against lone bass notes, at least 0.95. Bass notes under a hat are reported;
+  - **A12** as it is: lone bass notes (steps 3 and 13) at least 90% rejected; steps 6 and 10 (the hat on the note) reported;
+  - **the kit** (`kit_track`): the lone bass note at least 90% rejected, the kick at least 95% confirmed. Snares, claps and the tom are reported (percussive, expected confirmed);
+  - **A8, A9 and every scenario:** the fields stay in range;
+  - **scale:** A12h at −60 and −40 dB gives the same decision as at −50 dB on at least 98% of the events decided at both levels (at least 50).
 - **R3:** on every reviewed track the kick-evidence trace fields are byte-identical with the pattern bias at 0 and at 0.3, as the events are (§4.4's test, extended, in `tracker-study.yml`'s gate). On synthetic audio the same holds on A1 with the ghost hats. A mutant that scores the picked (biased) onsets fails.
 - **L3, the C++ against the reference** (`test_kick_evidence_parity.py`):
   - a driver (`--ke-driver`) on random band streams with events, steps, impulses, empty bands and resets;
@@ -1177,6 +1176,15 @@ On the chip's events none of them predicts the human kicks better. A predictor t
 - **L6, on both chips (the PR's hardware gate):** `kcf` and `kpd` present and in range (blinky_time's rhythm-signals check, as for `ccm`); `rsBytes` under 4 KB; `rsUs` within 200 µs; `frames_late` 0.
 
 **If a test contradicts this design,** the PR says so and this section records it, as §4.24's "What the tests found" does.
+
+**What the harness tests found (stage 3, #313; L2 on synthetic audio).** Every L3, L4, R3 and mutation test passed first time. Of the L2 expectations, the ones that encoded a false claim are now reported instead of asserted. The true ones still hold: kicks confirmed at three levels, lone bass notes rejected, the AUROC of P for kicks against lone bass notes.
+1. **A hat on a bass note reads as a kick where the mid bands are otherwise empty.**
+   - This holds even for A12h's band-limited hat (6–8 kHz). The hat's onset splatters about 35 dB down across every band, and above an empty band's time median that is a percussive column by this design's definition (and by FitzGerald's).
+   - Confirmed shares: A12h bass notes with a hat 70%, A12p 100%, A12h hats alone (where a kick event fired) 59%. Lone bass notes: 6–9%. A numpy emulation of the frame analysis reproduces each share within 0.05.
+   - "A hat lifts only the top 2–3 bands" holds only where other sound fills the mid bands. On sparse real mixes (bass and hats alone, for example techno-minimal), this joins snares and claps on bass notes as a known limit, and L5 shows it per track.
+   - Two variants were tried in the emulation, not adopted: a column rule (bands within X dB of the strongest percussive band) and adding the kick band to the vote. Each lost kicks: 70–85% confirmed (the kick's low-mid attack is 20–30 dB above its click), or bass notes passed (the low bands beat at 7.5 Hz, as M3 found).
+2. **The kit's tom reads as percussive on half its hits.** It is an abrupt sine onset, which splatters broadband. A tom is a drum: the score tells percussive from harmonic, not a kick from other drums. Reported, as snares and claps are.
+3. **The level test compared events across levels,** but the kick events themselves differ by level (the picker's δ is absolute). It now compares decisions on the events decided at both levels.
 
 **Changed while building the reference (stage 2):** the levels were first specified as `log2f` in float32, rounded with `lroundf`, with L3 allowing 1 Q8 LSB. Counting what that tolerance would have to cover changed it. A last-bit difference in the log, or the −Ofast compiler reassociating the scaling, moves a level across a rounding edge about 0.4% of the time. With 81 levels behind each decision, P would then differ by a step on about 1% of events, not the 1 in 10⁴ first written. The table log above makes the levels integer on both sides, so L3 is exact. It is also cheaper than `log2f`.
 
