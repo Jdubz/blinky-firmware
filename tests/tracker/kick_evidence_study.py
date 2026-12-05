@@ -188,17 +188,19 @@ def mean(v) -> float | None:
 
 
 def reproduces(chip: dict, stream_all: dict) -> bool:
-    """Stream "all" gives the chip's own T3 for the 1x and the cycle choice (whose references L3 holds exact), window
-    by window (nan where nan)."""
-    keys = [k for k in chip if k in stream_all and k[0] in ("1x", "chosen")]
+    """Stream "all" gives the chip's own 1x T3 (S3's counts, whose reference L3 holds exact), window by window (nan
+    where nan)."""
+    keys = [k for k in chip if k in stream_all and k[0] == "1x"]
     return bool(keys) and all(np.allclose(np.asarray(chip[k], float), np.asarray(stream_all[k], float),
                                           rtol=0, atol=1e-9, equal_nan=True) for k in keys)
 
 
-def table_gap(chip: dict, stream_all: dict) -> float | None:
-    """The largest per-window T3 difference between the chip's table and stream "all"'s: the table's reference is
-    exact only while its Q8 counts are (pattern_sequence_xref's inexact cycles), so this is reported, not required."""
-    keys = [k for k in chip if k in stream_all and k[0].startswith("table")]
+def gap(chip: dict, stream_all: dict, prefix: str) -> float | None:
+    """The largest per-window T3 difference between the chip's predictor and stream "all"'s: reported, not
+    required. The cycle choice's chip and reference may take a decision differently within float precision
+    (cycle_choice_xref's adopted decisions), and the table's reference is exact only while its Q8 counts are
+    (pattern_sequence_xref's inexact cycles)."""
+    keys = [k for k in chip if k in stream_all and k[0].startswith(prefix)]
     d = [np.nanmax(np.abs(np.asarray(chip[k], float) - np.asarray(stream_all[k], float)))
          for k in keys if np.isfinite(np.asarray(chip[k], float)).any()]
     return round(float(max(d)), 4) if d else None
@@ -245,7 +247,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "streams": {s: len(fr) for s, fr in streams.items()},
         "T3": {s: {f"{p}_h{h}": mean(v) for (p, h), v in t.items()} for s, t in t3.items()},
         "T3_chip": {f"{p}_h{h}": mean(v) for (p, h), v in chip.items()},
-        "reproduces_chip": reproduces(chip, t3["all"]), "table_gap": table_gap(chip, t3["all"]),
+        "reproduces_chip": reproduces(chip, t3["all"]), "chosen_gap": gap(chip, t3["all"], "chosen"),
+        "table_gap": gap(chip, t3["all"], "table"),
         "T3s": {f"{p}_h{h}": mean(v) for (p, h), v in t3s.items()},
     }
 
@@ -275,7 +278,8 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
     chip = chip_t3(run, ccd, psd, truth.beat_s * FPS, k, starts, lag)
     return {"track": f"synthetic {name}", "events": event_table(events, dec, truth.kicks, lag, WARMUP_S, end - lag),
             "T3": {s: {f"{p}_h{h}": mean(v) for (p, h), v in t.items()} for s, t in t3.items()},
-            "reproduces_chip": reproduces(chip, t3["all"]), "table_gap": table_gap(chip, t3["all"])}
+            "reproduces_chip": reproduces(chip, t3["all"]), "chosen_gap": gap(chip, t3["all"], "chosen"),
+            "table_gap": gap(chip, t3["all"], "table")}
 
 
 # --- the report ------------------------------------------------------------------------------------------------------
@@ -334,7 +338,9 @@ def report(rows: list[dict]) -> str:
             b = bar_check(rows, p, h)
             L.append(f"BAR ({p}, h = {h}): confirmed - all mean {b['mean_diff']}; down by more than {BAR_DROP}: "
                      f"{b['down_more_than_bar'] or 'none'}; met: {b['met']}")
-    L.append(f"reproduces the chip on {sum(r['reproduces_chip'] for r in rows)} of {len(rows)} tracks")
+    L.append(f"reproduces the chip's 1x on {sum(r['reproduces_chip'] for r in rows)} of {len(rows)} tracks; largest "
+             f"window gap, chosen {max((r['chosen_gap'] or 0) for r in rows) if rows else None}, "
+             f"table {max((r['table_gap'] or 0) for r in rows) if rows else None}")
     return "\n".join(L)
 
 

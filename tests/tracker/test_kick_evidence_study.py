@@ -89,8 +89,10 @@ needs = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 
 @needs
 def test_stream_all_reproduces_the_chip_and_the_truth_predicts(tmp_path):
-    """On A12h: driven by the chip's own events the what-if gives the chip's own T3 (dumps) window by window; driven by
-    the truth, the 1x predicts the next cycle's kicks (T3 at least 0.95)."""
-    r = KS.synthetic_row("A12h", EXE, 60.0, tmp_path)
+    """On A1: driven by the chip's own events the what-if gives the chip's own 1x T3 (its dumps) window by window;
+    driven by the truth, the 1x predicts the next cycle's kicks (T3 at least 0.95). A1, not A12h: on A12h the chip's
+    own cycles (its period, moved by the bass notes) limit even perfect evidence, so the truth's T3 there measures the
+    timing, not this what-if."""
+    r = KS.synthetic_row("A1", EXE, 60.0, tmp_path)
     assert r["reproduces_chip"], r
     assert r["T3"]["human"]["1x_h1"] >= 0.95, r["T3"]["human"]
