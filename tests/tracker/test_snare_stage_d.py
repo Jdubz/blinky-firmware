@@ -458,9 +458,13 @@ def test_harness_exact_dump_rounds_to_the_old_one_and_feeds_both_paths(tmp_path)
         else:
             assert np.all(np.abs(a - b) <= step / 2 + 1e-12), c
     assert any(np.any(np.abs(new[f"e{b}"] - np.round(new[f"e{b}"], 5)) > 0) for b in range(S.NB))
-    fr = np.zeros(len(new), dtype=new.dtype.descr + [("upulse", float)])
-    for c in new.dtype.names:
-        fr[c] = new[c]
-    fr["upulse"] = fr["pulse"]
+    if "upulse" in new.dtype.names:      # the shadow picker's column (the firmware's): equal to pulse at bias 0
+        assert np.array_equal(new["upulse"], new["pulse"])
+        fr = new
+    else:
+        fr = np.zeros(len(new), dtype=new.dtype.descr + [("upulse", float)])
+        for c in new.dtype.names:
+            fr[c] = new[c]
+        fr["upulse"] = fr["pulse"]
     out = compare(fr, WEIGHTS, R.FULL)
     assert len(out) > 20
