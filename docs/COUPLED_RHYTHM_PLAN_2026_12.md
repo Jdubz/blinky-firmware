@@ -2328,7 +2328,7 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
        - every T3 offset moved by its old lag minus 23.7 ms; no vote changed.
      - **One correction to what this item said:** D4 was not unaffected. Its "today" (T3) was, but the emulated fold and O-pattern moved by up to 0.05 and 0.02, because they put the tracker's cycles on the frame dump. Its "dominant" didn't change on any track.
      - **Also found:** M3's dip window reads each track's lag error directly, by up to 0.06 AUROC. Its pad band went 12 → 11 of 14; the rule still holds.
-   - **Stale snare weights: refitted (2026-12-05, #299).** `snare_stage_b_weights.json` is now fitted on all 15 complete reviews by the documented procedure (run 47467400896, after the test gate). The gate includes stage B's new held-out leak test, with a must-fail leaky variant.
+   - **Stale snare weights: refitted (2026-12-05, #304).** `snare_stage_b_weights.json` is now fitted on all 15 complete reviews by the documented procedure (run 47467400896, after the test gate). The gate includes stage B's new held-out leak test, with a must-fail leaky variant.
      - **The rule:** the procedure picks the global threshold. Held-out F from −50 dB, mean / worst level: global 0.625 / 0.622, Otsu 0.617 / 0.611, prior EM 0.566 / 0.561. At 13 reviews prior EM had won by 0.001.
      - **The model:** τ 0.35 → 0.15. The feature weights correlate at 0.95 with the old ones.
      - **Unstable, so stated rather than chosen:** across truth sets the pick went prior EM → global. Within the 15, dropping dubstep or trance-infected-vibes makes it Otsu (by 0.003), and the folds' τ runs from 0.10 to 0.35. Global and Otsu are within 0.01; prior EM is clearly behind.
