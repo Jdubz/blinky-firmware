@@ -2110,6 +2110,16 @@ void SerialConsole::streamTick() {
                     line.print(F(",\"cc1\":"));
                     if (!rs.hasCc1()) line.print(F("null"));
                     else line.printFloat(rs.cc1(), 3);
+                    // The kick evidence (plan 4.25): the share of decided kick events confirmed as percussive, an 8 s
+                    // exponential average ("kcf"), and the last decided event's percussiveness in dB ("kpd"), each null
+                    // until the first decision.
+                    const KickEvidence& ke = rs.kickEvidence();
+                    line.print(F(",\"kcf\":"));
+                    if (!ke.hasConf()) line.print(F("null"));
+                    else line.printFloat(ke.conf(), 3);
+                    line.print(F(",\"kpd\":"));
+                    if (!ke.hasLast()) line.print(F("null"));
+                    else line.printFloat(ke.lastPDb(), 2);
                 }
                 line.print(F(",\"sl\":{\"id\":"));
                 line.print(audioCtrl_->getActiveSlotId());
@@ -2157,6 +2167,9 @@ void SerialConsole::streamTick() {
         }
 
         line.println(F("}"));
+        // streamRoom() reserved STREAM_LINE_RESERVE for this line: a longer one could stall mid-line again.
+        BLINKY_ASSERT_ONCE(line.lastLineLength() <= STREAM_LINE_RESERVE,
+                           "SerialConsole: a stream line is longer than its reserve (STREAM_LINE_RESERVE)");
     }
 
     // Battery streaming at ~1Hz

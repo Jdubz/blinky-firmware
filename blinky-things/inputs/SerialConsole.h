@@ -168,9 +168,16 @@ public:
     size_t write(uint8_t c) override {
         if (len_ == sizeof(buf_)) commit();
         buf_[len_++] = c;
-        if (c == '\n') commit();
+        lineLen_++;
+        if (c == '\n') {
+            lastLineLen_ = lineLen_;
+            lineLen_ = 0;
+            commit();
+        }
         return 1;
     }
+    // The length of the last whole line written, newline included (the stream checks it against its reserve).
+    size_t lastLineLength() const { return lastLineLen_; }
     size_t write(const uint8_t* data, size_t size) override {
         for (size_t i = 0; i < size; i++) write(data[i]);
         return size;
@@ -199,6 +206,8 @@ private:
     // check json info loopStackFree on the bench.
     uint8_t buf_[CAPACITY];
     size_t len_ = 0;
+    size_t lineLen_ = 0;
+    size_t lastLineLen_ = 0;
 };
 
 class SerialConsole {
@@ -261,9 +270,18 @@ public:
     // line (stream, TRANSIENT) asks before formatting; without room it is
     // skipped and counted (streamLineDropped: json info streamDropped), so
     // a host that stops reading never holds the loop.
+    // The reserve is a whole line, not one LineBuffer: the debug stream line
+    // passed LineBuffer::CAPACITY (768 B) with the kick evidence's fields
+    // (plan 4.25), and a longer line is committed in pieces. With room for
+    // only the first, the rest waited on a full ring, SerialOut's stall
+    // dropped it after STALL_MS and kept dropping until the ring drained,
+    // and the next command's "OK" went with it (the ESP32-S3's 'stream fast'
+    // timed out on blinky-firmware#313). STREAM_LINE_RESERVE bounds a line.
+    static const size_t STREAM_LINE_RESERVE = 2 * LineBuffer::CAPACITY;
     static bool streamRoom() {
 #if BLINKY_SERIAL_OUT
-        return SerialOut::instance().roomForLine(LineBuffer::CAPACITY);
+        static_assert(STREAM_LINE_RESERVE <= SerialOut::RING_SIZE / 2, "a reserve the ring can always free");
+        return SerialOut::instance().roomForLine(STREAM_LINE_RESERVE);
 #else
         return true;
 #endif

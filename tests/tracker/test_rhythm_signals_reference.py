@@ -13,6 +13,7 @@ import os
 
 import pytest
 
+import kick_evidence_xref as KX
 import rhythm_xref as X
 import synth as S
 
@@ -53,6 +54,8 @@ def test_events_are_unbiased(name, tmp_path_factory):
     base, bias0, _, _ = runs(name, tmp_path_factory)
     r = X.r3_check(base, bias0)
     assert r["inputs_identical"] and r["events_identical"], r
+    k = KX.r3_check(base, bias0)                 # and the kick evidence's decisions (plan 4.25)
+    assert k["kick_evidence_identical"], k
 
 
 def test_the_bias_changes_the_picks_so_r3_is_not_vacuous(tmp_path_factory):
