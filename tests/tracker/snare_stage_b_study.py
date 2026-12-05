@@ -109,7 +109,7 @@ NEW_FEATURES = ("rawflux", "top_share", "noise_vs_top_db", "band_flatness", "noi
                 "decay1_noise", "decay2_top", "noise_flux", "prominence_db", "noise_prominence_db")
 
 
-def features_b(fr: np.ndarray, n: np.ndarray) -> tuple[list[str], np.ndarray]:
+def features_b(fr: np.ndarray, n: np.ndarray, prom_frames: int = PROM_FRAMES) -> tuple[list[str], np.ndarray]:
     """Stage A's features plus cheap ones it missed, all from the frame dump at and around the candidate frame:
 
       rawflux             the dump's raw flux column (stage A didn't use it)
@@ -124,6 +124,9 @@ def features_b(fr: np.ndarray, n: np.ndarray) -> tuple[list[str], np.ndarray]:
       noise_flux          the 1.25-5 kHz band fluxes summed
       prominence_db       frame energy against the mean of the second before (dB; causal)
       noise_prominence_db the same for the noise band
+
+    prom_frames: the frames the prominences average (PROM_FRAMES, about a second; snare stage D measures shorter
+    windows for the nRF52840, SNARE_DETECTION_RESEARCH_2026_12.md 9 D.6).
     """
     names, X = S.features(fr, n)
     n = np.asarray(n, int)
@@ -144,8 +147,8 @@ def features_b(fr: np.ndarray, n: np.ndarray) -> tuple[list[str], np.ndarray]:
         "decay1_noise": S.db(noise[n + 1]) - S.db(noise[n]),
         "decay2_top": S.db(top[n + 2]) - S.db(top[n]),
         "noise_flux": F[n][:, S.NOISE_BANDS].sum(1),
-        "prominence_db": S.db(allT[n]) - S.db(_prior_mean(allT, n)),
-        "noise_prominence_db": S.db(noise[n]) - S.db(_prior_mean(noise, n)),
+        "prominence_db": S.db(allT[n]) - S.db(_prior_mean(allT, n, prom_frames)),
+        "noise_prominence_db": S.db(noise[n]) - S.db(_prior_mean(noise, n, prom_frames)),
     }
     if tuple(cols) != NEW_FEATURES:
         raise AssertionError("NEW_FEATURES must list features_b's additions in order")
@@ -469,14 +472,16 @@ def one_track(job: tuple) -> dict:
 # --- the synthetic kit ------------------------------------------------------------------------------------------------
 
 
-def kit_candidates(exe: str, level: float, tmp: Path, fps: float = 60.0, seed: int = 0) -> dict:
+def kit_candidates(exe: str, level: float, tmp: Path, fps: float = 60.0, seed: int = 0, exact: bool = False,
+                   prom_frames: int = PROM_FRAMES) -> dict:
     """The snare-role kit through the harness (bias off) at `level`: candidates' features and their class (the truth
-    event within KIT_TOL after removing the median latency; "none" when no truth event is that close)."""
+    event within KIT_TOL after removing the median latency; "none" when no truth event is that close). exact and
+    prom_frames: the float32 dump and the prominence window (snare stage D)."""
     tr = synth.kit_track(seed=seed)
     pcm = tmp / f"kit{int(-level)}.pcm"
     tr.render(level).tofile(pcm)
-    fr = S.harness_frames(exe, pcm, tmp, f"kit{int(-level)}", fps)
-    n, names, X, Z, _ = S.track_candidates(fr, features_b)
+    fr = S.harness_frames(exe, pcm, tmp, f"kit{int(-level)}", fps, exact)
+    n, names, X, Z, _ = S.track_candidates(fr, lambda f, c: features_b(f, c, prom_frames))
     t = fr["t"].astype(float)[n]
     truth = [("kick", x) for x in tr.truth.kicks] + [("hat", x) for x in tr.truth.hats] + \
         [(synth.KIT_CLASSES[k], x) for k, v in tr.truth.others.items() for x in v]

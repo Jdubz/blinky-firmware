@@ -83,6 +83,10 @@ public:
     bool begin(const DeviceConfig& config) override;
     void generate(PixelMatrix& matrix, const AudioControl& audio) override;
     void reset() override;
+    void restartClocks() override {
+        Generator::restartClocks();
+        audioClock_.restart();
+    }
     const char* getName() const override { return "Audio"; }
     GeneratorType getType() const override { return GeneratorType::AUDIO; }
 

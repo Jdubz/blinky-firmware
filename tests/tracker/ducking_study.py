@@ -180,7 +180,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
-    rows, _, frames, _ = P2.harness_outputs(exe, pcm, tmpd, stem, fps)
+    rows, frames, _ = P2.harness_outputs(exe, pcm, tmpd, stem, fps)
     end = float(rows["t_ms"][-1] / 1000.0)
     ek = P2.kick_events(frames, P2.DEFAULT_DELTA_K)
     kicks = np.asarray(labels.kicks, float)

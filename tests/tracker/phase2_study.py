@@ -11,7 +11,8 @@ every reference signal (tests/tracker/rhythm_ref.py, repetition.py) replayed off
   S1 supervisor    4.5  flips per minute and T1, raw vs supervised vs supervised with the votes
   S2 agreement     4.6  votes: the three sources' own lags, the kick-event period, the kick + high-band period
   S5 synchrony     4.8  kick events against the predicted kick positions; dPhaseMs
-  S3 repetition    4.7  section memory over the tracker's cycles; T3 predicted from its bins vs from the fold
+  S3 repetition    4.7  section memory over the tracker's cycles; T3 predicted from its bins vs from the fold, both
+                        at the tracker's cycle reports (confidence_study.tracker_cycles)
   peakiness        4.10
 
 and each signal's per-window mean scored like phase 1 (confidence_study.evaluate).
@@ -58,37 +59,34 @@ NEW_SIGNALS = ["lock_support", "agree", "agree_lock", "agree_kick_only", "sync",
 
 
 def harness_outputs(exe: str, pcm: Path, tmpd: Path, tag: str, fps: float = 60.0, extra=()):
-    out, pd, ff, at = (tmpd / f"{tag}.csv", tmpd / f"{tag}_pat.csv", tmpd / f"{tag}_frames.csv", tmpd / f"{tag}_acf.csv")
-    rows = run_harness(exe, pcm, out, fps, 0.25, 1, [f"--pattern-dump={pd}", f"--frame-features={ff}",
-                                                     f"--acf-trace={at}", *extra])
+    """The rows, the frame dump and the tempo-decision trace (no cycles: harness_run adds the tracker's)."""
+    out, ff, at = tmpd / f"{tag}.csv", tmpd / f"{tag}_frames.csv", tmpd / f"{tag}_acf.csv"
+    rows = run_harness(exe, pcm, out, fps, 0.25, 1, [f"--frame-features={ff}", f"--acf-trace={at}", *extra])
     frames = np.genfromtxt(ff, delimiter=",", names=True)
     acf = np.atleast_1d(np.genfromtxt(at, delimiter=",", names=True))
-    return rows, C.read_patterns(pd), frames, acf
+    return rows, frames, acf
+
+
+def reports_of(cycles: list[C.TrackerCycle]) -> list[tuple[int, float, float, int]]:
+    """The tracker's cycle reports as run_signals reads them: (frame, back = phase x period, period, decisions before)
+    per C call, so S1's boundaries and S3's cycle ends interleave with the decisions as on the chip. These are the
+    tracker's inputs to RhythmSignals, not its outputs."""
+    return [(c.frame, c.back, c.period_f, c.decisions) for c in cycles]
 
 
 def tracker_reports(sig_path: Path) -> list[tuple[int, float, float, int]]:
-    """The tracker's cycles as it reported them to RhythmSignals (the harness's --signals-trace C calls: AudioTracker's
-    frame, back = phase x period, period), each with the number of decisions (D calls) before it, so S1's boundaries
-    and S3's cycle ends interleave with the decisions as on the chip. These are the tracker's inputs to RhythmSignals,
-    not its outputs."""
-    out, nd = [], 0
-    with open(sig_path) as fh:
-        for line in fh:
-            if line.startswith("D,"):
-                nd += 1
-            elif line.startswith("C,"):
-                v = line.split("|", 1)[0].split(",")
-                out.append((int(float(v[1])), float(v[2]), float(v[3]), nd))
-    return out
+    """reports_of the cycles in a --signals-trace (confidence_study.tracker_cycles parses it: one parser)."""
+    return reports_of(C.tracker_cycles(sig_path))
 
 
 def harness_run(exe: str, pcm: Path, tmpd: Path, tag: str, fps: float = 60.0, extra=()):
-    """harness_outputs plus the tracker's cycle reports (tracker_reports): what run_signals reads."""
+    """harness_outputs plus the tracker's cycles (confidence_study.tracker_cycles: T3's cycles, each with the pattern
+    it held at its start) and their reports (reports_of): what run_signals reads."""
     st = tmpd / f"{tag}_sig.csv"
-    rows, pats, frames, acf = harness_outputs(exe, pcm, tmpd, tag, fps, (f"--signals-trace={st}", *extra))
-    reports = tracker_reports(st)
+    rows, frames, acf = harness_outputs(exe, pcm, tmpd, tag, fps, (f"--signals-trace={st}", *extra))
+    cycles = C.tracker_cycles(st)
     st.unlink()
-    return rows, pats, frames, acf, reports
+    return rows, cycles, frames, acf, reports_of(cycles)
 
 
 # --- events ----------------------------------------------------------------------------------------------
@@ -164,20 +162,14 @@ def event_score(events: np.ndarray, kicks: np.ndarray) -> dict:
             "latency_ms": round(lat * 1000, 1)}
 
 
-# --- cycles from the pattern dump ------------------------------------------------------------------------
+# --- the tracker's cycles --------------------------------------------------------------------------------
 
 
-def cycles_of(rows: np.ndarray, pats: list) -> list[tuple[float, float, np.ndarray, np.ndarray, float]]:
-    """(start s, period s, predicted kick times, pattern, period frames) per tracker cycle, on the audio clock."""
-    t = rows["t_ms"] / 1000.0
-    out = []
-    for tw, period_f, pat in pats:
-        i = int(np.clip(np.searchsorted(t, tw), 0, len(t) - 1))
-        period_s = period_f / RR.FPS
-        start = tw - float(rows["phase"][i]) * period_s
-        pk = C.peaks(pat)
-        out.append((start, period_s, start + pk / max(1, len(pat)) * period_s, pat, period_f))
-    return out
+def cycles_of(cycles: list[C.TrackerCycle]) -> list[tuple[float, float, np.ndarray, np.ndarray, float]]:
+    """(start s, period s, predicted kick times, pattern, period frames) per tracker cycle, on the audio clock: the
+    tracker's cycle reports with the pattern each held at its start, placed by confidence_study.cycle_predictions (T3's
+    own placement). Until 2026-12-05 these were the pattern dump's wraps (plan 10 item 7)."""
+    return [(s, p, k, c.pattern, c.period_f) for (s, p, k), c in zip(C.cycle_predictions(cycles), cycles)]
 
 
 # --- the signals -----------------------------------------------------------------------------------------
@@ -224,16 +216,18 @@ def section_memory(cyc, ek, t_half, lock_of=None) -> list[dict]:
     return [sm.step(c, lock_of(c[0]) if lock_of is not None else None) for c in cyc]
 
 
-def run_signals(rows, pats, frames, acf, reports, delta_k=DEFAULT_DELTA_K, delta_h=DEFAULT_DELTA_H,
+def run_signals(rows, cycles, frames, acf, reports, delta_k=DEFAULT_DELTA_K, delta_h=DEFAULT_DELTA_H,
                 t_half=S3_T_HALF) -> dict:
-    """Every reference signal on one harness run. reports: the tracker's cycles as it reported them (tracker_reports:
-    frame, back, period, decisions before), which S1's boundaries and S3 follow; the pattern dump's cycles (cycles_of,
-    the 60 fps rows' wraps) carry the fold's predictions for S5 and peakiness. Until 2026-12-05 S1 and S3 ran on the
-    pattern dump's wraps, which miss some of the tracker's cycles and add others (plan §10 item 7)."""
+    """Every reference signal on one harness run. reports: the tracker's cycles as it reported them (reports_of:
+    frame, back, period, decisions before), which S1's boundaries and S3 follow; cycles: the same reports with the
+    pattern each held at its start (confidence_study.tracker_cycles), whose predictions S5 and peakiness read. Until
+    2026-12-05 S1 and S3 ran on the pattern dump's wraps, which miss some of the tracker's cycles and add others (plan
+    §10 item 7), and S5 and peakiness read them until 2026-12-06. Each S3 entry carries `i`, the index of its cycle's
+    report."""
     ek = kick_events(frames, delta_k)
     eh = high_events(frames, delta_h)
     ek_f, eh_f = frames_of(ek), frames_of(eh)
-    cyc = cycles_of(rows, pats)
+    cyc = cycles_of(cycles)
 
     s3_raw = section_memory(cyc, ek, t_half)   # S3 on the raw period, for the record (phase 2 compared both)
     # S5 over the kick events, against each event's cycle's predictions (and the neighbouring cycles')
@@ -269,10 +263,10 @@ def run_signals(rows, pats, frames, acf, reports, delta_k=DEFAULT_DELTA_K, delta
         lock = L_before if LOCK_RULE == "before" else cycle_lock_of(sup, first_lock[0] if first_lock else None, start_f)
         if prev is not None:
             x = sm.step((prev[0], prev[1], None, None, prev[2]), prev[3], now=frame)
-            x["L"], x["end"] = prev[3], frame / RR.FPS
+            x["L"], x["end"], x["i"] = prev[3], frame / RR.FPS, k - 1
             s3.append(x)
-        prev = (start_f / RR.FPS, period_f / RR.FPS, period_f, lock)
-        cyc_t.append(start_f / RR.FPS)
+        prev = (C.report_start(frame, back), period_f / RR.FPS, period_f, lock)
+        cyc_t.append(C.report_start(frame, back))
 
     sm = SectionMemory(ek, t_half)
     for i, d in enumerate(acf):
@@ -357,7 +351,7 @@ def window_means(wins: list[dict], sig: dict, lag: float, row_t: np.ndarray, t1_
     """Add each new signal's mean (and the supervised T1s) to the phase-1 windows, on their clock (audio - lag)."""
     dt = np.array([d["t"] for d in sig["dec"]]) - lag
     st = np.array([x["t"] for x in sig["s3"]]) - lag
-    ct = np.array([c[0] for c in sig["cycles"]]) - lag     # the pattern dump's cycles (the fold's patterns)
+    ct = np.array([c[0] for c in sig["cycles"]]) - lag     # the tracker's cycles (the fold's pattern at each start)
     et = np.array([x[0] for x in sig["s5"]]) - lag
     tl = row_t - lag
     def mean_in(times, vals, w0, w1):  # noqa: E306
@@ -389,7 +383,7 @@ def prepare(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
-    rows, pats, frames, acf, reports = harness_run(exe, pcm, tmpd, stem, fps)
+    rows, cycles, frames, acf, reports = harness_run(exe, pcm, tmpd, stem, fps)
     t = rows["t_ms"] / 1000.0
     end = float(t[-1])
     det, _ = C.edges(rows)
@@ -398,29 +392,18 @@ def prepare(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-    return {"stem": stem, "rows": rows, "pats": pats, "frames": frames, "acf": acf, "reports": reports, "lag": lag,
+    return {"stem": stem, "rows": rows, "cycles": cycles, "frames": frames, "acf": acf, "reports": reports, "lag": lag,
             "lag_check": chk,
             "det": det - lag,
             "kicks": kicks, "snares": snares, "beat_s": g["beat_s"], "end": end}
 
 
-def s3_patterns(rows: np.ndarray, s3: list[dict]) -> list[tuple[float, float, np.ndarray]]:
-    """S3's bins as pattern-dump entries (t s, period frames, pattern), for score_windows: each at the first row at or
-    after its cycle's start whose output phase has wrapped, so score_windows gets the start back (t - phase x period)
-    within the phase's extrapolation. S3's cycles are the tracker's reports, not the pattern dump's wraps."""
-    t = rows["t_ms"] / 1000.0
-    ph = rows["phase"]
-    out = []
-    for x in s3:
-        i = int(np.searchsorted(t, x["t"]))
-        # the output phase holds just below 1 until the frame that crosses the accent is processed (PhaseClock), so the
-        # first row past the start can still read the old cycle: take the first one that has wrapped (phase < 0.5)
-        while i < len(t) and ph[i] >= 0.5 and t[i] < x["t"] + 0.5 * x["period_f"] / RR.FPS:
-            i += 1
-        if i >= len(t):
-            break
-        out.append((float(t[i]), float(x["period_f"]), x["p"]))
-    return out
+def s3_cycles(cycles: list[C.TrackerCycle], s3: list[dict]) -> list[C.TrackerCycle]:
+    """S3's bins as T3 predictions, for score_windows: each scored S3 cycle is the tracker's cycle it ran on (its
+    report, `i`), predicting S3's counts before it (p) in place of the fold's pattern. (Until 2026-12-06 they went in
+    as pattern-dump entries at the first wrapped row after the start, and score_windows rebuilt the start from the
+    row's phase.)"""
+    return [cycles[x["i"]]._replace(pattern=np.asarray(x["p"], float)) for x in s3]
 
 
 def fit_delta(tracks: list[dict], key: str = "k", curve: dict | None = None) -> dict[str, float]:
@@ -440,11 +423,11 @@ def fit_delta(tracks: list[dict], key: str = "k", curve: dict | None = None) -> 
 
 
 def study_track(tr: dict, delta_k: float, delta_h: float = DEFAULT_DELTA_H) -> dict:
-    rows, pats = tr["rows"], tr["pats"]
-    sig = run_signals(rows, pats, tr["frames"], tr["acf"], tr["reports"], delta_k=delta_k, delta_h=delta_h)
-    wins, _, _ = C.score_windows(rows, pats, tr["kicks"], tr["snares"], tr["det"], tr["lag"], tr["beat_s"], tr["end"])
-    s3_pats = s3_patterns(rows, sig["s3"])
-    wins_s3, _, _ = C.score_windows(rows, s3_pats, tr["kicks"], tr["snares"], tr["det"], tr["lag"], tr["beat_s"], tr["end"])
+    rows, cycles = tr["rows"], tr["cycles"]
+    sig = run_signals(rows, cycles, tr["frames"], tr["acf"], tr["reports"], delta_k=delta_k, delta_h=delta_h)
+    wins, _, _ = C.score_windows(rows, cycles, tr["kicks"], tr["snares"], tr["det"], tr["lag"], tr["beat_s"], tr["end"])
+    wins_s3, _, _ = C.score_windows(rows, s3_cycles(cycles, sig["s3"]), tr["kicks"], tr["snares"], tr["det"], tr["lag"],
+                                    tr["beat_s"], tr["end"])
     row_t = rows["t_ms"] / 1000.0
     dec_t = np.array([d["t"] for d in sig["dec"]])
     t1_sup = t1_of(dec_t, [d["L"] for d in sig["dec"]], row_t, tr["beat_s"])
@@ -514,8 +497,8 @@ def synthetic_debug(exe: str, names: list[str], tmpd: Path) -> dict:
         pcm, truth = SY.scenario(name)
         p = tmpd / f"{name}.pcm"
         pcm.tofile(p)
-        rows, pats, frames, acf, reports = harness_run(exe, p, tmpd, name)
-        sig = run_signals(rows, pats, frames, acf, reports)
+        rows, cycles, frames, acf, reports = harness_run(exe, p, tmpd, name)
+        sig = run_signals(rows, cycles, frames, acf, reports)
         k = np.asarray(truth.kicks)
         ek = sig["ek"]
         missed = [round(float(x), 3) for x in k if not len(ek) or np.min(abs(ek - x - 0.015)) > EVENT_TOL]

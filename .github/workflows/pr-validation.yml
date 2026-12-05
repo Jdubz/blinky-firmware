@@ -290,11 +290,12 @@ jobs:
 
     # A 2 s frame must land where 2 s of frames would (no stretched
     # animation); the rhythm phase extrapolation is capped and monotonic.
-    # UBSan: a long frame must not overflow the physics either.
+    # UBSan: a long frame must not overflow the physics either. A test pattern's end restarts
+    # the generator's clocks instead of catching up the paused span.
     - name: Build and run (UBSan)
       run: |
         mkdir -p build
-        g++ -std=c++17 -Wall -Wextra -O1 -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero           -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840           -I blinky-simulator/include -I blinky-things tests/timing/timing_test.cpp           blinky-things/types/PixelMatrix.cpp blinky-things/types/BlinkyAssert.cpp           blinky-things/physics/PhysicsContext.cpp blinky-things/particles/Particle.cpp           blinky-things/math/SimplexNoise.cpp blinky-things/generators/Fire.cpp           blinky-things/generators/Water.cpp blinky-things/generators/PlasmaGlobe.cpp           blinky-things/generators/Audio.cpp -o build/timing_test
+        g++ -std=c++17 -Wall -Wextra -O1 -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero           -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840           -I blinky-simulator/include -I blinky-things tests/timing/timing_test.cpp           blinky-things/types/PixelMatrix.cpp blinky-things/types/BlinkyAssert.cpp           blinky-things/physics/PhysicsContext.cpp blinky-things/particles/Particle.cpp           blinky-things/math/SimplexNoise.cpp blinky-things/generators/Fire.cpp           blinky-things/generators/Water.cpp blinky-things/generators/PlasmaGlobe.cpp           blinky-things/generators/Audio.cpp blinky-things/effects/HueRotationEffect.cpp           blinky-things/render/EffectRenderer.cpp blinky-things/render/RenderPipeline.cpp -o build/timing_test
         build/timing_test
 
     - name: Setup Python
@@ -465,7 +466,7 @@ jobs:
       run: python -m pytest -q tests/tracker/test_repetition.py
 
     - name: Confidence-study scorer validation, the known detection lag, and D1/D2 L0 (coupled-rhythm plan 4.0-4.2)
-      run: python -m pytest -q tests/tracker/test_confidence_study.py tests/tracker/test_harness_lag.py tests/tracker/test_diagnostics_study.py
+      run: python -m pytest -q tests/tracker/test_confidence_study.py tests/tracker/test_harness_lag.py tests/tracker/test_diagnostics_study.py tests/tracker/test_t3_cycles.py
 
     - name: Synthetic audio fixture tests (coupled-rhythm plan 3.2)
       run: python -m pytest -q tests/tracker/test_synth.py
@@ -475,6 +476,9 @@ jobs:
 
     - name: Snare stage B study, known-answer and R3 mutation tests (SNARE_DETECTION_RESEARCH stage B)
       run: python -m pytest -q tests/tracker/test_snare_stage_b.py
+
+    - name: Snare stage D reference, the study code and mutants (SNARE_DETECTION_RESEARCH 9, D.8 L1)
+      run: python -m pytest -q tests/tracker/test_snare_stage_d.py
 
     - name: Coupled-rhythm reference signals, known-answer tests (plan 4.4-4.10)
       run: python -m pytest -q tests/tracker/test_rhythm_ref.py tests/tracker/test_phase2_study.py tests/tracker/test_trust.py tests/tracker/test_no_nan_tests.py tests/tracker/test_rhythm_signals_mirror.py
@@ -494,6 +498,11 @@ jobs:
     # with S3's rules), every mutant must fail; the L5 study's scoring.
     - name: Pattern-sequence table, known-answer and mutation tests (plan 4.18 L1)
       run: python -m pytest -q -rs tests/tracker/test_pattern_sequence.py tests/tracker/test_pattern_sequence_study.py
+
+    # The cycle choice's reference (plan 4.24): known answers on synthetic kicks and its must-fail mutants (L1), and
+    # its study's L0.
+    - name: Cycle choice reference, L1 and mutants; its study's L0 (plan 4.24)
+      run: python -m pytest -q -rs tests/tracker/test_cycle_choice.py tests/tracker/test_cycle_choice_study.py
 
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
@@ -578,6 +587,9 @@ jobs:
     - name: Snare stage B on the synthetic snare-role kit (harness, committed weights, -60/-50/-40 dB)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_b.py -k synthetic_kit
 
+    - name: Snare stage D, the harness's exact frame dump through both reference paths (SNARE_DETECTION_RESEARCH 9)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_d.py -k harness
+
     - name: On-chip rhythm signals, mirror parity and no influence (plan phase 3, L3 + L4)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_signals_parity.py
 
@@ -598,6 +610,11 @@ jobs:
     # predates the reviews; tracker-study.yml's test gate runs it on corpus main, skips refused.
     - name: Pattern-sequence table, C++ vs the reference, L4, L2 (plan 4.18)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_pattern_sequence_parity.py tests/tracker/test_pattern_sequence_harness.py
+
+    # The chip's cycle choice (plan 4.24) against its reference: driven directly on random streams and the 10,000-cycle
+    # ceiling (L3), the full harness on A1-A13 (L3, L4, L2 with the held cycle recorded), each with mutants.
+    - name: Cycle choice, C++ vs the reference, L4, L2 (plan 4.24)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs -s tests/tracker/test_cycle_choice_parity.py tests/tracker/test_cycle_choice_harness.py
 
     - name: On-chip rhythm signals vs the independent references and the mirror, R3, L4 (every corpus track)
       run: python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness --json rhythm_signals_corpus.json

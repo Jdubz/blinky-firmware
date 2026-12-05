@@ -98,10 +98,11 @@ ADTOF_STOCK_F = {"amapiano-vibez": 0.972, "dnb-energetic-breakbeat": 0.785, "dnb
 # --- candidates (R3) -------------------------------------------------------------------------------------
 
 
-def harness_extra(frame_dump: Path) -> list[str]:
+def harness_extra(frame_dump: Path, exact: bool = False) -> list[str]:
     """The harness options of every stage-A run: the frame dump, and the pattern bias OFF (R3: candidates must
-    not depend on the pattern). test_snare_stage_a.py holds every run to this."""
-    return [f"--frame-features={frame_dump}", "--onset-pattern-bias=0"]
+    not depend on the pattern). test_snare_stage_a.py holds every run to this. exact: the dump at float32 precision
+    (snare stage D, SNARE_DETECTION_RESEARCH_2026_12.md 9 D.3); stages A and B read the rounded dump."""
+    return [f"--frame-features={frame_dump}", "--onset-pattern-bias=0"] + (["--frame-features-exact=1"] if exact else [])
 
 
 def candidate_frames(pulse: np.ndarray) -> np.ndarray:
@@ -447,10 +448,10 @@ def high_events(fr: np.ndarray) -> np.ndarray:
 # --- one track -----------------------------------------------------------------------------------------------
 
 
-def harness_frames(exe: str, pcm: Path, tmpd: Path, tag: str, fps: float) -> np.ndarray:
+def harness_frames(exe: str, pcm: Path, tmpd: Path, tag: str, fps: float, exact: bool = False) -> np.ndarray:
     """One harness run with the stage-A options (harness_extra: the pattern bias off); its frame dump."""
     ff = tmpd / f"{tag}_frames.csv"
-    run_harness(exe, pcm, tmpd / f"{tag}.csv", fps, 0.25, 1, harness_extra(ff))
+    run_harness(exe, pcm, tmpd / f"{tag}.csv", fps, 0.25, 1, harness_extra(ff, exact))
     return np.genfromtxt(ff, delimiter=",", names=True)
 
 
@@ -475,16 +476,16 @@ def window_mask(t: np.ndarray, ranges: list, start: float, end: float) -> np.nda
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, level_db: float = DEVICE_LEVEL_DB,
-                feature_fn: Callable = features) -> dict:
+                feature_fn: Callable = features, exact: bool = False) -> dict:
     """One reviewed track at playback level level_db (dB re the mastered file; the device's is the default), its
-    candidates' features from feature_fn (snare stage B adds to features())."""
+    candidates' features from feature_fn (snare stage B adds to features()); exact: the float32 frame dump (stage D)."""
     from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the study needs it
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, level_db)
     hpath = CORPUS / "drums_human" / f"{stem}.drums.json"
     labels = load_drum_labels(hpath, CORPUS / f"{stem}.onsets_consensus.json")
     ranges = json.loads(hpath.read_text())["reviewed_ranges"]
-    fr = harness_frames(exe, pcm, tmpd, stem, fps)
+    fr = harness_frames(exe, pcm, tmpd, stem, fps, exact)
     t_audio = fr["t"].astype(float)
     end = float(t_audio[-1])
     n, names, X, Z, degenerate = track_candidates(fr, feature_fn)
@@ -571,6 +572,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, level_
         "_zs": zs,
         "_ctx": {"origin": origin, "step": step, "bars": bars, "start": start_s, "end": end - lag},
         "_fr": fr, "_ranges": ranges, "_lag": lag,   # for later stages' baselines (not written to the JSON)
+        "_n": n, "_w": w,                            # the candidate frames and the window mask (stage D's refits)
     }
 
 

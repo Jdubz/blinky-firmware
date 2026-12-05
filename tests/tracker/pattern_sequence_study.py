@@ -13,8 +13,8 @@ holds three predictions of the coming cycle, read from the dump:
 each read as predicted kicks at M1's rule (circular local maxima of p at or above 0.4, ceiling_study.PEAK_MIN), placed
 over the coming cycle (its start and period as the chip has them; a cycle whose period is more than 4% off S3's is not
 predicted by either). Scored as the plan's T3 (section 6): F at +-50 ms against the human kicks per 4 s window, one to
-one over the track, the offset searched once per predictor at horizon 1 and kept at every horizon, the horizons on
-the windows all of them cover (confidence_study.t3_windows).
+one over the track, at the known lag with no offset search (since 2026-12-05; the search is a cross-check only,
+confidence_study.offset_check), the horizons on the windows all of them cover (confidence_study.t3_windows).
 
   T3 at horizons 1, 2 and 4 per predictor; the bar (plan 4.18 L5): chosen T3 up on M1's tracks (dnb-energetic-
   breakbeat, dubstep-edm-halftime), no track down by more than 0.02 against 1x
@@ -77,7 +77,7 @@ def wraps_from_dump(dumps: list[PX.Dump]) -> list[Wrap]:
     for d in dumps:
         if not d.active or len(d.p1) == 0 or abs(d.period / d.cycle - 1.0) > PERIOD_TOL:
             continue
-        out.append(Wrap(start=(d.frame - d.back) / FPS, period=d.period / FPS, nb=d.nb, choice=d.choice, p1=d.p1,
+        out.append(Wrap(start=C.report_start(d.frame, d.back), period=d.period / FPS, nb=d.nb, choice=d.choice, p1=d.p1,
                         ph=dict(d.ph)))
     return out
 
@@ -94,27 +94,26 @@ def pattern_for(w: Wrap, predictor: str, h: int) -> np.ndarray:
 
 def predicted_times(wraps: list[Wrap], predictor: str, h: int) -> tuple[np.ndarray, tuple[float, float]]:
     """Every wrap's predicted kicks for the cycle h ahead, extrapolated from the wrap by its own period (no later
-    wrap is read: confidence_study.horizon_predictions' rule), and the span they cover."""
-    if not wraps:
-        return np.zeros(0), (0.0, 0.0)
-    ts = []
+    wrap is read), and the span they cover: T3's own placement and horizons (confidence_study.place and
+    horizon_predictions) at the tracker's cycles (each wrap is a cycle call: its start is report_start's)."""
+    cyc = []
     for w in wraps:
         p = pattern_for(w, predictor, h)
-        ts.append(w.start + (h - 1) * w.period + peaks(p, PEAK_MIN) / len(p) * w.period)
-    return np.sort(np.concatenate(ts)), (wraps[0].start + (h - 1) * wraps[0].period,
-                                         wraps[-1].start + h * wraps[-1].period)
+        cyc.append((w.start, w.period, C.place(w.start, w.period, peaks(p, PEAK_MIN), len(p))))
+    return C.horizon_predictions(cyc, h)
 
 
 def t3_table(wraps: list[Wrap], hits: np.ndarray, starts: list[float], lag: float) -> dict:
     """T3 per window per predictor and horizon, on the windows every predictor and horizon covers. wraps on the audio
-    clock, hits and starts on the label clock (audio = label + lag). The offset is searched per predictor at h = 1."""
+    clock, hits and starts on the label clock (audio = label + lag). Every predictor and horizon at T3's offset
+    (confidence_study.T3_OFFSET_S, the known lag); the offset search at h = 1 is a cross-check only (offset_check)."""
     per: dict = {}
     for pr in PREDICTORS:
         p1, s1 = predicted_times(wraps, pr, 1)
-        _, off = C.t3_windows(p1 - lag, (s1[0] - lag, s1[1] - lag), hits, starts, search_offset=len(p1) > 0)
+        C.offset_check(p1 - lag, (s1[0] - lag, s1[1] - lag), hits, f"{pr} h=1")   # the search: a cross-check only
         for h in HORIZONS:
             ph, sp = predicted_times(wraps, pr, h)
-            per[(pr, h)], _ = C.t3_windows(ph - lag, (sp[0] - lag, sp[1] - lag), hits, starts, offset=off)
+            per[(pr, h)], _ = C.t3_windows(ph - lag, (sp[0] - lag, sp[1] - lag), hits, starts)
     if not per:
         return {}
     common = np.all([np.isfinite(np.asarray(v, float)) for v in per.values()], axis=0)
@@ -155,7 +154,7 @@ def snare_wraps(run: X.Run, snare_frames: list[int]) -> list[Wrap]:
             p = rp.table.predict(h) if rp.table is not None else None
             if p is not None:
                 ph[h] = p
-        out.append(Wrap(start=(frame - back) / FPS, period=period / FPS, nb=rp.rep.nb,
+        out.append(Wrap(start=C.report_start(frame, back), period=period / FPS, nb=rp.rep.nb,
                         choice=rp.table.choice if rp.table is not None else 1, p1=rp.rep.p(), ph=ph))
     return out
 

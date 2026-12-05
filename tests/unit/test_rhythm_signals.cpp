@@ -26,6 +26,10 @@
  *      counts give them, the choice by summed repPred, ties to 1x), A B A C, one pattern (a tie: 1x every cycle),
  *      fills, the ceiling over 10,000 cycles, remap within the family, reset across it, the 2-30 s freeze and the
  *      30 s reset, and a cycle off the lock breaking the chain.
+ *  14. The cycle choice (plan 4.24; CycleChoice.h), the known answers of tests/tracker/test_cycle_choice.py on the
+ *      chip's code: the pool, the matching, a beat-periodic pattern (1x on every cycle), a bar-only pattern (x4 at
+ *      cycle 12), x3 meter (x3 at cycle 11), exactly 0.05 of lead never switches, a dormant incumbent hands back,
+ *      novelty quarters the counts and restarts the section.
  *   7. The high-band picker fires at the scale of its real input (getHighFlux, a per-bin mean: peaks of 0.003-0.02
  *      on the reviews). Until 2026-12-03 HIGH_DELTA was the kick delta (0.02) and it never fired on the chip.
  *
@@ -64,6 +68,15 @@ struct RhythmSignalsTest {
     static uint16_t psAlpha(const RhythmSignals& r, int j, int i) { return r.ps_.alpha_[j][i]; }
     static uint16_t psN(const RhythmSignals& r, int j) { return r.ps_.n_[j]; }
     static uint16_t psTable(const RhythmSignals& r, int i, int j) { return r.ps_.table_[i][j]; }
+    // the cycle choice's sums: the 1x's and x4's, then its choice rule
+    static void ccSet(CycleChoice& cc, float m0, float d0, float m1, float d1) {
+        for (int k = 0; k <= CycleChoice::NC; k++) cc.sumM_[k] = cc.sumD_[k] = 0.0f;
+        cc.sumM_[0] = m0;
+        cc.sumD_[0] = d0;
+        cc.sumM_[1] = m1;
+        cc.sumD_[1] = d1;
+    }
+    static void ccChoose(CycleChoice& cc, int nb, float T) { cc.choose(nb, T); }
     static uint32_t oldestWindowAge(const RhythmSignals& r) {
         const int newest = (r.winHead_ + RhythmSignals::SUP_WIN - 1) % RhythmSignals::SUP_WIN;
         const int oldest = (r.winHead_ + RhythmSignals::SUP_WIN - r.winCount_) % RhythmSignals::SUP_WIN;
@@ -729,6 +742,103 @@ static void testTableChainBreaksOffTheLock() {
           RhythmSignalsTest::ps(r).last());
 }
 
+// --- the cycle choice (plan 4.24) -----------------------------------------------------------------------------------
+
+// Kicks on bin 0 of the listed beat cycles (period 31.25 frames, 16 bins), S3's 1x counts kept as S3 keeps them for
+// such a pattern; returns the choice after each cycle.
+static void ccRun(CycleChoice& cc, const bool* kick, int n, int* chosen) {
+    uint16_t a1[16] = {0}, b1[16] = {0};
+    cc.form(16);
+    for (int t = 0; t < n; t++) {
+        bool hits[16] = {false};
+        hits[0] = kick[t];
+        cc.cycle(hits, 16, a1, b1, 31.25f, false, 16);
+        for (int i = 0; i < 16; i++) {
+            if (hits[i]) a1[i] += 256; else b1[i] += 256;
+        }
+        chosen[t] = cc.chosen();
+    }
+}
+
+static void testCycleChoicePoolAndMatching() {
+    CycleChoice cc;
+    const int nbs[4] = {16, 24, 32, 56};
+    const int want[4][3] = {{64, 32, 48}, {96, 48, 72}, {128, 64, 0}, {0, 112, 0}};
+    for (int k = 0; k < 4; k++) {
+        cc.form(nbs[k]);
+        for (int c = 0; c < CycleChoice::NC; c++)
+            CHECK((cc.on(c) ? cc.bins(c) : 0) == want[k][c], "pool nb %d cand %d: %d", nbs[k], c, cc.bins(c));
+    }
+    bool h[8] = {false}, p[8] = {false};
+    h[2] = h[3] = true;
+    p[1] = p[3] = true;
+    CHECK(CycleChoice::matches(h, p, 8) == 2, "2-1 and 3-3");
+    bool h2[8] = {false}, p2[8] = {false};
+    h2[0] = true;
+    p2[7] = true;
+    CHECK(CycleChoice::matches(h2, p2, 8) == 0, "not circular");
+    bool h3[8] = {false}, p3[8] = {false};
+    h3[2] = h3[4] = true;
+    p3[3] = p3[5] = true;
+    CHECK(CycleChoice::matches(h3, p3, 8) == 2, "2-3 and 4-5");
+}
+
+static void testCycleChoiceKnownAnswers() {
+    static CycleChoice cc;
+    bool kick[80];
+    int chosen[80];
+    for (int t = 0; t < 80; t++) kick[t] = true;                 // a kick on every beat: 1x every cycle
+    ccRun(cc, kick, 80, chosen);
+    bool all1x = true;
+    for (int t = 0; t < 80; t++) all1x = all1x && chosen[t] == 0;
+    CHECK(all1x, "beat-periodic: 1x on every cycle");
+    for (int t = 0; t < 80; t++) kick[t] = t % 4 == 0;           // a kick on beat 1 of 4: x4 at cycle 12
+    ccRun(cc, kick, 80, chosen);
+    CHECK(chosen[11] == 0 && chosen[12] == 1 && chosen[79] == 1, "bar-only: x4 at cycle 12 (%d %d %d)", chosen[11],
+          chosen[12], chosen[79]);
+    float f = 0.0f;
+    CHECK(cc.f(1, f) && f > 0.95f, "x4's F %f", f);
+    for (int t = 0; t < 80; t++) kick[t] = t % 3 == 0;           // x3 meter: x3 at cycle 11
+    ccRun(cc, kick, 60, chosen);
+    CHECK(chosen[10] == 0 && chosen[11] == 3 && chosen[59] == 3, "x3: at cycle 11 (%d %d %d)", chosen[10], chosen[11],
+          chosen[59]);
+}
+
+static void testCycleChoiceDormantAndNovelty() {
+    static CycleChoice cc;
+    bool kick[40];
+    int chosen[40];
+    for (int t = 0; t < 40; t++) kick[t] = t % 2 == 0;           // every other beat: x2 (ties with x4, shorter)
+    ccRun(cc, kick, 30, chosen);
+    CHECK(chosen[29] == 2, "every other beat: x2 chosen (%d)", chosen[29]);
+    uint16_t a1[32] = {0}, b1[32] = {0};
+    bool hits[32] = {false};
+    hits[0] = true;
+    cc.cycle(hits, 32, a1, b1, 62.5f, false, 32);                // S3's cycle doubles: x2 (32 bins) is dormant
+    CHECK(cc.chosen() == 0 && cc.sumD(2) == 0.0f, "a dormant incumbent hands back to 1x (%d)", cc.chosen());
+    CHECK(cc.bins(0) == 64 && cc.bins(1) == 32 && cc.bins(2) == 48, "lengths fixed");
+    const uint16_t a0 = cc.alphaAt(0, 0), b0 = cc.betaAt(0, 0);
+    cc.novelty();
+    CHECK(cc.alphaAt(0, 0) == a0 / 4 && cc.betaAt(0, 0) == b0 / 4 && cc.sumD(0) == 0.0f && cc.chosen() == 0,
+          "novelty: x0.25, new section");
+}
+
+static void testCycleChoiceExactMarginNeverSwitches() {
+    // F of a candidate exactly 0.05 above the 1x's for 30 cycles: no switch (ties of the margin stay)
+    static CycleChoice cc;
+    cc.form(16);
+    for (int t = 0; t < 30; t++) {
+        RhythmSignalsTest::ccSet(cc, 0.25f, 1.0f, 0.275f, 1.0f);
+        RhythmSignalsTest::ccChoose(cc, 16, 0.5f);
+        CHECK(cc.chosen() == 0, "exact margin switched at %d", t);
+    }
+    for (int t = 0; t < 9; t++) {
+        RhythmSignalsTest::ccSet(cc, 0.25f, 1.0f, 0.28f, 1.0f);
+        RhythmSignalsTest::ccChoose(cc, 16, 0.5f);
+        CHECK(cc.chosen() == (t < 8 ? 0 : 1), "a 0.06 lead switches after 4.5 s: cycle %d chose %d", t, cc.chosen());
+    }
+}
+
 int main() {
     testUptime();
     testQuietGapCantAlias();
@@ -761,8 +871,12 @@ int main() {
     testTableRemapAndReset();
     testTableSilence();
     testTableChainBreaksOffTheLock();
-    std::printf("sizeof(RhythmSignals) %zu B, of which PatternSequence %zu B\n", sizeof(RhythmSignals),
-                sizeof(PatternSequence));
+    testCycleChoicePoolAndMatching();
+    testCycleChoiceKnownAnswers();
+    testCycleChoiceDormantAndNovelty();
+    testCycleChoiceExactMarginNeverSwitches();
+    std::printf("sizeof(RhythmSignals) %zu B, of which PatternSequence %zu B, CycleChoice %zu B\n",
+                sizeof(RhythmSignals), sizeof(PatternSequence), sizeof(CycleChoice));
     if (failures) {
         std::printf("%d RhythmSignals check(s) failed\n", failures);
         return 1;

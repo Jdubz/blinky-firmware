@@ -40,8 +40,8 @@ def outputs(name, tmp_path_factory, extra=()):
         pcm, truth = ghost_hats() if name == "ghosts" else S.scenario(name)
         p = tmp / "in.pcm"
         pcm.tofile(p)
-        rows, pats, frames, acf, reports = P.harness_run(EXE, p, tmp, "run", extra=extra)
-        _cache[key] = (truth, rows, pats, frames, acf, P.run_signals(rows, pats, frames, acf, reports))
+        rows, cycles, frames, acf, reports = P.harness_run(EXE, p, tmp, "run", extra=extra)
+        _cache[key] = (truth, rows, cycles, frames, acf, P.run_signals(rows, cycles, frames, acf, reports))
     return _cache[key]
 
 
@@ -104,7 +104,7 @@ def r3_track(stem: str) -> tuple[str, bool, bool, int]:
         decode(find_ffmpeg(None), CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
         sig = {}
         for bias in ("0.3", "0"):
-            rows, pats, frames, acf = P.harness_outputs(EXE, pcm, tmp, f"b{bias}", extra=(f"--onset-pattern-bias={bias}",))
+            rows, frames, acf = P.harness_outputs(EXE, pcm, tmp, f"b{bias}", extra=(f"--onset-pattern-bias={bias}",))
             sig[bias] = (P.kick_events(frames, P.DEFAULT_DELTA_K), P.high_events(frames, P.DEFAULT_DELTA_H),
                          C.edges(rows)[0])
     (k1, h1, p1), (k0, h0, p0) = sig["0.3"], sig["0"]

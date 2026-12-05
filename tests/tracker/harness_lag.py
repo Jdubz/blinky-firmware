@@ -23,6 +23,9 @@ DISAGREE_S away (or none at all) is printed and flagged in the study's JSON. It 
 run's summary gives the median of its unambiguous searches against the known lag, so a detector change that moves the
 lag shows (STALE_S).
 
+The same cross-check (`cross_check`) serves T3's offset since 2026-12-05: T3 is scored at the known lag with no
+further offset, and confidence_study.offset_check reports its +-100 ms search beside it (kind "T3 offset").
+
 Synthetic scenarios have exact truth and no reviewer, so their lag is the detector's alone and differs (about 11 ms
 for the kick events on A1); `searched` finds it there, with the search's 0 ms prior, and refuses a missing one.
 """
@@ -83,15 +86,25 @@ def known(det_h, ref_s, duration: float, known_s: float, what: str) -> LagCheck:
     the reference hits `ref_s` (label clock) over `duration` s, with blinky_scoring's search (SIMULATED) as the
     cross-check. A disagreement is printed; the known lag is used either way."""
     est = _search(det_h, ref_s, duration)
-    search = None if est.source == FALLBACK else est.lag_ms / 1000.0
-    disagrees = search is None or abs(search - known_s) > DISAGREE_S
-    chk = LagCheck(what=what, lag_s=known_s, search_s=search, ambiguous=bool(est.ambiguous),
-                   runner_up_s=None if est.runner_up_ms is None else est.runner_up_ms / 1000.0, disagrees=disagrees)
+    return cross_check(None if est.source == FALLBACK else est.lag_ms / 1000.0, known_s, what,
+                       ambiguous=bool(est.ambiguous),
+                       runner_up_s=None if est.runner_up_ms is None else est.runner_up_ms / 1000.0)
+
+
+def cross_check(search_s: float | None, known_s: float, what: str, ambiguous: bool = False,
+                runner_up_s: float | None = None, kind: str = "lag") -> LagCheck:
+    """A search's answer `search_s` (s; None: it found none) set beside the known value `known_s` that is used either
+    way: a LagCheck, printed when they disagree (no search answer, or one more than DISAGREE_S away). `kind` names the
+    quantity in the message: "lag" (the detection lag, `known`) or "T3 offset" (confidence_study.offset_check, T3's
+    offset at the known lag, whose +-100 ms search is a cross-check only since 2026-12-05)."""
+    disagrees = search_s is None or abs(search_s - known_s) > DISAGREE_S
+    chk = LagCheck(what=what, lag_s=known_s, search_s=search_s, ambiguous=ambiguous, runner_up_s=runner_up_s,
+                   disagrees=disagrees)
     if disagrees:
-        found = "no lag" if search is None else f"{search * 1000:.1f} ms" + (
-            f" (ambiguous with {chk.runner_up_s * 1000:.0f} ms)" if chk.ambiguous and chk.runner_up_s is not None else "")
-        print(f"  lag check, {what}: the search gives {found}, the known lag is {known_s * 1000:.1f} ms; "
-              f"scored at the known lag", flush=True)
+        found = f"no {kind}" if search_s is None else f"{search_s * 1000:.1f} ms" + (
+            f" (ambiguous with {runner_up_s * 1000:.0f} ms)" if ambiguous and runner_up_s is not None else "")
+        print(f"  {kind} check, {what}: the search gives {found}, the known {kind} is {known_s * 1000:.1f} ms; "
+              f"scored at the known {kind}", flush=True)
     return chk
 
 
@@ -106,23 +119,25 @@ def searched(det_h, ref_s, duration: float, what: str) -> float:
     return est.lag_ms / 1000.0
 
 
-def summary(checks: list[LagCheck]) -> list[str]:
-    """Lines for a study's report: the known lag, the median of the unambiguous searches, and the disagreements."""
+def summary(checks: list[LagCheck], kind: str = "lag") -> list[str]:
+    """Lines for a study's report: the known value, the median of the unambiguous searches, and the disagreements.
+    `kind` as in cross_check."""
     if not checks:
         return []
     out = []
+    name = kind[0].upper() + kind[1:]
     for k in sorted({c.lag_s for c in checks}):
         cs = [c for c in checks if c.lag_s == k]
         ok = [c.search_s for c in cs if c.search_s is not None and not c.ambiguous]
         med = statistics.median(ok) if ok else None
-        line = (f"Lag: known {k * 1000:.1f} ms on {len(cs)} tracks; the search's median over the {len(ok)} unambiguous "
+        line = (f"{name}: known {k * 1000:.1f} ms on {len(cs)} tracks; the search's median over the {len(ok)} unambiguous "
                 f"tracks {'-' if med is None else f'{med * 1000:.1f} ms'}.")
         if med is None or abs(med - k) > STALE_S:
-            line += f" STALE? The search's median is more than {STALE_S * 1000:.0f} ms from the known lag: recalibrate."
+            line += f" STALE? The search's median is more than {STALE_S * 1000:.0f} ms from the known {kind}: recalibrate."
         out.append(line)
         bad = [c for c in cs if c.disagrees]
         if bad:
-            out.append("Lag disagreements (scored at the known lag): " + "; ".join(
+            out.append(f"{name} disagreements (scored at the known {kind}): " + "; ".join(
                 f"{c.what} {'none' if c.search_s is None else f'{c.search_s * 1000:.1f} ms'}"
                 f"{' (ambiguous)' if c.ambiguous else ''}" for c in bad) + ".")
     return out

@@ -24,8 +24,8 @@ def run(tmp_path_factory):
             pcm, truth = S.scenario(name)
             p = tmp / "in.pcm"
             pcm.tofile(p)
-            rows, pats, frames, acf, reports = P.harness_run(EXE, p, tmp, "run")
-            cache[name] = (truth, acf, P.run_signals(rows, pats, frames, acf, reports))
+            rows, cycles, frames, acf, reports = P.harness_run(EXE, p, tmp, "run")
+            cache[name] = (truth, acf, P.run_signals(rows, cycles, frames, acf, reports))
         return cache[name]
     return get
 

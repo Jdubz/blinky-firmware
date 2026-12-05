@@ -160,7 +160,9 @@ def test_the_known_lags_are_the_calibration_medians():
 
 
 def mutate(edits):
-    src = textwrap.dedent(inspect.getsource(HL.known))
+    """`known` recompiled with the cross-check it reports through (cross_check, shared with T3's offset check since
+    2026-12-05), each (old, new) edit applied once across the two."""
+    src = textwrap.dedent(inspect.getsource(HL.known)) + "\n\n" + textwrap.dedent(inspect.getsource(HL.cross_check))
     for old, new in edits:
         assert src.count(old) == 1, f"mutation site gone: {old!r}"
         src = src.replace(old, new)
@@ -171,13 +173,14 @@ def mutate(edits):
 
 MUTANTS = {
     # the bug itself: the search's lag used whenever it gives one
-    "falls_back_to_the_search": [("lag_s=known_s,", "lag_s=known_s if search is None else search,")],
+    "falls_back_to_the_search": [("lag_s=known_s,", "lag_s=known_s if search_s is None else search_s,")],
     # the search trusted when it is clear, the known lag only on a tie
-    "search_when_unambiguous": [("lag_s=known_s,", "lag_s=search if search is not None and not est.ambiguous else known_s,")],
+    "search_when_unambiguous": [("lag_s=known_s,", "lag_s=search_s if search_s is not None and not ambiguous else known_s,")],
     # the known lag only as the search's tie-break (a prior), the old design with a better prior
-    "known_as_a_prior": [("lag_s=known_s,", "lag_s=(search if not est.ambiguous else known_s) if search is not None else known_s,")],
+    "known_as_a_prior": [("lag_s=known_s,",
+                          "lag_s=(search_s if not ambiguous else known_s) if search_s is not None else known_s,")],
     # disagreement never flagged
-    "no_disagreement": [("disagrees = search is None or abs(search - known_s) > DISAGREE_S", "disagrees = search is None")],
+    "no_disagreement": [("disagrees = search_s is None or abs(search_s - known_s) > DISAGREE_S", "disagrees = search_s is None")],
 }
 
 
@@ -206,6 +209,7 @@ REVIEW_STUDIES = {
     "confidence_study.py": "HL.ONSET_S", "drum_errors_study.py": "HL.ONSET_S", "diagnostics_study.py": "HL.ONSET_S",
     "pattern_loss_study.py": "HL.ONSET_S", "phase2_study.py": "HL.ONSET_S", "trust_study.py": "HL.ONSET_S",
     "pattern_sequence_study.py": "HL.KICK_EVENT_S", "ducking_study.py": "HL.KICK_EVENT_S",
+    "cycle_choice_study.py": "HL.KICK_EVENT_S",
 }
 SEARCH = re.compile(r"score_drums\(|estimate_lag\(|\.lag_ms or 0")
 

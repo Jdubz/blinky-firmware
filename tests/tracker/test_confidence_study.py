@@ -1,7 +1,17 @@
 """L0 scorer validation for confidence_study.py (docs/COUPLED_RHYTHM_PLAN_2026_12.md section 4.0).
 
-Synthetic tracker output (harness-style rows and pattern dumps) with known truth: each case states the
+Synthetic tracker output (harness-style rows and the tracker's cycle reports) with known truth: each case states the
 score the scorer must give. Run before believing any number the study reports.
+
+2026-12-06 (plan 10 item 7): T3's cycles are the tracker's reports (confidence_study.tracker_cycles), no longer the
+pattern dump's wraps, so `tracker()` builds those (TrackerCycle: frame, back, period, pattern) where it built a dump at
+each wrap of the rows' phase. On the steady phases used here both give the same cycle starts, so every expectation is
+unchanged; test_t3_cycles.py covers where they differ.
+
+2026-12-05 (owner): T3 is scored at the known lag with no offset search (confidence_study.T3_OFFSET_S); the search is a
+cross-check only (offset_check), returned by score_windows in place of the offset it used to set. The cases that read
+the offset read the search's answer (`search_s`) and that T3 was scored at 0 (`lag_s`); the shifts it used to absorb
+now cost T3 what the shift costs at +-50 ms. test_t3_known_lag.py has the planted false peak and its mutants.
 """
 
 import math
@@ -21,8 +31,20 @@ def kicks_every_beat():
     return np.arange(0.0, DUR, BEAT)
 
 
+def reports_at_wraps(phase_fn, period_f, pattern, dur, lag=0.0) -> list:
+    """The tracker's cycle reports (C.TrackerCycle) for a tracker whose phase is phase_fn(label time): at each spectral
+    frame f (harness time f / 62.5 = label time + lag) whose phase fell by more than half a cycle since the frame
+    before, back = phase x period frames (the accent crossed since), each predicting `pattern`. For a phase advancing at
+    1 / period per frame this is the crossing exactly: what AudioTracker::signalsCycle reports."""
+    f = np.arange(1, int((dur + lag) * C.FPS_SPECTRAL) + 1)
+    ph = np.mod(phase_fn(f / C.FPS_SPECTRAL - lag), 1.0)
+    return [C.TrackerCycle(int(f[i]), float(ph[i] * period_f), float(period_f), pattern)
+            for i in range(1, len(f)) if ph[i] < ph[i - 1] - 0.5]
+
+
 def tracker(phase_fn, period_f=PERIOD_F, peak_bin=0, lag=0.0):
-    """Rows at FPS on the harness clock (= label clock + lag) and a pattern dump at each phase wrap."""
+    """Rows at FPS on the harness clock (= label clock + lag) and the tracker's cycle reports (reports_at_wraps).
+    Until 2026-12-06 the second value was a pattern dump at each wrap of the rows' phase (T3's old cycle source)."""
     t = np.arange(0.0, DUR + lag, 1.0 / FPS)
     names = ["t_ms", "phase", "period_f", "onset", "rhythm", "periodicity", "slot"] + C.ROW_SIGNALS
     rows = np.zeros(len(t), dtype=[(n, float) for n in dict.fromkeys(names)])
@@ -33,13 +55,12 @@ def tracker(phase_fn, period_f=PERIOD_F, peak_bin=0, lag=0.0):
     n = max(3, int(round(period_f)))
     pat = np.zeros(n)
     pat[peak_bin % n] = 1.0
-    pats = [(t[i], period_f, pat) for i in range(1, len(t)) if rows["phase"][i] < rows["phase"][i - 1] - 0.5]
-    return rows, pats
+    return rows, reports_at_wraps(phase_fn, period_f, pat, DUR, lag)
 
 
-def score(rows, pats, kicks, lag=0.0, search=True, det=None):
+def score(rows, pats, kicks, lag=0.0, det=None):
     det = kicks if det is None else det
-    return C.score_windows(rows, pats, kicks, np.zeros(0), det, lag, BEAT, DUR, search_offset=search)
+    return C.score_windows(rows, pats, kicks, np.zeros(0), det, lag, BEAT, DUR)
 
 
 def col(wins, k):
@@ -54,11 +75,11 @@ def expected_null(n_kicks=8, draws=4000, seed=0):
 
 def test_perfect_tracker():
     k = kicks_every_beat()
-    wins, off, ncyc = score(*tracker(lambda t: t / BEAT), k)
+    wins, chk, ncyc = score(*tracker(lambda t: t / BEAT), k)
     assert ncyc > 100
     assert col(wins, "T1").min() == 1.0
     assert col(wins, "T3").min() == pytest.approx(1.0)
-    assert abs(off) <= 0.004
+    assert chk.lag_s == 0.0 and abs(chk.search_s) <= 0.004 and not chk.disagrees
     # T2's ceiling is 1 minus the random null (~0.4 for 8 kicks), not 1.
     t2 = col(wins, "T2").mean()
     assert t2 == pytest.approx(1.0 - expected_null(8), abs=0.06)
@@ -68,23 +89,27 @@ def test_perfect_tracker():
 def test_constant_half_beat_offset_is_invisible_to_T2_and_fails_T3():
     k = kicks_every_beat()
     w0, _, _ = score(*tracker(lambda t: t / BEAT), k)
-    w1, _, _ = score(*tracker(lambda t: t / BEAT + 0.5), k, search=False)
+    w1, _, _ = score(*tracker(lambda t: t / BEAT + 0.5), k)
     assert abs(col(w1, "T2").mean() - col(w0, "T2").mean()) < 0.06  # T2 = stability, blind to the offset
     assert col(w1, "T3").max() == pytest.approx(0.0)
 
 
 @pytest.mark.parametrize("shift", [0.040, 0.080, -0.060])
-def test_offset_search_recovers_a_constant_shift(shift):
+def test_offset_search_reports_a_constant_shift_and_t3_keeps_the_known_lag(shift):
+    """Predicted kicks `shift` after the true ones: the search (the cross-check) finds the shift and flags it (over
+    harness_lag.DISAGREE_S); T3 is scored at the known lag, so it is 1 inside +-50 ms and 0 beyond. Until 2026-12-05 the
+    search absorbed the shift and T3 was 1 for all three."""
     k = kicks_every_beat()
     rows, pats = tracker(lambda t: (t - shift) / BEAT)  # predicted kicks land `shift` after the true ones
-    wins, off, _ = score(rows, pats, k)
-    assert off == pytest.approx(shift, abs=0.004)
-    assert col(wins, "T3").mean() == pytest.approx(1.0)
+    wins, chk, _ = score(rows, pats, k)
+    assert chk.search_s == pytest.approx(shift, abs=0.004) and chk.disagrees
+    assert chk.lag_s == 0.0
+    assert col(wins, "T3").mean() == pytest.approx(1.0 if abs(shift) < C.DRUM_TOL_SEC else 0.0)
 
 
-def test_shift_beyond_tolerance_fails_without_search():
+def test_shift_beyond_tolerance_fails():
     k = kicks_every_beat()
-    wins, _, _ = score(*tracker(lambda t: (t - 0.080) / BEAT), k, search=False)
+    wins, _, _ = score(*tracker(lambda t: (t - 0.080) / BEAT), k)
     assert col(wins, "T3").max() == pytest.approx(0.0)
 
 
@@ -151,8 +176,8 @@ def test_lag_moves_rows_detections_and_cycles_together():
     k = kicks_every_beat()
     lag = 0.030
     rows, pats = tracker(lambda t: t / BEAT, lag=lag)
-    wins, off, _ = score(rows, pats, k, lag=lag)
-    assert abs(off) <= 0.004
+    wins, chk, _ = score(rows, pats, k, lag=lag)
+    assert abs(chk.search_s) <= 0.004
     assert col(wins, "T3").mean() == pytest.approx(1.0)
     assert col(wins, "T1").min() == 1.0
 
@@ -161,17 +186,18 @@ def test_mutation_missing_lag_is_caught():
     """A scorer that forgot the lag would see the 80 ms as a phase error: the test is sensitive to it."""
     k = kicks_every_beat()
     rows, pats = tracker(lambda t: t / BEAT, lag=0.080)
-    good, _, _ = score(rows, pats, k, lag=0.080, search=False)
-    bad, _, _ = score(rows, pats, k, lag=0.0, search=False)
+    good, _, _ = score(rows, pats, k, lag=0.080)
+    bad, _, _ = score(rows, pats, k, lag=0.0)
     assert col(good, "T3").mean() == pytest.approx(1.0)
     assert col(bad, "T3").max() == pytest.approx(0.0)
 
 
 def test_mutation_pattern_bin_shift_shows_in_the_offset():
-    """A one-bin (16 ms) pattern indexing error hides inside the +-50 ms match, but not in the offset."""
+    """A one-bin (16 ms) pattern indexing error hides inside the +-50 ms match, but not in the offset search's answer
+    (the cross-check)."""
     k = kicks_every_beat()
-    _, off, _ = score(*tracker(lambda t: t / BEAT, peak_bin=1), k)
-    assert off == pytest.approx(1 / C.FPS_SPECTRAL, abs=0.004)
+    _, chk, _ = score(*tracker(lambda t: t / BEAT, peak_bin=1), k)
+    assert chk.search_s == pytest.approx(1 / C.FPS_SPECTRAL, abs=0.004)
 
 
 def test_detection_precision_and_kick_recall():
@@ -222,12 +248,12 @@ def test_low_quartile_ratio_hand_case():
     assert C.low_quartile_ratio(s, ok) == pytest.approx(1.0 / (1.0 / 6.0))
 
 
-def test_constant_40ms_shift_without_search_stays_inside_the_tolerance():
+def test_constant_40ms_shift_stays_inside_the_tolerance():
     """The plan once said T3 <= 0.5 for a 40 ms shift without the search: impossible at +-50 ms. Inside the tolerance
-    T3 stays 1 (the offset search is what reports the 40 ms); 80 ms (above) is the case that fails without it."""
+    T3 stays 1 (the offset search is what reports the 40 ms); 80 ms (above) is the case that fails."""
     k = kicks_every_beat()
-    wins, off, _ = score(*tracker(lambda t: (t - 0.040) / BEAT), k, search=False)
-    assert off == 0.0 and col(wins, "T3").min() == pytest.approx(1.0)
+    wins, chk, _ = score(*tracker(lambda t: (t - 0.040) / BEAT), k)
+    assert chk.lag_s == 0.0 and col(wins, "T3").min() == pytest.approx(1.0)
 
 
 # --- mutated scorers: each must fail a test above (plan 3.3) ------------------------------------------
@@ -249,7 +275,9 @@ def mutate(fn, *edits):
 # Each mutant: (target, edits). They are the scorer bugs the plan names (4.0) plus two the review of the tests found.
 MUTANTS = {
     "cycles_ignore_the_lag": (C.score_windows, [("t3_windows(pred_h - lag,", "t3_windows(pred_h,")]),
-    "pattern_bins_from_1": (C.score_windows, [("start + pk / max(1, len(pat))", "start + (pk + 1) / max(1, len(pat))")]),
+    # The placement moved into the shared C.place (2026-12-06), so this mutant edits it there.
+    "pattern_bins_from_1": (C.place, [("start + np.asarray(bins, float) / max(1, nb)",
+                                       "start + (np.asarray(bins, float) + 1) / max(1, nb)")]),
     "rows_ignore_the_lag": (C.score_windows, [("tl = t - lag", "tl = t")]),
     "t2_without_the_null": (C.score_windows, [("lock(phase[idx]) - nul", "lock(phase[idx])")]),
     "detections_ignore_the_lag": (C.score_track, [("det_h - lag", "det_h")]),
@@ -263,7 +291,7 @@ def lag_case(lag, score_windows=None, score_track=None, known=None):
     """Kicks every beat plus irregular snares; every hit detected `lag` late on the harness clock, the tracker's rows
     and cycles on the harness clock too, and one signal column stepping 0 -> 1 at label time 20 s. The scorer takes
     the known lag (`known`, default the true one; the search only cross-checks it) and must put all three back on the
-    label clock with it. Returns (windows, T3 offset, the LagCheck)."""
+    label clock with it. Returns (windows, the T3 offset check, the detection LagCheck)."""
     from blinky_scoring.types import DrumLabels
     rng = np.random.default_rng(3)
     k = kicks_every_beat()
@@ -279,8 +307,8 @@ def lag_case(lag, score_windows=None, score_track=None, known=None):
         st.__globals__["_sw"] = fns["score_windows"]
     labels = DrumLabels(list(k), list(sn), [])
     chk = C.detection_lag(det_h, labels, DUR + lag, lag if known is None else known, "lag case")
-    wins, off, _ = st(rows, pats, det_h, labels, BEAT, DUR + lag, chk.lag_s)
-    return wins, off, chk
+    wins, t3chk, _ = st(rows, pats, det_h, labels, BEAT, DUR + lag, chk.lag_s)
+    return wins, t3chk, chk
 
 
 @pytest.mark.parametrize("lag", [0.030, 0.080])
@@ -288,10 +316,10 @@ def test_known_lag_moves_rows_detections_and_cycles_together(lag):
     """Plan 4.0 L0, clock alignment: a 30 ms detection lag (and 80 ms, beyond the match tolerance, so a stage left
     on the harness clock fails outright), given as the known lag, is used exactly, the search agrees with it, and the
     rows, the detections and the cycles all move by it."""
-    wins, off, chk = lag_case(lag)
+    wins, t3chk, chk = lag_case(lag)
     assert chk.lag_s == lag                                         # the known lag, exactly
     assert chk.search_s == pytest.approx(lag, abs=0.002) and not chk.disagrees   # the cross-check agrees
-    assert abs(off) <= 0.004                                        # cycles: no residual offset
+    assert abs(t3chk.search_s) <= 0.004 and not t3chk.disagrees     # cycles: no residual offset
     assert col(wins, "T3").min() == pytest.approx(1.0)
     assert col(wins, "T4_precision").min() == 1.0                   # detections
     assert col(wins, "T4_kick_recall").min() == 1.0
@@ -313,12 +341,18 @@ def test_a_wrong_known_lag_is_used_and_flagged_not_replaced_by_the_search():
 def test_mutant_scorers_fail(name):
     target, edits = MUTANTS[name]
     m = mutate(target, *edits)
+    if target is C.place:   # the real score_windows, through the real cycle_predictions, placing with the mutant
+        cp = mutate(C.cycle_predictions)
+        cp.__globals__["place"] = m
+        sw = mutate(C.score_windows)
+        sw.__globals__["cycle_predictions"] = cp
+        m, target = sw, C.score_windows
     caught = []
     for lag in (0.030, 0.080):
         try:
-            wins, off, chk = lag_case(lag, **({"score_track": m} if target is C.score_track else {"score_windows": m}))
+            wins, t3chk, chk = lag_case(lag, **({"score_track": m} if target is C.score_track else {"score_windows": m}))
             assert chk.lag_s == lag
-            assert abs(off) <= 0.004
+            assert abs(t3chk.search_s) <= 0.004
             assert col(wins, "T3").min() == pytest.approx(1.0)
             assert col(wins, "T4_precision").min() == 1.0
             step = {w["t0"]: w["rhythm"] for w in wins}
@@ -326,7 +360,7 @@ def test_mutant_scorers_fail(name):
             if target is C.score_windows:   # the perfect-tracker case (T2 against its null, the zero offset)
                 k = kicks_every_beat()
                 pw, poff, _ = m(*tracker(lambda t: t / BEAT), k, np.zeros(0), k, 0.0, BEAT, DUR)
-                assert abs(poff) <= 0.004
+                assert abs(poff.search_s) <= 0.004
                 assert col(pw, "T2").mean() == pytest.approx(1.0 - expected_null(8), abs=0.06)
                 check_random_phase(*random_phase_t2(m))
         except AssertionError:
