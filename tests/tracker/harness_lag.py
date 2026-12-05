@@ -30,10 +30,14 @@ for the kick events on A1); `searched` finds it there, with the search's 0 ms pr
 from __future__ import annotations
 
 import statistics
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 
-from blinky_scoring.drum_scoring import DRUM_TOL_SEC
-from blinky_scoring.lag import FALLBACK, SIMULATED, estimate_lag
+# The scorers live with the labels, in the corpus submodule (as run_tracker_eval puts them on the path).
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "corpus"))
+from blinky_scoring.drum_scoring import DRUM_TOL_SEC  # noqa: E402
+from blinky_scoring.lag import FALLBACK, SIMULATED, estimate_lag  # noqa: E402
 
 ONSET_S = 0.0237
 KICK_EVENT_S = 0.0217
