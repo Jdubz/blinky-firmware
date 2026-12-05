@@ -500,6 +500,11 @@ jobs:
     - name: Cycle choice reference, L1 and mutants; its study's L0 (plan 4.24)
       run: python -m pytest -q -rs tests/tracker/test_cycle_choice.py tests/tracker/test_cycle_choice_study.py
 
+    # The kick evidence's reference (plan 4.25): known answers on synthetic band levels and its must-fail mutants (L1),
+    # and the header's level table against the reference's.
+    - name: Kick evidence reference, L1 and mutants (plan 4.25)
+      run: python -m pytest -q -rs tests/tracker/test_kick_evidence.py tests/tracker/test_kick_evidence_parity.py
+
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
     - name: ACF equivalence gate tests
@@ -608,6 +613,11 @@ jobs:
     # ceiling (L3), the full harness on A1-A13 (L3, L4, L2 with the held cycle recorded), each with mutants.
     - name: Cycle choice, C++ vs the reference, L4, L2 (plan 4.24)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs -s tests/tracker/test_cycle_choice_parity.py tests/tracker/test_cycle_choice_harness.py
+
+    # The chip's kick evidence (plan 4.25) against its reference: driven directly on random band streams (L3), the full
+    # harness on A1-A13, A12h, A12p and the kit (exact L3, L4, L2), R3 on ghost hats, each with mutants.
+    - name: Kick evidence, C++ vs the reference, R3, L4, L2 (plan 4.25)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs -s tests/tracker/test_kick_evidence_parity.py tests/tracker/test_kick_evidence_harness.py
 
     - name: On-chip rhythm signals vs the independent references and the mirror, R3, L4 (every corpus track)
       run: python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness --json rhythm_signals_corpus.json
