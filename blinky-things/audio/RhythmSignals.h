@@ -192,7 +192,7 @@ public:
         prevFrame_ = frame;
         prevBack_ = back;
         prevPeriod_ = periodF;
-        // The lock S3 follows for this cycle: S1's lock in force at its start (plan 4.5, 4.7; phase2_study.lock_in_force).
+        // The lock S3 follows for this cycle (plan 4.5, 4.7; phase2_study.cycle_lock_of): S1's lock as of this report.
         // A switch applied at this boundary (above) is in force for the cycle it starts. Before the first lock there is
         // none (L follows g until then, which is not a lock), and a cycle that started before the decision S1 first
         // locked at (a forward phase correction reports the cycle at a decision, `back` frames after its start) started

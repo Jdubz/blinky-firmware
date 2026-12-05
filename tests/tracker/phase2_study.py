@@ -50,7 +50,7 @@ DEFAULT_DELTA_K = 0.02                             # the leave-one-track-out fit
 DEFAULT_DELTA_H = RSR.HIGH_DELTA                   # the chip's (the all-tracks fit against the snares, §9)
 S3_T_HALF = None                                   # section memory: build up (phase 0)
 REOPEN_CYCLES = 2
-LOCK_RULE = "locked"                                # lock_in_force: "before" replays the rule until 2026-12-05
+LOCK_RULE = "locked"                                # cycle_lock_of; "before" replays the rule until 2026-12-05
 NEW_SIGNALS = ["lock_support", "agree", "agree_lock", "agree_kick_only", "sync", "rep_pred", "rep_n", "peakiness"]
 
 

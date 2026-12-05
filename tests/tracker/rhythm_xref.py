@@ -407,7 +407,7 @@ def source_votes_vs_study(run: Run) -> dict:
 
 def cycle_lock(first_lock: int | None, frame: int, back: float, o: tuple) -> float:
     """The lock S3 follows for the cycle a C call begins: S1's lock in force at its start (plan 4.5, 4.7), as
-    phase2_study.lock_in_force defines it. The traced lock after the call (a switch applied at this boundary is in
+    phase2_study.cycle_lock_of defines it. The traced lock after the call (a switch applied at this boundary is in
     force for the cycle it starts), or none (0) before S1's first lock (until then L follows g, which is not a lock) and
     for a cycle that started before the decision S1 first locked at (first_lock, its frame: a forward phase correction
     reports the cycle at a decision, back frames after its start)."""
