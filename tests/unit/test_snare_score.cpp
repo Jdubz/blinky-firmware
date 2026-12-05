@@ -63,10 +63,13 @@ static bool finite(float x) {
 
 static void testFastLogExp() {
     // log2Fast against the libm over 60 decades (the snare inputs: energies from 1e-5 up), exp2Fast over its range
+    // log2Fast's error relative to the float result's own precision: 2e-6 plus 1.5e-7 of |log2 x| (at x = 1e20,
+    // log2 x = 66.4 and one float ulp is 7.6e-6). In dB that is at most 1.2e-5 + 9e-7 x |dB|: L3 allows 1e-4.
     double worstL = 0.0, worstE = 0.0;
     for (int i = -400; i <= 200; i++) {
         const float x = std::pow(10.0f, i / 10.0f);
-        const double err = std::fabs(SnareFeat::log2Fast(x) - std::log2((double)x));
+        const double ref = std::log2((double)x);
+        const double err = std::fabs(SnareFeat::log2Fast(x) - ref) / (2e-6 + 1.5e-7 * std::fabs(ref));
         if (err > worstL) worstL = err;
     }
     for (int i = -3000; i <= 3000; i++) {
@@ -75,8 +78,8 @@ static void testFastLogExp() {
         const double rel = std::fabs(SnareFeat::exp2Fast(x) - ref) / ref;
         if (rel > worstE) worstE = rel;
     }
-    std::printf("log2Fast worst abs error %.3g, exp2Fast worst rel error %.3g\n", worstL, worstE);
-    CHECK(worstL < 2e-6, "log2Fast error %g", worstL);     // 1.2e-5 dB: L3 allows 1e-4
+    std::printf("log2Fast worst error %.3g of its bound, exp2Fast worst rel error %.3g\n", worstL, worstE);
+    CHECK(worstL <= 1.0, "log2Fast error %g of its bound", worstL);
     CHECK(worstE < 1e-6, "exp2Fast error %g", worstE);
     CHECK(SnareFeat::log2Fast(0.0f) == -150.0f && SnareFeat::exp2Fast(-200.0f) == 0.0f, "edges");
     CHECK(std::fabs(SnareFeat::db(0.1f) - 20.0 * std::log10(0.1 + 1e-5)) < 1e-4, "db %g", SnareFeat::db(0.1f));
