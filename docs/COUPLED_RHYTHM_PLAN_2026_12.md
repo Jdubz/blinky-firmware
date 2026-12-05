@@ -1501,7 +1501,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 | Breakdown and drop events (§4.21c) | ≈ 16 B | O(1) per frame |
 | Swing offset (§4.22) | ≈ 16 B | O(1) per event |
 | Cycle choice (§4.24) | ≈ 0.93 KB (a 216-bin pool of ×2, ×3, ×4 bars, 864 B) | one pass over ≤ 216 bins per learned cycle, ≈ 1–2 µs per frame |
-| Kick evidence (§4.25) | ≈ 210 B (a 9-frame ring of 9 Q8 band levels, 162 B; 4 pending events; totals) | 9 table logs and 127 adds per frame, ≈ 5–10 µs; < 5 µs per event |
+| Kick evidence (§4.25) | ≈ 210 B derived; **236 B measured** (a 9-frame ring of 9 Q8 band levels, 162 B; 4 pending events; totals) | 9 table logs and 127 adds per frame, ≈ 5–10 µs; < 5 µs per event |
 | Deferred (§4.23): chord-change score, crash | ≈ 0.2 KB, ≈ 16 B | — |
 
 **The pattern-sequence table, measured (L6, 2026-12-04, #287 on both test chips, `b211-dev-98c99416`):**
@@ -1520,6 +1520,17 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 - **CPU:** `rsUs` 118–149 µs on the nRF52840 over the PR's hardware runs (rule ≤ 200 µs; 78–127 µs before). Derived: a learned cycle costs at most about 0.5 ms (an 88-bin cycle with the full pool), once per cycle.
 - **`frames_late` 0** on the passing runs; 3 of #294's 14 runs read 1, each in the same window between the lights and audio phases, outside the music (other PRs show it too: #258 3 of 7, #272 2 of 4). Diagnosed with blinky_time#577's late-slot fields: the render ran long, not late, most likely Fire's first frame after the box's test pattern catching up its ~15 s pause (the frame clock not restarted), a path fleet devices never run; not the cycle choice.
 - **The stream fields** (`ccm`, `ccf`, `cc1`) present on 100% of lines and in range on both chips (blinky_time#573, #578).
+
+**The kick evidence, measured (L6, 2026-12-05, #313 on both test chips, `b211-dev-87a0c198`):**
+- **RAM:** `sizeof(RhythmSignals)` 3164 → **3400 B** on the host, whose layout gives the nRF52840's. That is +236 B (`KickEvidence` is 224 B: the 162 B ring, the pending events, totals and the last decision) against the 190–210 B derived, and 83% of R6's 4 KB. The heap read the same before and after: 165832 of 181444 free on the nRF52840, 150652 of 299844 on the S3.
+- **CPU:**
+  - `rsUs` on the nRF52840 was 174–200 µs at worst over the PR's three hardware runs (rule ≤ 200 µs).
+  - Staging and other PRs without the kick evidence read 152–196 µs over the same days: staging `5eddc07` reached 196 µs after breakbeat-drive.
+  - So most of the margin to 200 µs was used before this step, and the kick evidence's own share (derived about 5–10 µs a frame) is inside the run-to-run spread. The rule warns and doesn't block yet. Snare stage D's runs read 215–240 µs. **The CPU side of R6 is at its limit: an owner decision** (the rule, or trimming by measured impact, R6).
+- **`frames_late` 0** and `stream_dropped` 0. The stream fields `kcf` and `kpd` were on 100% of lines and in range on both chips (blinky_time#580).
+- **The stream line passed 768 B.** The debug stream line, with `kcf` and `kpd`, is about at `LineBuffer::CAPACITY` (768 B). The first hardware run's S3 timed out waiting for `stream fast`'s "OK", for the first time on record.
+  - A longer line is committed in pieces, and `streamRoom()` reserved room for only one. The rest could stall, and SerialOut's stall then drops output until its ring drains, the next "OK" included.
+  - `streamRoom()` now reserves a whole line (2 × 768 B), and an assert reports a longer line. Snare stage D's fields fit in it too.
 
 **The nRF52840 budget:**
 - All ten candidates come to about 1.5–2 KB by the research's estimate. The rows above sum to about 1.0–1.8 KB, depending on the hat history and the two-bar form. On top of `RhythmSignals`' 1480 B that is about 2.5–3.5 KB of rhythm state: **within R6's 4 KB** (raised from 1 KB of new RAM by the owner, 2026-12-04), with about 0.5–1.5 KB to spare. 4 KB is about 56 LEDs of the ~420 ceiling (71 B each); the largest fleet nRF device has 240 LEDs.
