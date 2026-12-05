@@ -1490,6 +1490,69 @@ Until 2026-12-05 every study searched each track's detection lag from its own de
   - Every L5 bar verdict is unchanged (not met at any horizon).
 - **M3:** pad band 12 → 11 of 14 (techno-dub-groove 0.528 → 0.494, within its spread). The rule is still met (10 needed). Pooled 0.648 → 0.637; low band 3 → 2 of 14. Per track it moved by up to 0.06; see M3 below for why M3 is sensitive to the lag.
 
+### T3 at the known lag (2026-12-05): what moved
+
+**The owner's decision (2026-12-05): drop the ±100 ms offset search from T3.** §6 kept the search only until D3 explained the offset. On the tracker's own cycles D3's median residual is 0.0 ms (below), and the known detection lag is already applied (#296). So T3, T3_30, the horizons, D4's variants and the pattern-sequence and cycle-choice tables are now scored at the known lag with no further offset (`confidence_study.T3_OFFSET_S`, #310). The search is a cross-check only (`offset_check`, through `harness_lag.cross_check`): reported per track, printed and flagged more than 20 ms from 0. Tests: §4.0.
+
+**Runs:** each study ran on #310's head after its test gate passed with nothing skipped; the control is the same study on staging `d18628c` in the same hour (corpus main `b8aa699`). So every old → new below is the search alone.
+
+| study | new run | control | | study | new run | control |
+|---|---|---|---|---|---|---|
+| `confidence` | 47564405795 | 47564408561 | | `bias_tracks` (D2) | 47564428621 | 47564430858 |
+| `pattern_loss` (D4) | 47564410826 | 47564413014 | | `phase2` | 47564433190 | 47564435582 |
+| `fold` (4g) | 47564415221 | 47564417312 | | `trust` (4a) | 47564437858 | 47564440022 |
+| `offset` (D3) | 47564419534 | 47564421566 | | `pattern_sequence` | 47564442105 | 47564444842 |
+| `oracle` (D1) | 47564423645 | 47564425777 | | `cycle_choice` | 47564446814 | 47564448617 |
+
+**Per track, phase 1's T3** (old with the search → new at the known lag). "Search" is the cross-check's answer (it equals the old T3 offset); flagged marks more than 20 ms.
+
+| track | T3 | search ms | T3 ±30 ms | T3 h4 |
+|---|---|---|---|---|
+| afrobeat | 0.455 → 0.454 | −7.4 | 0.432 → 0.426 | 0.410 → 0.411 |
+| amapiano | 0.300 → 0.293 | −9.0 | 0.280 → 0.267 | 0.219 → 0.226 |
+| dnb-energetic | 0.173 → **0.161** | 58.9, flagged | 0.105 → 0.112 | 0.145 → 0.169 |
+| dnb-liquid | 0.465 → 0.464 | 5.4 | 0.460 → 0.458 | 0.449 → 0.453 |
+| dubstep | 0.187 → **0.176** | 42.9, flagged | 0.110 → 0.132 | 0.148 → 0.148 |
+| trap | 0.332 → 0.341 | −3.8 | 0.297 → 0.302 | 0.300 → 0.301 |
+| reggaeton | 0.217 → 0.217 | 2.4 | 0.213 → 0.217 | 0.199 → 0.199 |
+| techno-deep | 0.829 → 0.824 | 4.0 | 0.824 → 0.824 | 0.813 → 0.813 |
+| techno-dub | 0.543 → 0.543 | −0.1 | 0.495 → 0.498 | 0.559 → 0.559 |
+| techno-machine | 0.343 → 0.343 | −2.7 | 0.319 → 0.319 | 0.272 → 0.272 |
+| techno-minimal-01 | 0.479 → **0.556** | −76.1, flagged | 0.479 → 0.556 | 0.478 → 0.550 |
+| techno-minimal-emotion | 0.685 → 0.685 | −4.6 | 0.682 → 0.682 | 0.685 → 0.685 |
+| goa | 0.927 → 0.927 | 4.1 | 0.927 → 0.927 | 0.916 → 0.916 |
+| trance-infected | 0.563 → 0.563 | 1.7 | 0.548 → 0.548 | 0.557 → 0.556 |
+| trance-party | 0.804 → 0.804 | −3.4 | 0.804 → 0.804 | 0.771 → 0.771 |
+| **mean (15)** | **0.487 → 0.490** | median −0.1 | 0.465 → 0.471 | 0.461 → 0.469 |
+| mean (14, pooled) | 0.506 → 0.510 | | | |
+
+The horizons: h1 0.487 → 0.490, h2 0.474 → 0.481, h4 0.461 → 0.469. T1, T2 and T4 are identical.
+
+**What moved, and why:**
+- **techno-minimal-01 0.48 → 0.56:** the false −76 ms maximum is gone ("T3 on the tracker's own cycles", below). Its T3 is now what the `fold` mode reported without the search (0.556).
+- **dnb-energetic −0.012 and dubstep −0.011:** the two wrong-period tracks (T1 0.33 and 0.22). The search had found +59 and +43 ms, fitting the predictions of a wrong cycle to the kicks; at the known lag that fit is gone. dnb-energetic's one T3-right window was the search's.
+- **The rest move by at most 0.009** (trap +0.009, amapiano −0.007), from pairs at the edge of ±50 ms. Their searches are −9 to +5 ms.
+- **The cross-check flags the three tracks above on every run.** The median of the 15 searches is −0.1 ms, so the known lag is not stale.
+
+**The other studies:**
+- **Phase 1's votes.** 13 tracks are judgeable on T3, not 14 (dnb-energetic has no right window now), so the bar is 11. The firmware's Q (`beat_trust`) gains its T3 vote: 0.832, 11/3, 2.47 → 0.820, 11/2, 2.54. Every other vote holds: `plpMeanReliability_` 12/1, fold peakiness 11/2, firmware fold peakiness 11/2, `agree` (T1). The firmware's `repPred` stays one short (10/3).
+- **D4** (pooled):
+  - today 0.558 → 0.560, refold 0.583 → 0.578, O-timing 0.645 → 0.631, O-pattern 0.626 → 0.621, both 0.735 → 0.737, O-timing bar 0.688 → 0.681, both bar 0.873 → 0.873;
+  - gains: timing 0.087 → 0.071, pattern 0.069 → 0.060;
+  - **the split is unchanged:** timing 4, pattern 4, mixed 1, neither 5, the same tracks;
+  - the largest moves are on the wrong-period tracks, whose O-timing offsets were −134 ms: dubstep O-timing 0.419 → 0.316 (its timing gain 0.188 → 0.099, still dominant), dnb-energetic O-timing 0.276 → 0.182. techno-minimal-01's today 0.502 → 0.583, so its pattern gain is 0.440 → 0.359;
+  - the snare O-pattern 0.444 → 0.437 (techno-machine 0.148 → 0.061); both and both bar are unchanged.
+  - **Found:** the emulated-fold variants (refold, O-timing, O-timing bar) search to +13 to +32 ms on the right-period tracks (refold's median 20 ms), and the cross-check flags most of them. The likely cause: the emulation folds the frame dump's bass flux, whose peak sits about 20 ms after the kick (D3's bass-flux delay), at cycle starts already on the label clock, so its peak bin carries that delay. The tracker's own cycles start on the bass-flux peak, so after the 23.7 ms onset lag its predictions land on the kick. The delay is inside ±50 ms: refold moved by at most 0.021 on the right-period tracks. Not yet confirmed; listed in §10 item 7.
+- **4g (`fold`):** integer 0.458 → 0.450, 4g 0.487 → 0.490, so 4g's gain is +0.029 → +0.040, exactly the old "without the search" column. That column is gone, since T3 is that now. techno-minimal-01 is +0.06 → +0.21 (integer 0.422 → 0.343). The D3 residuals read the search and are unchanged (median |residual| 10.9 and 2.7 ms).
+- **D3 (`offset`):** identical; it reads the search's answer, the cross-check. The median residual is 0.0 ms.
+- **D1 (`oracle`):** real 0.487 → 0.490, O1 0.600 → 0.598, O2 0.655 → 0.653, O3 0.585 → 0.578. T1 and T2 are identical. dubstep's O3 0.289 → 0.189 and techno-machine's O2 0.325 → 0.287 move most; what D1 says is unchanged.
+- **D2 (`bias_tracks`):** 11 tracks have both kinds of window, not 12 (dnb-energetic). The bias adds +0.006 in T3-right windows and +0.002 in wrong ones (+0.006 / +0.002 before). techno-minimal-01's T3-right share is 0.61 → 0.85 and its wrong-window cost −0.012 → −0.017. The conclusion stands.
+- **Phase 2:** the fold's T3 0.487 → 0.490, S3's bins 0.416 → 0.413; S3 still loses to the fold on 12 of 15. No vote changes: the reference `repPred` 12/1 of 13, peakiness 11/2, `agree` for T1.
+- **4a (`trust`):** the single components get their T3 votes back at the bar of 11: peakiness, firmware peakiness and `repPred` 11/3 → 11/2 each. Every Q keeps its vote (12/2 → 12/1). The matched thresholds are Water 0.010 → 0.000 and Fire 0.411 → 0.458; the chip's maps aren't refitted (the beat gate is parked).
+- **The two-cycle table (§4.18's L5):** kick T3 at h1/h2/h4, 1× 0.441/0.438/0.436 → 0.438/0.443/0.433, table 0.431/0.444/0.440 → 0.411/0.426/0.423, chosen 0.438/0.442/0.435 → 0.436/0.443/0.434. The table loses most on techno-minimal-emotion (0.608 → 0.362 at h1). The search had moved its predictions by −89 ms there: its kick events are bass events, whose own lag search gives −72 ms against the known 21.7 ms. T3s moved by at most 0.01. **Every bar verdict is unchanged (not met at any horizon).**
+- **The cycle choice (§4.24's L5):** mean T3 at h1/h2/h4, 1× 0.441/0.439/0.437 → 0.439/0.444/0.434, the fixed bar 0.445/0.436/0.430 → 0.428/0.426/0.418, chosen 0.433/0.425/0.422 → 0.426/0.428/0.421, the table on the chosen cycle 0.430/0.430/0.428 → 0.400/0.406/0.407. Chosen against 1× at h = 1 is −0.009 → −0.012. The fixed bar, an oracle, is +0.004 → −0.011: its searches ranged from −127 to +40 ms. **Every bar verdict is unchanged (not met).** T3s: 1× 0.183 → 0.180, bar 0.462 → 0.459, chosen 0.382 → 0.376.
+- **No §7 decision changes.** D4's split, 4g, D1, D2 and every L5 verdict stand. One vote returns (the firmware's Q on T3) and 4a's single components get theirs back, both because the bar fell with dnb-energetic's judgeability.
+
 ### T3 on the tracker's own cycles (2026-12-06): what moved
 
 Until now, every study's T3 read the pattern dump's cycles: wraps of the 60 fps rows' output phase, each start rebuilt as row time minus row phase × period. That includes T3s, the horizons, ±30 ms, S3's bins, S5 and peakiness. #298 found that these wraps are not the tracker's cycles (§10 item 7). T3 now scores the tracker's own cycle reports.
@@ -1555,7 +1618,7 @@ Until now, every study's T3 read the pattern dump's cycles: wraps of the 60 fps 
   - The median residual (offset − (bass-flux delay − detection lag)) is 7.2 → 0.0 ms. The 7 ms D3 left over was the dump's late starts, not the tracker.
   - On the steady tracks the offsets are now −9 to +5 ms (techno-minimal-01's −76 aside), and phase 0 lands 15–29 ms after the kick: the bass-flux peak's delay.
   - §6 keeps the offset search "until D3 explains the offset". It now does, and the search's one visible effect is techno-minimal-01's false maximum.
-  - **Proposed, not done:** score T3 without the offset search, with the D3 decomposition as the offset's record. This is the owner's call, since it changes the headline's definition. Without the search, T3 is 0.490 on the means above.
+  - **Proposed, then done (owner, 2026-12-05):** T3 is scored without the offset search ("T3 at the known lag", above). Without the search, T3 is 0.490 on the means above.
 - **D4's split: timing 4 / pattern 4 / neither 6 → timing 4 / pattern 4 / mixed 1 / neither 5.**
   - amapiano moves from neither to mixed: its timing gain is +0.052, over the 0.05 bar by 0.002, with the pattern gain +0.041 within the margin.
   - Pooled: today 0.564 → 0.558, O-timing 0.642 → 0.645, O-pattern 0.628 → 0.626, both 0.734 → 0.735, both bar 0.873 → 0.873. Gains: timing 0.078 → 0.087, pattern 0.063 → 0.069.
@@ -1592,11 +1655,11 @@ Until now, every study's T3 read the pattern dump's cycles: wraps of the 60 fps 
   - Water's matched Q threshold is 0.042 → 0.010 and Fire's 0.470 → 0.411. The beat gate is parked; the chip's maps aren't refitted.
 - **The two-bar table (§4.18's L5) is identical.** Every T3 and T3s, and every bar verdict (not met at any horizon), is the same to three decimals: `pattern_sequence` already read the C calls. Its cycles now go through `report_start` and `place`.
 - **The cycle choice's L5 (§4.24) is identical.** Its study output is byte for byte the same on #303 (run 47481103984) and on staging `25ba945` (control 47481106038), every T3, T3s, share and synthetic row. Every bar verdict is unchanged: chosen, the fixed bar and the table on the chosen cycle each miss at every horizon. Its cycles were already the C calls too; `make_wrap` now takes the call's frame and back and goes through `report_start`, and `predicted_times` through `place` and `horizon_predictions`.
-- **No §7 decision changes.** One decision is the owner's: the offset search (above). One signal row changes: the firmware's `repPred` no longer earns a phase 1 vote, though its reference and Q still do. 4a is parked, so nothing on the chip depends on it.
+- **No §7 decision changes.** One decision was the owner's: the offset search (above; done 2026-12-05). One signal row changes: the firmware's `repPred` no longer earns a phase 1 vote, though its reference and Q still do. 4a is parked, so nothing on the chip depends on it.
 
 ### T3: next-cycle kick prediction, and where it is lost (D4)
 
-**The headline.** T3 is the next cycle's kick F against the human kicks (±50 ms, §6), at the tracker's own cycles (since 2026-12-06; the subsection above has old → new). "T3" here is phase 1's, over all windows after warm-up. D4's columns are over the windows that hold a human kick, the same windows for every variant (§4.12).
+**The headline.** T3 is the next cycle's kick F against the human kicks (±50 ms, §6), at the tracker's own cycles (since 2026-12-06) and at the known lag with no offset search (since 2026-12-05, "T3 at the known lag"; the subsections above have old → new). The table below is from before the known-lag change. "T3" here is phase 1's, over all windows after warm-up. D4's columns are over the windows that hold a human kick, the same windows for every variant (§4.12).
 - Timing = the cycles: period and phase.
 - Pattern = where in the cycle kicks are expected.
 - O-timing and both use the human grid at the tracker's multiple of the beat; the bar columns use 4 beats.
@@ -1631,7 +1694,7 @@ The pooled means and the counts leave out reggaeton: its grid fits at 0.90, belo
 - at the human bar: **0.87** (0.62–0.99).
 
 **What it says:**
-- **The tracker predicts the next cycle's kicks well on 4 of 15 tracks** (T3 > 0.6): techno-deep, goa, trance-party and techno-minimal-emotion. On 9 it is below 0.5. The mean is 0.49 (0.487), and 0.51 pooled. Without the offset search it is 0.490: on techno-minimal-01 the search takes a false −76 ms maximum (above).
+- **The tracker predicts the next cycle's kicks well on 4 of 15 tracks** (T3 > 0.6): techno-deep, goa, trance-party and techno-minimal-emotion. On 9 it is below 0.5. The mean is 0.49 (0.490 at the known lag, 0.487 with the search), and 0.51 pooled (0.510). On techno-minimal-01 the search took a false −76 ms maximum; at the known lag that track is 0.56.
   - On the 11 earlier reviews the mean is 0.463, against 0.416 in phase 1's first table. That is 4g (#225), not a test fix: the first table was made with the integer fold. Per track, see "Phase 1" below.
 - **D4 is confirmed.** Its table was identical to the provisional run. The tracker's cycles moved it by at most 0.09, on techno-minimal-01 through the offset search. Neither loss dominates overall:
   - fixing the timing gains 0.09 (0.06 against the emulated fold, `refold`);
@@ -2550,7 +2613,8 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
          - the firmware's `repPred` loses its phase 1 T3 vote (11/3 of 14); 4a's single components lose theirs, while every Q variant keeps its T3 vote;
          - the two-bar table identical (its cycles were already the C calls);
          - the cycle choice's L5 byte-identical (likewise), its verdicts unchanged.
-       - **No §7 decision changed. For the owner:** D3 now explains the T3 offset, the condition §6 set for dropping the offset search. Its only visible effect left is techno-minimal-01's false maximum. Scoring T3 without it is proposed, not done.
+       - **No §7 decision changed.** D3 now explains the T3 offset, the condition §6 set for dropping the offset search. **Done (owner, 2026-12-05, #310):** T3 is scored at the known lag, the search a cross-check (§9, "T3 at the known lag"): mean 0.487 → 0.490, techno-minimal-01 0.48 → 0.56, dnb-energetic and dubstep −0.01.
+       - **Found by it, not yet confirmed:** D4's emulated-fold variants (refold, O-timing) search to +13 to +32 ms on the right-period tracks. The likely cause is the bass-flux delay (about 20 ms) left in the emulation's fold, which the tracker's own cycles don't carry. It is inside ±50 ms (refold moved by at most 0.02 there), but it makes refold a slightly late copy of today's fold.
      - **For the owner (S1 is reported only):** S1's lock value depends on where it first locked, and its family rule is relative to that value, so two locks of one family can disagree about a ×8. A canonical lock (the family member in the beat range) would remove the dependence. Proposed, not built.
    - **The studies' detection lag: resolved (2026-12-05, #296).** The studies searched it per track, and on techno-minimal-01 the search was ambiguous (−10 ms against 220 ms) and the tie went the wrong way.
      - No lag was stored anywhere: the simulated rig's 0 ms prior is a tie-break only.
