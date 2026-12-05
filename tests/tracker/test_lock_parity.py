@@ -43,12 +43,19 @@ def test_chip_decisions_known_answer():
     assert all(x["L"] == 30.0 for x in d)
 
 
-def test_study_decisions_counts_wraps_up_to_each_decision():
-    sig = {"cycles": [(1.6,), (2.08,), (2.56,), (3.04,), (3.52,)],
-           "dec": [{"t": t, "g": 30.0, "L": 30.0, "events": True, "reopen": False} for t in (0.96, 1.76, 2.56, 3.36)]}
+def test_study_decisions_counts_reports_since_the_previous_decision():
+    sig = {"dec": [{"t": t, "g": 30.0, "L": 30.0, "events": True, "reopen": False, "reports_before": n}
+                   for t, n in ((0.96, 0), (1.76, 1), (2.56, 3), (3.36, 4))]}
     d = X.study_decisions(sig)
     assert [x["frame"] for x in d] == [60, 110, 160, 210]
-    assert [x["bounds"] for x in d] == [0, 1, 2, 1]        # a wrap exactly at a decision counts before it
+    assert [x["bounds"] for x in d] == [0, 1, 2, 1]
+
+
+def test_reports_of_a_trace():
+    """reports_of: each C call's (frame, back, period) and the decisions before it, as phase2_study.tracker_reports."""
+    r = X.reports_of(trace_case())
+    assert [x[0] for x in r] == [100, 130, 160, 190, 220]
+    assert [x[3] for x in r] == [1, 2, 2, 3, 4]          # decisions at 60, 110, 160 (after the C at 160), 210
 
 
 def dec(frame, L=30.0, g=30.0, ev=True, ro=False, b=0):
@@ -100,3 +107,43 @@ def test_t1_share_known_answer():
     s = LP.t1_share(decs, 30.0)
     assert s == {"right": 0.75, "none": 1, "n": 5}         # 30, 60, 15.2 (x1/2 within 4%) right; 45 wrong
     assert LP.t1_share(decs, 30.0, after_frame=25) == {"right": 0.5, "none": 0, "n": 2}
+
+
+def test_diff_runs_and_the_one_decision_shift():
+    """A switch applied one decision later on the study's side (its boundary fell after the decision) is a run of 1;
+    a lock held differently for 5 decisions is a run of 5, and fails the L3 rule (rhythm_xref.STUDY_LOCK_SHIFT)."""
+    chip = [dec(60 + 6 * i, L=30.0 if i < 10 else 45.0) for i in range(30)]
+    study = [dec(60 + 6 * i, L=30.0 if i < 11 else 45.0) for i in range(30)]
+    c = X.compare_decisions(chip, study)
+    assert c["diff_runs"] == [(10, 120, 1)] and c["max_diff_run"] == 1
+    assert c["max_diff_run"] <= X.STUDY_LOCK_SHIFT
+    for i in range(20, 25):
+        study[i]["L"] = 67.5                # x1.5 of the chip's 45 for 5 decisions
+    c = X.compare_decisions(chip, study)
+    assert c["diff_runs"] == [(10, 120, 1), (20, 180, 5)] and c["max_diff_run"] == 5 > X.STUDY_LOCK_SHIFT
+
+
+def test_diff_run_reaching_the_end_is_counted():
+    chip = [dec(60 + 6 * i) for i in range(10)]
+    study = [dec(60 + 6 * i, L=30.0 if i < 7 else 60.0) for i in range(10)]
+    assert X.compare_decisions(chip, study)["diff_runs"] == [(7, 102, 3)]
+
+
+def test_failures_report_a_long_divergence():
+    """rhythm_xref.failures fails on a study lock that differs for more than one decision in a row, and on different
+    decision counts; a one-decision shift passes."""
+    base = {k: {"unexplained": [], "only_fw": [], "only_ref": []} for k in ("kick_exact", "high_exact", "kick_study", "high_study")}
+    x = {"contiguous": True, "f_rows": 1, "frame_dump_rows": 1, "d_rows": 1, "acf_rows": 1, **base,
+         "s1": {"lock_mismatch": [], "locked_mismatch": [], "switches_fw": 0, "switches_ref": 0, "window_overflow": 0,
+                "support_check": {"n": 0}},
+         "s2_sources": {"mismatch": []}, "s2": {"agree_mismatch": [], "agree_lock_mismatch": []},
+         "s3": {"rep_mismatch": [], "repn_mismatch": [], "scored_fw": 0, "scored_ref": 0, "ring_bound": 0},
+         "peakiness": {"exact_mismatch": []}}
+    chip = [dec(60 + 6 * i) for i in range(10)]
+    ok = X.compare_decisions(chip, [dec(60 + 6 * i, L=30.0 if i != 4 else 45.0) for i in range(10)])
+    bad = X.compare_decisions(chip, [dec(60 + 6 * i, L=30.0 if i < 4 else 45.0) for i in range(10)])
+    assert X.failures({**x, "s1_study": ok}) == []
+    f = X.failures({**x, "s1_study": bad})
+    assert len(f) == 1 and f[0].startswith("S1 study")
+    short = X.compare_decisions(chip, chip[:9])
+    assert X.failures({**x, "s1_study": short})[0].startswith("S1 study")

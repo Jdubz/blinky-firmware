@@ -1272,7 +1272,7 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
    - **So the choice can't be a fixed bar:** it is made causally, per track or section, by which cycle has been predicting better. It moves no period that the LEDs or the bias use.
    - It sits beside item 8: both decide the cycle the pattern is held on. It decides what item 10's two-bar memory means (§4.18).
    - **The two-cycle memory's L5 (2026-12-04, §9) says item 9 should come next for kicks.** M1's two-bar gain (+0.35, +0.47 F at the human bar) needs a bar-length cycle, and the chip doesn't hold one on either track.
-10. **Section memory that predicts** (was 6; S3's bins lose to the fold on 12 of 15 tracks because their evidence is bass events): better kick evidence (the verifier, `ONSET_VERIFIER_DESIGN_2026_12.md`) and 4b's slot-cache seeding. Two new parts, each only if its measurement says so:
+10. **Section memory that predicts** (was 6; S3's bins lose to the fold on 11 of 15 tracks because their evidence is bass events): better kick evidence (the verifier, `ONSET_VERIFIER_DESIGN_2026_12.md`) and 4b's slot-cache seeding. Two new parts, each only if its measurement says so:
    - the pumping score as kick evidence (§4.19), if M3 separates kicks from bass notes;
    - the two-bar memory (§4.18), if M1 shows multi-bar gains. It depends on which cycle S3 follows (§4.7, §10, item 9). **Built 2026-12-04 as form (b), the pattern-sequence table, reported only (#287).** Its L5 (§9) misses the bar: on M1's two tracks the chip holds a beat (dubstep, 94% of cycles) or two beats (dnb-energetic, 75%), not two bars. Chosen against 1× it gains +0.010 and 0.000 there, and loses 0.035 and 0.034 on techno-minimal-emotion and trance-infected. It stays reported only. Its kick gain waits on item 9. With perfect snare evidence at the chip's cycles, the table predicts snares far better than 1× (T3s 0.21 → 0.44 on the mean), which bears on item 6.
 11. **Section truth** (new; §4.20; owner answer 3). Markers in the drum reviewer and seed markers (both done), then the owner's corrections on the 18 test tracks. It runs in parallel in blinky_time, and is a prerequisite for item 12 and for M1's phrase part.
@@ -1652,8 +1652,21 @@ T1 is the same under both folds on every track. Drum F is 0.626 → 0.627.
 - **The flag is confirmed: 4g makes trance-infected worse,** 0.78 → 0.59, and T2 falls there too (0.55 → 0.50).
   - It is not the offset search: without it T3 falls the same way (0.78 → 0.57).
   - Its residual is small under both folds (16 and 11 ms).
-  - Nothing in this study's outputs says why. It reports T1–T3, the residual and drum F, not which kicks each fold predicts. One candidate: on trance-infected the kick events are bass events (precision 0.29), and folding at the fractional period may sharpen a bass-note bin past the 0.5 peak threshold, adding a predicted kick each cycle.
-  - **Follow-up (a tool):** report T3's precision and recall, and the predicted kicks per cycle, for each fold in `fold` mode.
+  - **Why (explained 2026-12-05, `fold` mode's prediction detail, #297, run 47456102297): 4g is right, and the integer fold was right by accident.** The candidate above holds, with two bass notes, not one:
+
+    | trance-infected | integer fold | 4g |
+    |---|---|---|
+    | T3 precision / recall | 0.52 / 1.00 | 0.34 / 0.95 |
+    | predicted kicks per cycle | 1.56 | 2.22 |
+    | cycles predicting 2 or more | 34% | 74% |
+    | predictions at 0.44–0.50 / 0.69–0.75 of the cycle (matched) | 15 (0) / 49 (0) | 81 (0) / 108 (0) |
+    | mean pattern: kick bins 0, 1 | 0.97, 0.52 | 1.00, 0.29 |
+    | mean pattern: bass notes at 0.48 and 0.74 of the beat | 0.34, 0.28, 0.20 / 0.38, 0.29, 0.19 (bins 13–15 / 20–22) | 0.48 / 0.48 (bins 13 / 20) |
+
+    - The tracker holds the beat (×1) in every window under both folds. The loss is in precision, over the whole track wherever the bass line plays: both folds score 0.9–1.0 at 28–36 s, where it doesn't.
+    - The extra predictions are the bass line's off-beat 8th and last 16th of each beat, and none is a kick. The integer fold drifts 27 − 26.786 = 0.21 frame per epoch, 2.6 frames over its 12 epochs: it smeared those narrow bass-flux peaks over three bins, below the 0.5 peak threshold. 4g folds them in place, at the threshold.
+    - So it is the evidence: the fold source is bass flux, and here the kick events are bass events. With the human kicks as its input the tracker's T3 is 0.92 on this track (D1). That is D4's pattern-content loss.
+    - trap's −0.03 is the same kind, smaller: precision 0.19 → 0.18, recall 0.49 → 0.45.
 - **No step back:** 4g stays. It is a correctness fix (the synthetic residual is within a frame at every tempo, below), and it is net +0.04 on the reviews. trance-infected's loss is the evidence question of D4's pattern tracks, not the fold's arithmetic.
 
 The 18-track corpus gate (`tracker-ab.yml`, ADTOF labels, run after #225) is unchanged by the test-gap PRs, which didn't touch the tracker:
@@ -1800,7 +1813,7 @@ Drum F with the bias at its default and at 0 (`bias_tracks`), and the same insid
 | dnb-liquid | 33.6 | 0.6 | 0.71 | 0.79 | 0.82 → 0.79 |
 | dubstep | 69.2 | 1.0 | 0.22 | **0.14** | 0.14 |
 | trap | 68.4 | 2.1 | 0.73 | 0.89 | 0.90 → 0.89 |
-| reggaeton | 44.1 | 0.5 | 0.75 | 0.76 | 0.89 → 0.76 |
+| reggaeton | 44.1 | 0 | 0.75 | **1.00** | 0.89 → 0.76 → 1.00 |
 | techno-deep | 7.9 | 0 | 0.98 | 1.00 | 1.00 |
 | techno-dub | 49.3 | 0.6 | 0.67 | 0.88 | 0.76 → 0.88 |
 | techno-machine | 88.2 | 0.9 | 0.72 | 0.84 | 0.84 |
@@ -1811,17 +1824,15 @@ Drum F with the bias at its default and at 0 (`bias_tracks`), and the same insid
 | trance-party | 23.1 | 0 | 0.95 | 1.00 | 1.00 |
 
 - **Fewer flips:** S1 cuts flips from up to 89 a minute to at most 3.5.
-- **T1:** mean 0.737 → 0.772. Better on 9 tracks (by more than 0.02 on 5); worse on dnb-energetic (−0.04), dubstep (−0.08), afrobeat (−0.02) and amapiano (−0.01).
+- **T1:** mean 0.737 → 0.788 (0.772 before #298). Better on 9 tracks (by more than 0.02 on 5); worse on dnb-energetic (−0.04), dubstep (−0.08), afrobeat (−0.02) and amapiano (−0.01).
 - **It still fails its acceptance rule** (no track down by more than 0.02): it locks the dominant wrong family on the stably wrong tracks.
 - **Old → new: the reference's S1 fixes moved 5 tracks.** On the same 15 reviews before the test-gap PRs:
   - trap 0.73 → 0.89, techno-dub 0.81 → 0.88;
   - amapiano 0.54 → 0.48, afrobeat 0.50 → 0.51, dnb-energetic 0.28 → 0.29.
 
   The fixes are #251's re-open, which reads ended cycles of the lock-following S3, and #272's evidence, window and boundary rules. The rest of the change from the first table (reggaeton 0.89 → 0.76) predates them: the run before the test-gap PRs already read 0.76.
-- **A disagreement to check: reggaeton.** From 86 s to the end (26 windows), the study's S1 scores T1 = 0 while the chip's lock column scores 1.
-  - It is the only track where the two differ beyond the first seconds; the chip's lock T1 there is 1.00 (phase 3, below).
-  - Either the study's lock leaves the beat's family, or it becomes undefined there: `t1_of` scores an undefined lock as wrong, not missing. The L3 parity tests compare the chip with the mirror replay (`rhythm_xref`), not with `phase2_study.run_signals`.
-  - **Follow-up:** compare `run_signals`' lock sequence with the chip's on reggaeton, and make `t1_of` skip an undefined lock.
+- **reggaeton: the study's S1 wasn't the chip's (found and fixed 2026-12-05, #298; §10 item 7).** It read 0.76 because the study's S3, and so its re-open, differed from the chip's at the first lock, and the two locks (×1 and ×4, one family) then disagreed about a ×8 from 86 s. With the study on the tracker's cycle reports and one lock rule on every side, its lock equals the chip's at every decision on all 15 reviews (`lock_parity`, run 47465530573), and L3 now checks that on every harness run. The other 14 tracks move by at most 0.002 (amapiano 0.483 → 0.485, dnb-energetic 0.292 → 0.291).
+  - **Runs:** before, staging `66c75f0` (47469427993); after, #298's head (47469574528).
 - **S1 by T3: not measurable from these outputs.** S1 is reported only, so the tracker's cycles, and T3, always follow today's period.
   - **A bound from the windows:** S1 changes which period is right in 227 of 1709 windows (13%). It is right on 134 where today's period is wrong, and wrong on 93 where today's is right.
   - Today's T3 in both sets is about 0.20, against 0.57 where both are right.
@@ -1839,16 +1850,18 @@ So the "kick-band" events are bass events, on 6 of 15 tracks now.
 
 | track | fold | S3 bins | | track | fold | S3 bins |
 |---|---|---|---|---|---|---|
-| afrobeat | 0.43 | 0.30 | | techno-dub | 0.55 | 0.14 |
-| amapiano | 0.31 | 0.12 | | techno-machine | 0.34 | 0.32 |
-| dnb-energetic | 0.18 | 0.07 | | techno-minimal-01 | 0.56 | **0.61** |
-| dnb-liquid | 0.46 | **0.56** | | techno-minimal-emotion | 0.69 | 0.52 |
-| dubstep | 0.18 | 0.01 | | goa | 0.92 | 0.90 |
-| trap | 0.31 | 0.04 | | trance-infected | 0.59 | 0.59 |
-| reggaeton | 0.23 | 0.00 | | trance-party | 0.79 | 0.62 |
-| techno-deep | 0.82 | 0.82 | | **mean** | **0.49** | **0.37** |
+| afrobeat | 0.43 | 0.30 → 0.40 | | techno-dub | 0.55 | 0.14 → 0.35 |
+| amapiano | 0.31 | 0.12 → 0.15 | | techno-machine | 0.34 | 0.32 → 0.31 |
+| dnb-energetic | 0.18 | 0.07 → 0.05 | | techno-minimal-01 | 0.56 | 0.61 → 0.45 |
+| dnb-liquid | 0.46 | **0.56 → 0.59** | | techno-minimal-emotion | 0.69 | 0.52 → 0.48 |
+| dubstep | 0.18 | 0.01 → 0.02 | | goa | 0.92 | **0.90 → 0.95** |
+| trap | 0.31 | 0.04 → 0.12 | | trance-infected | 0.59 | 0.59 → 0.59 |
+| reggaeton | 0.23 | 0.00 → 0.21 | | trance-party | 0.79 | 0.62 → 0.77 |
+| techno-deep | 0.82 | **0.82 → 0.84** | | **mean** | **0.49** | **0.37 → 0.42** |
 
-- **S3's bins lose to the fold on 12 of 15 tracks (confirmed).** They win on dnb-liquid and techno-minimal-01, and tie on trance-infected.
+"→": S3 on the tracker's cycle reports, each cycle scored when the next is reported (#298; runs 47469427993 → 47469574528). Before, it ran on the pattern dump's wraps, which miss some of the tracker's cycles and add others (§10 item 7).
+
+- **S3's bins lose to the fold on 11 of 15 tracks** (12 before #298). They win on dnb-liquid, techno-deep and goa, and tie on trance-infected; techno-minimal-01 is a loss now (0.45 against 0.56).
   - The first table said 9 of 11, with goa the one win; on the same 11 it is now 10 of 11, and goa is a loss (0.90 against the fold's 0.92).
   - The changes are the snap and the cycle-edge and family fixes (#225, #226), plus 4g, which raised the fold.
 - **The cause is unchanged:** S3's evidence is the bass events above, so its pattern includes bass notes. The fold, built from the same bass flux but at the tracker's period and phase, predicts better.
@@ -1862,16 +1875,17 @@ So the "kick-band" events are bass events, on 6 of 15 tracks now.
 
 | signal | T1 AUROC | T1 +/− | T1 low-q | T3 AUROC | T3 +/− | T3 low-q | vote, abs | vote, prop |
 |---|---|---|---|---|---|---|---|---|
-| S3 `repPred` | 0.76 | 5/5 | 2.92 | **0.85** | **13/0** | 2.93 | **T3** | **T3** |
+| S3 `repPred` | 0.80 | 8/2 | 3.08 | **0.88** | **13/0** | 2.93 | **T3** | **T3** |
 | fold peakiness | 0.79 | 7/3 | 4.59 | 0.81 | **12/1** | 2.74 | **T3** | **T3** |
 | S2 `agree` (live high vote) | 0.79 | **9/1** | 3.05 | 0.77 | 8/4 | 2.01 | **T1** | **T1** |
-| S3 `repN` | 0.64 | 7/3 | 1.80 | 0.72 | 10/3 | 2.24 | T3 | no |
-| S1 `lock_support` | 0.77 | 8/2 | 2.53 | 0.83 | 8/2 | 2.23 | no | no |
+| S3 `repN` | 0.65 | 7/3 | 1.84 | 0.76 | 10/3 | 2.33 | T3 | no |
+| S1 `lock_support` | 0.77 | 7/3 | 2.62 | 0.81 | 7/3 | 2.12 | no | no |
 | S2 `agree`, kicks only | 0.75 | 8/2 | 2.86 | 0.76 | 9/3 | 2.04 | no | no |
-| S2 `agree_lock` | 0.74 | 7/3 | 2.34 | 0.73 | 7/5 | 1.98 | no | no |
+| S2 `agree_lock` | 0.72 | 7/3 | 2.10 | 0.74 | 6/6 | 1.93 | no | no |
 | S5 `sync` | 0.66 | 7/3 | 1.69 | 0.69 | 9/4 | 1.64 | no | no |
 | `plpConfidence_` (today) | 0.78 | 8/2 | 2.75 | 0.80 | 10/3 | 1.86 | no | no |
 
+- **#298 (the study's S1 and S3 on the tracker's cycles, 2026-12-05) moved the S3 and S1 rows:** `repPred` 0.76, 5/5, 2.92 / 0.85, 13/0, 2.93 → 0.80, 8/2, 3.08 / 0.88, 13/0, 2.93; `repN` T3 0.72 → 0.76; `lock_support` 0.77, 8/2 / 0.83, 8/2 → 0.77, 7/3 / 0.81, 7/3; `agree_lock` 0.74 / 0.73 → 0.72 / 0.74. No vote changed. The firmware's own `repPred`, `repN` and `beat_trust` (phase 1) moved by at most 0.002 in AUROC, and 4a's Q by at most 0.001 (runs 47469430584 → 47467777529, 47469433359 → 47467779837); the chip's lock didn't move.
 - **Old → new (the first table: 11 tracks):**
   - `repPred` 0.83, 8/2, 1.93 → 0.85, 13/0, 2.93: it now votes, as the phase 3 re-run already found (9/0 on the 11).
   - S2 `agree` 0.73, 8/1, 1.93 → 0.79, 9/1, 3.05: it now votes for T1.
@@ -2301,9 +2315,21 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
    - **The phase filter on the chip.** It is in the "Don't retry" family (§4.17), so porting it, even reported only, is an owner checkpoint after its offline L5.
    - **When to look at NN assistance again** (owner answer 1: after programmatic detection). If a rhythm network returns, its targets must respect CLAUDE.md's rule against beat-tracker output (§4.23).
 
-7. **Loose ends (2026-12-04), being investigated.** Each is found, not yet explained. Each gets a root cause before any fix, and a fix gets its tests before any number moves (R9).
-   - **trance-infected-vibes under 4g:** T3 0.78 → 0.59 with the fractional fold, the only large loss (trap −0.03 is the other). It is not the offset search (0.78 → 0.57 without it). The study's outputs don't show the cause; T3's precision and recall and the predicted kicks per cycle under each fold should.
-   - **reggaeton-fuego-lento from 86 s:** the study's S1 scores T1 = 0 on 26 windows where the chip's lock scores 1 (0.76 against 1.00 for the track). The L3 parity tests compare the chip with the mirror, not with the study's S1. It may instead be the study's T1 scoring counting an undefined lock as wrong.
+7. **Loose ends (2026-12-04), being investigated.** Each is found, not yet explained, unless marked. Each gets a root cause before any fix, and a fix gets its tests before any number moves (R9).
+   - **trance-infected-vibes under 4g: explained (2026-12-05); 4g is right and the integer fold was right by accident. No fix.**
+     - The loss is precision: 0.52 → 0.34, recall 1.00 → 0.95, predicted kicks per cycle 1.56 → 2.22. The tracker holds the beat in every window under both folds.
+     - The extra predictions are two bass-line notes per beat (the off-beat 8th and the last 16th), none of them a kick. The integer fold's drift (0.21 frame per epoch) smeared their narrow bass-flux peaks below the 0.5 peak threshold; 4g folds them in place, at it.
+     - So it is the evidence (bass flux; kick-event precision 0.29 here), D4's pattern-content loss: with the human kicks the tracker's T3 is 0.92 (D1). trap's −0.03 is the same kind, smaller. Numbers: §9, "4g on the reviews". Tool: `fold` mode's prediction detail (#297).
+   - **reggaeton-fuego-lento from 86 s: explained and fixed (2026-12-05, #298); the study's S1 wasn't the chip's, and L3 couldn't see it.** Not `t1_of`: after the first lock S1's lock is never undefined.
+     - **At 86 s:** today's period sits at 163 frames (×8 the grid beat of 20.4). The study's lock was 20.4 (×1), the chip's 81.7–84 (×4): one family. S1's families are relative to the lock (×1, ×2, ×4 either way, never ×8), so the study's lock switched to 163 at 90.6 s (wrong for T1) and held it; the chip's folds it at ×2.
+     - **From 5 s:** the chip's S1 re-opened at 4.5 s and locked at 81.7; the study's didn't and locked at 20.4. The re-open reads S3, and the study's S3 wasn't the chip's:
+       - the lock a cycle follows: before S1's first lock both sides took L (which follows g until then) as the lock, read at different times; the study also missed the switch applied at a boundary for the cycle it starts;
+       - the cycles: the study ran S1's boundaries and S3 on the pattern dump's wraps, and scored each cycle at start + period over its whole span. The dump writes when the 60 fps rows' output phase falls by more than 0.5, so it misses forward corrections near half a cycle and adds the re-crossing after a backward one (0–23 of the tracker's cycles missing, 0–55 extra per reviewed track). The chip scores a cycle when the next is reported, on the kicks it has by then. reggaeton's cycle at 3.12 s scored −0.96 on the chip and −0.68 in the study.
+     - **Why L3 missed it:** it fed the reference S1 the chip's own re-open and boundaries, and the reference S3 the chip's own lock. Nothing compared the study's S1, on its own inputs, with the chip's.
+     - **The L3 extension (#298):** `rhythm_xref.cross_reference` runs `phase2_study.run_signals` on every harness run and fails when its lock differs from the chip's for more than one decision in a row. It failed on the code before the fix (run 47460010612): reggaeton 1169 decisions, amapiano 8, garage 3, dnb-energetic 2.
+     - **The fix (#298):** one lock rule on every side (`phase2_study.cycle_lock_of`: S1's lock as of the cycle's report, none before the first lock or for a cycle that began before it), and the study's S1 and S3 on the tracker's cycle reports (`tracker_reports`) in the chip's order. Now the study's lock equals the chip's at every decision on all 15 reviews (`lock_parity`, run 47465530573). Reported-only signals; the tracker is unchanged (L4). What moved: §9 phase 2 (S1 T1 0.772 → 0.788, reggaeton 0.76 → 1.00; S3's bins and the S3/S1 signal rows); the chip's signals by at most 0.002 in AUROC.
+     - **Still open, measurement:** every study's T3 reads the pattern dump's cycles, which are not the tracker's (above). What that moves is a follow-up.
+     - **For the owner (S1 is reported only):** S1's lock value depends on where it first locked, and its family rule is relative to that value, so two locks of one family can disagree about a ×8. A canonical lock (the family member in the beat range) would remove the dependence. Proposed, not built.
    - **The studies search for the detection lag** that the harness already knows. On techno-minimal-01 the search was ambiguous (−10 ms against 220 ms), and the tie went to the wrong one: the true lag is about 23 ms, so that track's T4 and drum F are scored 33 ms off centre. T1–T3 and D4 are unaffected.
    - **Stale snare weights:** `tests/tracker/snare_stage_b_weights.json` was fitted on 13 reviews with the prior-EM rule; on 15 reviews the run chooses the global threshold (0.625 / 0.622). A refit, with its leak test, comes before any snare work (item 6).
    - **The nRF52840's late frame:** `frames_late` 1 in the lights phase of some hardware runs since 2026-12-03 22:00 (none in 37 runs before; never on the ESP32-S3). Box load and #258's `micros()` reads are ruled out. #271's counters (`framesLateBy`, `lastLateWhy`, the `SerialOut` wait counters) are on staging now and say why the next one happened.

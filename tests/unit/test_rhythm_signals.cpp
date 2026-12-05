@@ -150,6 +150,43 @@ static void testOffLockReportsNan() {
     CHECK(!r.hasRepPred(), "off-lock cycles report no repPred (has %d, %f)", r.hasRepPred(), r.repPred());
 }
 
+// S3 follows S1's lock in force at a cycle's start (plan 4.5, 4.7; 2026-12-05). Before the first lock L follows g,
+// which is not a lock: decisions at 45 while the tracker's cycles are 30 (another family) must not make the cycles
+// off-lock. The chip until 2026-12-05 took L (= g) as the lock and reported no repPred here.
+static void testNoLockBeforeTheFirstLock() {
+    RhythmSignals r;
+    drive(r, 0, 240, 30, 45.0f, 30);                  // 3.8 s: S1 isn't locked yet (its window needs 4.5 s)
+    CHECK(!r.locked(), "not locked yet");
+    CHECK(r.hasRepPred(), "cycles before the first lock are scored, not off a lock that doesn't exist (has %d)",
+          r.hasRepPred());
+}
+
+// A cycle that started before the decision S1 first locked at (a forward phase correction reports it at the decision,
+// `back` frames late) started without a lock: scored. The next cycle, after the lock at 45, is off it. Each has a kick
+// (repPred needs one).
+static void testCycleStartedBeforeTheLockHasNone() {
+    RhythmSignals r;
+    const int lag[3] = {30, 30, 30};
+    const float str[3] = {0.5f, 0.5f, 0.5f};
+    uint32_t lockedAt = 0;
+    for (uint32_t f = 0; f < 1000 && !lockedAt; f++) {
+        frame(r, f, f % 30 == 0);
+        if (f % 30 == 0 && f > 0) r.onCycle(f, 0.0f, 30.0f);
+        if (f % 6 == 0) {
+            r.onDecision(f, 45.0f, lag, str);
+            if (r.locked()) lockedAt = f;
+        }
+    }
+    CHECK(lockedAt > 0 && r.lockPeriod() == 45.0f, "locked at 45 (frame %u)", lockedAt);
+    r.onCycle(lockedAt, 4.0f, 30.0f);                 // began 4 frames before the lock
+    for (uint32_t f = lockedAt + 1; f <= lockedAt + 26; f++) frame(r, f, f == lockedAt + 10);
+    r.onCycle(lockedAt + 26, 0.0f, 30.0f);            // scores the straddling cycle
+    CHECK(r.hasRepPred(), "the cycle that began before the lock is scored");
+    for (uint32_t f = lockedAt + 27; f <= lockedAt + 56; f++) frame(r, f, f == lockedAt + 40);
+    r.onCycle(lockedAt + 56, 0.0f, 30.0f);            // scores the cycle that began after the lock: off it
+    CHECK(!r.hasRepPred(), "the cycle that began after the lock at 45 is off it (has %d)", r.hasRepPred());
+}
+
 static void testLongCycleCounted() {
     RhythmSignals r;
     drive(r, 0, 2000, 200, 200.0f, 200);              // 200-frame (3.2 s) cycles: more than 88 bins
@@ -807,6 +844,8 @@ int main() {
     testQuietGapCantAlias();
     testRemapAtCeilingKeepsP();
     testOffLockReportsNan();
+    testNoLockBeforeTheFirstLock();
+    testCycleStartedBeforeTheLockHasNone();
     testLongCycleCounted();
     testTrustFallsAtOnceRisesSlowly();
     testHighBandFiresAtRealScale();

@@ -70,9 +70,14 @@ def test_signals_do_not_influence_the_tracker(name, tmp_path_factory):
     assert all(v for k, v in r.items() if k.endswith("_identical")), r
 
 
-# Every mutant has a scenario that catches it: s1_x2_other_family and s1_switch_mid_cycle need decisions that move
-# between multiples and a switch, which A12's bass line gives (A1-A10 hold one period).
-SYNTHETIC_MUTANTS = list(X.MUTANTS)
+# Every mutant but one has a scenario that catches it: s1_x2_other_family and s1_switch_mid_cycle need decisions that
+# move between multiples and a switch, which A12's bass line gives (A1-A10 hold one period). s3_lock_rule_before (the
+# study's S3 lock rule until 2026-12-05) changes the study's lock only through a re-open that differs before S1's first
+# lock or at a switch, which no scenario has. The corpus has them (with the old rule on both sides the study's lock
+# diverged on reggaeton, amapiano, dnb-energetic and garage, run 47460010612), and rhythm_signals_corpus.py fails when a
+# mutant is caught on no track.
+CORPUS_ONLY_MUTANTS = {"s3_lock_rule_before"}
+SYNTHETIC_MUTANTS = [m for m in X.MUTANTS if m not in CORPUS_ONLY_MUTANTS]
 
 
 @pytest.mark.parametrize("mutant", SYNTHETIC_MUTANTS)
