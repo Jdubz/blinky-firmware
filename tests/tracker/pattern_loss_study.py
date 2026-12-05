@@ -7,7 +7,8 @@ and how long it is) and PATTERN (where in the cycle the kicks are expected). Eac
 the owner's review, and T3 (next-cycle kick prediction F, +-50 ms, the validated scorer confidence_study.t3_windows)
 is scored for every combination on the same windows:
 
-  today      the tracker's cycles (pattern dump at each wrap) and its own fold's peaks
+  today      the tracker's cycles (its own reports, confidence_study.tracker_cycles) and the peaks of the pattern
+             it held at each start (T3)
   O-timing   the human grid's cycles (track_grid on the human hits: beat and origin) at the tracker's multiple of
              the beat (its period snapped to x1/2, 1, 2, 4), with today's pattern evidence: the bass-flux PLP fold,
              emulated (fold_pattern) from the frame dump on those cycles. The pattern-content ceiling with today's
@@ -74,9 +75,10 @@ def snap_multiple(period_s: float, beat_s: float) -> float:
     return min(MULTIPLES, key=lambda m: abs(r - math.log(m)))
 
 
-def tracker_cycles(rows: np.ndarray, pats: list, lag: float) -> list[tuple[float, float, np.ndarray]]:
-    """(start s on the label clock, period s, the tracker's pattern) per tracker cycle (harness = label + lag)."""
-    return [(s - lag, p, pat) for s, p, _, pat, _ in P2.cycles_of(rows, pats)]
+def label_cycles(cycles: list[C.TrackerCycle], lag: float) -> list[tuple[float, float, np.ndarray]]:
+    """(start s on the label clock, period s, the tracker's pattern at the start) per tracker cycle (harness = label +
+    lag). cycles: confidence_study.tracker_cycles (until 2026-12-06 the pattern dump's wraps: plan 10 item 7)."""
+    return [(s - lag, p, pat) for s, p, _, pat, _ in P2.cycles_of(cycles)]
 
 
 def grid_cycles(origin: float, beat_s: float, span: tuple[float, float], mult_of) -> list[tuple[float, float]]:
@@ -105,13 +107,7 @@ def multiple_at(cyc: list[tuple[float, float, np.ndarray]], beat_s: float):
 # --- pattern: predictions per cycle --------------------------------------------------------------------------
 
 
-def peaks(pattern: np.ndarray, min_peak: float = C.PEAK_MIN) -> np.ndarray:
-    """confidence_study.peaks with its threshold as a parameter: circular local maxima >= min_peak."""
-    pat = np.asarray(pattern, float)
-    if len(pat) < 3:
-        return np.zeros(0, int)
-    left, right = np.roll(pat, 1), np.roll(pat, -1)
-    return np.flatnonzero((pat >= left) & (pat > right) & (pat >= min_peak))
+peaks = C.peaks   # circular local maxima >= min_peak (one implementation: T3's)
 
 
 def peak_times(start: float, period_s: float, pattern: np.ndarray, min_peak: float = C.PEAK_MIN) -> np.ndarray:
@@ -266,14 +262,15 @@ def detection_lag(rows: np.ndarray, labels, end: float, known_s: float, what: st
     return chk, det - chk.lag_s
 
 
-def analyze(rows, pats, frames, kicks_all, snares_all, origin, beat_s, end, lag, det,
+def analyze(rows, cycles, frames, kicks_all, snares_all, origin, beat_s, end, lag, det,
             search_offset: bool = True) -> dict:
-    """D4 on one run: the harness's rows, pattern dump and frame dump, the human hits, the human grid (origin,
-    beat_s), the run's lag and picked onsets (label clock). Shared by the study and its L2 tests."""
+    """D4 on one run: the harness's rows, the tracker's cycles (confidence_study.tracker_cycles) and frame dump, the
+    human hits, the human grid (origin, beat_s), the run's lag and picked onsets (label clock). Shared by the study and
+    its L2 tests."""
     kicks = np.asarray([k for k in kicks_all if C.WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in snares_all if C.WARMUP_S <= s <= end], float)
-    wins, _, _ = C.score_windows(rows, pats, kicks, snares, det, lag, beat_s, end, search_offset=search_offset)
-    cyc = tracker_cycles(rows, pats, lag)
+    wins, _, _ = C.score_windows(rows, cycles, kicks, snares, det, lag, beat_s, end, search_offset=search_offset)
+    cyc = label_cycles(cycles, lag)
     ft = frames["t"].astype(float)   # the frame dump's audio clock is the label clock
     oss = np.clip(frames["bassflux"].astype(float) ** ODF_CONTRAST, 0.0, 1.0)
     t3 = variants(cyc, ft, oss, kicks, snares, origin, beat_s, [w["t0"] for w in wins], search_offset,
@@ -333,12 +330,12 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
                               C.CORPUS / f"{stem}.onsets_consensus.json")
     pcm = tmpd / f"{stem}.pcm"
     P2.decode(ffmpeg, C.CORPUS / f"{stem}.mp3", pcm, P2.DEVICE_LEVEL_DB)
-    rows, pats, frames, _ = P2.harness_outputs(exe, pcm, tmpd, stem, fps)
+    rows, cycles, frames, _, _ = P2.harness_run(exe, pcm, tmpd, stem, fps)
     end = float(rows["t_ms"][-1] / 1000.0)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     chk, det = detection_lag(rows, labels, end, HL.ONSET_S, f"{stem} onsets")
     lag = chk.lag_s
-    r = analyze(rows, pats, frames, labels.kicks, labels.snares, g["origin_s"], g["beat_s"], end, lag, det)
+    r = analyze(rows, cycles, frames, labels.kicks, labels.snares, g["origin_s"], g["beat_s"], end, lag, det)
     r.pop("cycles")
     return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], **chk.as_dict(),
             **r}

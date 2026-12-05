@@ -216,19 +216,19 @@ def test_detail_mutants_fail(fn):
         assert d["precision"] == pytest.approx(0.5) and d["recall"] == pytest.approx(1.0)
 
 
-def test_cycle_predictions_start_at_the_wrap():
-    """A cycle's start is the dump time minus the row phase there times the period, as score_windows builds it."""
-    rows = np.zeros(5, dtype=[("t_ms", float), ("phase", float)])
-    rows["t_ms"] = [1000, 1016, 1033, 1050, 1066]
-    rows["phase"] = [0.9, 0.95, 0.02, 0.06, 0.1]
+def test_cycle_predictions_start_at_the_report():
+    """A cycle's start is the tracker's report: `back` frames before its frame, as score_windows scores it. (Until
+    2026-12-06 this test encoded the pattern dump's start, the dump time minus the row phase there times the period:
+    T3's old cycle source, plan 10 item 7.)"""
     pat = np.zeros(32)
     pat[[0, 16]] = 1.0
-    (start, period_s, pk, nb), = D.cycle_predictions(rows, [(1.033, 31.25, pat)])
-    assert period_s == pytest.approx(0.5) and start == pytest.approx(1.033 - 0.02 * 0.5)
+    (start, period_s, pk, nb), = D.cycle_predictions([C.TrackerCycle(65, 0.625, 31.25, pat)])
+    assert period_s == pytest.approx(0.5) and start == pytest.approx((65 - 0.625) / 62.5)
     assert list(pk) == [0, 16] and nb == 32
 
 
 def test_mean_pattern_takes_the_commonest_length():
-    pats = [(0.0, 30.0, np.ones(30)), (0.5, 31.0, np.zeros(31)), (1.0, 31.0, np.full(31, 0.5))]
+    pats = [C.TrackerCycle(0, 0.0, 30.0, np.ones(30)), C.TrackerCycle(31, 0.0, 31.0, np.zeros(31)),
+            C.TrackerCycle(62, 0.0, 31.0, np.full(31, 0.5))]
     m = D.mean_pattern(pats)
     assert m["len"] == 31 and m["share"] == pytest.approx(2 / 3, abs=1e-3) and m["mean"] == [0.25] * 31

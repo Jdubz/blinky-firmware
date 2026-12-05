@@ -20,6 +20,7 @@ import harness_lag as HL
 import pattern_loss_study as D
 import phase2_study as P2
 import synth as S
+from test_confidence_study import reports_at_wraps
 
 FPS = C.FPS_SPECTRAL
 DUR = 60.0
@@ -357,7 +358,9 @@ def test_repetition_predicts_the_old_pattern_after_a_change():
 
 
 def harness_style(lag, period_f=BEAT * FPS, dur=DUR, fps=60.0):
-    """Rows and a pattern dump as the harness writes them (test_confidence_study's builder), on the harness clock."""
+    """Rows and the tracker's cycle reports as the harness writes them (test_confidence_study's builders), on the
+    harness clock. (Until 2026-12-06 a pattern dump at each wrap of the rows' phase, T3's old cycle source: the same
+    starts on this steady phase.)"""
     t = np.arange(0.0, dur + lag, 1.0 / fps)
     names = ["t_ms", "phase", "period_f", "onset", "rhythm", "periodicity", "slot"] + C.ROW_SIGNALS
     rows = np.zeros(len(t), dtype=[(n, float) for n in dict.fromkeys(names)])
@@ -367,8 +370,7 @@ def harness_style(lag, period_f=BEAT * FPS, dur=DUR, fps=60.0):
     rows["slot"] = -1
     pat = np.zeros(max(3, int(round(period_f))))
     pat[0] = 1.0
-    pats = [(t[i], period_f, pat) for i in range(1, len(t)) if rows["phase"][i] < rows["phase"][i - 1] - 0.5]
-    return rows, pats
+    return rows, reports_at_wraps(lambda x: x / (period_f / FPS), period_f, pat, dur, lag)
 
 
 def frame_dump(times, dur=DUR):
@@ -382,8 +384,8 @@ def test_analyze_today_is_the_confidence_study_s_T3():
     """analyze() raises if its today differs from confidence_study's T3 on the same run; with a 30 ms lag every
     variant is near 1."""
     k = np.arange(0.0, DUR, BEAT)
-    rows, pats = harness_style(0.030)
-    r = D.analyze(rows, pats, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030, k)
+    rows, cycles = harness_style(0.030)
+    r = D.analyze(rows, cycles, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030, k)
     for v in D.KICK_VARIANTS:
         assert r[v] > 0.97, (v, r)
     assert r["multiple_share"]["1"] == 1.0
@@ -396,9 +398,9 @@ def test_d4_does_not_rest_on_the_lag_search(lag_error):
     unchanged."""
     k = np.arange(0.0, DUR, BEAT)
     sn = bar_hits(S.FOUR_FLOOR_CLAP["S"], BEAT)
-    rows, pats = harness_style(0.030)
-    good = D.analyze(rows, pats, frame_dump(k), k, sn, 0.0, BEAT, DUR, 0.030, k)
-    bad = D.analyze(rows, pats, frame_dump(k), k, sn, 0.0, BEAT, DUR, 0.030 + lag_error, k)
+    rows, cycles = harness_style(0.030)
+    good = D.analyze(rows, cycles, frame_dump(k), k, sn, 0.0, BEAT, DUR, 0.030, k)
+    bad = D.analyze(rows, cycles, frame_dump(k), k, sn, 0.0, BEAT, DUR, 0.030 + lag_error, k)
     for v in D.KICK_VARIANTS + D.SNARE_VARIANTS:
         assert bad[v] == pytest.approx(good[v], abs=0.01), (v, good[v], bad[v])
 
@@ -408,20 +410,20 @@ def test_mutant_without_the_offset_search_feels_the_lag_error(lag_error):
     """Must-fail companion of the test above: it is T3's offset search that absorbs the lag error. Without it the
     same 60 ms error moves today's predictions outside the +-50 ms match (a 40 ms error would stay inside it)."""
     k = np.arange(0.0, DUR, BEAT)
-    rows, pats = harness_style(0.030)
-    good = D.analyze(rows, pats, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030, k, search_offset=False)
-    bad = D.analyze(rows, pats, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030 + lag_error, k, search_offset=False)
+    rows, cycles = harness_style(0.030)
+    good = D.analyze(rows, cycles, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030, k, search_offset=False)
+    bad = D.analyze(rows, cycles, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.030 + lag_error, k, search_offset=False)
     assert good["today"] > 0.97 and bad["today"] < 0.03
 
 
 def test_analyze_catches_a_today_that_isnt_the_scorer_s():
     k = np.arange(0.0, DUR, BEAT)
-    rows, pats = harness_style(0.0)
+    rows, cycles = harness_style(0.0)
     orig = D.tracker_predictions
     try:
         D.tracker_predictions = lambda cyc: [p + 0.2 for p in orig(cyc)]
         with pytest.raises(AssertionError):
-            D.analyze(rows, pats, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.0, k)
+            D.analyze(rows, cycles, frame_dump(k), k, [], 0.0, BEAT, DUR, 0.0, k)
     finally:
         D.tracker_predictions = orig
 
@@ -429,11 +431,11 @@ def test_analyze_catches_a_today_that_isnt_the_scorer_s():
 # --- 3.3 mutations: each named wrong variant fails a check above ------------------------------------------------
 
 
-def check_latency(tracker_cycles) -> bool:
+def check_latency(label_cycles) -> bool:
     """With an 80 ms lag and no offset search, today is 1 only if the cycles move to the label clock."""
     k = np.arange(0.0, DUR, BEAT)
-    rows, pats = harness_style(0.080)
-    cyc = tracker_cycles(rows, pats, 0.080)
+    rows, cycles = harness_style(0.080)
+    cyc = label_cycles(cycles, 0.080)
     ft, oss = frames_at(k)
     t3 = D.variants(cyc, ft, oss, k[k >= C.WARMUP_S], np.zeros(0), 0.0, BEAT, C.window_starts(ft, DUR),
                     search_offset=False)
@@ -464,8 +466,8 @@ def check_slot_index(peak_times) -> bool:
     return all(abs(off[v]) <= 6 for v in ("today", "o_pattern", "both"))
 
 
-def latency_dropped(rows, pats, lag):
-    return [(s, p, pat) for s, p, _, pat, _ in P2.cycles_of(rows, pats)]
+def latency_dropped(cycles, lag):
+    return [(s, p, pat) for s, p, _, pat, _ in P2.cycles_of(cycles)]
 
 
 def peeking(times, cyc):
@@ -484,7 +486,7 @@ def off_by_one(start, period_s, pattern, min_peak=C.PEAK_MIN):
 
 
 def test_checks_pass_on_the_real_implementation():
-    assert check_latency(D.tracker_cycles)
+    assert check_latency(D.label_cycles)
     assert check_no_peeking(D.repetition_predictions)
     assert check_slot_index(D.peak_times)
 
@@ -530,14 +532,14 @@ def scenario_run(name, tmp_path_factory):
         pcm, truth = S.scenario(name)
         p = tmp / "in.pcm"
         pcm.tofile(p)
-        rows, pats, frames, _ = P2.harness_outputs(EXE, p, tmp, "run")
+        rows, cycles, frames, _, _ = P2.harness_run(EXE, p, tmp, "run")
         end = float(rows["t_ms"][-1] / 1000.0)
         det_h, _ = C.edges(rows)
         lab = DrumLabels(truth.kicks, truth.snares, truth.hats).window(C.WARMUP_S, end)
         lag = HL.searched(det_h, sorted(lab.kicks + lab.snares), end - C.WARMUP_S, name)   # synthetic: exact truth
         det = det_h - lag
-        r = D.analyze(rows, pats, frames, truth.kicks, truth.snares, 0.0, truth.beat_s, end, lag, det)
-        _cache[name] = (truth, rows, pats, frames, lag, r)
+        r = D.analyze(rows, cycles, frames, truth.kicks, truth.snares, 0.0, truth.beat_s, end, lag, det)
+        _cache[name] = (truth, rows, cycles, frames, lag, r)
     return _cache[name]
 
 
@@ -553,7 +555,7 @@ def test_l2_steady_four_on_the_floor(tmp_path_factory):
 def test_l2_fold_emulation_matches_the_dumped_pattern(tmp_path_factory):
     """At the tracker's own cycles the emulated fold's main peak sits within one bin of the dumped pattern's in at
     least 90% of the cycles after warm-up."""
-    _, _, pats, frames, lag, r = scenario_run("A1", tmp_path_factory)
+    _, _, _, frames, lag, r = scenario_run("A1", tmp_path_factory)
     ft = frames["t"].astype(float)
     oss = np.clip(frames["bassflux"].astype(float) ** D.ODF_CONTRAST, 0.0, 1.0)
     ok = n = 0

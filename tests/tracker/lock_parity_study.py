@@ -58,7 +58,7 @@ def run_track(stem: str, exe: str, ffmpeg: str, tmpd: Path, fps: float) -> dict:
     files = X.harness(exe, pcm, d / "run", fps=fps)
     run = X.load(files)
     rows = np.genfromtxt(run.rows_path, delimiter=",", names=True)
-    sig = P.run_signals(rows, run.pats, run.frames, run.acf, X.reports_of(run))
+    sig = P.run_signals(rows, run.cycles, run.frames, run.acf, X.reports_of(run))
     chip, study = X.chip_decisions(run), X.study_decisions(sig)
     cmp = X.compare_decisions(chip, study)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")

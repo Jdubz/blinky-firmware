@@ -85,11 +85,12 @@ def segment(bar_mask: np.ndarray, ptr: int, nb: int, h: int) -> np.ndarray:
     return bar_mask[(ptr + (h - 1) * nb + np.arange(nb)) % len(bar_mask)]
 
 
-def make_wrap(start_f: float, period_f: float, nb: int, cycle_f: float, s3: tuple, cands: list, chosen: int,
-              beat_f: float, tables: dict | None = None) -> Wrap | None:
+def make_wrap(frame: float, period_f: float, nb: int, cycle_f: float, s3: tuple, cands: list, chosen: int,
+              beat_f: float, tables: dict | None = None, back: float = 0.0) -> Wrap | None:
     """The predictions after one cycle call. s3: (alpha, beta) of S3's counts; cands: per candidate slot None or
     (bins, pointer, alpha, beta); chosen: the chip's predictor (0 = 1x, k = slot + 1); tables: predictor ->
-    h -> bool mask (the what-if tables, already placed), optional."""
+    h -> bool mask (the what-if tables, already placed), optional. frame, back: the cycle call's; its start is
+    confidence_study.report_start(frame, back), T3's one definition."""
     if nb <= 0 or abs(period_f / cycle_f - 1.0) > PERIOD_TOL:
         return None
     one = R.read(*s3)
@@ -105,7 +106,7 @@ def make_wrap(start_f: float, period_f: float, nb: int, cycle_f: float, s3: tupl
     near = [k for k in beats if abs(beats[k] / BAR_BEATS - 1.0) <= BAR_TOL]
     bar_k = min(near, key=lambda k: abs(math.log(beats[k] / BAR_BEATS))) if near else None
     ch = chosen if chosen in preds else 0
-    w = Wrap(start=start_f / FPS, period=period_f / FPS, nb=nb, chosen_beats=beats[ch], bar_available=bar_k is not None)
+    w = Wrap(start=C.report_start(frame, back), period=period_f / FPS, nb=nb, chosen_beats=beats[ch], bar_available=bar_k is not None)
     w.preds = {"1x": preds[0], "bar": preds[bar_k if bar_k is not None else 0], "chosen": preds[ch]}
     t = (tables or {}).get(ch)
     w.preds["table_chosen"] = {h: (t[h] if t is not None and t.get(h) is not None else preds[ch][h]) for h in HORIZONS}
@@ -115,11 +116,8 @@ def make_wrap(start_f: float, period_f: float, nb: int, cycle_f: float, s3: tupl
 def predicted_times(wraps: list[Wrap], predictor: str, h: int) -> tuple[np.ndarray, tuple[float, float]]:
     """Every wrap's predicted kicks for the cycle h ahead, extrapolated from the wrap by its own period (no later wrap
     is read), and the span they cover."""
-    if not wraps:
-        return np.zeros(0), (0.0, 0.0)
-    ts = [w.start + (h - 1) * w.period + np.flatnonzero(w.preds[predictor][h]) / w.nb * w.period for w in wraps]
-    return np.sort(np.concatenate(ts)), (wraps[0].start + (h - 1) * wraps[0].period,
-                                         wraps[-1].start + h * wraps[-1].period)
+    cyc = [(w.start, w.period, C.place(w.start, w.period, np.flatnonzero(w.preds[predictor][h]), w.nb)) for w in wraps]
+    return C.horizon_predictions(cyc, h)   # T3's own placement and horizons
 
 
 def t3_table(wraps: list[Wrap], hits: np.ndarray, starts: list[float], lag: float,
@@ -282,7 +280,7 @@ def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float) -> tup
         tables = wi.placed(rp, d.nb) if rp.rep is not None else {}
         if 1 in ps.ph:
             tables[0] = {h: (mask_from_p(ps.ph[h]) if h in ps.ph else None) for h in HORIZONS}
-        w = make_wrap(frame - back, period, d.nb, d.cycle, (d.s3a, d.s3b), cands, d.chosen, beat_f, tables)
+        w = make_wrap(frame, period, d.nb, d.cycle, (d.s3a, d.s3b), cands, d.chosen, beat_f, tables, back=back)
         if w is not None:
             out.append(w)
     return out, stats
@@ -305,8 +303,8 @@ def snare_wraps(run: X.Run, snare_frames: list[int], beat_f: float) -> list[Wrap
         if rp.rep is None:
             continue
         cands = [(c.n, c.ptr, c.a, c.b) if c is not None else None for c in rp.cc.cands]
-        w = make_wrap(frame - back, period, rp.rep.nb, rp.rep.cycle_s * FPS, (rp.rep.alpha, rp.rep.beta), cands,
-                      rp.cc.chosen, beat_f)
+        w = make_wrap(frame, period, rp.rep.nb, rp.rep.cycle_s * FPS, (rp.rep.alpha, rp.rep.beta), cands,
+                      rp.cc.chosen, beat_f, back=back)
         if w is not None:
             out.append(w)
     return out

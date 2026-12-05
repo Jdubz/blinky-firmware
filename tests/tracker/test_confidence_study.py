@@ -1,7 +1,12 @@
 """L0 scorer validation for confidence_study.py (docs/COUPLED_RHYTHM_PLAN_2026_12.md section 4.0).
 
-Synthetic tracker output (harness-style rows and pattern dumps) with known truth: each case states the
+Synthetic tracker output (harness-style rows and the tracker's cycle reports) with known truth: each case states the
 score the scorer must give. Run before believing any number the study reports.
+
+2026-12-06 (plan 10 item 7): T3's cycles are the tracker's reports (confidence_study.tracker_cycles), no longer the
+pattern dump's wraps, so `tracker()` builds those (TrackerCycle: frame, back, period, pattern) where it built a dump at
+each wrap of the rows' phase. On the steady phases used here both give the same cycle starts, so every expectation is
+unchanged; test_t3_cycles.py covers where they differ.
 """
 
 import math
@@ -21,8 +26,20 @@ def kicks_every_beat():
     return np.arange(0.0, DUR, BEAT)
 
 
+def reports_at_wraps(phase_fn, period_f, pattern, dur, lag=0.0) -> list:
+    """The tracker's cycle reports (C.TrackerCycle) for a tracker whose phase is phase_fn(label time): at each spectral
+    frame f (harness time f / 62.5 = label time + lag) whose phase fell by more than half a cycle since the frame
+    before, back = phase x period frames (the accent crossed since), each predicting `pattern`. For a phase advancing at
+    1 / period per frame this is the crossing exactly: what AudioTracker::signalsCycle reports."""
+    f = np.arange(1, int((dur + lag) * C.FPS_SPECTRAL) + 1)
+    ph = np.mod(phase_fn(f / C.FPS_SPECTRAL - lag), 1.0)
+    return [C.TrackerCycle(int(f[i]), float(ph[i] * period_f), float(period_f), pattern)
+            for i in range(1, len(f)) if ph[i] < ph[i - 1] - 0.5]
+
+
 def tracker(phase_fn, period_f=PERIOD_F, peak_bin=0, lag=0.0):
-    """Rows at FPS on the harness clock (= label clock + lag) and a pattern dump at each phase wrap."""
+    """Rows at FPS on the harness clock (= label clock + lag) and the tracker's cycle reports (reports_at_wraps).
+    Until 2026-12-06 the second value was a pattern dump at each wrap of the rows' phase (T3's old cycle source)."""
     t = np.arange(0.0, DUR + lag, 1.0 / FPS)
     names = ["t_ms", "phase", "period_f", "onset", "rhythm", "periodicity", "slot"] + C.ROW_SIGNALS
     rows = np.zeros(len(t), dtype=[(n, float) for n in dict.fromkeys(names)])
@@ -33,8 +50,7 @@ def tracker(phase_fn, period_f=PERIOD_F, peak_bin=0, lag=0.0):
     n = max(3, int(round(period_f)))
     pat = np.zeros(n)
     pat[peak_bin % n] = 1.0
-    pats = [(t[i], period_f, pat) for i in range(1, len(t)) if rows["phase"][i] < rows["phase"][i - 1] - 0.5]
-    return rows, pats
+    return rows, reports_at_wraps(phase_fn, period_f, pat, DUR, lag)
 
 
 def score(rows, pats, kicks, lag=0.0, search=True, det=None):
@@ -249,7 +265,9 @@ def mutate(fn, *edits):
 # Each mutant: (target, edits). They are the scorer bugs the plan names (4.0) plus two the review of the tests found.
 MUTANTS = {
     "cycles_ignore_the_lag": (C.score_windows, [("t3_windows(pred_h - lag,", "t3_windows(pred_h,")]),
-    "pattern_bins_from_1": (C.score_windows, [("start + pk / max(1, len(pat))", "start + (pk + 1) / max(1, len(pat))")]),
+    # The placement moved into the shared C.place (2026-12-06), so this mutant edits it there.
+    "pattern_bins_from_1": (C.place, [("start + np.asarray(bins, float) / max(1, nb)",
+                                       "start + (np.asarray(bins, float) + 1) / max(1, nb)")]),
     "rows_ignore_the_lag": (C.score_windows, [("tl = t - lag", "tl = t")]),
     "t2_without_the_null": (C.score_windows, [("lock(phase[idx]) - nul", "lock(phase[idx])")]),
     "detections_ignore_the_lag": (C.score_track, [("det_h - lag", "det_h")]),
@@ -313,6 +331,12 @@ def test_a_wrong_known_lag_is_used_and_flagged_not_replaced_by_the_search():
 def test_mutant_scorers_fail(name):
     target, edits = MUTANTS[name]
     m = mutate(target, *edits)
+    if target is C.place:   # the real score_windows, through the real cycle_predictions, placing with the mutant
+        cp = mutate(C.cycle_predictions)
+        cp.__globals__["place"] = m
+        sw = mutate(C.score_windows)
+        sw.__globals__["cycle_predictions"] = cp
+        m, target = sw, C.score_windows
     caught = []
     for lag in (0.030, 0.080):
         try:

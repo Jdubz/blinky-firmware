@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 
+import confidence_study as C
 import phase2_study as P
 import rhythm_ref as RR
 
@@ -76,7 +77,7 @@ OTHER_F = 1.5 * BEAT_F         # another family
 
 def synthetic_outputs(kicks, g_of, dur=40.0, src_r=0.0, src0_lag=None, cycle_of=None):
     """What harness_run would return for a tracker locked to a 0.5 s beat cycle: rows at 60 fps with the phase,
-    a pattern dump at each wrap and the tracker's report of each, a frame dump with a bass-flux and SuperFlux impulse at each kick (the kick events
+    the tracker's cycles (TrackerCycle, a peak at bin 0) and their reports, a frame dump with a bass-flux and SuperFlux impulse at each kick (the kick events
     and their presence gate), and a decision every 100 ms from g_of(t) (None = no valid decision). src0_lag/src_r: the
     first ACF source's own lag and its evidence (the others have none)."""
     t = np.arange(0.0, dur, 1 / 60)
@@ -85,7 +86,6 @@ def synthetic_outputs(kicks, g_of, dur=40.0, src_r=0.0, src0_lag=None, cycle_of=
     rows["t_ms"], rows["phase"] = t * 1000.0, np.mod(np.concatenate([[0.0], np.cumsum(np.diff(t) / period[1:])]), 1.0)
     pat = np.zeros(31)
     pat[0] = 1.0
-    pats = [(float(t[i]), float(period[i] * 62.5), pat) for i in range(1, len(t)) if rows["phase"][i] < rows["phase"][i - 1]]
     n = int(dur * 62.5)
     names = ["t", "bassflux", "superflux", "highflux"] + P.HIGH_BANDS
     frames = np.zeros(n, dtype=[(k, float) for k in names])
@@ -110,7 +110,8 @@ def synthetic_outputs(kicks, g_of, dur=40.0, src_r=0.0, src0_lag=None, cycle_of=
             w = (t[i] - rows["phase"][i] * period[i]) * 62.5
             f = int(np.ceil(w))
             reports.append((f, f - w, float(period[i] * 62.5), int((acf["apply_frame"] < f).sum())))
-    return rows, pats, frames, acf, reports
+    cycles = [C.TrackerCycle(f, b, pf, pat, nd) for f, b, pf, nd in reports]
+    return rows, cycles, frames, acf, reports
 
 
 def first_switch(sig):
@@ -121,33 +122,29 @@ def beat_kicks(lo, hi, offset=0.0):
     return np.arange(lo, hi, BEAT_S) + offset
 
 
-def held_rows(hold_rows):
-    """Rows at 60 fps of a 0.5 s cycle starting at 1.0 s, the first `hold_rows` rows after the start still reading the
-    old cycle's held phase (0.9999: PhaseClock holds the output below an accent not yet processed)."""
-    t = np.arange(0.0, 3.0, 1 / 60)
-    rows = np.zeros(len(t), dtype=[("t_ms", float), ("phase", float)])
-    rows["t_ms"], rows["phase"] = t * 1000.0, np.mod((t - 1.0) / 0.5, 1.0)
-    after = np.flatnonzero(t >= 1.0)[:hold_rows]
-    rows["phase"][after] = 0.9999
-    return rows
+# s3_patterns' tests (the first wrapped row after an S3 cycle's start, from which score_windows rebuilt the start) went
+# with it on 2026-12-06: S3's T3 now scores the tracker's own cycle reports (s3_cycles), with no rows in between.
 
 
-@pytest.mark.parametrize("hold", [0, 1, 2])
-def test_s3_patterns_place_each_cycle_at_its_start(hold):
-    """score_windows recomputes a cycle's start as t - phase(t) x period: s3_patterns must give it a row whose phase
-    has wrapped, or the start lands a whole cycle early."""
-    rows = held_rows(hold)
-    (tw, pf, _), = P.s3_patterns(rows, [{"t": 1.0, "period_f": BEAT_F, "p": np.zeros(16)}])
-    i = int(np.searchsorted(rows["t_ms"] / 1000.0, tw))
-    assert abs(tw - rows["phase"][i] * BEAT_S - 1.0) < 1 / 60
+def test_s3_cycles_are_the_tracker_reports_they_ran_on():
+    """Each scored S3 cycle predicts its counts before it (p) at exactly the report it ran on (`i`): the same frame,
+    back and period, so the same start as T3's own cycles; only the pattern differs."""
+    sig = P.run_signals(*synthetic_outputs(beat_kicks(0.0, 20.0), lambda t: BEAT_F, dur=20.0))
+    _, cycles, _, _, _ = synthetic_outputs(beat_kicks(0.0, 20.0), lambda t: BEAT_F, dur=20.0)
+    s3c = P.s3_cycles(cycles, sig["s3"])
+    assert len(s3c) == len(cycles) - 1 == len(sig["s3"])        # every cycle but the last, which never ends
+    for c, x, ref in zip(s3c, sig["s3"], cycles):
+        assert (c.frame, c.back, c.period_f) == (ref.frame, ref.back, ref.period_f)
+        assert c.start == pytest.approx(x["t"], abs=1e-12)
+        assert np.array_equal(c.pattern, x["p"])
 
 
-def test_mutant_s3_patterns_at_the_first_row_fails():
-    rows = held_rows(1)
-    t = rows["t_ms"] / 1000.0
-    tw = float(t[np.searchsorted(t, 1.0)])
-    i = int(np.searchsorted(t, tw))
-    assert abs(tw - rows["phase"][i] * BEAT_S - 1.0) > 0.4      # a cycle early: what the first version did
+def test_mutant_s3_cycles_one_report_late_fails():
+    """S3's p placed on the next report (the cycle it is scored at, not the one it predicts) is a cycle late."""
+    sig = P.run_signals(*synthetic_outputs(beat_kicks(0.0, 20.0), lambda t: BEAT_F, dur=20.0))
+    _, cycles, _, _, _ = synthetic_outputs(beat_kicks(0.0, 20.0), lambda t: BEAT_F, dur=20.0)
+    late = [cycles[x["i"] + 1]._replace(pattern=x["p"]) for x in sig["s3"]]
+    assert all(abs(c.start - x["t"] - BEAT_S) < 0.02 for c, x in zip(late, sig["s3"]))
 
 
 def test_reopen_reads_the_last_two_ended_cycles():
