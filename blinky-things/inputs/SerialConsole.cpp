@@ -2120,6 +2120,17 @@ void SerialConsole::streamTick() {
                     line.print(F(",\"kpd\":"));
                     if (!ke.hasLast()) line.print(F("null"));
                     else line.printFloat(ke.lastPDb(), 2);
+                    // The snare score (SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D; reported only): the last
+                    // decided candidate's p ("snp", null until one is scored), the snare events ("sne", p >= tau) and
+                    // the candidates decided ("snc") since boot. The score reads sound, not role.
+                    const SnareScore& sn = rs.snare();
+                    line.print(F(",\"snp\":"));
+                    if (!sn.hasP()) line.print(F("null"));
+                    else line.printFloat(sn.p(), 3);
+                    line.print(F(",\"sne\":"));
+                    line.print(sn.events());
+                    line.print(F(",\"snc\":"));
+                    line.print(sn.decided());
                 }
                 line.print(F(",\"sl\":{\"id\":"));
                 line.print(audioCtrl_->getActiveSlotId());
