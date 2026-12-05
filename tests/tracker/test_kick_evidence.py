@@ -4,8 +4,8 @@ levels, and the must-fail mutants (plan 3.3), each running the real reference wi
 Expected values are derived here from the inputs, not read from the reference. The decision takes integer Q8 levels,
 so most cases build those directly: a margin is a difference of the levels written in the case, the harmonic estimate
 is the 5th smallest of the 9 frames written, and P is the 5th largest of the 8 margins. The end-to-end cases (push)
-use magnitudes that are powers of two, whose Q8 levels follow from k * 6.0206 * 256 (q8_pow2 below, computed here
-in float32 as the plan defines it).
+use magnitudes that are powers of two, whose Q8 levels are k * 20 log10(2) * 256, rounded (q8_pow2 below): the
+table log2 is exact at powers of two.
 """
 
 from __future__ import annotations
@@ -26,9 +26,8 @@ LOUD = 0                        # the loudest band (band 0) at 0 dB
 
 
 def q8_pow2(k: int) -> int:
-    """The Q8 level of a magnitude 2^k: lroundf(float32(float32(k) * 6.0206) * 256)."""
-    v = float(F(F(F(k) * F(6.0206)) * F(256.0)))
-    return int(math.floor(abs(v) + 0.5)) * (1 if v >= 0 else -1)
+    """The Q8 level of a magnitude 2^k: 256 * 20 log10(2^k), rounded (none of the k used here sits near a half)."""
+    return round(k * 20 * math.log10(2) * 256)
 
 
 def window(upper=None, loud=None):
@@ -225,8 +224,16 @@ def check_band_means():
 
 
 def check_q8_db():
-    return (R.q8_db(1.0), R.q8_db(2.0), R.q8_db(0.5), R.q8_db(0.0), R.q8_db(2.0 ** 25)) == \
-        (0, q8_pow2(1), q8_pow2(-1), -127 * 256, 127 * 256)
+    return (R.q8_db(1.0), R.q8_db(2.0), R.q8_db(0.5), R.q8_db(0.0), R.q8_db(-1.0), R.q8_db(2.0 ** 25),
+            R.q8_db(1e-40)) == (0, q8_pow2(1), q8_pow2(-1), -127 * 256, -127 * 256, 127 * 256, -127 * 256)
+
+
+def check_q8_db_accuracy():
+    """The table log2 is within 1 Q8 step (1/256 dB) of 256 * 20 log10(m) over 12 decades (its error is about a
+    quarter of a step, plus the rounding)."""
+    m = np.float32(10.0) ** np.random.default_rng(3).uniform(-6, 6, 20000).astype(F)
+    err = [R.q8_db(x) - 256 * 20 * math.log10(float(x)) for x in m]
+    return max(abs(e) for e in err) <= 0.5 + 0.30
 
 
 def check_conf_average():

@@ -5,8 +5,8 @@ Median-filter harmonic/percussive separation (FitzGerald, DAFx 2010) applied to 
 bands above the kick band:
 
   per frame     the 11 bands' mean pre-compressor magnitude (band_means); for bands 3..10 (437 Hz-8 kHz) and for the
-                loudest of all 11, the level in Q8 dB: round(256 * 6.0206 * log2(max(m, 1e-12))), clamped to +-127 dB
-                (every step in float32, rounded half away from zero as lroundf)
+                loudest of all 11, the level in Q8 dB: 256 * 20 log10(m), clamped to +-127 dB, from an integer table
+                log2 (q8_db; exact on both sides)
   per event t   decided on the call K = 4 frames later, from the ring of the last 2K + 1 = 9 frames:
                   F    = max(loudest level over t-1..t+1) - 60 dB              (one floor per event)
                   u_b  = max(L_b, F)
@@ -17,13 +17,15 @@ bands above the kick band:
                          reference default), 1541 in Q8
                 an event with fewer than 9 frames in the ring is abstained (not scored)
 
-Every value after the levels is an integer, so the chip and this reference agree exactly once the levels do. Frames
+Everything is integer from the levels on, and the levels are integer too, so the chip and this reference agree
+exactly. Frames
 here are calls (one per spectral frame); the event's frame number is carried for reporting only.
 """
 
 from __future__ import annotations
 
 import math
+import struct
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -38,9 +40,11 @@ DELAY = K                         # the decision is made on the call DELAY frame
 PEAK = 1                          # the attack: the peak over t-1..t+1
 FLOOR_Q8 = 60 * 256               # the floor: 60 dB below the event's loudest band
 BETA_Q8 = 1541                    # 20 log10(2) = 6.0206 dB in Q8, truncated: P >= 1541 <=> P >= 6.0195 dB
-DB_PER_LOG2 = F(6.0206)
-MIN_MAG = F(1e-12)
-CLAMP_DB = F(127.0)
+CLAMP_Q8 = 127 * 256
+LOG2_SEG_BITS = 5
+# log2(1 + i/32) in Q16, rounded: the chip's table (KickEvidence::LOG2_TAB; test_kick_evidence checks they agree)
+LOG2_TAB = [round(math.log2(1 + i / 32) * 65536) for i in range(33)]
+DB_Q8_PER_LOG2_Q16_Q24 = round(20 * math.log10(2) * 256 * 256)   # 394566
 CONF_TAU = F(8.0 * 62.5)          # kcf: exponential average of the flag over decided events, 8 s (frames)
 
 
@@ -57,22 +61,21 @@ def band_means(mags) -> np.ndarray:
     return out
 
 
-def lroundf(x) -> int:
-    """C's lroundf on a float32 value: half away from zero."""
-    v = float(F(x))
-    return int(math.floor(abs(v) + 0.5)) * (1 if v >= 0 else -1)
-
-
 def q8_db(m) -> int:
-    """A magnitude's level in Q8 dB, every step in float32."""
-    m = F(m)
-    y = F(np.log2(m if m > MIN_MAG else MIN_MAG))
-    db = F(y * DB_PER_LOG2)
-    if db > CLAMP_DB:
-        db = CLAMP_DB
-    if db < -CLAMP_DB:
-        db = -CLAMP_DB
-    return lroundf(F(db * F(256.0)))
+    """A magnitude's level in Q8 dB, round half up, clamped to +-127 dB: log2 from the float32's exponent and a
+    33-knot table of the mantissa (linear interpolation, error under 0.0011 dB), all in integers as on the chip.
+    Zero, negative and subnormal magnitudes read as -127 dB."""
+    bits = struct.unpack("<I", struct.pack("<f", float(F(m))))[0]
+    ex = (bits >> 23) & 0xFF
+    if bits >> 31 or ex == 0:
+        return -CLAMP_Q8
+    f = bits & 0x7FFFFF
+    sh = 23 - LOG2_SEG_BITS
+    idx, r = f >> sh, f & ((1 << sh) - 1)
+    t0 = LOG2_TAB[idx]
+    log2q16 = (ex - 127) * 65536 + t0 + (((LOG2_TAB[idx + 1] - t0) * r) >> sh)
+    q = (log2q16 * DB_Q8_PER_LOG2_Q16_Q24 + (1 << 23)) >> 24
+    return max(-CLAMP_Q8, min(CLAMP_Q8, q))
 
 
 def frame_levels(bands) -> tuple[list[int], int]:
