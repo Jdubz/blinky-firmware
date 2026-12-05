@@ -24,6 +24,9 @@
 
 #if BLINKY_SERIAL_OUT
 
+#include "UsbLinkGate.h"
+#include "../core/rt/Tasks.h"  // platform::TaskHal::Spinlock (the gate's lock)
+
 /**
  * SerialOut - USB serial output that never blocks the render loop
  * (blinky-firmware#23).
@@ -52,8 +55,17 @@
  *     the loop until the watchdog resets the chip (#120). Past that, output
  *     is dropped and counted (stallDroppedBytes()) until the ring drains, and
  *     a [FALLBACK] line then says how much was lost;
- *   - with no host attached (DTR low) output is discarded, as before
- *     (Adafruit_USBD_CDC::write() returns 0 then).
+ *   - with no host attached output is discarded without waiting (as
+ *     Adafruit_USBD_CDC::write() does with DTR low), and once a host has been
+ *     seen it is counted: droppedBytes() / droppedLines() (`json info`
+ *     serialDropped, serialDroppedLines), with disconnects() (serialDisconnects).
+ *     "No host" goes through UsbLinkGate: DTR on the nRF52840 is final at once;
+ *     the ESP32-S3's HWCDC::isConnected() reads false for milliseconds at a time
+ *     while the host reads (an ESP-IDF v5.5 bug, UsbLinkGate.h), so there a "no
+ *     host" reading must last UsbLinkGate's 250 ms, with nothing leaving HWCDC's
+ *     ring, before output is discarded; until then it is kept (the drain holds
+ *     it, writers never wait on it), and the readings absorbed are counted
+ *     (flaps(), serialFlaps).
  *
  * begin() runs right after Serial.begin(), first thing in setup(), so setup()'s lines go
  * through the ring too (a direct write before it goes straight to Serial). Boot code writes
@@ -66,7 +78,7 @@
  * host isn't reading; the drain task writes only what availableForWrite() says
  * fits, so it doesn't wait either. "Host attached" is HWCDC::isConnected().
  * Nothing here calls HWCDC::flush() at run time: from a task it races HWCDC's ISR
- * for the FIFO and drops bytes (drain(), SerialOut.cpp).
+ * for the FIFO and drops bytes (drainOnce(), SerialOut.cpp).
  */
 class SerialOut : public Print {
 public:
@@ -94,6 +106,13 @@ public:
     // without counting as a stall.
     uint32_t waits() const { return waits_; }
     uint32_t waitMaxMs() const { return waitMaxMs_; }
+    // Output discarded because the host had gone (after one had been seen since boot), and
+    // the line ends ('\n') in it; the gate's absorbed false "no host" readings and its
+    // disconnects (UsbLinkGate.h).
+    uint32_t droppedBytes() const { return droppedBytes_; }
+    uint32_t droppedLines() const { return droppedLines_; }
+    uint32_t flaps() const { return gate_.flaps(); }
+    uint32_t disconnects() const { return gate_.disconnects(); }
 
     // Longest a write waits for a host that has stopped reading (HWCDC::write()'s own
     // backpressure deadline is 20 x 100 ms). Far under the 15 s watchdogs.
@@ -109,10 +128,23 @@ public:
     // TinyUSB's tx-complete callback lands here (usbd task).
     void onTxComplete();
 
+#ifdef BLINKY_PLATFORM_ESP32S3
+    using LinkGate = UsbLinkGate<250>;  // HWCDC::isConnected() flaps (UsbLinkGate.h)
+#else
+    using LinkGate = UsbLinkGate<0>;    // DTR is exact: "no host" is final at once, as before
+#endif
+    using Link = LinkGate::State;
+    // A host is there, or may be (a reading the gate hasn't confirmed): output is kept.
+    static bool linkHeld(Link l) { return l == Link::Up || l == Link::Suspect; }
+
 private:
+    friend struct SerialOutTest;  // tests/unit/test_serial_out.cpp
     SerialOut() = default;
     static void drainMain(void* self);
-    void drain();
+    void drainOnce();  // one pass of the drain task's loop
+    Link observeLink();             // a writer's reading of the host flag
+    Link watchLink(int hwcdcFree);  // the drain's, with HWCDC's free room now
+    void countDropped(const uint8_t* data, size_t size);
     size_t used() const { return head_ - tail_; }  // free-running indices
     void appendLocked(const uint8_t* data, size_t size);
 
@@ -132,5 +164,11 @@ private:
     uint32_t stalls_ = 0;
     uint32_t stallDropped_ = 0;     // bytes dropped while stalled, since boot
     uint32_t stallReported_ = 0;    // of those, already reported in a [FALLBACK] line
+    // The host flag, debounced; under gateLock_ (writers on both cores and the drain task).
+    LinkGate gate_;
+    platform::TaskHal::Spinlock gateLock_;
+    int hwFreeAfterWrite_ = 0;      // drain only: HWCDC's free room left by its last write
+    uint32_t droppedBytes_ = 0;     // atomic adds (writers and the drain)
+    uint32_t droppedLines_ = 0;
 };
 #endif  // BLINKY_SERIAL_OUT

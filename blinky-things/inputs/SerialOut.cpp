@@ -13,7 +13,8 @@
 static inline bool hostAttached() { return tud_cdc_connected(); }
 static inline bool inIsr() { return __get_IPSR() != 0; }
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-// The host is reading the USB Serial/JTAG port (SOF seen and data taken).
+// The host is reading the USB Serial/JTAG port (SOF seen and data taken). Raw: it reads false
+// for milliseconds at a time while the host reads (UsbLinkGate.h); SerialOut acts on the gate.
 static inline bool hostAttached() { return HWCDC::isConnected(); }
 static inline bool inIsr() { return xPortInIsrContext(); }
 #else
@@ -54,8 +55,14 @@ size_t SerialOut::write(const uint8_t* data, size_t size) {
         return Serial.write(data, size);
     }
     if (size == 0) return 0;
-    // No host (DTR low): discarded, as Adafruit_USBD_CDC::write() does.
-    if (!hostAttached()) return 0;
+    const Link link = observeLink();
+    // No host: discarded, as Adafruit_USBD_CDC::write() does with DTR low; counted once a host
+    // has been seen (before that there was no one to lose it).
+    if (link == Link::Never) return 0;
+    if (link == Link::Gone) {
+        countDropped(data, size);
+        return 0;
+    }
     auto m = static_cast<SemaphoreHandle_t>(mutex_);
     // The whole call under the mutex, waits included, so one write's bytes
     // stay together however full the ring is.
@@ -72,6 +79,22 @@ size_t SerialOut::write(const uint8_t* data, size_t size) {
         stallReported_ = stallDropped_;
         if (n > 0) appendLocked(reinterpret_cast<const uint8_t*>(note), static_cast<size_t>(n));
     }
+    if (link == Link::Suspect) {
+        // The flag says "no host", but not for long: most likely a false reading (ESP32-S3,
+        // UsbLinkGate.h). Keep the bytes (the drain holds them until the flag is back), but never
+        // wait for room on this suspicion: a write that doesn't fit is dropped whole, and counted.
+        size_t done = 0;
+        if (RING_SIZE - used() >= size) {
+            appendLocked(data, size);
+            if (used() > highWater_) highWater_ = used();
+            done = size;
+        } else {
+            countDropped(data, size);
+        }
+        xSemaphoreGive(m);
+        xTaskNotifyGive(static_cast<TaskHandle_t>(drainTask_));
+        return done;
+    }
     size_t done = 0;
     uint32_t waitedFrom = 0;
     bool waited = false;
@@ -86,7 +109,11 @@ size_t SerialOut::write(const uint8_t* data, size_t size) {
             // dropped and counted, and so is every write that doesn't fit until the ring has
             // drained, so the loop loses at most STALL_MS once. Stream lines never get here
             // (roomForLine()).
-            if (!hostAttached()) break;  // host went away: discard the rest
+            if (observeLink() != Link::Up) {
+                // The host flag went down: don't wait on it (UsbLinkGate.h). Dropped, counted.
+                countDropped(data + done, size - done);
+                break;
+            }
             if (!waited) {
                 waited = true;
                 waitedFrom = millis();
@@ -124,6 +151,38 @@ size_t SerialOut::write(const uint8_t* data, size_t size) {
     return done;
 }
 
+SerialOut::Link SerialOut::observeLink() {
+    const bool raw = hostAttached();  // outside the lock: HWCDC takes its own
+    const uint32_t now = millis();
+    gateLock_.lock();
+    const Link l = gate_.observe(raw, now);
+    gateLock_.unlock();
+    return l;
+}
+
+SerialOut::Link SerialOut::watchLink(int hwcdcFree) {
+    const bool raw = hostAttached();
+    // HWCDC's ring has more room than the drain's last write left: its ISR handed bytes to the
+    // host since, so a host is there whatever the flag says.
+    const bool moved = hwcdcFree > hwFreeAfterWrite_;
+    hwFreeAfterWrite_ = hwcdcFree;
+    const uint32_t now = millis();
+    gateLock_.lock();
+    const Link l = gate_.watch(raw, moved, now);
+    gateLock_.unlock();
+    return l;
+}
+
+void SerialOut::countDropped(const uint8_t* data, size_t size) {
+    uint32_t lines = 0;
+    for (const uint8_t* p = data; (p = static_cast<const uint8_t*>(memchr(p, '\n', size - (p - data)))) != nullptr;
+         ++p) {
+        lines++;
+    }
+    __atomic_fetch_add(&droppedBytes_, static_cast<uint32_t>(size), __ATOMIC_RELAXED);
+    __atomic_fetch_add(&droppedLines_, lines, __ATOMIC_RELAXED);
+}
+
 void SerialOut::appendLocked(const uint8_t* data, size_t size) {
     // Under mutex_. Whatever fits now; the caller made room (the ring is at most half full).
     const size_t free = RING_SIZE - used();
@@ -150,15 +209,15 @@ void SerialOut::flush() {
         // Bounded: before a reset the reply should reach the FIFO, but a
         // host that stopped reading must not hold the reset forever.
         const uint32_t t0 = millis();
-        while (used() != 0 && hostAttached() && millis() - t0 < 200) {
+        while (used() != 0 && linkHeld(observeLink()) && millis() - t0 < 200) {
             xTaskNotifyGive(static_cast<TaskHandle_t>(drainTask_));
             vTaskDelay(1);
         }
 #ifdef BLINKY_PLATFORM_ESP32S3
-        // Not HWCDC::flush() (see drain()): wait, bounded, until HWCDC's TX ring is empty,
+        // Not HWCDC::flush() (see drainOnce()): wait, bounded, until HWCDC's TX ring is empty,
         // then a tick for the last packet (stash and FIFO, at most 128 bytes) to go out.
-        while (Serial.availableForWrite() < static_cast<int>(HWCDC_TX_BUFFER) && hostAttached() &&
-               millis() - t0 < 300) {
+        while (Serial.availableForWrite() < static_cast<int>(HWCDC_TX_BUFFER) &&
+               observeLink() == Link::Up && millis() - t0 < 300) {
             vTaskDelay(1);
         }
         vTaskDelay(2);
@@ -173,49 +232,62 @@ void SerialOut::onTxComplete() {
 }
 
 void SerialOut::drainMain(void* self) {
-    static_cast<SerialOut*>(self)->drain();
+    for (;;) static_cast<SerialOut*>(self)->drainOnce();
 }
 
-void SerialOut::drain() {
-    for (;;) {
-        if (used() == 0) {
-            ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-            continue;
-        }
-        if (!hostAttached()) {
-            tail_ = head_;  // host gone: discard, as the blocking write did
-        } else {
-            const int avail = Serial.availableForWrite();
-            if (avail <= 0) {
-                // FIFO full: tud_cdc_tx_complete_cb wakes us (nRF52840); the
-                // timeout is only a backstop (and the ESP32-S3's wake-up).
-                ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
-                continue;
-            }
-            const uint32_t at = tail_ % RING_SIZE;
-            size_t n = used();
-            if (n > RING_SIZE - at) n = RING_SIZE - at;
-            if (n > static_cast<size_t>(avail)) n = static_cast<size_t>(avail);
-            const size_t w = Serial.write(&ring_[at], n);  // fits: no spin
-            tail_ = tail_ + w;
-#ifdef BLINKY_PLATFORM_NRF52840
-            // TinyUSB holds a short tail in its FIFO until a flush.
-            if (used() == 0) Serial.flush();
-#endif
-            // ESP32-S3: no HWCDC::flush(). HWCDC's ISR already sends every packet it puts in
-            // the FIFO (it sets WR_DONE after each write, and sends the zero-length packet when
-            // the ring runs dry), and HWCDC::write() arms that ISR after each chunk, so a flush
-            // adds nothing to delivery. What it does add (arduino-esp32 3.3.12, HWCDC.cpp):
-            //   - it sets WR_DONE from this task. The ISR runs on the loop's core (Serial.begin()
-            //     there allocates it) and this task is unpinned, so that write can land between
-            //     the ISR's "FIFO free" check and its write of a byte. The FIFO is then busy and
-            //     drops the byte, but usb_serial_jtag_ll_write_txfifo() has already counted it:
-            //     exactly one byte lost (`heapsed`, `rm`, `connecte`);
-            //   - it waits up to 100 ms holding HWCDC's TX lock, and when the ring doesn't move
-            //     for that long it marks the port disconnected and discards the ring.
-        }
-        if (waiting_) xSemaphoreGive(static_cast<SemaphoreHandle_t>(space_));
+void SerialOut::drainOnce() {
+    if (used() == 0) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        return;
     }
+    const int avail = Serial.availableForWrite();
+    const Link link = watchLink(avail);
+    if (link == Link::Never || link == Link::Gone) {
+        // Host gone: discard, as the blocking write did; counted once a host had been seen.
+        const uint32_t h = head_;
+        if (link == Link::Gone) {
+            const uint32_t at = tail_ % RING_SIZE;
+            const size_t n = h - tail_;
+            const size_t first = (n < RING_SIZE - at) ? n : RING_SIZE - at;
+            countDropped(&ring_[at], first);
+            countDropped(&ring_[0], n - first);
+        }
+        tail_ = h;
+    } else if (link == Link::Suspect || avail <= 0) {
+        // Suspect (ESP32-S3): a "no host" reading the gate hasn't confirmed, most likely false
+        // (UsbLinkGate.h). Hold the output until the flag comes back or the gate gives up; don't
+        // hand it to HWCDC meanwhile: with the flag down HWCDC::write() takes its not-connected
+        // path, which sets WR_DONE from this task (the race below). Bytes HWCDC already holds
+        // still go out, and their leaving its ring tells the gate the host is there.
+        // FIFO full: tud_cdc_tx_complete_cb wakes us (nRF52840); the timeout is only a
+        // backstop (and the ESP32-S3's wake-up).
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
+        return;
+    } else {
+        const uint32_t at = tail_ % RING_SIZE;
+        size_t n = used();
+        if (n > RING_SIZE - at) n = RING_SIZE - at;
+        if (n > static_cast<size_t>(avail)) n = static_cast<size_t>(avail);
+        const size_t w = Serial.write(&ring_[at], n);  // fits: no spin
+        tail_ = tail_ + w;
+        hwFreeAfterWrite_ = avail - static_cast<int>(w);
+#ifdef BLINKY_PLATFORM_NRF52840
+        // TinyUSB holds a short tail in its FIFO until a flush.
+        if (used() == 0) Serial.flush();
+#endif
+        // ESP32-S3: no HWCDC::flush(). HWCDC's ISR already sends every packet it puts in
+        // the FIFO (it sets WR_DONE after each write, and sends the zero-length packet when
+        // the ring runs dry), and HWCDC::write() arms that ISR after each chunk, so a flush
+        // adds nothing to delivery. What it does add (arduino-esp32 3.3.12, HWCDC.cpp):
+        //   - it sets WR_DONE from this task. The ISR runs on the loop's core (Serial.begin()
+        //     there allocates it) and this task is unpinned, so that write can land between
+        //     the ISR's "FIFO free" check and its write of a byte. The FIFO is then busy and
+        //     drops the byte, but usb_serial_jtag_ll_write_txfifo() has already counted it:
+        //     exactly one byte lost (`heapsed`, `rm`, `connecte`);
+        //   - it waits up to 100 ms holding HWCDC's TX lock, and when the ring doesn't move
+        //     for that long it marks the port disconnected and discards the ring.
+    }
+    if (waiting_) xSemaphoreGive(static_cast<SemaphoreHandle_t>(space_));
 }
 
 #ifdef BLINKY_PLATFORM_NRF52840
