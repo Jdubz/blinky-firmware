@@ -130,7 +130,7 @@ def test_oracle_pulses_land_in_the_frames_oracle_frames_names(a1):
 
 def test_oracle_without_the_latency_term_moves_the_offset_by_the_delay(a1):
     """Plan 4.1 mutation: an oracle built without the kick -> bass-flux delay puts every pulse `delay` early, and
-    T3's offset search must report it (within a frame)."""
+    T3's offset search (the cross-check, confidence_study.offset_check) must report it (within a frame)."""
     tmp, pcm, truth, (rows, _, frames, _) = a1
     det, _ = C.edges(rows)
     k = np.asarray(truth.kicks)
@@ -141,7 +141,8 @@ def test_oracle_without_the_latency_term_moves_the_offset_by_the_delay(a1):
         of = tmp / f"olat_{name}.txt"
         np.savetxt(of, D.oracle_times(k, d), fmt="%.6f")
         r, p, _, _ = run(tmp, pcm, f"olat_{name}", [f"--rhythm-oracle={of}", "--rhythm-oracle-sources=012"])
-        (_, offs[name], _), _ = scored(r, p, truth, extra_lag=lag)
+        (_, chk, _), _ = scored(r, p, truth, extra_lag=lag)
+        offs[name] = chk.search_s
     # A1's delay is under a frame (13.6 ms), so the pulses move by 0 or 1 frame each; the tracker's phase follows
     # their mean. Half the delay as tolerance, so an oracle that moved nothing would fail.
     assert delay > 0.008, delay
@@ -159,15 +160,17 @@ def test_oracle_shift_moves_the_T3_offset(a1):
         of = tmp / f"os{shift}.txt"
         np.savetxt(of, D.oracle_times(k + shift, delay), fmt="%.6f")
         r, p, _, _ = run(tmp, pcm, f"os{shift}", [f"--rhythm-oracle={of}", "--rhythm-oracle-sources=012"])
-        (_, off, _), _ = scored(r, p, truth, extra_lag=lag)
-        offs.append(off)
+        (_, chk, _), _ = scored(r, p, truth, extra_lag=lag)
+        offs.append(chk.search_s)
     assert offs[1] - offs[0] == pytest.approx(0.040, abs=0.010)
 
 
 def test_offset_decomposition_on_a1(a1):
-    """D3's arithmetic: T3 offset (output phase) ~= kick->bass-flux delay - detection lag, within a frame."""
+    """D3's arithmetic: the T3 offset search's answer (the cross-check) ~= kick->bass-flux delay - detection lag,
+    within a frame."""
     _, _, truth, (rows, cycles, frames, _) = a1
-    (_, off, _), lag = scored(rows, cycles, truth)
+    (_, chk, _), lag = scored(rows, cycles, truth)
+    off = chk.search_s
     delay = D.bassflux_delay(frames, np.asarray(truth.kicks))  # audio clock, shared by harness and truth
     assert off == pytest.approx(delay - lag, abs=0.016), f"offset {off:.4f} delay {delay:.4f} lag {lag:.4f}"
 
@@ -275,7 +278,8 @@ def test_tracker_cycles_are_on_the_audio_clock(a1):
 
 
 def test_a7_offset_moves_by_the_displacement(tmp_path_factory):
-    """Plan 4.3 L2 on A7: kicks move 40 ms late for 16 bars. Against the undisplaced grid, T3's offset moves by 40 ms
+    """Plan 4.3 L2 on A7: kicks move 40 ms late for 16 bars. Against the undisplaced grid, T3's offset (the search's
+    answer, the cross-check D3 reads) moves by 40 ms
     once the tracker has followed them (the last 18 s of the displaced section; it hunts for several seconds first,
     phase 2 section 9); against the kicks themselves it stays put. (Until 2026-12-06 this ran with the output and the
     internal phase in turn; T3's cycles no longer read the rows' phase.)"""
@@ -291,7 +295,7 @@ def test_a7_offset_moves_by_the_displacement(tmp_path_factory):
 
     def offset(lo, hi, ref):
         sub = [c for c in cycles if lo <= c.start < hi]
-        return C.score_windows(rows, sub, ref, np.zeros(0), det - lag, lag, truth.beat_s, end)[1]
+        return C.score_windows(rows, sub, ref, np.zeros(0), det - lag, lag, truth.beat_s, end)[1].search_s   # D3's
 
     before_g, during_g = offset(12.0, t0 - 1.0, grid), offset(t1 - 18.0, t1, grid)
     before_k, during_k = offset(12.0, t0 - 1.0, k), offset(t1 - 18.0, t1, k)

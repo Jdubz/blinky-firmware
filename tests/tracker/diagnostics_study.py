@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Coupled-rhythm plan phase 1b diagnostics, on the owner's complete reviews (docs/COUPLED_RHYTHM_PLAN_2026_12.md):
 
-  --mode offset   D3  where the constant T3 offset comes from: T3's offset at the tracker's cycles (each start
+  --mode offset   D3  where the constant T3 offset comes from: the offset search's answer at the tracker's cycles
+                      (T3 itself is scored at the known lag since 2026-12-05; the search is its cross-check,
+                      confidence_study.offset_check, and D3 explains what it finds) (each start
                       where the internal phase crossed 0, on the frame clock: confidence_study.tracker_cycles;
                       until 2026-12-06 rebuilt from the rows' output and internal phases at the pattern dump's
                       wraps); the delay from each human kick to the bass-flux peak the accent is folded from;
@@ -108,6 +110,12 @@ def summary(wins: list[dict]) -> dict:
     return out
 
 
+def search_offset(chk) -> float:
+    """The offset search's answer (s) from score_windows' T3 offset check: D3's measured offset (T3 is scored at the
+    known lag; the search is its cross-check). nan when the search had nothing to search."""
+    return float("nan") if chk.search_s is None else chk.search_s
+
+
 def mode_offset(stem, exe, fps, ffmpeg, tmpd) -> dict:
     from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the studies need it
     labels = labels_for(stem)
@@ -117,7 +125,8 @@ def mode_offset(stem, exe, fps, ffmpeg, tmpd) -> dict:
     # The tracker's cycles start where its internal phase crossed 0, on the frame clock: the rows' phase (output or
     # internal) no longer enters T3, so the output/internal split this mode reported until 2026-12-06 is gone (it
     # found them equal on every track; test_rhythm_harness checks the cycles against both on A1).
-    _, off, _ = C.score_windows(rows, cycles, kicks, snares, det, lag, g["beat_s"], end)
+    _, t3chk, _ = C.score_windows(rows, cycles, kicks, snares, det, lag, g["beat_s"], end, f"{stem} T3")
+    off = search_offset(t3chk)
     # The harness and the labels share the audio clock; `lag` is the onset detector's latency, which the scorer
     # removes from the predictions. So T3's offset = (predicted kick - kick) - lag, and if the accent sits on
     # the bass-flux peak, offset = delay - lag.
@@ -229,7 +238,9 @@ def mode_fractional(exe: str, fps: float, tmpd: Path, extra: tuple = ()) -> list
         near = [x for x in near if abs(x) < 0.1]
         lag = float(np.median(near)) if near else 0.0
         end = float(rows["t_ms"][-1] / 1000.0)
-        _, off, _ = C.score_windows(rows, C.tracker_cycles(st), k, np.zeros(0), det - lag, lag, truth.beat_s, end)
+        _, t3chk, _ = C.score_windows(rows, C.tracker_cycles(st), k, np.zeros(0), det - lag, lag, truth.beat_s, end,
+                                      f"{bpm} BPM T3")
+        off = search_offset(t3chk)
         delay = bassflux_delay(frames, k)
         late = acf[(acf["new_valid"] == 1) & (acf["apply_frame"] / 62.5 > 20.0)]
         dlt = float(np.median(late["new_period_f"] - late["new_period"])) if len(late) else float("nan")
@@ -330,8 +341,8 @@ def mode_fold(stem, exe, fps, ffmpeg, tmpd) -> dict:
         rows, cycles, frames = load(stem, exe, fps, ffmpeg, tmpd, extra, name)
         end, det, lag, kicks, snares, chk = aligned(rows, labels, f"{stem} onsets ({name})")
         g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-        wins, off, _ = C.score_windows(rows, cycles, kicks, snares, det, lag, g["beat_s"], end)
-        wins0, _, _ = C.score_windows(rows, cycles, kicks, snares, det, lag, g["beat_s"], end, search_offset=False)
+        wins, t3chk, _ = C.score_windows(rows, cycles, kicks, snares, det, lag, g["beat_s"], end, f"{stem} T3 ({name})")
+        off = search_offset(t3chk)   # D3's offset: the search's, a cross-check of T3 (scored at the known lag)
         delay = bassflux_delay(frames, kicks)
         hits, _ = drum_hits(kicks, snares)
         if not len(det) or not len(hits):
@@ -343,16 +354,16 @@ def mode_fold(stem, exe, fps, ffmpeg, tmpd) -> dict:
         t = rows["t_ms"] / 1000.0
         starts = C.window_starts(t - lag, end - lag)
         cyc = cycle_predictions(cycles)
-        det_ = prediction_detail(cyc, kicks, lag, off, starts)
+        det_ = prediction_detail(cyc, kicks, lag, C.T3_OFFSET_S, starts)   # T3's own matching, at T3's offset
         beat_f = g["beat_s"] * C.FPS_SPECTRAL
         for w, wt in zip(det_["windows"], wins):
             rm = (t - lag >= w["t0"]) & (t - lag < w["t0"] + C.WIN_S)
             w["multiple"] = round(float(np.median(rows["period_f"][rm])) / beat_f, 3) if rm.any() else float("nan")
             w["T3"], w["T2"] = wt["T3"], wt["T2"]
-        out[name] = {**summary(wins), "T3_no_offset_search": summary(wins0)["T3"],
+        out[name] = {**summary(wins),
                      "residual_ms": round((off - (delay - lag)) * 1000, 1),
                      "drum_f": round(2 * p * r / (p + r), 3) if p + r else 0.0,
-                     "T3_offset_ms": round(off * 1000, 1), "T3_precision": round(det_["precision"], 3),
+                     "T3_offset_search_ms": round(off * 1000, 1), "T3_precision": round(det_["precision"], 3),
                      "T3_recall": round(det_["recall"], 3), "T3_pooled_f": round(det_["f"], 3),
                      "pred_per_cycle": round(det_["per_cycle"]["mean"], 3),
                      "pred_per_cycle_share": [round(x, 3) for x in det_["per_cycle"]["share"]],
@@ -370,7 +381,7 @@ def report(mode: str, rows: list[dict]) -> str:
     if mode == "offset":
         lines = ["## D3: where the T3 offset comes from", "",
                  "| track | detection lag ms (known) | the search's lag ms | kick -> bass-flux peak ms | expected ms | "
-                 "T3 offset | residual ms | phase 0 after the kick ms |", "|---|---|---|---|---|---|---|---|"]
+                 "T3 offset search (cross-check) | residual ms | phase 0 after the kick ms |", "|---|---|---|---|---|---|---|---|"]
         for r in rows:
             amb = " (ambiguous)" if r["lag_search_ambiguous"] else ""
             lines.append(f"| {r['track']} | {r['lag_ms']} | {r['lag_search_ms']}{amb} | {r['bassflux_delay_ms']} | {r['expected_ms']} | "
@@ -388,27 +399,27 @@ def report(mode: str, rows: list[dict]) -> str:
             lines.append(f"| **mean {v}** | {m['T1']:.3f} / {m['T2']:.3f} / {m['T3']:.3f} | | | |")
     elif mode == "fold":
         lines = ["## 4g: accent and pattern folded at the fractional period vs the integer period", "",
-                 "| track | T1 int / frac | T2 int / frac | T3 int / frac | T3 (no offset search) int / frac | "
-                 "D3 residual ms int / frac | drum F int / frac |", "|---|---|---|---|---|---|---|"]
+                 "| track | T1 int / frac | T2 int / frac | T3 int / frac | "
+                 "D3 residual ms int / frac | drum F int / frac |", "|---|---|---|---|---|---|"]
         for r in rows:
             i, fr = r["integer"], r["fractional"]
             pair = lambda k: f"{f(i[k])} / {f(fr[k])}"  # noqa: E731
-            lines.append(f"| {r['track']} | {pair('T1')} | {pair('T2')} | {pair('T3')} | {pair('T3_no_offset_search')} | "
+            lines.append(f"| {r['track']} | {pair('T1')} | {pair('T2')} | {pair('T3')} | "
                          f"{pair('residual_ms')} | {pair('drum_f')} |")
-        for k in ("T1", "T2", "T3", "T3_no_offset_search", "drum_f"):
+        for k in ("T1", "T2", "T3", "drum_f"):
             a_, b_ = (np.nanmean([np.nan if r[v][k] is None else r[v][k] for r in rows]) for v in ("integer", "fractional"))
-            lines.append(f"| **mean {k}** | {a_:.3f} / {b_:.3f} | | | | | |")
+            lines.append(f"| **mean {k}** | {a_:.3f} / {b_:.3f} | | | | |")
         res = [(abs(r["integer"]["residual_ms"]), abs(r["fractional"]["residual_ms"])) for r in rows]
         lines += ["", f"Median |D3 residual|: integer {np.median([x for x, _ in res]):.1f} ms, fractional "
                   f"{np.median([y for _, y in res]):.1f} ms."]
         lines += ["", "### Which kicks each fold predicts (T3's matching taken apart)", "",
                   "| track | T3 precision int / frac | T3 recall int / frac | predicted per cycle int / frac | "
-                  "cycles with 0/1/2/3/4+ int | frac | T3 offset ms int / frac |", "|---|---|---|---|---|---|---|"]
+                  "cycles with 0/1/2/3/4+ int | frac | offset search ms int / frac |", "|---|---|---|---|---|---|---|"]
         for r in rows:
             i, fr = r["integer"], r["fractional"]
             pair = lambda k: f"{f(i[k])} / {f(fr[k])}"  # noqa: E731
             lines.append(f"| {r['track']} | {pair('T3_precision')} | {pair('T3_recall')} | {pair('pred_per_cycle')} | "
-                         f"{i['pred_per_cycle_share']} | {fr['pred_per_cycle_share']} | {pair('T3_offset_ms')} |")
+                         f"{i['pred_per_cycle_share']} | {fr['pred_per_cycle_share']} | {pair('T3_offset_search_ms')} |")
         lines += ["", f"Predicted kicks by cycle position ({POS_BINS} bins, accent at 0): predicted / matched", ""]
         for r in rows:
             for v in ("integer", "fractional"):
