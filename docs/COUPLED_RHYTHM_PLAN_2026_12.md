@@ -2648,12 +2648,12 @@ Study `kick_evidence` (tracker-study run **47581375439**, branch `feat/kick-evid
 
 The table's choice: 0.438 / 0.425 / 0.528. The fixed bar (an oracle): 0.430 / 0.385 / 0.542. techno-machine-drum's AUROC is in brackets: it has 7 B events, under the 10 the rule needs.
 
-**T3s** (the human snares, unchanged by construction) reproduce the cycle choice's study at the known lag: 1× 0.205, chosen 0.408 on the mean.
+**T3s** (the human snares, unchanged by construction) are, at the known lag: 1× 0.202, chosen 0.408 on the mean (the cycle choice's study gave 0.205 and 0.414 before #310's known-lag scoring).
 
 **What it says:**
 - **The score is kick evidence on most tracks.** P ranks K above B on 13 of the 14 tracks with both classes (rule met). The exception is amapiano (0.47), whose log drum is a percussive bass, the limit §4.25 named.
   - Precision rises on every track but amapiano: trance-infected 0.32 → 0.61, dnb-liquid 0.38 → 0.75, techno-minimal-01 0.27 → 0.45, dubstep 0.62 → 0.98, trance-party 0.65 → 0.90.
-- **It loses many real kicks.** Recall falls from a mean of 0.89 to 0.61. Real kicks whose attack doesn't lift five of the eight bands above 437 Hz are rejected: trap's 808s (0.68 → 0.30, as §4.25 expected), dubstep (0.65 → 0.28), techno-deep (1.00 → 0.53), techno-dub (0.80 → 0.41).
+- **It loses many real kicks.** Recall falls from a mean of 0.86 to 0.61. Real kicks whose attack doesn't lift five of the eight bands above 437 Hz are rejected: trap's 808s (0.68 → 0.30, as §4.25 expected), dubstep (0.65 → 0.28), techno-deep (1.00 → 0.53), techno-dub (0.80 → 0.41).
 - **The bar is not met.** Confirmed against all, chosen at h = 1: **+0.004 on the mean.**
   - Up on 3 tracks: trance-infected **+0.379**, techno-minimal-01 **+0.234**, trance-party **+0.140**.
   - Down by more than 0.02 on 6: trap −0.186, techno-minimal-emotion −0.170, techno-dub −0.165, techno-machine −0.086, dnb-energetic −0.042, amapiano −0.024.
