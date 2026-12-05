@@ -66,6 +66,31 @@ def harness_outputs(exe: str, pcm: Path, tmpd: Path, tag: str, fps: float = 60.0
     return rows, C.read_patterns(pd), frames, acf
 
 
+def tracker_reports(sig_path: Path) -> list[tuple[int, float, float, int]]:
+    """The tracker's cycles as it reported them to RhythmSignals (the harness's --signals-trace C calls: AudioTracker's
+    frame, back = phase x period, period), each with the number of decisions (D calls) before it, so S1's boundaries
+    and S3's cycle ends interleave with the decisions as on the chip. These are the tracker's inputs to RhythmSignals,
+    not its outputs."""
+    out, nd = [], 0
+    with open(sig_path) as fh:
+        for line in fh:
+            if line.startswith("D,"):
+                nd += 1
+            elif line.startswith("C,"):
+                v = line.split("|", 1)[0].split(",")
+                out.append((int(float(v[1])), float(v[2]), float(v[3]), nd))
+    return out
+
+
+def harness_run(exe: str, pcm: Path, tmpd: Path, tag: str, fps: float = 60.0, extra=()):
+    """harness_outputs plus the tracker's cycle reports (tracker_reports): what run_signals reads."""
+    st = tmpd / f"{tag}_sig.csv"
+    rows, pats, frames, acf = harness_outputs(exe, pcm, tmpd, tag, fps, (f"--signals-trace={st}", *extra))
+    reports = tracker_reports(st)
+    st.unlink()
+    return rows, pats, frames, acf, reports
+
+
 # --- events ----------------------------------------------------------------------------------------------
 
 
@@ -168,12 +193,15 @@ class SectionMemory:
     def __init__(self, ek: np.ndarray, t_half):
         self.ek, self.t_half, self.rep = ek, t_half, None
 
-    def step(self, cycle, L: float | None = None) -> dict:
+    def step(self, cycle, L: float | None = None, now: int | None = None) -> dict:
+        """One cycle. now: the frame the cycle ended at (the next cycle's report); only the kicks heard by then count,
+        as on the chip (None: every kick in the cycle's span)."""
         start, period_s, _, _, period_f = cycle
+        ek = self.ek if now is None else self.ek[frames_of(self.ek) <= now]
         if L is not None and not RR.same_family(period_f, L):
             # Off the lock S3 predicts nothing (an empty pattern), not its old bins stretched over this period.
             nb = REP.n_bins(period_s)
-            reset = self.rep is not None and self.rep.silence(REP.cycle_hits(self.ek, start, period_s, nb).any(),
+            reset = self.rep is not None and self.rep.silence(REP.cycle_hits(ek, start, period_s, nb).any(),
                                                               period_s) == "reset"
             return {"t": start, "period_f": period_f, "rep": float("nan"), "n": float("nan"),
                     "p": np.zeros(nb), "novelty": False, "reset": reset, "remap": "off-lock"}
@@ -185,7 +213,7 @@ class SectionMemory:
         else:
             how = "same"
         p_before = self.rep.p().copy()
-        o = self.rep.step(REP.cycle_hits(self.ek, start, period_s, self.rep.nb))
+        o = self.rep.step(REP.cycle_hits(ek, start, period_s, self.rep.nb))
         return {"t": start, "period_f": period_f, "rep": o["rep"], "n": o["n"], "p": p_before,
                 "novelty": o["novelty"], "reset": o["reset"], "remap": how}
 
@@ -196,7 +224,12 @@ def section_memory(cyc, ek, t_half, lock_of=None) -> list[dict]:
     return [sm.step(c, lock_of(c[0]) if lock_of is not None else None) for c in cyc]
 
 
-def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAULT_DELTA_H, t_half=S3_T_HALF) -> dict:
+def run_signals(rows, pats, frames, acf, reports, delta_k=DEFAULT_DELTA_K, delta_h=DEFAULT_DELTA_H,
+                t_half=S3_T_HALF) -> dict:
+    """Every reference signal on one harness run. reports: the tracker's cycles as it reported them (tracker_reports:
+    frame, back, period, decisions before), which S1's boundaries and S3 follow; the pattern dump's cycles (cycles_of,
+    the 60 fps rows' wraps) carry the fold's predictions for S5 and peakiness. Until 2026-12-05 S1 and S3 ran on the
+    pattern dump's wraps, which miss some of the tracker's cycles and add others (plan §10 item 7)."""
     ek = kick_events(frames, delta_k)
     eh = high_events(frames, delta_h)
     ek_f, eh_f = frames_of(ek), frames_of(eh)
@@ -218,30 +251,35 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         sync.update(d)
         s5.append((float(e), sync.s, sync.d_ms, d))
 
-    # S1 + S2 over the decisions; cycle boundaries are the tracker's wraps
-    sup = RR.Supervisor()
-    dec = []
-    wrap_t = starts
-    wi = 0
-    rep_end = np.array([c[0] + c[1] for c in cyc])     # a cycle's repPred is known once it has ended
+    # S1 + S2 over the decisions, S3 over the tracker's cycles, in the order the tracker made them (reports).
     # S3 follows S1's lock (plan 4.7) and S1's re-open reads that S3, as the chip does: run online, each cycle scored
-    # once it has ended, against the lock in force at its start (decisions before it, so no circularity in time).
-    sm, s3, dec_t = SectionMemory(ek, t_half), [], []
-    sw_t: list[float] = []     # the wraps where a pending switch was applied, and the lock from each
-    sw_L: list[float] = []
+    # when the next one is reported (it ends there), on the kicks heard by then, against its lock (cycle_lock_of).
+    sup = RR.Supervisor()
+    dec, s3, cyc_t = [], [], []
+    first_lock: list[int] = []          # the frame of the decision S1 first locked at
+    prev = None                         # the cycle the last report began: (start s, period s, period frames, lock)
+    ri = 0
 
-    def lock_at(t0):
-        return lock_in_force(t0, dec_t, dec, sw_t, sw_L, LOCK_RULE)
+    def report(k):
+        nonlocal prev
+        frame, back, period_f, _ = reports[k]
+        L_before = sup.L
+        sup.boundary()                  # a pending switch applies at the boundary
+        start_f = frame - back
+        lock = L_before if LOCK_RULE == "before" else cycle_lock_of(sup, first_lock[0] if first_lock else None, start_f)
+        if prev is not None:
+            x = sm.step((prev[0], prev[1], None, None, prev[2]), prev[3], now=frame)
+            x["L"], x["end"] = prev[3], frame / RR.FPS
+            s3.append(x)
+        prev = (start_f / RR.FPS, period_f / RR.FPS, period_f, lock)
+        cyc_t.append(start_f / RR.FPS)
 
-    for d in acf:
+    sm = SectionMemory(ek, t_half)
+    for i, d in enumerate(acf):
+        while ri < len(reports) and reports[ri][3] <= i:     # the cycles reported before this decision
+            report(ri)
+            ri += 1
         t = float(d["apply_frame"]) / RR.FPS
-        while wi < len(wrap_t) and wrap_t[wi] <= t:
-            if sup.boundary():
-                sw_t.append(float(wrap_t[wi]))
-                sw_L.append(sup.L)
-            wi += 1
-        while len(s3) < len(cyc) and rep_end[len(s3)] <= t:
-            s3.append(sm.step(cyc[len(s3)], lock_at(cyc[len(s3)][0])))
         g = float(d["new_period_f"]) if int(d["new_valid"]) == 1 else None
         votes = [float(d[f"src{s}_lag"]) if float(d[f"src{s}_r"]) > 0.05 else None for s in range(3)]
         # the event votes on integer frames, each over the newest EVENT_RING events, as the chip keeps them (plan 4.6)
@@ -249,10 +287,12 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         votes += [RR.ioi_period_frames(ek_f, fr), RR.ioi_period_frames(RR.merged_ring(ek_f, eh_f, fr), fr, None)]
         # the chip before 2026-12-03: no high-band events, so the merged vote was the kick vote
         votes_k = votes[:4] + [votes[3]]
-        recent = completed_reps(s3, rep_end, t)
+        recent = completed_reps(s3)
         events_now = evidence(ek_f, fr)
         reopen = events_now and len(recent) == REOPEN_CYCLES and max(recent) < 0.0
         L = sup.decide(t, g, reopen=reopen, evidence=events_now)
+        if sup.locked and not first_lock:
+            first_lock.append(fr)
         # S2 against the period in force: today's decision g (the lock L once S1 controls the period, 4c);
         # both are reported so the phase 3 port can match either. Like S1's decisions, agreement needs music: without
         # kick events in the last 2 s it is undefined (nan). On room noise the ACF sources still find "periodicity"
@@ -260,38 +300,33 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         agree = lambda period, v: RR.agreement(period, v) if events_now else float("nan")  # noqa: E731
         dec.append({"t": t, "g": g, "L": L, "locked": sup.locked, "agree": agree(g, votes), "agree_lock": agree(L, votes),
                     "agree_kick_only": agree(g, votes_k), "reopen": reopen, "events": events_now,
-                    "lock_support": sup.lock_support(), "votes": votes})
-        dec_t.append(t)
-    while len(s3) < len(cyc):                           # cycles ending after the last decision
-        s3.append(sm.step(cyc[len(s3)], lock_at(cyc[len(s3)][0])))
+                    "lock_support": sup.lock_support(), "votes": votes, "reports_before": ri})
+    while ri < len(reports):                                  # cycles reported after the last decision
+        report(ri)
+        ri += 1
     return {"ek": ek, "eh": eh, "cycles": cyc, "s3": s3, "s3_raw": s3_raw, "s5": s5, "dec": dec,
-            "switches": sup.switches, "switch_t": sw_t, "switch_L": sw_L}
+            "switches": sup.switches, "cycle_starts": cyc_t}
 
 
-def lock_in_force(t0: float, dec_t: list[float], dec: list[dict], sw_t: list[float], sw_L: list[float],
-                  rule: str = "locked") -> float | None:
-    """S1's lock in force at t0 (a cycle's start), which S3 follows (plan 4.5, 4.7): the later of the last decision at or
-    before t0 and the last switch applied at a cycle boundary at or before t0 (a switch applies at the boundary, so the
-    cycle starting there is the new lock's; at the same instant the decision, which comes after the boundary, wins).
-    None before S1's first lock: until then L follows g (plan 4.5), which is not a lock, so S3 follows nothing.
+def cycle_lock_of(sup, first_lock: int | None, start_f: float) -> float | None:
+    """The lock S3 follows for a cycle, at its report (plan 4.5, 4.7; RhythmSignals::onCycle): S1's lock after the
+    report's boundary (a switch applied there is in force for the cycle it starts). Its family is the one in force at
+    the cycle's start: after the first lock the family changes only at a boundary. None before S1's first lock (until
+    then L follows g, which is not a lock) and for a cycle that started before the decision S1 first locked at
+    (first_lock, its frame: a forward phase correction reports a cycle at a decision, after its start).
 
-    rule "before" is the reference until 2026-12-05 (reported): the last decision's L, locked or not, without the
-    switch applied at the boundary."""
-    i = int(np.searchsorted(np.asarray(dec_t), t0, side="right")) - 1
-    if rule == "before":
-        return dec[i]["L"] if i >= 0 else None
-    j = int(np.searchsorted(np.asarray(sw_t), t0, side="right")) - 1
-    if j >= 0 and (i < 0 or sw_t[j] > dec_t[i]):
-        return sw_L[j]
-    return dec[i]["L"] if i >= 0 and dec[i]["locked"] else None
+    LOCK_RULE "before" (run_signals) replays the reference until 2026-12-05: the lock as of the last decision, locked
+    or not, without the boundary's switch."""
+    if not sup.locked or first_lock is None or not first_lock <= start_f:
+        return None
+    return sup.L
 
 
-def completed_reps(s3: list[dict], rep_end: np.ndarray, t: float, n: int = REOPEN_CYCLES) -> list[float]:
-    """S3's repPred of the last n cycles that had ended by t (nan ones dropped): what S1's re-open may read at a
-    decision. A cycle is scored from its own hits, so one still running has no repPred yet. (Until 2026-12-04 the
-    cycles that had *started* by t were read: up to one cycle of look-ahead.) rep_end[i]: the end of s3[i]'s cycle."""
-    j = int(np.searchsorted(rep_end, t, side="right"))
-    return [x["rep"] for x in s3[max(0, j - n):j] if not np.isnan(x["rep"])]
+def completed_reps(s3: list[dict], n: int = REOPEN_CYCLES) -> list[float]:
+    """S3's repPred of the last n cycles that have ended (s3 holds only those: a cycle is scored when the next one is
+    reported), nan ones dropped: what S1's re-open may read at a decision. An unscored cycle among the last n leaves
+    fewer than n, so the re-open waits for two scored cycles in a row (RhythmSignals' recentReps_)."""
+    return [x["rep"] for x in s3[-n:] if not np.isnan(x["rep"])]
 
 
 def flips_per_min(periods: list[float | None], t: list[float]) -> float:
@@ -322,6 +357,7 @@ def window_means(wins: list[dict], sig: dict, lag: float, row_t: np.ndarray, t1_
     """Add each new signal's mean (and the supervised T1s) to the phase-1 windows, on their clock (audio - lag)."""
     dt = np.array([d["t"] for d in sig["dec"]]) - lag
     st = np.array([x["t"] for x in sig["s3"]]) - lag
+    ct = np.array([c[0] for c in sig["cycles"]]) - lag     # the pattern dump's cycles (the fold's patterns)
     et = np.array([x[0] for x in sig["s5"]]) - lag
     tl = row_t - lag
     def mean_in(times, vals, w0, w1):  # noqa: E306
@@ -339,7 +375,7 @@ def window_means(wins: list[dict], sig: dict, lag: float, row_t: np.ndarray, t1_
         w["dphase_ms"] = mean_in(et, [x[2] for x in sig["s5"]], w0, w1)
         w["rep_pred"] = mean_in(st, [x["rep"] for x in sig["s3"]], w0, w1)
         w["rep_n"] = mean_in(st, [x["n"] for x in sig["s3"]], w0, w1)
-        w["peakiness"] = mean_in(st, [RR.peakiness(c[3]) for c in sig["cycles"]], w0, w1)
+        w["peakiness"] = mean_in(ct, [RR.peakiness(c[3]) for c in sig["cycles"]], w0, w1)
         rm = (tl >= w0) & (tl < w1)
         w["T1_sup"] = float(t1_sup[rm].mean()) if rm.any() else float("nan")
 
@@ -353,7 +389,7 @@ def prepare(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
-    rows, pats, frames, acf = harness_outputs(exe, pcm, tmpd, stem, fps)
+    rows, pats, frames, acf, reports = harness_run(exe, pcm, tmpd, stem, fps)
     t = rows["t_ms"] / 1000.0
     end = float(t[-1])
     det, _ = C.edges(rows)
@@ -362,9 +398,24 @@ def prepare(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-    return {"stem": stem, "rows": rows, "pats": pats, "frames": frames, "acf": acf, "lag": lag, "lag_check": chk,
+    return {"stem": stem, "rows": rows, "pats": pats, "frames": frames, "acf": acf, "reports": reports, "lag": lag,
+            "lag_check": chk,
             "det": det - lag,
             "kicks": kicks, "snares": snares, "beat_s": g["beat_s"], "end": end}
+
+
+def s3_patterns(rows: np.ndarray, s3: list[dict]) -> list[tuple[float, float, np.ndarray]]:
+    """S3's bins as pattern-dump entries (t s, period frames, pattern), for score_windows: each at the first row at or
+    after its cycle's start, whose phase gives score_windows the start back (t - phase x period) within the output
+    phase's extrapolation. S3's cycles are the tracker's reports, not the pattern dump's wraps."""
+    t = rows["t_ms"] / 1000.0
+    out = []
+    for x in s3:
+        i = int(np.searchsorted(t, x["t"]))
+        if i >= len(t):
+            break
+        out.append((float(t[i]), float(x["period_f"]), x["p"]))
+    return out
 
 
 def fit_delta(tracks: list[dict], key: str = "k", curve: dict | None = None) -> dict[str, float]:
@@ -385,10 +436,9 @@ def fit_delta(tracks: list[dict], key: str = "k", curve: dict | None = None) -> 
 
 def study_track(tr: dict, delta_k: float, delta_h: float = DEFAULT_DELTA_H) -> dict:
     rows, pats = tr["rows"], tr["pats"]
-    sig = run_signals(rows, pats, tr["frames"], tr["acf"], delta_k=delta_k, delta_h=delta_h)
+    sig = run_signals(rows, pats, tr["frames"], tr["acf"], tr["reports"], delta_k=delta_k, delta_h=delta_h)
     wins, _, _ = C.score_windows(rows, pats, tr["kicks"], tr["snares"], tr["det"], tr["lag"], tr["beat_s"], tr["end"])
-    # score_windows reads each pattern's row-time wrap; feed the S3 bins at the same wrap times as the fold
-    s3_pats = [(tw, pf, x["p"]) for (tw, pf, _), x in zip(pats, sig["s3"])]
+    s3_pats = s3_patterns(rows, sig["s3"])
     wins_s3, _, _ = C.score_windows(rows, s3_pats, tr["kicks"], tr["snares"], tr["det"], tr["lag"], tr["beat_s"], tr["end"])
     row_t = rows["t_ms"] / 1000.0
     dec_t = np.array([d["t"] for d in sig["dec"]])
@@ -459,8 +509,8 @@ def synthetic_debug(exe: str, names: list[str], tmpd: Path) -> dict:
         pcm, truth = SY.scenario(name)
         p = tmpd / f"{name}.pcm"
         pcm.tofile(p)
-        rows, pats, frames, acf = harness_outputs(exe, p, tmpd, name)
-        sig = run_signals(rows, pats, frames, acf)
+        rows, pats, frames, acf, reports = harness_run(exe, p, tmpd, name)
+        sig = run_signals(rows, pats, frames, acf, reports)
         k = np.asarray(truth.kicks)
         ek = sig["ek"]
         missed = [round(float(x), 3) for x in k if not len(ek) or np.min(abs(ek - x - 0.015)) > EVENT_TOL]

@@ -43,12 +43,19 @@ def test_chip_decisions_known_answer():
     assert all(x["L"] == 30.0 for x in d)
 
 
-def test_study_decisions_counts_wraps_up_to_each_decision():
-    sig = {"cycles": [(1.6,), (2.08,), (2.56,), (3.04,), (3.52,)],
-           "dec": [{"t": t, "g": 30.0, "L": 30.0, "events": True, "reopen": False} for t in (0.96, 1.76, 2.56, 3.36)]}
+def test_study_decisions_counts_reports_since_the_previous_decision():
+    sig = {"dec": [{"t": t, "g": 30.0, "L": 30.0, "events": True, "reopen": False, "reports_before": n}
+                   for t, n in ((0.96, 0), (1.76, 1), (2.56, 3), (3.36, 4))]}
     d = X.study_decisions(sig)
     assert [x["frame"] for x in d] == [60, 110, 160, 210]
-    assert [x["bounds"] for x in d] == [0, 1, 2, 1]        # a wrap exactly at a decision counts before it
+    assert [x["bounds"] for x in d] == [0, 1, 2, 1]
+
+
+def test_reports_of_a_trace():
+    """reports_of: each C call's (frame, back, period) and the decisions before it, as phase2_study.tracker_reports."""
+    r = X.reports_of(trace_case())
+    assert [x[0] for x in r] == [100, 130, 160, 190, 220]
+    assert [x[3] for x in r] == [1, 2, 2, 3, 4]          # decisions at 60, 110, 160 (after the C at 160), 210
 
 
 def dec(frame, L=30.0, g=30.0, ev=True, ro=False, b=0):

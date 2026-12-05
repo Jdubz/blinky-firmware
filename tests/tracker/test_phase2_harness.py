@@ -40,8 +40,8 @@ def outputs(name, tmp_path_factory, extra=()):
         pcm, truth = ghost_hats() if name == "ghosts" else S.scenario(name)
         p = tmp / "in.pcm"
         pcm.tofile(p)
-        rows, pats, frames, acf = P.harness_outputs(EXE, p, tmp, "run", extra=extra)
-        _cache[key] = (truth, rows, pats, frames, acf, P.run_signals(rows, pats, frames, acf))
+        rows, pats, frames, acf, reports = P.harness_run(EXE, p, tmp, "run", extra=extra)
+        _cache[key] = (truth, rows, pats, frames, acf, P.run_signals(rows, pats, frames, acf, reports))
     return _cache[key]
 
 

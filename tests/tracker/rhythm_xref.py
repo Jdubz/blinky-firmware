@@ -563,15 +563,24 @@ def chip_decisions(run: Run) -> list[dict]:
 
 def study_decisions(sig: dict) -> list[dict]:
     """The same per decision from phase2_study.run_signals' result: its decision frame, g, evidence, re-open, the
-    tracker wraps (pattern-dump cycle starts) it applied as boundaries since the previous decision, and its lock."""
-    starts = [c[0] for c in sig["cycles"]]
-    out, wi = [], 0
+    tracker's cycle reports it applied as boundaries since the previous decision, and its lock."""
+    out, before = [], 0
     for d in sig["dec"]:
-        n = 0
-        while wi < len(starts) and starts[wi] <= d["t"]:
-            n, wi = n + 1, wi + 1
         out.append({"frame": int(round(d["t"] * FPS)), "g": d["g"], "evidence": bool(d["events"]),
-                    "reopen": bool(d["reopen"]), "bounds": n, "L": d["L"], "locked": None})
+                    "reopen": bool(d["reopen"]), "bounds": d["reports_before"] - before, "L": d["L"], "locked": None})
+        before = d["reports_before"]
+    return out
+
+
+def reports_of(run: Run) -> list[tuple[int, float, float, int]]:
+    """phase2_study.tracker_reports from a loaded trace: the C calls' inputs (frame, back, period) and the decisions
+    before each."""
+    out, nd = [], 0
+    for kind, ins, _ in run.trace:
+        if kind == "D":
+            nd += 1
+        elif kind == "C":
+            out.append((int(ins[0]), float(ins[1]), float(ins[2]), nd))
     return out
 
 
@@ -631,22 +640,21 @@ def compare_decisions(chip: list[dict], study: list[dict], context: int = 40) ->
     return out
 
 
-# The study's cycle boundaries are the tracker's wraps as the 60 fps rows see them (the pattern dump), so a boundary
-# within a frame of a decision can fall on the other side of it than the chip's C call, and a switch then applies one
-# decision later or earlier: a lock difference of one decision. Anything longer is a real divergence (2026-12-05:
-# reggaeton's study S1 held another lock for the whole track from 5 s).
+# The study's S1 reads the tracker's cycle reports in the chip's order (phase2_study.tracker_reports) and its own kick
+# events, which the frame dump's rounded bass flux can move by a frame (compare_events_study): a lock difference of one
+# decision is allowed for that. Anything longer is a real divergence (2026-12-05: reggaeton's study S1 held another lock
+# for the whole track from 5 s).
 STUDY_LOCK_SHIFT = 1
 
 
 def study_vs_chip(run: Run, sig: dict | None = None) -> dict:
     """phase2_study.run_signals (the study's S1, on the study's own inputs: its kick events from the frame dump, the
-    tracker's wraps from the pattern dump and the row phase, its own lock-following S3 for the re-open, the acf
-    trace's decisions) against the chip's S1 on the same harness run, decision by decision. replay_supervisor
+    tracker's cycle reports, its own lock-following S3 for the re-open, the acf trace's decisions) against the chip's S1 on the same harness run, decision by decision. replay_supervisor
     checks the chip against rhythm_ref.Supervisor on the chip's inputs; this checks that the study measured the same
     lock the chip holds."""
     if sig is None:
         rows = np.genfromtxt(run.rows_path, delimiter=",", names=True)
-        sig = P.run_signals(rows, run.pats, run.frames, run.acf)
+        sig = P.run_signals(rows, run.pats, run.frames, run.acf, reports_of(run))
     return compare_decisions(chip_decisions(run), study_decisions(sig))
 
 
