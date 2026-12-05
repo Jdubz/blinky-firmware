@@ -501,7 +501,7 @@ Stage A's 38 features plus 12 cheap ones from the frame dump: raw flux, 5–8 kH
   - plain raw + normalised;
   - the quantile, median+MAD, KI and prior-EM rules.
 - **Stage C (per-track prototypes) is not indicated.** The gap that remains on named tracks is the threshold, on tracks whose ranking is already 0.93–0.998: trance-goa, machine-drum, reggaeton and dub-groove. A timbre prototype does not move a threshold. The timbre gaps are dubstep, whose ceiling is coverage (the picker's misses, shared with kicks), trance-party and trance-infected-vibes. Stage C would have to beat stage B on those without losing elsewhere, and the literature predicts +1–3 points at best (§1.2).
-- **Recommended next step: stage D, reported only.** Port the score (94 weights, the anchored normalisation, the Otsu histogram) to both chips as stream and harness fields, behind §5's stage D gates: L3 parity on the reviews, L4 byte-identical outputs, L6 on both chips, heap and `frames_late` 0.
+- **Recommended next step: stage D, reported only** (approved by the owner 2026-12-05; design and test plan in §9). Port the score (94 weights, the anchored normalisation, the Otsu histogram) to both chips as stream and harness fields, behind §5's stage D gates: L3 parity on the reviews, L4 byte-identical outputs, L6 on both chips, heap and `frames_late` 0.
 - **An open question, research first:** a threshold that lands right on sparse-snare tracks. On the four tracks above every rule tried sits well below the oracle. Any fix must stay label-free and pattern-free.
 
 ### 8.8 The refit on 15 reviews (2026-12-05)
@@ -543,6 +543,196 @@ So the documented procedure gives global on 15 reviews, and that is what the fil
 - mean at the human top 0.69;
 - occupancy L1 1.32;
 - S3 `repPred` 0.493 and the 32-slot table 0.342, against 0.718 and 0.688 for the human snares.
+
+## 9. Stage D: the score on both chips, reported only. Design and test plan (2026-12-05)
+
+**Owner, 2026-12-05: stage D is approved.** Port the score to both chips as reported-only stream and harness fields, behind §5's gates. Then the coupled-rhythm plan's §7 item 6: the score gives the tracker snare evidence, and a snare section memory beside S3's kicks is scored by T3s. This section is the design and the full test plan, written before anything is built or measured (coupled-rhythm plan R9). No real-track number from stage D is reported until every layer below that applies passes, its mutants included.
+
+**Reported only (R1).** Nothing reads the score, its events or the memory: no LED, picker, period, phase, bias or pattern decision changes. Every pre-existing output is byte-identical with stage D on or off (L4). The same code runs on both chips. Only the weight table and the feature set differ, and the nRF52840's is trimmed by measured impact (D.6).
+
+### D.1 Sound, not role: how stage D handles the lone clap
+
+The 15-review refit (§8.8) scores a lone clap 0.66–0.85, and its τ of 0.15 fires on every lone clap in the kit. **The score reads sound, not role.** That is not a fault stage D can fix inside the score. Role is where a hit sits in the track's own pattern, and the score is timbre-only by construction: R3, `assert_timbre_only`, the leak test. A position input would be the loop R3 forbids: occupancy, then the score, then occupancy again. So stage D keeps the two apart:
+- **Sound: the raw score, reported for every candidate.** The stream reports `snp` (the score p of the last decided candidate) and the harness reports every candidate's p. The timbre event (p ≥ τ, the committed rule) is reported beside it as `sne` (a running count). Any other rule (Otsu, prior EM, a different τ) can be applied offline to the reported p without touching the chip. No rule's state is carried on the chip beyond the one threshold (D.3).
+- **Role: separate evidence, downstream, reported only.** The snare memory (D.7) learns from the timbre events only. Its reported verdict for each event says whether the event fell where the memory predicted a snare, in the held cycle's bins, before the event was learned. A pattern break is a verdict, never a deletion. Nothing the memory computes reaches the score, the threshold or the candidates.
+- **What role-from-recurrence can and can't do, stated now:** a clap that recurs in its own slot becomes a predicted slot whatever its musical role, so a recurring percussion clap off the snare's slot is "in pattern" too. T3s scores it as a false snare prediction, and the report shows it. **No beat-3 rule, and no rule about where a snare falls** (owner, §6: guidance, not to be codified). Occupancy is learned per track, at whatever cycle the tracker holds (R5).
+- **No pass marks** (owner, §6): every number is reported per track and as a mean, with the misses.
+
+### D.2 Candidates on the chip: an un-biased shadow of the main picker (R3)
+
+Stage A/B's candidates are the main SuperFlux picker's onsets with the pattern bias off (`--onset-pattern-bias=0`). On the chip the main picker runs with the bias on (default 0.3), and RhythmSignals' presence picker covers less (mean coverage 0.740 against 0.888, §7.2). So:
+- **A shadow decision inside `AudioTracker::pickOnset`.** The ODF history doesn't depend on the bias (`odfHistory_` takes every step's ODF). Only the threshold and the gap counter do. The shadow tests the same step at `mean + delta` (no `patternBias`) with its own gap counter, and its strength is the same `act`. State: one `uint32_t` gap counter and one float. With the bias at 0, or below the 0.3 confidence gate, it equals the main picker step for step.
+- **A candidate is the first frame of a run of shadow pulses** (stage A's `candidate_frames`). Two candidates are therefore at least 2 frames apart. At SuperFlux's 2 steps per frame with W5 = 2 frames they can be exactly 2 frames apart.
+- **R3 on the chip:** the shadow's candidates, and so every snare output, are byte-identical at `--onset-pattern-bias=0` and `0.3`. The main picker is untouched: its onsets are byte-identical with stage D on or off.
+
+### D.3 The score, as committed, computed the way the chip can
+
+**Inputs per spectral frame** (the harness frame dump's columns, which define the reference's inputs):
+- the compressed magnitudes (`getMagnitudes()`), summed into the dump's 11 bands (edges 1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128 bins);
+- the globals `act`, `superflux`, `flux`, `bassflux`, `rawflux`, `highflux`, `hfc`, `flat`, `crest`, `cent`, `roll`;
+- the band half-wave fluxes. The scorer reads only two sums of them: the noise bands' (6–9) and all 11. They need the previous frame's magnitudes, which `SharedSpectralAnalysis` overwrites before the tracker runs (`savePrevCompressedMagnitudes`). So it computes the two sums in `process()` before that, as the dump does (plain difference, per-bin mean per band). That costs 8 B and about 127 compares a frame. A 512 B copy of the magnitudes would cost far more.
+
+**The 50 features** are stage B's `features_b`, unchanged in definition (EPS 1e-5, dB = 20 log10(x + EPS), the 11-band percentiles, flatness and spread). The model is stage B's `inv_both`: 44 level-invariant raw features plus 50 track-normalised ones.
+
+**Timing: decided 2 frames late** (§1.5: published classifiers peak 16–32 ms after the onset; only reported fields wait).
+- **At the candidate frame n:** 42 features use frames n−1 and n (and the prior second, for the prominences). Their z values come from the normaliser's state before this candidate. Their part of the logit is summed, and their normaliser entries are updated.
+- **At n+1:** the maxima of the allT, noise and body dB for the 1–2 frame attacks, and the noise level for `decay1_noise`.
+- **At n+2:** the 8 delayed features (`attack2`, `noise_attack2`, `body_rise2`, `decay1_noise`, `decay2_noise`, `decay2_body`, `noise_outlasts_body`, `decay2_top`), their z values, the rest of the logit, then the shared normaliser weights, and the decision.
+- **Why this equals the reference's row-by-row order:** no other candidate can arrive before n+2 (D.2). At n+2 the old candidate is finished first, then a new one at n+2 starts with the old one fully learned. One pending slot holds about a dozen floats, not 50.
+- **The normaliser** is stage A's `normalise` (the anchored mean, the MAD, the running quantile of strength; α 1/32, min_seen 8, z clipped at ±6, z = 0 when MAD = 0). It runs continuously from boot, as the reference runs from a track's start. The first 8 candidates get no score (an explicit flag: no NaN under -Ofast).
+- **The prominences** are the mean of allT and of the noise band over the k frames before n (k = 62 in stage B; fewer at boot). They are kept in a float ring of k frames per band and summed only at candidate frames.
+- **The decision is stage B's committed rule, the global threshold:** event iff logit ≥ logit(τ), which equals p ≥ τ. p = σ(logit) is reported. Otsu (+128 B) stays offline on the reported p: within 0.01 of global, it trades places with one track (§8.8).
+
+**The weights are refitted on exact inputs, then fixed.** Stage B fitted on the frame dump at `%.5f`, while the chip computes in float32. The harness gains `--frame-features-exact=1` (every column at `%.9g`, which round-trips a float32). The refit (D.6) uses the unchanged stage B procedure on exact dumps, with the rule fixed to global, since that is what the chip carries. The report gives the committed model's held-out F on exact inputs beside the refit's, so the effect of precision is measured, not assumed. A generator writes `blinky-things/audio/SnareWeights.h` from the JSON, and a test fails if the two differ.
+
+### D.4 Where it lives, what it reports
+
+- `blinky-things/audio/SnareScore.h`, header-only, owned by `RhythmSignals` and fed by `onFrame` from a `SnareFrame` struct (the shadow pulse, the globals, the magnitudes pointer, the two band fluxes). That way `rsBytes` (`sizeof(RhythmSignals)`) counts it and `rsUs` times it.
+- **Stream:**
+  - `snp`: the last decided candidate's p (null until one is decided);
+  - `sne`: snare events since boot;
+  - `snc`: candidates decided since boot (`sne/snc` is the event share; stage B measured 0.09–0.53 per track).
+- **Harness:**
+  - columns `snare_p` and `snare_event` (on the frame each candidate is decided);
+  - `--snare-dump=PATH`: one row per decided candidate, holding its frame, the shadow strength, the 50 raw features, the 50 z values, the logit, p and the event. It is a chip output, compared to the reference, never fed into it;
+  - `--no-snare=1` (L4);
+  - the dump's new `upulse` column (the shadow's strength), so the reference reads the chip's candidates at any bias.
+- blinky_time's rhythm-signals check gains the three fields (as #569, #573, #578 did), in its own PR.
+
+### D.5 Cost (derived; L6 measures)
+
+| item | RAM |
+|---|---|
+| normaliser: anchor mean and MAD per normalised feature (8 B each), the strength quantile, the shared weights | 8·N_z + 22 B |
+| prominence rings, k frames × the bands kept | 4·k per band |
+| the previous frame's 11 band totals | 44 B |
+| pending candidate, outputs, counters | ~70 B |
+| shadow picker (`AudioTracker`, outside `rsBytes`) | 8 B |
+| **full score (N_z = 50, k = 62, both bands)** | **≈ 1.03 KB** |
+
+- **CPU:** about 140 adds per frame for the bands; per candidate (at most about 6 a second), 94 multiply-adds, about 30 `log10f` and one `expf`, plus 2k adds for the prominences. Well under 10 µs a frame on average on the nRF52840 (*derived*).
+- **The weights** (94 + bias, or fewer on the nRF) are `const` tables in flash.
+
+### D.6 The nRF52840: the full score doesn't fit; trimmed by measured impact
+
+**R6's arithmetic** (2026-12-05):
+- `rsBytes` is 3164 B. The kick-evidence work, which has priority, estimates about 200 B (120–320).
+- That leaves about 610–730 B, against the full score's ~1.03 KB.
+- The full score goes on the ESP32-S3 (R6 binds the nRF52840).
+- The nRF52840 gets the variant that loses least, chosen by measurement. The 4 KB cap is the owner's (#283) and stage D doesn't touch it.
+
+**The levers are the two things that take RAM.** Raw features cost nothing to keep (computed per candidate).
+- **Normalised features:** none (the `inv` variant: no normaliser at all); the six level-dependent magnitudes only (`flux`, `bassflux`, `rawflux`, `highflux`, `hfc`, `noise_flux`, which are absent from the raw half); all 50.
+- **Prominence rings:** none (both prominences dropped); the noise band only at k = 62; both at k = 16, 31 and 62.
+
+**Study `snare_stage_d` (CI, after PR 2's tests pass):**
+- every complete review at −60, −50 and −40 dB on exact dumps;
+- for each of the 15 combinations, stage B's procedure with the rule fixed to global: λ and τ by the inner leave-one-track-out, the outer leave one track out, fitted at −50 dB, tested at all three levels;
+- reported per variant: its RAM by D.5's formula (a C++ unit test holds `sizeof` to the formula for each configuration), the held-out mean and worst-level F, AUROC and the per-track F;
+- the full variant's result beside the committed weights on the same exact inputs;
+- **chosen for the nRF52840:** the variant with the best mean-over-levels held-out F whose RAM fits the budget left once the kick work's `sizeof` is known. The per-variant table goes to the owner if no variant within the budget is within 0.02 of the full score's F;
+- its final weights are fitted on every review, as for the S3.
+
+The memory's T3s (D.7) joins this table once it exists, since the owner judges by pattern prediction.
+
+### D.7 The snare section memory and T3s (plan §7 item 6, second half)
+
+**What §9 of the plan already measured, with perfect snare evidence** (the human snares at the chip's own cycles and lock), mean T3s at h = 1:
+- S3's 1× counts 0.205, the pattern-sequence table 0.435, the cycle choice 0.414 (the oracle bar 0.494).
+- The 1× can't hold a backbeat on a beat cycle; the table and the bar can.
+
+**Stage D measures the same forms on the chip's own snare evidence** (study `snare_memory`, CI). The references are each L3-proven equal to the chip's code:
+- `Q8Repetition` (S3);
+- `pattern_sequence_ref.TableRef`;
+- `cycle_choice_ref`.
+
+They run on the chip's timbre events at the chip's own cycles and lock, from the harness at the default bias. The rules:
+- **The chip's causality is modelled:** an event counts for a cycle only if it was decided (2 frames after its candidate) by the frame the cycle is scored at. A reference that reads events decided after the wrap is a must-fail mutant.
+- **Event times** are the candidate frames, on the label clock at the harness's known onset lag (`harness_lag`).
+- **Per complete review:** T3s at h = 1, 2 and 4 for each form, beside the perfect-evidence ceiling (the same forms on the human snares), with the misses.
+- **Plus the role verdict's numbers:** the share of events in pattern, and its precision against the human snares, per track.
+
+**On the chip.** The memory forms cost 352 B (S3-style counts), 764 B (the table) or 916 B (the cycle choice) on top of the score.
+- **The ESP32-S3** has room: the form the study finds best is ported there, reported only, with its own L1–L6, as a later PR.
+- **The nRF52840** can't hold any of them beside the trimmed score under R6 with the kick work. The measured trade-off (score variant and memory form against T3s and RAM) goes to the owner. Nothing is dropped in advance.
+
+### D.8 Test plan (every layer before any measurement; expected values derived in the tests, never from the reference's output)
+
+**L1: the stage-D reference** (`tests/tracker/snare_stage_d_ref.py`, written from this section: a frame-by-frame streaming class in float64, the chip's order and pending scheme; `test_snare_stage_d.py`). Two implementations check each other: the vectorised study code (`features_b`, `normalise`, `predict`) and the streaming reference.
+- On random frame dumps (dense candidates, candidates exactly 2 frames apart, quiet bands at 0, energies below EPS), the streaming reference's features, z and p equal the study's to 1e-9.
+- **Candidates:** the first frame of each pulse run only; a run of 3 pulses gives one candidate.
+- **Normaliser:** no score for the first 8 candidates; z clipped at ±6; MAD 0 gives z = 0; the anchor updates only at or above the strength quantile it is judged against.
+- **Prominence:** the k frames before n, never n itself; fewer at boot (frames 0..n−1); k = 16, 31, 62 and 0.
+- **Decision:** event iff p ≥ τ, at exactly τ included; equal to logit ≥ logit(τ) on a grid around τ.
+- **The weights header** equals the JSON (generator round trip).
+- **Variants (D.6):** each variant's feature mask selects the named columns and nothing else; the RAM formula's known values.
+
+**Mutation (§3.3), as must-fail cases running the real reference:**
+- the normaliser updated before the candidate's z (look-ahead);
+- the delayed features read at n instead of n+1 or n+2;
+- the prominence window including frame n;
+- a second candidate at n+2 started before the pending one is finished;
+- candidates on every pulse frame, not run starts;
+- EPS 1e-6;
+- the anchor gated after the quantile's update;
+- a slot or phase feature name passed to the score (`assert_timbre_only`);
+- the memory reading an event decided after the wrap (D.7);
+- the header with one weight changed.
+
+**C++ units** (`tests/unit/test_snare_score.cpp`, -O1 and -Ofast with UBSan):
+- known-answer frames: a step in each band, the pending timing, candidates 2 frames apart, the normaliser warm-up;
+- no NaN or Inf from zero spectra or a zero MAD;
+- `sizeof` for each variant against D.5's formula.
+
+**L2: the harness on synthetic audio:**
+- **The snare-role kit** at −60, −50 and −40 dB, from the chip's own `snare_p`: snares and clap+snares rank above hats, toms, bass and kicks (stage B's §8.5 check, now on chip outputs).
+- **The lone clap is reported, not asserted:** its p and event per level are printed. The kit's lone clap sits on step 4 of bar 2, where bar 1 has its snare, so the kit already plays a clap in the snare's role.
+- **Two new kit variants, for D.1's role verdict:**
+  - a lone clap on the snare's slot every bar;
+  - claps at random 16ths.
+  - Both score as sound. The memory's verdict calls the first in pattern after learning and the second mostly out. The derived bounds are in the test.
+- **The A scenarios:** A8 (hats only) gives no events, or the count is recorded if any; A9 (room noise) gives no candidates; A4–A6 give snare events on the truth's snares (recall derived from the truth, recorded).
+
+**L3: parity of the C++ with the reference:**
+- on A1–A13, the kit and every complete review, at the default bias 0.3, on exact dumps;
+- candidates identical (integers);
+- every feature within 1e-4 relative or 1e-6 absolute (float32 against float64);
+- p within 1e-4;
+- events identical, except candidates within 1e-4 of τ, which are counted and listed (at most 3 per track);
+- the snare dump is compared row by row;
+- chip-side mutants on the recorded output must fail: a z computed one candidate late, p from a weight table one entry shifted.
+
+**R3:** every snare output (dump, columns, stream fields) byte-identical at `--onset-pattern-bias=0` and `0.3`, on A1–A13 and the reviews. At bias 0 the shadow strength equals the main pulse on every frame.
+
+**L4: no influence:** with `--no-snare=1`, every pre-existing output is byte-identical on A1–A13 and all 18 corpus tracks: the harness rows without the new columns, the trace, the pattern, the pattern-sequence and the cycle-choice dumps, and the frame dump without `upulse`. The main picker's onsets are among them. The score really ran in one run and not in the other.
+
+**L6, both chips (the firmware PR's hardware gate):**
+- `snp`, `sne` and `snc` present and in range;
+- `rsBytes` per chip: the nRF52840 under 4 KB with the kick work's `sizeof`;
+- `rsUs` within 200 µs on the nRF52840, and `rsMaxUs` reported;
+- heap reported and `frames_late` 0;
+- **the owner's reviews through the box's rig:** the chip's `sne` and `snc` per track against the harness's on the same audio, within noise. This needs the box's validation run, and is reported as run.
+
+**L5, only after all of the above:**
+- the chip's snare events against the human snares per track (F at ±50 ms), beside stage B's offline F on the same reviews;
+- then D.7's T3s, recorded in the plan's §9 and §7 status table as reported only, misses included.
+
+### D.9 The PRs, in order
+
+1. **This design and test plan** (docs only).
+2. **Reference, tests and mutants, and the refit and trim study:**
+   - the harness's `--frame-features-exact`, host-only, so the firmware image is unchanged;
+   - `snare_stage_d_ref.py` and its L1 tests and mutants;
+   - the `snare_stage_d` study with its L0.
+   - Then the CI study run (refit and D.6's variants), and the weights committed in their own PR.
+3. **Firmware on both chips:**
+   - the shadow picker, the band fluxes, `SnareScore.h`, the stream fields, harness columns and dumps;
+   - C++ units, L2, L3, R3, L4 and L6 (heap, `frames_late` 0, `rsBytes`, `rsUs`);
+   - the blinky_time PR for the box's field check.
+4. **The memory study and T3s (D.7)**, with its L0, then its run, recorded in the plan's §9 and §7 table.
+5. **Later, by measurement and the owner's choice:** the chosen memory form on the S3, and on the nRF52840 only if the trade-off allows.
+
+**If a test contradicts this design,** the PR says so and this section records it.
 
 ## Sources
 
