@@ -570,7 +570,7 @@ private:
             if (s3Active_) silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
             ps_.breakChain();   // the table's next cycle has no predecessor (plan 4.18)
             // The cycle choice's bars follow time through the excursion: its length in S3's bins (plan 4.24).
-            if (s3Active_ && ccOn_) cc_.advance(toNextBins(startFrame, back, now, nextBack));
+            if (s3Active_ && ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack));
             return;
         }
         if (!s3Active_) {
@@ -606,7 +606,7 @@ private:
         repN_ /= nb_;
         haveRepN_ = true;
         if (silenceStep(any, periodF)) {   // freeze / reset on silence
-            if (ccOn_) cc_.advance(toNextBins(startFrame, back, now, nextBack));   // the bars keep time (plan 4.24)
+            if (ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack));   // the bars keep time (plan 4.24)
             return;
         }
         bool novel = false;

@@ -92,8 +92,13 @@ def random_stream(seed: int, n: int = 600) -> list[tuple]:
     s3n = s3a + rng.integers(0, 40, 88) * 256
     for t in range(n):
         u = rng.random()
-        if u < 0.03:
-            out.append(("A", int(rng.integers(1, 3 * nb))))
+        if u < 0.015:
+            out.append(("A", int(rng.integers(-2, 3 * nb))))
+            continue
+        if u < 0.03:   # a cycle S3 doesn't learn, its cycle possibly changed (the dormancy rule on skipped cycles)
+            nb = int(rng.choice([nb0 // 2 if nb0 % 8 == 0 else nb0, nb0, 2 * nb0, 4 * nb0]))
+            nb = min(nb, 88)
+            out.append(("K", nb, int(rng.integers(nb - 3, nb + 4))))
             continue
         if u < 0.035:
             out.append(("N",))
@@ -128,6 +133,8 @@ def random_stream(seed: int, n: int = 600) -> list[tuple]:
 def to_cmd(c: tuple) -> str:
     if c[0] in ("F", "A"):
         return f"{c[0]} {c[1]}"
+    if c[0] == "K":
+        return f"K {c[1]} {c[2]}"
     if c[0] in ("N", "X"):
         return c[0]
     _, nb, period, novel, hits, a1, b1, nxt = c
@@ -142,6 +149,8 @@ def apply(ref: R.CycleChoiceRef, c: tuple) -> None:
         ref.form(c[1])
     elif c[0] == "A":
         ref.advance(c[1])
+    elif c[0] == "K":
+        ref.skip(c[1], c[2])
     elif c[0] == "N":
         ref.novelty()
     elif c[0] == "X":
@@ -250,7 +259,7 @@ def _mutated(name):
 
 
 @pytest.mark.parametrize("name", ["non_causal", "not_phase_aligned", "snap_wraps_the_cycle", "circular_matching",
-                                  "no_hysteresis", "ties_to_longer"])
+                                  "no_hysteresis", "ties_to_longer", "dormancy_on_learned_cycles_only"])
 def test_mutants_fail_parity(name):
     with _mutated(name):
         bad = sum(len(check_stream(st)["bad"]) for st in [random_stream(s) for s in range(4)] + [tie_stream()])

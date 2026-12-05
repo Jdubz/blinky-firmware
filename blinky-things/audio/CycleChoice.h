@@ -98,20 +98,21 @@ public:
         }
     }
 
+    // A cycle S3 doesn't learn (frozen on the lock, or off it), with S3's cycle now nb bins: the dormancy rule (S3's
+    // cycle may have just grown past a candidate, frozen cycles included), then the pointers step.
+    void skip(int nb, int toNext) {
+        if (!formed_) return;
+        dormancy(nb);
+        advance(toNext);
+    }
+
     // A cycle S3 learns (nb bins, its hits; S3's counts a1/b1 before this cycle's novelty and learning; periodF = the
     // cycle's length in frames; novel = S3's novelty event fired on this cycle; toNext = the bins from its start to the
     // next cycle's start): score, choose, learn, advance.
     void cycle(const bool* hits, int nb, const uint16_t* a1, const uint16_t* b1, float periodF, bool novel,
                int toNext) {
         if (!formed_ || nb <= 0 || nb > MAX_SEG) return;
-        // dormant candidates: sums zeroed; a dormant incumbent hands back to the 1x at once
-        for (int c = 0; c < NC; c++) {
-            if (cand_[c].on && !awake(c, nb)) {
-                sumM_[c + 1] = sumD_[c + 1] = 0.0f;
-                if (chosen_ == c + 1) { chosen_ = 0; challenger_ = NONE; lead_ = 0.0f; }
-                if (challenger_ == c + 1) { challenger_ = NONE; lead_ = 0.0f; }
-            }
-        }
+        dormancy(nb);
         // (1) score every predictor's prediction of this cycle, from the counts before it
         const float T = periodF / FPS;
         const float lam = expf(-T / TAU_S);
@@ -189,6 +190,19 @@ public:
     }
 
 private:
+    // Candidates no longer than S3's cycle (nb bins) are dormant: their sums are zeroed, and a dormant incumbent (or
+    // challenger) hands back to the 1x at once. Run on every cycle S3 sees, so the reported choice is never a
+    // candidate shorter than S3's cycle (the chip's L6 found ccm 0.5 after a remap on a frozen cycle, 2026-12-05).
+    void dormancy(int nb) {
+        for (int c = 0; c < NC; c++) {
+            if (cand_[c].on && !awake(c, nb)) {
+                sumM_[c + 1] = sumD_[c + 1] = 0.0f;
+                if (chosen_ == c + 1) { chosen_ = 0; challenger_ = NONE; lead_ = 0.0f; }
+                if (challenger_ == c + 1) { challenger_ = NONE; lead_ = 0.0f; }
+            }
+        }
+    }
+
     struct Cand {
         bool on = false;
         uint8_t off = 0;      // first bin in the pool

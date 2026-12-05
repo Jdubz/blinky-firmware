@@ -473,6 +473,7 @@ static int psDriver() {
 //   X                                  reset
 //   F nb0                              form
 //   A bins                             advance
+//   K nb bins                          skip: a cycle not learned, S3's cycle nb bins (dormancy, then advance)
 //   N                                  novelty
 //   C nb periodF novel next hits a1 b1 a learned cycle (next: bins to the next cycle's start; hits: one '0'/'1' per bin;
 //                                      a1, b1: S3's Q8 counts, ','-separated)
@@ -511,6 +512,8 @@ static int ccDriver() {
             cc.form(nb);
         } else if (line[0] == 'A' && std::sscanf(line + 1, "%d", &bins) == 1) {
             cc.advance(bins);
+        } else if (line[0] == 'K' && std::sscanf(line + 1, "%d %d", &nb, &bins) == 2) {
+            cc.skip(nb, bins);
         } else if (line[0] == 'N') {
             cc.novelty();
         } else if (line[0] == 'C') {

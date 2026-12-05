@@ -283,6 +283,22 @@ def test_remap_keeps_candidates_and_a_dormant_incumbent_hands_back():
     assert e["scored"][X4] == (1, 2) and e["scored"][X3] is not None
 
 
+def test_a_dormant_incumbent_hands_back_on_a_frozen_cycle_too():
+    """S3's cycle can grow past the chosen candidate on a cycle it doesn't learn (a remap on a frozen cycle): the
+    choice hands back to the 1x there, so the reported cycle is never shorter than S3's. Found on the chip (L6,
+    2026-12-05: ccm 0.5) after both the chip and this reference applied the rule only on learned cycles."""
+    kicks = np.arange(0, 15) * 2 * T            # a kick every other beat to 14 s, then silence
+    d = R.Driver(kicks)
+    evs = d.run_grid(T, 30)
+    assert evs[-1]["chosen"] == X2
+    for i in range(30, 36):                     # 3 s without kicks: frozen from 2 s
+        e = d.cycle(i * T, T)
+    assert e["frozen"]
+    e = d.cycle(36 * T, 2 * T)                  # remap x2 longer on a frozen cycle: x2 (32 bins) is dormant
+    assert e["frozen"] and d.rep.nb == 32
+    assert e["chosen"] == 0 and d.cc.chosen_mult(d.rep.nb) == 1.0
+
+
 def test_cross_family_reset_and_long_silence_reform():
     kicks = np.arange(0, 40) * 4 * T
     d = R.Driver(kicks)
@@ -403,6 +419,7 @@ def _checks():
                      ("off_lock", test_phase_alignment_through_an_off_lock_cycle),
                      ("phase_correction", test_phase_alignment_through_a_phase_correction),
                      ("remap", test_remap_keeps_candidates_and_a_dormant_incumbent_hands_back),
+                     ("dormant_frozen", test_a_dormant_incumbent_hands_back_on_a_frozen_cycle_too),
                      ("reset", test_cross_family_reset_and_long_silence_reform),
                      ("novelty", test_novelty_quarters_the_counts_and_restarts_the_section),
                      ("hysteresis", test_hysteresis_margin_dwell_and_ties),
@@ -497,6 +514,8 @@ MUTANTS = {
     "not_phase_aligned": lambda: _patch(R.CycleChoiceRef, "form", _form_half_off),
     "no_advance_frozen_or_off_lock": lambda: _patch(R.CycleChoiceRef, "advance", lambda self, bins: None),
     "wrap_counted_pointer": lambda: _patch(R.CycleChoiceRef, "cycle", _wrap_counted),
+    "dormancy_on_learned_cycles_only": lambda: _patch(R.CycleChoiceRef, "skip",
+                                                      lambda self, nb, bins: self.advance(bins)),
     "no_hysteresis": lambda: _multi([(R, "DWELL_S", 0.0), (R, "MARGIN", 0.0)]),
     "ties_to_longer": lambda: _patch(R.CycleChoiceRef, "length", lambda self, k, nb: -_orig_length(self, k, nb)),
     "circular_matching": lambda: _patch(R, "max_matching", _circular_matching),

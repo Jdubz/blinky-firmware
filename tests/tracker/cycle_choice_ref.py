@@ -148,6 +148,24 @@ class CycleChoiceRef:
             if c is not None:
                 c.ptr = (c.ptr + bins) % c.n
 
+    def dormancy(self, nb: int) -> None:
+        """A candidate no longer than S3's cycle (nb bins) is dormant: sums zeroed, and as incumbent or challenger it
+        hands back to the 1x at once. On every cycle S3 sees (skip() for those it doesn't learn)."""
+        for k, c in enumerate(self.cands, start=1):
+            if c is not None and not c.awake(nb):
+                self.M[k] = self.D[k] = 0.0
+                if self.chosen == k:
+                    self.chosen, self.challenger, self.lead = 0, -1, 0.0
+                if self.challenger == k:
+                    self.challenger, self.lead = -1, 0.0
+
+    def skip(self, nb: int, bins: int) -> None:
+        """A cycle S3 sees but doesn't learn (frozen, or off the lock), S3's cycle now nb bins."""
+        if not self.formed:
+            return
+        self.dormancy(nb)
+        self.advance(bins)
+
     # --- reads ---
     def f(self, k: int) -> float:
         return 2 * self.M[k] / self.D[k] if self.D[k] > 0 else float("nan")
@@ -179,13 +197,7 @@ class CycleChoiceRef:
         nb = len(hits)
         if not self.formed:
             return {}
-        for k, c in enumerate(self.cands, start=1):
-            if c is not None and not c.awake(nb):
-                self.M[k] = self.D[k] = 0.0
-                if self.chosen == k:
-                    self.chosen, self.challenger, self.lead = 0, -1, 0.0
-                if self.challenger == k:
-                    self.challenger, self.lead = -1, 0.0
+        self.dormancy(nb)
         T = period_f / FPS
         lam = math.exp(-T / TAU_S)
         scored = {}
@@ -253,7 +265,7 @@ class Driver:
                 hits = REP.cycle_hits(self.kicks, start, period, REP.n_bins(period))
                 if rep.silence(bool(hits.any()), period) == "reset":
                     self._form()
-                self.cc.advance(self._bins(nxt - start))
+                self.cc.skip(rep.nb, self._bins(nxt - start))
             return self._state(ev)
         if rep is None:
             nb = REP.n_bins(period)
@@ -276,7 +288,7 @@ class Driver:
             self._form()
             ev["formed"] = True
         if o["frozen"]:
-            self.cc.advance(self._bins(nxt - start))
+            self.cc.skip(rep.nb, self._bins(nxt - start))
             return self._state(ev)
         ev["scored"] = self.cc.cycle(hits, a, b, period * FPS, o["novelty"], self._bins(nxt - start))
         ev["hits"] = hits

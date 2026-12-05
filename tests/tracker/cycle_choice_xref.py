@@ -14,7 +14,8 @@ pointers must be identical and sums within SUM_TOL; once a candidate's count is 
 quarters or halvings truncating in Q8) that formation's comparisons stop and the cycles are counted. S3's own counts
 truncate in Q8 at a remap that divides them (S3's rule, which rhythm_xref checks within Q8_TOL); the 1x prediction
 here reads them, so once the reference's S3 counts are inexact they are taken from the chip's dump of the previous
-call (the same bins), and the choice's own rules are still compared (counted as resyncs). A choice decided within
+call (the same bins), and the choice's own rules are still compared (counted as resyncs). The same for the
+candidates' counts once a run of novelty quarters truncates them: the counts up to there were compared exactly. A choice decided within
 float rounding of a boundary (the 0.05 margin, the 4.5 s lead, a tie; float32 on the chip, float64 here) may go
 either way: from such a decision to the next new section, the choice and the lead are not compared (counted).
 """
@@ -164,7 +165,7 @@ class Replay:
                 if self.rep.silence(hit, period_s) == "reset":
                     self._form()
                     ev["formed"] = True
-                self.cc.advance(self._step(cyc, nxt))
+                self.cc.skip(self.rep.nb, self._step(cyc, nxt))
             return
         if self.rep is None:
             nb = REP.n_bins(period_s)
@@ -200,7 +201,7 @@ class Replay:
             self._form()
             ev["formed"] = True
         if o["frozen"]:
-            self.cc.advance(self._step(cyc, nxt))
+            self.cc.skip(rep.nb, self._step(cyc, nxt))
             return
         ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"], self._step(cyc, nxt))
         if o["novelty"]:
@@ -269,7 +270,7 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
     pk = 0
     prev = None
     out = {"cycles": 0, "compared": 0, "inexact": 0, "close": 0, "mismatch": [], "field_mismatch": [],
-           "chosen_bar": 0, "formed": 0, "s3_resyncs": 0, "dumps": len(dumps), "log": rp.log}
+           "chosen_bar": 0, "formed": 0, "s3_resyncs": 0, "cc_resyncs": 0, "dumps": len(dumps), "log": rp.log}
     ci = 0
     for i, ((kind, ins, o), fw) in enumerate(zip(run.trace, fields, strict=True)):
         if kind == "F":
@@ -286,6 +287,14 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
             if rp.rep is not None and not X._q8_exact(rp.rep) and last.active and last.nb == rp.rep.nb:
                 rp.rep.alpha, rp.rep.beta = last.s3a.copy(), last.s3b.copy()
                 out["s3_resyncs"] += 1
+            # the candidates' novelty quarters and halvings truncate in Q8 too (after about 5 quarters): from the chip's
+            # last state, the same bins, so every later cycle's rules are still compared
+            if not _exact(rp.cc) and all((c is None) == (not dc.on) and (c is None or c.n == dc.n)
+                                         for c, dc in zip(rp.cc.cands, last.cands)):
+                for c, dc in zip(rp.cc.cands, last.cands):
+                    if c is not None:
+                        c.a, c.b = dc.a.copy(), dc.b.copy()
+                out["cc_resyncs"] += 1
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back))
         prev = (frame, back, period, o[X.O_L])
         d = dumps[ci]
