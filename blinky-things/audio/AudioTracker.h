@@ -268,6 +268,9 @@ public:
     // cycle's S3 and peakiness), summed per frame; mean / max us over the last closed window, like the costs above.
     uint32_t getRhythmSignalsUs() const { return rsCost_.mean; }
     uint32_t getRhythmSignalsMaxUs() const { return rsCost_.maxClosed; }
+    // The snare score's share of it (stage D, L6): its time per spectral frame, mean / max us, same window.
+    uint32_t getSnareUs() const { return snCost_.mean; }
+    uint32_t getSnareMaxUs() const { return snCost_.maxClosed; }
 
     // Per-frame observer: called at the end of every processed spectral
     // frame (loop task, inside update()). Record mode uses it to log every
@@ -646,6 +649,8 @@ private:
     CostWindow updateCost_;
     CostWindow rsCost_;
     uint32_t rsFrameUs_ = 0;   // this frame's RhythmSignals time so far
+    CostWindow snCost_;
+    uint32_t snFrameUs_ = 0;   // this frame's snare-score time (part of rsFrameUs_)
 
     // === Load shedding (setLoadShed) ===
     bool shedHalfExpensive_ = false;

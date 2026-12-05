@@ -237,7 +237,8 @@ private:
         const float dAll = db(s.all), dNoise = db(s.noise), dBody = db(s.body), dTop = db(s.top);
         const float dPall = db(ps.all), dPnoise = db(ps.noise), dPbody = db(ps.body);
         x[ATTACK1] = dAll - dPall;
-        for (int b = 0; b < NB; b++) x[ATTACK1_B0 + b] = db(T[b]) - db(P[b]);
+        // one log per band: 20 log10 of the ratio (the reference's difference of dBs, to float rounding)
+        for (int b = 0; b < NB; b++) x[ATTACK1_B0 + b] = 20.0f * log10f((T[b] + EPS_DB) / (P[b] + EPS_DB));
         x[NOISE_ATTACK1] = dNoise - dPnoise;
         x[BODY_RISE1] = dBody - dPbody;
         x[BODY_X_NOISE] = x[BODY_RISE1] < x[NOISE_ATTACK1] ? x[BODY_RISE1] : x[NOISE_ATTACK1];

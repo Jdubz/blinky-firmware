@@ -236,8 +236,12 @@ const AudioControl& AudioTracker::update(float dt) {
         processFrame(expensive, elapsedFrames);
         framesThisUpdate_++;
         frameCost_.add(time_.micros() - tFrame, time_.millis());
-        if (rhythmSignalsEnabled) rsCost_.add(rsFrameUs_, time_.millis());
+        if (rhythmSignalsEnabled) {
+            rsCost_.add(rsFrameUs_, time_.millis());
+            snCost_.add(snFrameUs_, time_.millis());
+        }
         rsFrameUs_ = 0;
+        snFrameUs_ = 0;
     }
 
     // 3. No silence detection. Every detector tried (relative level, a
@@ -325,8 +329,11 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
                             spectral_.getRawFlatness(), spectral_.getRawCrest(), spectral_.getSpectralCentroid(),
                             spectral_.getRawRolloff(), spectral_.getRawSpectralFlux(),
                             spectral_.getSnareNoiseBandFlux(), spectral_.getSnareBandFluxSum()};
+        const uint32_t tSn = time_.micros();
         rhythmSignals_.onSnareFrame(signalFrame_, sf);
-        rsFrameUs_ += time_.micros() - tRs;
+        const uint32_t tEnd = time_.micros();
+        snFrameUs_ = tEnd - tSn;
+        rsFrameUs_ += tEnd - tRs;
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
             const float in[4] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux()};
