@@ -1192,6 +1192,14 @@ On the chip's events none of them predicts the human kicks better. A predictor t
 2. **The kit's tom reads as percussive on half its hits.** It is an abrupt sine onset, which splatters broadband. A tom is a drum: the score tells percussive from harmonic, not a kick from other drums. Reported, as snares and claps are.
 3. **The level test compared events across levels,** but the kick events themselves differ by level (the picker's δ is absolute). It now compares decisions on the events decided at all three levels. On those, 80% of the decisions agreed at −60 dB. The ones that changed are the ambiguous splatter cases of item 1: whether an onset's splatter clears an otherwise empty band depends on that band's noise floor, and the int16 audio's rounding sets the floor 10 dB closer at −60 dB. On the device the microphone's noise sets it. On the kicks and lone bass notes, 90% agreed at −60 dB (6 of 62 moved: the synthetic kick's click is weak, and at −60 dB the rounding noise is 10 dB closer under it). The test holds those to 98% at −40 dB and to 85% at −60 dB (a floor that catches a collapse, not a target), and reports the rest.
 
+**As built (2026-12-05; reported only):**
+- **Built in:** `blinky-things/audio/KickEvidence.h` (#313), owned by `RhythmSignals`.
+- **Stream:** `kcf` and `kpd`, carried by the box's check (blinky_time#580).
+- **Harness:** `kick_conf_share`, `kick_p_db`, the trace's 8 fields, `--no-kick-evidence=1` and `--ke-driver`.
+- **Reference:** `tests/tracker/kick_evidence_ref.py` (#314).
+- **Study:** `kick_evidence` (#316).
+- **L6 and L5:** §8 and §9.
+
 **Changed while building the reference (stage 2):** the levels were first specified as `log2f` in float32, rounded with `lroundf`, with L3 allowing 1 Q8 LSB. Counting what that tolerance would have to cover changed it. A last-bit difference in the log, or the −Ofast compiler reassociating the scaling, moves a level across a rounding edge about 0.4% of the time. With 81 levels behind each decision, P would then differ by a step on about 1% of events, not the 1 in 10⁴ first written. The table log above makes the levels integer on both sides, so L3 is exact. It is also cheaper than `log2f`.
 
 **Tests as run (stage 2):** L1 `test_kick_evidence.py` 18 known answers and 7 must-fail mutants, each failing its intended case:
@@ -1408,7 +1416,7 @@ In order:
 | 6. Snares in the pattern | **In progress (owner approved snare stage D, 2026-12-05):** designed with its full test plan (`SNARE_DETECTION_RESEARCH_2026_12.md` §9); reported only. The pattern-sequence table's T3s (0.21 → 0.44 with human snares, §9) bears on it |
 | 7. Phase stability (4f) | To do |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
-| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence is next (owner, 2026-12-05):** designed (§4.25) with its full test plan; built and tested before any L5. The pumping score to do |
+| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). The pumping score to do |
 | 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections** |
 | 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
 | 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
@@ -1444,6 +1452,8 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 **After item 9 (2026-12-05):** item 5 (the hi-hat grid) was next, as the owner ordered. Item 9's L5 adds weight to item 10's better kick evidence, since both the cycle choice and the two-cycle table are limited by it.
 
 **Order of work (owner, 2026-12-05): better kick input comes next, ahead of item 5.** The kick evidence of item 10 (§4.25) goes first. S3's memory, the pattern-sequence table and the cycle choice each work with perfect evidence (T3s 0.21 → 0.41 with the human snares), and on the chip each is limited by kick events that count bass notes as kicks. The verifier's other half, drum hits against hats in the picker (`ONSET_VERIFIER_DESIGN_2026_12.md`), is unchanged and not part of this step.
+
+**After item 10's kick evidence (2026-12-05):** built, tested at every layer and measured (§4.25, §9). It stays reported only: as a filter it gains on the bass-note tracks and loses as much where the events were already kicks. Next is the owner's call: a label-free, causal choice between the event streams (offline what-if first), or item 5 as ordered before.
 
 Items 6, 7, 8 and 10 (were 3–6) keep their order among themselves. They move down only because new items go above them: the test gaps and the re-run as the owner's "test before measuring", and M1–M3 and the hat grid as the owner's ordering (2026-12-04).
 
@@ -2610,6 +2620,63 @@ Study `cycle_choice` (tracker-study run 47480879959, staging `25ba945` with #294
 - **The two-bar table on the chosen cycle** gains on dnb-energetic (0.071 → 0.146) and not on dubstep (0.030 → 0.034), far below M1's 0.91 and 0.96. On dubstep the candidates formed on a beat (2, 3 and 4 beats), so a two-bar memory exists only as the table over 4-beat bars, chosen on 11% of its cycles. Over all tracks the what-if loses (mean 0.430 against 0.441; trance-party −0.273), so the chip's table should not follow the chosen cycle on today's evidence.
 
 **What it decides (proposed):** the cycle choice stays reported only (R1). For kicks its gain waits on better kick evidence (item 10: the verifier); for snares, a snare memory (item 6) should choose its cycle this way: with the human snares the choice doubles T3s. The pattern-sequence table keeps following S3's held cycle. The owner decides any influence step.
+
+### The kick evidence (§4.25, §7 item 10): L5 on the reviews (2026-12-05)
+
+Study `kick_evidence` (tracker-study run **47581375439**, branch `feat/kick-evidence-l5` = staging `18da7de` with #313, plus the study; corpus main). It ran after its test gate passed with nothing skipped, after #313's L1–L4 and L6 (§8). 15 complete reviews, T3 at the kick events' known lag (21.7 ms) since #310.
+- **Events:** K has a human kick within ±50 ms, B none. The AUROC is of P (each decided event's percussiveness), K against B. Precision and recall are given for all kick events and for the confirmed ones (those not rejected).
+- **The what-if:** S3's, the cycle choice's and the pattern-sequence table's references, driven at the chip's own cycles and lock by three streams: all kick events, the confirmed ones, and the human kicks (the ceiling).
+
+| track | K / B | AUROC | K confirmed | B rejected | precision all → confirmed | recall all → confirmed | T3 1× all / conf / human | T3 chosen all / conf / human |
+|---|---|---|---|---|---|---|---|---|
+| afrobeat-feelgood-groove | 234 / 196 | 0.69 | 0.75 | 0.54 | 0.54 → 0.66 | 0.99 → 0.75 | 0.373 / 0.369 / 0.367 | 0.383 / 0.368 / 0.398 |
+| amapiano-vibez | 332 / 327 | **0.47** | 0.88 | 0.06 | 0.50 → 0.49 | 0.96 → 0.85 | 0.220 / 0.201 / 0.205 | 0.197 / 0.173 / 0.202 |
+| dnb-energetic-breakbeat | 132 / 103 | 0.70 | 0.61 | 0.68 | 0.56 → 0.71 | 0.77 → 0.47 | 0.058 / 0.030 / 0.042 | 0.107 / 0.065 / 0.120 |
+| dnb-liquid-jungle | 66 / 107 | 0.86 | 0.65 | 0.87 | 0.38 → 0.75 | 0.59 → 0.39 | 0.656 / 0.661 / 0.671 | 0.665 / 0.661 / 0.785 |
+| dubstep-edm-halftime | 93 / 58 | 0.86 | 0.43 | 0.98 | 0.62 → 0.98 | 0.65 → 0.28 | 0.007 / 0.000 / 0.000 | 0.007 / 0.000 / 0.000 |
+| edm-trap-electro | 127 / 30 | 0.66 | 0.44 | 0.90 | 0.81 → 0.95 | 0.68 → 0.30 | 0.156 / 0.000 / 0.128 | 0.221 / 0.035 / 0.237 |
+| reggaeton-fuego-lento | 65 / 113 | 0.74 | 1.00 | 0.11 | 0.37 → 0.39 | 0.97 → 0.97 | 0.245 / 0.256 / 0.219 | 0.245 / 0.256 / 0.397 |
+| techno-deep-ambience | 192 / 19 | 0.89 | 0.53 | 0.95 | 0.91 → 0.99 | 1.00 → 0.53 | 0.875 / 0.875 / 0.875 | 0.875 / 0.875 / 0.875 |
+| techno-dub-groove | 178 / 28 | 0.66 | 0.51 | 0.64 | 0.86 → 0.90 | 0.80 → 0.41 | 0.458 / 0.220 / 0.472 | 0.394 / 0.229 / 0.495 |
+| techno-machine-drum | 223 / 7 | (0.77) | 0.66 | 0.71 | 0.97 → 0.99 | 0.98 → 0.65 | 0.315 / 0.168 / 0.349 | 0.296 / 0.210 / 0.319 |
+| techno-minimal-01 | 218 / 580 | 0.80 | 0.84 | 0.61 | 0.27 → 0.45 | 1.00 → 0.84 | 0.448 / **0.807** / 0.908 | 0.448 / **0.682** / 0.908 |
+| techno-minimal-emotion | 145 / 249 | 0.60 | 0.67 | 0.45 | 0.37 → 0.42 | 0.63 → 0.42 | 0.544 / 0.374 / 0.876 | 0.544 / 0.374 / 0.888 |
+| trance-goa-mantra | 187 / 111 | 0.81 | 0.90 | 0.50 | 0.63 → 0.75 | 0.93 → 0.85 | 0.942 / 0.942 / 0.942 | 0.942 / 0.942 / 0.942 |
+| trance-infected-vibes | 169 / 352 | 0.86 | 0.78 | 0.76 | 0.32 → 0.61 | 1.00 → 0.78 | 0.503 / **0.860** / 0.860 | 0.443 / **0.822** / 0.835 |
+| trance-party | 175 / 93 | 0.83 | 0.64 | 0.87 | 0.65 → 0.90 | 0.98 → 0.63 | 0.793 / 0.843 / 0.825 | 0.703 / **0.843** / 0.825 |
+| **mean (15)** | | | | | | | **0.440 / 0.440 / 0.516** | **0.431 / 0.436 / 0.548** |
+
+The table's choice: 0.438 / 0.425 / 0.528. The fixed bar (an oracle): 0.430 / 0.385 / 0.542. techno-machine-drum's AUROC is in brackets: it has 7 B events, under the 10 the rule needs.
+
+**T3s** (the human snares, unchanged by construction) are, at the known lag: 1× 0.202, chosen 0.408 on the mean (the cycle choice's study gave 0.205 and 0.414 before #310's known-lag scoring).
+
+**What it says:**
+- **The score is kick evidence on most tracks.** P ranks K above B on 13 of the 14 tracks with both classes (rule met). The exception is amapiano (0.47), whose log drum is a percussive bass, the limit §4.25 named.
+  - Precision rises on every track but amapiano: trance-infected 0.32 → 0.61, dnb-liquid 0.38 → 0.75, techno-minimal-01 0.27 → 0.45, dubstep 0.62 → 0.98, trance-party 0.65 → 0.90.
+- **It loses many real kicks.** Recall falls from a mean of 0.86 to 0.61. Real kicks whose attack doesn't lift five of the eight bands above 437 Hz are rejected: trap's 808s (0.68 → 0.30, as §4.25 expected), dubstep (0.65 → 0.28), techno-deep (1.00 → 0.53), techno-dub (0.80 → 0.41).
+- **The bar is not met.** Confirmed against all, chosen at h = 1: **+0.004 on the mean.**
+  - Up on 3 tracks: trance-infected **+0.379**, techno-minimal-01 **+0.234**, trance-party **+0.140**.
+  - Down by more than 0.02 on 6: trap −0.186, techno-minimal-emotion −0.170, techno-dub −0.165, techno-machine −0.086, dnb-energetic −0.042, amapiano −0.024.
+  - The 1× is flat too (0.440 → 0.440; up 3, down 5) and so is the table (−0.013). Every horizon is the same picture.
+- **Where it helps and where it hurts, by the events' precision.**
+  - It gains where most kick events were bass notes *and* the kicks have a broadband attack: techno-minimal-01, trance-infected and trance-party.
+    - On the first two the confirmed stream reaches the perfect-evidence ceiling or near it (1×: 0.807 against 0.908; 0.860 against 0.860).
+    - These are two of D4's four pattern-loss tracks.
+  - It loses where the events were already mostly kicks (precision 0.81–0.97: trap, techno-dub, techno-machine). There it only drops kicks.
+  - It loses on techno-minimal-emotion, the other pattern-loss track, where P barely separates (0.60). This is probably item 1 of "What the harness tests found" (bass and hats alone).
+- **A label-free per-track choice is the open question.** Choosing the better stream per track, an oracle, would give chosen 0.482 against 0.431 (1× 0.492 against 0.440). The human kicks give 0.548. The chip would need to make that choice without labels, causally.
+  - Weighting rather than filtering is a further proposal, not built.
+  - Choosing the stream by each one's realised F against its own events is circular (§9, the cycle choice: a stream that folds its own events better needn't predict the kicks better).
+- **Checks:**
+  - The what-if driven by all kick events reproduces the chip's own 1× T3 window by window on 10 of 15 tracks, which include every track named above as a gain or a large loss. On amapiano, trap and reggaeton the means differ by 0.005–0.025, and dnb-energetic and dubstep differ in single windows.
+  - The likely cause is the 4% period gate on the reference's float64 cycle length against the chip's float32. That affects the three streams alike, but those five tracks carry that uncertainty.
+  - techno-minimal-emotion's kick-event lag search disagrees with the known lag (−72 ms), as before.
+
+**What it decides (proposed):** the kick evidence stays **reported only** (R1), and nothing on the chip reads it. As kick evidence it works where the events are bass notes and the kicks have an attack: on those tracks it recovers most of the perfect-evidence gain. Used as a filter it costs as much elsewhere. For the owner:
+1. keep it as built (reported);
+2. study a label-free, causal choice between all and confirmed events per section (or weighting by P), offline first, as a new what-if;
+3. return to item 5 (the hi-hat grid), the owner's previous order.
+No phase 4 step is proposed.
 
 #### M2: swing per track
 
