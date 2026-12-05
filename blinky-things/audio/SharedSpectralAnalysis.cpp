@@ -489,6 +489,8 @@ void SharedSpectralAnalysis::process() {
         highFlux_ = 0.0f;
     }
 
+    computeSnareBandFlux();
+
     // Save compressed magnitudes for next frame's flux computation.
     // Must happen AFTER flux computation.
     savePrevCompressedMagnitudes();
@@ -1165,6 +1167,26 @@ float SharedSpectralAnalysis::getSpectralFlatness() const {
         return (flat < 0.0f) ? 0.0f : (flat > 1.0f) ? 1.0f : flat;
     }
     return 0.0f;  // no energy: flatness undefined, 0 = silence sentinel
+}
+
+void SharedSpectralAnalysis::computeSnareBandFlux() {
+    // Snare stage D (SNARE_DETECTION_RESEARCH_2026_12.md 9, D.3): per band, the plain half-wave difference of the
+    // compressed magnitudes against the previous frame's, as a per-bin mean (no max filter: the host harness's frame
+    // dump columns f0-f10 the snare score was fitted on); summed over the noise bands (6-9) and over all 11. Every
+    // frame, the first included (prevMagnitudes_ is zero after reset(), as the dump's own copy is).
+    float noise = 0.0f, all = 0.0f;
+    for (int b = 0; b < SNARE_BANDS; b++) {
+        float f = 0.0f;
+        for (int i = SNARE_BAND_EDGES[b]; i < SNARE_BAND_EDGES[b + 1]; i++) {
+            const float d = magnitudes_[i] - prevMagnitudes_[i];
+            if (d > 0.0f) f += d;
+        }
+        f /= static_cast<float>(SNARE_BAND_EDGES[b + 1] - SNARE_BAND_EDGES[b]);
+        all += f;
+        if (b >= 6 && b <= 9) noise += f;
+    }
+    snareNoiseFlux_ = noise;
+    snareBandFluxSum_ = all;
 }
 
 void SharedSpectralAnalysis::savePrevCompressedMagnitudes() {

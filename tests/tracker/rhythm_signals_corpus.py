@@ -13,6 +13,9 @@ bias at 0 (R3), and the signals switched off (L4). It fails when, on any track:
     else changes with the table off (its L4);
   - the cycle choice (plan 4.24) differs from its reference (cycle_choice_xref.replay), or anything else changes with
     it off (its L4, the pattern-sequence dump included);
+  - the snare score (SNARE_DETECTION_RESEARCH_2026_12.md 9, stage D), either configuration, differs from the stage D
+    reference on the exact frame dump (snare_xref.check_run), changes with the pattern bias (R3), or anything else
+    changes with it off (its L4, the pattern-sequence and cycle-choice dumps included);
 and when a named wrong variant (rhythm_xref.MUTANTS, and R3's biased-picks mutant) is caught on no track.
 
 The parity needs audio, not labels, so it runs on all 18 tracks: the owner's complete reviews are among them.
@@ -37,6 +40,7 @@ import cycle_choice_xref as CX  # noqa: E402
 import pattern_sequence_xref as PX  # noqa: E402
 import rhythm_signals_ref as M  # noqa: E402
 import rhythm_xref as X  # noqa: E402
+import snare_xref as SX  # noqa: E402
 from parallel import DEFAULT_JOBS, map_tracks  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, decode, find_ffmpeg  # noqa: E402
 
@@ -52,7 +56,13 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     no_cc = X.harness(exe, pcm, d / "nocc", ["--onset-pattern-bias=0.3", "--no-cycle-choice=1",
                                              f"--ps-dump={ps_off}"])
     no_table = X.harness(exe, pcm, d / "notable", ["--onset-pattern-bias=0.3", "--no-pattern-sequence=1"])
-    bias0 = X.harness(exe, pcm, d / "bias0", ["--onset-pattern-bias=0"])
+    sn0, sn0f = d / "snare0.csv", d / "snare0_full.csv"
+    bias0 = X.harness(exe, pcm, d / "bias0", ["--onset-pattern-bias=0", f"--snare-dump={sn0}",
+                                              f"--snare-full-dump={sn0f}"])
+    snare = SX.harness(exe, pcm, d / "snare", ["--onset-pattern-bias=0.3"])
+    ps_nosn, cc_nosn = d / "psdump_nosnare.csv", d / "ccdump_nosnare.csv"
+    no_snare = X.harness(exe, pcm, d / "nosnare", ["--onset-pattern-bias=0.3", "--no-snare=1",
+                                                   f"--ps-dump={ps_nosn}", f"--cc-dump={cc_nosn}"])
     off = X.harness(exe, pcm, d / "off", ["--onset-pattern-bias=0.3", "--no-rhythm-signals=1"])
     run = X.load(base)
     x = X.cross_reference(run)
@@ -77,6 +87,19 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     if not (all(v for k, v in cc_l4.items() if k.endswith("_identical")) and cc_l4["choice_off"]):
         fails.append(f"cycle choice L4: {cc_l4}")
     cc_caught = [m for m in CX.MUTANTS if CX.mutant_failures(run, base["sig"], ccdump, m)]
+    sn = SX.check_run(snare)
+    for tag, r in sn.items():
+        fails += [f"snare {tag}: {f}" for f in r["failures"]]
+        if r["degenerate_z"] > max(1, r["candidates"] // 100):
+            fails.append(f"snare {tag}: {r['degenerate_z']} constant-feature z differences")
+    sn_r3 = SX.r3_check(snare, {"frames": bias0["frames"], "snare": sn0, "snare_full": sn0f})
+    if not (sn_r3["snare_identical"] and sn_r3["snare_full_identical"] and sn_r3["upulse_identical"]
+            and sn_r3["shadow_is_pulse_at_0"]):
+        fails.append(f"snare R3: {sn_r3}")
+    also = [(base[k], no_snare[k]) for k in ("pat", "frames", "acf", "sig")] + [(dump, ps_nosn), (ccdump, cc_nosn)]
+    sn_l4 = SX.l4_check(base, no_snare, also)
+    if not (all(v for k, v in sn_l4.items() if k.endswith("_identical")) and sn_l4["score_ran"]):
+        fails.append(f"snare L4: {sn_l4}")
     caught = [m for m in X.MUTANTS if X.mutant_failures(run, m)]
     r3_mutant = X.r3_mutant_check(base, bias0)
     for p in d.rglob("*"):   # keep the runner's disk small: the pcm and the dumps are tens of MB per track
@@ -86,7 +109,10 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
              "max_stored": ps["max_stored"], "inexact": ps["inexact_cycles"]}
     choice = {"compared": cc["compared"], "inexact": cc["inexact"], "adopted": cc["adopted"],
               "chosen_bar": cc["chosen_bar"], "formed": cc["formed"]}
-    return {"track": stem, "failures": fails, "summary": {**X.summary(x), "table": table, "choice": choice},
+    snare_sum = {tag: {k: r[k] for k in ("candidates", "events_chip", "ties", "degenerate_z", "max_dp")}
+                 for tag, r in sn.items()}
+    return {"track": stem, "failures": fails,
+            "summary": {**X.summary(x), "table": table, "choice": choice, "snare": snare_sum},
             "r3": r3, "l4": l4,
             "mirror_calls": mirror["calls"], "mutants_caught": caught, "r3_mutant_caught": r3_mutant,
             "table_mutants_caught": ps_caught, "choice_mutants_caught": cc_caught}

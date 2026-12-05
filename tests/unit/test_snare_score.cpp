@@ -1,0 +1,259 @@
+/**
+ * SnareScore unit tests (blinky-things/audio/SnareScore.h; SNARE_DETECTION_RESEARCH_2026_12.md section 9, D.8),
+ * native C++, at -O1 and -Ofast (the firmware core's flags: no NaN tests anywhere):
+ *
+ *   1. sizeof for several configurations equals the RAM model the trim study chooses by (snare_stage_d_ref.Variant.ram;
+ *      test_snare_stage_d.py holds the constants below to the reference's).
+ *   2. Candidates are run starts, decided 2 frames late; two candidates exactly 2 frames apart are both decided (the
+ *      old one finished before the new one starts); the first MIN_SEEN are not scored; none is dropped.
+ *   3. Known feature values on flat spectra: the noise attack (+20 dB), its 2-frame decay (-20 dB), the 1-frame decay,
+ *      the noise share, the prominence over the k frames before (not the candidate's own).
+ *   4. Silence and zero spectra give finite outputs (checked on the bits, which -Ofast can't compile away).
+ *   5. The event equals logit >= LOGIT_TAU, and p is the logistic of the logit.
+ *
+ * Compile and run (CI: pr-validation.yml, "Tracker Harness"; tracker-study.yml's test gate):
+ *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_snare_score.cpp -o build/test_snare_score
+ */
+#ifndef ARDUINO_ARCH_NRF52
+#define ARDUINO_ARCH_NRF52 1   // hal/Platform.h: the host builds the nRF52840's configuration as the target (the harness's)
+#endif
+#define BLINKY_HOST_HARNESS        // the host debug record (static: sizeof is the device's)
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#include "audio/SnareScore.h"
+
+static int failures = 0;
+#define CHECK(cond, ...)                                    \
+    do {                                                    \
+        if (!(cond)) {                                      \
+            failures++;                                     \
+            std::printf("FAIL %s:%d: ", __FILE__, __LINE__); \
+            std::printf(__VA_ARGS__);                       \
+            std::printf("\n");                              \
+        }                                                   \
+    } while (0)
+
+// The RAM model (snare_stage_d_ref.py: BYTES_FIXED, BYTES_PER_RING_FRAME, BYTES_PER_Z).
+constexpr int BYTES_FIXED = 172;
+constexpr int BYTES_PER_RING_FRAME = 4;
+constexpr int BYTES_PER_Z = 8;
+
+constexpr int ram(int nz, int kAll, int kNoise) {
+    return BYTES_FIXED + BYTES_PER_RING_FRAME * ((kAll > 0 ? kAll : 1) + (kNoise > 0 ? kNoise : 1)) +
+           BYTES_PER_Z * (nz > 0 ? nz : 1);
+}
+
+// Configurations for the layout check (their weights are never read: sizeof doesn't instantiate step()).
+template <int NZ_, int K_, uint8_t RING_>
+struct LayoutCfg {
+    static constexpr int NZ = NZ_;
+    static constexpr int K = K_;
+    static constexpr uint8_t RING = RING_;
+};
+
+static bool finite(float x) {
+    uint32_t u;
+    std::memcpy(&u, &x, 4);
+    return (u & 0x7F800000u) != 0x7F800000u;
+}
+
+static void testLayout() {
+    using S = SnareScoreT<SnareCfgFull>;
+    std::printf("sizeof(SnareScoreT<SnareCfgFull>) = %zu, <SnareCfgNrf> = %zu\n", sizeof(S),
+                sizeof(SnareScoreT<SnareCfgNrf>));
+    CHECK(sizeof(S) == (size_t)ram(SnareCfgFull::NZ, SnareCfgFull::RING == SnareFeat::RING_BOTH ? SnareCfgFull::K : 0,
+                                   SnareCfgFull::RING != SnareFeat::RING_NONE ? SnareCfgFull::K : 0),
+          "full: sizeof %zu", sizeof(S));
+    CHECK(sizeof(SnareScoreT<SnareCfgNrf>) ==
+              (size_t)ram(SnareCfgNrf::NZ, SnareCfgNrf::RING == SnareFeat::RING_BOTH ? SnareCfgNrf::K : 0,
+                          SnareCfgNrf::RING != SnareFeat::RING_NONE ? SnareCfgNrf::K : 0),
+          "nrf: sizeof %zu", sizeof(SnareScoreT<SnareCfgNrf>));
+    const size_t a = sizeof(SnareScoreT<LayoutCfg<0, 0, SnareFeat::RING_NONE>>);
+    const size_t b = sizeof(SnareScoreT<LayoutCfg<6, 62, SnareFeat::RING_NOISE>>);
+    const size_t c = sizeof(SnareScoreT<LayoutCfg<50, 16, SnareFeat::RING_BOTH>>);
+    const size_t d = sizeof(SnareScoreT<LayoutCfg<48, 0, SnareFeat::RING_NONE>>);
+    std::printf("layouts: none %zu, level6+noise62 %zu, all+both16 %zu, all(48)+none %zu\n", a, b, c, d);
+    CHECK(a == (size_t)ram(0, 0, 0), "none: %zu vs %d", a, ram(0, 0, 0));
+    CHECK(b == (size_t)ram(6, 0, 62), "level6+noise62: %zu vs %d", b, ram(6, 0, 62));
+    CHECK(c == (size_t)ram(50, 16, 16), "all+both16: %zu vs %d", c, ram(50, 16, 16));
+    CHECK(d == (size_t)ram(48, 0, 0), "all(48)+none: %zu vs %d", d, ram(48, 0, 0));
+}
+
+// A frame with every bin at `level`, the noise bands (bins 20-79) at `noise`.
+struct Frames {
+    float mag[128];
+    SnareFrame f;
+    explicit Frames(float level = 0.01f) {
+        std::memset(&f, 0, sizeof(f));
+        set(level, level);
+        f.mag = mag;
+        f.act = 0.5f; f.superflux = 3.0f; f.flux = 0.01f; f.bassflux = 0.01f; f.highflux = 0.001f;
+        f.hfc = 1.0f; f.flat = 0.3f; f.crest = 2.0f; f.cent = 1500.0f; f.roll = 3000.0f; f.rawflux = 0.5f;
+        f.noiseFlux = 0.001f; f.bandFluxSum = 0.004f;
+    }
+    void set(float level, float noise) {
+        for (int i = 0; i < 128; i++) mag[i] = (i >= 20 && i < 80) ? noise : level;
+    }
+};
+
+template <class S>
+static void run(S& s, Frames& fr, uint32_t& frame, int n, float pulse = 0.0f) {
+    for (int i = 0; i < n; i++) {
+        fr.f.pulse = pulse;
+        s.step(frame++, fr.f);
+    }
+}
+
+static void testCandidatesAndTiming() {
+    using S = SnareScoreT<SnareCfgFull>;
+    S s;
+    Frames fr;
+    uint32_t frame = 1000;
+    run(s, fr, frame, 5);
+    // a run of three pulses: one candidate (at its first frame)
+    const uint32_t c0 = frame;
+    run(s, fr, frame, 3, 0.5f);
+    CHECK(s.decided() == 1 && s.lastFrame() == c0, "run of 3: decided %u at %u (want 1 at %u)", s.decided(),
+          s.lastFrame(), c0);
+    // decided exactly 2 frames after the candidate
+    run(s, fr, frame, 5);
+    const uint32_t c1 = frame;
+    run(s, fr, frame, 1, 0.5f);
+    run(s, fr, frame, 1);
+    CHECK(s.decided() == 1, "decided before n+2");
+    run(s, fr, frame, 1);
+    CHECK(s.decided() == 2 && s.lastFrame() == c1, "decided at n+2: %u at %u", s.decided(), s.lastFrame());
+    // two candidates exactly 2 frames apart: both decided, none dropped
+    run(s, fr, frame, 4);
+    const uint32_t c2 = frame;
+    run(s, fr, frame, 1, 0.5f);
+    run(s, fr, frame, 1);
+    run(s, fr, frame, 1, 0.5f);   // n+2 of the first: it finishes, then this one starts
+    CHECK(s.decided() == 3 && s.lastFrame() == c2, "first of the pair: %u at %u", s.decided(), s.lastFrame());
+    run(s, fr, frame, 2);
+    CHECK(s.decided() == 4 && s.lastFrame() == c2 + 2 && s.dropped() == 0, "second of the pair: %u at %u, dropped %u",
+          s.decided(), s.lastFrame(), s.dropped());
+    // the first MIN_SEEN are not scored
+    CHECK(!s.hasP() && s.scored() == 0, "scored inside the warm-up");
+    for (int k = 0; k < SnareCfgFull::MIN_SEEN; k++) {
+        run(s, fr, frame, 1, 0.5f);
+        run(s, fr, frame, 4);
+    }
+    CHECK(s.scored() == s.decided() - (uint32_t)SnareCfgFull::MIN_SEEN && s.hasP(), "scored %u of %u", s.scored(),
+          s.decided());
+    // a candidate needs two frames before it
+    S t;
+    Frames g;
+    uint32_t f2 = 0;
+    run(t, g, f2, 1, 0.5f);
+    run(t, g, f2, 1);
+    run(t, g, f2, 1, 0.5f);
+    run(t, g, f2, 3);
+    CHECK(t.decided() == 1 && t.lastFrame() == 2, "frames 0-1 can't start a candidate: %u at %u", t.decided(),
+          t.lastFrame());
+}
+
+static void testKnownFeatures() {
+    using S = SnareScoreT<SnareCfgFull>;
+    using namespace SnareFeat;
+    S s;
+    Frames fr(0.01f);
+    uint32_t frame = 0;
+    run(s, fr, frame, 100);
+    fr.set(0.01f, 0.1f);          // the noise bands x10 at the candidate and the frame after: +20 dB
+    run(s, fr, frame, 1, 0.7f);
+    run(s, fr, frame, 1);
+    fr.set(0.01f, 0.01f);         // back at n+2: -20 dB
+    run(s, fr, frame, 1);
+    CHECK(s.decided() == 1, "decided %u", s.decided());
+    const float* x = S::debug.x;
+    CHECK(std::fabs(x[NOISE_ATTACK1] - 20.0f) < 0.01f, "noise_attack1 %g", x[NOISE_ATTACK1]);
+    CHECK(std::fabs(x[NOISE_ATTACK2] - 20.0f) < 0.01f, "noise_attack2 %g", x[NOISE_ATTACK2]);
+    CHECK(std::fabs(x[DECAY2_NOISE] + 20.0f) < 0.01f, "decay2_noise %g", x[DECAY2_NOISE]);
+    CHECK(std::fabs(x[DECAY1_NOISE]) < 1e-4f, "decay1_noise %g", x[DECAY1_NOISE]);
+    CHECK(std::fabs(x[BODY_RISE1]) < 1e-4f && std::fabs(x[BODY_X_NOISE]) < 1e-4f, "body %g %g", x[BODY_RISE1],
+          x[BODY_X_NOISE]);
+    const float tn = 0.1f * 60, ta = 0.01f * 67 + tn;   // the noise bands hold bins 20-79 of 1-127
+    CHECK(std::fabs(x[NOISE_SHARE] - tn / ta) < 1e-4f, "noise_share %g vs %g", x[NOISE_SHARE], tn / ta);
+    CHECK(std::fabs(x[NOISE_PROMINENCE_DB] - 20.0f) < 0.01f, "noise prominence %g (the frames before, not n)",
+          x[NOISE_PROMINENCE_DB]);
+    CHECK(x[STRENGTH] == 0.7f && x[ACT] == 0.5f, "strength %g act %g", x[STRENGTH], x[ACT]);
+    // the prominence window is the K frames before: a loud frame K+1 back is outside it, K back inside
+    static const int backs[2] = {SnareCfgFull::K + 1, SnareCfgFull::K};
+    for (int back : backs) {
+        S u;
+        Frames g(0.01f);
+        uint32_t f = 0;
+        run(u, g, f, 200 - back);
+        g.set(0.01f, 1.0f);
+        run(u, g, f, 1);
+        g.set(0.01f, 0.01f);
+        run(u, g, f, back - 1);
+        g.set(0.01f, 0.1f);
+        run(u, g, f, 1, 0.7f);
+        run(u, g, f, 2);
+        const float pr = S::debug.x[NOISE_PROMINENCE_DB];
+        if (back > SnareCfgFull::K) CHECK(std::fabs(pr - 20.0f) < 0.01f, "loud frame outside the window: %g", pr);
+        else CHECK(pr < 19.0f, "loud frame inside the window: %g", pr);
+    }
+}
+
+static void testSilenceIsFinite() {
+    using S = SnareScoreT<SnareCfgFull>;
+    S s;
+    Frames fr(0.0f);
+    std::memset(&fr.f, 0, sizeof(fr.f));
+    fr.f.mag = fr.mag;
+    uint32_t frame = 0;
+    for (int k = 0; k < 40; k++) {
+        run(s, fr, frame, 1, 0.3f);
+        run(s, fr, frame, 3);
+    }
+    CHECK(s.scored() > 0, "scored %u", s.scored());
+    CHECK(finite(s.p()) && finite(s.logit()), "p %g logit %g", s.p(), s.logit());
+    for (int i = 0; i < SnareFeat::COUNT; i++)
+        CHECK(finite(S::debug.x[i]) && finite(S::debug.z[i]), "feature %d: x %g z %g", i, S::debug.x[i], S::debug.z[i]);
+}
+
+static void testEventIsTheLogitAgainstTau() {
+    using S = SnareScoreT<SnareCfgFull>;
+    S s;
+    Frames fr(0.01f);
+    uint32_t frame = 0;
+    int checked = 0, ev = 0;
+    for (int k = 0; k < 200; k++) {
+        const float noise = 0.01f * (1.0f + (k * 37 % 23));
+        fr.set(0.01f, noise);
+        fr.f.act = 0.1f + (k * 13 % 17) / 20.0f;
+        run(s, fr, frame, 1, 0.2f + (k * 7 % 11) / 12.0f);
+        fr.set(0.01f, 0.01f);
+        run(s, fr, frame, 3 + k % 3);
+        if (s.hasP() && s.lastScored()) {
+            checked++;
+            ev += s.lastEvent();
+            CHECK(s.lastEvent() == (s.logit() >= SnareCfgFull::LOGIT_TAU), "event vs logit at %d", k);
+            const float lc = s.logit() > 30.0f ? 30.0f : (s.logit() < -30.0f ? -30.0f : s.logit());
+            CHECK(std::fabs(s.p() - 1.0f / (1.0f + std::exp(-lc))) < 1e-6f, "p vs logit at %d", k);
+        }
+    }
+    CHECK(checked > 150, "checked %d", checked);
+    std::printf("event check: %d scored, %d events\n", checked, ev);
+}
+
+int main() {
+    testLayout();
+    testCandidatesAndTiming();
+    testKnownFeatures();
+    testSilenceIsFinite();
+    testEventIsTheLogitAgainstTau();
+    if (failures) {
+        std::printf("%d failure(s)\n", failures);
+        return 1;
+    }
+    std::printf("SnareScore: all tests passed\n");
+    return 0;
+}

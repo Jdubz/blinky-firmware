@@ -40,6 +40,9 @@
 #include <cstdint>
 #include <cstdio>
 
+#ifndef ARDUINO_ARCH_NRF52
+#define ARDUINO_ARCH_NRF52 1   // hal/Platform.h: RhythmSignals owns the snare score; the host builds the nRF52840's
+#endif
 #include "audio/RhythmSignals.h"
 
 static int failures = 0;

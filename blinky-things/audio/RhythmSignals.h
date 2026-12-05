@@ -10,6 +10,8 @@
 //               pattern-sequence table over S3's cycles (4.18 form (b), PatternSequence.h) and the cycle choice
 //               (4.24, CycleChoice.h: bar-length predictions beside S3's, scored by their realised F)
 //   onPattern   every PLP analysis: fold peakiness (4.10)
+//   onSnareFrame every spectral frame: the snare score on the un-biased shadow picker's candidates (SnareScore.h;
+//               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D), reported only
 //
 // The Python mirror (tests/tracker/rhythm_signals_ref.py) replays the same calls and must give the same outputs
 // (plan L3). No NaN anywhere: the firmware core builds with -Ofast (-ffinite-math-only), which lets the compiler
@@ -24,6 +26,7 @@
 
 #include "CycleChoice.h"
 #include "PatternSequence.h"
+#include "SnareScore.h"
 
 class RhythmSignals {
     friend struct RhythmSignalsTest;   // tests/unit/test_rhythm_signals.cpp reads S3's counts
@@ -135,7 +138,16 @@ public:
     // Off (L4): the cycle choice never forms; nothing else changes.
     void setCycleChoice(bool on) { ccOn_ = on; if (!on) cc_.reset(); }
 
+    // The snare score (stage D; reported only): its state and outputs (SnareScore.h). Off (the harness's L4 check): it
+    // never steps; nothing else changes.
+    const SnareScore& snare() const { return snare_; }
+    void setSnare(bool on) { snareOn_ = on; if (!on) snare_.reset(); }
+
     void reset() { *this = RhythmSignals(); }
+
+    void onSnareFrame(uint32_t frame, const SnareFrame& in) {
+        if (snareOn_) snare_.step(frame, in);
+    }
 
     // ---------------------------------------------------------------------------------------------------
     void onFrame(uint32_t frame, float bassFlux, float highFlux, float superFlux) {
@@ -763,6 +775,9 @@ private:
     // the cycle choice (plan 4.24)
     CycleChoice cc_;
     bool ccOn_ = true;
+    // the snare score (stage D)
+    SnareScore snare_;
+    bool snareOn_ = true;
     // peakiness and trust
     float peakiness_ = 0.0f;
     bool havePeak_ = false;
