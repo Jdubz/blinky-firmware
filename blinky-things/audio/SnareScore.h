@@ -22,6 +22,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 // One spectral frame's inputs (AudioTracker::processFrame; the frame dump's columns of the same names).
 struct SnareFrame {
@@ -54,16 +55,21 @@ constexpr bool delayed(uint8_t f) {
 }
 enum Ring : uint8_t { RING_NONE = 0, RING_NOISE = 1, RING_BOTH = 2 };
 
-// Float-only log2 and exp2 (the M4F's newlib float log/exp can go through soft double: about 10 us a call there, 40-odd
-// calls a candidate). log2: frexp to m in [sqrt(1/2), sqrt(2)), then 2/ln2 * atanh((m-1)/(m+1)) to the y^9 term
-// (|y| <= 0.172, the next term < 2e-9): relative error about 1e-7, the float's own. exp2: 2^n * a degree-6 polynomial
-// on [0, 1) (Horner, minimax-free Taylor around 0.5: error < 3e-8). For x <= 0 log2 returns -150 (below the dB
-// floor, which EPS_DB keeps every input above). tests/unit/test_snare_score.cpp checks both against the libm.
+// Float-only log2 and exp2, no libm calls (the M4F's newlib float log/exp can go through soft double: about 10 us a
+// call there, 40-odd calls a candidate). log2: the exponent and mantissa from the bits, m in [sqrt(1/2), sqrt(2)), then
+// 2/ln2 * atanh((m-1)/(m+1)) to the y^9 term (|y| <= 0.172, the next term < 2e-9): relative error about 1e-7, the
+// float's own. exp2: 2^n from the bits times a degree-6 polynomial (Taylor around n + 0.5: error < 3e-8). For x <= 0
+// log2 returns -150 (below the dB floor, which EPS_DB keeps every input above). tests/unit/test_snare_score.cpp
+// checks both against the libm.
 inline float log2Fast(float x) {
     if (!(x > 0.0f)) return -150.0f;
-    int e = 0;
-    float m = frexpf(x, &e);           // x = m * 2^e, m in [0.5, 1)
-    if (m < 0.70710678f) { m *= 2.0f; e -= 1; }
+    uint32_t u;
+    memcpy(&u, &x, 4);                 // normal floats only (every input is >= EPS_DB or a ratio of two such)
+    int e = static_cast<int>((u >> 23) & 0xFFu) - 127;
+    u = (u & 0x007FFFFFu) | 0x3F800000u;
+    float m;
+    memcpy(&m, &u, 4);                 // m in [1, 2)
+    if (m > 1.41421356f) { m *= 0.5f; e += 1; }
     const float y = (m - 1.0f) / (m + 1.0f), y2 = y * y;
     const float s = y * (1.0f + y2 * (1.0f / 3 + y2 * (1.0f / 5 + y2 * (1.0f / 7 + y2 * (1.0f / 9)))));
     return static_cast<float>(e) + 2.8853900817779268f * s;   // 2 / ln 2
@@ -71,11 +77,15 @@ inline float log2Fast(float x) {
 inline float exp2Fast(float x) {
     if (x < -126.0f) return 0.0f;
     if (x > 127.0f) x = 127.0f;
-    const float fl = floorf(x);
-    const float f = x - fl - 0.5f;     // in [-0.5, 0.5)
+    int n = static_cast<int>(x);
+    if (static_cast<float>(n) > x) n -= 1;   // floor
+    const float f = x - static_cast<float>(n) - 0.5f;   // in [-0.5, 0.5)
     const float t = f * 0.69314718f;   // e^t = 2^f
     const float p = 1.0f + t * (1.0f + t * (0.5f + t * (1.0f / 6 + t * (1.0f / 24 + t * (1.0f / 120 + t * (1.0f / 720))))));
-    return ldexpf(p * 1.41421356f, static_cast<int>(fl));   // 2^(fl + 0.5) * 2^f
+    const uint32_t u = static_cast<uint32_t>(n + 127) << 23;   // 2^n, n in [-126, 127]
+    float two;
+    memcpy(&two, &u, 4);
+    return p * 1.41421356f * two;     // 2^(n + 0.5) * 2^f
 }
 inline float db(float x) { return 6.0205999f * log2Fast(x + EPS_DB); }   // 20 log10(x + EPS_DB)
 
@@ -97,16 +107,17 @@ inline float percentileHz(const float* T, float q) {
     return EDGES[NB] * BIN_HZ;   // only past rounding in the cumulative sum
 }
 
-// Geometric over arithmetic mean of the per-bin energies of bands [b0, b1), weighted by their bin counts.
-inline float flatness(const float* E, int b0, int b1) {
-    float sw = 0.0f, lg = 0.0f, ar = 0.0f;
+// Geometric over arithmetic mean of the per-bin energies of bands [b0, b1), weighted by their bin counts; lg[b] is
+// log2(E[b] + EPS_DB), computed once per candidate for both flatnesses.
+inline float flatness(const float* E, const float* lg, int b0, int b1) {
+    float sw = 0.0f, l = 0.0f, ar = 0.0f;
     for (int b = b0; b < b1; b++) {
         const float w = static_cast<float>(EDGES[b + 1] - EDGES[b]);
         sw += w;
-        lg += log2Fast(E[b] + EPS_DB) * w;
+        l += lg[b] * w;
         ar += (E[b] + EPS_DB) * w;
     }
-    return exp2Fast(lg / sw) / (ar / sw);   // the geometric mean, in base 2
+    return exp2Fast(l / sw) / (ar / sw);   // the geometric mean, in base 2
 }
 }  // namespace SnareFeat
 
@@ -148,12 +159,11 @@ public:
 
     // One spectral frame. `frame` is the caller's clock (reported with the decision).
     void step(uint32_t frame, const SnareFrame& in) {
-        float E[NB] = {0}, T[NB] = {0};   // every band written below (initialised for cppcheck)
+        float T[NB] = {0};   // band totals (the dump's per-bin mean times the band's bins); every band written below
         for (int b = 0; b < NB; b++) {
             float e = 0.0f;
             for (int i = SnareFeat::EDGES[b]; i < SnareFeat::EDGES[b + 1]; i++) e += in.mag[i];
-            E[b] = e / static_cast<float>(SnareFeat::EDGES[b + 1] - SnareFeat::EDGES[b]);
-            T[b] = E[b] * static_cast<float>(SnareFeat::EDGES[b + 1] - SnareFeat::EDGES[b]);
+            T[b] = e;
         }
         Sums s = sums(T);
         // the pending candidate: n+1, then n+2 (finished before a new one can start)
@@ -172,7 +182,7 @@ public:
         }
         if (in.pulse > 0.0f && !(prevPulse_ > 0.0f) && seenFrames_ >= 2) {
             if (pending_) dropped_++;
-            else start(frame, in, E, T, s);
+            else start(frame, in, T, s);
         }
         prevPulse_ = in.pulse;
         for (int b = 0; b < NB; b++) prevT_[b] = T[b];
@@ -240,8 +250,13 @@ private:
         return t;
     }
 
-    void start(uint32_t frame, const SnareFrame& in, const float* E, const float* T, const Sums& s) {
+    void start(uint32_t frame, const SnareFrame& in, const float* T, const Sums& s) {
         using namespace SnareFeat;
+        float E[NB] = {0}, lg[NB] = {0};   // per-bin means and their logs: only the flatnesses read them
+        for (int b = 0; b < NB; b++) {
+            E[b] = T[b] / static_cast<float>(EDGES[b + 1] - EDGES[b]);
+            lg[b] = log2Fast(E[b] + EPS_DB);
+        }
         const float* P = prevT_;
         const Sums ps = sums(P);
         float x[COUNT] = {0};
@@ -275,8 +290,8 @@ private:
         x[P75_HZ] = percentileHz(T, 0.75f);
         x[TOP_SHARE] = s.top / (s.all + EPS_DB);
         x[NOISE_VS_TOP_DB] = dNoise - dTop;
-        x[BAND_FLATNESS] = flatness(E, 0, NB);
-        x[NOISE_FLATNESS] = flatness(E, 6, 10);
+        x[BAND_FLATNESS] = flatness(E, lg, 0, NB);
+        x[NOISE_FLATNESS] = flatness(E, lg, 6, 10);
         float cen = 0.0f;
         for (int b = 0; b < NB; b++) cen += T[b] * bandHz(b);
         cen /= (s.all + EPS_DB);
