@@ -1576,6 +1576,7 @@ Until now, every study's T3 read the pattern dump's cycles: wraps of the 60 fps 
   - the product loses its T1 vote (0.80, 9/1 → 0.79, 7/3);
   - Water's matched Q threshold is 0.042 → 0.010 and Fire's 0.470 → 0.411. The beat gate is parked; the chip's maps aren't refitted.
 - **The two-bar table (§4.18's L5) is identical.** Every T3 and T3s, and every bar verdict (not met at any horizon), is the same to three decimals: `pattern_sequence` already read the C calls. Its cycles now go through `report_start` and `place`.
+- **The cycle choice's L5 (§4.24) is identical.** Its study output is byte for byte the same on #303 (run 47481103984) and on staging `25ba945` (control 47481106038), every T3, T3s, share and synthetic row. Every bar verdict is unchanged: chosen, the fixed bar and the table on the chosen cycle each miss at every horizon. Its cycles were already the C calls too; `make_wrap` now takes the call's frame and back and goes through `report_start`, and `predicted_times` through `place` and `horizon_predictions`.
 - **No §7 decision changes.** One decision is the owner's: the offset search (above). One signal row changes: the firmware's `repPred` no longer earns a phase 1 vote, though its reference and Q still do. 4a is parked, so nothing on the chip depends on it.
 
 ### T3: next-cycle kick prediction, and where it is lost (D4)
@@ -2464,7 +2465,7 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
          - 4g's gain +0.041 → +0.029 (+0.045 → +0.040 without the search), still 9 tracks better and now only trance-infected worse (−0.24);
          - the firmware's `repPred` loses its phase 1 T3 vote (11/3 of 14); 4a's single components lose theirs, while every Q variant keeps its T3 vote;
          - the two-bar table identical (its cycles were already the C calls);
-         - cycle choice: see §9.
+         - the cycle choice's L5 byte-identical (likewise), its verdicts unchanged.
        - **No §7 decision changed. For the owner:** D3 now explains the T3 offset, the condition §6 set for dropping the offset search. Its only visible effect left is techno-minimal-01's false maximum. Scoring T3 without it is proposed, not done.
      - **For the owner (S1 is reported only):** S1's lock value depends on where it first locked, and its family rule is relative to that value, so two locks of one family can disagree about a ×8. A canonical lock (the family member in the beat range) would remove the dependence. Proposed, not built.
    - **The studies' detection lag: resolved (2026-12-05, #296).** The studies searched it per track, and on techno-minimal-01 the search was ambiguous (−10 ms against 220 ms) and the tie went the wrong way.
