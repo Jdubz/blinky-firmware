@@ -2167,6 +2167,9 @@ void SerialConsole::streamTick() {
         }
 
         line.println(F("}"));
+        // streamRoom() reserved STREAM_LINE_RESERVE for this line: a longer one could stall mid-line again.
+        BLINKY_ASSERT_ONCE(line.lastLineLength() <= STREAM_LINE_RESERVE,
+                           "SerialConsole: a stream line is longer than its reserve (STREAM_LINE_RESERVE)");
     }
 
     // Battery streaming at ~1Hz
