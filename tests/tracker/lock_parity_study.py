@@ -89,8 +89,7 @@ def run_track(stem: str, exe: str, ffmpeg: str, tmpd: Path, fps: float) -> dict:
     out["chip_cycles"] = [(int(ins[0]), round(ins[1], 3), round(ins[2], 3), o[X.O_L], o[X.O_LOCKED], o[X.O_REP])
                           for k, ins, o in run.trace if k == "C"]
     dt = [x["t"] for x in sig["dec"]]
-    lock_at = lambda t0: (sig["dec"][int(np.searchsorted(dt, t0, side="right")) - 1]["L"]  # noqa: E731
-                          if np.searchsorted(dt, t0, side="right") > 0 else None)
+    lock_at = lambda t0: P.lock_in_force(t0, dt, sig["dec"], sig["switch_t"], sig["switch_L"])  # noqa: E731
     out["study_cycles"] = [(round(x["t"], 4), round(x["period_f"], 3), x["rep"], x["remap"], lock_at(x["t"]))
                            for x in sig["s3"]]
     for p in d.rglob("*"):   # the dumps are tens of MB per track
