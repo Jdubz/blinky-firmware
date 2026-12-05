@@ -121,6 +121,35 @@ def beat_kicks(lo, hi, offset=0.0):
     return np.arange(lo, hi, BEAT_S) + offset
 
 
+def held_rows(hold_rows):
+    """Rows at 60 fps of a 0.5 s cycle starting at 1.0 s, the first `hold_rows` rows after the start still reading the
+    old cycle's held phase (0.9999: PhaseClock holds the output below an accent not yet processed)."""
+    t = np.arange(0.0, 3.0, 1 / 60)
+    rows = np.zeros(len(t), dtype=[("t_ms", float), ("phase", float)])
+    rows["t_ms"], rows["phase"] = t * 1000.0, np.mod((t - 1.0) / 0.5, 1.0)
+    after = np.flatnonzero(t >= 1.0)[:hold_rows]
+    rows["phase"][after] = 0.9999
+    return rows
+
+
+@pytest.mark.parametrize("hold", [0, 1, 2])
+def test_s3_patterns_place_each_cycle_at_its_start(hold):
+    """score_windows recomputes a cycle's start as t - phase(t) x period: s3_patterns must give it a row whose phase
+    has wrapped, or the start lands a whole cycle early."""
+    rows = held_rows(hold)
+    (tw, pf, _), = P.s3_patterns(rows, [{"t": 1.0, "period_f": BEAT_F, "p": np.zeros(16)}])
+    i = int(np.searchsorted(rows["t_ms"] / 1000.0, tw))
+    assert abs(tw - rows["phase"][i] * BEAT_S - 1.0) < 1 / 60
+
+
+def test_mutant_s3_patterns_at_the_first_row_fails():
+    rows = held_rows(1)
+    t = rows["t_ms"] / 1000.0
+    tw = float(t[np.searchsorted(t, 1.0)])
+    i = int(np.searchsorted(t, tw))
+    assert abs(tw - rows["phase"][i] * BEAT_S - 1.0) > 0.4      # a cycle early: what the first version did
+
+
 def test_reopen_reads_the_last_two_ended_cycles():
     """completed_reps: the last two cycles that have ended (s3 holds only those), an unscored one among them leaves
     fewer than two, so no re-open."""

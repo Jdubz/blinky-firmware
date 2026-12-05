@@ -406,12 +406,17 @@ def prepare(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
 
 def s3_patterns(rows: np.ndarray, s3: list[dict]) -> list[tuple[float, float, np.ndarray]]:
     """S3's bins as pattern-dump entries (t s, period frames, pattern), for score_windows: each at the first row at or
-    after its cycle's start, whose phase gives score_windows the start back (t - phase x period) within the output
-    phase's extrapolation. S3's cycles are the tracker's reports, not the pattern dump's wraps."""
+    after its cycle's start whose output phase has wrapped, so score_windows gets the start back (t - phase x period)
+    within the phase's extrapolation. S3's cycles are the tracker's reports, not the pattern dump's wraps."""
     t = rows["t_ms"] / 1000.0
+    ph = rows["phase"]
     out = []
     for x in s3:
         i = int(np.searchsorted(t, x["t"]))
+        # the output phase holds just below 1 until the frame that crosses the accent is processed (PhaseClock), so the
+        # first row past the start can still read the old cycle: take the first one that has wrapped (phase < 0.5)
+        while i < len(t) and ph[i] >= 0.5 and t[i] < x["t"] + 0.5 * x["period_f"] / RR.FPS:
+            i += 1
         if i >= len(t):
             break
         out.append((float(t[i]), float(x["period_f"]), x["p"]))
