@@ -141,12 +141,13 @@ def test_variants_are_timbre_only_and_select_what_they_name():
 
 
 def test_ram_model_known_values():
-    full = R.BYTES_BASE + R.BYTES_NORM_FIXED + 8 * 50 + R.BYTES_RING_FIXED + 4 * 62 * 2
-    assert R.FULL.ram() == full
-    assert R.Variant("none", "none", 0).ram() == R.BYTES_BASE                       # no normaliser, no rings
-    assert R.Variant("level6", "noise", 62).ram() == R.BYTES_BASE + R.BYTES_NORM_FIXED + 48 + R.BYTES_RING_FIXED + 248
-    assert R.Variant("all", "none", 0).ram() == R.BYTES_BASE + R.BYTES_NORM_FIXED + 8 * 48   # no prominences to normalise
-    assert 1000 <= R.FULL.ram() <= 1100                                              # D.5's ~1.03 KB
+    """sizeof(SnareScoreT) as laid out (D.5): fixed part, both rings, the normaliser; empty arrays keep one element."""
+    assert R.FULL.ram() == R.BYTES_FIXED + 4 * 62 * 2 + 8 * 50
+    assert R.Variant("none", "none", 0).ram() == R.BYTES_FIXED + 4 + 4 + 8
+    assert R.Variant("level6", "noise", 62).ram() == R.BYTES_FIXED + 4 + 4 * 62 + 8 * 6
+    assert R.Variant("all", "none", 0).ram() == R.BYTES_FIXED + 4 + 4 + 8 * 48   # no prominences to normalise
+    assert R.Variant("all", "both", 16).ram() == R.BYTES_FIXED + 4 * 16 * 2 + 8 * 50
+    assert 1000 <= R.FULL.ram() <= 1100                                          # D.5's ~1.03 KB
 
 
 # --- L1: the streaming reference equals the study code ----------------------------------------------------------------

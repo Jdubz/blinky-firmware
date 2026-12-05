@@ -58,13 +58,13 @@ DELAYED = ("attack2", "noise_attack2", "body_rise2", "decay2_noise", "decay2_bod
 LEVEL_DEPENDENT = ("flux", "bassflux", "rawflux", "highflux", "hfc", "noise_flux")
 PROMINENCES = ("prominence_db", "noise_prominence_db")
 
-# --- RAM model (D.5). The firmware PR's C++ unit test holds sizeof to these for every variant; if the layout
-# differs it changes them here, and the study is re-run. -----------------------------------------------------------
-BYTES_BASE = 112           # the previous frame's 11 band totals (44 B), the pending candidate, outputs and counters
-BYTES_NORM_FIXED = 24      # the strength quantile (3 floats), the shared weights (2 floats), the candidate count
-BYTES_NORM_PER_FEATURE = 8  # anchor mean and MAD
-BYTES_RING_FIXED = 4       # the rings' write index and fill
-BYTES_RING_PER_FRAME = 4   # one float per band kept per frame
+# --- RAM model (D.5): sizeof(SnareScoreT<config>) as SnareScore.h lays it out (no pointers, so the host's layout is the
+# nRF52840's). tests/unit/test_snare_score.cpp holds sizeof to this formula for several configurations, and
+# test_snare_stage_d.py holds these constants to the C++ test's. An empty array still takes one element. -------------
+BYTES_FIXED = 172          # the previous frame's bands, the ring indices, the normaliser's shared state, the pending
+#                            candidate, outputs and counters
+BYTES_PER_RING_FRAME = 4   # one float per frame per ring
+BYTES_PER_Z = 8            # anchor mean and MAD per normalised feature
 
 
 @dataclass(frozen=True)
@@ -101,10 +101,10 @@ class Variant:
         return self.raw_names() + [f"z_{f}" for f in self.z_names()]
 
     def ram(self) -> int:
-        nz = len(self.z_names())
-        rings = {"both": 2, "noise": 1, "none": 0}[self.ring]
-        return (BYTES_BASE + (BYTES_NORM_FIXED + BYTES_NORM_PER_FEATURE * nz if nz else 0) +
-                (BYTES_RING_FIXED + BYTES_RING_PER_FRAME * self.k * rings if rings else 0))
+        k_all = self.k if self.ring == "both" else 0
+        k_noise = self.k if self.ring != "none" else 0
+        return (BYTES_FIXED + BYTES_PER_RING_FRAME * (max(k_all, 1) + max(k_noise, 1)) +
+                BYTES_PER_Z * max(len(self.z_names()), 1))
 
 
 FULL = Variant()
