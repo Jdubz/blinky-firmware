@@ -175,7 +175,15 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - Spearman agrees with an independent implementation written in the test (tie-averaged ranks, then Pearson; scipy isn't a dependency) on 300 random cases with ties and nans, and with a hand case. This found a bug, fixed 2026-12-04: tied values got arbitrary distinct ranks;
   - the low-quartile ratio is right on a hand case;
   - `evaluate()`: the per-track signs (a tie or a track with one class counts neither way), and the vote rule at each bar on hand-built tracks: pooled AUROC ≥ 0.7, the same sign on ≥ ⌈9/11 · n⌉ of the n judgeable tracks (`track_bar`, checked against exact fractions for n up to 59; ties count toward n, tracks with one class don't), low-quartile ratio ≥ 2, each inclusive. One case passes every bar but the pooled AUROC, which is 0.608 by hand and by brute force.
-- **L0, clock alignment:** a synthetic detection lag of 30 ms is recovered by the existing lag search (blinky_scoring's, through `confidence_study.score_track`), and rows, detections and cycles shift together. A signal step lands in its label-clock window, T4 precision is 1 and T3's offset is 0. The same test at 80 ms, beyond the match tolerance, catches a stage left on the harness clock.
+- **L0, clock alignment:** a synthetic detection lag of 30 ms, given as the known lag, is used exactly (`confidence_study.detection_lag`, then `score_track`), the search agrees with it, and rows, detections and cycles shift together. A signal step lands in its label-clock window, T4 precision is 1 and T3's offset is 0. The same test at 80 ms, beyond the match tolerance, catches a stage left on the harness clock. A wrong known lag is used and flagged, never replaced by the search.
+- **L0, the known lag** (`harness_lag.py`, `test_harness_lag.py`; since 2026-12-05). The studies score the reviews at the rig's calibrated lags (onsets 23.7 ms, kick events 21.7 ms), and the search is a cross-check only (§9, "The known detection lag"). The tests:
+  - the exact lag is used, and the search agrees with it;
+  - techno-minimal-01's case (two peaks McNemar can't separate, the 0 ms prior taking −10 ms) takes the known lag, flagged;
+  - a clear search 80 ms away never replaces the known lag;
+  - no lag from the search is flagged;
+  - the 20 ms disagreement threshold, the STALE summary, and the constants against their calibration medians;
+  - four must-fail mutants: falling back to the search, trusting a clear search, the known lag as a tie-break prior, and no flag;
+  - a source check that every study scoring the reviews takes the known lag and none searches one itself, and an AST check that every `detection_lag` call passes one.
 - **Mutation** (mutated copies of the scorer's own code, `test_confidence_study.py`): cycles without the lag shift; the pattern indexed from bin 1; rows without the lag shift; detections without it; T2 without its null; the null drawn at the kicks; and in `evaluate()`, ties counted as positive, each bar made exclusive, the pooled AUROC from one track. Each fails a test.
 - **Then:** re-run phase 1 and confirm §9's tables. If any number changes, §9 is corrected and the change explained.
 

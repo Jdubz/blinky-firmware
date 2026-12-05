@@ -116,7 +116,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     end = float(rows["t_ms"][-1] / 1000.0)
     lab = labels.window(WARMUP_S, end)
     chk = HL.known(det, sorted(lab.kicks + lab.snares), end - WARMUP_S, HL.ONSET_S, f"{stem} onsets")
-    det = det - chk.lag_s  # onto the label clock: the known lag (the search is the cross-check only)
+    lag = chk.lag_s
+    det = det - lag  # onto the label clock: the known lag (the search is the cross-check only)
     kicks = np.array([k for k in labels.kicks if WARMUP_S <= k <= end])
     snares = np.array([s for s in labels.snares if WARMUP_S <= s <= end])
     hits, hcls = drum_hits(kicks, snares)
