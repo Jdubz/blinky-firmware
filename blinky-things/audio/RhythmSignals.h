@@ -192,7 +192,12 @@ public:
         prevFrame_ = frame;
         prevBack_ = back;
         prevPeriod_ = periodF;
-        prevLock_ = L_;
+        // The lock S3 follows for this cycle: S1's lock in force at its start (plan 4.5, 4.7; phase2_study.lock_in_force).
+        // A switch applied at this boundary (above) is in force for the cycle it starts. Before the first lock there is
+        // none (L follows g until then, which is not a lock), and a cycle that started before the decision S1 first
+        // locked at (a forward phase correction reports the cycle at a decision, `back` frames after its start) started
+        // without one. Until 2026-12-05 the chip took L after the call, locked or not.
+        prevLock_ = (locked_ && (float)lockFrame_ <= (float)frame - back) ? L_ : 0.0f;
     }
 
     void onPattern(const float* p, int n) {
@@ -387,6 +392,7 @@ private:
             if (full && top * SHARE_DEN >= SHARE_NUM * n) {
                 L_ = foldTo(g, cent) > 0.0f ? g : rep;
                 locked_ = true;
+                lockFrame_ = frame;
                 lastSupportFrame_ = frame;
             }
             return;
@@ -689,6 +695,7 @@ private:
     uint32_t runStart_ = 0;              // the first entry of the window's current run
     float L_ = 0.0f, pending_ = 0.0f;
     bool locked_ = false;
+    uint32_t lockFrame_ = 0;   // the decision S1 first locked at (prevLock_)
     uint16_t switches_ = 0;
     float support_ = 0.0f;
     bool haveSupport_ = false;

@@ -405,6 +405,29 @@ def source_votes_vs_study(run: Run) -> dict:
 # --- S3 --------------------------------------------------------------------------------------------------
 
 
+def cycle_lock(first_lock: int | None, frame: int, back: float, o: tuple) -> float:
+    """The lock S3 follows for the cycle a C call begins: S1's lock in force at its start (plan 4.5, 4.7), as
+    phase2_study.lock_in_force defines it. The traced lock after the call (a switch applied at this boundary is in
+    force for the cycle it starts), or none (0) before S1's first lock (until then L follows g, which is not a lock) and
+    for a cycle that started before the decision S1 first locked at (first_lock, its frame: a forward phase correction
+    reports the cycle at a decision, back frames after its start)."""
+    if not o[O_LOCKED] or first_lock is None or not (first_lock <= np.float32(np.float32(frame) - np.float32(back))):
+        return 0.0
+    return o[O_L]
+
+
+def first_lock_tracker():
+    """A closure fed every trace call: returns the frame of the first decision after which S1 was locked (None
+    before)."""
+    state = {"f": None}
+
+    def feed(kind, ins, o):
+        if kind == "D" and state["f"] is None and o[O_LOCKED]:
+            state["f"] = int(ins[0])
+        return state["f"]
+    return feed
+
+
 def replay_section_memory(run: Run) -> dict:
     """repetition.Repetition (float counts) driven by the firmware's cycles: each C call scores the cycle the
     previous one began (start = frame - back, period = the call's period, the lock = the traced lock after that
@@ -424,7 +447,9 @@ def replay_section_memory(run: Run) -> dict:
     out = {"cycles": 0, "scored_fw": 0, "scored_ref": 0, "rep_mismatch": [], "repn_mismatch": [], "skipped_long": 0,
            "ring_bound": 0, "inexact_cycles": 0, "series": []}
     last_n = math.nan   # repN holds through a skipped cycle
+    first_lock = first_lock_tracker()
     for i, (kind, ins, o) in enumerate(run.trace):
+        fl = first_lock(kind, ins, o)
         if kind == "F":
             if o[O_KICKS] > pk:
                 kicks.append(int(ins[0]))
@@ -450,7 +475,7 @@ def replay_section_memory(run: Run) -> dict:
                 out["rep_mismatch"].append((i, frame, fw_rep, r_rep, exact))
             if r_n is not None and not _same(fw_n, r_n, tol):
                 out["repn_mismatch"].append((i, frame, fw_n, r_n, exact))
-        prev = (frame, back, period, o[O_L])
+        prev = (frame, back, period, cycle_lock(fl, frame, back, o))
     out.pop("_quiet", None)
     return out
 
@@ -887,6 +912,8 @@ MUTANTS = {
     "s3_freeze_per_cycle": "section memory freezes on every empty cycle, not after 2 s of silence (plan 4.7 mutation)",
     "peakiness_over_mean": "peakiness normalized by the mean instead of the maximum",
     "lock_support_boxcar": "lockSupport as the reference's 8 s boxcar share instead of the firmware's exponential average",
+    "s3_lock_rule_before": "the study's S3 follows the last decision's L, locked or not, without a boundary's switch "
+                           "(phase2_study until 2026-12-05)",
 }
 
 
@@ -920,6 +947,9 @@ def mutant_failures(run: Run, name: str) -> list[str]:
     if name == "peakiness_over_mean":
         with _patch(RR, "peakiness", _peak_over_mean):
             return failures(cross_reference(run))
+    if name == "s3_lock_rule_before":
+        with _patch(P, "LOCK_RULE", "before"):
+            return [f for f in failures(cross_reference(run)) if f.startswith("S1 study")]
     if name == "lock_support_boxcar":
         x = cross_reference(run)
         sc = x["s1"]["support_check"]

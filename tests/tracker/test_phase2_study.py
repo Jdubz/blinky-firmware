@@ -250,9 +250,9 @@ def test_mutant_synchrony_that_leaks_between_events_fails(monkeypatch):
 
 
 def test_s3_online_follows_the_lock_like_the_batch():
-    """run_signals builds the lock-following S3 online (each cycle once it ends, against the lock at its start). The
-    batch section_memory with the finished decisions' lock gives the same cycles: the online order adds no
-    look-ahead and loses nothing."""
+    """run_signals builds the lock-following S3 online (each cycle once it ends, against the lock in force at its
+    start). The batch section_memory with the finished run's lock (its decisions and the switches applied at
+    boundaries) gives the same cycles: the online order adds no look-ahead and loses nothing."""
     g_of = lambda t: BEAT_F if t < 20.0 else OTHER_F  # noqa: E731
     cyc_of = lambda t: BEAT_S if t < 20.0 else 1.5 * BEAT_S  # noqa: E731
     rng = np.random.default_rng(4)
@@ -261,12 +261,81 @@ def test_s3_online_follows_the_lock_like_the_batch():
     dt = np.array([d["t"] for d in sig["dec"]])
 
     def lock_of(t0):
-        i = int(np.searchsorted(dt, t0, side="right")) - 1
-        return sig["dec"][i]["L"] if i >= 0 else None
+        return P.lock_in_force(t0, list(dt), sig["dec"], sig["switch_t"], sig["switch_L"])
     batch = P.section_memory(sig["cycles"], sig["ek"], P.S3_T_HALF, lock_of=lock_of)
     assert [(x["t"], x["remap"]) for x in batch] == [(x["t"], x["remap"]) for x in sig["s3"]]
     assert np.allclose([x["rep"] for x in batch], [x["rep"] for x in sig["s3"]], equal_nan=True)
     assert any(x["remap"] == "off-lock" for x in sig["s3"])
+
+
+# --- the lock S3 follows: S1's lock in force at the cycle's start (lock_in_force, 2026-12-05) -----------------------
+
+
+def test_lock_in_force_known_answers():
+    """Decisions at 1, 2, 3 s (locked from 2 s), a switch applied at the boundary at 2.5 s."""
+    dec_t = [1.0, 2.0, 3.0]
+    dec = [{"L": 40.0, "locked": False}, {"L": 31.0, "locked": True}, {"L": 31.2, "locked": True}]
+    sw_t, sw_L = [2.5], [62.0]
+    f = lambda t0: P.lock_in_force(t0, dec_t, dec, sw_t, sw_L)  # noqa: E731
+    assert f(0.5) is None                 # no decision yet
+    assert f(1.5) is None                 # L follows g before the first lock: not a lock
+    assert f(2.0) == 31.0                 # locked at 2.0 (a decision at the start counts)
+    assert f(2.5) == 62.0                 # the switch applies at the boundary: the cycle starting there is the new lock's
+    assert f(2.9) == 62.0
+    assert f(3.0) == 31.2                 # a later decision (here the lock as traced after it)
+    # the rule until 2026-12-05: the last decision's L, locked or not, without the boundary's switch
+    g = lambda t0: P.lock_in_force(t0, dec_t, dec, sw_t, sw_L, "before")  # noqa: E731
+    assert (g(1.5), g(2.5)) == (40.0, 31.0)
+
+
+def prelock_case():
+    """g alternates between the beat and 1.5 beats every 100 ms for the first 6 s (no family holds the share, so S1
+    doesn't lock), then holds the beat. The tracker's cycles are beats throughout and the kicks are on every beat. Before
+    the lock S3 follows no lock, so it scores every cycle from the start; the old rule took the unlocked L (g) as a lock
+    and skipped the cycles whose start fell after a 1.5-beat decision."""
+    g_of = lambda t: (BEAT_F if int(round(t * 10)) % 2 else OTHER_F) if t < 6.0 else BEAT_F  # noqa: E731
+    return P.run_signals(*synthetic_outputs(beat_kicks(0.0, 40.0), g_of))
+
+
+def test_s3_follows_no_lock_before_s1_locks():
+    sig = prelock_case()
+    first_lock = next(d["t"] for d in sig["dec"] if d["locked"])
+    assert first_lock > 6.0
+    before = [x for x in sig["s3"] if x["t"] < first_lock - 0.6]
+    assert len(before) >= 8
+    assert not any(x["remap"] == "off-lock" for x in before), [(x["t"], x["remap"]) for x in before]
+
+
+def test_mutant_prelock_g_as_the_lock_fails(monkeypatch):
+    monkeypatch.setattr(P, "LOCK_RULE", "before")
+    with pytest.raises(AssertionError):
+        test_s3_follows_no_lock_before_s1_locks()
+
+
+def boundary_switch_case():
+    """The beat for 10 s, then g and the tracker's cycles move together to 1.5 beats (another family) with kicks on
+    every 1.5 beats. S1 switches at a cycle boundary once the new family holds the window; the cycle starting at that
+    boundary is the new lock's, so S3 scores it (a reset to the new cycle), not skips it as off the old lock."""
+    g_of = lambda t: BEAT_F if t < 10.0 else OTHER_F  # noqa: E731
+    cyc_of = lambda t: BEAT_S if t < 10.0 else 1.5 * BEAT_S  # noqa: E731
+    kicks = np.concatenate([beat_kicks(0.0, 10.0), np.arange(10.0, 40.0, 1.5 * BEAT_S)])
+    return P.run_signals(*synthetic_outputs(kicks, g_of, cycle_of=cyc_of))
+
+
+def test_cycle_starting_at_the_switch_follows_the_new_lock():
+    sig = boundary_switch_case()
+    ts = first_switch(sig)
+    assert ts is not None and ts > 10.0
+    # the first cycle starting at or after the switch's boundary: the switch is applied at a wrap before ts
+    at = [x for x in sig["s3"] if 10.0 < x["t"] <= ts and abs(x["period_f"] - OTHER_F) < 1.0]
+    switch_cycle = at[-1]                  # the cycle whose start is the boundary the switch applied at
+    assert switch_cycle["remap"] != "off-lock", [(x["t"], x["remap"]) for x in at[-3:]]
+
+
+def test_mutant_switch_not_applied_at_the_boundary_fails(monkeypatch):
+    monkeypatch.setattr(P, "LOCK_RULE", "before")
+    with pytest.raises(AssertionError):
+        test_cycle_starting_at_the_switch_follows_the_new_lock()
 
 
 def reopen_case():

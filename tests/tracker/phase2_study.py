@@ -50,6 +50,7 @@ DEFAULT_DELTA_K = 0.02                             # the leave-one-track-out fit
 DEFAULT_DELTA_H = RSR.HIGH_DELTA                   # the chip's (the all-tracks fit against the snares, §9)
 S3_T_HALF = None                                   # section memory: build up (phase 0)
 REOPEN_CYCLES = 2
+LOCK_RULE = "locked"                                # lock_in_force: "before" replays the rule until 2026-12-05
 NEW_SIGNALS = ["lock_support", "agree", "agree_lock", "agree_kick_only", "sync", "rep_pred", "rep_n", "peakiness"]
 
 
@@ -226,15 +227,18 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
     # S3 follows S1's lock (plan 4.7) and S1's re-open reads that S3, as the chip does: run online, each cycle scored
     # once it has ended, against the lock in force at its start (decisions before it, so no circularity in time).
     sm, s3, dec_t = SectionMemory(ek, t_half), [], []
+    sw_t: list[float] = []     # the wraps where a pending switch was applied, and the lock from each
+    sw_L: list[float] = []
 
     def lock_at(t0):
-        i = int(np.searchsorted(np.asarray(dec_t), t0, side="right")) - 1
-        return dec[i]["L"] if i >= 0 else None
+        return lock_in_force(t0, dec_t, dec, sw_t, sw_L, LOCK_RULE)
 
     for d in acf:
         t = float(d["apply_frame"]) / RR.FPS
         while wi < len(wrap_t) and wrap_t[wi] <= t:
-            sup.boundary()
+            if sup.boundary():
+                sw_t.append(float(wrap_t[wi]))
+                sw_L.append(sup.L)
             wi += 1
         while len(s3) < len(cyc) and rep_end[len(s3)] <= t:
             s3.append(sm.step(cyc[len(s3)], lock_at(cyc[len(s3)][0])))
@@ -254,14 +258,32 @@ def run_signals(rows, pats, frames, acf, delta_k=DEFAULT_DELTA_K, delta_h=DEFAUL
         # kick events in the last 2 s it is undefined (nan). On room noise the ACF sources still find "periodicity"
         # above the 0.05 floor and the decision stays valid, so agree read 0-0.7 on A9 until 2026-12-04 (plan 4.6 L2).
         agree = lambda period, v: RR.agreement(period, v) if events_now else float("nan")  # noqa: E731
-        dec.append({"t": t, "g": g, "L": L, "agree": agree(g, votes), "agree_lock": agree(L, votes),
+        dec.append({"t": t, "g": g, "L": L, "locked": sup.locked, "agree": agree(g, votes), "agree_lock": agree(L, votes),
                     "agree_kick_only": agree(g, votes_k), "reopen": reopen, "events": events_now,
                     "lock_support": sup.lock_support(), "votes": votes})
         dec_t.append(t)
     while len(s3) < len(cyc):                           # cycles ending after the last decision
         s3.append(sm.step(cyc[len(s3)], lock_at(cyc[len(s3)][0])))
     return {"ek": ek, "eh": eh, "cycles": cyc, "s3": s3, "s3_raw": s3_raw, "s5": s5, "dec": dec,
-            "switches": sup.switches}
+            "switches": sup.switches, "switch_t": sw_t, "switch_L": sw_L}
+
+
+def lock_in_force(t0: float, dec_t: list[float], dec: list[dict], sw_t: list[float], sw_L: list[float],
+                  rule: str = "locked") -> float | None:
+    """S1's lock in force at t0 (a cycle's start), which S3 follows (plan 4.5, 4.7): the later of the last decision at or
+    before t0 and the last switch applied at a cycle boundary at or before t0 (a switch applies at the boundary, so the
+    cycle starting there is the new lock's; at the same instant the decision, which comes after the boundary, wins).
+    None before S1's first lock: until then L follows g (plan 4.5), which is not a lock, so S3 follows nothing.
+
+    rule "before" is the reference until 2026-12-05 (reported): the last decision's L, locked or not, without the
+    switch applied at the boundary."""
+    i = int(np.searchsorted(np.asarray(dec_t), t0, side="right")) - 1
+    if rule == "before":
+        return dec[i]["L"] if i >= 0 else None
+    j = int(np.searchsorted(np.asarray(sw_t), t0, side="right")) - 1
+    if j >= 0 and (i < 0 or sw_t[j] > dec_t[i]):
+        return sw_L[j]
+    return dec[i]["L"] if i >= 0 and dec[i]["locked"] else None
 
 
 def completed_reps(s3: list[dict], rep_end: np.ndarray, t: float, n: int = REOPEN_CYCLES) -> list[float]:
