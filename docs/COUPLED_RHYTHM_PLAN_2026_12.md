@@ -1267,7 +1267,7 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 6. **Snares in the pattern** (was 3). The snare score (snare stage D, reported only) gives the tracker snare evidence; then a snare section memory beside S3's kicks and T3s. Phase 0: snares repeat as much as kicks.
 7. **Phase stability (4f)** (was 4). The overshoot after a kick displacement (A7) and the unstable-phase windows are pattern-prediction loss directly. Its design candidate is the pattern-template phase filter (§4.17), built as a shadow phase beside today's and scored on T2 and T3 before 4f is proposed.
 8. **The period, judged by T3** (was 5). S1 and the kick + snare vote are kept or dropped by what they do to T3, not T1. On dubstep and dnb-energetic the question is whether the held period folds a predictable pattern. Item 5's result feeds this one. The re-measure bounds what S1's family flips can add to T3 at about +0.03 on the mean (§9, phase 2), so the cycle length (item 9) is the larger question.
-9. **Predict over a bar-length cycle where that predicts better** (new, 2026-12-04; reported only; **next, ahead of item 5, by the owner's choice on 2026-12-04**, see below). Designed in §4.24 with its full test plan; nothing is built yet.
+9. **Predict over a bar-length cycle where that predicts better** (new, 2026-12-04; reported only; **next, ahead of item 5, by the owner's choice on 2026-12-04**, see below). Designed in §4.24 with its full test plan. **Built 2026-12-05 (#294), reported only; its L5 (§9) misses the proposed bar:** chosen against today's multiple −0.009 on the mean T3 at h = 1 (up on trap +0.076, techno-machine +0.024, dnb-energetic +0.017; down by more than 0.02 on trance-party, techno-dub, trance-infected and amapiano). The fixed bar, an oracle, is flat too (+0.004). On the chip's kick evidence the longer cycles fold the bass-note events better without predicting the human kicks better; with perfect snare evidence the same choice doubles T3s (0.20 → 0.41). So the kick gain waits on item 10's evidence, and item 6's snare memory should choose its cycle this way.
    - **Why:** the tracker's cycle is about a beat most of the time (§4.7). D4's re-measure confirmed the cycle length as a third loss. At the human grid, a 4-beat bar predicts better than the tracker's multiple on 10 of 15 tracks (trap 0.36 → 0.67, techno-machine 0.52 → 0.80) and worse on 4 (trance-party −0.18, techno-dub −0.12; fewer bar-long epochs fit the fold's buffer).
    - **So the choice can't be a fixed bar:** it is made causally, per track or section, by which cycle has been predicting better. It moves no period that the LEDs or the bias use.
    - It sits beside item 8: both decide the cycle the pattern is held on. It decides what item 10's two-bar memory means (§4.18).
@@ -1282,6 +1282,8 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 **Order of work (owner, 2026-12-04): item 9 comes next, ahead of item 5 (the hi-hat grid).** The numbers stay, so references to them hold. Why:
 - **The two-bar memory (#287, §4.18) can't show M1's gain on the chip** because the tracker holds a cycle about a beat long: on dubstep a beat on 94% of cycles, on dnb-energetic two beats on 75%. A two-cycle memory there spans two or four beats, not two bars, so M1's +0.35 and +0.47 F at the human bar can't appear (§9, "The two-cycle memory, form (b)").
 - **A bar beat the tracker's multiple on 10 of 15 tracks** at the human grid (D4, §9). The cycle length is a measured loss on most tracks, while the hat grid (item 5) is a period signal whose gain is unmeasured.
+
+**After item 9 (2026-12-05):** item 5 (the hi-hat grid) is next, as the owner ordered. Item 9's L5 adds weight to item 10's better kick evidence, since both the cycle choice and the two-cycle table are limited by it.
 
 Items 6, 7, 8 and 10 (were 3–6) keep their order among themselves. They move down only because new items go above them: the test gaps and the re-run as the owner's "test before measuring", and M1–M3 and the hat grid as the owner's ordering (2026-12-04).
 
@@ -1358,6 +1360,12 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
   - Derived: the table's per-cycle work is about 1,100 probability evaluations plus 88 `log2f` in its score, and small integer loops to assign and learn. That is a few hundred µs on the nRF52840 once per cycle (about 30 frames), or roughly 10–15 µs a frame on average.
 - **`frames_late` 0 on both chips.** The hardware checks passed (upload, lights, audio, response, interfaces).
 - **The stream fields** (`rps`, `rpc`, `psk`) present and in range: blinky_time#569 adds them to the box's rhythm-signals check when firmware streams them. #287's hardware run predates its deployment on the box (the box's deployer refused master after an unrelated flaky test; it deploys when master next moves). The next hardware check of a staging head checks them. The host tests check their ranges by construction.
+
+**The cycle choice, measured (L6, 2026-12-05, #294 on both test chips):**
+- **RAM:** `sizeof(RhythmSignals)` 3164 B on the host, whose layout gives the nRF52840's (2244 B before; `CycleChoice` is 916 B of it: the 864 B pool, pointers, sums and the choice). That is 77% of R6's 4 KB; about 13 LEDs at 71 B.
+- **CPU:** `rsUs` 118–149 µs on the nRF52840 over the PR's hardware runs (rule ≤ 200 µs; 78–127 µs before). Derived: a learned cycle costs at most about 0.5 ms (an 88-bin cycle with the full pool), once per cycle.
+- **`frames_late` 0** on the passing runs; 3 of #294's 14 runs read 1, each in the same window between the lights and audio phases, outside the music (other PRs show it too: #258 3 of 7, #272 2 of 4). Diagnosed with blinky_time#577's late-slot fields: the render ran long, not late, most likely Fire's first frame after the box's test pattern catching up its ~15 s pause (the frame clock not restarted), a path fleet devices never run; not the cycle choice.
+- **The stream fields** (`ccm`, `ccf`, `cc1`) present on 100% of lines and in range on both chips (blinky_time#573, #578).
 
 **The nRF52840 budget:**
 - All ten candidates come to about 1.5–2 KB by the research's estimate. The rows above sum to about 1.0–1.8 KB, depending on the hat history and the two-bar form. On top of `RhythmSignals`' 1480 B that is about 2.5–3.5 KB of rhythm state: **within R6's 4 KB** (raised from 1 KB of new RAM by the owner, 2026-12-04), with about 0.5–1.5 KB to spare. 4 KB is about 56 LEDs of the ~420 ceiling (71 B each); the largest fleet nRF device has 240 LEDs.
@@ -2181,6 +2189,75 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 - **Snares are where the table helps** (perfect snare evidence at the chip's cycles): T3s 0.205 → 0.435 on the mean, up by more than 0.02 on 12 of 15 tracks (techno-minimal-01 0.49 → 0.92, trance-infected 0.02 → 0.62, techno-minimal-emotion 0.00 → 0.61, goa 0.62 → 0.91). On a beat cycle the snare alternates beat by beat (the backbeat). S3's 1× splits it near p = 0.5 and predicts almost none of it; the table holds the alternation. This is §4.18 contradiction 3 on real music, and it bears on item 6 (snares in the pattern).
 
 **What it decides (proposed):** the table stays reported only (R1). For kicks, its gain depends on item 9, a bar-length cycle, which should come next. For snares, a snare section memory (item 6) should be a sequence table over beat cycles, not 1× counts; that is its measurement to make once snare evidence exists. The choice rule should be revisited with item 9: for example, choose by the F of each hypothesis's predicted hits, which is what T3 scores. That is a proposal, not built.
+
+### The cycle choice (§4.24, §7 item 9): L5 on the reviews (2026-12-05)
+
+Study `cycle_choice` (tracker-study run 47480879959, staging `25ba945` with #294 merged; corpus main), after its test gate passed with nothing skipped, after #294's L1–L4 and L6 (§8). 15 complete reviews; T3 at the kick events' known lag (21.7 ms, `harness_lag`, #296). A first run on #294's head before #298's lock rule (run 47469473582) differs only on dnb-energetic, by at most 0.02.
+- **Method:** T3 at ±50 ms per 4 s window; the offset searched once per predictor at h = 1 and kept at every horizon; the horizons on the windows every predictor covers.
+- **Predictors, each the chip's prediction of the coming held cycle:**
+  - **1×:** S3's counts (today's multiple: the cycle the tracker holds);
+  - **bar:** the predictor nearest 4 human beats within 4% (an oracle choice, D4's fixed bar on the chip's cycles; 1× where none is, "bar avail" the share where one is);
+  - **chosen:** the chip's choice;
+  - **table on chosen:** the offline what-if (the pattern-sequence table's reference over the chosen candidate's bars, from the chip's kick events; the chip's own table where the choice is 1×).
+- **Chosen beats:** the share of predicted cycles whose chosen cycle spans under 2, 2, 3, 4 or 8 human beats (the 1× counts under its own length).
+
+| track | 1× h1 / h2 / h4 | bar h1 / h2 / h4 | chosen h1 / h2 / h4 | table on chosen h1 / h2 / h4 | chosen beats <2 / 2 / 3 / 4 / 8 | bar avail |
+|---|---|---|---|---|---|---|
+| afrobeat-feelgood-groove | 0.379 / 0.361 / 0.337 | 0.341 / 0.315 / 0.315 | 0.384 / 0.358 / 0.345 | 0.374 / 0.344 / 0.348 | 0.584 / 0.084 / 0.000 / 0.273 / 0.000 | 0.636 |
+| amapiano-vibez | 0.218 / 0.228 / 0.241 | 0.201 / 0.217 / 0.239 | 0.195 / 0.202 / 0.216 | 0.276 / 0.284 / 0.320 | 0.746 / 0.005 / 0.010 / 0.239 / 0.000 | 0.481 |
+| dnb-energetic-breakbeat | 0.071 / 0.055 / 0.111 | 0.104 / 0.111 / 0.116 | 0.088 / 0.068 / 0.102 | 0.146 / 0.132 / 0.116 | 0.687 / 0.130 / 0.000 / 0.000 / 0.000 | 0.450 |
+| dnb-liquid-jungle | 0.656 / 0.635 / 0.598 | 0.656 / 0.635 / 0.598 | 0.643 / 0.627 / 0.599 | 0.609 / 0.625 / 0.600 | 0.240 / 0.000 / 0.000 / 0.440 / 0.000 | 0.533 |
+| dubstep-edm-halftime | 0.030 / 0.015 / 0.020 | 0.030 / 0.024 / 0.020 | 0.030 / 0.015 / 0.020 | 0.034 / 0.022 / 0.022 | 0.667 / 0.019 / 0.000 / 0.114 / 0.000 | 0.343 |
+| edm-trap-electro | 0.131 / 0.127 / 0.119 | 0.332 / 0.333 / 0.314 | 0.207 / 0.201 / 0.194 | 0.195 / 0.217 / 0.211 | 0.604 / 0.198 / 0.000 / 0.198 / 0.000 | 0.846 |
+| reggaeton-fuego-lento | 0.258 / 0.268 / 0.255 | 0.273 / 0.246 / 0.297 | 0.258 / 0.268 / 0.255 | 0.314 / 0.291 / 0.268 | 0.697 / 0.028 / 0.000 / 0.264 / 0.011 | 0.972 |
+| techno-deep-ambience | 0.875 / 0.884 / 0.854 | 0.893 / 0.915 / 0.866 | 0.875 / 0.884 / 0.854 | 0.856 / 0.874 / 0.845 | 0.938 / 0.052 / 0.000 / 0.009 / 0.000 | 0.986 |
+| techno-dub-groove | 0.458 / 0.521 / 0.556 | 0.455 / 0.429 / 0.419 | 0.394 / 0.400 / 0.427 | 0.341 / 0.415 / 0.453 | 0.504 / 0.009 / 0.000 / 0.487 / 0.000 | 0.966 |
+| techno-machine-drum | 0.315 / 0.280 / 0.272 | 0.367 / 0.298 / 0.291 | 0.339 / 0.288 / 0.270 | 0.370 / 0.288 / 0.276 | 0.431 / 0.267 / 0.000 / 0.302 / 0.000 | 0.784 |
+| techno-minimal-01 | 0.448 / 0.446 / 0.442 | 0.428 / 0.438 / 0.436 | 0.448 / 0.446 / 0.442 | 0.450 / 0.453 / 0.446 | 1.000 / 0.000 / 0.000 / 0.000 / 0.000 | 0.988 |
+| techno-minimal-emotion | 0.544 / 0.545 / 0.544 | 0.541 / 0.539 / 0.530 | 0.544 / 0.545 / 0.544 | 0.608 / 0.614 / 0.613 | 1.000 / 0.000 / 0.000 / 0.000 / 0.000 | 0.988 |
+| trance-goa-mantra | 0.942 / 0.936 / 0.936 | 0.927 / 0.914 / 0.911 | 0.942 / 0.936 / 0.936 | 0.906 / 0.920 / 0.928 | 0.591 / 0.409 / 0.000 / 0.000 / 0.000 | 0.987 |
+| trance-infected-vibes | 0.503 / 0.502 / 0.499 | 0.431 / 0.430 / 0.428 | 0.443 / 0.442 / 0.440 | 0.446 / 0.449 / 0.464 | 0.352 / 0.648 / 0.000 / 0.000 / 0.000 | 0.985 |
+| trance-party | 0.793 / 0.784 / 0.771 | 0.700 / 0.699 / 0.669 | 0.703 / 0.694 / 0.686 | 0.520 / 0.519 / 0.515 | 0.338 / 0.000 / 0.000 / 0.662 / 0.000 | 0.985 |
+| **mean** | 0.441 / 0.439 / 0.437 | 0.445 / 0.436 / 0.430 | 0.433 / 0.425 / 0.422 | 0.430 / 0.430 / 0.428 | | |
+
+**T3s** (the reference on the human snares at the chip's cycles and lock, choosing by its own F there), h = 1, 1× / bar / chosen:
+
+- afrobeat-feelgood-groove: 0.039 / 0.279 / 0.249
+- amapiano-vibez: 0.181 / 0.303 / 0.292
+- dnb-energetic-breakbeat: 0.053 / 0.182 / 0.087
+- dnb-liquid-jungle: 0.703 / 0.703 / 0.819
+- dubstep-edm-halftime: 0.024 / 0.024 / 0.024
+- edm-trap-electro: 0.116 / 0.440 / 0.247
+- reggaeton-fuego-lento: 0.031 / 0.547 / 0.337
+- techno-deep-ambience: 0.313 / 0.473 / 0.335
+- techno-dub-groove: 0.076 / 0.346 / 0.323
+- techno-machine-drum: 0.022 / 0.203 / 0.050
+- techno-minimal-01: 0.508 / 0.948 / 0.862
+- techno-minimal-emotion: 0.089 / 0.657 / 0.468
+- trance-goa-mantra: 0.616 / 0.924 / 0.870
+- trance-infected-vibes: 0.022 / 0.802 / 0.715
+- trance-party: 0.277 / 0.584 / 0.525
+- **mean**: 0.205 / 0.494 / 0.414
+
+**Against M1 on its two-bar tracks** (M1's kick F at the human bar beside the chip's T3, h = 1):
+
+| track | M1 P1 | M1 P2 | M1 PS | chip 1× | chip chosen | table on chosen |
+|---|---|---|---|---|---|---|
+| dnb-energetic-breakbeat | 0.555 | 0.900 | 0.911 | 0.071 | 0.088 | 0.146 |
+| dubstep-edm-halftime | 0.484 | 0.956 | 0.962 | 0.030 | 0.030 | 0.034 |
+
+**Synthetic** (the study's own runs, T3 against the truth, h = 1): A1 1.000 for every predictor (1× on every cycle); A11 1× 0.287, chosen 0.366, the two-bar candidate chosen on 24% of cycles; A4 1× 0.465, chosen 0.674 (the bar after the change); A5 1× 0.521, chosen 0.354 (S3 holds 1.5 beats there, so no candidate is a bar, §4.24 "As built").
+
+**What it says:**
+- **The proposed bar (mean T3 up, no track down by more than 0.02) is not met at any horizon.** Chosen against 1×: −0.009, −0.014 and −0.015 on the mean at h = 1, 2 and 4.
+  - Up: trap +0.076 (0.131 → 0.207), techno-machine +0.024, dnb-energetic +0.017.
+  - Down by more than 0.02: trance-party −0.090, techno-dub −0.064, trance-infected −0.060, amapiano −0.023.
+- **The fixed bar, an oracle on the chip's cycles, is flat too** (+0.004 on the mean at h = 1): trap 0.131 → 0.332, techno-machine +0.052, dnb-energetic +0.033; down on trance-party (−0.093, where D4's bar also lost, −0.18), trance-infected (−0.072) and afrobeat (−0.038). On the chip's kick evidence the bar's gain is on a few tracks, not D4's 10 of 15 with the bass-flux fold.
+- **Where the choice loses, it chose by its own evidence against the human kicks.** It picks a longer cycle on 66% of trance-party's cycles (4 beats), 65% of trance-infected's (2 beats) and 49% of techno-dub's (4 beats), because those candidates' F on the chip's kick events lead the 1×'s; against the human kicks they predict worse. S3's kick events include bass notes (§4.4), so a predictor that folds them better is not one that predicts the kicks better. This is the evidence limit §9 found for the table: item 10's better kick evidence comes before any kick gain from the cycle.
+- **With perfect evidence the choice works** (snares, the reference on the human snares at the chip's cycles): T3s 0.205 → 0.414 on the mean (the oracle bar 0.494), up on 14 of 15 tracks, dubstep unchanged (trance-infected 0.02 → 0.72, techno-minimal-emotion 0.09 → 0.47, reggaeton 0.03 → 0.34). Choosing the cycle by realised F recovers most of the bar's gain when the evidence is right.
+- **The two-bar table on the chosen cycle** gains on dnb-energetic (0.071 → 0.146) and not on dubstep (0.030 → 0.034), far below M1's 0.91 and 0.96. On dubstep the candidates formed on a beat (2, 3 and 4 beats), so a two-bar memory exists only as the table over 4-beat bars, chosen on 11% of its cycles. Over all tracks the what-if loses (mean 0.430 against 0.441; trance-party −0.273), so the chip's table should not follow the chosen cycle on today's evidence.
+
+**What it decides (proposed):** the cycle choice stays reported only (R1). For kicks its gain waits on better kick evidence (item 10: the verifier); for snares, a snare memory (item 6) should choose its cycle this way: with the human snares the choice doubles T3s. The pattern-sequence table keeps following S3's held cycle. The owner decides any influence step.
 
 #### M2: swing per track
 
