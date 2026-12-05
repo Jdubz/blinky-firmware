@@ -13,8 +13,8 @@ holds three predictions of the coming cycle, read from the dump:
 each read as predicted kicks at M1's rule (circular local maxima of p at or above 0.4, ceiling_study.PEAK_MIN), placed
 over the coming cycle (its start and period as the chip has them; a cycle whose period is more than 4% off S3's is not
 predicted by either). Scored as the plan's T3 (section 6): F at +-50 ms against the human kicks per 4 s window, one to
-one over the track, the offset searched once per predictor at horizon 1 and kept at every horizon, the horizons on
-the windows all of them cover (confidence_study.t3_windows).
+one over the track, at the known lag with no offset search (since 2026-12-05; the search is a cross-check only,
+confidence_study.offset_check), the horizons on the windows all of them cover (confidence_study.t3_windows).
 
   T3 at horizons 1, 2 and 4 per predictor; the bar (plan 4.18 L5): chosen T3 up on M1's tracks (dnb-energetic-
   breakbeat, dubstep-edm-halftime), no track down by more than 0.02 against 1x
@@ -105,14 +105,15 @@ def predicted_times(wraps: list[Wrap], predictor: str, h: int) -> tuple[np.ndarr
 
 def t3_table(wraps: list[Wrap], hits: np.ndarray, starts: list[float], lag: float) -> dict:
     """T3 per window per predictor and horizon, on the windows every predictor and horizon covers. wraps on the audio
-    clock, hits and starts on the label clock (audio = label + lag). The offset is searched per predictor at h = 1."""
+    clock, hits and starts on the label clock (audio = label + lag). Every predictor and horizon at T3's offset
+    (confidence_study.T3_OFFSET_S, the known lag); the offset search at h = 1 is a cross-check only (offset_check)."""
     per: dict = {}
     for pr in PREDICTORS:
         p1, s1 = predicted_times(wraps, pr, 1)
-        _, off = C.t3_windows(p1 - lag, (s1[0] - lag, s1[1] - lag), hits, starts, search_offset=len(p1) > 0)
+        C.offset_check(p1 - lag, (s1[0] - lag, s1[1] - lag), hits, f"{pr} h=1")   # the search: a cross-check only
         for h in HORIZONS:
             ph, sp = predicted_times(wraps, pr, h)
-            per[(pr, h)], _ = C.t3_windows(ph - lag, (sp[0] - lag, sp[1] - lag), hits, starts, offset=off)
+            per[(pr, h)], _ = C.t3_windows(ph - lag, (sp[0] - lag, sp[1] - lag), hits, starts)
     if not per:
         return {}
     common = np.all([np.isfinite(np.asarray(v, float)) for v in per.values()], axis=0)

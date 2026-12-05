@@ -477,6 +477,9 @@ jobs:
     - name: Snare stage B study, known-answer and R3 mutation tests (SNARE_DETECTION_RESEARCH stage B)
       run: python -m pytest -q tests/tracker/test_snare_stage_b.py
 
+    - name: Snare stage D reference, the study code and mutants (SNARE_DETECTION_RESEARCH 9, D.8 L1)
+      run: python -m pytest -q tests/tracker/test_snare_stage_d.py
+
     - name: Coupled-rhythm reference signals, known-answer tests (plan 4.4-4.10)
       run: python -m pytest -q tests/tracker/test_rhythm_ref.py tests/tracker/test_phase2_study.py tests/tracker/test_trust.py tests/tracker/test_no_nan_tests.py tests/tracker/test_rhythm_signals_mirror.py
 
@@ -583,6 +586,9 @@ jobs:
 
     - name: Snare stage B on the synthetic snare-role kit (harness, committed weights, -60/-50/-40 dB)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_b.py -k synthetic_kit
+
+    - name: Snare stage D, the harness's exact frame dump through both reference paths (SNARE_DETECTION_RESEARCH 9)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_d.py -k harness
 
     - name: On-chip rhythm signals, mirror parity and no influence (plan phase 3, L3 + L4)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_signals_parity.py

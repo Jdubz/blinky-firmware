@@ -10,8 +10,9 @@ once through the harness at device level. Windows of WIN_S with a HOP_S hop afte
               |mean exp(2 pi i m phase)|) minus the same for random times
   T3 predict  at each of the tracker's cycles (its own reports, tracker_cycles: not the pattern dump's phase
               wraps), the pattern it holds at the cycle's start, its peaks (local maxima >= 0.5) placed over
-              the coming cycle against the human kicks in it, +-50 ms one-to-one, F; one constant offset per
-              track is searched (+-100 ms) so latency is not counted as failure; fails < 0.5
+              the coming cycle against the human kicks in it, +-50 ms one-to-one, F, at the run's known lag
+              (harness_lag) with no further offset (T3_OFFSET_S); fails < 0.5. Until 2026-12-05 one constant
+              offset per track was searched (+-100 ms); the search is now a cross-check only (offset_check)
   T4 detect   precision of the picked onsets against human kicks + snares, and kick recall
 
 and each signal's mean over the window. A signal is scored by AUROC (does a higher value mean success?)
@@ -47,7 +48,13 @@ WIN_S, HOP_S = 4.0, 1.0
 FPS_SPECTRAL = 62.5
 TOL = 0.04
 PEAK_MIN = 0.5
-OFFSET_SEARCH_S = np.arange(-0.100, 0.1001, 0.004)
+# T3's offset at the known lag: none (owner, 2026-12-05; plan section 6). The predictions reach the label clock by the
+# run's known detection lag (harness_lag), and D3 explained what the +-100 ms search used to absorb: on the tracker's
+# own cycles the median residual is 0.0 ms (plan section 9). The search's one visible effect was a false maximum
+# (techno-minimal-01, -76 ms), so it no longer sets T3: it is a cross-check only (offset_check), reported per track
+# and flagged beyond harness_lag.DISAGREE_S.
+T3_OFFSET_S = 0.0
+OFFSET_SEARCH_S = np.arange(-0.100, 0.1001, 0.004)   # the cross-check's grid (t3_offset_search), never T3's offset
 NULL_DRAWS = 20
 
 ROW_SIGNALS = ["plp_conf", "rhythm", "periodicity", "acf_peak", "reliability", "nn_agree"]  # beatStability retired (phase 1)
@@ -241,36 +248,20 @@ def window_starts(tl: np.ndarray, end: float) -> list[float]:
 
 
 def t3_windows(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, starts: list[float],
-               search_offset: bool = True, tol: float = DRUM_TOL_SEC,
-               offset: float | None = None) -> tuple[list[float], float]:
+               tol: float = DRUM_TOL_SEC, offset: float = T3_OFFSET_S) -> tuple[list[float], float]:
     """T3 per window: predicted hit times (label clock) against the human hits (kicks for T3, snares for T3s),
     +-tol (DRUM_TOL_SEC, 50 ms; T3_30 passes 30 ms) one-to-one, F. Only hits inside `span` (the stretch the
-    predictions cover) count, and only windows inside it are scored (nan otherwise). offset: use this offset (s) as
-    is, no search (the horizons reuse horizon 1's). Returns (T3 per window start, the track's offset s)."""
+    predictions cover) count, and only windows inside it are scored (nan otherwise). offset: subtracted from the
+    predictions; T3's is T3_OFFSET_S (the known lag already applied, no search: every study passes nothing else, a
+    source check in test_t3_known_lag.py). Returns (T3 per window start, the offset used s)."""
     pred = np.sort(np.asarray(pred, float))
     act_all = hits[(hits >= span[0]) & (hits < span[1])]
-
+    offset = float(offset)
     # Matched globally, not per cycle: per-cycle matching would drop a hit that sits on a cycle boundary into
     # the cycle that didn't predict it.
-    def matched(off: float) -> list[tuple[float, float]]:
-        return pairs(act_all, pred - off, tol)
-
-    def total_f(off: float) -> float:
-        n = len(act_all) + len(pred)
-        return 2 * len(matched(off)) / n if n else 0.0
-
-    offset_given = offset is not None
-    offset = float(offset) if offset_given else 0.0
-    if len(pred) and search_offset and not offset_given:
-        # F is flat over a tolerance-wide plateau: take its middle, then refine by the median timing error of
-        # the matched pairs (the first maximum alone would report the plateau's edge, not the offset).
-        fs = np.array([total_f(o) for o in OFFSET_SEARCH_S])
-        off0 = float(np.median(OFFSET_SEARCH_S[fs >= fs.max() - 1e-9]))
-        res = [p - a for a, p in matched(off0)]
-        offset = off0 + (float(np.median(res)) if res else 0.0)
     # Each pair is counted in the window of its human hit, each unmatched hit or prediction in its own: a pair
     # that straddles a window edge then counts as one hit, not as a miss in one window and a false one in the next.
-    mp = matched(offset)
+    mp = pairs(act_all, pred - offset, tol)
     pair_t = np.array([a for a, _ in mp])
     un_pred = np.setdiff1d(pred - offset, np.array([p for _, p in mp]))
     un_act = np.setdiff1d(act_all, pair_t)
@@ -284,6 +275,36 @@ def t3_windows(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, st
         else:
             out.append(float("nan"))
     return out, offset
+
+
+def t3_offset_search(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray,
+                     tol: float = DRUM_TOL_SEC) -> float | None:
+    """The constant offset (s) that maximises T3's total F over the track, searched over OFFSET_SEARCH_S (+-100 ms):
+    T3's offset until 2026-12-05, now the cross-check only (offset_check). F is flat over a tolerance-wide plateau:
+    take its middle, then refine by the median timing error of the matched pairs (the first maximum alone would report
+    the plateau's edge, not the offset). None without predictions."""
+    pred = np.sort(np.asarray(pred, float))
+    if not len(pred):
+        return None
+    act_all = hits[(hits >= span[0]) & (hits < span[1])]
+
+    def total_f(off: float) -> float:
+        n = len(act_all) + len(pred)
+        return 2 * len(pairs(act_all, pred - off, tol)) / n if n else 0.0
+
+    fs = np.array([total_f(o) for o in OFFSET_SEARCH_S])
+    off0 = float(np.median(OFFSET_SEARCH_S[fs >= fs.max() - 1e-9]))
+    res = [p - a for a, p in pairs(act_all, pred - off0, tol)]
+    return off0 + (float(np.median(res)) if res else 0.0)
+
+
+def offset_check(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, what: str,
+                 tol: float = DRUM_TOL_SEC) -> HL.LagCheck:
+    """T3's offset cross-check: T3 is scored at T3_OFFSET_S (the known lag, no search), and the +-100 ms search
+    (t3_offset_search) is set beside it as harness_lag does for the detection lag: a disagreement beyond
+    harness_lag.DISAGREE_S (20 ms), or no search answer, is printed and flagged (`disagrees`). It never sets T3's
+    offset. `lag_s` of the returned check is T3_OFFSET_S; D3 reads the search's offset from `search_s`."""
+    return HL.cross_check(t3_offset_search(pred, span, hits, tol), T3_OFFSET_S, what, kind="T3 offset")
 
 
 # --- Extensions for pattern prediction (plan section 6, 2026-12-04): beside T3, changing none of it ----------------
@@ -308,28 +329,24 @@ def horizon_predictions(cycles: list[tuple[float, float, np.ndarray]],
 
 
 def t3_tight(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, starts: list[float],
-             offset: float) -> list[float]:
-    """T3 at +-TOL_TIGHT (30 ms) beside T3's +-50 ms, at T3's own offset (the track's latency is the same at either
-    tolerance; a search at 30 ms would move it to fit the tighter window)."""
+             offset: float = T3_OFFSET_S) -> list[float]:
+    """T3 at +-TOL_TIGHT (30 ms) beside T3's +-50 ms, at T3's own offset (T3_OFFSET_S: the track's latency is the
+    same at either tolerance)."""
     return t3_windows(pred, span, hits, starts, tol=TOL_TIGHT, offset=offset)[0]
 
 
 def t3_horizons(cycles: list[tuple[float, float, np.ndarray]], hits: np.ndarray, starts: list[float],
-                horizons=HORIZONS, search_offset: bool = True, tol: float = DRUM_TOL_SEC) -> dict:
+                horizons=HORIZONS, tol: float = DRUM_TOL_SEC) -> dict:
     """T3 per window at each horizon, on the windows every horizon covers (nan elsewhere), so the horizons are
-    compared on the same music. The offset is searched once, at horizon 1, and applied unchanged at every horizon: a
-    constant latency doesn't depend on how far ahead a prediction reaches, and a search per horizon would absorb the
-    drift the horizons exist to show. Returns {h: [T3 per window]} plus "offset" (s)."""
-    pred1, span1 = horizon_predictions(cycles, 1)
-    _, off = t3_windows(pred1, span1, hits, starts, search_offset=search_offset and len(pred1) > 0, tol=tol)
+    compared on the same music. Every horizon is scored at T3's offset (T3_OFFSET_S, the known lag): a constant latency
+    doesn't depend on how far ahead a prediction reaches. (Until 2026-12-05 the offset was searched once, at horizon 1,
+    and kept at every horizon.) Returns {h: [T3 per window]}."""
     per = {}
     for h in horizons:
         pred, span = horizon_predictions(cycles, h)
-        per[h], _ = t3_windows(pred, span, hits, starts, tol=tol, offset=off)
+        per[h], _ = t3_windows(pred, span, hits, starts, tol=tol)
     common = np.all([np.isfinite(np.asarray(v, float)) for v in per.values()], axis=0) if per else np.zeros(0, bool)
-    out = {h: [float(x) if c else float("nan") for x, c in zip(v, common)] for h, v in per.items()}
-    out["offset"] = off
-    return out
+    return {h: [float(x) if c else float("nan") for x, c in zip(v, common)] for h, v in per.items()}
 
 
 def brier(p_cycles: list[np.ndarray], cycles: list[tuple[float, float]], hits: np.ndarray) -> dict:
@@ -353,10 +370,12 @@ def brier(p_cycles: list[np.ndarray], cycles: list[tuple[float, float]], hits: n
 
 def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarray, snares: np.ndarray,
                   det: np.ndarray, lag: float, beat_s: float, end: float,
-                  search_offset: bool = True) -> tuple[list[dict], float, int]:
+                  what: str = "T3") -> tuple[list[dict], HL.LagCheck, int]:
     """Per-window T1-T4 and signal means. cycles: the tracker's (tracker_cycles), each predicting with the pattern it
     held at its start. Clocks: rows and cycles are the harness clock (s via t_ms; the cycles' frames / 62.5),
-    kicks/snares/det the label clock; harness = label + lag. Returns (windows, T3 offset s, cycles)."""
+    kicks/snares/det the label clock; harness = label + lag. T3 is scored at the known lag (T3_OFFSET_S), with the
+    offset search as a cross-check (offset_check, named `what` in its message). Returns (windows, the T3 offset
+    check, cycles)."""
     t = rows["t_ms"] / 1000.0
     beat_frames = beat_s * FPS_SPECTRAL
     hits, hcls = drum_hits(kicks, snares)
@@ -400,12 +419,12 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
     pat_peaky = np.array([1.0 - float(c.pattern.mean()) if len(c.pattern) else np.nan for c in cycles])
 
     starts = window_starts(tl, end - lag)
-    t3, offset = t3_windows(pred_h - lag, span, kicks, starts, search_offset=bool(placed) and search_offset)
-    # The section 6 extensions, beside T3 (which they leave unchanged): T3 at +-30 ms with T3's offset, and the
-    # horizons on their common windows (T3_h1 is T3 on those windows).
-    t3_30 = t3_tight(pred_h - lag, span, kicks, starts, offset)
-    hz = t3_horizons([(c[0] - lag, c[1], c[2] - lag) for c in placed], kicks, starts,
-                     search_offset=bool(placed) and search_offset)
+    t3, _ = t3_windows(pred_h - lag, span, kicks, starts)
+    t3chk = offset_check(pred_h - lag, span, kicks, what)   # the search: a cross-check only, never T3's offset
+    # The section 6 extensions, beside T3 (which they leave unchanged): T3 at +-30 ms, and the horizons on their
+    # common windows (T3_h1 is T3 on those windows); all at T3's offset.
+    t3_30 = t3_tight(pred_h - lag, span, kicks, starts)
+    hz = t3_horizons([(c[0] - lag, c[1], c[2] - lag) for c in placed], kicks, starts)
 
     # T4 likewise: detections matched to the human hits once over the track; each pair is counted in its hit's
     # window, each unmatched detection or hit in its own (per-window matching made a pair straddling an edge a miss
@@ -451,7 +470,7 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
         pm = (pat_t >= w0) & (pat_t < w1)
         rec["peakiness"] = float(np.nanmean(pat_peaky[pm])) if pm.any() else float("nan")
         wins.append(rec)
-    return wins, offset, len(placed)
+    return wins, t3chk, len(placed)
 
 
 def detection_lag(det_h: np.ndarray, labels, end: float, known_s: float, what: str) -> HL.LagCheck:
@@ -464,12 +483,12 @@ def detection_lag(det_h: np.ndarray, labels, end: float, known_s: float, what: s
 
 
 def score_track(rows: np.ndarray, cycles: list[TrackerCycle], det_h: np.ndarray, labels, beat_s: float, end: float,
-                lag: float, search_offset: bool = True) -> tuple[list[dict], float, int]:
+                lag: float, what: str = "T3") -> tuple[list[dict], HL.LagCheck, int]:
     """One track on one clock: the detections (det_h - lag), the rows and the cycles (score_windows) all moved onto
-    the label clock by the known lag. Returns (windows, T3 offset s, cycles)."""
+    the label clock by the known lag. Returns (windows, the T3 offset check, cycles)."""
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
-    return score_windows(rows, cycles, kicks, snares, det_h - lag, lag, beat_s, end, search_offset)
+    return score_windows(rows, cycles, kicks, snares, det_h - lag, lag, beat_s, end, what)
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
@@ -486,16 +505,31 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     det, _ = edges(rows)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     chk = detection_lag(det, labels, end, HL.ONSET_S, f"{stem} onsets")
-    wins, offset, ncycles = score_track(rows, cycles, det, labels, g["beat_s"], end, chk.lag_s)
+    wins, t3chk, ncycles = score_track(rows, cycles, det, labels, g["beat_s"], end, chk.lag_s, f"{stem} T3")
 
     def mean(k):
         v = np.array([w[k] for w in wins], float)
         return round(float(np.nanmean(v)), 3) if np.isfinite(v).any() else None
 
     return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], **chk.as_dict(),
-            "t3_offset_ms": round(offset * 1000, 1), "cycles": ncycles, "windows": wins,
+            **t3_offset_dict(t3chk), "cycles": ncycles, "windows": wins,
             "T1": mean("T1"), "T2": mean("T2"), "T3": mean("T3"),
             "T4_precision": mean("T4_precision"), "T4_kick_recall": mean("T4_kick_recall")}
+
+
+def t3_offset_dict(chk: HL.LagCheck) -> dict:
+    """A track record's T3 offset fields: the offset T3 is scored at (T3_OFFSET_S), the search's (the cross-check)
+    and whether they disagree."""
+    ms = lambda v: None if v is None else round(v * 1000.0, 1)  # noqa: E731
+    return {"t3_offset_ms": ms(chk.lag_s), "t3_offset_search_ms": ms(chk.search_s),
+            "t3_offset_disagrees": chk.disagrees}
+
+
+def t3_offset_checks(tracks: list[dict]) -> list[HL.LagCheck]:
+    """t3_offset_dict read back from the track records, for harness_lag.summary(..., kind="T3 offset")."""
+    s = lambda v: None if v is None else v / 1000.0  # noqa: E731
+    return [HL.LagCheck(what=r["track"], lag_s=r["t3_offset_ms"] / 1000.0, search_s=s(r["t3_offset_search_ms"]),
+                        ambiguous=False, runner_up_s=None, disagrees=r["t3_offset_disagrees"]) for r in tracks]
 
 
 def track_bar(n: int) -> int:
@@ -562,11 +596,12 @@ def main() -> int:
     lines = ["## Phase 1: do the tracker's confidences predict being right?", "",
              f"{len(tracks)} complete reviews, {nw} windows of {WIN_S:g} s (hop {HOP_S:g} s), device level, {a.fps:.0f} fps.", "",
              "### How often the tracker is right", "",
-             "| track | grid fit | T1 period ok | T2 kick phase excess | T3 next-cycle kick F | T4 precision | T4 kick recall | T3 offset ms |",
+             "| track | grid fit | T1 period ok | T2 kick phase excess | T3 next-cycle kick F | T4 precision | T4 kick recall | T3 offset search ms (cross-check) |",
              "|---|---|---|---|---|---|---|---|"]
     for r in tracks:
         lines.append(f"| {r['track']} | {r['grid_fit_12ms']:.2f} | {f3(r['T1'])} | {f3(r['T2'])} | {f3(r['T3'])} | "
-                     f"{f3(r['T4_precision'])} | {f3(r['T4_kick_recall'])} | {r['t3_offset_ms']} |")
+                     f"{f3(r['T4_precision'])} | {f3(r['T4_kick_recall'])} | {r['t3_offset_search_ms']}"
+                     f"{' (disagrees)' if r['t3_offset_disagrees'] else ''} |")
     lines += ["", "### Each signal against correctness", "",
               "AUROC: probability a right window has a higher value than a wrong one (0.5 = no information). "
               "Tracks +/-: tracks where the AUROC is above / below 0.5. Low-q ratio: failure rate in the "
@@ -588,6 +623,7 @@ def main() -> int:
             t1l = float(np.nanmean(v)) if np.isfinite(v).any() else None
             lines.append(f"| {r['track']} | {f3(r['T1'])} | {f3(t1l)} |")
     lines += [""] + HL.summary([HL.LagCheck.from_dict(r, r["track"]) for r in tracks])
+    lines += [""] + HL.summary(t3_offset_checks(tracks), kind="T3 offset")
     text = "\n".join(lines)
     print("\n" + text)
     if a.json:
