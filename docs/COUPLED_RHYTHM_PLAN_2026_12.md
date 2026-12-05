@@ -1,4 +1,4 @@
-# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03)
+# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03 and 2026-12-04)
 
 **Owner direction (2026-12-02):** we over-estimate how reliable tempo, phase and pattern detection are. These estimators should assist and correct each other; none is independent. The chip should track reliability and repetition itself, something like `repS`: the more times a pattern has repeated recently, the more likely it is to happen again. New signals live beside the proven mechanisms, reported only, until they are shown to be reliable. Only then may they influence the pattern bias or anything else, and the owner decides each such step.
 
@@ -1217,6 +1217,26 @@ In order:
 
 ### Next, pattern first (2026-12-03)
 
+**Where the list stands (2026-12-04, end of day).** Details per item below; results in §9.
+
+| Item | State |
+|---|---|
+| 1. Close the test gaps | Done |
+| 2. Re-run every study on all complete reviews | Done (15 reviews) |
+| 3. D4: where pattern prediction is lost | Done: timing 4, pattern 4, neither 6 |
+| 4. M1, M2, M3 | Done. Two-bar memory's rule met (2 tracks); pumping met on the pad band with a caveat; swing not met. M1's phrase part waits for item 11 |
+| 9. Bar-length cycle | **In progress (next, owner 2026-12-04):** designed (§4.24), being built and tested; L5 after R9 |
+| 5. Hi-hat grid | To do, after item 9 |
+| 6. Snares in the pattern | To do; snare stage D waits for the owner's go. The pattern-sequence table's T3s (0.21 → 0.44 with human snares, §9) bears on it |
+| 7. Phase stability (4f) | To do |
+| 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
+| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. Better kick evidence and the pumping score to do |
+| 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections** |
+| 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
+| 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
+
+Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
+
 Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, revised 2026-12-04 with the pattern-recognition research and the owner's answers. All reported only or offline until a phase 4 step is approved. Every item is built and tested at every layer that applies before anything is measured with it (R9).
 
 1. **Close the test gaps** (done 2026-12-04: #249–#253, #255, #256, #262, #272). The RhythmSignals units, firmware L2 and L3 against the independent references, and the scorer faults found on 2026-12-04. It came first because a measurement made with an untested tool is not a result (R9).
@@ -2195,6 +2215,14 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
    - **Which features stay on the nRF52840**, once each is measured (§8). The owner's rule: as many as possible, trimmed by measured impact.
    - **The phase filter on the chip.** It is in the "Don't retry" family (§4.17), so porting it, even reported only, is an owner checkpoint after its offline L5.
    - **When to look at NN assistance again** (owner answer 1: after programmatic detection). If a rhythm network returns, its targets must respect CLAUDE.md's rule against beat-tracker output (§4.23).
+
+7. **Loose ends (2026-12-04), being investigated.** Each is found, not yet explained. Each gets a root cause before any fix, and a fix gets its tests before any number moves (R9).
+   - **trance-infected-vibes under 4g:** T3 0.78 → 0.59 with the fractional fold, the only large loss (trap −0.03 is the other). It is not the offset search (0.78 → 0.57 without it). The study's outputs don't show the cause; T3's precision and recall and the predicted kicks per cycle under each fold should.
+   - **reggaeton-fuego-lento from 86 s:** the study's S1 scores T1 = 0 on 26 windows where the chip's lock scores 1 (0.76 against 1.00 for the track). The L3 parity tests compare the chip with the mirror, not with the study's S1. It may instead be the study's T1 scoring counting an undefined lock as wrong.
+   - **The studies search for the detection lag** that the harness already knows. On techno-minimal-01 the search was ambiguous (−10 ms against 220 ms), and the tie went to the wrong one: the true lag is about 23 ms, so that track's T4 and drum F are scored 33 ms off centre. T1–T3 and D4 are unaffected.
+   - **Stale snare weights:** `tests/tracker/snare_stage_b_weights.json` was fitted on 13 reviews with the prior-EM rule; on 15 reviews the run chooses the global threshold (0.625 / 0.622). A refit, with its leak test, comes before any snare work (item 6).
+   - **The nRF52840's late frame:** `frames_late` 1 in the lights phase of some hardware runs since 2026-12-03 22:00 (none in 37 runs before; never on the ESP32-S3). Box load and #258's `micros()` reads are ruled out. #271's counters (`framesLateBy`, `lastLateWhy`, the `SerialOut` wait counters) are on staging now and say why the next one happened.
+   - **The render-activity check** on the nRF52840 has been marginal since 4g (0.050–0.056 against its 0.051 bar). Not yet looked at: whether the check's bar, the render, or 4g's effect on what the generators see is the cause.
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
