@@ -122,6 +122,15 @@ def clap(rng: np.random.Generator) -> np.ndarray:
     return 0.4 * band_noise(rng, n, 800.0, 3000.0) * env
 
 
+def hat_hi(rng: np.random.Generator) -> np.ndarray:
+    """A closed hat in its own band: 6-8 kHz noise with the hat's 15 ms decay (A12h, plan 4.25). synth.hat is
+    differenced white noise, only about 18 dB down at 875 Hz, so on A12's otherwise empty upper bands it reads as a
+    broadband percussive sound; real closed hats sit above about 5 kHz."""
+    n = int(0.08 * SR)
+    t = np.arange(n) / SR
+    return 0.6 * band_noise(rng, n, 6000.0, 8000.0) * np.exp(-t / 0.015)
+
+
 def bass_note(rng: np.random.Generator, f0: float = 55.0) -> np.ndarray:
     """Bass note: f0 (55 Hz) with harmonics up to about 1 kHz, a 10 ms attack, a slow decay; no noise."""
     n = int(0.40 * SR)
@@ -250,11 +259,15 @@ def pink(n: int, rng: np.random.Generator) -> np.ndarray:
     return y / np.sqrt(np.mean(y ** 2))
 
 
-def moving_bass(tr: Track, seed: int, pad: bool = False, sidechain: dict | None = None) -> Track:
+def moving_bass(tr: Track, seed: int, pad: bool = False, sidechain: dict | None = None,
+                hats_hi: bool = False) -> Track:
     """A12 (pad False, no sidechain): A1's kicks and hats with a moving bass line (BASS_STEPS, BASS_LINE_HZ). A12p: the
     same plus a sustained pad (PAD_HZ, solo key "P"), the pad and the bass multiplied by sidechain_gain keyed on the
     kicks. The kicks and hats are never ducked. With sidechain depth 0 and no pad it is A12, bit for bit: the gain is
-    exactly 1.0 and the bass is added in the same order."""
+    exactly 1.0 and the bass is added in the same order. A12h (hats_hi): A12 with its hats band-limited to 6-8 kHz
+    (hat_hi, from its own generator, so every other draw is A12's)."""
+    if hats_hi:
+        tr.sounds["H"] = hat_hi(np.random.default_rng([seed, 13]))
     rng = np.random.default_rng([seed, 12])
     tr.sounds.update({f"N{i}": bass_note(rng, f) for i, f in enumerate(BASS_LINE_HZ)})
     step = 60 / 128 / 4
@@ -277,7 +290,7 @@ def moving_bass(tr: Track, seed: int, pad: bool = False, sidechain: dict | None 
 
 
 def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndarray, Truth]:
-    """A1..A13 and A12p of the plan's sections 3.2 and 4.15, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
+    """A1..A13, A12p and A12h of the plan's sections 3.2, 4.15 and 4.25, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
     these classes (comma-separated Track keys, e.g. "S" or "H,N"); the truth is the full scenario's."""
 
     def Track(seconds, seed_):  # noqa: N802 (the scenarios below read as before)
@@ -345,6 +358,8 @@ def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndar
             b += 1
     elif name == "A12":
         tr = moving_bass(Track(60, seed), seed)
+    elif name == "A12h":
+        tr = moving_bass(Track(60, seed), seed, hats_hi=True)
     elif name == "A12p":
         tr = moving_bass(Track(60, seed), seed, pad=True, sidechain=SIDECHAIN)
     elif name == "A13":

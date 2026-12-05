@@ -5,7 +5,7 @@ import pytest
 
 import synth as S
 
-ALL = [f"A{i}" for i in range(1, 14)] + ["A12p"]
+ALL = [f"A{i}" for i in range(1, 14)] + ["A12p", "A12h"]
 
 
 @pytest.mark.parametrize("name", ALL)
@@ -90,7 +90,8 @@ def onset_env(pcm, t, frame=0.0005):
 
 
 TRUTH_CASES = [("A1", "H", "hats"), ("A4", "S", "snares"), ("A4", "H", "hats"), ("A5", "S", "snares"),
-               ("A6", "S", "snares"), ("A11", "S", "snares"), ("A11", "K", "kicks"), ("A13", "K", "kicks")]
+               ("A6", "S", "snares"), ("A11", "S", "snares"), ("A11", "K", "kicks"), ("A13", "K", "kicks"),
+               ("A12h", "H", "hats")]
 
 
 @pytest.mark.parametrize("name,solo,cls", TRUTH_CASES, ids=[f"{n}-{c}" for n, _, c in TRUTH_CASES])
@@ -256,3 +257,25 @@ def test_sidechain_gain_shape():
     assert at(0.1 + sc["attack_s"] + sc["hold_s"] / 2) == pytest.approx(-sc["depth_db"])
     assert at(0.1 + sc["attack_s"] + sc["hold_s"] + sc["release_s"] / 2) == pytest.approx(-sc["depth_db"] / 2, abs=0.01)
     assert at(0.1 + sc["attack_s"] + sc["hold_s"] + sc["release_s"] + 0.01) == 0.0
+
+
+def test_a12h_hats_are_band_limited():
+    """A12h's hat (plan 4.25) sits in 6-8 kHz: under 1% of its energy below 4 kHz. synth.hat, A12's, has far more
+    there (it is differenced white noise)."""
+    def low_share(x):
+        w = np.abs(np.fft.rfft(x)) ** 2
+        f = np.fft.rfftfreq(len(x), 1 / S.SR)
+        return w[f < 4000].sum() / w.sum()
+    assert low_share(S.hat_hi(np.random.default_rng([0, 13]))) < 0.01
+    assert low_share(S.hat(np.random.default_rng(0))) > 0.05
+
+
+def test_a12h_is_a12_with_other_hats():
+    """A12h is A12 with only the hats' sound changed: the same truth, and bit for bit the same audio with the hats
+    muted (each render normalises its own mix, so the muted renders compare like for like)."""
+    a, ta = S.scenario("A12")
+    h, th = S.scenario("A12h")
+    assert vars(ta) == vars(th)
+    rest = "K,N0,N1,N2,N3"
+    assert S.scenario("A12", solo=rest)[0].tobytes() == S.scenario("A12h", solo=rest)[0].tobytes()
+    assert a.tobytes() != h.tobytes()
