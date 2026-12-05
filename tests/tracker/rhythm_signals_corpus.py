@@ -92,7 +92,7 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
         fails += [f"snare {tag}: {f}" for f in r["failures"]]
         if r["degenerate_z"] > max(1, r["candidates"] // 100):
             fails.append(f"snare {tag}: {r['degenerate_z']} constant-feature z differences")
-    sn_r3 = SX.r3_check(snare, {"frames": bias0["frames"], "snare": sn0, "snare_full": sn0f})
+    sn_r3 = SX.r3_check(snare, {"frames": bias0["frames"], "snare": sn0, "snare_full": sn0f}, both_exact=False)
     if not (sn_r3["snare_identical"] and sn_r3["snare_full_identical"] and sn_r3["upulse_identical"]
             and sn_r3["shadow_is_pulse_at_0"]):
         fails.append(f"snare R3: {sn_r3}")

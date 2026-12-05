@@ -125,14 +125,18 @@ def check_run(files: dict[str, Path]) -> dict:
     return res
 
 
-def r3_check(a: dict[str, Path], b: dict[str, Path]) -> dict:
+def r3_check(a: dict[str, Path], b: dict[str, Path], both_exact: bool = True) -> dict:
     """R3: every snare output is byte-identical with the pattern bias at 0.3 (a) and 0 (b); at 0 the shadow's strength
-    equals the main picker's pulse on every frame. `bias_changed_onsets`: the bias changed the main picks at all."""
+    equals the main picker's pulse on every frame. `bias_changed_onsets`: the bias changed the main picks at all.
+    both_exact: both frame dumps exact; else the shadow's strength is compared at the %.4f dump's rounding."""
     fa, fb = read_dump(a["frames"]), read_dump(b["frames"])
     return {"snare_identical": a["snare"].read_bytes() == b["snare"].read_bytes(),
             "snare_full_identical": a["snare_full"].read_bytes() == b["snare_full"].read_bytes(),
             "shadow_is_pulse_at_0": bool(np.array_equal(fb["upulse"], fb["pulse"])),
-            "upulse_identical": bool(np.array_equal(fa["upulse"], fb["upulse"])),
+            # the shadow's strength at both biases: equal to the coarser dump's rounding (the corpus check compares an
+            # exact dump with a %.4f one; two exact dumps must be equal to the digit)
+            "upulse_identical": bool(np.allclose(fa["upulse"], fb["upulse"], rtol=0.0,
+                                                 atol=0.0 if both_exact else 5e-5 + 1e-9)),
             "bias_changed_onsets": bool(np.any((fa["pulse"] > 0) != (fb["pulse"] > 0)))}
 
 
