@@ -84,8 +84,8 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
             p.unlink()
     table = {"cycles": ps["cycles"], "scored": ps["scored_fw"], "chosen_table": ps["chosen_table"],
              "max_stored": ps["max_stored"], "inexact": ps["inexact_cycles"]}
-    choice = {"compared": cc["compared"], "inexact": cc["inexact"], "close": cc["close"],
-              "chosen_bar": cc["chosen_bar"], "formed": cc["formed"], "s3_resyncs": cc["s3_resyncs"]}
+    choice = {"compared": cc["compared"], "inexact": cc["inexact"], "adopted": cc["adopted"],
+              "chosen_bar": cc["chosen_bar"], "formed": cc["formed"]}
     return {"track": stem, "failures": fails, "summary": {**X.summary(x), "table": table, "choice": choice},
             "r3": r3, "l4": l4,
             "mirror_calls": mirror["calls"], "mutants_caught": caught, "r3_mutant_caught": r3_mutant,

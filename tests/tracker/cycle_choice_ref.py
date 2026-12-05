@@ -21,6 +21,11 @@ maximum matching by augmenting paths where the chip scans greedily. What it impl
   learning     at the pointer, S3's snap (repetition.snap) inside the cycle's segment only, then the counts and S3's
                ceiling (alpha + beta over 200 halves both)
 
+Storage, a separate rounding step: the chip keeps every count in Q8 (whole 1/256ths, uint16), so a division
+truncates. q8() applies that after each division here (the novelty quarter, the ceiling's halving), and nowhere else:
+increments are whole cycles, so counts stay on the Q8 grid and the reference equals the chip exactly. On whole-count
+inputs (every L1 known answer) it changes nothing.
+
 Predictor index: 0 = S3's 1x, k = 1..3 = candidate slot k - 1 (x4, x2, x3).
 """
 
@@ -40,6 +45,12 @@ DWELL_S = 4.5
 FPS = 62.5
 PEAK_MIN = 0.4
 HORIZONS = (1, 2, 4)
+PRECISION = 2e-4             # float32 (chip) vs float64 here: F and lead agree far closer than this (choose())
+
+
+def q8(x):
+    """The chip's Q8 storage after a division: down to whole 1/256ths (x * 256 is exact in float64)."""
+    return np.floor(np.asarray(x, float) * 256.0) / 256.0
 
 
 def prob(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -103,8 +114,8 @@ class Candidate:
         self.a[idx] += h
         self.b[idx] += ~h
         over = self.a + self.b > REP.COUNT_CEIL
-        self.a[over] *= 0.5
-        self.b[over] *= 0.5
+        self.a[over] = q8(self.a[over] * 0.5)
+        self.b[over] = q8(self.b[over] * 0.5)
 
 
 class CycleChoiceRef:
@@ -123,6 +134,7 @@ class CycleChoiceRef:
         self.challenger = -1
         self.lead = 0.0
         self.close = False
+        self.alternatives: dict = {}
 
     # --- S3's events ---
     def form(self, nb0: int) -> None:
@@ -137,8 +149,8 @@ class CycleChoiceRef:
     def novelty(self) -> None:
         for c in self.cands:
             if c is not None:
-                c.a *= 0.25
-                c.b *= 0.25
+                c.a = q8(c.a * 0.25)
+                c.b = q8(c.b * 0.25)
         self.new_section()
 
     def advance(self, bins: int) -> None:
@@ -216,29 +228,50 @@ class CycleChoiceRef:
         self.advance(nb if to_next is None else to_next)
         return scored
 
-    def choose(self, nb: int, T: float) -> None:
-        def f0(k):  # noqa: E306
-            v = self.f(k)
-            return 0.0 if math.isnan(v) else v
+    def decide(self, f: list, nb: int, T: float, margin: float = None, dwell: float = None) -> tuple:
+        """The choice rule on given F values (undefined as 0): (chosen, challenger, lead) after this cycle, from the
+        current state, without changing it."""
+        margin = MARGIN if margin is None else margin
+        dwell = DWELL_S if dwell is None else dwell
         others = [k for k in range(len(MULTS) + 1) if k != self.chosen and self.available(k, nb)]
-        self.close = False   # this decision within float rounding of a boundary (float32 and float64 may differ)
         if not others:
-            self.challenger, self.lead = -1, 0.0
-            return
-        best = max(others, key=lambda k: (f0(k), -self.length(k, nb)))
-        # (an exact tie is no rounding risk: equal sums are equal in float32 and float64, and both break it to the
-        # shorter cycle)
-        self.close = abs(f0(best) - f0(self.chosen) - MARGIN) < 1e-4 or any(
-            0 < abs(f0(k) - f0(best)) < 1e-4 for k in others if k != best)
-        if f0(best) > f0(self.chosen) + MARGIN:   # the chip's form of the test (not a difference against MARGIN)
-            self.lead = self.lead + T if best == self.challenger else T
-            self.challenger = best
-            self.close = self.close or abs(self.lead - DWELL_S) < 1e-4
-            if self.lead >= DWELL_S:
-                self.chosen, self.challenger, self.lead = best, -1, 0.0
-        else:
-            self.challenger, self.lead = -1, 0.0
+            return self.chosen, -1, 0.0
+        best = max(others, key=lambda k: (f[k], -self.length(k, nb)))
+        if f[best] > f[self.chosen] + margin:   # the chip's form of the test (not a difference against the margin)
+            lead = self.lead + T if best == self.challenger else T
+            if lead >= dwell:
+                return best, -1, 0.0
+            return self.chosen, best, lead
+        return self.chosen, -1, 0.0
 
+    def choose(self, nb: int, T: float) -> None:
+        """The choice, and the outcomes float precision could give instead: the chip sums in float32, here float64,
+        so its F may differ by about 1e-6 (relative, a few hundred decayed terms) and its lead by about 1e-6 s. The
+        alternatives are the outcomes with any one F, the margin or the dwell moved by PRECISION (far above that, far
+        below a real difference); a near tie between two F's is one F moved."""
+        f = [0.0 if math.isnan(self.f(k)) else self.f(k) for k in range(len(MULTS) + 1)]
+        nominal = self.decide(f, nb, T)
+        alts = {nominal[:2]: nominal[2]}
+        for d in (-PRECISION, PRECISION):
+            for o in (self.decide(f, nb, T, margin=MARGIN + d), self.decide(f, nb, T, dwell=DWELL_S + d)):
+                alts.setdefault(o[:2], o[2])
+            for k in range(len(f)):
+                g = list(f)
+                g[k] += d
+                o = self.decide(g, nb, T)
+                alts.setdefault(o[:2], o[2])
+        self.alternatives = alts
+        self.close = len(alts) > 1
+        self.chosen, self.challenger, self.lead = nominal
+
+    def adopt(self, chosen: int, challenger: int, lead: float) -> bool:
+        """Take the chip's outcome of the last decision when it is one of the alternatives float precision allows
+        (choose()); False (nothing changed) otherwise."""
+        want = self.alternatives.get((chosen, challenger))
+        if want is None or abs(want - lead) > 1e-4 * max(1.0, abs(want)):
+            return False
+        self.chosen, self.challenger, self.lead = chosen, challenger, want
+        return True
 
 class Driver:
     """S3's reference (repetition.Repetition, no forgetting) and the cycle choice over cycles given in time, as

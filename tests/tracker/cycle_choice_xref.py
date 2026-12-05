@@ -8,16 +8,16 @@ kick events) and the cycle choice's reference (cycle_choice_ref.CycleChoiceRef),
 order, and compares after every cycle call: the choice, the challenger, the lead, every predictor's sums, every
 candidate's length, pointer and counts, and the traced fields.
 
-Firmware-only by design, as for S3: Q8 counts (exact while every count is a multiple of 1/256: whole cycles, S3's
-ceiling halvings and novelty quarters of whole counts). While the reference's counts are all exact, counts and
-pointers must be identical and sums within SUM_TOL; once a candidate's count is inexact (a long run of novelty
-quarters or halvings truncating in Q8) that formation's comparisons stop and the cycles are counted. S3's own counts
-truncate in Q8 at a remap that divides them (S3's rule, which rhythm_xref checks within Q8_TOL); the 1x prediction
-here reads them, so once the reference's S3 counts are inexact they are taken from the chip's dump of the previous
-call (the same bins), and the choice's own rules are still compared (counted as resyncs). The same for the
-candidates' counts once a run of novelty quarters truncates them: the counts up to there were compared exactly. A choice decided within
-float rounding of a boundary (the 0.05 margin, the 4.5 s lead, a tie; float32 on the chip, float64 here) may go
-either way: from such a decision to the next new section, the choice and the lead are not compared (counted).
+Exact, with no state taken from the chip: both references model the chip's Q8 storage as a separate rounding step
+after each division (cycle_choice_ref.q8 for the candidates; Q8Repetition here for S3: its remap's division and
+ceiling, its novelty quarter and its ceiling's halving, each truncating to whole 1/256ths as the chip's integer
+divisions do). So counts and pointers must be identical on every cycle, sums within SUM_TOL, and the traced fields
+equal. Only the choice can differ by float precision (float32 sums on the chip, float64 here): when the chip's
+outcome of a decision differs from the reference's, it is accepted only if it is one of the outcomes the reference
+gets with one F, the margin or the dwell moved by cycle_choice_ref.PRECISION (2e-4, about 200 times the float32
+difference), and the reference then carries on from it. Such a decision needs a gap within 1e-6 of a boundary: at F
+steps of about 1e-2 per cycle that is about 1 cycle in 10^4, so ADOPT_MAX per run is generous; above it, or any
+other difference, fails.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ FPS = 62.5
 TRACE_AT = 16           # the choice's 3 trace fields after the mirror's 12 and the table's 4
 SUM_TOL = 1e-4          # relative: float32 sums of a few hundred decayed terms
 CC_COLUMNS = ("cc_mult", "cc_f", "cc_f1")
+ADOPT_MAX = 3      # decisions per run where the chip's outcome is a float-precision alternative (module docstring)
 
 
 def cc_fields(sig: Path) -> list[tuple]:
@@ -121,6 +122,32 @@ def to_next_bins(start_frame: int, back: float, now: int, next_back: float, nb: 
     return lround(float(f(f(span * f(nb)) / f(cycle_f))))
 
 
+class Q8Repetition(REP.Repetition):
+    """S3's reference with the chip's Q8 storage as a separate rounding step: every division truncates to whole
+    1/256ths (RhythmSignals keeps uint16 Q8 counts and divides them as integers). Repetition's own updates are
+    unchanged; this floors after them. Exact: floor((x + c) / 2) = floor((floor(x) + c) / 2) for whole c, so flooring
+    once after an update equals the chip's flooring at each division within it. RhythmSignals' remap to a shorter
+    cycle also halves a summed bin while it is over the ceiling (Repetition doesn't); that is added here."""
+
+    def step(self, hits):
+        o = super().step(hits)
+        self.alpha, self.beta = R.q8(self.alpha), R.q8(self.beta)
+        return o
+
+    def remap(self, cycle_s, family_tol=0.04):
+        old_nb = self.nb
+        how = super().remap(cycle_s, family_tol)
+        a, b = R.q8(self.alpha), R.q8(self.beta)
+        if how == "remap" and self.nb < old_nb:
+            while True:
+                over = a + b > REP.COUNT_CEIL
+                if not over.any():
+                    break
+                a, b = np.where(over, R.q8(a * 0.5), a), np.where(over, R.q8(b * 0.5), b)
+        self.alpha, self.beta = a, b
+        return how
+
+
 class Replay:
     """S3 (Repetition) and the cycle choice (CycleChoiceRef) over the firmware's cycles, as RhythmSignals::scoreCycle
     orders them. rep None = S3 inactive."""
@@ -129,19 +156,17 @@ class Replay:
         self.rep: REP.Repetition | None = None
         self.cc = R.CycleChoiceRef()
         self.quiet = (0.0, 0.0)
-        self.close = False          # a near-boundary decision since the section began
         self.cycle_f = 0.0          # S3's cycle_ (frames, float32 as on the chip): set where the chip sets it
         self.log: list[dict] = []
 
     def _form(self) -> None:
         self.cc.form(self.rep.nb)
-        self.close = False
 
     def _step(self, cyc: tuple, nxt: tuple) -> int:
         return to_next_bins(cyc[0], cyc[1], nxt[0], nxt[1], self.rep.nb, self.cycle_f)
 
     def _activate(self, nb: int, period_s: float, old: REP.Repetition | None = None) -> None:
-        self.rep = REP.Repetition(nb, period_s, None)
+        self.rep = Q8Repetition(nb, period_s, None)
         self.rep.quiet_s, self.rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else self.quiet
         self._form()
 
@@ -204,9 +229,7 @@ class Replay:
             self.cc.skip(rep.nb, self._step(cyc, nxt))
             return
         ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"], self._step(cyc, nxt))
-        if o["novelty"]:
-            self.close = False
-        self.close = self.close or self.cc.close
+        ev["close"] = self.cc.close
 
 
 def _exact(cc: R.CycleChoiceRef) -> bool:
@@ -256,9 +279,8 @@ def compare_state(d: Dump, rp: Replay) -> list:
             bad.append((f"cand{k} sums", (c.M, c.D), (cc.M[k + 1], cc.D[k + 1])))
     if not (_rel(d.M0, cc.M[0]) and _rel(d.D0, cc.D[0])):
         bad.append(("1x sums", (d.M0, d.D0), (cc.M[0], cc.D[0])))
-    if not rp.close:
-        if d.chosen != cc.chosen or d.challenger != cc.challenger or not _rel(d.lead, cc.lead):
-            bad.append(("choice", (d.chosen, d.challenger, d.lead), (cc.chosen, cc.challenger, cc.lead)))
+    if d.chosen != cc.chosen or d.challenger != cc.challenger or not _rel(d.lead, cc.lead):
+        bad.append(("choice", (d.chosen, d.challenger, d.lead), (cc.chosen, cc.challenger, cc.lead)))
     return bad
 
 
@@ -269,8 +291,8 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
     kicks: list[int] = []
     pk = 0
     prev = None
-    out = {"cycles": 0, "compared": 0, "inexact": 0, "close": 0, "mismatch": [], "field_mismatch": [],
-           "chosen_bar": 0, "formed": 0, "s3_resyncs": 0, "cc_resyncs": 0, "dumps": len(dumps), "log": rp.log}
+    out = {"cycles": 0, "compared": 0, "inexact": 0, "adopted": 0, "mismatch": [], "field_mismatch": [],
+           "chosen_bar": 0, "formed": 0, "dumps": len(dumps), "log": rp.log}
     ci = 0
     for i, ((kind, ins, o), fw) in enumerate(zip(run.trace, fields, strict=True)):
         if kind == "F":
@@ -283,18 +305,6 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             out["cycles"] += 1
-            last = dumps[ci - 1]
-            if rp.rep is not None and not X._q8_exact(rp.rep) and last.active and last.nb == rp.rep.nb:
-                rp.rep.alpha, rp.rep.beta = last.s3a.copy(), last.s3b.copy()
-                out["s3_resyncs"] += 1
-            # the candidates' novelty quarters and halvings truncate in Q8 too (after about 5 quarters): from the chip's
-            # last state, the same bins, so every later cycle's rules are still compared
-            if not _exact(rp.cc) and all((c is None) == (not dc.on) and (c is None or c.n == dc.n)
-                                         for c, dc in zip(rp.cc.cands, last.cands)):
-                for c, dc in zip(rp.cc.cands, last.cands):
-                    if c is not None:
-                        c.a, c.b = dc.a.copy(), dc.b.copy()
-                out["cc_resyncs"] += 1
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back))
         prev = (frame, back, period, o[X.O_L])
         d = dumps[ci]
@@ -304,18 +314,19 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
             continue
         out["chosen_bar"] += d.chosen != 0
         if not (_exact(rp.cc) and (rp.rep is None or X._q8_exact(rp.rep))):
-            out["inexact"] += 1
-            continue
-        out["close"] += rp.close
+            out["inexact"] += 1      # can't happen with the Q8 step; a failure if it does
         out["compared"] += 1
+        ev = rp.log[-1] if rp.log else {}
+        if (ev.get("close") and rp.rep is not None and d.active
+                and (d.chosen, d.challenger) != (rp.cc.chosen, rp.cc.challenger)
+                and rp.cc.adopt(d.chosen, d.challenger, d.lead)):
+            out["adopted"] += 1
         bad = compare_state(d, rp)
         if bad:
             out["mismatch"].append((i, frame, bad[:3]))
         # the traced fields: ccm from the chosen candidate; the Fs from the sums
         nb = rp.rep.nb if rp.rep is not None else 0
         want = (rp.cc.chosen_mult(nb) if rp.rep is not None else 1.0, rp.cc.f(rp.cc.chosen), rp.cc.f(0))
-        if rp.close:
-            want = (fw[0], fw[1], want[2])
         if not (_rel(fw[0], want[0], 1e-6) and _nan_eq(fw[1], want[1]) and _nan_eq(fw[2], want[2])):
             out["field_mismatch"].append((i, frame, fw, want))
     if ci != len(dumps):
@@ -330,8 +341,10 @@ def failures(x: dict) -> list[str]:
         f.append(f"cycle choice differs from the reference ({len(x['mismatch'])}): {x['mismatch'][:3]}")
     if x["field_mismatch"]:
         f.append(f"traced fields differ ({len(x['field_mismatch'])}): {x['field_mismatch'][:3]}")
-    if x["cycles"] and x["compared"] < 0.5 * x["cycles"]:
-        f.append(f"compared only {x['compared']} of {x['cycles']} cycles (inexact {x['inexact']})")
+    if x["inexact"]:
+        f.append(f"the reference's counts left the Q8 grid on {x['inexact']} cycles")
+    if x["adopted"] > ADOPT_MAX:
+        f.append(f"the chip's choice was a float-precision alternative on {x['adopted']} decisions (> {ADOPT_MAX})")
     return f
 
 

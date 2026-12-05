@@ -5,9 +5,11 @@ and off-lock advances (A), S3's cycle changing under the candidates (dormancy an
 (F) and resets (X), and a 10,000-cycle run past the ceiling. After every command: the choice, the challenger, the
 lead, every sum, and every candidate's length, pointer and counts.
 
-Counts must be identical while the reference's are exact in Q8 (multiples of 1/256); sums within 1e-4 (relative);
-the choice and lead except from a decision within float rounding of a boundary to the next new section (float32 on
-the chip, float64 here). Mutants of the reference must fail it.
+Counts must be identical on every state (the reference truncates to Q8 after each division as the chip does, so it
+never leaves the Q8 grid; a state off the grid fails); sums within 1e-4 (relative);
+the choice and lead too, except that a decision the chip takes the other way is accepted when it is one of the
+reference's float-precision alternatives (float32 on the chip, float64 here; counted, at most 3 per stream). Mutants
+of the reference must fail it.
 
 Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
 """
@@ -56,7 +58,7 @@ def exact(ref: R.CycleChoiceRef) -> bool:
     return True
 
 
-def compare(ref: R.CycleChoiceRef, st: dict, close: bool) -> list:
+def compare(ref: R.CycleChoiceRef, st: dict) -> list:
     bad = []
     for k, (c, rc) in enumerate(zip(st["cands"], ref.cands)):
         if c["on"] != (rc is not None):
@@ -72,8 +74,8 @@ def compare(ref: R.CycleChoiceRef, st: dict, close: bool) -> list:
         for x, y in ((st["M"][k], ref.M[k]), (st["D"][k], ref.D[k])):
             if abs(x - y) > 1e-4 * max(1.0, abs(x), abs(y)):
                 bad.append(("sums", k, x, y))
-    if not close and (st["chosen"] != ref.chosen or st["challenger"] != ref.challenger
-                      or abs(st["lead"] - ref.lead) > 1e-4 * max(1.0, ref.lead)):
+    if (st["chosen"] != ref.chosen or st["challenger"] != ref.challenger
+            or abs(st["lead"] - ref.lead) > 1e-4 * max(1.0, ref.lead)):
         bad.append(("choice", (st["chosen"], st["challenger"], st["lead"]), (ref.chosen, ref.challenger, ref.lead)))
     return bad
 
@@ -161,24 +163,23 @@ def apply(ref: R.CycleChoiceRef, c: tuple) -> None:
 
 
 def check_stream(stream: list[tuple]) -> dict:
+    """The chip and the reference on one stream, compared after every command. A choice that differs is accepted only
+    as one of the reference's float-precision alternatives (CycleChoiceRef.choose, .adopt), and counted."""
     lines = run_driver([to_cmd(c) for c in stream])
     assert len(lines) == len(stream)
     ref = R.CycleChoiceRef()
-    close, out = False, {"compared": 0, "inexact": 0, "close": 0, "bad": [], "chosen_bar": 0}
+    out = {"compared": 0, "inexact": 0, "adopted": 0, "bad": [], "chosen_bar": 0}
     for c, line in zip(stream, lines):
         apply(ref, c)
-        if c[0] in ("F", "X", "N"):
-            close = False
-        if c[0] == "C":
-            close = close or ref.close
-        if not exact(ref):
-            out["inexact"] += 1
-            continue
         st = parse_state(line)
+        if not exact(ref):
+            out["inexact"] += 1   # can't happen with the Q8 step: counted, and the tests require 0
+        if (c[0] == "C" and ref.close and (st["chosen"], st["challenger"]) != (ref.chosen, ref.challenger)
+                and ref.adopt(st["chosen"], st["challenger"], st["lead"])):
+            out["adopted"] += 1
         out["compared"] += 1
-        out["close"] += close
         out["chosen_bar"] += st["chosen"] != 0
-        bad = compare(ref, st, close)
+        bad = compare(ref, st)
         if bad:
             out["bad"].append((c[0], bad[:3]))
     return out
@@ -188,7 +189,7 @@ def check_stream(stream: list[tuple]) -> dict:
 def test_random_streams_match(seed):
     x = check_stream(random_stream(seed))
     assert not x["bad"], x["bad"][:3]
-    assert x["compared"] > 300, x
+    assert x["inexact"] == 0 and x["adopted"] <= 3, x
 
 
 def test_streams_exercise_the_choice():
@@ -230,9 +231,9 @@ def test_ceiling_10000_cycles_match():
         h[0] = t % 4 == 0
         stream.append(("C", 16, 31.25, 0, h, a1, b1, 16))
     x = check_stream(stream)
-    # the x4 bars' bins pass the ceiling at their 201st learning (cycle 804); repeated halvings make the reference's
-    # counts inexact in Q8 after about 2000 cycles, where the comparison stops (the xref module's rule)
-    assert not x["bad"] and x["compared"] > 1500, x
+    # the x4 bars' bins pass the ceiling at their 201st learning (cycle 804) and halve every 100 after; the
+    # reference's Q8 step (cycle_choice_ref.q8) truncates as the chip does, so every state compares exactly
+    assert not x["bad"] and x["compared"] == len(stream) and x["inexact"] == 0, x
 
 
 def test_segment_reads_match():

@@ -77,6 +77,49 @@ def test_mutant_is_caught(mutant, tmp_path_factory):
     pytest.fail(f"{mutant} ({CX.MUTANTS[mutant]}) passed parity on every scenario")
 
 
+def _corrupt_dump(src, dst, after_frame, scale):
+    """A chip-side mutant on the recorded output: from the first dump at or after `after_frame`, every candidate's
+    counts scaled (a wrong decay at a reset: x0.5 kept instead of x0.25 is scale 2 on the quartered counts)."""
+    out = []
+    for line in src.read_text().splitlines():
+        parts = line.split("|")
+        if int(float(parts[0].split(",")[0])) >= after_frame:
+            for i in range(2, len(parts)):
+                head, a, b = parts[i].split(";")
+                f = (lambda v: ",".join(str(min(65535, int(int(x) * scale))) for x in v.split(",")) if v else v)  # noqa: E731
+                parts[i] = ";".join([head, f(a), f(b)])
+        out.append("|".join(parts))
+    dst.write_text("\n".join(out) + "\n")
+
+
+def test_chip_side_mutants_fail_parity(tmp_path_factory, tmp_path):
+    """Parity takes no state from the chip, so a chip whose counts leave the reference's by more than nothing fails:
+    a wrong decay at S3's novelty (the candidates' counts kept at x0.5, not x0.25: scale 2 from the event on), and a
+    single count off by one Q8 LSB."""
+    for name in SCENARIOS:
+        on, _, run, dump, _, _ = runs(name, tmp_path_factory)
+        x = CX.replay(run, on["sig"], dump)
+        nov = [e for e in x["log"] if e["novelty"]]
+        if nov:
+            break
+    else:
+        pytest.fail("no scenario has a novelty event")
+    bad = tmp_path / "decay.csv"
+    _corrupt_dump(dump, bad, int(nov[0]["start"] + nov[0]["period"]), 2)
+    assert CX.failures(CX.replay(run, on["sig"], bad)), "a wrong novelty decay passed parity"
+    lines = dump.read_text().splitlines()
+    k = next(i for i, ln in enumerate(lines) if ln.split("|")[2].split(";")[1] not in ("", None))
+    parts = lines[k].split("|")
+    head, a, b = parts[2].split(";")
+    av = a.split(",")
+    av[0] = str(int(av[0]) + 1)
+    parts[2] = ";".join([head, ",".join(av), b])
+    lines[k] = "|".join(parts)
+    one = tmp_path / "lsb.csv"
+    one.write_text("\n".join(lines) + "\n")
+    assert CX.failures(CX.replay(run, on["sig"], one)), "a count one Q8 LSB off passed parity"
+
+
 @pytest.mark.parametrize("name", SCENARIOS)
 def test_fields_in_range(name, tmp_path_factory):
     on, _, _, _, _, _ = runs(name, tmp_path_factory)
