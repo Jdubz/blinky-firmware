@@ -8,9 +8,10 @@ once through the harness at device level. Windows of WIN_S with a HOP_S hop afte
   T1 period   share of rows whose period is within +-4% of the human beat x {1/2, 1, 2, 4}; fails < 0.5
   T2 phase    phase-lock of the human kicks at the tracker phase (max over m = 1, 2, 4 of
               |mean exp(2 pi i m phase)|) minus the same for random times
-  T3 predict  at each phase wrap, the pattern's peaks (local maxima >= 0.5) placed over the coming cycle
-              against the human kicks in it, +-50 ms one-to-one, F; one constant offset per track is
-              searched (+-100 ms) so latency is not counted as failure; fails < 0.5
+  T3 predict  at each of the tracker's cycles (its own reports, tracker_cycles: not the pattern dump's phase
+              wraps), the pattern it holds at the cycle's start, its peaks (local maxima >= 0.5) placed over
+              the coming cycle against the human kicks in it, +-50 ms one-to-one, F; one constant offset per
+              track is searched (+-100 ms) so latency is not counted as failure; fails < 0.5
   T4 detect   precision of the picked onsets against human kicks + snares, and kick recall
 
 and each signal's mean over the window. A signal is scored by AUROC (does a higher value mean success?)
@@ -31,6 +32,7 @@ import os
 import sys
 import tempfile
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -55,6 +57,9 @@ SIGNALS = ROW_SIGNALS + ["presence", "slot_active", "peakiness"]
 
 
 def read_patterns(path: Path) -> list[tuple[float, float, np.ndarray]]:
+    """The harness's --pattern-dump: (row time s, period frames, pattern) at each 60 fps phase wrap. NOT T3's cycles
+    (tracker_cycles): the dump's wraps miss forward phase corrections near half a cycle and add the re-crossing after a
+    backward one (plan 10 item 7). Kept for the L3/L4 checks that compare the dump itself."""
     out = []
     if not path.exists():
         return out
@@ -67,11 +72,92 @@ def read_patterns(path: Path) -> list[tuple[float, float, np.ndarray]]:
     return out
 
 
-def peaks(pat: np.ndarray) -> np.ndarray:
+# --- T3's cycles: the tracker's own reports (plan 4.0, 10 item 7) -------------------------------------------------
+
+
+class TrackerCycle(NamedTuple):
+    """One of the tracker's cycles, as it reported it to RhythmSignals (AudioTracker::signalsCycle, the harness's
+    --signals-trace): a C call (frame, back = phase x period at the report, period frames) and the P call just before
+    it, the pattern the coming cycle is predicted with. The tracker reports a cycle at each accent its beat counter
+    counts: a phase advance across 0 (not the re-crossing after a backward correction, which it skips) and a forward
+    correction across 0. `decisions`: the tempo decisions (D calls) before the report (phase2_study's S1 order)."""
+
+    frame: int
+    back: float
+    period_f: float
+    pattern: np.ndarray
+    decisions: int = 0
+
+    @property
+    def start(self) -> float:
+        """The cycle's start, s on the harness clock: report_start(frame, back)."""
+        return report_start(self.frame, self.back)
+
+    @property
+    def period_s(self) -> float:
+        return self.period_f / FPS_SPECTRAL
+
+
+def report_start(frame: float, back: float) -> float:
+    """Where a reported cycle began, s on the harness clock: `back` frames before the report's frame (the signals'
+    frame clock: frame f ends at sample 256 f, so f / 62.5 s is the harness's time for it). Every T3 cycle start, in
+    every study, is this (test_t3_cycles.py checks the studies' source)."""
+    return (frame - back) / FPS_SPECTRAL
+
+
+def tracker_cycles(sig_path: Path) -> list[TrackerCycle]:
+    """T3's cycles: the tracker's cycle reports in a --signals-trace, in order, each with the pattern it held at the
+    report (the P call immediately before its C call; none, an empty pattern, when the tracker had no pattern yet).
+
+    Why these and not the pattern dump's wraps (plan 10 item 7, #298): the dump writes when the 60 fps rows' output
+    phase falls by more than 0.5, so it misses forward corrections near half a cycle and adds the re-crossing after a
+    backward one. Why the pattern at the report: that is the prediction the tracker makes for the cycle as it starts
+    it (the pattern bias reads it from that frame on until the next analysis, and the chip's fold peakiness is taken
+    from it), and it uses nothing after the start. A later pattern would score a prediction made with hindsight."""
+    out, nd, pat = [], 0, None
+    with open(sig_path) as fh:
+        for line in fh:
+            kind = line[:2]
+            if kind == "C,":
+                v = line.split("|", 1)[0].split(",")
+                out.append(TrackerCycle(int(float(v[1])), float(v[2]), float(v[3]),
+                                        pat if pat is not None else np.zeros(0), nd))
+            elif kind == "D,":
+                nd += 1
+            pat = (np.array([float(x) for x in line.split("|", 1)[0].split(",")[1:]]) if kind == "P," else None)
+    return out
+
+
+def cycle_predictions(cycles: list[TrackerCycle], readings: list[tuple[np.ndarray, int]] | None = None,
+                      min_peak: float = PEAK_MIN) -> list[tuple[float, float, np.ndarray]]:
+    """The one placement of a T3 prediction (every study's T3, T3s and horizons come through here): per tracker cycle
+    (start s, period s, the times it predicts in its own cycle), on the harness clock. By default a cycle predicts its
+    own pattern's peaks (local maxima >= min_peak) at bin / bins of the cycle from its start; `readings` replaces
+    that with another predictor's (predicted bins, bins per cycle) per cycle, at the same cycles (S3's counts, the
+    pattern-sequence table, the cycle choice)."""
+    if any(not isinstance(c, TrackerCycle) for c in cycles):
+        raise TypeError("T3's cycles are the tracker's reports (tracker_cycles), not pattern-dump wraps")
+    if readings is not None and len(readings) != len(cycles):
+        raise ValueError(f"{len(readings)} readings for {len(cycles)} cycles")
+    out = []
+    for i, c in enumerate(cycles):
+        pk, nb = (peaks(c.pattern, min_peak), len(c.pattern)) if readings is None else readings[i]
+        out.append((c.start, c.period_s, place(c.start, c.period_s, pk, nb)))
+    return out
+
+
+def place(start: float, period_s: float, bins, nb: int) -> np.ndarray:
+    """Predicted bins of a cycle as times: bin b of nb sits b / nb of the period after the start (bin 0 = the start,
+    the accent). The one placement every T3 uses (cycle_predictions; the studies that read their own predictors at the
+    tracker's cycles)."""
+    return start + np.asarray(bins, float) / max(1, nb) * period_s
+
+
+def peaks(pat: np.ndarray, min_peak: float = PEAK_MIN) -> np.ndarray:
     if len(pat) < 3:
         return np.zeros(0, int)
     left, right = np.roll(pat, 1), np.roll(pat, -1)
-    return np.flatnonzero((pat >= left) & (pat > right) & (pat >= PEAK_MIN))
+    return np.flatnonzero((pat >= left) & (pat > right) & (pat >= min_peak))
 
 
 def pair_index(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[int, int]]:
@@ -265,9 +351,11 @@ def brier(p_cycles: list[np.ndarray], cycles: list[tuple[float, float]], hits: n
     return {"brier": float(np.concatenate(se).mean()), "base": float(((r - y) ** 2).mean()), "bins": int(len(y))}
 
 
-def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.ndarray, det: np.ndarray,
-                  lag: float, beat_s: float, end: float, search_offset: bool = True) -> tuple[list[dict], float, int]:
-    """Per-window T1-T4 and signal means. Clocks: rows and pattern times are the harness clock (s via t_ms),
+def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarray, snares: np.ndarray,
+                  det: np.ndarray, lag: float, beat_s: float, end: float,
+                  search_offset: bool = True) -> tuple[list[dict], float, int]:
+    """Per-window T1-T4 and signal means. cycles: the tracker's (tracker_cycles), each predicting with the pattern it
+    held at its start. Clocks: rows and cycles are the harness clock (s via t_ms; the cycles' frames / 62.5),
     kicks/snares/det the label clock; harness = label + lag. Returns (windows, T3 offset s, cycles)."""
     t = rows["t_ms"] / 1000.0
     beat_frames = beat_s * FPS_SPECTRAL
@@ -279,18 +367,13 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
     for m in (0.5, 1.0, 2.0, 4.0):
         ok_row |= np.abs(rows["period_f"] / (beat_frames * m) - 1.0) <= TOL
 
-    # T3 per cycle: predicted kicks (harness clock) and the cycle span
-    cycles = []
-    for tw, period_f, pat in pats:
-        i = int(np.clip(np.searchsorted(t, tw), 0, len(t) - 1))
-        period_s = period_f / FPS_SPECTRAL
-        start = tw - float(rows["phase"][i]) * period_s  # the wrap instant
-        pk = peaks(pat)
-        cycles.append((start, period_s, start + pk / max(1, len(pat)) * period_s))
+    # T3 per cycle: predicted kicks (harness clock) and the cycle span, at the tracker's own cycles. (Until 2026-12-05
+    # the pattern dump's wraps, each start rebuilt as wrap row time - row phase x period: plan 10 item 7.)
+    placed = cycle_predictions(cycles)
 
     # Predicted kicks over the whole track, matched one-to-one to the human kicks globally (t3_windows).
-    pred_h = np.sort(np.concatenate([c[2] for c in cycles])) if cycles else np.zeros(0)
-    span = (cycles[0][0] - lag, cycles[-1][0] + cycles[-1][1] - lag) if cycles else (0.0, 0.0)
+    pred_h = np.sort(np.concatenate([c[2] for c in placed])) if placed else np.zeros(0)
+    span = (placed[0][0] - lag, placed[-1][0] + placed[-1][1] - lag) if placed else (0.0, 0.0)
 
     # rows' time on the label clock
     tl = t - lag
@@ -313,16 +396,16 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
     per = rows["periodicity"]
     sig_rows["presence"] = np.where(per > 1e-6, rows["rhythm"] / np.maximum(per, 1e-6), np.nan)
     sig_rows["slot_active"] = (rows["slot"] >= 0).astype(float)
-    pat_t = np.array([c[0] - lag for c in cycles]) if cycles else np.zeros(0)
-    pat_peaky = np.array([1.0 - float(p[2].mean()) if len(p[2]) else np.nan for p in pats])
+    pat_t = np.array([c[0] - lag for c in placed]) if placed else np.zeros(0)
+    pat_peaky = np.array([1.0 - float(c.pattern.mean()) if len(c.pattern) else np.nan for c in cycles])
 
     starts = window_starts(tl, end - lag)
-    t3, offset = t3_windows(pred_h - lag, span, kicks, starts, search_offset=bool(cycles) and search_offset)
+    t3, offset = t3_windows(pred_h - lag, span, kicks, starts, search_offset=bool(placed) and search_offset)
     # The section 6 extensions, beside T3 (which they leave unchanged): T3 at +-30 ms with T3's offset, and the
     # horizons on their common windows (T3_h1 is T3 on those windows).
     t3_30 = t3_tight(pred_h - lag, span, kicks, starts, offset)
-    hz = t3_horizons([(c[0] - lag, c[1], c[2] - lag) for c in cycles], kicks, starts,
-                     search_offset=bool(cycles) and search_offset)
+    hz = t3_horizons([(c[0] - lag, c[1], c[2] - lag) for c in placed], kicks, starts,
+                     search_offset=bool(placed) and search_offset)
 
     # T4 likewise: detections matched to the human hits once over the track; each pair is counted in its hit's
     # window, each unmatched detection or hit in its own (per-window matching made a pair straddling an edge a miss
@@ -368,7 +451,7 @@ def score_windows(rows: np.ndarray, pats: list, kicks: np.ndarray, snares: np.nd
         pm = (pat_t >= w0) & (pat_t < w1)
         rec["peakiness"] = float(np.nanmean(pat_peaky[pm])) if pm.any() else float("nan")
         wins.append(rec)
-    return wins, offset, len(cycles)
+    return wins, offset, len(placed)
 
 
 def detection_lag(det_h: np.ndarray, labels, end: float, known_s: float, what: str) -> HL.LagCheck:
@@ -380,13 +463,13 @@ def detection_lag(det_h: np.ndarray, labels, end: float, known_s: float, what: s
     return HL.known(det_h, sorted(lab.kicks + lab.snares), end - WARMUP_S, known_s, what)
 
 
-def score_track(rows: np.ndarray, pats: list, det_h: np.ndarray, labels, beat_s: float, end: float, lag: float,
-                search_offset: bool = True) -> tuple[list[dict], float, int]:
+def score_track(rows: np.ndarray, cycles: list[TrackerCycle], det_h: np.ndarray, labels, beat_s: float, end: float,
+                lag: float, search_offset: bool = True) -> tuple[list[dict], float, int]:
     """One track on one clock: the detections (det_h - lag), the rows and the cycles (score_windows) all moved onto
     the label clock by the known lag. Returns (windows, T3 offset s, cycles)."""
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
-    return score_windows(rows, pats, kicks, snares, det_h - lag, lag, beat_s, end, search_offset)
+    return score_windows(rows, cycles, kicks, snares, det_h - lag, lag, beat_s, end, search_offset)
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
@@ -394,15 +477,16 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
-    pd = tmpd / f"{stem}_patterns.csv"
-    rows = run_harness(exe, pcm, tmpd / f"{stem}.csv", fps, 0.25, 1, [f"--pattern-dump={pd}"])
-    pats = read_patterns(pd)
+    st = tmpd / f"{stem}_sig.csv"
+    rows = run_harness(exe, pcm, tmpd / f"{stem}.csv", fps, 0.25, 1, [f"--signals-trace={st}"])
+    cycles = tracker_cycles(st)
+    st.unlink()
     t = rows["t_ms"] / 1000.0
     end = float(t[-1])
     det, _ = edges(rows)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     chk = detection_lag(det, labels, end, HL.ONSET_S, f"{stem} onsets")
-    wins, offset, ncycles = score_track(rows, pats, det, labels, g["beat_s"], end, chk.lag_s)
+    wins, offset, ncycles = score_track(rows, cycles, det, labels, g["beat_s"], end, chk.lag_s)
 
     def mean(k):
         v = np.array([w[k] for w in wins], float)

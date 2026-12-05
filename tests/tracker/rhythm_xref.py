@@ -38,7 +38,7 @@ import phase2_study as P
 import repetition as REP
 import rhythm_ref as RR
 import rhythm_signals_ref as M
-from confidence_study import read_patterns
+from confidence_study import read_patterns, tracker_cycles
 
 FPS = 62.5
 KICK_DELTA = 0.02                  # RhythmSignals::KICK_DELTA (phase2_study.DEFAULT_DELTA_K, the LOTO fit)
@@ -61,9 +61,10 @@ class Run:
     trace: list                    # rhythm_signals_ref.parse_trace
     frames: np.ndarray             # --frame-features
     acf: np.ndarray                # --acf-trace
-    pats: list                     # --pattern-dump (t s, period frames, pattern)
+    pats: list                     # --pattern-dump (t s, period frames, pattern): the dump's wraps, for its L3 check
     rows_path: Path
     files: dict = field(default_factory=dict)
+    cycles: list = field(default_factory=list)   # confidence_study.tracker_cycles: the tracker's cycles (T3's)
 
     @property
     def f_rows(self) -> list[tuple[int, list, tuple]]:
@@ -85,7 +86,8 @@ def load(files: dict[str, Path]) -> Run:
     return Run(trace=M.parse_trace(files["sig"]),
                frames=np.genfromtxt(files["frames"], delimiter=",", names=True),
                acf=np.atleast_1d(np.genfromtxt(files["acf"], delimiter=",", names=True)),
-               pats=read_patterns(files["pat"]), rows_path=files["rows"], files=dict(files))
+               pats=read_patterns(files["pat"]), rows_path=files["rows"], files=dict(files),
+               cycles=tracker_cycles(files["sig"]))
 
 
 # --- events ----------------------------------------------------------------------------------------------
@@ -654,7 +656,7 @@ def study_vs_chip(run: Run, sig: dict | None = None) -> dict:
     lock the chip holds."""
     if sig is None:
         rows = np.genfromtxt(run.rows_path, delimiter=",", names=True)
-        sig = P.run_signals(rows, run.pats, run.frames, run.acf, reports_of(run))
+        sig = P.run_signals(rows, run.cycles, run.frames, run.acf, reports_of(run))
     return compare_decisions(chip_decisions(run), study_decisions(sig))
 
 
@@ -870,7 +872,8 @@ class _patch:
 def _dead_high_band(run: Run) -> Run:
     """The chip before 2026-12-03: the high-band picker never fired (its traced count stays 0)."""
     tr = [(k, ins, o[:O_HIGHS] + (0,)) for k, ins, o in run.trace]
-    return Run(trace=tr, frames=run.frames, acf=run.acf, pats=run.pats, rows_path=run.rows_path, files=run.files)
+    return Run(trace=tr, frames=run.frames, acf=run.acf, pats=run.pats, rows_path=run.rows_path, files=run.files,
+               cycles=run.cycles)
 
 
 def _even_lag_votes(run: Run) -> Run:
@@ -878,7 +881,8 @@ def _even_lag_votes(run: Run) -> Run:
     becomes the even one below it."""
     tr = [(k, (ins[:2] + [x - (int(x) % 2) for x in ins[2:5]] + ins[5:]) if k == "D" else ins, o)
           for k, ins, o in run.trace]
-    return Run(trace=tr, frames=run.frames, acf=run.acf, pats=run.pats, rows_path=run.rows_path, files=run.files)
+    return Run(trace=tr, frames=run.frames, acf=run.acf, pats=run.pats, rows_path=run.rows_path, files=run.files,
+               cycles=run.cycles)
 
 
 def _no_snap(hits, p):

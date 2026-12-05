@@ -77,7 +77,7 @@ def wraps_from_dump(dumps: list[PX.Dump]) -> list[Wrap]:
     for d in dumps:
         if not d.active or len(d.p1) == 0 or abs(d.period / d.cycle - 1.0) > PERIOD_TOL:
             continue
-        out.append(Wrap(start=(d.frame - d.back) / FPS, period=d.period / FPS, nb=d.nb, choice=d.choice, p1=d.p1,
+        out.append(Wrap(start=C.report_start(d.frame, d.back), period=d.period / FPS, nb=d.nb, choice=d.choice, p1=d.p1,
                         ph=dict(d.ph)))
     return out
 
@@ -94,15 +94,13 @@ def pattern_for(w: Wrap, predictor: str, h: int) -> np.ndarray:
 
 def predicted_times(wraps: list[Wrap], predictor: str, h: int) -> tuple[np.ndarray, tuple[float, float]]:
     """Every wrap's predicted kicks for the cycle h ahead, extrapolated from the wrap by its own period (no later
-    wrap is read: confidence_study.horizon_predictions' rule), and the span they cover."""
-    if not wraps:
-        return np.zeros(0), (0.0, 0.0)
-    ts = []
+    wrap is read), and the span they cover: T3's own placement and horizons (confidence_study.place and
+    horizon_predictions) at the tracker's cycles (each wrap is a cycle call: its start is report_start's)."""
+    cyc = []
     for w in wraps:
         p = pattern_for(w, predictor, h)
-        ts.append(w.start + (h - 1) * w.period + peaks(p, PEAK_MIN) / len(p) * w.period)
-    return np.sort(np.concatenate(ts)), (wraps[0].start + (h - 1) * wraps[0].period,
-                                         wraps[-1].start + h * wraps[-1].period)
+        cyc.append((w.start, w.period, C.place(w.start, w.period, peaks(p, PEAK_MIN), len(p))))
+    return C.horizon_predictions(cyc, h)
 
 
 def t3_table(wraps: list[Wrap], hits: np.ndarray, starts: list[float], lag: float) -> dict:
@@ -155,7 +153,7 @@ def snare_wraps(run: X.Run, snare_frames: list[int]) -> list[Wrap]:
             p = rp.table.predict(h) if rp.table is not None else None
             if p is not None:
                 ph[h] = p
-        out.append(Wrap(start=(frame - back) / FPS, period=period / FPS, nb=rp.rep.nb,
+        out.append(Wrap(start=C.report_start(frame, back), period=period / FPS, nb=rp.rep.nb,
                         choice=rp.table.choice if rp.table is not None else 1, p1=rp.rep.p(), ph=ph))
     return out
 

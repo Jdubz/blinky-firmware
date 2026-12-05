@@ -181,7 +181,7 @@ def harness(name, tmp_path_factory):
         pcm, truth = S.scenario(name)
         p = tmp / "in.pcm"
         pcm.tofile(p)
-        rows, _, frames, _ = P2.harness_outputs(EXE, p, tmp, "run")
+        rows, frames, _ = P2.harness_outputs(EXE, p, tmp, "run")
         ek = P2.kick_events(frames, P2.DEFAULT_DELTA_K)
         end = float(rows["t_ms"][-1] / 1000.0)
         lag = HL.searched(ek, truth.kicks, end, name)   # synthetic: exact truth, the detector's own lag

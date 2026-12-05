@@ -18,13 +18,19 @@ pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 
 
 def run(tmp: Path, pcm: np.ndarray, tag: str, extra=()):
+    """(rows, the tracker's cycles (T3's: confidence_study.tracker_cycles), the frame dump, the rows' bytes). The
+    pattern dump is written too, for the clock check (dump_of)."""
     p = tmp / "in.pcm"
     pcm.tofile(p)
-    out, pd, ff = tmp / f"{tag}.csv", tmp / f"{tag}_pat.csv", tmp / f"{tag}_frames.csv"
+    out, pd, ff, st = tmp / f"{tag}.csv", tmp / f"{tag}_pat.csv", tmp / f"{tag}_frames.csv", tmp / f"{tag}_sig.csv"
     subprocess.run([EXE, str(p), str(out), "60", "0.25", "1", f"--pattern-dump={pd}", f"--frame-features={ff}",
-                    *extra], check=True)
-    return (np.genfromtxt(out, delimiter=",", names=True), C.read_patterns(pd),
+                    f"--signals-trace={st}", *extra], check=True)
+    return (np.genfromtxt(out, delimiter=",", names=True), C.tracker_cycles(st),
             np.genfromtxt(ff, delimiter=",", names=True), out.read_bytes())
+
+
+def dump_of(tmp: Path, tag: str) -> list:
+    return C.read_patterns(tmp / f"{tag}_pat.csv")
 
 
 def lag_of(det, kicks):
@@ -33,12 +39,12 @@ def lag_of(det, kicks):
     return float(np.median(near)) if near else 0.0
 
 
-def scored(rows, pats, truth, extra_lag=None):
+def scored(rows, cycles, truth, extra_lag=None):
     det, _ = C.edges(rows)
     k = np.asarray(truth.kicks)
     lag = lag_of(det, k) if extra_lag is None else extra_lag
     end = float(rows["t_ms"][-1] / 1000.0)
-    return C.score_windows(rows, pats, k, np.asarray(truth.snares), det - lag, lag, truth.beat_s, end), lag
+    return C.score_windows(rows, cycles, k, np.asarray(truth.snares), det - lag, lag, truth.beat_s, end), lag
 
 
 @pytest.fixture(scope="module")
@@ -66,8 +72,8 @@ def test_oracle_hook_passthrough_is_byte_identical(a1):
 
 def test_a1_baseline_tracker_is_right(a1):
     """A steady four-on-the-floor at 128 BPM: the plan's baseline that must be right."""
-    _, _, truth, (rows, pats, _, _) = a1
-    (wins, _, _), _ = scored(rows, pats, truth)
+    _, _, truth, (rows, cycles, _, _) = a1
+    (wins, _, _), _ = scored(rows, cycles, truth)
     assert np.nanmean([w["T1"] for w in wins]) >= 0.9
     assert np.nanmean([w["T3"] for w in wins]) >= 0.7
 
@@ -160,8 +166,8 @@ def test_oracle_shift_moves_the_T3_offset(a1):
 
 def test_offset_decomposition_on_a1(a1):
     """D3's arithmetic: T3 offset (output phase) ~= kick->bass-flux delay - detection lag, within a frame."""
-    _, _, truth, (rows, pats, frames, _) = a1
-    (_, off, _), lag = scored(rows, pats, truth)
+    _, _, truth, (rows, cycles, frames, _) = a1
+    (_, off, _), lag = scored(rows, cycles, truth)
     delay = D.bassflux_delay(frames, np.asarray(truth.kicks))  # audio clock, shared by harness and truth
     assert off == pytest.approx(delay - lag, abs=0.016), f"offset {off:.4f} delay {delay:.4f} lag {lag:.4f}"
 
@@ -241,33 +247,39 @@ def test_plp_phase_is_the_internal_phase(a1):
     assert d.max() > 1e-3, d.max()
 
 
-def test_offset_from_the_internal_phase_follows_the_extrapolation(a1):
-    """Plan 4.3 L2 on A1: T3's offset from the internal phase is the output phase's plus the median extrapolation at
-    the cycle starts (the predictions from the earlier phase sit that much later), within the offset search's 4 ms
-    step."""
-    _, _, truth, (rows, pats, _, _) = a1
-    (_, off_out, _), lag = scored(rows, pats, truth)
-    internal = rows.copy()
-    internal["phase"] = rows["plp_phase"]
-    (_, off_int, _), _ = scored(internal, pats, truth, extra_lag=lag)
+def test_tracker_cycles_are_on_the_rows_clock(a1):
+    """Plan 4.3 / 10 item 7 L2 on A1: T3's cycles (the tracker's reports, frame clock: (frame - back) / 62.5) are on
+    the rows' clock. Where the pattern dump's wrap and a report are the same cycle, the start rebuilt from the output
+    phase (row time - phase x period: extrapolated along the samples heard, to the millisecond) is the report's within
+    2 ms, and from the internal phase (as of the last frame) later by the extrapolation. So the known lag (harness_lag,
+    calibrated on the rows' detections) applies to the cycles unchanged. On steady A1 nearly every wrap is a report.
+    (Until 2026-12-06 this compared T3's offsets from the two phases, when T3 read the dump.)"""
+    tmp, _, _, (rows, cycles, _, _) = a1
+    pats = dump_of(tmp, "base")
     t = rows["t_ms"] / 1000.0
     idx = np.clip(np.searchsorted(t, [tw for tw, _, _ in pats]), 0, len(t) - 1)
-    ext = np.mod(rows["phase"][idx] - rows["plp_phase"][idx] + 0.5, 1.0) - 0.5
-    expect = float(np.median(ext * rows["period_f"][idx] / 62.5))
-    assert off_int - off_out == pytest.approx(expect, abs=0.004), (off_out, off_int, expect)
+    per_s = np.array([pf for _, pf, _ in pats]) / 62.5
+    out_start = t[idx] - rows["phase"][idx] * per_s
+    int_start = t[idx] - rows["plp_phase"][idx] * per_s
+    rep_start = np.array([c.start for c in cycles])
+    near = np.array([rep_start[np.argmin(np.abs(rep_start - s))] for s in out_start])
+    same = np.abs(near - out_start) < 0.010
+    assert same.mean() >= 0.95, same.mean()
+    d_out = (out_start - near)[same]
+    assert np.median(np.abs(d_out)) <= 0.002 and np.percentile(np.abs(d_out), 95) <= 0.004, (
+        np.median(d_out), np.percentile(np.abs(d_out), 95), np.abs(d_out).max())
+    ext = (np.mod(rows["phase"][idx] - rows["plp_phase"][idx] + 0.5, 1.0) - 0.5) * per_s
+    assert np.median((int_start - near)[same] - ext[same]) == pytest.approx(0.0, abs=0.002)
 
 
-@pytest.mark.parametrize("phase_col", ["phase", "plp_phase"])
-def test_a7_offset_moves_by_the_displacement(tmp_path_factory, phase_col):
-    """Plan 4.3 L2 on A7: kicks move 40 ms late for 16 bars. Against the undisplaced grid, T3's offset (from either
-    phase) moves by 40 ms once the tracker has followed them (the last 18 s of the displaced section; it hunts for
-    several seconds first, phase 2 section 9); against the kicks themselves it stays put."""
+def test_a7_offset_moves_by_the_displacement(tmp_path_factory):
+    """Plan 4.3 L2 on A7: kicks move 40 ms late for 16 bars. Against the undisplaced grid, T3's offset moves by 40 ms
+    once the tracker has followed them (the last 18 s of the displaced section; it hunts for several seconds first,
+    phase 2 section 9); against the kicks themselves it stays put. (Until 2026-12-06 this ran with the output and the
+    internal phase in turn; T3's cycles no longer read the rows' phase.)"""
     tmp = tmp_path_factory.mktemp("a7")
     pcm, truth = S.scenario("A7")
-    rows, pats, _, _ = run(tmp, pcm, "a7")
-    if phase_col == "plp_phase":
-        rows = rows.copy()
-        rows["phase"] = rows["plp_phase"]
+    rows, cycles, _, _ = run(tmp, pcm, "a7")
     k = np.asarray(truth.kicks)
     t0, t1 = truth.sections
     grid = np.where((k >= t0) & (k < t1), k - 0.040, k)
@@ -276,7 +288,7 @@ def test_a7_offset_moves_by_the_displacement(tmp_path_factory, phase_col):
     end = float(rows["t_ms"][-1] / 1000.0)
 
     def offset(lo, hi, ref):
-        sub = [p for p in pats if lo <= p[0] < hi]
+        sub = [c for c in cycles if lo <= c.start < hi]
         return C.score_windows(rows, sub, ref, np.zeros(0), det - lag, lag, truth.beat_s, end)[1]
 
     before_g, during_g = offset(12.0, t0 - 1.0, grid), offset(t1 - 18.0, t1, grid)

@@ -2,11 +2,11 @@
 """Plan phase 4a, offline: trust Q for the LED beat-effect gate, on the owner's complete reviews
 (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.11).
 
-Per reviewed track: the harness at device level (pattern dump plus the firmware's RhythmSignals columns), the phase 1
+Per reviewed track: the harness at device level (the tracker's cycle reports and RhythmSignals columns), the phase 1
 windows (confidence_study.score_windows). Then, leaving one track out at a time, monotone maps (trust.pav_fit) from
 each voting signal to P(T3 >= 0.5), fitted on the other tracks' windows, applied to the held-out track:
 
-  peak_wrap  fold peakiness of the pattern at each cycle start (pattern dump), earned a T3 vote (section 9)
+  peak_wrap  fold peakiness of the pattern at each cycle start (the tracker's reports; the dump's wraps before 12-06)
   peak_fw    the firmware's fold peakiness (RhythmSignals, at each PLP analysis)
   rep        the firmware's S3 repPred
   Q_min, Q_prod, Q_min_fw  their combinations (min: a failure flag pulls Q down; product)
@@ -53,9 +53,10 @@ def track_windows(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> l
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
-    pd = tmpd / f"{stem}_pat.csv"
-    rows = run_harness(exe, pcm, tmpd / f"{stem}.csv", fps, 0.25, 1, [f"--pattern-dump={pd}"])
-    pats = C.read_patterns(pd)
+    st = tmpd / f"{stem}_sig.csv"
+    rows = run_harness(exe, pcm, tmpd / f"{stem}.csv", fps, 0.25, 1, [f"--signals-trace={st}"])
+    cycles = C.tracker_cycles(st)
+    st.unlink()
     t = rows["t_ms"] / 1000.0
     end = float(t[-1])
     det, _ = C.edges(rows)
@@ -64,7 +65,7 @@ def track_windows(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> l
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-    wins, _, _ = C.score_windows(rows, pats, kicks, snares, det - lag, lag, g["beat_s"], end)
+    wins, _, _ = C.score_windows(rows, cycles, kicks, snares, det - lag, lag, g["beat_s"], end)
     for w in wins:
         w["track"] = stem
     LAG_CHECKS.append(chk)
