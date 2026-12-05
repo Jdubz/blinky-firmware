@@ -16,6 +16,10 @@
 //   frame,back,period,s3_active,nb,s3_cycle,choice,stored,last|S3's 1x p (nb values)|the table's p at horizons
 //   1, 2 and 4 cycles ahead (nb values each, or empty when it has no prediction), separated by '|'.
 // --no-pattern-sequence=1: the table off (L4: everything else byte-identical).
+// --cc-dump=PATH: at each RhythmSignals cycle call (plan 4.24, the cycle choice), after it:
+//   frame,back,period,s3_active,nb,s3_cycle,chosen,challenger,lead,M0,D0|S3's alpha (nb Q8 ints);S3's beta
+//   then for each candidate slot '|' on,mult,bins,ptr,M,D;alpha (bins Q8 ints);beta
+// --no-cycle-choice=1: the cycle choice off (L4: everything else byte-identical).
 // --rhythm-oracle=PATH: one pulse time (s, audio clock) per line; the rhythm sources named by
 //   --rhythm-oracle-sources (default "0"; "012" = all three) read 1.0 in the frame whose end is nearest each
 //   pulse (frame = round(t * 62.5), diagnostics_study.oracle_frames) and 0.5 in the next, 0 elsewhere,
@@ -105,7 +109,9 @@ int usage() {
         "  --rhythm-oracle=PATH [--rhythm-oracle-sources=012] [--rhythm-oracle-dump=PATH]  D1 oracle input\n"
         "  --acf-snapshots=PATH  each valid decision's source-0 snapshot, period and accent (plan 4g)\n"
         "  --ps-dump=PATH  each cycle's 1x and pattern-sequence predictions (plan 4.18)\n"
-        "  --no-pattern-sequence=1  the pattern-sequence table off (plan 4.18, L4)\n");
+        "  --no-pattern-sequence=1  the pattern-sequence table off (plan 4.18, L4)\n"
+        "  --cc-dump=PATH  each cycle's cycle-choice state (plan 4.24)\n"
+        "  --no-cycle-choice=1  the cycle choice off (plan 4.24, L4)\n");
     return 2;
 }
 
@@ -323,10 +329,40 @@ static double g_beatGateTrust = -1.0;   // --beat-gate-trust=1: beat effects gat
 static const char* g_signalsTrace = nullptr;  // --signals-trace=PATH: every RhythmSignals call (plan L3)
 static const char* g_psDump = nullptr;        // --ps-dump=PATH: each cycle's 1x and table predictions (plan 4.18)
 static double g_noPatternSequence = -1.0;     // --no-pattern-sequence=1: the table off (plan 4.18, L4)
+static const char* g_ccDump = nullptr;        // --cc-dump=PATH: each cycle's cycle-choice state (plan 4.24)
+static double g_noCycleChoice = -1.0;         // --no-cycle-choice=1: the cycle choice off (plan 4.24, L4)
 
 namespace SignalsTrace {
 FILE* out = nullptr;
 FILE* psOut = nullptr;
+FILE* ccOut = nullptr;
+// The cycle choice's whole state after a cycle call (plan 4.24): exact Q8 counts, so the reference reads the same
+// bins (L3), and the study places every candidate's prediction from them (L5).
+void printCounts(FILE* f, const uint16_t* a, const uint16_t* b, int n) {
+    for (int i = 0; i < n; i++) std::fprintf(f, i ? ",%u" : "%u", static_cast<unsigned>(a[i]));
+    std::fputc(';', f);
+    for (int i = 0; i < n; i++) std::fprintf(f, i ? ",%u" : "%u", static_cast<unsigned>(b[i]));
+}
+void ccState(FILE* f, const CycleChoice& cc) {
+    for (int c = 0; c < CycleChoice::NC; c++) {
+        std::fprintf(f, "|%d,%d,%d,%d,%.9g,%.9g;", cc.on(c) ? 1 : 0, CycleChoice::mult(c), cc.bins(c), cc.pointer(c),
+                     cc.sumM(c + 1), cc.sumD(c + 1));
+        uint16_t a[CycleChoice::POOL], b[CycleChoice::POOL];
+        for (int i = 0; i < cc.bins(c); i++) { a[i] = cc.alphaAt(c, i); b[i] = cc.betaAt(c, i); }
+        printCounts(f, a, b, cc.bins(c));
+    }
+}
+void ccDump(const float* in, const RhythmSignals& r) {
+    const CycleChoice& cc = r.cycleChoice();
+    const int nb = r.s3Active() ? r.s3Bins() : 0;
+    std::fprintf(ccOut, "%.9g,%.9g,%.9g,%d,%d,%.9g,%d,%d,%.9g,%.9g,%.9g|", in[0], in[1], in[2], r.s3Active() ? 1 : 0, nb,
+                 r.s3Cycle(), cc.chosen(), cc.challenger(), cc.lead(), cc.sumM(0), cc.sumD(0));
+    uint16_t a[RhythmSignals::MAX_BINS], b[RhythmSignals::MAX_BINS];
+    for (int i = 0; i < nb; i++) { a[i] = r.s3Alpha(i); b[i] = r.s3Beta(i); }
+    printCounts(ccOut, a, b, nb);
+    ccState(ccOut, cc);
+    std::fputc('\n', ccOut);
+}
 // After a cycle call: S3's state, the choice, and every prediction the coming cycle could be scored with.
 void psDump(const float* in, const RhythmSignals& r) {
     const PatternSequence& ps = r.patternSequence();
@@ -346,6 +382,7 @@ void psDump(const float* in, const RhythmSignals& r) {
 }
 void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     if (psOut && kind == 'C') psDump(in, r);
+    if (ccOut && kind == 'C') ccDump(in, r);
     if (!out) return;
     std::fprintf(out, "%c", kind);
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
@@ -358,8 +395,11 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
                  static_cast<unsigned>(r.highEvents()));
     // The pattern-sequence table (plan 4.18), after the 12 fields above (the mirror reads those 12): its repPred,
     // the choice, the patterns stored and the last cycle's pattern (-1: no chain).
-    std::fprintf(out, ",%.9g,%u,%d,%d\n", v(r.hasPsPred(), r.psPred()), static_cast<unsigned>(r.psChoice()),
+    std::fprintf(out, ",%.9g,%u,%d,%d", v(r.hasPsPred(), r.psPred()), static_cast<unsigned>(r.psChoice()),
                  r.psStored(), r.patternSequence().last());
+    // The cycle choice (plan 4.24), after the table's 4: the chosen cycle in S3 cycles, its F and the 1x's F.
+    std::fprintf(out, ",%.9g,%.9g,%.9g\n", static_cast<double>(r.ccMult()), v(r.hasCcF(), r.ccF()),
+                 v(r.hasCc1(), r.cc1()));
 }
 }  // namespace SignalsTrace
 static double g_onsetMaxFrames = -1.0;
@@ -427,8 +467,84 @@ static int psDriver() {
     return 0;
 }
 
+// --cc-driver (alone): drive blinky-things/audio/CycleChoice.h directly, one command per stdin line (plan 4.24, L3
+// against tests/tracker/cycle_choice_ref.py on any sequence). Every command but P answers with the state line:
+// "chosen,challenger,lead,M0,D0" then CycleChoice's candidates as --cc-dump writes them.
+//   X                                  reset
+//   F nb0                              form
+//   A bins                             advance
+//   K nb bins                          skip: a cycle not learned, S3's cycle nb bins (dormancy, then advance)
+//   N                                  novelty
+//   C nb periodF novel next hits a1 b1 a learned cycle (next: bins to the next cycle's start; hits: one '0'/'1' per bin;
+//                                      a1, b1: S3's Q8 counts, ','-separated)
+//   P c from nb                        candidate c's predicted bits over nb bins from bar bin `from` (no state line)
+static int ccDriver() {
+    static CycleChoice cc;
+    cc.reset();
+    static char line[8192];
+    bool hits[CycleChoice::MAX_SEG];
+    uint16_t a1[CycleChoice::MAX_SEG], b1[CycleChoice::MAX_SEG];
+    auto readInts = [](const char* p, uint16_t* out, int n) {
+        for (int i = 0; i < n; i++) {
+            char* end = nullptr;
+            const unsigned long v = std::strtoul(p, &end, 10);
+            if (end == p || v > 65535) return false;
+            out[i] = static_cast<uint16_t>(v);
+            p = end;
+            if (i + 1 < n) {
+                if (*p != ',') return false;
+                p++;
+            }
+        }
+        return true;
+    };
+    auto state = [&]() {
+        std::printf("%d,%d,%.9g,%.9g,%.9g", cc.chosen(), cc.challenger(), cc.lead(), cc.sumM(0), cc.sumD(0));
+        SignalsTrace::ccState(stdout, cc);
+        std::putchar('\n');
+    };
+    while (std::fgets(line, sizeof line, stdin)) {
+        int nb = 0, bins = 0, novel = 0, c = 0, from = 0, next = 0;
+        float period = 0.0f;
+        if (line[0] == 'X') {
+            cc.reset();
+        } else if (line[0] == 'F' && std::sscanf(line + 1, "%d", &nb) == 1) {
+            cc.form(nb);
+        } else if (line[0] == 'A' && std::sscanf(line + 1, "%d", &bins) == 1) {
+            cc.advance(bins);
+        } else if (line[0] == 'K' && std::sscanf(line + 1, "%d %d", &nb, &bins) == 2) {
+            cc.skip(nb, bins);
+        } else if (line[0] == 'N') {
+            cc.novelty();
+        } else if (line[0] == 'C') {
+            char bits[256], as[4096], bs[4096];
+            if (std::sscanf(line + 1, "%d %f %d %d %255s %4095s %4095s", &nb, &period, &novel, &next, bits, as, bs) != 7 ||
+                nb <= 0 || nb > CycleChoice::MAX_SEG || static_cast<int>(std::strlen(bits)) != nb ||
+                !readInts(as, a1, nb) || !readInts(bs, b1, nb)) {
+                std::fprintf(stderr, "cc-driver: bad command: %s", line);
+                return 2;
+            }
+            for (int i = 0; i < nb; i++) hits[i] = bits[i] == '1';
+            cc.cycle(hits, nb, a1, b1, period, novel != 0, next);
+        } else if (line[0] == 'P' && std::sscanf(line + 1, "%d %d %d", &c, &from, &nb) == 3 && c >= 0 &&
+                   c < CycleChoice::NC && cc.on(c) && nb > 0 && nb <= CycleChoice::MAX_SEG) {
+            bool pred[CycleChoice::MAX_SEG];
+            cc.predictSegment(c, from, nb, pred);
+            for (int i = 0; i < nb; i++) std::putchar(pred[i] ? '1' : '0');
+            std::putchar('\n');
+            continue;
+        } else {
+            std::fprintf(stderr, "cc-driver: bad command: %s", line);
+            return 2;
+        }
+        state();
+    }
+    return 0;
+}
+
 int main(int rawArgc, char** rawArgv) {
     if (rawArgc == 2 && std::strcmp(rawArgv[1], "--ps-driver") == 0) return psDriver();
+    if (rawArgc == 2 && std::strcmp(rawArgv[1], "--cc-driver") == 0) return ccDriver();
     // Split --name=value options from the positional arguments.
     std::vector<char*> pos;
     for (int i = 0; i < rawArgc; i++) {
@@ -460,6 +576,10 @@ int main(int rawArgc, char** rawArgv) {
                 g_psDump = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--cc-dump=", 10) == 0) {
+                g_ccDump = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--pattern-dump=", 15) == 0) {
                 g_patternDump = eq + 1;
                 continue;
@@ -484,6 +604,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--plp-fold-integer=", 19) == 0) g_plpFoldInteger = v;
             else if (std::strncmp(a, "--no-rhythm-signals=", 20) == 0) g_noRhythmSignals = v;
             else if (std::strncmp(a, "--no-pattern-sequence=", 22) == 0) g_noPatternSequence = v;
+            else if (std::strncmp(a, "--no-cycle-choice=", 18) == 0) g_noCycleChoice = v;
             else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
             else if (std::strncmp(a, "--onset-min-gap=", 16) == 0) g_onsetMinGap = v;
@@ -522,7 +643,7 @@ int main(int rawArgc, char** rawArgv) {
                       "plp_conf,plp_value,act,periodicity,acf_peak,reliability,nn_agree,"
                       "source,slot,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
-                      "ps_pred,ps_choice\n");
+                      "ps_pred,ps_choice,cc_mult,cc_f,cc_f1\n");
 
     HostTime time;
     HostPdm pdm;
@@ -549,6 +670,7 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noRhythmSignals > 0) tracker.rhythmSignalsEnabled = false;
     if (g_beatGateTrust > 0) tracker.beatGateTrust = true;
     if (g_noPatternSequence > 0) tracker.setPatternSequenceForTest(false);
+    if (g_noCycleChoice > 0) tracker.setCycleChoiceForTest(false);
     if (g_signalsTrace) {
         SignalsTrace::out = std::fopen(g_signalsTrace, "w");
         if (!SignalsTrace::out) {
@@ -563,7 +685,14 @@ int main(int rawArgc, char** rawArgv) {
             return 2;
         }
     }
-    if (g_signalsTrace || g_psDump) tracker.setSignalsTraceHook(SignalsTrace::hook, nullptr);
+    if (g_ccDump) {
+        SignalsTrace::ccOut = std::fopen(g_ccDump, "w");
+        if (!SignalsTrace::ccOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_ccDump);
+            return 2;
+        }
+    }
+    if (g_signalsTrace || g_psDump || g_ccDump) tracker.setSignalsTraceHook(SignalsTrace::hook, nullptr);
     if (g_onsetMaxFrames >= 0) tracker.onsetMaxFrames = static_cast<uint8_t>(g_onsetMaxFrames);
     if (g_onsetMinGap >= 0) tracker.onsetMinGapFrames = static_cast<uint8_t>(g_onsetMinGap);
     if (g_fluxAvgFrames >= 0) tracker.fluxAverageFrames = static_cast<uint8_t>(g_fluxAvgFrames);
@@ -687,7 +816,7 @@ int main(int rawArgc, char** rawArgv) {
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%u\n",
+                          "%.4f,%u,%.4f,%.4f,%.4f\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -704,7 +833,8 @@ int main(int rawArgc, char** rawArgv) {
                      rsv(rs.hasAgree(), rs.agree()), rsv(rs.hasAgreeLock(), rs.agreeLock()),
                      rsv(rs.hasRepPred(), rs.repPred()), rsv(rs.hasRepN(), rs.repN()),
                      rsv(rs.hasPeakiness(), rs.peakiness()), c.beatTrust, c.beatGate,
-                     rsv(rs.hasPsPred(), rs.psPred()), static_cast<unsigned>(rs.psChoice()));
+                     rsv(rs.hasPsPred(), rs.psPred()), static_cast<unsigned>(rs.psChoice()),
+                     static_cast<double>(rs.ccMult()), rsv(rs.hasCcF(), rs.ccF()), rsv(rs.hasCc1(), rs.cc1()));
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();
@@ -720,6 +850,7 @@ int main(int rawArgc, char** rawArgv) {
     if (patternOut) std::fclose(patternOut);
     if (SignalsTrace::out) std::fclose(SignalsTrace::out);
     if (SignalsTrace::psOut) std::fclose(SignalsTrace::psOut);
+    if (SignalsTrace::ccOut) std::fclose(SignalsTrace::ccOut);
     if (FrameDump::out) std::fclose(FrameDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);

@@ -192,6 +192,7 @@ public:
     void setSignalsTraceHook(SignalsTraceHook hook, void* ctx) { signalsTraceHook_ = hook; signalsTraceCtx_ = ctx; }
     // Test switch (plan 4.18, L4): the pattern-sequence table off; every other output must stay byte-identical.
     void setPatternSequenceForTest(bool on) { rhythmSignals_.setPatternSequence(on); }
+    void setCycleChoiceForTest(bool on) { rhythmSignals_.setCycleChoice(on); }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
 #endif

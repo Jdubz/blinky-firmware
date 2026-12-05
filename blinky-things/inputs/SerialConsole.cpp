@@ -2100,6 +2100,16 @@ void SerialConsole::streamTick() {
                     line.print(static_cast<int>(rs.psChoice()));
                     line.print(F(",\"psk\":"));
                     line.print(rs.psStored());
+                    // The cycle choice (plan 4.24): the chosen cycle in S3 cycles ("ccm", 1 = S3's own), the chosen
+                    // predictor's realised F ("ccf") and S3's 1x's ("cc1"), each null until measured.
+                    line.print(F(",\"ccm\":"));
+                    line.printFloat(rs.ccMult(), 3);
+                    line.print(F(",\"ccf\":"));
+                    if (!rs.hasCcF()) line.print(F("null"));
+                    else line.printFloat(rs.ccF(), 3);
+                    line.print(F(",\"cc1\":"));
+                    if (!rs.hasCc1()) line.print(F("null"));
+                    else line.printFloat(rs.cc1(), 3);
                 }
                 line.print(F(",\"sl\":{\"id\":"));
                 line.print(audioCtrl_->getActiveSlotId());

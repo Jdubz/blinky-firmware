@@ -6,8 +6,9 @@
 //               SuperFlux onsets ("music present", plan 4.4)
 //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
 //               period in force and with the lock (4.6)
-//   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7), and the
-//               pattern-sequence table over S3's cycles (4.18 form (b), PatternSequence.h)
+//   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7), the
+//               pattern-sequence table over S3's cycles (4.18 form (b), PatternSequence.h) and the cycle choice
+//               (4.24, CycleChoice.h: bar-length predictions beside S3's, scored by their realised F)
 //   onPattern   every PLP analysis: fold peakiness (4.10)
 //
 // The Python mirror (tests/tracker/rhythm_signals_ref.py) replays the same calls and must give the same outputs
@@ -21,6 +22,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "CycleChoice.h"
 #include "PatternSequence.h"
 
 class RhythmSignals {
@@ -70,6 +72,8 @@ public:
     static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
     static_assert(PatternSequence::MAX_BINS == MAX_BINS && PatternSequence::CEIL_Q8 == COUNT_CEIL_Q8,
                   "the pattern-sequence table follows S3's bins and ceiling");
+    static_assert(CycleChoice::MAX_SEG == MAX_BINS && CycleChoice::CEIL_Q8 == COUNT_CEIL_Q8,
+                  "the cycle choice follows S3's bins and ceiling");
     static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
     static constexpr float NOVELTY_EMA = 8.0f * FPS, NOVELTY_MARGIN = 0.3f;
     static constexpr int NOVELTY_CYCLES = 2;
@@ -118,6 +122,18 @@ public:
     float s3P(int i) const { return p(i); }
     // Off (the harness's L4 check): the table neither learns nor reports; nothing else changes.
     void setPatternSequence(bool on) { psOn_ = on; }
+    // The cycle choice (plan 4.24; reported only): the chosen cycle in S3 cycles (1 = S3's 1x), the chosen predictor's
+    // realised F and the 1x's (has: its sums hold a cycle with a hit or a prediction).
+    float ccMult() const { return cc_.chosenMult(nb_); }
+    bool hasCcF() const { float v = 0.0f; return cc_.f(cc_.chosen(), v); }
+    float ccF() const { float v = 0.0f; return cc_.f(cc_.chosen(), v) ? v : 0.0f; }
+    bool hasCc1() const { float v = 0.0f; return cc_.f(0, v); }
+    float cc1() const { float v = 0.0f; return cc_.f(0, v) ? v : 0.0f; }
+    const CycleChoice& cycleChoice() const { return cc_; }
+    uint16_t s3Alpha(int i) const { return alpha_[i]; }
+    uint16_t s3Beta(int i) const { return beta_[i]; }
+    // Off (L4): the cycle choice never forms; nothing else changes.
+    void setCycleChoice(bool on) { ccOn_ = on; if (!on) cc_.reset(); }
 
     void reset() { *this = RhythmSignals(); }
 
@@ -181,7 +197,7 @@ public:
             switches_++;
         }
         if (havePrev_) {
-            scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_, frame);
+            scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_, frame, back);
             // S1's re-open reads the last two ENDED cycles, both scored (phase2_study.completed_reps): an unscored
             // cycle (off the lock, frozen, too long) ends the run, so a collapse from before a breakdown can't
             // re-open the lock after it.
@@ -468,6 +484,7 @@ private:
         haveEma_ = false;
         below_ = 0;
         ps_.reset();   // the table follows S3's resets (plan 4.18)
+        if (ccOn_) cc_.form(nb_);   // the cycle choice's candidates re-form on S3's cycle (plan 4.24)
         newSection();
     }
 
@@ -542,7 +559,14 @@ private:
         return true;
     }
 
-    void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint32_t now) {
+    // The cycle choice's pointer step (plan 4.24): from this cycle's start to the next one's (it began at now - nextBack),
+    // in S3's current bins, rounded.
+    int toNextBins(uint32_t startFrame, float back, uint32_t now, float nextBack) const {
+        const float span = (float)(int32_t)(now - startFrame) + back - nextBack;
+        return (int)lroundf(span * (float)nb_ / cycle_);
+    }
+
+    void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint32_t now, float nextBack) {
         haveRep_ = false;   // until this cycle is scored: a skipped cycle reports no value, not the last one
         havePs_ = false;
         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) {
@@ -551,6 +575,8 @@ private:
             // cycles wander off the lock (they do in silence, where the ACF decides x2 and x3 periods). Plan 4.7.
             if (s3Active_) silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
             ps_.breakChain();   // the table's next cycle has no predecessor (plan 4.18)
+            // The cycle choice's bars follow time through the excursion: its length in S3's bins (plan 4.24).
+            if (s3Active_ && ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack));
             return;
         }
         if (!s3Active_) {
@@ -562,7 +588,7 @@ private:
         } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f) {
             if (!s3Remap(periodF)) {
                 nb_ = nBins(periodF);
-                if (nb_ > MAX_BINS) { s3Active_ = false; s3SkippedLong_++; return; }
+                if (nb_ > MAX_BINS) { s3Active_ = false; s3SkippedLong_++; cc_.reset(); return; }
                 cycle_ = periodF;
                 s3Reset();
             }
@@ -585,7 +611,11 @@ private:
         for (int i = 0; i < nb_; i++) repN_ += (alpha_[i] + beta_[i]) / 256.0f;
         repN_ /= nb_;
         haveRepN_ = true;
-        if (silenceStep(any, periodF)) return;   // freeze / reset on silence
+        if (silenceStep(any, periodF)) {   // freeze / reset on silence
+            if (ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack));   // the bars keep time (plan 4.24)
+            return;
+        }
+        bool novel = false;
         uint32_t sumA = 0, sumAll = 0;
         for (int i = 0; i < nb_; i++) { sumA += alpha_[i]; sumAll += alpha_[i] + beta_[i]; }
         if (sumAll > 0 && any) {
@@ -616,9 +646,9 @@ private:
                     ema_ += (1.0f - expf(-periodF / NOVELTY_EMA)) * (repPred_ - ema_);
                 }
                 if (havePs_) { sum1_ += repPred_; sumPs_ += psPred_; }
-                if (below_ >= NOVELTY_CYCLES) {
+                if (below_ >= NOVELTY_CYCLES) {   // S3's counts x0.25 below, after the cycle choice read them
                     below_ = 0;
-                    for (int i = 0; i < nb_; i++) { alpha_[i] /= 4; beta_[i] /= 4; }
+                    novel = true;
                     newSection();
                 }
                 choice_ = sumPs_ > sum1_ + PatternSequence::CHOICE_TIE ? 2 : 1;
@@ -628,6 +658,11 @@ private:
                 recentMax_ = recentReps_ >= 2 ? fmaxf(recent_[0], recent_[1]) : recent_[0];
             }
         }
+        // The cycle choice (plan 4.24): every predictor's prediction of this cycle from the counts before it (S3's before
+        // its novelty x0.25), then its own learning.
+        if (ccOn_) cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack));
+        if (novel)
+            for (int i = 0; i < nb_; i++) { alpha_[i] /= 4; beta_[i] /= 4; }
         // One-bin jitter goes to the bin that already expects it (repetition.py snap(), plan 4.7): a kick near
         // a bin edge must not split into two ~50% bins.
         bool learn[MAX_BINS];
@@ -725,6 +760,9 @@ private:
     float psPred_ = 0.0f, sum1_ = 0.0f, sumPs_ = 0.0f;
     bool havePs_ = false, psOn_ = true;
     uint8_t choice_ = 1;
+    // the cycle choice (plan 4.24)
+    CycleChoice cc_;
+    bool ccOn_ = true;
     // peakiness and trust
     float peakiness_ = 0.0f;
     bool havePeak_ = false;

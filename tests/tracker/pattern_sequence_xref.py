@@ -258,7 +258,9 @@ def l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
     """With the table off (--no-pattern-sequence=1) every other output is byte-identical: the harness rows but the
     table's 2 columns, the trace but the table's 4 fields, the pattern dump, the frame dump and the acf trace."""
     def rows(path):  # noqa: E306
-        return [",".join(ln.split(",")[:-2]) for ln in Path(path).read_text().splitlines()]
+        lines = Path(path).read_text().splitlines()
+        drop = {i for i, c in enumerate(lines[0].split(",")) if c in ("ps_pred", "ps_choice")}
+        return [",".join(v for i, v in enumerate(ln.split(",")) if i not in drop) for ln in lines]
 
     def trace(path):  # noqa: E306
         out = []

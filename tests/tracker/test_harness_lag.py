@@ -206,6 +206,7 @@ REVIEW_STUDIES = {
     "confidence_study.py": "HL.ONSET_S", "drum_errors_study.py": "HL.ONSET_S", "diagnostics_study.py": "HL.ONSET_S",
     "pattern_loss_study.py": "HL.ONSET_S", "phase2_study.py": "HL.ONSET_S", "trust_study.py": "HL.ONSET_S",
     "pattern_sequence_study.py": "HL.KICK_EVENT_S", "ducking_study.py": "HL.KICK_EVENT_S",
+    "cycle_choice_study.py": "HL.KICK_EVENT_S",
 }
 SEARCH = re.compile(r"score_drums\(|estimate_lag\(|\.lag_ms or 0")
 
