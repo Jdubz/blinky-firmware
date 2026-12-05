@@ -247,40 +247,31 @@ def test_plp_phase_is_the_internal_phase(a1):
     assert d.max() > 1e-3, d.max()
 
 
-def test_tracker_cycles_are_on_the_rows_clock(a1):
-    """Plan 4.3 / 10 item 7 L2 on A1: T3's cycles (the tracker's reports, frame clock: (frame - back) / 62.5) are on
-    the rows' clock. Where the pattern dump's wrap and a report are the same cycle, the start rebuilt from the output
-    phase (row time - phase x period: extrapolated along the samples heard, to the millisecond) is the report's within
-    2 ms, and from the internal phase (as of the last frame) later by the extrapolation. So the known lag (harness_lag,
-    calibrated on the rows' detections) applies to the cycles unchanged. On steady A1 nearly every wrap is a report.
-    (Until 2026-12-06 this compared T3's offsets from the two phases, when T3 read the dump.)"""
+def test_tracker_cycles_are_on_the_audio_clock(a1):
+    """Plan 4.3 / 10 item 7 L2 on A1: T3's cycles (the tracker's reports: (frame - back) / 62.5) are on the audio
+    clock, and the pattern dump's starts were behind it by the row's latency. Every dump wrap on steady A1 is a report,
+    and its start rebuilt from the row (row time - row phase x period, as T3 did until 2026-12-06) is the report's plus
+    exactly the row's lag behind the audio it has processed: row time - the end of its last frame (the cumulative
+    `frames` / 62.5) - the output phase's extrapolation x the period, within 1.5 ms (t_ms is printed to the
+    microsecond, phase to 1e-5). In the harness the PDM blocks are delivered at loop time, so the extrapolation sees
+    none of that lag: the dump's starts were 0-17 ms late (one 60 fps loop), the median about 7 ms (CI 2026-12-05).
+    (Until 2026-12-06 this compared T3's offsets from the output and internal phases, when T3 read the dump.)"""
     tmp, _, _, (rows, cycles, _, _) = a1
     pats = dump_of(tmp, "base")
     t = rows["t_ms"] / 1000.0
     idx = np.clip(np.searchsorted(t, [tw for tw, _, _ in pats]), 0, len(t) - 1)
     per_s = np.array([pf for _, pf, _ in pats]) / 62.5
-    out_start = t[idx] - rows["phase"][idx] * per_s
-    int_start = t[idx] - rows["plp_phase"][idx] * per_s
+    dump_start = t[idx] - rows["phase"][idx] * per_s
     rep_start = np.array([c.start for c in cycles])
-    near = np.array([rep_start[np.argmin(np.abs(rep_start - s))] for s in out_start])
-    same = np.abs(near - out_start) < 0.010
-    d_all = out_start - near
-    int_d = int_start - near
-    info = {"n_dump": len(pats), "n_reports": len(cycles), "share_10ms": float(same.mean()),
-            "share_20ms": float((np.abs(d_all) < 0.020).mean()),
-            "d_ms_pct_5_25_50_75_95": np.round(np.percentile(d_all, [5, 25, 50, 75, 95]) * 1000, 2).tolist(),
-            "int_d_ms_pct": np.round(np.percentile(int_d, [5, 25, 50, 75, 95]) * 1000, 2).tolist(),
-            "ext_ms_pct": np.round(np.percentile((np.mod(rows["phase"][idx] - rows["plp_phase"][idx] + 0.5, 1.0) - 0.5)
-                                                 * per_s, [5, 50, 95]) * 1000, 2).tolist(),
-            "first_rows": [(round(float(t[i]), 4), round(float(rows["phase"][i]), 4), round(float(rows["plp_phase"][i]), 4),
-                            round(float(x) * 1000, 2)) for i, x in list(zip(idx, d_all))[40:60]],
-            "reports_near": [(c.frame, round(c.back, 3), round(c.period_f, 3)) for c in cycles[40:60]]}
-    assert same.mean() >= 0.95, "\n" + "\n".join(f"{k}: {v}" for k, v in info.items())
-    d_out = (out_start - near)[same]
-    assert np.median(np.abs(d_out)) <= 0.002 and np.percentile(np.abs(d_out), 95) <= 0.004, (
-        np.median(d_out), np.percentile(np.abs(d_out), 95), np.abs(d_out).max())
+    near = np.array([rep_start[np.argmin(np.abs(rep_start - s))] for s in dump_start])
+    frame_end = np.cumsum(rows["frames"])[idx] / 62.5
     ext = (np.mod(rows["phase"][idx] - rows["plp_phase"][idx] + 0.5, 1.0) - 0.5) * per_s
-    assert np.median((int_start - near)[same] - ext[same]) == pytest.approx(0.0, abs=0.002)
+    row_lag = t[idx] - frame_end - ext
+    resid = dump_start - near - row_lag
+    assert len(pats) >= 100 and len(cycles) >= len(pats)
+    assert np.abs(resid).max() <= 0.0015, np.round(np.sort(np.abs(resid))[-10:] * 1000, 2)
+    assert np.all(row_lag >= -0.0015) and np.all(row_lag <= 1 / 60 + 0.003), np.round(row_lag * 1000, 1)
+    assert np.median(row_lag) > 0.002                     # the dump's starts really were late: the case tests something
 
 
 def test_a7_offset_moves_by_the_displacement(tmp_path_factory):
