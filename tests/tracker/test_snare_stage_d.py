@@ -452,7 +452,7 @@ def test_harness_exact_dump_rounds_to_the_old_one_and_feeds_both_paths(tmp_path)
     assert old.dtype.names == new.dtype.names and len(old) == len(new)
     for c in old.dtype.names:
         a, b = old[c].astype(float), new[c].astype(float)
-        step = 1e-4 if c in ("t", "pulse", "act", "flat", "crest", "cent", "roll") else 1e-5
+        step = 1e-4 if c in ("t", "pulse", "act", "flat", "crest", "cent", "roll", "upulse") else 1e-5
         if (c[0] == "r" and c[1:].isdigit()) or c == "highflux":   # %.6g and %.6f
             assert np.allclose(a, b, rtol=1e-5, atol=1e-6), c
         else:

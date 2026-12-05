@@ -31,12 +31,13 @@ def f32(x: float) -> str:
     return s + "f"
 
 
-def arr(items: list[str], per: int = 8) -> str:
+def arr(items: list[str], per: int = 8, indent: int = 8) -> str:
     """A brace list, `per` items to a line (the header stays under 120 columns)."""
     if not items:
         return "{0}"
+    pad = " " * indent
     rows = [", ".join(items[i:i + per]) for i in range(0, len(items), per)]
-    return "{\n        " + ",\n        ".join(rows) + "}"
+    return "{\n" + pad + (",\n" + pad).join(rows) + "}"
 
 
 def config(name: str, path: Path, base: list[str] | None = None) -> tuple[str, list[str]]:
@@ -67,16 +68,25 @@ def config(name: str, path: Path, base: list[str] | None = None) -> tuple[str, l
     wr, wz = w[1:1 + len(raw)], w[1 + len(raw):]
     tau = float(d["tau"])
     nz = d["normalise"]
+    ns = f"{name}Data"
     L = [f"// {path.relative_to(REPO)}: variant z={v['z']} ring={v['ring']} k={v['k']}, {len(raw)} raw + {len(zs)} "
          "normalised features",
+         f"// The tables live at namespace scope (internal linkage, flash), read through constexpr functions: the nRF52840",
+         f"// core builds C++11, where a static constexpr member array would need an out-of-line definition.",
+         f"namespace {ns} {{",
+         f"constexpr int8_t RAW_IDX[SnareFeat::COUNT] = {arr([str(i) for i in raw_idx], 25, 4)};",
+         f"constexpr int8_t Z_IDX[SnareFeat::COUNT] = {arr([str(i) for i in z_idx], 25, 4)};",
+         f"constexpr float W_RAW[{max(1, len(wr))}] = {arr([f32(x) for x in wr], 8, 4)};",
+         f"constexpr float W_Z[{max(1, len(wz))}] = {arr([f32(x) for x in wz], 8, 4)};",
+         f"}}  // namespace {ns}",
          f"struct {name} {{",
          f"    static constexpr int NZ = {len(zs)};",
          f"    static constexpr int K = {int(v['k'])};",
          f"    static constexpr uint8_t RING = {RINGS[v['ring']]};",
-         f"    static constexpr int8_t RAW_IDX[SnareFeat::COUNT] = {arr([str(i) for i in raw_idx], 25)};",
-         f"    static constexpr int8_t Z_IDX[SnareFeat::COUNT] = {arr([str(i) for i in z_idx], 25)};",
-         f"    static constexpr float W_RAW[{max(1, len(wr))}] = {arr([f32(x) for x in wr])};",
-         f"    static constexpr float W_Z[{max(1, len(wz))}] = {arr([f32(x) for x in wz])};",
+         f"    static constexpr int rawIdx(int f) {{ return {ns}::RAW_IDX[f]; }}",
+         f"    static constexpr int zIdx(int f) {{ return {ns}::Z_IDX[f]; }}",
+         f"    static constexpr float wRaw(int i) {{ return {ns}::W_RAW[i]; }}",
+         f"    static constexpr float wZ(int j) {{ return {ns}::W_Z[j]; }}",
          f"    static constexpr float BIAS = {f32(w[0])};",
          f"    static constexpr float TAU = {f32(tau)};",
          f"    static constexpr float LOGIT_TAU = {f32(math.log(tau / (1 - tau)))};   // event iff logit >= this",

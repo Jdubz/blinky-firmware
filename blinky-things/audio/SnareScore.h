@@ -36,7 +36,7 @@ namespace SnareFeat {
 constexpr int NB = 11;
 constexpr int EDGES[NB + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128};
 constexpr float BIN_HZ = 62.5f;
-constexpr float EPS = 1e-5f;
+constexpr float EPS_DB = 1e-5f;   // not EPS: the ESP32-S3's xtensa specreg.h defines EPS
 // The 50 base features, stage B's order (snare_stage_b_weights.json "base_feature_names").
 enum Id : uint8_t {
     STRENGTH, ACT, SUPERFLUX, FLUX, BASSFLUX, HIGHFLUX, HFC, FLAT, CREST, CENT, ROLL, ATTACK1, ATTACK2,
@@ -54,7 +54,7 @@ constexpr bool delayed(uint8_t f) {
 }
 enum Ring : uint8_t { RING_NONE = 0, RING_NOISE = 1, RING_BOTH = 2 };
 
-inline float db(float x) { return 20.0f * log10f(x + EPS); }
+inline float db(float x) { return 20.0f * log10f(x + EPS_DB); }
 
 // The frequency below which a share q of the band totals lies, linear within a band; the lowest edge when empty.
 inline float percentileHz(const float* T, float q) {
@@ -80,8 +80,8 @@ inline float flatness(const float* E, int b0, int b1) {
     for (int b = b0; b < b1; b++) {
         const float w = static_cast<float>(EDGES[b + 1] - EDGES[b]);
         sw += w;
-        lg += logf(E[b] + EPS) * w;
-        ar += (E[b] + EPS) * w;
+        lg += logf(E[b] + EPS_DB) * w;
+        ar += (E[b] + EPS_DB) * w;
     }
     return expf(lg / sw) / (ar / sw);
 }
@@ -160,6 +160,7 @@ public:
 private:
     static constexpr int NZ = C::NZ;
     static constexpr int K = C::K;
+    static constexpr int KD = K > 0 ? K : 1;   // the rings' modulus (no division by a constant 0 in dead code)
     static constexpr int RING_ALL = (C::RING == SnareFeat::RING_BOTH) ? C::K : 0;
     static constexpr int RING_NOISE = (C::RING != SnareFeat::RING_NONE) ? C::K : 0;
     static_assert((C::RING == SnareFeat::RING_NONE) == (C::K == 0), "k is 0 exactly when there are no rings");
@@ -176,15 +177,11 @@ private:
     }
 
     void push(float all, float noise) {
-        if constexpr (K > 0) {
-            if constexpr (RING_ALL > 0) ringAll_[ringHead_] = all;
-            ringNoise_[ringHead_] = noise;
-            ringHead_ = static_cast<uint8_t>((ringHead_ + 1) % K);
-            if (ringFill_ < K) ringFill_++;
-        } else {
-            (void)all;
-            (void)noise;
-        }
+        if (K == 0) return;
+        if (RING_ALL > 0) ringAll_[ringHead_] = all;
+        ringNoise_[ringHead_] = noise;
+        ringHead_ = static_cast<uint8_t>((ringHead_ + 1) % KD);
+        if (ringFill_ < K) ringFill_++;
     }
 
     // --- the normaliser (stage A's normalise, per feature; the shared state updated at the decision) ---
@@ -204,14 +201,14 @@ private:
     // The raw and normalised terms of feature f (with value x) in the logit; the z state is the candidate's.
     float terms(uint8_t f, float x, bool anchor) {
         float t = 0.0f;
-        const int r = C::RAW_IDX[f], j = C::Z_IDX[f];
-        if (r >= 0) t += C::W_RAW[r] * x;
+        const int r = C::rawIdx(f), j = C::zIdx(f);
+        if (r >= 0) t += C::wRaw(r) * x;
         if (j >= 0) {
             const float z = zOf(j, x);
 #ifdef BLINKY_HOST_HARNESS
             debug.z[f] = z;
 #endif
-            t += C::W_Z[j] * z;
+            t += C::wZ(j) * z;
             learn(j, x, anchor);
         }
 #ifdef BLINKY_HOST_HARNESS
@@ -244,34 +241,34 @@ private:
         x[NOISE_ATTACK1] = dNoise - dPnoise;
         x[BODY_RISE1] = dBody - dPbody;
         x[BODY_X_NOISE] = x[BODY_RISE1] < x[NOISE_ATTACK1] ? x[BODY_RISE1] : x[NOISE_ATTACK1];
-        x[NOISE_SHARE] = s.noise / (s.all + EPS);
-        x[BODY_SHARE] = s.body / (s.all + EPS);
-        x[LOW_SHARE] = s.low / (s.all + EPS);
-        x[NOISE_FLUX_SHARE] = in.noiseFlux / (in.bandFluxSum + EPS);
+        x[NOISE_SHARE] = s.noise / (s.all + EPS_DB);
+        x[BODY_SHARE] = s.body / (s.all + EPS_DB);
+        x[LOW_SHARE] = s.low / (s.all + EPS_DB);
+        x[NOISE_FLUX_SHARE] = in.noiseFlux / (in.bandFluxSum + EPS_DB);
         x[NOISE_FLUX] = in.noiseFlux;
         x[P25_HZ] = percentileHz(T, 0.25f);
         x[P50_HZ] = percentileHz(T, 0.5f);
         x[P75_HZ] = percentileHz(T, 0.75f);
-        x[TOP_SHARE] = s.top / (s.all + EPS);
+        x[TOP_SHARE] = s.top / (s.all + EPS_DB);
         x[NOISE_VS_TOP_DB] = dNoise - dTop;
         x[BAND_FLATNESS] = flatness(E, 0, NB);
         x[NOISE_FLATNESS] = flatness(E, 6, 10);
         float cen = 0.0f;
         for (int b = 0; b < NB; b++) cen += T[b] * bandHz(b);
-        cen /= (s.all + EPS);
+        cen /= (s.all + EPS_DB);
         float var = 0.0f;
         for (int b = 0; b < NB; b++) var += T[b] * (bandHz(b) - cen) * (bandHz(b) - cen);
-        x[SPREAD_HZ] = sqrtf(var / (s.all + EPS));
-        if constexpr (K > 0) {
+        x[SPREAD_HZ] = sqrtf(var / (s.all + EPS_DB));
+        if (K > 0) {
             float sa = 0.0f, sn = 0.0f;
             for (int i = 0; i < ringFill_; i++) {   // oldest first, as the reference sums
-                const int k = (ringHead_ + K - ringFill_ + i) % K;
-                if constexpr (RING_ALL > 0) sa += ringAll_[k];
+                const int k = (ringHead_ + KD - ringFill_ + i) % KD;
+                if (RING_ALL > 0) sa += ringAll_[k];
                 sn += ringNoise_[k];
             }
             const float m = static_cast<float>(ringFill_ > 0 ? ringFill_ : 1);
             x[NOISE_PROMINENCE_DB] = dNoise - db(sn / m);
-            if constexpr (RING_ALL > 0) x[PROMINENCE_DB] = dAll - db(sa / m);
+            if (RING_ALL > 0) x[PROMINENCE_DB] = dAll - db(sa / m);
         }
         // the normaliser's begin (stage A's RunningQuantile on strength, the anchor flag, the warm-up)
         const float str = in.pulse;
@@ -330,7 +327,7 @@ private:
 #endif
     }
 
-    static bool featureOn(uint8_t f) { return C::RAW_IDX[f] >= 0 || C::Z_IDX[f] >= 0; }
+    static bool featureOn(uint8_t f) { return C::rawIdx(f) >= 0 || C::zIdx(f) >= 0; }
     static float bandHz(int b) {
         return (SnareFeat::EDGES[b] + SnareFeat::EDGES[b + 1]) * 0.5f * SnareFeat::BIN_HZ;
     }

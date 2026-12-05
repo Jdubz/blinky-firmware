@@ -1169,6 +1169,11 @@ float SharedSpectralAnalysis::getSpectralFlatness() const {
     return 0.0f;  // no energy: flatness undefined, 0 = silence sentinel
 }
 
+// The snare score's 11 bands (SnareScore.h's SnareFeat::EDGES; FFT bins of 62.5 Hz). File-local: the nRF52840 core
+// builds C++11, where a static constexpr member array read by index would need an out-of-line definition.
+static constexpr int SNARE_BANDS = 11;
+static constexpr int SNARE_BAND_EDGES[SNARE_BANDS + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128};
+
 void SharedSpectralAnalysis::computeSnareBandFlux() {
     // Snare stage D (SNARE_DETECTION_RESEARCH_2026_12.md 9, D.3): per band, the plain half-wave difference of the
     // compressed magnitudes against the previous frame's, as a per-bin mean (no max filter: the host harness's frame
