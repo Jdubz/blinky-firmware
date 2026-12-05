@@ -1,0 +1,96 @@
+"""L0 for the kick-evidence study (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.25): the event classes, AUROC, precision and
+recall on known lists; the confirmed stream decided by the trace's fields alone (a label-reading filter fails); the
+bar rule; and, with the harness, the what-if driven by the chip's own events reproducing the chip's predictions and
+driven by the truth predicting every kick.
+"""
+
+from __future__ import annotations
+
+import inspect
+import os
+
+import numpy as np
+import pytest
+
+import kick_evidence_study as KS
+
+EXE = os.environ.get("TRACKER_HARNESS")
+FPS = 62.5
+
+
+def test_event_table_known_answer():
+    """Events at 1, 2, 3, 4 s (frames 62.5 x), lag 0; kicks at 1.0 and 3.02 s (both within 50 ms of an event) and 5 s
+    (none): K = events 1 and 3, B = 2 and 4. P: K 20 and 10 dB, B 1 and 2 dB -> AUROC 1. Event 4 rejected, event 2
+    confirmed: confirmed = {1, 2, 3}, precision all 0.5, confirmed 2/3; recall all 2/3, confirmed 2/3."""
+    ev = [int(round(t * FPS)) for t in (1.0, 2.0, 3.0, 4.0)]
+    dec = {ev[0]: (20 * 256, True), ev[1]: (1 * 256, True), ev[2]: (10 * 256, True), ev[3]: (2 * 256, False)}
+    t = KS.event_table(ev, dec, np.array([1.0, 3.02, 5.0]), 0.0, 0.0, 10.0)
+    assert (t["K"], t["B"], t["decided"]) == (2, 2, 4)
+    assert t["auroc"] == 1.0 and t["precision_all"] == 0.5 and t["precision_confirmed"] == round(2 / 3, 3)
+    assert t["recall_all"] == round(2 / 3, 3) and t["recall_confirmed"] == round(2 / 3, 3)
+    assert t["K_confirmed"] == 1.0 and t["B_rejected"] == 0.5
+
+
+def test_event_table_constant_p_is_half():
+    ev = [int(round(t * FPS)) for t in (1.0, 2.0, 3.0, 4.0)]
+    dec = {e: (5 * 256, True) for e in ev}
+    assert KS.event_table(ev, dec, np.array([1.0, 3.0]), 0.0, 0.0, 10.0)["auroc"] == 0.5
+
+
+def test_event_table_window_and_lag():
+    """The lag moves events onto the label clock before the class: events 21.7 ms late still match."""
+    ev = [int(round((t + 0.0217) * FPS)) for t in (1.0, 2.0)]
+    t = KS.event_table(ev, {}, np.array([1.0, 2.0]), 0.0217, 0.0, 10.0)
+    assert t["K"] == 2 and t["precision_all"] == 1.0 and t["decided"] == 0
+
+
+def test_confirmed_stream_reads_no_labels():
+    """Only the events and the chip's decisions decide the confirmed stream: undecided events stay, rejected go."""
+    assert list(inspect.signature(KS.confirmed_frames).parameters) == ["events", "dec"]
+    assert KS.confirmed_frames([10, 20, 30, 40], {10: (0, False), 20: (3000, True)}) == [20, 30, 40]
+
+
+def check_confirmed_label_invariant(streams_for) -> bool:
+    """The confirmed stream is the same whatever the labels: two different kick lists give the same stream."""
+    ev, dec = [62, 125, 188, 250], {62: (3000, True), 125: (100, False)}
+    a = streams_for(ev, dec, [1.0, 3.0], 0.0)["confirmed"]
+    b = streams_for(ev, dec, [2.0, 4.0, 5.0], 0.0)["confirmed"]
+    return a == b == [62, 188, 250]
+
+
+def _leaky_streams_for(events, dec, kicks_label, lag):
+    """A mutant: the confirmed stream keeps only events near a human kick (an oracle leak)."""
+    out = KS.streams_for(events, dec, kicks_label, lag)
+    kf = [k * FPS for k in kicks_label]
+    out["confirmed"] = [e for e in events if any(abs(e - k) <= 3 for k in kf)]
+    return out
+
+
+def test_confirmed_stream_is_label_invariant():
+    assert check_confirmed_label_invariant(KS.streams_for)
+
+
+def test_a_leaky_filter_is_caught():
+    assert not check_confirmed_label_invariant(_leaky_streams_for)
+
+
+def test_bar_check_known_answers():
+    def row(name, a, c):
+        return {"track": name, "T3": {"all": {"chosen_h1": a}, "confirmed": {"chosen_h1": c}}}
+    met = KS.bar_check([row("x", 0.40, 0.45), row("y", 0.50, 0.49)])
+    assert met["met"] and met["mean_diff"] == 0.02 and not met["down_more_than_bar"]
+    down = KS.bar_check([row("x", 0.40, 0.60), row("y", 0.50, 0.47)])
+    assert not down["met"] and down["down_more_than_bar"] == {"y": -0.03}
+    assert not KS.bar_check([row("x", 0.4, 0.39)])["met"]
+
+
+needs = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
+
+
+@needs
+def test_stream_all_reproduces_the_chip_and_the_truth_predicts(tmp_path):
+    """On A12h: driven by the chip's own events the what-if gives the chip's own T3 (dumps) window by window; driven by
+    the truth, the 1x predicts the next cycle's kicks (T3 at least 0.95)."""
+    r = KS.synthetic_row("A12h", EXE, 60.0, tmp_path)
+    assert r["reproduces_chip"], r
+    assert r["T3"]["human"]["1x_h1"] >= 0.95, r["T3"]["human"]
