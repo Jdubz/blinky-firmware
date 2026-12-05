@@ -223,3 +223,18 @@ def test_no_other_study_searches_a_lag():
             continue
         m = SEARCH.search(p.read_text())
         assert not m, f"{p.name} searches a lag itself ({m.group(0)}): take harness_lag's known lag"
+
+
+def test_every_detection_lag_call_passes_a_known_lag():
+    """confidence_study.detection_lag (and pattern_loss_study's wrapper) take the known lag as their 4th argument: a
+    study still calling the old three-argument form (the search's lag) is caught here, not at run time."""
+    import ast
+    bad = []
+    for p in sorted(HERE.glob("*_study.py")):
+        for node in ast.walk(ast.parse(p.read_text())):
+            if isinstance(node, ast.Call):
+                f = node.func
+                name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+                if name == "detection_lag" and len(node.args) < 4 and "known_s" not in {k.arg for k in node.keywords}:
+                    bad.append(f"{p.name}:{node.lineno}")
+    assert not bad, f"detection_lag without a known lag: {bad}"
