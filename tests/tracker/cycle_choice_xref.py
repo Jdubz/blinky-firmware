@@ -10,8 +10,11 @@ candidate's length, pointer and counts, and the traced fields.
 
 Firmware-only by design, as for S3: Q8 counts (exact while every count is a multiple of 1/256: whole cycles, S3's
 ceiling halvings and novelty quarters of whole counts). While the reference's counts are all exact, counts and
-pointers must be identical and sums within SUM_TOL; once any count is inexact (a long run of novelty quarters or
-halvings truncating in Q8) that formation's comparisons stop and the cycles are counted. A choice decided within
+pointers must be identical and sums within SUM_TOL; once a candidate's count is inexact (a long run of novelty
+quarters or halvings truncating in Q8) that formation's comparisons stop and the cycles are counted. S3's own counts
+truncate in Q8 at a remap that divides them (S3's rule, which rhythm_xref checks within Q8_TOL); the 1x prediction
+here reads them, so once the reference's S3 counts are inexact they are taken from the chip's dump of the previous
+call (the same bins), and the choice's own rules are still compared (counted as resyncs). A choice decided within
 float rounding of a boundary (the 0.05 margin, the 4.5 s lead, a tie; float32 on the chip, float64 here) may go
 either way: from such a decision to the next new section, the choice and the lead are not compared (counted).
 """
@@ -266,7 +269,7 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
     pk = 0
     prev = None
     out = {"cycles": 0, "compared": 0, "inexact": 0, "close": 0, "mismatch": [], "field_mismatch": [],
-           "chosen_bar": 0, "formed": 0, "dumps": len(dumps), "log": rp.log}
+           "chosen_bar": 0, "formed": 0, "s3_resyncs": 0, "dumps": len(dumps), "log": rp.log}
     ci = 0
     for i, ((kind, ins, o), fw) in enumerate(zip(run.trace, fields, strict=True)):
         if kind == "F":
@@ -279,6 +282,10 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             out["cycles"] += 1
+            last = dumps[ci - 1]
+            if rp.rep is not None and not X._q8_exact(rp.rep) and last.active and last.nb == rp.rep.nb:
+                rp.rep.alpha, rp.rep.beta = last.s3a.copy(), last.s3b.copy()
+                out["s3_resyncs"] += 1
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back))
         prev = (frame, back, period, o[X.O_L])
         d = dumps[ci]
