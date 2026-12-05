@@ -317,12 +317,19 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     float bassFlux = spectral_.getBassFlux();
     if (rhythmSignalsEnabled) {
         const uint32_t tRs = time_.micros();
-        rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux());
+        // The kick evidence's input (plan 4.25): the 11 bands' mean magnitude before the compressor.
+        static_assert(KickEvidence::LAST_BIN_END == SpectralConstants::NUM_BINS,
+                      "the kick evidence's bands end at the last bin");
+        float rawBands[KickEvidence::NB];
+        KickEvidence::bandMeans(spectral_.getPreWhitenMagnitudes(), rawBands);
+        rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux(), rawBands);
         rsFrameUs_ += time_.micros() - tRs;
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
-            const float in[4] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux()};
-            signalsTraceHook_(signalsTraceCtx_, 'F', in, 4, rhythmSignals_);
+            float in[4 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(),
+                                              spectral_.getSuperFlux()};
+            for (int b = 0; b < KickEvidence::NB; b++) in[4 + b] = rawBands[b];
+            signalsTraceHook_(signalsTraceCtx_, 'F', in, 4 + KickEvidence::NB, rhythmSignals_);
         }
 #endif
     }
