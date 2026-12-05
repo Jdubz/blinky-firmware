@@ -47,6 +47,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
 import cycle_choice_ref as R  # noqa: E402
 import cycle_choice_xref as CX  # noqa: E402
+import harness_lag as HL  # noqa: E402
 import pattern_sequence_ref as PR  # noqa: E402
 import pattern_sequence_xref as PX  # noqa: E402
 import rhythm_xref as X  # noqa: E402
@@ -340,8 +341,10 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     run = X.load(files)
     kick_ev = X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)] / FPS
     end = float(len(run.f_rows)) / FPS
-    lag = C.detection_lag(kick_ev, labels, end)
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
+    # the kick events' known lag behind the human kicks (harness_lag; the search is the cross-check only)
+    chk = HL.known(kick_ev[kick_ev >= WARMUP_S], kicks, end - WARMUP_S, HL.KICK_EVENT_S, f"{stem} kick events")
+    lag = chk.lag_s
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     g = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     beat_f = g["beat_s"] * FPS
@@ -355,7 +358,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     for p in list(files.values()) + [ccd, psd, pcm]:
         Path(p).unlink(missing_ok=True)
     return {
-        "track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], "lag_ms": round(lag * 1000, 1),
+        "track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], **chk.as_dict(),
         "wraps": len(wraps), "shares": shares(wraps), "replay_mismatch": st["replay_mismatch"],
         "T3": {f"{p}_h{h}": mean(t3.get((p, h), [])) for p in PREDICTORS for h in HORIZONS},
         "T3s": {f"{p}_h{h}": mean(t3s.get((p, h), [])) for p in ("1x", "bar", "chosen") for h in HORIZONS},
@@ -456,7 +459,7 @@ def main() -> int:
             rows.append(study_track(stem, a.harness, a.fps, ffmpeg, Path(tmp)))
             r = rows[-1]
             print(f"{stem}: shares {r['shares']} T3 {r['T3']} replay mismatches {r['replay_mismatch']}", flush=True)
-    text = report(rows)
+    text = "\n".join([report(rows), ""] + HL.summary([HL.LagCheck.from_dict(r, r["track"]) for r in rows]))
     print()
     print(text)
     print()
