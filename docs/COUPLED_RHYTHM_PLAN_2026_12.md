@@ -2317,7 +2317,7 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 
 ### The cycle choice (§4.24, §7 item 9): L5 on the reviews (2026-12-05)
 
-Study `cycle_choice` (tracker-study run 47480879959, staging `25ba945` with #294 merged; corpus main), after its test gate passed with nothing skipped, after #294's L1–L4 and L6 (§8). 15 complete reviews; T3 at the kick events' known lag (21.7 ms, `harness_lag`, #296). A first run on #294's head before #298's lock rule (run 47469473582) differs only on dnb-energetic, by at most 0.02.
+Study `cycle_choice` (tracker-study run 47480879959, staging `25ba945` with #294 merged; corpus main), after its test gate passed with nothing skipped, after #294's L1–L4 and L6 (§8). 15 complete reviews; T3 at the kick events' known lag (21.7 ms, `harness_lag`, #296). A first run on #294's head before #298's lock rule (run 47469473582) differs only on dnb-energetic, by at most 0.02. The study already scored the tracker's own cycles (the C calls): on #303 its output is byte-identical (run 47481103984; "T3 on the tracker's own cycles", above).
 - **Method:** T3 at ±50 ms per 4 s window; the offset searched once per predictor at h = 1 and kept at every horizon; the horizons on the windows every predictor covers.
 - **Predictors, each the chip's prediction of the coming held cycle:**
   - **1×:** S3's counts (today's multiple: the cycle the tracker holds);
