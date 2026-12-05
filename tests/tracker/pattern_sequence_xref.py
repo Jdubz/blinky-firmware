@@ -169,7 +169,9 @@ def replay(run: X.Run, sig: Path, dump_path: Path | None) -> dict:
            "inexact_cycles": 0, "chosen_table": 0, "max_stored": 0, "dumps": 0, "log": rp.log}
     ci = 0
     diverged, life = False, None   # sticky per table lifetime (a reset makes a new BarSequence): see the parity test
+    first_lock = X.first_lock_tracker()
     for i, ((kind, ins, o), fw) in enumerate(zip(run.trace, fields, strict=True)):
+        fl = first_lock(kind, ins, o)
         if kind == "F":
             if o[X.O_KICKS] > pk:
                 kicks.append(int(ins[0]))
@@ -181,7 +183,7 @@ def replay(run: X.Run, sig: Path, dump_path: Path | None) -> dict:
         if prev is not None:
             out["cycles"] += 1
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks)
-        prev = (frame, back, period, o[X.O_L])
+        prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.table is not None and id(rp.table.bs) != life:
             life, diverged = id(rp.table.bs), False
         diverged = diverged or not (all(X._q8_exact(_as_rep(a, b)) for a, b in _counts(rp))

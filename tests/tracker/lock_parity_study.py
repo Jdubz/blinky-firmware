@@ -3,7 +3,7 @@
 §9 phase 2: on reggaeton the study's S1 scored T1 = 0 from 86 s where the chip's lock scored 1).
 
 One harness run per reviewed track with every dump. phase2_study.run_signals runs on it as the phase 2 study runs it
-(its own kick events, the pattern-dump wraps, its own S3 for the re-open, the acf trace's decisions), and
+(its own kick events, the tracker's cycle reports, its own S3 for the re-open, the acf trace's decisions), and
 rhythm_xref.study_vs_chip compares its decisions with the chip's traced ones: g, evidence, re-open, boundaries, lock.
 Per track: the counts of each difference, the first lock difference and the input differences before it, the share of
 decisions with each side's lock in the human beat's family (x1/2, x1, x2, x4 within 4%), and the decisions and S3
@@ -58,7 +58,7 @@ def run_track(stem: str, exe: str, ffmpeg: str, tmpd: Path, fps: float) -> dict:
     files = X.harness(exe, pcm, d / "run", fps=fps)
     run = X.load(files)
     rows = np.genfromtxt(run.rows_path, delimiter=",", names=True)
-    sig = P.run_signals(rows, run.pats, run.frames, run.acf)
+    sig = P.run_signals(rows, run.pats, run.frames, run.acf, X.reports_of(run))
     chip, study = X.chip_decisions(run), X.study_decisions(sig)
     cmp = X.compare_decisions(chip, study)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
@@ -88,11 +88,7 @@ def run_track(stem: str, exe: str, ffmpeg: str, tmpd: Path, fps: float) -> dict:
     out["series"] = [(c["frame"], c["g"], c["L"], c["locked"], c["reopen"], s["L"], s["reopen"]) for c, s in zip(chip, study)]
     out["chip_cycles"] = [(int(ins[0]), round(ins[1], 3), round(ins[2], 3), o[X.O_L], o[X.O_LOCKED], o[X.O_REP])
                           for k, ins, o in run.trace if k == "C"]
-    dt = [x["t"] for x in sig["dec"]]
-    lock_at = lambda t0: (sig["dec"][int(np.searchsorted(dt, t0, side="right")) - 1]["L"]  # noqa: E731
-                          if np.searchsorted(dt, t0, side="right") > 0 else None)
-    out["study_cycles"] = [(round(x["t"], 4), round(x["period_f"], 3), x["rep"], x["remap"], lock_at(x["t"]))
-                           for x in sig["s3"]]
+    out["study_cycles"] = [(round(x["t"], 4), round(x["period_f"], 3), x["rep"], x["remap"], x["L"]) for x in sig["s3"]]
     for p in d.rglob("*"):   # the dumps are tens of MB per track
         if p.is_file():
             p.unlink()

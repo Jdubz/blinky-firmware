@@ -405,6 +405,29 @@ def source_votes_vs_study(run: Run) -> dict:
 # --- S3 --------------------------------------------------------------------------------------------------
 
 
+def cycle_lock(first_lock: int | None, frame: int, back: float, o: tuple) -> float:
+    """The lock S3 follows for the cycle a C call begins: S1's lock in force at its start (plan 4.5, 4.7), as
+    phase2_study.cycle_lock_of defines it. The traced lock after the call (a switch applied at this boundary is in
+    force for the cycle it starts), or none (0) before S1's first lock (until then L follows g, which is not a lock) and
+    for a cycle that started before the decision S1 first locked at (first_lock, its frame: a forward phase correction
+    reports the cycle at a decision, back frames after its start)."""
+    if not o[O_LOCKED] or first_lock is None or not (first_lock <= np.float32(np.float32(frame) - np.float32(back))):
+        return 0.0
+    return o[O_L]
+
+
+def first_lock_tracker():
+    """A closure fed every trace call: returns the frame of the first decision after which S1 was locked (None
+    before)."""
+    state = {"f": None}
+
+    def feed(kind, ins, o):
+        if kind == "D" and state["f"] is None and o[O_LOCKED]:
+            state["f"] = int(ins[0])
+        return state["f"]
+    return feed
+
+
 def replay_section_memory(run: Run) -> dict:
     """repetition.Repetition (float counts) driven by the firmware's cycles: each C call scores the cycle the
     previous one began (start = frame - back, period = the call's period, the lock = the traced lock after that
@@ -424,7 +447,9 @@ def replay_section_memory(run: Run) -> dict:
     out = {"cycles": 0, "scored_fw": 0, "scored_ref": 0, "rep_mismatch": [], "repn_mismatch": [], "skipped_long": 0,
            "ring_bound": 0, "inexact_cycles": 0, "series": []}
     last_n = math.nan   # repN holds through a skipped cycle
+    first_lock = first_lock_tracker()
     for i, (kind, ins, o) in enumerate(run.trace):
+        fl = first_lock(kind, ins, o)
         if kind == "F":
             if o[O_KICKS] > pk:
                 kicks.append(int(ins[0]))
@@ -450,7 +475,7 @@ def replay_section_memory(run: Run) -> dict:
                 out["rep_mismatch"].append((i, frame, fw_rep, r_rep, exact))
             if r_n is not None and not _same(fw_n, r_n, tol):
                 out["repn_mismatch"].append((i, frame, fw_n, r_n, exact))
-        prev = (frame, back, period, o[O_L])
+        prev = (frame, back, period, cycle_lock(fl, frame, back, o))
     out.pop("_quiet", None)
     return out
 
@@ -538,15 +563,24 @@ def chip_decisions(run: Run) -> list[dict]:
 
 def study_decisions(sig: dict) -> list[dict]:
     """The same per decision from phase2_study.run_signals' result: its decision frame, g, evidence, re-open, the
-    tracker wraps (pattern-dump cycle starts) it applied as boundaries since the previous decision, and its lock."""
-    starts = [c[0] for c in sig["cycles"]]
-    out, wi = [], 0
+    tracker's cycle reports it applied as boundaries since the previous decision, and its lock."""
+    out, before = [], 0
     for d in sig["dec"]:
-        n = 0
-        while wi < len(starts) and starts[wi] <= d["t"]:
-            n, wi = n + 1, wi + 1
         out.append({"frame": int(round(d["t"] * FPS)), "g": d["g"], "evidence": bool(d["events"]),
-                    "reopen": bool(d["reopen"]), "bounds": n, "L": d["L"], "locked": None})
+                    "reopen": bool(d["reopen"]), "bounds": d["reports_before"] - before, "L": d["L"], "locked": None})
+        before = d["reports_before"]
+    return out
+
+
+def reports_of(run: Run) -> list[tuple[int, float, float, int]]:
+    """phase2_study.tracker_reports from a loaded trace: the C calls' inputs (frame, back, period) and the decisions
+    before each."""
+    out, nd = [], 0
+    for kind, ins, _ in run.trace:
+        if kind == "D":
+            nd += 1
+        elif kind == "C":
+            out.append((int(ins[0]), float(ins[1]), float(ins[2]), nd))
     return out
 
 
@@ -560,11 +594,14 @@ def compare_decisions(chip: list[dict], study: list[dict], context: int = 40) ->
     """Decision by decision: where the study's S1 inputs (g, evidence, re-open, boundaries since the previous
     decision) and its lock differ from the chip's. Locks are compared as values and as families (the chip's lock in
     another family than the study's is what T1 sees). first_lock_diff: the first decision whose lock differs, with
-    every input difference in the `context` decisions up to it."""
+    every input difference in the `context` decisions up to it. diff_runs: (first index, frame, length) of each run of
+    consecutive decisions whose locks differ; max_diff_run the longest."""
     n = min(len(chip), len(study))
     out = {"decisions": n, "chip_decisions": len(chip), "study_decisions": len(study), "frame": 0, "g": 0,
            "evidence": 0, "reopen": 0, "bounds": 0, "lock": 0, "lock_family": 0, "first_lock_diff": None,
-           "first_family_diff": None, "inputs_before_first_lock_diff": [], "first": {}}
+           "first_family_diff": None, "inputs_before_first_lock_diff": [], "first": {}, "diff_runs": [],
+           "max_diff_run": 0}
+    run_start = None
     for i in range(n):
         c, s = chip[i], study[i]
         diffs = []
@@ -583,6 +620,13 @@ def compare_decisions(chip: list[dict], study: list[dict], context: int = 40) ->
                                                           and RR.same_family(c["L"], s["L"]))
         out["lock"] += not same_lock
         out["lock_family"] += not same_fam
+        if not same_lock and run_start is None:
+            run_start = i
+        if (same_lock or i == n - 1) and run_start is not None:
+            length = i - run_start + (0 if same_lock else 1)
+            out["diff_runs"].append((run_start, chip[run_start]["frame"], length))
+            out["max_diff_run"] = max(out["max_diff_run"], length)
+            run_start = None
         if not same_fam and out["first_family_diff"] is None:
             out["first_family_diff"] = (i, c["frame"], c["L"], s["L"])
         if not same_lock and out["first_lock_diff"] is None:
@@ -596,15 +640,21 @@ def compare_decisions(chip: list[dict], study: list[dict], context: int = 40) ->
     return out
 
 
+# The study's S1 reads the tracker's cycle reports in the chip's order (phase2_study.tracker_reports) and its own kick
+# events, which the frame dump's rounded bass flux can move by a frame (compare_events_study): a lock difference of one
+# decision is allowed for that. Anything longer is a real divergence (2026-12-05: reggaeton's study S1 held another lock
+# for the whole track from 5 s).
+STUDY_LOCK_SHIFT = 1
+
+
 def study_vs_chip(run: Run, sig: dict | None = None) -> dict:
     """phase2_study.run_signals (the study's S1, on the study's own inputs: its kick events from the frame dump, the
-    tracker's wraps from the pattern dump and the row phase, its own lock-following S3 for the re-open, the acf
-    trace's decisions) against the chip's S1 on the same harness run, decision by decision. replay_supervisor
+    tracker's cycle reports, its own lock-following S3 for the re-open, the acf trace's decisions) against the chip's S1 on the same harness run, decision by decision. replay_supervisor
     checks the chip against rhythm_ref.Supervisor on the chip's inputs; this checks that the study measured the same
     lock the chip holds."""
     if sig is None:
         rows = np.genfromtxt(run.rows_path, delimiter=",", names=True)
-        sig = P.run_signals(rows, run.pats, run.frames, run.acf)
+        sig = P.run_signals(rows, run.pats, run.frames, run.acf, reports_of(run))
     return compare_decisions(chip_decisions(run), study_decisions(sig))
 
 
@@ -718,6 +768,7 @@ def cross_reference(run: Run) -> dict:
         "s2_sources": source_votes_vs_study(run),
         "s3": replay_section_memory(run),
         "peakiness": compare_peakiness(run),
+        "s1_study": study_vs_chip(run),
     }
 
 
@@ -763,6 +814,11 @@ def failures(x: dict) -> list[str]:
         f.append(f"S3: repPred/repN differ from repetition.Repetition: {s3['rep_mismatch'][:3]} {s3['repn_mismatch'][:3]}")
     if s3["ring_bound"]:
         f.append(f"S3: the 96-kick ring dropped kicks of {s3['ring_bound']} scored cycle(s)")
+    st = x["s1_study"]
+    if st["chip_decisions"] != st["study_decisions"] or st["max_diff_run"] > STUDY_LOCK_SHIFT:
+        f.append(f"S1 study: phase2_study's lock differs from the chip's for {st['max_diff_run']} decisions in a row "
+                 f"(runs {st['diff_runs'][:4]}; first {st['first_lock_diff']}, input differences before it "
+                 f"{st['inputs_before_first_lock_diff'][-4:]})")
     if x["peakiness"]["exact_mismatch"]:
         f.append(f"peakiness differs from rhythm_ref.peakiness: {x['peakiness']['exact_mismatch'][:3]}")
     return f
@@ -775,6 +831,8 @@ def summary(x: dict) -> dict:
         "kick_events": x["kick_exact"]["fw"], "high_events": x["high_exact"]["fw"],
         "event_diffs": len(x["kick_exact"]["diffs"]) + len(x["high_exact"]["diffs"]),
         "s1_switches": x["s1"]["switches_fw"],
+        "s1_study_lock_diffs": x["s1_study"]["lock"], "s1_study_reopen_diffs": x["s1_study"]["reopen"],
+        "s1_study_bound_diffs": x["s1_study"]["bounds"],
         "s1_reopen_before_lock_diff": len(s1b["lock_mismatch"]) + len(s1b["locked_mismatch"]),
         "reopen_rule_diff": x["s1"]["reopen_rule_diff"],
         "lsup_boxcar_mean_diff": round(x["s1"]["support_check"].get("boxcar_mean_diff", float("nan")), 3),
@@ -862,6 +920,8 @@ MUTANTS = {
     "s3_freeze_per_cycle": "section memory freezes on every empty cycle, not after 2 s of silence (plan 4.7 mutation)",
     "peakiness_over_mean": "peakiness normalized by the mean instead of the maximum",
     "lock_support_boxcar": "lockSupport as the reference's 8 s boxcar share instead of the firmware's exponential average",
+    "s3_lock_rule_before": "the study's S3 follows the last decision's L, locked or not, without a boundary's switch "
+                           "(phase2_study until 2026-12-05)",
 }
 
 
@@ -895,6 +955,9 @@ def mutant_failures(run: Run, name: str) -> list[str]:
     if name == "peakiness_over_mean":
         with _patch(RR, "peakiness", _peak_over_mean):
             return failures(cross_reference(run))
+    if name == "s3_lock_rule_before":
+        with _patch(P, "LOCK_RULE", "before"):
+            return [f for f in failures(cross_reference(run)) if f.startswith("S1 study")]
     if name == "lock_support_boxcar":
         x = cross_reference(run)
         sc = x["s1"]["support_check"]

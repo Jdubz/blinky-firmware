@@ -281,3 +281,65 @@ def test_mutant_off_lock_without_the_silence_clock_fails(monkeypatch):
     monkeypatch.setattr(M.RhythmSignals, "_silence", lambda self, any_hit, period: False)
     with pytest.raises(AssertionError):
         test_s3_resets_after_30_s_of_silence_off_the_lock()
+
+
+# --- the lock S3 follows: S1's lock in force at the cycle's start (2026-12-05) ---------------------------------------
+
+
+class _LockAfterTheCall(M.RhythmSignals):
+    """The chip until 2026-12-05: a cycle followed L after the call, locked or not."""
+
+    def on_cycle(self, frame, back, period):
+        super().on_cycle(frame, back, period)
+        self.prev = self.prev[:3] + (self.L,)
+
+
+def no_lock_before_the_first_lock(cls=M.RhythmSignals):
+    """The C++ unit's case: decisions at 45, the tracker's cycles at 30, kicks every 30 frames, 240 frames (S1 not
+    locked yet): the cycles are scored."""
+    r = cls()
+    for f in range(240):
+        frame(r, f, f % 30 == 0)
+        if f % 6 == 0:
+            r.on_decision(f, 45.0, [30] * 3, [0.5] * 3)
+        if f % 30 == 0:
+            r.on_cycle(f, 0.0, 30.0)
+    return (not r.locked), not np.isnan(r.rep_pred)
+
+
+def test_no_lock_before_the_first_lock():
+    assert no_lock_before_the_first_lock() == (True, True)
+
+
+def straddling_cycle(cls=M.RhythmSignals):
+    """Locked at 45 at frame `at`; a cycle reported at `at`, 4 frames after its start, then one more, each with a kick
+    (repPred needs one): the first is scored (it began before the lock), the second is off the lock."""
+    r, at = cls(), None
+    for f in range(1000):
+        frame(r, f, f % 30 == 0)
+        if f % 30 == 0 and f > 0:
+            r.on_cycle(f, 0.0, 30.0)
+        if f % 6 == 0:
+            r.on_decision(f, 45.0, [30] * 3, [0.5] * 3)
+            if r.locked:
+                at = f
+                break
+    r.on_cycle(at, 4.0, 30.0)
+    for f in range(at + 1, at + 27):
+        frame(r, f, f == at + 10)
+    r.on_cycle(at + 26, 0.0, 30.0)
+    first = not np.isnan(r.rep_pred)
+    for f in range(at + 27, at + 57):
+        frame(r, f, f == at + 40)
+    r.on_cycle(at + 56, 0.0, 30.0)
+    return r.L, first, not np.isnan(r.rep_pred)
+
+
+def test_cycle_started_before_the_lock_has_none():
+    assert straddling_cycle() == (F(45), True, False)
+
+
+@pytest.mark.parametrize("case", [no_lock_before_the_first_lock, straddling_cycle], ids=["prelock", "straddling"])
+def test_mutant_lock_after_the_call_fails(case):
+    with pytest.raises(AssertionError):
+        assert case(_LockAfterTheCall) == case()
