@@ -125,3 +125,110 @@ def test_split_all_matches_the_old_overall_score():
     case = split_case()
     new, old = D.split_scores(*case)["all"], old_split(*case)["all"]
     assert (new["drum_f"], new["precision"], new["matched"]) == (old["drum_f"], old["precision"], old["matched"])
+
+
+# --- 4g follow-up: which kicks a fold predicts (prediction_detail) ---------------------------------------------
+
+import confidence_study as C  # noqa: E402
+
+LAG = 0.080      # larger than the 50 ms tolerance: a detail that forgot the lag matches nothing
+BEAT = 0.5
+
+
+def beat_cycles(peak_bins, nb=32, t0=10.0, t1=40.0, lag=LAG):
+    """Cycles of one beat starting on each kick (harness clock = label clock + lag), each predicting peak_bins."""
+    return [(k + lag, BEAT, np.asarray(peak_bins, int), nb) for k in np.arange(t0, t1, BEAT)]
+
+
+def kicks_case():
+    return np.arange(10.0, 40.0, BEAT)
+
+
+def test_detail_known_answer_extra_peak_halves_precision():
+    """One extra predicted kick per beat at the half beat (an off-beat bass note): precision 1/2, recall 1, 2 a
+    cycle, both at their cycle positions, only the accent matched."""
+    d = D.prediction_detail(beat_cycles([0, 16]), kicks_case(), LAG, 0.0, [12.0, 20.0])
+    assert d["precision"] == pytest.approx(0.5) and d["recall"] == pytest.approx(1.0)
+    assert d["f"] == pytest.approx(2 / 3)
+    assert d["per_cycle"]["mean"] == 2.0 and d["per_cycle"]["share"] == [0.0, 0.0, 1.0, 0.0, 0.0]
+    n = len(kicks_case())
+    assert d["position"]["predicted"][0] == n and d["position"]["predicted"][8] == n
+    assert d["position"]["matched"][0] == n and sum(d["position"]["matched"]) == n
+    for w in d["windows"]:
+        assert (w["precision"], w["recall"], w["per_cycle"]) == (pytest.approx(0.5), pytest.approx(1.0), 2.0)
+
+
+def test_detail_known_answer_missing_peak_halves_recall():
+    """Kicks on every half beat, one predicted per beat: recall 1/2, precision 1."""
+    kicks = np.arange(10.0, 40.0, BEAT / 2)
+    d = D.prediction_detail(beat_cycles([0]), kicks, LAG, 0.0, [12.0])
+    assert d["precision"] == pytest.approx(1.0) and d["recall"] == pytest.approx(0.5)
+    assert d["per_cycle"]["share"] == [0.0, 1.0, 0.0, 0.0, 0.0]
+
+
+def test_detail_offset_is_removed():
+    """Predictions 30 ms late on top of the lag: with T3's offset (0.030) every one matches at +-30 ms."""
+    cyc = [(s + 0.030, p, b, nb) for s, p, b, nb in beat_cycles([0])]
+    d = D.prediction_detail(cyc, kicks_case(), LAG, 0.030, [12.0], tol=0.010)
+    # The span is the cycles' (not moved by the offset, as in t3_windows), so the kick at 10.0 s is outside it and
+    # the first prediction is unmatched: 59 of 60.
+    assert d["precision"] == pytest.approx(59 / 60) and d["recall"] == pytest.approx(1.0)
+    d0 = D.prediction_detail(cyc, kicks_case(), LAG, 0.0, [12.0], tol=0.010)
+    assert d0["recall"] == 0.0
+
+
+def test_detail_matches_t3_windows():
+    """The per-window F and the counting are T3's own (t3_windows with the same offset), on a messy case: jittered
+    kicks, a missing kick, extra and missing peaks, and a window outside the span."""
+    rng = np.random.default_rng(4)
+    kicks = np.sort(np.arange(10.0, 40.0, BEAT) + rng.normal(0, 0.02, 60))
+    kicks = np.delete(kicks, [7, 30])
+    cyc = []
+    for i, k in enumerate(np.arange(10.0, 40.0, BEAT)):
+        bins = [0] if i % 3 else [0, 16]
+        if i % 7 == 0:
+            bins = [24]
+        cyc.append((k + LAG + 0.004, BEAT, np.asarray(bins), 32))
+    starts = [float(x) for x in np.arange(10.0, 37.0, 1.0)] + [60.0]
+    d = D.prediction_detail(cyc, kicks, LAG, 0.004, starts)
+    pred_h = np.sort(np.concatenate([s + b / nb * p for s, p, b, nb in cyc]))
+    span = (cyc[0][0] - LAG, cyc[-1][0] + cyc[-1][1] - LAG)
+    t3, _ = C.t3_windows(pred_h - LAG, span, kicks, starts, offset=0.004)
+    got = [w["f"] for w in d["windows"]]
+    assert np.allclose(got, t3, equal_nan=True)
+    assert np.isnan(got[-1])
+
+
+def detail_without_lag(cyc, kicks, lag, offset, starts, tol=D.DRUM_TOL_SEC):
+    """A detail that left the predictions on the harness clock."""
+    return D.prediction_detail(cyc, kicks, 0.0, offset, starts, tol)
+
+
+def detail_per_cycle_peak_one(cyc, kicks, lag, offset, starts, tol=D.DRUM_TOL_SEC):
+    """A detail that took one prediction per cycle (the strongest bin) instead of every peak."""
+    return D.prediction_detail([(s, p, b[:1], nb) for s, p, b, nb in cyc], kicks, lag, offset, starts, tol)
+
+
+@pytest.mark.parametrize("fn", [detail_without_lag, detail_per_cycle_peak_one], ids=["no_lag", "one_peak"])
+def test_detail_mutants_fail(fn):
+    d = fn(beat_cycles([0, 16]), kicks_case(), LAG, 0.0, [12.0])
+    with pytest.raises(AssertionError):
+        assert d["precision"] == pytest.approx(0.5) and d["recall"] == pytest.approx(1.0)
+
+
+def test_cycle_predictions_start_at_the_wrap():
+    """A cycle's start is the dump time minus the row phase there times the period, as score_windows builds it."""
+    rows = np.zeros(5, dtype=[("t_ms", float), ("phase", float)])
+    rows["t_ms"] = [1000, 1016, 1033, 1050, 1066]
+    rows["phase"] = [0.9, 0.95, 0.02, 0.06, 0.1]
+    pat = np.zeros(32)
+    pat[[0, 16]] = 1.0
+    (start, period_s, pk, nb), = D.cycle_predictions(rows, [(1.033, 31.25, pat)])
+    assert period_s == pytest.approx(0.5) and start == pytest.approx(1.033 - 0.02 * 0.5)
+    assert list(pk) == [0, 16] and nb == 32
+
+
+def test_mean_pattern_takes_the_commonest_length():
+    pats = [(0.0, 30.0, np.ones(30)), (0.5, 31.0, np.zeros(31)), (1.0, 31.0, np.full(31, 0.5))]
+    m = D.mean_pattern(pats)
+    assert m["len"] == 31 and m["share"] == pytest.approx(2 / 3, abs=1e-3) and m["mean"] == [0.25] * 31

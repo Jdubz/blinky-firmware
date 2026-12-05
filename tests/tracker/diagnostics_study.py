@@ -232,6 +232,90 @@ def mode_fractional(exe: str, fps: float, tmpd: Path, extra: tuple = ()) -> list
     return out
 
 
+POS_BINS = 16              # cycle-position histogram of the predicted kicks (fractions of the cycle, accent at 0)
+
+
+def cycle_predictions(rows: np.ndarray, pats: list) -> list[tuple[float, float, np.ndarray, int]]:
+    """Per tracker cycle, as score_windows builds them (harness clock): (start s, period s, predicted kick bins, bins).
+    start = the pattern dump's time - the row phase there x the period; the predictions are the pattern's peaks."""
+    t = rows["t_ms"] / 1000.0
+    out = []
+    for tw, period_f, pat in pats:
+        i = int(np.clip(np.searchsorted(t, tw), 0, len(t) - 1))
+        period_s = period_f / C.FPS_SPECTRAL
+        out.append((tw - float(rows["phase"][i]) * period_s, period_s, C.peaks(pat), len(pat)))
+    return out
+
+
+def prediction_detail(cyc: list, kicks: np.ndarray, lag: float, offset: float, starts: list[float],
+                      tol: float = DRUM_TOL_SEC) -> dict:
+    """T3's matching taken apart (confidence_study.t3_windows: predictions on the label clock, minus T3's offset,
+    matched one-to-one to the human kicks inside the cycles' span, closest first, +-tol). Returns:
+      precision, recall, f       over the whole span (f = 2m / (predictions + kicks), T3's pooled F)
+      per_cycle                  predicted kicks per cycle: mean and the share of cycles with 0, 1, 2, 3, 4+
+      position                   per cycle-position bin (POS_BINS, accent at 0): predictions, matched ones
+      windows                    per window start (T3's windows; nan outside the span): precision, recall, F,
+                                 predictions per cycle (the cycles starting in it), each pair in its kick's window
+                                 and each unmatched prediction or kick in its own, as t3_windows counts them."""
+    if not cyc:
+        return {"precision": float("nan"), "recall": float("nan"), "f": float("nan"), "per_cycle": {},
+                "position": {}, "windows": []}
+    times, pos, cidx = [], [], []
+    for i, (start, period_s, pk, nb) in enumerate(cyc):
+        for b in pk:
+            times.append(start + b / max(1, nb) * period_s - lag - offset)
+            pos.append(b / max(1, nb))
+            cidx.append(i)
+    order = np.argsort(times, kind="mergesort")
+    pred, pos = np.asarray(times, float)[order], np.asarray(pos, float)[order]
+    span = (cyc[0][0] - lag, cyc[-1][0] + cyc[-1][1] - lag)
+    act = np.asarray(kicks, float)
+    act = act[(act >= span[0]) & (act < span[1])]
+    pi = C.pair_index(act, pred, tol)
+    pm = np.zeros(len(pred), bool)
+    am = np.zeros(len(act), bool)
+    for a, p in pi:
+        am[a], pm[p] = True, True
+    m = len(pi)
+    counts = np.array([len(c[2]) for c in cyc])
+    pb = np.minimum((pos * POS_BINS).astype(int), POS_BINS - 1)
+    cstart = np.array([c[0] - lag for c in cyc])
+    wins = []
+    for w0 in starts:
+        w1 = w0 + C.WIN_S
+        if not (w0 >= span[0] and w1 <= span[1]):
+            wins.append({"t0": w0, "precision": float("nan"), "recall": float("nan"), "f": float("nan"),
+                         "per_cycle": float("nan")})
+            continue
+        mw = int(((act >= w0) & (act < w1) & am).sum())
+        up = int(((pred >= w0) & (pred < w1) & ~pm).sum())
+        ua = int(((act >= w0) & (act < w1) & ~am).sum())
+        cw = (cstart >= w0) & (cstart < w1)
+        wins.append({"t0": w0, "precision": mw / (mw + up) if mw + up else float("nan"),
+                     "recall": mw / (mw + ua) if mw + ua else float("nan"),
+                     "f": 2 * mw / (2 * mw + up + ua) if mw + up + ua else float("nan"),
+                     "per_cycle": float(counts[cw].mean()) if cw.any() else float("nan")})
+    n_all = len(pred) + len(act)
+    return {"precision": m / len(pred) if len(pred) else float("nan"),
+            "recall": m / len(act) if len(act) else float("nan"),
+            "f": 2 * m / n_all if n_all else float("nan"),
+            "per_cycle": {"mean": float(counts.mean()),
+                          "share": [float((counts == k).mean()) for k in range(4)] + [float((counts >= 4).mean())]},
+            "position": {"predicted": np.bincount(pb, minlength=POS_BINS).tolist(),
+                         "matched": np.bincount(pb[pm], minlength=POS_BINS).tolist()},
+            "windows": wins}
+
+
+def mean_pattern(pats: list) -> dict:
+    """The mean accent-aligned pattern over the cycles of the commonest length, and that length and share."""
+    lens = np.array([len(p) for _, _, p in pats])
+    if not len(lens):
+        return {"len": 0, "share": 0.0, "mean": []}
+    n = int(np.bincount(lens).argmax())
+    sel = [p for _, _, p in pats if len(p) == n]
+    return {"len": n, "share": round(len(sel) / len(pats), 3), "mean": np.round(np.mean(sel, axis=0), 3).tolist()}
+
+
 def mode_fold(stem, exe, fps, ffmpeg, tmpd) -> dict:
     """Plan 4g's L7: the accent and pattern folded at the fractional period (now) vs the integer period
     (--plp-fold-integer=1), on one track: T1-T3, the D3 residual, and drum F of the picked onsets."""
@@ -250,9 +334,26 @@ def mode_fold(stem, exe, fps, ffmpeg, tmpd) -> dict:
             raise SystemExit(f"{stem} ({name}): {len(det)} detections, {len(hits)} hits: a broken run, not drum F 0")
         hm, dm = match(hits, det, DRUM_TOL_SEC)
         p, r = float(dm.mean()), float(hm.mean())
+        # Which kicks each fold predicts (plan §9, 4g follow-up): T3's matching taken apart, per window and per
+        # cycle position, and the multiple of the human beat the tracker held in each window.
+        t = rows["t_ms"] / 1000.0
+        starts = C.window_starts(t - lag, end - lag)
+        cyc = cycle_predictions(rows, pats)
+        det_ = prediction_detail(cyc, kicks, lag, off, starts)
+        beat_f = g["beat_s"] * C.FPS_SPECTRAL
+        for w, wt in zip(det_["windows"], wins):
+            rm = (t - lag >= w["t0"]) & (t - lag < w["t0"] + C.WIN_S)
+            w["multiple"] = round(float(np.median(rows["period_f"][rm])) / beat_f, 3) if rm.any() else float("nan")
+            w["T3"], w["T2"] = wt["T3"], wt["T2"]
         out[name] = {**summary(wins), "T3_no_offset_search": summary(wins0)["T3"],
                      "residual_ms": round((off - (delay - lag)) * 1000, 1),
-                     "drum_f": round(2 * p * r / (p + r), 3) if p + r else 0.0}
+                     "drum_f": round(2 * p * r / (p + r), 3) if p + r else 0.0,
+                     "T3_offset_ms": round(off * 1000, 1), "T3_precision": round(det_["precision"], 3),
+                     "T3_recall": round(det_["recall"], 3), "T3_pooled_f": round(det_["f"], 3),
+                     "pred_per_cycle": round(det_["per_cycle"]["mean"], 3),
+                     "pred_per_cycle_share": [round(x, 3) for x in det_["per_cycle"]["share"]],
+                     "position": det_["position"], "windows": det_["windows"], "mean_pattern": mean_pattern(pats),
+                     "cycles": [(round(c[0], 3), round(c[1] * C.FPS_SPECTRAL, 2), c[3], c[2].tolist()) for c in cyc]}
     return out
 
 
@@ -294,6 +395,19 @@ def report(mode: str, rows: list[dict]) -> str:
         res = [(abs(r["integer"]["residual_ms"]), abs(r["fractional"]["residual_ms"])) for r in rows]
         lines += ["", f"Median |D3 residual|: integer {np.median([x for x, _ in res]):.1f} ms, fractional "
                   f"{np.median([y for _, y in res]):.1f} ms."]
+        lines += ["", "### Which kicks each fold predicts (T3's matching taken apart)", "",
+                  "| track | T3 precision int / frac | T3 recall int / frac | predicted per cycle int / frac | "
+                  "cycles with 0/1/2/3/4+ int | frac | T3 offset ms int / frac |", "|---|---|---|---|---|---|---|"]
+        for r in rows:
+            i, fr = r["integer"], r["fractional"]
+            pair = lambda k: f"{f(i[k])} / {f(fr[k])}"  # noqa: E731
+            lines.append(f"| {r['track']} | {pair('T3_precision')} | {pair('T3_recall')} | {pair('pred_per_cycle')} | "
+                         f"{i['pred_per_cycle_share']} | {fr['pred_per_cycle_share']} | {pair('T3_offset_ms')} |")
+        lines += ["", f"Predicted kicks by cycle position ({POS_BINS} bins, accent at 0): predicted / matched", ""]
+        for r in rows:
+            for v in ("integer", "fractional"):
+                pz = r[v]["position"]
+                lines.append(f"{r['track']} {v}: " + " ".join(f"{a}/{b}" for a, b in zip(pz["predicted"], pz["matched"])))
     else:
         lines = ["## D2: the pattern bias on vs off", "",
                  "| track | T3-good share | drum F on / off | precision on / off | kick R on / off | snare R on / off | "

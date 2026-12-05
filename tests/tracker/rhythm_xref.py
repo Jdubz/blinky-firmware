@@ -508,6 +508,106 @@ def _score_one(rep, prev, kicks, out):
     return o["rep"], o["n"], rep, 0
 
 
+# --- S1: the phase 2 study's own run against the chip ------------------------------------------------------
+
+
+def chip_decisions(run: Run) -> list[dict]:
+    """Per onDecision call, what the chip's S1 saw and decided: the frame, today's period g (None when <= 0), the
+    evidence (one of its kick events at most 125 frames back), the re-open (that evidence and the last two ended
+    cycles both scored and < 0, from the traced repPred), the cycle boundaries since the previous decision (C calls)
+    and the traced lock after it (None when 0)."""
+    kicks: list[int] = []
+    reps: list[float | None] = []
+    prev_kicks, bounds, out = 0, 0, []
+    for kind, ins, o in run.trace:
+        if kind == "F":
+            if o[O_KICKS] > prev_kicks:
+                kicks.append(int(ins[0]))
+            prev_kicks = o[O_KICKS]
+        elif kind == "C":
+            bounds += 1
+            reps.append(None if math.isnan(o[O_REP]) else float(o[O_REP]))
+        elif kind == "D":
+            frame, g = int(ins[0]), float(ins[1])
+            ev = bool(kicks) and frame - kicks[-1] <= EVIDENCE_FRAMES
+            out.append({"frame": frame, "g": g if g > 0 else None, "evidence": ev, "reopen": ev and _reopen("firmware", reps),
+                        "bounds": bounds, "L": o[O_L] if o[O_L] > 0 else None, "locked": bool(o[O_LOCKED])})
+            bounds = 0
+    return out
+
+
+def study_decisions(sig: dict) -> list[dict]:
+    """The same per decision from phase2_study.run_signals' result: its decision frame, g, evidence, re-open, the
+    tracker wraps (pattern-dump cycle starts) it applied as boundaries since the previous decision, and its lock."""
+    starts = [c[0] for c in sig["cycles"]]
+    out, wi = [], 0
+    for d in sig["dec"]:
+        n = 0
+        while wi < len(starts) and starts[wi] <= d["t"]:
+            n, wi = n + 1, wi + 1
+        out.append({"frame": int(round(d["t"] * FPS)), "g": d["g"], "evidence": bool(d["events"]),
+                    "reopen": bool(d["reopen"]), "bounds": n, "L": d["L"], "locked": None})
+    return out
+
+
+def _same_period(a: float | None, b: float | None) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return abs(a - b) <= 1e-4 * max(1.0, abs(b))
+
+
+def compare_decisions(chip: list[dict], study: list[dict], context: int = 40) -> dict:
+    """Decision by decision: where the study's S1 inputs (g, evidence, re-open, boundaries since the previous
+    decision) and its lock differ from the chip's. Locks are compared as values and as families (the chip's lock in
+    another family than the study's is what T1 sees). first_lock_diff: the first decision whose lock differs, with
+    every input difference in the `context` decisions up to it."""
+    n = min(len(chip), len(study))
+    out = {"decisions": n, "chip_decisions": len(chip), "study_decisions": len(study), "frame": 0, "g": 0,
+           "evidence": 0, "reopen": 0, "bounds": 0, "lock": 0, "lock_family": 0, "first_lock_diff": None,
+           "first_family_diff": None, "inputs_before_first_lock_diff": [], "first": {}}
+    for i in range(n):
+        c, s = chip[i], study[i]
+        diffs = []
+        if c["frame"] != s["frame"]:
+            diffs.append("frame")
+        if not _same_period(c["g"], s["g"]):
+            diffs.append("g")
+        for k in ("evidence", "reopen", "bounds"):
+            if c[k] != s[k]:
+                diffs.append(k)
+        for k in diffs:
+            out[k] += 1
+            out["first"].setdefault(k, (i, c["frame"], c[k], s[k]))
+        same_lock = _same_period(c["L"], s["L"])
+        same_fam = (c["L"] is None and s["L"] is None) or (c["L"] is not None and s["L"] is not None
+                                                          and RR.same_family(c["L"], s["L"]))
+        out["lock"] += not same_lock
+        out["lock_family"] += not same_fam
+        if not same_fam and out["first_family_diff"] is None:
+            out["first_family_diff"] = (i, c["frame"], c["L"], s["L"])
+        if not same_lock and out["first_lock_diff"] is None:
+            out["first_lock_diff"] = (i, c["frame"], c["L"], s["L"])
+            for j in range(max(0, i - context), i + 1):
+                cj, sj = chip[j], study[j]
+                dj = {k: (cj[k], sj[k]) for k in ("g", "evidence", "reopen", "bounds")
+                      if (not _same_period(cj[k], sj[k]) if k == "g" else cj[k] != sj[k])}
+                if dj:
+                    out["inputs_before_first_lock_diff"].append((j, cj["frame"], dj))
+    return out
+
+
+def study_vs_chip(run: Run, sig: dict | None = None) -> dict:
+    """phase2_study.run_signals (the study's S1, on the study's own inputs: its kick events from the frame dump, the
+    tracker's wraps from the pattern dump and the row phase, its own lock-following S3 for the re-open, the acf
+    trace's decisions) against the chip's S1 on the same harness run, decision by decision. replay_supervisor
+    checks the chip against rhythm_ref.Supervisor on the chip's inputs; this checks that the study measured the same
+    lock the chip holds."""
+    if sig is None:
+        rows = np.genfromtxt(run.rows_path, delimiter=",", names=True)
+        sig = P.run_signals(rows, run.pats, run.frames, run.acf)
+    return compare_decisions(chip_decisions(run), study_decisions(sig))
+
+
 # --- peakiness -------------------------------------------------------------------------------------------
 
 
