@@ -66,7 +66,9 @@ static void testFastLogExp() {
     // log2Fast's error relative to the float result's own precision: 2e-6 plus 1.5e-7 of |log2 x| (at x = 1e20,
     // log2 x = 66.4 and one float ulp is 7.6e-6). In dB that is at most 1.2e-5 + 9e-7 x |dB|: L3 allows 1e-4.
     double worstL = 0.0, worstE = 0.0;
-    for (int i = -400; i <= 200; i++) {
+    // Normal floats only: -Ofast flushes denormals (1e-40) to zero. The score's inputs are >= EPS_DB (1e-5), or ratios
+    // of two such values.
+    for (int i = -300; i <= 200; i++) {
         const float x = std::pow(10.0f, i / 10.0f);
         const double ref = std::log2((double)x);
         const double err = std::fabs(SnareFeat::log2Fast(x) - ref) / (2e-6 + 1.5e-7 * std::fabs(ref));
