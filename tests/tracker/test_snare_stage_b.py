@@ -200,7 +200,7 @@ def test_every_harness_run_goes_through_stage_a_with_the_bias_off():
 
 def test_the_harness_check_fails_on_a_direct_run_with_the_bias_on():
     """Mutation: a run with the picker's pattern bias left on (the biased picks) is caught."""
-    old = '    fr = S.harness_frames(exe, pcm, tmp, f"kit{int(-level)}", fps)\n'
+    old = '    fr = S.harness_frames(exe, pcm, tmp, f"kit{int(-level)}", fps, exact)\n'
     assert old in SRC
     bad = SRC.replace(old, '    fr = run_harness(exe, pcm, tmp / "k.csv", fps, 0.25, 1, ["--onset-pattern-bias=0.3"])\n')
     assert harness_calls(bad) != {"S.harness_frames", "S.study_track"}
