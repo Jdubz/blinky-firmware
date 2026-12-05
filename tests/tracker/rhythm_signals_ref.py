@@ -219,6 +219,7 @@ class RhythmSignals:
         self.high_total = 0
         self.win = []                       # (frame & 0xffff, g)
         self.L, self.pending, self.locked, self.switches = F(0), F(0), False, 0
+        self.lock_frame = 0
         self.support, self.last_support_frame = NAN, 0
         self.agree, self.agree_lock = NAN, NAN
         self.alpha = [0] * MAX_BINS
@@ -276,7 +277,11 @@ class RhythmSignals:
                 self.recent_reps = 0
         self._update_trust_target()
         self.have_prev = True
-        self.prev = (int(frame), F(back), F(period), self.L)
+        # S1's lock in force at the cycle's start (RhythmSignals::onCycle, 2026-12-05): none before the first lock or
+        # for a cycle that started before the decision S1 first locked at
+        start = F(F(int(frame)) - F(back))
+        lock = self.L if (self.locked and F(self.lock_frame) <= start) else F(0)
+        self.prev = (int(frame), F(back), F(period), lock)
 
     def on_pattern(self, p):
         p = [F(x) for x in p]
@@ -318,6 +323,7 @@ class RhythmSignals:
             if full and top * SHARE_DEN >= SHARE_NUM * len(gs):
                 self.L = g if fold_to(g, cent) > 0 else rep
                 self.locked = True
+                self.lock_frame = frame
                 self.last_support_frame = frame
             return
         agree_l = same_family(g, self.L)

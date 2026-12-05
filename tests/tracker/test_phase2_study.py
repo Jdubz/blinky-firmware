@@ -75,8 +75,8 @@ OTHER_F = 1.5 * BEAT_F         # another family
 
 
 def synthetic_outputs(kicks, g_of, dur=40.0, src_r=0.0, src0_lag=None, cycle_of=None):
-    """What harness_outputs would return for a tracker locked to a 0.5 s beat cycle: rows at 60 fps with the phase,
-    a pattern dump at each wrap, a frame dump with a bass-flux and SuperFlux impulse at each kick (the kick events
+    """What harness_run would return for a tracker locked to a 0.5 s beat cycle: rows at 60 fps with the phase,
+    a pattern dump at each wrap and the tracker's report of each, a frame dump with a bass-flux and SuperFlux impulse at each kick (the kick events
     and their presence gate), and a decision every 100 ms from g_of(t) (None = no valid decision). src0_lag/src_r: the
     first ACF source's own lag and its evidence (the others have none)."""
     t = np.arange(0.0, dur, 1 / 60)
@@ -102,7 +102,15 @@ def synthetic_outputs(kicks, g_of, dur=40.0, src_r=0.0, src0_lag=None, cycle_of=
         acf["new_valid"][i], acf["new_period_f"][i] = (1, g) if g else (0, 0.0)
     acf["src0_lag"] = BEAT_F if src0_lag is None else src0_lag
     acf["src0_r"] = src_r
-    return rows, pats, frames, acf
+    # the tracker's reports of the same cycles (tracker_reports): at the frame the wrap falls in, `back` frames after it,
+    # before that frame's decision (the chip advances the phase before it decides)
+    reports = []
+    for i in range(1, len(t)):
+        if rows["phase"][i] < rows["phase"][i - 1]:
+            w = (t[i] - rows["phase"][i] * period[i]) * 62.5
+            f = int(np.ceil(w))
+            reports.append((f, f - w, float(period[i] * 62.5), int((acf["apply_frame"] < f).sum())))
+    return rows, pats, frames, acf, reports
 
 
 def first_switch(sig):
@@ -113,27 +121,82 @@ def beat_kicks(lo, hi, offset=0.0):
     return np.arange(lo, hi, BEAT_S) + offset
 
 
-def test_reopen_reads_only_cycles_that_have_ended():
-    """A cycle's repPred is scored from its own hits, so at a decision S1 may read only cycles that ended by then."""
-    s3 = [{"t": 0.0, "rep": 0.9}, {"t": 0.5, "rep": -1.0}, {"t": 1.0, "rep": -0.5}, {"t": 1.5, "rep": 0.2}]
-    ends = np.array([0.5, 1.0, 1.5, 2.0])
-    assert P.completed_reps(s3, ends, 1.2) == [0.9, -1.0]          # the cycle from 1.0 is still running
-    assert P.completed_reps(s3, ends, 1.5) == [-1.0, -0.5]
-    assert P.completed_reps(s3, ends, 0.4) == []
+def held_rows(hold_rows):
+    """Rows at 60 fps of a 0.5 s cycle starting at 1.0 s, the first `hold_rows` rows after the start still reading the
+    old cycle's held phase (0.9999: PhaseClock holds the output below an accent not yet processed)."""
+    t = np.arange(0.0, 3.0, 1 / 60)
+    rows = np.zeros(len(t), dtype=[("t_ms", float), ("phase", float)])
+    rows["t_ms"], rows["phase"] = t * 1000.0, np.mod((t - 1.0) / 0.5, 1.0)
+    after = np.flatnonzero(t >= 1.0)[:hold_rows]
+    rows["phase"][after] = 0.9999
+    return rows
 
 
-def test_mutant_reopen_reading_started_cycles_fails():
-    """The pre-2026-12-04 reference: cycles that had started by t (one cycle of look-ahead)."""
-    def started(s3, rep_end, t, n=P.REOPEN_CYCLES):
-        j = int(np.searchsorted(np.array([x["t"] for x in s3]), t, side="right"))
-        return [x["rep"] for x in s3[max(0, j - n):j] if not np.isnan(x["rep"])]
-    orig = P.completed_reps
-    P.completed_reps = started
-    try:
-        with pytest.raises(AssertionError):
-            test_reopen_reads_only_cycles_that_have_ended()
-    finally:
-        P.completed_reps = orig
+@pytest.mark.parametrize("hold", [0, 1, 2])
+def test_s3_patterns_place_each_cycle_at_its_start(hold):
+    """score_windows recomputes a cycle's start as t - phase(t) x period: s3_patterns must give it a row whose phase
+    has wrapped, or the start lands a whole cycle early."""
+    rows = held_rows(hold)
+    (tw, pf, _), = P.s3_patterns(rows, [{"t": 1.0, "period_f": BEAT_F, "p": np.zeros(16)}])
+    i = int(np.searchsorted(rows["t_ms"] / 1000.0, tw))
+    assert abs(tw - rows["phase"][i] * BEAT_S - 1.0) < 1 / 60
+
+
+def test_mutant_s3_patterns_at_the_first_row_fails():
+    rows = held_rows(1)
+    t = rows["t_ms"] / 1000.0
+    tw = float(t[np.searchsorted(t, 1.0)])
+    i = int(np.searchsorted(t, tw))
+    assert abs(tw - rows["phase"][i] * BEAT_S - 1.0) > 0.4      # a cycle early: what the first version did
+
+
+def test_reopen_reads_the_last_two_ended_cycles():
+    """completed_reps: the last two cycles that have ended (s3 holds only those), an unscored one among them leaves
+    fewer than two, so no re-open."""
+    s3 = [{"rep": 0.9}, {"rep": -1.0}, {"rep": -0.5}, {"rep": -0.2}]
+    assert P.completed_reps(s3) == [-0.5, -0.2]
+    assert P.completed_reps(s3[:1]) == [0.9]
+    assert P.completed_reps(s3[:3] + [{"rep": float("nan")}]) == [-0.5]
+
+
+def test_s3_scores_a_cycle_when_it_ends_on_the_kicks_heard_by_then():
+    """run_signals scores each cycle at the next report, so at every decision S1 reads only cycles that have ended:
+    each scored cycle's end (the next report) is at or before the first decision that can read it."""
+    sig = P.run_signals(*synthetic_outputs(beat_kicks(0.0, 20.0), lambda t: BEAT_F, dur=20.0))
+    ends = [x["end"] for x in sig["s3"]]
+    assert ends == sorted(ends) and all(x["end"] > x["t"] for x in sig["s3"])
+    for d in sig["dec"]:
+        readable = sig["s3"][:max(0, d["reports_before"] - 1)]
+        assert all(x["end"] <= d["t"] + 1e-9 for x in readable)
+    assert len(sig["s3"]) == len(sig["cycle_starts"]) - 1          # the last cycle hasn't ended
+
+
+def short_cycle_hits(now):
+    """A cycle starting at frame 100 (0.5 s nominal) that the tracker ended at frame 120 (a forward correction began
+    the next one early); kicks at frames 100 and 125. Its hits on the kicks heard by `now`."""
+    ek = np.array([100, 125]) / 62.5
+    sm = P.SectionMemory(ek, None)
+    sm.step((100 / 62.5 - 0.5, 0.5, None, None, BEAT_F), None, now=100)   # a cycle before, so the next one is scored
+    x = sm.step((100 / 62.5, 0.5, None, None, BEAT_F), None, now=now)
+    return x["n"], sm.rep.alpha.copy()
+
+
+def test_s3_cycle_ending_early_doesnt_see_later_kicks():
+    """The chip scores a cycle when the next is reported, on the kicks it has by then (RhythmSignals::scoreCycle): the
+    kick at 125, inside the nominal span but after the end at 120, isn't this cycle's."""
+    _, a = short_cycle_hits(now=120)
+    _, a_all = short_cycle_hits(now=None)
+    assert a.sum() < a_all.sum()                      # the late kick was learned only without the cutoff
+    nb = len(a)
+    assert a[0] > 0 and a[int(round(25 / 31.25 * nb))] == 0
+
+
+def test_mutant_s3_seeing_kicks_after_the_end_fails(monkeypatch):
+    """The reference until 2026-12-05 scored a cycle over its whole nominal span, at start + period."""
+    real = P.SectionMemory.step
+    monkeypatch.setattr(P.SectionMemory, "step", lambda self, c, L=None, now=None: real(self, c, L, None))
+    with pytest.raises(AssertionError):
+        test_s3_cycle_ending_early_doesnt_see_later_kicks()
 
 
 def test_run_signals_reopens_when_repetition_collapses_with_events():
@@ -250,23 +313,82 @@ def test_mutant_synchrony_that_leaks_between_events_fails(monkeypatch):
 
 
 def test_s3_online_follows_the_lock_like_the_batch():
-    """run_signals builds the lock-following S3 online (each cycle once it ends, against the lock at its start). The
-    batch section_memory with the finished decisions' lock gives the same cycles: the online order adds no
+    """run_signals builds the lock-following S3 online (each cycle scored when the next is reported, against its lock).
+    The batch section_memory over the same cycles, locks and ends gives the same cycles: the online order adds no
     look-ahead and loses nothing."""
     g_of = lambda t: BEAT_F if t < 20.0 else OTHER_F  # noqa: E731
     cyc_of = lambda t: BEAT_S if t < 20.0 else 1.5 * BEAT_S  # noqa: E731
     rng = np.random.default_rng(4)
     kicks = np.concatenate([beat_kicks(0.0, 20.0), np.sort(rng.uniform(20.0, 40.0, 40))])
     sig = P.run_signals(*synthetic_outputs(kicks, g_of, cycle_of=cyc_of))
-    dt = np.array([d["t"] for d in sig["dec"]])
-
-    def lock_of(t0):
-        i = int(np.searchsorted(dt, t0, side="right")) - 1
-        return sig["dec"][i]["L"] if i >= 0 else None
-    batch = P.section_memory(sig["cycles"], sig["ek"], P.S3_T_HALF, lock_of=lock_of)
+    sm = P.SectionMemory(sig["ek"], P.S3_T_HALF)
+    batch = [sm.step((x["t"], x["period_f"] / 62.5, None, None, x["period_f"]), x["L"], now=int(round(x["end"] * 62.5)))
+             for x in sig["s3"]]
     assert [(x["t"], x["remap"]) for x in batch] == [(x["t"], x["remap"]) for x in sig["s3"]]
     assert np.allclose([x["rep"] for x in batch], [x["rep"] for x in sig["s3"]], equal_nan=True)
     assert any(x["remap"] == "off-lock" for x in sig["s3"])
+
+class _Sup:
+    def __init__(self, L, locked):
+        self.L, self.locked = L, locked
+
+
+def test_cycle_lock_known_answers():
+    """The lock S3 follows for a cycle (cycle_lock_of): S1's lock after the report's boundary, none before the first
+    lock, none for a cycle that started before the decision S1 first locked at (frame 300 here)."""
+    assert P.cycle_lock_of(_Sup(40.0, False), None, 250.0) is None      # L follows g before the first lock
+    assert P.cycle_lock_of(_Sup(31.0, True), 300, 296.0) is None        # began 4 frames before the lock
+    assert P.cycle_lock_of(_Sup(31.0, True), 300, 300.0) == 31.0        # began at the lock's decision
+    assert P.cycle_lock_of(_Sup(62.0, True), 300, 500.0) == 62.0        # after a switch applied at its boundary
+
+def prelock_case():
+    """g alternates between the beat and 1.5 beats every 100 ms for the first 6 s (no family holds the share, so S1
+    doesn't lock), then holds the beat. The tracker's cycles are beats throughout and the kicks are on every beat. Before
+    the lock S3 follows no lock, so it scores every cycle from the start; the old rule took the unlocked L (g) as a lock
+    and skipped the cycles whose start fell after a 1.5-beat decision."""
+    g_of = lambda t: (BEAT_F if int(round(t * 10)) % 2 else OTHER_F) if t < 6.0 else BEAT_F  # noqa: E731
+    return P.run_signals(*synthetic_outputs(beat_kicks(0.0, 40.0), g_of))
+
+
+def test_s3_follows_no_lock_before_s1_locks():
+    sig = prelock_case()
+    first_lock = next(d["t"] for d in sig["dec"] if d["locked"])
+    assert first_lock > 6.0
+    before = [x for x in sig["s3"] if x["t"] < first_lock - 0.6]
+    assert len(before) >= 8
+    assert not any(x["remap"] == "off-lock" for x in before), [(x["t"], x["remap"]) for x in before]
+
+
+def test_mutant_prelock_g_as_the_lock_fails(monkeypatch):
+    monkeypatch.setattr(P, "LOCK_RULE", "before")
+    with pytest.raises(AssertionError):
+        test_s3_follows_no_lock_before_s1_locks()
+
+
+def boundary_switch_case():
+    """The beat for 10 s, then g and the tracker's cycles move together to 1.5 beats (another family) with kicks on
+    every 1.5 beats. S1 switches at a cycle boundary once the new family holds the window; the cycle starting at that
+    boundary is the new lock's, so S3 scores it (a reset to the new cycle), not skips it as off the old lock."""
+    g_of = lambda t: BEAT_F if t < 10.0 else OTHER_F  # noqa: E731
+    cyc_of = lambda t: BEAT_S if t < 10.0 else 1.5 * BEAT_S  # noqa: E731
+    kicks = np.concatenate([beat_kicks(0.0, 10.0), np.arange(10.0, 40.0, 1.5 * BEAT_S)])
+    return P.run_signals(*synthetic_outputs(kicks, g_of, cycle_of=cyc_of))
+
+
+def test_cycle_starting_at_the_switch_follows_the_new_lock():
+    sig = boundary_switch_case()
+    ts = first_switch(sig)
+    assert ts is not None and ts > 10.0
+    # the first cycle starting at or after the switch's boundary: the switch is applied at a wrap before ts
+    at = [x for x in sig["s3"] if 10.0 < x["t"] <= ts and abs(x["period_f"] - OTHER_F) < 1.0]
+    switch_cycle = at[-1]                  # the cycle whose start is the boundary the switch applied at
+    assert switch_cycle["remap"] != "off-lock", [(x["t"], x["remap"]) for x in at[-3:]]
+
+
+def test_mutant_switch_not_applied_at_the_boundary_fails(monkeypatch):
+    monkeypatch.setattr(P, "LOCK_RULE", "before")
+    with pytest.raises(AssertionError):
+        test_cycle_starting_at_the_switch_follows_the_new_lock()
 
 
 def reopen_case():
@@ -294,7 +416,7 @@ def test_reopen_reads_the_lock_following_s3():
 def test_mutant_reopen_reading_the_unlocked_s3_fails(monkeypatch):
     """The phase 2 reference before 2026-12-04 read the raw-period (unlocked) S3."""
     real = P.SectionMemory.step
-    monkeypatch.setattr(P.SectionMemory, "step", lambda self, cycle, L=None: real(self, cycle, None))
+    monkeypatch.setattr(P.SectionMemory, "step", lambda self, cycle, L=None, now=None: real(self, cycle, None, now))
     with pytest.raises(AssertionError):
         test_reopen_reads_the_lock_following_s3()
 
