@@ -264,7 +264,18 @@ def test_tracker_cycles_are_on_the_rows_clock(a1):
     rep_start = np.array([c.start for c in cycles])
     near = np.array([rep_start[np.argmin(np.abs(rep_start - s))] for s in out_start])
     same = np.abs(near - out_start) < 0.010
-    assert same.mean() >= 0.95, same.mean()
+    d_all = out_start - near
+    int_d = int_start - near
+    info = {"n_dump": len(pats), "n_reports": len(cycles), "share_10ms": float(same.mean()),
+            "share_20ms": float((np.abs(d_all) < 0.020).mean()),
+            "d_ms_pct_5_25_50_75_95": np.round(np.percentile(d_all, [5, 25, 50, 75, 95]) * 1000, 2).tolist(),
+            "int_d_ms_pct": np.round(np.percentile(int_d, [5, 25, 50, 75, 95]) * 1000, 2).tolist(),
+            "ext_ms_pct": np.round(np.percentile((np.mod(rows["phase"][idx] - rows["plp_phase"][idx] + 0.5, 1.0) - 0.5)
+                                                 * per_s, [5, 50, 95]) * 1000, 2).tolist(),
+            "first_rows": [(round(float(t[i]), 4), round(float(rows["phase"][i]), 4), round(float(rows["plp_phase"][i]), 4),
+                            round(float(x) * 1000, 2)) for i, x in list(zip(idx, d_all))[40:60]],
+            "reports_near": [(c.frame, round(c.back, 3), round(c.period_f, 3)) for c in cycles[40:60]]}
+    assert same.mean() >= 0.95, info
     d_out = (out_start - near)[same]
     assert np.median(np.abs(d_out)) <= 0.002 and np.percentile(np.abs(d_out), 95) <= 0.004, (
         np.median(d_out), np.percentile(np.abs(d_out), 95), np.abs(d_out).max())
