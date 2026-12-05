@@ -294,7 +294,9 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
     out = {"cycles": 0, "compared": 0, "inexact": 0, "adopted": 0, "mismatch": [], "field_mismatch": [],
            "chosen_bar": 0, "formed": 0, "dumps": len(dumps), "log": rp.log}
     ci = 0
+    first_lock = X.first_lock_tracker()   # S3's lock for a cycle: S1's lock in force at its start (rhythm_xref)
     for i, ((kind, ins, o), fw) in enumerate(zip(run.trace, fields, strict=True)):
+        fl = first_lock(kind, ins, o)
         if kind == "F":
             if o[X.O_KICKS] > pk:
                 kicks.append(int(ins[0]))
@@ -306,7 +308,7 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
         if prev is not None:
             out["cycles"] += 1
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back))
-        prev = (frame, back, period, o[X.O_L])
+        prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         d = dumps[ci]
         ci += 1
         if d.frame != frame:

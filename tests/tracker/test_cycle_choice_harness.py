@@ -216,13 +216,15 @@ def ideal_choice(name, tmp_path_factory) -> list[dict]:
     lag = event_lag(run, np.asarray(truth.kicks, float))
     frames = [int(round((t + lag) * FPS)) for t in truth.kicks]
     rp, prev, out = CX.Replay(), None, []
+    first_lock = X.first_lock_tracker()
     for kind, ins, o in run.trace:
+        fl = first_lock(kind, ins, o)
         if kind != "C":
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], frames, (prev[0], prev[1]), (frame, back))
-        prev = (frame, back, period, o[X.O_L])
+        prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.rep is None:
             continue
         nb = rp.rep.nb

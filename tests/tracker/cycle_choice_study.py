@@ -255,7 +255,9 @@ def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float) -> tup
     kicks: list[int] = []
     pk, prev, ci, out = 0, None, 0, []
     stats = {"replay_mismatch": 0}
+    first_lock = X.first_lock_tracker()
     for kind, ins, o in run.trace:
+        fl = first_lock(kind, ins, o)
         if kind == "F":
             if o[X.O_KICKS] > pk:
                 kicks.append(int(ins[0]))
@@ -268,7 +270,7 @@ def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float) -> tup
             before = {k: c.ptr for k, c in enumerate(rp.cc.cands, start=1) if c is not None}
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back))
             wi.after_cycle(rp, before)
-        prev = (frame, back, period, o[X.O_L])
+        prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         d, ps = cc_dumps[ci], ps_dumps[ci]
         ci += 1
         if not d.active:
@@ -291,13 +293,15 @@ def snare_wraps(run: X.Run, snare_frames: list[int], beat_f: float) -> list[Wrap
     predict for the coming cycle (with its own choice, by its own F on the snares)."""
     rp = CX.Replay()
     prev, out = None, []
+    first_lock = X.first_lock_tracker()
     for kind, ins, o in run.trace:
+        fl = first_lock(kind, ins, o)
         if kind != "C":
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], snare_frames, (prev[0], prev[1]), (frame, back))
-        prev = (frame, back, period, o[X.O_L])
+        prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.rep is None:
             continue
         cands = [(c.n, c.ptr, c.a, c.b) if c is not None else None for c in rp.cc.cands]
