@@ -14,7 +14,7 @@
 //   decision    the committed global rule: event iff logit >= logit(tau), i.e. p >= tau. p is reported for every
 //               decided candidate (the score reads sound, not role: any other rule stays offline, on p)
 // The configuration (which features, which are normalised, the prominence rings, the weights) comes from
-// SnareWeights.h, generated from the study's weights files (tools/gen_snare_weights.py): the full score on the
+// SnareWeights.h, generated from the study's weights files (tools/gen_snare_weights.py): a measured variant on the
 // ESP32-S3, the nRF52840's variant chosen by measured impact under R6 (section 9, D.6).
 //
 // The Python reference (tests/tracker/snare_stage_d_ref.py) computes the same from the host harness's exact frame

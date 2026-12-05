@@ -33,11 +33,11 @@ DEGENERATE = 1e-6       # a z whose scale is below this x (|x| + 1) is a constan
 
 
 def header_sources(header: Path = HEADER) -> dict[str, Path]:
-    """The weights files the generated header was written from: {"full": path, "nrf": path}."""
-    m = re.search(r"^// Sources: --full (\S+) --nrf (\S+)$", header.read_text(), re.M)
+    """The weights files the generated header was written from: {"s3": path, "nrf": path}."""
+    m = re.search(r"^// Sources: --s3 (\S+) --nrf (\S+)$", header.read_text(), re.M)
     if not m:
         raise ValueError(f"{header}: no Sources line")
-    return {"full": REPO / m.group(1), "nrf": REPO / m.group(2)}
+    return {"s3": REPO / m.group(1), "nrf": REPO / m.group(2)}
 
 
 def weights_and_variant(path: Path) -> tuple[dict, R.Variant]:
@@ -119,7 +119,7 @@ def check_run(files: dict[str, Path]) -> dict:
     frames = read_dump(files["frames"])
     src = header_sources()
     res = {}
-    for tag, key in (("nrf", "snare"), ("full", "snare_full")):
+    for tag, key in (("nrf", "snare"), ("s3", "snare_full")):
         w, v = weights_and_variant(src[tag])
         res[tag] = compare(frames, read_dump(files[key]), w, v)
     return res

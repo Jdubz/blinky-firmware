@@ -6,7 +6,7 @@
       at tau; chip-side mutants on the recorded output must fail it
   R3  every snare output byte-identical at pattern bias 0 and 0.3; at 0 the shadow equals the main picker
   L4  with the score off (--no-snare=1) every other output is byte-identical
-  L2  the kit from the chip's own p (the full configuration): snares and clap+snares above hats, toms, bass and kicks
+  L2  the kit from the chip's own p (both configurations): snares and clap+snares above hats, toms, bass and kicks
       at every level; the lone clap's p is printed (reported, not asserted: the score reads sound, not role); A8 (hats
       only) and A9 (room noise) record their events; A4-A6's snares are recorded with the events near them
   and the generated header equals the generator's output, the C++ unit test's RAM constants equal the reference's.
@@ -126,7 +126,7 @@ def test_chip_side_mutant_fails(how, tmp_path_factory):
     on = runs("kit-50", tmp_path_factory)[0]
     bad = Path(str(on["snare_full"]) + f".{how}")
     _mutate_dump(on["snare_full"], bad, how)
-    w, v = SX.weights_and_variant(SX.header_sources()["full"])
+    w, v = SX.weights_and_variant(SX.header_sources()["s3"])
     r = SX.compare(SX.read_dump(on["frames"]), SX.read_dump(bad), w, v)
     assert r["failures"], how
 
@@ -134,7 +134,7 @@ def test_chip_side_mutant_fails(how, tmp_path_factory):
 @needs_harness
 def test_reference_with_a_shifted_weight_fails(tmp_path_factory):
     on = runs("kit-50", tmp_path_factory)[0]
-    w, v = SX.weights_and_variant(SX.header_sources()["full"])
+    w, v = SX.weights_and_variant(SX.header_sources()["s3"])
     w = {**w, "w": [w["w"][0]] + w["w"][2:] + [w["w"][1]]}   # the weight table one entry shifted
     r = SX.compare(SX.read_dump(on["frames"]), SX.read_dump(on["snare_full"]), w, v)
     assert r["failures"]
@@ -201,7 +201,7 @@ def test_scenarios_record_their_snare_events(name, tmp_path_factory):
 def test_header_is_the_generators_output(tmp_path):
     src = SX.header_sources()
     out = tmp_path / "h.h"
-    subprocess.run([sys.executable, str(SX.REPO / "tools" / "gen_snare_weights.py"), "--full", str(src["full"]),
+    subprocess.run([sys.executable, str(SX.REPO / "tools" / "gen_snare_weights.py"), "--s3", str(src["s3"]),
                     "--nrf", str(src["nrf"]), "--out", str(out)], check=True)
     assert out.read_text() == SX.HEADER.read_text(), "regenerate blinky-things/audio/SnareWeights.h"
 
@@ -216,7 +216,7 @@ def test_cpp_ram_constants_are_the_references():
 def test_header_configs_match_their_weights_files():
     """Each configuration's column count and normalised count are its weights file's variant's."""
     text = SX.HEADER.read_text()
-    for tag, struct in (("full", "SnareCfgFull"), ("nrf", "SnareCfgNrf")):
+    for tag, struct in (("s3", "SnareCfgS3"), ("nrf", "SnareCfgNrf")):
         w, v = SX.weights_and_variant(SX.header_sources()[tag])
         body = text[text.index(f"struct {struct} {{"):]
         assert int(re.search(r"NZ = (\d+);", body).group(1)) == len(v.z_names())

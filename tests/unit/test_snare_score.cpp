@@ -83,11 +83,11 @@ static void testFastLogExp() {
 }
 
 static void testLayout() {
-    using S = SnareScoreT<SnareCfgFull>;
-    std::printf("sizeof(SnareScoreT<SnareCfgFull>) = %zu, <SnareCfgNrf> = %zu\n", sizeof(S),
+    using S = SnareScoreT<SnareCfgS3>;
+    std::printf("sizeof(SnareScoreT<SnareCfgS3>) = %zu, <SnareCfgNrf> = %zu\n", sizeof(S),
                 sizeof(SnareScoreT<SnareCfgNrf>));
-    CHECK(sizeof(S) == (size_t)ram(SnareCfgFull::NZ, SnareCfgFull::RING == SnareFeat::RING_BOTH ? SnareCfgFull::K : 0,
-                                   SnareCfgFull::RING != SnareFeat::RING_NONE ? SnareCfgFull::K : 0),
+    CHECK(sizeof(S) == (size_t)ram(SnareCfgS3::NZ, SnareCfgS3::RING == SnareFeat::RING_BOTH ? SnareCfgS3::K : 0,
+                                   SnareCfgS3::RING != SnareFeat::RING_NONE ? SnareCfgS3::K : 0),
           "full: sizeof %zu", sizeof(S));
     CHECK(sizeof(SnareScoreT<SnareCfgNrf>) ==
               (size_t)ram(SnareCfgNrf::NZ, SnareCfgNrf::RING == SnareFeat::RING_BOTH ? SnareCfgNrf::K : 0,
@@ -130,7 +130,7 @@ static void run(S& s, Frames& fr, uint32_t& frame, int n, float pulse = 0.0f) {
 }
 
 static void testCandidatesAndTiming() {
-    using S = SnareScoreT<SnareCfgFull>;
+    using S = SnareScoreT<SnareCfgS3>;
     S s;
     Frames fr;
     uint32_t frame = 1000;
@@ -160,11 +160,11 @@ static void testCandidatesAndTiming() {
           s.decided(), s.lastFrame(), s.dropped());
     // the first MIN_SEEN are not scored
     CHECK(!s.hasP() && s.scored() == 0, "scored inside the warm-up");
-    for (int k = 0; k < SnareCfgFull::MIN_SEEN; k++) {
+    for (int k = 0; k < SnareCfgS3::MIN_SEEN; k++) {
         run(s, fr, frame, 1, 0.5f);
         run(s, fr, frame, 4);
     }
-    CHECK(s.scored() == s.decided() - (uint32_t)SnareCfgFull::MIN_SEEN && s.hasP(), "scored %u of %u", s.scored(),
+    CHECK(s.scored() == s.decided() - (uint32_t)SnareCfgS3::MIN_SEEN && s.hasP(), "scored %u of %u", s.scored(),
           s.decided());
     // a candidate needs two frames before it
     S t;
@@ -179,7 +179,7 @@ static void testCandidatesAndTiming() {
 }
 
 static void testKnownFeatures() {
-    using S = SnareScoreT<SnareCfgFull>;
+    using S = SnareScoreT<SnareCfgS3>;
     using namespace SnareFeat;
     S s;
     Frames fr(0.01f);
@@ -204,7 +204,7 @@ static void testKnownFeatures() {
           x[NOISE_PROMINENCE_DB]);
     CHECK(x[STRENGTH] == 0.7f && x[ACT] == 0.5f, "strength %g act %g", x[STRENGTH], x[ACT]);
     // the prominence window is the K frames before: a loud frame K+1 back is outside it, K back inside
-    static const int backs[2] = {SnareCfgFull::K + 1, SnareCfgFull::K};
+    static const int backs[2] = {SnareCfgS3::K + 1, SnareCfgS3::K};
     for (int back : backs) {
         S u;
         Frames g(0.01f);
@@ -218,13 +218,13 @@ static void testKnownFeatures() {
         run(u, g, f, 1, 0.7f);
         run(u, g, f, 2);
         const float pr = S::debug.x[NOISE_PROMINENCE_DB];
-        if (back > SnareCfgFull::K) CHECK(std::fabs(pr - 20.0f) < 0.01f, "loud frame outside the window: %g", pr);
+        if (back > SnareCfgS3::K) CHECK(std::fabs(pr - 20.0f) < 0.01f, "loud frame outside the window: %g", pr);
         else CHECK(pr < 19.0f, "loud frame inside the window: %g", pr);
     }
 }
 
 static void testSilenceIsFinite() {
-    using S = SnareScoreT<SnareCfgFull>;
+    using S = SnareScoreT<SnareCfgS3>;
     S s;
     Frames fr(0.0f);
     std::memset(&fr.f, 0, sizeof(fr.f));
@@ -241,7 +241,7 @@ static void testSilenceIsFinite() {
 }
 
 static void testEventIsTheLogitAgainstTau() {
-    using S = SnareScoreT<SnareCfgFull>;
+    using S = SnareScoreT<SnareCfgS3>;
     S s;
     Frames fr(0.01f);
     uint32_t frame = 0;
@@ -256,7 +256,7 @@ static void testEventIsTheLogitAgainstTau() {
         if (s.hasP() && s.lastScored()) {
             checked++;
             ev += s.lastEvent();
-            CHECK(s.lastEvent() == (s.logit() >= SnareCfgFull::LOGIT_TAU), "event vs logit at %d", k);
+            CHECK(s.lastEvent() == (s.logit() >= SnareCfgS3::LOGIT_TAU), "event vs logit at %d", k);
             const float lc = s.logit() > 30.0f ? 30.0f : (s.logit() < -30.0f ? -30.0f : s.logit());
             CHECK(std::fabs(s.p() - 1.0f / (1.0f + std::exp(-lc))) < 2e-6f, "p vs logit at %d", k);
         }

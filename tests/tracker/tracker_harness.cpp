@@ -218,7 +218,7 @@ static const char* g_frameFeatures = nullptr;
 namespace SnareDump {
 FILE* out = nullptr;
 FILE* fullOut = nullptr;
-SnareScoreT<SnareCfgFull> full;
+SnareScoreT<SnareCfgS3> full;
 const AudioTracker* tracker = nullptr;
 
 template <class S>
@@ -763,7 +763,7 @@ int main(int rawArgc, char** rawArgv) {
         }
         SnareDump::header(SnareDump::fullOut);
         SnareDump::tracker = &tracker;
-        SnareScoreT<SnareCfgFull>::decideHook = [](const SnareScoreT<SnareCfgFull>& sc) {
+        SnareScoreT<SnareCfgS3>::decideHook = [](const SnareScoreT<SnareCfgS3>& sc) {
             SnareDump::write(SnareDump::fullOut, sc);
         };
     }
