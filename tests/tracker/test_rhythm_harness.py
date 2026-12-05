@@ -275,7 +275,7 @@ def test_tracker_cycles_are_on_the_rows_clock(a1):
             "first_rows": [(round(float(t[i]), 4), round(float(rows["phase"][i]), 4), round(float(rows["plp_phase"][i]), 4),
                             round(float(x) * 1000, 2)) for i, x in list(zip(idx, d_all))[40:60]],
             "reports_near": [(c.frame, round(c.back, 3), round(c.period_f, 3)) for c in cycles[40:60]]}
-    assert same.mean() >= 0.95, info
+    assert same.mean() >= 0.95, "\n" + "\n".join(f"{k}: {v}" for k, v in info.items())
     d_out = (out_start - near)[same]
     assert np.median(np.abs(d_out)) <= 0.002 and np.percentile(np.abs(d_out), 95) <= 0.004, (
         np.median(d_out), np.percentile(np.abs(d_out), 95), np.abs(d_out).max())
