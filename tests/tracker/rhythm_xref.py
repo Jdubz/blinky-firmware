@@ -560,11 +560,14 @@ def compare_decisions(chip: list[dict], study: list[dict], context: int = 40) ->
     """Decision by decision: where the study's S1 inputs (g, evidence, re-open, boundaries since the previous
     decision) and its lock differ from the chip's. Locks are compared as values and as families (the chip's lock in
     another family than the study's is what T1 sees). first_lock_diff: the first decision whose lock differs, with
-    every input difference in the `context` decisions up to it."""
+    every input difference in the `context` decisions up to it. diff_runs: (first index, frame, length) of each run of
+    consecutive decisions whose locks differ; max_diff_run the longest."""
     n = min(len(chip), len(study))
     out = {"decisions": n, "chip_decisions": len(chip), "study_decisions": len(study), "frame": 0, "g": 0,
            "evidence": 0, "reopen": 0, "bounds": 0, "lock": 0, "lock_family": 0, "first_lock_diff": None,
-           "first_family_diff": None, "inputs_before_first_lock_diff": [], "first": {}}
+           "first_family_diff": None, "inputs_before_first_lock_diff": [], "first": {}, "diff_runs": [],
+           "max_diff_run": 0}
+    run_start = None
     for i in range(n):
         c, s = chip[i], study[i]
         diffs = []
@@ -583,6 +586,13 @@ def compare_decisions(chip: list[dict], study: list[dict], context: int = 40) ->
                                                           and RR.same_family(c["L"], s["L"]))
         out["lock"] += not same_lock
         out["lock_family"] += not same_fam
+        if not same_lock and run_start is None:
+            run_start = i
+        if (same_lock or i == n - 1) and run_start is not None:
+            length = i - run_start + (0 if same_lock else 1)
+            out["diff_runs"].append((run_start, chip[run_start]["frame"], length))
+            out["max_diff_run"] = max(out["max_diff_run"], length)
+            run_start = None
         if not same_fam and out["first_family_diff"] is None:
             out["first_family_diff"] = (i, c["frame"], c["L"], s["L"])
         if not same_lock and out["first_lock_diff"] is None:
@@ -594,6 +604,13 @@ def compare_decisions(chip: list[dict], study: list[dict], context: int = 40) ->
                 if dj:
                     out["inputs_before_first_lock_diff"].append((j, cj["frame"], dj))
     return out
+
+
+# The study's cycle boundaries are the tracker's wraps as the 60 fps rows see them (the pattern dump), so a boundary
+# within a frame of a decision can fall on the other side of it than the chip's C call, and a switch then applies one
+# decision later or earlier: a lock difference of one decision. Anything longer is a real divergence (2026-12-05:
+# reggaeton's study S1 held another lock for the whole track from 5 s).
+STUDY_LOCK_SHIFT = 1
 
 
 def study_vs_chip(run: Run, sig: dict | None = None) -> dict:
@@ -718,6 +735,7 @@ def cross_reference(run: Run) -> dict:
         "s2_sources": source_votes_vs_study(run),
         "s3": replay_section_memory(run),
         "peakiness": compare_peakiness(run),
+        "s1_study": study_vs_chip(run),
     }
 
 
@@ -763,6 +781,11 @@ def failures(x: dict) -> list[str]:
         f.append(f"S3: repPred/repN differ from repetition.Repetition: {s3['rep_mismatch'][:3]} {s3['repn_mismatch'][:3]}")
     if s3["ring_bound"]:
         f.append(f"S3: the 96-kick ring dropped kicks of {s3['ring_bound']} scored cycle(s)")
+    st = x["s1_study"]
+    if st["chip_decisions"] != st["study_decisions"] or st["max_diff_run"] > STUDY_LOCK_SHIFT:
+        f.append(f"S1 study: phase2_study's lock differs from the chip's for {st['max_diff_run']} decisions in a row "
+                 f"(runs {st['diff_runs'][:4]}; first {st['first_lock_diff']}, input differences before it "
+                 f"{st['inputs_before_first_lock_diff'][-4:]})")
     if x["peakiness"]["exact_mismatch"]:
         f.append(f"peakiness differs from rhythm_ref.peakiness: {x['peakiness']['exact_mismatch'][:3]}")
     return f
@@ -775,6 +798,8 @@ def summary(x: dict) -> dict:
         "kick_events": x["kick_exact"]["fw"], "high_events": x["high_exact"]["fw"],
         "event_diffs": len(x["kick_exact"]["diffs"]) + len(x["high_exact"]["diffs"]),
         "s1_switches": x["s1"]["switches_fw"],
+        "s1_study_lock_diffs": x["s1_study"]["lock"], "s1_study_reopen_diffs": x["s1_study"]["reopen"],
+        "s1_study_bound_diffs": x["s1_study"]["bounds"],
         "s1_reopen_before_lock_diff": len(s1b["lock_mismatch"]) + len(s1b["locked_mismatch"]),
         "reopen_rule_diff": x["s1"]["reopen_rule_diff"],
         "lsup_boxcar_mean_diff": round(x["s1"]["support_check"].get("boxcar_mean_diff", float("nan")), 3),

@@ -100,3 +100,43 @@ def test_t1_share_known_answer():
     s = LP.t1_share(decs, 30.0)
     assert s == {"right": 0.75, "none": 1, "n": 5}         # 30, 60, 15.2 (x1/2 within 4%) right; 45 wrong
     assert LP.t1_share(decs, 30.0, after_frame=25) == {"right": 0.5, "none": 0, "n": 2}
+
+
+def test_diff_runs_and_the_one_decision_shift():
+    """A switch applied one decision later on the study's side (its boundary fell after the decision) is a run of 1;
+    a lock held differently for 5 decisions is a run of 5, and fails the L3 rule (rhythm_xref.STUDY_LOCK_SHIFT)."""
+    chip = [dec(60 + 6 * i, L=30.0 if i < 10 else 45.0) for i in range(30)]
+    study = [dec(60 + 6 * i, L=30.0 if i < 11 else 45.0) for i in range(30)]
+    c = X.compare_decisions(chip, study)
+    assert c["diff_runs"] == [(10, 120, 1)] and c["max_diff_run"] == 1
+    assert c["max_diff_run"] <= X.STUDY_LOCK_SHIFT
+    for i in range(20, 25):
+        study[i]["L"] = 67.5                # x1.5 of the chip's 45 for 5 decisions
+    c = X.compare_decisions(chip, study)
+    assert c["diff_runs"] == [(10, 120, 1), (20, 180, 5)] and c["max_diff_run"] == 5 > X.STUDY_LOCK_SHIFT
+
+
+def test_diff_run_reaching_the_end_is_counted():
+    chip = [dec(60 + 6 * i) for i in range(10)]
+    study = [dec(60 + 6 * i, L=30.0 if i < 7 else 60.0) for i in range(10)]
+    assert X.compare_decisions(chip, study)["diff_runs"] == [(7, 102, 3)]
+
+
+def test_failures_report_a_long_divergence():
+    """rhythm_xref.failures fails on a study lock that differs for more than one decision in a row, and on different
+    decision counts; a one-decision shift passes."""
+    base = {k: {"unexplained": [], "only_fw": [], "only_ref": []} for k in ("kick_exact", "high_exact", "kick_study", "high_study")}
+    x = {"contiguous": True, "f_rows": 1, "frame_dump_rows": 1, "d_rows": 1, "acf_rows": 1, **base,
+         "s1": {"lock_mismatch": [], "locked_mismatch": [], "switches_fw": 0, "switches_ref": 0, "window_overflow": 0,
+                "support_check": {"n": 0}},
+         "s2_sources": {"mismatch": []}, "s2": {"agree_mismatch": [], "agree_lock_mismatch": []},
+         "s3": {"rep_mismatch": [], "repn_mismatch": [], "scored_fw": 0, "scored_ref": 0, "ring_bound": 0},
+         "peakiness": {"exact_mismatch": []}}
+    chip = [dec(60 + 6 * i) for i in range(10)]
+    ok = X.compare_decisions(chip, [dec(60 + 6 * i, L=30.0 if i != 4 else 45.0) for i in range(10)])
+    bad = X.compare_decisions(chip, [dec(60 + 6 * i, L=30.0 if i < 4 else 45.0) for i in range(10)])
+    assert X.failures({**x, "s1_study": ok}) == []
+    f = X.failures({**x, "s1_study": bad})
+    assert len(f) == 1 and f[0].startswith("S1 study")
+    short = X.compare_decisions(chip, chip[:9])
+    assert X.failures({**x, "s1_study": short})[0].startswith("S1 study")
