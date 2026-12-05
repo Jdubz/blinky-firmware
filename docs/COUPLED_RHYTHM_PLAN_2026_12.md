@@ -2002,8 +2002,10 @@ The fix: phase 2 picks the chip's own signal (`highflux`), with a delta fitted l
 **Snare stages A and B, re-run on 15 reviews** (the snare score's own record is `SNARE_DETECTION_RESEARCH_2026_12.md` §7–§8, written at 11 and 13 reviews):
 - **Stage A** is unchanged by the test-gap PRs: held-out score F 0.493, AUROC 0.863.
 - **Stage B** (level-invariant raw + normalised) gives 0.625 / 0.622, the mean and worst over −60/−50/−40 dB. It now chooses the global threshold; at 13 reviews it was 0.603 / 0.593, with Otsu at 0.615 / 0.609.
-- **The committed weights are stale:** `tests/tracker/snare_stage_b_weights.json` was fitted on 13 reviews with the prior-EM rule, and the 15-review run chooses the global rule.
-- Refreshing the weights and the snare document's numbers is a follow-up for the snare work. Nothing on the chip reads the score yet.
+- **The weights are refitted on the 15 (2026-12-05, run 47467400896; snare doc §8.8).** The same procedure picks the global threshold, 0.625 / 0.622 against Otsu 0.617 / 0.611 and prior EM 0.566 / 0.561. The committed file was the 13-review model with prior EM.
+  - The pick isn't stable at this much truth: leaving one track out gives Otsu twice in 15, and the folds' threshold runs from 0.10 to 0.35.
+  - Stage B now has its own held-out leak test.
+  - Nothing on the chip reads the score yet.
 
 ### Changed 2026-12-04: the chip's agreement needs kick events; S1's re-open reads ended cycles
 
@@ -2318,8 +2320,19 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
      - **The fix (#298):** one lock rule on every side (`phase2_study.cycle_lock_of`: S1's lock as of the cycle's report, none before the first lock or for a cycle that began before it), and the study's S1 and S3 on the tracker's cycle reports (`tracker_reports`) in the chip's order. Now the study's lock equals the chip's at every decision on all 15 reviews (`lock_parity`, run 47465530573). Reported-only signals; the tracker is unchanged (L4). What moved: §9 phase 2 (S1 T1 0.772 → 0.788, reggaeton 0.76 → 1.00; S3's bins and the S3/S1 signal rows); the chip's signals by at most 0.002 in AUROC.
      - **Still open, measurement:** every study's T3 reads the pattern dump's cycles, which are not the tracker's (above). What that moves is a follow-up.
      - **For the owner (S1 is reported only):** S1's lock value depends on where it first locked, and its family rule is relative to that value, so two locks of one family can disagree about a ×8. A canonical lock (the family member in the beat range) would remove the dependence. Proposed, not built.
-   - **The studies search for the detection lag** that the harness already knows. On techno-minimal-01 the search was ambiguous (−10 ms against 220 ms), and the tie went to the wrong one: the true lag is about 23 ms, so that track's T4 and drum F are scored 33 ms off centre. T1–T3 and D4 are unaffected.
-   - **Stale snare weights:** `tests/tracker/snare_stage_b_weights.json` was fitted on 13 reviews with the prior-EM rule; on 15 reviews the run chooses the global threshold (0.625 / 0.622). A refit, with its leak test, comes before any snare work (item 6).
+   - **The studies' detection lag: resolved (2026-12-05, #296).** The studies searched it per track, and on techno-minimal-01 the search was ambiguous (−10 ms against 220 ms) and the tie went the wrong way.
+     - No lag was stored anywhere: the simulated rig's 0 ms prior is a tie-break only.
+     - `harness_lag.py` now holds the rig's calibrated lags: onsets 23.7 ms, kick events 21.7 ms, the medians of the per-track searches on the reviews. Every study that scores the reviews uses them. The search is a cross-check that prints and flags any track more than 20 ms away; it flags techno-minimal-01's onsets and techno-minimal-emotion's kick events on every run. Known-answer and mutant tests are in §4.0.
+     - **Re-run** (§9, "The known detection lag"; control runs on the base reproduce the old numbers exactly):
+       - techno-minimal-01's T4 kick recall 0.967 → 0.988, drum F 0.439 → 0.449, T3 offset 40 → 7 ms;
+       - every T3 offset moved by its old lag minus 23.7 ms; no vote changed.
+     - **One correction to what this item said:** D4 was not unaffected. Its "today" (T3) was, but the emulated fold and O-pattern moved by up to 0.05 and 0.02, because they put the tracker's cycles on the frame dump. Its "dominant" didn't change on any track.
+     - **Also found:** M3's dip window reads each track's lag error directly, by up to 0.06 AUROC. Its pad band went 12 → 11 of 14; the rule still holds.
+   - **Stale snare weights: refitted (2026-12-05, #304).** `snare_stage_b_weights.json` is now fitted on all 15 complete reviews by the documented procedure (run 47467400896, after the test gate). The gate includes stage B's new held-out leak test, with a must-fail leaky variant.
+     - **The rule:** the procedure picks the global threshold. Held-out F from −50 dB, mean / worst level: global 0.625 / 0.622, Otsu 0.617 / 0.611, prior EM 0.566 / 0.561. At 13 reviews prior EM had won by 0.001.
+     - **The model:** τ 0.35 → 0.15. The feature weights correlate at 0.95 with the old ones.
+     - **Unstable, so stated rather than chosen:** across truth sets the pick went prior EM → global. Within the 15, dropping dubstep or trance-infected-vibes makes it Otsu (by 0.003), and the folds' τ runs from 0.10 to 0.35. Global and Otsu are within 0.01; prior EM is clearly behind.
+     - **On the synthetic kit:** the refit scores a lone clap 0.66–0.85 (0.08–0.15 before) and fires on it. The score reads sound, not role (snare doc §8.8).
    - **The nRF52840's late frame:** `frames_late` 1 in the lights phase of some hardware runs since 2026-12-03 22:00 (none in 37 runs before; never on the ESP32-S3). Box load and #258's `micros()` reads are ruled out. #271's counters (`framesLateBy`, `lastLateWhy`, the `SerialOut` wait counters) are on staging now and say why the next one happened.
    - **The render-activity check** on the nRF52840 has been marginal since 4g (0.050–0.056 against its 0.051 bar). Not yet looked at: whether the check's bar, the render, or 4g's effect on what the generators see is the cause.
 

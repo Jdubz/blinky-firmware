@@ -352,6 +352,27 @@ def test_loto_b_never_sees_the_held_out_track():
     assert seen == [sorted(t["name"] for t in tracks if t["name"] != f"t{k}") for k in range(4)]
 
 
+def leaky_matched_job(job):
+    """A broken variant of the study's _matched_job (the mutation): one model chosen on every track, the held-out one
+    included, and applied to each."""
+    tracks, std = job
+    m = B.choose_b(tracks, std)
+    return [m] * len(tracks), [B.apply_rules(m, t) for t in tracks]
+
+
+@pytest.mark.parametrize("std", [False, True])
+@pytest.mark.parametrize("impl,must_pass", [(B._matched_job, True), (leaky_matched_job, False)])
+def test_held_out_scores_show_no_leak(impl, must_pass, std):
+    """Stage A's leak test for stage B's path (_matched_job: the outer folds, the inner choice of the L2 weight, the
+    threshold and every rule's hyper-parameters, then the rules on the held-out track): on private_tracks, where
+    track j's labels depend only on feature j, a held-out AUROC near 0.5 means no leak. The leaky variant, trained on
+    the held-out track too, ranks it well and fails. The from-50 path (evaluate) applies these same -50 dB folds."""
+    tracks = private_tracks(k=3, n=120)
+    _, applied = impl((tracks, std))
+    aucs = [a["auroc"] for a in applied]
+    assert (max(aucs) < 0.65) == must_pass, aucs
+
+
 def test_apply_rules_global_is_stage_as_threshold():
     tracks = private_tracks(k=3, n=200)
     m = B.choose_b(tracks[:2], std=False, rules=("global", "otsu"))

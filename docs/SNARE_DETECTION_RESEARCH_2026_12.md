@@ -469,10 +469,10 @@ Stage A's 38 features plus 12 cheap ones from the frame dump: raw flux, 5–8 kH
 
 ### 8.5 Synthetic snare-role kit (L2)
 
-`synth.kit_track` plays a snare (1–5 kHz noise plus 180/330 Hz body), a hat, a tom (a decaying tone, no noise), a clap (three band-passed noise bursts and a tail, no body), a layered clap+snare, a bass note and a kick. Two alternating bars at 120 BPM for 40 s, at −60/−50/−40 dB, through the harness with the bias off. The final model scores it: fitted on every review at −50 dB, `tests/tracker/snare_stage_b_weights.json`, from the 13-review run.
+`synth.kit_track` plays a snare (1–5 kHz noise plus 180/330 Hz body), a hat, a tom (a decaying tone, no noise), a clap (three band-passed noise bursts and a tail, no body), a layered clap+snare, a bass note and a kick. Two alternating bars at 120 BPM for 40 s, at −60/−50/−40 dB, through the harness with the bias off. The final model scores it: fitted on every review at −50 dB, `tests/tracker/snare_stage_b_weights.json`. That was the 13-review run's model until 2026-12-05 and is the 15-review refit since (§8.8).
 - **At every level, in both runs:** median score snare 0.995–0.998, clap+snare 0.992–0.997; hat, tom, bass and kick 0.000–0.001. AUROC 1.000. Each run's rule fires on exactly the snares and the clap+snares (19 + 9).
 - The raw model failed this at −40 dB (hats at 1.0, AUROC 0.617; run 47215475386).
-- **A lone clap scores 0.08–0.15 (0.000 on the 11-review model).** A clap without a snare body isn't a snare to this score. The owner counts a clap playing the snare's role as a snare (§6), and the score can't see role, so a lone clap in that role will be missed. The reviewed tracks' claps are layered on snares.
+- **A lone clap scores 0.08–0.15 (0.000 on the 11-review model; 0.66–0.85 on the 15-review refit, §8.8).** A clap without a snare body isn't a snare to this score. The owner counts a clap playing the snare's role as a snare (§6), and the score can't see role, so a lone clap in that role will be missed. The reviewed tracks' claps are layered on snares.
 - PR validation's L2 test (`test_snare_stage_b.py -k synthetic_kit`) holds the committed weights to this ranking at all three levels.
 
 ### 8.6 Pattern and repetition from the improved events (−50 dB)
@@ -494,7 +494,7 @@ Stage A's 38 features plus 12 cheap ones from the frame dump: raw flux, 5–8 kH
 
 - **Keep:**
   - the level-invariant raw features plus every normalised feature, all 50 (best mean and best worst level on both truth sets);
-  - **Otsu on the running logit histogram as the decision rule.** It is the only rule at or above the global threshold on both truth sets with these features (worst level 0.609 vs 0.593 on 13; 0.631 vs 0.568 on 11), and it never collapses as prior EM does. The 13-review run's automatic pick was prior EM, by 0.001 in mean over levels. The weights file records that pick; the score's weights don't depend on the rule.
+  - **Otsu on the running logit histogram as the decision rule.** It is the only rule at or above the global threshold on both truth sets with these features (worst level 0.609 vs 0.593 on 13; 0.631 vs 0.568 on 11), and it never collapses as prior EM does. The 13-review run's automatic pick was prior EM, by 0.001 in mean over levels. The score's weights don't depend on the rule. **On 15 reviews (§8.8) the procedure picks the global threshold, 0.008 ahead of Otsu**, so this recommendation rests on 11 and 13 reviews only; §8.8 gives the numbers.
   - S3 for snare repetition.
 - **Drop:**
   - the six absolute magnitudes as *raw* inputs (they stay as normalised inputs);
@@ -503,6 +503,46 @@ Stage A's 38 features plus 12 cheap ones from the frame dump: raw flux, 5–8 kH
 - **Stage C (per-track prototypes) is not indicated.** The gap that remains on named tracks is the threshold, on tracks whose ranking is already 0.93–0.998: trance-goa, machine-drum, reggaeton and dub-groove. A timbre prototype does not move a threshold. The timbre gaps are dubstep, whose ceiling is coverage (the picker's misses, shared with kicks), trance-party and trance-infected-vibes. Stage C would have to beat stage B on those without losing elsewhere, and the literature predicts +1–3 points at best (§1.2).
 - **Recommended next step: stage D, reported only.** Port the score (94 weights, the anchored normalisation, the Otsu histogram) to both chips as stream and harness fields, behind §5's stage D gates: L3 parity on the reviews, L4 byte-identical outputs, L6 on both chips, heap and `frames_late` 0.
 - **An open question, research first:** a threshold that lands right on sparse-snare tracks. On the four tracks above every rule tried sits well below the oracle. Any fix must stay label-free and pattern-free.
+
+### 8.8 The refit on 15 reviews (2026-12-05)
+
+The committed weights were the 13-review run's, with that run's pick, prior EM. They are refitted on all 15 complete reviews by the same procedure (`snare_stage_b_study.py`, unchanged): the same 50 features, every choice inside the fold, the chosen (variant, rule) the best mean over −60/−50/−40 dB of the from-−50 held-out F, and the final model chosen the same way on every review at −50 dB.
+- **Run:** tracker-study **47467400896**, after its test gate passed. The gate now includes stage B's own held-out leak test: `test_held_out_scores_show_no_leak` runs the study's fold path on private tracks, and a variant trained on the held-out track must fail it.
+- **Reproduces:** run 47318443054 (15 reviews, 2026-12-04) to the last digit, except the pattern table, which reads the corrected human grid (blinky-corpus#57).
+- **Truth:** 15 reviews, 2,077 snares at −50 dB; 7,367 / 8,013 / 8,173 candidates at −60 / −50 / −40 dB.
+
+**Held-out F, level-invariant raw + normalised, from −50 dB (mean over the three levels / worst level):**
+
+| rule | 13 reviews (old weights' run) | 15 reviews (refit) |
+|---|---|---|
+| global | 0.603 / 0.593 | **0.625 / 0.622** |
+| Otsu | 0.615 / 0.609 | 0.617 / 0.611 |
+| prior EM | **0.616 / 0.607** | 0.566 / 0.561 |
+
+Matched at −50 dB the refit's means are global 0.629, Otsu 0.612, prior EM 0.569 (oracle τ 0.722, AUROC 0.933). The pre-port band events score 0.436 and the chip's own `getHighFlux` events 0.422.
+
+**The procedure's choice is not stable at this much truth:**
+- **Across truth sets** it went from prior EM (13 reviews, by 0.001) to global (15, by 0.008). Prior EM fell 0.050. Its worst tracks at −50 dB are trance-infected-vibes 0.179 (global 0.636), trance-party 0.203 (0.435) and the new techno-minimal-01 0.389 (0.496): the collapse on single tracks that §8.1 named.
+- **Leaving one track out of the 15** keeps global on 13 and gives Otsu on 2 (without dubstep, by 0.003; without trance-infected-vibes, by 0.003). Where global stays, it leads by 0.0005 (without goa) to 0.021.
+- **The global threshold itself moves.** The outer folds chose τ from 0.10 to 0.35 (0.15 and 0.20 five times each). The final model's τ is 0.15, against 0.35 in the 13-review model.
+
+So the documented procedure gives global on 15 reviews, and that is what the file records. Global and Otsu are within 0.01 and trade places with one track. Prior EM is clearly behind. No pick is made here beyond the procedure's.
+
+**Old → new weights** (`snare_stage_b_weights.json`):
+- variant inv_both (unchanged); rule prior EM → global;
+- λ 10 (unchanged); τ 0.35 → 0.15; π 0.265 → 0.240;
+- the bias −16.30 → −12.57;
+- the 94 feature weights correlate at 0.95, with a largest change of 3.7 and a sign change on 20, all small.
+
+**On the synthetic kit (L2), the refit:**
+- ranks snares and clap+snares above hats, toms, bass and kicks at every level, AUROC 1.000 (median score 0.985–0.998 against at most 0.002);
+- **scores a lone clap 0.66–0.85**, where the 13-review model scored it 0.08–0.15, and its global τ of 0.15 fires on all 10 claps. The owner counts a clap in the snare's role as a snare (§6). The score still can't see role, so it would now also take a lone clap that isn't one.
+
+**Pattern from the refit's events (−50 dB):**
+- top slot on 10 of 15;
+- mean at the human top 0.69;
+- occupancy L1 1.32;
+- S3 `repPred` 0.493 and the 32-slot table 0.342, against 0.718 and 0.688 for the human snares.
 
 ## Sources
 
