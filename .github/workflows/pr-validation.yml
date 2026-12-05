@@ -290,11 +290,12 @@ jobs:
 
     # A 2 s frame must land where 2 s of frames would (no stretched
     # animation); the rhythm phase extrapolation is capped and monotonic.
-    # UBSan: a long frame must not overflow the physics either.
+    # UBSan: a long frame must not overflow the physics either. A test pattern's end restarts
+    # the generator's clocks instead of catching up the paused span.
     - name: Build and run (UBSan)
       run: |
         mkdir -p build
-        g++ -std=c++17 -Wall -Wextra -O1 -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero           -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840           -I blinky-simulator/include -I blinky-things tests/timing/timing_test.cpp           blinky-things/types/PixelMatrix.cpp blinky-things/types/BlinkyAssert.cpp           blinky-things/physics/PhysicsContext.cpp blinky-things/particles/Particle.cpp           blinky-things/math/SimplexNoise.cpp blinky-things/generators/Fire.cpp           blinky-things/generators/Water.cpp blinky-things/generators/PlasmaGlobe.cpp           blinky-things/generators/Audio.cpp -o build/timing_test
+        g++ -std=c++17 -Wall -Wextra -O1 -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero           -fno-sanitize-recover=all -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840           -I blinky-simulator/include -I blinky-things tests/timing/timing_test.cpp           blinky-things/types/PixelMatrix.cpp blinky-things/types/BlinkyAssert.cpp           blinky-things/physics/PhysicsContext.cpp blinky-things/particles/Particle.cpp           blinky-things/math/SimplexNoise.cpp blinky-things/generators/Fire.cpp           blinky-things/generators/Water.cpp blinky-things/generators/PlasmaGlobe.cpp           blinky-things/generators/Audio.cpp blinky-things/effects/HueRotationEffect.cpp           blinky-things/render/EffectRenderer.cpp blinky-things/render/RenderPipeline.cpp -o build/timing_test
         build/timing_test
 
     - name: Setup Python

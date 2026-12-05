@@ -92,7 +92,14 @@ void RenderPipeline::render(const AudioControl& audio) {
     pixelMatrix_->clear();
     if (testPattern_.active()) {
         testPattern_.fill(*pixelMatrix_);
+        generatorPaused_ = true;
     } else {
+        // Back from a test pattern: the generator didn't run meanwhile, so its clocks restart
+        // rather than catch up the paused span in one long render (a late frame).
+        if (generatorPaused_) {
+            currentGenerator_->restartClocks();
+            generatorPaused_ = false;
+        }
         currentGenerator_->generate(*pixelMatrix_, audio);
         if (effectType_ != EffectType::NONE) {
             currentEffect_->apply(pixelMatrix_);
