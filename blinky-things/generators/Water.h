@@ -92,6 +92,10 @@ public:
     bool begin(const DeviceConfig& config) override;
     void generate(PixelMatrix& matrix, const AudioControl& audio) override;
     void reset() override;
+    void restartClocks() override {
+        ParticleGenerator::restartClocks();
+        waterClock_.restart();
+    }
     const char* getName() const override { return "Water"; }
     GeneratorType getType() const override { return GeneratorType::WATER; }
 
