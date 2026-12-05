@@ -13,7 +13,8 @@
 //     blinky-things/physics/PhysicsContext.cpp blinky-things/particles/Particle.cpp \
 //     blinky-things/math/SimplexNoise.cpp blinky-things/generators/Fire.cpp \
 //     blinky-things/generators/Water.cpp blinky-things/generators/PlasmaGlobe.cpp \
-//     blinky-things/generators/Audio.cpp -o build/timing_test
+//     blinky-things/generators/Audio.cpp blinky-things/effects/HueRotationEffect.cpp \
+//     blinky-things/render/EffectRenderer.cpp blinky-things/render/RenderPipeline.cpp -o build/timing_test
 
 #include <algorithm>
 #include <chrono>
@@ -40,6 +41,10 @@
 #include "generators/Water.h"
 #undef private
 #undef protected
+
+#include "hal/mock/MockLedStrip.h"
+#include "render/LEDMapper.h"
+#include "render/RenderPipeline.h"
 
 static int failures = 0;
 
@@ -227,6 +232,74 @@ static void testGenerators() {
     });
 }
 
+// A test pattern replaces the generator (the test box's camera checks hold one ~15 s). When it
+// ends, the generator's first frame must not catch up the paused span: its clocks restart, so
+// the step is bounded (today a whole second of physics substeps in one render, a late frame).
+static void testResumeAfterTestPattern() {
+    const DeviceConfig cfg = deviceConfig(false);
+    MockLedStrip leds(cfg.matrix.width * cfg.matrix.height);
+    leds.begin();
+    LEDMapper mapper;
+    RenderPipeline pipe;
+    CHECK(mapper.begin(cfg) && pipe.begin(cfg, leds, mapper), "pipeline begin");
+    const uint32_t slotMs = 17;
+    const GeneratorType types[] = {GeneratorType::FIRE, GeneratorType::WATER, GeneratorType::LIGHTNING,
+                                   GeneratorType::AUDIO};
+    for (GeneratorType type : types) {
+        CHECK(pipe.setGenerator(type), "setGenerator");
+        const bool isAudio = type == GeneratorType::AUDIO;
+        auto probe = [&]() -> float {  // a value the generator's clock advances
+            switch (type) {
+                case GeneratorType::FIRE: return pipe.getFireGenerator()->noiseTime_;
+                case GeneratorType::WATER: return pipe.getWaterGenerator()->noiseTime_;
+                case GeneratorType::LIGHTNING: return pipe.getPlasmaGlobeGenerator()->noiseTime_;
+                default: return pipe.getAudioVisGenerator()->smoothedEnergy_;
+            }
+        };
+        AudioControl a = steadyAudio();
+        if (isAudio) a.energy = 0.0f;  // the smoothed energy settles at 0, then steps to 1 below
+        uint32_t t = 1000;
+        float before = 0.0f, perSlot = 0.0f;
+        for (int i = 0; i < 60; i++, t += slotMs) {
+            SimulatorTime::setSimulatedTime(t);
+            before = probe();
+            pipe.render(a);
+            perSlot = probe() - before;
+        }
+        pipe.testPattern().solid(255, 0, 0);
+        for (const uint32_t end = t + 15000; t < end; t += 100) {
+            SimulatorTime::setSimulatedTime(t);
+            pipe.render(a);
+        }
+        pipe.testPattern().off();
+        before = probe();
+        if (isAudio) a.energy = 1.0f;
+        SimulatorTime::setSimulatedTime(t);
+        pipe.render(a);
+        const float step = probe() - before;
+        const char* name = pipe.getGeneratorName();
+        if (isAudio) {
+            // One slot of smoothing toward 1: what a bounded step can move it at most.
+            const float bound = 1.0f - pipe.getAudioVisGenerator()->params_.levelSmoothing;
+            CHECK(step <= bound, "%s: first frame after the test pattern moved %f (bound %f): caught up the pause",
+                  name, step, bound);
+        } else {
+            CHECK(perSlot > 0.0f, "%s: the clock advances while running", name);
+            CHECK(step <= 3.0f * perSlot, "%s: first frame after the test pattern stepped %f (%f per slot): caught "
+                  "up the pause", name, step, perSlot);
+        }
+        // And it keeps running at the slot rate afterwards.
+        t += slotMs;
+        SimulatorTime::setSimulatedTime(t);
+        before = probe();
+        pipe.render(a);
+        if (!isAudio) {
+            CHECK(probe() - before > 0.0f && probe() - before <= 3.0f * perSlot, "%s: next slot steps %f",
+                  name, probe() - before);
+        }
+    }
+}
+
 int main() {
     testFrameClock();
     testPhysicsSteps();
@@ -234,6 +307,7 @@ int main() {
     testPhaseAdvance();
     testFakeAudio();
     testGenerators();
+    testResumeAfterTestPattern();
     if (failures) {
         std::printf("%d timing check(s) failed\n", failures);
         return 1;

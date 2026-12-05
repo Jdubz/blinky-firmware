@@ -136,6 +136,7 @@ private:
 
     // State
     bool initialized_;
+    bool generatorPaused_ = false;  // a test pattern replaced the generator (render())
     int width_, height_;
 
     // Prevent copying

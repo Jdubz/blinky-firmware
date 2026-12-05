@@ -46,6 +46,14 @@ public:
     virtual void reset() = 0;
 
     /**
+     * Restart the frame clocks after a span in which generate() didn't run (a test pattern
+     * replaced the generator): the next frame advances by 0, not by the whole paused span,
+     * which would run the paused seconds' physics in one long render. Only the clocks; the
+     * animation's state is kept. A generator with clocks of its own restarts them too.
+     */
+    virtual void restartClocks() { frameClock_.restart(); }
+
+    /**
      * Get the name of this generator (for display/logging)
      */
     virtual const char* getName() const = 0;
