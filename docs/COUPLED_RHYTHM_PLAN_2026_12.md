@@ -1084,10 +1084,11 @@ On the chip's events none of them predicts the human kicks better. A predictor t
   - They are pre-compressor because the soft-knee compressor (instant attack, 2 s release) lowers every band after any loud frame. That would make a loud event look percussive whatever it is: M3 found the same (§4.15, "As built").
   - The band means are computed in `AudioTracker` (`KickEvidence::bandMeans`) and traced as inputs, so L3 replays them.
 - **Per frame, in Q8 dB:**
-  - L_b = round(256 · 6.0206 · log2(max(m_b, 10⁻¹²))) for the 8 bands above the kick band, b = 3…10 (437 Hz–8 kHz), clamped to ±127 dB;
-  - the frame's loudest band M = the same of max over all 11 band means (the log is monotone, so this equals the max of the rounded levels).
-  - These go into a ring of the last 2K + 1 = 9 frames (int16).
-  - The reference models every float32 step and the rounding (round half away from zero, `lroundf`).
+  - L_b = 256 · 20 log10(m_b), rounded, for the 8 bands above the kick band, b = 3…10 (437 Hz–8 kHz), clamped to ±127 dB;
+  - the frame's loudest band M = the same of the max over all 11 band means;
+  - these go into a ring of the last 2K + 1 = 9 frames (int16).
+  - **The log is a table, in integers:** log2 from the float's exponent plus a 33-knot table of its mantissa with linear interpolation. The error is under 0.0011 dB, a quarter of a Q8 step. Zero, negative and subnormal magnitudes read as −127 dB.
+  - So the reference computes the same levels bit for bit. `log2f` would differ from numpy's float32 log2 in the last bit, and under the chip's −Ofast the compiler may reassociate the scaling: a Q8 level would then round differently on a few percent of frames. With the table, every decision is exact (L3).
 - **Per kick event at frame t** (the existing un-biased, music-gated events: R3; queued until the frame K = 4 later, a 64 ms delay):
   - **Floor (one per event):** F = max(M over t−1…t+1) − 60 dB. Every level below F is raised to F before it is used.
     - Without a floor, a band that is empty except for the attack's spectral splatter reads as percussive.
@@ -1114,8 +1115,8 @@ On the chip's events none of them predicts the human kicks better. A predictor t
   - **Harness:** columns `kick_conf_share` and `kick_p_db`. `--no-kick-evidence=1` turns it off (L4).
   - The decisions themselves reach the studies through the trace.
 - **Cost (derived; L6 measures):**
-  - **RAM:** the ring, 9 × 9 int16 = 162 B; the pending events, 3 × uint16; totals and the last outputs, about 24 B. About 190 B in all, so `rsBytes` goes from 3164 to about 3350 B, 82% of R6's 4 KB. The snare score (snare stage D) is budgeted against what is left (agreed with its author).
-  - **CPU:** per frame, 9 `log2f`, the band sums (127 adds) and a ring write: about 10–15 µs on the nRF52840. That is inside `rsUs`'s 200 µs (118–149 µs today), but the largest new per-frame cost so far, so L6 reports it. Per event, eight medians of 9 and one of 8, under 5 µs.
+  - **RAM:** the ring, 9 × 9 int16 = 162 B; the pending events, 4 × 5 B; totals and the last outputs, about 30 B. About 210 B in all, so `rsBytes` goes from 3164 to about 3375 B, 82% of R6's 4 KB. The snare score (snare stage D) is budgeted against what is left (agreed with its author).
+  - **CPU:** per frame, 9 table logs (a few integer operations each), the band sums (127 adds) and a ring write: about 5–10 µs on the nRF52840. That is inside `rsUs`'s 200 µs (118–149 µs today), but the largest new per-frame cost so far, so L6 reports it. Per event, eight medians of 9 and one of 8, under 5 µs.
 
 **The offline what-if (L5; it changes nothing on the chip):**
 - S3's reference and the cycle choice's (`cycle_choice_xref.Replay`, which L3 shows equals the chip), and the table's (`pattern_sequence_xref.Replay`), are driven at the chip's own cycles and lock (as the snare T3s are, §9) by three event streams:
@@ -1133,7 +1134,8 @@ On the chip's events none of them predicts the human kicks better. A predictor t
   - **a short note:** a step lasting 4 frames reads as percussive (P = 20 dB), the documented limit of K = 4;
   - **the majority:** +30 dB impulses in 4 of the 8 bands give P = 0 and no kick; in 5 of the 8, P = 30 dB and a kick;
   - **the floor:** an event 40 dB louder in band 0 than anything else, with empty upper bands that rise only by splatter: every upper level is at F, P = 0. With F computed per frame instead (the mutant below), P > 0;
-  - **scale:** every band ×10^(±20/20) gives the same P within 1 Q8 LSB (the log's rounding) and the same flag;
+  - **scale:** every band ×10^(±20/20) gives the same P within 1 Q8 LSB (the levels' rounding) and the same flag;
+  - **the levels:** powers of two give 256 · 20 log10(2^k) exactly; over 12 decades the table log is within 1 Q8 step of 256 · 20 log10(m); zero, negative and subnormal magnitudes read −127 dB;
   - **the click a frame early:** the impulse at t − 1 still gives P = X; at t − 2 it gives P = 0;
   - **causality and delay:** the decision is made on the call K frames after the event and reads nothing later (changing frame t + 5 changes nothing; changing t + 4 changes the median);
   - **the start:** an event in the first K frames of the ring is abstained;
@@ -1163,8 +1165,9 @@ On the chip's events none of them predicts the human kicks better. A predictor t
 - **L3, the C++ against the reference** (`test_kick_evidence_parity.py`):
   - a driver (`--ke-driver`) on random band streams with events, steps, impulses, empty bands and resets;
   - the full harness on A1–A13, A12h, A12p and the kit, and on all 18 corpus tracks (`rhythm_signals_corpus.py`).
-  - The Python mirror replays the traced band means and events, and every decision must match: frame, n and flag identical; P identical, or within 1 Q8 LSB where `log2f` and numpy's float32 log2 round a level differently (at most 1 frame in 10⁴; counted, and a run over 3 per track fails); a flag may differ only where P is within 1 LSB of β.
-  - Chip-side mutants on the recorded output fail: P off by 2 LSB, a flag inverted.
+  - The Python mirror replays the traced band means and events, and every decision must match exactly: frame, P, n and flag (the levels are integer on both sides). The totals match too, and `kcf` within 1e-6.
+  - The level table in the header equals the reference's (parsed from the header).
+  - Chip-side mutants on the recorded output fail: P off by 1 LSB, a flag inverted.
 - **L4, no influence:** with `--no-kick-evidence=1`, every pre-existing output is byte-identical on A1–A13 and all 18 corpus tracks: the harness rows without the two new columns, the trace without the new fields, and the pattern, cycle-choice, pattern-sequence, frame and ACF dumps. The feature was really on in one run and off in the other.
 - **L0 of the study** (`test_kick_evidence_study.py`):
   - the event classes (K: a human kick within ±50 ms after the known kick-event lag; B: none) on known event and label lists;
@@ -1180,6 +1183,19 @@ On the chip's events none of them predicts the human kicks better. A predictor t
 - **L6, on both chips (the PR's hardware gate):** `kcf` and `kpd` present and in range (blinky_time's rhythm-signals check, as for `ccm`); `rsBytes` under 4 KB; `rsUs` within 200 µs; `frames_late` 0.
 
 **If a test contradicts this design,** the PR says so and this section records it, as §4.24's "What the tests found" does.
+
+**Changed while building the reference (stage 2):** the levels were first specified as `log2f` in float32, rounded with `lroundf`, with L3 allowing 1 Q8 LSB. Counting what that tolerance would have to cover changed it. A last-bit difference in the log, or the −Ofast compiler reassociating the scaling, moves a level across a rounding edge about 0.4% of the time. With 81 levels behind each decision, P would then differ by a step on about 1% of events, not the 1 in 10⁴ first written. The table log above makes the levels integer on both sides, so L3 is exact. It is also cheaper than `log2f`.
+
+**Tests as run (stage 2):** L1 `test_kick_evidence.py` 18 known answers and 7 must-fail mutants, each failing its intended case:
+- causal median: the sustained note, the delay;
+- attack rise only: the sustained note, the attack window, the delay, the scale;
+- mean over bands: the majority;
+- floor per frame: the floor;
+- peak at t only: the attack window;
+- decided a frame early: the delay, the start, the minimum gap, the powers of two;
+- β as 6.00 dB: the β edge.
+
+Generator tests `test_synth.py` for A12h (deterministic, its hats' truth within 2 ms, under 1% of the hat's energy below 4 kHz, A12 bit for bit with the hats muted).
 
 ## 5. How the systems interact
 
@@ -1484,7 +1500,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 | Breakdown and drop events (§4.21c) | ≈ 16 B | O(1) per frame |
 | Swing offset (§4.22) | ≈ 16 B | O(1) per event |
 | Cycle choice (§4.24) | ≈ 0.93 KB (a 216-bin pool of ×2, ×3, ×4 bars, 864 B) | one pass over ≤ 216 bins per learned cycle, ≈ 1–2 µs per frame |
-| Kick evidence (§4.25) | ≈ 190 B (a 9-frame ring of 9 Q8 band levels, 162 B; 3 pending events; totals) | 9 `log2f` and 127 adds per frame, ≈ 10–15 µs; < 5 µs per event |
+| Kick evidence (§4.25) | ≈ 210 B (a 9-frame ring of 9 Q8 band levels, 162 B; 4 pending events; totals) | 9 table logs and 127 adds per frame, ≈ 5–10 µs; < 5 µs per event |
 | Deferred (§4.23): chord-change score, crash | ≈ 0.2 KB, ≈ 16 B | — |
 
 **The pattern-sequence table, measured (L6, 2026-12-04, #287 on both test chips, `b211-dev-98c99416`):**
