@@ -839,6 +839,80 @@ static void testCycleChoiceExactMarginNeverSwitches() {
     }
 }
 
+// --- the kick evidence (plan 4.25) ---------------------------------------------------------------------------------
+// Known answers at -O1 and -Ofast alike: the levels are integer (a table log2), so fast maths can't move them.
+
+static void keFrame(KickEvidence& ke, uint32_t f, float upper, bool ev) {
+    float b[KickEvidence::NB];
+    for (int i = 0; i < KickEvidence::NB; i++) b[i] = i < KickEvidence::U0 ? 1.0f : upper;
+    ke.push(f, b, ev);
+}
+
+static void testKickEvidenceLevels() {
+    // powers of two are exact: 2^k -> round(k * 1541.27)
+    CHECK(KickEvidence::q8db(1.0f) == 0, "q8db(1) %d", KickEvidence::q8db(1.0f));
+    CHECK(KickEvidence::q8db(2.0f) == 1541, "q8db(2) %d", KickEvidence::q8db(2.0f));
+    CHECK(KickEvidence::q8db(0.5f) == -1541, "q8db(0.5) %d", KickEvidence::q8db(0.5f));
+    CHECK(KickEvidence::q8db(1.0f / 32.0f) == -7706, "q8db(2^-5) %d", KickEvidence::q8db(1.0f / 32.0f));
+    CHECK(KickEvidence::q8db(0.0f) == -127 * 256 && KickEvidence::q8db(-1.0f) == -127 * 256, "zero and negative");
+    CHECK(KickEvidence::q8db(3.0e38f) == 127 * 256, "clamped high");
+    // within 1 Q8 step of 256 * 20 log10(m) over 12 decades
+    int worst = 0;
+    for (int i = 0; i <= 1200; i++) {
+        const float m = powf(10.0f, -6.0f + i * 0.01f);
+        const double want = 256.0 * 20.0 * log10(static_cast<double>(m));
+        const int err = static_cast<int>(fabs(KickEvidence::q8db(m) - want) * 100.0);
+        if (err > worst) worst = err;
+    }
+    CHECK(worst <= 80, "q8db within 0.8 of a step (worst %d/100)", worst);
+}
+
+static void testKickEvidenceKnownAnswers() {
+    // an impulse to 2^-2 over a 2^-5 background at t = 20 in every upper band: P = q8(2^-2) - q8(2^-5), decided at 24
+    {
+        KickEvidence ke;
+        int at = -1;
+        for (uint32_t f = 0; f < 40; f++) {
+            const bool ev = f == 20;
+            float b[KickEvidence::NB];
+            for (int i = 0; i < KickEvidence::NB; i++) b[i] = i < KickEvidence::U0 ? 1.0f : (f == 20 ? 0.25f : 1.0f / 32.0f);
+            if (ke.push(f, b, ev)) at = static_cast<int>(f);
+        }
+        const int want = KickEvidence::q8db(0.25f) - KickEvidence::q8db(1.0f / 32.0f);
+        CHECK(at == 24 && ke.lastFrame() == 20 && ke.lastP() == want && ke.lastN() == 8 && ke.lastKick(),
+              "impulse: at %d frame %u P %d (want %d) n %u", at, ke.lastFrame(), ke.lastP(), want, ke.lastN());
+        CHECK(ke.hasConf() && ke.conf() == 1.0f, "kcf after one kick %f", ke.conf());
+    }
+    // a note lasting 5 frames (20..24) after silence: the time median is the note, P = 0
+    {
+        KickEvidence ke;
+        for (uint32_t f = 0; f < 40; f++) keFrame(ke, f, (f >= 20 && f < 25) ? 0.25f : 1.0f / 32.0f, f == 20);
+        CHECK(ke.decided() == 1 && ke.lastP() == 0 && !ke.lastKick(), "sustained: decided %u P %d", ke.decided(), ke.lastP());
+    }
+    // the first K frames: abstained
+    {
+        KickEvidence ke;
+        for (uint32_t f = 0; f < 20; f++) keFrame(ke, f, 0.1f, f == 3);
+        CHECK(ke.abstained() == 1 && ke.decided() == 0, "start: abstained %u decided %u", ke.abstained(), ke.decided());
+    }
+    // RhythmSignals carries it and switches it off (L4)
+    {
+        RhythmSignals r;
+        r.setKickEvidence(false);
+        float b[KickEvidence::NB];
+        for (int i = 0; i < KickEvidence::NB; i++) b[i] = 0.1f;
+        for (uint32_t f = 0; f < 400; f++) r.onFrame(f, (f % 30 == 0) ? 1.0f : 0.0f, 0.0f, (f % 30 == 0) ? 20.0f : 0.0f, b);
+        CHECK(r.kickEvidence().decided() == 0 && r.kickEvents() > 5, "off: decided %u, events %u",
+              r.kickEvidence().decided(), r.kickEvents());
+        RhythmSignals r2;
+        for (uint32_t f = 0; f < 400; f++) r2.onFrame(f, (f % 30 == 0) ? 1.0f : 0.0f, 0.0f, (f % 30 == 0) ? 20.0f : 0.0f, b);
+        CHECK(r2.kickEvidence().decided() + r2.kickEvidence().abstained() + 1 >= r2.kickEvents() &&
+                  r2.kickEvidence().decided() > 5,
+              "on: decided %u abstained %u events %u", r2.kickEvidence().decided(), r2.kickEvidence().abstained(),
+              r2.kickEvents());
+    }
+}
+
 int main() {
     testUptime();
     testQuietGapCantAlias();
@@ -875,8 +949,10 @@ int main() {
     testCycleChoiceKnownAnswers();
     testCycleChoiceDormantAndNovelty();
     testCycleChoiceExactMarginNeverSwitches();
-    std::printf("sizeof(RhythmSignals) %zu B, of which PatternSequence %zu B, CycleChoice %zu B\n",
-                sizeof(RhythmSignals), sizeof(PatternSequence), sizeof(CycleChoice));
+    testKickEvidenceLevels();
+    testKickEvidenceKnownAnswers();
+    std::printf("sizeof(RhythmSignals) %zu B, of which PatternSequence %zu B, CycleChoice %zu B, KickEvidence %zu B\n",
+                sizeof(RhythmSignals), sizeof(PatternSequence), sizeof(CycleChoice), sizeof(KickEvidence));
     if (failures) {
         std::printf("%d RhythmSignals check(s) failed\n", failures);
         return 1;

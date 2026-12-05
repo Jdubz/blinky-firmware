@@ -20,6 +20,7 @@
 //   frame,back,period,s3_active,nb,s3_cycle,chosen,challenger,lead,M0,D0|S3's alpha (nb Q8 ints);S3's beta
 //   then for each candidate slot '|' on,mult,bins,ptr,M,D;alpha (bins Q8 ints);beta
 // --no-cycle-choice=1: the cycle choice off (L4: everything else byte-identical).
+// --no-kick-evidence=1: the kick evidence off (plan 4.25, L4: everything else byte-identical).
 // --rhythm-oracle=PATH: one pulse time (s, audio clock) per line; the rhythm sources named by
 //   --rhythm-oracle-sources (default "0"; "012" = all three) read 1.0 in the frame whose end is nearest each
 //   pulse (frame = round(t * 62.5), diagnostics_study.oracle_frames) and 0.5 in the next, 0 elsewhere,
@@ -112,7 +113,8 @@ int usage() {
         "  --ps-dump=PATH  each cycle's 1x and pattern-sequence predictions (plan 4.18)\n"
         "  --no-pattern-sequence=1  the pattern-sequence table off (plan 4.18, L4)\n"
         "  --cc-dump=PATH  each cycle's cycle-choice state (plan 4.24)\n"
-        "  --no-cycle-choice=1  the cycle choice off (plan 4.24, L4)\n");
+        "  --no-cycle-choice=1  the cycle choice off (plan 4.24, L4)\n"
+        "  --no-kick-evidence=1  the kick evidence off (plan 4.25, L4)\n");
     return 2;
 }
 
@@ -158,6 +160,7 @@ namespace HostCost { void (*onWork)(int) = nullptr; }
 namespace FrameDump {
 constexpr int NB = 11;
 constexpr int EDGES[NB + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128};  // FFT bins, 62.5 Hz each
+static_assert(NB == KickEvidence::NB, "the frame dump's bands are the kick evidence's");
 FILE* out = nullptr;
 const AudioTracker* tracker = nullptr;
 float prev[SpectralConstants::NUM_BINS] = {0};
@@ -337,6 +340,7 @@ static const char* g_psDump = nullptr;        // --ps-dump=PATH: each cycle's 1x
 static double g_noPatternSequence = -1.0;     // --no-pattern-sequence=1: the table off (plan 4.18, L4)
 static const char* g_ccDump = nullptr;        // --cc-dump=PATH: each cycle's cycle-choice state (plan 4.24)
 static double g_noCycleChoice = -1.0;         // --no-cycle-choice=1: the cycle choice off (plan 4.24, L4)
+static double g_noKickEvidence = -1.0;        // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4)
 
 namespace SignalsTrace {
 FILE* out = nullptr;
@@ -404,8 +408,15 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     std::fprintf(out, ",%.9g,%u,%d,%d", v(r.hasPsPred(), r.psPred()), static_cast<unsigned>(r.psChoice()),
                  r.psStored(), r.patternSequence().last());
     // The cycle choice (plan 4.24), after the table's 4: the chosen cycle in S3 cycles, its F and the 1x's F.
-    std::fprintf(out, ",%.9g,%.9g,%.9g\n", static_cast<double>(r.ccMult()), v(r.hasCcF(), r.ccF()),
+    std::fprintf(out, ",%.9g,%.9g,%.9g", static_cast<double>(r.ccMult()), v(r.hasCcF(), r.ccF()),
                  v(r.hasCc1(), r.cc1()));
+    // The kick evidence (plan 4.25), after the choice's 3: decided, confirmed and abstained totals, the last decided
+    // event's frame (-1: none yet), P (Q8 dB), n and flag, and kcf.
+    const KickEvidence& ke = r.kickEvidence();
+    std::fprintf(out, ",%u,%u,%u,%lld,%d,%u,%d,%.9g\n", static_cast<unsigned>(ke.decided()),
+                 static_cast<unsigned>(ke.confirmed()), static_cast<unsigned>(ke.abstained()),
+                 ke.hasLast() ? static_cast<long long>(ke.lastFrame()) : -1LL, static_cast<int>(ke.lastP()),
+                 static_cast<unsigned>(ke.lastN()), ke.lastKick() ? 1 : 0, v(ke.hasConf(), ke.conf()));
 }
 }  // namespace SignalsTrace
 static double g_onsetMaxFrames = -1.0;
@@ -548,7 +559,51 @@ static int ccDriver() {
     return 0;
 }
 
+// --ke-driver (alone): drive blinky-things/audio/KickEvidence.h directly, one frame per stdin line (plan 4.25, L3 against
+// tests/tracker/kick_evidence_ref.py on any band stream):
+//   F frame event b0 .. b10   a frame (event 0/1, the 11 band means)  -> "frame,P,n,kick" if an event was scored, else
+//                             "-"; then ",decided,confirmed,abstained,kcf" (nan before the first decision)
+//   X                         reset                                    -> "ok"
+//   Q m                       q8db(m)                                  -> the level
+static int keDriver() {
+    static KickEvidence ke;
+    ke.reset();
+    char line[1024];
+    while (std::fgets(line, sizeof line, stdin)) {
+        if (line[0] == 'X') {
+            ke.reset();
+            std::puts("ok");
+            continue;
+        }
+        if (line[0] == 'Q') {
+            float m = 0.0f;
+            if (std::sscanf(line + 1, "%f", &m) != 1) {
+                std::fprintf(stderr, "ke-driver: bad command: %s", line);
+                return 2;
+            }
+            std::printf("%d\n", static_cast<int>(KickEvidence::q8db(m)));
+            continue;
+        }
+        unsigned long frame = 0;
+        int ev = 0;
+        float b[KickEvidence::NB];
+        if (line[0] != 'F' || std::sscanf(line + 1, "%lu %d %f %f %f %f %f %f %f %f %f %f %f", &frame, &ev, &b[0], &b[1],
+                                          &b[2], &b[3], &b[4], &b[5], &b[6], &b[7], &b[8], &b[9], &b[10]) != 13) {
+            std::fprintf(stderr, "ke-driver: bad command: %s", line);
+            return 2;
+        }
+        if (ke.push(static_cast<uint32_t>(frame), b, ev != 0))
+            std::printf("%lu,%d,%u,%d", static_cast<unsigned long>(ke.lastFrame()), static_cast<int>(ke.lastP()),
+                        static_cast<unsigned>(ke.lastN()), ke.lastKick() ? 1 : 0);
+        else std::fputc('-', stdout);
+        std::printf(",%u,%u,%u,%.9g\n", static_cast<unsigned>(ke.decided()), static_cast<unsigned>(ke.confirmed()),
+                    static_cast<unsigned>(ke.abstained()), ke.hasConf() ? static_cast<double>(ke.conf()) : NAN);
+    }
+    return 0;
+}
+
 int main(int rawArgc, char** rawArgv) {
+    if (rawArgc == 2 && std::strcmp(rawArgv[1], "--ke-driver") == 0) return keDriver();
     if (rawArgc == 2 && std::strcmp(rawArgv[1], "--ps-driver") == 0) return psDriver();
     if (rawArgc == 2 && std::strcmp(rawArgv[1], "--cc-driver") == 0) return ccDriver();
     // Split --name=value options from the positional arguments.
@@ -615,6 +670,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-rhythm-signals=", 20) == 0) g_noRhythmSignals = v;
             else if (std::strncmp(a, "--no-pattern-sequence=", 22) == 0) g_noPatternSequence = v;
             else if (std::strncmp(a, "--no-cycle-choice=", 18) == 0) g_noCycleChoice = v;
+            else if (std::strncmp(a, "--no-kick-evidence=", 19) == 0) g_noKickEvidence = v;
             else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
             else if (std::strncmp(a, "--onset-min-gap=", 16) == 0) g_onsetMinGap = v;
@@ -653,7 +709,7 @@ int main(int rawArgc, char** rawArgv) {
                       "plp_conf,plp_value,act,periodicity,acf_peak,reliability,nn_agree,"
                       "source,slot,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
-                      "ps_pred,ps_choice,cc_mult,cc_f,cc_f1\n");
+                      "ps_pred,ps_choice,cc_mult,cc_f,cc_f1,kick_conf_share,kick_p_db\n");
 
     HostTime time;
     HostPdm pdm;
@@ -681,6 +737,7 @@ int main(int rawArgc, char** rawArgv) {
     if (g_beatGateTrust > 0) tracker.beatGateTrust = true;
     if (g_noPatternSequence > 0) tracker.setPatternSequenceForTest(false);
     if (g_noCycleChoice > 0) tracker.setCycleChoiceForTest(false);
+    if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);
     if (g_signalsTrace) {
         SignalsTrace::out = std::fopen(g_signalsTrace, "w");
         if (!SignalsTrace::out) {
@@ -826,7 +883,7 @@ int main(int rawArgc, char** rawArgv) {
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%u,%.4f,%.4f,%.4f\n",
+                          "%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -844,7 +901,9 @@ int main(int rawArgc, char** rawArgv) {
                      rsv(rs.hasRepPred(), rs.repPred()), rsv(rs.hasRepN(), rs.repN()),
                      rsv(rs.hasPeakiness(), rs.peakiness()), c.beatTrust, c.beatGate,
                      rsv(rs.hasPsPred(), rs.psPred()), static_cast<unsigned>(rs.psChoice()),
-                     static_cast<double>(rs.ccMult()), rsv(rs.hasCcF(), rs.ccF()), rsv(rs.hasCc1(), rs.cc1()));
+                     static_cast<double>(rs.ccMult()), rsv(rs.hasCcF(), rs.ccF()), rsv(rs.hasCc1(), rs.cc1()),
+                     rsv(rs.kickEvidence().hasConf(), rs.kickEvidence().conf()),
+                     rsv(rs.kickEvidence().hasLast(), rs.kickEvidence().lastPDb()));
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();

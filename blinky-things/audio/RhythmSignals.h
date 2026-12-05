@@ -3,7 +3,8 @@
 //
 // Fed by AudioTracker at four points, it computes signals that nothing else reads yet:
 //   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on un-biased
-//               SuperFlux onsets ("music present", plan 4.4)
+//               SuperFlux onsets ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
+//               event a percussive column above the kick band or a bass note?)
 //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
 //               period in force and with the lock (4.6)
 //   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7), the
@@ -23,6 +24,7 @@
 #include <string.h>
 
 #include "CycleChoice.h"
+#include "KickEvidence.h"
 #include "PatternSequence.h"
 
 class RhythmSignals {
@@ -74,6 +76,8 @@ public:
                   "the pattern-sequence table follows S3's bins and ceiling");
     static_assert(CycleChoice::MAX_SEG == MAX_BINS && CycleChoice::CEIL_Q8 == COUNT_CEIL_Q8,
                   "the cycle choice follows S3's bins and ceiling");
+    // At most one kick event per frame (MIN_GAP >= 1), each decided exactly K frames later: never more than K pending.
+    static_assert(MIN_GAP >= 1 && KickEvidence::PENDING >= KickEvidence::K, "the kick evidence's queue holds every event");
     static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
     static constexpr float NOVELTY_EMA = 8.0f * FPS, NOVELTY_MARGIN = 0.3f;
     static constexpr int NOVELTY_CYCLES = 2;
@@ -134,11 +138,16 @@ public:
     uint16_t s3Beta(int i) const { return beta_[i]; }
     // Off (L4): the cycle choice never forms; nothing else changes.
     void setCycleChoice(bool on) { ccOn_ = on; if (!on) cc_.reset(); }
+    // The kick evidence (plan 4.25; reported only): each kick event's percussiveness, decided K frames later.
+    const KickEvidence& kickEvidence() const { return ke_; }
+    // Off (L4): nothing is pushed or decided; nothing else changes.
+    void setKickEvidence(bool on) { keOn_ = on; if (!on) ke_.reset(); }
 
     void reset() { *this = RhythmSignals(); }
 
     // ---------------------------------------------------------------------------------------------------
-    void onFrame(uint32_t frame, float bassFlux, float highFlux, float superFlux) {
+    // rawBands: the frame's 11 band means before the compressor (KickEvidence::bandMeans), or nullptr (no kick evidence).
+    void onFrame(uint32_t frame, float bassFlux, float highFlux, float superFlux, const float* rawBands = nullptr) {
         if (presence_.step(superFlux, PRESENCE_DELTA, PRE_MAX, PRESENCE_AVG, PRESENCE_MIN_GAP, frame))
             lastPresence_ = frame, havePresence_ = true;
         const bool present = havePresence_ && frame - lastPresence_ <= PRESENCE_FRAMES;
@@ -160,6 +169,7 @@ public:
             highs_.push(frame);
             highTotal_++;
         }
+        if (keOn_ && rawBands) ke_.push(frame, rawBands, kick);
         // Q falls to its target at once and rises toward it with a 2 s time constant.
         if (haveTarget_) {
             if (!haveTrust_ || trustTarget_ <= trust_) trust_ = trustTarget_;
@@ -763,6 +773,9 @@ private:
     // the cycle choice (plan 4.24)
     CycleChoice cc_;
     bool ccOn_ = true;
+    // the kick evidence (plan 4.25)
+    KickEvidence ke_;
+    bool keOn_ = true;
     // peakiness and trust
     float peakiness_ = 0.0f;
     bool havePeak_ = false;
