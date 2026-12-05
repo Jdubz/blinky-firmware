@@ -23,7 +23,7 @@ jobs:
   study:
     name: Tracker study (${{ inputs.study }})
     runs-on: ubuntu-latest
-    timeout-minutes: 90  # the test gate first, then the study
+    timeout-minutes: 150  # the test gate first, then the study (snare_stage_b alone takes about 85 min after a 10 min gate)
     steps:
     - uses: actions/checkout@v5
     - name: Corpus submodule
