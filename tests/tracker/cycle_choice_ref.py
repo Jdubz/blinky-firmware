@@ -247,8 +247,8 @@ class CycleChoiceRef:
     def choose(self, nb: int, T: float) -> None:
         """The choice, and the outcomes float precision could give instead: the chip sums in float32, here float64,
         so its F may differ by about 1e-6 (relative, a few hundred decayed terms) and its lead by about 1e-6 s. The
-        alternatives are the outcomes with any one F, the margin or the dwell moved by PRECISION (far above that, far
-        below a real difference); a near tie between two F's is one F moved."""
+        alternatives are the outcomes with any one F (with any F exactly equal to it), the margin or the dwell moved by
+        PRECISION (far above that, far below a real difference); a near tie between two F's is one F moved."""
         f = [0.0 if math.isnan(self.f(k)) else self.f(k) for k in range(len(MULTS) + 1)]
         nominal = self.decide(f, nb, T)
         alts = {nominal[:2]: nominal[2]}
@@ -256,8 +256,9 @@ class CycleChoiceRef:
             for o in (self.decide(f, nb, T, margin=MARGIN + d), self.decide(f, nb, T, dwell=DWELL_S + d)):
                 alts.setdefault(o[:2], o[2])
             for k in range(len(f)):
-                g = list(f)
-                g[k] += d
+                # an exact tie moves together: equal sums come from equal (m, d) histories, equal in float32 too, so
+                # their order (the tie to the shorter cycle) is never a precision question
+                g = [x + d if x == f[k] else x for x in f]
                 o = self.decide(g, nb, T)
                 alts.setdefault(o[:2], o[2])
         self.alternatives = alts
