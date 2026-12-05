@@ -209,13 +209,14 @@ def concat(preds: list[np.ndarray]) -> np.ndarray:
 # --- the study, per track ------------------------------------------------------------------------------------
 
 
-def variants(cyc, ft, oss, kicks, snares, origin, beat_s, starts, search_offset: bool = True,
-             train_kicks=None, train_snares=None) -> dict:
+def variants(cyc, ft, oss, kicks, snares, origin, beat_s, starts, train_kicks=None, train_snares=None) -> dict:
     """T3 per window for every variant, on the same windows and the tracker's span (the stretch its cycles cover).
     cyc: tracker cycles (label clock); ft, oss: frame times (label clock) and the OSS. kicks, snares: the hits scored
     (after warm-up); train_kicks, train_snares: the hits the human-pattern oracles learn from (the whole history, as
     the tracker's fold reads the whole buffer; default: the scored hits). Returns {variant: [T3 per window]} plus
-    "offset_ms" per variant. search_offset False: no T3 offset search (the tests' latency checks)."""
+    "offset_ms" per variant: the offset search's answer, a cross-check only (confidence_study.offset_check). Every
+    variant's T3 is at T3's offset (confidence_study.T3_OFFSET_S, the known lag; the offset was searched per variant
+    until 2026-12-05)."""
     tk = kicks if train_kicks is None else np.asarray(train_kicks, float)
     ts = snares if train_snares is None else np.asarray(train_snares, float)
     span = (cyc[0][0], cyc[-1][0] + cyc[-1][1])
@@ -236,8 +237,9 @@ def variants(cyc, ft, oss, kicks, snares, origin, beat_s, starts, search_offset:
         preds["s_both_bar"] = (repetition_predictions(ts, gc_bar), snares)
     out, offs = {}, {}
     for k, (p, hits) in preds.items():
-        out[k], off = C.t3_windows(concat(p), span, hits, starts, search_offset=search_offset)
-        offs[k] = round(off * 1000, 1)
+        out[k], _ = C.t3_windows(concat(p), span, hits, starts)
+        chk = C.offset_check(concat(p), span, hits, k)   # the search: a cross-check only
+        offs[k] = None if chk.search_s is None else round(chk.search_s * 1000, 1)
     out["offset_ms"] = offs
     # The windows every variant is averaged over: inside the span and holding at least one human hit of the class.
     # A window without kicks only counts false predictions, and which variants predict in a breakdown differs
@@ -262,19 +264,17 @@ def detection_lag(rows: np.ndarray, labels, end: float, known_s: float, what: st
     return chk, det - chk.lag_s
 
 
-def analyze(rows, cycles, frames, kicks_all, snares_all, origin, beat_s, end, lag, det,
-            search_offset: bool = True) -> dict:
+def analyze(rows, cycles, frames, kicks_all, snares_all, origin, beat_s, end, lag, det) -> dict:
     """D4 on one run: the harness's rows, the tracker's cycles (confidence_study.tracker_cycles) and frame dump, the
     human hits, the human grid (origin, beat_s), the run's lag and picked onsets (label clock). Shared by the study and
     its L2 tests."""
     kicks = np.asarray([k for k in kicks_all if C.WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in snares_all if C.WARMUP_S <= s <= end], float)
-    wins, _, _ = C.score_windows(rows, cycles, kicks, snares, det, lag, beat_s, end, search_offset=search_offset)
+    wins, _, _ = C.score_windows(rows, cycles, kicks, snares, det, lag, beat_s, end)
     cyc = label_cycles(cycles, lag)
     ft = frames["t"].astype(float)   # the frame dump's audio clock is the label clock
     oss = np.clip(frames["bassflux"].astype(float) ** ODF_CONTRAST, 0.0, 1.0)
-    t3 = variants(cyc, ft, oss, kicks, snares, origin, beat_s, [w["t0"] for w in wins], search_offset,
-                  train_kicks=np.asarray(kicks_all, float), train_snares=np.asarray(snares_all, float))
+    t3 = variants(cyc, ft, oss, kicks, snares, origin, beat_s, [w["t0"] for w in wins], train_kicks=np.asarray(kicks_all, float), train_snares=np.asarray(snares_all, float))
     # today's T3 must equal the confidence study's (same scorer, predictions and windows): checks this file's
     # cycles and clocks against the validated path on every run
     if not np.allclose(np.array(t3["today"], float), np.array([w["T3"] for w in wins], float), equal_nan=True):
@@ -380,8 +380,10 @@ def report(rows: list[dict]) -> str:
     for r in rows:
         L.append(f"| {r['track']} | {f3(r.get('s_o_pattern'))} | {f3(r.get('s_both'))} | {f3(r.get('s_both_bar'))} |")
     L.append("| **mean** | " + " | ".join(f3(mean(k)) for k in SNARE_VARIANTS) + " |")
-    L += ["", "### The tracker's multiple of the human beat (share of cycles) and the T3 offsets (ms)", "",
-          "| track | x1/2 | x1 | x2 | x4 | offset today | refold | O-timing | O-pattern | both |",
+    L += ["", "### The tracker's multiple of the human beat (share of cycles) and the offset search (ms)", "",
+          "Every T3 is scored at the known lag; the offset search's answer is a cross-check only "
+          f"(more than {HL.DISAGREE_S * 1000:.0f} ms from 0 is flagged in the log).", "",
+          "| track | x1/2 | x1 | x2 | x4 | offset search today | refold | O-timing | O-pattern | both |",
           "|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         ms, o = r["multiple_share"], r["offset_ms"]
