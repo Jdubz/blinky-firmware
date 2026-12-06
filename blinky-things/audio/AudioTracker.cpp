@@ -1275,13 +1275,16 @@ void AudioTracker::signalsCycle(float period) {
 void AudioTracker::signalsDecision(float periodF) {
     if (!rhythmSignalsEnabled) return;
     const uint32_t xRs = time_.costExceptions();
+    const uint32_t vo0 = RsProfile::acc()[RsProfile::VOTES];
     const uint32_t tRs = time_.costTicks();
     rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_);
     const uint32_t dDe = time_.costTicks() - tRs;
+    const uint32_t vo = RsProfile::acc()[RsProfile::VOTES] - vo0;
     // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
     if (time_.costExceptions() != xRs) rsInterrupted_ = true;
     rsFrameUs_ += dDe;
-    rsStageTicks_[RS_STAGE_DECISION] += dDe;
+    rsStageTicks_[RS_STAGE_DECISION] += dDe - vo;   // S1 and S2's agreement
+    rsStageTicks_[RS_STAGE_VOTES] += vo;            // S2's event votes (the inter-event-interval modes)
 #ifdef BLINKY_HOST_HARNESS
     if (signalsTraceHook_) {
         const float in[8] = {static_cast<float>(signalFrame_), periodF,
