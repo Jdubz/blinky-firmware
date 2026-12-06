@@ -205,6 +205,33 @@ public:
             out.print(a.getRhythmSignalsMaxUs());
             out.print(F(",\"rsBytes\":"));
             out.print(static_cast<uint32_t>(sizeof(RhythmSignals)));
+            // Where RhythmSignals' time goes (mean / max us per frame; AudioTracker::RsStage order): the kick evidence's
+            // bands, pickers, kick evidence, decision, S3 + peakiness/trust, table, cycle choice, snare score.
+            out.print(F(",\"rsStageUs\":["));
+            for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
+                if (k) out.print(',');
+                out.print(a.getRsStageUs(k));
+            }
+            out.print(F("],\"rsStageMaxUs\":["));
+            for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
+                if (k) out.print(',');
+                out.print(a.getRsStageMaxUs(k));
+            }
+            out.print(']');
+            // The code's own time: the same over frames no interrupt landed in, and the share of frames one did (null
+            // where the chip has no exception counter: the ESP32-S3).
+            out.print(F(",\"rsCleanUs\":"));
+            out.print(a.getRsCleanUs());
+            out.print(F(",\"rsCleanMaxUs\":"));
+            out.print(a.getRsCleanMaxUs());
+            out.print(F(",\"rsStageCleanUs\":["));
+            for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
+                if (k) out.print(',');
+                out.print(a.getRsStageCleanUs(k));
+            }
+            out.print(F("],\"rsIntPct\":"));
+            if (a.rsExceptionsKnown()) out.print(a.getRsInterruptedPct());
+            else out.print(F("null"));
         }
 
         // Main-loop fps + frame-time range (#137). The publicly-readable
