@@ -277,6 +277,17 @@ jobs:
           build/test_fixed_float
         done
 
+    # SerialOut on the ESP32-S3 against a fake HWCDC: a false "no host" reading (ESP-IDF v5.5's
+    # SOF race, inputs/UsbLinkGate.h) loses nothing, a real disconnect never waits and counts
+    # every dropped byte and line, a host that stops reading still stalls once (#120).
+    - name: SerialOut host flag (UBSan + ASan)
+      run: |
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
+          -DESP32 -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1 -DARDUINO_RUNNING_CORE=1 \
+          -DBLINKY_CORE_RENDER=1 -DBLINKY_CORE_AUDIO=0 -DBLINKY_AUDIO_MODE=Task \
+          -Itests/unit/serial_out_host -Iblinky-things tests/unit/test_serial_out.cpp -o build/test_serial_out
+        build/test_serial_out
+
   timing:
     # Quoted: unquoted, YAML reads ` #259-#261)` as a comment and the check is named "...phase,".
     name: "Absolute Timing (generators + rhythm phase, #259-#261)"

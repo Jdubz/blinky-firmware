@@ -27,6 +27,25 @@
 #include "KickEvidence.h"
 #include "PatternSequence.h"
 
+// Cost profile (plan L6; json info rsStageUs): time spent in the stages inside RhythmSignals' calls, read by
+// AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
+// timing only, no output depends on it. now() is unset (nullptr) in the unit tests: nothing is timed there.
+struct RsProfile {
+    enum Stage : uint8_t { KICK_EVIDENCE = 0, TABLE, CHOICE, COUNT };
+    typedef uint32_t (*Now)();
+    static Now& now() { static Now f = nullptr; return f; }
+    static uint32_t* acc() { static uint32_t a[COUNT] = {0}; return a; }
+};
+// Adds the ticks of its scope to one stage.
+struct RsProfScope {
+    uint8_t stage;
+    uint32_t t0;
+    explicit RsProfScope(uint8_t s) : stage(s), t0(RsProfile::now() ? RsProfile::now()() : 0u) {}
+    ~RsProfScope() {
+        if (RsProfile::now()) RsProfile::acc()[stage] += RsProfile::now()() - t0;
+    }
+};
+
 class RhythmSignals {
     friend struct RhythmSignalsTest;   // tests/unit/test_rhythm_signals.cpp reads S3's counts
 
@@ -169,7 +188,10 @@ public:
             highs_.push(frame);
             highTotal_++;
         }
-        if (keOn_ && rawBands) ke_.push(frame, rawBands, kick);
+        if (keOn_ && rawBands) {
+            RsProfScope prof(RsProfile::KICK_EVIDENCE);
+            ke_.push(frame, rawBands, kick);
+        }
         // Q falls to its target at once and rises toward it with a 2 s time constant.
         if (haveTarget_) {
             if (!haveTrust_ || trustTarget_ <= trust_) trust_ = trustTarget_;
@@ -649,7 +671,10 @@ private:
                 repPred_ = 1.0f - ic / ic0;
                 haveRep_ = true;
                 // The table's prediction of this cycle, scored as repPred (same hits, tolerance and IC0).
-                if (psOn_) havePs_ = ps_.score(hits, nb_, r, psPred_);
+                if (psOn_) {
+                    RsProfScope prof(RsProfile::TABLE);
+                    havePs_ = ps_.score(hits, nb_, r, psPred_);
+                }
                 if (!haveEma_) { ema_ = repPred_; haveEma_ = true; }
                 else {
                     below_ = repPred_ < ema_ - NOVELTY_MARGIN ? below_ + 1 : 0;
@@ -670,7 +695,10 @@ private:
         }
         // The cycle choice (plan 4.24): every predictor's prediction of this cycle from the counts before it (S3's before
         // its novelty x0.25), then its own learning.
-        if (ccOn_) cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack));
+        if (ccOn_) {
+            RsProfScope prof(RsProfile::CHOICE);
+            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack));
+        }
         if (novel)
             for (int i = 0; i < nb_; i++) { alpha_[i] /= 4; beta_[i] /= 4; }
         // One-bin jitter goes to the bin that already expects it (repetition.py snap(), plan 4.7): a kick near
@@ -693,7 +721,10 @@ private:
             if (learn[i]) alpha_[i] += 256; else beta_[i] += 256;
             if ((uint32_t)alpha_[i] + beta_[i] > COUNT_CEIL_Q8) { alpha_[i] /= 2; beta_[i] /= 2; }
         }
-        if (psOn_) ps_.learn(hits, nb_);   // on the cycle's own hits; it snaps against its own pattern
+        if (psOn_) {   // on the cycle's own hits; it snaps against its own pattern
+            RsProfScope prof(RsProfile::TABLE);
+            ps_.learn(hits, nb_);
+        }
     }
 
     float p(int i) const { return (alpha_[i] / 256.0f + 0.5f) / ((alpha_[i] + beta_[i]) / 256.0f + 1.0f); }

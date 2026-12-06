@@ -205,6 +205,33 @@ public:
             out.print(a.getRhythmSignalsMaxUs());
             out.print(F(",\"rsBytes\":"));
             out.print(static_cast<uint32_t>(sizeof(RhythmSignals)));
+            // Where RhythmSignals' time goes (mean / max us per frame; AudioTracker::RsStage order): the kick evidence's
+            // bands, pickers, kick evidence, decision, S3 + peakiness/trust, table, cycle choice, snare score.
+            out.print(F(",\"rsStageUs\":["));
+            for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
+                if (k) out.print(',');
+                out.print(a.getRsStageUs(k));
+            }
+            out.print(F("],\"rsStageMaxUs\":["));
+            for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
+                if (k) out.print(',');
+                out.print(a.getRsStageMaxUs(k));
+            }
+            out.print(']');
+            // The code's own time: the same over frames no interrupt landed in, and the share of frames one did (null
+            // where the chip has no exception counter: the ESP32-S3).
+            out.print(F(",\"rsCleanUs\":"));
+            out.print(a.getRsCleanUs());
+            out.print(F(",\"rsCleanMaxUs\":"));
+            out.print(a.getRsCleanMaxUs());
+            out.print(F(",\"rsStageCleanUs\":["));
+            for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
+                if (k) out.print(',');
+                out.print(a.getRsStageCleanUs(k));
+            }
+            out.print(F("],\"rsIntPct\":"));
+            if (a.rsExceptionsKnown()) out.print(a.getRsInterruptedPct());
+            else out.print(F("null"));
         }
 
         // Main-loop fps + frame-time range (#137). The publicly-readable
@@ -346,6 +373,17 @@ public:
         out.print(SerialOut::instance().highWater());
         out.print(F(",\"serialStalls\":"));
         out.print(SerialOut::instance().stalls());
+        // The host flag (inputs/UsbLinkGate.h): false "no host" readings absorbed (ESP32-S3; 0 on
+        // the nRF52840, whose DTR is exact), disconnects after a host had been seen, and the
+        // bytes and line ends discarded while it was gone. All 0 with a host reading throughout.
+        out.print(F(",\"serialFlaps\":"));
+        out.print(SerialOut::instance().flaps());
+        out.print(F(",\"serialDisconnects\":"));
+        out.print(SerialOut::instance().disconnects());
+        out.print(F(",\"serialDropped\":"));
+        out.print(SerialOut::instance().droppedBytes());
+        out.print(F(",\"serialDroppedLines\":"));
+        out.print(SerialOut::instance().droppedLines());
 #endif
         // Hardware reset reason of this boot (nRF52 RESETREAS bits: 0x1 pin,
         // 0x2 watchdog, 0x4 soft reset, 0x8 CPU lockup; 0 = power-on). The
