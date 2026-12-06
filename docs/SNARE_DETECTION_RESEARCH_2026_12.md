@@ -734,6 +734,14 @@ They run on the chip's timbre events at the chip's own cycles and lock, from the
 
 **If a test contradicts this design,** the PR says so and this section records it.
 
+### D.11 L5: the chip's snare events and the memory forms (2026-12-06)
+
+Study `snare_memory` (run 47591899047). The record is the coupled-rhythm plan's §9, "Snares in the pattern".
+- **The events:** F 0.697 against the human snares, in-sample (0.637 held out).
+- **As memory evidence, T3s h = 1:** 1× 0.099, table 0.249, cycle choice **0.299**, bar oracle 0.358. The human-evidence ceiling is 0.214 / 0.434 / 0.408 / 0.492.
+- **The role verdict (D.1):** in-pattern events are more often real snares than out-of-pattern ones on 11 of 13 tracks.
+- **Misses:** techno-dub-groove (T3s 0), dubstep (0.02).
+
 ### D.10 As built, and what the tests and the trim study found (2026-12-05)
 
 **PRs:**
