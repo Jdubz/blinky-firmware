@@ -1272,6 +1272,90 @@ On the chip's events none of them predicts the human kicks better. A predictor t
 
 Generator tests `test_synth.py` for A12h (deterministic, its hats' truth within 2 ms, under 1% of the hat's energy below 4 kHz, A12 bit for bit with the hats muted).
 
+#### The label-free choice between the kick-event streams (offline, 2026-12-06; research §3)
+
+**Question:** the confirmed events beat all of them on the bass-note tracks and lose as much where the events were already kicks (§9). Can the chip choose, or weight, causally and without labels? The literature, the candidates and their test plans are in `KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md` §3; the owner approved its offline study on 2026-12-06 (candidates 1 and 2 with the control, plus a logistic calibration of P as one more offline control). Nothing here touches the chip.
+
+**What was built** (one extension of the `kick_evidence` study; no firmware):
+- **Candidate 1** (`tests/tracker/stream_choice_ref.py`): S3 and the cycle choice fed all events (stream 1) and the confirmed ones (stream 2), each predicting every coming cycle. When a cycle ends, before anything learns it, both predictions are matched against the same events and their P flags (confirmed: flag set or undecided; unconfirmed: rejected), one-to-one within ±1 bin. J = TPR − FPR from leaky sums (τ 16 s). Stream 2 takes over after leading by more than 0.05 for 4.5 s, and stream 1 wins it back the same way. A section restart of stream 1's memory (S3's reset or novelty) returns the choice to stream 1. While either class holds less than one event's weight, the choice holds. It runs separately for the 1× and for each stream's chosen cycle.
+- **Candidate 2** (`tests/tracker/slot_confirmation.py`): every event feeds one memory with weight w = min(1, ρ_b/ρ*). Here ρ_b = (c_b + ½)/(n_b + 1) is the event's (snapped) bin's confirmation rate, read before the event is counted. ρ* is the pooled rate of the bins holding at least half the most events. S3 and every awake cycle-choice candidate add α += w, β += 1 − w (Q8 storage modelled as the chip's). The **gated variant** uses w = 1 where ρ_b ≥ ½ρ*, else 0. c_b and n_b follow S3's section rules.
+  - n_b is a count of its own: with weights, α is no longer the count of all events, which the research's ~190 B assumed.
+- **The control:** a fixed soft weight from P, w = clip((P − β)/β + ½, 0, 1), in the same weighted memory.
+- **The logistic control** (offline only): w = σ(a + b·P_dB), fitted leave-one-track-out on the reviews' K/B classes.
+- **The what-if** (`tests/tracker/kick_choice_whatif.py`): every stream's memory, in lockstep at the chip's cycles and lock. Each candidate is scored against the lockstep's own stream 1 on the windows all of them cover (h = 1, 2 and 4; the 1× and the chosen cycle).
+- **New scenarios:** A15 (808-style kicks, a sine at 49.5 Hz with a half-tone sweep and no click, Deruty 2025's constants, over a sparse bass line), A15c (A15 with the synthetic kick's click on one kick in four) and A16 (21 bars of A15, then A12h). A14 was already taken by the section reset (#329).
+- **Constants:** τ, the margin and the dwell are the cycle choice's; the ½ thresholds are the research's. None was set on the reviews, and an L1 check fails a reference module that reads them.
+
+**Tests as run** (every layer before the measurement, R9):
+- **L1 `test_stream_choice.py`** (19), known answers:
+  - bass unconfirmed and kicks confirmed: J₁ = 0, J₂ = 1, the switch on the ⌈4.5/T⌉-th cycle;
+  - uninformative flags: never a switch;
+  - the bias case's derived J (flags 0 / 1, truth 0 / ½);
+  - the margin, tie and undefined edges;
+  - restarts;
+  - the 808 case with the full memories;
+  - a new event never predicted by the memory that just learned it;
+  - causality of the choice and the combined prediction;
+  - labels never reach the choice.
+- **Must-fail mutants (candidate 1):**
+  - the circular rule (each stream's F on its own events) fails the regular-bass case;
+  - plain accuracy fails the imbalance case;
+  - no hysteresis fails the fill;
+  - scoring after learning fails the new-event case;
+  - look-ahead fails the causal-use check;
+  - constants read from the reviews fail the source check.
+- **L1 `test_slot_confirmation.py`** (23), known answers:
+  - the snap with destinations equals S3's and the choice's;
+  - the weights' known answers in exact fractions, and the gated edge (ρ_b = ½ρ* exactly goes to 1);
+  - expected counts;
+  - every weight 1 reproduces S3 and the cycle choice count for count, through remaps, freezes, resets and novelty;
+  - the section rules on c and n;
+  - the ceiling over 10,000 cycles;
+  - an event's own flag doesn't set its weight;
+  - the mixed slot.
+- **Must-fail mutants (candidate 2):**
+  - counting before reading fails causality;
+  - one rate per track (the `kcf` proxy) fails the mixed slot;
+  - hits only fails the expected counts.
+- **L0 `test_kick_evidence_study.py`** (+8):
+  - the flags and weights read no labels;
+  - the logistic MLE recovers known parameters;
+  - leave-one-out (a fit on all tracks fails);
+  - the oracle share, baselines, bar and bias check on known rows;
+  - on A1 the lockstep equals the study's streams, and a weight-1 memory equals stream 1 window by window.
+- **Generator tests `test_synth.py`:** A15, A15c and A16 deterministic. Their truths match the audio: the 808s by matched filtering within 1 ms, A16's later kicks and hats within 2 ms. The 808's pitch and sweep hold. The click layer puts at least 10× the energy above 437 Hz.
+- **L2 `test_kick_evidence_choice_harness.py`:** see below.
+
+**What the L2 tests found** (the chip's events, flags, cycles and lock on synthetic audio). Several of the research's expectations were false; they are reported now, not asserted, and the constants were not changed:
+1. **A12h:** "stream 2 is chosen" is false, and stream 2 isn't better there anyway.
+   - The chip's cycles on A12h restart S3 ten times in 35 scored cycles, and perfect evidence predicts no better than the chip's events (T3 1× 0.209 against 0.229).
+   - Candidate 1 stays on stream 1 (J lead 0.03 < 0.05), and so does the truth-driven choice.
+   - On **A12p** the confirmed stream is better (1× 0.885 against 0.863). Candidate 1 takes it for the chosen cycle on 49% of cycles (+0.011), not for the 1× (lead 0.029).
+2. **Candidate 2's weights don't separate as A12h was expected to:** lone bass notes weigh 0.66 (A12h) and 0.61 (A12p), not under 0.3. Kicks weigh 0.85 and 0.97. On the chip's thin, often-restarted counts the rates sit near their priors.
+3. **A15: "P rejects the 808s" is false on the chip.**
+   - P confirmed 17% of them. A numpy emulation with the chip's Hamming window puts them on the beats where no bass note sounds: there the upper bands hold only noise, whose 9-frame P is about 4 dB with a tail past 6 dB. That is §4.25's known limit (empty bands), now slot-dependent.
+   - Both candidates follow those confirmations, the research's named risk:
+     - candidate 1 moves to stream 2 on 22% of cycles (1× T3 0.852 → 0.637);
+     - the slot weights cost 0.852 → 0.592, the gated ones 0.852 → 0.772;
+     - the control, which down-weights every 808, scores 0.
+4. **A15c** (the click on beat 1 of every bar):
+   - candidate 1 keeps the 1× but takes stream 2's chosen cycle on 72% of cycles, a bar candidate predicting beat 1 only (0.752 → 0.234): the bias case on audio;
+   - candidate 2 is unchanged (0.86 / 0.755).
+5. **A16:** "stream 2 within τ + the dwell after the change" is false.
+   - Candidate 1 never leaves stream 1.
+   - After the change, stream 2 isn't the better stream on the chip's cycles: its whole-run T3 is 0.115, and J₁ = 0.355 against J₂ = 0.176.
+6. **What holds and stays asserted:**
+   - on every scenario, the lockstep's streams 1 and 2 are the study's, and every combined prediction is causal;
+   - on A1, no switch, and the kicks weigh at least 0.95;
+   - on A16, stream 1 before the change.
+
+**Result (2026-12-06, §9, "The label-free choice"):**
+- **The gated variant of candidate 2 clears the bar:** chosen cycle h = 1 +0.030, no track down by more than 0.02. It captures 59% of the oracle's gain window for window. At 1× it is +0.022, also clear (42%).
+- **Candidate 1, the slot weights and both controls miss.**
+- **Candidate 1's bias check fails:** J against P's flags and against the human classes order the streams differently on 5 (chosen) and 6 (1×) of the 14 judged tracks.
+- **Proposed, not built:** a reported-only port of the gated variant (§9).
+
+
 ## 5. How the systems interact
 
 ### 5.1 Target graph
@@ -1475,7 +1559,7 @@ In order:
 | 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB |
 | 7. Phase stability (4f) | To do |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
-| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). **The pumping score's deciding measurement (§4.19 L5, offline, 2026-12-06): build on the chip, no.** Ranking by the pad-band dip lifts kick-event precision on 13 of 15 tracks (mean 0.585 → 0.738 above 1 dB, keeping 45% of the events), and the AUROC is above 0.5 on all 10 pumping tracks; but not on two of the three moving-bass tracks it was for (amapiano 0.504 → 0.402, dnb-liquid 0.382 → 0.218), and as evidence S3's 1× T3 is up on none of them (§9) |
+| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). **The pumping score's deciding measurement (§4.19 L5, offline, 2026-12-06): build on the chip, no.** Ranking by the pad-band dip lifts kick-event precision on 13 of 15 tracks (mean 0.585 → 0.738 above 1 dB, keeping 45% of the events), and the AUROC is above 0.5 on all 10 pumping tracks; but not on two of the three moving-bass tracks it was for (amapiano 0.504 → 0.402, dnb-liquid 0.382 → 0.218), and as evidence S3's 1× T3 is up on none of them (§9). **The label-free choice between the streams (§4.25, research §3; offline, 2026-12-06):** the gated slot-confirmation weights (candidate 2, gated) clear the bar, chosen T3 +0.030 (0.436 → 0.465 on common windows), no track down by more than 0.02, 59% of the oracle's gain (1× +0.022, 42%). Candidate 1 (the choice by balanced agreement with P) misses (+0.011; trap −0.061) and its bias check fails on 5–6 of 14 tracks; the slot weights miss narrowly (+0.024, three tracks −0.021 to −0.028); the fixed soft weight from P (−0.044) and the logistic calibration (−0.107) miss. A reported-only port of the gated variant is proposed, not built (§9) |
 | 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections** |
 | 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
 | 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
@@ -1513,6 +1597,8 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 **Order of work (owner, 2026-12-05): better kick input comes next, ahead of item 5.** The kick evidence of item 10 (§4.25) goes first. S3's memory, the pattern-sequence table and the cycle choice each work with perfect evidence (T3s 0.21 → 0.41 with the human snares), and on the chip each is limited by kick events that count bass notes as kicks. The verifier's other half, drum hits against hats in the picker (`ONSET_VERIFIER_DESIGN_2026_12.md`), is unchanged and not part of this step.
 
 **After item 10's kick evidence (2026-12-05):** built, tested at every layer and measured (§4.25, §9). It stays reported only: as a filter it gains on the bass-note tracks and loses as much where the events were already kicks. Next is the owner's call: a label-free, causal choice between the event streams (offline what-if first), or item 5 as ordered before.
+
+**After the label-free choice (2026-12-06):** the owner chose the offline study (research §3). Its gated slot-confirmation variant clears the bar, the first label-free route here to do so (§9). The kick evidence itself stays reported only. Next is the owner's call: the reported-only chip port of the gated variant (uint8 counts on the nRF52840, its reference and L5 re-checked first), or item 5 (the hi-hat grid) as ordered before.
 
 Items 6, 7, 8 and 10 (were 3–6) keep their order among themselves. They move down only because new items go above them: the test gaps and the re-run as the owner's "test before measuring", and M1–M3 and the hat grid as the owner's ordering (2026-12-04).
 
@@ -2945,6 +3031,83 @@ The table's choice: 0.438 / 0.425 / 0.528. The fixed bar (an oracle): 0.430 / 0.
 2. study a label-free, causal choice between all and confirmed events per section (or weighting by P), offline first, as a new what-if;
 3. return to item 5 (the hi-hat grid), the owner's previous order.
 No phase 4 step is proposed.
+
+### The label-free choice between the kick-event streams (§4.25, research §3): L5 on the reviews (2026-12-06)
+
+Study `kick_evidence`, extended (tracker-study run **47706703801**, branch `study/kick-evidence-choice` at `1c04331`, corpus main `b8aa699`). The staging control ran in the same hour: run **47706706119**, staging `7d8303f`.
+- **The baselines reproduce exactly** on both runs: streams 1 and 2, 1× 0.440 / 0.440 and chosen 0.431 / 0.436; the oracle 0.492 and 0.482. So the share of the oracle's gain uses #316's baselines.
+- **Every test layer passed first,** in the test gate with nothing skipped.
+- **15 complete reviews,** T3 at the known lag.
+- **Common windows:** every choice stream and the lockstep's own stream 1 are scored on the windows all of them cover (71–201 per track). "All" below is that stream 1. Each bar compares a candidate with it window for window.
+- **First run:** an earlier run (47703706378, with staging control 47703709086) scored each stream on its own windows. On three tracks (amapiano, reggaeton, trance-party) the window sets differed from stream 1's: a candidate that never left stream 1 read −0.005. The verdicts were the same.
+
+T3 at h = 1, 1× / chosen. "All" is on the common windows. Confirmed and the oracle (the better of streams 1 and 2 per track) are on the study's windows, as #316 recorded them. "On 2" is candidate 1's share of cycles on stream 2.
+
+| track | all | confirmed | oracle | candidate 1 | on 2 | candidate 2 | gated | control (P) | logistic |
+|---|---|---|---|---|---|---|---|---|---|
+| afrobeat-feelgood-groove | 0.373 / 0.383 | 0.369 / 0.368 | 0.373 / 0.383 | 0.373 / 0.383 | 0 / 0 | 0.368 / 0.379 | 0.373 / 0.383 | 0.359 / 0.356 | 0.314 / 0.344 |
+| amapiano-vibez | 0.225 / 0.201 | 0.201 / 0.173 | 0.220 / 0.197 | 0.225 / 0.201 | 0 / 0 | 0.181 / 0.180 | 0.225 / 0.201 | 0.195 / 0.178 | 0.132 / 0.127 |
+| dnb-energetic-breakbeat | 0.058 / 0.107 | 0.030 / 0.065 | 0.058 / 0.107 | 0.058 / 0.107 | 0 / 0 | 0.051 / 0.079 | 0.058 / 0.098 | 0.030 / 0.038 | 0.039 / 0.039 |
+| dnb-liquid-jungle | 0.656 / 0.665 | 0.661 / 0.661 | 0.661 / 0.665 | 0.656 / 0.668 | 0 / 0.03 | 0.657 / 0.702 | 0.657 / 0.702 | 0.586 / 0.618 | 0.184 / 0.449 |
+| dubstep-edm-halftime | 0.007 / 0.007 | 0.000 / 0.000 | 0.007 / 0.007 | 0.007 / 0.007 | 0 / 0 | 0.007 / 0.007 | 0.007 / 0.007 | 0.000 / 0.000 | 0.000 / 0.000 |
+| edm-trap-electro | 0.156 / 0.221 | 0.000 / 0.035 | 0.156 / 0.221 | **0.099 / 0.160** | 0.21 / 0.13 | 0.122 / 0.199 | 0.138 / 0.214 | 0.020 / 0.055 | 0.010 / 0.030 |
+| reggaeton-fuego-lento | 0.255 / 0.255 | 0.256 / 0.256 | 0.256 / 0.256 | 0.255 / 0.255 | 0 / 0.10 | 0.260 / 0.260 | 0.255 / 0.255 | 0.243 / 0.255 | 0.197 / 0.236 |
+| techno-deep-ambience | 0.892 / 0.892 | 0.875 / 0.875 | 0.875 / 0.875 | 0.892 / 0.892 | 0 / 0 | 0.892 / 0.892 | 0.892 / 0.892 | 0.698 / 0.700 | 0.687 / 0.687 |
+| techno-dub-groove | 0.458 / 0.394 | 0.220 / 0.229 | 0.458 / 0.394 | 0.441 / **0.352** | 0.30 / 0.52 | 0.451 / 0.417 | 0.458 / 0.376 | 0.000 / 0.072 | 0.000 / 0.010 |
+| techno-machine-drum | 0.315 / 0.296 | 0.168 / 0.210 | 0.315 / 0.296 | **0.204 / 0.244** | 0.47 / 0.47 | 0.316 / 0.297 | 0.315 / 0.296 | 0.180 / 0.199 | 0.160 / 0.186 |
+| techno-minimal-01 | 0.448 / 0.448 | 0.807 / 0.682 | 0.807 / 0.682 | 0.559 / 0.448 | 0.21 / 0 | 0.456 / 0.457 | 0.468 / 0.468 | 0.701 / 0.585 | 0.161 / 0.224 |
+| techno-minimal-emotion | 0.544 / 0.544 | 0.374 / 0.374 | 0.544 / 0.544 | 0.546 / 0.546 | 0.03 / 0.03 | 0.556 / 0.556 | 0.554 / 0.554 | 0.333 / 0.332 | 0.290 / 0.290 |
+| trance-goa-mantra | 0.942 / 0.942 | 0.942 / 0.942 | 0.942 / 0.942 | 0.942 / 0.942 | 0 / 0 | 0.942 / 0.942 | 0.942 / 0.942 | 0.942 / 0.942 | 0.935 / 0.938 |
+| trance-infected-vibes | 0.503 / 0.443 | 0.860 / 0.822 | 0.860 / 0.822 | 0.735 / 0.658 | 0.61 / 0.55 | 0.847 / 0.745 | **0.824 / 0.773** | 0.860 / 0.841 | 0.775 / 0.835 |
+| trance-party | 0.829 / 0.736 | 0.843 / 0.843 | 0.843 / 0.843 | 0.829 / 0.829 | 0.80 / 0.80 | 0.829 / 0.783 | 0.829 / 0.818 | 0.696 / 0.706 | 0.540 / 0.534 |
+| **mean (15)** | **0.444 / 0.436** | 0.440 / 0.436 | 0.492 / 0.482 | 0.455 / 0.446 | | 0.462 / 0.460 | **0.466 / 0.465** | 0.390 / 0.392 | 0.295 / 0.329 |
+
+**The bar** (the plan's: against stream 1, the chosen cycle, h = 1: mean T3 up and no track down by more than 0.02). The share of the oracle's gain is the window-for-window gain over the oracle's (0.482 − 0.431 chosen, 0.492 − 0.440 at 1×). The difference of the means against #316's baselines is in brackets.
+
+| stream | chosen, h = 1: Δ mean; tracks down > 0.02 | bar | oracle share | 1×, h = 1: Δ mean; tracks down > 0.02 | oracle share | chosen h = 2 / h = 4 |
+|---|---|---|---|---|---|---|
+| candidate 1 (choice by J) | +0.011; trap −0.061, techno-machine −0.052, techno-dub −0.042 | **missed** | 0.22 (0.29) | +0.011; techno-machine −0.111, trap −0.057 | 0.21 (0.29) | missed / missed |
+| candidate 2 (slot weights) | +0.024; dnb-energetic −0.028, trap −0.022, amapiano −0.021 | **missed** | 0.47 (0.57) | +0.018; amapiano −0.044, trap −0.034 | 0.35 (0.42) | missed (reggaeton −0.031) / missed (dnb-energetic −0.041) |
+| **candidate 2, gated** | **+0.030; none** (worst techno-dub −0.018, dnb-energetic −0.009) | **met** | **0.59** (0.67) | **+0.022; none** (worst trap −0.018) | **0.42** (0.50) | **met (+0.032) / met (+0.029)** |
+| control: fixed soft weight from P | −0.044; 10 tracks | missed | −0.86 | −0.055; 9 tracks | −1.06 | missed / missed |
+| logistic calibration of P (offline) | −0.107; 11 tracks | missed | −2.10 | −0.149; 11 tracks | −2.87 | missed / missed |
+
+At 1×, the gated variant misses at h = 2 and 4 (trap −0.034 and −0.032).
+
+**Candidate 1's bias check (decides whether it can be trusted):**
+- **Method:** per track, J (TPR − FPR of each stream's predictions) against P's flags beside the same against the human K/B classes, both summed over the whole track.
+- **The two order the streams differently** on 6 of the 14 judged tracks at 1× (amapiano, dnb-liquid, dubstep, reggaeton, techno-dub, techno-minimal-01) and on 5 of 14 for the chosen cycle (amapiano, dubstep, trap, techno-dub, techno-minimal-01). techno-machine (7 B events) is not judged.
+- **They differ in both directions:**
+  - on techno-dub the flags favour stream 2 (J −0.08 → +0.07) while the truth favours stream 1 (0.35 → 0.17);
+  - on techno-minimal-01 the flags favour stream 1 (0.29 against 0.24) while the truth favours stream 2 (0.32 against 0.59).
+- **So P's flags are not a trustworthy stand-in for the classes in this rule,** and candidate 1 can't be trusted on this music. Its losses are where the flags mislead:
+  - trap (P rejects 56% of its kicks);
+  - techno-machine and techno-dub (P rejects a third to half of their real kicks).
+- **This is the research's named risk:** P's errors repeat at the same slot. Blum & Mitchell's selection lemma needs them independent of the hypothesis.
+
+**What the weights did** (mean weight of the K events / the B events, gated):
+- **They separate where the gain is:** trance-infected 0.97 / 0.39, trance-party 1.00 / 0.39, techno-minimal-01 1.00 / 0.71, dnb-liquid 0.94 / 0.56, techno-deep 1.00 / 0.40.
+- **They stay near 1 for both** where P misleads or the events are already kicks: trap 0.99 / 0.89, techno-dub 0.99 / 0.96, techno-machine 0.99 / 1.00, amapiano 0.99 / 1.00, dubstep 0.86 / 0.91.
+- **Why the gate falls back:** it removes an event only when its slot confirms under half the busiest slots' rate. Where 808s or soft kicks share slots with confirmed ones (trap, techno-dub), or nothing separates (amapiano), it keeps stream 1, which is the per-slot fallback the research hoped for.
+- **The slot weights** also lower the in-between slots (w < 1 for ρ_b between ½ρ* and ρ*). That costs amapiano and trap at 1×.
+- **The controls down-weight every soft kick** (trap K 0.46, techno-dub K 0.45 under the control; the logistic sits near 0.5 for everything, a = −0.33 to −0.96, b = 0.07 to 0.15 per dB). They lose almost everywhere, as research §2.5 expected. The logistic fails because its calibrated posterior on these events is near ½, and expected counts at ½ halve the evidence.
+
+**Where the gated variant's gain comes from, and its limits:**
+- **Most of the mean comes from one track:** trance-infected +0.330 (chosen) and +0.321 (1×). Next are trance-party +0.082 (chosen only), dnb-liquid +0.037 (chosen), techno-minimal-01 +0.020 and techno-minimal-emotion +0.010. Every other track is within ±0.02: seven at 0.000, and trap −0.007, dnb-energetic −0.009 and techno-dub −0.018.
+- **On techno-minimal-01, the largest single gainer of the confirmed stream (+0.234 chosen), it recovers +0.020:** 71% of its B events keep weight 1, because their slots confirm above half the busiest slots' rate.
+- **On synthetic 808s (A15, P confirming 17% at the beats without a bass note) it loses 0.852 → 0.772 (1×):** a track whose P confirmations fall only on some kick slots would lose kicks the same way. No review shows it (worst −0.018).
+
+**What it decides (proposed):**
+- **The gated variant of candidate 2 clears the plan's bar,** at the chosen cycle (h = 1, 2 and 4) and at the 1× (h = 1). It captures 59% of the oracle's gain window for window (0.67 by the means).
+- **Candidate 1, the slot weights and both controls miss.** Candidate 1's bias check fails on a third of the tracks, so it is not trusted.
+- **Proposed for the owner, not built: a reported-only chip port of the gated variant,** on both chips (R1: nothing reads it, L3–L6 as §4.25).
+  - **What it needs:** two counts per S3 bin, c_b and n_b, and the integer gate 2(c_b + ½)(N + 1) ≥ (n_b + 1)(C + ½) per event. The weights are 0 or 1, so the cycle-choice candidates' counts stay whole and need no new storage.
+  - **The cost differs from the research's ~190 B:** α counts only the events weighted 1, so n_b is a second count.
+    - As Q8 uint16, the two counts are 352 B, over the nRF52840's 224 B.
+    - As whole uint8 counts they are 176 B and fit, since S3's 200 ceiling bounds them. The novelty quarter and the remap division would then floor to whole events, which this L5 (Q8) didn't measure: the port's reference must model it and L5 re-run on it before L3.
+  - **The ESP32-S3 holds either form.**
+- **No phase 4 step is proposed.** The influence of the gated stream on S3, the table or the cycle choice would be a later owner decision.
+
 
 #### M2: swing per track
 
