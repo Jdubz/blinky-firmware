@@ -45,10 +45,13 @@ import cycle_choice_study as CS  # noqa: E402
 import cycle_choice_xref as CX  # noqa: E402
 import ducking_study as D  # noqa: E402
 import harness_lag as HL  # noqa: E402
+import kick_choice_whatif as W  # noqa: E402
+import kick_evidence_ref as KR  # noqa: E402
 import kick_evidence_xref as KX  # noqa: E402
 import pattern_sequence_study as PS  # noqa: E402
 import pattern_sequence_xref as PX  # noqa: E402
 import rhythm_xref as X  # noqa: E402
+import slot_confirmation as SL  # noqa: E402
 
 FPS = 62.5
 HORIZONS = C.HORIZONS
@@ -57,6 +60,16 @@ CC_PREDICTORS = ("1x", "bar", "chosen")
 PS_PREDICTORS = PS.PREDICTORS          # ("1x", "table", "chosen")
 BAR_DROP = 0.02
 MIN_CLASS = 10
+# The label-free choice (KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md section 3), each fed every kick event of the chip:
+#   choice     candidate 1: streams all / confirmed chosen by balanced agreement with P (stream_choice_ref)
+#   slot       candidate 2: each event weighted by its slot's confirmation rate (slot_confirmation, mode "slot")
+#   gated      candidate 2's gated variant (mode "gated")
+#   pweight    the control: a fixed soft weight from P, clip((P - beta) / beta + 1/2, 0, 1) (mode "given")
+#   logistic   an offline control only: a two-parameter logistic calibration of P, fitted leave-one-track-out on the
+#              reviews' K/B classes (mode "given"; never a candidate for the chip)
+CHOICE_STREAMS = ("choice", "slot", "gated", "pweight", "logistic")
+WEIGHTED = ("slot", "gated", "pweight")
+CHOICE_PREDICTORS = W.CHOICE_PREDICTORS          # ("1x", "chosen")
 
 
 # --- events ----------------------------------------------------------------------------------------------------------
@@ -92,6 +105,104 @@ def streams_for(events: list[int], dec: dict, kicks_label, lag: float) -> dict[s
     on the harness clock (label + lag)."""
     return {"all": list(events), "confirmed": confirmed_frames(events, dec),
             "human": [int(round((k + lag) * FPS)) for k in kicks_label]}
+
+
+def flags(events: list[int], dec: dict) -> tuple[list[int], list[int]]:
+    """The P flags as frames: (confirmed, unconfirmed). Confirmed is the confirmed stream's rule (the kick flag set,
+    or not decided); unconfirmed, rejected. Only the trace's fields decide it."""
+    conf = confirmed_frames(events, dec)
+    cs = set(conf)
+    return conf, [e for e in events if e not in cs]
+
+
+def p_weights(events: list[int], dec: dict) -> dict[int, tuple[bool, int]]:
+    """frame -> (confirmed, the control's weight in Q8): clip((P - beta) / beta + 1/2, 0, 1); undecided events 1."""
+    return {e: (e not in dec or dec[e][1], SL.p_weight_q8(dec[e][0], KR.BETA_Q8) if e in dec else SL.Q)
+            for e in events}
+
+
+def logistic_weights(events: list[int], dec: dict, ab: tuple[float, float]) -> dict[int, tuple[bool, int]]:
+    """frame -> (confirmed, the calibrated P's weight in Q8): sigma(a + b P_dB); undecided events 1."""
+    return {e: (e not in dec or dec[e][1], W.logistic_weight_q8(dec[e][0] / 256.0, ab) if e in dec else SL.Q)
+            for e in events}
+
+
+def logistic_data(events: list[int], dec: dict, kicks, lag: float, t_min: float, t_max: float):
+    """The decided events' (P dB, K) over [t_min, t_max] on the label clock: one track's share of the leave-one-out
+    fit."""
+    ev = [e for e in events if e in dec and t_min <= e / FPS - lag <= t_max]
+    lab = np.asarray(ev, float) / FPS - lag
+    return np.array([dec[e][0] / 256.0 for e in ev]), D.classes(lab, np.asarray(kicks, float))
+
+
+def human_classes(events: list[int], kicks, lag: float) -> tuple[list[int], list[int]]:
+    """(K frames, B frames): an event with a human kick within +-50 ms at the known lag, or none (the bias check
+    only; the choice never reads it)."""
+    is_k = D.classes(np.asarray(events, float) / FPS - lag, np.asarray(kicks, float))
+    return [e for e, k in zip(events, is_k) if k], [e for e, k in zip(events, is_k) if not k]
+
+
+def mean_weight(log: list[tuple[int, int]], frames) -> float | None:
+    fs = set(frames)
+    w = [v for f, v in log if f in fs]
+    return round(float(np.mean(w)) / SL.Q, 3) if w else None
+
+
+def choice_whatif(run: X.Run, events: list[int], dec: dict, beat_f: float, kicks_scored: np.ndarray,
+                  starts: list[float], lag: float, truth: tuple[list[int], list[int]] | None,
+                  logistic_ab: tuple[float, float] | None = None) -> dict:
+    """The label-free choice's streams (CHOICE_STREAMS; the logistic only when its fit is given) over one run, with the
+    lockstep's own stream 1 ("all_ls") beside them: T3 (1x and the chosen cycle, every horizon) on the windows every
+    one of them covers, so each candidate is compared with stream 1 window for window; candidate 1's summary (its
+    share of cycles on stream 2, the bias check's J); each weighted stream's weights per event. `lockstep_matches`:
+    the lockstep's streams all and confirmed predict exactly what the study's streams 1 and 2 do, call by call."""
+    conf, unc = flags(events, dec)
+    evs = {e: (e not in dec or dec[e][1], SL.Q) for e in events}
+    rp = {"all": CX.Replay(), "confirmed": CX.Replay(),
+          "slot": SL.WeightedReplay(evs, "slot"), "gated": SL.WeightedReplay(evs, "gated"),
+          "pweight": SL.WeightedReplay(p_weights(events, dec), "given")}
+    frames = {"all": events, "confirmed": conf, "slot": events, "gated": events, "pweight": events}
+    if logistic_ab is not None:
+        rp["logistic"] = SL.WeightedReplay(logistic_weights(events, dec, logistic_ab), "given")
+        frames["logistic"] = events
+    lock = W.Lockstep(rp, frames)
+    c1 = W.Candidate1(("all", "confirmed"), conf, unc, truth)
+    W.drive(run, lock, beat_f, c1)
+    wraps = {("all_ls" if k == "all" else k): v for k, v in lock.wraps.items() if k != "confirmed"}
+    wraps["choice"] = c1.combined
+    raw = {}
+    for name, ws in wraps.items():
+        ws = [w for w in ws if w is not None]
+        raw[name] = CS.t3_table(ws, kicks_scored, starts, lag, CHOICE_PREDICTORS) if ws else {}
+    n = max((len(v) for t in raw.values() for v in t.values()), default=0)
+    common = np.ones(n, bool)
+    for t in raw.values():
+        for v in t.values():
+            common &= np.isfinite(np.asarray(v, float))
+    out: dict = {"T3": {}, "weights": {}, "windows": int(common.sum())}
+    for name, t in raw.items():
+        out["T3"][name] = {f"{p}_h{h}": mean(np.where(common, np.asarray(v, float), np.nan)) for (p, h), v in t.items()}
+    for name in rp:
+        if name not in ("all", "confirmed"):
+            out["weights"][name] = lock.replays[name].weights_log
+    out["choice"] = c1.summary()
+    out["choice_log"] = [(e["start"], e["1x_chosen"], e["chosen_chosen"]) for e in c1.log]
+    out["choice_causal"] = all(last is None or last < st - 0.5 for st, last in c1.used)
+    ref = {"all": CS.snare_wraps(run, events, beat_f), "confirmed": CS.snare_wraps(run, conf, beat_f)}
+    out["lockstep_matches"] = all(same_wraps([w for w in lock.wraps[k] if w is not None], ref[k]) for k in ref)
+    return out
+
+
+def same_wraps(a: list, b: list) -> bool:
+    """Two replays' predictions, call by call: the same cycles and the same predicted bins at every horizon."""
+    if len(a) != len(b) or not a:
+        return False
+    for x, y in zip(a, b):
+        if (x.start, x.nb) != (y.start, y.nb):
+            return False
+        if not all(np.array_equal(x.preds[p][h], y.preds[p][h]) for p in ("1x", "bar", "chosen") for h in HORIZONS):
+            return False
+    return True
 
 
 def recall(events_label: np.ndarray, kicks: np.ndarray, tol: float = D.DRUM_TOL_SEC) -> float:
@@ -241,8 +352,12 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         t3s = CS.t3_table(sw, snares, starts, lag, ("1x", "chosen")) if sw else {}
     for p in list(files.values()) + [ccd, psd, pcm]:
         Path(p).unlink(missing_ok=True)
+    keep = {"run": run, "events": events, "dec": dec, "beat_f": beat_f, "kicks": kicks, "starts": starts, "lag": lag,
+            "kicks_label": list(labels.kicks),
+            "logistic": logistic_data(events, dec, labels.kicks, lag, WARMUP_S, end - lag)}
     return {
         "track": stem, **chk.as_dict(),
+        "_keep": keep,
         "events": event_table(events, dec, labels.kicks, lag, WARMUP_S, end - lag),
         "streams": {s: len(fr) for s, fr in streams.items()},
         "T3": {s: {f"{p}_h{h}": mean(v) for (p, h), v in t.items()} for s, t in t3.items()},
@@ -251,6 +366,27 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "table_gap": gap(chip, t3["all"], "table"),
         "T3s": {f"{p}_h{h}": mean(v) for (p, h), v in t3s.items()},
     }
+
+
+def choice_pass(rows: list[dict]) -> dict:
+    """The label-free choice over every review, after the harness runs: the logistic control's (a, b) per track
+    fitted on every other track's decided events (leave one track out), then every choice stream of a track in one
+    lockstep pass on common windows (choice_whatif). Fills each row's T3 (the streams and "all_ls"), choice,
+    weights and checks; returns the fits."""
+    fits = W.loto_fits({r["track"]: r["_keep"]["logistic"] for r in rows})
+    for r in rows:
+        k = r["_keep"]
+        truth = human_classes(k["events"], k["kicks_label"], k["lag"])
+        wi = choice_whatif(k["run"], k["events"], k["dec"], k["beat_f"], k["kicks"], k["starts"], k["lag"], truth,
+                           logistic_ab=fits[r["track"]])
+        r["T3"].update(wi["T3"])
+        r["choice"] = wi["choice"]
+        r["choice_windows"] = wi["windows"]
+        r["lockstep_matches"] = wi["lockstep_matches"]
+        r["choice_causal"] = wi["choice_causal"]
+        r["weights_K_B"] = {n: [mean_weight(wi["weights"][n], truth[0]), mean_weight(wi["weights"][n], truth[1])]
+                            for n in WEIGHTED + ("logistic",)}
+    return {t: [round(a, 4), round(b, 4)] for t, (a, b) in fits.items()}
 
 
 def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
@@ -276,8 +412,16 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
     streams = streams_for(events, dec, truth.kicks, lag)
     t3 = {s: stream_t3(run, fr, truth.beat_s * FPS, k, starts, lag) for s, fr in streams.items()}
     chip = chip_t3(run, ccd, psd, truth.beat_s * FPS, k, starts, lag)
+    tc = human_classes(events, truth.kicks, lag)
+    wi = choice_whatif(run, events, dec, truth.beat_s * FPS, k, starts, lag, tc)
+    bass = truth.others.get("bass", [])
+    lone = [e for e in tc[1] if bass and np.min(np.abs(np.asarray(bass) - (e / FPS - lag))) <= 1.5 / FPS]
     return {"track": f"synthetic {name}", "events": event_table(events, dec, truth.kicks, lag, WARMUP_S, end - lag),
-            "T3": {s: {f"{p}_h{h}": mean(v) for (p, h), v in t.items()} for s, t in t3.items()},
+            "T3": {**{s: {f"{p}_h{h}": mean(v) for (p, h), v in t.items()} for s, t in t3.items()}, **wi["T3"]},
+            "choice": wi["choice"], "lockstep_matches": wi["lockstep_matches"],
+            "weights_K_bass": {n: [mean_weight(wi["weights"][n], tc[0]), mean_weight(wi["weights"][n], lone)]
+                               for n in WEIGHTED},
+            "_whatif": wi, "_classes": (tc[0], lone), "_run": run, "_lag": lag, "_events": events, "_dec": dec,
             "reproduces_chip": reproduces(chip, t3["all"]), "chosen_gap": gap(chip, t3["all"], "chosen"),
             "table_gap": gap(chip, t3["all"], "table")}
 
@@ -285,11 +429,14 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
 # --- the report ------------------------------------------------------------------------------------------------------
 
 
-def bar_check(rows: list[dict], predictor: str = "chosen", h: int = 1) -> dict:
-    """Confirmed against all for one predictor: the mean up, no track down by more than BAR_DROP."""
+def bar_check(rows: list[dict], predictor: str = "chosen", h: int = 1, stream: str = "confirmed",
+              base: str = "all") -> dict:
+    """A stream against stream 1 (base: "all", the study's; "all_ls", the lockstep's on the choice streams' common
+    windows) for one predictor: the mean up, no track down by more than BAR_DROP."""
     diffs = {}
     for r in rows:
-        a, b = r["T3"]["confirmed"].get(f"{predictor}_h{h}"), r["T3"]["all"].get(f"{predictor}_h{h}")
+        a = (r["T3"].get(stream) or {}).get(f"{predictor}_h{h}")
+        b = (r["T3"].get(base) or {}).get(f"{predictor}_h{h}")
         if a is not None and b is not None:
             diffs[r["track"]] = round(a - b, 3)
     down = {k: v for k, v in diffs.items() if v < -BAR_DROP}
@@ -344,6 +491,126 @@ def report(rows: list[dict]) -> str:
     return "\n".join(L)
 
 
+BASE = {"chosen": (0.431, 0.482), "1x": (0.440, 0.492)}   # PR #316's stream 1 and oracle means (plan 9), if reproduced
+
+
+def oracle_means(rows: list[dict], predictor: str, h: int = 1) -> tuple[float | None, float | None]:
+    """(stream 1's mean T3, the per-track oracle's: the better of streams 1 and 2 on each track)."""
+    k = f"{predictor}_h{h}"
+    a = [r["T3"]["all"].get(k) for r in rows]
+    o = [max(x, r["T3"]["confirmed"].get(k)) if x is not None and r["T3"]["confirmed"].get(k) is not None else x
+         for x, r in zip(a, rows)]
+    return mean([x for x in a if x is not None]), mean([x for x in o if x is not None])
+
+
+def baselines(rows: list[dict]) -> dict:
+    """The baselines the oracle share is measured against: PR #316's if this run reproduces them (to the printed 3
+    decimals), else this run's, flagged."""
+    out = {}
+    for p in CHOICE_PREDICTORS:
+        b, o = oracle_means(rows, p)
+        out[p] = {"fresh": (b, o), "recorded": BASE[p], "reproduced": (b, o) == BASE[p],
+                  "used": BASE[p] if (b, o) == BASE[p] else (b, o)}
+    return out
+
+
+def oracle_share(rows: list[dict], stream: str, predictor: str, base: tuple) -> float | None:
+    """(the stream's mean T3 - stream 1's) / (the oracle's - stream 1's), h = 1: base = (stream 1, oracle) means."""
+    m = mean([r["T3"][stream].get(f"{predictor}_h1") for r in rows
+              if (r["T3"].get(stream) or {}).get(f"{predictor}_h1") is not None])
+    if m is None or base[0] is None or base[1] is None or base[1] == base[0]:
+        return None
+    return round((m - base[0]) / (base[1] - base[0]), 3)
+
+
+def oracle_share_paired(rows: list[dict], stream: str, predictor: str, base: tuple) -> float | None:
+    """The same with the gain measured window for window: the mean of (stream - the lockstep's stream 1) on the choice
+    streams' common windows, over the oracle's gain (base)."""
+    d = bar_check(rows, predictor, 1, stream=stream, base="all_ls")["mean_diff"]
+    if d is None or base[0] is None or base[1] is None or base[1] == base[0]:
+        return None
+    return round(d / (base[1] - base[0]), 3)
+
+
+def bias_check(rows: list[dict], predictor: str) -> dict:
+    """Candidate 1's bias check: per track, the order of J (stream 2 against stream 1) against P's flags beside the
+    same against the human classes. Judged on tracks with at least MIN_CLASS events of each human class."""
+    per, differ = {}, []
+    for r in rows:
+        c = r.get("choice", {}).get(predictor, {})
+        jf, jh = c.get("J_flags", [None, None]), c.get("J_human", [None, None])
+        both = min(r["events"]["K"], r["events"]["B"]) >= MIN_CLASS
+        if None in jf or None in jh:
+            continue
+        of, oh = np.sign(round(jf[1] - jf[0], 3)), np.sign(round(jh[1] - jh[0], 3))
+        per[r["track"]] = {"J_flags": jf, "J_human": jh, "both_classes": both, "same_order": bool(of == oh)}
+        if both and of != oh:
+            differ.append(r["track"])
+    judged = sum(v["both_classes"] for v in per.values())
+    return {"per_track": per, "judged": judged, "differ": differ, "trustworthy": judged > 0 and not differ}
+
+
+def choice_report(rows: list[dict]) -> str:
+    base = baselines(rows)
+    L = ["", "LABEL-FREE CHOICE (KICK_EVIDENCE_CHOICE_RESEARCH 3): T3 h = 1, 1x / chosen, against streams 1, 2 and the "
+         "per-track oracle",
+         "| track | all | confirmed | oracle | all, common windows | " + " | ".join(CHOICE_STREAMS)
+         + " | choice on stream 2 (1x / ch) |",
+         "|---|---|---|---|---|" + "---|" * len(CHOICE_STREAMS) + "---|"]
+    for r in rows:
+        def cell(stream):  # noqa: E306
+            return " / ".join(f3((r["T3"].get(stream) or {}).get(f"{p}_h1")) for p in CHOICE_PREDICTORS)
+        orc = " / ".join(f3(max(r["T3"]["all"].get(f"{p}_h1") or 0, r["T3"]["confirmed"].get(f"{p}_h1") or 0))
+                         for p in CHOICE_PREDICTORS)
+        c = r.get("choice", {})
+        L.append(f"| {r['track']} | {cell('all')} | {cell('confirmed')} | {orc} | {cell('all_ls')} | "
+                 + " | ".join(cell(s) for s in CHOICE_STREAMS)
+                 + f" | {f3(c.get('1x', {}).get('share_stream2'))} / {f3(c.get('chosen', {}).get('share_stream2'))} |")
+    def mcell(stream):  # noqa: E306
+        return " / ".join(f3(mean([(r["T3"].get(stream) or {}).get(f"{p}_h1") for r in rows
+                                   if (r["T3"].get(stream) or {}).get(f"{p}_h1") is not None]))
+                          for p in CHOICE_PREDICTORS)
+    om = " / ".join(f3(oracle_means(rows, p)[1]) for p in CHOICE_PREDICTORS)
+    L.append(f"| **mean** | {mcell('all')} | {mcell('confirmed')} | {om} | {mcell('all_ls')} | "
+             + " | ".join(mcell(s) for s in CHOICE_STREAMS) + " | |")
+    L.append("")
+    for p in CHOICE_PREDICTORS:
+        b = base[p]
+        L.append(f"BASELINE ({p}, h = 1): stream 1 / oracle fresh {b['fresh']}, recorded {b['recorded']}, reproduced "
+                 f"{b['reproduced']}; used {b['used']}")
+    for st in CHOICE_STREAMS:
+        for p in CHOICE_PREDICTORS:
+            for h in HORIZONS:
+                bc = bar_check(rows, p, h, stream=st, base="all_ls")
+                share = oracle_share(rows, st, p, base[p]["used"]) if h == 1 else None
+                paired = oracle_share_paired(rows, st, p, base[p]["used"]) if h == 1 else None
+                L.append(f"CHOICE BAR ({st}, {p}, h = {h}): - all (common windows) mean {bc['mean_diff']}; down by more "
+                         f"than {BAR_DROP}: {bc['down_more_than_bar'] or 'none'}; met: {bc['met']}"
+                         + (f"; oracle share {share} (window for window {paired})" if h == 1 else ""))
+    L += ["", "BIAS CHECK (candidate 1): J [stream 1, stream 2] against P's flags | against the human classes; same "
+          "order?"]
+    for p in CHOICE_PREDICTORS:
+        b = bias_check(rows, p)
+        for t, v in b["per_track"].items():
+            L.append(f"- {p} {t}: {v['J_flags']} | {v['J_human']}; same order {v['same_order']}"
+                     + ("" if v["both_classes"] else " (not judged: under 10 of a class)"))
+        L.append(f"BIAS ({p}): judged {b['judged']}; the orders differ on {b['differ'] or 'none'}; trustworthy "
+                 f"{b['trustworthy']}")
+    L += ["", "WEIGHTS (mean weight of K events / B events per stream)"]
+    for r in rows:
+        L.append(f"- {r['track']}: " + ", ".join(f"{n} {f3(v[0])} / {f3(v[1])}"
+                                                 for n, v in r.get("weights_K_B", {}).items()))
+    L.append(f"lockstep reproduces streams 1 and 2 (their predictions, call by call) on "
+             f"{sum(r.get('lockstep_matches', False) for r in rows)} of {len(rows)} tracks; candidate 1 causal on "
+             f"{sum(r.get('choice_causal', False) for r in rows)}; common windows per track "
+             f"{[r.get('choice_windows') for r in rows]}")
+    return "\n".join(L)
+
+
+def public(r: dict) -> dict:
+    return {k: v for k, v in r.items() if not k.startswith("_")}
+
+
 def main() -> int:
     from drum_errors_study import reviewed
     from run_tracker_eval import find_ffmpeg
@@ -352,31 +619,41 @@ def main() -> int:
     ap.add_argument("--fps", type=float, default=60.0)
     ap.add_argument("--ffmpeg")
     ap.add_argument("--json", type=Path)
-    ap.add_argument("--synthetic", default="A1,A12h,A12p")
+    ap.add_argument("--synthetic", default="A1,A12h,A12p,A15,A15c,A16")
     a = ap.parse_args()
     ffmpeg = find_ffmpeg(a.ffmpeg)
     rows, synth_rows = [], []
     with tempfile.TemporaryDirectory() as tmp:
         for name in [n for n in a.synthetic.split(",") if n]:
-            synth_rows.append(synthetic_row(name, a.harness, a.fps, Path(tmp)))
-            print(json.dumps(synth_rows[-1]), flush=True)
+            synth_rows.append(public(synthetic_row(name, a.harness, a.fps, Path(tmp))))
+            print(json.dumps(synth_rows[-1], default=str), flush=True)
         for stem in reviewed():
             rows.append(study_track(stem, a.harness, a.fps, ffmpeg, Path(tmp)))
             r = rows[-1]
             print(f"{stem}: events {r['events']} T3 {r['T3']} reproduces {r['reproduces_chip']}", flush=True)
-    text = "\n".join([report(rows), ""] + HL.summary([HL.LagCheck.from_dict(r, r["track"]) for r in rows]))
+    fits = choice_pass(rows)
+    rows = [public(r) for r in rows]
+    text = "\n".join([report(rows), choice_report(rows), f"LOGISTIC FITS (leave one track out, a + b P_dB): {fits}",
+                       ""] + HL.summary([HL.LagCheck.from_dict(r, r["track"]) for r in rows]))
     print()
     print(text)
     print()
     print("SYNTHETIC (events; T3 at h = 1 per stream)")
     for r in synth_rows:
         print(f"- {r['track']}: {r['events']}; " + ", ".join(
-            f"{s} " + " / ".join(f3(r["T3"][s].get(f"{p}_h1")) for p in ("1x", "chosen")) for s in STREAMS)
-              + f"; reproduces {r['reproduces_chip']}")
+            f"{s} " + " / ".join(f3(r["T3"][s].get(f"{p}_h1")) for p in ("1x", "chosen"))
+            for s in STREAMS + tuple(x for x in CHOICE_STREAMS if x in r["T3"]))
+              + f"; reproduces {r['reproduces_chip']}; lockstep {r['lockstep_matches']}; choice {r['choice']}; "
+              f"weights K / bass {r['weights_K_bass']}")
     if a.json:
         a.json.write_text(json.dumps({"synthetic": synth_rows, "tracks": rows, "auroc": auroc_check(rows),
                                       "bars": {f"{p}_h{h}": bar_check(rows, p, h)
-                                               for p in ("chosen", "1x", "table_chosen") for h in HORIZONS}},
+                                               for p in ("chosen", "1x", "table_chosen") for h in HORIZONS},
+                                      "choice_bars": {f"{st}_{p}_h{h}": bar_check(rows, p, h, stream=st, base="all_ls")
+                                                      for st in CHOICE_STREAMS for p in CHOICE_PREDICTORS
+                                                      for h in HORIZONS},
+                                      "baselines": baselines(rows), "logistic_fits": fits,
+                                      "bias": {p: bias_check(rows, p) for p in CHOICE_PREDICTORS}},
                                      indent=1, default=str))
     return 0
 

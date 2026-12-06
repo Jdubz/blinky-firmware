@@ -1,6 +1,6 @@
 # Choosing between kick-event streams without labels: research (2026-12-06)
 
-This is research, not a plan, and it changes nothing on the chip. The owner asked on 2026-12-06: "research the issue. are there any published studies about this?"
+This is research, not a plan, and it changes nothing on the chip. The owner asked on 2026-12-06: "research the issue. are there any published studies about this?" The offline study it recommended has run: section 7.
 
 **The issue** (`COUPLED_RHYTHM_PLAN_2026_12.md` §4.25, and §9, "The kick evidence"):
 - The un-biased kick-band events (§4.4) include bass-note onsets on many EDM tracks.
@@ -427,6 +427,47 @@ All three are offline first: new streams or a choice rule in the existing `kick_
    - (a) The plan's: mean T3 up against stream 1, no track down by more than 0.02.
    - (b) That, plus at least half of the oracle's gain captured (mean T3 at least 0.457).
    - (c) Something else you name.
+
+
+**Answered 2026-12-06:**
+1. (a), both in one PR.
+2. (a), with the bias check deciding.
+3. Open (candidate 1 didn't clear the bar).
+4. The pumping score was measured separately (plan §4.19 L5: build on the chip, no).
+5. (b), offline as one more control.
+6. (a), the plan's bar, with the share of the oracle's gain reported.
+
+---
+
+## 7. Result of the offline study (2026-12-06; plan §4.25 and §9, "The label-free choice")
+
+Built as recommended in section 5: candidates 1 and 2, candidate 2's gated variant, the control and a leave-one-track-out logistic calibration, in one extension of the `kick_evidence` study, with A15, A15c and A16 (A14 was taken). No firmware. Every L0–L2 test passed before the measurement. Tracker-study run 47706703801, with the staging control 47706706119 in the same hour. The baselines reproduce exactly.
+
+| stream | chosen T3, h = 1: Δ against stream 1 (common windows) | tracks down > 0.02 | bar | oracle share | 1×: Δ, oracle share |
+|---|---|---|---|---|---|
+| candidate 1 (choice by J) | +0.011 | trap −0.061, techno-machine −0.052, techno-dub −0.042 | missed | 0.22 | +0.011, 0.21 |
+| candidate 2 (slot weights) | +0.024 | dnb-energetic −0.028, trap −0.022, amapiano −0.021 | missed | 0.47 | +0.018, 0.35 |
+| **candidate 2, gated** | **+0.030** | **none** (worst −0.018) | **met** | **0.59** | **+0.022, 0.42** |
+| control (fixed soft weight from P) | −0.044 | 10 | missed | — | −0.055 |
+| logistic calibration of P | −0.107 | 11 | missed | — | −0.149 |
+
+**What this says about section 3's expectations:**
+- **Candidate 1 behaved as section 3.1 feared, not as it hoped.**
+  - Its bias check fails: J against P's flags and against the human classes order the streams differently on 5–6 of the 14 judged tracks.
+  - It loses on trap, techno-machine and techno-dub, where P rejects many real kicks: the selection lemma's independence assumption fails on this music.
+  - On synthetic audio it follows slot-dependent confirmations too: A15's 808s, where P confirms 17% at the beats without a bass note; and A15c's layered beat-1 click.
+- **Candidate 2's gate is the per-slot fallback section 3.2 hoped for.**
+  - It drops events only in slots that confirm under half the busiest slots' rate (trance-infected's B events weigh 0.39, its kicks 0.97).
+  - It keeps nearly everything where the slots don't separate (trap 0.99 / 0.89, amapiano 0.99 / 1.00).
+  - The continuous slot weights also lower in-between slots, which costs amapiano and trap.
+- **Weighting by P alone loses, as section 2.5 derived.** A fixed weight down-weights every soft kick (trap, techno-dub). The calibrated logistic sits near ½ for every event, which halves the evidence everywhere.
+- **The co-location risk is real but not seen on the reviews.** On synthetic 808s the gated variant still loses 0.852 → 0.772 (A15, 1×).
+- **The gain is concentrated:** trance-infected +0.33, trance-party +0.08, dnb-liquid +0.04; every other track within ±0.02.
+
+**Next (proposed, the owner's decision):**
+- **A reported-only chip port of the gated variant.** It needs two counts per S3 bin (n_b is no longer S3's α once weights apply). As whole uint8 counts that is about 176 B, within the nRF52840's 224 B; as Q8 uint16 it is 352 B, which doesn't fit.
+- **The uint8 form floors at the novelty quarter and the remap,** which this study's Q8 reference didn't model. Its reference and L5 come first.
+- **Otherwise,** item 5 (the hi-hat grid) as ordered before.
 
 ---
 
