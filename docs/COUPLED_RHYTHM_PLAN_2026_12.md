@@ -1356,6 +1356,35 @@ Generator tests `test_synth.py` for A12h (deterministic, its hats' truth within 
 - **Proposed, not built:** a reported-only port of the gated variant (§9).
 
 
+#### The reported-only port of the gated variant: what it costs (measured 2026-12-06; stopped on the nRF52840)
+
+**Asked** (2026-12-06): port the gated variant to both chips, reported only. S3's and the cycle choice's own outputs stay unchanged, so the weighted memory must be a shadow copy. Measure what the shadow costs and stop if it doesn't fit R6.
+
+**What reported-only needs:** the L5 gain (§9) came from a memory that learns the gated weights. To report its predictions while S3 and the cycle choice stay byte-identical (L4), the chip needs:
+- a shadow S3: α′ and β′, the slot counts c and n, and its own section state (novelty and the silence clock read its own counts);
+- for the chosen-cycle result, a shadow cycle choice.
+
+The gate alone (c_b, with n_b read from S3's own α, which counts every event while S3 is unweighted) reports which events would be dropped but no weighted prediction. It also differs from the measured design: its counts follow S3's snaps and sections, not the weighted memory's.
+
+**Measured:** `sizeof` of prototype layouts compiled with the firmware's headers on the host. The host's `sizeof(RhythmSignals)` is the chip's 3872 B, and none of these structures holds a pointer. R6 leaves 224 B.
+
+| form | adds | `rsBytes` (nRF52840) | fits R6's 4096 B? |
+|---|---|---|---|
+| full shadow (S3 + cycle choice), slot counts Q8 (as the L5 reference) | 736 + 916 B | **5524 B** | no, 1428 B over |
+| full shadow, slot counts as whole uint8 | 560 + 916 B | **5348 B** | no, 1252 B over |
+| shadow S3 only (the 1× result, +0.022), Q8 | 736 B | **4608 B** | no, 512 B over |
+| shadow S3 only, uint8 | 560 B | **4432 B** | no, 336 B over |
+| the gate alone on S3's counts (no weighted prediction) | 192 B | 4064 B | yes, 32 B spare |
+
+**Decision (per the request):** the port stops here on the nRF52840. Nothing was built, and no other feature was trimmed.
+
+**Choices for the owner:**
+1. **The ESP32-S3 only:** the full shadow, about +1.65 KB. R6's 4 KB binds the nRF52840; this breaks R6's "the same code on both chips", as candidate 1's S3-first option would have.
+2. **The gate alone on both chips:** 4064 B. It reports the per-event gate and the share kept, not the weighted memory's predictions. Its own L5 (the gate on S3's counts) would come first.
+3. **A phase 4 influence step:** S3 and the cycle choice themselves learn the gated weights. That needs no shadow, only c_b and n_b, 176 B as whole uint8 counts. But it changes S3's outputs, which is the owner's decision (R1).
+4. **Trim something on the nRF52840 by measured impact** (R6's trim rule) to make room. This was not done here, as instructed.
+
+
 ## 5. How the systems interact
 
 ### 5.1 Target graph
@@ -1598,7 +1627,7 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 
 **After item 10's kick evidence (2026-12-05):** built, tested at every layer and measured (§4.25, §9). It stays reported only: as a filter it gains on the bass-note tracks and loses as much where the events were already kicks. Next is the owner's call: a label-free, causal choice between the event streams (offline what-if first), or item 5 as ordered before.
 
-**After the label-free choice (2026-12-06):** the owner chose the offline study (research §3). Its gated slot-confirmation variant clears the bar, the first label-free route here to do so (§9). The kick evidence itself stays reported only. Next is the owner's call: the reported-only chip port of the gated variant (uint8 counts on the nRF52840, its reference and L5 re-checked first), or item 5 (the hi-hat grid) as ordered before.
+**After the label-free choice (2026-12-06):** the owner chose the offline study (research §3). Its gated slot-confirmation variant clears the bar, the first label-free route here to do so (§9). The kick evidence itself stays reported only. **The reported-only port was asked for and stopped on the nRF52840:** its shadow memory measures 5348–5524 B of `rsBytes` (4432–4608 B for the 1× alone) against R6's 4096 B (§4.25, "what it costs"). Next is the owner's call among the choices listed there, or item 5 (the hi-hat grid) as ordered before.
 
 Items 6, 7, 8 and 10 (were 3–6) keep their order among themselves. They move down only because new items go above them: the test gaps and the re-run as the owner's "test before measuring", and M1–M3 and the hat grid as the owner's ordering (2026-12-04).
 
