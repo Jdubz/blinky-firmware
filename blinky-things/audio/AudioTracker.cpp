@@ -869,6 +869,19 @@ void AudioTracker::acfSnapshot(int periodFrames) {
 
     acfNumCands_ = numCandidates;
     acfNextCand_ = 0;
+#ifdef BLINKY_HOST_HARNESS
+    for (int c = 0; c < numCandidates; c++) acfCandKeep_[c] = true;
+    if (candFilterHook_ && numCandidates > 0) {
+        int per[ACF_MAX_CANDIDATES], mult[ACF_MAX_CANDIDATES];
+        bool der[ACF_MAX_CANDIDATES];
+        for (int c = 0; c < numCandidates; c++) {
+            per[c] = candidates[c].period;
+            mult[c] = candidates[c].multiplier;
+            der[c] = candidates[c].derived;
+        }
+        candFilterHook_(candFilterCtx_, signalFrame_, per, mult, der, numCandidates, acfCandKeep_);
+    }
+#endif
     acfBestScore_ = -1.0f;
     acfBestStrength_ = 0.0f;
     acfBestPeriod_ = static_cast<int>(OSS_FRAMES_PER_MIN / 120.0f);
@@ -904,6 +917,9 @@ void AudioTracker::acfScoreCandidates(int upTo) {
     // the winner is the one a single pass would pick.
     for (int c = acfNextCand_; c < upTo; c++) {
         const AcfCandidate& cand = acfCands_[c];
+#ifdef BLINKY_HOST_HARNESS
+        if (!acfCandKeep_[c]) continue;   // the what-if's filter (plan 4.16): not scored
+#endif
         int cPeriod = cand.period;
         int cSource = cand.source;
         const float* cBuf = acfSource(cSource);

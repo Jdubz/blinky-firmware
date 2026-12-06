@@ -832,7 +832,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
    - `--tatum-filter-dump=PATH`: one row per candidate (the frame, τ, the mode, the action (off, absent, abstain, filter), the period, multiplier, derived flag and keep).
    - **The hook:** `AudioTracker::setCandidateFilterHook`, under `BLINKY_HOST_HARNESS` like D1's oracle. Device builds are untouched (the `Firmware image vs base` status must read IDENTICAL). Off by default.
    - **Why the harness reads the reference's τ rather than a C++ tatum:** the L5 then measures the reference design itself. A chip port (only if the bar is met) must equal the reference (L3), and its L5 is re-run on the port's own τ.
-   - **Why this is valid:** the high flux comes from the spectral front end, before any decision. The frame dump with a filter on must be byte-identical to the one with it off (an L2 test), so τ from the run with it off is τ for every run.
+   - **Why this is valid:** the high flux comes from the spectral front end, before any decision. The frame dump's high flux and frame clock with a filter on must equal the run with it off (an L2 test; the picks in the same dump do move with the decisions), so τ from the run with it off is τ for every run.
 10. **Cost (derived; L6 measures it, only at a port):**
     - `SlidingAcf<256, 21, 1>`: a 257-sample Q24 ring (1028 B), 22 int64 lag sums (176 B), and the sum and counters, about **1.22 KB**. A uint16 ring would halve the ring, but its scale would saturate: the high flux reached 0.061 on synthetic A8, and a 2^20 scale saturates at 0.0625. So a smaller ring needs its own quantization analysis and its own reference.
     - CPU: two SMLALs per lag per frame (22 lags at the sliding table's ~14 cycles a lag, about 5 µs a frame on the 64 MHz M4); at each decision, the prefix sums and 22 normalizations in soft-float double (derived, about 20–40 µs every 100 ms).
@@ -868,7 +868,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
     - with H2 and with both, every decision after 8 s is in the beat's family, and T3 against the truth kicks rises.
   - **A6 (half time, the period right and τ present):** the decision sequence with H1, H2 and both is identical to the hook off: no loss where the period is right. (A5 is not such a case: today it holds ×1.5 on most decisions, and H2 moves it into the family; the test records it.)
   - **The filter's parity:** each candidate's keep in the dump equals the reference's `keep` on the same τ and periods, on every scenario above.
-  - **The input is valid:** the frame dump is byte-identical with each filter on and off.
+  - **The input is valid:** the frame dump's high flux and frame clock are identical with each filter on and off.
 - **L3** (only at a port): the C++ τ within 1e-3 frames and `tatumOk` identical to the reference on A1–A13, A13h and the reviews; boundary ties listed, as S2's.
 - **L4:** with `--tatum` given and `--tatum-filter=0`, every harness output (rows, the signals trace, the pattern dump) is byte-identical to the run without `--tatum`, on synthetic scenarios and in the corpus check. Device images are IDENTICAL.
 - **L5, the deciding measurement** (`tracker-study.yml` study `tatum`, 15 complete reviews, run on the then-current staging; a staging control in the same hour (`confidence` and `snare_memory`), whose T3 and T3s must equal the what-if's hook-off columns):
@@ -896,6 +896,29 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - no abstain fails the nothing-passes case;
   - a filter on by default fails L4;
   - a tatum read from the picked onsets (the rows' pulse) instead of the high flux fails the R3 test of §4.4: on A1 with graded ghost hats, τ must be identical with the pattern bias at 0.3 and at 0.
+
+#### As built (2026-12-06): the reference, its tests and mutants
+
+**Built:** `tests/tracker/tatum_ref.py` (the reference), `tatum_whatif.py` (the what-if's runs), the harness options `--tatum`, `--tatum-filter` and `--tatum-filter-dump`, the hook `AudioTracker::setCandidateFilterHook` (under `BLINKY_HOST_HARNESS`), and scenario A13h in `synth.py`. No device code: the firmware images are unchanged.
+
+**Tests as run** (every layer of the plan above that applies before a port; nothing on the reviews yet):
+- **L1 `test_tatum_ref.py` (48 cases and 10 must-fail mutants):**
+  - the integer sums equal a from-scratch sum, `centered()` the mean-subtracted sum; causality; absent before the window fills;
+  - the known answers within 1%: 16ths and 8ths at 128 BPM, accented 16ths, 20% dropped, **16ths at 174 BPM (the 16th, not the dotted 8th)**, the triplet, swung 16ths at the 8th; absent on noise, a constant and silence;
+  - `tatumOk`, the reduction, the vote, the family and its exact 4% edges, the filters and their abstain, `agree_t`, the file's float32 round trip.
+  - **Every mutant fails:** the beat-range search, the largest peak, no refinement at a multiple, no floor, a look-ahead window, no reduction, no tolerance, an undoubled vote, H1 standing in for H2, no abstain.
+- **L2 and L4 `test_tatum_harness.py` (22 cases, 2 of them mutants), as measured:**
+  - **A5, A6, A8 (8ths):** τ present on every frame from frame 300, at +1.5%, −1.4% and +1.3% of the 8th (median).
+  - **A13h:** τ at −1.2% of the 16th.
+  - **A1, A9, A13:** τ absent on every frame. All 599 decisions read "absent", and the rows with both filters equal the hook off byte for byte.
+  - **A13h's decisions after 8 s, hook off:** ×1.5 on 61%, ×1 on 39%. **H1:** unchanged (6 sixteenths pass). **H2 and both:** ×1 on every decision; T3 against the truth kicks 0.355 → 0.420.
+  - **A6 (half time, period right):** every filter leaves every decision unchanged.
+  - **A5 (reported):** with the hook off, ×1.5 on 78% and ×8 on 22% (T3 0.365); H1 unchanged; **H2 and both: ×8 (two bars) on 99.6%, T3 0.365 → 0.572.** A5 was not a "period right" scenario, as the design assumed; A6 is.
+  - **The filter's parity:** each candidate's keep in the C++ dump equals `tatum_ref.keep` on the same τ and periods, 599 decisions × 3 filters × 3 scenarios, 0 differences.
+  - **The input:** the high flux and frame clock are identical with every filter on.
+  - **L4:** with `--tatum` and `--tatum-filter=0`, the rows, signals trace, pattern dump, ACF trace and frame dump equal the run without the hook, byte for byte (A5, A13h). The mutant (a filter acting at mode 0) fails.
+  - **R3:** τ is identical with the pattern bias at 0.3 and at 0 on A1 with graded ghost hats; the mutant (a tatum read from the picks) differs.
+- **Generator tests:** A13h is deterministic by seed, and its hat and kick truths match the audio within 2 ms.
 
 ### 4.17 A pattern-template phase filter (PIPPET), beside today's phase
 
@@ -1665,7 +1688,7 @@ In order:
 | 4. M1, M2, M3 | Done. Two-bar memory's rule met (2 tracks); pumping met on the pad band with a caveat; swing not met. M1's phrase part waits for item 11 |
 | T3 at the known lag (owner, 2026-12-05) | Done: the offset search is a cross-check only (§6, §4.0); the numbers are in §9, "T3 at the known lag" |
 | 9. Bar-length cycle | **In progress (next, owner 2026-12-04):** designed (§4.24), being built and tested; L5 after R9 |
-| 5. Hi-hat grid | **Designed (owner, 2026-12-06):** §4.16 has the design, from the published methods, and its full test plan; the reference, tests and mutants next, then the L5 what-if |
+| 5. Hi-hat grid | **Designed and built offline (owner, 2026-12-06):** §4.16's design from the published methods, its reference, the harness-only what-if and every test layer before a port (L1, L2, L4, mutants) pass; the L5 what-if on the reviews next |
 | 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB |
 | 7. Phase stability (4f) | To do |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |

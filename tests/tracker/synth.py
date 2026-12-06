@@ -31,6 +31,9 @@ TWO_BAR = [{"K": [0, 8, 10], "S": [4, 12], "H": [2, 6, 10, 14]},
 # intervals are 6, 4 and 6 steps (and 10, 12 across), so in the tempo range it peaks at 6 or 10 steps, 1.5x and 2.5x
 # the beat. Material a period decision reading the kicks gets wrong and holds (D1: dnb-energetic, dubstep).
 SPARSE_BREAK = {"K": [0, 6, 10], "S": [], "H": []}
+# A13h (plan 4.16, the hi-hat grid): A13 with closed hats on every 16th, the regular fast pulse the tatum reads while the
+# kicks alone mislead the period decision.
+SPARSE_BREAK_HATS = {"K": [0, 6, 10], "S": [], "H": list(range(16))}
 # A12: a moving bass line under A1's kicks: notes on these steps, one pitch per bar from BASS_LINE_HZ in turn. Step 0
 # sounds with the kick; the rest fall between kicks (the bass events the un-biased kick picker can't tell from kicks:
 # reggaeton, amapiano, dnb-liquid in phase 2).
@@ -348,7 +351,7 @@ def _finish_808(tr: Track) -> None:
 
 
 def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndarray, Truth]:
-    """A1..A16, A12p, A12h and A15c of the plan's sections 3.2, 4.15 and 4.25, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
+    """A1..A16, A12p, A12h, A13h and A15c of the plan's sections 3.2, 4.15 and 4.25, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
     these classes (comma-separated Track keys, e.g. "S" or "H,N"); the truth is the full scenario's."""
 
     def Track(seconds, seed_):  # noqa: N802 (the scenarios below read as before)
@@ -423,6 +426,9 @@ def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndar
     elif name == "A13":
         tr = Track(60, seed)
         tr.bars(SPARSE_BREAK, 172, 0.0, 44)
+    elif name == "A13h":
+        tr = Track(60, seed)
+        tr.bars(SPARSE_BREAK_HATS, 172, 0.0, 44)
     elif name == "A14":
         # techno-dub-groove's shape (plan 4.7, the section reset on a new slot): A1 for 21 bars (39.4 s) with one
         # snare per bar at a random 16th step (its own generator: sparse, unpatterned snare evidence, about the chip's
