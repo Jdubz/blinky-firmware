@@ -1413,7 +1413,7 @@ In order:
 | T3 at the known lag (owner, 2026-12-05) | Done: the offset search is a cross-check only (§6, §4.0); the numbers are in §9, "T3 at the known lag" |
 | 9. Bar-length cycle | **In progress (next, owner 2026-12-04):** designed (§4.24), being built and tested; L5 after R9 |
 | 5. Hi-hat grid | To do, after item 10's kick evidence (owner, 2026-12-05) |
-| 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). The memory's port waits |
+| 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. The memory's port waits |
 | 7. Phase stability (4f) | To do |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
 | 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). The pumping score to do |
@@ -2630,9 +2630,23 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 
 - **The bar is missed at every horizon.** The mean rises at h = 1, 2 and 4 (+0.067, +0.069, +0.079), with 9 or 10 of 15 tracks up, but 5–6 tracks fall by more than 0.02.
 - **The falls, by cause where it is known:**
-  - techno-dub-groove: the memory never predicts a snare from the snare events, though they score F 0.75. Not explained yet; the first loose end.
+  - techno-dub-groove: the memory never predicts a snare from the snare events, though they score F 0.75. **Explained (below): S3's silence gate and sparse false positives.**
   - trance-party: its snare events' recall is 0.39.
   - trap, dnb-energetic, amapiano and dnb-liquid: the high-band events (hats included) predict the snare slots better at the chip's cycles. Why is not measured.
+
+**techno-dub-groove's zero, to a root cause** (`snare_memory_study.py --diagnose`, tracker-study run 47608609784): the memory's silence gate, met by sparse false positives in a section with no snares. It is not a bug: the reference equals the chip's S3 (L3), and both do this.
+- **The track:** no snares for its first 47.6 s, then a backbeat every 0.97 s (2 beats) to the end.
+- **On the human snares** the memory sees no events for 47 s.
+  - S3's silence clock freezes the counts after 2 s and resets them 30 s later.
+  - It meets the backbeat with empty counts: p reaches 0.50 at once, and it predicts (T3s 0.264).
+- **On the snare events** the intro holds sparse false positives, 1–3 every 5 s.
+  - Each one restarts the 2 s silence clock, so the memory never freezes or resets.
+  - It learns about 40 s of empty cycles as "no snare". With no forgetting, its largest bin p falls from 0.75 to **0.11** by 45 s.
+  - From 47.6 s a hit every other cycle can't lift p above the 0.4 prediction threshold before the track ends. Against those counts it would take about 320 cycles.
+- **The high-band events** are dense (hats), so that memory learns throughout and keeps p ≈ 0.23. Its bar candidate predicts the backbeat.
+- **What it means for a snare memory port** (proposed, not built):
+  - S3's silence gate assumes dense events, as kicks are. A snare memory needs a section reset that doesn't depend on silence, for example forgetting with a half-life, or S4's novelty read as a rise in a new slot.
+  - Either one is a design change, and is measured before any port.
 
 **The role verdict (snare doc §9 D.1), reported only:** the share of the snare events that fall where the chosen memory predicted a snare, and the precision of those in and out of pattern.
 - **In-pattern events are more often real snares than out-of-pattern ones on 11 of the 13 tracks with any:** reggaeton 0.83 vs 0.45, techno-minimal-emotion 0.92 vs 0.23, goa 1.00 vs 0.68, deep-ambience 1.00 vs 0.32. The exception is machine-drum (0.30 vs 0.37); amapiano is equal (0.91).
@@ -2640,7 +2654,7 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 
 **What it decides (proposed, R1: reported only):**
 - The snare memory, if carried, is the cycle-choice form over the snare events.
-- It misses its bar against the chip's old evidence on 6 tracks, so it stays a measurement, not a chip port, until techno-dub-groove's zero is explained and the falls are understood.
+- It misses its bar against the chip's old evidence on 6 tracks, so it stays a measurement, not a chip port. techno-dub-groove's zero is explained (below); the other falls are not yet.
 - Its cost is about 0.93 KB. That fits on the ESP32-S3, but not on the nRF52840 beside the kick evidence and the score under R6 (§8). The nRF trade-off is the owner's.
 
 ### The cycle choice (§4.24, §7 item 9): L5 on the reviews (2026-12-05)

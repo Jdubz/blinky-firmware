@@ -742,7 +742,7 @@ Study `snare_memory` (run 47600501220). The record is the coupled-rhythm plan's 
   - snare events 0.099 / 0.249 / **0.299** / 0.358;
   - high-band events 0.187 / 0.212 / 0.231 / 0.239;
   - human ceiling 0.214 / 0.434 / 0.408 / 0.492.
-- **The proposed bar** (chosen: mean up, no track down by more than 0.02) **is missed.** The mean is +0.067, and 9 of 15 tracks are up, but 6 fall by more than 0.02. techno-dub-groove's 0.251 → 0 is not explained yet.
+- **The proposed bar** (chosen: mean up, no track down by more than 0.02) **is missed.** The mean is +0.067, and 9 of 15 tracks are up, but 6 fall by more than 0.02. techno-dub-groove's 0.251 → 0 is S3's silence gate meeting sparse false positives in a snare-free intro. The memory learns 40 s of "no snare" and can't learn the later backbeat without forgetting. It is not a bug (plan §9).
 - **The role verdict (D.1):** in-pattern events are more often real snares than out-of-pattern ones on 11 of 13 tracks.
 
 ### D.10 As built, and what the tests and the trim study found (2026-12-05)

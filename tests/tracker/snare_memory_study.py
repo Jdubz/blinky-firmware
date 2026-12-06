@@ -310,6 +310,81 @@ def report(rows: list[dict]) -> str:
     return "\n".join(L)
 
 
+def diagnose(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, bucket_s: float = 5.0) -> str:
+    """One review, per bucket of bucket_s: the chip's snare events and the human snares in it; the cycle choice
+    replay's cycles there (on the lock, frozen, re-formed) and its chosen and 1x predictions (bins predicted at h = 1),
+    for each evidence. To find why a track's memory never predicts (snare doc 9 D.11)."""
+    from blinky_scoring.drum_scoring import load_drum_labels
+    from blinky_scoring import adtof_refine as AR
+    from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, decode
+    pcm = tmpd / f"{stem}.pcm"
+    decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
+    labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
+    d = tmpd / stem
+    sn = d / "snare.csv"
+    run = X.load(X.harness(exe, pcm, d, ["--onset-pattern-bias=0.3", f"--snare-dump={sn}"], fps=fps))
+    end = float(len(run.f_rows)) / FPS
+    g = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
+    beat_f = g["beat_s"] * FPS
+    ev = chip_events(SX.read_dump(sn))
+    human = [int(round((s + HL.KICK_EVENT_S) * FPS)) for s in labels.snares]
+    high = [int(f) for f in X.frame_numbers(run)[X.fw_event_rows(run, X.O_HIGHS)]]
+    streams = {"human": constant(human), "high": provider_of([(f, f) for f in high]), "snare": provider_of(ev)}
+    L = [f"## Diagnosis: {stem} (beat {g['beat_s']:.3f} s, {len(labels.snares)} human snares, {len(ev)} snare events, "
+         f"{len(high)} high-band events, {end:.0f} s)"]
+    per = {}
+    for tag, prov in streams.items():
+        rp = CX.Replay()
+        prev, rows = None, []
+        first_lock = X.first_lock_tracker()
+        for kind, ins, o in run.trace:
+            fl = first_lock(kind, ins, o)
+            if kind != "C":
+                continue
+            frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
+            if prev is not None:
+                rp.cycle(prev[0] - prev[1], prev[2], prev[3], prov(frame), (prev[0], prev[1]), (frame, back))
+                e = rp.log[-1]
+                rows.append({"t": e["start"] / FPS, "on_lock": e["on_lock"], "frozen": bool(e["frozen"]),
+                             "formed": bool(e["formed"]), "hits": int(np.sum(e["hits"])) if e["hits"] is not None else 0,
+                             "active": rp.rep is not None, "period_beats": period / beat_f,
+                             "p_max": float(rp.rep.p().max()) if rp.rep is not None else float("nan")})
+            prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
+            if rp.rep is None:
+                continue
+            cands = [(c.n, c.ptr, c.a, c.b) if c is not None else None for c in rp.cc.cands]
+            w = CS.make_wrap(frame, period, rp.rep.nb, rp.rep.cycle_s * FPS, (rp.rep.alpha, rp.rep.beta), cands,
+                             rp.cc.chosen, beat_f, back=back)
+            if rows:
+                rows[-1]["pred_chosen"] = int(w.preds["chosen"][1].sum()) if w is not None else -1
+                rows[-1]["pred_1x"] = int(w.preds["1x"][1].sum()) if w is not None else -1
+        per[tag] = rows
+    ev_t = np.array([n / FPS for n, _ in ev])
+    hs = np.asarray(labels.snares, float)
+    L.append("")
+    L.append("| t (s) | human snares | snare events | " + " | ".join(
+        f"{tag}: cycles on / frozen / formed / hits / pmax / pred chosen / pred 1x / beats" for tag in streams) + " |")
+    L.append("|---|---|---|" + "---|" * len(streams))
+    t0 = 0.0
+    while t0 < end:
+        cells = []
+        for tag in streams:
+            r = [x for x in per[tag] if t0 <= x["t"] < t0 + bucket_s]
+            if not r:
+                cells.append("-")
+                continue
+            pm = [x["p_max"] for x in r if np.isfinite(x["p_max"])]
+            cells.append(f"{sum(x['on_lock'] for x in r)}/{len(r)} / {sum(x['frozen'] for x in r)} / "
+                         f"{sum(x['formed'] for x in r)} / {sum(x['hits'] for x in r)} / "
+                         f"{(max(pm) if pm else float('nan')):.2f} / {sum(max(0, x.get('pred_chosen', 0)) for x in r)} / "
+                         f"{sum(max(0, x.get('pred_1x', 0)) for x in r)} / "
+                         f"{np.median([x['period_beats'] for x in r]):.2f}")
+        L.append(f"| {t0:.0f} | {int(((hs >= t0) & (hs < t0 + bucket_s)).sum())} | "
+                 f"{int(((ev_t >= t0) & (ev_t < t0 + bucket_s)).sum())} | " + " | ".join(cells) + " |")
+        t0 += bucket_s
+    return "\n".join(L)
+
+
 def main() -> int:
     from drum_errors_study import reviewed
     from parallel import map_tracks
@@ -319,8 +394,19 @@ def main() -> int:
     ap.add_argument("--fps", type=float, default=60.0)
     ap.add_argument("--ffmpeg")
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--diagnose", help="one review's per-bucket replay state (instead of the study)")
     a = ap.parse_args()
     ffmpeg = find_ffmpeg(a.ffmpeg)
+    if a.diagnose:
+        with tempfile.TemporaryDirectory() as tmp:
+            text = diagnose(a.diagnose, a.harness, a.fps, ffmpeg, Path(tmp))
+        print(text)
+        if a.json:
+            a.json.write_text(json.dumps({"diagnosis": text}))
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+                f.write(text + "\n")
+        return 0
     with tempfile.TemporaryDirectory() as tmp:
         sys.stdout.flush()
         job = functools.partial(study_track, exe=a.harness, fps=a.fps, ffmpeg=ffmpeg, tmpd=Path(tmp))
