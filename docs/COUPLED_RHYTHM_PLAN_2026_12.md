@@ -765,56 +765,137 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 - **The decision** counts tracks with at least 10 scored events of each class (proposed); it is applied to the pad band, the low band reported beside.
 - **A12p:** A12 plus an A-major triad pad (440, 554, 659 Hz), the pad and the bass multiplied by a kick-keyed gain: −6 dB over 5 ms, held 60 ms, back linearly in dB over 150 ms (in its truth, `sidechain`). Its builder with depth 0 and no pad renders A12 bit for bit.
 
-### 4.16 The hi-hat grid (tatum) as period evidence (owner answer 4)
+### 4.16 The hi-hat grid (tatum) as period evidence (owner answer 4; §7 item 5; designed 2026-12-06)
 
-**Why:** D1 found the period decision to be the bottleneck. Given perfect kicks, it still picks wrong periods on syncopated material. Kicks with snares fix the drum & bass periods but break trap and amapiano (§9). The tatum, the fastest regular pulse (usually hats on 8ths or 16ths), stays regular when the kick is syncopated, and a beat is a small whole number of tatums (research §2.1):
-- Seppänen 2006 chose beat and tatum jointly, with priors favouring beat/tatum ratios 2, 4, 6, 8, causal and in fixed point on phones. It never scored the tatum itself.
-- Dittmar 2015: grid timing from an autocorrelation of the hat signal correlates about 0.9 with truth, from picked onsets 0.66.
-- Ours: S2's high-band vote already raises its tempo flag (firmware T1 AUROC 0.66 → 0.70, §9).
+**Why:** D1 found the period decision to be the bottleneck. Given perfect kicks, it still picks wrong periods on syncopated material. Kicks with snares fix the drum & bass periods but break trap and amapiano (§9). The tatum, the fastest regular pulse (usually hats on 8ths or 16ths), stays regular when the kick is syncopated, and a beat is a small whole number of tatums (research §2.1). S2's high-band vote already raises its tempo flag (firmware T1 AUROC 0.66 → 0.70, §9).
 
-**Owner (2026-12-04):** test whether it helps the full system, reported only. Hats stay non-targets: nothing scores against hats. **It is judged by T3 and T3s**, with T1 as the diagnostic.
+**Owner (2026-12-04, 2026-12-06):** test whether it helps the full system as a signal, reported only. Hats stay non-targets: nothing scores against hats. **It is judged by T3 and T3s** through a harness-only what-if, with T1 as the diagnostic. Pattern, not tempo.
 
-**Not a "Don't retry" item.** The band-specific epoch fold that regressed 8–10 of 18 tracks (`AUDIO_ARCHITECTURE.md`) replaced the fold's source. Here the high band only marks and votes on period candidates. The fold stays on bass flux.
+**Not a "Don't retry" item.** The band-specific epoch fold that regressed 8–10 of 18 tracks (`AUDIO_ARCHITECTURE.md`) replaced the fold's source. Here the high band only marks period candidates. The fold stays on bass flux.
 
-**Design** (the Python reference first, then the chip if it earns it):
-- **Tatum ACF:** an autocorrelation of the chip's existing 2–8 kHz flux (`getHighFlux()`, the high-band picker's signal, §9) over 2–4 s, at lags of one 16th to one 8th (about 4–20 frames at 62.5 fps), with parabolic interpolation as the tempo ACF has.
-- **Outputs (reported):**
-  - `tatum`: its period τ in frames; null when the peak is under an evidence floor, set on A9 (noise) so that noise reads absent;
-  - `tatumOk`: whether the period in force, reduced by powers of 2 into the beat-lag range (20–80 frames, so a held bar or 2-beat cycle counts as its beat's family, R5), is k·τ for k in {2, 3, 4, 6, 8} (research candidate 2), within ±4% (T1's tolerance);
-  - a **tatum vote**, τ lifted by powers of 2 into the ACF's beat-lag range (20–80 frames), so it sits in its beat's family by construction. It is reported as `agree_t`, agreement with the tatum vote included, beside the unchanged `agree`.
-- **What each catches** (derived): a ×1.5 period is 6 sixteenths or 3 eighths, an allowed ratio, so `tatumOk` can't reject it; the vote can, since ×1.5 is outside the tatum's ×2/×4 family. A ×2.5 period (10 sixteenths, 5 eighths) fails `tatumOk`. A13's kick train peaks at 1.5× or 2.5× the beat (§3.2), so both are needed.
-- **The what-if for L5:** a harness-only hook (`BLINKY_HOST_HARNESS`, like D1's oracle) with two filters, each switchable on its own, applied to the period candidates before the decision. Device builds are untouched, and both filters are off by default.
-  - **H1, narrow:** drops candidates that fail `tatumOk`. It catches ×2.5-type errors (10 sixteenths), not ×1.5 (6 sixteenths pass), and it keeps the beat under a triplet tatum (3τ passes).
-  - **H2, broad:** keeps only candidates in the tatum vote's ×2/×4 family. It catches everything outside that family: ×1.5 and ×2.5 (which reduces to 1.25 of the beat) alike.
-  - **H2's risk** (derived): a triplet tatum (shuffle, 12/8) lifted by powers of 2 lands at 2/3 or 4/3 of the beat, outside the beat's family, so H2 would drop the right beat there. That is why the two are measured separately.
-- **Cost:** about 17 multiply-adds per frame and 0.3–0.6 KB with an int16 history (research §2.1, derived). Both chips.
-- **Risks:** no hats (techno-deep's high band never reaches the event delta, §9), shuffled hats, syncopated hat patterns. On those the tatum must read absent, not wrong.
+#### What the published methods say (read for this design, 2026-12-06)
 
-**Test plan:**
-- **L1** (the reference on synthetic high-flux sequences):
-  - impulses every 7.3 frames (16ths at 128 BPM): τ = 7.3 ± 0.1 frames;
-  - every 14.6 frames (8ths): τ = 14.6 ± 0.1;
-  - 16ths with every fourth accented (open hats): τ stays 7.3;
-  - 16ths with 20% dropped: τ unchanged;
-  - pink noise, and a constant: absent;
-  - a triplet tatum (τ = beat/3): H1 keeps the beat (3τ passes); H2 drops it, the documented limit, which the L5 "no loss" bar must catch on swung tracks;
-  - swung 16ths (60%): τ at the 8th, derived in the test (swing breaks the 16th regularity);
-  - `tatumOk`: P = 4τ and 6τ pass; 5τ fails; 4.2τ (5% off) fails; 4.1τ (2.5% off) passes; a bar, 16τ at 128 BPM, passes after the reduction (to 8τ);
-  - the vote: τ = 7.3 → 29.3 frames; τ = 5.4 → 21.6; τ = 14.6 → 29.2. Each is in the beat's family and not in 1.5× the beat's.
-- **L2** (the harness on synthetic audio):
-  - A1 (hats on 8ths): τ at the 8th within 2% after 4 s; `tatumOk` true on the locked beat; `agree_t` = 1;
-  - **A13h, new:** A13 with closed hats on every 16th. Generator tests as §3.2: truth within 2 ms when rendered alone; byte-identical by seed. Expectations: τ at the 16th; on every decision outside the beat's family, `tatumOk` is false or the tatum vote disagrees; the test records the multiple of the beat at which each decision sits. With H1 on, every ×2.5-type decision moves into the beat's family and ×1.5-type decisions stay; with H2 on, every decision outside the family moves into it, and T3 rises;
-  - A1, A5 and A6 with H1, H2 and both on: the decision sequence is identical to the hook off (no loss where the period is right);
-  - A8 (hats only): τ present, and agreement still nan (no kick events, §4.6);
-  - A9: τ absent; through A3's breakdown, τ absent and `tatumOk` null.
-- **L3:** the C++ τ within 1e-3 frames and `tatumOk` identical to the reference, on A1–A13, A13h and the reviews.
-- **L4:** every existing harness column byte-identical with it compiled in and the hook off.
-- **L5, the deciding measurement:**
-  - the what-if on the reviews: T3 and T3s per track for H1, H2 and both, each against the hook off, T1 beside them. Each filter is judged on its own. The bar: T3 up on the flipping and stably-wrong tracks; no track's T3 down by more than 0.02 (S1's acceptance rule); no loss on the steady techno and trance tracks;
-  - `tatumOk` and `agree_t` as failure flags against T1 and T3 (§6 bar).
-  - A pass makes "candidates filtered by the tatum" a phase 4 proposal, the owner's call.
-- **L6:** fields present and in range on both chips; the per-frame cost within R6.
-- **Mutation:** τ searched over the beat range (20–80 frames) fails the 16ths case; `tatumOk` without the reduction fails the bar case; `tatumOk` without the ±4% tolerance fails the 4.1τ case; a vote not lifted by powers of 2 fails the family case; either filter on by default fails L4; H1 standing in for H2 fails A13h's ×1.5 case; a tatum read from the picked onsets fails the R3 test of §4.4 (the ghost-hat scenario).
+[V] read in full; [U] abstract only. Klapuri 2006 was read as the authors' in-press preprint.
+
+- **Klapuri, Eronen & Astola, IEEE TASLP 14(1), 2006** [V]:
+  - Tatum, tactus and measure are estimated jointly by an HMM over comb-filter periodicities of four accent channels (lags up to 4 s). Priors are lognormal: tatum 0.18 s (shape 0.39), tactus 0.55 s (0.28), measure 2.1 s (0.26).
+  - **The tatum comes from the spectrum of the periodicity function**, because "every other pulse period is an integer multiple of the tatum": the tatum is the fastest pulse whose multiples explain the rest.
+  - The tactus/tatum relation g(x) is a mixture of Gaussians at integer ratios 1–9 (variance 0.3) favouring 2, 4 and 6, with 5 and 7 much less likely. Its weights are given only as a figure, set by hand.
+  - **The relation is measured:** replacing g by a flat distribution drops the tactus from 73 to 68 (continuity required) and 80 to 75 (individual estimates), accept d/h, non-causal (their Table IV). It is the clearest published evidence that a tatum constraint helps the beat's metrical level.
+  - Tatum accuracy (376 pieces, ±17.5%): causal 44% correct with continuity required, 57% accepting doubles and halves. **The stated failure:** the tatum alternates between the true value and double it.
+- **Seppänen, Eronen & Hiipakka, ISMIR 2006** [V]:
+  - Four band accents at 125 Hz, a causal ACF over 512 samples (4.1 s), a DCT periodicity summary, beat and tatum chosen jointly with lognormal priors and the same 9-component relation, favouring ratios 2, 4, 6 and 8 over 1, 3, 5 and 7. Fixed point, on phones.
+  - No explicit 8th-against-16th rule. Tatum accuracy was never evaluated; beats were (192 songs, 60% continuity required).
+- **Gouyon, Herrera & Cano, AES 22nd conf. 2002, and Gouyon's thesis 2005** [V]:
+  - The tick (tatum) is the most frequent inter-onset interval divided by one of {1, 2, 3, 4, 6, 8, 9}, chosen by two-way mismatch against the IOI histogram.
+  - 77% right on 1000 synthetic drum tracks, 86% on 57 real drum tracks, 56% on 112 polyphonic excerpts (25% multiples or related values).
+  - **Swing:** at a 2:1 swing the straight 8th's interval is absent, and the tatum comes out at a third of the beat; above 2:1, a third or a quarter.
+- **Dittmar, Pfleiderer & Müller, ISMIR 2015** [V]: swing ratios from picked onsets correlate with the truth at about 0.66, even with onset F about 0.93; from a log-lag autocorrelation of the cymbal signal at about 0.9. **The grid comes from the band's autocorrelation, not from picked onsets.**
+- **Peeters, EURASIP 2007** [V]: scoring tempo candidates on periodicity at related ratios (meter templates) helps on some sets and hurts on others (Accuracy 1 about −10% on "songs" without templates, about +3% on ballroom and loops). Such a constraint is judged per track.
+- **Seppänen, WASPAA 2001** [U]: a causal IOI-histogram "quantum" (shortest-note) estimator; no numbers reachable.
+- **Not found:** a published result for hi-hat-band periodicity constraining the metrical level on EDM.
+
+**What transfers, and where this design deviates:**
+- From Seppänen 2006: a causal ACF over 4.1 s of one band's accent, fixed point, and the beat/tatum ratios 2, 4, 6, 8. **Deviations:** one band (2–8 kHz, the chip's existing high flux), not four. A filter on the tracker's existing candidates, not a joint argmax: the tracker keeps its own scoring, and the tatum only marks candidates.
+- From Klapuri: the tatum is the **fastest** regular pulse, and ratio 3 stays allowed. **Deviation:** a hard ratio set instead of a soft g().
+- From Gouyon: ratios 3 and 6 stay (swung and triplet hats move the tatum to a third of the beat).
+- From Dittmar: the band's ACF, never the picked onsets (R3 too).
+
+#### Design (reference first: `tests/tracker/tatum_ref.py`)
+
+1. **Input:** `getHighFlux()` each spectral frame. It is the chip's 2–8 kHz half-wave flux per bin (bins 33–127, the high-band picker's signal, §9). **This is the evidence named for analysis:** the high band, not the ADTOF hat labels, which nothing here reads.
+2. **Samples:** quantized to Q24 as the tempo ACF's (`SlidingAcf::quantize`). A value outside [0, 1] is an error, not a clamp.
+3. **Window:** W = 256 frames (4.096 s), Seppänen's 512 samples at 125 Hz. Causal: τ at frame f reads frames f − 255 … f. Absent until the window is full.
+4. **ACF:** the exact mean-subtracted lag sums of `SlidingAcf` (int64, as `centered()`), lags 0–21. Normalized unbiased, as the tempo refinement: r(L) = (C[L]/(n − L)) / (C[0]/n), in float32. Absent when C[0] < 1e-10 (silence or a constant).
+5. **τ:**
+   - the **shortest** lag L in 4–20 frames (a 16th at 187 BPM to an 8th at 94 BPM) where r has a local maximum (r(L) > r(L − 1), r(L) ≥ r(L + 1)) at or above the floor: the fastest regular pulse (Klapuri);
+   - refined by the parabola through r(L − 1), r(L), r(L + 1) (offset clamped to ±0.5, as the tempo ACF's);
+   - then refined again at the largest multiple m ≥ 2 with m·τ ≤ 20 that has its own local maximum within one lag of m·τ: that peak's parabola, divided by m. Integer lags sample a fractional period's peak coarsely, and the error divides by m. Derived on synthetic trains: −1.9% → −0.5% for 16ths at 174 BPM, −1.5% → +0.8% at 128 BPM.
+   - **Why the shortest, not the largest, peak (found while designing):** on 16ths at 174 BPM (5.39 frames) the largest peak is at 3 sixteenths, 16.09 frames, because that multiple is nearly an integer lag and its peak is sharpest. Its vote lands at 1.5 beats, and H2 would then keep a ×1.5 period and drop the beat.
+6. **The evidence floor R_FLOOR = 0.40.** Set on synthetic room noise (A9, seeds 0–4, the device level), never on the reviews. Its largest peak over every full window was 0.26–0.35 (0.35 on seed 1); the floor is the next multiple of 0.05 above it.
+   - What it means on the scenarios (measured 2026-12-06, design only): A5, A6 and A8 (hats on 8ths) read τ on every frame once the window is full, within 1.5% of the 8th. A13h (16ths) reads τ within 1.2% of the 16th.
+   - **A1 reads absent.** Its high band holds the kick clicks on the beats and the hats on the off-beats. That is a quarter-note hat, whose 8th peak reaches r ≈ 0.17, under the floor. The earlier expectation (τ at the 8th on A1) is replaced. Off-beat-only hats are common in house and techno, so the L5 reports the share of decisions with τ present per track.
+7. **Reported quantities:**
+   - `tatum`: τ in frames, or absent.
+   - `tatumOk(P)`: P reduced by halving until it is at most 80 frames (so a held 2-beat cycle or a bar counts as its beat's family, R5), is k·τ for some k in {2, 3, 4, 6, 8}, within ±4% (T1's tolerance, cross-multiplied as `rhythm_ref.within`). Null when τ is absent.
+   - The **tatum vote** v: τ doubled until it is at least 20 frames, so it sits in its beat's family by construction (τ = 7.31 → 29.25; 5.39 → 21.6; 14.63 → 29.25; 4.2 → 33.6).
+   - `agree_t`: S2's agreement against today's decision g, with v added to the chip's five votes. It is undefined without kick events in the last 2 s, as `agree`. It is reported beside the unchanged `agree`.
+8. **What each catches** (derived):
+   - A ×1.5 period is 6 sixteenths or 3 eighths, an allowed ratio, so `tatumOk` can't reject it. The vote can, since ×1.5 is outside the tatum's ×2/×4 family.
+   - A ×2.5 period (10 sixteenths, 5 eighths) fails `tatumOk`.
+   - A13's kick train peaks at 1.5× or 2.5× the beat (§3.2), so both are needed.
+   - **H2's risk:** a triplet tatum (swing, shuffle, 12/8; Gouyon's swing case) doubled lands at 4/3 of the beat, outside the beat's family, so H2 drops the right beat there. H1 keeps it (3τ). That is why the two are measured separately.
+9. **The what-if (harness only).**
+   - The harness reads the reference's τ per frame from a file (`--tatum=PATH`: one "sframe,tau" line per frame, on RhythmSignals' clock). The reference computes τ from the same harness's frame dump (`--frame-features-exact=1`, the float32 high flux).
+   - `--tatum-filter=N`: bit 1 is **H1** (drop candidates that fail `tatumOk`), bit 2 is **H2** (keep only candidates in the vote's family); 3 is both. At each decision, after pass 1 has listed the candidates and before pass 2 scores any, the harness filters them by τ at the snapshot's frame. A dropped candidate is not scored.
+   - **Abstain:** when τ is absent, or no candidate passes, every candidate is kept. A filter that left no candidate would freeze the period (the no-candidate path keeps the last one), a decision the tatum didn't make.
+   - `--tatum-filter-dump=PATH`: one row per candidate (the frame, τ, the mode, the action (off, absent, abstain, filter), the period, multiplier, derived flag and keep).
+   - **The hook:** `AudioTracker::setCandidateFilterHook`, under `BLINKY_HOST_HARNESS` like D1's oracle. Device builds are untouched (the `Firmware image vs base` status must read IDENTICAL). Off by default.
+   - **Why the harness reads the reference's τ rather than a C++ tatum:** the L5 then measures the reference design itself. A chip port (only if the bar is met) must equal the reference (L3), and its L5 is re-run on the port's own τ.
+   - **Why this is valid:** the high flux comes from the spectral front end, before any decision. The frame dump with a filter on must be byte-identical to the one with it off (an L2 test), so τ from the run with it off is τ for every run.
+10. **Cost (derived; L6 measures it, only at a port):**
+    - `SlidingAcf<256, 21, 1>`: a 257-sample Q24 ring (1028 B), 22 int64 lag sums (176 B), and the sum and counters, about **1.22 KB**. A uint16 ring would halve the ring, but its scale would saturate: the high flux reached 0.061 on synthetic A8, and a 2^20 scale saturates at 0.0625. So a smaller ring needs its own quantization analysis and its own reference.
+    - CPU: two SMLALs per lag per frame (22 lags at the sliding table's ~14 cycles a lag, about 5 µs a frame on the 64 MHz M4); at each decision, the prefix sums and 22 normalizations in soft-float double (derived, about 20–40 µs every 100 ms).
+    - **R6 on the nRF52840:** `rsBytes` is 3872 B today, and about 4048 B with the gated S3 change in flight (§4.25), leaving about 48 B. The tatum's ~1.22 KB does not fit (about 5.27 KB). The ESP32-S3 holds it. If the bar is met, the nRF52840 port's measured size is reported, and no other feature is trimmed for it (owner, 2026-12-06).
+11. **Risks:** no hats (techno-deep's high band never reaches the event delta, §9); off-beat-only hats (absent, as A1); swung or shuffled hats (a triplet tatum, H2's risk); syncopated hat patterns; the tatum doubling (Klapuri's failure mode: harmless to both filters, since 2τ keeps the family and the ratios 2–8 cover a doubled tatum's beat at 2 or 4). On those the tatum must read absent, not wrong.
+
+#### Test plan (every layer before any real-track number, R9)
+
+- **L1** (`test_tatum_ref.py`: the reference on synthetic high-flux sequences, at the high flux's scale, pulses placed at fractional frames by linear interpolation; expectations derived in the test):
+  - **The ACF:** the integer sums equal a from-scratch sum at every frame of a random sequence, and `centered()` equals `SlidingAcf`'s formula. Absent before 256 frames; absent on silence and on a constant.
+  - **Causality:** changing frames after f leaves τ(f) unchanged.
+  - **Known answers, within 1%** (the refinement's measured error is at most 0.8% on these):
+    - 16ths at 128 BPM (7.32 frames): τ at the 16th;
+    - 8ths at 128 (14.65): τ at the 8th;
+    - 16ths with every fourth accented 3× (open hats on the beat): τ stays at the 16th;
+    - 16ths with 20% dropped (fixed seed): τ at the 16th;
+    - **16ths at 174 BPM (5.39): τ at the 16th**, not the dotted 8th;
+    - a triplet tatum (8th triplets at 128, 9.77 frames): τ at the triplet;
+    - swung 16ths (60%, the off-16ths late by 0.2 of a 16th): τ at the 8th, derived (the 16th intervals become 1.2 and 0.8 sixteenths, so the 16th lag loses its peak).
+  - **Absent:** white noise at A9's level, a constant, silence.
+  - **`tatumOk`:** P = 4τ and 6τ pass; 5τ fails; 4.2τ (5% off) fails; 4.1τ (2.5% off) passes; a bar (16τ at 128 BPM) passes after the reduction (to 8τ); 1.5 beats (6 sixteenths) passes; 2.5 beats (10 sixteenths) fails; null when τ is absent.
+  - **The vote:** τ = 7.3125 → 29.25, 5.4 → 21.6, 14.625 → 29.25, 4.2 → 33.6. Each is in the beat's family and not in 1.5× the beat's.
+  - **The family test:** beat, 2 beats, 4 beats and half a beat are in; 1.5 and 2.5 beats are out; the 4% edges (exact, cross-multiplied).
+  - **The filter:** H1 keeps ×1.5 and drops ×2.5; H2 drops both; both together; abstains when nothing passes or τ is absent. On a triplet tatum H1 keeps the beat and H2 drops it (the documented limit, which the L5 "no track down" bar must catch on swung tracks).
+  - **`agree_t`:** equals `agree` when τ is absent; with τ, it counts v as one more vote (known answers).
+- **L2** (`test_tatum_harness.py`: the harness on synthetic audio; τ from the reference on the harness's own frame dump):
+  - **A5, A6, A8 (hats on 8ths):** τ present on every frame once the window is full, and within 2% of the 8th.
+  - **A1, A9, A13 (no tatum: off-beat quarter hats, noise, no hats):** τ absent on every frame, every filter abstains as "absent", and the decisions equal the hook off.
+  - **A13h (new, A13 with closed hats on every 16th; generator tests as §3.2: deterministic by seed, the hat and kick truth within 2 ms when rendered alone):**
+    - τ within 2% of the 16th;
+    - with the hook off, the decisions after 8 s sit at ×1.5 or ×1 of the beat (the test records the shares; measured in design: about 60 / 40);
+    - with H1, the ×1.5 decisions stay (6 sixteenths pass);
+    - with H2 and with both, every decision after 8 s is in the beat's family, and T3 against the truth kicks rises.
+  - **A6 (half time, the period right and τ present):** the decision sequence with H1, H2 and both is identical to the hook off: no loss where the period is right. (A5 is not such a case: today it holds ×1.5 on most decisions, and H2 moves it into the family; the test records it.)
+  - **The filter's parity:** each candidate's keep in the dump equals the reference's `keep` on the same τ and periods, on every scenario above.
+  - **The input is valid:** the frame dump is byte-identical with each filter on and off.
+- **L3** (only at a port): the C++ τ within 1e-3 frames and `tatumOk` identical to the reference on A1–A13, A13h and the reviews; boundary ties listed, as S2's.
+- **L4:** with `--tatum` given and `--tatum-filter=0`, every harness output (rows, the signals trace, the pattern dump) is byte-identical to the run without `--tatum`, on synthetic scenarios and in the corpus check. Device images are IDENTICAL.
+- **L5, the deciding measurement** (`tracker-study.yml` study `tatum`, 15 complete reviews, run on the then-current staging; a staging control in the same hour (`confidence` and `snare_memory`), whose T3 and T3s must equal the what-if's hook-off columns):
+  - **Per track, for the hook off, H1, H2 and both:** T3 at h = 1, 2 and 4 (phase 1's T3: the fold's prediction at the tracker's own cycles, at the known lag; §6), T3s at h = 1, 2 and 4, T1 (the diagnostic), the share of decisions with τ present, filtered and abstaining. Then the means.
+    - T3s is the chip's nRF52840 snare events as the snare memory's evidence on the cycle choice's chosen form (§9's snare L5). T3s with the human snares at the run's own cycles (perfect evidence) is reported beside it.
+  - **The bar, each filter on its own** (fixed now, before any number):
+    1. mean T3 at h = 1 up over the 15;
+    2. mean T3 at h = 1 up over the period-loss tracks, those with T1 < 0.9 with the hook off (computed in the study, not chosen);
+    3. no track's T3 at h = 1 down by more than 0.02 (S1's acceptance rule, so no loss on the steady techno and trance tracks either);
+    4. mean T3s at h = 1 not down, and no track's T3s down by more than 0.02.
+    - h = 2 and 4 are reported with the same verdicts.
+  - **The flags:** `tatumOk` (the share of the window's decisions with `tatumOk` true, where τ is present) and `agree_t`, with the hook off, through §6's vote bar on T1 and T3 (`confidence_study.evaluate`).
+  - **What a pass means:** "candidates filtered by the tatum" becomes a phase 4 proposal, the owner's call, and the reported-only port (step 4) follows. Nothing changes on the chip from the what-if itself.
+- **L6** (only at a port): fields present and in range on both chips; the per-frame cost within R6's 200 µs own time; `frames_late` 0; `rsBytes` measured on both.
+- **Mutation** (each runs the real reference or harness with one rule changed, and must fail):
+  - τ searched over the beat range (20–80 frames) fails the 16ths case;
+  - **the largest peak instead of the shortest fails the 16ths at 174 BPM;**
+  - no refinement at a multiple fails the 1% accuracy at 174 and 128 BPM;
+  - no floor fails the noise case;
+  - a window reaching past f fails causality;
+  - `tatumOk` without the reduction fails the bar case;
+  - `tatumOk` without the ±4% tolerance fails the 4.1τ case;
+  - a vote not doubled into the beat range fails the 2-beat family case;
+  - H1 standing in for H2 fails the ×1.5 case (L1) and A13h's family case (L2);
+  - no abstain fails the nothing-passes case;
+  - a filter on by default fails L4;
+  - a tatum read from the picked onsets (the rows' pulse) instead of the high flux fails the R3 test of §4.4: on A1 with graded ghost hats, τ must be identical with the pattern bias at 0.3 and at 0.
 
 ### 4.17 A pattern-template phase filter (PIPPET), beside today's phase
 
@@ -1584,7 +1665,7 @@ In order:
 | 4. M1, M2, M3 | Done. Two-bar memory's rule met (2 tracks); pumping met on the pad band with a caveat; swing not met. M1's phrase part waits for item 11 |
 | T3 at the known lag (owner, 2026-12-05) | Done: the offset search is a cross-check only (§6, §4.0); the numbers are in §9, "T3 at the known lag" |
 | 9. Bar-length cycle | **In progress (next, owner 2026-12-04):** designed (§4.24), being built and tested; L5 after R9 |
-| 5. Hi-hat grid | To do, after item 10's kick evidence (owner, 2026-12-05) |
+| 5. Hi-hat grid | **Designed (owner, 2026-12-06):** §4.16 has the design, from the published methods, and its full test plan; the reference, tests and mutants next, then the L5 what-if |
 | 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB |
 | 7. Phase stability (4f) | To do |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
@@ -1683,7 +1764,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 
 | Item | RAM | CPU |
 |---|---|---|
-| Hi-hat (tatum) grid (§4.16) | 0.3–0.6 KB (int16 history) | ≈ 17 multiply-adds per frame |
+| Hi-hat (tatum) grid (§4.16) | 0.3–0.6 KB (int16 history); **as designed, ≈ 1.22 KB** (a 4.1 s Q24 `SlidingAcf`; an int16 ring would saturate, §4.16) | ≈ 22 lag updates per frame; prefix sums and 22 normalizations per decision |
 | Phase filter (§4.17) | ≈ 0.1 KB | ≤ 16 Gaussian terms per frame, ≈ 12 µs |
 | Two-bar memory (§4.18) | +0.55 KB (S3's bins doubled), or 64 B (a 4 × 4 table). **Built as (b): +764 B measured** (the patterns the table indexes are 712 B of it) | as S3, per cycle |
 | Pumping score (§4.19) | ≈ 0.1 KB | O(1) per frame and per event |
