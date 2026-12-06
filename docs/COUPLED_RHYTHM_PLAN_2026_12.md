@@ -530,7 +530,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - **The kick bar:** with the reset against today on the kick events, chosen: mean not down and no track down by more than 0.02.
 - **L3, L4, L6:** with a port only (the owner's decision, after L5).
 
-**Result (2026-12-06, §9, "The section reset on a new slot"):** every test layer passed; L5 misses the snare bar (0.286 chosen, 7 tracks down) and doesn't hurt the kicks (+0.006). On techno-dub-groove it fires 21 s into the backbeat, too late; on the chip's irregular cycles the backbeat hits about 15 of 26 cycles, not every other one. It stays offline.
+**Result (2026-12-06, §9, "The section reset on a new slot"):** every test layer passed; L5 misses the snare bar (0.286 chosen, 7 tracks down) and doesn't hurt the kicks (+0.006). On techno-dub-groove it fires 21 s into the backbeat, too late; on the chip's irregular cycles the backbeat hits 12 of 26 cycles in 45–65 s, and the cycles are fewer than the beats. It stays offline.
 
 ### 4.8 S5: phase synchrony (new; Large & Jones 1999, B-Keeper)
 
@@ -2742,8 +2742,8 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 - **Kick: not hurt at any horizon.** 0.426 → 0.432 at h = 1, no track down; the one change is amapiano, +0.089 (chosen) and +0.086 (1×).
 
 **Why techno-dub-groove isn't fixed** (the diagnosis, run 47688651314): the reset fires at 68.9 s, 21 s into the backbeat (it starts at 47.6 s); the track's backbeat ends at about 92 s.
-- The design derived 16 cycles at a hit every other cycle. On the chip's cycles there are fewer: between 45 and 65 s the tracker gives 26 cycles on the lock in 20 s (a beat is 0.49 s), and the snare events hit 15 of them.
-- So the statistic needs about 26 learned cycles, not 16, and by the time it fires the tracker's cycles move to 2 and then 8 beats (70–90 s), where little is learned.
+- The design derived 16 cycles at a hit every other cycle. On the chip's cycles there are fewer: between 45 and 65 s the tracker gives 26 cycles on the lock in 20 s (a beat is 0.49 s, so about 40 were expected), and the snare events hit 12 of them.
+- So the statistic needs about 30 learned cycles, not 16, and by the time it fires the tracker's cycles move to 2 and then 8 beats (70–90 s), where little is learned.
 - A14 (synthetic, the same shape on a steady tracker) passes because its cycles are regular: the gap is in the chip's cycles, not in the rule.
 
 **Why techno-minimal-emotion falls:** two resets on its snare events (56.7 s, 100.3 s). Each restarts the cycle choice at 1× and re-forms its candidates. On that track the chosen candidate was already predicting the snares (0.645), so each reset costs the 4.5 s+ the choice needs to win back. No section truth exists yet to say whether those times are section changes (§4.20).
