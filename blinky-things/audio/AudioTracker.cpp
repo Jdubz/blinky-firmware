@@ -37,11 +37,18 @@ static inline float clampf(float v, float lo, float hi) {
 // Construction / Lifecycle
 // ============================================================================
 
+// RhythmSignals' cost profile reads the fine cost clock through a plain function (RsProfile::now): the system time the
+// tracker was built with. One tracker per firmware; the host harness builds one at a time.
+static ISystemTime* g_profileTime = nullptr;
+static uint32_t profileNow() { return g_profileTime ? g_profileTime->costTicks() : 0u; }
+
 AudioTracker::AudioTracker(IPdmMic& pdm, ISystemTime& time)
     : time_(time)
     , mic_(pdm, time)
     , spectral_()
 {
+    g_profileTime = &time;
+    RsProfile::now() = profileNow;
 }
 
 AudioTracker::~AudioTracker() {
@@ -236,8 +243,23 @@ const AudioControl& AudioTracker::update(float dt) {
         processFrame(expensive, elapsedFrames);
         framesThisUpdate_++;
         frameCost_.add(time_.micros() - tFrame, time_.millis());
-        if (rhythmSignalsEnabled) rsCost_.add(rsFrameUs_, time_.millis());
+        if (rhythmSignalsEnabled) {
+            // Ticks of the fine cost clock (ISystemTime::costTicks: CPU cycles on the nRF52840), as us.
+            const uint32_t tpu = time_.costTicksPerUs();
+            const uint32_t now = time_.millis();
+            rsCost_.add(rsFrameUs_ / tpu, now);
+            // Preemption (ISystemTime::costExceptions): a frame whose timed spans an interrupt landed in counts in the
+            // wall-time windows above; the clean windows take only the frames none landed in, the code's own time.
+            rsIntPct_.add(rsInterrupted_ ? 100u : 0u, now);
+            if (!rsInterrupted_) rsCleanCost_.add(rsFrameUs_ / tpu, now);
+            for (int k = 0; k < RS_STAGES; k++) {
+                rsStageCost_[k].add(rsStageTicks_[k] / tpu, now);
+                if (!rsInterrupted_) rsStageCleanCost_[k].add(rsStageTicks_[k] / tpu, now);
+                rsStageTicks_[k] = 0;
+            }
+        }
         rsFrameUs_ = 0;
+        rsInterrupted_ = false;
     }
 
     // 3. No silence detection. Every detector tried (relative level, a
@@ -316,14 +338,24 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // overwhelm the kick pattern (especially in breakbeat/DnB).
     float bassFlux = spectral_.getBassFlux();
     if (rhythmSignalsEnabled) {
-        const uint32_t tRs = time_.micros();
+        const uint32_t xRs = time_.costExceptions();
+        const uint32_t tRs = time_.costTicks();
         // The kick evidence's input (plan 4.25): the 11 bands' mean magnitude before the compressor.
         static_assert(KickEvidence::LAST_BIN_END == SpectralConstants::NUM_BINS,
                       "the kick evidence's bands end at the last bin");
         float rawBands[KickEvidence::NB];
         KickEvidence::bandMeans(spectral_.getPreWhitenMagnitudes(), rawBands);
+        const uint32_t tBands = time_.costTicks();
+        const uint32_t ke0 = RsProfile::acc()[RsProfile::KICK_EVIDENCE];
         rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux(), rawBands);
-        rsFrameUs_ += time_.micros() - tRs;
+        const uint32_t tEnd = time_.costTicks();
+        const uint32_t ke = RsProfile::acc()[RsProfile::KICK_EVIDENCE] - ke0;
+        rsStageTicks_[RS_STAGE_KE_BANDS] += tBands - tRs;
+        rsStageTicks_[RS_STAGE_KICK_EVIDENCE] += ke;
+        rsStageTicks_[RS_STAGE_PICKERS] += (tEnd - tBands) - ke;
+        rsFrameUs_ += tEnd - tRs;
+        // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
+        if (time_.costExceptions() != xRs) rsInterrupted_ = true;
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
             float in[4 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(),
@@ -1207,7 +1239,9 @@ float AudioTracker::trustToGate(float q) {
 
 void AudioTracker::signalsCycle(float period) {
     if (!rhythmSignalsEnabled) return;
-    const uint32_t tRs = time_.micros();
+    const uint32_t xRs = time_.costExceptions();
+    const uint32_t tRs = time_.costTicks();
+    const uint32_t tab0 = RsProfile::acc()[RsProfile::TABLE], cho0 = RsProfile::acc()[RsProfile::CHOICE];
     // Fold peakiness of the pattern the coming cycle is predicted with (at the cycle start: plan 4a found it a
     // better trust input there than at each analysis).
     if (plpPatternLen_ > 0) {
@@ -1219,7 +1253,14 @@ void AudioTracker::signalsCycle(float period) {
     // The cycle began where the phase crossed 0: phase x period frames before this frame's end.
     const float back = plpPhase_ * period;
     rhythmSignals_.onCycle(signalFrame_, back, period);
-    rsFrameUs_ += time_.micros() - tRs;
+    const uint32_t dCy = time_.costTicks() - tRs;
+    const uint32_t tab = RsProfile::acc()[RsProfile::TABLE] - tab0, cho = RsProfile::acc()[RsProfile::CHOICE] - cho0;
+    rsFrameUs_ += dCy;
+    rsStageTicks_[RS_STAGE_TABLE] += tab;
+    rsStageTicks_[RS_STAGE_CHOICE] += cho;
+    rsStageTicks_[RS_STAGE_S3] += dCy - tab - cho;   // S3, peakiness, trust, S1's switch (the rest of the cycle)
+    // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
+    if (time_.costExceptions() != xRs) rsInterrupted_ = true;
     // A cycle longer than S3's 88 bins (2.8 s) isn't measured: by design (slow bar-length locks, and the periods the
     // ACF decides in silence), not a fault, so not a [FALLBACK] (the hardware test fails on those). It is visible:
     // rp is null for it and the stream's "s3x" counts them.
@@ -1233,9 +1274,14 @@ void AudioTracker::signalsCycle(float period) {
 
 void AudioTracker::signalsDecision(float periodF) {
     if (!rhythmSignalsEnabled) return;
-    const uint32_t tRs = time_.micros();
+    const uint32_t xRs = time_.costExceptions();
+    const uint32_t tRs = time_.costTicks();
     rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_);
-    rsFrameUs_ += time_.micros() - tRs;
+    const uint32_t dDe = time_.costTicks() - tRs;
+    // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
+    if (time_.costExceptions() != xRs) rsInterrupted_ = true;
+    rsFrameUs_ += dDe;
+    rsStageTicks_[RS_STAGE_DECISION] += dDe;
 #ifdef BLINKY_HOST_HARNESS
     if (signalsTraceHook_) {
         const float in[8] = {static_cast<float>(signalFrame_), periodF,
