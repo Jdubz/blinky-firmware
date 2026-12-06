@@ -264,6 +264,14 @@ public:
     // cycle's S3 and peakiness), summed per frame; mean / max us over the last closed window, like the costs above.
     uint32_t getRhythmSignalsUs() const { return rsCost_.mean; }
     uint32_t getRhythmSignalsMaxUs() const { return rsCost_.maxClosed; }
+    // Where that time goes, per spectral frame (mean / max us over the same window), in CPU cycles on the nRF52840
+    // (ISystemTime::costTicks): the kick evidence's band means (in the tracker), the per-frame pickers and events, the
+    // kick evidence (plan 4.25), a tempo decision's S1/S2, a cycle's S3 with peakiness and trust, the pattern-sequence
+    // table (4.18), the cycle choice (4.24), the snare score (stage D; 0 until it is built). json info rsStageUs.
+    enum RsStage { RS_STAGE_KE_BANDS = 0, RS_STAGE_PICKERS, RS_STAGE_KICK_EVIDENCE, RS_STAGE_DECISION, RS_STAGE_S3,
+                   RS_STAGE_TABLE, RS_STAGE_CHOICE, RS_STAGE_SNARE, RS_STAGES };
+    uint32_t getRsStageUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].mean : 0; }
+    uint32_t getRsStageMaxUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].maxClosed : 0; }
 
     // Per-frame observer: called at the end of every processed spectral
     // frame (loop task, inside update()). Record mode uses it to log every
@@ -639,7 +647,9 @@ private:
     CostWindow frameCost_;
     CostWindow updateCost_;
     CostWindow rsCost_;
-    uint32_t rsFrameUs_ = 0;   // this frame's RhythmSignals time so far
+    uint32_t rsFrameUs_ = 0;   // this frame's RhythmSignals ticks so far (ISystemTime::costTicks; us when added)
+    CostWindow rsStageCost_[RS_STAGES];
+    uint32_t rsStageTicks_[RS_STAGES] = {0};
 
     // === Load shedding (setLoadShed) ===
     bool shedHalfExpensive_ = false;

@@ -205,6 +205,19 @@ public:
             out.print(a.getRhythmSignalsMaxUs());
             out.print(F(",\"rsBytes\":"));
             out.print(static_cast<uint32_t>(sizeof(RhythmSignals)));
+            // Where RhythmSignals' time goes (mean / max us per frame; AudioTracker::RsStage order): the kick evidence's
+            // bands, pickers, kick evidence, decision, S3 + peakiness/trust, table, cycle choice, snare score.
+            out.print(F(",\"rsStageUs\":["));
+            for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
+                if (k) out.print(',');
+                out.print(a.getRsStageUs(k));
+            }
+            out.print(F("],\"rsStageMaxUs\":["));
+            for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
+                if (k) out.print(',');
+                out.print(a.getRsStageMaxUs(k));
+            }
+            out.print(']');
         }
 
         // Main-loop fps + frame-time range (#137). The publicly-readable
