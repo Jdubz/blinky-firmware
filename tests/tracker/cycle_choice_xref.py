@@ -152,9 +152,10 @@ class Replay:
     """S3 (Repetition) and the cycle choice (CycleChoiceRef) over the firmware's cycles, as RhythmSignals::scoreCycle
     orders them. rep None = S3 inactive."""
 
-    def __init__(self):
+    def __init__(self, new_slot: bool = False):
         self.rep: REP.Repetition | None = None
         self.cc = R.CycleChoiceRef()
+        self.new_slot = new_slot    # S3 with the section reset on a new slot (repetition.Repetition; offline only)
         self.quiet = (0.0, 0.0)
         self.cycle_f = 0.0          # S3's cycle_ (frames, float32 as on the chip): set where the chip sets it
         self.log: list[dict] = []
@@ -166,7 +167,7 @@ class Replay:
         return to_next_bins(cyc[0], cyc[1], nxt[0], nxt[1], self.rep.nb, self.cycle_f)
 
     def _activate(self, nb: int, period_s: float, old: REP.Repetition | None = None) -> None:
-        self.rep = Q8Repetition(nb, period_s, None)
+        self.rep = Q8Repetition(nb, period_s, None, new_slot=self.new_slot)
         self.rep.quiet_s, self.rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else self.quiet
         self._form()
 
@@ -221,13 +222,15 @@ class Replay:
         hits = REP.cycle_hits(np.asarray(in_cycle, float) / FPS, start_f / FPS, period_s, rep.nb)
         a, b = rep.alpha.copy(), rep.beta.copy()
         o = rep.step(hits)
-        ev.update(novelty=o["novelty"], frozen=o["frozen"], hits=hits)
+        ev.update(novelty=o["novelty"], frozen=o["frozen"], hits=hits, new_slot=o["new_slot"])
         if o["reset"]:
             self._form()
             ev["formed"] = True
         if o["frozen"]:
             self.cc.skip(rep.nb, self._step(cyc, nxt))
             return
+        if o["new_slot"]:
+            a, b = np.zeros_like(a), np.zeros_like(b)   # a new section from this cycle: nothing predicted it
         ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"], self._step(cyc, nxt))
         ev["close"] = self.cc.close
 

@@ -117,3 +117,75 @@ def test_bar_known_answers():
     flat = M.bar_check(_rows([("a", 0.3, 0.3)]))                      # equal is not up
     assert not flat["met"]
     assert M.bar_check([])["n"] == 0
+
+
+# --- the section reset on a new slot (plan 4.7, 2026-12-06): the study's additions ------------------------------------
+
+
+@needs_harness
+@pytest.mark.parametrize("name", ["A1", "A4"])
+def test_kick_provider_reproduces_the_chip(name, tmp_path_factory):
+    """Today's memory driven by kick_provider over the chip's cycles is the chip's own: every wrap's 1x and chosen
+    predictions equal those read from the chip's dumps (--cc-dump), so the kick T3 'today' is the chip's T3."""
+    import cycle_choice_xref as CX
+    import pattern_sequence_xref as PX
+    tmp = tmp_path_factory.mktemp(f"kp_{name}")
+    pcm, truth = S.scenario(name)
+    p = tmp / "in.pcm"
+    pcm.tofile(p)
+    ccd, psd = tmp / "cc.csv", tmp / "ps.csv"
+    run = X.load(X.harness(EXE, p, tmp / "r", [f"--cc-dump={ccd}", f"--ps-dump={psd}"]))
+    beat_f = truth.beat_s * 62.5
+    chip, _ = CS.chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f)
+    mine = M.choice_wraps(run, M.kick_provider(run), beat_f)
+    assert len(chip) == len(mine) > 50
+    for x, y in zip(chip, mine):
+        assert x.start == y.start and x.nb == y.nb
+        assert np.array_equal(x.preds["1x"][1], y.preds["1x"][1])
+        assert np.array_equal(x.preds["chosen"][1], y.preds["chosen"][1])
+
+
+@needs_harness
+def test_kick_provider_is_causal_and_a_look_ahead_is_not(tmp_path_factory):
+    """At every cycle call the provider holds only kick events from frames at or before it, and all of them by the
+    last call; a look-ahead provider (every event of the run at every call, the mutant) holds a later one."""
+    run, _, _ = run_of("A4", tmp_path_factory)
+    kp = M.kick_provider(run)
+    calls = [int(ins[0]) for k, ins, _ in run.trace if k == "C"]
+    assert all(max(kp(c), default=-1) <= c for c in calls)
+    events = list(X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)])
+    assert kp(calls[-1]) == [e for e in events if e <= calls[-1]]
+    look_ahead = lambda frame: events  # noqa: E731
+    assert any(max(look_ahead(c)) > c for c in calls)
+
+
+@needs_harness
+def test_the_reset_runs_over_the_chips_cycles(tmp_path_factory):
+    """The loops with the reset on the chip's own cycles: off, no new-slot reset is ever logged; on A1 (steady
+    four-on-the-floor) none either (the kick memory's slots are never quiet where kicks land); and the T3 tables
+    come out for every form."""
+    run, truth, _ = run_of("A1", tmp_path_factory)
+    kp = M.kick_provider(run)
+    assert M.new_slot_resets(run, kp) == []
+    w = M.choice_wraps(run, kp, truth.beat_s * 62.5, new_slot=True)
+    assert len(w) > 50
+
+
+def _krows(pairs):
+    return [{"track": t, "T3_kick": {"today": {"chosen_h1": a}, "reset": {"chosen_h1": b}}} for t, a, b in pairs]
+
+
+def test_kick_bar_known_answers():
+    ok = M.kick_bar(_krows([("a", 0.5, 0.52), ("b", 0.4, 0.39)]))     # mean up, a 0.01 drop: not hurt
+    assert ok["met"] and not ok["down_tracks"]
+    hurt = M.kick_bar(_krows([("a", 0.5, 0.6), ("b", 0.4, 0.37)]))    # mean up, one track down 0.03: hurt
+    assert not hurt["met"] and hurt["down_tracks"] == ["b"]
+    down = M.kick_bar(_krows([("a", 0.5, 0.49), ("b", 0.4, 0.39)]))   # mean down: hurt
+    assert not down["met"]
+
+
+def test_reset_bar_reads_the_right_streams():
+    rows = [{"track": "a", "T3s": {"high": {"chosen_h1": 0.2}}, "T3s_reset": {"high": {"chosen_h1": 0.1},
+                                                                             "nrf": {"chosen_h1": 0.25}}}]
+    assert M.reset_bar(rows, 1, "today")["mean_a"] == 0.2 and M.reset_bar(rows, 1, "reset")["mean_a"] == 0.1
+    assert M.reset_bar(rows, 1, "today")["mean_b"] == 0.25 and M.reset_bar(rows, 1, "today")["met"]

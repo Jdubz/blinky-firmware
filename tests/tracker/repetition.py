@@ -23,6 +23,19 @@ either way) and resets them across families (remap()).
 Before learning, a hit one bin off a bin that already expects it moves there (snap()): the scoring's +-1-bin
 tolerance applied to learning.
 
+The section reset on a new slot (plan 4.7, designed 2026-12-06; new_slot=True, off by default so every existing use
+is unchanged): Page's CUSUM per bin for a rise of a slot the memory treats as quiet. A slot is bin b with its +-1
+neighbours (the scoring's tolerance); the memory's probability of a hit there is pi_b = 1 - prod (1 - p_j) over the
+three bins. Where pi_b < SLOT_P0 (1/4) the slot is tested: each learned cycle adds SLOT_W_HIT (7) when a (snapped) hit
+lies within +-1 bin of b and subtracts SLOT_W_MISS (4) otherwise, floored at 0; elsewhere the statistic is 0. The
+weights are the log-likelihood ratio of a slot hit every other cycle (1/2) against the gate's 1/4, ln 2 : ln 1.5 =
+1.71, rounded to whole numbers (Reynolds & Stoumbos 1999's Bernoulli CUSUM). At SLOT_H (29) the counts reset as at
+S3's 30 s silence, and the cycle is learned into the fresh counts. 29 is the smallest threshold that a one-bar fill on
+a beat cycle (4 consecutive hits, 28) can't reach. Under the null (a tested slot hit at its rate pi_b < 1/4) the drift
+is below 1/4 x 7 - 3/4 x 4 < 0. Frozen and off-lock cycles leave the statistic as it is; a remap or reset zeroes it.
+Integer arithmetic throughout (the gate is a cross-multiplied comparison of the Q8 counts), so a chip port can be
+exact.
+
 Phase 0 runs it on the owner's labelled kicks and snares; phase 2 on un-biased kick-band events.
 """
 
@@ -42,6 +55,10 @@ NOVELTY_EMA_S = 8.0    # repPred's slow average
 NOVELTY_MARGIN = 0.3   # repPred this far below it ...
 NOVELTY_CYCLES = 2     # ... for this many consecutive scored cycles
 NOVELTY_KEEP = 0.25    # counts kept on a novelty event
+SLOT_P0 = (1, 4)       # a slot is tested while the memory's +-1-bin hit probability is below 1/4 (exact fraction)
+SLOT_W_HIT = 7         # the CUSUM's integer weights: ln(1/2 / 1/4) : ln(3/4 / 1/2) = 1.71 ~ 7 : 4
+SLOT_W_MISS = 4
+SLOT_H = 29            # the alarm: above a one-bar fill on a beat cycle (4 x 7 = 28)
 
 
 def n_bins(cycle_s: float) -> int:
@@ -78,6 +95,56 @@ def score(alpha: np.ndarray, beta: np.ndarray, hits: np.ndarray, tol: int = 1) -
     return (1.0 - ic / ic0 if ic0 > 0 else float("nan")), ic, ic0
 
 
+def _exact_ints(*arrays: np.ndarray) -> tuple[list, int] | None:
+    """The arrays as Python ints over one power-of-two denominator (counts are dyadic: whole cycles, the Q8 grid, or
+    halvings and quarters of them), or None if they aren't representable within 2^-40."""
+    for k in (0, 8, 16, 24, 32, 40):
+        sc = float(1 << k)
+        ok = all(np.all(np.asarray(a, float) * sc == np.round(np.asarray(a, float) * sc)) for a in arrays)
+        if ok:
+            return [[int(round(float(x) * sc)) for x in a] for a in arrays], 1 << k
+    return None
+
+
+def quiet_slots(alpha: np.ndarray, beta: np.ndarray) -> np.ndarray:
+    """Slots the memory treats as quiet: pi_b = 1 - prod over j in b-1..b+1 (circular) of (beta_j + 1/2) / (alpha_j +
+    beta_j + 1) below SLOT_P0, i.e. SLOT_P0 den x prod (beta_j + 1/2) > (den - num) x prod (n_j + 1), compared exactly
+    (Python ints over the counts' common power-of-two denominator; Fractions if they have none)."""
+    from fractions import Fraction
+    num, den = SLOT_P0
+    nb = len(alpha)
+    ex = _exact_ints(alpha, beta)
+    if ex is not None:
+        (ai, bi), sc = ex
+        q = [2 * b + sc for b in bi]                    # 2 sc (beta + 1/2)
+        n = [2 * (a + b) + 2 * sc for a, b in zip(ai, bi)]   # 2 sc (alpha + beta + 1)
+    else:
+        q = [2 * Fraction(float(b)) + 1 for b in beta]
+        n = [2 * (Fraction(float(a)) + Fraction(float(b))) + 2 for a, b in zip(alpha, beta)]
+    out = np.zeros(nb, bool)
+    for b in range(nb):
+        js = ((b - 1) % nb, b, (b + 1) % nb)
+        pq = q[js[0]] * q[js[1]] * q[js[2]]
+        pn = n[js[0]] * n[js[1]] * n[js[2]]
+        out[b] = den * pq > (den - num) * pn
+    return out
+
+
+def dilate(hits: np.ndarray) -> np.ndarray:
+    """A hit within +-1 bin (circular): the slot's hit."""
+    h = np.asarray(hits, bool)
+    return h | np.roll(h, 1) | np.roll(h, -1)
+
+
+def slot_step(g: np.ndarray, hits: np.ndarray, alpha: np.ndarray, beta: np.ndarray) -> tuple[np.ndarray, bool]:
+    """One learned cycle of the new-slot CUSUM: the statistic after it (int) and whether it alarms. hits: the cycle's
+    hits as S3 learns them (snapped); alpha, beta: the counts before learning them."""
+    quiet = quiet_slots(alpha, beta)
+    step = np.where(dilate(hits), SLOT_W_HIT, -SLOT_W_MISS)
+    g = np.where(quiet, np.maximum(0, np.asarray(g, int) + step), 0).astype(int)
+    return g, bool((g >= SLOT_H).any())
+
+
 def snap(hits: np.ndarray, p: np.ndarray) -> np.ndarray:
     """Hits jittered by one bin go to the bin that already expects them. Kick events sit on 16 ms frame times while
     cycle starts are fractional, so a kick near a bin edge alternates between two neighbours and each would learn
@@ -105,8 +172,10 @@ class Repetition:
     cycle_s: float
     t_half_s: float | None
     tol: int = 1
+    new_slot: bool = False      # the section reset on a new slot (module docstring); off: today's S3
     alpha: np.ndarray = field(init=False)
     beta: np.ndarray = field(init=False)
+    g: np.ndarray = field(init=False)   # the new-slot CUSUM per bin (whole numbers)
     quiet_s: float = 0.0        # time since the last hit
     frozen_s: float = 0.0       # time spent frozen in this quiet stretch
     ema: float = float("nan")   # repPred's slow average
@@ -116,6 +185,7 @@ class Repetition:
     def __post_init__(self) -> None:
         self.alpha = np.zeros(self.nb)
         self.beta = np.zeros(self.nb)
+        self.g = np.zeros(self.nb, int)
 
     @property
     def lam(self) -> float:
@@ -124,7 +194,7 @@ class Repetition:
     def step(self, hits: np.ndarray) -> dict:
         """Score this cycle, then update. Returns {"rep": repPred or nan, "scored", "frozen", "novelty", "n"}."""
         out = {"rep": float("nan"), "scored": False, "frozen": False, "novelty": False, "reset": False,
-               "n": float((self.alpha + self.beta).mean())}
+               "new_slot": False, "n": float((self.alpha + self.beta).mean())}
         quiet = self.silence(bool(hits.any()), self.cycle_s)
         if quiet:
             out["frozen"], out["reset"] = True, quiet == "reset"
@@ -148,8 +218,17 @@ class Repetition:
                     self.below = 0
                     self.alpha *= NOVELTY_KEEP
                     self.beta *= NOVELTY_KEEP
+        raw = hits
         if self.tol:
             hits = snap(hits, self.p())
+        if self.new_slot:
+            self.g, alarm = slot_step(self.g, hits, self.alpha, self.beta)
+            if alarm:
+                # a new slot: a new section; the cycle is learned into the fresh counts (snap against them moves
+                # nothing: no bin's p exceeds 1/2)
+                self.reset()
+                out["reset"] = out["new_slot"] = True
+                hits = snap(raw, self.p()) if self.tol else raw
         lam = self.lam
         self.alpha = lam * self.alpha + hits
         self.beta = lam * self.beta + ~hits
@@ -179,6 +258,7 @@ class Repetition:
     def reset(self) -> None:
         self.alpha = np.zeros(self.nb)
         self.beta = np.zeros(self.nb)
+        self.g = np.zeros(self.nb, int)
         self.ema, self.below = float("nan"), 0
 
     def p(self) -> np.ndarray:
@@ -189,6 +269,12 @@ class Repetition:
         the pattern exactly, keeping the evidence per second: a longer cycle has m times the bins and tiles the
         old counts divided by m; a shorter one has 1/m the bins, each the sum of the old cycle's m matching bins. Across families the counts reset (and the bin
         count is set afresh). Returns "same", "remap" or "reset"."""
+        how = self._remap(cycle_s, family_tol)
+        if how != "same":
+            self.g = np.zeros(self.nb, int)     # the new-slot CUSUM restarts on the new bins
+        return how
+
+    def _remap(self, cycle_s: float, family_tol: float) -> str:
         old_nb, old_s = self.nb, self.cycle_s
         # within family_tol of k x the old cycle, cross-multiplied and inclusive, as rhythm_ref.within (plan 4.5)
         m = next((k for k in (1.0, 2.0, 4.0, 0.5, 0.25) if abs(cycle_s - k * old_s) <= family_tol * k * old_s), None)

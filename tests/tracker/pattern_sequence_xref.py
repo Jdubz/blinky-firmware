@@ -84,9 +84,10 @@ class Replay:
     State mirrors what the chip holds: rep None = S3 inactive; the table object survives a deactivation (the chip's
     is untouched until S3's reset at the reactivation)."""
 
-    def __init__(self):
+    def __init__(self, new_slot: bool = False):
         self.rep: REP.Repetition | None = None
         self.table: R.TableRef | None = None
+        self.new_slot = new_slot    # S3 with the section reset on a new slot (repetition.Repetition; offline only)
         self.quiet = (0.0, 0.0)
         self.ps = math.nan
         self.log: list[dict] = []   # per ended cycle: start (frames), period, what happened
@@ -96,7 +97,7 @@ class Replay:
         return (self.ps, 1 if t is None else t.choice, 0 if t is None else t.stored, -1 if t is None else t.last)
 
     def _activate(self, nb: int, period_s: float, old: REP.Repetition | None = None) -> None:
-        self.rep = REP.Repetition(nb, period_s, None)
+        self.rep = REP.Repetition(nb, period_s, None, new_slot=self.new_slot)
         self.rep.quiet_s, self.rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else self.quiet
         self.table = R.TableRef(nb, period_s)      # S3's reset resets the table
 

@@ -99,9 +99,24 @@ def constant(frames: list[int]) -> Provider:
 # --- the memories over the chip's cycles (the studies' loops with an evidence provider) -----------------------------
 
 
-def table_wraps(run: X.Run, events: Provider) -> list[PS.Wrap]:
-    """pattern_sequence_study.snare_wraps, the evidence at each cycle call from `events` (its loop, its lock)."""
-    rp = PX.Replay()
+def kick_provider(run: X.Run) -> Provider:
+    """The chip's kick events as its RhythmSignals saw them at each cycle call: the onFrame calls before that call in
+    the trace (the order cycle_choice_xref.replay reads them in), so today's memory driven by it is the chip's own."""
+    seen, at, pk = [], {}, 0
+    for kind, ins, o in run.trace:
+        if kind == "F":
+            if o[X.O_KICKS] > pk:
+                seen.append(int(ins[0]))
+            pk = o[X.O_KICKS]
+        elif kind == "C":
+            at.setdefault(int(ins[0]), len(seen))
+    return lambda frame: seen[:at[frame]]
+
+
+def table_wraps(run: X.Run, events: Provider, new_slot: bool = False) -> list[PS.Wrap]:
+    """pattern_sequence_study.snare_wraps, the evidence at each cycle call from `events` (its loop, its lock).
+    new_slot: S3 with the section reset on a new slot (plan 4.7, 2026-12-06)."""
+    rp = PX.Replay(new_slot=new_slot)
     prev, out = None, []
     for kind, ins, o in run.trace:
         if kind != "C":
@@ -122,9 +137,9 @@ def table_wraps(run: X.Run, events: Provider) -> list[PS.Wrap]:
     return out
 
 
-def choice_wraps(run: X.Run, events: Provider, beat_f: float) -> list[CS.Wrap]:
+def choice_wraps(run: X.Run, events: Provider, beat_f: float, new_slot: bool = False) -> list[CS.Wrap]:
     """cycle_choice_study.snare_wraps, the evidence at each cycle call from `events` (its loop, its lock rule)."""
-    rp = CX.Replay()
+    rp = CX.Replay(new_slot=new_slot)
     prev, out = None, []
     first_lock = X.first_lock_tracker()
     for kind, ins, o in run.trace:
@@ -145,10 +160,12 @@ def choice_wraps(run: X.Run, events: Provider, beat_f: float) -> list[CS.Wrap]:
     return out
 
 
-def t3s(run: X.Run, events: Provider, snares: np.ndarray, starts: list[float], lag: float, beat_f: float) -> dict:
-    """T3s per form and horizon (window means), through the studies' own t3_table."""
-    tw = PS.t3_table(table_wraps(run, events), snares, starts, lag)
-    cw = CS.t3_table(choice_wraps(run, events, beat_f), snares, starts, lag, ("1x", "bar", "chosen"))
+def t3s(run: X.Run, events: Provider, snares: np.ndarray, starts: list[float], lag: float, beat_f: float,
+        new_slot: bool = False) -> dict:
+    """T3s per form and horizon (window means), through the studies' own t3_table. `snares`: the truth scored against
+    (the human snares; the human kicks for the kick memory)."""
+    tw = PS.t3_table(table_wraps(run, events, new_slot), snares, starts, lag)
+    cw = CS.t3_table(choice_wraps(run, events, beat_f, new_slot), snares, starts, lag, ("1x", "bar", "chosen"))
     src = {"1x": (tw, "1x"), "table": (tw, "table"), "chosen": (cw, "chosen"), "bar": (cw, "bar")}
     return {f"{f}_h{h}": PS.mean(t.get((k, h), [])) if t else None for f, (t, k) in src.items() for h in HORIZONS}
 
@@ -231,9 +248,43 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             prov = provider_of(ev)
             out["T3s"][tag] = t3s(run, prov, snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
             out["role"][tag] = role(ev_t[ev_t >= WARMUP_S], choice_wraps(run, prov, beat_f), snares, chk.lag_s)
+    # The section reset on a new slot (plan 4.7, 2026-12-06), offline: the same memories with it, on the human snares,
+    # the high-band events and the nRF52840's snare events (the S3's are identical), and on the chip's kick events
+    # against the human kicks (the kick memory must not lose T3). "today" is the memory as on the chip.
+    out["T3s_reset"], out["resets"] = {}, {}
+    nrf_ev = chip_events(SX.read_dump(sn))
+    nrf_t = np.asarray([n / FPS for n, _ in nrf_ev], float)
+    nrf_lag = HL.known(nrf_t[nrf_t >= WARMUP_S], snares, end - WARMUP_S, HL.ONSET_S, f"{stem} nrf snare events").lag_s
+    streams = {"human": (constant(human), kchk.lag_s), "high": (provider_of([(f, f) for f in high]), kchk.lag_s),
+               "nrf": (provider_of(nrf_ev), nrf_lag)}
+    if len(snares) >= 8:
+        for tag, (prov, lag) in streams.items():
+            st = PS.window_starts(end - lag)
+            out["T3s_reset"][tag] = t3s(run, prov, snares, st, lag, beat_f, new_slot=True)
+            out["resets"][tag] = new_slot_resets(run, prov)
+    kp = kick_provider(run)
+    out["T3_kick"] = {"today": t3s(run, kp, kicks, starts, kchk.lag_s, beat_f),
+                      "reset": t3s(run, kp, kicks, starts, kchk.lag_s, beat_f, new_slot=True)}
+    out["resets"]["kick"] = new_slot_resets(run, kp)
     for p in list(files.values()) + [sn, snf, pcm]:
         Path(p).unlink(missing_ok=True)
     return out
+
+
+def new_slot_resets(run: X.Run, events: Provider) -> list[float]:
+    """The times (s) S3 reset on a new slot, driven by `events` over the chip's cycles (cycle_choice_xref.Replay)."""
+    rp = CX.Replay(new_slot=True)
+    prev = None
+    first_lock = X.first_lock_tracker()
+    for kind, ins, o in run.trace:
+        fl = first_lock(kind, ins, o)
+        if kind != "C":
+            continue
+        frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
+        if prev is not None:
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame), (prev[0], prev[1]), (frame, back))
+        prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
+    return [round(e["start"] / FPS, 2) for e in rp.log if e.get("new_slot")]
 
 
 # --- report -------------------------------------------------------------------------------------------------------------
@@ -299,6 +350,7 @@ def report(rows: list[dict]) -> str:
         L.append(f"- h = {h}: mean {f3(bc['mean_high'])} -> {f3(bc['mean_snare'])} ({bc['mean_delta']:+.3f}); up on "
                  f"{bc['up']} of {bc['n']}, down by more than {BAR_DROP} on {bc['down']} ({', '.join(bc['down_tracks']) or 'none'}): "
                  f"**{'met' if bc['met'] else 'missed'}**")
+    L += reset_report(rows)
     L += ["", "### Role verdict (D.1): events where the chosen memory predicted a snare (+-50 ms), reported only", "",
           "| track | s3 events / in share / precision in / out | nrf events / in share / precision in / out |",
           "|---|---|---|"]
@@ -308,6 +360,82 @@ def report(rows: list[dict]) -> str:
             f"{f3((r['role'].get(t) or {}).get('prec_in'))} / {f3((r['role'].get(t) or {}).get('prec_out'))}"
             for t in ("s3", "nrf")) + " |")
     return "\n".join(L)
+
+
+RESET_EVIDENCE = ("human", "high", "nrf")
+
+
+def reset_cell(today, reset) -> str:
+    return f"{f3(today)} -> {f3(reset)}"
+
+
+def reset_bar(rows: list[dict], h: int, base: str, form: str = BAR_FORM) -> dict:
+    """The proposed snare bar with the reset: the snare events (nrf) through the memory with the reset, against the
+    high-band events through `base` ("today": the memory as on the chip; "reset": the same memory). Mean up, no track
+    down by more than BAR_DROP."""
+    pairs = []
+    for r in rows:
+        hi = (r["T3s"].get("high") if base == "today" else r["T3s_reset"].get("high")) or {}
+        sn = r["T3s_reset"].get("nrf") or {}
+        a, b = hi.get(f"{form}_h{h}"), sn.get(f"{form}_h{h}")
+        if a is not None and b is not None:
+            pairs.append((r["track"], a, b))
+    return _pairs_bar(pairs)
+
+
+def kick_bar(rows: list[dict], h: int = 1, form: str = BAR_FORM) -> dict:
+    """The kick memory with the reset against today's, on the chip's kick events: must not hurt (mean not down, no
+    track down by more than BAR_DROP)."""
+    pairs = [(r["track"], r["T3_kick"]["today"].get(f"{form}_h{h}"), r["T3_kick"]["reset"].get(f"{form}_h{h}"))
+             for r in rows]
+    pairs = [p for p in pairs if p[1] is not None and p[2] is not None]
+    b = _pairs_bar(pairs)
+    b["met"] = bool(pairs) and b["mean_delta"] >= 0 and not b["down_tracks"]
+    return b
+
+
+def _pairs_bar(pairs) -> dict:
+    if not pairs:
+        return {"n": 0, "met": False, "mean_a": None, "mean_b": None, "mean_delta": 0.0, "up": 0, "down_tracks": []}
+    ma, mb = float(np.mean([a for _, a, _ in pairs])), float(np.mean([b for _, _, b in pairs]))
+    down = [t for t, a, b in pairs if b < a - BAR_DROP]
+    return {"n": len(pairs), "mean_a": round(ma, 3), "mean_b": round(mb, 3), "mean_delta": mb - ma,
+            "up": sum(b > a for _, a, b in pairs), "down_tracks": down, "met": mb > ma and not down}
+
+
+def reset_report(rows: list[dict]) -> list[str]:
+    L = ["", "## The section reset on a new slot (plan 4.7, 2026-12-06): today -> with the reset, every form and horizon",
+         "", "New-slot resets per track (s): " + "; ".join(
+             f"{r['track']}: " + ", ".join(f"{k} {len(v)}" for k, v in r.get("resets", {}).items()) for r in rows)]
+    for tag in RESET_EVIDENCE + ("kick",):
+        for h in HORIZONS:
+            what = "T3 (the chip's kick events, against the human kicks)" if tag == "kick" else f"T3s ({tag})"
+            L += ["", f"### {what}, h = {h}: today -> reset", "", "| track | " + " | ".join(FORMS) + " |",
+                  "|---|" + "---|" * len(FORMS)]
+
+            def get(r, which, f):  # noqa: E306
+                if tag == "kick":
+                    return r["T3_kick"][which].get(f"{f}_h{h}")
+                src = r["T3s"] if which == "today" else r["T3s_reset"]
+                return (src.get(tag) or {}).get(f"{f}_h{h}")
+            for r in rows:
+                L.append(f"| {r['track']} | " + " | ".join(reset_cell(get(r, "today", f), get(r, "reset", f))
+                                                          for f in FORMS) + " |")
+            L.append("| **mean** | " + " | ".join(
+                f"**{reset_cell(mean_of(rows, lambda r: get(r, 'today', f)), mean_of(rows, lambda r: get(r, 'reset', f)))}**"
+                for f in FORMS) + " |")
+    L += ["", f"### The bars ({BAR_FORM}): mean up and no track down by more than {BAR_DROP}", ""]
+    for h in HORIZONS:
+        for base in ("today", "reset"):
+            b = reset_bar(rows, h, base)
+            L.append(f"- snare (h = {h}): the snare events with the reset against the high-band events {'as on the chip' if base == 'today' else 'with the reset'}: "
+                     f"{f3(b['mean_a'])} -> {f3(b['mean_b'])} ({b['mean_delta']:+.3f}); up on {b['up']} of {b['n']}; down by "
+                     f"more than {BAR_DROP}: {', '.join(b['down_tracks']) or 'none'}: **{'met' if b['met'] else 'missed'}**")
+        k = kick_bar(rows, h)
+        L.append(f"- kick (h = {h}): with the reset against today: {f3(k['mean_a'])} -> {f3(k['mean_b'])} "
+                 f"({k['mean_delta']:+.3f}); down by more than {BAR_DROP}: {', '.join(k['down_tracks']) or 'none'}: "
+                 f"**{'not hurt' if k['met'] else 'hurt'}**")
+    return L
 
 
 def diagnose(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, bucket_s: float = 5.0) -> str:
@@ -329,12 +457,13 @@ def diagnose(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, bucket_s:
     ev = chip_events(SX.read_dump(sn))
     human = [int(round((s + HL.KICK_EVENT_S) * FPS)) for s in labels.snares]
     high = [int(f) for f in X.frame_numbers(run)[X.fw_event_rows(run, X.O_HIGHS)]]
-    streams = {"human": constant(human), "high": provider_of([(f, f) for f in high]), "snare": provider_of(ev)}
+    streams = {"human": constant(human), "high": provider_of([(f, f) for f in high]), "snare": provider_of(ev),
+               "snare+reset": provider_of(ev)}   # the last: S3 with the section reset on a new slot (plan 4.7)
     L = [f"## Diagnosis: {stem} (beat {g['beat_s']:.3f} s, {len(labels.snares)} human snares, {len(ev)} snare events, "
          f"{len(high)} high-band events, {end:.0f} s)"]
     per = {}
     for tag, prov in streams.items():
-        rp = CX.Replay()
+        rp = CX.Replay(new_slot=tag.endswith("+reset"))
         prev, rows = None, []
         first_lock = X.first_lock_tracker()
         for kind, ins, o in run.trace:
@@ -346,7 +475,7 @@ def diagnose(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, bucket_s:
                 rp.cycle(prev[0] - prev[1], prev[2], prev[3], prov(frame), (prev[0], prev[1]), (frame, back))
                 e = rp.log[-1]
                 rows.append({"t": e["start"] / FPS, "on_lock": e["on_lock"], "frozen": bool(e["frozen"]),
-                             "formed": bool(e["formed"]), "hits": int(np.sum(e["hits"])) if e["hits"] is not None else 0,
+                             "formed": bool(e["formed"]), "new_slot": bool(e.get("new_slot")), "hits": int(np.sum(e["hits"])) if e["hits"] is not None else 0,
                              "active": rp.rep is not None, "period_beats": period / beat_f,
                              "p_max": float(rp.rep.p().max()) if rp.rep is not None else float("nan")})
             prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
@@ -414,7 +543,10 @@ def main() -> int:
     text = report(rows)
     print("\n" + text)
     if a.json:
-        a.json.write_text(json.dumps({"tracks": rows}, default=lambda o: o.item() if hasattr(o, "item") else str(o)))
+        bars = {f"h{h}": {"snare_vs_high_today": reset_bar(rows, h, "today"), "snare_vs_high_reset": reset_bar(rows, h, "reset"),
+                          "kick": kick_bar(rows, h)} for h in HORIZONS}
+        a.json.write_text(json.dumps({"tracks": rows, "reset_bars": bars},
+                                     default=lambda o: o.item() if hasattr(o, "item") else str(o)))
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             f.write(text + "\n")

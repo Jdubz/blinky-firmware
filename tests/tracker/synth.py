@@ -290,7 +290,7 @@ def moving_bass(tr: Track, seed: int, pad: bool = False, sidechain: dict | None 
 
 
 def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndarray, Truth]:
-    """A1..A13, A12p and A12h of the plan's sections 3.2, 4.15 and 4.25, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
+    """A1..A14, A12p and A12h of the plan's sections 3.2, 4.15 and 4.25, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
     these classes (comma-separated Track keys, e.g. "S" or "H,N"); the truth is the full scenario's."""
 
     def Track(seconds, seed_):  # noqa: N802 (the scenarios below read as before)
@@ -365,6 +365,19 @@ def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndar
     elif name == "A13":
         tr = Track(60, seed)
         tr.bars(SPARSE_BREAK, 172, 0.0, 44)
+    elif name == "A14":
+        # techno-dub-groove's shape (plan 4.7, the section reset on a new slot): A1 for 21 bars (39.4 s) with one
+        # snare per bar at a random 16th step (its own generator: sparse, unpatterned snare evidence, about the chip's
+        # false positives there, and never 2 s apart, so S3's silence clock never freezes), then 16 bars of A1 with a
+        # backbeat (snares on steps 4 and 12)
+        tr = Track(70, seed)
+        rng = np.random.default_rng([seed, 14])
+        beat = 60.0 / 128
+        end = tr.bars(FOUR_FLOOR, 128, 0.0, 21)
+        for b in range(21):
+            tr.hit("S", b * 4 * beat + int(rng.integers(0, 16)) * beat / 4)
+        tr.section(end)
+        tr.bars({**FOUR_FLOOR, "S": [4, 12]}, 128, end, 16)
     else:
         raise ValueError(f"unknown scenario {name}")
     return tr.render(), tr.truth
