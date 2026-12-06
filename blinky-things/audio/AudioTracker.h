@@ -194,6 +194,7 @@ public:
     void setPatternSequenceForTest(bool on) { rhythmSignals_.setPatternSequence(on); }
     void setCycleChoiceForTest(bool on) { rhythmSignals_.setCycleChoice(on); }
     void setKickEvidenceForTest(bool on) { rhythmSignals_.setKickEvidence(on); }
+    void setSnareForTest(bool on) { rhythmSignals_.setSnare(on); }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
 #endif
@@ -208,6 +209,7 @@ public:
     // Absolute mic-sample index (AdaptiveMic ring counter) at which the most
     // recent spectral frame's window ended. Same timeline as record-mode audio.
     uint32_t getLastFrameEndSampleIdx() const { return lastFrameEndSampleIdx_; }
+    uint32_t getSignalFrame() const { return signalFrame_; }   // RhythmSignals' clock (the last frame's)
     // Call once at the end of setup(): drops the audio captured while setup
     // ran, uncounted (AdaptiveMic::discardBacklog, #275). Returns samples dropped.
     uint32_t discardSetupBacklog();
@@ -215,6 +217,9 @@ public:
     // Pulse strength fired by the frame most recently processed (0 = none).
     // getLastOnsetStrength() is the max over all frames of the last update().
     float getLastFramePulse() const { return lastFramePulse_; }
+    // The un-biased shadow picker's strength this frame (0 = no onset): the picker's step without the pattern bias
+    // (snare stage D's candidates, R3). Equal to getLastFramePulse() at onsetPatternBias 0.
+    float getUnbiasedPulse() const { return unbiasedPulse_; }
 
     // Every onset the last update() fired, in order (one per frame at most): the audio
     // listener counts them into AudioBus's onset sequence (core/audio/AudioBus.h).
@@ -281,6 +286,9 @@ public:
     uint32_t getRsStageCleanUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCleanCost_[k].mean : 0; }
     uint32_t getRsInterruptedPct() const { return rsIntPct_.mean; }
     bool rsExceptionsKnown() const { return time_.costExceptionsKnown(); }
+    // The snare score's share (stage D, L6): its time per spectral frame, mean / max us, same window (RS_STAGE_SNARE).
+    uint32_t getSnareUs() const { return snCost_.mean; }
+    uint32_t getSnareMaxUs() const { return snCost_.maxClosed; }
 
     // Per-frame observer: called at the end of every processed spectral
     // frame (loop task, inside update()). Record mode uses it to log every
@@ -515,6 +523,8 @@ private:
     void* frameHookCtx_ = nullptr;
     uint32_t lastPulseFrame_ = 0;     // frameClock_ of the last onset (rhythm presence)
     uint32_t pickerStepsSinceOnset_ = UINT32_MAX / 2;  // picker steps since the last onset (minimum gap W5)
+    uint32_t shadowStepsSinceOnset_ = UINT32_MAX / 2;  // the un-biased shadow's own gap counter (snare stage D)
+    float unbiasedPulse_ = 0.0f;                         // the shadow's strength this frame
     // T1.4/T1.5 — per-onset diagnostics captured by pickOnset at every onset
     // (either detector). Consumed by the TRANSIENT JSON emitter in
     // blinky-things.ino for offline FP/TP class clustering.
@@ -662,6 +672,8 @@ private:
     CostWindow rsCleanCost_, rsIntPct_;
     CostWindow rsStageCleanCost_[RS_STAGES];
     bool rsInterrupted_ = false;   // an interrupt landed in this frame's timed spans
+    CostWindow snCost_;
+    uint32_t snFrameUs_ = 0;   // this frame's snare-score ticks (part of rsFrameUs_)
 
     // === Load shedding (setLoadShed) ===
     bool shedHalfExpensive_ = false;

@@ -50,9 +50,9 @@ LEVELS = B.LEVELS
 BASE = B.BASE
 RULE = ("global",)
 WINDOWS = sorted({v.k for v in R.TRIMS if v.k} | {R.PROM_FRAMES})
-# R6 (coupled-rhythm plan section 1): 4096 B of rhythm state on the nRF52840, less RhythmSignals' 3164 B (staging,
-# 2026-12-05) and the kick-evidence work's estimate (about 200 B, it has priority). Re-run with the measured figure.
-NRF_BUDGET = 4096 - 3164 - 200
+# R6 (coupled-rhythm plan section 1): 4096 B of rhythm state on the nRF52840, less RhythmSignals with the kick evidence
+# (host sizeof 3400 B, #313, measured 2026-12-05; the kick work has priority on R6).
+NRF_BUDGET = 4096 - 3400
 NEAR_FULL = 0.02     # D.6: the trade-off goes to the owner when no variant in budget is this close to the full score
 
 

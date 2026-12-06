@@ -21,6 +21,13 @@
 //   then for each candidate slot '|' on,mult,bins,ptr,M,D;alpha (bins Q8 ints);beta
 // --no-cycle-choice=1: the cycle choice off (L4: everything else byte-identical).
 // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4: everything else byte-identical).
+// --snare-dump=PATH: at each decision of the snare score (SNARE_DETECTION_RESEARCH_2026_12.md 9, stage D; the
+//   target's configuration, RhythmSignals' instance): frame,decided,scored,logit,p,event, then the 50 features and
+//   the 50 z values (SnareScore's host debug record). --snare-full-dump=PATH: the same for the ESP32-S3's full
+//   configuration, a standalone instance fed the same frames (the host builds the nRF52840's as the target).
+// --no-snare=1: the snare score off (L4: everything else byte-identical).
+// The frame dump (--frame-features) ends with upulse (the un-biased shadow picker's strength) and sframe (the
+//   frame on RhythmSignals' clock).
 // --rhythm-oracle=PATH: one pulse time (s, audio clock) per line; the rhythm sources named by
 //   --rhythm-oracle-sources (default "0"; "012" = all three) read 1.0 in the frame whose end is nearest each
 //   pulse (frame = round(t * 62.5), diagnostics_study.oracle_frames) and 0.5 in the next, 0 elsewhere,
@@ -114,7 +121,9 @@ int usage() {
         "  --no-pattern-sequence=1  the pattern-sequence table off (plan 4.18, L4)\n"
         "  --cc-dump=PATH  each cycle's cycle-choice state (plan 4.24)\n"
         "  --no-cycle-choice=1  the cycle choice off (plan 4.24, L4)\n"
-        "  --no-kick-evidence=1  the kick evidence off (plan 4.25, L4)\n");
+        "  --no-kick-evidence=1  the kick evidence off (plan 4.25, L4)\n"
+        "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
+        "  --no-snare=1  the snare score off (stage D, L4)\n");
     return 2;
 }
 
@@ -198,11 +207,54 @@ void hook(void*) {
         for (int i = EDGES[b]; i < EDGES[b + 1]; i++) e += raw[i];
         std::fprintf(out, exact ? ",%.9g" : ",%.6g", e / static_cast<float>(EDGES[b + 1] - EDGES[b]));
     }
+    std::fprintf(out, exact ? ",%.9g,%u" : ",%.4f,%u", tracker->getUnbiasedPulse(), tracker->getSignalFrame());
     std::fputc('\n', out);
     for (int i = 0; i < SpectralConstants::NUM_BINS; i++) prev[i] = m[i];
 }
 }  // namespace FrameDump
 static const char* g_frameFeatures = nullptr;
+
+// ---- Snare score dumps (--snare-dump / --snare-full-dump, stage D) ----
+// One row per decision: the candidate's frame (RhythmSignals' clock), the decisions so far, scored, logit, p, event,
+// then the 50 features and 50 z values from SnareScore's host debug record (written at the decision, before a
+// candidate at the same frame starts). The full configuration runs standalone on the same frames, from the frame hook.
+namespace SnareDump {
+FILE* out = nullptr;
+FILE* fullOut = nullptr;
+SnareScoreT<SnareCfgS3> full;
+const AudioTracker* tracker = nullptr;
+
+template <class S>
+void write(FILE* f, const S& s) {
+    std::fprintf(f, "%u,%u,%d,%.9g,%.9g,%d", s.lastFrame(), s.decided(), s.lastScored() ? 1 : 0,
+                 static_cast<double>(s.logit()), static_cast<double>(s.p()), s.lastEvent() ? 1 : 0);
+    for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",%.9g", static_cast<double>(S::debug.x[i]));
+    for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",%.9g", static_cast<double>(S::debug.z[i]));
+    std::fputc('\n', f);
+}
+
+void header(FILE* f) {
+    std::fprintf(f, "frame,decided,scored,logit,p,event");
+    for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",x%d", i);
+    for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",z%d", i);
+    std::fputc('\n', f);
+}
+
+void stepFull() {
+    const SharedSpectralAnalysis& s = tracker->getSpectral();
+    const SnareFrame sf{tracker->getUnbiasedPulse(), s.getMagnitudes(), tracker->getOnsetActivation(), s.getSuperFlux(),
+                        s.getSpectralFlux(), s.getBassFlux(), s.getHighFlux(), s.getRawHFC(), s.getRawFlatness(),
+                        s.getRawCrest(), s.getSpectralCentroid(), s.getRawRolloff(), s.getRawSpectralFlux(),
+                        s.getSnareNoiseBandFlux(), s.getSnareBandFluxSum()};
+    full.step(tracker->getSignalFrame(), sf);
+}
+}  // namespace SnareDump
+
+// The tracker's one frame hook: the frame dump and the standalone full snare score, each when asked for.
+void harnessFrameHook(void*) {
+    if (FrameDump::out) FrameDump::hook(nullptr);
+    if (SnareDump::fullOut) SnareDump::stepFull();
+}
 
 // ---- Tempo decision trace (--acf-trace=PATH, ACF equivalence) ----
 // One row per decision: the firmware's (incremental tables, spread over the
@@ -341,6 +393,9 @@ static double g_noPatternSequence = -1.0;     // --no-pattern-sequence=1: the ta
 static const char* g_ccDump = nullptr;        // --cc-dump=PATH: each cycle's cycle-choice state (plan 4.24)
 static double g_noCycleChoice = -1.0;         // --no-cycle-choice=1: the cycle choice off (plan 4.24, L4)
 static double g_noKickEvidence = -1.0;        // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4)
+static double g_noSnare = -1.0;               // --no-snare=1: the snare score off (stage D, L4)
+static const char* g_snareDump = nullptr;     // --snare-dump=PATH (stage D)
+static const char* g_snareFullDump = nullptr; // --snare-full-dump=PATH (stage D, the ESP32-S3's configuration)
 
 namespace SignalsTrace {
 FILE* out = nullptr;
@@ -645,6 +700,14 @@ int main(int rawArgc, char** rawArgv) {
                 g_ccDump = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--snare-dump=", 13) == 0) {
+                g_snareDump = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--snare-full-dump=", 18) == 0) {
+                g_snareFullDump = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--pattern-dump=", 15) == 0) {
                 g_patternDump = eq + 1;
                 continue;
@@ -671,6 +734,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-pattern-sequence=", 22) == 0) g_noPatternSequence = v;
             else if (std::strncmp(a, "--no-cycle-choice=", 18) == 0) g_noCycleChoice = v;
             else if (std::strncmp(a, "--no-kick-evidence=", 19) == 0) g_noKickEvidence = v;
+            else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
             else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
             else if (std::strncmp(a, "--onset-min-gap=", 16) == 0) g_onsetMinGap = v;
@@ -709,7 +773,7 @@ int main(int rawArgc, char** rawArgv) {
                       "plp_conf,plp_value,act,periodicity,acf_peak,reliability,nn_agree,"
                       "source,slot,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
-                      "ps_pred,ps_choice,cc_mult,cc_f,cc_f1,kick_conf_share,kick_p_db\n");
+                      "ps_pred,ps_choice,cc_mult,cc_f,cc_f1,kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p\n");
 
     HostTime time;
     HostPdm pdm;
@@ -738,6 +802,28 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noPatternSequence > 0) tracker.setPatternSequenceForTest(false);
     if (g_noCycleChoice > 0) tracker.setCycleChoiceForTest(false);
     if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);
+    if (g_noSnare > 0) tracker.setSnareForTest(false);
+    if (g_snareDump) {
+        SnareDump::out = std::fopen(g_snareDump, "w");
+        if (!SnareDump::out) {
+            std::fprintf(stderr, "cannot open %s\n", g_snareDump);
+            return 2;
+        }
+        SnareDump::header(SnareDump::out);
+        SnareScore::decideHook = [](const SnareScore& sc) { SnareDump::write(SnareDump::out, sc); };
+    }
+    if (g_snareFullDump) {
+        SnareDump::fullOut = std::fopen(g_snareFullDump, "w");
+        if (!SnareDump::fullOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_snareFullDump);
+            return 2;
+        }
+        SnareDump::header(SnareDump::fullOut);
+        SnareDump::tracker = &tracker;
+        SnareScoreT<SnareCfgS3>::decideHook = [](const SnareScoreT<SnareCfgS3>& sc) {
+            SnareDump::write(SnareDump::fullOut, sc);
+        };
+    }
     if (g_signalsTrace) {
         SignalsTrace::out = std::fopen(g_signalsTrace, "w");
         if (!SignalsTrace::out) {
@@ -779,10 +865,11 @@ int main(int rawArgc, char** rawArgv) {
         for (int b = 0; b < FrameDump::NB; b++) std::fprintf(FrameDump::out, ",e%d,f%d", b, b);
         std::fprintf(FrameDump::out, ",highflux");
         for (int b = 0; b < FrameDump::NB; b++) std::fprintf(FrameDump::out, ",r%d", b);
+        std::fprintf(FrameDump::out, ",upulse,sframe");
         std::fputc('\n', FrameDump::out);
         FrameDump::tracker = &tracker;
-        tracker.setFrameHook(FrameDump::hook, nullptr);
     }
+    if (FrameDump::out || SnareDump::fullOut) tracker.setFrameHook(harnessFrameHook, nullptr);
 
     if (g_acfSnapshots) {
         AcfTraceDump::snapshots = std::fopen(g_acfSnapshots, "w");
@@ -883,7 +970,7 @@ int main(int rawArgc, char** rawArgv) {
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                          "%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%u,%u,%.4f\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -903,7 +990,8 @@ int main(int rawArgc, char** rawArgv) {
                      rsv(rs.hasPsPred(), rs.psPred()), static_cast<unsigned>(rs.psChoice()),
                      static_cast<double>(rs.ccMult()), rsv(rs.hasCcF(), rs.ccF()), rsv(rs.hasCc1(), rs.cc1()),
                      rsv(rs.kickEvidence().hasConf(), rs.kickEvidence().conf()),
-                     rsv(rs.kickEvidence().hasLast(), rs.kickEvidence().lastPDb()));
+                     rsv(rs.kickEvidence().hasLast(), rs.kickEvidence().lastPDb()),
+                     rs.snare().decided(), rs.snare().events(), rsv(rs.snare().hasP(), rs.snare().p()));
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();
@@ -920,6 +1008,8 @@ int main(int rawArgc, char** rawArgv) {
     if (SignalsTrace::out) std::fclose(SignalsTrace::out);
     if (SignalsTrace::psOut) std::fclose(SignalsTrace::psOut);
     if (SignalsTrace::ccOut) std::fclose(SignalsTrace::ccOut);
+    if (SnareDump::out) std::fclose(SnareDump::out);
+    if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
     if (FrameDump::out) std::fclose(FrameDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);

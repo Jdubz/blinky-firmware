@@ -392,6 +392,13 @@ public:
      */
     float getBassFlux() const { return bassFlux_; }
     float getHighFlux() const { return highFlux_; }  // 2-8 kHz half-wave flux, per bin (coupled-rhythm high-band events)
+    // Snare stage D (SNARE_DETECTION_RESEARCH_2026_12.md 9, D.3): the plain half-wave flux of the compressed magnitudes
+    // against the previous frame's, as a per-bin mean in each of the 11 snare bands (SNARE_BAND_EDGES), summed over the
+    // noise bands (6-9, 1.25-5 kHz) and over all 11. The snare score reads only these two sums; they need the previous
+    // frame's magnitudes, which process() overwrites before the tracker runs. Reported-only signals read them.
+    // The bands are SnareScore.h's (SnareFeat::EDGES: FFT bins 1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128).
+    float getSnareNoiseBandFlux() const { return snareNoiseFlux_; }
+    float getSnareBandFluxSum() const { return snareBandFluxSum_; }
 
     /**
      * Get spectral flatness (Wiener entropy) of current frame.
@@ -562,6 +569,8 @@ private:
     float spectralFlux_;
     float bassFlux_;           // Bass-only spectral flux (bins 1-6, kicks only)
     float highFlux_ = 0.0f;    // High-band spectral flux (bins 33-127), normalized per bin
+    float snareNoiseFlux_ = 0.0f;    // snare stage D: band half-wave fluxes summed over the noise bands
+    float snareBandFluxSum_ = 0.0f;  // ... and over all 11 bands
     float rawSpectralFlux_;    // SuperFlux from pre-compressor mags (for NN hybrid input)
     // Onset STFT (#178): sample history, FFT buffers (members, off the 4 KB
     // loop stack), and the SuperFlux state.
@@ -607,6 +616,7 @@ private:
     void computeOnsetFrame(int endOffset, int slot);  // one onset STFT frame -> superFlux_[slot]
     void computeOnsetFFT();   // onsetIn_ (windowed) -> onsetOut_ (CMSIS rfft layout)
     void savePrevCompressedMagnitudes();
+    void computeSnareBandFlux();   // before savePrevCompressedMagnitudes (snare stage D)
 
     static bool safeIsFinite(float x) {
         return isfinite(x);
