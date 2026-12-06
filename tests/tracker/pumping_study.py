@@ -199,7 +199,7 @@ def event_table(frames: np.ndarray, ev_frames: list[int], kicks_label, lag: floa
 
 def fold_t3(run: X.Run, kicks: np.ndarray, starts: list[float], lag: float) -> float | None:
     """The tracker's own pattern (the fold) at its cycles, T3 at h = 1, as every study scores it."""
-    pred, span = C.horizon_predictions(C.cycle_predictions(run.cycles), 1)
+    pred, span = C.horizon_predictions(C.cycle_predictions(C.tracker_cycles(run.files["sig"])), 1)
     t, _ = C.t3_windows(pred - lag, (span[0] - lag, span[1] - lag), kicks, starts)
     return PS.mean(t)
 
