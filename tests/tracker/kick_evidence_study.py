@@ -340,6 +340,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     for p in list(files.values()) + [ccd, psd, pcm]:
         Path(p).unlink(missing_ok=True)
     keep = {"run": run, "events": events, "dec": dec, "beat_f": beat_f, "kicks": kicks, "starts": starts, "lag": lag,
+            "kicks_label": list(labels.kicks),
             "logistic": logistic_data(events, dec, labels.kicks, lag, WARMUP_S, end - lag)}
     return {
         "track": stem, **chk.as_dict(),
@@ -379,7 +380,7 @@ def logistic_pass(rows: list[dict]) -> dict:
         wi = choice_whatif(k["run"], k["events"], k["dec"], k["beat_f"], k["kicks"], k["starts"], k["lag"], None,
                            logistic_ab=fits[r["track"]], only_logistic=True)
         r["T3"]["logistic"] = wi["T3"]["logistic"]
-        kk, bb = human_classes(k["events"], k["kicks"], k["lag"])
+        kk, bb = human_classes(k["events"], k["kicks_label"], k["lag"])
         r["weights_K_B"]["logistic"] = [mean_weight(wi["weights"]["logistic"], kk),
                                         mean_weight(wi["weights"]["logistic"], bb)]
     return {t: [round(a, 4), round(b, 4)] for t, (a, b) in fits.items()}
