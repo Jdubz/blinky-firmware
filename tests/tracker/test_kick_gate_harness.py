@@ -8,8 +8,10 @@ event as a hit only where its slot confirms at least half the busiest slots' rat
   L4  with the gate off (--no-kick-gate=1) every output outside S3's, the trust Q's, the table's and the cycle choice's
       is byte-identical (rhythm_xref.gate_l4_check); with no event rejected (A1) everything is identical; the gate
       really acts somewhere
-  mutants  a gate at a quarter of the reference rate, the decisions read at the end of the run (look-ahead), and the
-      cycle choice learning every hit: each fails the parity where the gate acts
+  mutants  a gate at a quarter of the reference rate, the decisions read a cycle late, and the cycle choice learning
+      every hit: each fails the parity where the gate acts. (Reading them at the end of the run, a look-ahead, differs
+      only where an event still pending at its cycle call is later rejected; on A16 none was, so it can't be a
+      must-fail case there.)
 
 Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
 """
@@ -106,14 +108,19 @@ def test_mutant_quarter_threshold_fails_parity(tmp_path_factory):
         assert CX.failures(CX.replay(run, on["sig"], cc)), name
 
 
-def test_mutant_lookahead_decisions_fail_parity(tmp_path_factory):
-    """The decisions read as of the end of the run instead of each cycle call: the events still pending at a call
-    (decided up to K frames later) are read too."""
+def test_mutant_decisions_read_a_cycle_late_fail_parity(tmp_path_factory):
+    """Each decision read only from the cycle call after the one it preceded (the gate a cycle behind the kick
+    evidence): the cycle's own rejected events are read as confirmed."""
     name = acting(tmp_path_factory)
     on, _, run, cc, _ = runs(name, tmp_path_factory)
-    final = [(0, f, k) for _, f, k in run.decisions]
+    calls = [i for i, (k, _, _) in enumerate(run.trace) if k == "C"]
+
+    def next_call(i):
+        nxt = [c for c in calls if c > i]
+        return nxt[1] if len(nxt) > 1 else len(run.trace)
+    late = [(next_call(i), f, k) for i, f, k in run.decisions]
     orig = run.decisions
-    run.decisions = final
+    run.decisions = late
     try:
         fails = CX.failures(CX.replay(run, on["sig"], cc))
     finally:

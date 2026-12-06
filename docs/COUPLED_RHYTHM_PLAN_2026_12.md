@@ -1480,7 +1480,7 @@ Generator tests `test_synth.py` for A12h (deterministic, its hats' truth within 
 - **L3:** the references replay the chip's kick-evidence decisions as of each cycle call (`rhythm_xref.kick_decisions`, `Rejections`; the trace's order).
   - **Covered:** the mirror (`rhythm_signals_ref`, written from this section), S3 (`rhythm_xref.replay_section_memory`), S3 and the cycle choice with exact Q8 counts (`cycle_choice_xref.replay`), and the table (`pattern_sequence_xref.replay`).
   - **Where:** A1–A13 (the existing parity tests), A12h, A12p, A15, A15c, A16 and the kit (`test_kick_gate_harness.py`), and all 18 corpus tracks (`rhythm_signals_corpus.py`).
-  - **Mutants that must fail the parity:** a quarter threshold; the decisions read at the end of the run (look-ahead); the cycle choice learning every hit.
+  - **Mutants that must fail the parity:** a quarter threshold; the decisions read a cycle late; the cycle choice learning every hit. Reading them at the end of the run (a look-ahead) was first written here as a mutant. It differs only where an event still pending at its cycle call is later rejected, and on A16 none was, so it can't be a must-fail case there (the first CI run).
 - **L4, with the gate off** (`--no-kick-gate=1`): every output except S3's, the trust Q's, the table's and the cycle choice's is byte-identical (`rhythm_xref.gate_l4_check`): the harness rows, every trace field (S1's and S2's included), and the pattern, frame and acf dumps.
   - Where nothing is rejected (A1), everything is identical.
   - The kick evidence's own L4 now runs with the gate off on both sides, since the gate reads the kick evidence.
