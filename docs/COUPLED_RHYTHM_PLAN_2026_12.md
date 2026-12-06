@@ -1413,7 +1413,7 @@ In order:
 | T3 at the known lag (owner, 2026-12-05) | Done: the offset search is a cross-check only (§6, §4.0); the numbers are in §9, "T3 at the known lag" |
 | 9. Bar-length cycle | **In progress (next, owner 2026-12-04):** designed (§4.24), being built and tested; L5 after R9 |
 | 5. Hi-hat grid | To do, after item 10's kick evidence (owner, 2026-12-05) |
-| 6. Snares in the pattern | **In progress (owner approved snare stage D, 2026-12-05):** designed with its full test plan (`SNARE_DETECTION_RESEARCH_2026_12.md` §9); reported only. The pattern-sequence table's T3s (0.21 → 0.44 with human snares, §9) bears on it |
+| 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). The memory's port waits |
 | 7. Phase stability (4f) | To do |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
 | 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). The pumping score to do |
@@ -1548,6 +1548,32 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 - **The stream line passed 768 B.** The debug stream line, with `kcf` and `kpd`, is about at `LineBuffer::CAPACITY` (768 B). The first hardware run's S3 timed out waiting for `stream fast`'s "OK", for the first time on record.
   - A longer line is committed in pieces, and `streamRoom()` reserved room for only one. The rest could stall, and SerialOut's stall then drops output until its ring drains, the next "OK" included.
   - `streamRoom()` now reserves a whole line (2 × 768 B), and an assert reports a longer line. Snare stage D's fields fit in it too.
+
+**R6's time is judged on the rhythm code's own time (2026-12-06, #320, #321, #315).**
+
+- **Why own time:**
+  - On the nRF52840, `micros()` is the FreeRTOS tick, which steps in about 977 µs. So every `rsUs` before #320 was a dithered tick count.
+  - The audio task wakes on that tick, so the timed spans could also lock to the tick's phase. The readings then moved with where the code sat in the frame, not only with how long it ran.
+  - That explains the earlier jump: 118–149 µs at #306, then 174–200 µs with the kick evidence, whose derived cost is 5–10 µs.
+- **The measurement since #320:**
+  - `rsUs` counts DWT CPU cycles.
+  - An interrupt that lands inside a timed span (PDM DMA, the LED frame tick, USB CDC, the SoftDevice) still counts as wall time there. Those are other code's time, and they would preempt any code that happened to be running.
+  - So `json info` adds `rsCleanUs`: the mean over frames no interrupt landed in (DWT EXCCNT), which is the code's own time. It also adds the share of frames preempted (`rsIntPct`), and each stage's wall and own time (`rsStageUs`, `rsStageCleanUs`). The box records them beside the worst window (blinky_time#583, #584).
+- **R6's "well under 0.2 ms per frame" is judged on own time**, with the wall time and the preempted share reported beside it. The box rule is unchanged and warns on wall time.
+- **The worst window under music on the nRF52840** (µs per frame; the ESP32-S3 has no exception counter, so it reports wall time only):
+
+| build | wall | own | preempted | the largest stages (wall / own) |
+|---|---|---|---|---|
+| staging with the kick evidence (#320) | 209 | (not yet counted) | (not yet counted) | decision (S1/S2) 110 / – |
+| + S2's event votes made cheaper, outputs unchanged (#321) | 159 | 89 | 17% | decision 53 / 20, kick-evidence bands 36 / 19, pickers 23 / 17 |
+| + the snare score (#315) | 274 | **118** | 21% | snare score 77 / 37, decision 42 / 14, kick-evidence bands 41 / 21, pickers 41 / 17 |
+
+- **Where the jump really was:** S2's event votes.
+  - They walk 96 and 192 events twice per decision, with a modulo on every read and a linear search for the window's start.
+  - #321 replaced both: a conditional subtraction for the modulo, and a binary search on the ring's rising ages.
+  - Byte-identical outputs: the parity and corpus checks pass unchanged.
+- **The ESP32-S3, with the snare score:** 201 µs wall in its worst window (snare score 38 µs), 141 µs idle.
+- **State:** `rsBytes` 3872 on both chips (the snare score 468 B; the kick evidence 236 B). `frames_late` 0 on both.
 
 **The nRF52840 budget:**
 - All ten candidates come to about 1.5–2 KB by the research's estimate. The rows above sum to about 1.0–1.8 KB, depending on the hat history and the two-bar form. On top of `RhythmSignals`' 1480 B that is about 2.5–3.5 KB of rhythm state: **within R6's 4 KB** (raised from 1 KB of new RAM by the owner, 2026-12-04), with about 0.5–1.5 KB to spare. 4 KB is about 56 LEDs of the ~420 ceiling (71 B each); the largest fleet nRF device has 240 LEDs.
@@ -2551,6 +2577,71 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 - **Snares are where the table helps** (perfect snare evidence at the chip's cycles): T3s 0.205 → 0.435 on the mean, up by more than 0.02 on 12 of 15 tracks (techno-minimal-01 0.49 → 0.92, trance-infected 0.02 → 0.62, techno-minimal-emotion 0.00 → 0.61, goa 0.62 → 0.91). On a beat cycle the snare alternates beat by beat (the backbeat). S3's 1× splits it near p = 0.5 and predicts almost none of it; the table holds the alternation. This is §4.18 contradiction 3 on real music, and it bears on item 6 (snares in the pattern).
 
 **What it decides (proposed):** the table stays reported only (R1). For kicks, its gain depends on item 9, a bar-length cycle, which should come next. For snares, a snare section memory (item 6) should be a sequence table over beat cycles, not 1× counts; that is its measurement to make once snare evidence exists. The choice rule should be revisited with item 9: for example, choose by the F of each hypothesis's predicted hits, which is what T3 scores. That is a proposal, not built.
+
+### Snares in the pattern (§7 item 6): the chip's snare events as memory evidence, L5 on the reviews (2026-12-06)
+
+**Snare stage D is on both chips, reported only** (`SNARE_DETECTION_RESEARCH_2026_12.md` §9 D.10; #309, #312, #315). The score is the trim study's 468 B variant on both chips.
+
+**Study `snare_memory`** (tracker-study run 47600501220, after its test gate passed): 15 complete reviews.
+- **The memory forms:** the references L3 proves equal to the chip's, driven over the chip's own cycles and lock: S3's 1× counts, the pattern-sequence table, the cycle choice, and the bar (an oracle).
+- **Three evidence streams:**
+  - **human:** the human snares, the perfect-evidence ceiling, as §9 measured it;
+  - **high:** the snare evidence the chip had before stage D, RhythmSignals' high-band events (`getHighFlux` at the fitted δ; "The high band", above);
+  - **snare:** the snare score's events (p ≥ τ). The two chips' configurations are the same, so their events are identical.
+- **Causality:** a snare event counts for a cycle only once it is decided, 2 frames after its candidate. The look-ahead is a must-fail mutant.
+- **Scoring:** T3s at h = 1, 2 and 4, through the studies' own `t3_table`.
+
+**The events against the human snares** (F at ±50 ms, mean of the 15):
+- high-band events: **0.422** (P 0.412, R 0.624);
+- the snare score's: **0.697** (P 0.678, R 0.762). This is in-sample: the weights were fitted on these reviews. The held-out figure is the trim study's 0.637.
+
+**T3s, h = 1, mean over the 15:**
+
+| evidence | 1× | table | chosen | bar (oracle) |
+|---|---|---|---|---|
+| human snares (ceiling) | 0.214 | 0.434 | 0.408 | 0.492 |
+| high-band events (the chip before) | 0.187 | 0.212 | 0.231 | 0.239 |
+| **snare score's events** | **0.099** | **0.249** | **0.299** | **0.358** |
+
+- At h = 2 and h = 4, chosen on the snare events scores 0.304 and 0.308. The high-band events score 0.235 and 0.229; the ceiling 0.413 and 0.411.
+- **The cycle choice is the best real form on the snare events** (73% of its ceiling).
+- **1× is worse on the snare events than on the high-band events** (0.099 against 0.187). On a beat-long cycle the backbeat alternates, which S3's 1× can't hold (§9, "The two-cycle memory"). The high-band events include hats on every beat, which 1× does hold, and some of those land on snares.
+
+**The proposed bar** (as §4.24's; the owner may change it): on the form carried (chosen), the snare events against the high-band events. The mean must go up, and no track may fall by more than 0.02.
+
+| track | high → snare, chosen h = 1 | |
+|---|---|---|
+| afrobeat-feelgood-groove | 0.173 → 0.198 | up |
+| amapiano-vibez | 0.339 → 0.304 | **down 0.035** |
+| dnb-energetic-breakbeat | 0.093 → 0.051 | **down 0.042** |
+| dnb-liquid-jungle | 0.805 → 0.757 | **down 0.048** |
+| dubstep-edm-halftime | 0.012 → 0.024 | up |
+| edm-trap-electro | 0.204 → 0.134 | **down 0.070** |
+| reggaeton-fuego-lento | 0.121 → 0.191 | up |
+| techno-deep-ambience | 0.000 → 0.371 | up (the high band never fires there) |
+| techno-dub-groove | 0.251 → 0.000 | **down 0.251** |
+| techno-machine-drum | 0.048 → 0.102 | up |
+| techno-minimal-01 | 0.165 → 0.547 | up |
+| techno-minimal-emotion | 0.447 → 0.645 | up |
+| trance-goa-mantra | 0.341 → 0.641 | up |
+| trance-infected-vibes | 0.096 → 0.300 | up |
+| trance-party | 0.375 → 0.215 | **down 0.160** |
+| **mean** | **0.231 → 0.299 (+0.067)** | |
+
+- **The bar is missed at every horizon.** The mean rises at h = 1, 2 and 4 (+0.067, +0.069, +0.079), with 9 or 10 of 15 tracks up, but 5–6 tracks fall by more than 0.02.
+- **The falls, by cause where it is known:**
+  - techno-dub-groove: the memory never predicts a snare from the snare events, though they score F 0.75. Not explained yet; the first loose end.
+  - trance-party: its snare events' recall is 0.39.
+  - trap, dnb-energetic, amapiano and dnb-liquid: the high-band events (hats included) predict the snare slots better at the chip's cycles. Why is not measured.
+
+**The role verdict (snare doc §9 D.1), reported only:** the share of the snare events that fall where the chosen memory predicted a snare, and the precision of those in and out of pattern.
+- **In-pattern events are more often real snares than out-of-pattern ones on 11 of the 13 tracks with any:** reggaeton 0.83 vs 0.45, techno-minimal-emotion 0.92 vs 0.23, goa 1.00 vs 0.68, deep-ambience 1.00 vs 0.32. The exception is machine-drum (0.30 vs 0.37); amapiano is equal (0.91).
+- So recurrence carries role evidence beside the score, as D.1 designed. It is reported only and feeds nothing back.
+
+**What it decides (proposed, R1: reported only):**
+- The snare memory, if carried, is the cycle-choice form over the snare events.
+- It misses its bar against the chip's old evidence on 6 tracks, so it stays a measurement, not a chip port, until techno-dub-groove's zero is explained and the falls are understood.
+- Its cost is about 0.93 KB. That fits on the ESP32-S3, but not on the nRF52840 beside the kick evidence and the score under R6 (§8). The nRF trade-off is the owner's.
 
 ### The cycle choice (§4.24, §7 item 9): L5 on the reviews (2026-12-05)
 
