@@ -447,7 +447,9 @@ jobs:
   tracker-harness:
     name: Tracker Harness (UBSan stress + corpus gate)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 24-30 min since the snare score's corpus checks (#315: two more harness runs per track for its L3, R3 and L4);
+    # 30 cancelled staging's run after #315 at the last step, every test passed.
+    timeout-minutes: 45
     # Heavy: skipped on a draft PR (see `on:`). Otherwise skipped unless the audio pipeline or
     # the harness changed (job `changes`); runs if that job itself failed, so a broken diff can
     # never skip it silently.
