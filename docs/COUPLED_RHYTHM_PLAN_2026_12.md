@@ -1549,6 +1549,32 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
   - A longer line is committed in pieces, and `streamRoom()` reserved room for only one. The rest could stall, and SerialOut's stall then drops output until its ring drains, the next "OK" included.
   - `streamRoom()` now reserves a whole line (2 × 768 B), and an assert reports a longer line. Snare stage D's fields fit in it too.
 
+**R6's time is judged on the rhythm code's own time (2026-12-06, #320, #321, #315).**
+
+- **Why own time:**
+  - On the nRF52840, `micros()` is the FreeRTOS tick, which steps in about 977 µs. So every `rsUs` before #320 was a dithered tick count.
+  - The audio task wakes on that tick, so the timed spans could also lock to the tick's phase. The readings then moved with where the code sat in the frame, not only with how long it ran.
+  - That explains the earlier jump: 118–149 µs at #306, then 174–200 µs with the kick evidence, whose derived cost is 5–10 µs.
+- **The measurement since #320:**
+  - `rsUs` counts DWT CPU cycles.
+  - An interrupt that lands inside a timed span (PDM DMA, the LED frame tick, USB CDC, the SoftDevice) still counts as wall time there. Those are other code's time, and they would preempt any code that happened to be running.
+  - So `json info` adds `rsCleanUs`: the mean over frames no interrupt landed in (DWT EXCCNT), which is the code's own time. It also adds the share of frames preempted (`rsIntPct`), and each stage's wall and own time (`rsStageUs`, `rsStageCleanUs`). The box records them beside the worst window (blinky_time#583, #584).
+- **R6's "well under 0.2 ms per frame" is judged on own time**, with the wall time and the preempted share reported beside it. The box rule is unchanged and warns on wall time.
+- **The worst window under music on the nRF52840** (µs per frame; the ESP32-S3 has no exception counter, so it reports wall time only):
+
+| build | wall | own | preempted | the largest stages (wall / own) |
+|---|---|---|---|---|
+| staging with the kick evidence (#320) | 209 | (not yet counted) | (not yet counted) | decision (S1/S2) 110 / – |
+| + S2's event votes made cheaper, outputs unchanged (#321) | 159 | 89 | 17% | decision 53 / 20, kick-evidence bands 36 / 19, pickers 23 / 17 |
+| + the snare score (#315) | 274 | **118** | 21% | snare score 77 / 37, decision 42 / 14, kick-evidence bands 41 / 21, pickers 41 / 17 |
+
+- **Where the jump really was:** S2's event votes.
+  - They walk 96 and 192 events twice per decision, with a modulo on every read and a linear search for the window's start.
+  - #321 replaced both: a conditional subtraction for the modulo, and a binary search on the ring's rising ages.
+  - Byte-identical outputs: the parity and corpus checks pass unchanged.
+- **The ESP32-S3, with the snare score:** 201 µs wall in its worst window (snare score 38 µs), 141 µs idle.
+- **State:** `rsBytes` 3872 on both chips (the snare score 468 B; the kick evidence 236 B). `frames_late` 0 on both.
+
 **The nRF52840 budget:**
 - All ten candidates come to about 1.5–2 KB by the research's estimate. The rows above sum to about 1.0–1.8 KB, depending on the hat history and the two-bar form. On top of `RhythmSignals`' 1480 B that is about 2.5–3.5 KB of rhythm state: **within R6's 4 KB** (raised from 1 KB of new RAM by the owner, 2026-12-04), with about 0.5–1.5 KB to spare. 4 KB is about 56 LEDs of the ~420 ceiling (71 B each); the largest fleet nRF device has 240 LEDs.
 - The table's ≈ 0.7 KB is the design estimate for the signals above. The built `RhythmSignals` measures about 1.38 KB of state on the host (§7, phase 3).
