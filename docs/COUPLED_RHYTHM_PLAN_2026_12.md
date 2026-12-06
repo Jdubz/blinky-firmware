@@ -940,6 +940,24 @@ It was shown in simulations only, with no fit to data. It is unimodal, its templ
 - **L6:** both chips, cost within R6.
 - **Mutation:** `duck` on the raw level (not relative) fails the −20 dB case; a window that starts at the event (not 30 ms after) fails A1, where the kick's own decay fills the window; events from the picked onsets fail the R3 test of §4.4.
 
+**The L5 measurement, offline, before any build (designed 2026-12-06; `tests/tracker/pumping_study.py`, tracker-study `pumping`).** M3 met its rule on the pad band, so this section's own deciding measurement runs first.
+- **Events:** the chip's kick events (RhythmSignals' count steps), at the kick events' known lag; K and B as M3. `duck` is M3's frozen reference (`ducking_study.dip`, pad band), anchored as M3 anchored it.
+- **The ranking:** within-track AUROC, K against B; precision of the events dipping more than 0, 1 and 3 dB, against all events.
+- **As evidence, a causal, label-free rule** (set on the synthetic A1, A12 and A12p only, never on the reviews):
+  - an event's `duck` is decided once its window has ended (the next event or 300 ms) and the frame holding its last centre has ended;
+  - pumping is in force while at least half of the last 32 decided, scored events dipped more than 1 dB (M3's "dipping");
+  - an event decided not to dip while pumping is in force is rejected; an unscored one never is;
+  - at each cycle call, S3's evidence is the chip's events less those already rejected. An event not yet decided counts: S3 learns at cycle ends, and a dip comes up to 300 ms later.
+  - A second stream applies every event's final decision, as if S3 waited 300 ms for each dip. It is not causal at h = 1 (a cycle learned 300 ms late is a horizon later), so its fair comparison is at h = 2.
+  - **The gate's limit, found by L2:** on A12 (moving bass, no sidechain) a third of the events dip more than 1 dB from the bass line's own dynamics and the frame analysis's beating; on A12p, half. A first choice (a third over 16 events) dropped 38% of A12's events. Half over 32 drops 14% of A12's (recall −16%, no precision gain) and keeps A12p's separation (precision 0.54 → 0.76, recall 0.92). The share of dipping events separates the two cases only partly.
+- **Through the memories** (S3's 1×, the table, the cycle choice and the bar oracle at the chip's cycles and lock, `snare_memory_study`'s loops): all events (the chip's own predictions), the causal stream, the decided stream, the human kicks; T3 at h = 1, 2 and 4; the fold's own T3 beside S3's 1×.
+- **The rule (this section's L5 bar, as written):** the AUROC's sign right on most tracks that pump (a track pumps when its K events' median `duck` is at least 1 dB, with at least 10 scored events of each class), **and** S3's 1× T3 (h = 1) up with the causal stream on each of reggaeton, dnb-liquid and amapiano. Both: build on the chip, reported only. The plan's usual evidence bar (chosen, h = 1: mean up and no track down by more than 0.02) is reported beside it.
+- **Tests** (`test_pumping_study.py`, before any review is measured):
+  - **L0:** precision above a threshold; the decision frame; the causal stream (pending and unscored events kept); the event table on synthetic band levels (K dipping 6 dB: AUROC 1, precision 0.5 → K / (K + 16), recall unchanged; no dips: everything kept).
+  - **L1:** pumping in force (the window, the share, the strict 1 dB, unscored events ignored); rejections from earlier decisions only, in decision order; the decision rule's known answers.
+  - **L2** (harness): A12p (AUROC ≥ 0.9; precision kept at least 0.1 above all; recall within 0.1); A1 (everything kept); A12 (AUROC within 0.5 ± 0.1, the gate's limit as above).
+  - **Mutants, must fail:** a look-ahead stream (the final decision applied before it is made); the rule without the gate; unscored events dropped.
+
 ### 4.20 Section truth (owner answer 3; prerequisite for the structure items)
 
 **Why:** phrase and structure signals have no truth today: novelty fired twice in 11 labelled tracks (§9). The owner's order (2026-12-04):

@@ -632,6 +632,10 @@ jobs:
     - name: Section reset on a new slot, L2 on synthetic audio (plan 4.7)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_section_reset_harness.py
 
+    # The pumping score's deciding measurement (plan 4.19 L5, offline): L0/L1 and its mutants, L2 on A1, A12, A12p.
+    - name: Pumping study L0, L1 and L2 (plan 4.19)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_pumping_study.py
+
     - name: On-chip rhythm signals, mirror parity and no influence (plan phase 3, L3 + L4)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_signals_parity.py
 
