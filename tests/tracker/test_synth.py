@@ -5,7 +5,7 @@ import pytest
 
 import synth as S
 
-ALL = [f"A{i}" for i in range(1, 15)] + ["A12p", "A12h"]
+ALL = [f"A{i}" for i in range(1, 17)] + ["A12p", "A12h", "A15c"]
 
 
 @pytest.mark.parametrize("name", ALL)
@@ -91,7 +91,7 @@ def onset_env(pcm, t, frame=0.0005):
 
 TRUTH_CASES = [("A1", "H", "hats"), ("A4", "S", "snares"), ("A4", "H", "hats"), ("A5", "S", "snares"),
                ("A6", "S", "snares"), ("A11", "S", "snares"), ("A11", "K", "kicks"), ("A13", "K", "kicks"),
-               ("A12h", "H", "hats"), ("A14", "S", "snares"), ("A14", "K", "kicks")]
+               ("A12h", "H", "hats"), ("A14", "S", "snares"), ("A14", "K", "kicks"), ("A16", "H", "hats")]
 
 
 @pytest.mark.parametrize("name,solo,cls", TRUTH_CASES, ids=[f"{n}-{c}" for n, _, c in TRUTH_CASES])
@@ -279,3 +279,90 @@ def test_a12h_is_a12_with_other_hats():
     rest = "K,N0,N1,N2,N3"
     assert S.scenario("A12", solo=rest)[0].tobytes() == S.scenario("A12h", solo=rest)[0].tobytes()
     assert a.tobytes() != h.tobytes()
+
+
+# --- A15, A15c, A16: the 808-style kick (KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md 3.1-3.2) ---------------------------
+
+
+def test_808_pitch_and_sweep():
+    """The 808 (Deruty 2025's constants): 49.5 Hz once the sweep is over, about a half-tone higher at the onset."""
+    x = S.kick_808(np.random.default_rng(0))
+    sr = S.SR
+
+    def peak_hz(a, b):
+        seg = x[int(a * sr):int(b * sr)] * np.hanning(int(b * sr) - int(a * sr))
+        f = np.fft.rfftfreq(16 * len(seg), 1 / sr)
+        return f[int(np.argmax(np.abs(np.fft.rfft(seg, 16 * len(seg)))))]
+    assert abs(peak_hz(0.10, 0.44) - S.K808_HZ) < 0.5
+    # instantaneous frequency from the zero crossings over the first cycle: within 1 Hz of the half-tone above
+    z = np.flatnonzero(np.diff(np.signbit(x[: int(0.05 * sr)])))
+    first = sr / (2 * (z[1] - z[0])) if len(z) > 1 else 0.0
+    assert abs(first - S.K808_HZ * S.K808_SWEEP) < 1.5, first
+
+
+def test_808_has_no_click_and_the_layered_one_has():
+    """No energy above the kick band but the ramp's: under 0.1% of the 808's energy above 437 Hz; the layered click
+    (A15c's) puts at least 10 times as much there."""
+    def hi(x):
+        f = np.fft.rfftfreq(len(x), 1 / S.SR)
+        p = np.abs(np.fft.rfft(x)) ** 2
+        return p[f > 437].sum(), p.sum()
+    rng = np.random.default_rng(0)
+    h0, t0 = hi(S.kick_808(rng))
+    h1, _ = hi(S.kick_808(rng, click=True))
+    assert h0 / t0 < 1e-3 and h1 > 10 * h0
+
+
+def matched_onsets(pcm, times, tpl):
+    x = pcm.astype(float)
+    errs = []
+    for t in times:
+        i = int(round(t * S.SR))
+        lags = np.arange(-int(0.005 * S.SR), int(0.005 * S.SR) + 1)
+        c = [np.dot(x[i + L: i + L + len(tpl)], tpl) for L in lags]
+        errs.append(lags[int(np.argmax(c))] / S.SR)
+    return np.array(errs)
+
+
+@pytest.mark.parametrize("name", ["A15", "A15c", "A16"])
+def test_808_truth_matches_the_audio(name):
+    """The 808s ramp in, so their onsets are found by matched filtering (as A12's bass notes): the solo 808 audio
+    correlated with the 808's waveform peaks within 1 ms of each listed kick time."""
+    pcm, tr = S.scenario(name, solo="E,EC")
+    tpl = S.kick_808(np.random.default_rng(0))[: int(0.1 * S.SR)]
+    split = tr.sections[0] if tr.sections else tr.duration
+    times = [t for t in tr.kicks if 0.02 < t < min(split, tr.duration - 0.5)]
+    err = matched_onsets(pcm, times, tpl)
+    assert len(times) >= 80 and np.abs(err).max() <= 0.001, (err.min(), err.max())
+
+
+def test_a16_kicks_after_the_change_match_the_audio():
+    pcm, tr = S.scenario("A16", solo="K")
+    times = [t for t in tr.kicks if tr.sections[0] + 0.02 < t < tr.duration - 0.05]
+    err = np.array([onset_env(pcm, t) - t for t in times])
+    assert len(times) > 50 and np.median(np.abs(err)) <= 0.001 and np.abs(err).max() <= 0.002
+
+
+def test_a15_shapes():
+    _, a = S.scenario("A15")
+    assert len(a.kicks) == 128 and len(a.others["bass"]) == 64 and not a.hats and not a.snares
+    beat = 60 / 128
+    assert np.allclose(np.diff(a.kicks), beat, atol=1e-4)
+    off = [((b / (beat / 4)) % 16) for b in a.others["bass"]]
+    assert sorted({int(round(o)) % 16 for o in off}) == S.SPARSE_BASS_STEPS
+    p15, _ = S.scenario("A15", solo="E")
+    p15c, _ = S.scenario("A15c", solo="E,EC")
+    assert p15.tobytes() != p15c.tobytes()
+
+
+def test_a16_is_a15_then_a12h():
+    _, a = S.scenario("A16")
+    split = a.sections[0]
+    bar = 16 * 60 / 128 / 4
+    assert split == pytest.approx(S.A16_SPLIT_BARS * bar, abs=1e-5)
+    before = [k for k in a.kicks if k < split]
+    after = [k for k in a.kicks if k >= split]
+    assert len(before) == 4 * S.A16_SPLIT_BARS and len(after) == 64
+    assert not [h for h in a.hats if h < split] and len([h for h in a.hats if h >= split]) == 64
+    bass_after = [b for b in a.others["bass"] if b >= split]
+    assert len(bass_after) == 16 * len(S.BASS_STEPS) and len(a.others["bass"]) - len(bass_after) == 2 * S.A16_SPLIT_BARS
