@@ -957,6 +957,7 @@ It was shown in simulations only, with no fit to data. It is unimodal, its templ
   - **L1:** pumping in force (the window, the share, the strict 1 dB, unscored events ignored); rejections from earlier decisions only, in decision order; the decision rule's known answers.
   - **L2** (harness): A12p (AUROC ≥ 0.9; precision kept at least 0.1 above all; recall within 0.1); A1 (everything kept); A12 (AUROC within 0.5 ± 0.1, the gate's limit as above).
   - **Mutants, must fail:** a look-ahead stream (the final decision applied before it is made); the rule without the gate; unscored events dropped.
+- **Result (2026-12-06, §9):** every test passed; the AUROC half of the rule is met (10 of 10 pumping tracks), the T3 half is missed (0 of 3 moving-bass tracks up), so **build on the chip: no**. Ranking by `duck` lifts kick-event precision on 13 of 15 tracks, but on only one of the three it was for.
 
 ### 4.20 Section truth (owner answer 3; prerequisite for the structure items)
 
@@ -1474,7 +1475,7 @@ In order:
 | 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB |
 | 7. Phase stability (4f) | To do |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
-| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). The pumping score to do |
+| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). **The pumping score's deciding measurement (§4.19 L5, offline, 2026-12-06): build on the chip, no.** Ranking by the pad-band dip lifts kick-event precision on 13 of 15 tracks (mean 0.585 → 0.738 above 1 dB, keeping 45% of the events), and the AUROC is above 0.5 on all 10 pumping tracks; but not on two of the three moving-bass tracks it was for (amapiano 0.504 → 0.402, dnb-liquid 0.382 → 0.218), and as evidence S3's 1× T3 is up on none of them (§9) |
 | 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections** |
 | 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
 | 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
@@ -2770,6 +2771,53 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 - The reset stays a reference: it misses the snare bar, so **the snare memory still doesn't meet its pass bar, the R6 nRF cap stays at 4 KB, and nothing is ported** (owner's decision of 2026-12-06 applies only on a pass).
 - Kicks: harmless (+0.006), with one real gain on amapiano. Not a reason to port on its own.
 - The open loss on the snare memory is no longer techno-dub-groove alone: the five tracks where the high-band events (hats included) predict the snare slots better are unexplained (trap, dnb-energetic, amapiano, dnb-liquid, trance-party).
+
+### The pumping score's deciding measurement (§4.19 L5), offline (2026-12-06)
+
+**Study `pumping`** (tracker-study run 47691463291, after its test gate passed): 15 complete reviews. The chip's kick events at the known lag; `duck` is M3's frozen pad-band dip; the evidence rule and the streams as §4.19 sets them. The event classes and AUROCs reproduce M3's table: the chip's kick events are the reference's.
+
+**Per track:**
+
+| track | K / B scored | AUROC | pumps | precision all → dipping > 1 dB (share kept) | 1× T3 h = 1: all → ducked | chosen T3 h = 1: all → ducked |
+|---|---|---|---|---|---|---|
+| afrobeat-feelgood-groove | 207 / 132 | 0.519 | no | 0.544 → 0.630 (0.277) | 0.373 → 0.373 | 0.378 → 0.378 |
+| amapiano-vibez | 256 / 275 | 0.440 | no | 0.504 → 0.402 (0.178) | 0.215 → 0.215 | 0.197 → 0.197 |
+| dnb-energetic-breakbeat | 126 / 95 | 0.835 | yes | 0.562 → 0.720 (0.668) | 0.059 → 0.060 | 0.066 → 0.091 |
+| dnb-liquid-jungle | 45 / 94 | 0.425 | no | 0.382 → 0.218 (0.318) | 0.656 → 0.589 | 0.643 → 0.619 |
+| dubstep-edm-halftime | 87 / 47 | 0.753 | yes | 0.616 → 0.793 (0.576) | 0.007 → 0.007 | 0.007 → 0.007 |
+| edm-trap-electro | 122 / 28 | 0.891 | yes | 0.809 → 0.951 (0.656) | 0.131 → 0.106 | 0.207 → 0.182 |
+| reggaeton-fuego-lento | 64 / 92 | 0.589 | yes | 0.365 → 0.433 (0.674) | 0.251 → 0.231 | 0.258 → 0.237 |
+| techno-deep-ambience | 192 / 19 | 0.794 | yes | 0.910 → 0.955 (0.735) | 0.875 → 0.875 | 0.875 → 0.875 |
+| techno-dub-groove | 167 / 22 | 0.494 | no | 0.864 → 0.879 (0.442) | 0.458 → 0.151 | 0.388 → 0.203 |
+| techno-machine-drum | 218 / 7 | 0.670 | no | 0.970 → 1.000 (0.374) | 0.315 → 0.315 | 0.296 → 0.296 |
+| techno-minimal-01 | 218 / 168 | 0.726 | yes | 0.273 → 0.768 (0.238) | 0.448 → 0.460 | 0.448 → 0.460 |
+| techno-minimal-emotion | 135 / 151 | 0.777 | yes | 0.368 → 0.703 (0.350) | 0.544 → 0.466 | 0.544 → 0.500 |
+| trance-goa-mantra | 183 / 75 | 0.661 | yes | 0.628 → 0.801 (0.507) | 0.942 → 0.942 | 0.942 → 0.942 |
+| trance-infected-vibes | 150 / 35 | 0.678 | yes | 0.324 → 0.900 (0.192) | 0.503 → 0.503 | 0.443 → 0.443 |
+| trance-party | 174 / 22 | 0.684 | yes | 0.653 → 0.916 (0.489) | 0.793 → 0.825 | 0.703 → 0.758 |
+
+**The ranking (the first question):**
+- **Across the 15:** the events dipping more than 1 dB are more often kicks than all events on 13 of 15 tracks. Mean precision 0.585 → 0.725 (any dip), 0.738 (> 1 dB), 0.763 (> 3 dB), keeping 45% of the events at 1 dB.
+- **On the three moving-bass tracks:** only reggaeton gains (0.365 → 0.433, keeping 67%). amapiano (0.504 → 0.402) and dnb-liquid (0.382 → 0.218) lose: there the B events dip more, as M3 found.
+- **Where it gains, the events were mostly kicks already** (trap 0.81 → 0.95, techno-deep 0.91 → 0.96, goa 0.63 → 0.80) or the duck is strong on four-on-the-floor (techno-minimal-01 0.27 → 0.77, trance-infected 0.32 → 0.90, techno-minimal-emotion 0.37 → 0.70). These are the tracks where the many B events are not bass notes.
+
+**As evidence (the second), means, all / ducked (causal) / ducked (decided, h = 2's comparison) / human:**
+- h = 1, 1× / table / chosen / bar: 0.438 / 0.408 / 0.407 / 0.521; 0.411 / 0.400 / 0.400 / 0.564; **0.426 / 0.413 / 0.409 / 0.548**; 0.428 / 0.389 / 0.384 / 0.542. The fold's own T3 is 0.489.
+- h = 2: 0.442 / 0.406 / 0.405 / 0.520; 0.425 / 0.398 / 0.402 / 0.551; 0.428 / 0.412 / 0.407 / 0.547; 0.426 / 0.390 / 0.385 / 0.536.
+- h = 4: 0.433 / 0.400 / 0.399 / 0.510; 0.422 / 0.395 / 0.395 / 0.533; 0.421 / 0.406 / 0.399 / 0.538; 0.418 / 0.389 / 0.382 / 0.534.
+- **The rule costs T3 on every form and horizon.** Its gate comes into force on the pumping tracks (73–87% of the time on trap, reggaeton, techno-deep, trance-party) and there it drops kicks that didn't dip: recall 0.862 → 0.744 on the mean, 1.0 → 0.78 on techno-deep. Precision moves little (0.585 → 0.601), because the rule drops a non-dipping event whatever it is.
+- **The worst loss is techno-dub-groove** (chosen 0.388 → 0.203; 1× 0.458 → 0.151): it doesn't pump by the K median (0.73 dB) but the gate is in force half the time, and it drops 40% of its kicks.
+- Waiting for each dip (the decided stream) doesn't help: at h = 2 it scores below the causal stream on the mean.
+
+**The rule (§4.19 L5, as written): build on the chip, no.**
+- AUROC above 0.5 on 10 of 10 pumping tracks: **met**.
+- S3's 1× T3 (h = 1) up on the moving-bass tracks: amapiano 0.215 → 0.215 (it doesn't pump, so the gate never acts), dnb-liquid 0.656 → 0.589, reggaeton 0.251 → 0.231. Up on 0 of 3: **missed**.
+- The usual evidence bar (chosen, h = 1): mean −0.014, five tracks down by more than 0.02 (techno-dub −0.185, techno-minimal-emotion −0.044, trap −0.025, dnb-liquid −0.024, reggaeton −0.021): missed at every horizon and for both streams.
+
+**What it means:**
+- The pad-band dip is real kick evidence on tracks that pump: it ranks kicks above other events on all 10. But on those tracks the kick events are mostly kicks already, and the tracks that need better kick evidence (moving bass under the kicks) don't pump or pump after bass notes too.
+- As a hard filter it loses the kicks that don't dip, as the kick evidence's filter did (§9). Weighting by the dip, or using it as one view in a label-free choice (`KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md`), is the open use. It needs its own design and test plan first.
+- One lag flag: techno-minimal-emotion's searched lag disagrees with the known one by −72 ms. T3 is scored at the known lag, as everywhere since 2026-12-05.
 
 ### The cycle choice (§4.24, §7 item 9): L5 on the reviews (2026-12-05)
 
