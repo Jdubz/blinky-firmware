@@ -232,6 +232,14 @@ public:
             out.print(F("],\"rsIntPct\":"));
             if (a.rsExceptionsKnown()) out.print(a.getRsInterruptedPct());
             else out.print(F("null"));
+
+            // The snare score's share (stage D; SNARE_DETECTION_RESEARCH_2026_12.md 9, L6): time per frame and state.
+            out.print(F(",\"snUs\":"));
+            out.print(a.getSnareUs());
+            out.print(F(",\"snMaxUs\":"));
+            out.print(a.getSnareMaxUs());
+            out.print(F(",\"snBytes\":"));
+            out.print(static_cast<uint32_t>(sizeof(SnareScore)));
         }
 
         // Main-loop fps + frame-time range (#137). The publicly-readable

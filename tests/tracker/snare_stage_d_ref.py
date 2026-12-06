@@ -181,9 +181,14 @@ class Normaliser:
         self._anchor = s >= q
         return self.seen >= self.min_seen
 
+    def scale_of(self, f: str) -> float:
+        """The z denominator for f before the candidate (0: z is 0). The L3 comparison uses it to recognise a constant
+        feature, whose rounding-sized MAD makes z depend on float precision."""
+        return self.mad[f] / self.madw * self.scale if self.madw > 0 else 0.0
+
     def z(self, f: str, x: float) -> float:
         mean = self.acc[f] / self.accw if self.accw > 0 else 0.0
-        m = self.mad[f] / self.madw * self.scale if self.madw > 0 else 0.0
+        m = self.scale_of(f)
         z = (x - mean) / m if m > 0 else 0.0
         return min(self.clip, max(-self.clip, z))
 
@@ -331,15 +336,16 @@ class SnareRef:
                 x["prominence_db"] = db(allT) - db(mean_all)
         self.candidates += 1
         scored = self.norm.begin(s)
-        logit, z = self.bias, {}
+        logit, z, zscale = self.bias, {}, {}
         for f, val in x.items():
             if f in self.raw:
                 logit += self.w[f] * val
             if f in self.zset:
+                zscale[f] = self.norm.scale_of(f)
                 z[f] = self.norm.z(f, val)
                 logit += self.w[f"z_{f}"] * z[f]
                 self.norm.learn(f, val)
-        self.pending = {"n": n, "stage": 1, "x": x, "z": z, "logit": logit, "scored": scored,
+        self.pending = {"n": n, "stage": 1, "x": x, "z": z, "zscale": zscale, "logit": logit, "scored": scored,
                         "d_all": db(allT), "d_noise": db(noise), "d_body": db(body), "d_top": db(top),
                         "d_pall": db(pall), "d_pnoise": db(pnoise), "d_pbody": db(pbody)}
 
@@ -358,12 +364,14 @@ class SnareRef:
             if f in self.raw:
                 logit += self.w[f] * val
             if f in self.zset:
+                p["zscale"][f] = self.norm.scale_of(f)
                 z[f] = self.norm.z(f, val)
                 logit += self.w[f"z_{f}"] * z[f]
                 self.norm.learn(f, val)
         self.norm.end()
         prob = sigmoid(logit) if p["scored"] else float("nan")
-        return {"n": p["n"], "decided": p["n"] + 2, "x": dict(x), "z": dict(z), "logit": logit,
+        return {"n": p["n"], "decided": p["n"] + 2, "x": dict(x), "z": dict(z), "zscale": dict(p["zscale"]),
+                "logit": logit,
                 "p": prob, "scored": p["scored"], "event": bool(p["scored"] and prob >= self.tau)}
 
 

@@ -734,6 +734,55 @@ They run on the chip's timbre events at the chip's own cycles and lock, from the
 
 **If a test contradicts this design,** the PR says so and this section records it.
 
+### D.10 As built, and what the tests and the trim study found (2026-12-05)
+
+**PRs:**
+- #309: this design.
+- #312: the streaming reference `snare_stage_d_ref.py`, its tests and 7 must-fail mutants, the harness's `--frame-features-exact`, and the trim study `snare_stage_d_study.py`.
+- #315: the firmware on both chips, with the study's weights.
+
+**The trim study** (tracker-study run 47572337841, after its test gate):
+- **Setup:** 15 complete reviews, 2,077 snares. Exact dumps; the global rule; every variant fitted leave one track out at −50 dB and tested at −60, −50 and −40 dB.
+- **Budget:** the nRF52840's is 696 B, R6's 4096 B less `RhythmSignals` with the kick evidence (3400 B, #313).
+
+| variant | RAM | mean F over levels | worst level | AUROC −50 |
+|---|---|---|---|---|
+| all normalised, both rings at 31 frames | 820 B | 0.641 | 0.636 | 0.929 |
+| **the six magnitudes normalised, both rings at 31 frames (both chips)** | **468 B** | **0.637** | **0.634** | 0.928 |
+| the six normalised, the noise ring at 62 | 472 B | 0.633 | 0.632 | 0.931 |
+| nothing normalised, both rings at 31 | 428 B | 0.629 | 0.624 | 0.928 |
+| the full score (D.3: all normalised, both rings at 62) | 1068 B | 0.616 | 0.610 | 0.929 |
+| all normalised, no rings | 564 B | 0.570 | 0.565 | 0.905 |
+| nothing normalised, no rings | 188 B | 0.531 | 0.527 | 0.886 |
+
+(All 15 variants are in the run's step summary.)
+
+- **The full score is not the best.** A one-second prominence window (62 frames) scores below half a second (31 frames) whichever features are normalised. Normalising the six level-dependent magnitudes keeps nearly all of what normalising all 50 gives.
+- **The choice.** Both chips carry the six-normalised, 31-frame variant: 468 B, mean F 0.637.
+  - It is the best variant that fits the nRF52840.
+  - On the ESP32-S3 the only variant above it is 0.004 better at 820 B. That gap is well inside this truth's known instability (§8.8: the procedure's pick changes when one track is left out).
+  - So no variant has earned the S3 more RAM, and one configuration on both chips keeps the L3 simple. `SnareWeights.h` holds the two configurations separately, so the S3 can take another by a regenerated header.
+- **The kit:**
+  - The chosen model ranks snares and clap+snares above hats, toms, bass and kicks at every level (AUROC 1.000).
+  - **It scores the lone clap 0.013–0.033 and doesn't fire on it**, where the full refit fired at 0.55–0.80. That is a property of these features, not a role rule. The kit's lone clap is on bar 2's snare slot, so this model would miss a clap playing the snare's role (D.1). Reported, not chosen for.
+- **The committed stage B weights on the same exact inputs:** 0.695 in-sample (they were fitted on these tracks), against the refit's 0.616 held out. The precision of the dump didn't change the model's ranking (AUROC 0.956 in-sample).
+
+**What the firmware tests found:**
+1. **The nRF52840 core builds C++11.** Static constexpr member arrays didn't link, and the ESP32-S3's `xtensa/config/specreg.h` defines `EPS` as a macro. The tables now live at namespace scope behind constexpr functions, and the constant is `EPS_DB`.
+2. **The score's logs cost the nRF52840 about 70 µs a frame.**
+   - `rhythm_signals_cost` read 215–262 µs on the box, against 150–196 µs on staging.
+   - With float-only `log2Fast`/`exp2Fast` (accurate to about 1e-7, unit-tested against the libm) it reads 187 µs, inside the 200 µs rule. `rsMaxUs` fell from 8790 to 5860 µs.
+   - The newlib float log and exp likely go through soft double on the M4F.
+   - The derived "< 10 µs a frame" (D.5) was wrong for that reason.
+3. **The corpus R3 compared the shadow's strength between an exact and a rounded dump.** It is now compared at the rounded dump's precision; every snare dump is byte-identical across the bias.
+
+**L3, R3 and L4 on all 18 corpus tracks** (`rhythm_signals_corpus.py`, pre-weights run on #315; both configurations then held stage B's weights):
+- every candidate identical; max |Δp| 1.2e-6 to 6.3e-6 per track;
+- no events differing at τ, and no constant-feature z differences;
+- every snare output byte-identical at bias 0 and 0.3;
+- every other output byte-identical with the score off.
+The run with the chosen weights repeats this as the PR's gate.
+
 ## Sources
 
 **Drum transcription, per-class results**

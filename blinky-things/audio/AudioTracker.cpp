@@ -250,6 +250,7 @@ const AudioControl& AudioTracker::update(float dt) {
             rsCost_.add(rsFrameUs_ / tpu, now);
             // Preemption (ISystemTime::costExceptions): a frame whose timed spans an interrupt landed in counts in the
             // wall-time windows above; the clean windows take only the frames none landed in, the code's own time.
+            snCost_.add(snFrameUs_ / tpu, now);
             rsIntPct_.add(rsInterrupted_ ? 100u : 0u, now);
             if (!rsInterrupted_) rsCleanCost_.add(rsFrameUs_ / tpu, now);
             for (int k = 0; k < RS_STAGES; k++) {
@@ -260,6 +261,7 @@ const AudioControl& AudioTracker::update(float dt) {
         }
         rsFrameUs_ = 0;
         rsInterrupted_ = false;
+        snFrameUs_ = 0;
     }
 
     // 3. No silence detection. Every detector tried (relative level, a
@@ -356,6 +358,21 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         rsFrameUs_ += tEnd - tRs;
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
         if (time_.costExceptions() != xRs) rsInterrupted_ = true;
+        // The snare score (stage D, reported only): the un-biased shadow picker's candidates and this frame's spectrum,
+        // the inputs the host harness's frame dump records under the same names.
+        const SnareFrame sf{unbiasedPulse_, spectral_.getMagnitudes(), onsetActivation_, spectral_.getSuperFlux(),
+                            spectral_.getSpectralFlux(), bassFlux, spectral_.getHighFlux(), spectral_.getRawHFC(),
+                            spectral_.getRawFlatness(), spectral_.getRawCrest(), spectral_.getSpectralCentroid(),
+                            spectral_.getRawRolloff(), spectral_.getRawSpectralFlux(),
+                            spectral_.getSnareNoiseBandFlux(), spectral_.getSnareBandFluxSum()};
+        const uint32_t xSn = time_.costExceptions();
+        const uint32_t tSn = time_.costTicks();
+        rhythmSignals_.onSnareFrame(signalFrame_, sf);
+        snFrameUs_ = time_.costTicks() - tSn;
+        rsStageTicks_[RS_STAGE_SNARE] += snFrameUs_;
+        rsFrameUs_ += snFrameUs_;
+        // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
+        if (time_.costExceptions() != xSn) rsInterrupted_ = true;
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
             float in[4 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(),
@@ -1603,6 +1620,8 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
         // frame's time, so it lasts the same at any loop rate.
         const uint32_t skipped = static_cast<uint32_t>(detector_->evidenceRate());
         if (pickerStepsSinceOnset_ < UINT32_MAX / 2) pickerStepsSinceOnset_ += skipped;
+        if (shadowStepsSinceOnset_ < UINT32_MAX / 2) shadowStepsSinceOnset_ += skipped;
+        unbiasedPulse_ = 0.0f;
         return 0.0f;
     }
 
@@ -1644,6 +1663,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     const int steps = (ev.count <= ONSET_EVIDENCE_MAX) ? ev.count : ONSET_EVIDENCE_MAX;
 
     float maxAct = 0.0f;
+    float shadowPulse = 0.0f;
     for (int s = 0; s < steps; s++) {
         const float o = ev.odf[s];
         bool isMax = true;
@@ -1662,6 +1682,15 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
         // pulse envelope, on the same 0-1 scale whichever detector runs.
         const float act = clampf(detector_->activation(o, mean, delta), 0.0f, 1.0f);
         if (act > maxAct) maxAct = act;
+
+        // The un-biased shadow (snare stage D, SNARE_DETECTION_RESEARCH_2026_12.md 9 D.2): the same step without the
+        // pattern bias, with its own gap. It reads the same ODF history and touches nothing the picker uses, so the
+        // picks above are unchanged; at onsetPatternBias 0 it equals them step for step. Reported-only signals read it.
+        if (shadowStepsSinceOnset_ < UINT32_MAX / 2) shadowStepsSinceOnset_++;
+        if (isMax && o > 0.0f && o >= mean + delta && shadowStepsSinceOnset_ > w5) {
+            if (act > shadowPulse) shadowPulse = act;
+            shadowStepsSinceOnset_ = 0;
+        }
 
         if (isMax && o > 0.0f && o >= threshold && gapOk) {
             if (act > pulseStrength) pulseStrength = act;
@@ -1693,6 +1722,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
         odfHistory_[0] = o;
     }
     onsetActivation_ = maxAct;
+    unbiasedPulse_ = shadowPulse;
 
     return pulseStrength;
 }
