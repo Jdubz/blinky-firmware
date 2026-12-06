@@ -267,9 +267,11 @@ public:
     // Where that time goes, per spectral frame (mean / max us over the same window), in CPU cycles on the nRF52840
     // (ISystemTime::costTicks): the kick evidence's band means (in the tracker), the per-frame pickers and events, the
     // kick evidence (plan 4.25), a tempo decision's S1/S2, a cycle's S3 with peakiness and trust, the pattern-sequence
-    // table (4.18), the cycle choice (4.24), the snare score (stage D; 0 until it is built). json info rsStageUs.
+    // table (4.18), the cycle choice (4.24), the snare score (stage D; 0 until it is built), S2's event votes. json info
+    // rsStageUs.
+    // RS_STAGE_DECISION is S1 and S2's agreement; S2's event votes are RS_STAGE_VOTES (appended: indices stay).
     enum RsStage { RS_STAGE_KE_BANDS = 0, RS_STAGE_PICKERS, RS_STAGE_KICK_EVIDENCE, RS_STAGE_DECISION, RS_STAGE_S3,
-                   RS_STAGE_TABLE, RS_STAGE_CHOICE, RS_STAGE_SNARE, RS_STAGES };
+                   RS_STAGE_TABLE, RS_STAGE_CHOICE, RS_STAGE_SNARE, RS_STAGE_VOTES, RS_STAGES };
     uint32_t getRsStageUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].mean : 0; }
     uint32_t getRsStageMaxUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].maxClosed : 0; }
     // The same over the frames no interrupt landed in (ISystemTime::costExceptions; the code's own time), and the share

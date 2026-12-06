@@ -31,7 +31,7 @@
 // AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
 // timing only, no output depends on it. now() is unset (nullptr) in the unit tests: nothing is timed there.
 struct RsProfile {
-    enum Stage : uint8_t { KICK_EVIDENCE = 0, TABLE, CHOICE, COUNT };
+    enum Stage : uint8_t { KICK_EVIDENCE = 0, TABLE, CHOICE, VOTES, COUNT };
     typedef uint32_t (*Now)();
     static Now& now() { static Now f = nullptr; return f; }
     static uint32_t* acc() { static uint32_t a[COUNT] = {0}; return a; }
@@ -209,8 +209,11 @@ public:
         float votes[5];
         int nv = 0;
         for (int s = 0; s < 3; s++) votes[nv++] = (srcStr[s] > 0.05f && srcLag[s] > 0) ? (float)srcLag[s] : 0.0f;
-        votes[nv++] = ioiPeriod(kicks_, nullptr, frame);
-        votes[nv++] = ioiPeriod(kicks_, &highs_, frame);
+        {
+            RsProfScope prof(RsProfile::VOTES);
+            votes[nv++] = ioiPeriod(kicks_, nullptr, frame);
+            votes[nv++] = ioiPeriod(kicks_, &highs_, frame);
+        }
         const bool reopen = evidence && recentReps_ == NOVELTY_CYCLES && recentMax_ < 0.0f;
         decide(frame, g, reopen, evidence);
         // Like S1's decisions, agreement needs music: without kick events in the last 2 s it is undefined. On room
@@ -314,7 +317,11 @@ private:
         uint8_t count = 0;
         // The age (frames) of the k-th newest event (k = 0: the newest) at `now`.
         uint16_t age(int k, uint32_t now) const {
-            return (uint16_t)((uint16_t)now - f[(head + EVENT_RING - 1 - k) % EVENT_RING]);
+            // head + EVENT_RING - 1 - k is in [0, 2 EVENT_RING - 2] (head < EVENT_RING, 0 <= k < count <= EVENT_RING):
+            // one conditional subtraction is the modulo (the votes read every event twice per decision, plan 8).
+            int i = head + EVENT_RING - 1 - k;
+            if (i >= EVENT_RING) i -= EVENT_RING;
+            return (uint16_t)((uint16_t)now - f[i]);
         }
         void push(uint32_t frame) {
             f[head] = (uint16_t)frame;
@@ -340,9 +347,15 @@ private:
         }
         int start(const EventRing* r) const {
             if (!r) return -1;
-            int k = r->count - 1;
-            // (t - 8 s, t]: an event exactly 500 frames old is out
-            while (k >= 0 && !((float)r->age(k, now) < IOI_WINDOW)) k--;
+            // (t - 8 s, t]: an event exactly 500 frames old is out. The largest k still inside: a ring's ages rise
+            // strictly with k (one event per frame, pushed in time order, pruned at EVENT_KEEP), so a binary search
+            // finds the index the linear scan from the oldest did.
+            int lo = 0, hi = r->count - 1, k = -1;
+            while (lo <= hi) {
+                const int mid = (lo + hi) / 2;
+                if ((float)r->age(mid, now) < IOI_WINDOW) { k = mid; lo = mid + 1; }
+                else hi = mid - 1;
+            }
             return k;
         }
         bool next(int& ageOut) {
