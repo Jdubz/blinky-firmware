@@ -2632,7 +2632,7 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 - **The falls, by cause where it is known:**
   - techno-dub-groove: the memory never predicts a snare from the snare events, though they score F 0.75. Not explained yet; the first loose end.
   - trance-party: its snare events' recall is 0.39.
-  - trap, dnb-energetic, amapiano and dnb-liquid: there the high-band events' hats (on every beat, or every 8th) happened to fold onto the snare slots at the chip's cycles.
+  - trap, dnb-energetic, amapiano and dnb-liquid: the high-band events (hats included) predict the snare slots better at the chip's cycles. Why is not measured.
 
 **The role verdict (snare doc §9 D.1), reported only:** the share of the snare events that fall where the chosen memory predicted a snare, and the precision of those in and out of pattern.
 - **In-pattern events are more often real snares than out-of-pattern ones on 11 of the 13 tracks with any:** reggaeton 0.83 vs 0.45, techno-minimal-emotion 0.92 vs 0.23, goa 1.00 vs 0.68, deep-ambience 1.00 vs 0.32. The exception is machine-drum (0.30 vs 0.37); amapiano is equal (0.91).
