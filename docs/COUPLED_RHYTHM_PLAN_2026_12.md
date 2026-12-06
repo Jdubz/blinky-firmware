@@ -2772,6 +2772,7 @@ The table's choice: 0.438 / 0.425 / 0.528. The fixed bar (an oracle): 0.430 / 0.
 - **A label-free per-track choice is the open question.** Choosing the better stream per track, an oracle, would give chosen 0.482 against 0.431 (1× 0.492 against 0.440). The human kicks give 0.548. The chip would need to make that choice without labels, causally.
   - Weighting rather than filtering is a further proposal, not built.
   - Choosing the stream by each one's realised F against its own events is circular (§9, the cycle choice: a stream that folds its own events better needn't predict the kicks better).
+  - The published literature on this choice, and three candidates with their test plans: `KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md` (2026-12-06).
 - **Checks:**
   - The what-if driven by all kick events reproduces the chip's own 1× T3 window by window on 10 of 15 tracks, which include every track named above as a gain or a large loss. On amapiano, trap and reggaeton the means differ by 0.005–0.025, and dnb-energetic and dubstep differ in single windows.
   - The likely cause is the 4% period gate on the reference's float64 cycle length against the chip's float32. That affects the three streams alike, but those five tracks carry that uncertainty.
