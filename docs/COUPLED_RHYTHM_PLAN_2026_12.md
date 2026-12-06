@@ -530,6 +530,8 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - **The kick bar:** with the reset against today on the kick events, chosen: mean not down and no track down by more than 0.02.
 - **L3, L4, L6:** with a port only (the owner's decision, after L5).
 
+**Result (2026-12-06, §9, "The section reset on a new slot"):** every test layer passed; L5 misses the snare bar (0.286 chosen, 7 tracks down) and doesn't hurt the kicks (+0.006). On techno-dub-groove it fires 21 s into the backbeat, too late; on the chip's irregular cycles the backbeat hits about 15 of 26 cycles, not every other one. It stays offline.
+
 ### 4.8 S5: phase synchrony (new; Large & Jones 1999, B-Keeper)
 
 **Why:** phase is the largest loss (§9), and no current signal measures it.
@@ -1451,7 +1453,7 @@ In order:
 | T3 at the known lag (owner, 2026-12-05) | Done: the offset search is a cross-check only (§6, §4.0); the numbers are in §9, "T3 at the known lag" |
 | 9. Bar-length cycle | **In progress (next, owner 2026-12-04):** designed (§4.24), being built and tested; L5 after R9 |
 | 5. Hi-hat grid | To do, after item 10's kick evidence (owner, 2026-12-05) |
-| 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. The memory's port waits |
+| 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB |
 | 7. Phase stability (4f) | To do |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
 | 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). The pumping score to do |
@@ -2694,6 +2696,62 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 - The snare memory, if carried, is the cycle-choice form over the snare events.
 - It misses its bar against the chip's old evidence on 6 tracks, so it stays a measurement, not a chip port. techno-dub-groove's zero is explained (below); the other falls are not yet.
 - Its cost is about 0.93 KB. That fits on the ESP32-S3, but not on the nRF52840 beside the kick evidence and the score under R6 (§8). The nRF trade-off is the owner's.
+
+### The section reset on a new slot (§4.7): L5 on the reviews (2026-12-06)
+
+**Study `snare_memory`** (tracker-study run 47688633295, after its test gate passed; #329): 15 complete reviews. The memories (S3's 1×, the table, the cycle choice and the bar oracle) over the chip's own cycles and lock, today and with the reset, at T3's known lag. The "today" numbers reproduce the study above exactly (snare events 0.299, high-band 0.231, human 0.408, chosen h = 1), and the chip's kick events through the study's loops reproduce the chip's own predictions (L0).
+
+**Means, today → with the reset (1× / table / chosen / bar):**
+
+| evidence | h = 1 | h = 2 | h = 4 |
+|---|---|---|---|
+| snare events (nRF52840) | 0.099 → 0.107 / 0.249 → 0.250 / **0.299 → 0.286** / 0.358 → 0.355 | 0.109 → 0.119 / 0.238 → 0.246 / 0.304 → 0.292 / 0.365 → 0.362 | 0.113 → 0.122 / 0.205 → 0.218 / 0.308 → 0.292 / 0.369 → 0.368 |
+| high-band events | 0.187 → 0.165 / 0.212 → 0.209 / 0.231 → 0.221 / 0.239 → 0.227 | 0.185 → 0.163 / 0.228 → 0.211 / 0.235 → 0.223 / 0.242 → 0.230 | 0.183 → 0.160 / 0.214 → 0.206 / 0.229 → 0.217 / 0.242 → 0.230 |
+| human snares (ceiling) | unchanged: 0.214 / 0.434 / 0.408 / 0.492 | unchanged: 0.231 / 0.419 / 0.413 / 0.510 | unchanged: 0.230 / 0.383 / 0.411 / 0.508 |
+| **kick events (T3 against the human kicks)** | 0.438 → 0.444 / 0.411 → 0.413 / **0.426 → 0.432** / 0.428 → 0.434 | 0.442 → 0.448 / 0.425 → 0.427 / 0.428 → 0.435 / 0.426 → 0.432 | 0.433 → 0.439 / 0.422 → 0.424 / 0.421 → 0.428 / 0.418 → 0.425 |
+
+**Per track, chosen, h = 1:**
+
+| track | snare events: today → reset | high-band: today / reset | human | kick: today → reset |
+|---|---|---|---|---|
+| afrobeat-feelgood-groove | 0.198 → 0.198 | 0.173 / 0.173 | 0.226 | 0.378 → 0.378 |
+| amapiano-vibez | 0.304 → 0.304 | 0.339 / 0.373 | 0.295 | 0.197 → **0.286** |
+| dnb-energetic-breakbeat | 0.051 → 0.051 | 0.093 / 0.093 | 0.082 | 0.066 → 0.066 |
+| dnb-liquid-jungle | 0.757 → 0.757 | 0.805 / 0.805 | 0.813 | 0.643 → 0.643 |
+| dubstep-edm-halftime | 0.024 → 0.024 | 0.012 / 0.012 | 0.024 | 0.007 → 0.007 |
+| edm-trap-electro | 0.134 → 0.134 | 0.204 / 0.204 | 0.247 | 0.207 → 0.207 |
+| reggaeton-fuego-lento | 0.191 → 0.191 | 0.121 / 0.121 | 0.337 | 0.258 → 0.258 |
+| techno-deep-ambience | 0.371 → 0.371 | 0.000 / 0.000 | 0.335 | 0.875 → 0.875 |
+| techno-dub-groove | 0.000 → **0.046** | 0.251 / 0.251 | 0.264 | 0.388 → 0.388 |
+| techno-machine-drum | 0.102 → 0.102 | 0.048 / 0.048 | 0.022 | 0.296 → 0.296 |
+| techno-minimal-01 | 0.547 → 0.547 | 0.165 / 0.145 | 0.862 | 0.448 → 0.448 |
+| techno-minimal-emotion | 0.645 → **0.403** | 0.447 / 0.370 | 0.510 | 0.544 → 0.544 |
+| trance-goa-mantra | 0.641 → 0.641 | 0.341 / 0.262 | 0.870 | 0.942 → 0.942 |
+| trance-infected-vibes | 0.300 → 0.300 | 0.096 / 0.261 | 0.715 | 0.443 → 0.443 |
+| trance-party | 0.215 → 0.215 | 0.375 / 0.197 | 0.525 | 0.703 → 0.703 |
+| **mean** | **0.299 → 0.286** | **0.231 / 0.221** | **0.408** | **0.426 → 0.432** |
+
+**Where it fired (new-slot resets, s):**
+- the snare events: techno-dub-groove 68.9; techno-minimal-emotion 56.7 and 100.3. Nowhere else;
+- the high-band events: 9 resets on 7 tracks (amapiano, techno-minimal-01 twice, techno-minimal-emotion twice, goa, trance-infected, trance-party);
+- the human snares: never;
+- the kick events: amapiano twice (163.8, 177.0). Nowhere else.
+
+**The bars (proposed, as before):**
+- **Snare: missed at every horizon.** Against the high-band events as on the chip: 0.231 → 0.286 at h = 1 (+0.054), up on 8 of 15, 7 down by more than 0.02 (amapiano, dnb-energetic, dnb-liquid, trap, techno-dub-groove, techno-minimal-emotion, trance-party). Against the high-band events through the same memory: 0.221 → 0.286, 5 down. Without the reset it was 6 down; the reset adds techno-minimal-emotion and doesn't remove techno-dub-groove.
+- **Kick: not hurt at any horizon.** 0.426 → 0.432 at h = 1, no track down; the one change is amapiano, +0.089 (chosen) and +0.086 (1×).
+
+**Why techno-dub-groove isn't fixed** (the diagnosis, run 47688651314): the reset fires at 68.9 s, 21 s into the backbeat (it starts at 47.6 s); the track's backbeat ends at about 92 s.
+- The design derived 16 cycles at a hit every other cycle. On the chip's cycles there are fewer: between 45 and 65 s the tracker gives 26 cycles on the lock in 20 s (a beat is 0.49 s), and the snare events hit 15 of them.
+- So the statistic needs about 26 learned cycles, not 16, and by the time it fires the tracker's cycles move to 2 and then 8 beats (70–90 s), where little is learned.
+- A14 (synthetic, the same shape on a steady tracker) passes because its cycles are regular: the gap is in the chip's cycles, not in the rule.
+
+**Why techno-minimal-emotion falls:** two resets on its snare events (56.7 s, 100.3 s). Each restarts the cycle choice at 1× and re-forms its candidates. On that track the chosen candidate was already predicting the snares (0.645), so each reset costs the 4.5 s+ the choice needs to win back. No section truth exists yet to say whether those times are section changes (§4.20).
+
+**What it decides (proposed):**
+- The reset stays a reference: it misses the snare bar, so **the snare memory still doesn't meet its pass bar, the R6 nRF cap stays at 4 KB, and nothing is ported** (owner's decision of 2026-12-06 applies only on a pass).
+- Kicks: harmless (+0.006), with one real gain on amapiano. Not a reason to port on its own.
+- The open loss on the snare memory is no longer techno-dub-groove alone: the five tracks where the high-band events (hats included) predict the snare slots better are unexplained (trap, dnb-energetic, amapiano, dnb-liquid, trance-party).
 
 ### The cycle choice (§4.24, §7 item 9): L5 on the reviews (2026-12-05)
 
