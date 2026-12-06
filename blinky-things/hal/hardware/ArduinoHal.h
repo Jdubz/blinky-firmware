@@ -84,13 +84,18 @@ public:
     // windows, and a span the tick-woken audio task times can lock to the tick's phase. Enabled on first use (and again
     // if anything turned it off); it wraps every 67 s, and costs are taken as uint32 differences of a few ms at most.
     uint32_t costTicks() const override {
-        if (!(DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk)) {
+        if ((DWT->CTRL & (DWT_CTRL_CYCCNTENA_Msk | DWT_CTRL_EXCEVTENA_Msk)) !=
+            (DWT_CTRL_CYCCNTENA_Msk | DWT_CTRL_EXCEVTENA_Msk)) {
             CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-            DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
+            DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk | DWT_CTRL_EXCEVTENA_Msk;
         }
         return DWT->CYCCNT;
     }
     uint32_t costTicksPerUs() const override { return SystemCoreClock / 1000000u; }
+    // EXCCNT: cycles of exception entry/exit overhead, 8 bits (enabled with the cycle counter above). Any interrupt
+    // that lands moves it by its entry and exit cycles (about 24), so a span whose reads differ was preempted.
+    uint32_t costExceptions() const override { return DWT->EXCCNT & 0xFFu; }
+    bool costExceptionsKnown() const override { return true; }
 #endif
 
     void delay(uint32_t ms) override {

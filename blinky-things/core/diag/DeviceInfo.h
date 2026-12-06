@@ -218,6 +218,20 @@ public:
                 out.print(a.getRsStageMaxUs(k));
             }
             out.print(']');
+            // The code's own time: the same over frames no interrupt landed in, and the share of frames one did (null
+            // where the chip has no exception counter: the ESP32-S3).
+            out.print(F(",\"rsCleanUs\":"));
+            out.print(a.getRsCleanUs());
+            out.print(F(",\"rsCleanMaxUs\":"));
+            out.print(a.getRsCleanMaxUs());
+            out.print(F(",\"rsStageCleanUs\":["));
+            for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
+                if (k) out.print(',');
+                out.print(a.getRsStageCleanUs(k));
+            }
+            out.print(F("],\"rsIntPct\":"));
+            if (a.rsExceptionsKnown()) out.print(a.getRsInterruptedPct());
+            else out.print(F("null"));
         }
 
         // Main-loop fps + frame-time range (#137). The publicly-readable
