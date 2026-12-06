@@ -10,6 +10,9 @@ dumps. The evidence streams:
           section 9 measured it (pattern_sequence_study / cycle_choice_study's snare_wraps)
   s3      the chip's snare events (p >= tau) from the ESP32-S3's configuration (--snare-full-dump, standalone)
   nrf     the same from the nRF52840's configuration (--snare-dump, RhythmSignals' instance on the host)
+  high    the snare evidence the chip had before stage D: RhythmSignals' high-band events (getHighFlux, the fitted
+          delta; plan 9 "The high band"), from the signals trace, decided at their own frame, placed at the kick events'
+          known lag (the same picker on another flux)
 
 The chip's events are causal: an event counts for a cycle only if it was decided (2 frames after its candidate) by the
 frame the cycle is scored at (causal_events). The memories are the references L3 shows equal the chip's code, run
@@ -60,7 +63,11 @@ DECISION_FRAMES = 2       # the snare score decides 2 frames after the candidate
 TOL = 0.05
 HORIZONS = C.HORIZONS
 FORMS = ("1x", "table", "chosen", "bar")
-EVIDENCE = ("human", "s3", "nrf")
+EVIDENCE = ("human", "high", "s3", "nrf")
+# The bar (proposed, as the plan's 4.24: the owner may change it): the chip's snare events against the evidence the chip
+# had before (high), on the form carried (chosen): the mean T3s up, and no track down by more than BAR_DROP.
+BAR_FORM = "chosen"
+BAR_DROP = 0.02
 
 Provider = Callable[[int], list]
 
@@ -208,6 +215,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     if len(snares) >= 8:
         out["T3s"]["human"] = t3s(run, constant(human), snares, starts, kchk.lag_s, beat_f)
     win = SA.window_mask(snares, ranges, WARMUP_S, end)
+    high = [int(f) for f in X.frame_numbers(run)[X.fw_event_rows(run, X.O_HIGHS)]]
+    if len(snares) >= 8:
+        out["T3s"]["high"] = t3s(run, provider_of([(f, f) for f in high]), snares, starts, kchk.lag_s, beat_f)
+    out["events"]["high"] = SA.prf(snares[win], np.asarray([f / FPS for f in high], float)[
+        SA.window_mask(np.asarray([f / FPS for f in high], float) - kchk.lag_s, ranges, WARMUP_S, end)] - kchk.lag_s)
     for tag, path in (("s3", snf), ("nrf", sn)):
         ev = chip_events(SX.read_dump(path))
         ev_t = np.asarray([n / FPS for n, _ in ev], float)
@@ -237,22 +249,40 @@ def mean_of(rows, get) -> float | None:
     return round(float(np.mean(v)), 3) if v else None
 
 
+def bar_check(rows: list[dict], h: int = 1, form: str = BAR_FORM, ev: str = "nrf") -> dict:
+    """The proposed bar per horizon: T3s of the chip's snare events (ev) against the high-band events on `form`, per
+    track (tracks where both are measured) and on the mean."""
+    pairs = []
+    for r in rows:
+        a, b = (r["T3s"].get("high") or {}).get(f"{form}_h{h}"), (r["T3s"].get(ev) or {}).get(f"{form}_h{h}")
+        if a is not None and b is not None:
+            pairs.append((r["track"], a, b))
+    if not pairs:
+        return {"n": 0, "met": False, "mean_high": None, "mean_snare": None, "mean_delta": 0.0, "up": 0, "down": 0,
+                "down_tracks": []}
+    mh, ms = float(np.mean([a for _, a, _ in pairs])), float(np.mean([b for _, _, b in pairs]))
+    down = [t for t, a, b in pairs if b < a - BAR_DROP]
+    return {"n": len(pairs), "mean_high": round(mh, 3), "mean_snare": round(ms, 3), "mean_delta": ms - mh,
+            "up": sum(b > a for _, a, b in pairs), "down": len(down), "down_tracks": down,
+            "met": ms > mh and not down}
+
+
 def report(rows: list[dict]) -> str:
     L = ["## Snares in the pattern: the chip's snare events as memory evidence (T3s, reported only)", "",
          f"{len(rows)} complete reviews. Evidence: human snares (the ceiling), the ESP32-S3's configuration (s3), the "
          "nRF52840's (nrf); events causal (decided by the cycle's scoring frame).", "",
          "### Snare events against the human snares (F at +-50 ms, reviewed window)", "",
-         "| track | snares | s3 P / R / F | nrf P / R / F |", "|---|---|---|---|"]
+         "| track | snares | high-band events P / R / F | s3 P / R / F | nrf P / R / F |", "|---|---|---|---|---|"]
     for r in rows:
         e = r["events"]
         L.append(f"| {r['track']} | {r['snares']} | " + " | ".join(
-            f"{f3(e[t]['p'])} / {f3(e[t]['r'])} / {f3(e[t]['f'])}" for t in ("s3", "nrf")) + " |")
+            f"{f3(e[t]['p'])} / {f3(e[t]['r'])} / {f3(e[t]['f'])}" for t in ("high", "s3", "nrf")) + " |")
     L.append("| **mean** | | " + " | ".join(
         f"{f3(mean_of(rows, lambda r: r['events'][t]['p']))} / {f3(mean_of(rows, lambda r: r['events'][t]['r']))} / "
-        f"**{f3(mean_of(rows, lambda r: r['events'][t]['f']))}**" for t in ("s3", "nrf")) + " |")
+        f"**{f3(mean_of(rows, lambda r: r['events'][t]['f']))}**" for t in ("high", "s3", "nrf")) + " |")
     for h in HORIZONS:
         L += ["", f"### T3s at h = {h}: 1x / table / chosen / bar (oracle)", "",
-              "| track | " + " | ".join(EVIDENCE) + " |", "|---|---|---|---|"]
+              "| track | " + " | ".join(EVIDENCE) + " |", "|---|" + "---|" * len(EVIDENCE)]
         for r in rows:
             cells = []
             for ev in EVIDENCE:
@@ -262,6 +292,13 @@ def report(rows: list[dict]) -> str:
         L.append("| **mean** | " + " | ".join(
             " / ".join(f"**{f3(mean_of(rows, lambda r: (r['T3s'].get(ev) or {}).get(f'{f}_h{h}')))}**" for f in FORMS)
             for ev in EVIDENCE) + " |")
+    L += ["", f"### The bar (proposed): the chip's snare events against the high-band events, {BAR_FORM}, mean up and no "
+          f"track down by more than {BAR_DROP}", ""]
+    for h in HORIZONS:
+        bc = bar_check(rows, h)
+        L.append(f"- h = {h}: mean {f3(bc['mean_high'])} -> {f3(bc['mean_snare'])} ({bc['mean_delta']:+.3f}); up on "
+                 f"{bc['up']} of {bc['n']}, down by more than {BAR_DROP} on {bc['down']} ({', '.join(bc['down_tracks']) or 'none'}): "
+                 f"**{'met' if bc['met'] else 'missed'}**")
     L += ["", "### Role verdict (D.1): events where the chosen memory predicted a snare (+-50 ms), reported only", "",
           "| track | s3 events / in share / precision in / out | nrf events / in share / precision in / out |",
           "|---|---|---|"]

@@ -55,6 +55,7 @@ def test_chip_evidence_goes_through_the_causal_provider():
     src = Path(M.__file__).read_text()
     assert "prov = provider_of(ev)" in src and "t3s(run, prov," in src and "choice_wraps(run, prov," in src
     assert "constant(human)" in src and src.count("constant(") == 2   # the definition and the human ceiling only
+    assert "provider_of([(f, f) for f in high])" in src               # the high-band events: decided at their frame
 
 
 _cache: dict = {}
@@ -100,3 +101,17 @@ def test_causality_is_exercised(tmp_path_factory):
         for c, dec in M.chip_events(dump):
             n += sum(c <= f < dec for f in calls)
     assert n > 0
+
+
+def _rows(pairs):
+    return [{"track": t, "T3s": {"high": {"chosen_h1": a}, "nrf": {"chosen_h1": b}}} for t, a, b in pairs]
+
+
+def test_bar_known_answers():
+    met = M.bar_check(_rows([("a", 0.1, 0.3), ("b", 0.2, 0.19), ("c", 0.5, 0.6)]))
+    assert met["met"] and met["up"] == 2 and met["down"] == 0 and abs(met["mean_delta"] - 0.0967) < 1e-3
+    drop = M.bar_check(_rows([("a", 0.1, 0.5), ("b", 0.4, 0.37)]))   # mean up, one track down by 0.03
+    assert not drop["met"] and drop["down_tracks"] == ["b"]
+    flat = M.bar_check(_rows([("a", 0.3, 0.3)]))                      # equal is not up
+    assert not flat["met"]
+    assert M.bar_check([])["n"] == 0
