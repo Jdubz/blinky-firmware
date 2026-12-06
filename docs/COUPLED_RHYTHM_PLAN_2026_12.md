@@ -492,6 +492,44 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - AUROC and per-track signs; and against `plpMeanReliability_`, which it must beat.
 - **Mutation:** the per-cycle freeze, and a variant without the ±1-bin tolerance, must each fail at least one test. Since 2026-12-04, off-lock cycles that skip the silence clock fail the off-lock silence test.
 
+#### The section reset on a new slot (designed 2026-12-06; offline, reported only)
+
+**The gap it closes** (§9, "techno-dub-groove's zero"): S3 resets only after 2 s + 30 s with no events. That assumes dense events, as kicks are. On the chip's snare events, sparse false positives in a snare-free intro (1–3 every 5 s) restart the silence clock, so the memory learns about 40 s of "no snare" with no forgetting, and the backbeat that follows can't lift any p to the 0.4 a prediction needs. S3's novelty (S4: repPred below its 8 s average by 0.3) never fires there either: the memory predicted nothing, so the backbeat's surprise equals the false positives'. What tells them apart is repetition **at a position**, which only a per-slot statistic sees.
+
+**The research, and why the other two families are not the design:**
+- **Forgetting (leaky counts; IDyOM's STM has none within a piece, Pearce 2005, 2018 [V]; exponential forgetting has a memory of about 1/(1 − λ) samples, Ljung 1999 [V]).** A half-life long enough not to cost the kicks (phase 0: no forgetting predicts best; the plan's floor T_half ≥ 32 s) holds about 1/(1 − λ) cycles of misses at equilibrium. A slot hit every other cycle then needs 2.3 half-lives to pass p 0.4 on the 1× (74 s at 32 s), and 0.74 (24 s) on a two-beat candidate: too slow for techno-dub-groove's 45 s of backbeat. A variable forgetting factor driven by prediction error (Fortescue, Kershenbaum & Ydstie 1981 [U]) needs a surprise that separates the backbeat from the false positives, and per cycle they are the same surprise.
+- **Silence relative to the stream's own rate** (Poisson surprise is measured against the train's own mean rate, Legéndy & Salcman 1985 [V]; it is defined for bursts, not silences). Relative to its own rate, the snare stream's intro is the normal state, never a silence. An absolute rate floor can't separate the false positives (0.2–0.6 per s) from real sparse snares (a half-time snare at 140 BPM is 0.58 per s).
+- **Novelty as a rise in a new slot** (Foote 2000's novelty marks section boundaries [V]; the plan's S4). The textbook detector for a step in a Bernoulli rate is Page's CUSUM (1954; the recursion read in secondary sources), optimal for a known step (asymptotically, Lorden 1971 [V]; exactly, Moustakides 1986, as restated by Moustakides, Polunchenko & Tartakovsky [V]). Its Bernoulli form weighs hits and misses by their log-likelihood ratios (Reynolds & Stoumbos 1999, as restated by Ross et al. 2012 [V]); rounding the weights to whole numbers is ours. Bayesian online changepoint detection (Adams & MacKay 2007 [V]) is the Bayesian alternative, with memory that grows with the run length unless pruned. **This is the design.**
+
+**Design** (`tests/tracker/repetition.py`, `Repetition(new_slot=True)`; off by default, so every existing use and the chip are unchanged):
+- **A slot** is a bin with its ±1 neighbours, the scoring's tolerance. The memory's probability of a hit there is π_b = 1 − Π(1 − p_j) over the three bins, p_j S3's Jeffreys posterior mean.
+- **Tested slots:** π_b < 1/4, compared exactly (cross-multiplied in the Q8 integers: 4 Π(β_j + ½) > 3 Π(α_j + β_j + 1), a uint64 product on the chip). Elsewhere the statistic is 0.
+- **The statistic,** per learned cycle (on the lock, not frozen), on the hits as S3 learns them (after the snap): g_b ← max(0, g_b + 7) if a hit lies within ±1 bin of b, else max(0, g_b − 4).
+  - 7 : 4 is the log-likelihood ratio of a slot hit every other cycle (1/2, the backbeat on S3's usual beat cycle) against the gate's 1/4: ln 2 : ln 1.5 = 1.71, rounded to whole numbers (within 3%), so a chip port is exact integer arithmetic.
+  - Under the null (a tested slot hit at its own rate π_b < 1/4) the drift is below 1/4 · 7 − 3/4 · 4 = −1.25 per cycle.
+- **The alarm:** g_b ≥ 29, the smallest threshold a one-bar fill on a beat cycle (4 consecutive hits, 28) can't reach. A slot hit every other cycle gets there on its 9th hit, 16 cycles after its first; a slot hit every cycle (a two-bar fill), on its 5th.
+- **On the alarm,** the counts reset, exactly as at S3's 30 s silence: the candidates of the cycle choice re-form, the pattern-sequence table resets, and the section restarts. The alarm cycle is learned into the fresh counts (the choice scores it as a new section's first cycle). A quarter (S3's novelty ×0.25) is not enough: it leaves about 25 cycles of the intro's misses per bin (L1 mutant).
+- **Frozen and off-lock cycles** leave g as it is; a remap or any reset zeroes it.
+- **With S3's own novelty:** where the memory predicted the old pattern (A4), the novelty quarters the counts first, the quarter lifts the new slot past the gate, and no new-slot reset follows. The new rule acts where the memory predicted nothing.
+- **Cost if ported:** one byte per bin (88 B) and per learned cycle three integer products per bin.
+
+**Test plan** (every layer before any measurement, R9):
+- **L1** (`test_section_reset.py`, 31 tests), expected values derived from the constants:
+  - the weights against the LLR; the exact gate (random Q8 counts, the Fraction path, the exact boundary π = 1/4 not tested);
+  - **sparse false positives (one every 3–4 cycles, random bins, 41.5 s), then a jittered backbeat:** today p never reaches 0.4 in 60 cycles (each bin's p derived from its counts); with the reset, one alarm at backbeat cycle 16 (7, 3, 10, 6, …), and the counts are then only the backbeat's; unjittered, the backbeat's bin holds p ≥ 1/2 on every cycle after it;
+  - the cycle choice's driver on the same stream: today no predictor predicts a backbeat hit in 50 cycles; with the reset the alarm comes at the same cycle and a bar candidate is chosen and predicts;
+  - false positives continuing through the backbeat: the alarm within 30 cycles; 20 minutes of the false positives alone: none;
+  - kicks: 10 minutes of four-on-the-floor with 20% drops and one-bin jitter, with and without random bass false positives: none; a one-bar fill every 8 bars: none (each fill slot peaks at 28); a two-bar fill: the alarm at its 5th cycle (the limit); a breakdown and the same pattern: none; a slot at 2/5: never tested;
+  - a section change the memory predicted (A4 on masks): with S3's novelty off, the alarm at the derived cycle 14; with it on, the novelty takes it and no new-slot reset follows;
+  - a 3.9 s gap inside the backbeat: g held over the frozen cycles; remap and reset zero it.
+- **Mutation (§3.3), must fail:** no ±1 dilation; a per-bin gate; misses not subtracted; threshold 28; detection without the reset; frozen cycles counted; a gate at 1/2; the statistic on the unsnapped hits; a quarter instead of a reset.
+- **L2** (`test_section_reset_harness.py`, the memories with the reset over the chip's own cycles and lock, on the chip's kick events, the nRF52840's snare events and the truth's snares): no new-slot reset on A1–A13; **A14** (new in `synth.py`: A1 with one snare per bar at a random step for 21 bars, then a backbeat; techno-dub-groove's shape) resets once on both snare streams at the derived cycle (the 17th beat cycle of the backbeat, its first hit on beat 2), never on the kicks; on A14's backbeat S3's 1× predicts with the reset (T3s ≥ 0.3) and never today (≤ 0.05), and the chosen cycle is no worse.
+- **L0 of the study** (`test_snare_memory_study.py`): the chip's kick events through the study's loops reproduce the chip's own 1× and chosen predictions (A1, A4); the provider is causal; the bars' known answers.
+- **L5** (`snare_memory_study.py`, tracker-study `snare_memory`): every form and horizon, per track and mean, for the human snares, the high-band events and the nRF52840's snare events, and for the chip's kick events against the human kicks; today against the reset.
+  - **The snare bar** (as before): the snare events with the reset against the high-band events, chosen, mean up and no track down by more than 0.02; read against the high-band events as on the chip and through the same memory.
+  - **The kick bar:** with the reset against today on the kick events, chosen: mean not down and no track down by more than 0.02.
+- **L3, L4, L6:** with a port only (the owner's decision, after L5).
+
 ### 4.8 S5: phase synchrony (new; Large & Jones 1999, B-Keeper)
 
 **Why:** phase is the largest loss (§9), and no current signal measures it.
