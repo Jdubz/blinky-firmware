@@ -5,7 +5,7 @@ import pytest
 
 import synth as S
 
-ALL = [f"A{i}" for i in range(1, 14)] + ["A12p", "A12h"]
+ALL = [f"A{i}" for i in range(1, 15)] + ["A12p", "A12h"]
 
 
 @pytest.mark.parametrize("name", ALL)
@@ -91,7 +91,7 @@ def onset_env(pcm, t, frame=0.0005):
 
 TRUTH_CASES = [("A1", "H", "hats"), ("A4", "S", "snares"), ("A4", "H", "hats"), ("A5", "S", "snares"),
                ("A6", "S", "snares"), ("A11", "S", "snares"), ("A11", "K", "kicks"), ("A13", "K", "kicks"),
-               ("A12h", "H", "hats")]
+               ("A12h", "H", "hats"), ("A14", "S", "snares"), ("A14", "K", "kicks")]
 
 
 @pytest.mark.parametrize("name,solo,cls", TRUTH_CASES, ids=[f"{n}-{c}" for n, _, c in TRUTH_CASES])

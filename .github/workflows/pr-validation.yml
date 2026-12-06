@@ -478,6 +478,9 @@ jobs:
     - name: Repetition tracker reference tests (coupled-rhythm plan S3)
       run: python -m pytest -q tests/tracker/test_repetition.py
 
+    - name: Section reset on a new slot, L1 known answers and mutants (plan 4.7, 2026-12-06)
+      run: python -m pytest -q tests/tracker/test_section_reset.py
+
     - name: Confidence-study scorer validation, the known detection lag, and D1/D2 L0 (coupled-rhythm plan 4.0-4.2)
       run: python -m pytest -q tests/tracker/test_confidence_study.py tests/tracker/test_harness_lag.py tests/tracker/test_diagnostics_study.py tests/tracker/test_t3_cycles.py
 
@@ -623,6 +626,11 @@ jobs:
 
     - name: Snare memory study L0 (plan 7 item 6; snare doc 9 D.7) - causal evidence, role matching, the loops
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_memory_study.py
+
+    # The section reset on a new slot (plan 4.7, 2026-12-06; offline): the memories with it over the chip's cycles on
+    # A1-A14 (no reset on A1-A13; A14's at its derived cycle) and a mutant.
+    - name: Section reset on a new slot, L2 on synthetic audio (plan 4.7)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_section_reset_harness.py
 
     - name: On-chip rhythm signals, mirror parity and no influence (plan phase 3, L3 + L4)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_signals_parity.py

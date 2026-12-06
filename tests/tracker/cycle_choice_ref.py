@@ -281,8 +281,9 @@ class Driver:
 
     MAX_BINS = 88
 
-    def __init__(self, kicks: np.ndarray):
+    def __init__(self, kicks: np.ndarray, new_slot: bool = False):
         self.kicks = np.asarray(kicks, float)
+        self.new_slot = new_slot    # S3 with the section reset on a new slot (repetition.Repetition)
         self.rep: REP.Repetition | None = None
         self.cc = CycleChoiceRef()
         self.log: list[dict] = []
@@ -305,7 +306,7 @@ class Driver:
             nb = REP.n_bins(period)
             if nb > self.MAX_BINS:
                 return self._state(ev)
-            self.rep = rep = REP.Repetition(nb, period, None)
+            self.rep = rep = REP.Repetition(nb, period, None, new_slot=self.new_slot)
             self._form()
             ev["formed"] = True
         elif abs(period / rep.cycle_s - 1.0) > 1e-3:
@@ -317,13 +318,15 @@ class Driver:
         hits = REP.cycle_hits(self.kicks, start, period, rep.nb)
         a, b = rep.alpha.copy(), rep.beta.copy()
         o = rep.step(hits)
-        ev.update(novelty=o["novelty"], reset=o["reset"], frozen=o["frozen"])
+        ev.update(novelty=o["novelty"], reset=o["reset"], frozen=o["frozen"], new_slot=o["new_slot"])
         if o["reset"]:
             self._form()
             ev["formed"] = True
         if o["frozen"]:
             self.cc.skip(rep.nb, self._bins(nxt - start))
             return self._state(ev)
+        if o["new_slot"]:
+            a, b = np.zeros_like(a), np.zeros_like(b)   # a new section from this cycle: nothing predicted it
         ev["scored"] = self.cc.cycle(hits, a, b, period * FPS, o["novelty"], self._bins(nxt - start))
         ev["hits"] = hits
         return self._state(ev)

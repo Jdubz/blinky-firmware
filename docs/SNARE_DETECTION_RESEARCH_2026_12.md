@@ -744,6 +744,7 @@ Study `snare_memory` (run 47600501220). The record is the coupled-rhythm plan's 
   - human ceiling 0.214 / 0.434 / 0.408 / 0.492.
 - **The proposed bar** (chosen: mean up, no track down by more than 0.02) **is missed.** The mean is +0.067, and 9 of 15 tracks are up, but 6 fall by more than 0.02. techno-dub-groove's 0.251 → 0 is S3's silence gate meeting sparse false positives in a snare-free intro. The memory learns 40 s of "no snare" and can't learn the later backbeat without forgetting. It is not a bug (plan §9).
 - **The role verdict (D.1):** in-pattern events are more often real snares than out-of-pattern ones on 11 of 13 tracks.
+- **A section reset that doesn't depend on silence** (plan §4.7, 2026-12-06; offline, #329): Page's CUSUM per slot, resetting the memory when a quiet slot starts to repeat. It passes every test layer but misses the bar too: 0.286 chosen, 7 tracks down. It fires on techno-dub-groove 21 s into the backbeat (0 → 0.046), and costs techno-minimal-emotion 0.24. The kick memory isn't hurt (+0.006). The port waits (plan §9).
 
 ### D.10 As built, and what the tests and the trim study found (2026-12-05)
 
