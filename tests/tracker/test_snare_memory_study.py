@@ -54,7 +54,9 @@ def test_in_pattern_known_answers():
 def test_chip_evidence_goes_through_the_causal_provider():
     src = Path(M.__file__).read_text()
     assert "prov = provider_of(ev)" in src and "t3s(run, prov," in src and "choice_wraps(run, prov," in src
-    assert "constant(human)" in src and src.count("constant(") == 2   # the definition and the human ceiling only
+    import ast
+    calls = [c for c in ast.walk(ast.parse(src)) if isinstance(c, ast.Call) and getattr(c.func, "id", None) == "constant"]
+    assert calls and all(isinstance(c.args[0], ast.Name) and c.args[0].id == "human" for c in calls)   # human only
     assert "provider_of([(f, f) for f in high])" in src               # the high-band events: decided at their frame
 
 
