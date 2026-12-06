@@ -2805,9 +2805,9 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 - h = 1, 1× / table / chosen / bar: 0.438 / 0.408 / 0.407 / 0.521; 0.411 / 0.400 / 0.400 / 0.564; **0.426 / 0.413 / 0.409 / 0.548**; 0.428 / 0.389 / 0.384 / 0.542. The fold's own T3 is 0.489.
 - h = 2: 0.442 / 0.406 / 0.405 / 0.520; 0.425 / 0.398 / 0.402 / 0.551; 0.428 / 0.412 / 0.407 / 0.547; 0.426 / 0.390 / 0.385 / 0.536.
 - h = 4: 0.433 / 0.400 / 0.399 / 0.510; 0.422 / 0.395 / 0.395 / 0.533; 0.421 / 0.406 / 0.399 / 0.538; 0.418 / 0.389 / 0.382 / 0.534.
-- **The rule costs T3 on every form and horizon.** Its gate comes into force on the pumping tracks (73–87% of the time on trap, reggaeton, techno-deep, trance-party) and there it drops kicks that didn't dip: recall 0.862 → 0.744 on the mean, 1.0 → 0.78 on techno-deep. Precision moves little (0.585 → 0.601), because the rule drops a non-dipping event whatever it is.
-- **The worst loss is techno-dub-groove** (chosen 0.388 → 0.203; 1× 0.458 → 0.151): it doesn't pump by the K median (0.73 dB) but the gate is in force half the time, and it drops 40% of its kicks.
-- Waiting for each dip (the decided stream) doesn't help: at h = 2 it scores below the causal stream on the mean.
+- **The rule costs T3 on every form and horizon.** Its gate comes into force on the pumping tracks (80–87% of the time on trap, reggaeton, techno-deep and trance-party) and there it drops kicks that didn't dip: recall 0.862 → 0.744 on the mean, 1.0 → 0.78 on techno-deep. Precision moves little (0.585 → 0.601), because the rule drops a non-dipping event whatever it is.
+- **The worst loss is techno-dub-groove** (chosen 0.388 → 0.203; 1× 0.458 → 0.151): it doesn't pump by the K median (0.73 dB) but the gate is in force half the time, and its kick-event recall falls from 0.80 to 0.60.
+- Waiting for each dip (the decided stream) doesn't help: at h = 2 it is within 0.005 of the causal stream on every form's mean.
 
 **The rule (§4.19 L5, as written): build on the chip, no.**
 - AUROC above 0.5 on 10 of 10 pumping tracks: **met**.
