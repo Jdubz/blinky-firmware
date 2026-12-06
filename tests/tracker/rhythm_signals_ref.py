@@ -224,6 +224,9 @@ class RhythmSignals:
         self.agree, self.agree_lock = NAN, NAN
         self.alpha = [0] * MAX_BINS
         self.beta = [0] * MAX_BINS
+        self.gate_c, self.gate_n = [0] * MAX_BINS, [0] * MAX_BINS   # the kick gate's slot counts (plan 4.25)
+        self.rejected: set[int] = set()   # kick events the kick evidence rejected (reject(), from the trace)
+        self.gate_on = True
         self.nb, self.cycle, self.s3_active = 0, F(0), False
         self.quiet, self.frozen, self.ema, self.below = F(0), F(0), NAN, 0
         self.rep_pred, self.rep_n = NAN, NAN
@@ -256,6 +259,10 @@ class RhythmSignals:
                 self.trust = self.trust_target
             else:
                 self.trust = F(self.trust + TRUST_RISE * F(self.trust_target - self.trust))
+
+    def reject(self, event_frame):
+        """The kick evidence rejected this kick event (its decision, from the trace: KickEvidence is its own L3)."""
+        self.rejected.add(int(event_frame))
 
     def on_decision(self, frame, g, lags, strs):
         evidence = self.have_kick and ((frame - self.last_kick) & 0xFFFFFFFF) <= EVIDENCE_FRAMES
@@ -349,6 +356,7 @@ class RhythmSignals:
 
     def _s3_reset(self):
         self.alpha, self.beta = [0] * MAX_BINS, [0] * MAX_BINS
+        self.gate_c, self.gate_n = [0] * MAX_BINS, [0] * MAX_BINS
         self.ema, self.below = NAN, 0
 
     def _s3_remap(self, period):
@@ -367,9 +375,12 @@ class RhythmSignals:
             if self.nb * k > MAX_BINS:
                 return False
             a, b = self.alpha[:self.nb], self.beta[:self.nb]
+            c, n = self.gate_c[:self.nb], self.gate_n[:self.nb]
             for i in range(self.nb * k - 1, -1, -1):
                 self.alpha[i] = a[i % self.nb] // k
                 self.beta[i] = b[i % self.nb] // k
+                self.gate_c[i] = c[i % self.nb] // k
+                self.gate_n[i] = n[i % self.nb] // k
             self.nb *= k
         else:
             k = int(1.0 / m + 0.5)
@@ -379,9 +390,12 @@ class RhythmSignals:
             for i in range(nn):
                 a = sum(self.alpha[i + j * nn] for j in range(k))
                 b = sum(self.beta[i + j * nn] for j in range(k))
+                c = sum(self.gate_c[i + j * nn] for j in range(k))
+                n = sum(self.gate_n[i + j * nn] for j in range(k))
                 while a + b > COUNT_CEIL_Q8:
-                    a, b = a // 2, b // 2
+                    a, b, c, n = a // 2, b // 2, c // 2, n // 2
                 self.alpha[i], self.beta[i] = a, b
+                self.gate_c[i], self.gate_n[i] = c, n
             self.nb = nn
         self.cycle = F(period)
         return True
@@ -433,6 +447,7 @@ class RhythmSignals:
                 self._s3_reset()
         nb = self.nb
         hits = [False] * nb
+        conf = [False] * nb
         any_hit = False
         for e in self.kicks.items:
             rel = self._kick_rel(e, start_frame, back)
@@ -443,6 +458,7 @@ class RhythmSignals:
             b = int(math.floor(v + 0.5)) if v >= 0 else -int(math.floor(-v + 0.5))
             b = min(max(b, 0), nb - 1)
             hits[b] = True
+            conf[b] = conf[b] or e not in self.rejected
             any_hit = True
         rn = F(0)
         for i in range(nb):
@@ -479,11 +495,14 @@ class RhythmSignals:
                     for i in range(nb):
                         self.alpha[i] //= 4
                         self.beta[i] //= 4
+                        self.gate_c[i] //= 4
+                        self.gate_n[i] //= 4
                 if self.recent_reps < NOVELTY_CYCLES:
                     self.recent_reps += 1
                 self.recent = [self.rep_pred, self.recent[0]]
                 self.recent_max = max(self.recent[0], self.recent[1]) if self.recent_reps >= 2 else self.recent[0]
         learn = list(hits)
+        conf_l = list(conf)
         for i in range(nb):
             if not hits[i]:
                 continue
@@ -493,14 +512,27 @@ class RhythmSignals:
                     best, pb = j, self._p(j)
             if best != i:
                 learn[i], learn[best] = False, True
+                conf_l[i], conf_l[best] = False, conf[i]
+        # the kick gate (plan 4.25): a learned bin keeps its event as a hit where its slot confirms at least half the
+        # busiest slots' rate, from the counts before this cycle (written from the plan, independently of the C++)
+        cs, ns = self.gate_c[:nb], self.gate_n[:nb]
+        nmax = max(ns)
+        C = sum(c for c, n in zip(cs, ns) if 2 * n >= nmax)
+        N = sum(n for n in ns if 2 * n >= nmax)
+        keep = [not self.gate_on or 2 * (2 * c + 1) * (N + 1) >= (n + 1) * (2 * C + 1) for c, n in zip(cs, ns)]
         for i in range(nb):
-            if learn[i]:
+            if learn[i] and keep[i]:
                 self.alpha[i] += 256
             else:
                 self.beta[i] += 256
+            if learn[i]:
+                self.gate_n[i] += 1
+                self.gate_c[i] += 1 if conf_l[i] else 0
             if self.alpha[i] + self.beta[i] > COUNT_CEIL_Q8:
                 self.alpha[i] //= 2
                 self.beta[i] //= 2
+                self.gate_c[i] //= 2
+                self.gate_n[i] //= 2
 
     def outputs(self) -> tuple:
         return (self.L, int(self.locked), self.support, self.agree, self.agree_lock, self.rep_pred, self.rep_n,
@@ -521,12 +553,16 @@ def parse_trace(path):
     return out
 
 
-def replay(trace) -> list[tuple]:
-    """The mirror's outputs after each traced call."""
+def replay(trace, decisions=None) -> list[tuple]:
+    """The mirror's outputs after each traced call. decisions: the chip's kick-evidence decisions ((trace index, event
+    frame, kick), rhythm_xref.kick_decisions), applied after the call they were made in (the kick gate); None: none."""
     rs, res = RhythmSignals(), []
-    for kind, ins, _ in trace:
+    dec = {i: (f, k) for i, f, k in (decisions or [])}
+    for idx, (kind, ins, _) in enumerate(trace):
         if kind == "F":
             rs.on_frame(int(ins[0]), ins[1], ins[2], ins[3])
+            if idx in dec and not dec[idx][1]:
+                rs.reject(dec[idx][0])
         elif kind == "D":
             rs.on_decision(int(ins[0]), ins[1], [int(x) for x in ins[2:5]], ins[5:8])
         elif kind == "C":

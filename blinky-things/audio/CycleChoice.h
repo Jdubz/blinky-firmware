@@ -108,9 +108,10 @@ public:
 
     // A cycle S3 learns (nb bins, its hits; S3's counts a1/b1 before this cycle's novelty and learning; periodF = the
     // cycle's length in frames; novel = S3's novelty event fired on this cycle; toNext = the bins from its start to the
-    // next cycle's start): score, choose, learn, advance.
+    // next cycle's start; keep = which hits are learned as hits, the kick gate's verdict per raw hit (plan 4.25; nullptr:
+    // every hit): score, choose, learn, advance. Scoring reads every hit.
     void cycle(const bool* hits, int nb, const uint16_t* a1, const uint16_t* b1, float periodF, bool novel,
-               int toNext) {
+               int toNext, const bool* keep = nullptr) {
         if (!formed_ || nb <= 0 || nb > MAX_SEG) return;
         dormancy(nb);
         // (1) score every predictor's prediction of this cycle, from the counts before it
@@ -131,7 +132,7 @@ public:
         if (novel) novelty();
         // (4) learn, (5) advance
         for (int c = 0; c < NC; c++)
-            if (cand_[c].on && awake(c, nb)) learn(c, hits, nb);
+            if (cand_[c].on && awake(c, nb)) learn(c, hits, nb, keep);
         advance(toNext);
     }
 
@@ -266,13 +267,14 @@ private:
 
     // Learn one cycle's hits at the pointer, with S3's snap inside the segment (a hit moves one bin, within the
     // cycle's bins only, to a neighbour that isn't hit, expects a hit, p > 0.5, and expects it more), then the counts
-    // and S3's ceiling.
-    void learn(int c, const bool* hits, int nb) {
+    // and S3's ceiling. A hit the kick gate drops (keep[i] false) still takes part in the snap and is learned as a miss
+    // where it lands.
+    void learn(int c, const bool* hits, int nb, const bool* keep) {
         const int n = cand_[c].n, ptr = cand_[c].ptr;
         uint16_t* a = alpha_ + cand_[c].off;
         uint16_t* b = beta_ + cand_[c].off;
-        bool lb[MAX_SEG];
-        for (int i = 0; i < nb; i++) lb[i] = hits[i];
+        bool lb[MAX_SEG], kb[MAX_SEG];
+        for (int i = 0; i < nb; i++) { lb[i] = hits[i]; kb[i] = hits[i] && (!keep || keep[i]); }
         for (int i = 0; i < nb; i++) {
             if (!hits[i]) continue;
             int best = i;
@@ -285,11 +287,11 @@ private:
                 // p_q > 0.5 <=> 2 (a + 128) > a + b + 256; and p_q > p_best
                 if (2 * pnum(a[jq]) > pden(a[jq], b[jq]) && pGt(a[jq], b[jq], a[jb], b[jb])) { best = q; jb = jq; }
             }
-            if (best != i) { lb[i] = false; lb[best] = true; }
+            if (best != i) { lb[i] = false; lb[best] = true; kb[best] = !keep || keep[i]; kb[i] = false; }
         }
         for (int i = 0; i < nb; i++) {
             const int j = (ptr + i) % n;
-            if (lb[i]) a[j] += 256; else b[j] += 256;
+            if (lb[i] && kb[i]) a[j] += 256; else b[j] += 256;
             if ((uint32_t)a[j] + b[j] > CEIL_Q8) { a[j] /= 2; b[j] /= 2; }
         }
     }

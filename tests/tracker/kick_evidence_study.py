@@ -244,20 +244,20 @@ def event_table(events: list[int], dec: dict, kicks: np.ndarray, lag: float, t_m
 # --- the what-if -----------------------------------------------------------------------------------------------------
 
 
-def table_wraps(run: X.Run, frames: list[int]) -> list[PS.Wrap]:
+def table_wraps(run: X.Run, frames: list[int], gate: bool = False) -> list[PS.Wrap]:
     """The pattern-sequence table's reference (with S3's) driven by `frames` at the chip's own cycles and lock
     (rhythm_xref.cycle_lock, the lock S3 follows); after every cycle call, what it would predict for the coming
-    cycle."""
-    rp = PX.Replay()
+    cycle. gate: S3 through the kick gate on the chip's decisions (plan 4.25)."""
+    rp = PX.Replay(decisions=run.decisions if gate else None)
     prev, out = None, []
     first_lock = X.first_lock_tracker()
-    for kind, ins, o in run.trace:
+    for i, (kind, ins, o) in enumerate(run.trace):
         fl = first_lock(kind, ins, o)
         if kind != "C":
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], frames)
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], frames, at=i)
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.rep is None or abs(period / (rp.rep.cycle_s * FPS) - 1.0) > PS.PERIOD_TOL:
             continue
@@ -268,10 +268,10 @@ def table_wraps(run: X.Run, frames: list[int]) -> list[PS.Wrap]:
 
 
 def stream_t3(run: X.Run, frames: list[int], beat_f: float, kicks: np.ndarray, starts: list[float],
-              lag: float) -> dict:
-    """T3 (per window) for every predictor and horizon, driven by one event stream."""
-    cc = CS.snare_wraps(run, frames, beat_f)      # the reference at the chip's cycles and lock, any event stream
-    tb = table_wraps(run, frames)
+              lag: float, gate: bool = False) -> dict:
+    """T3 (per window) for every predictor and horizon, driven by one event stream (gate: through the kick gate)."""
+    cc = CS.snare_wraps(run, frames, beat_f, gate)   # the reference at the chip's cycles and lock, any event stream
+    tb = table_wraps(run, frames, gate)
     out = {}
     t = CS.t3_table(cc, kicks, starts, lag, CC_PREDICTORS) if cc else {}
     out.update({(p, h): v for (p, h), v in t.items()})
@@ -296,6 +296,36 @@ def chip_t3(run: X.Run, ccd: Path, psd: Path, beat_f: float, kicks: np.ndarray, 
 def mean(v) -> float | None:
     a = np.asarray(v, float)
     return round(float(np.nanmean(a)), 3) if np.isfinite(a).any() else None
+
+
+def onchip(t3: dict) -> dict:
+    """The kick gate on the chip's path (plan 4.25, owner 2026-12-06): the gated memory (stream "chip", which must
+    reproduce the chip's own predictions) against the same memory without the gate (stream "all", today's before the
+    gate), per predictor and horizon, on the windows both cover: {key: (all, chip)}."""
+    out = {}
+    for (p, h), v in t3["chip"].items():
+        if p not in ("1x", "chosen") or (p, h) not in t3["all"]:
+            continue
+        a, c = np.asarray(t3["all"][(p, h)], float), np.asarray(v, float)
+        both = np.isfinite(a) & np.isfinite(c)
+        out[f"{p}_h{h}"] = (mean(a[both]), mean(c[both])) if both.any() else (None, None)
+    return out
+
+
+def onchip_bar(rows: list[dict], predictor: str = "chosen", h: int = 1) -> dict:
+    """The plan's bar on the chip's path: the gated memory against the ungated one, mean up and no track down by more
+    than BAR_DROP."""
+    diffs = {}
+    for r in rows:
+        a, c = (r.get("onchip") or {}).get(f"{predictor}_h{h}", (None, None))
+        if a is not None and c is not None:
+            diffs[r["track"]] = round(c - a, 3)
+    down = {k: v for k, v in diffs.items() if v < -BAR_DROP}
+    m = round(float(np.mean(list(diffs.values()))), 3) if diffs else None
+    means = (mean([r["onchip"][f"{predictor}_h{h}"][0] for r in rows if r["track"] in diffs]),
+             mean([r["onchip"][f"{predictor}_h{h}"][1] for r in rows if r["track"] in diffs]))
+    return {"mean_diff": m, "means_all_chip": means, "per_track": diffs, "down_more_than_bar": down,
+            "met": bool(diffs) and m is not None and m > 0 and not down}
 
 
 def reproduces(chip: dict, stream_all: dict) -> bool:
@@ -343,6 +373,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     starts = PS.window_starts(end - lag)
     streams = streams_for(events, dec, labels.kicks, lag)
     t3 = {s: stream_t3(run, fr, beat_f, kicks, starts, lag) for s, fr in streams.items()}
+    # the chip's own memory since 2026-12-06: every kick event through the kick gate (plan 4.25)
+    t3["chip"] = stream_t3(run, events, beat_f, kicks, starts, lag, gate=True)
     chip = chip_t3(run, ccd, psd, beat_f, kicks, starts, lag)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     snare_frames = [int(round((s + lag) * FPS)) for s in labels.snares]
@@ -362,8 +394,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "streams": {s: len(fr) for s, fr in streams.items()},
         "T3": {s: {f"{p}_h{h}": mean(v) for (p, h), v in t.items()} for s, t in t3.items()},
         "T3_chip": {f"{p}_h{h}": mean(v) for (p, h), v in chip.items()},
-        "reproduces_chip": reproduces(chip, t3["all"]), "chosen_gap": gap(chip, t3["all"], "chosen"),
-        "table_gap": gap(chip, t3["all"], "table"),
+        "reproduces_chip": reproduces(chip, t3["chip"]), "chosen_gap": gap(chip, t3["chip"], "chosen"),
+        "table_gap": gap(chip, t3["chip"], "table"), "onchip": onchip(t3),
         "T3s": {f"{p}_h{h}": mean(v) for (p, h), v in t3s.items()},
     }
 
@@ -411,6 +443,7 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
     k = kicks[kicks >= WARMUP_S]
     streams = streams_for(events, dec, truth.kicks, lag)
     t3 = {s: stream_t3(run, fr, truth.beat_s * FPS, k, starts, lag) for s, fr in streams.items()}
+    t3["chip"] = stream_t3(run, events, truth.beat_s * FPS, k, starts, lag, gate=True)
     chip = chip_t3(run, ccd, psd, truth.beat_s * FPS, k, starts, lag)
     tc = human_classes(events, truth.kicks, lag)
     wi = choice_whatif(run, events, dec, truth.beat_s * FPS, k, starts, lag, tc)
@@ -422,7 +455,7 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
             "weights_K_bass": {n: [mean_weight(wi["weights"][n], tc[0]), mean_weight(wi["weights"][n], lone)]
                                for n in WEIGHTED},
             "_whatif": wi, "_classes": (tc[0], lone), "_run": run, "_lag": lag, "_events": events, "_dec": dec,
-            "reproduces_chip": reproduces(chip, t3["all"]), "chosen_gap": gap(chip, t3["all"], "chosen"),
+            "reproduces_chip": reproduces(chip, t3["chip"]), "chosen_gap": gap(chip, t3["chip"], "chosen"),
             "table_gap": gap(chip, t3["all"], "table")}
 
 
@@ -485,6 +518,18 @@ def report(rows: list[dict]) -> str:
             b = bar_check(rows, p, h)
             L.append(f"BAR ({p}, h = {h}): confirmed - all mean {b['mean_diff']}; down by more than {BAR_DROP}: "
                      f"{b['down_more_than_bar'] or 'none'}; met: {b['met']}")
+    for p in ("chosen", "1x"):
+        for h in HORIZONS:
+            ob = onchip_bar(rows, p, h)
+            L.append(f"ON-CHIP KICK GATE ({p}, h = {h}): gated - ungated mean {ob['mean_diff']} (means ungated / gated "
+                     f"{ob['means_all_chip']}); down by more than {BAR_DROP}: {ob['down_more_than_bar'] or 'none'}; "
+                     f"met: {ob['met']}")
+    L.append("ON-CHIP per track (chosen h = 1, ungated / gated): " + "; ".join(
+        f"{r['track']} {f3((r.get('onchip') or {}).get('chosen_h1', (None, None))[0])} / "
+        f"{f3((r.get('onchip') or {}).get('chosen_h1', (None, None))[1])}" for r in rows))
+    L.append("ON-CHIP per track (1x h = 1, ungated / gated): " + "; ".join(
+        f"{r['track']} {f3((r.get('onchip') or {}).get('1x_h1', (None, None))[0])} / "
+        f"{f3((r.get('onchip') or {}).get('1x_h1', (None, None))[1])}" for r in rows))
     L.append(f"reproduces the chip's 1x on {sum(r['reproduces_chip'] for r in rows)} of {len(rows)} tracks; largest "
              f"window gap, chosen {max((r['chosen_gap'] or 0) for r in rows) if rows else None}, "
              f"table {max((r['table_gap'] or 0) for r in rows) if rows else None}")
@@ -653,6 +698,8 @@ def main() -> int:
                                                       for st in CHOICE_STREAMS for p in CHOICE_PREDICTORS
                                                       for h in HORIZONS},
                                       "baselines": baselines(rows), "logistic_fits": fits,
+                                      "onchip_bars": {f"{p}_h{h}": onchip_bar(rows, p, h)
+                                                      for p in ("chosen", "1x") for h in HORIZONS},
                                       "bias": {p: bias_check(rows, p) for p in CHOICE_PREDICTORS}},
                                      indent=1, default=str))
     return 0

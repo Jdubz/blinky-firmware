@@ -236,10 +236,10 @@ class WCandidate(R.Candidate):
         super().__init__(mult, n)
         self.owner = owner
 
-    def learn(self, hits: np.ndarray) -> None:
+    def learn(self, hits: np.ndarray, keep: np.ndarray | None = None) -> None:
         w = self.owner.w_next
         if w is None:
-            return super().learn(hits)
+            return super().learn(hits, keep)
         idx = self.seg(self.ptr, len(hits))
         _, dest = segment_snap_dest(np.asarray(hits, bool), R.prob(self.a, self.b)[idx])
         add_a = np.zeros(len(hits))

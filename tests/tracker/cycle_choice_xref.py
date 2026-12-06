@@ -129,8 +129,8 @@ class Q8Repetition(REP.Repetition):
     once after an update equals the chip's flooring at each division within it. RhythmSignals' remap to a shorter
     cycle also halves a summed bin while it is over the ceiling (Repetition doesn't); that is added here."""
 
-    def step(self, hits):
-        o = super().step(hits)
+    def step(self, hits, conf=None):
+        o = super().step(hits, conf)
         self.alpha, self.beta = R.q8(self.alpha), R.q8(self.beta)
         return o
 
@@ -144,6 +144,7 @@ class Q8Repetition(REP.Repetition):
                 if not over.any():
                     break
                 a, b = np.where(over, R.q8(a * 0.5), a), np.where(over, R.q8(b * 0.5), b)
+                self.c, self.n = np.where(over, self.c // 2, self.c), np.where(over, self.n // 2, self.n)   # the gate's
         self.alpha, self.beta = a, b
         return how
 
@@ -152,10 +153,14 @@ class Replay:
     """S3 (Repetition) and the cycle choice (CycleChoiceRef) over the firmware's cycles, as RhythmSignals::scoreCycle
     orders them. rep None = S3 inactive."""
 
-    def __init__(self, new_slot: bool = False):
+    def __init__(self, new_slot: bool = False, decisions: list | None = None):
         self.rep: REP.Repetition | None = None
         self.cc = R.CycleChoiceRef()
         self.new_slot = new_slot    # S3 with the section reset on a new slot (repetition.Repetition; offline only)
+        # The kick gate (plan 4.25): the chip's kick-evidence decisions (rhythm_xref.kick_decisions of its trace); each
+        # cycle() then names its C call's trace index (`at`), and an event is confirmed unless rejected by then. None:
+        # every event confirmed (the gate keeps every bin: today's S3 before the gate, and any non-kick stream).
+        self.rej = X.Rejections(decisions) if decisions is not None else None
         self.quiet = (0.0, 0.0)
         self.cycle_f = 0.0          # S3's cycle_ (frames, float32 as on the chip): set where the chip sets it
         self.log: list[dict] = []
@@ -172,9 +177,15 @@ class Replay:
         self._form()
 
     def cycle(self, start_f: float, period_f: float, lock: float, kicks: list[int], cyc: tuple = None,
-              nxt: tuple = None) -> None:
+              nxt: tuple = None, at: int | None = None) -> None:
         """One ended cycle: start (frames), period, the lock at its start, the kick event frames; cyc = (its start
-        frame, back) and nxt = (the next cycle's call frame, back), for the pointer step."""
+        frame, back) and nxt = (the next cycle's call frame, back), for the pointer step; at = the C call's trace index
+        (the kick gate, when decisions were given)."""
+        rejected = None
+        if self.rej is not None:
+            if at is None:
+                raise ValueError("the kick gate needs the C call's trace index (at)")
+            rejected = self.rej.upto(at)
         if cyc is None:
             cyc = (int(round(start_f)), float(round(start_f) - start_f))
         if nxt is None:
@@ -221,8 +232,13 @@ class Replay:
         in_cycle = [k for k in kicks if start_f - half <= k < start_f + period_f - half]
         hits = REP.cycle_hits(np.asarray(in_cycle, float) / FPS, start_f / FPS, period_s, rep.nb)
         a, b = rep.alpha.copy(), rep.beta.copy()
-        o = rep.step(hits)
-        ev.update(novelty=o["novelty"], frozen=o["frozen"], hits=hits, new_slot=o["new_slot"])
+        if rejected is None:
+            o = rep.step(hits)
+        else:
+            conf = REP.cycle_conf(np.asarray(in_cycle, float) / FPS, [k not in rejected for k in in_cycle],
+                                  start_f / FPS, period_s, rep.nb)
+            o = rep.step(hits, conf)
+        ev.update(novelty=o["novelty"], frozen=o["frozen"], hits=hits, new_slot=o["new_slot"], keep=o.get("keep"))
         if o["reset"]:
             self._form()
             ev["formed"] = True
@@ -231,7 +247,7 @@ class Replay:
             return
         if o["new_slot"]:
             a, b = np.zeros_like(a), np.zeros_like(b)   # a new section from this cycle: nothing predicted it
-        ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"], self._step(cyc, nxt))
+        ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"], self._step(cyc, nxt), o.get("keep"))
         ev["close"] = self.cc.close
 
 
@@ -290,7 +306,7 @@ def compare_state(d: Dump, rp: Replay) -> list:
 def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
     fields = cc_fields(sig)
     dumps = read_dump(dump_path)
-    rp = Replay()
+    rp = Replay(decisions=run.decisions)
     kicks: list[int] = []
     pk = 0
     prev = None
@@ -310,7 +326,7 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             out["cycles"] += 1
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back))
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back), at=i)
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         d = dumps[ci]
         ci += 1

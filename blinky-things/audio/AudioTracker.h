@@ -194,6 +194,7 @@ public:
     void setPatternSequenceForTest(bool on) { rhythmSignals_.setPatternSequence(on); }
     void setCycleChoiceForTest(bool on) { rhythmSignals_.setCycleChoice(on); }
     void setKickEvidenceForTest(bool on) { rhythmSignals_.setKickEvidence(on); }
+    void setKickGateForTest(bool on) { rhythmSignals_.setKickGate(on); }
     void setSnareForTest(bool on) { rhythmSignals_.setSnare(on); }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
