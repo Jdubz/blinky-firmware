@@ -29,9 +29,14 @@ class Variant:
     filt: np.ndarray | None     # the filter dump (structured), None with the hook off
 
 
-def run_variant(exe: str, pcm: Path, d: Path, mode: int, tau_file: Path | None, extra=(), fps: float = 60.0) -> Variant:
-    """One harness run with every dump rhythm_xref reads (frame dump exact); with tau_file, the hook on at `mode`."""
+def run_variant(exe: str, pcm: Path, d: Path, mode: int, tau_file: Path | None, extra=(), fps: float = 60.0,
+                snare: bool = False) -> Variant:
+    """One harness run with every dump rhythm_xref reads (frame dump exact); with tau_file, the hook on at `mode`;
+    snare: also the nRF52840 configuration's snare dump (d/snare.csv, the chip's snare events for T3s)."""
+    d.mkdir(parents=True, exist_ok=True)
     args = ["--frame-features-exact=1", *extra]
+    if snare:
+        args.append(f"--snare-dump={d / 'snare.csv'}")
     fd = None
     if tau_file is not None:
         fd = d / "filter.csv"
@@ -49,16 +54,17 @@ def tatum_of(run: X.Run) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(fr["sframe"], int), T.tatum_series(np.asarray(fr["highflux"], np.float32))
 
 
-def whatif(exe: str, pcm: Path, d: Path, modes=("H1", "H2", "both"), extra=(), fps: float = 60.0) -> dict:
+def whatif(exe: str, pcm: Path, d: Path, modes=("H1", "H2", "both"), extra=(), fps: float = 60.0,
+           snare: bool = False) -> dict:
     """The hook off, tau, and each filter: {"off": Variant, "sframe", "tau", "tau_file", mode name: Variant}."""
     d.mkdir(parents=True, exist_ok=True)
-    out = {"off": run_variant(exe, pcm, d / "off", 0, None, extra, fps)}
+    out = {"off": run_variant(exe, pcm, d / "off", 0, None, extra, fps, snare)}
     sf, tau = tatum_of(out["off"].run)
     tf = d / "tau.txt"
     T.write_tatum_file(tf, sf, tau)
     out.update(sframe=sf, tau=tau, tau_file=tf)
     for m in modes:
-        out[m] = run_variant(exe, pcm, d / m, MODES[m], tf, extra, fps)
+        out[m] = run_variant(exe, pcm, d / m, MODES[m], tf, extra, fps, snare)
     return out
 
 
