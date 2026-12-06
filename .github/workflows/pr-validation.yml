@@ -525,6 +525,11 @@ jobs:
     - name: Kick evidence reference, L1 and mutants; its study's L0 (plan 4.25)
       run: python -m pytest -q -rs tests/tracker/test_kick_evidence.py tests/tracker/test_kick_evidence_parity.py tests/tracker/test_kick_evidence_study.py
 
+    # The label-free kick-evidence choice (KICK_EVIDENCE_CHOICE_RESEARCH 3.1-3.2, offline): candidate 1's and candidate
+    # 2's references, known answers and must-fail mutants (L1).
+    - name: Kick evidence choice references, L1 and mutants (candidates 1 and 2)
+      run: python -m pytest -q -rs tests/tracker/test_stream_choice.py tests/tracker/test_slot_confirmation.py
+
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
     - name: ACF equivalence gate tests
@@ -666,6 +671,11 @@ jobs:
     # harness on A1-A13, A12h, A12p and the kit (exact L3, L4, L2), R3 on ghost hats, each with mutants.
     - name: Kick evidence, C++ vs the reference, R3, L4, L2 (plan 4.25)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs -s tests/tracker/test_kick_evidence_parity.py tests/tracker/test_kick_evidence_harness.py tests/tracker/test_kick_evidence_study.py
+
+    # The label-free choice's what-if on synthetic audio (L2): A12h, A12p, A15 (808s), A15c, A16, A1, the truth-driven
+    # choice.
+    - name: Kick evidence choice on synthetic audio (L2; KICK_EVIDENCE_CHOICE_RESEARCH 3)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs -s tests/tracker/test_kick_evidence_choice_harness.py
 
     - name: On-chip rhythm signals vs the independent references and the mirror, R3, L4 (every corpus track)
       run: python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness --json rhythm_signals_corpus.json

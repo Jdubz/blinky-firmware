@@ -96,3 +96,103 @@ def test_stream_all_reproduces_the_chip_and_the_truth_predicts(tmp_path):
     r = KS.synthetic_row("A1", EXE, 60.0, tmp_path)
     assert r["reproduces_chip"], r
     assert r["T3"]["human"]["1x_h1"] >= 0.95, r["T3"]["human"]
+
+
+# --- the label-free choice (KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md section 3) ---------------------------------------
+
+
+def test_flags_and_weights_read_no_labels():
+    assert list(inspect.signature(KS.flags).parameters) == ["events", "dec"]
+    assert list(inspect.signature(KS.p_weights).parameters) == ["events", "dec"]
+    conf, unc = KS.flags([10, 20, 30, 40], {10: (0, False), 20: (3000, True)})
+    assert conf == [20, 30, 40] and unc == [10]
+    w = KS.p_weights([10, 20, 30], {10: (0, False), 20: (1541, True)})
+    assert w == {10: (False, 0), 20: (True, 128), 30: (True, 256)}
+
+
+def test_logistic_fit_recovers_known_parameters():
+    """y ~ Bernoulli(sigma(a + b x)) with a = -2, b = 0.4 on 40,000 points: the MLE within 0.1 of each (its standard
+    errors are about 0.03 and 0.005 here)."""
+    import kick_choice_whatif as W
+    rng = np.random.default_rng(0)
+    x = rng.uniform(-5, 25, 40000)
+    y = rng.random(40000) < W.sigmoid(-2 + 0.4 * x)
+    a, b = W.fit_logistic(x, y)
+    assert abs(a + 2) < 0.1 and abs(b - 0.4) < 0.02
+
+
+def check_loto(fits_fn) -> bool:
+    """Each track's fit doesn't depend on its own events: changing track t's labels leaves t's fit unchanged and moves
+    another's."""
+    rng = np.random.default_rng(1)
+    data = {}
+    for t in "abcd":
+        x = rng.uniform(0, 20, 500)
+        data[t] = (x, rng.random(500) < 1 / (1 + np.exp(-(x - 8) / 3)))
+    f1 = fits_fn(data)
+    data2 = dict(data)
+    data2["a"] = (data["a"][0], ~data["a"][1])
+    f2 = fits_fn(data2)
+    return f1["a"] == f2["a"] and f1["b"] != f2["b"]
+
+
+def test_logistic_is_fitted_leave_one_track_out():
+    import kick_choice_whatif as W
+    assert check_loto(W.loto_fits)
+
+
+def test_mutant_logistic_fitted_on_all_tracks_fails():
+    import kick_choice_whatif as W
+
+    def all_tracks(per):
+        ab = W.fit_logistic(np.concatenate([v[0] for v in per.values()]),
+                            np.concatenate([v[1] for v in per.values()]).astype(float))
+        return {t: ab for t in per}
+    assert not check_loto(all_tracks)
+
+
+def _row(name, t3, k=20, b=20, choice=None):
+    return {"track": name, "T3": t3, "events": {"K": k, "B": b}, "choice": choice or {}}
+
+
+def test_oracle_share_and_baselines_known_answers():
+    rows = [_row("x", {"all": {"chosen_h1": 0.4, "1x_h1": 0.4}, "confirmed": {"chosen_h1": 0.6, "1x_h1": 0.3},
+                       "slot": {"chosen_h1": 0.5}}),
+            _row("y", {"all": {"chosen_h1": 0.6, "1x_h1": 0.5}, "confirmed": {"chosen_h1": 0.4, "1x_h1": 0.5},
+                       "slot": {"chosen_h1": 0.6}})]
+    assert KS.oracle_means(rows, "chosen") == (0.5, 0.6)
+    b = KS.baselines(rows)
+    assert not b["chosen"]["reproduced"] and b["chosen"]["used"] == (0.5, 0.6)
+    assert KS.oracle_share(rows, "slot", "chosen", (0.5, 0.6)) == 0.5          # (0.55 - 0.5) / (0.6 - 0.5)
+    assert KS.bar_check(rows, "chosen", 1, stream="slot")["met"]
+    assert KS.bar_check(rows, "chosen", 1, stream="confirmed")["down_more_than_bar"] == {"y": -0.2}
+
+
+def test_bias_check_known_answers():
+    c_same = {"1x": {"J_flags": [0.1, 0.5], "J_human": [0.2, 0.4]}}
+    c_diff = {"1x": {"J_flags": [0.1, 0.5], "J_human": [0.4, 0.2]}}
+    rows = [_row("same", {}, choice=c_same), _row("diff", {}, choice=c_diff), _row("few", {}, k=3, choice=c_diff)]
+    b = KS.bias_check(rows, "1x")
+    assert b["judged"] == 2 and b["differ"] == ["diff"] and not b["trustworthy"]
+    assert not b["per_track"]["few"]["both_classes"] and not b["per_track"]["few"]["same_order"]
+    assert KS.bias_check(rows[:1], "1x")["trustworthy"]
+
+
+@needs
+def test_choice_whatif_on_a1(tmp_path):
+    """On A1: the lockstep's streams all and confirmed equal the study's streams 1 and 2 window by window; a weighted
+    memory with every weight 1 equals stream 1 window by window; candidate 1's predictions are causal."""
+    import cycle_choice_xref as CX
+    import kick_choice_whatif as W
+    import slot_confirmation as SL
+    r = KS.synthetic_row("A1", EXE, 60.0, tmp_path)
+    assert r["lockstep_matches"], r["choice"]
+    run, events = r["_run"], r["_events"]
+    lock = W.Lockstep({"all": CX.Replay(), "w1": SL.WeightedReplay({e: (False, 256) for e in events}, "given")},
+                      {"all": events, "w1": events})
+    import synth as S
+    W.drive(run, lock, S.scenario("A1")[1].beat_s * FPS)
+    for wa, wb in zip(lock.wraps["all"], lock.wraps["w1"]):
+        assert (wa is None) == (wb is None)
+        if wa is not None:
+            assert all(np.array_equal(wa.preds[p][h], wb.preds[p][h]) for p in ("1x", "chosen") for h in (1, 2, 4))

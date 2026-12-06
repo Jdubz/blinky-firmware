@@ -43,6 +43,20 @@ BASS_LINE_HZ = [55.0, 65.4, 73.4, 49.0]
 PAD_HZ = [440.0, 554.37, 659.26]       # an A major triad, above the kick's and the bass's fundamentals
 PAD_AMP = 0.2                          # each partial's amplitude (a kick peaks near 1)
 SIDECHAIN = {"depth_db": 6.0, "attack_s": 0.005, "hold_s": 0.060, "release_s": 0.150}
+# A15, A15c, A16 (KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md 3.1-3.2, plan 4.25): an 808-style kick, a sine with no
+# click. From Deruty 2025 (arXiv:2502.07524): the median fundamental is about 49.5 Hz (G1), the median initial
+# frequency sweep is about one half-tone, and "long" 808s are a single decaying low sine. Set here (Deruty gives no
+# values): the sweep's 20 ms time constant, a 0.5 s decay, bass_note's 10 ms attack (no click), and a choke at the next
+# beat (an 808 voice is monophonic: a new hit cuts the last), a 10 ms fade from 0.44 s.
+K808_HZ = 49.5
+K808_SWEEP = 2.0 ** (1 / 12)
+K808_SWEEP_S = 0.020
+K808_DECAY_S = 0.5
+K808_ATTACK_S = 0.010
+K808_CHOKE_S = (0.44, 0.45)
+# A15's sparse bass line: two notes a bar, between the kicks (one pitch per bar from BASS_LINE_HZ in turn)
+SPARSE_BASS_STEPS = [3, 11]
+A16_SPLIT_BARS = 21          # A16: 21 bars (39.4 s) of A15, then 16 bars of A12h
 
 
 @dataclass
@@ -137,6 +151,20 @@ def bass_note(rng: np.random.Generator, f0: float = 55.0) -> np.ndarray:
     t = np.arange(n) / SR
     tone = sum(np.sin(2 * np.pi * f0 * k * t) / k for k in range(1, int(1000 / f0) + 1))
     return 0.6 * tone * np.minimum(1.0, t / 0.010) * np.exp(-t / 0.25)
+
+
+def kick_808(rng: np.random.Generator, click: bool = False) -> np.ndarray:
+    """An 808-style kick (K808_*): 49.5 Hz after a half-tone sweep, a 10 ms ramp, a 0.5 s decay, choked at 0.45 s; no
+    energy above the kick band but the onset's own. click: the synthetic kick's click layered on (a layered 808)."""
+    n = int(K808_CHOKE_S[1] * SR)
+    t = np.arange(n) / SR
+    f = K808_HZ * (1.0 + (K808_SWEEP - 1.0) * np.exp(-t / K808_SWEEP_S))
+    env = np.minimum(1.0, t / K808_ATTACK_S) * np.exp(-t / K808_DECAY_S)
+    env *= np.clip((K808_CHOKE_S[1] - t) / (K808_CHOKE_S[1] - K808_CHOKE_S[0]), 0.0, 1.0)
+    x = 0.9 * np.sin(2 * np.pi * np.cumsum(f) / SR) * env
+    if click:
+        x = x + rng.normal(0, 1, n) * np.exp(-t / 0.002) * 0.3
+    return x
 
 
 KIT_CLASSES = {"B": "snare", "C": "clap", "CS": "clap+snare", "H": "hat", "T": "tom", "N": "bass"}
@@ -289,8 +317,38 @@ def moving_bass(tr: Track, seed: int, pad: bool = False, sidechain: dict | None 
     return tr
 
 
+def bass_808(tr: Track, seed: int, bars: range, click_every: int = 0) -> None:
+    """A15's material over the given bars at 128 BPM: 808 kicks on the four beats (solo key "E"; with click_every k,
+    the first kick of every k-th bar is a layered one, key "EC") and the sparse bass line (SPARSE_BASS_STEPS, keys
+    N0..N3). The kicks go to truth.kicks, the bass to truth.others["bass"] (merged by
+    _finish_808)."""
+    rng = np.random.default_rng([seed, 15])
+    tr.sounds["E"] = kick_808(rng)
+    tr.sounds["EC"] = kick_808(rng, click=True)
+    brng = np.random.default_rng([seed, 12])
+    for i, f in enumerate(BASS_LINE_HZ):
+        tr.sounds.setdefault(f"N{i}", bass_note(brng, f))
+    step = 60 / 128 / 4
+    for b in bars:
+        for st in FOUR_FLOOR["K"]:
+            key = "EC" if click_every and st == 0 and b % click_every == 0 else "E"
+            tr.hit(key, b * 16 * step + st * step)
+        for st in SPARSE_BASS_STEPS:
+            tr.hit(f"N{b % len(BASS_LINE_HZ)}", b * 16 * step + st * step)
+    if not tr.truth.beat_s:
+        tr.truth.beat_s = 60 / 128
+
+
+def _finish_808(tr: Track) -> None:
+    """The 808s join truth.kicks, the bass notes truth.others["bass"], both sorted."""
+    ks = [x for k in ("E", "EC") for x in tr.truth.others.pop(k, [])]
+    tr.truth.kicks = sorted(tr.truth.kicks + ks)
+    bass = sorted(x for k in list(tr.truth.others) if k.startswith("N") for x in tr.truth.others.pop(k))
+    tr.truth.others["bass"] = sorted(tr.truth.others.get("bass", []) + bass)
+
+
 def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndarray, Truth]:
-    """A1..A14, A12p and A12h of the plan's sections 3.2, 4.15 and 4.25, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
+    """A1..A16, A12p, A12h and A15c of the plan's sections 3.2, 4.15 and 4.25, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
     these classes (comma-separated Track keys, e.g. "S" or "H,N"); the truth is the full scenario's."""
 
     def Track(seconds, seed_):  # noqa: N802 (the scenarios below read as before)
@@ -378,6 +436,28 @@ def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndar
             tr.hit("S", b * 4 * beat + int(rng.integers(0, 16)) * beat / 4)
         tr.section(end)
         tr.bars({**FOUR_FLOOR, "S": [4, 12]}, 128, end, 16)
+    elif name in ("A15", "A15c"):
+        # an 808-style kick on the beats over a sparse bass line, 32 bars at 128 BPM (KICK_EVIDENCE_CHOICE 3.1): P
+        # rejects the kicks as it rejects bass notes. A15c layers the synthetic kick's click on the first kick of every
+        # bar (one kick in four)
+        tr = Track(60, seed)
+        bass_808(tr, seed, range(32), click_every=1 if name == "A15c" else 0)
+        _finish_808(tr)
+    elif name == "A16":
+        # A15 for A16_SPLIT_BARS bars, then A12h (its kicks, band-limited hats and moving bass) for 16 bars: P starts
+        # confirming the kicks at the change
+        bar = 16 * 60 / 128 / 4
+        split = A16_SPLIT_BARS * bar
+        tr = Track(split + 16 * bar, seed)
+        bass_808(tr, seed, range(A16_SPLIT_BARS))
+        tr.sounds["H"] = hat_hi(np.random.default_rng([seed, 13]))
+        tr.section(split)
+        tr.bars({"K": FOUR_FLOOR["K"], "H": FOUR_FLOOR["H"]}, 128, split, 16)
+        step = bar / 16
+        for b in range(A16_SPLIT_BARS, A16_SPLIT_BARS + 16):
+            for st in BASS_STEPS:
+                tr.hit(f"N{b % len(BASS_LINE_HZ)}", b * 16 * step + st * step)
+        _finish_808(tr)
     else:
         raise ValueError(f"unknown scenario {name}")
     return tr.render(), tr.truth
