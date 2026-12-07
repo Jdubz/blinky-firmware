@@ -178,14 +178,48 @@ def choice_wraps(run: X.Run, events: Provider, beat_f: float, new_slot: bool = F
     return out
 
 
-def t3s(run: X.Run, events: Provider, snares: np.ndarray, starts: list[float], lag: float, beat_f: float,
-        new_slot: bool = False, gate: bool = False) -> dict:
-    """T3s per form and horizon (window means), through the studies' own t3_table. `snares`: the truth scored against
-    (the human snares; the human kicks for the kick memory). gate: the kick gate (the kick memory)."""
+def t3s_windows(run: X.Run, events: Provider, snares: np.ndarray, starts: list[float], lag: float, beat_f: float,
+                new_slot: bool = False, gate: bool = False) -> dict:
+    """T3s per form and horizon, per window, through the studies' own t3_table. `snares`: the truth scored against
+    (the human snares; the human kicks for the kick memory). gate: the kick gate (the kick memory). Every form on the
+    windows all the forms cover (verdict.shared)."""
     tw = PS.t3_table(table_wraps(run, events, new_slot, gate), snares, starts, lag)
     cw = CS.t3_table(choice_wraps(run, events, beat_f, new_slot, gate), snares, starts, lag, ("1x", "bar", "chosen"))
     src = {"1x": (tw, "1x"), "table": (tw, "table"), "chosen": (cw, "chosen"), "bar": (cw, "bar")}
-    return {f"{f}_h{h}": PS.mean(t.get((k, h), [])) if t else None for f, (t, k) in src.items() for h in HORIZONS}
+    return V.shared({f"{f}_h{h}": list(t.get((k, h), [])) if t else None for f, (t, k) in src.items()
+                     for h in HORIZONS})
+
+
+def window_means(w: dict | None) -> dict | None:
+    """{key: per-window T3} -> {key: mean} (None where nothing is scored)."""
+    return None if w is None else {k: (PS.mean(v) if v else None) for k, v in w.items()}
+
+
+def shared_means(tables: dict) -> dict:
+    """{name: {key: per-window T3}} -> {name: {key: mean}}, every name on the windows all of them cover
+    (verdict.shared): what any two of them are compared on (plan section 6, 2026-12-07)."""
+    return {n: window_means(w) for n, w in V.shared(tables).items()}
+
+
+def shared_snare_means(per_variant: dict[str, dict]) -> dict[str, dict]:
+    """{variant: {ev: {h: windows}}} -> {variant: {ev: {h: mean}}}: per evidence and horizon, every variant on the
+    windows all of them score (verdict.shared; plan section 6, 2026-12-07). The phase filter's and the hi-hat grid's
+    variants (each a run of its own)."""
+    out = {n: {} for n in per_variant}
+    evs = {e for v in per_variant.values() for e in v}
+    for ev in evs:
+        for h in HORIZONS:
+            sh = V.shared({n: (v.get(ev) or {}).get(h) for n, v in per_variant.items()})
+            for n, w in sh.items():
+                out[n].setdefault(ev, {})[h] = V.window_mean(w) if w is not None else None
+    return out
+
+
+def t3s(run: X.Run, events: Provider, snares: np.ndarray, starts: list[float], lag: float, beat_f: float,
+        new_slot: bool = False, gate: bool = False) -> dict:
+    """T3s per form and horizon (window means) of one stream on its own windows. A study that compares streams
+    uses t3s_windows and shared_means instead."""
+    return window_means(t3s_windows(run, events, snares, starts, lag, beat_f, new_slot, gate))
 
 
 # --- the role verdict (D.1) -------------------------------------------------------------------------------------------
@@ -247,12 +281,13 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     out = {"track": stem, "snares": int(len(snares)), "kick_lag": kchk.as_dict(), "T3s": {}, "events": {},
            "role": {}}
     human = [int(round((s + kchk.lag_s) * FPS)) for s in labels.snares]
+    sw: dict = {"T3s": {}, "T3s_reset": {}}      # every snare stream's windows, shared before the means
     if len(snares) >= 8:
-        out["T3s"]["human"] = t3s(run, constant(human), snares, starts, kchk.lag_s, beat_f)
+        sw["T3s"]["human"] = t3s_windows(run, constant(human), snares, starts, kchk.lag_s, beat_f)
     win = SA.window_mask(snares, ranges, WARMUP_S, end)
     high = [int(f) for f in X.frame_numbers(run)[X.fw_event_rows(run, X.O_HIGHS)]]
     if len(snares) >= 8:
-        out["T3s"]["high"] = t3s(run, provider_of([(f, f) for f in high]), snares, starts, kchk.lag_s, beat_f)
+        sw["T3s"]["high"] = t3s_windows(run, provider_of([(f, f) for f in high]), snares, starts, kchk.lag_s, beat_f)
     out["events"]["high"] = SA.prf(snares[win], np.asarray([f / FPS for f in high], float)[
         SA.window_mask(np.asarray([f / FPS for f in high], float) - kchk.lag_s, ranges, WARMUP_S, end)] - kchk.lag_s)
     for tag, path in (("s3", snf), ("nrf", sn)):
@@ -264,12 +299,12 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         out["events"][tag] = {**SA.prf(snares[win], e_win), "lag": chk.as_dict()}
         if len(snares) >= 8:
             prov = provider_of(ev)
-            out["T3s"][tag] = t3s(run, prov, snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
+            sw["T3s"][tag] = t3s_windows(run, prov, snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
             out["role"][tag] = role(ev_t[ev_t >= WARMUP_S], choice_wraps(run, prov, beat_f), snares, chk.lag_s)
     # The section reset on a new slot (plan 4.7, 2026-12-06), offline: the same memories with it, on the human snares,
     # the high-band events and the nRF52840's snare events (the S3's are identical), and on the chip's kick events
     # against the human kicks (the kick memory must not lose T3). "today" is the memory as on the chip.
-    out["T3s_reset"], out["resets"] = {}, {}
+    out["resets"] = {}
     nrf_ev = chip_events(SX.read_dump(sn))
     nrf_t = np.asarray([n / FPS for n, _ in nrf_ev], float)
     nrf_lag = HL.known(nrf_t[nrf_t >= WARMUP_S], snares, end - WARMUP_S, HL.ONSET_S, f"{stem} nrf snare events").lag_s
@@ -278,11 +313,17 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     if len(snares) >= 8:
         for tag, (prov, lag) in streams.items():
             st = PS.window_starts(end - lag)
-            out["T3s_reset"][tag] = t3s(run, prov, snares, st, lag, beat_f, new_slot=True)
+            sw["T3s_reset"][tag] = t3s_windows(run, prov, snares, st, lag, beat_f, new_slot=True)
             out["resets"][tag] = new_slot_resets(run, prov)
     kp = kick_provider(run)
-    out["T3_kick"] = {"today": t3s(run, kp, kicks, starts, kchk.lag_s, beat_f, gate=True),
-                      "reset": t3s(run, kp, kicks, starts, kchk.lag_s, beat_f, new_slot=True, gate=True)}
+    # Every compared pair on the windows both cover: the snare streams (with and without the reset) together, the
+    # kick memory's two together (plan section 6, 2026-12-07)
+    ssh = V.shared(sw)
+    out["T3s"] = {k: window_means(v) for k, v in ssh["T3s"].items()}
+    out["T3s_reset"] = {k: window_means(v) for k, v in ssh["T3s_reset"].items()}
+    out["T3_kick"] = shared_means({"today": t3s_windows(run, kp, kicks, starts, kchk.lag_s, beat_f, gate=True),
+                                   "reset": t3s_windows(run, kp, kicks, starts, kchk.lag_s, beat_f, new_slot=True,
+                                                        gate=True)})
     out["resets"]["kick"] = new_slot_resets(run, kp, gate=True)
     for p in list(files.values()) + [sn, snf, pcm]:
         Path(p).unlink(missing_ok=True)

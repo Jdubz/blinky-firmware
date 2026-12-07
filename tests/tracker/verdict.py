@@ -145,8 +145,9 @@ def line(s: dict) -> str:
 def shared(tables: dict) -> dict:
     """Every per-window T3 list in `tables` (any nesting of dicts down to lists, all on one window grid from the
     warm-up: PS.window_starts) masked to the windows all of them cover. Lists of different lengths (a later known lag
-    ends the grid a window earlier) are cut to the shortest."""
-    flat = list(_leaves(tables))
+    ends the grid a window earlier) are cut to the shortest. A list with no scored window at all (a stream that never
+    predicts on a track) is compared on nothing and constrains nothing; it stays all nan."""
+    flat = [v for v in _leaves(tables) if np.isfinite(np.asarray(v, float)).any()]
     if not flat:
         return tables
     n = min(len(v) for v in flat)
@@ -192,3 +193,16 @@ def kick_noise(predictor: str = "chosen") -> dict[str, float]:
 def snare_noise(predictor: str = "chosen", ev: str = "nrf") -> dict[str, float]:
     """Per-track noise for a T3s delta: the nRF52840's snare events (or the human snares) on that form."""
     return load_noise("human_snare" if ev == "human" else "nrf_snare", form_of(predictor))
+
+
+def shared_records(wins: dict[str, list[dict]], keys) -> dict[str, dict]:
+    """Variants scored window by window as records (confidence_study.score_track's windows, keyed by their start
+    "t0"): per key, every variant's mean over the windows all variants score (finite in each). {variant: {key: mean}}."""
+    out: dict = {n: {} for n in wins}
+    for k in keys:
+        by = {n: {round(float(w["t0"]), 6): w.get(k, math.nan) for w in ws} for n, ws in wins.items()}
+        common = set.intersection(*[{t for t, v in d.items() if v is not None and math.isfinite(v)}
+                                    for d in by.values()]) if by else set()
+        for n, d in by.items():
+            out[n][k] = round(float(np.mean([d[t] for t in common])), 3) if common else None
+    return out

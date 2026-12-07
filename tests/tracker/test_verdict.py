@@ -133,6 +133,21 @@ def test_shared_masks_every_table_to_the_common_windows():
     assert V.window_mean(t["all"][("1x", 1)]) == pytest.approx(0.55, abs=1e-3)
 
 
+def test_shared_ignores_a_stream_that_scores_nothing():
+    nan = float("nan")
+    s = V.shared({"a": [0.5, 0.6], "none": [nan, nan], "b": [nan, 0.4]})
+    assert np.allclose(s["a"], [nan, 0.6], equal_nan=True) and np.isnan(s["none"]).all()
+
+
+def test_shared_records_pair_variants_by_window_start():
+    nan = float("nan")
+    wins = {"today": [{"t0": 8.0, "T3": 0.2}, {"t0": 9.0, "T3": 0.4}, {"t0": 10.0, "T3": nan}],
+            "shadow": [{"t0": 9.0, "T3": 0.6}, {"t0": 10.0, "T3": 0.9}, {"t0": 11.0, "T3": 0.1}]}
+    m = V.shared_records(wins, ["T3", "T1"])
+    assert m["today"]["T3"] == 0.4 and m["shadow"]["T3"] == 0.6       # only t0 = 9 is scored by both
+    assert m["today"]["T1"] is None
+
+
 def test_shared_of_nothing():
     assert V.shared({}) == {}
     assert V.window_mean([]) is None and V.window_mean([float("nan")]) is None

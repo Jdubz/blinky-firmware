@@ -229,7 +229,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     provs = {"all": M.kick_provider(run), "ducked": causal_stream(ev, dec, rej),
              "ducked_decided": M.constant([e for e, r in zip(ev, rej) if not r]),
              "human": M.constant([int(round((k + lag) * FPS)) for k in labels.kicks])}
-    t3 = {s: M.t3s(run, p, kicks, starts, lag, beat_f) for s, p in provs.items()}
+    t3 = M.shared_means({s: M.t3s_windows(run, p, kicks, starts, lag, beat_f) for s, p in provs.items()})
     out = {"track": stem, **chk.as_dict(), "events": table, "T3": t3, "fold_T3_h1": fold_t3(run, kicks, starts, lag),
            "in_force_share": round(float(np.mean([in_force([x for x, dd in zip(d, dec) if dd <= f])
                                                    for f in dec[::8]])), 3) if dec else None}
