@@ -530,6 +530,11 @@ jobs:
     - name: Kick evidence choice references, L1 and mutants (candidates 1 and 2)
       run: python -m pytest -q -rs tests/tracker/test_stream_choice.py tests/tracker/test_slot_confirmation.py
 
+    # The kick gate (plan 4.25, owner-approved 2026-12-06): S3 and the cycle choice learn the gated evidence. Its
+    # reference's known answers and must-fail mutants (L1).
+    - name: Kick gate reference, L1 and mutants (plan 4.25)
+      run: python -m pytest -q -rs tests/tracker/test_kick_gate.py
+
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
     - name: ACF equivalence gate tests
@@ -676,6 +681,11 @@ jobs:
     # choice.
     - name: Kick evidence choice on synthetic audio (L2; KICK_EVIDENCE_CHOICE_RESEARCH 3)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs -s tests/tracker/test_kick_evidence_choice_harness.py
+
+    # The kick gate on the chip (plan 4.25): L3 against the mirror, S3/cycle-choice and table references on the chip's
+    # kick-evidence decisions, L4 with the gate off, and mutants that must fail the parity.
+    - name: Kick gate, C++ vs the references, L4, mutants (plan 4.25)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs -s tests/tracker/test_kick_gate_harness.py
 
     - name: On-chip rhythm signals vs the independent references and the mirror, R3, L4 (every corpus track)
       run: python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness --json rhythm_signals_corpus.json

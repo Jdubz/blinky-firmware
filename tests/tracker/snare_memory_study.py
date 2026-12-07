@@ -113,17 +113,18 @@ def kick_provider(run: X.Run) -> Provider:
     return lambda frame: seen[:at[frame]]
 
 
-def table_wraps(run: X.Run, events: Provider, new_slot: bool = False) -> list[PS.Wrap]:
+def table_wraps(run: X.Run, events: Provider, new_slot: bool = False, gate: bool = False) -> list[PS.Wrap]:
     """pattern_sequence_study.snare_wraps, the evidence at each cycle call from `events` (its loop, its lock).
-    new_slot: S3 with the section reset on a new slot (plan 4.7, 2026-12-06)."""
-    rp = PX.Replay(new_slot=new_slot)
+    new_slot: S3 with the section reset on a new slot (plan 4.7, 2026-12-06). gate: S3 learns through the kick gate on
+    the chip's kick-evidence decisions (plan 4.25; the chip's own kick memory since 2026-12-06)."""
+    rp = PX.Replay(new_slot=new_slot, decisions=run.decisions if gate else None)
     prev, out = None, []
-    for kind, ins, o in run.trace:
+    for i, (kind, ins, o) in enumerate(run.trace):
         if kind != "C":
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame))
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame), at=i)
         prev = (frame, back, period, o[X.O_L])
         if rp.rep is None or abs(period / (rp.rep.cycle_s * FPS) - 1.0) > PS.PERIOD_TOL:
             continue
@@ -137,18 +138,20 @@ def table_wraps(run: X.Run, events: Provider, new_slot: bool = False) -> list[PS
     return out
 
 
-def choice_wraps(run: X.Run, events: Provider, beat_f: float, new_slot: bool = False) -> list[CS.Wrap]:
-    """cycle_choice_study.snare_wraps, the evidence at each cycle call from `events` (its loop, its lock rule)."""
-    rp = CX.Replay(new_slot=new_slot)
+def choice_wraps(run: X.Run, events: Provider, beat_f: float, new_slot: bool = False,
+                 gate: bool = False) -> list[CS.Wrap]:
+    """cycle_choice_study.snare_wraps, the evidence at each cycle call from `events` (its loop, its lock rule). gate: as
+    table_wraps."""
+    rp = CX.Replay(new_slot=new_slot, decisions=run.decisions if gate else None)
     prev, out = None, []
     first_lock = X.first_lock_tracker()
-    for kind, ins, o in run.trace:
+    for i, (kind, ins, o) in enumerate(run.trace):
         fl = first_lock(kind, ins, o)
         if kind != "C":
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame), (prev[0], prev[1]), (frame, back))
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame), (prev[0], prev[1]), (frame, back), at=i)
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.rep is None:
             continue
@@ -161,11 +164,11 @@ def choice_wraps(run: X.Run, events: Provider, beat_f: float, new_slot: bool = F
 
 
 def t3s(run: X.Run, events: Provider, snares: np.ndarray, starts: list[float], lag: float, beat_f: float,
-        new_slot: bool = False) -> dict:
+        new_slot: bool = False, gate: bool = False) -> dict:
     """T3s per form and horizon (window means), through the studies' own t3_table. `snares`: the truth scored against
-    (the human snares; the human kicks for the kick memory)."""
-    tw = PS.t3_table(table_wraps(run, events, new_slot), snares, starts, lag)
-    cw = CS.t3_table(choice_wraps(run, events, beat_f, new_slot), snares, starts, lag, ("1x", "bar", "chosen"))
+    (the human snares; the human kicks for the kick memory). gate: the kick gate (the kick memory)."""
+    tw = PS.t3_table(table_wraps(run, events, new_slot, gate), snares, starts, lag)
+    cw = CS.t3_table(choice_wraps(run, events, beat_f, new_slot, gate), snares, starts, lag, ("1x", "bar", "chosen"))
     src = {"1x": (tw, "1x"), "table": (tw, "table"), "chosen": (cw, "chosen"), "bar": (cw, "bar")}
     return {f"{f}_h{h}": PS.mean(t.get((k, h), [])) if t else None for f, (t, k) in src.items() for h in HORIZONS}
 
@@ -263,26 +266,27 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             out["T3s_reset"][tag] = t3s(run, prov, snares, st, lag, beat_f, new_slot=True)
             out["resets"][tag] = new_slot_resets(run, prov)
     kp = kick_provider(run)
-    out["T3_kick"] = {"today": t3s(run, kp, kicks, starts, kchk.lag_s, beat_f),
-                      "reset": t3s(run, kp, kicks, starts, kchk.lag_s, beat_f, new_slot=True)}
-    out["resets"]["kick"] = new_slot_resets(run, kp)
+    out["T3_kick"] = {"today": t3s(run, kp, kicks, starts, kchk.lag_s, beat_f, gate=True),
+                      "reset": t3s(run, kp, kicks, starts, kchk.lag_s, beat_f, new_slot=True, gate=True)}
+    out["resets"]["kick"] = new_slot_resets(run, kp, gate=True)
     for p in list(files.values()) + [sn, snf, pcm]:
         Path(p).unlink(missing_ok=True)
     return out
 
 
-def new_slot_resets(run: X.Run, events: Provider) -> list[float]:
-    """The times (s) S3 reset on a new slot, driven by `events` over the chip's cycles (cycle_choice_xref.Replay)."""
-    rp = CX.Replay(new_slot=True)
+def new_slot_resets(run: X.Run, events: Provider, gate: bool = False) -> list[float]:
+    """The times (s) S3 reset on a new slot, driven by `events` over the chip's cycles (cycle_choice_xref.Replay).
+    gate: the kick gate (the kick memory)."""
+    rp = CX.Replay(new_slot=True, decisions=run.decisions if gate else None)
     prev = None
     first_lock = X.first_lock_tracker()
-    for kind, ins, o in run.trace:
+    for i, (kind, ins, o) in enumerate(run.trace):
         fl = first_lock(kind, ins, o)
         if kind != "C":
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame), (prev[0], prev[1]), (frame, back))
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame), (prev[0], prev[1]), (frame, back), at=i)
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
     return [round(e["start"] / FPS, 2) for e in rp.log if e.get("new_slot")]
 

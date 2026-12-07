@@ -165,6 +165,14 @@ public:
     // Off (L4): nothing is pushed or decided; nothing else changes.
     void setKickEvidence(bool on) { keOn_ = on; if (!on) ke_.reset(); }
 
+    // The kick gate (plan 4.25, owner-approved 2026-12-06): S3 and the cycle choice learn each kick event as a hit only
+    // where its slot confirms at least half the busiest slots' rate (the gated slot-confirmation weights of
+    // KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md section 3.2); elsewhere it counts as a miss. Off (the harness's L4
+    // check): every event is learned as a hit, as before; the slot counts still follow. Host and test reads: the counts.
+    void setKickGate(bool on) { gateOn_ = on; }
+    uint8_t s3GateC(int i) const { return gateC_[i]; }
+    uint8_t s3GateN(int i) const { return gateN_[i]; }
+
     // The snare score (stage D; reported only): its state and outputs (SnareScore.h). Off (the harness's L4 check): it
     // never steps; nothing else changes.
     const SnareScore& snare() const { return snare_; }
@@ -191,6 +199,7 @@ public:
         lastFrame_ = frame;
         haveFrame_ = true;
         if (kick) {
+            kickRejSet(kicks_.head, false);   // the slot the event takes: not rejected (until its decision says so)
             kicks_.push(frame);
             lastKick_ = frame;
             haveKick_ = true;
@@ -202,7 +211,8 @@ public:
         }
         if (keOn_ && rawBands) {
             RsProfScope prof(RsProfile::KICK_EVIDENCE);
-            ke_.push(frame, rawBands, kick);
+            // A decided event the kick evidence rejected is marked in the kick ring: the kick gate reads it.
+            if (ke_.push(frame, rawBands, kick) && !ke_.lastKick()) markRejected(ke_.lastFrame(), frame);
         }
         // Q falls to its target at once and rises toward it with a 2 s time constant.
         if (haveTarget_) {
@@ -538,6 +548,8 @@ private:
     void s3Reset() {
         memset(alpha_, 0, sizeof(alpha_));
         memset(beta_, 0, sizeof(beta_));
+        memset(gateC_, 0, sizeof(gateC_));
+        memset(gateN_, 0, sizeof(gateN_));
         haveEma_ = false;
         below_ = 0;
         ps_.reset();   // the table follows S3's resets (plan 4.18)
@@ -566,6 +578,8 @@ private:
             for (int i = nb_ * k - 1; i >= 0; i--) {
                 alpha_[i] = alpha_[i % nb_] / k;
                 beta_[i] = beta_[i % nb_] / k;
+                gateC_[i] = (uint8_t)(gateC_[i % nb_] / k);
+                gateN_[i] = (uint8_t)(gateN_[i % nb_] / k);
             }
             ps_.remap(nb_, k, true);
             nb_ *= k;
@@ -575,11 +589,20 @@ private:
             const int nn = nb_ / k;
             ps_.remap(nb_, k, false);
             for (int i = 0; i < nn; i++) {
-                uint32_t a = 0, b = 0;
-                for (int j = 0; j < k; j++) { a += alpha_[i + j * nn]; b += beta_[i + j * nn]; }
-                while (a + b > COUNT_CEIL_Q8) { a /= 2; b /= 2; }   // the ceiling, keeping the ratio
+                uint32_t a = 0, b = 0, c = 0, n = 0;
+                for (int j = 0; j < k; j++) {
+                    a += alpha_[i + j * nn];
+                    b += beta_[i + j * nn];
+                    c += gateC_[i + j * nn];
+                    n += gateN_[i + j * nn];
+                }
+                // the ceiling, keeping the ratio (the slot counts with it: n <= alpha + beta in whole events, so they
+                // fit uint8 once alpha + beta is within it)
+                while (a + b > COUNT_CEIL_Q8) { a /= 2; b /= 2; c /= 2; n /= 2; }
                 alpha_[i] = (uint16_t)a;
                 beta_[i] = (uint16_t)b;
+                gateC_[i] = (uint8_t)c;
+                gateN_[i] = (uint8_t)n;
             }
             nb_ = nn;
         }
@@ -593,6 +616,53 @@ private:
     float kickRel(int k, uint32_t now, uint32_t startFrame, float back) const {
         const uint32_t e = now - kicks_.age(k, now);
         return (float)(int32_t)(e - startFrame) + back;
+    }
+
+    // --- the kick gate (plan 4.25) ---
+    // The kick ring's slot of its k-th newest event.
+    int kickSlot(int k) const {
+        int i = kicks_.head + EVENT_RING - 1 - k;
+        if (i >= EVENT_RING) i -= EVENT_RING;
+        return i;
+    }
+    bool kickRej(int slot) const { return (kickRej_[slot >> 3] >> (slot & 7)) & 1u; }
+    void kickRejSet(int slot, bool v) {
+        if (v) kickRej_[slot >> 3] = (uint8_t)(kickRej_[slot >> 3] | (1u << (slot & 7)));
+        else kickRej_[slot >> 3] = (uint8_t)(kickRej_[slot >> 3] & ~(1u << (slot & 7)));
+    }
+    // The kick evidence rejected the event of `eventFrame` (decided at `now`, K frames later): it is among the newest
+    // events (one per frame at most), so the search ends within K + 1 of them.
+    void markRejected(uint32_t eventFrame, uint32_t now) {
+        for (int k = 0; k < kicks_.count; k++) {
+            const uint32_t e = now - kicks_.age(k, now);
+            if (e == eventFrame) { kickRejSet(kickSlot(k), true); return; }
+            if ((int32_t)(eventFrame - e) > 0) return;   // past it: the event left the ring (never on a contiguous clock)
+        }
+    }
+    // Which bins of S3's cycle keep their event as a hit, from the slot counts c, n (whole events; quartered first when
+    // `novel`, as they will be when the cycle is learned): 2 (2 c_j + 1)(N + 1) >= (n_j + 1)(2 C + 1), i.e. rho_j =
+    // (c_j + 1/2)/(n_j + 1) at least half rho* = (C + 1/2)/(N + 1), C and N summed over the bins holding at least half
+    // the most events (every bin while none holds one). With every event confirmed, every bin keeps (c = n).
+    void gateKeep(bool novel, bool keep[MAX_BINS]) const {
+        uint32_t nmax = 0;
+        for (int i = 0; i < nb_; i++) {
+            const uint32_t n = novel ? gateN_[i] / 4u : gateN_[i];
+            if (n > nmax) nmax = n;
+        }
+        uint32_t C = 0, N = 0;
+        for (int i = 0; i < nb_; i++) {
+            const uint32_t n = novel ? gateN_[i] / 4u : gateN_[i];
+            if (2u * n >= nmax) { C += novel ? gateC_[i] / 4u : gateC_[i]; N += n; }
+        }
+        for (int i = 0; i < nb_; i++) {
+            const uint32_t c = novel ? gateC_[i] / 4u : gateC_[i], n = novel ? gateN_[i] / 4u : gateN_[i];
+            keep[i] = !gateOn_ || 2u * (2u * c + 1u) * (N + 1u) >= (n + 1u) * (2u * C + 1u);
+        }
+    }
+    // S3's p of bin i as it will be after this cycle's novelty quarter (when `novel`): the snap reads it.
+    float pAfter(int i, bool novel) const {
+        const uint16_t a = novel ? alpha_[i] / 4 : alpha_[i], b = novel ? beta_[i] / 4 : beta_[i];
+        return (a / 256.0f + 0.5f) / ((a + b) / 256.0f + 1.0f);
     }
 
     // Any kick in a cycle of nb bins: from half a bin before its start to half a bin before its end.
@@ -651,6 +721,7 @@ private:
             }
         }
         bool hits[MAX_BINS] = {false};
+        bool conf[MAX_BINS] = {false};   // the bin's event not rejected by the kick evidence (so far: the kick gate)
         bool any = false;
         for (int k = 0; k < kicks_.count; k++) {
             // The cycle collects from half a bin before its start to half a bin before its end: a kick just before
@@ -662,6 +733,7 @@ private:
             if (b < 0) b = 0;
             if (b > nb_ - 1) b = nb_ - 1;
             hits[b] = true;
+            if (!kickRej(kickSlot(k))) conf[b] = true;
             any = true;
         }
         repN_ = 0.0f;
@@ -718,33 +790,63 @@ private:
                 recentMax_ = recentReps_ >= 2 ? fmaxf(recent_[0], recent_[1]) : recent_[0];
             }
         }
-        // The cycle choice (plan 4.24): every predictor's prediction of this cycle from the counts before it (S3's before
-        // its novelty x0.25), then its own learning.
-        if (ccOn_) {
-            RsProfScope prof(RsProfile::CHOICE);
-            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack));
-        }
-        if (novel)
-            for (int i = 0; i < nb_; i++) { alpha_[i] /= 4; beta_[i] /= 4; }
         // One-bin jitter goes to the bin that already expects it (repetition.py snap(), plan 4.7): a kick near
-        // a bin edge must not split into two ~50% bins.
+        // a bin edge must not split into two ~50% bins. Read on S3's counts as they will be after this cycle's novelty
+        // quarter (below), so the kick gate can tell the cycle choice which events stay hits before it learns.
         bool learn[MAX_BINS];
-        for (int i = 0; i < nb_; i++) learn[i] = hits[i];
+        bool confL[MAX_BINS];   // the learned bin's event confirmed
+        int8_t moved[MAX_BINS];  // each hit's snap: -1, 0 or +1 bin
+        for (int i = 0; i < nb_; i++) { learn[i] = hits[i]; confL[i] = conf[i]; moved[i] = 0; }
         for (int i = 0; i < nb_; i++) {
             if (!hits[i]) continue;
             int best = i;
-            float pb = p(i);
+            float pb = pAfter(i, novel);
             const int nbrs[2] = {(i + nb_ - 1) % nb_, (i + 1) % nb_};
             for (int k = 0; k < 2; k++) {
                 const int j = nbrs[k];
-                if (!hits[j] && !learn[j] && p(j) > 0.5f && p(j) > pb) { best = j; pb = p(j); }
+                const float pj = pAfter(j, novel);
+                if (!hits[j] && !learn[j] && pj > 0.5f && pj > pb) { best = j; pb = pj; }
             }
-            if (best != i) { learn[i] = false; learn[best] = true; }
+            if (best != i) {
+                learn[i] = false;
+                learn[best] = true;
+                confL[i] = false;
+                confL[best] = conf[i];
+                moved[i] = (int8_t)(best == nbrs[0] ? -1 : 1);
+            }
         }
-        // learn (no forgetting: build-up section memory), with the count ceiling
+        // The kick gate (plan 4.25): which learned bins keep their event as a hit, from the slot counts before this
+        // cycle counts it (an event never votes for itself); each raw hit takes its snapped bin's verdict.
+        bool keepBin[MAX_BINS], keepHit[MAX_BINS];
+        gateKeep(novel, keepBin);
+        for (int i = 0; i < nb_; i++) keepHit[i] = hits[i] && keepBin[(i + nb_ + moved[i]) % nb_];
+        // The cycle choice (plan 4.24): every predictor's prediction of this cycle from the counts before it (S3's before
+        // its novelty x0.25), then its own learning, of the kick gate's hits.
+        if (ccOn_) {
+            RsProfScope prof(RsProfile::CHOICE);
+            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack), keepHit);
+        }
+        if (novel)
+            for (int i = 0; i < nb_; i++) {
+                alpha_[i] /= 4;
+                beta_[i] /= 4;
+                gateC_[i] /= 4;
+                gateN_[i] /= 4;
+            }
+        // learn (no forgetting: build-up section memory), with the count ceiling: a kept event is a hit, a gated one a
+        // miss; every event counts in its bin's n, a confirmed one in c
         for (int i = 0; i < nb_; i++) {
-            if (learn[i]) alpha_[i] += 256; else beta_[i] += 256;
-            if ((uint32_t)alpha_[i] + beta_[i] > COUNT_CEIL_Q8) { alpha_[i] /= 2; beta_[i] /= 2; }
+            if (learn[i] && keepBin[i]) alpha_[i] += 256; else beta_[i] += 256;
+            if (learn[i]) {
+                gateN_[i]++;
+                if (confL[i]) gateC_[i]++;
+            }
+            if ((uint32_t)alpha_[i] + beta_[i] > COUNT_CEIL_Q8) {
+                alpha_[i] /= 2;
+                beta_[i] /= 2;
+                gateC_[i] /= 2;
+                gateN_[i] /= 2;
+            }
         }
         if (psOn_) {   // on the cycle's own hits; it snaps against its own pattern
             RsProfScope prof(RsProfile::TABLE);
@@ -821,6 +923,11 @@ private:
     uint32_t prevFrame_ = 0;
     float prevBack_ = 0.0f, prevPeriod_ = 0.0f, prevLock_ = 0.0f;
     uint32_t s3SkippedLong_ = 0;
+    // the kick gate (plan 4.25): per S3 bin, the events learned there (n) and the confirmed ones (c), whole counts under
+    // S3's section rules (n <= alpha + beta <= 201 events: uint8); the kick ring's rejected flags, one bit per slot
+    uint8_t gateC_[MAX_BINS] = {0}, gateN_[MAX_BINS] = {0};
+    uint8_t kickRej_[(EVENT_RING + 7) / 8] = {0};
+    bool gateOn_ = true;
     // the pattern-sequence table (plan 4.18 (b))
     PatternSequence ps_;
     float psPred_ = 0.0f, sum1_ = 0.0f, sumPs_ = 0.0f;

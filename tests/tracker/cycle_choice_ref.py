@@ -108,9 +108,19 @@ class Candidate:
         """Predicted hits of the cycle h ahead (nb bins): the bar's reading from pointer + (h - 1) nb."""
         return read(self.a, self.b)[self.seg(self.ptr + (h - 1) * nb, nb)]
 
-    def learn(self, hits: np.ndarray) -> None:
+    def learn(self, hits: np.ndarray, keep: np.ndarray | None = None) -> None:
+        """keep: the kick gate's verdict per raw hit (plan 4.25; None: every hit). A dropped hit still takes part in
+        the snap and is learned as a miss where it lands."""
         idx = self.seg(self.ptr, len(hits))
-        h = segment_snap(np.asarray(hits, bool), prob(self.a, self.b)[idx])
+        hits = np.asarray(hits, bool)
+        h = segment_snap(hits, prob(self.a, self.b)[idx])
+        if keep is not None:
+            hp = np.r_[False, hits, False]
+            _, dest = REP.snap_dest_from(hp, np.r_[False, h, False])
+            k = np.zeros(len(hits), bool)
+            for b in np.flatnonzero(hits):
+                k[dest[b + 1] - 1] = bool(keep[b])
+            h = h & k
         self.a[idx] += h
         self.b[idx] += ~h
         over = self.a + self.b > REP.COUNT_CEIL
@@ -201,7 +211,7 @@ class CycleChoiceRef:
         return out
 
     def cycle(self, hits: np.ndarray, s3a: np.ndarray, s3b: np.ndarray, period_f: float, novel: bool,
-              to_next: int | None = None) -> dict:
+              to_next: int | None = None, keep: np.ndarray | None = None) -> dict:
         """A cycle S3 learns: S3's counts (whole cycles) before this cycle's novelty and learning; to_next: the bins
         from its start to the next cycle's (default: its own bins, contiguous cycles). Returns what was scored (per
         predictor: matches, d)."""
@@ -224,7 +234,7 @@ class CycleChoiceRef:
             self.novelty()
         for c in self.cands:
             if c is not None and c.awake(nb):
-                c.learn(hits)
+                c.learn(hits, keep)
         self.advance(nb if to_next is None else to_next)
         return scored
 

@@ -14,7 +14,11 @@ bias at 0 (R3), and the signals switched off (L4). It fails when, on any track:
   - the cycle choice (plan 4.24) differs from its reference (cycle_choice_xref.replay), or anything else changes with
     it off (its L4, the pattern-sequence dump included);
   - the kick evidence (plan 4.25) differs from its reference (kick_evidence_xref.replay), changes with the pattern
-    bias (its R3), or anything else changes with it off (its L4, the pattern-sequence and cycle-choice dumps included);
+    bias (its R3), or anything else changes with it off (its L4, the pattern-sequence and cycle-choice dumps included;
+    both runs with the kick gate off, since the gate reads the kick evidence);
+  - with the kick gate off (--no-kick-gate=1; plan 4.25, owner 2026-12-06) anything changes outside S3's, the trust
+    Q's, the table's and the cycle choice's outputs (rhythm_xref.gate_l4_check). The gate's own parity is the
+    references above, which replay the chip's kick-evidence decisions;
   - the snare score (SNARE_DETECTION_RESEARCH_2026_12.md 9, stage D), either configuration, differs from the stage D
     reference on the exact frame dump (snare_xref.check_run), changes with the pattern bias (R3), or anything else
     changes with it off (its L4, the pattern-sequence and cycle-choice dumps included);
@@ -61,7 +65,10 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     no_table = X.harness(exe, pcm, d / "notable", ["--onset-pattern-bias=0.3", "--no-pattern-sequence=1"])
     ke_ps, ke_cc = d / "psdump_noke.csv", d / "ccdump_noke.csv"
     no_ke = X.harness(exe, pcm, d / "noke", ["--onset-pattern-bias=0.3", "--no-kick-evidence=1", f"--ps-dump={ke_ps}",
-                                             f"--cc-dump={ke_cc}"])
+                                             f"--cc-dump={ke_cc}", "--no-kick-gate=1"])
+    ng_ps, ng_cc = d / "psdump_nogate.csv", d / "ccdump_nogate.csv"
+    no_gate = X.harness(exe, pcm, d / "nogate", ["--onset-pattern-bias=0.3", "--no-kick-gate=1", f"--ps-dump={ng_ps}",
+                                                 f"--cc-dump={ng_cc}"])
     sn0, sn0f = d / "snare0.csv", d / "snare0_full.csv"
     bias0 = X.harness(exe, pcm, d / "bias0", ["--onset-pattern-bias=0", f"--snare-dump={sn0}",
                                               f"--snare-full-dump={sn0f}"])
@@ -72,7 +79,7 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     off = X.harness(exe, pcm, d / "off", ["--onset-pattern-bias=0.3", "--no-rhythm-signals=1"])
     run = X.load(base)
     x = X.cross_reference(run)
-    mirror = M.compare(run.trace, M.replay(run.trace))
+    mirror = M.compare(run.trace, M.replay(run.trace, run.decisions))
     r3, l4 = X.r3_check(base, bias0), X.l4_check(base, off)
     fails = X.failures(x)
     if any(mirror["mismatches"].values()):
@@ -98,10 +105,13 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     ke_r3 = KX.r3_check(base, bias0)
     if not ke_r3["kick_evidence_identical"]:
         fails.append(f"kick evidence R3: {ke_r3}")
-    ke_l4 = KX.l4_check(base, no_ke, ((dump, ke_ps), (ccdump, ke_cc)))
+    ke_l4 = KX.l4_check(no_gate, no_ke, ((ng_ps, ke_ps), (ng_cc, ke_cc)))
     if not (all(v for k, v in ke_l4.items() if k.endswith("_identical")) and ke_l4["evidence_off"]):
         fails.append(f"kick evidence L4: {ke_l4}")
     ke_caught = [m for m in KX.CHIP_MUTANTS if KX.chip_mutant_failures(base["sig"], d, m)]
+    gate_l4 = X.gate_l4_check(base, no_gate)
+    if X.gate_l4_failures(gate_l4):
+        fails.append(f"kick gate L4: {gate_l4}")
     sn = SX.check_run(snare)
     for tag, r in sn.items():
         fails += [f"snare {tag}: {f}" for f in r["failures"]]
@@ -125,7 +135,7 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     choice = {"compared": cc["compared"], "inexact": cc["inexact"], "adopted": cc["adopted"],
               "chosen_bar": cc["chosen_bar"], "formed": cc["formed"]}
     evidence = {"events": ke["events"], "decided": ke["decided"], "confirmed": ke["confirmed"],
-                "abstained": ke["abstained"]}
+                "abstained": ke["abstained"], "gate_lines_differ": gate_l4["gate_lines_differ"]}
     snare_sum = {tag: {k: r[k] for k in ("candidates", "events_chip", "ties", "degenerate_z", "max_dp")}
                  for tag, r in sn.items()}
     return {"track": stem, "failures": fails,

@@ -21,6 +21,7 @@
 //   then for each candidate slot '|' on,mult,bins,ptr,M,D;alpha (bins Q8 ints);beta
 // --no-cycle-choice=1: the cycle choice off (L4: everything else byte-identical).
 // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4: everything else byte-identical).
+// --no-kick-gate=1: S3 and the cycle choice learn every kick event as a hit (plan 4.25's kick gate off, L4).
 // --snare-dump=PATH: at each decision of the snare score (SNARE_DETECTION_RESEARCH_2026_12.md 9, stage D; the
 //   target's configuration, RhythmSignals' instance): frame,decided,scored,logit,p,event, then the 50 features and
 //   the 50 z values (SnareScore's host debug record). --snare-full-dump=PATH: the same for the ESP32-S3's full
@@ -128,6 +129,7 @@ int usage() {
         "  --cc-dump=PATH  each cycle's cycle-choice state (plan 4.24)\n"
         "  --no-cycle-choice=1  the cycle choice off (plan 4.24, L4)\n"
         "  --no-kick-evidence=1  the kick evidence off (plan 4.25, L4)\n"
+        "  --no-kick-gate=1  S3 and the cycle choice learn every kick event (the kick gate off; plan 4.25, L4)\n"
         "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
         "  --no-snare=1  the snare score off (stage D, L4)\n"
         "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n");
@@ -461,6 +463,7 @@ static double g_noPatternSequence = -1.0;     // --no-pattern-sequence=1: the ta
 static const char* g_ccDump = nullptr;        // --cc-dump=PATH: each cycle's cycle-choice state (plan 4.24)
 static double g_noCycleChoice = -1.0;         // --no-cycle-choice=1: the cycle choice off (plan 4.24, L4)
 static double g_noKickEvidence = -1.0;        // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4)
+static double g_noKickGate = -1.0;            // --no-kick-gate=1: the kick gate off (plan 4.25, L4)
 static double g_noSnare = -1.0;               // --no-snare=1: the snare score off (stage D, L4)
 static const char* g_snareDump = nullptr;     // --snare-dump=PATH (stage D)
 static const char* g_snareFullDump = nullptr; // --snare-full-dump=PATH (stage D, the ESP32-S3's configuration)
@@ -815,6 +818,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-pattern-sequence=", 22) == 0) g_noPatternSequence = v;
             else if (std::strncmp(a, "--no-cycle-choice=", 18) == 0) g_noCycleChoice = v;
             else if (std::strncmp(a, "--no-kick-evidence=", 19) == 0) g_noKickEvidence = v;
+            else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
             else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
             else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
@@ -883,6 +887,7 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noPatternSequence > 0) tracker.setPatternSequenceForTest(false);
     if (g_noCycleChoice > 0) tracker.setCycleChoiceForTest(false);
     if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);
+    if (g_noKickGate > 0) tracker.setKickGateForTest(false);
     if (g_noSnare > 0) tracker.setSnareForTest(false);
     if (g_snareDump) {
         SnareDump::out = std::fopen(g_snareDump, "w");

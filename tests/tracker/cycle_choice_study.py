@@ -250,12 +250,12 @@ class WhatIf:
 def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float) -> tuple[list[Wrap], dict]:
     """The chip's predictions after every cycle call (from its dumps), with the what-if tables from the reference
     replay of its kick events."""
-    rp, wi = CX.Replay(), WhatIf()
+    rp, wi = CX.Replay(decisions=run.decisions), WhatIf()   # the chip's S3 learns through the kick gate (plan 4.25)
     kicks: list[int] = []
     pk, prev, ci, out = 0, None, 0, []
     stats = {"replay_mismatch": 0}
     first_lock = X.first_lock_tracker()
-    for kind, ins, o in run.trace:
+    for i, (kind, ins, o) in enumerate(run.trace):
         fl = first_lock(kind, ins, o)
         if kind == "F":
             if o[X.O_KICKS] > pk:
@@ -267,7 +267,7 @@ def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float) -> tup
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             before = {k: c.ptr for k, c in enumerate(rp.cc.cands, start=1) if c is not None}
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back))
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back), at=i)
             wi.after_cycle(rp, before)
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         d, ps = cc_dumps[ci], ps_dumps[ci]
@@ -287,19 +287,20 @@ def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float) -> tup
     return out, stats
 
 
-def snare_wraps(run: X.Run, snare_frames: list[int], beat_f: float) -> list[Wrap]:
+def snare_wraps(run: X.Run, snare_frames: list[int], beat_f: float, gate: bool = False) -> list[Wrap]:
     """The reference on the human snares at the chip's own cycles and lock: after every cycle call, what it would
-    predict for the coming cycle (with its own choice, by its own F on the snares)."""
-    rp = CX.Replay()
+    predict for the coming cycle (with its own choice, by its own F on the snares). Any event stream works; gate: S3
+    learns through the kick gate on the chip's kick-evidence decisions (plan 4.25: the chip's kick memory)."""
+    rp = CX.Replay(decisions=run.decisions if gate else None)
     prev, out = None, []
     first_lock = X.first_lock_tracker()
-    for kind, ins, o in run.trace:
+    for i, (kind, ins, o) in enumerate(run.trace):
         fl = first_lock(kind, ins, o)
         if kind != "C":
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], snare_frames, (prev[0], prev[1]), (frame, back))
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], snare_frames, (prev[0], prev[1]), (frame, back), at=i)
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.rep is None:
             continue

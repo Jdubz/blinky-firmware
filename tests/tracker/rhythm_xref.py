@@ -65,6 +65,7 @@ class Run:
     rows_path: Path
     files: dict = field(default_factory=dict)
     cycles: list = field(default_factory=list)   # confidence_study.tracker_cycles: the tracker's cycles (T3's)
+    decisions: list = field(default_factory=list)   # kick_decisions: the kick evidence's decisions (the kick gate)
 
     @property
     def f_rows(self) -> list[tuple[int, list, tuple]]:
@@ -87,7 +88,46 @@ def load(files: dict[str, Path]) -> Run:
                frames=np.genfromtxt(files["frames"], delimiter=",", names=True),
                acf=np.atleast_1d(np.genfromtxt(files["acf"], delimiter=",", names=True)),
                pats=read_patterns(files["pat"]), rows_path=files["rows"], files=dict(files),
-               cycles=tracker_cycles(files["sig"]))
+               cycles=tracker_cycles(files["sig"]), decisions=kick_decisions(files["sig"]))
+
+
+KE_AT = 19   # the kick evidence's 8 trace fields (kick_evidence_xref.KE_AT): decided total, ..., event frame, P, n, kick
+
+
+def kick_decisions(sig: Path) -> list[tuple[int, int, bool]]:
+    """(trace index, event frame, kick) of every kick-evidence decision in a --signals-trace, in order: the line where
+    the decided total steps. The kick gate's input (plan 4.25): S3 reads an event as confirmed unless the kick evidence
+    rejected it by the time the cycle is learned."""
+    out, prev = [], 0
+    for i, line in enumerate(Path(sig).read_text().splitlines()):
+        o = line.split("|")[1].split(",")
+        if len(o) < KE_AT + 7:
+            raise ValueError(f"trace line without the kick evidence's fields: {line[:80]}")
+        d = int(o[KE_AT])
+        if d > prev:
+            out.append((i, int(o[KE_AT + 3]), bool(int(o[KE_AT + 6]))))
+        prev = d
+    return out
+
+
+class Rejections:
+    """The events the kick evidence rejected, as of a trace index (decisions in order; upto() only moves forward)."""
+
+    def __init__(self, decisions: list[tuple[int, int, bool]]):
+        self.d = decisions
+        self.i = 0
+        self.rejected: set[int] = set()
+        self.at = -1
+
+    def upto(self, at: int) -> set[int]:
+        if at < self.at:
+            raise ValueError("Rejections.upto moves forward only")
+        self.at = at
+        while self.i < len(self.d) and self.d[self.i][0] <= at:
+            if not self.d[self.i][2]:
+                self.rejected.add(self.d[self.i][1])
+            self.i += 1
+        return self.rejected
 
 
 # --- events ----------------------------------------------------------------------------------------------
@@ -448,6 +488,7 @@ def replay_section_memory(run: Run) -> dict:
     prev = None
     out = {"cycles": 0, "scored_fw": 0, "scored_ref": 0, "rep_mismatch": [], "repn_mismatch": [], "skipped_long": 0,
            "ring_bound": 0, "inexact_cycles": 0, "series": []}
+    out["_rej"] = Rejections(run.decisions)   # the kick gate (plan 4.25)
     last_n = math.nan   # repN holds through a skipped cycle
     first_lock = first_lock_tracker()
     for i, (kind, ins, o) in enumerate(run.trace):
@@ -462,6 +503,7 @@ def replay_section_memory(run: Run) -> dict:
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             out["cycles"] += 1
+            out["_rejected"] = out["_rej"].upto(i)
             r_rep, r_n, rep, long_skip = _score_one(rep, prev, kicks, out)
             out["skipped_long"] += long_skip
             exact = rep is None or _q8_exact(rep)
@@ -478,7 +520,8 @@ def replay_section_memory(run: Run) -> dict:
             if r_n is not None and not _same(fw_n, r_n, tol):
                 out["repn_mismatch"].append((i, frame, fw_n, r_n, exact))
         prev = (frame, back, period, cycle_lock(fl, frame, back, o))
-    out.pop("_quiet", None)
+    for k in ("_quiet", "_rej", "_rejected"):
+        out.pop(k, None)
     return out
 
 
@@ -531,7 +574,10 @@ def _score_one(rep, prev, kicks, out):
     if in_cycle and kicks.index(in_cycle[0]) < len(kicks) - RR.EVENT_RING:
         out["ring_bound"] += 1
     hits = REP.cycle_hits(np.asarray(in_cycle, float) / FPS, start_f / FPS, period_s, rep.nb)
-    o = rep.step(hits)
+    rejected = out.get("_rejected", set())
+    conf = REP.cycle_conf(np.asarray(in_cycle, float) / FPS, [k not in rejected for k in in_cycle], start_f / FPS,
+                          period_s, rep.nb)
+    o = rep.step(hits, conf)
     return o["rep"], o["n"], rep, 0
 
 
@@ -744,6 +790,46 @@ def l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
     return out
 
 
+# The kick gate's L4 (plan 4.25, owner 2026-12-06): what it may change, and nothing else. S3's outputs (repPred, repN),
+# the trust Q that reads repPred (reported; the LEDs read it only with beatgatetrust on, off by default), the
+# pattern-sequence table (it reads S3's rate and repPred) and the cycle choice. The trace's mirror fields are (L,
+# locked, support, agree, agree_lock, rep_pred, rep_n, peakiness, switches, kick_total, trust, high_total), then the
+# table's 4 and the choice's 3.
+GATE_COLUMNS = ("rep_pred", "rep_n", "beat_trust", "ps_pred", "ps_choice", "cc_mult", "cc_f", "cc_f1")
+GATE_TRACE = frozenset({5, 6, 10, 12, 13, 14, 15, 16, 17, 18})
+
+
+def gate_l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
+    """With the kick gate off (--no-kick-gate=1) every output outside GATE_COLUMNS / GATE_TRACE is byte-identical: the
+    harness rows without those columns, every trace line without those fields (inputs included), the pattern, frame
+    and acf dumps. Reports where the allowed outputs differ (the gate acting)."""
+    def rows(path):  # noqa: E306
+        lines = Path(path).read_text().splitlines()
+        head = lines[0].split(",")
+        keep = [i for i, c in enumerate(head) if c not in GATE_COLUMNS]
+        return [",".join(ln.split(",")[i] for i in keep) for ln in lines]
+
+    def trace(path, allowed):  # noqa: E306
+        out = []
+        for ln in Path(path).read_text().splitlines():
+            head, tail = ln.split("|")
+            t = tail.split(",")
+            out.append(head + "|" + ",".join(x for i, x in enumerate(t) if (i in GATE_TRACE) == allowed))
+        return out
+    r = {"rows_identical": rows(on["rows"]) == rows(off["rows"]),
+         "trace_identical": trace(on["sig"], False) == trace(off["sig"], False)}
+    for k in ("pat", "frames", "acf"):
+        r[f"{k}_identical"] = Path(on[k]).read_bytes() == Path(off[k]).read_bytes()
+    a, b = trace(on["sig"], True), trace(off["sig"], True)
+    r["gate_lines_differ"] = sum(x != y for x, y in zip(a, b))
+    return r
+
+
+def gate_l4_failures(r: dict) -> list[str]:
+    return [k for k in ("rows_identical", "trace_identical", "pat_identical", "frames_identical", "acf_identical")
+            if not r[k]]
+
+
 # --- everything ------------------------------------------------------------------------------------------
 
 
@@ -873,7 +959,7 @@ def _dead_high_band(run: Run) -> Run:
     """The chip before 2026-12-03: the high-band picker never fired (its traced count stays 0)."""
     tr = [(k, ins, o[:O_HIGHS] + (0,)) for k, ins, o in run.trace]
     return Run(trace=tr, frames=run.frames, acf=run.acf, pats=run.pats, rows_path=run.rows_path, files=run.files,
-               cycles=run.cycles)
+               cycles=run.cycles, decisions=run.decisions)
 
 
 def _even_lag_votes(run: Run) -> Run:
@@ -882,7 +968,7 @@ def _even_lag_votes(run: Run) -> Run:
     tr = [(k, (ins[:2] + [x - (int(x) % 2) for x in ins[2:5]] + ins[5:]) if k == "D" else ins, o)
           for k, ins, o in run.trace]
     return Run(trace=tr, frames=run.frames, acf=run.acf, pats=run.pats, rows_path=run.rows_path, files=run.files,
-               cycles=run.cycles)
+               cycles=run.cycles, decisions=run.decisions)
 
 
 def _no_snap(hits, p):
