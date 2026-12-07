@@ -191,8 +191,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     g = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     starts = window_starts(end - lag)
     wraps = wraps_from_dump(dumps)
-    import cycle_choice_study as CC   # here: cycle_choice_study imports this module
-    t3, base = CC.with_baseline(t3_table(wraps, kicks, starts, lag), run, kicks, starts, lag, g, end - lag)
+    t3 = t3_table(wraps, kicks, starts, lag)
     snare_frames = [int(round((s + lag) * FPS)) for s in labels.snares]
     t3s = t3_table(snare_wraps(run, snare_frames), snares, starts, lag) if len(snares) >= 8 else {}
     m1 = CS.study_track(stem)
@@ -208,7 +207,6 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "table_predicts_share": round(float(np.mean([1 in w.ph for w in wraps])), 3) if wraps else None,
         "max_stored": max((dd.stored for dd in dumps), default=0),
         "T3": {f"{p}_h{h}": mean(t3.get((p, h), [])) for p in PREDICTORS for h in HORIZONS},
-        "T3_baseline": base,
         "T3s": {f"{p}_h{h}": mean(t3s.get((p, h), [])) for p in PREDICTORS for h in HORIZONS},
         "windows": int(np.isfinite(np.asarray(t3.get(("1x", 1), []), float)).sum()),
         "M1_kick_F": {k: (m1k.get(k) or {}).get("f") for k in ("P1", "P2", "PS")},
@@ -286,8 +284,6 @@ def report(rows: list[dict]) -> str:
             L.append("")
             L.append(f"BAR ({pr} vs 1x, h = {h}): M1's tracks {b['m1_tracks']}; old rule met: {b['met']}; "
                      f"{V.line(b['verdict'])}")
-    import cycle_choice_study as CC
-    L += CC.baseline_lines(rows, ("chosen", "table", "1x"))
     return "\n".join(L)
 
 
