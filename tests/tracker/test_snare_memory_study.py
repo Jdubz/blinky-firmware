@@ -196,6 +196,9 @@ def test_kick_bar_known_answers():
 
 def test_reset_bar_reads_the_right_streams():
     rows = [{"track": "a", "T3s": {"high": {"chosen_h1": 0.2}}, "T3s_reset": {"high": {"chosen_h1": 0.1},
-                                                                             "nrf": {"chosen_h1": 0.25}}}]
+                                                                             "nrf": {"chosen_h1": 0.25},
+                                                                             "nrf_heldout": {"chosen_h1": 0.22}}}]
     assert M.reset_bar(rows, 1, "today")["mean_a"] == 0.2 and M.reset_bar(rows, 1, "reset")["mean_a"] == 0.1
-    assert M.reset_bar(rows, 1, "today")["mean_b"] == 0.25 and M.reset_bar(rows, 1, "today")["met"]
+    # the held-out events by default (2026-12-07); the in-sample ones on request
+    assert M.reset_bar(rows, 1, "today")["mean_b"] == 0.22 and M.reset_bar(rows, 1, "today")["met"]
+    assert M.reset_bar(rows, 1, "today", ev="nrf")["mean_b"] == 0.25

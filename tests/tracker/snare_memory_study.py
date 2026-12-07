@@ -39,7 +39,6 @@ pattern. Every number is reported per track, misses included; none is a pass mar
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
 import sys
@@ -65,7 +64,8 @@ DECISION_FRAMES = 2       # the snare score decides 2 frames after the candidate
 TOL = 0.05
 HORIZONS = C.HORIZONS
 FORMS = ("1x", "table", "chosen", "bar")
-EVIDENCE = ("human", "high", "s3", "nrf")
+EVIDENCE = ("human", "high", "s3", "nrf", "nrf_heldout")   # nrf: SnareWeights.h, in-sample; nrf_heldout: each
+#                                                            track's leave-one-track-out fold (study_track's fold)
 # The bar (proposed, as the plan's 4.24: the owner may change it): the chip's snare events against the evidence the chip
 # had before (high), on the form carried (chosen): the mean T3s up, and no track down by more than BAR_DROP.
 BAR_FORM = "chosen"
@@ -255,8 +255,31 @@ def role(events_t: np.ndarray, wraps: list[CS.Wrap], snares: np.ndarray, lag: fl
 # --- one review -------------------------------------------------------------------------------------------------------
 
 
+def heldout_events(frames: np.ndarray, fold: tuple[dict, object]) -> list[tuple[int, int]]:
+    """(candidate frame, decision frame) of the events the chip's snare score gives with one fold's weights: the
+    reference (snare_stage_d_ref.SnareRef) on the run's exact frame dump, candidates from upulse (the chip's shadow
+    picker at any bias). fold: (weights fitted without this track, the nRF52840's variant)."""
+    import snare_stage_d_ref as DR
+    weights, variant = fold
+    sframe = frames["sframe"].astype(np.int64)
+    out = DR.run(frames, weights, variant, pulse="upulse")
+    return [(int(sframe[o["n"]]), int(sframe[o["n"]]) + DECISION_FRAMES) for o in out if o["event"]]
+
+
+def heldout_folds(rows_d: list[dict], variant) -> dict[str, dict]:
+    """Each review's leave-one-track-out weights for the chip's nRF52840 variant: snare_stage_d_study.final_weights
+    (the chip's own fit: the global rule, chosen inside the fold) on every other review's stage D rows (-50 dB,
+    exact dump). The held-out track never reaches its fold."""
+    import snare_stage_d_study as SD
+    return {r["track"]: SD.final_weights([x for x in rows_d if x["track"] != r["track"]], variant) for r in rows_d}
+
+
 @C.names_track()
-def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
+def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path,
+                fold: tuple[dict, object] | None = None) -> dict:
+    """One review. fold: this track's held-out snare weights and the nRF52840 variant (heldout_folds): its events
+    (stream "nrf_heldout") are the chip's snare score as it would be without this track in its fit. The committed
+    SnareWeights.h was fitted on all 15 reviews, so stream "nrf" is in-sample (F 0.697 against 0.637 held out)."""
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
     import snare_stage_a_study as SA
@@ -267,9 +290,9 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     labels = load_drum_labels(hpath, CORPUS / f"{stem}.onsets_consensus.json")
     ranges = json.loads(hpath.read_text())["reviewed_ranges"]
     d = tmpd / stem
-    sn, snf = d / "snare.csv", d / "snare_full.csv"
-    files = X.harness(exe, pcm, d, ["--onset-pattern-bias=0.3", f"--snare-dump={sn}", f"--snare-full-dump={snf}"],
-                      fps=fps)
+    sn, snf, frd = d / "snare.csv", d / "snare_full.csv", d / "frames.csv"
+    files = X.harness(exe, pcm, d, ["--onset-pattern-bias=0.3", f"--snare-dump={sn}", f"--snare-full-dump={snf}",
+                                    f"--frame-features={frd}", "--frame-features-exact=1"], fps=fps)
     run = X.load(files)
     kick_ev = X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)] / FPS
     end = float(len(run.f_rows)) / FPS
@@ -291,8 +314,15 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         sw["T3s"]["high"] = t3s_windows(run, provider_of([(f, f) for f in high]), snares, starts, kchk.lag_s, beat_f)
     out["events"]["high"] = SA.prf(snares[win], np.asarray([f / FPS for f in high], float)[
         SA.window_mask(np.asarray([f / FPS for f in high], float) - kchk.lag_s, ranges, WARMUP_S, end)] - kchk.lag_s)
-    for tag, path in (("s3", snf), ("nrf", sn)):
-        ev = chip_events(SX.read_dump(path))
+    ev_by = {"s3": chip_events(SX.read_dump(snf)), "nrf": chip_events(SX.read_dump(sn))}
+    if fold is not None:
+        frames = SX.read_dump(frd)
+        ev_by["nrf_heldout"] = heldout_events(frames, fold)
+        # the same reference with the committed weights must give the chip's own events (the dump is the chip's)
+        chip_ref = heldout_events(frames, SX.weights_and_variant(SX.header_sources()["nrf"]))
+        out["heldout_check"] = {"reference_events": len(chip_ref), "chip_events": len(ev_by["nrf"]),
+                                "differ": len(set(chip_ref) ^ set(ev_by["nrf"]))}
+    for tag, ev in ev_by.items():
         ev_t = np.asarray([n / FPS for n, _ in ev], float)
         chk = HL.known(ev_t[ev_t >= WARMUP_S], snares, end - WARMUP_S, HL.ONSET_S, f"{stem} {tag} snare events")
         lab = ev_t - chk.lag_s
@@ -311,6 +341,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     nrf_lag = HL.known(nrf_t[nrf_t >= WARMUP_S], snares, end - WARMUP_S, HL.ONSET_S, f"{stem} nrf snare events").lag_s
     streams = {"human": (constant(human), kchk.lag_s), "high": (provider_of([(f, f) for f in high]), kchk.lag_s),
                "nrf": (provider_of(nrf_ev), nrf_lag)}
+    if "nrf_heldout" in ev_by:
+        ho = ev_by["nrf_heldout"]
+        ho_t = np.asarray([n / FPS for n, _ in ho], float)
+        streams["nrf_heldout"] = (provider_of(ho), HL.known(ho_t[ho_t >= WARMUP_S], snares, end - WARMUP_S, HL.ONSET_S,
+                                                            f"{stem} nrf held-out snare events").lag_s)
     if len(snares) >= 8:
         for tag, (prov, lag) in streams.items():
             st = PS.window_starts(end - lag)
@@ -330,7 +365,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
                                    "baseline": C.baseline_t3(C.trace_cycles(run.trace), kicks, starts, kchk.lag_s, g,
                                                              end - kchk.lag_s)})
     out["resets"]["kick"] = new_slot_resets(run, kp, gate=True)
-    for p in list(files.values()) + [sn, snf, pcm]:
+    for p in list(files.values()) + [sn, snf, frd, pcm]:
         Path(p).unlink(missing_ok=True)
     return out
 
@@ -389,14 +424,18 @@ def report(rows: list[dict]) -> str:
          f"{len(rows)} complete reviews. Evidence: human snares (the ceiling), the ESP32-S3's configuration (s3), the "
          "nRF52840's (nrf); events causal (decided by the cycle's scoring frame).", "",
          "### Snare events against the human snares (F at +-50 ms, reviewed window)", "",
-         "| track | snares | high-band events P / R / F | s3 P / R / F | nrf P / R / F |", "|---|---|---|---|---|"]
+         "| track | snares | high-band events P / R / F | s3 P / R / F | nrf P / R / F | nrf held out P / R / F |",
+         "|---|---|---|---|---|---|"]
     for r in rows:
         e = r["events"]
         L.append(f"| {r['track']} | {r['snares']} | " + " | ".join(
-            f"{f3(e[t]['p'])} / {f3(e[t]['r'])} / {f3(e[t]['f'])}" for t in ("high", "s3", "nrf")) + " |")
+            f"{f3((e.get(t) or {}).get('p'))} / {f3((e.get(t) or {}).get('r'))} / {f3((e.get(t) or {}).get('f'))}"
+            for t in ("high", "s3", "nrf", "nrf_heldout")) + " |")
     L.append("| **mean** | | " + " | ".join(
-        f"{f3(mean_of(rows, lambda r: r['events'][t]['p']))} / {f3(mean_of(rows, lambda r: r['events'][t]['r']))} / "
-        f"**{f3(mean_of(rows, lambda r: r['events'][t]['f']))}**" for t in ("high", "s3", "nrf")) + " |")
+        f"{f3(mean_of(rows, lambda r: (r['events'].get(t) or {}).get('p')))} / "
+        f"{f3(mean_of(rows, lambda r: (r['events'].get(t) or {}).get('r')))} / "
+        f"**{f3(mean_of(rows, lambda r: (r['events'].get(t) or {}).get('f')))}**"
+        for t in ("high", "s3", "nrf", "nrf_heldout")) + " |")
     for h in HORIZONS:
         L += ["", f"### T3s at h = {h}: 1x / table / chosen / bar (oracle)", "",
               "| track | " + " | ".join(EVIDENCE) + " |", "|---|" + "---|" * len(EVIDENCE)]
@@ -412,8 +451,14 @@ def report(rows: list[dict]) -> str:
     L += ["", f"### The bar (proposed): the chip's snare events against the high-band events, {BAR_FORM}, mean up and no "
           f"track down by more than {BAR_DROP}", ""]
     for h in HORIZONS:
+        bc = bar_check(rows, h, ev="nrf_heldout")
+        L.append(f"- h = {h}, held-out events (the verdict's): mean {f3(bc['mean_high'])} -> {f3(bc['mean_snare'])}: "
+                 f"{V.line(bc['verdict'])}")
         bc = bar_check(rows, h)
-        L.append(f"- h = {h}: mean {f3(bc['mean_high'])} -> {f3(bc['mean_snare'])}: {V.line(bc['verdict'])}")
+        L.append(f"  - in-sample events (SnareWeights.h, history): mean {f3(bc['mean_high'])} -> "
+                 f"{f3(bc['mean_snare'])}: {V.line(bc['verdict'])}")
+    L.append("HELD-OUT CHECK (the reference with the committed weights against the chip's own events on its dump): "
+             + "; ".join(f"{r['track']} {r['heldout_check']}" for r in rows if r.get("heldout_check")))
     L += baseline_report(rows)
     L += reset_report(rows)
     L += ["", "### Role verdict (D.1): events where the chosen memory predicted a snare (+-50 ms), reported only", "",
@@ -438,7 +483,7 @@ def baseline_report(rows: list[dict]) -> list[str]:
          f"- T3s, a snare on every beat of the chip's cycles (label-free): {f3(sb)}",
          f"- T3 (the kick memory), a kick on every beat of the chip's cycles: {f3(kb)}; on every human-grid beat "
          f"(context): {f3(kg)}"]
-    for ev in ("nrf", "human"):
+    for ev in ("nrf_heldout", "nrf", "human"):
         d = {r["track"]: round(a - b, 3) for r in rows
              if (a := (r["T3s"].get(ev) or {}).get(f"{BAR_FORM}_h1")) is not None
              and (b := (r["T3s"].get("baseline") or {}).get("beat_h1")) is not None}
@@ -450,25 +495,25 @@ def baseline_report(rows: list[dict]) -> list[str]:
     return L
 
 
-RESET_EVIDENCE = ("human", "high", "nrf")
+RESET_EVIDENCE = ("human", "high", "nrf", "nrf_heldout")
 
 
 def reset_cell(today, reset) -> str:
     return f"{f3(today)} -> {f3(reset)}"
 
 
-def reset_bar(rows: list[dict], h: int, base: str, form: str = BAR_FORM) -> dict:
+def reset_bar(rows: list[dict], h: int, base: str, form: str = BAR_FORM, ev: str = "nrf_heldout") -> dict:
     """The proposed snare bar with the reset: the snare events (nrf) through the memory with the reset, against the
     high-band events through `base` ("today": the memory as on the chip; "reset": the same memory). Mean up, no track
     down by more than BAR_DROP."""
     pairs = []
     for r in rows:
         hi = (r["T3s"].get("high") if base == "today" else r["T3s_reset"].get("high")) or {}
-        sn = r["T3s_reset"].get("nrf") or {}
+        sn = r["T3s_reset"].get(ev) or {}
         a, b = hi.get(f"{form}_h{h}"), sn.get(f"{form}_h{h}")
         if a is not None and b is not None:
             pairs.append((r["track"], a, b))
-    return _pairs_bar(pairs, V.snare_noise(form))
+    return _pairs_bar(pairs, V.snare_noise(form))   # ev: the held-out events by default (2026-12-07)
 
 
 def kick_bar(rows: list[dict], h: int = 1, form: str = BAR_FORM) -> dict:
@@ -602,6 +647,12 @@ def diagnose(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, bucket_s:
     return "\n".join(L)
 
 
+def track_job(job: tuple) -> dict:
+    """study_track with a fold, as a process-pool job (a top-level function: lambdas don't pickle)."""
+    stem, exe, fps, ffmpeg, tmp, weights, variant = job
+    return study_track(stem, exe, fps, ffmpeg, Path(tmp), (weights, variant))
+
+
 def main() -> int:
     from drum_errors_study import reviewed
     from parallel import map_tracks
@@ -624,16 +675,26 @@ def main() -> int:
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
                 f.write(text + "\n")
         return 0
+    import snare_stage_d_study as SD
+    stems = reviewed()
     with tempfile.TemporaryDirectory() as tmp:
         sys.stdout.flush()
-        job = functools.partial(study_track, exe=a.harness, fps=a.fps, ffmpeg=ffmpeg, tmpd=Path(tmp))
-        rows = list(map_tracks(job, reviewed()))
+        # the chip's nRF52840 snare score held out per track (2026-12-07): stage D's rows at -50 dB (the fit's own
+        # data), each track's weights fitted on the others; then the study with each track's fold
+        rows_d = list(map_tracks(SD.one_track, [(s, SD.BASE, a.harness, a.fps, ffmpeg, tmp) for s in stems]))
+        _, variant = SX.weights_and_variant(SX.header_sources()["nrf"])
+        folds = heldout_folds(rows_d, variant)
+        print("HELD-OUT FOLDS (nRF52840 variant, tau per track): "
+              + ", ".join(f"{t} {w['tau']}" for t, w in folds.items()), flush=True)
+        rows = list(map_tracks(track_job, [(s, a.harness, a.fps, ffmpeg, tmp, folds[s], variant) for s in stems]))
     text = report(rows)
     print("\n" + text)
     if a.json:
         bars = {f"h{h}": {"snare_vs_high_today": reset_bar(rows, h, "today"), "snare_vs_high_reset": reset_bar(rows, h, "reset"),
                           "kick": kick_bar(rows, h)} for h in HORIZONS}
-        a.json.write_text(json.dumps({"tracks": rows, "reset_bars": bars},
+        snare_bars = {f"h{h}": {"heldout": bar_check(rows, h, ev="nrf_heldout"), "in_sample": bar_check(rows, h)}
+                      for h in HORIZONS}
+        a.json.write_text(json.dumps({"tracks": rows, "reset_bars": bars, "snare_bars": snare_bars},
                                      default=lambda o: o.item() if hasattr(o, "item") else str(o)))
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
