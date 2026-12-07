@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import contextvars
+import functools
 import json
 import math
 import os
@@ -347,6 +348,21 @@ def t3_offset_search(pred: np.ndarray, span: tuple[float, float], hits: np.ndarr
 # The track a study is scoring (set at the top of its study_track / synthetic_row): offset_check names it in every
 # message, so a flag from the pattern-sequence or cycle-choice tables says which track it came from (2026-12-07).
 TRACK: contextvars.ContextVar[str] = contextvars.ContextVar("TRACK", default="")
+
+
+def names_track(fmt: str = "{}"):
+    """Decorator for a study's study_track / synthetic_row: the track (its first argument, through `fmt`) is TRACK for
+    the call and reset after it, so nothing leaks into the next call or the next test."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(name, *a, **k):
+            tok = TRACK.set(fmt.format(name))
+            try:
+                return fn(name, *a, **k)
+            finally:
+                TRACK.reset(tok)
+        return wrapper
+    return deco
 
 
 def offset_check(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, what: str,

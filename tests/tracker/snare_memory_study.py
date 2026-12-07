@@ -274,12 +274,12 @@ def heldout_folds(rows_d: list[dict], variant) -> dict[str, dict]:
     return {r["track"]: SD.final_weights([x for x in rows_d if x["track"] != r["track"]], variant) for r in rows_d}
 
 
+@C.names_track()
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path,
                 fold: tuple[dict, object] | None = None) -> dict:
     """One review. fold: this track's held-out snare weights and the nRF52840 variant (heldout_folds): its events
     (stream "nrf_heldout") are the chip's snare score as it would be without this track in its fit. The committed
     SnareWeights.h was fitted on all 15 reviews, so stream "nrf" is in-sample (F 0.697 against 0.637 held out)."""
-    C.TRACK.set(stem)   # offset_check names the track in its messages
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
     import snare_stage_a_study as SA
