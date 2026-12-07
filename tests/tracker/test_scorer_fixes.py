@@ -218,4 +218,14 @@ def test_offset_check_names_the_track(capsys):
 def test_every_table_study_sets_the_track(mod):
     import importlib
     m = importlib.import_module(mod)
-    assert "C.TRACK.set(" in inspect.getsource(m.study_track)
+    assert "@C.names_track()" in inspect.getsource(m.study_track)
+
+
+def test_names_track_resets_after_the_call():
+    @C.names_track("synthetic {}")
+    def f(name):
+        return C.TRACK.get()
+    assert f("A1") == "synthetic A1" and C.TRACK.get() == ""
+    with pytest.raises(ZeroDivisionError):
+        C.names_track()(lambda name: 1 / 0)("x")
+    assert C.TRACK.get() == ""
