@@ -11,6 +11,10 @@
 //               maxima and the noise level; at n+2 the 8 delayed features, their z values, the rest of the logit, the
 //               normaliser's shared weights, the decision. Candidates are >= 2 frames apart, so one pending slot does:
 //               at n+2 the old candidate is finished before a new one starts
+//   new track   the normaliser is track-relative and the weights were fitted with it starting fresh on each track, so
+//               newTrack() (RhythmSignals: S3's 30 s silence reset, its "new track") restarts it, warm-up included,
+//               at the next candidate (a pending one finishes on the old state). The rings and the previous frame
+//               are the audio's own and stay
 //   decision    the committed global rule: event iff logit >= logit(tau), i.e. p >= tau. p is reported for every
 //               decided candidate (the score reads sound, not role: any other rule stays offline, on p)
 // The configuration (which features, which are normalised, the prominence rings, the weights) comes from
@@ -147,6 +151,11 @@ public:
     uint32_t dropped() const { return dropped_; }    // a candidate that arrived while one was pending (never, by D.2)
 
     void reset() { *this = SnareScoreT(); }
+    // A new track: the normaliser (anchors, MADs, the strength quantile, the warm-up count) restarts at the next
+    // candidate, as the weights' fit started it on each track (SNARE_DETECTION_RESEARCH_2026_12.md 9, the review of
+    // 2026-12-07).
+    void newTrack() { restart_ = true; }
+    bool restartPending() const { return restart_; }
 
 #ifdef BLINKY_HOST_HARNESS
     // Host only (the harness's --snare-dump, L3 diagnosis): the decided candidate's 50 features and z values. Static,
@@ -253,8 +262,17 @@ private:
         return t;
     }
 
+    void restartNormaliser() {
+        for (int j = 0; j < (NZ > 0 ? NZ : 1); j++) acc_[j] = mad_[j] = 0.0f;
+        accw_ = madw_ = q_ = qdev_ = qw_ = 0.0f;
+        qInit_ = false;
+        seen_ = 0;
+        restart_ = false;
+    }
+
     void start(uint32_t frame, const SnareFrame& in, const float* T, const Sums& s) {
         using namespace SnareFeat;
+        if (restart_) restartNormaliser();   // before any z: the candidate is the new track's first
         float E[NB] = {0}, lg[NB] = {0};   // per-bin means and their logs: only the flatnesses read them
         for (int b = 0; b < NB; b++) {
             E[b] = T[b] / static_cast<float>(EDGES[b + 1] - EDGES[b]);
@@ -401,6 +419,7 @@ private:
     // outputs
     float p_ = 0.0f, logit_ = 0.0f;
     bool hasP_ = false, lastEvent_ = false, lastScored_ = false;
+    bool restart_ = false;   // newTrack() was called: the normaliser restarts at the next candidate (fills padding)
     uint32_t lastN_ = 0, decided_ = 0, scored_ = 0, events_ = 0, dropped_ = 0;
 };
 

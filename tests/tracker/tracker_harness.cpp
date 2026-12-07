@@ -27,6 +27,8 @@
 //   target's configuration, RhythmSignals' instance): frame,decided,scored,logit,p,event, then the 50 features and
 //   the 50 z values (SnareScore's host debug record). --snare-full-dump=PATH: the same for the ESP32-S3's full
 //   configuration, a standalone instance fed the same frames (the host builds the nRF52840's as the target).
+//   --snare-restarts=PATH: the frame of each new-track signal (S3's 30 s silence reset); both instances restart their
+//   normaliser at the first candidate after it.
 // --no-snare=1: the snare score off (L4: everything else byte-identical).
 // The frame dump (--frame-features) ends with upulse (the un-biased shadow picker's strength) and sframe (the
 //   frame on RhythmSignals' clock).
@@ -134,6 +136,7 @@ int usage() {
         "  --no-kick-evidence=1  the kick evidence off (plan 4.25, L4)\n"
         "  --no-kick-gate=1  S3 and the cycle choice learn every kick event (the kick gate off; plan 4.25, L4)\n"
         "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
+        "  --snare-restarts=PATH  the frame of each new-track signal (the snare normaliser restarts after it)\n"
         "  --no-snare=1  the snare score off (stage D, L4)\n"
         "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n");
     return 2;
@@ -234,8 +237,16 @@ static const char* g_frameFeatures = nullptr;
 namespace SnareDump {
 FILE* out = nullptr;
 FILE* fullOut = nullptr;
+FILE* restartsOut = nullptr;   // --snare-restarts=PATH: the frame of each new-track signal (RhythmSignals' S3 reset)
 SnareScoreT<SnareCfgS3> full;
 const AudioTracker* tracker = nullptr;
+bool fullRestart = false;      // a new track signalled this frame: the standalone full score takes it after its step,
+//                                as RhythmSignals' instance does (its step for the frame came before onCycle)
+
+void newTrack() {
+    if (restartsOut) std::fprintf(restartsOut, "%u\n", tracker->getSignalFrame());
+    fullRestart = true;
+}
 
 template <class S>
 void write(FILE* f, const S& s) {
@@ -261,6 +272,10 @@ void stepFull() {
                         s.getRawCrest(), s.getSpectralCentroid(), s.getRawRolloff(), s.getRawSpectralFlux(),
                         s.getSnareNoiseBandFlux(), s.getSnareBandFluxSum()};
     full.step(tracker->getSignalFrame(), sf);
+    if (fullRestart) {
+        full.newTrack();
+        fullRestart = false;
+    }
 }
 }  // namespace SnareDump
 
@@ -501,6 +516,7 @@ static double g_noKickGate = -1.0;            // --no-kick-gate=1: the kick gate
 static double g_noSnare = -1.0;               // --no-snare=1: the snare score off (stage D, L4)
 static const char* g_snareDump = nullptr;     // --snare-dump=PATH (stage D)
 static const char* g_snareFullDump = nullptr; // --snare-full-dump=PATH (stage D, the ESP32-S3's configuration)
+static const char* g_snareRestarts = nullptr; // --snare-restarts=PATH (the snare normaliser's new-track signals)
 
 namespace SignalsTrace {
 FILE* out = nullptr;
@@ -879,6 +895,10 @@ int main(int rawArgc, char** rawArgv) {
                 g_snareFullDump = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--snare-restarts=", 17) == 0) {
+                g_snareRestarts = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--pattern-dump=", 15) == 0) {
                 g_patternDump = eq + 1;
                 continue;
@@ -1015,6 +1035,16 @@ int main(int rawArgc, char** rawArgv) {
             SnareDump::write(SnareDump::fullOut, sc);
         };
     }
+    if (g_snareRestarts) {
+        SnareDump::restartsOut = std::fopen(g_snareRestarts, "w");
+        if (!SnareDump::restartsOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_snareRestarts);
+            return 2;
+        }
+        std::fprintf(SnareDump::restartsOut, "frame\n");
+    }
+    SnareDump::tracker = &tracker;
+    RhythmSignals::newTrackHook = SnareDump::newTrack;
     if (g_signalsTrace) {
         SignalsTrace::out = std::fopen(g_signalsTrace, "w");
         if (!SignalsTrace::out) {
@@ -1247,6 +1277,7 @@ int main(int rawArgc, char** rawArgv) {
     if (SignalsTrace::ccOut) std::fclose(SignalsTrace::ccOut);
     if (SnareDump::out) std::fclose(SnareDump::out);
     if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
+    if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);
     if (FrameDump::out) std::fclose(FrameDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);

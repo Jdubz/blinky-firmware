@@ -17,6 +17,9 @@ What it models (the chip's way of computing the stage B score):
                feature as above; it runs from the first frame on
   prominence   the mean of allT and of the noise band over the k frames before n (fewer at the start), from rings
   decision     p = sigmoid(logit); event iff p >= tau (the committed global rule)
+  new track    restarts (the chip's new-track signals, frames on RhythmSignals' clock, the harness's --snare-restarts):
+               the normaliser starts afresh, warm-up included, at the first candidate whose frame (the dump's sframe)
+               is after a signal; a candidate pending at the signal finishes on the old state (2026-12-07)
   variants     the nRF52840's trims (D.6): which features are normalised, which prominence rings, their length
 
 Inputs: one frame-dump row per spectral frame (structured array: e0-e10, f0-f10, the globals, a pulse column).
@@ -214,15 +217,18 @@ class SnareRef:
     "feature_names" must equal variant.columns()). pulse: the column the candidates come from ("pulse" in a run with
     the bias off, "upulse" for the chip's shadow picker at any bias)."""
 
-    def __init__(self, weights: dict, variant: Variant = FULL, pulse: str = "pulse"):
+    def __init__(self, weights: dict, variant: Variant = FULL, pulse: str = "pulse", restarts=()):
         if list(weights["feature_names"]) != variant.columns():
             raise ValueError("the weights' feature names are not this variant's columns")
         w = [float(x) for x in weights["w"]]
         self.bias, self.w = w[0], dict(zip(variant.columns(), w[1:]))
         self.tau = float(weights["tau"])
         nz = weights["normalise"]
-        self.norm = Normaliser(variant.z_names(), nz["alpha"], nz["anchor_q"], nz["q_step"], nz["mad_scale"],
-                               nz["z_clip"], nz["min_seen"])
+        self._norm_args = (variant.z_names(), nz["alpha"], nz["anchor_q"], nz["q_step"], nz["mad_scale"],
+                           nz["z_clip"], nz["min_seen"])
+        self.norm = Normaliser(*self._norm_args)
+        self.restarts = sorted(int(f) for f in restarts)   # new-track signals not yet taken
+        self.restarted = 0
         self.v, self.pulse = variant, pulse
         self.raw = set(variant.raw_names())
         self.zset = set(variant.z_names())
@@ -301,6 +307,11 @@ class SnareRef:
 
     # candidate frame n
     def _start(self, row, n, s, E, T, allT, noise, body, top):
+        if self.restarts and int(row["sframe"]) > self.restarts[0]:   # a new track before this candidate
+            while self.restarts and int(row["sframe"]) > self.restarts[0]:
+                self.restarts.pop(0)
+            self.norm = Normaliser(*self._norm_args)
+            self.restarted += 1
         P = self.prev_T
         pall, pnoise, pbody = sum(P), sum(P[b] for b in NOISE), sum(P[b] for b in BODY)
         low = sum(T[b] for b in LOW)
@@ -375,6 +386,6 @@ class SnareRef:
                 "p": prob, "scored": p["scored"], "event": bool(p["scored"] and prob >= self.tau)}
 
 
-def run(fr, weights: dict, variant: Variant = FULL, pulse: str = "pulse") -> list[dict]:
-    """Every decided candidate of a frame dump, in order."""
-    return SnareRef(weights, variant, pulse).run(fr)
+def run(fr, weights: dict, variant: Variant = FULL, pulse: str = "pulse", restarts=()) -> list[dict]:
+    """Every decided candidate of a frame dump, in order. restarts: the new-track signals' frames (see SnareRef)."""
+    return SnareRef(weights, variant, pulse, restarts).run(fr)

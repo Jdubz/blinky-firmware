@@ -34,7 +34,7 @@ def test_heldout_events_map_rows_to_frames(monkeypatch):
     frames["sframe"] = [100, 101, 102, 103, 104, 105, 109, 110]
     calls = {}
 
-    def fake_run(fr, weights, variant, pulse="pulse"):
+    def fake_run(fr, weights, variant, pulse="pulse", restarts=()):
         calls["pulse"], calls["weights"], calls["variant"] = pulse, weights, variant
         return [{"n": 1, "decided": 3, "scored": True, "p": 0.6}, {"n": 2, "decided": 4, "scored": True, "p": 0.2},
                 {"n": 4, "decided": 6, "scored": True, "p": 0.9}, {"n": 5, "decided": 7, "scored": False, "p": 1.0}]

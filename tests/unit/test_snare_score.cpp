@@ -10,6 +10,8 @@
  *      the noise share, the prominence over the k frames before (not the candidate's own).
  *   4. Silence and zero spectra give finite outputs (checked on the bits, which -Ofast can't compile away).
  *   5. The event equals logit >= LOGIT_TAU, and p is the logistic of the logit.
+ *   6. newTrack(): the normaliser restarts at the next candidate (its warm-up again; the candidate's p equals a fresh
+ *      score's on the same candidates since the signal), a pending candidate finishes on the old state, the size holds.
  *
  * Compile and run (CI: pr-validation.yml, "Tracker Harness"; tracker-study.yml's test gate):
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_snare_score.cpp -o build/test_snare_score
@@ -270,6 +272,62 @@ static void testEventIsTheLogitAgainstTau() {
     std::printf("event check: %d scored, %d events\n", checked, ev);
 }
 
+// A run of candidates with varied strength and noise, so the normaliser's state matters (each candidate 6 frames).
+template <class S>
+static void candidates(S& s, Frames& fr, uint32_t& frame, int n, int seed) {
+    for (int k = 0; k < n; k++) {
+        const float v = 0.002f + 0.001f * static_cast<float>((k * 7 + seed * 3) % 11);
+        fr.set(0.01f, v);
+        run(s, fr, frame, 1, 0.2f + 0.05f * static_cast<float>((k * 5 + seed) % 9));
+        fr.set(0.01f, 0.002f);
+        run(s, fr, frame, 5);
+    }
+}
+
+static void testNewTrackRestartsTheNormaliser() {
+    using S = SnareScoreT<SnareCfgS3>;
+    S a, fresh;
+    Frames fr, gr;
+    uint32_t frame = 100, g = 100;
+    run(a, fr, frame, 5);
+    candidates(a, fr, frame, 30, 1);                 // an old track: past the warm-up
+    CHECK(a.scored() == 30u - (uint32_t)SnareCfgS3::MIN_SEEN, "old track scored %u", a.scored());
+    // a candidate pending when the signal comes finishes on the old state
+    fr.set(0.01f, 0.006f);
+    run(a, fr, frame, 1, 0.4f);
+    a.newTrack();
+    CHECK(a.restartPending(), "newTrack sets the flag");
+    fr.set(0.01f, 0.002f);
+    run(a, fr, frame, 5);
+    CHECK(a.decided() == 31 && a.lastScored(), "the pending candidate was scored on the old state");
+    CHECK(a.restartPending(), "still pending: no candidate has started since");
+    // the new track: its first MIN_SEEN candidates are not scored, then p equals a fresh score's on the same frames
+    // (the rings hold different audio before; both see the same 5 quiet frames of padding and constant spectra)
+    run(fresh, gr, g, 40);
+    const uint32_t s0 = a.scored();
+    for (int k = 0; k < 20; k++) {
+        candidates(a, fr, frame, 1, 100 + k);
+        candidates(fresh, gr, g, 1, 100 + k);
+        if (k == 0) CHECK(!a.restartPending(), "the flag is taken at the first candidate");
+        CHECK(a.lastScored() == fresh.lastScored(), "candidate %d: scored %d vs fresh %d", k, a.lastScored(),
+              fresh.lastScored());
+        if (a.lastScored()) CHECK(std::fabs(a.p() - fresh.p()) < 1e-6f, "candidate %d: p %g vs fresh %g", k, a.p(),
+                                  fresh.p());
+    }
+    CHECK(a.scored() - s0 == 20u - (uint32_t)SnareCfgS3::MIN_SEEN, "warm-up again: %u scored", a.scored() - s0);
+    // without the signal the same candidates would have been scored at once (the mutant the check above refuses)
+    S b;
+    Frames hr;
+    uint32_t h = 100;
+    run(b, hr, h, 5);
+    candidates(b, hr, h, 30, 1);
+    candidates(b, hr, h, 1, 100);
+    CHECK(b.lastScored(), "no signal: scored");
+    CHECK(sizeof(S) == (size_t)ram(SnareCfgS3::NZ, SnareCfgS3::RING == SnareFeat::RING_BOTH ? SnareCfgS3::K : 0,
+                                   SnareCfgS3::RING != SnareFeat::RING_NONE ? SnareCfgS3::K : 0),
+          "the flag fits the padding");
+}
+
 int main() {
     testFastLogExp();
     testLayout();
@@ -277,6 +335,7 @@ int main() {
     testKnownFeatures();
     testSilenceIsFinite();
     testEventIsTheLogitAgainstTau();
+    testNewTrackRestartsTheNormaliser();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;
