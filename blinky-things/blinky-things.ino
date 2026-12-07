@@ -376,6 +376,11 @@ void setup() {
     BLINKY_SERIAL.println(F("[FALLBACK] cost clock: TIMER4 didn't count; rsUs, rsStageUs and snUs read 0"));
   }
 #ifdef BLINKY_PLATFORM_NRF52840
+  if (nrf52840::CostClock::cycleCounterWasOn()) {
+    // Left on through the reset by an earlier firmware (b271-b275) or a debugger: micros() was
+    // CYCCNT / 64 until now. Off from here (hal/nrf52840/CostClock.h).
+    BLINKY_SERIAL.println(F("[INFO] cost clock: the DWT cycle counter was on (it survives resets); turned off, micros() is the tick"));
+  }
   if (!DefaultHal::time().costExceptionsKnown()) {
     BLINKY_SERIAL.println(F("[FALLBACK] cost clock: DWT EXCCNT didn't move in 5 ms; rsIntPct is null, clean = wall"));
   }
