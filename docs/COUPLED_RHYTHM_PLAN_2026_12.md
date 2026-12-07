@@ -1503,7 +1503,12 @@ Nothing structural (M1's phrase part, §4.21, S4's truth) is measured before ste
   - `BarClock` is 36 B, replacing the anchor's 12 B.
   - `RhythmSignals`' three online pickers were packed: the head and fill counters are `uint8_t`, 8 B each. So `rsBytes` stays **4088 B** (R6's `static_assert` holds).
   - Per learned cycle: one fit (four int64 divisions), and a position (one division) for each kick in the segment.
-  - **Stack and R6:** the segment's flags (hits, verdicts) and the scoring and learning flags are packed bit sets (`CycleChoice::Bits`, 20 B for 132 bins) on the stack, never state. The loop task's frame is smaller than before this change (six 20 B sets against four 88 B bool arrays). A first version kept 132 B bool arrays on the stack; a second moved them to static scratch, 792 B that would count as rhythm state (R6: `rsBytes` 4880). Both crashed the nRF52840 on the box (§10 item 7). `rsBytes` stays 4088.
+  - **R6:** the segment's flags (hits, verdicts) and the scoring and learning flags are packed bit sets (`CycleChoice::Bits`, 20 B for 132 bins), per-call temporaries on the stack, never state. `rsBytes` stays 4088. A static-scratch version (792 B outside `rsBytes`) was withdrawn: it sidestepped R6.
+  - **An nRF52840 crash, not yet explained (2026-12-08).** Two builds that held the segment's flags in 132 B bool arrays HardFaulted on the box's nRF52840 (`resetReason` 4: the core's HardFault handler resets). The arrays sat on the stack in f96a6e9 and in static scratch in 62f364e. They crashed 3 runs in 3, within 5 s to 3 min of boot, and the boot guard sent the chip to its USB bootloader each time. The ESP32-S3 ran both. The bit-set build (43efe70) ran 2 runs in 2 without a reset: the flash with the settings restore and save, 25 min idle, and the box's lights, audio and response phases.
+    - **It is not the stack:** 62f364e had less stack than staging. The loop task's high-water mark reads 1796–2008 B free on 43efe70 against 1756 B at #362.
+    - **ASan and UBSan are clean** on the host for both bool builds and the bit-set one: the RhythmSignals units, the driver parity, A1–A13, the stress set.
+    - The faulting instruction isn't known. The next step is the HardFault handler keeping the stacked PC across the reset for `json info` (§10 item 7).
+    - Not merged until the cause is found.
 
 ### 4.25 Kick evidence: a percussive confirmation of each kick event (§7 item 10; next, owner 2026-12-05)
 
