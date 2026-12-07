@@ -34,7 +34,7 @@ This is research, not a plan, and it changes nothing on the chip. The owner aske
   - So a label-free choice needs **a second view of "kick" that is roughly independent of P given the true class**. Committee methods need three such views (Dawid & Skene 1979; Parisi et al. 2014; Jaffe et al. 2015).
 - **The chip already has a cheap second view: where in the cycle an event falls.** Kicks fall in the section's kick slots and bass-only notes fall elsewhere, and P is a statement about sound, not position. The literature gives two ways to use it:
   1. **Choose the stream by balanced agreement with P on a common target** (Blum & Mitchell's noisy-label selection lemma, scored prequentially). Both streams predict the same coming events, and each is scored by how much more of the confirmed events than of the unconfirmed ones it predicted (TPR − FPR, not F).
-  2. **Weight each event by how often its slot's events are confirmed** (co-training of timbre and position). The weights go into one memory as fractional counts, the E-step of EM.
+  2. **Weight each event by how often its slot's events are confirmed** (rhythm-informed smoothing of P: each slot's confirmation rate pools P's flags over its events). The weights go into one memory as fractional counts. (Corrected 2026-12-07: this was described as co-training and the E-step of EM; §3.2 says why neither holds.)
 - **Weighting by P alone is not enough.** Soft evidence is the norm in beat tracking (BeatRoot, IBT, PLP), and the literature supports it over gating when the score is calibrated. But a fixed weight w(P) can't know that a low-P event is an 808 on trap and a bass note on trance-infected. It would land between the two streams.
 - **Recommendation:** measure candidates 1 and 2 offline, in one extension of the existing `kick_evidence` what-if (no firmware), with the plan's bar.
   - Candidate 2 fits the nRF52840's 224 B. Candidate 1 needs a second S3 memory (about 0.55 KB), so it fits the ESP32-S3 only unless the nRF is trimmed.
@@ -287,13 +287,13 @@ All three are offline first: new streams or a choice rule in the existing `kick_
 - **A gated variant** (w ∈ {0, 1} at ρ_b ≥ ½ρ*) is measured beside it. The rule and its constants are set on synthetic scenarios, never on the reviews.
 
 **Why:**
-- It is co-training with position as the second view (Blum & Mitchell 1998) and rhythm-informed rescoring (Gillet & Richard 2007; Degara et al. 2011).
-- Its updates are EM's expected counts (section 2.5).
+- It is rhythm-informed smoothing of P: each slot's Jeffreys-smoothed confirmation rate replaces a single event's flag by its slot's, as rhythmic rescoring does (Gillet & Richard 2007; Degara et al. 2011).
+- **Corrected 2026-12-07:** it was described here as co-training with position as the second view, and its updates as EM's expected counts. Neither holds. Co-training needs two views each sufficient alone and conditionally independent given the class; a slot's rate is made of P's own flags, so the slot view isn't independent of P. The gated weights are a hard classification, not expected counts, and ρ_b/ρ* isn't a posterior (it would be one only with a calibrated likelihood per class, which section 2.5 says the chip lacks).
 - It decides per slot, not per track, so it could beat the per-track oracle where a track mixes good and bad slots.
 - It is one-way: P and position set the weights, the weights shape S3's counts, and nothing S3 outputs reaches c_b or n_b (R3 holds; the events stay un-biased).
 
 **What is established, and what is speculative:**
-- **Established:** co-training's conditions, and the expected-count update.
+- **Established:** rhythmic rescoring helps marginal detections (Gillet & Richard; Degara et al.). Co-training's conditions don't hold here (above).
 - **Speculative:**
   - **Whether 808s share slots with confirmed kicks on trap.** If trap's 808s sit in slots where no kick is ever confirmed, their weight falls as a bass note's would, and trap loses as with stream 2. The L5 diagnostic below measures exactly this.
   - **On techno-dub,** kick slots confirm 51% and its few bass notes 36%. The weights barely separate them, so the result should stay near stream 1. That is acceptable there.
@@ -378,7 +378,7 @@ All three are offline first: new streams or a choice rule in the existing `kick_
 - **Fit a switch threshold on the 15 reviews** (`kcf`, or events per second).
   - On these tracks events per second do separate the two big gainers (techno-minimal-01 and trance-infected fire about 6 kick events a second, trap about 1.4). That is a one-feature threshold with 15 points and no literature behind it.
   - "Thresholds chosen with all tracks visible" is the verifier's known overfitting risk (`ONSET_VERIFIER_DESIGN_2026_12.md` §3).
-- **Self-train the confirmation itself** (raising or lowering β per track from the chip's own predictions). Arazo et al.'s confirmation bias applies. β stays at Driedger et al.'s published value.
+- **Self-train the confirmation itself** (raising or lowering β per track from the chip's own predictions). Arazo et al.'s confirmation bias applies. β stays at Driedger et al.'s published value: β = 2 on magnitudes, 6.02 dB. (FMP's `hrps` defaults to β = 2 on squared magnitudes, 3.01 dB; the plan cited it for 6.02 dB until 2026-12-07.)
 - **Expect pumping to rescue the moving-bass tracks.** The dip reads below chance on amapiano and dnb-liquid (M3).
 
 ---
@@ -440,6 +440,8 @@ All three are offline first: new streams or a choice rule in the existing `kick_
 ---
 
 ## 7. Result of the offline study (2026-12-06; plan §4.25 and §9, "The label-free choice")
+
+> **2026-12-07:** the chip's gate now takes its reference rate from each slot's rate weighted by its confirmed events, not from the busiest slots (plan §4.25, "Redesigned"): "busiest by event count" assumed the kicks were the densest events, which a bass line as dense as the kicks breaks. The gated variant measured below is the rule as it was.
 
 Built as recommended in section 5: candidates 1 and 2, candidate 2's gated variant, the control and a leave-one-track-out logistic calibration, in one extension of the `kick_evidence` study, with A15, A15c and A16 (A14 was taken). No firmware. Every L0–L2 test passed before the measurement. Tracker-study run 47706703801, with the staging control 47706706119 in the same hour. The baselines reproduce exactly.
 
