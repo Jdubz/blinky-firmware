@@ -28,6 +28,7 @@ not independent samples; the per-track signs are the robust part.
 from __future__ import annotations
 
 import argparse
+import contextvars
 import json
 import math
 import os
@@ -169,16 +170,49 @@ def peaks(pat: np.ndarray, min_peak: float = PEAK_MIN) -> np.ndarray:
 
 
 def pair_index(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[int, int]]:
-    """One-to-one matches within tol, closest first, as (ref index, est index). `est` must be sorted."""
-    cand = sorted((abs(r - est[j]), i, j) for i, r in enumerate(ref)
-                  for j in range(np.searchsorted(est, r - tol), np.searchsorted(est, r + tol, side="right")))
-    ur, ue, out = set(), set(), []
+    """A maximum one-to-one matching within tol, as (ref index, est index). `est` must be sorted. Closest pairs are
+    taken first, then augmenting paths (Kuhn's, as cycle_choice_ref.max_matching) add every pair the greedy pass
+    missed: closest-first alone can take a pair that leaves two others unmatched (2026-12-07, the measurement review),
+    so it under-counted matches on dense or conflicting hits."""
+    nbr = [list(range(np.searchsorted(est, r - tol), np.searchsorted(est, r + tol, side="right"))) for r in ref]
+    for i, js in enumerate(nbr):
+        js.sort(key=lambda j, r=ref[i]: abs(r - est[j]))
+    cand = sorted((abs(ref[i] - est[j]), i, j) for i, js in enumerate(nbr) for j in js)
+    of_ref: dict[int, int] = {}
+    of_est: dict[int, int] = {}
     for _, i, j in cand:
-        if i not in ur and j not in ue:
-            ur.add(i)
-            ue.add(j)
-            out.append((i, j))
-    return out
+        if i not in of_ref and j not in of_est:
+            of_ref[i], of_est[j] = j, i
+    for i0 in range(len(ref)):
+        if i0 in of_ref or not nbr[i0]:
+            continue
+        # an augmenting path from i0 (iterative depth-first search; each est visited once per search)
+        seen: set[int] = set()
+        parent: dict[int, tuple[int, int | None]] = {}   # est -> (ref that reached it, the est that ref held)
+        stack = [(i0, iter(nbr[i0]))]
+        end = None
+        while stack and end is None:
+            i, it = stack[-1]
+            for j in it:
+                if j in seen:
+                    continue
+                seen.add(j)
+                parent[j] = (i, of_ref.get(i))
+                if j not in of_est:
+                    end = j
+                else:
+                    stack.append((of_est[j], iter(nbr[of_est[j]])))
+                break
+            else:
+                stack.pop()
+        if end is None:
+            continue
+        j = end
+        while j is not None:   # flip the path: each ref on it takes the est that reached it
+            i, prev = parent[j]
+            of_ref[i], of_est[j] = j, i
+            j = prev if i != i0 else None
+    return sorted(of_ref.items())
 
 
 def pairs(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[float, float]]:
@@ -227,12 +261,18 @@ def spearman(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def low_quartile_ratio(score: np.ndarray, ok: np.ndarray) -> float:
+    """The failure rate of the bottom quartile over the rest's (Holzapfel's asymmetry). The bottom quartile is by tie-
+    averaged rank (avg_ranks <= n / 4): a tie group belongs to it only when its mean rank does. Until 2026-12-07 it was
+    every window at or under the 25th percentile, so a tied signal (a 0/1 flag, mostly 0) put most windows "low" and
+    left the rest too few to fail, and the ratio came out inf. nan when either side is empty."""
     s, y = np.asarray(score, float), np.asarray(ok, bool)
     good = ~np.isnan(s)
     s, y = s[good], y[good]
     if len(s) < 8:
         return float("nan")
-    lo = s <= np.percentile(s, 25)
+    lo = avg_ranks(s) <= len(s) / 4
+    if not lo.any() or lo.all():
+        return float("nan")
     f_lo, f_hi = 1 - y[lo].mean(), 1 - y[~lo].mean()
     return float(f_lo / f_hi) if f_hi > 0 else float("inf") if f_lo > 0 else float("nan")
 
@@ -262,10 +302,15 @@ def t3_windows(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, st
     # the cycle that didn't predict it.
     # Each pair is counted in the window of its human hit, each unmatched hit or prediction in its own: a pair
     # that straddles a window edge then counts as one hit, not as a miss in one window and a false one in the next.
-    mp = pairs(act_all, pred - offset, tol)
-    pair_t = np.array([a for a, _ in mp])
-    un_pred = np.setdiff1d(pred - offset, np.array([p for _, p in mp]))
-    un_act = np.setdiff1d(act_all, pair_t)
+    # Unmatched predictions and hits by index, not by value: two predictions at the same time (two cycles that both
+    # predict a kick there) are two predictions, and one unmatched is a false one (np.setdiff1d by value dropped it).
+    est = pred - offset
+    mi = pair_index(act_all, est, tol)
+    pair_t = act_all[[i for i, _ in mi]] if mi else np.zeros(0)
+    used_e, used_a = np.zeros(len(est), bool), np.zeros(len(act_all), bool)
+    for i, j in mi:
+        used_a[i], used_e[j] = True, True
+    un_pred, un_act = est[~used_e], act_all[~used_a]
     out = []
     for w0 in starts:
         w1 = w0 + WIN_S
@@ -299,12 +344,19 @@ def t3_offset_search(pred: np.ndarray, span: tuple[float, float], hits: np.ndarr
     return off0 + (float(np.median(res)) if res else 0.0)
 
 
+# The track a study is scoring (set at the top of its study_track / synthetic_row): offset_check names it in every
+# message, so a flag from the pattern-sequence or cycle-choice tables says which track it came from (2026-12-07).
+TRACK: contextvars.ContextVar[str] = contextvars.ContextVar("TRACK", default="")
+
+
 def offset_check(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, what: str,
                  tol: float = DRUM_TOL_SEC) -> HL.LagCheck:
     """T3's offset cross-check: T3 is scored at T3_OFFSET_S (the known lag, no search), and the +-100 ms search
     (t3_offset_search) is set beside it as harness_lag does for the detection lag: a disagreement beyond
     harness_lag.DISAGREE_S (20 ms), or no search answer, is printed and flagged (`disagrees`). It never sets T3's
     offset. `lag_s` of the returned check is T3_OFFSET_S; D3 reads the search's offset from `search_s`."""
+    track = TRACK.get()
+    what = f"{track} {what}" if track and not what.startswith(track) else what
     return HL.cross_check(t3_offset_search(pred, span, hits, tol), T3_OFFSET_S, what, kind="T3 offset")
 
 
@@ -620,12 +672,26 @@ def track_bar(n: int) -> int:
     return -(-9 * n // 11)
 
 
+POOL_MIN_FIT = 0.95   # plan section 6: a track whose human grid fits below this (track_grid's share of hits within
+#                       12 ms of its 16th grid) is reported per track but kept out of the pooled numbers: T1 reads that
+#                       grid's beat, so a poor fit makes T1 wrong in pooled windows (pattern_loss_study's rule too)
+
+
+def pooled_tracks(tracks: list[dict], min_fit: float = POOL_MIN_FIT) -> list[dict]:
+    """The tracks pooled numbers use: a track without a recorded fit is kept (studies that don't record it)."""
+    return [tr for tr in tracks if tr.get("grid_fit_12ms") is None or tr["grid_fit_12ms"] >= min_fit]
+
+
 def evaluate(tracks: list[dict], signals: list[str] | None = None) -> list[dict]:
-    allw = [w for tr in tracks for w in tr["windows"]]
+    """Each signal against T1 and T3. The pooled numbers (AUROC, the low-quartile ratio, Spearman) leave out tracks
+    whose grid fits poorly (pooled_tracks, plan section 6); the within-track counts read every track."""
+    allw = [w for tr in pooled_tracks(tracks) for w in tr["windows"]]
     col = lambda k, ws=allw: np.array([w[k] for w in ws], float)  # noqa: E731
     out = []
     for s in (signals or SIGNALS):
-        r = {"signal": s}
+        r = {"signal": s, "left_out_of_pool": [tr.get("track") for tr in tracks
+                                                 if tr.get("grid_fit_12ms") is not None
+                                                 and tr["grid_fit_12ms"] < POOL_MIN_FIT]}
         for tgt, thr in (("T1", 0.5), ("T3", 0.5)):
             v = col(tgt)
             keep = ~np.isnan(v)

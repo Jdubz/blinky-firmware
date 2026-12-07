@@ -288,6 +288,17 @@ jobs:
           -Itests/unit/serial_out_host -Iblinky-things tests/unit/test_serial_out.cpp -o build/test_serial_out
         build/test_serial_out
 
+    # The nRF52840's cost clock (hal/nrf52840/CostClock.h) on a simulated chip that models the core's
+    # micros() (CYCCNT / 64 whenever the DWT cycle counter runs): micros() stays the FreeRTOS tick on
+    # millis()'s base past the 67.1 s wrap; spans, the timer's wrap, preemption and failures; and
+    # the oracle catches #320's cycle-counter clock.
+    - name: Cost clock keeps micros() on the tick (UBSan + ASan)
+      run: |
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
+          -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 -DBLINKY_HOST_TEST \
+          -Itests/unit/nrf_hal_host -Iblinky-things tests/unit/test_cost_clock.cpp -o build/test_cost_clock
+        build/test_cost_clock
+
   timing:
     # Quoted: unquoted, YAML reads ` #259-#261)` as a comment and the check is named "...phase,".
     name: "Absolute Timing (generators + rhythm phase, #259-#261)"
@@ -545,6 +556,10 @@ jobs:
       run: python -m pytest -q -rs tests/tracker/test_kick_gate_chip.py
     - name: Measurement layer, the snare memory held out, L0 and mutants (review 2026-12-07)
       run: python -m pytest -q -rs tests/tracker/test_snare_heldout.py
+    # The scorer fixes of the measurement review (2026-12-07): ties, duplicates, maximum matching, the grid-fit pool,
+    # track names; a T3 pair straddling a window edge and the 0.4 read threshold's cliff. Known answers and mutants.
+    - name: Scorer fixes, L0 and mutants (measurement review 2026-12-07)
+      run: python -m pytest -q -rs tests/tracker/test_scorer_fixes.py
 
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.

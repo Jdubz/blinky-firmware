@@ -1727,7 +1727,7 @@ Forbidden edges, collected: picked onsets into any estimator (R3); stored eviden
 ## 6. How correctness is measured (on all complete reviews)
 
 Truth is the human kicks and snares only.
-- **Grid:** `track_grid` on the human hits; tracks with a poor fit are reported but kept out of pooled numbers.
+- **Grid:** `track_grid` on the human hits. A track whose grid fits below 0.95 (its share of hits within 12 ms of the 16th grid; `confidence_study.POOL_MIN_FIT`) is reported, but kept out of the pooled numbers that read the grid: T1 and phase 1's pooled AUROC, low-quartile ratio and Spearman (`evaluate()`, since 2026-12-07), and pattern_loss's means. On the 15 reviews that is reggaeton-fuego-lento (0.899). T3, T3s and the L5 bars score against the human hits themselves and never read the grid, so their means and verdicts are over every complete review.
 - **Windows:** 4 s with a 1 s hop, after warm-up.
 - **Shared windows (2026-12-07):** two streams, variants or predictors that are compared are scored on the windows both cover (`verdict.shared`, `verdict.shared_records`; tests `test_shared_windows.py`). Until then the kick evidence study, the snare memory and the section reset, the pumping study, the phase filter, the hi-hat grid and the sub-frame gate gain scored each stream on its own windows, which moved a track by up to 0.036. A stream that never predicts on a track constrains nothing.
 
@@ -2007,7 +2007,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
   - The audio task wakes on that tick, so the timed spans could also lock to the tick's phase. The readings then moved with where the code sat in the frame, not only with how long it ran.
   - That explains the earlier jump: 118–149 µs at #306, then 174–200 µs with the kick evidence, whose derived cost is 5–10 µs.
 - **The measurement since #320:**
-  - `rsUs` counts DWT CPU cycles.
+  - `rsUs` counts a 16 MHz hardware timer (TIMER4, `hal/nrf52840/CostClock.h`). #320 first counted DWT CPU cycles, but the core's `micros()` returns `CYCCNT / 64` whenever the cycle counter runs, so that moved every `micros()` in the firmware onto a count that wraps every 67.1 s (render peaks read 2³² − 2²⁶ µs on the box). The cycle counter stays off.
   - An interrupt that lands inside a timed span (PDM DMA, the LED frame tick, USB CDC, the SoftDevice) still counts as wall time there. Those are other code's time, and they would preempt any code that happened to be running.
   - So `json info` adds `rsCleanUs`: the mean over frames no interrupt landed in (DWT EXCCNT), which is the code's own time. It also adds the share of frames preempted (`rsIntPct`), and each stage's wall and own time (`rsStageUs`, `rsStageCleanUs`). The box records them beside the worst window (blinky_time#583, #584).
 - **R6's "well under 0.2 ms per frame" is judged on own time**, with the wall time and the preempted share reported beside it. The box rule is unchanged and warns on wall time.

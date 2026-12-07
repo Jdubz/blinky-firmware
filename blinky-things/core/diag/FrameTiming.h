@@ -11,7 +11,7 @@
  * dual-core split's bench gate 1 (docs/NEXTGEN_ESP32S3_PLAN.md: render fps and frame-time
  * jitter with the listener at full load match a build with audio disabled) needs the spread
  * at the ESP32-S3's ~4 ms frame. On the nRF52840 micros() is the FreeRTOS tick (1024 Hz,
- * ~977 us steps) unless the DWT is enabled, so there these figures are quantized to ~1 ms.
+ * ~977 us steps; the DWT cycle counter stays off), so there these figures are quantized to ~1 ms.
  *
  * Loop task only (tick() and the reader): no locking.
  */
