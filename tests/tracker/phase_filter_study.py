@@ -155,7 +155,9 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
                      "pf_diff_ms_p95": round(float(np.percentile(dms, 95)), 1) if len(dms) else None,
                      "at_bound": round(float(np.mean(bound)), 4), "restarts_per_min": round(60.0 * jumps / end, 1),
                      "pf_sd_ms_median": round(float(np.nanmedian(np.sqrt(res.var[m]))) / FPS * 1000.0, 2),
-                     "kick_events": int(len(res.events))}
+                     "kick_events": int(len(res.events)),
+                     "lambda0_per_s_median": round(float(np.nanmedian(res.lam0[m])) * FPS, 2) if m.any() else None,
+                     "aligned_per_min": round(60.0 * res.aligned / end, 1)}
     for p in list(tk.run.files.values()) + [d / "run" / "snare.csv"]:
         Path(p).unlink(missing_ok=True)
     pcm.unlink(missing_ok=True)
@@ -241,16 +243,17 @@ def report(tracks: list[dict], flags: list[dict]) -> str:
         L.append("")
     L += ["### T2 (the diagnostic) and the shadow", "",
           "| track | T2 rows today | T2 frames today / shadow | cycles today / shadow | pfDiffMs median / p95 | "
-          "V at bound | restarts/min | pfSd median ms |", "|---|---|---|---|---|---|---|---|"]
+          "V at bound | restarts/min | pfSd median ms | lambda_0 /s | aligned/min |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
     for t in tracks:
         vs, s = t["variants"], t["shadow"]
         L.append(f"| {tag(t['track'])} | {f3(vs['today']['T2_rows'])} | {f3(vs['today']['T2_frames'])} / "
                  f"{f3(vs['shadow']['T2_frames'])} | {vs['today']['cycles']} / {vs['shadow']['cycles']} | "
                  f"{s['pf_diff_ms_median']} / {s['pf_diff_ms_p95']} | {s['at_bound']} | {s['restarts_per_min']} | "
-                 f"{s['pf_sd_ms_median']} |")
+                 f"{s['pf_sd_ms_median']} | {s.get('lambda0_per_s_median')} | {s.get('aligned_per_min')} |")
     L.append("| **mean** | " + f3(mean_col(tracks, lambda t: t["variants"]["today"]["T2_rows"])) + " | "
              + " / ".join(f3(mean_col(tracks, lambda t, n=n: t["variants"][n]["T2_frames"])) for n in VARIANTS)
-             + " | | | | | |")
+             + " | | | | | | | |")
     L += ["", "### The bar (plan 4.17, fixed before the measurement) at h = 1; h = 2, 4 reported", ""]
     for h in HORIZONS:
         b = bar(tracks, h)
