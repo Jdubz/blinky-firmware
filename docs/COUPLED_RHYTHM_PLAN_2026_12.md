@@ -1440,7 +1440,7 @@ Nothing structural (M1's phrase part, §4.21, S4's truth) is measured before ste
     - the position is the elapsed time since the anchor × nb / `cycle_`, rounded half away from zero;
     - it is exact in integers: the elapsed time in Q8 frames (int64), `cycle_` in Q8.
     - **What follows:** a start's own jitter never accumulates, since each position is computed afresh from the anchor, and the time-to-bins conversion spans one stretch of a constant `cycle_` only.
-  - **The limit, derived and recorded (L1):** within one stretch, a steady gap between `cycle_` and the start spacing still accumulates. A stored period 0.2% long puts the 47th start a whole bin behind, and only a period change re-anchors. No rule that turns time into bins with the stored period escapes this. Counting cycles (per-step rounding) does, but at the cost of the jitter walk. A rule that took the bin width from the starts' own least-squares slope would avoid both. It is not built.
+  - **The limit, derived and recorded (L1):** within one stretch, a steady gap between `cycle_` and the start spacing still accumulates. A stored period 0.2% long puts the 47th start a whole bin behind, and only a period change re-anchors. No rule that turns time into bins with the stored period escapes this. Counting cycles (per-step rounding) does, but at the cost of the jitter walk. A rule that took the bin width from the starts' own least-squares slope would avoid both. **Built 2026-12-08** (the bar clock, below).
   - **On the chip's own cycles,** with each scenario's truth as the evidence (the study's `choice_wraps`), the bar's T3 at h = 1:
 
     | rule | A1 | A11 | A12p | A15 | A15c | A16 | A4 | A5 | mean |
@@ -1455,6 +1455,55 @@ Nothing structural (M1's phrase part, §4.21, S4's truth) is measured before ste
   - **L1** (`test_cycle_choice.py`, 44): predictors trading the best F both reach 4.5 s on the 9th cycle and the higher F takes over; scoring the kept hits returns the choice to 1× once the bass the bar learned is dropped; jittered starts keep every pointer at k·nb exactly and ×4's prediction exact; `expected_choice` re-derived with one lead per predictor.
   - **Mutants, must fail:** scoring every hit, one lead timer, rounding each step (the last also against the harness replay). Known answers for the anchor: jittered starts (every pointer k·nb exactly), a remap re-anchors (two-beat steps of 32 bins), and the stored-period bias's derived drift (the limit).
   - **L3:** the driver's cycles carry keep masks (`C … keep`), and the parity compares every predictor's lead; the replay mutants include the per-step rounding and scoring every hit.
+
+**Revised 2026-12-08: the bar clock (the two limits recorded on 2026-12-07; reported only).**
+- **The two limits.** Turning time into bins with S3's stored cycle let a steady gap between it and the start spacing drift a whole bin by about the 47th start (0.2%). Binning each kick relative to its own cycle's start, and collecting it in S3's window, lost one kick and doubled the next whenever a start jittered past half a bin: on ±1.3 frames, ×4's F was 0.875 with perfect evidence.
+- **What the design rests on:**
+  - **Tempo tracking as a linear dynamical system** (Cemgil, Kappen, Desain & Honing 2000, JNMR 29(4) [V]: tempo as the hidden state of a stochastic dynamical system, estimated by a Kalman filter): the beat's phase and period are a hidden state, and each observed onset is a noisy measurement of it. With no process noise (a stretch of constant tempo), the Kalman filter with a Gaussian prior on the period is exactly the regularised least-squares fit of event time against beat index, and its recursive form is recursive least squares.
+  - **A validation gate** before an observation updates the state (Bar-Shalom & Fortmann 1988, *Tracking and Data Association* [U]: the standard gate): a start far off the predicted line is a phase correction or an off-lock cycle, not a sample of the tempo.
+  - **Events on the metrical grid by their own time** (Klapuri, Eronen & Astola 2006: meter as periods and phases at three levels; Dixon 2004's bar folds [V]): an event belongs to the grid position it falls on, not to an offset from a noisy estimate of the grid's last point.
+- **The design** (`BarClock` in `CycleChoice.h`, owned by `RhythmSignals`; `cycle_choice_ref.BarClock`):
+  - **The fit.** The starts after the anchor are a line in their cycle index u: e(u) = α + (C + δ)·u, C S3's stored cycle. Least squares with a free intercept and a prior on the slope: δ = 0 with weight W0 = 128 cycles², worth about 12 starts. Over sums of u, u², r and u·r, r = e − u·C. Each new start takes the nearest u on the current line. It joins the fit only if it lies within 1.5 bins of the line (`GATE`), u ≤ 1024 (`MAX_U`, then the fit holds) and |r| ≤ 2²⁰ Q8.
+  - **Positions:** x(e) = (256e − α)·nb / (256C + δ), rounded half up, in S3's bins. A cycle's segment runs from its start's bin to the next start's. Its lower edge in time is kept, so consecutive segments tile time and every kick belongs to exactly one.
+  - **Every kick is placed at its own bin on the clock** (clamped into its segment), over the segment's bins. The candidates are scored and learn over the segment (1 to 132 bins, `SEG_MAX`, no longer than the candidate); the pointer steps by the segment's length.
+  - **The kick gate's verdict for a kick** (§4.25): a kick in S3's window takes its raw hit's verdict; one outside it (a start jittered past half a bin) takes its circular S3 bin's.
+  - **Re-anchoring at the same events as before:** formation starts the clock afresh (its edge half a bin before the anchor). A remap or any change of S3's cycle restarts the fit on the new stored cycle and carries the edge over, so no kick is lost or counted twice.
+  - **Exact in integers** on both chips: times in Q8 frames (each start's back rounded to 1/256 frame); δ and α in Q16, each rounded half up; the sums in int32 except Σu·r (two 32-bit halves); the divisions in int64.
+- **Why a 1.5-bin gate.** On the chip's own cycles (8 scenarios × 5 renders, 4501 starts), the starts' distance from the line falls from 2849 under a quarter bin to a trough of 20 at 1.5–1.75 bins, then rises again at 2–4 bins: the tracker's phase corrections. 1.5 bins sits at the trough, about 3.5σ of the ±1.3-frame jitter. A 2-bin gate admits the corrections: the bar's mean falls 0.817 → 0.797.
+- **Not adopted:**
+  - **Scoring the 1× on the same segments** (its circular reading over each segment). The chosen form's mean fell 0.783 → 0.780.
+  - **S3's own collection on the clock.** S3 has no pointer, so the stored-period bias doesn't reach it. Its circular snap returns a kick jittered into the previous cycle's last bin to bin 0 in its counts. Only the cycle choice's score of the 1× sees the loss (F 0.876 on ±1.3 frames). So S3 is unchanged, and byte-identical (L4).
+  - **Variants tried on the way:** a line through the anchor (no intercept), an intercept prior, re-anchoring on the fitted grid, and cutting segments a bin before each start. Each was flat or worse on the 8 scenarios' mean.
+- **Known answers (L1, `test_cycle_choice.py`; each fails on the anchored rule):**
+  - a stored cycle 0.2% long over 200 cycles: every pointer is (k + 1)·16 exactly, and ×4's F is 1. The derived worst offset of any start is under 0.1 bin;
+  - starts jittered ±1.3 frames over 2000 cycles: ×4's F is 1 (0.875 anchored); the pointer stays within one bin of k·16, and every kick falls in exactly one segment;
+  - 0.2% long or 0.5% short together with ±1.3 frames (three seeds): F 1;
+  - a phase correction of 0.1 s (3.2 bins) that stays: the moved starts don't join the fit, and ×4 predicts every kick after it;
+  - remaps every 11 cycles with jittered starts: the segments tile time exactly, each starting where the last ended;
+  - the clock alone in Q8 (positions 16k, edges, the gate).
+  - **Mutants, must fail:** the anchored rule (`stored_period_placement`), no fit, no gate, an edge restarted at every remap, and the earlier ones (wrap-counted, per-step rounding, non-causal). C++ units: `testBarClock` (-O1 and -Ofast, UBSan).
+- **L3, exact:**
+  - the driver's new commands `G` (a learned cycle with its segment) and `QA`/`QS`/`QP` (the clock alone) against the reference: 8 random choice streams with segments (empty, longer than a candidate, up to `SEG_MAX`), and 8 random clock streams (jitter, a stored-cycle bias, phase steps, off-lock starts, carried and fresh re-anchors, events in and out of each segment);
+  - clock mutants that must fail there: no fit, a 1-bin gate, W0 64, `MAX_U` 512, the edge not carried;
+  - the harness replay on A1–A13 and the 18 corpus tracks, every count and pointer after every cycle; replay mutants `stored_period_placement` and `no_fit`.
+- **L2 on the chip's own cycles** (truth kicks as the evidence, the study's `choice_wraps`), T3 at h = 1 over 5 renders of each scenario:
+
+  | rule | | A1 | A11 | A12p | A15 | A15c | A16 | A4 | A5 | mean |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | anchored (2026-12-07) | bar | 0.989 | 0.451 | 0.926 | 0.929 | 0.932 | 0.781 | 0.885 | 0.550 | 0.805 |
+  | **fitted clock** | bar | **1.000** | **0.454** | 0.931 | 0.951 | 0.951 | 0.821 | 0.881 | 0.550 | **0.817** |
+  | anchored | chosen | 1.000 | 0.454 | 0.921 | 0.885 | 0.894 | 0.766 | 0.747 | 0.550 | 0.777 |
+  | **fitted clock** | chosen | 1.000 | **0.473** | 0.921 | 0.895 | 0.904 | 0.786 | 0.743 | 0.550 | **0.784** |
+
+  - **No lateness:** the offset cross-check puts A15, A15c and A16 at +1 to +2 ms (render 0).
+  - **A11's truth-driven two-bar choice:** 15 renders, share of its two- and four-beat cycles 0.363 either way.
+  - **On render 0 alone** (the one §4.24's table above used), A11's bar is 0.42 → 0.38. A11's kicks sit about half a bin from the tracker's starts, so a small shift of the clock moves some of them across a segment's edge; over the five renders A11 is 0.451 → 0.454. A loose end, recorded.
+  - A11's L2 test now asserts that the two-bar choice comes (it returned early before); the hold isn't judged when S3's cycle leaves two beats one cycle after the choice (render 0).
+- **Cost:**
+  - `BarClock` is 36 B, replacing the anchor's 12 B.
+  - `RhythmSignals`' three online pickers were packed: the head and fill counters are `uint8_t`, 8 B each. So `rsBytes` stays **4088 B** (R6's `static_assert` holds).
+  - Per learned cycle: one fit (four int64 divisions), and a position (one division) for each kick in the segment.
+  - The segment arrays add 264 B of stack in `scoreCycle`. The scoring arrays (132 B each) are scoped apart from `learn()`'s.
 
 ### 4.25 Kick evidence: a percussive confirmation of each kick event (§7 item 10; next, owner 2026-12-05)
 
@@ -4267,6 +4316,7 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
        - starts jittered by ±0.6 frame: the bar falls to 0.17–0.37 and lands +21 to +42 ms late, while the 1× and the chosen form stay at 1.00;
        - with the step's rounding remainder carried (round the running position), the bar is back to 1.00.
      - **Not a scorer bug** (`segment` and the pointer's reading are right). The fix belongs to the chip and its references, with L3 parity.
+     - **The anchored rule's two limits fixed 2026-12-08 (§4.24, "the bar clock"):** the bin width is now fitted from the starts (a stored cycle 0.2% long no longer drifts), and each kick is placed at its own bin over segments that tile time (±1.3-frame jitter: ×4's F 1.00, from 0.875). On the chip's own cycles, over 5 renders, the bar's mean T3 is 0.805 → 0.817 and the chosen form's 0.777 → 0.784. On A11's render 0 the bar is 0.42 → 0.38 (kicks half a bin from the starts), a loose end.
    - **The render-activity check** on the nRF52840 has been marginal since 4g (0.050–0.056 against its 0.051 bar). Not yet looked at: whether the check's bar, the render, or 4g's effect on what the generators see is the cause.
 
 8. **Open actions from the 2026-12-07 review** (five independent reviewers covering every change from 2026-12-04 to 12-07, checked against the cited papers and reference code). The fixes that landed are in git and §9: #347, #349–#352, #355–#363, #365, #369, and blinky_time #581, #588. What is still open:
