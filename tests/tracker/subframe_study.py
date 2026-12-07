@@ -14,6 +14,7 @@ every trace index kept, so the causal providers and the kick gate's decisions ar
   nrf_snare    the nRF52840's snare events (causal), at the onsets' known lag
   human_kick   the human kicks at the kick events' known lag, as whole frames (the kick memory's ceiling)
   chip_kick    the chip's kick events as its RhythmSignals saw them, through the kick gate (the chip's kick memory)
+  chip_kick_ungated  the same without the gate: the kick gate's gain (plan 4.25) at every shift
 
 T3 at h = 1 against the human snares (T3s) or kicks (T3), at the known lag, through snare_memory_study.t3s (the
 studies' own placement, windows and known lag). Reported: per stream and form, the mean over the reviews at each shift, and per review the
@@ -43,8 +44,8 @@ import snare_memory_study as M  # noqa: E402
 import snare_xref as SX  # noqa: E402
 
 FPS = 62.5
-SHIFTS = tuple(round(x, 2) for x in np.arange(-1.0, 1.0001, 0.1))
-STREAMS = ("human_snare", "nrf_snare", "human_kick", "chip_kick")
+SHIFTS = tuple(round(x, 2) + 0.0 for x in np.arange(-1.0, 1.0001, 0.1))   # + 0.0: no -0.0
+STREAMS = ("human_snare", "nrf_snare", "human_kick", "chip_kick", "chip_kick_ungated")
 FORMS = ("1x", "table", "chosen", "bar")
 
 
@@ -109,6 +110,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         streams["nrf_snare"] = (M.provider_of(nrf), snares, slag, PS.window_starts(end - slag), False)
     streams["human_kick"] = (M.constant(frames(labels.kicks)), kicks, klag, PS.window_starts(end - klag), False)
     streams["chip_kick"] = (M.kick_provider(run), kicks, klag, PS.window_starts(end - klag), True)
+    streams["chip_kick_ungated"] = (M.kick_provider(run), kicks, klag, PS.window_starts(end - klag), False)
     out = {"track": stem, "sweep": sweep(run, streams, beat_f)}
     for p in list(files.values()) + [sn, pcm]:
         Path(p).unlink(missing_ok=True)
@@ -150,6 +152,18 @@ def report(rows: list[dict]) -> str:
             L.append(f"| {r['track']} | " + " | ".join(cells) + " |")
         L.append("| **mean spread / max** | " + " | ".join(
             f"{np.mean(v):.3f} / {np.max(v):.3f}" if v else "-" for v in sp.values()) + " |")
+        L.append("")
+    gate = [r for r in rows if "chip_kick" in r["sweep"] and "chip_kick_ungated" in r["sweep"]]
+    if gate:
+        L += ["### The kick gate's gain (chip_kick - chip_kick_ungated, mean over the reviews) at each shift", "",
+              "| shift | 1x | chosen |", "|---|---|---|"]
+        for d in SHIFTS:
+            cells = []
+            for f in ("1x", "chosen"):
+                v = [r["sweep"]["chip_kick"][d][f] - r["sweep"]["chip_kick_ungated"][d][f] for r in gate
+                     if r["sweep"]["chip_kick"][d][f] is not None and r["sweep"]["chip_kick_ungated"][d][f] is not None]
+                cells.append(f"{np.mean(v):+.3f}" if v else "-")
+            L.append(f"| {d:+.1f} | " + " | ".join(cells) + " |")
         L.append("")
     return "\n".join(L)
 

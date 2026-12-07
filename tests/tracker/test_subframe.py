@@ -230,3 +230,34 @@ def test_mutant_first_neighbour_reconstruction_misreads():
     with patched(REP, "snap_dest_from", first):
         with pytest.raises(AssertionError):
             REP.snap_dest(h, p)
+
+
+# --- events decided late (the snare score's 2 frames): the memory waits for its window -------------------------------
+
+
+def late_curve(period_f: float, offset_f: float, provider, n: int = 250) -> dict:
+    """T3s per form at h = 1 at every shift: an on-beat backbeat `offset_f` frames from the start of every other cycle,
+    as chip events (candidate frame, decided DECISION_FRAMES later) read through `provider`."""
+    run = steady_run(period_f, n)
+    t = np.asarray([S0 + i * period_f + offset_f for i in range(1, n, 2)])
+    ev = [(int(round(x)), int(round(x)) + M.DECISION_FRAMES) for x in t]
+    end = (S0 + n * period_f) / FPS
+    streams = {"s": (provider(ev), t / FPS, 0.0, PS.window_starts(end), False)}
+    with contextlib.redirect_stdout(io.StringIO()):
+        sw = SF.sweep(run, streams, period_f)["s"]
+    return {f: [sw[d][f] for d in SF.SHIFTS] for f in ("1x", "chosen")}
+
+
+def test_late_decided_events_on_the_beat_survive_any_shift():
+    """The snare score's events, on the beat (0.3 frame before the start): with the memory scoring each cycle once its
+    window is decided, the 1x form's T3s stays at 2/3 at every shift, as with whole-frame evidence known at once."""
+    c = late_curve(29.3, -0.3, M.provider_of)
+    assert all(v is not None and abs(v - 2 / 3) <= SPREAD for v in c["1x"]), c["1x"]
+
+
+def test_mutant_scored_at_the_report_loses_the_events_at_the_window_end():
+    """Read at the report (no wait): from the shift that puts the beat in the previous cycle's last frame, the events
+    are decided after their cycle is scored and never counted; the 1x form loses its prediction (the cliff found on
+    techno-deep-ambience)."""
+    c = late_curve(29.3, -0.3, lambda ev: (lambda frame: M.causal_events(ev, frame)))
+    assert min(v or 0.0 for v in c["1x"]) < 0.2
