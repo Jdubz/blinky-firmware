@@ -848,9 +848,8 @@ private:
             // clock. Its verdict (plan 4.25): a kick in S3's window takes its raw hit's (keepHit), one outside it (a
             // start jittered past half a bin) its circular S3 bin's.
             const int L = sg.hi - sg.lo;
-            bool seg[CycleChoice::SEG_MAX], segKeep[CycleChoice::SEG_MAX];
+            bool seg[CycleChoice::SEG_MAX] = {false}, segKeep[CycleChoice::SEG_MAX] = {false};
             if (L >= 1 && L <= CycleChoice::SEG_MAX) {
-                for (int i = 0; i < L; i++) seg[i] = segKeep[i] = false;
                 const float half = periodF / nb_ * 0.5f;
                 for (int k = 0; k < kicks_.count; k++) {
                     const int x = clk_.place(now - kicks_.age(k, now), sg);
