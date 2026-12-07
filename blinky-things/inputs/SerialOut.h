@@ -64,8 +64,9 @@
  *     while the host reads (an ESP-IDF v5.5 bug, UsbLinkGate.h), so there a "no
  *     host" reading must last UsbLinkGate's 250 ms, with nothing leaving HWCDC's
  *     ring, before output is discarded; until then it is kept (the drain holds
- *     it, writers never wait on it), and the readings absorbed are counted
- *     (flaps(), serialFlaps).
+ *     it; a write that starts on a suspicion doesn't wait for room, and one already
+ *     waiting for room keeps waiting, still bounded by STALL_MS), and the readings
+ *     absorbed are counted (flaps(), serialFlaps).
  *
  * begin() runs right after Serial.begin(), first thing in setup(), so setup()'s lines go
  * through the ring too (a direct write before it goes straight to Serial). Boot code writes
