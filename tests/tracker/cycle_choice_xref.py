@@ -188,6 +188,13 @@ class Replay:
         step, self.pos = p - self.pos, p
         return step
 
+    def _segment(self, kicks, start_f: float, period_f: float, o: dict) -> tuple:
+        """The candidates' segment of this cycle on the bar clock (its last step) and its verdicts (plan 4.25)."""
+        ver = None
+        if o.get("keep") is not None:
+            ver = lambda i: R.s3_verdict(kicks[i], start_f, period_f, self.rep.nb, o["keep"], o["keep_bin"])  # noqa: E731
+        return R.segment_hits(self.clock, self.seg, np.asarray(kicks, np.int64) * 256, ver)
+
     def _activate(self, nb: int, period_s: float, old: REP.Repetition | None = None) -> None:
         self.rep = Q8Repetition(nb, period_s, None, new_slot=self.new_slot)
         self.rep.quiet_s, self.rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else self.quiet
@@ -268,10 +275,7 @@ class Replay:
         step = self._step(cyc, nxt)
         seg = seg_keep = None
         if R.PLACEMENT == "fitted":
-            ver = None
-            if o.get("keep") is not None:
-                ver = lambda i: R.s3_verdict(kicks[i], start_f, period_f, rep.nb, o["keep"], o["keep_bin"])  # noqa: E731
-            seg, seg_keep = R.segment_hits(self.clock, self.seg, np.asarray(kicks, np.int64) * 256, ver)
+            seg, seg_keep = self._segment(kicks, start_f, period_f, o)
         ev["seg"] = seg
         ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"], step, o.get("keep"), seg, seg_keep)
         ev["close"] = self.cc.close

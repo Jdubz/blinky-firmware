@@ -322,6 +322,27 @@ class WeightedReplay(CX.Replay):
         self.cc.w_next = None
         return super().cycle(start_f, period_f, lock, kicks, cyc, nxt)
 
+    def _segment(self, kicks, start_f, period_f, o):
+        """The candidates' segment on the bar clock (plan 4.24, 2026-12-08), each event's weight moved with it: an event
+        in S3's window carries its S3 bin's weight, one outside it (a start jittered past half a bin) weighs 1."""
+        seg, seg_keep = super()._segment(kicks, start_f, period_f, o)
+        if self.cc.w_next is not None:
+            nb = self.rep.nb
+            half = period_f / nb / 2
+            t = np.asarray(kicks, np.int64) * 256
+            i0, i1 = np.searchsorted(t, [self.seg[2] + self.clock.a, self.seg[3] + self.clock.a])
+            w: dict[int, int] = {}
+            for i in range(int(i0), int(i1)):
+                x = self.clock.place(int(t[i]), self.seg)
+                if x is None:
+                    continue
+                f = kicks[i]
+                b = int(REP.round_half_away((f / FPS - start_f / FPS) / (period_f / FPS) * nb))
+                inside = start_f - half <= f < start_f + period_f - half
+                w[x] = self.cc.w_next.get(min(max(b, 0), nb - 1), Q) if inside else Q
+            self.cc.w_next = w
+        return seg, seg_keep
+
 
 def p_weight_q8(p_q8: int, beta_q8: int) -> int:
     """The control (research 3.4): w = clip((P - beta) / beta + 1/2, 0, 1), unfitted, so an event at beta weighs 1/2;
