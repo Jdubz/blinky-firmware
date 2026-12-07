@@ -1729,6 +1729,7 @@ Forbidden edges, collected: picked onsets into any estimator (R3); stored eviden
 Truth is the human kicks and snares only.
 - **Grid:** `track_grid` on the human hits; tracks with a poor fit are reported but kept out of pooled numbers.
 - **Windows:** 4 s with a 1 s hop, after warm-up.
+- **Shared windows (2026-12-07):** two streams, variants or predictors that are compared are scored on the windows both cover (`verdict.shared`, `verdict.shared_records`; tests `test_shared_windows.py`). Until then the kick evidence study, the snare memory and the section reset, the pumping study, the phase filter, the hi-hat grid and the sub-frame gate gain scored each stream on its own windows, which moved a track by up to 0.036. A stream that never predicts on a track constrains nothing.
 
 | Target | Definition | Scores |
 |---|---|---|

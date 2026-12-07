@@ -61,17 +61,29 @@ def shift_run(run: X.Run, delta: float) -> X.Run:
 
 def t3_forms(run: X.Run, events: M.Provider, truth: np.ndarray, starts: list[float], lag: float, beat_f: float,
              gate: bool = False) -> dict:
-    """T3 at h = 1 of the four forms over `run`'s cycles: snare_memory_study.t3s (the studies' own t3_table: T3's
-    placement, windows and known lag)."""
-    t = M.t3s(run, events, truth, starts, lag, beat_f, gate=gate)
+    """T3 at h = 1 of the four forms over `run`'s cycles, per window: snare_memory_study.t3s_windows (the studies' own
+    t3_table: T3's placement, windows and known lag)."""
+    t = M.t3s_windows(run, events, truth, starts, lag, beat_f, gate=gate)
     return {f: t[f"{f}_h1"] for f in FORMS}
 
 
+FAMILIES = (("human_snare", "nrf_snare"), ("human_kick", "chip_kick", "chip_kick_ungated"))
+
+
 def sweep(run: X.Run, streams: dict, beat_f: float, shifts=SHIFTS) -> dict:
-    """{stream: {shift: {form: T3}}}. streams: name -> (provider, truth (label clock), lag s, window starts, gate)."""
-    out = {}
-    for name, (prov, truth, lag, starts, gate) in streams.items():
-        out[name] = {d: t3_forms(shift_run(run, d), prov, truth, starts, lag, beat_f, gate) for d in shifts}
+    """{stream: {shift: {form: T3}}}. streams: name -> (provider, truth (label clock), lag s, window starts, gate).
+    At each shift the streams scored against the same truth (FAMILIES: the snares; the kicks) are on the windows all
+    of them cover (verdict.shared), so the gate's gain is a paired difference (plan section 6, 2026-12-07)."""
+    out: dict = {name: {} for name in streams}
+    for d in shifts:
+        r = shift_run(run, d)
+        w = {name: t3_forms(r, prov, truth, starts, lag, beat_f, gate)
+             for name, (prov, truth, lag, starts, gate) in streams.items()}
+        fams = list(FAMILIES) + [(n,) for n in w if not any(n in f for f in FAMILIES)]
+        for fam in fams:
+            sh = V.shared({n: w[n] for n in fam if n in w})
+            for n, t in sh.items():
+                out[n][d] = M.window_means(t)
     return out
 
 

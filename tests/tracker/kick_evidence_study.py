@@ -299,6 +299,15 @@ def mean(v) -> float | None:
     return round(float(np.nanmean(a)), 3) if np.isfinite(a).any() else None
 
 
+def stream_means(t3: dict) -> dict:
+    """Every stream's T3 means per predictor and horizon, all on the windows every stream covers (verdict.shared): a
+    stream compared with another is never scored on windows the other doesn't cover (plan section 6, 2026-12-07; a
+    stream's own coverage moved a track by up to 0.036). The window-for-window checks (reproduces, gap, onchip) read
+    the unmasked tables."""
+    sh = V.shared(t3)
+    return {s: {f"{p}_h{h}": mean(v) for (p, h), v in t.items()} for s, t in sh.items()}
+
+
 def onchip(t3: dict) -> dict:
     """The kick gate on the chip's path (plan 4.25, owner 2026-12-06): the gated memory (stream "chip", which must
     reproduce the chip's own predictions) against the same memory without the gate (stream "all", today's before the
@@ -394,7 +403,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "_keep": keep,
         "events": event_table(events, dec, labels.kicks, lag, WARMUP_S, end - lag),
         "streams": {s: len(fr) for s, fr in streams.items()},
-        "T3": {s: {f"{p}_h{h}": mean(v) for (p, h), v in t.items()} for s, t in t3.items()},
+        "T3": stream_means(t3),
         "T3_chip": {f"{p}_h{h}": mean(v) for (p, h), v in chip.items()},
         "reproduces_chip": reproduces(chip, t3["chip"]), "chosen_gap": gap(chip, t3["chip"], "chosen"),
         "table_gap": gap(chip, t3["chip"], "table"), "onchip": onchip(t3),
@@ -452,7 +461,7 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
     bass = truth.others.get("bass", [])
     lone = [e for e in tc[1] if bass and np.min(np.abs(np.asarray(bass) - (e / FPS - lag))) <= 1.5 / FPS]
     return {"track": f"synthetic {name}", "events": event_table(events, dec, truth.kicks, lag, WARMUP_S, end - lag),
-            "T3": {**{s: {f"{p}_h{h}": mean(v) for (p, h), v in t.items()} for s, t in t3.items()}, **wi["T3"]},
+            "T3": {**stream_means(t3), **wi["T3"]},
             "choice": wi["choice"], "lockstep_matches": wi["lockstep_matches"],
             "weights_K_bass": {n: [mean_weight(wi["weights"][n], tc[0]), mean_weight(wi["weights"][n], lone)]
                                for n in WEIGHTED},

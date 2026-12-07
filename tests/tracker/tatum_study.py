@@ -129,7 +129,8 @@ def decision_shares(v: W.Variant, off: W.Variant) -> dict:
 
 def snare_t3s(v: W.Variant, labels, kicks: np.ndarray, snares: np.ndarray, beat_f: float, end: float) -> dict:
     """T3s per horizon on the chosen form: the chip's nRF52840 snare events, and the human snares (perfect evidence),
-    each at the run's own cycles and lock (snare_memory_study's references, causal events)."""
+    each at the run's own cycles and lock (snare_memory_study's references, causal events), per window: the variants'
+    means come from snare_memory_study.shared_snare_means, on the windows every variant scores."""
     run = v.run
     kick_ev = X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)] / FPS
     kchk = HL.known(kick_ev[kick_ev >= C.WARMUP_S], kicks, end - C.WARMUP_S, HL.KICK_EVENT_S, "kick events")
@@ -137,12 +138,12 @@ def snare_t3s(v: W.Variant, labels, kicks: np.ndarray, snares: np.ndarray, beat_
     if len(snares) < 8:
         return out
     human = [int(round((s + kchk.lag_s) * FPS)) for s in labels.snares]
-    t = SM.t3s(run, SM.constant(human), snares, PS.window_starts(end - kchk.lag_s), kchk.lag_s, beat_f)
+    t = SM.t3s_windows(run, SM.constant(human), snares, PS.window_starts(end - kchk.lag_s), kchk.lag_s, beat_f)
     out["human"] = {h: t.get(f"chosen_h{h}") for h in HORIZONS}
     ev = SM.chip_events(SX.read_dump(Path(run.files["rows"]).parent / "snare.csv"))
     ev_t = np.asarray([n / FPS for n, _ in ev], float)
     chk = HL.known(ev_t[ev_t >= C.WARMUP_S], snares, end - C.WARMUP_S, HL.ONSET_S, "nrf snare events")
-    t = SM.t3s(run, SM.provider_of(ev), snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
+    t = SM.t3s_windows(run, SM.provider_of(ev), snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
     out["nrf"] = {h: t.get(f"chosen_h{h}") for h in HORIZONS}
     return out
 
@@ -168,15 +169,16 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     snares = np.asarray([s for s in labels.snares if C.WARMUP_S <= s <= end], float)
     tau_by = dict(zip(r["sframe"].tolist(), r["tau"].tolist()))
     out = {"track": stem, "bpm": g["bpm"], "onset_lag": chk.as_dict(), "variants": {}}
+    all_wins, sn_w = {}, {}
     for name in VARIANTS:
         v = r[name]
         rows = off_rows if name == "off" else np.genfromtxt(v.run.rows_path, delimiter=",", names=True)
         cycles = C.tracker_cycles(v.run.files["sig"])
         e = float(rows["t_ms"][-1]) / 1000.0
         wins, _, ncyc = C.score_track(rows, cycles, det, labels, g["beat_s"], e, chk.lag_s, f"{stem} {name} T3")
-        rec = {"cycles": ncyc, "T1": mean_of(wins, "T1"), "T3": mean_of(wins, "T3"),
-               **{f"T3_h{h}": mean_of(wins, f"T3_h{h}") for h in HORIZONS},
-               "T3s": snare_t3s(v, labels, kicks, snares, beat_f, float(len(v.run.f_rows)) / FPS)}
+        all_wins[name] = wins
+        sn_w[name] = snare_t3s(v, labels, kicks, snares, beat_f, float(len(v.run.f_rows)) / FPS)
+        rec = {"cycles": ncyc, "T1": mean_of(wins, "T1")}
         if name != "off":
             rec["decisions"] = decision_shares(v, r["off"])
         else:
@@ -186,6 +188,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             rec["tau_present_frames"] = round(float(pres.mean()), 3) if len(pres) else None
             rec["tau_median"] = round(float(np.nanmedian(r["tau"])), 3) if np.isfinite(r["tau"]).any() else None
         out["variants"][name] = rec
+    # every filter and the hook off on the windows all of them score (plan section 6, 2026-12-07)
+    t3m = V.shared_records(all_wins, ["T3"] + [f"T3_h{h}" for h in HORIZONS])
+    snm = SM.shared_snare_means(sn_w)
+    for name in VARIANTS:
+        out["variants"][name].update(t3m[name], T3s=snm[name])
     for v in r.values():
         if isinstance(v, W.Variant):
             for p in v.run.files.values():
