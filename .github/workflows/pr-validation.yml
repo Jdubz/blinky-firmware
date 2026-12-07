@@ -546,6 +546,11 @@ jobs:
     - name: Kick gate reference, L1 and mutants (plan 4.25)
       run: python -m pytest -q -rs tests/tracker/test_kick_gate.py
 
+    # The scorer fixes of the measurement review (2026-12-07): ties, duplicates, maximum matching, the grid-fit pool,
+    # track names; a T3 pair straddling a window edge and the 0.4 read threshold's cliff. Known answers and mutants.
+    - name: Scorer fixes, L0 and mutants (measurement review 2026-12-07)
+      run: python -m pytest -q -rs tests/tracker/test_scorer_fixes.py
+
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
     - name: ACF equivalence gate tests
