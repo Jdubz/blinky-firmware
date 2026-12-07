@@ -178,3 +178,55 @@ def test_shift_run_moves_only_the_cycle_starts():
         assert b == ([a[0], a[1] - 0.4, *a[2:]] if k == "C" else a)
     assert SF.shift_run(run, 0.0) is run
     assert 0.0 in SF.SHIFTS and len(SF.SHIFTS) == 21
+
+
+# --- the snap's destinations (the kick gate's per-event verdicts read them) ------------------------------------------
+
+
+def test_snap_dest_reads_the_snaps_own_choice():
+    """A hit with both neighbours free and expecting more takes the one that expects it most, and the other neighbour
+    is taken by a later hit: snap_dest must read the snap's choice, not the first held neighbour (with no floor on p
+    this case is common; the reconstruction before the fix raised on it). Brute force against the rule written out."""
+    h = np.array([0, 1, 0, 1, 0, 1, 1, 0, 1], bool)
+    p = np.array([0.6, 0.1, 0.8, 0.8, 0.2, 0.9, 0.1, 0.3, 0.2])
+    _, dest = REP.snap_dest(h, p)
+    assert dest[[1, 3, 5, 6, 8]].tolist() == [2, 3, 5, 7, 0]
+    rng = np.random.default_rng(7)
+    for _ in range(3000):
+        nb = int(rng.integers(3, 12))
+        h = rng.random(nb) < 0.4
+        p = np.round(rng.random(nb), 1)
+        _, dest = REP.snap_dest(h, p)
+        o, want = h.copy(), {}
+        for b in np.flatnonzero(h):
+            best, pb = b, p[b]
+            for nbr in ((b - 1) % nb, (b + 1) % nb):
+                if not h[nbr] and not o[nbr] and p[nbr] > pb:
+                    best, pb = nbr, p[nbr]
+            if best != b:
+                o[b], o[best] = False, True
+            want[b] = best
+        assert all(dest[b] == d for b, d in want.items())
+
+
+def test_mutant_first_neighbour_reconstruction_misreads():
+    """The reconstruction before the fix (the first held neighbour) on the same case raises."""
+    def first(hits, out, p):
+        nb, dest, taken = len(hits), np.full(len(hits), -1, int), set()
+        for b in np.flatnonzero(hits):
+            if out[b]:
+                dest[b] = b
+                continue
+            for nbr in ((b - 1) % nb, (b + 1) % nb):
+                if out[nbr] and not hits[nbr] and nbr not in taken:
+                    dest[b] = nbr
+                    taken.add(nbr)
+                    break
+            if dest[b] < 0:
+                raise AssertionError("more than one bin")
+        return out, dest
+    h = np.array([0, 1, 0, 1, 0, 1, 1, 0, 1], bool)
+    p = np.array([0.6, 0.1, 0.8, 0.8, 0.2, 0.9, 0.1, 0.3, 0.2])
+    with patched(REP, "snap_dest_from", first):
+        with pytest.raises(AssertionError):
+            REP.snap_dest(h, p)

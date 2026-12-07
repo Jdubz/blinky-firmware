@@ -113,10 +113,11 @@ class Candidate:
         the snap and is learned as a miss where it lands."""
         idx = self.seg(self.ptr, len(hits))
         hits = np.asarray(hits, bool)
-        h = segment_snap(hits, prob(self.a, self.b)[idx])
+        pc = prob(self.a, self.b)[idx]
+        h = segment_snap(hits, pc)
         if keep is not None:
             hp = np.r_[False, hits, False]
-            _, dest = REP.snap_dest_from(hp, np.r_[False, h, False])
+            _, dest = REP.snap_dest_from(hp, np.r_[False, h, False], np.r_[0.0, pc, 0.0])
             k = np.zeros(len(hits), bool)
             for b in np.flatnonzero(hits):
                 k[dest[b + 1] - 1] = bool(keep[b])

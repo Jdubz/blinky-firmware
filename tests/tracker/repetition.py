@@ -168,12 +168,14 @@ def snap_dest(hits: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """snap(), with each raw hit's destination bin (dest[b] for a hit at b; -1 elsewhere). The destinations are read off
     snap()'s result (a hit stays, or moves one bin to a bin no hit held), so a replaced snap() is followed too."""
     hits = np.asarray(hits, bool)
-    return snap_dest_from(hits, np.asarray(snap(hits, p), bool))
+    return snap_dest_from(hits, np.asarray(snap(hits, p), bool), p)
 
 
-def snap_dest_from(hits: np.ndarray, out: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(out, each raw hit's destination) from a snapped mask: in order, a hit stays where out holds it, else takes the
-    first neighbour that out holds, no hit held and no earlier hit took (the snap's own order)."""
+def snap_dest_from(hits: np.ndarray, out: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(out, each raw hit's destination) from a snapped mask, in the snap's own order: a hit stays where out holds it,
+    else takes, of the neighbours that out holds, no hit held and no earlier hit took, the one that expects it more
+    (higher p; a tie to b - 1, as snap() scans). When both neighbours end up held (the other taken by a later hit), the
+    snap chose by p, so the first one alone would misread it."""
     hits = np.asarray(hits, bool)
     out = np.asarray(out, bool)
     nb = len(hits)
@@ -184,12 +186,11 @@ def snap_dest_from(hits: np.ndarray, out: np.ndarray) -> tuple[np.ndarray, np.nd
             dest[b] = b
             continue
         for nbr in ((b - 1) % nb, (b + 1) % nb):
-            if out[nbr] and not hits[nbr] and nbr not in taken:
+            if out[nbr] and not hits[nbr] and nbr not in taken and (dest[b] < 0 or p[nbr] > p[dest[b]]):
                 dest[b] = nbr
-                taken.add(nbr)
-                break
         if dest[b] < 0:
             raise AssertionError(f"snap moved the hit at {b} more than one bin")
+        taken.add(int(dest[b]))
     return out, dest
 
 
