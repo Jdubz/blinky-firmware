@@ -25,7 +25,9 @@ namespace nrf52840 {
  * (2^26 us), stops while the CPU sleeps, and is not millis()'s base. Render peaks read
  * 2^32 - 2^26 us, the frame clock's lead pinned at its maximum, and HitClock compared a CYCCNT
  * onsetUs with RenderClock's millis() * 1000. So this never sets CYCCNTENA, and micros() stays the
- * FreeRTOS tick (1024 Hz), on millis()'s base. tests/unit/test_cost_clock.cpp holds that.
+ * FreeRTOS tick (1024 Hz), on millis()'s base; and begin() turns it off if it finds it on, since
+ * the DWT keeps its state through every reset but a power-on one. tests/unit/test_cost_clock.cpp
+ * holds both.
  *
  * Why TIMER4: TIMER0 is the SoftDevice's (S140); TIMER2's CC[0] is where the bootloader hands
  * the core its version (wiring.c, BOOTLOADER_VERSION_REGISTER); FreeRTOS's tick is RTC1, the frame
@@ -63,9 +65,14 @@ public:
         NRF_TIMER4->BITMODE = TIMER_BITMODE_BITMODE_32Bit;
         NRF_TIMER4->PRESCALER = 0;  // 16 MHz / 2^0
         NRF_TIMER4->TASKS_START = 1;
-        // EXCCNT only. Never DWT_CTRL_CYCCNTENA_Msk (see above).
+        // EXCCNT on, the cycle counter off. Off, not merely left alone: DEMCR and the DWT are in the
+        // debug domain, reset only by a power-on reset, not by the soft and watchdog resets a flash
+        // ends in. A chip that ran b271-b275 (#320) or had a debugger attached keeps CYCCNTENA through
+        // every later flash, and with it micros() on CYCCNT / 64 (the box's test chip did: render
+        // peaks of 2^32 - 2^26 us on the first build with this clock).
         CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-        DWT->CTRL |= DWT_CTRL_EXCEVTENA_Msk;
+        s.cycleCounterWasOn = (DWT->CTRL & DWT_CTRL_CYCCNTENA_Msk) != 0;
+        DWT->CTRL = (DWT->CTRL & ~DWT_CTRL_CYCCNTENA_Msk) | DWT_CTRL_EXCEVTENA_Msk;
 
         const uint32_t t0 = now();
         const uint32_t x0 = exceptions();
@@ -86,6 +93,9 @@ public:
     }
 
     static Status status() { return state().status; }
+    // begin() found the DWT cycle counter on (left by an earlier firmware or a debugger) and
+    // turned it off: until then micros() was CYCCNT / 64. setup() says so.
+    static bool cycleCounterWasOn() { return state().cycleCounterWasOn; }
 
     static inline uint32_t now() {
         NRF_TIMER4->TASKS_CAPTURE[kCaptureCc] = 1;
@@ -101,7 +111,7 @@ public:
     static constexpr uint32_t kSpinLimit = 200000u;
 
 #ifdef BLINKY_HOST_TEST
-    static void resetForTest() { state().status = Status::NotStarted; }  // tests/unit/test_cost_clock.cpp
+    static void resetForTest() { state() = State{Status::NotStarted, false}; }  // tests/unit/test_cost_clock.cpp
 #endif
 
 private:
@@ -109,9 +119,10 @@ private:
 
     struct State {
         Status status;
+        bool cycleCounterWasOn;
     };
     static State& state() {
-        static State s = {Status::NotStarted};
+        static State s = {Status::NotStarted, false};
         return s;
     }
 };

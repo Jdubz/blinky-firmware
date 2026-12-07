@@ -11,6 +11,8 @@
  * (nrf_hal_host/Arduino.h):
  *  - after the cost clock starts and is used, micros() is still the tick on millis()'s base, past
  *    the 67.1 s wrap, and a span timed with micros() across it stays short;
+ *  - a cycle counter left on through the reset (the DWT survives all but a power-on reset; an
+ *    earlier firmware or a debugger) is turned off by begin();
  *  - the cost clock measures spans in 16 MHz ticks, across its own 32-bit wrap;
  *  - the preemption counter moves for a span an interrupt landed in and not otherwise;
  *  - a timer that doesn't count, or an EXCCNT that doesn't move, is reported, never silent;
@@ -184,6 +186,28 @@ static void testFailuresAreReported() {
     }
 }
 
+// The DWT keeps its state through every reset but a power-on one: a chip that ran b271-b275 (or had
+// a debugger attached) boots this firmware with TRCENA and CYCCNTENA already set, and micros() on
+// CYCCNT / 64. begin() must turn the cycle counter off (the box's test chip: the first build of this
+// clock still read 2^32 - 2^26 us render peaks).
+static void testCycleCounterLeftOnIsTurnedOff() {
+    powerOn();
+    g_coreDebug.DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
+    g_dwt.CTRL |= DWT_CTRL_CYCCNTENA_Msk | DWT_CTRL_EXCEVTENA_Msk;
+    ArduinoSystemTime t;
+    CHECK(!microsOnTick(t));  // as the chip boots
+    CHECK(t.beginCostClock());
+    CHECK(CostClock::cycleCounterWasOn());
+    CHECK(t.costExceptionsKnown());
+    CHECK(microsOnTick(t));
+    for (int f = 0; f < 90 * 60; f++) costFrame(t, 150);
+    CHECK(microsOnTick(t));
+    // A power-on boot: nothing was on, nothing to report.
+    powerOn();
+    CHECK(t.beginCostClock());
+    CHECK(!CostClock::cycleCounterWasOn());
+}
+
 // #320's cost clock, verbatim: the oracle above must catch it.
 class Pr320SystemTime : public ArduinoSystemTime {
 public:
@@ -217,6 +241,7 @@ int main() {
     testCostSpans();
     testExceptions();
     testFailuresAreReported();
+    testCycleCounterLeftOnIsTurnedOff();
     testOracleCatchesCycleCounter();
     std::printf("%d/%d checks passed\n", g_total - g_failed, g_total);
     return g_failed == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
