@@ -244,7 +244,7 @@ const AudioControl& AudioTracker::update(float dt) {
         framesThisUpdate_++;
         frameCost_.add(time_.micros() - tFrame, time_.millis());
         if (rhythmSignalsEnabled) {
-            // Ticks of the fine cost clock (ISystemTime::costTicks: CPU cycles on the nRF52840), as us.
+            // Ticks of the fine cost clock (ISystemTime::costTicks: TIMER4 at 16 MHz on the nRF52840), as us.
             const uint32_t tpu = time_.costTicksPerUs();
             const uint32_t now = time_.millis();
             rsCost_.add(rsFrameUs_ / tpu, now);

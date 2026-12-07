@@ -148,8 +148,9 @@ public:
     // frames of one acfPeriodMs cycle, so what a single loop iteration carries is the slice:
     // all tempo work in one spectral frame (the incremental ACF update plus whatever analysis
     // steps fall in it). `json info` reports these next to maxFrameMs.
-    // Device note: micros() on this core is the FreeRTOS tick (1024 Hz, ~977 us steps) unless
-    // the DWT is enabled, so a mean is a dithered estimate and a max is quantized to ~1 ms.
+    // Device note: micros() on this core is the FreeRTOS tick (1024 Hz, ~977 us steps; the
+    // firmware keeps the DWT cycle counter off, hal/nrf52840/CostClock.h), so a mean is a
+    // dithered estimate and a max is quantized to ~1 ms.
     uint32_t getAcfUs() const { return acfCost_.mean; }
     uint32_t getAcfMaxUs() const { return acfCost_.maxClosed; }
     uint32_t getPlpUs() const { return plpCost_.mean; }
@@ -286,7 +287,7 @@ public:
     // cycle's S3 and peakiness), summed per frame; mean / max us over the last closed window, like the costs above.
     uint32_t getRhythmSignalsUs() const { return rsCost_.mean; }
     uint32_t getRhythmSignalsMaxUs() const { return rsCost_.maxClosed; }
-    // Where that time goes, per spectral frame (mean / max us over the same window), in CPU cycles on the nRF52840
+    // Where that time goes, per spectral frame (mean / max us over the same window), on the fine cost clock
     // (ISystemTime::costTicks): the kick evidence's band means (in the tracker), the per-frame pickers and events, the
     // kick evidence (plan 4.25), a tempo decision's S1/S2, a cycle's S3 with peakiness and trust, the pattern-sequence
     // table (4.18), the cycle choice (4.24), the snare score (stage D; 0 until it is built), S2's event votes. json info

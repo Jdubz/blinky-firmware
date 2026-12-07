@@ -4,6 +4,9 @@
 #include "../interfaces/ISystemTime.h"
 #include "../Platform.h"
 #include <Arduino.h>
+#ifdef BLINKY_PLATFORM_NRF52840
+#include "../nrf52840/CostClock.h"
+#endif
 
 /**
  * ArduinoGpio - IGpio implementation for Arduino platforms
@@ -80,22 +83,19 @@ public:
     }
 
 #if defined(BLINKY_PLATFORM_NRF52840)
-    // The DWT cycle counter (64 MHz): micros() here is the FreeRTOS tick (~977 us steps), too coarse for the cost
-    // windows, and a span the tick-woken audio task times can lock to the tick's phase. Enabled on first use (and again
-    // if anything turned it off); it wraps every 67 s, and costs are taken as uint32 differences of a few ms at most.
-    uint32_t costTicks() const override {
-        if ((DWT->CTRL & (DWT_CTRL_CYCCNTENA_Msk | DWT_CTRL_EXCEVTENA_Msk)) !=
-            (DWT_CTRL_CYCCNTENA_Msk | DWT_CTRL_EXCEVTENA_Msk)) {
-            CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
-            DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk | DWT_CTRL_EXCEVTENA_Msk;
-        }
-        return DWT->CYCCNT;
+    // The fine cost clock is TIMER4 at 16 MHz (hal/nrf52840/CostClock.h), not the DWT cycle counter: the core's
+    // micros() is DWT->CYCCNT / 64 whenever the cycle counter is on, and the FreeRTOS tick (~977 us steps) only while
+    // it is off, so turning it on (#320) moved every micros() in the firmware to a 67 s wrap off millis()'s base.
+    bool beginCostClock() override {
+        return nrf52840::CostClock::begin() != nrf52840::CostClock::Status::TimerDead;
     }
-    uint32_t costTicksPerUs() const override { return SystemCoreClock / 1000000u; }
-    // EXCCNT: cycles of exception entry/exit overhead, 8 bits (enabled with the cycle counter above). Any interrupt
-    // that lands moves it by its entry and exit cycles (about 24), so a span whose reads differ was preempted.
-    uint32_t costExceptions() const override { return DWT->EXCCNT & 0xFFu; }
-    bool costExceptionsKnown() const override { return true; }
+    uint32_t costTicks() const override { return nrf52840::CostClock::now(); }
+    uint32_t costTicksPerUs() const override { return nrf52840::CostClock::kTicksPerUs; }
+    // EXCCNT: cycles of exception entry/exit overhead, 8 bits, on without the cycle counter (CostClock). Any interrupt
+    // that lands moves it by its entry and exit cycles (about 24), so a span whose reads differ was preempted. Known
+    // only once begin() saw it move.
+    uint32_t costExceptions() const override { return nrf52840::CostClock::exceptions(); }
+    bool costExceptionsKnown() const override { return nrf52840::CostClock::exceptionsKnown(); }
 #endif
 
     void delay(uint32_t ms) override {
