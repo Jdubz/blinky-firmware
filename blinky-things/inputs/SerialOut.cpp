@@ -109,16 +109,11 @@ size_t SerialOut::write(const uint8_t* data, size_t size) {
             // dropped and counted, and so is every write that doesn't fit until the ring has
             // drained, so the loop loses at most STALL_MS once. Stream lines never get here
             // (roomForLine()).
-            const Link seen = observeLink();
-            if (seen == Link::Gone || seen == Link::Never) {
-                // The host is gone (the gate confirmed it, UsbLinkGate.h): don't wait on it.
-                // Dropped, counted.
+            if (observeLink() != Link::Up) {
+                // The host flag went down: don't wait on it (UsbLinkGate.h). Dropped, counted.
                 countDropped(data + done, size - done);
                 break;
             }
-            // Suspect: most likely a false "no host" reading (ESP32-S3). Keep waiting for room,
-            // still bounded by STALL_MS: the drain holds the ring until the flag is back, or the
-            // gate confirms a disconnect and the drain discards it (counted).
             if (!waited) {
                 waited = true;
                 waitedFrom = millis();
@@ -157,24 +152,10 @@ size_t SerialOut::write(const uint8_t* data, size_t size) {
 }
 
 SerialOut::Link SerialOut::observeLink() {
-#ifdef BLINKY_PLATFORM_ESP32S3
-    // A writer on the other core takes no reading: with the latch down, HWCDC::isConnected()
-    // itself sets WR_DONE (usb_serial_jtag_ll_txfifo_flush(), arduino-esp32 3.3.12
-    // HWCDC::isCDC_Connected()), and from the core the HWCDC ISR doesn't run on that write can
-    // land inside the ISR's FIFO write and lose a byte (drainOnce()). It acts on the gate as the
-    // loop's core and the drain (pinned there, core/rt/TaskTable.h) last saw it.
-    if (xPortGetCoreID() != BLINKY_CORE_RENDER) {
-        gateLock_.lock();
-        const Link l = gate_.state();
-        gateLock_.unlock();
-        return l;
-    }
-#endif
     const bool raw = hostAttached();  // outside the lock: HWCDC takes its own
+    const uint32_t now = millis();
     gateLock_.lock();
-    // The time inside the lock: readings reach the gate in time order, so a reading can't carry
-    // a time from before the one another task just stamped (UsbLinkGate::watch()).
-    const Link l = gate_.observe(raw, millis());
+    const Link l = gate_.observe(raw, now);
     gateLock_.unlock();
     return l;
 }
@@ -185,8 +166,9 @@ SerialOut::Link SerialOut::watchLink(int hwcdcFree) {
     // host since, so a host is there whatever the flag says.
     const bool moved = hwcdcFree > hwFreeAfterWrite_;
     hwFreeAfterWrite_ = hwcdcFree;
+    const uint32_t now = millis();
     gateLock_.lock();
-    const Link l = gate_.watch(raw, moved, millis());  // the time inside the lock, as observeLink()
+    const Link l = gate_.watch(raw, moved, now);
     gateLock_.unlock();
     return l;
 }
@@ -235,7 +217,7 @@ void SerialOut::flush() {
         // Not HWCDC::flush() (see drainOnce()): wait, bounded, until HWCDC's TX ring is empty,
         // then a tick for the last packet (stash and FIFO, at most 128 bytes) to go out.
         while (Serial.availableForWrite() < static_cast<int>(HWCDC_TX_BUFFER) &&
-               linkHeld(observeLink()) && millis() - t0 < 300) {
+               observeLink() == Link::Up && millis() - t0 < 300) {
             vTaskDelay(1);
         }
         vTaskDelay(2);
@@ -275,9 +257,8 @@ void SerialOut::drainOnce() {
         // Suspect (ESP32-S3): a "no host" reading the gate hasn't confirmed, most likely false
         // (UsbLinkGate.h). Hold the output until the flag comes back or the gate gives up; don't
         // hand it to HWCDC meanwhile: with the flag down HWCDC::write() takes its not-connected
-        // path, which pops the ring's oldest bytes to make room (lost) and sets WR_DONE from this
-        // task. Bytes HWCDC already holds still go out, and their leaving its ring tells the gate
-        // the host is there.
+        // path, which sets WR_DONE from this task (the race below). Bytes HWCDC already holds
+        // still go out, and their leaving its ring tells the gate the host is there.
         // FIFO full: tud_cdc_tx_complete_cb wakes us (nRF52840); the timeout is only a
         // backstop (and the ESP32-S3's wake-up).
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2));
@@ -298,15 +279,11 @@ void SerialOut::drainOnce() {
         // the FIFO (it sets WR_DONE after each write, and sends the zero-length packet when
         // the ring runs dry), and HWCDC::write() arms that ISR after each chunk, so a flush
         // adds nothing to delivery. What it does add (arduino-esp32 3.3.12, HWCDC.cpp):
-        //   - it sets WR_DONE from this task. From the other core than the ISR's, that write
-        //     can land between the ISR's "FIFO free" check and its write of a byte. The FIFO is
-        //     then busy and drops the byte, but usb_serial_jtag_ll_write_txfifo() has already
-        //     counted it: exactly one byte lost (`heapsed`, `rm`, `connecte`). This task is
-        //     pinned to the ISR's core (the loop's: Serial.begin() there allocates it;
-        //     core/rt/TaskTable.h), where the ISR runs to completion over it, so the race is
-        //     closed for the drain; but a flush adds nothing, so it stays out. The same WR_DONE
-        //     write comes from HWCDC::isConnected() whenever the latch is down (its re-arm), which
-        //     is why only this core takes readings (observeLink(), UsbLinkGate.h);
+        //   - it sets WR_DONE from this task. The ISR runs on the loop's core (Serial.begin()
+        //     there allocates it) and this task is unpinned, so that write can land between
+        //     the ISR's "FIFO free" check and its write of a byte. The FIFO is then busy and
+        //     drops the byte, but usb_serial_jtag_ll_write_txfifo() has already counted it:
+        //     exactly one byte lost (`heapsed`, `rm`, `connecte`);
         //   - it waits up to 100 ms holding HWCDC's TX lock, and when the ring doesn't move
         //     for that long it marks the port disconnected and discards the ring.
     }
