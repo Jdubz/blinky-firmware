@@ -274,10 +274,12 @@ def test_repetition_drops_at_a_section_change_and_recovers(tmp_path_factory):
 
 def test_fills_fire_no_novelty_reset(tmp_path_factory):
     """A5: across each fill, no drop of S3's counts except the cross-family reset of an S1 switch (the test below
-    allows none). Wrong variant: novelty that fires on one cycle 0.1 below the average (plan: 0.3 for 2 cycles)."""
+    allows none). Wrong variant: novelty that fires on one cycle below the average (plan: 0.3 for 2 cycles). It was
+    0.1 below until the snap fix (plan 10 item 7); since, that variant fires across no fill on A5, the one at 0 across
+    two (9.7 s and 53.8 s, run 47756848192)."""
     run, s, _ = scenario("A5", tmp_path_factory)
     L.check_no_reset_at_fills(s.cyc, A5_FILLS, A5_BAR, True)
-    fails(L.check_no_reset_at_fills, s3_series(run, s, (REP, "NOVELTY_MARGIN", 0.1), (REP, "NOVELTY_CYCLES", 1)),
+    fails(L.check_no_reset_at_fills, s3_series(run, s, (REP, "NOVELTY_MARGIN", 0.0), (REP, "NOVELTY_CYCLES", 1)),
           A5_FILLS, A5_BAR, True)
 
 
@@ -285,10 +287,10 @@ def test_fills_do_not_reset_section_memory(tmp_path_factory):
     """A5: no drop of S3's counts across a fill, whatever the cause (no lock change either). With A5's first snare (a
     differenced-noise burst with a 185 Hz body) the fills moved the tracker's period from 1.5 beats to 8 beats and back,
     S1 followed and each lock change reset S3; with the band-passed snare (synth.py, 2026-12-04) the lock holds.
-    Wrong variant: novelty that fires on one cycle 0.1 below the average."""
+    Wrong variant: novelty that fires on one cycle below the average (as above)."""
     run, s, _ = scenario("A5", tmp_path_factory)
     L.check_no_reset_at_fills(s.cyc, A5_FILLS, A5_BAR, False)
-    fails(L.check_no_reset_at_fills, s3_series(run, s, (REP, "NOVELTY_MARGIN", 0.1), (REP, "NOVELTY_CYCLES", 1)),
+    fails(L.check_no_reset_at_fills, s3_series(run, s, (REP, "NOVELTY_MARGIN", 0.0), (REP, "NOVELTY_CYCLES", 1)),
           A5_FILLS, A5_BAR, False)
 
 
