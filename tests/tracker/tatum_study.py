@@ -48,6 +48,7 @@ import rhythm_ref as RR  # noqa: E402
 import rhythm_xref as X  # noqa: E402
 import snare_memory_study as SM  # noqa: E402
 import snare_xref as SX  # noqa: E402
+import verdict as V  # noqa: E402
 import tatum_ref as T  # noqa: E402
 import tatum_whatif as W  # noqa: E402
 
@@ -220,7 +221,10 @@ def bar(tracks: list[dict], filt: str, h: int = 1) -> dict:
     c4 = m(ds) is not None and m(ds) >= 0 and not downs
     return {"filter": filt, "h": h, "T3_delta": m(d3), "T3_delta_loss": m(loss), "loss_tracks": [n for n, _ in loss],
             "T3_down": down3, "T3s_delta": m(ds), "T3s_down": downs, "checks": [c1, c2, c3, c4],
-            "met": bool(c1 and c2 and c3 and c4)}
+            "met": bool(c1 and c2 and c3 and c4),
+            # T3: the tracker's own pattern at its cycles; its noise is the 1x memory's sub-frame spread (the closest)
+            "verdict_T3": V.summarize({n: round(x, 3) for n, x in d3}, V.kick_noise("1x")),
+            "verdict_T3s": V.summarize({n: round(x, 3) for n, x in ds}, V.snare_noise("chosen"))}
 
 
 # --- report -------------------------------------------------------------------------------------------------------------
@@ -272,7 +276,9 @@ def report(tracks: list[dict], flags: list[dict]) -> str:
             L.append(f"- {filt}, h = {h}: T3 {b['T3_delta']:+.4f} (period-loss tracks {b['T3_delta_loss']:+.4f}); "
                      f"T3 down > {BAR_DROP}: {', '.join(b['T3_down']) or 'none'}; T3s {b['T3s_delta']:+.4f}, down > "
                      f"{BAR_DROP}: {', '.join(b['T3s_down']) or 'none'} -> **{'met' if b['met'] else 'missed'}** "
-                     f"{b['checks']}")
+                     f"{b['checks']} (the old rule)")
+            L.append(f"  - T3: {V.line(b['verdict_T3'])}")
+            L.append(f"  - T3s: {V.line(b['verdict_T3s'])}")
     L += ["", f"Period-loss tracks (T1 < {T1_LOSS} with the hook off): "
           + ", ".join(bar(tracks, 'H1')['loss_tracks']), "",
           "### The flags (hook off): AUROC, tracks +/-, low-quartile failure ratio, vote", "",

@@ -46,6 +46,7 @@ import confidence_study as C  # noqa: E402
 import harness_lag as HL  # noqa: E402
 import pattern_sequence_xref as PX  # noqa: E402
 import rhythm_xref as X  # noqa: E402
+import verdict as V  # noqa: E402
 from drum_errors_study import reviewed  # noqa: E402
 from pattern_loss_study import peaks  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg  # noqa: E402
@@ -247,7 +248,8 @@ def bar_check(rows: list[dict], predictor: str = "chosen", h: int = 1) -> dict:
     up = {t: diffs.get(t) for t in M1_TRACKS}
     down = {t: v for t, v in diffs.items() if v < -BAR_DROP}
     return {"diffs": diffs, "m1_tracks": up, "down_more_than_bar": down,
-            "met": all(v is not None and v > 0 for v in up.values()) and not down}
+            "met": all(v is not None and v > 0 for v in up.values()) and not down,
+            "verdict": V.summarize(diffs, V.kick_noise(predictor))}
 
 
 def f3(v) -> str:
@@ -278,8 +280,8 @@ def report(rows: list[dict]) -> str:
         for h in HORIZONS:
             b = bar_check(rows, pr, h)
             L.append("")
-            L.append(f"BAR ({pr} vs 1x, h = {h}): M1's tracks {b['m1_tracks']}; down by more than {BAR_DROP}: "
-                     f"{b['down_more_than_bar'] or 'none'}; met: {b['met']}")
+            L.append(f"BAR ({pr} vs 1x, h = {h}): M1's tracks {b['m1_tracks']}; old rule met: {b['met']}; "
+                     f"{V.line(b['verdict'])}")
     return "\n".join(L)
 
 

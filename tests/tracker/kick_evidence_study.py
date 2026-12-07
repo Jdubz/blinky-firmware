@@ -52,6 +52,7 @@ import pattern_sequence_study as PS  # noqa: E402
 import pattern_sequence_xref as PX  # noqa: E402
 import rhythm_xref as X  # noqa: E402
 import slot_confirmation as SL  # noqa: E402
+import verdict as V  # noqa: E402
 
 FPS = 62.5
 HORIZONS = C.HORIZONS
@@ -325,7 +326,8 @@ def onchip_bar(rows: list[dict], predictor: str = "chosen", h: int = 1) -> dict:
     means = (mean([r["onchip"][f"{predictor}_h{h}"][0] for r in rows if r["track"] in diffs]),
              mean([r["onchip"][f"{predictor}_h{h}"][1] for r in rows if r["track"] in diffs]))
     return {"mean_diff": m, "means_all_chip": means, "per_track": diffs, "down_more_than_bar": down,
-            "met": bool(diffs) and m is not None and m > 0 and not down}
+            "met": bool(diffs) and m is not None and m > 0 and not down,
+            "verdict": V.summarize(diffs, V.kick_noise(predictor))}
 
 
 def reproduces(chip: dict, stream_all: dict) -> bool:
@@ -465,7 +467,8 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
 def bar_check(rows: list[dict], predictor: str = "chosen", h: int = 1, stream: str = "confirmed",
               base: str = "all") -> dict:
     """A stream against stream 1 (base: "all", the study's; "all_ls", the lockstep's on the choice streams' common
-    windows) for one predictor: the mean up, no track down by more than BAR_DROP."""
+    windows) for one predictor: the mean up, no track down by more than BAR_DROP (the old rule, `met`); `verdict`:
+    the mean gain with its uncertainty (verdict.summarize, plan section 6)."""
     diffs = {}
     for r in rows:
         a = (r["T3"].get(stream) or {}).get(f"{predictor}_h{h}")
@@ -475,7 +478,8 @@ def bar_check(rows: list[dict], predictor: str = "chosen", h: int = 1, stream: s
     down = {k: v for k, v in diffs.items() if v < -BAR_DROP}
     m = round(float(np.mean(list(diffs.values()))), 3) if diffs else None
     return {"mean_diff": m, "per_track": diffs, "down_more_than_bar": down,
-            "met": bool(diffs) and m is not None and m > 0 and not down}
+            "met": bool(diffs) and m is not None and m > 0 and not down,
+            "verdict": V.summarize(diffs, V.kick_noise(predictor))}
 
 
 def auroc_check(rows: list[dict]) -> dict:
@@ -516,14 +520,12 @@ def report(rows: list[dict]) -> str:
     for p in ("chosen", "1x", "table_chosen"):
         for h in HORIZONS:
             b = bar_check(rows, p, h)
-            L.append(f"BAR ({p}, h = {h}): confirmed - all mean {b['mean_diff']}; down by more than {BAR_DROP}: "
-                     f"{b['down_more_than_bar'] or 'none'}; met: {b['met']}")
+            L.append(f"BAR ({p}, h = {h}): confirmed - all: {V.line(b['verdict'])}")
     for p in ("chosen", "1x"):
         for h in HORIZONS:
             ob = onchip_bar(rows, p, h)
-            L.append(f"ON-CHIP KICK GATE ({p}, h = {h}): gated - ungated mean {ob['mean_diff']} (means ungated / gated "
-                     f"{ob['means_all_chip']}); down by more than {BAR_DROP}: {ob['down_more_than_bar'] or 'none'}; "
-                     f"met: {ob['met']}")
+            L.append(f"ON-CHIP KICK GATE ({p}, h = {h}): gated - ungated (means ungated / gated "
+                     f"{ob['means_all_chip']}): {V.line(ob['verdict'])}")
     L.append("ON-CHIP per track (chosen h = 1, ungated / gated): " + "; ".join(
         f"{r['track']} {f3((r.get('onchip') or {}).get('chosen_h1', (None, None))[0])} / "
         f"{f3((r.get('onchip') or {}).get('chosen_h1', (None, None))[1])}" for r in rows))
@@ -629,8 +631,7 @@ def choice_report(rows: list[dict]) -> str:
                 bc = bar_check(rows, p, h, stream=st, base="all_ls")
                 share = oracle_share(rows, st, p, base[p]["used"]) if h == 1 else None
                 paired = oracle_share_paired(rows, st, p, base[p]["used"]) if h == 1 else None
-                L.append(f"CHOICE BAR ({st}, {p}, h = {h}): - all (common windows) mean {bc['mean_diff']}; down by more "
-                         f"than {BAR_DROP}: {bc['down_more_than_bar'] or 'none'}; met: {bc['met']}"
+                L.append(f"CHOICE BAR ({st}, {p}, h = {h}): - all (common windows): {V.line(bc['verdict'])}"
                          + (f"; oracle share {share} (window for window {paired})" if h == 1 else ""))
     L += ["", "BIAS CHECK (candidate 1): J [stream 1, stream 2] against P's flags | against the human classes; same "
           "order?"]
