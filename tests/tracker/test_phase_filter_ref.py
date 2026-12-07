@@ -10,14 +10,22 @@ harness. Expectations are derived here; each must-fail mutant runs the real refe
   the bound       no events for 300 s: V stops at P^2 / 12
   a far event     beyond 4 sd of every slot: phi moves by under 0.1 frame
   a 10 s gap      V grows; events back 4 frames off the old grid: within 1 frame by the 2nd cycle
-  re-anchoring    the same pattern rotated: no predicted slot time moves by more than 0.15 frame
+  re-anchoring    the same pattern rotated: no predicted slot time moves by more than 0.05 frame (the grid's step)
   A7's fold       the fold's peak moving inside the template (emulated): the stability rule still holds
+  precision 0.25  three random events per kick, the template re-supplied every analysis (6 frames): the phase error's
+                  sd within the events' own timing sd (review 2026-12-07; aligning every pattern fails it)
+  the rates       lam_i from S3 on the same events (S3Timeline's reading, known answers); a fold peak the kick events
+                  don't fill costs at most 15% of the phase error's sd (the fold's heights as lam fail it); lambda_0
+                  online within 10% of the background rate outside the slots
+  a period change without a jump keeps the frames since bin 0: the next residual equals the settled one
+  the fold's grid  patterns sampled on whole frames that slide against a fractional period, rotated by a noisy accent
+                  estimate: the residuals' sd within 10% of an exact estimate's (anchoring at the trace's bin0 fails it)
   cycles          a forward crossing reports once, a backward one skips the next, a restart sets phi and V and drops
                   the old period's template
   the template    peaks >= 0.5 on the circle, the 16 highest
   causality       changing events after frame f changes nothing at or before f
   the trace       every line kind parses back
-  size            the state a port would hold: 36 B (88 B with a cached template)
+  size            the state a port would hold: 44 B (96 B with a cached template)
 """
 
 from __future__ import annotations
@@ -28,6 +36,7 @@ import numpy as np
 import pytest
 
 import phase_filter_ref as R
+import repetition as REP
 
 P = 29.296875               # 128 BPM in frames
 NB = 29                     # the pattern's bins at that period (the integer period)
@@ -40,7 +49,9 @@ def one_slot(nb: int = NB) -> np.ndarray:
 
 
 def started(pattern=None, period: float = P, target: float = 0.0, **kw) -> R.PhaseFilter:
-    """A filter restarted at `target` by a jump decision at frame 0, with `pattern` (one slot at bin 0 by default)."""
+    """A filter restarted at `target` by a jump decision at frame 0, with `pattern` (one slot at bin 0 by default). The
+    synthetic events come on every pass of every slot, so each slot's rate is 1 (lam_fixed; S3 would learn it)."""
+    kw.setdefault("lam_fixed", 1.0)
     pf = R.PhaseFilter(**kw)
     pf.decision(0, target, period, True)
     pf.set_pattern(0, one_slot() if pattern is None else pattern)
@@ -286,10 +297,10 @@ def next_slot_time(pf: R.PhaseFilter, frame: int) -> float:
 
 @pytest.mark.parametrize("reanchor", [True, False])
 def test_rotation_moves_no_prediction(reanchor):
-    """Two slots (bins 0 and 11); the pattern rotated by 5 bins (bin 0 moved 5 frames, the rotation's move) with no new
-    events: every predicted slot time stays within 0.15 frame (the alignment's 0.1-frame grid, laid over events the
-    filter places about 0.1 frame early: the absences' own pull, plan 4.17). Without re-anchoring (the mutant) they
-    move."""
+    """Two slots (bins 0 and 11); the pattern rotated by 5 bins (bin 0 moved 5 frames, a whole-bin move, so the new
+    template is laid over the recent events) with no new events: every predicted slot time stays within 0.05 frame
+    (the alignment's grid; the events, kept in the filter's current frame, sit on the slots). Without re-anchoring (the
+    mutant) they move."""
     per = float(NB)                       # an integer period: the events sit exactly on the slots
     pat = np.zeros(NB)
     pat[0], pat[11] = 1.0, 0.8
@@ -300,7 +311,7 @@ def test_rotation_moves_no_prediction(reanchor):
     pf.set_pattern(f, np.roll(pat, -5), 5.0)
     after = sorted(((pf.u - pf.phi) % 1.0) * per)
     if reanchor:
-        assert np.allclose(before, after, atol=0.15), (before, after)
+        assert np.allclose(before, after, atol=0.05), (before, after)
     else:
         assert not np.allclose(before, after, atol=0.5)
 
@@ -345,21 +356,254 @@ def fold_patterns(t_step: int, n_cycles: int, new_bin: int = 3, nb: int = NB) ->
     return out
 
 
-@pytest.mark.parametrize("align", [True, False])
-def test_the_fold_moving_inside_the_template_is_not_counted_twice(align):
+FOLD_VARIANTS = {"ok": {}, "rotation alone": {"align": False}, "arrival phases": {"recent_follow": False},
+                 "align always": {"align_always": True}}
+
+
+@pytest.mark.parametrize("variant", FOLD_VARIANTS)
+def test_the_fold_moving_inside_the_template_is_not_counted_twice(variant):
     """Events 2.5 frames late from cycle 20 while the template follows the emulated fold: the stability rule holds when
-    each new template is laid over the recent events; re-anchored by the rotation alone (the mutant) it overshoots."""
+    the template the rotation moves by whole bins is laid over the recent events, as the filter now places them. Must
+    fail: re-anchored by the rotation alone (it overshoots); the events kept at their arrival phases (moved by re-anchors
+    only, as first built: the alignment double-counts the filter's own corrections); every pattern aligned."""
     t = int(round(20 * P)) - 1
     pats = fold_patterns(t, 30)
     off = 2.5                    # A7's 40 ms; the fold's bins are whole frames, so its new peak is at 3 (A7's run: 2.9)
-    pf = started(align=align)
+    pf = started(**FOLD_VARIANTS[variant])
     ev = grid_events(19) + grid_events(50, offset=off, first=20)
     _, _, res = drive(pf, ev, 50 * int(P) + 40, patterns=pats)
     worst, over = stable(res, t, 1.0)
-    if align:
+    print(variant, f"worst {worst:.2f}, overshoot {over:.2f}")
+    if variant == "ok":
         assert worst <= 1.0 and over <= 1.0, (worst, over, res[res[:, 0] > t, 1][:10])
     else:
         assert worst > 1.0 or over > 1.0, (worst, over)
+
+
+def fold_trace(f: int, A: float, rng, noise: float, nb: int = NB, width: float = 0.8):
+    """The tracker's A line at frame f, emulated for kicks at A + k P (P fractional): the fold sampled at whole frames of
+    the newest epoch (bins f - (nb - 1) + j), the accent's sub-bin estimate (the parabola's vertex, plus uniform noise of
+    +-noise frames), the pattern rotated circularly by the estimate's whole bins, and bin0 = the snapshot's frame less
+    the bins plus the estimate (updatePlpAnalysis's hook). Returns (bin0, the rotated pattern)."""
+    x = f - (nb - 1) + np.arange(nb)
+    k = np.round((x - A) / P)
+    pat = np.exp(-0.5 * ((x - (A + k * P)) / width) ** 2)
+    j = int(np.argmax(pat))
+    a, b, c = pat[j - 1], pat[j], pat[(j + 1) % nb]
+    acc = j + 0.5 * (a - c) / (a - 2 * b + c) + rng.uniform(-noise, noise)
+    shift = int(acc + 0.5) % nb
+    return f - (nb - 1) + acc, np.roll(pat, -shift)
+
+
+def slide_residuals(seed: int, noise: float, n: int = 120, A: float = 0.37, **kw) -> np.ndarray:
+    """Residuals at kick events (on frames: the kicks rounded) with the tracker's A lines emulated every 6 frames."""
+    rng = np.random.default_rng(seed)
+    ev = {int(round(A + k * P)) for k in range(1, n + 1)}
+    pf = started(**kw)
+    res = []
+    for f in range(1, int(n * P)):
+        if f in ev:
+            ph = pf.phi + 1.0 / pf.period
+            res.append(R.nearest_slot(ph - math.floor(ph), pf.u, pf.period))
+        pf.frame(f, 1, f in ev)
+        if f % 6 == 0 and f > 2 * P:
+            pf.analysis(f, *fold_trace(f, A, rng, noise))
+    return np.asarray(res[len(res) // 4:])
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_the_folds_grid_and_the_accents_noise_dont_move_the_phase(whole):
+    """Kicks at a fractional phase of a fractional period (128 BPM); the analyses' patterns are the fold sampled on the
+    newest epoch's whole frames (a grid that slides against the music by the period's fraction every epoch), rotated by
+    the accent estimate's whole bins, with the estimate's sub-bin noise (+-0.3 frame, the bin0 moves measured on A7 when
+    the accent doesn't move). The residuals' sd is at most 10% above the run with an exact estimate (the events' own
+    rounding to frames). Anchored at the trace's bin0 with whole-bin slots (the mutant, as first built) every analysis
+    moves the phase by the estimate's noise: more than 25% above."""
+    sd0 = np.mean([np.std(slide_residuals(s, 0.0, whole_bins=whole)) for s in range(4)])
+    sd = np.mean([np.std(slide_residuals(s, 0.3, whole_bins=whole)) for s in range(4)])
+    print(f"whole bins {whole}: residual sd {sd:.3f} with the noise, {sd0:.3f} without")
+    if whole:
+        assert sd <= 1.10 * sd0
+    else:
+        assert sd > 1.25 * sd0
+
+
+# --- events of low precision, the rates -----------------------------------------------------------------------------------
+
+
+JITTER = 0.5
+NOISE_SD = math.sqrt(JITTER ** 2 + 1.0 / 12.0)   # the events' own timing sd: the jitter and the frame grid's rounding
+
+
+def s3_on(events, period: float, n_cycles: int) -> R.S3Timeline:
+    """S3 (repetition.Repetition) learnt causally on `events` over cycles at k * period, k = 1..n_cycles: the state
+    after each cycle, read from its end on (the chip's S3 runs on the tracker's cycles; here the truth's)."""
+    nb = REP.n_bins(period / R.FPS)
+    rep = REP.Repetition(nb, period / R.FPS, None)
+    e = np.asarray(sorted(events), float) / R.FPS
+    out = []
+    for k in range(1, n_cycles):
+        rep.step(REP.cycle_hits(e, k * period / R.FPS, period / R.FPS, nb))
+        out.append(R.S3State(int(math.ceil((k + 1) * period - 0.5 * period / nb)), (k + 1) * period, period,
+                             rep.p().copy()))
+    return R.S3Timeline(out)
+
+
+def noisy_stream(seed: int, per_kick: float, n: int = 200, jitter: float = JITTER) -> list[int]:
+    """Kicks on the grid k * P with Gaussian jitter (sd `jitter` frames), plus per_kick uniformly random events per kick
+    (precision 1 / (1 + per_kick), as techno-minimal-01's kick events, 0.25)."""
+    rng = np.random.default_rng(seed)
+    ev = {int(round(k * P + rng.normal(0.0, jitter))) for k in range(1, n + 1)}
+    ev |= {int(x) for x in rng.uniform(P, n * P, int(per_kick * n))}
+    return sorted(ev)
+
+
+def phase_error(pf: R.PhaseFilter, ev, pattern, n: int = 200) -> np.ndarray:
+    """The filter's phase against the truth (bin 0 at k * P), frames, over the last three quarters, with the pattern
+    re-supplied every 6 frames (an analysis about 10 times a second, the rotation's move 0)."""
+    pats = {f: (pattern, 0.0) for f in range(6, n * int(P), 6)}
+    phi, _, _ = drive(pf, ev, n * int(P), patterns=pats)
+    f = np.arange(1, 1 + len(phi))
+    d = phi - (f / P) % 1.0
+    d -= np.floor(d + 0.5)
+    return d[len(d) // 4:] * P
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_events_of_precision_a_quarter(seed):
+    """Three random events per kick (precision 0.25), the kicks jittered by half a frame, one slot, the template
+    re-supplied every analysis and lam from S3 on the same events: the phase error's sd is within the events' own
+    timing sd (NOISE_SD, 0.58 frame)."""
+    ev = noisy_stream(seed, 3.0)
+    pf = started(lam_fixed=None, lam_source=s3_on(ev, P, 200))
+    sd = float(np.std(phase_error(pf, ev, one_slot())))
+    print(f"seed {seed}: phase error sd {sd:.2f} frames (bar {NOISE_SD:.2f}); lam {np.round(pf.lam, 2)}, "
+          f"lambda_0 {pf.lam0_now() * R.FPS:.2f}/s, aligned {pf.aligned}")
+    assert sd <= NOISE_SD
+
+
+def test_mutant_aligning_every_pattern_fails_precision_a_quarter():
+    """Aligning every pattern (as first built: a second phase estimator re-fit to the last 8 events about 10 times a
+    second, moving phi by the whole fit regardless of V; review 2026-12-07: 3.8 frames) fails the bar: the mean sd over
+    the four seeds is above it."""
+    sds = []
+    for seed in range(4):
+        ev = noisy_stream(seed, 3.0)
+        pf = started(lam_fixed=None, lam_source=s3_on(ev, P, 200), align_always=True)
+        sds.append(float(np.std(phase_error(pf, ev, one_slot()))))
+    print("align always: sd", np.round(sds, 2))
+    assert np.mean(sds) > NOISE_SD, sds
+
+
+@pytest.mark.parametrize("heights", [False, True])
+def test_a_fold_peak_the_kicks_dont_fill(heights):
+    """The fold (bass flux) peaks at bin 10 as high as at the kicks' bin 0, but only the random events (three per kick)
+    come there. With lam from S3 on the events (about 0.4 there: the random events' own rate per pass) the phase
+    error's sd is at most 15% above the one-slot template's on the same stream. The fold's heights as lam (the mutant,
+    as first built: 1 at both) let every random event near bin 10 pull the phase as a kick would."""
+    pat = one_slot()
+    pat[10] = 1.0
+    two, one = [], []
+    for seed in range(4):
+        ev = noisy_stream(seed, 3.0)
+        tl = s3_on(ev, P, 200)
+        kw = {"lam_heights": True} if heights else {"lam_fixed": None, "lam_source": tl}
+        two.append(float(np.std(phase_error(started(pattern=pat, **kw), ev, pat))))
+        one.append(float(np.std(phase_error(started(lam_fixed=None, lam_source=tl), ev, one_slot()))))
+    ratio = np.mean(two) / np.mean(one)
+    print(f"lam from {'the heights' if heights else 'S3'}: sd {np.mean(two):.3f} against one slot's {np.mean(one):.3f}"
+          f" ({ratio:.2f}x)")
+    if heights:
+        assert ratio > 1.15
+    else:
+        assert ratio <= 1.15
+
+
+@pytest.mark.parametrize("online", [True, False])
+def test_lambda0_is_the_background_rate(online):
+    """Events on the slot every pass plus uniformly random ones at 4 a second: after 60 s lambda_0 is within 10% of
+    the random events' rate per frame (the half-life's prior weight is about 5%). Held at its prior (the mutant) it
+    stays at one in 2 s."""
+    rng = np.random.default_rng(3)
+    n = int(60 * R.FPS / P)
+    rate = 4.0 / R.FPS
+    rnd = set(np.flatnonzero(rng.random(n * int(P)) < rate) + 1)
+    ev = sorted(set(grid_events(n)) | rnd)
+    pf = started(lam0_online=online)
+    drive(pf, ev, n * int(P))
+    # the random events per frame actually drawn (a frame holds at most one event)
+    want = len(rnd) / (n * int(P))
+    got = pf.lam0_now()
+    print(f"lambda_0 {got * R.FPS:.2f}/s against {want * R.FPS:.2f}/s")
+    if online:
+        assert abs(got / want - 1.0) <= 0.10
+    else:
+        assert got == R.LAMBDA0
+
+
+def test_s3_reading_known_answers():
+    """S3Timeline.lam: the state in force (the last at or before the frame); a slot reads S3's p with the +-1-bin
+    tolerance at its bin (bins centred at start + b cycle / nb); a template twice S3's cycle reads one position per
+    pass, an S3 cycle twice the template's the mean of its two; outside the family, or before any state, nothing."""
+    p = np.full(8, 0.1)
+    p[2], p[6] = 0.9, 0.5
+    tl = R.S3Timeline([R.S3State(100, 96.0, 16.0, p), R.S3State(200, 192.0, 16.0, np.full(8, 0.3))])
+    assert tl.index(99) == -1 and tl.index(100) == 0 and tl.index(199) == 0 and tl.index(200) == 1
+    assert tl.lam(-1, np.array([0.0]), 16.0) is None
+    at = 96.0 + np.array([4.0, 6.0, 8.0, 10.0, 12.0, 3.0, 96.0 + 4.0])   # bins 2, 3, 4, 5, 6, 1.5 -> 2, 2 (6 cycles on)
+    assert list(tl.lam(0, at, 16.0)) == [0.9, 0.9, 0.1, 0.5, 0.5, 0.9, 0.9]
+    assert list(tl.lam(0, 96.0 + np.array([0.0, 4.0]), 32.0)) == [0.1, 0.9]      # the template: two S3 cycles
+    assert list(tl.lam(0, 96.0 + np.array([0.0, 4.0]), 8.0)) == [0.1, 0.7]       # S3: two template cycles (bins 0, 4; 2, 6)
+    assert tl.lam(0, np.array([96.0]), 24.0) is None                            # x1.5: outside the family
+    assert list(tl.lam(1, np.array([200.0]), 16.0)) == [0.3]
+
+
+def test_lam_follows_s3_and_its_prior():
+    """A filter reads lam from S3 at its template's slots (placed at the tracker's anchor), re-reads it when S3 learns
+    a cycle, and uses S3's prior (0.5) before S3 has a state."""
+    p = np.full(8, 0.1)
+    p[0] = 0.8
+    tl = R.S3Timeline([R.S3State(50, 48.0, 16.0, p), R.S3State(80, 80.0, 16.0, np.full(8, 0.2))])
+    pf = R.PhaseFilter(lam_source=tl)
+    pf.decision(0, 0.0, 16.0, True)
+    pf.analysis(10, 0.0, one_slot(16))
+    assert list(pf.lam) == [R.LAM_PRIOR]
+    drive(pf, [], 45, start=11)                         # to frame 55: the first state is in force
+    assert list(pf.lam) == [0.8]
+    drive(pf, [], 30, start=56)
+    assert list(pf.lam) == [0.2]
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_a_period_change_without_a_jump_keeps_the_frames_since_bin_0(keep):
+    """Events on a 29-frame grid, then (half a cycle after the 20th) the period becomes 30 frames without a jump and the
+    events follow it; the analyses re-supply the pattern with bin 0 on the events. The next event's residual equals
+    the settled one within 0.05 frame. Keeping phi as a fraction (the mutant, as first built) moves bin 0 by
+    phi (P - P') = 0.5 frame at the change, and the re-anchor is off by it."""
+    per, per2 = 29.0, 30.0
+    pf = started(period=per, keep_frames=keep)
+    last = 20 * per
+    ev = [int(k * per) for k in range(1, 21)] + [int(last + k * per2) for k in range(1, 30)]
+    change = int(last + 0.5 * per)
+    res = []
+    for f in range(1, int(last + 25 * per2)):
+        if f in ev:
+            ph = pf.phi + 1.0 / pf.period
+            res.append((f, R.nearest_slot(ph - math.floor(ph), pf.u, pf.period)))
+        pf.frame(f, 1, f in ev)
+        if f == change:
+            pf.decision(f, 0.0, per2, False)
+        if f % 6 == 0:
+            b0 = math.floor(f / per) * per if f < last else last + math.floor((f - last) / per2) * per2
+            pf.analysis(f, b0, one_slot(int(per)))
+    res = np.array(res)
+    settled = res[res[:, 0] <= change, 1][-1]
+    nxt = res[res[:, 0] > change, 1][0]
+    print(f"keep {keep}: settled {settled:.3f}, next {nxt:.3f}")
+    if keep:
+        assert abs(nxt - settled) <= 0.05
+    else:
+        assert abs(nxt - settled) > 0.25
 
 
 # --- cycles, restarts, the template, causality, the trace ---------------------------------------------------------------
@@ -398,8 +642,8 @@ def test_a_jump_restarts_at_the_target():
     pf.decision(400, 0.37, 2 * P, True)
     assert pf.phi == pytest.approx(0.37) and pf.V == R.V0 and pf.period == 2 * P and pf.fresh and pf.recent == []
     assert len(pf.u) == 0 and len(pf.pattern) == NB
-    pf.decision(406, 0.9, 2 * P * 1.01, False)
-    assert pf.phi == pytest.approx(0.37) and pf.period == pytest.approx(2 * P * 1.01)
+    pf.decision(406, 0.9, 2 * P * 1.01, False)      # no jump: the frames since bin 0 are kept (phi P), not phi
+    assert pf.phi == pytest.approx(0.37 / 1.01) and pf.period == pytest.approx(2 * P * 1.01)
 
 
 @pytest.mark.parametrize("drop", [True, False])
@@ -461,7 +705,7 @@ def test_trace_parses(tmp_path):
 
 
 def test_state_size():
-    """The derived size a port would add to rsBytes (plan 4.17): 36 B reading the template from plpPattern_, 88 B with
-    a cached 16-slot template."""
-    assert R.struct_bytes(R.STATE) == 36
-    assert R.struct_bytes(R.STATE + R.TEMPLATE_CACHE) == 88
+    """The derived size a port would add to rsBytes (plan 4.17): 44 B reading the template from plpPattern_ and lam from
+    S3's counts, 96 B with a cached 16-slot template."""
+    assert R.struct_bytes(R.STATE) == 44
+    assert R.struct_bytes(R.STATE + R.TEMPLATE_CACHE) == 96
