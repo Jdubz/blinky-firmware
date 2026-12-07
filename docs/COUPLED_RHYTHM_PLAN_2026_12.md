@@ -4251,6 +4251,32 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
      - **Not a scorer bug** (`segment` and the pointer's reading are right). The fix belongs to the chip and its references, with L3 parity.
    - **The render-activity check** on the nRF52840 has been marginal since 4g (0.050–0.056 against its 0.051 bar). Not yet looked at: whether the check's bar, the render, or 4g's effect on what the generators see is the cause.
 
+8. **Open actions from the 2026-12-07 review** (five independent reviewers covering every change from 2026-12-04 to 12-07, checked against the cited papers and reference code). The fixes that landed are in git and §9: #347, #349–#352, #355–#363, #365, #369, and blinky_time #581, #588. What is still open:
+   - **In progress:**
+     - **CycleChoice's pointer:** fit the cycle spacing from the actual starts, so that a stored-period bias can't drift it, and place each hit at its absolute bar position, so that it holds under ±1.3 frames of jitter. Then re-measure the phase filter's T3s, whose loss was this pointer (§4.17).
+     - **Snares:**
+       - choose τ by held-out T3s, not hit F;
+       - widen the L2 grid (λ = 10 sits at its top);
+       - size the section reset's CUSUM by average run length (h = 29 came from a fill heuristic) and diagnose techno-minimal-emotion's two resets;
+       - build the lone-clap L2 kit variants (D.8);
+       - the snare normaliser across songs;
+       - the known lag in stage D's study;
+       - the weak causality tests;
+       - then re-measure, held out.
+   - **Not started:**
+     - the render-activity check's leniency since blinky_time #576 (unverified);
+     - HueRotationEffect not restarted after a test pattern (it predates this work; low).
+   - **To watch:**
+     - The ESP32-S3 once stopped sending its stream for 28 s while its link read as connected. This may be an HWCDC transmit stall that #350 doesn't cover.
+     - Own time (`rsCleanUs`) is often unknown for stages that run rarely, so the box then judges wall time.
+     - A debugger attach leaves DWT on until the next boot (#355 turns it off at boot).
+   - **The owner's:**
+     - b276 is proposed for stable (blinky_time issue #589). It is the first candidate without #320's `micros()` regression; b271–b275 have it.
+     - `serial_dropped` is ready to block (blinky_time issue #587).
+     - `rsProfBytes` (509 B of profiling state) is treated as outside R6 unless the owner decides otherwise.
+     - More varied reviewed tracks (breakbeat, half-time, dancehall, live drums) would test features more fairly. The 15 reviews are mostly four-on-the-floor, and a variant chosen on them carries a winner's-curse risk.
+     - The section-marker corrections (item 11).
+
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
 - ~~`AudioControl.h:75, 81-82` documents a confidence fallback and a `max()` that don't exist.~~ Fixed 2026-12-03.
