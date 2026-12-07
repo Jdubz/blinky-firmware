@@ -858,9 +858,9 @@ private:
                 gateN_[i] /= 2;
             }
         }
-        if (psOn_) {   // on the cycle's own hits; it snaps against its own pattern
+        if (psOn_) {   // on the cycle's hits with the kick gate's verdicts (plan 4.25); it snaps against its own pattern
             RsProfScope prof(RsProfile::TABLE);
-            ps_.learn(hits, nb_);
+            ps_.learn(hits, nb_, keepHit);
         }
     }
 

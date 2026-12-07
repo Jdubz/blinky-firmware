@@ -20,7 +20,11 @@ from the plan's rules, with S3's reference code (repetition.py) wherever S3 alre
                       (ties to 1x)
   horizons            the table's row stepped through the table: w_h = w_1 T^(h-1)
 
-Everything is float64. The chip keeps Q8 counts (exact while every count is a multiple of 1/256) and float32.
+Storage, a separate rounding step (exact against the chip, 2026-12-07): the chip keeps Q8 counts, alpha per bin and one
+n per pattern, and divides them as integers. q8() (cycle_choice_ref's) floors after each division here: the ceiling's
+halving and the remap's tiling and summed halvings of alpha and n, each pattern's beta then n - alpha; a table row's
+halving. Increments are whole cycles, so counts stay on the Q8 grid and every count equals the chip's. Probabilities
+are float64 here and float32 on the chip.
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ import numpy as np
 
 import ceiling_study as CS
 import repetition as REP
+from cycle_choice_ref import q8
 
 HORIZONS = (1, 2, 4)
 CHOICE_TIE = 1e-3     # PatternSequence::CHOICE_TIE: a tie within float rounding of identical predictions goes to 1x
@@ -45,12 +50,20 @@ class _S3Clock:
         return ""
 
 
+def _within(x: np.ndarray, fill) -> tuple[np.ndarray, np.ndarray]:
+    """x shifted by one bin to the right and to the left, inside the cycle (the ends padded with fill)."""
+    return np.r_[fill, x[:-1]], np.r_[x[1:], fill]
+
+
 def mixture_rep(p: np.ndarray, r: float, hits: np.ndarray) -> float:
     """repPred of a cycle's hits under per-bin probabilities p, against the base rate r: 1 - IC / IC0 with
     repetition.score's definition (a hit scored at the max of p over its bin and the two beside it, a gap only where
-    no hit lies within one bin). nan when IC0 is 0."""
-    q = np.maximum(np.maximum(np.roll(p, 1), p), np.roll(p, -1))
-    covered = hits | np.roll(hits, 1) | np.roll(hits, -1)
+    no hit lies within one bin), the tolerance inside the cycle (2026-12-07: its first and last bins are a cycle apart,
+    and the table's patterns follow one another). nan when IC0 is 0."""
+    pl, pr = _within(p, 0.0)
+    q = np.maximum(np.maximum(pl, p), pr)
+    hl, hr = _within(hits, False)
+    covered = hits | hl | hr
     gap = ~covered
     ic = float(-np.log2(q[hits]).sum() - np.log2(1.0 - p[gap]).sum())
     ic0 = float(-math.log2(r) * hits.sum() - math.log2(1.0 - r) * gap.sum())
@@ -95,15 +108,24 @@ class TableRef:
         nb_new = None
         for j in range(self.stored):
             t = REP.Repetition(self.bs.nb, self.bs.bar_s, None)
-            t.alpha, t.beta = self.bs.alpha[j].copy(), self.bs.beta[j].copy()
+            a, b = self.bs.alpha[j], self.bs.beta[j]
+            n = float(a[0] + b[0])                 # alpha + beta: the same in every bin
+            k = None
             how = t.remap(cycle_s)
             assert how == "remap", how
-            a, b = t.alpha, t.beta
-            while np.any(a + b > REP.COUNT_CEIL):
-                over = a + b > REP.COUNT_CEIL
-                a, b = np.where(over, a * 0.5, a), np.where(over, b * 0.5, b)
-            self.bs.alpha[j], self.bs.beta[j] = a, b
             nb_new = t.nb
+            if nb_new > self.bs.nb:                # longer: tile, alpha / k and n / k each floored (the chip's ints)
+                k = nb_new // self.bs.nb
+                a, n = q8(np.tile(a, k) / k), float(q8(n / k))
+            else:                                  # shorter: sum k slices, n x k, halved while over the ceiling
+                k = self.bs.nb // nb_new
+                a, n = a.reshape(k, nb_new).sum(axis=0), n * k
+                h = 0
+                while n > REP.COUNT_CEIL:
+                    n = float(q8(n / 2))
+                    h += 1
+                a = q8(a / 2 ** h)
+            self.bs.alpha[j], self.bs.beta[j] = a, n - a
         if nb_new is None:
             t = REP.Repetition(self.bs.nb, self.bs.bar_s, None)
             t.remap(cycle_s)
@@ -111,6 +133,7 @@ class TableRef:
         self.bs.nb, self.bs.bar_s = nb_new, cycle_s
         self.bs.table = np.zeros_like(self.bs.table)
         self.bs.prev = None
+        self.bs.buf = []                           # the held outliers were cycles of the old length
         self.new_section()
 
     # --- prediction ---
@@ -148,15 +171,20 @@ class TableRef:
             self.new_section()
         self.choice = 2 if self.sum_ps > self.sum1 + CHOICE_TIE else 1
 
-    def learn(self, hits: np.ndarray) -> int:
+    def learn(self, hits: np.ndarray, keep: np.ndarray | None = None) -> int:
+        """Learn one cycle (keep: the kick gate's verdicts); the stored pattern it joined, -1 for an outlier with no
+        stored pattern to join (not learned)."""
         prev = self.bs.prev
-        j = self.bs.learn(hits)
+        j = self.bs.learn(hits, keep)
+        if j is None:
+            return -1
         a, b = self.bs.alpha[j], self.bs.beta[j]
-        over = a + b > REP.COUNT_CEIL
-        if over.any():
-            self.bs.alpha[j], self.bs.beta[j] = np.where(over, a * 0.5, a), np.where(over, b * 0.5, b)
-        if prev is not None and self.bs.table[prev].sum() > REP.COUNT_CEIL:
-            self.bs.table[prev] *= 0.5
+        n = float(a[0] + b[0])
+        if n > REP.COUNT_CEIL:                     # alpha and n halve, each floored; beta = n - alpha
+            a, n = q8(a / 2), float(q8(n / 2))
+            self.bs.alpha[j], self.bs.beta[j] = a, n - a
+        if prev is not None and self.bs.prev == j and self.bs.table[prev].sum() > REP.COUNT_CEIL:
+            self.bs.table[prev] = q8(self.bs.table[prev] / 2)
         return j
 
 
@@ -174,10 +202,12 @@ class FixedCycle:
         self.rep = REP.Repetition(nb, cycle_s, None)
         self.table = TableRef(nb, cycle_s)
 
-    def step(self, hits: np.ndarray) -> dict:
+    def step(self, hits: np.ndarray, conf: np.ndarray | None = None) -> dict:
+        """conf: the kick evidence's confirmation per bin (None: every event confirmed); S3 learns through the kick gate
+        and the table learns the gate's verdicts (plan 4.25)."""
         hits = np.asarray(hits, bool)
         r = base_rate(self.rep)   # the counts S3 scores this cycle with (before its novelty x0.25 and learning)
-        o = self.rep.step(hits)
+        o = self.rep.step(hits, conf)
         out = {"rep": o["rep"], "ps": float("nan"), "frozen": o["frozen"], "reset": o["reset"], "j": None}
         if o["reset"]:
             self.table.reset()
@@ -187,7 +217,7 @@ class FixedCycle:
         if o["scored"]:
             out["ps"] = self.table.score(hits, r)
         self.table.choose(o["rep"], out["ps"], o["novelty"])
-        out["j"] = self.table.learn(hits)
+        out["j"] = self.table.learn(hits, o["keep"] if conf is not None else None)
         out.update(choice=self.table.choice, stored=self.table.stored)
         return out
 
