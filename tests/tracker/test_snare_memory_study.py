@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import cusum_arl as ARL
 import cycle_choice_study as CS
 import pattern_sequence_study as PS
 import rhythm_xref as X
@@ -41,18 +42,17 @@ def test_the_memory_waits_for_its_window_to_be_decided():
     assert 99 not in M.causal_events(ev, 100)                      # the mutant: at the report, 99 isn't decided yet
 
 
-def test_look_ahead_mutant_is_caught():
-    """Mutation: a provider that hands over every event, decided or not, gives a different answer at frame 21."""
-    ev = [(10, 12), (20, 22)]
-    look_ahead = lambda frame: [n for n, _ in ev if n <= frame]  # noqa: E731
-    assert look_ahead(21) != M.causal_events(ev, 21)
-
-
-def test_chip_events_are_decided_two_frames_late():
-    dump = np.zeros(3, dtype=[("frame", float), ("event", float)])
-    dump["frame"], dump["event"] = [100, 200, 300], [1, 0, 1]
-    assert M.chip_events(dump) == [(100, 102), (300, 302)]
-    assert M.DECISION_FRAMES == 2
+def test_chip_events_carry_their_own_decision_frame():
+    """The decision frame is the dump's dframe: 2 frames after the candidate normally, more after an overrun (the clock
+    jumps by the frames lost). Mutant: the nominal candidate + 2 loses the jump."""
+    dump = np.zeros(3, dtype=[("frame", float), ("event", float), ("dframe", float)])
+    dump["frame"], dump["event"], dump["dframe"] = [100, 200, 300], [1, 0, 1], [102, 202, 305]
+    assert M.chip_events(dump) == [(100, 102), (300, 305)]
+    assert M.provider_of(M.chip_events(dump))(299) == [100]          # latency 5: 305 is decided only at 300 + 5
+    nominal = [(int(n), int(n) + M.DECISION_FRAMES) for n in dump["frame"][dump["event"] > 0]]
+    assert nominal != M.chip_events(dump)
+    with pytest.raises(ValueError, match="dframe"):
+        M.chip_events(np.zeros(1, dtype=[("frame", float), ("event", float)]))
 
 
 def test_in_pattern_known_answers():
@@ -61,13 +61,56 @@ def test_in_pattern_known_answers():
     assert M.in_pattern(np.array([1.051]), np.array([1.0])).tolist() == [False]
 
 
-def test_chip_evidence_goes_through_the_causal_provider():
-    src = Path(M.__file__).read_text()
-    assert "prov = provider_of(ev)" in src and "t3s_windows(run, prov," in src and "choice_wraps(run, prov," in src
-    import ast
-    calls = [c for c in ast.walk(ast.parse(src)) if isinstance(c, ast.Call) and getattr(c.func, "id", None) == "constant"]
-    assert calls and all(isinstance(c.args[0], ast.Name) and c.args[0].id == "human" for c in calls)   # human only
-    assert "provider_of([(f, f) for f in high])" in src               # the high-band events: decided at their frame
+def _is_causal(prov, events, frames):
+    """At every frame the provider hands over exactly the events decided by frame + their latency."""
+    lat = M.latency(events)
+    return all(sorted(prov(f)) == sorted(n for n, d in events if d <= f + lat) for f in frames)
+
+
+def test_snare_streams_are_causal_human_constant_high_at_its_frame():
+    """snare_streams (every stream study_track and reset_part score): each chip stream's provider hands over exactly the
+    events decided by the scored frame plus the stream's latency; the human snares are constant; the high-band events
+    are decided at their own frame. Mutants: a look-ahead provider and one that reads one frame beyond the wait."""
+    from types import SimpleNamespace
+    ev = [(10, 12), (20, 22), (30, 35), (40, 42)]
+    rv = SimpleNamespace(human=[11, 21], high=[5, 15, 25], kchk=SimpleNamespace(lag_s=0.02))
+    st = M.snare_streams(rv, {"nrf": ev, "nrf_tau": ev[:2]})
+    assert set(st) == {"human", "high", "nrf", "nrf_tau"}
+    frames = range(0, 60)
+    assert _is_causal(st["nrf"][0], ev, frames) and _is_causal(st["nrf_tau"][0], ev[:2], frames)
+    assert all(st["human"][0](f) == [11, 21] for f in frames)
+    assert all(st["high"][0](f) == [x for x in (5, 15, 25) if x <= f] for f in frames)
+    assert st["nrf"][1] == M.HL.CANDIDATE_S and st["human"][1] == 0.02
+    look_ahead = lambda f: [n for n, _ in ev]  # noqa: E731
+    beyond = lambda f: M.causal_events(ev, f + M.latency(ev) + 1)  # noqa: E731
+    assert not _is_causal(look_ahead, ev, frames) and not _is_causal(beyond, ev, frames)
+
+
+def test_study_track_scores_every_stream_through_snare_streams(monkeypatch):
+    """study_track hands the memory loops (t3s_windows, the role's choice_wraps, the slot trials) the providers
+    snare_streams builds, for every stream, and nothing else."""
+    from types import SimpleNamespace
+    built, seen = {}, []
+    real = M.snare_streams
+
+    def spy_streams(rv, chip_ev):
+        out = real(rv, chip_ev)
+        built.update({k: v[0] for k, v in out.items()})
+        return out
+    monkeypatch.setattr(M, "snare_streams", spy_streams)
+    monkeypatch.setattr(M, "t3s_windows", lambda run, prov, *a, **k: seen.append(prov) or {})
+    monkeypatch.setattr(M, "choice_wraps", lambda run, prov, *a, **k: seen.append(prov) or [])
+    monkeypatch.setattr(M, "slot_trials", lambda run, prov: seen.append(prov) or [])
+    monkeypatch.setattr(M, "kick_provider", lambda run: "kick")
+    ev = [(700, 702), (800, 803)]
+    rv = SimpleNamespace(stem="x", snares=np.arange(20.0, 40.0), end=60.0, warmup=10.0, ranges=[[0, 60]],
+                         kchk=SimpleNamespace(lag_s=0.02, as_dict=lambda: {}), human=[1300], high=[650], run=None,
+                         beat_f=31.0, kicks=np.zeros(0), starts=[], chip=lambda which: ev,
+                         lag_check=lambda e, tag: M.HL.cross_check(None, M.HL.CANDIDATE_S, tag))
+    row = M.study_track.__wrapped__(rv)
+    assert set(built) == {"human", "high", "s3", "nrf"}
+    assert {id(p) for p in seen if p != "kick"} == {id(p) for p in built.values()}
+    assert row["slots"]["stream"] == "nrf"
 
 
 _cache: dict = {}
@@ -115,8 +158,46 @@ def test_causality_is_exercised(tmp_path_factory):
     assert n > 0
 
 
+@needs_harness
+def test_the_study_loop_is_handed_only_decided_events(tmp_path_factory):
+    """The real loop (t3s_windows: the table's and the cycle choice's replays over the chip's cycles) on A4-A6's chip
+    events, with a recording provider: every event it is handed at a cycle call was decided by that call plus the
+    events' latency, and every such event is handed. Mutants through the same loop: a look-ahead provider (every event,
+    decided or not) and one reading 8 frames beyond the wait each hand over an undecided event."""
+    def recording(prov):
+        log = []
+
+        def p(frame):
+            out = prov(frame)
+            log.append((frame, list(out)))
+            return out
+        return p, log
+
+    beyond = []
+    for name in ("A4", "A5", "A6"):
+        run, truth, dump = run_of(name, tmp_path_factory)
+        ev = M.chip_events(dump)
+        lat = M.latency(ev)
+        dec = dict(ev)
+        sn = np.asarray(truth.snares, float)
+        st = PS.window_starts(truth.duration - M.HL.CANDIDATE_S)
+        variants = {"study": M.provider_of(ev), "look_ahead": lambda f: [n for n, _ in ev],
+                    "beyond": lambda f: M.causal_events(ev, f + lat + 8)}   # 8 frames past the wait
+        bad = {}
+        for tag, prov in variants.items():
+            rp, log = recording(prov)
+            M.t3s_windows(run, rp, sn, st, M.HL.CANDIDATE_S, truth.beat_s * 62.5)
+            assert log
+            bad[tag] = any(dec[n] > f + lat for f, got in log for n in got)
+            if tag == "study":
+                assert all(sorted(got) == sorted(n for n, d in ev if d <= f + lat) for f, got in log)
+        assert not bad["study"] and bad["look_ahead"], (name, bad)
+        beyond.append(bad["beyond"])
+    assert any(beyond)          # some event is decided within 8 frames after a call plus the wait
+
+
 def _rows(pairs):
-    return [{"track": t, "T3s": {"high": {"chosen_h1": a}, "nrf": {"chosen_h1": b}}} for t, a, b in pairs]
+    return [{"track": t, "T3s": {"high": {"chosen_h1": a}, M.VERDICT_EV: {"chosen_h1": b}}} for t, a, b in pairs]
 
 
 def test_bar_known_answers():
@@ -197,8 +278,40 @@ def test_kick_bar_known_answers():
 def test_reset_bar_reads_the_right_streams():
     rows = [{"track": "a", "T3s": {"high": {"chosen_h1": 0.2}}, "T3s_reset": {"high": {"chosen_h1": 0.1},
                                                                              "nrf": {"chosen_h1": 0.25},
-                                                                             "nrf_heldout": {"chosen_h1": 0.22}}}]
+                                                                             "nrf_heldout": {"chosen_h1": 0.22},
+                                                                             "nrf_tau": {"chosen_h1": 0.24}}}]
     assert M.reset_bar(rows, 1, "today")["mean_a"] == 0.2 and M.reset_bar(rows, 1, "reset")["mean_a"] == 0.1
-    # the held-out events by default (2026-12-07); the in-sample ones on request
-    assert M.reset_bar(rows, 1, "today")["mean_b"] == 0.22 and M.reset_bar(rows, 1, "today")["met"]
+    # the held-out events at the T3s tau by default (2026-12-07); the others on request
+    assert M.reset_bar(rows, 1, "today")["mean_b"] == 0.24 and M.reset_bar(rows, 1, "today")["met"]
+    assert M.reset_bar(rows, 1, "today", ev="nrf_heldout")["mean_b"] == 0.22
     assert M.reset_bar(rows, 1, "today", ev="nrf")["mean_b"] == 0.25
+
+
+# --- the review's fixes (2026-12-07): the passes' bookkeeping, the slot trials ------------------------------------------
+
+
+def test_finish_row_compares_today_and_the_reset_on_shared_windows():
+    nan = float("nan")
+    row = {"track": "a", "_win": {"nrf_tau": {"chosen_h1": [0.5, 0.5, nan]}, "high": {"chosen_h1": [0.1, nan, 0.9]}},
+           "_kick_today": {"chosen_h1": [0.4, 0.6]}}
+    reset = {"_win": {"nrf_tau": {"chosen_h1": [0.7, 0.3, 0.3]}}, "_kick_reset": {"chosen_h1": [nan, 0.8]},
+             "resets": {"nrf_tau": [12.0]}}
+    r = M.finish_row(row, reset)
+    assert r["T3s"]["nrf_tau"]["chosen_h1"] == 0.5 and r["T3s"]["high"]["chosen_h1"] == 0.1   # window 0 only
+    assert r["T3s_reset"]["nrf_tau"]["chosen_h1"] == 0.7
+    assert r["T3_kick"]["today"]["chosen_h1"] == 0.6 and r["T3_kick"]["reset"]["chosen_h1"] == 0.8
+    assert r["resets"] == {"nrf_tau": [12.0]} and "_win" not in r and "_kick_today" not in r
+
+
+@needs_harness
+def test_slot_trials_on_the_chips_cycles(tmp_path_factory):
+    """The slot trials the reset's threshold is sized from: on A1's kick events no tested slot rises (the kicks land
+    where the memory already expects them, so their slots aren't quiet); on A14 (sparse snares at random steps, then a
+    backbeat) the human snares' backbeat slot shows a rise; every group's hits are at most its tested cycles."""
+    run, _, _ = run_of("A1", tmp_path_factory)
+    g = M.slot_trials(run, M.kick_provider(run))
+    assert g and all(h <= t for x in g for h, t in zip(x["hits"], x["tested"]))
+    assert ARL.null_slots(g)[1] == 0
+    run14, truth14, _ = run_of("A14", tmp_path_factory)
+    g14 = M.slot_trials(run14, M.constant([int(round((s + 0.0217) * 62.5)) for s in truth14.snares]))
+    assert ARL.null_slots(g14)[1] >= 1

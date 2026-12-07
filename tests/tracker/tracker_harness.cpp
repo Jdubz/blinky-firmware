@@ -228,7 +228,8 @@ static const char* g_frameFeatures = nullptr;
 
 // ---- Snare score dumps (--snare-dump / --snare-full-dump, stage D) ----
 // One row per decision: the candidate's frame (RhythmSignals' clock), the decisions so far, scored, logit, p, event,
-// then the 50 features and 50 z values from SnareScore's host debug record (written at the decision, before a
+// the decision's own frame (dframe: the clock at the decision, 2 frames after the candidate unless an overrun advanced
+// the clock by more), then the 50 features and 50 z values from SnareScore's host debug record (written at the decision, before a
 // candidate at the same frame starts). The full configuration runs standalone on the same frames, from the frame hook.
 namespace SnareDump {
 FILE* out = nullptr;
@@ -238,15 +239,16 @@ const AudioTracker* tracker = nullptr;
 
 template <class S>
 void write(FILE* f, const S& s) {
-    std::fprintf(f, "%u,%u,%d,%.9g,%.9g,%d", s.lastFrame(), s.decided(), s.lastScored() ? 1 : 0,
-                 static_cast<double>(s.logit()), static_cast<double>(s.p()), s.lastEvent() ? 1 : 0);
+    std::fprintf(f, "%u,%u,%d,%.9g,%.9g,%d,%u", s.lastFrame(), s.decided(), s.lastScored() ? 1 : 0,
+                 static_cast<double>(s.logit()), static_cast<double>(s.p()), s.lastEvent() ? 1 : 0,
+                 tracker->getSignalFrame());
     for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",%.9g", static_cast<double>(S::debug.x[i]));
     for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",%.9g", static_cast<double>(S::debug.z[i]));
     std::fputc('\n', f);
 }
 
 void header(FILE* f) {
-    std::fprintf(f, "frame,decided,scored,logit,p,event");
+    std::fprintf(f, "frame,decided,scored,logit,p,event,dframe");
     for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",x%d", i);
     for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",z%d", i);
     std::fputc('\n', f);
@@ -998,6 +1000,7 @@ int main(int rawArgc, char** rawArgv) {
             return 2;
         }
         SnareDump::header(SnareDump::out);
+        SnareDump::tracker = &tracker;   // the decision's frame (dframe)
         SnareScore::decideHook = [](const SnareScore& sc) { SnareDump::write(SnareDump::out, sc); };
     }
     if (g_snareFullDump) {

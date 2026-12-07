@@ -476,9 +476,12 @@ def window_mask(t: np.ndarray, ranges: list, start: float, end: float) -> np.nda
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, level_db: float = DEVICE_LEVEL_DB,
-                feature_fn: Callable = features, exact: bool = False) -> dict:
+                feature_fn: Callable = features, exact: bool = False, known_lag_s: float | None = None) -> dict:
     """One reviewed track at playback level level_db (dB re the mastered file; the device's is the default), its
-    candidates' features from feature_fn (snare stage B adds to features()); exact: the float32 frame dump (stage D)."""
+    candidates' features from feature_fn (snare stage B adds to features()); exact: the float32 frame dump (stage D).
+    known_lag_s: the candidates' lag onto the label clock is this known value (harness_lag.CANDIDATE_S, snare stage D
+    since 2026-12-07), with blinky_scoring's search as a cross-check only (harness_lag.known); None: stages A and B's
+    per-track search re-centred by refine_lag, as their results were measured."""
     from blinky_scoring import adtof_refine as R  # newer than the corpus pin: only the study needs it
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, level_db)
@@ -490,12 +493,22 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, level_
     end = float(t_audio[-1])
     n, names, X, Z, degenerate = track_candidates(fr, feature_fn)
 
-    # The candidates' lag onto the label clock (blinky_scoring's lag search against kicks + snares).
+    # The candidates' lag onto the label clock: known (stage D), or blinky_scoring's lag search against kicks + snares
+    # re-centred (stages A and B).
     lab_w = labels.window(WARMUP_S, end)
-    sc = score_drums([(float(x), 1.0) for x in t_audio[n] if x >= WARMUP_S], lab_w, end - WARMUP_S)
-    if sc.lag_ms is None or not sc.lag_estimated:
-        raise SystemExit(f"{stem}: no lag measured for the candidates ({sc.lag})")
-    lag = refine_lag(t_audio[n][t_audio[n] >= WARMUP_S], sorted(lab_w.kicks + lab_w.snares), sc.lag_ms / 1000.0)
+    lag_check = None
+    if known_lag_s is not None:
+        import harness_lag as HL
+        cand = t_audio[n][t_audio[n] >= WARMUP_S]
+        lag_check = HL.known(cand, sorted(lab_w.kicks + lab_w.snares), end - WARMUP_S, known_lag_s,
+                             f"{stem} candidates")
+        lag = lag_check.lag_s
+        sc = None
+    else:
+        sc = score_drums([(float(x), 1.0) for x in t_audio[n] if x >= WARMUP_S], lab_w, end - WARMUP_S)
+        if sc.lag_ms is None or not sc.lag_estimated:
+            raise SystemExit(f"{stem}: no lag measured for the candidates ({sc.lag})")
+        lag = refine_lag(t_audio[n][t_audio[n] >= WARMUP_S], sorted(lab_w.kicks + lab_w.snares), sc.lag_ms / 1000.0)
     ct = t_audio[n] - lag
     w = window_mask(ct, ranges, WARMUP_S, end - lag)
     kicks_all, snares_all = np.asarray(labels.kicks, float), np.asarray(labels.snares, float)
@@ -545,8 +558,10 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, level_
     occ_hb = occupancy(hb2, origin, step, bars)
     start_s = max(WARMUP_S, float(ranges[0][0]))
     return {
-        "track": stem, "lag_ms": round(lag * 1000, 1), "lag_search_ms": round(sc.lag_ms, 1),
-        "lag_source": sc.lag.as_dict() if sc.lag else None,
+        "track": stem, "lag_ms": round(lag * 1000, 1),
+        "lag_search_ms": round(sc.lag_ms, 1) if sc is not None else lag_check.as_dict()["lag_search_ms"],
+        "lag_source": (sc.lag.as_dict() if sc.lag else None) if sc is not None else None,
+        "lag_check": lag_check.as_dict() if lag_check is not None else None,
         "offset_ms_snare": offsets(snares, y), "offset_ms_kick": offsets(kicks, em_k),
         "duration_s": round(end - lag - WARMUP_S, 1), "snares": int(len(snares)), "kicks": int(len(kicks)),
         "candidates": int(len(tw)), "unscored_warmup": int((~zs).sum()), "cand_per_s": round(len(tw) / max(1e-9, end - lag - WARMUP_S), 2),

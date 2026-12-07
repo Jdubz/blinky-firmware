@@ -58,7 +58,10 @@ enum Ring : uint8_t { RING_NONE = 0, RING_NOISE = 1, RING_BOTH = 2 };
 // Float-only log2 and exp2, no libm calls (the M4F's newlib float log/exp can go through soft double: about 10 us a
 // call there, 40-odd calls a candidate). log2: the exponent and mantissa from the bits, m in [sqrt(1/2), sqrt(2)), then
 // 2/ln2 * atanh((m-1)/(m+1)) to the y^9 term (|y| <= 0.172, the next term < 2e-9): relative error about 1e-7, the
-// float's own. exp2: 2^n from the bits times a degree-6 polynomial (Taylor around n + 0.5: error < 3e-8). For x <= 0
+// float's own. exp2: 2^n from the bits times a degree-6 polynomial (Taylor around n + 0.5): the polynomial's own
+// relative error is about 1.6e-7 (measured in double), and in float about 2.7e-7 at -O1 over the sigmoid's range
+// (|x| <= 43.3). Under -Ofast (the firmware core) the reassociated x - n - 0.5 loses bits for large |x|: about 1.5e-6
+// there, 2.8e-6 at |x| near 64, which moves p by under 4e-7. For x <= 0
 // log2 returns -150 (below the dB floor, which EPS_DB keeps every input above). tests/unit/test_snare_score.cpp
 // checks both against the libm.
 inline float log2Fast(float x) {

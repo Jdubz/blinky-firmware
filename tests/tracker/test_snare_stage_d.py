@@ -468,3 +468,47 @@ def test_harness_exact_dump_rounds_to_the_old_one_and_feeds_both_paths(tmp_path)
         fr["upulse"] = fr["pulse"]
     out = compare(fr, WEIGHTS, R.FULL)
     assert len(out) > 20
+
+
+# --- the review's fixes (2026-12-07): the L2 grid past 10, the known lag ------------------------------------------------
+
+
+def test_the_l2_grid_runs_past_stage_as_top(monkeypatch):
+    """The 15-review fits chose stage A's top (10) in 12 of 15 folds and every final model: a capped grid. Stage D's
+    chooser (the folds, the final models, the memory study's held-out folds) takes LAMBDAS, stage A's grid plus
+    30-1000. Mutant: the chooser on stage A's grid."""
+    assert set(S.LAMBDAS) < set(D.LAMBDAS) and max(D.LAMBDAS) == 1000.0 and list(D.LAMBDAS) == sorted(D.LAMBDAS)
+    got = {}
+    monkeypatch.setattr(B, "choose_b", lambda train, std, rules, lambdas=S.LAMBDAS, taus=S.TAUS:
+                        got.setdefault("lambdas", lambdas) and {"hyper": {}})
+    D.global_chooser([], True)
+    assert got["lambdas"] == D.LAMBDAS
+
+
+def test_a_fold_that_wants_more_than_10_gets_it():
+    """On tracks with one informative feature among 60 noise features and few candidates, the inner leave-one-track-out
+    prefers a strong L2 weight: the choice is above stage A's top, which the old grid couldn't give."""
+    rng = np.random.default_rng(3)
+    tracks = []
+    for k in range(4):
+        n = 60
+        Z = rng.normal(size=(n, 61))
+        y = (Z[:, 0] + rng.normal(scale=1.5, size=n)) > 1.0
+        t = np.arange(n) * 0.5 + 100 * k
+        tracks.append({"name": f"t{k}", "Z": Z, "y": y, "t": t, "snares": t[y]})
+    m = D.global_chooser(tracks, True)
+    assert m["lam"] > max(S.LAMBDAS), m["lam"]
+
+
+def test_at_grid_edge_counts():
+    assert D.at_grid_edge([10.0, 1000.0, 1000.0, 0.01]) == {"n": 4, "top": 2, "bottom": 1}
+    assert D.at_grid_edge([]) == {"n": 0, "top": 0, "bottom": 0}
+
+
+def test_stage_d_takes_the_candidates_known_lag():
+    """Stage D's candidates sit at harness_lag.CANDIDATE_S (the search a cross-check), not stage A's per-track search."""
+    import ast
+    src = Path(D.__file__).read_text()
+    calls = [c for c in ast.walk(ast.parse(src)) if isinstance(c, ast.Call) and getattr(c.func, "attr", None) == "study_track"]
+    assert calls and all(any(k.arg == "known_lag_s" and ast.unparse(k.value) == "HL.CANDIDATE_S" for k in c.keywords)
+                         for c in calls)
