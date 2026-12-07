@@ -15,8 +15,14 @@
  *     a reconnect delivers again;
  *   - no host since boot: discarded and not counted, as before;
  *   - a host that keeps the port but stops reading still stalls once, as before (#120);
+ *   - a false reading while a writer waits for room in a full ring loses nothing: the writer
+ *     keeps waiting (bounded by STALL_MS) instead of dropping the rest of its write;
+ *   - flush() keeps waiting for HWCDC's ring to empty through a false reading;
+ *   - the sout task's pinning: a writer on the other core never reads HWCDC::isConnected()
+ *     (with the latch down it sets WR_DONE, UsbLinkGate.h), and acts on the gate's state;
  *   - the gate itself: HoldMs 0 (the nRF52840) is final at once; writers' readings never expire
- *     a suspicion; a pause in the drain's watching restarts the clock.
+ *     a suspicion; a pause in the drain's watching restarts the clock; a drain reading stamped
+ *     before a writer raised the suspicion is no time elapsed, not 49 days (a false disconnect).
  *
  * Compile and run (CI: pr-validation.yml, "SerialOut host flag"):
  *   g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
@@ -46,6 +52,8 @@ std::string hw;            // HWCDC's TX ring
 std::string received;      // what reached the host
 uint32_t hwOverruns = 0;   // writes larger than HWCDC's room (it would have dropped bytes)
 bool inDrain = false;
+int core = 1;               // the calling task's core (BLINKY_CORE_RENDER = 1)
+uint32_t flagReads = 0;     // HWCDC::isConnected() calls
 void* const kMutex = reinterpret_cast<void*>(0x10);
 void* const kSpace = reinterpret_cast<void*>(0x20);
 }  // namespace fake
@@ -109,6 +117,7 @@ uint32_t ulTaskNotifyTake(BaseType_t, TickType_t ticks) {
 void vTaskDelay(TickType_t ticks) { runUntil(fake::now + (ticks ? ticks : 1)); }
 BaseType_t xTaskGetSchedulerState() { return taskSCHEDULER_RUNNING; }
 bool xPortInIsrContext() { return false; }
+BaseType_t xPortGetCoreID() { return fake::core; }
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t, const char*, uint32_t, void*, UBaseType_t,
                                    TaskHandle_t* out, BaseType_t) {
     *out = reinterpret_cast<TaskHandle_t>(0x30);
@@ -128,7 +137,10 @@ size_t FakeHwcdc::write(const uint8_t* data, size_t size) {
 }
 void FakeHwcdc::flush() {}
 void FakeHwcdc::println(const char* s) { std::printf("  (direct) %s\n", s); }
-bool HWCDC::isConnected() { return fake::flag(fake::now); }
+bool HWCDC::isConnected() {
+    fake::flagReads++;
+    return fake::flag(fake::now);
+}
 
 // ---- helpers -------------------------------------------------------------------------------
 
@@ -140,6 +152,8 @@ static void reset(bool flagUp = true) {
     fake::hw.clear();
     fake::received.clear();
     fake::hwOverruns = 0;
+    fake::core = 1;
+    fake::flagReads = 0;
 }
 
 // A line of `len` bytes, '\n' included, recognisably numbered.
@@ -379,6 +393,79 @@ static void testHostStopsReadingStillStalls() {
     EXPECT(o.disconnects() == 0 && o.droppedBytes() == 0, "counted as a disconnect");
 }
 
+static void testFalseReadingWhileWaitingForRoom() {
+    std::printf("a false reading while a writer waits for room in a full ring loses nothing\n");
+    reset();
+    SerialOut& o = SerialOutTest::fresh();
+    std::string sent = line(0, 50);
+    put(o, sent);
+    pump(5);
+    // A slow host (one packet a ms) and a write bigger than the ring: the writer fills it and
+    // waits for room, checking the link every 10 ms wait. The flag reads down for 5 ms across
+    // its second check.
+    fake::takePerMs = 64;
+    const uint32_t t0 = fake::now;
+    fake::flag = [t0](uint32_t t) { return t < t0 + 9 || t >= t0 + 14; };
+    const std::string big(SerialOut::RING_SIZE + 2000, 'w');
+    put(o, big);
+    sent += big;
+    pump(400);
+    EXPECT(fake::received == sent, "received %zu of %zu bytes", fake::received.size(), sent.size());
+    EXPECT(o.flaps() >= 1, "flaps %u: the flag never read down during the wait (the case tests nothing)", o.flaps());
+    EXPECT(o.droppedBytes() == 0 && o.disconnects() == 0 && o.stalls() == 0, "dropped %u, disconnects %u, stalls %u",
+           o.droppedBytes(), o.disconnects(), o.stalls());
+}
+
+static void testFlushThroughFalseReading() {
+    std::printf("flush() keeps waiting for HWCDC's ring through a false reading\n");
+    reset();
+    SerialOut& o = SerialOutTest::fresh();
+    // A reply already handed to HWCDC (the drain wrote it), going out at 1 byte a ms.
+    fake::takePerMs = 1;
+    const std::string r = line(0, 150);
+    put(o, r);
+    pump(1);
+    EXPECT(SerialOutTest::used() == 0 && !fake::hw.empty(), "setup: used %zu, HWCDC %zu", SerialOutTest::used(),
+           fake::hw.size());
+    // A reset follows (the `reboot` reply): flush() must wait for HWCDC, flag flap or not.
+    const uint32_t t0 = fake::now;
+    fake::flag = [t0](uint32_t t) { return t < t0 || t >= t0 + 5; };
+    o.flush();
+    EXPECT(fake::hw.empty(), "flush() returned with %zu bytes still in HWCDC", fake::hw.size());
+    EXPECT(fake::received == r, "received %zu of %zu bytes", fake::received.size(), r.size());
+}
+
+static void testOtherCoreWritersTakeNoReading() {
+    std::printf("a writer on the other core never reads the host flag, and acts on the gate\n");
+    reset();
+    SerialOut& o = SerialOutTest::fresh();
+    std::string sent = line(0, 60);
+    put(o, sent);
+    pump(5);
+    fake::core = 0;  // e.g. the audio listener's log
+    const uint32_t reads = fake::flagReads;
+    const std::string l = "[INFO] from core 0\r\n";
+    put(o, l);
+    sent += l;
+    EXPECT(fake::flagReads == reads, "a core-0 write read HWCDC::isConnected() %u time(s)", fake::flagReads - reads);
+    fake::core = 1;
+    pump(10);  // the drain (on the loop's core) delivers it
+    EXPECT(fake::received == sent, "received %zu of %zu bytes", fake::received.size(), sent.size());
+    // Gone (seen by the drain): a core-0 write is dropped and counted, without a reading.
+    fake::flag = [](uint32_t) { return false; };
+    fake::hostReads = false;
+    put(o, line(1, 80));
+    pump(300);
+    EXPECT(SerialOutTest::state() == SerialOut::Link::Gone, "not gone after 300 ms down");
+    const uint32_t dropped = o.droppedBytes();
+    fake::core = 0;
+    const uint32_t reads2 = fake::flagReads;
+    put(o, l);
+    EXPECT(fake::flagReads == reads2, "a core-0 write read the flag while gone");
+    EXPECT(o.droppedBytes() == dropped + l.size(), "dropped %u, want %zu", o.droppedBytes(), dropped + l.size());
+    fake::core = 1;
+}
+
 static void testGate() {
     std::printf("the gate\n");
     using G0 = UsbLinkGate<0>;
@@ -408,6 +495,20 @@ static void testGate() {
     EXPECT(h.disconnects() == 1 && h.flaps() == 0, "counters %u %u", h.disconnects(), h.flaps());
     EXPECT(h.observe(false, t + 1) == G::State::Gone, "gone stays gone while the flag is down");
     EXPECT(h.observe(true, t + 2) == G::State::Up && h.flaps() == 0, "a reconnect is not a flap");
+
+    // A drain reading stamped just before a writer's (it read millis() at T, a writer then
+    // raised the suspicion at T + 1, then the drain's reading reached the gate): no time has
+    // passed, not 2^32 - 1 ms. The unsigned difference declared Gone here, a false disconnect.
+    G s;
+    s.observe(true, 5000);
+    s.watch(true, false, 5990);
+    EXPECT(s.observe(false, 6001) == G::State::Suspect, "a writer's false reading raises a suspicion");
+    EXPECT(s.watch(false, false, 6000) == G::State::Suspect, "a reading 1 ms older than the suspicion expired it");
+    EXPECT(s.disconnects() == 0, "a false disconnect counted");
+    // And the suspicion still expires on time from there.
+    uint32_t u = 6000;
+    while (s.watch(false, false, u) == G::State::Suspect && u < 7000) u += 2;
+    EXPECT(u >= 6250 && u <= 6252, "gone at %u, want 6251", u);
 }
 
 int main() {
@@ -418,6 +519,9 @@ int main() {
     testSustainedDisconnect();
     testNoHostSinceBoot();
     testHostStopsReadingStillStalls();
+    testFalseReadingWhileWaitingForRoom();
+    testFlushThroughFalseReading();
+    testOtherCoreWritersTakeNoReading();
     testGate();
     if (g_failed) {
         std::printf("%d check(s) FAILED\n", g_failed);
