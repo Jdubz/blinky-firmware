@@ -355,6 +355,7 @@ def mean(v) -> float | None:
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
+    C.TRACK.set(stem)   # offset_check names the track in its messages
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
     import ceiling_study as CS
@@ -399,6 +400,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
 
 def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
     """A synthetic scenario scored the same way against its truth (which cycle S3 holds, what is chosen)."""
+    C.TRACK.set(f"synthetic {name}")   # offset_check names the track in its messages
     import synth as S
     from pattern_sequence_study import window_starts
     from run_tracker_eval import WARMUP_S

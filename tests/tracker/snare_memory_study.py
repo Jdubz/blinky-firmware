@@ -256,6 +256,7 @@ def role(events_t: np.ndarray, wraps: list[CS.Wrap], snares: np.ndarray, lag: fl
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
+    C.TRACK.set(stem)   # offset_check names the track in its messages
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
     import snare_stage_a_study as SA

@@ -149,6 +149,7 @@ def snare_t3s(v: W.Variant, labels, kicks: np.ndarray, snares: np.ndarray, beat_
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
+    C.TRACK.set(stem)   # offset_check names the track in its messages
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
     from drum_errors_study import edges

@@ -206,6 +206,7 @@ def fold_t3(run: X.Run, kicks: np.ndarray, starts: list[float], lag: float) -> f
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
+    C.TRACK.set(stem)   # offset_check names the track in its messages
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
     from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode
