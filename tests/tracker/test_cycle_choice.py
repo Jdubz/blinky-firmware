@@ -61,25 +61,27 @@ def analytic_bins(cycle_bins, mult, n):
 
 
 def expected_choice(seqs, lengths, T, n):
-    """The choice's rule on given (m, d) sequences: the incumbent per cycle."""
+    """The choice's rule on given (m, d) sequences: the incumbent per cycle. One lead time per predictor (plan 4.24 as
+    fixed 2026-12-07): it grows by T while the predictor's F leads the incumbent's by more than the margin and restarts
+    otherwise; the first at 4.5 s takes over (several at once: the highest F, ties to the shorter), and every lead
+    restarts."""
     K = len(seqs)
     M, D = [0.0] * K, [0.0] * K
     lam = math.exp(-T / R.TAU_S)
-    inc, ch, lead, out = 0, -1, 0.0, []
+    inc, lead, out = 0, [0.0] * K, []
     for t in range(n):
         for k in range(K):
             m, d = seqs[k][t]
             M[k], D[k] = lam * M[k] + m, lam * D[k] + d
         f = [2 * M[k] / D[k] if D[k] > 0 else 0.0 for k in range(K)]
-        others = [k for k in range(K) if k != inc]
-        best = max(others, key=lambda k: (f[k], -lengths[k]))
-        if f[best] > f[inc] + R.MARGIN:
-            lead = lead + T if best == ch else T
-            ch = best
-            if lead >= R.DWELL_S:
-                inc, ch, lead = best, -1, 0.0
-        else:
-            ch, lead = -1, 0.0
+        due = []
+        for k in range(K):
+            lead[k] = lead[k] + T if (k != inc and f[k] > f[inc] + R.MARGIN) else 0.0
+            if lead[k] >= R.DWELL_S:
+                due.append(k)
+        if due:
+            inc = max(due, key=lambda k: (f[k], -lengths[k]))
+            lead = [0.0] * K
         out.append(inc)
     return out
 
@@ -365,11 +367,69 @@ def test_hysteresis_margin_dwell_and_ties():
     # exactly 0.05 never switches (F 0.55 vs 0.5)
     c.form(NB)
     assert all(step(0.25, 0.275) == 0 for _ in range(30))
-    # ties go to the shorter cycle: x2 and x4 at the same F, x2 is the challenger
+    # ties go to the shorter cycle: x2 and x4 at the same F both lead for 4.5 s, and x2 takes over
     c.form(NB)
-    c.M, c.D = [0.25, 0.4, 0.4, 0.0], [1.0, 1.0, 1.0, 0.0]
-    c.choose(NB, T)
-    assert c.challenger == X2
+    for _ in range(9):
+        c.M, c.D = [0.25, 0.4, 0.4, 0.0], [1.0, 1.0, 1.0, 0.0]
+        c.choose(NB, T)
+    assert c.chosen == X2
+
+
+def test_each_predictor_keeps_its_own_lead():
+    """x4 and x2 trade the best F every cycle (0.60 / 0.58 against the 1x's 0.50), both leading by more than 0.05 on
+    every cycle. Each has its own lead time, so both reach 4.5 s on the 9th cycle (9 x 0.5 s) and the higher F of that
+    cycle (x4: odd cycles favour it) takes over. A single timer that restarts when the best challenger changes (before
+    2026-12-07) never switches."""
+    c = R.CycleChoiceRef()
+    c.form(NB)
+    out = []
+    for t in range(1, 41):
+        f4, f2 = (0.60, 0.58) if t % 2 else (0.58, 0.60)
+        c.M, c.D = [0.25, f4 / 2, f2 / 2, 0.0], [1.0, 1.0, 1.0, 0.0]
+        c.choose(NB, T)
+        out.append(c.chosen)
+    assert out[:8] == [0] * 8 and out[8] == X4, out[:12]
+
+
+def test_scoring_reads_the_kept_hits():
+    """Kicks on every beat (bin 0) and a bass note on beat 2 of each bar (bin 8 of every 4th beat cycle). Phase 1 (40
+    cycles): every hit kept, so x4 learns and predicts the bass and is chosen. Phase 2 (80 cycles): the bass is still
+    there but the kick gate drops it. x4 keeps predicting it while its p stays at 0.4 or more, which after phase 1's 9-10
+    bass hits takes about 16 more bars; scored on the kept hits those are false predictions, so x4's F falls below the
+    1x's (which predicts the kicks alone, F 1) by more than 0.05 and the 1x takes the choice back within phase 2.
+    Scored on every hit (the mutant: before 2026-12-07), x4 predicts the dropped bass "correctly" and keeps the choice."""
+    c = R.CycleChoiceRef()
+    c.form(NB)
+    s3a, s3b = np.zeros(NB), np.zeros(NB)
+    chosen = []
+    for t in range(120):
+        hits = np.zeros(NB, bool)
+        hits[0] = True
+        hits[8] = t % 4 == 1
+        keep = np.ones(NB, bool) if t < 40 else ~np.eye(NB, dtype=bool)[8]
+        c.cycle(hits, s3a, s3b, T * R.FPS, False, NB, keep)
+        learned = hits & keep
+        s3a, s3b = s3a + learned, s3b + ~learned
+        chosen.append(c.chosen)
+    assert chosen[39] == X4 and chosen[-1] == 0, (chosen[39], chosen[-1])
+
+
+def test_pointer_carries_its_remainder_through_jittered_starts():
+    """A steady beat cycle of 0.5 s (16 bins) whose starts jitter by up to +-0.6 frame (+-0.31 bin; plan 4.24, fixed
+    2026-12-07), kicks on every beat. Each step spans 16 bins plus the difference of two jitters (up to +-0.61 bin),
+    so rounded on its own it is sometimes 15 or 17, and the error random-walks; carried, the pointer is the rounded
+    running position, which is k x 16 exactly since the jitter itself stays under half a bin. So every candidate's
+    pointer is k x 16 mod its length on every cycle, and x4's prediction of every cycle from the second bar matches
+    the kick (m = 1, d = 2)."""
+    rng = np.random.default_rng(5)
+    n = 200
+    jit = rng.uniform(-0.6, 0.6, n + 1) / R.FPS
+    starts = np.arange(n + 1) * T + 0.25 + jit
+    d = R.Driver(np.arange(n + 4) * T + 0.25)
+    log = [d.cycle(starts[i], T, next_start=starts[i + 1]) for i in range(n)]
+    for k, ev in enumerate(log):
+        assert ev["ptr"] == [((k + 1) * NB) % m for m in (4 * NB, 2 * NB, 3 * NB)], (k, ev["ptr"])
+    assert all(ev["scored"][X4] == (1, 2) for ev in log[5:])
 
 
 def test_causality():
@@ -423,6 +483,9 @@ def _checks():
                      ("reset", test_cross_family_reset_and_long_silence_reform),
                      ("novelty", test_novelty_quarters_the_counts_and_restarts_the_section),
                      ("hysteresis", test_hysteresis_margin_dwell_and_ties),
+                     ("own_leads", test_each_predictor_keeps_its_own_lead),
+                     ("kept_scoring", test_scoring_reads_the_kept_hits),
+                     ("jittered_starts", test_pointer_carries_its_remainder_through_jittered_starts),
                      ("matching", test_matching_known_cases),
                      ("snap", test_snap_stays_inside_the_cycle)]:
         try:
@@ -443,7 +506,7 @@ def _patch(obj, name, value):
         setattr(obj, name, old)
 
 
-def _non_causal(self, hits, s3a, s3b, period_f, novel, to_next=None):
+def _non_causal(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None):
     """Learns the cycle before scoring it."""
     hits = np.asarray(hits, bool)
     nb = len(hits)
@@ -505,9 +568,9 @@ _orig_length = R.CycleChoiceRef.length
 _orig_cycle = R.CycleChoiceRef.cycle
 
 
-def _wrap_counted(self, hits, s3a, s3b, period_f, novel, to_next=None):
+def _wrap_counted(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None):
     """The pointer counts wraps (S3's bins per cycle) instead of following time."""
-    return _orig_cycle(self, hits, s3a, s3b, period_f, novel, None)
+    return _orig_cycle(self, hits, s3a, s3b, period_f, novel, None, keep)
 
 MUTANTS = {
     "non_causal": lambda: _patch(R.CycleChoiceRef, "cycle", _non_causal),
@@ -522,6 +585,9 @@ MUTANTS = {
     "snap_wraps_the_cycle": lambda: _patch(R, "segment_snap", lambda h, p: REP.snap(h, p)),
     "no_reform_at_s3_reset": lambda: _patch(R.CycleChoiceRef, "form", _form_keeps),
     "novelty_keeps_the_section": lambda: _patch(R.CycleChoiceRef, "novelty", _novelty_no_section),
+    "scores_every_hit": lambda: _patch(R, "SCORE_KEPT", False),
+    "one_lead_timer": lambda: _patch(R, "SEPARATE_LEADS", False),
+    "pointer_rounds_each_step": lambda: _patch(R, "CARRY", False),
 }
 
 

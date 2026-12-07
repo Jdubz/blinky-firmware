@@ -554,6 +554,7 @@ private:
         below_ = 0;
         ps_.reset();   // the table follows S3's resets (plan 4.18)
         if (ccOn_) cc_.form(nb_);   // the cycle choice's candidates re-form on S3's cycle (plan 4.24)
+        ccRem_ = 0.0f;              // ... anchored at this wrap: no remainder carried
         newSection();
     }
 
@@ -687,10 +688,17 @@ private:
     }
 
     // The cycle choice's pointer step (plan 4.24): from this cycle's start to the next one's (it began at now - nextBack),
-    // in S3's current bins, rounded.
-    int toNextBins(uint32_t startFrame, float back, uint32_t now, float nextBack) const {
+    // in S3's current bins, rounded with the remainder carried (fixed 2026-12-07): the pointers follow the rounded
+    // running position since the bars formed, not a sum of rounded steps. Rounded per step, the error random-walked
+    // whenever the cycle starts jittered, and a bar longer than one cycle read bins it had written n / nb cycles earlier
+    // at a pointer that had drifted since (a steady 128 BPM tracker with starts jittered +-0.6 frame: the bar's T3 on
+    // perfect four-on-the-floor fell from 1.00 to 0.17-0.37, its predictions 21-42 ms late).
+    int toNextBins(uint32_t startFrame, float back, uint32_t now, float nextBack) {
         const float span = (float)(int32_t)(now - startFrame) + back - nextBack;
-        return (int)lroundf(span * (float)nb_ / cycle_);
+        const float x = span * (float)nb_ / cycle_ + ccRem_;
+        const int step = (int)lroundf(x);
+        ccRem_ = x - (float)step;
+        return step;
     }
 
     void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint32_t now, float nextBack) {
@@ -936,6 +944,7 @@ private:
     // the cycle choice (plan 4.24)
     CycleChoice cc_;
     bool ccOn_ = true;
+    float ccRem_ = 0.0f;   // the pointers' carried remainder, in S3's bins (toNextBins)
     // the kick evidence (plan 4.25)
     KickEvidence ke_;
     bool keOn_ = true;
