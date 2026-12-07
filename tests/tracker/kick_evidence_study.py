@@ -282,9 +282,10 @@ def stream_t3(run: X.Run, frames: list[int], beat_f: float, kicks: np.ndarray, s
 
 
 def chip_t3(run: X.Run, ccd: Path, psd: Path, beat_f: float, kicks: np.ndarray, starts: list[float],
-            lag: float) -> dict:
-    """The chip's own predictions (the dumps), scored the same way: what stream "all" must reproduce."""
-    wraps, _ = CS.chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f)
+            lag: float, gate: bool = True) -> dict:
+    """The chip's own predictions (the dumps), scored the same way: what the replay's stream must reproduce. gate:
+    the run had the kick gate on (False: a --no-kick-gate=1 run)."""
+    wraps, _ = CS.chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f, gate)
     out = {}
     t = CS.t3_table(wraps, kicks, starts, lag, ("1x", "chosen")) if wraps else {}
     out.update(t)
@@ -330,11 +331,42 @@ def onchip(t3: dict) -> dict:
     return out
 
 
-def onchip_bar(rows: list[dict], predictor: str = "chosen", h: int = 1) -> dict:
-    """The plan's bar on the chip's path: the gated memory against the ungated one, mean up and no track down by more
-    than BAR_DROP."""
+def chip_gate(gated: dict, ungated: dict) -> dict:
+    """The kick gate on the chip itself: its own predictions (dumps) with the gate on and off (--no-kick-gate=1), per
+    predictor and horizon on the windows both cover: {key: (ungated, gated)}. Only the chip's own forms (1x, chosen,
+    and the table's choice from its dump)."""
+    out = {}
+    for (p, h), v in gated.items():
+        if (p, h) not in ungated or p not in ("1x", "chosen", "table_chosen"):
+            continue
+        a, c = np.asarray(ungated[(p, h)], float), np.asarray(v, float)
+        n = min(len(a), len(c))
+        both = np.isfinite(a[:n]) & np.isfinite(c[:n])
+        out[f"{p}_h{h}"] = (mean(a[:n][both]), mean(c[:n][both])) if both.any() else (None, None)
+    return out
+
+
+def chip_gate_bar(rows: list[dict], predictor: str = "chosen", h: int = 1) -> dict:
+    """The kick gate's gain on the chip's own dumps (gate on - off), with verdict.summarize: the measurement the gate's
+    verdict reads (2026-12-07), not the replay."""
     diffs = {}
     for r in rows:
+        a, c = (r.get("chip_gate") or {}).get(f"{predictor}_h{h}", (None, None))
+        if a is not None and c is not None:
+            diffs[r["track"]] = round(c - a, 3)
+    return {"per_track": diffs, "verdict": V.summarize(diffs, V.kick_noise(predictor)),
+            "means_ungated_gated": (mean([r["chip_gate"][f"{predictor}_h{h}"][0] for r in rows if r["track"] in diffs]),
+                                    mean([r["chip_gate"][f"{predictor}_h{h}"][1] for r in rows if r["track"] in diffs]))}
+
+
+def onchip_bar(rows: list[dict], predictor: str = "chosen", h: int = 1, reproducing_only: bool = False) -> dict:
+    """The plan's bar on the chip's path, by the replay: the gated memory against the ungated one, mean up and no
+    track down by more than BAR_DROP. reproducing_only: only the tracks where the replay reproduces the chip in both
+    runs (gated and --no-kick-gate=1); the replay's per-track numbers mean nothing elsewhere (2026-12-07)."""
+    diffs = {}
+    for r in rows:
+        if reproducing_only and not (r.get("reproduces_chip") and r.get("reproduces_chip_ungated")):
+            continue
         a, c = (r.get("onchip") or {}).get(f"{predictor}_h{h}", (None, None))
         if a is not None and c is not None:
             diffs[r["track"]] = round(c - a, 3)
@@ -396,13 +428,22 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     t3["chip"] = stream_t3(run, events, beat_f, kicks, starts, lag, gate=True)
     t3["baseline"] = baseline_table(run, kicks, starts, lag, g, end - lag)
     chip = chip_t3(run, ccd, psd, beat_f, kicks, starts, lag)
+    # The kick gate measured on the chip itself (2026-12-07): the same audio with the gate off (--no-kick-gate=1),
+    # the chip's own predictions (its dumps) gated against ungated on the windows both cover. The replay of the gate
+    # (onchip) mismatched the chip on 5 of 15 tracks; its per-track numbers are used only where both runs reproduce.
+    ccd0, psd0 = d / "ccdump_nogate.csv", d / "psdump_nogate.csv"
+    files0 = X.harness(exe, pcm, d / "nogate", [f"--cc-dump={ccd0}", f"--ps-dump={psd0}", "--no-kick-gate=1"],
+                       fps=fps)
+    run0 = X.load(files0)
+    chip0 = chip_t3(run0, ccd0, psd0, beat_f, kicks, starts, lag, gate=False)
+    events0 = kick_event_frames(run0)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     snare_frames = [int(round((s + lag) * FPS)) for s in labels.snares]
     t3s = {}
     if len(snares) >= 8:
         sw = CS.snare_wraps(run, snare_frames, beat_f)
         t3s = CS.t3_table(sw, snares, starts, lag, ("1x", "chosen")) if sw else {}
-    for p in list(files.values()) + [ccd, psd, pcm]:
+    for p in list(files.values()) + list(files0.values()) + [ccd, psd, ccd0, psd0, pcm]:
         Path(p).unlink(missing_ok=True)
     keep = {"run": run, "events": events, "dec": dec, "beat_f": beat_f, "kicks": kicks, "starts": starts, "lag": lag,
             "kicks_label": list(labels.kicks),
@@ -416,6 +457,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "T3_chip": {f"{p}_h{h}": mean(v) for (p, h), v in chip.items()},
         "reproduces_chip": reproduces(chip, t3["chip"]), "chosen_gap": gap(chip, t3["chip"], "chosen"),
         "table_gap": gap(chip, t3["chip"], "table"), "onchip": onchip(t3),
+        "chip_gate": chip_gate(chip, chip0), "T3_chip_ungated": {f"{p}_h{h}": mean(v) for (p, h), v in chip0.items()},
+        "reproduces_chip_ungated": reproduces(chip0, t3["all"]), "same_kick_events_ungated": events0 == events,
         "T3s": {f"{p}_h{h}": mean(v) for (p, h), v in t3s.items()},
     }
 
@@ -553,9 +596,18 @@ def report(rows: list[dict]) -> str:
             L.append(f"BAR ({p}, h = {h}): confirmed - all: {V.line(b['verdict'])}")
     for p in ("chosen", "1x"):
         for h in HORIZONS:
+            cg = chip_gate_bar(rows, p, h)
+            L.append(f"KICK GATE ON THE CHIP'S DUMPS ({p}, h = {h}): on - off (means off / on "
+                     f"{cg['means_ungated_gated']}): {V.line(cg['verdict'])}")
             ob = onchip_bar(rows, p, h)
-            L.append(f"ON-CHIP KICK GATE ({p}, h = {h}): gated - ungated (means ungated / gated "
-                     f"{ob['means_all_chip']}): {V.line(ob['verdict'])}")
+            L.append(f"  replay, every track (means ungated / gated {ob['means_all_chip']}): {V.line(ob['verdict'])}")
+            orp = onchip_bar(rows, p, h, reproducing_only=True)
+            L.append(f"  replay, only where it reproduces the chip gated and ungated: {V.line(orp['verdict'])}")
+    L.append("KICK GATE ON THE CHIP'S DUMPS per track (chosen h = 1, off / on): " + "; ".join(
+        f"{r['track']} {f3((r.get('chip_gate') or {}).get('chosen_h1', (None, None))[0])} / "
+        f"{f3((r.get('chip_gate') or {}).get('chosen_h1', (None, None))[1])}" for r in rows))
+    L.append("REPLAY REPRODUCES THE CHIP (gated / --no-kick-gate=1): " + "; ".join(
+        f"{r['track']} {r.get('reproduces_chip')} / {r.get('reproduces_chip_ungated')}" for r in rows))
     L += baseline_report(rows)
     L.append("ON-CHIP per track (chosen h = 1, ungated / gated): " + "; ".join(
         f"{r['track']} {f3((r.get('onchip') or {}).get('chosen_h1', (None, None))[0])} / "
@@ -732,6 +784,10 @@ def main() -> int:
                                       "baselines": baselines(rows), "logistic_fits": fits,
                                       "onchip_bars": {f"{p}_h{h}": onchip_bar(rows, p, h)
                                                       for p in ("chosen", "1x") for h in HORIZONS},
+                                      "onchip_bars_reproducing": {f"{p}_h{h}": onchip_bar(rows, p, h, True)
+                                                                  for p in ("chosen", "1x") for h in HORIZONS},
+                                      "chip_gate_bars": {f"{p}_h{h}": chip_gate_bar(rows, p, h)
+                                                         for p in ("chosen", "1x", "table_chosen") for h in HORIZONS},
                                       "bias": {p: bias_check(rows, p) for p in CHOICE_PREDICTORS}},
                                      indent=1, default=str))
     return 0

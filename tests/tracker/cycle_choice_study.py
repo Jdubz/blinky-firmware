@@ -271,10 +271,12 @@ class WhatIf:
 # --- one track ------------------------------------------------------------------------------------------------------
 
 
-def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float) -> tuple[list[Wrap], dict]:
+def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float,
+               gate: bool = True) -> tuple[list[Wrap], dict]:
     """The chip's predictions after every cycle call (from its dumps), with the what-if tables from the reference
-    replay of its kick events."""
-    rp, wi = CX.Replay(decisions=run.decisions), WhatIf()   # the chip's S3 learns through the kick gate (plan 4.25)
+    replay of its kick events. gate: the run had the kick gate on (the default; False for a --no-kick-gate=1 run,
+    whose replay must not gate either)."""
+    rp, wi = CX.Replay(decisions=run.decisions if gate else None), WhatIf()   # the chip's S3 gate (plan 4.25)
     kicks: list[int] = []
     pk, prev, ci, out = 0, None, 0, []
     stats = {"replay_mismatch": 0}
