@@ -175,7 +175,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         rows = off_rows if name == "off" else np.genfromtxt(v.run.rows_path, delimiter=",", names=True)
         cycles = C.tracker_cycles(v.run.files["sig"])
         e = float(rows["t_ms"][-1]) / 1000.0
-        wins, _, ncyc = C.score_track(rows, cycles, det, labels, g["beat_s"], e, chk.lag_s, f"{stem} {name} T3")
+        wins, _, ncyc = C.score_track(rows, cycles, det, labels, g["beat_s"], e, chk.lag_s, f"{stem} {name} T3",
+                                      g["origin_s"])
         all_wins[name] = wins
         sn_w[name] = snare_t3s(v, labels, kicks, snares, beat_f, float(len(v.run.f_rows)) / FPS)
         rec = {"cycles": ncyc, "T1": mean_of(wins, "T1")}
@@ -189,7 +190,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             rec["tau_median"] = round(float(np.nanmedian(r["tau"])), 3) if np.isfinite(r["tau"]).any() else None
         out["variants"][name] = rec
     # every filter and the hook off on the windows all of them score (plan section 6, 2026-12-07)
-    t3m = V.shared_records(all_wins, ["T3"] + [f"T3_h{h}" for h in HORIZONS])
+    t3m = V.shared_records(all_wins, ["T3", "T3_beat", "T3_grid"] + [f"T3_h{h}" for h in HORIZONS])
     snm = SM.shared_snare_means(sn_w)
     for name in VARIANTS:
         out["variants"][name].update(t3m[name], T3s=snm[name])
@@ -247,6 +248,21 @@ def mean_col(tracks, get) -> float | None:
     return round(float(np.mean(v)), 3) if v else None
 
 
+
+def baseline_lines(tracks: list[dict]) -> list[str]:
+    """The trivial baselines (plan section 6, 2026-12-07), h = 1, per variant on the windows every variant scores: an
+    accent on every beat of the variant's own cycles (label-free) and a kick on every human-grid beat (context), and
+    each variant's T3 against its beat baseline."""
+    L = ["", "### The trivial baselines (h = 1)", ""]
+    for n in VARIANTS:
+        L.append(f"- {n}: T3 {f3(mean_col(tracks, lambda t: t['variants'][n].get('T3')))}, beat baseline "
+                 f"{f3(mean_col(tracks, lambda t: t['variants'][n].get('T3_beat')))}, human grid "
+                 f"{f3(mean_col(tracks, lambda t: t['variants'][n].get('T3_grid')))}")
+        d = {t["track"]: round(t["variants"][n]["T3"] - t["variants"][n]["T3_beat"], 3) for t in tracks
+             if t["variants"][n].get("T3") is not None and t["variants"][n].get("T3_beat") is not None}
+        L.append(f"  - {n} T3 - its beat baseline: {V.line(V.summarize(d, V.kick_noise('1x')))}")
+    return L
+
 def report(tracks: list[dict], flags: list[dict]) -> str:
     L = ["## The hi-hat grid's what-if (plan 4.16 L5): period candidates filtered by the tatum (harness only)", "",
          f"{len(tracks)} complete reviews, device level. Off = the tracker as on the chip; H1 = tatumOk; H2 = the "
@@ -286,6 +302,7 @@ def report(tracks: list[dict], flags: list[dict]) -> str:
                      f"{b['checks']} (the old rule)")
             L.append(f"  - T3: {V.line(b['verdict_T3'])}")
             L.append(f"  - T3s: {V.line(b['verdict_T3s'])}")
+    L += baseline_lines(tracks)
     L += ["", f"Period-loss tracks (T1 < {T1_LOSS} with the hook off): "
           + ", ".join(bar(tracks, 'H1')['loss_tracks']), "",
           "### The flags (hook off): AUROC, tracks +/-, low-quartile failure ratio, vote", "",

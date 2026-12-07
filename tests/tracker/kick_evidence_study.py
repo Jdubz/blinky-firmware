@@ -299,6 +299,14 @@ def mean(v) -> float | None:
     return round(float(np.nanmean(a)), 3) if np.isfinite(a).any() else None
 
 
+def baseline_table(run: X.Run, hits: np.ndarray, starts: list[float], lag: float, grid: dict | None = None,
+                   end: float | None = None) -> dict:
+    """The trivial baselines as a stream (plan section 6, 2026-12-07): ("beat", h), an accent on every beat of the
+    chip's own cycles (label-free), and ("grid", 1), a kick on every human-grid beat (context)."""
+    t = C.baseline_t3(C.trace_cycles(run.trace), hits, starts, lag, grid, end)
+    return {(k.split("_h")[0], int(k.split("_h")[1])): v for k, v in t.items()}
+
+
 def stream_means(t3: dict) -> dict:
     """Every stream's T3 means per predictor and horizon, all on the windows every stream covers (verdict.shared): a
     stream compared with another is never scored on windows the other doesn't cover (plan section 6, 2026-12-07; a
@@ -386,6 +394,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     t3 = {s: stream_t3(run, fr, beat_f, kicks, starts, lag) for s, fr in streams.items()}
     # the chip's own memory since 2026-12-06: every kick event through the kick gate (plan 4.25)
     t3["chip"] = stream_t3(run, events, beat_f, kicks, starts, lag, gate=True)
+    t3["baseline"] = baseline_table(run, kicks, starts, lag, g, end - lag)
     chip = chip_t3(run, ccd, psd, beat_f, kicks, starts, lag)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     snare_frames = [int(round((s + lag) * FPS)) for s in labels.snares]
@@ -474,14 +483,14 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
 
 
 def bar_check(rows: list[dict], predictor: str = "chosen", h: int = 1, stream: str = "confirmed",
-              base: str = "all") -> dict:
+              base: str = "all", base_key: str | None = None) -> dict:
     """A stream against stream 1 (base: "all", the study's; "all_ls", the lockstep's on the choice streams' common
     windows) for one predictor: the mean up, no track down by more than BAR_DROP (the old rule, `met`); `verdict`:
     the mean gain with its uncertainty (verdict.summarize, plan section 6)."""
     diffs = {}
     for r in rows:
         a = (r["T3"].get(stream) or {}).get(f"{predictor}_h{h}")
-        b = (r["T3"].get(base) or {}).get(f"{predictor}_h{h}")
+        b = (r["T3"].get(base) or {}).get(base_key or f"{predictor}_h{h}")
         if a is not None and b is not None:
             diffs[r["track"]] = round(a - b, 3)
     down = {k: v for k, v in diffs.items() if v < -BAR_DROP}
@@ -489,6 +498,18 @@ def bar_check(rows: list[dict], predictor: str = "chosen", h: int = 1, stream: s
     return {"mean_diff": m, "per_track": diffs, "down_more_than_bar": down,
             "met": bool(diffs) and m is not None and m > 0 and not down,
             "verdict": V.summarize(diffs, V.kick_noise(predictor))}
+
+
+def baseline_report(rows: list[dict]) -> list[str]:
+    """The trivial baselines beside the memories (h = 1): the means, and each memory against the beat baseline."""
+    b = lambda k: mean([(r["T3"].get("baseline") or {}).get(k) for r in rows  # noqa: E731
+                        if (r["T3"].get("baseline") or {}).get(k) is not None])
+    L = [f"BASELINE (h = 1, the windows every stream covers): an accent on every beat of the chip's cycles "
+         f"(label-free) {f3(b('beat_h1'))}; a kick on every human-grid beat (context) {f3(b('grid_h1'))}"]
+    for s, p in (("chip", "chosen"), ("chip", "1x"), ("all", "chosen"), ("human", "chosen")):
+        bc = bar_check(rows, p, 1, stream=s, base="baseline", base_key="beat_h1")
+        L.append(f"BASELINE ({s} {p} - beat): {V.line(bc['verdict'])}")
+    return L
 
 
 def auroc_check(rows: list[dict]) -> dict:
@@ -535,6 +556,7 @@ def report(rows: list[dict]) -> str:
             ob = onchip_bar(rows, p, h)
             L.append(f"ON-CHIP KICK GATE ({p}, h = {h}): gated - ungated (means ungated / gated "
                      f"{ob['means_all_chip']}): {V.line(ob['verdict'])}")
+    L += baseline_report(rows)
     L.append("ON-CHIP per track (chosen h = 1, ungated / gated): " + "; ".join(
         f"{r['track']} {f3((r.get('onchip') or {}).get('chosen_h1', (None, None))[0])} / "
         f"{f3((r.get('onchip') or {}).get('chosen_h1', (None, None))[1])}" for r in rows))
