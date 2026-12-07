@@ -286,7 +286,8 @@ public:
         const float T = periodF / FPS;
         {
             const float lam = expf(-T / TAU_S);
-            bool pred[SEG_MAX], kept[SEG_MAX];
+            bool* pred = scratch(0);
+            bool* kept = scratch(1);
             for (int i = 0; i < nb; i++) kept[i] = hits[i] && (!keep || keep[i]);
             predict1x(a1, b1, nb, pred);
             accumulate(0, pred, kept, nb, lam);
@@ -307,6 +308,19 @@ public:
         for (int c = 0; c < NC; c++)
             if (cand_[c].on && awake(c, nb) && fits(c, L)) learn(c, seg, L, segKeep);
         advance(toNext);
+    }
+    // Per-call scratch (four SEG_MAX arrays), function-local statics rather than the loop task's stack: the nRF52840's
+    // loop stack is 4 KB (AudioTracker.h), and segments of up to SEG_MAX bins would add 0.5 KB there. Not state: each
+    // call writes every entry it reads (so rsBytes, the object's size, is unchanged); one RhythmSignals runs per device,
+    // on one task, so no two calls overlap.
+    static bool* scratch(int k) {
+        static bool buf[4][SEG_MAX] = {{false}};
+        return buf[k];
+    }
+    // The candidates' segment buffers RhythmSignals fills (hits, kept verdicts), scratch of the same kind.
+    static bool* segScratch(int k) {
+        static bool buf[2][SEG_MAX] = {{false}};
+        return buf[k];
     }
     // A segment candidate c learns and is scored on: 1 to SEG_MAX bins, no longer than its bar.
     bool fits(int c, int L) const { return L >= 1 && L <= SEG_MAX && L <= cand_[c].n; }
@@ -459,7 +473,8 @@ private:
         const int n = cand_[c].n, ptr = cand_[c].ptr;
         uint16_t* a = alpha_ + cand_[c].off;
         uint16_t* b = beta_ + cand_[c].off;
-        bool lb[SEG_MAX], kb[SEG_MAX];
+        bool* lb = scratch(2);
+        bool* kb = scratch(3);
         for (int i = 0; i < nb; i++) { lb[i] = hits[i]; kb[i] = hits[i] && (!keep || keep[i]); }
         for (int i = 0; i < nb; i++) {
             if (!hits[i]) continue;
