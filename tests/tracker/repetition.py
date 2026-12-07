@@ -86,8 +86,14 @@ def cycle_hits(times: np.ndarray, start: float, cycle_s: float, nb: int) -> np.n
     t = t[(t >= start - half) & (t < start + cycle_s - half)]
     m = np.zeros(nb, bool)
     if len(t):
-        m[np.clip(np.round((t - start) / cycle_s * nb).astype(int), 0, nb - 1)] = True
+        m[np.clip(round_half_away((t - start) / cycle_s * nb), 0, nb - 1)] = True
     return m
+
+
+def round_half_away(x) -> np.ndarray:
+    """C's lroundf, as the chip bins an event: half away from zero (numpy's round goes to even; 2026-12-07)."""
+    x = np.asarray(x, float)
+    return (np.sign(x) * np.floor(np.abs(x) + 0.5)).astype(int)
 
 
 def score(alpha: np.ndarray, beta: np.ndarray, hits: np.ndarray, tol: int = 1) -> tuple[float, float, float]:
@@ -213,7 +219,7 @@ def cycle_conf(times: np.ndarray, flags, start: float, cycle_s: float, nb: int) 
     sel = (t >= start - half) & (t < start + cycle_s - half) & f
     m = np.zeros(nb, bool)
     if sel.any():
-        m[np.clip(np.round((t[sel] - start) / cycle_s * nb).astype(int), 0, nb - 1)] = True
+        m[np.clip(round_half_away((t[sel] - start) / cycle_s * nb), 0, nb - 1)] = True
     return m
 
 
