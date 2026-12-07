@@ -289,9 +289,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path,
     labels = load_drum_labels(hpath, CORPUS / f"{stem}.onsets_consensus.json")
     ranges = json.loads(hpath.read_text())["reviewed_ranges"]
     d = tmpd / stem
-    sn, snf, frd = d / "snare.csv", d / "snare_full.csv", d / "frames.csv"
+    sn, snf = d / "snare.csv", d / "snare_full.csv"
+    # the frame dump X.harness always writes, printed exactly (%.9g): the held-out snare score reads it
     files = X.harness(exe, pcm, d, ["--onset-pattern-bias=0.3", f"--snare-dump={sn}", f"--snare-full-dump={snf}",
-                                    f"--frame-features={frd}", "--frame-features-exact=1"], fps=fps)
+                                    "--frame-features-exact=1"], fps=fps)
+    frd = files["frames"]
     run = X.load(files)
     kick_ev = X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)] / FPS
     end = float(len(run.f_rows)) / FPS
@@ -364,7 +366,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path,
                                    "baseline": C.baseline_t3(C.trace_cycles(run.trace), kicks, starts, kchk.lag_s, g,
                                                              end - kchk.lag_s)})
     out["resets"]["kick"] = new_slot_resets(run, kp, gate=True)
-    for p in list(files.values()) + [sn, snf, frd, pcm]:
+    for p in list(files.values()) + [sn, snf, pcm]:
         Path(p).unlink(missing_ok=True)
     return out
 
