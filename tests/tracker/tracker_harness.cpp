@@ -57,6 +57,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace {
@@ -732,6 +733,41 @@ static int ccDriver() {
     return 0;
 }
 
+// --rs-driver=DIR (alone): drive RhythmSignals directly from a call trace on stdin, one call per line in the
+// --signals-trace head format (plan 4.25, L3 on constructed inputs such as the kick gate's pending rule):
+// "F,frame,bassFlux,highFlux,superFlux,b0..b10", "D,frame,g,lag0,lag1,lag2,str0,str1,str2", "C,frame,back,period".
+// Writes DIR/sig.csv (the trace with every call's outputs), DIR/cc.csv and DIR/ps.csv (the cycle-choice and
+// pattern-sequence dumps), as a harness run's --signals-trace, --cc-dump and --ps-dump.
+static int rsDriver() {
+    static RhythmSignals rs;
+    rs.reset();
+    char line[2048];
+    while (std::fgets(line, sizeof line, stdin)) {
+        float v[16] = {0.0f};
+        int n = 0;
+        const char kind = line[0];
+        for (char* p = line + 1; *p == ',' && n < 16;) {
+            char* end = nullptr;
+            v[n++] = std::strtof(p + 1, &end);
+            p = end;
+        }
+        const uint32_t frame = static_cast<uint32_t>(v[0]);
+        if (kind == 'F' && n == 4 + KickEvidence::NB) {
+            rs.onFrame(frame, v[1], v[2], v[3], v + 4);
+        } else if (kind == 'D' && n == 8) {
+            const int lags[3] = {static_cast<int>(v[2]), static_cast<int>(v[3]), static_cast<int>(v[4])};
+            rs.onDecision(frame, v[1], lags, v + 5);
+        } else if (kind == 'C' && n == 3) {
+            rs.onCycle(frame, v[1], v[2]);
+        } else {
+            std::fprintf(stderr, "rs-driver: bad command: %s", line);
+            return 2;
+        }
+        SignalsTrace::hook(nullptr, kind, v, n, rs);
+    }
+    return 0;
+}
+
 // --ke-driver (alone): drive blinky-things/audio/KickEvidence.h directly, one frame per stdin line (plan 4.25, L3 against
 // tests/tracker/kick_evidence_ref.py on any band stream):
 //   F frame event b0 .. b10   a frame (event 0/1, the 11 band means)  -> "frame,P,n,kick" if an event was scored, else
@@ -779,6 +815,21 @@ int main(int rawArgc, char** rawArgv) {
     if (rawArgc == 2 && std::strcmp(rawArgv[1], "--ke-driver") == 0) return keDriver();
     if (rawArgc == 2 && std::strcmp(rawArgv[1], "--ps-driver") == 0) return psDriver();
     if (rawArgc == 2 && std::strcmp(rawArgv[1], "--cc-driver") == 0) return ccDriver();
+    if (rawArgc == 2 && std::strncmp(rawArgv[1], "--rs-driver=", 12) == 0) {
+        const std::string dir = rawArgv[1] + 12;
+        SignalsTrace::out = std::fopen((dir + "/sig.csv").c_str(), "w");
+        SignalsTrace::ccOut = std::fopen((dir + "/cc.csv").c_str(), "w");
+        SignalsTrace::psOut = std::fopen((dir + "/ps.csv").c_str(), "w");
+        if (!SignalsTrace::out || !SignalsTrace::ccOut || !SignalsTrace::psOut) {
+            std::fprintf(stderr, "rs-driver: can't write to %s\n", dir.c_str());
+            return 2;
+        }
+        const int rc = rsDriver();
+        std::fclose(SignalsTrace::out);
+        std::fclose(SignalsTrace::ccOut);
+        std::fclose(SignalsTrace::psOut);
+        return rc;
+    }
     // Split --name=value options from the positional arguments.
     std::vector<char*> pos;
     for (int i = 0; i < rawArgc; i++) {
