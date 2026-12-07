@@ -2173,7 +2173,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
   - **ESP32-S3:** 136 µs wall (= own; no exception counter).
   - **Both:** `frames_late` 0; every rhythm-signals field present and in range.
   - The box's `rhythm_signals_cost` rule then judged the worst window's wall time: 197 µs against 200, pass. Since blinky_time #586 it judges own time where it is counted (118 µs here).
-- **The review's fixes (#362, 2026-12-07; L6 on the box's hardware gate):** the fixes first came to `rsBytes` 4128 on both chips (+68 B: the table's held outliers 44 B, recency 4 B, the pointer's remainder 4 B, alignment), 32 B over R6's 4096. **R6 is the owner's hard cap**, so nothing was merged over it and no feature was trimmed: the members were packed instead. `RhythmSignals`' lone bools sat between 4-byte members, each padded to 4; they now sit together at the end, and KickEvidence's small members were reordered (224 → 216 B). With the anchored pointer (+12 B of anchor), `sizeof(RhythmSignals)` is **4140 → 4088 B** on the host (no pointers, so the chip's `rsBytes` is the same). A `static_assert` in `RhythmSignals.h` now holds R6. L6_PLACEHOLDER
+- **The review's fixes (#362, 2026-12-07; L6 on the box's hardware gate):** the fixes first came to `rsBytes` 4128 on both chips (+68 B: the table's held outliers 44 B, recency 4 B, the pointer's remainder 4 B, alignment), 32 B over R6's 4096. **R6 is the owner's hard cap**, so nothing was merged over it and no feature was trimmed: the members were packed instead. `RhythmSignals`' lone bools sat between 4-byte members, each padded to 4; they now sit together at the end, and KickEvidence's small members were reordered (224 → 216 B). With the anchored pointer (+12 B of anchor), `sizeof(RhythmSignals)` is **4140 → 4088 B** on the host (no pointers, so the chip's `rsBytes` is the same). A `static_assert` in `RhythmSignals.h` now holds R6. **L6** (head 98c77ae, both chips): `rsBytes` **4088**; nRF52840 `rsCleanUs` 135 µs own (#352's unbiased accounting, so not comparable with the 110–118 µs above), 168 µs wall, the S3, table and choice stages 0 µs own on a mean frame; ESP32-S3 142 µs; `framesLate` 0 on both; the box's `rhythm_signals_cost` 198 µs, pass.
 
 **The nRF52840 budget:**
 - All ten candidates come to about 1.5–2 KB by the research's estimate. The rows above sum to about 1.0–1.8 KB, depending on the hat history and the two-bar form. On top of `RhythmSignals`' 1480 B that is about 2.5–3.5 KB of rhythm state: **within R6's 4 KB** (raised from 1 KB of new RAM by the owner, 2026-12-04), with about 0.5–1.5 KB to spare. 4 KB is about 56 LEDs of the ~420 ceiling (71 B each); the largest fleet nRF device has 240 LEDs.
@@ -3888,11 +3888,11 @@ Each branch run is set against a staging run of the same study, dispatched in th
 - **The kick gate's gain averaged over the shifts:** chosen +0.033 [−0.009, +0.088] (staging +0.025 [−0.001, +0.056]), 1× +0.018 (staging +0.021).
 
 **L6 (#362's hardware gate, `json info` on the box's two test chips running its head):**
-- `rsBytes` **4088** (4060 before the fixes, 4128 before packing; R6's 4096 is a hard cap, held by a `static_assert`). L6_PLACEHOLDER9
-- nRF52840: `rsCleanUs` 110 µs own (118 at #338), `rsUs` 146 µs wall.
-- ESP32-S3: 141 µs.
+- `rsBytes` **4088 on both chips** (4060 before the fixes, 4128 before packing; R6's 4096 is a hard cap, held by a `static_assert`). Head 98c77ae, after the anchored pointer.
+- nRF52840: `rsCleanUs` 135 µs own (#352's unbiased accounting), 168 µs wall; the S3, table and choice stages 0 µs own on a mean frame.
+- ESP32-S3: 142 µs.
 - `framesLate` 0 on both.
-- The box's `rhythm_signals_cost` warned at 208 µs wall in the ESP32-S3's worst window, a warning only.
+- The box's `rhythm_signals_cost`: 198 µs, pass (it had warned at 208 µs on the earlier head).
 
 **What it says:**
 - The fixes do what the review asked: the cycle choice and the table gain on the mean, the goa swing goes, the chip and the references agree exactly, and the L1 tests and mutants hold.
