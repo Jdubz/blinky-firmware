@@ -512,3 +512,68 @@ def test_stage_d_takes_the_candidates_known_lag():
     calls = [c for c in ast.walk(ast.parse(src)) if isinstance(c, ast.Call) and getattr(c.func, "attr", None) == "study_track"]
     assert calls and all(any(k.arg == "known_lag_s" and ast.unparse(k.value) == "HL.CANDIDATE_S" for k in c.keywords)
                          for c in calls)
+
+
+# --- the normaliser across tracks (2026-12-07): the chip's new-track signal restarts it --------------------------------
+
+
+def with_sframe(fr: np.ndarray, start: int = 500) -> np.ndarray:
+    out = np.zeros(len(fr), dtype=fr.dtype.descr + [("sframe", float)])
+    for c in fr.dtype.names:
+        out[c] = fr[c]
+    out["sframe"] = np.arange(len(fr)) + start
+    return out
+
+
+def _restart_case(seed=41):
+    fr = with_sframe(random_dump(1500, seed=seed))
+    base = R.run(fr, WEIGHTS, R.FULL, "upulse")
+    k = 60                                         # well past the warm-up
+    return fr, base, k
+
+
+def test_restart_starts_the_normaliser_afresh_at_the_next_candidate():
+    """After a new-track signal the candidates' z are the study's normaliser (stage A's normalise, an independent
+    implementation) run on those candidates alone: the warm-up again, then the same z. Before it, the run is unchanged."""
+    fr, base, k = _restart_case()
+    sf = fr["sframe"].astype(int)
+    sig = int(sf[base[k]["n"]]) - 1               # the signal one frame before candidate k
+    out = R.run(fr, WEIGHTS, R.FULL, "upulse", restarts=[sig])
+    assert [o["p"] for o in out[:k] if o["scored"]] == [o["p"] for o in base[:k] if o["scored"]]
+    after = out[k:]
+    assert [o["scored"] for o in after[:12]] == [False] * 8 + [True] * 4
+    names = list(R.BASE_FEATURES)
+    X = np.array([[o["x"][f] for f in names] for o in after])
+    Z, _ = S.normalise(X, X[:, names.index("strength")])
+    for i, o in enumerate(after):
+        if o["scored"]:
+            assert np.allclose([o["z"][f] for f in names], Z[i], rtol=1e-9, atol=1e-12), i
+
+
+def test_restart_waits_for_the_next_candidate_and_spares_a_pending_one():
+    """A signal at a candidate's own frame takes effect at the next candidate (the chip's order: the snare step of a
+    frame comes before onCycle's signal); a candidate pending at the signal finishes on the old state. Mutant: the
+    restart at frames at or after the signal (>=) restarts the candidate at the signal's frame."""
+    fr, base, k = _restart_case()
+    sf = fr["sframe"].astype(int)
+    at = int(sf[base[k]["n"]])
+    out = R.run(fr, WEIGHTS, R.FULL, "upulse", restarts=[at])
+    assert out[k]["scored"] and out[k]["p"] == base[k]["p"]                 # candidate k: the old state
+    assert not out[k + 1]["scored"]                                         # the next one: the new track's first
+    pend = R.run(fr, WEIGHTS, R.FULL, "upulse", restarts=[at + 1])          # candidate k pending at the signal
+    assert pend[k]["p"] == base[k]["p"] and not pend[k + 1]["scored"]
+    src = Path(R.__file__).read_text()
+    assert src.count('int(row["sframe"]) > self.restarts[0]') == 2
+    bad = src.replace('int(row["sframe"]) > self.restarts[0]', 'int(row["sframe"]) >= self.restarts[0]')
+    ns: dict = {}
+    exec(compile(bad, "<mutant>", "exec"), ns)
+    mut = ns["run"](fr, WEIGHTS, ns["FULL"], "upulse", restarts=[at])
+    assert not mut[k]["scored"]                                            # what the test above refuses
+
+
+def test_no_restarts_is_todays_reference():
+    fr, base, _ = _restart_case(seed=43)
+    ps = lambda out: np.array([o["p"] for o in out])  # noqa: E731
+    assert np.array_equal(ps(R.run(fr, WEIGHTS, R.FULL, "upulse", restarts=[])), ps(base), equal_nan=True)
+    late = int(fr["sframe"][-1]) + 10                                       # a signal after the last candidate
+    assert np.array_equal(ps(R.run(fr, WEIGHTS, R.FULL, "upulse", restarts=[late])), ps(base), equal_nan=True)

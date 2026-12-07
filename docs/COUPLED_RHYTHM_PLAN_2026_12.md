@@ -531,6 +531,14 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - **The kick bar:** with the reset against today on the kick events, chosen: mean not down and no track down by more than 0.02.
 - **L3, L4, L6:** with a port only (the owner's decision, after L5).
 
+**Sized by average run lengths (2026-12-07, the snare review; §9 "The snare review's fixes"):** h = 29 came from the fill bound alone.
+- At the tested slots' measured rates it gives a mean per-review family-wise false-alarm probability of 0.173.
+- The ARL rule (`cusum_arl.py`: the integer CUSUM's exact Markov chain, Sidak over the slots, 5% per review) gives h = 38. The detection at p 0.46 then takes 27.7 cycles, not 19.9.
+- At 38 the reset fires 3 times on the verdict's stream, each a loss, and never on techno-dub-groove.
+- techno-minimal-emotion's reset is a false alarm: false-positive events on the downbeat slot, with no human snare there.
+- A per-slot null rate (analytic) and PPM-Decay (Harrison et al. 2020) don't change the trade-off. Neither is built.
+- The reset stays a reference.
+
 **Result (2026-12-06, §9, "The section reset on a new slot"):** every test layer passed; L5 misses the snare bar (0.286 chosen, 7 tracks down) and doesn't hurt the kicks (+0.006). On techno-dub-groove it fires 21 s into the backbeat, too late; on the chip's irregular cycles the backbeat hits 12 of 26 cycles in 45–65 s, and the cycles are fewer than the beats. It stays offline.
 
 ### 4.8 S5: phase synchrony (new; Large & Jones 1999, B-Keeper)
@@ -1907,6 +1915,7 @@ Truth is the human kicks and snares only.
 - **No every-beat baseline (owner, 2026-12-07):** a predictor that puts a kick on every beat (of the tracker's cycles or the human grid) is never used as an indicator of system performance, in any study or verdict. The reviewed tracks are mostly four-on-the-floor, so it scores well there by coincidence. The system must detect the kicks and react to them, never assume a pattern that happens to fit most of the test set. (Added and removed on 2026-12-07.)
 - **The kick gate is measured on the chip (2026-12-07):** `kick_evidence_study` runs every review twice, once as the chip runs and once with `--no-kick-gate=1`, and compares the chip's own predictions (its dumps) on the windows both cover (`chip_gate`, `chip_gate_bar`). The replay of the gate (`onchip`) mismatched the chip on 5 of 15 tracks, so its per-track numbers are reported only where the replay reproduces the chip in both runs (`onchip_bar(..., reproducing_only=True)`). Tests: `test_kick_gate_chip.py`.
 - **The snare memory's evidence is held out (2026-12-07):** the chip's `SnareWeights.h` was fitted on all 15 reviews, so T3s on its events is in-sample (event F 0.697 against 0.637 held out). `snare_memory_study` fits each track's leave-one-track-out weights for the nRF52840 variant (stage D's rows at −50 dB; `heldout_folds`), runs the chip's score (`SnareRef`) with them on the run's exact frame dump (upulse, pattern bias 0.3; `heldout_events`), and reads its bars from those events (`nrf_heldout`). The in-sample stream is printed as history, along with a check that the reference with the committed weights gives the chip's own events. Tests: `test_snare_heldout.py`.
+- **The snare memory's threshold is chosen by held-out T3s (2026-12-07):** each review's tau is the one that maximises the other reviews' mean chosen T3s on their held-out p (`snare_memory_study.loto_tau`; stream `nrf_tau`, the verdict's). The fold's F tau (`nrf_heldout`) is printed as history. The chip's snare events and stage D's candidates sit at `harness_lag.CANDIDATE_S` (16.7 ms, the frame clock), not `ONSET_S` (the rows').
 - **The reading** (`verdict.reading`, never a gate): a **gain** when the mean is up, its interval excludes 0 and it survives without its top track; **up, within noise** when the interval reaches 0; **up, rests on its top track** when the mean without it is not up; **loss** and **down, within noise** the same way for a mean that is down. The verdict is the mean gain, its interval, and whether it survives without its top track.
 - **Every verdict of the week re-read with its uncertainty (2026-12-07):** §9, "The week's verdicts on the fixed measurement layer". It supersedes the readings below where they differ (the kick gate's, the hi-hat grid's at h = 1 and 2).
 - **Earlier verdicts the revised bar reads differently** (listed, not re-decided; the owner's call):
@@ -4136,6 +4145,111 @@ The staging controls reproduce this section's earlier numbers. For example, the 
 
 **Loose ends found:** the cycle choice's pointer random walk (§10 item 7) explains the bar form's offset flag on the synthetic scenarios.
 
+### The snare review's fixes (2026-12-07, #371, #373): tau by T3s, the L2 grid, the reset by ARL, re-measured
+
+The review of the snare work found the threshold chosen by hit F, a capped L2 grid, a reset threshold set by a heuristic, two lone-clap kits not built, a normaliser that crossed songs, stage D searching its lag, and smaller flaws. The fixes:
+- #371: the study side, offline.
+- #373: the normaliser across songs, on both chips.
+
+**Runs.** Each was dispatched in the same hour as a staging control, and every run passed its test gate first.
+- On the fixed branch (`fix/snare-review-findings` at `285294a`, on staging `914d985`):
+  - snare_memory: 47905971776;
+  - stage D's refit: 47905966264;
+  - techno-minimal-emotion's diagnosis: 47905975883.
+- The staging control, snare_memory: 47905980685.
+
+**The verdict (h = 1, chosen; the chip's held-out snare events against the high-band events, shared windows):**
+
+| | mean gain | 95% interval | sign-flip p | without top | median | up / down |
+|---|---|---|---|---|---|---|
+| **fixed: held-out events, tau by T3s** | **+0.069** (0.280 -> 0.349) | −0.041, +0.205 | 0.18 | +0.016 (techno-deep-ambience) | +0.012 | 9 / 6 |
+| fixed: held-out events, the fold's tau by F | +0.061 | −0.063, +0.207 | 0.22 | +0.010 | −0.038 | 7 / 8 |
+| staging control: held-out events (the fold's tau, old grid and lags) | +0.061 | −0.066, +0.209 | 0.22 | +0.012 | −0.039 | 7 / 8 |
+| in-sample events (history; both runs) | +0.099 / +0.100 | | | | | |
+
+- The reading is **up, within noise** in every row.
+- Tracks down beyond their own noise, fixed run: dnb-energetic −0.053, dnb-liquid −0.066, techno-dub-groove −0.281. Under the old 0.02 rule, amapiano, trap and trance-party are down too.
+- At h = 2 and h = 4 the means are +0.065 and +0.061; both read within noise.
+
+**1. tau by held-out T3s: the curve is flat, and one tau serves neither group of tracks.**
+- **The sweep:** mean chosen T3s on each review's held-out p, per tau.
+  - 0.05–0.45: 0.316–0.350, with no trend inside the noise. The best is 0.350 at tau 0.20.
+  - Above 0.5 it falls: 0.302 at 0.50, 0.212 at 0.70, 0.054 at 0.95.
+- **The choice:** leave one track out, it chose 0.20 for 14 reviews and 0.30 for trap. The folds' F choice was 0.25–0.35.
+- **Against the fold's F tau, on the same run:** +0.008 [−0.031, +0.041], median +0.026, 9 up / 3 down. Up within noise.
+- **Where it differs:**
+  - trance-infected +0.121, dnb-energetic +0.061, reggaeton +0.052, deep-ambience +0.046;
+  - techno-minimal-01 −0.146 and goa −0.165.
+- **The review's reading doesn't hold as a global rule.** Precision does limit those two tracks: a lower tau adds false positives there (goa P 0.816 → 0.640). On the others, recall limits T3s. Mean event F: 0.629 at tau by T3s, 0.633 at the fold's.
+- **A per-track rule on p** (Otsu, prior EM; D.1 allows any) is the open question. A global tau can't trade precision on one track for recall on another.
+
+**2. The L2 grid: it was capped, and isn't now.**
+- The folds chose λ 30 on 11 reviews and 100 on 4. None chose 1000, the grid's top.
+- **The refit** (run 47905966264, the documented procedure on the known lag, with the leak test in its gate):
+  - the nRF52840's folds chose λ 30 on 11 and 100 on 4, the final models λ 30 (was 10);
+  - tau 0.3 (nRF, unchanged) and 0.2 (full, unchanged);
+  - the feature weights correlate at 0.978 (nRF) and 0.987 (full) with the old ones, their norm 12.5 → 10.0.
+- **The trim study's choice is unchanged:** the six magnitudes normalised, both rings at 31 frames, 468 B, held-out F 0.634 (0.637 before). The full variant is 0.608.
+- **The kit:**
+  - the refit ranks snares and clap+snares above everything else at every level (AUROC 1.000);
+  - it scores the lone clap 0.034–0.046 (nRF) and 0.72–0.76 (full config, not on a chip).
+- **SnareWeights.h is regenerated from it (#373):** both chips carry the nRF52840 variant, as before. L3 on the 18 corpus tracks is the PR's gate.
+
+**3. The reset's threshold by average run lengths (cusum_arl.py).**
+- **At h = 29, on the verdict's stream:**
+  - the mean per-review family-wise false-alarm probability is 0.173 (amapiano 0.62, techno-minimal-01 0.42, trance-infected 0.41);
+  - the tested slots' measured rates have a median of 0 and a 90th percentile of 0 to 0.17;
+  - the rises (slots at or above 1/4 while tested) are left out of the null.
+- **The ARL rule gives h = 38** (mean FWER 0.048):
+  - ARL0 at the gate's 1/4: 169 → 429 cycles;
+  - ARL1 at techno-dub's p 0.46: 19.9 → 27.7 cycles;
+  - ARL1 at p 0.5: 16.2 → 21.9 cycles.
+- **At h = 38 the reset never helps.**
+  - On the verdict's stream it fires 3 times (techno-minimal-01 96.6 s, techno-minimal-emotion 87.6 s, trance-party 38.4 s), and each costs: −0.030, −0.061 and −0.080.
+  - Over the 15 reviews: −0.011 [−0.025, +0.000], 0 up / 3 down.
+  - On techno-dub-groove it no longer fires (at h = 29 it fired at 68.9 s, 21 s into the backbeat).
+  - The kick memory loses with the reset at either h: −0.038 [−0.095, −0.001] at 38, −0.036 [−0.081, −0.005] in the control at 29. That is a loss reading, mostly trance-infected (−0.38) and techno-minimal-01 (7 resets).
+- **The per-slot null rate, analytically.** The CUSUM's weights fitted to each slot's own rate (LLR of 1/2 against r; 14:4 at r 0.05, 11:4 at 0.1), with h matched to the fixed design's ARL0 at that rate, shortens the detection at p 0.46:
+  - 19.9 → 16.2 cycles at r 0.05;
+  - 19.9 → 17.8 at r 0.1;
+  - 19.9 → 19.0 at r 0.15;
+  - nothing near the gate (21.5 at r 0.2).
+  - The false alarms come from slots near the gate, so a per-slot null doesn't change the trade-off. It would also need the memory's estimate as the in-control rate, whose estimation error the ARL doesn't account for. Not built.
+- **PPM-Decay** (Harrison, Bianco, Chait & Pearce 2020) is the published forgetting alternative: a buffer, then exponential decay to an asymptote. Its authors find that decay helps prediction "for sequences whose underlying statistics change over time".
+  - §4.7's analysis of forgetting stands: a half-life short enough to learn techno-dub's backbeat in time costs the kicks.
+  - Not built: nothing measured supports it over the reset.
+- **What it decides (proposed):**
+  - sized for a 5% false-alarm rate, the new-slot reset is too slow for the case it was designed for, and every alarm it still raises costs T3s;
+  - it stays a reference, not ported.
+  - techno-dub-groove's zero stays open. It is a detection-precision case: false positives in a snare-free intro.
+
+**techno-minimal-emotion's resets: false alarms.**
+- The diagnosis (run 47905975883, in-sample events, h = 29) finds one alarm now, at 99.3 s. The run before the snap fix found two, at 56.7 and 100.3 s.
+- The alarm is on slot 0 of 16, the cycle's first bin, on a beat cycle.
+- The events in that slot are on 0.500 of the 16 learned cycles before the alarm and 0.312 after. The human snares there: 0.125 before, 0 after.
+- 95–105 s holds 24 snare events against 13 human snares, so the rise is false positives on the downbeat, not a new snare slot. That is a false alarm: no section change.
+
+**4. The lone-clap kits (D.8, L2, local run at −50 dB):**
+- **Slot kit** (a lone clap on 2 and 4 of every bar, breakbeat kicks):
+  - both configurations score the lone clap at a median p of 0.052 and never fire;
+  - the memory on the chip's events sees no clap, so a clap backbeat with no kick under it is missed;
+  - with the claps as perfect-sound evidence the memory's verdict is 1.000 in pattern after 20 s.
+- **Random kit** (2 claps a bar at random 16ths off the kicks):
+  - median p 0.064, and 14 of 40 claps fire;
+  - every fired clap is out of pattern (0.000);
+  - with perfect-sound claps, 0.050 in pattern.
+- **So the role verdict separates the two kits when the sound is detected, and the trimmed models don't detect a lone clap.** That is a property of the features (D.10), not a role rule. Reported.
+
+**5. The normaliser across songs (#373):** both chips restart it with S3's new-track reset (snare doc §9 D.12). The reviews are single tracks with kicks throughout, so the measure above doesn't exercise it; the L3 checks every run's signals.
+
+**6. Known lag:**
+- Stage D's candidates and the memory study's chip events sit at `harness_lag.CANDIDATE_S`, 16.7 ms on the frame clock. That is the median of the chip's snare-event searches.
+- Before, they used a per-track search, and `ONSET_S`, the rows' clock, about 7 ms later.
+- The in-sample verdict moved by 0.001: placement was never the issue.
+- Still on `ONSET_S` for frame-clock snare events: the subframe, phase-filter and tatum studies (a follow-up).
+
+**7.** The decision frame is recorded (`dframe`; L3 checks it). The weak tests now run the study's loop with mutants. The exp2Fast comment gives the measured error.
+
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
 M1 and M2 found two faults in `track_grid`, the grid fitted to the human kicks and snares. D4's bar columns, M1, M2, phase 0, §6's human-bar numbers and the section seeds all count bars on it. Both faults are fixed in the corpus, from what the labels can decide, with L0 known answers and must-fail mutants (`tests/test_track_grid.py` there).
@@ -4267,6 +4381,7 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
        - starts jittered by ±0.6 frame: the bar falls to 0.17–0.37 and lands +21 to +42 ms late, while the 1× and the chosen form stay at 1.00;
        - with the step's rounding remainder carried (round the running position), the bar is back to 1.00.
      - **Not a scorer bug** (`segment` and the pointer's reading are right). The fix belongs to the chip and its references, with L3 parity.
+   - **The snare memory's threshold: one global tau can't serve both kinds of track (found 2026-12-07, §9 "The snare review's fixes").** Chosen by held-out T3s, tau falls to 0.20: trance-infected gains 0.12, and goa and techno-minimal-01 lose 0.15–0.17, where precision limits T3s. A per-track label-free rule on p (Otsu, prior EM; D.1 allows any rule offline) is the open question. Also still on `ONSET_S` for frame-clock snare events: the subframe, phase-filter and tatum studies.
    - **The render-activity check** on the nRF52840 has been marginal since 4g (0.050–0.056 against its 0.051 bar). Not yet looked at: whether the check's bar, the render, or 4g's effect on what the generators see is the cause.
 
 8. **Open actions from the 2026-12-07 review** (five independent reviewers covering every change from 2026-12-04 to 12-07, checked against the cited papers and reference code). The fixes that landed are in git and §9: #347, #349–#352, #355–#363, #365, #369, and blinky_time #581, #588. What is still open:

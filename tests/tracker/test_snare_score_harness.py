@@ -288,3 +288,38 @@ def test_clap_kits_role_verdict(kind, tmp_path_factory):
         assert share >= 0.5, share
     else:
         assert share <= 0.25, share
+
+
+# --- the normaliser across tracks (2026-12-07): S3's new-track reset restarts it on both chips --------------------------
+
+
+def new_track_pcm(tmp: Path) -> Path:
+    """Two tracks with 37.5 s between them that hold hats only (no kick event: A8): 16 bars of kicks, snares and hats at
+    128 BPM, 20 bars of hats, 12 bars of the first pattern. S3's silence clock freezes after 2 s and resets 30 s later,
+    inside the hats, so the snare normaliser restarts before the second track's candidates."""
+    tr = S.Track(90.0, seed=5)
+    full = {"K": [0, 4, 8, 12], "S": [4, 12], "H": [2, 6, 10, 14]}
+    t = tr.bars(full, 128.0, 0.0, 16)
+    t = tr.bars({"H": [2, 6, 10, 14]}, 128.0, t, 20)
+    tr.bars(full, 128.0, t, 12)
+    p = tmp / "in.pcm"
+    tr.render().tofile(p)
+    return p
+
+
+@needs_harness
+def test_new_track_restarts_the_snare_normaliser_on_both_configurations(tmp_path_factory):
+    """One new-track signal, inside the hats; both configurations equal the reference given it (L3), and the reference
+    without it does not (the restart changed the scores that followed: the mutant that ignores it)."""
+    tmp = tmp_path_factory.mktemp("newtrack")
+    files = SX.harness(EXE, new_track_pcm(tmp), tmp / "run", ["--onset-pattern-bias=0.3"])
+    restarts = SX.read_restarts(files["restarts"])
+    print("new-track signals at frames", restarts)
+    assert len(restarts) == 1 and 16 * 1.875 * 62.5 + 30 * 62.5 < restarts[0] < 36 * 1.875 * 62.5
+    res = SX.check_run(files)
+    for tag, r in res.items():
+        assert r["failures"] == [] and r["restarts"] == 1, (tag, r["failures"][:5])
+    frames = SX.read_dump(files["frames"])
+    w, v = SX.weights_and_variant(SX.header_sources()["s3"])
+    ignored = SX.compare(frames, SX.read_dump(files["snare_full"]), w, v, restarts=())
+    assert ignored["failures"], "the restart changed nothing after it"

@@ -49,10 +49,10 @@ def weights_and_variant(path: Path) -> tuple[dict, R.Variant]:
 def harness(exe: str, pcm: Path, d: Path, extra=(), fps: float = 60.0) -> dict[str, Path]:
     """A run with the exact frame dump and both snare dumps (plus `extra`)."""
     d.mkdir(parents=True, exist_ok=True)
-    f = {k: d / f"{k}.csv" for k in ("rows", "frames", "snare", "snare_full")}
+    f = {k: d / f"{k}.csv" for k in ("rows", "frames", "snare", "snare_full", "restarts")}
     subprocess.run([exe, str(pcm), str(f["rows"]), str(fps), "0.25", "1", f"--frame-features={f['frames']}",
                     "--frame-features-exact=1", f"--snare-dump={f['snare']}", f"--snare-full-dump={f['snare_full']}",
-                    *extra], check=True)
+                    f"--snare-restarts={f['restarts']}", *extra], check=True)
     return f
 
 
@@ -61,15 +61,22 @@ def read_dump(path: Path) -> np.ndarray:
     return np.atleast_1d(a) if a.size else np.zeros(0, dtype=a.dtype)
 
 
-def compare(frames: np.ndarray, chip: np.ndarray, weights: dict, variant: R.Variant) -> dict:
+def read_restarts(path) -> list[int]:
+    """The new-track signals' frames (--snare-restarts); none when the run didn't write the file."""
+    if path is None or not Path(path).exists():
+        return []
+    return [int(x) for x in Path(path).read_text().split()[1:]]
+
+
+def compare(frames: np.ndarray, chip: np.ndarray, weights: dict, variant: R.Variant, restarts=()) -> dict:
     """The reference on the frame dump (candidates from upulse) against the chip's dump. Returns counts and the
     failures: candidates (integers) identical; scored flags identical; p, logit, every computed feature and z within
     tolerance (a z of a constant feature, scale below DEGENERATE, is counted, not failed); each decision's frame (dframe)
     the reference's (its decision row's clock); events identical except at most MAX_TIES with the reference's p within P_TOL of tau."""
-    ref = R.run(frames, weights, variant, pulse="upulse")
+    ref = R.run(frames, weights, variant, pulse="upulse", restarts=restarts)
     sframe = frames["sframe"].astype(np.int64)
     fails: list[str] = []
-    out = {"candidates": len(ref), "chip": len(chip), "events_ref": sum(o["event"] for o in ref),
+    out = {"candidates": len(ref), "chip": len(chip), "restarts": len(list(restarts)), "events_ref": sum(o["event"] for o in ref),
            "events_chip": int(chip["event"].sum()) if len(chip) else 0, "ties": 0, "degenerate_z": 0,
            "max_dp": 0.0, "max_dlogit": 0.0}
     if len(ref) != len(chip):
@@ -123,7 +130,7 @@ def check_run(files: dict[str, Path]) -> dict:
     res = {}
     for tag, key in (("nrf", "snare"), ("s3", "snare_full")):
         w, v = weights_and_variant(src[tag])
-        res[tag] = compare(frames, read_dump(files[key]), w, v)
+        res[tag] = compare(frames, read_dump(files[key]), w, v, read_restarts(files.get("restarts")))
     return res
 
 

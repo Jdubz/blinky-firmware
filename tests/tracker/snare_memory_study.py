@@ -277,15 +277,16 @@ def role(events_t: np.ndarray, wraps: list[CS.Wrap], snares: np.ndarray, lag: fl
 # --- the held-out snare evidence --------------------------------------------------------------------------------------
 
 
-def heldout_scores(frames: np.ndarray, fold: tuple[dict, object]) -> list[tuple[int, int, float]]:
+def heldout_scores(frames: np.ndarray, fold: tuple[dict, object], restarts=()) -> list[tuple[int, int, float]]:
     """(candidate frame, decision frame, p) of every scored candidate the chip's snare score gives with one fold's
     weights: the reference (snare_stage_d_ref.SnareRef) on the run's exact frame dump, candidates from upulse (the chip's
     shadow picker at any bias). The decision frame is the clock at the decision row (an overrun moves it by more than
-    DECISION_FRAMES). fold: (weights fitted without this track, the nRF52840's variant)."""
+    DECISION_FRAMES). fold: (weights fitted without this track, the nRF52840's variant). restarts: the chip's new-track
+    signals (the harness's --snare-restarts): the normaliser restarts after each, as on the chip."""
     import snare_stage_d_ref as DR
     weights, variant = fold
     sframe = frames["sframe"].astype(np.int64)
-    out = DR.run(frames, weights, variant, pulse="upulse")
+    out = DR.run(frames, weights, variant, pulse="upulse", restarts=restarts)
     return [(int(sframe[o["n"]]), int(sframe[o["decided"]]), float(o["p"])) for o in out if o["scored"]]
 
 
@@ -294,10 +295,10 @@ def events_at(scores: list[tuple[int, int, float]], tau: float) -> list[tuple[in
     return [(n, d) for n, d, p in scores if p >= tau]
 
 
-def heldout_events(frames: np.ndarray, fold: tuple[dict, object]) -> list[tuple[int, int]]:
+def heldout_events(frames: np.ndarray, fold: tuple[dict, object], restarts=()) -> list[tuple[int, int]]:
     """(candidate frame, decision frame) of the events the chip's snare score gives with one fold's weights, at the
     fold's own tau (chosen by hit F inside the fold)."""
-    return events_at(heldout_scores(frames, fold), float(fold[0]["tau"]))
+    return events_at(heldout_scores(frames, fold, restarts), float(fold[0]["tau"]))
 
 
 def heldout_folds(rows_d: list[dict], variant) -> dict[str, dict]:
@@ -394,13 +395,13 @@ def run_review(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict
     d.mkdir(parents=True, exist_ok=True)
     pcm = d / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
-    sn, snf = d / "snare.csv", d / "snare_full.csv"
+    sn, snf, rs = d / "snare.csv", d / "snare_full.csv", d / "restarts.csv"
     # the frame dump X.harness always writes, printed exactly (%.9g): the held-out snare score reads it
     files = X.harness(exe, pcm, d, ["--onset-pattern-bias=0.3", f"--snare-dump={sn}", f"--snare-full-dump={snf}",
-                                    "--frame-features-exact=1"], fps=fps)
+                                    "--frame-features-exact=1", f"--snare-restarts={rs}"], fps=fps)
     pcm.unlink(missing_ok=True)
     return {"stem": stem, "dir": str(d), "files": {k: str(v) for k, v in files.items()}, "sn": str(sn),
-            "snf": str(snf)}
+            "snf": str(snf), "restarts": str(rs)}
 
 
 class Review:
@@ -428,12 +429,13 @@ class Review:
         self.human = [int(round((s + self.kchk.lag_s) * FPS)) for s in self.labels.snares]
         self.high = [int(f) for f in X.frame_numbers(self.run)[X.fw_event_rows(self.run, X.O_HIGHS)]]
         self.frames = self.run.frames      # the exact frame dump (the held-out score reads it)
+        self.restarts = SX.read_restarts(rv.get("restarts"))   # the chip's new-track signals
 
     def __str__(self) -> str:   # confidence_study.names_track names the track by it
         return self.stem
 
     def scores(self, fold: tuple[dict, object]) -> list[tuple[int, int, float]]:
-        return heldout_scores(self.frames, fold)
+        return heldout_scores(self.frames, fold, self.restarts)
 
     def chip(self, which: str) -> list[tuple[int, int]]:
         return chip_events(SX.read_dump(Path(self.rv["sn" if which == "nrf" else "snf"])))
@@ -478,7 +480,8 @@ def study_track(rv: Review, fold: tuple[dict, object] | None = None, tau: float 
             chip_ev["nrf_tau"] = events_at(sc, tau)
             out["tau"] = {"t3s": tau, "fold_f": float(fold[0]["tau"])}
         # the same reference with the committed weights must give the chip's own events (the dump is the chip's)
-        chip_ref = heldout_events(rv.frames, SX.weights_and_variant(SX.header_sources()["nrf"]))
+        chip_ref = heldout_events(rv.frames, SX.weights_and_variant(SX.header_sources()["nrf"]), rv.restarts)
+        out["snare_restarts"] = len(rv.restarts)   # new-track signals in the run (S3 30 s silence resets)
         out["heldout_check"] = {"reference_events": len(chip_ref), "chip_events": len(chip_ev["nrf"]),
                                 "differ": len(set(chip_ref) ^ set(chip_ev["nrf"]))}
     for tag, ev in chip_ev.items():
