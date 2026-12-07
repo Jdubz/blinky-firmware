@@ -11,10 +11,12 @@
 // learned, not scored, not choosable, its counts kept.
 //
 // Phase: each candidate's pointer is the bin of its bar where the next S3 cycle starts. Every cycle S3 sees while
-// active advances it by the time from that cycle's start to the next one's, in S3's bins, rounded: S3's bins for
-// contiguous cycles, more or fewer across a phase correction or an off-lock cycle. The bar is anchored at a held wrap
-// and then follows time, so a cycle that starts off the beat writes its hits where they fell in time (plan 4.24, as
-// built: the A11 L2 test found wrap-counted slots polluted by the tracker's phase corrections). No downbeat is needed.
+// active advances it by the bins from that cycle's start to the next one's on the bar clock (BarClock below): S3's
+// bins for contiguous cycles, more or fewer across a phase correction or an off-lock cycle. The bar is anchored at a
+// held wrap and then follows time, so a cycle that starts off the beat writes its hits where they fell in time (plan
+// 4.24, as built: the A11 L2 test found wrap-counted slots polluted by the tracker's phase corrections). No downbeat
+// is needed. Since 2026-12-08 each kick is placed at its own bar bin on that clock, over the segment from one start's
+// bin to the next (not relative to its cycle's own jittered start, in S3's window).
 //
 // Each cycle S3 learns: (1) score, causally: S3's 1x and every awake candidate's prediction of the cycle (from the
 // counts before it: circular local maxima, >= left and > right, with p >= 0.4, among bins learned at least once) is
@@ -35,6 +37,161 @@
 #include <stdint.h>
 #include <string.h>
 
+// The candidates' bar clock (plan 4.24, revised 2026-12-08; tests/tracker/cycle_choice_ref.BarClock), owned by
+// RhythmSignals. Exact in integers: times are Q8 frames (1/256ths), elapsed from the anchor, the start of the cycle
+// where S3's bins were last set (formation, a remap, any change of S3's cycle).
+//
+// The fit: the starts after the anchor lie on a line in their cycle index u, e(u) = alpha + (C + delta) u, C = S3's
+// stored cycle (Q8). Least squares with a free intercept and a prior on the slope (delta = 0 with weight W0 cycles^2:
+// the stored cycle, worth about 12 starts; a Kalman filter on phase and period with no process noise, Cemgil et al.
+// 2000, solved in closed form), over sums of u, u^2, r and u r with r = e - u C. A new start takes the nearest u on
+// the current line and joins the fit only if it lies within GATE half-bins of it (a phase correction or an off-lock
+// cycle's odd start doesn't tilt the line), 1 <= u <= MAX_U (the first MAX_U cycles; then the fit holds, the sums stay
+// in range) and |r| <= RMAX. delta and alpha are kept in Q16 (frames / 65536), each rounded half up; delta is clamped
+// to +-1/8 of C. Before, the stored cycle alone turned time into bins, so a steady 0.2% gap between it and the start
+// spacing put the 47th start a bin behind.
+//
+// Positions: x(e) = (256 e - alpha) nb / (256 C + delta), rounded half up, in S3's bins. A cycle's segment runs from its
+// start's bin to the next start's; its lower edge in time (the smallest e whose x reaches its first bin) is kept, so
+// consecutive segments tile time and every kick belongs to exactly one, at its own bin (clamped into the segment).
+// Before, each hit was binned relative to its own cycle's start and collected in S3's window: a start jittered past
+// half a bin lost one kick and doubled the next (F 0.875 on +-1.3 frames).
+//
+// No state outside RhythmSignals reads it; nb and C are S3's (constant between anchors) and are passed in.
+struct BarClock {
+    static constexpr int64_t W0 = 128;          // the prior's weight on S3's stored cycle (cycles^2)
+    static constexpr int64_t GATE = 3;          // half-bins: a start over 1.5 bins off the fitted line is not fitted
+    static constexpr int32_t MAX_U = 1024;      // the starts of the first MAX_U cycles after the anchor are fitted
+    static constexpr int64_t RMAX = 1 << 20;    // Q8: a start this far off the stored grid is not fitted (int32 sums)
+
+    // One cycle's segment: its bins [lo, hi) and its time [elo, ehi) (Q8), from the anchor; the fit it was cut with.
+    struct Seg {
+        int32_t lo = 0, hi = 0, elo = 0, ehi = 0;
+        int64_t aq = 0, per = 1;
+        int nb = 0;
+    };
+
+    void reset() { *this = BarClock(); }
+    bool valid() const { return n_ > 0; }
+
+    // floor(a / b) and the roundings, b > 0
+    static int64_t floorDiv(int64_t a, int64_t b) {
+        const int64_t q = a / b;
+        return (a % b != 0 && a < 0) ? q - 1 : q;
+    }
+    static int64_t rdiv(int64_t num, int64_t den) { return floorDiv(2 * num + den, 2 * den); }   // half up
+    static int64_t cdiv(int64_t num, int64_t den) { return -floorDiv(-num, den); }                // up
+
+    // Q8 frames from the anchor to (frame, b8): b8 = lroundf(back x 256), the frames since the start.
+    int64_t elapsed(uint32_t frame, int32_t b8) const {
+        return (int64_t)(int32_t)(frame - aF_) * 256 + aB8_ - b8;
+    }
+
+    // The fit: alpha and the period, Q16.
+    void fit(int32_t cq, int64_t& aq, int64_t& per) const {
+        const int64_t n = n_;
+        const int64_t d = n * ((int64_t)suu_ + W0) - (int64_t)su_ * su_;
+        int64_t dq = rdiv(256 * (n * sur() - (int64_t)su_ * sr_), d);
+        const int64_t lim = (int64_t)cq * 32;
+        if (dq > lim) dq = lim;
+        if (dq < -lim) dq = -lim;
+        aq = rdiv(256 * (int64_t)sr_ - dq * su_, n);
+        per = (int64_t)cq * 256 + dq;
+    }
+    static int64_t pos(int64_t e, int nb, int64_t aq, int64_t per) { return rdiv((256 * e - aq) * nb, per); }
+    // The smallest e (Q8) whose position reaches bin p.
+    static int64_t edgeOf(int64_t p, int nb, int64_t aq, int64_t per) {
+        return cdiv((2 * p - 1) * per + 2 * (int64_t)nb * aq, 512 * (int64_t)nb);
+    }
+
+    // Re-anchor at the start (frame, b8). fresh (the candidates re-formed): the segment's edge starts half a bin before
+    // it; else it carries over (moved to the new anchor), so no kick is lost or counted twice.
+    void anchor(uint32_t frame, int32_t b8, int32_t cq, int nb, bool fresh) {
+        const bool carry = valid() && !fresh;
+        if (carry) edge_ = (int32_t)(edge_ - elapsed(frame, b8));
+        aF_ = frame;
+        aB8_ = (int16_t)b8;
+        n_ = 1;
+        su_ = suu_ = sr_ = 0;
+        setSur(0);
+        pos_ = 0;
+        if (!carry) {
+            int64_t aq, per;
+            fit(cq, aq, per);
+            edge_ = (int32_t)edgeOf(0, nb, aq, per);
+        }
+    }
+
+    // The next start (frame, b8): it joins the fit if it qualifies, then its bin. Returns the pointer step (bins, any
+    // sign) and this cycle's segment.
+    int step(uint32_t frame, int32_t b8, int32_t cq, int nb, Seg& s) {
+        const int64_t e = elapsed(frame, b8);
+        include(e, cq, nb);
+        fit(cq, s.aq, s.per);
+        s.nb = nb;
+        const int32_t p1 = (int32_t)pos(e, nb, s.aq, s.per);
+        int64_t ehi = edgeOf(p1, nb, s.aq, s.per);
+        if (ehi < edge_) ehi = edge_;
+        s.lo = pos_;
+        s.hi = p1;
+        s.elo = edge_;
+        s.ehi = (int32_t)ehi;
+        const int st = (int)(p1 - pos_);
+        pos_ = p1;
+        edge_ = (int32_t)ehi;
+        return st;
+    }
+
+    // An event at frame f in the segment: its bin there (0 .. hi - lo - 1), or -1 outside its edges.
+    int place(uint32_t f, const Seg& s) const {
+        const int64_t e = elapsed(f, 0);
+        if (e < s.elo || e >= s.ehi || s.hi <= s.lo) return -1;
+        int64_t x = pos(e, s.nb, s.aq, s.per);
+        if (x < s.lo) x = s.lo;
+        if (x > s.hi - 1) x = s.hi - 1;
+        return (int)(x - s.lo);
+    }
+
+    // reads (the driver's state line)
+    uint32_t anchorFrame() const { return aF_; }
+    int32_t anchorB8() const { return aB8_; }
+    int32_t position() const { return pos_; }
+    int32_t edge() const { return edge_; }
+    int fitted() const { return n_; }
+
+private:
+    void include(int64_t e, int32_t cq, int nb) {
+        int64_t aq, per;
+        fit(cq, aq, per);
+        const int64_t u = rdiv(256 * e - aq, per);
+        const int64_t res = 256 * e - aq - u * per;
+        if (u < 1 || u > MAX_U || 2 * (res < 0 ? -res : res) * nb > GATE * per) return;
+        const int64_t r = e - u * cq;
+        if (r > RMAX || r < -RMAX) return;
+        n_++;
+        su_ += (int32_t)u;
+        suu_ += (int32_t)(u * u);
+        sr_ += (int32_t)r;
+        setSur(sur() + u * r);
+    }
+
+    // sum u r as two 32-bit halves (no 8-byte member, so RhythmSignals keeps 4-byte alignment: R6, 2026-12-08)
+    int64_t sur() const { return (int64_t)(((uint64_t)(uint32_t)surHi_ << 32) | surLo_); }
+    void setSur(int64_t v) {
+        surLo_ = (uint32_t)((uint64_t)v & 0xffffffffu);
+        surHi_ = (int32_t)(uint32_t)((uint64_t)v >> 32);
+    }
+
+    // u <= 1024 and |r| <= 2^20 over at most 1025 starts: su < 2^20, suu < 2^29, sr < 2^31 (int32); sur < 2^40.
+    uint32_t surLo_ = 0;
+    int32_t surHi_ = 0;
+    uint32_t aF_ = 0;
+    int32_t pos_ = 0, edge_ = 0;
+    int32_t su_ = 0, suu_ = 0, sr_ = 0;
+    int16_t aB8_ = 0;
+    uint16_t n_ = 0;   // the starts fitted, the anchor's included; 0: never anchored
+};
+
 class CycleChoice {
     friend struct RhythmSignalsTest;
 
@@ -42,6 +199,7 @@ public:
     static constexpr int NC = 3;                       // candidates
     static constexpr int POOL = 216;                   // bins: x4 + x2 + x3 of a 24-bin cycle (dnb's two beats)
     static constexpr int MAX_SEG = 88;                 // S3's bin cap (RhythmSignals::MAX_BINS): one cycle's bins
+    static constexpr int SEG_MAX = 132;                // a segment over 1.5 S3 cycles is not learned or scored
     static constexpr uint32_t CEIL_Q8 = 200 * 256;     // S3's count ceiling
     static constexpr float FPS = 62.5f;
     static constexpr float TAU_S = 16.0f;              // the F sums' time constant (one 8-bar phrase at 120 BPM)
@@ -111,21 +269,34 @@ public:
     // cycle's length in frames; novel = S3's novelty event fired on this cycle; toNext = the bins from its start to the
     // next cycle's start; keep = the kick gate's verdict per raw hit (plan 4.25; nullptr: every hit kept): score,
     // choose, learn, advance. Scoring and learning read the kept hits; a dropped hit still takes part in the snap.
+    // seg (L bins from the pointer, segKeep its verdicts): the candidates' segment on the bar clock, each kick at its
+    // own bin (RhythmSignals; nullptr: S3's hits, the rule before 2026-12-08). The 1x is scored on S3's hits.
     void cycle(const bool* hits, int nb, const uint16_t* a1, const uint16_t* b1, float periodF, bool novel,
-               int toNext, const bool* keep = nullptr) {
+               int toNext, const bool* keep = nullptr, const bool* seg = nullptr, int L = 0,
+               const bool* segKeep = nullptr) {
         if (!formed_ || nb <= 0 || nb > MAX_SEG) return;
+        if (!seg) {
+            seg = hits;
+            L = nb;
+            segKeep = keep;
+        }
         dormancy(nb);
         // (1) score every predictor's prediction of this cycle, from the counts before it, against its kept hits
+        // (its own scope: the loop task's stack holds these or learn()'s, not both)
         const float T = periodF / FPS;
-        const float lam = expf(-T / TAU_S);
-        bool pred[MAX_SEG], kept[MAX_SEG];
-        for (int i = 0; i < nb; i++) kept[i] = hits[i] && (!keep || keep[i]);
-        predict1x(a1, b1, nb, pred);
-        accumulate(0, pred, kept, nb, lam);
-        for (int c = 0; c < NC; c++) {
-            if (!cand_[c].on || !awake(c, nb)) continue;
-            predictSegment(c, cand_[c].ptr, nb, pred);
-            accumulate(c + 1, pred, kept, nb, lam);
+        {
+            const float lam = expf(-T / TAU_S);
+            bool pred[SEG_MAX], kept[SEG_MAX];
+            for (int i = 0; i < nb; i++) kept[i] = hits[i] && (!keep || keep[i]);
+            predict1x(a1, b1, nb, pred);
+            accumulate(0, pred, kept, nb, lam);
+            if (L >= 1 && L <= SEG_MAX)
+                for (int i = 0; i < L; i++) kept[i] = seg[i] && (!segKeep || segKeep[i]);
+            for (int c = 0; c < NC; c++) {
+                if (!cand_[c].on || !awake(c, nb) || !fits(c, L)) continue;
+                predictSegment(c, cand_[c].ptr, L, pred);
+                accumulate(c + 1, pred, kept, L, lam);
+            }
         }
         haveScore_ = true;
         // (2) the choice
@@ -134,9 +305,11 @@ public:
         if (novel) novelty();
         // (4) learn, (5) advance
         for (int c = 0; c < NC; c++)
-            if (cand_[c].on && awake(c, nb)) learn(c, hits, nb, keep);
+            if (cand_[c].on && awake(c, nb) && fits(c, L)) learn(c, seg, L, segKeep);
         advance(toNext);
     }
+    // A segment candidate c learns and is scored on: 1 to SEG_MAX bins, no longer than its bar.
+    bool fits(int c, int L) const { return L >= 1 && L <= SEG_MAX && L <= cand_[c].n; }
 
     // --- reads (reported fields, the harness's dump, the driver) ---
     int chosen() const { return chosen_; }   // 0 = 1x, else candidate slot + 1
@@ -286,7 +459,7 @@ private:
         const int n = cand_[c].n, ptr = cand_[c].ptr;
         uint16_t* a = alpha_ + cand_[c].off;
         uint16_t* b = beta_ + cand_[c].off;
-        bool lb[MAX_SEG], kb[MAX_SEG];
+        bool lb[SEG_MAX], kb[SEG_MAX];
         for (int i = 0; i < nb; i++) { lb[i] = hits[i]; kb[i] = hits[i] && (!keep || keep[i]); }
         for (int i = 0; i < nb; i++) {
             if (!hits[i]) continue;
