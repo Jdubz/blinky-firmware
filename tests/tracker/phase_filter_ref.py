@@ -26,7 +26,8 @@ The filter holds a Gaussian posterior over the phase, mean phi (a fraction of th
 and at the tracker's events, as read from the phase trace:
 
   D (decision)  the period in force becomes the decision's. On a period jump (today's phase snaps) or the first
-                decision, the filter restarts at today's target phase with V = V0.
+                decision, the filter restarts at today's target phase with V = V0, and holds no template until the next
+                pattern (the one the tracker holds is the old period's).
   A (analysis)  the template becomes the new pattern's peaks (local maxima >= PEAK_MIN, at most MAX_SLOTS, the highest),
                 lam_i = the peak's height. The pattern is rotated to the accent the fold found, so its bin 0 moves in time
                 with every analysis: the filter re-anchors (phi -= the move, as a fraction of P), so its prediction in
@@ -182,6 +183,7 @@ class PhaseFilter:
     euler: bool = False               # mutant: Cannon's Euler step between events
     cap: bool = True                  # mutant switch: False lets V grow past P^2 / 12
     copies: tuple = COPIES            # mutant: (0,) holds each slot on one cycle only
+    drop_on_jump: bool = True         # mutant switch: False keeps the old period's template after a restart
     on: bool = False                  # running: after the first decision
     phi: float = 0.0                  # fraction of the period in force, [0, 1)
     V: float = 0.0                    # frames^2
@@ -249,6 +251,12 @@ class PhaseFilter:
             self.anchor = frame - self.phi * period   # today's phase 0 at this decision: the coming analysis's bin 0
             self.fresh = True                         # the old template is another period's: nothing to align to
             self.recent = []
+            if self.drop_on_jump:
+                # The pattern the tracker holds until its next analysis is the old period's: its slots, as fractions of
+                # the new period, would crowd it (a bar's 16 peaks in one beat overlap past a probability; the first L5
+                # run raised on dubstep and techno-machine). No template until the next pattern; the reports still carry
+                # the tracker's pattern, which is what it predicts with.
+                self.u, self.lam = np.zeros(0), np.zeros(0)
         self.V = min(self.V, self.vmax())
 
     def analysis(self, frame: int, bin0: float, pattern) -> None:

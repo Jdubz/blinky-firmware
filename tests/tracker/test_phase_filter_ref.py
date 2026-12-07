@@ -12,7 +12,8 @@ harness. Expectations are derived here; each must-fail mutant runs the real refe
   a 10 s gap      V grows; events back 4 frames off the old grid: within 1 frame by the 2nd cycle
   re-anchoring    the same pattern rotated: no predicted slot time moves by more than 0.15 frame
   A7's fold       the fold's peak moving inside the template (emulated): the stability rule still holds
-  cycles          a forward crossing reports once, a backward one skips the next, a restart sets phi and V
+  cycles          a forward crossing reports once, a backward one skips the next, a restart sets phi and V and drops
+                  the old period's template
   the template    peaks >= 0.5 on the circle, the 16 highest
   causality       changing events after frame f changes nothing at or before f
   the trace       every line kind parses back
@@ -396,8 +397,27 @@ def test_a_jump_restarts_at_the_target():
     drive(pf, grid_events(10), 10 * int(P))
     pf.decision(400, 0.37, 2 * P, True)
     assert pf.phi == pytest.approx(0.37) and pf.V == R.V0 and pf.period == 2 * P and pf.fresh and pf.recent == []
+    assert len(pf.u) == 0 and len(pf.pattern) == NB
     pf.decision(406, 0.9, 2 * P * 1.01, False)
     assert pf.phi == pytest.approx(0.37) and pf.period == pytest.approx(2 * P * 1.01)
+
+
+@pytest.mark.parametrize("drop", [True, False])
+def test_a_jump_drops_the_old_periods_template(drop):
+    """A bar-long pattern (176 bins, 16 peaks) at a bar period, then a jump to a beat: until the next pattern the filter
+    holds no template (the old one's 16 slots in one beat would overlap past a probability). The mutant keeps it."""
+    bar = np.zeros(176)
+    bar[::11] = np.linspace(1.0, 0.6, 16)
+    pf = started(pattern=bar, period=176.0, drop_on_jump=drop)
+    drive(pf, grid_events(3, period=176.0), 3 * 176)
+    pf.decision(3 * 176 + 1, 0.0, 11.0, True)
+    assert len(pf.pattern) == 176                      # the reports keep the tracker's pattern
+    if drop:
+        assert len(pf.u) == 0
+        drive(pf, [], 30, start=3 * 176 + 2)
+    else:
+        with pytest.raises(ValueError):
+            drive(pf, [], 30, start=3 * 176 + 2)
 
 
 def test_template_slots():
