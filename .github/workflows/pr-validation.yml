@@ -546,6 +546,13 @@ jobs:
     - name: Kick gate reference, L1 and mutants (plan 4.25)
       run: python -m pytest -q -rs tests/tracker/test_kick_gate.py
 
+    # How a verdict is read (plan section 6, 2026-12-07): the shared verdict helper (bootstrap interval, sign-flip p,
+    # leave-one-out, per-track noise) and every compared pair on shared windows. Known answers and mutants.
+    - name: Measurement layer, verdicts and shared windows, L0 and mutants (plan section 6)
+      run: python -m pytest -q -rs tests/tracker/test_verdict.py tests/tracker/test_shared_windows.py
+    - name: Measurement layer, the trivial baselines, L0 and mutants (plan section 6)
+      run: python -m pytest -q -rs tests/tracker/test_baseline.py
+
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
     - name: ACF equivalence gate tests
