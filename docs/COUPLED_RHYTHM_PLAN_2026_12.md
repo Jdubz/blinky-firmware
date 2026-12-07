@@ -809,7 +809,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 3. **Window:** W = 256 frames (4.096 s), Seppänen's 512 samples at 125 Hz. Causal: τ at frame f reads frames f − 255 … f. Absent until the window is full.
 4. **ACF:** the exact mean-subtracted lag sums of `SlidingAcf` (int64, as `centered()`), lags 0–21. Normalized unbiased, as the tempo refinement: r(L) = (C[L]/(n − L)) / (C[0]/n), in float32. Absent when C[0] < 1e-10 (silence or a constant).
 5. **τ:**
-   - the **shortest** lag L in 4–20 frames (a 16th at 187 BPM to an 8th at 94 BPM) where r has a local maximum (r(L) > r(L − 1), r(L) ≥ r(L + 1)) at or above the floor: the fastest regular pulse (Klapuri);
+   - the **shortest** lag L in 4–20 frames (a 16th at 187 BPM to an 8th at 94 BPM) where r has a local maximum (r(L) > r(L − 1), r(L) ≥ r(L + 1)) at or above the floor: the fastest regular pulse (Klapuri); *(changed 2026-12-07: and with harmonic support at 2τ and 4τ, "Review fix" below)*;
    - refined by the parabola through r(L − 1), r(L), r(L + 1) (offset clamped to ±0.5, as the tempo ACF's);
    - then refined again at the largest multiple m ≥ 2 with m·τ ≤ 20 that has its own local maximum within one lag of m·τ: that peak's parabola, divided by m. Integer lags sample a fractional period's peak coarsely, and the error divides by m. Derived on synthetic trains: −1.9% → −0.5% for 16ths at 174 BPM, −1.5% → +0.8% at 128 BPM.
    - **Why the shortest, not the largest, peak (found while designing):** on 16ths at 174 BPM (5.39 frames) the largest peak is at 3 sixteenths, 16.09 frames, because that multiple is nearly an integer lag and its peak is sharpest. Its vote lands at 1.5 beats, and H2 would then keep a ×1.5 period and drop the beat.
@@ -921,6 +921,22 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - **R3:** τ is identical with the pattern bias at 0.3 and at 0 on A1 with graded ghost hats; the mutant (a tatum read from the picks) differs.
 - **Generator tests:** A13h is deterministic by seed, and its hat and kick truths match the audio within 2 ms.
 
+#### Review fix (2026-12-07): harmonic support for τ
+
+A review found that the τ rule as built (the shortest local peak ≥ 0.40) is none of the cited methods: Klapuri uses harmonic support, Seppänen picks jointly with priors, Gouyon uses two-way mismatch. Fixed in `tatum_ref.py`, tests first:
+- **The rule:** a candidate lag is accepted only if r reaches **H_FLOOR = 0.40** within one lag of 2τ and of 4τ (rounded): the fastest pulse whose multiples are regular too (Klapuri: the tatum is the pulse every other period is a multiple of). It is then refined as before.
+  - H_FLOOR is set as R_FLOOR was, on synthetic room noise only (A9, seeds 0–4, device level). Its largest r over lags 8–81 in every full window was 0.30–0.35 (0.35 on seed 0); the floor is the next multiple of 0.05.
+  - The synthetic tatums hold 0.44 or more at 2τ and 4τ: 16ths with 20% dropped give 0.44 and 0.47; accented 16ths 0.45 at 2τ.
+- **The table** now reaches lag 81 (4τ at τ = 20, plus the parabola's neighbour).
+- **A flam is not a tatum** (new L1 case): two hits 5 frames apart on every beat put a peak at lag 5 (r about 0.6), but r at 10 and 20 is about 0.
+  - As built, τ read 5 on 94% of frames, and its vote (20) is outside the beat's family, so H2 would drop the right beat.
+  - With harmonic support τ is absent there. The mutant (no harmonic support) fails the case.
+  - The no-floor mutant now removes both floors.
+- **L2 changed:** A5's τ is present on 99.3% of frames instead of all of them. The absent frames are the windows holding a fill (every 8th bar breaks the hats' regularity at 2τ). The test now asserts that every absent frame's window holds a fill. A6, A8, A13h and every other L2 case are unchanged: A13h's H2 still lifts T3 against the truth from 0.355 to 0.420, and the C++ filter's keep still equals the reference's.
+- **Cost, if ported:** the table's 82 int64 lag sums make about **1.7 KB** (from 1.22 KB) and about 18 µs a frame on the nRF52840's M4. That is still for the ESP32-S3 only (R6, as before).
+
+The L5 is re-run after the measurement-layer PRs (§6), with the review's measurements added: H2 together with the bar-length cycle choice (the kick memory's forms), T3 on the windows whose T1 flipped, and whether trap's 3-3-2 makes ×1.5 a genuine local period that H2 forbids. The numbers go in §9.
+
 #### Result (2026-12-06, §9): the bar is missed
 
 The L5 study (`tatum_study.py`, tracker-study mode `tatum`) ran after its test gate and beside a same-hour staging control, which its hook-off columns equal exactly. **H1, H2 and both each miss the bar at h = 1, 2 and 4.** The best, H2 at h = 1, gives mean T3 +0.007 (+0.010 on the period-loss tracks), with trap −0.053, and the chip's snare memory down by more than 0.02 on dnb-liquid, reggaeton and techno-machine. The tatum lifts T1 (amapiano 0.49 → 0.87 under H2), and `tatumOk` and `agree_t` earn T1 votes, but T3 barely moves. No port (step 4) and no phase 4 proposal; the owner's choices are in §9.
@@ -959,14 +975,14 @@ It was shown in simulations only, with no fit to data. It is unimodal, its templ
 #### Design (reference first: `tests/tracker/phase_filter_ref.py`)
 
 1. **State:** the phase φ as a fraction of the period in force (as `plpPhase_`), and its variance V in frames² (the timing uncertainty is physical, so it doesn't rescale with the period). The tempo is the tracker's: the period in force, from the last decision. PATIPPET's 5-number form is not used.
-2. **The template:** the tracker's current pattern's peaks (local maxima ≥ 0.5 on the circle, as T3 reads them; at most 16, the highest), each with its copies one cycle either side (the template repeats every cycle; Cannon tiles it explicitly). Slot i at uᵢ = bin / bins of the cycle, with **λᵢ = the peak's height** (the pattern is min-max normalized: the accent is 1) and one timing variance **v = 10⁻⁴ s² + 1/12 frame² = 0.473 frame²** (Cannon's 10 ms peak plus the frame grid's own spread: derived, not tuned).
+2. **The template:** the tracker's current pattern's peaks (local maxima ≥ 0.5 on the circle, as T3 reads them; at most 16, the highest), each with its copies one cycle either side (the template repeats every cycle; Cannon tiles it explicitly). Slot i at uᵢ = bin / bins of the cycle, with **λᵢ = the peak's height** (the pattern is min-max normalized: the accent is 1) and one timing variance **v = 10⁻⁴ s² + 1/12 frame² = 0.473 frame²** (Cannon's 10 ms peak plus the frame grid's own spread: derived, not tuned). *(Changed 2026-12-07, "Review fixes" below: λᵢ is S3's per-bin p on the same kick events, and each slot sits at its peak's sub-bin vertex, bin frames after bin 0.)*
 3. **Each spectral frame** (the exact discrete-time form of Cannon's equations):
    - prior: φ += 1/P, V += σ²;
    - the frame holds a kick event or it doesn't. Each slot copy contributes Λᵢ = λᵢ N(dᵢ; 0, V + v), the probability of an event from it this frame (dᵢ the slot's offset from φ, in frames), and its conditional posterior: mean shifted by V/(V + v)·dᵢ, variance V v/(V + v). **An event:** the mixture of the background (weight λ₀, the prior unchanged) and the slots (weights Λᵢ), moment-matched to one Gaussian: Cannon's μ̂ and V̂. **No event:** the prior times (1 − λ(φ)), moment-matched.
    - **Deviation:** Cannon's between-event Euler step is the first-order term of the no-event update. At one step per frame, about a peak's width, the exact update divides the shift by 1 − Λ, which the Euler step leaves out; Λ reaches about 0.5 at a slot. The update stays a probability (Λ < 1, asserted: λᵢ ≤ 1 and N ≤ 0.58 at v = 0.473).
    - **V is capped at P²/12:** a spread wider than uniform over the cycle means no phase is known (no lock). It is a bound of the circle, not a clamp of bad state.
-4. **The background λ₀ = one event per 2 s** (0.008 per frame): an event more than 4 standard deviations from every slot is the background's, not a slot's.
-5. **Decisions:** the period in force becomes the decision's (φ kept as a fraction). On a period jump (today's phase snaps) and at the first decision the filter **restarts at today's target**, V = V0 = 4 frames² (32 ms): the multiple and which beat of it is bin 0 are the tracker's decision, not the filter's. Until the next pattern it holds no template (the tracker's is the old period's; as built, below).
+4. **The background λ₀ = one event per 2 s** (0.008 per frame): an event more than 4 standard deviations from every slot is the background's, not a slot's. *(Changed 2026-12-07: λ₀ is estimated online from the events outside the slots, from this prior.)*
+5. **Decisions:** the period in force becomes the decision's (φ kept as a fraction; *changed 2026-12-07: φ becomes φP/P′, keeping the frames since bin 0*). On a period jump (today's phase snaps) and at the first decision the filter **restarts at today's target**, V = V0 = 4 frames² (32 ms): the multiple and which beat of it is bin 0 are the tracker's decision, not the filter's. Until the next pattern it holds no template (the tracker's is the old period's; as built, below).
 6. **Re-anchoring (found while designing).** Each analysis rotates the new pattern to the accent it found, so bin 0 moves in time; the filter re-anchors (φ −= the move) so the change of origin doesn't move its predictions. **The rotation alone isn't enough:** the fold is itself a timing estimate (every epoch in the buffer), and on A7 it grows a peak at the displaced kicks while the old one decays. Re-anchored by the rotation alone, that move inside the template reaches the predictions on top of the events, the step counted twice: on A7 the shadow then overshot by 2.4 frames (design run, σ² = Cannon's ÷ 16). So **each new template is laid over the recent kick events**: the shift within ±3 frames of the rotation's move (more than A7's 40 ms; under half the closest slot spacing the fold holds at 16ths above 150 BPM) under which the last 8 kick events, at the phases the filter gave them, are most likely (the template's own likelihood, background included; a 0.1-frame grid; ties to the rotation's move). Overshoot on A7 then 0.59 frame. **The template's shape comes from the fold, its placement from the events.** A slot check's blend keeps bin 0 (move 0), aligned the same way. After a restart, the next pattern is taken as rotated (nothing to align it to).
 7. **Cycles:** a forward crossing of φ past 1 (by the prior, an event or a re-anchor) reports a cycle (frame, back = φ × P, P), as `signalsCycle`; a backward crossing skips the next forward one, as `skipNextWrap_`. Each reported cycle predicts with the pattern the tracker holds then. So **the shadow's T3 differs from today's by the phase alone**: same patterns, same reading (peaks ≥ 0.5), same placement (`confidence_study.place`).
 8. **Observations:** RhythmSignals' un-biased kick events (§4.4), all of them.
@@ -1070,6 +1086,49 @@ It was shown in simulations only, with no fit to data. It is unimodal, its templ
   - **A9:** no kick events; median V 4.00 frame² against A1's 0.23.
   - **R3:** the phase trace and the shadow are identical with the pattern bias at 0.3 and at 0 (A1 with graded ghost hats); the picked onsets as the events differ (the mutant).
   - **T3 against the synthetic truth:** A1 1.000 / 1.000, A7 0.981 today, 0.990 shadow.
+
+#### Review fixes (2026-12-07): the alignment, the rates, the anchor
+
+A review against Cannon 2021 and `joncannon/PIPPET` (`run_PIPPET.m`, `PIPPET_params.m`, `expectation_func.m`) found four faults in the reference as built. Each is fixed in `phase_filter_ref.py`, with tests first and a must-fail mutant for each. The L5 is re-run after the measurement-layer PRs (§6); its numbers go in §9.
+
+1. **The alignment was a second phase estimator, not Cannon's model.**
+   - About 10 times a second it re-fitted every new template to the last 8 kick events within ±3 frames and moved φ by the whole fit, regardless of V. Its event phases (`recent`) were kept at arrival and moved only by re-anchors, so it counted the filter's own corrections twice.
+   - On kick events of precision 0.25 (techno-minimal-01's) the phase error's sd was 3.8 frames with it and 0.4 without (the review's experiment, reproduced here). That fits the L5's losses on techno-minimal-01 and dnb-liquid.
+   - **Fixed:** the template is laid over the events only when the accent moves to another peak (A7's case): the new template's accent slot (its slot nearest bin 0), re-anchored by the rotation's move, lands a frame or more from the old one's. Peaks are local maxima two bins or more apart. Every other pattern is re-anchored by the rotation's move alone. The event phases follow every posterior update, so they stay in the filter's current frame.
+2. **The re-anchor followed the trace's sub-bin accent, not the pattern** (found while fixing 1, on the harness).
+   - The fold's bins are whole frames of the newest epoch, rotated by whole bins. The A line's bin 0 adds the accent's sub-bin estimate, which moves by up to 0.3 frame between analyses with no move of the pattern. The whole-bin grid also slides against a fractional period by the period's fraction every epoch.
+   - Re-anchored at that bin 0, with each slot on a whole bin, every analysis moved φ by the estimate's noise: on A7 a sawtooth of about a frame.
+   - **Fixed:** the anchor is the pattern's own whole-bin origin, round(bin 0) (an exact integer: the snapshot's frame less the bins plus the whole-bin rotation). Each slot sits at the vertex of the parabola through its peak and its neighbours, j frames after bin 0 (the fold's bins are frames, so it is j / P of the cycle, not j / bins). A bin rotated past the end is placed on the nearer side of bin 0.
+3. **λᵢ and λ₀ didn't describe the event stream.**
+   - In Cannon's model λ(φ) is an event rate: λᵢ, the mass of slot i's Gaussian, is the expected number of events from it per pass, and λ₀ the rate of events from no slot. As built, λᵢ was the fold's min-max-normalised bass-flux height, a shape. λ₀ was fixed at 0.5 a second, while techno-minimal-01's kick stream runs at 6.8 a second against 2.1 true kicks.
+   - **Fixed:** λᵢ is S3's per-bin hit probability on the same kick events, the chip's section memory replayed with its cycles, lock and kick gate (`phase_filter_whatif.s3_timeline`). It is read at the slot's frame with S3's ±1-bin tolerance, re-read whenever S3 learns a cycle, and averaged over the positions when S3's cycle is 2 or 4 times the template's. It is S3's prior, 0.5, before S3 has a cycle of the template's family.
+   - λ₀ is estimated online from the events outside the slots (more than 3 frames from every slot copy: S3's one-bin read plus half a bin). It is events per frame there, from the old prior (one in 2 s, worth 2 s of exposure), forgotten with a 32 s half-life (S3's memory floor).
+4. **A period change without a jump moved the template by φ·ΔP.** φ was kept as a fraction, so bin 0 moved by φ (P − P′) in absolute time, and the next re-anchor was off by that much. **Fixed:** φ becomes φP/P′, keeping the frames since bin 0.
+
+**σ², re-chosen on synthetic A7 only** (seeds 0–3, the plan's rule; `phase_filter_whatif.sigma2_scan`). The worst residual from the 5th event after each transition, or the overshoot, over the four seeds, in frames: k = 0 1.27, 1 0.98, 2 0.86, 3 0.80, 4 0.78, **5 0.77**, 6 0.81, 7 1.10, 8 1.16, 9 0.96, 10–12 1.06–1.22. No k keeps the quarter-frame margin. The worst residuals are single events the detection placed about a frame off: today's phase is −1.00 frame off at the same event. **k = 5 stays** (the smallest worst residual), and L2's 1-frame bar holds. As first built, with every pattern aligned to the events, k = 5 gave 0.72.
+
+**Tests added, each with its must-fail mutant** (L1 `test_phase_filter_ref.py`, 57 cases; L2 `test_phase_filter_harness.py`, 25):
+- **Precision 0.25:** three random events per kick, the kicks jittered by half a frame, the template re-supplied every analysis and λ from S3 on the same events. The phase error's sd is 0.33–0.38 frame on seeds 0–3, within the events' own timing sd (0.58). Aligning every pattern (the mutant) gives 3.05, 4.86, 4.20 and 1.02.
+- **The rotation:** no predicted slot time moves by more than 0.05 frame. The plan's tolerance is restored from 0.15; the measured change is under 10⁻¹⁴.
+- **A7's fold, emulated:** worst 0.52 and overshoot 0.60 frame. Must fail: re-anchored by the rotation alone (2.46), the events kept at their arrival phases (2.29), every pattern aligned (1.62).
+- **The fold's grid and the accent's noise** (A lines emulated: whole-frame bins sliding against 128 BPM, an accent estimate ±0.3 frame): the residuals' sd 0.377 frame, against 0.358 with an exact estimate. Anchored at the trace's bin 0 with whole-bin slots (the mutant, as first built): 0.513.
+- **The rates:**
+  - S3's reading, with known answers;
+  - λ follows S3 and uses its prior before S3 has a state;
+  - a fold peak the kicks don't fill raises the phase error's sd by 11% with λ from S3, and by 32% with the fold's heights (the mutant; the bar is 15%);
+  - λ₀ reads 4.26 a second against 4.56 of random events (the bar is 10%; held at its prior, the mutant reads 0.50).
+  - On the harness, the S3 replay equals the snare memory study's replay of the chip's kick memory at every cycle both hold (A1 124 of 125, A12 35 of 64). On A1 after 16 s the kick slot's λ is at least 0.98 and λ₀ 0.04 a second; on A12 (bass notes as kick events) λ₀ is 2.28 a second.
+- **A period change without a jump:** the next residual is −0.124 against the settled −0.122. Keeping φ as a fraction (the mutant): +0.309.
+- **The size:** 44 B of state (λ₀'s two floats added; λ is read from S3's counts), 96 B with a cached template.
+
+**L2 on synthetic audio, as measured after the fixes** (before → after):
+- A1: `pfDiffMs` within 16 ms on 98.3% → 100% of frames; mean residual −0.09 → −0.11 frame (today's −0.18).
+- A7: worst 0.72 → 0.75 frame (today's 1.78).
+- A10: worst 0.73 → 0.71 (today's 0.88).
+- A5: kick events within a frame of a slot 0.535 → 0.510 (today's 0.337). A12: 0.400 → 0.456 (today's 0.410).
+- A9: median V 4.07 frame² (A1's 0.22).
+- A3: every residual within 1 frame from the 13th event back.
+- T3 against the truth: A1 1.000 / 1.000; A7 0.981 today, 0.990 shadow.
 
 #### Result (2026-12-06, §9): the bar is missed
 
