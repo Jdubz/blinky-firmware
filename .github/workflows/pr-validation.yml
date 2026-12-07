@@ -558,6 +558,8 @@ jobs:
       run: python -m pytest -q -rs tests/tracker/test_scorer_fixes.py
     - name: Measurement layer, the kick gate on the chip's dumps, L0 and mutants (review 2026-12-07)
       run: python -m pytest -q -rs tests/tracker/test_kick_gate_chip.py
+    - name: Measurement layer, the snare memory held out, L0 and mutants (review 2026-12-07)
+      run: python -m pytest -q -rs tests/tracker/test_snare_heldout.py
 
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
