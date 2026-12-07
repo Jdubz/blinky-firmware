@@ -180,7 +180,9 @@ def stability(er: np.ndarray, t0: float, t1: float, col: int = 1) -> tuple[float
 def sigma2_scan(exe: str, d: Path, seeds=range(4), ks=range(13)) -> dict:
     """Plan 4.17's rule for sigma^2, on synthetic A7 only: per k (sigma^2 = Cannon's / 2^k) and seed, the stability
     rule's (worst, overshoot) for the shadow on A7's harness run (one run per seed: the phase trace doesn't depend on
-    sigma^2). The chosen k is the largest (smoothest) whose worst and overshoot are within 0.75 frame on every seed."""
+    sigma^2). The plan's rule picks the largest (smoothest) k whose worst and overshoot are within 0.75 frame on every
+    seed; when no k meets it (the 2026-12-07 re-scan), the k with the smallest worst value over the seeds
+    (phase_filter_ref's SIGMA2 comment records the scan)."""
     import synth as S
     out = {}
     for seed in seeds:
