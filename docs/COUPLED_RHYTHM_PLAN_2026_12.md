@@ -1727,7 +1727,7 @@ Forbidden edges, collected: picked onsets into any estimator (R3); stored eviden
 ## 6. How correctness is measured (on all complete reviews)
 
 Truth is the human kicks and snares only.
-- **Grid:** `track_grid` on the human hits; tracks with a poor fit are reported but kept out of pooled numbers.
+- **Grid:** `track_grid` on the human hits. A track whose grid fits below 0.95 (its share of hits within 12 ms of the 16th grid; `confidence_study.POOL_MIN_FIT`) is reported, but kept out of the pooled numbers that read the grid: T1 and phase 1's pooled AUROC, low-quartile ratio and Spearman (`evaluate()`, since 2026-12-07), and pattern_loss's means. On the 15 reviews that is reggaeton-fuego-lento (0.899). T3, T3s and the L5 bars score against the human hits themselves and never read the grid, so their means and verdicts are over every complete review.
 - **Windows:** 4 s with a 1 s hop, after warm-up.
 
 | Target | Definition | Scores |
