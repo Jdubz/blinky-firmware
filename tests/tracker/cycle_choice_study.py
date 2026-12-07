@@ -354,6 +354,7 @@ def mean(v) -> float | None:
     return round(float(np.nanmean(a)), 3) if np.isfinite(a).any() else None
 
 
+@C.names_track()
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
@@ -397,6 +398,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     }
 
 
+@C.names_track("synthetic {}")
 def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
     """A synthetic scenario scored the same way against its truth (which cycle S3 holds, what is chosen)."""
     import synth as S

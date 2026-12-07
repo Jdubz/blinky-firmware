@@ -148,6 +148,7 @@ def snare_t3s(v: W.Variant, labels, kicks: np.ndarray, snares: np.ndarray, beat_
     return out
 
 
+@C.names_track()
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels

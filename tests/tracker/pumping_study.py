@@ -205,6 +205,7 @@ def fold_t3(run: X.Run, kicks: np.ndarray, starts: list[float], lag: float) -> f
     return PS.mean(t)
 
 
+@C.names_track()
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels

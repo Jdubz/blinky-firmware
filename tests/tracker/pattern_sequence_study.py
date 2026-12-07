@@ -168,6 +168,7 @@ def window_starts(end_label: float) -> list[float]:
     return out
 
 
+@C.names_track()
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     from blinky_scoring import adtof_refine as AR
     import ceiling_study as CS
@@ -214,6 +215,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     }
 
 
+@C.names_track("synthetic {}")
 def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
     """A synthetic scenario (synth.py) scored the same way against its truth: which cycle the tracker holds there,
     and each predictor's T3 (A11: the two-bar pattern the table is for)."""

@@ -369,6 +369,7 @@ def gap(chip: dict, stream_all: dict, prefix: str) -> float | None:
 # --- one track -------------------------------------------------------------------------------------------------------
 
 
+@C.names_track()
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
@@ -441,6 +442,7 @@ def choice_pass(rows: list[dict]) -> dict:
     return {t: [round(a, 4), round(b, 4)] for t, (a, b) in fits.items()}
 
 
+@C.names_track("synthetic {}")
 def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
     """A synthetic scenario scored the same way against its truth."""
     import synth as S
