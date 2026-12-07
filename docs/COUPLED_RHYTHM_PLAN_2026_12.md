@@ -1493,6 +1493,14 @@ Generator tests `test_synth.py` for A12h (deterministic, its hats' truth within 
 - **L5:** the tracker study `kick_evidence` reports the chip's path. Stream "chip" (the gated memory, which reproduces the chip's own dumps) is set against the same memory without the gate, on the windows both cover, with the plan's bar, beside the offline result (+0.030 chosen, +0.022 1×).
 - **L6, both chips:** the fields in range, `rsBytes` under 4096 on the nRF52840, `rsCleanUs` within 200 µs, `frames_late` 0; then the box's hardware gate.
 
+**Result (2026-12-06, #338; §9, "The kick gate on the chip"):**
+- **Every test layer passed**, after one fix to a must-fail case: L3 is exact on A1–A16, the kit and all 18 corpus tracks.
+- **L4 with the gate off:** byte-identical outside the allowed outputs on every scenario and track. S1 and S2 never moved.
+- **L6:** `rsBytes` 4060, `rsCleanUs` 118 µs on the nRF52840, `frames_late` 0 on both chips.
+- **The chip's path on the reviews:**
+  - **1×:** h = 1 +0.022 (0.440 → 0.461), no track down by more than 0.02: the bar met, as offline.
+  - **Chosen cycle:** h = 1 +0.029 (0.431 → 0.460), but dnb-energetic falls 0.021 (offline −0.009). That misses the bar by 0.001 on one track.
+
 
 ## 5. How the systems interact
 
@@ -1697,7 +1705,7 @@ In order:
 | 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB |
 | 7. Phase stability (4f) | To do |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
-| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). **The pumping score's deciding measurement (§4.19 L5, offline, 2026-12-06): build on the chip, no.** Ranking by the pad-band dip lifts kick-event precision on 13 of 15 tracks (mean 0.585 → 0.738 above 1 dB, keeping 45% of the events), and the AUROC is above 0.5 on all 10 pumping tracks; but not on two of the three moving-bass tracks it was for (amapiano 0.504 → 0.402, dnb-liquid 0.382 → 0.218), and as evidence S3's 1× T3 is up on none of them (§9). **The label-free choice between the streams (§4.25, research §3; offline, 2026-12-06):** the gated slot-confirmation weights (candidate 2, gated) clear the bar, chosen T3 +0.030 (0.436 → 0.465 on common windows), no track down by more than 0.02, 59% of the oracle's gain (1× +0.022, 42%). Candidate 1 (the choice by balanced agreement with P) misses (+0.011; trap −0.061) and its bias check fails on 5–6 of 14 tracks; the slot weights miss narrowly (+0.024, three tracks −0.021 to −0.028); the fixed soft weight from P (−0.044) and the logistic calibration (−0.107) miss. A reported-only port of the gated variant is proposed, not built (§9) |
+| 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). **The pumping score's deciding measurement (§4.19 L5, offline, 2026-12-06): build on the chip, no.** Ranking by the pad-band dip lifts kick-event precision on 13 of 15 tracks (mean 0.585 → 0.738 above 1 dB, keeping 45% of the events), and the AUROC is above 0.5 on all 10 pumping tracks; but not on two of the three moving-bass tracks it was for (amapiano 0.504 → 0.402, dnb-liquid 0.382 → 0.218), and as evidence S3's 1× T3 is up on none of them (§9). **The label-free choice between the streams (§4.25, research §3; offline, 2026-12-06):** the gated slot-confirmation weights (candidate 2, gated) clear the bar, chosen T3 +0.030 (0.436 → 0.465 on common windows), no track down by more than 0.02, 59% of the oracle's gain (1× +0.022, 42%). Candidate 1 (the choice by balanced agreement with P) misses (+0.011; trap −0.061) and its bias check fails on 5–6 of 14 tracks; the slot weights miss narrowly (+0.024, three tracks −0.021 to −0.028); the fixed soft weight from P (−0.044) and the logistic calibration (−0.107) miss. A reported-only port of the gated variant is proposed, not built (§9). **The kick gate is built on both chips (owner-approved 2026-12-06, #338):** S3 and the cycle choice learn the gated evidence; on the chip's path 1× T3 +0.022 (bar met), chosen +0.029 with dnb-energetic −0.021 (bar missed by 0.001); `rsBytes` 4060, `rsCleanUs` 118 µs (§9, §8) |
 | 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections** |
 | 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
 | 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
@@ -1736,7 +1744,7 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 
 **After item 10's kick evidence (2026-12-05):** built, tested at every layer and measured (§4.25, §9). It stays reported only: as a filter it gains on the bass-note tracks and loses as much where the events were already kicks. Next is the owner's call: a label-free, causal choice between the event streams (offline what-if first), or item 5 as ordered before.
 
-**After the label-free choice (2026-12-06):** the owner chose the offline study (research §3). Its gated slot-confirmation variant clears the bar, the first label-free route here to do so (§9). The kick evidence itself stays reported only. **The reported-only port was asked for and stopped on the nRF52840:** its shadow memory measures 5348–5524 B of `rsBytes` (4432–4608 B for the 1× alone) against R6's 4096 B (§4.25, "what it costs"). Next is the owner's call among the choices listed there, or item 5 (the hi-hat grid) as ordered before.
+**After the label-free choice (2026-12-06):** the owner chose the offline study (research §3). Its gated slot-confirmation variant clears the bar, the first label-free route here to do so (§9). The kick evidence itself stays reported only. **The reported-only port was asked for and stopped on the nRF52840:** its shadow memory measures 5348–5524 B of `rsBytes` (4432–4608 B for the 1× alone) against R6's 4096 B (#334). **The owner then chose the gate in S3 itself, no shadow** (2026-12-06): built on both chips (#338), measured on the chip's path (§9, "The kick gate on the chip"). Next is item 5 (the hi-hat grid), as ordered before.
 
 Items 6, 7, 8 and 10 (were 3–6) keep their order among themselves. They move down only because new items go above them: the test gaps and the re-run as the owner's "test before measuring", and M1–M3 and the hat grid as the owner's ordering (2026-12-04).
 
@@ -1857,6 +1865,12 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
   - Byte-identical outputs: the parity and corpus checks pass unchanged.
 - **The ESP32-S3, with the snare score:** 201 µs wall in its worst window (snare score 38 µs), 141 µs idle.
 - **State:** `rsBytes` 3872 on both chips (the snare score 468 B; the kick evidence 236 B). `frames_late` 0 on both.
+- **The kick gate (#338, 2026-12-06; L6 on the box's hardware gate, `json info` read right after it):**
+  - **State:** `rsBytes` **4060 on both chips**, up 188 B (2 × 88 B of slot counts, 12 B of rejected flags), within R6's 4096 B with 36 B to spare.
+  - **nRF52840:** `rsUs` 197 µs wall, `rsCleanUs` **118 µs own** (max 417), 21% preempted. The S3 stage, which now holds the gate, is 5 / 0 µs.
+  - **ESP32-S3:** 136 µs wall (= own; no exception counter).
+  - **Both:** `frames_late` 0; every rhythm-signals field present and in range.
+  - The box's `rhythm_signals_cost` rule (wall, worst window): 197 µs against 200, pass.
 
 **The nRF52840 budget:**
 - All ten candidates come to about 1.5–2 KB by the research's estimate. The rows above sum to about 1.0–1.8 KB, depending on the hat history and the two-bar form. On top of `RhythmSignals`' 1480 B that is about 2.5–3.5 KB of rhythm state: **within R6's 4 KB** (raised from 1 KB of new RAM by the owner, 2026-12-04), with about 0.5–1.5 KB to spare. 4 KB is about 56 LEDs of the ~420 ceiling (71 B each); the largest fleet nRF device has 240 LEDs.
@@ -3238,6 +3252,7 @@ At 1×, the gated variant misses at h = 2 and 4 (trap −0.034 and −0.032).
 **What it decides (proposed):**
 - **The gated variant of candidate 2 clears the plan's bar,** at the chosen cycle (h = 1, 2 and 4) and at the 1× (h = 1). It captures 59% of the oracle's gain window for window (0.67 by the means).
 - **Candidate 1, the slot weights and both controls miss.** Candidate 1's bias check fails on a third of the tracks, so it is not trusted.
+- **Superseded (2026-12-06):** the owner chose the gate in S3 itself, with no shadow, and it is built (§4.25, "The kick gate"; below, "The kick gate on the chip"). As first proposed:
 - **Proposed for the owner, not built: a reported-only chip port of the gated variant,** on both chips (R1: nothing reads it, L3–L6 as §4.25).
   - **What it needs:** two counts per S3 bin, c_b and n_b, and the integer gate 2(c_b + ½)(N + 1) ≥ (n_b + 1)(C + ½) per event. The weights are 0 or 1, so the cycle-choice candidates' counts stay whole and need no new storage.
   - **The cost differs from the research's ~190 B:** α counts only the events weighted 1, so n_b is a second count.
@@ -3306,6 +3321,43 @@ The dip after each un-biased kick-band event, K (a human kick within ±50 ms) ag
 **What it decides (proposed): the rule for the pumping index (§4.19) is met on the pad band** (11 of 14 against the two-thirds asked, 10), so §4.19 would be built, reported only, on the pad band.
 - **The owner may prefer to hold it.** Its own deciding measurement (§4.19 L5: kick-event precision on reggaeton, dnb-liquid and amapiano with events ranked by `duck`) is the use that matters, and on two of those three tracks B events dip more than K. Only reggaeton looks likely to gain.
 - **A caveat on reading the table:** B events are mostly bass-note onsets, which raise the level after them. On A12 (no sidechain) the measure reads 0.5 ± 0.1 (L2), but real bass lines differ, so a small AUROC above 0.5 is weak evidence of pumping.
+
+### The kick gate on the chip (§4.25, owner-approved 2026-12-06): L5 on the reviews
+
+Study `kick_evidence` (tracker-study run **47718911615**, branch `feat/kick-gate-s3` at `34ed35b`, corpus main; staging control **47718913938** in the same hour).
+- **The study's streams 1 and 2 reproduce on both runs:** 1× 0.440 / 0.440, chosen 0.431 / 0.436.
+- **Stream "chip":** every kick event through the kick gate on the chip's decisions as of each cycle call. It reproduces the chip's own 1× predictions on the same 10 of 15 tracks as the staging run does with today's S3. The other five carry the known float32 period-gate difference (§9, "The kick evidence").
+- **What is compared:** the gated memory against the same memory without the gate, on the windows both cover.
+
+| T3 | ungated → gated (mean, 15) | tracks down > 0.02 | bar | offline (Q8 counts, final flags) |
+|---|---|---|---|---|
+| 1×, h = 1 | 0.440 → **0.461 (+0.022)** | none | **met** | +0.022 |
+| 1×, h = 2 / h = 4 | +0.020 / +0.020 | trap −0.032 | missed | |
+| chosen, h = 1 | 0.431 → **0.460 (+0.029)** | **dnb-energetic −0.021** | **missed by 0.001** | +0.030 |
+| chosen, h = 2 / h = 4 | +0.030 / +0.026 | trap −0.022; dnb-energetic −0.037 and trap −0.022 | missed | |
+
+Per track, chosen at h = 1, ungated / gated:
+
+| | afrobeat | amapiano | dnb-energetic | dnb-liquid | dubstep | trap | reggaeton | techno-deep | techno-dub | techno-machine | minimal-01 | minimal-emotion | goa | trance-infected | trance-party |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| chosen | 0.383 / 0.383 | 0.197 / 0.197 | 0.107 / **0.086** | 0.665 / 0.702 | 0.007 / 0.007 | 0.221 / 0.216 | 0.245 / 0.245 | 0.875 / 0.875 | 0.394 / 0.382 | 0.296 / 0.296 | 0.448 / 0.455 | 0.544 / 0.554 | 0.942 / 0.942 | 0.443 / **0.774** | 0.703 / **0.786** |
+| 1× | 0.373 / 0.373 | 0.220 / 0.220 | 0.058 / 0.058 | 0.656 / 0.657 | 0.007 / 0.007 | 0.156 / 0.140 | 0.245 / 0.245 | 0.875 / 0.875 | 0.458 / 0.458 | 0.315 / 0.315 | 0.448 / 0.455 | 0.544 / 0.554 | 0.942 / 0.942 | 0.503 / **0.827** | 0.793 / 0.793 |
+
+**What it says:**
+- **The chip's path reproduces the offline result at the 1×** (+0.022, the bar met) and nearly at the chosen cycle (+0.029 against +0.030).
+- **One track crosses the line at the chosen cycle:** dnb-energetic −0.021 against −0.009 offline.
+- **The two differences from the offline L5 are the chip's:**
+  - whole uint8 slot counts (floors at a quarter, a remap and the ceiling) instead of Q8;
+  - an event still undecided when its cycle is learned (the last 64 ms of the window) counts as confirmed, where offline every flag was final.
+- **The gain is where offline put it:** trance-infected +0.331 (chosen) and +0.324 (1×), trance-party +0.083 (chosen), dnb-liquid +0.037.
+- **Parity:**
+  - L3 exact on all 18 corpus tracks (`rhythm_signals_corpus.py`: 18/18) and on the synthetic scenarios;
+  - the gate changes S3's, the trust Q's, the table's and the cycle choice's trace lines on every corpus track (696–9215 lines);
+  - with the gate off everything else is byte-identical, S1 and S2 included, on all 18 tracks.
+
+**What it decides (proposed):** the gate stays on as built (owner-approved; S3's outputs are reported only).
+- At the chosen cycle the plan's bar is missed by 0.001 on dnb-energetic. Leaving the gate on there is the owner's call.
+- The constants were not changed to make it pass.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
