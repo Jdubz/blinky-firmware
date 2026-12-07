@@ -8,7 +8,8 @@ nothing is scored against hats.
   acf_series     every frame's exact mean-subtracted lag sums over the last WINDOW frames, as SlidingAcf holds them
   normalized     r(L) = (C[L] / (n - L)) / (C[0] / n), the unbiased estimator the tempo refinement uses, in float32
   tatum_series   tau per frame: the shortest lag in TAU_MIN..TAU_MAX where r has a local maximum at or above R_FLOOR
-                 (the fastest regular pulse), refined by a parabola through its neighbours; nan where absent
+                 and r holds H_FLOOR at 2 tau and 4 tau (harmonic support: the fastest pulse whose multiples are
+                 regular too), refined by a parabola through its neighbours; nan where absent
   reduce_period  a period halved until it is at most ACF_MAX_LAG (80): the beat-lag range, so a held 2-beat cycle or
                  bar counts as its beat's family (R5)
   tatum_ok       is the reduced period k * tau, k in RATIOS, within FAMILY_TOL (cross-multiplied)
@@ -35,7 +36,9 @@ import rhythm_ref as RR
 FPS = 62.5
 WINDOW = 256            # frames: 4.096 s, Seppaenen 2006's 512 samples at 125 Hz
 TAU_MIN, TAU_MAX = 4, 20  # a 16th at 187 BPM to an 8th at 94 BPM (plan 4.16)
-LAG_MAX = TAU_MAX + 1   # the parabola at TAU_MAX reads one lag past it
+HARMONICS = (2, 4)      # the multiples tau must be supported at (Klapuri 2006: the tatum is the pulse whose multiples
+                        # explain the others; 2 and 4 are the beat/tatum ratios every method above favours)
+LAG_MAX = HARMONICS[-1] * TAU_MAX + 1   # 4 tau at TAU_MAX, and one lag past it
 Q_SCALE = np.float32(16777216.0)   # 2^24, SlidingAcf::Q_SCALE
 INV_Q2F = np.float32(1.0 / 281474976710656.0)  # 2^-48
 ZERO_LAG_MIN = 1e-10    # C[0] below this (source units^2): silent or constant, no tatum (as the tempo ACF)
@@ -43,6 +46,12 @@ ZERO_LAG_MIN = 1e-10    # C[0] below this (source units^2): silent or constant, 
 # over every full window reached 0.35 (seed 1; 0.26-0.35 over the five seeds); the next multiple of 0.05 above it.
 # Never set on the reviews.
 R_FLOOR = 0.40
+# Harmonic support (review 2026-12-07: the shortest peak alone isn't the published method): at 2 tau and 4 tau r must
+# reach H_FLOOR within one lag of the multiple. Set as R_FLOOR was, on synthetic room noise (A9, seeds 0-4, device
+# level): its largest r over lags 8-81 in every full window reached 0.35 (seed 0; 0.30-0.35 over the five seeds); the
+# next multiple of 0.05 above it. Never set on the reviews. The synthetic tatums hold 0.44 or more there (16ths with 20%
+# dropped, at the 8th).
+H_FLOOR = 0.40
 RATIOS = (2, 3, 4, 6, 8)  # beat / tatum ratios allowed (Seppaenen 2006's 2, 4, 6, 8, plus 3: triplet tatums)
 FAMILY_TOL = RR.FAMILY_TOL  # 4%, T1's tolerance
 ACF_MIN_LAG, ACF_MAX_LAG = RR.ACF_MIN_LAG, RR.ACF_MAX_LAG
@@ -116,15 +125,29 @@ def normalized(highflux, window: int = WINDOW) -> tuple[np.ndarray, np.ndarray]:
     return r, n
 
 
+def supported(r: np.ndarray, tau0: float, floor: float | None = None) -> bool:
+    """Harmonic support: at each multiple m of tau0 in HARMONICS, r reaches `floor` (H_FLOOR) at a lag within one of
+    m tau0 (rounded). A pulse that repeats at tau repeats at 2 tau and 4 tau; a spurious short peak (a flam's two hits,
+    a roll, the texture of one hit) doesn't."""
+    fl = np.float32(H_FLOOR if floor is None else floor)
+    for m in HARMONICS:
+        c = int(np.floor(np.float32(m) * np.float32(tau0) + np.float32(0.5)))
+        lags = [L for L in (c - 1, c, c + 1) if 0 < L <= LAG_MAX]
+        if not lags or max(r[L] for L in lags) < fl:
+            return False
+    return True
+
+
 def tatum_from_r(r: np.ndarray, floor: float = R_FLOOR) -> float:
     """tau from one frame's r(0..LAG_MAX): the shortest lag in TAU_MIN..TAU_MAX that is a local maximum (r(L) > r(L - 1)
-    and r(L) >= r(L + 1)) at or above `floor` (the fastest regular pulse: the tatum's definition); refined by the
-    parabola through r(L - 1), r(L), r(L + 1) (offset clamped to +-0.5, as the tempo ACF's), in float32. nan: absent."""
+    and r(L) >= r(L + 1)) at or above `floor`, with harmonic support at 2 and 4 times its parabola's lag (supported: the
+    fastest regular pulse whose multiples are regular too, the tatum's definition); refined by the parabola through
+    r(L - 1), r(L), r(L + 1) (offset clamped to +-0.5, as the tempo ACF's), in float32. nan: absent."""
     if not np.isfinite(r[0]):
         return float("nan")
     lag = 0
     for L in range(TAU_MIN, TAU_MAX + 1):
-        if r[L] > r[L - 1] and r[L] >= r[L + 1] and r[L] >= np.float32(floor):
+        if r[L] > r[L - 1] and r[L] >= r[L + 1] and r[L] >= np.float32(floor) and supported(r, _parabola(r, L)):
             lag = L
             break
     if not lag:
