@@ -14,7 +14,7 @@ bands above the kick band:
                   P    = the lower median of the 8 m_b (the 5th largest)        (a majority of the upper bands)
                   n    = how many m_b >= BETA
                   kick = P >= BETA, BETA = 2 (6.02 dB: Driedger, Mueller & Disch 2014's separation factor, the FMP
-                         reference default), 1541 in Q8
+                         magnitude form), 1542 in Q8 (an integer P >= 1541.27)
                 an event with fewer than 9 frames in the ring is abstained (not scored)
 
 Everything is integer from the levels on, and the levels are integer too, so the chip and this reference agree
@@ -39,7 +39,8 @@ RING = 2 * K + 1
 DELAY = K                         # the decision is made on the call DELAY frames after the event
 PEAK = 1                          # the attack: the peak over t-1..t+1
 FLOOR_Q8 = 60 * 256               # the floor: 60 dB below the event's loudest band
-BETA_Q8 = 1541                    # 20 log10(2) = 6.0206 dB in Q8, truncated: P >= 1541 <=> P >= 6.0195 dB
+BETA_Q8 = 1542                    # 20 log10(2) = 6.0206 dB = 1541.27 in Q8: P >= 1542 <=> P >= 6.0206 dB (rounded up;
+                                  # 1541 until 2026-12-07 confirmed P = 6.0195 dB)
 CLAMP_Q8 = 127 * 256
 LOG2_SEG_BITS = 5
 # log2(1 + i/32) in Q16, rounded: the chip's table (KickEvidence::LOG2_TAB; test_kick_evidence checks they agree)

@@ -580,7 +580,9 @@ static void testTableAbab() {
     CHECK(ps.stored() == 2 && ps.last() == 1, "ABAB: stored %d last %d (want 2, 1)", ps.stored(), ps.last());
     float w[PatternSequence::K] = {0.0f, 0.0f, 0.0f, 0.0f};
     CHECK(ps.weights(1, w), "ABAB: a prediction");
-    const float wantA = (49 + 0.5f) / (49 + 1.0f);   // 49 B->A transitions, 0.5 per cell over 2 patterns
+    // 48 B->A transitions (the chain starts at cycle 2, A founded from cycles 0 and 2, B at 3: plan 4.18's founding of
+    // 2026-12-07), 0.5 per cell over 2 patterns
+    const float wantA = (48 + 0.5f) / (48 + 1.0f);
     CHECK(std::fabs(w[0] - wantA) < 1e-6f, "ABAB: after B, A %f (want %f)", w[0], wantA);
     // the table predicts exactly A's kicks: steps 0, 8, 10 are the mixture's maxima above 0.4; step 3 is not
     for (int i = 0; i < 64; i++) {
@@ -597,9 +599,9 @@ static void testTableAbab() {
         n1 += pm >= l && pm > rr && pm >= 0.4f;
     }
     CHECK(n1 == 4, "ABAB: 1x predicts %d kicks (want 4)", n1);
-    // plan 4.18's choice (repPred summed over the section, ties to 1x): the table passes S3 at cycle 73, derived in
+    // plan 4.18's choice (repPred summed over the section, ties to 1x): the table passes S3 at cycle 68, derived in
     // closed form by tests/tracker/test_pattern_sequence.py (abab_closed_form), and stays chosen
-    CHECK(chosenAt == 73 && !flipped, "ABAB: table chosen from cycle %d, flipped %d (want 73, 0)", chosenAt, flipped);
+    CHECK(chosenAt == 68 && !flipped, "ABAB: table chosen from cycle %d, flipped %d (want 68, 0)", chosenAt, flipped);
 }
 
 static void testTableAbac() {
@@ -609,26 +611,29 @@ static void testTableAbac() {
     uint32_t f = warm(r);
     const int* seq[4] = {A11A, B2, A11A, C};
     for (int i = 0; i < 81; i++) runCycle(r, f, BAR, seq[i % 4], 3);
-    r.onCycle(f, 0.0f, static_cast<float>(BAR));   // 81 learned, ending on A: 20 A->B, 20 A->C
+    // 81 learned, ending on A: 19 A->B, 19 A->C and two A->A (C's first cycle is held as an outlier and joins A)
+    r.onCycle(f, 0.0f, static_cast<float>(BAR));
     const PatternSequence& ps = RhythmSignalsTest::ps(r);
     float w[PatternSequence::K] = {0.0f, 0.0f, 0.0f, 0.0f};
     CHECK(ps.stored() == 3 && ps.weights(1, w), "ABAC: stored %d", ps.stored());
-    const float want = (20 + 0.5f) / (40 + 1.5f);
+    const float want = (19 + 0.5f) / (40 + 1.5f);
     CHECK(std::fabs(w[1] - want) < 1e-6f && std::fabs(w[2] - want) < 1e-6f, "ABAC: after A, B %f C %f (want %f)", w[1],
           w[2], want);
 }
 
 static void testTableSteadyTiesTo1x() {
-    static const int FOUR[4] = {0, 32, 64, 96};
+    // off the bar's edges (steps 2, 6, 10, 14): the one stored pattern is S3's counts, so the table's repPred is S3's
+    // (the table's tolerance stays inside the cycle since 2026-12-07; with no kick on an edge bin it is S3's circular one)
+    static const int OFF[4] = {16, 48, 80, 112};
     RhythmSignals r;
     uint32_t f = warm(r);
     int bad = 0, scored = 0;
     for (int i = 0; i < 100; i++) {
-        runCycle(r, f, BAR, FOUR, 4);
-        if (r.hasRepPred()) {
+        runCycle(r, f, BAR, OFF, 4);
+        if (r.hasRepPred() && r.hasPsPred()) {
             scored++;
             // the same prediction computed in two loops: equal up to float rounding (-Ofast may order them apart)
-            if (!r.hasPsPred() || std::fabs(r.psPred() - r.repPred()) > 1e-5f) bad++;
+            if (std::fabs(r.psPred() - r.repPred()) > 1e-5f) bad++;
         }
         if (r.psChoice() != 1) bad++;
     }
@@ -707,8 +712,13 @@ static void testTableRemapAndReset() {
     r.onCycle(f, 0.0f, 96.0f);
     for (int t = 0; t < 96; t++, f++) frame(r, f, t == 0);
     r.onCycle(f, 0.0f, 96.0f);
-    CHECK(ps.stored() == 1 && ps.last() == 0 && RhythmSignalsTest::psN(r, 1) == 0,
-          "x3/4: stored %d last %d (want 1, 0: reset, then one cycle)", ps.stored(), ps.last());
+    CHECK(ps.stored() == 0 && ps.last() == -1 && ps.outliers() == 1,
+          "x3/4: stored %d last %d held %d (want 0, -1, 1: reset, then one cycle held)", ps.stored(), ps.last(),
+          ps.outliers());
+    for (int t = 0; t < 96; t++, f++) frame(r, f, t == 0);
+    r.onCycle(f, 0.0f, 96.0f);
+    CHECK(ps.stored() == 1 && ps.last() == 0 && RhythmSignalsTest::psN(r, 0) == 512,
+          "x3/4: stored %d last %d (want 1, 0: the second cycle founds the pattern from both)", ps.stored(), ps.last());
 }
 
 // S3's clock with 128-frame (2.048 s) cycles: every empty cycle is frozen (quiet >= 2 s on the first), and the one that

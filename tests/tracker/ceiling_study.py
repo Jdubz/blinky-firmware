@@ -125,26 +125,56 @@ class CycleMemory:
 
 
 def bin_f(hits: np.ndarray, pred: np.ndarray) -> float:
-    """F between two bin sets (bool masks of one length) with +-1 bin (circular), one-to-one; 1 when both are empty."""
-    hb, pb = list(np.flatnonzero(hits)), list(np.flatnonzero(pred))
+    """F between two bin sets (bool masks of one length) with +-1 bin inside the bar (not circular: its first and last
+    bins are a bar apart; 2026-12-07), one-to-one; 1 when both are empty."""
+    hb, pb = list(np.flatnonzero(hits)), set(int(x) for x in np.flatnonzero(pred))
     if not hb and not pb:
         return 1.0
     n, used, m = len(hits), set(), 0
     for b in hb:
         for d in (0, -1, 1):
-            q = (b + d) % n
-            if q in pb and q not in used:
+            q = b + d
+            if 0 <= q < n and q in pb and q not in used:
                 used.add(q)
                 m += 1
                 break
     return 2 * m / (len(hb) + len(pb))
 
 
+PS_OUTLIERS = PS_CLUSTERS   # outlier bars held (DenStream's outlier buffer, Cao et al. 2006): K, so any sequence of up
+                            # to K distinct bars founds them all
+PS_ADMIT = True             # found only what was seen twice (False: any outlier founds while there is room; before
+                            # 2026-12-07, kept as a mutant)
+PS_EVICT = True             # with every slot full, a pattern seen twice replaces the one matched least recently
+                            # (False: never)
+PS_STALE = 32               # ... only if that one has gone unmatched at least this many learned bars (until then the
+                            # pattern seen twice stays held): 32, a 16 s memory on beat cycles at 120 BPM (the cycle
+                            # choice's tau); set on synthetic alternations with false events and a section change
+
+
+def _segment_snap_dest(hits: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """S3's snap (repetition.snap) inside the bar, padded with a bin never hit and never expecting a hit on each side so
+    nothing moves across the bar's ends; with each raw hit's destination (repetition.snap_dest_from)."""
+    hp, qp = np.r_[False, hits, False], np.r_[0.0, p, 0.0]
+    out, dest = REP.snap_dest_from(hp, REP.snap(hp, qp), qp)
+    return out[1:-1], np.where(dest[1:-1] >= 0, dest[1:-1] - 1, -1)
+
+
 class BarSequence:
     """The track's bars clustered online into at most PS_CLUSTERS stored patterns (Dixon 2004 clusters bar patterns
-    with k = 4; here online, one pass), each a Beta count per bin as S3's (with S3's snap), and a count table of which
-    stored bar follows which. A bar joins the stored pattern it matches best (bin_f against the pattern's predicted
-    bins); it founds a new one when it matches none at PS_SIM_NEW and there is room. The prediction after a bar of
+    with k = 4; here online, one pass), each a Beta count per bin as S3's (with S3's snap inside the bar), and a count
+    table of which stored bar follows which. A bar joins the stored pattern it matches best (bin_f against the
+    pattern's predicted bins) at PS_SIM_NEW or more. Below that against every stored pattern it is an outlier
+    (revised 2026-12-07, after DenStream's outlier micro-clusters and fading weights, Cao, Ester, Qian & Zhou, SDM
+    2006): it founds a pattern only when it matches one of the last PS_OUTLIERS outliers at PS_SIM_NEW (the pattern
+    seen twice), in a free slot or replacing the stored pattern matched least recently once that one has gone PS_STALE
+    learned bars unmatched (learned bars since its last match, saturating at 255; ties to the lower index; its table
+    row and column cleared; DenStream deletes a micro-cluster whose faded weight falls below a floor; by faded weight a
+    new pattern, whose weight is always the lowest, starved). A lone outlier is held and the bar joins
+    its nearest stored pattern (none: not learned, the chain broken) without counting as a match.
+    Until 2026-12-07 any outlier founded a pattern while there was room, so noise filled the slots in the first bars
+    and none was ever replaced. keep (the kick gate's verdicts, plan 4.25): the assignment and the outliers read the
+    kept hits; a dropped hit still takes part in the snap and is learned as a miss. The prediction after a bar of
     pattern i is sum_j w_j p_j, w the table's row i with a PS_PRIOR per cell over the patterns stored so far. S3's
     silence clock (Repetition.silence: 2 s without hits freezes, 30 s more resets) governs learning, as for P1."""
 
@@ -158,6 +188,8 @@ class BarSequence:
         self.beta: list[np.ndarray] = []
         self.table = np.zeros((self.kmax, self.kmax))
         self.prev: int | None = None
+        self.age: list[int] = []                 # learned bars since each stored pattern last matched (saturating)
+        self.buf: list[np.ndarray] = []          # the held outliers' kept hits, oldest first
 
     def protos(self) -> list[np.ndarray]:
         return [(a + REP.PRIOR) / (a + b + 2 * REP.PRIOR) for a, b in zip(self.alpha, self.beta)]
@@ -176,30 +208,78 @@ class BarSequence:
             return None
         return np.sum([wj * pj for wj, pj in zip(w, self.protos())], axis=0)
 
-    def assign(self, hits: np.ndarray) -> int:
-        """The stored pattern this bar joins (a new index when it founds one)."""
+    def nearest(self, kept: np.ndarray) -> tuple[int | None, float]:
+        """The stored pattern the bar's kept hits match best (first maximum), and that F."""
         ps = self.protos()
         if not ps:
-            return 0
-        sims = [bin_f(hits, np.isin(np.arange(self.nb), peaks(p, PEAK_MIN))) for p in ps]
+            return None, 0.0
+        sims = [bin_f(kept, np.isin(np.arange(self.nb), peaks(p, PEAK_MIN))) for p in ps]
         best = int(np.argmax(sims))
-        if sims[best] < self.sim_new and len(ps) < self.kmax:
-            return len(ps)
-        return best
+        return best, sims[best]
 
-    def learn(self, hits: np.ndarray) -> int | None:
+    def _found(self, o: int) -> int:
+        mask = self.buf.pop(o)
+        if len(self.alpha) < self.kmax:
+            j = len(self.alpha)
+            self.alpha.append(np.zeros(self.nb))
+            self.beta.append(np.zeros(self.nb))
+            self.age.append(0)
+        else:
+            j = int(np.argmax(self.age))          # first maximum: ties to the lower index
+            self.table[j, :] = 0.0
+            self.table[:, j] = 0.0
+            if self.prev == j:
+                self.prev = None
+        self.alpha[j] = mask.astype(float)
+        self.beta[j] = (~mask).astype(float)
+        self.age[j] = 0
+        return j
+
+    def learn(self, hits: np.ndarray, keep: np.ndarray | None = None) -> int | None:
         q = self.clock.silence(bool(hits.any()), self.bar_s)
         if q == "reset":
             self.reset()
         if q:
             return None
-        j = self.assign(hits)
-        if j == len(self.alpha):
-            self.alpha.append(np.zeros(self.nb))
-            self.beta.append(np.zeros(self.nb))
-        h = REP.snap(hits, self.protos()[j])
+        hits = np.asarray(hits, bool)
+        kept = hits if keep is None else hits & np.asarray(keep, bool)
+        best, f = self.nearest(kept)
+        j = best
+        matched = best is not None and f >= self.sim_new
+        if not matched:
+            o = next((b for b, m in enumerate(self.buf) if bin_f(kept, m) >= self.sim_new), None)
+            if not PS_ADMIT and len(self.alpha) < self.kmax:   # the mutant: found at once while there is room
+                self.alpha.append(np.zeros(self.nb))
+                self.beta.append(np.zeros(self.nb))
+                self.age.append(0)
+                j, o, matched = len(self.alpha) - 1, -1, True
+            elif not PS_ADMIT:
+                o = None
+            room = len(self.alpha) < self.kmax or (PS_EVICT and max(self.age) >= PS_STALE)
+            if o is not None and o >= 0 and room:
+                j = self._found(o)
+                matched = True
+            elif o is None or o >= 0:
+                if PS_ADMIT:
+                    self.buf.append(kept.copy())
+                    if len(self.buf) > PS_OUTLIERS:
+                        self.buf.pop(0)
+                else:
+                    self.buf = []
+                if best is None:
+                    self.prev = None
+                    return None
+        h, dest = _segment_snap_dest(hits, self.protos()[j])
+        if keep is not None:
+            k = np.zeros(self.nb, bool)
+            for b in np.flatnonzero(hits):
+                k[dest[b]] = bool(kept[b])
+            h = h & k
         self.alpha[j] = self.alpha[j] + h
         self.beta[j] = self.beta[j] + ~h
+        self.age = [min(a + 1, 255) for a in self.age]
+        if matched:
+            self.age[j] = 0
         if self.prev is not None:
             self.table[self.prev, j] += 1
         self.prev = j

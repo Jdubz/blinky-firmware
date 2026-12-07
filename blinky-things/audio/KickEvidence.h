@@ -30,7 +30,9 @@ public:
     static constexpr int PEAK = 1;                // the attack window: t-1..t+1
     static constexpr int PENDING = K;             // one event per call, each held K calls (decided before the next is queued)
     static constexpr int32_t FLOOR_Q8 = 60 * 256;
-    static constexpr int32_t BETA_Q8 = 1541;      // 20 log10(2) = 6.0206 dB in Q8, truncated
+    // 20 log10(2) = 6.0206 dB = 1541.27 in Q8: an integer P is at least that from 1542 (rounded up, 2026-12-07; 1541,
+    // truncated, confirmed P = 6.0195 dB)
+    static constexpr int32_t BETA_Q8 = 1542;
     static constexpr int32_t CLAMP_Q8 = 127 * 256;   // levels are clamped to +-127 dB
     // log2 by table (33 knots, linear interpolation; error under 0.0011 dB, a quarter of a Q8 step), in integers so the
     // chip and the reference compute the same level bit for bit, whatever the compiler does with float maths (-Ofast)
@@ -177,12 +179,13 @@ private:
     uint8_t held_ = 0;         // frames held since reset, saturating at RING
     uint32_t pendFrame_[PENDING] = {0};
     uint8_t pendLeft_[PENDING] = {0};
-    uint8_t npend_ = 0;
     uint32_t decided_ = 0, confirmed_ = 0, abstained_ = 0;
     uint32_t lastFrame_ = 0, lastDecision_ = 0;
+    float conf_ = 0.0f;
+    // the small members together (R6, 2026-12-07: npend_, lastKick_/haveLast_ and haveConf_ each padded to 4 bytes)
     int16_t lastP_ = 0;
     uint8_t lastN_ = 0;
+    uint8_t npend_ = 0;
     bool lastKick_ = false, haveLast_ = false;
-    float conf_ = 0.0f;
     bool haveConf_ = false;
 };

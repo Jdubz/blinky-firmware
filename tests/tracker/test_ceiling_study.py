@@ -69,10 +69,15 @@ def expected_p1_two_bar(n_bars, a_steps, b_steps, h=1, first_target=4):
 
 
 def test_two_bar_pattern_needs_two_bar_memory():
-    """A11's kicks (bar 2 moves the kick on step 10 to step 3): P2, P4 and PS predict every bar; P1 doesn't."""
+    """A11's kicks (bar 2 moves the kick on step 10 to step 3): P2 and P4 predict every bar; P1 doesn't. PS predicts
+    every bar but the first scored one (bar 4): with PS's founding of 2026-12-07 (a pattern founded when seen twice) B is
+    founded at bar 3, so before bar 4 the table has seen no B->A and splits A and B half and half: A's 3 kicks plus B's
+    step 3, one extra prediction: F 6/7 there, 1 on the others, mean over the bars scored."""
     r = score(a11_bars("K"))
-    for name in ("P2", "P4", "PS"):
+    for name in ("P2", "P4"):
         assert r[name]["f"] == pytest.approx(1.0), name
+    n = r["bars_scored"]
+    assert r["PS"]["f"] == pytest.approx((n - 1 + 6 / 7) / n, abs=1e-12)
     exp = expected_p1_two_bar(64, S.TWO_BAR[0]["K"], S.TWO_BAR[1]["K"])
     assert exp == pytest.approx(6 / 7)                     # every bar: its 3 kicks among the 4 predicted
     assert r["P1"]["f"] == pytest.approx(exp, abs=1e-9)
@@ -169,8 +174,9 @@ def test_phrase_bars_are_phased_at_the_first_marker():
 
 def test_ps_learns_which_bar_follows_which():
     """A B A C repeating (mutually dissimilar bars): after B and after C it predicts A with p -> 1; after A, B and C at
-    0.5 each. With PS's prior over the 3 stored patterns, when B is the n-th repeat's B it has been followed by A n - 1
-    times: p(A | B) = (n - 1 + 1/2) / (n - 1 + 3/2)."""
+    0.5 each. B is founded at its second repeat (seen twice: PS's founding since 2026-12-07), so with PS's prior over
+    the 3 stored patterns, when B is the n-th repeat's B it has been followed by A n - 2 times:
+    p(A | B) = (n - 2 + 1/2) / (n - 2 + 3/2)."""
     nb = REP.n_bins(BAR)
     pats = {"A": [0, 8], "B": [4, 12], "C": [2, 6, 10, 14]}
     mask = {k: REP.cycle_hits(times_of([v]), 0.0, BAR, nb) for k, v in pats.items()}
@@ -183,17 +189,25 @@ def test_ps_learns_which_bar_follows_which():
             seen[name] = model.next_probs()
     a, b, c = 0, 1, 2                                     # stored in order of first appearance
     assert len(model.alpha) == 3
-    assert seen["B"][a] == pytest.approx((n - 0.5) / (n + 0.5), abs=1e-9) and seen["B"][a] > 0.95
+    assert seen["B"][a] == pytest.approx((n - 1.5) / (n - 0.5), abs=1e-9) and seen["B"][a] > 0.95
     assert seen["C"][a] > 0.95
     assert seen["A"][b] == pytest.approx(0.5, abs=0.02) and seen["A"][c] == pytest.approx(0.5, abs=0.02)
 
 
 def test_ps_holds_at_most_four_patterns():
+    """Eight patterns, each bar seen twice in a row: the first four are founded on their second bars; the next four find
+    every slot matched within the last PS_STALE bars, so none replaces one, and four stay stored. Seen once each, none
+    is founded."""
     nb = REP.n_bins(BAR)
     model = M.BarSequence(nb, BAR)
     for steps in ([0], [4], [8], [12], [2], [6], [10], [14]):
-        model.learn(REP.cycle_hits(times_of([steps]), 0.0, BAR, nb))
+        for _ in range(2):
+            model.learn(REP.cycle_hits(times_of([steps]), 0.0, BAR, nb))
     assert len(model.alpha) == M.PS_CLUSTERS
+    once = M.BarSequence(nb, BAR)
+    for steps in ([0], [4], [8], [12], [2], [6], [10], [14]):
+        once.learn(REP.cycle_hits(times_of([steps]), 0.0, BAR, nb))
+    assert len(once.alpha) == 0
 
 
 def random_bars(seed, n=48):

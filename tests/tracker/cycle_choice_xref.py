@@ -5,7 +5,7 @@ The harness traces every RhythmSignals call (--signals-trace; the choice's three
 dumps the choice's whole state after every cycle call (--cc-dump: exact Q8 counts). This module replays the same
 cycles with S3's reference (repetition.Repetition, driven as rhythm_xref drives it: the firmware's cycles, lock and
 kick events) and the cycle choice's reference (cycle_choice_ref.CycleChoiceRef), in RhythmSignals::scoreCycle's
-order, and compares after every cycle call: the choice, the challenger, the lead, every predictor's sums, every
+order, and compares after every cycle call: the choice, every predictor's lead, every predictor's sums, every
 candidate's length, pointer and counts, and the traced fields.
 
 Exact, with no state taken from the chip: both references model the chip's Q8 storage as a separate rounding step
@@ -61,6 +61,7 @@ class Cand:
     D: float
     a: np.ndarray       # Q8 / 256: whole cycles
     b: np.ndarray
+    L: float = 0.0      # its lead time (s)
 
 
 @dataclass
@@ -79,6 +80,12 @@ class Dump:
     s3a: np.ndarray
     s3b: np.ndarray
     cands: list = field(default_factory=list)
+    L0: float = 0.0     # the 1x's lead time (s)
+
+    @property
+    def leads(self) -> list[float]:
+        """Every predictor's lead time: the 1x's, then each candidate slot's."""
+        return [self.L0] + [c.L for c in self.cands]
 
     @property
     def start(self) -> float:
@@ -99,12 +106,12 @@ def read_dump(path: Path) -> list[Dump]:
         s3a, s3b = _counts(parts[1])
         d = Dump(frame=int(float(h[0])), back=float(h[1]), period=float(h[2]), active=h[3] == "1", nb=int(h[4]),
                  cycle=float(h[5]), chosen=int(h[6]), challenger=int(h[7]), lead=float(h[8]), M0=float(h[9]),
-                 D0=float(h[10]), s3a=s3a, s3b=s3b)
+                 D0=float(h[10]), s3a=s3a, s3b=s3b, L0=float(h[11]))
         for p in parts[2:]:
             head, ca, cb = p.split(";")
-            on, mult, n, ptr, M, D = head.split(",")
+            on, mult, n, ptr, M, D, L = head.split(",")
             a, b = _counts(f"{ca};{cb}")
-            d.cands.append(Cand(on == "1", int(mult), int(n), int(ptr), float(M), float(D), a, b))
+            d.cands.append(Cand(on == "1", int(mult), int(n), int(ptr), float(M), float(D), a, b, float(L)))
         out.append(d)
     return out
 
@@ -114,12 +121,21 @@ def lround(x: float) -> int:
     return int(math.floor(x + 0.5)) if x >= 0 else -int(math.floor(-x + 0.5))
 
 
-def to_next_bins(start_frame: int, back: float, now: int, next_back: float, nb: int, cycle_f: float) -> int:
-    """RhythmSignals::toNextBins in float32 (firmware-only: the rounding of the pointer step): from a cycle's start
-    (start_frame - back) to the next one's (now - next_back) in S3's bins."""
+def lroundf(x) -> int:
+    """C's lroundf on a float32 value (half away from zero)."""
+    return lround(float(np.float32(x)))
+
+
+def anchored_pos(anchor: tuple, now: int, next_back: float, nb: int, cycle_f: float) -> int:
+    """RhythmSignals::toNextBins' position (plan 4.24, revised 2026-12-07): the next cycle's start (now - next_back)
+    relative to the anchor (frame, back), in S3's bins, rounded half away from zero, in the chip's integers: the elapsed
+    time in Q8 frames, cycle_ in Q8."""
     f = np.float32
-    span = f(f(np.int32(now - start_frame)) + f(back)) - f(next_back)
-    return lround(float(f(f(span * f(nb)) / f(cycle_f))))
+    e = int(np.int32(np.uint32(now - anchor[0]))) * 256 + lroundf(f(f(anchor[1]) - f(next_back)) * f(256.0))
+    c = lroundf(f(cycle_f) * f(256.0))
+    num = e * nb
+    mag = (2 * abs(num) + c) // (2 * c)
+    return -mag if num < 0 else mag
 
 
 Q8Repetition = R.Q8Repetition   # S3 with the chip's Q8 storage (moved to cycle_choice_ref so phase2_study can use it)
@@ -139,13 +155,20 @@ class Replay:
         self.rej = X.Rejections(decisions) if decisions is not None else None
         self.quiet = (0.0, 0.0)
         self.cycle_f = 0.0          # S3's cycle_ (frames, float32 as on the chip): set where the chip sets it
+        self.anchor = None          # the pointers' anchor (RhythmSignals::ccAnchorFrame_, ccAnchorBack_), None: re-anchor
+        self.pos = 0                # the bins from it to the last start stepped to (ccPos_)
         self.log: list[dict] = []
 
     def _form(self) -> None:
         self.cc.form(self.rep.nb)
+        self.anchor = None          # the bars are anchored at this cycle's start (RhythmSignals::s3Reset)
 
     def _step(self, cyc: tuple, nxt: tuple) -> int:
-        return to_next_bins(cyc[0], cyc[1], nxt[0], nxt[1], self.rep.nb, self.cycle_f)
+        if self.anchor is None or not R.ANCHORED:      # not anchored: the per-step rounding (the mutant), as before
+            self.anchor, self.pos = cyc, 0
+        p = anchored_pos(self.anchor, nxt[0], nxt[1], self.rep.nb, self.cycle_f)
+        step, self.pos = p - self.pos, p
+        return step
 
     def _activate(self, nb: int, period_s: float, old: REP.Repetition | None = None) -> None:
         self.rep = Q8Repetition(nb, period_s, None, new_slot=self.new_slot)
@@ -189,6 +212,7 @@ class Replay:
             ev["formed"] = True
         elif abs(np.float32(period_f) / np.float32(self.cycle_f) - np.float32(1.0)) > np.float32(1e-3):
             self.cycle_f = period_f
+            self.anchor = None      # S3's bins change: the pointers re-anchor (RhythmSignals::s3Remap)
             how = self.rep.remap(period_s)
             ev["remap"] = how
             if self.rep.nb > X.MAX_BINS:
@@ -274,8 +298,8 @@ def compare_state(d: Dump, rp: Replay) -> list:
             bad.append((f"cand{k} sums", (c.M, c.D), (cc.M[k + 1], cc.D[k + 1])))
     if not (_rel(d.M0, cc.M[0]) and _rel(d.D0, cc.D[0])):
         bad.append(("1x sums", (d.M0, d.D0), (cc.M[0], cc.D[0])))
-    if d.chosen != cc.chosen or d.challenger != cc.challenger or not _rel(d.lead, cc.lead):
-        bad.append(("choice", (d.chosen, d.challenger, d.lead), (cc.chosen, cc.challenger, cc.lead)))
+    if d.chosen != cc.chosen or d.challenger != cc.challenger or not all(_rel(x, y) for x, y in zip(d.leads, cc.leads)):
+        bad.append(("choice", (d.chosen, d.leads), (cc.chosen, cc.leads)))
     return bad
 
 
@@ -315,8 +339,8 @@ def replay(run: X.Run, sig: Path, dump_path: Path) -> dict:
         out["compared"] += 1
         ev = rp.log[-1] if rp.log else {}
         if (ev.get("close") and rp.rep is not None and d.active
-                and (d.chosen, d.challenger) != (rp.cc.chosen, rp.cc.challenger)
-                and rp.cc.adopt(d.chosen, d.challenger, d.lead)):
+                and R.CycleChoiceRef._key(d.chosen, d.leads) != R.CycleChoiceRef._key(rp.cc.chosen, rp.cc.leads)
+                and rp.cc.adopt(d.chosen, d.leads)):
             out["adopted"] += 1
         bad = compare_state(d, rp)
         if bad:
@@ -405,6 +429,12 @@ def mutant_failures(run: X.Run, sig: Path, dump_path: Path, name: str) -> list[s
     if name == "tau_8s":
         with _patch(R, "TAU_S", 8.0):
             return failures(replay(run, sig, dump_path))
+    if name == "pointer_rounds_each_step":
+        with _patch(R, "ANCHORED", False):
+            return failures(replay(run, sig, dump_path))
+    if name == "scores_every_hit":
+        with _patch(R, "SCORE_KEPT", False):
+            return failures(replay(run, sig, dump_path))
     raise KeyError(name)
 
 
@@ -413,4 +443,6 @@ MUTANTS = {
     "frozen_not_advanced": "the pointers don't move on frozen or off-lock cycles",
     "peak_min_0.5": "predicted hits read at p >= 0.5, not 0.4",
     "tau_8s": "the F sums decay with 8 s, not 16 s",
+    "pointer_rounds_each_step": "the pointer step rounded on its own, not from an anchor (before 2026-12-07)",
+    "scores_every_hit": "the choice scores the hits the kick gate dropped too (before 2026-12-07)",
 }

@@ -513,12 +513,12 @@ class RhythmSignals:
             if best != i:
                 learn[i], learn[best] = False, True
                 conf_l[i], conf_l[best] = False, conf[i]
-        # the kick gate (plan 4.25): a learned bin keeps its event as a hit where its slot confirms at least half the
-        # busiest slots' rate, from the counts before this cycle (written from the plan, independently of the C++)
+        # the kick gate (plan 4.25, redesigned 2026-12-07): a learned bin keeps its event as a hit where its slot
+        # confirms at least half the reference rate, each bin's rate weighted by its confirmed events, from the counts
+        # before this cycle (written from the plan, independently of the C++)
         cs, ns = self.gate_c[:nb], self.gate_n[:nb]
-        nmax = max(ns)
-        C = sum(c for c, n in zip(cs, ns) if 2 * n >= nmax)
-        N = sum(n for n in ns if 2 * n >= nmax)
+        C = sum(c * c for c in cs)
+        N = sum(c * n for c, n in zip(cs, ns))
         keep = [not self.gate_on or 2 * (2 * c + 1) * (N + 1) >= (n + 1) * (2 * C + 1) for c, n in zip(cs, ns)]
         for i in range(nb):
             if learn[i] and keep[i]:

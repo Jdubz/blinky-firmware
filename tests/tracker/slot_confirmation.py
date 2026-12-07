@@ -309,7 +309,7 @@ class WeightedReplay(CX.Replay):
             for f, tt, k in zip(frames, t, keep):
                 if not k:
                     continue
-                b = int(np.clip(np.round((tt - start) / period_s * nb).astype(int), 0, nb - 1))
+                b = int(np.clip(REP.round_half_away((tt - start) / period_s * nb), 0, nb - 1))
                 c, w = self.events.get(f, (True, Q))
                 where[b] = f            # two events in one bin are one hit: the later event's flag (16 ms frames, 32 ms
                                         # bins and the picker's 3-frame gap make it rare)

@@ -9,20 +9,33 @@
 // cycle held, so it can't tell an A cycle from a B cycle that alternate. Instead each cycle S3 scores is clustered
 // online into at most K = 4 stored patterns, as M1's PS (tests/tracker/ceiling_study.py, BarSequence; Dixon 2004's
 // k = 4): a cycle joins the stored pattern whose predicted hits (circular local maxima of p at or above 0.4) it
-// matches best (F at +-1 bin, one to one); it founds a new one when that F is below 0.8 and fewer than K are stored.
-// Each stored pattern keeps Beta counts per bin as S3 (Jeffreys prior, S3's +-1-bin snap before learning), and a
-// K x K table counts which stored pattern followed which. The prediction for the next cycle is the mixture
-// sum_j w_j p_j, w the table's row of the last cycle's pattern with a Jeffreys 0.5 per cell over the patterns stored.
+// matches best (F at +-1 bin, one to one, inside the cycle). Each stored pattern keeps Beta counts per bin as S3
+// (Jeffreys prior, S3's +-1-bin snap before learning, inside the cycle), and a K x K table counts which stored pattern
+// followed which. The prediction for the next cycle is the mixture sum_j w_j p_j, w the table's row of the last
+// cycle's pattern with a Jeffreys 0.5 per cell over the patterns stored.
+//
+// Founding and replacing patterns (plan 4.18, revised 2026-12-07; DenStream's outlier buffer and fading weights, Cao,
+// Ester, Qian & Zhou, SDM 2006): a cycle that matches no stored pattern at F 0.8 is an outlier. It founds a pattern
+// only when it matches (F >= 0.8) one of the last OUTLIERS outliers held in a buffer, i.e. once that pattern has been
+// seen twice; a lone outlier is held and the cycle joins its nearest stored pattern. With K stored, the new pattern
+// replaces the one matched least recently, once that one has gone STALE learned cycles unmatched (DenStream deletes a
+// micro-cluster once its faded weight falls below a floor; by recency the victim is the same for a pattern that
+// stopped recurring, and the newest is never the victim, where a faded use starved it: a new pattern's use is always
+// the lowest). Until then the pattern seen twice stays held. An outlier that joins a pattern doesn't count as a match. Until 2026-12-07 any outlier founded a pattern while fewer than K were stored, so noise filled the K slots in
+// the first cycles, and nothing was ever replaced.
+//
+// Learning reads the kick gate's verdicts (plan 4.25), as S3 and the cycle choice do: the assignment, the buffer and
+// the counts take the kept hits, and a hit the gate drops still takes part in the snap and is learned as a miss.
 //
 // Storage (uint16 Q8, as S3): every learned cycle adds one count to each bin of its pattern, a hit or a miss, so a
 // pattern's alpha + beta is the same in every bin: only alpha per bin and one n per pattern are kept (beta = n -
-// alpha). That halves the patterns' RAM against alpha and beta per bin (704 B, not 1408 B).
+// alpha). Within a pattern p orders as alpha does, so the snap and the reading compare alpha exactly.
 //
 // S3's rules, applied to the patterns and the table:
 //   count ceiling   a pattern's n above 200 halves its counts (p kept); a table row above 200 halves the row.
 //   remap           within the family the patterns follow S3's exact remap (a longer cycle tiles the counts / k, a
-//                   shorter one sums k slices); the table restarts, since its transitions were between cycles of the
-//                   old length, which no longer exist.
+//                   shorter one sums k slices); the table, the chain and the outlier buffer restart, since they hold
+//                   cycles of the old length, which no longer exist.
 //   reset           whenever S3's counts reset (cross-family, the 30 s silence, (re)activation).
 //   freeze          a frozen cycle (2-30 s without kicks) is not learned and the chain is kept (BarSequence's rule).
 //   off the lock    a cycle S3 doesn't score breaks the chain: the next learned cycle has no predecessor.
@@ -37,24 +50,33 @@ class PatternSequence {
 
 public:
     static constexpr int K = 4;                       // stored patterns (Dixon's k)
+    static constexpr int STALE = 32;                  // a pattern replaced must have gone unmatched this many learned
+                                                      // cycles (16 s of beat cycles at 120 BPM: the choice's tau)
+    static constexpr int OUTLIERS = K;                // outlier cycles held: K, so any sequence of up to K distinct
+                                                      // patterns founds them all
     static constexpr int MAX_BINS = 88;               // S3's bin cap (RhythmSignals::MAX_BINS)
     static constexpr uint32_t CEIL_Q8 = 200 * 256;    // S3's count ceiling, for a pattern's n and a table row
     // The choice (plan 4.18): the table only when its summed repPred is above S3's by more than this. Not a preference:
     // with one stored pattern the table's prediction is S3's own, and the two sums differ only by float rounding.
     static constexpr float CHOICE_TIE = 1e-3f;
     // A predicted hit: p >= 0.4 (M1's PEAK_MIN), tested exactly in integers: (a + 0.5) / (n + 1) >= 2/5.
-    // A cycle founds a new pattern when its F against every stored one is below 0.8 (M1's PS_SIM_NEW): 5 F < 4.
+    // A cycle is an outlier when its F against every stored pattern is below 0.8 (M1's PS_SIM_NEW): 5 F < 4.
 
     void reset() {
         memset(alpha_, 0, sizeof(alpha_));
         memset(n_, 0, sizeof(n_));
         memset(table_, 0, sizeof(table_));
+        memset(age_, 0, sizeof(age_));
+        memset(buf_, 0, sizeof(buf_));
+        bufN_ = 0;
         k_ = 0;
         prev_ = -1;
     }
     void breakChain() { prev_ = -1; }
 
     int stored() const { return k_; }
+    int outliers() const { return bufN_; }
+    uint8_t age(int j) const { return age_[j]; }   // learned cycles since pattern j last matched (saturating)
     int last() const { return prev_; }
     bool canPredict() const { return prev_ >= 0 && k_ > 0; }
 
@@ -93,22 +115,22 @@ public:
         return s;
     }
 
-    // repPred of this cycle's hits under the h = 1 mixture: S3's information content with the same +-1-bin tolerance,
-    // missed expected hits counted, against the same base-rate IC0 (r from S3's counts), so it compares with repPred
-    // directly. False with no prediction or ic0 <= 0.
+    // repPred of this cycle's hits under the h = 1 mixture: S3's information content with a +-1-bin tolerance inside the
+    // cycle (S3's own wraps: its 1x is circular, the table's patterns follow one another), missed expected hits counted,
+    // against the same base-rate IC0 (r from S3's counts). False with no prediction or ic0 <= 0.
     bool score(const bool* hits, int nb, float r, float& out) const {
         float w[K] = {0.0f, 0.0f, 0.0f, 0.0f};
         if (!weights(1, w)) return false;
         float ic = 0.0f, ic0 = 0.0f;
         for (int i = 0; i < nb; i++) {
-            const int ip = (i + nb - 1) % nb, in = (i + 1) % nb;
-            const bool covered = hits[i] || hits[ip] || hits[in];
+            // the +-1-bin tolerance inside the cycle (2026-12-07): its first and last bins are a cycle apart
+            const bool hl = i > 0 && hits[i - 1], hr = i + 1 < nb && hits[i + 1];
+            const bool covered = hits[i] || hl || hr;
             const float pi = mix(w, i);
             if (hits[i]) {
                 float q = pi;
-                const float a = mix(w, ip), b = mix(w, in);
-                if (a > q) q = a;
-                if (b > q) q = b;
+                if (i > 0) { const float a = mix(w, i - 1); if (a > q) q = a; }
+                if (i + 1 < nb) { const float b = mix(w, i + 1); if (b > q) q = b; }
                 ic -= log2f(q);
                 ic0 -= log2f(r);
             } else if (!covered) {
@@ -121,36 +143,52 @@ public:
         return true;
     }
 
-    // Learn one cycle's hits (nb bins); returns the stored pattern it joined.
-    int learn(const bool* hits, int nb) {
-        const int j = assign(hits, nb);
-        if (j == k_) {   // found a new pattern (counts already 0 since the last reset)
-            memset(alpha_[j], 0, sizeof(alpha_[j]));
-            n_[j] = 0;
-            k_++;
+    // Learn one cycle's hits (nb bins; keep: the kick gate's verdict per raw hit, nullptr = every hit kept); returns the
+    // stored pattern it joined (-1: an outlier with no stored pattern to join, not learned, the chain broken).
+    int learn(const bool* hits, int nb, const bool* keep = nullptr) {
+        // the kept hits are read through hits and keep (no copy: the audio task's stack, plan 4.18 L6)
+        int best = -1, bm = 0, bd = 1;
+        if (k_ > 0) best = nearest(hits, keep, nb, bm, bd);
+        int j = best;
+        bool matched = best >= 0 && 10 * bm >= 4 * bd;
+        if (!matched) {   // F < 0.8 against every stored pattern: an outlier
+            int o = -1;
+            for (int b = 0; b < bufN_ && o < 0; b++) {
+                int m, d;
+                maskF(hits, keep, [this, b](int i) { return held(b, i); }, nb, m, d);
+                if (10 * m >= 4 * d) o = b;
+            }
+            if (o >= 0 && room()) {
+                j = found(nb, o);
+                matched = true;
+            } else {
+                hold(hits, keep, nb);
+                if (best < 0) { prev_ = -1; return -1; }
+            }
         }
-        // S3's snap against this pattern's p: a hit one bin off a bin that expects it more than here (not itself hit)
-        // moves there.
-        bool learnBin[MAX_BINS];
-        for (int i = 0; i < nb; i++) learnBin[i] = hits[i];
+        // S3's snap against this pattern's counts, inside the cycle: a hit one bin off a bin that expects it more (and
+        // isn't itself hit) moves there; a dropped hit moves too and is learned as a miss where it lands.
+        bool lb[MAX_BINS], kb[MAX_BINS];
+        for (int i = 0; i < nb; i++) { lb[i] = hits[i]; kb[i] = kept(hits, keep, i); }
         for (int i = 0; i < nb; i++) {
             if (!hits[i]) continue;
-            int best = i;
-            float pb = p(j, i);
-            const int nbrs[2] = {(i + nb - 1) % nb, (i + 1) % nb};
+            int to = i;
+            const int nbrs[2] = {i - 1, i + 1};
             for (int t = 0; t < 2; t++) {
                 const int q = nbrs[t];
-                const float pq = p(j, q);
-                if (!hits[q] && !learnBin[q] && pq > pb) { best = q; pb = pq; }
+                if (q < 0 || q >= nb || hits[q] || lb[q]) continue;
+                if (alpha_[j][q] > alpha_[j][to]) to = q;
             }
-            if (best != i) { learnBin[i] = false; learnBin[best] = true; }
+            if (to != i) { lb[i] = false; lb[to] = true; kb[to] = kept(hits, keep, i); kb[i] = false; }
         }
-        for (int i = 0; i < nb; i++) if (learnBin[i]) alpha_[j][i] += 256;
+        for (int i = 0; i < nb; i++) if (lb[i] && kb[i]) alpha_[j][i] += 256;
         n_[j] += 256;
         if (n_[j] > CEIL_Q8) {   // the ceiling: alpha + beta is n in every bin, so every bin halves at once
             for (int i = 0; i < nb; i++) alpha_[j][i] /= 2;
             n_[j] /= 2;
         }
+        for (int l = 0; l < k_; l++) if (age_[l] < 255) age_[l]++;
+        if (matched) age_[j] = 0;
         if (prev_ >= 0) {
             table_[prev_][j] += 256;
             uint32_t s = 0;
@@ -185,22 +223,68 @@ public:
         }
         memset(table_, 0, sizeof(table_));
         prev_ = -1;
+        bufN_ = 0;
     }
 
 private:
-    // The stored pattern a cycle joins (k_ = found a new one).
-    int assign(const bool* hits, int nb) const {
-        if (k_ == 0) return 0;
-        int best = 0, bestM = -1, bestD = 1;   // F = 2m / d, compared exactly as fractions
+    static bool kept(const bool* hits, const bool* keep, int i) { return hits[i] && (!keep || keep[i]); }
+    bool held(int b, int i) const { return (buf_[b][i >> 3] >> (i & 7)) & 1u; }
+
+    // The stored pattern a cycle's kept hits match best (F = 2m / d, compared exactly as fractions; first maximum on ties,
+    // as numpy's argmax), and its m, d.
+    int nearest(const bool* hits, const bool* keep, int nb, int& bm, int& bd) const {
+        int best = 0;
+        bm = -1;
+        bd = 1;
         for (int j = 0; j < k_; j++) {
             int m, d;
-            binF(hits, j, nb, m, d);
-            // F_j > F_best  <=>  2 m d_best > 2 m_best d  (first maximum on ties, as numpy's argmax)
-            if (bestM < 0 || (int32_t)m * bestD > (int32_t)bestM * d) { best = j; bestM = m; bestD = d; }
+            maskF(hits, keep, [this, j, nb](int i) { return predicted(j, i, nb); }, nb, m, d);
+            if (bm < 0 || (int32_t)m * bd > (int32_t)bm * d) { best = j; bm = m; bd = d; }
         }
-        // F < 0.8 <=> 2m/d < 4/5 <=> 10 m < 4 d; both empty is F = 1
-        const bool below = bestD > 0 && 10 * bestM < 4 * bestD;
-        return (below && k_ < K) ? k_ : best;
+        return best;
+    }
+
+    // A pattern can be founded: a slot is free, or the pattern matched least recently has gone STALE learned cycles
+    // unmatched.
+    bool room() const {
+        if (k_ < K) return true;
+        uint8_t oldest = 0;
+        for (int l = 0; l < K; l++) if (age_[l] > oldest) oldest = age_[l];
+        return oldest >= STALE;
+    }
+
+    // Found a pattern from held outlier o and this cycle: in a free slot, or replacing the one matched least recently
+    // (ties to the lower index; its table row and column cleared, and the chain broken if it was the last cycle's). The
+    // held cycle is learned first (no snap: the pattern is empty); the caller learns this one.
+    int found(int nb, int o) {
+        int j = k_;
+        if (k_ < K) {
+            k_++;
+        } else {
+            j = 0;
+            for (int l = 1; l < K; l++) if (age_[l] > age_[j]) j = l;
+            for (int l = 0; l < K; l++) table_[j][l] = table_[l][j] = 0;
+            if (prev_ == j) prev_ = -1;
+        }
+        memset(alpha_[j], 0, sizeof(alpha_[j]));
+        for (int i = 0; i < nb; i++) if (held(o, i)) alpha_[j][i] = 256;
+        n_[j] = 256;
+        age_[j] = 0;
+        for (int b = o; b + 1 < bufN_; b++) memcpy(buf_[b], buf_[b + 1], sizeof(buf_[b]));
+        bufN_--;
+        return j;
+    }
+
+    // Hold an outlier's kept hits (the oldest goes when OUTLIERS are held).
+    void hold(const bool* hits, const bool* keep, int nb) {
+        if (bufN_ == OUTLIERS) {
+            for (int b = 0; b + 1 < OUTLIERS; b++) memcpy(buf_[b], buf_[b + 1], sizeof(buf_[b]));
+            bufN_--;
+        }
+        memset(buf_[bufN_], 0, sizeof(buf_[bufN_]));
+        for (int i = 0; i < nb; i++)
+            if (kept(hits, keep, i)) buf_[bufN_][i >> 3] = (uint8_t)(buf_[bufN_][i >> 3] | (1u << (i & 7)));
+        bufN_++;
     }
 
     // Stored pattern j's predicted hit at bin i: a circular local maximum (>= left, > right) with p >= 0.4. Within a
@@ -211,23 +295,25 @@ private:
         return a >= l && a > r && 5u * ((uint32_t)a + 128u) >= 2u * ((uint32_t)n_[j] + 256u);
     }
 
-    // F between the hits and pattern j's predicted hits at +-1 bin (circular), one to one, each hit trying its own bin,
-    // then the one below, then the one above: F = 2m / d with d = hits + predictions (d = 0: both empty, F = 1).
-    void binF(const bool* hits, int j, int nb, int& m, int& d) const {
+    // F between the kept hits and a bin set (pred(i)) at +-1 bin inside the cycle (2026-12-07: not circular, its first
+    // and last bins are a cycle apart), one to one, each hit trying its own bin, then the one below, then the one above:
+    // F = 2m / d with d = hits + predictions (d = 0: both empty, F = 1).
+    template <class Pred>
+    static void maskF(const bool* hits, const bool* keep, Pred pred, int nb, int& m, int& d) {
         bool used[MAX_BINS];
         int nh = 0, np = 0;
         m = 0;
         for (int i = 0; i < nb; i++) {
             used[i] = false;
-            if (predicted(j, i, nb)) np++;
+            if (pred(i)) np++;
         }
         for (int i = 0; i < nb; i++) {
-            if (!hits[i]) continue;
+            if (!kept(hits, keep, i)) continue;
             nh++;
-            const int qs[3] = {i, (i + nb - 1) % nb, (i + 1) % nb};
+            const int qs[3] = {i, i - 1, i + 1};
             for (int t = 0; t < 3; t++) {
                 const int q = qs[t];
-                if (!used[q] && predicted(j, q, nb)) { used[q] = true; m++; break; }
+                if (q >= 0 && q < nb && !used[q] && pred(q)) { used[q] = true; m++; break; }
             }
         }
         d = nh + np;
@@ -237,6 +323,9 @@ private:
     uint16_t alpha_[K][MAX_BINS] = {{0}};   // Q8 hit counts per bin
     uint16_t n_[K] = {0};                   // Q8 cycles learned (alpha + beta in every bin)
     uint16_t table_[K][K] = {{0}};          // Q8: table_[i][j] = cycles of pattern j that followed one of pattern i
+    uint8_t age_[K] = {0};                  // learned cycles since each pattern last matched (saturating at 255)
+    uint8_t buf_[OUTLIERS][(MAX_BINS + 7) / 8] = {{0}};   // the held outliers' kept hits, oldest first
+    int8_t bufN_ = 0;                       // outliers held
     int8_t k_ = 0;                          // patterns stored
     int8_t prev_ = -1;                      // the last learned cycle's pattern (-1: no chain)
 };

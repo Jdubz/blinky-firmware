@@ -18,11 +18,15 @@
 //
 // Each cycle S3 learns: (1) score, causally: S3's 1x and every awake candidate's prediction of the cycle (from the
 // counts before it: circular local maxima, >= left and > right, with p >= 0.4, among bins learned at least once) is
-// matched to the cycle's hits, maximum one to one within +-1 bin, not circular; leaky sums M += m, D += hits +
-// predictions with lambda = exp(-T / 16 s); F = 2M / D. (2) The choice: a challenger (highest F other than the
-// incumbent, ties to the shorter cycle) that leads by more than 0.05 for 4.5 s of cycles becomes the incumbent.
-// (3) S3's novelty: counts x0.25 and a new section (1x, sums zeroed). (4) Learn at the pointer with S3's snap inside
-// the cycle's segment (never into another cycle's bins). (5) Advance.
+// matched to the cycle's kept hits (the kick gate's: plan 4.25, fixed 2026-12-07, a hit the gate drops is not a kick
+// the choice should predict), maximum one to one within +-1 bin, not circular; leaky sums M += m, D += kept hits +
+// predictions with lambda = exp(-T / 16 s); F = 2M / D. (2) The choice: each predictor other than the incumbent keeps
+// its own lead time, growing by the cycle's length while its F leads the incumbent's by more than 0.05 and back to 0
+// otherwise; the first to reach 4.5 s becomes the incumbent (several at once: the highest F, ties to the shorter
+// cycle), and every lead restarts. (Until 2026-12-07 one timer followed the best challenger and restarted whenever
+// the best changed, so two predictors trading the lead delayed a switch for ever.) (3) S3's novelty: counts x0.25 and
+// a new section (1x, sums and leads zeroed). (4) Learn at the pointer with S3's snap inside the cycle's segment (never
+// into another cycle's bins). (5) Advance.
 //
 // Every comparison of probabilities is exact in the Q8 integers (cross-multiplied), so the chip and the reference
 // (tests/tracker/cycle_choice_ref.py) read the same bins. No NaN: "not measured" is a flag (the core builds -Ofast).
@@ -66,13 +70,10 @@ public:
     }
     bool formed() const { return formed_; }
 
-    // A new section: the 1x is the incumbent, every sum is zeroed.
+    // A new section: the 1x is the incumbent, every sum and lead is zeroed.
     void newSection() {
-        sumM_[0] = sumD_[0] = 0.0f;
-        for (int c = 0; c < NC; c++) sumM_[c + 1] = sumD_[c + 1] = 0.0f;
+        for (int k = 0; k <= NC; k++) sumM_[k] = sumD_[k] = lead_[k] = 0.0f;
         chosen_ = 0;
-        challenger_ = NONE;
-        lead_ = 0.0f;
     }
 
     // S3's novelty event: every candidate's counts x0.25 (S3's rule), and a new section.
@@ -108,22 +109,23 @@ public:
 
     // A cycle S3 learns (nb bins, its hits; S3's counts a1/b1 before this cycle's novelty and learning; periodF = the
     // cycle's length in frames; novel = S3's novelty event fired on this cycle; toNext = the bins from its start to the
-    // next cycle's start; keep = which hits are learned as hits, the kick gate's verdict per raw hit (plan 4.25; nullptr:
-    // every hit): score, choose, learn, advance. Scoring reads every hit.
+    // next cycle's start; keep = the kick gate's verdict per raw hit (plan 4.25; nullptr: every hit kept): score,
+    // choose, learn, advance. Scoring and learning read the kept hits; a dropped hit still takes part in the snap.
     void cycle(const bool* hits, int nb, const uint16_t* a1, const uint16_t* b1, float periodF, bool novel,
                int toNext, const bool* keep = nullptr) {
         if (!formed_ || nb <= 0 || nb > MAX_SEG) return;
         dormancy(nb);
-        // (1) score every predictor's prediction of this cycle, from the counts before it
+        // (1) score every predictor's prediction of this cycle, from the counts before it, against its kept hits
         const float T = periodF / FPS;
         const float lam = expf(-T / TAU_S);
-        bool pred[MAX_SEG];
+        bool pred[MAX_SEG], kept[MAX_SEG];
+        for (int i = 0; i < nb; i++) kept[i] = hits[i] && (!keep || keep[i]);
         predict1x(a1, b1, nb, pred);
-        accumulate(0, pred, hits, nb, lam);
+        accumulate(0, pred, kept, nb, lam);
         for (int c = 0; c < NC; c++) {
             if (!cand_[c].on || !awake(c, nb)) continue;
             predictSegment(c, cand_[c].ptr, nb, pred);
-            accumulate(c + 1, pred, hits, nb, lam);
+            accumulate(c + 1, pred, kept, nb, lam);
         }
         haveScore_ = true;
         // (2) the choice
@@ -152,8 +154,15 @@ public:
     bool hasScore() const { return haveScore_; }
     float sumM(int k) const { return sumM_[k]; }
     float sumD(int k) const { return sumD_[k]; }
-    int challenger() const { return challenger_; }
-    float lead() const { return lead_; }
+    float lead(int k) const { return lead_[k]; }   // predictor k's lead time (s; 0 for the incumbent)
+    // The predictor with the longest running lead (ties to the lower index; NONE while none leads), and that lead.
+    int challenger() const {
+        int best = NONE;
+        for (int k = 0; k <= NC; k++)
+            if (lead_[k] > 0.0f && (best == NONE || lead_[k] > lead_[best])) best = k;
+        return best;
+    }
+    float lead() const { const int k = challenger(); return k == NONE ? 0.0f : lead_[k]; }
     bool on(int c) const { return cand_[c].on; }
     int bins(int c) const { return cand_[c].n; }
     int offset(int c) const { return cand_[c].off; }
@@ -191,15 +200,18 @@ public:
     }
 
 private:
-    // Candidates no longer than S3's cycle (nb bins) are dormant: their sums are zeroed, and a dormant incumbent (or
-    // challenger) hands back to the 1x at once. Run on every cycle S3 sees, so the reported choice is never a
-    // candidate shorter than S3's cycle (the chip's L6 found ccm 0.5 after a remap on a frozen cycle, 2026-12-05).
+    // Candidates no longer than S3's cycle (nb bins) are dormant: their sums and leads are zeroed, and a dormant
+    // incumbent hands back to the 1x at once (every lead restarts against the new incumbent). Run on every cycle S3
+    // sees, so the reported choice is never a candidate shorter than S3's cycle (the chip's L6 found ccm 0.5 after a
+    // remap on a frozen cycle, 2026-12-05).
     void dormancy(int nb) {
         for (int c = 0; c < NC; c++) {
             if (cand_[c].on && !awake(c, nb)) {
-                sumM_[c + 1] = sumD_[c + 1] = 0.0f;
-                if (chosen_ == c + 1) { chosen_ = 0; challenger_ = NONE; lead_ = 0.0f; }
-                if (challenger_ == c + 1) { challenger_ = NONE; lead_ = 0.0f; }
+                sumM_[c + 1] = sumD_[c + 1] = lead_[c + 1] = 0.0f;
+                if (chosen_ == c + 1) {
+                    chosen_ = 0;
+                    for (int k = 0; k <= NC; k++) lead_[k] = 0.0f;
+                }
             }
         }
     }
@@ -243,25 +255,26 @@ private:
     }
     int length(int k, int nb) const { return k == 0 ? nb : cand_[k - 1].n; }
 
+    // One lead time per predictor (fixed 2026-12-07): it grows by T while the predictor's F leads the incumbent's by
+    // more than the margin, and restarts at 0 otherwise. The first to hold its lead for DWELL_S becomes the incumbent
+    // (several on the same cycle: the highest F, ties to the shorter cycle); then every lead restarts.
     void choose(int nb, float T) {
-        int best = NONE;
-        float bestF = 0.0f;
+        const float fc = fOr0(chosen_);
+        int sw = NONE;
+        float swF = 0.0f;
         for (int k = 0; k <= NC; k++) {
-            if (k == chosen_) continue;
-            if (k > 0 && !awake(k - 1, nb)) continue;
+            if (k == chosen_ || (k > 0 && !awake(k - 1, nb))) { lead_[k] = 0.0f; continue; }
             const float fk = fOr0(k);
-            if (best == NONE || fk > bestF || (fk == bestF && length(k, nb) < length(best, nb))) {
-                best = k;
-                bestF = fk;
+            if (fk > fc + MARGIN) lead_[k] += T;
+            else lead_[k] = 0.0f;
+            if (lead_[k] >= DWELL_S && (sw == NONE || fk > swF || (fk == swF && length(k, nb) < length(sw, nb)))) {
+                sw = k;
+                swF = fk;
             }
         }
-        if (best != NONE && bestF > fOr0(chosen_) + MARGIN) {
-            if (best == challenger_) lead_ += T;
-            else { challenger_ = best; lead_ = T; }
-            if (lead_ >= DWELL_S) { chosen_ = best; challenger_ = NONE; lead_ = 0.0f; }
-        } else {
-            challenger_ = NONE;
-            lead_ = 0.0f;
+        if (sw != NONE) {
+            chosen_ = (int8_t)sw;
+            for (int k = 0; k <= NC; k++) lead_[k] = 0.0f;
         }
     }
 
@@ -299,7 +312,7 @@ private:
     uint16_t alpha_[POOL] = {0}, beta_[POOL] = {0};
     Cand cand_[NC];
     float sumM_[NC + 1] = {0.0f, 0.0f, 0.0f, 0.0f}, sumD_[NC + 1] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float lead_ = 0.0f;
-    int8_t chosen_ = 0, challenger_ = NONE;
+    float lead_[NC + 1] = {0.0f, 0.0f, 0.0f, 0.0f};   // each predictor's lead time (s)
+    int8_t chosen_ = 0;
     bool formed_ = false, haveScore_ = false;
 };
