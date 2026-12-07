@@ -285,6 +285,9 @@ const AudioControl& AudioTracker::update(float dt) {
         lastSlotCheckBeat_ = beatCount_;
         if (plpConfidence_ > 0.1f) {
             checkPatternSlots();
+#ifdef BLINKY_HOST_HARNESS
+            if (phaseTraceHook_) phaseTraceHook_(phaseTraceCtx_, 'S', signalFrame_, nullptr, 0, plpPattern_, plpPatternLen_);
+#endif
         }
     }
 
@@ -1206,6 +1209,12 @@ void AudioTracker::acfDecide() {
     targetPhase -= floorf(targetPhase);
     correctPlpPhase(targetPhase, periodJump ? 1.0f : plpPhaseGain);
     phaseLocked_ = true;
+#ifdef BLINKY_HOST_HARNESS
+    if (phaseTraceHook_) {
+        const double v[3] = {targetPhase, periodF, periodJump ? 1.0 : 0.0};
+        phaseTraceHook_(phaseTraceCtx_, 'D', signalFrame_, v, 3, nullptr, 0);
+    }
+#endif
 
 #ifdef BLINKY_HOST_HARNESS
     if (acfTraceHook_) {
@@ -1537,6 +1546,18 @@ void AudioTracker::updatePlpAnalysis() {
                 reverse(0, patLen);
             }
         }
+#ifdef BLINKY_HOST_HARNESS
+        // Where this pattern's bin 0 sits, on RhythmSignals' clock: the fold is end-aligned at the snapshot
+        // (acfJobPhaseFrames_ frames ago), bin patLen - 1 its newest frame; rotated, bin 0 is the accent, placed as the
+        // phase target places it (fractional accent bin). Unrotated, bin 0 is the oldest frame of the newest epoch.
+        if (phaseTraceHook_) {
+            const bool rotated = patLen == plpBestPeriod_;
+            const double v[2] = {static_cast<double>(signalFrame_) - acfJobPhaseFrames_ - (patLen - 1) +
+                                     (rotated ? plpAccentBin_ : 0.0f),
+                                 rotated ? 1.0 : 0.0};
+            phaseTraceHook_(phaseTraceCtx_, 'A', signalFrame_, v, 2, plpPattern_, patLen);
+        }
+#endif
     }
 
     // --- 3. PLP confidence from ACF strength + steep signal gate ---
