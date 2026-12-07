@@ -34,6 +34,8 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include <new>
+#include <type_traits>
 
 class CycleChoice {
     friend struct RhythmSignalsTest;
@@ -52,7 +54,9 @@ public:
     // Multiplier of candidate slot c (allocation order).
     static int mult(int c) { return c == 0 ? 4 : (c == 1 ? 2 : 3); }
 
-    void reset() { *this = CycleChoice(); }
+    // Every member back to its initializer, in place. `*this = CycleChoice()` built a 932 B temporary on the stack:
+    // on the nRF52840 that is the 4 KB listener task's, under scoreCycle's 2 KB frame (s3Reset -> form), past its end.
+    void reset() { new (this) CycleChoice(); }
 
     // S3's counts (re)formed on nb0 bins: the candidates re-form there (counts zero, pointers 0), new section.
     void form(int nb0) {
@@ -316,3 +320,5 @@ private:
     int8_t chosen_ = 0;
     bool formed_ = false, haveScore_ = false;
 };
+
+static_assert(std::is_trivially_destructible<CycleChoice>::value, "CycleChoice::reset() constructs over itself");
