@@ -848,25 +848,22 @@ private:
             // clock. Its verdict (plan 4.25): a kick in S3's window takes its raw hit's (keepHit), one outside it (a
             // start jittered past half a bin) its circular S3 bin's.
             const int L = sg.hi - sg.lo;
-            bool* seg = CycleChoice::segScratch(0);       // static scratch, not the loop stack (CycleChoice.h)
-            bool* segKeep = CycleChoice::segScratch(1);
-            memset(seg, 0, CycleChoice::SEG_MAX * sizeof(bool));
-            memset(segKeep, 0, CycleChoice::SEG_MAX * sizeof(bool));
+            CycleChoice::Bits seg, segKeep;   // packed, on the stack (20 B each; the nRF52840's loop stack is 4 KB)
             if (L >= 1 && L <= CycleChoice::SEG_MAX) {
                 const float half = periodF / nb_ * 0.5f;
                 for (int k = 0; k < kicks_.count; k++) {
                     const int x = clk_.place(now - kicks_.age(k, now), sg);
                     if (x < 0) continue;
-                    seg[x] = true;
+                    seg.set(x, true);
                     const float rel = kickRel(k, now, startFrame, back);
                     const int b = (int)lroundf(rel / periodF * nb_);
                     bool kept;
                     if (rel < -half || rel >= periodF - half) kept = keepBin[((b % nb_) + nb_) % nb_];
                     else kept = keepHit[b < 0 ? 0 : (b > nb_ - 1 ? nb_ - 1 : b)];
-                    if (kept) segKeep[x] = true;
+                    if (kept) segKeep.set(x, true);
                 }
             }
-            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, step, keepHit, seg, L, segKeep);
+            cc_.cycleBits(hits, nb_, alpha_, beta_, periodF, novel, step, keepHit, seg, L, segKeep);
         }
         if (novel)
             for (int i = 0; i < nb_; i++) {

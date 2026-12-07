@@ -1503,7 +1503,7 @@ Nothing structural (M1's phrase part, §4.21, S4's truth) is measured before ste
   - `BarClock` is 36 B, replacing the anchor's 12 B.
   - `RhythmSignals`' three online pickers were packed: the head and fill counters are `uint8_t`, 8 B each. So `rsBytes` stays **4088 B** (R6's `static_assert` holds).
   - Per learned cycle: one fit (four int64 divisions), and a position (one division) for each kick in the segment.
-  - **Stack:** the six SEG_MAX arrays (the segment and its verdicts, scoring's prediction and kept hits, learning's two) live in function-local static scratch (792 B of static RAM, not state), not on the loop task's stack. The PR's first hardware run had them on the stack: the nRF52840, whose loop stack is 4 KB with about 1.75 KB free at #362, reset four times within 30 s of boot and then stopped answering until the box's recovery reflashed it. The ESP32-S3, with an 8 KB loop stack, ran it.
+  - **Stack and R6:** the segment's flags (hits, verdicts) and the scoring and learning flags are packed bit sets (`CycleChoice::Bits`, 20 B for 132 bins) on the stack, never state. The loop task's frame is smaller than before this change (six 20 B sets against four 88 B bool arrays). A first version kept 132 B bool arrays on the stack; a second moved them to static scratch, 792 B that would count as rhythm state (R6: `rsBytes` 4880). Both crashed the nRF52840 on the box (§10 item 7). `rsBytes` stays 4088.
 
 ### 4.25 Kick evidence: a percussive confirmation of each kick event (§7 item 10; next, owner 2026-12-05)
 

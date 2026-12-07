@@ -200,6 +200,20 @@ public:
     static constexpr int POOL = 216;                   // bins: x4 + x2 + x3 of a 24-bin cycle (dnb's two beats)
     static constexpr int MAX_SEG = 88;                 // S3's bin cap (RhythmSignals::MAX_BINS): one cycle's bins
     static constexpr int SEG_MAX = 132;                // a segment over 1.5 S3 cycles is not learned or scored
+
+    // One flag per bin of a segment, packed (R6 and the nRF52840's 4 KB loop stack, 2026-12-08: a SEG_MAX bool array
+    // is 132 B, this is 20 B). Per-call temporaries on the stack, never state.
+    struct Bits {
+        static constexpr int WORDS = (SEG_MAX + 31) / 32;
+        uint32_t w[WORDS];
+        Bits() { clear(); }
+        void clear() { for (int i = 0; i < WORDS; i++) w[i] = 0u; }
+        bool operator[](int i) const { return (w[i >> 5] >> (i & 31)) & 1u; }
+        void set(int i, bool v) {
+            if (v) w[i >> 5] |= 1u << (i & 31);
+            else w[i >> 5] &= ~(1u << (i & 31));
+        }
+    };
     static constexpr uint32_t CEIL_Q8 = 200 * 256;     // S3's count ceiling
     static constexpr float FPS = 62.5f;
     static constexpr float TAU_S = 16.0f;              // the F sums' time constant (one 8-bar phrase at 120 BPM)
@@ -280,22 +294,35 @@ public:
             L = nb;
             segKeep = keep;
         }
+        Bits sb, sk;
+        if (L >= 1 && L <= SEG_MAX)
+            for (int i = 0; i < L; i++) {
+                sb.set(i, seg[i]);
+                sk.set(i, !segKeep || segKeep[i]);
+            }
+        cycleBits(hits, nb, a1, b1, periodF, novel, toNext, keep, sb, L, sk);
+    }
+    // The same with the segment packed (RhythmSignals' call): segKeep's bit is the kick gate's verdict on the
+    // segment's hit there (set wherever every hit is kept).
+    void cycleBits(const bool* hits, int nb, const uint16_t* a1, const uint16_t* b1, float periodF, bool novel,
+                   int toNext, const bool* keep, const Bits& seg, int L, const Bits& segKeep) {
+        if (!formed_ || nb <= 0 || nb > MAX_SEG) return;
         dormancy(nb);
         // (1) score every predictor's prediction of this cycle, from the counts before it, against its kept hits
-        // (its own scope: the loop task's stack holds these or learn()'s, not both)
         const float T = periodF / FPS;
         {
             const float lam = expf(-T / TAU_S);
-            bool* pred = scratch(0);
-            bool* kept = scratch(1);
-            for (int i = 0; i < nb; i++) kept[i] = hits[i] && (!keep || keep[i]);
-            predict1x(a1, b1, nb, pred);
+            Bits pred, kept;
+            for (int i = 0; i < nb; i++) {
+                kept.set(i, hits[i] && (!keep || keep[i]));
+                pred.set(i, peak(a1, b1, nb, i));
+            }
             accumulate(0, pred, kept, nb, lam);
             if (L >= 1 && L <= SEG_MAX)
-                for (int i = 0; i < L; i++) kept[i] = seg[i] && (!segKeep || segKeep[i]);
+                for (int i = 0; i < L; i++) kept.set(i, seg[i] && segKeep[i]);
             for (int c = 0; c < NC; c++) {
                 if (!cand_[c].on || !awake(c, nb) || !fits(c, L)) continue;
-                predictSegment(c, cand_[c].ptr, L, pred);
+                for (int i = 0; i < L; i++) pred.set(i, peakAt(c, cand_[c].ptr + i));
                 accumulate(c + 1, pred, kept, L, lam);
             }
         }
@@ -308,19 +335,6 @@ public:
         for (int c = 0; c < NC; c++)
             if (cand_[c].on && awake(c, nb) && fits(c, L)) learn(c, seg, L, segKeep);
         advance(toNext);
-    }
-    // Per-call scratch (four SEG_MAX arrays), function-local statics rather than the loop task's stack: the nRF52840's
-    // loop stack is 4 KB (AudioTracker.h), and segments of up to SEG_MAX bins would add 0.5 KB there. Not state: each
-    // call writes every entry it reads (so rsBytes, the object's size, is unchanged); one RhythmSignals runs per device,
-    // on one task, so no two calls overlap.
-    static bool* scratch(int k) {
-        static bool buf[4][SEG_MAX] = {{false}};
-        return buf[k];
-    }
-    // The candidates' segment buffers RhythmSignals fills (hits, kept verdicts), scratch of the same kind.
-    static bool* segScratch(int k) {
-        static bool buf[2][SEG_MAX] = {{false}};
-        return buf[k];
     }
     // A segment candidate c learns and is scored on: 1 to SEG_MAX bins, no longer than its bar.
     bool fits(int c, int L) const { return L >= 1 && L <= SEG_MAX && L <= cand_[c].n; }
@@ -360,13 +374,12 @@ public:
 
     // Candidate c's predicted hits over nb bins from bar bin `from` (circularly), into pred[0..nb).
     void predictSegment(int c, int from, int nb, bool* pred) const {
+        for (int i = 0; i < nb; i++) pred[i] = peakAt(c, from + i);
+    }
+    // Candidate c predicts a hit at bar bin j (circularly).
+    bool peakAt(int c, int j) const {
         const int n = cand_[c].n;
-        const uint16_t* a = alpha_ + cand_[c].off;
-        const uint16_t* b = beta_ + cand_[c].off;
-        for (int i = 0; i < nb; i++) {
-            const int j = (from + i) % n;
-            pred[i] = peak(a, b, n, j);
-        }
+        return peak(alpha_ + cand_[c].off, beta_ + cand_[c].off, n, ((j % n) + n) % n);
     }
 
     // S3's 1x predicted hits on its own counts (nb bins, circular).
@@ -376,7 +389,8 @@ public:
 
     // The maximum one-to-one matching of hits and predictions within +-1 bin, not circular: each hit in turn takes the
     // first free prediction at or after its left neighbour (optimal for unit intervals on a line).
-    static int matches(const bool* hits, const bool* pred, int nb) {
+    template <class H, class P>
+    static int matches(const H& hits, const P& pred, int nb) {
         int m = 0, j = 0;
         for (int i = 0; i < nb; i++) {
             if (!hits[i]) continue;
@@ -428,7 +442,7 @@ private:
         return pGe(a[j], b[j], a[l], b[l]) && pGt(a[j], b[j], a[r], b[r]) && 5 * pnum(a[j]) >= 2 * pden(a[j], b[j]);
     }
 
-    void accumulate(int k, const bool* pred, const bool* hits, int nb, float lam) {
+    void accumulate(int k, const Bits& pred, const Bits& hits, int nb, float lam) {
         int h = 0, p = 0;
         for (int i = 0; i < nb; i++) { h += hits[i]; p += pred[i]; }
         const int m = matches(hits, pred, nb);
@@ -469,13 +483,12 @@ private:
     // cycle's bins only, to a neighbour that isn't hit and expects a hit more than its own bin), then the counts
     // and S3's ceiling. A hit the kick gate drops (keep[i] false) still takes part in the snap and is learned as a miss
     // where it lands.
-    void learn(int c, const bool* hits, int nb, const bool* keep) {
+    void learn(int c, const Bits& hits, int nb, const Bits& keep) {
         const int n = cand_[c].n, ptr = cand_[c].ptr;
         uint16_t* a = alpha_ + cand_[c].off;
         uint16_t* b = beta_ + cand_[c].off;
-        bool* lb = scratch(2);
-        bool* kb = scratch(3);
-        for (int i = 0; i < nb; i++) { lb[i] = hits[i]; kb[i] = hits[i] && (!keep || keep[i]); }
+        Bits lb = hits, kb;
+        for (int i = 0; i < nb; i++) kb.set(i, hits[i] && keep[i]);
         for (int i = 0; i < nb; i++) {
             if (!hits[i]) continue;
             int best = i;
@@ -488,7 +501,12 @@ private:
                 // p_q > p_best (no floor on p_q: plan 10 item 7)
                 if (pGt(a[jq], b[jq], a[jb], b[jb])) { best = q; jb = jq; }
             }
-            if (best != i) { lb[i] = false; lb[best] = true; kb[best] = !keep || keep[i]; kb[i] = false; }
+            if (best != i) {
+                lb.set(i, false);
+                lb.set(best, true);
+                kb.set(best, keep[i]);
+                kb.set(i, false);
+            }
         }
         for (int i = 0; i < nb; i++) {
             const int j = (ptr + i) % n;
