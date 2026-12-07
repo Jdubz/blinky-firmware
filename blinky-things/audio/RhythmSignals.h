@@ -177,6 +177,11 @@ public:
     // never steps; nothing else changes.
     const SnareScore& snare() const { return snare_; }
     void setSnare(bool on) { snareOn_ = on; if (!on) snare_.reset(); }
+#ifdef BLINKY_HOST_HARNESS
+    // Host only (the harness's --snare-restarts): called at each new-track signal, inside onCycle (static: rsBytes is
+    // the device's).
+    static inline void (*newTrackHook)() = nullptr;
+#endif
 
     void reset() { *this = RhythmSignals(); }
 
@@ -683,12 +688,24 @@ private:
 
     // S3's silence clock (plan 4.7): no kick for FREEZE (2 s) freezes the counts, FREEZE_MAX (30 s) more resets them.
     // Every cycle that ends while S3 is active advances it, scored or off the lock. Returns true while frozen.
+    // The reset is S3's "new track" (repetition.py: IDyOM empties its short-term model per piece): the snare score's
+    // track-relative normaliser restarts with it (SnareScore::newTrack; the weights were fitted fresh per track), once
+    // per silence: S3 resets again on every cycle until a kick returns.
     bool silenceStep(bool any, float periodF) {
         if (any) { quiet_ = 0.0f; frozen_ = 0.0f; }
         else quiet_ += periodF;
         if (!(quiet_ >= FREEZE)) return false;
+        const bool first = !(frozen_ >= FREEZE_MAX);   // the silence's first reset
         frozen_ += periodF;
-        if (frozen_ >= FREEZE_MAX) s3Reset();
+        if (frozen_ >= FREEZE_MAX) {
+            s3Reset();
+            if (first) {
+                snare_.newTrack();
+#ifdef BLINKY_HOST_HARNESS
+                if (newTrackHook) newTrackHook();
+#endif
+            }
+        }
         return true;
     }
 

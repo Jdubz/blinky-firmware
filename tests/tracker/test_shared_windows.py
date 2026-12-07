@@ -64,7 +64,8 @@ def test_subframe_gate_gain_is_paired_at_every_shift(monkeypatch):
     (TS, ["V.shared_records(", "SM.shared_snare_means("]),
 ])
 def test_study_track_compares_on_shared_windows(mod, uses):
-    src = inspect.getsource(mod.study_track)
+    # the snare memory study compares its streams once every pass is in (finish_row, since 2026-12-07)
+    src = inspect.getsource(getattr(mod, "finish_row", mod.study_track))
     for u in uses:
         assert u in src, f"{mod.__name__}.study_track does not use {u}"
 

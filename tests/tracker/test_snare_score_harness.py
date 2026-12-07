@@ -222,3 +222,104 @@ def test_header_configs_match_their_weights_files():
         assert int(re.search(r"NZ = (\d+);", body).group(1)) == len(v.z_names())
         assert int(re.search(r"K = (\d+);", body).group(1)) == v.k
         assert w["feature_names"] == v.columns()
+
+
+# --- D.8's two lone-clap kits (built 2026-12-07): what each model does with a lone clap, and the memory's verdict ------
+
+
+_clap_cache: dict = {}
+
+
+def clap_run(kind, tmp_path_factory):
+    if kind not in _clap_cache:
+        import rhythm_xref as XR
+        tmp = tmp_path_factory.mktemp(f"clap_{kind}")
+        tr = S.clap_kit_track(kind)
+        p = tmp / "in.pcm"
+        tr.render(-50.0).tofile(p)
+        sn, snf = tmp / "snare.csv", tmp / "snare_full.csv"
+        files = XR.harness(EXE, p, tmp / "r", ["--onset-pattern-bias=0.3", f"--snare-dump={sn}",
+                                                f"--snare-full-dump={snf}", "--frame-features-exact=1"])
+        _clap_cache[kind] = (XR.load(files), tr.truth, SX.read_dump(files["frames"]),
+                             {"nrf": SX.read_dump(sn), "s3": SX.read_dump(snf)})
+    return _clap_cache[kind]
+
+
+LEARNED_S = 20.0     # the verdict is read after half the 40 s kit: 10 bars, 40 beat cycles, past the choice's warm-up
+
+
+@needs_harness
+@pytest.mark.parametrize("kind", ["slot", "random"])
+def test_clap_kits_role_verdict(kind, tmp_path_factory):
+    """D.1's role verdict on D.8's two kits, at -50 dB on the chip's own cycles.
+
+    The memory (the cycle choice over the chip's cycles, snare_memory_study.choice_wraps) is fed the claps as perfect
+    sound (the truth's times at the frame clock's lag), so the verdict tests role alone:
+      slot    a clap on 2 and 4 of every bar is hit on every other beat of a beat cycle, every cycle of a two-beat or a
+              bar candidate: once the chosen candidate holds those bins (p >= 0.4 after a few bars), every clap after
+              LEARNED_S is in pattern but for the choice's hysteresis and the chip's irregular cycles: at least half
+      random  2 claps a bar at random among 14 steps hit any one step on about 1 bar in 7 (p about 0.14 on a bar cycle,
+              below the 0.4 a prediction needs): in pattern only by chance, at most a quarter
+    What each model does with the lone clap (its p and whether it fires, both chip configurations) and the verdict on the
+    chip's own events are printed, not asserted: the score reads sound (D.1), and the trimmed models scored a lone clap
+    0.013-0.033 on the kit (D.10)."""
+    import snare_memory_study as M
+    run, truth, frames, dumps = clap_run(kind, tmp_path_factory)
+    beat_f = truth.beat_s * 62.5
+    claps = np.asarray(truth.others["C"], float)
+    lag = M.HL.CANDIDATE_S
+    wraps = M.choice_wraps(run, M.constant([int(round((c + lag) * 62.5)) for c in claps]), beat_f)
+    pred, _ = M.CS.predicted_times(wraps, "chosen", 1)
+    late = claps[claps >= LEARNED_S]
+    share = float(M.in_pattern(late + lag, pred).mean())
+    for tag, dump in dumps.items():
+        p, cls = kit_classes(dump, frames, truth)
+        ev = M.chip_events(dump)
+        ev_t = np.asarray([n / 62.5 for n, _ in ev], float)
+        w = M.choice_wraps(run, M.provider_of(ev), beat_f)
+        pe, _ = M.CS.predicted_times(w, "chosen", 1)
+        chip_share = float(M.in_pattern(ev_t[ev_t >= LEARNED_S], pe).mean()) if (ev_t >= LEARNED_S).any() else None
+        on_clap = int(sum(np.any(np.abs(ev_t - lag - c) <= 0.05) for c in claps))
+        print(f"clap kit {kind} {tag}: lone clap p median {np.median(p[cls == 'clap']) if (cls == 'clap').any() else None}"
+              f" (n {(cls == 'clap').sum()}), events {len(ev)}, on claps {on_clap} of {len(claps)}; the memory's "
+              f"in-pattern share of the chip's events after {LEARNED_S:.0f} s {chip_share}")
+    print(f"clap kit {kind}: perfect-sound claps in pattern after {LEARNED_S:.0f} s: {share:.3f} ({len(late)} claps)")
+    if kind == "slot":
+        assert share >= 0.5, share
+    else:
+        assert share <= 0.25, share
+
+
+# --- the normaliser across tracks (2026-12-07): S3's new-track reset restarts it on both chips --------------------------
+
+
+def new_track_pcm(tmp: Path) -> Path:
+    """Two tracks with 37.5 s between them that hold hats only (no kick event: A8): 16 bars of kicks, snares and hats at
+    128 BPM, 20 bars of hats, 12 bars of the first pattern. S3's silence clock freezes after 2 s and resets 30 s later,
+    inside the hats, so the snare normaliser restarts before the second track's candidates."""
+    tr = S.Track(90.0, seed=5)
+    full = {"K": [0, 4, 8, 12], "S": [4, 12], "H": [2, 6, 10, 14]}
+    t = tr.bars(full, 128.0, 0.0, 16)
+    t = tr.bars({"H": [2, 6, 10, 14]}, 128.0, t, 20)
+    tr.bars(full, 128.0, t, 12)
+    p = tmp / "in.pcm"
+    tr.render().tofile(p)
+    return p
+
+
+@needs_harness
+def test_new_track_restarts_the_snare_normaliser_on_both_configurations(tmp_path_factory):
+    """One new-track signal, inside the hats; both configurations equal the reference given it (L3), and the reference
+    without it does not (the restart changed the scores that followed: the mutant that ignores it)."""
+    tmp = tmp_path_factory.mktemp("newtrack")
+    files = SX.harness(EXE, new_track_pcm(tmp), tmp / "run", ["--onset-pattern-bias=0.3"])
+    restarts = SX.read_restarts(files["restarts"])
+    print("new-track signals at frames", restarts)
+    assert len(restarts) == 1 and 16 * 1.875 * 62.5 + 30 * 62.5 < restarts[0] < 36 * 1.875 * 62.5
+    res = SX.check_run(files)
+    for tag, r in res.items():
+        assert r["failures"] == [] and r["restarts"] == 1, (tag, r["failures"][:5])
+    frames = SX.read_dump(files["frames"])
+    w, v = SX.weights_and_variant(SX.header_sources()["s3"])
+    ignored = SX.compare(frames, SX.read_dump(files["snare_full"]), w, v, restarts=())
+    assert ignored["failures"], "the restart changed nothing after it"

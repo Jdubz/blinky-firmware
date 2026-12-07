@@ -262,6 +262,34 @@ def kit_track(seconds: float = 40.0, bpm: float = 120.0, seed: int = 0) -> Track
     return tr
 
 
+# D.8's two lone-clap kits (SNARE_DETECTION_RESEARCH_2026_12.md 9, for D.1's role verdict; built 2026-12-07): a lone
+# clap (no snare layered, no kick under it) on the backbeat of every bar, as in breakbeat, against the same claps at
+# random 16ths. Breakbeat kicks (1 and the "and" of 2) and hats between. Where a clap sits is the role question, which
+# the score can't see (it reads sound) and the memory's verdict reports; no position is a rule here.
+CLAP_SLOT_BAR = {"K": [0, 6], "H": [2, 10, 14], "C": [4, 12]}
+CLAP_FREE_STEPS = [s for s in range(16) if s not in (0, 6)]    # a random clap never lands on a kick
+
+
+def clap_kit_track(kind: str, seconds: float = 40.0, bpm: float = 120.0, seed: int = 0) -> Track:
+    """kind "slot": CLAP_SLOT_BAR every bar; "random": the same kicks and hats with as many claps per bar (2) at random
+    16ths off the kicks, drawn per bar from the seed. The claps go to truth.others["C"]; the sounds are the kit's."""
+    if kind not in ("slot", "random"):
+        raise ValueError(f"unknown clap kit {kind!r}")
+    tr = Track(seconds, seed)
+    rng = np.random.default_rng([seed, 7])
+    snare_bp(rng)                                    # the kit's draw order: its clap is the kit's clap
+    tom(rng)
+    tr.sounds["C"] = clap(rng)
+    steps = np.random.default_rng([seed, 23])
+    t = 0.0
+    while t < seconds:
+        bar = dict(CLAP_SLOT_BAR)
+        if kind == "random":
+            bar["C"] = sorted(steps.choice(CLAP_FREE_STEPS, size=2, replace=False).tolist())
+        t = tr.bars(bar, bpm, t, 1)
+    return tr
+
+
 def sidechain_gain(n: int, kicks: list[float], depth_db: float, attack_s: float, hold_s: float,
                    release_s: float) -> np.ndarray:
     """A kick-keyed ducking gain per sample (linear): 0 dB, then from each kick a fall of depth_db over attack_s, a hold

@@ -488,6 +488,26 @@ static void testS3ResetsAfterSilenceOffTheLock() {
     CHECK(b[1] > 50.0f && b[2] > 50.0f, "20 s of silence freezes: repN back %f, %f (want the counts kept)", b[1], b[2]);
 }
 
+// The snare score's normaliser restarts with S3's new-track reset (the review of 2026-12-07): after 35 s of silence the
+// snare score has a restart pending; after 20 s (a freeze) it hasn't; RhythmSignals::reset() leaves none.
+static bool snareRestartAfterSilence(uint32_t silence) {
+    RhythmSignals r;
+    drive(r, 0, 3000, 30, 30.0f, 30);
+    if (r.snare().restartPending()) return true;    // never before the silence
+    for (uint32_t f = 3000; f < 3000 + silence; f++) {
+        frame(r, f, false);
+        if ((f - 3000) % 45 == 0) r.onCycle(f, 0.0f, 45.0f);
+    }
+    return r.snare().restartPending();
+}
+
+static void testSnareNormaliserRestartsWithS3sNewTrack() {
+    CHECK(snareRestartAfterSilence(2190), "35 s of silence: the snare normaliser restart is pending");
+    CHECK(!snareRestartAfterSilence(1250), "20 s of silence (a freeze): no snare restart");
+    RhythmSignals r;
+    CHECK(!r.snare().restartPending(), "a fresh RhythmSignals has none");
+}
+
 // S2 needs music (2026-12-04): agree and agreeLock are undefined at a decision without kick events in the last 2 s
 // (S1's evidence), even with source votes and a decided period; defined again once kicks return.
 static void testAgreeNeedsKickEvents() {
@@ -988,6 +1008,7 @@ int main() {
     testReopenEndKeepsTheOlderEntries();
     testEvidenceInclusiveAt125();
     testS3ResetsAfterSilenceOffTheLock();
+    testSnareNormaliserRestartsWithS3sNewTrack();
     testReopenNeedsScoredEndedCycles();
     testTableAbab();
     testTableAbac();

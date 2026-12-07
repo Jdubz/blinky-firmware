@@ -18,6 +18,14 @@ The known lags, each calibrated once from the per-track searches on the 15 compl
   47391929368; 16.0-32.2 ms). The same events searched against kicks + snares gave -57.7 and -20.0 ms on
   techno-minimal-01 and techno-minimal-emotion (pattern_sequence, run 47424008341).
 
+- CANDIDATE_S, picker onsets on the spectral-frame clock (the frame dump's `t`, RhythmSignals' frame / 62.5): the
+  snare score's candidates and events, stage D's un-biased candidates. 16.7 ms, the median of the per-track searches of
+  the nRF52840's snare events against the human snares on the 15 complete reviews (snare_memory, tracker-study run
+  47782416278; 12.5-21.2 ms, none ambiguous). Stage D's own per-track re-centred lags of every un-biased candidate
+  against kicks + snares agree (run 47572337841: median 15.5 ms at -50 dB, 13.0-19.0). ONSET_S is the same picker on
+  the rows' clock, which runs about 7 ms later (the 60 fps rows' latency, plan 10 item 7): the snare studies placed
+  frame-clock events at ONSET_S until 2026-12-07.
+
 The search stays, as a cross-check only: every track's searched lag is reported beside the known one, and one more than
 DISAGREE_S away (or none at all) is printed and flagged in the study's JSON. It never replaces the known lag. Each
 run's summary gives the median of its unambiguous searches against the known lag, so a detector change that moves the
@@ -44,6 +52,7 @@ from blinky_scoring.lag import FALLBACK, SIMULATED, estimate_lag  # noqa: E402
 
 ONSET_S = 0.0237
 KICK_EVENT_S = 0.0217
+CANDIDATE_S = 0.0167
 # A searched lag this far from the known one is a disagreement: two steps of the search's 10 ms grid, beyond the
 # per-track spread of the calibration searches (-3.7..+5.5 ms for onsets, -5.7..+10.5 ms for kick events).
 DISAGREE_S = 0.020

@@ -795,6 +795,31 @@ Study `snare_memory` (run 47600501220). The record is the coupled-rhythm plan's 
 - every other output byte-identical with the score off.
 The run with the chosen weights repeats this as the PR's gate.
 
+### D.13 The review's fixes and the two lone-clap kits (2026-12-07)
+
+The record is the coupled-rhythm plan's §9, "The snare review's fixes".
+- **The refit with the L2 grid past 10** (λ to 1000; the folds now choose 30 or 100) and the known lag gives λ 30 and the same trim choice (468 B, held-out F 0.634). `SnareWeights.h` is regenerated from it.
+- **tau by held-out T3s** falls to 0.20, on a curve flat from 0.05 to 0.45 within the noise. Against the fold's F tau it gains +0.008 (within noise), with goa and techno-minimal-01 down 0.15.
+- **D.8's two lone-clap kits** (`synth.clap_kit_track`; L2 in `test_snare_score_harness.py`):
+  - **slot** (a lone clap on 2 and 4, breakbeat kicks): both chips score the clap at a median p of 0.05 and never fire, so the memory misses a lone-clap backbeat;
+  - **random** (2 claps a bar at random 16ths): 14 of 40 claps fire, all out of pattern;
+  - **with perfect-sound claps**, the memory's verdict is 1.000 in pattern (slot) against 0.050 (random).
+  - The verdict reads role once the sound is detected. The trimmed features don't detect a lone clap. No position rule is made of it.
+
+### D.12 The normaliser across tracks (review of 2026-12-07)
+
+**The gap.** The score's normaliser (the anchored means, the MADs and the strength quantile) is track-relative by design, and the weights were fitted with it starting fresh on every track. On the chip it ran from boot, reset only by `RhythmSignals::reset()`, so a new song inherited the old song's anchors for the first 30-60 s of candidates (α = 1/32 on the anchors, which move on about a quarter of the candidates).
+
+**The signal the chip has.** S3's silence clock: no kick event for 2 s freezes its counts, and 30 s more resets them as a new track (IDyOM empties its short-term model per piece; `repetition.py`). The chip has no other song-change signal; a DJ mix with no gap gives none, and the normaliser then adapts at its own rate, as before.
+
+**The change (both chips, reported only).** At the silence's first reset (S3 resets again on every cycle until a kick returns, but the signal fires once), `RhythmSignals` calls `SnareScore::newTrack()`. The normaliser restarts, warm-up included, at the next candidate. A candidate pending at the signal finishes on the old state. The rings and the previous frame are the audio's own and stay. The flag fills a padding byte, so `rsBytes` is unchanged (4088 B on the nRF52840).
+
+**Tests.**
+- **C++:** after `newTrack()` the next candidates repeat the warm-up and then equal a fresh score on the same candidates; a pending candidate is scored on the old state; the size holds. 35 s of silence leaves a restart pending, 20 s (a freeze) doesn't.
+- **Reference:** `SnareRef(restarts=...)`, the harness's `--snare-restarts`. After the signal the z values equal stage A's `normalise` run on those candidates alone. A signal at a candidate's own frame takes the next candidate (must-fail mutant: `>=`). No signals is today's reference.
+- **L3:** two tracks with 37.5 s of hats between them give one signal; both configurations equal the reference given it, and fail without it. The corpus L3 now reads every run's signals.
+- **L4:** every other output is unchanged.
+
 ## Sources
 
 **Drum transcription, per-class results**

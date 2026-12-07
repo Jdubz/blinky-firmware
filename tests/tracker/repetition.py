@@ -33,6 +33,9 @@ weights are the log-likelihood ratio of a slot hit every other cycle (1/2) again
 S3's 30 s silence, and the cycle is learned into the fresh counts. 29 is the smallest threshold that a one-bar fill on
 a beat cycle (4 consecutive hits, 28) can't reach. Under the null (a tested slot hit at its rate pi_b < 1/4) the drift
 is below 1/4 x 7 - 3/4 x 4 < 0. Frozen and off-lock cycles leave the statistic as it is; a remap or reset zeroes it.
+new_slot may also be a whole number: the alarm threshold h in place of SLOT_H (2026-12-07: h sized by the CUSUM's
+average run lengths at the chip's measured slot-hit rates, cusum_arl.py; True is SLOT_H). The alarm's slots are kept in
+`last_alarm_bins` (a diagnosis reads them).
 Integer arithmetic throughout (the gate is a cross-multiplied comparison of the Q8 counts), so a chip port can be
 exact.
 
@@ -152,13 +155,16 @@ def dilate(hits: np.ndarray) -> np.ndarray:
     return h | np.roll(h, 1) | np.roll(h, -1)
 
 
-def slot_step(g: np.ndarray, hits: np.ndarray, alpha: np.ndarray, beta: np.ndarray) -> tuple[np.ndarray, bool]:
-    """One learned cycle of the new-slot CUSUM: the statistic after it (int) and whether it alarms. hits: the cycle's
-    hits as S3 learns them (snapped); alpha, beta: the counts before learning them."""
+def slot_step(g: np.ndarray, hits: np.ndarray, alpha: np.ndarray, beta: np.ndarray,
+              h: int | None = None) -> tuple[np.ndarray, bool]:
+    """One learned cycle of the new-slot CUSUM: the statistic after it (int) and whether it alarms (any slot at h or
+    above; None: SLOT_H). hits: the cycle's hits as S3 learns them (snapped); alpha, beta: the counts before learning
+    them."""
+    h = SLOT_H if h is None else h
     quiet = quiet_slots(alpha, beta)
     step = np.where(dilate(hits), SLOT_W_HIT, -SLOT_W_MISS)
     g = np.where(quiet, np.maximum(0, np.asarray(g, int) + step), 0).astype(int)
-    return g, bool((g >= SLOT_H).any())
+    return g, bool((g >= h).any())
 
 
 GATE_REF = "confirmed"   # the reference rate's bins: weighted by confirmed events ("busiest": before 2026-12-07)
@@ -253,7 +259,8 @@ class Repetition:
     cycle_s: float
     t_half_s: float | None
     tol: int = 1
-    new_slot: bool = False      # the section reset on a new slot (module docstring); off: today's S3
+    new_slot: bool | int = False   # the section reset on a new slot (module docstring; an int: its threshold h); off:
+    #                                today's S3
     alpha: np.ndarray = field(init=False)
     beta: np.ndarray = field(init=False)
     g: np.ndarray = field(init=False)   # the new-slot CUSUM per bin (whole numbers)
@@ -264,6 +271,12 @@ class Repetition:
     ema: float = float("nan")   # repPred's slow average
     below: int = 0              # consecutive scored cycles below ema - margin
     cycles_scored: int = 0
+    last_alarm_bins: tuple = ()  # the slots of the last new-slot alarm (a diagnosis reads them)
+
+    @property
+    def slot_h(self) -> int:
+        """The new-slot CUSUM's alarm threshold: SLOT_H for new_slot=True, else new_slot itself."""
+        return SLOT_H if self.new_slot is True else int(self.new_slot)
 
     def __post_init__(self) -> None:
         self.alpha = np.zeros(self.nb)
@@ -315,8 +328,9 @@ class Repetition:
             return raw.copy(), np.where(raw, np.arange(len(raw)), -1)
         hits, dest = snapped()
         if self.new_slot:
-            self.g, alarm = slot_step(self.g, hits, self.alpha, self.beta)
+            self.g, alarm = slot_step(self.g, hits, self.alpha, self.beta, self.slot_h)
             if alarm:
+                self.last_alarm_bins = tuple(int(b) for b in np.flatnonzero(self.g >= self.slot_h))
                 # a new slot: a new section; the cycle is learned into the fresh counts (snap against them moves
                 # nothing: no bin's p exceeds 1/2)
                 self.reset()

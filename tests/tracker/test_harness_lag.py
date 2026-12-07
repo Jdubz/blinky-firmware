@@ -154,6 +154,9 @@ def test_the_known_lags_are_the_calibration_medians():
     kick_events = [17.5, 16.9, 24.9, 23.5, 32.2, 17.2, 22.4, 18.0, 18.7, 16.0, 22.6, 22.8, 25.6, 21.7, 19.0]
     assert HL.ONSET_S == pytest.approx(round(float(np.median(onsets)), 1) / 1000.0, abs=1e-12)
     assert HL.KICK_EVENT_S == pytest.approx(round(float(np.median(kick_events)), 1) / 1000.0, abs=1e-12)
+    # the nRF52840's snare events (frame clock) against the human snares, snare_memory run 47782416278
+    candidates = [13.6, 12.7, 18.5, 18.4, 21.2, 15.5, 17.5, 16.8, 16.8, 17.4, 15.9, 16.7, 13.7, 15.6, 12.5]
+    assert HL.CANDIDATE_S == pytest.approx(round(float(np.median(candidates)), 1) / 1000.0, abs=1e-12)
 
 
 # --- mutation checks (plan 3.3): each wrong variant of `known` fails a known-answer check ------------------------------
@@ -210,6 +213,7 @@ REVIEW_STUDIES = {
     "pattern_loss_study.py": "HL.ONSET_S", "phase2_study.py": "HL.ONSET_S", "trust_study.py": "HL.ONSET_S",
     "pattern_sequence_study.py": "HL.KICK_EVENT_S", "ducking_study.py": "HL.KICK_EVENT_S",
     "cycle_choice_study.py": "HL.KICK_EVENT_S", "tatum_study.py": "HL.ONSET_S",
+    "snare_stage_d_study.py": "HL.CANDIDATE_S", "snare_memory_study.py": "HL.CANDIDATE_S",
 }
 SEARCH = re.compile(r"score_drums\(|estimate_lag\(|\.lag_ms or 0")
 

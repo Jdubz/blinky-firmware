@@ -7,6 +7,12 @@ inside their reviewed ranges), the same un-biased candidates (S.harness_frames: 
 handling, the same leave-one-track-out logistic score with the L2 weight and the threshold chosen inside each fold.
 What stage D changes:
 
+  lag         the candidates sit at the known lag (harness_lag.CANDIDATE_S, picker onsets on the frame clock), with the
+              per-track search a cross-check only (plan 10 item 7, #296/#310; until 2026-12-07 stage A's search and
+              refine_lag set each track's lag)
+  lambda      the L2 weight's grid runs to 1000 (LAMBDAS; stages A and B stop at 10, where the 15-review fits chose
+              the grid's top in 12 of 15 folds and in every final model)
+
   exact       the frame dump at float32 precision (--frame-features-exact=1): the reference reads what the chip
               computes, where stages A and B read the dump at %.5f
   rule        the global threshold only (the rule the chip carries; the raw score is reported, so other rules stay
@@ -41,6 +47,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import snare_stage_a_study as S  # noqa: E402
 import snare_stage_b_study as B  # noqa: E402
+import harness_lag as HL  # noqa: E402
 import snare_stage_d_ref as R  # noqa: E402
 from drum_errors_study import reviewed  # noqa: E402
 from parallel import map_tracks  # noqa: E402
@@ -49,6 +56,9 @@ from run_tracker_eval import find_ffmpeg  # noqa: E402
 LEVELS = B.LEVELS
 BASE = B.BASE
 RULE = ("global",)
+# The L2 weight's grid (2026-12-07): stage A's, extended past its top (10), which the 15-review fits chose in 12 of 15
+# folds and in every final model: a capped grid. The inner leave-one-track-out chooses within it as before.
+LAMBDAS = S.LAMBDAS + (30.0, 100.0, 300.0, 1000.0)
 WINDOWS = sorted({v.k for v in R.TRIMS if v.k} | {R.PROM_FRAMES})
 # R6 (coupled-rhythm plan section 1): 4096 B of rhythm state on the nRF52840, less RhythmSignals with the kick evidence
 # (host sizeof 3400 B, #313, measured 2026-12-05; the kick work has priority on R6).
@@ -71,7 +81,7 @@ def one_track(job: tuple) -> dict:
     stem, level, exe, fps, ffmpeg, tmp = job
     d = Path(tmp) / f"L{int(-level)}"
     d.mkdir(parents=True, exist_ok=True)
-    r = S.study_track(stem, exe, fps, ffmpeg, d, level, B.features_b, exact=True)
+    r = S.study_track(stem, exe, fps, ffmpeg, d, level, B.features_b, exact=True, known_lag_s=HL.CANDIDATE_S)
     fr, n = r.pop("_fr"), r["_n"]
     strength = fr["pulse"].astype(float)[n]
     feats = {}
@@ -90,7 +100,7 @@ def one_track(job: tuple) -> dict:
     committed["auroc"] = S.auroc(p, m["y"])
     return {"track": stem, "level": level, "names": r["feature_names"], "feats": feats, "y": m["y"], "t": m["t"],
             "snares": m["snares"], "n_snares": r["snares"], "candidates": r["candidates"], "coverage": r["coverage"],
-            "lag_ms": r["lag_ms"], "committed": committed}
+            "lag_ms": r["lag_ms"], "lag_check": r["lag_check"], "committed": committed}
 
 
 def variant_track(row: dict, v: R.Variant) -> dict:
@@ -102,8 +112,14 @@ def variant_track(row: dict, v: R.Variant) -> dict:
 
 
 def global_chooser(train: list[dict], std: bool) -> dict:
-    """Stage B's choice with the rule fixed to global (the chip's)."""
-    return B.choose_b(train, std, RULE)
+    """Stage B's choice with the rule fixed to global (the chip's), over stage D's L2 grid (LAMBDAS)."""
+    return B.choose_b(train, std, RULE, lambdas=LAMBDAS)
+
+
+def at_grid_edge(lams) -> dict:
+    """How often the chosen L2 weight sits at either end of the grid: a capped grid shows here (the reports flag it)."""
+    lams = list(lams)
+    return {"n": len(lams), "top": sum(x == max(LAMBDAS) for x in lams), "bottom": sum(x == min(LAMBDAS) for x in lams)}
 
 
 def fit_job(job: tuple) -> list[dict]:
@@ -222,10 +238,21 @@ def report(rows_by_level, res, summ, nrf, budget, finals, kits, fps) -> str:
         f"{x:.0f} dB {f3(B.mean_of(r['committed']['f'] for r in rows_by_level[x]))}" for x in LEVELS)]
     fo = res[R.FULL]["folds"]
     L += ["", f"Full variant's folds: tau {dict(Counter(m['tau'] for m in fo))}, lambda "
-          f"{dict(Counter(m['lam'] for m in fo))}."]
+          f"{dict(Counter(m['lam'] for m in fo))} (grid {list(LAMBDAS)})."]
+    if nrf is not None:
+        fn = res[nrf]["folds"]
+        L.append(f"nRF52840 variant's folds: tau {dict(Counter(m['tau'] for m in fn))}, lambda "
+                 f"{dict(Counter(m['lam'] for m in fn))}.")
+    edges = {v.name: at_grid_edge(m["lam"] for m in res[v]["folds"]) for v in res}
+    capped = {k: e for k, e in edges.items() if e["top"] or e["bottom"]}
+    L.append("LAMBDA AT THE GRID'S EDGE (folds at its top / bottom): " + (
+        "; ".join(f"{k} {e['top']}/{e['bottom']} of {e['n']}" for k, e in capped.items()) if capped else "none") + ".")
+    L += HL.summary([HL.LagCheck.from_dict(r["lag_check"], f"{r['track']} candidates") for r in rows
+                     if r.get("lag_check")])
     L += ["", "### Final models (every review, -50 dB) on the synthetic snare-role kit", ""]
     for tag, fw in finals.items():
-        L.append(f"- **{tag}** ({fw['stage_d_variant']}, {fw['ram']} B): lambda {fw['lam']}, tau {fw['tau']}")
+        L.append(f"- **{tag}** ({fw['stage_d_variant']}, {fw['ram']} B): lambda {fw['lam']}"
+                 f"{' (THE GRID TOP)' if fw['lam'] == max(LAMBDAS) else ''}, tau {fw['tau']}")
         for x, k in kits[tag].items():
             rk = k["ranking"]
             L.append(f"  - {x:.0f} dB: ranked {'yes' if rk['ranked'] else 'NO'}, AUROC {f3(rk['auroc'])}, medians "
