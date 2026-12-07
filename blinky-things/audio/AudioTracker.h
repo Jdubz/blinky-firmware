@@ -198,6 +198,13 @@ public:
     void setSnareForTest(bool on) { rhythmSignals_.setSnare(on); }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
+    // Test hook (plan 4.16, the hi-hat grid's what-if): once per decision, after pass 1 has listed its candidates and
+    // before pass 2 scores any, with the snapshot's frame on RhythmSignals' clock and each candidate's period,
+    // multiplier and derived flag; the hook sets keep[i] (all true on entry), and pass 2 skips a candidate it clears.
+    // Unset (the default, and every device build): every candidate is scored, as without it.
+    using CandidateFilterHook = void (*)(void* ctx, uint32_t signalFrame, const int* period, const int* multiplier,
+                                         const bool* derived, int n, bool* keep);
+    void setCandidateFilterHook(CandidateFilterHook hook, void* ctx) { candFilterHook_ = hook; candFilterCtx_ = ctx; }
 #endif
 
     // Alias for JSON audio stream ("onset" field)
@@ -611,6 +618,9 @@ private:
     void* signalsTraceCtx_ = nullptr;
     RhythmOverrideHook rhythmOverrideHook_ = nullptr;
     void* rhythmOverrideCtx_ = nullptr;
+    CandidateFilterHook candFilterHook_ = nullptr;
+    void* candFilterCtx_ = nullptr;
+    bool acfCandKeep_[ACF_MAX_CANDIDATES] = {};
 #endif
     uint32_t lastFrameEndSampleIdx_ = 0;  // See getLastFrameEndSampleIdx()
     bool haveFrameEnd_ = false;           // lastFrameEndSampleIdx_ is a real frame end (PhaseClock)

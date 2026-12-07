@@ -35,6 +35,12 @@
 //   instead of their signals (coupled-rhythm plan D1). --rhythm-oracle-dump=PATH logs "frame,value" for
 //   every frame where the first overridden source read a pulse (the L0/L2 check of the placement).
 //
+// --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]: the hi-hat grid's what-if (plan 4.16). PATH holds
+//   "sframe,tau" per frame (tatum_ref.write_tatum_file: tau in frames, 0 = absent, RhythmSignals' clock). At each
+//   decision the candidates are filtered by tau at the snapshot's frame: N bit 1 H1 (tatum_ref.tatum_ok), bit 2 H2
+//   (tatum_ref.in_vote_family); N = 0 filters nothing. When tau is absent or no candidate passes, every candidate is
+//   kept (tatum_ref.keep). The dump logs one row per candidate: sframe,tau,mode,action,i,period,mult,derived,keep.
+//
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
 // device runs. Build with BLINKY_HOST_NN (build_host_nn.sh) to run the real NN.
@@ -125,7 +131,8 @@ int usage() {
         "  --no-kick-evidence=1  the kick evidence off (plan 4.25, L4)\n"
         "  --no-kick-gate=1  S3 and the cycle choice learn every kick event (the kick gate off; plan 4.25, L4)\n"
         "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
-        "  --no-snare=1  the snare score off (stage D, L4)\n");
+        "  --no-snare=1  the snare score off (stage D, L4)\n"
+        "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n");
     return 2;
 }
 
@@ -383,6 +390,67 @@ float hook(void*, int src, float value) {
     return v;
 }
 }  // namespace RhythmOracle
+
+// ---- The hi-hat grid's what-if (--tatum, --tatum-filter, --tatum-filter-dump; plan 4.16) ----
+// The filter is tatum_ref.keep, the same operations in double (tau is the reference's float32 value, the periods are
+// integers, halving and doubling are exact and the 4% test is cross-multiplied as rhythm_ref.within), so the dump's
+// keep column equals the reference's on the same inputs (test_tatum_harness).
+static const char* g_tatum = nullptr;           // --tatum=PATH
+static int g_tatumFilter = 0;                   // --tatum-filter=N (bit 1 H1, bit 2 H2)
+static const char* g_tatumFilterDump = nullptr; // --tatum-filter-dump=PATH
+
+namespace Tatum {
+std::vector<float> bySframe;   // tau per frame on RhythmSignals' clock; 0 = absent
+FILE* dump = nullptr;
+constexpr double TOL = 0.04;
+constexpr int RATIOS[] = {2, 3, 4, 6, 8};
+bool within(double x, double y) { return std::fabs(x - y) <= TOL * y; }
+double reduce(double p) {
+    while (p > 80.0) p = p / 2.0;
+    return p;
+}
+bool tatumOk(double p, double tau) {
+    const double r = reduce(p);
+    for (int k : RATIOS)
+        if (within(r, k * tau)) return true;
+    return false;
+}
+bool voteFamily(double p, double tau) {
+    double v = tau;
+    while (v < 20.0) v = v * 2.0;
+    const double r = reduce(p);
+    const double hi = r > v ? r : v, lo = r > v ? v : r;
+    for (double m : {1.0, 2.0, 4.0})
+        if (within(hi, m * lo)) return true;
+    return false;
+}
+void hook(void*, uint32_t sframe, const int* period, const int* mult, const bool* derived, int n, bool* keep) {
+    const double tau = sframe < bySframe.size() ? static_cast<double>(bySframe[sframe]) : 0.0;
+    const char* action = "absent";
+    if (g_tatumFilter == 0) {
+        action = "off";
+    } else if (tau > 0.0) {
+        int kept = 0;
+        for (int i = 0; i < n; i++) {
+            bool ok = true;
+            if (g_tatumFilter & 1) ok = ok && tatumOk(period[i], tau);
+            if (g_tatumFilter & 2) ok = ok && voteFamily(period[i], tau);
+            keep[i] = ok;
+            kept += ok;
+        }
+        if (kept == 0) {
+            for (int i = 0; i < n; i++) keep[i] = true;
+            action = "abstain";
+        } else {
+            action = "filter";
+        }
+    }
+    if (dump)
+        for (int i = 0; i < n; i++)
+            std::fprintf(dump, "%u,%.9g,%d,%s,%d,%d,%d,%d,%d\n", sframe, tau, g_tatumFilter, action, i, period[i],
+                         mult[i], derived[i] ? 1 : 0, keep[i] ? 1 : 0);
+}
+}  // namespace Tatum
 
 // Shared onset gate overrides (negative = keep the firmware default).
 static double g_onsetPatternBias = -1.0;
@@ -727,6 +795,19 @@ int main(int rawArgc, char** rawArgv) {
                 g_rhythmOracleDump = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--tatum=", 8) == 0) {
+                g_tatum = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--tatum-filter-dump=", 20) == 0) {
+                g_tatumFilterDump = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--tatum-filter=", 15) == 0) {
+                g_tatumFilter = std::atoi(eq + 1);
+                if (g_tatumFilter < 0 || g_tatumFilter > 3) return usage();
+                continue;
+            }
             const double v = std::atof(eq + 1);
             if (std::strncmp(a, "--nn-cost-us=", 13) == 0) g_nnCostUs = v;
             else if (std::strncmp(a, "--frame-cost-us=", 16) == 0) g_frameCostUs = v;
@@ -935,6 +1016,42 @@ int main(int rawArgc, char** rawArgv) {
         tracker.setRhythmOverrideHook(RhythmOracle::hook, nullptr);
     }
 
+    if (g_tatumFilter && !g_tatum) {
+        std::fprintf(stderr, "--tatum-filter needs --tatum\n");
+        return 2;
+    }
+    if (g_tatum) {
+        FILE* f = std::fopen(g_tatum, "r");
+        if (!f) {
+            std::fprintf(stderr, "cannot open %s\n", g_tatum);
+            return 2;
+        }
+        unsigned sf;
+        float tau;
+        while (std::fscanf(f, "%u,%f", &sf, &tau) == 2) {
+            if (!(tau >= 0.0f)) {
+                std::fprintf(stderr, "--tatum: bad tau %g at frame %u\n", static_cast<double>(tau), sf);
+                return 2;
+            }
+            if (Tatum::bySframe.size() <= sf) Tatum::bySframe.resize(sf + 1, 0.0f);
+            Tatum::bySframe[sf] = tau;
+        }
+        if (!std::feof(f)) {
+            std::fprintf(stderr, "--tatum: unreadable line in %s\n", g_tatum);
+            return 2;
+        }
+        std::fclose(f);
+        if (g_tatumFilterDump) {
+            Tatum::dump = std::fopen(g_tatumFilterDump, "w");
+            if (!Tatum::dump) {
+                std::fprintf(stderr, "cannot open %s\n", g_tatumFilterDump);
+                return 2;
+            }
+            std::fprintf(Tatum::dump, "sframe,tau,mode,action,i,period,mult,derived,keep\n");
+        }
+        tracker.setCandidateFilterHook(Tatum::hook, nullptr);
+    }
+
     FILE* patternOut = nullptr;
     if (g_patternDump) {
         patternOut = std::fopen(g_patternDump, "w");
@@ -1018,6 +1135,7 @@ int main(int rawArgc, char** rawArgv) {
     if (FrameDump::out) std::fclose(FrameDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);
+    if (Tatum::dump) std::fclose(Tatum::dump);
     if (AcfTraceDump::snapshots) std::fclose(AcfTraceDump::snapshots);
     if (costModel) {
         const double secs = time.us / 1e6;

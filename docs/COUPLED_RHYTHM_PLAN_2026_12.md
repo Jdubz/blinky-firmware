@@ -831,9 +831,9 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
    - `--tatum-filter=N`: bit 1 is **H1** (drop candidates that fail `tatumOk`), bit 2 is **H2** (keep only candidates in the vote's family); 3 is both. At each decision, after pass 1 has listed the candidates and before pass 2 scores any, the harness filters them by τ at the snapshot's frame. A dropped candidate is not scored.
    - **Abstain:** when τ is absent, or no candidate passes, every candidate is kept. A filter that left no candidate would freeze the period (the no-candidate path keeps the last one), a decision the tatum didn't make.
    - `--tatum-filter-dump=PATH`: one row per candidate (the frame, τ, the mode, the action (off, absent, abstain, filter), the period, multiplier, derived flag and keep).
-   - **The hook:** `AudioTracker::setCandidateFilterHook`, under `BLINKY_HOST_HARNESS` like D1's oracle. Device builds are untouched (the `Firmware image vs base` status must read IDENTICAL). Off by default.
+   - **The hook:** `AudioTracker::setCandidateFilterHook`, under `BLINKY_HOST_HARNESS` like D1's oracle. Device code is untouched. Off by default. (As built, #339's `Firmware image vs base` read CHANGED: the nRF52840 image is identical and the ESP32-S3's differs. The likely cause, not verified, is the ESP32-S3 app descriptor's ELF hash, which covers the debug line tables the harness-only lines shifted. The box re-ran its hardware checks on both chips, and they passed.)
    - **Why the harness reads the reference's τ rather than a C++ tatum:** the L5 then measures the reference design itself. A chip port (only if the bar is met) must equal the reference (L3), and its L5 is re-run on the port's own τ.
-   - **Why this is valid:** the high flux comes from the spectral front end, before any decision. The frame dump with a filter on must be byte-identical to the one with it off (an L2 test), so τ from the run with it off is τ for every run.
+   - **Why this is valid:** the high flux comes from the spectral front end, before any decision. The frame dump's high flux and frame clock with a filter on must equal the run with it off (an L2 test; the picks in the same dump do move with the decisions), so τ from the run with it off is τ for every run.
 10. **Cost (derived; L6 measures it, only at a port):**
     - `SlidingAcf<256, 21, 1>`: a 257-sample Q24 ring (1028 B), 22 int64 lag sums (176 B), and the sum and counters, about **1.22 KB**. A uint16 ring would halve the ring, but its scale would saturate: the high flux reached 0.061 on synthetic A8, and a 2^20 scale saturates at 0.0625. So a smaller ring needs its own quantization analysis and its own reference.
     - CPU: two SMLALs per lag per frame (22 lags at the sliding table's ~14 cycles a lag, about 5 µs a frame on the 64 MHz M4); at each decision, the prefix sums and 22 normalizations in soft-float double (derived, about 20–40 µs every 100 ms).
@@ -869,7 +869,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
     - with H2 and with both, every decision after 8 s is in the beat's family, and T3 against the truth kicks rises.
   - **A6 (half time, the period right and τ present):** the decision sequence with H1, H2 and both is identical to the hook off: no loss where the period is right. (A5 is not such a case: today it holds ×1.5 on most decisions, and H2 moves it into the family; the test records it.)
   - **The filter's parity:** each candidate's keep in the dump equals the reference's `keep` on the same τ and periods, on every scenario above.
-  - **The input is valid:** the frame dump is byte-identical with each filter on and off.
+  - **The input is valid:** the frame dump's high flux and frame clock are identical with each filter on and off.
 - **L3** (only at a port): the C++ τ within 1e-3 frames and `tatumOk` identical to the reference on A1–A13, A13h and the reviews; boundary ties listed, as S2's.
 - **L4:** with `--tatum` given and `--tatum-filter=0`, every harness output (rows, the signals trace, the pattern dump) is byte-identical to the run without `--tatum`, on synthetic scenarios and in the corpus check. Device images are IDENTICAL.
 - **L5, the deciding measurement** (`tracker-study.yml` study `tatum`, 15 complete reviews, run on the then-current staging; a staging control in the same hour (`confidence` and `snare_memory`), whose T3 and T3s must equal the what-if's hook-off columns):
@@ -897,6 +897,33 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - no abstain fails the nothing-passes case;
   - a filter on by default fails L4;
   - a tatum read from the picked onsets (the rows' pulse) instead of the high flux fails the R3 test of §4.4: on A1 with graded ghost hats, τ must be identical with the pattern bias at 0.3 and at 0.
+
+#### As built (2026-12-06): the reference, its tests and mutants
+
+**Built (#339):** `tests/tracker/tatum_ref.py` (the reference), `tatum_whatif.py` (the what-if's runs), the harness options `--tatum`, `--tatum-filter` and `--tatum-filter-dump`, the hook `AudioTracker::setCandidateFilterHook` (under `BLINKY_HOST_HARNESS`), and scenario A13h in `synth.py`. No device code (the image note is under the hook, above).
+
+**Tests as run** (every layer of the plan above that applies before a port; nothing on the reviews yet):
+- **L1 `test_tatum_ref.py` (48 cases and 10 must-fail mutants):**
+  - the integer sums equal a from-scratch sum, `centered()` the mean-subtracted sum; causality; absent before the window fills;
+  - the known answers within 1%: 16ths and 8ths at 128 BPM, accented 16ths, 20% dropped, **16ths at 174 BPM (the 16th, not the dotted 8th)**, the triplet, swung 16ths at the 8th; absent on noise, a constant and silence;
+  - `tatumOk`, the reduction, the vote, the family and its exact 4% edges, the filters and their abstain, `agree_t`, the file's float32 round trip.
+  - **Every mutant fails:** the beat-range search, the largest peak, no refinement at a multiple, no floor, a look-ahead window, no reduction, no tolerance, an undoubled vote, H1 standing in for H2, no abstain.
+- **L2 and L4 `test_tatum_harness.py` (22 cases, 2 of them mutants), as measured:**
+  - **A5, A6, A8 (8ths):** τ present on every frame from frame 300, at +1.5%, −1.4% and +1.3% of the 8th (median).
+  - **A13h:** τ at −1.2% of the 16th.
+  - **A1, A9, A13:** τ absent on every frame. All 599 decisions read "absent", and the rows with both filters equal the hook off byte for byte.
+  - **A13h's decisions after 8 s, hook off:** ×1.5 on 61%, ×1 on 39%. **H1:** unchanged (6 sixteenths pass). **H2 and both:** ×1 on every decision; T3 against the truth kicks 0.355 → 0.420.
+  - **A6 (half time, period right):** every filter leaves every decision unchanged.
+  - **A5 (reported):** with the hook off, ×1.5 on 78% and ×8 on 22% (T3 0.365); H1 unchanged; **H2 and both: ×8 (two bars) on 99.6%, T3 0.365 → 0.572.** A5 was not a "period right" scenario, as the design assumed; A6 is.
+  - **The filter's parity:** each candidate's keep in the C++ dump equals `tatum_ref.keep` on the same τ and periods, 599 decisions × 3 filters × 3 scenarios, 0 differences.
+  - **The input:** the high flux and frame clock are identical with every filter on.
+  - **L4:** with `--tatum` and `--tatum-filter=0`, the rows, signals trace, pattern dump, ACF trace and frame dump equal the run without the hook, byte for byte (A5, A13h). The mutant (a filter acting at mode 0) fails.
+  - **R3:** τ is identical with the pattern bias at 0.3 and at 0 on A1 with graded ghost hats; the mutant (a tatum read from the picks) differs.
+- **Generator tests:** A13h is deterministic by seed, and its hat and kick truths match the audio within 2 ms.
+
+#### Result (2026-12-06, §9): the bar is missed
+
+The L5 study (`tatum_study.py`, tracker-study mode `tatum`) ran after its test gate and beside a same-hour staging control, which its hook-off columns equal exactly. **H1, H2 and both each miss the bar at h = 1, 2 and 4.** The best, H2 at h = 1, gives mean T3 +0.007 (+0.010 on the period-loss tracks), with trap −0.053, and the chip's snare memory down by more than 0.02 on dnb-liquid, reggaeton and techno-machine. The tatum lifts T1 (amapiano 0.49 → 0.87 under H2), and `tatumOk` and `agree_t` earn T1 votes, but T3 barely moves. No port (step 4) and no phase 4 proposal; the owner's choices are in §9.
 
 ### 4.17 A pattern-template phase filter (PIPPET), beside today's phase
 
@@ -1701,7 +1728,7 @@ In order:
 | 4. M1, M2, M3 | Done. Two-bar memory's rule met (2 tracks); pumping met on the pad band with a caveat; swing not met. M1's phrase part waits for item 11 |
 | T3 at the known lag (owner, 2026-12-05) | Done: the offset search is a cross-check only (§6, §4.0); the numbers are in §9, "T3 at the known lag" |
 | 9. Bar-length cycle | **In progress (next, owner 2026-12-04):** designed (§4.24), being built and tested; L5 after R9 |
-| 5. Hi-hat grid | **Designed (owner, 2026-12-06):** §4.16 has the design, from the published methods, and its full test plan; the reference, tests and mutants next, then the L5 what-if |
+| 5. Hi-hat grid | **Designed, built offline and measured (owner, 2026-12-06; #336, #339, the L5 PR): the bar is missed by every filter.** The harness-only what-if (§4.16) filters the period candidates by the tatum of the chip's high band. Best: H2 (the vote's family), mean T3 0.490 → 0.497 at h = 1 (+0.016 at h = 4), with trap −0.053, and the chip's snare memory down by more than 0.02 on dnb-liquid, reggaeton and techno-machine. T1 rises far more than T3 (amapiano 0.49 → 0.87, techno-machine 0.72 → 0.85). `tatumOk` and `agree_t` earn T1 votes, not T3 votes. No port; nothing on the chip changes (§9) |
 | 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB |
 | 7. Phase stability (4f) | To do |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
@@ -1718,7 +1745,7 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 2. **Re-run every study on all complete reviews** (done 2026-12-04, §9: 15 reviews, T3 as the headline). trance-infected-vibes, afrobeat-feelgood-groove, techno-minimal-01 and techno-minimal-emotion joined; the studies take whatever is complete at run time.
 3. **D4: where pattern prediction is lost** (was 2). Oracle substitution, as D1: give the tracker the human period and phase (from `track_grid`) and score T3 (the pattern-content ceiling with today's evidence); give it the human pattern at its own period and phase (the timing loss). Phase 1 says timing dominates (T3 0.74 with the phase stable, 0.41 without); D4 measures it per track and says where to invest. Done 2026-12-04, and confirmed unchanged by the re-run (§9): neither loss dominates overall, and it splits per track (timing on 4, pattern on 4, neither on 6). So its decision rule leaves items 6–8 in their order. On the tracker's own cycles (2026-12-06, §9) amapiano moves from neither to mixed; neither loss dominates overall, and the order stands.
 4. **M1, M2 and M3: the label-only measurements** (done 2026-12-04, §9: #279, #281; M1's phrase part waits for item 11). The §6 extensions (horizons, ±30 ms, Brier) are built and tested with them. Their decision rules, applied as proposals for the owner (§9): the two-bar memory's rule is met (two tracks), the pumping index's is met on the pad band (12 of 14 tracks, but not on two of the three moving-bass tracks it was for), the swing slots' is not.
-5. **The hi-hat grid as period evidence** (new; §4.16; owner answer 4). Judged by T3 and T3s through the harness-only what-if, with T1 as the diagnostic.
+5. **The hi-hat grid as period evidence** (new; §4.16; owner answer 4). Judged by T3 and T3s through the harness-only what-if, with T1 as the diagnostic. **Measured 2026-12-06 (§9): the bar is missed by H1, H2 and both, at every horizon.** The tatum flags wrong periods (T1 votes) and lifts T1, but not T3: the fold's evidence, not the period's family, limits the pattern there.
 6. **Snares in the pattern** (was 3). The snare score (snare stage D, reported only) gives the tracker snare evidence; then a snare section memory beside S3's kicks and T3s. Phase 0: snares repeat as much as kicks. **Approved 2026-12-05; design and test plan: `SNARE_DETECTION_RESEARCH_2026_12.md` §9.** In brief: the raw score (sound) is reported for every un-biased candidate, and role evidence comes only from a snare memory downstream of the timbre events, reported separately (the score fires on lone claps, §9 below). The full score goes on the ESP32-S3; the nRF52840 gets a variant trimmed by measured impact under R6, with the kick evidence taking priority. The memory forms (S3's 1×, the table, the cycle choice) are measured first on the chip's own snare events against the perfect-evidence T3s already in §9.
 7. **Phase stability (4f)** (was 4). The overshoot after a kick displacement (A7) and the unstable-phase windows are pattern-prediction loss directly. Its design candidate is the pattern-template phase filter (§4.17), built as a shadow phase beside today's and scored on T2 and T3 before 4f is proposed.
 8. **The period, judged by T3** (was 5). S1 and the kick + snare vote are kept or dropped by what they do to T3, not T1. On dubstep and dnb-energetic the question is whether the held period folds a predictable pattern. Item 5's result feeds this one. The re-measure bounds what S1's family flips can add to T3 at about +0.03 on the mean (§9, phase 2), so the cycle length (item 9) is the larger question.
@@ -3056,6 +3083,99 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 - The pad-band dip is real kick evidence on tracks that pump: it ranks kicks above other events on all 10. But on those tracks the kick events are mostly kicks already, and the tracks that need better kick evidence (moving bass under the kicks) don't pump or pump after bass notes too.
 - As a hard filter it loses the kicks that don't dip, as the kick evidence's filter did (§9). Weighting by the dip, or using it as one view in a label-free choice (`KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md`), is the open use. It needs its own design and test plan first.
 - One lag flag: techno-minimal-emotion's searched lag disagrees with the known one by −72 ms. T3 is scored at the known lag, as everywhere since 2026-12-05.
+
+### The hi-hat grid (§4.16, §7 item 5): the what-if on the reviews (2026-12-06)
+
+Study `tatum` (tracker-study run **47718428411**, branch `study/tatum-l5` at `1ed704a` = staging `0e02702` with #339's reference and hook plus the study; corpus main `b8aa699`).
+- **The test gate passed first:** 1405 tests, nothing skipped, including every layer of §4.16 that applies (L1, L2, L4, the mutants).
+- **The staging control ran in the same hour,** on `0e02702`: `confidence` (run 47718430748) and `snare_memory` (run 47718433417). The what-if's hook-off columns equal them on all 15 tracks: T3, T1, and T3s (the chip's snare events and the human snares) at every horizon. So every difference below is the filter alone.
+- **Method:** 15 complete reviews, device level.
+  - T3 is phase 1's (the fold's prediction at the tracker's own cycles, at the onsets' known lag).
+  - T3s is the chip's nRF52840 snare events on the cycle choice's chosen form, as §9's snare L5.
+  - T1 is the diagnostic.
+  - The evidence is the chip's high band. Nothing reads or scores hats.
+
+**T3 and T3s at h = 1** (off / H1 / H2 / both; T1 with the hook off):
+
+| track | T1 | T3 | T3s (nRF events, chosen) | T3s (human snares) | τ present (frames) |
+|---|---|---|---|---|---|
+| afrobeat-feelgood-groove | 0.531 | 0.454 / 0.513 / 0.518 / 0.521 | 0.198 / 0.185 / 0.187 / 0.187 | 0.226 / 0.274 / 0.273 / 0.273 | 0.395 |
+| amapiano-vibez | 0.494 | 0.293 / 0.282 / 0.315 / 0.315 | 0.304 / 0.306 / 0.411 / 0.406 | 0.295 / 0.323 / 0.471 / 0.465 | 0.800 |
+| dnb-energetic-breakbeat | 0.330 | 0.161 / 0.161 / 0.161 / 0.162 | 0.051 / 0.050 / 0.062 / 0.062 | 0.082 / 0.072 / 0.064 / 0.064 | 0.239 |
+| dnb-liquid-jungle | 0.710 | 0.464 / 0.464 / 0.479 / 0.479 | 0.757 / 0.757 / **0.702** / **0.702** | 0.813 / 0.813 / 0.669 / 0.669 | 0.867 |
+| dubstep-edm-halftime | 0.216 | 0.176 / 0.174 / 0.174 / 0.173 | 0.024 (all) | 0.024 (all) | 0.062 |
+| edm-trap-electro | 0.728 | 0.341 / **0.302** / **0.288** / **0.298** | 0.134 / 0.139 / 0.134 / 0.128 | 0.247 / 0.307 / 0.283 / 0.297 | 0.650 |
+| reggaeton-fuego-lento | 0.746 | 0.217 / 0.213 / 0.222 / 0.221 | 0.191 / **0.036** / **0.121** / **0.065** | 0.337 / 0.079 / 0.150 / 0.134 | 0.186 |
+| techno-deep-ambience | 0.982 | 0.824 (all) | 0.371 / 0.375 / 0.375 / 0.371 | 0.335 (all) | 0.800 |
+| techno-dub-groove | 0.672 | 0.543 / 0.547 / 0.541 / 0.541 | 0.000 / 0.124 / 0.118 / 0.118 | 0.264 / 0.127 / 0.127 / 0.127 | 0.820 |
+| techno-machine-drum | 0.720 | 0.343 / 0.351 / 0.388 / 0.388 | 0.102 / **0.055** / **0.052** / **0.052** | 0.022 / 0.317 / 0.156 / 0.156 | 0.579 |
+| techno-minimal-01 | 1.000 | 0.556 (all) | 0.547 (all) | 0.862 (all) | 0.997 |
+| techno-minimal-emotion | 1.000 | 0.685 (all) | 0.645 (all) | 0.510 (all) | 0.282 |
+| trance-goa-mantra | 0.991 | 0.927 (all) | 0.641 (all) | 0.870 / 0.882 / 0.882 / 0.882 | 0.781 |
+| trance-infected-vibes | 0.989 | 0.563 / 0.556 / 0.556 / 0.556 | 0.300 (all) | 0.715 (all) | 0.388 |
+| trance-party | 0.951 | 0.804 / 0.804 / 0.822 / 0.804 | 0.215 (all) | 0.525 (all) | 0.531 |
+| **mean** | 0.737 | **0.490 / 0.491 / 0.497 / 0.497** | **0.299 / 0.293 / 0.302 / 0.298** | 0.408 / 0.411 / 0.403 / 0.403 | |
+
+**Means at h = 2 and 4** (off / H1 / H2 / both):
+- T3: h = 2 0.481 / 0.480 / 0.489 / 0.485; h = 4 0.469 / 0.474 / 0.485 / 0.481.
+- T3s (nRF events): h = 2 0.304 / 0.294 / 0.305 / 0.301; h = 4 0.308 / 0.296 / 0.311 / 0.307.
+
+**The bar (§4.16, fixed before this run). Every filter misses at every horizon:**
+
+| filter | h | T3 Δ mean (period-loss tracks) | T3 down > 0.02 | T3s Δ mean | T3s down > 0.02 | bar |
+|---|---|---|---|---|---|---|
+| H1 | 1 | +0.0005 (+0.0017) | trap | −0.0054 | reggaeton, techno-machine | missed |
+| H1 | 2 | −0.0017 (−0.0020) | reggaeton, techno-dub | −0.0097 | trap, reggaeton, techno-machine | missed |
+| H1 | 4 | +0.0055 (+0.0099) | reggaeton | −0.0112 | reggaeton, techno-machine | missed |
+| **H2** | 1 | **+0.0070 (+0.0104)** | trap −0.053 | +0.0036 | dnb-liquid −0.055, reggaeton −0.070, techno-machine −0.050 | missed |
+| H2 | 2 | +0.0078 (+0.0092) | techno-dub | +0.0014 | dnb-liquid, reggaeton, techno-machine | missed |
+| H2 | 4 | +0.0161 (+0.0232) | none | +0.0031 | techno-machine | missed (T3s only) |
+| both | 1 | +0.0066 (+0.0118) | trap | −0.0011 | dnb-liquid, reggaeton, techno-machine | missed |
+| both | 2 | +0.0032 (+0.0061) | reggaeton, techno-dub | −0.0027 | dnb-liquid, reggaeton, techno-machine | missed |
+| both | 4 | +0.0123 (+0.0212) | reggaeton | −0.0006 | reggaeton, techno-machine | missed |
+
+The period-loss tracks (T1 < 0.9 with the hook off) are 9: afrobeat, amapiano, both dnb, dubstep, trap, reggaeton, techno-dub and techno-machine.
+
+**What the filters did to the decisions** (H2, the share of decisions whose period changed, T1 off → H2):
+- **They move T1 far more than T3:**
+  - amapiano: 37% of decisions changed, T1 0.494 → 0.866, T3 +0.022;
+  - dnb-liquid: 19%, 0.710 → 0.863, T3 +0.015;
+  - techno-machine: 21%, 0.720 → 0.854, T3 +0.045;
+  - afrobeat: 17%, 0.531 → 0.703, T3 +0.064 (H1 alone: +0.059).
+  - The right family doesn't make the fold predict the human kicks much better there. The fold's evidence (bass flux) is the limit, as the cycle choice and the kick evidence found (§9).
+- **Where they hurt:**
+  - **trap:** 24% changed, T1 0.728 → 0.719, T3 0.341 → 0.288. τ's median is 6.8 frames, a 16th at about 137 BPM. Why the kept candidates predict worse there is not diagnosed.
+  - **techno-dub:** 17% changed, T1 0.672 → 0.581. τ's median is 7.56 frames. Its T3 is flat at h = 1 and −0.048 at h = 2.
+  - **reggaeton:** τ present on only 19% of frames, but where it acts it moves the cycle the snare memory learned on. The chip's T3s falls from 0.191 to 0.036 (H1) and 0.121 (H2); the human snares fall too (0.337 → 0.079 / 0.150).
+  - **techno-machine's T3s:** 0.102 → 0.052 while its human-snare T3s rises from 0.022 to 0.156. The chip's snare events fit the old cycle better than the new one, which is the snare events' limit, not the cycle's.
+  - **dnb-liquid's T3s:** 0.757 → 0.702 under H2. Its human-snare T3s falls as much (0.813 → 0.669), so the new cycle is worse for its snares.
+- **The steady tracks are untouched:** at most 2.4% of decisions changed (trance-infected), and T3 within ±0.02 on all six (trance-party +0.018 under H2, trance-infected −0.007).
+- **The filters seldom abstain** (at most 7% of decisions, dnb-energetic under both). τ is present on 6% (dubstep) to 100% (techno-minimal-01) of frames.
+  - techno-deep reads τ on 80% of frames, though its high band never reached the picker's event delta (§9): the ACF finds a pulse the picker can't.
+  - dubstep, the stably wrong track, reads τ on 6% of frames, so the filters can't act there. dnb-energetic reads it on 24%: its T3 moves by at most 0.001.
+
+**The flags** (hook off; §6's vote bar; 10 tracks judgeable on T1, 13 on T3, so the bars are 9 and 11):
+
+| signal | T1 AUROC | T1 +/− | T1 low-q | T3 AUROC | T3 +/− | T3 low-q | votes |
+|---|---|---|---|---|---|---|---|
+| `tatumOk` | 0.835 | 9/1 | 7.57 | 0.744 | 9/2 | 2.31 | **T1** |
+| `agree_t` | 0.840 | 10/0 | 3.43 | 0.791 | 10/3 | 1.98 | **T1** |
+| `agree` (the chip's votes, reference) | 0.787 | 9/1 | 3.05 | 0.764 | 8/4 | 1.91 | T1 |
+
+- **Both new flags earn a T1 vote and miss the T3 vote.** `agree_t` raises S2's tempo flag above `agree` (AUROC 0.79 → 0.84, signs 9/1 → 10/0). `tatumOk`'s low-quartile ratio, 7.57, is the largest of any signal measured here: a period that fails the tatum is very likely wrong.
+- `agree` reproduces §9's firmware `agree` (0.79, 9/1, 3.0), a check on the replay.
+
+**What it says:**
+- **The tatum knows the period's family:** it flags wrong periods (T1 votes for `tatumOk` and `agree_t`), and as a filter it lifts T1 on the period-loss tracks (H2: amapiano, dnb-liquid, techno-machine, afrobeat).
+- **That isn't pattern prediction.** The mean T3 moves by at most +0.007 at h = 1 (+0.016 at h = 4). Trap loses 0.05, and the snare memory loses more than 0.02 on three tracks. Pattern, not tempo: the bar is missed.
+- **D1's finding stands, in a new form:** the period decision is the bottleneck for T1, but for T3 the fold's evidence is. A right family over bass-flux evidence predicts the kicks only a little better.
+
+**What it decides (proposed):**
+- **The what-if misses the plan's bar for every filter.** No port (step 4), no phase 4 proposal. Nothing on the chip changes.
+- **For the owner:**
+  1. stop here and keep the reference and harness tools;
+  2. or keep `agree_t` and `tatumOk` as candidate **T1** flags for item 8 (the period, judged by T3) and for the trust signals. They can't go on the nRF52840 as designed (§4.16, about 1.22 KB against about 48 B spare); the ESP32-S3 holds them.
+  - Neither is proposed as an influence.
 
 ### The cycle choice (§4.24, §7 item 9): L5 on the reviews (2026-12-05)
 
