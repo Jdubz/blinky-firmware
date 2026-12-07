@@ -33,6 +33,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
+import cycle_choice_ref as CR  # noqa: E402
 import harness_lag as HL  # noqa: E402
 import repetition as REP  # noqa: E402
 import rhythm_ref as RR  # noqa: E402
@@ -182,12 +183,19 @@ class SectionMemory:
     learn, nothing remapped), and changes within the family remap exactly. A skipped cycle still runs the silence
     clock, over its own bins (Repetition.silence), so 30 s without kicks resets the counts even off the lock."""
 
-    def __init__(self, ek: np.ndarray, t_half):
+    def __init__(self, ek: np.ndarray, t_half, chip: bool = False):
         self.ek, self.t_half, self.rep = ek, t_half, None
+        # chip: the chip's S3 (Q8 storage, cycle_choice_ref.Q8Repetition, and the kick gate on the rejections step()
+        # is given), the S3 S1's re-open reads on the chip since the kick gate (plan 4.25)
+        self.chip = chip
 
-    def step(self, cycle, L: float | None = None, now: int | None = None) -> dict:
+    def _new(self, nb: int, period_s: float) -> REP.Repetition:
+        return (CR.Q8Repetition if self.chip else REP.Repetition)(nb, period_s, self.t_half)
+
+    def step(self, cycle, L: float | None = None, now: int | None = None, rejected: set | None = None) -> dict:
         """One cycle. now: the frame the cycle ended at (the next cycle's report); only the kicks heard by then count,
-        as on the chip (None: every kick in the cycle's span)."""
+        as on the chip (None: every kick in the cycle's span). rejected: the kick event frames the chip's kick evidence
+        had rejected by then (the kick gate's input; None: every event confirmed)."""
         start, period_s, _, _, period_f = cycle
         ek = self.ek if now is None else self.ek[frames_of(self.ek) <= now]
         if L is not None and not RR.same_family(period_f, L):
@@ -199,13 +207,18 @@ class SectionMemory:
                     "p": np.zeros(nb), "novelty": False, "reset": reset, "remap": "off-lock"}
         how = "start"
         if self.rep is None:
-            self.rep = REP.Repetition(REP.n_bins(period_s), period_s, self.t_half)
+            self.rep = self._new(REP.n_bins(period_s), period_s)
         elif abs(period_s / self.rep.cycle_s - 1.0) > 1e-3:
             how = self.rep.remap(period_s)
         else:
             how = "same"
         p_before = self.rep.p().copy()
-        o = self.rep.step(REP.cycle_hits(ek, start, period_s, self.rep.nb))
+        hits = REP.cycle_hits(ek, start, period_s, self.rep.nb)
+        if rejected is None:
+            o = self.rep.step(hits)
+        else:
+            conf = REP.cycle_conf(ek, [int(f) not in rejected for f in frames_of(ek)], start, period_s, self.rep.nb)
+            o = self.rep.step(hits, conf)
         return {"t": start, "period_f": period_f, "rep": o["rep"], "n": o["n"], "p": p_before,
                 "novelty": o["novelty"], "reset": o["reset"], "remap": how}
 
@@ -217,13 +230,15 @@ def section_memory(cyc, ek, t_half, lock_of=None) -> list[dict]:
 
 
 def run_signals(rows, cycles, frames, acf, reports, delta_k=DEFAULT_DELTA_K, delta_h=DEFAULT_DELTA_H,
-                t_half=S3_T_HALF) -> dict:
+                t_half=S3_T_HALF, rejected_upto=None) -> dict:
     """Every reference signal on one harness run. reports: the tracker's cycles as it reported them (reports_of:
     frame, back, period, decisions before), which S1's boundaries and S3 follow; cycles: the same reports with the
     pattern each held at its start (confidence_study.tracker_cycles), whose predictions S5 and peakiness read. Until
     2026-12-05 S1 and S3 ran on the pattern dump's wraps, which miss some of the tracker's cycles and add others (plan
     §10 item 7), and S5 and peakiness read them until 2026-12-06. Each S3 entry carries `i`, the index of its cycle's
-    report."""
+    report. rejected_upto: report index -> the kick event frames the chip's kick evidence had rejected by that report;
+    given, the S3 S1's re-open reads is the chip's (Q8 storage and the kick gate, plan 4.25): the S1 the chip runs
+    (rhythm_xref.study_vs_chip). None: S3 without the gate, as phase 2 measured it."""
     ek = kick_events(frames, delta_k)
     eh = high_events(frames, delta_h)
     ek_f, eh_f = frames_of(ek), frames_of(eh)
@@ -262,13 +277,14 @@ def run_signals(rows, cycles, frames, acf, reports, delta_k=DEFAULT_DELTA_K, del
         start_f = frame - back
         lock = L_before if LOCK_RULE == "before" else cycle_lock_of(sup, first_lock[0] if first_lock else None, start_f)
         if prev is not None:
-            x = sm.step((prev[0], prev[1], None, None, prev[2]), prev[3], now=frame)
+            x = sm.step((prev[0], prev[1], None, None, prev[2]), prev[3], now=frame,
+                        rejected=rejected_upto(k) if rejected_upto is not None else None)
             x["L"], x["end"], x["i"] = prev[3], frame / RR.FPS, k - 1
             s3.append(x)
         prev = (C.report_start(frame, back), period_f / RR.FPS, period_f, lock)
         cyc_t.append(C.report_start(frame, back))
 
-    sm = SectionMemory(ek, t_half)
+    sm = SectionMemory(ek, t_half, chip=rejected_upto is not None)
     for i, d in enumerate(acf):
         while ri < len(reports) and reports[ri][3] <= i:     # the cycles reported before this decision
             report(ri)
