@@ -414,13 +414,13 @@ def test_scoring_reads_the_kept_hits():
     assert chosen[39] == X4 and chosen[-1] == 0, (chosen[39], chosen[-1])
 
 
-def test_pointer_carries_its_remainder_through_jittered_starts():
-    """A steady beat cycle of 0.5 s (16 bins) whose starts jitter by up to +-0.6 frame (+-0.31 bin; plan 4.24, fixed
-    2026-12-07), kicks on every beat. Each step spans 16 bins plus the difference of two jitters (up to +-0.61 bin),
-    so rounded on its own it is sometimes 15 or 17, and the error random-walks; carried, the pointer is the rounded
-    running position, which is k x 16 exactly since the jitter itself stays under half a bin. So every candidate's
-    pointer is k x 16 mod its length on every cycle, and x4's prediction of every cycle from the second bar matches
-    the kick (m = 1, d = 2)."""
+def test_pointer_follows_an_anchor_through_jittered_starts():
+    """A steady beat cycle of 0.5 s (16 bins) whose starts jitter by up to +-0.6 frame (+-0.31 bin; plan 4.24, revised
+    2026-12-07), kicks on every beat. Each step spans 16 bins plus the difference of two jitters (up to +-0.61 bin), so
+    rounded on its own it is sometimes 15 or 17, and the error random-walks. From the anchor (the first start), the
+    k-th start's position is k x 16 plus its own jitter (under half a bin), so it rounds to k x 16 exactly: every
+    candidate's pointer is k x 16 mod its length on every cycle, and x4's prediction of every cycle from the second
+    bar matches the kick (m = 1, d = 2)."""
     rng = np.random.default_rng(5)
     n = 200
     jit = rng.uniform(-0.6, 0.6, n + 1) / R.FPS
@@ -430,6 +430,32 @@ def test_pointer_carries_its_remainder_through_jittered_starts():
     for k, ev in enumerate(log):
         assert ev["ptr"] == [((k + 1) * NB) % m for m in (4 * NB, 2 * NB, 3 * NB)], (k, ev["ptr"])
     assert all(ev["scored"][X4] == (1, 2) for ev in log[5:])
+
+
+def test_pointer_reanchors_at_a_remap():
+    """S3's cycle doubles at cycle 40 (a remap to two beats, 32 bins of the same width): the pointers re-anchor at the
+    first two-beat cycle's start, so from there each step is 32 bins, and the bars keep their phase: x4 (64 bins, two
+    two-beat cycles) predicts every two-beat cycle's kick on bin 0 after one pass, as before the remap."""
+    d = R.Driver(np.arange(400) * T + 0.25)
+    log = [d.cycle(0.25 + i * T, T) for i in range(40)]
+    log += [d.cycle(0.25 + 40 * T + j * 2 * T, 2 * T) for j in range(40)]
+    ptrs = [ev["ptr"][0] for ev in log[40:]]
+    assert all(p % 32 == 0 for p in ptrs), ptrs[:8]
+    assert all(ev["scored"][X4][0] == ev["hits"][[0, 16]].sum() for ev in log[44:] if X4 in ev["scored"])
+
+
+def test_pointer_drift_under_a_biased_stored_period_is_the_limit():
+    """The limit, derived (recorded, plan 4.24): S3's stored cycle is 0.2% longer than the start spacing and never
+    changes, so nothing re-anchors. From the anchor the k-th start is k x 16 / 1.002 bins, which rounds to k x 16 only
+    while 16 k x 0.002 / 1.002 < 1/2, i.e. for k up to 15; at k = 47 it is a whole bin behind. Rounding each step on
+    its own (before) never drifts here (each step is 15.97 bins), and was the one thing it did well; anchored, the
+    remedy is a period change, which re-anchors (test_pointer_reanchors_at_a_remap)."""
+    d = R.Driver(np.arange(400) * T + 0.25)
+    period, spacing = T * 1.002, T
+    log = [d.cycle(0.25 + i * spacing, period, next_start=0.25 + (i + 1) * spacing) for i in range(100)]
+    want = [int(math.floor((k + 1) * NB / 1.002 + 0.5)) % (4 * NB) for k in range(100)]
+    assert [ev["ptr"][0] for ev in log] == want
+    assert want[14] == (15 * NB) % (4 * NB) and want[46] != (47 * NB) % (4 * NB)
 
 
 def test_causality():
@@ -485,7 +511,8 @@ def _checks():
                      ("hysteresis", test_hysteresis_margin_dwell_and_ties),
                      ("own_leads", test_each_predictor_keeps_its_own_lead),
                      ("kept_scoring", test_scoring_reads_the_kept_hits),
-                     ("jittered_starts", test_pointer_carries_its_remainder_through_jittered_starts),
+                     ("jittered_starts", test_pointer_follows_an_anchor_through_jittered_starts),
+                     ("reanchor", test_pointer_reanchors_at_a_remap),
                      ("matching", test_matching_known_cases),
                      ("snap", test_snap_stays_inside_the_cycle)]:
         try:
@@ -587,7 +614,7 @@ MUTANTS = {
     "novelty_keeps_the_section": lambda: _patch(R.CycleChoiceRef, "novelty", _novelty_no_section),
     "scores_every_hit": lambda: _patch(R, "SCORE_KEPT", False),
     "one_lead_timer": lambda: _patch(R, "SEPARATE_LEADS", False),
-    "pointer_rounds_each_step": lambda: _patch(R, "CARRY", False),
+    "pointer_rounds_each_step": lambda: _patch(R, "ANCHORED", False),
 }
 
 

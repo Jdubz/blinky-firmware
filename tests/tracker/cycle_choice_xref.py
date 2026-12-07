@@ -121,17 +121,21 @@ def lround(x: float) -> int:
     return int(math.floor(x + 0.5)) if x >= 0 else -int(math.floor(-x + 0.5))
 
 
-def to_next_bins(start_frame: int, back: float, now: int, next_back: float, nb: int, cycle_f: float,
-                 rem: float = 0.0) -> tuple[int, float]:
-    """RhythmSignals::toNextBins in float32 (firmware-only: the rounding of the pointer step): from a cycle's start
-    (start_frame - back) to the next one's (now - next_back) in S3's bins, plus the remainder carried from the steps
-    before it (plan 4.24, fixed 2026-12-07: the running position is rounded, not each step). Returns (the step, the new
-    remainder)."""
+def lroundf(x) -> int:
+    """C's lroundf on a float32 value (half away from zero)."""
+    return lround(float(np.float32(x)))
+
+
+def anchored_pos(anchor: tuple, now: int, next_back: float, nb: int, cycle_f: float) -> int:
+    """RhythmSignals::toNextBins' position (plan 4.24, revised 2026-12-07): the next cycle's start (now - next_back)
+    relative to the anchor (frame, back), in S3's bins, rounded half away from zero, in the chip's integers: the elapsed
+    time in Q8 frames, cycle_ in Q8."""
     f = np.float32
-    span = f(f(np.int32(now - start_frame)) + f(back)) - f(next_back)
-    x = f(f(f(span * f(nb)) / f(cycle_f)) + f(rem))
-    step = lround(float(x))
-    return step, float(f(x - f(step)))
+    e = int(np.int32(np.uint32(now - anchor[0]))) * 256 + lroundf(f(f(anchor[1]) - f(next_back)) * f(256.0))
+    c = lroundf(f(cycle_f) * f(256.0))
+    num = e * nb
+    mag = (2 * abs(num) + c) // (2 * c)
+    return -mag if num < 0 else mag
 
 
 Q8Repetition = R.Q8Repetition   # S3 with the chip's Q8 storage (moved to cycle_choice_ref so phase2_study can use it)
@@ -151,17 +155,19 @@ class Replay:
         self.rej = X.Rejections(decisions) if decisions is not None else None
         self.quiet = (0.0, 0.0)
         self.cycle_f = 0.0          # S3's cycle_ (frames, float32 as on the chip): set where the chip sets it
-        self.rem = 0.0              # the pointers' carried remainder (RhythmSignals::ccRem_)
+        self.anchor = None          # the pointers' anchor (RhythmSignals::ccAnchorFrame_, ccAnchorBack_), None: re-anchor
+        self.pos = 0                # the bins from it to the last start stepped to (ccPos_)
         self.log: list[dict] = []
 
     def _form(self) -> None:
         self.cc.form(self.rep.nb)
-        self.rem = 0.0              # the bars are anchored at this wrap (RhythmSignals::s3Reset)
+        self.anchor = None          # the bars are anchored at this cycle's start (RhythmSignals::s3Reset)
 
     def _step(self, cyc: tuple, nxt: tuple) -> int:
-        step, self.rem = to_next_bins(cyc[0], cyc[1], nxt[0], nxt[1], self.rep.nb, self.cycle_f, self.rem)
-        if not R.CARRY:
-            self.rem = 0.0          # the per-step rounding before 2026-12-07 (the mutant)
+        if self.anchor is None or not R.ANCHORED:      # not anchored: the per-step rounding (the mutant), as before
+            self.anchor, self.pos = cyc, 0
+        p = anchored_pos(self.anchor, nxt[0], nxt[1], self.rep.nb, self.cycle_f)
+        step, self.pos = p - self.pos, p
         return step
 
     def _activate(self, nb: int, period_s: float, old: REP.Repetition | None = None) -> None:
@@ -206,6 +212,7 @@ class Replay:
             ev["formed"] = True
         elif abs(np.float32(period_f) / np.float32(self.cycle_f) - np.float32(1.0)) > np.float32(1e-3):
             self.cycle_f = period_f
+            self.anchor = None      # S3's bins change: the pointers re-anchor (RhythmSignals::s3Remap)
             how = self.rep.remap(period_s)
             ev["remap"] = how
             if self.rep.nb > X.MAX_BINS:
@@ -423,7 +430,7 @@ def mutant_failures(run: X.Run, sig: Path, dump_path: Path, name: str) -> list[s
         with _patch(R, "TAU_S", 8.0):
             return failures(replay(run, sig, dump_path))
     if name == "pointer_rounds_each_step":
-        with _patch(R, "CARRY", False):
+        with _patch(R, "ANCHORED", False):
             return failures(replay(run, sig, dump_path))
     if name == "scores_every_hit":
         with _patch(R, "SCORE_KEPT", False):
@@ -436,6 +443,6 @@ MUTANTS = {
     "frozen_not_advanced": "the pointers don't move on frozen or off-lock cycles",
     "peak_min_0.5": "predicted hits read at p >= 0.5, not 0.4",
     "tau_8s": "the F sums decay with 8 s, not 16 s",
-    "pointer_rounds_each_step": "the pointer step rounded on its own, no remainder carried (before 2026-12-07)",
+    "pointer_rounds_each_step": "the pointer step rounded on its own, not from an anchor (before 2026-12-07)",
     "scores_every_hit": "the choice scores the hits the kick gate dropped too (before 2026-12-07)",
 }
