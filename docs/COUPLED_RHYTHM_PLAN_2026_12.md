@@ -939,6 +939,8 @@ The L5 is re-run after the measurement-layer PRs (§6), with the review's measur
 
 #### Result (2026-12-06, §9): the bar is missed
 
+**Re-measured 2026-12-07 after the review's fix (§9):** H2 gives T3 +0.005 [95% +0.001, +0.009], 6 tracks up and none down; trap is untouched. Through the chip's kick memory and its cycle choice it gives −0.013 [−0.067, +0.033] (dnb-liquid −0.30). The first measurement follows.
+
 The L5 study (`tatum_study.py`, tracker-study mode `tatum`) ran after its test gate and beside a same-hour staging control, which its hook-off columns equal exactly. **H1, H2 and both each miss the bar at h = 1, 2 and 4.** The best, H2 at h = 1, gives mean T3 +0.007 (+0.010 on the period-loss tracks), with trap −0.053, and the chip's snare memory down by more than 0.02 on dnb-liquid, reggaeton and techno-machine. The tatum lifts T1 (amapiano 0.49 → 0.87 under H2), and `tatumOk` and `agree_t` earn T1 votes, but T3 barely moves. No port (step 4) and no phase 4 proposal; the owner's choices are in §9.
 
 ### 4.17 A pattern-template phase filter (PIPPET), beside today's phase (§7 item 7; designed 2026-12-06)
@@ -1131,6 +1133,8 @@ A review against Cannon 2021 and `joncannon/PIPPET` (`run_PIPPET.m`, `PIPPET_par
 - T3 against the truth: A1 1.000 / 1.000; A7 0.981 today, 0.990 shadow.
 
 #### Result (2026-12-06, §9): the bar is missed
+
+**Re-measured 2026-12-07 after the review's fixes (§9):** T3 +0.005 [95% −0.007, +0.019], −0.001 without its top track, up/down 8 / 7: up, within the noise. T3s (nRF events) −0.089 [−0.175, −0.017], a loss on the steady tracks, not diagnosed. The first measurement follows.
 
 The L5 study (`phase_filter_study.py`, tracker-study mode `phase_filter`) ran after its test gate and beside a same-hour staging control. **The shadow phase misses the bar at h = 1, 2 and 4:** mean T3 0.490 → 0.488 at h = 1, up on 8 of 15 tracks, with dnb-liquid −0.060 and techno-minimal-01 −0.077 (kick events that are bass events). On D4's timing tracks it gains +0.013 on average (techno-dub +0.037, techno-machine +0.028), but not where the period is wrong (afrobeat +0.001, dubstep −0.015), and T2 doesn't move on the mean. The snare memory's T3s falls by 0.098, mostly through its sensitivity to sub-frame cycle starts (§9, §10 item 7), which moves it by up to 0.35 under shifts that change nothing audible. `pfSd` earns a T3 vote as a flag. No 4f proposal and no port; the owner's choices are in §9.
 
@@ -1918,9 +1922,9 @@ In order:
 | 4. M1, M2, M3 | Done. Two-bar memory's rule met (2 tracks); pumping met on the pad band with a caveat; swing not met. M1's phrase part waits for item 11 |
 | T3 at the known lag (owner, 2026-12-05) | Done: the offset search is a cross-check only (§6, §4.0); the numbers are in §9, "T3 at the known lag" |
 | 9. Bar-length cycle | **In progress (next, owner 2026-12-04):** designed (§4.24), being built and tested; L5 after R9 |
-| 5. Hi-hat grid | **Designed, built offline and measured (owner, 2026-12-06; #336, #339, the L5 PR): the bar is missed by every filter.** The harness-only what-if (§4.16) filters the period candidates by the tatum of the chip's high band. Best: H2 (the vote's family), mean T3 0.490 → 0.497 at h = 1 (+0.016 at h = 4), with trap −0.053, and the chip's snare memory down by more than 0.02 on dnb-liquid, reggaeton and techno-machine. T1 rises far more than T3 (amapiano 0.49 → 0.87, techno-machine 0.72 → 0.85). `tatumOk` and `agree_t` earn T1 votes, not T3 votes. No port; nothing on the chip changes (§9) |
+| 5. Hi-hat grid | **Designed, built offline and measured (owner, 2026-12-06; #336, #339, the L5 PR): the bar is missed by every filter.** The harness-only what-if (§4.16) filters the period candidates by the tatum of the chip's high band. Best: H2 (the vote's family), mean T3 0.490 → 0.497 at h = 1 (+0.016 at h = 4), with trap −0.053, and the chip's snare memory down by more than 0.02 on dnb-liquid, reggaeton and techno-machine. T1 rises far more than T3 (amapiano 0.49 → 0.87, techno-machine 0.72 → 0.85). `tatumOk` and `agree_t` earn T1 votes, not T3 votes. No port; nothing on the chip changes (§9). **Re-measured 2026-12-07 after the review's fix (τ needs harmonic support, #361):** H2 T3 +0.005 [95% +0.001, +0.009], up 6 / down 0, trap untouched; with the chip's kick memory and its cycle choice −0.013 [−0.067, +0.033] (dnb-liquid −0.30); trap's 3-3-2 is no genuine ×1.5 period (the labels predict at the bar). A port is the owner's call |
 | 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB |
-| 7. Phase stability (4f) | **Designed, built offline and measured (2026-12-06, §4.17; #343, #344, the L5 PR): the bar is missed at every horizon.** The shadow phase (PIPPET, its template the fold's shape laid over the kick events) gives mean T3 0.490 → 0.488 at h = 1, up on 8 of 15, with dnb-liquid −0.060 and techno-minimal-01 −0.077; D4's timing tracks +0.013 (techno-dub +0.037, techno-machine +0.028; afrobeat and dubstep, whose period is wrong, not). T2 unchanged on the mean. The snare memory's T3s −0.098, mostly its sensitivity to sub-frame cycle starts (§10 item 7). `pfSd` earns a T3 vote. No port; about 36 B of state had it passed. Nothing on the chip changes (§9) |
+| 7. Phase stability (4f) | **Designed, built offline and measured (2026-12-06, §4.17; #343, #344, the L5 PR): the bar is missed at every horizon.** The shadow phase (PIPPET, its template the fold's shape laid over the kick events) gives mean T3 0.490 → 0.488 at h = 1, up on 8 of 15, with dnb-liquid −0.060 and techno-minimal-01 −0.077; D4's timing tracks +0.013 (techno-dub +0.037, techno-machine +0.028; afrobeat and dubstep, whose period is wrong, not). T2 unchanged on the mean. The snare memory's T3s −0.098, mostly its sensitivity to sub-frame cycle starts (§10 item 7). `pfSd` earns a T3 vote. No port; about 36 B of state had it passed. Nothing on the chip changes (§9). **Re-measured 2026-12-07 after the review's fixes (#360):** T3 +0.005 [95% −0.007, +0.019], −0.001 without its top track, 8 up / 7 down (within the noise; techno-minimal-01 −0.077 → −0.023, dnb-liquid −0.060 → −0.015); T3s −0.089 [−0.175, −0.017] on the steady tracks, not diagnosed. No 4f proposal |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
 | 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). **The pumping score's deciding measurement (§4.19 L5, offline, 2026-12-06): build on the chip, no.** Ranking by the pad-band dip lifts kick-event precision on 13 of 15 tracks (mean 0.585 → 0.738 above 1 dB, keeping 45% of the events), and the AUROC is above 0.5 on all 10 pumping tracks; but not on two of the three moving-bass tracks it was for (amapiano 0.504 → 0.402, dnb-liquid 0.382 → 0.218), and as evidence S3's 1× T3 is up on none of them (§9). **The label-free choice between the streams (§4.25, research §3; offline, 2026-12-06):** the gated slot-confirmation weights (candidate 2, gated) clear the bar, chosen T3 +0.030 (0.436 → 0.465 on common windows), no track down by more than 0.02, 59% of the oracle's gain (1× +0.022, 42%). Candidate 1 (the choice by balanced agreement with P) misses (+0.011; trap −0.061) and its bias check fails on 5–6 of 14 tracks; the slot weights miss narrowly (+0.024, three tracks −0.021 to −0.028); the fixed soft weight from P (−0.044) and the logistic calibration (−0.107) miss. A reported-only port of the gated variant is proposed, not built (§9). **The kick gate is built on both chips (owner-approved 2026-12-06, #338):** S3 and the cycle choice learn the gated evidence; on the chip's path 1× T3 +0.022 (bar met), chosen +0.029 with dnb-energetic −0.021 (bar missed by 0.001; owner kept the gate on, 2026-12-06). Re-measured after the snap fix (2026-12-07, §9 "sub-frame shift"): 1× +0.014 with trap −0.054 (missed), chosen +0.021 with trap −0.025; the gain is positive at every sub-frame shift. **Owner, 2026-12-07: the gate stays on** (§6's revised bar: the mean gain decides; trap's loss is a §10 item 7 loose end); `rsBytes` 4060, `rsCleanUs` 118 µs (§9, §8) |
 | 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections** |
@@ -3283,6 +3287,48 @@ Study `pattern_sequence` (tracker-study run 47424008341, staging `899d852` with 
 
 ### The hi-hat grid (§4.16, §7 item 5): the what-if on the reviews (2026-12-06)
 
+#### Re-measured after the review's fix (2026-12-07): H2 a small, resolved T3 gain; nothing gained through the cycle choice
+
+tracker-study runs 47806377446 (`phase_filter`) and 47806382186 (`tatum`) on branch `study/pippet-tatum-review-l5` at `07970e4`: staging `60371fa` (the measurement layer, #351, #356–#359) plus #360, #361 and the study's new measurements; same-hour staging control on `60371fa`: `confidence` 47806386563 and `snare_memory` 47806391134. τ now needs harmonic support at 2τ and 4τ (§4.16, "Review fix").
+- **The control:** the hook-off T3 and T1 equal `confidence` on all 15 tracks (dnb-energetic 0.162 against 0.161: the four variants are scored on the windows all of them score).
+- **How it is read** is as in the phase filter's re-measure above (§6, owner 2026-12-07).
+
+**T3 at h = 1 against the hook off:**
+
+| filter | T3 mean | Δ mean [95% interval] | without the top track | median | up / down | down beyond its own noise |
+|---|---|---|---|---|---|---|
+| H1 | 0.491 | +0.001 [−0.001, +0.003] | +0.000 | 0.000 | 3 / 2 | none |
+| **H2** | 0.495 | **+0.005 [+0.001, +0.009]** (sign-flip p 0.016) | +0.003 (amapiano) | 0.000 | 6 / 0 | none |
+| both | 0.495 | +0.005 [+0.001, +0.009] | +0.004 | 0.000 | 6 / 0 | none |
+
+- **H2 at h = 4:** +0.008 [+0.002, +0.016], without the top track +0.005, up/down 6 / 0. At h = 2: +0.005 [−0.000, +0.012].
+- **H2's gain is resolved but small.** It is positive on 6 tracks and zero on the other 9 (amapiano +0.026, techno-machine +0.017, dnb-liquid +0.015, afrobeat +0.013).
+- **Trap is now untouched** (0.341 under every filter; −0.053 under H2 before). The harmonic support removed the τ that acted there. The first-built H2 gave +0.007 with trap −0.053.
+- **T3s (nRF events), H2:** +0.005 [−0.010, +0.022], without the top track −0.001. Down beyond its own noise on dnb-liquid (−0.069), as before.
+
+**The review's measurements:**
+- **H2 with the bar-length cycle choice** (the chip's kick memory through the kick gate, against the human kicks; T3k):
+  - chosen form: −0.013 [−0.067, +0.033], without the top track −0.028, up/down 3 / 2;
+  - bar form: −0.006 [−0.049, +0.041];
+  - 1× form: −0.026 [−0.068, +0.002].
+  - The combination adds nothing on the mean:
+    - techno-machine's chosen form gains +0.200 (0.317 → 0.517; its bar form 0.286 → 0.535);
+    - dnb-liquid loses 0.301 (0.687 → 0.386): H2 moves its ×1.5 decisions (22.6% → 5.7%) to ×1 (0.1% → 12.1%), and the memory there had been predicting on them;
+    - amapiano loses 0.120.
+- **T3 on the windows whose T1 flipped** (pooled):
+  - under H2, 93 windows on 5 tracks went from a wrong to a right period, and T3 rose there from 0.238 to 0.311 (+0.074);
+  - 3 windows went the other way (−0.004).
+  - So where the period flips to right, the fold predicts better. Such windows are few, which is why the mean moves little.
+- **Trap's 3-3-2** (labels only, the human kicks):
+  - 30.5% of trap's kick intervals are 1.5 beats (1.1% one beat).
+  - S3's memory on the human kicks predicts the next cycle with F 0.000 on 1.5-beat cycles, 0.639 on 2 beats and 0.973 on 4 beats.
+  - So ×1.5 is a frequent interval there but not a period that predicts: the bar is. H2 forbids no genuine period on trap. The tracker held ×1.5 on 0.2% of trap's decisions anyway; it holds ×1 (25%), ×2 (30%) and others, not the bar.
+  - dnb-liquid is the same shape: 50% of its intervals are 1.5 beats, F 0.000 at 1.5 beats and 0.978 at 4.
+- **The flags (hook off):** `agree_t` keeps its T1 vote (AUROC 0.824, 10 / 0). `tatumOk` loses it (0.846, 7 / 1, below the vote bar). Neither earns a T3 vote.
+- **What it decides (proposed):** H2 (or both) is a small, resolved T3 gain (+0.005, all moved tracks up), on the reference only. Through the chip's kick memory and its cycle choice it gains nothing on the mean (−0.013, within the noise; dnb-liquid −0.30). A port would be ESP32-S3 only (about 1.7 KB) and is the owner's call. Nothing on the chip changes.
+
+#### As first measured (2026-12-06)
+
 Study `tatum` (tracker-study run **47718428411**, branch `study/tatum-l5` at `1ed704a` = staging `0e02702` with #339's reference and hook plus the study; corpus main `b8aa699`).
 - **The test gate passed first:** 1405 tests, nothing skipped, including every layer of §4.16 that applies (L1, L2, L4, the mutants).
 - **The staging control ran in the same hour,** on `0e02702`: `confidence` (run 47718430748) and `snare_memory` (run 47718433417). The what-if's hook-off columns equal them on all 15 tracks: T3, T1, and T3s (the chip's snare events and the human snares) at every horizon. So every difference below is the filter alone.
@@ -3375,6 +3421,31 @@ The period-loss tracks (T1 < 0.9 with the hook off) are 9: afrobeat, amapiano, b
   - Neither is proposed as an influence.
 
 ### The phase filter (§4.17, §7 item 7): the shadow phase's what-if on the reviews (2026-12-06)
+
+#### Re-measured after the review's fixes (2026-12-07): T3 up within the noise; T3s down
+
+tracker-study runs 47806377446 (`phase_filter`) and 47806382186 (`tatum`) on branch `study/pippet-tatum-review-l5` at `07970e4`: staging `60371fa` (the measurement layer, #351, #356–#359) plus #360, #361 and the study's new measurements; same-hour staging control on `60371fa`: `confidence` 47806386563 and `snare_memory` 47806391134.
+- **The control:** today's T3 and T1 equal `confidence` on all 15 tracks. Today's T3s equals `snare_memory`'s on 11 of 15 (nRF events) and 12 of 15 (human snares). The rest differ because the study now scores today and the shadow on the windows both of them score (§6's shared windows), and `snare_memory` scores each stream on its own windows.
+- **How it is read** (§6, owner 2026-12-07): the mean gain over the 15 reviews, with its paired bootstrap 95% interval, the mean without the track that gained most (leave-one-out minimum), the median and the counts up and down. One losing track is a loose end, not a veto.
+
+| h | T3 today → shadow | Δ mean [95% interval] | without the top track | median | up / down | down beyond its own noise |
+|---|---|---|---|---|---|---|
+| 1 | 0.490 → 0.495 | **+0.005 [−0.007, +0.019]** | −0.001 (trance-infected +0.080) | +0.001 | 8 / 7 | techno-machine −0.025 |
+| 2 | 0.483 → 0.487 | +0.004 [−0.006, +0.019] | −0.001 | −0.003 | 7 / 8 | none |
+| 4 | 0.470 → 0.475 | +0.005 [−0.005, +0.019] | −0.000 | +0.002 | 10 / 5 | none |
+
+- **T3: up, within the noise.** The gain rests on one track (trance-infected +0.080). The two losses the review traced to the alignment shrink: techno-minimal-01 from −0.077 to −0.023, dnb-liquid from −0.060 to −0.015. D4's timing tracks gain +0.004 (techno-dub +0.038, afrobeat +0.013; techno-machine −0.025, dubstep −0.012). The first-built filter gave −0.002. T2 on the frame clock: 0.287 → 0.296.
+- **T3s (the chip's nRF52840 snare events through the snare memory): a loss,** −0.089 [−0.175, −0.017] at h = 1, without the top track −0.100, median −0.053, up/down 6 / 9. Human snares: 0.444 → 0.346.
+  - The loss sits on the steady tracks, where the shadow's cycles are within a frame of today's (`pfDiffMs` median 5–7 ms): techno-minimal-01 0.522 → 0.054, techno-minimal-emotion 0.645 → 0.210, goa 0.799 → 0.554.
+  - It is not diagnosed here. The #347 snap fix made the memories robust to a uniform sub-frame shift of every cycle start, but the shadow's starts move by different amounts cycle to cycle. That they are what moves T3s is a hypothesis, not a measurement.
+- **The filter's state, per track:**
+  - λ₀ (online) runs from 0.2 a second (techno-deep) to 5.1 (techno-minimal-01, whose kick events are bass notes) and 4.4 (trance-infected).
+  - Alignments (the accent moved to another peak) run 0.6 a minute (goa) to 77 (dnb-energetic).
+  - V never reaches its bound.
+- `pfSd` keeps its T3 vote (AUROC 0.918, 12 of 13 tracks; T1: no vote).
+- **What it decides (proposed):** the fixed filter gains within the noise on T3 and loses on T3s. No 4f proposal, no port. Before any further use, the T3s loss on the steady tracks needs its own diagnosis (§10 item 7).
+
+#### As first measured (2026-12-06)
 
 > **Re-measured 2026-12-07** after the snap fix (§10 item 7): §9, "The memories against a sub-frame shift of the cycle starts". The T3s drop shrinks from −0.098 to −0.069 (nRF events) and from −0.077 to −0.067 (human); T3, and so the verdict, is unchanged.
 
