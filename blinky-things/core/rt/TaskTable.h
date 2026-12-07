@@ -10,13 +10,17 @@
  *
  * The priorities are today's, level for level: on the nRF52840 Background and BelowLoop are
  * TASK_PRIO_LOWEST (0), Loop TASK_PRIO_LOW (1), AboveLoop TASK_PRIO_NORMAL (2); on the
- * ESP32-S3 0, 1 (the loop task's) and 2. The ESP32-S3 pins only the LED transmit task, to
- * the loop's core (Render); the rest run on either core (Any), as before the table.
+ * ESP32-S3 0, 1 (the loop task's) and 2. The ESP32-S3 pins the LED transmit task and SerialOut's
+ * drain to the loop's core (Render); the rest run on either core (Any), as before the table.
  *
  *   ledtx  the LED transmit task (core/led/StagedFrameStrip): starts a staged frame the
  *          moment the wire frees, so above the loop. nRF52840 ~0.5 ms a frame at 1024 LEDs.
  *   sout   SerialOut's drain task (inputs/SerialOut): moves the output ring into the USB FIFO
- *          while the loop waits (#23).
+ *          while the loop waits (#23). On the loop's core: the HWCDC ISR runs there (the loop's
+ *          Serial.begin() allocates it), and the drain's WR_DONE writes (HWCDC::isConnected()
+ *          with the latch down) are safe only from that core (inputs/UsbLinkGate.h). The loop's
+ *          core is the S3's lightly loaded one (5-12 %, the listener has core 0), and the drain
+ *          runs below the loop, only while it waits, so it never delays a frame.
  *   cfgw   the config writer (core/storage/ConfigStore): flash writes off the loop (#191).
  *          The stack covers LittleFS + the SoftDevice flash path (nRF52840) or NVS (S3).
  *   rfcc   the crash counter's one-shot clear (core/boot/CrashLoopDetector), as cfgw.
@@ -38,7 +42,7 @@ enum class TaskId : uint8_t { LedTx, SerialOut, ConfigWriter, CrashClear, Record
 constexpr TaskSpec kTasks[] = {
     // id                  name     stack {nRF, S3}  prio              core              mode
     {TaskId::LedTx,        "ledtx", {1024, 3072},    Prio::AboveLoop,  CoreRole::Render, Mode::Task},
-    {TaskId::SerialOut,    "sout",  {1536, 3072},    Prio::BelowLoop,  CoreRole::Any,    Mode::Task},
+    {TaskId::SerialOut,    "sout",  {1536, 3072},    Prio::BelowLoop,  CoreRole::Render, Mode::Task},
     {TaskId::ConfigWriter, "cfgw",  {4096, 4096},    Prio::Background, CoreRole::Any,    Mode::Task},
     {TaskId::CrashClear,   "rfcc",  {4096, 4096},    Prio::Background, CoreRole::Any,    Mode::Task},
     {TaskId::Record,       "rec",   {3072, 0},       Prio::Loop,       CoreRole::Any,    Mode::Task},

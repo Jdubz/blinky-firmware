@@ -99,6 +99,7 @@ jobs:
           snare_stage_b) extra=(--weights-out snare_stage_b_weights.json) ;;  # the final model, committed for the L2 test
           snare_stage_d) extra=(--weights-out snare_stage_d_weights) ;;  # the chips' final models (snare doc 9, D.6)
           snare_memory_diag) extra=(--diagnose techno-dub-groove); STUDY=snare_memory ;;  # snare doc 9 D.11's zero
+          subframe) extra=(--noise-out subframe_noise.json) ;;  # each review's own noise (verdict.py, plan section 6)
         esac
         python "tests/tracker/${STUDY}_study.py" --harness build/tracker_harness --fps "$FPS" \
           --json study.json "${extra[@]}" | tee study.txt
@@ -111,4 +112,5 @@ jobs:
           study.txt
           study.json
           snare_stage_b_weights.json
+          subframe_noise.json
           snare_stage_d_weights/

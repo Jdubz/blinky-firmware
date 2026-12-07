@@ -1,6 +1,7 @@
 #pragma once
 
 #include "RhythmSignals.h"
+#include "RsOwnTime.h"
 #include "AudioControl.h"
 #include "../hal/Platform.h"
 
@@ -297,13 +298,28 @@ public:
                    RS_STAGE_TABLE, RS_STAGE_CHOICE, RS_STAGE_SNARE, RS_STAGE_VOTES, RS_STAGES };
     uint32_t getRsStageUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].mean : 0; }
     uint32_t getRsStageMaxUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].maxClosed : 0; }
-    // The same over the frames no interrupt landed in (ISystemTime::costExceptions; the code's own time), and the share
-    // of frames one did (%). Without an exception counter (the ESP32-S3) every frame is clean: the walls repeat.
-    uint32_t getRsCleanUs() const { return rsCleanCost_.mean; }
-    uint32_t getRsCleanMaxUs() const { return rsCleanCost_.maxClosed; }
-    uint32_t getRsStageCleanUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCleanCost_[k].mean : 0; }
-    uint32_t getRsInterruptedPct() const { return rsIntPct_.mean; }
+    // The code's own time (audio/RsOwnTime.h): per stage, its mean per call over the spans no interrupt landed in
+    // (ISystemTime::costExceptions) times its calls per frame over every frame, summed; unknown (json null) if a stage
+    // that ran had no clean span in the window. Same window as rsUs. The longest frame none landed in, and the share of
+    // frames none did / one did (%, rounded). Without an exception counter (the ESP32-S3) every span is clean: own =
+    // wall, and the shares are null.
+    uint32_t getRsCleanUs() const { return rsOwn_.ownUs(); }
+    bool rsCleanKnown() const { return rsOwn_.known(); }
+    uint32_t getRsCleanMaxUs() const { return rsOwn_.cleanMaxUs(); }
+    uint32_t getRsStageCleanUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsOwn_.stageOwnUs(k) : 0; }
+    bool rsStageCleanKnown(int k) const { return k >= 0 && k < RS_STAGES && rsOwn_.stageKnown(k); }
+    uint32_t getRsCleanPct() const { return rsOwn_.cleanPct(); }
+    uint32_t getRsInterruptedPct() const { return rsOwn_.interruptedPct(); }
     bool rsExceptionsKnown() const { return time_.costExceptionsKnown(); }
+    // RhythmSignals' cost-profile state, bytes (json info rsProfBytes): not in rsBytes (sizeof(RhythmSignals)), which
+    // is the rhythm signals' own state. The tracker's cost windows, the per-frame tick counts and own-time window
+    // (this class), and RsProfile's function pointer and stage accumulators (RhythmSignals.h), and the pointer the
+    // tracker gives it (AudioTracker.cpp).
+    static constexpr uint32_t rsProfileBytes() {
+        return static_cast<uint32_t>(sizeof(CostWindow) * (2 + RS_STAGES) + sizeof(uint32_t) * (RS_STAGES + 2) +
+                                     sizeof(RsOwn) + sizeof(bool) + sizeof(RsProfile::Now) +
+                                     sizeof(uint32_t) * RsProfile::COUNT + sizeof(void*));
+    }
     // The snare score's share (stage D, L6): its time per spectral frame, mean / max us, same window (RS_STAGE_SNARE).
     uint32_t getSnareUs() const { return snCost_.mean; }
     uint32_t getSnareMaxUs() const { return snCost_.maxClosed; }
@@ -688,13 +704,14 @@ private:
     CostWindow spectralCost_;
     CostWindow frameCost_;
     CostWindow updateCost_;
+    // RhythmSignals' cost profile: rsProfileBytes() counts these (keep it in step).
     CostWindow rsCost_;
     uint32_t rsFrameUs_ = 0;   // this frame's RhythmSignals ticks so far (ISystemTime::costTicks; us when added)
     CostWindow rsStageCost_[RS_STAGES];
     uint32_t rsStageTicks_[RS_STAGES] = {0};
-    CostWindow rsCleanCost_, rsIntPct_;
-    CostWindow rsStageCleanCost_[RS_STAGES];
-    bool rsInterrupted_ = false;   // an interrupt landed in this frame's timed spans
+    typedef RsOwnTime<RS_STAGES, COST_WINDOW_MS> RsOwn;
+    RsOwn rsOwn_;                  // own time per stage, from each timed span (rsSpan)
+    bool rsFrameDirty_ = false;    // an interrupt landed in one of this frame's timed spans
     CostWindow snCost_;
     uint32_t snFrameUs_ = 0;   // this frame's snare-score ticks (part of rsFrameUs_)
 
@@ -740,6 +757,7 @@ private:
     static float sampleLinear(const float* x, float idx);  // x at a fractional index (interpolated)
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
     void signalsCycle(float period);              // a counted accent starts a cycle for rhythmSignals_
+    void rsSpan(int stage, uint32_t ticks, bool clean);  // one timed span's share of a stage (rsStageTicks_, rsOwn_)
     static float trustToGate(float q);            // Q onto the rhythmStrength gate scale (plan 4a)
     const float* acfSource(int src) const;       // linearized, mean-subtracted snapshot of a source
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates

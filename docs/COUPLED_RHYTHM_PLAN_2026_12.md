@@ -975,14 +975,14 @@ It was shown in simulations only, with no fit to data. It is unimodal, its templ
 #### Design (reference first: `tests/tracker/phase_filter_ref.py`)
 
 1. **State:** the phase φ as a fraction of the period in force (as `plpPhase_`), and its variance V in frames² (the timing uncertainty is physical, so it doesn't rescale with the period). The tempo is the tracker's: the period in force, from the last decision. PATIPPET's 5-number form is not used.
-2. **The template:** the tracker's current pattern's peaks (local maxima ≥ 0.5 on the circle, as T3 reads them; at most 16, the highest), each with its copies one cycle either side (the template repeats every cycle; Cannon tiles it explicitly). Slot i at uᵢ = bin / bins of the cycle, with **λᵢ = the peak's height** (the pattern is min-max normalized: the accent is 1) and one timing variance **v = 10⁻⁴ s² + 1/12 frame² = 0.473 frame²** (Cannon's 10 ms peak plus the frame grid's own spread: derived, not tuned).
+2. **The template:** the tracker's current pattern's peaks (local maxima ≥ 0.5 on the circle, as T3 reads them; at most 16, the highest), each with its copies one cycle either side (the template repeats every cycle; Cannon tiles it explicitly). Slot i at uᵢ = bin / bins of the cycle, with **λᵢ = the peak's height** (the pattern is min-max normalized: the accent is 1) and one timing variance **v = 10⁻⁴ s² + 1/12 frame² = 0.473 frame²** (Cannon's 10 ms peak plus the frame grid's own spread: derived, not tuned). *(Changed 2026-12-07, "Review fixes" below: λᵢ is S3's per-bin p on the same kick events, and each slot sits at its peak's sub-bin vertex, bin frames after bin 0.)*
 3. **Each spectral frame** (the exact discrete-time form of Cannon's equations):
    - prior: φ += 1/P, V += σ²;
    - the frame holds a kick event or it doesn't. Each slot copy contributes Λᵢ = λᵢ N(dᵢ; 0, V + v), the probability of an event from it this frame (dᵢ the slot's offset from φ, in frames), and its conditional posterior: mean shifted by V/(V + v)·dᵢ, variance V v/(V + v). **An event:** the mixture of the background (weight λ₀, the prior unchanged) and the slots (weights Λᵢ), moment-matched to one Gaussian: Cannon's μ̂ and V̂. **No event:** the prior times (1 − λ(φ)), moment-matched.
    - **Deviation:** Cannon's between-event Euler step is the first-order term of the no-event update. At one step per frame, about a peak's width, the exact update divides the shift by 1 − Λ, which the Euler step leaves out; Λ reaches about 0.5 at a slot. The update stays a probability (Λ < 1, asserted: λᵢ ≤ 1 and N ≤ 0.58 at v = 0.473).
    - **V is capped at P²/12:** a spread wider than uniform over the cycle means no phase is known (no lock). It is a bound of the circle, not a clamp of bad state.
-4. **The background λ₀ = one event per 2 s** (0.008 per frame): an event more than 4 standard deviations from every slot is the background's, not a slot's.
-5. **Decisions:** the period in force becomes the decision's (φ kept as a fraction). On a period jump (today's phase snaps) and at the first decision the filter **restarts at today's target**, V = V0 = 4 frames² (32 ms): the multiple and which beat of it is bin 0 are the tracker's decision, not the filter's. Until the next pattern it holds no template (the tracker's is the old period's; as built, below).
+4. **The background λ₀ = one event per 2 s** (0.008 per frame): an event more than 4 standard deviations from every slot is the background's, not a slot's. *(Changed 2026-12-07: λ₀ is estimated online from the events outside the slots, from this prior.)*
+5. **Decisions:** the period in force becomes the decision's (φ kept as a fraction; *changed 2026-12-07: φ becomes φP/P′, keeping the frames since bin 0*). On a period jump (today's phase snaps) and at the first decision the filter **restarts at today's target**, V = V0 = 4 frames² (32 ms): the multiple and which beat of it is bin 0 are the tracker's decision, not the filter's. Until the next pattern it holds no template (the tracker's is the old period's; as built, below).
 6. **Re-anchoring (found while designing).** Each analysis rotates the new pattern to the accent it found, so bin 0 moves in time; the filter re-anchors (φ −= the move) so the change of origin doesn't move its predictions. **The rotation alone isn't enough:** the fold is itself a timing estimate (every epoch in the buffer), and on A7 it grows a peak at the displaced kicks while the old one decays. Re-anchored by the rotation alone, that move inside the template reaches the predictions on top of the events, the step counted twice: on A7 the shadow then overshot by 2.4 frames (design run, σ² = Cannon's ÷ 16). So **each new template is laid over the recent kick events**: the shift within ±3 frames of the rotation's move (more than A7's 40 ms; under half the closest slot spacing the fold holds at 16ths above 150 BPM) under which the last 8 kick events, at the phases the filter gave them, are most likely (the template's own likelihood, background included; a 0.1-frame grid; ties to the rotation's move). Overshoot on A7 then 0.59 frame. **The template's shape comes from the fold, its placement from the events.** A slot check's blend keeps bin 0 (move 0), aligned the same way. After a restart, the next pattern is taken as rotated (nothing to align it to).
 7. **Cycles:** a forward crossing of φ past 1 (by the prior, an event or a re-anchor) reports a cycle (frame, back = φ × P, P), as `signalsCycle`; a backward crossing skips the next forward one, as `skipNextWrap_`. Each reported cycle predicts with the pattern the tracker holds then. So **the shadow's T3 differs from today's by the phase alone**: same patterns, same reading (peaks ≥ 0.5), same placement (`confidence_study.place`).
 8. **Observations:** RhythmSignals' un-biased kick events (§4.4), all of them.
@@ -1086,6 +1086,49 @@ It was shown in simulations only, with no fit to data. It is unimodal, its templ
   - **A9:** no kick events; median V 4.00 frame² against A1's 0.23.
   - **R3:** the phase trace and the shadow are identical with the pattern bias at 0.3 and at 0 (A1 with graded ghost hats); the picked onsets as the events differ (the mutant).
   - **T3 against the synthetic truth:** A1 1.000 / 1.000, A7 0.981 today, 0.990 shadow.
+
+#### Review fixes (2026-12-07): the alignment, the rates, the anchor
+
+A review against Cannon 2021 and `joncannon/PIPPET` (`run_PIPPET.m`, `PIPPET_params.m`, `expectation_func.m`) found four faults in the reference as built. Each is fixed in `phase_filter_ref.py`, with tests first and a must-fail mutant for each. The L5 is re-run after the measurement-layer PRs (§6); its numbers go in §9.
+
+1. **The alignment was a second phase estimator, not Cannon's model.**
+   - About 10 times a second it re-fitted every new template to the last 8 kick events within ±3 frames and moved φ by the whole fit, regardless of V. Its event phases (`recent`) were kept at arrival and moved only by re-anchors, so it counted the filter's own corrections twice.
+   - On kick events of precision 0.25 (techno-minimal-01's) the phase error's sd was 3.8 frames with it and 0.4 without (the review's experiment, reproduced here). That fits the L5's losses on techno-minimal-01 and dnb-liquid.
+   - **Fixed:** the template is laid over the events only when the accent moves to another peak (A7's case): the new template's accent slot (its slot nearest bin 0), re-anchored by the rotation's move, lands a frame or more from the old one's. Peaks are local maxima two bins or more apart. Every other pattern is re-anchored by the rotation's move alone. The event phases follow every posterior update, so they stay in the filter's current frame.
+2. **The re-anchor followed the trace's sub-bin accent, not the pattern** (found while fixing 1, on the harness).
+   - The fold's bins are whole frames of the newest epoch, rotated by whole bins. The A line's bin 0 adds the accent's sub-bin estimate, which moves by up to 0.3 frame between analyses with no move of the pattern. The whole-bin grid also slides against a fractional period by the period's fraction every epoch.
+   - Re-anchored at that bin 0, with each slot on a whole bin, every analysis moved φ by the estimate's noise: on A7 a sawtooth of about a frame.
+   - **Fixed:** the anchor is the pattern's own whole-bin origin, round(bin 0) (an exact integer: the snapshot's frame less the bins plus the whole-bin rotation). Each slot sits at the vertex of the parabola through its peak and its neighbours, j frames after bin 0 (the fold's bins are frames, so it is j / P of the cycle, not j / bins). A bin rotated past the end is placed on the nearer side of bin 0.
+3. **λᵢ and λ₀ didn't describe the event stream.**
+   - In Cannon's model λ(φ) is an event rate: λᵢ, the mass of slot i's Gaussian, is the expected number of events from it per pass, and λ₀ the rate of events from no slot. As built, λᵢ was the fold's min-max-normalised bass-flux height, a shape. λ₀ was fixed at 0.5 a second, while techno-minimal-01's kick stream runs at 6.8 a second against 2.1 true kicks.
+   - **Fixed:** λᵢ is S3's per-bin hit probability on the same kick events, the chip's section memory replayed with its cycles, lock and kick gate (`phase_filter_whatif.s3_timeline`). It is read at the slot's frame with S3's ±1-bin tolerance, re-read whenever S3 learns a cycle, and averaged over the positions when S3's cycle is 2 or 4 times the template's. It is S3's prior, 0.5, before S3 has a cycle of the template's family.
+   - λ₀ is estimated online from the events outside the slots (more than 3 frames from every slot copy: S3's one-bin read plus half a bin). It is events per frame there, from the old prior (one in 2 s, worth 2 s of exposure), forgotten with a 32 s half-life (S3's memory floor).
+4. **A period change without a jump moved the template by φ·ΔP.** φ was kept as a fraction, so bin 0 moved by φ (P − P′) in absolute time, and the next re-anchor was off by that much. **Fixed:** φ becomes φP/P′, keeping the frames since bin 0.
+
+**σ², re-chosen on synthetic A7 only** (seeds 0–3, the plan's rule; `phase_filter_whatif.sigma2_scan`). The worst residual from the 5th event after each transition, or the overshoot, over the four seeds, in frames: k = 0 1.27, 1 0.98, 2 0.86, 3 0.80, 4 0.78, **5 0.77**, 6 0.81, 7 1.10, 8 1.16, 9 0.96, 10–12 1.06–1.22. No k keeps the quarter-frame margin. The worst residuals are single events the detection placed about a frame off: today's phase is −1.00 frame off at the same event. **k = 5 stays** (the smallest worst residual), and L2's 1-frame bar holds. As first built, with every pattern aligned to the events, k = 5 gave 0.72.
+
+**Tests added, each with its must-fail mutant** (L1 `test_phase_filter_ref.py`, 57 cases; L2 `test_phase_filter_harness.py`, 25):
+- **Precision 0.25:** three random events per kick, the kicks jittered by half a frame, the template re-supplied every analysis and λ from S3 on the same events. The phase error's sd is 0.33–0.38 frame on seeds 0–3, within the events' own timing sd (0.58). Aligning every pattern (the mutant) gives 3.05, 4.86, 4.20 and 1.02.
+- **The rotation:** no predicted slot time moves by more than 0.05 frame. The plan's tolerance is restored from 0.15; the measured change is under 10⁻¹⁴.
+- **A7's fold, emulated:** worst 0.52 and overshoot 0.60 frame. Must fail: re-anchored by the rotation alone (2.46), the events kept at their arrival phases (2.29), every pattern aligned (1.62).
+- **The fold's grid and the accent's noise** (A lines emulated: whole-frame bins sliding against 128 BPM, an accent estimate ±0.3 frame): the residuals' sd 0.377 frame, against 0.358 with an exact estimate. Anchored at the trace's bin 0 with whole-bin slots (the mutant, as first built): 0.513.
+- **The rates:**
+  - S3's reading, with known answers;
+  - λ follows S3 and uses its prior before S3 has a state;
+  - a fold peak the kicks don't fill raises the phase error's sd by 11% with λ from S3, and by 32% with the fold's heights (the mutant; the bar is 15%);
+  - λ₀ reads 4.26 a second against 4.56 of random events (the bar is 10%; held at its prior, the mutant reads 0.50).
+  - On the harness, the S3 replay equals the snare memory study's replay of the chip's kick memory at every cycle both hold (A1 124 of 125, A12 35 of 64). On A1 after 16 s the kick slot's λ is at least 0.98 and λ₀ 0.04 a second; on A12 (bass notes as kick events) λ₀ is 2.28 a second.
+- **A period change without a jump:** the next residual is −0.124 against the settled −0.122. Keeping φ as a fraction (the mutant): +0.309.
+- **The size:** 44 B of state (λ₀'s two floats added; λ is read from S3's counts), 96 B with a cached template.
+
+**L2 on synthetic audio, as measured after the fixes** (before → after):
+- A1: `pfDiffMs` within 16 ms on 98.3% → 100% of frames; mean residual −0.09 → −0.11 frame (today's −0.18).
+- A7: worst 0.72 → 0.75 frame (today's 1.78).
+- A10: worst 0.73 → 0.71 (today's 0.88).
+- A5: kick events within a frame of a slot 0.535 → 0.510 (today's 0.337). A12: 0.400 → 0.456 (today's 0.410).
+- A9: median V 4.07 frame² (A1's 0.22).
+- A3: every residual within 1 frame from the 13th event back.
+- T3 against the truth: A1 1.000 / 1.000; A7 0.981 today, 0.990 shadow.
 
 #### Result (2026-12-06, §9): the bar is missed
 
@@ -1743,8 +1786,9 @@ Forbidden edges, collected: picked onsets into any estimator (R3); stored eviden
 ## 6. How correctness is measured (on all complete reviews)
 
 Truth is the human kicks and snares only.
-- **Grid:** `track_grid` on the human hits; tracks with a poor fit are reported but kept out of pooled numbers.
+- **Grid:** `track_grid` on the human hits. A track whose grid fits below 0.95 (its share of hits within 12 ms of the 16th grid; `confidence_study.POOL_MIN_FIT`) is reported, but kept out of the pooled numbers that read the grid: T1 and phase 1's pooled AUROC, low-quartile ratio and Spearman (`evaluate()`, since 2026-12-07), and pattern_loss's means. On the 15 reviews that is reggaeton-fuego-lento (0.899). T3, T3s and the L5 bars score against the human hits themselves and never read the grid, so their means and verdicts are over every complete review.
 - **Windows:** 4 s with a 1 s hop, after warm-up.
+- **Shared windows (2026-12-07):** two streams, variants or predictors that are compared are scored on the windows both cover (`verdict.shared`, `verdict.shared_records`; tests `test_shared_windows.py`). Until then the kick evidence study, the snare memory and the section reset, the pumping study, the phase filter, the hi-hat grid and the sub-frame gate gain scored each stream on its own windows, which moved a track by up to 0.036. A stream that never predicts on a track constrains nothing.
 
 | Target | Definition | Scores |
 |---|---|---|
@@ -1769,6 +1813,22 @@ Truth is the human kicks and snares only.
 - **One track falling** is a loose end to investigate (§10 item 7), not a veto.
 - **Several tracks falling** still counts against a feature, weighed with the mean.
 - **Was:** "the mean up and no track down by more than 0.02", in every feature's bar (§4.16, §4.17, §4.24, §4.25, the snare memory and the section reset), until the owner revised it on 2026-12-07. The studies' `bar_check` functions still compute that rule and print the tracks down, so both readings are in every report.
+- **How a verdict is read (2026-12-07, from the review of the measurement layer).** With 15 reviews the noise on a mean T3 delta is about ±0.02–0.05, and decisions had rested on deltas inside it. Every study's bar now reports, through one shared helper (`tests/tracker/verdict.py`, `summarize`; tests and mutants in `test_verdict.py`):
+  - **the mean gain** across the reviews;
+  - **its paired bootstrap 95% interval** over tracks (the per-track deltas resampled, 10 000 draws, seeded);
+  - **an exact one-sided sign-flip p** (the share of the 2ⁿ sign assignments of the per-track deltas whose mean reaches the observed one);
+  - **the leave-one-track-out minimum:** the mean without the track that gained most, and which track that is;
+  - **the median, and the counts of tracks up and down;**
+  - **the tracks down beyond their own noise:** each track's sub-frame spread, the range of its T3 over #347's 21 sub-frame shifts of the cycle starts (`subframe_noise.json`, regenerated by `subframe_study.py --noise-out`; never under 0.02). This replaces the fixed 0.02 per track: a track's T3 moves by about 0.1 between two sets of cycles that differ by a fraction of a frame (§9), so a smaller drop says nothing on its own;
+  - **the old reading** (no track down by more than 0.02), printed as history.
+- **The trivial baselines (2026-12-07), in every study:** a feature must beat what predicts no pattern at all.
+  - **Label-free:** an accent on every beat of the tracker's own cycles. Each cycle predicts one kick, at its start (`confidence_study.beat_baseline`, `baseline_t3`; `T3_beat` in `score_windows`). It reads only the tracker's period and phase.
+  - **The human grid (context only, it reads the labels):** a kick on every beat of `track_grid`'s grid (`T3_grid`). It scores a mean T3 of 0.653 on the 15 reviews, above the tracker (about 0.49) and the perfect-evidence memory ceiling (0.546), and 0.95–1.0 on the four-on-the-floor tracks (techno-deep-ambience, techno-minimal-01 and -emotion, trance-goa, trance-infected). On four-on-the-floor music, "every beat" is the pattern.
+  - Every study prints both, on the windows its streams cover, and the verdict of its headline form against the beat baseline. Tests and mutants are in `test_baseline.py`.
+- **The kick gate is measured on the chip (2026-12-07):** `kick_evidence_study` runs every review twice, once as the chip runs and once with `--no-kick-gate=1`, and compares the chip's own predictions (its dumps) on the windows both cover (`chip_gate`, `chip_gate_bar`). The replay of the gate (`onchip`) mismatched the chip on 5 of 15 tracks, so its per-track numbers are reported only where the replay reproduces the chip in both runs (`onchip_bar(..., reproducing_only=True)`). Tests: `test_kick_gate_chip.py`.
+- **The snare memory's evidence is held out (2026-12-07):** the chip's `SnareWeights.h` was fitted on all 15 reviews, so T3s on its events is in-sample (event F 0.697 against 0.637 held out). `snare_memory_study` fits each track's leave-one-track-out weights for the nRF52840 variant (stage D's rows at −50 dB; `heldout_folds`), runs the chip's score (`SnareRef`) with them on the run's exact frame dump (upulse, pattern bias 0.3; `heldout_events`), and reads its bars from those events (`nrf_heldout`). The in-sample stream is printed as history, along with a check that the reference with the committed weights gives the chip's own events. Tests: `test_snare_heldout.py`.
+- **The reading** (`verdict.reading`, never a gate): a **gain** when the mean is up, its interval excludes 0 and it survives without its top track; **up, within noise** when the interval reaches 0; **up, rests on its top track** when the mean without it is not up; **loss** and **down, within noise** the same way for a mean that is down. The verdict is the mean gain, its interval, and whether it survives without its top track.
+- **Every verdict of the week re-read with its uncertainty (2026-12-07):** §9, "The week's verdicts on the fixed measurement layer". It supersedes the readings below where they differ (the kick gate's, the hi-hat grid's at h = 1 and 2).
 - **Earlier verdicts the revised bar reads differently** (listed, not re-decided; the owner's call):
   - **The kick gate on the chip (§4.25, §9):** chosen +0.029 with only dnb-energetic down (missed by 0.001) and, after the snap fix, 1× +0.014 and chosen +0.021 with only trap down. Each passes. The gate stays on (owner, 2026-12-07).
   - **The hi-hat grid's H2 filter (§4.16, §9):** T3 passes at every horizon (h = 1: +0.007, only trap down; h = 2: +0.008, only techno-dub down; h = 4: +0.016, none). T3s is still mixed at h = 1 and 2: the mean is up (+0.004, +0.001) but 3 tracks fall (dnb-liquid, reggaeton, techno-machine). At h = 4 it passes (+0.003, only techno-machine down). H1 and "both" still miss: their mean T3s is down at h = 1.
@@ -2009,8 +2069,11 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 - **The measurement since #320:**
   - `rsUs` counts a 16 MHz hardware timer (TIMER4, `hal/nrf52840/CostClock.h`). #320 first counted DWT CPU cycles, but the core's `micros()` returns `CYCCNT / 64` whenever the cycle counter runs, so that moved every `micros()` in the firmware onto a count that wraps every 67.1 s (render peaks read 2³² − 2²⁶ µs on the box). The cycle counter stays off, and the cost clock turns it off at boot if it finds it on: the DWT keeps its state through every reset but a power-on one, so a chip that ran b271–b275, or had a debugger attached, carries it into later firmware.
   - An interrupt that lands inside a timed span (PDM DMA, the LED frame tick, USB CDC, the SoftDevice) still counts as wall time there. Those are other code's time, and they would preempt any code that happened to be running.
-  - So `json info` adds `rsCleanUs`: the mean over frames no interrupt landed in (DWT EXCCNT), which is the code's own time. It also adds the share of frames preempted (`rsIntPct`), and each stage's wall and own time (`rsStageUs`, `rsStageCleanUs`). The box records them beside the worst window (blinky_time#583, #584).
-- **R6's "well under 0.2 ms per frame" is judged on own time**, with the wall time and the preempted share reported beside it. The box rule is unchanged and warns on wall time.
+  - So `json info` adds `rsCleanUs`, the code's own time, from the spans no interrupt landed in (DWT EXCCNT). It also adds the share of frames preempted (`rsIntPct`) and not (`rsCleanPct`), and each stage's wall and own time (`rsStageUs`, `rsStageCleanUs`). The box records them beside the worst window (blinky_time#583, #584).
+  - **How own time is estimated** (`audio/RsOwnTime.h`): each stage's mean per call over its clean spans, times its calls per frame over every frame of the window, summed over the stages. A stage that ran but was never in a clean span is unknown (null), and so is the total. The window is `rsUs`'s.
+  - Until the fix of the #320 review, `rsCleanUs` was the mean over the clean frames. That is biased low: a long span is preempted more often, so the frames carrying the heavy stages were dropped more. On the box the decision stage's own time came out at 33% of its wall time, against 41–51% for the other stages. The own figures in the table below are that older estimate.
+  - The profiling state itself (the cost windows and counters, about 0.5 KB) is reported apart from `rsBytes`, as `rsProfBytes`. Whether it counts against R6's 4 KB is the owner's call.
+- **R6's "well under 0.2 ms per frame" is judged on own time**, with the wall time and the preempted share reported beside it. The box's `rhythm_signals_cost` rule does the same (blinky_time #586): it warns on own time where the chip counts preemption and enough of the window's frames were clean (at least half, from the fix of the #320 review), and on wall time otherwise.
 - **The worst window under music on the nRF52840** (µs per frame; the ESP32-S3 has no exception counter, so it reports wall time only):
 
 | build | wall | own | preempted | the largest stages (wall / own) |
@@ -2030,7 +2093,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
   - **nRF52840:** `rsUs` 197 µs wall, `rsCleanUs` **118 µs own** (max 417), 21% preempted. The S3 stage, which now holds the gate, is 5 / 0 µs.
   - **ESP32-S3:** 136 µs wall (= own; no exception counter).
   - **Both:** `frames_late` 0; every rhythm-signals field present and in range.
-  - The box's `rhythm_signals_cost` rule (wall, worst window): 197 µs against 200, pass.
+  - The box's `rhythm_signals_cost` rule then judged the worst window's wall time: 197 µs against 200, pass. Since blinky_time #586 it judges own time where it is counted (118 µs here).
 
 **The nRF52840 budget:**
 - All ten candidates come to about 1.5–2 KB by the research's estimate. The rows above sum to about 1.0–1.8 KB, depending on the hat history and the two-bar form. On top of `RhythmSignals`' 1480 B that is about 2.5–3.5 KB of rhythm state: **within R6's 4 KB** (raised from 1 KB of new RAM by the owner, 2026-12-04), with about 0.5–1.5 KB to spare. 4 KB is about 56 LEDs of the ~420 ceiling (71 B each); the largest fleet nRF device has 240 LEDs.
@@ -3752,6 +3815,91 @@ Per track, chosen at h = 1, ungated / gated:
 - **The phase filter's T3s drop is a third smaller after the fix** (−0.069 against −0.098 on the nRF events), and 8 tracks are still down. Its verdict rests on T3, which the fix doesn't touch.
 - **No §7 decision changes.** The kick gate stays on: the owner confirmed it on 2026-12-07 and revised the bar to the mean gain (§6). The snare memory and the section reset stay references, and the phase filter misses.
 
+### The week's verdicts on the fixed measurement layer (2026-12-07)
+
+The measurement review of 2026-12-07 found the layer under this week's verdicts too weak to carry them:
+- **No uncertainty.** With 15 reviews the noise on a mean T3 delta is about ±0.02–0.05, and decisions rested on deltas inside it.
+- **Unpaired windows.** Compared streams were scored on their own windows, which moved a track by up to 0.036.
+- **No trivial baseline.**
+- **The kick gate read from a replay** that mismatched the chip on 7 of 15 tracks.
+- **In-sample snare evidence.**
+- **Smaller scorer flaws.**
+
+The fixes:
+- #351: uncertainty in every bar (`verdict.py`).
+- #356: shared windows and the trivial baselines.
+- #357: the scorer fixes.
+- #358: the kick gate from the chip's own dumps.
+- #359: held-out snare evidence.
+
+§6 says how a verdict is now read.
+
+**Runs.** Every study below was re-run on the fixed layer (branch `measure/all-fixes`, the five PRs together), each beside a staging control dispatched in the same hour on the old layer. Both runs of every pair passed the test gate first.
+
+| study | fixed layer | staging control |
+|---|---|---|
+| `kick_evidence` (kick evidence, the label-free choice, the kick gate) | 47780592218 | 47777659364 |
+| `snare_memory` (snare memory held out, section reset) | 47782416278 | 47777666249 |
+| `pumping` | 47780609732 | 47777673900 |
+| `tatum` (hi-hat grid) | 47784569558 | 47784579047 |
+| `phase_filter` | 47784587944 | 47784597163 |
+| `cycle_choice` | 47784605714 | 47784615991 |
+
+The staging controls reproduce this section's earlier numbers. For example, the kick gate's replay reads 0.444 → 0.465 chosen with trap −0.025, as in "The memories against a sub-frame shift" above.
+
+**The verdicts, h = 1, chosen form unless named.**
+- **Columns:**
+  - mean gain across the 15 complete reviews;
+  - its paired bootstrap 95% interval;
+  - the exact one-sided sign-flip p;
+  - the mean without the track that gained most (named);
+  - the median;
+  - tracks up / down;
+  - the reading (`verdict.reading`).
+- **"Before":** what this section said, by the old rule (mean up and no track down by more than 0.02) or by §6's revised reading where one was given.
+
+| feature | mean | 95% interval | p | without top | median | up / down | reading | before | changed? |
+|---|---|---|---|---|---|---|---|---|---|
+| kick evidence, confirmed vs all events | +0.018 | −0.058, +0.104 | 0.35 | −0.006 (techno-minimal-01) | 0.000 | 5 / 7 | up, within noise | missed (4 down) | no |
+| kick choice, candidate 1 (balanced agreement) | +0.035 | −0.010, +0.091 | 0.10 | +0.015 (techno-minimal-01) | 0.000 | 6 / 3 | up, within noise | missed (2 down) | no |
+| kick choice, candidate 2 gated | +0.020 | +0.003, +0.042 | 0.043 | +0.012 (trance-infected) | 0.000 | 6 / 2 | **gain** | met | no |
+| kick choice, candidate 2 slot / P weight / logistic | +0.012 / −0.022 / −0.090 | −0.004, +0.030 / −0.100, +0.064 / −0.160, −0.022 | 0.11 / 0.69 / 0.99 | +0.005 / −0.052 / −0.107 | 0.000 / −0.016 / −0.051 | 6/6 / 5/8 / 3/11 | within noise / down, within noise / **loss** | missed | no |
+| **kick gate, the chip's own dumps** (on vs `--no-kick-gate=1`) | +0.017 | −0.002, +0.039 | 0.085 | +0.008 (trance-infected) | 0.000 | 6 / 4 | **up, within noise** | +0.021 by the replay, passes §6's revised bar (the replay now reads "gain", +0.002 to +0.044) | **yes** |
+| kick gate, 1× (chip) | +0.012 | −0.006, +0.034 | 0.16 | +0.004 (trance-infected) | 0.000 | 5 / 2 | up, within noise | +0.014 (replay), passes the revised bar | yes |
+| **snare memory, nRF events held out** vs the high band | +0.013 | −0.123, +0.167 | 0.44 | −0.038 (techno-deep-ambience) | −0.030 | 6 / 9 | up, within noise (rests on its top track) | 0.277 → 0.329 in-sample, missed (7 down) | verdict no; the gain shrinks |
+| snare memory, nRF events in-sample (history) | +0.051 | −0.063, +0.184 | 0.23 | +0.007 | +0.012 | 8 / 7 | up, within noise | as above | — |
+| section reset, snare (held-out events with the reset vs the high band as on the chip) | +0.008 | −0.121, +0.159 | 0.46 | −0.043 | −0.041 | 5 / 10 | up, within noise | missed (5–7 down) | no |
+| section reset, the kick memory | −0.017 | −0.034, −0.003 | 0.98 | −0.019 | 0.000 | 1 / 5 | **loss** | hurt | no |
+| pumping, ducked vs all events (chosen / 1×) | −0.015 / −0.021 | −0.034, +0.001 / −0.050, −0.001 | 0.94 / 0.96 | −0.018 / −0.024 | 0.000 | 3 / 6 | down, within noise / **loss** | missed | no |
+| **hi-hat grid H2, T3** (h = 1 / 2 / 4) | +0.006 / +0.006 / +0.014 | −0.006, +0.019 / −0.008, +0.022 / +0.003, +0.029 | 0.17 / 0.22 / 0.023 | +0.002 / +0.001 / +0.009 | 0.000 | 6/3 / 4/4 / 6/2 | within noise / within noise / **gain** | passes at every horizon (§6) | **yes, at h = 1 and 2** |
+| hi-hat grid H2, T3s (h = 1 / 4) | −0.006 / −0.011 | −0.032, +0.018 / −0.058, +0.023 | 0.66 / 0.60 | −0.011 / −0.018 | 0.000 | 4 / 4 | down, within noise | +0.004 mixed (h = 1), passes (h = 4) (§6) | **yes** (the staging control also gives −0.003: the +0.004 predates #347) |
+| hi-hat grid H1 / both, T3 (h = 1) | +0.001 / +0.007 | −0.008, +0.012 / −0.004, +0.019 | 0.41 / 0.15 | −0.003 / +0.003 | 0.000 | 4/4 / 6/3 | within noise | missed (T3s down) | no |
+| phase filter, T3 | −0.000 | −0.018, +0.017 | 0.51 | −0.005 | +0.001 | 9 / 6 | down, within noise | 0.490 → 0.489, missed | no |
+| phase filter, T3s (nRF) | −0.068 | −0.129, −0.013 | 0.97 | −0.077 | −0.024 | 6 / 8 | **loss** | −0.069, 8 down | no |
+| cycle choice, chosen / bar / table vs 1× | −0.008 / −0.013 / −0.052 | −0.027, +0.011 / −0.043, +0.026 / −0.105, −0.007 | 0.78 / 0.74 / 0.97 | −0.014 / −0.029 / −0.061 | 0.000 / −0.015 / −0.033 | 4/6 / 3/9 / 4/11 | within noise / within noise / **loss** | missed (mean down) | no |
+
+**The trivial baselines** (each study's windows; the label-free one is an accent on every beat of the tracker's own cycles):
+- **The beat baseline scores 0.558–0.571 on the memories' windows.** The human grid scores 0.654–0.667 there, and 0.653 over every window (§6).
+- **Every kick memory scores below the beat baseline:**
+  - the chip's (gated, chosen): −0.098 [−0.184, −0.006], down on 13 of 15, a **loss**;
+  - its 1× form: −0.089;
+  - all events, ungated: −0.117.
+- **Even perfect evidence (the human kicks) only ties it:** +0.004 [−0.073, +0.099].
+- **The tracker's own pattern (T3) is under its beat baseline too:** −0.028 [−0.101, +0.045], within noise (phase filter run).
+- **Snares do better:** the memory on the human snares beats a snare on every beat by +0.153 [+0.044, +0.281], a **gain**, but on the nRF events held out only by +0.023, within noise.
+
+**Held out, the chip's snare score is the stage D number:** event F 0.634 against 0.697 with the committed weights. The reference with the committed weights reproduces the chip's own events on every review (`heldout_check`: 0 differ). The folds' τ is 0.25–0.35.
+
+**The replay against the chip:** the replay reproduces the chip's own 1× predictions in both runs on 8 of 15 reviews, and it misses on afrobeat, amapiano, dnb-energetic, dubstep, trap, reggaeton and techno-minimal-01. On those 8 its gate gain is +0.035 [+0.006, +0.073]. On the chip's own dumps over all 15 it is +0.017.
+
+**For the owner (listed, not re-decided):**
+1. **The kick gate** is up on the chip's own dumps but within noise: +0.017 chosen, an interval reaching −0.002, +0.008 without trance-infected, median 0. Under the revised bar (§6) it still reads as a mean gain with one or two tracks down (trap −0.033, dubstep −0.021). The gate stays on by the owner's decision of 2026-12-07; this changes the evidence, not the decision.
+2. **The hi-hat grid's H2** is a resolved T3 gain only at h = 4 (+0.014). At h = 1 and 2 it is within noise, and its T3s is now down at every horizon, within noise.
+3. **No kick memory beats the beat baseline**, not even with perfect evidence. Pattern work is judged by whether it predicts kicks that "every beat" doesn't, so the baseline should sit beside every pattern verdict from here on.
+4. **The snare memory's in-sample gain mostly goes away held out:** +0.051 → +0.013, median −0.030.
+
+**Loose ends found:** the cycle choice's pointer random walk (§10 item 7) explains the bar form's offset flag on the synthetic scenarios.
+
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
 M1 and M2 found two faults in `track_grid`, the grid fitted to the human kicks and snares. D4's bar columns, M1, M2, phase 0, §6's human-bar numbers and the section seeds all count bars on it. Both faults are fixed in the corpus, from what the labels can decide, with L0 known answers and must-fail mutants (`tests/test_track_grid.py` there).
@@ -3877,6 +4025,13 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
        - No verdict rests on the table (§4.18 missed at every horizon).
      - **What remains:** a per-review change under about 0.1, or a mean change under about 0.03, between cycle sets that differ by a fraction of a frame is within the noise.
    - **trap under the kick gate (found 2026-12-07; for later, owner).** After the snap fix, trap is the one track the gate costs: 1× −0.054, chosen −0.025, and at every sub-frame shift (mean −0.03 to −0.05). The likely lead is 808-style kicks with no layered click. The percussiveness score rejects those as bass notes, so the gate learns real kicks as misses. Not measured yet.
+   - **The cycle choice's pointer random-walks when cycle starts jitter (found 2026-12-07 by the measurement review; for the pattern-structure work).** The T3 offset cross-check flagged the bar form at +26 to +31 ms on synthetic A12p, A15, A15c and A16 (run 47760244586), while the 1× agreed.
+     - **The cause:** `RhythmSignals::toNextBins` (and `cycle_choice_xref.to_next_bins`) rounds each cycle's pointer step to whole bins on its own. Its error adds up as a random walk, so a candidate longer than one cycle (the bar oracle, any chosen n > nb) reads bins it wrote n/nb cycles earlier at a pointer that has drifted.
+     - **Shown on the study's own replay** (`snare_memory_study.choice_wraps` on a steady 128 BPM tracker, perfect four-on-the-floor evidence):
+       - steady cycle starts: 1×, bar and chosen all score T3 1.00 at offset 0;
+       - starts jittered by ±0.6 frame: the bar falls to 0.17–0.37 and lands +21 to +42 ms late, while the 1× and the chosen form stay at 1.00;
+       - with the step's rounding remainder carried (round the running position), the bar is back to 1.00.
+     - **Not a scorer bug** (`segment` and the pointer's reading are right). The fix belongs to the chip and its references, with L3 parity.
    - **The render-activity check** on the nRF52840 has been marginal since 4g (0.050–0.056 against its 0.051 bar). Not yet looked at: whether the check's bar, the render, or 4g's effect on what the generators see is the cause.
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)

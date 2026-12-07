@@ -205,8 +205,13 @@ public:
             out.print(a.getRhythmSignalsMaxUs());
             out.print(F(",\"rsBytes\":"));
             out.print(static_cast<uint32_t>(sizeof(RhythmSignals)));
+            // The cost profile's own state (bytes; AudioTracker::rsProfileBytes): the timing windows and counters,
+            // apart from rsBytes. Whether it counts against R6's memory bound is the owner's call.
+            out.print(F(",\"rsProfBytes\":"));
+            out.print(AudioTracker::rsProfileBytes());
             // Where RhythmSignals' time goes (mean / max us per frame; AudioTracker::RsStage order): the kick evidence's
-            // bands, pickers, kick evidence, decision, S3 + peakiness/trust, table, cycle choice, snare score.
+            // bands, pickers, kick evidence, decision (S1/S2's agreement), S3 + peakiness/trust, table, cycle choice,
+            // snare score, S2's event votes.
             out.print(F(",\"rsStageUs\":["));
             for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
                 if (k) out.print(',');
@@ -218,18 +223,25 @@ public:
                 out.print(a.getRsStageMaxUs(k));
             }
             out.print(']');
-            // The code's own time: the same over frames no interrupt landed in, and the share of frames one did (null
-            // where the chip has no exception counter: the ESP32-S3).
+            // The code's own time (audio/RsOwnTime.h): each stage's mean per call over the spans no interrupt landed
+            // in, times its calls per frame; null for a stage (and the total) that ran but never in a clean span this
+            // window. The longest clean frame, and the shares of frames none / one landed in (null where the chip has
+            // no exception counter: the ESP32-S3, whose own time is its wall time).
             out.print(F(",\"rsCleanUs\":"));
-            out.print(a.getRsCleanUs());
+            if (a.rsCleanKnown()) out.print(a.getRsCleanUs());
+            else out.print(F("null"));
             out.print(F(",\"rsCleanMaxUs\":"));
             out.print(a.getRsCleanMaxUs());
             out.print(F(",\"rsStageCleanUs\":["));
             for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
                 if (k) out.print(',');
-                out.print(a.getRsStageCleanUs(k));
+                if (a.rsStageCleanKnown(k)) out.print(a.getRsStageCleanUs(k));
+                else out.print(F("null"));
             }
-            out.print(F("],\"rsIntPct\":"));
+            out.print(F("],\"rsCleanPct\":"));
+            if (a.rsExceptionsKnown()) out.print(a.getRsCleanPct());
+            else out.print(F("null"));
+            out.print(F(",\"rsIntPct\":"));
             if (a.rsExceptionsKnown()) out.print(a.getRsInterruptedPct());
             else out.print(F("null"));
 
