@@ -15,8 +15,8 @@ every trace index kept, so the causal providers and the kick gate's decisions ar
   human_kick   the human kicks at the kick events' known lag, as whole frames (the kick memory's ceiling)
   chip_kick    the chip's kick events as its RhythmSignals saw them, through the kick gate (the chip's kick memory)
 
-T3 at h = 1 against the human snares (T3s) or kicks (T3), at the known lag, through the studies' own placement and
-windows (no offset search). Reported: per stream and form, the mean over the reviews at each shift, and per review the
+T3 at h = 1 against the human snares (T3s) or kicks (T3), at the known lag, through snare_memory_study.t3s (the
+studies' own placement, windows and known lag). Reported: per stream and form, the mean over the reviews at each shift, and per review the
 spread (max - min) over the shifts.
 
     python tests/tracker/subframe_study.py --harness build/tracker_harness [--json out.json]
@@ -36,8 +36,6 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import confidence_study as C  # noqa: E402
-import cycle_choice_study as CS  # noqa: E402
 import harness_lag as HL  # noqa: E402
 import pattern_sequence_study as PS  # noqa: E402
 import rhythm_xref as X  # noqa: E402
@@ -59,26 +57,12 @@ def shift_run(run: X.Run, delta: float) -> X.Run:
     return replace(run, trace=tr)
 
 
-def t3_h1(wraps, predicted_times, forms, hits: np.ndarray, starts: list[float], lag: float) -> dict:
-    """T3 per form at h = 1 (window means, on the windows every form covers), T3's placement, windows and known lag:
-    the studies' t3_table at h = 1 without the offset search's cross-check."""
-    per = {}
-    for f in forms:
-        p, sp = predicted_times(wraps, f, 1)
-        per[f], _ = C.t3_windows(p - lag, (sp[0] - lag, sp[1] - lag), hits, starts)
-    if not per or not wraps:
-        return {f: None for f in forms}
-    common = np.all([np.isfinite(np.asarray(v, float)) for v in per.values()], axis=0)
-    return {f: PS.mean([x if c else float("nan") for x, c in zip(v, common)]) for f, v in per.items()}
-
-
 def t3_forms(run: X.Run, events: M.Provider, truth: np.ndarray, starts: list[float], lag: float, beat_f: float,
              gate: bool = False) -> dict:
-    """T3 at h = 1 of the four forms over `run`'s cycles: snare_memory_study.t3s at h = 1."""
-    out = t3_h1(M.table_wraps(run, events, gate=gate), PS.predicted_times, ("1x", "table"), truth, starts, lag)
-    out.update({k: v for k, v in t3_h1(M.choice_wraps(run, events, beat_f, gate=gate), CS.predicted_times,
-                                       ("chosen", "bar"), truth, starts, lag).items()})
-    return out
+    """T3 at h = 1 of the four forms over `run`'s cycles: snare_memory_study.t3s (the studies' own t3_table: T3's
+    placement, windows and known lag)."""
+    t = M.t3s(run, events, truth, starts, lag, beat_f, gate=gate)
+    return {f: t[f"{f}_h1"] for f in FORMS}
 
 
 def sweep(run: X.Run, streams: dict, beat_f: float, shifts=SHIFTS) -> dict:
