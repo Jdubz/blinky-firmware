@@ -64,8 +64,8 @@ def read_dump(path: Path) -> np.ndarray:
 def compare(frames: np.ndarray, chip: np.ndarray, weights: dict, variant: R.Variant) -> dict:
     """The reference on the frame dump (candidates from upulse) against the chip's dump. Returns counts and the
     failures: candidates (integers) identical; scored flags identical; p, logit, every computed feature and z within
-    tolerance (a z of a constant feature, scale below DEGENERATE, is counted, not failed); events identical except at
-    most MAX_TIES with the reference's p within P_TOL of tau."""
+    tolerance (a z of a constant feature, scale below DEGENERATE, is counted, not failed); each decision's frame (dframe)
+    the reference's (its decision row's clock); events identical except at most MAX_TIES with the reference's p within P_TOL of tau."""
     ref = R.run(frames, weights, variant, pulse="upulse")
     sframe = frames["sframe"].astype(np.int64)
     fails: list[str] = []
@@ -79,6 +79,8 @@ def compare(frames: np.ndarray, chip: np.ndarray, weights: dict, variant: R.Vari
         if int(c["frame"]) != int(sframe[o["n"]]):
             fails.append(f"candidate {i}: reference frame {int(sframe[o['n']])} (row {o['n']}), chip {int(c['frame'])}")
             break
+        if "dframe" in chip.dtype.names and int(c["dframe"]) != int(sframe[o["decided"]]):
+            fails.append(f"candidate {i}: decided at reference frame {int(sframe[o['decided']])}, chip {int(c['dframe'])}")
         if bool(c["scored"]) != o["scored"]:
             fails.append(f"candidate {i}: scored reference {o['scored']}, chip {bool(c['scored'])}")
             continue

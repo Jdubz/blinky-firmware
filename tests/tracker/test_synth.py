@@ -366,3 +366,21 @@ def test_a16_is_a15_then_a12h():
     assert not [h for h in a.hats if h < split] and len([h for h in a.hats if h >= split]) == 64
     bass_after = [b for b in a.others["bass"] if b >= split]
     assert len(bass_after) == 16 * len(S.BASS_STEPS) and len(a.others["bass"]) - len(bass_after) == 2 * S.A16_SPLIT_BARS
+
+
+def test_clap_kits_place_their_claps():
+    """D.8's lone-clap kits: "slot" has a clap on steps 4 and 12 of every bar; "random" as many claps, never on a kick
+    step, at more than two distinct steps; neither has a snare or a clap under a kick; the same seed renders the same."""
+    import synth as SY
+    for kind in ("slot", "random"):
+        tr = SY.clap_kit_track(kind)
+        step = tr.truth.beat_s / 4
+        claps = np.asarray(tr.truth.others["C"])
+        st = np.round(claps / step).astype(int) % 16
+        assert len(claps) == 2 * int(np.ceil(tr.truth.duration / (16 * step)))
+        assert not set(st) & {0, 6} and not tr.truth.snares and "B" not in tr.truth.others
+        if kind == "slot":
+            assert set(st) == {4, 12}
+        else:
+            assert len(set(st)) > 2
+        assert np.array_equal(tr.render(), SY.clap_kit_track(kind).render())
