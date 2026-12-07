@@ -19,6 +19,7 @@
 #include <ArduinoJson.h>  // v28: JSON parsing for device config upload
 #include "../comms/BleNus.h"
 #include "../hal/DeviceInfo.h"
+#include "../hal/FaultCapture.h"          // json info lastFault
 #ifdef BLINKY_PLATFORM_NRF52840
 #include "../hal/nrf52840/BootHal.h"  // BootRegs::enterUf2 / enterBleDfu: the bootloader request
 #endif  // json info (core/diag/DeviceInfo over platform::Info)
@@ -591,6 +592,7 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
         extern bool ledModeDegraded;  // the sketch's, from LedFactory::create()
         src.ledDegraded = ledModeDegraded;
         src.resetReason = resetReason_;
+        src.lastFault = platform::FaultCapture::last();
         DeviceInfo::printJson(out_, src);
         return true;
     }

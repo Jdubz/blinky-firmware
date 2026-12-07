@@ -22,7 +22,11 @@
 #include "../MallocLock.h"
 #include "../hardware/Nrf52PwmLedStrip.h"
 
-extern "C" int dbgHeapTotal(void);  // core utility/debug.cpp: __HeapLimit - __HeapBase
+// The linker script's heap bounds (cores/nRF5/linker/nrf52_common.ld). Not the core's dbgHeapTotal(),
+// which is the same difference: it would link debug.cpp, whose HardFault_Handler is ours to
+// define (hal/nrf52840/FaultCapture.h).
+extern "C" uint32_t __HeapBase[];
+extern "C" uint32_t __HeapLimit[];
 
 namespace nrf52840 {
 
@@ -36,7 +40,9 @@ struct Info {
     }
 
     static constexpr bool kHeapLoopTaskOnly = true;
-    static uint32_t heapTotal() { return static_cast<uint32_t>(dbgHeapTotal()); }
+    static uint32_t heapTotal() {
+        return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(__HeapLimit) - reinterpret_cast<uintptr_t>(__HeapBase));
+    }
     // The core wraps malloc/free into FreeRTOS heap_3; MallocLock adds the newlib lock that
     // mallinfo takes (#223). Held against other tasks while it walks.
     static void readHeap(uint32_t& used, uint32_t& peak) {

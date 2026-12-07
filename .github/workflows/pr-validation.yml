@@ -299,6 +299,14 @@ jobs:
           -Itests/unit/nrf_hal_host -Iblinky-things tests/unit/test_cost_clock.cpp -o build/test_cost_clock
         build/test_cost_clock
 
+    # The HardFault record (core/boot/FaultRecord.h): sealed records only, never power-on RAM or a
+    # flipped bit; json info lastFault well-formed with every field; the boot log line fits.
+    - name: Fault record (UBSan + ASan)
+      run: |
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
+          -Iblinky-things tests/unit/test_fault_record.cpp -o build/test_fault_record
+        build/test_fault_record
+
     # RhythmSignals' own time (audio/RsOwnTime.h): each stage's clean mean per call x its calls per
     # frame, so the heavy, often-preempted stages aren't under-weighted (#320's clean-frame mean was);
     # a stage never clean is unknown; the window is rsUs's.
