@@ -10,7 +10,8 @@ Per review, today and the shadow, on the same run:
          (tracker_cycles); the shadow's are its own reports (phase_filter_whatif.shadow_cycles), each with the tracker's
          pattern then. So the two differ by the phase alone.
   T3s    the chip's nRF52840 snare events (--snare-dump) as the snare memory's evidence on the cycle choice's chosen form,
-         and the human snares (perfect evidence), each at the run's cycles: today's, or the shadow's in their place
+         and the human snares (perfect evidence, at the kick events' known lag as snare_memory_study), each at the run's
+         cycles: today's, or the shadow's in their place
          (phase_filter_whatif.shadow_run), at h = 1, 2, 4
   T2     on the frame clock for both phases (phase_filter_whatif.t2_frames), beside phase 1's T2 for today (the rows')
   T1     the diagnostic (the period is the tracker's either way)
@@ -65,17 +66,18 @@ def mean_of(wins: list[dict], k: str) -> float | None:
     return round(float(np.nanmean(v)), 3) if np.isfinite(v).any() else None
 
 
-def snare_t3s(run, sn_events, labels, snares: np.ndarray, beat_f: float, end: float) -> dict:
-    """T3s per horizon on the chosen form at the given run's cycles: the chip's nRF52840 snare events and the human
-    snares (snare_memory_study's references, causal events)."""
+def snare_t3s(run, sn_events, labels, snares: np.ndarray, beat_f: float, end: float, kick_lag: float) -> dict:
+    """T3s per horizon on the chosen form at the given run's cycles: the chip's nRF52840 snare events (at the onsets'
+    known lag) and the human snares (placed and scored at the kick events' known lag, kick_lag), as
+    snare_memory_study does, so today's columns equal its (the control)."""
     if len(snares) < 8:
         return {}
     ev_t = np.asarray([n / FPS for n, _ in sn_events], float)
     chk = HL.known(ev_t[ev_t >= C.WARMUP_S], snares, end - C.WARMUP_S, HL.ONSET_S, "nrf snare events")
     t = SM.t3s(run, SM.provider_of(sn_events), snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
     out = {"nrf": {h: t.get(f"chosen_h{h}") for h in HORIZONS}}
-    human = [int(round((s + chk.lag_s) * FPS)) for s in labels.snares]
-    t = SM.t3s(run, SM.constant(human), snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
+    human = [int(round((s + kick_lag) * FPS)) for s in labels.snares]
+    t = SM.t3s(run, SM.constant(human), snares, PS.window_starts(end - kick_lag), kick_lag, beat_f)
     out["human"] = {h: t.get(f"chosen_h{h}") for h in HORIZONS}
     return out
 
@@ -113,6 +115,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     kicks = np.asarray([k for k in labels.kicks if C.WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if C.WARMUP_S <= s <= end], float)
     sn_events = SM.chip_events(SX.read_dump(d / "run" / "snare.csv"))
+    kick_ev = np.asarray(sorted(tk.shadow.events), float) / FPS
+    kchk = HL.known(kick_ev[kick_ev >= C.WARMUP_S], kicks, end - C.WARMUP_S, HL.KICK_EVENT_S, f"{stem} kick events")
     res = tk.shadow
     cycles = {"today": C.tracker_cycles(tk.run.files["sig"]), "shadow": W.shadow_cycles(res)}
     runs = {"today": tk.run, "shadow": W.shadow_run(tk.run, res.reports)}
@@ -128,7 +132,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         rec = {"cycles": ncyc, "T1": mean_of(wins, "T1"), "T2_rows": mean_of(wins, "T2"),
                "T2_frames": mean_of(wins, "T2_frames"), "T3": mean_of(wins, "T3"),
                **{f"T3_h{h}": mean_of(wins, f"T3_h{h}") for h in HORIZONS},
-               "T3s": snare_t3s(runs[name], sn_events, labels, snares, beat_f, sn_end),
+               "T3s": snare_t3s(runs[name], sn_events, labels, snares, beat_f, sn_end, kchk.lag_s),
                "t3_offset": C.t3_offset_dict(t3chk)}
         if name == "shadow":
             add_shadow_signals(wins, res, lag.lag_s)
