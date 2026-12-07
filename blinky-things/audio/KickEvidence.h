@@ -30,7 +30,9 @@ public:
     static constexpr int PEAK = 1;                // the attack window: t-1..t+1
     static constexpr int PENDING = K;             // one event per call, each held K calls (decided before the next is queued)
     static constexpr int32_t FLOOR_Q8 = 60 * 256;
-    static constexpr int32_t BETA_Q8 = 1541;      // 20 log10(2) = 6.0206 dB in Q8, truncated
+    // 20 log10(2) = 6.0206 dB = 1541.27 in Q8: an integer P is at least that from 1542 (rounded up, 2026-12-07; 1541,
+    // truncated, confirmed P = 6.0195 dB)
+    static constexpr int32_t BETA_Q8 = 1542;
     static constexpr int32_t CLAMP_Q8 = 127 * 256;   // levels are clamped to +-127 dB
     // log2 by table (33 knots, linear interpolation; error under 0.0011 dB, a quarter of a Q8 step), in integers so the
     // chip and the reference compute the same level bit for bit, whatever the compiler does with float maths (-Ofast)
