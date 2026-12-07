@@ -925,49 +925,123 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 
 The L5 study (`tatum_study.py`, tracker-study mode `tatum`) ran after its test gate and beside a same-hour staging control, which its hook-off columns equal exactly. **H1, H2 and both each miss the bar at h = 1, 2 and 4.** The best, H2 at h = 1, gives mean T3 +0.007 (+0.010 on the period-loss tracks), with trap −0.053, and the chip's snare memory down by more than 0.02 on dnb-liquid, reggaeton and techno-machine. The tatum lifts T1 (amapiano 0.49 → 0.87 under H2), and `tatumOk` and `agree_t` earn T1 votes, but T3 barely moves. No port (step 4) and no phase 4 proposal; the owner's choices are in §9.
 
-### 4.17 A pattern-template phase filter (PIPPET), beside today's phase
+### 4.17 A pattern-template phase filter (PIPPET), beside today's phase (§7 item 7; designed 2026-12-06)
 
-**Why:** phase is the largest loss: T3 0.74 with the period right and the phase stable, 0.41 with it unstable. After a 40 ms kick displacement, today's correction overshoots and runs 20–62 ms early for about 10 s (A7, §9). Today a hit that doesn't arrive carries no information. PIPPET (Cannon 2021; research §2.8, literature §4.3) is a causal Bayesian phase filter whose expectation template is a bar pattern:
+**Why:** phase 1 found phase the largest single loss: T3 0.74 with the period right and the phase stable, 0.41 with it unstable (§9). D4 found the timing (period and phase together) the dominant loss on 4 tracks: afrobeat, dubstep, techno-dub and techno-machine, and reggaeton outside the pool (§9). After a 40 ms kick displacement today's phase overshoots (A7, §9). PIPPET (Cannon 2021; research §2.8, literature §4.3) is a causal Bayesian phase filter whose expectation template is a bar pattern:
 - an expected hit that doesn't arrive moves the estimate;
 - its gain falls as its variance falls (as it becomes certain);
 - it is the published form of 4f (research §6).
 It was shown in simulations only, with no fit to data. It is unimodal, its template isn't learned, and strong syncopation after silence breaks it.
 
-**This sits in a "Don't retry" family.** `AUDIO_ARCHITECTURE.md` lists a forward filter, a particle filter and an HMM phase tracker (removed v64), and the PLL (phase consistency about 0.04; replaced by PLP in v6). The new reason is measured: the phase loss in T3 and the A7 overshoot (§9), found with tools those removals didn't have (T2, T3, A7). So it runs **beside today's phase, reported only**, and replaces nothing until it wins on its own L7 as 4f (§7, phase 4).
+**Judged by pattern prediction, not tempo** (owner, 2026-12-03): T3 and T3s at h = 1, 2 and 4 on the complete reviews, with T2 as the diagnostic. It changes the phase only, never the period or its multiple, so on D4's timing tracks it can recover at most the phase part of their loss.
 
-**Design** (`rhythm_ref.py`-style reference first):
-- **State:** phase mean μ and variance V, 2 numbers. The tempo comes from the period in force, not from the filter (PATIPPET's 5-number form is not used).
-- **Template:** λ(φ) = λ₀ + Σᵢ λᵢ·N(φ; φᵢ, vᵢ), from today's fold: φᵢ at the fold's peaks ≥ 0.5 (S5's predicted positions), λᵢ from the peak height, vᵢ from its width. At most 16 terms.
-- **Update:** between events, μ and V follow the expected-event rate (the hazard Λ); at an event, a jump toward the slot that most likely caused it, mixed with the background λ₀ (Cannon's equations, literature §4.3).
-- **Observations:** the un-biased kick events (§4.4). A variant adds the high-band events as a second stream with its own template on the same phase (mPIPPET).
-- **Constants** (σ², λ₀, the variance floor): Cannon gives no fitted values, so they are set on the synthetic scenarios (A1's settling, A7's step) and then fixed. Never fitted on the reviews.
-- **R3 and the loop:** the fold is bass flux, not picks, so the template is un-biased. While reported only, the fold still folds at today's phase, so the filter never shapes its own template. The loop closes only in 4f (L8, §5.4).
-- **Reported:** `pfPhase`, `pfVar` (phase confidence), `pfDiffMs` (the filter's phase less today's, in ms).
-- **Cost:** about 0.1 KB; at most 16 Gaussian terms per frame, about 12 µs on the nRF52840 (research, derived). Both chips.
-- The discrete alternative (a forward-filtered 16–64-state bar-position model, research candidate 1) is the fallback only if the Gaussian form fails its L1 stability tests.
+**This sits in a "Don't retry" family.** `AUDIO_ARCHITECTURE.md` lists a forward filter, a particle filter and an HMM phase tracker (removed v64), and the PLL (phase consistency about 0.04; replaced by PLP in v6). The new reason is measured: the phase loss in T3 and the A7 overshoot (§9), found with tools those removals didn't have (T2, T3, A7). So it runs **beside today's phase, reported only**, offline first, and replaces nothing until it wins on its own L7 as 4f (§7, phase 4).
 
-**Test plan:**
-- **L1** (the reference on synthetic event sequences at a known period):
-  - events exactly on the template's slots: μ within one frame of the true phase; V falls and settles;
-  - **a missing strong hit** (the beat-1 kick dropped once): μ differs from the run with the hit present, with the sign Cannon's equations give (derived in the test), and V rises;
-  - **a +40 ms step** in the events: μ follows within 4 cycles and overshoots by at most one frame (16 ms). This is 4f's stability rule (§7);
-  - uniformly random events: V grows to its bound, no lock claimed;
-  - an event beyond 3√vᵢ from every slot moves μ by under 0.1 frame (it is attributed to the background);
-  - a 10 s gap: V grows through it; after the events return on the grid, μ is within one frame in 2 cycles;
-  - two streams (kicks on 1 and 3, highs on 2 and 4): μ stays on the truth, and V falls faster than with kicks alone.
-- **L2** (the harness on synthetic audio):
-  - A1: `pfDiffMs` within one frame of 0 after lock (it agrees with today's phase where today's is right);
-  - **A7, the headline case:** `pfPhase` follows the 40 ms displacement within 4 cycles, with overshoot of at most one frame. Today's phase runs 20–62 ms early for about 10 s (§9);
-  - A3: holds through the breakdown and is back within one frame within 2 bars of the return;
-  - A10 (20% drops): within one frame (random absences don't drag it);
-  - A5: no jump beyond one frame at fills;
-  - A12: within one frame (the template includes the bass slots, as the fold does);
-  - A9: no lock claimed (`pfVar` at its bound).
-- **L3:** within 1e-5 of the reference on A1–A13 and the reviews.
-- **L4:** existing columns byte-identical with it compiled in.
-- **L5, the deciding measurement:** T2, T3 and T3s on the reviews with `pfPhase` in place of today's phase, per-track signs; `pfVar` against T3 (AUROC, low-quartile ratio, §6 bar). The bar for proposing 4f: T3 up on most tracks, no track down by more than 0.02. Porting it to the chip, even reported, is an owner checkpoint, since it is in the "Don't retry" family.
-- **L7 (4f, if approved):** the filter's phase drives the fold and the predictions behind a setting. T2 and T3 on the reviews, no gate regresses, and the A7 step settles within 4 cycles with the loop closed.
-- **Mutation:** a filter that ignores absences (as Large & Jones do) fails the missing-hit case; a fixed gain (no variance) fails the "V falls" case; no background term fails the far-event case; a template from the picked onsets fails the R3 test of §4.4.
+#### What today's phase is (read for this design)
+
+- **Today's phase follows the fold, not the events.** Every decision (about every 100 ms) the accent fold (`acfDecide`: bass flux folded at the decision's period over every epoch in the 792-frame buffer, recency weights exp(−0.2k)) gives an accent bin, so a target phase; `correctPlpPhase` moves the phase toward it with gain 0.3, or snaps it on a period jump (> 10%). The kick events never enter it directly.
+- **The pattern is the fold's, rotated to that accent** (`updatePlpAnalysis`): end-aligned on the snapshot's frames at the period, then rotated so bin 0 is the accent. So its bin 0 moves in time with every analysis, and today's phase 0 is that accent smoothed.
+- **Correction to the earlier text and to §5.4's L8:** the fold does not fold at today's phase. Its epochs are frames at the period, independent of the phase; only its rotation follows the accent. So the shadow can never shape its own template while it is reported only, and in 4f the loop would close only through whatever the filter's phase were allowed to set (the rotation, or the cycles S3 learns on).
+- **Today's A7 response, measured at the kick events** (design run on the harness, this design's residual: each event's distance from the pattern's nearest slot as the phase placed it): after the step the events come 1.8, 2.6, 2.3 and 1.8 frames late, then today's phase lands at the 5th event and overshoots to 1.94 frames (31 ms) early; when the displacement ends it overshoots by 1.35 frames. S5's raw delta saw the same hunting as 20–62 ms (§9, phase 2).
+
+#### What the published methods say (read for this design, 2026-12-06)
+
+[V] read; [U] abstract only.
+- **Cannon, PLoS Comp. Biol. 17(6):e1009025, 2021 (PIPPET)** [V: the text up to the methods, and the reference code in full, `joncannon/PIPPET`: `run_PIPPET.m`, `PIPPET_stream_params.m`, `PIPPET_params.m`, `expectation_func.m`; the paper's equations are images, so the formulas below are the code's]:
+  - The phase drifts at rate 1 (seconds) with diffusion σ² between events. Events are a point process with rate λ(φ) = λ₀ + Σᵢ λᵢ N(φ; φᵢ, vᵢ). The posterior is held as a Gaussian, mean μ and variance V.
+  - Λᵢ = λᵢ N(μ; φᵢ, vᵢ + V), Λ = λ₀ + Σᵢ Λᵢ; each peak's conditional posterior has mean μ̂ᵢ = (μ/V + φᵢ/vᵢ)/(1/V + 1/vᵢ) and variance Kᵢ = 1/(1/V + 1/vᵢ); μ̂ = (λ₀μ + Σᵢ Λᵢμ̂ᵢ)/Λ; V̂ is the mixture's variance about the new mean (the repository's correction of 2020-11-30).
+  - Between events (Euler, dt = 1 ms): μ += dt (1 − Λ(μ̂ − μ)), V += dt (σ² − Λ(V̂ − V)). At an event: μ ← μ̂, V ← V̂. An absence pushes μ away from the expected peak: before it the phase lags, after it it runs ahead, in proportion to Λ.
+  - Defaults: σ = 0.05 s/√s, peak variance 10⁻⁴ s² (10 ms), λᵢ = 0.02, λ₀ = 0.01, dt = 1 ms. No variance floor or ceiling, no wrapping: the template is tiled explicitly over a finite number of cycles.
+  - mPIPPET: the streams' terms add between events, and an event jumps with its own stream's template.
+- **Large & Jones 1999; Large & Palmer 2002** [V] (S5's sources, §4.8): the oscillator corrects only at events, and its focus κ rises with synchrony, capped at 0.95. PIPPET's 1/V is the probabilistic counterpart of κ, and its absence term fills the gap the literature record found (an expected hit that never arrives doesn't lower s).
+- **B-Keeper (Robertson & Plumbley 2007, 2013)** [V]: phase correction from a kick microphone, weighted by a per-bar-position kick prior and gated on accuracy; fills break it "unless its synchronisation is already accurate". The per-slot weights λᵢ are that prior here.
+
+#### Design (reference first: `tests/tracker/phase_filter_ref.py`)
+
+1. **State:** the phase φ as a fraction of the period in force (as `plpPhase_`), and its variance V in frames² (the timing uncertainty is physical, so it doesn't rescale with the period). The tempo is the tracker's: the period in force, from the last decision. PATIPPET's 5-number form is not used.
+2. **The template:** the tracker's current pattern's peaks (local maxima ≥ 0.5 on the circle, as T3 reads them; at most 16, the highest), each with its copies one cycle either side (the template repeats every cycle; Cannon tiles it explicitly). Slot i at uᵢ = bin / bins of the cycle, with **λᵢ = the peak's height** (the pattern is min-max normalized: the accent is 1) and one timing variance **v = 10⁻⁴ s² + 1/12 frame² = 0.473 frame²** (Cannon's 10 ms peak plus the frame grid's own spread: derived, not tuned).
+3. **Each spectral frame** (the exact discrete-time form of Cannon's equations):
+   - prior: φ += 1/P, V += σ²;
+   - the frame holds a kick event or it doesn't. Each slot copy contributes Λᵢ = λᵢ N(dᵢ; 0, V + v), the probability of an event from it this frame (dᵢ the slot's offset from φ, in frames), and its conditional posterior: mean shifted by V/(V + v)·dᵢ, variance V v/(V + v). **An event:** the mixture of the background (weight λ₀, the prior unchanged) and the slots (weights Λᵢ), moment-matched to one Gaussian: Cannon's μ̂ and V̂. **No event:** the prior times (1 − λ(φ)), moment-matched.
+   - **Deviation:** Cannon's between-event Euler step is the first-order term of the no-event update. At one step per frame, about a peak's width, the exact update divides the shift by 1 − Λ, which the Euler step leaves out; Λ reaches about 0.5 at a slot. The update stays a probability (Λ < 1, asserted: λᵢ ≤ 1 and N ≤ 0.58 at v = 0.473).
+   - **V is capped at P²/12:** a spread wider than uniform over the cycle means no phase is known (no lock). It is a bound of the circle, not a clamp of bad state.
+4. **The background λ₀ = one event per 2 s** (0.008 per frame): an event more than 4 standard deviations from every slot is the background's, not a slot's.
+5. **Decisions:** the period in force becomes the decision's (φ kept as a fraction). On a period jump (today's phase snaps) and at the first decision the filter **restarts at today's target**, V = V0 = 4 frames² (32 ms): the multiple and which beat of it is bin 0 are the tracker's decision, not the filter's.
+6. **Re-anchoring (found while designing).** Each analysis rotates the new pattern to the accent it found, so bin 0 moves in time; the filter re-anchors (φ −= the move) so the change of origin doesn't move its predictions. **The rotation alone isn't enough:** the fold is itself a timing estimate (every epoch in the buffer), and on A7 it grows a peak at the displaced kicks while the old one decays. Re-anchored by the rotation alone, that move inside the template reaches the predictions on top of the events, the step counted twice: on A7 the shadow then overshot by 2.4 frames (design run, σ² = Cannon's ÷ 16). So **each new template is laid over the recent kick events**: the shift within ±3 frames of the rotation's move (more than A7's 40 ms; under half the closest slot spacing the fold holds at 16ths above 150 BPM) under which the last 8 kick events, at the phases the filter gave them, are most likely (the template's own likelihood, background included; a 0.1-frame grid; ties to the rotation's move). Overshoot on A7 then 0.59 frame. **The template's shape comes from the fold, its placement from the events.** A slot check's blend keeps bin 0 (move 0), aligned the same way. After a restart, the next pattern is taken as rotated (nothing to align it to).
+7. **Cycles:** a forward crossing of φ past 1 (by the prior, an event or a re-anchor) reports a cycle (frame, back = φ × P, P), as `signalsCycle`; a backward crossing skips the next forward one, as `skipNextWrap_`. Each reported cycle predicts with the pattern the tracker holds then. So **the shadow's T3 differs from today's by the phase alone**: same patterns, same reading (peaks ≥ 0.5), same placement (`confidence_study.place`).
+8. **Observations:** RhythmSignals' un-biased kick events (§4.4), all of them.
+   - The kick gate (§4.25, #338) decides an event up to 9 frames after it; a causal filter would need an out-of-sequence update to take a later rejection back. Not in this step.
+   - **mPIPPET (a second stream) is not built here.** It needs an un-biased template for the high-band or snare events in the same frame as the fold's, and the chip has none (the fold is bass flux; a high-band fold as the fold's source regressed 8–10 of 18 tracks, `AUDIO_ARCHITECTURE.md`). It is worth designing only if the one-stream filter earns its bar.
+9. **σ², the one constant set on synthetic audio** (Cannon gives no fitted value; never set on the reviews): the smoothest value on Cannon's halving grid, σ² = 0.05² s²/s ÷ 2ᵏ (k = 0–12), that passes A7's stability rule with a quarter-frame margin on A7's seeds 0–3: from the 5th kick event after each transition (the step and its end) every residual within 0.75 frame, and no residual of the opposite sign beyond 0.75 frame (the overshoot). Design runs (worst residual from the 5th event, frames, every seed alike): k = 0: 1.17, 1: 0.86, 2: 0.68, 3: 0.67, 4: 0.74, **5: 0.72**, 6: 1.33, 7: 1.11, 8: 0.88, 9: 0.92, 10–12: 1.07–1.20. So **k = 5, σ² = 0.00488 frame²/frame** (8.8 ms per √s). On A1 the shadow then sits 0.09 frame (1.4 ms) before the events on average (today's: 0.17), with a 0.34-frame spread (today's 0.29).
+10. **Reported:** `pfPhase`, `pfVar` (as `pfSdMs`, √V in ms: the phase confidence), `pfDiffMs` (the filter's phase less today's, wrapped to half a cycle, in ms).
+11. **R3 and the loop (L8, §5.4):** the template is the fold (bass flux) and the events are the un-biased kick events, so nothing the pattern bias shapes reaches the filter. Nothing reads `pfPhase`; the fold and the rotation don't depend on it.
+12. **Cost (derived; L6 measures it, only at a port):**
+    - **State:** φ, V, the anchor (frame of bin 0) and the period's copy 4 B each, flags 1 B, the last 8 events' phases (int16, Q15) 16 B: about **36 B** with the template read from `plpPattern_` when needed. A cached template (16 × (uint16 bin + uint8 height) + a count) adds about 49 B.
+    - **CPU per frame:** one Gaussian term per slot copy near φ (≤ 16 slots × 3 copies, the far ones skipped below e⁻¹²): 1–3 terms locked (a few µs), up to 48 terms with V at its bound (≈ 50–80 µs). **Per analysis (about 10 a second):** the alignment, 61 shifts × 8 events × the slots, the dominant cost as written (≈ 10⁴ Gaussian terms per analysis); a port would search only near the events' offsets from the slots.
+    - **R6 on the nRF52840:** `rsBytes` is 4060 of 4096 (§8, the kick gate). About 36 B would leave none; the cached template doesn't fit. How to make room is the owner's decision, only if the bar is met.
+
+#### The what-if (harness only)
+
+- **The hook:** `AudioTracker::setPhaseTraceHook`, under `BLINKY_HOST_HARNESS` like D1's oracle and the tatum's filter; unset by default and in every device build. It reports each applied decision (target phase, fractional period, jump), each analysis's pattern with the frame where its bin 0 sits, and each slot check's pattern. The harness's `--phase-trace=PATH` writes them, with today's phase, period and kick-event count at every frame's end (the existing frame hook).
+- **The reference** (`phase_filter_ref.run`) replays a run's phase trace causally, in the tracker's order (each frame's prior and kick event, then its decision and analysis, then its end; slot checks after the update's frames), and gives the shadow's phase, variance and cycles.
+- **T3:** the shadow's cycles as `confidence_study.TrackerCycle`s, each with the tracker's pattern then, through `score_track` (phase 1's T3, at the onsets' known lag, horizons 1, 2 and 4).
+- **T3s:** the snare memory's references (`snare_memory_study.t3s`: the chip's nRF52840 snare events on the cycle choice's chosen form, and the human snares) re-run with the shadow's cycles in place of today's cycle calls in the signals trace. S3's lock is read from the trace as it stands at each shadow cycle.
+- **T2:** on the frame clock for both phases (the phase at each human kick's frame, the run's lag applied), beside phase 1's T2 on the rows for today's.
+- **Why this is valid:** every input (the patterns, the period, today's phase, the kick events) is the tracker's own, recorded as it ran, and the shadow writes nothing back. So one harness run gives both today's and the shadow's numbers (L2 below checks that the phase trace's pattern at each of today's cycle calls is the P call's, and that the hook changes no other output).
+
+#### Test plan (every layer before any real-track number, R9)
+
+- **L1** (`test_phase_filter_ref.py`: the reference on synthetic event sequences and patterns at a known period; expectations derived in the test):
+  - **The update is Bayes:** the event and no-event moments equal the exact posterior's (a Gaussian prior times the Bernoulli likelihood, by quadrature on a fine grid) within 1e-9, for one slot, several, copies across the wrap and the background alone.
+  - **Events exactly on the slots:** φ within 0.1 frame of the truth after 8 cycles; V falls from V0 and settles at the closed-form fixed point of the prior-then-event cycle within 10%.
+  - **A missing strong hit** (one beat-1 event dropped): before the slot passes, the absence moves φ back (later predictions) and after it forward, as the no-event shift −Σ Λᵢ gain dᵢ/(1 − Λ) gives (derived); V at the next slot is larger than with the hit.
+  - **A +2.5-frame step** (40 ms) at a beat cycle: residual within 1 frame from the 5th event, overshoot at most 1 frame (4f's stability rule).
+  - **Uniformly random events** (fixed seed, 7.5 a second, one slot): V's median at least twice its settled value on events on the slot. V measures how well the events fit the filter's own phase, not whether a phase exists: with λ₀ fixed at one event per 2 s, dense random events near a slot still pull, and V doesn't reach its bound (design run: median 0.72 frame² against 0.2 locked). Its worth as a flag is measured (L5), not assumed.
+  - **The bound:** with no events for 300 s, V stops at P²/12.
+  - **A far event** (beyond 4√(V + v) from every slot): φ moves by under 0.1 frame.
+  - **A 10 s gap:** V grows through it; after the events return on the grid, φ is within 1 frame by the 2nd cycle.
+  - **Re-anchoring:** the same pattern rotated by δ (bin 0 moved δ frames) with no events changes no predicted slot time by more than the grid's 0.05 frame.
+  - **The template laid over the events** (A7's fold, emulated: the old peak decaying over 4 cycles, a new one 2.5 frames later growing, the rotation jumping to it when it becomes the larger; events on the new peak): the 4f stability rule holds.
+  - **Cycles:** a forward crossing reports (frame, φP, P) once; a backward crossing skips the next forward one; a restart sets φ to the target and V to V0.
+  - **The template:** peaks ≥ 0.5 on the circle; at most 16, the highest; heights as λ.
+  - **Causality:** changing the events after frame f changes nothing at or before f.
+  - **The trace:** the parser reads every line kind back exactly.
+- **L2** (`test_phase_filter_harness.py`: the harness on synthetic audio, the reference on its phase trace):
+  - **L4:** with `--phase-trace` the rows, signals trace, pattern dump, frame dump and ACF trace are byte-identical to the run without it (A1, A7).
+  - **The trace is the tracker's:** at every cycle call in the signals trace, the phase trace's pattern then (the last A or S line before it) equals the P call's, exactly (A1, A5, A7, A12). On A1, after lock, each kick event is within 1.5 frames of a bin-0 frame the A lines give (the anchor means the accent).
+  - **The T3 path:** the snare memory's T3s with today's own cycles re-inserted through the shadow's insertion equals `snare_memory_study.t3s` on the run (A5); T3 on today's cycles rebuilt from their reports equals phase 1's.
+  - **A1:** `pfDiffMs` within one frame (16 ms) of 0 on at least 95% of the frames after 10 s; the shadow's mean residual within 0.25 frame of 0.
+  - **A7, the headline case:** the stability rule (from the 5th event after the step and after its end, every residual within 1 frame; overshoot at most 1 frame) on the shadow. Today's is reported (it fails: 1.94 frames).
+  - **A3:** after the breakdown, every residual within 1 frame from the 9th kick event of the return (2 bars).
+  - **A10** (20% drops): every residual within 1 frame after 10 s, and `pfDiffMs` within 16 ms on 95% of frames.
+  - **A5 and A12** (fills; bass notes in the kick band): the share of kick events within 1 frame of a slot is not more than 0.05 below today's.
+  - **A9** (room noise): no kick events reach the filter; its median V at least 4 times A1's (design run: 4.1 against 0.23 frame²; the tracker's period jumps restart it at V0, and absences alone narrow it a little).
+  - **R3:** the phase trace (patterns, decisions, kick counts) is identical with the pattern bias at 0.3 and at 0 on A1 with graded ghost hats; the mutant (the picked onsets as the events) differs.
+  - **T3 against the synthetic truth** on A1 and A7: the shadow's at least today's − 0.02.
+- **L3** (only at a port): the C++ within 1e-5 of the reference on A1–A13 and the reviews.
+- **L4:** the hook is harness-only, so device images are unchanged in their code (`Firmware image vs base`: the nRF52840 IDENTICAL expected; the ESP32-S3 may read CHANGED from its debug line tables, as #339's did); and the byte-identity above.
+- **L5, the deciding measurement** (`tracker-study.yml` study `phase_filter`, 15 complete reviews; a staging control in the same hour, `confidence` and `snare_memory`, whose T3 and T3s must equal the study's today columns):
+  - **Per track, today and the shadow:** T3 at h = 1, 2 and 4; T3s (the chip's nRF52840 snare events, chosen form) and T3s with the human snares at h = 1, 2 and 4; T2 on the frame clock for both (and phase 1's T2 for today); T1 (the diagnostic; it doesn't change); `pfDiffMs` (median and 95th percentile of |·|); the share of frames at V's bound; restarts per minute. Then the means, and **D4's timing tracks called out** (afrobeat, dubstep, techno-dub, techno-machine; reggaeton beside them).
+  - **The bar** (fixed now, before any number):
+    1. mean T3 at h = 1 up over the reviews;
+    2. T3 at h = 1 up on most tracks: more than half of them (8 of 15);
+    3. no track's T3 at h = 1 down by more than 0.02;
+    4. mean T3s at h = 1 (nRF events) not down, and no track's down by more than 0.02.
+    - h = 2 and 4 are reported with the same verdicts.
+  - **`pfSdMs` as a flag:** −√V (higher means surer) against T3 and T1, through §6's vote bar (`confidence_study.evaluate`).
+  - **What a pass means:** a phase 4 proposal (4f), the owner's call, with the size above. Porting it to the chip, even reported, is an owner checkpoint: it is in the "Don't retry" family. Nothing on the chip changes from the what-if.
+- **L6** (only at a port): fields present and in range on both chips; the per-frame cost within R6; `frames_late` 0; `rsBytes` measured.
+- **L7 (4f, if approved):** the filter's phase drives the predictions (and, if so chosen, the rotation) behind a setting; T2 and T3 on the reviews, no gate regresses, and the A7 step settles within 4 cycles with the loop closed.
+- **Mutation** (each runs the reference with one rule changed and must fail; kept as parametrized must-fail cases):
+  - Cannon's Euler step between events instead of the exact update fails the Bayes test;
+  - a filter that ignores absences (as Large & Jones do) fails the missing-hit case;
+  - a fixed gain (no variance) fails the "V falls" case;
+  - no background term fails the far-event case;
+  - no cap fails the bound case;
+  - no copies (the template's slots on one cycle only) fails an event a frame before the wrap;
+  - no re-anchoring fails the rotation case, and re-anchoring by the rotation alone fails the emulated A7 fold (and A7 in L2);
+  - no skip after a backward crossing fails the cycle case;
+  - the picked onsets as the events fail the R3 test.
 
 ### 4.18 Two-bar pattern memory (conditional on M1)
 
@@ -1608,7 +1682,7 @@ What flows from each row to each column. "today" = exists now; "rep" = reported 
 | **L5** trust → LEDs (4a) | Q → generators | Output only | Nothing reads the LEDs back | — |
 | **L6** novelty → reset | `repPred` drop → partial reset | Corrective | A sustained drop with events present; a partial reset | §4.9 A4/A5 |
 | **L7** phase weighting (4f) | S5 → phase correction → predicted positions → S5 | **Closed** | S5's events are un-biased, but its reference positions come from the phase it would correct: a wrong phase corrected toward the events is the intent, but the gain must be bounded and the loop gain measured (stability test in 4f's L7) | 4f's L7 |
-| **L8** phase-filter template (§4.17, 4f) | fold → template → filter phase → (in 4f) fold epochs → fold | Open while reported (the fold still folds at today's phase); **closed** in 4f | The template is bass flux, not picks; the variance floor bounds the gain; nothing reads `pfPhase` until L7 | §4.17 A7 step (settles within 4 cycles, overshoot ≤ 1 frame); L4; 4f's L7 |
+| **L8** phase-filter template (§4.17, 4f) | fold → template → filter phase → (in 4f) whatever the filter's phase is allowed to set (the rotation, the cycles S3 learns on) | Open while reported (the fold's epochs are frames at the period and don't depend on any phase; only its rotation follows the accent); **closed** in 4f only through what it sets | The template is bass flux, not picks; σ² keeps the gain from falling to 0; nothing reads `pfPhase` until L7 | §4.17 A7 step (settles within 4 cycles, overshoot ≤ 1 frame); L4; 4f's L7 |
 | **L9** tatum → period (§4.16) | high-band flux → tatum → mark and vote → period | Open | The tatum reads raw high-band flux, which depends on neither the period nor the picks | §4.16 L4; the R3 mutation |
 | **L10** bar vote → phase (§4.21b, in §4.17) | onsets placed by the phase → per-slot sums → bar-phase vote → phase | **Closed**, as L7 | Leaky sums over minutes; a bounded observation weight; reported only | §4.21b independence test; L7 |
 | **L11** phrase position → S3 resets (§4.21a) | breakdown/drop events → phrase counter → no S3 reset on a phrase-final fill | Open | The events come from kick presence, not from S3; at most one bar per phrase is spared | §4.21a L1; A5 |
@@ -1730,7 +1804,7 @@ In order:
 | 9. Bar-length cycle | **In progress (next, owner 2026-12-04):** designed (§4.24), being built and tested; L5 after R9 |
 | 5. Hi-hat grid | **Designed, built offline and measured (owner, 2026-12-06; #336, #339, the L5 PR): the bar is missed by every filter.** The harness-only what-if (§4.16) filters the period candidates by the tatum of the chip's high band. Best: H2 (the vote's family), mean T3 0.490 → 0.497 at h = 1 (+0.016 at h = 4), with trap −0.053, and the chip's snare memory down by more than 0.02 on dnb-liquid, reggaeton and techno-machine. T1 rises far more than T3 (amapiano 0.49 → 0.87, techno-machine 0.72 → 0.85). `tatumOk` and `agree_t` earn T1 votes, not T3 votes. No port; nothing on the chip changes (§9) |
 | 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB |
-| 7. Phase stability (4f) | To do |
+| 7. Phase stability (4f) | **Designed (2026-12-06, §4.17):** the pattern-template phase filter (PIPPET in its exact discrete-time form) as a shadow phase beside today's, its template the fold's shape laid over the recent kick events, restarted at today's target on period jumps; a harness-only what-if scores the shadow's cycles on T3 and T3s (h = 1, 2, 4) with T2 as the diagnostic. Full test plan and the bar fixed before any number. Reported only; about 36 B of state against `rsBytes` 4060 of 4096 |
 | 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
 | 10. Section memory that predicts | Partly built: the pattern-sequence table (#287, reported only) waits on item 9. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). **The pumping score's deciding measurement (§4.19 L5, offline, 2026-12-06): build on the chip, no.** Ranking by the pad-band dip lifts kick-event precision on 13 of 15 tracks (mean 0.585 → 0.738 above 1 dB, keeping 45% of the events), and the AUROC is above 0.5 on all 10 pumping tracks; but not on two of the three moving-bass tracks it was for (amapiano 0.504 → 0.402, dnb-liquid 0.382 → 0.218), and as evidence S3's 1× T3 is up on none of them (§9). **The label-free choice between the streams (§4.25, research §3; offline, 2026-12-06):** the gated slot-confirmation weights (candidate 2, gated) clear the bar, chosen T3 +0.030 (0.436 → 0.465 on common windows), no track down by more than 0.02, 59% of the oracle's gain (1× +0.022, 42%). Candidate 1 (the choice by balanced agreement with P) misses (+0.011; trap −0.061) and its bias check fails on 5–6 of 14 tracks; the slot weights miss narrowly (+0.024, three tracks −0.021 to −0.028); the fixed soft weight from P (−0.044) and the logistic calibration (−0.107) miss. A reported-only port of the gated variant is proposed, not built (§9). **The kick gate is built on both chips (owner-approved 2026-12-06, #338):** S3 and the cycle choice learn the gated evidence; on the chip's path 1× T3 +0.022 (bar met), chosen +0.029 with dnb-energetic −0.021 (bar missed by 0.001); `rsBytes` 4060, `rsCleanUs` 118 µs (§9, §8) |
 | 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections** |
@@ -1828,7 +1902,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 | Item | RAM | CPU |
 |---|---|---|
 | Hi-hat (tatum) grid (§4.16) | 0.3–0.6 KB (int16 history); **as designed, ≈ 1.22 KB** (a 4.1 s Q24 `SlidingAcf`; an int16 ring would saturate, §4.16) | ≈ 22 lag updates per frame; prefix sums and 22 normalizations per decision |
-| Phase filter (§4.17) | ≈ 0.1 KB | ≤ 16 Gaussian terms per frame, ≈ 12 µs |
+| Phase filter (§4.17) | ≈ 0.1 KB; **as designed, ≈ 36 B** (φ, V, the anchor, the period, flags, 8 event phases in Q15), ≈ 85 B with a cached 16-slot template | 1–3 Gaussian terms per frame locked (≤ 48 with V at its bound, ≈ 50–80 µs); the template's alignment per analysis (≈ 10⁴ terms as written) dominates |
 | Two-bar memory (§4.18) | +0.55 KB (S3's bins doubled), or 64 B (a 4 × 4 table). **Built as (b): +764 B measured** (the patterns the table indexes are 712 B of it) | as S3, per cycle |
 | Pumping score (§4.19) | ≈ 0.1 KB | O(1) per frame and per event |
 | Phrase position (§4.21a) | ≈ 16 B | O(1) per bar |
