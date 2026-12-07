@@ -50,7 +50,6 @@ const FaultRecord* FaultCapture::last() { return haveTaken_ ? &taken_ : nullptr;
 // it can't fault again (a fault here would lock the core up: a LOCKUP reset, which the crash-
 // loop detector counts, unlike the soft reset the core's handler always made).
 extern "C" void blinky_hardfault_capture(const uint32_t* frame, uint32_t excReturn) {
-    using nrf52840::FaultRecord;
     FaultRecord* const r = nrf52840::slot();
     memset(r, 0, sizeof(*r));
     const uint32_t sp = reinterpret_cast<uint32_t>(frame);
