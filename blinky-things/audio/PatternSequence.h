@@ -155,7 +155,7 @@ public:
         if (!matched) {   // F < 0.8 against every stored pattern: an outlier
             int o = -1;
             for (int b = 0; b < bufN_ && o < 0; b++) {
-                bool mb[MAX_BINS];
+                bool mb[MAX_BINS] = {false};
                 for (int i = 0; i < nb; i++) mb[i] = (buf_[b][i >> 3] >> (i & 7)) & 1u;
                 int m, d;
                 maskF(kept, mb, nb, m, d);
@@ -237,7 +237,7 @@ private:
         bm = -1;
         bd = 1;
         for (int j = 0; j < k_; j++) {
-            bool pred[MAX_BINS];
+            bool pred[MAX_BINS] = {false};
             for (int i = 0; i < nb; i++) pred[i] = predicted(j, i, nb);
             int m, d;
             maskF(kept, pred, nb, m, d);
