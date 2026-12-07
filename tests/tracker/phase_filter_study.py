@@ -51,6 +51,7 @@ import phase_filter_ref as R  # noqa: E402
 import phase_filter_whatif as W  # noqa: E402
 import snare_memory_study as SM  # noqa: E402
 import snare_xref as SX  # noqa: E402
+import verdict as V  # noqa: E402
 
 FPS = 62.5
 VARIANTS = ("today", "shadow")
@@ -67,17 +68,18 @@ def mean_of(wins: list[dict], k: str) -> float | None:
 
 
 def snare_t3s(run, sn_events, labels, snares: np.ndarray, beat_f: float, end: float, kick_lag: float) -> dict:
-    """T3s per horizon on the chosen form at the given run's cycles: the chip's nRF52840 snare events (at the onsets'
-    known lag) and the human snares (placed and scored at the kick events' known lag, kick_lag), as
-    snare_memory_study does, so today's columns equal its (the control)."""
+    """T3s per horizon on the chosen form at the given run's cycles, per window: the chip's nRF52840 snare events (at
+    the onsets' known lag) and the human snares (placed and scored at the kick events' known lag, kick_lag), as
+    snare_memory_study does, so today's columns equal its (the control). The variants' means come from
+    snare_memory_study.shared_snare_means, on the windows every variant scores."""
     if len(snares) < 8:
         return {}
     ev_t = np.asarray([n / FPS for n, _ in sn_events], float)
     chk = HL.known(ev_t[ev_t >= C.WARMUP_S], snares, end - C.WARMUP_S, HL.ONSET_S, "nrf snare events")
-    t = SM.t3s(run, SM.provider_of(sn_events), snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
+    t = SM.t3s_windows(run, SM.provider_of(sn_events), snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
     out = {"nrf": {h: t.get(f"chosen_h{h}") for h in HORIZONS}}
     human = [int(round((s + kick_lag) * FPS)) for s in labels.snares]
-    t = SM.t3s(run, SM.constant(human), snares, PS.window_starts(end - kick_lag), kick_lag, beat_f)
+    t = SM.t3s_windows(run, SM.constant(human), snares, PS.window_starts(end - kick_lag), kick_lag, beat_f)
     out["human"] = {h: t.get(f"chosen_h{h}") for h in HORIZONS}
     return out
 
@@ -91,6 +93,7 @@ def add_shadow_signals(wins: list[dict], res: R.Result, lag: float) -> None:
         w["pf_sd"] = float(sd[m].mean()) if m.any() else math.nan
 
 
+@C.names_track()
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
@@ -123,21 +126,26 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     phases = {"today": res.today, "shadow": res.phi}
     sn_end = float(len(tk.run.f_rows)) / FPS
     out = {"track": stem, "bpm": g["bpm"], "onset_lag": lag.as_dict(), "pattern_check": chk, "variants": {}}
+    all_wins, sn_w = {}, {}
     for name in VARIANTS:
         wins, t3chk, ncyc = C.score_track(rows, cycles[name], det, labels, g["beat_s"], end, lag.lag_s,
-                                          f"{stem} {name} T3")
+                                          f"{stem} {name} T3", g["origin_s"])
         t2f = W.t2_frames(res.frames, phases[name], kicks, [w["t0"] for w in wins], lag.lag_s)
         for w, v in zip(wins, t2f):
             w["T2_frames"] = v
+        all_wins[name] = wins
+        sn_w[name] = snare_t3s(runs[name], sn_events, labels, snares, beat_f, sn_end, kchk.lag_s)
         rec = {"cycles": ncyc, "T1": mean_of(wins, "T1"), "T2_rows": mean_of(wins, "T2"),
-               "T2_frames": mean_of(wins, "T2_frames"), "T3": mean_of(wins, "T3"),
-               **{f"T3_h{h}": mean_of(wins, f"T3_h{h}") for h in HORIZONS},
-               "T3s": snare_t3s(runs[name], sn_events, labels, snares, beat_f, sn_end, kchk.lag_s),
-               "t3_offset": C.t3_offset_dict(t3chk)}
+               "T2_frames": mean_of(wins, "T2_frames"), "t3_offset": C.t3_offset_dict(t3chk)}
         if name == "shadow":
             add_shadow_signals(wins, res, lag.lag_s)
             out["windows"] = wins
         out["variants"][name] = rec
+    # T3 and T3s of today and the shadow on the windows both score (plan section 6, 2026-12-07)
+    t3m = V.shared_records(all_wins, ["T3", "T3_beat", "T3_grid"] + [f"T3_h{h}" for h in HORIZONS])
+    snm = SM.shared_snare_means(sn_w)
+    for name in VARIANTS:
+        out["variants"][name].update(t3m[name], T3s=snm[name])
     m = res.frames / FPS > C.WARMUP_S
     dms = np.abs(R.phase_diff_ms(res)[m])
     dms = dms[np.isfinite(dms)]
@@ -179,8 +187,12 @@ def bar(tracks: list[dict], h: int = 1) -> dict:
     c2 = len(up) > len(d3) / 2
     c3 = not down3
     c4 = m(ds) is not None and m(ds) >= 0 and not downs
+    # T3 here is the tracker's own pattern at its cycles: its per-track noise is the 1x memory's sub-frame spread (a
+    # one-cycle pattern at the same cycles; the closest the sub-frame table measures)
     return {"h": h, "T3_delta": m(d3), "up": up, "n": len(d3), "T3_down": down3, "T3s_delta": m(ds), "T3s_down": downs,
-            "T3_delta_d4_timing": m(timing), "checks": [c1, c2, c3, c4], "met": bool(c1 and c2 and c3 and c4)}
+            "T3_delta_d4_timing": m(timing), "checks": [c1, c2, c3, c4], "met": bool(c1 and c2 and c3 and c4),
+            "verdict_T3": V.summarize({n: round(x, 3) for n, x in d3}, V.kick_noise("1x")),
+            "verdict_T3s": V.summarize({n: round(x, 3) for n, x in ds}, V.snare_noise("chosen"))}
 
 
 # --- report -------------------------------------------------------------------------------------------------------------
@@ -200,6 +212,21 @@ def tag(name: str) -> str:
     return f"{name} (D4 timing)" if name in D4_TIMING else f"{name} (timing, outside the pool)" \
         if name in D4_BESIDE else name
 
+
+
+def baseline_lines(tracks: list[dict]) -> list[str]:
+    """The trivial baselines (plan section 6, 2026-12-07), h = 1, per variant on the windows every variant scores: an
+    accent on every beat of the variant's own cycles (label-free) and a kick on every human-grid beat (context), and
+    each variant's T3 against its beat baseline."""
+    L = ["", "### The trivial baselines (h = 1)", ""]
+    for n in VARIANTS:
+        L.append(f"- {n}: T3 {f3(mean_col(tracks, lambda t: t['variants'][n].get('T3')))}, beat baseline "
+                 f"{f3(mean_col(tracks, lambda t: t['variants'][n].get('T3_beat')))}, human grid "
+                 f"{f3(mean_col(tracks, lambda t: t['variants'][n].get('T3_grid')))}")
+        d = {t["track"]: round(t["variants"][n]["T3"] - t["variants"][n]["T3_beat"], 3) for t in tracks
+             if t["variants"][n].get("T3") is not None and t["variants"][n].get("T3_beat") is not None}
+        L.append(f"  - {n} T3 - its beat baseline: {V.line(V.summarize(d, V.kick_noise('1x')))}")
+    return L
 
 def report(tracks: list[dict], flags: list[dict]) -> str:
     L = ["## The phase filter's what-if (plan 4.17 L5): the shadow phase beside today's (harness only)", "",
@@ -243,7 +270,10 @@ def report(tracks: list[dict], flags: list[dict]) -> str:
         L.append(f"- h = {h}: T3 {b['T3_delta']:+.4f} (D4 timing tracks {b['T3_delta_d4_timing']:+.4f}); up on "
                  f"{len(b['up'])} of {b['n']}; T3 down > {BAR_DROP}: {', '.join(b['T3_down']) or 'none'}; T3s "
                  f"{b['T3s_delta']:+.4f}, down > {BAR_DROP}: {', '.join(b['T3s_down']) or 'none'} -> "
-                 f"**{'met' if b['met'] else 'missed'}** {b['checks']}")
+                 f"**{'met' if b['met'] else 'missed'}** {b['checks']} (the old rule)")
+        L.append(f"  - T3: {V.line(b['verdict_T3'])}")
+        L.append(f"  - T3s: {V.line(b['verdict_T3s'])}")
+    L += baseline_lines(tracks)
     L += ["", "### pfSd as a flag (the shadow's windows): AUROC, tracks +/-, low-quartile failure ratio, vote", "",
           "| signal | T1 AUROC | T1 +/- | T1 low-q | T3 AUROC | T3 +/- | T3 low-q | votes T1 | votes T3 |",
           "|---|---|---|---|---|---|---|---|---|"]
