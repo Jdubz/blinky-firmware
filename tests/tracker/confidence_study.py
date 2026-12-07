@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import tempfile
@@ -349,6 +350,58 @@ def t3_horizons(cycles: list[tuple[float, float, np.ndarray]], hits: np.ndarray,
     return {h: [float(x) if c else float("nan") for x, c in zip(v, common)] for h, v in per.items()}
 
 
+# --- the trivial baselines (plan section 6, 2026-12-07): what a feature must beat before it predicts anything --------
+
+
+def trace_cycles(trace) -> list[tuple[float, float]]:
+    """(start s, period s) of every cycle call in a harness signals trace (rhythm_xref.Run.trace: ("C", [frame, back,
+    period], ...)), on the harness clock: the chip's own cycles, as every memory study drives them."""
+    return [(report_start(float(ins[0]), float(ins[1])), float(ins[2]) / FPS_SPECTRAL)
+            for kind, ins, _ in trace if kind == "C"]
+
+
+def beat_baseline(cycles) -> list[tuple[float, float, np.ndarray]]:
+    """The label-free trivial predictor: an accent on every beat of the tracker's own cycles, i.e. each cycle predicts
+    one kick, at its start (bin 0 of one bin). cycles: (start, period) pairs, or TrackerCycle. It reads no pattern and
+    no label: a memory that doesn't beat it isn't predicting the pattern, only the tracker's beat."""
+    out = []
+    for c in cycles:
+        s, p = (c.start, c.period_s) if isinstance(c, TrackerCycle) else (float(c[0]), float(c[1]))
+        out.append((s, p, place(s, p, [0], 1)))
+    return out
+
+
+def beat_baseline_t3(cycles, hits: np.ndarray, starts: list[float], lag: float, horizons=HORIZONS) -> dict:
+    """The beat baseline's T3 per window at each horizon (cycles on the harness clock, hits and starts on the label
+    clock; at the known lag, T3's own placement and horizons). {h: [T3 per window]}."""
+    placed = [(s - lag, p, t - lag) for s, p, t in beat_baseline(cycles)]
+    return t3_horizons(placed, hits, starts, horizons) if placed else {h: [float("nan")] * len(starts)
+                                                                        for h in horizons}
+
+
+def grid_beats(beat_s: float, origin_s: float, t0: float, t1: float) -> np.ndarray:
+    """The human grid's beats (blinky_scoring.adtof_refine.track_grid: beat_s, origin_s) in [t0, t1), label clock."""
+    k0, k1 = math.ceil((t0 - origin_s) / beat_s), math.ceil((t1 - origin_s) / beat_s)
+    return origin_s + np.arange(k0, k1) * beat_s
+
+
+def grid_baseline_t3(beat_s: float, origin_s: float, hits: np.ndarray, starts: list[float], end: float) -> list[float]:
+    """Context, not a predictor (it reads the labels): a kick on every beat of the human grid, scored as T3 over
+    [warm-up, end) on the label clock. Four-on-the-floor tracks score about 1 on it."""
+    pred = grid_beats(beat_s, origin_s, WARMUP_S, end)
+    return t3_windows(pred, (WARMUP_S, end), hits, starts)[0]
+
+
+def baseline_t3(cycles, hits: np.ndarray, starts: list[float], lag: float, grid: dict | None = None,
+                end: float | None = None) -> dict:
+    """Both baselines per window, as a T3 table: beat_h1/h2/h4 (the tracker's own cycles, label-free) and grid_h1
+    (the human grid, context; only with `grid`, track_grid's dict, and `end`, label clock)."""
+    out = {f"beat_h{h}": v for h, v in beat_baseline_t3(cycles, hits, starts, lag).items()}
+    if grid is not None and end is not None:
+        out["grid_h1"] = grid_baseline_t3(grid["beat_s"], grid["origin_s"], hits, starts, end)
+    return out
+
+
 def brier(p_cycles: list[np.ndarray], cycles: list[tuple[float, float]], hits: np.ndarray) -> dict:
     """The probabilistic slot score (plan section 6): for a predictor that gives a hit probability per bin of each
     cycle (S3's alpha/(alpha + beta), the multi-bar memory), the mean over every bin of every cycle of (p - y)^2, y = 1
@@ -370,12 +423,14 @@ def brier(p_cycles: list[np.ndarray], cycles: list[tuple[float, float]], hits: n
 
 def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarray, snares: np.ndarray,
                   det: np.ndarray, lag: float, beat_s: float, end: float,
-                  what: str = "T3") -> tuple[list[dict], HL.LagCheck, int]:
+                  what: str = "T3", origin_s: float | None = None) -> tuple[list[dict], HL.LagCheck, int]:
     """Per-window T1-T4 and signal means. cycles: the tracker's (tracker_cycles), each predicting with the pattern it
     held at its start. Clocks: rows and cycles are the harness clock (s via t_ms; the cycles' frames / 62.5),
     kicks/snares/det the label clock; harness = label + lag. T3 is scored at the known lag (T3_OFFSET_S), with the
     offset search as a cross-check (offset_check, named `what` in its message). Returns (windows, the T3 offset
-    check, cycles)."""
+    check, cycles). Beside T3, the trivial baselines (plan section 6, 2026-12-07): T3_beat, an accent on every beat of
+    the same cycles (label-free), and T3_grid, a kick on every beat of the human grid (context; origin_s: track_grid's,
+    nan without it)."""
     t = rows["t_ms"] / 1000.0
     beat_frames = beat_s * FPS_SPECTRAL
     hits, hcls = drum_hits(kicks, snares)
@@ -425,6 +480,9 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
     # common windows (T3_h1 is T3 on those windows); all at T3's offset.
     t3_30 = t3_tight(pred_h - lag, span, kicks, starts)
     hz = t3_horizons([(c[0] - lag, c[1], c[2] - lag) for c in placed], kicks, starts)
+    t3_beat = beat_baseline_t3(cycles, kicks, starts, lag, (1,))[1]
+    t3_grid = (grid_baseline_t3(beat_s, origin_s, kicks, starts, end - lag) if origin_s is not None
+               else [float("nan")] * len(starts))
 
     # T4 likewise: detections matched to the human hits once over the track; each pair is counted in its hit's
     # window, each unmatched detection or hit in its own (per-window matching made a pair straddling an edge a miss
@@ -454,6 +512,7 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
             rec["T2"] = float("nan")
         rec["T3"] = t3w
         rec["T3_30"] = t3_30[i]
+        rec["T3_beat"], rec["T3_grid"] = t3_beat[i], t3_grid[i]
         for h in HORIZONS:
             rec[f"T3_h{h}"] = hz[h][i]
         dw = (det_t >= w0) & (det_t < w1)
@@ -483,12 +542,12 @@ def detection_lag(det_h: np.ndarray, labels, end: float, known_s: float, what: s
 
 
 def score_track(rows: np.ndarray, cycles: list[TrackerCycle], det_h: np.ndarray, labels, beat_s: float, end: float,
-                lag: float, what: str = "T3") -> tuple[list[dict], HL.LagCheck, int]:
+                lag: float, what: str = "T3", origin_s: float | None = None) -> tuple[list[dict], HL.LagCheck, int]:
     """One track on one clock: the detections (det_h - lag), the rows and the cycles (score_windows) all moved onto
     the label clock by the known lag. Returns (windows, the T3 offset check, cycles)."""
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
-    return score_windows(rows, cycles, kicks, snares, det_h - lag, lag, beat_s, end, what)
+    return score_windows(rows, cycles, kicks, snares, det_h - lag, lag, beat_s, end, what, origin_s)
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
@@ -505,7 +564,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     det, _ = edges(rows)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     chk = detection_lag(det, labels, end, HL.ONSET_S, f"{stem} onsets")
-    wins, t3chk, ncycles = score_track(rows, cycles, det, labels, g["beat_s"], end, chk.lag_s, f"{stem} T3")
+    wins, t3chk, ncycles = score_track(rows, cycles, det, labels, g["beat_s"], end, chk.lag_s, f"{stem} T3",
+                                       g["origin_s"])
 
     def mean(k):
         v = np.array([w[k] for w in wins], float)
@@ -513,8 +573,29 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
 
     return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], **chk.as_dict(),
             **t3_offset_dict(t3chk), "cycles": ncycles, "windows": wins,
-            "T1": mean("T1"), "T2": mean("T2"), "T3": mean("T3"),
+            "T1": mean("T1"), "T2": mean("T2"), "T3": mean("T3"), "T3_beat": mean("T3_beat"), "T3_grid": mean("T3_grid"),
             "T4_precision": mean("T4_precision"), "T4_kick_recall": mean("T4_kick_recall")}
+
+
+def baseline_deltas(tracks: list[dict], key: str = "T3", base: str = "T3_beat") -> dict:
+    """Per track, mean(key) - mean(base) over the windows where both are scored."""
+    out = {}
+    for tr in tracks:
+        v = np.array([[w.get(key, np.nan), w.get(base, np.nan)] for w in tr["windows"]], float).reshape(-1, 2)
+        ok = np.isfinite(v).all(axis=1)
+        if ok.any():
+            out[tr["track"]] = round(float(v[ok, 0].mean() - v[ok, 1].mean()), 3)
+    return out
+
+
+def baseline_line(tracks: list[dict]) -> str:
+    """The trivial baselines beside T3 (plan section 6, 2026-12-07)."""
+    import verdict as V
+    m = lambda k: f3(round(float(np.mean([t[k] for t in tracks if t.get(k) is not None])), 3)  # noqa: E731
+                     if any(t.get(k) is not None for t in tracks) else None)
+    return (f"BASELINE: mean T3 {m('T3')}; an accent on every beat of the tracker's own cycles (label-free) "
+            f"{m('T3_beat')}; a kick on every human-grid beat (context) {m('T3_grid')}. T3 - beat baseline: "
+            + V.line(V.summarize(baseline_deltas(tracks), V.kick_noise("1x"))))
 
 
 def t3_offset_dict(chk: HL.LagCheck) -> dict:
@@ -602,6 +683,7 @@ def main() -> int:
         lines.append(f"| {r['track']} | {r['grid_fit_12ms']:.2f} | {f3(r['T1'])} | {f3(r['T2'])} | {f3(r['T3'])} | "
                      f"{f3(r['T4_precision'])} | {f3(r['T4_kick_recall'])} | {r['t3_offset_search_ms']}"
                      f"{' (disagrees)' if r['t3_offset_disagrees'] else ''} |")
+    lines += ["", baseline_line(tracks)]
     lines += ["", "### Each signal against correctness", "",
               "AUROC: probability a right window has a higher value than a wrong one (0.5 = no information). "
               "Tracks +/-: tracks where the AUROC is above / below 0.5. Low-q ratio: failure rate in the "

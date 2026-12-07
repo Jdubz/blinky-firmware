@@ -139,6 +139,29 @@ def t3_table(wraps: list[Wrap], hits: np.ndarray, starts: list[float], lag: floa
     return {k: [float(x) if c else float("nan") for x, c in zip(v, common)] for k, v in per.items()}
 
 
+def with_baseline(t3: dict, run: X.Run, hits: np.ndarray, starts: list[float], lag: float, grid: dict,
+                  end: float) -> tuple[dict, dict]:
+    """The T3 table and the trivial baselines (confidence_study.baseline_t3: every beat of the chip's own cycles,
+    label-free; every human-grid beat, context) on the windows both cover (verdict.shared). Returns (table, the
+    baselines' means)."""
+    sh = V.shared({"t": t3, "b": C.baseline_t3(C.trace_cycles(run.trace), hits, starts, lag, grid, end)})
+    return sh["t"], {k: mean(v) for k, v in sh["b"].items()}
+
+
+def baseline_lines(rows: list[dict], predictors=("chosen", "1x")) -> list[str]:
+    """The baselines' means and each predictor against the beat baseline (h = 1), with verdict.summarize."""
+    def m(k):
+        v = [r["T3_baseline"][k] for r in rows if r.get("T3_baseline", {}).get(k) is not None]
+        return f3(round(float(np.mean(v)), 3)) if v else "-"
+    L = ["", f"BASELINE (h = 1): an accent on every beat of the chip's cycles (label-free) {m('beat_h1')}; every "
+         f"human-grid beat (context) {m('grid_h1')}"]
+    for p in predictors:
+        d = {r["track"]: round(r["T3"][f"{p}_h1"] - r["T3_baseline"]["beat_h1"], 3) for r in rows
+             if r["T3"].get(f"{p}_h1") is not None and r.get("T3_baseline", {}).get("beat_h1") is not None}
+        L.append(f"BASELINE ({p} - beat): {V.line(V.summarize(d, V.kick_noise(p)))}")
+    return L
+
+
 # --- the what-if: the pattern-sequence table over a candidate's bars ------------------------------------------------
 
 
@@ -355,7 +378,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     beat_f = g["beat_s"] * FPS
     starts = window_starts(end - lag)
     wraps, st = chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f)
-    t3 = t3_table(wraps, kicks, starts, lag)
+    t3, base = with_baseline(t3_table(wraps, kicks, starts, lag), run, kicks, starts, lag, g, end - lag)
     snare_frames = [int(round((s + lag) * FPS)) for s in labels.snares]
     sw = snare_wraps(run, snare_frames, beat_f) if len(snares) >= 8 else []
     t3s = t3_table(sw, snares, starts, lag, ("1x", "bar", "chosen")) if sw else {}
@@ -366,6 +389,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], **chk.as_dict(),
         "wraps": len(wraps), "shares": shares(wraps), "replay_mismatch": st["replay_mismatch"],
         "T3": {f"{p}_h{h}": mean(t3.get((p, h), [])) for p in PREDICTORS for h in HORIZONS},
+        "T3_baseline": base,
         "T3s": {f"{p}_h{h}": mean(t3s.get((p, h), [])) for p in ("1x", "bar", "chosen") for h in HORIZONS},
         "T3s_shares": shares(sw),
         "windows": int(np.isfinite(np.asarray(t3.get(("1x", 1), []), float)).sum()),
@@ -441,6 +465,7 @@ def report(rows: list[dict]) -> str:
             b = bar_check(rows, pr, h)
             L.append("")
             L.append(f"BAR ({pr} vs 1x, h = {h}): {V.line(b['verdict'])}")
+    L += baseline_lines(rows)
     return "\n".join(L)
 
 

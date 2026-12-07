@@ -229,7 +229,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     provs = {"all": M.kick_provider(run), "ducked": causal_stream(ev, dec, rej),
              "ducked_decided": M.constant([e for e, r in zip(ev, rej) if not r]),
              "human": M.constant([int(round((k + lag) * FPS)) for k in labels.kicks])}
-    t3 = M.shared_means({s: M.t3s_windows(run, p, kicks, starts, lag, beat_f) for s, p in provs.items()})
+    t3 = M.shared_means({**{s: M.t3s_windows(run, p, kicks, starts, lag, beat_f) for s, p in provs.items()},
+                         "baseline": C.baseline_t3(C.trace_cycles(run.trace), kicks, starts, lag, g, end - lag)})
     out = {"track": stem, **chk.as_dict(), "events": table, "T3": t3, "fold_T3_h1": fold_t3(run, kicks, starts, lag),
            "in_force_share": round(float(np.mean([in_force([x for x, dd in zip(d, dec) if dd <= f])
                                                    for f in dec[::8]])), 3) if dec else None}
@@ -307,6 +308,14 @@ def report(rows: list[dict]) -> str:
         for form in ("chosen", "1x"):
             b = bar_check(rows, s, form, h)
             L.append(f"- {s} against all, {form}, h = {h}: {V.line(b['verdict'])}")
+    bm = lambda k: [r["T3"]["baseline"].get(k) for r in rows if (r["T3"].get("baseline") or {}).get(k) is not None]  # noqa: E731
+    L.append(f"- BASELINE (h = 1): an accent on every beat of the chip's cycles (label-free) "
+             f"{f3(float(np.mean(bm('beat_h1'))) if bm('beat_h1') else None)}; every human-grid beat (context) "
+             f"{f3(float(np.mean(bm('grid_h1'))) if bm('grid_h1') else None)}")
+    for s in ("all", "ducked"):
+        d = {r["track"]: round(r["T3"][s]["chosen_h1"] - r["T3"]["baseline"]["beat_h1"], 3) for r in rows
+             if r["T3"][s].get("chosen_h1") is not None and (r["T3"].get("baseline") or {}).get("beat_h1") is not None}
+        L.append(f"- {s} chosen - beat baseline: {V.line(V.summarize(d, V.kick_noise('chosen')))}")
     return "\n".join(L)
 
 
