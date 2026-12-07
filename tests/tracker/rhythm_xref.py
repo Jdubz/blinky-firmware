@@ -702,8 +702,17 @@ def study_vs_chip(run: Run, sig: dict | None = None) -> dict:
     lock the chip holds."""
     if sig is None:
         rows = np.genfromtxt(run.rows_path, delimiter=",", names=True)
-        sig = P.run_signals(rows, run.cycles, run.frames, run.acf, reports_of(run))
+        sig = P.run_signals(rows, run.cycles, run.frames, run.acf, reports_of(run), rejected_upto=rejected_upto(run))
     return compare_decisions(chip_decisions(run), study_decisions(sig))
+
+
+def rejected_upto(run: Run):
+    """Report index -> the kick event frames the chip's kick evidence had rejected by that report's C call (the kick
+    gate's input as RhythmSignals reads it when the cycle the report ends is scored): phase2_study.run_signals'
+    chip S3. Reports are read in order (Rejections only moves forward)."""
+    calls = [i for i, (k, _, _) in enumerate(run.trace) if k == "C"]
+    rej = Rejections(run.decisions)
+    return lambda k: set(rej.upto(calls[k]))
 
 
 # --- peakiness -------------------------------------------------------------------------------------------
@@ -802,22 +811,47 @@ GATE_TRACE = frozenset({5, 6, 10, 12, 13, 14, 15, 16, 17, 18})
 def gate_l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
     """With the kick gate off (--no-kick-gate=1) every output outside GATE_COLUMNS / GATE_TRACE is byte-identical: the
     harness rows without those columns, every trace line without those fields (inputs included), the pattern, frame
-    and acf dumps. Reports where the allowed outputs differ (the gate acting)."""
-    def rows(path):  # noqa: E306
+    and acf dumps. Reports where the allowed outputs differ (the gate acting).
+
+    One path is allowed by design: S1's re-open reads S3's repPred of the last two ended cycles (both < 0, plan 4.5),
+    and the gate changes repPred, so it can flip a re-open and S1 follows (A12 on staging held by 0.015: repPred 0.015
+    with the gate against 0.087 without, at the cycle the re-open read). From the first decision whose re-open input
+    differs (each run's own, chip_decisions) RhythmSignals' outputs may differ; before it everything is identical as
+    above, and throughout the tracker's own outputs (the rows' first PRE_EXISTING_COLUMNS columns), every trace
+    input and the three dumps stay byte-identical, so the gate never reaches the tracker."""
+    def rows(path, until_ms=None, prefix=False):  # noqa: E306
         lines = Path(path).read_text().splitlines()
         head = lines[0].split(",")
-        keep = [i for i, c in enumerate(head) if c not in GATE_COLUMNS]
-        return [",".join(ln.split(",")[i] for i in keep) for ln in lines]
+        keep = list(range(PRE_EXISTING_COLUMNS)) if prefix else [i for i, c in enumerate(head) if c not in GATE_COLUMNS]
+        t = head.index("t_ms")
+        return [",".join(ln.split(",")[i] for i in keep) for k, ln in enumerate(lines)
+                if until_ms is None or k == 0 or float(ln.split(",")[t]) < until_ms]
 
-    def trace(path, allowed):  # noqa: E306
+    def trace(path, allowed, until=None):  # noqa: E306
         out = []
-        for ln in Path(path).read_text().splitlines():
+        for n, ln in enumerate(Path(path).read_text().splitlines()):
+            if until is not None and n >= until:
+                break
             head, tail = ln.split("|")
             t = tail.split(",")
             out.append(head + "|" + ",".join(x for i, x in enumerate(t) if (i in GATE_TRACE) == allowed))
         return out
-    r = {"rows_identical": rows(on["rows"]) == rows(off["rows"]),
-         "trace_identical": trace(on["sig"], False) == trace(off["sig"], False)}
+
+    def heads(path):  # noqa: E306
+        return [ln.split("|")[0] for ln in Path(path).read_text().splitlines()]
+    tr_on, tr_off = M.parse_trace(on["sig"]), M.parse_trace(off["sig"])
+    d_on = chip_decisions(Run(trace=tr_on, frames=None, acf=None, pats=[], rows_path=on["rows"]))
+    d_off = chip_decisions(Run(trace=tr_off, frames=None, acf=None, pats=[], rows_path=off["rows"]))
+    split = next((a["frame"] for a, b in zip(d_on, d_off) if a["reopen"] != b["reopen"]), None)
+    line = None
+    if split is not None:   # the trace line of that decision (the first D call at its frame)
+        line = next(n for n, (k, ins, _) in enumerate(tr_on) if k == "D" and int(ins[0]) == split)
+    until_ms = None if split is None else split / FPS * 1000.0
+    r = {"reopen_split_frame": split,
+         "rows_identical": rows(on["rows"], until_ms) == rows(off["rows"], until_ms),
+         "tracker_rows_identical": rows(on["rows"], prefix=True) == rows(off["rows"], prefix=True),
+         "trace_inputs_identical": heads(on["sig"]) == heads(off["sig"]),
+         "trace_identical": trace(on["sig"], False, line) == trace(off["sig"], False, line)}
     for k in ("pat", "frames", "acf"):
         r[f"{k}_identical"] = Path(on[k]).read_bytes() == Path(off[k]).read_bytes()
     a, b = trace(on["sig"], True), trace(off["sig"], True)
@@ -826,8 +860,8 @@ def gate_l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
 
 
 def gate_l4_failures(r: dict) -> list[str]:
-    return [k for k in ("rows_identical", "trace_identical", "pat_identical", "frames_identical", "acf_identical")
-            if not r[k]]
+    return [k for k in ("rows_identical", "tracker_rows_identical", "trace_inputs_identical", "trace_identical",
+                        "pat_identical", "frames_identical", "acf_identical") if not r[k]]
 
 
 # --- everything ------------------------------------------------------------------------------------------

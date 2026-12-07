@@ -46,6 +46,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
 import cycle_choice_ref as R  # noqa: E402
+import verdict as V  # noqa: E402
 import cycle_choice_xref as CX  # noqa: E402
 import harness_lag as HL  # noqa: E402
 import pattern_sequence_ref as PR  # noqa: E402
@@ -136,6 +137,29 @@ def t3_table(wraps: list[Wrap], hits: np.ndarray, starts: list[float], lag: floa
         return {}
     common = np.all([np.isfinite(np.asarray(v, float)) for v in per.values()], axis=0)
     return {k: [float(x) if c else float("nan") for x, c in zip(v, common)] for k, v in per.items()}
+
+
+def with_baseline(t3: dict, run: X.Run, hits: np.ndarray, starts: list[float], lag: float, grid: dict,
+                  end: float) -> tuple[dict, dict]:
+    """The T3 table and the trivial baselines (confidence_study.baseline_t3: every beat of the chip's own cycles,
+    label-free; every human-grid beat, context) on the windows both cover (verdict.shared). Returns (table, the
+    baselines' means)."""
+    sh = V.shared({"t": t3, "b": C.baseline_t3(C.trace_cycles(run.trace), hits, starts, lag, grid, end)})
+    return sh["t"], {k: mean(v) for k, v in sh["b"].items()}
+
+
+def baseline_lines(rows: list[dict], predictors=("chosen", "1x")) -> list[str]:
+    """The baselines' means and each predictor against the beat baseline (h = 1), with verdict.summarize."""
+    def m(k):
+        v = [r["T3_baseline"][k] for r in rows if r.get("T3_baseline", {}).get(k) is not None]
+        return f3(round(float(np.mean(v)), 3)) if v else "-"
+    L = ["", f"BASELINE (h = 1): an accent on every beat of the chip's cycles (label-free) {m('beat_h1')}; every "
+         f"human-grid beat (context) {m('grid_h1')}"]
+    for p in predictors:
+        d = {r["track"]: round(r["T3"][f"{p}_h1"] - r["T3_baseline"]["beat_h1"], 3) for r in rows
+             if r["T3"].get(f"{p}_h1") is not None and r.get("T3_baseline", {}).get("beat_h1") is not None}
+        L.append(f"BASELINE ({p} - beat): {V.line(V.summarize(d, V.kick_noise(p)))}")
+    return L
 
 
 # --- the what-if: the pattern-sequence table over a candidate's bars ------------------------------------------------
@@ -247,10 +271,12 @@ class WhatIf:
 # --- one track ------------------------------------------------------------------------------------------------------
 
 
-def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float) -> tuple[list[Wrap], dict]:
+def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float,
+               gate: bool = True) -> tuple[list[Wrap], dict]:
     """The chip's predictions after every cycle call (from its dumps), with the what-if tables from the reference
-    replay of its kick events."""
-    rp, wi = CX.Replay(decisions=run.decisions), WhatIf()   # the chip's S3 learns through the kick gate (plan 4.25)
+    replay of its kick events. gate: the run had the kick gate on (the default; False for a --no-kick-gate=1 run,
+    whose replay must not gate either)."""
+    rp, wi = CX.Replay(decisions=run.decisions if gate else None), WhatIf()   # the chip's S3 gate (plan 4.25)
     kicks: list[int] = []
     pk, prev, ci, out = 0, None, 0, []
     stats = {"replay_mismatch": 0}
@@ -330,6 +356,7 @@ def mean(v) -> float | None:
     return round(float(np.nanmean(a)), 3) if np.isfinite(a).any() else None
 
 
+@C.names_track()
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
@@ -354,7 +381,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     beat_f = g["beat_s"] * FPS
     starts = window_starts(end - lag)
     wraps, st = chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f)
-    t3 = t3_table(wraps, kicks, starts, lag)
+    t3, base = with_baseline(t3_table(wraps, kicks, starts, lag), run, kicks, starts, lag, g, end - lag)
     snare_frames = [int(round((s + lag) * FPS)) for s in labels.snares]
     sw = snare_wraps(run, snare_frames, beat_f) if len(snares) >= 8 else []
     t3s = t3_table(sw, snares, starts, lag, ("1x", "bar", "chosen")) if sw else {}
@@ -365,6 +392,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], **chk.as_dict(),
         "wraps": len(wraps), "shares": shares(wraps), "replay_mismatch": st["replay_mismatch"],
         "T3": {f"{p}_h{h}": mean(t3.get((p, h), [])) for p in PREDICTORS for h in HORIZONS},
+        "T3_baseline": base,
         "T3s": {f"{p}_h{h}": mean(t3s.get((p, h), [])) for p in ("1x", "bar", "chosen") for h in HORIZONS},
         "T3s_shares": shares(sw),
         "windows": int(np.isfinite(np.asarray(t3.get(("1x", 1), []), float)).sum()),
@@ -372,6 +400,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     }
 
 
+@C.names_track("synthetic {}")
 def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
     """A synthetic scenario scored the same way against its truth (which cycle S3 holds, what is chosen)."""
     import synth as S
@@ -404,7 +433,8 @@ def bar_check(rows: list[dict], predictor: str = "chosen", h: int = 1) -> dict:
             diffs[r["track"]] = round(a - b, 3)
     down = {t: v for t, v in diffs.items() if v < -BAR_DROP}
     m = round(float(np.mean(list(diffs.values()))), 4) if diffs else None
-    return {"diffs": diffs, "mean_diff": m, "down_more_than_bar": down, "met": m is not None and m > 0 and not down}
+    return {"diffs": diffs, "mean_diff": m, "down_more_than_bar": down, "met": m is not None and m > 0 and not down,
+            "verdict": V.summarize(diffs, V.kick_noise(predictor))}
 
 
 def f3(v) -> str:
@@ -438,8 +468,8 @@ def report(rows: list[dict]) -> str:
         for h in HORIZONS:
             b = bar_check(rows, pr, h)
             L.append("")
-            L.append(f"BAR ({pr} vs 1x, h = {h}): mean diff {b['mean_diff']}; down by more than {BAR_DROP}: "
-                     f"{b['down_more_than_bar'] or 'none'}; met: {b['met']}")
+            L.append(f"BAR ({pr} vs 1x, h = {h}): {V.line(b['verdict'])}")
+    L += baseline_lines(rows)
     return "\n".join(L)
 
 

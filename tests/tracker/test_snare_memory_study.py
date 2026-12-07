@@ -31,6 +31,16 @@ def test_causal_events_need_their_decision():
     assert M.provider_of(ev)(32) == [10, 20, 30]
 
 
+def test_the_memory_waits_for_its_window_to_be_decided():
+    """Events decided 2 frames late: the provider at a report frame f holds every candidate up to f (decided by f + 2),
+    so an event in the window's last frames (the window ends before the report) is counted; events decided at their own
+    frame are read at f itself. Mutant: read at the report (no wait) loses the event one frame before it."""
+    ev = [(98, 100), (99, 101), (100, 102), (103, 105)]
+    assert M.latency(ev) == 2 and M.provider_of(ev)(100) == [98, 99, 100]
+    assert M.latency([(5, 5), (9, 9)]) == 0 and M.provider_of([(5, 5), (9, 9)])(8) == [5]
+    assert 99 not in M.causal_events(ev, 100)                      # the mutant: at the report, 99 isn't decided yet
+
+
 def test_look_ahead_mutant_is_caught():
     """Mutation: a provider that hands over every event, decided or not, gives a different answer at frame 21."""
     ev = [(10, 12), (20, 22)]
@@ -53,7 +63,7 @@ def test_in_pattern_known_answers():
 
 def test_chip_evidence_goes_through_the_causal_provider():
     src = Path(M.__file__).read_text()
-    assert "prov = provider_of(ev)" in src and "t3s(run, prov," in src and "choice_wraps(run, prov," in src
+    assert "prov = provider_of(ev)" in src and "t3s_windows(run, prov," in src and "choice_wraps(run, prov," in src
     import ast
     calls = [c for c in ast.walk(ast.parse(src)) if isinstance(c, ast.Call) and getattr(c.func, "id", None) == "constant"]
     assert calls and all(isinstance(c.args[0], ast.Name) and c.args[0].id == "human" for c in calls)   # human only
@@ -186,6 +196,9 @@ def test_kick_bar_known_answers():
 
 def test_reset_bar_reads_the_right_streams():
     rows = [{"track": "a", "T3s": {"high": {"chosen_h1": 0.2}}, "T3s_reset": {"high": {"chosen_h1": 0.1},
-                                                                             "nrf": {"chosen_h1": 0.25}}}]
+                                                                             "nrf": {"chosen_h1": 0.25},
+                                                                             "nrf_heldout": {"chosen_h1": 0.22}}}]
     assert M.reset_bar(rows, 1, "today")["mean_a"] == 0.2 and M.reset_bar(rows, 1, "reset")["mean_a"] == 0.1
-    assert M.reset_bar(rows, 1, "today")["mean_b"] == 0.25 and M.reset_bar(rows, 1, "today")["met"]
+    # the held-out events by default (2026-12-07); the in-sample ones on request
+    assert M.reset_bar(rows, 1, "today")["mean_b"] == 0.22 and M.reset_bar(rows, 1, "today")["met"]
+    assert M.reset_bar(rows, 1, "today", ev="nrf")["mean_b"] == 0.25

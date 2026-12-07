@@ -17,8 +17,12 @@ public:
 
     // Fine cost timing (the rhythm signals' and the snare score's cost windows, json info rsUs / snUs): a free-running
     // counter and its ticks per microsecond. Differences are taken in ticks (uint32 wrap-safe), then divided. Default:
-    // micros(). On the nRF52840 micros() is the FreeRTOS tick (~977 us steps), so ArduinoSystemTime counts the DWT's
-    // CPU cycles there.
+    // micros(). On the nRF52840 micros() is the FreeRTOS tick (~977 us steps) only while the DWT cycle counter is off
+    // (the core returns CYCCNT / 64 when it is on), so ArduinoSystemTime counts TIMER4 there instead
+    // (hal/nrf52840/CostClock.h) and must never turn the cycle counter on.
+    // beginCostClock(): once, in setup(), before anything times a cost; false if the clock didn't start (the caller
+    // says so loudly: costs would read 0).
+    virtual bool beginCostClock() { return true; }
     virtual uint32_t costTicks() const { return micros(); }
     virtual uint32_t costTicksPerUs() const { return 1; }
     // Exceptions taken while a cost span runs: a counter that moves when an interrupt or exception lands (on the

@@ -28,7 +28,10 @@ not independent samples; the per-track signs are the robust part.
 from __future__ import annotations
 
 import argparse
+import contextvars
+import functools
 import json
+import math
 import os
 import sys
 import tempfile
@@ -168,16 +171,49 @@ def peaks(pat: np.ndarray, min_peak: float = PEAK_MIN) -> np.ndarray:
 
 
 def pair_index(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[int, int]]:
-    """One-to-one matches within tol, closest first, as (ref index, est index). `est` must be sorted."""
-    cand = sorted((abs(r - est[j]), i, j) for i, r in enumerate(ref)
-                  for j in range(np.searchsorted(est, r - tol), np.searchsorted(est, r + tol, side="right")))
-    ur, ue, out = set(), set(), []
+    """A maximum one-to-one matching within tol, as (ref index, est index). `est` must be sorted. Closest pairs are
+    taken first, then augmenting paths (Kuhn's, as cycle_choice_ref.max_matching) add every pair the greedy pass
+    missed: closest-first alone can take a pair that leaves two others unmatched (2026-12-07, the measurement review),
+    so it under-counted matches on dense or conflicting hits."""
+    nbr = [list(range(np.searchsorted(est, r - tol), np.searchsorted(est, r + tol, side="right"))) for r in ref]
+    for i, js in enumerate(nbr):
+        js.sort(key=lambda j, r=ref[i]: abs(r - est[j]))
+    cand = sorted((abs(ref[i] - est[j]), i, j) for i, js in enumerate(nbr) for j in js)
+    of_ref: dict[int, int] = {}
+    of_est: dict[int, int] = {}
     for _, i, j in cand:
-        if i not in ur and j not in ue:
-            ur.add(i)
-            ue.add(j)
-            out.append((i, j))
-    return out
+        if i not in of_ref and j not in of_est:
+            of_ref[i], of_est[j] = j, i
+    for i0 in range(len(ref)):
+        if i0 in of_ref or not nbr[i0]:
+            continue
+        # an augmenting path from i0 (iterative depth-first search; each est visited once per search)
+        seen: set[int] = set()
+        parent: dict[int, tuple[int, int | None]] = {}   # est -> (ref that reached it, the est that ref held)
+        stack = [(i0, iter(nbr[i0]))]
+        end = None
+        while stack and end is None:
+            i, it = stack[-1]
+            for j in it:
+                if j in seen:
+                    continue
+                seen.add(j)
+                parent[j] = (i, of_ref.get(i))
+                if j not in of_est:
+                    end = j
+                else:
+                    stack.append((of_est[j], iter(nbr[of_est[j]])))
+                break
+            else:
+                stack.pop()
+        if end is None:
+            continue
+        j = end
+        while j is not None:   # flip the path: each ref on it takes the est that reached it
+            i, prev = parent[j]
+            of_ref[i], of_est[j] = j, i
+            j = prev if i != i0 else None
+    return sorted(of_ref.items())
 
 
 def pairs(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[float, float]]:
@@ -226,12 +262,18 @@ def spearman(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def low_quartile_ratio(score: np.ndarray, ok: np.ndarray) -> float:
+    """The failure rate of the bottom quartile over the rest's (Holzapfel's asymmetry). The bottom quartile is by tie-
+    averaged rank (avg_ranks <= n / 4): a tie group belongs to it only when its mean rank does. Until 2026-12-07 it was
+    every window at or under the 25th percentile, so a tied signal (a 0/1 flag, mostly 0) put most windows "low" and
+    left the rest too few to fail, and the ratio came out inf. nan when either side is empty."""
     s, y = np.asarray(score, float), np.asarray(ok, bool)
     good = ~np.isnan(s)
     s, y = s[good], y[good]
     if len(s) < 8:
         return float("nan")
-    lo = s <= np.percentile(s, 25)
+    lo = avg_ranks(s) <= len(s) / 4
+    if not lo.any() or lo.all():
+        return float("nan")
     f_lo, f_hi = 1 - y[lo].mean(), 1 - y[~lo].mean()
     return float(f_lo / f_hi) if f_hi > 0 else float("inf") if f_lo > 0 else float("nan")
 
@@ -261,10 +303,15 @@ def t3_windows(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, st
     # the cycle that didn't predict it.
     # Each pair is counted in the window of its human hit, each unmatched hit or prediction in its own: a pair
     # that straddles a window edge then counts as one hit, not as a miss in one window and a false one in the next.
-    mp = pairs(act_all, pred - offset, tol)
-    pair_t = np.array([a for a, _ in mp])
-    un_pred = np.setdiff1d(pred - offset, np.array([p for _, p in mp]))
-    un_act = np.setdiff1d(act_all, pair_t)
+    # Unmatched predictions and hits by index, not by value: two predictions at the same time (two cycles that both
+    # predict a kick there) are two predictions, and one unmatched is a false one (np.setdiff1d by value dropped it).
+    est = pred - offset
+    mi = pair_index(act_all, est, tol)
+    pair_t = act_all[[i for i, _ in mi]] if mi else np.zeros(0)
+    used_e, used_a = np.zeros(len(est), bool), np.zeros(len(act_all), bool)
+    for i, j in mi:
+        used_a[i], used_e[j] = True, True
+    un_pred, un_act = est[~used_e], act_all[~used_a]
     out = []
     for w0 in starts:
         w1 = w0 + WIN_S
@@ -298,12 +345,34 @@ def t3_offset_search(pred: np.ndarray, span: tuple[float, float], hits: np.ndarr
     return off0 + (float(np.median(res)) if res else 0.0)
 
 
+# The track a study is scoring (set at the top of its study_track / synthetic_row): offset_check names it in every
+# message, so a flag from the pattern-sequence or cycle-choice tables says which track it came from (2026-12-07).
+TRACK: contextvars.ContextVar[str] = contextvars.ContextVar("TRACK", default="")
+
+
+def names_track(fmt: str = "{}"):
+    """Decorator for a study's study_track / synthetic_row: the track (its first argument, through `fmt`) is TRACK for
+    the call and reset after it, so nothing leaks into the next call or the next test."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(name, *a, **k):
+            tok = TRACK.set(fmt.format(name))
+            try:
+                return fn(name, *a, **k)
+            finally:
+                TRACK.reset(tok)
+        return wrapper
+    return deco
+
+
 def offset_check(pred: np.ndarray, span: tuple[float, float], hits: np.ndarray, what: str,
                  tol: float = DRUM_TOL_SEC) -> HL.LagCheck:
     """T3's offset cross-check: T3 is scored at T3_OFFSET_S (the known lag, no search), and the +-100 ms search
     (t3_offset_search) is set beside it as harness_lag does for the detection lag: a disagreement beyond
     harness_lag.DISAGREE_S (20 ms), or no search answer, is printed and flagged (`disagrees`). It never sets T3's
     offset. `lag_s` of the returned check is T3_OFFSET_S; D3 reads the search's offset from `search_s`."""
+    track = TRACK.get()
+    what = f"{track} {what}" if track and not what.startswith(track) else what
     return HL.cross_check(t3_offset_search(pred, span, hits, tol), T3_OFFSET_S, what, kind="T3 offset")
 
 
@@ -349,6 +418,58 @@ def t3_horizons(cycles: list[tuple[float, float, np.ndarray]], hits: np.ndarray,
     return {h: [float(x) if c else float("nan") for x, c in zip(v, common)] for h, v in per.items()}
 
 
+# --- the trivial baselines (plan section 6, 2026-12-07): what a feature must beat before it predicts anything --------
+
+
+def trace_cycles(trace) -> list[tuple[float, float]]:
+    """(start s, period s) of every cycle call in a harness signals trace (rhythm_xref.Run.trace: ("C", [frame, back,
+    period], ...)), on the harness clock: the chip's own cycles, as every memory study drives them."""
+    return [(report_start(float(ins[0]), float(ins[1])), float(ins[2]) / FPS_SPECTRAL)
+            for kind, ins, _ in trace if kind == "C"]
+
+
+def beat_baseline(cycles) -> list[tuple[float, float, np.ndarray]]:
+    """The label-free trivial predictor: an accent on every beat of the tracker's own cycles, i.e. each cycle predicts
+    one kick, at its start (bin 0 of one bin). cycles: (start, period) pairs, or TrackerCycle. It reads no pattern and
+    no label: a memory that doesn't beat it isn't predicting the pattern, only the tracker's beat."""
+    out = []
+    for c in cycles:
+        s, p = (c.start, c.period_s) if isinstance(c, TrackerCycle) else (float(c[0]), float(c[1]))
+        out.append((s, p, place(s, p, [0], 1)))
+    return out
+
+
+def beat_baseline_t3(cycles, hits: np.ndarray, starts: list[float], lag: float, horizons=HORIZONS) -> dict:
+    """The beat baseline's T3 per window at each horizon (cycles on the harness clock, hits and starts on the label
+    clock; at the known lag, T3's own placement and horizons). {h: [T3 per window]}."""
+    placed = [(s - lag, p, t - lag) for s, p, t in beat_baseline(cycles)]
+    return t3_horizons(placed, hits, starts, horizons) if placed else {h: [float("nan")] * len(starts)
+                                                                        for h in horizons}
+
+
+def grid_beats(beat_s: float, origin_s: float, t0: float, t1: float) -> np.ndarray:
+    """The human grid's beats (blinky_scoring.adtof_refine.track_grid: beat_s, origin_s) in [t0, t1), label clock."""
+    k0, k1 = math.ceil((t0 - origin_s) / beat_s), math.ceil((t1 - origin_s) / beat_s)
+    return origin_s + np.arange(k0, k1) * beat_s
+
+
+def grid_baseline_t3(beat_s: float, origin_s: float, hits: np.ndarray, starts: list[float], end: float) -> list[float]:
+    """Context, not a predictor (it reads the labels): a kick on every beat of the human grid, scored as T3 over
+    [warm-up, end) on the label clock. Four-on-the-floor tracks score about 1 on it."""
+    pred = grid_beats(beat_s, origin_s, WARMUP_S, end)
+    return t3_windows(pred, (WARMUP_S, end), hits, starts)[0]
+
+
+def baseline_t3(cycles, hits: np.ndarray, starts: list[float], lag: float, grid: dict | None = None,
+                end: float | None = None) -> dict:
+    """Both baselines per window, as a T3 table: beat_h1/h2/h4 (the tracker's own cycles, label-free) and grid_h1
+    (the human grid, context; only with `grid`, track_grid's dict, and `end`, label clock)."""
+    out = {f"beat_h{h}": v for h, v in beat_baseline_t3(cycles, hits, starts, lag).items()}
+    if grid is not None and end is not None:
+        out["grid_h1"] = grid_baseline_t3(grid["beat_s"], grid["origin_s"], hits, starts, end)
+    return out
+
+
 def brier(p_cycles: list[np.ndarray], cycles: list[tuple[float, float]], hits: np.ndarray) -> dict:
     """The probabilistic slot score (plan section 6): for a predictor that gives a hit probability per bin of each
     cycle (S3's alpha/(alpha + beta), the multi-bar memory), the mean over every bin of every cycle of (p - y)^2, y = 1
@@ -370,12 +491,14 @@ def brier(p_cycles: list[np.ndarray], cycles: list[tuple[float, float]], hits: n
 
 def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarray, snares: np.ndarray,
                   det: np.ndarray, lag: float, beat_s: float, end: float,
-                  what: str = "T3") -> tuple[list[dict], HL.LagCheck, int]:
+                  what: str = "T3", origin_s: float | None = None) -> tuple[list[dict], HL.LagCheck, int]:
     """Per-window T1-T4 and signal means. cycles: the tracker's (tracker_cycles), each predicting with the pattern it
     held at its start. Clocks: rows and cycles are the harness clock (s via t_ms; the cycles' frames / 62.5),
     kicks/snares/det the label clock; harness = label + lag. T3 is scored at the known lag (T3_OFFSET_S), with the
     offset search as a cross-check (offset_check, named `what` in its message). Returns (windows, the T3 offset
-    check, cycles)."""
+    check, cycles). Beside T3, the trivial baselines (plan section 6, 2026-12-07): T3_beat, an accent on every beat of
+    the same cycles (label-free), and T3_grid, a kick on every beat of the human grid (context; origin_s: track_grid's,
+    nan without it)."""
     t = rows["t_ms"] / 1000.0
     beat_frames = beat_s * FPS_SPECTRAL
     hits, hcls = drum_hits(kicks, snares)
@@ -425,6 +548,9 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
     # common windows (T3_h1 is T3 on those windows); all at T3's offset.
     t3_30 = t3_tight(pred_h - lag, span, kicks, starts)
     hz = t3_horizons([(c[0] - lag, c[1], c[2] - lag) for c in placed], kicks, starts)
+    t3_beat = beat_baseline_t3(cycles, kicks, starts, lag, (1,))[1]
+    t3_grid = (grid_baseline_t3(beat_s, origin_s, kicks, starts, end - lag) if origin_s is not None
+               else [float("nan")] * len(starts))
 
     # T4 likewise: detections matched to the human hits once over the track; each pair is counted in its hit's
     # window, each unmatched detection or hit in its own (per-window matching made a pair straddling an edge a miss
@@ -454,6 +580,7 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
             rec["T2"] = float("nan")
         rec["T3"] = t3w
         rec["T3_30"] = t3_30[i]
+        rec["T3_beat"], rec["T3_grid"] = t3_beat[i], t3_grid[i]
         for h in HORIZONS:
             rec[f"T3_h{h}"] = hz[h][i]
         dw = (det_t >= w0) & (det_t < w1)
@@ -483,12 +610,12 @@ def detection_lag(det_h: np.ndarray, labels, end: float, known_s: float, what: s
 
 
 def score_track(rows: np.ndarray, cycles: list[TrackerCycle], det_h: np.ndarray, labels, beat_s: float, end: float,
-                lag: float, what: str = "T3") -> tuple[list[dict], HL.LagCheck, int]:
+                lag: float, what: str = "T3", origin_s: float | None = None) -> tuple[list[dict], HL.LagCheck, int]:
     """One track on one clock: the detections (det_h - lag), the rows and the cycles (score_windows) all moved onto
     the label clock by the known lag. Returns (windows, the T3 offset check, cycles)."""
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
-    return score_windows(rows, cycles, kicks, snares, det_h - lag, lag, beat_s, end, what)
+    return score_windows(rows, cycles, kicks, snares, det_h - lag, lag, beat_s, end, what, origin_s)
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
@@ -505,7 +632,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     det, _ = edges(rows)
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     chk = detection_lag(det, labels, end, HL.ONSET_S, f"{stem} onsets")
-    wins, t3chk, ncycles = score_track(rows, cycles, det, labels, g["beat_s"], end, chk.lag_s, f"{stem} T3")
+    wins, t3chk, ncycles = score_track(rows, cycles, det, labels, g["beat_s"], end, chk.lag_s, f"{stem} T3",
+                                       g["origin_s"])
 
     def mean(k):
         v = np.array([w[k] for w in wins], float)
@@ -513,8 +641,29 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
 
     return {"track": stem, "bpm": g["bpm"], "grid_fit_12ms": g["fit_within_12ms"], **chk.as_dict(),
             **t3_offset_dict(t3chk), "cycles": ncycles, "windows": wins,
-            "T1": mean("T1"), "T2": mean("T2"), "T3": mean("T3"),
+            "T1": mean("T1"), "T2": mean("T2"), "T3": mean("T3"), "T3_beat": mean("T3_beat"), "T3_grid": mean("T3_grid"),
             "T4_precision": mean("T4_precision"), "T4_kick_recall": mean("T4_kick_recall")}
+
+
+def baseline_deltas(tracks: list[dict], key: str = "T3", base: str = "T3_beat") -> dict:
+    """Per track, mean(key) - mean(base) over the windows where both are scored."""
+    out = {}
+    for tr in tracks:
+        v = np.array([[w.get(key, np.nan), w.get(base, np.nan)] for w in tr["windows"]], float).reshape(-1, 2)
+        ok = np.isfinite(v).all(axis=1)
+        if ok.any():
+            out[tr["track"]] = round(float(v[ok, 0].mean() - v[ok, 1].mean()), 3)
+    return out
+
+
+def baseline_line(tracks: list[dict]) -> str:
+    """The trivial baselines beside T3 (plan section 6, 2026-12-07)."""
+    import verdict as V
+    m = lambda k: f3(round(float(np.mean([t[k] for t in tracks if t.get(k) is not None])), 3)  # noqa: E731
+                     if any(t.get(k) is not None for t in tracks) else None)
+    return (f"BASELINE: mean T3 {m('T3')}; an accent on every beat of the tracker's own cycles (label-free) "
+            f"{m('T3_beat')}; a kick on every human-grid beat (context) {m('T3_grid')}. T3 - beat baseline: "
+            + V.line(V.summarize(baseline_deltas(tracks), V.kick_noise("1x"))))
 
 
 def t3_offset_dict(chk: HL.LagCheck) -> dict:
@@ -539,12 +688,26 @@ def track_bar(n: int) -> int:
     return -(-9 * n // 11)
 
 
+POOL_MIN_FIT = 0.95   # plan section 6: a track whose human grid fits below this (track_grid's share of hits within
+#                       12 ms of its 16th grid) is reported per track but kept out of the pooled numbers: T1 reads that
+#                       grid's beat, so a poor fit makes T1 wrong in pooled windows (pattern_loss_study's rule too)
+
+
+def pooled_tracks(tracks: list[dict], min_fit: float = POOL_MIN_FIT) -> list[dict]:
+    """The tracks pooled numbers use: a track without a recorded fit is kept (studies that don't record it)."""
+    return [tr for tr in tracks if tr.get("grid_fit_12ms") is None or tr["grid_fit_12ms"] >= min_fit]
+
+
 def evaluate(tracks: list[dict], signals: list[str] | None = None) -> list[dict]:
-    allw = [w for tr in tracks for w in tr["windows"]]
+    """Each signal against T1 and T3. The pooled numbers (AUROC, the low-quartile ratio, Spearman) leave out tracks
+    whose grid fits poorly (pooled_tracks, plan section 6); the within-track counts read every track."""
+    allw = [w for tr in pooled_tracks(tracks) for w in tr["windows"]]
     col = lambda k, ws=allw: np.array([w[k] for w in ws], float)  # noqa: E731
     out = []
     for s in (signals or SIGNALS):
-        r = {"signal": s}
+        r = {"signal": s, "left_out_of_pool": [tr.get("track") for tr in tracks
+                                                 if tr.get("grid_fit_12ms") is not None
+                                                 and tr["grid_fit_12ms"] < POOL_MIN_FIT]}
         for tgt, thr in (("T1", 0.5), ("T3", 0.5)):
             v = col(tgt)
             keep = ~np.isnan(v)
@@ -602,6 +765,7 @@ def main() -> int:
         lines.append(f"| {r['track']} | {r['grid_fit_12ms']:.2f} | {f3(r['T1'])} | {f3(r['T2'])} | {f3(r['T3'])} | "
                      f"{f3(r['T4_precision'])} | {f3(r['T4_kick_recall'])} | {r['t3_offset_search_ms']}"
                      f"{' (disagrees)' if r['t3_offset_disagrees'] else ''} |")
+    lines += ["", baseline_line(tracks)]
     lines += ["", "### Each signal against correctness", "",
               "AUROC: probability a right window has a higher value than a wrong one (0.5 = no information). "
               "Tracks +/-: tracks where the AUROC is above / below 0.5. Low-q ratio: failure rate in the "

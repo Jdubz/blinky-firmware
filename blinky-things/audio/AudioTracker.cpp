@@ -244,23 +244,21 @@ const AudioControl& AudioTracker::update(float dt) {
         framesThisUpdate_++;
         frameCost_.add(time_.micros() - tFrame, time_.millis());
         if (rhythmSignalsEnabled) {
-            // Ticks of the fine cost clock (ISystemTime::costTicks: CPU cycles on the nRF52840), as us.
+            // Ticks of the fine cost clock (ISystemTime::costTicks: TIMER4 at 16 MHz on the nRF52840), as us.
             const uint32_t tpu = time_.costTicksPerUs();
             const uint32_t now = time_.millis();
             rsCost_.add(rsFrameUs_ / tpu, now);
-            // Preemption (ISystemTime::costExceptions): a frame whose timed spans an interrupt landed in counts in the
-            // wall-time windows above; the clean windows take only the frames none landed in, the code's own time.
             snCost_.add(snFrameUs_ / tpu, now);
-            rsIntPct_.add(rsInterrupted_ ? 100u : 0u, now);
-            if (!rsInterrupted_) rsCleanCost_.add(rsFrameUs_ / tpu, now);
+            // Preemption (ISystemTime::costExceptions): the wall windows count every frame; the own-time window took
+            // each span's stages as they ran (rsSpan) and closes with rsCost_ (same frames, same time).
+            rsOwn_.frame(!rsFrameDirty_, rsFrameUs_ / tpu, tpu, now);
             for (int k = 0; k < RS_STAGES; k++) {
                 rsStageCost_[k].add(rsStageTicks_[k] / tpu, now);
-                if (!rsInterrupted_) rsStageCleanCost_[k].add(rsStageTicks_[k] / tpu, now);
                 rsStageTicks_[k] = 0;
             }
         }
         rsFrameUs_ = 0;
-        rsInterrupted_ = false;
+        rsFrameDirty_ = false;
         snFrameUs_ = 0;
     }
 
@@ -355,12 +353,12 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         rhythmSignals_.onFrame(signalFrame_, bassFlux, spectral_.getHighFlux(), spectral_.getSuperFlux(), rawBands);
         const uint32_t tEnd = time_.costTicks();
         const uint32_t ke = RsProfile::acc()[RsProfile::KICK_EVIDENCE] - ke0;
-        rsStageTicks_[RS_STAGE_KE_BANDS] += tBands - tRs;
-        rsStageTicks_[RS_STAGE_KICK_EVIDENCE] += ke;
-        rsStageTicks_[RS_STAGE_PICKERS] += (tEnd - tBands) - ke;
-        rsFrameUs_ += tEnd - tRs;
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
-        if (time_.costExceptions() != xRs) rsInterrupted_ = true;
+        const bool cleanF = time_.costExceptions() == xRs;
+        rsSpan(RS_STAGE_KE_BANDS, tBands - tRs, cleanF);
+        if (ke) rsSpan(RS_STAGE_KICK_EVIDENCE, ke, cleanF);
+        rsSpan(RS_STAGE_PICKERS, (tEnd - tBands) - ke, cleanF);
+        rsFrameUs_ += tEnd - tRs;
         // The snare score (stage D, reported only): the un-biased shadow picker's candidates and this frame's spectrum,
         // the inputs the host harness's frame dump records under the same names.
         const SnareFrame sf{unbiasedPulse_, spectral_.getMagnitudes(), onsetActivation_, spectral_.getSuperFlux(),
@@ -372,10 +370,9 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         const uint32_t tSn = time_.costTicks();
         rhythmSignals_.onSnareFrame(signalFrame_, sf);
         snFrameUs_ = time_.costTicks() - tSn;
-        rsStageTicks_[RS_STAGE_SNARE] += snFrameUs_;
-        rsFrameUs_ += snFrameUs_;
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
-        if (time_.costExceptions() != xSn) rsInterrupted_ = true;
+        rsSpan(RS_STAGE_SNARE, snFrameUs_, time_.costExceptions() == xSn);
+        rsFrameUs_ += snFrameUs_;
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
             float in[4 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(),
@@ -1298,11 +1295,11 @@ void AudioTracker::signalsCycle(float period) {
     const uint32_t dCy = time_.costTicks() - tRs;
     const uint32_t tab = RsProfile::acc()[RsProfile::TABLE] - tab0, cho = RsProfile::acc()[RsProfile::CHOICE] - cho0;
     rsFrameUs_ += dCy;
-    rsStageTicks_[RS_STAGE_TABLE] += tab;
-    rsStageTicks_[RS_STAGE_CHOICE] += cho;
-    rsStageTicks_[RS_STAGE_S3] += dCy - tab - cho;   // S3, peakiness, trust, S1's switch (the rest of the cycle)
     // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
-    if (time_.costExceptions() != xRs) rsInterrupted_ = true;
+    const bool cleanC = time_.costExceptions() == xRs;
+    if (tab) rsSpan(RS_STAGE_TABLE, tab, cleanC);
+    if (cho) rsSpan(RS_STAGE_CHOICE, cho, cleanC);
+    rsSpan(RS_STAGE_S3, dCy - tab - cho, cleanC);   // S3, peakiness, trust, S1's switch (the rest of the cycle)
     // A cycle longer than S3's 88 bins (2.8 s) isn't measured: by design (slow bar-length locks, and the periods the
     // ACF decides in silence), not a fault, so not a [FALLBACK] (the hardware test fails on those). It is visible:
     // rp is null for it and the stream's "s3x" counts them.
@@ -1323,10 +1320,10 @@ void AudioTracker::signalsDecision(float periodF) {
     const uint32_t dDe = time_.costTicks() - tRs;
     const uint32_t vo = RsProfile::acc()[RsProfile::VOTES] - vo0;
     // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
-    if (time_.costExceptions() != xRs) rsInterrupted_ = true;
+    const bool cleanD = time_.costExceptions() == xRs;
     rsFrameUs_ += dDe;
-    rsStageTicks_[RS_STAGE_DECISION] += dDe - vo;   // S1 and S2's agreement
-    rsStageTicks_[RS_STAGE_VOTES] += vo;            // S2's event votes (the inter-event-interval modes)
+    rsSpan(RS_STAGE_DECISION, dDe - vo, cleanD);    // S1 and S2's agreement
+    if (vo) rsSpan(RS_STAGE_VOTES, vo, cleanD);     // S2's event votes (the inter-event-interval modes)
 #ifdef BLINKY_HOST_HARNESS
     if (signalsTraceHook_) {
         const float in[8] = {static_cast<float>(signalFrame_), periodF,
@@ -1335,6 +1332,12 @@ void AudioTracker::signalsDecision(float periodF) {
         signalsTraceHook_(signalsTraceCtx_, 'D', in, 8, rhythmSignals_);
     }
 #endif
+}
+
+void AudioTracker::rsSpan(int stage, uint32_t ticks, bool clean) {
+    rsStageTicks_[stage] += ticks;
+    rsOwn_.span(stage, ticks, clean);
+    if (!clean) rsFrameDirty_ = true;
 }
 
 float AudioTracker::sampleLinear(const float* x, float idx) {

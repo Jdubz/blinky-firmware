@@ -154,7 +154,7 @@ inline void tick(uint32_t now) {
 }
 
 /// Loop task: time one leds->show() took, in micros(). On the nRF52840 core micros() is the
-/// FreeRTOS tick (1024 Hz, ~977 us steps) unless the DWT is enabled, so the mean is a dithered
+/// FreeRTOS tick (1024 Hz, ~977 us steps) (the DWT cycle counter stays off), so the mean is a dithered
 /// estimate and the max is quantized to ~1 ms, like the acf timers.
 inline void noteShowUs(uint32_t us) {
     State& s = state();

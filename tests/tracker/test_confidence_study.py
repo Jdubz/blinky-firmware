@@ -563,7 +563,8 @@ EVAL_MUTANTS = {
     "ties_not_judgeable": [("judge + 1", "judge + (a != 0.5)")],
     "ratio_exclusive": [('r["T3_lowq_fail_ratio"] >= 2', 'r["T3_lowq_fail_ratio"] > 2')],
     "auroc_exclusive": [('r["T3_auroc"] >= 0.7', 'r["T3_auroc"] > 0.7')],
-    "pooled_from_the_first_track": [('allw = [w for tr in tracks for w in tr["windows"]]', 'allw = tracks[0]["windows"]')],
+    "pooled_from_the_first_track": [('allw = [w for tr in pooled_tracks(tracks) for w in tr["windows"]]',
+                                     'allw = tracks[0]["windows"]')],
 }
 
 

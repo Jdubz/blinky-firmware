@@ -369,6 +369,22 @@ void setup() {
   // iteration (see line ~761) for a charging-state that can never
   // change. The downstream call sites all null-check `battery` already,
   // so leaving it null is the cleanest "fully disabled" state.
+  // The fine cost clock (rsUs, rsStageUs, snUs, rsIntPct; ISystemTime::costTicks), before the tracker
+  // times anything. On the nRF52840 it is TIMER4, never the DWT cycle counter: the core's micros()
+  // turns into CYCCNT / 64 while that runs (hal/nrf52840/CostClock.h).
+  if (!DefaultHal::time().beginCostClock()) {
+    BLINKY_SERIAL.println(F("[FALLBACK] cost clock: TIMER4 didn't count; rsUs, rsStageUs and snUs read 0"));
+  }
+#ifdef BLINKY_PLATFORM_NRF52840
+  if (nrf52840::CostClock::cycleCounterWasOn()) {
+    // Left on through the reset by an earlier firmware (b271-b275) or a debugger: micros() was
+    // CYCCNT / 64 until now. Off from here (hal/nrf52840/CostClock.h).
+    BLINKY_SERIAL.println(F("[INFO] cost clock: the DWT cycle counter was on (it survives resets); turned off, micros() is the tick"));
+  }
+  if (!DefaultHal::time().costExceptionsKnown()) {
+    BLINKY_SERIAL.println(F("[FALLBACK] cost clock: DWT EXCCNT didn't move in 5 ms; rsIntPct is null, clean = wall"));
+  }
+#endif
   audioController = new(std::nothrow) AudioTracker(DefaultHal::pdm(), DefaultHal::time());
   if (!audioController) {
     haltWithError(F("ERROR: AudioController allocation failed"));
