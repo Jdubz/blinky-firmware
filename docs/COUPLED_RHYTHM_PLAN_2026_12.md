@@ -1993,8 +1993,11 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 - **The measurement since #320:**
   - `rsUs` counts a 16 MHz hardware timer (TIMER4, `hal/nrf52840/CostClock.h`). #320 first counted DWT CPU cycles, but the core's `micros()` returns `CYCCNT / 64` whenever the cycle counter runs, so that moved every `micros()` in the firmware onto a count that wraps every 67.1 s (render peaks read 2³² − 2²⁶ µs on the box). The cycle counter stays off, and the cost clock turns it off at boot if it finds it on: the DWT keeps its state through every reset but a power-on one, so a chip that ran b271–b275, or had a debugger attached, carries it into later firmware.
   - An interrupt that lands inside a timed span (PDM DMA, the LED frame tick, USB CDC, the SoftDevice) still counts as wall time there. Those are other code's time, and they would preempt any code that happened to be running.
-  - So `json info` adds `rsCleanUs`: the mean over frames no interrupt landed in (DWT EXCCNT), which is the code's own time. It also adds the share of frames preempted (`rsIntPct`), and each stage's wall and own time (`rsStageUs`, `rsStageCleanUs`). The box records them beside the worst window (blinky_time#583, #584).
-- **R6's "well under 0.2 ms per frame" is judged on own time**, with the wall time and the preempted share reported beside it. The box rule is unchanged and warns on wall time.
+  - So `json info` adds `rsCleanUs`, the code's own time, from the spans no interrupt landed in (DWT EXCCNT). It also adds the share of frames preempted (`rsIntPct`) and not (`rsCleanPct`), and each stage's wall and own time (`rsStageUs`, `rsStageCleanUs`). The box records them beside the worst window (blinky_time#583, #584).
+  - **How own time is estimated** (`audio/RsOwnTime.h`): each stage's mean per call over its clean spans, times its calls per frame over every frame of the window, summed over the stages. A stage that ran but was never in a clean span is unknown (null), and so is the total. The window is `rsUs`'s.
+  - Until the fix of the #320 review, `rsCleanUs` was the mean over the clean frames. That is biased low: a long span is preempted more often, so the frames carrying the heavy stages were dropped more. On the box the decision stage's own time came out at 33% of its wall time, against 41–51% for the other stages. The own figures in the table below are that older estimate.
+  - The profiling state itself (the cost windows and counters, about 0.5 KB) is reported apart from `rsBytes`, as `rsProfBytes`. Whether it counts against R6's 4 KB is the owner's call.
+- **R6's "well under 0.2 ms per frame" is judged on own time**, with the wall time and the preempted share reported beside it. The box's `rhythm_signals_cost` rule does the same (blinky_time #586): it warns on own time where the chip counts preemption and enough of the window's frames were clean (at least half, from the fix of the #320 review), and on wall time otherwise.
 - **The worst window under music on the nRF52840** (µs per frame; the ESP32-S3 has no exception counter, so it reports wall time only):
 
 | build | wall | own | preempted | the largest stages (wall / own) |
@@ -2014,7 +2017,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
   - **nRF52840:** `rsUs` 197 µs wall, `rsCleanUs` **118 µs own** (max 417), 21% preempted. The S3 stage, which now holds the gate, is 5 / 0 µs.
   - **ESP32-S3:** 136 µs wall (= own; no exception counter).
   - **Both:** `frames_late` 0; every rhythm-signals field present and in range.
-  - The box's `rhythm_signals_cost` rule (wall, worst window): 197 µs against 200, pass.
+  - The box's `rhythm_signals_cost` rule then judged the worst window's wall time: 197 µs against 200, pass. Since blinky_time #586 it judges own time where it is counted (118 µs here).
 
 **The nRF52840 budget:**
 - All ten candidates come to about 1.5–2 KB by the research's estimate. The rows above sum to about 1.0–1.8 KB, depending on the hat history and the two-bar form. On top of `RhythmSignals`' 1480 B that is about 2.5–3.5 KB of rhythm state: **within R6's 4 KB** (raised from 1 KB of new RAM by the owner, 2026-12-04), with about 0.5–1.5 KB to spare. 4 KB is about 56 LEDs of the ~420 ceiling (71 B each); the largest fleet nRF device has 240 LEDs.
