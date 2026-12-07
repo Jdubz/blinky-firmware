@@ -826,6 +826,45 @@ static void testCycleChoiceDormantAndNovelty() {
           "novelty: x0.25, new section");
 }
 
+// Plan 10 item 7: a slot hit on half the cycles or fewer, jittered across a bin edge (the chip's whole-frame events
+// against fractional cycle starts), is learned in one bin. Until the fix the snap needed p > 1/2 in the neighbour, so
+// such a slot split into two bins near 1/4 that nothing read; now a hit joins the neighbour that expects it more.
+static void testS3SparseSlotJitterJoinsOneBin() {
+    RhythmSignals r;
+    uint32_t f = warm(r);
+    // 32-frame cycles of 16 bins (2 frames): a hit at frame 16 is bin 8, at 17 bin 9 (8.5 rounds away from zero)
+    const int at16[1] = {16}, at17[1] = {17};
+    for (int i = 0; i < 81; i++) {
+        if (i % 2) runCycle(r, f, 32, nullptr, 0);
+        else runCycle(r, f, 32, (i / 2) % 2 ? at17 : at16, 1);
+    }
+    r.onCycle(f, 0.0f, 32.0f);
+    // the first hit (bin 8) stays (its neighbours expect no more); every hit at 9 then has bin 8 beside it expecting
+    // more and joins it: bin 8 learns 41 hits in 81 cycles, bin 9 none
+    const float p8 = RhythmSignalsTest::p(r, 8), p9 = RhythmSignalsTest::p(r, 9);
+    CHECK(RhythmSignalsTest::alpha(r, 8) == 41 * 256 && RhythmSignalsTest::alpha(r, 9) == 0,
+          "sparse jitter: alpha 8 %u, 9 %u (want 41 x 256, 0)", RhythmSignalsTest::alpha(r, 8), RhythmSignalsTest::alpha(r, 9));
+    CHECK(p8 >= 0.5f && p9 < 0.1f, "sparse jitter: p8 %f p9 %f", p8, p9);
+}
+
+static void testCycleChoiceSparseSlotJitterJoinsOneBin() {
+    // x2's bar (32 bins) sees a hit at bar bins 8 / 9 alternately every other bar (every 4th beat cycle): rate 1/2
+    static CycleChoice cc;
+    uint16_t a1[16] = {0}, b1[16] = {0};
+    cc.form(16);
+    for (int t = 0; t < 80; t++) {
+        bool hits[16] = {false};
+        if (t % 4 == 0) hits[(t / 4) % 2 ? 9 : 8] = true;
+        cc.cycle(hits, 16, a1, b1, 31.25f, false, 16);
+        for (int i = 0; i < 16; i++) {
+            if (hits[i]) a1[i] += 256; else b1[i] += 256;
+        }
+    }
+    CHECK(cc.on(1) && cc.bins(1) == 32, "x2 formed");
+    CHECK(cc.alphaAt(1, 8) == 20 * 256 && cc.alphaAt(1, 9) == 0, "x2 sparse jitter: alpha 8 %u, 9 %u (want 20 x 256, 0)",
+          cc.alphaAt(1, 8), cc.alphaAt(1, 9));
+}
+
 static void testCycleChoiceExactMarginNeverSwitches() {
     // F of a candidate exactly 0.05 above the 1x's for 30 cycles: no switch (ties of the margin stay)
     static CycleChoice cc;
@@ -952,6 +991,8 @@ int main() {
     testCycleChoiceKnownAnswers();
     testCycleChoiceDormantAndNovelty();
     testCycleChoiceExactMarginNeverSwitches();
+    testS3SparseSlotJitterJoinsOneBin();
+    testCycleChoiceSparseSlotJitterJoinsOneBin();
     testKickEvidenceLevels();
     testKickEvidenceKnownAnswers();
     std::printf("sizeof(RhythmSignals) %zu B, of which PatternSequence %zu B, CycleChoice %zu B, KickEvidence %zu B\n",

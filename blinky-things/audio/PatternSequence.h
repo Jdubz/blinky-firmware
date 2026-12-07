@@ -129,8 +129,8 @@ public:
             n_[j] = 0;
             k_++;
         }
-        // S3's snap against this pattern's p: a hit one bin off a bin that expects it (p > 0.5, more than here, not
-        // itself hit) moves there.
+        // S3's snap against this pattern's p: a hit one bin off a bin that expects it more than here (not itself hit)
+        // moves there.
         bool learnBin[MAX_BINS];
         for (int i = 0; i < nb; i++) learnBin[i] = hits[i];
         for (int i = 0; i < nb; i++) {
@@ -141,7 +141,7 @@ public:
             for (int t = 0; t < 2; t++) {
                 const int q = nbrs[t];
                 const float pq = p(j, q);
-                if (!hits[q] && !learnBin[q] && pq > 0.5f && pq > pb) { best = q; pb = pq; }
+                if (!hits[q] && !learnBin[q] && pq > pb) { best = q; pb = pq; }
             }
             if (best != i) { learnBin[i] = false; learnBin[best] = true; }
         }

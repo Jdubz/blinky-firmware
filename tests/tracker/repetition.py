@@ -207,17 +207,20 @@ def cycle_conf(times: np.ndarray, flags, start: float, cycle_s: float, nb: int) 
 
 
 def snap(hits: np.ndarray, p: np.ndarray) -> np.ndarray:
-    """Hits jittered by one bin go to the bin that already expects them. Kick events sit on 16 ms frame times while
-    cycle starts are fractional, so a kick near a bin edge alternates between two neighbours and each would learn
-    ~50% (synthetic A1 after plan 4g). A hit in bin b moves to b-1 or b+1 when that neighbour isn't hit, expects a
-    hit (p > 0.5) and expects it more than b. The same +-1-bin tolerance the scoring uses; a pattern that moves two
-    or more bins still migrates."""
+    """Hits jittered by one bin go to the bin that already expects them. Events sit on 16 ms frame times while cycle
+    starts are fractional, so an event near a bin edge alternates between two neighbours and each would learn part of
+    it (synthetic A1 after plan 4g). A hit in bin b moves to b-1 or b+1 when that neighbour isn't hit and expects a hit
+    more than b: the bin score() credits it to (the max of p over b-1..b+1), so the memory learns the bin it scores
+    with. No floor on p: a slot hit on half the cycles or fewer (a backbeat on a beat cycle) splits as a kick does, and
+    with a floor (p > 0.5, until plan 10 item 7's fix) its halves never joined and fell below the reading's 0.4, so its
+    prediction came and went with sub-frame shifts of the cycle starts. Ties stay; a pattern that moves two or more
+    bins still migrates."""
     out = hits.copy()
     nb = len(hits)
     for b in np.flatnonzero(hits):
         best, pb = b, p[b]
         for nbr in ((b - 1) % nb, (b + 1) % nb):
-            if not hits[nbr] and not out[nbr] and p[nbr] > 0.5 and p[nbr] > pb:
+            if not hits[nbr] and not out[nbr] and p[nbr] > pb:
                 best, pb = nbr, p[nbr]
         if best != b:
             out[b], out[best] = False, True

@@ -790,8 +790,8 @@ private:
                 recentMax_ = recentReps_ >= 2 ? fmaxf(recent_[0], recent_[1]) : recent_[0];
             }
         }
-        // One-bin jitter goes to the bin that already expects it (repetition.py snap(), plan 4.7): a kick near
-        // a bin edge must not split into two ~50% bins. Read on S3's counts as they will be after this cycle's novelty
+        // One-bin jitter goes to the bin that already expects it (repetition.py snap(), plan 4.7): an event near
+        // a bin edge must not split into two bins, whatever its slot's rate (no floor on p, plan 10 item 7). Read on S3's counts as they will be after this cycle's novelty
         // quarter (below), so the kick gate can tell the cycle choice which events stay hits before it learns.
         bool learn[MAX_BINS];
         bool confL[MAX_BINS];   // the learned bin's event confirmed
@@ -805,7 +805,7 @@ private:
             for (int k = 0; k < 2; k++) {
                 const int j = nbrs[k];
                 const float pj = pAfter(j, novel);
-                if (!hits[j] && !learn[j] && pj > 0.5f && pj > pb) { best = j; pb = pj; }
+                if (!hits[j] && !learn[j] && pj > pb) { best = j; pb = pj; }
             }
             if (best != i) {
                 learn[i] = false;

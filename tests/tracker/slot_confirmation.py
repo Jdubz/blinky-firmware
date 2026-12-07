@@ -69,7 +69,7 @@ def snap_dest(hits: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, dict[int, in
         b = int(b)
         best, pb = b, p[b]
         for nbr in ((b - 1) % nb, (b + 1) % nb):
-            if not hits[nbr] and not out[nbr] and p[nbr] > 0.5 and p[nbr] > pb:
+            if not hits[nbr] and not out[nbr] and p[nbr] > pb:
                 best, pb = nbr, p[nbr]
         if best != b:
             out[b], out[best] = False, True

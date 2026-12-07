@@ -266,7 +266,7 @@ private:
     }
 
     // Learn one cycle's hits at the pointer, with S3's snap inside the segment (a hit moves one bin, within the
-    // cycle's bins only, to a neighbour that isn't hit, expects a hit, p > 0.5, and expects it more), then the counts
+    // cycle's bins only, to a neighbour that isn't hit and expects a hit more than its own bin), then the counts
     // and S3's ceiling. A hit the kick gate drops (keep[i] false) still takes part in the snap and is learned as a miss
     // where it lands.
     void learn(int c, const bool* hits, int nb, const bool* keep) {
@@ -284,8 +284,8 @@ private:
                 const int q = nbrs[t];
                 if (q < 0 || q >= nb || hits[q] || lb[q]) continue;
                 const int jq = (ptr + q) % n;
-                // p_q > 0.5 <=> 2 (a + 128) > a + b + 256; and p_q > p_best
-                if (2 * pnum(a[jq]) > pden(a[jq], b[jq]) && pGt(a[jq], b[jq], a[jb], b[jb])) { best = q; jb = jq; }
+                // p_q > p_best (no floor on p_q: plan 10 item 7)
+                if (pGt(a[jq], b[jq], a[jb], b[jb])) { best = q; jb = jq; }
             }
             if (best != i) { lb[i] = false; lb[best] = true; kb[best] = !keep || keep[i]; kb[i] = false; }
         }
