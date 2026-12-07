@@ -1503,7 +1503,7 @@ Nothing structural (M1's phrase part, §4.21, S4's truth) is measured before ste
   - `BarClock` is 36 B, replacing the anchor's 12 B.
   - `RhythmSignals`' three online pickers were packed: the head and fill counters are `uint8_t`, 8 B each. So `rsBytes` stays **4088 B** (R6's `static_assert` holds).
   - Per learned cycle: one fit (four int64 divisions), and a position (one division) for each kick in the segment.
-  - The segment arrays add 264 B of stack in `scoreCycle`. The scoring arrays (132 B each) are scoped apart from `learn()`'s.
+  - **Stack:** the six SEG_MAX arrays (the segment and its verdicts, scoring's prediction and kept hits, learning's two) live in function-local static scratch (792 B of static RAM, not state), not on the loop task's stack. The PR's first hardware run had them on the stack: the nRF52840, whose loop stack is 4 KB with about 1.75 KB free at #362, reset four times within 30 s of boot and then stopped answering until the box's recovery reflashed it. The ESP32-S3, with an 8 KB loop stack, ran it.
 
 ### 4.25 Kick evidence: a percussive confirmation of each kick event (§7 item 10; next, owner 2026-12-05)
 
@@ -4044,6 +4044,47 @@ Each branch run is set against a staging run of the same study, dispatched in th
 **What it says:**
 - The fixes do what the review asked: the cycle choice and the table gain on the mean, the goa swing goes, the chip and the references agree exactly, and the L1 tests and mutants hold.
 - The gate redesign doesn't restore trance-infected to the reviewer's what-if, and it deepens trap's loss. On the owner's rule (2026-12-07: the mean gain decides, one losing track is a loose end) the gate stays on, and trap stays the §10 loose end.
+
+### The cycle choice's bar clock (§4.24, revised 2026-12-08): L5 on the reviews
+
+**Runs:** tracker-study on branch `feat/cyclechoice-fitted-placement`, all dispatched in one minute beside a staging control on `f9bd724` (#374):
+
+| study | branch | staging |
+|---|---|---|
+| `cycle_choice` | 47914639073 | 47914643918 |
+| `pattern_sequence` | 47914649343 | 47914653289 |
+| `kick_evidence` | 47914658520 | 47914664177 |
+| `phase_filter` | 47914668938 | 47914673211 |
+
+The branch's test gate passed first: 1694 passed, the whole `tests/tracker` suite with the harness on corpus main.
+
+**How it is read:** §6, owner 2026-12-07. Branch − staging per track over the 15 complete reviews, with the paired bootstrap 95% interval, the mean without the top track, the median, and up / down.
+
+| what | staging → branch | Δ mean [95%] | without top | median | up / down |
+|---|---|---|---|---|---|
+| cycle choice, chosen T3, h = 1 | 0.494 → 0.493 | −0.001 [−0.005, +0.004] | −0.003 | +0.000 | 4 / 5 |
+| chosen T3, h = 2 | 0.495 → 0.489 | −0.006 [−0.011, −0.001] | −0.007 | +0.000 | 1 / 7 |
+| chosen T3, h = 4 | 0.484 → 0.476 | −0.008 [−0.013, −0.003] | −0.008 | −0.001 | 0 / 8 |
+| bar T3, h = 1 | 0.490 → 0.496 | +0.006 [−0.000, +0.013] | +0.004 | +0.000 | 7 / 5 |
+| bar T3, h = 2 / 4 | 0.490 → 0.492 / 0.486 → 0.483 | +0.001 / −0.003 | | | |
+| table on the chosen cycle (what-if), h = 1 | 0.440 → 0.445 | +0.005 [−0.003, +0.014] | +0.002 | +0.000 | 7 / 4 |
+| the 1× and S3's table (`pattern_sequence`) | identical | 0 | | | |
+| T3s (nRF snare events), chosen, h = 1 | 0.448 → 0.442 | −0.006 [−0.026, +0.009] | −0.010 | +0.000 | 7 / 4 |
+| kick gate on the chip's dumps, chosen h = 1 (gate on, branch − staging) | 0.507 → 0.502 | −0.005 [−0.012, +0.001] | −0.006 | +0.000 | 3 / 7 |
+| the gate's own gain on the chip's dumps (on − off), chosen h = 1 | staging +0.033 [−0.010, +0.096] → branch +0.026 [−0.017, +0.088] | | | | |
+
+- **The fix shows on synthetic audio, not on the reviews.** The known answers and the chip-cycle scenarios gain: the bar 0.805 → 0.817 over 5 renders, the chosen form 0.777 → 0.784 (§4.24). On the reviews:
+  - the bar form is up within the noise at h = 1 (+0.006, its interval just touching 0);
+  - the chosen form is flat at h = 1, and a small loss at h = 2 and 4 (−0.006, −0.008, intervals below 0), spread over 7–8 tracks: techno-dub −0.028 to −0.036, dnb-energetic and dnb-liquid −0.025 at h = 4;
+  - T3s is flat; techno-minimal-01 is −0.125 (chosen), the only track down beyond its own noise with dnb-energetic −0.043.
+  - Per-track numbers are in the study artifacts.
+- **Why the reviews don't gain (a reading, not yet tested):** the tracker's starts on real tracks follow the events' frame rounding. techno-minimal-01's 29.3-frame period gives a three-cycle pattern of start spans (§9, "The phase filter"). So an event's place relative to its own start is steadier than its place on a straight line through the starts. The fitted clock removes the starts' jitter from the bar, which is right when the jitter is the tracker's own noise (the known answers). Where the jitter follows the events, it adds the events' own frame rounding back.
+- **The phase filter with the bar clock** (`phase_filter`, shadow − today on the same run):
+  - T3s at h = 1 is **+0.014 [−0.018, +0.054]**, against −0.005 [−0.028, +0.018] on staging. Up within the noise; without the top track −0.002; 8 up / 6 down.
+  - techno-minimal-01's shadow loss is −0.078, against −0.101.
+  - T3 is unchanged at +0.005 [−0.006, +0.020].
+  - Today's own T3s on this run is 0.374 → 0.357 (staging → branch), the loss above.
+- **What it decides (proposed):** the change is reported only and fixes the two known limits, but it buys nothing on the reviews. h = 2 and 4 lose about 0.007 on the chosen form. Whether to keep it, or keep the fitted bin width (no drift) while placing each kick relative to its own start, is the owner's call. The second would test the reading above.
 
 ### The memories against a sub-frame shift of the cycle starts (§10 item 7): mechanism, fix, re-measure (2026-12-07)
 
