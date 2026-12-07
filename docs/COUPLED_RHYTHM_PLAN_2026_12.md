@@ -1769,6 +1769,7 @@ Truth is the human kicks and snares only.
 - **The kick gate is measured on the chip (2026-12-07):** `kick_evidence_study` runs every review twice, once as the chip runs and once with `--no-kick-gate=1`, and compares the chip's own predictions (its dumps) on the windows both cover (`chip_gate`, `chip_gate_bar`). The replay of the gate (`onchip`) mismatched the chip on 5 of 15 tracks, so its per-track numbers are reported only where the replay reproduces the chip in both runs (`onchip_bar(..., reproducing_only=True)`). Tests: `test_kick_gate_chip.py`.
 - **The snare memory's evidence is held out (2026-12-07):** the chip's `SnareWeights.h` was fitted on all 15 reviews, so T3s on its events is in-sample (event F 0.697 against 0.637 held out). `snare_memory_study` fits each track's leave-one-track-out weights for the nRF52840 variant (stage D's rows at −50 dB; `heldout_folds`), runs the chip's score (`SnareRef`) with them on the run's exact frame dump (upulse, pattern bias 0.3; `heldout_events`), and reads its bars from those events (`nrf_heldout`). The in-sample stream is printed as history, along with a check that the reference with the committed weights gives the chip's own events. Tests: `test_snare_heldout.py`.
 - **The reading** (`verdict.reading`, never a gate): a **gain** when the mean is up, its interval excludes 0 and it survives without its top track; **up, within noise** when the interval reaches 0; **up, rests on its top track** when the mean without it is not up; **loss** and **down, within noise** the same way for a mean that is down. The verdict is the mean gain, its interval, and whether it survives without its top track.
+- **Every verdict of the week re-read with its uncertainty (2026-12-07):** §9, "The week's verdicts on the fixed measurement layer". It supersedes the readings below where they differ (the kick gate's, the hi-hat grid's at h = 1 and 2).
 - **Earlier verdicts the revised bar reads differently** (listed, not re-decided; the owner's call):
   - **The kick gate on the chip (§4.25, §9):** chosen +0.029 with only dnb-energetic down (missed by 0.001) and, after the snap fix, 1× +0.014 and chosen +0.021 with only trap down. Each passes. The gate stays on (owner, 2026-12-07).
   - **The hi-hat grid's H2 filter (§4.16, §9):** T3 passes at every horizon (h = 1: +0.007, only trap down; h = 2: +0.008, only techno-dub down; h = 4: +0.016, none). T3s is still mixed at h = 1 and 2: the mean is up (+0.004, +0.001) but 3 tracks fall (dnb-liquid, reggaeton, techno-machine). At h = 4 it passes (+0.003, only techno-machine down). H1 and "both" still miss: their mean T3s is down at h = 1.
@@ -3751,6 +3752,91 @@ Per track, chosen at h = 1, ungated / gated:
 - **The section reset's kick verdict is stale on staging itself.** "Kick: not hurt" (above) was measured before the kick gate. With the gate, the reset costs the kick memory about 0.02 on the chosen mean in both builds. The reset is a reference only, so nothing is ported either way.
 - **The phase filter's T3s drop is a third smaller after the fix** (−0.069 against −0.098 on the nRF events), and 8 tracks are still down. Its verdict rests on T3, which the fix doesn't touch.
 - **No §7 decision changes.** The kick gate stays on: the owner confirmed it on 2026-12-07 and revised the bar to the mean gain (§6). The snare memory and the section reset stay references, and the phase filter misses.
+
+### The week's verdicts on the fixed measurement layer (2026-12-07)
+
+The measurement review of 2026-12-07 found the layer under this week's verdicts too weak to carry them:
+- **No uncertainty.** With 15 reviews the noise on a mean T3 delta is about ±0.02–0.05, and decisions rested on deltas inside it.
+- **Unpaired windows.** Compared streams were scored on their own windows, which moved a track by up to 0.036.
+- **No trivial baseline.**
+- **The kick gate read from a replay** that mismatched the chip on 7 of 15 tracks.
+- **In-sample snare evidence.**
+- **Smaller scorer flaws.**
+
+The fixes:
+- #351: uncertainty in every bar (`verdict.py`).
+- #356: shared windows and the trivial baselines.
+- #357: the scorer fixes.
+- #358: the kick gate from the chip's own dumps.
+- #359: held-out snare evidence.
+
+§6 says how a verdict is now read.
+
+**Runs.** Every study below was re-run on the fixed layer (branch `measure/all-fixes`, the five PRs together), each beside a staging control dispatched in the same hour on the old layer. Both runs of every pair passed the test gate first.
+
+| study | fixed layer | staging control |
+|---|---|---|
+| `kick_evidence` (kick evidence, the label-free choice, the kick gate) | 47780592218 | 47777659364 |
+| `snare_memory` (snare memory held out, section reset) | 47782416278 | 47777666249 |
+| `pumping` | 47780609732 | 47777673900 |
+| `tatum` (hi-hat grid) | 47784569558 | 47784579047 |
+| `phase_filter` | 47784587944 | 47784597163 |
+| `cycle_choice` | 47784605714 | 47784615991 |
+
+The staging controls reproduce this section's earlier numbers. For example, the kick gate's replay reads 0.444 → 0.465 chosen with trap −0.025, as in "The memories against a sub-frame shift" above.
+
+**The verdicts, h = 1, chosen form unless named.**
+- **Columns:**
+  - mean gain across the 15 complete reviews;
+  - its paired bootstrap 95% interval;
+  - the exact one-sided sign-flip p;
+  - the mean without the track that gained most (named);
+  - the median;
+  - tracks up / down;
+  - the reading (`verdict.reading`).
+- **"Before":** what this section said, by the old rule (mean up and no track down by more than 0.02) or by §6's revised reading where one was given.
+
+| feature | mean | 95% interval | p | without top | median | up / down | reading | before | changed? |
+|---|---|---|---|---|---|---|---|---|---|
+| kick evidence, confirmed vs all events | +0.018 | −0.058, +0.104 | 0.35 | −0.006 (techno-minimal-01) | 0.000 | 5 / 7 | up, within noise | missed (4 down) | no |
+| kick choice, candidate 1 (balanced agreement) | +0.035 | −0.010, +0.091 | 0.10 | +0.015 (techno-minimal-01) | 0.000 | 6 / 3 | up, within noise | missed (2 down) | no |
+| kick choice, candidate 2 gated | +0.020 | +0.003, +0.042 | 0.043 | +0.012 (trance-infected) | 0.000 | 6 / 2 | **gain** | met | no |
+| kick choice, candidate 2 slot / P weight / logistic | +0.012 / −0.022 / −0.090 | −0.004, +0.030 / −0.100, +0.064 / −0.160, −0.022 | 0.11 / 0.69 / 0.99 | +0.005 / −0.052 / −0.107 | 0.000 / −0.016 / −0.051 | 6/6 / 5/8 / 3/11 | within noise / down, within noise / **loss** | missed | no |
+| **kick gate, the chip's own dumps** (on vs `--no-kick-gate=1`) | +0.017 | −0.002, +0.039 | 0.085 | +0.008 (trance-infected) | 0.000 | 6 / 4 | **up, within noise** | +0.021 by the replay, passes §6's revised bar (the replay now reads "gain", +0.002 to +0.044) | **yes** |
+| kick gate, 1× (chip) | +0.012 | −0.006, +0.034 | 0.16 | +0.004 (trance-infected) | 0.000 | 5 / 2 | up, within noise | +0.014 (replay), passes the revised bar | yes |
+| **snare memory, nRF events held out** vs the high band | +0.013 | −0.123, +0.167 | 0.44 | −0.038 (techno-deep-ambience) | −0.030 | 6 / 9 | up, within noise (rests on its top track) | 0.277 → 0.329 in-sample, missed (7 down) | verdict no; the gain shrinks |
+| snare memory, nRF events in-sample (history) | +0.051 | −0.063, +0.184 | 0.23 | +0.007 | +0.012 | 8 / 7 | up, within noise | as above | — |
+| section reset, snare (held-out events with the reset vs the high band as on the chip) | +0.008 | −0.121, +0.159 | 0.46 | −0.043 | −0.041 | 5 / 10 | up, within noise | missed (5–7 down) | no |
+| section reset, the kick memory | −0.017 | −0.034, −0.003 | 0.98 | −0.019 | 0.000 | 1 / 5 | **loss** | hurt | no |
+| pumping, ducked vs all events (chosen / 1×) | −0.015 / −0.021 | −0.034, +0.001 / −0.050, −0.001 | 0.94 / 0.96 | −0.018 / −0.024 | 0.000 | 3 / 6 | down, within noise / **loss** | missed | no |
+| **hi-hat grid H2, T3** (h = 1 / 2 / 4) | +0.006 / +0.006 / +0.014 | −0.006, +0.019 / −0.008, +0.022 / +0.003, +0.029 | 0.17 / 0.22 / 0.023 | +0.002 / +0.001 / +0.009 | 0.000 | 6/3 / 4/4 / 6/2 | within noise / within noise / **gain** | passes at every horizon (§6) | **yes, at h = 1 and 2** |
+| hi-hat grid H2, T3s (h = 1 / 4) | −0.006 / −0.011 | −0.032, +0.018 / −0.058, +0.023 | 0.66 / 0.60 | −0.011 / −0.018 | 0.000 | 4 / 4 | down, within noise | +0.004 mixed (h = 1), passes (h = 4) (§6) | **yes** (the staging control also gives −0.003: the +0.004 predates #347) |
+| hi-hat grid H1 / both, T3 (h = 1) | +0.001 / +0.007 | −0.008, +0.012 / −0.004, +0.019 | 0.41 / 0.15 | −0.003 / +0.003 | 0.000 | 4/4 / 6/3 | within noise | missed (T3s down) | no |
+| phase filter, T3 | −0.000 | −0.018, +0.017 | 0.51 | −0.005 | +0.001 | 9 / 6 | down, within noise | 0.490 → 0.489, missed | no |
+| phase filter, T3s (nRF) | −0.068 | −0.129, −0.013 | 0.97 | −0.077 | −0.024 | 6 / 8 | **loss** | −0.069, 8 down | no |
+| cycle choice, chosen / bar / table vs 1× | −0.008 / −0.013 / −0.052 | −0.027, +0.011 / −0.043, +0.026 / −0.105, −0.007 | 0.78 / 0.74 / 0.97 | −0.014 / −0.029 / −0.061 | 0.000 / −0.015 / −0.033 | 4/6 / 3/9 / 4/11 | within noise / within noise / **loss** | missed (mean down) | no |
+
+**The trivial baselines** (each study's windows; the label-free one is an accent on every beat of the tracker's own cycles):
+- **The beat baseline scores 0.558–0.571 on the memories' windows.** The human grid scores 0.654–0.667 there, and 0.653 over every window (§6).
+- **Every kick memory scores below the beat baseline:**
+  - the chip's (gated, chosen): −0.098 [−0.184, −0.006], down on 13 of 15, a **loss**;
+  - its 1× form: −0.089;
+  - all events, ungated: −0.117.
+- **Even perfect evidence (the human kicks) only ties it:** +0.004 [−0.073, +0.099].
+- **The tracker's own pattern (T3) is under its beat baseline too:** −0.028 [−0.101, +0.045], within noise (phase filter run).
+- **Snares do better:** the memory on the human snares beats a snare on every beat by +0.153 [+0.044, +0.281], a **gain**, but on the nRF events held out only by +0.023, within noise.
+
+**Held out, the chip's snare score is the stage D number:** event F 0.634 against 0.697 with the committed weights. The reference with the committed weights reproduces the chip's own events on every review (`heldout_check`: 0 differ). The folds' τ is 0.25–0.35.
+
+**The replay against the chip:** the replay reproduces the chip's own 1× predictions in both runs on 8 of 15 reviews, and it misses on afrobeat, amapiano, dnb-energetic, dubstep, trap, reggaeton and techno-minimal-01. On those 8 its gate gain is +0.035 [+0.006, +0.073]. On the chip's own dumps over all 15 it is +0.017.
+
+**For the owner (listed, not re-decided):**
+1. **The kick gate** is up on the chip's own dumps but within noise: +0.017 chosen, an interval reaching −0.002, +0.008 without trance-infected, median 0. Under the revised bar (§6) it still reads as a mean gain with one or two tracks down (trap −0.033, dubstep −0.021). The gate stays on by the owner's decision of 2026-12-07; this changes the evidence, not the decision.
+2. **The hi-hat grid's H2** is a resolved T3 gain only at h = 4 (+0.014). At h = 1 and 2 it is within noise, and its T3s is now down at every horizon, within noise.
+3. **No kick memory beats the beat baseline**, not even with perfect evidence. Pattern work is judged by whether it predicts kicks that "every beat" doesn't, so the baseline should sit beside every pattern verdict from here on.
+4. **The snare memory's in-sample gain mostly goes away held out:** +0.051 → +0.013, median −0.030.
+
+**Loose ends found:** the cycle choice's pointer random walk (§10 item 7) explains the bar form's offset flag on the synthetic scenarios.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
