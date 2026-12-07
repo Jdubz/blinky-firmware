@@ -137,3 +137,59 @@ def test_flags_on_the_chips_votes(name, tmp_path):
             assert (math.isnan(a_t) and math.isnan(a)) or a_t == a
     print(f"\n{name}: {len(flags)} decisions, tau absent on {np.mean(absent):.3f}, tatumOk true on "
           f"{np.nanmean([f[1] for f in flags]) if not all(absent) else float('nan'):.3f}")
+
+
+# --- the review's measurements (2026-12-07) ---------------------------------------------------------------------------
+
+
+def test_multiples_known_answers():
+    beat = 30.0
+    dec = np.array([[1, 30.0], [2, 45.0], [3, 60.6], [4, 120.0], [5, 37.0], [6, 0.0]])
+    m = TS.multiples(dec, beat)
+    assert m["1.0"] == 0.2 and m["1.5"] == 0.2 and m["2.0"] == 0.2 and m["4.0"] == 0.2 and m["other"] == 0.2
+    assert TS.multiples(np.zeros((0, 2)), beat) == {}
+
+
+def test_flips_pair_windows_by_start():
+    off = [{"t0": 0.0, "T1": 0.2, "T3": 0.3}, {"t0": 8.0, "T1": 0.9, "T3": 0.6}, {"t0": 16.0, "T1": 0.9, "T3": 0.5},
+           {"t0": 24.0, "T1": 0.1, "T3": float("nan")}]
+    on = [{"t0": 0.0, "T1": 0.7, "T3": 0.35}, {"t0": 8.0, "T1": 0.4, "T3": 0.4}, {"t0": 16.0, "T1": 0.95, "T3": 0.1},
+          {"t0": 24.0, "T1": 0.9, "T3": 0.5}]
+    f = TS.flips(off, on)
+    assert f["to_right"] == [(0.3, 0.35)] and f["to_wrong"] == [(0.6, 0.4)]   # 16: no flip; 24: T3 off not scored
+
+
+def test_ioi_shares_of_a_3_3_2():
+    beat = 0.5
+    bar = [0.0, 0.75, 1.5]                      # 3-3-2 in 8ths: 1.5, 1.5 and 1 beat
+    kicks = np.array([b * 2.0 + x for b in range(16) for x in bar])
+    s = TS.ioi_shares(kicks, beat)
+    assert s["1.5"] == pytest.approx(2 / 3, abs=0.02) and s["1.0"] == pytest.approx(1 / 3, abs=0.02) and s["2.0"] == 0.0
+
+
+def test_label_cycles_bar_predicts_a_3_3_2_and_the_beat_doesnt():
+    """Kicks 3-3-2 every bar for 40 bars: S3's memory on 4-beat cycles predicts every next cycle (F 1); on 1-beat
+    cycles the hits move from cycle to cycle and it can't (F < 0.8). Four-on-the-floor gives F 1 on cycles of 1, 2 and
+    4 beats, and less on 1.5 (its kicks alternate between two positions in successive 1.5-beat cycles)."""
+    beat = 0.5
+    bar = [0.0, 0.75, 1.5]
+    kicks = np.array([b * 2.0 + x for b in range(40) for x in bar])
+    c = TS.label_cycles(kicks, 0.0, beat, 80.0)
+    assert c["4.0"] == pytest.approx(1.0) and c["1.0"] < 0.8
+    four = np.arange(0.0, 80.0, beat)
+    c4 = TS.label_cycles(four, 0.0, beat, 80.0)
+    assert all(c4[k] == pytest.approx(1.0) for k in ("1.0", "2.0", "4.0")) and c4["1.5"] < 0.8, c4
+
+
+def test_t3k_verdict_and_pooled_flips():
+    def tr(name, off, h2, fl):
+        rec = lambda v: {"T3k": {f: {1: v} for f in TS.FORMS}}  # noqa: E731
+        return {"track": name, "variants": {"off": rec(off), "H1": rec(off), "H2": {**rec(h2), "flips": fl},
+                                            "both": rec(off)}}
+    ts = [tr("a", 0.4, 0.45, {"to_right": [(0.2, 0.3)], "to_wrong": []}),
+          tr("b", 0.5, 0.48, {"to_right": [(0.4, 0.5), (0.1, 0.1)], "to_wrong": [(0.6, 0.2)]})]
+    v = TS.t3k_verdict(ts, "H2", "chosen")
+    assert v["n"] == 2 and v["mean"] == pytest.approx(0.015) and v["up"] == 1 and v["down"] == 1
+    p = TS.pooled_flips(ts, "H2", "to_right")
+    assert p["n"] == 3 and p["tracks"] == 2 and p["delta"] == pytest.approx((0.1 + 0.1 + 0.0) / 3, abs=1e-3)
+    assert TS.pooled_flips(ts, "H1", "to_right") == {"n": 0}

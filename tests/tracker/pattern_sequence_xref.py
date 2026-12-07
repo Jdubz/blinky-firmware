@@ -8,8 +8,11 @@ beside S3's own reference (repetition.Repetition, driven as rhythm_xref.replay_s
 firmware's cycles, lock and kick events), and compares after every cycle call: the table's repPred, the choice, the
 patterns stored, the last cycle's pattern, and every dumped prediction.
 
-Firmware-only by design, as for S3 (rhythm_xref): Q8 counts (exact while every count is a multiple of 1/256; values
-compared within 1e-4 while exact and within Q8_TOL after), single precision, the 88-bin cap.
+Exact (2026-12-07): S3 is cycle_choice_ref.Q8Repetition and the table's reference floors after every division as the
+chip's integer counts do (pattern_sequence_ref's q8 step), so every count equals the chip's and the fields and dumped
+probabilities compare within PRED_TOL (float32 against float64) on every cycle; a count off the Q8 grid fails. Until then
+the reference halved and divided in float and the comparison relaxed to Q8_TOL (0.02) after the first such division.
+Firmware-only by design, as for S3 (rhythm_xref): single precision, the 88-bin cap.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
+import cycle_choice_ref as CR
 import pattern_sequence_ref as R
 import repetition as REP
 import rhythm_ref as RR
@@ -27,8 +31,7 @@ import rhythm_xref as X
 
 FPS = 62.5
 N_PS_FIELDS = 4      # trace: ps_pred, choice, stored, last (after the mirror's 12)
-PRED_TOL = 1e-4      # a dumped probability, float32 against float64, counts exact in Q8
-Q8_TOL = X.Q8_TOL
+PRED_TOL = 1e-4      # a dumped probability or repPred, float32 against float64, counts exact in Q8
 
 
 def ps_fields(sig: Path) -> list[tuple]:
@@ -100,7 +103,7 @@ class Replay:
         return (self.ps, 1 if t is None else t.choice, 0 if t is None else t.stored, -1 if t is None else t.last)
 
     def _activate(self, nb: int, period_s: float, old: REP.Repetition | None = None) -> None:
-        self.rep = REP.Repetition(nb, period_s, None, new_slot=self.new_slot)
+        self.rep = CR.Q8Repetition(nb, period_s, None, new_slot=self.new_slot)
         self.rep.quiet_s, self.rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else self.quiet
         self.table = R.TableRef(nb, period_s)      # S3's reset resets the table
 
@@ -167,7 +170,7 @@ class Replay:
             self.ps = self.table.score(hits, r)
         ev["ps"] = self.ps
         self.table.choose(o["rep"], self.ps, o["novelty"])
-        ev["j"] = self.table.learn(hits)
+        ev["j"] = self.table.learn(hits, o["keep"] if rejected is not None else None)
 
 
 def replay(run: X.Run, sig: Path, dump_path: Path | None) -> dict:
@@ -199,11 +202,11 @@ def replay(run: X.Run, sig: Path, dump_path: Path | None) -> dict:
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.table is not None and id(rp.table.bs) != life:
             life, diverged = id(rp.table.bs), False
-        diverged = diverged or not (all(X._q8_exact(_as_rep(a, b)) for a, b in _counts(rp))
-                                    and (rp.rep is None or X._q8_exact(rp.rep)))
+        diverged = not (all(X._q8_exact(_as_rep(a, b)) for a, b in _counts(rp))
+                        and (rp.rep is None or X._q8_exact(rp.rep)))
         exact = not diverged
-        out["inexact_cycles"] += not exact
-        tol = 1e-4 if exact else Q8_TOL
+        out["inexact_cycles"] += not exact       # a failure (the q8 step keeps every count on the grid)
+        tol = PRED_TOL
         ref = rp.fields()
         out["scored_fw"] += not math.isnan(fw[0])
         out["scored_ref"] += not math.isnan(ref[0])
@@ -215,7 +218,7 @@ def replay(run: X.Run, sig: Path, dump_path: Path | None) -> dict:
             d = dumps[ci]
             ci += 1
             out["dumps"] += 1
-            out["pred_mismatch"] += _compare_dump(d, rp, frame, tol if exact else Q8_TOL)
+            out["pred_mismatch"] += _compare_dump(d, rp, frame, tol)
     if dumps is not None and ci != len(dumps):
         out["pred_mismatch"].append(("dump rows", ci, len(dumps)))
     return out
@@ -261,6 +264,8 @@ def failures(x: dict) -> list[str]:
         f.append(f"table scored {x['scored_fw']} cycles, the reference {x['scored_ref']}")
     if x["pred_mismatch"]:
         f.append(f"predictions differ ({len(x['pred_mismatch'])}): {x['pred_mismatch'][:3]}")
+    if x["inexact_cycles"]:
+        f.append(f"the references' counts left the Q8 grid on {x['inexact_cycles']} cycles")
     return f
 
 

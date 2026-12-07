@@ -17,8 +17,9 @@
 //   1, 2 and 4 cycles ahead (nb values each, or empty when it has no prediction), separated by '|'.
 // --no-pattern-sequence=1: the table off (L4: everything else byte-identical).
 // --cc-dump=PATH: at each RhythmSignals cycle call (plan 4.24, the cycle choice), after it:
-//   frame,back,period,s3_active,nb,s3_cycle,chosen,challenger,lead,M0,D0|S3's alpha (nb Q8 ints);S3's beta
-//   then for each candidate slot '|' on,mult,bins,ptr,M,D;alpha (bins Q8 ints);beta
+//   frame,back,period,s3_active,nb,s3_cycle,chosen,challenger,lead,M0,D0,L0|S3's alpha (nb Q8 ints);S3's beta
+//   then for each candidate slot '|' on,mult,bins,ptr,M,D,L;alpha (bins Q8 ints);beta (L: the predictor's own lead
+//   time; challenger and lead: the longest running one, plan 4.24 as fixed 2026-12-07)
 // --no-cycle-choice=1: the cycle choice off (L4: everything else byte-identical).
 // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4: everything else byte-identical).
 // --no-kick-gate=1: S3 and the cycle choice learn every kick event as a hit (plan 4.25's kick gate off, L4).
@@ -56,6 +57,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <random>
+#include <string>
 #include <vector>
 
 namespace {
@@ -511,8 +513,8 @@ void printCounts(FILE* f, const uint16_t* a, const uint16_t* b, int n) {
 }
 void ccState(FILE* f, const CycleChoice& cc) {
     for (int c = 0; c < CycleChoice::NC; c++) {
-        std::fprintf(f, "|%d,%d,%d,%d,%.9g,%.9g;", cc.on(c) ? 1 : 0, CycleChoice::mult(c), cc.bins(c), cc.pointer(c),
-                     cc.sumM(c + 1), cc.sumD(c + 1));
+        std::fprintf(f, "|%d,%d,%d,%d,%.9g,%.9g,%.9g;", cc.on(c) ? 1 : 0, CycleChoice::mult(c), cc.bins(c), cc.pointer(c),
+                     cc.sumM(c + 1), cc.sumD(c + 1), cc.lead(c + 1));
         uint16_t a[CycleChoice::POOL], b[CycleChoice::POOL];
         for (int i = 0; i < cc.bins(c); i++) { a[i] = cc.alphaAt(c, i); b[i] = cc.betaAt(c, i); }
         printCounts(f, a, b, cc.bins(c));
@@ -521,8 +523,8 @@ void ccState(FILE* f, const CycleChoice& cc) {
 void ccDump(const float* in, const RhythmSignals& r) {
     const CycleChoice& cc = r.cycleChoice();
     const int nb = r.s3Active() ? r.s3Bins() : 0;
-    std::fprintf(ccOut, "%.9g,%.9g,%.9g,%d,%d,%.9g,%d,%d,%.9g,%.9g,%.9g|", in[0], in[1], in[2], r.s3Active() ? 1 : 0, nb,
-                 r.s3Cycle(), cc.chosen(), cc.challenger(), cc.lead(), cc.sumM(0), cc.sumD(0));
+    std::fprintf(ccOut, "%.9g,%.9g,%.9g,%d,%d,%.9g,%d,%d,%.9g,%.9g,%.9g,%.9g|", in[0], in[1], in[2], r.s3Active() ? 1 : 0,
+                 nb, r.s3Cycle(), cc.chosen(), cc.challenger(), cc.lead(), cc.sumM(0), cc.sumD(0), cc.lead(0));
     uint16_t a[RhythmSignals::MAX_BINS], b[RhythmSignals::MAX_BINS];
     for (int i = 0; i < nb; i++) { a[i] = r.s3Alpha(i); b[i] = r.s3Beta(i); }
     printCounts(ccOut, a, b, nb);
@@ -589,7 +591,8 @@ static const char* g_onsetDetector = nullptr;  // --onset-detector=NAME
 //   B               break the chain  -> "ok"
 //   S r bits        score            -> repPred of the cycle under the h = 1 mixture, or "nan"
 //   P h nb          predict          -> the mixture h cycles ahead (nb values) or "-"
-//   L bits          learn            -> "j,stored,last"
+//   L bits [keep]   learn            -> "j,stored,last,outliers" (keep: the kick gate's verdict per raw hit, absent =
+//                                       every hit kept)
 // bits: one '0' or '1' per bin.
 static int psDriver() {
     static PatternSequence ps;
@@ -630,8 +633,16 @@ static int psDriver() {
             for (int i = 0; i < nb; i++) std::printf(i ? ",%.9g" : "%.9g", ps.mix(w, i));
             std::putchar('\n');
         } else if (line[0] == 'L' && std::sscanf(line + 1, "%255s", bits) == 1 && readBits(bits, nb)) {
-            const int j = ps.learn(hits, nb);
-            std::printf("%d,%d,%d\n", j, ps.stored(), ps.last());
+            char ks[256];
+            bool keep[PatternSequence::MAX_BINS];
+            const bool haveKeep = std::sscanf(line + 1, "%*s %255s", ks) == 1;
+            if (haveKeep && static_cast<int>(std::strlen(ks)) != nb) {
+                std::fprintf(stderr, "ps-driver: bad command: %s", line);
+                return 2;
+            }
+            for (int i = 0; i < nb; i++) keep[i] = !haveKeep || ks[i] == '1';
+            const int j = ps.learn(hits, nb, haveKeep ? keep : nullptr);
+            std::printf("%d,%d,%d,%d\n", j, ps.stored(), ps.last(), ps.outliers());
         } else {
             std::fprintf(stderr, "ps-driver: bad command: %s", line);
             return 2;
@@ -642,14 +653,15 @@ static int psDriver() {
 
 // --cc-driver (alone): drive blinky-things/audio/CycleChoice.h directly, one command per stdin line (plan 4.24, L3
 // against tests/tracker/cycle_choice_ref.py on any sequence). Every command but P answers with the state line:
-// "chosen,challenger,lead,M0,D0" then CycleChoice's candidates as --cc-dump writes them.
+// "chosen,challenger,lead,M0,D0,L0" then CycleChoice's candidates as --cc-dump writes them.
 //   X                                  reset
 //   F nb0                              form
 //   A bins                             advance
 //   K nb bins                          skip: a cycle not learned, S3's cycle nb bins (dormancy, then advance)
 //   N                                  novelty
-//   C nb periodF novel next hits a1 b1 a learned cycle (next: bins to the next cycle's start; hits: one '0'/'1' per bin;
-//                                      a1, b1: S3's Q8 counts, ','-separated)
+//   C nb periodF novel next hits a1 b1 [keep]  a learned cycle (next: bins to the next cycle's start; hits: one '0'/'1'
+//                                      per bin; a1, b1: S3's Q8 counts, ','-separated; keep: the kick gate's verdict
+//                                      per raw hit, '0'/'1' per bin, absent = every hit kept)
 //   P c from nb                        candidate c's predicted bits over nb bins from bar bin `from` (no state line)
 static int ccDriver() {
     static CycleChoice cc;
@@ -672,7 +684,8 @@ static int ccDriver() {
         return true;
     };
     auto state = [&]() {
-        std::printf("%d,%d,%.9g,%.9g,%.9g", cc.chosen(), cc.challenger(), cc.lead(), cc.sumM(0), cc.sumD(0));
+        std::printf("%d,%d,%.9g,%.9g,%.9g,%.9g", cc.chosen(), cc.challenger(), cc.lead(), cc.sumM(0), cc.sumD(0),
+                    cc.lead(0));
         SignalsTrace::ccState(stdout, cc);
         std::putchar('\n');
     };
@@ -690,15 +703,20 @@ static int ccDriver() {
         } else if (line[0] == 'N') {
             cc.novelty();
         } else if (line[0] == 'C') {
-            char bits[256], as[4096], bs[4096];
-            if (std::sscanf(line + 1, "%d %f %d %d %255s %4095s %4095s", &nb, &period, &novel, &next, bits, as, bs) != 7 ||
-                nb <= 0 || nb > CycleChoice::MAX_SEG || static_cast<int>(std::strlen(bits)) != nb ||
-                !readInts(as, a1, nb) || !readInts(bs, b1, nb)) {
+            char bits[256], as[4096], bs[4096], ks[256];
+            const int got = std::sscanf(line + 1, "%d %f %d %d %255s %4095s %4095s %255s", &nb, &period, &novel, &next,
+                                        bits, as, bs, ks);
+            if (got < 7 || nb <= 0 || nb > CycleChoice::MAX_SEG || static_cast<int>(std::strlen(bits)) != nb ||
+                !readInts(as, a1, nb) || !readInts(bs, b1, nb) || (got == 8 && static_cast<int>(std::strlen(ks)) != nb)) {
                 std::fprintf(stderr, "cc-driver: bad command: %s", line);
                 return 2;
             }
-            for (int i = 0; i < nb; i++) hits[i] = bits[i] == '1';
-            cc.cycle(hits, nb, a1, b1, period, novel != 0, next);
+            bool keep[CycleChoice::MAX_SEG];
+            for (int i = 0; i < nb; i++) {
+                hits[i] = bits[i] == '1';
+                keep[i] = got < 8 || ks[i] == '1';
+            }
+            cc.cycle(hits, nb, a1, b1, period, novel != 0, next, got == 8 ? keep : nullptr);
         } else if (line[0] == 'P' && std::sscanf(line + 1, "%d %d %d", &c, &from, &nb) == 3 && c >= 0 &&
                    c < CycleChoice::NC && cc.on(c) && nb > 0 && nb <= CycleChoice::MAX_SEG) {
             bool pred[CycleChoice::MAX_SEG];
@@ -711,6 +729,41 @@ static int ccDriver() {
             return 2;
         }
         state();
+    }
+    return 0;
+}
+
+// --rs-driver=DIR (alone): drive RhythmSignals directly from a call trace on stdin, one call per line in the
+// --signals-trace head format (plan 4.25, L3 on constructed inputs such as the kick gate's pending rule):
+// "F,frame,bassFlux,highFlux,superFlux,b0..b10", "D,frame,g,lag0,lag1,lag2,str0,str1,str2", "C,frame,back,period".
+// Writes DIR/sig.csv (the trace with every call's outputs), DIR/cc.csv and DIR/ps.csv (the cycle-choice and
+// pattern-sequence dumps), as a harness run's --signals-trace, --cc-dump and --ps-dump.
+static int rsDriver() {
+    static RhythmSignals rs;
+    rs.reset();
+    char line[2048];
+    while (std::fgets(line, sizeof line, stdin)) {
+        float v[16] = {0.0f};
+        int n = 0;
+        const char kind = line[0];
+        for (char* p = line + 1; *p == ',' && n < 16;) {
+            char* end = nullptr;
+            v[n++] = std::strtof(p + 1, &end);
+            p = end;
+        }
+        const uint32_t frame = static_cast<uint32_t>(v[0]);
+        if (kind == 'F' && n == 4 + KickEvidence::NB) {
+            rs.onFrame(frame, v[1], v[2], v[3], v + 4);
+        } else if (kind == 'D' && n == 8) {
+            const int lags[3] = {static_cast<int>(v[2]), static_cast<int>(v[3]), static_cast<int>(v[4])};
+            rs.onDecision(frame, v[1], lags, v + 5);
+        } else if (kind == 'C' && n == 3) {
+            rs.onCycle(frame, v[1], v[2]);
+        } else {
+            std::fprintf(stderr, "rs-driver: bad command: %s", line);
+            return 2;
+        }
+        SignalsTrace::hook(nullptr, kind, v, n, rs);
     }
     return 0;
 }
@@ -762,6 +815,21 @@ int main(int rawArgc, char** rawArgv) {
     if (rawArgc == 2 && std::strcmp(rawArgv[1], "--ke-driver") == 0) return keDriver();
     if (rawArgc == 2 && std::strcmp(rawArgv[1], "--ps-driver") == 0) return psDriver();
     if (rawArgc == 2 && std::strcmp(rawArgv[1], "--cc-driver") == 0) return ccDriver();
+    if (rawArgc == 2 && std::strncmp(rawArgv[1], "--rs-driver=", 12) == 0) {
+        const std::string dir = rawArgv[1] + 12;
+        SignalsTrace::out = std::fopen((dir + "/sig.csv").c_str(), "w");
+        SignalsTrace::ccOut = std::fopen((dir + "/cc.csv").c_str(), "w");
+        SignalsTrace::psOut = std::fopen((dir + "/ps.csv").c_str(), "w");
+        if (!SignalsTrace::out || !SignalsTrace::ccOut || !SignalsTrace::psOut) {
+            std::fprintf(stderr, "rs-driver: can't write to %s\n", dir.c_str());
+            return 2;
+        }
+        const int rc = rsDriver();
+        std::fclose(SignalsTrace::out);
+        std::fclose(SignalsTrace::ccOut);
+        std::fclose(SignalsTrace::psOut);
+        return rc;
+    }
     // Split --name=value options from the positional arguments.
     std::vector<char*> pos;
     for (int i = 0; i < rawArgc; i++) {

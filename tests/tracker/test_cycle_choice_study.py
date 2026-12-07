@@ -80,9 +80,11 @@ def test_offline_table_gaps_freeze_and_off_lock_breaks():
     t = CS.BarTable(n)
     A = np.zeros(n, bool)
     A[0] = True
-    t.write(0, nb, A[:nb])
-    t.write(nb, nb, A[nb:])
+    for _ in range(2):                         # seen twice: the table founds the pattern (plan 4.18, 2026-12-07)
+        t.write(0, nb, A[:nb])
+        t.write(nb, nb, A[nb:])
     learned = t.table.stored
+    assert learned == 1
     t.write(0, nb, None)                      # a frozen half: the bar isn't learned, the chain kept
     t.write(nb, nb, A[nb:])
     assert t.table.stored == learned and t.table.last == 0

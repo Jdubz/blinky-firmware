@@ -356,16 +356,12 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path,
     kp = kick_provider(run)
     # Every compared pair on the windows both cover: the snare streams (with and without the reset) together, the
     # kick memory's two together (plan section 6, 2026-12-07)
-    if len(snares) >= 8:   # the trivial baseline (plan section 6, 2026-12-07): a snare on every beat of the chip's cycles
-        sw["T3s"]["baseline"] = C.baseline_t3(C.trace_cycles(run.trace), snares, starts, kchk.lag_s)
     ssh = V.shared(sw)
     out["T3s"] = {k: window_means(v) for k, v in ssh["T3s"].items()}
     out["T3s_reset"] = {k: window_means(v) for k, v in ssh["T3s_reset"].items()}
     out["T3_kick"] = shared_means({"today": t3s_windows(run, kp, kicks, starts, kchk.lag_s, beat_f, gate=True),
                                    "reset": t3s_windows(run, kp, kicks, starts, kchk.lag_s, beat_f, new_slot=True,
-                                                        gate=True),
-                                   "baseline": C.baseline_t3(C.trace_cycles(run.trace), kicks, starts, kchk.lag_s, g,
-                                                             end - kchk.lag_s)})
+                                                        gate=True)})
     out["resets"]["kick"] = new_slot_resets(run, kp, gate=True)
     for p in list(files.values()) + [sn, snf, pcm]:
         Path(p).unlink(missing_ok=True)
@@ -461,7 +457,6 @@ def report(rows: list[dict]) -> str:
                  f"{f3(bc['mean_snare'])}: {V.line(bc['verdict'])}")
     L.append("HELD-OUT CHECK (the reference with the committed weights against the chip's own events on its dump): "
              + "; ".join(f"{r['track']} {r['heldout_check']}" for r in rows if r.get("heldout_check")))
-    L += baseline_report(rows)
     L += reset_report(rows)
     L += ["", "### Role verdict (D.1): events where the chosen memory predicted a snare (+-50 ms), reported only", "",
           "| track | s3 events / in share / precision in / out | nrf events / in share / precision in / out |",
@@ -472,29 +467,6 @@ def report(rows: list[dict]) -> str:
             f"{f3((r['role'].get(t) or {}).get('prec_in'))} / {f3((r['role'].get(t) or {}).get('prec_out'))}"
             for t in ("s3", "nrf")) + " |")
     return "\n".join(L)
-
-
-def baseline_report(rows: list[dict]) -> list[str]:
-    """The trivial baselines (plan section 6, 2026-12-07), h = 1: a hit on every beat of the chip's own cycles
-    (label-free) against the snares and the kicks, the human grid's beats against the kicks (context), and the
-    memories against the beat baseline."""
-    sb = mean_of(rows, lambda r: (r["T3s"].get("baseline") or {}).get("beat_h1"))
-    kb = mean_of(rows, lambda r: (r["T3_kick"].get("baseline") or {}).get("beat_h1"))
-    kg = mean_of(rows, lambda r: (r["T3_kick"].get("baseline") or {}).get("grid_h1"))
-    L = ["", "### The trivial baselines (h = 1)", "",
-         f"- T3s, a snare on every beat of the chip's cycles (label-free): {f3(sb)}",
-         f"- T3 (the kick memory), a kick on every beat of the chip's cycles: {f3(kb)}; on every human-grid beat "
-         f"(context): {f3(kg)}"]
-    for ev in ("nrf_heldout", "nrf", "human"):
-        d = {r["track"]: round(a - b, 3) for r in rows
-             if (a := (r["T3s"].get(ev) or {}).get(f"{BAR_FORM}_h1")) is not None
-             and (b := (r["T3s"].get("baseline") or {}).get("beat_h1")) is not None}
-        L.append(f"- T3s {ev} {BAR_FORM} - beat baseline: {V.line(V.summarize(d, V.snare_noise(BAR_FORM, ev)))}")
-    d = {r["track"]: round(a - b, 3) for r in rows
-         if (a := r["T3_kick"]["today"].get(f"{BAR_FORM}_h1")) is not None
-         and (b := (r["T3_kick"].get("baseline") or {}).get("beat_h1")) is not None}
-    L.append(f"- T3 kick memory {BAR_FORM} - beat baseline: {V.line(V.summarize(d, V.kick_noise(BAR_FORM)))}")
-    return L
 
 
 RESET_EVIDENCE = ("human", "high", "nrf", "nrf_heldout")

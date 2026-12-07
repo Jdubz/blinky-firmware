@@ -32,12 +32,13 @@ def parse_state(line: str) -> dict:
     parts = line.strip().split("|")
     h = parts[0].split(",")
     st = {"chosen": int(h[0]), "challenger": int(h[1]), "lead": float(h[2]), "M": [float(h[3])], "D": [float(h[4])],
-          "cands": []}
+          "leads": [float(h[5])], "cands": []}
     for p in parts[1:]:
         head, a, b = p.split(";")
-        on, mult, n, ptr, M, D = head.split(",")
+        on, mult, n, ptr, M, D, L = head.split(",")
         st["M"].append(float(M))
         st["D"].append(float(D))
+        st["leads"].append(float(L))
         ints = (lambda s: np.array([int(x) for x in s.split(",")], float) / 256.0 if s else np.zeros(0))  # noqa: E731
         st["cands"].append({"on": on == "1", "n": int(n), "ptr": int(ptr), "a": ints(a), "b": ints(b)})
     return st
@@ -75,8 +76,8 @@ def compare(ref: R.CycleChoiceRef, st: dict) -> list:
             if abs(x - y) > 1e-4 * max(1.0, abs(x), abs(y)):
                 bad.append(("sums", k, x, y))
     if (st["chosen"] != ref.chosen or st["challenger"] != ref.challenger
-            or abs(st["lead"] - ref.lead) > 1e-4 * max(1.0, ref.lead)):
-        bad.append(("choice", (st["chosen"], st["challenger"], st["lead"]), (ref.chosen, ref.challenger, ref.lead)))
+            or any(abs(x - y) > 1e-4 * max(1.0, y) for x, y in zip(st["leads"], ref.leads))):
+        bad.append(("choice", (st["chosen"], st["leads"]), (ref.chosen, ref.leads)))
     return bad
 
 
@@ -123,7 +124,9 @@ def random_stream(seed: int, n: int = 600) -> list[tuple]:
         a1 = s3a[:nb].copy()
         b1 = (s3n[:nb] - s3a[:nb]).copy()
         nxt = nb + int(rng.choice([0, 0, 0, 0, -3, 2, 5]))   # contiguous mostly; phase corrections either way
-        out.append(("C", nb, period, novel, hits, a1, b1, nxt))
+        # the kick gate's verdicts on half the cycles (plan 4.25: scoring and learning read the kept hits)
+        keep = (rng.random(nb) < 0.7) if rng.random() < 0.5 else None
+        out.append(("C", nb, period, novel, hits, a1, b1, nxt, keep))
         s3a[:nb] += hits * 256
         s3n[:nb] += 256
         over = s3n > 200 * 256
@@ -139,11 +142,13 @@ def to_cmd(c: tuple) -> str:
         return f"K {c[1]} {c[2]}"
     if c[0] in ("N", "X"):
         return c[0]
-    _, nb, period, novel, hits, a1, b1, nxt = c
+    _, nb, period, novel, hits, a1, b1, nxt, *rest = c
+    keep = rest[0] if rest else None
     bits = "".join("1" if h else "0" for h in hits)
     # the float32 value's float64 repr: parsed back into a float it is the same float32
-    return (f"C {nb} {float(np.float32(period))!r} {novel} {nxt} {bits} " + ",".join(str(int(x)) for x in a1) + " "
-            + ",".join(str(int(x)) for x in b1))
+    cmd = (f"C {nb} {float(np.float32(period))!r} {novel} {nxt} {bits} " + ",".join(str(int(x)) for x in a1) + " "
+           + ",".join(str(int(x)) for x in b1))
+    return cmd if keep is None else cmd + " " + "".join("1" if k else "0" for k in keep)
 
 
 def apply(ref: R.CycleChoiceRef, c: tuple) -> None:
@@ -158,8 +163,9 @@ def apply(ref: R.CycleChoiceRef, c: tuple) -> None:
     elif c[0] == "X":
         ref.reset()
     else:
-        _, nb, period, novel, hits, a1, b1, nxt = c
-        ref.cycle(np.asarray(hits, bool), a1 / 256.0, b1 / 256.0, float(np.float32(period)), bool(novel), nxt)
+        _, nb, period, novel, hits, a1, b1, nxt, *rest = c
+        keep = rest[0] if rest else None
+        ref.cycle(np.asarray(hits, bool), a1 / 256.0, b1 / 256.0, float(np.float32(period)), bool(novel), nxt, keep)
 
 
 def check_stream(stream: list[tuple]) -> dict:
@@ -174,8 +180,8 @@ def check_stream(stream: list[tuple]) -> dict:
         st = parse_state(line)
         if not exact(ref):
             out["inexact"] += 1   # can't happen with the Q8 step: counted, and the tests require 0
-        if (c[0] == "C" and ref.close and (st["chosen"], st["challenger"]) != (ref.chosen, ref.challenger)
-                and ref.adopt(st["chosen"], st["challenger"], st["lead"])):
+        if (c[0] == "C" and ref.close and R.CycleChoiceRef._key(st["chosen"], st["leads"])
+                != R.CycleChoiceRef._key(ref.chosen, ref.leads) and ref.adopt(st["chosen"], st["leads"])):
             out["adopted"] += 1
         out["compared"] += 1
         out["chosen_bar"] += st["chosen"] != 0
@@ -260,10 +266,16 @@ def _mutated(name):
 
 
 @pytest.mark.parametrize("name", ["non_causal", "not_phase_aligned", "snap_wraps_the_cycle", "circular_matching",
-                                  "no_hysteresis", "ties_to_longer", "dormancy_on_learned_cycles_only"])
+                                  "no_hysteresis", "ties_to_longer", "dormancy_on_learned_cycles_only",
+                                  "scores_every_hit", "one_lead_timer"])
 def test_mutants_fail_parity(name):
+    def bad_of(st):  # noqa: E306
+        try:
+            return len(check_stream(st)["bad"])
+        except AssertionError:   # the snap wrapping the cycle breaks the keep mask's destinations: the reference fails
+            return 1
     with _mutated(name):
-        bad = sum(len(check_stream(st)["bad"]) for st in [random_stream(s) for s in range(4)] + [tie_stream()])
+        bad = sum(bad_of(st) for st in [random_stream(s) for s in range(4)] + [tie_stream()])
     assert bad, f"{name} matched the chip on every stream"
 
 

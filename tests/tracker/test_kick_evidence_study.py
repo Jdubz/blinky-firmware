@@ -106,7 +106,7 @@ def test_flags_and_weights_read_no_labels():
     assert list(inspect.signature(KS.p_weights).parameters) == ["events", "dec"]
     conf, unc = KS.flags([10, 20, 30, 40], {10: (0, False), 20: (3000, True)})
     assert conf == [20, 30, 40] and unc == [10]
-    w = KS.p_weights([10, 20, 30], {10: (0, False), 20: (1541, True)})
+    w = KS.p_weights([10, 20, 30], {10: (0, False), 20: (1542, True)})   # P at beta (1542, 2026-12-07): 1/2
     assert w == {10: (False, 0), 20: (True, 128), 30: (True, 256)}
 
 

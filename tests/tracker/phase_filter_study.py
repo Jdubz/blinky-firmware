@@ -129,7 +129,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     all_wins, sn_w = {}, {}
     for name in VARIANTS:
         wins, t3chk, ncyc = C.score_track(rows, cycles[name], det, labels, g["beat_s"], end, lag.lag_s,
-                                          f"{stem} {name} T3", g["origin_s"])
+                                          f"{stem} {name} T3")
         t2f = W.t2_frames(res.frames, phases[name], kicks, [w["t0"] for w in wins], lag.lag_s)
         for w, v in zip(wins, t2f):
             w["T2_frames"] = v
@@ -142,7 +142,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             out["windows"] = wins
         out["variants"][name] = rec
     # T3 and T3s of today and the shadow on the windows both score (plan section 6, 2026-12-07)
-    t3m = V.shared_records(all_wins, ["T3", "T3_beat", "T3_grid"] + [f"T3_h{h}" for h in HORIZONS])
+    t3m = V.shared_records(all_wins, ["T3"] + [f"T3_h{h}" for h in HORIZONS])
     snm = SM.shared_snare_means(sn_w)
     for name in VARIANTS:
         out["variants"][name].update(t3m[name], T3s=snm[name])
@@ -155,7 +155,9 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
                      "pf_diff_ms_p95": round(float(np.percentile(dms, 95)), 1) if len(dms) else None,
                      "at_bound": round(float(np.mean(bound)), 4), "restarts_per_min": round(60.0 * jumps / end, 1),
                      "pf_sd_ms_median": round(float(np.nanmedian(np.sqrt(res.var[m]))) / FPS * 1000.0, 2),
-                     "kick_events": int(len(res.events))}
+                     "kick_events": int(len(res.events)),
+                     "lambda0_per_s_median": round(float(np.nanmedian(res.lam0[m])) * FPS, 2) if m.any() else None,
+                     "aligned_per_min": round(60.0 * res.aligned / end, 1)}
     for p in list(tk.run.files.values()) + [d / "run" / "snare.csv"]:
         Path(p).unlink(missing_ok=True)
     pcm.unlink(missing_ok=True)
@@ -214,19 +216,6 @@ def tag(name: str) -> str:
 
 
 
-def baseline_lines(tracks: list[dict]) -> list[str]:
-    """The trivial baselines (plan section 6, 2026-12-07), h = 1, per variant on the windows every variant scores: an
-    accent on every beat of the variant's own cycles (label-free) and a kick on every human-grid beat (context), and
-    each variant's T3 against its beat baseline."""
-    L = ["", "### The trivial baselines (h = 1)", ""]
-    for n in VARIANTS:
-        L.append(f"- {n}: T3 {f3(mean_col(tracks, lambda t: t['variants'][n].get('T3')))}, beat baseline "
-                 f"{f3(mean_col(tracks, lambda t: t['variants'][n].get('T3_beat')))}, human grid "
-                 f"{f3(mean_col(tracks, lambda t: t['variants'][n].get('T3_grid')))}")
-        d = {t["track"]: round(t["variants"][n]["T3"] - t["variants"][n]["T3_beat"], 3) for t in tracks
-             if t["variants"][n].get("T3") is not None and t["variants"][n].get("T3_beat") is not None}
-        L.append(f"  - {n} T3 - its beat baseline: {V.line(V.summarize(d, V.kick_noise('1x')))}")
-    return L
 
 def report(tracks: list[dict], flags: list[dict]) -> str:
     L = ["## The phase filter's what-if (plan 4.17 L5): the shadow phase beside today's (harness only)", "",
@@ -254,16 +243,17 @@ def report(tracks: list[dict], flags: list[dict]) -> str:
         L.append("")
     L += ["### T2 (the diagnostic) and the shadow", "",
           "| track | T2 rows today | T2 frames today / shadow | cycles today / shadow | pfDiffMs median / p95 | "
-          "V at bound | restarts/min | pfSd median ms |", "|---|---|---|---|---|---|---|---|"]
+          "V at bound | restarts/min | pfSd median ms | lambda_0 /s | aligned/min |",
+          "|---|---|---|---|---|---|---|---|---|---|"]
     for t in tracks:
         vs, s = t["variants"], t["shadow"]
         L.append(f"| {tag(t['track'])} | {f3(vs['today']['T2_rows'])} | {f3(vs['today']['T2_frames'])} / "
                  f"{f3(vs['shadow']['T2_frames'])} | {vs['today']['cycles']} / {vs['shadow']['cycles']} | "
                  f"{s['pf_diff_ms_median']} / {s['pf_diff_ms_p95']} | {s['at_bound']} | {s['restarts_per_min']} | "
-                 f"{s['pf_sd_ms_median']} |")
+                 f"{s['pf_sd_ms_median']} | {s.get('lambda0_per_s_median')} | {s.get('aligned_per_min')} |")
     L.append("| **mean** | " + f3(mean_col(tracks, lambda t: t["variants"]["today"]["T2_rows"])) + " | "
              + " / ".join(f3(mean_col(tracks, lambda t, n=n: t["variants"][n]["T2_frames"])) for n in VARIANTS)
-             + " | | | | | |")
+             + " | | | | | | | |")
     L += ["", "### The bar (plan 4.17, fixed before the measurement) at h = 1; h = 2, 4 reported", ""]
     for h in HORIZONS:
         b = bar(tracks, h)
@@ -273,7 +263,6 @@ def report(tracks: list[dict], flags: list[dict]) -> str:
                  f"**{'met' if b['met'] else 'missed'}** {b['checks']} (the old rule)")
         L.append(f"  - T3: {V.line(b['verdict_T3'])}")
         L.append(f"  - T3s: {V.line(b['verdict_T3s'])}")
-    L += baseline_lines(tracks)
     L += ["", "### pfSd as a flag (the shadow's windows): AUROC, tracks +/-, low-quartile failure ratio, vote", "",
           "| signal | T1 AUROC | T1 +/- | T1 low-q | T3 AUROC | T3 +/- | T3 low-q | votes T1 | votes T3 |",
           "|---|---|---|---|---|---|---|---|---|"]
