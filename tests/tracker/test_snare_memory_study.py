@@ -63,7 +63,7 @@ def test_in_pattern_known_answers():
 
 def test_chip_evidence_goes_through_the_causal_provider():
     src = Path(M.__file__).read_text()
-    assert "prov = provider_of(ev)" in src and "t3s(run, prov," in src and "choice_wraps(run, prov," in src
+    assert "prov = provider_of(ev)" in src and "t3s_windows(run, prov," in src and "choice_wraps(run, prov," in src
     import ast
     calls = [c for c in ast.walk(ast.parse(src)) if isinstance(c, ast.Call) and getattr(c.func, "id", None) == "constant"]
     assert calls and all(isinstance(c.args[0], ast.Name) and c.args[0].id == "human" for c in calls)   # human only
@@ -196,6 +196,9 @@ def test_kick_bar_known_answers():
 
 def test_reset_bar_reads_the_right_streams():
     rows = [{"track": "a", "T3s": {"high": {"chosen_h1": 0.2}}, "T3s_reset": {"high": {"chosen_h1": 0.1},
-                                                                             "nrf": {"chosen_h1": 0.25}}}]
+                                                                             "nrf": {"chosen_h1": 0.25},
+                                                                             "nrf_heldout": {"chosen_h1": 0.22}}}]
     assert M.reset_bar(rows, 1, "today")["mean_a"] == 0.2 and M.reset_bar(rows, 1, "reset")["mean_a"] == 0.1
-    assert M.reset_bar(rows, 1, "today")["mean_b"] == 0.25 and M.reset_bar(rows, 1, "today")["met"]
+    # the held-out events by default (2026-12-07); the in-sample ones on request
+    assert M.reset_bar(rows, 1, "today")["mean_b"] == 0.22 and M.reset_bar(rows, 1, "today")["met"]
+    assert M.reset_bar(rows, 1, "today", ev="nrf")["mean_b"] == 0.25

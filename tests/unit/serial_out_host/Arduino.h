@@ -49,6 +49,7 @@ uint32_t ulTaskNotifyTake(BaseType_t clear, TickType_t ticks);
 void vTaskDelay(TickType_t ticks);
 BaseType_t xTaskGetSchedulerState();
 bool xPortInIsrContext();
+BaseType_t xPortGetCoreID();
 BaseType_t xTaskCreatePinnedToCore(TaskFunction_t entry, const char* name, uint32_t stack, void* arg,
                                    UBaseType_t prio, TaskHandle_t* out, BaseType_t core);
 
