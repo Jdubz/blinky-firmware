@@ -179,12 +179,13 @@ private:
     uint8_t held_ = 0;         // frames held since reset, saturating at RING
     uint32_t pendFrame_[PENDING] = {0};
     uint8_t pendLeft_[PENDING] = {0};
-    uint8_t npend_ = 0;
     uint32_t decided_ = 0, confirmed_ = 0, abstained_ = 0;
     uint32_t lastFrame_ = 0, lastDecision_ = 0;
+    float conf_ = 0.0f;
+    // the small members together (R6, 2026-12-07: npend_, lastKick_/haveLast_ and haveConf_ each padded to 4 bytes)
     int16_t lastP_ = 0;
     uint8_t lastN_ = 0;
+    uint8_t npend_ = 0;
     bool lastKick_ = false, haveLast_ = false;
-    float conf_ = 0.0f;
     bool haveConf_ = false;
 };

@@ -554,7 +554,7 @@ private:
         below_ = 0;
         ps_.reset();   // the table follows S3's resets (plan 4.18)
         if (ccOn_) cc_.form(nb_);   // the cycle choice's candidates re-form on S3's cycle (plan 4.24)
-        ccRem_ = 0.0f;              // ... anchored at this wrap: no remainder carried
+        ccAnchor_ = true;           // ... their pointers anchored at this cycle's start
         newSection();
     }
 
@@ -571,7 +571,7 @@ private:
         int ki = 0;
         while (ki < 5 && !within(periodF, ks[ki] * cycle_)) ki++;
         if (ki < 5) m = ks[ki];
-        if (m == 1.0f) { cycle_ = periodF; return true; }
+        if (m == 1.0f) { cycle_ = periodF; ccAnchor_ = true; return true; }   // a new bin width: re-anchor
         if (m == 0.0f) return false;
         if (m > 1.0f) {
             const int k = (int)(m + 0.5f);
@@ -608,6 +608,7 @@ private:
             nb_ = nn;
         }
         cycle_ = periodF;
+        ccAnchor_ = true;   // the cycle choice's pointers re-anchor on the new bins (plan 4.24)
         newSection();
         return true;
     }
@@ -691,17 +692,27 @@ private:
         return true;
     }
 
-    // The cycle choice's pointer step (plan 4.24): from this cycle's start to the next one's (it began at now - nextBack),
-    // in S3's current bins, rounded with the remainder carried (fixed 2026-12-07): the pointers follow the rounded
-    // running position since the bars formed, not a sum of rounded steps. Rounded per step, the error random-walked
-    // whenever the cycle starts jittered, and a bar longer than one cycle read bins it had written n / nb cycles earlier
-    // at a pointer that had drifted since (a steady 128 BPM tracker with starts jittered +-0.6 frame: the bar's T3 on
-    // perfect four-on-the-floor fell from 1.00 to 0.17-0.37, its predictions 21-42 ms late).
+    // The cycle choice's pointer step (plan 4.24, revised 2026-12-07): the pointers follow the next cycle's start (it
+    // began at now - nextBack) relative to a fixed anchor, the start of the cycle where S3's bins were last set (formation,
+    // a remap, or any change of S3's cycle_), in S3's bins rounded: elapsed frames since the anchor x nb / cycle_. The step
+    // is that position less the last one. So the start's own jitter never accumulates (each position is computed afresh
+    // from the anchor; rounding each step on its own random-walked), and the time-to-bins conversion only spans one
+    // stretch of a constant cycle_ (carrying a remainder across those integrated any gap between cycle_ and the start
+    // spacing). Exact in integers: the elapsed time in Q8 frames (int64), cycle_ in Q8, rounded half away from zero.
     int toNextBins(uint32_t startFrame, float back, uint32_t now, float nextBack) {
-        const float span = (float)(int32_t)(now - startFrame) + back - nextBack;
-        const float x = span * (float)nb_ / cycle_ + ccRem_;
-        const int step = (int)lroundf(x);
-        ccRem_ = x - (float)step;
+        if (ccAnchor_) {
+            ccAnchorFrame_ = startFrame;
+            ccAnchorBack_ = back;
+            ccPos_ = 0;
+            ccAnchor_ = false;
+        }
+        const int64_t e = (int64_t)(int32_t)(now - ccAnchorFrame_) * 256 + (int64_t)lroundf((ccAnchorBack_ - nextBack) * 256.0f);
+        const int64_t c = (int64_t)lroundf(cycle_ * 256.0f);
+        const int64_t num = e * nb_;
+        const int64_t mag = (2 * (num < 0 ? -num : num) + c) / (2 * c);   // |num| / c rounded half up
+        const int32_t pos = (int32_t)(num < 0 ? -mag : mag);
+        const int step = (int)(pos - ccPos_);
+        ccPos_ = pos;
         return step;
     }
 
@@ -896,10 +907,8 @@ private:
     Picker<16> presence_;            // needs PRESENCE_AVG + 1 = 13
     Picker<8> kickPick_, highPick_;   // need PRE_AVG + 1 = 7
     uint32_t lastPresence_ = 0;
-    bool havePresence_ = false;
     EventRing kicks_, highs_;
     uint32_t lastKick_ = 0, lastFrame_ = 0;   // full frames: S1's evidence, and the jump check of the rings
-    bool haveKick_ = false, haveFrame_ = false;
     uint32_t kickTotal_ = 0, highTotal_ = 0;
     // S1
     uint32_t winFrame_[SUP_WIN] = {0};   // full frames: a long quiet gap can't alias old entries into the span
@@ -907,29 +916,21 @@ private:
     int winHead_ = 0, winCount_ = 0;
     uint32_t runStart_ = 0;              // the first entry of the window's current run
     float L_ = 0.0f, pending_ = 0.0f;
-    bool locked_ = false;
     uint32_t lockFrame_ = 0;   // the decision S1 first locked at (prevLock_)
-    uint16_t switches_ = 0;
     float support_ = 0.0f;
-    bool haveSupport_ = false;
     uint32_t lastSupportFrame_ = 0;
     // S2
     float agree_ = 0.0f, agreeLock_ = 0.0f;
-    bool haveAgree_ = false, haveAgreeLock_ = false;
     // S3
     uint16_t alpha_[MAX_BINS] = {0}, beta_[MAX_BINS] = {0};
     int nb_ = 0;
     float cycle_ = 0.0f;
-    bool s3Active_ = false;
     float quiet_ = 0.0f, frozen_ = 0.0f, ema_ = 0.0f;
-    bool haveEma_ = false;
     int below_ = 0;
     float repPred_ = 0.0f, repN_ = 0.0f;
-    bool haveRep_ = false, haveRepN_ = false;
     float recent_[2] = {0.0f, 0.0f};
     float recentMax_ = 0.0f;
     int recentReps_ = 0;
-    bool havePrev_ = false;
     uint32_t prevFrame_ = 0;
     float prevBack_ = 0.0f, prevPeriod_ = 0.0f, prevLock_ = 0.0f;
     uint32_t s3SkippedLong_ = 0;
@@ -937,25 +938,34 @@ private:
     // S3's section rules (n <= alpha + beta <= 201 events: uint8); the kick ring's rejected flags, one bit per slot
     uint8_t gateC_[MAX_BINS] = {0}, gateN_[MAX_BINS] = {0};
     uint8_t kickRej_[(EVENT_RING + 7) / 8] = {0};
-    bool gateOn_ = true;
     // the pattern-sequence table (plan 4.18 (b))
     PatternSequence ps_;
     float psPred_ = 0.0f, sum1_ = 0.0f, sumPs_ = 0.0f;
-    bool havePs_ = false, psOn_ = true;
-    uint8_t choice_ = 1;
     // the cycle choice (plan 4.24)
     CycleChoice cc_;
-    bool ccOn_ = true;
-    float ccRem_ = 0.0f;   // the pointers' carried remainder, in S3's bins (toNextBins)
+    // the pointers' anchor (toNextBins): its frame and back, and the bins from it to the last start stepped to (ccAnchor_:
+    // re-anchor at the next step)
+    uint32_t ccAnchorFrame_ = 0;
+    float ccAnchorBack_ = 0.0f;
+    int32_t ccPos_ = 0;
+
     // the kick evidence (plan 4.25)
     KickEvidence ke_;
-    bool keOn_ = true;
     // the snare score (stage D)
     SnareScore snare_;
-    bool snareOn_ = true;
     // peakiness and trust
     float peakiness_ = 0.0f;
-    bool havePeak_ = false;
     float trustTarget_ = 0.0f, trust_ = 0.0f;
-    bool haveTarget_ = false, haveTrust_ = false;
+
+    // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
+    uint16_t switches_ = 0;
+    uint8_t choice_ = 1;
+    bool havePresence_ = false, haveKick_ = false, haveFrame_ = false, locked_ = false, haveSupport_ = false;
+    bool haveAgree_ = false, haveAgreeLock_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false;
+    bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, havePs_ = false, psOn_ = true, ccOn_ = true;
+    bool ccAnchor_ = true, keOn_ = true, snareOn_ = true, havePeak_ = false, haveTarget_ = false, haveTrust_ = false;
 };
+
+// R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, where the
+// json info's rsBytes is this sizeof (it has no pointers, so the host's equals the chip's).
+static_assert(sizeof(RhythmSignals) <= 4096, "RhythmSignals over R6's 4096 B: pack or find room, don't trim features");

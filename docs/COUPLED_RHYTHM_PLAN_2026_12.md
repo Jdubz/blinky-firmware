@@ -3793,7 +3793,6 @@ Each branch run is set against a staging run of the same study, dispatched in th
 
 - **Within the branch, chosen against 1×** is +0.023 [−0.001, +0.056], p 0.061: no track down beyond its own noise. On staging it is −0.008 [−0.027, +0.011].
 - **The gains:** trance-infected +0.268, techno-dub +0.097, techno-machine +0.087. **The losses:** trap −0.045, dnb-energetic −0.022.
-- **Against the trivial baseline** (an accent on every beat of the chip's cycles, 0.559), the chosen cycle is still 0.067 below it, 12 of 15 tracks down (−0.098 on staging).
 
 **The pattern-sequence table** (study `pattern_sequence`, 47790045457 against 47790048782):
 - The table, h = 1: 0.411 → **0.442**, +0.032 [+0.000, +0.070], p 0.049, 10 up / 5 down (reading: gain). Trap −0.055 and techno-machine −0.026 are down beyond their own noise.
