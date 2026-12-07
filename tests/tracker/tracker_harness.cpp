@@ -122,6 +122,7 @@ int usage() {
         "  --frame-features=PATH  per-frame feature dump\n"
         "  --frame-features-exact=1  the frame dump at 9 significant digits (float32 round trip; snare stage D)\n"
         "  --acf-trace=PATH  each tempo decision next to the old batch code's on the same snapshot\n"
+        "  --phase-trace=PATH  the phase filter's inputs (plan 4.17): decisions, patterns, today's phase per frame\n"
         "  --rhythm-oracle=PATH [--rhythm-oracle-sources=012] [--rhythm-oracle-dump=PATH]  D1 oracle input\n"
         "  --acf-snapshots=PATH  each valid decision's source-0 snapshot, period and accent (plan 4g)\n"
         "  --ps-dump=PATH  each cycle's 1x and pattern-sequence predictions (plan 4.18)\n"
@@ -259,10 +260,38 @@ void stepFull() {
 }
 }  // namespace SnareDump
 
-// The tracker's one frame hook: the frame dump and the standalone full snare score, each when asked for.
+// ---- The phase filter's inputs (--phase-trace=PATH, plan 4.17) ----
+// What a second phase estimate beside today's reads of the tracker, in the order it happens, on RhythmSignals' clock:
+//   D,frame,target,periodF,jump      each applied decision (after today's phase correction)
+//   A,frame,bin0,rotated,n,p0..      each PLP analysis that wrote the pattern (bin0: the frame where bin 0 sits)
+//   S,frame,n,p0..                   each slot check (it may blend a cached pattern in)
+//   F,frame,phase,periodF,kicks      the end of every spectral frame: today's phase and period, the kick events so far
+// D and A lines of a frame come before its F line; S lines after the F line of the update's last frame.
+namespace PhaseTrace {
+FILE* out = nullptr;
+const AudioTracker* tracker = nullptr;
+void hook(void*, char kind, uint32_t frame, const double* v, int nv, const float* p, int n) {
+    std::fprintf(out, "%c,%u", kind, frame);
+    for (int i = 0; i < nv; i++) std::fprintf(out, ",%.17g", v[i]);
+    if (kind != 'D') {
+        std::fprintf(out, ",%d", n);
+        for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", static_cast<double>(p[i]));
+    }
+    std::fputc('\n', out);
+}
+void frame() {
+    std::fprintf(out, "F,%u,%.9g,%.9g,%u\n", tracker->getSignalFrame(), static_cast<double>(tracker->getPlpPhase()),
+                 static_cast<double>(tracker->getPlpPeriodF()),
+                 static_cast<unsigned>(tracker->getRhythmSignals().kickEvents()));
+}
+}  // namespace PhaseTrace
+
+// The tracker's one frame hook: the frame dump, the standalone full snare score and the phase trace's frame lines,
+// each when asked for.
 void harnessFrameHook(void*) {
     if (FrameDump::out) FrameDump::hook(nullptr);
     if (SnareDump::fullOut) SnareDump::stepFull();
+    if (PhaseTrace::out) PhaseTrace::frame();
 }
 
 // ---- Tempo decision trace (--acf-trace=PATH, ACF equivalence) ----
@@ -398,6 +427,7 @@ float hook(void*, int src, float value) {
 static const char* g_tatum = nullptr;           // --tatum=PATH
 static int g_tatumFilter = 0;                   // --tatum-filter=N (bit 1 H1, bit 2 H2)
 static const char* g_tatumFilterDump = nullptr; // --tatum-filter-dump=PATH
+static const char* g_phaseTrace = nullptr;      // --phase-trace=PATH (plan 4.17, the phase filter's inputs)
 
 namespace Tatum {
 std::vector<float> bySframe;   // tau per frame on RhythmSignals' clock; 0 = absent
@@ -795,6 +825,10 @@ int main(int rawArgc, char** rawArgv) {
                 g_rhythmOracleDump = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--phase-trace=", 14) == 0) {
+                g_phaseTrace = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--tatum=", 8) == 0) {
                 g_tatum = eq + 1;
                 continue;
@@ -955,7 +989,16 @@ int main(int rawArgc, char** rawArgv) {
         std::fputc('\n', FrameDump::out);
         FrameDump::tracker = &tracker;
     }
-    if (FrameDump::out || SnareDump::fullOut) tracker.setFrameHook(harnessFrameHook, nullptr);
+    if (g_phaseTrace) {
+        PhaseTrace::out = std::fopen(g_phaseTrace, "w");
+        if (!PhaseTrace::out) {
+            std::fprintf(stderr, "cannot open %s\n", g_phaseTrace);
+            return 2;
+        }
+        PhaseTrace::tracker = &tracker;
+        tracker.setPhaseTraceHook(PhaseTrace::hook, nullptr);
+    }
+    if (FrameDump::out || SnareDump::fullOut || PhaseTrace::out) tracker.setFrameHook(harnessFrameHook, nullptr);
 
     if (g_acfSnapshots) {
         AcfTraceDump::snapshots = std::fopen(g_acfSnapshots, "w");
@@ -1127,6 +1170,7 @@ int main(int rawArgc, char** rawArgv) {
     }
     std::fclose(out);
     if (patternOut) std::fclose(patternOut);
+    if (PhaseTrace::out) std::fclose(PhaseTrace::out);
     if (SignalsTrace::out) std::fclose(SignalsTrace::out);
     if (SignalsTrace::psOut) std::fclose(SignalsTrace::psOut);
     if (SignalsTrace::ccOut) std::fclose(SignalsTrace::ccOut);
