@@ -146,33 +146,30 @@ public:
     // Learn one cycle's hits (nb bins; keep: the kick gate's verdict per raw hit, nullptr = every hit kept); returns the
     // stored pattern it joined (-1: an outlier with no stored pattern to join, not learned, the chain broken).
     int learn(const bool* hits, int nb, const bool* keep = nullptr) {
-        bool kept[MAX_BINS];
-        for (int i = 0; i < nb; i++) kept[i] = hits[i] && (!keep || keep[i]);
+        // the kept hits are read through hits and keep (no copy: the audio task's stack, plan 4.18 L6)
         int best = -1, bm = 0, bd = 1;
-        if (k_ > 0) best = nearest(kept, nb, bm, bd);
+        if (k_ > 0) best = nearest(hits, keep, nb, bm, bd);
         int j = best;
         bool matched = best >= 0 && 10 * bm >= 4 * bd;
         if (!matched) {   // F < 0.8 against every stored pattern: an outlier
             int o = -1;
             for (int b = 0; b < bufN_ && o < 0; b++) {
-                bool mb[MAX_BINS] = {false};
-                for (int i = 0; i < nb; i++) mb[i] = (buf_[b][i >> 3] >> (i & 7)) & 1u;
                 int m, d;
-                maskF(kept, mb, nb, m, d);
+                maskF(hits, keep, [this, b](int i) { return held(b, i); }, nb, m, d);
                 if (10 * m >= 4 * d) o = b;
             }
             if (o >= 0 && room()) {
                 j = found(nb, o);
                 matched = true;
             } else {
-                hold(kept, nb);
+                hold(hits, keep, nb);
                 if (best < 0) { prev_ = -1; return -1; }
             }
         }
         // S3's snap against this pattern's counts, inside the cycle: a hit one bin off a bin that expects it more (and
         // isn't itself hit) moves there; a dropped hit moves too and is learned as a miss where it lands.
         bool lb[MAX_BINS], kb[MAX_BINS];
-        for (int i = 0; i < nb; i++) { lb[i] = hits[i]; kb[i] = kept[i]; }
+        for (int i = 0; i < nb; i++) { lb[i] = hits[i]; kb[i] = kept(hits, keep, i); }
         for (int i = 0; i < nb; i++) {
             if (!hits[i]) continue;
             int to = i;
@@ -182,7 +179,7 @@ public:
                 if (q < 0 || q >= nb || hits[q] || lb[q]) continue;
                 if (alpha_[j][q] > alpha_[j][to]) to = q;
             }
-            if (to != i) { lb[i] = false; lb[to] = true; kb[to] = kept[i]; kb[i] = false; }
+            if (to != i) { lb[i] = false; lb[to] = true; kb[to] = kept(hits, keep, i); kb[i] = false; }
         }
         for (int i = 0; i < nb; i++) if (lb[i] && kb[i]) alpha_[j][i] += 256;
         n_[j] += 256;
@@ -230,17 +227,18 @@ public:
     }
 
 private:
+    static bool kept(const bool* hits, const bool* keep, int i) { return hits[i] && (!keep || keep[i]); }
+    bool held(int b, int i) const { return (buf_[b][i >> 3] >> (i & 7)) & 1u; }
+
     // The stored pattern a cycle's kept hits match best (F = 2m / d, compared exactly as fractions; first maximum on ties,
     // as numpy's argmax), and its m, d.
-    int nearest(const bool* kept, int nb, int& bm, int& bd) const {
+    int nearest(const bool* hits, const bool* keep, int nb, int& bm, int& bd) const {
         int best = 0;
         bm = -1;
         bd = 1;
         for (int j = 0; j < k_; j++) {
-            bool pred[MAX_BINS] = {false};
-            for (int i = 0; i < nb; i++) pred[i] = predicted(j, i, nb);
             int m, d;
-            maskF(kept, pred, nb, m, d);
+            maskF(hits, keep, [this, j, nb](int i) { return predicted(j, i, nb); }, nb, m, d);
             if (bm < 0 || (int32_t)m * bd > (int32_t)bm * d) { best = j; bm = m; bd = d; }
         }
         return best;
@@ -269,7 +267,7 @@ private:
             if (prev_ == j) prev_ = -1;
         }
         memset(alpha_[j], 0, sizeof(alpha_[j]));
-        for (int i = 0; i < nb; i++) if ((buf_[o][i >> 3] >> (i & 7)) & 1u) alpha_[j][i] = 256;
+        for (int i = 0; i < nb; i++) if (held(o, i)) alpha_[j][i] = 256;
         n_[j] = 256;
         age_[j] = 0;
         for (int b = o; b + 1 < bufN_; b++) memcpy(buf_[b], buf_[b + 1], sizeof(buf_[b]));
@@ -278,13 +276,14 @@ private:
     }
 
     // Hold an outlier's kept hits (the oldest goes when OUTLIERS are held).
-    void hold(const bool* kept, int nb) {
+    void hold(const bool* hits, const bool* keep, int nb) {
         if (bufN_ == OUTLIERS) {
             for (int b = 0; b + 1 < OUTLIERS; b++) memcpy(buf_[b], buf_[b + 1], sizeof(buf_[b]));
             bufN_--;
         }
         memset(buf_[bufN_], 0, sizeof(buf_[bufN_]));
-        for (int i = 0; i < nb; i++) if (kept[i]) buf_[bufN_][i >> 3] = (uint8_t)(buf_[bufN_][i >> 3] | (1u << (i & 7)));
+        for (int i = 0; i < nb; i++)
+            if (kept(hits, keep, i)) buf_[bufN_][i >> 3] = (uint8_t)(buf_[bufN_][i >> 3] | (1u << (i & 7)));
         bufN_++;
     }
 
@@ -296,24 +295,25 @@ private:
         return a >= l && a > r && 5u * ((uint32_t)a + 128u) >= 2u * ((uint32_t)n_[j] + 256u);
     }
 
-    // F between two bin sets at +-1 bin inside the cycle (2026-12-07: not circular, its first and last bins are a cycle
-    // apart), one to one, each hit trying its own bin, then the one below, then the one above: F = 2m / d with d = hits
-    // + predictions (d = 0: both empty, F = 1).
-    static void maskF(const bool* hits, const bool* pred, int nb, int& m, int& d) {
+    // F between the kept hits and a bin set (pred(i)) at +-1 bin inside the cycle (2026-12-07: not circular, its first
+    // and last bins are a cycle apart), one to one, each hit trying its own bin, then the one below, then the one above:
+    // F = 2m / d with d = hits + predictions (d = 0: both empty, F = 1).
+    template <class Pred>
+    static void maskF(const bool* hits, const bool* keep, Pred pred, int nb, int& m, int& d) {
         bool used[MAX_BINS];
         int nh = 0, np = 0;
         m = 0;
         for (int i = 0; i < nb; i++) {
             used[i] = false;
-            if (pred[i]) np++;
+            if (pred(i)) np++;
         }
         for (int i = 0; i < nb; i++) {
-            if (!hits[i]) continue;
+            if (!kept(hits, keep, i)) continue;
             nh++;
             const int qs[3] = {i, i - 1, i + 1};
             for (int t = 0; t < 3; t++) {
                 const int q = qs[t];
-                if (q >= 0 && q < nb && !used[q] && pred[q]) { used[q] = true; m++; break; }
+                if (q >= 0 && q < nb && !used[q] && pred(q)) { used[q] = true; m++; break; }
             }
         }
         d = nh + np;
