@@ -228,7 +228,9 @@ def main() -> int:
         a.json.write_text(json.dumps({"tracks": [{**r, "sweep": {s: {str(d): v for d, v in c.items()}
                                                                 for s, c in r["sweep"].items()}} for r in rows]}))
     if a.noise_out:
-        a.noise_out.write_text(json.dumps(noise_table(rows, os.environ.get("GITHUB_RUN_ID", "local")), indent=1) + "\n")
+        src = f"tracker-study run {os.environ['GITHUB_RUN_ID']} (subframe)" if os.environ.get("GITHUB_RUN_ID") \
+            else "local run (subframe)"
+        a.noise_out.write_text(json.dumps(noise_table(rows, src), indent=1) + "\n")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             f.write(text + "\n")
