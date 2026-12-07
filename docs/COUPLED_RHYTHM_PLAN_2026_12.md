@@ -809,7 +809,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 3. **Window:** W = 256 frames (4.096 s), Seppänen's 512 samples at 125 Hz. Causal: τ at frame f reads frames f − 255 … f. Absent until the window is full.
 4. **ACF:** the exact mean-subtracted lag sums of `SlidingAcf` (int64, as `centered()`), lags 0–21. Normalized unbiased, as the tempo refinement: r(L) = (C[L]/(n − L)) / (C[0]/n), in float32. Absent when C[0] < 1e-10 (silence or a constant).
 5. **τ:**
-   - the **shortest** lag L in 4–20 frames (a 16th at 187 BPM to an 8th at 94 BPM) where r has a local maximum (r(L) > r(L − 1), r(L) ≥ r(L + 1)) at or above the floor: the fastest regular pulse (Klapuri);
+   - the **shortest** lag L in 4–20 frames (a 16th at 187 BPM to an 8th at 94 BPM) where r has a local maximum (r(L) > r(L − 1), r(L) ≥ r(L + 1)) at or above the floor: the fastest regular pulse (Klapuri); *(changed 2026-12-07: and with harmonic support at 2τ and 4τ, "Review fix" below)*;
    - refined by the parabola through r(L − 1), r(L), r(L + 1) (offset clamped to ±0.5, as the tempo ACF's);
    - then refined again at the largest multiple m ≥ 2 with m·τ ≤ 20 that has its own local maximum within one lag of m·τ: that peak's parabola, divided by m. Integer lags sample a fractional period's peak coarsely, and the error divides by m. Derived on synthetic trains: −1.9% → −0.5% for 16ths at 174 BPM, −1.5% → +0.8% at 128 BPM.
    - **Why the shortest, not the largest, peak (found while designing):** on 16ths at 174 BPM (5.39 frames) the largest peak is at 3 sixteenths, 16.09 frames, because that multiple is nearly an integer lag and its peak is sharpest. Its vote lands at 1.5 beats, and H2 would then keep a ×1.5 period and drop the beat.
@@ -920,6 +920,22 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - **L4:** with `--tatum` and `--tatum-filter=0`, the rows, signals trace, pattern dump, ACF trace and frame dump equal the run without the hook, byte for byte (A5, A13h). The mutant (a filter acting at mode 0) fails.
   - **R3:** τ is identical with the pattern bias at 0.3 and at 0 on A1 with graded ghost hats; the mutant (a tatum read from the picks) differs.
 - **Generator tests:** A13h is deterministic by seed, and its hat and kick truths match the audio within 2 ms.
+
+#### Review fix (2026-12-07): harmonic support for τ
+
+A review found that the τ rule as built (the shortest local peak ≥ 0.40) is none of the cited methods: Klapuri uses harmonic support, Seppänen picks jointly with priors, Gouyon uses two-way mismatch. Fixed in `tatum_ref.py`, tests first:
+- **The rule:** a candidate lag is accepted only if r reaches **H_FLOOR = 0.40** within one lag of 2τ and of 4τ (rounded): the fastest pulse whose multiples are regular too (Klapuri: the tatum is the pulse every other period is a multiple of). It is then refined as before.
+  - H_FLOOR is set as R_FLOOR was, on synthetic room noise only (A9, seeds 0–4, device level). Its largest r over lags 8–81 in every full window was 0.30–0.35 (0.35 on seed 0); the floor is the next multiple of 0.05.
+  - The synthetic tatums hold 0.44 or more at 2τ and 4τ: 16ths with 20% dropped give 0.44 and 0.47; accented 16ths 0.45 at 2τ.
+- **The table** now reaches lag 81 (4τ at τ = 20, plus the parabola's neighbour).
+- **A flam is not a tatum** (new L1 case): two hits 5 frames apart on every beat put a peak at lag 5 (r about 0.6), but r at 10 and 20 is about 0.
+  - As built, τ read 5 on 94% of frames, and its vote (20) is outside the beat's family, so H2 would drop the right beat.
+  - With harmonic support τ is absent there. The mutant (no harmonic support) fails the case.
+  - The no-floor mutant now removes both floors.
+- **L2 changed:** A5's τ is present on 99.3% of frames instead of all of them. The absent frames are the windows holding a fill (every 8th bar breaks the hats' regularity at 2τ). The test now asserts that every absent frame's window holds a fill. A6, A8, A13h and every other L2 case are unchanged: A13h's H2 still lifts T3 against the truth from 0.355 to 0.420, and the C++ filter's keep still equals the reference's.
+- **Cost, if ported:** the table's 82 int64 lag sums make about **1.7 KB** (from 1.22 KB) and about 18 µs a frame on the nRF52840's M4. That is still for the ESP32-S3 only (R6, as before).
+
+The L5 is re-run after the measurement-layer PRs (§6), with the review's measurements added: H2 together with the bar-length cycle choice (the kick memory's forms), T3 on the windows whose T1 flipped, and whether trap's 3-3-2 makes ×1.5 a genuine local period that H2 forbids. The numbers go in §9.
 
 #### Result (2026-12-06, §9): the bar is missed
 
