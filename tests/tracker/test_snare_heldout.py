@@ -49,6 +49,7 @@ def test_the_verdict_reads_the_held_out_events():
     assert "heldout_folds(rows_d, variant)" in main and "SD.one_track" in main
     st = inspect.getsource(M.study_track)
     assert '"--frame-features-exact=1"' in st and '"--onset-pattern-bias=0.3"' in st
+    assert "--frame-features=" not in st          # X.harness writes the frame dump; a second flag would move it
 
 
 def test_mutant_folds_fitted_on_every_track_fails(monkeypatch):
