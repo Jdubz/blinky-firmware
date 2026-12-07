@@ -58,6 +58,7 @@ import pattern_sequence_study as PS  # noqa: E402
 import pattern_sequence_xref as PX  # noqa: E402
 import rhythm_xref as X  # noqa: E402
 import snare_xref as SX  # noqa: E402
+import verdict as V  # noqa: E402
 
 FPS = 62.5
 DECISION_FRAMES = 2       # the snare score decides 2 frames after the candidate (D.3)
@@ -328,12 +329,13 @@ def bar_check(rows: list[dict], h: int = 1, form: str = BAR_FORM, ev: str = "nrf
             pairs.append((r["track"], a, b))
     if not pairs:
         return {"n": 0, "met": False, "mean_high": None, "mean_snare": None, "mean_delta": 0.0, "up": 0, "down": 0,
-                "down_tracks": []}
+                "down_tracks": [], "verdict": V.summarize({})}
     mh, ms = float(np.mean([a for _, a, _ in pairs])), float(np.mean([b for _, _, b in pairs]))
     down = [t for t, a, b in pairs if b < a - BAR_DROP]
     return {"n": len(pairs), "mean_high": round(mh, 3), "mean_snare": round(ms, 3), "mean_delta": ms - mh,
             "up": sum(b > a for _, a, b in pairs), "down": len(down), "down_tracks": down,
-            "met": ms > mh and not down}
+            "met": ms > mh and not down,
+            "verdict": V.summarize({t: round(b - a, 3) for t, a, b in pairs}, V.snare_noise(form, ev))}
 
 
 def report(rows: list[dict]) -> str:
@@ -365,9 +367,7 @@ def report(rows: list[dict]) -> str:
           f"track down by more than {BAR_DROP}", ""]
     for h in HORIZONS:
         bc = bar_check(rows, h)
-        L.append(f"- h = {h}: mean {f3(bc['mean_high'])} -> {f3(bc['mean_snare'])} ({bc['mean_delta']:+.3f}); up on "
-                 f"{bc['up']} of {bc['n']}, down by more than {BAR_DROP} on {bc['down']} ({', '.join(bc['down_tracks']) or 'none'}): "
-                 f"**{'met' if bc['met'] else 'missed'}**")
+        L.append(f"- h = {h}: mean {f3(bc['mean_high'])} -> {f3(bc['mean_snare'])}: {V.line(bc['verdict'])}")
     L += reset_report(rows)
     L += ["", "### Role verdict (D.1): events where the chosen memory predicted a snare (+-50 ms), reported only", "",
           "| track | s3 events / in share / precision in / out | nrf events / in share / precision in / out |",
@@ -398,7 +398,7 @@ def reset_bar(rows: list[dict], h: int, base: str, form: str = BAR_FORM) -> dict
         a, b = hi.get(f"{form}_h{h}"), sn.get(f"{form}_h{h}")
         if a is not None and b is not None:
             pairs.append((r["track"], a, b))
-    return _pairs_bar(pairs)
+    return _pairs_bar(pairs, V.snare_noise(form))
 
 
 def kick_bar(rows: list[dict], h: int = 1, form: str = BAR_FORM) -> dict:
@@ -407,18 +407,20 @@ def kick_bar(rows: list[dict], h: int = 1, form: str = BAR_FORM) -> dict:
     pairs = [(r["track"], r["T3_kick"]["today"].get(f"{form}_h{h}"), r["T3_kick"]["reset"].get(f"{form}_h{h}"))
              for r in rows]
     pairs = [p for p in pairs if p[1] is not None and p[2] is not None]
-    b = _pairs_bar(pairs)
+    b = _pairs_bar(pairs, V.kick_noise(form))
     b["met"] = bool(pairs) and b["mean_delta"] >= 0 and not b["down_tracks"]
     return b
 
 
-def _pairs_bar(pairs) -> dict:
+def _pairs_bar(pairs, noise: dict | None = None) -> dict:
     if not pairs:
-        return {"n": 0, "met": False, "mean_a": None, "mean_b": None, "mean_delta": 0.0, "up": 0, "down_tracks": []}
+        return {"n": 0, "met": False, "mean_a": None, "mean_b": None, "mean_delta": 0.0, "up": 0, "down_tracks": [],
+                "verdict": V.summarize({})}
     ma, mb = float(np.mean([a for _, a, _ in pairs])), float(np.mean([b for _, _, b in pairs]))
     down = [t for t, a, b in pairs if b < a - BAR_DROP]
     return {"n": len(pairs), "mean_a": round(ma, 3), "mean_b": round(mb, 3), "mean_delta": mb - ma,
-            "up": sum(b > a for _, a, b in pairs), "down_tracks": down, "met": mb > ma and not down}
+            "up": sum(b > a for _, a, b in pairs), "down_tracks": down, "met": mb > ma and not down,
+            "verdict": V.summarize({t: round(b - a, 3) for t, a, b in pairs}, noise)}
 
 
 def reset_report(rows: list[dict]) -> list[str]:
@@ -447,12 +449,10 @@ def reset_report(rows: list[dict]) -> list[str]:
         for base in ("today", "reset"):
             b = reset_bar(rows, h, base)
             L.append(f"- snare (h = {h}): the snare events with the reset against the high-band events {'as on the chip' if base == 'today' else 'with the reset'}: "
-                     f"{f3(b['mean_a'])} -> {f3(b['mean_b'])} ({b['mean_delta']:+.3f}); up on {b['up']} of {b['n']}; down by "
-                     f"more than {BAR_DROP}: {', '.join(b['down_tracks']) or 'none'}: **{'met' if b['met'] else 'missed'}**")
+                     f"{f3(b['mean_a'])} -> {f3(b['mean_b'])}: {V.line(b['verdict'])}")
         k = kick_bar(rows, h)
-        L.append(f"- kick (h = {h}): with the reset against today: {f3(k['mean_a'])} -> {f3(k['mean_b'])} "
-                 f"({k['mean_delta']:+.3f}); down by more than {BAR_DROP}: {', '.join(k['down_tracks']) or 'none'}: "
-                 f"**{'not hurt' if k['met'] else 'hurt'}**")
+        L.append(f"- kick (h = {h}): with the reset against today: {f3(k['mean_a'])} -> {f3(k['mean_b'])}: "
+                 f"{V.line(k['verdict'])}")
     return L
 
 

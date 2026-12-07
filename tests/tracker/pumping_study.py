@@ -69,6 +69,7 @@ import harness_lag as HL  # noqa: E402
 import pattern_sequence_study as PS  # noqa: E402
 import rhythm_xref as X  # noqa: E402
 import snare_memory_study as M  # noqa: E402
+import verdict as V  # noqa: E402
 
 FPS = 62.5
 BAND = "pad"
@@ -264,7 +265,8 @@ def bar_check(rows: list[dict], stream: str, form: str = "chosen", h: int = 1) -
             diffs[r["track"]] = round(b - a, 3)
     down = {t: v for t, v in diffs.items() if v < -BAR_DROP}
     m = round(float(np.mean(list(diffs.values()))), 3) if diffs else None
-    return {"mean_diff": m, "down": down, "met": m is not None and m > 0 and not down}
+    return {"mean_diff": m, "down": down, "met": m is not None and m > 0 and not down,
+            "verdict": V.summarize(diffs, V.kick_noise(form))}
 
 
 def f3(v) -> str:
@@ -304,9 +306,7 @@ def report(rows: list[dict]) -> str:
     for s, h in (("ducked", 1), ("ducked", 2), ("ducked_decided", 2)):
         for form in ("chosen", "1x"):
             b = bar_check(rows, s, form, h)
-            L.append(f"- the usual bar, {s} against all, {form}, h = {h}: mean {b['mean_diff']:+.3f}; down by more than "
-                     f"{BAR_DROP}: {', '.join(f'{k} {v:+.3f}' for k, v in b['down'].items()) or 'none'}: "
-                     f"{'met' if b['met'] else 'missed'}")
+            L.append(f"- {s} against all, {form}, h = {h}: {V.line(b['verdict'])}")
     return "\n".join(L)
 
 

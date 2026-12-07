@@ -51,6 +51,7 @@ import phase_filter_ref as R  # noqa: E402
 import phase_filter_whatif as W  # noqa: E402
 import snare_memory_study as SM  # noqa: E402
 import snare_xref as SX  # noqa: E402
+import verdict as V  # noqa: E402
 
 FPS = 62.5
 VARIANTS = ("today", "shadow")
@@ -179,8 +180,12 @@ def bar(tracks: list[dict], h: int = 1) -> dict:
     c2 = len(up) > len(d3) / 2
     c3 = not down3
     c4 = m(ds) is not None and m(ds) >= 0 and not downs
+    # T3 here is the tracker's own pattern at its cycles: its per-track noise is the 1x memory's sub-frame spread (a
+    # one-cycle pattern at the same cycles; the closest the sub-frame table measures)
     return {"h": h, "T3_delta": m(d3), "up": up, "n": len(d3), "T3_down": down3, "T3s_delta": m(ds), "T3s_down": downs,
-            "T3_delta_d4_timing": m(timing), "checks": [c1, c2, c3, c4], "met": bool(c1 and c2 and c3 and c4)}
+            "T3_delta_d4_timing": m(timing), "checks": [c1, c2, c3, c4], "met": bool(c1 and c2 and c3 and c4),
+            "verdict_T3": V.summarize({n: round(x, 3) for n, x in d3}, V.kick_noise("1x")),
+            "verdict_T3s": V.summarize({n: round(x, 3) for n, x in ds}, V.snare_noise("chosen"))}
 
 
 # --- report -------------------------------------------------------------------------------------------------------------
@@ -243,7 +248,9 @@ def report(tracks: list[dict], flags: list[dict]) -> str:
         L.append(f"- h = {h}: T3 {b['T3_delta']:+.4f} (D4 timing tracks {b['T3_delta_d4_timing']:+.4f}); up on "
                  f"{len(b['up'])} of {b['n']}; T3 down > {BAR_DROP}: {', '.join(b['T3_down']) or 'none'}; T3s "
                  f"{b['T3s_delta']:+.4f}, down > {BAR_DROP}: {', '.join(b['T3s_down']) or 'none'} -> "
-                 f"**{'met' if b['met'] else 'missed'}** {b['checks']}")
+                 f"**{'met' if b['met'] else 'missed'}** {b['checks']} (the old rule)")
+        L.append(f"  - T3: {V.line(b['verdict_T3'])}")
+        L.append(f"  - T3s: {V.line(b['verdict_T3s'])}")
     L += ["", "### pfSd as a flag (the shadow's windows): AUROC, tracks +/-, low-quartile failure ratio, vote", "",
           "| signal | T1 AUROC | T1 +/- | T1 low-q | T3 AUROC | T3 +/- | T3 low-q | votes T1 | votes T3 |",
           "|---|---|---|---|---|---|---|---|---|"]

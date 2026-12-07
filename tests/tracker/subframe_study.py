@@ -42,6 +42,7 @@ import pattern_sequence_study as PS  # noqa: E402
 import rhythm_xref as X  # noqa: E402
 import snare_memory_study as M  # noqa: E402
 import snare_xref as SX  # noqa: E402
+import verdict as V  # noqa: E402
 
 FPS = 62.5
 SHIFTS = tuple(round(x, 2) + 0.0 for x in np.arange(-1.0, 1.0001, 0.1))   # + 0.0: no -0.0
@@ -77,6 +78,28 @@ def sweep(run: X.Run, streams: dict, beat_f: float, shifts=SHIFTS) -> dict:
 def spread(curve: dict, form: str) -> float | None:
     v = [c[form] for c in curve.values() if c.get(form) is not None]
     return round(max(v) - min(v), 3) if v else None
+
+
+def noise_table(rows: list[dict], source: str = "") -> dict:
+    """Each review's own measured noise (verdict.py, plan section 6): the spread of T3 over the shifts, per stream and
+    form. The per-track flag of every study's bar reads it (verdict.load_noise; subframe_noise.json, --noise-out)."""
+    return {"source": source, "what": "T3 (h = 1) max - min over the sub-frame shifts of the cycle starts, per review",
+            "spread": {r["track"]: {s: {f: spread(c, f) for f in FORMS} for s, c in r["sweep"].items()}
+                       for r in rows}}
+
+
+def gate_gain(rows: list[dict], form: str) -> dict:
+    """The kick gate's gain per review averaged over the shifts (chip_kick - chip_kick_ungated): the alignment-free
+    reading, with verdict.summarize's uncertainty."""
+    diffs = {}
+    for r in rows:
+        g, u = r["sweep"].get("chip_kick"), r["sweep"].get("chip_kick_ungated")
+        if not g or not u:
+            continue
+        v = [g[d][form] - u[d][form] for d in g if g[d][form] is not None and u[d].get(form) is not None]
+        if v:
+            diffs[r["track"]] = round(float(np.mean(v)), 4)
+    return V.summarize(diffs, V.load_noise("chip_kick", form))
 
 
 # --- one review -------------------------------------------------------------------------------------------------------
@@ -165,6 +188,9 @@ def report(rows: list[dict]) -> str:
                 cells.append(f"{np.mean(v):+.3f}" if v else "-")
             L.append(f"| {d:+.1f} | " + " | ".join(cells) + " |")
         L.append("")
+        for f in ("1x", "chosen"):
+            L.append(f"GATE GAIN ({f}, averaged over the shifts per review): {V.line(gate_gain(gate, f))}")
+        L.append("")
     return "\n".join(L)
 
 
@@ -177,6 +203,7 @@ def main() -> int:
     ap.add_argument("--fps", type=float, default=60.0)
     ap.add_argument("--ffmpeg")
     ap.add_argument("--json", type=Path)
+    ap.add_argument("--noise-out", type=Path, help="write each review's sub-frame spread (subframe_noise.json)")
     a = ap.parse_args()
     ffmpeg = find_ffmpeg(a.ffmpeg)
     with tempfile.TemporaryDirectory() as tmp:
@@ -188,6 +215,8 @@ def main() -> int:
     if a.json:
         a.json.write_text(json.dumps({"tracks": [{**r, "sweep": {s: {str(d): v for d, v in c.items()}
                                                                 for s, c in r["sweep"].items()}} for r in rows]}))
+    if a.noise_out:
+        a.noise_out.write_text(json.dumps(noise_table(rows, os.environ.get("GITHUB_RUN_ID", "local")), indent=1) + "\n")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
             f.write(text + "\n")

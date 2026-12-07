@@ -46,6 +46,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
 import cycle_choice_ref as R  # noqa: E402
+import verdict as V  # noqa: E402
 import cycle_choice_xref as CX  # noqa: E402
 import harness_lag as HL  # noqa: E402
 import pattern_sequence_ref as PR  # noqa: E402
@@ -404,7 +405,8 @@ def bar_check(rows: list[dict], predictor: str = "chosen", h: int = 1) -> dict:
             diffs[r["track"]] = round(a - b, 3)
     down = {t: v for t, v in diffs.items() if v < -BAR_DROP}
     m = round(float(np.mean(list(diffs.values()))), 4) if diffs else None
-    return {"diffs": diffs, "mean_diff": m, "down_more_than_bar": down, "met": m is not None and m > 0 and not down}
+    return {"diffs": diffs, "mean_diff": m, "down_more_than_bar": down, "met": m is not None and m > 0 and not down,
+            "verdict": V.summarize(diffs, V.kick_noise(predictor))}
 
 
 def f3(v) -> str:
@@ -438,8 +440,7 @@ def report(rows: list[dict]) -> str:
         for h in HORIZONS:
             b = bar_check(rows, pr, h)
             L.append("")
-            L.append(f"BAR ({pr} vs 1x, h = {h}): mean diff {b['mean_diff']}; down by more than {BAR_DROP}: "
-                     f"{b['down_more_than_bar'] or 'none'}; met: {b['met']}")
+            L.append(f"BAR ({pr} vs 1x, h = {h}): {V.line(b['verdict'])}")
     return "\n".join(L)
 
 
