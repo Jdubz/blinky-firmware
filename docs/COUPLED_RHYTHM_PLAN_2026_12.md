@@ -3861,6 +3861,13 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
        - No verdict rests on the table (§4.18 missed at every horizon).
      - **What remains:** a per-review change under about 0.1, or a mean change under about 0.03, between cycle sets that differ by a fraction of a frame is within the noise.
    - **trap under the kick gate (found 2026-12-07; for later, owner).** After the snap fix, trap is the one track the gate costs: 1× −0.054, chosen −0.025, and at every sub-frame shift (mean −0.03 to −0.05). The likely lead is 808-style kicks with no layered click. The percussiveness score rejects those as bass notes, so the gate learns real kicks as misses. Not measured yet.
+   - **The cycle choice's pointer random-walks when cycle starts jitter (found 2026-12-07 by the measurement review; for the pattern-structure work).** The T3 offset cross-check flagged the bar form at +26 to +31 ms on synthetic A12p, A15, A15c and A16 (run 47760244586), while the 1× agreed.
+     - **The cause:** `RhythmSignals::toNextBins` (and `cycle_choice_xref.to_next_bins`) rounds each cycle's pointer step to whole bins on its own. Its error adds up as a random walk, so a candidate longer than one cycle (the bar oracle, any chosen n > nb) reads bins it wrote n/nb cycles earlier at a pointer that has drifted.
+     - **Shown on the study's own replay** (`snare_memory_study.choice_wraps` on a steady 128 BPM tracker, perfect four-on-the-floor evidence):
+       - steady cycle starts: 1×, bar and chosen all score T3 1.00 at offset 0;
+       - starts jittered by ±0.6 frame: the bar falls to 0.17–0.37 and lands +21 to +42 ms late, while the 1× and the chosen form stay at 1.00;
+       - with the step's rounding remainder carried (round the running position), the bar is back to 1.00.
+     - **Not a scorer bug** (`segment` and the pointer's reading are right). The fix belongs to the chip and its references, with L3 parity.
    - **The render-activity check** on the nRF52840 has been marginal since 4g (0.050–0.056 against its 0.051 bar). Not yet looked at: whether the check's bar, the render, or 4g's effect on what the generators see is the cause.
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
