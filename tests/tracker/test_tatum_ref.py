@@ -79,7 +79,7 @@ def test_centered_is_the_mean_subtracted_sum():
     f = 399
     w = q[f - T.WINDOW + 1: f + 1].astype(float) / 2 ** 24
     d = w - w.mean()
-    for L in (0, 1, 7, 21):
+    for L in (0, 1, 7, 21, 81):
         want = float(d[: len(d) - L] @ d[L:])
         assert abs(float(T.centered(n, S, P, head, tail, L)[f]) - want) <= 1e-6 * abs(float(d @ d)) + 1e-12
 
@@ -129,6 +129,33 @@ def test_16ths_at_174_read_the_16th_not_the_dotted_8th():
 
 def test_triplet_tatum():
     assert_tau(train(B128 / 3), B128 / 3)
+
+
+def flam(period: float = B128, gap: int = 5, n: int = 1200, seed: int = 0) -> np.ndarray:
+    """Two hits `gap` frames apart (the second at 0.8) on every `period`: a flam on each beat."""
+    return train(period, n, seed=seed) + np.roll(train(period, n, 0.024, seed=seed + 1, noise=0.0), gap)
+
+
+def test_a_flam_on_each_beat_is_no_tatum():
+    """The 5-frame lag between a flam's two hits peaks (r about 0.6), but nothing repeats every 5 frames: r at 10 and
+    20 frames is about 0, so there is no harmonic support and no tatum. The shortest peak alone (as first built) read
+    tau = 5, whose vote (20) is outside the beat's family: H2 would have dropped the right beat."""
+    tau = settled(flam())
+    assert not np.isfinite(tau).any(), np.nanmedian(tau)
+
+
+def test_supported_known_answers():
+    r = np.zeros(T.LAG_MAX + 1, np.float32)
+    r[0] = 1.0
+    r[[7, 15, 29]] = 0.5          # 2 x 7.3 = 14.6 -> lag 15 (14..16); 4 x 7.3 = 29.2 -> lag 29 (28..30)
+    assert T.supported(r, 7.3)
+    r[29] = 0.39
+    assert not T.supported(r, 7.3)
+    r[29], r[16] = 0.5, 0.5
+    r[15] = 0.0
+    assert T.supported(r, 7.3)     # within one lag of the rounded multiple
+    r[16] = 0.0
+    assert not T.supported(r, 7.3)
 
 
 def test_swung_16ths_read_the_8th():
@@ -249,7 +276,7 @@ def _fails(fn) -> bool:
 def test_mutant_beat_range_search_fails_16ths(monkeypatch):
     monkeypatch.setattr(T, "TAU_MIN", 20)
     monkeypatch.setattr(T, "TAU_MAX", 80)
-    monkeypatch.setattr(T, "LAG_MAX", 81)
+    monkeypatch.setattr(T, "LAG_MAX", 321)
     assert _fails(test_16ths_at_128)
 
 
@@ -283,6 +310,7 @@ def test_mutant_no_multiple_refinement_fails_accuracy(monkeypatch):
 
 def test_mutant_no_floor_fails_noise(monkeypatch):
     monkeypatch.setattr(T, "R_FLOOR", -1.0)
+    monkeypatch.setattr(T, "H_FLOOR", -1.0)
     monkeypatch.setattr(T.tatum_from_r, "__defaults__", (-1.0,))
     monkeypatch.setattr(T.tatum_series, "__defaults__", (T.WINDOW, -1.0))
     assert _fails(lambda: test_absent("white"))
@@ -327,3 +355,8 @@ def test_mutant_no_abstain_fails(monkeypatch):
         return orig(periods, tau, mode)
     monkeypatch.setattr(T, "keep", no_abstain)
     assert _fails(test_filter_abstains_when_nothing_passes_or_tau_absent)
+
+
+def test_mutant_no_harmonic_support_fails_the_flam(monkeypatch):
+    monkeypatch.setattr(T, "supported", lambda r, tau0, floor=None: True)
+    assert _fails(test_a_flam_on_each_beat_is_no_tatum)

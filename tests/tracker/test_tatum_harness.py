@@ -2,7 +2,8 @@
 the harness's own frame dump (tatum_whatif), the filters applied through --tatum-filter.
 
 Asserted:
-  A5, A6, A8     hats on 8ths: tau present on every frame once the window has filled, within 2% of the 8th
+  A5, A6, A8     hats on 8ths: tau within 2% of the 8th; present on every frame once the window has filled (A5: but
+                 while the window holds a fill, where the 8th can lose its harmonic support)
   A1, A9, A13    no tatum (off-beat quarter hats, room noise, no hats): tau absent on every frame, every decision's
                  filter reads "absent", and the run with both filters on equals the hook off
   A13h           tau within 2% of the 16th; H1 keeps the x1.5 decisions (6 sixteenths pass); H2 and both put every
@@ -80,8 +81,18 @@ def test_8th_hats_read_the_8th(name, tmp_path_factory):
     tau = r["tau"][SETTLED:]
     want = truth.beat_s * FPS / 2
     print(f"\n{name}: tau median {np.nanmedian(tau):.3f} (8th {want:.3f}), present {np.isfinite(tau).mean():.3f}")
-    assert np.isfinite(tau).all()
-    assert np.abs(tau / want - 1).max() <= 0.02
+    if name == "A5":
+        # A5's fill (every 8th bar) breaks the hats' regularity: while the 4.1 s window holds one, 2 tau or 4 tau can lose
+        # its support and tau reads absent (harmonic support, review 2026-12-07). Everywhere else it is present.
+        bar = 4 * 60 / 174
+        t = r["sframe"][SETTLED:][~np.isfinite(tau)] / FPS
+        fill_start = (np.floor(t / bar / 8) * 8 + 7) * bar
+        fill_start = np.where(fill_start > t, fill_start - 8 * bar, fill_start)
+        assert np.isfinite(tau).mean() >= 0.98
+        assert np.all(t - fill_start <= T.WINDOW / FPS + bar), t
+    else:
+        assert np.isfinite(tau).all()
+    assert np.nanmax(np.abs(tau / want - 1)) <= 0.02
 
 
 @pytest.mark.parametrize("name", ["A1", "A9", "A13"])
