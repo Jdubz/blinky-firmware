@@ -590,7 +590,8 @@ static const char* g_onsetDetector = nullptr;  // --onset-detector=NAME
 //   B               break the chain  -> "ok"
 //   S r bits        score            -> repPred of the cycle under the h = 1 mixture, or "nan"
 //   P h nb          predict          -> the mixture h cycles ahead (nb values) or "-"
-//   L bits          learn            -> "j,stored,last"
+//   L bits [keep]   learn            -> "j,stored,last,outliers" (keep: the kick gate's verdict per raw hit, absent =
+//                                       every hit kept)
 // bits: one '0' or '1' per bin.
 static int psDriver() {
     static PatternSequence ps;
@@ -631,8 +632,16 @@ static int psDriver() {
             for (int i = 0; i < nb; i++) std::printf(i ? ",%.9g" : "%.9g", ps.mix(w, i));
             std::putchar('\n');
         } else if (line[0] == 'L' && std::sscanf(line + 1, "%255s", bits) == 1 && readBits(bits, nb)) {
-            const int j = ps.learn(hits, nb);
-            std::printf("%d,%d,%d\n", j, ps.stored(), ps.last());
+            char ks[256];
+            bool keep[PatternSequence::MAX_BINS];
+            const bool haveKeep = std::sscanf(line + 1, "%*s %255s", ks) == 1;
+            if (haveKeep && static_cast<int>(std::strlen(ks)) != nb) {
+                std::fprintf(stderr, "ps-driver: bad command: %s", line);
+                return 2;
+            }
+            for (int i = 0; i < nb; i++) keep[i] = !haveKeep || ks[i] == '1';
+            const int j = ps.learn(hits, nb, haveKeep ? keep : nullptr);
+            std::printf("%d,%d,%d,%d\n", j, ps.stored(), ps.last(), ps.outliers());
         } else {
             std::fprintf(stderr, "ps-driver: bad command: %s", line);
             return 2;
