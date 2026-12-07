@@ -16,6 +16,9 @@ Asserted:
   R3            the phase trace is identical with the pattern bias at 0.3 and at 0 (A1 with graded ghost hats); the
                 picked onsets as the events (the mutant) differ
   T3            against the synthetic truth on A1 and A7, the shadow's at least today's - 0.02
+  the rates     the slots' lam is the chip's S3 on its kick events (s3_timeline's p equals the snare memory study's
+                replay of the chip's kick memory, A1, A12); on A1 after 16 s the kick slot's lam is at least 0.9 and
+                lambda_0 under one event in 2 s; on A12 (bass notes in the kick band) lambda_0 is above A1's
 
 Needs the host harness: TRACKER_HARNESS=build/tracker_harness. Each test prints what it measured.
 """
@@ -262,3 +265,46 @@ def test_t3_no_worse_than_today(name, tmp_path_factory):
     shadow = t3_truth(tk, truth, W.shadow_cycles(tk.shadow))
     print(f"{name} T3 against the truth: today {today:.3f}, shadow {shadow:.3f}")
     assert shadow >= today - 0.02
+
+
+# --- the rates ------------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["A1", "A12"])
+def test_lam_is_the_chips_s3(name, tmp_path_factory):
+    """s3_timeline's states equal the snare memory study's replay of the chip's kick memory (its gate, its lock) at
+    every cycle both hold (the study's skips the cycles whose period isn't S3's: at least half are compared)."""
+    tk, *_ = scen(name, tmp_path_factory)
+    tl = W.s3_timeline(tk.run)
+    wraps = SM.table_wraps(tk.run, SM.kick_provider(tk.run), gate=True)
+    by = {round(w.start * FPS, 6): w.p1 for w in wraps}
+    n = 0
+    for st in tl.states:
+        p = by.get(round(st.start, 6))
+        if p is not None:
+            assert np.array_equal(p, st.p), st.frame
+            n += 1
+    print(f"{name}: {n} of {len(tl.states)} S3 states compared")
+    assert n > 30 and n >= len(tl.states) / 2
+
+
+def test_a1_lam_and_lambda0(tmp_path_factory):
+    """A1 after 16 s: the kick slot's lam (S3's p there) at least 0.9 at every kick event the shadow holds a template
+    for, and lambda_0 under its prior (no events off the slots); A12's lambda_0 (bass notes as kick events) above A1's."""
+    seen = []
+
+    class Rec(R.PhaseFilter):
+        def frame(self, frame, elapsed, event):
+            super().frame(frame, elapsed, event)
+            if event and frame / FPS > 16.0 and len(self.u):
+                seen.append(float(self.lam.max()))
+    tk, *_ = scen("A1", tmp_path_factory)
+    a12, *_ = scen("A12", tmp_path_factory)
+    pf = Rec(lam_source=W.s3_timeline(tk.run))
+    R.run(tk.phase, pf)
+    pf12 = R.PhaseFilter(lam_source=W.s3_timeline(a12.run))
+    R.run(a12.phase, pf12)
+    print(f"A1 kick slot's lam after 16 s: min {min(seen):.2f} over {len(seen)} events; lambda_0 "
+          f"{pf.lam0_now() * FPS:.2f}/s; A12 lambda_0 {pf12.lam0_now() * FPS:.2f}/s")
+    assert len(seen) > 50 and min(seen) >= 0.9 and pf.lam0_now() < R.LAMBDA0
+    assert pf12.lam0_now() > pf.lam0_now()

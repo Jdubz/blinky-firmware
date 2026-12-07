@@ -2,7 +2,9 @@
 reference (phase_filter_ref) on that trace, and both scored on the same run.
 
   run_track      one harness run with every dump rhythm_xref reads, the phase trace and (optionally) the nRF52840 snare
-                 dump; the shadow from it
+                 dump; the shadow from it, its slots' rates from the chip's S3 on the same run (s3_timeline)
+  s3_timeline    the chip's S3 (pattern_sequence_xref.Replay: its cycles, lock and kick gate) on its kick events, its
+                 per-bin hit probabilities after each cycle it learned (phase_filter_ref.S3Timeline)
   shadow_cycles  the shadow's cycles as confidence_study.TrackerCycle (T3 places them as it places today's)
   shadow_run     the run with the shadow's cycle calls in place of today's in the signals trace, for the snare memory's
                  references (T3s): S3's lock at each shadow cycle is the chip's as of then (the trace's last outputs)
@@ -21,8 +23,10 @@ from pathlib import Path
 import numpy as np
 
 import confidence_study as C
+import pattern_sequence_xref as PX
 import phase_filter_ref as R
 import rhythm_xref as X
+import snare_memory_study as SM
 
 FPS = 62.5
 
@@ -47,7 +51,27 @@ def run_track(exe: str, pcm: Path, d: Path, extra=(), fps: float = 60.0, snare: 
     files["phase"] = pt
     run = X.load(files)
     trace = R.read_phase_trace(pt)
-    return Track(run, trace, R.run(trace, pf))
+    return Track(run, trace, R.run(trace, pf or R.PhaseFilter(lam_source=s3_timeline(run))))
+
+
+def s3_timeline(run: X.Run) -> R.S3Timeline:
+    """The chip's S3 over its own cycles (the signals trace's C calls), lock and kick gate, on its kick events as
+    RhythmSignals saw them at each call (snare_memory_study.kick_provider: the chip's own kick memory): after each cycle
+    it learned, the next cycle's start, S3's cycle and its per-bin p. Causal: the state at a C call uses the events
+    before it."""
+    rp = PX.Replay(decisions=run.decisions)
+    events = SM.kick_provider(run)
+    prev, out = None, []
+    for i, (kind, ins, o) in enumerate(run.trace):
+        if kind != "C":
+            continue
+        frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
+        if prev is not None:
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame), at=i)
+        prev = (frame, back, period, o[X.O_L])
+        if rp.rep is not None:
+            out.append(R.S3State(frame, frame - back, rp.rep.cycle_s * FPS, rp.rep.p().copy()))
+    return R.S3Timeline(out)
 
 
 def shadow_cycles(res: R.Result) -> list[C.TrackerCycle]:
@@ -138,4 +162,35 @@ def t2_frames(frames: np.ndarray, phase: np.ndarray, kicks: np.ndarray, starts: 
             continue
         nul = np.mean([C.lock(phase[rng.choice(rm, len(kw))]) for _ in range(draws)])
         out.append(float(C.lock(ph) - nul))
+    return out
+
+
+def stability(er: np.ndarray, t0: float, t1: float, col: int = 1) -> tuple[float, float]:
+    """4f's stability rule on A7's residuals (phase_filter_ref.Result.event_res; col 1 the shadow's, 2 today's): (the
+    worst |residual| from the 5th kick event after each transition (the step at t0 and its end at t1, seconds), the
+    worst residual of the opposite sign after it: the overshoot)."""
+    t = er[:, 0] / FPS
+    step = er[(t > t0) & (t < t1), col]
+    end = er[(t > t1) & (t < t1 + 7.0), col]
+    worst = max(np.abs(step[4:]).max(), np.abs(end[4:]).max())
+    over = max(0.0, -step.min(), end.max())
+    return float(worst), float(over)
+
+
+def sigma2_scan(exe: str, d: Path, seeds=range(4), ks=range(13)) -> dict:
+    """Plan 4.17's rule for sigma^2, on synthetic A7 only: per k (sigma^2 = Cannon's / 2^k) and seed, the stability
+    rule's (worst, overshoot) for the shadow on A7's harness run (one run per seed: the phase trace doesn't depend on
+    sigma^2). The chosen k is the largest (smoothest) whose worst and overshoot are within 0.75 frame on every seed."""
+    import synth as S
+    out = {}
+    for seed in seeds:
+        pcm, truth = S.scenario("A7", seed=seed)
+        p = d / f"A7_{seed}.pcm"
+        d.mkdir(parents=True, exist_ok=True)
+        pcm.tofile(p)
+        tk = run_track(exe, p, d / f"A7_{seed}")
+        t0, t1 = truth.sections
+        for k in ks:
+            res = R.run(tk.phase, R.PhaseFilter(sigma2=R.SIGMA2_CANNON / 2 ** k, lam_source=s3_timeline(tk.run)))
+            out[(k, seed)] = stability(res.event_res, t0, t1)
     return out
