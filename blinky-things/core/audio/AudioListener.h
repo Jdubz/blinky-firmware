@@ -213,11 +213,7 @@ private:
     static void taskMain(void* self) { static_cast<AudioListener*>(self)->run(); }
     void run() {
         const int err = Wdt::watchCurrentTask();
-        if (err != 0) {
-            char line[112];
-            snprintf(line, sizeof(line), "[ERROR] audio listener: task watchdog refused it (err %d): a hung listener would go unnoticed", err);
-            SerialLine::write(BLINKY_SERIAL, line);
-        }
+        if (err != 0) logWatchdogRefused(err);
         // The mic must be able to wake this task (the ESP32-S3's I2S DMA can). Without it the
         // listener would step on a timer again: say so, and do that.
         const bool waits = tracker_->getMicForTuning().supportsWaitForData();
@@ -246,16 +242,23 @@ private:
             if (!waits) {
                 vTaskDelay(pdMS_TO_TICKS(kStepSleepMs));
             } else if (!tracker_->getMicForTuning().waitForData(kWaitTimeoutMs)) {
-                if (waitTimeouts_++ == 0) {
-                    // Once: every later timeout is only counted (`json listener` waitTimeouts).
-                    char line[160];
-                    snprintf(line, sizeof(line),
-                             "[ERROR] audio listener: no mic data in %lu ms (the mic stopped, or never started): stepping on silence, visuals without audio",
-                             static_cast<unsigned long>(kWaitTimeoutMs));
-                    SerialLine::write(BLINKY_SERIAL, line);
-                }
+                // Once: every later timeout is only counted (`json listener` waitTimeouts).
+                if (waitTimeouts_++ == 0) logNoMicData();
             }
         }
+    }
+    // Not inlined into run(), whose frame lives under every step (debugLines()).
+    __attribute__((noinline)) static void logWatchdogRefused(int err) {
+        char line[112];
+        snprintf(line, sizeof(line), "[ERROR] audio listener: task watchdog refused it (err %d): a hung listener would go unnoticed", err);
+        SerialLine::write(BLINKY_SERIAL, line);
+    }
+    __attribute__((noinline)) static void logNoMicData() {
+        char line[160];
+        snprintf(line, sizeof(line),
+                 "[ERROR] audio listener: no mic data in %lu ms (the mic stopped, or never started): stepping on silence, visuals without audio",
+                 static_cast<unsigned long>(kWaitTimeoutMs));
+        SerialLine::write(BLINKY_SERIAL, line);
     }
 
     // A pending `listener stall` (one word: ms, bit 31 = mid-publish), taken once where it
@@ -267,7 +270,7 @@ private:
         stall_ = 0;
         return s & ~kStallMid;
     }
-    void stallFor(uint32_t ms, bool mid) {
+    __attribute__((noinline)) void stallFor(uint32_t ms, bool mid) {   // out of run()'s frame (debugLines())
         char line[80];
         snprintf(line, sizeof(line), "[BENCH] audio listener: stalling %lu ms%s",
                  static_cast<unsigned long>(ms), mid ? " mid-publish" : "");
@@ -354,7 +357,7 @@ private:
     // The load governor (core/audio/LoadGovernor.h): this step's cost, its frames, and the
     // frames' worth of mic samples waiting when it began (1 = up to date). A change of level
     // is logged: it is rare, and it means the listener is shedding work (or stopped).
-    void governStep(uint32_t costUs) {
+    __attribute__((noinline)) void governStep(uint32_t costUs) {   // out of run()'s frame (debugLines())
         const uint32_t fft = static_cast<uint32_t>(SpectralConstants::FFT_SIZE);
         // Backlog only as a task: inline (the ESP32-S3's single-core profile) the samples wait
         // behind the loop's render and saves, not the listener's work, and shedding audio work
@@ -578,7 +581,11 @@ private:
         bus_.publish(f);
     }
 
-    void debugLines(uint32_t now) {
+    // Not inlined: the two lines' LineBuffers (768 B each) would otherwise sit in run()'s frame for the task's
+    // life, under the whole of AudioTracker::update(). On the nRF52840 that put the listener's deepest path (update ->
+    // processFrame -> ... -> RhythmSignals::scoreCycle) past its 4 KB stack: `json listener` stackFree 0, and the
+    // overflow wrote over the heap below it (tools/check_stack_depth.py now checks that path at build time).
+    __attribute__((noinline)) void debugLines(uint32_t now) {
         transientLine(now);
         nnLine(now);
     }
