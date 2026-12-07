@@ -875,6 +875,54 @@ static void testCycleChoiceSparseSlotJitterJoinsOneBin() {
           cc.alphaAt(1, 8), cc.alphaAt(1, 9));
 }
 
+// The bar clock (plan 4.24, revised 2026-12-08): exact starts 8000 Q8 apart (31.25 frames, 16 bins of 500 Q8) sit
+// at 16 k with edges half a bin before; a start 1.6 bins off the line isn't fitted (GATE 1.5 bins); a stored cycle 0.2% long is fitted
+// away (no drift over 200 starts); a remap's edge carries over (the segments tile time).
+static void testBarClock() {
+    BarClock c;
+    BarClock::Seg sg;
+    c.anchor(1000, 0, 8000, 16, true);
+    CHECK(c.edge() == -250, "fresh edge %ld (want -250)", static_cast<long>(c.edge()));
+    for (int k = 1; k <= 10; k++) {
+        // a start at frame 1000 + 31.25 k: frame = ceil, back = the rest (b8 = back x 256)
+        const int32_t q = 8000 * k;
+        const uint32_t f = 1000 + static_cast<uint32_t>((q + 255) / 256);
+        const int st = c.step(f, static_cast<int32_t>((f - 1000) * 256 - q), 8000, 16, sg);
+        CHECK(st == 16 && sg.hi == 16 * k && sg.ehi == 16 * k * 500 - 250, "start %d: step %d hi %ld ehi %ld", k, st,
+              static_cast<long>(sg.hi), static_cast<long>(sg.ehi));
+    }
+    CHECK(c.fitted() == 11, "fitted %d (want 11)", c.fitted());
+    // events at whole frames: the last segment is [71750, 79750) Q8 from the anchor, frames 1281 .. 1311
+    CHECK(c.place(1281, sg) == 0 && c.place(1311, sg) == 15 && c.place(1280, sg) == -1 && c.place(1312, sg) == -1,
+          "segment edges");
+    // 1.6 bins late (800 Q8): not fitted
+    {
+        const int32_t q = 8000 * 11 + 800;
+        const uint32_t f = 1000 + static_cast<uint32_t>((q + 255) / 256);
+        const int st = c.step(f, static_cast<int32_t>((f - 1000) * 256 - q), 8000, 16, sg);
+        CHECK(st == 18 && c.fitted() == 11, "a 1.6-bin step: step %d fitted %d (want 18, 11)", st, c.fitted());
+    }
+    // a stored cycle 0.2% long (8016 Q8) over starts 8000 apart: every start at 16 k exactly
+    BarClock b;
+    b.anchor(5000, 0, 8016, 16, true);
+    bool exact = true;
+    for (int k = 1; k <= 200; k++) {
+        const int32_t q = 8000 * k;
+        const uint32_t f = 5000 + static_cast<uint32_t>((q + 255) / 256);
+        b.step(f, static_cast<int32_t>((f - 5000) * 256 - q), 8016, 16, sg);
+        if (b.position() != 16 * k) exact = false;
+    }
+    CHECK(exact, "a 0.2%% stored-cycle bias drifted (position %ld at 200, want 3200)", static_cast<long>(b.position()));
+    // a remap's anchor carries the edge: the next segment starts where the last one ended
+    const int32_t before = b.edge();
+    const uint32_t a0 = b.anchorFrame();
+    const int32_t q = 8000 * 200;
+    const uint32_t f = 5000 + static_cast<uint32_t>((q + 255) / 256);
+    b.anchor(f, static_cast<int32_t>((f - 5000) * 256 - q), 16032, 32, false);
+    CHECK(static_cast<int64_t>(b.edge()) + (static_cast<int64_t>(b.anchorFrame()) - a0) * 256 - b.anchorB8() ==
+              static_cast<int64_t>(before), "carried edge moved");
+}
+
 static void testCycleChoiceExactMarginNeverSwitches() {
     // F of a candidate exactly 0.05 above the 1x's for 30 cycles: no switch (ties of the margin stay)
     static CycleChoice cc;
@@ -1001,6 +1049,7 @@ int main() {
     testCycleChoiceKnownAnswers();
     testCycleChoiceDormantAndNovelty();
     testCycleChoiceExactMarginNeverSwitches();
+    testBarClock();
     testS3SparseSlotJitterJoinsOneBin();
     testCycleChoiceSparseSlotJitterJoinsOneBin();
     testKickEvidenceLevels();

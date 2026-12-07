@@ -52,6 +52,15 @@ HORIZONS = (1, 2, 4)
 SCORE_KEPT = True            # scoring reads the kept hits (False: every hit, the mutant of before 2026-12-07)
 SEPARATE_LEADS = True        # one lead per predictor (False: one timer for the best challenger, before 2026-12-07)
 ANCHORED = True              # the pointer steps from a fixed anchor (False: each step rounded on its own, before 2026-12-07)
+# The bar clock (plan 4.24, revised 2026-12-08): "fitted" places every kick at its own bar bin from the anchor and the
+# fitted start spacing; "anchored" is the rule of 2026-12-07 (the stored period, hits relative to their own cycle's
+# start: the mutant).
+PLACEMENT = "fitted"
+FIT_W0 = 128                 # the prior's weight on S3's stored cycle, in cycles^2 (the fit's own weight at ~12 starts)
+FIT_GATE = 3                 # half-bins: a start more than 1.5 bins off the fitted line is not fitted (a phase correction)
+FIT_MAX = 1024               # the starts of the first FIT_MAX cycles after an anchor are fitted (then the fit holds)
+FIT_RMAX = 1 << 20           # Q8 frames: a start this far off the stored grid is not fitted (keeps the sums in int32)
+SEG_MAX = 132                # bins: a longer segment (over 1.5 S3 cycles) is not learned or scored by the candidates
 PRECISION = 2e-4             # float32 (chip) vs float64 here: F and lead agree far closer than this (choose())
 
 
@@ -125,6 +134,146 @@ class Q8Repetition(REP.Repetition):
         return how
 
 
+def rdiv(num: int, den: int) -> int:
+    """num / den rounded half up, den > 0 (the chip's floor division of 2 num + den by 2 den)."""
+    return (2 * num + den) // (2 * den)
+
+
+def cdiv(num: int, den: int) -> int:
+    """num / den rounded up, den > 0."""
+    return -((-num) // den)
+
+
+class BarClock:
+    """The candidates' bar clock (plan 4.24, revised 2026-12-08; RhythmSignals' fitted clock), in the chip's integers:
+    times are Q8 frames (whole 1/256ths), elapsed from the anchor, the start of the cycle where S3's bins were last set.
+
+    The fit: the starts after the anchor are a line in their cycle index u, e(u) = alpha + (C + delta) u, C = S3's
+    stored cycle (Q8). Least squares with a free intercept and a prior on the slope (delta = 0 with weight FIT_W0
+    cycles^2: the stored cycle, worth about 12 starts; a Kalman filter on phase and period with no process noise,
+    Cemgil et al. 2000), over sums of u, u^2, r and u r with r = e - u C (Q8). Each new start takes the nearest u on
+    the current line and joins the fit only if it lies within FIT_GATE half-bins of it (a phase correction, an off-lock
+    or frozen cycle's odd start, doesn't tilt the line), u <= FIT_MAX and |r| <= FIT_RMAX. delta is kept in Q16
+    (frames / 65536) and the intercept in Q16, each rounded half up; delta clamped to +-1/8 of C.
+
+    Positions: x(e) = (256 e - alpha) nb / (256 C + delta), rounded half up, in S3's bins. A cycle's segment runs from
+    its start's position to the next start's; its lower edge in time (the smallest e at or past its first bin's lower
+    half) is kept, so consecutive segments tile time: every kick belongs to exactly one, placed at its own position
+    (clamped into the segment), not relative to its cycle's jittered start."""
+
+    def __init__(self):
+        self.valid = False
+        self.a = 0                  # the anchor (absolute Q8)
+        self.cq = 0                 # S3's cycle (Q8) when anchored
+        self.nb = 0
+        self.n = self.su = self.suu = self.sr = self.sur = 0
+        self.pos = 0                # the last start's position (bins from the anchor)
+        self.edge = 0               # its segment's lower edge (Q8 from the anchor)
+
+    def anchor(self, start_q8: int, cq: int, nb: int, fresh: bool) -> None:
+        """Re-anchor at start_q8 (absolute Q8). fresh (the candidates re-formed): the edge starts half a bin before it;
+        else (S3's bins changed, the candidates kept) it carries over, moved to the new anchor, so no event is lost or
+        counted twice."""
+        if self.valid and not fresh:
+            self.edge -= start_q8 - self.a
+        self.a, self.cq, self.nb = start_q8, cq, nb
+        self.n, self.su, self.suu, self.sr, self.sur = 1, 0, 0, 0, 0
+        self.pos = 0
+        if fresh or not self.valid:
+            self.edge = self.edge_of(0)
+        self.valid = True
+
+    def fit(self) -> tuple[int, int]:
+        """(alpha, period) in Q16 frames."""
+        key = (self.n, self.su, self.suu, self.sr, self.sur, self.cq)
+        if getattr(self, "_key", None) == key:
+            return self._fit
+        self._key, self._fit = key, self._solve()
+        return self._fit
+
+    def _solve(self) -> tuple[int, int]:
+        n = self.n
+        d = n * (self.suu + FIT_W0) - self.su * self.su
+        dq = rdiv(256 * (n * self.sur - self.su * self.sr), d)
+        lim = self.cq * 32
+        dq = max(-lim, min(lim, dq))
+        aq = rdiv(256 * self.sr - dq * self.su, n)
+        return aq, self.cq * 256 + dq
+
+    def x(self, e: int) -> int:
+        aq, per = self.fit()
+        return rdiv((256 * e - aq) * self.nb, per)
+
+    def edge_of(self, p: int) -> int:
+        """The smallest e (Q8) with x(e) >= p."""
+        aq, per = self.fit()
+        return cdiv((2 * p - 1) * per + 2 * self.nb * aq, 512 * self.nb)
+
+    def include(self, e: int) -> bool:
+        aq, per = self.fit()
+        u = rdiv(256 * e - aq, per)
+        res = 256 * e - aq - u * per
+        if u < 1 or u > FIT_MAX or 2 * abs(res) * self.nb > FIT_GATE * per:
+            return False
+        r = e - u * self.cq
+        if abs(r) > FIT_RMAX:
+            return False
+        self.n += 1
+        self.su += u
+        self.suu += u * u
+        self.sr += r
+        self.sur += u * r
+        return True
+
+    def step(self, next_q8: int) -> tuple[int, tuple]:
+        """The next start (absolute Q8): it joins the fit (if it qualifies), then its position. Returns the pointer step
+        and this cycle's segment (first bin, end bin, lower edge, upper edge), bins and edges from the anchor."""
+        e = next_q8 - self.a
+        self.include(e)
+        p1 = self.x(e)
+        lo, elo = self.pos, self.edge
+        ehi = max(elo, self.edge_of(p1))
+        self.pos, self.edge = p1, ehi
+        return p1 - lo, (lo, p1, elo, ehi)
+
+    def place(self, t_q8: int, seg: tuple) -> int | None:
+        """An event's bin in the segment (0 .. end - first - 1), or None outside its edges."""
+        lo, hi, elo, ehi = seg
+        e = t_q8 - self.a
+        if not (elo <= e < ehi) or hi <= lo:
+            return None
+        return min(max(self.x(e), lo), hi - 1) - lo
+
+
+def segment_hits(clock: BarClock, seg: tuple, times_q8, verdict=None) -> tuple[np.ndarray, np.ndarray | None]:
+    """A segment's hit mask from event times (absolute Q8, ascending), and per bin whether any of its events is kept
+    (verdict(i): event i's, None: every event kept)."""
+    n = max(0, seg[1] - seg[0])
+    m = np.zeros(n, bool)
+    k = None if verdict is None else np.zeros(n, bool)
+    t = np.asarray(times_q8, np.int64)
+    i0, i1 = np.searchsorted(t, [seg[2] + clock.a, seg[3] + clock.a])
+    for i in range(int(i0), int(i1)):
+        b = clock.place(int(t[i]), seg)
+        if b is None:
+            continue
+        m[b] = True
+        if k is not None and verdict(i):
+            k[b] = True
+    return m, k
+
+
+def s3_verdict(t: float, start_f: float, period_f: float, nb: int, keep_hit, keep_bin) -> bool:
+    """An event's kick-gate verdict for the candidates (plan 4.25; frames): an event in S3's window takes its S3 bin's
+    raw-hit verdict (its snapped bin's), one outside it (a kick the segment holds past half a bin) its circular S3
+    bin's."""
+    half = period_f / nb / 2
+    b = int(REP.round_half_away((t / FPS - start_f / FPS) / (period_f / FPS) * nb))
+    if start_f - half <= t < start_f + period_f - half:
+        return bool(keep_hit[min(max(b, 0), nb - 1)])
+    return bool(keep_bin[b % nb])
+
+
 class Candidate:
     def __init__(self, mult: int, n: int):
         self.mult, self.n = mult, n
@@ -144,7 +293,7 @@ class Candidate:
 
     def learn(self, hits: np.ndarray, keep: np.ndarray | None = None) -> None:
         """keep: the kick gate's verdict per raw hit (plan 4.25; None: every hit). A dropped hit still takes part in
-        the snap and is learned as a miss where it lands."""
+        the snap and is learned as a miss where it lands. hits: the cycle's segment from the pointer (any length)."""
         idx = self.seg(self.ptr, len(hits))
         hits = np.asarray(hits, bool)
         pc = prob(self.a, self.b)[idx]
@@ -258,24 +407,41 @@ class CycleChoiceRef:
         return out
 
     def cycle(self, hits: np.ndarray, s3a: np.ndarray, s3b: np.ndarray, period_f: float, novel: bool,
-              to_next: int | None = None, keep: np.ndarray | None = None) -> dict:
+              to_next: int | None = None, keep: np.ndarray | None = None, seg: np.ndarray | None = None,
+              seg_keep: np.ndarray | None = None) -> dict:
         """A cycle S3 learns: S3's counts (whole cycles) before this cycle's novelty and learning; to_next: the bins
         from its start to the next cycle's (default: its own bins, contiguous cycles); keep: the kick gate's verdict
-        per raw hit (None: every hit kept). Returns what was scored (per predictor: matches, d), on the kept hits."""
+        per raw hit (None: every hit kept). seg: the candidates' segment (the bar clock's bins from this start to the
+        next, each kick at its own bin; None: S3's hits, the rule before 2026-12-08), seg_keep its verdicts. Returns
+        what was scored (per predictor: matches, d), on the kept hits."""
         hits = np.asarray(hits, bool)
         kept = hits if keep is None else hits & np.asarray(keep, bool)
         if not SCORE_KEPT:
             kept = hits                       # the mutant: the dropped hits scored too (before 2026-12-07)
-        nb = len(hits)
+        if seg is None:
+            seg, seg_keep = hits, keep
+        seg = np.asarray(seg, bool)
+        skept = seg if seg_keep is None else seg & np.asarray(seg_keep, bool)
+        if not SCORE_KEPT:
+            skept = seg
+        nb, L = len(hits), len(seg)
         if not self.formed:
             return {}
         self.dormancy(nb)
         T = period_f / FPS
         lam = math.exp(-T / TAU_S)
         scored = {}
-        for k, pred in self.predictions(np.asarray(s3a, float), np.asarray(s3b, float), nb).items():
-            m = max_matching(kept, pred)
-            d = int(kept.sum() + pred.sum())
+        one = read(np.asarray(s3a, float), np.asarray(s3b, float))
+        for k in range(len(MULTS) + 1):
+            if k == 0:
+                pred, h = one, kept
+            else:
+                c = self.cands[k - 1]
+                if c is None or not c.awake(nb) or not self.fits(c, L):
+                    continue
+                pred, h = c.predict(L), skept
+            m = max_matching(h, pred)
+            d = int(h.sum() + pred.sum())
             self.M[k] = lam * self.M[k] + m
             self.D[k] = lam * self.D[k] + d
             scored[k] = (m, d)
@@ -283,10 +449,15 @@ class CycleChoiceRef:
         if novel:
             self.novelty()
         for c in self.cands:
-            if c is not None and c.awake(nb):
-                c.learn(hits, keep)
+            if c is not None and c.awake(nb) and self.fits(c, L):
+                c.learn(seg, seg_keep)
         self.advance(nb if to_next is None else to_next)
         return scored
+
+    @staticmethod
+    def fits(c: Candidate, L: int) -> bool:
+        """A segment the candidate learns and is scored on: 1 to SEG_MAX bins, no longer than its bar."""
+        return 1 <= L <= min(SEG_MAX, c.n)
 
     def decide(self, f: list, nb: int, T: float, margin: float = None, dwell: float = None) -> tuple:
         """The choice rule on given F values (undefined as 0): (chosen, leads) after this cycle, from the current state,
@@ -364,6 +535,10 @@ class Driver:
         self.cc = CycleChoiceRef()
         self.anchor = None          # the pointers' anchor (s), None: re-anchor at the next cycle
         self.pos = 0
+        self.clock = BarClock()     # the bar clock (PLACEMENT "fitted")
+        self.fresh = True           # the next anchor is a formation's (the edge starts there), else a remap's
+        self.seg = None             # the last step's segment
+        self.kq8 = np.floor(self.kicks * FPS * 256.0 + 0.5).astype(np.int64)
         self.log: list[dict] = []
 
     def cycle(self, start: float, period: float, on_lock: bool = True, next_start: float | None = None) -> dict:
@@ -407,21 +582,43 @@ class Driver:
             return self._state(ev)
         if o["new_slot"]:
             a, b = np.zeros_like(a), np.zeros_like(b)   # a new section from this cycle: nothing predicted it
-        ev["scored"] = self.cc.cycle(hits, a, b, period * FPS, o["novelty"], self._bins(start, nxt),
-                                     o["keep"] if self.confirmed is not None else None)
+        keep = o["keep"] if self.confirmed is not None else None
+        step = self._bins(start, nxt)
+        seg = seg_keep = None
+        if PLACEMENT == "fitted":
+            i0, i1 = np.searchsorted(self.kicks, [start - 2 * period, nxt + period])
+            ver = None
+            if keep is not None:
+                ks = self.kicks[i0:i1] * FPS
+                ver = lambda i: s3_verdict(ks[i], start * FPS, period * FPS, rep.nb, keep, o["keep_bin"])  # noqa: E731
+            seg, seg_keep = segment_hits(self.clock, self.seg, self.kq8[i0:i1], ver)
+        ev["scored"] = self.cc.cycle(hits, a, b, period * FPS, o["novelty"], step, keep, seg, seg_keep)
         ev["hits"] = hits
+        ev["seg"] = seg
+        if seg is not None:
+            ev["edges"] = (self.seg[2] + self.clock.a, self.seg[3] + self.clock.a)   # the segment's time (absolute Q8)
         return self._state(ev)
 
     def _form(self) -> None:
         self.cc.form(self.rep.nb)
         self.anchor = None
+        self.fresh = True
 
     def _bins(self, start: float, nxt: float) -> int:
         """The pointers' step from this cycle's start to the next one's (plan 4.24, revised 2026-12-07): the next start's
         position relative to the anchor (the start of the cycle where S3's bins were last set: formation or a remap),
         in S3's current bins, rounded half away from zero, less the last position. Each position is computed afresh from
         the anchor, so start jitter never accumulates, and the time-to-bins conversion spans one constant cycle only.
-        ANCHORED False: the step rounded on its own (before 2026-12-07)."""
+        ANCHORED False: the step rounded on its own (before 2026-12-07). PLACEMENT "fitted" (2026-12-08): the bar
+        clock's step (BarClock), its segment kept in self.seg."""
+        if PLACEMENT == "fitted":
+            q8 = lambda t: int(math.floor(t * FPS * 256.0 + 0.5))   # noqa: E731
+            if self.anchor is None:
+                self.anchor = start
+                self.clock.anchor(q8(start), q8(self.rep.cycle_s), self.rep.nb, self.fresh)
+                self.fresh = False
+            step, self.seg = self.clock.step(q8(nxt))
+            return step
         if self.anchor is None or not ANCHORED:
             self.anchor, self.pos = start, 0
         x = (nxt - self.anchor) / self.rep.cycle_s * self.rep.nb

@@ -329,6 +329,7 @@ class Repetition:
             keep_hit[b] = keep_bin[dest[b]]
             conf_l[dest[b]] = conf[b]
         out["keep"] = keep_hit
+        out["keep_bin"] = keep_bin                    # each bin's verdict (the cycle choice's kicks outside the window)
         learned = hits & keep_bin
         self.n = self.n + hits
         self.c = self.c + (hits & conf_l)

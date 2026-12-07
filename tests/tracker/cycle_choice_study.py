@@ -211,7 +211,10 @@ class WhatIf:
                 if rp.rep is not None else {}
             for k, t in self.tables.items():
                 c = rp.cc.cands[k - 1]
-                if ev.get("scored") is not None and c.awake(len(ev["hits"])):
+                seg = ev.get("seg")
+                if ev.get("scored") is not None and c.awake(len(ev["hits"])) and seg is not None and len(seg):
+                    t.write(0, len(seg), seg)     # the bar clock's segment, as the candidate learned it (2026-12-08)
+                elif ev.get("scored") is not None and c.awake(len(ev["hits"])) and seg is None:
                     t.write(0, len(ev["hits"]), ev["hits"])
                 elif c.ptr:
                     t.write(0, c.ptr, None, broken=not ev["on_lock"])
@@ -226,6 +229,14 @@ class WhatIf:
                 t.write(p0, step, None, broken=True)
             elif ev["frozen"] or ev.get("scored") is None:
                 t.write(p0, step, None)
+            elif c.awake(len(ev["hits"])) and ev.get("seg") is not None:
+                # the bar clock's segment runs from this start's bin to the next one's: what the candidate learned
+                # (2026-12-08); one it skips (longer than the bar or SEG_MAX) is a gap
+                seg = ev["seg"]
+                if R.CycleChoiceRef.fits(c, len(seg)):
+                    t.write(p0, len(seg), seg)
+                elif step:
+                    t.write(p0, step, None)
             elif c.awake(len(ev["hits"])):
                 # the pointer steps by the time to the next cycle's start: an overlap (a backward phase correction)
                 # keeps the first bins, a gap is written as bins without kicks

@@ -138,6 +138,12 @@ def anchored_pos(anchor: tuple, now: int, next_back: float, nb: int, cycle_f: fl
     return -mag if num < 0 else mag
 
 
+def start_q8(fb: tuple) -> int:
+    """A cycle start (call frame, back) in absolute Q8 frames, as RhythmSignals stores it: frame x 256 less lroundf(back
+    x 256) (float32)."""
+    return int(fb[0]) * 256 - lroundf(np.float32(fb[1]) * np.float32(256.0))
+
+
 Q8Repetition = R.Q8Repetition   # S3 with the chip's Q8 storage (moved to cycle_choice_ref so phase2_study can use it)
 
 
@@ -157,13 +163,25 @@ class Replay:
         self.cycle_f = 0.0          # S3's cycle_ (frames, float32 as on the chip): set where the chip sets it
         self.anchor = None          # the pointers' anchor (RhythmSignals::ccAnchorFrame_, ccAnchorBack_), None: re-anchor
         self.pos = 0                # the bins from it to the last start stepped to (ccPos_)
+        self.clock = R.BarClock()   # the bar clock (PLACEMENT "fitted": RhythmSignals' fitted clock)
+        self.fresh = True           # the next anchor is a formation's (RhythmSignals::s3Reset), else a remap's
+        self.seg = None             # the last step's segment
         self.log: list[dict] = []
 
     def _form(self) -> None:
         self.cc.form(self.rep.nb)
         self.anchor = None          # the bars are anchored at this cycle's start (RhythmSignals::s3Reset)
+        self.fresh = True
 
     def _step(self, cyc: tuple, nxt: tuple) -> int:
+        if R.PLACEMENT == "fitted":
+            if self.anchor is None:
+                self.anchor = cyc
+                self.clock.anchor(start_q8(cyc), lroundf(np.float32(self.cycle_f) * np.float32(256.0)), self.rep.nb,
+                                  self.fresh)
+                self.fresh = False
+            step, self.seg = self.clock.step(start_q8(nxt))
+            return step
         if self.anchor is None or not R.ANCHORED:      # not anchored: the per-step rounding (the mutant), as before
             self.anchor, self.pos = cyc, 0
         p = anchored_pos(self.anchor, nxt[0], nxt[1], self.rep.nb, self.cycle_f)
@@ -247,7 +265,15 @@ class Replay:
             return
         if o["new_slot"]:
             a, b = np.zeros_like(a), np.zeros_like(b)   # a new section from this cycle: nothing predicted it
-        ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"], self._step(cyc, nxt), o.get("keep"))
+        step = self._step(cyc, nxt)
+        seg = seg_keep = None
+        if R.PLACEMENT == "fitted":
+            ver = None
+            if o.get("keep") is not None:
+                ver = lambda i: R.s3_verdict(kicks[i], start_f, period_f, rep.nb, o["keep"], o["keep_bin"])  # noqa: E731
+            seg, seg_keep = R.segment_hits(self.clock, self.seg, np.asarray(kicks, np.int64) * 256, ver)
+        ev["seg"] = seg
+        ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"], step, o.get("keep"), seg, seg_keep)
         ev["close"] = self.cc.close
 
 
@@ -430,7 +456,13 @@ def mutant_failures(run: X.Run, sig: Path, dump_path: Path, name: str) -> list[s
         with _patch(R, "TAU_S", 8.0):
             return failures(replay(run, sig, dump_path))
     if name == "pointer_rounds_each_step":
-        with _patch(R, "ANCHORED", False):
+        with _patch(R, "PLACEMENT", "anchored"), _patch(R, "ANCHORED", False):
+            return failures(replay(run, sig, dump_path))
+    if name == "stored_period_placement":
+        with _patch(R, "PLACEMENT", "anchored"):
+            return failures(replay(run, sig, dump_path))
+    if name == "no_fit":
+        with _patch(R, "FIT_GATE", 0):
             return failures(replay(run, sig, dump_path))
     if name == "scores_every_hit":
         with _patch(R, "SCORE_KEPT", False):
@@ -444,5 +476,7 @@ MUTANTS = {
     "peak_min_0.5": "predicted hits read at p >= 0.5, not 0.4",
     "tau_8s": "the F sums decay with 8 s, not 16 s",
     "pointer_rounds_each_step": "the pointer step rounded on its own, not from an anchor (before 2026-12-07)",
+    "stored_period_placement": "the stored cycle turns time into bins, each hit relative to its own start (2026-12-07)",
+    "no_fit": "the bar clock never fits the starts (the stored cycle alone, each kick at its own bin)",
     "scores_every_hit": "the choice scores the hits the kick gate dropped too (before 2026-12-07)",
 }

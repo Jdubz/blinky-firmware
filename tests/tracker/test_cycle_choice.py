@@ -444,18 +444,106 @@ def test_pointer_reanchors_at_a_remap():
     assert all(ev["scored"][X4][0] == ev["hits"][[0, 16]].sum() for ev in log[44:] if X4 in ev["scored"])
 
 
-def test_pointer_drift_under_a_biased_stored_period_is_the_limit():
-    """The limit, derived (recorded, plan 4.24): S3's stored cycle is 0.2% longer than the start spacing and never
-    changes, so nothing re-anchors. From the anchor the k-th start is k x 16 / 1.002 bins, which rounds to k x 16 only
-    while 16 k x 0.002 / 1.002 < 1/2, i.e. for k up to 15; at k = 47 it is a whole bin behind. Rounding each step on
-    its own (before) never drifts here (each step is 15.97 bins), and was the one thing it did well; anchored, the
-    remedy is a period change, which re-anchors (test_pointer_reanchors_at_a_remap)."""
-    d = R.Driver(np.arange(400) * T + 0.25)
-    period, spacing = T * 1.002, T
-    log = [d.cycle(0.25 + i * spacing, period, next_start=0.25 + (i + 1) * spacing) for i in range(100)]
-    want = [int(math.floor((k + 1) * NB / 1.002 + 0.5)) % (4 * NB) for k in range(100)]
-    assert [ev["ptr"][0] for ev in log] == want
-    assert want[14] == (15 * NB) % (4 * NB) and want[46] != (47 * NB) % (4 * NB)
+def biased_run(n: int, bias: float, jitter_f: float = 0.0, seed: int = 7) -> list[dict]:
+    """A steady tracker whose starts are T apart (each jittered by up to +-jitter_f frames) while S3's stored cycle is
+    T (1 + bias) and never changes, so nothing re-anchors; kicks exactly on the grid at 0.25 s + k T."""
+    rng = np.random.default_rng(seed)
+    starts = np.arange(n + 1) * T + 0.25 + rng.uniform(-jitter_f, jitter_f, n + 1) / R.FPS
+    d = R.Driver(np.arange(n + 4) * T + 0.25)
+    return [d.cycle(starts[i], T * (1 + bias), next_start=starts[i + 1]) for i in range(n)]
+
+
+def x4_f(log: list[dict], first: int = 5) -> float:
+    sc = [ev["scored"][X4] for ev in log[first:] if ev["scored"] and X4 in ev["scored"]]
+    return 2 * sum(m for m, _ in sc) / sum(d for _, d in sc)
+
+
+def test_a_biased_stored_period_doesnt_drift():
+    """Known answer (plan 4.24, revised 2026-12-08; it failed on the anchored rule): S3's stored cycle 0.2% longer than
+    the start spacing for 200 cycles. The clock fits the spacing from the starts. On exact starts u = 0..k the fit's
+    slope is 1.002 T less 0.002 T x S / (W0 + S), S = (k + 1)((k + 1)^2 - 1) / 12 (the starts' own weight), and its
+    intercept takes the rest, so the k-th start sits 16 x 0.002 x W0 (k - k/2) / (W0 + S) bins off k x 16 (derived
+    below: under 0.1 bin, never near the half bin that would round it away). So every pointer is (k + 1) x 16 exactly,
+    and x4 predicts every kick (F 1). With the stored cycle alone (the anchored rule) the 47th start was a bin behind."""
+    worst = max(16 * 0.002 * R.FIT_W0 * (k - k / 2) / (R.FIT_W0 + (k + 1) * ((k + 1) ** 2 - 1) / 12)
+                for k in range(1, 200))
+    assert worst < 0.1
+    log = biased_run(200, 0.002)
+    assert [ev["ptr"][0] for ev in log] == [((k + 1) * NB) % (4 * NB) for k in range(200)]
+    assert x4_f(log) == 1.0
+
+
+def test_jitter_of_1_3_frames_keeps_bar_f_1():
+    """Known answer (2026-12-08; 0.875 on the anchored rule): starts jittered by up to +-1.3 frames (+-0.67 bin) over
+    2000 cycles, kicks exactly on the grid. Each kick sits at its own bin on the fitted clock, which lies within a
+    small fraction of a bin of the grid once a few starts are fitted, so every bar bin holds its kick on every pass; a
+    kick is in exactly one segment, so none is lost or counted twice when a start jitters past half a bin (S3's window
+    lost one and doubled the next). The pointer is the start's own bin, within one of k x 16, and never drifts."""
+    log = biased_run(2000, 0.0, 1.3)
+    assert x4_f(log) == 1.0
+    assert all(abs(((ev["ptr"][0] - (k + 1) * NB + 32) % 64) - 32) <= 1 for k, ev in enumerate(log))
+    kicks = sum(int(ev["seg"].sum()) for ev in log if ev.get("seg") is not None)
+    assert kicks == len(log), kicks           # one kick a cycle, each in exactly one segment
+
+
+def test_bias_and_jitter_together():
+    """Both at once, either sign: 0.2% long or 0.5% short with +-1.3-frame jitter, 400 cycles: x4's F is 1."""
+    for bias, seed in ((0.002, 1), (0.002, 2), (-0.005, 3)):
+        assert x4_f(biased_run(400, bias, 1.3, seed)) == 1.0, (bias, seed)
+
+
+def test_a_phase_correction_doesnt_tilt_the_clock():
+    """The tracker's starts move 0.1 s (3.2 bins) late from cycle 40 and stay there; the kicks don't move. The moved
+    starts lie more than 1.5 bins off the fitted line, so they don't join the fit (GATE): the clock keeps the spacing
+    and the kicks keep their bins (the bars keep time), so x4 predicts every kick after the move. Fitted, the 3.2-bin
+    step would tilt the line and carry the kicks' bins away."""
+    kicks = np.arange(0, 400) * T
+    d = R.Driver(kicks)
+    starts = [i * T + (0.1 if i >= 40 else 0.0) for i in range(201)]
+    log = [d.cycle(starts[i], T, next_start=starts[i + 1]) for i in range(200)]
+    assert d.clock.n == 40                   # the anchor and the 39 starts before the move
+    assert x4_f(log[45:], 0) == 1.0
+
+
+def test_every_kick_in_one_segment_through_remaps_and_jitter():
+    """Jittered starts (+-1.3 frames) with S3's cycle doubling and halving every 11 cycles (each remap re-anchors the
+    clock; the segment's edge carries over): the segments tile time exactly, each starting where the last one ended,
+    so every kick between the first edge and the last lands in exactly one segment. An edge started afresh at a remap's
+    anchor (half a bin before a jittered start) leaves a gap or an overlap there."""
+    rng = np.random.default_rng(4)
+    kicks = np.arange(800) * T + 0.25
+    d = R.Driver(kicks)
+    t, edges, placed = 0.25, [], 0
+    for i in range(300):
+        per = 2 * T if (i // 11) % 2 else T
+        nxt = t + per + rng.uniform(-1.3, 1.3) / R.FPS
+        ev = d.cycle(t, per, next_start=nxt)
+        edges.append(ev["edges"])
+        placed += int(ev["seg"].sum())
+        t = nxt
+    assert all(a[1] == b[0] for a, b in zip(edges, edges[1:]))
+    kq8 = np.floor(kicks * R.FPS * 256 + 0.5)
+    assert placed == int(np.sum((kq8 >= edges[0][0]) & (kq8 < edges[-1][1]))), placed
+
+
+def test_clock_known_answers():
+    """BarClock alone, in Q8 frames: exact starts 8000 Q8 apart (31.25 frames, 16 bins of 500): each start's bin is
+    16 k, each edge half a bin before it, an event at a segment's first and last half-bin lands in it; a start 1.6 bins
+    off the line doesn't join the fit (GATE: 1.5 bins); the fit holds the spacing exactly."""
+    c = R.BarClock()
+    c.anchor(1000 * 256, 8000, 16, True)
+    assert c.edge == -250
+    for k in range(1, 11):
+        step, seg = c.step(1000 * 256 + k * 8000)
+        assert step == 16 and seg[1] == 16 * k and seg[3] == 16 * k * 500 - 250
+    assert c.n == 11 and c.fit() == (0, 8000 * 256)
+    lo, hi, elo, ehi = seg
+    assert c.place(1000 * 256 + elo, seg) == 0 and c.place(1000 * 256 + ehi - 1, seg) == 15
+    assert c.place(1000 * 256 + ehi, seg) is None and c.place(1000 * 256 + elo - 1, seg) is None
+    step, _ = c.step(1000 * 256 + 11 * 8000 + 800)     # 1.6 bins late: not fitted, its bin 176 + 1.6 -> 178
+    assert c.n == 11 and step == 18
+    step, _ = c.step(1000 * 256 + 12 * 8000 + 200)     # 0.4 bin late: fitted
+    assert c.n == 12 and step == 14
 
 
 def test_causality():
@@ -513,12 +601,17 @@ def _checks():
                      ("kept_scoring", test_scoring_reads_the_kept_hits),
                      ("jittered_starts", test_pointer_follows_an_anchor_through_jittered_starts),
                      ("reanchor", test_pointer_reanchors_at_a_remap),
+                     ("bias", test_a_biased_stored_period_doesnt_drift),
+                     ("jitter_1_3", test_jitter_of_1_3_frames_keeps_bar_f_1),
+                     ("bias_and_jitter", test_bias_and_jitter_together),
+                     ("no_tilt", test_a_phase_correction_doesnt_tilt_the_clock),
+                     ("one_segment", test_every_kick_in_one_segment_through_remaps_and_jitter),
                      ("matching", test_matching_known_cases),
                      ("snap", test_snap_stays_inside_the_cycle)]:
         try:
             fn()
             out[name] = True
-        except AssertionError:
+        except (AssertionError, KeyError, TypeError):   # a mutant without the clock's segments fails the check too
             out[name] = False
     return out
 
@@ -533,17 +626,23 @@ def _patch(obj, name, value):
         setattr(obj, name, old)
 
 
-def _non_causal(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None):
+def _non_causal(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None, seg=None, seg_keep=None):
     """Learns the cycle before scoring it."""
     hits = np.asarray(hits, bool)
-    nb = len(hits)
+    seg = hits if seg is None else np.asarray(seg, bool)
+    nb, L = len(hits), len(seg)
     for c in self.cands:
-        if c is not None and c.awake(nb):
-            c.learn(hits)
+        if c is not None and c.awake(nb) and self.fits(c, L):
+            c.learn(seg)
     scored = {}
     lam = math.exp(-period_f / R.FPS / R.TAU_S)
     for k, pred in self.predictions(np.asarray(s3a, float), np.asarray(s3b, float), nb).items():
-        m, d = R.max_matching(hits, pred), int(hits.sum() + pred.sum())
+        h = hits
+        if k:
+            if not self.fits(self.cands[k - 1], L):
+                continue
+            pred, h = self.cands[k - 1].predict(L), seg
+        m, d = R.max_matching(h, pred), int(h.sum() + pred.sum())
         self.M[k], self.D[k] = lam * self.M[k] + m, lam * self.D[k] + d
         scored[k] = (m, d)
     self.choose(nb, period_f / R.FPS)
@@ -595,9 +694,18 @@ _orig_length = R.CycleChoiceRef.length
 _orig_cycle = R.CycleChoiceRef.cycle
 
 
-def _wrap_counted(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None):
-    """The pointer counts wraps (S3's bins per cycle) instead of following time."""
+def _wrap_counted(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None, seg=None, seg_keep=None):
+    """The pointer counts wraps (S3's bins per cycle) instead of following time, and learns S3's hits."""
     return _orig_cycle(self, hits, s3a, s3b, period_f, novel, None, keep)
+
+
+_orig_anchor = R.BarClock.anchor
+
+
+def _anchor_fresh(self, start_q8, cq, nb, fresh):
+    """Every re-anchor starts the edge afresh at the new anchor (a remap's carried edge dropped)."""
+    _orig_anchor(self, start_q8, cq, nb, True)
+
 
 MUTANTS = {
     "non_causal": lambda: _patch(R.CycleChoiceRef, "cycle", _non_causal),
@@ -614,7 +722,11 @@ MUTANTS = {
     "novelty_keeps_the_section": lambda: _patch(R.CycleChoiceRef, "novelty", _novelty_no_section),
     "scores_every_hit": lambda: _patch(R, "SCORE_KEPT", False),
     "one_lead_timer": lambda: _patch(R, "SEPARATE_LEADS", False),
-    "pointer_rounds_each_step": lambda: _patch(R, "ANCHORED", False),
+    "pointer_rounds_each_step": lambda: _multi([(R, "PLACEMENT", "anchored"), (R, "ANCHORED", False)]),
+    "stored_period_placement": lambda: _patch(R, "PLACEMENT", "anchored"),
+    "no_fit": lambda: _patch(R, "FIT_GATE", 0),
+    "no_fit_gate": lambda: _patch(R, "FIT_GATE", 10 ** 9),
+    "edge_not_carried": lambda: _patch(R.BarClock, "anchor", _anchor_fresh),
 }
 
 

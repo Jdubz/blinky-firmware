@@ -16,6 +16,7 @@ Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 
@@ -126,7 +127,15 @@ def random_stream(seed: int, n: int = 600) -> list[tuple]:
         nxt = nb + int(rng.choice([0, 0, 0, 0, -3, 2, 5]))   # contiguous mostly; phase corrections either way
         # the kick gate's verdicts on half the cycles (plan 4.25: scoring and learning read the kept hits)
         keep = (rng.random(nb) < 0.7) if rng.random() < 0.5 else None
-        out.append(("C", nb, period, novel, hits, a1, b1, nxt, keep))
+        # the candidates' segment on the bar clock (2026-12-08) on most cycles: as long as the step mostly, now and
+        # then empty or longer than a candidate, up to SEG_MAX
+        if rng.random() < 0.8:
+            L = min(R.SEG_MAX, int(rng.choice([max(nxt, 0), max(nxt, 0), max(nxt, 0), 0, nb + 1, 2 * nb + 3])))
+            seg = np.resize(pat[t % period_bars], L) ^ (rng.random(L) < 0.03) if L else np.zeros(0, bool)
+            seg_keep = (rng.random(L) < 0.7) if rng.random() < 0.5 else None
+            out.append(("C", nb, period, novel, hits, a1, b1, nxt, keep, seg, seg_keep))
+        else:
+            out.append(("C", nb, period, novel, hits, a1, b1, nxt, keep))
         s3a[:nb] += hits * 256
         s3n[:nb] += 256
         over = s3n > 200 * 256
@@ -145,10 +154,15 @@ def to_cmd(c: tuple) -> str:
     _, nb, period, novel, hits, a1, b1, nxt, *rest = c
     keep = rest[0] if rest else None
     bits = "".join("1" if h else "0" for h in hits)
+    b01 = lambda v: "".join("1" if k else "0" for k in v)   # noqa: E731
     # the float32 value's float64 repr: parsed back into a float it is the same float32
-    cmd = (f"C {nb} {float(np.float32(period))!r} {novel} {nxt} {bits} " + ",".join(str(int(x)) for x in a1) + " "
-           + ",".join(str(int(x)) for x in b1))
-    return cmd if keep is None else cmd + " " + "".join("1" if k else "0" for k in keep)
+    tail = (f"{nb} {float(np.float32(period))!r} {novel} {nxt} {bits} " + ",".join(str(int(x)) for x in a1) + " "
+            + ",".join(str(int(x)) for x in b1))
+    if len(rest) > 1:   # the candidates' segment (G)
+        seg, seg_keep = rest[1], rest[2]
+        return (f"G {tail} {'-' if keep is None else b01(keep)} {b01(seg) if len(seg) else 'e'} "
+                f"{'-' if seg_keep is None or not len(seg_keep) else b01(seg_keep)}")
+    return f"C {tail}" if keep is None else f"C {tail} {b01(keep)}"
 
 
 def apply(ref: R.CycleChoiceRef, c: tuple) -> None:
@@ -165,7 +179,9 @@ def apply(ref: R.CycleChoiceRef, c: tuple) -> None:
     else:
         _, nb, period, novel, hits, a1, b1, nxt, *rest = c
         keep = rest[0] if rest else None
-        ref.cycle(np.asarray(hits, bool), a1 / 256.0, b1 / 256.0, float(np.float32(period)), bool(novel), nxt, keep)
+        seg, seg_keep = (rest[1], rest[2]) if len(rest) > 1 else (None, None)
+        ref.cycle(np.asarray(hits, bool), a1 / 256.0, b1 / 256.0, float(np.float32(period)), bool(novel), nxt, keep,
+                  seg, seg_keep)
 
 
 def check_stream(stream: list[tuple]) -> dict:
@@ -257,6 +273,104 @@ def test_segment_reads_match():
         assert bits == "".join("1" if w else "0" for w in want), (k, f, nb)
 
 
+def test_streams_carry_segments():
+    """Not vacuous: most learned cycles carry a segment, some empty, some longer than a candidate or SEG_MAX."""
+    st = [c for s_ in range(8) for c in random_stream(s_) if c[0] == "C"]
+    segs = [len(c[9]) for c in st if len(c) > 9]
+    assert len(segs) > 0.7 * len(st) and 0 in segs and max(segs) >= R.SEG_MAX
+
+
+# --- the bar clock (2026-12-08): BarClock against cycle_choice_ref.BarClock, exactly --------------------------------
+
+
+def clock_stream(seed: int, n: int = 400, reanchor: float = 0.03) -> list[tuple]:
+    """("A", frame, b8, cq, nb, fresh) / ("S", frame, b8, cq, nb) / ("P", frame) commands: a tracker's starts with
+    jitter, a stored-cycle bias, phase steps, off-lock cycles of 1.5, re-anchors (carried, within the family, and
+    fresh), and events around each segment."""
+    rng = np.random.default_rng(seed)
+    out = []
+    per = float(rng.uniform(20.0, 45.0))                  # frames: the true start spacing
+    nb = 4 * math.ceil(per / 8.0)                         # S3's bins of about 2 frames (repetition.n_bins)
+    cq = int(round(per * (1 + rng.uniform(-0.004, 0.004)) * 256))
+    t = float(rng.uniform(100.0, 5000.0))
+
+    def fb(x):
+        f = int(math.ceil(x))
+        return f, int(R.REP.round_half_away(np.float32(f - x) * np.float32(256.0)))
+    out.append(("A",) + fb(t) + (cq, nb, 1))
+    jit = float(rng.choice([0.0, 0.6, 1.3]))
+    for _ in range(n):
+        u = rng.random()
+        if u < 0.01:   # a phase step that stays
+            t += float(rng.uniform(-0.4, 0.4)) * per
+        step = per * (1.5 if u > 0.97 else 1.0)
+        t += step
+        x = t + float(rng.uniform(-jit, jit))
+        if 0.03 <= u < 0.03 + reanchor:   # a re-anchor at this start: S3's cycle changed (carried), or the candidates re-formed
+            fresh = int(rng.random() < 0.3)
+            k = int(rng.choice([1, 2])) if nb <= 44 else 1
+            per_new = per * (k if rng.random() < 0.5 else 1)
+            nb = nb * k if per_new != per else nb
+            per = per_new
+            cq = int(round(per * (1 + rng.uniform(-0.004, 0.004)) * 256))
+            out.append(("A",) + fb(x) + (cq, nb, fresh))
+            continue
+        out.append(("S",) + fb(x) + (cq, nb))
+        for _e in range(int(rng.integers(0, 4))):
+            out.append(("P", int(math.floor(x - rng.uniform(-per / 2, 1.5 * per)))))
+    return out
+
+
+def clock_cmd(c: tuple) -> str:
+    return f"Q{c[0]} " + " ".join(str(int(v)) for v in c[1:])
+
+
+def check_clock_stream(stream: list[tuple]) -> list:
+    lines = run_driver([clock_cmd(c) for c in stream])
+    assert len(lines) == len(stream)
+    ref, seg, bad = R.BarClock(), None, []
+    for c, line in zip(stream, lines):
+        head, state = (line.split("|") + [""])[:2] if "|" in line else ("", line)
+        if c[0] == "A":
+            ref.anchor(c[1] * 256 - c[2], c[3], c[4], bool(c[5]))
+            got = None
+        elif c[0] == "S":
+            step, seg = ref.step(c[1] * 256 - c[2])
+            got = [int(v) for v in head.split(",")] != [step, seg[0], seg[1], seg[2], seg[3]]
+        else:
+            b = ref.place(c[1] * 256, seg)
+            got = int(head) != (-1 if b is None else b)
+        pos, edge, n, af, ab = (int(v) for v in state.split(","))
+        if got or [pos, edge, n] != [ref.pos, ref.edge, ref.n] or af * 256 - ab != ref.a:
+            bad.append((c, line, (ref.pos, ref.edge, ref.n, ref.a)))
+    return bad
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_clock_streams_match(seed):
+    bad = check_clock_stream(clock_stream(seed))
+    assert not bad, bad[:3]
+
+
+def test_clock_streams_exercise_the_fit():
+    """Not vacuous: the fit takes most starts, refuses the phase steps and off-lock starts, and events land in and out
+    of their segments."""
+    ref, fitted, refused, placed, outside, seg = R.BarClock(), 0, 0, 0, 0, None
+    for c in [x for s_ in range(8) for x in clock_stream(s_)]:
+        if c[0] == "A":
+            ref.anchor(c[1] * 256 - c[2], c[3], c[4], bool(c[5]))
+        elif c[0] == "S":
+            n0 = ref.n
+            _, seg = ref.step(c[1] * 256 - c[2])
+            fitted += ref.n > n0
+            refused += ref.n == n0
+        else:
+            b = ref.place(c[1] * 256, seg)
+            placed += b is not None
+            outside += b is None
+    assert fitted > 1000 and refused > 50 and placed > 500 and outside > 500, (fitted, refused, placed, outside)
+
+
 # --- mutants: the same comparison must fail -------------------------------------------------------------------------
 
 
@@ -267,7 +381,7 @@ def _mutated(name):
 
 @pytest.mark.parametrize("name", ["non_causal", "not_phase_aligned", "snap_wraps_the_cycle", "circular_matching",
                                   "no_hysteresis", "ties_to_longer", "dormancy_on_learned_cycles_only",
-                                  "scores_every_hit", "one_lead_timer"])
+                                  "scores_every_hit", "one_lead_timer", "wrap_counted_pointer"])
 def test_mutants_fail_parity(name):
     def bad_of(st):  # noqa: E306
         try:
@@ -277,6 +391,28 @@ def test_mutants_fail_parity(name):
     with _mutated(name):
         bad = sum(bad_of(st) for st in [random_stream(s) for s in range(4)] + [tie_stream()])
     assert bad, f"{name} matched the chip on every stream"
+
+
+@pytest.mark.parametrize("name,patch", [("no_fit", ("FIT_GATE", 0)), ("gate_1_bin", ("FIT_GATE", 2)),
+                                        ("prior_64", ("FIT_W0", 64)), ("fit_max_512", ("FIT_MAX", 512))])
+def test_clock_mutants_fail_parity(name, patch):
+    old = getattr(R, patch[0])
+    setattr(R, patch[0], patch[1])
+    try:
+        bad = sum(len(check_clock_stream(clock_stream(s_, 1200, reanchor=0.0))) for s_ in range(4))
+    finally:
+        setattr(R, patch[0], old)
+    assert bad, f"{name} matched the chip's clock on every stream"
+
+
+def test_clock_edge_not_carried_fails_parity():
+    orig = R.BarClock.anchor
+    R.BarClock.anchor = lambda self, q, cq, nb, fresh: orig(self, q, cq, nb, True)
+    try:
+        bad = sum(len(check_clock_stream(clock_stream(s_))) for s_ in range(4))
+    finally:
+        R.BarClock.anchor = orig
+    assert bad
 
 
 def test_float_repr():

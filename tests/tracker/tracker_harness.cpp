@@ -662,10 +662,23 @@ static int psDriver() {
 //   C nb periodF novel next hits a1 b1 [keep]  a learned cycle (next: bins to the next cycle's start; hits: one '0'/'1'
 //                                      per bin; a1, b1: S3's Q8 counts, ','-separated; keep: the kick gate's verdict
 //                                      per raw hit, '0'/'1' per bin, absent = every hit kept)
+//   G nb periodF novel next hits a1 b1 keep seg segkeep   C with the candidates' segment on the bar clock (plan 4.24,
+//                                      2026-12-08; seg: '0'/'1' per segment bin, 'e' empty; keep, segkeep: '-' = every
+//                                      hit kept)
 //   P c from nb                        candidate c's predicted bits over nb bins from bar bin `from` (no state line)
+// The bar clock (BarClock, no candidate state line; each answers "pos,edge,fitted,anchorFrame,anchorB8"):
+//   QA frame b8 cq nb fresh            anchor
+//   QS frame b8 cq nb                  step to the next start: "step,lo,hi,elo,ehi|" then the state
+//   QP frame                           an event's bin in the last step's segment (-1 outside): "bin|" then the state
 static int ccDriver() {
     static CycleChoice cc;
     cc.reset();
+    static BarClock clk;
+    BarClock::Seg seg;
+    auto clockState = [&]() {
+        std::printf("%ld,%ld,%d,%lu,%ld\n", static_cast<long>(clk.position()), static_cast<long>(clk.edge()), clk.fitted(),
+                    static_cast<unsigned long>(clk.anchorFrame()), static_cast<long>(clk.anchorB8()));
+    };
     static char line[8192];
     bool hits[CycleChoice::MAX_SEG];
     uint16_t a1[CycleChoice::MAX_SEG], b1[CycleChoice::MAX_SEG];
@@ -702,21 +715,53 @@ static int ccDriver() {
             cc.skip(nb, bins);
         } else if (line[0] == 'N') {
             cc.novelty();
-        } else if (line[0] == 'C') {
-            char bits[256], as[4096], bs[4096], ks[256];
-            const int got = std::sscanf(line + 1, "%d %f %d %d %255s %4095s %4095s %255s", &nb, &period, &novel, &next,
-                                        bits, as, bs, ks);
-            if (got < 7 || nb <= 0 || nb > CycleChoice::MAX_SEG || static_cast<int>(std::strlen(bits)) != nb ||
-                !readInts(as, a1, nb) || !readInts(bs, b1, nb) || (got == 8 && static_cast<int>(std::strlen(ks)) != nb)) {
+        } else if (line[0] == 'Q') {
+            unsigned long fr = 0;
+            long b8 = 0, cq = 0;
+            int fresh = 0;
+            if (line[1] == 'A' && std::sscanf(line + 2, "%lu %ld %ld %d %d", &fr, &b8, &cq, &nb, &fresh) == 5) {
+                clk.anchor(static_cast<uint32_t>(fr), static_cast<int32_t>(b8), static_cast<int32_t>(cq), nb, fresh != 0);
+            } else if (line[1] == 'S' && std::sscanf(line + 2, "%lu %ld %ld %d", &fr, &b8, &cq, &nb) == 4) {
+                const int st = clk.step(static_cast<uint32_t>(fr), static_cast<int32_t>(b8), static_cast<int32_t>(cq), nb, seg);
+                std::printf("%d,%ld,%ld,%ld,%ld|", st, static_cast<long>(seg.lo), static_cast<long>(seg.hi),
+                            static_cast<long>(seg.elo), static_cast<long>(seg.ehi));
+            } else if (line[1] == 'P' && std::sscanf(line + 2, "%lu", &fr) == 1) {
+                std::printf("%d|", clk.place(static_cast<uint32_t>(fr), seg));
+            } else {
                 std::fprintf(stderr, "cc-driver: bad command: %s", line);
                 return 2;
             }
-            bool keep[CycleChoice::MAX_SEG];
+            clockState();
+            continue;
+        } else if (line[0] == 'C' || line[0] == 'G') {
+            static char bits[256], as[4096], bs[4096], ks[256], ss[256], sk[256];
+            const bool g = line[0] == 'G';
+            const int got = std::sscanf(line + 1, "%d %f %d %d %255s %4095s %4095s %255s %255s %255s", &nb, &period,
+                                        &novel, &next, bits, as, bs, ks, ss, sk);
+            const int L = got == 10 && std::strcmp(ss, "e") != 0 ? static_cast<int>(std::strlen(ss)) : 0;   // e: empty
+            const bool haveKeep = got >= 8 && std::strcmp(ks, "-") != 0;
+            const bool haveSegKeep = g && got == 10 && std::strcmp(sk, "-") != 0;
+            if (got < 7 || nb <= 0 || nb > CycleChoice::MAX_SEG || static_cast<int>(std::strlen(bits)) != nb ||
+                !readInts(as, a1, nb) || !readInts(bs, b1, nb) || (haveKeep && static_cast<int>(std::strlen(ks)) != nb) ||
+                (g && (got != 10 || L > CycleChoice::SEG_MAX)) || (!g && got > 8) ||
+                (haveSegKeep && static_cast<int>(std::strlen(sk)) != L)) {
+                std::fprintf(stderr, "cc-driver: bad command: %s", line);
+                return 2;
+            }
+            bool keep[CycleChoice::MAX_SEG], sg[CycleChoice::SEG_MAX], sgk[CycleChoice::SEG_MAX];
             for (int i = 0; i < nb; i++) {
                 hits[i] = bits[i] == '1';
-                keep[i] = got < 8 || ks[i] == '1';
+                keep[i] = !haveKeep || ks[i] == '1';
             }
-            cc.cycle(hits, nb, a1, b1, period, novel != 0, next, got == 8 ? keep : nullptr);
+            for (int i = 0; i < L; i++) {
+                sg[i] = ss[i] == '1';
+                sgk[i] = !haveSegKeep || sk[i] == '1';
+            }
+            if (g)
+                cc.cycle(hits, nb, a1, b1, period, novel != 0, next, haveKeep ? keep : nullptr, sg, L,
+                         haveSegKeep ? sgk : nullptr);
+            else
+                cc.cycle(hits, nb, a1, b1, period, novel != 0, next, haveKeep ? keep : nullptr);
         } else if (line[0] == 'P' && std::sscanf(line + 1, "%d %d %d", &c, &from, &nb) == 3 && c >= 0 &&
                    c < CycleChoice::NC && cc.on(c) && nb > 0 && nb <= CycleChoice::MAX_SEG) {
             bool pred[CycleChoice::MAX_SEG];

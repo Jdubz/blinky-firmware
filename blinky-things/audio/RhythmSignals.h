@@ -93,6 +93,7 @@ public:
     static constexpr float SUPPORT_TAU = 8.0f * FPS;   // lockSupport: exponential average, 8 s
     static constexpr float BIN_FRAMES = 2.0f;                 // S3: bin width (frames, 32 ms)
     static constexpr int MAX_BINS = 88;                // S3: cycles up to 2.8 s (a 4-beat bar from 86 BPM)
+    static constexpr uint8_t ANCHOR_NONE = 0, ANCHOR_CARRY = 1, ANCHOR_FRESH = 2;   // the bar clock's re-anchor
     static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
     static_assert(PatternSequence::MAX_BINS == MAX_BINS && PatternSequence::CEIL_Q8 == COUNT_CEIL_Q8,
                   "the pattern-sequence table follows S3's bins and ceiling");
@@ -305,15 +306,16 @@ private:
     // --- online Böck picker (the Python pick_events, causal) ---
     template <int N>
     struct Picker {
+        static_assert(N <= 255, "head and filled are uint8_t");
         float hist[N] = {0};
-        int head = 0;              // next write
-        int filled = 0;            // entries held (saturates at N: no counter to overflow)
         uint32_t last = 0;
+        uint8_t head = 0;          // next write (uint8_t: R6, 2026-12-08, 8 B a picker; N <= 255)
+        uint8_t filled = 0;        // entries held (saturates at N: no counter to overflow)
         bool any = false;
         // The newest k values, oldest first, are hist[(head - k + i) mod N] for i = 0..k-1.
         bool step(float x, float delta, int preMax, int preAvg, int minGap, uint32_t frame) {
             hist[head] = x;
-            head = (head + 1) % N;
+            head = (uint8_t)((head + 1) % N);
             if (filled < N) filled++;
             const int kMax = preMax + 1 < filled ? preMax + 1 : filled;
             const int kAvg = preAvg + 1 < filled ? preAvg + 1 : filled;
@@ -554,7 +556,7 @@ private:
         below_ = 0;
         ps_.reset();   // the table follows S3's resets (plan 4.18)
         if (ccOn_) cc_.form(nb_);   // the cycle choice's candidates re-form on S3's cycle (plan 4.24)
-        ccAnchor_ = true;           // ... their pointers anchored at this cycle's start
+        ccAnchor_ = ANCHOR_FRESH;   // ... their bar clock anchored afresh at this cycle's start
         newSection();
     }
 
@@ -571,7 +573,7 @@ private:
         int ki = 0;
         while (ki < 5 && !within(periodF, ks[ki] * cycle_)) ki++;
         if (ki < 5) m = ks[ki];
-        if (m == 1.0f) { cycle_ = periodF; ccAnchor_ = true; return true; }   // a new bin width: re-anchor
+        if (m == 1.0f) { cycle_ = periodF; reanchor(); return true; }   // a new bin width: re-anchor
         if (m == 0.0f) return false;
         if (m > 1.0f) {
             const int k = (int)(m + 0.5f);
@@ -608,7 +610,7 @@ private:
             nb_ = nn;
         }
         cycle_ = periodF;
-        ccAnchor_ = true;   // the cycle choice's pointers re-anchor on the new bins (plan 4.24)
+        reanchor();   // the cycle choice's bar clock re-anchors on the new bins (plan 4.24)
         newSection();
         return true;
     }
@@ -692,28 +694,23 @@ private:
         return true;
     }
 
-    // The cycle choice's pointer step (plan 4.24, revised 2026-12-07): the pointers follow the next cycle's start (it
-    // began at now - nextBack) relative to a fixed anchor, the start of the cycle where S3's bins were last set (formation,
-    // a remap, or any change of S3's cycle_), in S3's bins rounded: elapsed frames since the anchor x nb / cycle_. The step
-    // is that position less the last one. So the start's own jitter never accumulates (each position is computed afresh
-    // from the anchor; rounding each step on its own random-walked), and the time-to-bins conversion only spans one
-    // stretch of a constant cycle_ (carrying a remainder across those integrated any gap between cycle_ and the start
-    // spacing). Exact in integers: the elapsed time in Q8 frames (int64), cycle_ in Q8, rounded half away from zero.
-    int toNextBins(uint32_t startFrame, float back, uint32_t now, float nextBack) {
-        if (ccAnchor_) {
-            ccAnchorFrame_ = startFrame;
-            ccAnchorBack_ = back;
-            ccPos_ = 0;
-            ccAnchor_ = false;
+    // The cycle choice's bar clock (plan 4.24, revised 2026-12-08; BarClock in CycleChoice.h): re-anchored at the start
+    // of the cycle where S3's bins were last set (formation: afresh; a remap or any change of S3's cycle_: the segment's
+    // edge carries over). Each call steps it to the next cycle's start (it began at now - nextBack) and returns the
+    // pointer step; seg is this cycle's segment, each kick placed at its own bin on the fitted clock. Exact in integers:
+    // the starts in Q8 frames (back rounded to 1/256 frame), cycle_ in Q8.
+    void reanchor() { if (ccAnchor_ != ANCHOR_FRESH) ccAnchor_ = ANCHOR_CARRY; }
+    int clockStep(uint32_t startFrame, float back, uint32_t now, float nextBack, BarClock::Seg& seg) {
+        const int32_t cq = (int32_t)lroundf(cycle_ * 256.0f);
+        if (ccAnchor_ != ANCHOR_NONE) {
+            clk_.anchor(startFrame, (int32_t)lroundf(back * 256.0f), cq, nb_, ccAnchor_ == ANCHOR_FRESH);
+            ccAnchor_ = ANCHOR_NONE;
         }
-        const int64_t e = (int64_t)(int32_t)(now - ccAnchorFrame_) * 256 + (int64_t)lroundf((ccAnchorBack_ - nextBack) * 256.0f);
-        const int64_t c = (int64_t)lroundf(cycle_ * 256.0f);
-        const int64_t num = e * nb_;
-        const int64_t mag = (2 * (num < 0 ? -num : num) + c) / (2 * c);   // |num| / c rounded half up
-        const int32_t pos = (int32_t)(num < 0 ? -mag : mag);
-        const int step = (int)(pos - ccPos_);
-        ccPos_ = pos;
-        return step;
+        return clk_.step(now, (int32_t)lroundf(nextBack * 256.0f), cq, nb_, seg);
+    }
+    int clockStep(uint32_t startFrame, float back, uint32_t now, float nextBack) {
+        BarClock::Seg seg;
+        return clockStep(startFrame, back, now, nextBack, seg);
     }
 
     void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint32_t now, float nextBack) {
@@ -726,7 +723,7 @@ private:
             if (s3Active_) silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
             ps_.breakChain();   // the table's next cycle has no predecessor (plan 4.18)
             // The cycle choice's bars follow time through the excursion: its length in S3's bins (plan 4.24).
-            if (s3Active_ && ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack));
+            if (s3Active_ && ccOn_) cc_.skip(nb_, clockStep(startFrame, back, now, nextBack));
             return;
         }
         if (!s3Active_) {
@@ -764,7 +761,7 @@ private:
         repN_ /= nb_;
         haveRepN_ = true;
         if (silenceStep(any, periodF)) {   // freeze / reset on silence
-            if (ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack));   // the bars keep time (plan 4.24)
+            if (ccOn_) cc_.skip(nb_, clockStep(startFrame, back, now, nextBack));   // the bars keep time (plan 4.24)
             return;
         }
         bool novel = false;
@@ -845,7 +842,29 @@ private:
         // its novelty x0.25), then its own learning, of the kick gate's hits.
         if (ccOn_) {
             RsProfScope prof(RsProfile::CHOICE);
-            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack), keepHit);
+            BarClock::Seg sg;
+            const int step = clockStep(startFrame, back, now, nextBack, sg);
+            // The candidates' segment (plan 4.24, 2026-12-08): every kick between its edges at its own bin on the bar
+            // clock. Its verdict (plan 4.25): a kick in S3's window takes its raw hit's (keepHit), one outside it (a
+            // start jittered past half a bin) its circular S3 bin's.
+            const int L = sg.hi - sg.lo;
+            bool seg[CycleChoice::SEG_MAX], segKeep[CycleChoice::SEG_MAX];
+            if (L >= 1 && L <= CycleChoice::SEG_MAX) {
+                for (int i = 0; i < L; i++) seg[i] = segKeep[i] = false;
+                const float half = periodF / nb_ * 0.5f;
+                for (int k = 0; k < kicks_.count; k++) {
+                    const int x = clk_.place(now - kicks_.age(k, now), sg);
+                    if (x < 0) continue;
+                    seg[x] = true;
+                    const float rel = kickRel(k, now, startFrame, back);
+                    const int b = (int)lroundf(rel / periodF * nb_);
+                    bool kept;
+                    if (rel < -half || rel >= periodF - half) kept = keepBin[((b % nb_) + nb_) % nb_];
+                    else kept = keepHit[b < 0 ? 0 : (b > nb_ - 1 ? nb_ - 1 : b)];
+                    if (kept) segKeep[x] = true;
+                }
+            }
+            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, step, keepHit, seg, L, segKeep);
         }
         if (novel)
             for (int i = 0; i < nb_; i++) {
@@ -943,11 +962,8 @@ private:
     float psPred_ = 0.0f, sum1_ = 0.0f, sumPs_ = 0.0f;
     // the cycle choice (plan 4.24)
     CycleChoice cc_;
-    // the pointers' anchor (toNextBins): its frame and back, and the bins from it to the last start stepped to (ccAnchor_:
-    // re-anchor at the next step)
-    uint32_t ccAnchorFrame_ = 0;
-    float ccAnchorBack_ = 0.0f;
-    int32_t ccPos_ = 0;
+    // its bar clock (clockStep; ccAnchor_: re-anchor at the next step)
+    BarClock clk_;
 
     // the kick evidence (plan 4.25)
     KickEvidence ke_;
@@ -960,10 +976,11 @@ private:
     // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
     uint16_t switches_ = 0;
     uint8_t choice_ = 1;
+    uint8_t ccAnchor_ = ANCHOR_FRESH;
     bool havePresence_ = false, haveKick_ = false, haveFrame_ = false, locked_ = false, haveSupport_ = false;
     bool haveAgree_ = false, haveAgreeLock_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false;
     bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, havePs_ = false, psOn_ = true, ccOn_ = true;
-    bool ccAnchor_ = true, keOn_ = true, snareOn_ = true, havePeak_ = false, haveTarget_ = false, haveTrust_ = false;
+    bool keOn_ = true, snareOn_ = true, havePeak_ = false, haveTarget_ = false, haveTrust_ = false;
 };
 
 // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, where the
