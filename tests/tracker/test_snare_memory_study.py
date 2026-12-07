@@ -31,6 +31,16 @@ def test_causal_events_need_their_decision():
     assert M.provider_of(ev)(32) == [10, 20, 30]
 
 
+def test_the_memory_waits_for_its_window_to_be_decided():
+    """Events decided 2 frames late: the provider at a report frame f holds every candidate up to f (decided by f + 2),
+    so an event in the window's last frames (the window ends before the report) is counted; events decided at their own
+    frame are read at f itself. Mutant: read at the report (no wait) loses the event one frame before it."""
+    ev = [(98, 100), (99, 101), (100, 102), (103, 105)]
+    assert M.latency(ev) == 2 and M.provider_of(ev)(100) == [98, 99, 100]
+    assert M.latency([(5, 5), (9, 9)]) == 0 and M.provider_of([(5, 5), (9, 9)])(8) == [5]
+    assert 99 not in M.causal_events(ev, 100)                      # the mutant: at the report, 99 isn't decided yet
+
+
 def test_look_ahead_mutant_is_caught():
     """Mutation: a provider that hands over every event, decided or not, gives a different answer at frame 21."""
     ev = [(10, 12), (20, 22)]

@@ -39,10 +39,12 @@ def mask(*bins, nb=NB):
     return m
 
 
-def fp_intro(n=INTRO, seed=3, avoid_last=(6, 7, 8, 9, 10), quiet_tail=4):
+def fp_intro(n=INTRO, seed=3, avoid_last=(5, 6, 7, 8, 9, 10, 11), quiet_tail=4, avoid_all=()):
     """Sparse false positives: one every 3 or 4 cycles (0.5-0.7 per s, about techno-dub-groove's 1-3 per 5 s and
     never 2 s apart, so the silence clock never freezes), each in a seeded random bin; none near the backbeat's bin
-    in the last `quiet_tail` cycles, so the slot's statistic is 0 when the backbeat starts (it drains 4 a cycle)."""
+    in the last `quiet_tail` cycles, so the slot's statistic is 0 when the backbeat starts (it drains 4 a cycle).
+    `avoid_last` reaches two bins past the backbeat's slot (7-10): a false positive one bin outside can snap into the
+    bin beside it, whose +-1 then touches the slot. avoid_all: bins no false positive ever lands in."""
     rng = np.random.default_rng(seed)
     out, t = [], 0
     while len(out) < n:
@@ -50,6 +52,8 @@ def fp_intro(n=INTRO, seed=3, avoid_last=(6, 7, 8, 9, 10), quiet_tail=4):
         for _ in range(gap - 1):
             out.append(mask())
         b = int(rng.integers(0, NB))
+        while b in avoid_all:
+            b = int(rng.integers(0, NB))
         if len(out) >= n - quiet_tail:
             while b in avoid_last:
                 b = int(rng.integers(0, NB))
@@ -177,21 +181,23 @@ def expected_alarm_cycle(seq_hits):
 
 def test_sparse_false_positives_then_a_backbeat_today_never_predicts():
     """Today's S3 (no new-slot reset): the silence clock never freezes in the intro (no gap of 2 s), so the counts
-    learn every intro cycle. The backbeat's bins (8, 9) then hold, per bin, alpha = its false positives and beta = the
-    rest, and each hit adds 1 to alpha, each other cycle 1 to beta: p never reaches 0.4 in 60 cycles (derived from the
-    counts at the backbeat's start)."""
+    learn every intro cycle. The backbeat's jittered hits (bins 8 and 9) join in whichever of the two held more hits at
+    its start (the snap: the bin beside a hit that expects it more takes it; here bin 9, asserted from the counts),
+    which gains 1 in alpha per hit and 1 in beta per other cycle, while the other bin only learns misses: p never
+    reaches 0.4 in 60 cycles (derived from the counts at the backbeat's start)."""
     intro = fp_intro()
     rep, log = run(intro + backbeat(60), new_slot=False)
     assert not any(o["frozen"] or o["reset"] for o in log)
-    for b in (8, 9):
-        fp = sum(int(h[b]) for h in intro)
-        hits_b = 0
-        for i, h in enumerate(backbeat(60)):
-            hits_b += int(h[b])
-            n = INTRO + i + 1
-            p = (fp + hits_b + 0.5) / (n + 1)
-            assert math.isclose(log[INTRO + i]["p"][b], p, rel_tol=1e-12)
-            assert p < 0.4
+    a0 = log[INTRO - 1]["p"] * (INTRO + 1) - 0.5           # alpha at the backbeat's start (every bin learned INTRO times)
+    assert round(a0[9]) > round(a0[8]) and round(a0[9]) >= round(a0[10])
+    hits = 0
+    for i, h in enumerate(backbeat(60)):
+        hits += int(h.any())
+        n = INTRO + i + 1
+        p9, p8 = (a0[9] + hits + 0.5) / (n + 1), (a0[8] + 0.5) / (n + 1)
+        assert math.isclose(log[INTRO + i]["p"][9], p9, rel_tol=1e-9)
+        assert math.isclose(log[INTRO + i]["p"][8], p8, rel_tol=1e-9)
+        assert p9 < 0.4
     assert all(o["p"].max() < 0.4 for o in log[INTRO:])     # nothing predicted: S3's 1x reads p >= 0.4
 
 
@@ -218,8 +224,8 @@ def test_sparse_false_positives_then_a_backbeat_resets_at_the_derived_cycle():
 
 
 def test_after_the_reset_the_backbeat_is_predicted():
-    """Unjittered (S3's snap can't hold a backbeat split across two bins on 1x: at p exactly 1/2 a hit one bin off
-    doesn't move, plan 4.7; the candidates fold it instead, below): after the alarm the backbeat's bin holds p >= 1/2
+    """Unjittered (jittered, the backbeat joins bin 9 by the snap: test_jittered_backbeat_is_predicted_after_the_reset):
+    after the alarm the backbeat's bin holds p >= 1/2
     on every cycle (alternating hit and miss from a hit: (j + 1/2) / (2j + 1) and (j + 1/2) / 2j), so S3's 1x
     predicts it (p >= 0.4)."""
     intro = fp_intro()
@@ -231,6 +237,40 @@ def test_after_the_reset_the_backbeat_is_predicted():
         assert log[INTRO + i]["p"][BACKBEAT_BIN] >= 0.5, i
     _, base = run(intro + bb, new_slot=False)
     assert all(o["p"].max() < 0.4 for o in base[INTRO:])
+
+
+def test_jittered_backbeat_is_predicted_after_the_reset():
+    """Jittered (bins 8 and 9 alternating, as the chip's 16 ms events against fractional cycle starts give): the alarm
+    cycle's hit is at bin 8 (backbeat cycle 16, an even pair) and is learned into the fresh counts; every later hit at 9
+    has bin 8 beside it expecting more (it holds every hit so far, 9 none) and joins it, so bin 8 alternates hit and
+    miss from a hit, p >= 1/2, and S3's 1x predicts it (bin 8 a circular local maximum at p >= 0.4). Until plan 10
+    item 7's fix the snap needed p > 1/2 and the backbeat split into two bins of about 1/4 that nothing predicted."""
+    intro = fp_intro()
+    bb = backbeat(60)
+    rep, log = run(intro + bb)
+    want = expected_alarm_cycle([h[7:11].any() for h in bb])
+    assert want == 16 and bb[want][8]
+    for i in range(want, 60):
+        p = log[INTRO + i]["p"]
+        assert p[8] >= 0.5 and p[9] < 0.5, (i, p[8], p[9])
+    a, b = rep.alpha, rep.beta
+    assert np.flatnonzero(R.read(a, b)).tolist() == [8]
+
+
+def test_a_slot_spread_over_its_neighbours_resets():
+    """The slot is bin b with its +-1 neighbours: hits alternating between bins 7 and 9, two bins apart (the snap moves
+    a hit one bin, and here neither neighbour expects more: no false positive ever lands in 5-11), are both inside bin
+    8's slot, whose statistic follows 7, 3, 10, 6, ...: 29 at backbeat cycle 16, as the jittered backbeat's. Per bin
+    they come every 4th cycle (7, -4, -4, -4: no alarm), so the rule needs the slot (mutant no_dilation)."""
+    intro = fp_intro(avoid_all=(5, 6, 7, 8, 9, 10, 11))
+    bb = [mask(7 if (i // 2) % 2 == 0 else 9) if i % 2 == 0 else mask() for i in range(60)]
+    rep, log = run(intro + bb)
+    pre = log[INTRO - 1]
+    assert (pre["g"][6:11] == 0).all()
+    assert 1 - np.prod([1 - pre["p"][b] for b in (7, 8, 9)]) < 0.25
+    want = expected_alarm_cycle([h[7:10].any() for h in bb])
+    assert want == 16
+    assert [i - INTRO for i, o in enumerate(log) if o["new_slot"]] == [want]
 
 
 def test_partial_reset_is_not_enough():
@@ -485,8 +525,7 @@ def _no_reset_step(self, hits):
 
 
 MUTANTS = {
-    "no_dilation": (lambda: _patch(REP, "dilate", lambda h: np.asarray(h, bool)),
-                    test_sparse_false_positives_then_a_backbeat_resets_at_the_derived_cycle),
+    "no_dilation": (lambda: _patch(REP, "dilate", lambda h: np.asarray(h, bool)), test_a_slot_spread_over_its_neighbours_resets),
     "per_bin_gate": (lambda: _patch(REP, "quiet_slots", _per_bin_gate), test_steady_kicks_never_reset),
     "no_misses": (lambda: _patch(REP, "SLOT_W_MISS", 0), test_sparse_false_positives_alone_never_reset),
     "threshold_28": (lambda: _patch(REP, "SLOT_H", 28), "fill_no_novelty"),
@@ -519,6 +558,15 @@ def _unsnapped_step(self, hits):
 
 
 MUTANTS["unsnapped_hits"] = (lambda: _patch(REP.Repetition, "step", _unsnapped_step), test_steady_kicks_never_reset)
+
+
+def _floor_snap(hits, p):
+    """The snap before plan 10 item 7's fix: the neighbour must also expect a hit, p > 1/2."""
+    import test_subframe
+    return test_subframe.floor_snap(hits, p)
+
+
+MUTANTS["snap_floor"] = (lambda: _patch(REP, "snap", _floor_snap), test_jittered_backbeat_is_predicted_after_the_reset)
 
 
 @pytest.mark.parametrize("name", sorted(MUTANTS))

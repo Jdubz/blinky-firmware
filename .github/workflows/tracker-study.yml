@@ -11,7 +11,7 @@ on:
       study:
         description: "which study"
         type: choice
-        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, snare_stage_d, snare_memory, snare_memory_diag, pattern_loss, ceiling, swing, ducking, pattern_sequence, lock_parity, cycle_choice, kick_evidence, pumping, tatum, phase_filter]
+        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, snare_stage_d, snare_memory, snare_memory_diag, subframe, pattern_loss, ceiling, swing, ducking, pattern_sequence, lock_parity, cycle_choice, kick_evidence, pumping, tatum, phase_filter]
       fps:
         description: "simulated loop rate"
         default: "60"
@@ -32,7 +32,7 @@ jobs:
     # (blinky-corpus edm/drums_human/), so they read the corpus's current main, not the pin: the reviews
     # land there every few minutes.
     - name: Corpus main (reviewed-track studies)
-      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "snare_stage_d", "snare_memory", "snare_memory_diag", "pattern_loss", "ceiling", "swing", "ducking", "pattern_sequence", "lock_parity", "cycle_choice", "kick_evidence", "pumping", "tatum", "phase_filter"]'), inputs.study)
+      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "snare_stage_d", "snare_memory", "snare_memory_diag", "subframe", "pattern_loss", "ceiling", "swing", "ducking", "pattern_sequence", "lock_parity", "cycle_choice", "kick_evidence", "pumping", "tatum", "phase_filter"]'), inputs.study)
       run: git -C corpus fetch --depth 1 origin main && git -C corpus checkout --detach FETCH_HEAD && git -C corpus log --oneline -1
 
     - uses: actions/setup-python@v5

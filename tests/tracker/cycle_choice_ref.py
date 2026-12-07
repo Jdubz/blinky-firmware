@@ -91,6 +91,33 @@ def segment_snap(hits: np.ndarray, p: np.ndarray) -> np.ndarray:
     return REP.snap(h, q)[1:-1]
 
 
+class Q8Repetition(REP.Repetition):
+    """S3's reference with the chip's Q8 storage as a separate rounding step: every division truncates to whole
+    1/256ths (RhythmSignals keeps uint16 Q8 counts and divides them as integers). Repetition's own updates are
+    unchanged; this floors after them. Exact: floor((x + c) / 2) = floor((floor(x) + c) / 2) for whole c, so flooring
+    once after an update equals the chip's flooring at each division within it. RhythmSignals' remap to a shorter
+    cycle also halves a summed bin while it is over the ceiling (Repetition doesn't); that is added here."""
+
+    def step(self, hits, conf=None):
+        o = super().step(hits, conf)
+        self.alpha, self.beta = q8(self.alpha), q8(self.beta)
+        return o
+
+    def remap(self, cycle_s, family_tol=0.04):
+        old_nb = self.nb
+        how = super().remap(cycle_s, family_tol)
+        a, b = q8(self.alpha), q8(self.beta)
+        if how == "remap" and self.nb < old_nb:
+            while True:
+                over = a + b > REP.COUNT_CEIL
+                if not over.any():
+                    break
+                a, b = np.where(over, q8(a * 0.5), a), np.where(over, q8(b * 0.5), b)
+                self.c, self.n = np.where(over, self.c // 2, self.c), np.where(over, self.n // 2, self.n)   # the gate's
+        self.alpha, self.beta = a, b
+        return how
+
+
 class Candidate:
     def __init__(self, mult: int, n: int):
         self.mult, self.n = mult, n
@@ -113,10 +140,11 @@ class Candidate:
         the snap and is learned as a miss where it lands."""
         idx = self.seg(self.ptr, len(hits))
         hits = np.asarray(hits, bool)
-        h = segment_snap(hits, prob(self.a, self.b)[idx])
+        pc = prob(self.a, self.b)[idx]
+        h = segment_snap(hits, pc)
         if keep is not None:
             hp = np.r_[False, hits, False]
-            _, dest = REP.snap_dest_from(hp, np.r_[False, h, False])
+            _, dest = REP.snap_dest_from(hp, np.r_[False, h, False], np.r_[0.0, pc, 0.0])
             k = np.zeros(len(hits), bool)
             for b in np.flatnonzero(hits):
                 k[dest[b + 1] - 1] = bool(keep[b])

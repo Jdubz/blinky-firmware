@@ -508,7 +508,7 @@ class RhythmSignals:
                 continue
             best, pb = i, self._p(i)
             for j in ((i + nb - 1) % nb, (i + 1) % nb):
-                if not hits[j] and not learn[j] and self._p(j) > F(0.5) and self._p(j) > pb:
+                if not hits[j] and not learn[j] and self._p(j) > pb:
                     best, pb = j, self._p(j)
             if best != i:
                 learn[i], learn[best] = False, True

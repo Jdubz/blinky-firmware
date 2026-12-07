@@ -168,12 +168,14 @@ def snap_dest(hits: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """snap(), with each raw hit's destination bin (dest[b] for a hit at b; -1 elsewhere). The destinations are read off
     snap()'s result (a hit stays, or moves one bin to a bin no hit held), so a replaced snap() is followed too."""
     hits = np.asarray(hits, bool)
-    return snap_dest_from(hits, np.asarray(snap(hits, p), bool))
+    return snap_dest_from(hits, np.asarray(snap(hits, p), bool), p)
 
 
-def snap_dest_from(hits: np.ndarray, out: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(out, each raw hit's destination) from a snapped mask: in order, a hit stays where out holds it, else takes the
-    first neighbour that out holds, no hit held and no earlier hit took (the snap's own order)."""
+def snap_dest_from(hits: np.ndarray, out: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(out, each raw hit's destination) from a snapped mask, in the snap's own order: a hit stays where out holds it,
+    else takes, of the neighbours that out holds, no hit held and no earlier hit took, the one that expects it more
+    (higher p; a tie to b - 1, as snap() scans). When both neighbours end up held (the other taken by a later hit), the
+    snap chose by p, so the first one alone would misread it."""
     hits = np.asarray(hits, bool)
     out = np.asarray(out, bool)
     nb = len(hits)
@@ -184,12 +186,11 @@ def snap_dest_from(hits: np.ndarray, out: np.ndarray) -> tuple[np.ndarray, np.nd
             dest[b] = b
             continue
         for nbr in ((b - 1) % nb, (b + 1) % nb):
-            if out[nbr] and not hits[nbr] and nbr not in taken:
+            if out[nbr] and not hits[nbr] and nbr not in taken and (dest[b] < 0 or p[nbr] > p[dest[b]]):
                 dest[b] = nbr
-                taken.add(nbr)
-                break
         if dest[b] < 0:
             raise AssertionError(f"snap moved the hit at {b} more than one bin")
+        taken.add(int(dest[b]))
     return out, dest
 
 
@@ -207,17 +208,20 @@ def cycle_conf(times: np.ndarray, flags, start: float, cycle_s: float, nb: int) 
 
 
 def snap(hits: np.ndarray, p: np.ndarray) -> np.ndarray:
-    """Hits jittered by one bin go to the bin that already expects them. Kick events sit on 16 ms frame times while
-    cycle starts are fractional, so a kick near a bin edge alternates between two neighbours and each would learn
-    ~50% (synthetic A1 after plan 4g). A hit in bin b moves to b-1 or b+1 when that neighbour isn't hit, expects a
-    hit (p > 0.5) and expects it more than b. The same +-1-bin tolerance the scoring uses; a pattern that moves two
-    or more bins still migrates."""
+    """Hits jittered by one bin go to the bin that already expects them. Events sit on 16 ms frame times while cycle
+    starts are fractional, so an event near a bin edge alternates between two neighbours and each would learn part of
+    it (synthetic A1 after plan 4g). A hit in bin b moves to b-1 or b+1 when that neighbour isn't hit and expects a hit
+    more than b: the bin score() credits it to (the max of p over b-1..b+1), so the memory learns the bin it scores
+    with. No floor on p: a slot hit on half the cycles or fewer (a backbeat on a beat cycle) splits as a kick does, and
+    with a floor (p > 0.5, until plan 10 item 7's fix) its halves never joined and fell below the reading's 0.4, so its
+    prediction came and went with sub-frame shifts of the cycle starts. Ties stay; a pattern that moves two or more
+    bins still migrates."""
     out = hits.copy()
     nb = len(hits)
     for b in np.flatnonzero(hits):
         best, pb = b, p[b]
         for nbr in ((b - 1) % nb, (b + 1) % nb):
-            if not hits[nbr] and not out[nbr] and p[nbr] > 0.5 and p[nbr] > pb:
+            if not hits[nbr] and not out[nbr] and p[nbr] > pb:
                 best, pb = nbr, p[nbr]
         if best != b:
             out[b], out[best] = False, True

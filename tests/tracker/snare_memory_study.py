@@ -15,7 +15,8 @@ dumps. The evidence streams:
           known lag (the same picker on another flux)
 
 The chip's events are causal: an event counts for a cycle only if it was decided (2 frames after its candidate) by the
-frame the cycle is scored at (causal_events). The memories are the references L3 shows equal the chip's code, run
+frame the cycle is scored at (causal_events). A memory of such events scores a cycle once every event in its window is
+decided, the events' decision latency after the cycle's report (provider_of; plan section 10 item 7). The memories are the references L3 shows equal the chip's code, run
 over the chip's own cycles and lock:
 
   1x       S3's counts (pattern_sequence_xref.Replay)
@@ -88,8 +89,21 @@ def causal_events(events: list[tuple[int, int]], frame: int) -> list[int]:
     return [n for n, dec in events if dec <= frame]
 
 
+def latency(events: list[tuple[int, int]]) -> int:
+    """The events' decision latency (frames from candidate to decision; 0 for events decided at their own frame)."""
+    return max((dec - n for n, dec in events), default=0)
+
+
 def provider_of(events: list[tuple[int, int]]) -> Provider:
-    return lambda frame: causal_events(events, frame)
+    """The events a memory has when it scores the cycle a report at `frame` ends: those decided by `frame` + their
+    decision latency. The cycle's window ends half a bin before the next start, less than a frame before its report, so
+    an event in its last `latency` frames is decided only after the report. Scored at the report it was lost: too late
+    for its own cycle, and before the next cycle's window (plan 10 item 7: the snare score decides 2 frames late and
+    on-beat snares sit at a beat cycle's end, so moving every start 0.1-0.2 frame later lost nearly all of them on
+    techno-deep-ambience and trance-infected-vibes). Waiting the latency adds no later event to the window (it ends
+    before the report); the memory's next prediction is made that much later."""
+    lat = latency(events)
+    return lambda frame: causal_events(events, frame + lat)
 
 
 def constant(frames: list[int]) -> Provider:
