@@ -2000,7 +2000,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
   - The audio task wakes on that tick, so the timed spans could also lock to the tick's phase. The readings then moved with where the code sat in the frame, not only with how long it ran.
   - That explains the earlier jump: 118–149 µs at #306, then 174–200 µs with the kick evidence, whose derived cost is 5–10 µs.
 - **The measurement since #320:**
-  - `rsUs` counts DWT CPU cycles.
+  - `rsUs` counts a 16 MHz hardware timer (TIMER4, `hal/nrf52840/CostClock.h`). #320 first counted DWT CPU cycles, but the core's `micros()` returns `CYCCNT / 64` whenever the cycle counter runs, so that moved every `micros()` in the firmware onto a count that wraps every 67.1 s (render peaks read 2³² − 2²⁶ µs on the box). The cycle counter stays off.
   - An interrupt that lands inside a timed span (PDM DMA, the LED frame tick, USB CDC, the SoftDevice) still counts as wall time there. Those are other code's time, and they would preempt any code that happened to be running.
   - So `json info` adds `rsCleanUs`: the mean over frames no interrupt landed in (DWT EXCCNT), which is the code's own time. It also adds the share of frames preempted (`rsIntPct`), and each stage's wall and own time (`rsStageUs`, `rsStageCleanUs`). The box records them beside the worst window (blinky_time#583, #584).
 - **R6's "well under 0.2 ms per frame" is judged on own time**, with the wall time and the preempted share reported beside it. The box rule is unchanged and warns on wall time.
