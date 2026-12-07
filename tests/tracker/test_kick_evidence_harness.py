@@ -54,11 +54,14 @@ def runs(name, tmp_path_factory, level_db: float = S.DEVICE_LEVEL_DB):
         p = tmp / "in.pcm"
         pcm.tofile(p)
         dumps = tuple(tmp / f for f in ("ps_on.csv", "ps_off.csv", "cc_on.csv", "cc_off.csv"))
-        on = X.harness(EXE, p, tmp / "on", [f"--ps-dump={dumps[0]}", f"--cc-dump={dumps[2]}"])
+        # Both runs with the kick gate off (plan 4.25, 2026-12-06): S3 and the cycle choice read the kick evidence
+        # through the gate, so its L4 is "nothing else changes" with the gate's reading of it removed; the gate's own L4
+        # is test_kick_gate_harness.py. The kick evidence's own outputs don't depend on the gate.
+        on = X.harness(EXE, p, tmp / "on", [f"--ps-dump={dumps[0]}", f"--cc-dump={dumps[2]}", "--no-kick-gate=1"])
         off = None
         if level_db == S.DEVICE_LEVEL_DB:
             off = X.harness(EXE, p, tmp / "off", ["--no-kick-evidence=1", f"--ps-dump={dumps[1]}",
-                                                   f"--cc-dump={dumps[3]}"])
+                                                   f"--cc-dump={dumps[3]}", "--no-kick-gate=1"])
         _cache[key] = (on, off, dumps, truth)
     return _cache[key]
 

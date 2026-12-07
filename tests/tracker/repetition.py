@@ -36,6 +36,15 @@ is below 1/4 x 7 - 3/4 x 4 < 0. Frozen and off-lock cycles leave the statistic a
 Integer arithmetic throughout (the gate is a cross-multiplied comparison of the Q8 counts), so a chip port can be
 exact.
 
+The kick gate (plan 4.25, owner-approved 2026-12-06; the chip's S3 since then): step(hits, conf) with conf (the bin's
+event not rejected by the kick evidence, per bin) learns each event as a hit only where its slot confirms at least half
+the busiest slots' rate, and as a miss elsewhere. Per bin, whole counts n (events learned there) and c (the confirmed
+ones), after the snap, under S3's section rules (zeroed at a reset, quartered at a novelty event, tiled or summed at a
+remap, halved at the ceiling; each a floor, as the chip's uint8 counts). An event in snapped bin j keeps when
+2 (2 c_j + 1)(N + 1) >= (n_j + 1)(2 C + 1), C and N summed over the bins with 2 n >= max n (every bin while none holds an
+event), read before the cycle is counted (gate_keep). With every event confirmed every bin keeps (c = n), so conf None or
+all True learns exactly as before. out["keep"]: each raw hit's verdict (the cycle choice learns with it).
+
 Phase 0 runs it on the owner's labelled kicks and snares; phase 2 on un-biased kick-band events.
 """
 
@@ -145,6 +154,58 @@ def slot_step(g: np.ndarray, hits: np.ndarray, alpha: np.ndarray, beta: np.ndarr
     return g, bool((g >= SLOT_H).any())
 
 
+def gate_keep(c, n) -> np.ndarray:
+    """The kick gate per bin from whole counts c, n (module docstring), exact in integers."""
+    c = [int(x) for x in c]
+    n = [int(x) for x in n]
+    nmax = max(n) if n else 0
+    C = sum(ci for ci, ni in zip(c, n) if 2 * ni >= nmax)
+    N = sum(ni for ni in n if 2 * ni >= nmax)
+    return np.array([2 * (2 * ci + 1) * (N + 1) >= (ni + 1) * (2 * C + 1) for ci, ni in zip(c, n)], bool)
+
+
+def snap_dest(hits: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """snap(), with each raw hit's destination bin (dest[b] for a hit at b; -1 elsewhere). The destinations are read off
+    snap()'s result (a hit stays, or moves one bin to a bin no hit held), so a replaced snap() is followed too."""
+    hits = np.asarray(hits, bool)
+    return snap_dest_from(hits, np.asarray(snap(hits, p), bool))
+
+
+def snap_dest_from(hits: np.ndarray, out: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(out, each raw hit's destination) from a snapped mask: in order, a hit stays where out holds it, else takes the
+    first neighbour that out holds, no hit held and no earlier hit took (the snap's own order)."""
+    hits = np.asarray(hits, bool)
+    out = np.asarray(out, bool)
+    nb = len(hits)
+    dest = np.full(nb, -1, int)
+    taken = set()
+    for b in np.flatnonzero(hits):
+        if out[b]:
+            dest[b] = b
+            continue
+        for nbr in ((b - 1) % nb, (b + 1) % nb):
+            if out[nbr] and not hits[nbr] and nbr not in taken:
+                dest[b] = nbr
+                taken.add(nbr)
+                break
+        if dest[b] < 0:
+            raise AssertionError(f"snap moved the hit at {b} more than one bin")
+    return out, dest
+
+
+def cycle_conf(times: np.ndarray, flags, start: float, cycle_s: float, nb: int) -> np.ndarray:
+    """cycle_hits' bins of the events flagged confirmed (a bin is confirmed if any of its events is): the kick gate's
+    conf, aligned with cycle_hits(times, start, cycle_s, nb)."""
+    t = np.asarray(times, float)
+    f = np.asarray(flags, bool)
+    half = cycle_s / nb / 2
+    sel = (t >= start - half) & (t < start + cycle_s - half) & f
+    m = np.zeros(nb, bool)
+    if sel.any():
+        m[np.clip(np.round((t[sel] - start) / cycle_s * nb).astype(int), 0, nb - 1)] = True
+    return m
+
+
 def snap(hits: np.ndarray, p: np.ndarray) -> np.ndarray:
     """Hits jittered by one bin go to the bin that already expects them. Kick events sit on 16 ms frame times while
     cycle starts are fractional, so a kick near a bin edge alternates between two neighbours and each would learn
@@ -176,6 +237,8 @@ class Repetition:
     alpha: np.ndarray = field(init=False)
     beta: np.ndarray = field(init=False)
     g: np.ndarray = field(init=False)   # the new-slot CUSUM per bin (whole numbers)
+    c: np.ndarray = field(init=False)   # the kick gate's slot counts per bin (whole events): confirmed ...
+    n: np.ndarray = field(init=False)   # ... and all
     quiet_s: float = 0.0        # time since the last hit
     frozen_s: float = 0.0       # time spent frozen in this quiet stretch
     ema: float = float("nan")   # repPred's slow average
@@ -186,15 +249,18 @@ class Repetition:
         self.alpha = np.zeros(self.nb)
         self.beta = np.zeros(self.nb)
         self.g = np.zeros(self.nb, int)
+        self.c = np.zeros(self.nb, int)
+        self.n = np.zeros(self.nb, int)
 
     @property
     def lam(self) -> float:
         return 1.0 if self.t_half_s is None else 0.5 ** (self.cycle_s / self.t_half_s)
 
-    def step(self, hits: np.ndarray) -> dict:
-        """Score this cycle, then update. Returns {"rep": repPred or nan, "scored", "frozen", "novelty", "n"}."""
+    def step(self, hits: np.ndarray, conf: np.ndarray | None = None) -> dict:
+        """Score this cycle, then update. conf: the kick gate's per-bin confirmation (None: every event confirmed).
+        Returns {"rep": repPred or nan, "scored", "frozen", "novelty", "n", "keep"}."""
         out = {"rep": float("nan"), "scored": False, "frozen": False, "novelty": False, "reset": False,
-               "new_slot": False, "n": float((self.alpha + self.beta).mean())}
+               "new_slot": False, "n": float((self.alpha + self.beta).mean()), "keep": None}
         quiet = self.silence(bool(hits.any()), self.cycle_s)
         if quiet:
             out["frozen"], out["reset"] = True, quiet == "reset"
@@ -218,9 +284,16 @@ class Repetition:
                     self.below = 0
                     self.alpha *= NOVELTY_KEEP
                     self.beta *= NOVELTY_KEEP
-        raw = hits
-        if self.tol:
-            hits = snap(hits, self.p())
+                    self.c //= 4
+                    self.n //= 4
+        raw = np.asarray(hits, bool)
+        conf = np.ones(len(raw), bool) if conf is None else np.asarray(conf, bool)
+
+        def snapped():
+            if self.tol:
+                return snap_dest(raw, self.p())
+            return raw.copy(), np.where(raw, np.arange(len(raw)), -1)
+        hits, dest = snapped()
         if self.new_slot:
             self.g, alarm = slot_step(self.g, hits, self.alpha, self.beta)
             if alarm:
@@ -228,13 +301,25 @@ class Repetition:
                 # nothing: no bin's p exceeds 1/2)
                 self.reset()
                 out["reset"] = out["new_slot"] = True
-                hits = snap(raw, self.p()) if self.tol else raw
+                hits, dest = snapped()
+        keep_bin = gate_keep(self.c, self.n)          # before this cycle is counted
+        keep_hit = np.zeros(len(raw), bool)
+        conf_l = np.zeros(len(raw), bool)
+        for b in np.flatnonzero(raw):
+            keep_hit[b] = keep_bin[dest[b]]
+            conf_l[dest[b]] = conf[b]
+        out["keep"] = keep_hit
+        learned = hits & keep_bin
+        self.n = self.n + hits
+        self.c = self.c + (hits & conf_l)
         lam = self.lam
-        self.alpha = lam * self.alpha + hits
-        self.beta = lam * self.beta + ~hits
+        self.alpha = lam * self.alpha + learned
+        self.beta = lam * self.beta + ~learned
         over = (self.alpha + self.beta) > COUNT_CEIL
         self.alpha[over] *= 0.5
         self.beta[over] *= 0.5
+        self.c[over] //= 2
+        self.n[over] //= 2
         return out
 
     def silence(self, any_hit: bool, cycle_s: float) -> str:
@@ -259,6 +344,8 @@ class Repetition:
         self.alpha = np.zeros(self.nb)
         self.beta = np.zeros(self.nb)
         self.g = np.zeros(self.nb, int)
+        self.c = np.zeros(self.nb, int)
+        self.n = np.zeros(self.nb, int)
         self.ema, self.below = float("nan"), 0
 
     def p(self) -> np.ndarray:
@@ -290,10 +377,13 @@ class Repetition:
             self.nb = old_nb * k
             # Each new position was observed once per k old cycles: same p, 1/k of the evidence.
             self.alpha, self.beta = np.tile(self.alpha, k) / k, np.tile(self.beta, k) / k
+            self.c, self.n = np.tile(self.c, k) // k, np.tile(self.n, k) // k
         else:
             k = int(round(1 / m))
             self.nb = old_nb // k
             # Each new position was observed k times per old cycle: the counts add (p averages by weight).
             self.alpha = self.alpha.reshape(k, self.nb).sum(axis=0)
             self.beta = self.beta.reshape(k, self.nb).sum(axis=0)
+            self.c = self.c.reshape(k, self.nb).sum(axis=0)
+            self.n = self.n.reshape(k, self.nb).sum(axis=0)
         return "remap"

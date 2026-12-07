@@ -18,6 +18,7 @@ import numpy as np
 
 import phase2_study as P
 import rhythm_signals_ref as M
+import rhythm_xref as X
 import synth as S
 
 EXE = os.environ.get("TRACKER_HARNESS")
@@ -42,7 +43,7 @@ def test_firmware_matches_the_mirror(name, tmp_path):
     f = run(tmp_path, name)
     trace = M.parse_trace(f["sig"])
     assert any(k == "D" for k, _, _ in trace) and any(k == "C" for k, _, _ in trace)
-    res = M.compare(trace, M.replay(trace))
+    res = M.compare(trace, M.replay(trace, X.kick_decisions(f["sig"])))  # the kick gate reads the chip's decisions
     assert all(v == 0 for v in res["mismatches"].values()), res
 
 

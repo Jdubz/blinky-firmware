@@ -137,7 +137,7 @@ def test_kick_provider_reproduces_the_chip(name, tmp_path_factory):
     run = X.load(X.harness(EXE, p, tmp / "r", [f"--cc-dump={ccd}", f"--ps-dump={psd}"]))
     beat_f = truth.beat_s * 62.5
     chip, _ = CS.chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f)
-    mine = M.choice_wraps(run, M.kick_provider(run), beat_f)
+    mine = M.choice_wraps(run, M.kick_provider(run), beat_f, gate=True)   # the chip's S3 learns through the kick gate
     assert len(chip) == len(mine) > 50
     for x, y in zip(chip, mine):
         assert x.start == y.start and x.nb == y.nb

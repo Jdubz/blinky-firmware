@@ -84,10 +84,13 @@ class Replay:
     State mirrors what the chip holds: rep None = S3 inactive; the table object survives a deactivation (the chip's
     is untouched until S3's reset at the reactivation)."""
 
-    def __init__(self, new_slot: bool = False):
+    def __init__(self, new_slot: bool = False, decisions: list | None = None):
         self.rep: REP.Repetition | None = None
         self.table: R.TableRef | None = None
         self.new_slot = new_slot    # S3 with the section reset on a new slot (repetition.Repetition; offline only)
+        # the kick gate (plan 4.25; cycle_choice_xref.Replay's): the chip's kick-evidence decisions, or None (every
+        # event confirmed)
+        self.rej = X.Rejections(decisions) if decisions is not None else None
         self.quiet = (0.0, 0.0)
         self.ps = math.nan
         self.log: list[dict] = []   # per ended cycle: start (frames), period, what happened
@@ -101,8 +104,13 @@ class Replay:
         self.rep.quiet_s, self.rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else self.quiet
         self.table = R.TableRef(nb, period_s)      # S3's reset resets the table
 
-    def cycle(self, start_f: float, period_f: float, lock: float, kicks: list[int]) -> None:
-        """Score and learn one ended cycle."""
+    def cycle(self, start_f: float, period_f: float, lock: float, kicks: list[int], at: int | None = None) -> None:
+        """Score and learn one ended cycle (at: the C call's trace index, for the kick gate)."""
+        rejected = None
+        if self.rej is not None:
+            if at is None:
+                raise ValueError("the kick gate needs the C call's trace index (at)")
+            rejected = self.rej.upto(at)
         self.ps = math.nan
         period_s = period_f / FPS
         ev = {"start": start_f, "period": period_f, "on_lock": True, "scored": False, "novelty": False,
@@ -145,7 +153,11 @@ class Replay:
         in_cycle = [k for k in kicks if start_f - half <= k < start_f + period_f - half]
         hits = REP.cycle_hits(np.asarray(in_cycle, float) / FPS, start_f / FPS, period_s, rep.nb)
         r = R.base_rate(rep)
-        o = rep.step(hits)
+        if rejected is None:
+            o = rep.step(hits)
+        else:
+            o = rep.step(hits, REP.cycle_conf(np.asarray(in_cycle, float) / FPS, [k not in rejected for k in in_cycle],
+                                              start_f / FPS, period_s, rep.nb))
         ev.update(reset=o["reset"], novelty=o["novelty"], scored=o["scored"], rep=o["rep"])
         if o["reset"]:
             self.table.reset(rep.nb, rep.cycle_s)
@@ -162,7 +174,7 @@ def replay(run: X.Run, sig: Path, dump_path: Path | None) -> dict:
     """Replay a harness run (rhythm_xref.load) and compare. Returns counts and the first mismatches."""
     fields = ps_fields(sig)
     dumps = read_dump(dump_path) if dump_path else None
-    rp = Replay()
+    rp = Replay(decisions=run.decisions)
     kicks: list[int] = []
     pk = 0
     prev = None
@@ -183,7 +195,7 @@ def replay(run: X.Run, sig: Path, dump_path: Path | None) -> dict:
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             out["cycles"] += 1
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks)
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, at=i)
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.table is not None and id(rp.table.bs) != life:
             life, diverged = id(rp.table.bs), False

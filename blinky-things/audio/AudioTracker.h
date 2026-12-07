@@ -194,6 +194,7 @@ public:
     void setPatternSequenceForTest(bool on) { rhythmSignals_.setPatternSequence(on); }
     void setCycleChoiceForTest(bool on) { rhythmSignals_.setCycleChoice(on); }
     void setKickEvidenceForTest(bool on) { rhythmSignals_.setKickEvidence(on); }
+    void setKickGateForTest(bool on) { rhythmSignals_.setKickGate(on); }
     void setSnareForTest(bool on) { rhythmSignals_.setSnare(on); }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
@@ -204,6 +205,15 @@ public:
     using CandidateFilterHook = void (*)(void* ctx, uint32_t signalFrame, const int* period, const int* multiplier,
                                          const bool* derived, int n, bool* keep);
     void setCandidateFilterHook(CandidateFilterHook hook, void* ctx) { candFilterHook_ = hook; candFilterCtx_ = ctx; }
+    // Test hook (plan 4.17, the phase filter's shadow, reported only): what a second phase estimate beside today's needs
+    // to know of the tracker, with the frame on RhythmSignals' clock. 'D' each applied decision, after the phase
+    // correction: v = {target phase, fractional period, 1 if the phase snapped (period jump) else 0}. 'A' each PLP
+    // analysis that wrote plpPattern_: v = {the frame (fractional) where its bin 0 sits, 1 if rotated to the accent},
+    // then the pattern. 'S' each slot check (it may blend a cached pattern in, keeping bin 0): the pattern.
+    // Unset (the default, and every device build): nothing is called.
+    using PhaseTraceHook = void (*)(void* ctx, char kind, uint32_t signalFrame, const double* v, int nv,
+                                    const float* pattern, int n);
+    void setPhaseTraceHook(PhaseTraceHook hook, void* ctx) { phaseTraceHook_ = hook; phaseTraceCtx_ = ctx; }
 #endif
 
     // Alias for JSON audio stream ("onset" field)
@@ -619,6 +629,8 @@ private:
     void* rhythmOverrideCtx_ = nullptr;
     CandidateFilterHook candFilterHook_ = nullptr;
     void* candFilterCtx_ = nullptr;
+    PhaseTraceHook phaseTraceHook_ = nullptr;
+    void* phaseTraceCtx_ = nullptr;
     bool acfCandKeep_[ACF_MAX_CANDIDATES] = {};
 #endif
     uint32_t lastFrameEndSampleIdx_ = 0;  // See getLastFrameEndSampleIdx()
