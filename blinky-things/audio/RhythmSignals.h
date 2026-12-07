@@ -641,29 +641,33 @@ private:
         }
     }
     // Which bins of S3's cycle keep their event as a hit, from the slot counts c, n (whole events; quartered first when
-    // `novel`, as they will be when the cycle is learned): 2 (2 c_j + 1)(N + 1) >= (n_j + 1)(2 C + 1), i.e. rho_j =
-    // (c_j + 1/2)/(n_j + 1) at least half rho* = (C + 1/2)/(N + 1), C and N summed over the bins holding at least half
-    // the most events (every bin while none holds one). With every event confirmed, every bin keeps (c = n).
+    // `novel`, as they will be when the cycle is learned): rho_j = (c_j + 1/2)/(n_j + 1) at least half the reference
+    // rate rho* = (C2 + 1/2)/(N2 + 1), C2 = sum c_j^2 and N2 = sum c_j n_j: each bin's confirmation rate weighted by its
+    // confirmed events, the rate a confirmed event's slot shows (plan 4.25, redesigned 2026-12-07). The reference
+    // until then pooled the bins holding at least half the most events, which assumed the kicks were the densest
+    // events; a bass line as dense as the kicks pooled into it and halved the threshold. Exact in integers:
+    // 2 (2 c_j + 1)(N2 + 1) >= (n_j + 1)(2 C2 + 1) (uint64: C2, N2 <= 88 x 255^2). With every event confirmed every bin
+    // keeps (c = n: rho_j >= 1/2 > rho* / 2).
     void gateKeep(bool novel, bool keep[MAX_BINS]) const {
-        uint32_t nmax = 0;
+        uint64_t C2 = 0, N2 = 0;
         for (int i = 0; i < nb_; i++) {
-            const uint32_t n = novel ? gateN_[i] / 4u : gateN_[i];
-            if (n > nmax) nmax = n;
-        }
-        uint32_t C = 0, N = 0;
-        for (int i = 0; i < nb_; i++) {
-            const uint32_t n = novel ? gateN_[i] / 4u : gateN_[i];
-            if (2u * n >= nmax) { C += novel ? gateC_[i] / 4u : gateC_[i]; N += n; }
+            const uint64_t c = novel ? gateC_[i] / 4u : gateC_[i], n = novel ? gateN_[i] / 4u : gateN_[i];
+            C2 += c * c;
+            N2 += c * n;
         }
         for (int i = 0; i < nb_; i++) {
-            const uint32_t c = novel ? gateC_[i] / 4u : gateC_[i], n = novel ? gateN_[i] / 4u : gateN_[i];
-            keep[i] = !gateOn_ || 2u * (2u * c + 1u) * (N + 1u) >= (n + 1u) * (2u * C + 1u);
+            const uint64_t c = novel ? gateC_[i] / 4u : gateC_[i], n = novel ? gateN_[i] / 4u : gateN_[i];
+            keep[i] = !gateOn_ || 2u * (2u * c + 1u) * (N2 + 1u) >= (n + 1u) * (2u * C2 + 1u);
         }
     }
-    // S3's p of bin i as it will be after this cycle's novelty quarter (when `novel`): the snap reads it.
-    float pAfter(int i, bool novel) const {
-        const uint16_t a = novel ? alpha_[i] / 4 : alpha_[i], b = novel ? beta_[i] / 4 : beta_[i];
-        return (a / 256.0f + 0.5f) / ((a + b) / 256.0f + 1.0f);
+    // S3's p of bin i above bin j's, as they will be after this cycle's novelty quarter (when `novel`): the snap reads
+    // it. Exact in the Q8 integers (CycleChoice's pGt, cross-multiplied): since 2026-12-07's removal of the p > 0.5
+    // floor, low-p ties such as (alpha 0, beta 1) against (1, 4), both 1/4, are reachable, and a float compare could
+    // break them either way under the core's -Ofast.
+    bool pAfterGt(int i, int j, bool novel) const {
+        const int64_t ai = novel ? alpha_[i] / 4 : alpha_[i], bi = novel ? beta_[i] / 4 : beta_[i];
+        const int64_t aj = novel ? alpha_[j] / 4 : alpha_[j], bj = novel ? beta_[j] / 4 : beta_[j];
+        return (ai + 128) * (aj + bj + 256) > (aj + 128) * (ai + bi + 256);
     }
 
     // Any kick in a cycle of nb bins: from half a bin before its start to half a bin before its end.
@@ -808,12 +812,10 @@ private:
         for (int i = 0; i < nb_; i++) {
             if (!hits[i]) continue;
             int best = i;
-            float pb = pAfter(i, novel);
             const int nbrs[2] = {(i + nb_ - 1) % nb_, (i + 1) % nb_};
             for (int k = 0; k < 2; k++) {
                 const int j = nbrs[k];
-                const float pj = pAfter(j, novel);
-                if (!hits[j] && !learn[j] && pj > pb) { best = j; pb = pj; }
+                if (!hits[j] && !learn[j] && pAfterGt(j, best, novel)) best = j;
             }
             if (best != i) {
                 learn[i] = false;

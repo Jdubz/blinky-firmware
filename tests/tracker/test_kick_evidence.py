@@ -53,9 +53,10 @@ def check_impulse_all_bands():
 
 
 def check_beta_edge():
-    """A margin of exactly BETA (1541, 6.02 dB) is a kick; 1540 and 1536 (6.00 dB) are not."""
+    """A margin of 1542 (6.0234 dB, the first Q8 step at or above 20 log10 2 = 6.0206 dB) is a kick; 1541 (6.0195 dB,
+    below beta: the truncated constant until 2026-12-07 confirmed it) and 1536 (6.00 dB) are not."""
     out = []
-    for rise, want in ((1541, True), (1540, False), (1536, False)):
+    for rise, want in ((1542, True), (1541, False), (1536, False)):
         up, ld = window()
         with_impulse(up, K, range(NU), rise)
         out.append(R.decide(up, ld) == (rise, 8 if want else 0, want))
@@ -289,6 +290,7 @@ MUTANTS = {
     "peak_at_t_only": lambda: _patch(R, "PEAK", 0),
     "decided_a_frame_early": lambda: _patch(R, "DELAY", K - 1),
     "beta_as_6_00_db": lambda: _patch(R, "BETA_Q8", 6 * 256),
+    "beta_truncated_1541": lambda: _patch(R, "BETA_Q8", 1541),
 }
 
 

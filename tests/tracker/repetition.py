@@ -41,8 +41,9 @@ event not rejected by the kick evidence, per bin) learns each event as a hit onl
 the busiest slots' rate, and as a miss elsewhere. Per bin, whole counts n (events learned there) and c (the confirmed
 ones), after the snap, under S3's section rules (zeroed at a reset, quartered at a novelty event, tiled or summed at a
 remap, halved at the ceiling; each a floor, as the chip's uint8 counts). An event in snapped bin j keeps when
-2 (2 c_j + 1)(N + 1) >= (n_j + 1)(2 C + 1), C and N summed over the bins with 2 n >= max n (every bin while none holds an
-event), read before the cycle is counted (gate_keep). With every event confirmed every bin keeps (c = n), so conf None or
+2 (2 c_j + 1)(N2 + 1) >= (n_j + 1)(2 C2 + 1), C2 = sum c^2 and N2 = sum c n over the bins (the reference rate weighted by
+confirmed events; until 2026-12-07 C and N were pooled over the bins with 2 n >= max n), read before the cycle is
+counted (gate_keep). With every event confirmed every bin keeps (c = n), so conf None or
 all True learns exactly as before. out["keep"]: each raw hit's verdict (the cycle choice learns with it).
 
 Phase 0 runs it on the owner's labelled kicks and snares; phase 2 on un-biased kick-band events.
@@ -154,13 +155,22 @@ def slot_step(g: np.ndarray, hits: np.ndarray, alpha: np.ndarray, beta: np.ndarr
     return g, bool((g >= SLOT_H).any())
 
 
+GATE_REF = "confirmed"   # the reference rate's bins: weighted by confirmed events ("busiest": before 2026-12-07)
+
+
 def gate_keep(c, n) -> np.ndarray:
-    """The kick gate per bin from whole counts c, n (module docstring), exact in integers."""
+    """The kick gate per bin from whole counts c, n (module docstring), exact in integers: rho_j = (c_j + 1/2)/(n_j + 1)
+    at least half rho* = (C2 + 1/2)/(N2 + 1), C2 = sum c_j^2, N2 = sum c_j n_j (each bin's rate weighted by its confirmed
+    events: the rate a confirmed event's slot shows; plan 4.25 as redesigned 2026-12-07)."""
     c = [int(x) for x in c]
     n = [int(x) for x in n]
-    nmax = max(n) if n else 0
-    C = sum(ci for ci, ni in zip(c, n) if 2 * ni >= nmax)
-    N = sum(ni for ni in n if 2 * ni >= nmax)
+    if GATE_REF == "busiest":     # the rule until 2026-12-07 (the bins holding at least half the most events)
+        nmax = max(n) if n else 0
+        C = sum(ci for ci, ni in zip(c, n) if 2 * ni >= nmax)
+        N = sum(ni for ni in n if 2 * ni >= nmax)
+    else:
+        C = sum(ci * ci for ci in c)
+        N = sum(ci * ni for ci, ni in zip(c, n))
     return np.array([2 * (2 * ci + 1) * (N + 1) >= (ni + 1) * (2 * C + 1) for ci, ni in zip(c, n)], bool)
 
 
