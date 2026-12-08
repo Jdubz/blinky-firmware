@@ -315,3 +315,13 @@ def test_slot_trials_on_the_chips_cycles(tmp_path_factory):
     run14, truth14, _ = run_of("A14", tmp_path_factory)
     g14 = M.slot_trials(run14, M.constant([int(round((s + 0.0217) * 62.5)) for s in truth14.snares]))
     assert ARL.null_slots(g14)[1] >= 1
+
+
+def test_events_check_pairs_the_streams_per_review():
+    """Known answer: per review F(stream) - F(high); a review missing either stream is left out."""
+    rows = [{"track": "a", "events": {"nrf_tau": {"f": 0.7}, "high": {"f": 0.4}}},
+            {"track": "b", "events": {"nrf_tau": {"f": 0.5}, "high": {"f": 0.6}}},
+            {"track": "c", "events": {"high": {"f": 0.6}}}]
+    v = M.events_check(rows)
+    assert v["n"] == 2 and v["per_track"] == {"a": 0.3, "b": -0.1} and v["mean"] == pytest.approx(0.1)
+    assert M.events_check(rows, base="nrf_tau")["mean"] == pytest.approx(0.0)
