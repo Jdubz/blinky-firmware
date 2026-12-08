@@ -369,7 +369,9 @@ class Repetition:
         _, scored_hits = verdicts(dest0)
         out["score_hits"] = scored_hits
         if self.alpha.sum() + self.beta.sum() > 0 and raw.any():
-            rep, _, _ = score(self.alpha, self.beta, scored_hits, self.tol, nh if nh < len(raw) else None)
+            # a whole cycle calls score() as it always did (its replacements in the mutation tests take 4 arguments)
+            rep, _, _ = (score(self.alpha, self.beta, scored_hits, self.tol) if nh >= len(raw)
+                         else score(self.alpha, self.beta, scored_hits, self.tol, nh))
             if not math.isnan(rep):
                 out["rep"], out["scored"] = rep, True
                 self.cycles_scored += 1

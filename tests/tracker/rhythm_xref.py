@@ -726,7 +726,35 @@ def study_vs_chip(run: Run, sig: dict | None = None) -> dict:
     if sig is None:
         rows = np.genfromtxt(run.rows_path, delimiter=",", names=True)
         sig = P.run_signals(rows, run.cycles, run.frames, run.acf, reports_of(run), rejected_upto=rejected_upto(run))
-    return compare_decisions(chip_decisions(run), study_decisions(sig))
+    out = compare_decisions(chip_decisions(run), study_decisions(sig))
+    # where S1's locks agree on every decision, S3's per-cycle locks must too (differing S1 locks are judged above,
+    # within STUDY_LOCK_SHIFT, and move S3's with them)
+    out.update(compare_s3_locks(run, sig) if out["lock"] == 0 else {"s3_lock": 0, "s3_lock_first": [],
+                                                                     "s3_lock_cycles": len(sig["s3"])})
+    return out
+
+
+def compare_s3_locks(run: Run, sig: dict) -> dict:
+    """The lock the study's S3 follows for each cycle (phase2_study.cycle_lock_of, the re-open's input) against the
+    chip's (cycle_lock on the trace: RhythmSignals::onCycle's prevLock_), cycle by cycle. Added 2026-12-08: the lock
+    rule's mutant (s3_lock_rule_before) was seen only through a re-open it moved on one corpus track, and with cut
+    cycles learning only their heard bins (plan 4.7) it moved none; the lock itself is the property."""
+    chip = []
+    first_lock = first_lock_tracker()
+    for kind, ins, o in run.trace:
+        fl = first_lock(kind, ins, o)
+        if kind == "C":
+            chip.append(cycle_lock(fl, int(ins[0]), float(ins[1]), o))
+    bad = []
+    for x in sig["s3"]:
+        i = x["i"]
+        if i >= len(chip):
+            continue
+        c = chip[i] if chip[i] > 0 else None
+        s = x["L"] if x["L"] is not None and x["L"] > 0 else None
+        if not _same_period(c, s):
+            bad.append((i, c, s))
+    return {"s3_lock": len(bad), "s3_lock_first": bad[:3], "s3_lock_cycles": len(sig["s3"])}
 
 
 def rejected_upto(run: Run):
@@ -960,6 +988,9 @@ def failures(x: dict) -> list[str]:
     if s3["ring_bound"]:
         f.append(f"S3: the 96-kick ring dropped kicks of {s3['ring_bound']} scored cycle(s)")
     st = x["s1_study"]
+    if st.get("s3_lock"):
+        f.append(f"S1 study: the study's S3 follows another lock than the chip's on {st['s3_lock']} of "
+                 f"{st['s3_lock_cycles']} cycles (report, chip, study): {st['s3_lock_first']}")
     if st["chip_decisions"] != st["study_decisions"] or st["max_diff_run"] > STUDY_LOCK_SHIFT:
         f.append(f"S1 study: phase2_study's lock differs from the chip's for {st['max_diff_run']} decisions in a row "
                  f"(runs {st['diff_runs'][:4]}; first {st['first_lock_diff']}, input differences before it "

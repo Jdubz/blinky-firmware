@@ -171,7 +171,8 @@ class WeightedRepetition(CX.Q8Repetition):
             out["frozen"], out["reset"] = True, quiet == "reset"
             return out
         if self.alpha.sum() + self.beta.sum() > 0 and hits.any():
-            rep, _, _ = REP.score(self.alpha, self.beta, hits, self.tol, nh if nh < len(hits) else None)
+            rep, _, _ = (REP.score(self.alpha, self.beta, hits, self.tol) if nh >= len(hits)
+                         else REP.score(self.alpha, self.beta, hits, self.tol, nh))
             if not np.isnan(rep):
                 out["rep"], out["scored"] = rep, True
                 self.cycles_scored += 1
