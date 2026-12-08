@@ -859,18 +859,30 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                     // 0.729 -> 0.748 but phase lock (excess) 0.094 -> 0.087,
                     // because more tracks then lock to bar-length cycles.
                     // Phase lock is what the visuals animate on, so it wins.
-                    bool dup = false;
+                    //
+                    // An earlier DERIVED candidate nearby is another beat
+                    // hypothesis's bar, not this one's: the bar with the
+                    // higher ACF stays (plan 11). Keeping the first was an
+                    // order accident: on dnb-liquid-jungle the 1.5-beat peak
+                    // at 34 frames gives 92 (ACF 0.20), which hid the 2.5-beat
+                    // peak's 88 (ACF 0.54, the true bar).
+                    bool ordinaryDup = false;
+                    int derivedDup = -1;
                     for (int c = 0; c < numCandidates; c++) {
-                        if (candidates[c].source == src &&
-                            abs(cPeriod - candidates[c].period) <= cPeriod / 10) { dup = true; break; }
+                        if (candidates[c].source != src || abs(cPeriod - candidates[c].period) > cPeriod / 10) continue;
+                        if (!candidates[c].derived) { ordinaryDup = true; break; }
+                        if (derivedDup < 0) derivedDup = c;
                     }
-                    if (dup) continue;
+                    if (ordinaryDup) continue;
                     // Unbiased normalized ACF at the bar lag.
                     const int overlap = count - cPeriod;
-                    const float acf = acfCentered(src, cPeriod) / static_cast<float>(overlap) / zeroMean;
+                    const float acf = clampf(acfCentered(src, cPeriod) / static_cast<float>(overlap) / zeroMean, 0.0f, 1.0f);
                     if (acf < 0.05f) continue;
-                    if (numCandidates < ACF_MAX_CANDIDATES) {
-                        candidates[numCandidates++] = { clampf(acf, 0.0f, 1.0f), cPeriod, src, SYNC_MULT[m], true };
+                    if (derivedDup >= 0) {
+                        if (acf > candidates[derivedDup].acfStrength)
+                            candidates[derivedDup] = { acf, cPeriod, src, SYNC_MULT[m], true };
+                    } else if (numCandidates < ACF_MAX_CANDIDATES) {
+                        candidates[numCandidates++] = { acf, cPeriod, src, SYNC_MULT[m], true };
                     }
                 }
             }

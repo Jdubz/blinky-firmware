@@ -13,6 +13,11 @@
  *      parabola is biased.
  *   3. A sharp train at 21.4 frames (the peak beside an odd lag): 21; the rounded vertex gives 22.
  *   4. A pulse train at exactly 30 frames: 30 (the exact peak never moves a peak already on the grid).
+ *   5. Two syncopation-derived bars within 10% of each other (one source): the one with the higher ACF stays. An 88-frame
+ *      bar with hits at 21 and 55 (beat peaks at 34 and 54) and a ghost at 59: the 34-frame peak's bar is 4 x 23 = 92
+ *      (ACF from the ghost only), the 54-frame peak's 4 x 22 = 88 (the bar). The decision is the 88-frame bar.
+ *      Wrong variant (strongerDerivedBar = false, the first one stays): 92 hides 88. It must fail the check.
+ *      The case behind it: dnb-liquid-jungle under the exact lag, whose 1.5-beat peak moved 33 -> 34.
  *
  * Compile and run (CI: pr-validation.yml, the tracker harness job):
  *   g++ -std=c++17 -O2 -I blinky-things tests/unit/test_acf_peak_lag.cpp -o build/test_acf_peak_lag
@@ -50,6 +55,28 @@ static int decide(float period, float decay, bool exact) {
     return d.period / d.multiplier;
 }
 
+// Case 5: hits at `hits` (frame offsets in a `bar`-frame bar, weights `w`), one-frame attack, decay 0.3. Returns the
+// decision's period (its multiplier in *mult). 88 can only come from a derived bar here (34k and 54k miss it).
+static int decideBar(int bar, const std::vector<float>& hits, const std::vector<float>& w, bool stronger, int* mult) {
+    std::vector<float> lvl(N, 0.0f), zero(N, 0.0f);
+    for (int b0 = 0; b0 < N; b0 += bar)
+        for (size_t h = 0; h < hits.size(); h++) {
+            float v = w[h];
+            for (int i = b0 + static_cast<int>(hits[h]); i < N && v > 1e-4f; i++, v *= 0.3f) lvl[i] += v;
+        }
+    double mean = 0.0;
+    for (float x : lvl) mean += x;
+    mean /= N;
+    for (float& x : lvl) x -= static_cast<float>(mean);
+    const float* src[3] = { zero.data(), zero.data(), lvl.data() };
+    const int counts[3] = { N, N, N };
+    AcfRefParams prm{0.2f, 1.0f, 0.8f};
+    prm.strongerDerivedBar = stronger;
+    const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
+    if (mult) *mult = d.multiplier;
+    return d.valid ? d.period : -1;
+}
+
 int main() {
     const int sharp = decide(29.3f, 0.3f, true), sharpOld = decide(29.3f, 0.3f, false);
     EXPECT(sharp == 29, "sharp 29.3-frame train: beat lag %d, want 29", sharp);
@@ -60,6 +87,12 @@ int main() {
     EXPECT(odd == 21 && oddOld != 21, "sharp 21.4-frame train: beat lag %d (rounded vertex %d), want 21 (the variant: not 21)", odd, oddOld);
     const int onGrid = decide(30.0f, 0.3f, true);
     EXPECT(onGrid == 30, "30-frame train: beat lag %d, want 30", onGrid);
+    int der = 0, derOld = 0;
+    const std::vector<float> hits{21.0f, 55.0f, 59.0f}, w{1.0f, 1.0f, 0.3f};
+    const int bar = decideBar(88, hits, w, true, &der), barOld = decideBar(88, hits, w, false, &derOld);
+    EXPECT(bar == 88, "88-frame bar, derived bars 92 and 88: decision %d (x%d), want the 88 bar", bar, der);
+    EXPECT(barOld != 88, "the wrong variant (the first derived bar stays) must miss 88: got %d", barOld);
+    std::printf("derived bars: %d (x%d), the first-stays variant %d (x%d)\n", bar, der, barOld, derOld);
     std::printf("beat lag: sharp %d (rounded vertex %d), smeared %d (%d), 21.4 %d (%d), on the grid %d\n", sharp,
                 sharpOld, wide, wideOld, odd, oddOld, onGrid);
     if (g_failed) { std::printf("%d FAILED\n", g_failed); return 1; }
