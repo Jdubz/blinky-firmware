@@ -32,7 +32,9 @@
  *          ESP32-S3. The S3's 8 KB is its loop task's stack (CONFIG_ARDUINO_LOOP_STACK_SIZE),
  *          where the tracker ran. The nRF52840's 4 KB: the listener used 2.9 KB of a first 5 KB on the
  *          box (json listener stackFree 2180, 2026-12-01), and every KB of heap is ~14 LEDs of
- *          the LED budget (~71 B/LED); `json listener` reports the high-water mark.
+ *          the LED budget (~71 B/LED); `json listener` reports the high-water mark. CI checks the
+ *          listener's deepest path against this row (tools/check_stack_depth.py on the ELF): it read
+ *          stackFree 0 when that path reached 5.2 KB (2026-12, #375's HardFaults).
  */
 
 namespace rt {
