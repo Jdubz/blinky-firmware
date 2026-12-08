@@ -113,23 +113,27 @@ public:
 
     // A cycle S3 learns (nb bins, its hits; S3's counts a1/b1 before this cycle's novelty and learning; periodF = the
     // cycle's length in frames; novel = S3's novelty event fired on this cycle; toNext = the bins from its start to the
-    // next cycle's start; keep = the kick gate's verdict per raw hit (plan 4.25; nullptr: every hit kept): score,
-    // choose, learn, advance. Scoring and learning read the kept hits; a dropped hit still takes part in the snap.
+    // next cycle's start; keep = the kick gate's verdict per raw hit (plan 4.25; nullptr: every hit kept); nh = the
+    // bins heard before the next start (RhythmSignals::heardBins; -1: all nb): score, choose, learn, advance. Scoring
+    // and learning read the kept hits of the first nh bins; a dropped hit still takes part in the snap. The bins after
+    // the next start are neither hit nor miss: no prediction there is scored, nothing there is learned (2026-12-08).
     void cycle(const bool* hits, int nb, const uint16_t* a1, const uint16_t* b1, float periodF, bool novel,
-               int toNext, const bool* keep = nullptr) {
+               int toNext, const bool* keep = nullptr, int nh = -1) {
         if (!formed_ || nb <= 0 || nb > MAX_SEG) return;
+        if (nh < 0 || nh > nb) nh = nb;
         dormancy(nb);
-        // (1) score every predictor's prediction of this cycle, from the counts before it, against its kept hits
+        // (1) score every predictor's prediction of this cycle's heard bins, from the counts before it, against its
+        // kept hits
         const float T = periodF / FPS;
         const float lam = expf(-T / TAU_S);
         bool pred[MAX_SEG], kept[MAX_SEG];
         for (int i = 0; i < nb; i++) kept[i] = hits[i] && (!keep || keep[i]);
         predict1x(a1, b1, nb, pred);
-        accumulate(0, pred, kept, nb, lam);
+        accumulate(0, pred, kept, nh, lam);
         for (int c = 0; c < NC; c++) {
             if (!cand_[c].on || !awake(c, nb)) continue;
             predictSegment(c, cand_[c].ptr, nb, pred);
-            accumulate(c + 1, pred, kept, nb, lam);
+            accumulate(c + 1, pred, kept, nh, lam);
         }
         haveScore_ = true;
         // (2) the choice
@@ -138,7 +142,7 @@ public:
         if (novel) novelty();
         // (4) learn, (5) advance
         for (int c = 0; c < NC; c++)
-            if (cand_[c].on && awake(c, nb)) learn(c, hits, nb, keep);
+            if (cand_[c].on && awake(c, nb)) learn(c, hits, nh, keep);
         advance(toNext);
     }
 
@@ -284,8 +288,8 @@ private:
         }
     }
 
-    // Learn one cycle's hits at the pointer, with S3's snap inside the segment (a hit moves one bin, within the
-    // cycle's bins only, to a neighbour that isn't hit and expects a hit more than its own bin), then the counts
+    // Learn one cycle's hits at the pointer over its nb heard bins, with S3's snap inside them (a hit moves one bin,
+    // within those bins only, to a neighbour that isn't hit and expects a hit more than its own bin), then the counts
     // and S3's ceiling. A hit the kick gate drops (keep[i] false) still takes part in the snap and is learned as a miss
     // where it lands.
     void learn(int c, const bool* hits, int nb, const bool* keep) {

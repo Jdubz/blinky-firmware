@@ -130,7 +130,8 @@ def ideal_scores(run: X.Run, truth_frames: list[int], kicks_s: np.ndarray) -> li
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], [k for k in truth_frames if k < frame])
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], [k for k in truth_frames if k < frame],
+                     cyc=(prev[0], prev[1]), nxt=(frame, back))
         prev = (frame, back, period, o[X.O_L])
         if rp.rep is None or rp.table is None or abs(period / (rp.rep.cycle_s * FPS) - 1.0) > 0.04:
             continue

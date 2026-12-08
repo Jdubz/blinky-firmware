@@ -30,6 +30,7 @@ IOI_MIN, IOI_MAX, IOI_BIN = F(0.10) * FPS, F(1.024) * FPS, F(0.016) * FPS
 IOI_BINS, IOI_MIN_COUNT = 58, 4
 FAMILY_TOL = F(0.04)
 SCORE_KEPT = True       # repPred scores the kick gate's kept hits (2026-12-08; False: every event, before)
+HEARD_ONLY = True       # a cycle cut short learns its heard bins only (2026-12-08; False: its whole window, before)
 T_SWITCH = F(4.5) * FPS
 FULL_TOL = F(0.15) * FPS
 S1_MIN_GAP = 6
@@ -64,6 +65,30 @@ def lut(xs, ys, x):
 def within(x, y) -> bool:
     x, y = F(x), F(y)
     return bool(abs(F(x - y)) <= F(FAMILY_TOL * y))
+
+
+def lroundf(x) -> int:
+    """C's lroundf on a float32 value: half away from zero."""
+    v = float(F(x))
+    return int(math.floor(v + 0.5)) if v >= 0 else -int(math.floor(-v + 0.5))
+
+
+def heard(start_frame, back, period, now, next_back, nb) -> tuple:
+    """RhythmSignals::scoreCycle's end of a cycle and heardBins (plan 4.7, 2026-12-08): the next cycle began at now -
+    next_back, span frames after this one's start (startFrame - back); the cycle collects to min(span, period) less
+    half a bin (float32, as the chip), and its heard bins are those centred before the next start, b x period < span x
+    nb, counted in integers (Q8 frames: ceil(span x nb / period), at most nb). Returns (end, nh)."""
+    d = (int(now) - int(start_frame)) & 0xFFFFFFFF
+    if d >= 2 ** 31:
+        d -= 2 ** 32
+    diff = F(F(back) - F(next_back))
+    span = F(F(d) + diff)
+    period = F(period)
+    end = span if span < period else period
+    e = d * 256 + lroundf(F(diff * F(256)))
+    c = lroundf(F(period * F(256)))
+    nh = 0 if e <= 0 or c <= 0 else min(nb, (e * nb + c - 1) // c)
+    return end, nh
 
 
 def same_family(a, b) -> bool:
@@ -293,7 +318,7 @@ class RhythmSignals:
             self.L, self.pending = self.pending, F(0)
             self.switches += 1
         if self.have_prev:
-            self._score_cycle(*self.prev, int(frame))
+            self._score_cycle(*self.prev, int(frame), F(back))
             if math.isnan(self.rep_pred):   # re-open reads the last two ended cycles, both scored
                 self.recent_reps = 0
         self._update_trust_target()
@@ -445,7 +470,7 @@ class RhythmSignals:
             self._s3_reset()
         return True
 
-    def _score_cycle(self, start_frame, back, period, lock_at_start, now):
+    def _score_cycle(self, start_frame, back, period, lock_at_start, now, next_back=None):
         self.rep_pred = NAN
         if lock_at_start > 0 and not same_family(period, lock_at_start):
             if self.s3_active:   # off the lock: the silence clock runs over the cycle's own bins (plan 4.7)
@@ -475,14 +500,20 @@ class RhythmSignals:
         hits = [False] * nb
         conf = [False] * nb
         any_hit = False
+        # a cycle cut short by the next start ends there; only its heard bins learn (plan 4.7, 2026-12-08)
+        end, nh = (period, nb) if next_back is None else heard(start_frame, back, period, now, next_back, nb)
+        if not HEARD_ONLY:
+            end, nh = period, nb
         for e in self.kicks.items:
             rel = self._kick_rel(e, start_frame, back)
             half = F(F(period / F(nb)) * F(0.5))
-            if rel < -half or rel >= period - half:
+            if rel < -half or rel >= F(end - half):
                 continue
             v = float(F(rel / period * F(nb)))   # lroundf: half away from zero
             b = int(math.floor(v + 0.5)) if v >= 0 else -int(math.floor(-v + 0.5))
             b = min(max(b, 0), nb - 1)
+            if b >= nh:
+                continue
             hits[b] = True
             conf[b] = conf[b] or e not in self.rejected
             any_hit = True
@@ -497,13 +528,13 @@ class RhythmSignals:
         sum_all = sum(self.alpha[i] + self.beta[i] for i in range(nb))
         self.rep_pred = NAN
         # scored on the kept hits (2026-12-08): the snap and the gate on the counts before this cycle
-        _, _, _, score_hits = self._snap_gate(hits, conf, nb)
+        _, _, _, score_hits = self._snap_gate(hits, conf, nb, nh)
         if not SCORE_KEPT:
             score_hits = list(hits)
         if sum_all > 0 and any_hit:
             r = F(F(F(sum_a) / F(256) + F(0.5)) / F(F(sum_all) / F(256) + F(1)))
             ic, ic0 = F(0), F(0)
-            for i in range(nb):
+            for i in range(nh):   # the heard bins: the rest are neither hit nor miss
                 ip, inn = (i + nb - 1) % nb, (i + 1) % nb
                 covered = score_hits[i] or score_hits[ip] or score_hits[inn]
                 if score_hits[i]:
@@ -531,8 +562,8 @@ class RhythmSignals:
                     self.recent_reps += 1
                 self.recent = [self.rep_pred, self.recent[0]]
                 self.recent_max = max(self.recent[0], self.recent[1]) if self.recent_reps >= 2 else self.recent[0]
-        learn, conf_l, keep, _ = self._snap_gate(hits, conf, nb)   # on the counts as learned into (after a quarter)
-        for i in range(nb):
+        learn, conf_l, keep, _ = self._snap_gate(hits, conf, nb, nh)   # on the counts as learned into (after a quarter)
+        for i in range(nh):
             if learn[i] and keep[i]:
                 self.alpha[i] += 256
             else:
@@ -546,9 +577,11 @@ class RhythmSignals:
                 self.gate_c[i] //= 2
                 self.gate_n[i] //= 2
 
-    def _snap_gate(self, hits, conf, nb):
+    def _snap_gate(self, hits, conf, nb, nh=None):
         """S3's +-1-bin snap and the kick gate on the current counts: (learned mask, its confirmed flags, the gate's
-        verdict per bin, the kept hits: each raw hit whose snapped bin the gate keeps)."""
+        verdict per bin, the kept hits: each raw hit whose snapped bin the gate keeps). nh: the heard bins (None: all);
+        a hit never snaps into a bin after them."""
+        nh = nb if nh is None else nh
         learn = list(hits)
         conf_l = list(conf)
         dest = list(range(nb))
@@ -557,7 +590,7 @@ class RhythmSignals:
                 continue
             best, pb = i, self._p(i)
             for j in ((i + nb - 1) % nb, (i + 1) % nb):
-                if not hits[j] and not learn[j] and self._p(j) > pb:
+                if j < nh and not hits[j] and not learn[j] and self._p(j) > pb:
                     best, pb = j, self._p(j)
             if best != i:
                 learn[i], learn[best] = False, True

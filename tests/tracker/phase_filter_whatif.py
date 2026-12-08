@@ -67,7 +67,8 @@ def s3_timeline(run: X.Run) -> R.S3Timeline:
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame), at=i)
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame), at=i, cyc=(prev[0], prev[1]),
+                     nxt=(frame, back))
         prev = (frame, back, period, o[X.O_L])
         if rp.rep is not None:
             out.append(R.S3State(frame, frame - back, rp.rep.cycle_s * FPS, rp.rep.p().copy()))

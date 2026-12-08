@@ -198,21 +198,28 @@ class FixedCycle:
         self.rep = REP.Repetition(nb, cycle_s, None)
         self.table = TableRef(nb, cycle_s)
 
-    def step(self, hits: np.ndarray, conf: np.ndarray | None = None) -> dict:
+    def step(self, hits: np.ndarray, conf: np.ndarray | None = None, nh: int | None = None) -> dict:
         """conf: the kick evidence's confirmation per bin (None: every event confirmed); S3 learns through the kick gate
-        and the table learns the gate's verdicts (plan 4.25)."""
+        and the table learns the gate's verdicts (plan 4.25). nh: the bins heard before the next start (None: all); S3
+        learns those, and the table, whose patterns count whole cycles, neither scores nor learns a truncated cycle and
+        breaks its chain (2026-12-08)."""
         hits = np.asarray(hits, bool)
         r = base_rate(self.rep)   # the counts S3 scores this cycle with (before its novelty x0.25 and learning)
-        o = self.rep.step(hits, conf)
+        o = self.rep.step(hits, conf, nh)
+        whole = nh is None or nh >= len(hits) or not REP.HEARD_ONLY
         out = {"rep": o["rep"], "ps": float("nan"), "frozen": o["frozen"], "reset": o["reset"], "j": None}
         if o["reset"]:
             self.table.reset()
         if o["frozen"]:
             out.update(choice=self.table.choice, stored=self.table.stored)
             return out
-        if o["scored"]:
+        if o["scored"] and whole:
             out["ps"] = self.table.score(o["score_hits"], r)   # the kept hits S3 was scored on
         self.table.choose(o["rep"], out["ps"], o["novelty"])
+        if not whole:
+            self.table.break_chain()
+            out.update(choice=self.table.choice, stored=self.table.stored)
+            return out
         out["j"] = self.table.learn(hits, o["keep"] if conf is not None else None)
         out.update(choice=self.table.choice, stored=self.table.stored)
         return out

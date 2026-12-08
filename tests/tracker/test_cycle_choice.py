@@ -518,6 +518,37 @@ def test_pointer_keeps_time_through_a_wandering_period():
         assert dd and 2 * m / dd >= 0.95, (seed, 2 * m / dd if dd else None)
 
 
+def test_a_cycle_cut_short_learns_only_its_heard_bins():
+    """A forward phase correction (2026-12-08, a code review; plan 4.7): after 40 steady beat cycles with a kick on each
+    start, the next cycle begins 3.4 bins early (at 40 T + 12.6 bins), with a kick at 13.4 bins, just after it. The cut
+    cycle's heard bins are 0-12 (b x T / 16 < 12.6 bins): S3 learns those (one count each, the hit at 0) and leaves
+    13-15 as they were; the kick after the next start is the next cycle's alone (its bin 1); the cycle choice scores
+    the 1x's prediction of bins 0-12 only (m 1, d 2: its prediction at the cycle's start, the kick there) and x4
+    learns the same 13 bins of its segment; the pointers step by the cycle's time (12.6 bins, carried: 13). Learned
+    over its whole window it took bins 13-15 as misses, and the kick at 13.4 bins as a hit in bin 13 and in the next
+    cycle's bin 1."""
+    w = T / NB
+    kicks = np.sort(np.concatenate([np.arange(0, 60) * T, [40 * T + 13.4 * w]]))
+    d = R.Driver(kicks)
+    for i in range(40):
+        d.cycle(i * T, T)
+    a, b = d.rep.alpha.copy(), d.rep.beta.copy()
+    x4 = d.cc.cands[0]
+    ptr, ca, cb = x4.ptr, x4.a.copy(), x4.b.copy()
+    e = d.cycle(40 * T, T, next_start=40 * T + 12.6 * w)
+    assert e["nh"] == 13 and e["scored"] is not None
+    assert np.flatnonzero(e["hits"]).tolist() == [0]
+    da, db = d.rep.alpha - a, d.rep.beta - b
+    assert np.array_equal(da + db, (np.arange(NB) < 13).astype(float)) and np.flatnonzero(da).tolist() == [0]
+    assert e["scored"][0] == (1, 2)
+    seg = (ptr + np.arange(NB)) % x4.n
+    dn = (x4.a + x4.b - ca - cb)[seg]
+    assert np.array_equal(dn, (np.arange(NB) < 13).astype(float))
+    assert e["ptr"][0] == (ptr + 13) % x4.n
+    e = d.cycle(40 * T + 12.6 * w, T)
+    assert e["nh"] == NB and e["hits"][1] and not e["hits"][0]   # (and the kick at 41 T in its bin 3)
+
+
 def test_causality():
     """Changing the kicks from cycle k on changes nothing the choice held before cycle k."""
     rng = np.random.default_rng(3)
@@ -576,6 +607,7 @@ def _checks():
                      ("wandering", test_pointer_keeps_time_through_a_wandering_period),
                      ("matching", test_matching_known_cases),
                      ("never_hit", test_a_bin_never_hit_is_never_predicted),
+                     ("cut_short", test_a_cycle_cut_short_learns_only_its_heard_bins),
                      ("snap", test_snap_stays_inside_the_cycle)]:
         try:
             fn()
@@ -595,8 +627,8 @@ def _patch(obj, name, value):
         setattr(obj, name, old)
 
 
-def _non_causal(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None):
-    """Learns the cycle before scoring it."""
+def _non_causal(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None, nh=None):
+    """Learns the cycle before scoring it (a whole cycle: the L1 cases it fails are contiguous)."""
     hits = np.asarray(hits, bool)
     nb = len(hits)
     for c in self.cands:
@@ -657,9 +689,9 @@ _orig_length = R.CycleChoiceRef.length
 _orig_cycle = R.CycleChoiceRef.cycle
 
 
-def _wrap_counted(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None):
+def _wrap_counted(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None, nh=None):
     """The pointer counts wraps (S3's bins per cycle) instead of following time."""
-    return _orig_cycle(self, hits, s3a, s3b, period_f, novel, None, keep)
+    return _orig_cycle(self, hits, s3a, s3b, period_f, novel, None, keep, nh)
 
 MUTANTS = {
     "non_causal": lambda: _patch(R.CycleChoiceRef, "cycle", _non_causal),
@@ -679,6 +711,7 @@ MUTANTS = {
     "pointer_rounds_each_step": lambda: _multi([(R, "POINTER", "anchored"), (R, "ANCHORED", False)]),
     "pointer_anchored": lambda: _patch(R, "POINTER", "anchored"),
     "peak_on_a_miss": lambda: _patch(R, "PEAK_HIT", False),
+    "learns_unheard_bins": lambda: _patch(REP, "HEARD_ONLY", False),
 }
 
 

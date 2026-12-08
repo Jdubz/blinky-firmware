@@ -191,7 +191,7 @@ def test_s3_cycle_ending_early_doesnt_see_later_kicks():
 def test_mutant_s3_seeing_kicks_after_the_end_fails(monkeypatch):
     """The reference until 2026-12-05 scored a cycle over its whole nominal span, at start + period."""
     real = P.SectionMemory.step
-    monkeypatch.setattr(P.SectionMemory, "step", lambda self, c, L=None, now=None, rejected=None: real(self, c, L, None, rejected))
+    monkeypatch.setattr(P.SectionMemory, "step", lambda self, c, L=None, now=None, rejected=None, **kw: real(self, c, L, None, rejected, **kw))
     with pytest.raises(AssertionError):
         test_s3_cycle_ending_early_doesnt_see_later_kicks()
 
@@ -442,7 +442,7 @@ def test_reopen_reads_the_lock_following_s3():
 def test_mutant_reopen_reading_the_unlocked_s3_fails(monkeypatch):
     """The phase 2 reference before 2026-12-04 read the raw-period (unlocked) S3."""
     real = P.SectionMemory.step
-    monkeypatch.setattr(P.SectionMemory, "step", lambda self, cycle, L=None, now=None, rejected=None: real(self, cycle, None, now, rejected))
+    monkeypatch.setattr(P.SectionMemory, "step", lambda self, cycle, L=None, now=None, rejected=None, **kw: real(self, cycle, None, now, rejected, **kw))
     with pytest.raises(AssertionError):
         test_reopen_reads_the_lock_following_s3()
 

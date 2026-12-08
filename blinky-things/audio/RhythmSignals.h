@@ -703,11 +703,12 @@ private:
     }
 
     // The cycle's snap (repetition.py snap(), plan 4.7) and the kick gate's verdicts (plan 4.25), read on S3's counts
-    // as they will be after this cycle's novelty quarter when `novel`: learn = the snapped hits, confL = the learned
+    // as they will be after this cycle's novelty quarter when `novel`, within the nh heard bins: learn = the snapped
+    // hits, confL = the learned
     // bin's event confirmed, moved = each hit's snap (-1, 0, +1), keepBin = the gate per bin, keepHit = each raw hit's
     // verdict (its snapped bin's). One-bin jitter goes to the bin that already expects it: an event near a bin edge must
     // not split into two bins, whatever its slot's rate (no floor on p, plan 10 item 7).
-    void snapAndGate(const bool* hits, const bool* conf, bool novel, bool* learn, bool* confL, int8_t* moved,
+    void snapAndGate(const bool* hits, const bool* conf, bool novel, int nh, bool* learn, bool* confL, int8_t* moved,
                      bool* keepBin, bool* keepHit) const {
         for (int i = 0; i < nb_; i++) { learn[i] = hits[i]; confL[i] = conf[i]; moved[i] = 0; }
         for (int i = 0; i < nb_; i++) {
@@ -716,7 +717,8 @@ private:
             const int nbrs[2] = {(i + nb_ - 1) % nb_, (i + 1) % nb_};
             for (int k = 0; k < 2; k++) {
                 const int j = nbrs[k];
-                if (!hits[j] && !learn[j] && pAfterGt(j, best, novel)) best = j;
+                // never into a bin past the next start (nh: the heard bins), which this cycle doesn't learn
+                if (j < nh && !hits[j] && !learn[j] && pAfterGt(j, best, novel)) best = j;
             }
             if (best != i) {
                 learn[i] = false;
@@ -789,6 +791,20 @@ private:
         return (int)step;
     }
 
+    // The bins of this cycle heard before the next one began (plan 4.7, 2026-12-08, a code review): a forward phase
+    // correction reports the next cycle at a decision, after it began, so this cycle can end before its period is out.
+    // Bin b (centred b x period / nb after the start) is heard when it lies before the next start: b x period < span x
+    // nb, span = the next start (now - nextBack) less this start (startFrame - back). Exact in integers (Q8 frames, as
+    // toNextBins): the count is ceil(span x nb / period), at most nb (span >= period: a whole cycle). Bins at or after
+    // the next start are neither hit nor miss for this cycle; its kicks there are the next cycle's.
+    static int heardBins(uint32_t startFrame, float back, float periodF, uint32_t now, float nextBack, int nb) {
+        const int64_t e = (int64_t)(int32_t)(now - startFrame) * 256 + (int64_t)lroundf((back - nextBack) * 256.0f);
+        const int64_t c = (int64_t)lroundf(periodF * 256.0f);
+        if (e <= 0 || c <= 0) return 0;
+        const int64_t h = (e * nb + c - 1) / c;
+        return h < nb ? (int)h : nb;
+    }
+
     void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint32_t now, float nextBack) {
         haveRep_ = false;   // until this cycle is scored: a skipped cycle reports no value, not the last one
         havePs_ = false;
@@ -821,15 +837,21 @@ private:
         bool hits[MAX_BINS] = {false};
         bool conf[MAX_BINS] = {false};   // the bin's event not rejected by the kick evidence (so far: the kick gate)
         bool any = false;
+        // The cycle ends at the next start or at its period, whichever is first: a forward phase correction can start
+        // the next cycle before this one's period is out (plan 4.7, 2026-12-08). Only the heard bins (heardBins) learn.
+        const float span = (float)(int32_t)(now - startFrame) + (back - nextBack);
+        const float end = span < periodF ? span : periodF;
+        const int nh = heardBins(startFrame, back, periodF, now, nextBack, nb_);
         for (int k = 0; k < kicks_.count; k++) {
             // The cycle collects from half a bin before its start to half a bin before its end: a kick just before
-            // the next start is the next cycle's bin 0 (repetition.py cycle_hits).
+            // the next start is the next cycle's bin 0 (repetition.py cycle_hits), never this cycle's too.
             const float rel = kickRel(k, now, startFrame, back);
             const float half = periodF / nb_ * 0.5f;
-            if (rel < -half || rel >= periodF - half) continue;
+            if (rel < -half || rel >= end - half) continue;
             int b = (int)lroundf(rel / periodF * nb_);
             if (b < 0) b = 0;
             if (b > nb_ - 1) b = nb_ - 1;
+            if (b >= nh) continue;   // past the next start (the float edge against the integer count): unheard
             hits[b] = true;
             if (!kickRej(kickSlot(k))) conf[b] = true;
             any = true;
@@ -852,13 +874,13 @@ private:
         bool confL[MAX_BINS];   // the learned bin's event confirmed
         int8_t moved[MAX_BINS];  // each hit's snap: -1, 0 or +1 bin
         bool keepBin[MAX_BINS], keepHit[MAX_BINS];
-        snapAndGate(hits, conf, false, learn, confL, moved, keepBin, keepHit);
+        snapAndGate(hits, conf, false, nh, learn, confL, moved, keepBin, keepHit);
         uint32_t sumA = 0, sumAll = 0;
         for (int i = 0; i < nb_; i++) { sumA += alpha_[i]; sumAll += alpha_[i] + beta_[i]; }
         if (sumAll > 0 && any) {
             const float r = (sumA / 256.0f + 0.5f) / (sumAll / 256.0f + 1.0f);
             float ic = 0.0f, ic0 = 0.0f;
-            for (int i = 0; i < nb_; i++) {
+            for (int i = 0; i < nh; i++) {   // the heard bins: the rest are neither hit nor miss
                 const int ip = (i + nb_ - 1) % nb_, in = (i + 1) % nb_;
                 const bool covered = keepHit[i] || keepHit[ip] || keepHit[in];
                 if (keepHit[i]) {
@@ -876,7 +898,7 @@ private:
                 repPred_ = 1.0f - ic / ic0;
                 haveRep_ = true;
                 // The table's prediction of this cycle, scored as repPred (same kept hits, tolerance and IC0).
-                if (psOn_) {
+                if (psOn_ && nh == nb_) {   // the table learns whole cycles: a truncated one is skipped (below)
                     RsProfScope prof(RsProfile::TABLE);
                     havePs_ = ps_.score(keepHit, nb_, r, psPred_);
                 }
@@ -900,12 +922,13 @@ private:
         }
         // Learned on S3's counts as they will be after this cycle's novelty quarter (below), so the kick gate can tell
         // the cycle choice which events stay hits before it learns.
-        if (novel) snapAndGate(hits, conf, true, learn, confL, moved, keepBin, keepHit);
+        if (novel) snapAndGate(hits, conf, true, nh, learn, confL, moved, keepBin, keepHit);
         // The cycle choice (plan 4.24): every predictor's prediction of this cycle from the counts before it (S3's before
         // its novelty x0.25), then its own learning, of the kick gate's hits.
         if (ccOn_) {
             RsProfScope prof(RsProfile::CHOICE);
-            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack, periodF), keepHit);
+            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack, periodF),
+                      keepHit, nh);
         }
         if (novel)
             for (int i = 0; i < nb_; i++) {
@@ -915,8 +938,8 @@ private:
                 gateN_[i] /= 4;
             }
         // learn (no forgetting: build-up section memory), with the count ceiling: a kept event is a hit, a gated one a
-        // miss; every event counts in its bin's n, a confirmed one in c
-        for (int i = 0; i < nb_; i++) {
+        // miss; every event counts in its bin's n, a confirmed one in c. The heard bins only (heardBins).
+        for (int i = 0; i < nh; i++) {
             if (learn[i] && keepBin[i]) alpha_[i] += 256; else beta_[i] += 256;
             if (learn[i]) {
                 gateN_[i]++;
@@ -931,7 +954,10 @@ private:
         }
         if (psOn_) {   // on the cycle's hits with the kick gate's verdicts (plan 4.25); it snaps against its own pattern
             RsProfScope prof(RsProfile::TABLE);
-            ps_.learn(hits, nb_, keepHit);
+            // The table's patterns count whole cycles (one n per pattern, plan 4.18): a cycle cut short by the next
+            // start (nh < nb) is neither scored nor learned there, and the chain breaks, as off the lock.
+            if (nh == nb_) ps_.learn(hits, nb_, keepHit);
+            else ps_.breakChain();
         }
     }
 

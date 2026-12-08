@@ -126,9 +126,15 @@ def random_stream(seed: int, n: int = 600) -> list[tuple]:
         nxt = nb + int(rng.choice([0, 0, 0, 0, -3, 2, 5]))   # contiguous mostly; phase corrections either way
         # the kick gate's verdicts on half the cycles (plan 4.25: scoring and learning read the kept hits)
         keep = (rng.random(nb) < 0.7) if rng.random() < 0.5 else None
-        out.append(("C", nb, period, novel, hits, a1, b1, nxt, keep))
-        s3a[:nb] += hits * 256
-        s3n[:nb] += 256
+        # a cycle cut short by the next start (2026-12-08): its first nxt bins heard (no draw: the streams' other
+        # choices are unchanged); S3 has no hits past them and learns only them
+        nh = nxt if nxt < nb else None
+        if nh is not None:
+            hits = hits & (np.arange(nb) < nh)
+        out.append(("C", nb, period, novel, hits, a1, b1, nxt, keep, nh))
+        heard = np.arange(nb) < (nb if nh is None else nh)
+        s3a[:nb] += (hits & heard) * 256
+        s3n[:nb] += heard * 256
         over = s3n > 200 * 256
         s3a[over] //= 2
         s3n[over] //= 2
@@ -144,11 +150,15 @@ def to_cmd(c: tuple) -> str:
         return c[0]
     _, nb, period, novel, hits, a1, b1, nxt, *rest = c
     keep = rest[0] if rest else None
+    nh = rest[1] if len(rest) > 1 else None
     bits = "".join("1" if h else "0" for h in hits)
     # the float32 value's float64 repr: parsed back into a float it is the same float32
     cmd = (f"C {nb} {float(np.float32(period))!r} {novel} {nxt} {bits} " + ",".join(str(int(x)) for x in a1) + " "
            + ",".join(str(int(x)) for x in b1))
-    return cmd if keep is None else cmd + " " + "".join("1" if k else "0" for k in keep)
+    if keep is None and nh is None:
+        return cmd
+    cmd += " " + "".join("1" if (keep is None or k) else "0" for k in (keep if keep is not None else hits))
+    return cmd if nh is None else f"{cmd} {nh}"
 
 
 def apply(ref: R.CycleChoiceRef, c: tuple) -> None:
@@ -165,7 +175,9 @@ def apply(ref: R.CycleChoiceRef, c: tuple) -> None:
     else:
         _, nb, period, novel, hits, a1, b1, nxt, *rest = c
         keep = rest[0] if rest else None
-        ref.cycle(np.asarray(hits, bool), a1 / 256.0, b1 / 256.0, float(np.float32(period)), bool(novel), nxt, keep)
+        nh = rest[1] if len(rest) > 1 else None
+        ref.cycle(np.asarray(hits, bool), a1 / 256.0, b1 / 256.0, float(np.float32(period)), bool(novel), nxt, keep,
+                  nh)
 
 
 def check_stream(stream: list[tuple]) -> dict:
@@ -267,7 +279,7 @@ def _mutated(name):
 
 @pytest.mark.parametrize("name", ["non_causal", "not_phase_aligned", "snap_wraps_the_cycle", "circular_matching",
                                   "no_hysteresis", "ties_to_longer", "dormancy_on_learned_cycles_only",
-                                  "scores_every_hit", "one_lead_timer"])
+                                  "scores_every_hit", "one_lead_timer", "learns_unheard_bins"])
 def test_mutants_fail_parity(name):
     def bad_of(st):  # noqa: E306
         try:

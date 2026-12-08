@@ -49,6 +49,12 @@ confirmed events; until 2026-12-07 C and N were pooled over the bins with 2 n >=
 counted (gate_keep). With every event confirmed every bin keeps (c = n), so conf None or
 all True learns exactly as before. out["keep"]: each raw hit's verdict (the cycle choice learns with it).
 
+A cycle cut short (plan 4.7, 2026-12-08, a code review): a forward phase correction can start the next cycle before
+this one's period is out. The cycle then collects up to half a bin before the next start (end_s, the span to it), and
+only its heard bins learn and score: bin b with b x cycle_s / nb < end_s (heard_bins; nh). The bins at or after the next
+start are neither hit nor miss for this cycle, and a kick there is the next cycle's alone. HEARD_ONLY False is the
+mutant of before: the whole window, frames not yet heard learned as misses and an overlap's kick learned twice.
+
 Phase 0 runs it on the owner's labelled kicks and snares; phase 2 on un-biased kick-band events.
 """
 
@@ -72,6 +78,7 @@ SLOT_P0 = (1, 4)       # a slot is tested while the memory's +-1-bin hit probabi
 SLOT_W_HIT = 7         # the CUSUM's integer weights: ln(1/2 / 1/4) : ln(3/4 / 1/2) = 1.71 ~ 7 : 4
 SLOT_W_MISS = 4
 SLOT_H = 29            # the alarm: above a one-bar fill on a beat cycle (4 x 7 = 28)
+HEARD_ONLY = True      # a cycle cut short learns its heard bins only (2026-12-08; False: its whole window, the defect)
 
 
 def lock_multiple(cycle_s: float, lock_s: float, family_tol: float = 0.04) -> float:
@@ -92,16 +99,35 @@ def n_bins(cycle_s: float) -> int:
     return 4 * max(1, math.ceil(cycle_s / (4 * BIN_S)))
 
 
-def cycle_hits(times: np.ndarray, start: float, cycle_s: float, nb: int) -> np.ndarray:
+def heard_bins(span_s: float, cycle_s: float, nb: int) -> int:
+    """The bins of a cycle heard before the next one began span_s after its start: bin b (centred b x cycle_s / nb from
+    the start) when b x cycle_s < span_s x nb; all nb for a whole cycle (span_s >= cycle_s), and all nb with HEARD_ONLY
+    False (the mutant). The chip counts it in integers (rhythm_signals_ref.heard)."""
+    if not HEARD_ONLY or span_s >= cycle_s:
+        return nb
+    return sum(1 for b in range(nb) if b * cycle_s < span_s * nb)
+
+
+def cycle_hits(times: np.ndarray, start: float, cycle_s: float, nb: int, end_s: float | None = None,
+               nh: int | None = None) -> np.ndarray:
     """Hits in the cycle, each credited to its nearest bin, as a bool mask. The cycle collects from half a bin before
     its start to half a bin before its end: a kick just before the next start is the next cycle's bin 0, not this
-    cycle's (a circular round put it here, one cycle early, and the next cycle saw a miss)."""
+    cycle's (a circular round put it here, one cycle early, and the next cycle saw a miss). end_s: the span to the next
+    cycle's start when it began before this one's period was out (None: cycle_s); nh: the heard bins (heard_bins; None:
+    from end_s). The cycle then ends at min(end_s, cycle_s), and a hit is kept only in a heard bin. HEARD_ONLY False
+    collects the whole window (the mutant)."""
     half = cycle_s / nb / 2
+    end = cycle_s if end_s is None or not HEARD_ONLY else min(cycle_s, end_s)
+    if nh is None:
+        nh = nb if end_s is None else heard_bins(end_s, cycle_s, nb)
+    if not HEARD_ONLY:
+        nh = nb
     t = np.asarray(times, float)
-    t = t[(t >= start - half) & (t < start + cycle_s - half)]
+    t = t[(t >= start - half) & (t < start + end - half)]
     m = np.zeros(nb, bool)
     if len(t):
-        m[np.clip(round_half_away((t - start) / cycle_s * nb), 0, nb - 1)] = True
+        b = np.clip(round_half_away((t - start) / cycle_s * nb), 0, nb - 1)
+        m[b[b < nh]] = True
     return m
 
 
@@ -111,9 +137,11 @@ def round_half_away(x) -> np.ndarray:
     return (np.sign(x) * np.floor(np.abs(x) + 0.5)).astype(int)
 
 
-def score(alpha: np.ndarray, beta: np.ndarray, hits: np.ndarray, tol: int = 1) -> tuple[float, float, float]:
+def score(alpha: np.ndarray, beta: np.ndarray, hits: np.ndarray, tol: int = 1,
+          nh: int | None = None) -> tuple[float, float, float]:
     """(repPred, IC, IC0) of one cycle's hit mask under the counts. repPred is nan when IC0 is 0. tol: the +-bins a
-    hit may sit from the bin that expects it (1, S3's 32 ms bins; 0 for coarse bins such as 16th slots)."""
+    hit may sit from the bin that expects it (1, S3's 32 ms bins; 0 for coarse bins such as 16th slots). nh: the heard
+    bins (a cycle cut short by the next start; None: all): a bin after them scores no miss."""
     if tol not in (0, 1):
         raise ValueError(f"tol must be 0 or 1, not {tol}")
     p = (alpha + PRIOR) / (alpha + beta + 2 * PRIOR)
@@ -121,6 +149,8 @@ def score(alpha: np.ndarray, beta: np.ndarray, hits: np.ndarray, tol: int = 1) -
     q = np.maximum(np.maximum(np.roll(p, 1), p), np.roll(p, -1)) if tol else p
     covered = (hits | np.roll(hits, 1) | np.roll(hits, -1)) if tol else hits
     gap = ~covered
+    if nh is not None:
+        gap = gap & (np.arange(len(hits)) < nh)
     ic = float(-np.log2(q[hits]).sum() - np.log2(1.0 - p[gap]).sum())
     ic0 = float(-np.log2(r) * hits.sum() - np.log2(1.0 - r) * gap.sum())
     return (1.0 - ic / ic0 if ic0 > 0 else float("nan")), ic, ic0
@@ -198,11 +228,13 @@ def gate_keep(c, n) -> np.ndarray:
     return np.array([2 * (2 * ci + 1) * (N + 1) >= (ni + 1) * (2 * C + 1) for ci, ni in zip(c, n)], bool)
 
 
-def snap_dest(hits: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def snap_dest(hits: np.ndarray, p: np.ndarray, nh: int | None = None) -> tuple[np.ndarray, np.ndarray]:
     """snap(), with each raw hit's destination bin (dest[b] for a hit at b; -1 elsewhere). The destinations are read off
-    snap()'s result (a hit stays, or moves one bin to a bin no hit held), so a replaced snap() is followed too."""
+    snap()'s result (a hit stays, or moves one bin to a bin no hit held), so a replaced snap() is followed too. nh: the
+    heard bins (snap())."""
     hits = np.asarray(hits, bool)
-    return snap_dest_from(hits, np.asarray(snap(hits, p), bool), p)
+    out = snap(hits, p) if nh is None else snap(hits, p, nh)
+    return snap_dest_from(hits, np.asarray(out, bool), p)
 
 
 def snap_dest_from(hits: np.ndarray, out: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -228,20 +260,16 @@ def snap_dest_from(hits: np.ndarray, out: np.ndarray, p: np.ndarray) -> tuple[np
     return out, dest
 
 
-def cycle_conf(times: np.ndarray, flags, start: float, cycle_s: float, nb: int) -> np.ndarray:
+def cycle_conf(times: np.ndarray, flags, start: float, cycle_s: float, nb: int, end_s: float | None = None,
+               nh: int | None = None) -> np.ndarray:
     """cycle_hits' bins of the events flagged confirmed (a bin is confirmed if any of its events is): the kick gate's
-    conf, aligned with cycle_hits(times, start, cycle_s, nb)."""
+    conf, aligned with cycle_hits(times, start, cycle_s, nb, end_s, nh)."""
     t = np.asarray(times, float)
     f = np.asarray(flags, bool)
-    half = cycle_s / nb / 2
-    sel = (t >= start - half) & (t < start + cycle_s - half) & f
-    m = np.zeros(nb, bool)
-    if sel.any():
-        m[np.clip(round_half_away((t[sel] - start) / cycle_s * nb), 0, nb - 1)] = True
-    return m
+    return cycle_hits(t[f], start, cycle_s, nb, end_s, nh)
 
 
-def snap(hits: np.ndarray, p: np.ndarray) -> np.ndarray:
+def snap(hits: np.ndarray, p: np.ndarray, nh: int | None = None) -> np.ndarray:
     """Hits jittered by one bin go to the bin that already expects them. Events sit on 16 ms frame times while cycle
     starts are fractional, so an event near a bin edge alternates between two neighbours and each would learn part of
     it (synthetic A1 after plan 4g). A hit in bin b moves to b-1 or b+1 when that neighbour isn't hit and expects a hit
@@ -249,13 +277,15 @@ def snap(hits: np.ndarray, p: np.ndarray) -> np.ndarray:
     with. No floor on p: a slot hit on half the cycles or fewer (a backbeat on a beat cycle) splits as a kick does, and
     with a floor (p > 0.5, until plan 10 item 7's fix) its halves never joined and fell below the reading's 0.4, so its
     prediction came and went with sub-frame shifts of the cycle starts. Ties stay; a pattern that moves two or more
-    bins still migrates."""
+    bins still migrates. nh: the heard bins of a cycle cut short by the next start (None: all); a hit never moves into
+    a bin after them, which the cycle doesn't learn."""
     out = hits.copy()
     nb = len(hits)
+    nh = nb if nh is None else nh
     for b in np.flatnonzero(hits):
         best, pb = b, p[b]
         for nbr in ((b - 1) % nb, (b + 1) % nb):
-            if not hits[nbr] and not out[nbr] and p[nbr] > pb:
+            if nbr < nh and not hits[nbr] and not out[nbr] and p[nbr] > pb:
                 best, pb = nbr, p[nbr]
         if best != b:
             out[b], out[best] = False, True
@@ -303,10 +333,12 @@ class Repetition:
     def lam(self) -> float:
         return 1.0 if self.t_half_s is None else 0.5 ** (self.cycle_s / self.t_half_s)
 
-    def step(self, hits: np.ndarray, conf: np.ndarray | None = None) -> dict:
+    def step(self, hits: np.ndarray, conf: np.ndarray | None = None, nh: int | None = None) -> dict:
         """Score this cycle, then update. conf: the kick gate's per-bin confirmation (None: every event confirmed).
-        Returns {"rep": repPred or nan, "scored", "frozen", "novelty", "n", "keep", "score_hits"} (score_hits: the
-        kept hits the cycle was scored on, which the table scores too; None when frozen)."""
+        nh: the heard bins of a cycle cut short by the next start (heard_bins; None: all): only they score and learn,
+        the rest are neither hit nor miss. Returns {"rep": repPred or nan, "scored", "frozen", "novelty", "n", "keep",
+        "score_hits"} (score_hits: the kept hits the cycle was scored on, which the table scores too; None when
+        frozen)."""
         out = {"rep": float("nan"), "scored": False, "frozen": False, "novelty": False, "reset": False,
                "new_slot": False, "n": float((self.alpha + self.beta).mean()), "keep": None, "score_hits": None}
         quiet = self.silence(bool(hits.any()), self.cycle_s)
@@ -315,10 +347,12 @@ class Repetition:
             return out
         raw = np.asarray(hits, bool)
         conf = np.ones(len(raw), bool) if conf is None else np.asarray(conf, bool)
+        nh = len(raw) if nh is None or not HEARD_ONLY else int(nh)
+        heard = np.arange(len(raw)) < nh
 
         def snapped():
             if self.tol:
-                return snap_dest(raw, self.p())
+                return snap_dest(raw, self.p(), nh) if nh < len(raw) else snap_dest(raw, self.p())
             return raw.copy(), np.where(raw, np.arange(len(raw)), -1)
 
         def verdicts(dest):
@@ -335,7 +369,9 @@ class Repetition:
         _, scored_hits = verdicts(dest0)
         out["score_hits"] = scored_hits
         if self.alpha.sum() + self.beta.sum() > 0 and raw.any():
-            rep, _, _ = score(self.alpha, self.beta, scored_hits, self.tol)
+            # a whole cycle calls score() as it always did (its replacements in the mutation tests take 4 arguments)
+            rep, _, _ = (score(self.alpha, self.beta, scored_hits, self.tol) if nh >= len(raw)
+                         else score(self.alpha, self.beta, scored_hits, self.tol, nh))
             if not math.isnan(rep):
                 out["rep"], out["scored"] = rep, True
                 self.cycles_scored += 1
@@ -357,7 +393,9 @@ class Repetition:
                     self.n //= 4
         hits, dest = snapped()
         if self.new_slot:
-            self.g, alarm = slot_step(self.g, hits, self.alpha, self.beta, self.slot_h)
+            g, _ = slot_step(self.g, hits, self.alpha, self.beta, self.slot_h)
+            self.g = np.where(heard, g, self.g)   # a slot after the next start: neither hit nor miss
+            alarm = bool((self.g >= self.slot_h).any())
             if alarm:
                 self.last_alarm_bins = tuple(int(b) for b in np.flatnonzero(self.g >= self.slot_h))
                 # a new slot: a new section; the cycle is learned into the fresh counts (snap against them moves
@@ -374,8 +412,9 @@ class Repetition:
         self.n = self.n + hits
         self.c = self.c + (hits & conf_l)
         lam = self.lam
-        self.alpha = lam * self.alpha + learned
-        self.beta = lam * self.beta + ~learned
+        # the heard bins learn (all of them for a whole cycle); the rest keep their counts
+        self.alpha = np.where(heard, lam * self.alpha + learned, self.alpha)
+        self.beta = np.where(heard, lam * self.beta + ~learned, self.beta)
         over = (self.alpha + self.beta) > COUNT_CEIL
         self.alpha[over] *= 0.5
         self.beta[over] *= 0.5

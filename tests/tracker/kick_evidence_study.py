@@ -375,7 +375,8 @@ def table_wraps(run: X.Run, frames: SM.Provider, gate: bool = False) -> list[PS.
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], frames(frame), at=i)
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], frames(frame), at=i, cyc=(prev[0], prev[1]),
+                     nxt=(frame, back))
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.rep is None or abs(period / (rp.rep.cycle_s * FPS) - 1.0) > PS.PERIOD_TOL:
             continue

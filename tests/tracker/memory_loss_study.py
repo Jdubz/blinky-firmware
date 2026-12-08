@@ -306,7 +306,7 @@ def stream_wraps(run: X.Run, frames: list[float], beat_f: float, x: np.ndarray,
             heard = ev[:bisect.bisect_right(ev, frame)]
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], heard, (prev[0], prev[1]), (frame, back), at=i)
             wi.after_cycle(rp, before)
-            ps.cycle(prev[0] - prev[1], prev[2], prev[3], heard, at=i)
+            ps.cycle(prev[0] - prev[1], prev[2], prev[3], heard, at=i, cyc=(prev[0], prev[1]), nxt=(frame, back))
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         fold = CC.fold_at(run, ci, frame)
         ci += 1

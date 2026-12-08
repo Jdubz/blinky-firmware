@@ -60,16 +60,18 @@ def to_q8_int(x: np.ndarray) -> list[int]:
     return [int(v) for v in r]
 
 
-def snap_dest(hits: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, dict[int, int]]:
-    """repetition.snap, with where each hit went: (the snapped mask, {raw bin: snapped bin})."""
+def snap_dest(hits: np.ndarray, p: np.ndarray, nh: int | None = None) -> tuple[np.ndarray, dict[int, int]]:
+    """repetition.snap, with where each hit went: (the snapped mask, {raw bin: snapped bin}). nh: the heard bins of a
+    cycle cut short by the next start (None: all); no hit moves past them."""
     out = np.asarray(hits, bool).copy()
     nb = len(out)
+    nh = nb if nh is None else nh
     dest = {}
     for b in np.flatnonzero(hits):
         b = int(b)
         best, pb = b, p[b]
         for nbr in ((b - 1) % nb, (b + 1) % nb):
-            if not hits[nbr] and not out[nbr] and p[nbr] > pb:
+            if nbr < nh and not hits[nbr] and not out[nbr] and p[nbr] > pb:
                 best, pb = nbr, p[nbr]
         if best != b:
             out[b], out[best] = False, True
@@ -141,22 +143,26 @@ class WeightedRepetition(CX.Q8Repetition):
 
     owner = None    # a WeightedReplay: supplies the cycle's per-bin attributes and takes the weights for the choice
 
-    def step(self, hits, conf=None, wgiven=None):
-        """One cycle. Called by a WeightedReplay as rep.step(hits) (cycle_choice_xref.Replay's call): the cycle's
-        per-bin attributes come from the replay, and the weights go to the cycle choice for the same cycle."""
+    def step(self, hits, conf=None, nh=None, wgiven=None):
+        """One cycle. Called by a WeightedReplay as rep.step(hits, None, nh) (cycle_choice_xref.Replay's call): the
+        cycle's per-bin attributes come from the replay, and the weights go to the cycle choice for the same cycle. nh:
+        the heard bins of a cycle cut short by the next start (Repetition.step)."""
+        cut = () if nh is None else (nh,)   # a whole cycle: weighted_step's own signature (its mutants override it)
         if conf is not None or self.owner is None:
-            return self.weighted_step(hits, conf, wgiven)
+            return self.weighted_step(hits, conf, wgiven, *cut)
         conf, wg, where = self.owner.bin_attrs(len(hits))
-        o = self.weighted_step(hits, conf, wg)
+        o = self.weighted_step(hits, conf, wg, *cut)
         if self.last_w is not None:
             self.owner.cc.w_next = dict(self.last_w)
             self.owner.weights_log.extend((where[b], w) for b, w in self.last_w.items() if b in where)
         return o
 
-    def weighted_step(self, hits, conf=None, wgiven=None):
-        """Repetition.step with the weighted learning (the same scoring, novelty and silence clock)."""
+    def weighted_step(self, hits, conf=None, wgiven=None, nh=None):
+        """Repetition.step with the weighted learning (the same scoring, novelty and silence clock, and the same heard
+        bins: nh)."""
         hits = np.asarray(hits, bool)
         conf = np.ones(len(hits), bool) if conf is None else np.asarray(conf, bool)
+        nh = len(hits) if nh is None or not REP.HEARD_ONLY else int(nh)
         self.last_w = None
         out = {"rep": float("nan"), "scored": False, "frozen": False, "novelty": False, "reset": False,
                "new_slot": False, "n": float((self.alpha + self.beta).mean())}
@@ -165,7 +171,8 @@ class WeightedRepetition(CX.Q8Repetition):
             out["frozen"], out["reset"] = True, quiet == "reset"
             return out
         if self.alpha.sum() + self.beta.sum() > 0 and hits.any():
-            rep, _, _ = REP.score(self.alpha, self.beta, hits, self.tol)
+            rep, _, _ = (REP.score(self.alpha, self.beta, hits, self.tol) if nh >= len(hits)
+                         else REP.score(self.alpha, self.beta, hits, self.tol, nh))
             if not np.isnan(rep):
                 out["rep"], out["scored"] = rep, True
                 self.cycles_scored += 1
@@ -184,13 +191,13 @@ class WeightedRepetition(CX.Q8Repetition):
                     for k in ("alpha", "beta", "c", "n"):
                         setattr(self, k, q8(getattr(self, k) * REP.NOVELTY_KEEP))
         if self.tol:
-            snapped, dest = snap_dest(hits, self.p())
+            snapped, dest = snap_dest(hits, self.p(), nh)
         else:
             snapped, dest = hits.copy(), {int(b): int(b) for b in np.flatnonzero(hits)}
         w = self.weights_for(dest, wgiven)             # before anything of this cycle is counted
         self.last_w = w
         add_a = np.zeros(self.nb)
-        add_b = np.ones(self.nb)
+        add_b = (np.arange(self.nb) < nh).astype(float)   # the heard bins learn; the rest keep their counts
         for b, d in dest.items():
             add_a[d] = w[b] / Q
             add_b[d] = (Q - w[b]) / Q
