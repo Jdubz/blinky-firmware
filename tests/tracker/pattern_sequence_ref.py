@@ -102,18 +102,18 @@ class TableRef:
     def break_chain(self) -> None:
         self.bs.prev = None
 
-    def remap(self, cycle_s: float) -> None:
+    def remap(self, cycle_s: float, nb_new: int | None = None) -> None:
         """S3 remapped within the family to cycle_s: each stored pattern follows (Repetition.remap, then S3's remap
-        ceiling); the table and the chain restart."""
-        nb_new = None
-        for j in range(self.stored):
+        ceiling); the table and the chain restart. nb_new: S3's bin count after its remap (S3 decides the factor, from
+        the lock when it follows one: Repetition.remap); None: the factor from the two cycle lengths."""
+        if nb_new is None:
             t = REP.Repetition(self.bs.nb, self.bs.bar_s, None)
-            a, b = self.bs.alpha[j], self.bs.beta[j]
-            n = float(a[0] + b[0])                 # alpha + beta: the same in every bin
-            k = None
             how = t.remap(cycle_s)
             assert how == "remap", how
             nb_new = t.nb
+        for j in range(self.stored):
+            a, b = self.bs.alpha[j], self.bs.beta[j]
+            n = float(a[0] + b[0])                 # alpha + beta: the same in every bin
             if nb_new > self.bs.nb:                # longer: tile, alpha / k and n / k each floored (the chip's ints)
                 k = nb_new // self.bs.nb
                 a, n = q8(np.tile(a, k) / k), float(q8(n / k))
@@ -126,10 +126,6 @@ class TableRef:
                     h += 1
                 a = q8(a / 2 ** h)
             self.bs.alpha[j], self.bs.beta[j] = a, n - a
-        if nb_new is None:
-            t = REP.Repetition(self.bs.nb, self.bs.bar_s, None)
-            t.remap(cycle_s)
-            nb_new = t.nb
         self.bs.nb, self.bs.bar_s = nb_new, cycle_s
         self.bs.table = np.zeros_like(self.bs.table)
         self.bs.prev = None
@@ -227,7 +223,7 @@ class FixedCycle:
     def remap(self, cycle_s: float) -> str:
         how = self.rep.remap(cycle_s)
         if how == "remap":
-            self.table.remap(cycle_s)
+            self.table.remap(cycle_s, self.rep.nb)
         elif how == "reset":
             self.table.reset(self.rep.nb, cycle_s)
         return how
