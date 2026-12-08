@@ -5,7 +5,8 @@
       and every dumped prediction (S3's 1x p, the table at horizons 1, 2 and 4); its mutants must fail it
   L4  with the table off (--no-pattern-sequence=1) every other output is byte-identical
   L2  A11 (a two-bar pattern): which cycle the tracker holds, recorded, and the table's gain over S3's 1x on that
-      cycle as the truth predicts it; A1: 1x chosen on every cycle; A4: the section restarts at the change
+      cycle as the reference predicts it on the chip's stream (its kicks and the snares it carries); without the
+      snares, the gain as the truth predicts it; A1: 1x chosen on every cycle; A4: the section restarts at the change
 
 Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
 """
@@ -30,18 +31,20 @@ FPS = 62.5
 _cache: dict = {}
 
 
-def runs(name, tmp_path_factory):
-    """(files on, files off, Run on, ps-dump path) for a scenario."""
-    if name not in _cache:
-        tmp = tmp_path_factory.mktemp(f"ps_{name}")
-        pcm, _ = S.scenario(name)
+def runs(name, tmp_path_factory, solo=None):
+    """(files on, files off, Run on, ps-dump path) for a scenario (solo: synth.scenario's, only these classes'
+    sounds; the truth is the same)."""
+    key = name if solo is None else f"{name}:{solo}"
+    if key not in _cache:
+        tmp = tmp_path_factory.mktemp(f"ps_{name}" + ("" if solo is None else "_" + solo.replace(",", "")))
+        pcm, _ = S.scenario(name, solo=solo)
         p = tmp / "in.pcm"
         pcm.tofile(p)
         dump = tmp / "psdump.csv"
         on = X.harness(EXE, p, tmp / "on", [f"--ps-dump={dump}"])
         off = X.harness(EXE, p, tmp / "off", ["--no-pattern-sequence=1"])
-        _cache[name] = (on, off, X.load(on), dump)
-    return _cache[name]
+        _cache[key] = (on, off, X.load(on), dump)
+    return _cache[key]
 
 
 @pytest.mark.parametrize("name", SCENARIOS)
@@ -100,9 +103,10 @@ def bin_f(pred: np.ndarray, hits: np.ndarray) -> float:
     return CS.bin_f(hits, pred)
 
 
-def cycle_scores(dumps: list[PX.Dump], kicks_s: np.ndarray) -> list[dict]:
+def cycle_scores(dumps: list[PX.Dump], kicks_s: np.ndarray, table_as_1x: bool = False) -> list[dict]:
     """Per dump with a table prediction: the coming cycle (start = frame - back, the dump's period), the truth kicks
-    in it as S3's bins (repetition.cycle_hits), and F at +-1 bin of S3's 1x and the table's h = 1 predictions."""
+    in it as S3's bins (repetition.cycle_hits), and F at +-1 bin of S3's 1x and the table's h = 1 predictions.
+    table_as_1x: the table's prediction replaced by S3's 1x (a table that never gains: the must-fail variant)."""
     out = []
     for d in dumps:
         if not d.active or 1 not in d.ph or abs(d.period / d.cycle - 1.0) > 0.04:
@@ -110,7 +114,8 @@ def cycle_scores(dumps: list[PX.Dump], kicks_s: np.ndarray) -> list[dict]:
         start = (d.frame - d.back) / FPS
         hits = REP.cycle_hits(kicks_s, start, d.period / FPS, d.nb)
         out.append({"start": start, "period": d.period, "nb": d.nb, "choice": d.choice,
-                    "f1": bin_f(predicted(d.p1), hits), "ft": bin_f(predicted(d.ph[1]), hits)})
+                    "f1": bin_f(predicted(d.p1), hits),
+                    "ft": bin_f(predicted(d.p1 if table_as_1x else d.ph[1]), hits)})
     return out
 
 
@@ -144,16 +149,30 @@ def ideal_scores(run: X.Run, truth_frames: list[int], kicks_s: np.ndarray) -> li
     return out
 
 
-def l2_summary(name: str, tmp_path_factory) -> dict:
-    on, _, run, dump = runs(name, tmp_path_factory)
+def chip_extra_events(run: X.Run, truth_frames: list[int], tol: int = 3) -> list[int]:
+    """The chip's kick events (frames) more than tol frames from every truth kick (lag-shifted): its stream's own
+    events that aren't the truth's kicks."""
+    ev = X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)]
+    tf = np.asarray(truth_frames, np.int64)
+    return sorted(int(e) for e in ev if not len(tf) or np.min(np.abs(tf - e)) > tol)
+
+
+def l2_summary(name: str, tmp_path_factory, solo=None, table_as_1x: bool = False) -> dict:
+    """chip: the chip's own table and 1x; ideal: the reference on the same cycles with the truth's kicks as events;
+    stream: the same with the chip's extra events (chip_extra_events) added to the truth's kicks."""
+    on, _, run, dump = runs(name, tmp_path_factory, solo)
     _, truth = S.scenario(name)
     kicks = np.asarray(truth.kicks, float)
     lag = event_lag(run, kicks)
     shifted = kicks + lag
     dumps = PX.read_dump(dump)
-    chip = cycle_scores(dumps, shifted)
-    ideal = ideal_scores(run, [int(round(t * FPS)) for t in shifted], shifted)
-    return {"lag": lag, "chip": chip, "ideal": ideal, "dumps": dumps, "beat_f": truth.beat_s * FPS}
+    chip = cycle_scores(dumps, shifted, table_as_1x)
+    tf = [int(round(t * FPS)) for t in shifted]
+    extra = chip_extra_events(run, tf)
+    ideal = ideal_scores(run, tf, shifted)
+    stream = ideal_scores(run, sorted(tf + extra), shifted)
+    return {"lag": lag, "chip": chip, "ideal": ideal, "stream": stream, "extra": extra, "dumps": dumps,
+            "beat_f": truth.beat_s * FPS, "snares_f": [int(round((t + lag) * FPS)) for t in truth.snares]}
 
 
 def mean_gain(rows: list[dict], t0: float) -> tuple[float, float, int]:
@@ -167,20 +186,51 @@ def test_a11_records_the_held_cycle_and_the_gain_on_it(tmp_path_factory):
     """A11: a pattern that repeats every 2 bars at 124 BPM. The test first records which cycle the tracker holds
     (the share of scored cycles nearest each beat multiple), then asserts for it: on the chip's own events the table's
     gain over S3's 1x (F at +-1 bin, M1's 0.4 reading, the second half of the clip) is within 0.1 of the gain the
-    reference predicts on the same cycles with the truth as events, and positive wherever that ideal gain is above
-    0.1. On a bar cycle the ideal is the two-bar pattern itself (1 against 6/7); on a beat cycle it is the alternation
-    of beats with and without kicks, which a first-order table also holds (plan 4.18's "no gain on a beat cycle" is
-    about two bars, not about the table: see the plan's results)."""
+    reference predicts on the same cycles with the events the chip's stream carries (the truth's kicks plus the chip's
+    events that aren't kicks), and positive wherever that gain is above 0.1. On a bar cycle the ideal is the two-bar
+    pattern itself (1 against 6/7); on a beat cycle it is the alternation of beats with and without kicks, which a
+    first-order table also holds (plan 4.18's "no gain on a beat cycle" is about two bars, not about the table: see the
+    plan's results).
+
+    The chip's kick stream carries A11's snares too (76 of its 167 events, on staging as with the per-frame level of
+    plan 11; the kick gate keeps them), and they sit on the beats without kicks: on a beat cycle every beat then has
+    an event and there is no alternation to learn. With the truth's kicks alone the reference gains 0.19 there
+    (loop-jitter seed 1, 41% beat cycles), with the snares added -0.013, the chip's own value exactly (#385). Until
+    2026-12-08 the reference read the truth's kicks alone, which passed only while the tracker held two-beat cycles
+    (gain 0.05-0.08, 92%); the gain itself is asserted without the snares (the next test)."""
     s = l2_summary("A11", tmp_path_factory)
     held = [held_multiple(d.cycle, s["beat_f"]) for d in s["dumps"] if d.active]
     shares = {m: held.count(m) / len(held) for m in sorted(set(held))}
     c1, ct, n = mean_gain(s["chip"], 30.0)
     i1, it, ni = mean_gain(s["ideal"], 30.0)
-    msg = f"held {shares}, chip 1x {c1:.3f} table {ct:.3f} ({n}), ideal 1x {i1:.3f} table {it:.3f} ({ni})"
-    assert n >= 10 and ni >= 10, msg
-    assert abs((ct - c1) - (it - i1)) <= 0.1, msg
-    if it - i1 > 0.1:
+    s1, st, ns = mean_gain(s["stream"], 30.0)
+    off_snare = [e for e in s["extra"] if min(abs(e - f) for f in s["snares_f"]) > 3]
+    msg = (f"held {shares}, chip 1x {c1:.3f} table {ct:.3f} ({n}), stream 1x {s1:.3f} table {st:.3f} ({ns}), "
+           f"truth kicks alone 1x {i1:.3f} table {it:.3f} ({ni}); {len(s['extra'])} extra events, "
+           f"{len(off_snare)} not on a snare")
+    assert n >= 10 and ns >= 10 and ni >= 10, msg
+    assert off_snare == [], msg                     # the stream's extra events are A11's snares, nothing else
+    assert abs((ct - c1) - (st - s1)) <= 0.1, msg
+    if st - s1 > 0.1:
         assert ct - c1 > 0, msg
+
+
+@pytest.mark.parametrize("table_as_1x", [False, True], ids=["chip", "must_fail_table_as_1x"])
+def test_a11_without_snares_the_table_gains_as_the_reference(table_as_1x, tmp_path_factory):
+    """A11 rendered without its snares (synth solo K,H; the same truth): the chip's kick events are the truth's kicks
+    at the stream's lag, so the chip's table gain over S3's 1x (from 30 s) equals the reference's on the same cycles
+    with the truth as events. Measured equal (0.000) on loop-jitter seeds 1-6 with staging's firmware and with plan
+    11's per-frame level, both holding two-beat cycles (93%), gain +0.065 (#385); 0.02 allows one cycle in 31 to
+    differ. Must fail: the chip's table replaced by its 1x (a table that never gains)."""
+    s = l2_summary("A11", tmp_path_factory, solo="K,H", table_as_1x=table_as_1x)
+    c1, ct, n = mean_gain(s["chip"], 30.0)
+    i1, it, ni = mean_gain(s["ideal"], 30.0)
+    msg = f"chip 1x {c1:.3f} table {ct:.3f} ({n}), ideal 1x {i1:.3f} table {it:.3f} ({ni}); {len(s['extra'])} extra"
+    ok = n >= 10 and ni >= 10 and it - i1 > 0.02 and abs((ct - c1) - (it - i1)) <= 0.02
+    if table_as_1x:
+        assert not ok, msg
+    else:
+        assert ok, msg
 
 
 def test_a1_chooses_1x_on_every_cycle(tmp_path_factory):
