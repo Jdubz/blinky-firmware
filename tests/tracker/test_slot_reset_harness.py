@@ -3,8 +3,8 @@ the rule is BpmJump::resetsSlots, its unit tests tests/unit/test_bpm_jump.cpp). 
 
 - every tempo decision that moves the held BPM past the factor (2 at the default smoothing), up or down, resets the
   slots in that update, and no other decision does;
-- a drop from 128 BPM four-on-the-floor to 50 BPM kicks makes such a decision going down, and it resets the slots
-  (the old check could not fire on a decrease: the mutant this fails).
+- A2d (128 BPM four-on-the-floor, then 60 BPM from 30 s) makes such a decision going down, and it resets the slots
+  (the old check could not fire on a decrease: the mutant this fails). A3's breakdown makes one too.
 
 The decisions are read from the rows' bpm column: bpm_ moves only at a decision, to s * held + (1 - s) * decision
 (s = tempoSmoothing, 0.85), so decision = (bpm - s * held) / (1 - s). The column has two decimals, so decisions within
@@ -24,17 +24,6 @@ pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 SMOOTHING = 0.85                       # AudioTracker::tempoSmoothing's default
 FACTOR = 1.0 + 0.15 / (1.0 - SMOOTHING)  # BpmJump::factor at it: 2
 MARGIN = 0.03
-KICKS_ONLY = {"K": [0, 4, 8, 12], "S": [], "H": []}
-
-
-def drop_scenario() -> np.ndarray:
-    """128 BPM four-on-the-floor with hats for 30 s, then kicks alone at 50 BPM (a decision 0.39 of the held BPM if the
-    tracker follows the kicks)."""
-    tr = S.Track(60, 0)
-    end = tr.bars(S.FOUR_FLOOR, 128, 0.0, 16)
-    tr.section(end)
-    tr.bars(KICKS_ONLY, 50, end, 6)
-    return tr.render()
 
 
 def run(pcm: np.ndarray, tmp) -> np.ndarray:
@@ -73,7 +62,8 @@ def check(rows: np.ndarray) -> dict:
 
 
 def test_a_tempo_drop_resets_the_slots(tmp_path):
-    rows = run(drop_scenario(), tmp_path)
+    pcm, _ = S.scenario("A2d")
+    rows = run(pcm, tmp_path)
     n = check(rows)
     assert n["down"] >= 1, n            # the scenario exercises the decrease (else it tests nothing)
     t = rows["t_ms"] / 1000.0
