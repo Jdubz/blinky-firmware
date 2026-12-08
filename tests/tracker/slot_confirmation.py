@@ -205,10 +205,10 @@ class WeightedRepetition(CX.Q8Repetition):
         self.alpha, self.beta = q8(self.alpha), q8(self.beta)
         return out
 
-    def remap(self, cycle_s, family_tol=0.04):
+    def remap(self, cycle_s, family_tol=0.04, lock_s=None):
         """Q8Repetition.remap, with c and n following alpha and beta."""
         old_nb, c, n = self.nb, self.c.copy(), self.n.copy()
-        how = REP.Repetition.remap(self, cycle_s, family_tol)
+        how = REP.Repetition.remap(self, cycle_s, family_tol, lock_s)
         if how == "remap":
             if self.nb > old_nb:
                 k = self.nb // old_nb

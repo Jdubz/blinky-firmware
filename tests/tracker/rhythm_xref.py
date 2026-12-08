@@ -553,13 +553,15 @@ def _score_one(rep, prev, kicks, out):
             rep.silence(bool(REP.cycle_hits(np.asarray(kicks, float) / FPS, start_f / FPS, period_s,
                                             REP.n_bins(period_s)).any()), period_s)
         return math.nan, None, rep, 0
+    lock_s = lock / FPS if lock > 0 else None   # S3 follows the lock (Repetition.remap, RhythmSignals::followLock)
     if rep is None:
         nb = REP.n_bins(period_s)
         if nb > MAX_BINS:
             return math.nan, None, None, 1
         rep = _fresh(nb, period_s, out)
+        rep.follow_lock(lock_s)
     elif abs(period_f / (rep.cycle_s * FPS) - 1.0) > 1e-3:
-        how = rep.remap(period_s)
+        how = rep.remap(period_s, lock_s=lock_s)
         if rep.nb > MAX_BINS:
             # RhythmSignals::s3Remap refuses a remap past the cap; the cycle then resets to its own bin count, or
             # deactivates S3 (counted) when that is past the cap too. A reset (cross-family) past the cap deactivates.
@@ -568,6 +570,7 @@ def _score_one(rep, prev, kicks, out):
                 out["_quiet"] = (rep.quiet_s, rep.frozen_s)
                 return math.nan, None, None, 1
             rep = _fresh(nb, period_s, out, rep)
+            rep.follow_lock(lock_s)
     # the firmware sees only its newest 96 kicks
     half = period_f / rep.nb / 2
     in_cycle = [k for k in kicks if start_f - half <= k < start_f + period_f - half]

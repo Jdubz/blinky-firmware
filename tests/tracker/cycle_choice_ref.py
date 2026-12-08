@@ -110,9 +110,9 @@ class Q8Repetition(REP.Repetition):
         self.alpha, self.beta = q8(self.alpha), q8(self.beta)
         return o
 
-    def remap(self, cycle_s, family_tol=0.04):
+    def remap(self, cycle_s, family_tol=0.04, lock_s=None):
         old_nb = self.nb
-        how = super().remap(cycle_s, family_tol)
+        how = super().remap(cycle_s, family_tol, lock_s)
         a, b = q8(self.alpha), q8(self.beta)
         if how == "remap" and self.nb < old_nb:
             while True:

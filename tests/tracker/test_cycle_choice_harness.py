@@ -25,6 +25,7 @@ import cycle_choice_xref as CX
 import repetition as REP
 import rhythm_xref as X
 import synth as S
+import test_cycle_choice as TC
 
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
@@ -245,14 +246,16 @@ def test_l2_a11_two_bar_candidate(tmp_path_factory):
     cycles; here S3's candidates re-form on two beats at about 3.9 s, so x4 spans 8 beats (two bars).
 
     With perfect kick evidence over the chip's own cycles (ideal_choice): on exact two-beat cycles the two-bar
-    candidate is chosen at cycle 13 after the candidates form (derived in test_cycle_choice.py,
-    test_a11_two_bar_kicks_on_two_beat_cycles_choose_the_two_bar_candidate_at_cycle_13). The chip's cycles are not
-    all exact: a phase correction or a period step moves a cycle's start off the previous start + two beats. Such a
-    cycle can end a running lead (the lead needs 5 cycles of 0.968 s, so a restart costs at most the 4 cycles
-    already run) and its scores cost the leader at most one cycle's worth of gap. So the choice comes within
-    13 + 5 k cycles of formation, k the irregular cycles before it (a start more than one bin, 0.03 s, off the
-    previous start + S3's cycle, or S3's cycle off two beats by more than 2%), and is then held on most cycles
-    while S3's cycle stays at two or four beats.
+    candidate is chosen at the cycle derived for the two bars' phase where the candidates form (test_cycle_choice.py,
+    test_a11_two_bar_kicks_on_two_beat_cycles_choose_the_two_bar_candidate: 13, 14, 11 or 15 cycles after formation).
+    The chip forms them at phase 3 (15); until 2026-12-07 the bound was phase 0's 13, which the chip met only through
+    the irregular cycles' allowance, and failed at exactly 15 once the exact ACF peak lag (plan 11) made its cycles
+    regular. The chip's cycles are not all exact: a phase correction or a period step moves a cycle's start off the
+    previous start + two beats. Such a cycle can end a running lead (the lead needs 5 cycles of 0.968 s, so a restart
+    costs at most the 4 cycles already run) and its scores cost the leader at most one cycle's worth of gap. So the
+    choice comes within c + 5 k cycles of formation, c the derived cycle and k the irregular cycles before it (a start
+    more than one bin, 0.03 s, off the previous start + S3's cycle, or S3's cycle off two beats by more than 2%), and
+    is then held on most cycles while S3's cycle stays at two or four beats.
 
     On the chip's own kick events (a measurement, not a known answer): the choice must never lose more than 0.02
     truth F to the 1x where it differs from it (reported only)."""
@@ -277,9 +280,13 @@ def test_l2_a11_two_bar_candidate(tmp_path_factory):
         dt = ideal[i]["t"] - ideal[i - 1]["t"]
         if abs(dt - ideal[i - 1]["s3_beats"] * beat) > 0.03 or abs(ideal[i]["s3_beats"] / 2.0 - 1.0) > 0.02:
             irregular += 1
-    print(f"  A11 ideal: formed at {ideal[f0]['t']:.2f} s, two-bar choice {pick - f0} cycles later at "
-          f"{ideal[pick]['t']:.2f} s, {irregular} irregular cycles")
-    assert pick - f0 <= 13 + 5 * irregular, (pick - f0, irregular)
+    # The two bars' phase at formation: the row at f0 scores the cycle that began at the previous row's start
+    # (ideal_choice reports each cycle when the next one is reported), counted in two-beat cycles from the track's start.
+    phase = int(round(ideal[f0 - 1]["t"] / (2 * beat))) % 4
+    derived = TC.a11_choice(phase).index(TC.X4)
+    print(f"  A11 ideal: formed at {ideal[f0]['t']:.2f} s (phase {phase}: derived choice at cycle {derived}), two-bar "
+          f"choice {pick - f0} cycles later at {ideal[pick]['t']:.2f} s, {irregular} irregular cycles")
+    assert pick - f0 <= derived + 5 * irregular, (pick - f0, derived, irregular)
     steady = []
     for r in ideal[pick:]:
         if not any(abs(r["s3_beats"] / m - 1.0) <= 0.02 for m in (2.0, 4.0)):

@@ -325,6 +325,33 @@ def test_s3_online_follows_the_lock_like_the_batch():
     assert np.allclose([x["rep"] for x in batch], [x["rep"] for x in sig["s3"]], equal_nan=True)
     assert any(x["remap"] == "off-lock" for x in sig["s3"])
 
+def lock_steps_case():
+    """S3 across in-family steps of the tracker's cycle with S1's lock at 30 frames (plan 4.7: a lock change remaps
+    within the family and resets across it; here the lock doesn't change). Kicks every 30 frames; 100 cycles of 30,
+    then 8 of 61.5 (x2, 2.5% long: A3's breakdown held 60 for 2 x 29.3) and 8 of 29.25 (x1, 2.5% short). 61.5 against
+    2 x 29.25 is 5% off: comparing a new cycle with S3's own last one (the rule until 2026-12-07) resets at the 29.25s."""
+    fps = RR.FPS
+    pers = [30.0] * 100 + [61.5] * 8 + [29.25] * 8
+    starts = np.concatenate([[0.0], np.cumsum(pers)[:-1]])
+    kicks = np.arange(0.0, starts[-1] + 60.0, 30.0) / fps
+    sm = P.SectionMemory(kicks, P.S3_T_HALF)
+    return [sm.step((st / fps, p / fps, None, None, p), 30.0) for st, p in zip(starts, pers)]
+
+
+def test_s3_remaps_against_the_lock():
+    out = lock_steps_case()
+    assert [x["remap"] for x in out[100:]] == ["remap"] + ["same"] * 7 + ["remap"] + ["same"] * 7, \
+        [x["remap"] for x in out[100:]]
+    assert out[107]["n"] > 20 and out[-1]["n"] > 20, (out[107]["n"], out[-1]["n"])
+
+
+def test_mutant_remap_against_its_own_cycle_fails(monkeypatch):
+    """The rule until 2026-12-07: the remap ignores the lock (no lock multiple), so 29.25 is compared with 61.5."""
+    monkeypatch.setattr(P.REP, "lock_multiple", lambda *a, **k: 0.0)
+    with pytest.raises(AssertionError):
+        test_s3_remaps_against_the_lock()
+
+
 class _Sup:
     def __init__(self, L, locked):
         self.L, self.locked = L, locked

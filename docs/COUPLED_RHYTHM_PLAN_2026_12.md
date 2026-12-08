@@ -426,6 +426,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 - Counts build up with T_half ≥ 32 s. With a count ceiling: when a bin's count exceeds 200, both counts halve, so p is unchanged and the uint16 Q8 storage never overflows.
 - **Resets** (IDyOM empties its short-term model per piece; a stream has no pieces, so events stand in):
   - a supervisor lock change: remap within the family (beat → bar tiles, bar → beat averages); reset across families;
+    - **against the lock, since 2026-12-07:** with the same lock as the one S3's cycle was set against (within the family tolerance), the remap factor is the change of the cycle's multiple of the lock (¼ … 4), so a new in-family cycle never resets S3. Without a lock, or after a lock change, the new cycle is compared with S3's own, as before. Until then it always was, and the tolerance doesn't chain: on A3 under the exact ACF peak lag (§11) the breakdown's last decision (source 1's lag 20 × 3 = 60, 2.05 beats, on a nearly empty buffer) was held through the gap and remapped S3 from 116 to 60; the return's 28.6 (0.98 beats) was 4.7% off 60 / 2 and reset the counts (repN 57 → 1) with the lock at 29.3 throughout (`RhythmSignals::followLock`, `Repetition.remap(lock_s=)`).
   - a silence longer than 30 s (likely a new track): reset;
   - a novelty event (S4): partial reset ×0.25.
 - **Silences of 2–30 s freeze the counts.**

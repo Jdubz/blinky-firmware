@@ -74,6 +74,18 @@ SLOT_W_MISS = 4
 SLOT_H = 29            # the alarm: above a one-bar fill on a beat cycle (4 x 7 = 28)
 
 
+def lock_multiple(cycle_s: float, lock_s: float, family_tol: float = 0.04) -> float:
+    """cycle_s's multiple of the lock (1/4, 1/2, 1, 2 or 4; rhythm_ref.same_family's test), 0.0 with no lock or off its
+    family (RhythmSignals::lockMultiple)."""
+    if not (lock_s and lock_s > 0 and cycle_s > 0):
+        return 0.0
+    hi, lo = max(cycle_s, lock_s), min(cycle_s, lock_s)
+    for m in (1.0, 2.0, 4.0):
+        if abs(hi - m * lo) <= family_tol * m * lo:
+            return m if cycle_s >= lock_s else 1.0 / m
+    return 0.0
+
+
 def n_bins(cycle_s: float) -> int:
     """Bins of about BIN_S over the cycle, a multiple of 4, so a remap within a period family (x2, x4 either
     way) is an exact multiple or divisor of the old count."""
@@ -272,6 +284,8 @@ class Repetition:
     below: int = 0              # consecutive scored cycles below ema - margin
     cycles_scored: int = 0
     last_alarm_bins: tuple = ()  # the slots of the last new-slot alarm (a diagnosis reads them)
+    lock_s: float = 0.0         # the lock the cycle was set against (0: none; follow_lock)
+    lock_k: float = 0.0         # the cycle's multiple of it (0: none)
 
     @property
     def slot_h(self) -> int:
@@ -385,20 +399,39 @@ class Repetition:
     def p(self) -> np.ndarray:
         return (self.alpha + PRIOR) / (self.alpha + self.beta + 2 * PRIOR)
 
-    def remap(self, cycle_s: float, family_tol: float = 0.04) -> str:
+    def follow_lock(self, lock_s: float | None, family_tol: float = 0.04) -> None:
+        """Record the lock this cycle was set against and the cycle's multiple of it (RhythmSignals::followLock): the
+        callers that follow S1's lock call it wherever the cycle is set (formation, a remap or a reset)."""
+        self.lock_s = lock_s if lock_s and lock_s > 0 else 0.0
+        self.lock_k = lock_multiple(self.cycle_s, self.lock_s, family_tol)
+
+    def remap(self, cycle_s: float, family_tol: float = 0.04, lock_s: float | None = None) -> str:
         """The locked cycle changed to cycle_s. Within a family (x2 or x4 longer or shorter) the counts follow
         the pattern exactly, keeping the evidence per second: a longer cycle has m times the bins and tiles the
         old counts divided by m; a shorter one has 1/m the bins, each the sum of the old cycle's m matching bins. Across families the counts reset (and the bin
-        count is set afresh). Returns "same", "remap" or "reset"."""
-        how = self._remap(cycle_s, family_tol)
+        count is set afresh). Returns "same", "remap" or "reset".
+
+        lock_s: S1's lock at the cycle's start (None: no lock). S3 follows the lock (plan 4.7): with the same lock as
+        the one the old cycle was set against (follow_lock; within family_tol) m is the change of the cycle's multiple
+        of the lock, so the counts reset only when the lock changes family. Otherwise (no lock, a lock change) m
+        compares the new cycle with the old one, as it always did until 2026-12-07: in-family steps of up to 4% each
+        then chained past the tolerance with the lock unchanged (A3, plan 11). The lock is recorded (follow_lock)."""
+        how = self._remap(cycle_s, family_tol, lock_s)
         if how != "same":
             self.g = np.zeros(self.nb, int)     # the new-slot CUSUM restarts on the new bins
+        self.follow_lock(lock_s, family_tol)
         return how
 
-    def _remap(self, cycle_s: float, family_tol: float) -> str:
+    def _remap(self, cycle_s: float, family_tol: float, lock_s: float | None = None) -> str:
         old_nb, old_s = self.nb, self.cycle_s
-        # within family_tol of k x the old cycle, cross-multiplied and inclusive, as rhythm_ref.within (plan 4.5)
-        m = next((k for k in (1.0, 2.0, 4.0, 0.5, 0.25) if abs(cycle_s - k * old_s) <= family_tol * k * old_s), None)
+        k_new = lock_multiple(cycle_s, lock_s or 0.0, family_tol)
+        if k_new and self.lock_k and abs(max(lock_s, self.lock_s) - min(lock_s, self.lock_s)) <= \
+                family_tol * min(lock_s, self.lock_s):
+            m = k_new / self.lock_k             # a power of two, exact
+            m = m if m in (1.0, 2.0, 4.0, 0.5, 0.25) else None
+        else:
+            # within family_tol of k x the old cycle, cross-multiplied and inclusive, as rhythm_ref.within (plan 4.5)
+            m = next((k for k in (1.0, 2.0, 4.0, 0.5, 0.25) if abs(cycle_s - k * old_s) <= family_tol * k * old_s), None)
         self.cycle_s = cycle_s
         if m == 1.0:
             return "same"
