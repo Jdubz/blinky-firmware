@@ -739,19 +739,29 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                 int peakLag = lag - ACF_STEP;
                 float peakStrength = prevAcf;
 
-                // Parabolic interpolation: refine peak position and strength
-                // from 3 equidistant ACF samples (step=2 → recovers odd lags)
+                // Parabolic interpolation on the 3 step-2 samples: the peak's strength.
                 float denom = prevPrevAcf - 2.0f * prevAcf + acfVal;
                 if (fabsf(denom) > 1e-10f) {
                     float delta = 0.5f * (prevPrevAcf - acfVal) / denom;
                     if (delta > -1.0f && delta < 1.0f) {
-                        int refined = peakLag + static_cast<int>(roundf(delta * ACF_STEP));
-                        if (refined >= ACF_MIN_LAG && refined <= ACF_MAX_LAG) {
-                            peakLag = refined;
-                        }
                         peakStrength = prevAcf - 0.25f * (prevPrevAcf - acfVal) * delta;
                     }
                 }
+                // The peak's lag: the largest exact ACF of the grid lag and its two odd neighbours (the true integer
+                // peak is one of them). Until 2026-12-07 the lag was the parabola's vertex rounded, which locks
+                // toward the grid lag on a narrow peak (a parabola through a sharp peak puts its vertex too close to
+                // the middle sample): a 29.3-frame beat came out at 30 instead of 29 on a sharp source, and the
+                // candidate's integer fold then drifted 0.7 frame per beat and lost its contrast in pass 2, so the
+                // 1.5-beat lag (44, nearly whole) outscored the beat on a breakbeat (coupled-rhythm plan 11, A4).
+                // Ties keep the grid lag.
+                int bestLag = peakLag;
+                float bestAt = prevAcf;
+                for (int L = peakLag - 1; L <= peakLag + 1; L += 2) {
+                    if (L < ACF_MIN_LAG || L > ACF_MAX_LAG) continue;
+                    const float v = acfCentered(src, L) / zeroLag;
+                    if (v > bestAt) { bestAt = v; bestLag = L; }
+                }
+                peakLag = bestLag;
 
                 // Insert into top-N with 10% minimum period separation
                 bool tooClose = false;
