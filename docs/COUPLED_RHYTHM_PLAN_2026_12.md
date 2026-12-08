@@ -3542,7 +3542,7 @@ tracker-study run **47908731087** (`phase_filter`) on staging `65405c2` (#362 at
   - techno-minimal-01: 0.522 → 0.054 before, now 0.632 → 0.531 (−0.101, the one track down beyond its own noise with dubstep −0.024);
   - techno-minimal-emotion: 0.645 → 0.210 before, now 0.683 → 0.666;
   - trance-goa-mantra: 0.799 → 0.554 before, now 0.799 → 0.760.
-- **What is left on techno-minimal-01 is probably the anchored pointer's second limit** (a hypothesis, not yet tested): each hit is binned relative to its own jittered start, and S3's window loses or doubles a kick whose start jittered past half a bin (§4.24). The bar clock (the next §4.24 revision) places each kick at its own bin; the phase filter is re-measured with it.
+- **What is left on techno-minimal-01 is probably the anchored pointer's second limit** (a hypothesis, not yet tested): each hit is binned relative to its own jittered start, and S3's window loses or doubles a kick whose start jittered past half a bin (§4.24). Draft #375's bar clock, which placed each kick at its own bin, was closed unbuilt (2026-12-08: the fixed bar is within noise of the fold, §9 "The memories against the fold"), so the phase filter is not re-measured with it.
 - **T3 unchanged:** +0.005 [−0.006, +0.020] at h = 1, −0.000 without its top track (trance-infected +0.080), 7 up / 7 down. Up, within the noise. techno-machine −0.025 is down beyond its own noise.
 - **Human snares** (the snare memory's ceiling): 0.471 → 0.439 at h = 1. trance-goa-mantra 0.897 → 0.694 and techno-dub 0.293 → 0.126 lose most.
 - **What it decides (proposed):** the filter is up within the noise on T3 and flat within the noise on T3s. No 4f proposal, no port.
@@ -4354,6 +4354,17 @@ Readings are unchanged except the 1× at h = 1 on the return split, which goes f
 
 - Overall and steady: every row is within noise.
 - Return: every row is a loss except the 1× at h = 1, down within noise (interval to +0.001).
+
+**The input, not the structure** (study `memory_loss`, #395; tracker-study 48015093113, branch `meas/memory-loss-diagnosis` on staging `d12a4e0`; T3 at h = 1). The same memories run at the chip's own cycles and lock, fed each input in turn, against the chip's fold:
+
+| input | chosen − fold | table − fold |
+|---|---|---|
+| the human kicks | +0.076 [+0.009, +0.146] (gain) | +0.086 [+0.019, +0.155] (gain) |
+| the chip's correct kick events only | +0.060 [−0.005, +0.129] | +0.060 [+0.001, +0.123] |
+| the chip's events through the kick gate (the chip) | +0.002 [−0.051, +0.059] | −0.053 [−0.101, −0.003] |
+
+- With the human kicks, the memories only match the fold's own rule run on the same human kicks: chosen +0.009 [−0.033, +0.051], table +0.018 [−0.018, +0.055], within noise. That fold is itself +0.067 [+0.003, +0.139] over the chip's.
+- So the gain over the chip's fold is the input, not the structure. Given the same input, the memories add nothing measurable over a fold.
 
 **The designation:**
 - No structure beats the fold on the chip's kick events, and none is a structural loss: the steady state is a tie.
