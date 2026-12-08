@@ -268,7 +268,7 @@ Still as described: the period decision is applied blindly (G1), `plpConfidence_
    - Compressor: shapes bass flux (tempo and accent) and mel (bass energy).
    - SuperFlux and the NN raw inputs bypass the compressor.
 4. **Confidence:** none.
-   - `mic_.update` runs once per `update()` (`AT.cpp:134`), so every frame in a multi-frame update writes the *same* level into source 2 (`AT.cpp:340`).
+   - ~~`mic_.update` runs once per `update()` (`AT.cpp:134`), so every frame in a multi-frame update writes the *same* level into source 2 (`AT.cpp:340`).~~ Fixed 2026-12-07 (plan 11): each frame's own level.
 5. **Feedback:** the level-adaptive loops act only on their own signals.
 6. **Memory:** 2/5/20 s (mic), 2 s (compressor), 0.53 s (whitening). Never reset.
 
@@ -441,5 +441,5 @@ It names slot-cache section changes as the natural reset for adaptation (`:109`)
 8. **Smaller items:**
    - `onsetDensity` → Water: no confidence.
    - `bpm_` (a cycle rate) → slot reset and telemetry.
-   - Source-2 mic level is duplicated across the frames of one update (`AT.cpp:134, 340`).
+   - ~~Source-2 mic level is duplicated across the frames of one update (`AT.cpp:134, 340`).~~ Fixed 2026-12-07 (plan 11).
    - Dead or unused: `plpVarianceSens` (never read); `activationThreshold` (telemetry only).
