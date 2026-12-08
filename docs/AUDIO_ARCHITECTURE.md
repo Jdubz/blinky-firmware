@@ -95,7 +95,7 @@ SharedSpectralAnalysis (FFT-256, 62.5 Hz frames -> soft-knee compressor -> 50 me
       |    3 sources, 792 frames each (~12.7 s at 62.5 Hz):
       |      1. bass flux ^ odfcontrast (the "OSS" buffer)
       |      2. bass mel energy (mel bands 0-5)
-      |      3. mic level (#155: never the NN)
+      |      3. mic level, each frame's own samples through the mic's normalizer (#155: never the NN)
       |    ACF from exact incremental lag tables (SlidingAcf.h, updated every frame)
       |    ACF lags 20-80 (step 2) -> top 5 peaks -> x1/x2/x3/x4 + syncopation-derived candidates
       |    Score = ACF x sqrt(fold variance) / sqrt(multiplier) x tempo prior

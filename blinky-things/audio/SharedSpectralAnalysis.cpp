@@ -335,6 +335,7 @@ void SharedSpectralAnalysis::reset() {
     }
     smoothedGainDb_ = 0.0f;
     frameRmsDb_ = -200.0f;
+    frameMeanAbs_ = 0.0f;
     spectralFlux_ = 0.0f;
     bassFlux_ = 0.0f;
     rawSpectralFlux_ = 0.0f;
@@ -369,8 +370,11 @@ void SharedSpectralAnalysis::process() {
     }
 
     // Copy samples to vReal_, starting from oldest sample in ring buffer
+    uint32_t sumAbs = 0;  // at most FFT_SIZE * 32768: fits
     for (int i = 0; i < SpectralConstants::FFT_SIZE; i++) {
         int idx = (writeIndex_ + i) % SpectralConstants::FFT_SIZE;
+        const int32_t s = sampleBuffer_[idx];
+        sumAbs += static_cast<uint32_t>(s < 0 ? -s : s);
         // Normalize int16 to float (-1.0 to 1.0)
         vReal_[i] = sampleBuffer_[idx] / 32768.0f;
         vImag_[i] = 0.0f;
@@ -378,6 +382,8 @@ void SharedSpectralAnalysis::process() {
         onsetRing_[onsetWrite_] = sampleBuffer_[idx];
         onsetWrite_ = (onsetWrite_ + 1) % SpectralConstants::ONSET_RING_SIZE;
     }
+    // AdaptiveMic's arithmetic (consumeISR, update): float mean, then / 32768.
+    frameMeanAbs_ = (static_cast<float>(sumAbs) / static_cast<float>(SpectralConstants::FFT_SIZE)) / 32768.0f;
 
     // SuperFlux on the onset STFT (#178): ONSET_FRAMES_PER_FRAME frames, one
     // hop apart, the last ending at this frame's newest sample.
