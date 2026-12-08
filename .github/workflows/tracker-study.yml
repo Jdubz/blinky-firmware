@@ -98,6 +98,8 @@ jobs:
         # one command per line: under bash -e a failure inside `a && b` that isn't the last command doesn't stop
         g++ -std=c++17 -Wall -Wextra -Werror -O1 -g $UB -Iblinky-things tests/unit/test_sliding_acf.cpp -o build/test_sliding_acf
         build/test_sliding_acf
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g $UB -Iblinky-things tests/unit/test_bpm_jump.cpp -o build/test_bpm_jump
+        build/test_bpm_jump
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g $UB -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
           build/test_rhythm_signals

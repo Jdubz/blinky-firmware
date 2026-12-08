@@ -334,6 +334,8 @@ public:
 
     // Pattern slot cache (v82)
     int getActiveSlotId() const { return activeSlot_; }
+    // Slot-cache resets on a tempo jump since begin() (BpmJump::resetsSlots; the host harness's slot_resets column).
+    uint32_t getSlotResetCount() const { return slotResets_; }
     const RhythmSignals& getRhythmSignals() const { return rhythmSignals_; }
     const struct PatternSlot& getSlot(int i) const { return slots_[i]; }
     static constexpr int getSlotCount() { return SLOT_COUNT; }
@@ -731,6 +733,7 @@ private:
     int activeSlot_ = -1;
     uint16_t lastSlotCheckBeat_ = 0;
     float prevBpm_ = 120.0f;          // For BPM shift detection
+    uint32_t slotResets_ = 0;         // slot-cache resets on a tempo jump (getSlotResetCount)
 
     // === Scratch buffers (loop-task only) ===
     // The Arduino loop task has a 4 KB stack (core LOOP_STACK_SZ = 256*4
