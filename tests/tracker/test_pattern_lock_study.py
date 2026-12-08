@@ -123,6 +123,7 @@ def synthetic(name: str, tmp_path):
     import s3_xref as SX
     import snare_memory_study as SM
     import snare_stage_a_study as SA
+    import snare_xref as SNX
     import synth as S
     pcm, truth = S.scenario(name)
     p = tmp_path / "in.pcm"
@@ -133,7 +134,7 @@ def synthetic(name: str, tmp_path):
     fr = run.frames
     streams = {"kicks": X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)].astype(float),
                "onsets": np.asarray(fr["sframe"], float)[SA.candidate_frames(fr["upulse"])],
-               "snareD": SM.chip_events(SX.read_dump(sn)), "oracle": an.t * PS.FPS}
+               "snareD": SM.chip_events(SNX.read_dump(sn)), "oracle": an.t * PS.FPS}
     return run, truth, an, streams, SX.read_dump(s3d)
 
 

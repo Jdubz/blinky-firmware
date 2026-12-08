@@ -54,6 +54,7 @@ import rhythm_xref as X  # noqa: E402
 import s3_xref as SX  # noqa: E402
 import snare_memory_study as SM  # noqa: E402
 import snare_stage_a_study as SA  # noqa: E402
+import snare_xref as SNX  # noqa: E402
 import verdict as V  # noqa: E402
 
 FPS = CC.FPS
@@ -312,7 +313,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, parity
     fr = run.frames
     streams = {"kicks": np.asarray(kick_ev, float),
                "onsets": np.asarray(fr["sframe"], float)[SA.candidate_frames(fr["upulse"])],
-               "snareD": SM.chip_events(SX.read_dump(sn)),
+               "snareD": SM.chip_events(SNX.read_dump(sn)),
                "oracle": (anchors.t + klag) * FPS}
     masks = chip_masks(run, SX.read_dump(s3d), streams)
     end = end_a - max(lags.values())
