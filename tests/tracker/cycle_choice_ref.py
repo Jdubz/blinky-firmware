@@ -112,8 +112,8 @@ class Q8Repetition(REP.Repetition):
     once after an update equals the chip's flooring at each division within it. RhythmSignals' remap to a shorter
     cycle also halves a summed bin while it is over the ceiling (Repetition doesn't); that is added here."""
 
-    def step(self, hits, conf=None):
-        o = super().step(hits, conf)
+    def step(self, hits, conf=None, nh=None):
+        o = super().step(hits, conf, nh)
         self.alpha, self.beta = q8(self.alpha), q8(self.beta)
         return o
 
@@ -265,22 +265,27 @@ class CycleChoiceRef:
         return out
 
     def cycle(self, hits: np.ndarray, s3a: np.ndarray, s3b: np.ndarray, period_f: float, novel: bool,
-              to_next: int | None = None, keep: np.ndarray | None = None) -> dict:
+              to_next: int | None = None, keep: np.ndarray | None = None, nh: int | None = None) -> dict:
         """A cycle S3 learns: S3's counts (whole cycles) before this cycle's novelty and learning; to_next: the bins
         from its start to the next cycle's (default: its own bins, contiguous cycles); keep: the kick gate's verdict
-        per raw hit (None: every hit kept). Returns what was scored (per predictor: matches, d), on the kept hits."""
+        per raw hit (None: every hit kept); nh: the bins heard before the next start (repetition.heard_bins; None:
+        all). Only the heard bins score and learn: a prediction after them is neither right nor wrong (2026-12-08).
+        Returns what was scored (per predictor: matches, d), on the kept hits."""
         hits = np.asarray(hits, bool)
         kept = hits if keep is None else hits & np.asarray(keep, bool)
         if not SCORE_KEPT:
             kept = hits                       # the mutant: the dropped hits scored too (before 2026-12-07)
         nb = len(hits)
+        nh = nb if nh is None or not REP.HEARD_ONLY else int(nh)
         if not self.formed:
             return {}
         self.dormancy(nb)
         T = period_f / FPS
         lam = math.exp(-T / TAU_S)
         scored = {}
+        kept = kept[:nh]
         for k, pred in self.predictions(np.asarray(s3a, float), np.asarray(s3b, float), nb).items():
+            pred = pred[:nh]
             m = max_matching(kept, pred)
             d = int(kept.sum() + pred.sum())
             self.M[k] = lam * self.M[k] + m
@@ -291,7 +296,7 @@ class CycleChoiceRef:
             self.novelty()
         for c in self.cands:
             if c is not None and c.awake(nb):
-                c.learn(hits, keep)
+                c.learn(hits[:nh], None if keep is None else np.asarray(keep, bool)[:nh])
         self.advance(nb if to_next is None else to_next)
         return scored
 
@@ -402,10 +407,15 @@ class Driver:
             if how == "reset":
                 self._form()
                 ev["formed"] = True
-        hits = REP.cycle_hits(self.kicks, start, period, rep.nb)
+        # a cycle cut short by the next start (a forward phase correction) ends there: its heard bins learn (4.7)
+        span = None if next_start is None else nxt - start   # None: contiguous, a whole cycle
+        nh = rep.nb if span is None else REP.heard_bins(span, period, rep.nb)
+        hits = REP.cycle_hits(self.kicks, start, period, rep.nb, span, nh)
         a, b = rep.alpha.copy(), rep.beta.copy()
-        conf = None if self.confirmed is None else REP.cycle_conf(self.kicks, self.confirmed, start, period, rep.nb)
-        o = rep.step(hits, conf)
+        conf = (None if self.confirmed is None
+                else REP.cycle_conf(self.kicks, self.confirmed, start, period, rep.nb, span, nh))
+        o = rep.step(hits, conf, nh)
+        ev["nh"] = nh
         ev.update(novelty=o["novelty"], reset=o["reset"], frozen=o["frozen"], new_slot=o["new_slot"])
         if o["reset"]:
             self._form()
@@ -416,7 +426,7 @@ class Driver:
         if o["new_slot"]:
             a, b = np.zeros_like(a), np.zeros_like(b)   # a new section from this cycle: nothing predicted it
         ev["scored"] = self.cc.cycle(hits, a, b, period * FPS, o["novelty"], self._bins(start, nxt, period),
-                                     o["keep"] if self.confirmed is not None else None)
+                                     o["keep"] if self.confirmed is not None else None, nh)
         ev["hits"] = hits
         return self._state(ev)
 

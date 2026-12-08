@@ -189,13 +189,21 @@ def test_l3_the_replay_reproduces_the_chip_and_the_whole_list_does_not(tmp_path)
     """L3 (plan 9, "The kick-stream replay made causal", 2026-12-08): on A12h and A12p (bass notes under the kicks
     pull the tracker's phase, so corrections cut cycles short) stream "all", replayed through the gate with the events
     as the chip has them at each cycle call, gives the chip's own 1x window by window. The feed before 2026-12-08, every
-    event of the run at every call, hands a cut-short cycle the events after its report: the mutant, which fails."""
+    event of the run at every call, handed a cut-short cycle the events after its report. Since a cut cycle learns only
+    the bins before the next start (plan 4.7, 2026-12-08), which is at or before its report, those events fall outside
+    every window and the whole-list feed reproduces the chip too. The must-fail mutant is the defect itself: the
+    whole-list feed with a cut cycle learning its whole window (repetition.HEARD_ONLY False)."""
+    import repetition as REP
+    import rhythm_xref as X
     rows = {n: KS.synthetic_row(n, EXE, 60.0, tmp_path / n) for n in ("A12h", "A12p")}
     for n, r in rows.items():
         print(f"\n{n}: parity {r['parity']}; cycles holding an event after their report {r['lookahead_cycles']}")
         assert r["reproduces_chip"] and r["parity"]["causal"] and r["parity"]["wraps"]["equal"], (n, r["parity"])
+        assert r["parity"]["lookahead"], (n, r["parity"])
     assert any(r["lookahead_cycles"] for r in rows.values())
-    assert not all(r["parity"]["lookahead"] for r in rows.values()), {n: r["parity"] for n, r in rows.items()}
+    with X._patch(REP, "HEARD_ONLY", False):
+        mutant = {n: KS.synthetic_row(n, EXE, 60.0, tmp_path / f"{n}_whole") for n in ("A12h", "A12p")}
+    assert not all(r["parity"]["lookahead"] for r in mutant.values()), {n: r["parity"] for n, r in mutant.items()}
 
 
 # --- the label-free choice (KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md section 3) ---------------------------------------

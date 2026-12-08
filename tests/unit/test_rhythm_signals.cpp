@@ -69,6 +69,7 @@ struct RhythmSignalsTest {
     static void pushKick(RhythmSignals& r, uint32_t f) { r.kicks_.push(f); }
     static int kicksKept(const RhythmSignals& r) { return r.kicks_.count; }
     static const PatternSequence& ps(const RhythmSignals& r) { return r.ps_; }
+    static const CycleChoice& cc(const RhythmSignals& r) { return r.cc_; }
     static uint16_t psAlpha(const RhythmSignals& r, int j, int i) { return r.ps_.alpha_[j][i]; }
     static uint16_t psN(const RhythmSignals& r, int j) { return r.ps_.n_[j]; }
     static uint16_t psTable(const RhythmSignals& r, int i, int j) { return r.ps_.table_[i][j]; }
@@ -113,6 +114,102 @@ static void testCycleChoiceNeverHitNotPredicted() {
     CHECK(!RhythmSignalsTest::ccPeak(a0, b0, 4, 0), "a bin never hit is predicted");
     const uint16_t a1[4] = {64, 0, 0, 0}, b1[4] = {0, 256, 256, 256};
     CHECK(RhythmSignalsTest::ccPeak(a1, b1, 4, 0), "a quartered hit is not predicted");
+}
+
+// A cycle cut short by the next start (2026-12-08, a code review; plan 4.7): 30-frame cycles (16 bins of 1.875 frames)
+// with a kick on each start, no decisions (every cycle on the lock). The cycle from 1500 (kicks at 1500 and 1510) ends
+// at 1520, when the next one is reported (a forward phase correction): 20 frames heard, bins b with b x 1.875 < 20, so
+// bins 0-10. Only those are learned and scored (bins 11-15 neither hit nor miss), the kick at 1520 is the next cycle's
+// alone, the cycle choice learns the same 11 bins of its segment, and the table, which learns whole cycles, skips it
+// and breaks its chain. Until the fix the window ran to 1520 + 10 - 1/2 bin: bins 12-15 were learned as misses never
+// heard and the kick at 1520 was a hit in bin 11 here and in bin 0 of the next cycle (repPred -0.06).
+static void testCutShortCycleLearnsHeardBins() {
+    RhythmSignals r;
+    for (uint32_t f = 0; f <= 1500; f++) {
+        frame(r, f, f % 30 == 0);
+        if (f % 30 == 0) r.onCycle(f, 0.0f, 30.0f);
+    }
+    for (uint32_t f = 1501; f <= 1520; f++) frame(r, f, f == 1510 || f == 1520);
+    const int nb = RhythmSignalsTest::nb(r);
+    CHECK(nb == 16, "30 frames are 16 bins (%d)", nb);
+    uint16_t a[88], b[88];
+    float p[88];
+    for (int i = 0; i < nb; i++) {
+        a[i] = RhythmSignalsTest::alpha(r, i);
+        b[i] = RhythmSignalsTest::beta(r, i);
+        p[i] = RhythmSignalsTest::p(r, i);
+    }
+    const CycleChoice& cc = RhythmSignalsTest::cc(r);
+    const int ptr = cc.pointer(0), n4 = cc.bins(0);
+    uint16_t ca[64], cb[64];
+    for (int i = 0; i < n4; i++) { ca[i] = cc.alphaAt(0, i); cb[i] = cc.betaAt(0, i); }
+    uint16_t psn[PatternSequence::K];
+    for (int j = 0; j < PatternSequence::K; j++) psn[j] = RhythmSignalsTest::psN(r, j);
+    // repPred over the heard bins 0-10 with hits at 0 and 5 (1510 / 1.875 = 5.33): each hit scores the best p within
+    // +-1 bin, each heard bin not within a bin of a hit (2, 3, 7-10) its miss
+    uint32_t sA = 0, sAll = 0;
+    for (int i = 0; i < nb; i++) { sA += a[i]; sAll += a[i] + b[i]; }
+    const float rr = (sA / 256.0f + 0.5f) / (sAll / 256.0f + 1.0f);
+    float ic = -log2f(fmaxf(fmaxf(p[15], p[0]), p[1])) - log2f(fmaxf(fmaxf(p[4], p[5]), p[6]));
+    float ic0 = -2.0f * log2f(rr);
+    const int gaps[6] = {2, 3, 7, 8, 9, 10};
+    for (int g : gaps) { ic -= log2f(1.0f - p[g]); ic0 -= log2f(1.0f - rr); }
+    r.onCycle(1520, 0.0f, 30.0f);
+    CHECK(r.hasRepPred(), "a cycle cut short is scored on the bins heard");
+    CHECK(fabsf(r.repPred() - (1.0f - ic / ic0)) < 1e-4f, "repPred over the heard bins: %f, expected %f", r.repPred(),
+          1.0f - ic / ic0);
+    bool heard = true, unheard = true;
+    for (int i = 0; i < nb; i++) {
+        const int da = RhythmSignalsTest::alpha(r, i) - a[i], db = RhythmSignalsTest::beta(r, i) - b[i];
+        if (i <= 10) heard = heard && da + db == 256 && (da == 256) == (i == 0 || i == 5);
+        else unheard = unheard && da == 0 && db == 0;
+    }
+    CHECK(heard, "bins 0-10 learned once each, hits at 0 and 5");
+    CHECK(unheard, "bins 11-15, after the next start, neither hit nor miss");
+    bool ccHeard = true, ccUnheard = true;
+    for (int i = 0; i < nb; i++) {
+        const int j = (ptr + i) % n4;
+        const int d = cc.alphaAt(0, j) + cc.betaAt(0, j) - ca[j] - cb[j];
+        if (i <= 10) ccHeard = ccHeard && d == 256;
+        else ccUnheard = ccUnheard && d == 0;
+    }
+    CHECK(ccHeard && ccUnheard, "the cycle choice's x4 learns the same 11 bins of its segment (%d %d)", ccHeard,
+          ccUnheard);
+    bool psSame = true;
+    for (int j = 0; j < PatternSequence::K; j++) psSame = psSame && RhythmSignalsTest::psN(r, j) == psn[j];
+    CHECK(psSame && RhythmSignalsTest::ps(r).last() < 0, "the table skips a truncated cycle and breaks its chain");
+    const uint16_t a0 = RhythmSignalsTest::alpha(r, 0);
+    for (uint32_t f = 1521; f <= 1550; f++) frame(r, f, f == 1550);
+    r.onCycle(1550, 0.0f, 30.0f);
+    CHECK(r.hasRepPred() && RhythmSignalsTest::alpha(r, 0) == a0 + 256,
+          "the next cycle learns the kick at 1520 in bin 0");
+}
+
+// A jitter-sized overlap (the next start 1 frame early, 0.53 bin): every bin is heard (15 x 1.875 < 29), but the kick
+// at the next start (1529, rel 29 >= 29 - 1/2 bin) is the next cycle's bin 0 only. Until the fix it was also a hit in
+// this cycle's bin 15.
+static void testOverlapKickLearnedOnce() {
+    RhythmSignals r;
+    for (uint32_t f = 0; f <= 1500; f++) {
+        frame(r, f, f % 30 == 0);
+        if (f % 30 == 0) r.onCycle(f, 0.0f, 30.0f);
+    }
+    for (uint32_t f = 1501; f <= 1529; f++) frame(r, f, f == 1529);
+    const int nb = RhythmSignalsTest::nb(r);
+    uint16_t a[88], b[88];
+    for (int i = 0; i < nb; i++) { a[i] = RhythmSignalsTest::alpha(r, i); b[i] = RhythmSignalsTest::beta(r, i); }
+    r.onCycle(1529, 0.0f, 30.0f);
+    bool once = true;
+    for (int i = 0; i < nb; i++) {
+        const int da = RhythmSignalsTest::alpha(r, i) - a[i], db = RhythmSignalsTest::beta(r, i) - b[i];
+        once = once && da + db == 256 && (da == 256) == (i == 0);
+    }
+    CHECK(once, "every bin learned once, the hit at 0 only (bin 15: %d %d)", RhythmSignalsTest::alpha(r, 15) - a[15],
+          RhythmSignalsTest::beta(r, 15) - b[15]);
+    const uint16_t a0 = RhythmSignalsTest::alpha(r, 0);
+    for (uint32_t f = 1530; f <= 1559; f++) frame(r, f, f == 1559);
+    r.onCycle(1559, 0.0f, 30.0f);
+    CHECK(RhythmSignalsTest::alpha(r, 0) == a0 + 256, "the next cycle learns the kick at 1529 in bin 0");
 }
 
 static void testUptime() {
@@ -1079,6 +1176,8 @@ int main() {
     testCycleChoiceSparseSlotJitterJoinsOneBin();
     testKickEvidenceLevels();
     testKickEvidenceKnownAnswers();
+    testCutShortCycleLearnsHeardBins();
+    testOverlapKickLearnedOnce();
     testCycleChoiceNeverHitNotPredicted();
     std::printf("sizeof(RhythmSignals) %zu B, of which PatternSequence %zu B, CycleChoice %zu B, KickEvidence %zu B\n",
                 sizeof(RhythmSignals), sizeof(PatternSequence), sizeof(CycleChoice), sizeof(KickEvidence));

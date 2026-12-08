@@ -133,8 +133,8 @@ def test_mutant_cycle_choice_learns_every_hit_fails_parity(tmp_path_factory):
     on, _, run, cc, _ = runs(name, tmp_path_factory)
     orig = R.CycleChoiceRef.cycle
 
-    def no_keep(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None):
-        return orig(self, hits, s3a, s3b, period_f, novel, to_next, None)
+    def no_keep(self, hits, s3a, s3b, period_f, novel, to_next=None, keep=None, nh=None):
+        return orig(self, hits, s3a, s3b, period_f, novel, to_next, None, nh)
     with _patch(R.CycleChoiceRef, "cycle", no_keep):
         assert CX.failures(CX.replay(run, on["sig"], cc)), name
 
