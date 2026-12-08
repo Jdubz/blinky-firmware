@@ -336,3 +336,47 @@ def test_l2_a5_every_switch_follows_the_hysteresis(tmp_path_factory):
         hysteresis = a.leads[b.chosen] + T >= R.DWELL_S - 1e-3
         assert restart or dormant or hysteresis, (i, a.chosen, b.chosen, a.leads, T, rec["formed"])
     print(f"  A5: {switches} switches of the choice, each by the hysteresis, a dormancy or a new section")
+
+
+# --- the fold baseline in the study (cycle_choice_study: the memories against what the chip already predicts with) --
+
+
+def _fold_mismatches(run, dump, ps_dump, beat_f, cycles):
+    """Wraps whose fold predictions (cycle_choice_study.chip_wraps) differ from confidence_study's T3 placement of the
+    tracker cycle at the same start (cycle_predictions over `cycles`, the true ones), and the wraps compared."""
+    import confidence_study as C
+    import cycle_choice_study as CS
+    import pattern_sequence_xref as PX
+    wraps, _ = CS.chip_wraps(run, CX.read_dump(dump), PX.read_dump(ps_dump), beat_f)
+    ref = {round(s, 9): t for s, _, t in C.cycle_predictions(cycles)}
+    bad = 0
+    for w in wraps:
+        mine = CS.predicted_times([w], "fold", 1)[0]
+        if not np.array_equal(np.sort(mine), np.sort(ref[round(w.start, 9)])):
+            bad += 1
+    return bad, len(wraps)
+
+
+@pytest.mark.parametrize("name", ["A1", "A4", "A11"])
+def test_study_fold_is_the_trackers_t3_prediction(name, tmp_path_factory):
+    """At every cycle the study compares, its fold predicts exactly what confidence_study's T3 places for that tracker
+    cycle (the pattern held at the report, its peaks over its own bins)."""
+    _, _, run, dump, ps_on, _ = runs(name, tmp_path_factory)
+    _, truth = S.scenario(name)
+    bad, n = _fold_mismatches(run, dump, ps_on, truth.beat_s * FPS, run.cycles)
+    assert n > 50 and bad == 0, (bad, n)
+
+
+def test_mutant_fold_from_the_next_report_fails(tmp_path_factory):
+    """The hindsight mutant: each cycle given the pattern of the next report (frames kept). The study's fold then
+    differs from T3's placement somewhere."""
+    import dataclasses
+    for name in ("A1", "A4", "A11"):
+        _, _, run, dump, ps_on, _ = runs(name, tmp_path_factory)
+        _, truth = S.scenario(name)
+        nxt = [c._replace(pattern=run.cycles[min(i + 1, len(run.cycles) - 1)].pattern)
+               for i, c in enumerate(run.cycles)]
+        bad, _ = _fold_mismatches(dataclasses.replace(run, cycles=nxt), dump, ps_on, truth.beat_s * FPS, run.cycles)
+        if bad:
+            return
+    pytest.fail("the next report's pattern gave the same fold predictions on A1, A4 and A11")
