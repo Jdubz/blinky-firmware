@@ -4468,4 +4468,4 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
 - ~~`AUDIO_ARCHITECTURE.md:189`: the slot check runs "every 4 beats"; it is every 4 cycles.~~ Fixed 2026-12-03.
 - ~~`AT.h:278-279` and fw#26 attribute the same 0.60 → 0.67 to different changes.~~ The note was on the wrong line; it belongs to `tempoPriorWidth`, as fw#26 says. Moved 2026-12-03.
 - Source 2 writes the same mic level into every frame of a multi-frame update (`AT.cpp:134, 340`). This is a behaviour item: measure it, then fix it in its own PR.
-- The BPM-jump slot reset can't fire on a tempo decrease. This is a behaviour item, fixed by 4b's lock-change reset.
+- ~~The BPM-jump slot reset can't fire on a tempo decrease.~~ Fixed 2026-12-07 (#384): a decision past the same factor (×2 at the default smoothing) resets in either direction (`BpmJump.h`). On the 15 reviews drum F, T3, T1 and tempo error are unchanged (each mean Δ +0.000 [+0.000, +0.000]); A3's T3 in the 15 s after the drums return is 0.928 before and after, though the fix now resets the slots 6 times in the breakdown (tracker-study 47986084171). 4b's lock-change reset is still the redesign.

@@ -214,6 +214,7 @@ REVIEW_STUDIES = {
     "pattern_sequence_study.py": "HL.KICK_EVENT_S", "ducking_study.py": "HL.KICK_EVENT_S",
     "cycle_choice_study.py": "HL.KICK_EVENT_S", "tatum_study.py": "HL.ONSET_S",
     "snare_stage_d_study.py": "HL.CANDIDATE_S", "snare_memory_study.py": "HL.CANDIDATE_S",
+    "before_after_study.py": "HL.ONSET_S",
 }
 SEARCH = re.compile(r"score_drums\(|estimate_lag\(|\.lag_ms or 0")
 
