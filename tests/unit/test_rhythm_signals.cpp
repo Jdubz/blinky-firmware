@@ -61,6 +61,7 @@ struct RhythmSignalsTest {
     static int nb(const RhythmSignals& r) { return r.nb_; }
     static void setCounts(RhythmSignals& r, int i, uint16_t a, uint16_t b) { r.alpha_[i] = a; r.beta_[i] = b; }
     static uint16_t alpha(const RhythmSignals& r, int i) { return r.alpha_[i]; }
+    static bool ccPeak(const uint16_t* a, const uint16_t* b, int n, int j) { return CycleChoice::peak(a, b, n, j); }
     static uint16_t beta(const RhythmSignals& r, int i) { return r.beta_[i]; }
     static float trustTarget(const RhythmSignals& r) { return r.trustTarget_; }
     static void decide(RhythmSignals& r, uint32_t f, float g, bool reopen) { r.decide(f, g, reopen, true); }
@@ -103,6 +104,16 @@ static void drive(RhythmSignals& r, uint32_t base, int frames, int period, float
 }
 
 static bool same(float a, float b) { return a == b; }   // no NaN in RhythmSignals: plain equality
+
+// CycleChoice::peak (2026-12-08, a code review; test_cycle_choice.py's test_a_bin_never_hit_is_never_predicted): a bin
+// seen once as a miss, quartered (a = 0, b = 64 in Q8: p = 0.4 exactly) and above its neighbours is not predicted; the
+// same with a quartered hit (a = 64, b = 0) is.
+static void testCycleChoiceNeverHitNotPredicted() {
+    const uint16_t a0[4] = {0, 0, 0, 0}, b0[4] = {64, 256, 256, 256};
+    CHECK(!RhythmSignalsTest::ccPeak(a0, b0, 4, 0), "a bin never hit is predicted");
+    const uint16_t a1[4] = {64, 0, 0, 0}, b1[4] = {0, 256, 256, 256};
+    CHECK(RhythmSignalsTest::ccPeak(a1, b1, 4, 0), "a quartered hit is not predicted");
+}
 
 static void testUptime() {
     const uint32_t bases[3] = {0u, 1u << 25, 0xFFFFFFFFu - 3000u};
@@ -1026,6 +1037,7 @@ int main() {
     testCycleChoiceSparseSlotJitterJoinsOneBin();
     testKickEvidenceLevels();
     testKickEvidenceKnownAnswers();
+    testCycleChoiceNeverHitNotPredicted();
     std::printf("sizeof(RhythmSignals) %zu B, of which PatternSequence %zu B, CycleChoice %zu B, KickEvidence %zu B\n",
                 sizeof(RhythmSignals), sizeof(PatternSequence), sizeof(CycleChoice), sizeof(KickEvidence));
     if (failures) {

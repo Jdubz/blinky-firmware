@@ -237,10 +237,12 @@ private:
     static bool pGt(uint16_t ai, uint16_t bi, uint16_t aj, uint16_t bj) {
         return pnum(ai) * pden(aj, bj) > pnum(aj) * pden(ai, bi);
     }
-    // A predicted hit at bin j of an n-bin circular pattern: learned at least once, >= left, > right, p >= 0.4
-    // ((a + 0.5)/(n + 1) >= 2/5 <=> 5 (a + 128) >= 2 (a + b + 256) in Q8).
+    // A predicted hit at bin j of an n-bin circular pattern: learned as a hit (a > 0), >= left, > right, p >= 0.4
+    // ((a + 0.5)/(n + 1) >= 2/5 <=> 5 (a + 128) >= 2 (a + b + 256) in Q8). Until 2026-12-08 (a code review) "learned at
+    // all" (a + b > 0): a bin seen only as misses whose counts a novelty quarter or a x4 remap took to b <= 1/4 has
+    // p = 0.5 / (b + 1) >= 0.4, and was predicted where no hit was ever heard.
     static bool peak(const uint16_t* a, const uint16_t* b, int n, int j) {
-        if ((uint32_t)a[j] + b[j] == 0) return false;
+        if (a[j] == 0) return false;
         const int l = (j + n - 1) % n, r = (j + 1) % n;
         return pGe(a[j], b[j], a[l], b[l]) && pGt(a[j], b[j], a[r], b[r]) && 5 * pnum(a[j]) >= 2 * pden(a[j], b[j]);
     }
