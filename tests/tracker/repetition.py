@@ -291,15 +291,37 @@ class Repetition:
 
     def step(self, hits: np.ndarray, conf: np.ndarray | None = None) -> dict:
         """Score this cycle, then update. conf: the kick gate's per-bin confirmation (None: every event confirmed).
-        Returns {"rep": repPred or nan, "scored", "frozen", "novelty", "n", "keep"}."""
+        Returns {"rep": repPred or nan, "scored", "frozen", "novelty", "n", "keep", "score_hits"} (score_hits: the
+        kept hits the cycle was scored on, which the table scores too; None when frozen)."""
         out = {"rep": float("nan"), "scored": False, "frozen": False, "novelty": False, "reset": False,
-               "new_slot": False, "n": float((self.alpha + self.beta).mean()), "keep": None}
+               "new_slot": False, "n": float((self.alpha + self.beta).mean()), "keep": None, "score_hits": None}
         quiet = self.silence(bool(hits.any()), self.cycle_s)
         if quiet:
             out["frozen"], out["reset"] = True, quiet == "reset"
             return out
-        if self.alpha.sum() + self.beta.sum() > 0 and hits.any():
-            rep, _, _ = score(self.alpha, self.beta, hits, self.tol)
+        raw = np.asarray(hits, bool)
+        conf = np.ones(len(raw), bool) if conf is None else np.asarray(conf, bool)
+
+        def snapped():
+            if self.tol:
+                return snap_dest(raw, self.p())
+            return raw.copy(), np.where(raw, np.arange(len(raw)), -1)
+
+        def verdicts(dest):
+            keep_bin = gate_keep(self.c, self.n)          # before this cycle is counted
+            keep_hit = np.zeros(len(raw), bool)
+            for b in np.flatnonzero(raw):
+                keep_hit[b] = keep_bin[dest[b]]
+            return keep_bin, keep_hit
+        # scored on its kept hits, the events the memory learns as hits, with the snap and the gate read on the counts
+        # before this cycle (fixed 2026-12-08: every event was scored, so each gated one cost about 8.6 bits against
+        # the miss learned for it and the gate drove repPred below 0 on steady tracks); a novelty cycle reads them
+        # again below, on the quartered counts it is learned into
+        _, dest0 = snapped()
+        _, scored_hits = verdicts(dest0)
+        out["score_hits"] = scored_hits
+        if self.alpha.sum() + self.beta.sum() > 0 and raw.any():
+            rep, _, _ = score(self.alpha, self.beta, scored_hits, self.tol)
             if not math.isnan(rep):
                 out["rep"], out["scored"] = rep, True
                 self.cycles_scored += 1
@@ -319,13 +341,6 @@ class Repetition:
                     self.beta *= NOVELTY_KEEP
                     self.c //= 4
                     self.n //= 4
-        raw = np.asarray(hits, bool)
-        conf = np.ones(len(raw), bool) if conf is None else np.asarray(conf, bool)
-
-        def snapped():
-            if self.tol:
-                return snap_dest(raw, self.p())
-            return raw.copy(), np.where(raw, np.arange(len(raw)), -1)
         hits, dest = snapped()
         if self.new_slot:
             self.g, alarm = slot_step(self.g, hits, self.alpha, self.beta, self.slot_h)
@@ -336,11 +351,9 @@ class Repetition:
                 self.reset()
                 out["reset"] = out["new_slot"] = True
                 hits, dest = snapped()
-        keep_bin = gate_keep(self.c, self.n)          # before this cycle is counted
-        keep_hit = np.zeros(len(raw), bool)
+        keep_bin, keep_hit = verdicts(dest)
         conf_l = np.zeros(len(raw), bool)
         for b in np.flatnonzero(raw):
-            keep_hit[b] = keep_bin[dest[b]]
             conf_l[dest[b]] = conf[b]
         out["keep"] = keep_hit
         learned = hits & keep_bin

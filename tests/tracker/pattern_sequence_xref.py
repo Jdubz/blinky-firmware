@@ -167,7 +167,7 @@ class Replay:
         if o["frozen"]:
             return
         if o["scored"]:
-            self.ps = self.table.score(hits, r)
+            self.ps = self.table.score(o["score_hits"], r)   # the kept hits S3 was scored on
         ev["ps"] = self.ps
         self.table.choose(o["rep"], self.ps, o["novelty"])
         ev["j"] = self.table.learn(hits, o["keep"] if rejected is not None else None)
