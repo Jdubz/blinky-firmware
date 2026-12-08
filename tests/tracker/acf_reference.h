@@ -16,6 +16,12 @@ struct AcfRefParams {
     float syncopatedCandidateScale;
     float tempoPriorWidth;
     bool foldFractional = true;  // plan 4g: fold the accent at the fractional period (AudioTracker::plpFoldFractional)
+    // Plan 11: a beat peak's lag is the exact integer peak (the firmware since 2026-12-07). false: the rounded
+    // parabola vertex it was before, kept as the named wrong variant of tests/unit/test_acf_peak_lag.cpp.
+    bool exactPeakLag = true;
+    // Plan 11: of two same-source derived bar candidates within 10%, the one with the higher ACF stays (the firmware
+    // since 2026-12-08). false: the first one stays, as before; the named wrong variant of test_acf_peak_lag.cpp.
+    bool strongerDerivedBar = true;
 };
 
 struct AcfRefDecision {
@@ -93,19 +99,34 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                 int peakLag = lag - ACF_STEP;
                 float peakStrength = prevAcf;
 
-                // Parabolic interpolation: refine peak position and strength
-                // from 3 equidistant ACF samples (step=2 → recovers odd lags)
+                // Parabolic interpolation on the 3 step-2 samples: the peak's strength.
+                int roundedLag = peakLag;
                 float denom = prevPrevAcf - 2.0f * prevAcf + acfVal;
                 if (fabsf(denom) > 1e-10f) {
                     float delta = 0.5f * (prevPrevAcf - acfVal) / denom;
                     if (delta > -1.0f && delta < 1.0f) {
-                        int refined = peakLag + static_cast<int>(roundf(delta * ACF_STEP));
-                        if (refined >= ACF_MIN_LAG && refined <= ACF_MAX_LAG) {
-                            peakLag = refined;
-                        }
                         peakStrength = prevAcf - 0.25f * (prevPrevAcf - acfVal) * delta;
+                        const int refined = peakLag + static_cast<int>(roundf(delta * ACF_STEP));
+                        if (!prm.exactPeakLag && refined >= ACF_MIN_LAG && refined <= ACF_MAX_LAG) roundedLag = refined;
                     }
                 }
+                // The peak's lag: the largest exact ACF of the grid lag and its two odd neighbours (the true integer
+                // peak is one of them). Until 2026-12-07 the lag was the parabola's vertex rounded, which locks
+                // toward the grid lag on a narrow peak (a parabola through a sharp peak puts its vertex too close to
+                // the middle sample): a 29.3-frame beat came out at 30 instead of 29 on a sharp source, and the
+                // candidate's integer fold then drifted 0.7 frame per beat and lost its contrast in pass 2, so the
+                // 1.5-beat lag (44, nearly whole) outscored the beat on a breakbeat (coupled-rhythm plan 11, A4).
+                // Ties keep the grid lag.
+                int bestLag = peakLag;
+                float bestAt = prevAcf;
+                for (int L = peakLag - 1; L <= peakLag + 1; L += 2) {
+                    if (L < ACF_MIN_LAG || L > ACF_MAX_LAG) continue;
+                    float v = 0.0f;
+                    for (int i = 0; i < count - L; i++) v += buf[i] * buf[i + L];
+                    v /= zeroLag;
+                    if (v > bestAt) { bestAt = v; bestLag = L; }
+                }
+                peakLag = prm.exactPeakLag ? bestLag : roundedLag;
 
                 // Insert into top-N with 10% minimum period separation
                 bool tooClose = false;
@@ -224,20 +245,25 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                     // 0.729 -> 0.748 but phase lock (excess) 0.094 -> 0.087,
                     // because more tracks then lock to bar-length cycles.
                     // Phase lock is what the visuals animate on, so it wins.
-                    bool dup = false;
+                    bool ordinaryDup = false;
+                    int derivedDup = -1;
                     for (int c = 0; c < numCandidates; c++) {
-                        if (candidates[c].source == src &&
-                            abs(cPeriod - candidates[c].period) <= cPeriod / 10) { dup = true; break; }
+                        if (candidates[c].source != src || abs(cPeriod - candidates[c].period) > cPeriod / 10) continue;
+                        if (!candidates[c].derived || !prm.strongerDerivedBar) { ordinaryDup = true; break; }
+                        if (derivedDup < 0) derivedDup = c;
                     }
-                    if (dup) continue;
+                    if (ordinaryDup) continue;
                     // Unbiased normalized ACF at the bar lag.
                     const int overlap = count - cPeriod;
                     float sum = 0.0f;
                     for (int i = 0; i < overlap; i++) sum += buf[i] * buf[i + cPeriod];
-                    const float acf = sum / static_cast<float>(overlap) / zeroMean;
+                    const float acf = clampf(sum / static_cast<float>(overlap) / zeroMean, 0.0f, 1.0f);
                     if (acf < 0.05f) continue;
-                    if (numCandidates < MAX_CANDIDATES) {
-                        candidates[numCandidates++] = { clampf(acf, 0.0f, 1.0f), cPeriod, src, SYNC_MULT[m], true };
+                    if (derivedDup >= 0) {
+                        if (acf > candidates[derivedDup].acfStrength)
+                            candidates[derivedDup] = { acf, cPeriod, src, SYNC_MULT[m], true };
+                    } else if (numCandidates < MAX_CANDIDATES) {
+                        candidates[numCandidates++] = { acf, cPeriod, src, SYNC_MULT[m], true };
                     }
                 }
             }
