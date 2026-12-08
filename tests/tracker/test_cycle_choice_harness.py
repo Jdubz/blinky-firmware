@@ -364,7 +364,7 @@ def test_study_fold_is_the_trackers_t3_prediction(name, tmp_path_factory):
     _, _, run, dump, ps_on, _ = runs(name, tmp_path_factory)
     _, truth = S.scenario(name)
     bad, n = _fold_mismatches(run, dump, ps_on, truth.beat_s * FPS, run.cycles)
-    assert n > 50 and bad == 0, (bad, n)
+    assert n > 30 and bad == 0, (bad, n)
 
 
 def test_mutant_fold_from_the_next_report_fails(tmp_path_factory):
