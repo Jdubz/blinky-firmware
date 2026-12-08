@@ -4136,7 +4136,7 @@ The staging controls reproduce this section's earlier numbers. For example, the 
 
 **Held out, the chip's snare score is the stage D number:** event F 0.634 against 0.697 with the committed weights. The reference with the committed weights reproduces the chip's own events on every review (`heldout_check`: 0 differ). The folds' τ is 0.25–0.35.
 
-**The replay against the chip:** the replay reproduces the chip's own 1× predictions in both runs on 8 of 15 reviews, and it misses on afrobeat, amapiano, dnb-energetic, dubstep, trap, reggaeton and techno-minimal-01. On those 8 its gate gain is +0.035 [+0.006, +0.073]. On the chip's own dumps over all 15 it is +0.017.
+**The replay against the chip:** the replay reproduces the chip's own 1× predictions in both runs on 8 of 15 reviews, and it misses on afrobeat, amapiano, dnb-energetic, dubstep, trap, reggaeton and techno-minimal-01. **Fixed 2026-12-08 (#386):** a look-ahead in the replay's event feed and unequal window masks in the comparison; it now reproduces the chip on 15 of 15 ("The kick-stream replay and the snare event lag fixed", below). On those 8 its gate gain is +0.035 [+0.006, +0.073]. On the chip's own dumps over all 15 it is +0.017.
 
 **For the owner (listed, not re-decided):**
 1. **The kick gate** is up on the chip's own dumps but within noise: +0.017 chosen, an interval reaching −0.002, +0.008 without trance-infected, median 0. Under the revised bar (§6) it still reads as a mean gain with one or two tracks down (trap −0.033, dubstep −0.021). The gate stays on by the owner's decision of 2026-12-07; this changes the evidence, not the decision.
@@ -4246,9 +4246,56 @@ The review of the snare work found the threshold chosen by hit F, a capped L2 gr
 - Stage D's candidates and the memory study's chip events sit at `harness_lag.CANDIDATE_S`, 16.7 ms on the frame clock. That is the median of the chip's snare-event searches.
 - Before, they used a per-track search, and `ONSET_S`, the rows' clock, about 7 ms later.
 - The in-sample verdict moved by 0.001: placement was never the issue.
-- Still on `ONSET_S` for frame-clock snare events: the subframe, phase-filter and tatum studies (a follow-up).
+- Still on `ONSET_S` for frame-clock snare events: the subframe, phase-filter and tatum studies. **Moved to `CANDIDATE_S` (2026-12-08, #386):** §9, "The kick-stream replay and the snare event lag fixed".
 
 **7.** The decision frame is recorded (`dframe`; L3 checks it). The weak tests now run the study's loop with mutants. The exp2Fast comment gives the measured error.
+
+### The kick-stream replay and the snare event lag fixed (2026-12-08, #386)
+
+Two measurement bugs under this week's verdicts (§10 item 7). No firmware change.
+
+**1. The kick_evidence replay missed the chip's own 1× on 7 of 15 reviews** ("The week's verdicts", above). The label-free kick-stream choice (candidates 1 and 2, the slot weights, the P weight, the logistic) is judged on that replay. There were two causes, and neither was a chip bug: the L3 cycle-choice replay (`cycle_choice_xref.replay`) is exact on every review's run.
+- **Look-ahead:** every replay was fed the run's whole kick-event list. When a phase correction cuts a cycle short, its report comes before start + period − half a bin. The replay then learned the events after the report, which the chip doesn't have yet (it scores them in the next cycle). Such cycles: 0 to 28 per review (amapiano 28, afrobeat 28, techno-dub 15).
+  - **The fix:** `kick_evidence_study.ChipView` gives each replay the events up to the call's frame, as the L3 replay does. onFrame runs before the cycle report within a frame, so the call's own frame is in.
+  - The offline streams (confirmed, the candidates' flags and weights) also read each kick-evidence decision only once it is made: the call plus its 4-frame latency, as `snare_memory_study.provider_of` does for snare events. Until now they read the decisions as at the end of the run.
+- **Unequal window masks (amapiano 103 s, reggaeton 42 s):** `reproduces()` compared stream_t3's table, which scores a window only where the 1×, the bar oracle and the chosen form are all finite, with the chip's table (1× and chosen). In a window where the bar predicts nothing and no kick falls, one side was nan and the other 0, with every prediction identical.
+  - **The fix:** parity gives both sides the chip's predictors (`PARITY_PREDICTORS`) and also requires every wrap to be equal (the same cycle calls, bins and 1× prediction).
+- **Now:** the replay reproduces the chip in both runs (gated and `--no-kick-gate=1`) on **15 of 15** reviews, and on every synthetic scenario. The whole-list feed, the mutant, reproduces it on 6 reviews, and on neither A12h nor A12p.
+- **Tests:** an L3 harness test (A12h, A12p: causal passes, whole list fails); known answers and mutants for `ChipView` (whole list, decisions at the run's end, the call's own frame left out); and a check that both sides of the parity use the same predictors. The study prints `PARITY` per review.
+
+**2. Snare events on the frame clock's lag.** The subframe, phase_filter and tatum studies placed the chip's frame-clock snare events at `ONSET_S` (the rows' clock, about 7 ms later). They now use `CANDIDATE_S`, as snare_memory and stage D do. `test_harness_lag.py` checks every snare-event `known()` call; ONSET_S put back in any one of the three fails.
+
+**Runs** (each pair dispatched in the same hour; the branch at `80b1505` on staging `e448d5f`; every run passed its test gate first):
+
+| study | fixed | staging control |
+|---|---|---|
+| `kick_evidence` | 47992300225 | 47992304154 |
+| `tatum` | 47992307795 | 47992311479 |
+| `phase_filter` | 47992314611 | 47992317824 |
+| `subframe` | 47992321202 | 47992324330 |
+
+**What moved, h = 1, against stream 1 on the common windows** (staging → fixed: mean, paired 95% interval, sign-flip p, without top, median, up / down):
+
+| feature | staging control | fixed | reading |
+|---|---|---|---|
+| **candidate 2 gated, chosen** | +0.024 [+0.004, +0.048], p 0.027, +0.017, 0.000, 6 / 3 | +0.020 [−0.001, +0.044], p 0.065, +0.012, 0.000, 6 / 3 | **gain → up, within noise** |
+| candidate 2 gated, 1× | +0.014 [−0.003, +0.035], p 0.090, +0.007, 0.000, 5 / 3 | +0.013 [−0.004, +0.033], p 0.121, +0.005, 0.000, 6 / 2 | up, within noise |
+| candidate 1, chosen | +0.015 [−0.035, +0.076], p 0.31, −0.006, −0.003, 5 / 8 | +0.009 [−0.034, +0.058], p 0.35, −0.005, 0.000, 6 / 6 | up, within noise |
+| candidate 1, 1× | +0.016 [−0.035, +0.077], p 0.31, −0.006, 0.000, 3 / 4 | +0.008 [−0.038, +0.056], p 0.38, −0.007, 0.000, 3 / 4 | the same |
+| candidate 2 slot, chosen | +0.015 [−0.001, +0.034], p 0.063, +0.008, 0.000, 7 / 6 | +0.012 [−0.003, +0.031], p 0.11, +0.005, +0.001, 8 / 5 | up, within noise |
+| candidate 2 slot, 1× | +0.009 [−0.008, +0.027], p 0.18, +0.004, 0.000, 4 / 7 | +0.007 [−0.010, +0.025], p 0.23, +0.002, 0.000, 5 / 6 | up, within noise |
+| P weight, chosen | −0.015 [−0.086, +0.064], p 0.64, −0.043, −0.017, 6 / 9 | −0.012 [−0.083, +0.066], p 0.61, −0.040, −0.016, 6 / 9 | down, within noise |
+| logistic, chosen / 1× | −0.063 / −0.120 | −0.063 / −0.120 | loss, unchanged |
+| kick evidence, confirmed vs all, chosen | +0.006 [−0.078, +0.097], p 0.45, −0.021, 0.000, 7 / 7 | +0.005 [−0.077, +0.095], p 0.46, −0.020, +0.002, 8 / 7 | up, within noise |
+| kick gate by the replay, chosen (all 15) | +0.038 [−0.005, +0.100], p 0.091 (where it reproduced, 7 tracks: +0.082) | +0.033 [−0.010, +0.096], p 0.15, +0.006, +0.001, 8 / 4 | equals the chip's dumps |
+
+- **Candidate 2 gated, chosen, per track:** dnb-energetic +0.034 → −0.014 and techno-minimal-01 +0.061 → +0.046. Candidate 1's techno-minimal-01 falls from +0.316 to +0.216.
+- **The kick gate on the chip's dumps is the same in both runs** (+0.033 chosen, +0.012 1×): it never read the replay. These are staging's numbers today, above the +0.017 of "The week's verdicts", which was measured before #371, #373 and #382.
+- **The snare event lag moved little,** at most 0.002 on any verdict mean:
+  - the hi-hat grid's T3s (staging → fixed): H1 h = 4 +0.001 → −0.000 (up → down, within noise); H2 h = 4 +0.014 [+0.002, +0.033] → +0.013 [+0.002, +0.029] (gain, both); both h = 4 +0.016 → +0.014 (gain, both); H2 h = 1 and the other rows within 0.001, readings unchanged;
+  - the phase filter's T3s: h = 1 +0.007 → +0.006, h = 2 +0.010 → +0.012, h = 4 −0.001 → +0.000 (down → up, within noise);
+  - subframe: the nRF snare stream's means move by at most 0.004 at any shift (chosen 0.330–0.392 → 0.329–0.393), and its spreads are the same to three decimals. T3, the kick streams and the gate gain are byte-identical.
+- **What it changes for the owner (listed, not re-decided):** candidate 2's gated variant, the choice the owner built into S3 as the kick gate (§4.25), no longer reads as a resolved gain on the replay. +0.020 chosen, with an interval reaching −0.001, is up within noise. The gate's own verdict comes from the chip's dumps and doesn't move. No other reading changes. `subframe_noise.json` (the per-track noise) is left as committed: the nRF snare spreads didn't move.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
@@ -4381,7 +4428,7 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
        - starts jittered by ±0.6 frame: the bar falls to 0.17–0.37 and lands +21 to +42 ms late, while the 1× and the chosen form stay at 1.00;
        - with the step's rounding remainder carried (round the running position), the bar is back to 1.00.
      - **Not a scorer bug** (`segment` and the pointer's reading are right). The fix belongs to the chip and its references, with L3 parity.
-   - **The snare memory's threshold: one global tau can't serve both kinds of track (found 2026-12-07, §9 "The snare review's fixes").** Chosen by held-out T3s, tau falls to 0.20: trance-infected gains 0.12, and goa and techno-minimal-01 lose 0.15–0.17, where precision limits T3s. A per-track label-free rule on p (Otsu, prior EM; D.1 allows any rule offline) is the open question. Also still on `ONSET_S` for frame-clock snare events: the subframe, phase-filter and tatum studies.
+   - **The snare memory's threshold: one global tau can't serve both kinds of track (found 2026-12-07, §9 "The snare review's fixes").** Chosen by held-out T3s, tau falls to 0.20: trance-infected gains 0.12, and goa and techno-minimal-01 lose 0.15–0.17, where precision limits T3s. A per-track label-free rule on p (Otsu, prior EM; D.1 allows any rule offline) is the open question. The subframe, phase-filter and tatum studies' frame-clock snare events moved from `ONSET_S` to `CANDIDATE_S` (2026-12-08, #386).
    - **The render-activity check** on the nRF52840 has been marginal since 4g (0.050–0.056 against its 0.051 bar). Not yet looked at: whether the check's bar, the render, or 4g's effect on what the generators see is the cause.
 
 8. **Open actions from the 2026-12-07 review** (five independent reviewers covering every change from 2026-12-04 to 12-07, checked against the cited papers and reference code). The fixes that landed are in git and §9: #347, #349–#352, #355–#363, #365, #369, and blinky_time #581, #588. What is still open:
