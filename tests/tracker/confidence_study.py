@@ -446,6 +446,386 @@ def brier(p_cycles: list[np.ndarray], cycles: list[tuple[float, float]], hits: n
     return {"brier": float(np.concatenate(se).mean()), "base": float(((r - y) ** 2).mean()), "bins": int(len(y))}
 
 
+# --- The pattern lock score (plan 4.26, owner 2026-12-08): locking in with the music's repetition -------------------
+#
+# Truth is anchors, not classes: the human kicks and snares as one deduplicated set (pattern_anchors). Each predictor
+# predicts at the tracker's own cycles, as T3 places and extrapolates them (place, horizon_predictions), and is scored
+#   (a) by the lock F over the anchors per T3 window (lock_windows), read above its own chance level: PL = F_w - F_w0,
+#       F_w0 the same score with every cycle's predictions rotated by its own uniform random phase (null_phases,
+#       rotate_cycles); windows with no anchor are read two ways, false (PL_f) and unscored (PL_u);
+#   (b) by the re-lock time after each boundary (relock): K consecutive matched anchors with no unmatched prediction
+#       inside the run, capped;
+#   (c) by the entry hit rate H_E: each boundary's first anchor, matched or not (relock's entry_hit).
+# Where the plan's text is silent the rules are the ones in each function's docstring; pattern_lock_ref.py, written
+# from the plan by another hand with the same rules, is the parity reference (test_pattern_lock_parity.py).
+
+PL_TOL = DRUM_TOL_SEC      # +-50 ms one-to-one, T3's match
+DEDUP_S = 0.050            # a kick and a snare in unison are one anchor: non-chaining clusters of 50 ms
+BREAK_GAP_S = 6.0          # a label break: a gap of at least G = 6 s between consecutive human kicks (R5)
+MERGE_S = 3.0              # a label break and an owner marker this close are one boundary (MIREX's wide window)
+LOCK_K = 3                 # the lock: K consecutive matched anchors (Collins & Cross's three taps)
+LOCK_KS = (2, 3, 4)        # the sensitivity check, printed, never chosen
+TAU_CAP_S = 30.0           # tau's cap after the entry (also the next boundary and the end of the predictions)
+W_E_FIXED = 8.0            # the entry-weighted sensitivity row's fixed weight (beside one bar's anchors)
+FOTF_SHARE = 0.75          # four-on-the-floor: this share of the kick bars has a kick on each of its 4 beats
+SEED = 0                   # the chance level's draws (NULL_DRAWS of them)
+EPS_T = 1e-9               # time comparisons at a stated limit (50 ms, 6 s, 3 s) include the limit
+
+
+class Anchors(NamedTuple):
+    """The pattern lock's truth (plan 4.26): one entry per musical event, sorted. t: the cluster's first hit (label
+    clock); kick, snare: which classes the cluster holds (the class diagnostics)."""
+
+    t: np.ndarray
+    kick: np.ndarray
+    snare: np.ndarray
+
+
+def pattern_anchors(kicks, snares, dedup: float = DEDUP_S) -> Anchors:
+    """The union of the human kicks and snares, deduplicated in non-chaining clusters: a hit starts a cluster, and each
+    later hit within `dedup` of the cluster's FIRST hit joins it (a chaining merge, against the previous hit, is the
+    known mutant). With one-to-one matching at +-50 ms, one prediction can't be credited with two anchors closer than
+    the tolerance, hence 50 ms and not track_grid's 12 ms."""
+    ev = sorted([(float(k), 0) for k in kicks] + [(float(s), 1) for s in snares])
+    t: list[float] = []
+    kick: list[bool] = []
+    snare: list[bool] = []
+    first = -np.inf
+    for x, c in ev:
+        if x - first <= dedup + EPS_T:      # within dedup of the cluster's first hit: the same musical event
+            kick[-1] |= c == 0
+            snare[-1] |= c == 1
+            continue
+        first = x
+        t.append(x)
+        kick.append(c == 0)
+        snare.append(c == 1)
+    return Anchors(np.asarray(t, float), np.asarray(kick, bool), np.asarray(snare, bool))
+
+
+def label_breaks(kicks, gap: float = BREAK_GAP_S, t_from: float = WARMUP_S) -> list[float]:
+    """The label breaks: for every gap of at least `gap` between consecutive human kicks, the returning kick (Yadati:
+    a break is marked by the removal of the bass drum). The kick only places the boundary; what is scored is the
+    anchors. Returns at or after t_from only."""
+    k = np.sort(np.asarray(kicks, float))
+    return [float(b) for a, b in zip(k[:-1], k[1:]) if b - a >= gap - EPS_T and b >= t_from]
+
+
+class Boundary(NamedTuple):
+    t: float
+    sources: tuple[str, ...]    # "label" (a label break), "owner" (an owner section marker), or both when merged
+    type: str | None            # the owner marker's type (None: a label break, or a phrase change)
+
+
+def lock_boundaries(breaks: list[float], owner: list[tuple[float, str | None]] | None = None,
+                    merge: float = MERGE_S) -> list[Boundary]:
+    """Both boundary sources side by side (plan 4.26, open question 1): each label break, in time order, merges with
+    the nearest owner marker not yet merged within `merge` s (a distance tie: the earlier marker); a merged boundary
+    takes the owner's time and type. Everything else stays with its own source. Sorted by time."""
+    own = sorted(owner or [], key=lambda m: m[0])
+    rec = [[float(t), {"owner"}, ty] for t, ty in own]
+    used: set[int] = set()
+    for b in sorted(breaks):
+        best = None
+        for i, (t, _) in enumerate(own):
+            if i in used or abs(t - b) > merge + EPS_T:
+                continue
+            if best is None or abs(t - b) < abs(own[best][0] - b):
+                best = i
+        if best is None:
+            rec.append([float(b), {"label"}, None])
+        else:
+            used.add(best)
+            rec[best][1].add("label")
+    return [Boundary(t, tuple(sorted(s)), ty) for t, s, ty in sorted(rec, key=lambda r: r[0])]
+
+
+def owner_markers(edm: Path, stem: str) -> list[tuple[float, str | None]] | None:
+    """The owner's section markers on a track (time s, type; None: a phrase change), from a review marked
+    sections_reviewed: true, read by blinky_scoring.sections (never the seeds, plan 4.20). None when the track's
+    sections aren't reviewed: it has no owner boundaries."""
+    from blinky_scoring.sections import load_reviewed_sections   # newer than old corpus pins: only the scorer needs it
+    starts, _ = load_reviewed_sections(Path(edm))
+    if stem not in starts:
+        return None
+    return [(float(m.time), m.type) for m in starts[stem]]
+
+
+def rotate_cycles(cycles: list, phases: list[float]) -> list:
+    """Each cycle's predictions rotated by its own phase (s): t -> start + ((t - start + phase) mod period). Each
+    cycle keeps its count and spacing; only where they sit against the music changes. cycles: (start, period s,
+    times, ...) as horizon_predictions reads them; the rest of each tuple is kept."""
+    if len(phases) != len(cycles):
+        raise ValueError(f"{len(phases)} phases for {len(cycles)} cycles")
+    out = []
+    for c, ph in zip(cycles, phases):
+        s, p = c[0], c[1]
+        t = np.asarray(c[2], float)
+        out.append((s, p, s + np.mod(t - s + ph, p), *c[3:]))
+    return out
+
+
+def null_phases(cycles: list, rng: np.random.Generator) -> list[float]:
+    """The chance level's draw (plan 4.26): a uniform random phase in [0, period) per cycle. Continuous, not whole
+    bins: a grid on every other bin of a 32-bin cycle keeps half its score under whole-bin rotation, so that null
+    would depend on the bins."""
+    return [float(rng.uniform(0.0, c[1])) for c in cycles]
+
+
+def bin_phases(cycles: list, rng: np.random.Generator) -> list[float]:
+    """rot-bins, printed beside the null for the old rows: a uniform whole number of the cycle's own bins (cycles carry
+    nb as their 4th field; memory_loss_study.rotated's chance level), as a phase. A cycle with no bins predicts
+    nothing and isn't moved."""
+    return [float(rng.integers(0, c[3]) * c[1] / c[3]) if c[3] > 0 else 0.0 for c in cycles]
+
+
+def lock_match(anchors_t, pred, span: tuple[float, float], tol: float = PL_TOL, dontcare=None):
+    """T3's maximum one-to-one matching (pair_index) of the anchors inside `span` against the predictions. dontcare:
+    events that are real but don't count (PASCAL VOC's "difficult" objects; the owner's ghost snares, 2026-12-08):
+    after the anchors, the predictions still unmatched are matched one-to-one (pair_index again) to the don't-care
+    events inside the span, and those are neither hits nor false. A don't-care event is never an anchor, so missing one
+    costs nothing. Returns (inside: per anchor, matched: per anchor (False outside the span), the unmatched predictions,
+    sorted, the predictions matched to a don't-care event, sorted)."""
+    at = np.asarray(anchors_t, float)
+    inside = (at >= span[0]) & (at < span[1])
+    idx = np.flatnonzero(inside)
+    est = np.sort(np.asarray(pred, float))
+    matched = np.zeros(len(at), bool)
+    used = np.zeros(len(est), bool)
+    for i, j in pair_index(at[idx], est, tol):
+        matched[idx[i]] = True
+        used[j] = True
+    rest = est[~used]
+    dc = np.sort(np.asarray([] if dontcare is None else dontcare, float))
+    dc = dc[(dc >= span[0]) & (dc < span[1])]
+    ign = np.zeros(len(rest), bool)
+    for _, j in pair_index(dc, rest, tol):
+        ign[j] = True                          # matched to a don't-care event: neither a hit nor false
+    return inside, matched, rest[~ign], rest[ign]
+
+
+def lock_windows(anchors_t, pred, span: tuple[float, float], starts: list[float], weights=None,
+                 tol: float = PL_TOL, dontcare=None) -> dict:
+    """(a) the lock F per T3 window [w0, w0 + WIN_S), scored only inside the span. Matched once over the track; each
+    pair counted in its anchor's window, each unmatched anchor or prediction in its own. F_w = 2M / (2M + U_a + U_p):
+    M, U_a the summed weights of the matched and missed anchors, U_p the unmatched predictions (weight 1); with every
+    weight 1 it is T3's F. F_f reads a window with no anchor as T3 does (any prediction there is false; nothing at all
+    is nan); F_u leaves it unscored (nan). P and R unweighted beside it. Also the match itself (lock_match's) and the
+    per-window counts m, ua, up. dontcare: lock_match's; a prediction matched to a don't-care event counts nowhere
+    ("ignored")."""
+    at = np.asarray(anchors_t, float)
+    w = np.ones(len(at)) if weights is None else np.asarray(weights, float)
+    if len(w) != len(at):
+        raise ValueError(f"{len(w)} weights for {len(at)} anchors")
+    inside, matched, un, ign = lock_match(at, pred, span, tol, dontcare)
+    nan = float("nan")
+    out: dict = {"F_f": [], "F_u": [], "P": [], "R": [], "m": [], "ua": [], "up": [], "inside": inside,
+                 "matched": matched, "unmatched": un, "ignored": ign, "n_matches": int(matched.sum())}
+    for w0 in starts:
+        w1 = w0 + WIN_S
+        if not (w0 >= span[0] and w1 <= span[1]):
+            for k in ("F_f", "F_u", "P", "R"):
+                out[k].append(nan)
+            for k in ("m", "ua", "up"):
+                out[k].append(0)
+            continue
+        a = inside & (at >= w0) & (at < w1)
+        mm, uu = a & matched, a & ~matched
+        M, Ua = float(w[mm].sum()), float(w[uu].sum())
+        m, ua = int(mm.sum()), int(uu.sum())
+        up = int(((un >= w0) & (un < w1)).sum())
+        den = 2 * M + Ua + up
+        f = 2 * M / den if den > 0 else nan
+        out["F_f"].append(f)
+        out["F_u"].append(f if a.any() else nan)
+        out["P"].append(m / (m + up) if m + up else nan)
+        out["R"].append(m / (m + ua) if a.any() else nan)
+        out["m"].append(m)
+        out["ua"].append(ua)
+        out["up"].append(up)
+    return out
+
+
+def null_mean(per_draw: list, n: int) -> np.ndarray:
+    """Per window, the mean over the draws of their finite values (nan where no draw is finite)."""
+    if not per_draw:
+        return np.full(n, np.nan)
+    a = np.asarray(per_draw, float)
+    fin = np.isfinite(a)
+    cnt = fin.sum(axis=0)
+    tot = np.where(fin, a, 0.0).sum(axis=0)
+    return np.where(cnt > 0, tot / np.maximum(cnt, 1), np.nan)
+
+
+def stray(un: np.ndarray, a: float, b: float) -> bool:
+    """An unmatched prediction u with a <= u <= b (un sorted): continuity's period condition carried over to aperiodic
+    events, a stray light between two hits."""
+    i = int(np.searchsorted(un, a, side="left"))
+    return i < len(un) and un[i] <= b
+
+
+def lock_index(at: np.ndarray, inside: np.ndarray, matched: np.ndarray, un: np.ndarray, i0: int, k: int,
+               limit: float) -> int | None:
+    """The first anchor j >= i0 before `limit` that starts a run of k consecutive anchors, all inside and matched, with
+    no unmatched prediction from t[j] to t[j + k - 1]; None if none."""
+    for j in range(i0, len(at) - k + 1):
+        if at[j] >= limit:
+            break
+        run = slice(j, j + k)
+        if inside[run].all() and matched[run].all() and not stray(un, at[j], at[j + k - 1]):
+            return j
+    return None
+
+
+def relock(anchors_t, inside, matched, unmatched, boundaries_t, end: float, k: int | None = None,
+           cap: float = TAU_CAP_S) -> list[dict | None]:
+    """(b) the re-lock after each boundary, and (c) its entry's hit. Per boundary (sorted): the entry a0 is the first
+    anchor at or after it (None: no entry, or the entry outside the predictions' span: not scored). The predictor is
+    locked at the first anchor a_j >= a0 that starts a run of K (LOCK_K) consecutive matched anchors with no unmatched
+    prediction inside the run; tau = t(a_j) - t(a0), 0 when the lock survived the boundary. Capped: with no lock before
+    the next boundary (the first after a0), `end` or a0 + cap, tau is that cap and the boundary is "not locked". The
+    entry hit (H_E's) is whether a0 itself is matched."""
+    k = LOCK_K if k is None else k
+    at = np.asarray(anchors_t, float)
+    inside, matched = np.asarray(inside, bool), np.asarray(matched, bool)
+    un = np.sort(np.asarray(unmatched, float))
+    bt = sorted(float(b) for b in boundaries_t)
+    out: list[dict | None] = []
+    for b in bt:
+        i0 = int(np.searchsorted(at, b, side="left"))
+        if i0 >= len(at) or not inside[i0]:
+            out.append(None)
+            continue
+        a0 = float(at[i0])
+        nxt = next((x for x in bt if x > a0), np.inf)
+        limit = min(nxt, end, a0 + cap)
+        j = lock_index(at, inside, matched, un, i0, k, limit)
+        rec = {"entry": a0, "i0": i0, "j": j, "cap": limit - a0, "entry_hit": bool(matched[i0])}
+        if j is None:
+            rec.update(tau=limit - a0, before=None, locked=False)       # capped at C: not locked
+        else:
+            rec.update(tau=float(at[j]) - a0, before=j - i0, locked=True)
+        out.append(rec)
+    return out
+
+
+def lock_share(anchors_t, inside, matched, unmatched, k: int | None = None) -> tuple[int, int]:
+    """Continuity as CMLt: (anchors in a run of at least K consecutive matched anchors with no unmatched prediction
+    between consecutive ones, anchors inside the span)."""
+    k = LOCK_K if k is None else k
+    at = np.asarray(anchors_t, float)
+    un = np.sort(np.asarray(unmatched, float))
+    idx = np.flatnonzero(np.asarray(inside, bool))
+    n_in, run, prev = 0, 0, None
+    for i in idx:
+        if matched[i] and run and not stray(un, at[prev], at[i]):
+            run += 1
+        else:
+            n_in += run if run >= k else 0
+            run = 1 if matched[i] else 0
+        prev = i
+    n_in += run if run >= k else 0
+    return n_in, len(idx)
+
+
+def break_rate(pred, anchors_t, span: tuple[float, float], starts: list[float]) -> tuple[int, float]:
+    """Predictions in the drumless stretches: the union of the scored windows that hold no anchor (the windows PL_u
+    leaves out). Returns (predictions inside it, its length s); break predictions per second is their ratio."""
+    at = np.asarray(anchors_t, float)
+    at = at[(at >= span[0]) & (at < span[1])]
+    iv = []
+    for w0 in starts:
+        w1 = w0 + WIN_S
+        if w0 >= span[0] and w1 <= span[1] and not ((at >= w0) & (at < w1)).any():
+            iv.append([w0, w1])
+    merged: list[list[float]] = []
+    for a, b in sorted(iv):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    p = np.asarray(pred, float)
+    n = sum(int(((p >= a) & (p < b)).sum()) for a, b in merged)
+    return n, float(sum(b - a for a, b in merged))
+
+
+def bar_of(t, beat_s: float, origin_s: float) -> np.ndarray:
+    """A time's human bar on track_grid's grid (beat_s, origin_s): its nearest 16th, 16 to a bar (adtof_refine.slot_of)."""
+    return np.floor_divide(np.round((np.asarray(t, float) - origin_s) / (beat_s / 4)).astype(np.int64), 16)
+
+
+def four_on_the_floor(kicks, beat_s: float, origin_s: float, tol: float = PL_TOL) -> tuple[float, bool]:
+    """A label property of the track, not a predictor (plan 4.26's guard): the share of its human bars holding a kick
+    that hold one within +-tol of each of their 4 beats; flagged at FOTF_SHARE. (nan, False) without kicks."""
+    k = np.sort(np.asarray(kicks, float))
+    if not len(k):
+        return float("nan"), False
+    bars = np.unique(bar_of(k, beat_s, origin_s))
+    ok = 0
+    for b in bars:
+        beats = origin_s + (4 * b + np.arange(4)) * beat_s
+        ok += all(float(np.abs(k - x).min()) <= tol + EPS_T for x in beats)
+    share = ok / len(bars)
+    return float(share), bool(share >= FOTF_SHARE)
+
+
+def anchors_per_bar(anchors_t, beat_s: float, origin_s: float) -> float:
+    """w_E of the entry-weighted sensitivity row: the mean number of anchors per human bar, over the bars that hold
+    any anchor."""
+    at = np.asarray(anchors_t, float)
+    if not len(at):
+        return float("nan")
+    _, n = np.unique(bar_of(at, beat_s, origin_s), return_counts=True)
+    return float(n.mean())
+
+
+def entry_weights(anchors_t, entries: list[float], w_e: float) -> np.ndarray:
+    """Per anchor: w_e at each boundary's entry, 1 elsewhere (the sensitivity row: missing a weighted entry costs as
+    much as missing w_e ordinary anchors)."""
+    at = np.asarray(anchors_t, float)
+    w = np.ones(len(at))
+    for e in entries:
+        w[at == e] = w_e
+    return w
+
+
+def without(a, b) -> np.ndarray:
+    """a (sorted) with each value of b removed once."""
+    a = list(np.sort(np.asarray(a, float)))
+    for x in np.asarray(b, float):
+        a.remove(x)
+    return np.asarray(a, float)
+
+
+def pattern_lock(cycles: list, anchors_t, boundaries_t, starts: list[float], end: float, h: int,
+                 phases_list: list[list[float]], weights=None, k: int | None = None,
+                 cap: float = TAU_CAP_S, dontcare=None) -> dict:
+    """One predictor's pattern lock at horizon h. cycles: (start, period s, predicted times[, nb]) per tracker cycle,
+    on the label clock (an empty cycle abstains: no false predictions, and its anchors are misses). The chance level:
+    the same score after rotate_cycles by each draw's phases (null_phases), per window the mean over the draws (the
+    rotation of an empty cycle is empty, so an abstainer's PL is 0, never below). PL_f, PL_u = F - F0 per window.
+    dontcare: events that are neither anchors nor false (lock_match). At h = 1 also the re-lock per boundary (relock, real and per draw; `end` is its cap at the end of the track, which
+    the caller sets no later than the predictions' span), the lock share and the break predictions."""
+    pred, span = horizon_predictions(cycles, h)
+    real = lock_windows(anchors_t, pred, span, starts, weights, dontcare=dontcare)
+    draws = []
+    for ph in phases_list:
+        p0, s0 = horizon_predictions(rotate_cycles(cycles, ph), h)
+        draws.append(lock_windows(anchors_t, p0, s0, starts, weights, dontcare=dontcare))
+    out: dict = {"real": real, "pred": pred, "span": span, "draws": draws}
+    for r in ("f", "u"):
+        f0 = null_mean([d[f"F_{r}"] for d in draws], len(starts))
+        out[f"F0_{r}"] = f0
+        out[f"PL_{r}"] = np.asarray(real[f"F_{r}"], float) - f0
+    if h == 1:
+        out["relock"] = relock(anchors_t, real["inside"], real["matched"], real["unmatched"], boundaries_t, end, k, cap)
+        out["relock_null"] = [relock(anchors_t, d["inside"], d["matched"], d["unmatched"], boundaries_t, end, k, cap)
+                              for d in draws]
+        out["lock_share"] = lock_share(anchors_t, real["inside"], real["matched"], real["unmatched"], k)
+        out["break"] = break_rate(without(pred, real["ignored"]), anchors_t, span, starts)
+    return out
+
+
 def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarray, snares: np.ndarray,
                   det: np.ndarray, lag: float, beat_s: float, end: float,
                   what: str = "T3") -> tuple[list[dict], HL.LagCheck, int]:
