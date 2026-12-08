@@ -482,27 +482,30 @@ static void repNAfterSilence(uint32_t silence, float out[3]) {
 
 // S3 follows S1's lock (plan 4.7: "a supervisor lock change: remap within the family; reset across families"). Locked at
 // 30 with a kick every 30 frames, the tracker's cycles step to 61.5 frames (x2, 2.5% long: a held decision, as A3's
-// breakdown held 60 for 2 x 29.3) and then to 29.25 (x1, 2.5% short), S1's lock at 30 throughout. Both cycles are in
-// the lock's family, so S3 remaps x2 then x1/2 and keeps its counts. Until 2026-12-07 S3 compared a new cycle with its
-// own last cycle (61.5 against 2 x 29.25 = 58.5: 5% off) and reset: in-family steps of up to 4% each chained past the
-// tolerance with the lock unchanged (A3 under the exact ACF peak lag, plan 11). onCycle(frame, back, period): `back`
-// puts each fractional cycle's start on its own time.
+// breakdown held 60 for 2 x 29.3) and then to 29.25 (x1, 2.5% short), S1's lock at 30 throughout (decisions at 30).
+// The kicks follow the cycles (one at each start, and mid-cycle on the 61.5s), so nothing drifts across bins and no
+// novelty event intervenes. Both cycles are in the lock's family, so S3 remaps x2 then x1/2 and keeps its counts.
+// Until 2026-12-07 S3 compared a new cycle with its own last one (29.25 against 61.5 / 2: 4.9% off) and reset: in-family
+// steps of up to 4% each chained past the tolerance with the lock unchanged (A3 under the exact ACF peak lag).
 static void s3AcrossLockedSteps(float second, float third, float out[2]) {
     RhythmSignals r;
     drive(r, 0, 3000, 30, 30.0f, 30);                 // locked at 30, S3 on 30-frame cycles
     const int lag[3] = {30, 30, 30};
     const float str[3] = {0.5f, 0.5f, 0.5f};
-    double next = 3000.0;
+    double next = 3000.0, mid = -1.0;
     int n = 0;
     for (uint32_t f = 3000; n < 16; f++) {
-        frame(r, f, f % 30 == 0);
+        bool kick = (double)f >= next;                // a kick at each cycle's start ...
+        if (mid >= 0.0 && (double)f >= mid) { kick = true; mid = -1.0; }   // ... and mid-cycle on the long ones
+        frame(r, f, kick);
         if (f % 6 == 0) r.onDecision(f, 30.0f, lag, str);
         if ((double)f >= next) {
             const float per = n < 8 ? second : third;
-            r.onCycle(f, (float)((double)f - next), per);
+            r.onCycle(f, (float)((double)f - next), per);   // `back`: the fractional cycle's start on its own time
+            if (per > 45.0f) mid = next + per / 2.0;
             next += per;
             n++;
-            if (n == 8) out[0] = r.repN();             // scored the 8th cycle at `second`
+            if (n == 8) out[0] = r.repN();             // scored the 7th cycle at `second`
         }
     }
     out[1] = r.repN();
@@ -513,7 +516,8 @@ static void s3AcrossLockedSteps(float second, float third, float out[2]) {
 static void testS3RemapFollowsTheLock() {
     float a[2];
     s3AcrossLockedSteps(61.5f, 29.25f, a);
-    CHECK(a[0] > 20.0f && a[1] > 20.0f, "x2 (61.5) then x1 (29.25) on a lock at 30: repN %f, %f (want the counts kept; a reset leaves under 10)",
+    CHECK(a[0] > 20.0f && a[1] > 20.0f,
+          "x2 (61.5) then x1 (29.25) on a lock at 30: repN %f, %f (want the counts kept; a reset leaves under 10)",
           a[0], a[1]);
 }
 
