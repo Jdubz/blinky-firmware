@@ -126,7 +126,18 @@ def check_view(view) -> bool:
 
 def test_chip_view_known_answers():
     run, ke = _view_run()
-    assert check_view(KS.ChipView(run, ke))
+    assert check_view(KS.ChipView(run, ke, wait=0))
+
+
+def test_chip_view_waits_the_decision_latency():
+    """With the default wait (the decision latency, 4 frames) the call at 11 reads event 10's rejection (made at 14)
+    and the call at 13 event 13's confirmation (made at 17); events stay those up to the call."""
+    run, ke = _view_run()
+    v = KS.ChipView(run, ke)
+    assert v.wait == 4 and not check_view(v)
+    ev = [10, 13, 16]
+    assert v.confirmed(ev)(11) == [] and v.rejected(ev)(11) == [10] and v.events(ev)(11) == [10]
+    assert v.decided(13, 12) is None and v.decided(13, 13) == (9 * 256, True)
 
 
 def test_mutant_views_fail():
@@ -148,7 +159,7 @@ def test_mutant_views_fail():
         def events(frames):
             return lambda frame: [e for e in sorted(frames) if e < frame]
     for cls in (EndDecisions, WholeList, Before):
-        assert not check_view(cls(run, ke)), cls.__name__
+        assert not check_view(cls(run, ke, wait=0)), cls.__name__
 
 
 @needs

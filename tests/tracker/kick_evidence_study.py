@@ -18,8 +18,8 @@ kick-evidence decisions made by then; plan 9, "The kick-stream replay made causa
   all           every kick event of the chip: today's evidence; it must reproduce the chip's own predictions (the
                 dumps), or the what-if isn't measuring the chip (reported as `reproduces_chip`, and for the
                 --no-kick-gate=1 run `reproduces_chip_ungated`)
-  confirmed     the events the chip hasn't rejected by the call: decided with the kick flag, or not decided yet (or
-                abstained); only the trace's fields decide it, never a label
+  confirmed     the events up to the call not rejected (decided with the kick flag, or abstained), each decision read
+                once made (the call + its latency); only the trace's fields decide it, never a label
   human         the human kicks, placed at the known lag: perfect evidence, the ceiling
 T3 (confidence_study's, at the known lag) at h = 1, 2 and 4 for the 1x (S3's counts), the cycle choice's chosen cycle,
 the fixed-bar oracle, and the table's choice. T3s: the same reference on the human snares (unchanged by construction:
@@ -84,20 +84,25 @@ CHOICE_PREDICTORS = W.CHOICE_PREDICTORS          # ("1x", "chosen")
 class ChipView:
     """What the chip's RhythmSignals has when the cycle report at `frame` scores the cycle it ends: the events of frames
     up to the report's (onFrame runs before the cycle report within a frame, AudioTracker::processFrame, so an event of
-    the report's own frame is in), and the kick-evidence decisions made by then (each on the onFrame call
-    kick_evidence_ref.DELAY frames after its event, so an event in a cycle's last frames is undecided when the cycle is
-    scored, and the gate reads it as confirmed).
+    the report's own frame is in), and the kick-evidence decisions made by `frame` + wait.
 
-    Until 2026-12-08 every replay here was fed the run's whole event list and the decisions as at the end of the run.
-    Both look ahead: a cycle cut short by a phase correction (its report before start + period - half a bin) scored the
-    events after its report, which the chip doesn't have yet (and scores in the next cycle instead), and the confirmed
-    stream and the weights read decisions not yet made. The replay then missed the chip's own 1x on 7 of 15 reviews
-    (plan 9, "The week's verdicts"). The providers below are what `rhythm_xref`'s L3 replays (cycle_choice_xref.replay)
-    feed S3: the events of the trace's onFrame calls before the cycle call.
+    Until 2026-12-08 every replay here was fed the run's whole event list: a cycle cut short by a phase correction (its
+    report before start + period - half a bin) scored the events after its report, which the chip doesn't have yet (and
+    scores in the next cycle instead). The replay then missed the chip's own 1x on 7 of 15 reviews (plan 9, "The week's
+    verdicts"). The event providers below are what `rhythm_xref`'s L3 replays (cycle_choice_xref.replay) feed S3: the
+    events of the trace's onFrame calls before the cycle call.
+
+    The decisions: each is made on the onFrame call kick_evidence_ref.DELAY frames after its event, so an event in a
+    cycle's last frames is undecided when the report comes. The chip's own gate (cycle_choice_xref.Replay with the run's
+    decisions) reads it as confirmed; that path doesn't use this view. The offline streams (confirmed, the candidates'
+    flags and weights) wait the decision latency (wait = DELAY: learn the cycle that many frames after its report, as
+    snare_memory_study.provider_of does for snare events), so every event they learn is decided, as a port would do it,
+    and no decision of a later event is read.
 
     ke: kick_evidence_xref.ke_fields of the run's --signals-trace, one per trace line."""
 
-    def __init__(self, run: X.Run, ke: list[tuple]):
+    def __init__(self, run: X.Run, ke: list[tuple], wait: int = KR.DELAY):
+        self.wait = wait
         if len(ke) != len(run.trace):
             raise ValueError("the kick-evidence fields and the trace differ in length")
         self.dec: list[tuple[int, int, int, bool]] = []   # (decision frame, event frame, P Q8 dB, kick), in order
@@ -110,11 +115,11 @@ class ChipView:
         self.index = {d[1]: k for k, d in enumerate(self.dec)}   # event frame -> its decision's index
 
     def made(self, frame: int) -> int:
-        """How many decisions the chip has made by the cycle call at `frame`."""
-        return bisect.bisect_right(self.dframes, frame)
+        """How many decisions are read for the cycle call at `frame`: those made by frame + wait."""
+        return bisect.bisect_right(self.dframes, frame + self.wait)
 
     def decided(self, e: int, frame: int) -> tuple[int, bool] | None:
-        """(P, kick) of event e if decided by the call at `frame`, else None."""
+        """(P, kick) of event e if read for the call at `frame` (made by frame + wait), else None."""
         k = self.index.get(e)
         return None if k is None or k >= self.made(frame) else self.dec[k][2:]
 
@@ -142,8 +147,8 @@ class ChipView:
 
 
 class AsOf:
-    """A weighted replay's per-event (confirmed, Q8 weight) as the chip has them at a cycle call (Lockstep moves it
-    with at(frame)): weigh(P, kick) for an event decided by then, (True, 1) for one not decided yet (the get() default
+    """A weighted replay's per-event (confirmed, Q8 weight) as read at a cycle call (Lockstep moves it with at(frame)):
+    weigh(P, kick) for an event decided by then (ChipView.decided), (True, 1) for one not decided (the get() default
     slot_confirmation.WeightedReplay passes)."""
 
     def __init__(self, view: ChipView, weigh):
