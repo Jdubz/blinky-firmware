@@ -206,10 +206,12 @@ class SectionMemory:
             return {"t": start, "period_f": period_f, "rep": float("nan"), "n": float("nan"),
                     "p": np.zeros(nb), "novelty": False, "reset": reset, "remap": "off-lock"}
         how = "start"
+        lock_s = L / RR.FPS if L is not None and L > 0 else None   # S3 follows the lock (Repetition.remap)
         if self.rep is None:
             self.rep = self._new(REP.n_bins(period_s), period_s)
+            self.rep.follow_lock(lock_s)
         elif abs(period_s / self.rep.cycle_s - 1.0) > 1e-3:
-            how = self.rep.remap(period_s)
+            how = self.rep.remap(period_s, lock_s=lock_s)
         else:
             how = "same"
         p_before = self.rep.p().copy()

@@ -569,13 +569,40 @@ private:
         choice_ = 1;
     }
 
-    // Exact remap within a period family (counts keep their evidence per second); false = reset needed.
-    bool s3Remap(float periodF) {
+    // periodF's multiple of the lock (1/4, 1/2, 1, 2 or 4; sameFamily's test), 0 with no lock or off its family.
+    static float lockMultiple(float periodF, float lock) {
+        if (!(lock > 0.0f && periodF > 0.0f)) return 0.0f;
+        const float hi = periodF > lock ? periodF : lock, lo = periodF > lock ? lock : periodF;
+        for (float m = 1.0f; m <= 4.0f; m *= 2.0f)
+            if (within(hi, m * lo)) return periodF >= lock ? m : 1.0f / m;
+        return 0.0f;
+    }
+
+    // The lock S3's cycle was set against and the cycle's multiple of it (0: no lock), wherever cycle_ is set.
+    void followLock(float lockAtStart) {
+        lockRef_ = lockAtStart > 0.0f ? lockAtStart : 0.0f;
+        lockMult_ = lockMultiple(cycle_, lockRef_);
+    }
+
+    // Exact remap within a period family (counts keep their evidence per second); false = reset needed. S3 follows
+    // S1's lock (plan 4.7: a lock change remaps within the family and resets across it): with the same lock (within
+    // the family tolerance of the one S3's cycle was set against) the remap is the change of the cycle's multiple of
+    // the lock, so S3 resets only when the lock does. Without a lock (or after a lock change) the new cycle is compared
+    // with S3's own. Until 2026-12-07 it always was: in-family steps of up to 4% each chained past the tolerance while
+    // the lock stood still (A3: a held 60-frame cycle, 2.05 beats, then 28.6, 0.98 beats, reset S3 on a 29.3 lock).
+    bool s3Remap(float periodF, float lockAtStart) {
         const float ks[5] = {1.0f, 2.0f, 4.0f, 0.5f, 0.25f};
         float m = 0.0f;
-        int ki = 0;
-        while (ki < 5 && !within(periodF, ks[ki] * cycle_)) ki++;
-        if (ki < 5) m = ks[ki];
+        const float kNew = lockMultiple(periodF, lockAtStart);
+        if (kNew > 0.0f && lockMult_ > 0.0f && ratioOne(lockAtStart, lockRef_)) {
+            const float r = kNew / lockMult_;   // a power of two, exact
+            for (int ki = 0; ki < 5; ki++)
+                if (r == ks[ki]) m = r;
+        } else {
+            int ki = 0;
+            while (ki < 5 && !within(periodF, ks[ki] * cycle_)) ki++;
+            if (ki < 5) m = ks[ki];
+        }
         if (m == 1.0f) { cycle_ = periodF; return true; }   // a new bin width; the pointers keep their carry
         if (m == 0.0f) return false;
         if (m > 1.0f) {
@@ -781,13 +808,15 @@ private:
             cycle_ = periodF;
             s3Reset();
             s3Active_ = true;
+            followLock(lockAtStart);
         } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f) {
-            if (!s3Remap(periodF)) {
+            if (!s3Remap(periodF, lockAtStart)) {
                 nb_ = nBins(periodF);
                 if (nb_ > MAX_BINS) { s3Active_ = false; s3SkippedLong_++; cc_.reset(); return; }
                 cycle_ = periodF;
                 s3Reset();
             }
+            followLock(lockAtStart);
         }
         bool hits[MAX_BINS] = {false};
         bool conf[MAX_BINS] = {false};   // the bin's event not rejected by the kick evidence (so far: the kick gate)
@@ -956,6 +985,7 @@ private:
     uint16_t alpha_[MAX_BINS] = {0}, beta_[MAX_BINS] = {0};
     int nb_ = 0;
     float cycle_ = 0.0f;
+    float lockRef_ = 0.0f, lockMult_ = 0.0f;   // followLock
     float quiet_ = 0.0f, frozen_ = 0.0f, ema_ = 0.0f;
     int below_ = 0;
     float repPred_ = 0.0f, repN_ = 0.0f;
