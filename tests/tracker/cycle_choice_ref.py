@@ -52,7 +52,11 @@ HORIZONS = (1, 2, 4)
 SCORE_KEPT = True            # scoring reads the kept hits (False: every hit, the mutant of before 2026-12-07)
 SEPARATE_LEADS = True        # one lead per predictor (False: one timer for the best challenger, before 2026-12-07)
 PEAK_HIT = True              # a predicted hit was learned as a hit (False: learned at all, before 2026-12-08)
-ANCHORED = True              # the pointer steps from a fixed anchor (False: each step rounded on its own, before 2026-12-07)
+ANCHORED = True              # mutant switch kept for the old rules: False rounds each step on its own (before 2026-12-07)
+# The pointer's rule (plan 4.24): "carried" (since 2026-12-08: each cycle's time to the next start in its own period's bins,
+# added to a carried remainder and rounded; no re-anchoring), "anchored" (2026-12-07: from an anchor re-set at every
+# change of S3's stored cycle, converted with it; ANCHORED False: each step rounded on its own). The others are mutants.
+POINTER = "carried"
 PRECISION = 2e-4             # float32 (chip) vs float64 here: F and lead agree far closer than this (choose())
 
 
@@ -365,8 +369,9 @@ class Driver:
         self.new_slot = new_slot    # S3 with the section reset on a new slot (repetition.Repetition)
         self.rep: REP.Repetition | None = None
         self.cc = CycleChoiceRef()
-        self.anchor = None          # the pointers' anchor (s), None: re-anchor at the next cycle
+        self.anchor = None          # the pointers' anchor (s), None: re-anchor at the next cycle (POINTER "anchored")
         self.pos = 0
+        self.carry = 0.0            # the carried remainder, bins (POINTER "carried"; zeroed at formation)
         self.log: list[dict] = []
 
     def cycle(self, start: float, period: float, on_lock: bool = True, next_start: float | None = None) -> dict:
@@ -381,7 +386,7 @@ class Driver:
                 hits = REP.cycle_hits(self.kicks, start, period, REP.n_bins(period))
                 if rep.silence(bool(hits.any()), period) == "reset":
                     self._form()
-                self.cc.skip(rep.nb, self._bins(start, nxt))
+                self.cc.skip(rep.nb, self._bins(start, nxt, rep.cycle_s))
             return self._state(ev)
         if rep is None:
             nb = REP.n_bins(period)
@@ -406,11 +411,11 @@ class Driver:
             self._form()
             ev["formed"] = True
         if o["frozen"]:
-            self.cc.skip(rep.nb, self._bins(start, nxt))
+            self.cc.skip(rep.nb, self._bins(start, nxt, period))
             return self._state(ev)
         if o["new_slot"]:
             a, b = np.zeros_like(a), np.zeros_like(b)   # a new section from this cycle: nothing predicted it
-        ev["scored"] = self.cc.cycle(hits, a, b, period * FPS, o["novelty"], self._bins(start, nxt),
+        ev["scored"] = self.cc.cycle(hits, a, b, period * FPS, o["novelty"], self._bins(start, nxt, period),
                                      o["keep"] if self.confirmed is not None else None)
         ev["hits"] = hits
         return self._state(ev)
@@ -418,16 +423,24 @@ class Driver:
     def _form(self) -> None:
         self.cc.form(self.rep.nb)
         self.anchor = None
+        self.carry = 0.0
 
-    def _bins(self, start: float, nxt: float) -> int:
-        """The pointers' step from this cycle's start to the next one's (plan 4.24, revised 2026-12-07): the next start's
-        position relative to the anchor (the start of the cycle where S3's bins were last set: formation or a remap),
-        in S3's current bins, rounded half away from zero, less the last position. Each position is computed afresh from
-        the anchor, so start jitter never accumulates, and the time-to-bins conversion spans one constant cycle only.
-        ANCHORED False: the step rounded on its own (before 2026-12-07)."""
+    def _bins(self, start: float, nxt: float, ref_s: float) -> int:
+        """The pointers' step from this cycle's start to the next one's (plan 4.24). POINTER "carried" (since
+        2026-12-08): the time between the starts in bins of ref_s / nb (ref_s: the cycle's own period on the lock, S3's
+        stored cycle off it), added to the carried remainder and rounded half away from zero; the rest is carried. A
+        start's jitter cancels between its two steps, and nothing re-anchors at a period change. "anchored" (the rule of
+        2026-12-07, a mutant now): the next start's position from the anchor (re-set at formation and at every change
+        of S3's cycle) in S3's stored cycle's bins, less the last position; ANCHORED False: the step rounded alone."""
+        nb = self.rep.nb
+        if POINTER == "carried":
+            tot = self.carry + (nxt - start) / ref_s * nb
+            step = int(math.floor(tot + 0.5)) if tot >= 0 else -int(math.floor(-tot + 0.5))
+            self.carry = tot - step
+            return step
         if self.anchor is None or not ANCHORED:
             self.anchor, self.pos = start, 0
-        x = (nxt - self.anchor) / self.rep.cycle_s * self.rep.nb
+        x = (nxt - self.anchor) / self.rep.cycle_s * nb
         p = int(math.floor(x + 0.5)) if x >= 0 else -int(math.floor(-x + 0.5))
         step, self.pos = p - self.pos, p
         return step
