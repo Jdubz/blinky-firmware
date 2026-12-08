@@ -460,7 +460,8 @@ def report(rows: list[dict]) -> str:
                  f"{'  POOR' if g['poor_fit'] else '      '}  wrap {w['median']} / {w['max']} ms  "
                  f"minor {mn['n']} ({mn['source']})")
     L.append("")
-    L.append("PER TRACK: PL_f h1 / PL_u h1 (each predictor's on its windows shared with the fold; the fold's beside)")
+    L.append("PER TRACK: PL_f h1 / PL_u h1 (each predictor's on its windows shared with the fold; beside, the fold's "
+             "own PL_f h1 on all its windows)")
     L.append(f"{'track':28s} " + " ".join(f"{p:>17s}" for p in PREDICTORS if p != FOLD) + "   fold   4otf  bnd")
     for t in rows:
         cells = []
@@ -470,7 +471,7 @@ def report(rows: list[dict]) -> str:
             a = t["rows"][p]["PL_f_h1"][0]
             b = t["rows"][p]["PL_u_h1"][0]
             cells.append(f"{f3(a):>8s}/{f3(b):>8s}")
-        fold = t["rows"]["1x"]["PL_f_h1"][1]
+        fold = t["own"][FOLD]["rot16"]["f"]
         L.append(f"{t['track']:28s} " + " ".join(cells) + f" {f3(fold):>7s} {'Y' if t['four_on_the_floor']['flag'] else '-':>5s}"
                  f" {len(t['boundaries']):>4d}")
     L.append("")
