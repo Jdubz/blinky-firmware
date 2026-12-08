@@ -35,6 +35,12 @@ SPARSE_BREAK = {"K": [0, 6, 10], "S": [], "H": []}
 # A13h (plan 4.16, the hi-hat grid): A13 with closed hats on every 16th, the regular fast pulse the tatum reads while the
 # kicks alone mislead the period decision.
 SPARSE_BREAK_HATS = {"K": [0, 6, 10], "S": [], "H": list(range(16))}
+# A17 (plan 4.26, the pattern lock's win case): A13's sparse breakbeat at 128 BPM with a backbeat, and a bass line
+# doubling its accents (one note on every kick and snare step, plus one on 14), one pitch per bar from BASS_LINE_HZ in
+# turn. A predictor locked to the bass predicts every anchor and one extra a bar; one locked to the kicks alone
+# predicts 3 of 5: the bass wins on the pattern lock (F 10/11 against 6/8) and loses on T3 (6/9 against 1).
+BACKBEAT_BREAK = {"K": [0, 6, 10], "S": [4, 12], "H": []}
+ACCENT_BASS_STEPS = [0, 4, 6, 10, 12, 14]
 # A12: a moving bass line under A1's kicks: notes on these steps, one pitch per bar from BASS_LINE_HZ in turn. Step 0
 # sounds with the kick; the rest fall between kicks (the bass events the un-biased kick picker can't tell from kicks:
 # reggaeton, amapiano, dnb-liquid in phase 2).
@@ -380,7 +386,7 @@ def _finish_808(tr: Track) -> None:
 
 
 def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndarray, Truth]:
-    """A1..A16, A2d, A12p, A12h, A13h and A15c of the plan's sections 3.2, 4.15, 4.25 and 11, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
+    """A1..A17, A2d, A12p, A12h, A13h and A15c of the plan's sections 3.2, 4.15, 4.25, 4.26 and 11, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
     these classes (comma-separated Track keys, e.g. "S" or "H,N"); the truth is the full scenario's."""
 
     def Track(seconds, seed_):  # noqa: N802 (the scenarios below read as before)
@@ -460,6 +466,17 @@ def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndar
     elif name == "A13":
         tr = Track(60, seed)
         tr.bars(SPARSE_BREAK, 172, 0.0, 44)
+    elif name == "A17":
+        tr = Track(60, seed)
+        tr.bars(BACKBEAT_BREAK, 128, 0.0, 32)
+        rng = np.random.default_rng([seed, 17])          # its own generator: the drums' draws stay A13's
+        tr.sounds.update({f"N{i}": bass_note(rng, f) for i, f in enumerate(BASS_LINE_HZ)})
+        step = 60 / 128 / 4
+        for b in range(32):
+            for st in ACCENT_BASS_STEPS:
+                tr.hit(f"N{b % len(BASS_LINE_HZ)}", b * 16 * step + st * step)
+        tr.truth.others["bass"] = sorted(x for k in list(tr.truth.others) if k.startswith("N")
+                                         for x in tr.truth.others.pop(k))
     elif name == "A13h":
         tr = Track(60, seed)
         tr.bars(SPARSE_BREAK_HATS, 172, 0.0, 44)

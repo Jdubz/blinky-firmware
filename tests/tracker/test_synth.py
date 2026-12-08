@@ -5,7 +5,7 @@ import pytest
 
 import synth as S
 
-ALL = [f"A{i}" for i in range(1, 17)] + ["A2d", "A12p", "A12h", "A13h", "A15c"]
+ALL = [f"A{i}" for i in range(1, 18)] + ["A2d", "A12p", "A12h", "A13h", "A15c"]
 
 
 @pytest.mark.parametrize("name", ALL)
@@ -95,7 +95,8 @@ def onset_env(pcm, t, frame=0.0005):
 
 TRUTH_CASES = [("A1", "H", "hats"), ("A4", "S", "snares"), ("A4", "H", "hats"), ("A5", "S", "snares"),
                ("A6", "S", "snares"), ("A11", "S", "snares"), ("A11", "K", "kicks"), ("A13", "K", "kicks"),
-               ("A12h", "H", "hats"), ("A13h", "H", "hats"), ("A13h", "K", "kicks"), ("A14", "S", "snares"), ("A14", "K", "kicks"), ("A16", "H", "hats")]
+               ("A12h", "H", "hats"), ("A13h", "H", "hats"), ("A13h", "K", "kicks"), ("A14", "S", "snares"), ("A14", "K", "kicks"), ("A16", "H", "hats"),
+               ("A17", "K", "kicks"), ("A17", "S", "snares")]
 
 
 @pytest.mark.parametrize("name,solo,cls", TRUTH_CASES, ids=[f"{n}-{c}" for n, _, c in TRUTH_CASES])
@@ -111,11 +112,12 @@ def test_truth_matches_the_audio_per_class(name, solo, cls):
     assert np.median(np.abs(err)) <= 0.001 and np.abs(err).max() <= 0.002, (err.min(), err.max())
 
 
-def test_truth_bass_notes_match_the_audio():
-    """A12's bass notes ramp in over 10 ms under the last note's tail, so their onset is found by matched filtering:
-    the solo bass audio correlated with each note's own waveform (bass_note at that bar's pitch) peaks within 1 ms of
-    the listed time."""
-    pcm, tr = S.scenario("A12", solo="N0,N1,N2,N3")
+@pytest.mark.parametrize("name", ["A12", "A17"])
+def test_truth_bass_notes_match_the_audio(name):
+    """A12's and A17's bass notes ramp in over 10 ms under the last note's tail, so their onset is found by matched
+    filtering: the solo bass audio correlated with each note's own waveform (bass_note at that bar's pitch) peaks
+    within 1 ms of the listed time."""
+    pcm, tr = S.scenario(name, solo="N0,N1,N2,N3")
     x = pcm.astype(float)
     bar = 16 * 60 / 128 / 4
     errs = []
@@ -388,3 +390,28 @@ def test_clap_kits_place_their_claps():
         else:
             assert len(set(st)) > 2
         assert np.array_equal(tr.render(), SY.clap_kit_track(kind).render())
+
+
+def test_a17_bass_doubles_the_accents():
+    """A17 (plan 4.26): kicks on 0, 6, 10 and snares on 4, 12 of each of 32 bars at 128 BPM, and a bass note within
+    2 ms of every kick and snare (the same rendered sample), plus one on step 14: 6 a bar, none anywhere else. A13's
+    kicks at 128 BPM: the same steps."""
+    _, tr = S.scenario("A17")
+    step = 60 / 128 / 4
+    assert tr.beat_s == pytest.approx(60 / 128) and not tr.hats
+    assert len(tr.kicks) == 3 * 32 and len(tr.snares) == 2 * 32
+    rel = lambda ts: sorted(set(int(round((t % (16 * step)) / step)) % 16 for t in ts))   # noqa: E731
+    assert rel(tr.kicks) == [0, 6, 10] and rel(tr.snares) == [4, 12]
+    bass = np.asarray(tr.others["bass"])
+    assert len(bass) == 6 * 32 and rel(bass) == S.ACCENT_BASS_STEPS
+    accents = np.sort(np.concatenate([tr.kicks, tr.snares]))
+    near = np.abs(bass[:, None] - accents[None, :]).min(axis=1)
+    assert np.abs(np.abs(accents[:, None] - bass[None, :]).min(axis=1)).max() <= 0.002
+    assert (near <= 0.002).sum() == 5 * 32 and (near > 0.1).sum() == 32           # step 14: a 16th from any accent
+
+
+def test_a17_is_reproducible_and_seeded():
+    a, ta = S.scenario("A17", seed=3)
+    b, tb = S.scenario("A17", seed=3)
+    assert a.tobytes() == b.tobytes() and ta == tb
+    assert S.scenario("A17", seed=4)[0].tobytes() != a.tobytes()
