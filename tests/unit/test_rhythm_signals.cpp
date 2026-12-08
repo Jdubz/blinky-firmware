@@ -629,6 +629,51 @@ static void testS3RemapFollowsTheLock() {
           a[0], a[1]);
 }
 
+// S3's "same lock" is S1's lock, not its value (plan 4.7: S3 resets only when the lock changes). S1's lock follows its
+// in-family decisions step by step (each within the family tolerance of the last), so between two cycle reports it can
+// move by more than the tolerance with no switch. Locked at 30, the decisions and cycles move to 29.4 (8 cycles; S3
+// remaps "same" and, until 2026-12-08, re-recorded 29.4 as its lock), then two decisions inside the last 29.4 cycle
+// (30.0, 30.6) carry the lock to 30.6, 4.1% off 29.4, with no switch, and the cycles follow at 30.6. Until 2026-12-08
+// S3 read that as a lock change, compared 30.6 with its own 29.4 (4.1% off: "another family") and reset; found on
+// reggaeton-fuego-lento's breakdown (S1's lock 20.37 -> 19.58 -> 20.38 frames, counts 101 -> 1 four seconds before the
+// drums came back; the cycle_choice study's return split, run 48072710307, traced in 48081827691 and 48087233616).
+static void s3ThroughLockDrift(float out[2], uint16_t& sw, float& lock) {
+    RhythmSignals r;
+    drive(r, 0, 3000, 30, 30.0f, 30);                 // locked at 30, S3 on 30-frame cycles
+    const int lag[3] = {30, 30, 30};
+    const float str[3] = {0.5f, 0.5f, 0.5f};
+    double next = 3000.0;
+    int n = 0;
+    float dec = 29.4f;
+    for (uint32_t f = 3000; n < 16; f++) {
+        const bool kick = (double)f >= next;          // a kick at each cycle's start
+        frame(r, f, kick);
+        const float per = n < 8 ? 29.4f : 30.6f;
+        if (n == 8 && (double)f >= next - 12.0) dec = (double)f >= next - 6.0 ? 30.6f : 30.0f;  // inside the 8th cycle
+        if (f % 6 == 0) r.onDecision(f, dec, lag, str);
+        if (kick) {
+            r.onCycle(f, (float)((double)f - next), per);
+            next += per;
+            n++;
+            if (n == 9) out[0] = r.repN();             // the last 29.4 cycle scored
+        }
+    }
+    out[1] = r.repN();
+    sw = r.switches();
+    lock = r.lockPeriod();
+}
+
+static void testS3KeepsItsCountsThroughLockDrift() {
+    float a[2];
+    uint16_t sw = 0;
+    float lock = 0.0f;
+    s3ThroughLockDrift(a, sw, lock);
+    CHECK(sw == 0 && lock == 30.6f, "the lock drifts to 30.6 with no switch: %u switches, lock %f", sw, lock);
+    CHECK(a[0] > 50.0f && a[1] > 50.0f,
+          "S1's lock 30 -> 29.4 -> 30.6 with no switch: repN %f, %f (want the counts kept; a reset leaves under 10)",
+          a[0], a[1]);
+}
+
 static void testS3ResetsAfterSilenceOffTheLock() {
     float a[3], b[3];
     repNAfterSilence(2190, a);
@@ -1139,6 +1184,7 @@ int main() {
     testQuietGapCantAlias();
     testRemapAtCeilingKeepsP();
     testS3RemapFollowsTheLock();
+    testS3KeepsItsCountsThroughLockDrift();
     testOffLockReportsNan();
     testNoLockBeforeTheFirstLock();
     testCycleStartedBeforeTheLockHasNone();

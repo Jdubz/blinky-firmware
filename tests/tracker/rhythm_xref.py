@@ -453,10 +453,12 @@ def cycle_lock(first_lock: int | None, frame: int, back: float, o: tuple) -> flo
     phase2_study.cycle_lock_of defines it. The traced lock after the call (a switch applied at this boundary is in
     force for the cycle it starts), or none (0) before S1's first lock (until then L follows g, which is not a lock) and
     for a cycle that started before the decision S1 first locked at (first_lock, its frame: a forward phase correction
-    reports the cycle at a decision, back frames after its start)."""
+    reports the cycle at a decision, back frames after its start). A repetition.Lock: the value with its identity, S1's
+    switch count (S3 follows the same lock while it holds, RhythmSignals::s3Remap)."""
+    sw = int(o[O_SW])   # the lock's identity: S1's switches so far (RhythmSignals' prevSw_; S3's same lock)
     if not o[O_LOCKED] or first_lock is None or not (first_lock <= np.float32(np.float32(frame) - np.float32(back))):
-        return 0.0
-    return o[O_L]
+        return REP.Lock(0.0, sw)
+    return REP.Lock(o[O_L], sw)
 
 
 def first_lock_tracker():

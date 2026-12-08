@@ -259,7 +259,7 @@ public:
             switches_++;
         }
         if (havePrev_) {
-            scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_, frame, back);
+            scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_, prevSw_, frame, back);
             // S1's re-open reads the last two ENDED cycles, both scored (phase2_study.completed_reps): an unscored
             // cycle (off the lock, frozen, too long) ends the run, so a collapse from before a breakdown can't
             // re-open the lock after it.
@@ -276,6 +276,7 @@ public:
         // locked at (a forward phase correction reports the cycle at a decision, `back` frames after its start) started
         // without one. Until 2026-12-05 the chip took L after the call, locked or not.
         prevLock_ = (locked_ && (float)lockFrame_ <= (float)frame - back) ? L_ : 0.0f;
+        prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
     }
 
     void onPattern(const float* p, int n) {
@@ -578,23 +579,27 @@ private:
         return 0.0f;
     }
 
-    // The lock S3's cycle was set against and the cycle's multiple of it (0: no lock), wherever cycle_ is set.
-    void followLock(float lockAtStart) {
-        lockRef_ = lockAtStart > 0.0f ? lockAtStart : 0.0f;
-        lockMult_ = lockMultiple(cycle_, lockRef_);
+    // The lock S3's cycle was set against (its identity: S1's switch count then) and the cycle's multiple of it (0: no
+    // lock), wherever cycle_ is set.
+    void followLock(float lockAtStart, uint16_t swAtStart) {
+        lockSw_ = swAtStart;
+        lockMult_ = lockMultiple(cycle_, lockAtStart > 0.0f ? lockAtStart : 0.0f);
     }
 
     // Exact remap within a period family (counts keep their evidence per second); false = reset needed. S3 follows
-    // S1's lock (plan 4.7: a lock change remaps within the family and resets across it): with the same lock (within
-    // the family tolerance of the one S3's cycle was set against) the remap is the change of the cycle's multiple of
-    // the lock, so S3 resets only when the lock does. Without a lock (or after a lock change) the new cycle is compared
-    // with S3's own. Until 2026-12-07 it always was: in-family steps of up to 4% each chained past the tolerance while
-    // the lock stood still (A3: a held 60-frame cycle, 2.05 beats, then 28.6, 0.98 beats, reset S3 on a 29.3 lock).
-    bool s3Remap(float periodF, float lockAtStart) {
+    // S1's lock (plan 4.7: a lock change remaps within the family and resets across it): with the same lock as the one
+    // S3's cycle was set against (no S1 switch since: S1's lock follows its in-family decisions, so its value drifts
+    // with no lock change) the remap is the change of the cycle's multiple of the lock, so S3 resets only when the lock
+    // does. Without a lock (or after a lock change) the new cycle is compared with S3's own. Until 2026-12-07 it always
+    // was: in-family steps of up to 4% each chained past the tolerance while the lock stood still (A3: a held 60-frame
+    // cycle, 2.05 beats, then 28.6, 0.98 beats, reset S3 on a 29.3 lock). Until 2026-12-08 the same lock was a value
+    // within the tolerance of the one recorded, re-recorded at every remap, so S1's drift chained past it instead
+    // (reggaeton-fuego-lento's breakdown: 19.58 recorded, then 20.38 with no switch, 4.1% off: a reset).
+    bool s3Remap(float periodF, float lockAtStart, uint16_t swAtStart) {
         const float ks[5] = {1.0f, 2.0f, 4.0f, 0.5f, 0.25f};
         float m = 0.0f;
         const float kNew = lockMultiple(periodF, lockAtStart);
-        if (kNew > 0.0f && lockMult_ > 0.0f && ratioOne(lockAtStart, lockRef_)) {
+        if (kNew > 0.0f && lockMult_ > 0.0f && swAtStart == lockSw_) {
             const float r = kNew / lockMult_;   // a power of two, exact
             for (int ki = 0; ki < 5; ki++)
                 if (r == ks[ki]) m = r;
@@ -805,7 +810,8 @@ private:
         return h < nb ? (int)h : nb;
     }
 
-    void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint32_t now, float nextBack) {
+    void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint16_t swAtStart, uint32_t now,
+                    float nextBack) {
         haveRep_ = false;   // until this cycle is scored: a skipped cycle reports no value, not the last one
         havePs_ = false;
         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) {
@@ -824,15 +830,15 @@ private:
             cycle_ = periodF;
             s3Reset();
             s3Active_ = true;
-            followLock(lockAtStart);
+            followLock(lockAtStart, swAtStart);
         } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f) {
-            if (!s3Remap(periodF, lockAtStart)) {
+            if (!s3Remap(periodF, lockAtStart, swAtStart)) {
                 nb_ = nBins(periodF);
                 if (nb_ > MAX_BINS) { s3Active_ = false; s3SkippedLong_++; cc_.reset(); return; }
                 cycle_ = periodF;
                 s3Reset();
             }
-            followLock(lockAtStart);
+            followLock(lockAtStart, swAtStart);
         }
         bool hits[MAX_BINS] = {false};
         bool conf[MAX_BINS] = {false};   // the bin's event not rejected by the kick evidence (so far: the kick gate)
@@ -1011,7 +1017,7 @@ private:
     uint16_t alpha_[MAX_BINS] = {0}, beta_[MAX_BINS] = {0};
     int nb_ = 0;
     float cycle_ = 0.0f;
-    float lockRef_ = 0.0f, lockMult_ = 0.0f;   // followLock
+    float lockMult_ = 0.0f;   // followLock (lockSw_ with the small members)
     float quiet_ = 0.0f, frozen_ = 0.0f, ema_ = 0.0f;
     int below_ = 0;
     float repPred_ = 0.0f, repN_ = 0.0f;
@@ -1043,6 +1049,7 @@ private:
 
     // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
     uint16_t switches_ = 0;
+    uint16_t lockSw_ = 0, prevSw_ = 0;   // followLock's lock identity (S1's switches then); the reported cycle's
     uint8_t choice_ = 1;
     bool havePresence_ = false, haveKick_ = false, haveFrame_ = false, locked_ = false, haveSupport_ = false;
     bool haveAgree_ = false, haveAgreeLock_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false;

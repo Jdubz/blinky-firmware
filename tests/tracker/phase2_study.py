@@ -337,10 +337,10 @@ def cycle_lock_of(sup, first_lock: int | None, start_f: float) -> float | None:
     (first_lock, its frame: a forward phase correction reports a cycle at a decision, after its start).
 
     LOCK_RULE "before" (run_signals) replays the reference until 2026-12-05: the lock as of the last decision, locked
-    or not, without the boundary's switch."""
+    or not, without the boundary's switch. The lock is a repetition.Lock carrying S1's switch count, as the chip's.
     if not sup.locked or first_lock is None or not first_lock <= start_f:
         return None
-    return sup.L
+    return REP.Lock(sup.L, sup.switches)   # with its identity: S3's same lock is S1's (Repetition.same_lock)
 
 
 def completed_reps(s3: list[dict], n: int = REOPEN_CYCLES) -> list[float]:
