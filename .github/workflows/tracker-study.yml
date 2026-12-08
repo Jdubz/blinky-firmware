@@ -3,6 +3,11 @@
 # in the log, the step summary and the `study` artifact. Every run passes the test gate (below) first.
 #
 #   gh workflow run tracker-study.yml -f study=pattern_bias
+#
+# before_after (coupled-rhythm plan 11) runs two harnesses on the same audio: this ref's (the fix) and the one `base`
+# builds (its firmware and harness program; default staging), scored by this ref's study:
+#
+#   gh workflow run tracker-study.yml --ref my-branch -f study=before_after -f base=staging
 name: Tracker study
 
 on:
@@ -11,7 +16,10 @@ on:
       study:
         description: "which study"
         type: choice
-        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, snare_stage_d, snare_memory, snare_memory_diag, snare_memory_diag_tme, subframe, pattern_loss, ceiling, swing, ducking, pattern_sequence, lock_parity, cycle_choice, kick_evidence, pumping, tatum, phase_filter]
+        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, snare_stage_d, snare_memory, snare_memory_diag, snare_memory_diag_tme, subframe, pattern_loss, ceiling, swing, ducking, pattern_sequence, lock_parity, cycle_choice, kick_evidence, pumping, tatum, phase_filter, before_after]
+      base:
+        description: "before_after only: the git ref whose harness is the 'before' side"
+        default: "staging"
       fps:
         description: "simulated loop rate"
         default: "60"
@@ -26,13 +34,15 @@ jobs:
     timeout-minutes: 180  # the test gate first, then the study (snare_stage_b alone takes about 85 min after a 10 min gate; snare_stage_d fits 15 variants)
     steps:
     - uses: actions/checkout@v5
+      with:
+        fetch-depth: 0  # before_after builds its base from another ref
     - name: Corpus submodule
       run: git submodule update --init --depth 1 corpus
     # drum_errors, repetition_labels, confidence, snare_stage_a/b (and the rest listed) score against the owner's complete reviews only
     # (blinky-corpus edm/drums_human/), so they read the corpus's current main, not the pin: the reviews
     # land there every few minutes.
     - name: Corpus main (reviewed-track studies)
-      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "snare_stage_d", "snare_memory", "snare_memory_diag", "snare_memory_diag_tme", "subframe", "pattern_loss", "ceiling", "swing", "ducking", "pattern_sequence", "lock_parity", "cycle_choice", "kick_evidence", "pumping", "tatum", "phase_filter"]'), inputs.study)
+      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "snare_stage_d", "snare_memory", "snare_memory_diag", "snare_memory_diag_tme", "subframe", "pattern_loss", "ceiling", "swing", "ducking", "pattern_sequence", "lock_parity", "cycle_choice", "kick_evidence", "pumping", "tatum", "phase_filter", "before_after"]'), inputs.study)
       run: git -C corpus fetch --depth 1 origin main && git -C corpus checkout --detach FETCH_HEAD && git -C corpus log --oneline -1
 
     - uses: actions/setup-python@v5
@@ -50,6 +60,24 @@ jobs:
           tests/tracker/tracker_harness.cpp blinky-things/audio/AudioTracker.cpp \
           blinky-things/audio/SharedSpectralAnalysis.cpp blinky-things/inputs/AdaptiveMic.cpp \
           blinky-things/types/BlinkyAssert.cpp -o build/tracker_harness
+
+    # before_after's base side: the harness exactly as `base` builds it (its firmware and its harness program), as
+    # tracker-ab.yml builds it; the study and the corpus stay this ref's, so both sides are scored the same way.
+    - name: Build base harness (before_after)
+      if: inputs.study == 'before_after'
+      env:
+        BASE: ${{ inputs.base }}
+      run: |
+        git rev-parse --verify "origin/$BASE^{commit}" >/dev/null 2>&1 && ref="origin/$BASE" || ref="$BASE"
+        echo "base: $ref = $(git rev-parse "$ref^{commit}")"
+        mkdir -p build/base
+        git archive "$ref" blinky-things blinky-simulator tests/tracker | tar -x -C build/base
+        cd build/base
+        g++ -std=c++17 -O2 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
+          -Iblinky-simulator/include -Iblinky-things \
+          tests/tracker/tracker_harness.cpp blinky-things/audio/AudioTracker.cpp \
+          blinky-things/audio/SharedSpectralAnalysis.cpp blinky-things/inputs/AdaptiveMic.cpp \
+          blinky-things/types/BlinkyAssert.cpp -o ../tracker_harness_base
 
     # The test gate (coupled-rhythm plan R9: a measurement made with an untested tool is not a result). Before any
     # study runs: the whole tests/tracker suite with the harness and the tracker's C++ unit tests as PR validation
@@ -70,6 +98,8 @@ jobs:
         # one command per line: under bash -e a failure inside `a && b` that isn't the last command doesn't stop
         g++ -std=c++17 -Wall -Wextra -Werror -O1 -g $UB -Iblinky-things tests/unit/test_sliding_acf.cpp -o build/test_sliding_acf
         build/test_sliding_acf
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g $UB -Iblinky-things tests/unit/test_bpm_jump.cpp -o build/test_bpm_jump
+        build/test_bpm_jump
         for opt in -O1 -Ofast; do
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g $UB -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
           build/test_rhythm_signals
@@ -101,6 +131,7 @@ jobs:
           snare_memory_diag) extra=(--diagnose techno-dub-groove); STUDY=snare_memory ;;  # snare doc 9 D.11's zero
           snare_memory_diag_tme) extra=(--diagnose techno-minimal-emotion); STUDY=snare_memory ;;  # its resets (plan 4.7)
           subframe) extra=(--noise-out subframe_noise.json) ;;  # each review's own noise (verdict.py, plan section 6)
+          before_after) extra=(--base-harness build/tracker_harness_base) ;;  # plan 11: the fix against its base
         esac
         python "tests/tracker/${STUDY}_study.py" --harness build/tracker_harness --fps "$FPS" \
           --json study.json "${extra[@]}" | tee study.txt

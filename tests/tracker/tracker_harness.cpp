@@ -11,6 +11,7 @@
 //   plp_conf,plp_value,act   (pattern-bias inputs and picker activation, #340)
 //   periodicity,acf_peak,reliability,nn_agree,source,slot,accent_phase,pattern_len
 //            (the tracker's confidences and their context, coupled-rhythm plan phase 1)
+//   ..., slot_resets   (the last column: slot-cache resets on a tempo jump so far, plan 11)
 // --pattern-dump=PATH: at each phase wrap, t_ms,period_f,len and the accent-aligned pattern (len values).
 // --ps-dump=PATH: at each RhythmSignals cycle call (plan 4.18, the two-cycle memory's predictions), after it:
 //   frame,back,period,s3_active,nb,s3_cycle,choice,stored,last|S3's 1x p (nb values)|the table's p at horizons
@@ -30,6 +31,9 @@
 //   --snare-restarts=PATH: the frame of each new-track signal (S3's 30 s silence reset); both instances restart their
 //   normaliser at the first candidate after it.
 // --no-snare=1: the snare score off (L4: everything else byte-identical).
+// --level-dump=PATH: one row per spectral frame: sframe,end_sample,loop,level,mic_level,valley,peak. level is rhythm
+//   source 2 as the frame wrote it (its own samples' level, plan 11), mic_level the mic's level at that update(),
+//   valley and peak its normalizer's window; loop counts update() calls, so frames sharing a loop came in one update.
 // The frame dump (--frame-features) ends with upulse (the un-biased shadow picker's strength) and sframe (the
 //   frame on RhythmSignals' clock).
 // --rhythm-oracle=PATH: one pulse time (s, audio clock) per line; the rhythm sources named by
@@ -138,6 +142,7 @@ int usage() {
         "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
         "  --snare-restarts=PATH  the frame of each new-track signal (the snare normaliser restarts after it)\n"
         "  --no-snare=1  the snare score off (stage D, L4)\n"
+        "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n");
     return 2;
 }
@@ -229,6 +234,21 @@ void hook(void*) {
 }  // namespace FrameDump
 static const char* g_frameFeatures = nullptr;
 
+// ---- Per-frame level (--level-dump=PATH, plan 11: each frame of a multi-frame update carries its own level) ----
+namespace LevelDump {
+FILE* out = nullptr;
+AudioTracker* tracker = nullptr;
+uint64_t loop = 0;   // update() calls so far: the update the frame came in
+void hook() {
+    const AdaptiveMic& m = tracker->getMicForTuning();
+    std::fprintf(out, "%u,%u,%llu,%.9g,%.9g,%.9g,%.9g\n", tracker->getSignalFrame(),
+                 tracker->getLastFrameEndSampleIdx(), static_cast<unsigned long long>(loop),
+                 static_cast<double>(tracker->getLastFrameLevel()), static_cast<double>(m.getLevel()),
+                 static_cast<double>(m.getValleyLevel()), static_cast<double>(m.getPeakLevel()));
+}
+}  // namespace LevelDump
+static const char* g_levelDump = nullptr;
+
 // ---- Snare score dumps (--snare-dump / --snare-full-dump, stage D) ----
 // One row per decision: the candidate's frame (RhythmSignals' clock), the decisions so far, scored, logit, p, event,
 // the decision's own frame (dframe: the clock at the decision, 2 frames after the candidate unless an overrun advanced
@@ -311,6 +331,7 @@ void harnessFrameHook(void*) {
     if (FrameDump::out) FrameDump::hook(nullptr);
     if (SnareDump::fullOut) SnareDump::stepFull();
     if (PhaseTrace::out) PhaseTrace::frame();
+    if (LevelDump::out) LevelDump::hook();
 }
 
 // ---- Tempo decision trace (--acf-trace=PATH, ACF equivalence) ----
@@ -863,6 +884,10 @@ int main(int rawArgc, char** rawArgv) {
                 g_frameFeatures = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--level-dump=", 13) == 0) {
+                g_levelDump = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--frame-features-exact=", 23) == 0) {
                 FrameDump::exact = std::atoi(eq + 1) != 0;
                 continue;
@@ -982,7 +1007,8 @@ int main(int rawArgc, char** rawArgv) {
                       "plp_conf,plp_value,act,periodicity,acf_peak,reliability,nn_agree,"
                       "source,slot,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
-                      "ps_pred,ps_choice,cc_mult,cc_f,cc_f1,kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p\n");
+                      "ps_pred,ps_choice,cc_mult,cc_f,cc_f1,kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
+                      "slot_resets\n");
 
     HostTime time;
     HostPdm pdm;
@@ -1099,7 +1125,17 @@ int main(int rawArgc, char** rawArgv) {
         PhaseTrace::tracker = &tracker;
         tracker.setPhaseTraceHook(PhaseTrace::hook, nullptr);
     }
-    if (FrameDump::out || SnareDump::fullOut || PhaseTrace::out) tracker.setFrameHook(harnessFrameHook, nullptr);
+    if (g_levelDump) {
+        LevelDump::out = std::fopen(g_levelDump, "w");
+        if (!LevelDump::out) {
+            std::fprintf(stderr, "cannot open %s\n", g_levelDump);
+            return 2;
+        }
+        std::fprintf(LevelDump::out, "sframe,end_sample,loop,level,mic_level,valley,peak\n");
+        LevelDump::tracker = &tracker;
+    }
+    if (FrameDump::out || SnareDump::fullOut || PhaseTrace::out || LevelDump::out)
+        tracker.setFrameHook(harnessFrameHook, nullptr);
 
     if (g_acfSnapshots) {
         AcfTraceDump::snapshots = std::fopen(g_acfSnapshots, "w");
@@ -1226,6 +1262,7 @@ int main(int rawArgc, char** rawArgv) {
         deliverDueBlocks();
         if (!g_more) break;
         loops++;
+        LevelDump::loop = loops;
         float dt = static_cast<float>((time.us - lastUs) * 1e-6);
         lastUs = time.us;
         if (dt < 0.001f) dt = 0.001f;
@@ -1236,7 +1273,7 @@ int main(int rawArgc, char** rawArgv) {
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%u,%u,%.4f\n",
+                          "%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%u,%u,%.4f,%u\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -1257,7 +1294,8 @@ int main(int rawArgc, char** rawArgv) {
                      static_cast<double>(rs.ccMult()), rsv(rs.hasCcF(), rs.ccF()), rsv(rs.hasCc1(), rs.cc1()),
                      rsv(rs.kickEvidence().hasConf(), rs.kickEvidence().conf()),
                      rsv(rs.kickEvidence().hasLast(), rs.kickEvidence().lastPDb()),
-                     rs.snare().decided(), rs.snare().events(), rsv(rs.snare().hasP(), rs.snare().p()));
+                     rs.snare().decided(), rs.snare().events(), rsv(rs.snare().hasP(), rs.snare().p()),
+                     static_cast<unsigned>(tracker.getSlotResetCount()));
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();
@@ -1279,6 +1317,7 @@ int main(int rawArgc, char** rawArgv) {
     if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
     if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);
     if (FrameDump::out) std::fclose(FrameDump::out);
+    if (LevelDump::out) std::fclose(LevelDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);
     if (Tatum::dump) std::fclose(Tatum::dump);

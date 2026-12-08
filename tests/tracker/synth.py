@@ -379,7 +379,7 @@ def _finish_808(tr: Track) -> None:
 
 
 def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndarray, Truth]:
-    """A1..A16, A12p, A12h, A13h and A15c of the plan's sections 3.2, 4.15 and 4.25, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
+    """A1..A16, A2d, A12p, A12h, A13h and A15c of the plan's sections 3.2, 4.15, 4.25 and 11, and "steady:<bpm>" (A1's pattern at any tempo, 60 s). solo: render only
     these classes (comma-separated Track keys, e.g. "S" or "H,N"); the truth is the full scenario's."""
 
     def Track(seconds, seed_):  # noqa: N802 (the scenarios below read as before)
@@ -398,6 +398,11 @@ def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndar
         end = tr.bars(FOUR_FLOOR, 128, 0.0, 16)          # 30 s at 128 BPM
         tr.section(end)
         tr.bars(FOUR_FLOOR, 132, end, 17)
+    elif name == "A2d":
+        tr = Track(60, seed)
+        end = tr.bars(FOUR_FLOOR, 128, 0.0, 16)          # 30 s at 128 BPM
+        tr.section(end)
+        tr.bars(FOUR_FLOOR, 60, end, 7)                  # then 60 BPM: a step down by more than half (plan 11)
     elif name == "A3":
         tr = Track(70, seed)
         end = tr.bars(FOUR_FLOOR, 128, 0.0, 16)          # 30 s
