@@ -1,0 +1,694 @@
+"""L0 for the pattern lock score (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.26): the scorer on synthetic tracker output,
+no harness. Every expected value is derived here from how the case is built (where each prediction lands against each
+anchor), never read back from the scorer; the plan's table is checked against the derivation.
+
+Fixtures (4.26): 120 BPM (16th 125 ms, bar 2 s), bar cycles of nb = 16, 64 bars, lag 0, T3's windows (4 s, 1 s hop,
+after warm-up). Pattern 4/4: kicks on 0, 4, 8, 12 and snares on 4, 12 (4 anchors a bar after deduplication); pattern
+brk: kicks on 0, 6, 10 and snares on 4, 12 (5 anchors a bar). Every 4 s window holds two bars' worth of each half bar,
+so F is the same in every window.
+
+The chance level, derived: a cycle rotated by a uniform phase in [0, 2 s) lands each of its predictions on a given
+16th within +-50 ms with probability 2 tol / bar = 0.05, and nowhere else (the next 16th is 75 ms away). Per window
+F = 2M / (|A| + |B|) (2M + U_a + U_p = |A| + |B|), linear in the matches, so E[F0] = 2 x 0.05 |A| |B| / (|A| + |B|)
+for |A| anchors and |B| predictions a bar (each anchor-prediction pair lines up on exactly one of the 16 shifts).
+Window edges and one-to-one conflicts across cycle ends move it a little: the plan allows +-0.03.
+
+The must-fail mutants (plan 3.3) are at the end: each is a plausible wrong version of one rule, and each fails at least
+one of the checks above it.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import math
+import textwrap
+
+import numpy as np
+import pytest
+
+import confidence_study as C
+import verdict as V
+
+STEP, BAR, NB, NBARS = 0.125, 2.0, 16, 64
+DUR = NBARS * BAR
+P44 = {"K": [0, 4, 8, 12], "S": [4, 12]}
+BRK = {"K": [0, 6, 10], "S": [4, 12]}
+STARTS = C.span_window_starts(DUR)
+PK = 2 * C.PL_TOL / BAR                      # a rotated prediction's chance of landing on a given 16th
+
+
+def hits(pat: dict, bars) -> tuple[np.ndarray, np.ndarray]:
+    k = [b * BAR + s * STEP for b in bars for s in pat["K"]]
+    s = [b * BAR + x * STEP for b in bars for x in pat["S"]]
+    return np.asarray(k, float), np.asarray(s, float)
+
+
+def anchors(pat: dict, bars=range(NBARS)) -> C.Anchors:
+    return C.pattern_anchors(*hits(pat, bars))
+
+
+def cycles(bins, bars=range(NBARS), nb: int = NB) -> list:
+    """One bar cycle per bar: (start, period, predicted times, nb). bins: the same bins every bar, or bar -> bins."""
+    out = []
+    for b in bars:
+        bb = bins(b) if callable(bins) else bins
+        out.append((b * BAR, BAR, C.place(b * BAR, BAR, np.asarray(bb, int), nb), nb))
+    return out
+
+
+def phases(cyc, fn=None, seed: int = C.SEED, draws: int = C.NULL_DRAWS) -> list:
+    rng = np.random.default_rng(seed)
+    return [(fn or C.null_phases)(cyc, rng) for _ in range(draws)]
+
+
+def lock(cyc, at, h: int = 1, ph=None, starts=STARTS, end: float = DUR, boundaries=(), weights=None,
+         dontcare=None) -> dict:
+    return C.pattern_lock(cyc, at, list(boundaries), starts, end, h, phases(cyc) if ph is None else ph, weights,
+                          dontcare=dontcare)
+
+
+def fin(v) -> np.ndarray:
+    a = np.asarray(v, float)
+    return a[np.isfinite(a)]
+
+
+def wmean(v) -> float:
+    a = fin(v)
+    assert len(a) > 10
+    return float(a.mean())
+
+
+def expected_null(n_anchors: int, n_pred: int) -> float:
+    return 2 * PK * n_anchors * n_pred / (n_anchors + n_pred)
+
+
+def passes(check) -> bool:
+    try:
+        check()
+    except Exception:  # noqa: BLE001 - a mutant that crashes fails the check too
+        return False
+    return True
+
+
+# --- (a) the table ------------------------------------------------------------------------------------------------
+
+BINS = {"perfect44": [0, 4, 8, 12], "sixteenths": list(range(16)), "bass": [0, 4, 6, 10, 12, 14],
+        "perfectbrk": [0, 4, 6, 10, 12], "kicks": [0, 6, 10], "beats": [0, 4, 8, 12]}
+# (bins, fixture, F exactly, the plan's F0 and PL)
+TABLE = {
+    "perfect on 4/4": ("perfect44", P44, 1.0, 0.19, 0.81),
+    "every 16th on 4/4": ("sixteenths", P44, 0.4, 0.30, 0.10),
+    "bass not on the accents on 4/4": ("bass", P44, 0.6, 0.23, 0.37),
+    "perfect on brk": ("perfectbrk", BRK, 1.0, 0.26, 0.74),
+    "bass doubling the accents on brk": ("bass", BRK, 10 / 11, 0.27, 0.64),
+    "kicks only on brk": ("kicks", BRK, 0.75, 0.19, 0.56),
+    "every beat on brk": ("beats", BRK, 2 / 3, 0.22, 0.44),
+    "every 16th on brk": ("sixteenths", BRK, 10 / 21, 0.36, 0.12),
+}
+_CACHE: dict = {}
+
+
+def table_row(name: str) -> dict:
+    """F, F0, PL (window means, PL_f) and the derived F0 of one table row."""
+    if name not in _CACHE:
+        key, pat, _, _, _ = TABLE[name]
+        an = anchors(pat)
+        r = lock(cycles(BINS[key]), an.t)
+        n_a = len(set(pat["K"]) | set(pat["S"]))
+        _CACHE[name] = {"F": fin(r["real"]["F_f"]), "F0": wmean(r["F0_f"]), "PL": wmean(r["PL_f"]),
+                        "PLu": wmean(r["PL_u"]), "exp0": expected_null(n_a, len(BINS[key]))}
+    return _CACHE[name]
+
+
+@pytest.mark.parametrize("name", list(TABLE))
+def test_table_f_is_exact(name):
+    _, _, f, _, _ = TABLE[name]
+    r = table_row(name)
+    assert len(r["F"]) == len(STARTS) and np.allclose(r["F"], f, rtol=0, atol=1e-12), (r["F"].min(), r["F"].max())
+
+
+@pytest.mark.parametrize("name", list(TABLE))
+def test_table_null_is_the_derived_chance_level(name):
+    _, _, f, f0_plan, pl_plan = TABLE[name]
+    r = table_row(name)
+    assert r["exp0"] == pytest.approx(f0_plan, abs=0.03)              # the derivation against the plan's table
+    assert r["F0"] == pytest.approx(r["exp0"], abs=0.03)
+    assert r["PL"] == pytest.approx(f - r["exp0"], abs=0.03)
+    assert r["PL"] == pytest.approx(pl_plan, abs=0.045)               # the plan's PL, from its own rounded F0
+    assert r["PLu"] == pytest.approx(r["PL"], abs=1e-12)              # every window holds anchors: the readings agree
+
+
+def check_dense_grid_cant_win():
+    pl = {n: table_row(n)["PL"] for n in TABLE}
+    for n in ("every 16th on 4/4", "every 16th on brk"):
+        assert pl[n] <= 0.15, (n, pl[n])
+        assert all(pl[n] < v for m, v in pl.items() if "every 16th" not in m), pl
+
+
+def test_a_dense_grid_cant_win():
+    check_dense_grid_cant_win()
+
+
+def test_every_sixteenth_is_exactly_at_chance_under_whole_bin_rotation():
+    """Every bin of a 16-bin cycle predicted: a whole-bin rotation is the same grid, so F0 = F and PL = 0 exactly."""
+    an = anchors(P44)
+    cyc = cycles(BINS["sixteenths"])
+    r = lock(cyc, an.t, ph=phases(cyc, C.bin_phases))
+    assert np.allclose(fin(r["PL_f"]), 0.0, atol=1e-12)
+
+
+def test_every_beat_loses_on_the_syncopated_fixture_and_ties_on_four_on_the_floor():
+    pl = {n: table_row(n)["PL"] for n in TABLE}
+    for other in ("perfect on brk", "bass doubling the accents on brk", "kicks only on brk"):
+        assert pl["every beat on brk"] < pl[other], other
+    # on 4/4 every beat is the perfect predictor: the same bins, the same score
+    assert BINS["beats"] == BINS["perfect44"]
+
+
+def t3_of(bins, pat) -> float:
+    k, _ = hits(pat, range(NBARS))
+    pred, span = C.horizon_predictions(cycles(bins), 1)
+    return wmean(C.t3_windows(pred, span, k, STARTS)[0])
+
+
+def test_locking_to_a_bass_line_that_doubles_the_accents_is_a_win():
+    """On brk the bass line beats a perfect kick-only predictor on PL (derived 0.636 against 0.5625), and on T3,
+    against the kicks alone, the ranking flips (2 x 3 / (2 x 3 + 3) = 0.667 against 1). The same bass line not on the
+    accents (4/4) loses to the perfect predictor by 0.44 (derived: (1 - 0.2) - (0.6 - 0.24))."""
+    pl = {n: table_row(n)["PL"] for n in TABLE}
+    assert pl["bass doubling the accents on brk"] > pl["kicks only on brk"]
+    assert t3_of(BINS["bass"], BRK) == pytest.approx(2 / 3, abs=1e-12)
+    assert t3_of(BINS["kicks"], BRK) == pytest.approx(1.0, abs=1e-12)
+    assert pl["perfect on 4/4"] - pl["bass not on the accents on 4/4"] == pytest.approx(0.44, abs=0.03)
+
+
+def check_continuous_null_on_a_32_bin_grid():
+    """Every other bin of a 32-bin cycle is every 16th: the continuous rotation gives it the derived chance level of
+    every 16th (F 0.4, F0 0.32). Whole-bin rotation (the mutant) would keep half its score at random (F0 0.2)."""
+    an = anchors(P44)
+    r = lock(cycles(list(range(0, 32, 2)), nb=32), an.t)
+    assert wmean(r["F0_f"]) == pytest.approx(expected_null(4, 16), abs=0.03)
+
+
+def test_the_null_doesnt_depend_on_the_bins():
+    check_continuous_null_on_a_32_bin_grid()
+
+
+@pytest.mark.parametrize("seed", range(1, 6))
+@pytest.mark.parametrize("pat", [P44, BRK], ids=["4/4", "brk"])
+def test_a_shuffled_pattern_sits_at_its_derived_chance_level(pat, seed):
+    """5 uniform random bins of 16 in each cycle, independent of the pattern. Its PL against the derived value within 3
+    standard errors, the SE from the draws' spread: sd of the draws' track means x sqrt(1 + 1 / draws) (the predictor's
+    own realisation spreads as a draw does).
+
+    NOT the plan's "PL is 0": the bins sit on the music's 16th grid, and under the continuous rotation a prediction
+    lands on a given 16th with probability 2 tol / bar = 0.05, while a random on-grid bin is one with probability
+    1 / 16. So E[PL] = 2 |A| |B| (1 / nb - 2 tol / bar) / (|A| + |B|) = +0.056 on 4/4 and +0.0625 on brk: the grid
+    credit every 16th gets in the table (+0.08 to +0.10). Under whole-bin rotation (rot-bins) it is 0, checked here
+    too. Reported to the owner (2026-12-08) for a decision before any real-track number."""
+    rng = np.random.default_rng(1000 + seed)
+    draws_bins = [np.sort(rng.choice(NB, 5, replace=False)) for _ in range(NBARS)]
+    cyc = cycles(lambda b: draws_bins[b])
+    an = anchors(pat)
+    n_a = len(set(pat["K"]) | set(pat["S"]))
+    for fn, want in ((C.null_phases, 2 * n_a * 5 * (1 / NB - PK) / (n_a + 5)), (C.bin_phases, 0.0)):
+        r = lock(cyc, an.t, ph=phases(cyc, fn))
+        se = float(np.std([wmean(d["F_f"]) for d in r["draws"]], ddof=1)) * math.sqrt(1 + 1 / C.NULL_DRAWS)
+        pl = wmean(r["PL_f"])
+        assert abs(pl - want) <= 3 * se, (fn.__name__, pl, want, se)
+
+
+# --- deduplication ------------------------------------------------------------------------------------------------
+
+
+def check_dedup_perfect():
+    an = anchors(P44)
+    assert len(an.t) == 4 * NBARS
+    r = lock(cycles(BINS["perfect44"]), an.t)
+    assert np.allclose(fin(r["real"]["F_f"]), 1.0, atol=1e-12)
+
+
+def test_dedup_perfect_scores_one_and_raw_hits_would_not():
+    check_dedup_perfect()
+    k, s = hits(P44, range(NBARS))
+    raw = np.sort(np.concatenate([k, s]))                     # no deduplication: the snares on 4, 12 are extra anchors
+    r = lock(cycles(BINS["perfect44"]), raw)
+    assert np.allclose(fin(r["real"]["R"]), 4 / 6, atol=1e-12)
+    assert np.allclose(fin(r["real"]["F_f"]), 0.8, atol=1e-12)
+
+
+def test_a_flam_is_one_anchor():
+    an = C.pattern_anchors([1.0], [1.03])
+    assert an.t.tolist() == [1.0] and an.kick.tolist() == [True] and an.snare.tolist() == [True]
+
+
+def check_no_chaining():
+    an = C.pattern_anchors([0.0, 0.08], [0.04])
+    assert an.t.tolist() == [0.0, 0.08]
+    assert an.kick.tolist() == [True, True] and an.snare.tolist() == [True, False]
+
+
+def test_three_hits_40_ms_apart_make_two_anchors():
+    check_no_chaining()
+
+
+# --- (b) re-lock: A3's shape ----------------------------------------------------------------------------------------
+
+BREAK_BARS = range(16, 24)
+R_BARS = list(range(16)) + list(range(24, 40))
+R_DUR = 40 * BAR
+R_STARTS = C.span_window_starts(R_DUR)
+RET = 48.0
+P = BINS["perfect44"]
+
+
+def relock_fixture():
+    an = anchors(P44, R_BARS)
+    k, _ = hits(P44, R_BARS)
+    return an, k
+
+
+def bars_bins(fn) -> list:
+    """Cycles over all 40 bars from bar -> bins (the break's bars predict nothing unless fn says)."""
+    return cycles(lambda b: fn(b) if fn(b) is not None else [], range(40))
+
+
+CASES = {   # name: bar -> bins (None: nothing)
+    "holds": lambda b: P,
+    "abstains 2 cycles": lambda b: None if b in BREAK_BARS or b in (24, 25) else P,
+    "a 16th late for 3 cycles": lambda b: None if b in BREAK_BARS else ([x + 1 for x in P] if b in (24, 25, 26) else P),
+    "never right again": lambda b: P if b < 16 else (None if b in BREAK_BARS else [x + 2 for x in P]),
+    "one chance match": lambda b: None if b in BREAK_BARS or b == 25 else ([4] if b == 24 else P),
+    "extra predictions": lambda b: None if b in BREAK_BARS else (P + [x + 2 for x in P] if b in (24, 25) else P),
+}
+WANT = {"holds": (0.0, True, 0, True), "abstains 2 cycles": (4.0, True, 8, False),
+        "a 16th late for 3 cycles": (6.0, True, 12, False), "never right again": (30.0, False, None, False),
+        "one chance match": (4.0, True, 8, False), "extra predictions": (4.0, True, 8, True)}
+
+
+def relock_of(case: str, boundaries=None, end: float = R_DUR) -> dict:
+    an, k = relock_fixture()
+    bt = C.label_breaks(k) if boundaries is None else boundaries
+    r = lock(bars_bins(CASES[case]), an.t, starts=R_STARTS, end=end, boundaries=bt)
+    recs = [x for x in r["relock"] if x is not None and x["entry"] == RET]
+    assert len(recs) == 1
+    return recs[0]
+
+
+def test_the_label_break_is_the_returning_kick():
+    _, k = relock_fixture()
+    assert C.label_breaks(k) == [RET]                   # the gap 31.5 -> 48 s (16.5 s >= 6 s)
+    assert C.label_breaks(k, gap=17.0) == []
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_relock(case):
+    tau, locked, before, entry_hit = WANT[case]
+    rec = relock_of(case)
+    assert rec["entry"] == RET
+    assert rec["tau"] == pytest.approx(tau, abs=1e-12)
+    assert rec["locked"] is locked and rec["before"] == before and rec["entry_hit"] is entry_hit
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_relock_from_an_owner_marker_is_the_same(case):
+    """The returning kick as an owner marker on a reviewed track (both sources merged, or the marker alone), and a
+    marker 1 s before the first hit: tau counts from the entry anchor, so all give the label break's result."""
+    want = relock_of(case)
+    for b in (C.lock_boundaries([RET], [(RET, "drop")]), C.lock_boundaries([], [(RET - 1.0, "drop")])):
+        assert len(b) == 1
+        rec = relock_of(case, [x.t for x in b])
+        assert (rec["tau"], rec["locked"], rec["before"]) == (want["tau"], want["locked"], want["before"])
+
+
+def check_tau_from_the_entry():
+    rec = relock_of("abstains 2 cycles", [RET - 1.0])
+    assert rec["tau"] == pytest.approx(4.0, abs=1e-12)
+
+
+def check_k_is_three():
+    assert relock_of("one chance match")["tau"] == pytest.approx(4.0, abs=1e-12)    # K = 1 would lock at 48.5 s
+
+
+def check_runs_see_strays():
+    assert relock_of("extra predictions")["tau"] == pytest.approx(4.0, abs=1e-12)   # ignoring them: 0
+
+
+def check_tau_capped():
+    rec = relock_of("never right again")
+    assert rec["tau"] == pytest.approx(30.0, abs=1e-12) and not rec["locked"]
+
+
+def test_the_cap_is_the_next_boundary_or_the_end():
+    rec = relock_of("never right again", [RET, 60.0])
+    assert rec["tau"] == pytest.approx(12.0, abs=1e-12)              # the next boundary, 12 s after the entry
+    rec = relock_of("never right again", end=70.0)
+    assert rec["tau"] == pytest.approx(22.0, abs=1e-12)              # the end of the track
+
+
+def test_boundary_sources_merge_within_3_s():
+    b = C.lock_boundaries([48.0, 90.0], [(46.0, "drop"), (60.0, None), (93.5, "breakdown")])
+    assert [(x.t, x.sources, x.type) for x in b] == [(46.0, ("label", "owner"), "drop"), (60.0, ("owner",), None),
+                                                     (90.0, ("label",), None), (93.5, ("owner",), "breakdown")]
+    assert [x.sources for x in C.lock_boundaries([10.0], [(13.0, None)])] == [("label", "owner")]  # 3 s inclusive
+
+
+def break_case():
+    """80 predictions at random times in the 16 s break, perfect outside it."""
+    rng = np.random.default_rng(7)
+    times = np.sort(rng.uniform(32.0, 48.0, 80))
+    cyc = []
+    for b in range(40):
+        t0 = b * BAR
+        t = times[(times >= t0) & (times < t0 + BAR)] if b in BREAK_BARS else C.place(t0, BAR, np.asarray(P), NB)
+        cyc.append((t0, BAR, t, NB))
+    return cyc
+
+
+def check_pl_u_leaves_out_windows_without_anchors():
+    an, k = relock_fixture()
+    r = lock(break_case(), an.t, starts=R_STARTS, end=R_DUR, boundaries=C.label_breaks(k))
+    perfect = lock(bars_bins(CASES["holds"]), an.t, starts=R_STARTS, end=R_DUR)
+    inside = [i for i, w0 in enumerate(R_STARTS) if w0 >= 32.0 and w0 + C.WIN_S <= 48.0]
+    outside = [i for i, w0 in enumerate(R_STARTS) if w0 + C.WIN_S <= 32.0 or w0 >= 48.0]
+    assert len(inside) == 13 and len(outside) > 40
+    for i in inside:
+        assert math.isnan(r["real"]["F_u"][i]) and r["real"]["F_f"][i] == 0.0
+    for i in outside:
+        for rd in ("F_f", "F_u"):
+            assert r["real"][rd][i] == perfect["real"][rd][i]
+    assert r["relock"][0]["tau"] == 0.0
+    n, sec = r["break"]
+    assert (n, sec) == (80, 16.0) and n / sec == 5.0
+
+
+def test_predictions_in_a_break():
+    check_pl_u_leaves_out_windows_without_anchors()
+
+
+# --- the entry-weighted sensitivity row ---------------------------------------------------------------------------
+
+
+def test_entry_weighted_row():
+    """brk with an 8-bar break: w_E = the anchors per human bar = 5. In the window [48, 52) (bars 24, 25: 10 anchors,
+    the entry at 48 s weighted 5): kicks only matches 6 (the entry among them) -> M = 5 + 5, U_a = 4: F_w = 20 / 24.
+    Missing only the entry costs what missing 5 ordinary anchors costs there: both M = 9, U_a = 5 (F_w = 18 / 23)."""
+    an = anchors(BRK, R_BARS)
+    w_e = C.anchors_per_bar(an.t, BAR / 4, 0.0)
+    assert w_e == 5.0
+    w = C.entry_weights(an.t, [RET], w_e)
+    assert w.sum() == len(an.t) + 4
+    i = R_STARTS.index(48.0)
+
+    def f_at(fn):
+        return lock(bars_bins(fn), an.t, starts=R_STARTS, end=R_DUR, weights=w)["real"]["F_f"][i]
+    full = BINS["perfectbrk"]
+    assert f_at(lambda b: None if b in BREAK_BARS else (BINS["kicks"] if b >= 24 else full)) == pytest.approx(20 / 24)
+    no_entry = f_at(lambda b: None if b in BREAK_BARS else ([4, 6, 10, 12] if b == 24 else full))
+    five = f_at(lambda b: None if b in BREAK_BARS else ([0] if b == 24 else [4, 6, 10, 12] if b == 25 else full))
+    assert no_entry == pytest.approx(18 / 23) and five == pytest.approx(no_entry)
+
+
+# --- abstention, horizons, the four-on-the-floor flag ----------------------------------------------------------------
+
+
+def test_an_always_empty_predictor_scores_zero_never_below():
+    an = anchors(P44)
+    r = lock(cycles([]), an.t)
+    for k in ("F_f", "F_u"):
+        assert np.array_equal(fin(r["real"][k]), np.zeros(len(STARTS)))
+    assert np.array_equal(fin(r["F0_f"]), np.zeros(len(STARTS)))
+    assert np.array_equal(fin(r["PL_f"]), np.zeros(len(STARTS)))
+
+
+H_STARTS = list(np.arange(C.WARMUP_S, 60.0 - C.WIN_S - 4.0, C.HOP_S))
+LONG = 1.04
+
+
+def long_period():
+    """test_scorer_extensions' 4%-period case on the anchors: kicks every 0.5 s, cycles of 1 s with two beats each,
+    the tracker's period 4% long. Prediction p of a wrap lands ((h - 1) + p) x 0.04 s late; per cycle m of 2 match:
+    F = m / 2 (1, 0.5, 0 at h = 1, 2, 4)."""
+    an = C.pattern_anchors(np.arange(0.0, 60.0, 0.5), [])
+    cyc = [(s, LONG, C.place(s, LONG, np.array([0, 1]), 2), 2) for s in np.arange(0.0, 60.0, 1.0)]
+    return an, cyc
+
+
+def expected_long(h: int) -> float:
+    return sum(((h - 1) + p) * (LONG - 1.0) <= C.PL_TOL + 1e-12 for p in (0.0, 0.5)) / 2
+
+
+def check_horizons():
+    an, cyc = long_period()
+    for h in C.HORIZONS:
+        r = C.pattern_lock(cyc, an.t, [], H_STARTS, 60.0, h, [])
+        assert wmean(r["real"]["F_f"]) == pytest.approx(expected_long(h), abs=1e-9), h
+
+
+def test_horizons():
+    assert {h: expected_long(h) for h in C.HORIZONS} == {1: 1.0, 2: 0.5, 4: 0.0}
+    check_horizons()
+    an = C.pattern_anchors(np.arange(0.0, 60.0, 0.5), [])
+    perfect = [(s, 1.0, s + np.array([0.0, 0.5]), 2) for s in np.arange(0.0, 60.0, 1.0)]
+    for h in C.HORIZONS:
+        assert np.allclose(fin(C.pattern_lock(perfect, an.t, [], H_STARTS, 60.0, h, [])["real"]["F_f"]), 1.0)
+
+
+def test_four_on_the_floor_flag():
+    beat = BAR / 4
+    k44, _ = hits(P44, range(60))
+    kbrk, _ = hits(BRK, range(60))
+    assert C.four_on_the_floor(k44, beat, 0.0) == (1.0, True)
+    assert C.four_on_the_floor(kbrk, beat, 0.0) == (0.0, False)
+    thin = [t for t in k44 if not (int(t // BAR) % 10 < 3 and round((t % BAR) / STEP) == 8)]   # 30% lose beat 3
+    assert len(k44) - len(thin) == 18
+    share, flag = C.four_on_the_floor(thin, beat, 0.0)
+    assert share == pytest.approx(0.7) and not flag
+
+
+# --- don't-care events (the owner's ghost snares, 2026-12-08: PASCAL VOC's "difficult") ----------------------------
+
+GHOST = 11   # a quiet snare a 16th before brk's snare on 12
+
+
+def ghost_times(bars=range(NBARS)) -> np.ndarray:
+    return np.asarray([b * BAR + GHOST * STEP for b in bars], float)
+
+
+def check_dontcare():
+    """brk with a ghost before each snare on 12. A predictor that lights the ghost too: with the ghosts as don't-care
+    its extra prediction is neither a hit nor false (F = 1, unbroken runs); without, it is false (F = 10 / 11). A
+    predictor that skips the ghost loses nothing either way (it was never an anchor). A prediction 20 ms from both a
+    real hit and a ghost 40 ms before it is the real hit's."""
+    an = anchors(BRK)
+    g = ghost_times()
+    with_ghost = cycles(BINS["perfectbrk"] + [GHOST])
+    r = lock(with_ghost, an.t, dontcare=g, ph=[])
+    assert np.allclose(fin(r["real"]["F_f"]), 1.0, atol=1e-12)
+    assert len(r["real"]["ignored"]) == NBARS and len(r["real"]["unmatched"]) == 0
+    assert r["lock_share"] == (len(an.t), len(an.t))
+    r0 = lock(with_ghost, an.t, ph=[])
+    assert np.allclose(fin(r0["real"]["F_f"]), 10 / 11, atol=1e-12)
+    assert len(r0["real"]["unmatched"]) == NBARS
+    # a stray before every snare on 12 splits the runs (12, 0, 4, 6, 10 across the bar line); only the last anchor's
+    # run (the final 12) is shorter than K
+    assert r0["lock_share"] == (len(an.t) - 1, len(an.t))
+    skip = lock(cycles(BINS["perfectbrk"]), an.t, dontcare=g, ph=[])
+    assert np.allclose(fin(skip["real"]["F_f"]), 1.0, atol=1e-12)
+    w = C.lock_windows([1.00], [0.98], (0.0, 8.0), [0.0], dontcare=[0.96])
+    assert w["n_matches"] == 1 and w["F_f"] == [1.0] and len(w["ignored"]) == 0
+
+
+def test_dontcare_events_are_neither_hits_nor_false():
+    check_dontcare()
+
+
+# --- the owner's section markers: reviewed only, never the seeds (plan 4.20) ----------------------------------------
+
+
+def sections_corpus(tmp_path, reviewed: bool):
+    pytest.importorskip("blinky_scoring.sections")
+    edm = tmp_path / "edm"
+    (edm / "drums_human").mkdir(parents=True)
+    (edm / "section_seeds").mkdir()
+    (edm / "t.mp3").write_bytes(b"")
+    doc = {"track": "t", "complete": True, "onsets": [], "sections": [{"time": 5.0, "type": "drop"}],
+           "sections_reviewed": reviewed}
+    (edm / "drums_human" / "t.drums.json").write_text(json.dumps(doc))
+    (edm / "section_seeds" / "t.json").write_text(json.dumps({"seeds": [{"time": 7.0, "type": "breakdown"}]}))
+    return edm
+
+
+def check_owner_markers(fn, tmp_path):
+    assert fn(sections_corpus(tmp_path / "a", True), "t") == [(5.0, "drop")]
+    assert fn(sections_corpus(tmp_path / "b", False), "t") is None
+
+
+def test_owner_markers_only_from_reviewed_sections(tmp_path):
+    check_owner_markers(C.owner_markers, tmp_path)
+
+
+def owner_markers_reading_seeds(edm, stem):
+    """Mutant: the markers or, when the sections aren't reviewed, the seeds."""
+    got = C.owner_markers(edm, stem)
+    if got is not None:
+        return got
+    seeds = json.loads((edm / "section_seeds" / f"{stem}.json").read_text())["seeds"]
+    return [(float(m["time"]), m["type"]) for m in seeds]
+
+
+def test_mutant_reading_seeds_fails(tmp_path):
+    assert not passes(lambda: check_owner_markers(owner_markers_reading_seeds, tmp_path))
+
+
+# --- verdict.py: the two-sided p, Holm and BH ----------------------------------------------------------------------
+
+
+def test_two_sided_sign_flip():
+    assert V.sign_flip_p2(np.ones(5)) == pytest.approx(2 / 32)
+    assert V.sign_flip_p2(-np.ones(5)) == pytest.approx(2 / 32)
+    assert V.sign_flip_p2(np.array([1.0, -1.0])) == 1.0
+    d = np.array([0.3, -0.1, 0.2, 0.05])
+    n = 0
+    for s in range(16):
+        sg = np.array([1 - 2 * ((s >> i) & 1) for i in range(4)])
+        n += abs((sg * d).mean()) >= abs(d.mean()) - 1e-9
+    assert V.sign_flip_p2(d) == pytest.approx(n / 16)
+    assert V.summarize({"a": 0.1, "b": 0.2})["p_two_sided"] == pytest.approx(0.5)
+
+
+def check_holm():
+    adj = V.holm({"a": 0.01, "b": 0.04, "c": 0.03, "d": 0.005})
+    assert adj == pytest.approx({"d": 0.02, "a": 0.03, "c": 0.06, "b": 0.06})
+    step = V.holm({"x": 0.01, "y": 0.02, "z": 0.04})          # only step-down rejects all three (Bonferroni: .03 .06 .12)
+    assert all(v <= V.ALPHA for v in step.values())
+
+
+def check_bh():
+    q = V.bh({"a": 0.01, "b": 0.04, "c": 0.03, "d": 0.005})
+    assert q == pytest.approx({"d": 0.02, "a": 0.02, "c": 0.04, "b": 0.04})
+    up = V.bh({"x": 0.04, "y": 0.045})                         # step-up rejects both; step-down neither (0.08)
+    assert up == pytest.approx({"x": 0.045, "y": 0.045})
+
+
+def test_holm_and_bh_known_answers():
+    check_holm()
+    check_bh()
+    assert V.holm({"a": 0.01, "b": 0.01, "c": 0.04}) == pytest.approx({"a": 0.03, "b": 0.03, "c": 0.04})
+    assert V.bh({"a": 0.01, "b": 0.01, "c": 0.04}) == pytest.approx({"a": 0.015, "b": 0.015, "c": 0.04})
+    assert V.holm({"a": 0.2}) == {"a": 0.2} and V.bh({"a": 0.2}) == {"a": 0.2}
+    nanrows = {"a": 0.01, "b": None, "c": float("nan")}
+    assert V.holm(nanrows) == {"a": 0.01, "b": None, "c": None} and V.bh(nanrows) == {"a": 0.01, "b": None, "c": None}
+    assert V.holm({"a": 0.6, "b": 0.7}) == pytest.approx({"a": 1.0, "b": 1.0})
+
+
+def gain(mean: float = 0.1) -> dict:
+    return {"mean": mean, "reading": "gain" if mean > 0 else "loss"}
+
+
+def check_primary_needs_both_readings():
+    assert V.primary_reading(gain(), gain(), 0.01, 0.02) == "gain"
+    assert V.primary_reading(gain(-0.1), gain(-0.1), 0.01, 0.02) == "loss"
+    assert V.primary_reading(gain(), {"mean": 0.02, "reading": "up, within noise"}, 0.01, 0.2) == \
+        "decided by drumless stretches"
+    assert V.primary_reading(gain(), gain(), 0.01, 0.06) == "decided by drumless stretches"    # PL_u's Holm p > 0.05
+    assert V.primary_reading(gain(), gain(), 0.06, 0.07) == "within noise (PL_f up, PL_u up)"
+
+
+def test_primary_rows():
+    check_primary_needs_both_readings()
+
+
+def test_secondary_rows_never_read_gain_or_loss():
+    for s in (gain(), gain(-0.1), {"mean": 0.0, "reading": "flat"}):
+        r = V.secondary_reading(s, 0.001)
+        assert "gain" not in r and "loss" not in r and "BH q 0.001" in r
+
+
+# --- must-fail mutants (plan 3.3) ----------------------------------------------------------------------------------
+
+
+def mutate(mod, fn, *edits):
+    src = textwrap.dedent(inspect.getsource(fn))
+    for old, new in edits:
+        assert old in src, f"mutation site gone: {old!r}"
+        src = src.replace(old, new)
+    ns = dict(vars(mod))
+    exec(compile(src, f"<mutant {fn.__name__}>", "exec"), ns)
+    return ns[fn.__name__]
+
+
+def bh_step_down(p: dict) -> dict:
+    """Mutant: BH's adjustment made step-down (a running maximum from the smallest p up)."""
+    items = sorted((v, k) for k, v in p.items() if v is not None and math.isfinite(v))
+    m, run, out = len(items), 0.0, {k: None for k in p}
+    for i, (v, k) in enumerate(items):
+        run = max(run, min(1.0, m * v / (i + 1)))
+        out[k] = run
+    return out
+
+
+MUTANTS = {
+    "no deduplication": (C, "pattern_anchors", [("x - first <= dedup + EPS_T", "False")], check_dedup_perfect),
+    "chaining clusters": (C, "pattern_anchors", [("snare[-1] |= c == 1\n            continue",
+                                                  "snare[-1] |= c == 1\n            first = x\n            continue")],
+                          check_no_chaining),
+    "precision dropped (R alone)": (C, "lock_windows", [("den = 2 * M + Ua + up", "den = 2 * M + Ua")],
+                                    lambda: (_CACHE.clear(), check_dense_grid_cant_win())),
+    "PL_u scores every window": (C, "lock_windows", [('out["F_u"].append(f if a.any() else nan)',
+                                                      'out["F_u"].append(f)')],
+                                 check_pl_u_leaves_out_windows_without_anchors),
+    "a primary row on one reading": (V, "primary_reading", [("if a is not None and a == b:", "if a is not None:")],
+                                     check_primary_needs_both_readings),
+    "runs ignore unmatched predictions": (C, "lock_index", [("and not stray(un, at[j], at[j + k - 1])", "")],
+                                          check_runs_see_strays),
+    "tau from the marker": (C, "relock", [("tau=float(at[j]) - a0", "tau=float(at[j]) - b")],
+                            check_tau_from_the_entry),
+    "tau uncapped": (C, "relock", [("tau=limit - a0, before=None", "tau=float('inf'), before=None")],
+                     check_tau_capped),
+    "Bonferroni for Holm": (V, "holm", [("run = max(run, min(1.0, (m - i) * v))", "run = min(1.0, m * v)")],
+                            check_holm),
+    "don't-care matches counted as false": (C, "lock_match", [("ign[j] = True", "pass")], check_dontcare),
+    "don't-care matched before the anchors": (C, "lock_match", [
+        ("for i, j in pair_index(at[idx], est, tol):",
+         "for _, j in pair_index(np.sort(np.asarray([] if dontcare is None else dontcare, float)), est, tol):\n"
+         "        used[j] = True\n    for i, j in pair_index(at[idx], est[~used], tol):")], check_dontcare),
+}
+
+
+def test_the_real_functions_pass_every_mutants_check():
+    for _, (_, _, _, check) in MUTANTS.items():
+        assert passes(check)
+
+
+@pytest.mark.parametrize("name", list(MUTANTS))
+def test_mutant_fails(name, monkeypatch):
+    mod, fn, edits, check = MUTANTS[name]
+    monkeypatch.setattr(mod, fn, mutate(mod, getattr(mod, fn), *edits))
+    try:
+        assert not passes(check), f"mutant {name} passed its check"
+    finally:
+        _CACHE.clear()
+
+
+def test_mutant_whole_bin_null_fails(monkeypatch):
+    """The null rotated by whole bins: a 32-bin grid with every other bin predicted keeps half its score."""
+    monkeypatch.setattr(C, "null_phases", C.bin_phases)
+    assert not passes(check_continuous_null_on_a_32_bin_grid)
+
+
+def test_mutant_k_one_fails(monkeypatch):
+    monkeypatch.setattr(C, "LOCK_K", 1)
+    assert not passes(check_k_is_three)
+
+
+def test_mutant_lookahead_horizon_fails(monkeypatch):
+    from test_scorer_extensions import horizon_lookahead
+    monkeypatch.setattr(C, "horizon_predictions", horizon_lookahead)
+    assert not passes(check_horizons)
+
+
+def test_mutant_bh_step_down_fails(monkeypatch):
+    monkeypatch.setattr(V, "bh", bh_step_down)
+    assert not passes(check_bh)

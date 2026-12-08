@@ -1807,7 +1807,7 @@ What it is: **rhythm-informed smoothing of P.** Each slot's Jeffreys-smoothed co
 
 **The gate stays on (owner, 2026-12-07)**, judged by the revised bar (§6): "we need to pay attention to the average gains. if all styles improve slightly, and only one loses, then that is an overall win. We can likely figure out what is wrong with the single track at a later time." trap's loss is a §10 item 7 loose end.
 
-### 4.26 Pattern lock: a score for locking in with the music's repetition (owner's north star, 2026-12-08; designed, not built)
+### 4.26 Pattern lock: a score for locking in with the music's repetition (owner's north star, 2026-12-08; scorer, L0 and mutants built; parity, scenarios and the study not yet; no real-track number)
 
 **The owner's north star (2026-12-08, verbatim):**
 
@@ -2004,6 +2004,8 @@ So the question the score must answer is the owner's: does a predictor lock in w
   - **The every-beat predictor loses on the syncopated fixture:** below the perfect, bass-locked and kick-only predictors on brk. On 4/4 it ties the perfect one, which is why it is never a baseline.
   - **Locking to a bass line that doubles the accents is a win:** on brk the bass-locked predictor beats a perfect kick-only one on PL (≈ 0.64 against ≈ 0.56). On T3, against the kicks alone, the ranking flips (0.667 against 1.000), and the test asserts both. The same bass line, not on the accents (4/4), loses to the perfect predictor by ≈ 0.44, so what is rewarded is landing the accents, not the bass.
 - **A shuffled pattern sits at chance:** a predictor drawing 5 uniform random bins in each cycle, independent of the music. Its PL is 0 within 3 standard errors, derived in the test from the draws' spread, on 5 seeds.
+  - **Contradiction found while building (2026-12-08), for the owner:** under the continuous null this case can't be 0. The bins sit on the music's 16th grid; a rotated prediction lands on a given 16th with probability 2 tol / bar = 0.05, a random on-grid bin with probability 1/16. So E[PL] = 2|A||B|(1/nb − 2 tol/bar)/(|A| + |B|): +0.056 on 4/4, +0.0625 on brk, the same grid credit every-16th gets in the table above. The independent reference gave +0.023 to +0.106 over 10 seeds, all positive. Under rot-bins its expectation is exactly 0. The L0 test asserts the derived value under the null and 0 under rot-bins (both within 3 SE), until the owner chooses: keep the grid credit as alignment, a shuffled case off the grid, or another null.
+- **Don't-care events** (owner, 2026-12-08: ghost snares are real but don't matter musically; PASCAL VOC's "difficult"): the scorer takes an optional don't-care set. After the anchors are matched, the predictions still unmatched are matched one-to-one (the same rule) to the don't-care events inside the span. Those predictions are neither hits nor false: not in U_p, not strays, not break predictions. A don't-care event is never an anchor, so missing one costs nothing. L0 case: brk with a ghost a 16th before each snare on 12; a predictor lighting the ghost scores F = 1 with the ghosts as don't-care (10/11 without), and one skipping it scores 1 either way. Mutants: don't-care matches counted as false; don't-care events matched before the anchors. No ghost source is wired in until the owner decides one.
 - **Deduplication:**
   - the perfect predictor on 4/4 scores F = 1. Without deduplication it scores R = 4/6, F = 0.8;
   - a flam (a snare 30 ms after a kick) is one anchor;
@@ -2042,7 +2044,7 @@ So the question the score must answer is the owner's: does a predictor lock in w
 - maximum matching by augmenting paths;
 - runs counted anchor by anchor.
 
-The `confidence_study` mirror must equal it: integer outputs exactly (matches, runs, lock anchors, "not locked" counts), floats within 1e-12. It is checked on the L0 fixtures, on 200 random fixtures (random patterns, cycles jittered ±1 frame, random breaks and abstentions), and on the stored predictor outputs of one tracker-study run on the 15 reviews.
+The `confidence_study` mirror must equal it: integer outputs exactly (matches, runs, lock anchors, "not locked" counts), floats within 1e-12. It is checked on the L0 fixtures, on 200 random fixtures (random patterns, cycles jittered ±1 frame, random breaks and abstentions), and on the stored predictor outputs of one tracker-study run on every complete review.
 
 **L2, audio scenarios through the harness** (`synth.py` truths as anchors; each compares predictors at the same cycles, so the chip's cycle length affects both sides):
 - **A3:** the fold's rule on the truth's anchors (`sfold`) has τ = 0. The scorer's τ for the chip's fold equals a count by hand from its dumped predictions.
@@ -2058,7 +2060,7 @@ The `confidence_study` mirror must equal it: integer outputs exactly (matches, r
 
 #### First use, once built
 
-Re-score on the 15 complete reviews, at the chip's cycles, paired against the chip's fold, at h = 1, 2 and 4:
+Re-score on every complete review at the time of the run (the corpus's `complete` flag, `drum_errors_study.reviewed()`; never a fixed list: 15 on 2026-12-08, 18 once the three newly labelled tracks are published), at the chip's cycles, paired against the chip's fold, at h = 1, 2 and 4:
 - the bass-flux fold (the chip's), the reference every other predictor is paired against;
 - S3's 1× memory (study `memory_fold` after #402);
 - the fold's rule fed the chip's kick events (`sfold`, gated as the chip);
