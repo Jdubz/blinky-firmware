@@ -322,8 +322,8 @@ def mutant_failures(run: X.Run, sig: Path, dump_path: Path | None, name: str) ->
     if name == "sim_new_0.95":
         with _patch(CS.BarSequence.__init__, "__defaults__", (CS.PS_CLUSTERS, 0.95)):
             return failures(replay(run, sig, dump_path))
-    if name == "peak_min_0.5":
-        with _patch(CS, "PEAK_MIN", 0.5):
+    if name == "peak_min_0.6":
+        with _patch(CS, "PEAK_MIN", 0.6):
             return failures(replay(run, sig, dump_path))
     if name == "no_snap":
         with _patch(REP, "snap", X._no_snap):
@@ -340,7 +340,8 @@ def mutant_failures(run: X.Run, sig: Path, dump_path: Path | None, name: str) ->
 MUTANTS = {
     "sim_new_0.95": "a cycle founds a new pattern below F 0.95, not M1's 0.8 (0.7 changed nothing on A1-A13; the "
                     "driver parity test catches it)",
-    "peak_min_0.5": "a stored pattern's hits read at p >= 0.5, not M1's 0.4",
+    "peak_min_0.6": "a stored pattern's hits read at p >= 0.6, not M1's 0.4 (0.5 changed nothing on A1-A13 once a cut "
+                    "cycle learned only its heard bins, 2026-12-08; the driver parity test catches 0.5)",
     "no_snap": "no +-1-bin snap before learning (S3's and BarSequence's)",
     "chain_kept_off_lock": "a cycle off the lock doesn't break the chain",
     "learns_unheard_bins": "a cycle cut short by the next start is learned over its whole window, the table's too "
