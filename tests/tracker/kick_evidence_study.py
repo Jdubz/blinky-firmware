@@ -427,6 +427,18 @@ def parity(run: X.Run, view: ChipView, events: list[int], chip: dict, beat_f: fl
             "first_difference_lookahead": first_difference(chip, whole, starts)}
 
 
+def wrap_diff(chip_w: list, rep_w: list, limit: int = 4) -> dict:
+    """Diagnostic: the cycle calls (start, s) with a wrap on one side only, and the first whose 1x (h = 1) differs."""
+    a = {round(w.start, 6): w for w in chip_w}
+    b = {round(w.start, 6): w for w in rep_w}
+    only = lambda x, y: [(round(k, 2), x[k].nb, round(x[k].period * FPS, 3)) for k in sorted(x) if k not in y]  # noqa
+    diff = [(round(k, 2), np.flatnonzero(a[k].preds["1x"][1]).tolist(), np.flatnonzero(b[k].preds["1x"][1]).tolist())
+            for k in sorted(a) if k in b and (a[k].nb != b[k].nb
+                                              or not np.array_equal(a[k].preds["1x"][1], b[k].preds["1x"][1]))]
+    return {"only_chip": only(a, b)[:limit], "n_only_chip": len(only(a, b)), "only_replay": only(b, a)[:limit],
+            "n_only_replay": len(only(b, a)), "differ": diff[:limit], "n_differ": len(diff)}
+
+
 def cycle_calls(run: X.Run) -> list[tuple]:
     return [tuple(ins[:3]) for kind, ins, _ in run.trace if kind == "C"]
 
@@ -583,6 +595,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     events0 = kick_event_frames(run0)
     par = {"gated": parity(run, view, events, chip, beat_f, kicks, starts, lag, True),
            "ungated": parity(run, view, events, chip0, beat_f, kicks, starts, lag, False)}
+    par["gated"]["wraps"] = wrap_diff(CS.chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f, True)[0],
+                                      SM.choice_wraps(run, view.events(events), beat_f, gate=True))
+    par["ungated"]["wraps"] = wrap_diff(CS.chip_wraps(run0, CX.read_dump(ccd0), PX.read_dump(psd0), beat_f, False)[0],
+                                        SM.choice_wraps(run, view.events(events), beat_f))
+    par["l3_cycle_choice"] = CX.failures(CX.replay(run, files["sig"], ccd))
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     snare_frames = [int(round((s + lag) * FPS)) for s in labels.snares]
     t3s = {}
@@ -763,7 +780,10 @@ def report(rows: list[dict]) -> str:
                                                            and r["parity"]["ungated"]["first_difference"] is None
                                                            else f" (first difference gated "
                                                            f"{r['parity']['gated']['first_difference']}, ungated "
-                                                           f"{r['parity']['ungated']['first_difference']})")
+                                                           f"{r['parity']['ungated']['first_difference']}; wraps gated "
+                                                           f"{r['parity']['gated']['wraps']}, ungated "
+                                                           f"{r['parity']['ungated']['wraps']}; L3 cycle choice "
+                                                           f"{r['parity']['l3_cycle_choice'] or 'exact'})")
                  for r in rows))
     L.append(f"PARITY: the causal replay reproduces the chip in both runs on "
              f"{sum(r['parity']['gated']['causal'] and r['parity']['ungated']['causal'] for r in rows)} of {len(rows)} "
