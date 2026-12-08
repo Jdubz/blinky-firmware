@@ -4314,6 +4314,30 @@ Two measurement bugs under this week's verdicts (§10 item 7). No firmware chang
   - subframe: the nRF snare stream's means move by at most 0.004 at any shift (chosen 0.330–0.392 → 0.329–0.393), and its spreads are the same to three decimals. T3, the kick streams and the gate gain are byte-identical.
 - **What it changes for the owner (listed, not re-decided):** candidate 2's gated variant, the choice the owner built into S3 as the kick gate (§4.25), no longer reads as a resolved gain on the replay. +0.020 chosen, with an interval reaching −0.001, is up within noise. The gate's own verdict comes from the chip's dumps and doesn't move. No other reading changes. `subframe_noise.json` (the per-track noise) is left as committed: the nRF snare spreads didn't move.
 
+### The memories after a break: the return split traced (2026-12-08, #399)
+
+The cycle_choice study's paired comparison with the fold (tracker-study 48072710307, staging `4239cf8`) put the memories' deficit in the windows after a gap of 4 or more bars in the human kicks (`T3_return`, 9 returns on 6 tracks; chosen −0.186 [−0.322, −0.067] at h = 1), while the steady state was a tie (chosen +0.001). Every return was traced per cycle (scratch runs 48081827691, 48087233616: the cycle, the lock, the replay's verdicts, S3's counts, each predictor's bins, the chip's events and the human kicks).
+
+- **The scoring is not the cause.** Every predictor is scored on the same cycles and segments against the same hits. The fold is restricted to the memories' compared cycles, and abstention scores as misses for all of them. The fold never abstains, because it is min-max normalised. The samples are small: 1–3 returns per track, 6–25 kicks each.
+- **One bug, fixed:** S3's "same lock" was a value, and S1's lock drifts with no switch. On reggaeton's second break that drift reset the counts (§4.7, the same lock is S1's). It was the only S3 reset with no S1 switch on the 15 reviews.
+- **The rest is design working on the chip's kick input:**
+  - **trance-party** (1× 0 vs fold 0.48): 12 kick events in a 7 s break with no human kicks kept the freeze from engaging. Their surprise fired S3's novelty three times, taking the counts from 107 to about 1.5 per bin. At the return the 1×'s best bin sat at p 0.39–0.44, around the 0.4 reading, so it predicted nothing for about 6 s.
+  - **reggaeton's first return** (chosen 0.14 vs 1× 0.62): the chosen 16-beat candidate learned the break's 16 events, and its pointer stepped through ×4 cycles 1.9% short of 4 beats (80 frames against 81.5). How much each contributed is not separated.
+  - **amapiano's third return:** a real S1 switch in the break reset S3. S3 then learned 43 false events over 34 s, and two more switches came after the return.
+  - **dnb-energetic and dubstep:** the memories predict nothing in the steady state either (a wrong 1.75-beat lock; a period 4% slow with p max 0.20). Their returns are not special.
+  - **techno-machine:** the break is at the track's start, before the memory had formed.
+- So the loss after breaks is mostly a kick-precision problem: false events in breaks defeat the freeze and fire novelty. That is the planned next priority, not a reason to redesign the memories.
+
+**Before → after the fix** (cycle_choice, staging control 48072710307 → branch 48098691119; VS FOLD at h = 1 / 2 / 4, mean). Only reggaeton-fuego-lento changed (1× T3 0.269 → 0.323):
+
+| split | 1× | chosen | table |
+|---|---|---|---|
+| overall | −0.021 / −0.021 / −0.018 → −0.018 / −0.018 / −0.016 | −0.008 / −0.015 / −0.010 → −0.004 / −0.013 / −0.009 | −0.029 / −0.026 / −0.019 → −0.030 / −0.027 / −0.021 |
+| steady | −0.014 / −0.010 / −0.007 → −0.011 / −0.008 / −0.007 | +0.001 / −0.002 / +0.001 → +0.004 / −0.001 / +0.001 | −0.022 / −0.016 / −0.013 → −0.023 / −0.018 / −0.014 |
+| return | −0.143 / −0.165 / −0.129 → −0.139 / −0.167 / −0.137 | −0.186 / −0.212 / −0.170 → −0.168 / −0.204 / −0.163 | −0.132 / −0.179 / −0.151 → −0.132 / −0.177 / −0.164 |
+
+Readings are unchanged except the 1× at h = 1 on the return split, which goes from loss to down within noise ([−0.300, +0.001]). Every other overall and steady row is within noise, and every other return row is still a loss.
+
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
 M1 and M2 found two faults in `track_grid`, the grid fitted to the human kicks and snares. D4's bar columns, M1, M2, phase 0, §6's human-bar numbers and the section seeds all count bars on it. Both faults are fixed in the corpus, from what the labels can decide, with L0 known answers and must-fail mutants (`tests/test_track_grid.py` there).
