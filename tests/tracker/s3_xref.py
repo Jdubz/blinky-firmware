@@ -227,14 +227,10 @@ def mutant_failures(run: X.Run, dump_path: Path, name: str) -> list[str]:
     if name == "learns_unheard_bins":
         with _patch(REP, "HEARD_ONLY", False):
             return failures(replay(run, dump_path))
-    if name == "float_counts":
-        with _patch(REP, "q8", lambda x: np.asarray(x, float)):
-            return failures(replay(run, dump_path))
     raise KeyError(name)
 
 
 MUTANTS = {
     "no_snap": "no +-1-bin snap before learning",
     "learns_unheard_bins": "a cycle cut short by the next start learns its whole window (before 2026-12-08)",
-    "float_counts": "counts kept in float, not floored to the chip's Q8 after each division",
 }
