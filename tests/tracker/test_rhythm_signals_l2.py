@@ -184,15 +184,15 @@ def test_lock_holds_through_the_breakdown(tmp_path_factory):
     fails(L.check_holds_switches, supervisor_switches_without_evidence_gate(run))
 
 
-def test_sparse_kicks_hold_a_wrong_period(tmp_path_factory):
-    """A13: the decision mostly outside the beat's family, S1 locking and holding that family (plan 3.2 A13: the stably
-    wrong case; S2 flags it, nothing acts on it). Wrong variant: decisions on the beat (the series with g and the lock
-    at the true beat), which no longer shows the failure."""
+def test_sparse_kicks_hold_the_beat_family(tmp_path_factory):
+    """A13: the decision in the beat's family (the bar, from the syncopation-derived candidate at the exact 1.5-beat
+    peak lag), S1 locking and holding it (plan 3.2 A13; until 2026-12-07 the stably wrong case, see
+    check_sparse_kicks_hold_the_family). Wrong variant: the old failure, g and the lock at 1.5 beats."""
     _, s, truth = scenario("A13", tmp_path_factory)
-    L.check_wrong_period_held(s.dec, truth.beat_s)
-    beat_f = truth.beat_s * X.FPS
-    on_beat = [(d[0], beat_f if d[1] > 0 else d[1], beat_f if d[2] > 0 else d[2], d[3], d[4], d[5], d[6]) for d in s.dec]
-    fails(L.check_wrong_period_held, on_beat, truth.beat_s)
+    L.check_sparse_kicks_hold_the_family(s.dec, truth.beat_s)
+    off = 1.5 * truth.beat_s * X.FPS
+    wrong = [(d[0], off if d[1] > 0 else d[1], off if d[2] > 0 else d[2], d[3], d[4], d[5], d[6]) for d in s.dec]
+    fails(L.check_sparse_kicks_hold_the_family, wrong, truth.beat_s)
 
 
 def test_lock_follows_the_tempo_step_at_ratio_1(tmp_path_factory):

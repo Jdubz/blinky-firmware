@@ -114,18 +114,21 @@ def check_bass_leak(events: np.ndarray, kicks: np.ndarray, bass: list[float]) ->
     return out
 
 
-def check_wrong_period_held(dec: list, beat_s: float, after_s: float = 15.0) -> dict:
-    """A13 (sparse breakbeat kicks): the decision sits outside the beat's family most of the time, S1 locks that wrong
-    family and holds it (at most one switch): the stably wrong case (dubstep, dnb-energetic) the plan says kick
-    evidence alone can't fix."""
+def check_sparse_kicks_hold_the_family(dec: list, beat_s: float, after_s: float = 15.0) -> dict:
+    """A13 (sparse breakbeat kicks): after 15 s the decision is in the beat's family at least 90% of the time and S1
+    locks that family and holds it (at most one switch). Until 2026-12-07 this checked the opposite, the stably wrong
+    case (decision and lock off the family): the kick train's ACF peaks at 1.5 beats, and with the rounded parabola
+    vertex that peak's lag came out at 32 frames (true 32.7), so the syncopation-derived bar (#166: b = 2L/3, 4b)
+    landed at 84 against the true 87.2 and folded poorly. With the exact peak lag (33) the derived bar is 88: ACF 0.88,
+    and it wins (score 0.09 against the 1.5-beat 0.05; plan 11)."""
     beat_f = beat_s * FPS
     late = [d for d in dec if d[0] > after_s]
     g_ok = [RR.same_family(d[1], beat_f) for d in late if d[1] > 0]
     L_ok = [RR.same_family(d[2], beat_f) for d in late if d[2] > 0 and d[3]]
     out = {"g_in_family": round(float(np.mean(g_ok)), 3) if g_ok else None,
            "lock_in_family": round(float(np.mean(L_ok)), 3) if L_ok else None, "switches": dec[-1][6]}
-    _need(g_ok and np.mean(g_ok) < 0.5, f"the decision is mostly on the beat's family: {out}")
-    _need(L_ok and np.mean(L_ok) < 0.5, f"the lock is mostly on the beat's family: {out}")
+    _need(g_ok and np.mean(g_ok) >= 0.9, f"the decision is off the beat's family: {out}")
+    _need(L_ok and np.mean(L_ok) >= 0.9, f"the lock is off the beat's family: {out}")
     _need(dec[-1][6] <= 1, f"the lock didn't hold: {out}")
     return out
 

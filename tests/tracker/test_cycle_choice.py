@@ -203,27 +203,42 @@ def test_section_change_chooses_x4_within_the_derived_bars():
     assert [e["chosen"] for e in evs] == want
 
 
-def test_a11_two_bar_kicks_on_two_beat_cycles_choose_the_two_bar_candidate_at_cycle_13():
-    """A11's kicks (synth.TWO_BAR: bar 1 on 16ths 0, 8, 10; bar 2 on 0, 3, 8) at 124 BPM on exact two-beat cycles (32
-    bins, 4 per 16th): cycle by cycle the kicked bins are {0}, {0, 8}, {0, 12}, {0}, repeating. The 1x predicts bin 0
-    from cycle 1 and bin 8 once (cycle 2, at p 0.5), then misses the extra kick every other cycle (F -> 0.8). The
-    x4 candidate (8 beats, two bars) predicts nothing in its first pass (cycles 0-3: d = the hits) and every kick
-    after it (F -> 1). Its leaky F first leads the 1x's by more than 0.05 at cycle 9 (its first pass's misses still
-    weigh exp(-T k / 16 s)); 5 cycles of 0.968 s reach 4.5 s at cycle 13. (The 15 s bound first written in the L2
-    test assumed the lead starts at cycle 4, when x4 first predicts: wrong, it ignored the leaky sums.)"""
-    period = 2 * 60 / 124
-    pat = [[0], [0, 8], [0, 12], [0]]
-    n = 40
-    cb = [pat[t % 4] for t in range(n)]
-    kicks = [period * t + b / 32 * period for t in range(n) for b in cb[t]]
-    d = R.Driver(np.asarray(kicks))
-    evs = d.run_grid(period, n)
-    assert [c.n if c else None for c in d.cc.cands] == [128, 64, None]
+A11_PERIOD = 2 * 60 / 124
+A11_CYCLES = [[0], [0, 8], [0, 12], [0]]   # A11's kicked bins per two-beat cycle (32 bins, 4 per 16th), from bar 1
+
+
+def a11_choice(phase: int, n: int = 40) -> list[int]:
+    """The derived choice per cycle on A11's kicks with the candidates formed at the given cycle of the two-bar pattern
+    (phase: 0-3, A11_CYCLES[phase] is the first cycle they see)."""
+    cb = [A11_CYCLES[(t + phase) % 4] for t in range(n)]
     seqs = [analytic_bins(cb, m, n) for m in (1, 4, 2)]
+    return expected_choice(seqs, [32, 128, 64], A11_PERIOD, n)
+
+
+@pytest.mark.parametrize("phase,cycle", [(0, 13), (1, 14), (2, 11), (3, 15)])
+def test_a11_two_bar_kicks_on_two_beat_cycles_choose_the_two_bar_candidate(phase, cycle):
+    """A11's kicks (synth.TWO_BAR: bar 1 on 16ths 0, 8, 10; bar 2 on 0, 3, 8) at 124 BPM on exact two-beat cycles (32
+    bins, 4 per 16th): cycle by cycle the kicked bins are {0}, {0, 8}, {0, 12}, {0}, repeating. From phase 0 the 1x
+    predicts bin 0 from cycle 1 and bin 8 once (cycle 2, at p 0.5), then misses the extra kick every other cycle (F ->
+    0.8). The x4 candidate (8 beats, two bars) predicts nothing in its first pass (cycles 0-3: d = the hits) and every
+    kick after it (F -> 1). Its leaky F first leads the 1x's by more than 0.05 at cycle 9 (its first pass's misses still
+    weigh exp(-T k / 16 s)); 5 cycles of 0.968 s reach 4.5 s at cycle 13. (The 15 s bound first written in the L2
+    test assumed the lead starts at cycle 4, when x4 first predicts: wrong, it ignored the leaky sums.)
+
+    The cycle depends on where in the two bars the candidates form (2026-12-07): 13, 14, 11 and 15 cycles from phases
+    0-3. The chip forms them at phase 3 on A11 ({0}, {0}, {0, 8}, {0, 12} first), where the derived choice is at cycle 15;
+    the L2 test's bound assumed phase 0's 13 and failed at 15 once the exact ACF peak lag (plan 11) made the chip's
+    cycles regular."""
+    cb = [A11_CYCLES[(t + phase) % 4] for t in range(40)]
+    kicks = [A11_PERIOD * t + b / 32 * A11_PERIOD for t in range(40) for b in cb[t]]
+    d = R.Driver(np.asarray(kicks))
+    evs = d.run_grid(A11_PERIOD, 40)
+    assert [c.n if c else None for c in d.cc.cands] == [128, 64, None]
+    seqs = [analytic_bins(cb, m, 40) for m in (1, 4, 2)]
     for k in range(3):
         assert [e["scored"][k] for e in evs] == seqs[k], k
-    want = expected_choice(seqs, [32, 128, 64], period, n)
-    assert want.index(X4) == 13
+    want = a11_choice(phase)
+    assert want.index(X4) == cycle
     assert [e["chosen"] for e in evs] == want
 
 
