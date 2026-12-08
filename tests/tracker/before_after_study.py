@@ -7,7 +7,8 @@ On each complete review (R2: blinky-corpus edm/drums_human/, "complete": true), 
               score_drums scores), at the known onset lag (harness_lag.ONSET_S), after warm-up
   T3          confidence_study's next-cycle kick F: at each of the tracker's own cycles, the fold pattern it held at the
               cycle's start against the human kicks (plan section 6, the headline), on the windows both builds score
-              (verdict.shared_records)
+              (verdict.shared_records: paired)
+  T3_all      the same T3 on all of each build's own windows (unpaired: a build that scores more cycles counts them)
   T1          the share of rows whose period is on the human beat's family (x 1/2, 1, 2, 4, +-4%), same windows
   tempo_err   the median over the rows after warm-up of the period's distance from the nearest of those multiples, %
 Each per-track delta (fix - base) goes through verdict.summarize: the mean, its paired bootstrap 95% interval, the
@@ -128,7 +129,7 @@ def study_review(stem: str, exes: dict, fps: float, ffmpeg: str) -> dict:
     for s in SIDES:
         r = sides[s]
         out[s] = {"drumF": r["drumF"], "kick_r50": r["kick_r50"], "T3": shared[s]["T3"], "T1": shared[s]["T1"],
-                  "tempo_err": r["tempo_err"], "cycles": r["cycles"], "slot_resets": r["slot_resets"]}
+                  "T3_all": V.window_mean([w["T3"] for w in r["windows"]]), "tempo_err": r["tempo_err"], "cycles": r["cycles"], "slot_resets": r["slot_resets"]}
     return out
 
 
@@ -183,7 +184,7 @@ def study_synthetic(name: str, exes: dict, fps: float) -> dict:
         return {"scenario": name, **{s: synthetic_side(name, exes[s], fps, pcm, truth, tmpd, s) for s in SIDES}}
 
 
-METRICS = (("drumF", +1), ("T3", +1), ("T1", +1), ("tempo_err", -1))
+METRICS = (("drumF", +1), ("T3", +1), ("T1", +1), ("tempo_err", -1), ("T3_all", +1))
 
 
 def verdicts(tracks: list[dict]) -> dict:
@@ -205,12 +206,12 @@ def f3(v) -> str:
 
 def report(tracks: list[dict], synth: list[dict], ver: dict, fps: float) -> str:
     lines = [f"## BEFORE/AFTER: {len(tracks)} complete reviews, device level, {fps:g} fps (base -> fix)", "",
-             "| track | drumF | T3 | T1 | tempo err % | slot resets |", "|---|---|---|---|---|---|"]
+             "| track | drumF | T3 | T1 | tempo err % | T3 all | slot resets |", "|---|---|---|---|---|---|---|"]
     for r in tracks:
         b, x = r["base"], r["fix"]
         lines.append(f"| {r['track']} | {f3(b['drumF'])} -> {f3(x['drumF'])} | {f3(b['T3'])} -> {f3(x['T3'])} | "
                      f"{f3(b['T1'])} -> {f3(x['T1'])} | {f3(b['tempo_err'])} -> {f3(x['tempo_err'])} | "
-                     f"{f3(b['slot_resets'])} -> {f3(x['slot_resets'])} |")
+                     f"{f3(b['T3_all'])} -> {f3(x['T3_all'])} | {f3(b['slot_resets'])} -> {f3(x['slot_resets'])} |")
     lines += ["", "| mean | " + " | ".join(
         f"{np.nanmean([np.nan if r['base'][k] is None else r['base'][k] for r in tracks]):.3f} -> "
         f"{np.nanmean([np.nan if r['fix'][k] is None else r['fix'][k] for r in tracks]):.3f}"
