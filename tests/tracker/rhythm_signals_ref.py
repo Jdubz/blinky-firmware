@@ -29,6 +29,7 @@ IOI_WINDOW = F(8.0) * FPS
 IOI_MIN, IOI_MAX, IOI_BIN = F(0.10) * FPS, F(1.024) * FPS, F(0.016) * FPS
 IOI_BINS, IOI_MIN_COUNT = 58, 4
 FAMILY_TOL = F(0.04)
+SCORE_KEPT = True       # repPred scores the kick gate's kept hits (2026-12-08; False: every event, before)
 T_SWITCH = F(4.5) * FPS
 FULL_TOL = F(0.15) * FPS
 S1_MIN_GAP = 6
@@ -77,6 +78,18 @@ def ratio_one(a, b) -> bool:
     a, b = F(a), F(b)
     hi, lo = (a, b) if a > b else (b, a)
     return within(hi, lo)
+
+
+def lock_multiple(period, lock):
+    """RhythmSignals::lockMultiple: period's multiple of the lock (1/4 .. 4), 0 with no lock or off its family."""
+    period, lock = F(period), F(lock)
+    if not (lock > 0 and period > 0):
+        return F(0)
+    hi, lo = (period, lock) if period > lock else (lock, period)
+    for m in (F(1), F(2), F(4)):
+        if within(hi, F(m * lo)):
+            return m if period >= lock else F(F(1) / m)
+    return F(0)
 
 
 @dataclass
@@ -228,6 +241,7 @@ class RhythmSignals:
         self.rejected: set[int] = set()   # kick events the kick evidence rejected (reject(), from the trace)
         self.gate_on = True
         self.nb, self.cycle, self.s3_active = 0, F(0), False
+        self.lock_ref, self.lock_mult = F(0), F(0)   # RhythmSignals::followLock
         self.quiet, self.frozen, self.ema, self.below = F(0), F(0), NAN, 0
         self.rep_pred, self.rep_n = NAN, NAN
         self.recent, self.recent_reps, self.recent_max = [NAN, NAN], 0, F(0)
@@ -359,12 +373,22 @@ class RhythmSignals:
         self.gate_c, self.gate_n = [0] * MAX_BINS, [0] * MAX_BINS
         self.ema, self.below = NAN, 0
 
-    def _s3_remap(self, period):
+    def _follow_lock(self, lock_at_start):
+        self.lock_ref = F(lock_at_start) if lock_at_start > 0 else F(0)
+        self.lock_mult = lock_multiple(self.cycle, self.lock_ref)
+
+    def _s3_remap(self, period, lock_at_start):
         m = 0.0
-        for k in (1.0, 2.0, 4.0, 0.5, 0.25):
-            if within(period, F(F(k) * self.cycle)):
-                m = k
-                break
+        k_new = lock_multiple(period, lock_at_start)
+        if k_new > 0 and self.lock_mult > 0 and ratio_one(lock_at_start, self.lock_ref):
+            r = float(F(k_new / self.lock_mult))   # a power of two, exact (S3 follows the lock, plan 4.7)
+            if r in (1.0, 2.0, 4.0, 0.5, 0.25):
+                m = r
+        else:
+            for k in (1.0, 2.0, 4.0, 0.5, 0.25):
+                if within(period, F(F(k) * self.cycle)):
+                    m = k
+                    break
         if m == 1.0:
             self.cycle = F(period)
             return True
@@ -437,14 +461,16 @@ class RhythmSignals:
             self.cycle = period
             self._s3_reset()
             self.s3_active = True
+            self._follow_lock(lock_at_start)
         elif abs(F(period / self.cycle) - F(1)) > F(1e-3):
-            if not self._s3_remap(period):
+            if not self._s3_remap(period, lock_at_start):
                 self.nb = self._n_bins(period)
                 if self.nb > MAX_BINS:
                     self.s3_active = False
                     return
                 self.cycle = period
                 self._s3_reset()
+            self._follow_lock(lock_at_start)
         nb = self.nb
         hits = [False] * nb
         conf = [False] * nb
@@ -470,13 +496,17 @@ class RhythmSignals:
         sum_a = sum(self.alpha[:nb])
         sum_all = sum(self.alpha[i] + self.beta[i] for i in range(nb))
         self.rep_pred = NAN
+        # scored on the kept hits (2026-12-08): the snap and the gate on the counts before this cycle
+        _, _, _, score_hits = self._snap_gate(hits, conf, nb)
+        if not SCORE_KEPT:
+            score_hits = list(hits)
         if sum_all > 0 and any_hit:
             r = F(F(F(sum_a) / F(256) + F(0.5)) / F(F(sum_all) / F(256) + F(1)))
             ic, ic0 = F(0), F(0)
             for i in range(nb):
                 ip, inn = (i + nb - 1) % nb, (i + 1) % nb
-                covered = hits[i] or hits[ip] or hits[inn]
-                if hits[i]:
+                covered = score_hits[i] or score_hits[ip] or score_hits[inn]
+                if score_hits[i]:
                     q = max(self._p(i), self._p(ip), self._p(inn))
                     ic = F(ic - F(np.log2(q)))
                     ic0 = F(ic0 - F(np.log2(r)))
@@ -501,25 +531,7 @@ class RhythmSignals:
                     self.recent_reps += 1
                 self.recent = [self.rep_pred, self.recent[0]]
                 self.recent_max = max(self.recent[0], self.recent[1]) if self.recent_reps >= 2 else self.recent[0]
-        learn = list(hits)
-        conf_l = list(conf)
-        for i in range(nb):
-            if not hits[i]:
-                continue
-            best, pb = i, self._p(i)
-            for j in ((i + nb - 1) % nb, (i + 1) % nb):
-                if not hits[j] and not learn[j] and self._p(j) > pb:
-                    best, pb = j, self._p(j)
-            if best != i:
-                learn[i], learn[best] = False, True
-                conf_l[i], conf_l[best] = False, conf[i]
-        # the kick gate (plan 4.25, redesigned 2026-12-07): a learned bin keeps its event as a hit where its slot
-        # confirms at least half the reference rate, each bin's rate weighted by its confirmed events, from the counts
-        # before this cycle (written from the plan, independently of the C++)
-        cs, ns = self.gate_c[:nb], self.gate_n[:nb]
-        C = sum(c * c for c in cs)
-        N = sum(c * n for c, n in zip(cs, ns))
-        keep = [not self.gate_on or 2 * (2 * c + 1) * (N + 1) >= (n + 1) * (2 * C + 1) for c, n in zip(cs, ns)]
+        learn, conf_l, keep, _ = self._snap_gate(hits, conf, nb)   # on the counts as learned into (after a quarter)
         for i in range(nb):
             if learn[i] and keep[i]:
                 self.alpha[i] += 256
@@ -533,6 +545,33 @@ class RhythmSignals:
                 self.beta[i] //= 2
                 self.gate_c[i] //= 2
                 self.gate_n[i] //= 2
+
+    def _snap_gate(self, hits, conf, nb):
+        """S3's +-1-bin snap and the kick gate on the current counts: (learned mask, its confirmed flags, the gate's
+        verdict per bin, the kept hits: each raw hit whose snapped bin the gate keeps)."""
+        learn = list(hits)
+        conf_l = list(conf)
+        dest = list(range(nb))
+        for i in range(nb):
+            if not hits[i]:
+                continue
+            best, pb = i, self._p(i)
+            for j in ((i + nb - 1) % nb, (i + 1) % nb):
+                if not hits[j] and not learn[j] and self._p(j) > pb:
+                    best, pb = j, self._p(j)
+            if best != i:
+                learn[i], learn[best] = False, True
+                conf_l[i], conf_l[best] = False, conf[i]
+                dest[i] = best
+        # the kick gate (plan 4.25, redesigned 2026-12-07): a learned bin keeps its event as a hit where its slot
+        # confirms at least half the reference rate, each bin's rate weighted by its confirmed events, from the counts
+        # before this cycle (written from the plan, independently of the C++)
+        cs, ns = self.gate_c[:nb], self.gate_n[:nb]
+        C = sum(c * c for c in cs)
+        N = sum(c * n for c, n in zip(cs, ns))
+        keep = [not self.gate_on or 2 * (2 * c + 1) * (N + 1) >= (n + 1) * (2 * C + 1) for c, n in zip(cs, ns)]
+        keep_hit = [hits[i] and keep[dest[i]] for i in range(nb)]
+        return learn, conf_l, keep, keep_hit
 
     def outputs(self) -> tuple:
         return (self.L, int(self.locked), self.support, self.agree, self.agree_lock, self.rep_pred, self.rep_n,

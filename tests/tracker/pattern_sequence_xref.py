@@ -127,14 +127,16 @@ class Replay:
             if self.table is not None:
                 self.table.break_chain()
             return
+        lock_s = lock / FPS if lock > 0 else None   # S3 follows the lock (Repetition.remap, RhythmSignals::followLock)
         if self.rep is None:
             nb = REP.n_bins(period_s)
             if nb > X.MAX_BINS:
                 return
             self._activate(nb, period_s)
+            self.rep.follow_lock(lock_s)
         elif abs(period_f / (self.rep.cycle_s * FPS) - 1.0) > 1e-3:
             old_nb, old_s = self.rep.nb, self.rep.cycle_s
-            how = self.rep.remap(period_s)
+            how = self.rep.remap(period_s, lock_s=lock_s)
             ev["remap"] = how
             if self.rep.nb > X.MAX_BINS:
                 nb = REP.n_bins(period_s)
@@ -143,12 +145,13 @@ class Replay:
                     self.rep = None              # deactivated: the chip's table keeps its state until reactivation
                     return
                 self._activate(nb, period_s, self.rep)
+                self.rep.follow_lock(lock_s)
             elif how == "remap":
                 # S3's cycle length drifts within 4% between remaps (Repetition.remap's "same" keeps the new
                 # length, as RhythmSignals::s3Remap does): the table remaps from S3's length, as the chip's does
                 assert self.table.bs.nb == old_nb, (self.table.bs.nb, old_nb)
                 self.table.bs.bar_s = old_s
-                self.table.remap(period_s)
+                self.table.remap(period_s, self.rep.nb)
             elif how == "reset":
                 self.table.reset(self.rep.nb, period_s)
         rep = self.rep
@@ -167,7 +170,7 @@ class Replay:
         if o["frozen"]:
             return
         if o["scored"]:
-            self.ps = self.table.score(hits, r)
+            self.ps = self.table.score(o["score_hits"], r)   # the kept hits S3 was scored on
         ev["ps"] = self.ps
         self.table.choose(o["rep"], self.ps, o["novelty"])
         ev["j"] = self.table.learn(hits, o["keep"] if rejected is not None else None)

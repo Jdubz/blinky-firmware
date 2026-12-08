@@ -61,6 +61,7 @@ struct RhythmSignalsTest {
     static int nb(const RhythmSignals& r) { return r.nb_; }
     static void setCounts(RhythmSignals& r, int i, uint16_t a, uint16_t b) { r.alpha_[i] = a; r.beta_[i] = b; }
     static uint16_t alpha(const RhythmSignals& r, int i) { return r.alpha_[i]; }
+    static bool ccPeak(const uint16_t* a, const uint16_t* b, int n, int j) { return CycleChoice::peak(a, b, n, j); }
     static uint16_t beta(const RhythmSignals& r, int i) { return r.beta_[i]; }
     static float trustTarget(const RhythmSignals& r) { return r.trustTarget_; }
     static void decide(RhythmSignals& r, uint32_t f, float g, bool reopen) { r.decide(f, g, reopen, true); }
@@ -103,6 +104,16 @@ static void drive(RhythmSignals& r, uint32_t base, int frames, int period, float
 }
 
 static bool same(float a, float b) { return a == b; }   // no NaN in RhythmSignals: plain equality
+
+// CycleChoice::peak (2026-12-08, a code review; test_cycle_choice.py's test_a_bin_never_hit_is_never_predicted): a bin
+// seen once as a miss, quartered (a = 0, b = 64 in Q8: p = 0.4 exactly) and above its neighbours is not predicted; the
+// same with a quartered hit (a = 64, b = 0) is.
+static void testCycleChoiceNeverHitNotPredicted() {
+    const uint16_t a0[4] = {0, 0, 0, 0}, b0[4] = {64, 256, 256, 256};
+    CHECK(!RhythmSignalsTest::ccPeak(a0, b0, 4, 0), "a bin never hit is predicted");
+    const uint16_t a1[4] = {64, 0, 0, 0}, b1[4] = {0, 256, 256, 256};
+    CHECK(RhythmSignalsTest::ccPeak(a1, b1, 4, 0), "a quartered hit is not predicted");
+}
 
 static void testUptime() {
     const uint32_t bases[3] = {0u, 1u << 25, 0xFFFFFFFFu - 3000u};
@@ -478,6 +489,47 @@ static void repNAfterSilence(uint32_t silence, float out[3]) {
         frame(r, f, beat);
         if (beat) { r.onCycle(f, 0.0f, 30.0f); out[n++] = r.repN(); }
     }
+}
+
+// S3 follows S1's lock (plan 4.7: "a supervisor lock change: remap within the family; reset across families"). Locked at
+// 30 with a kick every 30 frames, the tracker's cycles step to 61.5 frames (x2, 2.5% long: a held decision, as A3's
+// breakdown held 60 for 2 x 29.3) and then to 29.25 (x1, 2.5% short), S1's lock at 30 throughout (decisions at 30).
+// The kicks follow the cycles (one at each start, and mid-cycle on the 61.5s), so nothing drifts across bins and no
+// novelty event intervenes. Both cycles are in the lock's family, so S3 remaps x2 then x1/2 and keeps its counts.
+// Until 2026-12-07 S3 compared a new cycle with its own last one (29.25 against 61.5 / 2: 4.9% off) and reset: in-family
+// steps of up to 4% each chained past the tolerance with the lock unchanged (A3 under the exact ACF peak lag).
+static void s3AcrossLockedSteps(float second, float third, float out[2]) {
+    RhythmSignals r;
+    drive(r, 0, 3000, 30, 30.0f, 30);                 // locked at 30, S3 on 30-frame cycles
+    const int lag[3] = {30, 30, 30};
+    const float str[3] = {0.5f, 0.5f, 0.5f};
+    double next = 3000.0, mid = -1.0;
+    int n = 0;
+    for (uint32_t f = 3000; n < 16; f++) {
+        bool kick = (double)f >= next;                // a kick at each cycle's start ...
+        if (mid >= 0.0 && (double)f >= mid) { kick = true; mid = -1.0; }   // ... and mid-cycle on the long ones
+        frame(r, f, kick);
+        if (f % 6 == 0) r.onDecision(f, 30.0f, lag, str);
+        if ((double)f >= next) {
+            const float per = n < 8 ? second : third;
+            r.onCycle(f, (float)((double)f - next), per);   // `back`: the fractional cycle's start on its own time
+            if (per > 45.0f) mid = next + per / 2.0;
+            next += per;
+            n++;
+            if (n == 8) out[0] = r.repN();             // scored the 7th cycle at `second`
+        }
+    }
+    out[1] = r.repN();
+    CHECK(r.lockPeriod() == 30.0f && r.switches() == 0, "the lock stays at 30: %f, %u switches", r.lockPeriod(),
+          r.switches());
+}
+
+static void testS3RemapFollowsTheLock() {
+    float a[2];
+    s3AcrossLockedSteps(61.5f, 29.25f, a);
+    CHECK(a[0] > 20.0f && a[1] > 20.0f,
+          "x2 (61.5) then x1 (29.25) on a lock at 30: repN %f, %f (want the counts kept; a reset leaves under 10)",
+          a[0], a[1]);
 }
 
 static void testS3ResetsAfterSilenceOffTheLock() {
@@ -989,6 +1041,7 @@ int main() {
     testUptime();
     testQuietGapCantAlias();
     testRemapAtCeilingKeepsP();
+    testS3RemapFollowsTheLock();
     testOffLockReportsNan();
     testNoLockBeforeTheFirstLock();
     testCycleStartedBeforeTheLockHasNone();
@@ -1026,6 +1079,7 @@ int main() {
     testCycleChoiceSparseSlotJitterJoinsOneBin();
     testKickEvidenceLevels();
     testKickEvidenceKnownAnswers();
+    testCycleChoiceNeverHitNotPredicted();
     std::printf("sizeof(RhythmSignals) %zu B, of which PatternSequence %zu B, CycleChoice %zu B, KickEvidence %zu B\n",
                 sizeof(RhythmSignals), sizeof(PatternSequence), sizeof(CycleChoice), sizeof(KickEvidence));
     if (failures) {

@@ -77,6 +77,39 @@ def test_a_never_confirmed_slot_is_gated_from_the_derived_cycle():
     assert rep.n[8] == 30 and rep.c[8] == 0 and rep.c[0] == rep.n[0] == 30
 
 
+def test_a_steady_cycle_with_gated_bass_scores_as_repeating():
+    """Kicks on bins 0, 4, 8, 12 (confirmed) and bass notes on bins 2, 6, 10 (never confirmed) every cycle: a perfectly
+    repeating cycle. The bass bins are gated from cycle 2 (c 0 against the kicks' c = n) and learned as misses, so
+    the memory predicts them absent. The cycle is scored on its kept hits (2026-12-08): every cycle after the first
+    20 repPred >= 0.9, as without the bass (scoring every event charged each bass note -log2 p against the miss the
+    memory had learned for it, and repPred fell below 0). The kept hits scored are the kicks; ungated, the bass counts."""
+    kicks, bass = [0, 4, 8, 12], [2, 6, 10]
+    gated, clean, ungated = (REP.Repetition(NB, T, None) for _ in range(3))
+    for t in range(60):
+        og = gated.step(mask(kicks + bass), mask(kicks))
+        oc = clean.step(mask(kicks), mask(kicks))
+        ou = ungated.step(mask(kicks + bass))
+        if t >= 1:
+            assert np.flatnonzero(og["score_hits"]).tolist() == kicks
+        assert np.flatnonzero(ou["score_hits"]).tolist() == sorted(kicks + bass)
+        if t >= 20:
+            assert og["rep"] >= 0.9, (t, og["rep"])
+            assert abs(og["rep"] - oc["rep"]) < 0.05, (t, og["rep"], oc["rep"])
+            assert ou["rep"] >= 0.9
+
+
+def test_the_table_scores_the_kept_hits():
+    """pattern_sequence_ref.FixedCycle on the same stream: the table's repPred of the cycle (ps) is scored on S3's kept
+    hits too, so it stays with S3's on a steady cycle."""
+    import pattern_sequence_ref as PR
+    kicks, bass = [0, 4, 8, 12], [2, 6, 10]
+    fc = PR.FixedCycle(NB, T)
+    for t in range(60):
+        o = fc.step(mask(kicks + bass), mask(kicks))
+        if t >= 20 and not np.isnan(o["ps"]):
+            assert o["ps"] >= 0.85, (t, o["ps"])
+
+
 def dense_bass(n_cycles):
     """Kicks on bin 0 of a beat cycle, always confirmed; bass notes on bins 4, 8 and 12 of every cycle (three times the
     kicks' events: trance's off-beat 16ths), bass bin 4k confirmed on the cycles t = k mod 4 (a quarter of them)."""

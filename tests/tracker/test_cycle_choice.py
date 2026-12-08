@@ -122,6 +122,16 @@ def test_reading_known_cases():
     assert R.read(a2, b2)[0]
 
 
+def test_a_bin_never_hit_is_never_predicted():
+    """A bin seen once, as a miss, then quartered (novelty, or a x4 remap's division): a = 0, b = 1/4, p = 0.5 / 1.25 =
+    0.4 exactly, above its neighbours (more misses). It was predicted until 2026-12-08 (a code review); no hit was ever
+    heard there. A quartered single hit in the same place is."""
+    a, b = np.array([0, 0, 0, 0], float), np.array([0.25, 1, 1, 1], float)
+    assert not R.read(a, b).any()
+    a, b = np.array([0.25, 0, 0, 0], float), np.array([0, 1, 1, 1], float)
+    assert list(np.flatnonzero(R.read(a, b))) == [0]
+
+
 def test_matching_known_cases():
     def mm(h, p, n=8):
         hh, pp = np.zeros(n, bool), np.zeros(n, bool)
@@ -193,27 +203,42 @@ def test_section_change_chooses_x4_within_the_derived_bars():
     assert [e["chosen"] for e in evs] == want
 
 
-def test_a11_two_bar_kicks_on_two_beat_cycles_choose_the_two_bar_candidate_at_cycle_13():
-    """A11's kicks (synth.TWO_BAR: bar 1 on 16ths 0, 8, 10; bar 2 on 0, 3, 8) at 124 BPM on exact two-beat cycles (32
-    bins, 4 per 16th): cycle by cycle the kicked bins are {0}, {0, 8}, {0, 12}, {0}, repeating. The 1x predicts bin 0
-    from cycle 1 and bin 8 once (cycle 2, at p 0.5), then misses the extra kick every other cycle (F -> 0.8). The
-    x4 candidate (8 beats, two bars) predicts nothing in its first pass (cycles 0-3: d = the hits) and every kick
-    after it (F -> 1). Its leaky F first leads the 1x's by more than 0.05 at cycle 9 (its first pass's misses still
-    weigh exp(-T k / 16 s)); 5 cycles of 0.968 s reach 4.5 s at cycle 13. (The 15 s bound first written in the L2
-    test assumed the lead starts at cycle 4, when x4 first predicts: wrong, it ignored the leaky sums.)"""
-    period = 2 * 60 / 124
-    pat = [[0], [0, 8], [0, 12], [0]]
-    n = 40
-    cb = [pat[t % 4] for t in range(n)]
-    kicks = [period * t + b / 32 * period for t in range(n) for b in cb[t]]
-    d = R.Driver(np.asarray(kicks))
-    evs = d.run_grid(period, n)
-    assert [c.n if c else None for c in d.cc.cands] == [128, 64, None]
+A11_PERIOD = 2 * 60 / 124
+A11_CYCLES = [[0], [0, 8], [0, 12], [0]]   # A11's kicked bins per two-beat cycle (32 bins, 4 per 16th), from bar 1
+
+
+def a11_choice(phase: int, n: int = 40) -> list[int]:
+    """The derived choice per cycle on A11's kicks with the candidates formed at the given cycle of the two-bar pattern
+    (phase: 0-3, A11_CYCLES[phase] is the first cycle they see)."""
+    cb = [A11_CYCLES[(t + phase) % 4] for t in range(n)]
     seqs = [analytic_bins(cb, m, n) for m in (1, 4, 2)]
+    return expected_choice(seqs, [32, 128, 64], A11_PERIOD, n)
+
+
+@pytest.mark.parametrize("phase,cycle", [(0, 13), (1, 14), (2, 11), (3, 15)])
+def test_a11_two_bar_kicks_on_two_beat_cycles_choose_the_two_bar_candidate(phase, cycle):
+    """A11's kicks (synth.TWO_BAR: bar 1 on 16ths 0, 8, 10; bar 2 on 0, 3, 8) at 124 BPM on exact two-beat cycles (32
+    bins, 4 per 16th): cycle by cycle the kicked bins are {0}, {0, 8}, {0, 12}, {0}, repeating. From phase 0 the 1x
+    predicts bin 0 from cycle 1 and bin 8 once (cycle 2, at p 0.5), then misses the extra kick every other cycle (F ->
+    0.8). The x4 candidate (8 beats, two bars) predicts nothing in its first pass (cycles 0-3: d = the hits) and every
+    kick after it (F -> 1). Its leaky F first leads the 1x's by more than 0.05 at cycle 9 (its first pass's misses still
+    weigh exp(-T k / 16 s)); 5 cycles of 0.968 s reach 4.5 s at cycle 13. (The 15 s bound first written in the L2
+    test assumed the lead starts at cycle 4, when x4 first predicts: wrong, it ignored the leaky sums.)
+
+    The cycle depends on where in the two bars the candidates form (2026-12-07): 13, 14, 11 and 15 cycles from phases
+    0-3. The chip forms them at phase 3 on A11 ({0}, {0}, {0, 8}, {0, 12} first), where the derived choice is at cycle 15;
+    the L2 test's bound assumed phase 0's 13 and failed at 15 once the exact ACF peak lag (plan 11) made the chip's
+    cycles regular."""
+    cb = [A11_CYCLES[(t + phase) % 4] for t in range(40)]
+    kicks = [A11_PERIOD * t + b / 32 * A11_PERIOD for t in range(40) for b in cb[t]]
+    d = R.Driver(np.asarray(kicks))
+    evs = d.run_grid(A11_PERIOD, 40)
+    assert [c.n if c else None for c in d.cc.cands] == [128, 64, None]
+    seqs = [analytic_bins(cb, m, 40) for m in (1, 4, 2)]
     for k in range(3):
         assert [e["scored"][k] for e in evs] == seqs[k], k
-    want = expected_choice(seqs, [32, 128, 64], period, n)
-    assert want.index(X4) == 13
+    want = a11_choice(phase)
+    assert want.index(X4) == cycle
     assert [e["chosen"] for e in evs] == want
 
 
@@ -416,9 +441,10 @@ def test_scoring_reads_the_kept_hits():
 
 def test_pointer_follows_an_anchor_through_jittered_starts():
     """A steady beat cycle of 0.5 s (16 bins) whose starts jitter by up to +-0.6 frame (+-0.31 bin; plan 4.24, revised
-    2026-12-07), kicks on every beat. Each step spans 16 bins plus the difference of two jitters (up to +-0.61 bin), so
-    rounded on its own it is sometimes 15 or 17, and the error random-walks. From the anchor (the first start), the
-    k-th start's position is k x 16 plus its own jitter (under half a bin), so it rounds to k x 16 exactly: every
+    2026-12-07 and 2026-12-08), kicks on every beat. Each step spans 16 bins plus the difference of two jitters (up to
+    +-0.61 bin), so rounded on its own it is sometimes 15 or 17, and the error random-walks. With the remainder carried
+    (as from an anchor at the first start), the k-th start's position is k x 16 plus its own jitter less the first's,
+    so with this seed it rounds to k x 16 exactly: every
     candidate's pointer is k x 16 mod its length on every cycle, and x4's prediction of every cycle from the second
     bar matches the kick (m = 1, d = 2)."""
     rng = np.random.default_rng(5)
@@ -433,9 +459,9 @@ def test_pointer_follows_an_anchor_through_jittered_starts():
 
 
 def test_pointer_reanchors_at_a_remap():
-    """S3's cycle doubles at cycle 40 (a remap to two beats, 32 bins of the same width): the pointers re-anchor at the
-    first two-beat cycle's start, so from there each step is 32 bins, and the bars keep their phase: x4 (64 bins, two
-    two-beat cycles) predicts every two-beat cycle's kick on bin 0 after one pass, as before the remap."""
+    """S3's cycle doubles at cycle 40 (a remap to two beats, 32 bins of the same width): the bins keep their width, so
+    the carry carries on and each step is 32 bins (the two-beat cycle's own period), and the bars keep their phase: x4
+    (64 bins, two two-beat cycles) predicts every two-beat cycle's kick on bin 0 after one pass, as before the remap."""
     d = R.Driver(np.arange(400) * T + 0.25)
     log = [d.cycle(0.25 + i * T, T) for i in range(40)]
     log += [d.cycle(0.25 + 40 * T + j * 2 * T, 2 * T) for j in range(40)]
@@ -445,17 +471,51 @@ def test_pointer_reanchors_at_a_remap():
 
 
 def test_pointer_drift_under_a_biased_stored_period_is_the_limit():
-    """The limit, derived (recorded, plan 4.24): S3's stored cycle is 0.2% longer than the start spacing and never
-    changes, so nothing re-anchors. From the anchor the k-th start is k x 16 / 1.002 bins, which rounds to k x 16 only
-    while 16 k x 0.002 / 1.002 < 1/2, i.e. for k up to 15; at k = 47 it is a whole bin behind. Rounding each step on
-    its own (before) never drifts here (each step is 15.97 bins), and was the one thing it did well; anchored, the
-    remedy is a period change, which re-anchors (test_pointer_reanchors_at_a_remap)."""
+    """The limit, derived (recorded, plan 4.24): the reported period is 0.2% longer than the start spacing on every
+    cycle. Each step converts the spacing with the cycle's own period, so the k-th start is k x 16 / 1.002 bins, which
+    rounds to k x 16 only while 16 k x 0.002 / 1.002 < 1/2, i.e. for k up to 15; at k = 47 it is a whole bin behind.
+    Rounding each step on its own (before 2026-12-07) never drifts here (each step is 15.97 bins). On the tracker a
+    period that differs from the spacing it produces needs phase corrections in one direction; a clock fitted to the
+    starts (draft #375) is the remedy, not built."""
     d = R.Driver(np.arange(400) * T + 0.25)
     period, spacing = T * 1.002, T
     log = [d.cycle(0.25 + i * spacing, period, next_start=0.25 + (i + 1) * spacing) for i in range(100)]
     want = [int(math.floor((k + 1) * NB / 1.002 + 0.5)) % (4 * NB) for k in range(100)]
     assert [ev["ptr"][0] for ev in log] == want
     assert want[14] == (15 * NB) % (4 * NB) and want[46] != (47 * NB) % (4 * NB)
+
+
+def wandering(seed, n=300, bpm=128.0, wander=0.002, jitter_f=0.6):
+    """A tempo that moves up to `wander` per cycle (each cycle's period drawn uniformly around 60 / bpm, the start
+    spacing following it, as the tracker's phase does), starts reported with up to `jitter_f` frames of jitter, kicks on
+    every true start and one more half a beat into every 4th cycle (a per-bar kick that only x4 folds)."""
+    rng = np.random.default_rng(seed)
+    T0 = 60.0 / bpm
+    per = T0 * (1.0 + wander * rng.uniform(-1.0, 1.0, n + 1))
+    true = np.concatenate([[1.0], 1.0 + np.cumsum(per)])
+    rep_starts = true + rng.uniform(-jitter_f, jitter_f, n + 2) / R.FPS
+    bars = np.arange(0, n + 1, 4)                  # every 4th cycle: true[k] begins cycle k of period per[k]
+    kicks = np.sort(np.concatenate([true, true[bars] + per[bars] / 2]))
+    return per, rep_starts, kicks
+
+
+def test_pointer_keeps_time_through_a_wandering_period():
+    """The code review's repro (2026-12-08): 128 BPM, 16 bins, four-on-the-floor plus a per-bar kick, starts jittered
+    +-0.6 frame, the period moving up to 0.2% per cycle. The anchored rule re-anchored at every change of S3's cycle
+    (past 0.1%: most cycles) at that cycle's jittered start, so the jitter random-walked and x4's F fell to 0.02-0.93
+    over 6 seeds. With the carry nothing re-anchors and each step uses the cycle's own period: the k-th start's
+    position is k x 16 plus the jitter of two starts (|j| <= 0.6 frame: under 0.65 bin), within the scoring's and the
+    snap's +-1 bin. x4's F over cycles 40-299 >= 0.95 on every seed."""
+    for seed in range(6):
+        per, st, kicks = wandering(seed)
+        d = R.Driver(kicks)
+        log = [d.cycle(st[i], per[i], next_start=st[i + 1]) for i in range(len(per) - 1)]
+        m = dd = 0
+        for ev in log[40:]:
+            if ev["scored"] is not None and X4 in ev["scored"]:
+                m += ev["scored"][X4][0]
+                dd += ev["scored"][X4][1]
+        assert dd and 2 * m / dd >= 0.95, (seed, 2 * m / dd if dd else None)
 
 
 def test_causality():
@@ -513,7 +573,9 @@ def _checks():
                      ("kept_scoring", test_scoring_reads_the_kept_hits),
                      ("jittered_starts", test_pointer_follows_an_anchor_through_jittered_starts),
                      ("reanchor", test_pointer_reanchors_at_a_remap),
+                     ("wandering", test_pointer_keeps_time_through_a_wandering_period),
                      ("matching", test_matching_known_cases),
+                     ("never_hit", test_a_bin_never_hit_is_never_predicted),
                      ("snap", test_snap_stays_inside_the_cycle)]:
         try:
             fn()
@@ -614,7 +676,9 @@ MUTANTS = {
     "novelty_keeps_the_section": lambda: _patch(R.CycleChoiceRef, "novelty", _novelty_no_section),
     "scores_every_hit": lambda: _patch(R, "SCORE_KEPT", False),
     "one_lead_timer": lambda: _patch(R, "SEPARATE_LEADS", False),
-    "pointer_rounds_each_step": lambda: _patch(R, "ANCHORED", False),
+    "pointer_rounds_each_step": lambda: _multi([(R, "POINTER", "anchored"), (R, "ANCHORED", False)]),
+    "pointer_anchored": lambda: _patch(R, "POINTER", "anchored"),
+    "peak_on_a_miss": lambda: _patch(R, "PEAK_HIT", False),
 }
 
 

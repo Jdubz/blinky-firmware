@@ -45,14 +45,17 @@ def test_a12_bass_line_leaks_into_the_kick_events(run):
     assert len(hit) >= 0.2 * len(bass_only), (len(hit), len(bass_only))
 
 
-def test_a13_sparse_kicks_hold_a_wrong_period(run):
-    """A13: on sparse breakbeat kicks the period decision sits outside the beat's family most of the time, and S1
-    locks that wrong family and holds it: the stably wrong case of plan section 9 (dubstep, dnb-energetic)."""
+def test_a13_sparse_kicks_hold_the_beat_family(run):
+    """A13: on sparse breakbeat kicks (steps 0, 6, 10) the kick train's ACF peaks at 1.5 beats; the syncopation-derived
+    bar from that peak (#166: b = 2L/3, then 4b) puts the decision in the beat's family, and S1 locks it and holds it.
+    Until 2026-12-07 the decision sat off the family (the stably wrong case of plan section 9) because the peak's lag
+    was the rounded parabola vertex, 32 frames for a true 32.7: the derived bar was 84 against 87.2. With the exact lag
+    (33) it is 88, ACF 0.88 (plan 11)."""
     truth, acf, sig = run("A13")
     beat_f = truth.beat_s * RR.FPS
     late = [d for d in sig["dec"] if d["t"] > 15]
     g_ok = [RR.same_family(d["g"], beat_f) for d in late if d["g"]]
-    assert g_ok and np.mean(g_ok) < 0.5, np.mean(g_ok)
+    assert g_ok and np.mean(g_ok) >= 0.9, np.mean(g_ok)
     locks = [d["L"] for d in late if d["L"]]
-    assert locks and np.mean([RR.same_family(L, beat_f) for L in locks]) < 0.5
+    assert locks and np.mean([RR.same_family(L, beat_f) for L in locks]) >= 0.9
     assert sig["switches"] <= 1, sig["switches"]

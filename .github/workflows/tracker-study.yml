@@ -16,7 +16,7 @@ on:
       study:
         description: "which study"
         type: choice
-        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, snare_stage_d, snare_memory, snare_memory_diag, snare_memory_diag_tme, subframe, pattern_loss, ceiling, swing, ducking, pattern_sequence, lock_parity, cycle_choice, kick_evidence, pumping, tatum, phase_filter, before_after]
+        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, snare_stage_d, snare_memory, snare_memory_diag, snare_memory_diag_tme, subframe, pattern_loss, ceiling, swing, ducking, pattern_sequence, lock_parity, cycle_choice, kick_evidence, pumping, tatum, phase_filter, before_after, memory_loss]
       base:
         description: "before_after only: the git ref whose harness is the 'before' side"
         default: "staging"
@@ -42,7 +42,7 @@ jobs:
     # (blinky-corpus edm/drums_human/), so they read the corpus's current main, not the pin: the reviews
     # land there every few minutes.
     - name: Corpus main (reviewed-track studies)
-      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "snare_stage_d", "snare_memory", "snare_memory_diag", "snare_memory_diag_tme", "subframe", "pattern_loss", "ceiling", "swing", "ducking", "pattern_sequence", "lock_parity", "cycle_choice", "kick_evidence", "pumping", "tatum", "phase_filter", "before_after"]'), inputs.study)
+      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "snare_stage_d", "snare_memory", "snare_memory_diag", "snare_memory_diag_tme", "subframe", "pattern_loss", "ceiling", "swing", "ducking", "pattern_sequence", "lock_parity", "cycle_choice", "kick_evidence", "pumping", "tatum", "phase_filter", "before_after", "memory_loss"]'), inputs.study)
       run: git -C corpus fetch --depth 1 origin main && git -C corpus checkout --detach FETCH_HEAD && git -C corpus log --oneline -1
 
     - uses: actions/setup-python@v5
@@ -98,6 +98,8 @@ jobs:
         # one command per line: under bash -e a failure inside `a && b` that isn't the last command doesn't stop
         g++ -std=c++17 -Wall -Wextra -Werror -O1 -g $UB -Iblinky-things tests/unit/test_sliding_acf.cpp -o build/test_sliding_acf
         build/test_sliding_acf
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g $UB -Iblinky-things tests/unit/test_acf_peak_lag.cpp -o build/test_acf_peak_lag
+        build/test_acf_peak_lag
         g++ -std=c++17 -Wall -Wextra -Werror -O1 -g $UB -Iblinky-things tests/unit/test_bpm_jump.cpp -o build/test_bpm_jump
         build/test_bpm_jump
         for opt in -O1 -Ofast; do
