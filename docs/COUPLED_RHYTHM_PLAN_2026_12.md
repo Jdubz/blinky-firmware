@@ -1803,6 +1803,235 @@ What it is: **rhythm-informed smoothing of P.** Each slot's Jeffreys-smoothed co
 
 **The gate stays on (owner, 2026-12-07)**, judged by the revised bar (§6): "we need to pay attention to the average gains. if all styles improve slightly, and only one loses, then that is an overall win. We can likely figure out what is wrong with the single track at a later time." trap's loss is a §10 item 7 loose end.
 
+### 4.26 Pattern lock: a score for locking in with the music's repetition (owner's north star, 2026-12-08; designed, not built)
+
+**The owner's north star (2026-12-08, verbatim):**
+
+> "dont get too caught up in 'what is a kick & what is a snare' the true goal, north star for this project is identifying repeated patterns and matching the LED displays to those patterns in a way that matches how humans understand music. We have to be able to evaluate accuracy, but if an algorithm mislabels bass notes as kicks, but accurately identifies patterns and hit timing, especially high impact musical events, then that is a win. kicks and snares are simply the most easily labeled and consistent musical events to tune to, but they arent the absolute truth and sole source of patterns. whatever gets us to locking in with musical repetition to build visual scenes with is our true goal."
+
+**Why a new score.** T3 (§6: next-cycle kick prediction, ±50 ms at the known lag, `confidence_study.t3_windows`, horizons h = 1, 2, 4) and T3s (snares) each score against one human class. A predictor that locks onto a repeating bass line is marked down even where its hits land on the music's repeated accents. Today's evidence:
+- The chip's best predictor, the PLP bass-flux fold, never classifies kicks.
+- The memories' losses after breaks came from false events that did not repeat: stray events in a breakdown defeated the freeze and fired novelty, breaking the lock (§9, "The memories after a break", #399, and "The memories against the fold", #401). The bass notes as such were not the cause.
+- Given the same input, the memories only tied the fold (`memory_loss`, run 48119568632), and they are being removed (#402).
+
+So the question the score must answer is the owner's: does a predictor lock in with the music's repetition, keep the lock, get it back fast after a break, and land the high-impact hits? Which instrument it thinks it is following does not matter.
+
+**Scope.** A scorer and study change only, offline. Nothing on the chip changes, and nothing is built until the owner has reviewed this design.
+
+#### What the published methods say (read for this design, 2026-12-08)
+
+[V] read (for code, the source itself); [U] abstract, or a secondary statement only.
+
+- **Beat continuity: Davies, Degara & Plumbley, C4DM-TR-09-06, 2009** (the report itself was not reachable; its definitions as implemented in mir_eval's `beat.py` [V], and as restated by Davies & Böck, ISMIR 2014 [V]).
+  - A beat counts toward continuity only if it is within ±17.5% of the inter-annotation interval (IAI) of its annotation, and the interval from the previous estimated beat is within 17.5% of the IAI. Each annotation is matched at most once.
+  - CMLc is the longest continuously correct region over the excerpt; CMLt is the total share of correct beats. AMLc and AMLt take the best of five variants of the annotations: as is, off-beat, double, and two halves.
+  - Davies & Böck: listener ratings correlate best with Continuity-T (0.89) at a ±9% tolerance, not the default 17.5%; most published accuracies are "somewhat inflated due to the use of artificially generous parameterisations".
+- **Information gain** (same sources): a histogram of beat errors, normalised by the local IAI into (−0.5, 0.5), compared with a uniform histogram by KL divergence. It runs both ways and takes the worse. The maximum is log2 K bits for K bins (40 by default; mir_eval 41 and normalised to 1). It is the measure least sensitive to metrical level. It rewards a consistent error, so a tracker locked steadily to the off-beat scores as well as one on the beat.
+- **Continuity does not test transitions: Collins & Cross, "Beat tracking and reaction time", RPPW 10, 2005** [U]. Measures like "the longest continuously tracked segment … do not adequately test behavior at transitions". Their reaction time after an abrupt period or phase change is the first of three consecutive taps matched to the truth. Humans were not clearly faster than the computational trackers, but more reliable. Grosche, Müller & Sapp (ISMIR 2010) [U] evaluate with a context of L consecutive beats ("L-correct" detection).
+- **Onset and drum-transcription matching: mir_eval `onset.f_measure` and `util.match_events`** [V]. The window is ±50 ms. Matching is a maximum one-to-one bipartite matching (Hopcroft–Karp), with P = matches / estimates and R = matches / references. T3's `pair_index` already does the same (§4.0).
+  - Wu et al.'s drum-transcription review (TASLP 2018) [V] scores each instrument on its own, with F = 2TP / (2TP + FP + FN) at ±50 ms ("consistent with many previous studies on ADT … and onset detection"). Humans separate two clicks only from about 8–10 ms apart.
+- **Prediction scored on what follows.** IDyOM (Pearce 2005, 2018) [V] scores each event by its information content, −log2 of the probability the model gave it before it happened. The per-piece short-term model "takes control as the piece repeats". This is the prequential principle (Dawid 1984 [U]). MIREX Patterns for Prediction (Janssen, Collins & Ren, ISMIR 2019) [V] scores continuations against the truth that follows, at growing distances; its translation invariance is a listed flaw. Predictive-processing accounts of rhythm (Vuust & Witek 2014 [V]; Vuust et al. 2022 [V-pre]) treat the metre as the prior and repeated rhythm-section patterns as piece-specific ("veridical") expectations. They give no metric.
+- **High-impact moments in dance music.** Solberg & Jensenius (Empirical Musicology Review 11(3–4), 2017) [U]: 16 dancers rated "the build-up and drop as particularly pleasurable and motivational in terms of dancing", and the group's movement changed most across breakdown, build-up and drop. Yadati 2018 (§4.20): a break is "usually marked by the removal of the bass drum", and 80% of drops sit on a structure boundary.
+- **Chance level by surrogates.** Theiler et al. (Physica D 58, 1992) [U]: compare a statistic with its value on surrogates that keep some properties of the data and destroy the one under test. The existing studies' "ABOVE ITS CHANCE LEVEL" rows (`memory_loss_study.rotated`) rotate each cycle's predictions by a random whole number of bins.
+- **Censored times.** The restricted mean of a time-to-event outcome, capped at a horizon (Royston & Parmar, BMC Med. Res. Methodol. 13:152, 2013) [U], summarises times when some events never happen before the cap.
+- **Multiple comparisons.** Holm 1979 [U] (step-down, family-wise error); Benjamini & Hochberg 1995 [U] (step-up, false discovery rate), valid under positive dependence (Benjamini & Yekutieli 2001 [U]).
+- **Not found:** no published measure of "predicting the repeated pattern" from audio events, and no published impact weighting for onset or beat scores. The weighting below is ours.
+
+#### Design (`confidence_study.py` extension, mirror; `tests/tracker/pattern_lock_ref.py`, the independent reference)
+
+**Truth: anchors, not classes.**
+- The anchors are the union of the human kicks and snares of every complete review (R2; hats are still never targets). A kick and a snare in unison are one musical event, so the union is deduplicated:
+  - clusters are non-chaining: a hit starts a cluster, and each later hit within 50 ms of the cluster's first hit joins it (a chaining merge is the known mutant, §3.3);
+  - the anchor's time is the cluster's first hit, and its classes are kept (kick, snare or both) for the class diagnostics.
+- **Why 50 ms, not track_grid's 12 ms:** with one-to-one matching at ±50 ms, one prediction can't be credited with two anchors closer than the tolerance. On the 15 reviews it makes no practical difference: 880 snares lie within 12 ms of a kick, and one (dnb-liquid) at 12–50 ms. That gives 4386 anchors at 50 ms against 4387 at 12 ms, from 5268 hits.
+
+**Boundaries: owner markers first, label breaks named.**
+- An **owner boundary** is a section marker on a review with `sections_reviewed: true`, read by `blinky_scoring.sections.load_reviewed_sections`. Never seeds (§4.20).
+- **0 of the 15 complete reviews have owner markers today** (corpus `main` at #57; the labels-sync workflow reports nothing pending, and the reviewer's export holds no changed track, 2026-12-08). Seeds exist for all 18 tracks.
+- So until the owner marks sections, a **label break** stands in, named as such in every report. A label break is a gap of at least G = 6 s between consecutive human kicks; its boundary is the returning kick. This follows Yadati's removal of the bass drum, in seconds (R5).
+  - On the 15 reviews that gives 9 breaks on 6 tracks: amapiano 3, reggaeton 2, dnb-energetic, dubstep, techno-machine and trance-party 1 each. That is the same set as the existing `T3_return` split (4 human bars).
+  - The kick only places the boundary here. What is scored is the anchors.
+- A reviewed track uses only its owner markers. Each report lists, per track, which source its boundaries came from.
+
+**Predictions: T3's, unchanged.**
+- Each predictor predicts at the tracker's own cycles (`tracker_cycles`, `cycle_predictions`, `place`). Horizons are as T3's (`horizon_predictions`: the pattern held at the wrap, extrapolated h − 1 periods, no later wrap read).
+- Each prediction stream is scored at its known lag (`harness_lag`: the fold at `ONSET_S`, kick events at `KICK_EVENT_S`, snare and candidate events at `CANDIDATE_S`), with no search (§6).
+- Compared predictors are scored on their shared windows (`verdict.shared`).
+
+**(a) Lock F: next-cycle hit timing, precision counted.**
+- **Matching** as T3 (`pair_index`: maximum one-to-one at ±50 ms), predictions against anchors.
+- **Windows** as T3: 4 s with a 1 s hop after warm-up. Each pair counts in its anchor's window, and each unmatched prediction in its own.
+- **Per window:** P, R and the weighted F_w = 2M / (2M + U_a + U_p). M is the summed weight of the matched anchors, U_a that of the missed anchors, and U_p the number of unmatched predictions (each weight 1). With every weight 1 this is T3's F. P and R are reported unweighted beside it, so a dense predictor's low precision is visible.
+- **Windows with no anchor are not scored for F** (T3 scores predictions there as false: §6). The truth can't say whether a prediction in a drumless stretch is wrong, since the bass, synths and vocals that carry the pattern there are unlabelled. Their cost is visible where it matters: stray events in a break delay the re-lock (b). They are reported as **break predictions per second** (open question 2).
+- **The headline, PL = F_w − F_w⁰:** the lock F above its own chance level, at h = 1, with h = 2 and 4 beside. F_w⁰ is the mean over 20 seeded draws (`NULL_DRAWS`, `SEED`) of the same score with every cycle's predictions rotated by its own uniform random phase in [0, period). Predictions that leave the cycle wrap into it.
+  - Rotating by a continuous phase, not by whole bins, keeps each cycle's count and spacing and destroys only where they sit against the music. The score left is what the alignment adds over the predictor's own density.
+  - A grid on every bin of its cycle is unchanged by whole-bin rotation, so its gain would be exactly 0 there. But a grid on every other bin of a 32-bin cycle keeps half its score under whole-bin rotation, so that null depends on nb. The continuous rotation doesn't.
+  - The existing whole-bin rotation is printed beside it (`rot-bins`), so the new rows read against the old "ABOVE ITS CHANCE LEVEL" ones.
+- **Lock share** (continuity, as CMLt): the share of the anchors that sit in a run of at least K = 3 consecutive matched anchors with no unmatched prediction between the run's first and last anchor. Reported beside PL.
+
+**(b) Re-lock time after a boundary.**
+- Let a₀ be the first anchor at or after the boundary (the entry). The predictor is **locked at** the first anchor a_j ≥ a₀ that starts a run of K = 3 consecutive anchors, all matched by h = 1 predictions, with no unmatched prediction between a_j and a_{j+2}.
+  - K = 3 is Collins & Cross's three consecutive taps. K = 2 and K = 4 are printed as a sensitivity check, never chosen on the reviews.
+  - "No unmatched prediction inside the run" is continuity's period condition carried over to aperiodic events: a stray light between two hits breaks the lock as an off-period beat breaks continuity.
+- **τ = t(a_j) − t(a₀)** in seconds, with the number of anchors before the lock beside it. τ = 0 when the lock survived the boundary.
+- **Capped:** if no lock comes before the next boundary, the end of the track or 30 s after a₀, τ is that cap C, and the boundary is counted "not locked".
+- **Per track:** the mean of the capped τ over its boundaries, the restricted mean (Royston & Parmar). Lower is better. Its chance level is τ of the rotated predictor (the same draws as (a)).
+
+**(c) High-impact moments.**
+- **Today:** each boundary's entry a₀, the first hit after an owner marker, or the returning kick of a label break: the drop. Kicks and snares are the other anchors, at weight 1.
+- **The entry's weight w_E is the track's mean number of anchors per human bar** (on `track_grid` bars that hold any anchor; about 2–6 on the reviews). Missing the entry costs as much as missing a whole bar of the pattern. It is derived from the labels, not fitted, and is the same for every predictor.
+- **Why weight the entry and not score it alone:** with 9 entries on 6 tracks, an entry hit rate on its own is too thin for a per-track verdict. It is reported pooled, as H_E (the share of entries matched by an h = 1 prediction) with its own chance level, as a diagnostic.
+- **Slot for later, not required:** owner-labelled impacts (drops, fills, vocal hits), once the reviewer offers them, become anchors with their type and weight w_E. One that falls within 50 ms of an existing anchor raises that anchor's weight to w_E instead of adding a new one. Nothing waits on this.
+
+**Abstention.**
+- A cycle with no prediction adds no false predictions, and its anchors are misses.
+- Its rotation is empty too, so a predictor that always abstains scores PL = 0, never below.
+- A predictor that abstains after a boundary delays its own lock (b).
+- This is T3's rule ("abstention scores as misses", §9 #399's entry).
+
+**Guards.**
+- **Chance:** every predictor is read above its own chance level (PL), never on raw F alone. Its raw F, F⁰ and the whole-bin rotation are printed beside it.
+- **No every-beat baseline or prior** (owner, 2026-12-07). No study or verdict uses a predictor that puts a hit on every beat. It appears only as an L0 fixture that must lose on syncopated patterns.
+- **The test set is mostly four-on-the-floor.** Every PL verdict also prints its mean over the non-four-on-the-floor reviews. A review counts as four-on-the-floor when at least 75% of its human bars that hold a kick hold one within ±50 ms of each of their 4 beats. This is a label property of the track, not a predictor. A gain that holds only on the four-on-the-floor tracks is named in the reading. It is a report, never a veto (§6's mean-gain bar).
+- **Verdicts:** `verdict.summarize` rows as every study: the mean of the per-track deltas, the paired bootstrap 95% interval, the exact sign-flip p, without the top track, the median, up and down, and the tracks down beyond their own noise.
+- **Multiple comparisons, new in `verdict.py`:**
+  - **The family:** one study run's decision rows, each candidate against the fold on PL at h = 1, 2 and 4 and on τ. The four candidates of the first use make 16 rows. The "above its chance level" rows are a second family.
+  - Each row gets a two-sided sign-flip p (the one-sided p reads only gains).
+  - **A row reads "gain" or "loss" only when `verdict.reading` says so and its Holm step-down adjusted p is at most 0.05.** Otherwise it reads "within noise" with the direction, as now. Benjamini–Hochberg's q is printed beside it as the exploratory read.
+  - With 15 tracks the smallest two-sided sign-flip p is 2 · 2⁻¹⁵ ≈ 6 × 10⁻⁵. So a 16-row Holm family can confirm a gain only where nearly every track moves the same way. On 15 reviews that is the honest strength of the evidence.
+  - **τ has boundaries on 6 tracks today**, and with 6 tracks the smallest two-sided p is 2 · 2⁻⁶ ≈ 0.031. So τ's rows can't read "gain" or "loss" under Holm until more tracks have boundaries. They are reported per boundary (9 today), and a decision resting on τ waits for the owner's markers (open question 1).
+
+**Where this departs from the published metrics, and why:**
+
+| Published | Here | Why |
+|---|---|---|
+| Drum and onset F, per instrument (Wu 2018; mir_eval) | One class-agnostic F over the kick and snare union, deduplicated at 50 ms | The north star: the hit and its timing count, not the class. T3 and T3s keep the per-class view |
+| Beat F at ±70 ms (mir_eval beats) | ±50 ms, at the known lag | The onset and drum convention, already T3's. Davies & Böck: tighter tolerances track listeners better. ±30 ms stays reported (§6) |
+| Continuity: one beat plus its predecessor, IAI-relative tolerance and period check | K = 3 consecutive matched anchors, absolute ±50 ms, no unmatched prediction inside the run | Anchors are a pattern, not a periodic sequence, so an IAI tolerance would mix 16th and bar gaps. The stray-prediction condition replaces the period check |
+| AML (off-beat, double, half variants) | None | The anchors are events, so a cycle at any multiple that predicts them scores the same (patterns fold the same at any multiple). Accepting the off-beat would credit a light on the off-beat while the music accents the beat: a visible miss |
+| CMLc (longest continuous segment) | Re-lock time per boundary, and lock share | Collins & Cross: the longest segment doesn't test transitions, and re-locking after breaks is where the memories lost (#399) |
+| Information gain | Not used as a score | It needs a beat sequence to normalise errors by, and it rewards a consistent wrong phase. The known lag already absorbs a constant latency |
+| IDyOM information content | Not used for set predictions | A yes/no prediction has p ∈ {0, 1}, so IC is infinite on any miss. Its principle is kept: each prediction is scored causally, on what follows. §6's Brier score stays beside for probabilistic predictors |
+| MIREX PfP translation invariance | None | The known lag (§6); PfP lists its invariance as a flaw |
+| Unweighted F | Entry anchors weighted by one bar's anchors | No published impact weighting was found. The weighting rests on the drop as a peak moment (Solberg & Jensenius) and keeps a missed drop on the scale of a missed bar |
+
+#### How it relates to T3 and T3s: report beside, and PL becomes the deciding headline
+
+**Recommendation:** once PL has passed every test layer below, it becomes the headline that new verdicts are decided on. T3 and T3s stay in every report, beside it, as class diagnostics. They are not removed.
+- **Why not replace them:** every §9 verdict to date is in T3 and T3s, so they are the continuity with that history. They are also the diagnostic that tells which class a predictor follows: a predictor with PL high and T3 low is locked to the pattern through non-kick events. That is the north star's "mislabels bass notes as kicks … then that is a win", and it's worth seeing as such.
+- **Why not keep T3 the headline:** it marks down exactly the predictors the owner calls a win.
+- T3 and T3s also gain the same chance-level row (T3 − T3 at the rotated phase), since their raw values carry density as PL's do.
+
+#### Test plan (every layer before any real-track number, R9)
+
+**L0, the scorer on synthetic tracker output** (`test_pattern_lock.py`; synthetic cycles, bins and hit times, no harness).
+- **Fixtures:** 120 BPM (16th 125 ms, bar 2 s), bar cycles of nb = 16, 64 bars, lag 0, T3's windows.
+  - Pattern **4/4**: kicks on 0, 4, 8 and 12, snares on 4 and 12, so 4 anchors a bar after deduplication.
+  - Pattern **brk** (A13's breakbeat with a backbeat): kicks on 0, 6 and 10, snares on 4 and 12, so 5 anchors a bar.
+- **Values:** F is exact. The null's expected values are within ±0.03 of the values below (window edges move a few rotated predictions across windows); each test derives its expected values from the definitions.
+
+  | predictor (bins) | fixture | F | F⁰ | PL |
+  |---|---|---|---|---|
+  | perfect (the anchors) | 4/4 | 1.000 | ≈ 0.19 | ≈ 0.81 |
+  | every 16th (0–15) | 4/4 | 0.400 | ≈ 0.30 | ≈ 0.10 |
+  | bass line not on the accents (0, 4, 6, 10, 12, 14) | 4/4 | 0.600 | ≈ 0.23 | ≈ 0.37 |
+  | perfect | brk | 1.000 | ≈ 0.26 | ≈ 0.74 |
+  | **bass line doubling the accents** (0, 4, 6, 10, 12, 14) | brk | 0.909 | ≈ 0.27 | ≈ 0.64 |
+  | kicks only, perfect (0, 6, 10) | brk | 0.750 | ≈ 0.19 | ≈ 0.56 |
+  | every beat (0, 4, 8, 12) | brk | 0.667 | ≈ 0.22 | ≈ 0.44 |
+  | every 16th | brk | 0.476 | ≈ 0.36 | ≈ 0.12 |
+
+- **What the table asserts:**
+  - **A dense grid can't win:** every-16th has PL ≤ 0.15 on both fixtures, under every other predictor's PL in the table. Under whole-bin rotation at nb = 16 its PL is exactly 0.
+  - **The every-beat predictor loses on the syncopated fixture:** below the perfect, bass-locked and kick-only predictors on brk. On 4/4 it ties the perfect one, which is why it is never a baseline.
+  - **Locking to a bass line that doubles the accents is a win:** on brk the bass-locked predictor beats a perfect kick-only one on PL (≈ 0.64 against ≈ 0.56). On T3, against the kicks alone, the ranking flips (0.667 against 1.000), and the test asserts both. The same bass line, not on the accents (4/4), loses to the perfect predictor by ≈ 0.44, so what is rewarded is landing the accents, not the bass.
+- **A shuffled pattern sits at chance:** a predictor drawing 5 uniform random bins in each cycle, independent of the music. Its PL is 0 within 3 standard errors, derived in the test from the draws' spread, on 5 seeds.
+- **Deduplication:**
+  - the perfect predictor on 4/4 scores F = 1. Without deduplication it scores R = 4/6, F = 0.8;
+  - a flam (a snare 30 ms after a kick) is one anchor;
+  - three hits at 0, 40 and 80 ms make two anchors (0 and 80), not one.
+- **Re-lock** (A3's shape): 16 bars of 4/4, an 8-bar break with no anchors, then 16 bars. The returning kick at 48 s is a label break (gap ≥ 6 s); in a variant it is an owner marker on a review with `sections_reviewed: true`, with the same result.
+  - holds through the break: τ = 0, H_E = 1;
+  - abstains for 2 cycles, then perfect: τ = 4.0 s (8 anchors before the lock), H_E = 0;
+  - a 16th late (125 ms) for 3 cycles, then right: τ = 6.0 s;
+  - never right again: τ = C = 30 s, counted "not locked";
+  - one chance match at 48.5 s, then nothing until 52 s: τ = 4.0 s;
+  - perfect, plus an extra prediction 0.25 s after each anchor for 2 cycles after the return: τ = 4.0 s;
+  - 80 predictions at random times in the 16 s break, perfect outside it: τ = 0; the windows wholly inside the break are not scored (nan), every window wholly outside it scores as the perfect predictor's, and break predictions per second = 5.0.
+- **The impact weight:** on brk with an 8-bar break, w_E = 5. With the entry matched in a window, F_w equals the hand count, 2M / (2M + U_a + U_p) with the entry counted 5 times. Missing only the entry costs as much as missing 5 ordinary anchors in that window.
+- **Abstention:** an always-empty predictor gives F = 0, F⁰ = 0 and PL = 0 on every window with anchors.
+- **Horizons:** T3's L0 cases (§6) repeated on the anchors: a perfect predictor scores 1 at h = 1, 2 and 4; a 4%-long period decays as derived there.
+- **The four-on-the-floor flag:** 4/4 is flagged and brk is not; 4/4 with 30% of its bars' beat-3 kicks removed is not flagged.
+- **`verdict.py`'s Holm and BH:** textbook cases with hand-computed adjusted values (Holm's monotone step-down, BH's step-up with its running minimum); ties; a family of one, where both equal the raw p; nan rows left out.
+
+**Mutation checks (§3.3; each must fail at least one L0 test):**
+- no deduplication (the 4/4 perfect case);
+- chaining clusters (the 0/40/80 ms case);
+- precision dropped, scoring R alone (every-16th wins);
+- the null rotated by whole bins on a 32-bin grid with every other bin predicted (that grid keeps half its score);
+- every window scored, including those with no anchors (the break's windows score 0, not nan);
+- K = 1 (the chance-match case gives 0.5 s);
+- runs that ignore unmatched predictions (the extra-prediction case gives 0);
+- τ measured from the boundary's marker instead of the entry anchor, with a marker 1 s before the first hit (τ off by 1 s);
+- the uncapped τ (the never case has no finite value);
+- reading seeds when `sections_reviewed` is false (the reader's skip case, §4.20);
+- the horizon reading a later wrap (§6's 4%-period case);
+- Bonferroni in place of Holm (a hand case where only step-down rejects); BH step-down in place of step-up.
+
+**L1, reference against mirror.** `pattern_lock_ref.py` is written from this section alone, by a different hand from the mirror:
+- plain loops;
+- maximum matching by augmenting paths;
+- runs counted anchor by anchor.
+
+The `confidence_study` mirror must equal it: integer outputs exactly (matches, runs, lock anchors, "not locked" counts), floats within 1e-12. It is checked on the L0 fixtures, on 200 random fixtures (random patterns, cycles jittered ±1 frame, random breaks and abstentions), and on the stored predictor outputs of one tracker-study run on the 15 reviews.
+
+**L2, audio scenarios through the harness** (`synth.py` truths as anchors; each compares predictors at the same cycles, so the chip's cycle length affects both sides):
+- **A3:** the fold's rule on the truth's anchors (`sfold`) has τ = 0. The scorer's τ for the chip's fold equals a count by hand from its dumped predictions.
+- **A12:** a bass line not on the accents. The bass-flux fold's PL is below that of the fold's rule on the truth's anchors.
+- **A17, new:** A13's sparse breakbeat at 128 BPM with a backbeat (kicks on 0, 6 and 10, snares on 4 and 12) and a bass line doubling its accents (bass on steps 0, 4, 6, 10, 12, 14).
+  - As in L0: the bass-flux fold's PL is above that of the fold's rule on the truth's kicks alone, and its T3 is below it.
+  - Generator tests as in §3.2: deterministic by seed; the truth matches the audio; the bass coincides with the accents within 2 ms.
+- A failed expectation here is a finding to trace, as in every L2, not a number to tune.
+
+**L3, L4, L6: not applicable.** No firmware changes.
+
+**L5, measurement:** only after L0–L2 pass. See "First use" below.
+
+#### First use, once built
+
+Re-score on the 15 complete reviews, at the chip's cycles, paired against the chip's fold, at h = 1, 2 and 4:
+- the bass-flux fold (the chip's), the reference every other predictor is paired against;
+- S3's 1× memory (study `memory_fold` after #402);
+- the fold's rule fed the chip's kick events (`sfold`, gated as the chip);
+- the fold's rule on all onsets (full-band flux). Its input is the picker's un-biased candidates (`CANDIDATE_S`), not the picked onsets, which the pattern bias shapes (R3);
+- the fold's rule on snare stage D's events.
+
+And the oracle beside them: the fold's rule on the human anchors (the input ceiling, as `memory_loss` reads it for kicks).
+
+**Where the next work goes is where the lock is lost** (reported, then proposed to the owner):
+- steady-state PL far under the oracle's: the input (event precision or recall);
+- τ long, or H_E low: break handling (the freeze and novelty against stray events, #399);
+- PL high and T3 low: the predictor is locked through non-kick events, and that is the win the north star describes. No kick work follows from it.
+
+#### Open questions for the owner
+
+1. **Section markers: 0 of 15 reviews have them.**
+   - (a) Use label breaks (9 on 6 tracks) until you mark sections, named as such, with owner markers replacing them track by track. *Recommended.*
+   - (b) Wait for your markers before reporting (b) and (c).
+   - (c) Use label breaks permanently and owner markers only for the non-break section changes.
+2. **Predictions where no kick or snare is labelled** (drumless breaks).
+   - (a) Not scored in F, reported as break predictions per second; their harm shows in the re-lock. *Recommended:* the truth can't say they're wrong.
+   - (b) Scored as false, as T3 does. This marks down a predictor that carries the pattern through a break.
+   - (c) Scored as false only after the first bar of the stretch.
+3. **The entry's weight.**
+   - (a) One bar's anchors (w_E ≈ 2–6). *Recommended.*
+   - (b) A fixed larger weight, such as 8.
+   - (c) No weight: H_E reported on its own only.
+4. **PL as the deciding headline**, with T3 and T3s beside as diagnostics. *Recommended.* The alternative is T3 as the headline with PL reported beside it.
+5. **Owner-labelled impacts** (drops, fills, vocal hits).
+   - (a) Later: the slot stays empty. *Recommended*, since nothing waits on it.
+   - (b) An "impact" marker type in the reviewer now, marked alongside the sections.
+
 
 ## 5. How the systems interact
 
@@ -2035,6 +2264,7 @@ In order:
 | 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections** |
 | 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
 | 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
+| 14. Pattern lock score (owner's north star, 2026-12-08) | **Designed (§4.26), not built: waits for the owner's review.** One score over the kick and snare union, read above its own chance level, with the re-lock time after breaks and extra weight on each section's first hit. T3 and T3s stay beside it as class diagnostics. 0 of the 15 reviews have owner section markers, so label breaks (9 on 6 tracks) stand in until they do. Five owner questions in §4.26 |
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
 
@@ -2059,6 +2289,7 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 11. **Section truth** (new; §4.20; owner answer 3). Markers in the drum reviewer and seed markers (both done), then the owner's corrections on the 18 test tracks. It runs in parallel in blinky_time, and is a prerequisite for item 12 and for M1's phrase part.
 12. **Phrase position, multi-cue bar voting, breakdown and drop events** (new; §4.21; owner answer 2: low priority, after item 11).
 13. **Swing-aware slots** (new; §4.22), only if M2 finds a track above about 25 ms.
+14. **Pattern lock score** (new, 2026-12-08; §4.26; the owner's north star: "whatever gets us to locking in with musical repetition to build visual scenes with is our true goal"). A scorer change, offline: the human kicks and snares as timing anchors, not classes, scored above chance, with re-lock time after breaks and weighted section entries. Designed for the owner's review; nothing is built until then. Its first use re-scores the fold, S3's 1× and the fold's rule on the kick, full-band and snare events.
 
 **Order of work (owner, 2026-12-04): item 9 comes next, ahead of item 5 (the hi-hat grid).** The numbers stay, so references to them hold. Why:
 - **The two-bar memory (#287, §4.18) can't show M1's gain on the chip** because the tracker holds a cycle about a beat long: on dubstep a beat on 94% of cycles, on dnb-energetic two beats on 75%. A two-cycle memory there spans two or four beats, not two bars, so M1's +0.35 and +0.47 F at the human bar can't appear (§9, "The two-cycle memory, form (b)").
@@ -4537,6 +4768,15 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
      - ~~`rsProfBytes`~~: **owner, 2026-12-07: the 509 B of CPU-timing records don't count against R6** (measurement, not a rhythm feature; kept in every build).
      - More varied reviewed tracks (breakbeat, half-time, dancehall, live drums) would test features more fairly. The 15 reviews are mostly four-on-the-floor, and a variant chosen on them carries a winner's-curse risk.
      - The section-marker corrections (item 11).
+
+9. **The pattern lock score (§4.26, designed 2026-12-08; the owner's review).** Its five open questions:
+   - the boundaries while no review has owner section markers;
+   - whether predictions in drumless stretches count as false;
+   - the section entry's weight;
+   - whether PL becomes the deciding headline, with T3 and T3s beside;
+   - whether the reviewer gets an impact marker now.
+
+   Options and recommendations are in §4.26.
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
