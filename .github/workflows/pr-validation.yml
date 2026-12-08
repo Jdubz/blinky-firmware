@@ -790,11 +790,21 @@ jobs:
     # on-drum 0.570, drum F 0.620, repS 0.715 (against the band labels it was
     # 0.789 / 0.583 / 0.638). Snare recall (0.891) is reported but not gated:
     # provisional until hand-curated ground truth (blinky-corpus#4).
+    # Re-anchored 2026-12-08 when the corpus pin moved to the owner's complete
+    # human reviews (corpus 16657c6: 15 of 18 tracks scored against them, the
+    # rest still ADTOF), by the same rule: each floor 0.02 under the baseline,
+    # rounded down to 0.01. The firmware didn't change; the truth did, so this
+    # is a re-baseline, not a loosening. Baseline (staging 59c40be on the new
+    # pin, PR run 48162068291), means over 35/60/90 fps: kick R 0.910 (was
+    # 0.889), on-drum 0.537 (0.570), drum F 0.612 (0.620); snare recall 0.906,
+    # not gated; excess, tempo and recall unchanged (0.082, 0.714, 0.590).
+    # Floors: kick R 0.87 -> 0.89, on-drum 0.55 -> 0.51, drum F 0.60 -> 0.59.
+    # Re-anchor again when more reviews become complete.
     - name: Corpus regression gate (edm/, 35/60/90 fps)
       run: |
         python tests/tracker/run_tracker_eval.py --harness build/tracker_harness \
           --min-excess 0.07 --min-tempo 0.66 --min-recall 0.57 \
-          --min-kick-recall 0.87 --min-on-drum 0.55 --min-drum-f 0.60
+          --min-kick-recall 0.89 --min-on-drum 0.51 --min-drum-f 0.59
 
   model-input-check:
     name: Onset Model Input Check
