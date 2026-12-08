@@ -215,7 +215,7 @@ class FixedCycle:
             out.update(choice=self.table.choice, stored=self.table.stored)
             return out
         if o["scored"]:
-            out["ps"] = self.table.score(hits, r)
+            out["ps"] = self.table.score(o["score_hits"], r)   # the kept hits S3 was scored on
         self.table.choose(o["rep"], out["ps"], o["novelty"])
         out["j"] = self.table.learn(hits, o["keep"] if conf is not None else None)
         out.update(choice=self.table.choice, stored=self.table.stored)
