@@ -283,6 +283,72 @@ def test_mutant_off_lock_without_the_silence_clock_fails(monkeypatch):
         test_s3_resets_after_30_s_of_silence_off_the_lock()
 
 
+# --- S3's same lock is S1's, not its value (2026-12-08) ---------------------------------------------------------------
+
+
+def repn_through_lock_drift(cls=M.RhythmSignals):
+    """The C++ unit's case (testS3KeepsItsCountsThroughLockDrift): locked at 30 with a kick every 30 frames; then 8
+    cycles of 29.4 with decisions at 29.4; inside the 8th, decisions at 30.0 then 30.6 carry S1's lock to 30.6 (4.1%
+    off 29.4) with no switch, and 8 cycles of 30.6 follow, a kick at each start. Returns (repN after the last 29.4 cycle
+    is scored, repN at the end, S1's switches, its lock)."""
+    r = cls()
+    f = 0
+    while f < 3000:
+        frame(r, f, f % 30 == 0)
+        if f % 6 == 0:
+            r.on_decision(f, 30.0, [30] * 3, [0.5] * 3)
+        if f % 30 == 0:
+            r.on_cycle(f, 0.0, 30.0)
+        f += 1
+    nxt, n, dec, out = 3000.0, 0, 29.4, []
+    while n < 16:
+        kick = f >= nxt
+        frame(r, f, kick)
+        per = 29.4 if n < 8 else 30.6
+        if n == 8 and f >= nxt - 12.0:
+            dec = 30.6 if f >= nxt - 6.0 else 30.0
+        if f % 6 == 0:
+            r.on_decision(f, dec, [30] * 3, [0.5] * 3)
+        if kick:
+            r.on_cycle(f, float(F(F(f) - F(nxt))), per)
+            nxt += float(F(per))
+            n += 1
+            if n == 9:
+                out.append(float(r.rep_n))
+        f += 1
+    return out[0], float(r.rep_n), r.switches, r.L
+
+
+def test_s3_keeps_its_counts_through_lock_drift():
+    """S1's lock drifts 30 -> 29.4 -> 30.6 with its in-family decisions and never switches: S3 keeps its counts (the
+    same lock is the same switch count). Under the value rule (until 2026-12-08) 30.6 against the recorded 29.4 was a
+    lock change and the counts reset (repN about 6)."""
+    check_lock_drift(M.RhythmSignals)
+
+
+def check_lock_drift(cls):
+    a, b, sw, L = repn_through_lock_drift(cls)
+    assert sw == 0 and L == F(30.6), (sw, L)
+    assert a > 50 and b > 50, (a, b)
+
+
+class _SameLockByValue(M.RhythmSignals):
+    """The chip until 2026-12-08: the same lock was a value within the family tolerance of the one recorded."""
+
+    def _follow_lock(self, lock_at_start, sw_at_start):
+        super()._follow_lock(lock_at_start, sw_at_start)
+        self.lock_value = F(lock_at_start) if lock_at_start > 0 else F(0)
+
+    def _s3_remap(self, period, lock_at_start, sw_at_start):
+        same = M.ratio_one(lock_at_start, self.lock_value) if lock_at_start > 0 and self.lock_value > 0 else False
+        return super()._s3_remap(period, lock_at_start, self.lock_sw if same else self.lock_sw + 1)
+
+
+def test_mutant_same_lock_by_value_fails():
+    with pytest.raises(AssertionError):
+        check_lock_drift(_SameLockByValue)
+
+
 # --- the lock S3 follows: S1's lock in force at the cycle's start (2026-12-05) ---------------------------------------
 
 
@@ -291,7 +357,7 @@ class _LockAfterTheCall(M.RhythmSignals):
 
     def on_cycle(self, frame, back, period):
         super().on_cycle(frame, back, period)
-        self.prev = self.prev[:3] + (self.L,)
+        self.prev = self.prev[:3] + (self.L,) + self.prev[4:]
 
 
 def no_lock_before_the_first_lock(cls=M.RhythmSignals):

@@ -355,8 +355,8 @@ def test_mutant_remap_against_its_own_cycle_fails(monkeypatch):
 
 
 class _Sup:
-    def __init__(self, L, locked):
-        self.L, self.locked = L, locked
+    def __init__(self, L, locked, switches=0):
+        self.L, self.locked, self.switches = L, locked, switches
 
 
 def test_cycle_lock_known_answers():
@@ -365,7 +365,8 @@ def test_cycle_lock_known_answers():
     assert P.cycle_lock_of(_Sup(40.0, False), None, 250.0) is None      # L follows g before the first lock
     assert P.cycle_lock_of(_Sup(31.0, True), 300, 296.0) is None        # began 4 frames before the lock
     assert P.cycle_lock_of(_Sup(31.0, True), 300, 300.0) == 31.0        # began at the lock's decision
-    assert P.cycle_lock_of(_Sup(62.0, True), 300, 500.0) == 62.0        # after a switch applied at its boundary
+    assert P.cycle_lock_of(_Sup(62.0, True, 1), 300, 500.0) == 62.0     # after a switch applied at its boundary
+    assert P.REP.lock_id(P.cycle_lock_of(_Sup(62.0, True, 1), 300, 500.0)) == 1   # with its identity (S3's same lock)
 
 def prelock_case():
     """g alternates between the beat and 1.5 beats every 100 ms for the first 6 s (no family holds the share, so S1

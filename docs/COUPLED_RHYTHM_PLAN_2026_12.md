@@ -427,6 +427,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 - **Resets** (IDyOM empties its short-term model per piece; a stream has no pieces, so events stand in):
   - a supervisor lock change: remap within the family (beat → bar tiles, bar → beat averages); reset across families;
     - **against the lock, since 2026-12-08:** with the same lock as the one S3's cycle was set against (within the family tolerance), the remap factor is the change of the cycle's multiple of the lock (¼ … 4), so a new in-family cycle never resets S3. Without a lock, or after a lock change, the new cycle is compared with S3's own, as before. Until then it always was, and the tolerance doesn't chain: on A3 with the exact ACF peak lag (#389) the breakdown's last decision (source 1's lag 20 × 3 = 60, 2.05 beats, on a nearly empty buffer) was held through the gap and remapped S3 from 116 to 60; the return's 28.6 (0.98 beats) was 4.7% off 60 / 2 and reset the counts (repN 57 → 1) with the lock at 29.3 throughout (`RhythmSignals::followLock`, `Repetition.remap(lock_s=)`).
+    - **the same lock is S1's, since 2026-12-08:** no S1 switch since S3's cycle was set against it (`RhythmSignals::switches()`; the references carry it as `repetition.Lock`), not a value within the family tolerance of the one recorded. S1's lock follows its in-family decisions, so its value drifts with no lock change, and the record moved with every remap: the drift chained past the tolerance instead. On reggaeton-fuego-lento's second breakdown S1's lock went 20.37 → 19.67 → 19.58 → 20.38 frames with no switch (sparse false kick events revived its evidence); 20.38 against the recorded 19.58 is 4.1% off, so S3 compared 20.38 with its own 19.58, called it another family, and reset its counts (repN 101 → 1) in the breakdown, about 4 s before the drums returned. Over the 15 reviews this was the only S3 reset with no S1 switch (tracker-study 48087233616). Tests: the C++ unit (30 → 29.4 → 30.6 with no switch keeps the counts; staging's code leaves repN 6), its mirror twin and L1 twin (`test_repetition.py`), each with the value rule as the must-fail variant.
   - a silence longer than 30 s (likely a new track): reset;
   - a novelty event (S4): partial reset ×0.25.
 - **Silences of 2–30 s freeze the counts.**
@@ -3541,7 +3542,7 @@ tracker-study run **47908731087** (`phase_filter`) on staging `65405c2` (#362 at
   - techno-minimal-01: 0.522 → 0.054 before, now 0.632 → 0.531 (−0.101, the one track down beyond its own noise with dubstep −0.024);
   - techno-minimal-emotion: 0.645 → 0.210 before, now 0.683 → 0.666;
   - trance-goa-mantra: 0.799 → 0.554 before, now 0.799 → 0.760.
-- **What is left on techno-minimal-01 is probably the anchored pointer's second limit** (a hypothesis, not yet tested): each hit is binned relative to its own jittered start, and S3's window loses or doubles a kick whose start jittered past half a bin (§4.24). The bar clock (the next §4.24 revision) places each kick at its own bin; the phase filter is re-measured with it.
+- **What is left on techno-minimal-01 is probably the anchored pointer's second limit** (a hypothesis, not yet tested): each hit is binned relative to its own jittered start, and S3's window loses or doubles a kick whose start jittered past half a bin (§4.24). Draft #375's bar clock, which placed each kick at its own bin, was closed unbuilt (2026-12-08: the fixed bar is within noise of the fold, §9 "The memories against the fold"), so the phase filter is not re-measured with it.
 - **T3 unchanged:** +0.005 [−0.006, +0.020] at h = 1, −0.000 without its top track (trance-infected +0.080), 7 up / 7 down. Up, within the noise. techno-machine −0.025 is down beyond its own noise.
 - **Human snares** (the snare memory's ceiling): 0.471 → 0.439 at h = 1. trance-goa-mantra 0.897 → 0.694 and techno-dub 0.293 → 0.126 lose most.
 - **What it decides (proposed):** the filter is up within the noise on T3 and flat within the noise on T3s. No 4f proposal, no port.
@@ -4312,6 +4313,70 @@ Two measurement bugs under this week's verdicts (§10 item 7). No firmware chang
   - the phase filter's T3s: h = 1 +0.007 → +0.006, h = 2 +0.010 → +0.012, h = 4 −0.001 → +0.000 (down → up, within noise);
   - subframe: the nRF snare stream's means move by at most 0.004 at any shift (chosen 0.330–0.392 → 0.329–0.393), and its spreads are the same to three decimals. T3, the kick streams and the gate gain are byte-identical.
 - **What it changes for the owner (listed, not re-decided):** candidate 2's gated variant, the choice the owner built into S3 as the kick gate (§4.25), no longer reads as a resolved gain on the replay. +0.020 chosen, with an interval reaching −0.001, is up within noise. The gate's own verdict comes from the chip's dumps and doesn't move. No other reading changes. `subframe_noise.json` (the per-track noise) is left as committed: the nRF snare spreads didn't move.
+
+### The memories after a break: the return split traced (2026-12-08, #399)
+
+The cycle_choice study's paired comparison with the fold (tracker-study 48072710307, staging `4239cf8`) put the memories' deficit in the windows after a gap of 4 or more bars in the human kicks (`T3_return`, 9 returns on 6 tracks; chosen −0.186 [−0.322, −0.067] at h = 1), while the steady state was a tie (chosen +0.001). Every return was traced per cycle (scratch runs 48081827691, 48087233616: the cycle, the lock, the replay's verdicts, S3's counts, each predictor's bins, the chip's events and the human kicks).
+
+- **The scoring is not the cause.** Every predictor is scored on the same cycles and segments against the same hits. The fold is restricted to the memories' compared cycles, and abstention scores as misses for all of them. The fold never abstains, because it is min-max normalised. The samples are small: 1–3 returns per track, 6–25 kicks each.
+- **One bug, fixed:** S3's "same lock" was a value, and S1's lock drifts with no switch. On reggaeton's second break that drift reset the counts (§4.7, the same lock is S1's). It was the only S3 reset with no S1 switch on the 15 reviews.
+- **The rest is design working on the chip's kick input:**
+  - **trance-party** (1× 0 vs fold 0.48): 12 kick events in a 7 s break with no human kicks kept the freeze from engaging. Their surprise fired S3's novelty three times, taking the counts from 107 to about 1.5 per bin. At the return the 1×'s best bin sat at p 0.39–0.44, around the 0.4 reading, so it predicted nothing for about 6 s.
+  - **reggaeton's first return** (chosen 0.14 vs 1× 0.62): the chosen 16-beat candidate learned the break's 16 events, and its pointer stepped through ×4 cycles 1.9% short of 4 beats (80 frames against 81.5). How much each contributed is not separated.
+  - **amapiano's third return:** a real S1 switch in the break reset S3. S3 then learned 43 false events over 34 s, and two more switches came after the return.
+  - **dnb-energetic and dubstep:** the memories predict nothing in the steady state either (a wrong 1.75-beat lock; a period 4% slow with p max 0.20). Their returns are not special.
+  - **techno-machine:** the break is at the track's start, before the memory had formed.
+- So the loss after breaks is mostly a kick-precision problem: false events in breaks defeat the freeze and fire novelty. That is the planned next priority, not a reason to redesign the memories.
+
+**Before → after the fix** (cycle_choice, staging control 48072710307 → branch 48098691119; VS FOLD at h = 1 / 2 / 4, mean). Only reggaeton-fuego-lento changed (1× T3 0.269 → 0.323):
+
+| split | 1× | chosen | table |
+|---|---|---|---|
+| overall | −0.021 / −0.021 / −0.018 → −0.018 / −0.018 / −0.016 | −0.008 / −0.015 / −0.010 → −0.004 / −0.013 / −0.009 | −0.029 / −0.026 / −0.019 → −0.030 / −0.027 / −0.021 |
+| steady | −0.014 / −0.010 / −0.007 → −0.011 / −0.008 / −0.007 | +0.001 / −0.002 / +0.001 → +0.004 / −0.001 / +0.001 | −0.022 / −0.016 / −0.013 → −0.023 / −0.018 / −0.014 |
+| return | −0.143 / −0.165 / −0.129 → −0.139 / −0.167 / −0.137 | −0.186 / −0.212 / −0.170 → −0.168 / −0.204 / −0.163 | −0.132 / −0.179 / −0.151 → −0.132 / −0.177 / −0.164 |
+
+Readings are unchanged except the 1× at h = 1 on the return split, which goes from loss to down within noise ([−0.300, +0.001]). Every other overall and steady row is within noise, and every other return row is still a loss.
+
+### The memories against the fold: verdict after the fixes (2026-12-08)
+
+**The rule (owner, 2026-12-08):** each reported-only memory structure (S3's 1×, §4.7; the pattern-sequence table, §4.18; the cycle choice, §4.24; all learning the gated kick events, §4.25) is compared paired against the chip's PLP fold, the pattern predictor it already has, on the 15 complete reviews. Bugs are fixed first, and every loss is investigated before a structure is designated.
+
+**Fixed before the verdict:** #380 (the listener task's stack), #384, #386, #389, #390, #391, #392, #393, #394, #385, #399.
+
+**The final numbers** (tracker-study 48111368889, `cycle_choice`, staging `44a9278`; memory − fold, mean T3 at h = 1 / 2 / 4; "return" is the windows after a gap of 4 or more bars in the human kicks, 9 returns on 6 tracks, as in #399's entry above):
+
+| split | 1× | chosen | table (on the chosen cycle) |
+|---|---|---|---|
+| overall | −0.018 / −0.018 / −0.016 | −0.004 / −0.013 / −0.009 | −0.030 / −0.027 / −0.021 |
+| steady | −0.011 / −0.008 / −0.007 | +0.004 / −0.001 / +0.001 | −0.023 / −0.018 / −0.014 |
+| return | −0.139 / −0.167 / −0.137 | −0.168 / −0.204 / −0.163 | −0.132 / −0.177 / −0.164 |
+
+- Overall and steady: every row is within noise.
+- Return: every row is a loss except the 1× at h = 1, down within noise (interval to +0.001).
+
+**The input, not the structure** (study `memory_loss`, #395; tracker-study 48015093113, branch `meas/memory-loss-diagnosis` on staging `d12a4e0`; T3 at h = 1). The same memories run at the chip's own cycles and lock, fed each input in turn, against the chip's fold:
+
+| input | chosen − fold | table − fold |
+|---|---|---|
+| the human kicks | +0.076 [+0.009, +0.146] (gain) | +0.086 [+0.019, +0.155] (gain) |
+| the chip's correct kick events only | +0.060 [−0.005, +0.129] | +0.060 [+0.001, +0.123] |
+| the chip's events through the kick gate (the chip) | +0.002 [−0.051, +0.059] | −0.053 [−0.101, −0.003] |
+
+- With the human kicks, the memories only match the fold's own rule run on the same human kicks: chosen +0.009 [−0.033, +0.051], table +0.018 [−0.018, +0.055], within noise. That fold is itself +0.067 [+0.003, +0.139] over the chip's.
+- So the gain over the chip's fold is the input, not the structure. Given the same input, the memories add nothing measurable over a fold.
+
+**The designation:**
+- No structure beats the fold on the chip's kick events, and none is a structural loss: the steady state is a tie.
+- Each is limited by kick-event precision (#399's trace, above):
+  - false kick events in breaks defeat the 2–30 s freeze and fire S3's novelty, or are learned (trance-party; reggaeton's first return; amapiano's third);
+  - wrong locks or periods: dnb-energetic-breakbeat (a 1.75-beat lock) and dubstep-edm-halftime (a period 4% slow).
+- Open: how reggaeton's first-return loss splits between the learned false events and the pointer's 1.9% period error.
+- They stay reported only (nothing on the chip consumes them) and are re-judged after the kick-event precision work. If they still don't beat the fold then, they are dropped, the pattern-sequence table first: it is the weakest, and dropping it frees RAM (`rsBytes` 4088 of R6's 4096).
+
+**Cost:** the hardware test's `rhythm_signals_cost` sits at about 200 µs per call on testbox_esp32 (198–202 µs on #385 and #399, a warning past 200 on half of those runs). On the nRF52840 it spikes: 264 µs on #399, 347 µs on #385.
+
+**The fitted bar clock (draft #375, §4.24) is closed, not merged.** On this run the fixed bar (the oracle) against the fold is −0.007 / −0.013 / −0.011, within noise, so a better bar placement isn't pursued. The carried-remainder pointer (#391) stays.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 

@@ -210,6 +210,43 @@ def test_cross_family_change_resets():
     assert rep.remap(0.75) == "reset" and rep.alpha.sum() == 0
 
 
+def lock_drift(sw_after: int):
+    """A beat memory set against S1's lock at 30 frames (switch count 0), then the lock drifts with its decisions: the
+    cycle at 29.4 on a lock at 29.4 (same switch count), then 30.6 on a lock at 30.6 with switch count sw_after (4.1% off
+    the 29.4 that the remap recorded). Returns the two remaps and the counts left."""
+    fps = 62.5
+    rep = R.Repetition(16, 30 / fps, None)
+    for _ in range(20):
+        rep.step(mask(16, [0]))
+    rep.follow_lock(R.Lock(30.0, 0) / fps)
+    a = rep.remap(29.4 / fps, lock_s=R.Lock(29.4, 0) / fps)
+    b = rep.remap(30.6 / fps, lock_s=R.Lock(30.6, sw_after) / fps)
+    return a, b, float(rep.alpha.sum())
+
+
+def test_s3_keeps_its_counts_while_s1_keeps_its_lock():
+    """S3's same lock is S1's (no switch since), not a value within 4% of the one recorded (2026-12-08): S1's lock follows
+    its in-family decisions, so its value drifts with no lock change, and the record moved with every remap. Without a
+    switch the drift keeps the counts; after one (a lock change) the cycle is compared with S3's own, 30.6 against
+    29.4 is 4.1% off, and the counts reset. A plain value (no identity) keeps the value rule. Reggaeton-fuego-lento's
+    breakdown reset its counts so (19.58 recorded, then 20.38 frames with no switch; plan 4.7)."""
+    assert lock_drift(0) == ("same", "same", 20.0)
+    a, b, n = lock_drift(1)
+    assert (a, b, n) == ("same", "reset", 0.0)
+    fps = 62.5
+    rep = R.Repetition(16, 30 / fps, None)
+    rep.follow_lock(30.0 / fps)
+    rep.remap(29.4 / fps, lock_s=29.4 / fps)
+    assert rep.remap(30.6 / fps, lock_s=30.6 / fps) == "reset"
+
+
+def test_mutant_same_lock_by_value_fails(monkeypatch):
+    """The rule until 2026-12-08: the same lock is a value within the tolerance of the one recorded."""
+    monkeypatch.setattr(R, "SAME_LOCK_BY_ID", False)
+    with pytest.raises(AssertionError):
+        test_s3_keeps_its_counts_while_s1_keeps_its_lock()
+
+
 def test_a_fill_lowers_one_bar_without_reset():
     nb = 64
     rep = R.Repetition(nb, 2.0, None)
