@@ -69,13 +69,13 @@ def mean_of(wins: list[dict], k: str) -> float | None:
 
 def snare_t3s(run, sn_events, labels, snares: np.ndarray, beat_f: float, end: float, kick_lag: float) -> dict:
     """T3s per horizon on the chosen form at the given run's cycles, per window: the chip's nRF52840 snare events (at
-    the onsets' known lag) and the human snares (placed and scored at the kick events' known lag, kick_lag), as
+    the frame clock's known lag, harness_lag.CANDIDATE_S; ONSET_S, the rows' clock, until 2026-12-08) and the human snares (placed and scored at the kick events' known lag, kick_lag), as
     snare_memory_study does, so today's columns equal its (the control). The variants' means come from
     snare_memory_study.shared_snare_means, on the windows every variant scores."""
     if len(snares) < 8:
         return {}
     ev_t = np.asarray([n / FPS for n, _ in sn_events], float)
-    chk = HL.known(ev_t[ev_t >= C.WARMUP_S], snares, end - C.WARMUP_S, HL.ONSET_S, "nrf snare events")
+    chk = HL.known(ev_t[ev_t >= C.WARMUP_S], snares, end - C.WARMUP_S, HL.CANDIDATE_S, "nrf snare events")
     t = SM.t3s_windows(run, SM.provider_of(sn_events), snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
     out = {"nrf": {h: t.get(f"chosen_h{h}") for h in HORIZONS}}
     human = [int(round((s + kick_lag) * FPS)) for s in labels.snares]

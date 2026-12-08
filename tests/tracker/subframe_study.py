@@ -11,7 +11,8 @@ every cycle call's start (report frame - back) moved by `delta` frames (shift_ru
 every trace index kept, so the causal providers and the kick gate's decisions are unchanged). Four evidence streams:
 
   human_snare  the human snares at the kick events' known lag, as whole frames (the snare memory's ceiling)
-  nrf_snare    the nRF52840's snare events (causal), at the onsets' known lag
+  nrf_snare    the nRF52840's snare events (causal), at the frame clock's known lag (harness_lag.CANDIDATE_S, as
+               snare_memory_study; ONSET_S, the rows' clock about 7 ms later, until 2026-12-08)
   human_kick   the human kicks at the kick events' known lag, as whole frames (the kick memory's ceiling)
   chip_kick    the chip's kick events as its RhythmSignals saw them, through the kick gate (the chip's kick memory)
   chip_kick_ungated  the same without the gate: the kick gate's gain (plan 4.25) at every shift
@@ -137,7 +138,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     beat_f = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)["beat_s"] * FPS
     nrf = M.chip_events(SX.read_dump(sn))
     nrf_t = np.asarray([n / FPS for n, _ in nrf], float)
-    slag = HL.known(nrf_t[nrf_t >= WARMUP_S], snares, end - WARMUP_S, HL.ONSET_S, f"{stem} nrf snare events").lag_s
+    slag = HL.known(nrf_t[nrf_t >= WARMUP_S], snares, end - WARMUP_S, HL.CANDIDATE_S,
+                    f"{stem} nrf snare events").lag_s
     frames = lambda ts: [int(round((t + klag) * FPS)) for t in ts]  # noqa: E731
     streams = {}
     if len(snares) >= 8:

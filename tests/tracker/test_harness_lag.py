@@ -233,6 +233,48 @@ def test_no_other_study_searches_a_lag():
         assert not m, f"{p.name} searches a lag itself ({m.group(0)}): take harness_lag's known lag"
 
 
+def snare_event_lags(sources: dict[str, str]) -> list[tuple[str, int, str]]:
+    """(file, line, the known lag passed) of every harness_lag.known call on snare events (its `what` names them) in
+    the given study sources."""
+    import ast
+    out = []
+    for name, src in sources.items():
+        for node in ast.walk(ast.parse(src)):
+            if not isinstance(node, ast.Call):
+                continue
+            f = node.func
+            fname = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+            if fname == "known" and len(node.args) >= 5 and "snare event" in ast.unparse(node.args[4]):
+                out.append((name, node.lineno, ast.unparse(node.args[3])))
+    return out
+
+
+def check_snare_events_on_the_frame_clock(sources: dict[str, str]) -> list[tuple[str, int, str]]:
+    """The calls that place the chip's snare events (frame-clock events: RhythmSignals' frame / 62.5) at any lag but
+    harness_lag.CANDIDATE_S."""
+    return [c for c in snare_event_lags(sources) if c[2] != "HL.CANDIDATE_S"]
+
+
+STUDY_SOURCES = {p.name: p.read_text() for p in sorted(HERE.glob("*_study.py"))}
+
+
+def test_snare_events_sit_at_the_frame_clocks_lag():
+    """Every study places the chip's snare events at harness_lag.CANDIDATE_S, the frame clock's known lag, as
+    snare_memory_study does (plan 10 item 7; the subframe, phase-filter and tatum studies used ONSET_S, the rows'
+    clock, until 2026-12-08). The four studies that score them are all found."""
+    found = {c[0] for c in snare_event_lags(STUDY_SOURCES)}
+    assert {"snare_memory_study.py", "subframe_study.py", "phase_filter_study.py", "tatum_study.py"} <= found, found
+    assert not check_snare_events_on_the_frame_clock(STUDY_SOURCES)
+
+
+@pytest.mark.parametrize("study", ["subframe_study.py", "phase_filter_study.py", "tatum_study.py"])
+def test_mutant_snare_events_at_the_onset_lag_fail(study):
+    """The old placement (ONSET_S, the rows' clock) is caught in each study that had it."""
+    src = dict(STUDY_SOURCES)
+    src[study] = src[study].replace("HL.CANDIDATE_S", "HL.ONSET_S")
+    assert [c[0] for c in check_snare_events_on_the_frame_clock(src)] == [study]
+
+
 def test_every_detection_lag_call_passes_a_known_lag():
     """confidence_study.detection_lag (and pattern_loss_study's wrapper) take the known lag as their 4th argument: a
     study still calling the old three-argument form (the search's lag) is caught here, not at run time."""
