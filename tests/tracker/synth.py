@@ -29,7 +29,8 @@ TWO_BAR = [{"K": [0, 8, 10], "S": [4, 12], "H": [2, 6, 10, 14]},
            {"K": [0, 3, 8], "S": [4, 12, 14], "H": [2, 6, 10, 14]}]
 # A13: sparse breakbeat kicks alone. The kick train's autocorrelation has no peak at the beat (4 steps): per bar its
 # intervals are 6, 4 and 6 steps (and 10, 12 across), so in the tempo range it peaks at 6 or 10 steps, 1.5x and 2.5x
-# the beat. Material a period decision reading the kicks gets wrong and holds (D1: dnb-energetic, dubstep).
+# the beat. Material a period decision reading the kicks got wrong and held (D1: dnb-energetic, dubstep) until the
+# exact ACF peak lag (2026-12-07) let the syncopation-derived bar from the 1.5-beat peak land on the bar.
 SPARSE_BREAK = {"K": [0, 6, 10], "S": [], "H": []}
 # A13h (plan 4.16, the hi-hat grid): A13 with closed hats on every 16th, the regular fast pulse the tatum reads while the
 # kicks alone mislead the period decision.
