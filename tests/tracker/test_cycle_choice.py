@@ -122,6 +122,16 @@ def test_reading_known_cases():
     assert R.read(a2, b2)[0]
 
 
+def test_a_bin_never_hit_is_never_predicted():
+    """A bin seen once, as a miss, then quartered (novelty, or a x4 remap's division): a = 0, b = 1/4, p = 0.5 / 1.25 =
+    0.4 exactly, above its neighbours (more misses). It was predicted until 2026-12-08 (a code review); no hit was ever
+    heard there. A quartered single hit in the same place is."""
+    a, b = np.array([0, 0, 0, 0], float), np.array([0.25, 1, 1, 1], float)
+    assert not R.read(a, b).any()
+    a, b = np.array([0.25, 0, 0, 0], float), np.array([0, 1, 1, 1], float)
+    assert list(np.flatnonzero(R.read(a, b))) == [0]
+
+
 def test_matching_known_cases():
     def mm(h, p, n=8):
         hh, pp = np.zeros(n, bool), np.zeros(n, bool)
@@ -550,6 +560,7 @@ def _checks():
                      ("reanchor", test_pointer_reanchors_at_a_remap),
                      ("wandering", test_pointer_keeps_time_through_a_wandering_period),
                      ("matching", test_matching_known_cases),
+                     ("never_hit", test_a_bin_never_hit_is_never_predicted),
                      ("snap", test_snap_stays_inside_the_cycle)]:
         try:
             fn()
@@ -652,6 +663,7 @@ MUTANTS = {
     "one_lead_timer": lambda: _patch(R, "SEPARATE_LEADS", False),
     "pointer_rounds_each_step": lambda: _multi([(R, "POINTER", "anchored"), (R, "ANCHORED", False)]),
     "pointer_anchored": lambda: _patch(R, "POINTER", "anchored"),
+    "peak_on_a_miss": lambda: _patch(R, "PEAK_HIT", False),
 }
 
 

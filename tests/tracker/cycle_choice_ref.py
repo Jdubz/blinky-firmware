@@ -51,6 +51,7 @@ PEAK_MIN = 0.4
 HORIZONS = (1, 2, 4)
 SCORE_KEPT = True            # scoring reads the kept hits (False: every hit, the mutant of before 2026-12-07)
 SEPARATE_LEADS = True        # one lead per predictor (False: one timer for the best challenger, before 2026-12-07)
+PEAK_HIT = True              # a predicted hit was learned as a hit (False: learned at all, before 2026-12-08)
 ANCHORED = True              # mutant switch kept for the old rules: False rounds each step on its own (before 2026-12-07)
 # The pointer's rule (plan 4.24): "carried" (since 2026-12-08: each cycle's time to the next start in its own period's bins,
 # added to a carried remainder and rounded; no re-anchoring), "anchored" (2026-12-07: from an anchor re-set at every
@@ -69,9 +70,11 @@ def prob(a: np.ndarray, b: np.ndarray) -> np.ndarray:
 
 
 def read(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """Predicted hits of a circular pattern of counts: learned, >= left, > right, p >= 0.4."""
+    """Predicted hits of a circular pattern of counts: learned as a hit (a > 0), >= left, > right, p >= 0.4. PEAK_HIT
+    False: learned at all (a + b > 0), the rule until 2026-12-08, which predicted a bin seen only as misses once a
+    novelty quarter or a x4 remap took its b to 1/4 or less (p = 0.5 / (b + 1) >= 0.4)."""
     p = prob(np.asarray(a, float), np.asarray(b, float))
-    learned = (np.asarray(a) + np.asarray(b)) > 0
+    learned = (np.asarray(a) > 0) if PEAK_HIT else (np.asarray(a) + np.asarray(b)) > 0
     return learned & (p >= np.roll(p, 1)) & (p > np.roll(p, -1)) & (p >= PEAK_MIN)
 
 
