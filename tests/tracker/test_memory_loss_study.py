@@ -1,6 +1,6 @@
 """L0 for the memory-loss diagnosis (memory_loss_study.py): the fold's rules on an event train (known answers, its
 causality, the buffer, the Winsorizing), the forced reading, the chance rotation, the cycle classes, the window masks
-and precision/recall; then, with the harness, that its chip loop gives cycle_choice_study's predictions exactly and
+and precision/recall; then, with the harness, that its chip loop gives memory_fold_study's predictions exactly and
 that the oracle feed predicts A1's kicks. Expected values derived from the inputs."""
 
 from __future__ import annotations
@@ -10,8 +10,9 @@ import os
 import numpy as np
 import pytest
 
-import cycle_choice_study as CC
+import memory_fold_study as CC
 import memory_loss_study as M
+import repetition as REP
 
 
 def train(kicks, n=2000):
@@ -86,11 +87,11 @@ def test_fold_drops_one_outlier_epoch():
 def test_forced_read():
     a, b = np.zeros(8), np.full(8, 5.0)
     a[3], b[3] = 1.0, 4.0                       # p = 1.5 / 6 = 0.25: under the 0.4 reading
-    assert not CC.R.read(a, b).any()
+    assert not REP.read(a, b).any()
     assert np.flatnonzero(M.forced_read(a, b)).tolist() == [3]
     a2, b2 = np.zeros(8), np.full(8, 5.0)
     a2[5], b2[5] = 5.0, 0.0
-    assert np.array_equal(M.forced_read(a2, b2), CC.R.read(a2, b2))   # today's reading where it predicts
+    assert np.array_equal(M.forced_read(a2, b2), REP.read(a2, b2))   # today's reading where it predicts
     assert not M.forced_read(np.zeros(8), np.zeros(8)).any()         # nothing learned: nothing
 
 
@@ -157,25 +158,23 @@ harness = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 
 @harness
 @pytest.mark.parametrize("name", ["A1", "A12"])
-def test_chip_loop_is_cycle_choice_studys(name, tmp_path):
-    import cycle_choice_xref as CX
-    import pattern_sequence_xref as PX
+def test_chip_loop_is_the_fold_studys(name, tmp_path):
     import rhythm_xref as X
+    import s3_xref as SX
     import synth as S
-    pcm, truth = S.scenario(name)
+    pcm, _ = S.scenario(name)
     p = tmp_path / "in.pcm"
     pcm.tofile(p)
-    ccd, psd = tmp_path / "cc.csv", tmp_path / "ps.csv"
-    run = X.load(X.harness(EXE, p, tmp_path / "o", [f"--cc-dump={ccd}", f"--ps-dump={psd}"]))
-    beat_f = truth.beat_s * CC.FPS
-    want, _ = CC.chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f)
-    got, n = M.chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f)
+    s3d = tmp_path / "s3.csv"
+    run = X.load(X.harness(EXE, p, tmp_path / "o", [f"--s3-dump={s3d}"]))
+    want, _ = CC.chip_wraps(run, SX.read_dump(s3d))
+    got, n = M.chip_wraps(run, SX.read_dump(s3d))
     assert len(got) == len(want) > 20
     assert n["calls"] == n.get("inactive", 0) + n.get("off_period", 0) + n["compared"]
     assert n["compared"] == len(got)
     for g, w in zip(got, want):
         assert g.start == w.start and g.period == w.period
-        for pr in ("1x", "chosen", "table_chosen", "fold"):
+        for pr in ("1x", "fold"):
             for h in CC.HORIZONS:
                 assert np.array_equal(g.preds[pr][h], w.preds[pr][h])
         if g.preds["1x"][1].any():
@@ -184,11 +183,11 @@ def test_chip_loop_is_cycle_choice_studys(name, tmp_path):
 
 @harness
 def test_oracle_feed_predicts_a1(tmp_path):
-    """A1's truth (a kick every beat) at the chip's own cycles: S3's 1x, the choice, the table and the fold's rules each
-    predict the kicks (A1's 1x scores T3 1.0 on the chip's own events, cycle_choice_study's synthetic row)."""
+    """A1's truth (a kick every beat) at the chip's own cycles: S3's 1x and the fold's rules each predict the kicks
+    (A1's 1x scores T3 1.0 on the chip's own events, memory_fold_study's synthetic row)."""
+    import confidence_study as C
     import rhythm_xref as X
     import synth as S
-    from pattern_sequence_study import window_starts
     from run_tracker_eval import WARMUP_S
     pcm, truth = S.scenario("A1")
     p = tmp_path / "in.pcm"
@@ -196,41 +195,35 @@ def test_oracle_feed_predicts_a1(tmp_path):
     run = X.load(X.harness(EXE, p, tmp_path / "o"))
     fr = [k * CC.FPS for k in truth.kicks]
     x = M.impulse_train(fr, len(run.f_rows) + 4)
-    ws, counts = M.stream_wraps(run, fr, truth.beat_s * CC.FPS, x)
+    ws, counts = M.stream_wraps(run, fr, x)
     assert len(ws) > 50 and counts["learned"] > 50
     kicks = np.asarray([k for k in truth.kicks if k >= WARMUP_S])
-    t = M.t3_h1(ws, ("1x", "chosen", "table", "sfold"), kicks, window_starts(len(run.f_rows) / CC.FPS), 0.0)
+    t = M.t3_h1(ws, ("1x", "sfold"), kicks, C.span_window_starts(len(run.f_rows) / CC.FPS), 0.0)
     for pr, v in t.items():
-        # the table founds its first pattern on the second sighting and predicts nothing before: 0.81 on the first run
-        assert M.mmean(v) >= (0.75 if pr == "table" else 0.9), (pr, M.mmean(v))
+        assert M.mmean(v) >= 0.9, (pr, M.mmean(v))
 
 
 @harness
 def test_the_gated_event_stream_is_the_chips_memory(tmp_path):
-    """The chip's own kick events with its kick-evidence decisions, through stream_wraps, give the chip's S3 and choice
-    at every compared cycle (A12: a moving bass line, where the gate drops events)."""
-    import cycle_choice_xref as CX
-    import pattern_sequence_xref as PX
+    """The chip's own kick events with its kick-evidence decisions, through stream_wraps, give the chip's S3 at every
+    compared cycle (A12: a moving bass line, where the gate drops events)."""
     import rhythm_xref as X
+    import s3_xref as SX
     import synth as S
-    pcm, truth = S.scenario("A12")
+    pcm, _ = S.scenario("A12")
     p = tmp_path / "in.pcm"
     pcm.tofile(p)
-    ccd, psd = tmp_path / "cc.csv", tmp_path / "ps.csv"
-    run = X.load(X.harness(EXE, p, tmp_path / "o", [f"--cc-dump={ccd}", f"--ps-dump={psd}"]))
-    beat_f = truth.beat_s * CC.FPS
-    chip, _ = M.chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f)
+    s3d = tmp_path / "s3.csv"
+    run = X.load(X.harness(EXE, p, tmp_path / "o", [f"--s3-dump={s3d}"]))
+    chip, _ = M.chip_wraps(run, SX.read_dump(s3d))
     ev = X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)].astype(float)
     x = M.impulse_train(ev, len(run.f_rows) + 4)
-    gated, _ = M.stream_wraps(run, list(ev), beat_f, x, run.decisions)
+    gated, _ = M.stream_wraps(run, list(ev), x, run.decisions)
     assert len(gated) == len(chip) > 20
-    same_ch = 0
     for g, c in zip(gated, chip):
         assert g.start == c.start
         assert np.array_equal(g.preds["1x"][1], c.preds["1x"][1])
         assert np.array_equal(g.preds["fold"][1], c.preds["fold"][1])
-        same_ch += np.array_equal(g.preds["chosen"][1], c.preds["chosen"][1])
-    assert same_ch >= 0.99 * len(chip)
     assert any(not k for _, _, k in run.decisions)     # the gate had rejections to apply (A12's bass line)
 
 
@@ -241,7 +234,7 @@ def test_true_positives():
     assert tp.tolist() == [1.00, 2.02]
 
 
-def test_h1_times_is_cycle_choice_studys_placement():
+def test_h1_times_is_the_fold_studys_placement():
     ws = [wrap(10.0 + i * 0.53, 0.53, 16, [0, 5], fold_bins=[3], fold_nb=33) for i in range(12)]
     for pr in ("1x", "fold"):
         a, sa = M.h1_times(ws, pr)

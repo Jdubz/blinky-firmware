@@ -1309,7 +1309,6 @@ void AudioTracker::signalsCycle(float period) {
     if (!rhythmSignalsEnabled) return;
     const uint32_t xRs = time_.costExceptions();
     const uint32_t tRs = time_.costTicks();
-    const uint32_t tab0 = RsProfile::acc()[RsProfile::TABLE], cho0 = RsProfile::acc()[RsProfile::CHOICE];
     // Fold peakiness of the pattern the coming cycle is predicted with (at the cycle start: plan 4a found it a
     // better trust input there than at each analysis).
     if (plpPatternLen_ > 0) {
@@ -1322,13 +1321,10 @@ void AudioTracker::signalsCycle(float period) {
     const float back = plpPhase_ * period;
     rhythmSignals_.onCycle(signalFrame_, back, period);
     const uint32_t dCy = time_.costTicks() - tRs;
-    const uint32_t tab = RsProfile::acc()[RsProfile::TABLE] - tab0, cho = RsProfile::acc()[RsProfile::CHOICE] - cho0;
     rsFrameUs_ += dCy;
     // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
     const bool cleanC = time_.costExceptions() == xRs;
-    if (tab) rsSpan(RS_STAGE_TABLE, tab, cleanC);
-    if (cho) rsSpan(RS_STAGE_CHOICE, cho, cleanC);
-    rsSpan(RS_STAGE_S3, dCy - tab - cho, cleanC);   // S3, peakiness, trust, S1's switch (the rest of the cycle)
+    rsSpan(RS_STAGE_S3, dCy, cleanC);   // S3, peakiness, trust, S1's switch: the whole cycle
     // A cycle longer than S3's 88 bins (2.8 s) isn't measured: by design (slow bar-length locks, and the periods the
     // ACF decides in silence), not a fault, so not a [FALLBACK] (the hardware test fails on those). It is visible:
     // rp is null for it and the stream's "s3x" counts them.

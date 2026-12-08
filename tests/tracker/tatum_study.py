@@ -9,9 +9,9 @@ Per review: the tracker with the hook off, then with its period candidates filte
   T3        phase 1's T3 (confidence_study.score_track: the fold's prediction at the tracker's own cycles, at the onsets'
             known lag, the hook-off run's detections), and T3_h1/h2/h4 on the windows every horizon covers
   T3s       the chip's snare events (the nRF52840 configuration's, --snare-dump) as the snare memory's evidence on the
-            cycle choice's chosen form, at h = 1, 2, 4 (snare_memory_study.t3s, plan 9's snare L5), at the frame
-            clock's known lag (harness_lag.CANDIDATE_S; ONSET_S until 2026-12-08); beside it the human
-            snares at the run's own cycles (perfect evidence)
+            memory's form (S3's 1x; the cycle choice's chosen form until its removal, 2026-12-08), at h = 1, 2, 4
+            (snare_memory_study.t3s, plan 9's snare L5), at the frame clock's known lag (harness_lag.CANDIDATE_S;
+            ONSET_S until 2026-12-08); beside it the human snares at the run's own cycles (perfect evidence)
   T1        the diagnostic
   tau       the share of decisions with tau present; with each filter, the share it filtered, abstained on, and the
             share of decisions whose period changed against the hook off
@@ -23,8 +23,8 @@ h = 2 and 4 get the same verdicts, reported.
 
 Measured beside the bar (review, 2026-12-07: T1 rose and T3 didn't):
   T3k       the chip's kick memory (S3 through the kick gate, snare_memory_study.t3s_windows on its own kick events,
-            against the human kicks) per variant on its forms 1x, bar and chosen: H2 together with the bar-length cycle
-            choice (plan 4.24), since a filter that leaves a beat or x2 cycle can't hold a syncopated bar pattern
+            against the human kicks) per variant on its form (1x; also bar and chosen, H2 together with the bar-length
+            cycle choice of plan 4.24, until the cycle choice's removal, 2026-12-08)
   flips     T3 on the windows whose T1 flipped against the hook off (to right: T1 < 0.5 off, >= 0.5 on; to wrong: the
             reverse), off against on, pooled over the tracks
   mults     the share of decisions at each multiple of the human beat (0.5, 1, 1.5, 2, 3, 4, 8; within 4%), per variant
@@ -55,7 +55,6 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
 import harness_lag as HL  # noqa: E402
-import pattern_sequence_study as PS  # noqa: E402
 import rhythm_ref as RR  # noqa: E402
 import rhythm_xref as X  # noqa: E402
 import snare_memory_study as SM  # noqa: E402
@@ -71,7 +70,7 @@ HORIZONS = C.HORIZONS
 BAR_DROP = 0.02
 T1_LOSS = 0.9
 FLAG_SIGNALS = ["tatum_ok", "agree_t", "agree_ref"]
-FORMS = ("1x", "bar", "chosen")         # the kick memory's forms (T3k)
+FORMS = SM.FORMS                        # the kick memory's forms (T3k)
 MULTS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0)
 LABEL_CYCLES = (1.0, 1.5, 2.0, 4.0)     # the labels' cycles, in human beats
 IOI_BEATS = (1.0, 1.5, 2.0)
@@ -143,8 +142,8 @@ def decision_shares(v: W.Variant, off: W.Variant) -> dict:
     return out
 
 
-def snare_t3s(v: W.Variant, labels, kicks: np.ndarray, snares: np.ndarray, beat_f: float, end: float) -> dict:
-    """T3s per horizon on the chosen form: the chip's nRF52840 snare events, and the human snares (perfect evidence),
+def snare_t3s(v: W.Variant, labels, kicks: np.ndarray, snares: np.ndarray, end: float) -> dict:
+    """T3s per horizon on the memory's form (SM.BAR_FORM): the chip's nRF52840 snare events, and the human snares (perfect evidence),
     each at the run's own cycles and lock (snare_memory_study's references, causal events), per window: the variants'
     means come from snare_memory_study.shared_snare_means, on the windows every variant scores."""
     run = v.run
@@ -154,25 +153,24 @@ def snare_t3s(v: W.Variant, labels, kicks: np.ndarray, snares: np.ndarray, beat_
     if len(snares) < 8:
         return out
     human = [int(round((s + kchk.lag_s) * FPS)) for s in labels.snares]
-    t = SM.t3s_windows(run, SM.constant(human), snares, PS.window_starts(end - kchk.lag_s), kchk.lag_s, beat_f)
-    out["human"] = {h: t.get(f"chosen_h{h}") for h in HORIZONS}
+    t = SM.t3s_windows(run, SM.constant(human), snares, C.span_window_starts(end - kchk.lag_s), kchk.lag_s)
+    out["human"] = {h: t.get(f"{SM.BAR_FORM}_h{h}") for h in HORIZONS}
     ev = SM.chip_events(SX.read_dump(Path(run.files["rows"]).parent / "snare.csv"))
     ev_t = np.asarray([n / FPS for n, _ in ev], float)
     chk = HL.known(ev_t[ev_t >= C.WARMUP_S], snares, end - C.WARMUP_S, HL.CANDIDATE_S, "nrf snare events")
-    t = SM.t3s_windows(run, SM.provider_of(ev), snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
-    out["nrf"] = {h: t.get(f"chosen_h{h}") for h in HORIZONS}
+    t = SM.t3s_windows(run, SM.provider_of(ev), snares, C.span_window_starts(end - chk.lag_s), chk.lag_s)
+    out["nrf"] = {h: t.get(f"{SM.BAR_FORM}_h{h}") for h in HORIZONS}
     return out
 
 
-def kick_memory_windows(v: W.Variant, kicks: np.ndarray, beat_f: float, end: float) -> dict:
+def kick_memory_windows(v: W.Variant, kicks: np.ndarray, end: float) -> dict:
     """T3k per form and horizon, per window: the chip's kick memory (S3 through the kick gate, the chip's own since
     2026-12-06) on the run's kick events at the run's cycles, against the human kicks at the kick events' known lag
     (snare_memory_study's kick reference). {form: {h: windows}}."""
     run = v.run
     kick_ev = X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)] / FPS
     kchk = HL.known(kick_ev[kick_ev >= C.WARMUP_S], kicks, end - C.WARMUP_S, HL.KICK_EVENT_S, "kick events")
-    t = SM.t3s_windows(run, SM.kick_provider(run), kicks, PS.window_starts(end - kchk.lag_s), kchk.lag_s, beat_f,
-                       gate=True)
+    t = SM.t3s_windows(run, SM.kick_provider(run), kicks, C.span_window_starts(end - kchk.lag_s), kchk.lag_s, gate=True)
     return {f: {h: t.get(f"{f}_h{h}") for h in HORIZONS} for f in FORMS}
 
 
@@ -264,8 +262,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         e = float(rows["t_ms"][-1]) / 1000.0
         wins, _, ncyc = C.score_track(rows, cycles, det, labels, g["beat_s"], e, chk.lag_s, f"{stem} {name} T3")
         all_wins[name] = wins
-        sn_w[name] = snare_t3s(v, labels, kicks, snares, beat_f, float(len(v.run.f_rows)) / FPS)
-        km_w[name] = kick_memory_windows(v, kicks, beat_f, float(len(v.run.f_rows)) / FPS)
+        sn_w[name] = snare_t3s(v, labels, kicks, snares, float(len(v.run.f_rows)) / FPS)
+        km_w[name] = kick_memory_windows(v, kicks, float(len(v.run.f_rows)) / FPS)
         rec = {"cycles": ncyc, "T1": mean_of(wins, "T1"), "mults": multiples(W.decisions(v.run), beat_f)}
         if name != "off":
             rec["decisions"] = decision_shares(v, r["off"])
@@ -322,7 +320,7 @@ def bar(tracks: list[dict], filt: str, h: int = 1) -> dict:
             "met": bool(c1 and c2 and c3 and c4),
             # T3: the tracker's own pattern at its cycles; its noise is the 1x memory's sub-frame spread (the closest)
             "verdict_T3": V.summarize({n: round(x, 3) for n, x in d3}, V.kick_noise("1x")),
-            "verdict_T3s": V.summarize({n: round(x, 3) for n, x in ds}, V.snare_noise("chosen"))}
+            "verdict_T3s": V.summarize({n: round(x, 3) for n, x in ds}, V.snare_noise(SM.BAR_FORM))}
 
 
 # --- report -------------------------------------------------------------------------------------------------------------
@@ -367,8 +365,8 @@ def pooled_flips(tracks: list[dict], filt: str, kind: str) -> dict:
 def review_lines(tracks: list[dict]) -> list[str]:
     """The review's measurements (2026-12-07): the kick memory's forms per filter, T3 on the windows whose T1 flipped,
     the decisions' multiples, and the labels' cycles (the 3-3-2 check)."""
-    L = ["", "### The kick memory's forms per filter (T3k: H2 with the bar-length cycle choice), h = 1", "",
-         "| track | 1x off / H1 / H2 / both | bar | chosen |", "|---|---|---|---|"]
+    L = ["", "### The kick memory's forms per filter (T3k), h = 1", "",
+         "| track | " + " | ".join(f"{f} off / H1 / H2 / both" for f in FORMS) + " |", "|---|" + "---|" * len(FORMS)]
     for t in tracks:
         vs = t["variants"]
         L.append(f"| {t['track']} | " + " | ".join(" / ".join(f3(t3k_of(vs[n], f)) for n in VARIANTS) for f in FORMS)
@@ -404,10 +402,10 @@ def report(tracks: list[dict], flags: list[dict]) -> str:
     L = ["## The hi-hat grid's what-if (plan 4.16 L5): period candidates filtered by the tatum (harness only)", "",
          f"{len(tracks)} complete reviews, device level. Off = the tracker as on the chip; H1 = tatumOk; H2 = the "
          "tatum vote's x2/x4 family; both. T3 at the onsets' known lag on the tracker's own cycles; T3s = the chip's "
-         "nRF52840 snare events on the chosen form.", ""]
+         "nRF52840 snare events on the memory's form (1x).", ""]
     for h in HORIZONS:
         key = "T3" if h == 1 else f"T3_h{h}"
-        L += [f"### T3 at h = {h} (off / H1 / H2 / both) and T3s (nrf, chosen; human in brackets)", "",
+        L += [f"### T3 at h = {h} (off / H1 / H2 / both) and T3s (nrf, 1x; human in brackets)", "",
               "| track | T1 off | T3 | T3s nrf | T3s human |", "|---|---|---|---|---|"]
         for t in tracks:
             vs = t["variants"]

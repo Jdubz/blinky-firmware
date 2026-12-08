@@ -2,7 +2,7 @@
 L4 check, R3 on its fields, and the chip-side mutants.
 
 The harness traces every RhythmSignals call (--signals-trace). The onFrame line's inputs carry the 11 band means
-after the four the mirror reads, and its outputs carry the kick evidence's 8 fields after the cycle choice's 3:
+after the four the mirror reads, and its outputs carry the kick evidence's 8 fields after the mirror's 12:
 decided, confirmed and abstained totals, the last decided event's frame (-1 before one), P (Q8 dB), n, the flag and
 kcf. This module replays the onFrame calls:
 - the kick events come from the mirror's own picker (rhythm_signals_ref, whose events L3 already holds to the chip's);
@@ -19,7 +19,8 @@ import kick_evidence_ref as R
 import rhythm_signals_ref as M
 import rhythm_xref as X
 
-KE_AT = 19            # the kick evidence's 8 trace fields: after the mirror's 12, the table's 4 and the choice's 3
+KE_AT = 12            # the kick evidence's 8 trace fields: after the mirror's 12 (the table's 4 and the choice's 3
+                     # sat between until 2026-12-08)
 KE_N = 8
 KE_COLUMNS = ("kick_conf_share", "kick_p_db")
 CONF_TOL = 1e-6

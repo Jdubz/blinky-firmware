@@ -34,9 +34,10 @@ import pytest
 
 import confidence_study as C
 import harness_lag as HL
-import pattern_sequence_study as PS
 import phase_filter_ref as R
 import phase_filter_whatif as W
+import repetition as REP
+import s3_xref as S3X
 import snare_memory_study as SM
 import snare_xref as SX
 import synth as S
@@ -142,10 +143,9 @@ def test_t3s_path_is_the_snare_memorys(tmp_path_factory):
     end = float(len(tk.run.f_rows)) / FPS
     sn = np.asarray([s for s in truth.snares if C.WARMUP_S <= s <= end], float)
     ev = SM.chip_events(SX.read_dump(d / "run" / "snare.csv"))
-    st = PS.window_starts(end - HL.ONSET_S)
-    a = SM.t3s(tk.run, SM.provider_of(ev), sn, st, HL.ONSET_S, truth.beat_s * FPS)
-    b = SM.t3s(W.shadow_run(tk.run, W.today_reports(tk.run)), SM.provider_of(ev), sn, st, HL.ONSET_S,
-               truth.beat_s * FPS)
+    st = C.span_window_starts(end - HL.ONSET_S)
+    a = SM.t3s(tk.run, SM.provider_of(ev), sn, st, HL.ONSET_S)
+    b = SM.t3s(W.shadow_run(tk.run, W.today_reports(tk.run)), SM.provider_of(ev), sn, st, HL.ONSET_S)
     print("A5 T3s today", a)
     assert a == b
 
@@ -272,20 +272,21 @@ def test_t3_no_worse_than_today(name, tmp_path_factory):
 
 @pytest.mark.parametrize("name", ["A1", "A12"])
 def test_lam_is_the_chips_s3(name, tmp_path_factory):
-    """s3_timeline's states equal the snare memory study's replay of the chip's kick memory (its gate, its lock) at
-    every cycle both hold (the study's skips the cycles whose period isn't S3's: at least half are compared)."""
-    tk, *_ = scen(name, tmp_path_factory)
+    """s3_timeline's states equal the chip's S3 (its --s3-dump: the counts after every cycle call) at every cycle call
+    where it is active: the same cycles, lock and kick gate."""
+    pcm, _ = S.scenario(name)
+    d = tmp_path_factory.mktemp(f"pf_s3_{name}")
+    p = d / f"{name}.pcm"
+    pcm.tofile(p)
+    dump = d / "s3.csv"
+    tk = W.run_track(EXE, p, d / "run", extra=(f"--s3-dump={dump}",))
+    chip = {x.frame: x for x in S3X.read_dump(dump)}
     tl = W.s3_timeline(tk.run)
-    wraps = SM.table_wraps(tk.run, SM.kick_provider(tk.run), gate=True)
-    by = {round(w.start * FPS, 6): w.p1 for w in wraps}
-    n = 0
     for st in tl.states:
-        p = by.get(round(st.start, 6))
-        if p is not None:
-            assert np.array_equal(p, st.p), st.frame
-            n += 1
-    print(f"{name}: {n} of {len(tl.states)} S3 states compared")
-    assert n > 30 and n >= len(tl.states) / 2
+        c = chip[st.frame]
+        assert c.active and np.array_equal(REP.prob(c.s3a, c.s3b), st.p), st.frame
+    print(f"{name}: {len(tl.states)} S3 states compared")
+    assert len(tl.states) > 30 and len(tl.states) == sum(x.active for x in chip.values())
 
 
 def test_a1_lam_and_lambda0(tmp_path_factory):

@@ -2092,26 +2092,6 @@ void SerialConsole::streamTick() {
                     }
                     line.print(F(",\"s3x\":"));   // cycles too long for S3's bins (not measured, by design)
                     line.print(rs.s3SkippedLong());
-                    // The pattern-sequence table (plan 4.18, form (b)): its repPred of the last cycle ("rps", null
-                    // until measured), the hypothesis chosen for the next cycle ("rpc": 1 = S3's 1x, 2 = the table)
-                    // and the patterns it stores ("psk", 0-4).
-                    line.print(F(",\"rps\":"));
-                    if (!rs.hasPsPred()) line.print(F("null"));
-                    else line.printFloat(rs.psPred(), 3);
-                    line.print(F(",\"rpc\":"));
-                    line.print(static_cast<int>(rs.psChoice()));
-                    line.print(F(",\"psk\":"));
-                    line.print(rs.psStored());
-                    // The cycle choice (plan 4.24): the chosen cycle in S3 cycles ("ccm", 1 = S3's own), the chosen
-                    // predictor's realised F ("ccf") and S3's 1x's ("cc1"), each null until measured.
-                    line.print(F(",\"ccm\":"));
-                    line.printFloat(rs.ccMult(), 3);
-                    line.print(F(",\"ccf\":"));
-                    if (!rs.hasCcF()) line.print(F("null"));
-                    else line.printFloat(rs.ccF(), 3);
-                    line.print(F(",\"cc1\":"));
-                    if (!rs.hasCc1()) line.print(F("null"));
-                    else line.printFloat(rs.cc1(), 3);
                     // The kick evidence (plan 4.25): the share of decided kick events confirmed as percussive, an 8 s
                     // exponential average ("kcf"), and the last decided event's percussiveness in dB ("kpd"), each null
                     // until the first decision.

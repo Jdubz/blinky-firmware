@@ -2,18 +2,18 @@
 streams' memories driven in lockstep at the chip's own cycles and lock, candidate 1's choice between streams 0 and 1,
 and the per-event weights of the controls. Offline only.
 
-  Lockstep     named replays (cycle_choice_xref.Replay, or slot_confirmation.WeightedReplay), each fed its own event
-               frames, stepped on the same cycles; after every cycle call each one's predictions of the coming cycle
-               (cycle_choice_study.make_wrap, the T3 studies' one form)
-  Candidate1   stream_choice_ref.StreamChoice for the 1x and for the chosen cycle (each stream's own cycle choice):
-               when a cycle ends, both streams' predictions made at its start are scored against its events and P
+  Lockstep     named replays (s3_xref.Replay, or slot_confirmation.WeightedReplay), each fed its own event frames,
+               stepped on the same cycles; after every cycle call each one's predictions of the coming cycle
+               (memory_fold_study.make_wrap, the T3 studies' one form)
+  Candidate1   stream_choice_ref.StreamChoice for S3's 1x (until 2026-12-08 also for each stream's cycle choice, removed
+               with it from the chip and from here): when a cycle ends, both streams' predictions made at its start are scored against its events and P
                flags; the combined prediction of the coming cycle is the chosen stream's. Section restarts follow the
                stream-0 memory (S3's reset, its novelty). It also keeps, per predictor, whole-track TPR and FPR sums
                against the flags and, when given, against the human classes (the bias check: never read by the choice)
   weights      the fixed soft weight from P (research 3.4) and a two-parameter logistic calibration of P (fitted
                leave-one-track-out; an offline control only)
 
-`drive` runs a Lockstep (and optionally a Candidate1) over a harness run's trace, as cycle_choice_study.snare_wraps
+`drive` runs a Lockstep (and optionally a Candidate1) over a harness run's trace, as memory_fold_study.snare_wraps
 runs one replay; `drive_cycles` does the same over synthetic cycles (L1).
 
 Event streams, P flags and per-event weights may be given as lists (every event of the run) or as providers: callables
@@ -29,24 +29,22 @@ from dataclasses import dataclass, field
 import numpy as np
 
 import confidence_study as C
-import cycle_choice_study as CS
+import memory_fold_study as CS
 import repetition as REP
 import rhythm_xref as X
 import stream_choice_ref as SC
 
 FPS = 62.5
 HORIZONS = C.HORIZONS
-CHOICE_PREDICTORS = ("1x", "chosen")
+CHOICE_PREDICTORS = ("1x",)
 
 
-def wrap_of(rp, frame: int, back: float, period: float, beat_f: float):
+def wrap_of(rp, frame: int, back: float, period: float):
     """A replay's predictions of the coming cycle after a cycle call (None while S3 is off or the cycle is more than 4%
-    off S3's): cycle_choice_study.snare_wraps' form."""
+    off S3's): memory_fold_study.snare_wraps' form."""
     if rp.rep is None:
         return None
-    cands = [(c.n, c.ptr, c.a, c.b) if c is not None else None for c in rp.cc.cands]
-    return CS.make_wrap(frame, period, rp.rep.nb, rp.rep.cycle_s * FPS, (rp.rep.alpha, rp.rep.beta), cands,
-                        rp.cc.chosen, beat_f, back=back)
+    return CS.make_wrap(frame, period, rp.rep.nb, rp.rep.cycle_s * FPS, (rp.rep.alpha, rp.rep.beta), back=back)
 
 
 def at(x, frame):
@@ -70,8 +68,8 @@ class Lockstep:
                 self.views[k].at(nxt[0])
             rp.cycle(start_f, period_f, lock, at(self.frames[k], nxt[0]), cyc, nxt)
 
-    def after_call(self, frame: int, back: float, period: float, beat_f: float) -> dict:
-        out = {k: wrap_of(rp, frame, back, period, beat_f) for k, rp in self.replays.items()}
+    def after_call(self, frame: int, back: float, period: float) -> dict:
+        out = {k: wrap_of(rp, frame, back, period) for k, rp in self.replays.items()}
         for k, w in out.items():
             self.wraps[k].append(w)
         return out
@@ -86,11 +84,10 @@ class Totals:
     neg: int = 0
 
     def add(self, preds, pos_m, neg_m) -> None:
-        import cycle_choice_ref as R
         for s, p in enumerate(preds):
             p = np.zeros(len(pos_m), bool) if p is None else p
-            self.tp[s] += R.max_matching(pos_m, p)
-            self.fp[s] += R.max_matching(neg_m, p)
+            self.tp[s] += SC.max_matching(pos_m, p)
+            self.fp[s] += SC.max_matching(neg_m, p)
         self.pos += int(pos_m.sum())
         self.neg += int(neg_m.sum())
 
@@ -101,7 +98,7 @@ class Totals:
 
 
 def masks(frames: list[int], start_f: float, period_f: float, nb: int) -> np.ndarray:
-    """Events of a cycle as a bin mask, by S3's rule (repetition.cycle_hits, as cycle_choice_xref.Replay collects)."""
+    """Events of a cycle as a bin mask, by S3's rule (repetition.cycle_hits, as s3_xref.Replay collects)."""
     half = period_f / nb / 2
     inside = [k for k in frames if start_f - half <= k < start_f + period_f - half]
     return REP.cycle_hits(np.asarray(inside, float) / FPS, start_f / FPS, period_f / FPS, nb)
@@ -190,8 +187,8 @@ class Candidate1:
         return out
 
 
-def drive(run: X.Run, lock: Lockstep, beat_f: float, cand1: Candidate1 | None = None) -> None:
-    """The lockstep (and candidate 1) over a harness run's cycles and lock, as cycle_choice_study.snare_wraps."""
+def drive(run: X.Run, lock: Lockstep, cand1: Candidate1 | None = None) -> None:
+    """The lockstep (and candidate 1) over a harness run's cycles and lock, as memory_fold_study.snare_wraps."""
     prev = None
     first_lock = X.first_lock_tracker()
     for kind, ins, o in run.trace:
@@ -207,13 +204,12 @@ def drive(run: X.Run, lock: Lockstep, beat_f: float, cand1: Candidate1 | None = 
             if cand1 is not None:
                 cand1.section(lock.replays[cand1.streams[0]])
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
-        w = lock.after_call(frame, back, period, beat_f)
+        w = lock.after_call(frame, back, period)
         if cand1 is not None:
             cand1.after_call(w)
 
 
-def drive_cycles(cycles: list[tuple[float, float]], lock: Lockstep, beat_f: float,
-                 cand1: Candidate1 | None = None) -> None:
+def drive_cycles(cycles: list[tuple[float, float]], lock: Lockstep, cand1: Candidate1 | None = None) -> None:
     """The same over synthetic contiguous cycles on the lock: (start frame, period frames) each, back 0 at whole
     frames."""
     prev = None
@@ -227,7 +223,7 @@ def drive_cycles(cycles: list[tuple[float, float]], lock: Lockstep, beat_f: floa
             if cand1 is not None:
                 cand1.section(lock.replays[cand1.streams[0]])
         prev = (frame, back, period_f)
-        w = lock.after_call(frame, back, period_f, beat_f)
+        w = lock.after_call(frame, back, period_f)
         if cand1 is not None:
             cand1.after_call(w)
 

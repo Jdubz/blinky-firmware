@@ -32,8 +32,8 @@ A12p (a kick-keyed duck) and A12 and A1 (none):
             an unscored event is never rejected
   stream    at each cycle call, the chip's events except those already rejected: an event not yet decided counts
             (causal_stream; S3 learns at cycle ends and can't wait for a dip that comes later)
-Streams through the memories (snare_memory_study's loops: S3's 1x, the pattern-sequence table, the cycle choice and the
-bar oracle at the chip's cycles and lock):
+Streams through the memory (snare_memory_study's loop: S3's 1x at the chip's cycles and lock; the pattern-sequence
+table, the cycle choice and the bar oracle too until their removal, 2026-12-08):
   all              every kick event (kick_provider: today's evidence, the chip's own predictions)
   ducked           the causal stream
   ducked_decided   the rejections applied with every event's final decision, as if S3 waited 300 ms for each dip: not
@@ -44,7 +44,7 @@ T3 at h = 1, 2, 4; the fold's own T3 (the tracker's pattern at its cycles) besid
 The rule (plan 4.19 L5, as written; proposed): the AUROC's sign right (above 0.5) on most tracks that pump (a track
 pumps when its K events' median duck is at least 1 dB, with at least 10 scored events of each class), and T3 from S3's
 bins up on the moving-bass tracks (1x, h = 1, ducked against all, on each of the three). Both: build on the chip
-(reported only). Beside it, the plan's usual evidence bar (chosen, h = 1: mean up and no track down by more than 0.02).
+(reported only). Beside it, the plan's usual evidence bar (1x, h = 1: mean up and no track down by more than 0.02).
 
     python tests/tracker/pumping_study.py --harness build/tracker_harness [--json out.json]
 """
@@ -66,7 +66,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
 import ducking_study as D  # noqa: E402
 import harness_lag as HL  # noqa: E402
-import pattern_sequence_study as PS  # noqa: E402
 import rhythm_xref as X  # noqa: E402
 import snare_memory_study as M  # noqa: E402
 import verdict as V  # noqa: E402
@@ -202,12 +201,11 @@ def fold_t3(run: X.Run, kicks: np.ndarray, starts: list[float], lag: float) -> f
     """The tracker's own pattern (the fold) at its cycles, T3 at h = 1, as every study scores it."""
     pred, span = C.horizon_predictions(C.cycle_predictions(C.tracker_cycles(run.files["sig"])), 1)
     t, _ = C.t3_windows(pred - lag, (span[0] - lag, span[1] - lag), kicks, starts)
-    return PS.mean(t)
+    return V.window_mean(t)
 
 
 @C.names_track()
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
-    from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
     from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode
     pcm = tmpd / f"{stem}.pcm"
@@ -224,13 +222,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     table = event_table(run.frames, ev, labels.kicks, lag, WARMUP_S, end - lag)
     _, d, dec = ducks_of(run.frames, ev, lag)
     rej = rejections(list(d), dec)
-    g = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-    beat_f = g["beat_s"] * FPS
-    starts = PS.window_starts(end - lag)
+    starts = C.span_window_starts(end - lag)
     provs = {"all": M.kick_provider(run), "ducked": causal_stream(ev, dec, rej),
              "ducked_decided": M.constant([e for e, r in zip(ev, rej) if not r]),
              "human": M.constant([int(round((k + lag) * FPS)) for k in labels.kicks])}
-    t3 = M.shared_means({s: M.t3s_windows(run, p, kicks, starts, lag, beat_f) for s, p in provs.items()})
+    t3 = M.shared_means({s: M.t3s_windows(run, p, kicks, starts, lag) for s, p in provs.items()})
     out = {"track": stem, **chk.as_dict(), "events": table, "T3": t3, "fold_T3_h1": fold_t3(run, kicks, starts, lag),
            "in_force_share": round(float(np.mean([in_force([x for x, dd in zip(d, dec) if dd <= f])
                                                    for f in dec[::8]])), 3) if dec else None}
@@ -257,7 +253,7 @@ def decide(rows: list[dict]) -> dict:
             "moving_bass": mb, "moving_bass_up": len(up), "t3_met": t3_met, "build": auroc_met and t3_met}
 
 
-def bar_check(rows: list[dict], stream: str, form: str = "chosen", h: int = 1) -> dict:
+def bar_check(rows: list[dict], stream: str, form: str = "1x", h: int = 1) -> dict:
     """The plan's usual evidence bar: `stream` against all, mean up and no track down by more than BAR_DROP."""
     diffs = {}
     for r in rows:
@@ -305,7 +301,7 @@ def report(rows: list[dict]) -> str:
           + f": up on {d['moving_bass_up']} of {len(MOVING_BASS)}, {'met' if d['t3_met'] else 'missed'}",
           f"- **build on the chip: {'yes' if d['build'] else 'no'}**", ""]
     for s, h in (("ducked", 1), ("ducked", 2), ("ducked_decided", 2)):
-        for form in ("chosen", "1x"):
+        for form in FORMS:
             b = bar_check(rows, s, form, h)
             L.append(f"- {s} against all, {form}, h = {h}: {V.line(b['verdict'])}")
     return "\n".join(L)

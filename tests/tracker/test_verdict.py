@@ -112,8 +112,8 @@ def test_noise_table_is_the_complete_reviews():
     tab = json.loads(V.NOISE_PATH.read_text())
     assert len(tab["spread"]) >= 15 and "run" in tab["source"]
     for t, v in tab["spread"].items():
-        assert v["chip_kick"]["chosen"] is not None and 0 <= v["chip_kick"]["chosen"] <= 1
-    assert V.load_noise("nrf_snare", "chosen")
+        assert v["chip_kick"]["1x"] is not None and 0 <= v["chip_kick"]["1x"] <= 1
+    assert V.load_noise("nrf_snare", "1x") and V.kick_noise("fold") == V.load_noise("chip_kick", "1x")
 
 
 # --- shared windows ------------------------------------------------------------------------------------------------------
@@ -216,8 +216,8 @@ def test_mutant_fails(name):
 
 # --- every study's bar reports the verdict (a source check: no bar prints a bare mean) --------------------------------
 
-BARS = {"kick_evidence_study": ["bar_check", "onchip_bar"], "cycle_choice_study": ["bar_check"],
-        "pattern_sequence_study": ["bar_check"], "pumping_study": ["bar_check"],
+BARS = {"kick_evidence_study": ["bar_check", "onchip_bar"], "memory_fold_study": ["bar_check"],
+        "pumping_study": ["bar_check"],
         "snare_memory_study": ["bar_check", "_pairs_bar"], "phase_filter_study": ["bar"], "tatum_study": ["bar"],
         "subframe_study": ["gate_gain"]}
 
@@ -232,7 +232,7 @@ def test_every_bar_reports_the_verdict(mod):
 
 def test_kick_evidence_bar_check_verdict_is_the_paired_mean():
     import kick_evidence_study as KS
-    rows = [{"track": t, "T3": {"all": {"chosen_h1": a}, "confirmed": {"chosen_h1": b}}}
+    rows = [{"track": t, "T3": {"all": {"1x_h1": a}, "confirmed": {"1x_h1": b}}}
             for t, a, b in (("x", 0.40, 0.45), ("y", 0.50, 0.49), ("z", 0.30, 0.36))]
     v = KS.bar_check(rows)["verdict"]
     assert v["mean"] == pytest.approx(0.1 / 3, abs=1e-4) and v["up"] == 2 and v["down"] == 1 and v["loo_top"] == "z"

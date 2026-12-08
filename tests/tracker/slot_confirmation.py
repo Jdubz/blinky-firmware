@@ -2,7 +2,8 @@
 in one memory. Offline only (plan 4.25's what-if); nothing on the chip reads it.
 
 Written from the research doc's section 3.2, as an extension of S3's reference (repetition.Repetition, with the chip's
-Q8 storage as cycle_choice_xref.Q8Repetition models it) and of the cycle choice's (cycle_choice_ref.CycleChoiceRef).
+Q8 storage as repetition.Q8Repetition models it). Until 2026-12-08 it extended the cycle choice's reference too (its
+candidates learned the same weights); the cycle choice was removed then (plan section 9).
 
   counts     per S3 bin, beside S3's alpha and beta, two Q8 counts: n_b, the events landing in bin b, and c_b, the
              confirmed ones among them (the chip's kick flag set, or not decided: the confirmed stream's rule), each
@@ -21,13 +22,12 @@ Q8 storage as cycle_choice_xref.Q8Repetition models it) and of the cycle choice'
              Q8, so a chip port is exact.
   gated      w = 1 where rho_b >= rho* / 2, else 0 (the doc's gated variant).
   given      w supplied per event (the controls: a fixed soft weight from P, a calibrated P), the same memory.
-  learning   S3 and every awake cycle-choice candidate add alpha += w, beta += 1 - w at the event's bin (EM's expected
-             counts) and beta += 1 at bins without an event; each memory snaps the event as S3 does (its own p) and the
-             weight goes with the event. Scoring, novelty, the silence clock and the choice read the events as today:
-             only the counts' increments change.
+  learning   S3 adds alpha += w, beta += 1 - w at the event's bin (EM's expected counts) and beta += 1 at bins
+             without an event; it snaps the event as S3 does (its own p) and the weight goes with the event. Scoring,
+             novelty and the silence clock read the events as today: only the counts' increments change.
 
-With every weight 1 (mode "none", or every event confirmed) S3, the candidates and the choice equal today's references
-count for count (test_slot_confirmation.py), the link to stream 1.
+With every weight 1 (mode "none", or every event confirmed) S3 equals today's reference count for count
+(test_slot_confirmation.py), the link to stream 1.
 
 The constants are the doc's, set on synthetic scenarios (A12h, A15, A16); none is read from the reviews.
 """
@@ -36,9 +36,8 @@ from __future__ import annotations
 
 import numpy as np
 
-import cycle_choice_ref as R
-import cycle_choice_xref as CX
 import repetition as REP
+import s3_xref as S3X
 
 FPS = 62.5
 Q = 256                 # Q8
@@ -48,7 +47,7 @@ MODES = ("none", "slot", "gated", "given")
 
 
 def q8(x):
-    return R.q8(x)
+    return REP.q8(x)
 
 
 def to_q8_int(x: np.ndarray) -> list[int]:
@@ -79,14 +78,6 @@ def snap_dest(hits: np.ndarray, p: np.ndarray, nh: int | None = None) -> tuple[n
     return out, dest
 
 
-def segment_snap_dest(hits: np.ndarray, p: np.ndarray) -> tuple[np.ndarray, dict[int, int]]:
-    """cycle_choice_ref.segment_snap with where each hit went (padded so nothing leaves the segment)."""
-    h = np.r_[False, np.asarray(hits, bool), False]
-    q = np.r_[0.0, np.asarray(p, float), 0.0]
-    out, dest = snap_dest(h, q)
-    return out[1:-1], {b - 1: d - 1 for b, d in dest.items()}
-
-
 def reference(ci: list[int], ni: list[int]) -> tuple[int, int]:
     """(sum_T c, sum_T n) in Q8 ints over T, the bins that hold at least half the most events."""
     nmax = max(ni) if ni else 0
@@ -112,7 +103,7 @@ def weights_q8(c: np.ndarray, n: np.ndarray, mode: str) -> np.ndarray:
     return out
 
 
-class WeightedRepetition(CX.Q8Repetition):
+class WeightedRepetition(REP.Q8Repetition):
     """S3's reference (Q8, no forgetting) with fractional counts and the slot counts c, n. step(hits, conf, wgiven):
     conf (bool per bin: the hit's event confirmed), wgiven (Q8 int per bin, mode "given")."""
 
@@ -141,19 +132,18 @@ class WeightedRepetition(CX.Q8Repetition):
         w = weights_q8(self.c, self.n, self.mode)
         return {b: int(w[d]) for b, d in dest.items()}
 
-    owner = None    # a WeightedReplay: supplies the cycle's per-bin attributes and takes the weights for the choice
+    owner = None    # a WeightedReplay: supplies the cycle's per-bin attributes and logs the weights
 
     def step(self, hits, conf=None, nh=None, wgiven=None):
-        """One cycle. Called by a WeightedReplay as rep.step(hits, None, nh) (cycle_choice_xref.Replay's call): the
-        cycle's per-bin attributes come from the replay, and the weights go to the cycle choice for the same cycle. nh:
-        the heard bins of a cycle cut short by the next start (Repetition.step)."""
+        """One cycle. Called by a WeightedReplay as rep.step(hits, None, nh) (s3_xref.Replay's call): the cycle's
+        per-bin attributes come from the replay, which logs the weights. nh: the heard bins of a cycle cut short by the
+        next start (Repetition.step)."""
         cut = () if nh is None else (nh,)   # a whole cycle: weighted_step's own signature (its mutants override it)
         if conf is not None or self.owner is None:
             return self.weighted_step(hits, conf, wgiven, *cut)
         conf, wg, where = self.owner.bin_attrs(len(hits))
         o = self.weighted_step(hits, conf, wg, *cut)
         if self.last_w is not None:
-            self.owner.cc.w_next = dict(self.last_w)
             self.owner.weights_log.extend((where[b], w) for b, w in self.last_w.items() if b in where)
         return o
 
@@ -236,60 +226,16 @@ class WeightedRepetition(CX.Q8Repetition):
         return how
 
 
-class WCandidate(R.Candidate):
-    """A cycle-choice candidate that learns the events' weights (its own snap; the weight follows the event)."""
-
-    def __init__(self, mult: int, n: int, owner: WeightedCycleChoice):
-        super().__init__(mult, n)
-        self.owner = owner
-
-    def learn(self, hits: np.ndarray, keep: np.ndarray | None = None) -> None:
-        w = self.owner.w_next
-        if w is None:
-            return super().learn(hits, keep)
-        idx = self.seg(self.ptr, len(hits))
-        _, dest = segment_snap_dest(np.asarray(hits, bool), R.prob(self.a, self.b)[idx])
-        add_a = np.zeros(len(hits))
-        add_b = np.ones(len(hits))
-        for b, d in dest.items():
-            add_a[d] = w[b] / Q
-            add_b[d] = (Q - w[b]) / Q
-        self.a[idx] += add_a
-        self.b[idx] += add_b
-        over = self.a + self.b > REP.COUNT_CEIL
-        self.a[over] = q8(self.a[over] * 0.5)
-        self.b[over] = q8(self.b[over] * 0.5)
-
-
-class WeightedCycleChoice(R.CycleChoiceRef):
-    """The cycle choice whose candidates learn weighted events. w_next: raw hit bin -> Q8 weight for the cycle being
-    learned (set by the replay from S3's weights), None = every weight 1."""
-
-    def __init__(self):
-        self.w_next: dict[int, int] | None = None
-        super().__init__()
-
-    def form(self, nb0: int) -> None:
-        self.reset()
-        self.formed = True
-        used = 0
-        for k, m in enumerate(R.MULTS):
-            if used + m * nb0 <= R.POOL:
-                self.cands[k] = WCandidate(m, m * nb0, self)
-                used += m * nb0
-
-
-class WeightedReplay(CX.Replay):
-    """cycle_choice_xref.Replay (S3 and the cycle choice at the chip's cycles and lock) with weighted counts. events:
-    frame -> (confirmed: bool, given weight: Q8 int) for every event the replay is fed (the frames passed to cycle()).
-    The per-bin attributes are found with the replay's own rule for a cycle's hits (the frames' window, then
-    repetition.cycle_hits' bins), so the hits are exactly cycle_choice_xref.Replay's."""
+class WeightedReplay(S3X.Replay):
+    """s3_xref.Replay (S3 at the chip's cycles and lock) with weighted counts. events: frame -> (confirmed: bool, given
+    weight: Q8 int) for every event the replay is fed (the frames passed to cycle()). The per-bin attributes are found
+    with the replay's own rule for a cycle's hits (the frames' window, then repetition.cycle_hits' bins), so the hits
+    are exactly s3_xref.Replay's."""
 
     def __init__(self, events: dict[int, tuple[bool, int]], mode: str = "slot"):
         super().__init__()
         self.events = events
         self.mode = mode
-        self.cc = WeightedCycleChoice()
         self.ctx: tuple | None = None
         self.weights_log: list[tuple[int, int]] = []    # (event frame, weight Q8) of every learned event
 
@@ -297,7 +243,6 @@ class WeightedReplay(CX.Replay):
         self.rep = WeightedRepetition(nb, period_s, None, mode=self.mode)
         self.rep.quiet_s, self.rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else self.quiet
         self.rep.owner = self
-        self._form()
 
     def bin_attrs(self, nb: int) -> tuple[np.ndarray, np.ndarray, dict[int, int]]:
         """(confirmed per bin, given weight per bin, bin -> event frame) of the current cycle at nb bins."""
@@ -326,7 +271,6 @@ class WeightedReplay(CX.Replay):
 
     def cycle(self, start_f, period_f, lock, kicks, cyc=None, nxt=None):
         self.ctx = (start_f, period_f, kicks)
-        self.cc.w_next = None
         return super().cycle(start_f, period_f, lock, kicks, cyc, nxt)
 
 

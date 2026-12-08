@@ -3,7 +3,7 @@ reference (phase_filter_ref) on that trace, and both scored on the same run.
 
   run_track      one harness run with every dump rhythm_xref reads, the phase trace and (optionally) the nRF52840 snare
                  dump; the shadow from it, its slots' rates from the chip's S3 on the same run (s3_timeline)
-  s3_timeline    the chip's S3 (pattern_sequence_xref.Replay: its cycles, lock and kick gate) on its kick events, its
+  s3_timeline    the chip's S3 (s3_xref.Replay: its cycles, lock and kick gate) on its kick events, its
                  per-bin hit probabilities after each cycle it learned (phase_filter_ref.S3Timeline)
   shadow_cycles  the shadow's cycles as confidence_study.TrackerCycle (T3 places them as it places today's)
   shadow_run     the run with the shadow's cycle calls in place of today's in the signals trace, for the snare memory's
@@ -23,9 +23,9 @@ from pathlib import Path
 import numpy as np
 
 import confidence_study as C
-import pattern_sequence_xref as PX
 import phase_filter_ref as R
 import rhythm_xref as X
+import s3_xref as S3X
 import snare_memory_study as SM
 
 FPS = 62.5
@@ -58,18 +58,21 @@ def s3_timeline(run: X.Run) -> R.S3Timeline:
     """The chip's S3 over its own cycles (the signals trace's C calls), lock and kick gate, on its kick events as
     RhythmSignals saw them at each call (snare_memory_study.kick_provider: the chip's own kick memory): after each cycle
     it learned, the next cycle's start, S3's cycle and its per-bin p. Causal: the state at a C call uses the events
-    before it."""
-    rp = PX.Replay(decisions=run.decisions)
+    before it. S3's lock is rhythm_xref.cycle_lock, as on the chip (until 2026-12-08 the traced lock as it stood, which
+    misses the lock's identity and the cycles before S1's first lock)."""
+    rp = S3X.Replay(decisions=run.decisions)
     events = SM.kick_provider(run)
     prev, out = None, []
+    first_lock = X.first_lock_tracker()
     for i, (kind, ins, o) in enumerate(run.trace):
+        fl = first_lock(kind, ins, o)
         if kind != "C":
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame), at=i, cyc=(prev[0], prev[1]),
                      nxt=(frame, back))
-        prev = (frame, back, period, o[X.O_L])
+        prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.rep is not None:
             out.append(R.S3State(frame, frame - back, rp.rep.cycle_s * FPS, rp.rep.p().copy()))
     return R.S3Timeline(out)

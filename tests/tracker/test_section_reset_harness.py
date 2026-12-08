@@ -1,6 +1,5 @@
 """L2 for the section reset on a new slot (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.7, 2026-12-06): the memories with
-the reset (cycle_choice_xref.Replay and pattern_sequence_xref.Replay with new_slot=True, through snare_memory_study's
-loops) over the chip's own cycles and lock on synthetic audio, driven by the chip's kick events, the nRF52840's snare
+the reset (s3_xref.Replay with new_slot=True, through snare_memory_study's loops) over the chip's own cycles and lock on synthetic audio, driven by the chip's kick events, the nRF52840's snare
 events and the truth's snares. Needs the host harness (TRACKER_HARNESS=build/tracker_harness).
 
   A1-A13   no new-slot reset on any stream: steady patterns, a breakdown (A3), a section change the memory had
@@ -19,7 +18,7 @@ import os
 import numpy as np
 import pytest
 
-import pattern_sequence_study as PS
+import confidence_study as C
 import rhythm_xref as X
 import snare_memory_study as M
 import snare_xref as SX
@@ -70,19 +69,18 @@ def test_a14_resets_once_at_the_derived_cycle(tmp_path_factory):
 
 def test_a14_backbeat_predicted_with_the_reset_not_today(tmp_path_factory):
     """T3s over the backbeat's windows (from 40 s): S3's 1x predicts nothing today (the intro's misses hold every p
-    under 0.4) and predicts the backbeat with the reset; the chosen cycle is no worse with it."""
+    under 0.4) and predicts the backbeat with the reset."""
     run, truth, ev = run_of("A14", tmp_path_factory)
     end = len(run.f_rows) / FPS
     sn = np.asarray([s for s in truth.snares if s >= BACKBEAT_S])
     for tag in ("snare events", "snare truth"):
         prov = streams(run, truth, ev)[tag]
         lag = 0.0217 if tag == "snare truth" else 0.03
-        starts = [s for s in PS.window_starts(end - lag) if s >= 40.0]
-        today = M.t3s(run, prov, sn, starts, lag, truth.beat_s * FPS)
-        reset = M.t3s(run, prov, sn, starts, lag, truth.beat_s * FPS, new_slot=True)
+        starts = [s for s in C.span_window_starts(end - lag) if s >= 40.0]
+        today = M.t3s(run, prov, sn, starts, lag)
+        reset = M.t3s(run, prov, sn, starts, lag, new_slot=True)
         assert today["1x_h1"] <= 0.05, (tag, today)
         assert reset["1x_h1"] >= 0.3, (tag, reset)
-        assert reset["chosen_h1"] >= today["chosen_h1"], (tag, today, reset)
 
 
 def test_a14_mutant_without_the_reset_fails(tmp_path_factory, monkeypatch):
