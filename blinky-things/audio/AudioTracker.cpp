@@ -419,7 +419,12 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // and broke DnB (#155: corpus tempo 0.726 -> 0.621). The NN still drives
     // onset detection (pickOnset); tempo tracking stays on the
     // signals it was tuned on.
-    nnOnsetBuffer_[nnWriteIdx_] = mic_.getLevel();
+    // The level of THIS frame's own samples, through the mic's peak/valley
+    // window. Until 2026-12-07 it was mic_.getLevel(): one value per update(),
+    // from the samples the mic consumed then, so every frame of a multi-frame
+    // update carried the same level (a step at the loop/frame beat, inside the
+    // ACF's lag range), and the level of newer audio than the frame's (plan 11).
+    nnOnsetBuffer_[nnWriteIdx_] = mic_.normalizeLevel(spectral_.getFrameMeanAbs());
 #ifdef BLINKY_HOST_HARNESS
     if (rhythmOverrideHook_) nnOnsetBuffer_[nnWriteIdx_] = rhythmOverrideHook_(rhythmOverrideCtx_, 2, nnOnsetBuffer_[nnWriteIdx_]);
 #endif

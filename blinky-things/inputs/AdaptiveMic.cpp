@@ -196,11 +196,15 @@ void AdaptiveMic::update(float dt) {
     valleyLevel += valleyAlpha * (normalized - valleyLevel);
     valleyLevel = maxValue(valleyLevel, MicConstants::VALLEY_FLOOR);
 
-    // Map to 0-1 based on peak/valley window
-    float range = maxValue(MicConstants::MIN_NORMALIZATION_RANGE, peakLevel - valleyLevel);
-    float mapped = (normalized - valleyLevel) / range;
-    level = clamp01(mapped);
+    level = normalizeLevel(normalized);
   }
+}
+
+float AdaptiveMic::normalizeLevel(float normalized) const {
+  // Map to 0-1 based on peak/valley window
+  float range = maxValue(MicConstants::MIN_NORMALIZATION_RANGE, peakLevel - valleyLevel);
+  float mapped = (normalized - valleyLevel) / range;
+  return clamp01(mapped);
 }
 
 uint32_t AdaptiveMic::armRecordTap(RecordTap tap, volatile uint32_t& tapWriteIdx) {
