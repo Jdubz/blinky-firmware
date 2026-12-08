@@ -316,7 +316,12 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         // Penalty: divide by sqrt(multiplier) — 2× needs 1.41× more contrast,
         // 4× needs 2× more contrast to win over the beat-level period.
         float multiplierPenalty = sqrtf(static_cast<float>(candidates[c].multiplier));
-        float score = candidates[c].acfStrength * sqrtf(variance) / multiplierPenalty;
+        // WHAT-IF (measurement only): as AudioTracker, the fold's contrast in units of its source's std
+        double sSum = 0.0, sSq = 0.0;
+        for (int i = 0; i < cCount; i++) { sSum += cBuf[i]; sSq += static_cast<double>(cBuf[i]) * cBuf[i]; }
+        const double sVar = sSq / cCount - (sSum / cCount) * (sSum / cCount);
+        if (!(sVar > 1e-20)) continue;
+        float score = candidates[c].acfStrength * sqrtf(variance) / static_cast<float>(sqrt(sVar)) / multiplierPenalty;
         if (candidates[c].derived) score *= syncopatedCandidateScale;
 
         // Tempo prior on the BEAT lag (Ellis 2007-style log-Gaussian around

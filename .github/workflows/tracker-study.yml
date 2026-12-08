@@ -91,7 +91,8 @@ jobs:
         git -C corpus fetch --depth 1 origin main
         git -C corpus checkout --detach FETCH_HEAD
         git -C corpus log --oneline -1
-        TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker | tee pytest.txt
+        # WHAT-IF branch: the gate reports (the behaviour under test is expected to move scenario tests), never stops
+        TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker | tee pytest.txt || echo "::warning::what-if: tests failed (listed above)"
         if grep -q '^SKIPPED' pytest.txt; then grep '^SKIPPED' pytest.txt; echo "::error::tests skipped in the study's test gate"; exit 1; fi
         git -C corpus checkout --detach "$study_corpus"
         UB="-fsanitize=undefined,float-cast-overflow,float-divide-by-zero -fno-sanitize-recover=all"

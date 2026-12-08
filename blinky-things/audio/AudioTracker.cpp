@@ -972,7 +972,13 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         // Penalty: divide by sqrt(multiplier) — 2× needs 1.41× more contrast,
         // 4× needs 2× more contrast to win over the beat-level period.
         float multiplierPenalty = sqrtf(static_cast<float>(cand.multiplier));
-        float score = cand.acfStrength * sqrtf(variance) / multiplierPenalty;
+        // WHAT-IF (measurement only, not for merge): the fold's contrast in units of its source's own std, so the
+        // sources' raw scales (about 20x apart) stop weighting them implicitly.
+        double sSum = 0.0, sSq = 0.0;
+        for (int i = 0; i < cCount; i++) { sSum += cBuf[i]; sSq += static_cast<double>(cBuf[i]) * cBuf[i]; }
+        const double sVar = sSq / cCount - (sSum / cCount) * (sSum / cCount);
+        if (!(sVar > 1e-20)) continue;
+        float score = cand.acfStrength * sqrtf(variance) / static_cast<float>(sqrt(sVar)) / multiplierPenalty;
         if (cand.derived) score *= syncopatedCandidateScale;
 
         // Tempo prior on the BEAT lag (Ellis 2007-style log-Gaussian around
