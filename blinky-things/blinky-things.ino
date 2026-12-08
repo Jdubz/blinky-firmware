@@ -53,6 +53,7 @@
 #include "hal/Uf2BootloaderOverride.h"       // Fix 1200-baud touch → UF2 mode (not serial DFU)
 #include "hal/SafeBootWatchdog.h"            // Hardware WDT + auto-recovery to UF2 bootloader
 #include "hal/RebootFrequencyCounter.h"      // Flash-backed crash-loop detector (survives power cycles)
+#include "hal/FaultCapture.h"                 // The last HardFault's registers (json info lastFault)
 #include "audio/FakeAudio.h"                 // Synthetic audio for visual design/debug
 #include "audio/AudioTracker.h"              // Simplified ACF+Comb+PLL tracker (v74)
 #include "core/audio/AudioListener.h"        // The audio side: settings mailbox, update, AudioBus
@@ -220,6 +221,10 @@ void setup() {
   // enters UF2 bootloader for safe firmware upload. Uses GPREGRET2 which
   // persists across all reset types (WDT, soft reset, HardFault).
   SafeBootWatchdog::begin();
+  // The HardFault before this reset, if there was one (hal/FaultCapture.h): taken now, before
+  // the heap grows near its RAM, and after begin(), so a boot that went to recovery leaves it
+  // for the next. Only read: no policy depends on it. Logged once the serial is up.
+  const bool hadFault = platform::FaultCapture::takeAtBoot();
 #ifdef BLINKY_PLATFORM_ESP32S3
   // Arduino's random() reads the hardware RNG until randomSeed() is called, and on the S3
   // ESP-IDF's esp_random() spaces its reads 1778 APB cycles apart (~22 us, hw_random.c).
@@ -271,6 +276,11 @@ void setup() {
   BLINKY_SERIAL.println(F("\n=== BLINKY TIME STARTUP ==="));
   BLINKY_SERIAL.print(F("Blinky Time ")); BLINKY_SERIAL.println(F(FIRMWARE_VERSION));
   BLINKY_SERIAL.print(F("[INFO] Built: ")); BLINKY_SERIAL.println(F(FIRMWARE_BUILD_DATE));
+  if (hadFault && platform::FaultCapture::last()) {
+    char line[224];
+    platform::FaultCapture::last()->formatLog(line, sizeof(line));
+    BLINKY_SERIAL.println(line);
+  }
 
   // Debug: detailed boot info
   if (SerialConsole::getGlobalLogLevel() >= LogLevel::DEBUG) {

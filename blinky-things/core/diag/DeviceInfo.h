@@ -12,6 +12,7 @@
 #include "../../inputs/AdaptiveMic.h"
 #include "../../inputs/SerialOut.h"
 #include "../../comms/BleNus.h"
+#include "../boot/FaultRecord.h"
 
 namespace diag {
 
@@ -45,6 +46,7 @@ public:
         TaskHandle_t recordTask = nullptr;    // "recStackFree": the record sender, while it runs
         bool ledDegraded = false;             // "ledMode" (LedFactory)
         uint32_t resetReason = 0;             // RESETREAS bits (RebootFrequencyCounter)
+        const FaultRecord* lastFault = nullptr;   // "lastFault": the fault before this boot
     };
 
     // Audio lost since boot. The ESP32-S3 can also lose it before the mic ring: the I2S
@@ -410,6 +412,13 @@ public:
         // ESP32-S3 maps esp_reset_reason() onto the same bits.
         out.print(F(",\"resetReason\":"));
         out.print(src.resetReason);
+        // The CPU fault that caused this boot's reset (core/boot/FaultRecord.h: the stacked PC,
+        // LR and xPSR, CFSR, HFSR, MMFAR, BFAR, the stack pointer and the task), or null: none,
+        // or a platform that doesn't capture them (the ESP32-S3: its `crash` command reads the
+        // core dump). Reported until the next reset; the next boot's is its own.
+        out.print(F(",\"lastFault\":"));
+        if (src.lastFault) src.lastFault->printJson(out);
+        else out.print(F("null"));
 
         out.println(F("}"));
     }
