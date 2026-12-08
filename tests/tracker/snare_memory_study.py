@@ -569,6 +569,17 @@ def f3(v) -> str:
     return "-" if v is None else f"{v:.3f}"
 
 
+def events_check(rows: list[dict], ev: str = "nrf_tau", base: str = "high") -> dict:
+    """The snare events' F against the human snares, one stream against another per review (paired), with
+    verdict.summarize's numbers: e.g. the held-out snare score's events against the high-band events the chip had."""
+    diffs = {}
+    for r in rows:
+        a, b = (r["events"].get(ev) or {}).get("f"), (r["events"].get(base) or {}).get("f")
+        if a is not None and b is not None:
+            diffs[r["track"]] = round(a - b, 3)
+    return V.summarize(diffs)
+
+
 def mean_of(rows, get) -> float | None:
     v = [get(r) for r in rows]
     v = [x for x in v if x is not None and np.isfinite(x)]
@@ -660,6 +671,8 @@ def report(rows: list[dict], extra: dict | None = None) -> str:
         f"{f3(mean_of(rows, lambda r: (r['events'].get(t) or {}).get('r')))} / "
         f"**{f3(mean_of(rows, lambda r: (r['events'].get(t) or {}).get('f')))}**"
         for t in ("high", "s3", "nrf", "nrf_heldout", "nrf_tau")) + " |")
+    for ev in ("nrf_heldout", "nrf_tau", "nrf"):
+        L.append(f"EVENT F ({ev} - high, paired per review): {V.line(events_check(rows, ev))}")
     if extra.get("sweeps"):
         L += tau_report(extra["sweeps"], extra["taus"], rows)
     L += h_report(extra.get("h_info") or {})
