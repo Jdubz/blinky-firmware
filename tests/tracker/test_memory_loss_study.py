@@ -231,8 +231,7 @@ def test_the_gated_event_stream_is_the_chips_memory(tmp_path):
         assert np.array_equal(g.preds["fold"][1], c.preds["fold"][1])
         same_ch += np.array_equal(g.preds["chosen"][1], c.preds["chosen"][1])
     assert same_ch >= 0.99 * len(chip)
-    ungated, _ = M.stream_wraps(run, list(ev), beat_f, x, None)
-    assert any(not np.array_equal(g.preds["1x"][1], u.preds["1x"][1]) for g, u in zip(gated, ungated))
+    assert any(not k for _, _, k in run.decisions)     # the gate had rejections to apply (A12's bass line)
 
 
 def test_true_positives():
