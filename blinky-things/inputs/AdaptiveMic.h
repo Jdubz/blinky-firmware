@@ -124,6 +124,10 @@ public:
   inline float getPeakLevel() const { return peakLevel; }
   inline float getValleyLevel() const { return valleyLevel; }
   inline float getRawLevel() const { return rawInstantLevel; }
+  // A mean |sample| (fraction of full scale) through the current peak/valley window: what
+  // `level` is for the samples consumed at the last update(). AudioTracker levels each
+  // spectral frame's own samples with it (rhythm source 2).
+  float normalizeLevel(float normalized) const;
   inline int getHwGain() const { return currentHardwareGain; }
   inline uint32_t getIsrCount() const { return s_isrCount; }
   inline bool isPdmAlive() const { return pdmAlive; }
