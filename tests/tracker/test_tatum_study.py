@@ -188,7 +188,7 @@ def test_t3k_verdict_and_pooled_flips():
                                             "both": rec(off)}}
     ts = [tr("a", 0.4, 0.45, {"to_right": [(0.2, 0.3)], "to_wrong": []}),
           tr("b", 0.5, 0.48, {"to_right": [(0.4, 0.5), (0.1, 0.1)], "to_wrong": [(0.6, 0.2)]})]
-    v = TS.t3k_verdict(ts, "H2", "chosen")
+    v = TS.t3k_verdict(ts, "H2", "1x")
     assert v["n"] == 2 and v["mean"] == pytest.approx(0.015) and v["up"] == 1 and v["down"] == 1
     p = TS.pooled_flips(ts, "H2", "to_right")
     assert p["n"] == 3 and p["tracks"] == 2 and p["delta"] == pytest.approx((0.1 + 0.1 + 0.0) / 3, abs=1e-3)

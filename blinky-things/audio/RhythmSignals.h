@@ -7,9 +7,9 @@
 //               event a percussive column above the kick band or a bass note?)
 //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
 //               period in force and with the lock (4.6)
-//   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7), the
-//               pattern-sequence table over S3's cycles (4.18 form (b), PatternSequence.h) and the cycle choice
-//               (4.24, CycleChoice.h: bar-length predictions beside S3's, scored by their realised F)
+//   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7). The
+//               pattern-sequence table (4.18) and the cycle choice (4.24) that rode on S3's cycles were removed
+//               2026-12-08: neither beat the fold's own rule on the same kick input (plan section 9)
 //   onPattern   every PLP analysis: fold peakiness (4.10)
 //   onSnareFrame every spectral frame: the snare score on the un-biased shadow picker's candidates (SnareScore.h;
 //               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D), reported only
@@ -25,16 +25,14 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "CycleChoice.h"
 #include "KickEvidence.h"
-#include "PatternSequence.h"
 #include "SnareScore.h"
 
 // Cost profile (plan L6; json info rsStageUs): time spent in the stages inside RhythmSignals' calls, read by
 // AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
 // timing only, no output depends on it. now() is unset (nullptr) in the unit tests: nothing is timed there.
 struct RsProfile {
-    enum Stage : uint8_t { KICK_EVIDENCE = 0, TABLE, CHOICE, VOTES, COUNT };
+    enum Stage : uint8_t { KICK_EVIDENCE = 0, VOTES, COUNT };
     typedef uint32_t (*Now)();
     static Now& now() { static Now f = nullptr; return f; }
     static uint32_t* acc() { static uint32_t a[COUNT] = {0}; return a; }
@@ -94,10 +92,6 @@ public:
     static constexpr float BIN_FRAMES = 2.0f;                 // S3: bin width (frames, 32 ms)
     static constexpr int MAX_BINS = 88;                // S3: cycles up to 2.8 s (a 4-beat bar from 86 BPM)
     static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
-    static_assert(PatternSequence::MAX_BINS == MAX_BINS && PatternSequence::CEIL_Q8 == COUNT_CEIL_Q8,
-                  "the pattern-sequence table follows S3's bins and ceiling");
-    static_assert(CycleChoice::MAX_SEG == MAX_BINS && CycleChoice::CEIL_Q8 == COUNT_CEIL_Q8,
-                  "the cycle choice follows S3's bins and ceiling");
     // At most one kick event per frame (MIN_GAP >= 1), each decided exactly K frames later: never more than K pending.
     static_assert(MIN_GAP >= 1 && KickEvidence::PENDING >= KickEvidence::K, "the kick evidence's queue holds every event");
     static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
@@ -132,40 +126,19 @@ public:
     uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
     uint32_t kickEvents() const { return kickTotal_; }
     uint32_t highEvents() const { return highTotal_; }   // traced, so L3 parity checks the high-band picker itself
-    // The pattern-sequence table (plan 4.18, form (b); reported only): repPred of the last cycle under the table's
-    // prediction (has: that cycle was scored by S3 and the table had a prediction), the hypothesis chosen for the
-    // coming cycle (1: S3's 1x counts, 2: the table; the one with the higher repPred summed over the section so far,
-    // ties to 1x) and the patterns stored.
-    float psPred() const { return psPred_; }
-    bool hasPsPred() const { return havePs_; }
-    uint8_t psChoice() const { return choice_; }
-    int psStored() const { return ps_.stored(); }
-    // Host and test reads (the harness's prediction dump): S3's state and the table.
-    const PatternSequence& patternSequence() const { return ps_; }
+    // Host and test reads (the harness's S3 dump): S3's state.
     bool s3Active() const { return s3Active_; }
     int s3Bins() const { return nb_; }
     float s3Cycle() const { return cycle_; }
     float s3P(int i) const { return p(i); }
-    // Off (the harness's L4 check): the table neither learns nor reports; nothing else changes.
-    void setPatternSequence(bool on) { psOn_ = on; }
-    // The cycle choice (plan 4.24; reported only): the chosen cycle in S3 cycles (1 = S3's 1x), the chosen predictor's
-    // realised F and the 1x's (has: its sums hold a cycle with a hit or a prediction).
-    float ccMult() const { return cc_.chosenMult(nb_); }
-    bool hasCcF() const { float v = 0.0f; return cc_.f(cc_.chosen(), v); }
-    float ccF() const { float v = 0.0f; return cc_.f(cc_.chosen(), v) ? v : 0.0f; }
-    bool hasCc1() const { float v = 0.0f; return cc_.f(0, v); }
-    float cc1() const { float v = 0.0f; return cc_.f(0, v) ? v : 0.0f; }
-    const CycleChoice& cycleChoice() const { return cc_; }
     uint16_t s3Alpha(int i) const { return alpha_[i]; }
     uint16_t s3Beta(int i) const { return beta_[i]; }
-    // Off (L4): the cycle choice never forms; nothing else changes.
-    void setCycleChoice(bool on) { ccOn_ = on; if (!on) cc_.reset(); }
     // The kick evidence (plan 4.25; reported only): each kick event's percussiveness, decided K frames later.
     const KickEvidence& kickEvidence() const { return ke_; }
     // Off (L4): nothing is pushed or decided; nothing else changes.
     void setKickEvidence(bool on) { keOn_ = on; if (!on) ke_.reset(); }
 
-    // The kick gate (plan 4.25, owner-approved 2026-12-06): S3 and the cycle choice learn each kick event as a hit only
+    // The kick gate (plan 4.25, owner-approved 2026-12-06): S3 learns each kick event as a hit only
     // where its slot confirms at least half the busiest slots' rate (the gated slot-confirmation weights of
     // KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md section 3.2); elsewhere it counts as a miss. Off (the harness's L4
     // check): every event is learned as a hit, as before; the slot counts still follow. Host and test reads: the counts.
@@ -558,16 +531,6 @@ private:
         memset(gateN_, 0, sizeof(gateN_));
         haveEma_ = false;
         below_ = 0;
-        ps_.reset();   // the table follows S3's resets (plan 4.18)
-        if (ccOn_) cc_.form(nb_);   // the cycle choice's candidates re-form on S3's cycle (plan 4.24)
-        ccAnchor_ = true;           // ... their pointers start at this cycle's start (the carry zeroed)
-        newSection();
-    }
-
-    // A new section for the hypothesis choice: S3 reset, remapped or saw a novelty event.
-    void newSection() {
-        sum1_ = sumPs_ = 0.0f;
-        choice_ = 1;
     }
 
     // periodF's multiple of the lock (1/4, 1/2, 1, 2 or 4; sameFamily's test), 0 with no lock or off its family.
@@ -619,13 +582,11 @@ private:
                 gateC_[i] = (uint8_t)(gateC_[i % nb_] / k);
                 gateN_[i] = (uint8_t)(gateN_[i % nb_] / k);
             }
-            ps_.remap(nb_, k, true);
             nb_ *= k;
         } else {
             const int k = (int)(1.0f / m + 0.5f);
             if (nb_ % k) return false;
             const int nn = nb_ / k;
-            ps_.remap(nb_, k, false);
             for (int i = 0; i < nn; i++) {
                 uint32_t a = 0, b = 0, c = 0, n = 0;
                 for (int j = 0; j < k; j++) {
@@ -644,8 +605,7 @@ private:
             }
             nb_ = nn;
         }
-        cycle_ = periodF;   // the bins keep their width: the cycle choice's pointers keep their carry (plan 4.24)
-        newSection();
+        cycle_ = periodF;
         return true;
     }
 
@@ -698,7 +658,7 @@ private:
         }
     }
     // S3's p of bin i above bin j's, as they will be after this cycle's novelty quarter (when `novel`): the snap reads
-    // it. Exact in the Q8 integers (CycleChoice's pGt, cross-multiplied): since 2026-12-07's removal of the p > 0.5
+    // it. Exact in the Q8 integers (cross-multiplied): since 2026-12-07's removal of the p > 0.5
     // floor, low-p ties such as (alpha 0, beta 1) against (1, 4), both 1/4, are reachable, and a float compare could
     // break them either way under the core's -Ofast.
     bool pAfterGt(int i, int j, bool novel) const {
@@ -771,36 +731,11 @@ private:
         return true;
     }
 
-    // The cycle choice's pointer step (plan 4.24, revised 2026-12-08): the time from this cycle's start to the next
-    // one's (it began at now - nextBack) in S3's bins of this cycle, (next start - start) x nb / refF, refF the cycle's own
-    // period on the lock (the width S3 bins its hits with) and S3's cycle_ off it, added to a carried remainder and
-    // rounded half away from zero; the step is the whole bins, the carry the rest (Q16 bins, |carry| <= 1/2 bin). So a
-    // start's jitter never accumulates (its two steps' errors cancel through the carry), nothing re-anchors at a period
-    // change (until 2026-12-08 every change of cycle_ re-anchored at that cycle's jittered start, and a tempo that
-    // moved 0.2% per cycle re-anchored on most cycles: the jitter random-walked again), and a stored cycle_ that
-    // differs from the start spacing isn't integrated (each step uses the cycle's own period). Exact in integers: the
-    // elapsed time in Q8 frames (int64), refF in Q8. The carry restarts at S3's reset (formation).
-    int toNextBins(uint32_t startFrame, float back, uint32_t now, float nextBack, float refF) {
-        if (ccAnchor_) {
-            ccCarry_ = 0;
-            ccAnchor_ = false;
-        }
-        const int64_t e = (int64_t)(int32_t)(now - startFrame) * 256 + (int64_t)lroundf((back - nextBack) * 256.0f);
-        const int64_t c = (int64_t)lroundf(refF * 256.0f);
-        const int64_t num = e * nb_ * 65536;
-        const int64_t incMag = (2 * (num < 0 ? -num : num) + c) / (2 * c);   // |num| / c rounded half up
-        const int64_t tot = (int64_t)ccCarry_ + (num < 0 ? -incMag : incMag);
-        const int64_t stepMag = (2 * (tot < 0 ? -tot : tot) + 65536) / (2 * 65536);
-        const int64_t step = tot < 0 ? -stepMag : stepMag;
-        ccCarry_ = (int32_t)(tot - step * 65536);
-        return (int)step;
-    }
-
     // The bins of this cycle heard before the next one began (plan 4.7, 2026-12-08, a code review): a forward phase
     // correction reports the next cycle at a decision, after it began, so this cycle can end before its period is out.
     // Bin b (centred b x period / nb after the start) is heard when it lies before the next start: b x period < span x
-    // nb, span = the next start (now - nextBack) less this start (startFrame - back). Exact in integers (Q8 frames, as
-    // toNextBins): the count is ceil(span x nb / period), at most nb (span >= period: a whole cycle). Bins at or after
+    // nb, span = the next start (now - nextBack) less this start (startFrame - back). Exact in integers (Q8 frames): the
+    // count is ceil(span x nb / period), at most nb (span >= period: a whole cycle). Bins at or after
     // the next start are neither hit nor miss for this cycle; its kicks there are the next cycle's.
     static int heardBins(uint32_t startFrame, float back, float periodF, uint32_t now, float nextBack, int nb) {
         const int64_t e = (int64_t)(int32_t)(now - startFrame) * 256 + (int64_t)lroundf((back - nextBack) * 256.0f);
@@ -813,15 +748,11 @@ private:
     void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint16_t swAtStart, uint32_t now,
                     float nextBack) {
         haveRep_ = false;   // until this cycle is scored: a skipped cycle reports no value, not the last one
-        havePs_ = false;
         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) {
             // Off the lock: nothing scored, learned, remapped or reset by the period; but the silence clock runs, over
             // the cycle's own bins, so a new track arriving after 30 s of silence resets S3 even while the tracker's
             // cycles wander off the lock (they do in silence, where the ACF decides x2 and x3 periods). Plan 4.7.
             if (s3Active_) silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
-            ps_.breakChain();   // the table's next cycle has no predecessor (plan 4.18)
-            // The cycle choice's bars follow time through the excursion: its length in S3's bins (plan 4.24).
-            if (s3Active_ && ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack, cycle_));
             return;
         }
         if (!s3Active_) {
@@ -834,7 +765,7 @@ private:
         } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f) {
             if (!s3Remap(periodF, lockAtStart, swAtStart)) {
                 nb_ = nBins(periodF);
-                if (nb_ > MAX_BINS) { s3Active_ = false; s3SkippedLong_++; cc_.reset(); return; }
+                if (nb_ > MAX_BINS) { s3Active_ = false; s3SkippedLong_++; return; }
                 cycle_ = periodF;
                 s3Reset();
             }
@@ -866,15 +797,12 @@ private:
         for (int i = 0; i < nb_; i++) repN_ += (alpha_[i] + beta_[i]) / 256.0f;
         repN_ /= nb_;
         haveRepN_ = true;
-        if (silenceStep(any, periodF)) {   // freeze / reset on silence
-            if (ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack, periodF));   // the bars keep time (plan 4.24)
-            return;
-        }
+        if (silenceStep(any, periodF)) return;   // freeze / reset on silence
         bool novel = false;
         // The snap and the kick gate's verdicts on the counts before this cycle (S3's counts as they are now): the
         // cycle is scored on its kept hits, the events the memory learns as hits (fixed 2026-12-08: scoring every event
         // charged each gated one about 8.6 bits against the miss the memory had learned for it, so the kick gate drove
-        // repPred below 0 on steady tracks, holding S1's re-open; the cycle choice scores kept hits since 2026-12-07).
+        // repPred below 0 on steady tracks, holding S1's re-open).
         // On a novelty cycle the verdicts are read again below, on the quartered counts the cycle is learned into.
         bool learn[MAX_BINS];
         bool confL[MAX_BINS];   // the learned bin's event confirmed
@@ -903,46 +831,31 @@ private:
             if (ic0 > 0.0f) {
                 repPred_ = 1.0f - ic / ic0;
                 haveRep_ = true;
-                // The table's prediction of this cycle, scored as repPred (same kept hits, tolerance and IC0).
-                if (psOn_ && nh == nb_) {   // the table learns whole cycles: a truncated one is skipped (below)
-                    RsProfScope prof(RsProfile::TABLE);
-                    havePs_ = ps_.score(keepHit, nb_, r, psPred_);
-                }
                 if (!haveEma_) { ema_ = repPred_; haveEma_ = true; }
                 else {
                     below_ = repPred_ < ema_ - NOVELTY_MARGIN ? below_ + 1 : 0;
                     ema_ += (1.0f - expf(-periodF / NOVELTY_EMA)) * (repPred_ - ema_);
                 }
-                if (havePs_) { sum1_ += repPred_; sumPs_ += psPred_; }
-                if (below_ >= NOVELTY_CYCLES) {   // S3's counts x0.25 below, after the cycle choice read them
+                if (below_ >= NOVELTY_CYCLES) {   // S3's counts x0.25 below
                     below_ = 0;
                     novel = true;
-                    newSection();
                 }
-                choice_ = sumPs_ > sum1_ + PatternSequence::CHOICE_TIE ? 2 : 1;
                 if (recentReps_ < NOVELTY_CYCLES) recentReps_++;
                 recent_[1] = recent_[0];
                 recent_[0] = repPred_;
                 recentMax_ = recentReps_ >= 2 ? fmaxf(recent_[0], recent_[1]) : recent_[0];
             }
         }
-        // Learned on S3's counts as they will be after this cycle's novelty quarter (below), so the kick gate can tell
-        // the cycle choice which events stay hits before it learns.
-        if (novel) snapAndGate(hits, conf, true, nh, learn, confL, moved, keepBin, keepHit);
-        // The cycle choice (plan 4.24): every predictor's prediction of this cycle from the counts before it (S3's before
-        // its novelty x0.25), then its own learning, of the kick gate's hits.
-        if (ccOn_) {
-            RsProfScope prof(RsProfile::CHOICE);
-            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack, periodF),
-                      keepHit, nh);
-        }
-        if (novel)
+        // Learned on S3's counts as they will be after this cycle's novelty quarter (below).
+        if (novel) {
+            snapAndGate(hits, conf, true, nh, learn, confL, moved, keepBin, keepHit);
             for (int i = 0; i < nb_; i++) {
                 alpha_[i] /= 4;
                 beta_[i] /= 4;
                 gateC_[i] /= 4;
                 gateN_[i] /= 4;
             }
+        }
         // learn (no forgetting: build-up section memory), with the count ceiling: a kept event is a hit, a gated one a
         // miss; every event counts in its bin's n, a confirmed one in c. The heard bins only (heardBins).
         for (int i = 0; i < nh; i++) {
@@ -957,13 +870,6 @@ private:
                 gateC_[i] /= 2;
                 gateN_[i] /= 2;
             }
-        }
-        if (psOn_) {   // on the cycle's hits with the kick gate's verdicts (plan 4.25); it snaps against its own pattern
-            RsProfScope prof(RsProfile::TABLE);
-            // The table's patterns count whole cycles (one n per pattern, plan 4.18): a cycle cut short by the next
-            // start (nh < nb) is neither scored nor learned there, and the chain breaks, as off the lock.
-            if (nh == nb_) ps_.learn(hits, nb_, keepHit);
-            else ps_.breakChain();
         }
     }
 
@@ -1031,13 +937,6 @@ private:
     // S3's section rules (n <= alpha + beta <= 201 events: uint8); the kick ring's rejected flags, one bit per slot
     uint8_t gateC_[MAX_BINS] = {0}, gateN_[MAX_BINS] = {0};
     uint8_t kickRej_[(EVENT_RING + 7) / 8] = {0};
-    // the pattern-sequence table (plan 4.18 (b))
-    PatternSequence ps_;
-    float psPred_ = 0.0f, sum1_ = 0.0f, sumPs_ = 0.0f;
-    // the cycle choice (plan 4.24)
-    CycleChoice cc_;
-    // the pointers' carried remainder (toNextBins), Q16 bins; ccAnchor_: zero it at the next step (S3's reset)
-    int32_t ccCarry_ = 0;
 
     // the kick evidence (plan 4.25)
     KickEvidence ke_;
@@ -1050,11 +949,10 @@ private:
     // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
     uint16_t switches_ = 0;
     uint16_t lockSw_ = 0, prevSw_ = 0;   // followLock's lock identity (S1's switches then); the reported cycle's
-    uint8_t choice_ = 1;
     bool havePresence_ = false, haveKick_ = false, haveFrame_ = false, locked_ = false, haveSupport_ = false;
     bool haveAgree_ = false, haveAgreeLock_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false;
-    bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, havePs_ = false, psOn_ = true, ccOn_ = true;
-    bool ccAnchor_ = true, keOn_ = true, snareOn_ = true, havePeak_ = false, haveTarget_ = false, haveTrust_ = false;
+    bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, keOn_ = true, snareOn_ = true, havePeak_ = false;
+    bool haveTarget_ = false, haveTrust_ = false;
 };
 
 // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, where the

@@ -253,11 +253,12 @@ LEARNED_S = 20.0     # the verdict is read after half the 40 s kit: 10 bars, 40 
 def test_clap_kits_role_verdict(kind, tmp_path_factory):
     """D.1's role verdict on D.8's two kits, at -50 dB on the chip's own cycles.
 
-    The memory (the cycle choice over the chip's cycles, snare_memory_study.choice_wraps) is fed the claps as perfect
-    sound (the truth's times at the frame clock's lag), so the verdict tests role alone:
-      slot    a clap on 2 and 4 of every bar is hit on every other beat of a beat cycle, every cycle of a two-beat or a
-              bar candidate: once the chosen candidate holds those bins (p >= 0.4 after a few bars), every clap after
-              LEARNED_S is in pattern but for the choice's hysteresis and the chip's irregular cycles: at least half
+    The memory (S3's 1x over the chip's cycles, snare_memory_study.memory_wraps; the cycle choice's pick until its
+    removal, 2026-12-08) is fed the claps as perfect sound (the truth's times at the frame clock's lag), so the verdict
+    tests role alone:
+      slot    a clap on 2 and 4 of every bar is hit on every other beat of a beat cycle (p about 1/2), every cycle of a
+              two-beat cycle: once S3 holds those bins (p >= 0.4 after a few bars), every clap after LEARNED_S is in
+              pattern but for the chip's irregular cycles: at least half
       random  2 claps a bar at random among 14 steps hit any one step on about 1 bar in 7 (p about 0.14 on a bar cycle,
               below the 0.4 a prediction needs): in pattern only by chance, at most a quarter
     What each model does with the lone clap (its p and whether it fires, both chip configurations) and the verdict on the
@@ -265,19 +266,18 @@ def test_clap_kits_role_verdict(kind, tmp_path_factory):
     0.013-0.033 on the kit (D.10)."""
     import snare_memory_study as M
     run, truth, frames, dumps = clap_run(kind, tmp_path_factory)
-    beat_f = truth.beat_s * 62.5
     claps = np.asarray(truth.others["C"], float)
     lag = M.HL.CANDIDATE_S
-    wraps = M.choice_wraps(run, M.constant([int(round((c + lag) * 62.5)) for c in claps]), beat_f)
-    pred, _ = M.CS.predicted_times(wraps, "chosen", 1)
+    wraps = M.memory_wraps(run, M.constant([int(round((c + lag) * 62.5)) for c in claps]))
+    pred, _ = M.CS.predicted_times(wraps, "1x", 1)
     late = claps[claps >= LEARNED_S]
     share = float(M.in_pattern(late + lag, pred).mean())
     for tag, dump in dumps.items():
         p, cls = kit_classes(dump, frames, truth)
         ev = M.chip_events(dump)
         ev_t = np.asarray([n / 62.5 for n, _ in ev], float)
-        w = M.choice_wraps(run, M.provider_of(ev), beat_f)
-        pe, _ = M.CS.predicted_times(w, "chosen", 1)
+        w = M.memory_wraps(run, M.provider_of(ev))
+        pe, _ = M.CS.predicted_times(w, "1x", 1)
         chip_share = float(M.in_pattern(ev_t[ev_t >= LEARNED_S], pe).mean()) if (ev_t >= LEARNED_S).any() else None
         on_clap = int(sum(np.any(np.abs(ev_t - lag - c) <= 0.05) for c in claps))
         print(f"clap kit {kind} {tag}: lone clap p median {np.median(p[cls == 'clap']) if (cls == 'clap').any() else None}"

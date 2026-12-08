@@ -42,7 +42,7 @@ Disassembly of section .text:
     1300:	stmdb	sp!, {r4, r5, r6, r7, r8, r9, sl, fp, lr}
     1304:	vpush	{d8-d14}
     1308:	subw	sp, sp, #1956	@ 0x7a4
-    130c:	beq.w	1500 <CycleChoice::reset()>
+    130c:	beq.w	1500 <Section::reset()>
     1310:	bl	1300 <RhythmSignals::scoreCycle(unsigned long, float)>
     1314:	addw	sp, sp, #1956	@ 0x7a4
 
@@ -50,7 +50,7 @@ Disassembly of section .text:
     1400:	str.w	lr, [sp, #-4]!
     1404:	ldr.w	pc, [sp], #4
 
-00001500 <CycleChoice::reset()>:
+00001500 <Section::reset()>:
     1500:	push	{r4, r5, lr}
     1502:	sub.w	sp, sp, #932	@ 0x3a4
     1506:	bl	1600 <memcpy>
@@ -69,7 +69,7 @@ def test_frames():
     assert f["AudioTracker::update(float)"].frame == 16 + 88
     assert f["RhythmSignals::scoreCycle(unsigned long, float)"].frame == 36 + 56 + 1956
     assert f["Small::leaf()"].frame == 4
-    assert f["CycleChoice::reset()"].frame == 12 + 932
+    assert f["Section::reset()"].frame == 12 + 932
 
 
 def test_edges():
@@ -80,7 +80,7 @@ def test_edges():
     assert f["AudioTracker::update(float)"].calls == {
         "RhythmSignals::scoreCycle(unsigned long, float)", "Small::leaf()"}  # b.w to a function: a tail call
     sc = f["RhythmSignals::scoreCycle(unsigned long, float)"]
-    assert "CycleChoice::reset()" in sc.calls  # a conditional tail call
+    assert "Section::reset()" in sc.calls  # a conditional tail call
     assert f["memcpy"].indirect == 0  # bx lr is a return
 
 
@@ -91,7 +91,7 @@ def test_deepest_path_cuts_recursion():
         "AudioListener<true>::run()",
         "AudioTracker::update(float)",
         "RhythmSignals::scoreCycle(unsigned long, float)",
-        "CycleChoice::reset()",
+        "Section::reset()",
         "memcpy",
     ]
     assert r.depth == 8 + 1264 + 104 + 2048 + 944 + 8

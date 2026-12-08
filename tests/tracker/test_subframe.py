@@ -25,8 +25,7 @@ import math
 import numpy as np
 import pytest
 
-import cycle_choice_ref as R
-import pattern_sequence_study as PS
+import confidence_study as C
 import repetition as REP
 import rhythm_xref as X
 import snare_memory_study as M
@@ -87,7 +86,7 @@ def backbeat_failures() -> list:
         for off in OFFSETS:
             x = 5.0 + off
             rep = learn_backbeat(P, x)
-            pred = np.flatnonzero(R.read(rep.alpha, rep.beta))
+            pred = np.flatnonzero(REP.read(rep.alpha, rep.beta))
             slot = x / P * rep.nb
             if not (len(pred) == 1 and circ(pred[0], slot, rep.nb) <= 1.0 and rep.p()[pred[0]] >= 0.5):
                 bad.append((P, off, pred.tolist(), round(slot, 2)))
@@ -135,16 +134,16 @@ def steady_run(period_f: float, n: int) -> X.Run:
     return X.Run(trace=tr, frames=None, acf=None, pats=[], rows_path=None)
 
 
-def shift_curve(period_f: float, phi: float, n: int = 250, forms=("1x", "chosen", "bar")) -> dict:
+def shift_curve(period_f: float, phi: float, n: int = 250, forms=("1x",)) -> dict:
     """T3s per form at h = 1 at every shift of subframe_study.SHIFTS: a backbeat (every other cycle) at phi of the cycle
     after its start, perfect evidence on whole frames (lag 0)."""
     run = steady_run(period_f, n)
     t = np.asarray([S0 + i * period_f + phi * period_f for i in range(1, n, 2)])
     frames = [int(round(x)) for x in t]
     end = (S0 + n * period_f) / FPS
-    streams = {"s": (M.constant(frames), t / FPS, 0.0, PS.window_starts(end), False)}
+    streams = {"s": (M.constant(frames), t / FPS, 0.0, C.span_window_starts(end), False)}
     with contextlib.redirect_stdout(io.StringIO()):
-        sw = SF.sweep(run, streams, period_f)["s"]
+        sw = SF.sweep(run, streams)["s"]
     return {f: [sw[d][f] for d in SF.SHIFTS] for f in forms}
 
 
@@ -155,12 +154,10 @@ SPREAD = 0.02     # T3s may move by at most this over the shifts (perfect eviden
 @pytest.mark.parametrize("phi", (0.3, 0.5))
 def test_a_sub_frame_shift_of_the_cycle_starts_moves_no_t3s(period_f, phi):
     """Perfect backbeat evidence on a steady tracker, every cycle start moved by -1 .. +1 frame in 0.1 steps: the 1x
-    form's T3s stays at 2/3 (it predicts the slot every cycle) and the cycle choice's and the bar's at 1 within
-    SPREAD."""
+    form's T3s stays at 2/3 (it predicts the slot every cycle). (The cycle choice's and the bar's stayed at 1 until
+    their removal, 2026-12-08.)"""
     c = shift_curve(period_f, phi)
     assert all(v is not None and abs(v - 2 / 3) <= SPREAD for v in c["1x"]), c["1x"]
-    for f in ("chosen", "bar"):
-        assert all(v is not None and v >= 1 - SPREAD for v in c[f]), (f, c[f])
 
 
 def test_mutant_floor_on_the_snap_moves_t3s():
@@ -242,10 +239,10 @@ def late_curve(period_f: float, offset_f: float, provider, n: int = 250) -> dict
     t = np.asarray([S0 + i * period_f + offset_f for i in range(1, n, 2)])
     ev = [(int(round(x)), int(round(x)) + M.DECISION_FRAMES) for x in t]
     end = (S0 + n * period_f) / FPS
-    streams = {"s": (provider(ev), t / FPS, 0.0, PS.window_starts(end), False)}
+    streams = {"s": (provider(ev), t / FPS, 0.0, C.span_window_starts(end), False)}
     with contextlib.redirect_stdout(io.StringIO()):
-        sw = SF.sweep(run, streams, period_f)["s"]
-    return {f: [sw[d][f] for d in SF.SHIFTS] for f in ("1x", "chosen")}
+        sw = SF.sweep(run, streams)["s"]
+    return {f: [sw[d][f] for d in SF.SHIFTS] for f in ("1x",)}
 
 
 def test_late_decided_events_on_the_beat_survive_any_shift():

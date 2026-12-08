@@ -13,17 +13,13 @@
 //            (the tracker's confidences and their context, coupled-rhythm plan phase 1)
 //   ..., slot_resets   (the last column: slot-cache resets on a tempo jump so far, plan 11)
 // --pattern-dump=PATH: at each phase wrap, t_ms,period_f,len and the accent-aligned pattern (len values).
-// --ps-dump=PATH: at each RhythmSignals cycle call (plan 4.18, the two-cycle memory's predictions), after it:
-//   frame,back,period,s3_active,nb,s3_cycle,choice,stored,last|S3's 1x p (nb values)|the table's p at horizons
-//   1, 2 and 4 cycles ahead (nb values each, or empty when it has no prediction), separated by '|'.
-// --no-pattern-sequence=1: the table off (L4: everything else byte-identical).
-// --cc-dump=PATH: at each RhythmSignals cycle call (plan 4.24, the cycle choice), after it:
-//   frame,back,period,s3_active,nb,s3_cycle,chosen,challenger,lead,M0,D0,L0|S3's alpha (nb Q8 ints);S3's beta
-//   then for each candidate slot '|' on,mult,bins,ptr,M,D,L;alpha (bins Q8 ints);beta (L: the predictor's own lead
-//   time; challenger and lead: the longest running one, plan 4.24 as fixed 2026-12-07)
-// --no-cycle-choice=1: the cycle choice off (L4: everything else byte-identical).
+// --s3-dump=PATH: at each RhythmSignals cycle call (plan 4.7, S3's section memory), after it:
+//   frame,back,period,s3_active,nb,s3_cycle|S3's alpha (nb Q8 ints);S3's beta (nb Q8 ints). Exact counts, so the
+//   reference (repetition.Q8Repetition) compares bin for bin and the studies read the 1x's predictions from them.
+//   (Until 2026-12-08 --ps-dump and --cc-dump carried S3's state beside the pattern-sequence table's and the cycle
+//   choice's, removed then.)
 // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4: everything else byte-identical).
-// --no-kick-gate=1: S3 and the cycle choice learn every kick event as a hit (plan 4.25's kick gate off, L4).
+// --no-kick-gate=1: S3 learns every kick event as a hit (plan 4.25's kick gate off, L4).
 // --snare-dump=PATH: at each decision of the snare score (SNARE_DETECTION_RESEARCH_2026_12.md 9, stage D; the
 //   target's configuration, RhythmSignals' instance): frame,decided,scored,logit,p,event, then the 50 features and
 //   the 50 z values (SnareScore's host debug record). --snare-full-dump=PATH: the same for the ESP32-S3's full
@@ -133,12 +129,9 @@ int usage() {
         "  --phase-trace=PATH  the phase filter's inputs (plan 4.17): decisions, patterns, today's phase per frame\n"
         "  --rhythm-oracle=PATH [--rhythm-oracle-sources=012] [--rhythm-oracle-dump=PATH]  D1 oracle input\n"
         "  --acf-snapshots=PATH  each valid decision's source-0 snapshot, period and accent (plan 4g)\n"
-        "  --ps-dump=PATH  each cycle's 1x and pattern-sequence predictions (plan 4.18)\n"
-        "  --no-pattern-sequence=1  the pattern-sequence table off (plan 4.18, L4)\n"
-        "  --cc-dump=PATH  each cycle's cycle-choice state (plan 4.24)\n"
-        "  --no-cycle-choice=1  the cycle choice off (plan 4.24, L4)\n"
+        "  --s3-dump=PATH  S3's counts after each cycle call (plan 4.7)\n"
         "  --no-kick-evidence=1  the kick evidence off (plan 4.25, L4)\n"
-        "  --no-kick-gate=1  S3 and the cycle choice learn every kick event (the kick gate off; plan 4.25, L4)\n"
+        "  --no-kick-gate=1  S3 learns every kick event (the kick gate off; plan 4.25, L4)\n"
         "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
         "  --snare-restarts=PATH  the frame of each new-track signal (the snare normaliser restarts after it)\n"
         "  --no-snare=1  the snare score off (stage D, L4)\n"
@@ -528,10 +521,7 @@ static double g_plpFoldInteger = -1.0;  // --plp-fold-integer=1: the pre-4g inte
 static double g_noRhythmSignals = -1.0; // --no-rhythm-signals=1: don't compute them (plan L4)
 static double g_beatGateTrust = -1.0;   // --beat-gate-trust=1: beat effects gate on the trust Q (plan 4a)
 static const char* g_signalsTrace = nullptr;  // --signals-trace=PATH: every RhythmSignals call (plan L3)
-static const char* g_psDump = nullptr;        // --ps-dump=PATH: each cycle's 1x and table predictions (plan 4.18)
-static double g_noPatternSequence = -1.0;     // --no-pattern-sequence=1: the table off (plan 4.18, L4)
-static const char* g_ccDump = nullptr;        // --cc-dump=PATH: each cycle's cycle-choice state (plan 4.24)
-static double g_noCycleChoice = -1.0;         // --no-cycle-choice=1: the cycle choice off (plan 4.24, L4)
+static const char* g_s3Dump = nullptr;        // --s3-dump=PATH: S3's counts after each cycle call (plan 4.7)
 static double g_noKickEvidence = -1.0;        // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4)
 static double g_noKickGate = -1.0;            // --no-kick-gate=1: the kick gate off (plan 4.25, L4)
 static double g_noSnare = -1.0;               // --no-snare=1: the snare score off (stage D, L4)
@@ -541,55 +531,19 @@ static const char* g_snareRestarts = nullptr; // --snare-restarts=PATH (the snar
 
 namespace SignalsTrace {
 FILE* out = nullptr;
-FILE* psOut = nullptr;
-FILE* ccOut = nullptr;
-// The cycle choice's whole state after a cycle call (plan 4.24): exact Q8 counts, so the reference reads the same
-// bins (L3), and the study places every candidate's prediction from them (L5).
-void printCounts(FILE* f, const uint16_t* a, const uint16_t* b, int n) {
-    for (int i = 0; i < n; i++) std::fprintf(f, i ? ",%u" : "%u", static_cast<unsigned>(a[i]));
-    std::fputc(';', f);
-    for (int i = 0; i < n; i++) std::fprintf(f, i ? ",%u" : "%u", static_cast<unsigned>(b[i]));
-}
-void ccState(FILE* f, const CycleChoice& cc) {
-    for (int c = 0; c < CycleChoice::NC; c++) {
-        std::fprintf(f, "|%d,%d,%d,%d,%.9g,%.9g,%.9g;", cc.on(c) ? 1 : 0, CycleChoice::mult(c), cc.bins(c), cc.pointer(c),
-                     cc.sumM(c + 1), cc.sumD(c + 1), cc.lead(c + 1));
-        uint16_t a[CycleChoice::POOL], b[CycleChoice::POOL];
-        for (int i = 0; i < cc.bins(c); i++) { a[i] = cc.alphaAt(c, i); b[i] = cc.betaAt(c, i); }
-        printCounts(f, a, b, cc.bins(c));
-    }
-}
-void ccDump(const float* in, const RhythmSignals& r) {
-    const CycleChoice& cc = r.cycleChoice();
+FILE* s3Out = nullptr;
+// After a cycle call: S3's state, its exact Q8 counts (the reference reads the same bins, L3; the studies place the
+// 1x's prediction of the coming cycle from them, L5).
+void s3Dump(const float* in, const RhythmSignals& r) {
     const int nb = r.s3Active() ? r.s3Bins() : 0;
-    std::fprintf(ccOut, "%.9g,%.9g,%.9g,%d,%d,%.9g,%d,%d,%.9g,%.9g,%.9g,%.9g|", in[0], in[1], in[2], r.s3Active() ? 1 : 0,
-                 nb, r.s3Cycle(), cc.chosen(), cc.challenger(), cc.lead(), cc.sumM(0), cc.sumD(0), cc.lead(0));
-    uint16_t a[RhythmSignals::MAX_BINS], b[RhythmSignals::MAX_BINS];
-    for (int i = 0; i < nb; i++) { a[i] = r.s3Alpha(i); b[i] = r.s3Beta(i); }
-    printCounts(ccOut, a, b, nb);
-    ccState(ccOut, cc);
-    std::fputc('\n', ccOut);
-}
-// After a cycle call: S3's state, the choice, and every prediction the coming cycle could be scored with.
-void psDump(const float* in, const RhythmSignals& r) {
-    const PatternSequence& ps = r.patternSequence();
-    const int nb = r.s3Bins();
-    std::fprintf(psOut, "%.9g,%.9g,%.9g,%d,%d,%.9g,%u,%d,%d", in[0], in[1], in[2], r.s3Active() ? 1 : 0, nb,
-                 r.s3Cycle(), static_cast<unsigned>(r.psChoice()), ps.stored(), ps.last());
-    std::fputc('|', psOut);
-    for (int i = 0; r.s3Active() && i < nb; i++) std::fprintf(psOut, i ? ",%.9g" : "%.9g", r.s3P(i));
-    const int hs[3] = {1, 2, 4};
-    for (int h : hs) {
-        std::fputc('|', psOut);
-        float w[PatternSequence::K] = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (!r.s3Active() || !ps.weights(h, w)) continue;
-        for (int i = 0; i < nb; i++) std::fprintf(psOut, i ? ",%.9g" : "%.9g", ps.mix(w, i));
-    }
-    std::fputc('\n', psOut);
+    std::fprintf(s3Out, "%.9g,%.9g,%.9g,%d,%d,%.9g|", in[0], in[1], in[2], r.s3Active() ? 1 : 0, nb, r.s3Cycle());
+    for (int i = 0; i < nb; i++) std::fprintf(s3Out, i ? ",%u" : "%u", static_cast<unsigned>(r.s3Alpha(i)));
+    std::fputc(';', s3Out);
+    for (int i = 0; i < nb; i++) std::fprintf(s3Out, i ? ",%u" : "%u", static_cast<unsigned>(r.s3Beta(i)));
+    std::fputc('\n', s3Out);
 }
 void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
-    if (psOut && kind == 'C') psDump(in, r);
-    if (ccOut && kind == 'C') ccDump(in, r);
+    if (s3Out && kind == 'C') s3Dump(in, r);
     if (!out) return;
     std::fprintf(out, "%c", kind);
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
@@ -600,14 +554,8 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
                  v(r.hasRepPred(), r.repPred()), v(r.hasRepN(), r.repN()), v(r.hasPeakiness(), r.peakiness()),
                  static_cast<unsigned>(r.switches()), static_cast<unsigned>(r.kickEvents()), v(r.hasTrust(), r.trust()),
                  static_cast<unsigned>(r.highEvents()));
-    // The pattern-sequence table (plan 4.18), after the 12 fields above (the mirror reads those 12): its repPred,
-    // the choice, the patterns stored and the last cycle's pattern (-1: no chain).
-    std::fprintf(out, ",%.9g,%u,%d,%d", v(r.hasPsPred(), r.psPred()), static_cast<unsigned>(r.psChoice()),
-                 r.psStored(), r.patternSequence().last());
-    // The cycle choice (plan 4.24), after the table's 4: the chosen cycle in S3 cycles, its F and the 1x's F.
-    std::fprintf(out, ",%.9g,%.9g,%.9g", static_cast<double>(r.ccMult()), v(r.hasCcF(), r.ccF()),
-                 v(r.hasCc1(), r.cc1()));
-    // The kick evidence (plan 4.25), after the choice's 3: decided, confirmed and abstained totals, the last decided
+    // The kick evidence (plan 4.25), after the 12 fields above (the mirror reads those 12; the pattern-sequence table's
+    // 4 and the cycle choice's 3 sat between until 2026-12-08): decided, confirmed and abstained totals, the last decided
     // event's frame (-1: none yet), P (Q8 dB), n and flag, and kcf.
     const KickEvidence& ke = r.kickEvidence();
     std::fprintf(out, ",%u,%u,%u,%lld,%d,%u,%d,%.9g\n", static_cast<unsigned>(ke.decided()),
@@ -623,163 +571,11 @@ static double g_fluxLambda = -1.0;
 static double g_fluxDelta = -1.0;
 static const char* g_onsetDetector = nullptr;  // --onset-detector=NAME
 
-// --ps-driver (alone): drive blinky-things/audio/PatternSequence.h directly, one command per stdin line, one output line
-// each (plan 4.18, L3 against tests/tracker/pattern_sequence_ref.py on any cycle sequence, labels included):
-//   R nb            reset            -> "ok"
-//   M nb k longer   remap            -> "ok"
-//   B               break the chain  -> "ok"
-//   S r bits        score            -> repPred of the cycle under the h = 1 mixture, or "nan"
-//   P h nb          predict          -> the mixture h cycles ahead (nb values) or "-"
-//   L bits [keep]   learn            -> "j,stored,last,outliers" (keep: the kick gate's verdict per raw hit, absent =
-//                                       every hit kept)
-// bits: one '0' or '1' per bin.
-static int psDriver() {
-    static PatternSequence ps;
-    ps.reset();
-    char line[512];
-    bool hits[PatternSequence::MAX_BINS];
-    auto readBits = [&](const char* b, int& nb) {
-        nb = 0;
-        for (; *b == '0' || *b == '1'; b++) {
-            if (nb >= PatternSequence::MAX_BINS) return false;
-            hits[nb++] = *b == '1';
-        }
-        return nb > 0;
-    };
-    while (std::fgets(line, sizeof line, stdin)) {
-        int nb = 0, k = 0, longer = 0, h = 0;
-        float r = 0.0f;
-        char bits[256];
-        if (line[0] == 'R') {
-            ps.reset();
-            std::puts("ok");
-        } else if (line[0] == 'M' && std::sscanf(line + 1, "%d %d %d", &nb, &k, &longer) == 3) {
-            ps.remap(nb, k, longer != 0);
-            std::puts("ok");
-        } else if (line[0] == 'B') {
-            ps.breakChain();
-            std::puts("ok");
-        } else if (line[0] == 'S' && std::sscanf(line + 1, "%f %255s", &r, bits) == 2 && readBits(bits, nb)) {
-            float out = 0.0f;
-            if (ps.score(hits, nb, r, out)) std::printf("%.9g\n", out);
-            else std::puts("nan");
-        } else if (line[0] == 'P' && std::sscanf(line + 1, "%d %d", &h, &nb) == 2) {
-            float w[PatternSequence::K] = {0.0f, 0.0f, 0.0f, 0.0f};
-            if (!ps.weights(h, w)) {
-                std::puts("-");
-                continue;
-            }
-            for (int i = 0; i < nb; i++) std::printf(i ? ",%.9g" : "%.9g", ps.mix(w, i));
-            std::putchar('\n');
-        } else if (line[0] == 'L' && std::sscanf(line + 1, "%255s", bits) == 1 && readBits(bits, nb)) {
-            char ks[256];
-            bool keep[PatternSequence::MAX_BINS];
-            const bool haveKeep = std::sscanf(line + 1, "%*s %255s", ks) == 1;
-            if (haveKeep && static_cast<int>(std::strlen(ks)) != nb) {
-                std::fprintf(stderr, "ps-driver: bad command: %s", line);
-                return 2;
-            }
-            for (int i = 0; i < nb; i++) keep[i] = !haveKeep || ks[i] == '1';
-            const int j = ps.learn(hits, nb, haveKeep ? keep : nullptr);
-            std::printf("%d,%d,%d,%d\n", j, ps.stored(), ps.last(), ps.outliers());
-        } else {
-            std::fprintf(stderr, "ps-driver: bad command: %s", line);
-            return 2;
-        }
-    }
-    return 0;
-}
-
-// --cc-driver (alone): drive blinky-things/audio/CycleChoice.h directly, one command per stdin line (plan 4.24, L3
-// against tests/tracker/cycle_choice_ref.py on any sequence). Every command but P answers with the state line:
-// "chosen,challenger,lead,M0,D0,L0" then CycleChoice's candidates as --cc-dump writes them.
-//   X                                  reset
-//   F nb0                              form
-//   A bins                             advance
-//   K nb bins                          skip: a cycle not learned, S3's cycle nb bins (dormancy, then advance)
-//   N                                  novelty
-//   C nb periodF novel next hits a1 b1 [keep [nh]]  a learned cycle (next: bins to the next cycle's start; hits: one
-//                                      '0'/'1' per bin; a1, b1: S3's Q8 counts, ','-separated; keep: the kick gate's
-//                                      verdict per raw hit, '0'/'1' per bin, absent = every hit kept; nh: the bins
-//                                      heard before the next start, RhythmSignals::heardBins, absent = all nb)
-//   P c from nb                        candidate c's predicted bits over nb bins from bar bin `from` (no state line)
-static int ccDriver() {
-    static CycleChoice cc;
-    cc.reset();
-    static char line[8192];
-    bool hits[CycleChoice::MAX_SEG];
-    uint16_t a1[CycleChoice::MAX_SEG], b1[CycleChoice::MAX_SEG];
-    auto readInts = [](const char* p, uint16_t* out, int n) {
-        for (int i = 0; i < n; i++) {
-            char* end = nullptr;
-            const unsigned long v = std::strtoul(p, &end, 10);
-            if (end == p || v > 65535) return false;
-            out[i] = static_cast<uint16_t>(v);
-            p = end;
-            if (i + 1 < n) {
-                if (*p != ',') return false;
-                p++;
-            }
-        }
-        return true;
-    };
-    auto state = [&]() {
-        std::printf("%d,%d,%.9g,%.9g,%.9g,%.9g", cc.chosen(), cc.challenger(), cc.lead(), cc.sumM(0), cc.sumD(0),
-                    cc.lead(0));
-        SignalsTrace::ccState(stdout, cc);
-        std::putchar('\n');
-    };
-    while (std::fgets(line, sizeof line, stdin)) {
-        int nb = 0, bins = 0, novel = 0, c = 0, from = 0, next = 0;
-        float period = 0.0f;
-        if (line[0] == 'X') {
-            cc.reset();
-        } else if (line[0] == 'F' && std::sscanf(line + 1, "%d", &nb) == 1) {
-            cc.form(nb);
-        } else if (line[0] == 'A' && std::sscanf(line + 1, "%d", &bins) == 1) {
-            cc.advance(bins);
-        } else if (line[0] == 'K' && std::sscanf(line + 1, "%d %d", &nb, &bins) == 2) {
-            cc.skip(nb, bins);
-        } else if (line[0] == 'N') {
-            cc.novelty();
-        } else if (line[0] == 'C') {
-            char bits[256], as[4096], bs[4096], ks[256];
-            int nh = -1;
-            const int got = std::sscanf(line + 1, "%d %f %d %d %255s %4095s %4095s %255s %d", &nb, &period, &novel,
-                                        &next, bits, as, bs, ks, &nh);
-            if (got < 7 || nb <= 0 || nb > CycleChoice::MAX_SEG || static_cast<int>(std::strlen(bits)) != nb ||
-                !readInts(as, a1, nb) || !readInts(bs, b1, nb) ||
-                (got >= 8 && static_cast<int>(std::strlen(ks)) != nb) || (got == 9 && (nh < 0 || nh > nb))) {
-                std::fprintf(stderr, "cc-driver: bad command: %s", line);
-                return 2;
-            }
-            bool keep[CycleChoice::MAX_SEG];
-            for (int i = 0; i < nb; i++) {
-                hits[i] = bits[i] == '1';
-                keep[i] = got < 8 || ks[i] == '1';
-            }
-            cc.cycle(hits, nb, a1, b1, period, novel != 0, next, got >= 8 ? keep : nullptr, got == 9 ? nh : -1);
-        } else if (line[0] == 'P' && std::sscanf(line + 1, "%d %d %d", &c, &from, &nb) == 3 && c >= 0 &&
-                   c < CycleChoice::NC && cc.on(c) && nb > 0 && nb <= CycleChoice::MAX_SEG) {
-            bool pred[CycleChoice::MAX_SEG];
-            cc.predictSegment(c, from, nb, pred);
-            for (int i = 0; i < nb; i++) std::putchar(pred[i] ? '1' : '0');
-            std::putchar('\n');
-            continue;
-        } else {
-            std::fprintf(stderr, "cc-driver: bad command: %s", line);
-            return 2;
-        }
-        state();
-    }
-    return 0;
-}
-
 // --rs-driver=DIR (alone): drive RhythmSignals directly from a call trace on stdin, one call per line in the
 // --signals-trace head format (plan 4.25, L3 on constructed inputs such as the kick gate's pending rule):
 // "F,frame,bassFlux,highFlux,superFlux,b0..b10", "D,frame,g,lag0,lag1,lag2,str0,str1,str2", "C,frame,back,period".
-// Writes DIR/sig.csv (the trace with every call's outputs), DIR/cc.csv and DIR/ps.csv (the cycle-choice and
-// pattern-sequence dumps), as a harness run's --signals-trace, --cc-dump and --ps-dump.
+// Writes DIR/sig.csv (the trace with every call's outputs) and DIR/s3.csv (S3's counts), as a harness run's
+// --signals-trace and --s3-dump.
 static int rsDriver() {
     static RhythmSignals rs;
     rs.reset();
@@ -855,21 +651,17 @@ static int keDriver() {
 
 int main(int rawArgc, char** rawArgv) {
     if (rawArgc == 2 && std::strcmp(rawArgv[1], "--ke-driver") == 0) return keDriver();
-    if (rawArgc == 2 && std::strcmp(rawArgv[1], "--ps-driver") == 0) return psDriver();
-    if (rawArgc == 2 && std::strcmp(rawArgv[1], "--cc-driver") == 0) return ccDriver();
     if (rawArgc == 2 && std::strncmp(rawArgv[1], "--rs-driver=", 12) == 0) {
         const std::string dir = rawArgv[1] + 12;
         SignalsTrace::out = std::fopen((dir + "/sig.csv").c_str(), "w");
-        SignalsTrace::ccOut = std::fopen((dir + "/cc.csv").c_str(), "w");
-        SignalsTrace::psOut = std::fopen((dir + "/ps.csv").c_str(), "w");
-        if (!SignalsTrace::out || !SignalsTrace::ccOut || !SignalsTrace::psOut) {
+        SignalsTrace::s3Out = std::fopen((dir + "/s3.csv").c_str(), "w");
+        if (!SignalsTrace::out || !SignalsTrace::s3Out) {
             std::fprintf(stderr, "rs-driver: can't write to %s\n", dir.c_str());
             return 2;
         }
         const int rc = rsDriver();
         std::fclose(SignalsTrace::out);
-        std::fclose(SignalsTrace::ccOut);
-        std::fclose(SignalsTrace::psOut);
+        std::fclose(SignalsTrace::s3Out);
         return rc;
     }
     // Split --name=value options from the positional arguments.
@@ -907,12 +699,8 @@ int main(int rawArgc, char** rawArgv) {
                 g_signalsTrace = eq + 1;
                 continue;
             }
-            if (std::strncmp(a, "--ps-dump=", 10) == 0) {
-                g_psDump = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--cc-dump=", 10) == 0) {
-                g_ccDump = eq + 1;
+            if (std::strncmp(a, "--s3-dump=", 10) == 0) {
+                g_s3Dump = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--snare-dump=", 13) == 0) {
@@ -967,8 +755,6 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--onset-pattern-bias=", 21) == 0) g_onsetPatternBias = v;
             else if (std::strncmp(a, "--plp-fold-integer=", 19) == 0) g_plpFoldInteger = v;
             else if (std::strncmp(a, "--no-rhythm-signals=", 20) == 0) g_noRhythmSignals = v;
-            else if (std::strncmp(a, "--no-pattern-sequence=", 22) == 0) g_noPatternSequence = v;
-            else if (std::strncmp(a, "--no-cycle-choice=", 18) == 0) g_noCycleChoice = v;
             else if (std::strncmp(a, "--no-kick-evidence=", 19) == 0) g_noKickEvidence = v;
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
             else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
@@ -1010,7 +796,7 @@ int main(int rawArgc, char** rawArgv) {
                       "plp_conf,plp_value,act,periodicity,acf_peak,reliability,nn_agree,"
                       "source,slot,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
-                      "ps_pred,ps_choice,cc_mult,cc_f,cc_f1,kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
+                      "kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
                       "slot_resets\n");
 
     HostTime time;
@@ -1037,8 +823,6 @@ int main(int rawArgc, char** rawArgv) {
     if (g_plpFoldInteger > 0) tracker.plpFoldFractional = false;
     if (g_noRhythmSignals > 0) tracker.rhythmSignalsEnabled = false;
     if (g_beatGateTrust > 0) tracker.beatGateTrust = true;
-    if (g_noPatternSequence > 0) tracker.setPatternSequenceForTest(false);
-    if (g_noCycleChoice > 0) tracker.setCycleChoiceForTest(false);
     if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);
     if (g_noKickGate > 0) tracker.setKickGateForTest(false);
     if (g_noSnare > 0) tracker.setSnareForTest(false);
@@ -1081,21 +865,14 @@ int main(int rawArgc, char** rawArgv) {
             return 2;
         }
     }
-    if (g_psDump) {
-        SignalsTrace::psOut = std::fopen(g_psDump, "w");
-        if (!SignalsTrace::psOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_psDump);
+    if (g_s3Dump) {
+        SignalsTrace::s3Out = std::fopen(g_s3Dump, "w");
+        if (!SignalsTrace::s3Out) {
+            std::fprintf(stderr, "cannot open %s\n", g_s3Dump);
             return 2;
         }
     }
-    if (g_ccDump) {
-        SignalsTrace::ccOut = std::fopen(g_ccDump, "w");
-        if (!SignalsTrace::ccOut) {
-            std::fprintf(stderr, "cannot open %s\n", g_ccDump);
-            return 2;
-        }
-    }
-    if (g_signalsTrace || g_psDump || g_ccDump) tracker.setSignalsTraceHook(SignalsTrace::hook, nullptr);
+    if (g_signalsTrace || g_s3Dump) tracker.setSignalsTraceHook(SignalsTrace::hook, nullptr);
     if (g_onsetMaxFrames >= 0) tracker.onsetMaxFrames = static_cast<uint8_t>(g_onsetMaxFrames);
     if (g_onsetMinGap >= 0) tracker.onsetMinGapFrames = static_cast<uint8_t>(g_onsetMinGap);
     if (g_fluxAvgFrames >= 0) tracker.fluxAverageFrames = static_cast<uint8_t>(g_fluxAvgFrames);
@@ -1276,7 +1053,7 @@ int main(int rawArgc, char** rawArgv) {
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,%u,%u,%.4f,%u\n",
+                          "%.4f,%.4f,%u,%u,%.4f,%u\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -1293,8 +1070,6 @@ int main(int rawArgc, char** rawArgv) {
                      rsv(rs.hasAgree(), rs.agree()), rsv(rs.hasAgreeLock(), rs.agreeLock()),
                      rsv(rs.hasRepPred(), rs.repPred()), rsv(rs.hasRepN(), rs.repN()),
                      rsv(rs.hasPeakiness(), rs.peakiness()), c.beatTrust, c.beatGate,
-                     rsv(rs.hasPsPred(), rs.psPred()), static_cast<unsigned>(rs.psChoice()),
-                     static_cast<double>(rs.ccMult()), rsv(rs.hasCcF(), rs.ccF()), rsv(rs.hasCc1(), rs.cc1()),
                      rsv(rs.kickEvidence().hasConf(), rs.kickEvidence().conf()),
                      rsv(rs.kickEvidence().hasLast(), rs.kickEvidence().lastPDb()),
                      rs.snare().decided(), rs.snare().events(), rsv(rs.snare().hasP(), rs.snare().p()),
@@ -1314,8 +1089,7 @@ int main(int rawArgc, char** rawArgv) {
     if (patternOut) std::fclose(patternOut);
     if (PhaseTrace::out) std::fclose(PhaseTrace::out);
     if (SignalsTrace::out) std::fclose(SignalsTrace::out);
-    if (SignalsTrace::psOut) std::fclose(SignalsTrace::psOut);
-    if (SignalsTrace::ccOut) std::fclose(SignalsTrace::ccOut);
+    if (SignalsTrace::s3Out) std::fclose(SignalsTrace::s3Out);
     if (SnareDump::out) std::fclose(SnareDump::out);
     if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
     if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);

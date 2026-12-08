@@ -2,8 +2,7 @@
 
   L3  the firmware against the reference (kick_evidence_xref.replay: the mirror's picker for the events, the reference
       on the traced band means) after every onFrame call, exact; the chip-side mutants must fail it
-  L4  with the kick evidence off (--no-kick-evidence=1) every other output is byte-identical, the pattern-sequence and
-      cycle-choice dumps included
+  L4  with the kick evidence off (--no-kick-evidence=1) every other output is byte-identical, S3's dump included
   R3  its decisions are byte-identical with the pattern bias at 0.3 and at 0 on A1 with graded ghost hats (where the
       bias moves picks); a reference fed the picked onsets differs, so it would fail
   L2  per scenario, the decisions against the truth: A1 (kicks confirmed at -60, -50 and -40 dB), A12h and A12p
@@ -46,22 +45,21 @@ def audio(name: str, level_db: float = S.DEVICE_LEVEL_DB):
 
 
 def runs(name, tmp_path_factory, level_db: float = S.DEVICE_LEVEL_DB):
-    """(files on, files off, the four dumps (ps on, ps off, cc on, cc off), truth) for a scenario at a level."""
+    """(files on, files off, the two S3 dumps (on, off), truth) for a scenario at a level."""
     key = (name, level_db)
     if key not in _cache:
         tmp = tmp_path_factory.mktemp(f"ke_{name}_{int(-level_db)}")
         pcm, truth = audio(name, level_db)
         p = tmp / "in.pcm"
         pcm.tofile(p)
-        dumps = tuple(tmp / f for f in ("ps_on.csv", "ps_off.csv", "cc_on.csv", "cc_off.csv"))
-        # Both runs with the kick gate off (plan 4.25, 2026-12-06): S3 and the cycle choice read the kick evidence
+        dumps = tuple(tmp / f for f in ("s3_on.csv", "s3_off.csv"))
+        # Both runs with the kick gate off (plan 4.25, 2026-12-06): S3 reads the kick evidence
         # through the gate, so its L4 is "nothing else changes" with the gate's reading of it removed; the gate's own L4
         # is test_kick_gate_harness.py. The kick evidence's own outputs don't depend on the gate.
-        on = X.harness(EXE, p, tmp / "on", [f"--ps-dump={dumps[0]}", f"--cc-dump={dumps[2]}", "--no-kick-gate=1"])
+        on = X.harness(EXE, p, tmp / "on", [f"--s3-dump={dumps[0]}", "--no-kick-gate=1"])
         off = None
         if level_db == S.DEVICE_LEVEL_DB:
-            off = X.harness(EXE, p, tmp / "off", ["--no-kick-evidence=1", f"--ps-dump={dumps[1]}",
-                                                   f"--cc-dump={dumps[3]}", "--no-kick-gate=1"])
+            off = X.harness(EXE, p, tmp / "off", ["--no-kick-evidence=1", f"--s3-dump={dumps[1]}", "--no-kick-gate=1"])
         _cache[key] = (on, off, dumps, truth)
     return _cache[key]
 
@@ -116,7 +114,7 @@ def test_firmware_matches_the_reference(name, tmp_path_factory):
 @pytest.mark.parametrize("name", SCENARIOS)
 def test_kick_evidence_off_changes_nothing_else(name, tmp_path_factory):
     on, off, dumps, _ = runs(name, tmp_path_factory)
-    r = KX.l4_check(on, off, ((dumps[0], dumps[1]), (dumps[2], dumps[3])))
+    r = KX.l4_check(on, off, ((dumps[0], dumps[1]),))
     assert all(v for k, v in r.items() if k.endswith("_identical")) and r["evidence_off"], r
 
 

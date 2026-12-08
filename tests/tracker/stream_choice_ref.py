@@ -3,15 +3,15 @@ balanced agreement with P, scored prequentially on one target. Offline only (pla
 reads it.
 
 Written from the research doc's section 3.1. Two streams (0: all of the chip's kick events, 1: the confirmed ones)
-each feed their own memory (S3, the cycle choice) and each predicts every coming cycle. When a cycle ends, before
+each feed their own memory (S3) and each predicts every coming cycle. When a cycle ends, before
 anything learns it, both predictions of that cycle are matched against THE SAME events, all of them, each carrying its
 P flag (confirmed: the kick flag set, or not decided, the confirmed stream's rule; unconfirmed: rejected):
 
   TP_s, FP_s   the confirmed / unconfirmed events stream s predicted: maximum one-to-one matchings within +-1 bin, not
-               circular (cycle_choice_ref.max_matching, the cycle choice's), one against the confirmed events and one
+               circular (max_matching, the cycle choice's until its removal on 2026-12-08), one against the confirmed events and one
                against the unconfirmed ones
   NC, NU       the confirmed / unconfirmed events
-               all four leaky in seconds, lambda = exp(-T / TAU_S), TAU_S = 16 s (the cycle choice's)
+               all four leaky in seconds, lambda = exp(-T / TAU_S), TAU_S = 16 s (the cycle choice's, removed 2026-12-08)
   J_s          TP_s / NC - FP_s / NU (TPR - FPR: Blum & Mitchell's balanced error, against the noisy labels); undefined
                while either class holds less than MIN_CLASS (one event's weight) in the window
 
@@ -26,7 +26,8 @@ Why it is not the circular rule (each stream's F against its own events): both s
 confirmed events it predicted and charged for the unconfirmed ones (the density bias IBT had to correct is gone).
 The known risk (research 3.1): P's errors repeating at one slot (a hat on a bass note) credit the confirmed stream.
 
-The constants are the doc's and the cycle choice's; none is read from the reviews.
+The constants are the doc's and the cycle choice's (copied here when it was removed, 2026-12-08); none is read from
+the reviews.
 """
 
 from __future__ import annotations
@@ -35,13 +36,30 @@ import math
 
 import numpy as np
 
-import cycle_choice_ref as R
-
-TAU_S = R.TAU_S          # 16 s
-MARGIN = R.MARGIN        # 0.05
-DWELL_S = R.DWELL_S      # 4.5 s
+TAU_S = 16.0             # s
+MARGIN = 0.05
+DWELL_S = 4.5            # s
 MIN_CLASS = 1.0          # a class is defined while its leaky count holds at least one event's weight
 N_STREAMS = 2
+
+
+def max_matching(hits: np.ndarray, pred: np.ndarray) -> int:
+    """Maximum one-to-one matching of hit bins and predicted bins at most one bin apart, not circular (Kuhn's
+    augmenting paths)."""
+    hs = [int(i) for i in np.flatnonzero(hits)]
+    ps = [int(j) for j in np.flatnonzero(pred)]
+    owner: dict[int, int] = {}
+
+    def augment(h: int, seen: set) -> bool:
+        for q in ps:
+            if abs(q - h) <= 1 and q not in seen:
+                seen.add(q)
+                if q not in owner or augment(owner[q], seen):
+                    owner[q] = h
+                    return True
+        return False
+
+    return sum(augment(h, set()) for h in hs)
 
 
 class StreamChoice:
@@ -72,7 +90,7 @@ class StreamChoice:
         out = []
         for s, p in enumerate(preds):
             p = np.zeros(len(conf), bool) if p is None else np.asarray(p, bool)
-            mc, mu = R.max_matching(conf, p), R.max_matching(unc, p)
+            mc, mu = max_matching(conf, p), max_matching(unc, p)
             self.TP[s] = lam * self.TP[s] + mc
             self.FP[s] = lam * self.FP[s] + mu
             out.append((mc, mu))

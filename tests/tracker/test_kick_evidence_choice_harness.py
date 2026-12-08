@@ -5,7 +5,8 @@ kick events, P flags, cycles and lock from the full harness on synthetic audio, 
 Asserted (what holds on audio):
   every run   the lockstep's streams all and confirmed equal the study's streams 1 and 2, and every combined
               prediction was made by a choice that had scored only earlier cycles (causal)
-  A1          no switch on either predictor; candidate 2 weighs the kicks at least 0.95, the control 1
+  A1          no switch (S3's 1x; the cycle choice's chosen cycle too until 2026-12-08); candidate 2 weighs the
+              kicks at least 0.95, the control 1
   A16         stream 1 on every cycle before the change
 
 Reported (the research's expectations that the first L2 run contradicted, plan 4.25 "What the L2 tests found"):
@@ -60,7 +61,7 @@ def test_the_whatif_is_the_studys_and_causal(name, tmp_path_factory):
 
 def test_a1_no_switch_and_full_weights(tmp_path_factory):
     r = row("A1", tmp_path_factory)
-    assert r["choice"]["1x"]["share_stream2"] == 0.0 and r["choice"]["chosen"]["share_stream2"] == 0.0
+    assert r["choice"]["1x"]["share_stream2"] == 0.0
     assert r["weights_K_bass"]["slot"][0] >= 0.95 and r["weights_K_bass"]["pweight"][0] == 1.0
 
 
@@ -69,8 +70,8 @@ def test_a16_stays_on_stream_1_before_the_change_and_reports_after(tmp_path_fact
     split = S.scenario("A16")[1].sections[0]
     lag = r["_lag"]
     log = r["_whatif"]["choice_log"]
-    before = [c for st, c, _ in log if st / FPS - lag < split]
-    after = [(st / FPS - lag, c) for st, c, _ in log if st / FPS - lag >= split]
+    before = [c for st, c in log if st / FPS - lag < split]
+    after = [(st / FPS - lag, c) for st, c in log if st / FPS - lag >= split]
     first = next((t for t, c in after if c == 1), None)
     print(f"\nA16 1x choice before the change {set(before)}; first stream-2 cycle after {first} (change at "
           f"{split:.2f} s; the research's bound {split + SC.TAU_S + SC.DWELL_S:.2f} s)")
@@ -81,10 +82,9 @@ def test_a16_stays_on_stream_1_before_the_change_and_reports_after(tmp_path_fact
 def test_reported(name, tmp_path_factory):
     r = row(name, tmp_path_factory)
     t = r["T3"]
-    print(f"\n{name} REPORTED: T3 h=1 1x / chosen: " + ", ".join(
-        f"{k} {t[k]['1x_h1']} / {t[k]['chosen_h1']}" for k in ("all", "confirmed", "choice", "slot", "gated", "pweight"))
-        + f"; stream-2 share 1x / chosen {r['choice']['1x']['share_stream2']} / "
-        f"{r['choice']['chosen']['share_stream2']}; weights K / lone bass {r['weights_K_bass']}; "
+    print(f"\n{name} REPORTED: T3 h=1 1x: " + ", ".join(
+        f"{k} {t[k]['1x_h1']}" for k in ("all", "confirmed", "choice", "slot", "gated", "pweight"))
+        + f"; stream-2 share 1x {r['choice']['1x']['share_stream2']}; weights K / lone bass {r['weights_K_bass']}; "
         f"K confirmed {r['events']['K_confirmed']}")
     assert r["lockstep_matches"]
 
@@ -92,14 +92,14 @@ def test_reported(name, tmp_path_factory):
 def test_truth_driven_choice_reported(tmp_path_factory):
     """On A12h with the truth as the flags (K confirmed, B not) and the truth-confirmed events as stream 2: reported
     (the chip's cycles limit A12h), and every combined prediction causal."""
-    import cycle_choice_xref as CX
     import kick_choice_whatif as W
+    import s3_xref as S3X
     r = row("A12h", tmp_path_factory)
     run, events, lag = r["_run"], r["_events"], r["_lag"]
     _, truth = S.scenario("A12h")
     K, B = KS.human_classes(events, truth.kicks, lag)
-    lock = W.Lockstep({"all": CX.Replay(), "confirmed": CX.Replay()}, {"all": events, "confirmed": K})
+    lock = W.Lockstep({"all": S3X.Replay(), "confirmed": S3X.Replay()}, {"all": events, "confirmed": K})
     c1 = W.Candidate1(("all", "confirmed"), K, B)
-    W.drive(run, lock, truth.beat_s * FPS, c1)
+    W.drive(run, lock, c1)
     print(f"\ntruth-driven A12h REPORTED: {c1.summary()}")
     assert all(last is None or last < st - 0.5 for st, last in c1.used)

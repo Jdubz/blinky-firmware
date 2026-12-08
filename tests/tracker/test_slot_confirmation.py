@@ -14,9 +14,9 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-import cycle_choice_xref as CX
 import kick_choice_whatif as W
 import repetition as REP
+import s3_xref as S3X
 import slot_confirmation as SL
 
 P = 30.0          # a beat cycle of 30 frames (0.48 s): 16 bins of 30 ms
@@ -56,16 +56,6 @@ def test_snap_dest_equals_s3s_snap():
         assert np.array_equal(out, REP.snap(h, p))
         assert sorted(dest.values()) == sorted(np.flatnonzero(out).tolist())
         assert all(abs((d - b + nb // 2) % nb - nb // 2) <= 1 for b, d in dest.items())
-
-
-def test_segment_snap_dest_equals_the_choices_snap():
-    import cycle_choice_ref as R
-    rng = np.random.default_rng(4)
-    for _ in range(1000):
-        h = rng.random(16) < 0.3
-        p = rng.random(16)
-        out, dest = SL.segment_snap_dest(h, p)
-        assert np.array_equal(out, R.segment_snap(h, p)) and all(0 <= d < 16 for d in dest.values())
 
 
 # --- the weights -------------------------------------------------------------------------------------------------------
@@ -162,20 +152,14 @@ def drive_compare(kicks, cycles, replays) -> list:
                     continue
                 if not (np.array_equal(ref.rep.alpha, rp.rep.alpha) and np.array_equal(ref.rep.beta, rp.rep.beta)):
                     bad.append((i, k, "s3"))
-                for a, b in zip(ref.cc.cands, rp.cc.cands):
-                    if (a is None) != (b is None) or (a is not None and not (
-                            np.array_equal(a.a, b.a) and np.array_equal(a.b, b.b) and a.ptr == b.ptr)):
-                        bad.append((i, k, "cand"))
-                if (ref.cc.chosen, ref.cc.challenger) != (rp.cc.chosen, rp.cc.challenger):
-                    bad.append((i, k, "choice"))
         prev = (frame, back, per)
     return bad
 
 
-def test_every_weight_one_reproduces_s3_and_the_cycle_choice_count_for_count():
+def test_every_weight_one_reproduces_s3_count_for_count():
     kicks, cycles = synthetic_stream(5)
     ev_none = {k: (False, 256) for k in kicks}
-    reps = {"ref": CX.Replay(), "none": SL.WeightedReplay(ev_none, "none"),
+    reps = {"ref": S3X.Replay(), "none": SL.WeightedReplay(ev_none, "none"),
             "given1": SL.WeightedReplay({k: (False, 256) for k in kicks}, "given")}
     assert drive_compare(kicks, cycles, reps) == []
     log = reps["ref"].log
@@ -187,7 +171,7 @@ def test_slot_weights_change_the_counts_where_events_go_unconfirmed():
     kicks, cycles = synthetic_stream(6)
     beat = {int(round(s)) for s, _ in cycles}
     ev = {k: (any(abs(k - b) <= 1 for b in beat), 256) for k in kicks}
-    reps = {"ref": CX.Replay(), "slot": SL.WeightedReplay(ev, "slot")}
+    reps = {"ref": S3X.Replay(), "slot": SL.WeightedReplay(ev, "slot")}
     assert drive_compare(kicks, cycles, reps)
 
 
