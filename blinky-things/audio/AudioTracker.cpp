@@ -1,6 +1,7 @@
 #include "AudioTracker.h"
 #include "../types/BlinkyAssert.h"
 #include "HostCostHook.h"
+#include "BpmJump.h"
 #include <math.h>
 #include <string.h>
 
@@ -1240,9 +1241,10 @@ void AudioTracker::acfDecide() {
     newBpm = clampf(newBpm, bpmMin, bpmMax);
     bpm_ = bpm_ * tempoSmoothing + newBpm * (1.0f - tempoSmoothing);
 
-    // Invalidate pattern slots on significant BPM change (>15%)
-    if (prevBpm_ > 0.0f && fabsf(bpm_ - prevBpm_) / prevBpm_ > 0.15f) {
+    // Invalidate pattern slots on a tempo jump (BpmJump.h)
+    if (prevBpm_ > 0.0f && BpmJump::resetsSlots(prevBpm_, newBpm, tempoSmoothing)) {
         resetSlots();
+        slotResets_++;
     }
     prevBpm_ = bpm_;
 
