@@ -36,6 +36,7 @@ Scored as cycle_choice_study scores (T3 at h = 1, the known lags, the windows ev
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import math
 import sys
@@ -290,7 +291,7 @@ def stream_wraps(run: X.Run, frames: list[float], beat_f: float, x: np.ndarray,
     wrap also carries the chip's fold at that cycle. decisions: the chip's kick-evidence decisions for the kick gate
     (None: every event confirmed, as for any stream but the chip's own kick events)."""
     rp, wi, ps = CX.Replay(decisions=decisions), CC.WhatIf(), PX.Replay(decisions=decisions)
-    ev = [int(round(f)) for f in frames]
+    ev = sorted(int(round(f)) for f in frames)
     prev, ci, out = None, 0, []
     first_lock = X.first_lock_tracker()
     for i, (kind, ins, o) in enumerate(run.trace):
@@ -300,9 +301,12 @@ def stream_wraps(run: X.Run, frames: list[float], beat_f: float, x: np.ndarray,
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             before = {k: c.ptr for k, c in enumerate(rp.cc.cands, start=1) if c is not None}
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], ev, (prev[0], prev[1]), (frame, back), at=i)
+            # the events heard by the call (frame): a cycle cut short by a forward phase correction ends after it,
+            # and the chip has no later events (cycle_choice_xref.replay passes the same)
+            heard = ev[:bisect.bisect_right(ev, frame)]
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], heard, (prev[0], prev[1]), (frame, back), at=i)
             wi.after_cycle(rp, before)
-            ps.cycle(prev[0] - prev[1], prev[2], prev[3], ev, at=i)
+            ps.cycle(prev[0] - prev[1], prev[2], prev[3], heard, at=i)
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         fold = CC.fold_at(run, ci, frame)
         ci += 1
