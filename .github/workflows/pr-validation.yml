@@ -573,6 +573,10 @@ jobs:
       run: python -m pytest -q -rs tests/tracker/test_snare_heldout.py
     - name: The section reset's threshold by average run lengths (cusum_arl, review 2026-12-07)
       run: python -m pytest -q -rs tests/tracker/test_cusum_arl.py
+    # The pattern lock score (plan 4.26, 2026-12-08): anchors, the lock F and its continuous chance level, re-lock,
+    # don't-care events, Holm and BH. Known answers derived from each case's construction, and must-fail mutants.
+    - name: Pattern lock score, L0 and mutants (plan 4.26)
+      run: python -m pytest -q -rs tests/tracker/test_pattern_lock.py
 
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
