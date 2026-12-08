@@ -225,17 +225,19 @@ class Replay:
                     ev["formed"] = True
                 self.cc.skip(self.rep.nb, self._step(cyc, nxt, self.cycle_f))   # off the lock: S3's cycle_
             return
+        lock_s = lock / FPS if lock > 0 else None   # S3 follows the lock (Repetition.remap, RhythmSignals::followLock)
         if self.rep is None:
             nb = REP.n_bins(period_s)
             if nb > X.MAX_BINS:
                 return
             self.cycle_f = period_f
             self._activate(nb, period_s)
+            self.rep.follow_lock(lock_s)
             ev["formed"] = True
         elif abs(np.float32(period_f) / np.float32(self.cycle_f) - np.float32(1.0)) > np.float32(1e-3):
             self.cycle_f = period_f
             self.anchor = None      # S3's bins change: the pointers re-anchor (RhythmSignals::s3Remap)
-            how = self.rep.remap(period_s)
+            how = self.rep.remap(period_s, lock_s=lock_s)
             ev["remap"] = how
             if self.rep.nb > X.MAX_BINS:
                 nb = REP.n_bins(period_s)
@@ -245,6 +247,7 @@ class Replay:
                     self.cc.reset()
                     return
                 self._activate(nb, period_s, self.rep)
+                self.rep.follow_lock(lock_s)
                 ev["formed"] = True
             elif how == "reset":
                 self._form()

@@ -80,6 +80,18 @@ def ratio_one(a, b) -> bool:
     return within(hi, lo)
 
 
+def lock_multiple(period, lock):
+    """RhythmSignals::lockMultiple: period's multiple of the lock (1/4 .. 4), 0 with no lock or off its family."""
+    period, lock = F(period), F(lock)
+    if not (lock > 0 and period > 0):
+        return F(0)
+    hi, lo = (period, lock) if period > lock else (lock, period)
+    for m in (F(1), F(2), F(4)):
+        if within(hi, F(m * lo)):
+            return m if period >= lock else F(F(1) / m)
+    return F(0)
+
+
 @dataclass
 class Picker:
     size: int
@@ -229,6 +241,7 @@ class RhythmSignals:
         self.rejected: set[int] = set()   # kick events the kick evidence rejected (reject(), from the trace)
         self.gate_on = True
         self.nb, self.cycle, self.s3_active = 0, F(0), False
+        self.lock_ref, self.lock_mult = F(0), F(0)   # RhythmSignals::followLock
         self.quiet, self.frozen, self.ema, self.below = F(0), F(0), NAN, 0
         self.rep_pred, self.rep_n = NAN, NAN
         self.recent, self.recent_reps, self.recent_max = [NAN, NAN], 0, F(0)
@@ -360,12 +373,22 @@ class RhythmSignals:
         self.gate_c, self.gate_n = [0] * MAX_BINS, [0] * MAX_BINS
         self.ema, self.below = NAN, 0
 
-    def _s3_remap(self, period):
+    def _follow_lock(self, lock_at_start):
+        self.lock_ref = F(lock_at_start) if lock_at_start > 0 else F(0)
+        self.lock_mult = lock_multiple(self.cycle, self.lock_ref)
+
+    def _s3_remap(self, period, lock_at_start):
         m = 0.0
-        for k in (1.0, 2.0, 4.0, 0.5, 0.25):
-            if within(period, F(F(k) * self.cycle)):
-                m = k
-                break
+        k_new = lock_multiple(period, lock_at_start)
+        if k_new > 0 and self.lock_mult > 0 and ratio_one(lock_at_start, self.lock_ref):
+            r = float(F(k_new / self.lock_mult))   # a power of two, exact (S3 follows the lock, plan 4.7)
+            if r in (1.0, 2.0, 4.0, 0.5, 0.25):
+                m = r
+        else:
+            for k in (1.0, 2.0, 4.0, 0.5, 0.25):
+                if within(period, F(F(k) * self.cycle)):
+                    m = k
+                    break
         if m == 1.0:
             self.cycle = F(period)
             return True
@@ -438,14 +461,16 @@ class RhythmSignals:
             self.cycle = period
             self._s3_reset()
             self.s3_active = True
+            self._follow_lock(lock_at_start)
         elif abs(F(period / self.cycle) - F(1)) > F(1e-3):
-            if not self._s3_remap(period):
+            if not self._s3_remap(period, lock_at_start):
                 self.nb = self._n_bins(period)
                 if self.nb > MAX_BINS:
                     self.s3_active = False
                     return
                 self.cycle = period
                 self._s3_reset()
+            self._follow_lock(lock_at_start)
         nb = self.nb
         hits = [False] * nb
         conf = [False] * nb
