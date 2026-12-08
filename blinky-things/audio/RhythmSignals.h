@@ -559,7 +559,7 @@ private:
         below_ = 0;
         ps_.reset();   // the table follows S3's resets (plan 4.18)
         if (ccOn_) cc_.form(nb_);   // the cycle choice's candidates re-form on S3's cycle (plan 4.24)
-        ccAnchor_ = true;           // ... their pointers anchored at this cycle's start
+        ccAnchor_ = true;           // ... their pointers start at this cycle's start (the carry zeroed)
         newSection();
     }
 
@@ -576,7 +576,7 @@ private:
         int ki = 0;
         while (ki < 5 && !within(periodF, ks[ki] * cycle_)) ki++;
         if (ki < 5) m = ks[ki];
-        if (m == 1.0f) { cycle_ = periodF; ccAnchor_ = true; return true; }   // a new bin width: re-anchor
+        if (m == 1.0f) { cycle_ = periodF; return true; }   // a new bin width; the pointers keep their carry
         if (m == 0.0f) return false;
         if (m > 1.0f) {
             const int k = (int)(m + 0.5f);
@@ -612,8 +612,7 @@ private:
             }
             nb_ = nn;
         }
-        cycle_ = periodF;
-        ccAnchor_ = true;   // the cycle choice's pointers re-anchor on the new bins (plan 4.24)
+        cycle_ = periodF;   // the bins keep their width: the cycle choice's pointers keep their carry (plan 4.24)
         newSection();
         return true;
     }
@@ -709,28 +708,29 @@ private:
         return true;
     }
 
-    // The cycle choice's pointer step (plan 4.24, revised 2026-12-07): the pointers follow the next cycle's start (it
-    // began at now - nextBack) relative to a fixed anchor, the start of the cycle where S3's bins were last set (formation,
-    // a remap, or any change of S3's cycle_), in S3's bins rounded: elapsed frames since the anchor x nb / cycle_. The step
-    // is that position less the last one. So the start's own jitter never accumulates (each position is computed afresh
-    // from the anchor; rounding each step on its own random-walked), and the time-to-bins conversion only spans one
-    // stretch of a constant cycle_ (carrying a remainder across those integrated any gap between cycle_ and the start
-    // spacing). Exact in integers: the elapsed time in Q8 frames (int64), cycle_ in Q8, rounded half away from zero.
-    int toNextBins(uint32_t startFrame, float back, uint32_t now, float nextBack) {
+    // The cycle choice's pointer step (plan 4.24, revised 2026-12-08): the time from this cycle's start to the next
+    // one's (it began at now - nextBack) in S3's bins of this cycle, (next start - start) x nb / refF, refF the cycle's own
+    // period on the lock (the width S3 bins its hits with) and S3's cycle_ off it, added to a carried remainder and
+    // rounded half away from zero; the step is the whole bins, the carry the rest (Q16 bins, |carry| <= 1/2 bin). So a
+    // start's jitter never accumulates (its two steps' errors cancel through the carry), nothing re-anchors at a period
+    // change (until 2026-12-08 every change of cycle_ re-anchored at that cycle's jittered start, and a tempo that
+    // moved 0.2% per cycle re-anchored on most cycles: the jitter random-walked again), and a stored cycle_ that
+    // differs from the start spacing isn't integrated (each step uses the cycle's own period). Exact in integers: the
+    // elapsed time in Q8 frames (int64), refF in Q8. The carry restarts at S3's reset (formation).
+    int toNextBins(uint32_t startFrame, float back, uint32_t now, float nextBack, float refF) {
         if (ccAnchor_) {
-            ccAnchorFrame_ = startFrame;
-            ccAnchorBack_ = back;
-            ccPos_ = 0;
+            ccCarry_ = 0;
             ccAnchor_ = false;
         }
-        const int64_t e = (int64_t)(int32_t)(now - ccAnchorFrame_) * 256 + (int64_t)lroundf((ccAnchorBack_ - nextBack) * 256.0f);
-        const int64_t c = (int64_t)lroundf(cycle_ * 256.0f);
-        const int64_t num = e * nb_;
-        const int64_t mag = (2 * (num < 0 ? -num : num) + c) / (2 * c);   // |num| / c rounded half up
-        const int32_t pos = (int32_t)(num < 0 ? -mag : mag);
-        const int step = (int)(pos - ccPos_);
-        ccPos_ = pos;
-        return step;
+        const int64_t e = (int64_t)(int32_t)(now - startFrame) * 256 + (int64_t)lroundf((back - nextBack) * 256.0f);
+        const int64_t c = (int64_t)lroundf(refF * 256.0f);
+        const int64_t num = e * nb_ * 65536;
+        const int64_t incMag = (2 * (num < 0 ? -num : num) + c) / (2 * c);   // |num| / c rounded half up
+        const int64_t tot = (int64_t)ccCarry_ + (num < 0 ? -incMag : incMag);
+        const int64_t stepMag = (2 * (tot < 0 ? -tot : tot) + 65536) / (2 * 65536);
+        const int64_t step = tot < 0 ? -stepMag : stepMag;
+        ccCarry_ = (int32_t)(tot - step * 65536);
+        return (int)step;
     }
 
     void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint32_t now, float nextBack) {
@@ -743,7 +743,7 @@ private:
             if (s3Active_) silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
             ps_.breakChain();   // the table's next cycle has no predecessor (plan 4.18)
             // The cycle choice's bars follow time through the excursion: its length in S3's bins (plan 4.24).
-            if (s3Active_ && ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack));
+            if (s3Active_ && ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack, cycle_));
             return;
         }
         if (!s3Active_) {
@@ -781,7 +781,7 @@ private:
         repN_ /= nb_;
         haveRepN_ = true;
         if (silenceStep(any, periodF)) {   // freeze / reset on silence
-            if (ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack));   // the bars keep time (plan 4.24)
+            if (ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack, periodF));   // the bars keep time (plan 4.24)
             return;
         }
         bool novel = false;
@@ -862,7 +862,7 @@ private:
         // its novelty x0.25), then its own learning, of the kick gate's hits.
         if (ccOn_) {
             RsProfScope prof(RsProfile::CHOICE);
-            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack), keepHit);
+            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack, periodF), keepHit);
         }
         if (novel)
             for (int i = 0; i < nb_; i++) {
@@ -960,11 +960,8 @@ private:
     float psPred_ = 0.0f, sum1_ = 0.0f, sumPs_ = 0.0f;
     // the cycle choice (plan 4.24)
     CycleChoice cc_;
-    // the pointers' anchor (toNextBins): its frame and back, and the bins from it to the last start stepped to (ccAnchor_:
-    // re-anchor at the next step)
-    uint32_t ccAnchorFrame_ = 0;
-    float ccAnchorBack_ = 0.0f;
-    int32_t ccPos_ = 0;
+    // the pointers' carried remainder (toNextBins), Q16 bins; ccAnchor_: zero it at the next step (S3's reset)
+    int32_t ccCarry_ = 0;
 
     // the kick evidence (plan 4.25)
     KickEvidence ke_;
