@@ -192,9 +192,7 @@ public:
     // its inputs, after the call, so the Python mirror can replay them and compare the outputs.
     using SignalsTraceHook = void (*)(void* ctx, char kind, const float* in, int n, const RhythmSignals& out);
     void setSignalsTraceHook(SignalsTraceHook hook, void* ctx) { signalsTraceHook_ = hook; signalsTraceCtx_ = ctx; }
-    // Test switch (plan 4.18, L4): the pattern-sequence table off; every other output must stay byte-identical.
-    void setPatternSequenceForTest(bool on) { rhythmSignals_.setPatternSequence(on); }
-    void setCycleChoiceForTest(bool on) { rhythmSignals_.setCycleChoice(on); }
+    // Test switches (L4): one part of RhythmSignals off; every other output must stay byte-identical.
     void setKickEvidenceForTest(bool on) { rhythmSignals_.setKickEvidence(on); }
     void setKickGateForTest(bool on) { rhythmSignals_.setKickGate(on); }
     void setSnareForTest(bool on) { rhythmSignals_.setSnare(on); }
@@ -292,12 +290,12 @@ public:
     uint32_t getRhythmSignalsMaxUs() const { return rsCost_.maxClosed; }
     // Where that time goes, per spectral frame (mean / max us over the same window), on the fine cost clock
     // (ISystemTime::costTicks): the kick evidence's band means (in the tracker), the per-frame pickers and events, the
-    // kick evidence (plan 4.25), a tempo decision's S1/S2, a cycle's S3 with peakiness and trust, the pattern-sequence
-    // table (4.18), the cycle choice (4.24), the snare score (stage D; 0 until it is built), S2's event votes. json info
-    // rsStageUs.
-    // RS_STAGE_DECISION is S1 and S2's agreement; S2's event votes are RS_STAGE_VOTES (appended: indices stay).
+    // kick evidence (plan 4.25), a tempo decision's S1/S2, a cycle's S3 with peakiness and trust, the snare score
+    // (stage D), S2's event votes. json info rsStageUs.
+    // RS_STAGE_DECISION is S1 and S2's agreement; S2's event votes are RS_STAGE_VOTES. The pattern-sequence table's and
+    // the cycle choice's stages (after S3) went with them on 2026-12-08: the snare and the votes moved up two.
     enum RsStage { RS_STAGE_KE_BANDS = 0, RS_STAGE_PICKERS, RS_STAGE_KICK_EVIDENCE, RS_STAGE_DECISION, RS_STAGE_S3,
-                   RS_STAGE_TABLE, RS_STAGE_CHOICE, RS_STAGE_SNARE, RS_STAGE_VOTES, RS_STAGES };
+                   RS_STAGE_SNARE, RS_STAGE_VOTES, RS_STAGES };
     uint32_t getRsStageUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].mean : 0; }
     uint32_t getRsStageMaxUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].maxClosed : 0; }
     // The code's own time (audio/RsOwnTime.h): per stage, its mean per call over the spans no interrupt landed in

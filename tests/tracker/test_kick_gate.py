@@ -1,16 +1,15 @@
 """L1 for the kick gate (plan 4.25, owner-approved 2026-12-06, reference rate redesigned 2026-12-07): S3
-(repetition.Repetition with conf) and the cycle choice (cycle_choice_ref, keep) learn each kick event as a hit only where
-its slot confirms at least half the reference rate, each bin's confirmation rate weighted by its confirmed events. Known
-answers derived here from the definition (2 (2 c_j + 1)(N2 + 1) >= (n_j + 1)(2 C2 + 1), C2 = sum c^2, N2 = sum c n,
-whole counts), and the must-fail mutants (plan 3.3).
+(repetition.Repetition with conf) learns each kick event as a hit only where its slot confirms at least half the
+reference rate, each bin's confirmation rate weighted by its confirmed events. Known answers derived here from the
+definition (2 (2 c_j + 1)(N2 + 1) >= (n_j + 1)(2 C2 + 1), C2 = sum c^2, N2 = sum c n, whole counts), and the must-fail
+mutants (plan 3.3). Until 2026-12-08 the cycle choice and the pattern-sequence table learned and scored the gate's hits
+too; their cases went with them.
 """
 
 from __future__ import annotations
 
 import numpy as np
 
-import cycle_choice_ref as R
-import cycle_choice_xref as CX
 import repetition as REP
 
 NB = 16
@@ -50,7 +49,7 @@ def test_every_event_confirmed_keeps_every_bin():
 def test_all_confirmed_learns_exactly_as_before():
     """conf all True (or None) gives the counts of S3 without the gate, through novelty, remaps and the ceiling."""
     rng = np.random.default_rng(2)
-    a, b = CX.Q8Repetition(NB, T, None), CX.Q8Repetition(NB, T, None)
+    a, b = REP.Q8Repetition(NB, T, None), REP.Q8Repetition(NB, T, None)
     for t in range(3000):
         if t == 1000:
             assert a.remap(2 * T) == b.remap(2 * T)
@@ -96,18 +95,6 @@ def test_a_steady_cycle_with_gated_bass_scores_as_repeating():
             assert og["rep"] >= 0.9, (t, og["rep"])
             assert abs(og["rep"] - oc["rep"]) < 0.05, (t, og["rep"], oc["rep"])
             assert ou["rep"] >= 0.9
-
-
-def test_the_table_scores_the_kept_hits():
-    """pattern_sequence_ref.FixedCycle on the same stream: the table's repPred of the cycle (ps) is scored on S3's kept
-    hits too, so it stays with S3's on a steady cycle."""
-    import pattern_sequence_ref as PR
-    kicks, bass = [0, 4, 8, 12], [2, 6, 10]
-    fc = PR.FixedCycle(NB, T)
-    for t in range(60):
-        o = fc.step(mask(kicks + bass), mask(kicks))
-        if t >= 20 and not np.isnan(o["ps"]):
-            assert o["ps"] >= 0.85, (t, o["ps"])
 
 
 def dense_bass(n_cycles):
@@ -226,7 +213,7 @@ def test_an_events_own_flag_doesnt_set_its_verdict():
 
 
 def test_the_slot_counts_follow_the_section_rules_and_fit_uint8():
-    rep = CX.Q8Repetition(NB, T, None)
+    rep = REP.Q8Repetition(NB, T, None)
     rng = np.random.default_rng(3)
     for t in range(10000):
         rep.step(mask([0, 4, 8]), mask([0] + ([4] if rng.random() < 0.5 else [])))
@@ -236,25 +223,6 @@ def test_the_slot_counts_follow_the_section_rules_and_fit_uint8():
     assert np.array_equal(rep.c, np.tile(c, 2) // 2) and np.array_equal(rep.n, np.tile(n, 2) // 2)
     rep.reset()
     assert not rep.c.any() and not rep.n.any()
-
-
-def test_the_cycle_choice_learns_the_gates_hits():
-    """A candidate fed hits [0, 8] with keep only at 0: bin 0 learns a hit, bin 8 a miss; with keep None both hit."""
-    a, b = R.Candidate(4, 64), R.Candidate(4, 64)
-    a.learn(mask([0, 8]), mask([0]))
-    b.learn(mask([0, 8]))
-    assert a.a[0] == 1 and a.b[8] == 1 and a.a[8] == 0
-    assert b.a[0] == 1 and b.a[8] == 1
-
-
-def test_a_dropped_hit_still_takes_part_in_the_snap():
-    """Bin 4 expects a hit (p > 1/2); a hit at 5 snaps to 4 and is dropped: bin 4 learns a miss, bin 5 a miss."""
-    c = R.Candidate(4, 64)
-    for _ in range(5):
-        c.learn(mask([4]))
-    before = (c.a[4], c.b[4], c.a[5], c.b[5])
-    c.learn(mask([5]), np.zeros(NB, bool))
-    assert (c.a[4], c.b[4], c.a[5], c.b[5]) == (before[0], before[1] + 1, before[2], before[3] + 1)
 
 
 # --- mutants (plan 3.3) ----------------------------------------------------------------------------------------------

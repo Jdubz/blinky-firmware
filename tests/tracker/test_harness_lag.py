@@ -211,8 +211,7 @@ NOT_KNOWN_LAG = {
 REVIEW_STUDIES = {
     "confidence_study.py": "HL.ONSET_S", "drum_errors_study.py": "HL.ONSET_S", "diagnostics_study.py": "HL.ONSET_S",
     "pattern_loss_study.py": "HL.ONSET_S", "phase2_study.py": "HL.ONSET_S", "trust_study.py": "HL.ONSET_S",
-    "pattern_sequence_study.py": "HL.KICK_EVENT_S", "ducking_study.py": "HL.KICK_EVENT_S",
-    "cycle_choice_study.py": "HL.KICK_EVENT_S", "tatum_study.py": "HL.ONSET_S",
+    "ducking_study.py": "HL.KICK_EVENT_S", "memory_fold_study.py": "HL.KICK_EVENT_S", "tatum_study.py": "HL.ONSET_S",
     "snare_stage_d_study.py": "HL.CANDIDATE_S", "snare_memory_study.py": "HL.CANDIDATE_S",
     "before_after_study.py": "HL.ONSET_S",
 }

@@ -33,7 +33,6 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
-import cycle_choice_ref as CR  # noqa: E402
 import harness_lag as HL  # noqa: E402
 import repetition as REP  # noqa: E402
 import rhythm_ref as RR  # noqa: E402
@@ -185,12 +184,12 @@ class SectionMemory:
 
     def __init__(self, ek: np.ndarray, t_half, chip: bool = False):
         self.ek, self.t_half, self.rep = ek, t_half, None
-        # chip: the chip's S3 (Q8 storage, cycle_choice_ref.Q8Repetition, and the kick gate on the rejections step()
+        # chip: the chip's S3 (Q8 storage, repetition.Q8Repetition, and the kick gate on the rejections step()
         # is given), the S3 S1's re-open reads on the chip since the kick gate (plan 4.25)
         self.chip = chip
 
     def _new(self, nb: int, period_s: float) -> REP.Repetition:
-        return (CR.Q8Repetition if self.chip else REP.Repetition)(nb, period_s, self.t_half)
+        return (REP.Q8Repetition if self.chip else REP.Repetition)(nb, period_s, self.t_half)
 
     def step(self, cycle, L: float | None = None, now: int | None = None, rejected: set | None = None,
              cyc: tuple | None = None, nxt: tuple | None = None) -> dict:

@@ -34,7 +34,6 @@ from pathlib import Path
 
 import numpy as np
 
-import cycle_choice_ref as CR
 import phase2_study as P
 import repetition as REP
 import rhythm_ref as RR
@@ -92,7 +91,7 @@ def load(files: dict[str, Path]) -> Run:
                cycles=tracker_cycles(files["sig"]), decisions=kick_decisions(files["sig"]))
 
 
-KE_AT = 19   # the kick evidence's 8 trace fields (kick_evidence_xref.KE_AT): decided total, ..., event frame, P, n, kick
+KE_AT = 12   # the kick evidence's 8 trace fields (kick_evidence_xref.KE_AT): decided total, ..., event frame, P, n, kick
 
 
 def kick_decisions(sig: Path) -> list[tuple[int, int, bool]]:
@@ -479,9 +478,9 @@ def replay_section_memory(run: Run) -> dict:
     call), against the firmware's kick events, as RhythmSignals::scoreCycle does, and compared with the traced
     repPred and repN after the call.
 
-    Firmware-only, by design: counts in Q8. Exact (2026-12-08, #385): S3 is cycle_choice_ref.Q8Repetition, which
+    Firmware-only, by design: counts in Q8. Exact (2026-12-08, #385): S3 is repetition.Q8Repetition, which
     floors after every division as the chip's integer counts do, so repPred and repN compare within 1e-4 on every
-    cycle (pattern_sequence_xref has done so since 2026-12-07). Until then the float reference was compared within
+    cycle (s3_xref compares the counts themselves). Until then the float reference was compared within
     Q8_TOL only on cycles whose counts were off the grid, and a remap to x2 and back (techno-dub-groove under #385)
     summed its halves back onto the grid with other values than the chip's truncated ones, then failed at 1e-4; cycles
     longer than 88 bins skipped (applied here too and counted); the newest 96 kick events (cycles where an event in the
@@ -541,7 +540,7 @@ def _q8_exact(rep: REP.Repetition) -> bool:
 def _fresh(nb: int, period_s: float, out: dict, old: REP.Repetition | None = None) -> REP.Repetition:
     """A new tracker for a (re)activation. The firmware's silence clocks (quiet_, frozen_) live outside S3's counts
     and survive a deactivation and a reset, as Repetition.reset() keeps them: carry them over."""
-    rep = CR.Q8Repetition(nb, period_s, None)   # the chip's Q8 storage (replay_section_memory)
+    rep = REP.Q8Repetition(nb, period_s, None)   # the chip's Q8 storage (replay_section_memory)
     rep.quiet_s, rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else out.get("_quiet", (0.0, 0.0))
     return rep
 
@@ -856,12 +855,11 @@ def l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
 
 
 # The kick gate's L4 (plan 4.25, owner 2026-12-06): what it may change, and nothing else. S3's outputs (repPred, repN),
-# the trust Q that reads repPred (reported; the LEDs read it only with beatgatetrust on, off by default), the
-# pattern-sequence table (it reads S3's rate and repPred) and the cycle choice. The trace's mirror fields are (L,
-# locked, support, agree, agree_lock, rep_pred, rep_n, peakiness, switches, kick_total, trust, high_total), then the
-# table's 4 and the choice's 3.
-GATE_COLUMNS = ("rep_pred", "rep_n", "beat_trust", "ps_pred", "ps_choice", "cc_mult", "cc_f", "cc_f1")
-GATE_TRACE = frozenset({5, 6, 10, 12, 13, 14, 15, 16, 17, 18})
+# the trust Q that reads repPred (reported; the LEDs read it only with beatgatetrust on, off by default). The trace's
+# mirror fields are (L, locked, support, agree, agree_lock, rep_pred, rep_n, peakiness, switches, kick_total, trust,
+# high_total). (The pattern-sequence table and the cycle choice, which read S3 too, were removed 2026-12-08.)
+GATE_COLUMNS = ("rep_pred", "rep_n", "beat_trust")
+GATE_TRACE = frozenset({5, 6, 10})
 
 
 def gate_l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:

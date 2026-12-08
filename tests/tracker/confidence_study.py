@@ -171,7 +171,7 @@ def peaks(pat: np.ndarray, min_peak: float = PEAK_MIN) -> np.ndarray:
 
 def pair_index(ref: np.ndarray, est: np.ndarray, tol: float) -> list[tuple[int, int]]:
     """A maximum one-to-one matching within tol, as (ref index, est index). `est` must be sorted. Closest pairs are
-    taken first, then augmenting paths (Kuhn's, as cycle_choice_ref.max_matching) add every pair the greedy pass
+    taken first, then augmenting paths (Kuhn's, as stream_choice_ref.max_matching) add every pair the greedy pass
     missed: closest-first alone can take a pair that leaves two others unmatched (2026-12-07, the measurement review),
     so it under-counted matches on dense or conflicting hits."""
     nbr = [list(range(np.searchsorted(est, r - tol), np.searchsorted(est, r + tol, side="right"))) for r in ref]
@@ -284,6 +284,16 @@ def window_starts(tl: np.ndarray, end: float) -> list[float]:
     while w0 + WIN_S <= end:
         if (((tl >= w0) & (tl < w0 + WIN_S)).sum()) >= 10:
             out.append(w0)
+        w0 += HOP_S
+    return out
+
+
+def span_window_starts(end_label: float) -> list[float]:
+    """Every window start (label clock) from warm-up in HOP_S steps while the window fits before `end_label`: the
+    memory studies' grid (window_starts without the row count; pattern_sequence_study's until 2026-12-08)."""
+    out, w0 = [], WARMUP_S
+    while w0 + WIN_S <= end_label:
+        out.append(w0)
         w0 += HOP_S
     return out
 

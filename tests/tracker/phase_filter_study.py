@@ -9,9 +9,9 @@ Per review, today and the shadow, on the same run:
          placed over the cycle, at the onsets' known lag), at h = 1, 2, 4. Today's cycles are the tracker's reports
          (tracker_cycles); the shadow's are its own reports (phase_filter_whatif.shadow_cycles), each with the tracker's
          pattern then. So the two differ by the phase alone.
-  T3s    the chip's nRF52840 snare events (--snare-dump) as the snare memory's evidence on the cycle choice's chosen form,
-         and the human snares (perfect evidence, at the kick events' known lag as snare_memory_study), each at the run's
-         cycles: today's, or the shadow's in their place
+  T3s    the chip's nRF52840 snare events (--snare-dump) as the snare memory's evidence on its form (S3's 1x; the cycle
+         choice's chosen form until its removal, 2026-12-08), and the human snares (perfect evidence, at the kick
+         events' known lag as snare_memory_study), each at the run's cycles: today's, or the shadow's in their place
          (phase_filter_whatif.shadow_run), at h = 1, 2, 4
   T2     on the frame clock for both phases (phase_filter_whatif.t2_frames), beside phase 1's T2 for today (the rows')
   T1     the diagnostic (the period is the tracker's either way)
@@ -46,7 +46,6 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
 import harness_lag as HL  # noqa: E402
-import pattern_sequence_study as PS  # noqa: E402
 import phase_filter_ref as R  # noqa: E402
 import phase_filter_whatif as W  # noqa: E402
 import snare_memory_study as SM  # noqa: E402
@@ -67,8 +66,8 @@ def mean_of(wins: list[dict], k: str) -> float | None:
     return round(float(np.nanmean(v)), 3) if np.isfinite(v).any() else None
 
 
-def snare_t3s(run, sn_events, labels, snares: np.ndarray, beat_f: float, end: float, kick_lag: float) -> dict:
-    """T3s per horizon on the chosen form at the given run's cycles, per window: the chip's nRF52840 snare events (at
+def snare_t3s(run, sn_events, labels, snares: np.ndarray, end: float, kick_lag: float) -> dict:
+    """T3s per horizon on the memory's form (SM.BAR_FORM) at the given run's cycles, per window: the chip's nRF52840 snare events (at
     the frame clock's known lag, harness_lag.CANDIDATE_S; ONSET_S, the rows' clock, until 2026-12-08) and the human snares (placed and scored at the kick events' known lag, kick_lag), as
     snare_memory_study does, so today's columns equal its (the control). The variants' means come from
     snare_memory_study.shared_snare_means, on the windows every variant scores."""
@@ -76,11 +75,11 @@ def snare_t3s(run, sn_events, labels, snares: np.ndarray, beat_f: float, end: fl
         return {}
     ev_t = np.asarray([n / FPS for n, _ in sn_events], float)
     chk = HL.known(ev_t[ev_t >= C.WARMUP_S], snares, end - C.WARMUP_S, HL.CANDIDATE_S, "nrf snare events")
-    t = SM.t3s_windows(run, SM.provider_of(sn_events), snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
-    out = {"nrf": {h: t.get(f"chosen_h{h}") for h in HORIZONS}}
+    t = SM.t3s_windows(run, SM.provider_of(sn_events), snares, C.span_window_starts(end - chk.lag_s), chk.lag_s)
+    out = {"nrf": {h: t.get(f"{SM.BAR_FORM}_h{h}") for h in HORIZONS}}
     human = [int(round((s + kick_lag) * FPS)) for s in labels.snares]
-    t = SM.t3s_windows(run, SM.constant(human), snares, PS.window_starts(end - kick_lag), kick_lag, beat_f)
-    out["human"] = {h: t.get(f"chosen_h{h}") for h in HORIZONS}
+    t = SM.t3s_windows(run, SM.constant(human), snares, C.span_window_starts(end - kick_lag), kick_lag)
+    out["human"] = {h: t.get(f"{SM.BAR_FORM}_h{h}") for h in HORIZONS}
     return out
 
 
@@ -114,7 +113,6 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     det, _ = edges(rows)
     lag = C.detection_lag(det, labels, end, HL.ONSET_S, f"{stem} onsets")
     g = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
-    beat_f = g["beat_s"] * FPS
     kicks = np.asarray([k for k in labels.kicks if C.WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if C.WARMUP_S <= s <= end], float)
     sn_events = SM.chip_events(SX.read_dump(d / "run" / "snare.csv"))
@@ -134,7 +132,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         for w, v in zip(wins, t2f):
             w["T2_frames"] = v
         all_wins[name] = wins
-        sn_w[name] = snare_t3s(runs[name], sn_events, labels, snares, beat_f, sn_end, kchk.lag_s)
+        sn_w[name] = snare_t3s(runs[name], sn_events, labels, snares, sn_end, kchk.lag_s)
         rec = {"cycles": ncyc, "T1": mean_of(wins, "T1"), "T2_rows": mean_of(wins, "T2"),
                "T2_frames": mean_of(wins, "T2_frames"), "t3_offset": C.t3_offset_dict(t3chk)}
         if name == "shadow":
@@ -194,7 +192,7 @@ def bar(tracks: list[dict], h: int = 1) -> dict:
     return {"h": h, "T3_delta": m(d3), "up": up, "n": len(d3), "T3_down": down3, "T3s_delta": m(ds), "T3s_down": downs,
             "T3_delta_d4_timing": m(timing), "checks": [c1, c2, c3, c4], "met": bool(c1 and c2 and c3 and c4),
             "verdict_T3": V.summarize({n: round(x, 3) for n, x in d3}, V.kick_noise("1x")),
-            "verdict_T3s": V.summarize({n: round(x, 3) for n, x in ds}, V.snare_noise("chosen"))}
+            "verdict_T3s": V.summarize({n: round(x, 3) for n, x in ds}, V.snare_noise(SM.BAR_FORM))}
 
 
 # --- report -------------------------------------------------------------------------------------------------------------
@@ -221,7 +219,7 @@ def report(tracks: list[dict], flags: list[dict]) -> str:
     L = ["## The phase filter's what-if (plan 4.17 L5): the shadow phase beside today's (harness only)", "",
          f"{len(tracks)} complete reviews, device level. Today = the tracker's own cycles; shadow = the PIPPET filter's "
          "cycles on the same run, each with the tracker's pattern then. T3 at the onsets' known lag; T3s = the chip's "
-         "nRF52840 snare events on the chosen form (human snares in brackets).", ""]
+         "nRF52840 snare events on the memory's form, 1x (human snares in brackets).", ""]
     for h in HORIZONS:
         key = "T3" if h == 1 else f"T3_h{h}"
         L += [f"### h = {h} (today / shadow)", "", "| track | T1 | T3 | T3s nrf | T3s human |", "|---|---|---|---|---|"]

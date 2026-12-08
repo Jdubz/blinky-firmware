@@ -49,7 +49,7 @@ remap, halved at the ceiling; each a floor, as the chip's uint8 counts). An even
 2 (2 c_j + 1)(N2 + 1) >= (n_j + 1)(2 C2 + 1), C2 = sum c^2 and N2 = sum c n over the bins (the reference rate weighted by
 confirmed events; until 2026-12-07 C and N were pooled over the bins with 2 n >= max n), read before the cycle is
 counted (gate_keep). With every event confirmed every bin keeps (c = n), so conf None or
-all True learns exactly as before. out["keep"]: each raw hit's verdict (the cycle choice learns with it).
+all True learns exactly as before. out["keep"]: each raw hit's verdict.
 
 A cycle cut short (plan 4.7, 2026-12-08, a code review): a forward phase correction can start the next cycle before
 this one's period is out. The cycle then collects up to half a bin before the next start (end_s, the span to it), and
@@ -58,6 +58,12 @@ start are neither hit nor miss for this cycle, and a kick there is the next cycl
 mutant of before: the whole window, frames not yet heard learned as misses and an overlap's kick learned twice.
 
 Phase 0 runs it on the owner's labelled kicks and snares; phase 2 on un-biased kick-band events.
+
+The chip's storage (Q8Repetition): RhythmSignals keeps every count in Q8 (whole 1/256ths, uint16), so a division
+truncates. q8() applies that after each division (the novelty quarter, the ceiling's halving, a remap's division), and
+nowhere else: increments are whole cycles, so counts stay on the Q8 grid and the reference equals the chip exactly.
+read() is the 1x's prediction of the coming cycle from the counts, as the studies place it. (Moved here from
+cycle_choice_ref on 2026-12-08, when the cycle choice was removed: they are S3's.)
 """
 
 from __future__ import annotations
@@ -82,6 +88,7 @@ SLOT_W_MISS = 4
 SLOT_H = 29            # the alarm: above a one-bar fill on a beat cycle (4 x 7 = 28)
 SAME_LOCK_BY_ID = True  # S3's same lock is S1's (no switch since; 2026-12-08); False: the value's (the defect, a mutant)
 HEARD_ONLY = True      # a cycle cut short learns its heard bins only (2026-12-08; False: its whole window, the defect)
+PEAK_MIN = 0.4         # read(): a predicted hit's p (M1's reading of a probability pattern, ceiling_study.PEAK_MIN)
 
 
 class Lock(float):
@@ -374,8 +381,7 @@ class Repetition:
         """Score this cycle, then update. conf: the kick gate's per-bin confirmation (None: every event confirmed).
         nh: the heard bins of a cycle cut short by the next start (heard_bins; None: all): only they score and learn,
         the rest are neither hit nor miss. Returns {"rep": repPred or nan, "scored", "frozen", "novelty", "n", "keep",
-        "score_hits"} (score_hits: the kept hits the cycle was scored on, which the table scores too; None when
-        frozen)."""
+        "score_hits"} (score_hits: the kept hits the cycle was scored on; None when frozen)."""
         out = {"rep": float("nan"), "scored": False, "frozen": False, "novelty": False, "reset": False,
                "new_slot": False, "n": float((self.alpha + self.beta).mean()), "keep": None, "score_hits": None}
         quiet = self.silence(bool(hits.any()), self.cycle_s)
@@ -554,3 +560,48 @@ class Repetition:
             self.c = self.c.reshape(k, self.nb).sum(axis=0)
             self.n = self.n.reshape(k, self.nb).sum(axis=0)
         return "remap"
+
+
+def q8(x):
+    """The chip's Q8 storage after a division: down to whole 1/256ths (x * 256 is exact in float64)."""
+    return np.floor(np.asarray(x, float) * 256.0) / 256.0
+
+
+def prob(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return (a + PRIOR) / (a + b + 2 * PRIOR)
+
+
+def read(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Predicted hits of a circular pattern of counts: learned as a hit (a > 0), >= left, > right, p >= PEAK_MIN. A bin
+    seen only as misses is never predicted (since 2026-12-08: a novelty quarter or a x4 remap could take its b to 1/4
+    or less, p = 0.5 / (b + 1) >= 0.4)."""
+    p = prob(np.asarray(a, float), np.asarray(b, float))
+    learned = np.asarray(a) > 0
+    return learned & (p >= np.roll(p, 1)) & (p > np.roll(p, -1)) & (p >= PEAK_MIN)
+
+
+class Q8Repetition(Repetition):
+    """S3's reference with the chip's Q8 storage as a separate rounding step: every division truncates to whole
+    1/256ths (RhythmSignals keeps uint16 Q8 counts and divides them as integers). Repetition's own updates are
+    unchanged; this floors after them. Exact: floor((x + c) / 2) = floor((floor(x) + c) / 2) for whole c, so flooring
+    once after an update equals the chip's flooring at each division within it. RhythmSignals' remap to a shorter
+    cycle also halves a summed bin while it is over the ceiling (Repetition doesn't); that is added here."""
+
+    def step(self, hits, conf=None, nh=None):
+        o = super().step(hits, conf, nh)
+        self.alpha, self.beta = q8(self.alpha), q8(self.beta)
+        return o
+
+    def remap(self, cycle_s, family_tol=0.04, lock_s=None):
+        old_nb = self.nb
+        how = super().remap(cycle_s, family_tol, lock_s)
+        a, b = q8(self.alpha), q8(self.beta)
+        if how == "remap" and self.nb < old_nb:
+            while True:
+                over = a + b > COUNT_CEIL
+                if not over.any():
+                    break
+                a, b = np.where(over, q8(a * 0.5), a), np.where(over, q8(b * 0.5), b)
+                self.c, self.n = np.where(over, self.c // 2, self.c), np.where(over, self.n // 2, self.n)   # the gate's
+        self.alpha, self.beta = a, b
+        return how

@@ -7,7 +7,7 @@ Per review, one harness run at the device level (pattern bias 0.3, the default) 
 dumps. The evidence streams:
 
   human   the human snares at the chip's own cycles and lock: the perfect-evidence ceiling, exactly as the plan's
-          section 9 measured it (pattern_sequence_study / cycle_choice_study's snare_wraps)
+          section 9 measured it (memory_fold_study's snare_wraps)
   s3      the chip's snare events (p >= tau) from the ESP32-S3's configuration (--snare-full-dump, standalone)
   nrf     the same from the nRF52840's configuration (--snare-dump, RhythmSignals' instance on the host)
   high    the snare evidence the chip had before stage D: RhythmSignals' high-band events (getHighFlux, the fitted
@@ -16,13 +16,13 @@ dumps. The evidence streams:
 
 The chip's events are causal: an event counts for a cycle only if it was decided (2 frames after its candidate, or
 more after an overrun: the dump's own decision frame, dframe) by the frame the cycle is scored at (causal_events). A memory of such events scores a cycle once every event in its window is
-decided, the events' decision latency after the cycle's report (provider_of; plan section 10 item 7). The memories are the references L3 shows equal the chip's code, run
-over the chip's own cycles and lock:
+decided, the events' decision latency after the cycle's report (provider_of; plan section 10 item 7). The memory is the
+reference L3 shows equals the chip's code, run over the chip's own cycles and lock:
 
-  1x       S3's counts (pattern_sequence_xref.Replay)
-  table    the pattern-sequence table over S3's cycles (plan 4.18 (b))
-  chosen   the cycle choice's pick (cycle_choice_xref.Replay, plan 4.24: realised F, hysteresis)
-  bar      the predictor nearest 4 human beats (an oracle, the cycle choice study's)
+  1x       S3's counts (s3_xref.Replay)
+
+(The pattern-sequence table, the cycle choice's pick and the bar oracle among its candidates were memories here too
+until 2026-12-08, when both structures were removed: plan section 9.)
 
 T3s: the plan's T3 against the human snares (section 6), at horizons 1, 2 and 4, through the studies' own t3_table.
 The human evidence is placed at the kick events' known lag (as the plan's numbers were), the chip's events at the
@@ -32,7 +32,7 @@ known lag of picker onsets on the frame clock (harness_lag.CANDIDATE_S; until 20
 The verdict's stream (2026-12-07, the review's item 1): the chip's snare score held out (each track's leave-one-track-out
 weights, nrf_heldout) with its threshold chosen by held-out snare prediction instead of hit F (nrf_tau). False positives
 are what break a pattern, so precision limits T3s more than F weighs it; the stream reports p for every candidate (D.1),
-so any rule on p is offline. Each track's tau maximises the mean chosen T3s at h = 1 over the other tracks (tau_sweep,
+so any rule on p is offline. Each track's tau maximises the mean 1x T3s at h = 1 over the other tracks (tau_sweep,
 loto_tau), never its own.
 
 The section reset's threshold h (2026-12-07, item 3) is sized by the CUSUM's average run lengths (cusum_arl.py) at the
@@ -41,7 +41,7 @@ fill bound whose mean per-review family-wise false-alarm probability is at most 
 that h.
 
 Also per review: the chip's snare events against the human snares (F at +-50 ms, the reviewed window after warm-up:
-D.8's L5 first part), and the role verdict (D.1): the share of the chip's events that fall where the chosen memory
+D.8's L5 first part), and the role verdict (D.1): the share of the chip's events that fall where the memory
 predicted a snare for that cycle (+-50 ms), and the precision against the human snares of the events in and out of
 pattern. Every number is reported per track, misses included; none is a pass mark (owner, 2026-12-03).
 
@@ -64,13 +64,11 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
 import cusum_arl as ARL  # noqa: E402
-import cycle_choice_study as CS  # noqa: E402
-import cycle_choice_xref as CX  # noqa: E402
 import harness_lag as HL  # noqa: E402
-import pattern_sequence_study as PS  # noqa: E402
-import pattern_sequence_xref as PX  # noqa: E402
+import memory_fold_study as CS  # noqa: E402
 import repetition as REP  # noqa: E402
 import rhythm_xref as X  # noqa: E402
+import s3_xref as S3X  # noqa: E402
 import snare_xref as SX  # noqa: E402
 import verdict as V  # noqa: E402
 
@@ -78,16 +76,17 @@ FPS = 62.5
 DECISION_FRAMES = 2       # the snare score's nominal decision latency (D.3); the chip's events carry their own (dframe)
 TOL = 0.05
 HORIZONS = C.HORIZONS
-FORMS = ("1x", "table", "chosen", "bar")
+FORMS = ("1x",)
 EVIDENCE = ("human", "high", "s3", "nrf", "nrf_heldout", "nrf_tau")   # nrf: SnareWeights.h, in-sample; nrf_heldout:
 #   each track's leave-one-track-out fold at the fold's tau (chosen by hit F); nrf_tau: the same p at the tau chosen
 #   by the other tracks' T3s (loto_tau): the verdict's stream since 2026-12-07
 VERDICT_EV = "nrf_tau"
 TAUS = tuple(round(0.05 * k, 2) for k in range(1, 20))   # the tau grid (stage A's TAUS)
-TAU_FORM, TAU_H = "chosen", 1                            # what tau is chosen by: the verdict's form and horizon
-# The bar (proposed, as the plan's 4.24: the owner may change it): the chip's snare events against the evidence the chip
-# had before (high), on the form carried (chosen): the mean T3s up, and no track down by more than BAR_DROP.
-BAR_FORM = "chosen"
+TAU_FORM, TAU_H = "1x", 1                                # what tau is chosen by: the verdict's form and horizon
+# The bar (proposed: the owner may change it): the chip's snare events against the evidence the chip had before (high),
+# on the memory (1x; the cycle choice's pick until its removal, 2026-12-08): the mean T3s up, and no track down by more
+# than BAR_DROP.
+BAR_FORM = "1x"
 BAR_DROP = 0.02
 
 Provider = Callable[[int], list]
@@ -138,7 +137,7 @@ def constant(frames: list[int]) -> Provider:
 
 def kick_provider(run: X.Run) -> Provider:
     """The chip's kick events as its RhythmSignals saw them at each cycle call: the onFrame calls before that call in
-    the trace (the order cycle_choice_xref.replay reads them in), so today's memory driven by it is the chip's own."""
+    the trace (the order s3_xref.replay reads them in), so today's memory driven by it is the chip's own."""
     seen, at, pk = [], {}, 0
     for kind, ins, o in run.trace:
         if kind == "F":
@@ -150,37 +149,11 @@ def kick_provider(run: X.Run) -> Provider:
     return lambda frame: seen[:at[frame]]
 
 
-def table_wraps(run: X.Run, events: Provider, new_slot: bool = False, gate: bool = False) -> list[PS.Wrap]:
-    """pattern_sequence_study.snare_wraps, the evidence at each cycle call from `events` (its loop, its lock).
+def memory_wraps(run: X.Run, events: Provider, new_slot: bool = False, gate: bool = False) -> list[CS.Wrap]:
+    """memory_fold_study.snare_wraps, the evidence at each cycle call from `events` (its loop, its lock rule).
     new_slot: S3 with the section reset on a new slot (plan 4.7, 2026-12-06). gate: S3 learns through the kick gate on
     the chip's kick-evidence decisions (plan 4.25; the chip's own kick memory since 2026-12-06)."""
-    rp = PX.Replay(new_slot=new_slot, decisions=run.decisions if gate else None)
-    prev, out = None, []
-    for i, (kind, ins, o) in enumerate(run.trace):
-        if kind != "C":
-            continue
-        frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
-        if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], events(frame), at=i, cyc=(prev[0], prev[1]),
-                     nxt=(frame, back))
-        prev = (frame, back, period, o[X.O_L])
-        if rp.rep is None or abs(period / (rp.rep.cycle_s * FPS) - 1.0) > PS.PERIOD_TOL:
-            continue
-        ph = {}
-        for h in HORIZONS:
-            p = rp.table.predict(h) if rp.table is not None else None
-            if p is not None:
-                ph[h] = p
-        out.append(PS.Wrap(start=C.report_start(frame, back), period=period / FPS, nb=rp.rep.nb,
-                           choice=rp.table.choice if rp.table is not None else 1, p1=rp.rep.p(), ph=ph))
-    return out
-
-
-def choice_wraps(run: X.Run, events: Provider, beat_f: float, new_slot: bool = False,
-                 gate: bool = False) -> list[CS.Wrap]:
-    """cycle_choice_study.snare_wraps, the evidence at each cycle call from `events` (its loop, its lock rule). gate: as
-    table_wraps."""
-    rp = CX.Replay(new_slot=new_slot, decisions=run.decisions if gate else None)
+    rp = S3X.Replay(new_slot=new_slot, decisions=run.decisions if gate else None)
     prev, out = None, []
     first_lock = X.first_lock_tracker()
     for i, (kind, ins, o) in enumerate(run.trace):
@@ -193,29 +166,24 @@ def choice_wraps(run: X.Run, events: Provider, beat_f: float, new_slot: bool = F
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.rep is None:
             continue
-        cands = [(c.n, c.ptr, c.a, c.b) if c is not None else None for c in rp.cc.cands]
-        w = CS.make_wrap(frame, period, rp.rep.nb, rp.rep.cycle_s * FPS, (rp.rep.alpha, rp.rep.beta), cands,
-                         rp.cc.chosen, beat_f, back=back)
+        w = CS.make_wrap(frame, period, rp.rep.nb, rp.rep.cycle_s * FPS, (rp.rep.alpha, rp.rep.beta), back=back)
         if w is not None:
             out.append(w)
     return out
 
 
-def t3s_windows(run: X.Run, events: Provider, snares: np.ndarray, starts: list[float], lag: float, beat_f: float,
+def t3s_windows(run: X.Run, events: Provider, snares: np.ndarray, starts: list[float], lag: float,
                 new_slot: bool = False, gate: bool = False) -> dict:
     """T3s per form and horizon, per window, through the studies' own t3_table. `snares`: the truth scored against
     (the human snares; the human kicks for the kick memory). gate: the kick gate (the kick memory). Every form on the
     windows all the forms cover (verdict.shared)."""
-    tw = PS.t3_table(table_wraps(run, events, new_slot, gate), snares, starts, lag)
-    cw = CS.t3_table(choice_wraps(run, events, beat_f, new_slot, gate), snares, starts, lag, ("1x", "bar", "chosen"))
-    src = {"1x": (tw, "1x"), "table": (tw, "table"), "chosen": (cw, "chosen"), "bar": (cw, "bar")}
-    return V.shared({f"{f}_h{h}": list(t.get((k, h), [])) if t else None for f, (t, k) in src.items()
-                     for h in HORIZONS})
+    t = CS.t3_table(memory_wraps(run, events, new_slot, gate), snares, starts, lag, FORMS)
+    return V.shared({f"{f}_h{h}": list(t.get((f, h), [])) if t else None for f in FORMS for h in HORIZONS})
 
 
 def window_means(w: dict | None) -> dict | None:
     """{key: per-window T3} -> {key: mean} (None where nothing is scored)."""
-    return None if w is None else {k: (PS.mean(v) if v else None) for k, v in w.items()}
+    return None if w is None else {k: (CS.mean(v) if v else None) for k, v in w.items()}
 
 
 def shared_means(tables: dict) -> dict:
@@ -238,11 +206,11 @@ def shared_snare_means(per_variant: dict[str, dict]) -> dict[str, dict]:
     return out
 
 
-def t3s(run: X.Run, events: Provider, snares: np.ndarray, starts: list[float], lag: float, beat_f: float,
+def t3s(run: X.Run, events: Provider, snares: np.ndarray, starts: list[float], lag: float,
         new_slot: bool = False, gate: bool = False) -> dict:
     """T3s per form and horizon (window means) of one stream on its own windows. A study that compares streams
     uses t3s_windows and shared_means instead."""
-    return window_means(t3s_windows(run, events, snares, starts, lag, beat_f, new_slot, gate))
+    return window_means(t3s_windows(run, events, snares, starts, lag, new_slot, gate))
 
 
 # --- the role verdict (D.1) -------------------------------------------------------------------------------------------
@@ -263,11 +231,11 @@ def in_pattern(event_t: np.ndarray, predicted_t: np.ndarray, tol: float = TOL) -
 
 
 def role(events_t: np.ndarray, wraps: list[CS.Wrap], snares: np.ndarray, lag: float) -> dict:
-    """The chosen memory's h = 1 predictions against the chip's events (audio clock): the share in pattern, and each
-    group's precision against the human snares (label clock = audio - lag)."""
+    """The memory's h = 1 predictions against the chip's events (audio clock): the share in pattern, and each group's
+    precision against the human snares (label clock = audio - lag)."""
     if not len(events_t) or not wraps:
         return {"events": int(len(events_t)), "in_share": None, "prec_in": None, "prec_out": None}
-    pred, _ = CS.predicted_times(wraps, "chosen", 1)
+    pred, _ = CS.predicted_times(wraps, "1x", 1)
     inp = in_pattern(events_t, pred)
     hit = in_pattern(events_t - lag, snares)
     pr = lambda m: round(float(hit[m].mean()), 3) if m.any() else None  # noqa: E731
@@ -313,16 +281,15 @@ def heldout_folds(rows_d: list[dict], variant) -> dict[str, dict]:
 # --- tau by held-out snare prediction (2026-12-07) -----------------------------------------------------------------
 
 
-def tau_sweep(run: X.Run, scores: list[tuple[int, int, float]], snares: np.ndarray, end: float, beat_f: float,
+def tau_sweep(run: X.Run, scores: list[tuple[int, int, float]], snares: np.ndarray, end: float,
               taus=TAUS) -> dict[float, float | None]:
     """The memory's T3s (TAU_FORM, TAU_H) on the events of each tau, held-out p, each on the windows all the taus
     cover: {tau: mean}."""
     lag = HL.CANDIDATE_S
-    st = PS.window_starts(end - lag)
+    st = C.span_window_starts(end - lag)
     win = {}
     for tau in taus:
-        cw = CS.t3_table(choice_wraps(run, provider_of(events_at(scores, tau)), beat_f), snares, st, lag,
-                         (TAU_FORM,))
+        cw = CS.t3_table(memory_wraps(run, provider_of(events_at(scores, tau))), snares, st, lag, (TAU_FORM,))
         win[tau] = list(cw.get((TAU_FORM, TAU_H), [])) if cw else None
     return {tau: (V.window_mean(w) if w is not None else None) for tau, w in V.shared(win).items()}
 
@@ -349,11 +316,11 @@ def loto_tau(sweeps: dict[str, dict[float, float | None]]) -> dict[str, float]:
 
 
 def slot_trials(run: X.Run, events: Provider) -> list[dict]:
-    """Today's memory (S3's counts as the cycle choice replay learns them, no reset) over the chip's cycles: on every
+    """Today's memory (S3's counts as its replay learns them, no reset) over the chip's cycles: on every
     learned cycle, the slots the section reset would test (repetition.quiet_slots on the counts before learning, after
     a novelty event's quarter) and whether each was hit (a snapped hit within +-1 bin: repetition.dilate). Per run of
     unchanged bins (a remap, reset or re-formation starts a new group): {"nb", "tested", "hits"} per bin."""
-    rp = CX.Replay()
+    rp = S3X.Replay()
     first_lock = X.first_lock_tracker()
     prev, groups, cur = None, [], None
     for i, (kind, ins, o) in enumerate(run.trace):
@@ -426,7 +393,7 @@ class Review:
         self.snares = np.asarray([s for s in self.labels.snares if WARMUP_S <= s <= self.end], float)
         g = AR.track_grid(np.asarray(self.labels.kicks), np.asarray(self.labels.snares), self.end)
         self.beat_f = g["beat_s"] * FPS
-        self.starts = PS.window_starts(self.end - self.kchk.lag_s)
+        self.starts = C.span_window_starts(self.end - self.kchk.lag_s)
         self.human = [int(round((s + self.kchk.lag_s) * FPS)) for s in self.labels.snares]
         self.high = [int(f) for f in X.frame_numbers(self.run)[X.fw_event_rows(self.run, X.O_HIGHS)]]
         self.frames = self.run.frames      # the exact frame dump (the held-out score reads it)
@@ -494,13 +461,12 @@ def study_track(rv: Review, fold: tuple[dict, object] | None = None, tau: float 
     sw: dict = {}
     if len(snares) >= 8:
         for tag, (prov, lag) in streams.items():
-            sw[tag] = t3s_windows(rv.run, prov, snares, PS.window_starts(end - lag), lag, rv.beat_f)
+            sw[tag] = t3s_windows(rv.run, prov, snares, C.span_window_starts(end - lag), lag)
             if tag in chip_ev:
                 ev_t = np.asarray([n / FPS for n, _ in chip_ev[tag]], float)
-                out["role"][tag] = role(ev_t[ev_t >= rv.warmup], choice_wraps(rv.run, prov, rv.beat_f), snares, lag)
+                out["role"][tag] = role(ev_t[ev_t >= rv.warmup], memory_wraps(rv.run, prov), snares, lag)
     out["_win"] = sw
-    out["_kick_today"] = t3s_windows(rv.run, kick_provider(rv.run), rv.kicks, rv.starts, rv.kchk.lag_s, rv.beat_f,
-                                     gate=True)
+    out["_kick_today"] = t3s_windows(rv.run, kick_provider(rv.run), rv.kicks, rv.starts, rv.kchk.lag_s, gate=True)
     ev_v = VERDICT_EV if VERDICT_EV in chip_ev else "nrf"
     out["slots"] = {"stream": ev_v, "groups": slot_trials(rv.run, streams[ev_v][0])}
     return out
@@ -522,11 +488,11 @@ def reset_part(rv: Review, h: int, fold: tuple[dict, object] | None = None, tau:
     out = {"_win": {}, "resets": {}}
     if len(rv.snares) >= 8:
         for tag, (prov, lag) in streams.items():
-            out["_win"][tag] = t3s_windows(rv.run, prov, rv.snares, PS.window_starts(rv.end - lag), lag, rv.beat_f,
+            out["_win"][tag] = t3s_windows(rv.run, prov, rv.snares, C.span_window_starts(rv.end - lag), lag,
                                            new_slot=h)
             out["resets"][tag] = new_slot_resets(rv.run, prov, h=h)
     kp = kick_provider(rv.run)
-    out["_kick_reset"] = t3s_windows(rv.run, kp, rv.kicks, rv.starts, rv.kchk.lag_s, rv.beat_f, new_slot=h, gate=True)
+    out["_kick_reset"] = t3s_windows(rv.run, kp, rv.kicks, rv.starts, rv.kchk.lag_s, new_slot=h, gate=True)
     out["resets"]["kick"] = new_slot_resets(rv.run, kp, gate=True, h=h)
     return out
 
@@ -547,9 +513,9 @@ def finish_row(row: dict, reset: dict | None) -> dict:
 
 
 def new_slot_resets(run: X.Run, events: Provider, gate: bool = False, h: bool | int = True) -> list[float]:
-    """The times (s) S3 reset on a new slot, driven by `events` over the chip's cycles (cycle_choice_xref.Replay), at
+    """The times (s) S3 reset on a new slot, driven by `events` over the chip's cycles (s3_xref.Replay), at
     threshold h (True: repetition.SLOT_H). gate: the kick gate (the kick memory)."""
-    rp = CX.Replay(new_slot=h, decisions=run.decisions if gate else None)
+    rp = S3X.Replay(new_slot=h, decisions=run.decisions if gate else None)
     prev = None
     first_lock = X.first_lock_tracker()
     for i, (kind, ins, o) in enumerate(run.trace):
@@ -678,7 +644,7 @@ def report(rows: list[dict], extra: dict | None = None) -> str:
         L += tau_report(extra["sweeps"], extra["taus"], rows)
     L += h_report(extra.get("h_info") or {})
     for h in HORIZONS:
-        L += ["", f"### T3s at h = {h}: 1x / table / chosen / bar (oracle)", "",
+        L += ["", f"### T3s at h = {h}: " + " / ".join(FORMS), "",
               "| track | " + " | ".join(EVIDENCE) + " |", "|---|" + "---|" * len(EVIDENCE)]
         for r in rows:
             cells = []
@@ -704,7 +670,7 @@ def report(rows: list[dict], extra: dict | None = None) -> str:
     L.append("HELD-OUT CHECK (the reference with the committed weights against the chip's own events on its dump): "
              + "; ".join(f"{r['track']} {r['heldout_check']}" for r in rows if r.get("heldout_check")))
     L += reset_report(rows)
-    L += ["", "### Role verdict (D.1): events where the chosen memory predicted a snare (+-50 ms), reported only", "",
+    L += ["", "### Role verdict (D.1): events where the memory predicted a snare (+-50 ms), reported only", "",
           "| track | s3 events / in share / precision in / out | nrf events / in share / precision in / out |",
           "|---|---|---|"]
     for r in rows:
@@ -794,7 +760,7 @@ def alarm_detail(run: X.Run, events: Provider, human: list[int], h: bool | int =
     rate rose. For the n_cycles learned cycles before and after the alarm (on the alarm's bins), the share of cycles with
     an event in the slot (+-1 bin) and with a human snare there. A rise in the events with no rise in the human snares
     is a false alarm (no section change at that slot); a rise in both is a real one."""
-    rp = CX.Replay(new_slot=h)
+    rp = S3X.Replay(new_slot=h)
     first_lock = X.first_lock_tracker()
     prev, cyc = None, []      # every learned cycle: (start, period, nb, event hits, human hits)
     alarms = []
@@ -831,8 +797,8 @@ def alarm_detail(run: X.Run, events: Provider, human: list[int], h: bool | int =
 def diagnose(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, bucket_s: float = 5.0,
              h: bool | int = True) -> str:
     """One review, per bucket of bucket_s: the chip's snare events (in-sample, SnareWeights.h) and the human snares in
-    it; the cycle choice replay's cycles there (on the lock, frozen, re-formed, new-slot resets) and its chosen and 1x
-    predictions (bins predicted at h = 1), for each evidence. Then every new-slot alarm (at threshold h) on the snare
+    it; S3's replay's cycles there (on the lock, frozen, re-formed, new-slot resets) and its 1x predictions (bins
+    predicted at h = 1), for each evidence. Then every new-slot alarm (at threshold h) on the snare
     events with its slot's rate before and after, in the events and in the human snares (alarm_detail: a false alarm or
     a section change?). To find why a track's memory never predicts (snare doc 9 D.11), or why it resets."""
     rv = Review(run_review(stem, exe, fps, ffmpeg, tmpd))
@@ -846,7 +812,7 @@ def diagnose(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, bucket_s:
          f"{len(rv.high)} high-band events, {end:.0f} s; reset threshold {REP.SLOT_H if h is True else h})"]
     per = {}
     for tag, prov in streams.items():
-        rp = CX.Replay(new_slot=h if tag.endswith("+reset") else False)
+        rp = S3X.Replay(new_slot=h if tag.endswith("+reset") else False)
         prev, rows = None, []
         first_lock = X.first_lock_tracker()
         for kind, ins, o in run.trace:
@@ -865,18 +831,15 @@ def diagnose(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, bucket_s:
             prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
             if rp.rep is None:
                 continue
-            cands = [(c.n, c.ptr, c.a, c.b) if c is not None else None for c in rp.cc.cands]
-            w = CS.make_wrap(frame, period, rp.rep.nb, rp.rep.cycle_s * FPS, (rp.rep.alpha, rp.rep.beta), cands,
-                             rp.cc.chosen, beat_f, back=back)
+            w = CS.make_wrap(frame, period, rp.rep.nb, rp.rep.cycle_s * FPS, (rp.rep.alpha, rp.rep.beta), back=back)
             if rows:
-                rows[-1]["pred_chosen"] = int(w.preds["chosen"][1].sum()) if w is not None else -1
                 rows[-1]["pred_1x"] = int(w.preds["1x"][1].sum()) if w is not None else -1
         per[tag] = rows
     ev_t = np.array([n / FPS for n, _ in ev])
     hs = np.asarray(labels.snares, float)
     L.append("")
     L.append("| t (s) | human snares | snare events | " + " | ".join(
-        f"{tag}: cycles on / frozen / formed / new slot / hits / pmax / pred chosen / pred 1x / beats"
+        f"{tag}: cycles on / frozen / formed / new slot / hits / pmax / pred 1x / beats"
         for tag in streams) + " |")
     L.append("|---|---|---|" + "---|" * len(streams))
     t0 = 0.0
@@ -891,7 +854,7 @@ def diagnose(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, bucket_s:
             cells.append(f"{sum(x['on_lock'] for x in r)}/{len(r)} / {sum(x['frozen'] for x in r)} / "
                          f"{sum(x['formed'] for x in r)} / {sum(x['new_slot'] for x in r)} / "
                          f"{sum(x['hits'] for x in r)} / "
-                         f"{(max(pm) if pm else float('nan')):.2f} / {sum(max(0, x.get('pred_chosen', 0)) for x in r)} / "
+                         f"{(max(pm) if pm else float('nan')):.2f} / "
                          f"{sum(max(0, x.get('pred_1x', 0)) for x in r)} / "
                          f"{np.median([x['period_beats'] for x in r]):.2f}")
         L.append(f"| {t0:.0f} | {int(((hs >= t0) & (hs < t0 + bucket_s)).sum())} | "
@@ -912,7 +875,7 @@ def diagnose(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, bucket_s:
 @C.names_track()
 def _sweep(stem: str, exe: str, fps: float, ffmpeg: str, tmp: str, fold: tuple[dict, object]) -> dict:
     rv = Review(run_review(stem, exe, fps, ffmpeg, Path(tmp)))
-    return {"track": stem, "rv": rv.rv, "sweep": tau_sweep(rv.run, rv.scores(fold), rv.snares, rv.end, rv.beat_f)}
+    return {"track": stem, "rv": rv.rv, "sweep": tau_sweep(rv.run, rv.scores(fold), rv.snares, rv.end)}
 
 
 def sweep_job(job: tuple) -> dict:
