@@ -4394,6 +4394,7 @@ Readings are unchanged except the 1× at h = 1 on the return split, which goes f
 - The gain over the chip's fold is the input: the fold's rule on the chip's true-positive kick events is +0.059 [+0.003, +0.126] over the chip's fold.
 
 **Removed (owner, 2026-12-08):** the pattern-sequence table (§4.18) and the cycle choice (§4.24), with their stream fields, harness outputs, references, tests and studies. S3, the kick evidence and its gate, the fold and the snare score are unchanged. The fold comparison stays as study `memory_fold` (S3's 1× against the fold) and `memory_loss` (1×, `sfold`, the fold).
+- **Result (#402):** `rsBytes` 4088 → 2340 B (−1748), the stage profiler 509 → 413 B; flash −14.9 KB (nRF52840) and −6.5 KB (ESP32-S3). The two stages' share of `rhythm_signals_cost` was about 7 µs per frame (4 + 3 on testbox_esp32, 42d3960's hardware run). The totals move within run-to-run noise: testbox_esp32 198 → 195 µs; testbox_grid's own time 145 µs (132–156 before). The listener's worst-case stack is 2836 → 2716 B of 4096, and `scoreCycle` is no longer on its deepest path.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
