@@ -266,11 +266,11 @@ class RhythmSignals:
         self.rejected: set[int] = set()   # kick events the kick evidence rejected (reject(), from the trace)
         self.gate_on = True
         self.nb, self.cycle, self.s3_active = 0, F(0), False
-        self.lock_ref, self.lock_mult = F(0), F(0)   # RhythmSignals::followLock
+        self.lock_sw, self.lock_mult = 0, F(0)   # RhythmSignals::followLock (the lock's identity: S1's switches)
         self.quiet, self.frozen, self.ema, self.below = F(0), F(0), NAN, 0
         self.rep_pred, self.rep_n = NAN, NAN
         self.recent, self.recent_reps, self.recent_max = [NAN, NAN], 0, F(0)
-        self.have_prev, self.prev = False, (0, F(0), F(0), F(0))
+        self.have_prev, self.prev = False, (0, F(0), F(0), F(0), 0)
         self.peakiness = NAN
         self.trust_target, self.trust = NAN, NAN
 
@@ -327,7 +327,7 @@ class RhythmSignals:
         # for a cycle that started before the decision S1 first locked at
         start = F(F(int(frame)) - F(back))
         lock = self.L if (self.locked and F(self.lock_frame) <= start) else F(0)
-        self.prev = (int(frame), F(back), F(period), lock)
+        self.prev = (int(frame), F(back), F(period), lock, self.switches)   # the lock and its identity (prevSw_)
 
     def on_pattern(self, p):
         p = [F(x) for x in p]
@@ -398,14 +398,15 @@ class RhythmSignals:
         self.gate_c, self.gate_n = [0] * MAX_BINS, [0] * MAX_BINS
         self.ema, self.below = NAN, 0
 
-    def _follow_lock(self, lock_at_start):
-        self.lock_ref = F(lock_at_start) if lock_at_start > 0 else F(0)
-        self.lock_mult = lock_multiple(self.cycle, self.lock_ref)
+    def _follow_lock(self, lock_at_start, sw_at_start):
+        self.lock_sw = sw_at_start
+        self.lock_mult = lock_multiple(self.cycle, F(lock_at_start) if lock_at_start > 0 else F(0))
 
-    def _s3_remap(self, period, lock_at_start):
+    def _s3_remap(self, period, lock_at_start, sw_at_start):
         m = 0.0
         k_new = lock_multiple(period, lock_at_start)
-        if k_new > 0 and self.lock_mult > 0 and ratio_one(lock_at_start, self.lock_ref):
+        # the same lock: no S1 switch since S3's cycle was set against it (2026-12-08; its value drifts with no switch)
+        if k_new > 0 and self.lock_mult > 0 and sw_at_start == self.lock_sw:
             r = float(F(k_new / self.lock_mult))   # a power of two, exact (S3 follows the lock, plan 4.7)
             if r in (1.0, 2.0, 4.0, 0.5, 0.25):
                 m = r
@@ -470,7 +471,7 @@ class RhythmSignals:
             self._s3_reset()
         return True
 
-    def _score_cycle(self, start_frame, back, period, lock_at_start, now, next_back=None):
+    def _score_cycle(self, start_frame, back, period, lock_at_start, sw_at_start, now, next_back=None):
         self.rep_pred = NAN
         if lock_at_start > 0 and not same_family(period, lock_at_start):
             if self.s3_active:   # off the lock: the silence clock runs over the cycle's own bins (plan 4.7)
@@ -486,16 +487,16 @@ class RhythmSignals:
             self.cycle = period
             self._s3_reset()
             self.s3_active = True
-            self._follow_lock(lock_at_start)
+            self._follow_lock(lock_at_start, sw_at_start)
         elif abs(F(period / self.cycle) - F(1)) > F(1e-3):
-            if not self._s3_remap(period, lock_at_start):
+            if not self._s3_remap(period, lock_at_start, sw_at_start):
                 self.nb = self._n_bins(period)
                 if self.nb > MAX_BINS:
                     self.s3_active = False
                     return
                 self.cycle = period
                 self._s3_reset()
-            self._follow_lock(lock_at_start)
+            self._follow_lock(lock_at_start, sw_at_start)
         nb = self.nb
         hits = [False] * nb
         conf = [False] * nb

@@ -80,7 +80,28 @@ SLOT_P0 = (1, 4)       # a slot is tested while the memory's +-1-bin hit probabi
 SLOT_W_HIT = 7         # the CUSUM's integer weights: ln(1/2 / 1/4) : ln(3/4 / 1/2) = 1.71 ~ 7 : 4
 SLOT_W_MISS = 4
 SLOT_H = 29            # the alarm: above a one-bar fill on a beat cycle (4 x 7 = 28)
+SAME_LOCK_BY_ID = True  # S3's same lock is S1's (no switch since; 2026-12-08); False: the value's (the defect, a mutant)
 HEARD_ONLY = True      # a cycle cut short learns its heard bins only (2026-12-08; False: its whole window, the defect)
+
+
+class Lock(float):
+    """S1's lock (in any unit) with its identity: sw, S1's switch count when it was in force (the chip's
+    RhythmSignals::switches(); rhythm_xref.cycle_lock reads it from the trace), None where unknown. S1's lock follows its
+    in-family decisions, so its value drifts with no lock change: S3's "same lock" is the same sw (Repetition.remap).
+    Division keeps the identity (a lock in frames / FPS is the same lock in seconds)."""
+
+    def __new__(cls, value: float, sw: int | None = None):
+        obj = super().__new__(cls, value)
+        obj.sw = sw
+        return obj
+
+    def __truediv__(self, other):
+        return Lock(float(self) / other, self.sw)
+
+
+def lock_id(lock) -> int | None:
+    """The lock's identity (Lock.sw), None for a plain value."""
+    return getattr(lock, "sw", None)
 
 
 def lock_multiple(cycle_s: float, lock_s: float, family_tol: float = 0.04) -> float:
@@ -331,6 +352,7 @@ class Repetition:
     last_alarm_bins: tuple = ()  # the slots of the last new-slot alarm (a diagnosis reads them)
     lock_s: float = 0.0         # the lock the cycle was set against (0: none; follow_lock)
     lock_k: float = 0.0         # the cycle's multiple of it (0: none)
+    lock_sw: int | None = None  # its identity (Lock.sw; None: a plain value, compared by value)
 
     @property
     def slot_h(self) -> int:
@@ -471,6 +493,7 @@ class Repetition:
         callers that follow S1's lock call it wherever the cycle is set (formation, a remap or a reset)."""
         self.lock_s = lock_s if lock_s and lock_s > 0 else 0.0
         self.lock_k = lock_multiple(self.cycle_s, self.lock_s, family_tol)
+        self.lock_sw = lock_id(lock_s)
 
     def remap(self, cycle_s: float, family_tol: float = 0.04, lock_s: float | None = None) -> str:
         """The locked cycle changed to cycle_s. Within a family (x2 or x4 longer or shorter) the counts follow
@@ -489,11 +512,21 @@ class Repetition:
         self.follow_lock(lock_s, family_tol)
         return how
 
+    def same_lock(self, lock_s: float, family_tol: float = 0.04) -> bool:
+        """lock_s is the lock the cycle was set against: the same identity (Lock.sw: no S1 switch since; the chip's
+        rule, RhythmSignals::s3Remap), or for plain values (no identity known) within family_tol of it. Until 2026-12-08
+        the chip's rule was the value's: S1's lock drifts with its in-family decisions, the record moved with every
+        remap, and the drift chained past the tolerance with no switch (reggaeton-fuego-lento's breakdown: 19.58
+        recorded, then 20.38 frames, 4.1% off, reset the counts)."""
+        if SAME_LOCK_BY_ID and lock_id(lock_s) is not None and self.lock_sw is not None:
+            return lock_id(lock_s) == self.lock_sw
+        hi, lo = max(lock_s, self.lock_s), min(lock_s, self.lock_s)
+        return abs(hi - lo) <= family_tol * lo
+
     def _remap(self, cycle_s: float, family_tol: float, lock_s: float | None = None) -> str:
         old_nb, old_s = self.nb, self.cycle_s
         k_new = lock_multiple(cycle_s, lock_s or 0.0, family_tol)
-        if k_new and self.lock_k and abs(max(lock_s, self.lock_s) - min(lock_s, self.lock_s)) <= \
-                family_tol * min(lock_s, self.lock_s):
+        if k_new and self.lock_k and self.same_lock(lock_s, family_tol):
             m = k_new / self.lock_k             # a power of two, exact
             m = m if m in (1.0, 2.0, 4.0, 0.5, 0.25) else None
         else:

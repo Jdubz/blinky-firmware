@@ -427,6 +427,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 - **Resets** (IDyOM empties its short-term model per piece; a stream has no pieces, so events stand in):
   - a supervisor lock change: remap within the family (beat → bar tiles, bar → beat averages); reset across families;
     - **against the lock, since 2026-12-08:** with the same lock as the one S3's cycle was set against (within the family tolerance), the remap factor is the change of the cycle's multiple of the lock (¼ … 4), so a new in-family cycle never resets S3. Without a lock, or after a lock change, the new cycle is compared with S3's own, as before. Until then it always was, and the tolerance doesn't chain: on A3 with the exact ACF peak lag (#389) the breakdown's last decision (source 1's lag 20 × 3 = 60, 2.05 beats, on a nearly empty buffer) was held through the gap and remapped S3 from 116 to 60; the return's 28.6 (0.98 beats) was 4.7% off 60 / 2 and reset the counts (repN 57 → 1) with the lock at 29.3 throughout (`RhythmSignals::followLock`, `Repetition.remap(lock_s=)`).
+    - **the same lock is S1's, since 2026-12-08:** no S1 switch since S3's cycle was set against it (`RhythmSignals::switches()`; the references carry it as `repetition.Lock`), not a value within the family tolerance of the one recorded. S1's lock follows its in-family decisions, so its value drifts with no lock change, and the record moved with every remap: the drift chained past the tolerance instead. On reggaeton-fuego-lento's second breakdown S1's lock went 20.37 → 19.67 → 19.58 → 20.38 frames with no switch (sparse false kick events revived its evidence); 20.38 against the recorded 19.58 is 4.1% off, so S3 compared 20.38 with its own 19.58, called it another family, and reset its counts (repN 101 → 1) in the breakdown, about 4 s before the drums returned. Over the 15 reviews this was the only S3 reset with no S1 switch (tracker-study 48087233616). Tests: the C++ unit (30 → 29.4 → 30.6 with no switch keeps the counts; staging's code leaves repN 6), its mirror twin and L1 twin (`test_repetition.py`), each with the value rule as the must-fail variant.
   - a silence longer than 30 s (likely a new track): reset;
   - a novelty event (S4): partial reset ×0.25.
 - **Silences of 2–30 s freeze the counts.**
@@ -4312,6 +4313,30 @@ Two measurement bugs under this week's verdicts (§10 item 7). No firmware chang
   - the phase filter's T3s: h = 1 +0.007 → +0.006, h = 2 +0.010 → +0.012, h = 4 −0.001 → +0.000 (down → up, within noise);
   - subframe: the nRF snare stream's means move by at most 0.004 at any shift (chosen 0.330–0.392 → 0.329–0.393), and its spreads are the same to three decimals. T3, the kick streams and the gate gain are byte-identical.
 - **What it changes for the owner (listed, not re-decided):** candidate 2's gated variant, the choice the owner built into S3 as the kick gate (§4.25), no longer reads as a resolved gain on the replay. +0.020 chosen, with an interval reaching −0.001, is up within noise. The gate's own verdict comes from the chip's dumps and doesn't move. No other reading changes. `subframe_noise.json` (the per-track noise) is left as committed: the nRF snare spreads didn't move.
+
+### The memories after a break: the return split traced (2026-12-08, #399)
+
+The cycle_choice study's paired comparison with the fold (tracker-study 48072710307, staging `4239cf8`) put the memories' deficit in the windows after a gap of 4 or more bars in the human kicks (`T3_return`, 9 returns on 6 tracks; chosen −0.186 [−0.322, −0.067] at h = 1), while the steady state was a tie (chosen +0.001). Every return was traced per cycle (scratch runs 48081827691, 48087233616: the cycle, the lock, the replay's verdicts, S3's counts, each predictor's bins, the chip's events and the human kicks).
+
+- **The scoring is not the cause.** Every predictor is scored on the same cycles and segments against the same hits. The fold is restricted to the memories' compared cycles, and abstention scores as misses for all of them. The fold never abstains, because it is min-max normalised. The samples are small: 1–3 returns per track, 6–25 kicks each.
+- **One bug, fixed:** S3's "same lock" was a value, and S1's lock drifts with no switch. On reggaeton's second break that drift reset the counts (§4.7, the same lock is S1's). It was the only S3 reset with no S1 switch on the 15 reviews.
+- **The rest is design working on the chip's kick input:**
+  - **trance-party** (1× 0 vs fold 0.48): 12 kick events in a 7 s break with no human kicks kept the freeze from engaging. Their surprise fired S3's novelty three times, taking the counts from 107 to about 1.5 per bin. At the return the 1×'s best bin sat at p 0.39–0.44, around the 0.4 reading, so it predicted nothing for about 6 s.
+  - **reggaeton's first return** (chosen 0.14 vs 1× 0.62): the chosen 16-beat candidate learned the break's 16 events, and its pointer stepped through ×4 cycles 1.9% short of 4 beats (80 frames against 81.5). How much each contributed is not separated.
+  - **amapiano's third return:** a real S1 switch in the break reset S3. S3 then learned 43 false events over 34 s, and two more switches came after the return.
+  - **dnb-energetic and dubstep:** the memories predict nothing in the steady state either (a wrong 1.75-beat lock; a period 4% slow with p max 0.20). Their returns are not special.
+  - **techno-machine:** the break is at the track's start, before the memory had formed.
+- So the loss after breaks is mostly a kick-precision problem: false events in breaks defeat the freeze and fire novelty. That is the planned next priority, not a reason to redesign the memories.
+
+**Before → after the fix** (cycle_choice, staging control 48072710307 → branch 48098691119; VS FOLD at h = 1 / 2 / 4, mean). Only reggaeton-fuego-lento changed (1× T3 0.269 → 0.323):
+
+| split | 1× | chosen | table |
+|---|---|---|---|
+| overall | −0.021 / −0.021 / −0.018 → −0.018 / −0.018 / −0.016 | −0.008 / −0.015 / −0.010 → −0.004 / −0.013 / −0.009 | −0.029 / −0.026 / −0.019 → −0.030 / −0.027 / −0.021 |
+| steady | −0.014 / −0.010 / −0.007 → −0.011 / −0.008 / −0.007 | +0.001 / −0.002 / +0.001 → +0.004 / −0.001 / +0.001 | −0.022 / −0.016 / −0.013 → −0.023 / −0.018 / −0.014 |
+| return | −0.143 / −0.165 / −0.129 → −0.139 / −0.167 / −0.137 | −0.186 / −0.212 / −0.170 → −0.168 / −0.204 / −0.163 | −0.132 / −0.179 / −0.151 → −0.132 / −0.177 / −0.164 |
+
+Readings are unchanged except the 1× at h = 1 on the return split, which goes from loss to down within noise ([−0.300, +0.001]). Every other overall and steady row is within noise, and every other return row is still a loss.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
