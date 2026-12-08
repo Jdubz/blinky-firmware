@@ -4338,6 +4338,35 @@ The cycle_choice study's paired comparison with the fold (tracker-study 48072710
 
 Readings are unchanged except the 1× at h = 1 on the return split, which goes from loss to down within noise ([−0.300, +0.001]). Every other overall and steady row is within noise, and every other return row is still a loss.
 
+### The memories against the fold: verdict after the fixes (2026-12-08)
+
+**The rule (owner, 2026-12-08):** each reported-only memory structure (S3's 1×, §4.7; the pattern-sequence table, §4.18; the cycle choice, §4.24; all learning the gated kick events, §4.25) is compared paired against the chip's PLP fold, the pattern predictor it already has, on the 15 complete reviews. Bugs are fixed first, and every loss is investigated before a structure is designated.
+
+**Fixed before the verdict:** #380 (the listener task's stack), #384, #386, #389, #390, #391, #392, #393, #394, #385, #399.
+
+**The final numbers** (tracker-study 48111368889, `cycle_choice`, staging `44a9278`; memory − fold, mean T3 at h = 1 / 2 / 4; "return" is the windows after a gap of 4 or more bars in the human kicks, 9 returns on 6 tracks, as in #399's entry above):
+
+| split | 1× | chosen | table (on the chosen cycle) |
+|---|---|---|---|
+| overall | −0.018 / −0.018 / −0.016 | −0.004 / −0.013 / −0.009 | −0.030 / −0.027 / −0.021 |
+| steady | −0.011 / −0.008 / −0.007 | +0.004 / −0.001 / +0.001 | −0.023 / −0.018 / −0.014 |
+| return | −0.139 / −0.167 / −0.137 | −0.168 / −0.204 / −0.163 | −0.132 / −0.177 / −0.164 |
+
+- Overall and steady: every row is within noise.
+- Return: every row is a loss except the 1× at h = 1, down within noise (interval to +0.001).
+
+**The designation:**
+- No structure beats the fold on the chip's kick events, and none is a structural loss: the steady state is a tie.
+- Each is limited by kick-event precision (#399's trace, above):
+  - false kick events in breaks defeat the 2–30 s freeze and fire S3's novelty, or are learned (trance-party; reggaeton's first return; amapiano's third);
+  - wrong locks or periods: dnb-energetic-breakbeat (a 1.75-beat lock) and dubstep-edm-halftime (a period 4% slow).
+- Open: how reggaeton's first-return loss splits between the learned false events and the pointer's 1.9% period error.
+- They stay reported only (nothing on the chip consumes them) and are re-judged after the kick-event precision work. If they still don't beat the fold then, they are dropped, the pattern-sequence table first: it is the weakest, and dropping it frees RAM (`rsBytes` 4088 of R6's 4096).
+
+**Cost:** the hardware test's `rhythm_signals_cost` sits at about 200 µs per call on testbox_esp32 (198–202 µs on #385 and #399, a warning past 200 on half of those runs). On the nRF52840 it spikes: 264 µs on #399, 347 µs on #385.
+
+**The fitted bar clock (draft #375, §4.24) is closed, not merged.** On this run the fixed bar (the oracle) against the fold is −0.007 / −0.013 / −0.011, within noise, so a better bar placement isn't pursued. The carried-remainder pointer (#391) stays.
+
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
 M1 and M2 found two faults in `track_grid`, the grid fitted to the human kicks and snares. D4's bar columns, M1, M2, phase 0, §6's human-bar numbers and the section seeds all count bars on it. Both faults are fixed in the corpus, from what the labels can decide, with L0 known answers and must-fail mutants (`tests/test_track_grid.py` there).
