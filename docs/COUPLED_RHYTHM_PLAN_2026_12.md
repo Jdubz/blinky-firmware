@@ -1807,7 +1807,7 @@ What it is: **rhythm-informed smoothing of P.** Each slot's Jeffreys-smoothed co
 
 **The gate stays on (owner, 2026-12-07)**, judged by the revised bar (§6): "we need to pay attention to the average gains. if all styles improve slightly, and only one loses, then that is an overall win. We can likely figure out what is wrong with the single track at a later time." trap's loss is a §10 item 7 loose end.
 
-### 4.26 Pattern lock: a score for locking in with the music's repetition (owner's north star, 2026-12-08; scorer, L0 and mutants built; parity, scenarios and the study not yet; no real-track number)
+### 4.26 Pattern lock: a score for locking in with the music's repetition (owner's north star, 2026-12-08; scorer, L0, mutants, parity, scenarios and the study built; null, aggregation and minor hits decided 2026-12-08; no real-track number until the minor labels are on the complete reviews and pinned)
 
 **The owner's north star (2026-12-08, verbatim):**
 
@@ -1897,7 +1897,7 @@ So the question the score must answer is the owner's: does a predictor lock in w
 **Predictions: T3's, unchanged.**
 - Each predictor predicts at the tracker's own cycles (`tracker_cycles`, `cycle_predictions`, `place`). Horizons are as T3's (`horizon_predictions`: the pattern held at the wrap, extrapolated h − 1 periods, no later wrap read).
 - Each prediction stream is scored at its known lag (`harness_lag`: the fold at `ONSET_S`, kick events at `KICK_EVENT_S`, snare and candidate events at `CANDIDATE_S`), with no search (§6).
-- Compared predictors are scored on their shared windows (`verdict.shared`).
+- Compared predictors are scored on the windows both score (`confidence_study.pair_micro`), each charged for every prediction in them wherever the other predicts.
 
 **(a) Lock F: next-cycle hit timing, precision counted.**
 - **Matching** as T3 (`pair_index`: maximum one-to-one at ±50 ms), predictions against anchors.
@@ -1907,10 +1907,16 @@ So the question the score must answer is the owner's: does a predictor lock in w
   - **PL_f** scores those predictions as false, as T3 does (§6) and as every published event score does.
   - **PL_u** leaves windows with no anchor unscored.
   - A decision row needs both readings to agree (see "Multiple comparisons"). Stray events in a break also delay the re-lock (b), and they are reported as **break predictions per second**.
-- **The headline, PL = F_w − F_w⁰:** the lock F above its own chance level, at h = 1, with h = 2 and 4 beside. Every weight is 1 by default, so F_w = F (open question 3); the entry-weighted form is a sensitivity row. F_w⁰ is the mean over 20 seeded draws (`NULL_DRAWS`, `SEED`) of the same score with every cycle's predictions rotated by its own uniform random phase in [0, period). Predictions that leave the cycle wrap into it.
-  - Rotating by a continuous phase, not by whole bins, keeps each cycle's count and spacing and destroys only where they sit against the music. The score left is what the alignment adds over the predictor's own density.
-  - A grid on every bin of its cycle is unchanged by whole-bin rotation, so its gain would be exactly 0 there. But a grid on every other bin of a 32-bin cycle keeps half its score under whole-bin rotation, so that null depends on nb. The continuous rotation doesn't.
-  - The existing whole-bin rotation is printed beside it (`rot-bins`), so the new rows read against the old "ABOVE ITS CHANCE LEVEL" ones.
+- **The headline, PL = F − F⁰:** the lock F above its own chance level, at h = 1, with h = 2 and 4 beside. Every weight is 1 by default (open question 3); the entry-weighted form is a sensitivity row.
+  - **A track's F is micro (owner's decision, 2026-12-08):** the counts M, U_a and U_p are summed over the track's windows, then F = 2M / (2M + U_a + U_p) once (`micro_f`). This is how segment-based sound event detection is scored: the intermediate statistics "are aggregated over the entire test data, and the metrics are calculated based on the overall values" (Mesaros, Heittola & Virtanen, "Metrics for Polyphonic Sound Event Detection", Applied Sciences 6(6):162, 2016, §3.3 [V]; their "instance-based averaging or micro-averaging gives equal weight to each individual decision"). It has no 0/0 window: a window with no anchor and no prediction adds nothing, and one with predictions adds them to U_p. So PL_f charges a predictor for firing in a drumless stretch whatever the other predictor does there; a mean of per-window F on shared windows drops those windows for both when one is silent (the mutant below). PL_u leaves out the counts of the windows with no anchor. T3 and T3s are unchanged (per-window means, diagnostics). The per-window F, P and R stay in the output as diagnostics.
+  - **F⁰, the deciding null: rot-16ths (owner's decision, 2026-12-08).** The mean over 20 seeded draws (`NULL_DRAWS`, `SEED`) of the same micro F with every cycle's predictions rotated by its own uniform whole number k of the music's 16ths, q = beat_s / 4 from `track_grid` on the human labels (the truth's beat on synthetic fixtures), k in [0, round(P / q)), wrapping within the cycle (`deciding_phases`, `grid_phases`).
+    - **Why:** one chance level shared by every compared predictor, tied to the music's own 16ths rather than to a predictor's bins. The design first rotated by a continuous phase. Building it showed that a shuffled pattern on the 16th grid then sits above chance (+0.056 on 4/4, +0.0625 on brk: the grid credit), so "a shuffled pattern sits at chance" could not hold. Whole-bin rotation (rot-bins) puts the shuffled pattern at chance, but its chance level depends on each predictor's bins: a 32-bin grid with every other bin predicted keeps half its score. Rot-16ths puts both the shuffled pattern and every 16th exactly at chance, whatever a predictor's nb.
+    - **Diagnostics, never deciding:** rot-bins (each predictor's own bins) and the continuous phase are printed beside it. The continuous one's margin over rot-16ths is the grid and timing alignment credit.
+    - **Swing:** on a swung grid (odd 16ths late, as in 2-step) an even k keeps the swing aligned and an odd k moves the odd 16ths onto the straight positions. With swing within the tolerance (25 ms; 2-step's 62% at 130 BPM is about 28 ms) every k still matches and a shuffled pattern sits at chance (L0). With swing beyond it (70 ms; at 66% that needs a tempo under about 96 BPM) odd k match nothing, F⁰ about halves, and a shuffled pattern on the swung grid sits above chance (PL ≈ +0.16 on the L0 case). **Flagged, not tuned away:** on a heavily swung track rot-16ths credits any prediction on the swung grid.
+    - **Grid quality:** each track's `track_grid` fit (the share of its kicks and snares within 12 ms of the fitted 16ths) and source (the human labels) are printed beside its rows, and a fit under 0.90 (`GRID_FIT_FLAG`) is flagged POOR (garage-uk-2step: 0.878 on the automatic grid). A flag, never a filter.
+    - **Wrap remainder:** when a cycle's period P isn't a whole number of 16ths, a prediction that wraps lands |P − nq| off the grid (n = round(P / q)). Printed per track (median and maximum over the chip's cycles, ms); L0 has a non-integer-period case.
+  - Rotating whole cycles keeps each cycle's count and spacing and destroys only where they sit against the music. An empty cycle's rotation is empty, so an abstainer's PL is 0, never below.
+- **Minor hits (owner's decision, 2026-12-08):** hits that are real but not musically important (ghost snares among them) are flagged minor in the reviewer. They are out of the kick and snare truth; a prediction matched to one is neither a hit nor false (the don't-care set below); missing one is no miss. The share of a predictor's predictions landing on minor hits is printed as a diagnostic (lower is better), never deciding. The set comes from blinky_scoring's loader (`confidence_study.minor_hits`) once the corpus has it, and is empty until then, which every report says.
 - **Lock share** (continuity, as CMLt): the share of the anchors that sit in a run of at least K = 3 consecutive matched anchors with no unmatched prediction between the run's first and last anchor. Reported beside PL.
 
 **(b) Re-lock time after a boundary.**
@@ -1935,7 +1941,7 @@ So the question the score must answer is the owner's: does a predictor lock in w
 - This is T3's rule ("abstention scores as misses", §9 #399's entry).
 
 **Guards.**
-- **Chance:** every predictor is read above its own chance level (PL), never on raw F alone. Its raw F, F⁰ and the whole-bin rotation are printed beside it.
+- **Chance:** every predictor is read above its own chance level (PL), never on raw F alone. Its raw F, F⁰ and the diagnostic nulls (rot-bins, the continuous phase) are printed beside it.
 - **No every-beat baseline or prior** (owner, 2026-12-07). No study or verdict uses a predictor that puts a hit on every beat. It appears only as an L0 fixture that must lose on syncopated patterns.
 - **The test set is mostly four-on-the-floor.** Every PL verdict also prints its mean over the non-four-on-the-floor reviews. A review counts as four-on-the-floor when at least 75% of its human bars that hold a kick hold one within ±50 ms of each of their 4 beats. This is a label property of the track, not a predictor. A gain that holds only on the four-on-the-floor tracks is named in the reading. It is a report, never a veto (§6's mean-gain bar).
 - **Verdicts:** `verdict.summarize` rows as every study: the mean of the per-track deltas, the paired bootstrap 95% interval, the exact sign-flip p, without the top track, the median, up and down, and the tracks down beyond their own noise.
@@ -1986,26 +1992,30 @@ So the question the score must answer is the owner's: does a predictor lock in w
 - **Fixtures:** 120 BPM (16th 125 ms, bar 2 s), bar cycles of nb = 16, 64 bars, lag 0, T3's windows.
   - Pattern **4/4**: kicks on 0, 4, 8 and 12, snares on 4 and 12, so 4 anchors a bar after deduplication.
   - Pattern **brk** (A13's breakbeat with a backbeat): kicks on 0, 6 and 10, snares on 4 and 12, so 5 anchors a bar.
-- **Values:** F is exact. The null's expected values are within ±0.03 of the values below (window edges move a few rotated predictions across windows); each test derives its expected values from the definitions.
+- **Values:** F is exact. The null's expected values are within ±0.03 of the values below (window edges move a few rotated predictions across windows); each test derives its expected values from the definitions. Under rot-16ths, shift k matches each anchor-prediction pair once over the 16 shifts, so E[F⁰] = 2|A||B| / (16(|A| + |B|)). The continuous phase's values (the design's first null, now a diagnostic) are kept beside, and L0 checks them too.
 
-  | predictor (bins) | fixture | F | F⁰ | PL |
-  |---|---|---|---|---|
-  | perfect (the anchors) | 4/4 | 1.000 | ≈ 0.19 | ≈ 0.81 |
-  | every 16th (0–15) | 4/4 | 0.400 | ≈ 0.30 | ≈ 0.10 |
-  | bass line not on the accents (0, 4, 6, 10, 12, 14) | 4/4 | 0.600 | ≈ 0.23 | ≈ 0.37 |
-  | perfect | brk | 1.000 | ≈ 0.26 | ≈ 0.74 |
-  | **bass line doubling the accents** (0, 4, 6, 10, 12, 14) | brk | 0.909 | ≈ 0.27 | ≈ 0.64 |
-  | kicks only, perfect (0, 6, 10) | brk | 0.750 | ≈ 0.19 | ≈ 0.56 |
-  | every beat (0, 4, 8, 12) | brk | 0.667 | ≈ 0.22 | ≈ 0.44 |
-  | every 16th | brk | 0.476 | ≈ 0.36 | ≈ 0.12 |
+  | predictor (bins) | fixture | F | F⁰ rot-16ths | PL | F⁰ continuous | PL continuous |
+  |---|---|---|---|---|---|---|
+  | perfect (the anchors) | 4/4 | 1.000 | 0.250 | 0.750 | ≈ 0.19 | ≈ 0.81 |
+  | every 16th (0–15) | 4/4 | 0.400 | 0.400 | 0 | ≈ 0.30 | ≈ 0.10 |
+  | bass line not on the accents (0, 4, 6, 10, 12, 14) | 4/4 | 0.600 | 0.300 | 0.300 | ≈ 0.23 | ≈ 0.37 |
+  | perfect | brk | 1.000 | 0.313 | 0.688 | ≈ 0.26 | ≈ 0.74 |
+  | **bass line doubling the accents** (0, 4, 6, 10, 12, 14) | brk | 0.909 | 0.341 | 0.568 | ≈ 0.27 | ≈ 0.64 |
+  | kicks only, perfect (0, 6, 10) | brk | 0.750 | 0.234 | 0.516 | ≈ 0.19 | ≈ 0.56 |
+  | every beat (0, 4, 8, 12) | brk | 0.667 | 0.278 | 0.389 | ≈ 0.22 | ≈ 0.44 |
+  | every 16th | brk | 0.476 | 0.476 | 0 | ≈ 0.36 | ≈ 0.12 |
 
 - **What the table asserts:**
-  - **A dense grid can't win:** every-16th has PL ≤ 0.15 on both fixtures, under every other predictor's PL in the table. Under whole-bin rotation at nb = 16 its PL is exactly 0.
+  - **A dense grid can't win:** every-16th has PL exactly 0 under rot-16ths on both fixtures, under every other predictor's PL in the table, and stays exactly 0 as every other bin of a 32-bin cycle (rot-bins would keep half its score there, 0.2).
   - **The every-beat predictor loses on the syncopated fixture:** below the perfect, bass-locked and kick-only predictors on brk. On 4/4 it ties the perfect one, which is why it is never a baseline.
-  - **Locking to a bass line that doubles the accents is a win:** on brk the bass-locked predictor beats a perfect kick-only one on PL (≈ 0.64 against ≈ 0.56). On T3, against the kicks alone, the ranking flips (0.667 against 1.000), and the test asserts both. The same bass line, not on the accents (4/4), loses to the perfect predictor by ≈ 0.44, so what is rewarded is landing the accents, not the bass.
-- **A shuffled pattern sits at chance:** a predictor drawing 5 uniform random bins in each cycle, independent of the music. Its PL is 0 within 3 standard errors, derived in the test from the draws' spread, on 5 seeds.
-  - **Contradiction found while building (2026-12-08), for the owner:** under the continuous null this case can't be 0. The bins sit on the music's 16th grid; a rotated prediction lands on a given 16th with probability 2 tol / bar = 0.05, a random on-grid bin with probability 1/16. So E[PL] = 2|A||B|(1/nb − 2 tol/bar)/(|A| + |B|): +0.056 on 4/4, +0.0625 on brk, the same grid credit every-16th gets in the table above. The independent reference gave +0.023 to +0.106 over 10 seeds, all positive. Under rot-bins its expectation is exactly 0. The L0 test asserts the derived value under the null and 0 under rot-bins (both within 3 SE), until the owner chooses: keep the grid credit as alignment, a shuffled case off the grid, or another null.
-- **Don't-care events** (owner, 2026-12-08: ghost snares are real but don't matter musically; PASCAL VOC's "difficult"): the scorer takes an optional don't-care set. After the anchors are matched, the predictions still unmatched are matched one-to-one (the same rule) to the don't-care events inside the span. Those predictions are neither hits nor false: not in U_p, not strays, not break predictions. A don't-care event is never an anchor, so missing one costs nothing. L0 case: brk with a ghost a 16th before each snare on 12; a predictor lighting the ghost scores F = 1 with the ghosts as don't-care (10/11 without), and one skipping it scores 1 either way. Mutants: don't-care matches counted as false; don't-care events matched before the anchors. No ghost source is wired in until the owner decides one.
+  - **Locking to a bass line that doubles the accents is a win:** on brk the bass-locked predictor beats a perfect kick-only one on PL (0.568 against 0.516). On T3, against the kicks alone, the ranking flips (0.667 against 1.000), and the test asserts both. The same bass line, not on the accents (4/4), loses to the perfect predictor by 0.45, so what is rewarded is landing the accents, not the bass.
+  - Micro and the window mean agree on the table (the same F in every window) within 0.01, and PL_u equals PL_f (every window holds anchors).
+- **A shuffled pattern sits at chance:** a predictor drawing 5 uniform random bins in each cycle, independent of the music. Its PL is 0 within 3 standard errors under rot-16ths and under rot-bins, derived in the test from the draws' spread, on 5 seeds. Under the continuous phase it is the grid credit instead, E[PL] = 2|A||B|(1/16 − 2 tol/bar)/(|A| + |B|) (+0.056 on 4/4, +0.0625 on brk), also checked. (This was the contradiction found while building, which the owner settled by choosing rot-16ths.)
+- **Swing** (2-step: kicks on 0, 7 and 10, snares on 4 and 12, odd 16ths late): a perfect predictor rotated by each k of 16 matches the straight grid's count on even k and nothing on odd k at 70 ms of swing, and the straight grid's count on every k at 25 ms. A shuffled pattern on the swung grid sits at chance at 25 ms; at 70 ms its F⁰ is the derived same-parity value, (|A_e||B_e| + |A_o||B_o|)/16 matches a bar, and its PL is above 0.1 (the flag above).
+- **A period that isn't whole 16ths:** a 2.05 s cycle of 125 ms 16ths has |P − 16q| = 50 ms; rot-16ths draws k from all of 0–15 and a prediction on the 15th 16th rotated by 2 lands 50 ms short of the 16th.
+- **Micro aggregation:** a hand case of two scored windows and one unscored (F = 2/9 over both, 0.4 on the first alone, and reading u counting only the anchored one); and A3's shape with two predictors identical but for the break, one predicting the pattern in bars 18–21 (windows with no anchor), the other silent there: PL_f charges the first (derived 0.75 × 2S/(2S + U) against 0.75), PL_u is equal for both.
+- **Minor hits through one interface:** blinky_scoring's loader when it exists (sorted, its source named), else an empty set whose source says it is absent.
+- **Don't-care events** (owner, 2026-12-08: ghost snares are real but don't matter musically; PASCAL VOC's "difficult"): the scorer takes an optional don't-care set. After the anchors are matched, the predictions still unmatched are matched one-to-one (the same rule) to the don't-care events inside the span. Those predictions are neither hits nor false: not in U_p, not strays, not break predictions. A don't-care event is never an anchor, so missing one costs nothing. L0 case: brk with a ghost a 16th before each snare on 12; a predictor lighting the ghost scores F = 1 with the ghosts as don't-care (10/11 without), and one skipping it scores 1 either way. Mutants: don't-care matches counted as false; don't-care events matched before the anchors. The source is the owner's minor hits (above).
 - **Deduplication:**
   - the perfect predictor on 4/4 scores F = 1. Without deduplication it scores R = 4/6, F = 0.8;
   - a flam (a snare 30 ms after a kick) is one anchor;
@@ -2028,7 +2038,9 @@ So the question the score must answer is the owner's: does a predictor lock in w
 - no deduplication (the 4/4 perfect case);
 - chaining clusters (the 0/40/80 ms case);
 - precision dropped, scoring R alone (every-16th wins);
-- the null rotated by whole bins on a 32-bin grid with every other bin predicted (that grid keeps half its score);
+- deciding on the continuous phase, or on the predictor's own bins, instead of rot-16ths (every 16th, as 16 bins and as every other bin of 32, is no longer exactly at chance);
+- a track's F as the mean of per-window F on shared windows instead of micro (the drumless case ties);
+- micro F without precision, and micro PL_u counting the windows with no anchor (the drumless case);
 - PL_u scoring every window, including those with no anchors (the break's windows score 0, not nan);
 - a primary row reading "gain" when only one of PL_f and PL_u does (a hand case where they disagree reads "decided by drumless stretches");
 - K = 1 (the chance-match case gives 0.5 s);
@@ -2051,7 +2063,7 @@ The `confidence_study` mirror must equal it: integer outputs exactly (matches, r
   - **Found while building (2026-12-08):** τ = 0 for `sfold` can't hold on A3. The fold reads epochs inside the last 792 frames (12.7 s), and A3's breakdown is 15 s, so every epoch is silent at the return. The Winsorized fold then drops the one epoch that holds kicks, so `sfold` predicts nothing in the entry's cycle or the next and locks in the one after: P < τ ≤ 2P + one beat. The L2 test asserts τ > 0 with the entry missed, and that the scorer's τ equals the hand count for both the chip's fold and `sfold` (first run: `sfold` locked 4.2 s after the entry, on the chip's 0.96 s cycles, 2.05 beats).
 - **A12:** a bass line not on the accents. The bass-flux fold's PL is below that of the fold's rule on the truth's anchors.
 - **A17, new:** A13's sparse breakbeat at 128 BPM with a backbeat (kicks on 0, 6 and 10, snares on 4 and 12) and a bass line doubling its accents (bass on steps 0, 4, 6, 10, 12, 14).
-  - **Found while building (2026-12-08), for the owner:** on A17 the chip's bass-flux fold does not lock above `sfold` on the truth's kicks alone (PL_f 0.195 against 0.264). The L2 test checks the scorer's win case with the fold's rules on A17's bass line against the same rules on its kicks (same chip cycles); the plan's form is kept as a strict xfail.
+  - **Found while building (2026-12-08), for the owner:** on A17 the chip's bass-flux fold does not lock above `sfold` on the truth's kicks alone (PL_f 0.195 against 0.264, window means under the continuous null; re-read under rot-16ths and micro F below). The L2 test checks the scorer's win case with the fold's rules on A17's bass line against the same rules on its kicks (same chip cycles); the plan's form is kept as a strict xfail.
   - As in L0: the bass-flux fold's PL is above that of the fold's rule on the truth's kicks alone, and its T3 is below it.
   - Generator tests as in §3.2: deterministic by seed; the truth matches the audio; the bass coincides with the accents within 2 ms.
 - A failed expectation here is a finding to trace, as in every L2, not a number to tune.
@@ -2070,6 +2082,8 @@ Re-score on every complete review at the time of the run (the corpus's `complete
 - the fold's rule on snare stage D's events.
 
 And the oracle beside them: the fold's rule on the human anchors (the input ceiling, as `memory_loss` reads it for kicks).
+
+Every report also prints, per track, the grid rot-16ths rotates by (its `track_grid` fit and source, POOR flagged), the wrap remainder |P − nq| of the chip's cycles, the minor hits' count and source, and per predictor its own micro PL under each null (rot-16ths, rot-bins, continuous, and the continuous margin) and its share of predictions on minor hits. The BH family holds the plan's pre-specified secondary rows only (PL at h = 2 and 4, the two entry-weighted rows, T3, T3s, the lock share, τ and H_E); the steady-window rows, the diagnostic nulls and the break predictions per second are diagnostics outside it. Each primary row also prints its mean over the non-four-on-the-floor reviews, its deltas on POOR-fit grids, and, when it reads "decided by drumless stretches", the break predictions per second beside it.
 
 **Where the next work goes is where the lock is lost** (reported, then proposed to the owner):
 - steady-state PL far under the oracle's: the input (event precision or recall);

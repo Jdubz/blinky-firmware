@@ -5,7 +5,8 @@ locked") must be equal exactly, floats within 1e-12, nan where the other is nan.
 
 Checked on the L0 fixtures (test_pattern_lock's), and on 200 random fixtures: random patterns and grids, cycles
 jittered by up to one frame, random breaks, abstaining cycles, flams, owner markers, don't-care events, weights and
-null phases (drawn here and passed to both, so neither draws its own). The study runs the same comparison on its real
+null phases (continuous and on the 16th grid, drawn here and passed to both, so neither draws its own), and the
+micro F on a mask and the wrap remainder. The study runs the same comparison on its real
 predictor outputs before scoring anything (pattern_lock_study --parity-only).
 """
 
@@ -91,6 +92,9 @@ def check_all(fx: dict) -> None:
         m = C.pattern_lock(cyc, at, bt, starts, end, h, fx["phases"], weights=w, dontcare=dc)
         r = R.pattern_lock(rc, at, bt, starts, end, h, fx["phases"], weights=w, dontcare=dc)
         same(m, r, f"pattern_lock h{h}")
+        mask = [bool((i * 7 + h) % 3) for i in range(len(starts))]
+        for rd in ("f", "u"):
+            same(C.micro_f(m["real"], mask, rd), R.micro(r["real"], mask, rd), f"micro {rd} h{h}")
         if h == 1:
             for k in C.LOCK_KS:
                 real = m["real"]
@@ -100,6 +104,8 @@ def check_all(fx: dict) -> None:
                 same(C.lock_share(at, real["inside"], real["matched"], real["unmatched"], k),
                      R.lock_share(at, list(real["inside"]), list(real["matched"]), list(real["unmatched"]), k),
                      f"lock_share k{k}")
+    q = fx["beat"] / 4
+    same([C.wrap_remainder(c[1], q) for c in cyc], [R.wrap_remainder(c[1], q) for c in rc], "wrap_remainder")
     same(C.four_on_the_floor(kicks, fx["beat"], fx["origin"]), R.four_on_the_floor(kicks, fx["beat"], fx["origin"]),
          "four_on_the_floor")
     same(C.anchors_per_bar(at, fx["beat"], fx["origin"]), R.anchors_per_bar(at, fx["beat"], fx["origin"]),
@@ -188,7 +194,9 @@ def random_fixture(seed: int) -> dict:
     end_t = nbars * bar
     owner = sorted({(round(r.uniform(0, end_t), 3), r.choice([None, "drop", "breakdown", "build"]))
                     for _ in range(r.randint(0, 3))}, key=lambda m: m[0])
-    phases = [[r.uniform(0.0, c[1]) for c in cyc] for _ in range(r.randint(0, 4))]
+    q = bar / 16
+    phases = [[r.uniform(0.0, c[1]) if r.random() < 0.5 else r.randrange(max(1, round(c[1] / q))) * q for c in cyc]
+              for _ in range(r.randint(0, 4))]
     at = R.anchors(kicks, snares)
     weights = None if r.random() < 0.5 else [r.choice([1.0, 1.0, 1.0, r.uniform(1.0, 8.0)]) for _ in at]
     dontcare = None if r.random() < 0.4 else sorted(ghosts)
