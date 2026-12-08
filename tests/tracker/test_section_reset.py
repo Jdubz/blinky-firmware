@@ -6,7 +6,8 @@ rule changed.
 Expected values are derived here from the inputs and the rule's constants, never read from the reference:
   - a slot (bin b and its +-1 neighbours) is quiet while 1 - prod (1 - p_j) < 1/4, p_j = (alpha_j + 1/2) /
     (alpha_j + beta_j + 1);
-  - on a quiet slot each learned cycle adds 7 for a hit within +-1 bin and subtracts 4 otherwise, floored at 0;
+  - on a quiet slot each learned cycle adds 7 for a hit within +-1 bin and subtracts 4 otherwise, floored at 0; a hit
+    the snap left beside a hit bin that expects a hit more is that bin's slot hit twice, not a new slot's hit;
   - at 29 the counts reset and the cycle is learned into the fresh counts.
 
 The case the design is for (techno-dub-groove on the chip's snare events, plan section 9): sparse false positives in
@@ -407,6 +408,29 @@ def test_two_bar_fill_resets_the_limit(no_novelty):
     assert [i - 64 for i, o in enumerate(log) if o["new_slot"]] == [4]
 
 
+def straddling_kicks(n):
+    """A kick per beat cycle at bin 0 while the cycle starts run late against the kicks by about half a bin (synthetic
+    A7 after its 40 ms kick displacement, while the phase follows it: plan section 9, the overshoot): on two cycles in
+    three the next kick arrives a bin early, at bin 15, beside this cycle's own kick at bin 0 (circularly), and the
+    cycle after it then starts with no kick of its own. The sequence of A7's chip cycles at 26.8-31.5 s on loop-jitter
+    seed 1 (#385)."""
+    return [mask(0) for _ in range(64)] + [mask(0, NB - 1), mask(0, NB - 1), mask()] * (n // 3)
+
+
+def test_the_next_kick_a_bin_early_is_not_a_new_slot():
+    """The snap can't move the early kick to bin 0 (bin 0 already holds this cycle's kick), so it stays at bin 15, where
+    S3's scoring credits it to bin 0 (its +-1 tolerance) but slot 14 (bins 13-15, quiet) would count it as a new slot:
+    7, 14, 10, 17, 24, 20, 27, 34, an alarm at the 8th cycle (derived below), though nothing new is there. A hit the snap
+    left beside a hit bin that expects a hit more (higher p) is that bin's slot hit twice in one cycle, not a new slot
+    (repetition.same_slot_twice): no alarm in 10 minutes, and slot 14's statistic never rises."""
+    seq = straddling_kicks(1170)
+    today = expected_alarm_cycle([h[13:16].any() for h in seq[64:]])
+    assert today == 7                                      # what counting every hit gives (the mutant below)
+    _, log = run(seq)
+    assert not any(o["new_slot"] or o["reset"] for o in log)
+    assert max(int(o["g"][NB - 2]) for o in log) == 0
+
+
 def test_a_steady_slot_at_two_fifths_never_resets():
     """A pattern element the memory already half-expects (bin 8 hit on 2 cycles in 5, p near 0.4) is never tested
     (pi >= 1/4), whatever its order: no alarm in 10 minutes."""
@@ -557,6 +581,8 @@ def _unsnapped_step(self, hits):
         REP.snap = orig
 
 
+MUTANTS["every_hit_counts"] = (lambda: _patch(REP, "same_slot_twice", lambda hits, p: np.zeros(len(hits), bool)),
+                               test_the_next_kick_a_bin_early_is_not_a_new_slot)
 MUTANTS["unsnapped_hits"] = (lambda: _patch(REP.Repetition, "step", _unsnapped_step), test_steady_kicks_never_reset)
 
 

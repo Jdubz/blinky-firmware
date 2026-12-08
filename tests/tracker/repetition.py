@@ -27,7 +27,9 @@ The section reset on a new slot (plan 4.7, designed 2026-12-06; new_slot=True, o
 is unchanged): Page's CUSUM per bin for a rise of a slot the memory treats as quiet. A slot is bin b with its +-1
 neighbours (the scoring's tolerance); the memory's probability of a hit there is pi_b = 1 - prod (1 - p_j) over the
 three bins. Where pi_b < SLOT_P0 (1/4) the slot is tested: each learned cycle adds SLOT_W_HIT (7) when a (snapped) hit
-lies within +-1 bin of b and subtracts SLOT_W_MISS (4) otherwise, floored at 0; elsewhere the statistic is 0. The
+lies within +-1 bin of b and subtracts SLOT_W_MISS (4) otherwise, floored at 0; elsewhere the statistic is 0. A hit the
+snap left beside a hit bin that expects a hit more is that bin's slot hit twice in one cycle and doesn't count
+(same_slot_twice, 2026-12-08: synthetic A7's early next kick beside this cycle's own reset the memory). The
 weights are the log-likelihood ratio of a slot hit every other cycle (1/2) against the gate's 1/4, ln 2 : ln 1.5 =
 1.71, rounded to whole numbers (Reynolds & Stoumbos 1999's Bernoulli CUSUM). At SLOT_H (29) the counts reset as at
 S3's 30 s silence, and the cycle is learned into the fresh counts. 29 is the smallest threshold that a one-bar fill on
@@ -197,14 +199,27 @@ def dilate(hits: np.ndarray) -> np.ndarray:
     return h | np.roll(h, 1) | np.roll(h, -1)
 
 
+def same_slot_twice(hits: np.ndarray, p: np.ndarray) -> np.ndarray:
+    """The hits the snap left beside a hit bin that expects a hit more (higher p, the snap's own test; circular): the
+    snap would have moved each there but for that bin's own hit, so the cycle hit that bin's slot twice (A7: this
+    cycle's kick at bin 0 and the next kick a bin early at the last bin, while the phase follows a displacement).
+    S3's scoring credits such a hit to that bin (its +-1 tolerance); it is no evidence of a new slot."""
+    h = np.asarray(hits, bool)
+    p = np.asarray(p, float)
+    return h & ((np.roll(h, 1) & (np.roll(p, 1) > p)) | (np.roll(h, -1) & (np.roll(p, -1) > p)))
+
+
 def slot_step(g: np.ndarray, hits: np.ndarray, alpha: np.ndarray, beta: np.ndarray,
               h: int | None = None) -> tuple[np.ndarray, bool]:
     """One learned cycle of the new-slot CUSUM: the statistic after it (int) and whether it alarms (any slot at h or
     above; None: SLOT_H). hits: the cycle's hits as S3 learns them (snapped); alpha, beta: the counts before learning
-    them."""
+    them. A hit beside a hit bin that expects a hit more is that bin's slot hit twice (same_slot_twice), not a new
+    slot's hit."""
     h = SLOT_H if h is None else h
     quiet = quiet_slots(alpha, beta)
-    step = np.where(dilate(hits), SLOT_W_HIT, -SLOT_W_MISS)
+    p = (np.asarray(alpha, float) + PRIOR) / (np.asarray(alpha, float) + np.asarray(beta, float) + 2 * PRIOR)
+    new = np.asarray(hits, bool) & ~same_slot_twice(hits, p)
+    step = np.where(dilate(new), SLOT_W_HIT, -SLOT_W_MISS)
     g = np.where(quiet, np.maximum(0, np.asarray(g, int) + step), 0).astype(int)
     return g, bool((g >= h).any())
 

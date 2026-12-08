@@ -519,6 +519,15 @@ public:
      */
     float getFrameRmsDb() const { return frameRmsDb_; }
 
+    /**
+     * Mean |sample| of the last processed frame's own samples, as a fraction of
+     * full scale (0..1): the measure AdaptiveMic levels (sum of |s| / count / 32768),
+     * on exactly the samples this frame analysed. AudioTracker's rhythm source 2
+     * normalizes it per frame (AdaptiveMic::normalizeLevel), so frames processed in
+     * one update() each carry their own level (coupled-rhythm plan 11).
+     */
+    float getFrameMeanAbs() const { return frameMeanAbs_; }
+
 private:
     // Onset STFT timing (setClock): the window in progress, then the last closed one.
     const ISystemTime* clock_ = nullptr;
@@ -562,6 +571,7 @@ private:
     // Compressor state
     float smoothedGainDb_;
     float frameRmsDb_;
+    float frameMeanAbs_ = 0.0f;  // getFrameMeanAbs
 
     // Derived features (computed from raw magnitudes)
     float totalEnergy_;
