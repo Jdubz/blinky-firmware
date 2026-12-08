@@ -5,7 +5,8 @@ With 15 reviews the noise on a mean T3 delta is about +-0.02 to 0.05 (the review
 rested on deltas inside it. Beside every mean `summarize` reports:
   - a paired bootstrap 95% interval over tracks (the per-track deltas resampled with replacement);
   - an exact paired sign-flip p, one-sided (the share of the 2^n sign assignments of the per-track deltas whose mean is
-    at least the observed mean: the randomisation test of "no effect on any track");
+    at least the observed mean: the randomisation test of "no effect on any track"), and its two-sided form
+    (`p_two_sided`, plan 4.26: |mean| at least the observed |mean|);
   - the leave-one-track-out minimum: the mean without the track that gained most (does the gain survive without it?);
   - the median and the counts of tracks up and down;
   - the tracks down beyond their own measured noise: each track's sub-frame spread (the T3 range over #347's 21
@@ -14,6 +15,10 @@ rested on deltas inside it. Beside every mean `summarize` reports:
 
 A verdict is read from the mean, its interval and the leave-one-out minimum (`reading`). Nothing here decides: the
 owner judges features mainly by the mean gain; one losing track is a loose end, not a veto.
+
+Plan 4.26's multiple comparisons: `holm` over a family of primary rows (one per candidate), `bh` (Benjamini-Hochberg's
+q) over the pre-specified secondary rows, and `primary_reading`, which reads "gain" or "loss" only when both of the
+pattern lock's readings (PL_f, PL_u) decide it within their own Holm families.
 
 `shared` puts every compared T3 table on the windows all of them cover (plan section 6: a pair is scored on the windows
 both cover, or a stream's coverage moves its mean by up to 0.036).
@@ -72,6 +77,27 @@ def sign_flip_p(d: np.ndarray, seed: int = SEED, draws: int = 200000) -> float:
     return float(((signs * d).mean(axis=1) >= obs - EPS).mean())
 
 
+def sign_flip_p2(d: np.ndarray, seed: int = SEED, draws: int = 200000) -> float:
+    """Two-sided exact paired sign-flip p (plan 4.26: every row gets one; the one-sided p reads only gains): P(|mean of
+    the deltas with random signs| >= |the observed mean|). Exact up to EXACT_MAX_N tracks, as sign_flip_p."""
+    d = np.asarray(d, float)
+    n = len(d)
+    if n == 0:
+        return math.nan
+    obs = abs(d.mean())
+    if n <= EXACT_MAX_N:
+        cnt, tot, chunk = 0, 0, 1 << min(n, 16)
+        for lo in range(0, 1 << n, chunk):
+            idx = np.arange(lo, min(lo + chunk, 1 << n), dtype=np.int64)
+            signs = 1 - 2 * ((idx[:, None] >> np.arange(n)) & 1)
+            cnt += int((np.abs((signs * d).mean(axis=1)) >= obs - EPS).sum())
+            tot += len(idx)
+        return cnt / tot
+    rng = np.random.default_rng(seed)
+    signs = rng.choice((-1.0, 1.0), (draws, n))
+    return float((np.abs((signs * d).mean(axis=1)) >= obs - EPS).mean())
+
+
 def leave_one_out(tracks: list[str], d: np.ndarray) -> tuple[float | None, str | None]:
     """The mean without the track that gained most (the leave-one-track-out minimum), and that track."""
     if len(d) < 2:
@@ -95,7 +121,8 @@ def summarize(diffs: dict, noise: dict | None = None, old_drop: float = OLD_DROP
     noise = noise or {}
     out = {"n": n, "per_track": {t: round(float(v), 4) for t, v in zip(tracks, d)}}
     if n == 0:
-        return {**out, "mean": None, "ci95": [None, None], "p_sign_flip": None, "loo_min": None, "loo_top": None,
+        return {**out, "mean": None, "ci95": [None, None], "p_sign_flip": None, "p_two_sided": None, "loo_min": None,
+                "loo_top": None,
                 "median": None, "up": 0, "down": 0, "noise": {}, "down_beyond_noise": {}, "down_more_than_0_02": {},
                 "old_met": False, "reading": "not measured"}
     lo, hi = bootstrap_ci(d)
@@ -108,6 +135,7 @@ def summarize(diffs: dict, noise: dict | None = None, old_drop: float = OLD_DROP
                noise={t: round(v, 3) for t, v in thr.items()},
                down_beyond_noise={t: round(float(v), 3) for t, v in zip(tracks, d) if v < -thr[t] - EPS},
                down_more_than_0_02={t: round(float(v), 3) for t, v in zip(tracks, d) if v < -old_drop - EPS})
+    out["p_two_sided"] = round(sign_flip_p2(d), 6)
     out["old_met"] = bool(mean > 0 and not out["down_more_than_0_02"])
     out["reading"] = reading(mean, lo, hi, loo)
     return out
@@ -123,6 +151,77 @@ def reading(mean: float, lo: float, hi: float, loo: float | None) -> str:
     if mean < 0:
         return "loss" if hi < 0 else "down, within noise"
     return "flat"
+
+
+# --- multiple comparisons (plan 4.26, owner 2026-12-08) ---------------------------------------------------------------
+#
+# One primary row per candidate (ICH E9 2.2.2): a Holm family over the primary rows only (Holm 1979, step-down,
+# family-wise error). The pre-specified secondary rows get Benjamini & Hochberg's q (1995, step-up, false discovery
+# rate; valid under positive dependence, Benjamini & Yekutieli 2001) and never read "gain" or "loss".
+
+ALPHA = 0.05
+
+
+def _family(p: dict) -> list[tuple[float, str]]:
+    """The finite p values of a family, ascending (ties in key order); None and nan rows are left out."""
+    return sorted((float(v), k) for k, v in p.items() if v is not None and math.isfinite(float(v)))
+
+
+def holm(p: dict) -> dict:
+    """Holm's step-down adjusted p per row: the i-th smallest (from 0) times (m - i), capped at 1, made monotone by a
+    running maximum. A family of one returns its raw p; a row with no p gets None."""
+    items = _family(p)
+    m = len(items)
+    out: dict = {k: None for k in p}
+    run = 0.0
+    for i, (v, k) in enumerate(items):
+        run = max(run, min(1.0, (m - i) * v))
+        out[k] = run
+    return out
+
+
+def bh(p: dict) -> dict:
+    """Benjamini-Hochberg's q per row (step-up): the i-th smallest (from 1) times m / i, capped at 1, made monotone by
+    a running minimum from the largest down. A family of one returns its raw p; a row with no p gets None."""
+    items = _family(p)
+    m = len(items)
+    out: dict = {k: None for k in p}
+    run = 1.0
+    for i in range(m - 1, -1, -1):
+        v, k = items[i]
+        run = min(run, min(1.0, m * v / (i + 1)))
+        out[k] = run
+    return out
+
+
+def decided(s: dict, adj: float | None, alpha: float = ALPHA) -> str | None:
+    """A primary reading's verdict: "gain" or "loss" when `reading` says so and its Holm-adjusted p is at most alpha;
+    None otherwise."""
+    if adj is None or s.get("reading") not in ("gain", "loss"):
+        return None
+    return s["reading"] if adj <= alpha + EPS else None
+
+
+def direction(s: dict) -> str:
+    m = s.get("mean")
+    return "not measured" if m is None else "up" if m > EPS else "down" if m < -EPS else "flat"
+
+
+def primary_reading(s_f: dict, s_u: dict, adj_f: float | None, adj_u: float | None) -> str:
+    """A primary row (plan 4.26): "gain" or "loss" only when both readings, PL_f (drumless predictions false) and PL_u
+    (unscored), decide it, each by its own Holm family; requiring both needs no further adjustment (ICH E9 2.2.5). When
+    they disagree, "decided by drumless stretches"; otherwise "within noise" with each reading's direction."""
+    a, b = decided(s_f, adj_f), decided(s_u, adj_u)
+    if a is not None and a == b:
+        return a
+    if a != b:
+        return "decided by drumless stretches"
+    return f"within noise (PL_f {direction(s_f)}, PL_u {direction(s_u)})"
+
+
+def secondary_reading(s: dict, q: float | None) -> str:
+    """A pre-specified secondary row: its direction and BH's q, never "gain" or "loss"."""
+    return f"{direction(s)}, BH q {'-' if q is None else f'{q:.3f}'}"
 
 
 def f(v, nd: int = 3) -> str:
