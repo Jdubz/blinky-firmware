@@ -469,7 +469,8 @@ def wandering(seed, n=300, bpm=128.0, wander=0.002, jitter_f=0.6):
     per = T0 * (1.0 + wander * rng.uniform(-1.0, 1.0, n + 1))
     true = np.concatenate([[1.0], 1.0 + np.cumsum(per)])
     rep_starts = true + rng.uniform(-jitter_f, jitter_f, n + 2) / R.FPS
-    kicks = np.sort(np.concatenate([true, true[::4][:-1] + per[::4] / 2]))
+    bars = np.arange(0, n + 1, 4)                  # every 4th cycle: true[k] begins cycle k of period per[k]
+    kicks = np.sort(np.concatenate([true, true[bars] + per[bars] / 2]))
     return per, rep_starts, kicks
 
 
