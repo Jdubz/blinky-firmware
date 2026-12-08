@@ -16,6 +16,9 @@ struct AcfRefParams {
     float syncopatedCandidateScale;
     float tempoPriorWidth;
     bool foldFractional = true;  // plan 4g: fold the accent at the fractional period (AudioTracker::plpFoldFractional)
+    // Plan 11: a beat peak's lag is the exact integer peak (the firmware since 2026-12-07). false: the rounded
+    // parabola vertex it was before, kept as the named wrong variant of tests/unit/test_acf_peak_lag.cpp.
+    bool exactPeakLag = true;
 };
 
 struct AcfRefDecision {
@@ -94,11 +97,14 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                 float peakStrength = prevAcf;
 
                 // Parabolic interpolation on the 3 step-2 samples: the peak's strength.
+                int roundedLag = peakLag;
                 float denom = prevPrevAcf - 2.0f * prevAcf + acfVal;
                 if (fabsf(denom) > 1e-10f) {
                     float delta = 0.5f * (prevPrevAcf - acfVal) / denom;
                     if (delta > -1.0f && delta < 1.0f) {
                         peakStrength = prevAcf - 0.25f * (prevPrevAcf - acfVal) * delta;
+                        const int refined = peakLag + static_cast<int>(roundf(delta * ACF_STEP));
+                        if (!prm.exactPeakLag && refined >= ACF_MIN_LAG && refined <= ACF_MAX_LAG) roundedLag = refined;
                     }
                 }
                 // The peak's lag: the largest exact ACF of the grid lag and its two odd neighbours (the true integer
@@ -117,7 +123,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                     v /= zeroLag;
                     if (v > bestAt) { bestAt = v; bestLag = L; }
                 }
-                peakLag = bestLag;
+                peakLag = prm.exactPeakLag ? bestLag : roundedLag;
 
                 // Insert into top-N with 10% minimum period separation
                 bool tooClose = false;
