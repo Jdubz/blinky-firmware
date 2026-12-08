@@ -6,14 +6,16 @@ changes the chip, and nothing here is a bar.
 cycle_choice_study measures the memories (S3's 1x, the cycle choice, the pattern-sequence table on the chosen cycle)
 against the fold on the same windows. This study separates the candidate causes of a loss:
 
-  1  EVIDENCE vs STRUCTURE (the oracle feed). The same references (cycle_choice_xref.Replay: S3 and CycleChoiceRef;
+  1  EVIDENCE vs STRUCTURE (the streams). The same references (cycle_choice_xref.Replay: S3 and CycleChoiceRef;
      pattern_sequence_xref.Replay: S3's own table; cycle_choice_study.WhatIf: the table over a candidate's bars) are
-     driven by the HUMAN kicks at the chip's own cycles and lock (as T3s drives them with the human snares), and
-     scored beside the chip's fold at the same cycles. Beside them, o_fold: the fold's own rules (AudioTracker::
-     updatePlpAnalysis: up to 12 epochs in the 792-frame buffer, recency decay 0.2 per epoch, the Winsorized mean, the
-     CV blend toward the mean, min-max, peaks >= 0.5) applied to an impulse train of the human kicks, its epochs ending
-     at each cycle's start. If the memories beat the chip's fold with perfect evidence, the chip's loss is the input;
-     o_fold against the memories on the same evidence is structure against structure.
+     driven by an event stream at the chip's own cycles and lock (as T3s drives them with the human snares), and scored
+     beside the chip's fold at the same cycles. Streams: `human` (the human kicks, the oracle), `tp` (the chip's kick
+     events that match a human kick: its timing and recall at perfect precision), `events` (every chip kick event, no
+     gate) and `events_gated` (the same through the kick gate: the chip's own memory, L0 checks it). Beside each, sfold:
+     the fold's own rules (AudioTracker::updatePlpAnalysis: up to 12 epochs in the 792-frame buffer, recency decay 0.2
+     per epoch, the Winsorized mean, the CV blend toward the mean, min-max, peaks >= 0.5) applied to the stream as an
+     impulse train, its epochs ending at each cycle's start. If the memories beat the chip's fold on the human kicks,
+     the chip's loss is the input; sfold against the memories on the same stream is structure against structure.
   2  ABSTENTION and COVERAGE. Per track, of the chip's cycle calls: S3 inactive, the period more than 4% off S3's cycle
      (no memory prediction: cycle_choice_study.make_wrap), compared; of the compared, how many each predictor leaves
      empty (a memory reads only bins with p >= 0.4; the fold is min-max normalised, so it always has a peak at 1); the
@@ -64,7 +66,8 @@ RATIO_CLASSES = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
 RATIO_TOL = 0.04
 CHIP = ("1x", "1x_forced", "chosen", "table_chosen", "fold")
 NULLED = ("1x", "chosen", "table_chosen", "fold")
-ORACLE = ("o_1x", "o_bar", "o_chosen", "o_table", "o_fold", "fold")
+STREAM = ("1x", "bar", "chosen", "table", "sfold", "fold")
+STREAMS = ("human", "tp", "events", "events_gated")   # human kicks; chip events that are kicks; all; all, gated
 
 
 # --- the fold's rules on an event train ------------------------------------------------------------------------------
@@ -279,12 +282,14 @@ def log_counts(log: list[dict]) -> Counter:
     return n
 
 
-def oracle_wraps(run: X.Run, frames: list[float], beat_f: float, x: np.ndarray) -> tuple[list, dict]:
-    """The references on an event stream (frames, audio clock) at the chip's cycles and lock, no kick gate: S3's 1x,
-    the fixed bar, the reference's own choice (by its F on these events), the table on the chosen cycle (the WhatIf
-    over a candidate's bars, S3's own table where the choice is 1x), and o_fold, the fold's rules on x (the same events
-    as a train); each wrap also carries the chip's fold at that cycle."""
-    rp, wi, ps = CX.Replay(decisions=None), CC.WhatIf(), PX.Replay(decisions=None)
+def stream_wraps(run: X.Run, frames: list[float], beat_f: float, x: np.ndarray,
+                 decisions: list | None = None) -> tuple[list, dict]:
+    """The references on an event stream (frames, audio clock) at the chip's cycles and lock: S3's 1x, the fixed bar,
+    the reference's own choice (by its F on these events), the table on the chosen cycle (the WhatIf over a candidate's
+    bars, S3's own table where the choice is 1x), and sfold, the fold's rules on x (the same events as a train); each
+    wrap also carries the chip's fold at that cycle. decisions: the chip's kick-evidence decisions for the kick gate
+    (None: every event confirmed, as for any stream but the chip's own kick events)."""
+    rp, wi, ps = CX.Replay(decisions=decisions), CC.WhatIf(), PX.Replay(decisions=decisions)
     ev = [int(round(f)) for f in frames]
     prev, ci, out = None, 0, []
     first_lock = X.first_lock_tracker()
@@ -315,13 +320,34 @@ def oracle_wraps(run: X.Run, frames: list[float], beat_f: float, x: np.ndarray) 
                          beat_f, tables, back=back, fold=fold)
         if w is None:
             continue
-        w.preds = {"o_1x": w.preds["1x"], "o_bar": w.preds["bar"], "o_chosen": w.preds["chosen"],
-                   "o_table": w.preds["table_chosen"], "fold": w.preds["fold"]}
+        w.preds = {"1x": w.preds["1x"], "bar": w.preds["bar"], "chosen": w.preds["chosen"],
+                   "table": w.preds["table_chosen"], "fold": w.preds["fold"]}
         om = fold_mask(fold_pattern(x, C.report_start(frame, back) * FPS, period))
-        w.preds["o_fold"] = {h: om for h in CC.HORIZONS}
-        w.nbs["o_fold"] = len(om)
+        w.preds["sfold"] = {h: om for h in CC.HORIZONS}
+        w.nbs["sfold"] = len(om)
         out.append(w)
     return out, dict(log_counts(rp.log))
+
+
+def true_positives(events_s: np.ndarray, kicks: np.ndarray, lag: float) -> np.ndarray:
+    """The chip's kick events (audio clock, s) matched one to one to a human kick within T3's tolerance after the lag:
+    the chip's own timing and recall at perfect precision."""
+    ev = np.sort(np.asarray(events_s, float))
+    mi = C.pair_index(np.asarray(kicks, float), ev - lag, C.DRUM_TOL_SEC) if len(ev) and len(kicks) else []
+    return np.sort(ev[[j for _, j in mi]]) if mi else np.zeros(0)
+
+
+def stream_result(run: X.Run, frames, beat_f: float, kicks: np.ndarray, starts: list[float], lag: float,
+                  lags: dict, decisions: list | None = None) -> dict:
+    x = impulse_train(frames, len(run.f_rows) + 4)
+    ws, counts = stream_wraps(run, frames, beat_f, x, decisions)
+    t = t3_h1(ws, STREAM, kicks, starts, lag, lags) if ws else {}
+    common = np.isfinite(t["fold"]) if t else np.zeros(len(starts), bool)
+    return {"T3": {pr: mmean(t.get(pr, []), common) for pr in STREAM}, "windows": int(common.sum()),
+            "wraps": len(ws), "counts": counts,
+            "empty": {pr: round(float(np.mean([not w.preds[pr][1].any() for w in ws])), 3) if ws else None
+                      for pr in STREAM},
+            "PR": {pr: prec_rec(ws, pr, kicks, lags.get(pr, lag)) for pr in STREAM} if ws else {}}
 
 
 # --- one track -------------------------------------------------------------------------------------------------------
@@ -377,14 +403,16 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     classes = Counter(ratio_class(w.period * FPS, beat_f) for w in wraps)
     beats = np.array([w.period * FPS / beat_f for w in wraps]) if wraps else np.zeros(0)
 
-    # oracle: the human kicks on the audio clock (label + the kick events' lag), the same cycles
-    kfr = [(k + lag) * FPS for k in labels.kicks]
-    x = impulse_train(kfr, len(run.f_rows) + 4)
-    owraps, ocounts = oracle_wraps(run, kfr, beat_f, x)
-    o3 = t3_h1(owraps, ORACLE, kicks, starts, lag, lags)
-    ocommon = np.isfinite(o3["fold"]) if o3 else np.zeros(len(starts), bool)
-    oempty = {pr: round(float(np.mean([not w.preds[pr][1].any() for w in owraps])), 3) if owraps else None
-              for pr in ORACLE}
+    # the streams at the same cycles (audio clock frames): the human kicks (label + the kick events' lag); the chip's
+    # kick events that match a human kick; every chip kick event without the gate; and with it (the chip's own input)
+    ev_s = kick_ev
+    streams = {"human": ([(k + lag) * FPS for k in labels.kicks], None),
+               "tp": (list(true_positives(ev_s, np.asarray(labels.kicks, float), lag) * FPS), None),
+               "events": (list(ev_s * FPS), None),
+               "events_gated": (list(ev_s * FPS), run.decisions)}
+    sres = {name: stream_result(run, fr, beat_f, kicks, starts, lag, lags, dec) for name, (fr, dec) in streams.items()}
+    sres["tp"]["events"] = len(streams["tp"][0])
+    sres["events"]["events"] = len(ev_s)
     for p in list(files.values()) + [ccd, psd, pcm]:
         Path(p).unlink(missing_ok=True)
     return {
@@ -398,9 +426,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
                      **{f"{pr}_unmet": mmean(t3[pr], unmetr) for pr in ("1x", "chosen", "table_chosen", "fold")}},
         "classes": {str(k): round(v / max(1, len(wraps)), 3) for k, v in sorted(classes.items(), key=lambda kv: str(kv[0]))},
         "cycle_beats_median": round(float(np.median(beats)), 3) if len(beats) else None,
-        "oracle": {pr: mmean(o3.get(pr, []), ocommon) for pr in ORACLE}, "oracle_windows": int(ocommon.sum()),
-        "oracle_wraps": len(owraps), "oracle_counts": ocounts, "oracle_empty": oempty,
-        "oracle_PR": {pr: prec_rec(owraps, pr, kicks, lags.get(pr, lag)) for pr in ORACLE} if owraps else {},
+        "streams": sres,
     }
 
 
@@ -456,22 +482,27 @@ def report(rows: list[dict]) -> str:
                  f"metrical {m['n']}: {f3(m['1x_met'])} {f3(m['chosen_met'])} {f3(m['table_chosen_met'])} "
                  f"{f3(m['fold_met'])}; unmetrical {m['n_un']}: {f3(m['1x_unmet'])} {f3(m['chosen_unmet'])} "
                  f"{f3(m['table_chosen_unmet'])} {f3(m['fold_unmet'])}")
-    L += ["", "ORACLE (the human kicks at the chip's cycles and lock): T3 h = 1 on the windows all cover", "",
-          "| track | windows | wraps | o_1x | o_bar | o_chosen | o_table | o_fold | chip fold | empty o_1x/o_chosen/o_fold |",
-          "|---|---|---|---|---|---|---|---|---|---|"]
-    for r in rows:
-        o, e = r["oracle"], r["oracle_empty"]
-        L.append(f"| {r['track']} | {r['oracle_windows']} | {r['oracle_wraps']} | " + " | ".join(f3(o[p]) for p in ORACLE)
-                 + f" | {f3(e.get('o_1x'))}/{f3(e.get('o_chosen'))}/{f3(e.get('o_fold'))} |")
-    means = {p: CC.mean([r["oracle"][p] for r in rows if r["oracle"][p] is not None]) for p in ORACLE}
-    L.append("| **mean** | | | " + " | ".join(f3(means[p]) for p in ORACLE) + " | |")
+    for name in STREAMS:
+        L += ["", f"STREAM {name} at the chip's cycles and lock: T3 h = 1 on the windows all cover (empty share: 1x / "
+              "chosen / sfold)", "", "| track | windows | wraps | " + " | ".join(STREAM) + " | empty |",
+              "|---|---|---|" + "---|" * (len(STREAM) + 1)]
+        for r in rows:
+            o = r["streams"][name]
+            e = o["empty"]
+            L.append(f"| {r['track']} | {o['windows']} | {o['wraps']} | " + " | ".join(f3(o["T3"][p]) for p in STREAM)
+                     + f" | {f3(e.get('1x'))}/{f3(e.get('chosen'))}/{f3(e.get('sfold'))} |")
+        means = {p: CC.mean([r["streams"][name]["T3"][p] for r in rows if r["streams"][name]["T3"][p] is not None])
+                 for p in STREAM}
+        L.append("| **mean** | | | " + " | ".join(f3(means[p]) for p in STREAM) + " | |")
     noise = V.kick_noise("chosen")
     L.append("")
-    for key, a, b in (("oracle", "o_1x", "fold"), ("oracle", "o_chosen", "fold"), ("oracle", "o_table", "fold"),
-                      ("oracle", "o_fold", "fold"), ("oracle", "o_chosen", "o_fold"), ("oracle", "o_table", "o_fold"),
-                      ("T3", "fold", "1x"), ("T3", "1x_forced", "1x"), ("T3", "1x_forced", "fold"),
-                      ("null", "fold", "1x")):
-        L.append(f"PAIRED ({key}: {a} - {b}): {V.line(V.summarize(diffs(rows, key, a, b), noise))}")
+    for name in STREAMS:
+        sub = [{"track": r["track"], "s": r["streams"][name]["T3"]} for r in rows]
+        for a, b in (("1x", "fold"), ("chosen", "fold"), ("table", "fold"), ("sfold", "fold"), ("chosen", "sfold"),
+                     ("table", "sfold"), ("1x", "sfold")):
+            L.append(f"PAIRED ({name}: {a} - {b}): {V.line(V.summarize(diffs(sub, 's', a, b), noise))}")
+    for key, a, b in (("T3", "fold", "1x"), ("T3", "1x_forced", "1x"), ("T3", "1x_forced", "fold")):
+        L.append(f"PAIRED (chip: {a} - {b}): {V.line(V.summarize(diffs(rows, key, a, b), noise))}")
     fa = {r["track"]: round(r["T3"]["fold"] - r["null"]["fold"], 3) for r in rows
           if r["T3"]["fold"] is not None and r["null"]["fold"] is not None}
     L.append(f"FOLD ABOVE ITS CHANCE LEVEL (fold - null fold): {V.line(V.summarize(fa, noise))}")

@@ -184,8 +184,8 @@ def test_chip_loop_is_cycle_choice_studys(name, tmp_path):
 
 @harness
 def test_oracle_feed_predicts_a1(tmp_path):
-    """A1's truth (a kick every beat) at the chip's own cycles: S3's 1x, the choice and the fold's rules each predict
-    the kicks (A1's 1x scores T3 1.0 on the chip's own events, cycle_choice_study's synthetic row)."""
+    """A1's truth (a kick every beat) at the chip's own cycles: S3's 1x, the choice, the table and the fold's rules each
+    predict the kicks (A1's 1x scores T3 1.0 on the chip's own events, cycle_choice_study's synthetic row)."""
     import rhythm_xref as X
     import synth as S
     from pattern_sequence_study import window_starts
@@ -196,12 +196,49 @@ def test_oracle_feed_predicts_a1(tmp_path):
     run = X.load(X.harness(EXE, p, tmp_path / "o"))
     fr = [k * CC.FPS for k in truth.kicks]
     x = M.impulse_train(fr, len(run.f_rows) + 4)
-    ws, counts = M.oracle_wraps(run, fr, truth.beat_s * CC.FPS, x)
+    ws, counts = M.stream_wraps(run, fr, truth.beat_s * CC.FPS, x)
     assert len(ws) > 50 and counts["learned"] > 50
     kicks = np.asarray([k for k in truth.kicks if k >= WARMUP_S])
-    t = M.t3_h1(ws, ("o_1x", "o_chosen", "o_table", "o_fold"), kicks, window_starts(len(run.f_rows) / CC.FPS), 0.0)
+    t = M.t3_h1(ws, ("1x", "chosen", "table", "sfold"), kicks, window_starts(len(run.f_rows) / CC.FPS), 0.0)
     for pr, v in t.items():
         assert M.mmean(v) >= 0.9, (pr, M.mmean(v))
+
+
+@harness
+def test_the_gated_event_stream_is_the_chips_memory(tmp_path):
+    """The chip's own kick events with its kick-evidence decisions, through stream_wraps, give the chip's S3 and choice
+    at every compared cycle (A12: a moving bass line, where the gate drops events)."""
+    import cycle_choice_xref as CX
+    import pattern_sequence_xref as PX
+    import rhythm_xref as X
+    import synth as S
+    pcm, truth = S.scenario("A12")
+    p = tmp_path / "in.pcm"
+    pcm.tofile(p)
+    ccd, psd = tmp_path / "cc.csv", tmp_path / "ps.csv"
+    run = X.load(X.harness(EXE, p, tmp_path / "o", [f"--cc-dump={ccd}", f"--ps-dump={psd}"]))
+    beat_f = truth.beat_s * CC.FPS
+    chip, _ = M.chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f)
+    ev = X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)].astype(float)
+    x = M.impulse_train(ev, len(run.f_rows) + 4)
+    gated, _ = M.stream_wraps(run, list(ev), beat_f, x, run.decisions)
+    assert len(gated) == len(chip) > 20
+    same_ch = 0
+    for g, c in zip(gated, chip):
+        assert g.start == c.start
+        assert np.array_equal(g.preds["1x"][1], c.preds["1x"][1])
+        assert np.array_equal(g.preds["fold"][1], c.preds["fold"][1])
+        same_ch += np.array_equal(g.preds["chosen"][1], c.preds["chosen"][1])
+    assert same_ch >= 0.99 * len(chip)
+    ungated, _ = M.stream_wraps(run, list(ev), beat_f, x, None)
+    assert any(not np.array_equal(g.preds["1x"][1], u.preds["1x"][1]) for g, u in zip(gated, ungated))
+
+
+def test_true_positives():
+    ev = np.array([1.00, 1.30, 2.02, 2.04, 5.0])
+    kicks = np.array([0.98, 2.0, 3.0])
+    tp = M.true_positives(ev, kicks, 0.02)       # ev - lag: 0.98, 1.28, 2.00, 2.02, 4.98
+    assert tp.tolist() == [1.00, 2.02]
 
 
 def test_h1_times_is_cycle_choice_studys_placement():
