@@ -150,6 +150,15 @@ def test_a_dense_grid_cant_win():
     check_dense_grid_cant_win()
 
 
+def check_dense_grid_pays_for_its_false_predictions():
+    """Every 16th on 4/4, one 4 s window (two bars): 8 anchors all matched and 24 false predictions, F = 16 / 40. A
+    score without precision would read 1 (its PL under the null, about 0.13, would still pass the dense-grid check)."""
+    an = anchors(P44, range(4))
+    pred, span = C.horizon_predictions(cycles(BINS["sixteenths"], range(4)), 1)
+    w = C.lock_windows(an.t, pred, span, [2.0])
+    assert w["F_f"] == [pytest.approx(0.4, abs=1e-12)] and (w["m"], w["ua"], w["up"]) == ([8], [0], [24])
+
+
 def test_every_sixteenth_is_exactly_at_chance_under_whole_bin_rotation():
     """Every bin of a 16-bin cycle predicted: a whole-bin rotation is the same grid, so F0 = F and PL = 0 exactly."""
     an = anchors(P44)
@@ -635,7 +644,7 @@ MUTANTS = {
                                                   "snare[-1] |= c == 1\n            first = x\n            continue")],
                           check_no_chaining),
     "precision dropped (R alone)": (C, "lock_windows", [("den = 2 * M + Ua + up", "den = 2 * M + Ua")],
-                                    lambda: (_CACHE.clear(), check_dense_grid_cant_win())),
+                                    check_dense_grid_pays_for_its_false_predictions),
     "PL_u scores every window": (C, "lock_windows", [('out["F_u"].append(f if a.any() else nan)',
                                                       'out["F_u"].append(f)')],
                                  check_pl_u_leaves_out_windows_without_anchors),
