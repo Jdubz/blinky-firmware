@@ -21,15 +21,7 @@
  *      tests/tracker/test_rhythm_signals_mirror.py runs the same cases on the Python mirror, with a wrong variant of
  *      each that must fail.
  *   8. Agreement needs kick events in the last 2 s, like S1's decisions (undefined on room noise).
- *  13. The pattern-sequence table (plan 4.18, form (b); PatternSequence.h), the cases of
- *      tests/tracker/test_pattern_sequence.py on the chip's code: A B A B (the next pattern predicted, weights as the
- *      counts give them, the choice by summed repPred, ties to 1x), A B A C, one pattern (a tie: 1x every cycle),
- *      fills, the ceiling over 10,000 cycles, remap within the family, reset across it, the 2-30 s freeze and the
- *      30 s reset, and a cycle off the lock breaking the chain.
- *  14. The cycle choice (plan 4.24; CycleChoice.h), the known answers of tests/tracker/test_cycle_choice.py on the
- *      chip's code: the pool, the matching, a beat-periodic pattern (1x on every cycle), a bar-only pattern (x4 at
- *      cycle 12), x3 meter (x3 at cycle 11), exactly 0.05 of lead never switches, a dormant incumbent hands back,
- *      novelty quarters the counts and restarts the section.
+ *  (13 and 14, the pattern-sequence table's and the cycle choice's cases, went with them on 2026-12-08.)
  *   7. The high-band picker fires at the scale of its real input (getHighFlux, a per-bin mean: peaks of 0.003-0.02
  *      on the reviews). Until 2026-12-03 HIGH_DELTA was the kick delta (0.02) and it never fired on the chip.
  *
@@ -61,27 +53,12 @@ struct RhythmSignalsTest {
     static int nb(const RhythmSignals& r) { return r.nb_; }
     static void setCounts(RhythmSignals& r, int i, uint16_t a, uint16_t b) { r.alpha_[i] = a; r.beta_[i] = b; }
     static uint16_t alpha(const RhythmSignals& r, int i) { return r.alpha_[i]; }
-    static bool ccPeak(const uint16_t* a, const uint16_t* b, int n, int j) { return CycleChoice::peak(a, b, n, j); }
     static uint16_t beta(const RhythmSignals& r, int i) { return r.beta_[i]; }
     static float trustTarget(const RhythmSignals& r) { return r.trustTarget_; }
     static void decide(RhythmSignals& r, uint32_t f, float g, bool reopen) { r.decide(f, g, reopen, true); }
     static float kickVote(const RhythmSignals& r, uint32_t now) { return RhythmSignals::ioiPeriod(r.kicks_, nullptr, now); }
     static void pushKick(RhythmSignals& r, uint32_t f) { r.kicks_.push(f); }
     static int kicksKept(const RhythmSignals& r) { return r.kicks_.count; }
-    static const PatternSequence& ps(const RhythmSignals& r) { return r.ps_; }
-    static const CycleChoice& cc(const RhythmSignals& r) { return r.cc_; }
-    static uint16_t psAlpha(const RhythmSignals& r, int j, int i) { return r.ps_.alpha_[j][i]; }
-    static uint16_t psN(const RhythmSignals& r, int j) { return r.ps_.n_[j]; }
-    static uint16_t psTable(const RhythmSignals& r, int i, int j) { return r.ps_.table_[i][j]; }
-    // the cycle choice's sums: the 1x's and x4's, then its choice rule
-    static void ccSet(CycleChoice& cc, float m0, float d0, float m1, float d1) {
-        for (int k = 0; k <= CycleChoice::NC; k++) cc.sumM_[k] = cc.sumD_[k] = 0.0f;
-        cc.sumM_[0] = m0;
-        cc.sumD_[0] = d0;
-        cc.sumM_[1] = m1;
-        cc.sumD_[1] = d1;
-    }
-    static void ccChoose(CycleChoice& cc, int nb, float T) { cc.choose(nb, T); }
     static uint32_t oldestWindowAge(const RhythmSignals& r) {
         const int newest = (r.winHead_ + RhythmSignals::SUP_WIN - 1) % RhythmSignals::SUP_WIN;
         const int oldest = (r.winHead_ + RhythmSignals::SUP_WIN - r.winCount_) % RhythmSignals::SUP_WIN;
@@ -106,22 +83,11 @@ static void drive(RhythmSignals& r, uint32_t base, int frames, int period, float
 
 static bool same(float a, float b) { return a == b; }   // no NaN in RhythmSignals: plain equality
 
-// CycleChoice::peak (2026-12-08, a code review; test_cycle_choice.py's test_a_bin_never_hit_is_never_predicted): a bin
-// seen once as a miss, quartered (a = 0, b = 64 in Q8: p = 0.4 exactly) and above its neighbours is not predicted; the
-// same with a quartered hit (a = 64, b = 0) is.
-static void testCycleChoiceNeverHitNotPredicted() {
-    const uint16_t a0[4] = {0, 0, 0, 0}, b0[4] = {64, 256, 256, 256};
-    CHECK(!RhythmSignalsTest::ccPeak(a0, b0, 4, 0), "a bin never hit is predicted");
-    const uint16_t a1[4] = {64, 0, 0, 0}, b1[4] = {0, 256, 256, 256};
-    CHECK(RhythmSignalsTest::ccPeak(a1, b1, 4, 0), "a quartered hit is not predicted");
-}
-
 // A cycle cut short by the next start (2026-12-08, a code review; plan 4.7): 30-frame cycles (16 bins of 1.875 frames)
 // with a kick on each start, no decisions (every cycle on the lock). The cycle from 1500 (kicks at 1500 and 1510) ends
 // at 1520, when the next one is reported (a forward phase correction): 20 frames heard, bins b with b x 1.875 < 20, so
 // bins 0-10. Only those are learned and scored (bins 11-15 neither hit nor miss), the kick at 1520 is the next cycle's
-// alone, the cycle choice learns the same 11 bins of its segment, and the table, which learns whole cycles, skips it
-// and breaks its chain. Until the fix the window ran to 1520 + 10 - 1/2 bin: bins 12-15 were learned as misses never
+// alone. Until the fix the window ran to 1520 + 10 - 1/2 bin: bins 12-15 were learned as misses never
 // heard and the kick at 1520 was a hit in bin 11 here and in bin 0 of the next cycle (repPred -0.06).
 static void testCutShortCycleLearnsHeardBins() {
     RhythmSignals r;
@@ -139,12 +105,6 @@ static void testCutShortCycleLearnsHeardBins() {
         b[i] = RhythmSignalsTest::beta(r, i);
         p[i] = RhythmSignalsTest::p(r, i);
     }
-    const CycleChoice& cc = RhythmSignalsTest::cc(r);
-    const int ptr = cc.pointer(0), n4 = cc.bins(0);
-    uint16_t ca[64], cb[64];
-    for (int i = 0; i < n4; i++) { ca[i] = cc.alphaAt(0, i); cb[i] = cc.betaAt(0, i); }
-    uint16_t psn[PatternSequence::K];
-    for (int j = 0; j < PatternSequence::K; j++) psn[j] = RhythmSignalsTest::psN(r, j);
     // repPred over the heard bins 0-10 with hits at 0 and 5 (1510 / 1.875 = 5.33): each hit scores the best p within
     // +-1 bin, each heard bin not within a bin of a hit (2, 3, 7-10) its miss
     uint32_t sA = 0, sAll = 0;
@@ -166,18 +126,6 @@ static void testCutShortCycleLearnsHeardBins() {
     }
     CHECK(heard, "bins 0-10 learned once each, hits at 0 and 5");
     CHECK(unheard, "bins 11-15, after the next start, neither hit nor miss");
-    bool ccHeard = true, ccUnheard = true;
-    for (int i = 0; i < nb; i++) {
-        const int j = (ptr + i) % n4;
-        const int d = cc.alphaAt(0, j) + cc.betaAt(0, j) - ca[j] - cb[j];
-        if (i <= 10) ccHeard = ccHeard && d == 256;
-        else ccUnheard = ccUnheard && d == 0;
-    }
-    CHECK(ccHeard && ccUnheard, "the cycle choice's x4 learns the same 11 bins of its segment (%d %d)", ccHeard,
-          ccUnheard);
-    bool psSame = true;
-    for (int j = 0; j < PatternSequence::K; j++) psSame = psSame && RhythmSignalsTest::psN(r, j) == psn[j];
-    CHECK(psSame && RhythmSignalsTest::ps(r).last() < 0, "the table skips a truncated cycle and breaks its chain");
     const uint16_t a0 = RhythmSignalsTest::alpha(r, 0);
     for (uint32_t f = 1521; f <= 1550; f++) frame(r, f, f == 1550);
     r.onCycle(1550, 0.0f, 30.0f);
@@ -754,10 +702,8 @@ static void testReopenNeedsScoredEndedCycles() {
           "(>= 230)", offLock);
 }
 
-// --- the pattern-sequence table (plan 4.18 (b)) ---------------------------------------------------------------------
-// Bars of 128 frames: S3's 64 bins of 2 frames, a 16th every 8 frames. No decisions, so no lock: every cycle is scored.
-
-static constexpr int BAR = 128;
+// --- S3 on hand-placed cycles ----------------------------------------------------------------------------------------
+// No decisions, so no lock: every cycle is scored.
 
 // One cycle of `period` frames from frame f: its cycle call (which scores the cycle that just ended), then its frames,
 // with kicks at the given frame offsets.
@@ -773,281 +719,6 @@ static void runCycle(RhythmSignals& r, uint32_t& f, int period, const int* kicks
 static uint32_t warm(RhythmSignals& r) {   // 16 quiet frames: the pickers' averages have history before the first kick
     for (uint32_t f = 0; f < 16; f++) frame(r, f, false);
     return 16;
-}
-
-static const int A11A[3] = {0, 64, 80};    // synth.TWO_BAR's kicks: steps 0, 8, 10
-static const int A11B[3] = {0, 24, 64};    // ... bar 2 moves step 10 to 3
-
-static void testTableAbab() {
-    RhythmSignals r;
-    uint32_t f = warm(r);
-    int chosenAt = -1;
-    bool flipped = false;
-    for (int i = 0; i < 100; i++) {
-        runCycle(r, f, BAR, i % 2 ? A11B : A11A, 3);
-        // the cycle call at the start of cycle i scored cycle i - 1
-        if (i >= 1 && r.psChoice() == 2 && chosenAt < 0) chosenAt = i - 1;
-        if (chosenAt >= 0 && r.psChoice() != 2) flipped = true;
-    }
-    r.onCycle(f, 0.0f, static_cast<float>(BAR));   // scores cycle 99 (B): 100 learned, 50 A, 50 B
-    const PatternSequence& ps = RhythmSignalsTest::ps(r);
-    CHECK(ps.stored() == 2 && ps.last() == 1, "ABAB: stored %d last %d (want 2, 1)", ps.stored(), ps.last());
-    float w[PatternSequence::K] = {0.0f, 0.0f, 0.0f, 0.0f};
-    CHECK(ps.weights(1, w), "ABAB: a prediction");
-    // 48 B->A transitions (the chain starts at cycle 2, A founded from cycles 0 and 2, B at 3: plan 4.18's founding of
-    // 2026-12-07), 0.5 per cell over 2 patterns
-    const float wantA = (48 + 0.5f) / (48 + 1.0f);
-    CHECK(std::fabs(w[0] - wantA) < 1e-6f, "ABAB: after B, A %f (want %f)", w[0], wantA);
-    // the table predicts exactly A's kicks: steps 0, 8, 10 are the mixture's maxima above 0.4; step 3 is not
-    for (int i = 0; i < 64; i++) {
-        const bool want = i == 0 || i == 32 || i == 40;
-        const float pm = ps.mix(w, i), l = ps.mix(w, (i + 63) % 64), rr = ps.mix(w, (i + 1) % 64);
-        const bool got = pm >= l && pm > rr && pm >= 0.4f;
-        CHECK(got == want, "ABAB: table bin %d predicted %d (want %d), p %f", i, got, want, pm);
-    }
-    // S3's 1x counts hold the moved kicks at ~0.5: read at 0.4 they predict 4 kicks in every bar
-    int n1 = 0;
-    for (int i = 0; i < 64; i++) {
-        const float pm = RhythmSignalsTest::p(r, i), l = RhythmSignalsTest::p(r, (i + 63) % 64),
-                    rr = RhythmSignalsTest::p(r, (i + 1) % 64);
-        n1 += pm >= l && pm > rr && pm >= 0.4f;
-    }
-    CHECK(n1 == 4, "ABAB: 1x predicts %d kicks (want 4)", n1);
-    // plan 4.18's choice (repPred summed over the section, ties to 1x): the table passes S3 at cycle 68, derived in
-    // closed form by tests/tracker/test_pattern_sequence.py (abab_closed_form), and stays chosen
-    CHECK(chosenAt == 68 && !flipped, "ABAB: table chosen from cycle %d, flipped %d (want 68, 0)", chosenAt, flipped);
-}
-
-static void testTableAbac() {
-    static const int C[3] = {0, 48, 112};
-    static const int B2[3] = {0, 32, 96};
-    RhythmSignals r;
-    uint32_t f = warm(r);
-    const int* seq[4] = {A11A, B2, A11A, C};
-    for (int i = 0; i < 81; i++) runCycle(r, f, BAR, seq[i % 4], 3);
-    // 81 learned, ending on A: 19 A->B, 19 A->C and two A->A (C's first cycle is held as an outlier and joins A)
-    r.onCycle(f, 0.0f, static_cast<float>(BAR));
-    const PatternSequence& ps = RhythmSignalsTest::ps(r);
-    float w[PatternSequence::K] = {0.0f, 0.0f, 0.0f, 0.0f};
-    CHECK(ps.stored() == 3 && ps.weights(1, w), "ABAC: stored %d", ps.stored());
-    const float want = (19 + 0.5f) / (40 + 1.5f);
-    CHECK(std::fabs(w[1] - want) < 1e-6f && std::fabs(w[2] - want) < 1e-6f, "ABAC: after A, B %f C %f (want %f)", w[1],
-          w[2], want);
-}
-
-static void testTableSteadyTiesTo1x() {
-    // off the bar's edges (steps 2, 6, 10, 14): the one stored pattern is S3's counts, so the table's repPred is S3's
-    // (the table's tolerance stays inside the cycle since 2026-12-07; with no kick on an edge bin it is S3's circular one)
-    static const int OFF[4] = {16, 48, 80, 112};
-    RhythmSignals r;
-    uint32_t f = warm(r);
-    int bad = 0, scored = 0;
-    for (int i = 0; i < 100; i++) {
-        runCycle(r, f, BAR, OFF, 4);
-        if (r.hasRepPred() && r.hasPsPred()) {
-            scored++;
-            // the same prediction computed in two loops: equal up to float rounding (-Ofast may order them apart)
-            if (std::fabs(r.psPred() - r.repPred()) > 1e-5f) bad++;
-        }
-        if (r.psChoice() != 1) bad++;
-    }
-    CHECK(scored > 90 && bad == 0 && r.psStored() == 1,
-          "steady: %d of %d cycles differ (table repPred == S3's, choice 1x), stored %d", bad, scored, r.psStored());
-}
-
-static void testTableFills() {
-    static const int BRK[3] = {0, 48, 80};   // A5's breakbeat kicks: steps 0, 6, 10
-    static const int FILL[1] = {0};
-    RhythmSignals r;
-    uint32_t f = warm(r);
-    int bad = 0;
-    for (int i = 0; i < 200; i++) {
-        if (i % 8 == 7) runCycle(r, f, BAR, FILL, 1);
-        else runCycle(r, f, BAR, BRK, 3);
-        if (r.psChoice() != 1) bad++;
-    }
-    CHECK(bad == 0 && r.psStored() == 2, "fills: table chosen on %d cycles, stored %d (want 0, 2)", bad, r.psStored());
-}
-
-static void testTableCeiling() {
-    static const int FOUR[4] = {0, 32, 64, 96};
-    static const int THREE[3] = {0, 32, 64};   // the 4th kick (bin 48) hit 3 cycles in 4
-    RhythmSignals r;
-    uint32_t f = warm(r);
-    int over = 0;
-    for (int i = 0; i < 10000; i++) {
-        runCycle(r, f, BAR, i % 4 == 3 ? THREE : FOUR, i % 4 == 3 ? 3 : 4);
-        if (RhythmSignalsTest::psN(r, 0) > PatternSequence::CEIL_Q8) over++;
-        uint32_t row = 0;
-        for (int j = 0; j < PatternSequence::K; j++) row += RhythmSignalsTest::psTable(r, 0, j);
-        if (row > PatternSequence::CEIL_Q8) over++;
-    }
-    const float n = RhythmSignalsTest::psN(r, 0);
-    const float ratio = RhythmSignalsTest::psAlpha(r, 0, 48) / n;
-    CHECK(over == 0 && r.psStored() == 1, "ceiling: %d over, stored %d", over, r.psStored());
-    CHECK(RhythmSignalsTest::psAlpha(r, 0, 0) == RhythmSignalsTest::psN(r, 0) && RhythmSignalsTest::psAlpha(r, 0, 1) == 0,
-          "ceiling: pure bins keep ratio 1 and 0");
-    // within one cycle's evidence of 0.75 (2 / (ceiling / 2)), plus the Q8 truncation of ~100 halvings
-    CHECK(std::fabs(ratio - 0.75f) <= 2.0f / 100.0f + 0.01f, "ceiling: the mixed bin's ratio %f (want 0.75)", ratio);
-}
-
-static void testTableRemapAndReset() {
-    // A kick every other beat on a 32-frame beat cycle (16 bins): the table holds two patterns, kick and empty
-    static const int K0[1] = {0};
-    RhythmSignals r;
-    uint32_t f = warm(r);
-    for (int i = 0; i < 24; i++) runCycle(r, f, 32, K0, i % 2 ? 0 : 1);
-    r.onCycle(f, 0.0f, 128.0f);   // scores beat cycle 23; a 128-frame (bar) cycle starts
-    const PatternSequence& ps = RhythmSignalsTest::ps(r);
-    const int stored = ps.stored();
-    uint16_t a[PatternSequence::K][16] = {{0}}, n[PatternSequence::K] = {0};
-    for (int j = 0; j < stored; j++) {
-        n[j] = RhythmSignalsTest::psN(r, j);
-        for (int i = 0; i < 16; i++) a[j][i] = RhythmSignalsTest::psAlpha(r, j, i);
-    }
-    for (int t = 0; t < BAR; t++, f++) frame(r, f, t == 0 || t == 64);
-    r.onCycle(f, 0.0f, 128.0f);   // the bar ends: S3 remaps x4 (and the table with it), then scores and learns it
-    int bad = 0;
-    const int joined = ps.last();
-    for (int j = 0; j < stored; j++) {   // every pattern the bar didn't join is the old one tiled, divided by 4
-        if (j == joined) continue;
-        if (RhythmSignalsTest::psN(r, j) != n[j] / 4) bad++;
-        for (int i = 0; i < 64; i++) if (RhythmSignalsTest::psAlpha(r, j, i) != a[j][i % 16] / 4) bad++;
-    }
-    uint32_t tab = 0;
-    for (int i = 0; i < PatternSequence::K; i++)
-        for (int j = 0; j < PatternSequence::K; j++) tab += RhythmSignalsTest::psTable(r, i, j);
-    CHECK(stored == 2 && bad == 0 && tab == 0 && r.psChoice() == 1 && !r.hasPsPred(),
-          "remap x4: stored %d (want 2), %d counts not tiled / 4, table %u (want 0: it restarts), choice %d, scored %d",
-          stored, bad, tab, r.psChoice(), r.hasPsPred());
-    // across the family (x3/4: 96 frames, 48 bins; x3/2 would be 96 bins, past S3's cap, which deactivates S3
-    // instead): everything resets, and the cycle that ends is the first learned
-    for (int t = 0; t < BAR; t++, f++) frame(r, f, t == 0);
-    r.onCycle(f, 0.0f, 96.0f);
-    for (int t = 0; t < 96; t++, f++) frame(r, f, t == 0);
-    r.onCycle(f, 0.0f, 96.0f);
-    CHECK(ps.stored() == 0 && ps.last() == -1 && ps.outliers() == 1,
-          "x3/4: stored %d last %d held %d (want 0, -1, 1: reset, then one cycle held)", ps.stored(), ps.last(),
-          ps.outliers());
-    for (int t = 0; t < 96; t++, f++) frame(r, f, t == 0);
-    r.onCycle(f, 0.0f, 96.0f);
-    CHECK(ps.stored() == 1 && ps.last() == 0 && RhythmSignalsTest::psN(r, 0) == 512,
-          "x3/4: stored %d last %d (want 1, 0: the second cycle founds the pattern from both)", ps.stored(), ps.last());
-}
-
-// S3's clock with 128-frame (2.048 s) cycles: every empty cycle is frozen (quiet >= 2 s on the first), and the one that
-// takes the frozen time to 30 s resets. 20 s of empty cycles changes nothing in the table; 35 s empties it.
-static void testTableSilence() {
-    static const int SECS[2] = {20, 35};
-    for (int secs : SECS) {
-        RhythmSignals r;
-        uint32_t f = warm(r);
-        for (int i = 0; i < 10; i++) runCycle(r, f, BAR, i % 2 ? A11B : A11A, 3);
-        r.onCycle(f, 0.0f, static_cast<float>(BAR));
-        const int stored = r.psStored(), last = RhythmSignalsTest::ps(r).last();
-        const uint16_t a40 = RhythmSignalsTest::psAlpha(r, 0, 40), n0 = RhythmSignalsTest::psN(r, 0);
-        const uint32_t end = f + static_cast<uint32_t>(secs * 62.5f);
-        bool changed = false;
-        while (f < end) {
-            for (int t = 0; t < BAR; t++, f++) frame(r, f, false);
-            r.onCycle(f, 0.0f, static_cast<float>(BAR));
-            if (r.psStored() && (RhythmSignalsTest::psAlpha(r, 0, 40) != a40 || RhythmSignalsTest::psN(r, 0) != n0 ||
-                                 RhythmSignalsTest::ps(r).last() != last)) changed = true;
-        }
-        if (secs == 20) CHECK(!changed && r.psStored() == stored, "20 s of silence: the table changed");
-        else CHECK(r.psStored() == 0 && RhythmSignalsTest::ps(r).last() == -1, "35 s of silence: stored %d (want 0)",
-                   r.psStored());
-    }
-}
-
-static void testTableChainBreaksOffTheLock() {
-    RhythmSignals r;
-    drive(r, 0, 3000, 30, 30.0f, 30);
-    CHECK(r.psStored() >= 1 && RhythmSignalsTest::ps(r).last() >= 0, "on the lock: a chain");
-    drive(r, 3000, 300, 30, 30.0f, 45);   // cycles of 45 while S1 holds 30: skipped
-    CHECK(RhythmSignalsTest::ps(r).last() == -1, "off the lock: the chain is broken (last %d)",
-          RhythmSignalsTest::ps(r).last());
-}
-
-// --- the cycle choice (plan 4.24) -----------------------------------------------------------------------------------
-
-// Kicks on bin 0 of the listed beat cycles (period 31.25 frames, 16 bins), S3's 1x counts kept as S3 keeps them for
-// such a pattern; returns the choice after each cycle.
-static void ccRun(CycleChoice& cc, const bool* kick, int n, int* chosen) {
-    uint16_t a1[16] = {0}, b1[16] = {0};
-    cc.form(16);
-    for (int t = 0; t < n; t++) {
-        bool hits[16] = {false};
-        hits[0] = kick[t];
-        cc.cycle(hits, 16, a1, b1, 31.25f, false, 16);
-        for (int i = 0; i < 16; i++) {
-            if (hits[i]) a1[i] += 256; else b1[i] += 256;
-        }
-        chosen[t] = cc.chosen();
-    }
-}
-
-static void testCycleChoicePoolAndMatching() {
-    CycleChoice cc;
-    const int nbs[4] = {16, 24, 32, 56};
-    const int want[4][3] = {{64, 32, 48}, {96, 48, 72}, {128, 64, 0}, {0, 112, 0}};
-    for (int k = 0; k < 4; k++) {
-        cc.form(nbs[k]);
-        for (int c = 0; c < CycleChoice::NC; c++)
-            CHECK((cc.on(c) ? cc.bins(c) : 0) == want[k][c], "pool nb %d cand %d: %d", nbs[k], c, cc.bins(c));
-    }
-    bool h[8] = {false}, p[8] = {false};
-    h[2] = h[3] = true;
-    p[1] = p[3] = true;
-    CHECK(CycleChoice::matches(h, p, 8) == 2, "2-1 and 3-3");
-    bool h2[8] = {false}, p2[8] = {false};
-    h2[0] = true;
-    p2[7] = true;
-    CHECK(CycleChoice::matches(h2, p2, 8) == 0, "not circular");
-    bool h3[8] = {false}, p3[8] = {false};
-    h3[2] = h3[4] = true;
-    p3[3] = p3[5] = true;
-    CHECK(CycleChoice::matches(h3, p3, 8) == 2, "2-3 and 4-5");
-}
-
-static void testCycleChoiceKnownAnswers() {
-    static CycleChoice cc;
-    bool kick[80];
-    int chosen[80];
-    for (int t = 0; t < 80; t++) kick[t] = true;                 // a kick on every beat: 1x every cycle
-    ccRun(cc, kick, 80, chosen);
-    bool all1x = true;
-    for (int t = 0; t < 80; t++) all1x = all1x && chosen[t] == 0;
-    CHECK(all1x, "beat-periodic: 1x on every cycle");
-    for (int t = 0; t < 80; t++) kick[t] = t % 4 == 0;           // a kick on beat 1 of 4: x4 at cycle 12
-    ccRun(cc, kick, 80, chosen);
-    CHECK(chosen[11] == 0 && chosen[12] == 1 && chosen[79] == 1, "bar-only: x4 at cycle 12 (%d %d %d)", chosen[11],
-          chosen[12], chosen[79]);
-    float f = 0.0f;
-    CHECK(cc.f(1, f) && f > 0.95f, "x4's F %f", f);
-    for (int t = 0; t < 80; t++) kick[t] = t % 3 == 0;           // x3 meter: x3 at cycle 11
-    ccRun(cc, kick, 60, chosen);
-    CHECK(chosen[10] == 0 && chosen[11] == 3 && chosen[59] == 3, "x3: at cycle 11 (%d %d %d)", chosen[10], chosen[11],
-          chosen[59]);
-}
-
-static void testCycleChoiceDormantAndNovelty() {
-    static CycleChoice cc;
-    bool kick[40];
-    int chosen[40];
-    for (int t = 0; t < 40; t++) kick[t] = t % 2 == 0;           // every other beat: x2 (ties with x4, shorter)
-    ccRun(cc, kick, 30, chosen);
-    CHECK(chosen[29] == 2, "every other beat: x2 chosen (%d)", chosen[29]);
-    uint16_t a1[32] = {0}, b1[32] = {0};
-    bool hits[32] = {false};
-    hits[0] = true;
-    cc.cycle(hits, 32, a1, b1, 62.5f, false, 32);                // S3's cycle doubles: x2 (32 bins) is dormant
-    CHECK(cc.chosen() == 0 && cc.sumD(2) == 0.0f, "a dormant incumbent hands back to 1x (%d)", cc.chosen());
-    CHECK(cc.bins(0) == 64 && cc.bins(1) == 32 && cc.bins(2) == 48, "lengths fixed");
-    const uint16_t a0 = cc.alphaAt(0, 0), b0 = cc.betaAt(0, 0);
-    cc.novelty();
-    CHECK(cc.alphaAt(0, 0) == a0 / 4 && cc.betaAt(0, 0) == b0 / 4 && cc.sumD(0) == 0.0f && cc.chosen() == 0,
-          "novelty: x0.25, new section");
 }
 
 // Plan 10 item 7: a slot hit on half the cycles or fewer, jittered across a bin edge (the chip's whole-frame events
@@ -1069,40 +740,6 @@ static void testS3SparseSlotJitterJoinsOneBin() {
     CHECK(RhythmSignalsTest::alpha(r, 8) == 41 * 256 && RhythmSignalsTest::alpha(r, 9) == 0,
           "sparse jitter: alpha 8 %u, 9 %u (want 41 x 256, 0)", RhythmSignalsTest::alpha(r, 8), RhythmSignalsTest::alpha(r, 9));
     CHECK(p8 >= 0.5f && p9 < 0.1f, "sparse jitter: p8 %f p9 %f", p8, p9);
-}
-
-static void testCycleChoiceSparseSlotJitterJoinsOneBin() {
-    // x2's bar (32 bins) sees a hit at bar bins 8 / 9 alternately every other bar (every 4th beat cycle): rate 1/2
-    static CycleChoice cc;
-    uint16_t a1[16] = {0}, b1[16] = {0};
-    cc.form(16);
-    for (int t = 0; t < 80; t++) {
-        bool hits[16] = {false};
-        if (t % 4 == 0) hits[(t / 4) % 2 ? 9 : 8] = true;
-        cc.cycle(hits, 16, a1, b1, 31.25f, false, 16);
-        for (int i = 0; i < 16; i++) {
-            if (hits[i]) a1[i] += 256; else b1[i] += 256;
-        }
-    }
-    CHECK(cc.on(1) && cc.bins(1) == 32, "x2 formed");
-    CHECK(cc.alphaAt(1, 8) == 20 * 256 && cc.alphaAt(1, 9) == 0, "x2 sparse jitter: alpha 8 %u, 9 %u (want 20 x 256, 0)",
-          cc.alphaAt(1, 8), cc.alphaAt(1, 9));
-}
-
-static void testCycleChoiceExactMarginNeverSwitches() {
-    // F of a candidate exactly 0.05 above the 1x's for 30 cycles: no switch (ties of the margin stay)
-    static CycleChoice cc;
-    cc.form(16);
-    for (int t = 0; t < 30; t++) {
-        RhythmSignalsTest::ccSet(cc, 0.25f, 1.0f, 0.275f, 1.0f);
-        RhythmSignalsTest::ccChoose(cc, 16, 0.5f);
-        CHECK(cc.chosen() == 0, "exact margin switched at %d", t);
-    }
-    for (int t = 0; t < 9; t++) {
-        RhythmSignalsTest::ccSet(cc, 0.25f, 1.0f, 0.28f, 1.0f);
-        RhythmSignalsTest::ccChoose(cc, 16, 0.5f);
-        CHECK(cc.chosen() == (t < 8 ? 0 : 1), "a 0.06 lead switches after 4.5 s: cycle %d chose %d", t, cc.chosen());
-    }
 }
 
 // --- the kick evidence (plan 4.25) ---------------------------------------------------------------------------------
@@ -1206,27 +843,13 @@ int main() {
     testS3ResetsAfterSilenceOffTheLock();
     testSnareNormaliserRestartsWithS3sNewTrack();
     testReopenNeedsScoredEndedCycles();
-    testTableAbab();
-    testTableAbac();
-    testTableSteadyTiesTo1x();
-    testTableFills();
-    testTableCeiling();
-    testTableRemapAndReset();
-    testTableSilence();
-    testTableChainBreaksOffTheLock();
-    testCycleChoicePoolAndMatching();
-    testCycleChoiceKnownAnswers();
-    testCycleChoiceDormantAndNovelty();
-    testCycleChoiceExactMarginNeverSwitches();
     testS3SparseSlotJitterJoinsOneBin();
-    testCycleChoiceSparseSlotJitterJoinsOneBin();
     testKickEvidenceLevels();
     testKickEvidenceKnownAnswers();
     testCutShortCycleLearnsHeardBins();
     testOverlapKickLearnedOnce();
-    testCycleChoiceNeverHitNotPredicted();
-    std::printf("sizeof(RhythmSignals) %zu B, of which PatternSequence %zu B, CycleChoice %zu B, KickEvidence %zu B\n",
-                sizeof(RhythmSignals), sizeof(PatternSequence), sizeof(CycleChoice), sizeof(KickEvidence));
+    std::printf("sizeof(RhythmSignals) %zu B, of which KickEvidence %zu B, SnareScore %zu B\n", sizeof(RhythmSignals),
+                sizeof(KickEvidence), sizeof(SnareScore));
     if (failures) {
         std::printf("%d RhythmSignals check(s) failed\n", failures);
         return 1;

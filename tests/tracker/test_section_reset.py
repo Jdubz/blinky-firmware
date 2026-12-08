@@ -1,7 +1,6 @@
 """L1 for the section reset on a new slot (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.7, "The section reset on a new
-slot", 2026-12-06): repetition.Repetition(new_slot=True), and the cycle choice's driver over it. Known answers on
-synthetic hit masks and event times, and the must-fail mutants (plan 3.3), each running the real reference with one
-rule changed.
+slot", 2026-12-06): repetition.Repetition(new_slot=True). Known answers on synthetic hit masks, and the must-fail
+mutants (plan 3.3), each running the real reference with one rule changed.
 
 Expected values are derived here from the inputs and the rule's constants, never read from the reference:
   - a slot (bin b and its +-1 neighbours) is quiet while 1 - prod (1 - p_j) < 1/4, p_j = (alpha_j + 1/2) /
@@ -22,7 +21,6 @@ import math
 import numpy as np
 import pytest
 
-import cycle_choice_ref as R
 import repetition as REP
 
 NB = 16
@@ -255,7 +253,7 @@ def test_jittered_backbeat_is_predicted_after_the_reset():
         p = log[INTRO + i]["p"]
         assert p[8] >= 0.5 and p[9] < 0.5, (i, p[8], p[9])
     a, b = rep.alpha, rep.beta
-    assert np.flatnonzero(R.read(a, b)).tolist() == [8]
+    assert np.flatnonzero(REP.read(a, b)).tolist() == [8]
 
 
 def test_a_slot_spread_over_its_neighbours_resets():
@@ -311,30 +309,6 @@ def test_sparse_false_positives_alone_never_reset():
     weights are set at."""
     _, log = run(fp_intro(n=2460, seed=5, avoid_last=(), quiet_tail=0))
     assert not any(o["new_slot"] for o in log)
-
-
-def test_the_memory_forms_today_and_with_the_reset():
-    """The cycle choice over S3 (cycle_choice_ref.Driver, event times on a beat grid): today, no predictor predicts a
-    backbeat hit in the 50 cycles after the intro (S3's 1x as above; a x2 candidate formed at activation has learned
-    the intro's ~42 cycles at its bin as misses and needs more than 25 hits to reach p 0.4); with the reset the
-    candidates re-form at the alarm and a predictor that folds the backbeat (x2 or x4) predicts its hits."""
-    intro = fp_intro()
-    bb = backbeat(50, jitter=False)
-    times = [i * T + (b + 0.0) * T / NB for i, h in enumerate(intro + bb) for b in np.flatnonzero(h)]
-    for new_slot in (False, True):
-        d = R.Driver(np.asarray(times), new_slot=new_slot)
-        evs = d.run_grid(T, INTRO + 50)
-        m_after = sum(ev["scored"][ev["chosen"]][0] for ev in evs[INTRO:] if ev["scored"])
-        if not new_slot:
-            assert m_after == 0
-            assert not any(ev.get("new_slot") for ev in evs)
-        else:
-            alarm = [i for i, ev in enumerate(evs) if ev.get("new_slot")]
-            assert alarm == [INTRO + 16]            # the same derived cycle (no jitter: bins 7-9 see each hit)
-            assert m_after >= 10
-            late = evs[INTRO + 35:]
-            assert any(ev["chosen"] != 0 for ev in late)   # a bar candidate chosen by the end
-            assert sum(ev["scored"][ev["chosen"]][0] for ev in late if ev["scored"]) >= 6
 
 
 # --- kicks: the same change must not reset steady patterns ------------------------------------------------------------

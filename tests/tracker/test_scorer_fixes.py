@@ -17,8 +17,7 @@ import numpy as np
 import pytest
 
 import confidence_study as C
-import cycle_choice_ref as R
-import pattern_sequence_study as PS
+import repetition as REP
 import rhythm_xref as X
 import snare_memory_study as M
 
@@ -177,11 +176,11 @@ def steady_run(n):
 
 def one_x_t3(every: int, n: int = 240) -> float:
     """S3's 1x on perfect evidence: a hit at 0.3 of every `every`-th cycle on a steady tracker; T3 at h = 1."""
-    import cycle_choice_study as CS
+    import memory_fold_study as CS
     t = np.asarray([S0 + i * P + 0.3 * P for i in range(0, n, every)])
-    wraps = M.choice_wraps(steady_run(n), M.constant([int(round(x)) for x in t]), P)
+    wraps = M.memory_wraps(steady_run(n), M.constant([int(round(x)) for x in t]))
     with contextlib.redirect_stdout(io.StringIO()):
-        tab = CS.t3_table(wraps, t / 62.5, PS.window_starts((S0 + n * P) / 62.5), 0.0, ("1x",))
+        tab = CS.t3_table(wraps, t / 62.5, C.span_window_starts((S0 + n * P) / 62.5), 0.0, ("1x",))
     return float(np.nanmean(tab[("1x", 1)]))
 
 
@@ -194,11 +193,11 @@ def test_read_threshold_cliff():
 
 def test_read_threshold_lowered_predicts_the_third(monkeypatch):
     """The sensitivity, measured: at 0.3 the 1-in-3 slot is predicted every cycle (F = 2 (n/3) / (n + n/3) = 1/2)."""
-    monkeypatch.setattr(R, "PEAK_MIN", 0.3)
+    monkeypatch.setattr(REP, "PEAK_MIN", 0.3)
     assert one_x_t3(3) == pytest.approx(0.5, abs=0.03)
 
 
-# --- offset_check names the track (the pattern-sequence and cycle-choice tables' flags said only "bar h=1") ----------
+# --- offset_check names the track (the pattern-sequence and cycle-choice studies' flags said only "bar h=1") ---------
 
 
 def test_offset_check_names_the_track(capsys):
@@ -213,7 +212,7 @@ def test_offset_check_names_the_track(capsys):
     assert "techno-x" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("mod", ["cycle_choice_study", "pattern_sequence_study", "kick_evidence_study",
+@pytest.mark.parametrize("mod", ["memory_fold_study", "kick_evidence_study",
                                  "snare_memory_study", "pumping_study", "phase_filter_study", "tatum_study"])
 def test_every_table_study_sets_the_track(mod):
     import importlib

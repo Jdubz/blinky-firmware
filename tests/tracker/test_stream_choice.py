@@ -15,8 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
-import cycle_choice_xref as CX
 import kick_choice_whatif as W
+import s3_xref as S3X
 import stream_choice_ref as SC
 
 HERE = Path(__file__).resolve().parent
@@ -119,10 +119,10 @@ def stream_case(n_beats=200, seed=0, bass=True, conf_kicks=1.0, conf_bass=0.0):
 
 
 def drive(allf, conf, unc, cycles, truth=None, drive_fn=W.drive_cycles, cand_cls=W.Candidate1):
-    lock = W.Lockstep({"all": CX.Replay(), "confirmed": CX.Replay()},
+    lock = W.Lockstep({"all": S3X.Replay(), "confirmed": S3X.Replay()},
                       {"all": allf, "confirmed": sorted(set(conf) | (set(allf) - set(conf) - set(unc)))})
     c1 = cand_cls(("all", "confirmed"), conf, unc, truth)
-    drive_fn(cycles, lock, P_F, c1)
+    drive_fn(cycles, lock, c1)
     return lock, c1
 
 
@@ -227,12 +227,11 @@ class Circular(SC.StreamChoice):
         self.M, self.D = [0.0, 0.0], [0.0, 0.0]
 
     def score(self, preds, conf, unc, T):
-        import cycle_choice_ref as R
         lam = math.exp(-T / SC.TAU_S)
         own = [np.asarray(conf) | np.asarray(unc), np.asarray(conf)]
         for s, p in enumerate(preds):
             p = np.asarray(p, bool)
-            self.M[s] = lam * self.M[s] + R.max_matching(own[s], p)
+            self.M[s] = lam * self.M[s] + SC.max_matching(own[s], p)
             self.D[s] = lam * self.D[s] + own[s].sum() + p.sum()
         self.chosen, self.lead = SC.decide(self.chosen, self.lead,
                                            [2 * self.M[s] / self.D[s] if self.D[s] else 0.0 for s in range(2)], T)
@@ -293,7 +292,7 @@ def test_mutant_no_hysteresis_fails_a_fill():
     assert 1 in mut
 
 
-def drive_cycles_after_learning(cycles, lock, beat_f, cand1):
+def drive_cycles_after_learning(cycles, lock, cand1):
     """Mutant: the ended cycle is scored with the predictions made after the memories learned it."""
     prev = None
     for start_f, period_f in cycles:
@@ -301,14 +300,14 @@ def drive_cycles_after_learning(cycles, lock, beat_f, cand1):
         if prev is not None:
             s0 = prev[0] - prev[1]
             lock.cycle(s0, prev[2], 0.0, (prev[0], prev[1]), (frame, back))
-            cand1.prev = {k: W.wrap_of(rp, prev[0], prev[1], prev[2], beat_f) for k, rp in lock.replays.items()}
+            cand1.prev = {k: W.wrap_of(rp, prev[0], prev[1], prev[2]) for k, rp in lock.replays.items()}
             cand1.ended(s0, prev[2])
             cand1.section(lock.replays[cand1.streams[0]])
         prev = (frame, back, period_f)
-        cand1.after_call(lock.after_call(frame, back, period_f, beat_f))
+        cand1.after_call(lock.after_call(frame, back, period_f))
 
 
-def drive_cycles_lookahead(cycles, lock, beat_f, cand1):
+def drive_cycles_lookahead(cycles, lock, cand1):
     """Mutant: before the combined prediction of a cycle is made, that cycle is scored (its events read ahead)."""
     prev = None
     for i, (start_f, period_f) in enumerate(cycles):
@@ -318,7 +317,7 @@ def drive_cycles_lookahead(cycles, lock, beat_f, cand1):
             lock.cycle(s0, prev[2], 0.0, (prev[0], prev[1]), (frame, back))
             cand1.section(lock.replays[cand1.streams[0]])
         prev = (frame, back, period_f)
-        cand1.prev = lock.after_call(frame, back, period_f, beat_f)
+        cand1.prev = lock.after_call(frame, back, period_f)
         cand1.ended(start_f, period_f)
         cand1.after_call(cand1.prev)
 
@@ -362,11 +361,10 @@ def constant_violations(src: str) -> list[str]:
 
 
 def test_the_constants_are_derived_not_read_from_the_reviews():
-    import cycle_choice_ref as R
     import slot_confirmation as SL
     for name in ("stream_choice_ref.py", "slot_confirmation.py"):
         assert constant_violations((HERE / name).read_text()) == [], name
-    assert (SC.TAU_S, SC.MARGIN, SC.DWELL_S, SC.MIN_CLASS) == (R.TAU_S, R.MARGIN, R.DWELL_S, 1.0) == (16.0, 0.05, 4.5, 1.0)
+    assert (SC.TAU_S, SC.MARGIN, SC.DWELL_S, SC.MIN_CLASS) == (16.0, 0.05, 4.5, 1.0)
     assert SL.TOP == (1, 2) and SL.GATE == (1, 2)
 
 

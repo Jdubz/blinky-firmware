@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
-"""Why the section memories lose to the fold, per review (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.7, 4.18, 4.24 against
-the PLP fold; the paired comparison #382 added to cycle_choice_study). A diagnosis, reported only: nothing here
-changes the chip, and nothing here is a bar.
+"""Why the section memory loses to the fold, per review (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.7 against the PLP fold;
+the paired comparison #382 added to the cycle choice's study, now memory_fold_study). A diagnosis, reported only:
+nothing here changes the chip, and nothing here is a bar.
 
-cycle_choice_study measures the memories (S3's 1x, the cycle choice, the pattern-sequence table on the chosen cycle)
-against the fold on the same windows. This study separates the candidate causes of a loss:
+memory_fold_study measures S3's 1x against the fold on the same windows. This study separates the candidate causes of
+a loss:
 
-  1  EVIDENCE vs STRUCTURE (the streams). The same references (cycle_choice_xref.Replay: S3 and CycleChoiceRef;
-     pattern_sequence_xref.Replay: S3's own table; cycle_choice_study.WhatIf: the table over a candidate's bars) are
-     driven by an event stream at the chip's own cycles and lock (as T3s drives them with the human snares), and scored
-     beside the chip's fold at the same cycles. Streams: `human` (the human kicks, the oracle), `tp` (the chip's kick
-     events that match a human kick: its timing and recall at perfect precision), `events` (every chip kick event, no
-     gate) and `events_gated` (the same through the kick gate: the chip's own memory, L0 checks it). Beside each, sfold:
-     the fold's own rules (AudioTracker::updatePlpAnalysis: up to 12 epochs in the 792-frame buffer, recency decay 0.2
-     per epoch, the Winsorized mean, the CV blend toward the mean, min-max, peaks >= 0.5) applied to the stream as an
-     impulse train, its epochs ending at each cycle's start. If the memories beat the chip's fold on the human kicks,
-     the chip's loss is the input; sfold against the memories on the same stream is structure against structure.
+  1  EVIDENCE vs STRUCTURE (the streams). The same reference (s3_xref.Replay: S3) is driven by an event stream at the
+     chip's own cycles and lock (as T3s drives it with the human snares), and scored beside the chip's fold at the same
+     cycles. Streams: `human` (the human kicks, the oracle), `tp` (the chip's kick events that match a human kick: its
+     timing and recall at perfect precision), `events` (every chip kick event, no gate) and `events_gated` (the same
+     through the kick gate: the chip's own memory, L0 checks it). Beside each, sfold: the fold's own rules
+     (AudioTracker::updatePlpAnalysis: up to 12 epochs in the 792-frame buffer, recency decay 0.2 per epoch, the
+     Winsorized mean, the CV blend toward the mean, min-max, peaks >= 0.5) applied to the stream as an impulse train,
+     its epochs ending at each cycle's start. If the memory beats the chip's fold on the human kicks, the chip's loss is
+     the input; sfold against the memory on the same stream is structure against structure.
   2  ABSTENTION and COVERAGE. Per track, of the chip's cycle calls: S3 inactive, the period more than 4% off S3's cycle
-     (no memory prediction: cycle_choice_study.make_wrap), compared; of the compared, how many each predictor leaves
+     (no memory prediction: memory_fold_study.make_wrap), compared; of the compared, how many each predictor leaves
      empty (a memory reads only bins with p >= 0.4; the fold is min-max normalised, so it always has a peak at 1); the
      replay's frozen, off-lock, reset, novelty and remap cycles; T3 on the windows where the memory predicts something
      and where it doesn't. Two controls: the chance level (each predictor's masks rotated by a random whole number of
@@ -28,7 +27,11 @@ against the fold on the same windows. This study separates the candidate causes 
 
 Item 3 (implementation) is read from the code and the parity tests; this study adds nothing to it beyond the counts.
 
-Scored as cycle_choice_study scores (T3 at h = 1, the known lags, the windows every compared predictor covers).
+Until 2026-12-08 the cycle choice (4.24) and the pattern-sequence table (4.18) were memories here too (chosen, bar,
+table). On the same kick input neither beat sfold (plan section 9, "The memories against the fold"); both were removed
+from the chip, and their rows from here.
+
+Scored as memory_fold_study scores (T3 at h = 1, the known lags, the windows every compared predictor covers).
 
     python tests/tracker/memory_loss_study.py --harness build/tracker_harness [--json out.json] [--tracks a,b]
 """
@@ -48,12 +51,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import confidence_study as C  # noqa: E402
-import cycle_choice_ref as R  # noqa: E402
-import cycle_choice_study as CC  # noqa: E402
-import cycle_choice_xref as CX  # noqa: E402
 import harness_lag as HL  # noqa: E402
-import pattern_sequence_xref as PX  # noqa: E402
+import memory_fold_study as CC  # noqa: E402
+import repetition as REP  # noqa: E402
 import rhythm_xref as X  # noqa: E402
+import s3_xref as SX  # noqa: E402
 import verdict as V  # noqa: E402
 
 FPS = CC.FPS
@@ -65,9 +67,9 @@ NULL_DRAWS = 20
 SEED = 0
 RATIO_CLASSES = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
 RATIO_TOL = 0.04
-CHIP = ("1x", "1x_forced", "chosen", "table_chosen", "fold")
-NULLED = ("1x", "chosen", "table_chosen", "fold")
-STREAM = ("1x", "bar", "chosen", "table", "sfold", "fold")
+CHIP = ("1x", "1x_forced", "fold")
+NULLED = ("1x", "fold")
+STREAM = ("1x", "sfold", "fold")
 STREAMS = ("human", "tp", "events", "events_gated")   # human kicks; chip events that are kicks; all; all, gated
 
 
@@ -131,13 +133,13 @@ def fold_mask(pat: np.ndarray) -> np.ndarray:
 
 
 def forced_read(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """S3's reading (cycle_choice_ref.read), or where it is empty its most likely learned bin (none if nothing is
+    """S3's reading (repetition.read), or where it is empty its most likely learned bin (none if nothing is
     learned)."""
-    m = R.read(a, b)
+    m = REP.read(a, b)
     learned = (np.asarray(a) + np.asarray(b)) > 0
     if m.any() or not learned.any():
         return m
-    p = np.where(learned, R.prob(np.asarray(a, float), np.asarray(b, float)), -1.0)
+    p = np.where(learned, REP.prob(np.asarray(a, float), np.asarray(b, float)), -1.0)
     out = np.zeros(len(m), bool)
     out[int(np.argmax(p))] = True
     return out
@@ -157,7 +159,7 @@ def rotated(wraps: list, predictor: str, rng: np.random.Generator) -> list:
 
 def h1_times(wraps: list, predictor: str) -> tuple[np.ndarray, tuple[float, float]]:
     """A predictor's h = 1 predicted times and their span: T3's one placement (confidence_study.place at each wrap's
-    report start, horizon_predictions), as cycle_choice_study.predicted_times places them."""
+    report start, horizon_predictions), as memory_fold_study.predicted_times places them."""
     cyc = [(w.start, w.period, C.place(w.start, w.period, np.flatnonzero(w.preds[predictor][1]),
                                        w.nbs.get(predictor, w.nb))) for w in wraps]
     return C.horizon_predictions(cyc, 1)
@@ -200,7 +202,7 @@ def prec_rec(wraps: list, predictor: str, hits: np.ndarray, lag: float) -> dict:
 
 def t3_h1(wraps: list, predictors, hits: np.ndarray, starts: list[float], lag: float,
           lags: dict | None = None) -> dict:
-    """T3 per window at h = 1 per predictor on the windows all of them cover (cycle_choice_study.t3_table's rule)."""
+    """T3 per window at h = 1 per predictor on the windows all of them cover (memory_fold_study.t3_table's rule)."""
     per = {}
     for pr in predictors:
         lg = (lags or {}).get(pr, lag)
@@ -223,10 +225,11 @@ def mmean(v, m: np.ndarray | None = None) -> float | None:
 # --- the chip's predictions, with the counts -------------------------------------------------------------------------
 
 
-def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float) -> tuple[list, dict]:
-    """cycle_choice_study.chip_wraps (the same loop, the same predictions), plus 1x_forced on every wrap and the
-    per-call counts: calls, inactive, off_period, compared; and the replay's ended cycles by kind."""
-    rp, wi = CX.Replay(decisions=run.decisions), CC.WhatIf()
+def chip_wraps(run: X.Run, s3_dumps: list[SX.Dump]) -> tuple[list, dict]:
+    """memory_fold_study.chip_wraps (the same loop, the same predictions), plus 1x_forced on every wrap and the
+    per-call counts: calls, inactive, off_period, compared; and the replay's ended cycles by kind (S3's reference over
+    the chip's kick events through the kick gate, which L3 shows equals the chip's)."""
+    rp = SX.Replay(decisions=run.decisions)
     kicks: list[int] = []
     pk, prev, ci, out = 0, None, 0, []
     n = Counter()
@@ -242,23 +245,16 @@ def chip_wraps(run: X.Run, cc_dumps: list, ps_dumps: list, beat_f: float) -> tup
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            before = {k: c.ptr for k, c in enumerate(rp.cc.cands, start=1) if c is not None}
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, (prev[0], prev[1]), (frame, back), at=i)
-            wi.after_cycle(rp, before)
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
-        d, ps = cc_dumps[ci], ps_dumps[ci]
+        d = s3_dumps[ci]
         fold = CC.fold_at(run, ci, frame)
         ci += 1
         n["calls"] += 1
         if not d.active:
             n["inactive"] += 1
             continue
-        cands = [(c.n, c.ptr, c.a, c.b) if c.on else None for c in d.cands]
-        tables = wi.placed(rp, d.nb) if rp.rep is not None else {}
-        if 1 in ps.ph:
-            tables[0] = {h: (CC.mask_from_p(ps.ph[h]) if h in ps.ph else None) for h in CC.HORIZONS}
-        w = CC.make_wrap(frame, period, d.nb, d.cycle, (d.s3a, d.s3b), cands, d.chosen, beat_f, tables, back=back,
-                         fold=fold)
+        w = CC.make_wrap(frame, period, d.nb, d.cycle, (d.s3a, d.s3b), back=back, fold=fold)
         if w is None:
             n["off_period"] += 1
             continue
@@ -279,18 +275,16 @@ def log_counts(log: list[dict]) -> Counter:
         n["formed"] += bool(e["formed"])
         n["novelty"] += bool(e["novelty"])
         n["remap"] += e.get("remap") is not None
-        n["learned"] += e.get("scored") is not None
+        n["learned"] += e["hits"] is not None and not e["frozen"]
     return n
 
 
-def stream_wraps(run: X.Run, frames: list[float], beat_f: float, x: np.ndarray,
-                 decisions: list | None = None) -> tuple[list, dict]:
-    """The references on an event stream (frames, audio clock) at the chip's cycles and lock: S3's 1x, the fixed bar,
-    the reference's own choice (by its F on these events), the table on the chosen cycle (the WhatIf over a candidate's
-    bars, S3's own table where the choice is 1x), and sfold, the fold's rules on x (the same events as a train); each
-    wrap also carries the chip's fold at that cycle. decisions: the chip's kick-evidence decisions for the kick gate
-    (None: every event confirmed, as for any stream but the chip's own kick events)."""
-    rp, wi, ps = CX.Replay(decisions=decisions), CC.WhatIf(), PX.Replay(decisions=decisions)
+def stream_wraps(run: X.Run, frames: list[float], x: np.ndarray, decisions: list | None = None) -> tuple[list, dict]:
+    """The reference on an event stream (frames, audio clock) at the chip's cycles and lock: S3's 1x and sfold, the
+    fold's rules on x (the same events as a train); each wrap also carries the chip's fold at that cycle. decisions:
+    the chip's kick-evidence decisions for the kick gate (None: every event confirmed, as for any stream but the chip's
+    own kick events)."""
+    rp = SX.Replay(decisions=decisions)
     ev = sorted(int(round(f)) for f in frames)
     prev, ci, out = None, 0, []
     first_lock = X.first_lock_tracker()
@@ -300,32 +294,20 @@ def stream_wraps(run: X.Run, frames: list[float], beat_f: float, x: np.ndarray,
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            before = {k: c.ptr for k, c in enumerate(rp.cc.cands, start=1) if c is not None}
             # the events heard by the call (frame): a cycle cut short by a forward phase correction ends after it,
-            # and the chip has no later events (cycle_choice_xref.replay passes the same)
+            # and the chip has no later events (s3_xref.replay passes the same)
             heard = ev[:bisect.bisect_right(ev, frame)]
             rp.cycle(prev[0] - prev[1], prev[2], prev[3], heard, (prev[0], prev[1]), (frame, back), at=i)
-            wi.after_cycle(rp, before)
-            ps.cycle(prev[0] - prev[1], prev[2], prev[3], heard, at=i, cyc=(prev[0], prev[1]), nxt=(frame, back))
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         fold = CC.fold_at(run, ci, frame)
         ci += 1
         if rp.rep is None:
             continue
-        nb = rp.rep.nb
-        cands = [(c.n, c.ptr, c.a, c.b) if c is not None else None for c in rp.cc.cands]
-        tables = wi.placed(rp, nb)
-        if ps.rep is not None and ps.table is not None and ps.table.bs.nb == nb:
-            tables[0] = {}
-            for h in CC.HORIZONS:
-                p = ps.table.predict(h)
-                tables[0][h] = CC.mask_from_p(p) if p is not None else None
-        w = CC.make_wrap(frame, period, nb, rp.rep.cycle_s * FPS, (rp.rep.alpha, rp.rep.beta), cands, rp.cc.chosen,
-                         beat_f, tables, back=back, fold=fold)
+        w = CC.make_wrap(frame, period, rp.rep.nb, rp.rep.cycle_s * FPS, (rp.rep.alpha, rp.rep.beta), back=back,
+                         fold=fold)
         if w is None:
             continue
-        w.preds = {"1x": w.preds["1x"], "bar": w.preds["bar"], "chosen": w.preds["chosen"],
-                   "table": w.preds["table_chosen"], "fold": w.preds["fold"]}
+        w.preds = {"1x": w.preds["1x"], "fold": w.preds["fold"]}
         om = fold_mask(fold_pattern(x, C.report_start(frame, back) * FPS, period))
         w.preds["sfold"] = {h: om for h in CC.HORIZONS}
         w.nbs["sfold"] = len(om)
@@ -341,10 +323,10 @@ def true_positives(events_s: np.ndarray, kicks: np.ndarray, lag: float) -> np.nd
     return np.sort(ev[[j for _, j in mi]]) if mi else np.zeros(0)
 
 
-def stream_result(run: X.Run, frames, beat_f: float, kicks: np.ndarray, starts: list[float], lag: float,
-                  lags: dict, decisions: list | None = None) -> dict:
+def stream_result(run: X.Run, frames, kicks: np.ndarray, starts: list[float], lag: float, lags: dict,
+                  decisions: list | None = None) -> dict:
     x = impulse_train(frames, len(run.f_rows) + 4)
-    ws, counts = stream_wraps(run, frames, beat_f, x, decisions)
+    ws, counts = stream_wraps(run, frames, x, decisions)
     t = t3_h1(ws, STREAM, kicks, starts, lag, lags) if ws else {}
     common = np.isfinite(t["fold"]) if t else np.zeros(len(starts), bool)
     return {"T3": {pr: mmean(t.get(pr, []), common) for pr in STREAM}, "windows": int(common.sum()),
@@ -361,14 +343,13 @@ def stream_result(run: X.Run, frames, beat_f: float, kicks: np.ndarray, starts: 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
-    from pattern_sequence_study import window_starts
     from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
     d = tmpd / stem
-    ccd, psd = d / "ccdump.csv", d / "psdump.csv"
-    files = X.harness(exe, pcm, d, [f"--cc-dump={ccd}", f"--ps-dump={psd}"], fps=fps)
+    s3d = d / "s3dump.csv"
+    files = X.harness(exe, pcm, d, [f"--s3-dump={s3d}"], fps=fps)
     run = X.load(files)
     kick_ev = X.frame_numbers(run)[X.fw_event_rows(run, X.O_KICKS)] / FPS
     end = float(len(run.f_rows)) / FPS
@@ -376,11 +357,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     lag = HL.known(kick_ev[kick_ev >= WARMUP_S], kicks, end - WARMUP_S, HL.KICK_EVENT_S, f"{stem} kick events").lag_s
     g = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     beat_f = g["beat_s"] * FPS
-    starts = window_starts(end - lag)
+    starts = C.span_window_starts(end - lag)
     lags = {"fold": HL.ONSET_S}
 
     # chip: the memories on the chip's kick events, the controls
-    wraps, counts = chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f)
+    wraps, counts = chip_wraps(run, SX.read_dump(s3d))
     t3 = t3_h1(wraps, CHIP, kicks, starts, lag, lags)
     common = np.isfinite(t3["fold"])
     rng = np.random.default_rng(SEED)
@@ -394,9 +375,9 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             x is not None for x in draws) else None
     empty = {pr: round(float(np.mean([not w.preds[pr][1].any() for w in wraps])), 3) if wraps else None
              for pr in CHIP}
-    wm = {pr: window_masks(wraps, starts, lag, beat_f, pr) for pr in ("1x", "chosen")}
+    wm = {pr: window_masks(wraps, starts, lag, beat_f, pr) for pr in ("1x",)}
     where = {}
-    for pr in ("1x", "chosen"):
+    for pr in ("1x",):
         m = wm[pr]["predicts"] & common
         s = ~wm[pr]["predicts"] & common
         where[pr] = {"n_predicts": int(m.sum()), "n_silent": int(s.sum()),
@@ -414,10 +395,10 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
                "tp": (list(true_positives(ev_s, np.asarray(labels.kicks, float), lag) * FPS), None),
                "events": (list(ev_s * FPS), None),
                "events_gated": (list(ev_s * FPS), run.decisions)}
-    sres = {name: stream_result(run, fr, beat_f, kicks, starts, lag, lags, dec) for name, (fr, dec) in streams.items()}
+    sres = {name: stream_result(run, fr, kicks, starts, lag, lags, dec) for name, (fr, dec) in streams.items()}
     sres["tp"]["events"] = len(streams["tp"][0])
     sres["events"]["events"] = len(ev_s)
-    for p in list(files.values()) + [ccd, psd, pcm]:
+    for p in list(files.values()) + [s3d, pcm]:
         Path(p).unlink(missing_ok=True)
     return {
         "track": stem, "bpm": g["bpm"], "beat_f": round(beat_f, 2), "lag_s": round(lag, 4),
@@ -426,8 +407,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "null": null, "empty": empty, "where": where,
         "PR": {pr: prec_rec(wraps, pr, kicks, lags.get(pr, lag)) for pr in CHIP},
         "metrical": {"n": int(metr.sum()), "n_un": int(unmetr.sum()),
-                     **{f"{pr}_met": mmean(t3[pr], metr) for pr in ("1x", "chosen", "table_chosen", "fold")},
-                     **{f"{pr}_unmet": mmean(t3[pr], unmetr) for pr in ("1x", "chosen", "table_chosen", "fold")}},
+                     **{f"{pr}_met": mmean(t3[pr], metr) for pr in ("1x", "fold")},
+                     **{f"{pr}_unmet": mmean(t3[pr], unmetr) for pr in ("1x", "fold")}},
         "classes": {str(k): round(v / max(1, len(wraps)), 3) for k, v in sorted(classes.items(), key=lambda kv: str(kv[0]))},
         "cycle_beats_median": round(float(np.median(beats)), 3) if len(beats) else None,
         "streams": sres,
@@ -452,7 +433,7 @@ def diffs(rows: list[dict], key: str, a: str, b: str) -> dict:
 
 
 def report(rows: list[dict]) -> str:
-    L = ["MEMORY LOSS DIAGNOSIS (plan 4.7, 4.18, 4.24 against the fold): T3 at h = 1", "",
+    L = ["MEMORY LOSS DIAGNOSIS (plan 4.7 against the fold): T3 at h = 1", "",
          "COVERAGE (chip): cycle calls / S3 inactive / period > 4% off S3's cycle / compared; replay's ended cycles: "
          "learned / frozen / off-lock / formed (resets) / novelty / remaps", ""]
     for r in rows:
@@ -464,8 +445,8 @@ def report(rows: list[dict]) -> str:
           + " / ".join(CHIP), ""]
     for r in rows:
         L.append(f"- {r['track']}: " + " / ".join(f3(r["empty"][p]) for p in CHIP))
-    L += ["", "| track | windows | 1x | 1x forced | chosen | table | fold | null 1x | null chosen | null table | "
-          "null fold |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    L += ["", "| track | windows | " + " | ".join(CHIP) + " | " + " | ".join(f"null {p}" for p in NULLED) + " |",
+          "|---|---|" + "---|" * (len(CHIP) + len(NULLED))]
     for r in rows:
         L.append(f"| {r['track']} | {r['windows']} | " + " | ".join(f3(r["T3"][p]) for p in CHIP) + " | "
                  + " | ".join(f3(r["null"][p]) for p in NULLED) + " |")
@@ -479,38 +460,36 @@ def report(rows: list[dict]) -> str:
             f"{p}: predicts {w['n_predicts']} {f3(w['mem_predicts'])} vs {f3(w['fold_predicts'])}, "
             f"silent {w['n_silent']} {f3(w['mem_silent'])} vs {f3(w['fold_silent'])}" for p, w in r["where"].items()))
     L += ["", "CYCLE: compared cycles' length in human beats (class within 4%: share), median; T3 on metrical / "
-          "unmetrical windows (n; 1x, chosen, table, fold)", ""]
+          "unmetrical windows (n; 1x, fold)", ""]
     for r in rows:
         m = r["metrical"]
         L.append(f"- {r['track']} (beat {r['bpm']:.1f} BPM): {r['classes']}, median {f3(r['cycle_beats_median'])}; "
-                 f"metrical {m['n']}: {f3(m['1x_met'])} {f3(m['chosen_met'])} {f3(m['table_chosen_met'])} "
-                 f"{f3(m['fold_met'])}; unmetrical {m['n_un']}: {f3(m['1x_unmet'])} {f3(m['chosen_unmet'])} "
-                 f"{f3(m['table_chosen_unmet'])} {f3(m['fold_unmet'])}")
+                 f"metrical {m['n']}: {f3(m['1x_met'])} {f3(m['fold_met'])}; unmetrical {m['n_un']}: "
+                 f"{f3(m['1x_unmet'])} {f3(m['fold_unmet'])}")
     for name in STREAMS:
         L += ["", f"STREAM {name} at the chip's cycles and lock: T3 h = 1 on the windows all cover (empty share: 1x / "
-              "chosen / sfold)", "", "| track | windows | wraps | " + " | ".join(STREAM) + " | empty |",
+              "sfold)", "", "| track | windows | wraps | " + " | ".join(STREAM) + " | empty |",
               "|---|---|---|" + "---|" * (len(STREAM) + 1)]
         for r in rows:
             o = r["streams"][name]
             e = o["empty"]
             L.append(f"| {r['track']} | {o['windows']} | {o['wraps']} | " + " | ".join(f3(o["T3"][p]) for p in STREAM)
-                     + f" | {f3(e.get('1x'))}/{f3(e.get('chosen'))}/{f3(e.get('sfold'))} |")
+                     + f" | {f3(e.get('1x'))}/{f3(e.get('sfold'))} |")
         means = {p: CC.mean([r["streams"][name]["T3"][p] for r in rows if r["streams"][name]["T3"][p] is not None])
                  for p in STREAM}
         L.append("| **mean** | | | " + " | ".join(f3(means[p]) for p in STREAM) + " | |")
-    noise = V.kick_noise("chosen")
+    noise = V.kick_noise("1x")
     L.append("")
     for name in STREAMS:
         sub = [{"track": r["track"], "s": r["streams"][name]["T3"]} for r in rows]
-        for a, b in (("1x", "fold"), ("chosen", "fold"), ("table", "fold"), ("sfold", "fold"), ("chosen", "sfold"),
-                     ("table", "sfold"), ("1x", "sfold")):
+        for a, b in (("1x", "fold"), ("sfold", "fold"), ("1x", "sfold")):
             L.append(f"PAIRED ({name}: {a} - {b}): {V.line(V.summarize(diffs(sub, 's', a, b), noise))}")
     for key, a, b in (("T3", "fold", "1x"), ("T3", "1x_forced", "1x"), ("T3", "1x_forced", "fold")):
         L.append(f"PAIRED (chip: {a} - {b}): {V.line(V.summarize(diffs(rows, key, a, b), noise))}")
     fa = {r["track"]: round(r["T3"]["fold"] - r["null"]["fold"], 3) for r in rows
           if r["T3"]["fold"] is not None and r["null"]["fold"] is not None}
     L.append(f"FOLD ABOVE ITS CHANCE LEVEL (fold - null fold): {V.line(V.summarize(fa, noise))}")
-    for p in ("1x", "chosen", "table_chosen"):
+    for p in ("1x",):
         ma = {r["track"]: round(r["T3"][p] - r["null"][p], 3) for r in rows
               if r["T3"][p] is not None and r["null"][p] is not None}
         L.append(f"{p.upper()} ABOVE ITS CHANCE LEVEL ({p} - null {p}): {V.line(V.summarize(ma, noise))}")

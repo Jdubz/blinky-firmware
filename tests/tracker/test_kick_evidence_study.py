@@ -76,7 +76,7 @@ def test_a_leaky_filter_is_caught():
 
 def test_bar_check_known_answers():
     def row(name, a, c):
-        return {"track": name, "T3": {"all": {"chosen_h1": a}, "confirmed": {"chosen_h1": c}}}
+        return {"track": name, "T3": {"all": {"1x_h1": a}, "confirmed": {"1x_h1": c}}}
     met = KS.bar_check([row("x", 0.40, 0.45), row("y", 0.50, 0.49)])
     assert met["met"] and met["mean_diff"] == 0.02 and not met["down_more_than_bar"]
     down = KS.bar_check([row("x", 0.40, 0.60), row("y", 0.50, 0.47)])
@@ -174,12 +174,13 @@ def test_stream_all_reproduces_the_chip_and_the_truth_predicts(tmp_path):
 
 
 def test_parity_scores_both_sides_on_the_same_predictors():
-    """CS.t3_table scores a window only where every predictor it is given is finite. Until 2026-12-08 the replay's side
+    """CS.t3_table scores a window only where every predictor it is given is finite. Before 2026-12-08 the replay's side
     of the parity check was stream_t3's table (1x, bar, chosen) and the chip's chip_t3's (1x, chosen): a window where the
-    bar form predicts nothing and no kick falls was nan on one side and 0 on the other with every prediction equal
-    (amapiano, reggaeton). Both sides now take PARITY_PREDICTORS, and the wraps are compared too."""
-    assert "PARITY_PREDICTORS" in inspect.getsource(KS.chip_t3)
-    assert "PARITY_PREDICTORS" in inspect.getsource(KS.replay_1x)
+    bar form predicted nothing and no kick fell was nan on one side and 0 on the other with every prediction equal
+    (amapiano, reggaeton). Both sides take PREDICTORS (the 1x alone since the cycle choice's removal, 2026-12-08), and
+    the wraps are compared too."""
+    assert "PREDICTORS" in inspect.getsource(KS.chip_t3)
+    assert "PREDICTORS" in inspect.getsource(KS.replay_1x)
     src = inspect.getsource(KS.parity)
     assert "replay_1x(" in src and 'wc["equal"]' in src and "stream_t3" not in src
 
@@ -264,16 +265,14 @@ def _row(name, t3, k=20, b=20, choice=None):
 
 
 def test_oracle_share_and_baselines_known_answers():
-    rows = [_row("x", {"all": {"chosen_h1": 0.4, "1x_h1": 0.4}, "confirmed": {"chosen_h1": 0.6, "1x_h1": 0.3},
-                       "slot": {"chosen_h1": 0.5}}),
-            _row("y", {"all": {"chosen_h1": 0.6, "1x_h1": 0.5}, "confirmed": {"chosen_h1": 0.4, "1x_h1": 0.5},
-                       "slot": {"chosen_h1": 0.6}})]
-    assert KS.oracle_means(rows, "chosen") == (0.5, 0.6)
+    rows = [_row("x", {"all": {"1x_h1": 0.4}, "confirmed": {"1x_h1": 0.6}, "slot": {"1x_h1": 0.5}}),
+            _row("y", {"all": {"1x_h1": 0.6}, "confirmed": {"1x_h1": 0.4}, "slot": {"1x_h1": 0.6}})]
+    assert KS.oracle_means(rows, "1x") == (0.5, 0.6)
     b = KS.baselines(rows)
-    assert not b["chosen"]["reproduced"] and b["chosen"]["used"] == (0.5, 0.6)
-    assert KS.oracle_share(rows, "slot", "chosen", (0.5, 0.6)) == 0.5          # (0.55 - 0.5) / (0.6 - 0.5)
-    assert KS.bar_check(rows, "chosen", 1, stream="slot")["met"]
-    assert KS.bar_check(rows, "chosen", 1, stream="confirmed")["down_more_than_bar"] == {"y": -0.2}
+    assert not b["1x"]["reproduced"] and b["1x"]["used"] == (0.5, 0.6)
+    assert KS.oracle_share(rows, "slot", "1x", (0.5, 0.6)) == 0.5          # (0.55 - 0.5) / (0.6 - 0.5)
+    assert KS.bar_check(rows, "1x", 1, stream="slot")["met"]
+    assert KS.bar_check(rows, "1x", 1, stream="confirmed")["down_more_than_bar"] == {"y": -0.2}
 
 
 def test_bias_check_known_answers():
@@ -290,17 +289,16 @@ def test_bias_check_known_answers():
 def test_choice_whatif_on_a1(tmp_path):
     """On A1: the lockstep's streams all and confirmed equal the study's streams 1 and 2 window by window; a weighted
     memory with every weight 1 equals stream 1 window by window; candidate 1's predictions are causal."""
-    import cycle_choice_xref as CX
     import kick_choice_whatif as W
+    import s3_xref as S3X
     import slot_confirmation as SL
     r = KS.synthetic_row("A1", EXE, 60.0, tmp_path)
     assert r["lockstep_matches"], r["choice"]
     run, events = r["_run"], r["_events"]
-    lock = W.Lockstep({"all": CX.Replay(), "w1": SL.WeightedReplay({e: (False, 256) for e in events}, "given")},
+    lock = W.Lockstep({"all": S3X.Replay(), "w1": SL.WeightedReplay({e: (False, 256) for e in events}, "given")},
                       {"all": events, "w1": events})
-    import synth as S
-    W.drive(run, lock, S.scenario("A1")[1].beat_s * FPS)
+    W.drive(run, lock)
     for wa, wb in zip(lock.wraps["all"], lock.wraps["w1"]):
         assert (wa is None) == (wb is None)
         if wa is not None:
-            assert all(np.array_equal(wa.preds[p][h], wb.preds[p][h]) for p in ("1x", "chosen") for h in (1, 2, 4))
+            assert all(np.array_equal(wa.preds["1x"][h], wb.preds["1x"][h]) for h in (1, 2, 4))

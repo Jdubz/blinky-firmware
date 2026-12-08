@@ -6,7 +6,7 @@ vApplicationStackOverflowHook does nothing (cores/nRF5/rtos.cpp): an overflow wr
 over the heap below the stack, and the chip HardFaults later, wherever the damage is read. The
 audio listener's 4 KB stack overflowed that way (`json listener` stackFree 0): its deepest path,
 AudioTracker::update -> processFrame -> ... -> RhythmSignals::scoreCycle -> CycleChoice::reset,
-needed 5.2 KB (#375's HardFaults).
+needed 5.2 KB (#375's HardFaults; the cycle choice was removed 2026-12-08).
 
 The check, on the disassembly (the pinned toolchain's arm-none-eabi-objdump -d -C):
   - a function's frame: every push / stmdb sp! / vpush / str..[sp, #-n]! / sub sp in its body,

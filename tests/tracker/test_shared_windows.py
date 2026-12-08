@@ -26,15 +26,15 @@ B = [NAN, 0.6, 0.6, 0.6, 1.0]
 
 
 def test_kick_evidence_streams_on_common_windows():
-    m = KS.stream_means({"all": {("chosen", 1): A}, "confirmed": {("chosen", 1): B}})
-    assert m["all"]["chosen_h1"] == 0.5 and m["confirmed"]["chosen_h1"] == 0.6
+    m = KS.stream_means({"all": {("1x", 1): A}, "confirmed": {("1x", 1): B}})
+    assert m["all"]["1x_h1"] == 0.5 and m["confirmed"]["1x_h1"] == 0.6
     # the per-stream means it replaced: 0.375 and 0.7, a delta of 0.325 where the paired one is 0.1
     assert KS.mean(A) == 0.375 and KS.mean(B) == 0.7
 
 
 def test_snare_memory_shared_means():
-    m = SM.shared_means({"today": {"chosen_h1": A}, "reset": {"chosen_h1": B}})
-    assert m["today"]["chosen_h1"] == 0.5 and m["reset"]["chosen_h1"] == 0.6
+    m = SM.shared_means({"today": {"1x_h1": A}, "reset": {"1x_h1": B}})
+    assert m["today"]["1x_h1"] == 0.5 and m["reset"]["1x_h1"] == 0.6
 
 
 def test_shared_snare_means_pairs_variants_per_evidence():
@@ -45,15 +45,15 @@ def test_shared_snare_means_pairs_variants_per_evidence():
 
 def test_subframe_gate_gain_is_paired_at_every_shift(monkeypatch):
     """The sweep's kick family (gated, ungated) on shared windows at each shift."""
-    def fake(run, prov, truth, starts, lag, beat_f, gate=False):
+    def fake(run, prov, truth, starts, lag, gate=False):
         w = A if gate else B
         return {f: list(w) for f in SF.FORMS}
     monkeypatch.setattr(SF, "t3_forms", fake)
     monkeypatch.setattr(SF, "shift_run", lambda run, d: run)
     streams = {"chip_kick": (None, None, 0.0, [], True), "chip_kick_ungated": (None, None, 0.0, [], False)}
-    out = SF.sweep(None, streams, 1.0, shifts=(0.0, 0.5))
+    out = SF.sweep(None, streams, shifts=(0.0, 0.5))
     for d in (0.0, 0.5):
-        assert out["chip_kick"][d]["chosen"] == 0.5 and out["chip_kick_ungated"][d]["chosen"] == 0.6
+        assert out["chip_kick"][d]["1x"] == 0.5 and out["chip_kick_ungated"][d]["1x"] == 0.6
 
 
 @pytest.mark.parametrize("mod,uses", [
@@ -82,8 +82,8 @@ def test_no_study_compares_per_stream_means(mod):
 
 def test_mutant_per_stream_windows_fails(monkeypatch):
     monkeypatch.setattr(V, "shared", lambda t: t)
-    m = KS.stream_means({"all": {("chosen", 1): A}, "confirmed": {("chosen", 1): B}})
-    assert not (m["all"]["chosen_h1"] == 0.5 and m["confirmed"]["chosen_h1"] == 0.6)
-    s = SM.shared_means({"today": {"chosen_h1": A}, "reset": {"chosen_h1": B}})
-    assert not (s["today"]["chosen_h1"] == 0.5 and s["reset"]["chosen_h1"] == 0.6)
+    m = KS.stream_means({"all": {("1x", 1): A}, "confirmed": {("1x", 1): B}})
+    assert not (m["all"]["1x_h1"] == 0.5 and m["confirmed"]["1x_h1"] == 0.6)
+    s = SM.shared_means({"today": {"1x_h1": A}, "reset": {"1x_h1": B}})
+    assert not (s["today"]["1x_h1"] == 0.5 and s["reset"]["1x_h1"] == 0.6)
     assert np.isclose(KS.mean(A), 0.375)

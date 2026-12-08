@@ -9,24 +9,22 @@ bias at 0 (R3), and the signals switched off (L4). It fails when, on any track:
   - the firmware differs from its mirror (rhythm_signals_ref.py);
   - the events or RhythmSignals' per-frame inputs change with the pattern bias (R3);
   - a pre-existing output changes with the signals off (L4);
-  - the pattern-sequence table (plan 4.18 (b)) differs from its reference (pattern_sequence_xref.replay), or anything
-    else changes with the table off (its L4);
-  - the cycle choice (plan 4.24) differs from its reference (cycle_choice_xref.replay), or anything else changes with
-    it off (its L4, the pattern-sequence dump included);
+  - S3's counts (plan 4.7) differ from its reference after any cycle call (s3_xref.replay on the --s3-dump);
   - the kick evidence (plan 4.25) differs from its reference (kick_evidence_xref.replay), changes with the pattern
-    bias (its R3), or anything else changes with it off (its L4, the pattern-sequence and cycle-choice dumps included;
-    both runs with the kick gate off, since the gate reads the kick evidence);
-  - with the kick gate off (--no-kick-gate=1; plan 4.25, owner 2026-12-06) anything changes outside S3's, the trust
-    Q's, the table's and the cycle choice's outputs (rhythm_xref.gate_l4_check). The gate's own parity is the
-    references above, which replay the chip's kick-evidence decisions;
+    bias (its R3), or anything else changes with it off (its L4, S3's dump included; both runs with the kick gate off,
+    since the gate reads the kick evidence);
+  - with the kick gate off (--no-kick-gate=1; plan 4.25, owner 2026-12-06) anything changes outside S3's and the
+    trust Q's outputs (rhythm_xref.gate_l4_check). The gate's own parity is the references above, which replay the
+    chip's kick-evidence decisions;
   - the snare score (SNARE_DETECTION_RESEARCH_2026_12.md 9, stage D), either configuration, differs from the stage D
     reference on the exact frame dump (snare_xref.check_run), changes with the pattern bias (R3), or anything else
-    changes with it off (its L4, the pattern-sequence and cycle-choice dumps included);
+    changes with it off (its L4, S3's dump included);
 and when a named wrong variant (rhythm_xref.MUTANTS, and R3's biased-picks mutant) is caught on no track.
 
 The parity needs audio, not labels, so it runs on all 18 tracks: the owner's complete reviews are among them.
 The reported differences (reference-rule replays, source votes vs the study's, the rings' effect, the boxcar
-lockSupport, the pattern-dump peakiness) are printed per track and written to --json.
+lockSupport, the pattern-dump peakiness) are printed per track and written to --json. (The pattern-sequence table's
+and the cycle choice's parity and L4 ran here too until both were removed, 2026-12-08.)
 
     python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness [--tracks a b] [--json out.json]
 """
@@ -42,11 +40,10 @@ from functools import partial
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import cycle_choice_xref as CX  # noqa: E402
 import kick_evidence_xref as KX  # noqa: E402
-import pattern_sequence_xref as PX  # noqa: E402
 import rhythm_signals_ref as M  # noqa: E402
 import rhythm_xref as X  # noqa: E402
+import s3_xref as S3X  # noqa: E402
 import snare_xref as SX  # noqa: E402
 from parallel import DEFAULT_JOBS, map_tracks  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, decode, find_ffmpeg  # noqa: E402
@@ -57,25 +54,19 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     d.mkdir(parents=True, exist_ok=True)
     pcm = d / "in.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
-    dump = d / "psdump.csv"
-    ccdump, ps_off = d / "ccdump.csv", d / "psdump_nocc.csv"
-    base = X.harness(exe, pcm, d / "base", ["--onset-pattern-bias=0.3", f"--ps-dump={dump}", f"--cc-dump={ccdump}"])
-    no_cc = X.harness(exe, pcm, d / "nocc", ["--onset-pattern-bias=0.3", "--no-cycle-choice=1",
-                                             f"--ps-dump={ps_off}"])
-    no_table = X.harness(exe, pcm, d / "notable", ["--onset-pattern-bias=0.3", "--no-pattern-sequence=1"])
-    ke_ps, ke_cc = d / "psdump_noke.csv", d / "ccdump_noke.csv"
-    no_ke = X.harness(exe, pcm, d / "noke", ["--onset-pattern-bias=0.3", "--no-kick-evidence=1", f"--ps-dump={ke_ps}",
-                                             f"--cc-dump={ke_cc}", "--no-kick-gate=1"])
-    ng_ps, ng_cc = d / "psdump_nogate.csv", d / "ccdump_nogate.csv"
-    no_gate = X.harness(exe, pcm, d / "nogate", ["--onset-pattern-bias=0.3", "--no-kick-gate=1", f"--ps-dump={ng_ps}",
-                                                 f"--cc-dump={ng_cc}"])
+    dump = d / "s3dump.csv"
+    base = X.harness(exe, pcm, d / "base", ["--onset-pattern-bias=0.3", f"--s3-dump={dump}"])
+    ke_s3 = d / "s3dump_noke.csv"
+    no_ke = X.harness(exe, pcm, d / "noke", ["--onset-pattern-bias=0.3", "--no-kick-evidence=1", f"--s3-dump={ke_s3}",
+                                             "--no-kick-gate=1"])
+    ng_s3 = d / "s3dump_nogate.csv"
+    no_gate = X.harness(exe, pcm, d / "nogate", ["--onset-pattern-bias=0.3", "--no-kick-gate=1", f"--s3-dump={ng_s3}"])
     sn0, sn0f = d / "snare0.csv", d / "snare0_full.csv"
     bias0 = X.harness(exe, pcm, d / "bias0", ["--onset-pattern-bias=0", f"--snare-dump={sn0}",
                                               f"--snare-full-dump={sn0f}"])
     snare = SX.harness(exe, pcm, d / "snare", ["--onset-pattern-bias=0.3"])
-    ps_nosn, cc_nosn = d / "psdump_nosnare.csv", d / "ccdump_nosnare.csv"
-    no_snare = X.harness(exe, pcm, d / "nosnare", ["--onset-pattern-bias=0.3", "--no-snare=1",
-                                                   f"--ps-dump={ps_nosn}", f"--cc-dump={cc_nosn}"])
+    s3_nosn = d / "s3dump_nosnare.csv"
+    no_snare = X.harness(exe, pcm, d / "nosnare", ["--onset-pattern-bias=0.3", "--no-snare=1", f"--s3-dump={s3_nosn}"])
     off = X.harness(exe, pcm, d / "off", ["--onset-pattern-bias=0.3", "--no-rhythm-signals=1"])
     run = X.load(base)
     x = X.cross_reference(run)
@@ -88,24 +79,15 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
         fails.append(f"R3: {r3}")
     if not all(v for k, v in l4.items() if k.endswith("_identical")):
         fails.append(f"L4: {l4}")
-    ps = PX.replay(run, base["sig"], dump)
-    fails += [f"table: {f}" for f in PX.failures(ps)]
-    ps_l4 = PX.l4_check(base, no_table)
-    if not (all(v for k, v in ps_l4.items() if k.endswith("_identical")) and ps_l4["table_off"]):
-        fails.append(f"table L4: {ps_l4}")
-    ps_caught = [m for m in PX.MUTANTS if PX.mutant_failures(run, base["sig"], dump, m)]
-    cc = CX.replay(run, base["sig"], ccdump)
-    fails += [f"cycle choice: {f}" for f in CX.failures(cc)]
-    cc_l4 = CX.l4_check(base, no_cc, (dump, ps_off))
-    if not (all(v for k, v in cc_l4.items() if k.endswith("_identical")) and cc_l4["choice_off"]):
-        fails.append(f"cycle choice L4: {cc_l4}")
-    cc_caught = [m for m in CX.MUTANTS if CX.mutant_failures(run, base["sig"], ccdump, m)]
+    s3 = S3X.replay(run, dump)
+    fails += [f"S3: {f}" for f in S3X.failures(s3)]
+    s3_caught = [m for m in S3X.MUTANTS if S3X.mutant_failures(run, dump, m)]
     ke = KX.replay(base["sig"])
     fails += [f"kick evidence: {f}" for f in KX.failures(ke)]
     ke_r3 = KX.r3_check(base, bias0)
     if not ke_r3["kick_evidence_identical"]:
         fails.append(f"kick evidence R3: {ke_r3}")
-    ke_l4 = KX.l4_check(no_gate, no_ke, ((ng_ps, ke_ps), (ng_cc, ke_cc)))
+    ke_l4 = KX.l4_check(no_gate, no_ke, ((ng_s3, ke_s3),))
     if not (all(v for k, v in ke_l4.items() if k.endswith("_identical")) and ke_l4["evidence_off"]):
         fails.append(f"kick evidence L4: {ke_l4}")
     ke_caught = [m for m in KX.CHIP_MUTANTS if KX.chip_mutant_failures(base["sig"], d, m)]
@@ -121,7 +103,7 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     if not (sn_r3["snare_identical"] and sn_r3["snare_full_identical"] and sn_r3["upulse_identical"]
             and sn_r3["shadow_is_pulse_at_0"]):
         fails.append(f"snare R3: {sn_r3}")
-    also = [(base[k], no_snare[k]) for k in ("pat", "frames", "acf", "sig")] + [(dump, ps_nosn), (ccdump, cc_nosn)]
+    also = [(base[k], no_snare[k]) for k in ("pat", "frames", "acf", "sig")] + [(dump, s3_nosn)]
     sn_l4 = SX.l4_check(base, no_snare, also)
     if not (all(v for k, v in sn_l4.items() if k.endswith("_identical")) and sn_l4["score_ran"]):
         fails.append(f"snare L4: {sn_l4}")
@@ -130,20 +112,17 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
     for p in d.rglob("*"):   # keep the runner's disk small: the pcm and the dumps are tens of MB per track
         if p.is_file():
             p.unlink()
-    table = {"cycles": ps["cycles"], "scored": ps["scored_fw"], "chosen_table": ps["chosen_table"],
-             "max_stored": ps["max_stored"], "inexact": ps["inexact_cycles"]}
-    choice = {"compared": cc["compared"], "inexact": cc["inexact"], "adopted": cc["adopted"],
-              "chosen_bar": cc["chosen_bar"], "formed": cc["formed"]}
+    s3_sum = {"cycles": s3["cycles"], "compared": s3["compared"], "active": s3["active"], "inexact": s3["inexact"]}
     evidence = {"events": ke["events"], "decided": ke["decided"], "confirmed": ke["confirmed"],
                 "abstained": ke["abstained"], "gate_lines_differ": gate_l4["gate_lines_differ"]}
     snare_sum = {tag: {k: r[k] for k in ("candidates", "events_chip", "ties", "degenerate_z", "max_dp")}
                  for tag, r in sn.items()}
     return {"track": stem, "failures": fails,
-            "summary": {**X.summary(x), "table": table, "choice": choice, "kick_evidence": evidence,
+            "summary": {**X.summary(x), "s3": s3_sum, "kick_evidence": evidence,
                         "snare": snare_sum},
             "r3": r3, "l4": l4,
             "mirror_calls": mirror["calls"], "mutants_caught": caught, "r3_mutant_caught": r3_mutant,
-            "table_mutants_caught": ps_caught, "choice_mutants_caught": cc_caught, "ke_mutants_caught": ke_caught}
+            "s3_mutants_caught": s3_caught, "ke_mutants_caught": ke_caught}
 
 
 def main() -> int:
@@ -171,8 +150,7 @@ def main() -> int:
             print(f"     - {f}")
         bad += bool(r["failures"])
     uncaught = [m for m in X.MUTANTS if not any(m in r["mutants_caught"] for r in results)]
-    uncaught += [m for m in PX.MUTANTS if not any(m in r["table_mutants_caught"] for r in results)]
-    uncaught += [m for m in CX.MUTANTS if not any(m in r["choice_mutants_caught"] for r in results)]
+    uncaught += [m for m in S3X.MUTANTS if not any(m in r["s3_mutants_caught"] for r in results)]
     uncaught += [m for m in KX.CHIP_MUTANTS if not any(m in r["ke_mutants_caught"] for r in results)]
     if uncaught:
         print(f"FAIL mutants passed parity on every track: {uncaught}")

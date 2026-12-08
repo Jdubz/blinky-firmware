@@ -5,9 +5,9 @@ memories' T3 / T3s on the owner's complete reviews at each shift. A shift that m
 nothing measured; this measures how far it does.
 
 Per review, one harness run at the device level (pattern bias 0.3) with the signals trace and the snare dumps, as
-snare_memory_study. The memories are that study's (S3's 1x, the pattern-sequence table, the cycle choice's pick and the
-bar oracle), driven over the chip's cycles and lock by its loops (snare_memory_study.table_wraps / choice_wraps), with
-every cycle call's start (report frame - back) moved by `delta` frames (shift_run: back - delta, the report frame and
+snare_memory_study. The memory is that study's (S3's 1x; also the pattern-sequence table, the cycle choice's pick and
+the bar oracle until their removal, 2026-12-08), driven over the chip's cycles and lock by its loop
+(snare_memory_study.memory_wraps), with every cycle call's start (report frame - back) moved by `delta` frames (shift_run: back - delta, the report frame and
 every trace index kept, so the causal providers and the kick gate's decisions are unchanged). Four evidence streams:
 
   human_snare  the human snares at the kick events' known lag, as whole frames (the snare memory's ceiling)
@@ -38,8 +38,8 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import confidence_study as C  # noqa: E402
 import harness_lag as HL  # noqa: E402
-import pattern_sequence_study as PS  # noqa: E402
 import rhythm_xref as X  # noqa: E402
 import snare_memory_study as M  # noqa: E402
 import snare_xref as SX  # noqa: E402
@@ -48,7 +48,7 @@ import verdict as V  # noqa: E402
 FPS = 62.5
 SHIFTS = tuple(round(x, 2) + 0.0 for x in np.arange(-1.0, 1.0001, 0.1))   # + 0.0: no -0.0
 STREAMS = ("human_snare", "nrf_snare", "human_kick", "chip_kick", "chip_kick_ungated")
-FORMS = ("1x", "table", "chosen", "bar")
+FORMS = M.FORMS
 
 
 def shift_run(run: X.Run, delta: float) -> X.Run:
@@ -60,25 +60,25 @@ def shift_run(run: X.Run, delta: float) -> X.Run:
     return replace(run, trace=tr)
 
 
-def t3_forms(run: X.Run, events: M.Provider, truth: np.ndarray, starts: list[float], lag: float, beat_f: float,
+def t3_forms(run: X.Run, events: M.Provider, truth: np.ndarray, starts: list[float], lag: float,
              gate: bool = False) -> dict:
-    """T3 at h = 1 of the four forms over `run`'s cycles, per window: snare_memory_study.t3s_windows (the studies' own
+    """T3 at h = 1 of the forms over `run`'s cycles, per window: snare_memory_study.t3s_windows (the studies' own
     t3_table: T3's placement, windows and known lag)."""
-    t = M.t3s_windows(run, events, truth, starts, lag, beat_f, gate=gate)
+    t = M.t3s_windows(run, events, truth, starts, lag, gate=gate)
     return {f: t[f"{f}_h1"] for f in FORMS}
 
 
 FAMILIES = (("human_snare", "nrf_snare"), ("human_kick", "chip_kick", "chip_kick_ungated"))
 
 
-def sweep(run: X.Run, streams: dict, beat_f: float, shifts=SHIFTS) -> dict:
+def sweep(run: X.Run, streams: dict, shifts=SHIFTS) -> dict:
     """{stream: {shift: {form: T3}}}. streams: name -> (provider, truth (label clock), lag s, window starts, gate).
     At each shift the streams scored against the same truth (FAMILIES: the snares; the kicks) are on the windows all
     of them cover (verdict.shared), so the gate's gain is a paired difference (plan section 6, 2026-12-07)."""
     out: dict = {name: {} for name in streams}
     for d in shifts:
         r = shift_run(run, d)
-        w = {name: t3_forms(r, prov, truth, starts, lag, beat_f, gate)
+        w = {name: t3_forms(r, prov, truth, starts, lag, gate)
              for name, (prov, truth, lag, starts, gate) in streams.items()}
         fams = list(FAMILIES) + [(n,) for n in w if not any(n in f for f in FAMILIES)]
         for fam in fams:
@@ -119,7 +119,6 @@ def gate_gain(rows: list[dict], form: str) -> dict:
 
 
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
-    from blinky_scoring import adtof_refine as AR
     from blinky_scoring.drum_scoring import load_drum_labels
     from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode
     pcm = tmpd / f"{stem}.pcm"
@@ -135,7 +134,6 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     kicks = np.asarray([k for k in labels.kicks if WARMUP_S <= k <= end], float)
     klag = HL.known(kick_ev[kick_ev >= WARMUP_S], kicks, end - WARMUP_S, HL.KICK_EVENT_S, f"{stem} kick events").lag_s
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
-    beat_f = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)["beat_s"] * FPS
     nrf = M.chip_events(SX.read_dump(sn))
     nrf_t = np.asarray([n / FPS for n, _ in nrf], float)
     slag = HL.known(nrf_t[nrf_t >= WARMUP_S], snares, end - WARMUP_S, HL.CANDIDATE_S,
@@ -143,12 +141,12 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     frames = lambda ts: [int(round((t + klag) * FPS)) for t in ts]  # noqa: E731
     streams = {}
     if len(snares) >= 8:
-        streams["human_snare"] = (M.constant(frames(labels.snares)), snares, klag, PS.window_starts(end - klag), False)
-        streams["nrf_snare"] = (M.provider_of(nrf), snares, slag, PS.window_starts(end - slag), False)
-    streams["human_kick"] = (M.constant(frames(labels.kicks)), kicks, klag, PS.window_starts(end - klag), False)
-    streams["chip_kick"] = (M.kick_provider(run), kicks, klag, PS.window_starts(end - klag), True)
-    streams["chip_kick_ungated"] = (M.kick_provider(run), kicks, klag, PS.window_starts(end - klag), False)
-    out = {"track": stem, "sweep": sweep(run, streams, beat_f)}
+        streams["human_snare"] = (M.constant(frames(labels.snares)), snares, klag, C.span_window_starts(end - klag), False)
+        streams["nrf_snare"] = (M.provider_of(nrf), snares, slag, C.span_window_starts(end - slag), False)
+    streams["human_kick"] = (M.constant(frames(labels.kicks)), kicks, klag, C.span_window_starts(end - klag), False)
+    streams["chip_kick"] = (M.kick_provider(run), kicks, klag, C.span_window_starts(end - klag), True)
+    streams["chip_kick_ungated"] = (M.kick_provider(run), kicks, klag, C.span_window_starts(end - klag), False)
+    out = {"track": stem, "sweep": sweep(run, streams)}
     for p in list(files.values()) + [sn, pcm]:
         Path(p).unlink(missing_ok=True)
     return out
@@ -193,16 +191,16 @@ def report(rows: list[dict]) -> str:
     gate = [r for r in rows if "chip_kick" in r["sweep"] and "chip_kick_ungated" in r["sweep"]]
     if gate:
         L += ["### The kick gate's gain (chip_kick - chip_kick_ungated, mean over the reviews) at each shift", "",
-              "| shift | 1x | chosen |", "|---|---|---|"]
+              "| shift | " + " | ".join(FORMS) + " |", "|---|" + "---|" * len(FORMS)]
         for d in SHIFTS:
             cells = []
-            for f in ("1x", "chosen"):
+            for f in FORMS:
                 v = [r["sweep"]["chip_kick"][d][f] - r["sweep"]["chip_kick_ungated"][d][f] for r in gate
                      if r["sweep"]["chip_kick"][d][f] is not None and r["sweep"]["chip_kick_ungated"][d][f] is not None]
                 cells.append(f"{np.mean(v):+.3f}" if v else "-")
             L.append(f"| {d:+.1f} | " + " | ".join(cells) + " |")
         L.append("")
-        for f in ("1x", "chosen"):
+        for f in FORMS:
             L.append(f"GATE GAIN ({f}, averaged over the shifts per review): {V.line(gate_gain(gate, f))}")
         L.append("")
     return "\n".join(L)

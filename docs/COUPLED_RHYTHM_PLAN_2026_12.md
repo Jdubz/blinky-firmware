@@ -1156,6 +1156,8 @@ The L5 study (`phase_filter_study.py`, tracker-study mode `phase_filter`) ran af
 
 ### 4.18 Two-bar pattern memory (conditional on M1)
 
+> **Removed 2026-12-08** (owner). Given the same kick input, the pattern-sequence table never beat the fold's own rule, and nothing on the chip read it: §9, "The memories against the fold". `PatternSequence.h`, its stream fields (`rps`, `rpc`, `psk`), its harness outputs and its references, tests and study are gone. The rest of this section is its history.
+
 **Question:** phase 0 says two-bar patterns folded on one bar are part of why perfect labels stop near 0.7 (§9). Can section memory hold a pattern longer than the cycle it follows? Built only if M1 (§4.13) shows P2 or PS beating P1.
 
 **Which cycle S3 follows is open.** S3 follows the tracker's held cycle (§4.24 adds bar-length predictions beside it without moving it). The claim that this cycle is always a beat is being checked in §4.7 (A4) and is not settled here. A "2×" hypothesis is two bars only where the held cycle is a bar (§10).
@@ -1366,6 +1368,8 @@ Nothing structural (M1's phrase part, §4.21, S4's truth) is measured before ste
 - **The S3 rhythm network and the offline teachers** (candidates 11–12, research §4.2–4.3). Owner answer 1: no new model training for now. Programmatic detection comes first, then a look at where NN assistance helps most. If it returns, CLAUDE.md's rule still applies (no beat-tracker output as training targets): a pattern-continuation target from the human or ADTOF drum labels avoids beat labels entirely (research §2.9).
 
 ### 4.24 Cycle choice: predict over a bar where that predicts better (§7 item 9)
+
+> **Removed 2026-12-08** (owner). Given the same kick input, the cycle choice never beat the fold's own rule, and nothing on the chip read it: §9, "The memories against the fold". `CycleChoice.h`, its stream fields (`ccm`, `ccf`, `cc1`), its harness outputs and its references and tests are gone. Its study, `cycle_choice`, is now `memory_fold`: S3's 1× against the fold, with the same timing, return and steady splits. The rest of this section is its history.
 
 **Question:** the tracker's cycle is about a beat most of the time (§4.7), while a 4-beat bar predicts better than the tracker's multiple on 10 of 15 tracks at the human grid (D4, §9: trap 0.36 → 0.67, techno-machine 0.52 → 0.80) and worse on 4 (trance-party −0.18, techno-dub −0.12). M1's two-bar gain (+0.35, +0.47 F on dnb-energetic and dubstep) needs a cycle at least a bar long, and the chip holds a beat (dubstep, 94% of cycles) or two beats (dnb-energetic, 75%). Can the chip choose, causally and per section, the cycle that has been predicting the kicks better?
 
@@ -4725,6 +4729,20 @@ Readings are unchanged except the 1× at h = 1 on the return split, which goes f
 **Cost:** the hardware test's `rhythm_signals_cost` sits at about 200 µs per call on testbox_esp32 (198–202 µs on #385 and #399, a warning past 200 on half of those runs). On the nRF52840 it spikes: 264 µs on #399, 347 µs on #385.
 
 **The fitted bar clock (draft #375, §4.24) is closed, not merged.** On this run the fixed bar (the oracle) against the fold is −0.007 / −0.013 / −0.011, within noise, so a better bar placement isn't pursued. The carried-remainder pointer (#391) stays.
+
+**The input study re-run on the same staging** (`memory_loss`, tracker-study 48119568632, staging `44a9278`; T3 at h = 1, against `sfold`, the fold's own rule on the same events):
+
+| input | chosen − sfold | table − sfold |
+|---|---|---|
+| the human kicks | −0.005 [−0.047, +0.036] | +0.017 [−0.018, +0.053] |
+| the chip's kick events, no gate | −0.021 [−0.071, +0.031] | −0.046 [−0.088, −0.001] (loss) |
+| the chip's events through the kick gate (the chip) | +0.009 [−0.044, +0.065] | −0.018 [−0.069, +0.036] |
+
+- Neither memory beats the fold's rule on any input; the table loses to it on the ungated events.
+- The gain over the chip's fold is the input: the fold's rule on the chip's true-positive kick events is +0.059 [+0.003, +0.126] over the chip's fold.
+
+**Removed (owner, 2026-12-08):** the pattern-sequence table (§4.18) and the cycle choice (§4.24), with their stream fields, harness outputs, references, tests and studies. S3, the kick evidence and its gate, the fold and the snare score are unchanged. The fold comparison stays as study `memory_fold` (S3's 1× against the fold) and `memory_loss` (1×, `sfold`, the fold).
+- **Result (#402):** `rsBytes` 4088 → 2340 B (−1748), the stage profiler 509 → 413 B; flash −14.9 KB (nRF52840) and −6.5 KB (ESP32-S3). The two stages' share of `rhythm_signals_cost` was about 7 µs per frame (4 + 3 on testbox_esp32, 42d3960's hardware run). The totals move within run-to-run noise: testbox_esp32 198 → 195 µs; testbox_grid's own time 145 µs (132–156 before). The listener's worst-case stack is 2836 → 2716 B of 4096, and `scoreCycle` is no longer on its deepest path.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 

@@ -382,8 +382,8 @@ def test_every_study_scores_t3_on_the_tracker_cycles():
                if {getattr(n.func, "attr", None) or getattr(n.func, "id", None)
                    for n in ast.walk(ast.parse(p.read_text())) if isinstance(n, ast.Call)} & T3_SCORERS]
     # the studies that score T3 today (a new one is checked too; this list only proves the check sees them)
-    for must in ("cycle_choice_study.py", "diagnostics_study.py", "pattern_loss_study.py", "pattern_sequence_study.py",
-                 "phase2_study.py", "trust_study.py"):
+    for must in ("memory_fold_study.py", "diagnostics_study.py", "pattern_loss_study.py", "phase2_study.py",
+                 "trust_study.py"):
         assert must in scoring, must
     bad = [v for p in study_modules() for v in violations(p.read_text(), p.name)]
     assert not bad, bad
