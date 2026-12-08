@@ -129,6 +129,19 @@ jobs:
           release) bash scripts/build.sh --target "$TARGET" --build "$BUILD" ;;
         esac
 
+    # The audio listener task's worst-case stack depth, from the ELF (tools/check_stack_depth.py): its
+    # deepest path plus a reserve for the exception frame must fit its stack (core/rt/TaskTable.h).
+    # The core's overflow hook does nothing, so an overflow writes silently over the heap and the
+    # chip HardFaults later, elsewhere (#375). Blocks in every mode: no image that can overflow.
+    - name: Listener stack depth (nRF52840)
+      if: matrix.target.id == 'nrf52840'
+      run: |
+        objdump=$(ls .arduino/data/packages/*/tools/arm-none-eabi-gcc/*/bin/arm-none-eabi-objdump | head -1)
+        test -x "$objdump" || { echo "::error::the pinned toolchain's arm-none-eabi-objdump is missing"; exit 1; }
+        python tools/check_stack_depth.py --elf "$OUT/blinky-things.ino.elf" --objdump "$objdump" \
+          --root 'AudioListener<true>::taskMain(void*)' \
+          --task-table blinky-things/core/rt/TaskTable.h --task Audio
+
     # The release validators on the image (an ESP32-S3 image's layout and version, the
     # nRF52840 hex and its UF2), so a PR can't pass with an image the release would refuse.
     - name: Image checks (the release validators)

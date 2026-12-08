@@ -81,6 +81,8 @@ An installed sculpture has no reachable reset button, USB port or SWD pads, so a
 - **F6** A failed `bleDfu.begin()` logs `[FALLBACK]` instead of failing silently.
 - On top of these, the 0.8.0-10 app-handshake watchdog forces DFU after 3 app boots without the firmware's `GPREGRET` clear, which closes the crashy-but-valid-app gap.
 
+**What a HardFault leaves behind.** The core's `HardFault_Handler` soft-resets (`resetReason` 4, which F4 doesn't count). Ours (`hal/nrf52840/FaultCapture.cpp`, since 2026-12) resets the same way, after saving the stacked PC, LR and xPSR, CFSR, HFSR, MMFAR, BFAR, the stack pointer and the running task into a sealed record in RAM that the reset and our bootloader keep (4 KB below `__HeapLimit`). The next boot logs it as one `[FAULT]` line and reports it as `json info` `lastFault` until its own reset (null when there was none; the ESP32-S3's `crash` command reads its core dump instead). Map the PC with the build's ELF: `arm-none-eabi-addr2line -Cfipe blinky-things.ino.elf <pc>` (the ELF and map are in every CI build artifact, `firmware-build-nrf52840`). The record survives a recovery: a boot that `SafeBootWatchdog` sends to the bootloader leaves it for the boot after the reflash.
+
 **Install checks.** Run on every unit before it is sealed:
 
 | # | Check | Covers |
