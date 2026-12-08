@@ -5,7 +5,7 @@ import pytest
 
 import synth as S
 
-ALL = [f"A{i}" for i in range(1, 17)] + ["A12p", "A12h", "A13h", "A15c"]
+ALL = [f"A{i}" for i in range(1, 17)] + ["A2d", "A12p", "A12h", "A13h", "A15c"]
 
 
 @pytest.mark.parametrize("name", ALL)
@@ -28,7 +28,7 @@ def onset_s(pcm, t, lo=0.005, hi=0.030):
     return (max(0, i0) + int(np.argmax(seg >= 0.1 * seg.max()))) / S.SR
 
 
-@pytest.mark.parametrize("name", ["A1", "A2", "A7", "A10"])
+@pytest.mark.parametrize("name", ["A1", "A2", "A2d", "A7", "A10"])
 def test_truth_kicks_match_the_audio(name):
     pcm, tr = S.scenario(name)
     err = [abs(onset_s(pcm, k) - k) for k in tr.kicks if k + 0.05 < tr.duration]
@@ -47,6 +47,10 @@ def test_scenario_truths():
     _, a2 = S.scenario("A2")
     assert a2.sections == [pytest.approx(30.0)]
     assert np.diff(a2.kicks)[-1] == pytest.approx(60 / 132, abs=1e-4)
+    _, a2d = S.scenario("A2d")
+    assert a2d.sections == [pytest.approx(30.0)]
+    assert np.diff(a2d.kicks)[0] == pytest.approx(60 / 128, abs=1e-4)
+    assert np.diff(a2d.kicks)[-1] == pytest.approx(60 / 60, abs=1e-4) and max(a2d.kicks) < 60.0
     _, a3 = S.scenario("A3")
     gap = np.diff(a3.kicks).max()
     assert gap == pytest.approx(15.0 + 60 / 128, abs=1e-3)

@@ -239,6 +239,8 @@ public:
     // The un-biased shadow picker's strength this frame (0 = no onset): the picker's step without the pattern bias
     // (snare stage D's candidates, R3). Equal to getLastFramePulse() at onsetPatternBias 0.
     float getUnbiasedPulse() const { return unbiasedPulse_; }
+    // Rhythm source 2 as the most recent frame wrote it: that frame's own level (plan 11).
+    float getLastFrameLevel() const { return nnOnsetBuffer_[(nnWriteIdx_ + NN_BUFFER_SIZE - 1) % NN_BUFFER_SIZE]; }
 
     // Every onset the last update() fired, in order (one per frame at most): the audio
     // listener counts them into AudioBus's onset sequence (core/audio/AudioBus.h).

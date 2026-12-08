@@ -30,6 +30,9 @@
 //   --snare-restarts=PATH: the frame of each new-track signal (S3's 30 s silence reset); both instances restart their
 //   normaliser at the first candidate after it.
 // --no-snare=1: the snare score off (L4: everything else byte-identical).
+// --level-dump=PATH: one row per spectral frame: sframe,end_sample,loop,level,mic_level,valley,peak. level is rhythm
+//   source 2 as the frame wrote it (its own samples' level, plan 11), mic_level the mic's level at that update(),
+//   valley and peak its normalizer's window; loop counts update() calls, so frames sharing a loop came in one update.
 // The frame dump (--frame-features) ends with upulse (the un-biased shadow picker's strength) and sframe (the
 //   frame on RhythmSignals' clock).
 // --rhythm-oracle=PATH: one pulse time (s, audio clock) per line; the rhythm sources named by
@@ -138,6 +141,7 @@ int usage() {
         "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
         "  --snare-restarts=PATH  the frame of each new-track signal (the snare normaliser restarts after it)\n"
         "  --no-snare=1  the snare score off (stage D, L4)\n"
+        "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n");
     return 2;
 }
@@ -229,6 +233,21 @@ void hook(void*) {
 }  // namespace FrameDump
 static const char* g_frameFeatures = nullptr;
 
+// ---- Per-frame level (--level-dump=PATH, plan 11: each frame of a multi-frame update carries its own level) ----
+namespace LevelDump {
+FILE* out = nullptr;
+AudioTracker* tracker = nullptr;
+uint64_t loop = 0;   // update() calls so far: the update the frame came in
+void hook() {
+    const AdaptiveMic& m = tracker->getMicForTuning();
+    std::fprintf(out, "%u,%u,%llu,%.9g,%.9g,%.9g,%.9g\n", tracker->getSignalFrame(),
+                 tracker->getLastFrameEndSampleIdx(), static_cast<unsigned long long>(loop),
+                 static_cast<double>(tracker->getLastFrameLevel()), static_cast<double>(m.getLevel()),
+                 static_cast<double>(m.getValleyLevel()), static_cast<double>(m.getPeakLevel()));
+}
+}  // namespace LevelDump
+static const char* g_levelDump = nullptr;
+
 // ---- Snare score dumps (--snare-dump / --snare-full-dump, stage D) ----
 // One row per decision: the candidate's frame (RhythmSignals' clock), the decisions so far, scored, logit, p, event,
 // the decision's own frame (dframe: the clock at the decision, 2 frames after the candidate unless an overrun advanced
@@ -311,6 +330,7 @@ void harnessFrameHook(void*) {
     if (FrameDump::out) FrameDump::hook(nullptr);
     if (SnareDump::fullOut) SnareDump::stepFull();
     if (PhaseTrace::out) PhaseTrace::frame();
+    if (LevelDump::out) LevelDump::hook();
 }
 
 // ---- Tempo decision trace (--acf-trace=PATH, ACF equivalence) ----
@@ -863,6 +883,10 @@ int main(int rawArgc, char** rawArgv) {
                 g_frameFeatures = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--level-dump=", 13) == 0) {
+                g_levelDump = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--frame-features-exact=", 23) == 0) {
                 FrameDump::exact = std::atoi(eq + 1) != 0;
                 continue;
@@ -1099,7 +1123,17 @@ int main(int rawArgc, char** rawArgv) {
         PhaseTrace::tracker = &tracker;
         tracker.setPhaseTraceHook(PhaseTrace::hook, nullptr);
     }
-    if (FrameDump::out || SnareDump::fullOut || PhaseTrace::out) tracker.setFrameHook(harnessFrameHook, nullptr);
+    if (g_levelDump) {
+        LevelDump::out = std::fopen(g_levelDump, "w");
+        if (!LevelDump::out) {
+            std::fprintf(stderr, "cannot open %s\n", g_levelDump);
+            return 2;
+        }
+        std::fprintf(LevelDump::out, "sframe,end_sample,loop,level,mic_level,valley,peak\n");
+        LevelDump::tracker = &tracker;
+    }
+    if (FrameDump::out || SnareDump::fullOut || PhaseTrace::out || LevelDump::out)
+        tracker.setFrameHook(harnessFrameHook, nullptr);
 
     if (g_acfSnapshots) {
         AcfTraceDump::snapshots = std::fopen(g_acfSnapshots, "w");
@@ -1226,6 +1260,7 @@ int main(int rawArgc, char** rawArgv) {
         deliverDueBlocks();
         if (!g_more) break;
         loops++;
+        LevelDump::loop = loops;
         float dt = static_cast<float>((time.us - lastUs) * 1e-6);
         lastUs = time.us;
         if (dt < 0.001f) dt = 0.001f;
@@ -1279,6 +1314,7 @@ int main(int rawArgc, char** rawArgv) {
     if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
     if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);
     if (FrameDump::out) std::fclose(FrameDump::out);
+    if (LevelDump::out) std::fclose(LevelDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);
     if (Tatum::dump) std::fclose(Tatum::dump);
