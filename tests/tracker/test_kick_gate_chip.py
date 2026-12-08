@@ -42,7 +42,7 @@ def test_replay_bar_only_where_it_reproduces():
 def test_study_runs_the_gate_off_on_the_chip():
     src = inspect.getsource(KS.study_track)
     assert '"--no-kick-gate=1"' in src and "chip_gate(chip, chip0)" in src and "gate=False" in src
-    assert "reproduces(chip0" in src
+    assert "parity(run, view, events, chip0, chip0_w" in src and "par[\"ungated\"][\"causal\"]" in src
 
 
 def test_mutant_unpaired_chip_gate_fails(monkeypatch):

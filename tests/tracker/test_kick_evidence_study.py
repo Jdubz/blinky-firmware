@@ -87,6 +87,81 @@ def test_bar_check_known_answers():
 needs = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 
 
+# --- what the chip has at a cycle call (ChipView; plan 9, "The kick-stream replay made causal", 2026-12-08) ---------
+
+
+def _view_run():
+    """A trace: onFrame at 10..16, cycle calls at 11 and 16 (after that frame's onFrame, as AudioTracker orders them).
+    Kick events at 10, 13 and 16. Event 10 is rejected (P 1 dB) on the onFrame at 14, event 13 confirmed (P 9 dB) on
+    the onFrame at 17; event 16 never decided."""
+    from types import SimpleNamespace
+    trace, ke, n = [], [], 0
+    dec = {14: (10, 256, False), 17: (13, 9 * 256, True)}
+    for f in range(10, 18):
+        if f in dec:
+            n += 1
+        e = dec.get(f, (0, 0, False))
+        trace.append(("F", [f], ()))
+        ke.append((n, 0, 0, e[0], e[1], 0, int(e[2]), 0.0))
+        if f in (11, 16):
+            trace.append(("C", [f, 0.0, 20.0], ()))
+            ke.append(ke[-1])
+    return SimpleNamespace(trace=trace), ke
+
+
+def check_view(view) -> bool:
+    """Known answers: the events up to the call's frame (its own included); a decision counts from its own frame."""
+    ev = [10, 13, 16]
+    ok = view.events(ev)(11) == [10] and view.events(ev)(16) == ev
+    ok &= view.confirmed(ev)(11) == [10]                     # 10 not yet decided at 11: the gate reads it confirmed
+    ok &= view.confirmed(ev)(16) == [13, 16] and view.rejected(ev)(16) == [10]
+    ok &= view.rejected(ev)(13) == [] and view.confirmed(ev)(17) == [13, 16]
+    w = KS.AsOf(view, lambda p, k: (k, p))
+    w.at(16)
+    ok &= w.get(10, (True, 256)) == (False, 256) and w.get(13, (True, 256)) == (True, 256)   # 13 decided at 17
+    w.at(17)
+    ok &= w.get(13, (True, 256)) == (True, 9 * 256)
+    return bool(ok)
+
+
+def test_chip_view_known_answers():
+    run, ke = _view_run()
+    assert check_view(KS.ChipView(run, ke, wait=0))
+
+
+def test_chip_view_waits_the_decision_latency():
+    """With the default wait (the decision latency, 4 frames) the call at 11 reads event 10's rejection (made at 14)
+    and the call at 13 event 13's confirmation (made at 17); events stay those up to the call."""
+    run, ke = _view_run()
+    v = KS.ChipView(run, ke)
+    assert v.wait == 4 and not check_view(v)
+    ev = [10, 13, 16]
+    assert v.confirmed(ev)(11) == [] and v.rejected(ev)(11) == [10] and v.events(ev)(11) == [10]
+    assert v.decided(13, 12) is None and v.decided(13, 13) == (9 * 256, True)
+
+
+def test_mutant_views_fail():
+    """The study's feed before 2026-12-08 (every event, the decisions as at the end of the run) fails, and so does
+    each look-ahead on its own."""
+    run, ke = _view_run()
+
+    class EndDecisions(KS.ChipView):
+        def made(self, frame):
+            return len(self.dec)
+
+    class WholeList(KS.ChipView):
+        @staticmethod
+        def events(frames):
+            return lambda frame: sorted(frames)
+
+    class Before(KS.ChipView):   # an event of the call's own frame left out (the trace's order: onFrame first)
+        @staticmethod
+        def events(frames):
+            return lambda frame: [e for e in sorted(frames) if e < frame]
+    for cls in (EndDecisions, WholeList, Before):
+        assert not check_view(cls(run, ke, wait=0)), cls.__name__
+
+
 @needs
 def test_stream_all_reproduces_the_chip_and_the_truth_predicts(tmp_path):
     """On A1: driven by the chip's own events the what-if gives the chip's own 1x T3 (its dumps) window by window;
@@ -96,6 +171,31 @@ def test_stream_all_reproduces_the_chip_and_the_truth_predicts(tmp_path):
     r = KS.synthetic_row("A1", EXE, 60.0, tmp_path)
     assert r["reproduces_chip"], r
     assert r["T3"]["human"]["1x_h1"] >= 0.95, r["T3"]["human"]
+
+
+def test_parity_scores_both_sides_on_the_same_predictors():
+    """CS.t3_table scores a window only where every predictor it is given is finite. Until 2026-12-08 the replay's side
+    of the parity check was stream_t3's table (1x, bar, chosen) and the chip's chip_t3's (1x, chosen): a window where the
+    bar form predicts nothing and no kick falls was nan on one side and 0 on the other with every prediction equal
+    (amapiano, reggaeton). Both sides now take PARITY_PREDICTORS, and the wraps are compared too."""
+    assert "PARITY_PREDICTORS" in inspect.getsource(KS.chip_t3)
+    assert "PARITY_PREDICTORS" in inspect.getsource(KS.replay_1x)
+    src = inspect.getsource(KS.parity)
+    assert "replay_1x(" in src and 'wc["equal"]' in src and "stream_t3" not in src
+
+
+@needs
+def test_l3_the_replay_reproduces_the_chip_and_the_whole_list_does_not(tmp_path):
+    """L3 (plan 9, "The kick-stream replay made causal", 2026-12-08): on A12h and A12p (bass notes under the kicks
+    pull the tracker's phase, so corrections cut cycles short) stream "all", replayed through the gate with the events
+    as the chip has them at each cycle call, gives the chip's own 1x window by window. The feed before 2026-12-08, every
+    event of the run at every call, hands a cut-short cycle the events after its report: the mutant, which fails."""
+    rows = {n: KS.synthetic_row(n, EXE, 60.0, tmp_path / n) for n in ("A12h", "A12p")}
+    for n, r in rows.items():
+        print(f"\n{n}: parity {r['parity']}; cycles holding an event after their report {r['lookahead_cycles']}")
+        assert r["reproduces_chip"] and r["parity"]["causal"] and r["parity"]["wraps"]["equal"], (n, r["parity"])
+    assert any(r["lookahead_cycles"] for r in rows.values())
+    assert not all(r["parity"]["lookahead"] for r in rows.values()), {n: r["parity"] for n, r in rows.items()}
 
 
 # --- the label-free choice (KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md section 3) ---------------------------------------

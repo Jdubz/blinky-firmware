@@ -15,6 +15,11 @@ and the per-event weights of the controls. Offline only.
 
 `drive` runs a Lockstep (and optionally a Candidate1) over a harness run's trace, as cycle_choice_study.snare_wraps
 runs one replay; `drive_cycles` does the same over synthetic cycles (L1).
+
+Event streams, P flags and per-event weights may be given as lists (every event of the run) or as providers: callables
+of the cycle call's frame that return what the chip has by then (kick_evidence_study.ChipView, plan 9 "The kick-stream
+replay made causal", 2026-12-08). On a harness run only providers reproduce the chip: a list hands a cycle cut short by
+a phase correction the events after its report, and every event its final P decision.
 """
 
 from __future__ import annotations
@@ -44,15 +49,26 @@ def wrap_of(rp, frame: int, back: float, period: float, beat_f: float):
                         rp.cc.chosen, beat_f, back=back)
 
 
+def at(x, frame):
+    """A stream given as a list (every event) or as a provider (what the chip has at the call at `frame`)."""
+    return x(frame) if callable(x) else x
+
+
 class Lockstep:
-    def __init__(self, replays: dict, frames: dict[str, list[int]]):
+    """replays: name -> replay; frames: name -> its events (a list or a provider of the call's frame); views: name ->
+    an object whose at(frame) moves the replay's per-event flags and weights to the call (kick_evidence_study.AsOf)."""
+
+    def __init__(self, replays: dict, frames: dict, views: dict | None = None):
         self.replays = replays
         self.frames = frames
+        self.views = views or {}
         self.wraps: dict[str, list] = {k: [] for k in replays}   # per call: the Wrap or None
 
     def cycle(self, start_f: float, period_f: float, lock: float, cyc: tuple, nxt: tuple) -> None:
         for k, rp in self.replays.items():
-            rp.cycle(start_f, period_f, lock, self.frames[k], cyc, nxt)
+            if k in self.views:
+                self.views[k].at(nxt[0])
+            rp.cycle(start_f, period_f, lock, at(self.frames[k], nxt[0]), cyc, nxt)
 
     def after_call(self, frame: int, back: float, period: float, beat_f: float) -> dict:
         out = {k: wrap_of(rp, frame, back, period, beat_f) for k, rp in self.replays.items()}
@@ -92,14 +108,15 @@ def masks(frames: list[int], start_f: float, period_f: float, nb: int) -> np.nda
 
 
 class Candidate1:
-    """streams: the two Lockstep names (0: all events, 1: confirmed). conf / unc: the P flags as event frames.
-    truth: optional (K frames, B frames), the human classes, for the bias check only."""
+    """streams: the two Lockstep names (0: all events, 1: confirmed). conf / unc: the P flags as event frames (lists,
+    or providers of the scoring call's frame). truth: optional (K frames, B frames), the human classes, for the bias
+    check only (lists or providers)."""
 
-    def __init__(self, streams: tuple[str, str], conf: list[int], unc: list[int],
-                 truth: tuple[list[int], list[int]] | None = None):
+    def __init__(self, streams: tuple[str, str], conf, unc, truth: tuple | None = None):
         self.streams = streams
-        self.conf, self.unc = sorted(conf), sorted(unc)
-        self.truth = (sorted(truth[0]), sorted(truth[1])) if truth is not None else None
+        srt = lambda x: x if callable(x) else sorted(x)  # noqa: E731
+        self.conf, self.unc = srt(conf), srt(unc)
+        self.truth = (srt(truth[0]), srt(truth[1])) if truth is not None else None
         self.choice = {p: SC.StreamChoice() for p in CHOICE_PREDICTORS}
         self.flags = {p: Totals() for p in CHOICE_PREDICTORS}
         self.human = {p: Totals() for p in CHOICE_PREDICTORS}
@@ -112,17 +129,17 @@ class Candidate1:
         self.last_scored: float | None = None    # the start frame of the last cycle scored
         self.used: list[tuple] = []   # per combined prediction: (its cycle's start frame, the last cycle scored then)
 
-    def ended(self, start_f: float, period_f: float) -> None:
+    def ended(self, start_f: float, period_f: float, frame: int | None = None) -> None:
         """The cycle that began at the previous call ended: score the predictions made then (before any memory learns
-        it)."""
+        it), on the flags the chip has at the scoring call (`frame`; needed when they are providers)."""
         if self.prev is None:
             return
         w0, w1 = self.prev.get(self.streams[0]), self.prev.get(self.streams[1])
         if w0 is None or w1 is None or w0.nb != w1.nb:
             return
         nb = w0.nb
-        conf = masks(self.conf, start_f, period_f, nb)
-        unc = masks(self.unc, start_f, period_f, nb)
+        conf = masks(at(self.conf, frame), start_f, period_f, nb)
+        unc = masks(at(self.unc, frame), start_f, period_f, nb)
         T = period_f / FPS
         self.scored += 1
         self.last_scored = start_f
@@ -133,8 +150,8 @@ class Candidate1:
             entry[f"{p}_chosen"] = self.choice[p].chosen
             self.flags[p].add(preds, conf, unc)
             if self.truth is not None:
-                self.human[p].add(preds, masks(self.truth[0], start_f, period_f, nb),
-                                  masks(self.truth[1], start_f, period_f, nb))
+                self.human[p].add(preds, masks(at(self.truth[0], frame), start_f, period_f, nb),
+                                  masks(at(self.truth[1], frame), start_f, period_f, nb))
         self.log.append(entry)
 
     def section(self, rp0) -> None:
@@ -185,7 +202,7 @@ def drive(run: X.Run, lock: Lockstep, beat_f: float, cand1: Candidate1 | None = 
         if prev is not None:
             start_f = prev[0] - prev[1]
             if cand1 is not None:
-                cand1.ended(start_f, prev[2])
+                cand1.ended(start_f, prev[2], frame)
             lock.cycle(start_f, prev[2], prev[3], (prev[0], prev[1]), (frame, back))
             if cand1 is not None:
                 cand1.section(lock.replays[cand1.streams[0]])
@@ -205,7 +222,7 @@ def drive_cycles(cycles: list[tuple[float, float]], lock: Lockstep, beat_f: floa
         if prev is not None:
             s0 = prev[0] - prev[1]
             if cand1 is not None:
-                cand1.ended(s0, prev[2])
+                cand1.ended(s0, prev[2], frame)
             lock.cycle(s0, prev[2], 0.0, (prev[0], prev[1]), (frame, back))
             if cand1 is not None:
                 cand1.section(lock.replays[cand1.streams[0]])
