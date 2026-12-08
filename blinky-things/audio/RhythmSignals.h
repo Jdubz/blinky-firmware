@@ -676,6 +676,35 @@ private:
         return (ai + 128) * (aj + bj + 256) > (aj + 128) * (ai + bi + 256);
     }
 
+    // The cycle's snap (repetition.py snap(), plan 4.7) and the kick gate's verdicts (plan 4.25), read on S3's counts
+    // as they will be after this cycle's novelty quarter when `novel`: learn = the snapped hits, confL = the learned
+    // bin's event confirmed, moved = each hit's snap (-1, 0, +1), keepBin = the gate per bin, keepHit = each raw hit's
+    // verdict (its snapped bin's). One-bin jitter goes to the bin that already expects it: an event near a bin edge must
+    // not split into two bins, whatever its slot's rate (no floor on p, plan 10 item 7).
+    void snapAndGate(const bool* hits, const bool* conf, bool novel, bool* learn, bool* confL, int8_t* moved,
+                     bool* keepBin, bool* keepHit) const {
+        for (int i = 0; i < nb_; i++) { learn[i] = hits[i]; confL[i] = conf[i]; moved[i] = 0; }
+        for (int i = 0; i < nb_; i++) {
+            if (!hits[i]) continue;
+            int best = i;
+            const int nbrs[2] = {(i + nb_ - 1) % nb_, (i + 1) % nb_};
+            for (int k = 0; k < 2; k++) {
+                const int j = nbrs[k];
+                if (!hits[j] && !learn[j] && pAfterGt(j, best, novel)) best = j;
+            }
+            if (best != i) {
+                learn[i] = false;
+                learn[best] = true;
+                confL[i] = false;
+                confL[best] = conf[i];
+                moved[i] = (int8_t)(best == nbrs[0] ? -1 : 1);
+            }
+        }
+        // the slot counts before this cycle counts it (an event never votes for itself)
+        gateKeep(novel, keepBin);
+        for (int i = 0; i < nb_; i++) keepHit[i] = hits[i] && keepBin[(i + nb_ + moved[i]) % nb_];
+    }
+
     // Any kick in a cycle of nb bins: from half a bin before its start to half a bin before its end.
     bool anyKick(uint32_t startFrame, float back, float periodF, int nb, uint32_t now) const {
         const float half = periodF / nb * 0.5f;
@@ -785,6 +814,16 @@ private:
             return;
         }
         bool novel = false;
+        // The snap and the kick gate's verdicts on the counts before this cycle (S3's counts as they are now): the
+        // cycle is scored on its kept hits, the events the memory learns as hits (fixed 2026-12-08: scoring every event
+        // charged each gated one about 8.6 bits against the miss the memory had learned for it, so the kick gate drove
+        // repPred below 0 on steady tracks, holding S1's re-open; the cycle choice scores kept hits since 2026-12-07).
+        // On a novelty cycle the verdicts are read again below, on the quartered counts the cycle is learned into.
+        bool learn[MAX_BINS];
+        bool confL[MAX_BINS];   // the learned bin's event confirmed
+        int8_t moved[MAX_BINS];  // each hit's snap: -1, 0 or +1 bin
+        bool keepBin[MAX_BINS], keepHit[MAX_BINS];
+        snapAndGate(hits, conf, false, learn, confL, moved, keepBin, keepHit);
         uint32_t sumA = 0, sumAll = 0;
         for (int i = 0; i < nb_; i++) { sumA += alpha_[i]; sumAll += alpha_[i] + beta_[i]; }
         if (sumAll > 0 && any) {
@@ -792,8 +831,8 @@ private:
             float ic = 0.0f, ic0 = 0.0f;
             for (int i = 0; i < nb_; i++) {
                 const int ip = (i + nb_ - 1) % nb_, in = (i + 1) % nb_;
-                const bool covered = hits[i] || hits[ip] || hits[in];
-                if (hits[i]) {
+                const bool covered = keepHit[i] || keepHit[ip] || keepHit[in];
+                if (keepHit[i]) {
                     float q = p(i);
                     if (p(ip) > q) q = p(ip);
                     if (p(in) > q) q = p(in);
@@ -807,10 +846,10 @@ private:
             if (ic0 > 0.0f) {
                 repPred_ = 1.0f - ic / ic0;
                 haveRep_ = true;
-                // The table's prediction of this cycle, scored as repPred (same hits, tolerance and IC0).
+                // The table's prediction of this cycle, scored as repPred (same kept hits, tolerance and IC0).
                 if (psOn_) {
                     RsProfScope prof(RsProfile::TABLE);
-                    havePs_ = ps_.score(hits, nb_, r, psPred_);
+                    havePs_ = ps_.score(keepHit, nb_, r, psPred_);
                 }
                 if (!haveEma_) { ema_ = repPred_; haveEma_ = true; }
                 else {
@@ -830,34 +869,9 @@ private:
                 recentMax_ = recentReps_ >= 2 ? fmaxf(recent_[0], recent_[1]) : recent_[0];
             }
         }
-        // One-bin jitter goes to the bin that already expects it (repetition.py snap(), plan 4.7): an event near
-        // a bin edge must not split into two bins, whatever its slot's rate (no floor on p, plan 10 item 7). Read on S3's counts as they will be after this cycle's novelty
-        // quarter (below), so the kick gate can tell the cycle choice which events stay hits before it learns.
-        bool learn[MAX_BINS];
-        bool confL[MAX_BINS];   // the learned bin's event confirmed
-        int8_t moved[MAX_BINS];  // each hit's snap: -1, 0 or +1 bin
-        for (int i = 0; i < nb_; i++) { learn[i] = hits[i]; confL[i] = conf[i]; moved[i] = 0; }
-        for (int i = 0; i < nb_; i++) {
-            if (!hits[i]) continue;
-            int best = i;
-            const int nbrs[2] = {(i + nb_ - 1) % nb_, (i + 1) % nb_};
-            for (int k = 0; k < 2; k++) {
-                const int j = nbrs[k];
-                if (!hits[j] && !learn[j] && pAfterGt(j, best, novel)) best = j;
-            }
-            if (best != i) {
-                learn[i] = false;
-                learn[best] = true;
-                confL[i] = false;
-                confL[best] = conf[i];
-                moved[i] = (int8_t)(best == nbrs[0] ? -1 : 1);
-            }
-        }
-        // The kick gate (plan 4.25): which learned bins keep their event as a hit, from the slot counts before this
-        // cycle counts it (an event never votes for itself); each raw hit takes its snapped bin's verdict.
-        bool keepBin[MAX_BINS], keepHit[MAX_BINS];
-        gateKeep(novel, keepBin);
-        for (int i = 0; i < nb_; i++) keepHit[i] = hits[i] && keepBin[(i + nb_ + moved[i]) % nb_];
+        // Learned on S3's counts as they will be after this cycle's novelty quarter (below), so the kick gate can tell
+        // the cycle choice which events stay hits before it learns.
+        if (novel) snapAndGate(hits, conf, true, learn, confL, moved, keepBin, keepHit);
         // The cycle choice (plan 4.24): every predictor's prediction of this cycle from the counts before it (S3's before
         // its novelty x0.25), then its own learning, of the kick gate's hits.
         if (ccOn_) {
