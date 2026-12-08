@@ -698,9 +698,10 @@ static int psDriver() {
 //   A bins                             advance
 //   K nb bins                          skip: a cycle not learned, S3's cycle nb bins (dormancy, then advance)
 //   N                                  novelty
-//   C nb periodF novel next hits a1 b1 [keep]  a learned cycle (next: bins to the next cycle's start; hits: one '0'/'1'
-//                                      per bin; a1, b1: S3's Q8 counts, ','-separated; keep: the kick gate's verdict
-//                                      per raw hit, '0'/'1' per bin, absent = every hit kept)
+//   C nb periodF novel next hits a1 b1 [keep [nh]]  a learned cycle (next: bins to the next cycle's start; hits: one
+//                                      '0'/'1' per bin; a1, b1: S3's Q8 counts, ','-separated; keep: the kick gate's
+//                                      verdict per raw hit, '0'/'1' per bin, absent = every hit kept; nh: the bins
+//                                      heard before the next start, RhythmSignals::heardBins, absent = all nb)
 //   P c from nb                        candidate c's predicted bits over nb bins from bar bin `from` (no state line)
 static int ccDriver() {
     static CycleChoice cc;
@@ -743,10 +744,12 @@ static int ccDriver() {
             cc.novelty();
         } else if (line[0] == 'C') {
             char bits[256], as[4096], bs[4096], ks[256];
-            const int got = std::sscanf(line + 1, "%d %f %d %d %255s %4095s %4095s %255s", &nb, &period, &novel, &next,
-                                        bits, as, bs, ks);
+            int nh = -1;
+            const int got = std::sscanf(line + 1, "%d %f %d %d %255s %4095s %4095s %255s %d", &nb, &period, &novel,
+                                        &next, bits, as, bs, ks, &nh);
             if (got < 7 || nb <= 0 || nb > CycleChoice::MAX_SEG || static_cast<int>(std::strlen(bits)) != nb ||
-                !readInts(as, a1, nb) || !readInts(bs, b1, nb) || (got == 8 && static_cast<int>(std::strlen(ks)) != nb)) {
+                !readInts(as, a1, nb) || !readInts(bs, b1, nb) ||
+                (got >= 8 && static_cast<int>(std::strlen(ks)) != nb) || (got == 9 && (nh < 0 || nh > nb))) {
                 std::fprintf(stderr, "cc-driver: bad command: %s", line);
                 return 2;
             }
@@ -755,7 +758,7 @@ static int ccDriver() {
                 hits[i] = bits[i] == '1';
                 keep[i] = got < 8 || ks[i] == '1';
             }
-            cc.cycle(hits, nb, a1, b1, period, novel != 0, next, got == 8 ? keep : nullptr);
+            cc.cycle(hits, nb, a1, b1, period, novel != 0, next, got >= 8 ? keep : nullptr, got == 9 ? nh : -1);
         } else if (line[0] == 'P' && std::sscanf(line + 1, "%d %d %d", &c, &from, &nb) == 3 && c >= 0 &&
                    c < CycleChoice::NC && cc.on(c) && nb > 0 && nb <= CycleChoice::MAX_SEG) {
             bool pred[CycleChoice::MAX_SEG];

@@ -343,3 +343,77 @@ def test_cycle_started_before_the_lock_has_none():
 def test_mutant_lock_after_the_call_fails(case):
     with pytest.raises(AssertionError):
         assert case(_LockAfterTheCall) == case()
+
+
+# --- a cycle cut short by the next start (2026-12-08, a code review; test_rhythm_signals.cpp's cases) ----------------
+
+
+def _steady(r, upto=1500):
+    for f in range(upto + 1):
+        frame(r, f, f % 30 == 0)
+        if f % 30 == 0:
+            r.on_cycle(f, 0.0, 30.0)
+
+
+def cut_short_cycle():
+    """30-frame cycles (16 bins of 1.875 frames) with a kick on each start, no decisions (every cycle on the lock); the
+    cycle from 1500 (kicks at 1500 and 1510) ends at 1520, when the next one is reported (a forward phase correction):
+    20 frames heard, bins b with b x 1.875 < 20, so 0-10. Returns (the bins learned once each, the bins whose alpha
+    grew, the bins untouched, scored, the next cycle's bin 0 hit)."""
+    r = M.RhythmSignals()
+    _steady(r)
+    for f in range(1501, 1521):
+        frame(r, f, f in (1510, 1520))
+    a, b = list(r.alpha), list(r.beta)
+    r.on_cycle(1520, 0.0, 30.0)
+    da = [r.alpha[i] - a[i] for i in range(16)]
+    db = [r.beta[i] - b[i] for i in range(16)]
+    once = tuple(i for i in range(16) if da[i] + db[i] == 256)
+    grew = tuple(i for i in range(16) if da[i] == 256)
+    still = tuple(i for i in range(16) if da[i] == 0 and db[i] == 0)
+    scored = not np.isnan(r.rep_pred)
+    a0 = r.alpha[0]
+    for f in range(1521, 1551):
+        frame(r, f, f == 1550)
+    r.on_cycle(1550, 0.0, 30.0)
+    return once, grew, still, scored, r.alpha[0] == a0 + 256
+
+
+def overlap_cycle():
+    """The next start one frame early (span 29, 0.53 bin): every bin heard (15 x 1.875 < 29), and the kick at the next
+    start (1529: rel 29 >= 29 - 1/2 bin) the next cycle's bin 0 alone. Returns the bins whose alpha grew."""
+    r = M.RhythmSignals()
+    _steady(r)
+    for f in range(1501, 1530):
+        frame(r, f, f == 1529)
+    a = list(r.alpha)
+    r.on_cycle(1529, 0.0, 30.0)
+    return tuple(i for i in range(16) if r.alpha[i] - a[i] == 256)
+
+
+def test_a_cycle_cut_short_learns_its_heard_bins():
+    assert cut_short_cycle() == (tuple(range(11)), (0, 5), tuple(range(11, 16)), True, True)
+
+
+def test_an_overlap_kick_is_learned_once():
+    assert overlap_cycle() == (0,)
+
+
+def test_heard_known_answers():
+    """heardBins: ceil(span x nb / period) in Q8 frames, at most nb; the exact boundary (span 10 bins = 18.75 frames:
+    bin 10 is at the next start, not before it) and one Q8 step past it."""
+    assert M.heard(1500, 0.0, 30.0, 1520, 0.0, 16) == (F(20.0), 11)
+    assert M.heard(1500, 0.0, 30.0, 1529, 0.0, 16) == (F(29.0), 16)
+    assert M.heard(1500, 0.0, 30.0, 1530, 0.0, 16) == (F(30.0), 16)
+    assert M.heard(1500, 0.0, 30.0, 1540, 0.0, 16) == (F(30.0), 16)    # a longer gap: a whole cycle, its period
+    assert M.heard(1500, 0.0, 30.0, 1519, 0.25, 16)[1] == 10
+    assert M.heard(1500, 0.0, 30.0, 1519, 0.24, 16)[1] == 11
+    assert M.heard(1500, 0.5, 30.0, 1500, 0.5, 16)[1] == 0              # no time at all
+
+
+@pytest.mark.parametrize("case", ["cut", "overlap"])
+def test_mutant_whole_window_fails(case, monkeypatch):
+    want = {"cut": cut_short_cycle, "overlap": overlap_cycle}[case]()
+    monkeypatch.setattr(M, "HEARD_ONLY", False)
+    got = {"cut": cut_short_cycle, "overlap": overlap_cycle}[case]()
+    assert got != want

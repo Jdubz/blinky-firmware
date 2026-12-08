@@ -504,7 +504,7 @@ def replay_section_memory(run: Run) -> dict:
         if prev is not None:
             out["cycles"] += 1
             out["_rejected"] = out["_rej"].upto(i)
-            r_rep, r_n, rep, long_skip = _score_one(rep, prev, kicks, out)
+            r_rep, r_n, rep, long_skip = _score_one(rep, prev, kicks, out, (frame, back))
             out["skipped_long"] += long_skip
             exact = rep is None or _q8_exact(rep)
             if not exact:
@@ -541,9 +541,30 @@ def _fresh(nb: int, period_s: float, out: dict, old: REP.Repetition | None = Non
     return rep
 
 
-def _score_one(rep, prev, kicks, out):
-    """One cycle, as RhythmSignals::scoreCycle orders it, with the reference's tracker. Returns (repPred or nan,
-    repN or None, the tracker (None = inactive), 1 if skipped as too long)."""
+def heard_window(cyc: tuple, nxt: tuple | None, period_f: float, nb: int) -> tuple[float, int]:
+    """A cycle's collection end (frames from its start) and heard bins (RhythmSignals::heardBins), from its report
+    cyc = (frame, back) and the next one's nxt = (frame, back) that ended it (plan 4.7, 2026-12-08): a forward phase
+    correction can start the next cycle before this one's period is out. nxt None: a whole cycle."""
+    if nxt is None:
+        return float(period_f), nb
+    end, nh = M.heard(cyc[0], cyc[1], period_f, nxt[0], nxt[1], nb)
+    return float(end), int(nh)
+
+
+def cycle_window(kicks: list[int], start_f: float, period_f: float, nb: int, end_f: float, nh: int):
+    """The kick frames a cycle collects (from half a bin before its start to half a bin before its end, end_f from
+    heard_window) and their bin mask (repetition.cycle_hits with the end and the heard bins)."""
+    half = period_f / nb / 2
+    end = min(period_f, end_f) if REP.HEARD_ONLY else period_f
+    in_cycle = [k for k in kicks if start_f - half <= k < start_f + end - half]
+    hits = REP.cycle_hits(np.asarray(in_cycle, float) / FPS, start_f / FPS, period_f / FPS, nb, end_f / FPS, nh)
+    return in_cycle, hits
+
+
+def _score_one(rep, prev, kicks, out, nxt=None):
+    """One cycle, as RhythmSignals::scoreCycle orders it, with the reference's tracker. nxt: the next cycle's report
+    (frame, back), which ends this one (None: a whole cycle). Returns (repPred or nan, repN or None, the tracker (None =
+    inactive), 1 if skipped as too long)."""
     frame, back, period_f, lock = prev
     start_f = frame - back
     period_s = period_f / FPS
@@ -571,16 +592,15 @@ def _score_one(rep, prev, kicks, out):
                 return math.nan, None, None, 1
             rep = _fresh(nb, period_s, out, rep)
             rep.follow_lock(lock_s)
-    # the firmware sees only its newest 96 kicks
-    half = period_f / rep.nb / 2
-    in_cycle = [k for k in kicks if start_f - half <= k < start_f + period_f - half]
+    # the firmware sees only its newest 96 kicks; a cycle cut short by the next start learns its heard bins (4.7)
+    end_f, nh = heard_window((frame, back), nxt, period_f, rep.nb)
+    in_cycle, hits = cycle_window(kicks, start_f, period_f, rep.nb, end_f, nh)
     if in_cycle and kicks.index(in_cycle[0]) < len(kicks) - RR.EVENT_RING:
         out["ring_bound"] += 1
-    hits = REP.cycle_hits(np.asarray(in_cycle, float) / FPS, start_f / FPS, period_s, rep.nb)
     rejected = out.get("_rejected", set())
     conf = REP.cycle_conf(np.asarray(in_cycle, float) / FPS, [k not in rejected for k in in_cycle], start_f / FPS,
-                          period_s, rep.nb)
-    o = rep.step(hits, conf)
+                          period_s, rep.nb, end_f / FPS, nh)
+    o = rep.step(hits, conf, nh)
     return o["rep"], o["n"], rep, 0
 
 
@@ -1008,7 +1028,7 @@ def _even_lag_votes(run: Run) -> Run:
                cycles=run.cycles, decisions=run.decisions)
 
 
-def _no_snap(hits, p):
+def _no_snap(hits, p, nh=None):
     return hits.copy()
 
 
@@ -1049,6 +1069,8 @@ MUTANTS = {
     "lock_support_boxcar": "lockSupport as the reference's 8 s boxcar share instead of the firmware's exponential average",
     "s3_lock_rule_before": "the study's S3 follows the last decision's L, locked or not, without a boundary's switch "
                            "(phase2_study until 2026-12-05)",
+    "s3_learns_unheard_bins": "a cycle cut short by the next start learns its whole window: bins not yet heard as "
+                              "misses, the overlap's kicks in both cycles (before 2026-12-08)",
 }
 
 
@@ -1078,6 +1100,9 @@ def mutant_failures(run: Run, name: str) -> list[str]:
             return failures(cross_reference(run))
     if name == "s3_freeze_per_cycle":
         with _patch(REP, "FREEZE_S", 1e-9):
+            return failures(cross_reference(run))
+    if name == "s3_learns_unheard_bins":
+        with _patch(REP, "HEARD_ONLY", False):
             return failures(cross_reference(run))
     if name == "peakiness_over_mean":
         with _patch(RR, "peakiness", _peak_over_mean):

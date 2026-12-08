@@ -107,8 +107,11 @@ class Replay:
         self.rep.quiet_s, self.rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else self.quiet
         self.table = R.TableRef(nb, period_s)      # S3's reset resets the table
 
-    def cycle(self, start_f: float, period_f: float, lock: float, kicks: list[int], at: int | None = None) -> None:
-        """Score and learn one ended cycle (at: the C call's trace index, for the kick gate)."""
+    def cycle(self, start_f: float, period_f: float, lock: float, kicks: list[int], at: int | None = None,
+              cyc: tuple | None = None, nxt: tuple | None = None) -> None:
+        """Score and learn one ended cycle (at: the C call's trace index, for the kick gate; cyc, nxt: this cycle's and
+        the next one's reports (frame, back), the next start ending it: a cycle cut short by it learns its heard bins
+        only, and the table skips it (RhythmSignals::heardBins, plan 4.7); None: a whole cycle)."""
         rejected = None
         if self.rej is not None:
             if at is None:
@@ -155,24 +158,31 @@ class Replay:
             elif how == "reset":
                 self.table.reset(self.rep.nb, period_s)
         rep = self.rep
-        half = period_f / rep.nb / 2
-        in_cycle = [k for k in kicks if start_f - half <= k < start_f + period_f - half]
-        hits = REP.cycle_hits(np.asarray(in_cycle, float) / FPS, start_f / FPS, period_s, rep.nb)
+        if cyc is None:
+            cyc = (int(round(start_f)), float(round(start_f) - start_f))
+        end_f, nh = X.heard_window(cyc, nxt, period_f, rep.nb)
+        in_cycle, hits = X.cycle_window(kicks, start_f, period_f, rep.nb, end_f, nh)
         r = R.base_rate(rep)
         if rejected is None:
-            o = rep.step(hits)
+            o = rep.step(hits, None, nh)
         else:
             o = rep.step(hits, REP.cycle_conf(np.asarray(in_cycle, float) / FPS, [k not in rejected for k in in_cycle],
-                                              start_f / FPS, period_s, rep.nb))
-        ev.update(reset=o["reset"], novelty=o["novelty"], scored=o["scored"], rep=o["rep"])
+                                              start_f / FPS, period_s, rep.nb, end_f / FPS, nh), nh)
+        ev.update(reset=o["reset"], novelty=o["novelty"], scored=o["scored"], rep=o["rep"], nh=nh)
         if o["reset"]:
             self.table.reset(rep.nb, rep.cycle_s)
         if o["frozen"]:
             return
-        if o["scored"]:
+        # the table's patterns count whole cycles: a truncated one is neither scored nor learned there, and the chain
+        # breaks (RhythmSignals::scoreCycle, 2026-12-08)
+        whole = nh >= rep.nb or not REP.HEARD_ONLY
+        if o["scored"] and whole:
             self.ps = self.table.score(o["score_hits"], r)   # the kept hits S3 was scored on
         ev["ps"] = self.ps
         self.table.choose(o["rep"], self.ps, o["novelty"])
+        if not whole:
+            self.table.break_chain()
+            return
         ev["j"] = self.table.learn(hits, o["keep"] if rejected is not None else None)
 
 
@@ -201,7 +211,7 @@ def replay(run: X.Run, sig: Path, dump_path: Path | None) -> dict:
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
             out["cycles"] += 1
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, at=i)
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], kicks, at=i, cyc=(prev[0], prev[1]), nxt=(frame, back))
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.table is not None and id(rp.table.bs) != life:
             life, diverged = id(rp.table.bs), False
@@ -321,6 +331,9 @@ def mutant_failures(run: X.Run, sig: Path, dump_path: Path | None, name: str) ->
     if name == "chain_kept_off_lock":
         with _patch(R.TableRef, "break_chain", lambda self: None):
             return failures(replay(run, sig, dump_path))
+    if name == "learns_unheard_bins":
+        with _patch(REP, "HEARD_ONLY", False):
+            return failures(replay(run, sig, dump_path))
     raise KeyError(name)
 
 
@@ -330,4 +343,6 @@ MUTANTS = {
     "peak_min_0.5": "a stored pattern's hits read at p >= 0.5, not M1's 0.4",
     "no_snap": "no +-1-bin snap before learning (S3's and BarSequence's)",
     "chain_kept_off_lock": "a cycle off the lock doesn't break the chain",
+    "learns_unheard_bins": "a cycle cut short by the next start is learned over its whole window, the table's too "
+                           "(before 2026-12-08)",
 }

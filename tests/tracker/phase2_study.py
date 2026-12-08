@@ -192,10 +192,13 @@ class SectionMemory:
     def _new(self, nb: int, period_s: float) -> REP.Repetition:
         return (CR.Q8Repetition if self.chip else REP.Repetition)(nb, period_s, self.t_half)
 
-    def step(self, cycle, L: float | None = None, now: int | None = None, rejected: set | None = None) -> dict:
+    def step(self, cycle, L: float | None = None, now: int | None = None, rejected: set | None = None,
+             cyc: tuple | None = None, nxt: tuple | None = None) -> dict:
         """One cycle. now: the frame the cycle ended at (the next cycle's report); only the kicks heard by then count,
         as on the chip (None: every kick in the cycle's span). rejected: the kick event frames the chip's kick evidence
-        had rejected by then (the kick gate's input; None: every event confirmed)."""
+        had rejected by then (the kick gate's input; None: every event confirmed). cyc, nxt: this cycle's report and
+        the next one's (frame, back): a cycle the next start cut short learns only its heard bins
+        (RhythmSignals::heardBins, plan 4.7, 2026-12-08); None: a whole cycle."""
         start, period_s, _, _, period_f = cycle
         ek = self.ek if now is None else self.ek[frames_of(self.ek) <= now]
         if L is not None and not RR.same_family(period_f, L):
@@ -215,12 +218,17 @@ class SectionMemory:
         else:
             how = "same"
         p_before = self.rep.p().copy()
-        hits = REP.cycle_hits(ek, start, period_s, self.rep.nb)
+        nb = self.rep.nb
+        end_s, nh = None, nb
+        if cyc is not None and nxt is not None:
+            end_f, nh = RSR.heard(cyc[0], cyc[1], period_f, nxt[0], nxt[1], nb)
+            end_s = float(end_f) / RR.FPS
+        hits = REP.cycle_hits(ek, start, period_s, nb, end_s, nh)
         if rejected is None:
-            o = self.rep.step(hits)
+            o = self.rep.step(hits, None, nh)
         else:
-            conf = REP.cycle_conf(ek, [int(f) not in rejected for f in frames_of(ek)], start, period_s, self.rep.nb)
-            o = self.rep.step(hits, conf)
+            conf = REP.cycle_conf(ek, [int(f) not in rejected for f in frames_of(ek)], start, period_s, nb, end_s, nh)
+            o = self.rep.step(hits, conf, nh)
         return {"t": start, "period_f": period_f, "rep": o["rep"], "n": o["n"], "p": p_before,
                 "novelty": o["novelty"], "reset": o["reset"], "remap": how}
 
@@ -280,10 +288,11 @@ def run_signals(rows, cycles, frames, acf, reports, delta_k=DEFAULT_DELTA_K, del
         lock = L_before if LOCK_RULE == "before" else cycle_lock_of(sup, first_lock[0] if first_lock else None, start_f)
         if prev is not None:
             x = sm.step((prev[0], prev[1], None, None, prev[2]), prev[3], now=frame,
-                        rejected=rejected_upto(k) if rejected_upto is not None else None)
+                        rejected=rejected_upto(k) if rejected_upto is not None else None,
+                        cyc=(prev[4], prev[5]), nxt=(frame, back))
             x["L"], x["end"], x["i"] = prev[3], frame / RR.FPS, k - 1
             s3.append(x)
-        prev = (C.report_start(frame, back), period_f / RR.FPS, period_f, lock)
+        prev = (C.report_start(frame, back), period_f / RR.FPS, period_f, lock, frame, back)
         cyc_t.append(C.report_start(frame, back))
 
     sm = SectionMemory(ek, t_half, chip=rejected_upto is not None)

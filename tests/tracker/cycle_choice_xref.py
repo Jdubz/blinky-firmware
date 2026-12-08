@@ -207,6 +207,7 @@ class Replay:
             if at is None:
                 raise ValueError("the kick gate needs the C call's trace index (at)")
             rejected = self.rej.upto(at)
+        whole = nxt is None   # no next report given: a whole cycle (contiguous)
         if cyc is None:
             cyc = (int(round(start_f)), float(round(start_f) - start_f))
         if nxt is None:
@@ -253,17 +254,18 @@ class Replay:
                 self._form()
                 ev["formed"] = True
         rep = self.rep
-        half = period_f / rep.nb / 2
-        in_cycle = [k for k in kicks if start_f - half <= k < start_f + period_f - half]
-        hits = REP.cycle_hits(np.asarray(in_cycle, float) / FPS, start_f / FPS, period_s, rep.nb)
+        # a cycle cut short by the next start learns its heard bins only (RhythmSignals::heardBins, plan 4.7)
+        end_f, nh = X.heard_window(cyc, None if whole else nxt, period_f, rep.nb)
+        in_cycle, hits = X.cycle_window(kicks, start_f, period_f, rep.nb, end_f, nh)
         a, b = rep.alpha.copy(), rep.beta.copy()
         if rejected is None:
-            o = rep.step(hits)
+            o = rep.step(hits, None, nh=nh)
         else:
             conf = REP.cycle_conf(np.asarray(in_cycle, float) / FPS, [k not in rejected for k in in_cycle],
-                                  start_f / FPS, period_s, rep.nb)
-            o = rep.step(hits, conf)
-        ev.update(novelty=o["novelty"], frozen=o["frozen"], hits=hits, new_slot=o["new_slot"], keep=o.get("keep"))
+                                  start_f / FPS, period_s, rep.nb, end_f / FPS, nh)
+            o = rep.step(hits, conf, nh=nh)
+        ev.update(novelty=o["novelty"], frozen=o["frozen"], hits=hits, new_slot=o["new_slot"], keep=o.get("keep"),
+                  nh=nh)
         if o["reset"]:
             self._form()
             ev["formed"] = True
@@ -272,7 +274,8 @@ class Replay:
             return
         if o["new_slot"]:
             a, b = np.zeros_like(a), np.zeros_like(b)   # a new section from this cycle: nothing predicted it
-        ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"], self._step(cyc, nxt, period_f), o.get("keep"))
+        ev["scored"] = self.cc.cycle(hits, a, b, period_f, o["novelty"], self._step(cyc, nxt, period_f), o.get("keep"),
+                                     nh)
         ev["close"] = self.cc.close
 
 
@@ -463,6 +466,9 @@ def mutant_failures(run: X.Run, sig: Path, dump_path: Path, name: str) -> list[s
     if name == "scores_every_hit":
         with _patch(R, "SCORE_KEPT", False):
             return failures(replay(run, sig, dump_path))
+    if name == "learns_unheard_bins":
+        with _patch(REP, "HEARD_ONLY", False):
+            return failures(replay(run, sig, dump_path))
     raise KeyError(name)
 
 
@@ -474,4 +480,5 @@ MUTANTS = {
     "pointer_rounds_each_step": "the pointer step rounded on its own, no carry (before 2026-12-07)",
     "pointer_anchored": "the pointer from an anchor re-set at every change of S3's cycle (2026-12-07 to 12-08)",
     "scores_every_hit": "the choice scores the hits the kick gate dropped too (before 2026-12-07)",
+    "learns_unheard_bins": "a cycle cut short by the next start learns its whole window (before 2026-12-08)",
 }

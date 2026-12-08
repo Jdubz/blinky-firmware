@@ -302,3 +302,59 @@ def test_phase0_build_up_reproduces_no_forgetting(ceil, must_pass):
     free, capped = phase0_means(float("inf")), phase0_means(ceil)
     close = all(abs(capped[c] - free[c]) <= 0.01 for c in ("kick", "snare"))
     assert close == must_pass, (capped, free)
+
+
+# --- a cycle cut short by the next start (plan 4.7, 2026-12-08, a code review) ------------------------------------
+
+
+def cut_cycle():
+    """16 bins of 0.5 s / 16; 20 cycles with a kick at bin 0 and one at bin 12, then a cycle the next start cuts at
+    11.6 bins (a forward phase correction), with a kick at bin 0, one at 10.8 bins (collected: before 11.6 - 1/2 bins;
+    its bin is 11) and one at 12.2 bins (after the next start less half a bin: the next cycle's). Heard: bins 0-11
+    (b < 11.6). Returns (heard, the hit mask, each bin's alpha + beta change, alpha's, repPred and the repPred of the
+    same hits over the heard bins by hand)."""
+    nb, T = 16, 0.5
+    w = T / nb
+    rep = R.Repetition(nb, T, None)
+    for _ in range(20):
+        rep.step(mask(nb, [0, 12]))
+    span = 11.6 * w
+    nh = R.heard_bins(span, T, nb)
+    hits = R.cycle_hits(np.array([0.0, 10.8 * w, 12.2 * w]), 0.0, T, nb, span, nh)
+    a, b, p = rep.alpha.copy(), rep.beta.copy(), rep.p()
+    r = (a.sum() + 0.5) / (a.sum() + b.sum() + 1)
+    # hits at 0 and 11 (10.8 rounds to 11); the hit at 11 scores against max p over 10-12, so 12's p; misses: heard
+    # bins not within a bin of a hit (2-9)
+    ic = -np.log2(max(p[15], p[0], p[1])) - np.log2(max(p[10], p[11], p[12])) - np.log2(1 - p[2:10]).sum()
+    ic0 = -2 * np.log2(r) - 8 * np.log2(1 - r)
+    o = rep.step(hits, None, nh)
+    return nh, np.flatnonzero(hits).tolist(), (rep.alpha + rep.beta - a - b).tolist(), (rep.alpha - a).tolist(), \
+        o["rep"], 1 - ic / ic0
+
+
+def test_a_cycle_cut_short_learns_only_its_heard_bins():
+    nh, hits, dn, da, rep, want = cut_cycle()
+    assert nh == 12 and hits == [0, 11]
+    # the hit at 11 doesn't snap into bin 12, which expects it more but lies after the next start
+    assert dn == [1.0] * 12 + [0.0] * 4 and da == [1.0] + [0.0] * 10 + [1.0] + [0.0] * 4
+    assert abs(rep - want) < 1e-12
+
+
+def test_heard_bins_known_answers():
+    assert R.heard_bins(0.5, 0.5, 16) == 16 and R.heard_bins(0.6, 0.5, 16) == 16
+    assert R.heard_bins(15.5 * 0.5 / 16, 0.5, 16) == 16    # under a bin short: every bin centred before the next start
+    assert R.heard_bins(11.6 * 0.5 / 16, 0.5, 16) == 12
+    assert R.heard_bins(0.0, 0.5, 16) == 0
+
+
+def test_mutant_whole_window_fails(monkeypatch):
+    monkeypatch.setattr(R, "HEARD_ONLY", False)
+    with pytest.raises(AssertionError):
+        test_a_cycle_cut_short_learns_only_its_heard_bins()
+
+
+def test_mutant_snap_past_the_next_start_fails(monkeypatch):
+    orig = R.snap
+    monkeypatch.setattr(R, "snap", lambda hits, p, nh=None: orig(hits, p))
+    with pytest.raises(AssertionError):
+        test_a_cycle_cut_short_learns_only_its_heard_bins()
