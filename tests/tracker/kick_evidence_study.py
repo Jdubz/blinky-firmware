@@ -399,11 +399,18 @@ def stream_t3(run: X.Run, frames: SM.Provider, beat_f: float, kicks: np.ndarray,
     return out
 
 
+PARITY_PREDICTORS = ("1x", "chosen")   # chip_t3's: CS.t3_table scores a window only where every predictor it is given
+                                      # is finite, so both sides must be given the same ones
+
+
 def replay_1x(run: X.Run, frames: SM.Provider, beat_f: float, kicks: np.ndarray, starts: list[float], lag: float,
-              gate: bool) -> dict:
-    """stream_t3's cycle-choice forms alone (what reproduces() reads), for the parity checks."""
+              gate: bool) -> tuple[dict, list]:
+    """The replay's cycle-choice wraps and their T3 table on chip_t3's predictors, for the parity checks. Until
+    2026-12-08 reproduces() read stream_t3's table, whose window mask also needs the bar oracle finite: a window where
+    the bar predicts nothing and no kick falls (amapiano 103 s, reggaeton 42 s) is nan there and 0 on the chip's
+    table, with every prediction identical."""
     cc = SM.choice_wraps(run, frames, beat_f, gate=gate)
-    return CS.t3_table(cc, kicks, starts, lag, CC_PREDICTORS) if cc else {}
+    return (CS.t3_table(cc, kicks, starts, lag, PARITY_PREDICTORS) if cc else {}), cc
 
 
 def first_difference(chip: dict, stream: dict, starts: list[float]) -> list | None:
@@ -416,27 +423,31 @@ def first_difference(chip: dict, stream: dict, starts: list[float]) -> list | No
                                      round(float(b[d[0]]), 3)]
 
 
-def parity(run: X.Run, view: ChipView, events: list[int], chip: dict, beat_f: float, kicks: np.ndarray,
-           starts: list[float], lag: float, gate: bool) -> dict:
-    """L3: the replay of stream "all" (through the gate if the run had it) against the chip's own 1x, window by window,
-    fed as the chip has the events (ChipView) and as before 2026-12-08 (the run's whole list: the look-ahead mutant)."""
-    causal = replay_1x(run, view.events(events), beat_f, kicks, starts, lag, gate)
-    whole = replay_1x(run, SM.constant(events), beat_f, kicks, starts, lag, gate)
-    return {"causal": reproduces(chip, causal), "lookahead": reproduces(chip, whole),
+def parity(run: X.Run, view: ChipView, events: list[int], chip: dict, chip_w: list, beat_f: float,
+           kicks: np.ndarray, starts: list[float], lag: float, gate: bool) -> dict:
+    """L3: the replay of stream "all" (through the gate if the run had it) against the chip's own predictions (its
+    dumps: chip_w, and their T3 table chip), fed as the chip has the events (ChipView) and as before 2026-12-08 (the
+    run's whole list: the look-ahead mutant). "causal": the 1x T3 equal window by window and every wrap equal (the same
+    cycle calls, bins and 1x prediction)."""
+    causal, cw = replay_1x(run, view.events(events), beat_f, kicks, starts, lag, gate)
+    whole, ww = replay_1x(run, SM.constant(events), beat_f, kicks, starts, lag, gate)
+    wc, wl = wrap_diff(chip_w, cw), wrap_diff(chip_w, ww)
+    return {"causal": reproduces(chip, causal) and wc["equal"], "lookahead": reproduces(chip, whole) and wl["equal"],
             "first_difference": first_difference(chip, causal, starts),
-            "first_difference_lookahead": first_difference(chip, whole, starts)}
+            "first_difference_lookahead": first_difference(chip, whole, starts), "wraps": wc, "wraps_lookahead": wl}
 
 
 def wrap_diff(chip_w: list, rep_w: list, limit: int = 4) -> dict:
-    """Diagnostic: the cycle calls (start, s) with a wrap on one side only, and the first whose 1x (h = 1) differs."""
+    """The cycle calls (start, s) with a wrap on one side only, and those whose bins or 1x (h = 1) differ."""
     a = {round(w.start, 6): w for w in chip_w}
     b = {round(w.start, 6): w for w in rep_w}
     only = lambda x, y: [(round(k, 2), x[k].nb, round(x[k].period * FPS, 3)) for k in sorted(x) if k not in y]  # noqa
     diff = [(round(k, 2), np.flatnonzero(a[k].preds["1x"][1]).tolist(), np.flatnonzero(b[k].preds["1x"][1]).tolist())
             for k in sorted(a) if k in b and (a[k].nb != b[k].nb
                                               or not np.array_equal(a[k].preds["1x"][1], b[k].preds["1x"][1]))]
-    return {"only_chip": only(a, b)[:limit], "n_only_chip": len(only(a, b)), "only_replay": only(b, a)[:limit],
-            "n_only_replay": len(only(b, a)), "differ": diff[:limit], "n_differ": len(diff)}
+    n = (len(only(a, b)), len(only(b, a)), len(diff))
+    return {"equal": n == (0, 0, 0) and bool(a), "only_chip": only(a, b)[:limit], "n_only_chip": n[0],
+            "only_replay": only(b, a)[:limit], "n_only_replay": n[1], "differ": diff[:limit], "n_differ": n[2]}
 
 
 def cycle_calls(run: X.Run) -> list[tuple]:
@@ -444,12 +455,14 @@ def cycle_calls(run: X.Run) -> list[tuple]:
 
 
 def chip_t3(run: X.Run, ccd: Path, psd: Path, beat_f: float, kicks: np.ndarray, starts: list[float],
-            lag: float, gate: bool = True) -> dict:
+            lag: float, gate: bool = True, wraps_out: list | None = None) -> dict:
     """The chip's own predictions (the dumps), scored the same way: what the replay's stream must reproduce. gate:
     the run had the kick gate on (False: a --no-kick-gate=1 run)."""
     wraps, _ = CS.chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f, gate)
+    if wraps_out is not None:
+        wraps_out.extend(wraps)
     out = {}
-    t = CS.t3_table(wraps, kicks, starts, lag, ("1x", "chosen")) if wraps else {}
+    t = CS.t3_table(wraps, kicks, starts, lag, PARITY_PREDICTORS) if wraps else {}
     out.update(t)
     tw = PS.wraps_from_dump(PX.read_dump(psd))
     t = PS.t3_table(tw, kicks, starts, lag) if tw else {}
@@ -583,7 +596,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     t3 = {s: stream_t3(run, prov[s], beat_f, kicks, starts, lag) for s in STREAMS}
     # the chip's own memory since 2026-12-06: every kick event through the kick gate (plan 4.25)
     t3["chip"] = stream_t3(run, prov["all"], beat_f, kicks, starts, lag, gate=True)
-    chip = chip_t3(run, ccd, psd, beat_f, kicks, starts, lag)
+    chip_w, chip0_w = [], []
+    chip = chip_t3(run, ccd, psd, beat_f, kicks, starts, lag, wraps_out=chip_w)
     # The kick gate measured on the chip itself (2026-12-07): the same audio with the gate off (--no-kick-gate=1),
     # the chip's own predictions (its dumps) gated against ungated on the windows both cover. The replay of the gate
     # (onchip) mismatched the chip on 5 of 15 tracks; its per-track numbers are used only where both runs reproduce.
@@ -591,15 +605,13 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     files0 = X.harness(exe, pcm, d / "nogate", [f"--cc-dump={ccd0}", f"--ps-dump={psd0}", "--no-kick-gate=1"],
                        fps=fps)
     run0 = X.load(files0)
-    chip0 = chip_t3(run0, ccd0, psd0, beat_f, kicks, starts, lag, gate=False)
+    chip0 = chip_t3(run0, ccd0, psd0, beat_f, kicks, starts, lag, gate=False, wraps_out=chip0_w)
     events0 = kick_event_frames(run0)
-    par = {"gated": parity(run, view, events, chip, beat_f, kicks, starts, lag, True),
-           "ungated": parity(run, view, events, chip0, beat_f, kicks, starts, lag, False)}
-    par["gated"]["wraps"] = wrap_diff(CS.chip_wraps(run, CX.read_dump(ccd), PX.read_dump(psd), beat_f, True)[0],
-                                      SM.choice_wraps(run, view.events(events), beat_f, gate=True))
-    par["ungated"]["wraps"] = wrap_diff(CS.chip_wraps(run0, CX.read_dump(ccd0), PX.read_dump(psd0), beat_f, False)[0],
-                                        SM.choice_wraps(run, view.events(events), beat_f))
-    par["l3_cycle_choice"] = CX.failures(CX.replay(run, files["sig"], ccd))
+    # L3 (2026-12-08): the replay of stream "all" against the chip's own predictions in both runs; the ungated replay
+    # runs on the gated run's cycles, which the gate doesn't move (same_cycles_ungated)
+    par = {"gated": parity(run, view, events, chip, chip_w, beat_f, kicks, starts, lag, True),
+           "ungated": parity(run, view, events, chip0, chip0_w, beat_f, kicks, starts, lag, False),
+           "l3_cycle_choice": CX.failures(CX.replay(run, files["sig"], ccd))}
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     snare_frames = [int(round((s + lag) * FPS)) for s in labels.snares]
     t3s = {}
@@ -618,10 +630,10 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "streams": {s: len(fr) for s, fr in streams.items()},
         "T3": stream_means(t3),
         "T3_chip": {f"{p}_h{h}": mean(v) for (p, h), v in chip.items()},
-        "reproduces_chip": reproduces(chip, t3["chip"]), "chosen_gap": gap(chip, t3["chip"], "chosen"),
+        "reproduces_chip": par["gated"]["causal"], "chosen_gap": gap(chip, t3["chip"], "chosen"),
         "table_gap": gap(chip, t3["chip"], "table"), "onchip": onchip(t3),
         "chip_gate": chip_gate(chip, chip0), "T3_chip_ungated": {f"{p}_h{h}": mean(v) for (p, h), v in chip0.items()},
-        "reproduces_chip_ungated": reproduces(chip0, t3["all"]), "same_kick_events_ungated": events0 == events,
+        "reproduces_chip_ungated": par["ungated"]["causal"], "same_kick_events_ungated": events0 == events,
         "same_cycles_ungated": cycle_calls(run0) == cycle_calls(run), "parity": par,
         "lookahead_cycles": lookahead_cycles(run, events),
         "T3s": {f"{p}_h{h}": mean(v) for (p, h), v in t3s.items()},
@@ -675,7 +687,9 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
     prov = providers(view, events, streams)
     t3 = {s: stream_t3(run, prov[s], truth.beat_s * FPS, k, starts, lag) for s in STREAMS}
     t3["chip"] = stream_t3(run, prov["all"], truth.beat_s * FPS, k, starts, lag, gate=True)
-    chip = chip_t3(run, ccd, psd, truth.beat_s * FPS, k, starts, lag)
+    chip_w: list = []
+    chip = chip_t3(run, ccd, psd, truth.beat_s * FPS, k, starts, lag, wraps_out=chip_w)
+    par = parity(run, view, events, chip, chip_w, truth.beat_s * FPS, k, starts, lag, True)
     tc = human_classes(events, truth.kicks, lag)
     wi = choice_whatif(run, view, events, truth.beat_s * FPS, k, starts, lag, tc)
     bass = truth.others.get("bass", [])
@@ -686,9 +700,8 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
             "weights_K_bass": {n: [mean_weight(wi["weights"][n], tc[0]), mean_weight(wi["weights"][n], lone)]
                                for n in WEIGHTED},
             "_whatif": wi, "_classes": (tc[0], lone), "_run": run, "_lag": lag, "_events": events, "_dec": dec,
-            "reproduces_chip": reproduces(chip, t3["chip"]), "chosen_gap": gap(chip, t3["chip"], "chosen"),
-            "table_gap": gap(chip, t3["all"], "table"),
-            "parity": parity(run, view, events, chip, truth.beat_s * FPS, k, starts, lag, True),
+            "reproduces_chip": par["causal"], "chosen_gap": gap(chip, t3["chip"], "chosen"),
+            "table_gap": gap(chip, t3["all"], "table"), "parity": par,
             "lookahead_cycles": lookahead_cycles(run, events)}
 
 
@@ -776,14 +789,14 @@ def report(rows: list[dict]) -> str:
              "2026-12-08, the look-ahead mutant; cycles holding an event after their report): " + "; ".join(
                  f"{r['track']} {r['parity']['gated']['causal']} / {r['parity']['ungated']['causal']}, look-ahead "
                  f"{r['parity']['gated']['lookahead']} / {r['parity']['ungated']['lookahead']}, "
-                 f"{len(r['lookahead_cycles'])} cycles" + ("" if r["parity"]["gated"]["first_difference"] is None
-                                                           and r["parity"]["ungated"]["first_difference"] is None
+                 f"{len(r['lookahead_cycles'])} cycles" + ("" if r["parity"]["gated"]["causal"]
+                                                           and r["parity"]["ungated"]["causal"]
                                                            else f" (first difference gated "
                                                            f"{r['parity']['gated']['first_difference']}, ungated "
                                                            f"{r['parity']['ungated']['first_difference']}; wraps gated "
                                                            f"{r['parity']['gated']['wraps']}, ungated "
-                                                           f"{r['parity']['ungated']['wraps']}; L3 cycle choice "
-                                                           f"{r['parity']['l3_cycle_choice'] or 'exact'})")
+                                                           f"{r['parity']['ungated']['wraps']})")
+                 + f"; L3 cycle choice {r['parity']['l3_cycle_choice'] or 'exact'}"
                  for r in rows))
     L.append(f"PARITY: the causal replay reproduces the chip in both runs on "
              f"{sum(r['parity']['gated']['causal'] and r['parity']['ungated']['causal'] for r in rows)} of {len(rows)} "

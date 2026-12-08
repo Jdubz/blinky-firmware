@@ -173,6 +173,17 @@ def test_stream_all_reproduces_the_chip_and_the_truth_predicts(tmp_path):
     assert r["T3"]["human"]["1x_h1"] >= 0.95, r["T3"]["human"]
 
 
+def test_parity_scores_both_sides_on_the_same_predictors():
+    """CS.t3_table scores a window only where every predictor it is given is finite. Until 2026-12-08 the replay's side
+    of the parity check was stream_t3's table (1x, bar, chosen) and the chip's chip_t3's (1x, chosen): a window where the
+    bar form predicts nothing and no kick falls was nan on one side and 0 on the other with every prediction equal
+    (amapiano, reggaeton). Both sides now take PARITY_PREDICTORS, and the wraps are compared too."""
+    assert "PARITY_PREDICTORS" in inspect.getsource(KS.chip_t3)
+    assert "PARITY_PREDICTORS" in inspect.getsource(KS.replay_1x)
+    src = inspect.getsource(KS.parity)
+    assert "replay_1x(" in src and 'wc["equal"]' in src and "stream_t3" not in src
+
+
 @needs
 def test_l3_the_replay_reproduces_the_chip_and_the_whole_list_does_not(tmp_path):
     """L3 (plan 9, "The kick-stream replay made causal", 2026-12-08): on A12h and A12p (bass notes under the kicks
@@ -182,7 +193,7 @@ def test_l3_the_replay_reproduces_the_chip_and_the_whole_list_does_not(tmp_path)
     rows = {n: KS.synthetic_row(n, EXE, 60.0, tmp_path / n) for n in ("A12h", "A12p")}
     for n, r in rows.items():
         print(f"\n{n}: parity {r['parity']}; cycles holding an event after their report {r['lookahead_cycles']}")
-        assert r["reproduces_chip"] and r["parity"]["causal"], (n, r["parity"])
+        assert r["reproduces_chip"] and r["parity"]["causal"] and r["parity"]["wraps"]["equal"], (n, r["parity"])
     assert any(r["lookahead_cycles"] for r in rows.values())
     assert not all(r["parity"]["lookahead"] for r in rows.values()), {n: r["parity"] for n, r in rows.items()}
 
