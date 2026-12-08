@@ -34,6 +34,7 @@ from pathlib import Path
 
 import numpy as np
 
+import cycle_choice_ref as CR
 import phase2_study as P
 import repetition as REP
 import rhythm_ref as RR
@@ -476,9 +477,11 @@ def replay_section_memory(run: Run) -> dict:
     call), against the firmware's kick events, as RhythmSignals::scoreCycle does, and compared with the traced
     repPred and repN after the call.
 
-    Firmware-only, by design: counts in Q8 (exact while every count is a multiple of 1/256: increments of 1, halving
-    at the ceiling and the novelty x0.25 of whole counts; a remap divides by k and truncates), so repPred and repN are
-    compared within 1e-4 while the reference's counts are all multiples of 1/256 and within Q8_TOL after; cycles
+    Firmware-only, by design: counts in Q8. Exact (2026-12-08, #385): S3 is cycle_choice_ref.Q8Repetition, which
+    floors after every division as the chip's integer counts do, so repPred and repN compare within 1e-4 on every
+    cycle (pattern_sequence_xref has done so since 2026-12-07). Until then the float reference was compared within
+    Q8_TOL only on cycles whose counts were off the grid, and a remap to x2 and back (techno-dub-groove under #385)
+    summed its halves back onto the grid with other values than the chip's truncated ones, then failed at 1e-4; cycles
     longer than 88 bins skipped (applied here too and counted); the newest 96 kick events (cycles where an event in the
     cycle had left the ring are counted, and fail: S3 must see every kick of the cycle it scores). An off-lock cycle
     runs the silence clock over its own bins (plan 4.7), as Repetition.silence."""
@@ -508,7 +511,7 @@ def replay_section_memory(run: Run) -> dict:
             out["skipped_long"] += long_skip
             exact = rep is None or _q8_exact(rep)
             if not exact:
-                out["inexact_cycles"] += 1
+                out["inexact_cycles"] += 1   # can't happen with the Q8 step
             tol = 1e-4 if exact else Q8_TOL
             fw_rep, fw_n = o[O_REP], o[O_REPN]
             last_n = last_n if r_n is None else r_n
@@ -536,7 +539,7 @@ def _q8_exact(rep: REP.Repetition) -> bool:
 def _fresh(nb: int, period_s: float, out: dict, old: REP.Repetition | None = None) -> REP.Repetition:
     """A new tracker for a (re)activation. The firmware's silence clocks (quiet_, frozen_) live outside S3's counts
     and survive a deactivation and a reset, as Repetition.reset() keeps them: carry them over."""
-    rep = REP.Repetition(nb, period_s, None)
+    rep = CR.Q8Repetition(nb, period_s, None)   # the chip's Q8 storage (replay_section_memory)
     rep.quiet_s, rep.frozen_s = (old.quiet_s, old.frozen_s) if old is not None else out.get("_quiet", (0.0, 0.0))
     return rep
 
