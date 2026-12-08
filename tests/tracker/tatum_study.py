@@ -9,7 +9,8 @@ Per review: the tracker with the hook off, then with its period candidates filte
   T3        phase 1's T3 (confidence_study.score_track: the fold's prediction at the tracker's own cycles, at the onsets'
             known lag, the hook-off run's detections), and T3_h1/h2/h4 on the windows every horizon covers
   T3s       the chip's snare events (the nRF52840 configuration's, --snare-dump) as the snare memory's evidence on the
-            cycle choice's chosen form, at h = 1, 2, 4 (snare_memory_study.t3s, plan 9's snare L5); beside it the human
+            cycle choice's chosen form, at h = 1, 2, 4 (snare_memory_study.t3s, plan 9's snare L5), at the frame
+            clock's known lag (harness_lag.CANDIDATE_S; ONSET_S until 2026-12-08); beside it the human
             snares at the run's own cycles (perfect evidence)
   T1        the diagnostic
   tau       the share of decisions with tau present; with each filter, the share it filtered, abstained on, and the
@@ -157,7 +158,7 @@ def snare_t3s(v: W.Variant, labels, kicks: np.ndarray, snares: np.ndarray, beat_
     out["human"] = {h: t.get(f"chosen_h{h}") for h in HORIZONS}
     ev = SM.chip_events(SX.read_dump(Path(run.files["rows"]).parent / "snare.csv"))
     ev_t = np.asarray([n / FPS for n, _ in ev], float)
-    chk = HL.known(ev_t[ev_t >= C.WARMUP_S], snares, end - C.WARMUP_S, HL.ONSET_S, "nrf snare events")
+    chk = HL.known(ev_t[ev_t >= C.WARMUP_S], snares, end - C.WARMUP_S, HL.CANDIDATE_S, "nrf snare events")
     t = SM.t3s_windows(run, SM.provider_of(ev), snares, PS.window_starts(end - chk.lag_s), chk.lag_s, beat_f)
     out["nrf"] = {h: t.get(f"chosen_h{h}") for h in HORIZONS}
     return out
