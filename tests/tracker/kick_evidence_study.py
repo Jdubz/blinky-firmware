@@ -12,11 +12,14 @@ Events (the kick events' known lag, harness_lag.KICK_EVENT_S, places them on the
                 all of the chip's kick events against the confirmed ones
 
 The what-if: S3's reference and the cycle choice's (cycle_choice_xref.Replay), and the pattern-sequence table's
-(pattern_sequence_xref.Replay), driven at the chip's own cycles and lock (rhythm_xref.cycle_lock) by three streams:
+(pattern_sequence_xref.Replay), driven at the chip's own cycles and lock (rhythm_xref.cycle_lock) by three streams,
+each as the chip has it at the cycle call that scores a cycle (ChipView: the events up to the call's frame, the
+kick-evidence decisions made by then; plan 9, "The kick-stream replay made causal", 2026-12-08):
   all           every kick event of the chip: today's evidence; it must reproduce the chip's own predictions (the
-                dumps), or the what-if isn't measuring the chip (reported as `reproduces_chip`)
-  confirmed     the events the chip didn't reject: decided with the kick flag, or not decided (abstained, or still
-                pending at the end); only the trace's fields decide it, never a label
+                dumps), or the what-if isn't measuring the chip (reported as `reproduces_chip`, and for the
+                --no-kick-gate=1 run `reproduces_chip_ungated`)
+  confirmed     the events the chip hasn't rejected by the call: decided with the kick flag, or not decided yet (or
+                abstained); only the trace's fields decide it, never a label
   human         the human kicks, placed at the known lag: perfect evidence, the ceiling
 T3 (confidence_study's, at the known lag) at h = 1, 2 and 4 for the 1x (S3's counts), the cycle choice's chosen cycle,
 the fixed-bar oracle, and the table's choice. T3s: the same reference on the human snares (unchanged by construction:
@@ -32,6 +35,7 @@ least 10 events of each class.
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import sys
 import tempfile
@@ -52,6 +56,7 @@ import pattern_sequence_study as PS  # noqa: E402
 import pattern_sequence_xref as PX  # noqa: E402
 import rhythm_xref as X  # noqa: E402
 import slot_confirmation as SL  # noqa: E402
+import snare_memory_study as SM  # noqa: E402
 import verdict as V  # noqa: E402
 
 FPS = 62.5
@@ -71,6 +76,104 @@ MIN_CLASS = 10
 CHOICE_STREAMS = ("choice", "slot", "gated", "pweight", "logistic")
 WEIGHTED = ("slot", "gated", "pweight")
 CHOICE_PREDICTORS = W.CHOICE_PREDICTORS          # ("1x", "chosen")
+
+
+# --- what the chip has at a cycle call ------------------------------------------------------------------------------
+
+
+class ChipView:
+    """What the chip's RhythmSignals has when the cycle report at `frame` scores the cycle it ends: the events of frames
+    up to the report's (onFrame runs before the cycle report within a frame, AudioTracker::processFrame, so an event of
+    the report's own frame is in), and the kick-evidence decisions made by then (each on the onFrame call
+    kick_evidence_ref.DELAY frames after its event, so an event in a cycle's last frames is undecided when the cycle is
+    scored, and the gate reads it as confirmed).
+
+    Until 2026-12-08 every replay here was fed the run's whole event list and the decisions as at the end of the run.
+    Both look ahead: a cycle cut short by a phase correction (its report before start + period - half a bin) scored the
+    events after its report, which the chip doesn't have yet (and scores in the next cycle instead), and the confirmed
+    stream and the weights read decisions not yet made. The replay then missed the chip's own 1x on 7 of 15 reviews
+    (plan 9, "The week's verdicts"). The providers below are what `rhythm_xref`'s L3 replays (cycle_choice_xref.replay)
+    feed S3: the events of the trace's onFrame calls before the cycle call.
+
+    ke: kick_evidence_xref.ke_fields of the run's --signals-trace, one per trace line."""
+
+    def __init__(self, run: X.Run, ke: list[tuple]):
+        if len(ke) != len(run.trace):
+            raise ValueError("the kick-evidence fields and the trace differ in length")
+        self.dec: list[tuple[int, int, int, bool]] = []   # (decision frame, event frame, P Q8 dB, kick), in order
+        prev = 0
+        for (_, ins, _), f in zip(run.trace, ke):
+            if f[0] > prev:
+                self.dec.append((int(ins[0]), f[3], f[4], bool(f[6])))
+            prev = f[0]
+        self.dframes = [d[0] for d in self.dec]
+        self.index = {d[1]: k for k, d in enumerate(self.dec)}   # event frame -> its decision's index
+
+    def made(self, frame: int) -> int:
+        """How many decisions the chip has made by the cycle call at `frame`."""
+        return bisect.bisect_right(self.dframes, frame)
+
+    def decided(self, e: int, frame: int) -> tuple[int, bool] | None:
+        """(P, kick) of event e if decided by the call at `frame`, else None."""
+        k = self.index.get(e)
+        return None if k is None or k >= self.made(frame) else self.dec[k][2:]
+
+    @staticmethod
+    def events(frames: list[int]) -> SM.Provider:
+        """The events of frames up to the call's."""
+        fr = sorted(frames)
+        return lambda frame: fr[:bisect.bisect_right(fr, frame)]
+
+    def confirmed(self, events: list[int]) -> SM.Provider:
+        """The events up to the call not rejected by then (decided with the kick flag, or not decided yet)."""
+        seen = self.events(events)
+
+        def at(frame: int) -> list[int]:
+            return [e for e in seen(frame) if (d := self.decided(e, frame)) is None or d[1]]
+        return at
+
+    def rejected(self, events: list[int]) -> SM.Provider:
+        """The events up to the call rejected by then."""
+        seen = self.events(events)
+
+        def at(frame: int) -> list[int]:
+            return [e for e in seen(frame) if (d := self.decided(e, frame)) is not None and not d[1]]
+        return at
+
+
+class AsOf:
+    """A weighted replay's per-event (confirmed, Q8 weight) as the chip has them at a cycle call (Lockstep moves it
+    with at(frame)): weigh(P, kick) for an event decided by then, (True, 1) for one not decided yet (the get() default
+    slot_confirmation.WeightedReplay passes)."""
+
+    def __init__(self, view: ChipView, weigh):
+        self.view, self.weigh, self.frame = view, weigh, -1
+
+    def at(self, frame: int) -> None:
+        self.frame = frame
+
+    def get(self, e: int, default: tuple[bool, int]) -> tuple[bool, int]:
+        d = self.view.decided(e, self.frame)
+        return default if d is None else self.weigh(*d)
+
+
+def lookahead_cycles(run: X.Run, events: list[int]) -> list[float]:
+    """The scored cycles (their start, s) whose span still held a kick event after the report that scored them: what
+    a whole-list feed handed S3 that the chip didn't have (the cycle's window ends half a bin before start + period, so
+    this counts a few cycles more than the window would)."""
+    ev = sorted(events)
+    out, prev = [], None
+    for kind, ins, _ in run.trace:
+        if kind != "C":
+            continue
+        frame = int(ins[0])
+        if prev is not None:
+            start, period = prev
+            i = bisect.bisect_right(ev, frame)
+            if i < len(ev) and ev[i] < start + period:
+                out.append(round(start / FPS, 2))
+        prev = (frame - float(ins[1]), float(ins[2]))
+    return out
 
 
 # --- events ----------------------------------------------------------------------------------------------------------
@@ -106,6 +209,12 @@ def streams_for(events: list[int], dec: dict, kicks_label, lag: float) -> dict[s
     on the harness clock (label + lag)."""
     return {"all": list(events), "confirmed": confirmed_frames(events, dec),
             "human": [int(round((k + lag) * FPS)) for k in kicks_label]}
+
+
+def providers(view: ChipView, events: list[int], streams: dict[str, list[int]]) -> dict[str, SM.Provider]:
+    """The three streams as the chip has them at each cycle call (ChipView): the events up to the call, the ones not
+    rejected by then, and the human kicks up to the call (streams["human"], on the harness clock)."""
+    return {"all": view.events(events), "confirmed": view.confirmed(events), "human": view.events(streams["human"])}
 
 
 def flags(events: list[int], dec: dict) -> tuple[list[int], list[int]]:
@@ -149,25 +258,28 @@ def mean_weight(log: list[tuple[int, int]], frames) -> float | None:
     return round(float(np.mean(w)) / SL.Q, 3) if w else None
 
 
-def choice_whatif(run: X.Run, events: list[int], dec: dict, beat_f: float, kicks_scored: np.ndarray,
+def choice_whatif(run: X.Run, view: ChipView, events: list[int], beat_f: float, kicks_scored: np.ndarray,
                   starts: list[float], lag: float, truth: tuple[list[int], list[int]] | None,
                   logistic_ab: tuple[float, float] | None = None) -> dict:
     """The label-free choice's streams (CHOICE_STREAMS; the logistic only when its fit is given) over one run, with the
     lockstep's own stream 1 ("all_ls") beside them: T3 (1x and the chosen cycle, every horizon) on the windows every
     one of them covers, so each candidate is compared with stream 1 window for window; candidate 1's summary (its
-    share of cycles on stream 2, the bias check's J); each weighted stream's weights per event. `lockstep_matches`:
-    the lockstep's streams all and confirmed predict exactly what the study's streams 1 and 2 do, call by call."""
-    conf, unc = flags(events, dec)
-    evs = {e: (e not in dec or dec[e][1], SL.Q) for e in events}
-    rp = {"all": CX.Replay(), "confirmed": CX.Replay(),
-          "slot": SL.WeightedReplay(evs, "slot"), "gated": SL.WeightedReplay(evs, "gated"),
-          "pweight": SL.WeightedReplay(p_weights(events, dec), "given")}
-    frames = {"all": events, "confirmed": conf, "slot": events, "gated": events, "pweight": events}
+    share of cycles on stream 2, the bias check's J); each weighted stream's weights per event. Every stream, flag and
+    weight as the chip has it at each cycle call (view). `lockstep_matches`: the lockstep's streams all and confirmed
+    predict exactly what the study's streams 1 and 2 do, call by call."""
+    allp, conf, unc = view.events(events), view.confirmed(events), view.rejected(events)
+    views = {"slot": AsOf(view, lambda p, k: (k, SL.Q)), "gated": AsOf(view, lambda p, k: (k, SL.Q)),
+             "pweight": AsOf(view, lambda p, k: (k, SL.p_weight_q8(p, KR.BETA_Q8)))}
     if logistic_ab is not None:
-        rp["logistic"] = SL.WeightedReplay(logistic_weights(events, dec, logistic_ab), "given")
-        frames["logistic"] = events
-    lock = W.Lockstep(rp, frames)
-    c1 = W.Candidate1(("all", "confirmed"), conf, unc, truth)
+        views["logistic"] = AsOf(view, lambda p, k: (k, W.logistic_weight_q8(p / 256.0, logistic_ab)))
+    rp = {"all": CX.Replay(), "confirmed": CX.Replay(), "slot": SL.WeightedReplay(views["slot"], "slot"),
+          "gated": SL.WeightedReplay(views["gated"], "gated"), "pweight": SL.WeightedReplay(views["pweight"], "given")}
+    if logistic_ab is not None:
+        rp["logistic"] = SL.WeightedReplay(views["logistic"], "given")
+    frames = {k: (conf if k == "confirmed" else allp) for k in rp}
+    lock = W.Lockstep(rp, frames, views)
+    c1 = W.Candidate1(("all", "confirmed"), conf, unc,
+                      (view.events(truth[0]), view.events(truth[1])) if truth is not None else None)
     W.drive(run, lock, beat_f, c1)
     wraps = {("all_ls" if k == "all" else k): v for k, v in lock.wraps.items() if k != "confirmed"}
     wraps["choice"] = c1.combined
@@ -189,7 +301,7 @@ def choice_whatif(run: X.Run, events: list[int], dec: dict, beat_f: float, kicks
     out["choice"] = c1.summary()
     out["choice_log"] = [(e["start"], e["1x_chosen"], e["chosen_chosen"]) for e in c1.log]
     out["choice_causal"] = all(last is None or last < st - 0.5 for st, last in c1.used)
-    ref = {"all": CS.snare_wraps(run, events, beat_f), "confirmed": CS.snare_wraps(run, conf, beat_f)}
+    ref = {"all": SM.choice_wraps(run, allp, beat_f), "confirmed": SM.choice_wraps(run, conf, beat_f)}
     out["lockstep_matches"] = all(same_wraps([w for w in lock.wraps[k] if w is not None], ref[k]) for k in ref)
     return out
 
@@ -245,10 +357,10 @@ def event_table(events: list[int], dec: dict, kicks: np.ndarray, lag: float, t_m
 # --- the what-if -----------------------------------------------------------------------------------------------------
 
 
-def table_wraps(run: X.Run, frames: list[int], gate: bool = False) -> list[PS.Wrap]:
-    """The pattern-sequence table's reference (with S3's) driven by `frames` at the chip's own cycles and lock
-    (rhythm_xref.cycle_lock, the lock S3 follows); after every cycle call, what it would predict for the coming
-    cycle. gate: S3 through the kick gate on the chip's decisions (plan 4.25)."""
+def table_wraps(run: X.Run, frames: SM.Provider, gate: bool = False) -> list[PS.Wrap]:
+    """The pattern-sequence table's reference (with S3's) driven by the events `frames` gives at each cycle call
+    (ChipView) at the chip's own cycles and lock (rhythm_xref.cycle_lock, the lock S3 follows); after every cycle call,
+    what it would predict for the coming cycle. gate: S3 through the kick gate on the chip's decisions (plan 4.25)."""
     rp = PX.Replay(decisions=run.decisions if gate else None)
     prev, out = None, []
     first_lock = X.first_lock_tracker()
@@ -258,7 +370,7 @@ def table_wraps(run: X.Run, frames: list[int], gate: bool = False) -> list[PS.Wr
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
         if prev is not None:
-            rp.cycle(prev[0] - prev[1], prev[2], prev[3], frames, at=i)
+            rp.cycle(prev[0] - prev[1], prev[2], prev[3], frames(frame), at=i)
         prev = (frame, back, period, X.cycle_lock(fl, frame, back, o))
         if rp.rep is None or abs(period / (rp.rep.cycle_s * FPS) - 1.0) > PS.PERIOD_TOL:
             continue
@@ -268,10 +380,11 @@ def table_wraps(run: X.Run, frames: list[int], gate: bool = False) -> list[PS.Wr
     return out
 
 
-def stream_t3(run: X.Run, frames: list[int], beat_f: float, kicks: np.ndarray, starts: list[float],
+def stream_t3(run: X.Run, frames: SM.Provider, beat_f: float, kicks: np.ndarray, starts: list[float],
               lag: float, gate: bool = False) -> dict:
-    """T3 (per window) for every predictor and horizon, driven by one event stream (gate: through the kick gate)."""
-    cc = CS.snare_wraps(run, frames, beat_f, gate)   # the reference at the chip's cycles and lock, any event stream
+    """T3 (per window) for every predictor and horizon, driven by one event stream, a provider of what the chip has at
+    each cycle call (ChipView; gate: through the kick gate)."""
+    cc = SM.choice_wraps(run, frames, beat_f, gate=gate)   # cycle_choice_study.snare_wraps with a provider
     tb = table_wraps(run, frames, gate)
     out = {}
     t = CS.t3_table(cc, kicks, starts, lag, CC_PREDICTORS) if cc else {}
@@ -279,6 +392,38 @@ def stream_t3(run: X.Run, frames: list[int], beat_f: float, kicks: np.ndarray, s
     t = PS.t3_table(tb, kicks, starts, lag) if tb else {}
     out.update({(f"table_{p}", h): v for (p, h), v in t.items() if p != "1x"})
     return out
+
+
+def replay_1x(run: X.Run, frames: SM.Provider, beat_f: float, kicks: np.ndarray, starts: list[float], lag: float,
+              gate: bool) -> dict:
+    """stream_t3's cycle-choice forms alone (what reproduces() reads), for the parity checks."""
+    cc = SM.choice_wraps(run, frames, beat_f, gate=gate)
+    return CS.t3_table(cc, kicks, starts, lag, CC_PREDICTORS) if cc else {}
+
+
+def first_difference(chip: dict, stream: dict, starts: list[float]) -> list | None:
+    """Where stream's 1x first differs from the chip's (h = 1): [window start (s, label clock), chip, stream]."""
+    a, b = np.asarray(chip.get(("1x", 1), []), float), np.asarray(stream.get(("1x", 1), []), float)
+    if len(a) != len(b):
+        return ["windows", len(a), len(b)]
+    d = np.flatnonzero(~np.isclose(a, b, rtol=0, atol=1e-9, equal_nan=True))
+    return None if not len(d) else [round(float(starts[d[0]]), 1), round(float(a[d[0]]), 3),
+                                     round(float(b[d[0]]), 3)]
+
+
+def parity(run: X.Run, view: ChipView, events: list[int], chip: dict, beat_f: float, kicks: np.ndarray,
+           starts: list[float], lag: float, gate: bool) -> dict:
+    """L3: the replay of stream "all" (through the gate if the run had it) against the chip's own 1x, window by window,
+    fed as the chip has the events (ChipView) and as before 2026-12-08 (the run's whole list: the look-ahead mutant)."""
+    causal = replay_1x(run, view.events(events), beat_f, kicks, starts, lag, gate)
+    whole = replay_1x(run, SM.constant(events), beat_f, kicks, starts, lag, gate)
+    return {"causal": reproduces(chip, causal), "lookahead": reproduces(chip, whole),
+            "first_difference": first_difference(chip, causal, starts),
+            "first_difference_lookahead": first_difference(chip, whole, starts)}
+
+
+def cycle_calls(run: X.Run) -> list[tuple]:
+    return [tuple(ins[:3]) for kind, ins, _ in run.trace if kind == "C"]
 
 
 def chip_t3(run: X.Run, ccd: Path, psd: Path, beat_f: float, kicks: np.ndarray, starts: list[float],
@@ -416,9 +561,11 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     beat_f = g["beat_s"] * FPS
     starts = PS.window_starts(end - lag)
     streams = streams_for(events, dec, labels.kicks, lag)
-    t3 = {s: stream_t3(run, fr, beat_f, kicks, starts, lag) for s, fr in streams.items()}
+    view = ChipView(run, KX.ke_fields(files["sig"]))
+    prov = providers(view, events, streams)
+    t3 = {s: stream_t3(run, prov[s], beat_f, kicks, starts, lag) for s in STREAMS}
     # the chip's own memory since 2026-12-06: every kick event through the kick gate (plan 4.25)
-    t3["chip"] = stream_t3(run, events, beat_f, kicks, starts, lag, gate=True)
+    t3["chip"] = stream_t3(run, prov["all"], beat_f, kicks, starts, lag, gate=True)
     chip = chip_t3(run, ccd, psd, beat_f, kicks, starts, lag)
     # The kick gate measured on the chip itself (2026-12-07): the same audio with the gate off (--no-kick-gate=1),
     # the chip's own predictions (its dumps) gated against ungated on the windows both cover. The replay of the gate
@@ -429,16 +576,18 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     run0 = X.load(files0)
     chip0 = chip_t3(run0, ccd0, psd0, beat_f, kicks, starts, lag, gate=False)
     events0 = kick_event_frames(run0)
+    par = {"gated": parity(run, view, events, chip, beat_f, kicks, starts, lag, True),
+           "ungated": parity(run, view, events, chip0, beat_f, kicks, starts, lag, False)}
     snares = np.asarray([s for s in labels.snares if WARMUP_S <= s <= end], float)
     snare_frames = [int(round((s + lag) * FPS)) for s in labels.snares]
     t3s = {}
     if len(snares) >= 8:
-        sw = CS.snare_wraps(run, snare_frames, beat_f)
+        sw = SM.choice_wraps(run, view.events(snare_frames), beat_f)
         t3s = CS.t3_table(sw, snares, starts, lag, ("1x", "chosen")) if sw else {}
     for p in list(files.values()) + list(files0.values()) + [ccd, psd, ccd0, psd0, pcm]:
         Path(p).unlink(missing_ok=True)
-    keep = {"run": run, "events": events, "dec": dec, "beat_f": beat_f, "kicks": kicks, "starts": starts, "lag": lag,
-            "kicks_label": list(labels.kicks),
+    keep = {"run": run, "view": view, "events": events, "dec": dec, "beat_f": beat_f, "kicks": kicks,
+            "starts": starts, "lag": lag, "kicks_label": list(labels.kicks),
             "logistic": logistic_data(events, dec, labels.kicks, lag, WARMUP_S, end - lag)}
     return {
         "track": stem, **chk.as_dict(),
@@ -451,6 +600,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         "table_gap": gap(chip, t3["chip"], "table"), "onchip": onchip(t3),
         "chip_gate": chip_gate(chip, chip0), "T3_chip_ungated": {f"{p}_h{h}": mean(v) for (p, h), v in chip0.items()},
         "reproduces_chip_ungated": reproduces(chip0, t3["all"]), "same_kick_events_ungated": events0 == events,
+        "same_cycles_ungated": cycle_calls(run0) == cycle_calls(run), "parity": par,
+        "lookahead_cycles": lookahead_cycles(run, events),
         "T3s": {f"{p}_h{h}": mean(v) for (p, h), v in t3s.items()},
     }
 
@@ -464,7 +615,7 @@ def choice_pass(rows: list[dict]) -> dict:
     for r in rows:
         k = r["_keep"]
         truth = human_classes(k["events"], k["kicks_label"], k["lag"])
-        wi = choice_whatif(k["run"], k["events"], k["dec"], k["beat_f"], k["kicks"], k["starts"], k["lag"], truth,
+        wi = choice_whatif(k["run"], k["view"], k["events"], k["beat_f"], k["kicks"], k["starts"], k["lag"], truth,
                            logistic_ab=fits[r["track"]])
         r["T3"].update(wi["T3"])
         r["choice"] = wi["choice"]
@@ -498,11 +649,13 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
     starts = PS.window_starts(end - lag)
     k = kicks[kicks >= WARMUP_S]
     streams = streams_for(events, dec, truth.kicks, lag)
-    t3 = {s: stream_t3(run, fr, truth.beat_s * FPS, k, starts, lag) for s, fr in streams.items()}
-    t3["chip"] = stream_t3(run, events, truth.beat_s * FPS, k, starts, lag, gate=True)
+    view = ChipView(run, KX.ke_fields(files["sig"]))
+    prov = providers(view, events, streams)
+    t3 = {s: stream_t3(run, prov[s], truth.beat_s * FPS, k, starts, lag) for s in STREAMS}
+    t3["chip"] = stream_t3(run, prov["all"], truth.beat_s * FPS, k, starts, lag, gate=True)
     chip = chip_t3(run, ccd, psd, truth.beat_s * FPS, k, starts, lag)
     tc = human_classes(events, truth.kicks, lag)
-    wi = choice_whatif(run, events, dec, truth.beat_s * FPS, k, starts, lag, tc)
+    wi = choice_whatif(run, view, events, truth.beat_s * FPS, k, starts, lag, tc)
     bass = truth.others.get("bass", [])
     lone = [e for e in tc[1] if bass and np.min(np.abs(np.asarray(bass) - (e / FPS - lag))) <= 1.5 / FPS]
     return {"track": f"synthetic {name}", "events": event_table(events, dec, truth.kicks, lag, WARMUP_S, end - lag),
@@ -512,7 +665,9 @@ def synthetic_row(name: str, exe: str, fps: float, tmpd: Path) -> dict:
                                for n in WEIGHTED},
             "_whatif": wi, "_classes": (tc[0], lone), "_run": run, "_lag": lag, "_events": events, "_dec": dec,
             "reproduces_chip": reproduces(chip, t3["chip"]), "chosen_gap": gap(chip, t3["chip"], "chosen"),
-            "table_gap": gap(chip, t3["all"], "table")}
+            "table_gap": gap(chip, t3["all"], "table"),
+            "parity": parity(run, view, events, chip, truth.beat_s * FPS, k, starts, lag, True),
+            "lookahead_cycles": lookahead_cycles(run, events)}
 
 
 # --- the report ------------------------------------------------------------------------------------------------------
@@ -595,6 +750,21 @@ def report(rows: list[dict]) -> str:
     L.append("ON-CHIP per track (1x h = 1, ungated / gated): " + "; ".join(
         f"{r['track']} {f3((r.get('onchip') or {}).get('1x_h1', (None, None))[0])} / "
         f"{f3((r.get('onchip') or {}).get('1x_h1', (None, None))[1])}" for r in rows))
+    L.append("PARITY (L3: the replay's 1x against the chip's, gated / ungated; causal, and the whole-list feed before "
+             "2026-12-08, the look-ahead mutant; cycles holding an event after their report): " + "; ".join(
+                 f"{r['track']} {r['parity']['gated']['causal']} / {r['parity']['ungated']['causal']}, look-ahead "
+                 f"{r['parity']['gated']['lookahead']} / {r['parity']['ungated']['lookahead']}, "
+                 f"{len(r['lookahead_cycles'])} cycles" + ("" if r["parity"]["gated"]["first_difference"] is None
+                                                           and r["parity"]["ungated"]["first_difference"] is None
+                                                           else f" (first difference gated "
+                                                           f"{r['parity']['gated']['first_difference']}, ungated "
+                                                           f"{r['parity']['ungated']['first_difference']})")
+                 for r in rows))
+    L.append(f"PARITY: the causal replay reproduces the chip in both runs on "
+             f"{sum(r['parity']['gated']['causal'] and r['parity']['ungated']['causal'] for r in rows)} of {len(rows)} "
+             f"tracks, the look-ahead on "
+             f"{sum(r['parity']['gated']['lookahead'] and r['parity']['ungated']['lookahead'] for r in rows)}; same "
+             f"cycles with the gate off on {sum(r['same_cycles_ungated'] for r in rows)}")
     L.append(f"reproduces the chip's 1x on {sum(r['reproduces_chip'] for r in rows)} of {len(rows)} tracks; largest "
              f"window gap, chosen {max((r['chosen_gap'] or 0) for r in rows) if rows else None}, "
              f"table {max((r['table_gap'] or 0) for r in rows) if rows else None}")
@@ -752,7 +922,8 @@ def main() -> int:
         print(f"- {r['track']}: {r['events']}; " + ", ".join(
             f"{s} " + " / ".join(f3(r["T3"][s].get(f"{p}_h1")) for p in ("1x", "chosen"))
             for s in STREAMS + tuple(x for x in CHOICE_STREAMS if x in r["T3"]))
-              + f"; reproduces {r['reproduces_chip']}; lockstep {r['lockstep_matches']}; choice {r['choice']}; "
+              + f"; reproduces {r['reproduces_chip']} (parity {r['parity']}, {len(r['lookahead_cycles'])} look-ahead "
+              f"cycles); lockstep {r['lockstep_matches']}; choice {r['choice']}; "
               f"weights K / bass {r['weights_K_bass']}")
     if a.json:
         a.json.write_text(json.dumps({"synthetic": synth_rows, "tracks": rows, "auroc": auroc_check(rows),
