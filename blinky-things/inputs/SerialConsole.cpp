@@ -1308,7 +1308,7 @@ void SerialConsole::uploadDeviceConfig(const char* jsonStr) {
 
     // Build StoredDeviceConfig from JSON (keys it doesn't name, e.g. the removed
     // buttonPin, are ignored; see config/DeviceConfigJson.h)
-    ConfigStorage::StoredDeviceConfig newConfig = DeviceConfigJson::parse(doc.as<JsonVariantConst>());
+    ConfigStorage::StoredDeviceConfig newConfig = DeviceConfigJson::parse(doc);
 
     // Validate configuration. `DeviceConfigLoader::validate` runs the same
     // checks here at upload time that it runs on every loadFromFlash, so

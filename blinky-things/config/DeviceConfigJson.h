@@ -15,7 +15,11 @@
  */
 namespace DeviceConfigJson {
 
-inline StoredDeviceConfig parse(JsonVariantConst doc) {
+// Takes the document itself, not a JsonVariantConst: reading through the const variant
+// instantiates ArduinoJson's other lookup path, ~2.4 KB more flash on the nRF52840.
+// Non-const for the same reason (a const document reads through JsonVariantConst).
+// cppcheck-suppress constParameterReference
+inline StoredDeviceConfig parse(JsonDocument& doc) {
     // Every byte 0 (padding too, so the flash record is deterministic): reserved and
     // removed fields stay 0.
     StoredDeviceConfig cfg;

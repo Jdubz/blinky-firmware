@@ -46,7 +46,7 @@ static std::string configJson(const char* extra) {
 static bool parse(const std::string& json, StoredDeviceConfig& out) {
     JsonDocument doc;
     if (deserializeJson(doc, json)) return false;
-    out = DeviceConfigJson::parse(doc.as<JsonVariantConst>());
+    out = DeviceConfigJson::parse(doc);
     return true;
 }
 
