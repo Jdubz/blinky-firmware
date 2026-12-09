@@ -24,13 +24,20 @@ Times are seconds on one clock; TOL = 0.050, WIN = 4.0.
   score            per window [w0, w0 + win), scored only if w0 >= span0 and w0 + win <= span1: a pair counts in its
                    anchor's window, an unmatched anchor or prediction in its own; F_f = 2M / (2M + Ua + Up), F_u = F_f
                    where the window holds an in-span anchor, P = m / (m + Up), R = m / (m + ua); nan where undefined
+                   score also gives per window Mw and Uaw (summed weights of matched and unmatched in-span anchors),
+                   "scored" and "anchored" (scored and holding an in-span anchor); 0 / False where unscored
   dontcare         (score, pattern_lock) a sorted don't-care set, as PASCAL VOC's "difficult" objects, never anchors:
                    after the anchor matching, the still-unmatched predictions (sorted, indexed among themselves) are
                    matched one-to-one against the in-span don't-care times by the same procedure; those predictions
                    are neither hits nor false ("ignored"): out of "unmatched", Up, P, R, F, runs and locks. A missed
                    don't-care time is no miss. None or [] changes nothing. break_rate in pattern_lock gets the real
                    predictions minus the ignored ones (each removed once)
-  lock_share      anchors in runs of >= k consecutive matched in-span anchors with no unmatched prediction u in
+  micro            one F per track (Mesaros, Heittola & Virtanen 2016, segment-based, owner 2026-12-08): M, Ua and
+                   Up summed over the scored windows (and the mask; reading "u": anchored ones only), then
+                   2M / (2M + Ua + Up), nan at a zero denominator; pattern_lock's "micro" gives F, F0 (the draws'
+                   finite mean) and PL for both readings
+  wrap_remainder   |period - n q| with n = max(1, round(period / q))
+  lock_share       anchors in runs of >= k consecutive matched in-span anchors with no unmatched prediction u in
                    [t_i, t_i+1] (inclusive) for any consecutive pair of the run, and the in-span anchor count
   relock           per sorted boundary: the entry is the first anchor at or after it (None if absent or out of span);
                    limit = min(next boundary after the entry, end, entry + cap); the lock is the first j with
@@ -440,6 +447,10 @@ def score(anchor_t: Sequence[float], weights: Optional[Sequence[float]], pred: S
     out_m: list[int] = []
     out_ua: list[int] = []
     out_up: list[int] = []
+    out_mw: list[float] = []
+    out_uaw: list[float] = []
+    out_scored: list[bool] = []
+    out_anchored: list[bool] = []
     for w0 in st:
         w1 = w0 + win
         if not (w0 >= s0 and w1 <= s1):
@@ -450,6 +461,10 @@ def score(anchor_t: Sequence[float], weights: Optional[Sequence[float]], pred: S
             out_m.append(0)
             out_ua.append(0)
             out_up.append(0)
+            out_mw.append(0.0)
+            out_uaw.append(0.0)
+            out_scored.append(False)
+            out_anchored.append(False)
             continue
         big_m = 0.0
         big_ua = 0.0
@@ -478,6 +493,10 @@ def score(anchor_t: Sequence[float], weights: Optional[Sequence[float]], pred: S
         out_m.append(m)
         out_ua.append(ua)
         out_up.append(up)
+        out_mw.append(big_m)
+        out_uaw.append(big_ua)
+        out_scored.append(True)
+        out_anchored.append(has_anchor)
 
     return {
         "inside": inside,
@@ -492,7 +511,49 @@ def score(anchor_t: Sequence[float], weights: Optional[Sequence[float]], pred: S
         "m": out_m,
         "ua": out_ua,
         "up": out_up,
+        "Mw": out_mw,
+        "Uaw": out_uaw,
+        "scored": out_scored,
+        "anchored": out_anchored,
     }
+
+
+def micro(sc: dict, mask: Optional[Sequence[bool]], reading: str) -> float:
+    """One F over a track's windows (Mesaros 2016's segment-based micro average): counts summed, then F."""
+    if reading not in ("f", "u"):
+        raise ValueError(f"reading: expected 'f' or 'u', got {reading!r}")
+    for key in ("scored", "anchored", "Mw", "Uaw", "up"):
+        if key not in sc:
+            raise ValueError(f"sc: missing key {key!r}")
+    n_w = len(sc["scored"])
+    for key in ("anchored", "Mw", "Uaw", "up"):
+        if len(sc[key]) != n_w:
+            raise ValueError(f"sc[{key!r}]: length {len(sc[key])} != {n_w} windows")
+    scored = _flags("sc['scored']", sc["scored"], n_w)
+    anchored = _flags("sc['anchored']", sc["anchored"], n_w)
+    keep = None if mask is None else _flags("mask", mask, n_w)
+    big_m = 0.0
+    big_ua = 0.0
+    up = 0.0
+    for i in range(n_w):
+        if not scored[i]:
+            continue
+        if keep is not None and not keep[i]:
+            continue
+        if reading == "u" and not anchored[i]:
+            continue
+        big_m += _num(f"sc['Mw'][{i}]", sc["Mw"][i])
+        big_ua += _num(f"sc['Uaw'][{i}]", sc["Uaw"][i])
+        up += _num(f"sc['up'][{i}]", sc["up"][i])
+    return _ratio(2.0 * big_m, 2.0 * big_m + big_ua + up)
+
+
+def wrap_remainder(period: float, q: float) -> float:
+    """|period - n q|, n = max(1, round(period / q)): how far a period is from a whole number of q."""
+    period = _positive("period", period)
+    q = _positive("q", q)
+    n = max(1, round(period / q))
+    return abs(period - n * q)
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -760,6 +821,15 @@ def pattern_lock(cycles: Sequence[tuple[float, float, Sequence[float]]], anchor_
         pl_u.append(_minus(real["F_u"][i], mu))
 
     out: dict[str, Any] = {"real": real, "F0_f": f0_f, "F0_u": f0_u, "PL_f": pl_f, "PL_u": pl_u, "draws": draws}
+    micro_out: dict[str, dict[str, float]] = {}
+    for r in ("f", "u"):
+        f_real = micro(real, None, r)
+        vals = []
+        for d in draws:
+            vals.append(micro(d, None, r))
+        f0 = _finite_mean(vals)
+        micro_out[r] = {"F": f_real, "F0": f0, "PL": _minus(f_real, f0)}
+    out["micro"] = micro_out
     if h == 1:
         out["relock"] = relock(anchor_t, real["inside"], real["matched"], real["unmatched"], boundaries_t, end,
                                k=k, cap=cap)

@@ -171,11 +171,21 @@ def test_real_output_parity_and_scores_on_a17(tmp_path):
     end = min(truth.duration, len(run.f_rows) / PS.FPS) - 0.03
     starts = C.span_window_starts(end)
     breaks = C.label_breaks(truth.kicks)
-    assert PS.parity(cycles, an, truth.kicks, truth.snares, breaks, [], starts, end) == 2 + 2 * len(PS.PREDICTORS)
+    q = truth.beat_s / 4
+    ghost = np.asarray([truth.kicks[3] + 2 * q, truth.kicks[40] + q])     # two minor hits, between the anchors
+    for minor in (None, ghost):
+        assert PS.parity(cycles, an, truth.kicks, truth.snares, breaks, [], starts, end, q, minor) == \
+            2 + 2 * len(PS.PREDICTORS)
     bnd = C.lock_boundaries(breaks, [])
     kicks = np.asarray([k for k in truth.kicks if WARMUP_S <= k <= end])
     snares = np.asarray([s for s in truth.snares if WARMUP_S <= s <= end])
-    sc = PS.score_track(cycles, an, bnd, kicks, snares, starts, end, truth.beat_s, 0.0)
-    rows = PS.track_rows(sc)
+    grid = {"beat_s": truth.beat_s, "origin_s": 0.0}
+    sc = PS.score_track(cycles, an, bnd, kicks, snares, starts, end, grid, ghost)
+    rows = sc["rows"]
     assert set(rows) == set(PS.CANDIDATES) | {PS.ORACLE}
     assert rows[PS.ORACLE]["PL_f_h1"][0] is not None and rows[PS.ORACLE]["PL_f_h1"][0] > 0.3
+    for key in ("PL_u_h1", "PL_f_h4", "steady_f", "rotbins_u", "continuous_f", "w8_f", "T3", "lock_share"):
+        assert key in rows["1x"], key
+    own = sc["per"][PS.ORACLE]["own"]
+    assert set(own) == set(PS.NULLS) and own["rot16"]["f"] is not None
+    assert sc["per"][PS.ORACLE]["minor"] is not None

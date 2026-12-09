@@ -28,6 +28,7 @@ not independent samples; the per-track signs are the robust part.
 from __future__ import annotations
 
 import argparse
+import math
 import contextvars
 import functools
 import json
@@ -450,9 +451,11 @@ def brier(p_cycles: list[np.ndarray], cycles: list[tuple[float, float]], hits: n
 #
 # Truth is anchors, not classes: the human kicks and snares as one deduplicated set (pattern_anchors). Each predictor
 # predicts at the tracker's own cycles, as T3 places and extrapolates them (place, horizon_predictions), and is scored
-#   (a) by the lock F over the anchors per T3 window (lock_windows), read above its own chance level: PL = F_w - F_w0,
-#       F_w0 the same score with every cycle's predictions rotated by its own uniform random phase (null_phases,
-#       rotate_cycles); windows with no anchor are read two ways, false (PL_f) and unscored (PL_u);
+#   (a) by the lock F over the anchors, counted per T3 window (lock_windows) and summed over a track's windows (micro:
+#       micro_f, owner 2026-12-08), read above its own chance level: PL = F - F0, F0 the same score with every
+#       cycle's predictions rotated by its own uniform whole number of the music's 16ths (rot-16ths: deciding_phases,
+#       grid_phases, rotate_cycles; the continuous phase and the predictor's own bins are diagnostics); windows with
+#       no anchor are read two ways, counted (PL_f) and left out (PL_u); minor hits are don't-care (minor_hits);
 #   (b) by the re-lock time after each boundary (relock): K consecutive matched anchors with no unmatched prediction
 #       inside the run, capped;
 #   (c) by the entry hit rate H_E: each boundary's first anchor, matched or not (relock's entry_hit).
@@ -470,6 +473,8 @@ W_E_FIXED = 8.0            # the entry-weighted sensitivity row's fixed weight (
 FOTF_SHARE = 0.75          # four-on-the-floor: this share of the kick bars has a kick on each of its 4 beats
 SEED = 0                   # the chance level's draws (NULL_DRAWS of them)
 EPS_T = 1e-9               # time comparisons at a stated limit (50 ms, 6 s, 3 s) include the limit
+GRID_FIT_FLAG = 0.90       # a track whose anchors fit its 16th grid worse than this (track_grid) is flagged: rot-16ths
+#                            rotates by those 16ths (a printed flag, never a filter)
 
 
 class Anchors(NamedTuple):
@@ -579,6 +584,42 @@ def bin_phases(cycles: list, rng: np.random.Generator) -> list[float]:
     return [float(rng.integers(0, c[3]) * c[1] / c[3]) if c[3] > 0 else 0.0 for c in cycles]
 
 
+def grid_phases(cycles: list, rng: np.random.Generator, q: float) -> list[float]:
+    """rot-16ths, the deciding chance level (owner's decision 2026-12-08, plan 4.26): each cycle rotated by a uniform
+    whole number k of the music's 16ths q (track_grid's beat_s / 4), k in [0, n), n = round(period / q) (at least 1).
+    One null for every compared predictor, tied to the music's grid and not to any predictor's bins: a pattern on the
+    16th grid at a random 16th, so a shuffled pattern sits at chance and every 16th scores 0. When the period isn't a
+    whole number of 16ths the wrapped part lands wrap_remainder off the grid (a diagnostic). The continuous phase
+    (null_phases) and the predictor's own bins (bin_phases) are printed beside it, never deciding."""
+    if not q > 0:
+        raise ValueError(f"the 16th must be > 0 s, not {q}")
+    return [float(rng.integers(0, max(1, int(round(c[1] / q)))) * q) for c in cycles]
+
+
+def deciding_phases(cycles: list, rng: np.random.Generator, q: float) -> list[float]:
+    """The null every pattern lock row is decided on: rot-16ths (grid_phases). One switch, so the deciding null is
+    named in one place (its must-fail mutant: deciding on the continuous phase)."""
+    return grid_phases(cycles, rng, q)
+
+
+def pair_micro(a: dict, b: dict, mask=None) -> dict:
+    """Two predictors' pattern locks (pattern_lock results at one horizon) compared on the windows both score (and
+    `mask`): per reading (PL_a, PL_b), each micro (lock_micro). Each predictor is charged for every prediction in those
+    windows, wherever the other predicts (owner's decision 2026-12-08: no 0/0 window drops for both)."""
+    both = np.asarray(a["real"]["scored"], bool) & np.asarray(b["real"]["scored"], bool)
+    if mask is not None:
+        both &= np.asarray(mask, bool)
+    ma, mb = lock_micro(a, both), lock_micro(b, both)
+    return {r: (ma[r]["PL"], mb[r]["PL"]) for r in ("f", "u")}
+
+
+def wrap_remainder(period: float, q: float) -> float:
+    """|P - n q|, n = round(P / q) (at least 1): how far off the 16th grid rot-16ths puts a prediction that wraps."""
+    if not (period > 0 and q > 0):
+        raise ValueError(f"period {period} and 16th {q} must be > 0")
+    return abs(period - max(1, int(round(period / q))) * q)
+
+
 def lock_match(anchors_t, pred, span: tuple[float, float], tol: float = PL_TOL, dontcare=None):
     """T3's maximum one-to-one matching (pair_index) of the anchors inside `span` against the predictions. dontcare:
     events that are real but don't count (PASCAL VOC's "difficult" objects; the owner's ghost snares, 2026-12-08):
@@ -619,8 +660,9 @@ def lock_windows(anchors_t, pred, span: tuple[float, float], starts: list[float]
         raise ValueError(f"{len(w)} weights for {len(at)} anchors")
     inside, matched, un, ign = lock_match(at, pred, span, tol, dontcare)
     nan = float("nan")
-    out: dict = {"F_f": [], "F_u": [], "P": [], "R": [], "m": [], "ua": [], "up": [], "inside": inside,
-                 "matched": matched, "unmatched": un, "ignored": ign, "n_matches": int(matched.sum())}
+    out: dict = {"F_f": [], "F_u": [], "P": [], "R": [], "m": [], "ua": [], "up": [], "Mw": [], "Uaw": [],
+                 "scored": [], "anchored": [], "inside": inside, "matched": matched, "unmatched": un, "ignored": ign,
+                 "n_matches": int(matched.sum())}
     for w0 in starts:
         w1 = w0 + WIN_S
         if not (w0 >= span[0] and w1 <= span[1]):
@@ -628,6 +670,10 @@ def lock_windows(anchors_t, pred, span: tuple[float, float], starts: list[float]
                 out[k].append(nan)
             for k in ("m", "ua", "up"):
                 out[k].append(0)
+            for k in ("Mw", "Uaw"):
+                out[k].append(0.0)
+            out["scored"].append(False)
+            out["anchored"].append(False)
             continue
         a = inside & (at >= w0) & (at < w1)
         mm, uu = a & matched, a & ~matched
@@ -643,6 +689,47 @@ def lock_windows(anchors_t, pred, span: tuple[float, float], starts: list[float]
         out["m"].append(m)
         out["ua"].append(ua)
         out["up"].append(up)
+        out["Mw"].append(M)
+        out["Uaw"].append(Ua)
+        out["scored"].append(True)
+        out["anchored"].append(bool(a.any()))
+    return out
+
+
+def micro_f(rec: dict, mask=None, reading: str = "f") -> float:
+    """A track's lock F from its windows' counts summed (micro), not a mean of per-window F: segment-based sound
+    event detection accumulates TP, FP and FN "over the entire test data, and the metrics are calculated based on the
+    overall values" (Mesaros, Heittola & Virtanen 2016, Applied Sciences 6(6):162, section 3.3). Owner's decision
+    2026-12-08: it has no 0/0 window, so PL_f charges a predictor for firing in a drumless stretch whatever another
+    predictor does there. rec: lock_windows' output; mask: the windows to count (None: all), always within the scored
+    ones; reading "f" counts every scored window, "u" only those holding an anchor. nan when nothing is counted."""
+    if reading not in ("f", "u"):
+        raise ValueError(f"reading must be 'f' or 'u', not {reading!r}")
+    sel = np.asarray(rec["scored"], bool)
+    if mask is not None:
+        mask = np.asarray(mask, bool)
+        if mask.shape != sel.shape:
+            raise ValueError(f"mask of {mask.shape} for {sel.shape} windows")
+        sel = sel & mask
+    if reading == "u":
+        sel = sel & np.asarray(rec["anchored"], bool)
+    M = float(np.asarray(rec["Mw"], float)[sel].sum())
+    Ua = float(np.asarray(rec["Uaw"], float)[sel].sum())
+    Up = float(np.asarray(rec["up"], float)[sel].sum())
+    den = 2 * M + Ua + Up
+    return 2 * M / den if den > 0 else float("nan")
+
+
+def lock_micro(res: dict, mask=None) -> dict:
+    """pattern_lock's result read by micro_f on `mask`: per reading the real F, F0 (the mean of the draws' finite
+    micro F) and PL = F - F0."""
+    out = {}
+    for r in ("f", "u"):
+        f = micro_f(res["real"], mask, r)
+        d = [micro_f(x, mask, r) for x in res["draws"]]
+        d = [x for x in d if math.isfinite(x)]
+        f0 = float(np.mean(d)) if d else float("nan")
+        out[r] = {"F": f, "F0": f0, "PL": f - f0 if math.isfinite(f) and math.isfinite(f0) else float("nan")}
     return out
 
 
@@ -789,6 +876,18 @@ def entry_weights(anchors_t, entries: list[float], w_e: float) -> np.ndarray:
     return w
 
 
+def minor_hits(labels) -> tuple[np.ndarray, str]:
+    """The owner's minor hits on a track (owner, 2026-12-08: real but not musically important, ghost snares among
+    them; out of the kick and snare truth, a detection on one is neither a hit nor false, missing one is no miss): the
+    don't-care set lock_match takes. labels: blinky_scoring.drum_scoring.load_drum_labels' result, which leaves the
+    minor hits out of kicks and snares and returns them in minor_kicks and minor_snares. A corpus pinned before that
+    loader gives an empty set, said so in the source string ("absent: ...") that every study prints, never silently."""
+    if not (hasattr(labels, "minor_kicks") and hasattr(labels, "minor_snares")):
+        return np.zeros(0), "absent: the pinned blinky_scoring has no minor hits (load_drum_labels' minor_kicks/snares)"
+    t = np.sort(np.asarray(list(labels.minor_kicks) + list(labels.minor_snares), float))
+    return t, f"load_drum_labels minor_kicks + minor_snares ({len(t)})"
+
+
 def without(a, b) -> np.ndarray:
     """a (sorted) with each value of b removed once."""
     a = list(np.sort(np.asarray(a, float)))
@@ -802,8 +901,10 @@ def pattern_lock(cycles: list, anchors_t, boundaries_t, starts: list[float], end
                  cap: float = TAU_CAP_S, dontcare=None) -> dict:
     """One predictor's pattern lock at horizon h. cycles: (start, period s, predicted times[, nb]) per tracker cycle,
     on the label clock (an empty cycle abstains: no false predictions, and its anchors are misses). The chance level:
-    the same score after rotate_cycles by each draw's phases (null_phases), per window the mean over the draws (the
-    rotation of an empty cycle is empty, so an abstainer's PL is 0, never below). PL_f, PL_u = F - F0 per window.
+    the same score after rotate_cycles by each draw's phases (the caller's: deciding_phases for every row that
+    decides), the mean over the draws (the rotation of an empty cycle is empty, so an abstainer's PL is 0, never
+    below). "micro": the track's PL per reading (lock_micro, what the rows read); PL_f, PL_u = F - F0 per window
+    (diagnostics).
     dontcare: events that are neither anchors nor false (lock_match). At h = 1 also the re-lock per boundary (relock, real and per draw; `end` is its cap at the end of the track, which
     the caller sets no later than the predictions' span), the lock share and the break predictions."""
     pred, span = horizon_predictions(cycles, h)
@@ -813,6 +914,7 @@ def pattern_lock(cycles: list, anchors_t, boundaries_t, starts: list[float], end
         p0, s0 = horizon_predictions(rotate_cycles(cycles, ph), h)
         draws.append(lock_windows(anchors_t, p0, s0, starts, weights, dontcare=dontcare))
     out: dict = {"real": real, "pred": pred, "span": span, "draws": draws}
+    out["micro"] = lock_micro(out)
     for r in ("f", "u"):
         f0 = null_mean([d[f"F_{r}"] for d in draws], len(starts))
         out[f"F0_{r}"] = f0
