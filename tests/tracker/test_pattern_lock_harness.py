@@ -61,9 +61,10 @@ def run_scenario(name: str, tmp_path, events: str = "anchors"):
     return truth, an, ws, C.span_window_starts(end), end
 
 
-def null(cyc) -> list:
+def null(cyc, beat_s: float) -> list:
+    """The deciding null's draws: rot-16ths on the truth's 16ths."""
     rng = np.random.default_rng(C.SEED)
-    return [C.null_phases(cyc, rng) for _ in range(C.NULL_DRAWS)]
+    return [C.deciding_phases(cyc, rng, beat_s / 4) for _ in range(C.NULL_DRAWS)]
 
 
 def hand_relock(at: np.ndarray, pred: np.ndarray, entry: float, limit: float, k: int = 3,
@@ -109,30 +110,27 @@ def test_a3_relock_is_the_hand_count(tmp_path):
             assert not rec["entry_hit"] and locked and rec["tau"] > 0
 
 
-def mean_pl(r: dict, other: dict, key: str) -> tuple[float, float]:
-    """Both predictors' window means of key on the windows both score."""
-    a, b = np.asarray(r[key], float), np.asarray(other[key], float)
-    m = np.isfinite(a) & np.isfinite(b)
-    assert m.sum() > 20
-    return float(a[m].mean()), float(b[m].mean())
+def pair(a: dict, b: dict, key: str) -> tuple[float, float]:
+    """Both predictors' micro PL (C.pair_micro) on the windows both score; key PL_f or PL_u."""
+    return C.pair_micro(a, b)[key[-1]]
 
 
 def test_a12_the_bass_flux_fold_locks_below_the_fold_on_the_anchors(tmp_path):
     truth, an, ws, starts, end = run_scenario("A12", tmp_path)
     fold = lock_cycles(ws, "fold", HL.ONSET_S)
     oracle = lock_cycles(ws, "sfold", 0.0)
-    rf = C.pattern_lock(fold, an.t, [], starts, end, 1, null(fold))
-    ro = C.pattern_lock(oracle, an.t, [], starts, end, 1, null(oracle))
+    rf = C.pattern_lock(fold, an.t, [], starts, end, 1, null(fold, truth.beat_s))
+    ro = C.pattern_lock(oracle, an.t, [], starts, end, 1, null(oracle, truth.beat_s))
     for key in ("PL_f", "PL_u"):
-        f, o = mean_pl(rf, ro, key)
+        f, o = pair(rf, ro, key)
         assert f < o, (key, f, o)
 
 
 def a17_compare(a: list, b: list, an, truth, starts, end) -> dict:
     """PL (both readings) and T3 against the kicks, of predictor a and b on the windows both score."""
-    ra = C.pattern_lock(a, an.t, [], starts, end, 1, null(a))
-    rb = C.pattern_lock(b, an.t, [], starts, end, 1, null(b))
-    out = {key: mean_pl(ra, rb, key) for key in ("PL_f", "PL_u")}
+    ra = C.pattern_lock(a, an.t, [], starts, end, 1, null(a, truth.beat_s))
+    rb = C.pattern_lock(b, an.t, [], starts, end, 1, null(b, truth.beat_s))
+    out = {key: pair(ra, rb, key) for key in ("PL_f", "PL_u")}
     kt = np.asarray(truth.kicks, float)
     t3 = [np.asarray(C.t3_windows(*C.horizon_predictions(c, 1), kt, starts)[0], float) for c in (a, b)]
     m = np.isfinite(t3[0]) & np.isfinite(t3[1])
