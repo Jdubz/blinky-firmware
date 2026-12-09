@@ -78,27 +78,46 @@ def drum_hits(kicks: np.ndarray, snares: np.ndarray) -> tuple[np.ndarray, list[s
 
 
 def match(ref: np.ndarray, est: np.ndarray, tol: float) -> tuple[np.ndarray, np.ndarray]:
-    """One-to-one, closest first: (ref matched mask, est matched mask)."""
-    cand = sorted((abs(r - e), i, j) for i, r in enumerate(ref) for j in
-                  range(np.searchsorted(est, r - tol), np.searchsorted(est, r + tol, side="right"))
-                  for e in [est[j]])
+    """One-to-one maximum matching within tol (confidence_study.pair_index: closest pairs first, then augmenting
+    paths): (ref matched mask, est matched mask). `est` must be sorted. Until 2026-12-08 this was closest-first alone,
+    which can take a pair that leaves two others unmatched (hits 10.000/10.060, detections 9.960/10.015: one match,
+    not two) and so under-counted matches in dense passages."""
+    from confidence_study import pair_index   # confidence_study imports this module: resolved at call time
     rm, em = np.zeros(len(ref), bool), np.zeros(len(est), bool)
-    for _, i, j in cand:
-        if not rm[i] and not em[j]:
-            rm[i] = em[j] = True
+    for i, j in pair_index(np.asarray(ref, float), np.asarray(est, float), tol):
+        rm[i] = em[j] = True
     return rm, em
 
 
-def det_features(frames: np.ndarray, t_det: np.ndarray) -> list[list[float]]:
-    """Per detection (harness clock), the frame dump's row nearest in time, FEATURE_COLS only."""
-    ft = frames["t"].astype(float)
-    if ft.max() > 1e4:  # the dump's clock in ms
-        ft = ft / 1000.0
+def firing_frames(frames: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """Per onset edge (edges(rows), in its order), the frame dump's row of the frame that fired it: the frame dump has
+    one row per spectral frame, and the harness's `frames` column counts the frames each loop processed, so the edge's
+    loop processed dump rows [cum - n, cum); of those, the one whose pulse (the picker's output) is largest. Joined by
+    the frame's identity, not by time: the loop's time is after its frames' (the first frame at or after it, the join
+    until 2026-12-08, was always a later frame, one the loop hadn't processed)."""
+    n = rows["frames"].astype(int)
+    if n.sum() != len(frames):
+        raise ValueError(f"the frame dump has {len(frames)} rows, the harness rows count {n.sum()} frames")
+    cum = np.cumsum(n)
+    t = rows["t_ms"] / 1000.0
+    on = rows["onset"] > 0
+    e = np.flatnonzero(on & ~np.concatenate([[False], on[:-1]]) & (t >= WARMUP_S))
+    out = []
+    for r in e:
+        lo, hi = cum[r] - n[r], cum[r]
+        if hi <= lo:
+            raise ValueError(f"the onset at {t[r]:.3f} s came from a loop that processed no frame")
+        out.append(lo + int(np.argmax(frames["pulse"][lo:hi])))
+    return np.array(out, int)
+
+
+def det_features(frames: np.ndarray, rows: np.ndarray) -> list[list[float]]:
+    """Per detection (edges(rows), in its order), the frame dump's row of the frame that fired it (firing_frames),
+    FEATURE_COLS only."""
     cols = [c for c in frames.dtype.names if c not in ("t",)]
     global FEATURE_COLS
     FEATURE_COLS = cols
-    idx = np.clip(np.searchsorted(ft, t_det), 0, len(ft) - 1)
-    return [[round(float(frames[c][i]), 5) for c in cols] for i in idx]
+    return [[round(float(frames[c][i]), 5) for c in cols] for i in firing_frames(frames, rows)]
 
 
 FEATURE_COLS: list[str] = []
@@ -173,7 +192,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
             "det": [[round(float(t), 4), round(float(v), 4), bool(m)] for t, v, m in zip(det, strength, dm)],
             # The detector's own features at each detection's frame (the harness's --frame-features dump):
             # what a firmware verifier could use. Columns: FEATURE_COLS.
-            "det_features": det_features(frames, det + lag),
+            "det_features": det_features(frames, rows),
             "hit_times": [round(float(t), 4) for t in hits]}
 
 

@@ -90,7 +90,7 @@ def compare(snaps: list[dict], fractional: bool = True, tol: float = 1e-3) -> di
             continue
         n += 1
         d = circ(a, s["accent"], s["period"])
-        if d > tol:
+        if not np.isfinite(d) or d > tol:   # a nan or infinite firmware accent is a difference, not a match
             bad.append({"snap": s["snap"], "period": s["period"], "period_f": round(s["period_f"], 4),
                         "firmware": round(s["accent"], 4), "reference": round(a, 4), "diff": round(d, 4)})
     return {"compared": n, "skipped": skipped, "differ": bad}

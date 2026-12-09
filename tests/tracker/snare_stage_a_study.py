@@ -166,6 +166,10 @@ def features(fr: np.ndarray, n: np.ndarray) -> tuple[list[str], np.ndarray]:
     cols["noise_share"] = noise[n] / (allT[n] + EPS)
     cols["body_share"] = body[n] / (allT[n] + EPS)
     cols["low_share"] = low[n] / (allT[n] + EPS)
+    # A share of band MEANS: the f columns are per-bin means and are summed unweighted (unlike T above), so a narrow
+    # band counts as much as a wide one; not the share of total positive flux the name suggests. The chip computes the
+    # same quantity (SharedSpectralAnalysis::computeSnareBandFlux) and the weights were fitted on it, so weighting by
+    # WIDTHS would need both sides changed and a refit.
     fsum = F.sum(1)
     cols["noise_flux_share"] = F[:, NOISE_BANDS].sum(1)[n] / (fsum[n] + EPS)
     cols["p25_hz"] = spectral_percentile(T[n], 0.25)
@@ -324,6 +328,19 @@ def predict(w: np.ndarray, X: np.ndarray) -> np.ndarray:
     return sigmoid(np.asarray(X, float) @ w[1:] + w[0])
 
 
+def fit_standardised(X: np.ndarray, y: np.ndarray, lam: float) -> np.ndarray:
+    """fit_logistic on X standardised with X's own pooled mean and spread (a constant feature: spread 1, weight 0
+    either way), the weights mapped back onto X's raw scale: predict(w, X_raw) is the standardised model's."""
+    X = np.asarray(X, float)
+    mu, sd = X.mean(0), X.std(0)
+    sd[sd == 0] = 1.0
+    w = fit_logistic((X - mu) / sd, y, lam)
+    v = w.copy()
+    v[1:] = w[1:] / sd
+    v[0] = w[0] - float((w[1:] * mu / sd).sum())
+    return v
+
+
 # --- leave one track out -------------------------------------------------------------------------------------
 # A model track: {"name", "Z" (candidates x features, normalised), "y" (snare-matched), "t" (label clock),
 # "snares" (human snares in the window)}.
@@ -333,36 +350,34 @@ def mean_f(tracks: list[dict], probs: list[np.ndarray], tau: float) -> float:
     return float(np.mean([prf(tr["snares"], tr["t"][p >= tau])["f"] for tr, p in zip(tracks, probs)]))
 
 
-def choose(train: list[dict], lambdas=LAMBDAS, taus=TAUS) -> dict:
+def choose(train: list[dict], lambdas=LAMBDAS, taus=TAUS, fit: Callable | None = None) -> dict:
     """Pick the L2 weight and the threshold by an inner leave-one-track-out over the training tracks only (best mean
-    snare F), then fit on all of them. Returns {"w", "lam", "tau", "inner_f"}."""
+    snare F), then fit on all of them. fit: fit_logistic (None), or fit_standardised (choose_raw). Returns {"w",
+    "lam", "tau", "inner_f"}."""
+    fit = fit or fit_logistic
     best = None
     for lam in lambdas:
         oof = []
         for j in range(len(train)):
             rest = [t for k, t in enumerate(train) if k != j]
-            w = fit_logistic(np.vstack([t["Z"] for t in rest]), np.concatenate([t["y"] for t in rest]), lam)
+            w = fit(np.vstack([t["Z"] for t in rest]), np.concatenate([t["y"] for t in rest]), lam)
             oof.append(predict(w, train[j]["Z"]))
         for tau in taus:
             f = mean_f(train, oof, tau)
             if best is None or f > best[0]:
                 best = (f, lam, tau)
     f, lam, tau = best
-    w = fit_logistic(np.vstack([t["Z"] for t in train]), np.concatenate([t["y"] for t in train]), lam)
+    w = fit(np.vstack([t["Z"] for t in train]), np.concatenate([t["y"] for t in train]), lam)
     return {"w": w, "lam": lam, "tau": float(tau), "inner_f": f}
 
 
-def choose_raw(train: list[dict]) -> dict:
-    """choose() on raw features standardised with the training tracks' pooled mean and spread (fitted inside the
-    fold), its weights mapped back onto the raw scale: the same score without the track-relative normalisation."""
-    X = np.vstack([t["Z"] for t in train])
-    mu, sd = X.mean(0), X.std(0)
-    sd[sd == 0] = 1.0                                # a constant feature: weight 0 either way
-    m = choose([{**t, "Z": (t["Z"] - mu) / sd} for t in train])
-    w = m["w"].copy()
-    w[1:] = m["w"][1:] / sd
-    w[0] = m["w"][0] - float((m["w"][1:] * mu / sd).sum())
-    return {**m, "w": w}
+def choose_raw(train: list[dict], **kw) -> dict:
+    """choose() on raw features, every fit standardised with its own training tracks' pooled mean and spread (each
+    inner split's with the rest's, the final fit's with all of train: no validation track reaches the scaler that
+    scores it), the weights on the raw scale: the same score without the track-relative normalisation. (Until
+    2026-12-08 one scaler was fitted on all of train before the inner splits, so each inner validation track's
+    statistics shaped the lambda and threshold chosen on it.)"""
+    return choose(train, fit=fit_standardised, **kw)
 
 
 def loto(tracks: list[dict], chooser: Callable[[list[dict]], dict] = choose) -> list[dict]:
@@ -521,6 +536,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, level_
     # The normaliser's own warm-up (its first MIN_SEEN candidates) can fall after WARMUP_S on a track with a quiet
     # intro: those candidates have no z, so the score can't pick them (they still count for coverage and the floor).
     zs = ~np.isnan(Zw).any(axis=1)
+    zf = ~np.isnan(Z).any(axis=1)                  # the same over every candidate (Zw[zs] is Z[zf & w], in order)
 
     _, em = match(snares, tw, TOL)                 # one-to-one, closest first
     y = em
@@ -582,8 +598,13 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, level_
         # For later stages (refits without the harness): every scored candidate.
         "feature_names": names,
         "cand": {"t": tw.round(4).tolist(), "cls": cls.tolist(), "X": Xw.round(4).tolist(), "Z": Zw.round(3).tolist()},
-        "_model": {"name": stem, "Z": Zw[zs], "y": y[zs], "t": tw[zs], "snares": snares},
-        "_model_raw": {"name": stem, "Z": Xw[zs], "y": y[zs], "t": tw[zs], "snares": snares},
+        # The scored rows (inside the reviewed window after warm-up, with z values), and the whole stream of candidates
+        # with z values beside them (*_full; in_w marks the scored rows in it, in order): an adaptive decision rule
+        # (stage B) runs over the whole stream, as on a chip, and is scored on the window only.
+        "_model": {"name": stem, "Z": Zw[zs], "y": y[zs], "t": tw[zs], "snares": snares,
+                   "Z_full": Z[zf], "t_full": ct[zf], "in_w": w[zf]},
+        "_model_raw": {"name": stem, "Z": Xw[zs], "y": y[zs], "t": tw[zs], "snares": snares,
+                       "Z_full": X[zf], "t_full": ct[zf], "in_w": w[zf]},
         "_zs": zs,
         "_ctx": {"origin": origin, "step": step, "bars": bars, "start": start_s, "end": end - lag},
         "_fr": fr, "_ranges": ranges, "_lag": lag,   # for later stages' baselines (not written to the JSON)

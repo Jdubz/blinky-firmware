@@ -168,15 +168,34 @@ def mode_bias(stem, exe, fps, ffmpeg, tmpd) -> dict:
     det_off = det_off - lag  # same clock alignment as the bias-on run
     g = R.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end)
     wins, _, _ = C.score_windows(rows_on, cycles_on, kicks, snares, det_on, lag, g["beat_s"], end)
-    good = [(w["t0"], w["t0"] + C.WIN_S) for w in wins if w["T3"] >= 0.5]
+    good, bad = window_classes(wins)
     hits, hcls = drum_hits(kicks, snares)
     is_k = np.array(["kick" in c for c in hcls])
     is_s = np.array(["snare" in c for c in hcls])
 
-    out = {"track": stem, "good_window_share": round(len(good) / max(1, len(wins)), 3), **chk.as_dict()}
+    out = {"track": stem, "good_window_share": round(sum(w["T3"] >= 0.5 for w in wins) / max(1, len(wins)), 3),
+           **chk.as_dict()}
     for name, det in (("on", det_on), ("off", det_off)):
-        out[name] = split_scores(hits, is_k, is_s, det, good)
+        out[name] = split_scores(hits, is_k, is_s, det, good, bad)
     return out
+
+
+def window_classes(wins: list[dict]) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """(T3-good intervals, T3-bad intervals) that don't overlap: the windows are WIN_S long every HOP_S, so each
+    window's class is given to its own slice, from its start to the next window's start (at most WIN_S; the last
+    window keeps its whole span). Windows with T3 undefined (nan) are in neither class, and neither is time no window
+    scored. (Until 2026-12-08 the union of the overlapping good windows was "good" and everything else "bad", so a bad
+    window's events under a good neighbour counted as good, and unscored time as bad.)"""
+    t0 = [w["t0"] for w in wins]
+    good, bad = [], []
+    for i, w in enumerate(wins):
+        a = t0[i]
+        b = min(t0[i + 1], a + C.WIN_S) if i + 1 < len(wins) else a + C.WIN_S
+        if w["T3"] >= 0.5:
+            good.append((a, b))
+        elif w["T3"] < 0.5:
+            bad.append((a, b))
+    return good, bad
 
 
 def in_windows(x: np.ndarray, windows: list[tuple[float, float]]) -> np.ndarray:
@@ -185,43 +204,56 @@ def in_windows(x: np.ndarray, windows: list[tuple[float, float]]) -> np.ndarray:
 
 
 def split_scores(hits: np.ndarray, is_k: np.ndarray, is_s: np.ndarray, det: np.ndarray,
-                 good: list[tuple[float, float]]) -> dict:
+                 good: list[tuple[float, float]], bad: list[tuple[float, float]] | None = None) -> dict:
     """D2's scores of the detections against the human hits, over the track ("all") and split by T3 window class
-    ("T3_good": inside a window where T3 >= 0.5, "T3_bad": the rest). The detections are matched to the hits once,
-    over the whole track (one-to-one, closest first, +-DRUM_TOL_SEC); each pair then counts in the class of its human
-    hit's time, each unmatched hit or detection in its own. So every detection and every hit is in exactly one class,
-    and a pair straddling a window edge is one hit, not a miss in one class and a false hit in the other (the flaw
-    matching within each class had until 2026-12-04; the scorer's T3 rule, confidence_study.score_windows)."""
+    ("T3_good": inside a good interval, "T3_bad": inside a bad one; window_classes; bad None: everything outside the
+    good intervals). The detections are matched to the hits once, over the whole track (one-to-one, maximum matching,
+    +-DRUM_TOL_SEC); each pair then counts in the class of its human hit's time, each unmatched hit or detection in its
+    own. So every detection and every hit is in at most one class (exactly one when bad is None), and a pair
+    straddling a window edge is one hit, not a miss in one class and a false hit in the other (the flaw matching within
+    each class had until 2026-12-04; the scorer's T3 rule, confidence_study.score_windows). A class's counts are always
+    reported; only a metric whose own denominator is empty is None (hits but no detections: recall 0, precision
+    None)."""
     det = np.sort(np.asarray(det, float))
     hm, dm = np.zeros(len(hits), bool), np.zeros(len(det), bool)
     det_t = det.copy()                  # each detection's class time: its hit's if matched
     for i, j in C.pair_index(hits, det, DRUM_TOL_SEC):
         hm[i], dm[j], det_t[j] = True, True, hits[i]
     hg, dg = in_windows(hits, good), in_windows(det_t, good)
+    hb, db = (~hg, ~dg) if bad is None else (in_windows(hits, bad), in_windows(det_t, bad))
 
     def scores(sel_h, sel_d):
-        if not sel_h.any() or not sel_d.any():
-            return None
-        p, r = float(dm[sel_d].mean()), float(hm[sel_h].mean())
+        p = float(dm[sel_d].mean()) if sel_d.any() else None
+        r = float(hm[sel_h].mean()) if sel_h.any() else None
         k, s_ = sel_h & is_k, sel_h & is_s
-        return {"drum_f": round(2 * p * r / (p + r), 3) if p + r else 0.0, "precision": round(p, 3),
+        f_ = None if p is None or r is None else round(2 * p * r / (p + r), 3) if p + r else 0.0
+        return {"drum_f": f_, "precision": None if p is None else round(p, 3),
                 "kick_r": round(float(hm[k].mean()), 3) if k.any() else None,
                 "snare_r": round(float(hm[s_].mean()), 3) if s_.any() else None,
                 "detections": int(sel_d.sum()), "matched": int(dm[sel_d].sum()), "hits": int(sel_h.sum())}
 
     every_h, every_d = np.ones(len(hits), bool), np.ones(len(det), bool)
-    return {"all": scores(every_h, every_d), "T3_good": scores(hg, dg), "T3_bad": scores(~hg, ~dg)}
+    return {"all": scores(every_h, every_d), "T3_good": scores(hg, dg), "T3_bad": scores(hb, db)}
 
 
 FRACTIONAL_BPMS = [120.0, 122.0, 123.0, 125.0, 126.7, 128.0, 131.3, 135.0]
+OSS_FRAMES = 792    # AudioTracker::OSS_BUFFER_SIZE: the accent fold's snapshot, full on every decision after 20 s
+PLP_DECAY = 0.2     # AudioTracker::plpDecayRate's default: the accent fold's recency decay per epoch
+
+
+def fold_gain(period: int, n: int = OSS_FRAMES, decay: float = PLP_DECAY) -> float:
+    """sum_k k w_k / sum_k w_k over the accent fold's epochs at the integer period: every complete epoch in the n-frame
+    snapshot (AudioTracker's accent fold has no epoch cap; the 12-epoch cap, MAX_EPOCHS, is the PLP fold's). Frames of
+    accent shift per frame of (fractional - integer) period."""
+    ep = (n - period) // period + 1
+    w = np.exp(-decay * np.arange(ep))
+    return float((np.arange(ep) * w).sum() / w.sum())
 
 
 def mode_fractional(exe: str, fps: float, tmpd: Path, extra: tuple = ()) -> list[dict]:
     """D3 follow-up on synthetic four-on-the-floor: does the accent's residual follow the gap between the
     fractional period and the integer period the accent fold uses (shift ~ sum_k k w_k / sum w_k * delta)?"""
     import synth as SY
-    w = np.exp(-0.2 * np.arange(12))
-    gain = float((np.arange(12) * w).sum() / w.sum())          # ~4 frames of shift per frame of delta
     out = []
     for bpm in FRACTIONAL_BPMS:
         pcm_arr, truth = SY.scenario(f"steady:{bpm}")
@@ -244,8 +276,11 @@ def mode_fractional(exe: str, fps: float, tmpd: Path, extra: tuple = ()) -> list
         delay = bassflux_delay(frames, k)
         late = acf[(acf["new_valid"] == 1) & (acf["apply_frame"] / 62.5 > 20.0)]
         dlt = float(np.median(late["new_period_f"] - late["new_period"])) if len(late) else float("nan")
+        # each decision's shift from its own period's epoch count (~4.4 frames of shift per frame of delta at 128 BPM)
+        shifts = [fold_gain(int(P_)) * (pf - P_) for P_, pf in zip(late["new_period"], late["new_period_f"])]
+        shift = float(np.median(shifts)) if shifts else float("nan")
         out.append({"bpm": bpm, "period_f": round(float(np.median(late["new_period_f"])), 3) if len(late) else None,
-                    "delta_frames": round(dlt, 3), "predicted_shift_ms": round(-gain * dlt / 62.5 * 1000, 1),
+                    "delta_frames": round(dlt, 3), "predicted_shift_ms": round(-shift / 62.5 * 1000, 1),
                     "residual_ms": round((off - (delay - lag)) * 1000, 1)})
     return out
 
@@ -433,7 +468,7 @@ def report(mode: str, rows: list[dict]) -> str:
             a, b = r["on"]["all"], r["off"]["all"]
             g1, g2 = r["on"]["T3_good"], r["off"]["T3_good"]
             b1, b2 = r["on"]["T3_bad"], r["off"]["T3_bad"]
-            pair = lambda x, y, k: f"{f(x[k]) if x else '-'} / {f(y[k]) if y else '-'}"  # noqa: E731
+            pair = lambda x, y, k: f"{f(x[k])} / {f(y[k])}"  # noqa: E731
             lines.append(f"| {r['track']} | {r['good_window_share']} | {pair(a, b, 'drum_f')} | {pair(a, b, 'precision')} | "
                          f"{pair(a, b, 'kick_r')} | {pair(a, b, 'snare_r')} | {pair(g1, g2, 'drum_f')} | {pair(b1, b2, 'drum_f')} |")
     return "\n".join(lines)

@@ -339,7 +339,8 @@ def t3_offset_search(pred: np.ndarray, span: tuple[float, float], hits: np.ndarr
     """The constant offset (s) that maximises T3's total F over the track, searched over OFFSET_SEARCH_S (+-100 ms):
     T3's offset until 2026-12-05, now the cross-check only (offset_check). F is flat over a tolerance-wide plateau:
     take its middle, then refine by the median timing error of the matched pairs (the first maximum alone would report
-    the plateau's edge, not the offset). None without predictions."""
+    the plateau's edge, not the offset). With several disjoint maximal plateaus the first is taken (the median of all
+    the maximising offsets could fall between them, where nothing matches). None without predictions."""
     pred = np.sort(np.asarray(pred, float))
     if not len(pred):
         return None
@@ -350,7 +351,14 @@ def t3_offset_search(pred: np.ndarray, span: tuple[float, float], hits: np.ndarr
         return 2 * len(pairs(act_all, pred - off, tol)) / n if n else 0.0
 
     fs = np.array([total_f(o) for o in OFFSET_SEARCH_S])
-    off0 = float(np.median(OFFSET_SEARCH_S[fs >= fs.max() - 1e-9]))
+    best = fs >= fs.max() - 1e-9
+    i0 = int(np.argmax(best))
+    i1 = i0
+    while i1 + 1 < len(best) and best[i1 + 1]:
+        i1 += 1
+    off0 = float((OFFSET_SEARCH_S[i0] + OFFSET_SEARCH_S[i1]) / 2)
+    if total_f(off0) < fs.max() - 1e-9:   # the middle of an even plateau is between grid points: keep its end
+        off0 = float(OFFSET_SEARCH_S[i0])
     res = [p - a for a, p in pairs(act_all, pred - off0, tol)]
     return off0 + (float(np.median(res)) if res else 0.0)
 
@@ -1016,14 +1024,12 @@ def score_windows(rows: np.ndarray, cycles: list[TrackerCycle], kicks: np.ndarra
         rec["T3_30"] = t3_30[i]
         for h in HORIZONS:
             rec[f"T3_h{h}"] = hz[h][i]
+        # each metric is undefined only when its own denominator is empty: detections with no human hit near them
+        # are precision 0, kicks with no detection kick recall 0
         dw = (det_t >= w0) & (det_t < w1)
-        hw = (hits >= w0) & (hits < w1)
-        if dw.any() and hw.any():
-            rec["T4_precision"] = float(det_m[dw].mean())
-            kk = hw & is_kick
-            rec["T4_kick_recall"] = float(hit_m[kk].mean()) if kk.any() else float("nan")
-        else:
-            rec["T4_precision"] = rec["T4_kick_recall"] = float("nan")
+        kk = (hits >= w0) & (hits < w1) & is_kick
+        rec["T4_precision"] = float(det_m[dw].mean()) if dw.any() else float("nan")
+        rec["T4_kick_recall"] = float(hit_m[kk].mean()) if kk.any() else float("nan")
         for s, v in sig_rows.items():
             vv = v[rm]
             rec[s] = float(np.nanmean(vv)) if np.isfinite(vv).any() else float("nan")

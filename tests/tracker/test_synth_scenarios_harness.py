@@ -56,6 +56,8 @@ def test_a13_sparse_kicks_hold_the_beat_family(run):
     late = [d for d in sig["dec"] if d["t"] > 15]
     g_ok = [RR.same_family(d["g"], beat_f) for d in late if d["g"]]
     assert g_ok and np.mean(g_ok) >= 0.9, np.mean(g_ok)
-    locks = [d["L"] for d in late if d["L"]]
+    # L is the decision itself (g) until S1 locks, so the lock is checked first: held through the late window.
+    assert late and np.mean([d["locked"] for d in late]) >= 0.9, np.mean([d["locked"] for d in late])
+    locks = [d["L"] for d in late if d["locked"] and d["L"]]
     assert locks and np.mean([RR.same_family(L, beat_f) for L in locks]) >= 0.9
     assert sig["switches"] <= 1, sig["switches"]

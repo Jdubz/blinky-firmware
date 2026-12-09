@@ -40,7 +40,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from consistency import MATCH_TOL_S, find_repetition  # noqa: E402
+from consistency import MATCH_TOL_S, _match, find_repetition  # noqa: E402
 from run_tracker_eval import (  # noqa: E402
     CORPUS,
     DEVICE_LEVEL_DB,
@@ -77,12 +77,28 @@ def nearest(xs: np.ndarray, t: float) -> int:
     return min(cands, key=lambda k: abs(xs[k] - t))
 
 
+def fires_per_run(runs: list[tuple[np.ndarray, np.ndarray]], label_times: np.ndarray,
+                  tol: float = DRUM_TOL_SEC) -> tuple[np.ndarray, np.ndarray]:
+    """(fires, strengths), each labels x runs: per run, the labels matched one-to-one to that run's detections within
+    tol (a maximum matching, chronological: consistency._match, blinky_scoring's match_count policy), so one onset
+    fires for one label only; strength nan where it didn't fire. label_times on the runs' clock, sorted."""
+    lt = np.asarray(label_times, float)
+    fires = np.zeros((len(lt), len(runs)), bool)
+    strs = np.full((len(lt), len(runs)), np.nan)
+    for r, (t, v) in enumerate(runs):
+        o = np.argsort(t)
+        for i, j in _match(lt, np.asarray(t, float)[o], tol):
+            fires[i, r], strs[i, r] = True, float(np.asarray(v, float)[o][j])
+    return fires, strs
+
+
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, control: bool) -> dict:
     pcm = tmpd / f"{stem}.pcm"
     rep = find_repetition(decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB))
     base = np.fromfile(pcm, dtype="<i2")
     labels = load_drum_labels(drum_label_path(CORPUS, stem), CORPUS / f"{stem}.onsets_consensus.json")
     runs = []  # per shift: (onset times on the audio clock, strengths)
+    ends = []  # per shift: the recording's end on the audio clock
     for i, shift in enumerate(SHIFTS):
         s, seed = (0, i + 1) if control else (shift, 1)
         p = tmpd / f"{stem}_{s}.pcm"
@@ -90,25 +106,23 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, contro
         rows = run_harness(exe, p, tmpd / f"{stem}_{i}.csv", fps, 0.25, seed)
         t, v = edges(rows)
         runs.append((t - s / SAMPLE_RATE, v))
+        ends.append(float(rows["t_ms"][-1]) / 1000.0 - s / SAMPLE_RATE)
     t0 = runs[0][0]
-    end = float(t0[-1]) if len(t0) else WARMUP_S
+    # The scoring end: the recordings' common end, not a run's last detection (labels after that stayed out of the
+    # denominator, and a run with no detections scored no hit at all)
+    end = min(ends)
     lag_s = (score_drums(list(zip(t0[t0 >= WARMUP_S], np.ones(int((t0 >= WARMUP_S).sum())), strict=True)),
                          labels.window(WARMUP_S, end), end - WARMUP_S).lag_ms or 0.0) / 1000.0
 
     hits = []  # (kind, label time, fires per shift, strength per shift)
     for kind, xs in (("kick", labels.kicks), ("snare", labels.snares)):
-        for lt in xs:
-            if lt + lag_s < WARMUP_S or lt + lag_s > end:
-                continue
-            fires, strs = [], []
-            for t, v in runs:
-                k = nearest(t, lt + lag_s)
-                ok = k >= 0 and abs(t[k] - (lt + lag_s)) <= DRUM_TOL_SEC
-                fires.append(ok)
-                strs.append(float(v[k]) if ok else float("nan"))
-            hits.append((kind, float(lt), fires, strs))
+        lts = np.sort([float(x) for x in xs if WARMUP_S <= x + lag_s <= end])
+        fires, strs = fires_per_run(runs, lts + lag_s)
+        for i, lt in enumerate(lts):
+            hits.append((kind, float(lt), fires[i].tolist(), strs[i].tolist()))
 
-    # Repeated pairs: same-kind label one repeat lag later, both in repeated audio.
+    # Repeated pairs: same-kind label one repeat lag later, where the audio at the first repeats one lag later (the
+    # mask at t means t matches t + L; requiring it at the second label too asked for a third occurrence at t + 2L).
     L = rep.lag_s
     pairs = incons = incons_phase = 0
     for kind in ("kick", "snare"):
@@ -118,7 +132,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, contro
             j = nearest(times, h[1] + L)
             if j < 0 or j == i or abs(times[j] - (h[1] + L)) > MATCH_TOL_S:
                 continue
-            if not rep.repeated(np.array([h[1], times[j]])).all():
+            if not rep.repeated(np.array([h[1]]))[0]:
                 continue
             a, b = h[2], hk[j][2]
             pairs += 1

@@ -202,6 +202,9 @@ class WeightedRepetition(REP.Q8Repetition):
         self.alpha, self.beta = q8(self.alpha), q8(self.beta)
         return out
 
+    def _ceil_summed(self):
+        """Nothing here: remap() below rebuilds c and n and then halves the summed bins with them, in Q8."""
+
     def remap(self, cycle_s, family_tol=0.04, lock_s=None):
         """Q8Repetition.remap, with c and n following alpha and beta."""
         old_nb, c, n = self.nb, self.c.copy(), self.n.copy()

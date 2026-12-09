@@ -444,7 +444,9 @@ def scenario(name: str, seed: int = 0, solo: str | None = None) -> tuple[np.ndar
     elif name == "A9":
         tr = Track(60, seed)
         n = int(60 * SR)
-        tr.x[:n] = pink(n, tr.rng) * 10 ** (MIX_RMS_DBFS / 20)
+        noise = pink(n, tr.rng) * 10 ** (MIX_RMS_DBFS / 20)
+        if tr.solo is None or "NOISE" in tr.solo.split(","):   # the noise's solo key: NOISE
+            tr.x[:n] = noise
         tr.truth.beat_s = 0.0
         x = tr.x[:n] * 32768.0 * 10 ** (DEVICE_LEVEL_DB / 20)
         return np.clip(np.round(x), -32768, 32767).astype("<i2"), tr.truth
