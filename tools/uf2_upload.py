@@ -216,6 +216,9 @@ def _same_port(a, b):
     usually given the /dev/ttyACMn it points to (or the other way round), so both sides are
     resolved. Comparing only this tool's side missed every server device, so the release
     and its reconnect hold never happened (test box, 2026-11-23).
+
+    Raises OSError naming both paths when they can't be resolved: that is not "a different
+    port", and treating it as one would skip the release without saying why.
     """
     if not a or not b:
         return False
@@ -223,8 +226,8 @@ def _same_port(a, b):
         return True
     try:
         return Path(a).resolve() == Path(b).resolve()
-    except OSError:
-        return False
+    except (OSError, RuntimeError) as e:  # RuntimeError: a symlink loop (Python < 3.13)
+        raise OSError(f"can't resolve serial ports {a!r} and {b!r}: {e}") from e
 
 
 def _request_server_release(port, verbose=False, hold_seconds=None):
@@ -246,10 +249,14 @@ def _request_server_release(port, verbose=False, hold_seconds=None):
 
     # Find device on this port
     device_id = None
-    for dev in devices:
-        if _same_port(dev.get("port", ""), port):
-            device_id = dev.get("id")
-            break
+    try:
+        for dev in devices:
+            if _same_port(dev.get("port", ""), port):
+                device_id = dev.get("id")
+                break
+    except OSError as e:
+        print(f"  WARNING: can't tell which blinky-server device is on {port}, so it was not released: {e}")
+        return False
 
     if not device_id:
         if verbose:
@@ -284,22 +291,25 @@ def _request_server_reconnect(port, verbose=False):
     except (URLError, OSError, json.JSONDecodeError):
         return  # Server not running
 
-    for dev in devices:
-        if _same_port(dev.get("port", ""), port):
-            device_id = dev.get("id")
-            try:
-                req = Request(
-                    f"{BLINKY_SERVER_URL}/api/devices/{device_id}/reconnect",
-                    method="POST",
-                    headers={"Content-Type": "application/json"},
-                    data=b"{}",
-                )
-                urlopen(req, timeout=5)
-                if verbose:
-                    print(f"  Reconnected {device_id[:12]} via blinky-server")
-            except (URLError, OSError):
-                pass
-            return
+    try:
+        dev = next((d for d in devices if _same_port(d.get("port", ""), port)), None)
+    except OSError as e:
+        print(f"  WARNING: can't tell which blinky-server device is on {port}, so none was reconnected: {e}")
+        return
+    if dev is not None:
+        device_id = dev.get("id")
+        try:
+            req = Request(
+                f"{BLINKY_SERVER_URL}/api/devices/{device_id}/reconnect",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+                data=b"{}",
+            )
+            urlopen(req, timeout=5)
+            if verbose:
+                print(f"  Reconnected {device_id[:12]} via blinky-server")
+        except (URLError, OSError):
+            pass
 
 
 # ============================================================
@@ -1106,13 +1116,20 @@ def trigger_bootloader(port, verbose=False):
         # disconnects during reset, causing a power-on reset that clears
         # GPREGRET. Asserting power ON before the reset reduces (but may
         # not eliminate) this race condition.
+        # Best effort: a failure here only loses that protection, so report it and go on.
         if hub_path:
             uhubctl = shutil.which("uhubctl")
             if uhubctl:
-                subprocess.run(
-                    ["sudo", uhubctl, "-l", hub_path, "-p", str(hub_port), "-a", "1"],
-                    capture_output=True, timeout=5,
-                )
+                try:
+                    result = subprocess.run(
+                        ["sudo", uhubctl, "-l", hub_path, "-p", str(hub_port), "-a", "1"],
+                        capture_output=True, text=True, timeout=5,
+                    )
+                    if result.returncode != 0:
+                        print(f"  uhubctl port power lock failed (exit {result.returncode})"
+                              + (f": {result.stderr.strip()}" if result.stderr.strip() else ""))
+                except subprocess.TimeoutExpired:
+                    print("  uhubctl port power lock timed out")
 
         # Fresh serial connection for each attempt. Reusing across retries
         # leads to stale fds after the device resets and re-enumerates.

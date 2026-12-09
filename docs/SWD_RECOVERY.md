@@ -60,7 +60,7 @@ kill every OpenOCD and re-authorize it: `echo 0 | sudo tee /sys/bus/usb/devices/
 
 ```bash
 ./scripts/swd_recover.sh probe          # read-only: lock state, reset-loop check, FICR/UICR/settings
-./scripts/swd_recover.sh backup DIR     # 1 MB flash + UICR + FICR dump, sha256 (needs a halt)
+./scripts/swd_recover.sh backup DIR     # 1 MB flash + UICR + FICR dump, sha256 (needs a halt; ends with reset run)
 ./scripts/swd_recover.sh restore        # backup → CTRL-AP erase → golden image + verify → reset
 ./scripts/swd_recover.sh restore --release b217
 ./scripts/swd_recover.sh restore --app path/to/app.hex --bootloader path/to/bl.uf2
@@ -72,7 +72,19 @@ kill every OpenOCD and re-authorize it: `echo 0 | sudo tee /sys/bus/usb/devices/
 - the latest stable release hex (`tools/firmware_release.py download`, sha256-verified)
 - the settings page
 
-`swd_image.py merge` refuses overlapping inputs. Every OpenOCD step retries,
+A candidate (`--release`) or a local `--app` image is non-stable firmware, so
+`restore` reads the chip's FICR DEVICEID (its USB serial) first and takes it
+only for a listed test device: the serial's entry in the box's
+`~/.config/blinky/devices/box_chips.json` must be in `devices/test_devices.json`
+(`tools/firmware_release.py is-test-chip`). An unreadable FICR refuses it; the
+latest stable needs no check.
+
+`swd_image.py` checks its inputs before anything is erased: HEX record lengths
+and checksums, no address written twice, every UF2 block exactly once, the
+bootloader's UICR words (`NRFFW[0]=0xF4000`, `NRFFW[1]=0xFE000`), and an app
+that is only app-region data with its vector table at 0x27000 (a RAM stack
+pointer and a Thumb reset handler inside the image). `swd_image.py merge`
+refuses overlapping inputs. Every OpenOCD step retries,
 because examine races a looping chip. Afterwards, check that the chip
 enumerates (`lsusb | grep 2886:`) and let it run ≥60 s before any further
 reset (CLAUDE.md, 60-second rule).

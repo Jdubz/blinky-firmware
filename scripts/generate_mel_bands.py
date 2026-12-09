@@ -20,10 +20,9 @@ parity assertion already in that file.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
-
-import numpy as np
 
 try:
     import librosa
@@ -53,17 +52,20 @@ def generate_mel_bands(
     # Use mel-frequency boundaries directly: librosa's mel filterbank places its
     # n_mels+2 boundary points at evenly-spaced mel frequencies, and the i-th
     # filter triangle has vertices at boundaries[i] / [i+1] / [i+2]. Quantize
-    # those frequencies to FFT bin indices.
+    # those frequencies to FFT bin indices the way the shipped table was made
+    # (SharedSpectralAnalysis.cpp, "Regenerate via"): floor the start and ceil
+    # the end, so the edges enclose the whole triangle, and round the center.
+    # The end stops at the last bin below Nyquist (n_fft/2 - 1), which the
+    # front end drops (tests/parity/spec/mel_frontend_v1.json).
     mel_freqs = librosa.mel_frequencies(n_mels=n_mels + 2, fmin=fmin, fmax=fmax, htk=True)
     bin_hz = sr / n_fft
+    last_bin = n_fft // 2 - 1
     bands: list[tuple[int, int, int, float]] = []
     empty_count = 0
     for i in range(n_mels):
-        # round() matches numpy's bankers-rounding which is what librosa uses
-        # internally when it discretizes mel boundaries onto FFT bins.
-        start = int(round(mel_freqs[i] / bin_hz))
+        start = math.floor(mel_freqs[i] / bin_hz)
         center = int(round(mel_freqs[i + 1] / bin_hz))
-        end = int(round(mel_freqs[i + 2] / bin_hz))
+        end = min(math.ceil(mel_freqs[i + 2] / bin_hz), last_bin)
         # If the band is fully collapsed (start>=end after rounding), the
         # firmware's triangle reconstruction yields weightSum==0 → boot
         # assert. Catch here. Note: center==start (with end>start) and
