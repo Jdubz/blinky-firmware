@@ -257,6 +257,19 @@ jobs:
           tests/unit/test_led_brightness.cpp -o build/test_led_brightness
         build/test_led_brightness
 
+    # device upload's JSON parser (config/DeviceConfigJson.h) on the pinned ArduinoJson: a key it
+    # doesn't name (the removed buttonPin) changes nothing, and StoredDeviceConfig's flash layout holds.
+    - name: Device config JSON (UBSan)
+      run: |
+        ver=$(python3 -c "import json; print(next(l.split('@')[1] for l in json.load(open('tools/targets/nrf52840.json'))['libraries'] if l.startswith('ArduinoJson@')))")
+        git clone --quiet --depth 1 --branch "v$ver" https://github.com/bblanchon/ArduinoJson.git build/ArduinoJson
+        # -Wno-maybe-uninitialized: GCC's false positive on ArduinoJson's own iterator() once
+        # inlined into this file (-isystem can't hide a warning reported at the inlined site).
+        g++ -std=c++17 -Wall -Wextra -Werror -Wno-maybe-uninitialized -O1 -g -fsanitize=undefined -fno-sanitize-recover=all \
+          -isystem build/ArduinoJson/src -I blinky-things \
+          tests/unit/test_device_config_json.cpp -o build/test_device_config_json
+        build/test_device_config_json
+
     # The settings journal (#49) on a simulated NOR flash: no erase at run time after
     # boot, every save read back, a power cut after any word keeps the old or new state.
     # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless

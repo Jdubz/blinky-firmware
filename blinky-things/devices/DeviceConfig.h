@@ -82,14 +82,6 @@ struct MicConfig {
   uint8_t bufferSize;
 };
 
-struct InputConfig {
-  // GPIO pin for the "cycle to next generator" button. 0 = unused (no button).
-  // Pin is read with INPUT_PULLUP (button shorts to GND on press). The polling
-  // + debounce logic lives in the main loop; this struct just carries the
-  // wiring info from the per-device config.
-  uint8_t buttonPin;
-};
-
 struct DeviceConfig {
   const char* deviceName;
   MatrixConfig matrix;
@@ -97,5 +89,4 @@ struct DeviceConfig {
   IMUConfig imu;
   BlinkySerialConfig serial;
   MicConfig microphone;
-  InputConfig input;
 };
