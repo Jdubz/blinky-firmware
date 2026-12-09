@@ -57,6 +57,7 @@ CLI:
   firmware_release.py sign --tag bN --key-env VAR    (gated release -> signed OTA pair; CI only)
   firmware_release.py verify-signed --tag bN         (signature check, no key needed)
   firmware_release.py is-test-device <device_id>
+  firmware_release.py is-test-chip <usb_serial> [--chips FILE]   (box_chips.json -> test device)
   firmware_release.py download-staging --sha SHA [--out DIR]   (staging build, test devices only)
 
 Targets: what each build outputs, the release asset names, and which validators check it
@@ -81,6 +82,9 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tools"))
 import build_targets  # noqa: E402  (tools/targets/<id>.json)
 TEST_DEVICES = REPO / "devices" / "test_devices.json"
+# The test box's private chip map (blinky_time blinky_server/testing/box_config.py, never in git):
+# {USB serial: device id}, "_"-prefixed keys are comments.
+BOX_CHIPS = Path.home() / ".config" / "blinky" / "devices" / "box_chips.json"
 TAG_RE = re.compile(r"^b(\d+)$")
 
 
@@ -170,6 +174,28 @@ def require_test_device(device_id, what):
     if device_id not in load_test_devices():
         raise ReleaseError(f"{what} refused: '{device_id}' is not in {TEST_DEVICES.relative_to(REPO)}. "
                            "Only listed test devices take non-stable firmware.")
+
+
+def require_test_chip(serial, what, chips_path=None):
+    """A chip known only by its USB serial (its FICR DEVICEID, read over SWD by
+    scripts/swd_recover.sh): the box's box_chips.json must map it to a listed test device.
+    Returns that device id."""
+    path = Path(chips_path) if chips_path else BOX_CHIPS
+    try:
+        chips = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        chips = {}
+    except (OSError, ValueError) as e:
+        raise ReleaseError(f"{what} refused: {path} unreadable ({e})")
+    if not isinstance(chips, dict):
+        raise ReleaseError(f"{what} refused: {path} is not an object of USB serial -> device id")
+    by_serial = {str(k).upper(): v for k, v in chips.items() if not str(k).startswith("_")}
+    device_id = by_serial.get(serial.upper())
+    if not isinstance(device_id, str) or not device_id:
+        raise ReleaseError(f"{what} refused: chip {serial} is not in {path}, so it can't be shown "
+                           "to be a test device. Only listed test devices take non-stable firmware.")
+    require_test_device(device_id, what)
+    return device_id
 
 
 # ---------------------------------------------------------------- ESP32-S3 ---
@@ -837,6 +863,9 @@ def main():
     mi.add_argument("--keep", type=int, default=5, help="newest stable releases to mirror")
     t = sub.add_parser("is-test-device")
     t.add_argument("device_id")
+    tc = sub.add_parser("is-test-chip")
+    tc.add_argument("serial", help="the chip's USB serial (FICR DEVICEID1 then DEVICEID0, hex)")
+    tc.add_argument("--chips", help=f"the serial -> device id map (default {BOX_CHIPS})")
     sub.add_parser("check-clean")
     args = ap.parse_args()
     try:
@@ -894,6 +923,8 @@ def main():
         elif args.cmd == "is-test-device":
             require_test_device(args.device_id, "check")
             print("yes")
+        elif args.cmd == "is-test-chip":
+            print(require_test_chip(args.serial, "non-stable firmware", args.chips))
         elif args.cmd == "check-clean":
             require_clean_tree("--dev build")
             print("clean")

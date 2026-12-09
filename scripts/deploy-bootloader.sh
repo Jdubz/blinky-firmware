@@ -189,6 +189,42 @@ bl_changed() {
     [ "$post" != "$PRE_BL" ]              # both present → must differ
 }
 
+# The USB product id of the attached XIAO app (2886:xxxx), or empty.
+app_pid() {
+    local dp pid=""
+    for dp in /sys/bus/usb/devices/*; do
+        if [ -f "$dp/idVendor" ] && [ "$(cat "$dp/idVendor" 2>/dev/null)" = "2886" ]; then
+            pid=$(cat "$dp/idProduct" 2>/dev/null)
+        fi
+    done
+    echo "$pid"
+}
+
+# Ask the running app on $1 to enter its bootloader. Blinky's console has a `bootloader`
+# command; Seeed's factory app on a new Sense Plus (pid 8065) doesn't, so it gets the
+# 1200-baud touch its Arduino core handles (as tools/deploy_local.py does).
+enter_bootloader() {
+    local port="$1"
+    if [ "$(app_pid)" = "8065" ]; then
+        python3 -c "
+import serial, time
+s = serial.Serial('$port', 1200, timeout=1)
+time.sleep(0.1)
+s.dtr = False
+time.sleep(0.05)
+s.close()
+" 2>/dev/null || true
+    else
+        python3 -c "
+import serial, time
+s = serial.Serial('$port', 115200, timeout=1)
+s.write(b'bootloader\n')
+time.sleep(0.3)
+s.close()
+" 2>/dev/null || true
+    fi
+}
+
 DFU_DRIVE="$(find_automount || true)"
 if [ -z "$DFU_DRIVE" ]; then
     # Maybe already in DFU but not auto-mounted (headless).
@@ -203,13 +239,7 @@ if [ -z "$DFU_DRIVE" ]; then
         echo "       Plug device in, OR press reset to enter BL manually." >&2
         exit 3
     fi
-    python3 -c "
-import serial, time
-s = serial.Serial('$PORT', 115200, timeout=1)
-s.write(b'bootloader\n')
-time.sleep(0.3)
-s.close()
-" 2>/dev/null || true
+    enter_bootloader "$PORT"
     for w in $(seq 1 15); do
         sleep 1
         DFU_DRIVE="$(find_automount || true)"
@@ -302,13 +332,7 @@ if [ "$PID" = "8045" ] || [ "$PID" = "8065" ]; then
     # actually changed before reporting success.
     PORT="${PORT:-/dev/ttyACM0}"
     if [ -e "$PORT" ]; then
-        python3 -c "
-import serial, time
-s = serial.Serial('$PORT', 115200, timeout=1)
-s.write(b'bootloader\n')
-time.sleep(0.3)
-s.close()
-" 2>/dev/null || true
+        enter_bootloader "$PORT"
         VERIFY_DRIVE=""; VERIFY_MOUNTED=""
         for w in $(seq 1 10); do
             sleep 1
@@ -333,12 +357,14 @@ s.close()
             fi
         else
             cleanup_mount "$VERIFY_MOUNTED"
-            echo "WARNING: app booted (pid=$PID) but could not re-read INFO_UF2.TXT" >&2
-            echo "         to confirm the new BL version. Verify manually before sealing." >&2
+            echo "ERROR: app booted (pid=$PID) but could not re-read INFO_UF2.TXT" >&2
+            echo "       to confirm the new BL version. UNVERIFIED: check it by hand before sealing." >&2
+            exit 4
         fi
     else
-        echo "WARNING: no serial port at $PORT — cannot re-read the BL version to" >&2
-        echo "         confirm the update. App booted, but verify manually before sealing." >&2
+        echo "ERROR: no serial port at $PORT — cannot re-read the BL version to" >&2
+        echo "       confirm the update. App booted, but UNVERIFIED: check it by hand before sealing." >&2
+        exit 4
     fi
 elif bl_changed "${POST_BL:-}"; then
     echo "  device in BL DFU; BL version confirmed changed (pre='$PRE_BL' -> post='$POST_BL')"

@@ -148,3 +148,22 @@ def test_eio_before_sending_retries_instead_of_aborting(monkeypatch: pytest.Monk
     serial, opened = _bootloader_entry(monkeypatch, "reset", drives=[])
     assert serial is None  # both attempts hit EIO; the caller reports the failure
     assert len(opened) == 2 and all(p.writes == [] for p in opened)
+
+
+def test_unresolvable_port_is_reported_not_taken_as_no_device(
+    ports: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A port that can't be resolved isn't "no server device here": the release reports failure."""
+    tty, by_id = ports
+    server = _Server(by_id)
+    monkeypatch.setattr(uf2_upload, "urlopen", server)
+
+    def broken(self: Path, strict: bool = False) -> Path:
+        raise OSError("resolve failed")
+
+    monkeypatch.setattr(Path, "resolve", broken)
+    with pytest.raises(OSError, match="can't resolve serial ports"):
+        uf2_upload._same_port(by_id, tty)
+    assert not uf2_upload._request_server_release(tty, hold_seconds=90)
+    uf2_upload._request_server_reconnect(tty)
+    assert server.posts == []

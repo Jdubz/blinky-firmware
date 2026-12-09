@@ -152,7 +152,7 @@ def check_git_status():
         if result.stdout.strip():
             warning("Uncommitted changes detected. Consider committing before upload.")
             return False
-    except:
+    except (OSError, subprocess.SubprocessError):
         info("Git not available - skipping commit check")
     return True
 
