@@ -203,10 +203,23 @@ static void testRemapAtCeilingKeepsP() {
 static void testOffLockReportsNan() {
     RhythmSignals r;
     drive(r, 0, 3000, 30, 30.0f, 30);
-    CHECK(r.hasRepPred(), "scored while on the lock");
-    // the tracker's cycles wander to 45 (another family) while S1 holds 30: the cycles are skipped
+    CHECK(r.hasRepPred() && r.hasRepN(), "scored while on the lock");
+    // the tracker's cycles wander to 45 (another family) while S1 holds 30: the cycles are skipped, and report neither
+    // value (repN kept the last measured one until 2026-12-08)
     drive(r, 3000, 300, 30, 30.0f, 45);
     CHECK(!r.hasRepPred(), "off-lock cycles report no repPred (has %d, %f)", r.hasRepPred(), r.repPred());
+    CHECK(!r.hasRepN(), "off-lock cycles report no repN (has %d, %f)", r.hasRepN(), r.repN());
+}
+
+// Within the lock's family L tracks the tempo at its own multiple (plan 4.5, 2026-12-08): locked at 30, the decisions
+// move to 58.8, x2 of 29.4 (2% off 60: the family), and L follows to 29.4 with no switch. Until then L held 30.
+static void testLockTracksTheTempoAtX2() {
+    RhythmSignals r;
+    drive(r, 0, 3000, 30, 30.0f, 30);
+    CHECK(r.locked() && r.lockPeriod() == 30.0f, "locked at 30: %f", r.lockPeriod());
+    drive(r, 3000, 600, 30, 58.8f, 30);
+    CHECK(r.switches() == 0 && r.lockPeriod() == 58.8f * 0.5f, "L follows x2 decisions at its own level: %f, %u switches",
+          r.lockPeriod(), r.switches());
 }
 
 // S3 follows S1's lock in force at a cycle's start (plan 4.5, 4.7; 2026-12-05). Before the first lock L follows g,
@@ -259,9 +272,12 @@ static void testTrustFallsAtOnceRisesSlowly() {
     const float high = r.trust();
     CHECK(r.hasTrust() && high > 0.3f, "Q on steady kicks %f", high);
     // the pattern goes flat (peakiness 0 -> the map's floor): Q follows down at once
+    // (at the call, before another frame runs: a cycle wrap comes after the frame's onFrame, and the frame's outputs
+    // read Q; 2026-12-08, until then it fell only at the next onFrame)
     float flat[30];
     for (float& v : flat) v = 1.0f;
     r.onPattern(flat, 30);
+    CHECK(r.trust() <= 0.0001f, "Q at the flat pattern, before another frame %f", r.trust());
     r.onFrame(3000, 0.0f, 0.0f, 0.0f);
     CHECK(r.trust() <= 0.0001f, "Q after a flat pattern %f", r.trust());
     // a peaked pattern again: Q rises toward its target with a 2 s (125-frame) time constant, so it crosses
@@ -366,11 +382,13 @@ static float voteOf(const uint32_t* e, int n, uint32_t now) {
 
 static void testIoiBoundaries() {
     const uint32_t a[5] = {0, 30, 60, 90, 120}, b[5] = {1, 31, 61, 91, 121};
-    const uint32_t c[5] = {0, 64, 128, 192, 256}, d[5] = {0, 63, 126, 189, 252};
+    const uint32_t c[5] = {0, 80, 160, 240, 320}, d[5] = {0, 79, 158, 237, 316};
     CHECK(voteOf(a, 5, 500) == 0.0f, "the oldest event exactly 500 frames old must be out: vote %f", voteOf(a, 5, 500));
     CHECK(voteOf(b, 5, 500) == 30.0f, "499 frames old is in: vote %f", voteOf(b, 5, 500));
-    CHECK(voteOf(c, 5, 300) == 0.0f, "a 64-frame interval is out: vote %f", voteOf(c, 5, 300));
-    CHECK(voteOf(d, 5, 300) == 63.0f, "a 63-frame interval is in: vote %f", voteOf(d, 5, 300));
+    // 1.28 s, the ACF votes' longest beat lag (2026-12-08; it was 64 frames, and a kick every two beats below 117 BPM
+    // didn't vote)
+    CHECK(voteOf(c, 5, 400) == 0.0f, "an 80-frame interval is out: vote %f", voteOf(c, 5, 400));
+    CHECK(voteOf(d, 5, 400) == 79.0f, "a 79-frame interval is in: vote %f", voteOf(d, 5, 400));
 }
 
 // Events are stored mod 65536 and dropped once EVENT_KEEP (32768) frames old, and all of them after a jump that long in
@@ -823,6 +841,7 @@ int main() {
     testS3RemapFollowsTheLock();
     testS3KeepsItsCountsThroughLockDrift();
     testOffLockReportsNan();
+    testLockTracksTheTempoAtX2();
     testNoLockBeforeTheFirstLock();
     testCycleStartedBeforeTheLockHasNone();
     testLongCycleCounted();

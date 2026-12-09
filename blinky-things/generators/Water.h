@@ -25,7 +25,7 @@ struct WaterParams {
     float gravity;                // × traversalDim → downward acceleration (LEDs/sec²)
     float windBase;               // Base wind force (absolute, typically 0)
     float windVariation;          // × crossDim → turbulence amplitude (LEDs/sec)
-    float drag;                   // Drag coefficient (0-1, per frame damping)
+    float drag;                   // Velocity kept: damping rate (1 - drag) per second, dt-scaled (1 = no drag)
 
     // Drop appearance (fractions × device dimensions, scaled at use-time)
     float dropVelocityMin;        // × traversalDim → minimum downward velocity (LEDs/sec)

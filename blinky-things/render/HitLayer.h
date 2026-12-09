@@ -1,6 +1,7 @@
 #pragma once
 #include "RenderClock.h"
 #include <Arduino.h>
+#include <atomic>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -30,9 +31,22 @@ namespace HitLayer {
 struct State {
     volatile uint8_t strengthPct = 35;
     float tauS = 0.06f;
-    volatile uint32_t applied = 0;     // frames the layer lifted
-    volatile uint64_t ageSumUs = 0;    // sum of (present - hit) over those, us
-    volatile uint32_t ageMaxUs = 0;
+    // The stats, written by the LED transmit task and read by the console: a seqlock (the writer makes
+    // statSeq odd, writes, makes it even; the reader retries a read that overlapped a write), so the
+    // console gets a consistent snapshot (the 64-bit sum isn't one access on a 32-bit core, and the sum
+    // and count must be from one update) and the writer never waits. Atomic words between the sequence
+    // loads and fences, as core/audio/AudioBus.h.
+    std::atomic<uint32_t> statSeq{0};
+    std::atomic<uint32_t> applied{0};     // frames the layer lifted
+    std::atomic<uint32_t> ageSumLo{0};    // sum of (present - hit) over those, us: low and high words
+    std::atomic<uint32_t> ageSumHi{0};
+    std::atomic<uint32_t> ageMaxUs{0};
+};
+
+struct Stats {
+    uint32_t applied;
+    uint64_t ageSumUs;
+    uint32_t ageMaxUs;
 };
 
 inline State& state() {
@@ -50,10 +64,34 @@ inline float liftFor(float strength, uint32_t hitUs, uint32_t nowUs) {
     float a = (st.strengthPct * 0.01f) * strength * expf(-static_cast<float>(age) * 1e-6f / st.tauS);
     if (a > 1.0f) a = 1.0f;
     if (a < 0.01f) return 0.0f;
-    st.applied = st.applied + 1;
-    st.ageSumUs = st.ageSumUs + age;
-    if (age > st.ageMaxUs) st.ageMaxUs = age;
+    const uint32_t seq = st.statSeq.load(std::memory_order_relaxed);
+    st.statSeq.store(seq + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    const uint64_t sum = ((static_cast<uint64_t>(st.ageSumHi.load(std::memory_order_relaxed)) << 32) |
+                          st.ageSumLo.load(std::memory_order_relaxed)) + age;
+    st.applied.store(st.applied.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    st.ageSumLo.store(static_cast<uint32_t>(sum), std::memory_order_relaxed);
+    st.ageSumHi.store(static_cast<uint32_t>(sum >> 32), std::memory_order_relaxed);
+    if (age > st.ageMaxUs.load(std::memory_order_relaxed)) st.ageMaxUs.store(age, std::memory_order_relaxed);
+    st.statSeq.store(seq + 2, std::memory_order_release);
     return a;
+}
+
+// The console's consistent read of the stats (the seqlock above). The writer is one short update per
+// frame, so a retry is rare and brief.
+inline Stats stats() {
+    State& st = state();
+    for (;;) {
+        const uint32_t s1 = st.statSeq.load(std::memory_order_acquire);
+        Stats out;
+        out.applied = st.applied.load(std::memory_order_relaxed);
+        out.ageSumUs = (static_cast<uint64_t>(st.ageSumHi.load(std::memory_order_relaxed)) << 32) |
+                       st.ageSumLo.load(std::memory_order_relaxed);
+        out.ageMaxUs = st.ageMaxUs.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint32_t s2 = st.statSeq.load(std::memory_order_relaxed);
+        if (s1 == s2 && !(s1 & 1u)) return out;
+    }
 }
 
 inline bool handleCommand(const char* cmd, Print& out) {
@@ -78,12 +116,13 @@ inline bool handleCommand(const char* cmd, Print& out) {
     out.print(st.strengthPct);
     out.print(F(",\"tauMs\":"));
     out.print(static_cast<uint32_t>(st.tauS * 1000.0f));
+    const Stats ss = stats();
     out.print(F(",\"applied\":"));
-    out.print(st.applied);
+    out.print(ss.applied);
     out.print(F(",\"ageMeanUs\":"));
-    out.print(static_cast<uint32_t>(st.applied ? st.ageSumUs / st.applied : 0));
+    out.print(static_cast<uint32_t>(ss.applied ? ss.ageSumUs / ss.applied : 0));
     out.print(F(",\"ageMaxUs\":"));
-    out.print(st.ageMaxUs);
+    out.print(ss.ageMaxUs);
     out.println(F("}"));
     return true;
 }

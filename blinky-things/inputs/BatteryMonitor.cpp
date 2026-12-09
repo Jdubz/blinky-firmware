@@ -153,33 +153,16 @@ uint8_t BatteryMonitor::voltageToPercent(float v) {
   if (v <= VOLTAGE_CRITICAL) return PERCENT_CRITICAL;
   if (v >= VOLTAGE_FULL) return PERCENT_FULL;
 
-  // Piecewise linear approximation for a pleasant gauge
-  // Each segment interpolates between two voltage/percentage breakpoints
-  if (v < VOLTAGE_LOW) {
-    // CRITICAL -> LOW : 0% -> 10%
-    float range = VOLTAGE_LOW - VOLTAGE_CRITICAL;
-    float pctRange = PERCENT_LOW - PERCENT_CRITICAL;
-    return (uint8_t)(PERCENT_CRITICAL + (v - VOLTAGE_CRITICAL) * (pctRange / range) + 0.5f);
-  } else if (v < VOLTAGE_NOMINAL) {
-    // LOW -> NOMINAL : 10% -> 40%
-    float range = VOLTAGE_NOMINAL - VOLTAGE_LOW;
-    float pctRange = PERCENT_NOMINAL - PERCENT_LOW;
-    return (uint8_t)(PERCENT_LOW + (v - VOLTAGE_LOW) * (pctRange / range) + 0.5f);
-  } else if (v < VOLTAGE_GOOD) {
-    // NOMINAL -> GOOD : 40% -> 75%
-    float range = VOLTAGE_GOOD - VOLTAGE_NOMINAL;
-    float pctRange = PERCENT_GOOD - PERCENT_NOMINAL;
-    return (uint8_t)(PERCENT_NOMINAL + (v - VOLTAGE_NOMINAL) * (pctRange / range) + 0.5f);
-  } else if (v < VOLTAGE_HIGH) {
-    // GOOD -> HIGH : 75% -> 92%
-    float range = VOLTAGE_HIGH - VOLTAGE_GOOD;
-    float pctRange = PERCENT_HIGH - PERCENT_GOOD;
-    return (uint8_t)(PERCENT_GOOD + (v - VOLTAGE_GOOD) * (pctRange / range) + 0.5f);
-  } else {
-    // HIGH -> FULL : 92% -> 100%
-    float range = VOLTAGE_FULL - VOLTAGE_HIGH;
-    float pctRange = PERCENT_FULL - PERCENT_HIGH;
-    return (uint8_t)(PERCENT_HIGH + (v - VOLTAGE_HIGH) * (pctRange / range) + 0.5f);
-  }
+  // Piecewise linear approximation for a pleasant gauge: interpolate between the two
+  // voltage/percentage breakpoints around v (CRITICAL 0% .. LOW 10% .. NOMINAL 40% .. GOOD 75%
+  // .. HIGH 92% .. FULL 100%).
+  const float volts[] = {VOLTAGE_CRITICAL, VOLTAGE_LOW, VOLTAGE_NOMINAL, VOLTAGE_GOOD, VOLTAGE_HIGH, VOLTAGE_FULL};
+  const uint8_t pcts[] = {PERCENT_CRITICAL, PERCENT_LOW, PERCENT_NOMINAL, PERCENT_GOOD, PERCENT_HIGH, PERCENT_FULL};
+  static_assert(sizeof(volts) / sizeof(volts[0]) == sizeof(pcts), "one percentage per voltage breakpoint");
+  int i = 0;
+  while (i < 4 && v >= volts[i + 1]) i++;  // CRITICAL < v < FULL (above): segment i is [volts[i], volts[i + 1])
+  const float range = volts[i + 1] - volts[i];
+  const float pctRange = pcts[i + 1] - pcts[i];
+  return (uint8_t)(pcts[i] + (v - volts[i]) * (pctRange / range) + 0.5f);
 }
 

@@ -927,6 +927,9 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     if (groups < 1) groups = 1;
     acfJobGroups_ = groups;
     acfJobPhaseFrames_ = 0.0f;
+    acfJobDecay_ = plpDecayRate;
+    acfJobPriorWidth_ = tempoPriorWidth;
+    acfJobSyncScale_ = syncopatedCandidateScale;
     acfJobPass2Us_ = 0;
     acfJobUs_ = tEnd - tLin;
 
@@ -961,7 +964,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         float totalWeight = 0.0f;
         int epochs = 0;
         for (int offset = cCount - cPeriod; offset >= 0; offset -= cPeriod) {
-            float weight = expf(-plpDecayRate * epochs);  // ~3-epoch half-life
+            float weight = expf(-acfJobDecay_ * epochs);  // ~3-epoch half-life
             for (int j = 0; j < cPeriod; j++) {
                 fold[j] += cBuf[offset + j] * weight;
             }
@@ -990,16 +993,16 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         // 4× needs 2× more contrast to win over the beat-level period.
         float multiplierPenalty = sqrtf(static_cast<float>(cand.multiplier));
         float score = cand.acfStrength * sqrtf(variance) / multiplierPenalty;
-        if (cand.derived) score *= syncopatedCandidateScale;
+        if (cand.derived) score *= acfJobSyncScale_;
 
         // Tempo prior on the BEAT lag (Ellis 2007-style log-Gaussian around
         // 120 BPM). ACF peaks at 1.5x / 2x the true beat lag are often as
         // strong as the beat itself on syncopated material; multiplied up to
         // bar length they produced 6-8-beat "cycles". The prior breaks those
         // ties toward musically common tempi without forbidding any.
-        if (tempoPriorWidth > 0.0f) {
+        if (acfJobPriorWidth_ > 0.0f) {
             float beatLag = static_cast<float>(cPeriod) / static_cast<float>(cand.multiplier);
-            float oct = log2f(beatLag / (OSS_FRAMES_PER_MIN / 120.0f)) / tempoPriorWidth;
+            float oct = log2f(beatLag / (OSS_FRAMES_PER_MIN / 120.0f)) / acfJobPriorWidth_;
             score *= expf(-0.5f * oct * oct);
         }
 
@@ -1177,7 +1180,7 @@ void AudioTracker::acfDecide() {
         // read between samples; at the integer period each older epoch drifted (period - integer) frames.
         const float step = plpFoldFractional ? periodF : static_cast<float>(bestPeriod);
         for (float start = static_cast<float>(ossCount - bestPeriod); start >= 0.0f; start -= step) {
-            float weight = expf(-plpDecayRate * epochs);
+            float weight = expf(-acfJobDecay_ * epochs);
             for (int j = 0; j < bestPeriod; j++) fold[j] += sampleLinear(ossLinear_, start + j) * weight;
             totalWeight += weight;
             epochs++;
@@ -1224,10 +1227,16 @@ void AudioTracker::acfDecide() {
     // the phase at the snapshot frame. (Pre-b208 the code treated the accent
     // bin as a fixed offset from a free-running counter, but it rotates by one
     // bin per frame as the buffer advances — phase ran ~2x tempo and jumped
-    // every analysis.) The decision is applied acfJobPhaseFrames_ frames of
+    // every analysis.) The decision is applied acfJobPhaseFrames_ (N) frames of
     // phase time after the snapshot (0 when it runs in the snapshot frame), so
-    // the target moves on by those frames at the new period: the phase the old
-    // inline correction would have reached by now.
+    // the target moves on by those frames at the new period. That is the phase
+    // the old inline correction would have reached by now when the period is
+    // unchanged or the phase snaps (gain 1). With a partial gain and a period
+    // change (under 10%: a larger one snaps) the live phase ran those N frames
+    // at the old period, so the result differs from the inline correction by
+    // (1 - gain) x N x (1/Pold - 1/Pnew) of a cycle: under 1.5% at the default
+    // 100 ms decisions (N <= 5, gain 0.3, P ~30 frames), and the next decision
+    // pulls it in like any other phase error. Accepted (2026-12-08 review).
     float framesSinceAccent = static_cast<float>(bestPeriod - 1) - bestAccentBin;
     if (framesSinceAccent < 0.0f) framesSinceAccent += static_cast<float>(bestPeriod);
     float targetPhase = (framesSinceAccent + acfJobPhaseFrames_) / periodF;
@@ -1305,7 +1314,7 @@ float AudioTracker::trustToGate(float q) {
     return GY[i] + (q - QX[i]) * (GY[i + 1] - GY[i]) / (QX[i + 1] - QX[i]);
 }
 
-void AudioTracker::signalsCycle(float period) {
+void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     if (!rhythmSignalsEnabled) return;
     const uint32_t xRs = time_.costExceptions();
     const uint32_t tRs = time_.costTicks();
@@ -1317,8 +1326,9 @@ void AudioTracker::signalsCycle(float period) {
         if (signalsTraceHook_) signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, plpPatternLen_, rhythmSignals_);
 #endif
     }
-    // The cycle began where the phase crossed 0: phase x period frames before this frame's end.
-    const float back = plpPhase_ * period;
+    // The cycle began where the phase crossed 0: phase x period frames before this frame's end, plus a whole period
+    // for each accent crossed after it in the same frame (a multi-beat overrun).
+    const float back = (plpPhase_ + static_cast<float>(laterAccents)) * period;
     rhythmSignals_.onCycle(signalFrame_, back, period);
     const uint32_t dCy = time_.costTicks() - tRs;
     rsFrameUs_ += dCy;
@@ -1632,13 +1642,13 @@ void AudioTracker::advancePlpPhase(float frames) {
     float period = (plpPeriodF_ > 1.0f) ? plpPeriodF_ : 33.0f;
     const PhaseClock::Advance a = PhaseClock::advance(plpPhase_, frames, period);
     plpPhase_ = a.phase;
-    // A cycle starts at each accent the beat counter counts: not at the re-crossing after a backward correction
-    // (skipNextWrap_), which countBeat() skips too.
-    if (a.accents > 0 && !skipNextWrap_) signalsCycle(period);
-    if (a.accents > 0) {
-        countBeat();  // the first accent crossed (honours skipNextWrap_)
-        // Any more only after a long overrun: each was a real beat.
-        beatCount_ = static_cast<uint16_t>(beatCount_ + (a.accents - 1));
+    // A cycle starts at each accent the beat counter counts, oldest first, each at its own start: not at the
+    // re-crossing after a backward correction (skipNextWrap_), which countBeat() skips too. More than one accent only
+    // after a long overrun: each was a real beat, and each starts a cycle (until 2026-12-08 only the last did, so
+    // rhythmSignals_ skipped the cycles inside the overrun while beatCount counted them).
+    for (uint32_t k = 0; k < a.accents; k++) {
+        if (!skipNextWrap_) signalsCycle(period, a.accents - 1 - k);
+        countBeat();
     }
 
     plpPulseValue_ = patternValueAt(plpPhase_);
@@ -1761,6 +1771,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
             if (act > pulseStrength) pulseStrength = act;
             pickerStepsSinceOnset_ = 0;
             lastPulseFrame_ = frameClock_;  // no look-ahead: this step is the peak
+            hadOnset_ = true;
 
             // T1.4/T1.5 — gate state + spectral features at every onset, for
             // offline TP/FP analysis. Bits are "which gate came close":
@@ -2012,9 +2023,11 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
     // RHYTHM_HOLD_S without an onset the rhythm outputs fade over
     // RHYTHM_FADE_S; the next onset restores them at once (no added delay).
     // Tempo/phase state is kept, so a breakdown can't wipe it (#172).
+    // Before the first onset there is no hit to hold for: presence is 0 (until 2026-12-08 boot counted as one, so
+    // the rhythm outputs ran for 2-4 s on whatever the ACF made of room noise, with no hit detected).
     const float sinceOnsetS = static_cast<float>(frameClock_ - lastPulseFrame_) / OSS_FRAME_RATE;
     const float rhythmPresence =
-        clampf(1.0f - (sinceOnsetS - RHYTHM_HOLD_S) / RHYTHM_FADE_S, 0.0f, 1.0f);
+        hadOnset_ ? clampf(1.0f - (sinceOnsetS - RHYTHM_HOLD_S) / RHYTHM_FADE_S, 0.0f, 1.0f) : 0.0f;
 
     // Phase at the moment of drawing (#260): plpPhase_ is as of the last
     // processed frame, up to a frame plus an undelivered PDM block ago.

@@ -102,9 +102,11 @@ struct BootRegs {
      * Two requests, read by the bootloader in this order (bootloader/src/src/main.c,
      * check_dfu_mode):
      *   RAM 0x20007F7C   our bootloader's DFU_RAM_MAGIC_UF2 0xBEEF0057 / _BLE 0xBEEF00A8.
-     *                    RAM survives the reset; a USB hub's port power cycle can't clear it.
+     *                    RAM survives this soft reset, not a loss of chip power (a hub port
+     *                    power cycle that cuts the chip's supply clears it).
      *   GPREGRET         DFU_MAGIC_UF2_RESET 0x57 / DFU_MAGIC_OTA_RESET 0xA8: the stock
      *                    (Adafruit, Seeed factory) bootloaders' request, kept as a fallback.
+     *                    It too survives the reset, not a power loss.
      * Until 2026-12 the UF2 path wrote 0x5A1AD5 to RAM, which is DFU_DBL_RESET_MAGIC: every
      * bootloader honours it only after a reset-PIN double tap, never after this soft reset.
      * And it wrote GPREGRET directly while the SoftDevice owns POWER. So no bootloader

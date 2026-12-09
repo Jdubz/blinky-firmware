@@ -313,3 +313,34 @@ def test_fractional_fold_puts_the_accent_on_the_bass_flux_peak(tmp_path_factory)
     for bpm in (122.0, 126.7, 131.3, 135.0):
         assert abs(new[bpm]["residual_ms"]) <= 16.0, (bpm, new[bpm])
         assert abs(old[bpm]["residual_ms"]) > abs(new[bpm]["residual_ms"]), (bpm, old[bpm], new[bpm])
+
+
+def test_no_rhythm_outputs_before_the_first_onset(tmp_path):
+    """Rhythm needs hits (AudioTracker::synthesizeOutputs): before the first onset the rhythm outputs are 0. A tone
+    whose level swings at 2 Hz gives the ACF periodicity (source 2 is the level) while the picker, its delta out of
+    reach, fires nothing. Until 2026-12-08 boot counted as an onset, so rhythm and plp_pulse ran on it for 2-4 s."""
+    t = np.arange(5 * S.SR) / S.SR
+    x = np.clip(t / 1.5, 0, 1) ** 2 * 0.05 * (0.5 + 0.5 * np.sin(2 * np.pi * 2.0 * t)) * np.sin(2 * np.pi * 150 * t)
+    p, out = tmp_path / "am.pcm", tmp_path / "am.csv"
+    np.round(x * 32767).astype("<i2").tofile(p)
+    subprocess.run([EXE, str(p), str(out), "60", "0.25", "1", "--flux-delta=1e9"], check=True)
+    rows = np.genfromtxt(out, delimiter=",", names=True)
+    assert not (rows["onset"] > 0).any()
+    assert rows["rhythm"].max() == 0 and rows["plp_pulse"].max() == 0 and rows["beat_trust"].max() == 0
+
+
+def test_every_counted_beat_starts_a_cycle_through_overruns(tmp_path):
+    """A1 with the loop stalled 0.7 s at a time (about 1.5 beats at 128 BPM): the overruns cross several accents in one
+    frame, and each one beat_count counts starts a cycle for RhythmSignals (AudioTracker::advancePlpPhase). Until
+    2026-12-08 only the last did: 94 cycles against 133 beats. The harness exits 3 here (the mic ring's overrun
+    asserts, the point of the stall); its outputs are complete."""
+    pcm, _ = S.scenario("A1")
+    p, out, sig = tmp_path / "in.pcm", tmp_path / "o.csv", tmp_path / "sig.csv"
+    pcm.tofile(p)
+    r = subprocess.run([EXE, str(p), str(out), "60", "0.25", "1", f"--signals-trace={sig}",
+                        "--render-cost-us=700000"], capture_output=True, text=True)
+    assert r.returncode in (0, 3), r.stderr
+    rows = np.genfromtxt(out, delimiter=",", names=True)
+    assert rows["frames"].max() > 60 / 128 * 62.5 / 4   # the stalls did overrun (a row spans several frames)
+    cycles = sum(1 for line in open(sig) if line.startswith("C,"))
+    assert cycles == int(rows["beat_count"][-1]) > 100
