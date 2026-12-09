@@ -876,17 +876,16 @@ def entry_weights(anchors_t, entries: list[float], w_e: float) -> np.ndarray:
     return w
 
 
-def minor_hits(edm: Path, stem: str) -> tuple[np.ndarray, str]:
+def minor_hits(labels) -> tuple[np.ndarray, str]:
     """The owner's minor hits on a track (owner, 2026-12-08: real but not musically important, ghost snares among
     them; out of the kick and snare truth, a detection on one is neither a hit nor false, missing one is no miss): the
-    don't-care set lock_match takes. From blinky_scoring's loader once the corpus has it; until then an empty set,
-    said so in the source string ("absent: ...") that every study prints, never silently."""
-    try:
-        from blinky_scoring.drum_scoring import load_minor_hits
-    except ImportError:
-        return np.zeros(0), "absent: blinky_scoring has no minor-hit loader yet (the reviewer's minor flag)"
-    t = np.sort(np.asarray(load_minor_hits(Path(edm) / "drums_human" / f"{stem}.drums.json"), float))
-    return t, f"blinky_scoring.drum_scoring.load_minor_hits ({len(t)})"
+    don't-care set lock_match takes. labels: blinky_scoring.drum_scoring.load_drum_labels' result, which leaves the
+    minor hits out of kicks and snares and returns them in minor_kicks and minor_snares. A corpus pinned before that
+    loader gives an empty set, said so in the source string ("absent: ...") that every study prints, never silently."""
+    if not (hasattr(labels, "minor_kicks") and hasattr(labels, "minor_snares")):
+        return np.zeros(0), "absent: the pinned blinky_scoring has no minor hits (load_drum_labels' minor_kicks/snares)"
+    t = np.sort(np.asarray(list(labels.minor_kicks) + list(labels.minor_snares), float))
+    return t, f"load_drum_labels minor_kicks + minor_snares ({len(t)})"
 
 
 def without(a, b) -> np.ndarray:

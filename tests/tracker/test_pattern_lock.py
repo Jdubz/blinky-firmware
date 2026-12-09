@@ -555,20 +555,17 @@ def test_micro_f_sums_the_windows_counts():
         C.micro_f(rec, [True])
 
 
-def test_minor_hits_come_from_the_corpus_loader_or_say_absent(tmp_path, monkeypatch):
-    """The don't-care set (the owner's minor hits) through one interface: blinky_scoring's loader when the corpus has
-    it (sorted, its source named), else an empty set whose source says it is absent (never silently empty)."""
-    import sys
-    import types
-    without = types.ModuleType("blinky_scoring.drum_scoring")
-    monkeypatch.setitem(sys.modules, "blinky_scoring.drum_scoring", without)
-    t, src = C.minor_hits(tmp_path, "t")
+def test_minor_hits_come_from_the_corpus_loader_or_say_absent():
+    """The don't-care set (the owner's minor hits) through one interface: load_drum_labels' minor_kicks and
+    minor_snares when the pinned corpus has them (merged, sorted, the source named), else an empty set whose source
+    says it is absent (never silently empty)."""
+    from types import SimpleNamespace
+    t, src = C.minor_hits(SimpleNamespace(kicks=[1.0], snares=[2.0]))
     assert len(t) == 0 and src.startswith("absent")
-    with_loader = types.ModuleType("blinky_scoring.drum_scoring")
-    with_loader.load_minor_hits = lambda path: [3.0, 1.0] if path.name == "t.drums.json" else []
-    monkeypatch.setitem(sys.modules, "blinky_scoring.drum_scoring", with_loader)
-    t, src = C.minor_hits(tmp_path, "t")
-    assert t.tolist() == [1.0, 3.0] and "load_minor_hits (2)" in src
+    t, src = C.minor_hits(SimpleNamespace(kicks=[1.0], snares=[2.0], minor_kicks=[3.0], minor_snares=[0.5, 2.5]))
+    assert t.tolist() == [0.5, 2.5, 3.0] and "(3)" in src
+    t, src = C.minor_hits(SimpleNamespace(minor_kicks=[], minor_snares=[]))
+    assert len(t) == 0 and not src.startswith("absent")
 
 
 # --- the entry-weighted sensitivity row ---------------------------------------------------------------------------
