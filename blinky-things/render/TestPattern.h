@@ -35,6 +35,13 @@ public:
     enum class Mode : uint8_t { OFF, SOLID, PIXEL, FLASH };
 
     static constexpr int MAX_FLASHES = 256;
+    // The least dark time a period may leave (periodMs - onMs): two frames at 60 fps and a margin. The lit
+    // frame starts up to a frame after its scheduled time and the off edge up to a frame after onMs, so with
+    // this much dark the next scheduled on is still ahead when the light goes off and its jitter survives.
+    // With less, the schedule falls behind the frame loop and every flash comes on the first frame after the
+    // last went dark, at a fixed spacing (ON_MS 30, PERIOD_MS 31: 48 ms apart on 16 ms frames), which is the
+    // phase-lock to the camera the jitter is there to prevent (2026-12-08).
+    static constexpr uint16_t MIN_DARK_MS = 34;
 
     struct Edge {
         uint32_t onMs;   // millis() when the first lit frame began transmitting
@@ -68,12 +75,12 @@ public:
 
     /**
      * Start a flash train. Returns false (and changes nothing) for parameters
-     * that can't work; the caller reports why. The first flash comes one period
-     * after `nowMs`.
+     * that can't work (periodMs must leave MIN_DARK_MS after onMs); the caller
+     * reports why. The first flash comes one period after `nowMs`.
      */
     bool flash(uint8_t r, uint8_t g, uint8_t b, uint16_t onMs, uint16_t periodMs, int count,
                uint32_t nowMs) {
-        if (onMs == 0 || periodMs <= onMs || count < 1 || count > MAX_FLASHES) return false;
+        if (onMs == 0 || periodMs < onMs + MIN_DARK_MS || count < 1 || count > MAX_FLASHES) return false;
         off();
         mode_ = Mode::FLASH;
         color_ = RGB(r, g, b);

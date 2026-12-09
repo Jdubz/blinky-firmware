@@ -574,7 +574,8 @@ def _score_one(rep, prev, kicks, out, nxt=None):
     start_f = frame - back
     period_s = period_f / FPS
     if lock > 0 and not RR.same_family(period_f, lock):
-        # off the lock: skipped, repN unchanged; the silence clock runs over the cycle's own bins (plan 4.7)
+        # off the lock: skipped (the counts unchanged, no repN reported); the silence clock runs over the cycle's own
+        # bins (plan 4.7)
         if rep is not None:
             rep.silence(bool(REP.cycle_hits(np.asarray(kicks, float) / FPS, start_f / FPS, period_s,
                                             REP.n_bins(period_s)).any()), period_s)

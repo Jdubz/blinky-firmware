@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
     out << "frame,centroid,crest,rolloff,hfc,flatness,raw_flux";
     for (int i = 0; i < num_mel; i++) out << ",mel" << i;
     out << '\n';
-    // Use 9 decimals so float32 round-trips exactly.
+    // 9 significant digits (max_digits10 for float32; no std::fixed) so float32 round-trips exactly.
     out.precision(9);
 
     for (int32_t f = 0; f < n_frames; f++) {

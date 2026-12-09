@@ -249,14 +249,17 @@ bool Nrf52PwmLedStrip::armAll() {
     // past the compare, and the stale frame would start a slot late. Still in time: armed. Not, and
     // nothing started: take it back (the frame returns to staged_ for the next slot).
     if (nrf52840::PresentClock::armStillInTime()) return true;
+    // Disable the group first, then ask whether the compare started it: sampled with the group still
+    // on, a compare between the sample and the disable started PWM while the frame was released for
+    // reuse under the running EasyDMA (2026-12-08). Once disabled nothing more can start; a start the
+    // compare made already disabled the group itself (the present event's PPI channel).
+    disarmAll();
     bool anyStarted = false;
     for (uint8_t i = 0; i < PWM_COUNT; i++) {
         Nrf52PwmLedStrip* s = static_cast<Nrf52PwmLedStrip*>(stripAt(i));
         if (s && s->pwm_->EVENTS_SEQSTARTED[0]) anyStarted = true;
     }
-    if (anyStarted) return true;  // the compare fired with the group on: it did start
-    disarmAll();
-    return false;
+    return anyStarted;  // the compare fired with the group on: it did start
 }
 
 void Nrf52PwmLedStrip::disarmAll() {

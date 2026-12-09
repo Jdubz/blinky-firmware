@@ -558,6 +558,7 @@ private:
     FrameHook frameHook_ = nullptr;
     void* frameHookCtx_ = nullptr;
     uint32_t lastPulseFrame_ = 0;     // frameClock_ of the last onset (rhythm presence)
+    bool hadOnset_ = false;           // lastPulseFrame_ is an onset's (none since boot: no rhythm presence)
     uint32_t pickerStepsSinceOnset_ = UINT32_MAX / 2;  // picker steps since the last onset (minimum gap W5)
     uint32_t shadowStepsSinceOnset_ = UINT32_MAX / 2;  // the un-biased shadow's own gap counter (snare stage D)
     float unbiasedPulse_ = 0.0f;                         // the shadow's strength this frame
@@ -637,6 +638,11 @@ private:
     int acfJobGroups_ = 1;
     int acfJobPeriodFrames_ = 1;
     float acfJobPhaseFrames_ = 0.0f;  // phase time (frames) elapsed since the snapshot frame
+    // Pass 2's scoring parameters as at the snapshot: the job spreads over frames and the console can change them in
+    // between, so every candidate of one decision is scored with one set (2026-12-08).
+    float acfJobDecay_ = 0.0f;        // plpDecayRate
+    float acfJobPriorWidth_ = 0.0f;   // tempoPriorWidth
+    float acfJobSyncScale_ = 1.0f;    // syncopatedCandidateScale
     uint32_t acfJobPass2Us_ = 0;
     uint32_t acfJobUs_ = 0;         // this decision's ACF work so far (acfCost_)
 #ifdef BLINKY_HOST_HARNESS
@@ -759,7 +765,8 @@ private:
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
     static float sampleLinear(const float* x, float idx);  // x at a fractional index (interpolated)
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
-    void signalsCycle(float period);              // a counted accent starts a cycle for rhythmSignals_
+    // a counted accent starts a cycle for rhythmSignals_; laterAccents: accents crossed after it in this frame
+    void signalsCycle(float period, uint32_t laterAccents = 0);
     void rsSpan(int stage, uint32_t ticks, bool clean);  // one timed span's share of a stage (rsStageTicks_, rsOwn_)
     static float trustToGate(float q);            // Q onto the rhythmStrength gate scale (plan 4a)
     const float* acfSource(int src) const;       // linearized, mean-subtracted snapshot of a source

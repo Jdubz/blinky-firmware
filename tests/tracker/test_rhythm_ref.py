@@ -193,12 +193,33 @@ def mutant_class(cls, *edits):
     return ns[cls.__name__]
 
 
+def test_supervisor_tracks_a_tempo_step_at_ratio_two():
+    """The same step with the decisions at twice the lock (the estimator on the bar's half): L keeps its multiple and
+    follows the tempo, g moved onto it (plan 4.5). Until 2026-12-08 L held its value at x2 and x4 and went stale."""
+    a, b = 60 / 128 * R.FPS, 60 / 132 * R.FPS
+    s = R.Supervisor()
+    out = run(s, [a] * 100 + [2 * b] * 100)
+    assert s.switches == 0 and out[99] == a and out[-1] == R.fold_to(2 * b, a) == pytest.approx(b)
+
+
 def test_mutant_supervisor_that_holds_within_the_family_fails():
-    M = mutant_class(R.Supervisor, ("self.L = g                      # track the tempo within the family", "pass"))
+    M = mutant_class(R.Supervisor, ("self.L = v                      # track the tempo within the family, at L's own multiple",
+                                    "pass"))
     a, b = 60 / 128 * R.FPS, 60 / 132 * R.FPS
     s = M()
     out = run(s, [a] * 100 + [b] * 100)
     assert out[-1] != b      # test_supervisor_tracks_a_tempo_step_at_ratio_one catches it
+
+
+def test_mutant_supervisor_that_holds_at_ratio_two_fails():
+    """The rule until 2026-12-08: track at ratio 1 only, hold at x2 and x4."""
+    M = mutant_class(R.Supervisor, ("v = fold_to(g, self.L) if m is not None else None",
+                                    "v = g if m == 1.0 else None"))
+    with pytest.raises(AssertionError):
+        a, b = 60 / 128 * R.FPS, 60 / 132 * R.FPS
+        s = M()
+        out = run(s, [a] * 100 + [2 * b] * 100)
+        assert s.switches == 0 and out[-1] == pytest.approx(b)
 
 
 @pytest.mark.parametrize("mutant", ["x2_is_other_family", "switch_mid_cycle"])
@@ -508,14 +529,14 @@ def check_ioi_boundaries(ioi=None):
     # five events 30 frames apart, the oldest exactly 500 frames old: it is out, so four events (three intervals)
     assert ioi([0, 30, 60, 90, 120], 500) is None
     assert ioi([1, 31, 61, 91, 121], 500) == 30.0       # the oldest 499 frames old: in
-    # an interval of exactly 64 frames is out, 63 is in
-    assert ioi([0, 64, 128, 192, 256], 300) is None
-    assert ioi([0, 63, 126, 189, 252], 300) == 63.0
+    # an interval of exactly 80 frames is out, 79 is in
+    assert ioi([0, 80, 160, 240, 320], 400) is None
+    assert ioi([0, 79, 158, 237, 316], 400) == 79.0
 
 
 def test_ioi_window_and_interval_boundaries():
-    """The vote's window is (t - 8 s, t]: an event exactly 500 frames old is out. An interval of exactly IOI_MAX (64
-    frames) is out. On integer frames both are exact (in seconds, 8.0 and 1.024 were decided by rounding)."""
+    """The vote's window is (t - 8 s, t]: an event exactly 500 frames old is out. An interval of exactly IOI_MAX (80
+    frames, 1.28 s: the ACF votes' longest beat lag) is out. On integer frames both are exact."""
     check_ioi_boundaries()
 
 
@@ -526,7 +547,7 @@ def test_mutant_inclusive_ioi_window_fails(monkeypatch):
 
 
 def test_mutant_inclusive_ioi_max_fails(monkeypatch):
-    monkeypatch.setattr(R, "IOI_MAX_F", 64.5)
+    monkeypatch.setattr(R, "IOI_MAX_F", 80.5)
     with pytest.raises(AssertionError):
         check_ioi_boundaries()
 

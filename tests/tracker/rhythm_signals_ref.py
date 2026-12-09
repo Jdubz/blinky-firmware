@@ -26,8 +26,8 @@ PRESENCE_DELTA, PRESENCE_AVG, PRESENCE_MIN_GAP = F(8.0), 12, 2
 PRESENCE_FRAMES = EVIDENCE_FRAMES = 125
 EVENT_RING, EVENT_KEEP = 96, 32768
 IOI_WINDOW = F(8.0) * FPS
-IOI_MIN, IOI_MAX, IOI_BIN = F(0.10) * FPS, F(1.024) * FPS, F(0.016) * FPS
-IOI_BINS, IOI_MIN_COUNT = 58, 4
+IOI_MIN, IOI_MAX, IOI_BIN = F(0.10) * FPS, F(1.28) * FPS, F(0.016) * FPS   # [100 ms, 1.28 s): the ACF votes' lags
+IOI_BINS, IOI_MIN_COUNT = 74, 4
 FAMILY_TOL = F(0.04)
 SCORE_KEPT = True       # repPred scores the kick gate's kept hits (2026-12-08; False: every event, before)
 HEARD_ONLY = True       # a cycle cut short learns its heard bins only (2026-12-08; False: its whole window, before)
@@ -348,6 +348,9 @@ class RhythmSignals:
             self.trust_target = a
         else:
             self.trust_target = a if a < b else b
+        # Q falls at once here too, not only at the next frame (RhythmSignals::updateTrustTarget, 2026-12-08)
+        if not math.isnan(self.trust) and not math.isnan(self.trust_target) and self.trust_target < self.trust:
+            self.trust = self.trust_target
 
     # --- S1 ---
     def _decide(self, frame, g, reopen, evidence):
@@ -378,8 +381,10 @@ class RhythmSignals:
         x = F(1) if agree_l else F(0)
         self.support = x if math.isnan(self.support) else F(self.support + a * (x - self.support))
         self.last_support_frame = frame
-        if agree_l and ratio_one(g, self.L):
-            self.L = g
+        if agree_l:   # L tracks g's tempo at its own level: x1, or g moved by x2 / x4 onto L (2026-12-08)
+            v = fold_to(g, self.L)
+            if v > 0:
+                self.L = v
         if full and not self.pending > 0:
             top, rep, cent = top_family(gs)
             mine = sum(1 for x in gs if fold_to(x, self.L) > 0)
@@ -472,7 +477,7 @@ class RhythmSignals:
         return True
 
     def _score_cycle(self, start_frame, back, period, lock_at_start, sw_at_start, now, next_back=None):
-        self.rep_pred = NAN
+        self.rep_pred = self.rep_n = NAN   # a skipped cycle reports neither (RhythmSignals::scoreCycle, 2026-12-08)
         if lock_at_start > 0 and not same_family(period, lock_at_start):
             if self.s3_active:   # off the lock: the silence clock runs over the cycle's own bins (plan 4.7)
                 half = F(F(period / F(self._n_bins(period))) * F(0.5))

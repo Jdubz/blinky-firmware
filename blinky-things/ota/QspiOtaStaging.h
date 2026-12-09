@@ -498,10 +498,12 @@ public:
         BLINKY_SERIAL.flush();  // the reply out of SerialOut's ring (#23)
         if (nus) nus->flushTx(500);  // and out of the NUS TX ring, which only update() drains
         delay(100);  // let the reply leave over USB CDC / BLE before the reset
-        // Dual-path apply request, as SerialConsole's `bootloader` command:
-        // RAM at 0x20007F7C survives the reset but a Windows USB hub
-        // power-cycle can clear it; GPREGRET survives that. The bootloader
-        // checks the RAM magic first, then GPREGRET (main.c check_dfu_mode).
+        // Dual-path apply request, as SerialConsole's `bootloader` command
+        // (BootHal::enterBootloader): the RAM magic at 0x20007F7C and
+        // GPREGRET. Both survive this soft reset; neither survives a loss of
+        // chip power (a hub port power cycle that cuts the supply). The
+        // bootloader checks the RAM magic first, then GPREGRET (main.c
+        // check_dfu_mode).
         volatile uint32_t* bootloader_ram = (volatile uint32_t*)0x20007F7C;
         *bootloader_ram = 0xBEEF00CC;  // DFU_RAM_MAGIC_QSPI
         NRF_POWER->GPREGRET = GPREGRET_QSPI_APPLY;

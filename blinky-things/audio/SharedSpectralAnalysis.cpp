@@ -545,7 +545,7 @@ void SharedSpectralAnalysis::computeFFT() {
 #ifdef BLINKY_PARITY_HARNESS
     // Parity harness injects magnitudes directly — this path is never hit
     // in harness builds. Assert loudly if it is, to catch test misuse.
-    (void)0;
+    BLINKY_ASSERT_ONCE(false, "FFT called in the parity harness");
 #elif defined(BLINKY_HOST_HARNESS)
     // Host tracker harness: direct real DFT (O(N^2), fine off-device).
     // Same layout the CMSIS branch produces: bins 0..NUM_BINS-1 in

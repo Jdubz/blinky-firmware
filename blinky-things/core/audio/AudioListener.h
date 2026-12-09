@@ -141,7 +141,17 @@ public:
             return true;
         }
         if (strcmp(cmd, "listener gov off") == 0 || strcmp(cmd, "listener gov on") == 0) {
-            gov_.pin(cmd[14] == 'f');
+            // At the listener's frame boundary (the mailbox), not from the console: on the S3 noteStep()
+            // changes the level on the audio task, and a pin racing it could leave shedding on while pinned.
+            struct Pin {
+                LoadGovernor* gov;
+                bool on;
+            } pin = {&gov_, cmd[14] == 'f'};
+            if (!mailbox_.call([](void* a) { static_cast<Pin*>(a)->gov->pin(static_cast<Pin*>(a)->on); }, &pin,
+                               kCallTimeoutMs)) {
+                out.println(F("{\"error\":\"the listener did not take it in time (stalled?): not applied\"}"));
+                return true;
+            }
             out.print(F("{\"governor\":\""));
             out.print(gov_.pinned() ? F("pinned at full") : F("governing"));
             out.println(F("\"}"));
