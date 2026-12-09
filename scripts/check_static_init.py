@@ -82,6 +82,21 @@ SAFE_PATTERNS = [
 ]
 
 
+# A string or char literal, a // comment or a /* */ comment, whichever starts first.
+_COMMENT_OR_STRING = re.compile(
+    r'"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*.*?\*/', re.DOTALL)
+
+
+def strip_comments(content: str) -> str:
+    """The file with its comments blanked out (string literals kept), newlines kept so line
+    numbers still match: a line inside a /* */ block is not code, and code after a leading
+    /* ... */ on the same line is."""
+    def blank(m: re.Match) -> str:
+        text = m.group(0)
+        return text if text[0] in '"\'' else '\n' * text.count('\n')
+    return _COMMENT_OR_STRING.sub(blank, content)
+
+
 def is_inside_function(content: str, line_num: int) -> bool:
     """
     Check if a line is inside a function body using brace counting.
@@ -118,16 +133,10 @@ def check_file(filepath: Path) -> list:
     except Exception as e:
         return [f"Error reading {filepath}: {e}"]
 
-    lines = content.split('\n')
+    lines = strip_comments(content).split('\n')
 
-    # Check each line for dangerous patterns
+    # Check each line for dangerous patterns (comments already removed)
     for line_num, line in enumerate(lines, 1):
-        stripped = line.lstrip()
-
-        # Skip comments
-        if stripped.startswith('//') or stripped.startswith('/*') or stripped.startswith('*'):
-            continue
-
         # Skip if it's a safe pattern (pointer declaration)
         is_safe = False
         for safe in SAFE_PATTERNS:

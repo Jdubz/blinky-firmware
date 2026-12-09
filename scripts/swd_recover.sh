@@ -18,7 +18,11 @@
 #
 # restore defaults: the staged fleet bootloader (bootloader/update-bootloader-qspi-ota-default.uf2),
 # S140 7.3.0 from the bootloader/src submodule, and the latest STABLE release
-# app (tools/firmware_release.py download). Always backs up first unless
+# app (tools/firmware_release.py download). A candidate (--release) or a local
+# --app image is non-stable firmware: restore takes it only for a listed test
+# device, the chip's FICR DEVICEID (its USB serial) mapped to a device id by the
+# box's ~/.config/blinky/devices/box_chips.json and listed in
+# devices/test_devices.json. Always backs up first unless
 # --no-backup. The bootloader settings page is written as "valid app, skip CRC"
 # so the bootloader jumps to the app instead of entering DFU.
 #
@@ -64,12 +68,15 @@ check_tools() {
     flock -n 9 || die "the SWD probe is in use ($SWD_LOCK is locked: the box's server may be restoring the chip)"
 }
 
+# Memory reads through the MEM-AP with no halt, so a reset-looping chip reads too; three tries each.
+RD_TCL='
+        proc rd1 {a} { nrf52.dap apreg 0 0x00 0x23000002; nrf52.dap apreg 0 0x04 $a; return [nrf52.dap apreg 0 0x0c] }
+        proc rd {a} { for {set k 0} {$k < 3} {incr k} { if {![catch {set v [rd1 $a]}]} {return $v} }; error "read $a failed" }'
+
 cmd_probe() {
     # No halt: only reads, plus a 2 s DHCSR poll for S_RESET_ST (sticky "core was reset").
-    ocd -c "nrf52.cpu configure -defer-examine" -c init -c '
+    ocd -c "nrf52.cpu configure -defer-examine" -c init -c "$RD_TCL"'
         echo "CTRL-AP IDR=[nrf52.dap apreg 1 0xfc] APPROTECTSTATUS=[nrf52.dap apreg 1 0xc] (1 = unlocked)"
-        proc rd1 {a} { nrf52.dap apreg 0 0x00 0x23000002; nrf52.dap apreg 0 0x04 $a; return [nrf52.dap apreg 0 0x0c] }
-        proc rd {a} { for {set k 0} {$k < 3} {incr k} { if {![catch {set v [rd1 $a]}]} {return $v} }; error "read $a failed" }
         catch {rd 0xE000EDF0}
         set resets 0; set errs 0
         for {set i 0} {$i < 40} {incr i} { if {[catch {set d [rd 0xE000EDF0]}]} {incr errs} elseif {$d & 0x02000000} {incr resets}; sleep 50 }
@@ -79,21 +86,31 @@ cmd_probe() {
         }' | grep -v -E "^(Open On-Chip|Licensed|For bug|\s+http|Info :)"
 }
 
+# The chip's USB serial: FICR DEVICEID1 then DEVICEID0, hex (as blinky-server's swd_restore.py
+# reads it). Empty when it can't be read (a locked chip, or none on the probe).
+chip_serial() {
+    ocd -c "nrf52.cpu configure -defer-examine" -c init -c "$RD_TCL"'
+        echo [format "CHIP_SERIAL=%08X%08X" [rd 0x10000064] [rd 0x10000060]]' 2>/dev/null \
+        | sed -n 's/^CHIP_SERIAL=\([0-9A-F]\{16\}\)$/\1/p' || true
+}
+
+# Every step checked explicitly: restore runs this in a subshell on the left of ||, where
+# errexit is off, so a failure must not fall through to "backup written".
 cmd_backup() {
     local dir="$1"
-    mkdir -p "$dir"
-    dir="$(cd "$dir" && pwd)"
+    mkdir -p "$dir" || die "can't create $dir"
+    dir="$(cd "$dir" && pwd)" || die "can't enter $dir"
     ocd -c init -c "reset halt" \
         -c "dump_image $dir/flash.bin 0x0 0x100000" \
         -c "dump_image $dir/uicr.bin 0x10001000 0x400" \
-        -c "dump_image $dir/ficr.bin 0x10000000 0x400" >/dev/null
+        -c "dump_image $dir/ficr.bin 0x10000000 0x400" >/dev/null || die "openocd failed to dump the chip"
     [ "$(stat -c %s "$dir/flash.bin")" -eq 1048576 ] || die "flash dump is short (target reset mid-read?) — retry"
-    (cd "$dir" && sha256sum flash.bin uicr.bin ficr.bin > SHA256SUMS)
+    (cd "$dir" && sha256sum flash.bin uicr.bin ficr.bin > SHA256SUMS) || die "can't checksum the dumps in $dir"
     echo "backup written to $dir"
 }
 
 cmd_restore() {
-    local app="" release="" backup=1
+    local app="" release="" backup=1 nonstable=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --app) app="$2"; shift 2 ;;
@@ -113,8 +130,22 @@ cmd_restore() {
         [ -n "$release" ] && args+=(--tag "$release")
         python3 "$REPO/tools/firmware_release.py" "${args[@]}" > "$work/release.json"
         app="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["hex"])' "$work/release.json")"
+        if [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["stable"])' "$work/release.json")" != True ]; then
+            nonstable="candidate $release"
+        fi
+    else
+        nonstable="local image $app"
     fi
     [ -f "$app" ] || die "missing app hex $app"
+    if [ -n "$nonstable" ]; then
+        # Non-stable firmware goes only to a listed test device (CLAUDE.md, deploy_local.py's rule).
+        local serial
+        serial="$(chip_serial)"
+        [ -n "$serial" ] || die "can't read the chip's FICR DEVICEID, so it can't be checked as a test device: $nonstable refused (restore without --app/--release takes the latest stable)"
+        python3 "$REPO/tools/firmware_release.py" is-test-chip "$serial" >/dev/null \
+            || die "$nonstable refused for chip $serial"
+        echo "== chip $serial is a test device: $nonstable allowed"
+    fi
 
     echo "== building golden image in $work"
     python3 "$REPO/tools/swd_image.py" bootloader "$BL_UF2" "$work/bl.hex"
@@ -149,7 +180,14 @@ cmd_restore() {
 check_tools
 case "${1:-}" in
     probe) cmd_probe ;;
-    backup) [ $# -eq 2 ] || die "usage: $0 backup DIR"; cmd_backup "$2" ;;
+    backup)
+        [ $# -eq 2 ] || die "usage: $0 backup DIR"
+        # The dump halts the core: leave it running again, whether or not the backup worked
+        # (docs/SWD_RECOVERY.md §4: end every SWD session with the core running).
+        rc=0
+        ( cmd_backup "$2" ) || rc=$?
+        ocd -c init -c "reset run" >/dev/null || echo "WARNING: couldn't reset the chip into its app" >&2
+        exit $rc ;;
     restore) shift; cmd_restore "$@" ;;
-    *) sed -n '2,25p' "$0"; exit 1 ;;
+    *) sed -n '2,29p' "$0"; exit 1 ;;
 esac

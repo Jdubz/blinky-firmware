@@ -56,19 +56,24 @@ jobs:
       run: |
         [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::not a full 40-hex sha: '$SHA'"; exit 1; }
 
-    # Every branch, from the default ref: never the sha itself, which would fetch a fork PR's
-    # commit by sha. A commit that isn't on any branch is then simply not in this clone.
+    # Every branch, from the default branch by name: never the sha itself, which would fetch a
+    # fork PR's commit by sha. A commit that isn't on any branch is then simply not in this clone.
+    # By name, not the dispatch's ref + sha: when the dispatch branch has moved since, checkout
+    # re-fetches that sha into the branch's remote ref, so Trust would see the old tip.
     - name: Checkout every branch
       uses: actions/checkout@v5
       with:
+        ref: ${{ github.event.repository.default_branch }}
         fetch-depth: 0
 
     - name: On a branch of this repository
       env:
         SHA: ${{ inputs.sha }}
       run: |
-        if ! git cat-file -e "$SHA^{commit}" 2>/dev/null; then
-          echo "::error::$SHA is on no branch of ${{ github.repository }}: refusing to build it"
+        # The sha itself must name a commit: an annotated tag's sha would peel to one here and
+        # then fail in packaging, which versions the build by the checked-out commit's sha.
+        if [ "$(git cat-file -t "$SHA" 2>/dev/null)" != commit ]; then
+          echo "::error::$SHA is not a commit on a branch of ${{ github.repository }}: refusing to build it"
           exit 1
         fi
         branches=$(git branch -r --contains "$SHA" | sed 's/^[* ]*//' | grep -v -- ' -> ' || true)

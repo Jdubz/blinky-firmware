@@ -10,9 +10,9 @@ Standard library only (the test box stays light). Subcommands:
       config block (0xFD800). The UF2's UICR block is padded with zeros by
       uf2conv; only NRFFW[0] (0x10001014, bootloader address) and NRFFW[1]
       (0x10001018, MBR params page) carry meaning, so only those two words are
-      kept. The MBR (0x0..0xB00) is left out unless --with-mbr: the SoftDevice
-      hex already carries the same MBR, and a bootloader-only restore must not
-      touch it.
+      kept, and they must be 0xF4000 and 0xFE000. The MBR (0x0..0xB00) is left
+      out unless --with-mbr: the SoftDevice hex already carries the same MBR,
+      and a bootloader-only restore must not touch it.
 
   settings OUT.hex --app-size N
       The bootloader settings page (0xFF000) marking bank 0 as a valid app
@@ -25,7 +25,12 @@ Standard library only (the test box stays light). Subcommands:
       error, so a wrong input can't silently overwrite another.
 
   hexinfo FILE.hex
-      Print the address ranges of an Intel HEX (and the app size from 0x27000).
+      Print the address ranges of an Intel HEX and, for an app, its size from 0x27000. An app
+      must be only app-region data with its vector table at 0x27000 (a RAM stack pointer and a
+      Thumb reset handler inside the image), or this fails.
+
+Inputs are checked as they are read: Intel HEX record lengths and checksums, no address
+written twice; UF2 magic, payload size and every block number exactly once.
 """
 
 import argparse
@@ -36,19 +41,31 @@ UF2_MAGIC0, UF2_MAGIC1, UF2_MAGIC_END = 0x0A324655, 0x9E5D5157, 0x0AB16F30
 APP_START = 0x27000
 SETTINGS_ADDR = 0xFF000
 UICR_KEEP = (0x10001014, 0x10001018)  # NRFFW[0], NRFFW[1]
+UICR_NRFFW = (0xF4000, 0xFE000)  # the bootloader's address, the MBR params page (fixed layout)
+UF2_MAX_PAYLOAD = 476  # 512-byte block: 32 header, 4 final magic
+RAM_START, RAM_END = 0x20000000, 0x20040000  # nRF52840: 256 KB
 
 
 def read_uf2(path):
     data = open(path, "rb").read()
     if len(data) % 512:
         sys.exit(f"{path}: not a UF2 (size {len(data)} is not a multiple of 512)")
-    mem = {}
+    mem, seen, totals = {}, set(), set()
     for off in range(0, len(data), 512):
-        m0, m1, _flags, addr, size, _no, _n, _fam = struct.unpack_from("<8I", data, off)
+        m0, m1, _flags, addr, size, no, n, _fam = struct.unpack_from("<8I", data, off)
         if (m0, m1) != (UF2_MAGIC0, UF2_MAGIC1) or struct.unpack_from("<I", data, off + 508)[0] != UF2_MAGIC_END:
             sys.exit(f"{path}: bad UF2 magic in block at offset {off}")
+        if size > UF2_MAX_PAYLOAD:
+            sys.exit(f"{path}: block at offset {off} claims {size} bytes (at most {UF2_MAX_PAYLOAD})")
+        if no in seen:
+            sys.exit(f"{path}: block number {no} appears twice")
+        seen.add(no)
+        totals.add(n)
         for i, b in enumerate(data[off + 32: off + 32 + size]):
             mem[addr + i] = b
+    # Every block of the file, once: a missing block would leave a hole the restore can't see.
+    if len(totals) != 1 or seen != set(range(next(iter(totals)))):
+        sys.exit(f"{path}: incomplete UF2 ({len(seen)} distinct blocks, block totals {sorted(totals)})")
     return mem
 
 
@@ -61,11 +78,15 @@ def read_hex(path):
         if not line.startswith(":"):
             sys.exit(f"{path}:{n}: not Intel HEX")
         raw = bytes.fromhex(line[1:])
+        if len(raw) < 5 or len(raw) != raw[0] + 5:
+            sys.exit(f"{path}:{n}: record length does not match its byte count")
         if sum(raw) & 0xFF:
             sys.exit(f"{path}:{n}: checksum error")
-        count, addr, rtype, payload = raw[0], (raw[1] << 8) | raw[2], raw[3], raw[4:4 + raw[0]]
+        addr, rtype, payload = (raw[1] << 8) | raw[2], raw[3], raw[4:4 + raw[0]]
         if rtype == 0:
             for i, b in enumerate(payload):
+                if base + addr + i in mem:
+                    sys.exit(f"{path}:{n}: address {base + addr + i:#x} written twice")
                 mem[base + addr + i] = b
         elif rtype == 1:
             break
@@ -124,9 +145,14 @@ def cmd_bootloader(args):
             keep[a] = b
     if not any(0xF4000 <= a < 0xFC000 for a in keep):
         sys.exit(f"{args.uf2}: no bootloader data at 0xF4000 - is this a bootloader UF2?")
-    for w in UICR_KEEP:
-        v = int.from_bytes(bytes(keep.get(w + i, 0xFF) for i in range(4)), "little")
+    # After the CTRL-AP erase UICR is blank, so without these the MBR can't find the bootloader.
+    for w, want in zip(UICR_KEEP, UICR_NRFFW):
+        if any(w + i not in keep for i in range(4)):
+            sys.exit(f"{args.uf2}: UICR {w:#010x} is missing (need {want:#010x})")
+        v = int.from_bytes(bytes(keep[w + i] for i in range(4)), "little")
         print(f"UICR {w:#010x} = {v:#010x}")
+        if v != want:
+            sys.exit(f"{args.uf2}: UICR {w:#010x} is {v:#010x}, the layout needs {want:#010x}")
     write_hex(keep, args.out)
     for s, e in ranges(keep):
         print(f"  {s:#010x}..{e:#010x} ({e - s} bytes)")
@@ -153,12 +179,31 @@ def cmd_merge(args):
         print(f"  {s:#010x}..{e:#010x}")
 
 
+def app_error(mem):
+    """Why an app image can't boot from 0x27000, or None. The restore marks it valid with the CRC
+    check skipped, so this is the only check before the chip is erased."""
+    outside = [a for a in mem if not APP_START <= a < 0xF4000]
+    if outside:
+        return f"data outside the app region (0x27000..0xF4000) at {min(outside):#x}"
+    if any(APP_START + i not in mem for i in range(8)):
+        return "no vector table at 0x27000"
+    sp, reset = struct.unpack("<II", bytes(mem[APP_START + i] for i in range(8)))
+    if not (RAM_START < sp <= RAM_END and sp % 4 == 0):
+        return f"initial stack pointer {sp:#x} is not in RAM"
+    if not reset & 1 or (reset & ~1) not in mem:
+        return f"reset handler {reset:#x} is not a Thumb address inside the image"
+    return None
+
+
 def cmd_hexinfo(args):
     mem = read_hex(args.hex)
     for s, e in ranges(mem):
         print(f"{s:#010x}..{e:#010x} ({e - s} bytes)")
     app = [a for a in mem if a >= APP_START and a < 0xF4000]
     if app:
+        err = app_error(mem)
+        if err:
+            sys.exit(f"{args.hex}: not a bootable app: {err}")
         print(f"app_size={max(app) + 1 - APP_START}")
 
 

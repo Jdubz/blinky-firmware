@@ -182,9 +182,11 @@ jobs:
           flagged=$(jq -r 'any(.[]; .type == "assistant" and (.error // "") == "authentication_failed")' "$EXEC_FILE" 2>/dev/null || echo false)
           # A 401, or an error result whose text is an auth error: `result` on a failed success,
           # `errors[]` on the error subtypes (error_during_execution, error_max_turns). A 403 is a
-          # model-access refusal, not an expired token.
+          # model-access refusal, not an expired token, even when its text names the OAuth token
+          # ("OAuth token does not have access to this model"), so the text match skips it.
           if [ "$flagged" = "true" ] || jq -e '.api_error_status == 401
-                    or (.is_error == true and (([.result // empty] + [.errors[]?]) | map(tostring) | join(" ")
+                    or (.is_error == true and (.api_error_status // 0) != 403
+                        and (([.result // empty] + [.errors[]?]) | map(tostring) | join(" ")
                         | test("Failed to authenticate|authentication_error|OAuth (access )?token|invalid x-api-key"; "i")))' \
                <<<"$res" >/dev/null; then
             msg=$(jq -r '([.result // empty] + [.errors[]?] | map(tostring) | join(" ") | if . == "" then "authentication error" else . end) | .[0:300]' <<<"$res")
