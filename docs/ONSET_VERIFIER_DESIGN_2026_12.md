@@ -11,7 +11,7 @@ A design for blinky-firmware#8, not yet built. It adds a second stage that score
 The `drum_errors` tracker study (`tests/tracker/drum_errors_study.py`, `tracker-study.yml`; #208), at device level and 60 fps:
 
 - **Recall is high and precision is low:** 5,087 detections against 3,020 drum hits (a kick and a snare together are one hit). Pooled precision 0.536, recall 0.902, drum F 0.672.
-- **The false detections are mostly hats.** 1,667 of the 2,362 fall where the human pattern has no kick or snare, 1,227 of those on 8th and 16th offbeats. 456 more fall in a pattern slot with nothing in it that bar; 239 are timing near-misses (50–100 ms).
+- **Most false detections fall off the pattern, on offbeats (likely hats; the study has no hat labels, so this is not measured).** 1,667 of the 2,362 fall where the human pattern has no kick or snare, 1,227 of those on 8th and 16th offbeats. 456 more fall in a pattern slot with nothing in it that bar; 239 are timing near-misses (50–100 ms).
 - **Strength separates them only relative to each track.** False hits are weaker than real ones on most tracks, but a false hit on trance-goa-mantra (median 0.62) is as strong as a real one on edm-trap-electro (0.61). A per-track strength threshold chosen with the labels would lift mean drum F from 0.667 to 0.742; a label-free running-median threshold gains nothing (0.664), since the right threshold runs from 0.30 to 0.85.
 - **Misses are concentrated:** edm-trap-electro (kick recall 0.51), dubstep-edm-halftime (0.57 / 0.50) and techno-dub-groove; every other track is above 0.96. A verifier can't add a missed hit; those are a separate problem (section 7).
 
@@ -27,9 +27,9 @@ So the root cause of most lost drum F is a detector that fires on any sharp onse
 
 **Where it sits.** In `AudioTracker::pickOnset`, after the detector and the picker have produced a candidate, before it becomes an onset. One place for both detectors (SuperFlux and the NN), through the `OnsetDetector` abstraction, as CLAUDE.md requires.
 
-**Its inputs.** The features `SharedSpectralAnalysis` already computes at the candidate's frame (the harness's `--frame-features` dump), no new DSP. The 8 that separate real hits from false ones best on the reviewed tracks (within-track AUC, true vs false): HFC (0.78), low-band energy `e1` (0.76), flux (0.76), bass flux (0.73), the candidate's onset strength (0.71), band flux `f0`, band energy `e0`, centroid.
+**Its inputs.** The features at the candidate's frame in the harness's `--frame-features` dump. HFC, flux, bass flux and centroid are `SharedSpectralAnalysis`'s getters. `e0`, `e1` and `f0` are not: only the harness's `FrameDump::hook` computes them (`tests/tracker/tracker_harness.cpp`), as band means of the compressed magnitudes (`getMagnitudes()`): `e0` and `e1` the mean magnitude over FFT bins 1–2 and 3–4 (62.5–187.5 and 187.5–312.5 Hz), `f0` the mean binwise half-wave difference over bins 1–2 against the previous frame, unfiltered (the bass-flux getter uses SuperFlux's 3-bin max filter). The chip must add that extraction, with the previous frame's magnitudes for those bins, to reproduce the offline inputs. The 8 that separate real hits from false ones best on the reviewed tracks (within-track AUC, true vs false): HFC (0.78), low-band energy `e1` (0.76), flux (0.76), bass flux (0.73), the candidate's onset strength (0.71), band flux `f0`, band energy `e0`, centroid.
 
-**What it knows about "this track", honestly: little.** The weights are fixed, fitted on other tracks' reviews. The only per-track part is the normalization below: each feature is compared with running averages over roughly the last 30 detections (10–20 s of music), anchored on the strongest of them. So "this track" means "the recent loud detections", and it assumes those are drum hits. That assumption is what fails on edm-trap-electro and dubstep-edm-halftime, whose hats are as loud as their hits. It learns nothing lasting about a track's kick or snare sound.
+**What it knows about "this track", honestly: little.** The weights are fixed, fitted on other tracks' reviews. The only per-track part is the normalization below: each feature is compared with running averages, anchored on the strongest detections: the anchor means span roughly the last 128 detections (α = 1/32, updated only for the quarter above the 75th percentile; about 40–80 s of music), the deviations roughly the last 32 (10–20 s). So "this track" means "the recent loud detections", and it assumes those are drum hits. That assumption is what fails on edm-trap-electro and dubstep-edm-halftime, whose hats are as loud as their hits. It learns nothing lasting about a track's kick or snare sound.
 
 **Track-relative, causal, anchored normalization.** For each feature, a running estimate of where the track's confident detections sit and how much its detections vary:
 - a running 75th percentile of onset strength (stochastic approximation, one float);
@@ -64,15 +64,15 @@ CLAUDE.md asks that a new stage replace a mechanism, not stack on one. The picke
 
 - **dubstep-edm-halftime (0.67 → 0.59):** its detections are already 88% real, so normalizing against them makes the weaker real hits look below average. Candidates to test: abstain while the track's detections look mostly real (for example, when few candidates fall on 8th/16th offbeats of the tracker's own grid); or weight anchors by pattern agreement instead of strength alone.
 - **edm-trap-electro (0.54 → 0.53):** its false hits are as strong as its real ones and its misses dominate (kick recall 0.51). The verifier can only hold it level; the misses need their own look (section 7).
-- **Adoption is never below today's detector on any reviewed track** (section 6), so both must be fixed or the verifier must abstain there.
+- **Per-track losses are reported beside the mean** (section 6): fix both or have the verifier abstain there, but a single losing track is a later investigation, not a veto (owner, 2026-12-07).
 
 ## 6. How it's adopted
 
-1. **Offline, on the study output,** leave-one-track-out with the feature set, threshold and α chosen inside each fold (nested). Adopt only if mean drum F rises and no reviewed track falls more than 0.01. Report `repS` beside it.
+1. **Offline,** leave-one-track-out with the feature set, threshold and α chosen inside each fold (nested). The study output holds only today's picks, so it measures the verifier at today's delta only; each lower delta that section 4's re-set considers needs the full picker and verifier replayed in the harness at that delta, inside the same nested evaluation. Report mean drum F, each track's change and `repS`; the mean gain across styles is what counts (owner, 2026-12-07), not any single track.
 2. **In the host harness,** the score computed in `pickOnset` and written out per onset, changing nothing it picks, for both detectors, the same reviewed tracks, device level, 35/60/90 fps. The offline numbers must reproduce from it.
 3. **On the box:** the score reported per onset (a stream field), changing nothing; the box's runs show whether it behaves on the device as it did offline, including its consistency across repeats.
 4. **Only then,** and only as the owner decides, may it influence anything.
-5. **The weights** are fitted by a script in `tests/tracker/` from the study output and written to a generated header with a check that the header matches the script's output. They are refitted and re-scored, the same way, as the owner completes reviews; a refit replaces the header only if it passes step 1.
+5. **The weights** are fitted by a script in `tests/tracker/` from the study output and written to a generated header with a check that the header matches the script's output. They are refitted and re-scored, the same way, as the owner completes reviews; a refit replaces the header only if step 1 shows a mean gain.
 
 ## 7. Out of scope here
 
