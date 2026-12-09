@@ -70,7 +70,7 @@ Generator class names have no `Generator` suffix (`Fire`, not `FireGenerator`). 
 | `LIGHTNING` | `PlasmaGlobe` | `lightning` or `plasma` (`gen list` shows `plasma`) | `plasma` |
 | `AUDIO` | `Audio` | `audio` | `audiovis` |
 
-`scene <generator> <off|rotate|static> <speed 0-2> <hue 0-1>` sets generator and effect in one command (used for fleet broadcasts). A device with `buttonPin` set cycles generators on a button press.
+`scene <generator> <off|rotate|static> <speed 0-2> <hue 0-1>` sets generator and effect in one command (used for fleet broadcasts).
 
 ### Test patterns (camera calibration)
 
