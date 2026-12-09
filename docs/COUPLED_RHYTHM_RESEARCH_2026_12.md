@@ -20,7 +20,7 @@ Read from staging (`blinky-things/audio/AudioTracker.cpp`, `AT` below; line numb
   - `slot.totalBars`, the one repetition count, only opens the template-seeding window.
   - `beatStability_` is computed and unused.
 - **One self-reinforcing loop.** Slot recall raises `plpConfidence_` from a stored value (`AT.cpp:1586-1589`). The raised value then clears the bias (0.3) and save (0.25) gates. Seeding writes fixed templates into slots permanently. The BPM-jump reset can't fire on a tempo decrease (`bpm_` is an EMA at 0.85, so the > 15% jump needs a raw BPM above twice the smoothed one).
-- **Never measured: whether any confidence predicts correctness.** The harness writes `plp_conf` and `rhythm` to its CSV (`tests/tracker/tracker_harness.cpp:340-347`); no script scores them. Tempo is scored only folded over ×0.5/1/2/4, and no metric compares the PLP pattern with ground truth. The bias was measured neutral on drum F and `repS` (0.662 on and off, 2026-11-03, before the #178 onset STFT).
+- **Never measured: whether any confidence predicts correctness.** The harness writes `plp_conf` and `rhythm` to its CSV (`tests/tracker/tracker_harness.cpp:340-347`); no script scores them. Tempo is scored only folded over ×0.5/1/2/4, and the only comparison of the PLP pattern with ground truth is a diagnostic: `tests/tracker/pattern_bias_study.py` (2026-11-04) reads the pattern value and confidence at labelled kicks and suppressed hits against all frames. No script calibrates a confidence against correctness. The bias was measured neutral on drum F and `repS` (0.662 on and off, 2026-11-03, before the #178 onset STFT).
 
 Onsets themselves, on the owner's 11 complete reviews (`drum_errors` study, #208): recall 0.902, precision 0.536. Kicks only: recall 0.891, but 36% of detections land on a kick.
 
@@ -79,7 +79,7 @@ Five couplings, ordered by how cheaply they can be tried and how little they ris
    - Let tempo change only at cycle boundaries (Krebs 2015's one rule).
    - This targets blind-trust point 1. It changes the proven path, so it must be measured first, offline in the harness.
 4. **Agreement as a failure flag.**
-   - Compare the hypotheses we already compute separately: the three ACF sources' best periods, the PLP fold's period, and the kick-onset grid (inter-onset histogram).
+   - Compare the hypotheses we already compute separately: the three ACF sources' best periods and the kick-onset grid (inter-onset histogram, a proposed estimator). The PLP fold's period is not a separate vote: it inherits the ACF winner's (`plpBestPeriod_ = acfBestPeriod_`, `AT.cpp:1049,1214`), so counting it would count one decision twice.
    - Disagreement lowers a single exported rhythm confidence, the one the LEDs should use in place of today's ACF height × onset recency. Agreement only lets it rise slowly (Holzapfel's asymmetry).
    - Reported first.
 5. **The pattern prior, then, bounded and confidence-scaled** (Degara, Krebs 2013).
