@@ -309,7 +309,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 - Decisions with no kick events in the last 2 s are ignored, so the lock holds through breakdowns. **"In the last 2 s"** means a kick event at most 125 frames before the decision, inclusive (decided 2026-12-04: the chip counted a kick exactly 2 s back, the reference didn't; inclusive matches the presence gate of §4.4, which is also "within 2 s", inclusive). Both sides compare integer frames.
 - **Lock:** a family must hold 60% of a full `T_switch` window (start 4.5 s). Until then, `L` follows `g`.
 - **Switch:** when another family holds 60% of the window and `L`'s family has fallen below 20%. The switch applies at the next cycle boundary, and phase is re-anchored from the fold.
-- Within `L`'s family, `L` tracks `g` at ratio 1 and holds at ×2 and ×4.
+- Within `L`'s family, `L` tracks `g`'s tempo at its own multiple: `L = g` at ratio 1, and at ×2 and ×4 `L` takes `g` moved onto it (`fold_to(g, L)`), so the multiple holds and the tempo follows. (Until 2026-12-08 `L` held its value at ×2 and ×4, so a tempo drift while the estimator sat at another multiple left it stale: `L` 31.25 with `g` drifting 62.5 → 61.5 kept 31.25.)
 - **The window, exactly** (decided 2026-12-04; `rhythm_ref.Supervisor`, `RhythmSignals::decide`):
   - It holds the decisions S1 has read in the last `T_switch`. S1 reads a decision (with evidence and a candidate) only if it comes at least 6 frames (96 ms) after the last one it read. At the default `acfPeriodMs` (100 ms) that is every decision. At 50 ms it is every other one.
   - **Full** once the run of entries it holds has lasted the span − 0.15 s. A run starts at an entry that finds no other entry within the span.
@@ -357,7 +357,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - S1 locks at every decision spacing of 3–62 frames, within one read decision of 4.35 s, and its window reaches back a whole `T_switch`;
   - a re-open of 1.7 s that then ends switches at the change + 3.6 s, as with no re-open; one of 2.0 s switches during it.
 - **L3:** the xref replays one rule each; the evidence, share and window "rule switches" and the tie exceptions are gone.
-- **Mutation:** a supervisor that treats ×2 as a different family must fail the alternating test; one that switches mid-cycle must fail the boundary test; one that holds instead of tracking at ratio 1 must fail the tempo-step test; one whose re-open doesn't halve the window must fail the timing test; one without the evidence gate must fail the breakdown test. Since 2026-12-04:
+- **Mutation:** a supervisor that treats ×2 as a different family must fail the alternating test; one that switches mid-cycle must fail the boundary test; one that holds instead of tracking at ratio 1, or at ×2, must fail the tempo-step tests; one whose re-open doesn't halve the window must fail the timing test; one without the evidence gate must fail the breakdown test. Since 2026-12-04:
   - an exclusive evidence boundary fails the 125-frame test;
   - the ratio form of the family test, or an exclusive boundary, fails the 4% test;
   - a strict or single-precision share fails the 60% test;
@@ -368,7 +368,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 ### 4.6 S2: agreement between hypotheses (Zapata; Holzapfel)
 
 **Design:**
-- Votes: each ACF source's own best beat lag; the kick-event period (the mode of the inter-event histogram over 8 s, 32 bins of 16 ms); and, since D1 found kicks alone mislead on breakbeats while kicks with snares mislead on trap (§9), a kick-plus-snare-band event period from an un-biased high-band picker beside the kick one. Their agreement or disagreement arbitrates between them.
+- Votes: each ACF source's own best beat lag; the kick-event period (the mode of the inter-event histogram over 8 s, 74 bins of 16 ms over [100 ms, 1.28 s)); and, since D1 found kicks alone mislead on breakbeats while kicks with snares mislead on trap (§9), a kick-plus-snare-band event period from an un-biased high-band picker beside the kick one. Their agreement or disagreement arbitrates between them.
 - `agree` = votes in the family of **the period in force** ÷ votes with evidence. Today that is the raw decision `g`; once S1 controls the period (4c) it is the lock `L`. Phase 2 reports both: `agree` against `g`, `agree_lock` against `L`.
 - The kick-period vote also feeds S1's stably-wrong rule.
 - **A source's vote, exactly** (2026-12-04):
@@ -383,9 +383,9 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - The harness also prints the old rule (`src*_lag_grid`), so the corpus run reports how often it left the definition's family per track.
 - **The event votes, exactly:**
   - Over the events less than 8 s old: (t − 8 s, t], so an event exactly 500 frames old is out.
-  - Intervals in [100 ms, 1.024 s): one of exactly 64 frames is out.
+  - Intervals in [100 ms, 1.28 s): one of exactly 80 frames is out. 1.28 s is the longest beat lag the ACF votes search (80 frames), so a kick every two beats votes down to 94 BPM. Until 2026-12-08 the range ended at 1.024 s (64 frames): a kick every two beats below 117 BPM fell outside it and the vote abstained or took another interval.
   - The modal 16 ms bin; ties go to the shorter bin.
-  - All on integer frames on both sides (`rhythm_ref.ioi_period_frames`). In seconds the 8 s and 1.024 s edges were decided by rounding.
+  - All on integer frames on both sides (`rhythm_ref.ioi_period_frames`). In seconds the 8 s edge was decided by rounding.
 - **Event rings (decided 2026-12-04).** Each vote reads at most the newest 96 kick events, and the newest 96 high-band events for the merged vote (their union, one per frame). That is 8 s at 12 events a second, 16th notes at 180 BPM. Defined so on both sides: the study applies the same caps.
   - **Why it mattered:** the chip kept 32 kick and 48 merged events. On techno-minimal-01 (865 kick events in 127 s, 6.8 a second against about 2.1 kicks a second at 127.7 BPM) the kick ring bound on 1234 of 1272 decisions, so the 8 s vote read about 4.7 s.
   - **The cause is the events, not the ring:** the bass-flux picker fires on the bass notes too (§4.4, §9: the "kick" events are bass events).
@@ -408,7 +408,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - A9: `agree` undefined, reported as such (not 0, not 1). Like S1's decisions, agreement needs music: with no kick events in the last 2 s it is nan. On room noise the ACF sources still clear the 0.05 floor and the decision stays valid, so the reference read 0–0.7 on A9 until this test (fixed 2026-12-04 in `phase2_study.run_signals`). The chip's `agree` needs the same gate (a port step, not done).
 - **L1 (2026-12-04):**
   - `best_beat_lag` on odd, even and edge-of-range cases; the old grid rule fails them;
-  - the vote's boundaries: an event exactly 500 frames old is out, 499 in; an interval of exactly 64 frames is out, 63 in;
+  - the vote's boundaries: an event exactly 500 frames old is out, 499 in; an interval of exactly 80 frames is out, 79 in;
   - the ring edge: 97 events in 494 frames vote 7 from the newest 96 and 9 from all 97; the unbounded and 32-event variants fail;
   - each on the reference, the mirror and the chip.
 - **L3:** per-source best lags and `agree` identical to the reference on the 11 tracks. Since 2026-12-04 this is asserted on every scenario and corpus track (`rhythm_xref.source_votes_vs_study`, every decision, every source):

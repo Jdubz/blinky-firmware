@@ -217,8 +217,8 @@ def vote_with_events(events, now):
 def test_ioi_window_and_interval_boundaries_on_the_chip():
     assert vote_with_events([0, 30, 60, 90, 120], 500) == 0     # the oldest exactly 500 frames old: out, 3 intervals
     assert vote_with_events([1, 31, 61, 91, 121], 500) == 30
-    assert vote_with_events([0, 64, 128, 192, 256], 300) == 0   # a 64-frame interval: out
-    assert vote_with_events([0, 63, 126, 189, 252], 300) == 63
+    assert vote_with_events([0, 80, 160, 240, 320], 400) == 0   # an 80-frame interval (1.28 s): out
+    assert vote_with_events([0, 79, 158, 237, 316], 400) == 79
 
 
 def test_old_events_are_dropped_at_32768_frames():
@@ -273,8 +273,8 @@ def test_s3_resets_after_30_s_of_silence_off_the_lock():
     """35 s (2190 frames) of silence with the cycles off the lock resets S3: the first cycle back sees empty counts
     (repN 0), the next one cycle's worth (1). 20 s freezes it: the counts are kept (about 100 cycles' worth)."""
     n, L = repn_after_silence(2190)
-    assert n[1:] == [0.0, 1.0] and L == F(30), n
-    assert min(repn_after_silence(1250)[0]) > 50
+    assert np.isnan(n[0]) and n[1:] == [0.0, 1.0] and L == F(30), n   # the first scores an off-lock cycle: no repN
+    assert min(repn_after_silence(1250)[0][1:]) > 50
 
 
 def test_mutant_off_lock_without_the_silence_clock_fails(monkeypatch):
@@ -483,3 +483,85 @@ def test_mutant_whole_window_fails(case, monkeypatch):
     monkeypatch.setattr(M, "HEARD_ONLY", False)
     got = {"cut": cut_short_cycle, "overlap": overlap_cycle}[case]()
     assert got != want
+
+
+# --- the 2026-12-08 review: skipped cycles report no repN, Q falls at the call, L tracks at x2 ----------------------
+
+
+def steady_locked(cls=M.RhythmSignals, upto=3000, g=30.0, start=0, r=None):
+    """Kicks and 30-frame cycles from `start` to `upto`, decisions at g every 6 frames (the C++ drive())."""
+    r = r or cls()
+    for f in range(start, upto):
+        frame(r, f, (f - start) % 30 == 0)
+        if (f - start) % 6 == 0:
+            r.on_decision(f, g, [30] * 3, [0.5] * 3)
+        if (f - start) % 30 == 0:
+            r.on_cycle(f, 0.0, 30.0)
+    return r
+
+
+def test_off_lock_cycles_report_no_repn():
+    """The chip's testOffLockReportsNan: cycles off the lock (45 against 30) are skipped and report neither repPred nor
+    repN."""
+    r = steady_locked()
+    assert not np.isnan(r.rep_pred) and not np.isnan(r.rep_n)
+    for f in range(3000, 3300):
+        frame(r, f, (f - 3000) % 30 == 0)
+        if (f - 3000) % 6 == 0:
+            r.on_decision(f, 30.0, [30] * 3, [0.5] * 3)
+        if (f - 3000) % 45 == 0:
+            r.on_cycle(f, 0.0, 45.0)
+    assert np.isnan(r.rep_pred) and np.isnan(r.rep_n)
+
+
+class _TrustFallsAtTheFrame(M.RhythmSignals):
+    """Until 2026-12-08: the target fell at a cycle wrap, Q only at the next on_frame."""
+
+    def _update_trust_target(self):
+        q = self.trust
+        super()._update_trust_target()
+        self.trust = q
+
+
+def trust_at_the_flat_pattern(cls=M.RhythmSignals):
+    r = steady_locked(cls)
+    assert r.trust > 0.3
+    r.on_pattern([1.0] * 30)
+    return r.trust
+
+
+def test_trust_falls_at_the_call():
+    """A flat pattern at a cycle wrap drops Q at once, before another frame runs (the frame's outputs read it)."""
+    assert trust_at_the_flat_pattern() <= 1e-4
+
+
+def test_mutant_trust_falling_at_the_next_frame_fails():
+    with pytest.raises(AssertionError):
+        assert trust_at_the_flat_pattern(_TrustFallsAtTheFrame) <= 1e-4
+
+
+class _HoldsAtX2(M.RhythmSignals):
+    """Until 2026-12-08: L tracked g at ratio 1 only and held its value at x2 and x4."""
+
+    def _decide(self, frame, g, reopen, evidence):
+        L = self.L
+        super()._decide(frame, g, reopen, evidence)
+        if self.locked and L > 0 and self.L != L and not M.ratio_one(g, L) and self.pending == 0:
+            self.L = L
+
+
+def lock_after_x2(cls=M.RhythmSignals):
+    """The chip's testLockTracksTheTempoAtX2: locked at 30, then decisions at 58.8 (x2 of 29.4)."""
+    r = steady_locked(cls)
+    assert r.locked and r.L == F(30)
+    steady_locked(upto=3600, g=58.8, start=3000, r=r)
+    return r.L, r.switches
+
+
+def test_lock_tracks_the_tempo_at_x2():
+    assert lock_after_x2() == (F(F(58.8) * F(0.5)), 0)
+
+
+def test_mutant_lock_held_at_x2_fails():
+    with pytest.raises(AssertionError):
+        assert lock_after_x2(_HoldsAtX2) == (F(F(58.8) * F(0.5)), 0)

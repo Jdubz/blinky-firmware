@@ -74,8 +74,10 @@ public:
     static constexpr int EVENT_RING = 96;
     static constexpr uint32_t EVENT_KEEP = 32768;
     static constexpr float IOI_WINDOW = 8.0f * FPS;   // the votes' window: events less than 8 s (500 frames) old
-    static constexpr float IOI_MIN = 0.10f * FPS, IOI_MAX = 1.024f * FPS, IOI_BIN = 0.016f * FPS;
-    static constexpr int IOI_BINS = 58;
+    // Intervals in [100 ms, 1.28 s): up to the longest beat lag the ACF votes search (80 frames), so a kick every two
+    // beats below 117 BPM still votes (until 2026-12-08 the range ended at 1.024 s, 64 frames, and those abstained).
+    static constexpr float IOI_MIN = 0.10f * FPS, IOI_MAX = 1.28f * FPS, IOI_BIN = 0.016f * FPS;
+    static constexpr int IOI_BINS = 74;   // ceil((IOI_MAX - IOI_MIN) / IOI_BIN)
     static constexpr int IOI_MIN_COUNT = 4;
     static constexpr float FAMILY_TOL = 0.04f;
     static constexpr float T_SWITCH = 4.5f * FPS;      // S1 window (frames)
@@ -377,7 +379,7 @@ private:
 
     // Mode of consecutive inter-event intervals among the events less than IOI_WINDOW old (ring a, or a and b
     // merged), refined by the mean of the intervals in the modal bin (ties: the shortest bin); 0 without
-    // IOI_MIN_COUNT intervals. An interval of exactly IOI_MAX (64 frames) is out. Two walks, no per-interval storage.
+    // IOI_MIN_COUNT intervals. An interval of exactly IOI_MAX (80 frames) is out. Two walks, no per-interval storage.
     static float ioiPeriod(const EventRing& a, const EventRing* b, uint32_t now) {
         uint8_t counts[IOI_BINS] = {0};
         int nd = 0, m = 0, prev = 0, age = 0;
@@ -466,7 +468,13 @@ private:
         support_ = haveSupport_ ? support_ + a * ((agreeL ? 1.0f : 0.0f) - support_) : (agreeL ? 1.0f : 0.0f);
         haveSupport_ = true;
         lastSupportFrame_ = frame;
-        if (agreeL && ratioOne(g, L_)) L_ = g;
+        // Within the family L tracks g's tempo at L's own level: g at ratio 1, g moved by x2 or x4 onto L at the other
+        // multiples, so the multiple holds and the tempo follows (plan 4.5; until 2026-12-08 L held its value at x2 and
+        // x4 and went stale as the tempo drifted there).
+        if (agreeL) {
+            const float v = foldTo(g, L_);
+            if (v > 0.0f) L_ = v;
+        }
         if (full && !(pending_ > 0.0f)) {
             float rep, cent;
             const int top = topFamily(gs, n, rep, cent);
@@ -747,7 +755,10 @@ private:
 
     void scoreCycle(uint32_t startFrame, float back, float periodF, float lockAtStart, uint16_t swAtStart, uint32_t now,
                     float nextBack) {
-        haveRep_ = false;   // until this cycle is scored: a skipped cycle reports no value, not the last one
+        // Until this cycle is scored: a skipped cycle (off the lock, too long) reports no value, not the last one; repN
+        // too (until 2026-12-08 it kept streaming the last measured value through skipped cycles).
+        haveRep_ = false;
+        haveRepN_ = false;
         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) {
             // Off the lock: nothing scored, learned, remapped or reset by the period; but the silence clock runs, over
             // the cycle's own bins, so a new track arriving after 30 s of silence resets S3 even while the tracker's
@@ -899,6 +910,10 @@ private:
         if (havePeak_ && haveRep_) trustTarget_ = a < b ? a : b;
         else if (havePeak_) trustTarget_ = a;
         else if (haveRep_) trustTarget_ = b;
+        // Q falls at once (onFrame keeps the slow rise): here too, not only at the next frame, since a cycle wrap
+        // (onCycle, onPattern) comes after the frame's onFrame and the frame's outputs read Q before another runs
+        // (2026-12-08: the beat a falling target should suppress went out with the old, higher Q).
+        if (haveTrust_ && trustTarget_ < trust_) trust_ = trustTarget_;
     }
 
     // pickers and events

@@ -16,7 +16,11 @@ private:
     float rotationSpeed_; // How fast to auto-rotate (0.0 = static)
     unsigned long lastUpdateMs_;
 
-    RGB rgbToHsv(const RGB& rgb) const;
+    // H, S, V each 0-255 (the same quantisation the effect has always applied).
+    struct HSV {
+        uint8_t h, s, v;
+    };
+    HSV rgbToHsv(const RGB& rgb) const;
     RGB hsvToRgb(float h, float s, float v) const;
     float normalizeHue(float hue) const;
 
