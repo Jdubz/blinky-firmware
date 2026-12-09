@@ -27,6 +27,20 @@ def test_pav_matches_a_brute_force_monotone_fit():
     assert np.mean((p - y[np.argsort(x)]) ** 2) <= np.mean((np.full_like(p, y.mean()) - y) ** 2) + 1e-12
 
 
+def test_pav_pools_tied_x_whatever_the_label_order():
+    """Tied x values are one point (their mean y), so the fit doesn't depend on the samples' order: [0, 1] and
+    [1, 0] at x = 0.5 both give 0.5 there, and a tie can't hide a violation of the samples beside it."""
+    for y in ([0.0, 1.0], [1.0, 0.0]):
+        assert T.pav_predict(T.pav_fit(np.array([0.5, 0.5]), np.array(y)), np.array([0.5]))[0] == pytest.approx(0.5)
+    x = np.array([0.2, 0.5, 0.5, 0.5, 0.8])
+    for y in ([0, 1, 1, 0, 1], [0, 0, 1, 1, 1], [0, 1, 0, 1, 1]):
+        m = T.pav_fit(x, np.array(y, float))
+        assert list(m[0]) == [0.2, 0.5, 0.8]
+        assert list(T.pav_predict(m, np.array([0.2, 0.5, 0.8]))) == pytest.approx([0, 2 / 3, 1])
+    m = T.pav_fit(np.array([0.1, 0.5, 0.5]), np.array([1.0, 0.0, 1.0]))   # the tie (mean 0.5) pools with 0.1's 1
+    assert list(T.pav_predict(m, np.array([0.1, 0.5]))) == pytest.approx([2 / 3, 2 / 3])
+
+
 def test_pav_predict_handles_nan_and_extrapolates():
     m = T.pav_fit(np.array([0.1, 0.9]), np.array([0.0, 1.0]))
     out = T.pav_predict(m, np.array([np.nan, -1.0, 5.0]))
@@ -105,10 +119,11 @@ def test_trust_study_loto_shows_no_leak(impl, must_pass):
     (TS.loto_q if impl == "loto_q" else leaky_loto_q)(tracks)
     for key in ("peak_wrap", "peak_fw", "rep", "Q_min", "Q_prod"):
         a = within_track_aurocs(tracks, key)
+        assert len(a) == len(tracks) and np.isfinite(a).all(), (key, a)   # a dropped track (nan) can't hide
         if must_pass:
-            assert max(abs(x - 0.5) for x in a) < 1e-9, (key, a)
+            assert all(abs(x - 0.5) < 1e-9 for x in a), (key, a)
         else:
-            assert min(a) > 0.54, (key, a)                              # every track's own half learned
+            assert all(x > 0.54 for x in a), (key, a)                  # every track's own half learned
 
 
 def test_trust_study_loto_trains_on_the_other_tracks_only(monkeypatch):

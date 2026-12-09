@@ -303,7 +303,8 @@ def _support_check(rows: list) -> dict:
         else:
             ema += (1.0 - math.exp(-(frame - prev) / SUPPORT_TAU)) * (x - ema)
         prev = frame
-        worst = max(worst, abs(fw - ema))
+        # A non-finite firmware value (support unmeasured after a lock) is a mismatch: max() would keep the old worst.
+        worst = max(worst, abs(fw - ema)) if math.isfinite(fw) else math.inf
         diffs.append(abs(fw - box))
     return {"n": len(rows), "ema_max_err": worst, "boxcar_max_diff": float(np.max(diffs)),
             "boxcar_mean_diff": float(np.mean(diffs))}
@@ -1155,8 +1156,27 @@ def mutant_failures(run: Run, name: str) -> list[str]:
     raise KeyError(name)
 
 
+def _pulse_event_trace(run: dict[str, Path]) -> dict[str, Path]:
+    """The run with its trace's kick counter rebuilt from the picked onsets: on each F line, the number of frames up
+    to that line's frame (the frame dump's sframe, RhythmSignals' clock) whose pulse is > 0. Written beside the
+    trace; the other files are the run's own."""
+    fr = np.genfromtxt(run["frames"], delimiter=",", names=True)
+    picked = np.sort(fr["sframe"][fr["pulse"] > 0])
+    lines = []
+    for ln in run["sig"].read_text().splitlines():
+        if ln.startswith("F"):
+            head, tail = ln.split("|")
+            o = tail.split(",")
+            o[O_KICKS] = str(int(np.searchsorted(picked, float(head.split(",")[1]), side="right")))
+            ln = head + "|" + ",".join(o)
+        lines.append(ln)
+    sig = run["sig"].with_name(run["sig"].name + ".pulse_events")
+    sig.write_text("\n".join(lines) + "\n")
+    return {**run, "sig": sig}
+
+
 def r3_mutant_check(base: dict[str, Path], bias0: dict[str, Path]) -> bool:
     """R3's mutation (plan 4.4): events taken from the picked onsets (the frame dump's pulse column, which the
-    pattern bias shapes) instead of the un-biased pickers. True when the R3 comparison catches it: the picks differ
-    between the two runs (r3_check's bias_changed_onsets is the same comparison on the same column)."""
-    return r3_check(base, bias0)["bias_changed_onsets"]
+    pattern bias shapes) instead of the un-biased pickers. Both runs' traces get kick counters built from their
+    picks and go through r3_check itself; True when it catches them (events_identical is False)."""
+    return not r3_check(_pulse_event_trace(base), _pulse_event_trace(bias0))["events_identical"]

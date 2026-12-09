@@ -123,3 +123,10 @@ def test_source_vote_is_the_best_beat_lag(name, tmp_path):
             assert int(ins[2]) == lag and abs(ins[5] - r) <= tol, (int(a["snap_frame"]), ins[2], ins[5], lag, r, tol)
         checked += 1
     assert checked > 100
+
+
+def test_support_check_fails_a_non_finite_firmware_support():
+    """lockSupport traced as NaN after a lock (support unmeasured) is a mismatch, not skipped by max()."""
+    rows = [(100, 1.0, 1.0, True), (110, float("nan"), 1.0, True), (120, 1.0, 1.0, True)]
+    assert X._support_check(rows)["ema_max_err"] == float("inf")
+    assert X._support_check([(100, 1.0, 1.0, True), (120, 1.0, 1.0, True)])["ema_max_err"] < 1e-12

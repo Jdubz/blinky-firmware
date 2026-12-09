@@ -93,7 +93,9 @@ def harness_run(exe: str, pcm: Path, tmpd: Path, tag: str, fps: float = 60.0, ex
 
 
 PRESENCE_DELTA = 8.0       # the flux detector's delta (OnsetDetector.h), on the SuperFlux ODF
-PRESENCE_AVG = 12          # its averaging window, doubled for SuperFlux's 2 values a frame
+PRESENCE_AVG = 12          # its averaging window's count, 12, read here in 16 ms frames (192 ms; the frame dump and
+#                            RhythmSignals' presence picker see one SuperFlux value a frame); the flux detector's own
+#                            12 are 8 ms onset frames (100 ms). RhythmSignals::PRESENCE_AVG is the same 12 frames
 PRESENCE_S = 2.0
 
 
@@ -149,13 +151,21 @@ def high_events(frames: np.ndarray, delta: float) -> np.ndarray:
     return gated(ev, presence_times(frames))
 
 
-def event_score(events: np.ndarray, kicks: np.ndarray) -> dict:
-    """Recall/precision of events against kicks after removing the median latency (events sit at flux peaks)."""
+def event_score(events: np.ndarray, kicks: np.ndarray, span: tuple[float, float] | None = None) -> dict:
+    """Recall/precision of events against kicks after removing the median latency (events sit at flux peaks). span:
+    the labels' evaluation interval (prepare: [WARMUP_S, end]); only events inside it after the latency is removed are
+    scored, so a genuine warm-up detection isn't a false positive against labels that start after it. The pickers
+    still run over the whole track (their history); None scores every event."""
+    events = np.asarray(events, float)
     if not len(events) or not len(kicks):
         return {"recall": 0.0, "precision": 0.0, "f": 0.0, "latency_ms": None}
     near = [e - kicks[np.argmin(abs(kicks - e))] for e in events]
     near = [x for x in near if -0.05 <= x <= 0.12]
     lat = float(np.median(near)) if near else 0.0
+    if span is not None:
+        events = events[(events - lat >= span[0] - 1e-9) & (events - lat <= span[1] + 1e-9)]
+        if not len(events):
+            return {"recall": 0.0, "precision": 0.0, "f": 0.0, "latency_ms": round(lat * 1000, 1)}
     km, em = match(kicks, np.sort(events - lat), EVENT_TOL)
     r, p = float(km.mean()), float(em.mean())
     return {"recall": round(r, 3), "precision": round(p, 3), "f": round(2 * p * r / (p + r), 3) if p + r else 0.0,
@@ -274,6 +284,7 @@ def run_signals(rows, cycles, frames, acf, reports, delta_k=DEFAULT_DELTA_K, del
     # when the next one is reported (it ends there), on the kicks heard by then, against its lock (cycle_lock_of).
     sup = RR.Supervisor()
     dec, s3, cyc_t = [], [], []
+    lock_tl = []                        # (t, L): the period in force from t on, at each decision and each boundary switch
     first_lock: list[int] = []          # the frame of the decision S1 first locked at
     prev = None                         # the cycle the last report began: (start s, period s, period frames, lock)
     ri = 0
@@ -282,7 +293,8 @@ def run_signals(rows, cycles, frames, acf, reports, delta_k=DEFAULT_DELTA_K, del
         nonlocal prev
         frame, back, period_f, _ = reports[k]
         L_before = sup.L
-        sup.boundary()                  # a pending switch applies at the boundary
+        if sup.boundary():              # a pending switch applies at the boundary, in force from it
+            lock_tl.append((frame / RR.FPS, sup.L))
         start_f = frame - back
         lock = L_before if LOCK_RULE == "before" else cycle_lock_of(sup, first_lock[0] if first_lock else None, start_f)
         if prev is not None:
@@ -318,6 +330,7 @@ def run_signals(rows, cycles, frames, acf, reports, delta_k=DEFAULT_DELTA_K, del
         # kick events in the last 2 s it is undefined (nan). On room noise the ACF sources still find "periodicity"
         # above the 0.05 floor and the decision stays valid, so agree read 0-0.7 on A9 until 2026-12-04 (plan 4.6 L2).
         agree = lambda period, v: RR.agreement(period, v) if events_now else float("nan")  # noqa: E731
+        lock_tl.append((t, L))
         dec.append({"t": t, "g": g, "L": L, "locked": sup.locked, "agree": agree(g, votes), "agree_lock": agree(L, votes),
                     "agree_kick_only": agree(g, votes_k), "reopen": reopen, "events": events_now,
                     "lock_support": sup.lock_support(), "votes": votes, "reports_before": ri})
@@ -325,7 +338,8 @@ def run_signals(rows, cycles, frames, acf, reports, delta_k=DEFAULT_DELTA_K, del
         report(ri)
         ri += 1
     return {"ek": ek, "eh": eh, "cycles": cyc, "s3": s3, "s3_raw": s3_raw, "s5": s5, "dec": dec,
-            "switches": sup.switches, "cycle_starts": cyc_t}
+            "switches": sup.switches, "cycle_starts": cyc_t,
+            "lock_timeline": sorted(lock_tl, key=lambda x: x[0])}
 
 
 def cycle_lock_of(sup, first_lock: int | None, start_f: float) -> float | None:
@@ -434,10 +448,11 @@ def s3_cycles(cycles: list[C.TrackerCycle], s3: list[dict]) -> list[C.TrackerCyc
 
 def fit_delta(tracks: list[dict], key: str = "k", curve: dict | None = None) -> dict[str, float]:
     """Leave-one-track-out delta for a picker: for each track, the delta that maximizes the mean event F on the
-    other tracks, against the human kicks (key "k": bass flux) or snares (key "h": the chip's high-band flux).
-    Key "all" in the result is the fit on every track (the chip's constant)."""
+    other tracks, against the human kicks (key "k": bass flux) or snares (key "h": the chip's high-band flux), the
+    events scored inside the labels' span (event_score). Key "all" in the result is the fit on every track (the chip's
+    constant)."""
     grid, ev, ref = (DELTA_GRID, kick_events, "kicks") if key == "k" else (HIGH_DELTA_GRID, high_events, "snares")
-    f = {tr["stem"]: [event_score(ev(tr["frames"], d), tr[ref])["f"] for d in grid] for tr in tracks}
+    f = {tr["stem"]: [event_score(ev(tr["frames"], d), tr[ref], label_span(tr))["f"] for d in grid] for tr in tracks}
     out = {}
     for tr in tracks:
         others = np.array([f[s] for s in f if s != tr["stem"]])
@@ -448,6 +463,11 @@ def fit_delta(tracks: list[dict], key: str = "k", curve: dict | None = None) -> 
     return out
 
 
+def label_span(tr: dict) -> tuple[float, float]:
+    """The interval prepare() keeps labels in: [WARMUP_S, end]."""
+    return WARMUP_S, tr["end"]
+
+
 def study_track(tr: dict, delta_k: float, delta_h: float = DEFAULT_DELTA_H) -> dict:
     rows, cycles = tr["rows"], tr["cycles"]
     sig = run_signals(rows, cycles, tr["frames"], tr["acf"], tr["reports"], delta_k=delta_k, delta_h=delta_h)
@@ -456,17 +476,21 @@ def study_track(tr: dict, delta_k: float, delta_h: float = DEFAULT_DELTA_H) -> d
                                     tr["beat_s"], tr["end"])
     row_t = rows["t_ms"] / 1000.0
     dec_t = np.array([d["t"] for d in sig["dec"]])
-    t1_sup = t1_of(dec_t, [d["L"] for d in sig["dec"]], row_t, tr["beat_s"])
+    # the period in force: each decision's L, and a boundary switch from its boundary on (not from the next decision)
+    t1_sup = t1_of(np.array([x[0] for x in sig["lock_timeline"]]), [x[1] for x in sig["lock_timeline"]], row_t,
+                   tr["beat_s"])
     window_means(wins, sig, tr["lag"], row_t, t1_sup)
     for w, w3 in zip(wins, wins_s3):
         w["T3_s3"] = w3["T3"]
     mean = lambda k: round(float(np.nanmean([w[k] for w in wins])), 3)  # noqa: E731
     eh_chip = high_events(tr["frames"], DEFAULT_DELTA_H)
+    span = label_span(tr)
+    n_in = lambda ev: int(((np.asarray(ev) >= span[0]) & (np.asarray(ev) <= span[1])).sum())  # noqa: E731
     return {"track": tr["stem"], **tr["lag_check"].as_dict(), "delta_k": delta_k,
-            "events": event_score(sig["ek"], tr["kicks"]),
-            "delta_h": delta_h, "high_events": {**event_score(sig["eh"], tr["snares"]), "n": len(sig["eh"]),
+            "events": event_score(sig["ek"], tr["kicks"], span),
+            "delta_h": delta_h, "high_events": {**event_score(sig["eh"], tr["snares"], span), "n": n_in(sig["eh"]),
                                                 "snares": len(tr["snares"])},
-            "high_events_chip": {**event_score(eh_chip, tr["snares"]), "n": len(eh_chip)},
+            "high_events_chip": {**event_score(eh_chip, tr["snares"], span), "n": n_in(eh_chip)},
             "flips_raw": round(flips_per_min([d["g"] for d in sig["dec"]], list(dec_t)), 2),
             "switches_sup": round(sig["switches"] / max(1e-9, (dec_t[-1] - dec_t[0]) / 60), 2),
             "T1": mean("T1"), "T1_sup": mean("T1_sup"),
@@ -515,15 +539,16 @@ def report(rows: list[dict], sig_eval: list[dict], fit_h: dict | None = None) ->
     return "\n".join(L)
 
 
-def synthetic_debug(exe: str, names: list[str], tmpd: Path) -> dict:
-    """Full traces of the reference signals on synthetic scenarios, for diagnosing L2 failures in one run."""
+def synthetic_debug(exe: str, names: list[str], tmpd: Path, fps: float = 60.0) -> dict:
+    """Full traces of the reference signals on synthetic scenarios, for diagnosing L2 failures in one run, at the
+    loop rate fps (--fps)."""
     import synth as SY
     out = {}
     for name in names:
         pcm, truth = SY.scenario(name)
         p = tmpd / f"{name}.pcm"
         pcm.tofile(p)
-        rows, cycles, frames, acf, reports = harness_run(exe, p, tmpd, name)
+        rows, cycles, frames, acf, reports = harness_run(exe, p, tmpd, name, fps)
         sig = run_signals(rows, cycles, frames, acf, reports)
         k = np.asarray(truth.kicks)
         ek = sig["ek"]
@@ -553,7 +578,7 @@ def main() -> int:
     a = ap.parse_args()
     if a.synthetic:
         with tempfile.TemporaryDirectory() as tmp:
-            dbg = synthetic_debug(a.harness, a.synthetic.split(","), Path(tmp))
+            dbg = synthetic_debug(a.harness, a.synthetic.split(","), Path(tmp), a.fps)
         for name, d in dbg.items():
             print(f"== {name}: events {d['events']} kicks {d['kicks']} missed {d['missed_kicks'][:20]}")
         if a.json:

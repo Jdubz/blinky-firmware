@@ -415,3 +415,13 @@ def test_a17_is_reproducible_and_seeded():
     b, tb = S.scenario("A17", seed=3)
     assert a.tobytes() == b.tobytes() and ta == tb
     assert S.scenario("A17", seed=4)[0].tobytes() != a.tobytes()
+
+
+def test_a9_honours_solo():
+    """A9 is pink noise written straight into the track, outside hit(): its solo key is NOISE. Any other solo renders
+    silence (A9 has no hits), NOISE alone the full scenario."""
+    full, truth = S.scenario("A9")
+    assert np.any(full)
+    assert not np.any(S.scenario("A9", solo="K")[0])
+    pcm, tr = S.scenario("A9", solo="NOISE")
+    assert np.array_equal(pcm, full) and vars(tr) == vars(truth)

@@ -80,6 +80,18 @@ def test_fold_is_the_definition():
     assert k == ep and np.allclose(f, g, atol=1e-12)
 
 
+def test_compare_counts_a_non_finite_firmware_accent_as_a_difference():
+    """A nan or infinite firmware accent can't match: circ() is nan there and nan > tol is false, so compare() must
+    reject it explicitly rather than count the snapshot as compared and agreeing."""
+    n, P, pf = 360, 29, 29.297
+    x = pulse_train(n, pf, (n - P) + 7.3)
+    good = F.accent(*F.fold(x, P, pf, 0.2))
+    snaps = [{"snap": i, "period": P, "period_f": pf, "accent": acc, "decay": 0.2, "x": x}
+             for i, acc in enumerate((good, float("nan"), float("inf")))]
+    r = F.compare(snaps)
+    assert r["compared"] == 3 and [d["snap"] for d in r["differ"]] == [1, 2], r
+
+
 # --- L3: the firmware against the reference ---------------------------------------------------------------
 
 TEMPOS = ["steady:128", "steady:133", "steady:141", "steady:174", "A1", "A5"]   # beats 29.30, 28.20, 26.60, 21.55 frames

@@ -208,6 +208,32 @@ def test_detection_precision_and_kick_recall():
     assert col(wins, "T4_kick_recall").mean() == pytest.approx(0.5, abs=0.02)
 
 
+def test_offset_search_takes_one_maximal_plateau_not_the_median_of_two():
+    """Predictions alternately 80 ms early and 80 ms late: the offsets that match the early half (around -80 ms) and
+    those that match the late half (around +80 ms) both score F 0.5, in two plateaus. The median of every maximising
+    offset is about 0, where nothing matches; the search must answer an offset that keeps the maximum."""
+    k = kicks_every_beat()[20:100]
+    pred = k + np.where(np.arange(len(k)) % 2, 0.080, -0.080)
+    off = C.t3_offset_search(pred, (0.0, DUR), k)
+    assert off == pytest.approx(-0.080, abs=0.004), off
+    assert len(C.pairs(k, pred - off, C.DRUM_TOL_SEC)) == len(k) // 2
+
+
+def test_t4_failure_windows_score_zero_not_undefined():
+    """A window with kicks and no detection has kick recall 0, one with detections and no human hit precision 0: each
+    metric is undefined (nan) only when its own denominator is empty. Kicks 20-40 s; detections on the kicks from
+    20-30 s and off them (a quarter beat late, beyond the match) over 40-50 s, where there are no kicks."""
+    k = kicks_every_beat()
+    k = k[(k >= 20.0) & (k < 40.0)]
+    det = np.sort(np.concatenate([k[k < 30.0], np.arange(40.0, 50.0, BEAT) + 0.25]))
+    wins, _, _ = score(*tracker(lambda t: t / BEAT), k, det=det)
+    w = {x["t0"]: x for x in wins}
+    assert w[22.0]["T4_precision"] == 1.0 and w[22.0]["T4_kick_recall"] == 1.0
+    assert np.isnan(w[32.0]["T4_precision"]) and w[32.0]["T4_kick_recall"] == 0.0   # kicks, no detections
+    assert w[42.0]["T4_precision"] == 0.0 and np.isnan(w[42.0]["T4_kick_recall"])   # detections, no hits
+    assert np.isnan(w[12.0]["T4_precision"]) and np.isnan(w[12.0]["T4_kick_recall"])
+
+
 # --- statistics -------------------------------------------------------------------------------------
 
 
@@ -546,10 +572,13 @@ def test_evaluate_rule_is_inclusive_at_each_bar(monkeypatch):
     statistics are pinned (the per-track AUROCs still come from the data: 9 positive tracks)."""
     tracks = tracks_of(["pos"] * 9 + ["tie"] * 2)
     pooled_n = 88
-    real_auroc = C.auroc
+    # The statistics are pinned in the namespace the evaluator under test reads: a mutant from mutate() runs in a
+    # copy of confidence_study's globals, which a patch on C itself would never reach.
+    g = C.evaluate.__globals__
+    real_auroc = g["auroc"]
     for a, q, votes in ((0.7, 2.0, True), (0.6999, 2.0, False), (0.7, 1.9999, False)):
-        monkeypatch.setattr(C, "auroc", lambda s, ok, a=a: a if len(s) == pooled_n else real_auroc(s, ok))
-        monkeypatch.setattr(C, "low_quartile_ratio", lambda s, ok, q=q: q)
+        monkeypatch.setitem(g, "auroc", lambda s, ok, a=a: a if len(s) == pooled_n else real_auroc(s, ok))
+        monkeypatch.setitem(g, "low_quartile_ratio", lambda s, ok, q=q: q)
         r = C.evaluate(tracks, ["s"])[0]
         assert r["T3_tracks_pos_neg"] == [9, 0]
         assert r["votes_T3"] is votes and r["votes_T1"] is votes, (a, q)
@@ -568,9 +597,8 @@ EVAL_MUTANTS = {
 }
 
 
-@pytest.mark.parametrize("name", list(EVAL_MUTANTS))
-def test_mutant_evaluate_fails(name, monkeypatch):
-    m = mutate(C.evaluate, *EVAL_MUTANTS[name])
+def evaluate_tests_failed(m, monkeypatch):
+    """The evaluate tests that fail with `m` in place of C.evaluate."""
     tests = [test_evaluate_counts_track_signs, test_evaluate_votes_at_nine_tracks_not_eight,
              test_evaluate_bar_grows_with_judgeable_tracks, test_evaluate_small_corpus_bar,
              test_evaluate_low_quartile_ratio_bar_is_two_inclusive, test_evaluate_pooled_auroc_bar]
@@ -586,6 +614,18 @@ def test_mutant_evaluate_fails(name, monkeypatch):
             test_evaluate_rule_is_inclusive_at_each_bar(mp)
         except AssertionError:
             failed.append("inclusive")
+    return failed
+
+
+def test_unmutated_evaluate_copy_passes_every_evaluate_test(monkeypatch):
+    """The control for the mutants below: an unedited copy from mutate() passes them all, so a mutant is caught by
+    its edit, not by running in a copied namespace."""
+    assert evaluate_tests_failed(mutate(C.evaluate), monkeypatch) == []
+
+
+@pytest.mark.parametrize("name", list(EVAL_MUTANTS))
+def test_mutant_evaluate_fails(name, monkeypatch):
+    failed = evaluate_tests_failed(mutate(C.evaluate, *EVAL_MUTANTS[name]), monkeypatch)
     assert failed, f"mutant {name} passed every evaluate test"
 
 

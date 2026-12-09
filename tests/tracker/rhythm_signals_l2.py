@@ -176,17 +176,25 @@ def check_holds_switches(dec: list) -> dict:
 
 def check_tracks_step(dec: list, step_s: float, bpm_before: float, bpm_after: float) -> dict:
     """A2: L follows 128 -> 132 BPM at ratio 1, with zero switches. 132/128 is 3.1%, inside the family's 4%, so
-    same_family can't tell the two apart (the phase 2 test couldn't fail): each lock value must be within 1% of a
-    family multiple of the tempo in force and more than 2% from the other tempo's."""
+    same_family can't tell the two apart (the phase 2 test couldn't fail): each lock value must be within 1% of the
+    tempo in force and more than 2% from the other tempo's, both at the one family multiple the first lock holds (a
+    x2 or x4 jump with no switch would be a multiple per decision, not ratio 1)."""
+    lk = _locked(dec)
+    _need(bool(lk), "never locked")
+    mults = (0.5, 1.0, 2.0, 4.0)
+    beat = lambda bpm: 60.0 / bpm * FPS  # noqa: E731
+    first_bpm = bpm_before if lk[0][0] < step_s else bpm_after
+    m = min(mults, key=lambda k: abs(lk[0][2] / (beat(first_bpm) * k) - 1.0))
+
     def near(L, bpm, tol):  # noqa: E306
-        P_ = 60.0 / bpm * FPS
-        return min(abs(L / (P_ * m) - 1.0) for m in (0.5, 1.0, 2.0, 4.0)) <= tol
-    before = [d for d in _locked(dec) if d[0] < step_s]
+        return abs(L / (beat(bpm) * m) - 1.0) <= tol
+    before = [d for d in lk if d[0] < step_s]
     after = [d for d in _locked(dec, step_s + 15.0)]   # T_switch-free: tracking needs the 4.5 s window plus slack
     sw = dec[-1][6]
     bad_b = [(round(d[0], 1), round(d[2], 3)) for d in before if not (near(d[2], bpm_before, 0.01) and not near(d[2], bpm_after, 0.02))]
     bad_a = [(round(d[0], 1), round(d[2], 3)) for d in after if not (near(d[2], bpm_after, 0.01) and not near(d[2], bpm_before, 0.02))]
-    out = {"switches": sw, "before": len(before), "after": len(after), "off_before": bad_b[:5], "off_after": bad_a[:5]}
+    out = {"switches": sw, "multiple": m, "before": len(before), "after": len(after), "off_before": bad_b[:5],
+           "off_after": bad_a[:5]}
     _need(sw == 0, f"switched: {out}")
     _need(before and after, f"no locked decisions on one side of the step: {out}")
     _need(not bad_b and not bad_a, f"the lock didn't follow the tempo at ratio 1: {out}")
@@ -269,18 +277,22 @@ def check_rep_drop_and_recovery(cyc: list, change_s: float, bar_s: float, end_s:
 
 def check_no_reset_at_fills(cyc: list, fills_s: list[float], bar_s: float, excuse_lock_change: bool) -> dict:
     """A5: a fill bar (one different bar in 8) doesn't reset S3's counts or fire its novelty partial reset: repN (the
-    mean count per bin) doesn't fall by more than a third across a fill (from a bar before it to two after), except
-    where the cycle changed length (an exact remap within the family rescales repN per bin). With
-    excuse_lock_change, a drop within two cycles after S1's lock changed is allowed too (the reset across families
-    that a switch does by design, plan 4.7): that is the novelty-only form."""
+    mean count per bin) doesn't fall by more than a third across a fill (from a bar before it to two after). Where the
+    cycle changed length within the family (x2 or x4 either way, within the 4% family tolerance) the exact remap
+    rescales repN per bin by the inverse of that factor, so the drop is judged against the rescaled count; a change
+    across families is a reset, never excused by the length change alone. With excuse_lock_change, a drop within two
+    cycles after S1's lock changed is allowed too (the reset across families that a switch does by design, plan 4.7):
+    that is the novelty-only form."""
     bad = []
     for f in fills_s:
         idx = [i for i, c in enumerate(cyc) if f - bar_s <= c[0] < f + 2 * bar_s and not math.isnan(c[2])]
         for i, j in zip(idx, idx[1:]):
             a, b = cyc[i], cyc[j]
-            remap = abs(b[4] / a[4] - 1.0) > 0.02
-            switched = any(cyc[k][3] != cyc[max(0, k - 1)][3] for k in range(max(0, i - 1), j + 1))
-            if b[2] < a[2] * (2.0 / 3.0) and not remap and not (excuse_lock_change and switched):
+            r = b[4] / a[4]
+            k = next((k for k in (1.0, 2.0, 4.0, 0.5, 0.25) if abs(r / k - 1.0) <= 0.04), None)
+            switched = any(cyc[k_][3] != cyc[max(0, k_ - 1)][3] for k_ in range(max(0, i - 1), j + 1))
+            expected = a[2] / k if k else a[2]   # across families nothing excuses the drop but a switch
+            if b[2] < expected * (2.0 / 3.0) and not (excuse_lock_change and switched):
                 bad.append((round(f, 2), round(a[0], 2), round(a[2], 2), round(b[2], 2), int(b[3])))
     out = {"fills": len(fills_s), "drops (fill, cycle, repN, next repN, switches)": bad[:5]}
     _need(not bad, f"S3 counts fell at a fill: {out}")

@@ -12,16 +12,22 @@ onset within +-32 ms. For each suppressed hit:
 
   label     kick / snare / hat / other: the nearest cleaned drum label within 50 ms,
             after removing the run's lag (blinky_scoring.drum_scoring)
-  repeat    the hit lies in repeated audio (tests/tracker/consistency.py) and the
-            "on" run fires its counterpart one repeat earlier or later: the bias
-            made a repeat inconsistent
+  repeat    the hit's audio repeats one lag later (tests/tracker/consistency.py,
+            on the lag-corrected audio clock) and the "on" run fires there, or the
+            audio one lag earlier repeats here and the "on" run fires there: the
+            bias made a repeat inconsistent (each direction's mask with its own
+            counterpart)
   lock      the tracker's local phase lock at that moment: max over m in {1,2,4}
             of |mean exp(2 pi i m phase)| over kick labels within +-4 s (>= 8 kicks).
             Compared with the same lock at the kicks the "on" run did fire
-  near      a timing near-miss: the pattern at the hit's phase is below 0.5 but
-            reaches 0.5 within +-2 frames (tolerance would have let it through)
+  near      the pattern value at the hit is below 0.5 but reaches 0.5 within
+            +-2 frames: a proxy for a timing near-miss, not proof the picker would
+            have admitted the hit (its bias is confidence-scaled, no 0.5 gate, and
+            the CSV's conf/val are read after each update, not at the pick)
   conf/val  PLP confidence and pattern value there (bias = 1 + 0.3 * conf * (1 - val))
-  base val  the pattern value at the kicks the "on" run fired. `lock` can't see a
+  base val  the pattern value where the "on" run fired each kick (its nearest
+            onset within 50 ms, as the suppressed hits are sampled at their
+            onsets). `lock` can't see a
             constant phase offset (an offset tracker is still consistent); this can.
             High here and low at the suppressed kicks = the pattern is aligned and
             those kicks are off it; low at both = the pattern or phase is off.
@@ -75,6 +81,24 @@ def has_near(xs: np.ndarray, t: float, tol: float) -> bool:
     return any(0 <= k < len(xs) and abs(xs[k] - t) <= tol for k in (j - 1, j))
 
 
+def nearest_within(xs: np.ndarray, t: float, tol: float) -> int:
+    """Index of the element of sorted xs closest to t within tol, -1 if none."""
+    j = int(np.searchsorted(xs, t))
+    cands = [k for k in (j - 1, j) if 0 <= k < len(xs) and abs(xs[k] - t) <= tol]
+    return min(cands, key=lambda k: abs(xs[k] - t)) if cands else -1
+
+
+def breaks_repeat(t: float, lag_s: float, rep, t_on: np.ndarray) -> bool:
+    """The suppressed hit at t (harness clock) has a fired counterpart in repeated audio: the audio here repeats one
+    lag later and "on" fired there, or the audio one lag earlier repeats here and "on" fired there. Each direction
+    pairs its own mask with its own counterpart (a mask true only forward and a counterpart only backward is no
+    repeat), and the mask is read on the audio clock (t - lag_s), where find_repetition computed it."""
+    L, ta = rep.lag_s, t - lag_s
+    fwd = bool(rep.repeated(np.array([ta]))[0]) and has_near(t_on, t + L, MATCH_TOL_S)
+    bwd = bool(rep.repeated(np.array([ta - L]))[0]) and has_near(t_on, t - L, MATCH_TOL_S)
+    return fwd or bwd
+
+
 def nearest_label(t: float, labels) -> str:
     """kick / snare (whichever is closer) within 50 ms, else hat within 50 ms, else other."""
     def dist(xs) -> float:
@@ -115,21 +139,20 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> lis
         i = min(int(np.searchsorted(rt, t)), len(rt) - 1)
         val, conf = float(on["plp_value"][i]), float(on["plp_conf"][i])
         w = (rt >= t - NEAR_FRAMES * FRAME_S) & (rt <= t + NEAR_FRAMES * FRAME_S)
-        L = rep.lag_s
-        repeated = bool(rep.repeated(np.array([t]))[0] or rep.repeated(np.array([t - L]))[0])
-        counterpart = has_near(t_on, t + L, MATCH_TOL_S) or has_near(t_on, t - L, MATCH_TOL_S)
         out.append({
             "track": stem, "t": float(t),
             "label": nearest_label(t - lag_s, labels),
-            "breaks_repeat": repeated and counterpart,
+            "breaks_repeat": breaks_repeat(t, lag_s, rep, t_on),
             "lock": local_lock(t, kicks_h, rt, on["phase"]),
             "near": val < 0.5 and float(on["plp_value"][w].max()) >= 0.5,
             "conf": conf, "val": val,
         })
     # Baseline lock: at the kicks the "on" run fired.
-    fired_kicks = [k for k in kicks_h if k >= WARMUP_S and has_near(t_on, k, DRUM_TOL_SEC)]
-    base = [local_lock(k, kicks_h, rt, on["phase"]) for k in fired_kicks]
-    vals = [float(on["plp_value"][min(int(np.searchsorted(rt, k)), len(rt) - 1)]) for k in fired_kicks]
+    fired = [(k, nearest_within(t_on, k, DRUM_TOL_SEC)) for k in kicks_h if k >= WARMUP_S]
+    fired = [(k, t_on[j]) for k, j in fired if j >= 0]
+    base = [local_lock(k, kicks_h, rt, on["phase"]) for k, _ in fired]
+    # The pattern value where each fired kick's onset fired (the suppressed hits are sampled at their onsets too).
+    vals = [float(on["plp_value"][min(int(np.searchsorted(rt, e)), len(rt) - 1)]) for _, e in fired]
     # Does the pattern know where kicks are? Its value at every kick vs at every frame
     # (after warm-up, while the bias can act: conf > 0.3).
     act = (rt >= WARMUP_S) & (on["plp_conf"] > 0.3)

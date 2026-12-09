@@ -358,11 +358,14 @@ def fast_f(dec: np.ndarray, y: np.ndarray, n_ref: int) -> float:
 
 
 def pick_hyper(rule: str, train: list[dict], probs: list[np.ndarray], ctx: dict) -> tuple:
-    """The hyper-parameter with the best mean fast_f over the training tracks' out-of-fold scores (first on ties)."""
+    """The hyper-parameter with the best mean fast_f over the training tracks' out-of-fold scores (first on ties). A
+    track with its whole candidate stream (Z_full) gets that stream's scores: the rule runs over all of it and is
+    scored on its window rows (in_w) only."""
     acc: dict[tuple, list[float]] = {}
     for tr, p in zip(train, probs):
         for h, thr in trajectories(rule, p, ctx).items():
-            acc.setdefault(h, []).append(fast_f(decide(p, thr), tr["y"], len(tr["snares"])))
+            dec = decide(p, thr)
+            acc.setdefault(h, []).append(fast_f(dec[tr["in_w"]] if "Z_full" in tr else dec, tr["y"], len(tr["snares"])))
     return max(acc, key=lambda h: (np.mean(acc[h]), -list(acc).index(h)))
 
 
@@ -385,24 +388,28 @@ def to_raw_scale(w: np.ndarray, mu: np.ndarray, sd: np.ndarray) -> np.ndarray:
 
 def choose_b(train: list[dict], std: bool, rules=tuple(RULES), lambdas=S.LAMBDAS, taus=S.TAUS) -> dict:
     """Stage A's choice (S.choose / S.choose_raw: the L2 weight and the global threshold by an inner leave-one-
-    track-out, best mean snare F; std standardises with the training tracks' pooled mean and spread first), plus
-    each rule's hyper-parameters chosen on the same inner out-of-fold scores at the chosen L2 weight. Returns
-    {"w" (raw scale), "w_std", "lam", "tau", "pi", "hyper": {rule: h}, "inner_f"}."""
-    mu, sd = standardise(train) if std else (np.zeros(train[0]["Z"].shape[1]), np.ones(train[0]["Z"].shape[1]))
-    tr = [{**t, "Z": (t["Z"] - mu) / sd} for t in train]
+    track-out, best mean snare F; std standardises each fit with its own training tracks' pooled mean and spread,
+    S.fit_standardised, so no inner validation track reaches its scaler), plus each rule's hyper-parameters chosen on
+    the same inner out-of-fold scores at the chosen L2 weight. Returns {"w" (raw scale), "w_std" (the final fit, on
+    train standardised with all of train), "lam", "tau", "pi", "hyper": {rule: h}, "inner_f"}."""
+    fit = S.fit_standardised if std else S.fit_logistic
     best, oofs = None, {}
     for lam in lambdas:
-        oof = []
-        for j in range(len(tr)):
-            rest = [t for k, t in enumerate(tr) if k != j]
-            w = S.fit_logistic(np.vstack([t["Z"] for t in rest]), np.concatenate([t["y"] for t in rest]), lam)
-            oof.append(S.predict(w, tr[j]["Z"]))
-        oofs[lam] = oof
+        oof, oof_rule = [], []
+        for j in range(len(train)):
+            rest = [t for k, t in enumerate(train) if k != j]
+            w = fit(np.vstack([t["Z"] for t in rest]), np.concatenate([t["y"] for t in rest]), lam)
+            oof.append(S.predict(w, train[j]["Z"]))
+            # the rules' input: the whole candidate stream where the track has it (pick_hyper)
+            oof_rule.append(S.predict(w, train[j]["Z_full"]) if "Z_full" in train[j] else oof[-1])
+        oofs[lam] = oof_rule
         for tau in taus:
-            f = S.mean_f(tr, oof, tau)
+            f = S.mean_f(train, oof, tau)
             if best is None or f > best[0]:
                 best = (f, lam, tau)
     f, lam, tau = best
+    mu, sd = standardise(train) if std else (np.zeros(train[0]["Z"].shape[1]), np.ones(train[0]["Z"].shape[1]))
+    tr = [{**t, "Z": (t["Z"] - mu) / sd} for t in train]
     w_std = S.fit_logistic(np.vstack([t["Z"] for t in tr]), np.concatenate([t["y"] for t in tr]), lam)
     pi = float(np.mean(np.concatenate([t["y"] for t in tr])))
     ctx = {"tau": float(tau), "pi": pi}
@@ -422,9 +429,14 @@ def apply_rules(model: dict, track: dict, rules=tuple(RULES)) -> dict:
     ctx = {"tau": model["tau"], "pi": model["pi"]}
     out = {"p": p, "auroc": S.auroc(p, track["y"]),
            "oracle_f": max(S.prf(track["snares"], track["t"][p >= tau])["f"] for tau in S.TAUS)}
+    # The rules run over the whole candidate stream where the track has it (an adaptive rule's state is a running
+    # detector's, warm-up and unreviewed stretches included); only the window's decisions are scored.
+    full = "Z_full" in track
+    pr, tr_, sel = (S.predict(model["w"], track["Z_full"]), track["t_full"], track["in_w"]) if full else (p, track["t"], None)
     for r in rules:
-        thr = trajectories(r, p, ctx)[model["hyper"][r]]
-        ev = track["t"][decide(p, thr)]
+        thr = trajectories(r, pr, ctx)[model["hyper"][r]]
+        dec = decide(pr, thr)
+        ev = tr_[dec & sel] if full else tr_[dec]
         out[r] = {**S.prf(track["snares"], ev), "events": ev}
     return out
 
@@ -533,10 +545,17 @@ def model_tracks(rows: list[dict], variant: str, drop: list[int] | None = None) 
     out = []
     for r in rows:
         X, Z, names = r["_model_raw"]["Z"], r["_model"]["Z"], r["feature_names"]
+        full = "Z_full" in r["_model"]
+        Xf, Zf = (r["_model_raw"]["Z_full"], r["_model"]["Z_full"]) if full else (None, None)
         if drop:
             keep = [j for j in range(X.shape[1]) if j not in set(drop)]
             X, Z, names = X[:, keep], Z[:, keep], [names[j] for j in keep]
-        out.append({**r["_model"], "Z": variant_matrix(X, Z, variant, names)})
+            if full:
+                Xf, Zf = Xf[:, keep], Zf[:, keep]
+        t = {**r["_model"], "Z": variant_matrix(X, Z, variant, names)}
+        if full:
+            t["Z_full"] = variant_matrix(Xf, Zf, variant, names)
+        out.append(t)
     return out
 
 
@@ -571,7 +590,8 @@ def mean_of(xs) -> float:
 
 def summarise(res: dict) -> dict:
     """Mean F per variant, level, mode and rule; the chosen (variant, rule): best mean over the three levels of the
-    from-50 held-out F (a fixed model meeting a changed level is the chip's case), oracle excluded."""
+    from-50 held-out F (a fixed model meeting a changed level is the chip's case), oracle excluded. Picked on the
+    outer held-out scores themselves, so the chosen pair's scores are optimistic; the report says so."""
     summ = {}
     for v in VARIANTS:
         for L in LEVELS:
@@ -655,6 +675,21 @@ def f3(v) -> str:
     return S.f3(v)
 
 
+def json_clean(x):
+    """study.json's values: private keys ("_...") and probability vectors ("p" as an array) dropped, numpy to Python.
+    S.prf's scalar precision, also "p", is kept (until 2026-12-08 every "p" was dropped, precision with it)."""
+    if isinstance(x, dict):
+        return {str(k): json_clean(v_) for k, v_ in x.items() if not str(k).startswith("_")
+                and not (k == "p" and isinstance(v_, (list, tuple, np.ndarray)))}
+    if isinstance(x, (list, tuple)):
+        return [json_clean(v_) for v_ in x]
+    if isinstance(x, np.ndarray):
+        return x.round(4).tolist()
+    if isinstance(x, (np.floating, np.integer, np.bool_)):
+        return x.item()
+    return x
+
+
 def report(rows_by_level, res, summ, abl, kit, pat, final, names, fps) -> str:
     rows = rows_by_level[BASE]
     N = len(rows)
@@ -665,7 +700,9 @@ def report(rows_by_level, res, summ, abl, kit, pat, final, names, fps) -> str:
          f"bias 0) at {fps:.0f} fps; {len(names)} features. Levels -60/-50/-40 dB re the mastered file "
          f"(candidates per level: " + ", ".join(f"{L_:.0f} dB {sum(r['candidates'] for r in rows_by_level[L_])}"
                                                 for L_ in LEVELS) + ").", "",
-         f"Chosen by the mean over levels of the from-50 held-out F: **variant {v}, rule {rule}**.", "",
+         f"Chosen by the mean over levels of the from-50 held-out F: **variant {v}, rule {rule}**. The variant and "
+         "rule are picked on the same held-out scores reported for them below, so the chosen pair's numbers are "
+         "optimistic (selection on the test folds); every other choice is made inside the fold.", "",
          "### Decision rules, mean held-out snare F (every hyper-parameter chosen inside the fold)", "",
          "| variant | level | mode | " + " | ".join(RULES) + " | oracle tau | AUROC |",
          "|---|---|---|" + "---|" * (len(RULES) + 2)]
@@ -862,22 +899,12 @@ def main() -> int:
     if a.weights_out:
         a.weights_out.write_text(json.dumps(final, indent=1) + "\n")
     if a.json:
-        def clean(x):
-            if isinstance(x, dict):
-                return {str(k): clean(v_) for k, v_ in x.items() if not str(k).startswith("_") and k != "p"}
-            if isinstance(x, (list, tuple)):
-                return [clean(v_) for v_ in x]
-            if isinstance(x, np.ndarray):
-                return x.round(4).tolist()
-            if isinstance(x, (np.floating, np.integer, np.bool_)):
-                return x.item()
-            return x
         tab = {f"{k[0]}|{k[1]:.0f}|{k[2]}": val for k, val in summ["table"].items()}
         per = {vv: {f"{L_:.0f}": {mode: [{q: (x[q] if not isinstance(x[q], dict) else
                                                {kk: vv_ for kk, vv_ in x[q].items() if kk != "events"})
                                            for q in x if q != "p"} for x in res[vv][L_][mode]]
                                     for mode in ("matched", "from50")} for L_ in LEVELS} for vv in VARIANTS}
-        a.json.write_text(json.dumps(clean({
+        a.json.write_text(json.dumps(json_clean({
             "choice": {"variant": v, "rule": rule}, "summary": tab, "per_track": per, "ablation": abl,
             "pattern": pat, "kit": {f"{L_:.0f}": k for L_, k in kit.items()}, "final": final,
             "tracks": [{k: r[k] for k in ("track", "level", "snares", "candidates", "coverage", "lag_ms",
