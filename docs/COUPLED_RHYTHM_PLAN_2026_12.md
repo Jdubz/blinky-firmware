@@ -125,7 +125,7 @@ One generator for every L2 test. It writes 16 kHz PCM for the harness and a trut
   | A4 | A1, then breakbeat at the same tempo from 30 s | Section change: S3 reset, S4 |
   | A5 | Breakbeat at 174 BPM with a fill every 8 bars | Fills must not reset S3 or fire S4 |
   | A6 | Half-time feel at 140 BPM (kick 1, snare 3) | A period multiple that should be held |
-  | A7 | Kicks displaced +40 ms from the grid for 16 bars | S5 must report the offset; T2 must see it |
+  | A7 | Kicks displaced +40 ms from the grid for 16 bars | S5 must report the offset; T2 can't (it is blind to a constant offset, §4.0), at most dipping where the displacement starts and ends |
   | A8 | Hats only, no kicks | The kick-event detector must stay silent |
   | A9 | Room noise only (pink noise at −50 dB) | All signals at their floor; no locks claimed |
   | A10 | A1 with kicks randomly dropped at 20% | Robustness of S3, S5 and the kick-period vote |
@@ -164,7 +164,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 - **L0, the scorer on synthetic tracker output** (a CSV and pattern dump written by the test, no harness):
   - a perfect tracker (period = beat, phase at the true kicks, pattern peaks at the kick slots): T1 = 1, T3 = 1, and T2 = 1 minus the random-time null. With about 8 kicks in a 4 s window that null is about 0.4, so **T2's ceiling is about 0.6, not 1**: the best phase 1 tracks (0.51–0.54) are near it. The test computes the null's expected value and checks T2 against it;
   - the same with the phase shifted by a constant half beat: **T2 unchanged** (it measures how concentrated the kicks are in phase, so it is blind to a constant offset), while T3 drops to about 0. This documents that T2 is phase *stability*; T3's offset search hid constant *alignment* errors until D3 explained them and T3 moved to the known lag (2026-12-05);
-  - a phase that drifts through a full cycle in each window: T2 near 0;
+  - a phase that drifts through a full cycle in each window: T2 at or below 0 (the lock is about 0, minus the null's ≈ 0.4: about −0.46 measured; the test asserts a mean under 0.15);
   - the same with a constant 40 ms shift: T3 stays 1, since 40 ms is inside the ±50 ms match, and the offset search (the cross-check) reports 40 ± 4 ms and flags it. An 80 ms or −60 ms shift gives T3 = 0 (until 2026-12-05 the search absorbed all three);
   - a wrong period (×1.5): T1 = 0, and T3 low;
   - a random phase over 20 seeds: the mean over the seeds within ±0.03 of 0, and the spread equal to the null's, which the test computes independently. Per window, the standard deviation is within 20% of the null's and the 5th, 50th and 95th percentiles within 0.05. Across seeds the standard deviation is 0.01–0.05. Windows overlap, so a single seed's mean varies by about 0.03–0.04, and "each seed within ±0.05" is not a valid bar;
@@ -401,7 +401,7 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - one at 1.5×: 2/3;
   - one at ×2: still 1;
   - a source at or below the 0.05 evidence floor is excluded (r 0.06 counts, 0.05 doesn't; through `run_signals`);
-  - kick histogram mode is right for a straight four-on-the-floor train, for a breakbeat (mode at the beat or half-beat, both in family), and for 20% drops;
+  - kick histogram mode is right for a straight four-on-the-floor train, for a breakbeat (kicks on steps 0, 6 and 10: the gaps are 6, 4 and 6 steps, so the mode is 1.5 beats, off the beat's family, and the vote counts as a disagreement; the test accepts 1.5 beats or the beat), and for 20% drops;
   - swing at 60%: four-on-the-floor plus a swung kick on the "and" of 4 keeps the beat as its mode. Swung 8ths alone have no beat-long interval: the mode is one of the two swing intervals (0.6 or 0.4 beat), out of the beat's family, so the vote counts as a disagreement.
 - **L2:**
   - A1: `agree` = 1 after lock;
