@@ -358,7 +358,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, parity
     # the music's grid from the human kicks and snares: rot-16ths rotates by its 16th (beat_s / 4)
     g = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end_a)
     q = g["beat_s"] / 4
-    minor, minor_src = C.minor_hits(CORPUS, stem)
+    minor, minor_src = C.minor_hits(labels)
     n_par = parity(cycles, anchors, labels.kicks, labels.snares, breaks, owner or [], starts, end, q, minor)
     for p in list(files.values()) + [s3d, sn, pcm]:
         Path(p).unlink(missing_ok=True)
