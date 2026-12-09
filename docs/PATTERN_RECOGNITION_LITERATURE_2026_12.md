@@ -262,7 +262,7 @@ Sauvé & Pearce, Music Perception 2019 [U] (IDyOM with onset viewpoints as rhyth
 - **Lambert, Weyde & Armstrong, SMC 2015.** [V] Oscillator bank → LSTM predicting the onset function ahead: onset-prediction F 0.71–0.77 against detector onsets, horizon not recovered.
 - **Large et al., Front. Comput. Neurosci. 17, 2023 (review).** [V, first part] No model's beat-tracking accuracy on real audio is given; cost not discussed.
 
-**Oscillator models have no published accuracy on music audio.** They add cost without evidence.
+**Oscillator models have no published beat-tracking accuracy on real music audio** (Lambert 2015's onset-prediction F is a different task). They add cost without evidence.
 
 ### 4.5 Learned drum-sequence models and pattern continuation
 
@@ -356,7 +356,7 @@ All are teacher-only on our hardware except as architecture ideas (PESTO shows a
 
 ## 7. What could not be read
 
-Fetches failed or only abstracts were reachable for: Fuentes et al. ICASSP 2019 (structure-informed downbeats; still abstract only); Krebs' 2016 PhD thesis; Srinivasamurthy ICASSP 2016 and thesis; Post & Toussaint 2011; Gómez-Marín et al. JNMR 2020; Nuttall et al. NIME 2021; Haki et al. AIMC 2022 (real-time drum accompaniment); Sauvé & Pearce 2019; Ryynänen & Klapuri 2008; Rafii & Pardo TASLP 2013; Smith & Goto ICASSP 2018; Grill & Schlüter 2015; Serrà et al. 2014; McFee & Ellis 2014; Paulus, Müller & Klapuri 2010; Holzapfel & Stylianou TASLP 2011; Peeters TASLP 2011; Esparza et al. 2015; Davies et al. 2013 and Frühauf et al. 2013 (microtiming and groove); Dittmar et al. JNMR 2018; Seppänen WASPAA 2001; Zero-Note Samba (full text); Weber et al. 2024 (full text); Buisson et al. TASLP 2024; MCUNet; Schwarz & Fourer 2018; Butler 2006. None of their numbers is used.
+Fetches failed or only abstracts were reachable for: Fuentes et al. ICASSP 2019 (structure-informed downbeats; still abstract only); Krebs' 2016 PhD thesis; Srinivasamurthy ICASSP 2016 and thesis; Post & Toussaint 2011; Gómez-Marín et al. JNMR 2020; Nuttall et al. NIME 2021; Haki et al. AIMC 2022 (real-time drum accompaniment); Sauvé & Pearce 2019; Ryynänen & Klapuri 2008; Rafii & Pardo TASLP 2013; Smith & Goto ICASSP 2018; Grill & Schlüter 2015; Serrà et al. 2014; McFee & Ellis 2014; Paulus, Müller & Klapuri 2010; Holzapfel & Stylianou TASLP 2011; Peeters TASLP 2011; Esparza et al. 2015; Davies et al. 2013 and Frühauf et al. 2013 (microtiming and groove); Dittmar et al. JNMR 2018; Seppänen WASPAA 2001; Zero-Note Samba (full text); Weber et al. 2024 (full text); Buisson et al. TASLP 2024; MCUNet; Schwarz & Fourer 2018; Butler 2006. Their numbers appear here only as [U] evidence (Ryynänen & Klapuri's 51% in §2.2, Post & Toussaint's r in §4.2), never as a basis for a recommendation.
 
 ## References
 

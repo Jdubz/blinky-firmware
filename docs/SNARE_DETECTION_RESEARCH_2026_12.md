@@ -20,7 +20,7 @@ Numbers are copied as printed. Where a paper shows per-class results only in a f
 - **Yes, detect snares separately, as a reported-only signal, and track snare repetition from those events too, built offline first and measured against the human snare pattern on the reviews** (no pass mark: the owner, §6).
 - **Detect, then classify, on an un-biased candidate stream.** The candidates come from the un-biased SuperFlux picker the chip already runs (`RhythmSignals`, the music-present gate, plan §4.4). Each one gets a "snare-role" score from about 10 cheap timbre features, normalised against the track, with weights fixed offline on the reviews. The pattern never enters the score. Slot occupancy is counted from those timbre-only events, and the pattern-break flag is applied downstream of the counts and never feeds them. That keeps R3.
 - **What the literature says works best for snares in electronic music:** anchored per-track adaptation and per-track context, not a better fixed model. Snares are the weakest of the three main drums everywhere (§1). The large published gains came from per-track examples: Yoshii 2004 snare F 0.74 → 0.88; Sandvold 2004 snare accuracy 70.9% → 93.1%; Wang 2020 few-shot on RBMA13 0.47 → 0.56. Each was anchored by a seed or by human-checked examples. Unanchored self-adaptation lost (Gillet & Richard 2005: 84.0% → 74.3%).
-- **Judge it on the pattern as well as on the hits.** Per-hit snare F on the chip will very likely sit below ADTOF's (mean 0.716 on the 11 reviews), which is itself a large offline network. Pattern tracking needs the snare *slots*, not every hit. The corpus's pattern-break rule recovered the snare pattern from ADTOF's imperfect snares (precision about 0.75) on 13 of 18 tracks.
+- **Judge it on the pattern as well as on the hits.** Per-hit snare F on the chip will very likely sit below ADTOF's (mean 0.716 on the 11 reviews), which is itself a large offline network. Pattern tracking needs the snare *slots*, not every hit. On ADTOF's imperfect snares (precision about 0.75), 13 of 18 tracks pass the corpus's label-free gate for the pattern-break rule (one dominant snare slot: the top slot in ≥ 60% of bars, ≤ 30% of snares flagged). That is coverage, not accuracy: whether the pattern is right there still needs the human-map comparison of stage A.
 - **A layered clap and snare is one snare hit, and a clap playing the snare's role is a snare.** That is the owner's reviews (trance-party's and techno-machine-drum's claps were kept as snares) and the usual ADT class folding (E-GMD maps clap into SD).
 - **Cost:** about 0.3–0.5 KB and under 0.02 ms per frame on average for the reported score (*derived*, §6). A snare repetition tracker would add 0.13–0.55 KB, depending on its bin count.
 
@@ -169,7 +169,7 @@ snare events (s ≥ τ, timbre only) ──► slot occupancy per 16th of the lo
   2. **Then, if 1 leaves a measured gap:** up to two snare prototypes per track (two, because of the "hard clap and soft snare" track), updated only from candidates the *fixed* score already rates confident. Each update is blended back toward the offline mean prototype, Dittmar & Gärtner's semi-adaptive form and Wu & Lerch's partial fixing, and bounded.
      - The literature's warning applies in full: self-chosen seeds lost 10 points for Gillet & Richard 2005.
      - The corpus's dnb-energetic case shows a confident reference can pick the wrong class.
-     - So step 2 ships only if it beats step 1 on held-out tracks without losing any.
+     - So step 2 is compared with step 1 on held-out tracks, per track and as a mean. The mean gain across styles chooses; a track that loses is reported and looked at later, not a veto (owner, 2026-12-07).
   3. **Never seed prototypes from slots.** Choosing the track's snares by where they sit, then teaching the timbre model from them, is the loop R3 forbids: occupancy → seeds → score → occupancy. Position may label a timbre cluster (Goto, Paulus & Klapuri 2003); it may not create one.
 - **Where the rhythm position comes in:**
   - only after the counts, as a reported verdict ("this snare breaks a pattern held in ≥ 60% of bars");
@@ -195,7 +195,7 @@ Detection is the only thing missing, and the chip already has the un-biased cand
 - **Hits:** snare precision, recall and F at ±50 ms, matched one-to-one, per track and mean over tracks.
   - A layered clap+snare is one snare hit.
   - A candidate on a kick+snare hit counts as a snare true positive; on a kick alone, a false positive.
-  - Reference points, not gates: ADTOF stock 0.716 and the adapted training labels 0.809 (offline, large models); the existing un-biased high-band events of `RhythmSignals` (2–8 kHz flux) as the chip baseline, to be measured.
+  - Reference points, not gates: ADTOF stock 0.716 and the full-track V2/teacher experiment 0.809 (pre-registered, not adopted; the adopted training-label method scores 0.789 against stock 0.724 on 30 s clips) (offline, large models); the existing un-biased high-band events of `RhythmSignals` (2–8 kHz flux) as the chip baseline, to be measured.
 - **Pattern** (what repetition needs):
   - per track, the snare slot-occupancy map from the chip's events against the map from the human snares: top slot the same within one 16th, and the L1 distance between maps;
   - the pattern-break flag's precision against the owner's removals, where the comparison applies.
@@ -210,7 +210,7 @@ Detection is the only thing missing, and the chip already has the un-biased cand
 | Pending candidate (peak and +1/+2 frame band values) | ~100 B | O(11) per frame while pending |
 | Track-relative stats, ~10 features × (anchor mean, MAD) + a quantile | ~84 B | O(10) per candidate |
 | Weights and offline prototype | 0 (flash) | — |
-| Score (dot product + sigmoid) | — | ~40 flops per candidate (≤ 6 a second) |
+| Score (dot product + sigmoid) | — | ~40 flops per candidate (candidates are ≥ 2 frames apart: up to 31 a second) |
 | Optional band-limited flatness | — | ~50 logf per candidate, ~0.05 ms on those frames only |
 | **Reported score total** | **≈ 0.3 KB** (~4 LEDs) | **< 0.02 ms per frame on average** |
 | Optional: 2 per-track prototypes × 11 bands (stage C) | +88 B | O(22) per confident candidate |
@@ -258,7 +258,7 @@ Offline work runs in CI (`tracker-study.yml`) or on the Spark, never on the test
 
 **Stage C: per-track prototypes** (only if A leaves a gap on named tracks).
 - Two prototypes, seeded and updated from fixed-score-confident candidates, blended back toward the offline prototype.
-- **Decides:** adopt only if it beats stage A on held-out tracks and is below it on none. The literature predicts +1–3 points at best and a real risk of loss.
+- **Reports:** per track and the mean against stage A on held-out tracks; the mean gain chooses, a losing track is looked at, not a veto (§6, owner 2026-12-07). The literature predicts +1–3 points at best and a real risk of loss.
 
 **Stage D: on the chip, reported only.**
 - Port the score (and C if adopted), with stream fields for score, event and occupancy map, and harness columns.
@@ -271,7 +271,7 @@ Offline work runs in CI (`tracker-study.yml`) or on the Spark, never on the test
 
 **Stage E: snare repetition, reported only.**
 - The 32-slot occupancy, or a second S3 instance, from the snare events, following S1's lock.
-- **Decides:** chip snare `repPred` against the human-snare ceiling per track; whether snare `repPred` adds a T3 vote beside the kick one (the plan's §6 bar). Only then is it a candidate signal.
+- **Reports:** chip snare `repPred` against the human-snare ceiling per track; whether snare `repPred` earns a T3 vote beside the kick one (the plan's §6 bar decides the vote, not whether the work goes on).
 
 **Stage F: influence, owner's call, one step at a time (R8).** Candidates:
 - snare events replace the high-band events in S2's kick-plus-snare period vote (D1's DnB finding; note the same vote broke trap and amapiano with human snares, so it needs agreement arbitration, not trust);
@@ -500,7 +500,7 @@ Stage A's 38 features plus 12 cheap ones from the frame dump: raw flux, 5–8 kH
   - the six absolute magnitudes as *raw* inputs (they stay as normalised inputs);
   - plain raw + normalised;
   - the quantile, median+MAD, KI and prior-EM rules.
-- **Stage C (per-track prototypes) is not indicated.** The gap that remains on named tracks is the threshold, on tracks whose ranking is already 0.93–0.998: trance-goa, machine-drum, reggaeton and dub-groove. A timbre prototype does not move a threshold. The timbre gaps are dubstep, whose ceiling is coverage (the picker's misses, shared with kicks), trance-party and trance-infected-vibes. Stage C would have to beat stage B on those without losing elsewhere, and the literature predicts +1–3 points at best (§1.2).
+- **Stage C (per-track prototypes) is not indicated.** The gap that remains on named tracks is the threshold, on tracks whose ranking is already 0.93–0.998: trance-goa, machine-drum, reggaeton and dub-groove. A timbre prototype does not move a threshold. The timbre gaps are dubstep, whose ceiling is coverage (the picker's misses, shared with kicks), trance-party and trance-infected-vibes. Stage C would have to gain on those without a larger loss elsewhere, and the literature predicts +1–3 points at best (§1.2).
 - **Recommended next step: stage D, reported only** (approved by the owner 2026-12-05; design and test plan in §9). Port the score (94 weights, the anchored normalisation, the Otsu histogram) to both chips as stream and harness fields, behind §5's stage D gates: L3 parity on the reviews, L4 byte-identical outputs, L6 on both chips, heap and `frames_late` 0.
 - **An open question, research first:** a threshold that lands right on sparse-snare tracks. On the four tracks above every rule tried sits well below the oracle. Any fix must stay label-free and pattern-free.
 
@@ -610,7 +610,7 @@ Stage A/B's candidates are the main SuperFlux picker's onsets with the pattern b
 | shadow picker (`AudioTracker`, outside `rsBytes`) | 8 B |
 | **full score (N_z = 50, k = 62, both bands)** | **≈ 1.03 KB** |
 
-- **CPU:** about 140 adds per frame for the bands; per candidate (at most about 6 a second), 94 multiply-adds, about 30 `log10f` and one `expf`, plus 2k adds for the prominences. Well under 10 µs a frame on average on the nRF52840 (*derived*).
+- **CPU:** about 140 adds per frame for the bands; per candidate (at most one every 2 frames, 31 a second; one pending candidate at a time, D.2), 94 multiply-adds, about 30 `log10f` and one `expf`, plus 2k adds for the prominences. Well under 10 µs a frame on average on the nRF52840 (*derived*; wrong: the libm logs cost about 70 µs a frame on the box, D.10 item 2).
 - **The weights** (94 + bias, or fewer on the nRF) are `const` tables in flash.
 
 ### D.6 The nRF52840: the full score doesn't fit; trimmed by measured impact
