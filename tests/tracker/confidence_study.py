@@ -340,8 +340,7 @@ def t3_offset_search(pred: np.ndarray, span: tuple[float, float], hits: np.ndarr
     T3's offset until 2026-12-05, now the cross-check only (offset_check). F is flat over a tolerance-wide plateau:
     take its middle, then refine by the median timing error of the matched pairs (the first maximum alone would report
     the plateau's edge, not the offset). With several disjoint maximal plateaus the first is taken (the median of all
-    the maximising offsets could fall between them, where nothing matches), and the refinement is kept only when it
-    keeps the maximum. None without predictions."""
+    the maximising offsets could fall between them, where nothing matches). None without predictions."""
     pred = np.sort(np.asarray(pred, float))
     if not len(pred):
         return None
@@ -361,8 +360,7 @@ def t3_offset_search(pred: np.ndarray, span: tuple[float, float], hits: np.ndarr
     if total_f(off0) < fs.max() - 1e-9:   # the middle of an even plateau is between grid points: keep its end
         off0 = float(OFFSET_SEARCH_S[i0])
     res = [p - a for a, p in pairs(act_all, pred - off0, tol)]
-    off = off0 + (float(np.median(res)) if res else 0.0)
-    return off if total_f(off) >= total_f(off0) - 1e-9 else off0
+    return off0 + (float(np.median(res)) if res else 0.0)
 
 
 # The track a study is scoring (set at the top of its study_track / synthetic_row): offset_check names it in every

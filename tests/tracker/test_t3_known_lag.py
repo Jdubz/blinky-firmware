@@ -132,25 +132,24 @@ def test_a_known_lag_case_scores_identically_with_or_without_the_search():
 
 
 def test_the_case_plants_a_false_peak():
-    """The planted case is what it says: the search answers the narrow maximum (both kinds matched, about half the
-    decoys' -96.8 ms), more than DISAGREE_S from the known lag; at that offset T3 would read 1.0, not 0.4. (Until
-    2026-12-08 its median refinement moved on to the decoys' -96.8 ms, where F is lower: the search now keeps a
-    refinement only when it keeps the maximum.)"""
+    """The planted case is what it says: the search takes the narrow maximum (both kinds matched) and its median
+    refinement lands near the decoys' -96.8 ms, more than DISAGREE_S from the known lag; at that offset T3 would read
+    0.6, not 0.4."""
     rows, cyc, kicks, _, _ = planted_case()
     placed = C.cycle_predictions(cyc)
     pred = np.sort(np.concatenate([c[2] for c in placed]))
     span = (placed[0][0], placed[-1][0] + placed[-1][1])
     off = C.t3_offset_search(pred, span, kicks)
-    assert off == pytest.approx(DECOY_D / 2, abs=0.004), off
+    assert off == pytest.approx(DECOY_D, abs=0.004), off
     starts = C.window_starts(rows["t_ms"] / 1000.0, DUR)
     at_search = np.nanmean(C.t3_windows(pred, span, kicks, starts, offset=off)[0])
-    assert at_search == pytest.approx(1.0, abs=0.03)
+    assert at_search == pytest.approx(0.6, abs=0.03)
 
 
 def test_a_planted_false_peak_no_longer_moves_t3(capsys):
     """Through score_windows: T3 per window is the value derived at the known lag (mean 0.4), T3_30 and every horizon's
     T3 the same (the predictions are exact or 96.8 ms off, so +-30 ms and +-50 ms agree, and a one-beat cycle with
-    one kick a beat predicts the same at every horizon on these windows); the cross-check reports the search's -48 ms,
+    one kick a beat predicts the same at every horizon on these windows); the cross-check reports the search's -96.8 ms,
     flags it and prints it."""
     rows, cyc, kicks, ex, dec = planted_case()
     wins, chk, n = score(rows, cyc, kicks)
@@ -164,9 +163,9 @@ def test_a_planted_false_peak_no_longer_moves_t3(capsys):
     assert np.nanmean(got) == pytest.approx(0.4, abs=0.03)
     assert np.allclose(col(wins, "T3_30"), want, equal_nan=True)
     assert chk.lag_s == C.T3_OFFSET_S and chk.disagrees
-    assert chk.search_s == pytest.approx(DECOY_D / 2, abs=0.004)
+    assert chk.search_s == pytest.approx(DECOY_D, abs=0.004)
     out = capsys.readouterr().out
-    assert "T3 offset check, planted: the search gives -4" in out and "scored at the known T3 offset" in out
+    assert "T3 offset check, planted: the search gives -9" in out and "scored at the known T3 offset" in out
 
 
 def test_the_cross_check_summary_lists_the_disagreement():
@@ -178,7 +177,7 @@ def test_the_cross_check_summary_lists_the_disagreement():
     assert back.search_s == pytest.approx(chk.search_s, abs=5e-5) and back.disagrees
     lines = HL.summary([back], kind="T3 offset")
     assert lines[0].startswith("T3 offset: known 0.0 ms on 1 tracks")
-    assert "T3 offset disagreements (scored at the known T3 offset): planted -4" in lines[1]
+    assert "T3 offset disagreements (scored at the known T3 offset): planted -9" in lines[1]
 
 
 def test_horizons_ignore_a_planted_false_peak():
