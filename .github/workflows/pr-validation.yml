@@ -263,7 +263,9 @@ jobs:
       run: |
         ver=$(python3 -c "import json; print(next(l.split('@')[1] for l in json.load(open('tools/targets/nrf52840.json'))['libraries'] if l.startswith('ArduinoJson@')))")
         git clone --quiet --depth 1 --branch "v$ver" https://github.com/bblanchon/ArduinoJson.git build/ArduinoJson
-        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined -fno-sanitize-recover=all \
+        # -Wno-maybe-uninitialized: GCC's false positive on ArduinoJson's own iterator() once
+        # inlined into this file (-isystem can't hide a warning reported at the inlined site).
+        g++ -std=c++17 -Wall -Wextra -Werror -Wno-maybe-uninitialized -O1 -g -fsanitize=undefined -fno-sanitize-recover=all \
           -isystem build/ArduinoJson/src -I blinky-things \
           tests/unit/test_device_config_json.cpp -o build/test_device_config_json
         build/test_device_config_json
