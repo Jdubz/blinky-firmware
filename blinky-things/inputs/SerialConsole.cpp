@@ -17,6 +17,7 @@
 #include "../ota/QspiOtaStaging.h"          // OtaUpdater on the nRF52840
 #include "../hal/esp32s3/EspOtaUpdater.h"   // OtaUpdater on the ESP32-S3
 #include <ArduinoJson.h>  // v28: JSON parsing for device config upload
+#include "../config/DeviceConfigJson.h"
 #include "../comms/BleNus.h"
 #include "../hal/DeviceInfo.h"
 #include "../hal/FaultCapture.h"          // json info lastFault
@@ -1283,9 +1284,6 @@ void SerialConsole::showDeviceConfig() {
     doc["sampleRate"] = cfg.sampleRate;
     doc["bufferSize"] = cfg.bufferSize;
 
-    // Input configuration
-    doc["buttonPin"] = cfg.buttonPin;
-
     // Serialize through TeeStream (routes to Serial + BLE NUS)
     serializeJsonPretty(doc, out_);
     out_.println();
@@ -1308,75 +1306,9 @@ void SerialConsole::uploadDeviceConfig(const char* jsonStr) {
         return;
     }
 
-    // Build StoredDeviceConfig from JSON
-    ConfigStorage::StoredDeviceConfig newConfig = {};
-
-    // Device identification
-    strncpy(newConfig.deviceId, doc["deviceId"] | "unknown", sizeof(newConfig.deviceId) - 1);
-    strncpy(newConfig.deviceName, doc["deviceName"] | "Unnamed Device", sizeof(newConfig.deviceName) - 1);
-
-    // Matrix/LED configuration
-    newConfig.ledWidth = doc["ledWidth"] | 0;
-    newConfig.ledHeight = doc["ledHeight"] | 1;
-    newConfig.ledPin = doc["ledPin"] | 10;
-    newConfig.ledPin2 = doc["ledPin2"] | 0;   // 0 = single-strand (default)
-    newConfig.brightness = doc["brightness"] | 100;
-    // Default 82 (NEO_GRB + NEO_KHZ800). The earlier default of 12390 was a
-    // long-standing bug — its lower byte 0x66 decodes to r=2, g=1, b=2
-    // (duplicate r/b offsets), which the validator now rejects. Pre-PR-142
-    // builds silently corrupted colors; post-PR-142 the validator catches
-    // it and the device boot-loops into BLE-DFU recovery. See
-    // docs/POSTMORTEM_2026_05_18_LEDTYPE.md. Default-fallback is only used
-    // when a JSON upload omits ``ledType``; correctness-written registry
-    // files (devices/registry/*.json) all set it explicitly to 82 or 6.
-    newConfig.ledType = doc["ledType"] | 82;
-    newConfig.orientation = doc["orientation"] | 0;
-    newConfig.layoutType = doc["layoutType"] | 0;
-
-    // Battery flag. Per operator rule, the threshold/voltage/fast-charge
-    // values are NOT configurable per device — they're hardcoded in the
-    // firmware (`Platform::Battery::*` constants for thresholds,
-    // hardcoded `true` for fast charge). When `battery == true`,
-    // blinky-things.ino allocates BatteryMonitor and references the
-    // constants directly at the point of use; when `false`, the entire
-    // battery subsystem is skipped (no allocation, no init, no per-loop
-    // poll). The old per-device JSON keys (fastChargeEnabled,
-    // lowBatteryThreshold, criticalBatteryThreshold, minVoltage,
-    // maxVoltage) are no longer read and have no effect — they're
-    // silently dropped if present in incoming JSON. We zero the
-    // corresponding StoredDeviceConfig fields explicitly so partial
-    // uploads from an old client can't leave stale flash bytes that
-    // might be misread by a future revision.
-    newConfig.battery = doc["battery"] | false;
-    newConfig.fastChargeEnabled = false;
-    newConfig.lowBatteryThreshold = 0.0f;
-    newConfig.criticalBatteryThreshold = 0.0f;
-    newConfig.minVoltage = 0.0f;
-    newConfig.maxVoltage = 0.0f;
-
-    // IMU configuration
-    newConfig.upVectorX = doc["upVectorX"] | 0.0f;
-    newConfig.upVectorY = doc["upVectorY"] | 0.0f;
-    newConfig.upVectorZ = doc["upVectorZ"] | 1.0f;
-    newConfig.rotationDegrees = doc["rotationDegrees"] | 0.0f;
-    newConfig.invertZ = doc["invertZ"] | false;
-    newConfig.swapXY = doc["swapXY"] | false;
-    newConfig.invertX = doc["invertX"] | false;
-    newConfig.invertY = doc["invertY"] | false;
-
-    // Serial configuration
-    newConfig.baudRate = doc["baudRate"] | 115200;
-    newConfig.initTimeoutMs = doc["initTimeoutMs"] | 2000;
-
-    // Microphone configuration
-    newConfig.sampleRate = doc["sampleRate"] | 16000;
-    newConfig.bufferSize = doc["bufferSize"] | 32;
-
-    // Input configuration (0 = no button; missing key parses to 0)
-    newConfig.buttonPin = doc["buttonPin"] | 0;
-
-    // Mark as valid
-    newConfig.isValid = true;
+    // Build StoredDeviceConfig from JSON (keys it doesn't name, e.g. the removed
+    // buttonPin, are ignored; see config/DeviceConfigJson.h)
+    ConfigStorage::StoredDeviceConfig newConfig = DeviceConfigJson::parse(doc.as<JsonVariantConst>());
 
     // Validate configuration. `DeviceConfigLoader::validate` runs the same
     // checks here at upload time that it runs on every loadFromFlash, so
@@ -1388,7 +1320,7 @@ void SerialConsole::uploadDeviceConfig(const char* jsonStr) {
     if (!DeviceConfigLoader::validate(newConfig)) {
         out_.println(F("ERROR: Device config validation failed"));
         out_.println(F("See [WARN] line above for the specific field. Common issues:"));
-        out_.println(F("  - ledPin/ledPin2/buttonPin out of range or colliding"));
+        out_.println(F("  - ledPin/ledPin2 out of range or colliding"));
         out_.println(F("  - LED count zero or exceeds platform limit"));
         out_.println(F("  - voltage thresholds inconsistent (min >= max)"));
         return;
