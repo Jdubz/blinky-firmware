@@ -38,10 +38,10 @@ void HueRotationEffect::apply(PixelMatrix* matrix) {
             }
 
             // Convert RGB to HSV
-            RGB hsv = rgbToHsv(originalColor);
-            float h = hsv.r / 255.0f; // H stored in r channel
-            float s = hsv.g / 255.0f; // S stored in g channel
-            float v = hsv.b / 255.0f; // V stored in b channel
+            const HSV hsv = rgbToHsv(originalColor);
+            float h = hsv.h / 255.0f;
+            float s = hsv.s / 255.0f;
+            float v = hsv.v / 255.0f;
 
             // Apply hue shift
             h = normalizeHue(h + hueShift_);
@@ -72,7 +72,7 @@ float HueRotationEffect::normalizeHue(float hue) const {
     return hue;
 }
 
-RGB HueRotationEffect::rgbToHsv(const RGB& rgb) const {
+HueRotationEffect::HSV HueRotationEffect::rgbToHsv(const RGB& rgb) const {
     float r = rgb.r / 255.0f;
     float g = rgb.g / 255.0f;
     float b = rgb.b / 255.0f;
@@ -97,7 +97,7 @@ RGB HueRotationEffect::rgbToHsv(const RGB& rgb) const {
         h /= 6.0f;
     }
 
-    return RGB{
+    return HSV{
         (uint8_t)(h * 255),
         (uint8_t)(s * 255),
         (uint8_t)(v * 255)

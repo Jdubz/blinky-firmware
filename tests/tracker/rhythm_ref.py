@@ -116,7 +116,8 @@ class Supervisor:
     """S1. Today's decision is the memoryless general estimate g (one every 100 ms). The lock L changes family
     only when, over the last T_switch seconds of decisions with evidence, another family holds LOCK_SHARE and L's
     family has fallen below LOCK_LOSE; the switch applies at the next cycle boundary. Within L's family L tracks
-    g (ratio 1) or holds (ratio 2, 4). Until the first lock, L follows g.
+    g's tempo at its own multiple: g at ratio 1, g moved by x2 or x4 onto L at ratio 2 or 4 (until 2026-12-08 it held
+    its value there and went stale as the tempo drifted). Until the first lock, L follows g.
 
     Davies & Plumbley's rule (switch when the new period is outside the lock's band and consistent for 3 frames)
     was written for 1.5 s decisions. Ours come every 100 ms and flip family 8-89 times a minute on the reviews
@@ -206,8 +207,9 @@ class Supervisor:
         self.history.append((t, m is not None))
         while self.history and self.history[0][0] < t - self.t_support:
             self.history.popleft()
-        if m == 1.0:
-            self.L = g                      # track the tempo within the family
+        v = fold_to(g, self.L) if m is not None else None
+        if v is not None:
+            self.L = v                      # track the tempo within the family, at L's own multiple
         if full and self.pending is None:
             self.pending = self._takeover(view)
         return self.L
@@ -230,12 +232,13 @@ class Supervisor:
 
 IOI_WINDOW_S = 8.0
 IOI_BIN_S = 0.016
-IOI_MIN_S, IOI_MAX_S = 0.10, 1.024     # 58 bins of 16 ms
+IOI_MIN_S, IOI_MAX_S = 0.10, 1.28      # 74 bins of 16 ms, up to the ACF votes' longest beat lag (80 frames)
 IOI_MIN_COUNT = 4
-# On integer frames (what the chip and the study have): events less than 500 frames old, intervals in [6.25, 64)
+# On integer frames (what the chip and the study have): events less than 500 frames old, intervals in [6.25, 80)
 # frames, bins of 1 frame from 6.25. Every boundary is then exact: an event exactly 8 s old is out, an interval of
-# exactly 64 frames is out, and no integer interval sits on a bin edge.
-IOI_WINDOW_F, IOI_MIN_F, IOI_MAX_F, IOI_BIN_F = 500, 6.25, 64.0, 1.0
+# exactly 80 frames is out, and no integer interval sits on a bin edge. (Until 2026-12-08 the range ended at 64 frames,
+# 1.024 s: a kick every two beats below 117 BPM didn't vote.)
+IOI_WINDOW_F, IOI_MIN_F, IOI_MAX_F, IOI_BIN_F = 500, 6.25, 80.0, 1.0
 EVENT_RING = 96        # each vote reads at most the newest 96 kick (and 96 high-band) events: 8 s at 12 a second
 
 

@@ -152,7 +152,10 @@ void PresentClock::waitRenderSlot() {
     // tick 0 when the two bases part by more than a second (once per wrap; logged).
     const int64_t drift = static_cast<int64_t>(static_cast<uint64_t>(millis()) * 1000ULL) - static_cast<int64_t>(nowUs);
     if (drift > 1000000 || drift < -1000000) {
+        // Under the critical section: RTC2's ISR reads the 64-bit anchor (slotUsAt, tickUs).
+        taskENTER_CRITICAL();
         t0Us_ = static_cast<uint64_t>(static_cast<int64_t>(t0Us_) + drift);
+        taskEXIT_CRITICAL();
         slotUs = static_cast<uint64_t>(static_cast<int64_t>(slotUs) + drift);
         BLINKY_SERIAL.println(F("[INFO] PresentClock: millis() wrapped; slot times re-anchored to it"));
     }

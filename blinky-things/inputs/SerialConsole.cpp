@@ -791,7 +791,7 @@ bool SerialConsole::handleTestCommand(const char* cmd) {
     if (cmd[11] != ' ' && cmd[11] != '\0') return false;
     static const char USAGE[] =
         "Usage: testpattern off | solid R G B | pixel X Y R G B"
-        " | flash R G B ON_MS PERIOD_MS COUNT | status";
+        " | flash R G B ON_MS PERIOD_MS COUNT | status [FROM]";
     if (!pipeline_ || !pipeline_->getPixelMatrix()) {
         out_.println(F("ERROR: testpattern unavailable (no render pipeline)"));
         return true;
@@ -830,7 +830,17 @@ bool SerialConsole::handleTestCommand(const char* cmd) {
         out_.println(F("OK testpattern off"));
         return true;
     }
-    if (strcmp(tok[0], "status") == 0 && n == 1) {
+    if (strcmp(tok[0], "status") == 0 && (n == 1 || n == 2)) {
+        // `status FROM`: the edges from index FROM, at most kEdgePage of them (with "from" and "recorded" to page
+        // on). A whole 256-flash train is about 4.7 KB, past the BLE console's 4 KB TX ring, which a synchronous
+        // reply overflows; a page fits it. `status` alone prints every edge (USB).
+        static constexpr int kEdgePage = 128;
+        long from = 0;
+        if (n == 2 && !parseIntToken(tok[1], 0, TestPattern::MAX_FLASHES, from)) {
+            out_.print(F("ERROR: status FROM: 0-"));
+            out_.println(TestPattern::MAX_FLASHES);
+            return true;
+        }
         out_.print(F("{\"mode\":\""));
         out_.print(TestPattern::modeName(tp.mode()));
         out_.print(F("\",\"done\":"));
@@ -843,7 +853,9 @@ bool SerialConsole::handleTestCommand(const char* cmd) {
             out_.println(F(",\"error\":\"no device config: strand count unknown\"}"));
             return true;
         }
-        const int strands = configStorage_->getDeviceConfig().ledPin2 != 0 ? 2 : 1;
+        // A degraded multi-strand init (LedFactory) runs every pixel on one strand while the config keeps ledPin2.
+        extern bool ledModeDegraded;  // the sketch's, from LedFactory::create()
+        const int strands = (configStorage_->getDeviceConfig().ledPin2 != 0 && !ledModeDegraded) ? 2 : 1;
         const int perStrand = (m.getTotalPixels() + strands - 1) / strands;
         out_.print(F(",\"pixels\":"));
         out_.print(m.getTotalPixels());
@@ -851,9 +863,17 @@ bool SerialConsole::handleTestCommand(const char* cmd) {
         out_.print(strands);
         out_.print(F(",\"usPerPixel\":30,\"latchUs\":"));
         out_.print(perStrand * 30);
+        int end = tp.recorded();
+        if (n == 2) {
+            if (end > from + kEdgePage) end = static_cast<int>(from) + kEdgePage;
+            out_.print(F(",\"from\":"));
+            out_.print(from);
+            out_.print(F(",\"recorded\":"));
+            out_.print(tp.recorded());
+        }
         out_.print(F(",\"edges\":["));
-        for (int i = 0; i < tp.recorded(); i++) {
-            if (i) out_.print(',');
+        for (int i = static_cast<int>(from); i < end; i++) {
+            if (i > from) out_.print(',');
             out_.print('[');
             out_.print(tp.edge(i).onMs);
             out_.print(',');
@@ -900,7 +920,9 @@ bool SerialConsole::handleTestCommand(const char* cmd) {
             out_.print(F("OK testpattern flash start="));
             out_.println(now);
         } else {
-            out_.print(F("ERROR: flash R G B ON_MS PERIOD_MS COUNT: colours 0-255, ON_MS < PERIOD_MS, COUNT 1-"));
+            out_.print(F("ERROR: flash R G B ON_MS PERIOD_MS COUNT: colours 0-255, PERIOD_MS >= ON_MS + "));
+            out_.print(TestPattern::MIN_DARK_MS);
+            out_.print(F(", COUNT 1-"));
             out_.println(TestPattern::MAX_FLASHES);
         }
         return true;
@@ -1909,7 +1931,8 @@ void SerialConsole::streamTick() {
     // The NN diagnostic stream (`stream nn`) is the audio listener's: it is written where the
     // frame is made (core/audio/AudioListener::nnLine), through SerialOut.
 
-    // STATUS update at ~1Hz
+    // STATUS update at ~1Hz: emitted from here, so the cadence holds only while update() runs every loop (it
+    // does: the loop calls it each iteration).
     static uint32_t lastStatusMs = 0;
     // cppcheck-suppress knownConditionTrueFalse  // always room off the nRF52840 (no SerialOut)
     if (mic_ && (now - lastStatusMs >= 1000) && !streamRoom()) {

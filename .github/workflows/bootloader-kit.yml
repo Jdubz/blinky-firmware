@@ -8,7 +8,9 @@ name: Bootloader kit
 # A pre-release that is never Latest, with a tag outside `b<N>`: every firmware tool lists only
 # `b<N>` tags and takes the stable from Latest (tools/firmware_release.py), so this can't be
 # mistaken for firmware. One release per bootloader version, never replaced: a second run for the
-# same version checks the published kit is byte-identical and fails loudly if it isn't.
+# same version checks the published kit is byte-identical (the hex assets themselves, downloaded)
+# and fails loudly if it isn't. The pointer moves only while staging still carries this run's
+# bootloader, so a rerun of an older run can't take it back to an older kit.
 
 on:
   workflow_dispatch:
@@ -24,8 +26,11 @@ on:
 permissions:
   contents: write
 
+# One group per commit: a shared group keeps only one PENDING run, so a burst of bootloader pushes
+# could drop an intermediate version's kit (as release.yml). Runs racing for the pointer are
+# settled by its staging check below.
 concurrency:
-  group: bootloader-kit
+  group: bootloader-kit-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -59,11 +64,19 @@ jobs:
               exit 1
             fi
             mkdir -p published
-            gh release download "$tag" --pattern bootloader-kit.json --dir published
+            gh release download "$tag" --dir published
             if [ "$(shas kit/bootloader-kit.json)" != "$(shas published/bootloader-kit.json)" ]; then
               echo "::error::$tag is published with different bootloader bytes. A bootloader version is never re-released: build a new version."
               exit 1
             fi
+            # The manifest matching isn't enough: the hex assets themselves must be the kit's bytes
+            # (an asset replaced or truncated by hand would pass the manifest and fail every restore).
+            for f in $(python3 -c 'import json,sys; f=json.load(open(sys.argv[1]))["files"]; print(f["softdevice"]["name"], f["bootloader"]["name"])' kit/bootloader-kit.json); do
+              if ! cmp -s "kit/$f" "published/$f"; then
+                echo "::error::$tag's published $f is not the kit's bytes (replaced or damaged asset). Delete the release by hand and rerun."
+                exit 1
+              fi
+            done
             echo "$tag is already published with the same bootloader"
           else
             gh release create "$tag" kit/* \
@@ -75,6 +88,17 @@ jobs:
           fi
           # The pointer: the kit staging's bootloader is, which the box's SWD restore takes (not the
           # highest version: a bootloader reverted on staging must take the box back with it).
+          # Only while staging still carries this run's bootloader inputs (the UF2 and the
+          # SoftDevice's submodule): a rerun of an older run, or one that lost a race with a newer
+          # bootloader push, leaves the pointer to the newer run. Not "this is staging's tip":
+          # later unrelated pushes don't rerun this workflow.
+          git fetch --no-tags --depth=1 origin staging
+          for p in bootloader/update-bootloader-qspi-ota-default.uf2 bootloader/src; do
+            if [ "$(git rev-parse "FETCH_HEAD:$p")" != "$(git rev-parse "$GITHUB_SHA:$p")" ]; then
+              echo "::notice::staging's $p has changed since $GITHUB_SHA: bootloader-kit-current left as it is (the newer run sets it)"
+              exit 0
+            fi
+          done
           printf '{"tag": "%s"}\n' "$tag" > current.json
           if gh release view bootloader-kit-current >/dev/null 2>&1; then
             gh release upload bootloader-kit-current current.json --clobber

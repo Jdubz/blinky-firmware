@@ -34,7 +34,7 @@ public:
 
         if (capacity == 0) return false;
 
-        particles_ = new(std::nothrow) Particle[capacity];
+        particles_ = new(std::nothrow) Particle[capacity]();  // value-initialised: no indeterminate fields
         if (!particles_) return false;
 
         capacity_ = capacity;

@@ -72,7 +72,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_snare_score\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_onset_timing\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -359,7 +359,7 @@ jobs:
         pip install pytest pyserial cryptography
         python -m pytest -v tests/tools/test_release_gate.py tests/tools/test_staging_download.py tests/tools/test_uf2_upload_ports.py \
           tests/tools/test_firmware_release_esp32s3.py tests/tools/test_build_targets.py tests/tools/test_esp32s3_ota_signing.py \
-          tests/tools/test_check_stack_depth.py
+          tests/tools/test_check_stack_depth.py tests/tools/test_swd_recover.py tests/tools/test_check_static_init.py
 
   static-init-safety:
     name: Static Init Safety Check
@@ -649,6 +649,16 @@ jobs:
             -fno-sanitize-recover=all -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
           build/test_rhythm_signals
         done
+
+    # The onset STFT's cost window (SharedSpectralAnalysis::getOnsetUs / getOnsetMaxUs, json info): a fake clock with
+    # known per-frame costs; mean and maximum published when the 5 s window closes, the next window starting empty.
+    - name: Onset STFT cost window (UBSan)
+      run: |
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined -fno-sanitize-recover=all \
+          -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 -Iblinky-simulator/include \
+          -Iblinky-things tests/unit/test_onset_timing.cpp blinky-things/audio/SharedSpectralAnalysis.cpp \
+          blinky-things/types/BlinkyAssert.cpp -o build/test_onset_timing
+        build/test_onset_timing
 
     # The snare score (SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D): sizeof against the trim study's RAM
     # model, candidates and their 2-frame decision, known feature values, finite outputs on silence, the rule.

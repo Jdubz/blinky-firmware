@@ -149,7 +149,42 @@ static void testOnTimeRunsFromTheStampedHandOff() {
     CHECK(tp.edge(0).onMs == 212 && tp.edge(0).offMs == 243);
 }
 
+// A period that leaves the frame loop no room for the dark time is refused (TestPattern::MIN_DARK_MS): with ON_MS 30
+// and PERIOD_MS 31 on 16 ms frames every flash came 48 ms after the last, regular, the jitter consumed.
+static void testFlashRefusesADarkTheFrameLoopCantShow() {
+    TestPattern tp;
+    CHECK(!tp.flash(255, 255, 255, 30, 31, 20, 0));
+    CHECK(!tp.flash(255, 255, 255, 30, 30 + TestPattern::MIN_DARK_MS - 1, 20, 0));
+    CHECK(tp.flash(255, 255, 255, 30, 30 + TestPattern::MIN_DARK_MS, 20, 0));
+}
+
+// At the shortest accepted period, on the 60 fps frame clock (frames 16.67 ms apart, on whole millis()), the schedule
+// never falls behind: the flashes keep their jitter, every interval at least one period.
+static void testFlashJitterSurvivesAt60FpsAtTheMinimumDark() {
+    TestPattern tp;
+    const uint16_t on = 30, period = on + TestPattern::MIN_DARK_MS;
+    CHECK(tp.flash(255, 255, 255, on, period, 60, 0));
+    PixelMatrix m(2, 2);
+    for (uint32_t k = 0; k < 60 * 20 && !tp.done(); k++) {
+        const uint32_t t = (k * 1000) / 60;
+        tp.update(t);
+        m.clear();
+        tp.fill(m);
+        tp.shown(t);
+    }
+    CHECK(tp.done() && tp.recorded() == 60);
+    int distinct = 0;
+    for (int i = 1; i < tp.recorded(); i++) {
+        const uint32_t gap = tp.edge(i).onMs - tp.edge(i - 1).onMs;
+        CHECK(gap + 17 >= period);   // a lit frame starts at most a frame after its scheduled time
+        if (i >= 2) distinct += gap != tp.edge(i - 1).onMs - tp.edge(i - 2).onMs;
+    }
+    CHECK(distinct > 20);
+}
+
 int main() {
+    testFlashRefusesADarkTheFrameLoopCantShow();
+    testFlashJitterSurvivesAt60FpsAtTheMinimumDark();
     testOnTimeRunsFromTheStampedHandOff();
     testOffSolidPixel();
     testFlashRefusesBadParameters();
