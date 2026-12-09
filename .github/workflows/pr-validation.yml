@@ -259,9 +259,11 @@ jobs:
 
     # The settings journal (#49) on a simulated NOR flash: no erase at run time after
     # boot, every save read back, a power cut after any word keeps the old or new state.
+    # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless
+    # DEADLYSIGNAL; setarch -R is refused under Docker's seccomp). https://reviews.llvm.org/D148280
     - name: Settings journal (UBSan + ASan)
       run: |
-        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all \
           -I blinky-things tests/unit/test_settings_journal.cpp blinky-things/config/SettingsJournal.cpp \
           -o build/test_settings_journal
         build/test_settings_journal
@@ -280,9 +282,11 @@ jobs:
     # SerialOut on the ESP32-S3 against a fake HWCDC: a false "no host" reading (ESP-IDF v5.5's
     # SOF race, inputs/UsbLinkGate.h) loses nothing, a real disconnect never waits and counts
     # every dropped byte and line, a host that stops reading still stalls once (#120).
+    # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless
+    # DEADLYSIGNAL; setarch -R is refused under Docker's seccomp). https://reviews.llvm.org/D148280
     - name: SerialOut host flag (UBSan + ASan)
       run: |
-        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all \
           -DESP32 -DARDUINO_USB_MODE=1 -DARDUINO_USB_CDC_ON_BOOT=1 -DARDUINO_RUNNING_CORE=1 \
           -DBLINKY_CORE_RENDER=1 -DBLINKY_CORE_AUDIO=0 -DBLINKY_AUDIO_MODE=Task \
           -Itests/unit/serial_out_host -Iblinky-things tests/unit/test_serial_out.cpp -o build/test_serial_out
@@ -292,27 +296,33 @@ jobs:
     # micros() (CYCCNT / 64 whenever the DWT cycle counter runs): micros() stays the FreeRTOS tick on
     # millis()'s base past the 67.1 s wrap; spans, the timer's wrap, preemption and failures; and
     # the oracle catches #320's cycle-counter clock.
+    # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless
+    # DEADLYSIGNAL; setarch -R is refused under Docker's seccomp). https://reviews.llvm.org/D148280
     - name: Cost clock keeps micros() on the tick (UBSan + ASan)
       run: |
-        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all \
           -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 -DBLINKY_HOST_TEST \
           -Itests/unit/nrf_hal_host -Iblinky-things tests/unit/test_cost_clock.cpp -o build/test_cost_clock
         build/test_cost_clock
 
     # The HardFault record (core/boot/FaultRecord.h): sealed records only, never power-on RAM or a
     # flipped bit; json info lastFault well-formed with every field; the boot log line fits.
+    # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless
+    # DEADLYSIGNAL; setarch -R is refused under Docker's seccomp). https://reviews.llvm.org/D148280
     - name: Fault record (UBSan + ASan)
       run: |
-        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all \
           -Iblinky-things tests/unit/test_fault_record.cpp -o build/test_fault_record
         build/test_fault_record
 
     # RhythmSignals' own time (audio/RsOwnTime.h): each stage's clean mean per call x its calls per
     # frame, so the heavy, often-preempted stages aren't under-weighted (#320's clean-frame mean was);
     # a stage never clean is unknown; the window is rsUs's.
+    # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless
+    # DEADLYSIGNAL; setarch -R is refused under Docker's seccomp). https://reviews.llvm.org/D148280
     - name: RhythmSignals own time (UBSan + ASan)
       run: |
-        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all \
           -Iblinky-things tests/unit/test_rs_own_time.cpp -o build/test_rs_own_time
         build/test_rs_own_time
 
@@ -654,9 +664,11 @@ jobs:
     # one onset per draw, merged at the maximum when skipped, the seqlock's bounded read, organic
     # mode on stale audio, the mailbox's frame-boundary writes and calls; two threads on
     # different clocks (no torn frame, every onset accounted for once). Bench gate 4 on the host.
+    # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless
+    # DEADLYSIGNAL; setarch -R is refused under Docker's seccomp). https://reviews.llvm.org/D148280
     - name: AudioBus + settings mailbox (UBSan + ASan, threads)
       run: |
-        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all \
           -pthread -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
           -Iblinky-simulator/include -Iblinky-things tests/unit/test_audio_bus.cpp -o build/test_audio_bus
         build/test_audio_bus
@@ -664,9 +676,11 @@ jobs:
     # The listener's load governor (blinky-things/core/audio/LoadGovernor.h): what each level
     # sheds, no raise under an affordable load, and across a sweep of the expensive work's cost
     # the modelled queue never overflows the mic's DMA ring; holds, backoff, recovery.
+    # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless
+    # DEADLYSIGNAL; setarch -R is refused under Docker's seccomp). https://reviews.llvm.org/D148280
     - name: Audio load governor (UBSan + ASan)
       run: |
-        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all \
+        g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all \
           -Iblinky-things tests/unit/test_load_governor.cpp -o build/test_load_governor
         build/test_load_governor
 
@@ -903,20 +917,24 @@ jobs:
     - name: Install Python deps
       run: pip install numpy imageio-ffmpeg pytest
 
+    # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless
+    # DEADLYSIGNAL; setarch -R is refused under Docker's seccomp). https://reviews.llvm.org/D148280
     - name: Build harness (ASan + UBSan)
       run: |
         mkdir -p build
         g++ -std=c++17 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
           -Iblinky-simulator/include -Iblinky-things -O1 -g -fno-omit-frame-pointer \
-          -fsanitize=address,undefined,float-cast-overflow,float-divide-by-zero -fno-sanitize-recover=all \
+          -fsanitize=address,undefined,float-cast-overflow,float-divide-by-zero -no-pie -fno-sanitize-recover=all \
           tests/tracker/tracker_harness.cpp blinky-things/audio/AudioTracker.cpp \
           blinky-things/audio/SharedSpectralAnalysis.cpp blinky-things/inputs/AdaptiveMic.cpp \
           blinky-things/types/BlinkyAssert.cpp -o build/tracker_harness_asan
 
+    # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless
+    # DEADLYSIGNAL; setarch -R is refused under Docker's seccomp). https://reviews.llvm.org/D148280
     - name: RhythmSignals units (ASan + UBSan, -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
-          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=address,undefined -no-pie -fno-sanitize-recover=all \
             -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals_asan
           build/test_rhythm_signals_asan
         done
