@@ -1033,7 +1033,9 @@ int main(int rawArgc, char** rawArgv) {
     uint32_t prevFrames = 0;
     uint64_t loops = 0;
 
-    while (g_more) {
+    // Until EOF and an empty mic ring (the break below): under the cost model a hook inside the last update() can
+    // deliver the final blocks and hit EOF, so the loop header can't stop on g_more alone.
+    for (;;) {
         double p = costModel ? g_renderCostUs * (1.0 + jitter * nd(rng))
                              : meanPeriodUs * (1.0 + jitter * nd(rng));
         if (p < 1000.0) p = 1000.0;  // vTaskDelay(1) floor
