@@ -7,11 +7,15 @@ after warm-up). Pattern 4/4: kicks on 0, 4, 8, 12 and snares on 4, 12 (4 anchors
 brk: kicks on 0, 6, 10 and snares on 4, 12 (5 anchors a bar). Every 4 s window holds two bars' worth of each half bar,
 so F is the same in every window.
 
-The chance level, derived: a cycle rotated by a uniform phase in [0, 2 s) lands each of its predictions on a given
-16th within +-50 ms with probability 2 tol / bar = 0.05, and nowhere else (the next 16th is 75 ms away). Per window
-F = 2M / (|A| + |B|) (2M + U_a + U_p = |A| + |B|), linear in the matches, so E[F0] = 2 x 0.05 |A| |B| / (|A| + |B|)
-for |A| anchors and |B| predictions a bar (each anchor-prediction pair lines up on exactly one of the 16 shifts).
-Window edges and one-to-one conflicts across cycle ends move it a little: the plan allows +-0.03.
+The chance level that decides (owner's decision 2026-12-08): rot-16ths, each cycle rotated by a uniform whole number
+of the music's 16ths (C.deciding_phases). With bar cycles of 16 16ths, shift k moves the predictions onto other 16ths,
+so a bar matches |A and (B + k)| anchors, and over the 16 shifts each anchor-prediction pair lines up once:
+E[M0] = |A| |B| / 16 a bar. Per window F = 2M / (|A| + |B|) (2M + U_a + U_p = |A| + |B|), linear in the matches,
+so E[F0] = 2 |A| |B| / (16 (|A| + |B|)). Every 16th is then exactly at chance (F0 = F), as is any grid on the 16ths.
+
+Beside it, a diagnostic only (the grid and timing alignment margin): the continuous rotation (C.null_phases), which
+lands a prediction on a given 16th within +-50 ms with probability 2 tol / bar = 0.05, so E[F0] = 2 x 0.05 |A| |B| /
+(|A| + |B|): the plan's original table, checked against it within 0.03.
 
 The must-fail mutants (plan 3.3) are at the end: each is a plausible wrong version of one rule, and each fails at least
 one of the checks above it.
@@ -35,7 +39,11 @@ DUR = NBARS * BAR
 P44 = {"K": [0, 4, 8, 12], "S": [4, 12]}
 BRK = {"K": [0, 6, 10], "S": [4, 12]}
 STARTS = C.span_window_starts(DUR)
-PK = 2 * C.PL_TOL / BAR                      # a rotated prediction's chance of landing on a given 16th
+PK = 2 * C.PL_TOL / BAR                      # a continuously rotated prediction's chance of landing on a given 16th
+
+
+def deciding(cyc, rng):
+    return C.deciding_phases(cyc, rng, STEP)
 
 
 def hits(pat: dict, bars) -> tuple[np.ndarray, np.ndarray]:
@@ -59,7 +67,7 @@ def cycles(bins, bars=range(NBARS), nb: int = NB) -> list:
 
 def phases(cyc, fn=None, seed: int = C.SEED, draws: int = C.NULL_DRAWS) -> list:
     rng = np.random.default_rng(seed)
-    return [(fn or C.null_phases)(cyc, rng) for _ in range(draws)]
+    return [(fn or deciding)(cyc, rng) for _ in range(draws)]
 
 
 def lock(cyc, at, h: int = 1, ph=None, starts=STARTS, end: float = DUR, boundaries=(), weights=None,
@@ -80,7 +88,13 @@ def wmean(v) -> float:
 
 
 def expected_null(n_anchors: int, n_pred: int) -> float:
+    """The continuous rotation's chance level (diagnostic)."""
     return 2 * PK * n_anchors * n_pred / (n_anchors + n_pred)
+
+
+def expected_grid_null(n_anchors: int, n_pred: int) -> float:
+    """rot-16ths' chance level (deciding) on bar cycles of 16 16ths."""
+    return 2 * n_anchors * n_pred / (NB * (n_anchors + n_pred))
 
 
 def passes(check) -> bool:
@@ -95,7 +109,7 @@ def passes(check) -> bool:
 
 BINS = {"perfect44": [0, 4, 8, 12], "sixteenths": list(range(16)), "bass": [0, 4, 6, 10, 12, 14],
         "perfectbrk": [0, 4, 6, 10, 12], "kicks": [0, 6, 10], "beats": [0, 4, 8, 12]}
-# (bins, fixture, F exactly, the plan's F0 and PL)
+# (bins, fixture, F exactly, the plan's F0 and PL: the continuous null's, now a diagnostic)
 TABLE = {
     "perfect on 4/4": ("perfect44", P44, 1.0, 0.19, 0.81),
     "every 16th on 4/4": ("sixteenths", P44, 0.4, 0.30, 0.10),
@@ -110,14 +124,20 @@ _CACHE: dict = {}
 
 
 def table_row(name: str) -> dict:
-    """F, F0, PL (window means, PL_f) and the derived F0 of one table row."""
+    """F (per window), the deciding PL (micro, both readings, and the window mean) and the continuous diagnostic of one
+    table row, with the derived chance levels."""
     if name not in _CACHE:
         key, pat, _, _, _ = TABLE[name]
         an = anchors(pat)
-        r = lock(cycles(BINS[key]), an.t)
+        cyc = cycles(BINS[key])
+        r = lock(cyc, an.t)
+        rc = lock(cyc, an.t, ph=phases(cyc, C.null_phases))
         n_a = len(set(pat["K"]) | set(pat["S"]))
-        _CACHE[name] = {"F": fin(r["real"]["F_f"]), "F0": wmean(r["F0_f"]), "PL": wmean(r["PL_f"]),
-                        "PLu": wmean(r["PL_u"]), "exp0": expected_null(n_a, len(BINS[key]))}
+        _CACHE[name] = {"F": fin(r["real"]["F_f"]), "F0": r["micro"]["f"]["F0"], "PL": r["micro"]["f"]["PL"],
+                        "PLu": r["micro"]["u"]["PL"], "PLw": wmean(r["PL_f"]),
+                        "exp0": expected_grid_null(n_a, len(BINS[key])),
+                        "F0c": rc["micro"]["f"]["F0"], "PLc": rc["micro"]["f"]["PL"],
+                        "exp0c": expected_null(n_a, len(BINS[key]))}
     return _CACHE[name]
 
 
@@ -129,20 +149,31 @@ def test_table_f_is_exact(name):
 
 
 @pytest.mark.parametrize("name", list(TABLE))
-def test_table_null_is_the_derived_chance_level(name):
-    _, _, f, f0_plan, pl_plan = TABLE[name]
+def test_table_deciding_null_is_the_derived_chance_level(name):
+    _, _, f, _, _ = TABLE[name]
     r = table_row(name)
-    assert r["exp0"] == pytest.approx(f0_plan, abs=0.03)              # the derivation against the plan's table
     assert r["F0"] == pytest.approx(r["exp0"], abs=0.03)
     assert r["PL"] == pytest.approx(f - r["exp0"], abs=0.03)
-    assert r["PL"] == pytest.approx(pl_plan, abs=0.045)               # the plan's PL, from its own rounded F0
     assert r["PLu"] == pytest.approx(r["PL"], abs=1e-12)              # every window holds anchors: the readings agree
+    # the same F in every window, so micro and the window mean differ only by the null's per-window counts (a
+    # rotation moves predictions between a window's half bars)
+    assert r["PLw"] == pytest.approx(r["PL"], abs=0.01)
+
+
+@pytest.mark.parametrize("name", list(TABLE))
+def test_table_continuous_margin_is_the_plans_table(name):
+    """The diagnostic: the continuous null gives the plan's original F0 and PL (its grid credit included)."""
+    _, _, f, f0_plan, pl_plan = TABLE[name]
+    r = table_row(name)
+    assert r["exp0c"] == pytest.approx(f0_plan, abs=0.03)             # the derivation against the plan's table
+    assert r["F0c"] == pytest.approx(r["exp0c"], abs=0.03)
+    assert r["PLc"] == pytest.approx(pl_plan, abs=0.045)
 
 
 def check_dense_grid_cant_win():
     pl = {n: table_row(n)["PL"] for n in TABLE}
     for n in ("every 16th on 4/4", "every 16th on brk"):
-        assert pl[n] <= 0.15, (n, pl[n])
+        assert abs(pl[n]) <= 1e-12, (n, pl[n])                         # exactly at chance under rot-16ths
         assert all(pl[n] < v for m, v in pl.items() if "every 16th" not in m), pl
 
 
@@ -152,7 +183,7 @@ def test_a_dense_grid_cant_win():
 
 def check_dense_grid_pays_for_its_false_predictions():
     """Every 16th on 4/4, one 4 s window (two bars): 8 anchors all matched and 24 false predictions, F = 16 / 40. A
-    score without precision would read 1 (its PL under the null, about 0.13, would still pass the dense-grid check)."""
+    score without precision would read 1."""
     an = anchors(P44, range(4))
     pred, span = C.horizon_predictions(cycles(BINS["sixteenths"], range(4)), 1)
     w = C.lock_windows(an.t, pred, span, [2.0])
@@ -160,7 +191,7 @@ def check_dense_grid_pays_for_its_false_predictions():
 
 
 def test_every_sixteenth_is_exactly_at_chance_under_whole_bin_rotation():
-    """Every bin of a 16-bin cycle predicted: a whole-bin rotation is the same grid, so F0 = F and PL = 0 exactly."""
+    """rot-bins (a diagnostic): every bin of a 16-bin cycle predicted is the same grid at any whole-bin rotation."""
     an = anchors(P44)
     cyc = cycles(BINS["sixteenths"])
     r = lock(cyc, an.t, ph=phases(cyc, C.bin_phases))
@@ -182,50 +213,135 @@ def t3_of(bins, pat) -> float:
 
 
 def test_locking_to_a_bass_line_that_doubles_the_accents_is_a_win():
-    """On brk the bass line beats a perfect kick-only predictor on PL (derived 0.636 against 0.5625), and on T3,
-    against the kicks alone, the ranking flips (2 x 3 / (2 x 3 + 3) = 0.667 against 1). The same bass line not on the
-    accents (4/4) loses to the perfect predictor by 0.44 (derived: (1 - 0.2) - (0.6 - 0.24))."""
+    """On brk the bass line beats a perfect kick-only predictor on PL (derived 10/11 - 0.341 = 0.568 against 0.75 -
+    0.234 = 0.516), and on T3, against the kicks alone, the ranking flips (2 x 3 / (2 x 3 + 3) = 0.667 against 1).
+    The same bass line not on the accents (4/4) loses to the perfect predictor by (1 - 0.25) - (0.6 - 0.3) = 0.45."""
     pl = {n: table_row(n)["PL"] for n in TABLE}
     assert pl["bass doubling the accents on brk"] > pl["kicks only on brk"]
     assert t3_of(BINS["bass"], BRK) == pytest.approx(2 / 3, abs=1e-12)
     assert t3_of(BINS["kicks"], BRK) == pytest.approx(1.0, abs=1e-12)
-    assert pl["perfect on 4/4"] - pl["bass not on the accents on 4/4"] == pytest.approx(0.44, abs=0.03)
+    assert pl["perfect on 4/4"] - pl["bass not on the accents on 4/4"] == pytest.approx(0.45, abs=0.03)
 
 
-def check_continuous_null_on_a_32_bin_grid():
-    """Every other bin of a 32-bin cycle is every 16th: the continuous rotation gives it the derived chance level of
-    every 16th (F 0.4, F0 0.32). Whole-bin rotation (the mutant) would keep half its score at random (F0 0.2)."""
+def check_deciding_null_ignores_the_bins():
+    """Every 16th as every bin of 16 and as every other bin of 32: rot-16ths moves either by whole 16ths, the same
+    grid, so both are exactly at chance (PL 0). Deciding on the predictor's own bins (rot-bins: the 32-bin grid keeps
+    half its score at random, PL 0.2) or on the continuous phase (PL about 0.1, the grid credit) fails."""
     an = anchors(P44)
-    r = lock(cycles(list(range(0, 32, 2)), nb=32), an.t)
-    assert wmean(r["F0_f"]) == pytest.approx(expected_null(4, 16), abs=0.03)
+    for cyc in (cycles(BINS["sixteenths"]), cycles(list(range(0, 32, 2)), nb=32)):
+        r = lock(cyc, an.t)
+        for rd in ("f", "u"):
+            assert abs(r["micro"][rd]["PL"]) <= 1e-12, r["micro"]
 
 
-def test_the_null_doesnt_depend_on_the_bins():
-    check_continuous_null_on_a_32_bin_grid()
+def test_the_deciding_null_doesnt_depend_on_the_bins():
+    check_deciding_null_ignores_the_bins()
+
+
+def test_the_continuous_null_on_a_32_bin_grid_is_its_16_bin_value():
+    """The diagnostic: every other bin of 32 gets every 16th's continuous chance level (F0 0.32 derived)."""
+    an = anchors(P44)
+    cyc = cycles(list(range(0, 32, 2)), nb=32)
+    r = lock(cyc, an.t, ph=phases(cyc, C.null_phases))
+    assert r["micro"]["f"]["F0"] == pytest.approx(expected_null(4, 16), abs=0.03)
+
+
+def shuffled_case(pat, seed: int):
+    rng = np.random.default_rng(1000 + seed)
+    draws_bins = [np.sort(rng.choice(NB, 5, replace=False)) for _ in range(NBARS)]
+    return cycles(lambda b: draws_bins[b]), anchors(pat)
+
+
+def pl_and_se(r: dict) -> tuple[float, float]:
+    """A track's micro PL_f and its standard error from the draws' spread: sd of the draws' micro F x sqrt(1 + 1 /
+    draws) (the predictor's own realisation spreads as a draw does)."""
+    se = float(np.std([C.micro_f(d) for d in r["draws"]], ddof=1)) * math.sqrt(1 + 1 / len(r["draws"]))
+    return r["micro"]["f"]["PL"], se
 
 
 @pytest.mark.parametrize("seed", range(1, 6))
 @pytest.mark.parametrize("pat", [P44, BRK], ids=["4/4", "brk"])
-def test_a_shuffled_pattern_sits_at_its_derived_chance_level(pat, seed):
-    """5 uniform random bins of 16 in each cycle, independent of the pattern. Its PL against the derived value within 3
-    standard errors, the SE from the draws' spread: sd of the draws' track means x sqrt(1 + 1 / draws) (the predictor's
-    own realisation spreads as a draw does).
-
-    NOT the plan's "PL is 0": the bins sit on the music's 16th grid, and under the continuous rotation a prediction
-    lands on a given 16th with probability 2 tol / bar = 0.05, while a random on-grid bin is one with probability
-    1 / 16. So E[PL] = 2 |A| |B| (1 / nb - 2 tol / bar) / (|A| + |B|) = +0.056 on 4/4 and +0.0625 on brk: the grid
-    credit every 16th gets in the table (+0.08 to +0.10). Under whole-bin rotation (rot-bins) it is 0, checked here
-    too. Reported to the owner (2026-12-08) for a decision before any real-track number."""
-    rng = np.random.default_rng(1000 + seed)
-    draws_bins = [np.sort(rng.choice(NB, 5, replace=False)) for _ in range(NBARS)]
-    cyc = cycles(lambda b: draws_bins[b])
-    an = anchors(pat)
+def test_a_shuffled_pattern_sits_at_chance(pat, seed):
+    """5 uniform random bins of 16 in each cycle, independent of the pattern: PL 0 within 3 standard errors under the
+    deciding null (rot-16ths) and under rot-bins. Under the continuous phase (the diagnostic) it is the grid credit
+    instead, derived: a random on-grid bin is on a given 16th with probability 1 / 16, a continuously rotated one 0.05,
+    so E[PL] = 2 |A| |B| (1 / 16 - 2 tol / bar) / (|A| + |B|) (+0.056 on 4/4, +0.0625 on brk)."""
+    cyc, an = shuffled_case(pat, seed)
     n_a = len(set(pat["K"]) | set(pat["S"]))
-    for fn, want in ((C.null_phases, 2 * n_a * 5 * (1 / NB - PK) / (n_a + 5)), (C.bin_phases, 0.0)):
-        r = lock(cyc, an.t, ph=phases(cyc, fn))
-        se = float(np.std([wmean(d["F_f"]) for d in r["draws"]], ddof=1)) * math.sqrt(1 + 1 / C.NULL_DRAWS)
-        pl = wmean(r["PL_f"])
-        assert abs(pl - want) <= 3 * se, (fn.__name__, pl, want, se)
+    for fn, want in ((deciding, 0.0), (C.bin_phases, 0.0), (C.null_phases, 2 * n_a * 5 * (1 / NB - PK) / (n_a + 5))):
+        pl, se = pl_and_se(lock(cyc, an.t, ph=phases(cyc, fn)))
+        assert abs(pl - want) <= 3 * se, (getattr(fn, "__name__", fn), pl, want, se)
+
+
+# --- swing, and periods that aren't whole 16ths ---------------------------------------------------------------------
+
+TWO_STEP = {"K": [0, 7, 10], "S": [4, 12]}      # a 2-step bar: the kick on 7 is a swung (odd) 16th
+
+
+def swung(step: int, delta: float) -> float:
+    return step * STEP + (delta if step % 2 else 0.0)
+
+
+def swing_case(delta: float, seed: int):
+    """2-step on a swung grid (odd 16ths delta s late), and a shuffled predictor: 5 random swung 16ths a bar."""
+    k = [b * BAR + swung(x, delta) for b in range(NBARS) for x in TWO_STEP["K"]]
+    sn = [b * BAR + swung(x, delta) for b in range(NBARS) for x in TWO_STEP["S"]]
+    rng = np.random.default_rng(77)
+    picks = [np.sort(rng.choice(NB, 5, replace=False)) for _ in range(NBARS)]
+    cyc = [(b * BAR, BAR, np.asarray([b * BAR + swung(int(x), delta) for x in picks[b]]), NB) for b in range(NBARS)]
+    return C.pattern_anchors(k, sn), cyc, picks
+
+
+HEAVY, LIGHT = 0.07, 0.025       # swing delays (s): beyond the tolerance (and the 55 ms to the next 16th), within it
+
+
+def test_rot16_keeps_the_swing_on_even_shifts_and_breaks_it_on_odd_ones():
+    """A perfect 2-step predictor on a heavy swing (70 ms, more than the tolerance): rotated by an even number of 16ths
+    it lands on the swung grid again (even steps on even, odd on odd), by an odd number on the straight grid, 70 ms
+    from every swung 16th and 55 ms from the next straight one: no match. A light swing (25 ms; 2-step's 62% at 130 BPM
+    delays the odd 16ths by about 28 ms) stays within the tolerance at every shift: the straight grid's matches."""
+    for delta in (HEAVY, LIGHT):
+        an, _, _ = swing_case(delta, 0)
+        perfect = [(b * BAR, BAR, np.asarray([b * BAR + swung(x, delta) for x in (0, 4, 7, 10, 12)]), NB)
+                   for b in range(NBARS)]
+        for k in range(NB):
+            rot = C.rotate_cycles(perfect, [k * STEP] * NBARS)
+            pred, span = C.horizon_predictions(rot, 1)
+            n = C.lock_windows(an.t, pred, span, STARTS)["n_matches"]
+            on_grid = len({(x + k) % NB for x in (0, 4, 7, 10, 12)} & {0, 4, 7, 10, 12}) * NBARS
+            assert n == (on_grid if k % 2 == 0 or delta == LIGHT else 0), (delta, k, n, on_grid)
+
+
+def test_a_shuffled_pattern_on_a_swung_grid():
+    """A light swing: every rot-16ths shift keeps the swung grid within the tolerance, so a shuffled pattern (on the
+    swung grid) sits at chance, PL 0 within 3 standard errors. A heavy swing (beyond the tolerance; at 66% swing that
+    needs a tempo under about 96 BPM): odd shifts match nothing, so the null only lines up same-parity pairs (anchor
+    and prediction both on even or both on odd 16ths, each once over the 8 even shifts): per bar E[M0] = (|A_e| |B_e| +
+    |A_o| |B_o|) / 16 and F0 = 2 E[M0] / (|A| + |B|), about half the real F, and the shuffled pattern sits ABOVE chance
+    (PL about +0.16). Flagged in plan 4.26, not tuned away: rot-16ths on a heavily swung track credits any prediction on
+    the swung grid."""
+    an, cyc, picks = swing_case(LIGHT, 0)
+    pl, se = pl_and_se(lock(cyc, an.t))
+    assert abs(pl) <= 3 * se, (pl, se)
+    an, cyc, picks = swing_case(HEAVY, 0)
+    r = lock(cyc, an.t)
+    a_e, a_o = 4, 1                                     # 2-step's anchors on even (0, 4, 10, 12) and odd (7) 16ths
+    f0 = float(np.mean([2 * (a_e * int((p % 2 == 0).sum()) + a_o * int((p % 2 == 1).sum())) / (NB * 10)
+                        for p in picks]))
+    assert r["micro"]["f"]["F0"] == pytest.approx(f0, abs=0.03)
+    assert r["micro"]["f"]["PL"] > 0.1, r["micro"]
+
+
+def test_a_period_that_isnt_whole_16ths():
+    """A 2.05 s cycle of 125 ms 16ths: rot-16ths draws k in [0, round(16.4) = 16), and a prediction that wraps lands
+    |P - 16 q| = 50 ms off the grid: 15 q rotated by 2 q is 0.075 s, not the 16th at 0.125 s."""
+    assert C.wrap_remainder(2.05, STEP) == pytest.approx(0.05, abs=1e-12)
+    assert C.wrap_remainder(2.0, STEP) == 0.0 and C.wrap_remainder(0.06, STEP) == pytest.approx(0.065)
+    cyc = [(0.0, 2.05, np.array([15 * STEP]), 16)]
+    assert C.rotate_cycles(cyc, [2 * STEP])[0][2][0] == pytest.approx(STEP - 0.05, abs=1e-12)
+    rng = np.random.default_rng(0)
+    ks = {round(C.grid_phases(cyc, rng, STEP)[0] / STEP, 9) for _ in range(400)}
+    assert ks == set(float(k) for k in range(16))
 
 
 # --- deduplication ------------------------------------------------------------------------------------------------
@@ -394,6 +510,65 @@ def check_pl_u_leaves_out_windows_without_anchors():
 
 def test_predictions_in_a_break():
     check_pl_u_leaves_out_windows_without_anchors()
+
+
+def check_drumless_predictions_are_charged():
+    """Two predictors, identical but for the break (bars 16-23, 32-48 s, no anchor): A predicts the pattern in bars
+    18-21 (36-44 s, only in windows that hold no anchor), B is silent there. Counted per track (micro, C.pair_micro),
+    PL_f charges A for those predictions and PL_u leaves them out. Derived: B is the perfect predictor outside the break,
+    F 1 and rot-16ths F0 2 x 4 x 4 / (16 x 8) = 0.25, PL 0.75 on both readings; A's PL_f is 0.75 x 2S / (2S + U), S the
+    windowed matches, U the windowed predictions in the break (the null's matches scale the same way), and its PL_u
+    is B's exactly (the break's cycles rotate within the break). A mean of per-window PL on shared windows (the mutant)
+    drops the break's windows for both (B's are 0/0): A and B tie."""
+    an, k = relock_fixture()
+    a = lock(bars_bins(lambda b: P if b not in BREAK_BARS or b in (18, 19, 20, 21) else None), an.t,
+             starts=R_STARTS, end=R_DUR)
+    b = lock(bars_bins(lambda b: None if b in BREAK_BARS else P), an.t, starts=R_STARTS, end=R_DUR)
+    sc, anc = np.asarray(a["real"]["scored"]), np.asarray(a["real"]["anchored"])
+    two_s = 2 * float(np.asarray(a["real"]["Mw"])[sc].sum())
+    u = float(np.asarray(a["real"]["up"])[sc & ~anc].sum())
+    assert u > 0 and np.asarray(a["real"]["up"])[sc & anc].sum() == 0
+    got = C.pair_micro(a, b)
+    assert got["f"][1] == pytest.approx(0.75, abs=0.03) and got["u"][1] == pytest.approx(got["f"][1], abs=1e-12)
+    assert got["f"][0] == pytest.approx(0.75 * two_s / (two_s + u), abs=0.03), (got, two_s, u)
+    assert got["f"][0] < got["f"][1]
+    assert got["u"][0] == pytest.approx(got["u"][1], abs=1e-12), got
+
+
+def test_drumless_predictions_are_charged_per_track():
+    check_drumless_predictions_are_charged()
+
+
+def test_micro_f_sums_the_windows_counts():
+    """Two scored windows (M 1 + 0, U_a 2 + 3, U_p 1 + 1) and one unscored: F = 2 / (2 + 5 + 2) on both, 2 / (2 + 2 +
+    1) on the first alone; with the second window anchor-free, reading u counts the first only."""
+    rec = {"scored": [True, True, False], "anchored": [True, True, False], "Mw": [1.0, 0.0, 0.0],
+           "Uaw": [2.0, 3.0, 0.0], "up": [1, 1, 0]}
+    assert C.micro_f(rec) == pytest.approx(2 / 9) and C.micro_f(rec, reading="u") == pytest.approx(2 / 9)
+    assert C.micro_f(rec, [True, False, True]) == pytest.approx(0.4)
+    rec2 = {**rec, "anchored": [True, False, False], "Mw": [1.0, 0.0, 0.0], "Uaw": [2.0, 0.0, 0.0]}
+    assert C.micro_f(rec2) == pytest.approx(2 / 6) and C.micro_f(rec2, reading="u") == pytest.approx(0.4)
+    assert math.isnan(C.micro_f({**rec, "scored": [False] * 3}))
+    with pytest.raises(ValueError):
+        C.micro_f(rec, reading="x")
+    with pytest.raises(ValueError):
+        C.micro_f(rec, [True])
+
+
+def test_minor_hits_come_from_the_corpus_loader_or_say_absent(tmp_path, monkeypatch):
+    """The don't-care set (the owner's minor hits) through one interface: blinky_scoring's loader when the corpus has
+    it (sorted, its source named), else an empty set whose source says it is absent (never silently empty)."""
+    import sys
+    import types
+    without = types.ModuleType("blinky_scoring.drum_scoring")
+    monkeypatch.setitem(sys.modules, "blinky_scoring.drum_scoring", without)
+    t, src = C.minor_hits(tmp_path, "t")
+    assert len(t) == 0 and src.startswith("absent")
+    with_loader = types.ModuleType("blinky_scoring.drum_scoring")
+    with_loader.load_minor_hits = lambda path: [3.0, 1.0] if path.name == "t.drums.json" else []
+    monkeypatch.setitem(sys.modules, "blinky_scoring.drum_scoring", with_loader)
+    t, src = C.minor_hits(tmp_path, "t")
+    assert t.tolist() == [1.0, 3.0] and "load_minor_hits (2)" in src
 
 
 # --- the entry-weighted sensitivity row ---------------------------------------------------------------------------
@@ -648,6 +823,10 @@ MUTANTS = {
     "PL_u scores every window": (C, "lock_windows", [('out["F_u"].append(f if a.any() else nan)',
                                                       'out["F_u"].append(f)')],
                                  check_pl_u_leaves_out_windows_without_anchors),
+    "micro F without precision": (C, "micro_f", [("den = 2 * M + Ua + Up", "den = 2 * M + Ua")],
+                                  check_drumless_predictions_are_charged),
+    "micro PL_u counts every window": (C, "micro_f", [('sel = sel & np.asarray(rec["anchored"], bool)', "sel = sel")],
+                                       check_drumless_predictions_are_charged),
     "a primary row on one reading": (V, "primary_reading", [("if a is not None and a == b:", "if a is not None:")],
                                      check_primary_needs_both_readings),
     "runs ignore unmatched predictions": (C, "lock_index", [("and not stray(un, at[j], at[j + k - 1])", "")],
@@ -681,10 +860,32 @@ def test_mutant_fails(name, monkeypatch):
         _CACHE.clear()
 
 
-def test_mutant_whole_bin_null_fails(monkeypatch):
-    """The null rotated by whole bins: a 32-bin grid with every other bin predicted keeps half its score."""
-    monkeypatch.setattr(C, "null_phases", C.bin_phases)
-    assert not passes(check_continuous_null_on_a_32_bin_grid)
+@pytest.mark.parametrize("null", ["continuous", "own bins"])
+def test_mutant_deciding_on_another_null_fails(null, monkeypatch):
+    """Deciding on the continuous phase (the grid credit: every 16th PL about 0.1) or on the predictor's own bins (a
+    32-bin grid keeps half its score) instead of rot-16ths."""
+    fn = (lambda cyc, rng, q: C.null_phases(cyc, rng)) if null == "continuous" else (
+        lambda cyc, rng, q: C.bin_phases(cyc, rng))
+    monkeypatch.setattr(C, "deciding_phases", fn)
+    try:
+        assert not passes(check_deciding_null_ignores_the_bins)
+    finally:
+        _CACHE.clear()
+
+
+def pair_mean_of_windows(a: dict, b: dict, mask=None) -> dict:
+    """Mutant: each reading as the mean of per-window PL on the windows both score finitely (verdict.shared), a
+    window with no anchor where one predictor is silent (0/0) dropping for both."""
+    out = {}
+    for r in ("f", "u"):
+        sh = V.shared({"a": list(a[f"PL_{r}"]), "b": list(b[f"PL_{r}"])})
+        out[r] = (float(np.nanmean(sh["a"])), float(np.nanmean(sh["b"])))
+    return out
+
+
+def test_mutant_per_window_mean_fails(monkeypatch):
+    monkeypatch.setattr(C, "pair_micro", pair_mean_of_windows)
+    assert not passes(check_drumless_predictions_are_charged)
 
 
 def test_mutant_k_one_fails(monkeypatch):
