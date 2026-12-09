@@ -559,7 +559,18 @@ class Repetition:
             self.beta = self.beta.reshape(k, self.nb).sum(axis=0)
             self.c = self.c.reshape(k, self.nb).sum(axis=0)
             self.n = self.n.reshape(k, self.nb).sum(axis=0)
+            self._ceil_summed()
         return "remap"
+
+    def _ceil_summed(self) -> None:
+        """A summed bin over COUNT_CEIL halves (p unchanged) until it isn't, as RhythmSignals' remap does: up to four
+        bins add, so one halving at the next step() could leave it over (2 s -> 0.5 s at 180 a bin is 720)."""
+        while True:
+            over = (self.alpha + self.beta) > COUNT_CEIL
+            if not over.any():
+                return
+            self.alpha, self.beta = np.where(over, self.alpha * 0.5, self.alpha), np.where(over, self.beta * 0.5, self.beta)
+            self.c, self.n = np.where(over, self.c // 2, self.c), np.where(over, self.n // 2, self.n)   # the gate's
 
 
 def q8(x):
@@ -584,24 +595,26 @@ class Q8Repetition(Repetition):
     """S3's reference with the chip's Q8 storage as a separate rounding step: every division truncates to whole
     1/256ths (RhythmSignals keeps uint16 Q8 counts and divides them as integers). Repetition's own updates are
     unchanged; this floors after them. Exact: floor((x + c) / 2) = floor((floor(x) + c) / 2) for whole c, so flooring
-    once after an update equals the chip's flooring at each division within it. RhythmSignals' remap to a shorter
-    cycle also halves a summed bin while it is over the ceiling (Repetition doesn't); that is added here."""
+    once after an update equals the chip's flooring at each division within it. A remap to a shorter cycle halves a
+    summed bin while it is over the ceiling (Repetition._ceil_summed), here on the Q8 counts with each halving floored,
+    as RhythmSignals does."""
 
     def step(self, hits, conf=None, nh=None):
         o = super().step(hits, conf, nh)
         self.alpha, self.beta = q8(self.alpha), q8(self.beta)
         return o
 
-    def remap(self, cycle_s, family_tol=0.04, lock_s=None):
-        old_nb = self.nb
-        how = super().remap(cycle_s, family_tol, lock_s)
+    def _ceil_summed(self):
         a, b = q8(self.alpha), q8(self.beta)
-        if how == "remap" and self.nb < old_nb:
-            while True:
-                over = a + b > COUNT_CEIL
-                if not over.any():
-                    break
-                a, b = np.where(over, q8(a * 0.5), a), np.where(over, q8(b * 0.5), b)
-                self.c, self.n = np.where(over, self.c // 2, self.c), np.where(over, self.n // 2, self.n)   # the gate's
+        while True:
+            over = a + b > COUNT_CEIL
+            if not over.any():
+                break
+            a, b = np.where(over, q8(a * 0.5), a), np.where(over, q8(b * 0.5), b)
+            self.c, self.n = np.where(over, self.c // 2, self.c), np.where(over, self.n // 2, self.n)   # the gate's
         self.alpha, self.beta = a, b
+
+    def remap(self, cycle_s, family_tol=0.04, lock_s=None):
+        how = super().remap(cycle_s, family_tol, lock_s)
+        self.alpha, self.beta = q8(self.alpha), q8(self.beta)
         return how

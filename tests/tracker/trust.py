@@ -16,18 +16,20 @@ TAU_RISE_S = 2.0
 
 
 def pav_fit(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Isotonic (non-decreasing) regression of y on x by pool-adjacent-violators: (block upper x, block value)."""
+    """Isotonic (non-decreasing) regression of y on x by pool-adjacent-violators: (block upper x, block value).
+    Equal x values are pooled first (their weighted mean y), so the fit is a function of x and doesn't depend on the
+    order of tied samples."""
     x, y = np.asarray(x, float), np.asarray(y, float)
     ok = np.isfinite(x) & np.isfinite(y)
     x, y = x[ok], y[ok]
     if not len(x):
         return np.array([np.inf]), np.array([np.nan])
-    o = np.argsort(x, kind="mergesort")
-    x, y = x[o], y[o]
+    ux, inv, cnt = np.unique(x, return_inverse=True, return_counts=True)
+    uy = np.bincount(inv, weights=y, minlength=len(ux)) / cnt
     vals, wts, ends = [], [], []
-    for xi, yi in zip(x, y):
-        vals.append(yi)
-        wts.append(1.0)
+    for xi, yi, wi in zip(ux, uy, cnt):
+        vals.append(float(yi))
+        wts.append(float(wi))
         ends.append(xi)
         while len(vals) > 1 and vals[-2] > vals[-1]:
             w = wts[-2] + wts[-1]

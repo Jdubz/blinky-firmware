@@ -512,7 +512,7 @@ jobs:
       run: pip install numpy imageio-ffmpeg pytest
 
     - name: Repetition consistency metric tests (#340)
-      run: python -m pytest -q tests/tracker/test_consistency.py
+      run: python -m pytest -q tests/tracker/test_consistency.py tests/tracker/test_frame_phase_study.py tests/tracker/test_pattern_bias_study.py
 
     - name: Repetition tracker reference tests (coupled-rhythm plan S3)
       run: python -m pytest -q tests/tracker/test_repetition.py

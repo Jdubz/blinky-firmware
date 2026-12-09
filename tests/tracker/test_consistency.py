@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from consistency import SR, consistency, find_repetition  # noqa: E402
+from consistency import SR, _match, consistency, find_repetition  # noqa: E402
 
 LOOP_S = 2.0
 HITS = [0.0, 0.5, 0.75, 1.0, 1.5]  # one bar's hits, seconds into the loop
@@ -105,3 +105,23 @@ def test_a_peak_at_the_end_of_the_lag_range_is_not_the_lag() -> None:
 def test_no_detections_is_not_a_score(rep) -> None:
     out = score(rep, np.array([]), np.array([]))
     assert np.isnan(out["rep"]) and np.isnan(out["rep_s"])
+
+
+def test_match_is_a_maximum_matching() -> None:
+    """a = [0, 0.050], b = [0.030, 0.080] at 32 ms: both pairs exist ((0, 0) and (1, 1)); closest first took (1, 0)
+    alone."""
+    assert _match(np.array([0.0, 0.05]), np.array([0.03, 0.08]), 0.032) == [(0, 0), (1, 1)]
+    assert _match(np.array([1.0]), np.array([0.5, 1.02, 1.5]), 0.032) == [(0, 1)]
+
+
+def test_digital_silence_is_not_a_repeat() -> None:
+    """Three silent loops inside the looped audio: where a patch and the patch one lag later are both digital silence
+    they correlate at 0, not 1, so the silence is not a repeated region (per-band centering made it -mean, a pattern
+    that "repeats" perfectly)."""
+    x = looped()
+    a, b = int(4 * LOOP_S * SR), int(7 * LOOP_S * SR)
+    x[a:b] = 0.0
+    r = find_repetition(x)
+    t = np.arange(len(r.mask)) * r.frame_s
+    both_silent = (t >= 4 * LOOP_S + 0.3) & (t + r.lag_s <= 7 * LOOP_S - 0.3)
+    assert both_silent.sum() > 100 and not r.mask[both_silent].any()

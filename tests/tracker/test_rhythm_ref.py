@@ -325,6 +325,16 @@ def test_constant_offset_settles_at_its_cosine_and_reports_it():
     assert s.d_ms == pytest.approx(40.0, abs=1.0)
 
 
+def test_signed_average_takes_the_clamped_error():
+    """Errors beyond +-100 ms are clamped, not dropped: 200 events 150 ms late put dPhaseMs at +100 (it stayed at 0),
+    and as many 150 ms early at -100; s goes to cos(pi) = -1 as before."""
+    for sign in (1.0, -1.0):
+        s = R.Synchrony()
+        for _ in range(200):
+            s.update(sign * 0.150)
+        assert s.d_ms == pytest.approx(sign * 100.0, abs=1e-6) and s.s == pytest.approx(-1.0, abs=1e-6)
+
+
 @pytest.mark.parametrize("spacing", [0.469, 0.300])
 def test_random_events_settle_at_the_closed_form(spacing):
     rng = np.random.default_rng(4)

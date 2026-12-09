@@ -30,6 +30,26 @@ def test_event_score_removes_latency():
     assert sc2["precision"] == pytest.approx(len(ev) / (len(ev) + 10), abs=1e-3)
 
 
+def test_event_score_scores_only_the_labels_span():
+    """Labels start after warm-up (prepare): events before it, the picker's genuine detections, are not false
+    positives when the labels' span is given; without it they are."""
+    kicks = np.arange(1.0, 40.0, 0.5)
+    ev = kicks + 0.030
+    post = kicks[kicks >= P.WARMUP_S]
+    sc = P.event_score(ev, post, (P.WARMUP_S, 40.0))
+    assert sc["recall"] == 1.0 and sc["precision"] == 1.0 and sc["latency_ms"] == pytest.approx(30.0)
+    assert P.event_score(ev, post)["precision"] == pytest.approx(len(post) / len(ev), abs=1e-3)
+
+
+def test_fit_delta_scores_inside_the_labels_span(monkeypatch):
+    """fit_delta hands event_score each track's label span."""
+    seen = []
+    monkeypatch.setattr(P, "kick_events", lambda frames, d: np.zeros(0))
+    monkeypatch.setattr(P, "event_score", lambda e, ref, span=None: (seen.append(span), {"f": 0.0})[1])
+    P.fit_delta([{"stem": "a", "frames": None, "kicks": None, "snares": None, "end": 42.0}])
+    assert seen and set(seen) == {(P.WARMUP_S, 42.0)}
+
+
 def _frames(highflux, superflux, bands=0.0):
     n = len(highflux)
     names = ["t", "superflux", "highflux"] + P.HIGH_BANDS
@@ -212,6 +232,20 @@ def test_run_signals_reopens_when_repetition_collapses_with_events():
     assert tf is not None and 20.0 + 1.8 - 0.15 <= tf <= 20.0 + 2.25 + 0.6, tf
     assert ts is not None and 20.0 + 3.6 - 0.15 <= ts <= 20.0 + 4.5 + 0.6, ts
     assert fast["switches"] == slow["switches"] == 1
+
+
+def test_lock_timeline_takes_a_switch_at_its_boundary():
+    """A switch applies at a cycle boundary (Supervisor.boundary in the report), so the period in force (T1_sup's
+    timeline) changes there, not at the next decision: besides every decision's lock the timeline has one entry per
+    switch, at its report's frame time, with the new family's lock, no later than the first decision that holds it."""
+    g_of = lambda t: BEAT_F if t < 20.0 else OTHER_F  # noqa: E731
+    out = synthetic_outputs(beat_kicks(0.0, 40.0), g_of)
+    sig = P.run_signals(*out)
+    assert sig["switches"] == 1
+    tl = sig["lock_timeline"]
+    assert len(tl) == len(sig["dec"]) + 1 and [t for t, _ in tl] == sorted(t for t, _ in tl)
+    t_sw = next(t for t, L in tl if L and not RR.same_family(L, BEAT_F))
+    assert t_sw in {f / 62.5 for f, *_ in out[4]} and t_sw <= first_switch(sig)
 
 
 def test_run_signals_ignores_decisions_without_events():
@@ -470,8 +504,9 @@ def fit_with_table(monkeypatch, key, impl=None):
     grid, own, table = f_table(key)
     ev = "kick_events" if key == "k" else "high_events"
     monkeypatch.setattr(P, ev, lambda frames, d: (frames, float(d)))
-    monkeypatch.setattr(P, "event_score", lambda e, ref: {"f": float(table[e[0]][int(np.argmin(np.abs(grid - e[1])))])})
-    tracks = [{"stem": n, "frames": n, "kicks": None, "snares": None} for n in own]
+    monkeypatch.setattr(P, "event_score",
+                        lambda e, ref, span=None: {"f": float(table[e[0]][int(np.argmin(np.abs(grid - e[1])))])})
+    tracks = [{"stem": n, "frames": n, "kicks": None, "snares": None, "end": 60.0} for n in own]
     return grid, own, table, (impl or P.fit_delta)(tracks, key)
 
 

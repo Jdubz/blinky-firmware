@@ -119,7 +119,9 @@ def _patch_corr(f: np.ndarray, lag: int, half: int) -> np.ndarray:
 def find_repetition(x: np.ndarray, seed: int = 0) -> Repetition:
     """The repeat lag and the repeated regions of clean float audio at 16 kHz."""
     f = log_mel(x)
+    silent = ~f.any(axis=1)      # digital silence: log1p(0) = 0 in every band
     f = f - f.mean(axis=0)
+    f[silent] = 0.0              # stays flat after centering (-mean would make two silent patches correlate at 1)
     frame_s = HOP / SR
     lo, hi = int(LAG_MIN_S / frame_s), int(LAG_MAX_S / frame_s)
     if len(f) < 2 * hi:
@@ -155,18 +157,20 @@ def find_repetition(x: np.ndarray, seed: int = 0) -> Repetition:
 
 
 def _match(a: np.ndarray, b: np.ndarray, tol: float) -> list[tuple[int, int]]:
-    """One-to-one pairs (i, j) with |a_i - b_j| <= tol, closest first."""
-    cand = []
-    for i, ai in enumerate(a):
-        for j in range(np.searchsorted(b, ai - tol), np.searchsorted(b, ai + tol, "right")):
-            cand.append((abs(ai - b[j]), i, j))
-    cand.sort()
-    used_a, used_b, pairs = set(), set(), []
-    for d, i, j in cand:
-        if d <= tol and i not in used_a and j not in used_b:
-            used_a.add(i)
-            used_b.add(j)
+    """One-to-one pairs (i, j) with |a_i - b_j| <= tol over sorted a and b, a maximum matching: chronological, two
+    pointers (each a_i takes the earliest b_j still free within tol; blinky_scoring's match_count policy). Closest
+    first, until 2026-12-08, could take a pair that left two others unmatched: a = [0, 0.050], b = [0.030, 0.080] at
+    32 ms gave (1, 0) alone, not two pairs."""
+    pairs, i, j = [], 0, 0
+    while i < len(a) and j < len(b):
+        if b[j] < a[i] - tol:
+            j += 1
+        elif b[j] > a[i] + tol:
+            i += 1
+        else:
             pairs.append((i, j))
+            i += 1
+            j += 1
     return pairs
 
 

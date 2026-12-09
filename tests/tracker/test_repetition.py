@@ -203,6 +203,21 @@ def test_remap_bar_to_beat_averages():
     assert w.p()[0] == pytest.approx(0.5, abs=0.05)
 
 
+@pytest.mark.parametrize("cls", [R.Repetition, R.Q8Repetition])
+def test_remap_to_a_shorter_cycle_keeps_the_ceiling(cls):
+    """2 s -> 0.5 s sums four bins: at 180 a bin that is 720. The remap halves a summed bin until it is under
+    COUNT_CEIL, p unchanged (as RhythmSignals does), in the float reference as in the Q8 one: one halving at the next
+    step would leave it at 360."""
+    nb = R.n_bins(2.0)
+    rep = cls(nb, 2.0, None)
+    rep.alpha, rep.beta = np.full(nb, 90.0), np.full(nb, 90.0)
+    p0 = rep.p().copy()
+    assert rep.remap(0.5) == "remap"
+    n = rep.alpha + rep.beta
+    assert n.max() <= R.COUNT_CEIL and np.allclose(n, 180.0)       # 720 -> 360 -> 180
+    assert np.allclose(rep.p(), p0[: rep.nb])
+
+
 def test_cross_family_change_resets():
     rep = R.Repetition(16, 0.5, None)
     for _ in range(20):

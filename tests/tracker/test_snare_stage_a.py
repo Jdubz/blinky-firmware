@@ -416,6 +416,32 @@ def test_refine_lag_recentres_an_off_centre_start():
         S.refine_lag(np.array([50.0]), np.array([1.0]), 0.0)
 
 
+def test_choose_raw_scales_each_inner_split_on_its_own_training_tracks(monkeypatch):
+    """Every fit choose_raw makes standardises its own rows only: each inner split's the rest's (the held-out track's
+    statistics never reach the scaler of the model that scores it), the final fit all of train's."""
+    tracks = private_tracks(k=3, n=50)
+    tracks[2]["Z"] = tracks[2]["Z"] * 100.0 + 1000.0          # the third track's features far off the others'
+    seen = []
+    real = S.fit_standardised
+    monkeypatch.setattr(S, "fit_standardised", lambda X, y, lam: (seen.append(np.asarray(X).copy()), real(X, y, lam))[1])
+    S.choose_raw(tracks, lambdas=(1.0,), taus=(0.5,))
+    rest = [np.vstack([t["Z"] for k, t in enumerate(tracks) if k != j]) for j in range(3)]
+    assert len(seen) == 4
+    for X, want in zip(seen[:3], rest):
+        assert np.array_equal(X, want)
+    assert np.array_equal(seen[3], np.vstack([t["Z"] for t in tracks]))
+    assert seen[0].max() > 500 and seen[1].max() > 500 and seen[2].max() < 500   # split 3's scaler never saw track 3
+
+
+def test_fit_standardised_predicts_as_the_standardised_fit():
+    rng = np.random.default_rng(2)
+    X = rng.normal(size=(200, 3)) * np.array([100.0, 0.01, 5.0]) + np.array([3.0, -2.0, 50.0])
+    y = X[:, 0] > 3.0
+    mu, sd = X.mean(0), X.std(0)
+    w0 = S.fit_logistic((X - mu) / sd, y, 1.0)
+    assert np.allclose(S.predict(S.fit_standardised(X, y, 1.0), X), S.predict(w0, (X - mu) / sd))
+
+
 def test_choose_raw_maps_weights_back_to_the_raw_scale():
     """Standardising inside the fold and mapping back gives the same predictions on raw features."""
     tracks = private_tracks(k=3, n=150)

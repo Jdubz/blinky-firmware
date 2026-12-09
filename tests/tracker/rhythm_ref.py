@@ -341,11 +341,12 @@ class Synchrony:
     n: int = 0
 
     def update(self, delta_s: float) -> None:
-        """One event, delta_s = event - nearest predicted kick position (s)."""
+        """One event, delta_s = event - nearest predicted kick position (s), clamped to +-SYNC_CLAMP_S for both
+        averages (plan 4.8): an event beyond the clamp moves the signed average by the clamp, not by nothing (until
+        2026-12-08 it was skipped, so consistently late events left dPhaseMs at 0)."""
         u = max(-1.0, min(1.0, delta_s / SYNC_CLAMP_S))
         self.s = min(SYNC_CAP, self.s - self.eta * (self.s - math.cos(math.pi * u)))
-        if abs(delta_s) <= SYNC_CLAMP_S:
-            self.d_ms += self.eta * (delta_s * 1000.0 - self.d_ms)
+        self.d_ms += self.eta * (u * SYNC_CLAMP_S * 1000.0 - self.d_ms)
         self.n += 1
 
 

@@ -64,6 +64,37 @@ def test_no_latency_mutant_moves_every_pulse_by_the_delay():
     assert np.abs(shift - delay * 62.5).max() <= 1.0
 
 
+# --- the studies' matcher and the verifier features (drum_errors_study) ---------------------------------------------
+
+
+def test_match_is_a_maximum_matching():
+    """Hits 10.000 and 10.060, detections 9.960 and 10.015, +-50 ms: closest-first takes (10.000, 10.015) and leaves
+    two unmatched; both pairs exist (10.000-9.960 and 10.060-10.015), and the matcher finds them."""
+    hm, dm = match(np.array([10.0, 10.06]), np.array([9.96, 10.015]), 0.05)
+    assert hm.all() and dm.all()
+
+
+def test_detection_features_come_from_the_frame_that_fired():
+    """Three loops after warm-up processing 2, 3 and 2 frames; the second loop's onset fired at its middle frame (dump
+    row 3 of 0-based 2..4). The features are that frame's, never a later one's (the old join by time took the first
+    frame at or after the loop's time: one the loop hadn't processed)."""
+    import drum_errors_study as DE
+    W = DE.WARMUP_S
+    rows = np.zeros(3, dtype=[("t_ms", float), ("onset", float), ("frames", float)])
+    rows["t_ms"] = [(W + 1.0) * 1000, (W + 1.05) * 1000, (W + 1.08) * 1000]
+    rows["onset"] = [0.0, 0.7, 0.7]          # one edge, at the second loop
+    rows["frames"] = [2, 3, 2]
+    fr = np.zeros(7, dtype=[("t", float), ("pulse", float), ("superflux", float)])
+    fr["t"] = W + 0.97 + 0.016 * np.arange(7)
+    fr["pulse"] = [0, 0, 0, 0.9, 0, 0.5, 0]
+    fr["superflux"] = np.arange(7) * 10.0
+    assert list(DE.firing_frames(fr, rows)) == [3]
+    assert DE.det_features(fr, rows) == [[0.9, 30.0]] and DE.FEATURE_COLS == ["pulse", "superflux"]
+    rows["frames"] = [2, 3, 3]
+    with pytest.raises(ValueError):          # a dump that doesn't match the rows' frame counts is refused
+        DE.firing_frames(fr, rows)
+
+
 # --- D2: the window split ---------------------------------------------------------------------------------------
 
 
@@ -118,6 +149,41 @@ def test_mutant_old_split_fails_the_edge_case():
     old = old_split(hits, np.ones(5, bool), np.zeros(5, bool), hits + 0.020, [(10.0, 14.0)])
     assert old["T3_good"]["precision"] == 1.0 and old["T3_good"]["drum_f"] < 1.0     # the miss
     assert old["T3_bad"]["precision"] < 1.0                                           # and the false hit
+
+
+def test_fold_gain_counts_every_complete_epoch():
+    """The accent fold reads every complete integer-period epoch of its 792-frame snapshot, not the PLP fold's 12:
+    792 // 29 = 27 epochs at 29 frames, so the gain is the 27-term weighted mean of k, near the infinite series'
+    e^-0.2 / (1 - e^-0.2) = 4.52, and above the 12-epoch 3.32."""
+    w = np.exp(-0.2 * np.arange(27))
+    assert D.fold_gain(29) == pytest.approx(float((np.arange(27) * w).sum() / w.sum()), abs=1e-12)
+    assert 4.3 < D.fold_gain(29) < 4.52
+    assert D.fold_gain(396) == pytest.approx(np.exp(-0.2) / (1 + np.exp(-0.2)))   # two epochs: k = 0 and 1
+    assert D.fold_gain(792 // 3) < D.fold_gain(29)
+
+
+def test_split_keeps_an_empty_sided_class():
+    """Hits at 11 and 16, one detection at 11, good window [10, 14): the bad class has the missed hit at 16 and no
+    detection. It reports it (kick recall 0, precision undefined) instead of dropping the class, so the classes' counts
+    sum to the track's."""
+    hits, det = np.array([11.0, 16.0]), np.array([11.0])
+    sc = D.split_scores(hits, np.ones(2, bool), np.zeros(2, bool), det, [(10.0, 14.0)])
+    g, b, a = sc["T3_good"], sc["T3_bad"], sc["all"]
+    assert (b["hits"], b["detections"], b["matched"]) == (1, 0, 0)
+    assert b["kick_r"] == 0.0 and b["precision"] is None and b["drum_f"] is None
+    assert g["hits"] + b["hits"] == a["hits"] and g["detections"] + b["detections"] == a["detections"]
+
+
+def test_window_classes_split_overlapping_windows_without_overlap():
+    """4 s windows every second: [10, 14) good, [11, 15) bad, [12, 16) undefined, [13, 17) good. Each window's class
+    goes to its own slice up to the next start (the last keeps its 4 s), the undefined one to neither; so an event at
+    11.5 is bad (the union of good windows called it good) and one at 12.5 is in neither class."""
+    wins = [{"t0": 10.0, "T3": 1.0}, {"t0": 11.0, "T3": 0.0}, {"t0": 12.0, "T3": float("nan")}, {"t0": 13.0, "T3": 0.6}]
+    good, bad = D.window_classes(wins)
+    assert good == [(10.0, 11.0), (13.0, 17.0)] and bad == [(11.0, 12.0)]
+    hits = np.array([10.5, 11.5, 12.5, 16.5])
+    sc = D.split_scores(hits, np.ones(4, bool), np.zeros(4, bool), hits, good, bad)
+    assert sc["T3_good"]["hits"] == 2 and sc["T3_bad"]["hits"] == 1 and sc["all"]["hits"] == 4
 
 
 def test_split_all_matches_the_old_overall_score():

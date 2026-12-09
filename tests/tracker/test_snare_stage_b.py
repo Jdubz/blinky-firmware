@@ -382,6 +382,47 @@ def test_apply_rules_global_is_stage_as_threshold():
     assert out["oracle_f"] >= out["global"]["f"] and 0.0 <= out["otsu"]["f"] <= 1.0
 
 
+def full_stream_track(seed=5):
+    """A track whose candidates run from 0 s, scored only after 10 s (in_w): before it, 80 candidates the model scores
+    high, which an adaptive rule running over the whole stream has seen by the window and a cropped one hasn't."""
+    rng = np.random.default_rng(seed)
+    n0, n1 = 80, 200
+    Zf = np.vstack([rng.normal(2.0, 0.3, (n0, 1)), rng.normal(0.0, 1.0, (n1, 1))])
+    tf = np.concatenate([np.linspace(0.0, 9.9, n0), 10.0 + np.arange(n1) * 0.25])
+    in_w = tf >= 10.0
+    y = Zf[in_w, 0] > 1.0
+    return {"name": "full", "Z": Zf[in_w], "y": y, "t": tf[in_w], "snares": tf[in_w][y],
+            "Z_full": Zf, "t_full": tf, "in_w": in_w}
+
+
+def test_rules_run_over_the_whole_candidate_stream():
+    """apply_rules runs a rule over every candidate (warm-up and unreviewed stretches included, as a running detector
+    would) and scores only the window's decisions; without the full stream it runs on the window alone. On this track
+    the high-scoring candidates before the window raise the running quantile, so the two differ."""
+    tr = full_stream_track()
+    m = {"w": np.array([0.0, 2.0]), "tau": 0.5, "pi": 0.2, "hyper": {"quantile": (0.8,), "global": ()}}
+    out = B.apply_rules(m, tr, ("quantile", "global"))
+    pf = S.predict(m["w"], tr["Z_full"])
+    thr = B.trajectories("quantile", pf, {"tau": 0.5, "pi": 0.2})[(0.8,)]
+    want = tr["t_full"][B.decide(pf, thr) & tr["in_w"]]
+    assert np.array_equal(out["quantile"]["events"], want)
+    crop = {k: v for k, v in tr.items() if k not in ("Z_full", "t_full", "in_w")}
+    assert not np.array_equal(B.apply_rules(m, crop, ("quantile",))["quantile"]["events"], want)
+    p = S.predict(m["w"], tr["Z"])                  # the stateless global rule is the same either way
+    assert np.array_equal(out["global"]["events"], tr["t"][p >= 0.5])
+
+
+def test_pick_hyper_scores_the_window_of_the_full_stream():
+    tr = full_stream_track()
+    pf = S.predict(np.array([0.0, 2.0]), tr["Z_full"])
+    ctx = {"tau": 0.5, "pi": 0.2}
+    h = B.pick_hyper("quantile", [tr], [pf], ctx)
+    best = max(B.trajectories("quantile", pf, ctx).items(),
+               key=lambda kv: B.fast_f(B.decide(pf, kv[1])[tr["in_w"]], tr["y"], len(tr["snares"])))
+    assert B.fast_f(B.decide(pf, B.trajectories("quantile", pf, ctx)[h])[tr["in_w"]], tr["y"], len(tr["snares"])) == \
+        B.fast_f(B.decide(pf, best[1])[tr["in_w"]], tr["y"], len(tr["snares"]))
+
+
 def test_fixed_chooser_fits_only_the_weights():
     tracks = private_tracks(k=3, n=100)
     m = B.fixed_chooser(1.0, 0.4, "otsu", (1 / 64, 0.5))(tracks, True)
@@ -450,6 +491,12 @@ def test_preport_band_baseline_is_named():
     assert len(ev) and ev.min() >= fr["t"][45]
 
 
+def test_json_clean_keeps_scalar_precision_and_drops_probability_vectors():
+    x = {"global": {"p": 0.8, "r": 0.5, "f": 0.6}, "p": np.array([0.1, 0.9]), "_model": 1,
+         "per": [{"p": [0.2, 0.3], "otsu": {"p": np.float64(0.7)}}]}
+    assert B.json_clean(x) == {"global": {"p": 0.8, "r": 0.5, "f": 0.6}, "per": [{"otsu": {"p": 0.7}}]}
+
+
 # --- the synthetic kit -------------------------------------------------------------------------------------------------
 
 
@@ -490,10 +537,16 @@ EXE = os.environ.get("TRACKER_HARNESS")
 @pytest.mark.parametrize("level", B.LEVELS)
 def test_synthetic_kit_snares_outrank_hats_toms_and_bass(level, tmp_path):
     """The committed stage-B score (snare_stage_b_weights.json, fitted on the reviews) ranks the snare and the layered
-    clap+snare above the hat, the tom and the bass note, at every level (section 5, stage B, L2)."""
+    clap+snare above the hat, the tom and the bass note, at every level, and its committed rule decides them: every
+    snare and clap+snare fires, no hat, tom or bass note does (section 5, stage B, L2)."""
     w = B.load_weights()
     k = B.kit_candidates(EXE, level, tmp_path)
     p = B.score_with(w, k["X"], k["Z"], k["names"])
     r = B.kit_ranking(p, k["cls"])
     assert r["ranked"], r
     assert r["auroc"] >= 0.9, r
+    thr = B.trajectories(w["rule"], p, {"tau": w["tau"], "pi": w["pi"]})[tuple(w["hyper"])]
+    dec = B.decide(p, thr)
+    for c in B.SNARE_LIKE + B.NOT_SNARE:
+        on = dec[k["cls"] == c]
+        assert len(on) and (on.all() if c in B.SNARE_LIKE else not on.any()), (c, int(on.sum()), len(on), r)

@@ -197,12 +197,15 @@ def test_sparse_kicks_hold_the_beat_family(tmp_path_factory):
 
 def test_lock_follows_the_tempo_step_at_ratio_1(tmp_path_factory):
     """A2: 128 -> 132 BPM at 30 s, zero switches, the lock within 1% of the tempo in force and over 2% from the other.
-    Wrong variant: a lock that doesn't track at ratio 1 (held at its first value)."""
+    Wrong variants: a lock that doesn't track at ratio 1 (held at its first value); one that doubles at the step with
+    no switch (a x2 jump, at another family multiple of the new tempo)."""
     _, s, truth = scenario("A2", tmp_path_factory)
     step = truth.sections[0]
     L.check_tracks_step(s.dec, step, 128.0, 132.0)
     first = next(d[2] for d in s.dec if d[3])
     fails(L.check_tracks_step, dec_with(s, L_of=lambda i, d: first if d[3] else d[2]), step, 128.0, 132.0)
+    fails(L.check_tracks_step, dec_with(s, L_of=lambda i, d: 2 * d[2] if d[3] and d[0] >= step else d[2]), step,
+          128.0, 132.0)
 
 
 # --- 4.6 S2 ----------------------------------------------------------------------------------------------
@@ -292,6 +295,11 @@ def test_fills_do_not_reset_section_memory(tmp_path_factory):
     L.check_no_reset_at_fills(s.cyc, A5_FILLS, A5_BAR, False)
     fails(L.check_no_reset_at_fills, s3_series(run, s, (REP, "NOVELTY_MARGIN", 0.0), (REP, "NOVELTY_CYCLES", 1)),
           A5_FILLS, A5_BAR, False)
+    # A length change doesn't excuse erased counts: the cycle changing family (x1.5) or doubling at the first fill,
+    # repN falling to 0, with no switch.
+    for k in (1.5, 2.0):
+        erased = [(c[0], c[1], 0.0, c[3], c[4] * k) if c[0] >= A5_FILLS[0] else c for c in s.cyc]
+        fails(L.check_no_reset_at_fills, erased, A5_FILLS, A5_BAR, False)
 
 
 # --- 4.10 peakiness --------------------------------------------------------------------------------------
