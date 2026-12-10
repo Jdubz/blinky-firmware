@@ -59,7 +59,7 @@ def num(x):
 def score(cycles: dict, anchors, breaks, starts, end, q, dc, seeds_t: dict) -> dict:
     res = {p: {h: C.pattern_lock(cyc, anchors.t, breaks, starts, end, h, PLS.phases(cyc, q), dontcare=dc)
                for h in C.HORIZONS} for p, cyc in cycles.items()}
-    out: dict = {"breaks": [], "track": {}, "after_seed": {}}
+    out: dict = {"breaks": [], "whole": {}, "after_seed": {}}
     for k, b in enumerate(breaks):
         m = after_mask(starts, [b])
         row = {"t": round(b, 3), "windows": int(m.sum())}
@@ -83,7 +83,7 @@ def score(cycles: dict, anchors, breaks, starts, end, q, dc, seeds_t: dict) -> d
             tr[f"PL15_{r}"] = (num(pm[r][0]), num(pm[r][1]))
         ls, lb = res[p][1]["lock_share"], res[BASE][1]["lock_share"]
         tr["lock_share"] = (ls[0] / ls[1] if ls[1] else None, lb[0] / lb[1] if lb[1] else None)
-        out["track"][p] = tr
+        out["whole"][p] = tr
         ms = after_mask(starts, seeds_t[p])
         pm = C.pair_micro(res[p][1], res[BASE][1], ms)
         out["after_seed"][p] = {"windows": int(ms.sum()), **{f"PL_{r}": (num(pm[r][0]), num(pm[r][1]))
@@ -149,7 +149,7 @@ def break_deltas(rows, p, key):
     return out
 
 
-def track_deltas(rows, p, key, part="track"):
+def track_deltas(rows, p, key, part="whole"):
     out = {}
     for t in rows:
         v = t[part][p].get(key, (None, None))
@@ -222,7 +222,7 @@ def report(rows) -> str:
     L.append("PER TRACK: the cache's actions and seeds; PL_f h1 whole track and in the 15 s after seeds (seeded - today)")
     for t in rows:
         for p in VARIANTS:
-            a = t["track"][p]["PL_f_h1"]
+            a = t["whole"][p]["PL_f_h1"]
             s = t["after_seed"][p]["PL_f"]
             L.append(f"  {t['track']:28s} {p:12s} {json.dumps(t['actions'][p])}; whole "
                      f"{f3(None if None in a else a[0] - a[1])}; after seeds ({t['after_seed'][p]['windows']} w) "
