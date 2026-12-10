@@ -615,6 +615,22 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - per-track table;
   - camera check as the secondary review, with its delay budget.
 
+#### The refit on the 18 reviews, judged by PL (§7 Next item 3; pre-registered 2026-12-09, before any number)
+
+**Why:** the maps compiled into `RhythmSignals.h` (`PEAK_X/Y`, `REP_X/Y`) and `trustToGate`'s thresholds are the fit of 2026-12-03, on 11 reviews, before the known lag, the tracker's own cycles and #422's PAV fix (tied x pooled). The owner's measure is now the pattern lock (§4.26), so the refit is judged by whether Q predicts where the lock is lost.
+
+**Method (`trust_study.py`, tracker-study mode `trust`):**
+- **Windows:** trust_study's, unchanged (4 s, 1 s hop after warm-up, the tracker's own cycles at the known lag), on every complete review at run time (18 at corpus 91fcacb).
+- **The lock per window:** the fold's PL_w = F_w − F0_w at h = 1, exactly §4.26's (anchors = the human kicks and snares deduplicated, rot-16ths over 20 seeded draws, label breaks and reviewed markers as boundaries), on the same windows. Both readings, PL_f and PL_u. **The lock is lost in a window where PL_w ≤ 0** (no better than chance); kept where PL_w > 0; unscored windows are left out.
+- **Three Qs, each the min of its two maps (peakiness at the cycle start, `repPred`), applied to the window inputs as trust_study does:**
+  - **compiled:** the maps the chip runs, read from the header, through the firmware lookup;
+  - **refit_T3:** the existing method on the 18 reviews: leave one track out, PAV with tied x pooled (#422), the label T3 ≥ 0.5;
+  - **refit_PL:** the same method with the label PL_f,w > 0 (the lock itself).
+- **Primary rows (2 per reading, Holm over the 2):** per track, the refit's within-track AUROC for the lock kept against lost, minus the compiled Q's; the mean over tracks with the paired bootstrap 95% interval and the two-sided sign-flip p (`verdict.summarize`). A row reads gain or loss only when PL_f and PL_u both decide it (`verdict.primary_reading`, §4.26's rule).
+- **Secondary (never deciding):** each Q's pooled AUROC, low-quartile failure ratio and tracks +/− against the lock (both readings) and against T3; components alone; `rhythmStrength`. **What the trust feeds:** the beat gate (4a; `beatgatetrust` is off, so no LED changes today): at each generator's `rhythmStrength` open share (Water 0.3, Fire 0.5), the share of open windows whose lock is lost, for `rhythmStrength`, the compiled Q and each refit, with the matched Q thresholds (`trustToGate`'s knots).
+- **Caveat stated in advance:** the compiled maps were fitted on 11 of the 18 reviews, so on those they are partly in-sample, which favours them; the refits are held out on every track.
+- **Kept as a candidate.** The refit maps (all 18, 16 knots) are printed, not compiled. A refit changes `tq` and `beatTrust`, and the beat gate when `beatgatetrust` is on; it is a refit of fitted constants, not a correctness fix, so nothing on the chip changes without the owner.
+
 ### 4.12 D4: where is pattern prediction lost? (oracle substitution, as D1)
 
 **Question:** when the tracker fails to predict the next cycle's kicks (T3), is it the timing (where each cycle starts and how long it is: period and phase) or the pattern content (where in the cycle it expects kicks, from the bass-flux fold)? Phase 1 suggests timing: T3 0.74 with the phase stable, 0.41 without. D4 measures it per track, offline, with no firmware change.
@@ -2620,10 +2636,10 @@ In order:
 **Next (2026-12-09), in order:**
 1. ~~**Pattern lock parity on every review**~~ **Done 2026-12-09:** a cycle starting before its predecessor was a firmware bug, fixed in #431; the scorer reads cycles in report order, as T3 does (§4.26, #432). Parity passes on all 18 (tracker-study 48473806460).
 2. **The first pattern-lock measurement (§4.26, "First use"):** the provisional run is done (§9, tracker-study 48470392011; numbers only). The deciding run follows once the owner's minor flags are pinned: the rows §4.26 pre-registers, on the 18 reviews.
-3. **Refit the trust maps on the 18 reviews** (Q's `PEAK` and `REP` maps were fitted on 11 reviews and the tracker of 2026-12-03, #426), as a candidate judged by PL against the fold.
+3. ~~**Refit the trust maps on the 18 reviews**~~ **Done 2026-12-09 (§9, tracker-study 48484645633):** neither refit decides the per-track AUROC row (the T3-label refit −0.015 PL_f, Holm 0.22; the PL-label refit +0.009, Holm 0.72). The compiled maps stay, and the PL-label refit is kept as a candidate: it helps strongly on dubstep (0.52 → 0.79), the one track where the compiled Q can't see the lock. Nothing on the chip changed.
 4. **Item 8, the period, judged by PL** instead of T3.
 5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
-6. **4b, slot-cache seeding** (phase 4; item 10).
+6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
 7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** designed and pre-registered; the study (`pattern_signal`) measures K, K_freeze, K_hold and K_snare with the stability and repeatability rows, then the winner is ported to both chips, reported only.
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -2676,12 +2692,42 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 | Step | Change | Target | Notes |
 |---|---|---|---|
 | **4a** | Generators gate beat-synced effects on **Q** instead of `rhythmStrength` | Beat effects only where T1/T3 pass | **Parked (owner, 2026-12-03: LEDs wait).** Built behind `beatgatetrust` (off). On the chips: small gain on the nRF, a loss on the S3 (Q depends on the mic) |
-| **4b** | Slot cache: no confidence boost on recall; recall seeds S3 at `n₀ = 2`; reset on a lock change; save gate on Q | T3 after breakdowns; no self-reinforcement | Fixes the decrease bug |
+| **4b** | Slot cache: no confidence boost on recall; recall seeds S3 at `n₀ = 2`; reset on a lock change; save gate on Q | PL in the 15 s after label breaks and τ (pre-registered below, 2026-12-09); no self-reinforcement | The decrease bug was fixed separately (#384). Offline what-if first (below) |
 | **4c** | S1 controls the period | Flips per minute, T1, T2, T3 | Needs phase 2's flipping and stably-wrong results |
 | **4d** | Pattern bias gated or scaled by Q (and, later, shaped by `p_b`), bounded, a strong onset overrides | T4 precision without recall loss | Moves earlier if D2 shows harm on low-T3 tracks |
 | **4e** | The verifier as a vote | Its design doc's gates | Only if its shadow numbers earn it |
 | **4f** | Phase correction weighted by S5 (a B-Keeper-style accuracy gate), with a bounded gain | T2, T3 | Closed loop L7: needs a stability test (a step displacement on A7 must settle without oscillation within 4 cycles). Design candidate: the phase filter (§4.17), run beside today's phase first (loop L8) |
 | **4g** | Fold the accent at the fractional period (`plpPeriodF_`), not the integer one | The accent residual on synthetic tempos (§9, D3 follow-up) falls to within one frame at every tempo; T2, T3 on the reviews | A correctness bug in a proven path, confirmed at correlation 0.95: the cheapest real improvement phase 2 found |
+
+#### 4b, slot-cache seeding: the offline what-if (§7 Next item 6; designed and pre-registered 2026-12-09, before any number)
+
+**Retired 2026-12-09, after its measurement (owner: one implementation of chip logic, the C++, with no Python reference or mirror copies).** The Python what-if below (a slot cache in the mirror `rhythm_signals_ref`, its reference `slot_seed_ref.py`, `slot_seed_whatif.py`, `slot_seed_study.py` and their tests) was not merged. It is kept for provenance at tag `whatif-4b-slot-seed-2026-12-09` (`a3886ea`, the measured commit). If 4b returns, it is built in RhythmSignals' C++ behind a harness switch, with host-built C++ known answers (`tests/unit/`), harness invariants, mutants, L4, L6 and `Hardware test (PR)`.
+
+**The design (4b's four rules, made concrete):**
+- **Where:** beside S3 in RhythmSignals' mirror (`rhythm_signals_ref.SlotSeed`, off unless enabled), since the cache's only write is now S3's counts. The keys stay today's (`AudioTracker::checkPatternSlots`): the pattern at the cycle start resampled to 16 bins, cosine similarity, recall over 0.70, a new slot under 0.40, reinforcement at 0.15, 4 slots by LRU. A check runs every 4th cycle call (today: every 4 beats behind `plpConfidence_ > 0.1`; the confidence gate goes with the boost).
+- **No confidence boost on recall.** Nothing reads the cache but S3.
+- **Save gate on Q:** a slot opens or is reinforced only with Q ≥ 0.462 (the Q where Fire's 0.5 opens under `trustToGate`). Each slot carries S3's posterior per bin at its last save, written only when S3 holds at least N₀ cycles per bin on average and no seed was written at that check.
+- **Recall seeds S3 at N₀ = 2:** at a recall (the best slot over 0.70 isn't the active one, today's rule) or when the active slot matches over 0.70 after S3 was weakened since the last check (reset, or a novelty quarter: §4.13's "4b: consult"), S3's counts become the slot's posterior at 2 cycles per bin (**replace**). A pre-registered second variant adds them instead (**add**). Saved bins of 2 or 4 times today's count (or a half or a quarter) are tiled or averaged (S3's remap rule); any other count gives no seed.
+- **Reset on a lock change:** every slot clears when S1 switches.
+- **Templates seed nothing.** They are 4/4 shapes, and the owner's rule is to detect, never assume 4/4 (2026-12-07).
+
+**Why offline is exact:** the cache writes only S3's counts. Nothing in the tracker reads S3: it feeds repPred, Q and S1's re-open, all inside RhythmSignals, which the mirror replays in full from the chip's signals trace. With the cache off, the replay must equal the chip's `--s3-dump` bin for bin on every track, and the study stops if it doesn't.
+
+**Expected: small at the label breaks.** S3 freezes rather than forgets through a gap of up to 32 s (2 s to freeze, 30 s to reset), and a lock change clears the slots. So a seed at a break needs S3 weakened in the gap, or another section's slot active. The secondary row "15 s after each seed" reads 4b where it acts.
+
+**Test plan (every layer before the number, R9):**
+- **L0:** the constants are the chip's (`AudioTracker.h`, `trustToGate`); resampling and cosine known answers.
+- **L1** (`test_slot_seed.py`): A, B, A recalls A and seeds its posterior (the 1x then reads A's peaks); the same slot seeds only after S3 was weakened; the save gate is Q (NaN saves nothing); a lock change clears; a weak S3 saves no posterior, and a seed isn't saved back; bin counts tile, average or refuse; add halves at the ceiling. The mirror equals the reference (`slot_seed_ref.py`, written from this section in double precision) decision for decision on random check sequences in both modes. **Mutants** in the reference (each must disagree): recall at 0.95, no lock reset, a seed on every match, no Q gate.
+- **L2, L4** (`test_slot_seed_harness.py`: ABA, A3, A1): with the cache off, S3 equals the chip's dump at every cycle call, every traced output equals the mirror's, and the what-if's 1x is `pattern_lock_study`'s. With it on, every check equals the reference on the chip's own inputs, a replace seed writes 2 cycles per bin, and the seeded 1x equals today's until the first seed. A3: no seed after the return unless S3 was weakened in the breakdown. T3 after each section start is reported.
+- **L3, L6:** after a pass only (the reported-only port).
+
+**L5, the deciding measurement (`slot_seed_study.py`, tracker-study mode `slot_seed`):** every complete review at the run (18 at corpus 91fcacb). The seeded 1x is set against today's 1x (the same replay with the cache off), on the label clock at the kick events' known lag.
+- **Primary rows (per variant, Holm over the 2 variants per row; the unit is the label break, a gap of at least 6 s between human kicks):**
+  - **PL15_f, PL15_u:** §4.26's PL at h = 1 over the windows in the 15 s after the break, seeded minus today's (`pair_micro`). Gain or loss only when both readings decide.
+  - **τ:** the re-lock time at the break (K = 3, capped), seeded minus today's.
+- **Secondary (BH q, never deciding):** the same rows per track; the whole-track PL at h = 1, 2 and 4; the lock share; the entry hit; PL in the 15 s after each seed.
+- **Reported:** every break's row, every seed, and the cache's actions per track.
+- **The bar:** a variant clears it with a PL15 gain and τ not slower (Holm), and no whole-track PL loss at BH q ≤ 0.05. A pass leads to a reported-only port to both chips (L3 parity, L4 byte-identical off, L6, `Hardware test (PR)`) and a phase 4 proposal; device behaviour is the owner's switch. Without a pass, 4b stays a design and the per-break rows say where it would act.
 
 ## 8. Costs (nRF52840, the tighter chip)
 
@@ -5106,6 +5152,113 @@ The oracle's PL at h = 1 against the fold: PL_f +0.139, PL_u +0.131 (q 0.003 eac
 - **Predictions on minor hits:** none, as there are no minor hits yet.
 - **Wrap remainder** |P − nq| of the chip's cycles: the median is 0.0–1.7 ms on 14 tracks and 4.2–14.1 ms on breakbeat-drive, dnb-energetic, dubstep and garage; the max is 11.6–66.3 ms.
 - **The full per-track tables** (each predictor's PL beside the fold's, steady-state PL per track, τ by K, every row's per-track deltas) are in the run's artifact.
+
+### The trust maps refit on the 18 reviews, judged by the pattern lock (2026-12-09)
+
+§4.11's refit (pre-registered there, "The refit on the 18 reviews, judged by PL") on the 18 complete reviews. It is a candidate only: nothing on the chip changed.
+- **Run:** tracker-study 48484645633, `trust`, branch `trust-refit-pl` at `e71c2ec` (staging `e98f0b8` plus the study). Truth: blinky-corpus main `91fcacb`. The study's test gate passed first. An earlier run (48481923230) failed at the gate, on an existing test whose stand-in for `add_q` lacked the new target argument; the fix was in the test only.
+- **What is compared:** within each track, how well a Q orders the windows by whether the fold kept its lock (PL_w > 0, at h = 1), as AUROC:
+  - **Q_compiled:** the maps the chip compiles, read from `RhythmSignals.h`;
+  - **refit_T3:** the 12-03 method refit leave-one-track-out with the PAV fix (#422), label T3 ≥ 0.5;
+  - **refit_PL:** the same method, label PL_f,w > 0.
+- **Readings:** PL_u scores 14 tracks; the other 4 lose no window under it.
+
+**Primary rows: per-track AUROC, refit minus compiled; Holm over the 2 refits per reading**
+
+| refit | PL_f mean [95%] | p | Holm | PL_u mean [95%] | p | Holm | reading |
+|---|---|---|---|---|---|---|---|
+| refit_T3 | −0.015 [−0.032, +0.001] | 0.109 | 0.218 | −0.010 [−0.022, +0.003] | 0.162 | 0.324 | within noise (down, down) |
+| refit_PL | +0.009 [−0.021, +0.048] | 0.720 | 0.720 | +0.015 [−0.012, +0.046] | 0.377 | 0.377 | within noise (up, up) |
+
+**Per track** (within-track AUROC, PL_f / PL_u; "lost" is the share of windows where the fold lost its lock):
+
+| track | Q_compiled | refit_T3 | refit_PL | lost |
+|---|---|---|---|---|
+| afrobeat-feelgood-groove | 0.747 / 0.756 | 0.708 / 0.726 | 0.758 / 0.770 | 0.229 |
+| amapiano-vibez | 0.477 / 0.473 | 0.486 / 0.481 | 0.480 / 0.478 | 0.192 |
+| breakbeat-background | 0.558 / 0.505 | 0.586 / 0.531 | 0.517 / 0.452 | 0.270 |
+| breakbeat-drive | 0.571 / 0.565 | 0.605 / 0.593 | 0.609 / 0.599 | 0.146 |
+| dnb-energetic-breakbeat | 0.611 / 0.600 | 0.589 / 0.581 | 0.571 / 0.614 | 0.333 |
+| dnb-liquid-jungle | 0.805 / 0.814 | 0.862 / 0.829 | 0.878 / 0.865 | 0.230 |
+| dubstep-edm-halftime | 0.518 / 0.518 | 0.500 / 0.500 | 0.794 / 0.684 | 0.476 |
+| edm-trap-electro | 0.662 / 0.662 | 0.610 / 0.610 | 0.674 / 0.674 | 0.196 |
+| garage-uk-2step | 0.670 / 0.666 | 0.657 / 0.652 | 0.698 / 0.698 | 0.253 |
+| reggaeton-fuego-lento | 0.906 / 0.920 | 0.865 / 0.902 | 0.842 / 0.875 | 0.375 |
+| techno-deep-ambience | 0.962 / − | 0.957 / − | 0.968 / − | 0.101 |
+| techno-dub-groove | 0.497 / − | 0.509 / − | 0.509 / − | 0.045 |
+| techno-machine-drum | 0.652 / 0.742 | 0.588 / 0.694 | 0.565 / 0.672 | 0.280 |
+| techno-minimal-01 | 0.966 / 0.966 | 0.961 / 0.961 | 0.977 / 0.977 | 0.064 |
+| techno-minimal-emotion | 0.396 / 0.396 | 0.400 / 0.400 | 0.446 / 0.446 | 0.084 |
+| trance-goa-mantra | 0.716 / − | 0.659 / − | 0.680 / − | 0.033 |
+| trance-infected-vibes | 0.881 / − | 0.786 / − | 0.815 / − | 0.064 |
+| trance-party | 0.830 / 0.971 | 0.825 / 0.957 | 0.815 / 0.960 | 0.084 |
+
+- **Where each helps (owner, 2026-12-09):**
+  - refit_PL raises PL_f AUROC on 11 of 18 tracks. Its large gain is dubstep-edm-halftime, 0.518 → 0.794: the track where the fold loses its lock most (48% of windows) and the compiled Q is at chance. It also gains on dnb-liquid-jungle (+0.07) and techno-minimal-emotion (+0.05).
+  - Its losses are on techno-machine-drum, trance-infected-vibes, reggaeton-fuego-lento, breakbeat-background, dnb-energetic-breakbeat and trance-goa-mantra (−0.036 to −0.087).
+  - Without dubstep its mean is −0.006: the row's direction rests on that one track.
+  - refit_T3 gains on 6 tracks (dnb-liquid-jungle +0.057, breakbeat-drive +0.034) and loses on 12.
+- **Secondary (pooled over tracks, never deciding):**
+  - **Pooled AUROC for the lock kept, PL_f:** compiled 0.714, refit_T3 0.692, refit_PL 0.684.
+  - **The components:** peak_wrap 0.709 and rep 0.654 (compiled); peak_wrap_pl 0.702 and rep_pl 0.645. `rhythmStrength` scores 0.697 (10 tracks up, 8 down).
+  - **The low-quartile failure ratio:** compiled 2.85, refit_T3 3.43, refit_PL 2.73.
+  - **Against T3,** the 12-03 label: compiled 0.827, refit_T3 0.796, refit_PL 0.786. The compiled maps are partly in-sample here (fitted on 11 of these 18 tracks), as §4.11 noted beforehand.
+- **What the trust feeds** (the beat gate, 4a: parked, `beatgatetrust` off). At each generator's open share under `rhythmStrength`, the share of open windows whose fold had lost its lock:
+
+  | generator | open share | rhythmStrength | Q_compiled | refit_T3 | refit_PL |
+  |---|---|---|---|---|---|
+  | Water | 0.679 | 0.157 | 0.124 | 0.115 | 0.121 |
+  | Fire | 0.371 | 0.099 | 0.097 | 0.121 | 0.125 |
+
+  The compiled Q is as good as or better than either refit at Fire's threshold. refit_T3 is slightly better at Water's.
+- **Decision (mine, within the task's rule):** keep the compiled maps; nothing on the chip changes. A refit of fitted constants changes `tq`, `beatTrust` and the gate when `beatgatetrust` is on, so it is a behaviour change, not a correctness fix, and neither refit cleared its row. The refit_PL maps (printed in the run's report and kept in `study.json`) stay as a candidate for 4a or 4d. dubstep's case says Q needs an input that sees a stably wrong period, not new knots.
+
+### 4b, slot-cache seeding: the offline what-if (2026-12-09)
+
+**Retired 2026-12-09, after its measurement (owner: one implementation of chip logic, the C++, with no Python reference or mirror copies).** The Python what-if below (a slot cache in the mirror `rhythm_signals_ref`, its reference `slot_seed_ref.py`, `slot_seed_whatif.py`, `slot_seed_study.py` and their tests) was not merged. It is kept for provenance at tag `whatif-4b-slot-seed-2026-12-09` (`a3886ea`, the measured commit). If 4b returns, it is built in RhythmSignals' C++ behind a harness switch, with host-built C++ known answers (`tests/unit/`), harness invariants, mutants, L4, L6 and `Hardware test (PR)`.
+
+The phase 4 section's what-if ("4b, slot-cache seeding: the offline what-if", pre-registered there): the chip's signals trace is replayed through the mirror with 4b's slot cache beside S3 (no confidence boost, save gate Q ≥ 0.462, a reset on S1's switch, recall writing the slot's saved posterior into S3 at 2 cycles per bin). The seeded 1x is set against today's 1x. Harness only: nothing on the chip changed.
+- **Screening only (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that."):** every number here comes from the host harness, read through the Python mirror. A 4b proposal (none is made) would need the cache built in RhythmSignals' C++ behind a switch, then confirmed on the box's real chips. That needs S3's evidence streamed (`rp`, `rn`, today's fields) plus a new field for the cache's actions and seeds, beside the period and phase (`per`, `ph`).
+- **Run:** tracker-study 48488757107, `slot_seed`, branch `slot-seed-whatif` at `a3886ea` (staging `e98f0b8` plus the what-if). Truth: blinky-corpus main `91fcacb`, 18 complete reviews.
+  - The study's test gate passed first (2005 passed, 1 xfailed): L0, L1 with its reference mutants, L2 and L4.
+  - With the cache off, the replay equals the chip's `--s3-dump` bin for bin at all 4159 cycle calls.
+  - A first run (48484509165) passed the gate but failed in the report: a per-track key shadowed the track's name. It was fixed, and the report gained a test.
+- **No minor flags are pinned yet:** every labelled hit counts, as in the provisional pattern-lock run.
+
+**Primary rows (the unit is the label break; Holm over the 2 variants per row)**
+
+| variant | PL15_f mean [95%] | Holm | PL15_u mean [95%] | Holm | τ mean [95%] s | Holm | reading |
+|---|---|---|---|---|---|---|---|
+| 1x_seed (replace) | −0.000 [−0.000, +0.000] | 1.00 | −0.000 [−0.000, +0.000] | 1.00 | +0.000 [+0.000, +0.000] | 1.00 | within noise; τ not decided |
+| 1x_seed_add | +0.011 [+0.000, +0.033] | 1.00 | +0.011 [+0.000, +0.033] | 1.00 | −0.147 [−0.441, +0.000] | 1.00 | within noise; τ not decided |
+
+- **Per break** (9 breaks on 6 tracks): every row is 0 except trance-party at 56.5 s under add, PL15 +0.099 and τ −1.32 s.
+  - No seed lands in the 15 s after any break. trance-party's change comes from an add seed before the break whose extra counts carried through it.
+  - As the pre-registration expected: S3 freezes rather than forgets through a gap of up to 32 s, so after a break the active slot matches and S3 still holds its counts. There is nothing to recall.
+- **Where the cache acts at all:** 1034 checks on the 18 tracks.
+  - It opens 24 slots: Q reaches 0.462 at a check on 12 tracks only, and never on 6.
+  - S1's switches clear the slots 55 times. garage-uk-2step alone clears 11 times; afrobeat-feelgood-groove and amapiano-vibez 8 to 9 times each.
+  - It seeds 18 times (replace) or 15 times (add), on 7 tracks.
+
+  | track | seeds (replace) | PL_f 15 s after its seeds, replace / add | whole-track PL_f, replace / add |
+  |---|---|---|---|
+  | techno-minimal-emotion | 6 | −0.055 / −0.035 | −0.029 / −0.020 |
+  | techno-dub-groove | 3 | −0.074 / +0.003 | −0.030 / −0.003 |
+  | trance-party | 2 | −0.030 / +0.145 | −0.009 / +0.011 |
+  | trance-infected-vibes | 2 | −0.001 / +0.015 | +0.012 / +0.009 |
+  | afrobeat-feelgood-groove | 2 | −0.012 / +0.000 | −0.004 / +0.000 |
+  | amapiano-vibez | 2 | +0.010 / +0.000 | +0.000 / +0.000 |
+  | techno-deep-ambience | 1 | +0.000 / +0.000 | +0.000 / +0.000 |
+
+- **Secondary** (BH q, none under 0.05):
+  - Whole-track PL_f at h = 1: replace −0.003, add −0.000.
+  - PL_f in the 15 s after each seed: replace −0.023 (7 tracks), add +0.018.
+  - Lock share +0.002 for both; entry hit 0 for both.
+- **Reading per track:** replacing S3's counts with a recalled section's at 2 cycles hurts where it fires most (the two minimal and dub techno tracks): the recalled posterior is weaker than what S3 was holding. Adding them is neutral to positive (trance-party +0.145 after its seeds). Neither decides, and neither acts at the breaks the row measures.
+- **Decision (mine):** 4b doesn't clear its bar, so there is no port to the chips and no phase 4 proposal. The Python what-if is retired, not merged (see the note above). Findings for the plan:
+  - At these breaks, section memory between sections isn't S3's bottleneck: S3 already survives them.
+  - The Q save gate rarely opens (12 of 18 tracks ever) and S1's switches clear the cache often. Both limit any slot design on these reviews.
+  - If 4b returns, add is the variant to carry: it never lost PL15, and its largest whole-track loss is −0.020 (techno-minimal-emotion).
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
