@@ -82,6 +82,13 @@ def local_fold(events_f: np.ndarray, start_f: float, period_f: float) -> np.ndar
     return M.fold_mask(M.fold_pattern(x, start_f - off, period_f))
 
 
+def one_x(d: SX.Dump, frame: int, back: float, period: float) -> np.ndarray:
+    """The 1x's bins for the coming cycle from S3's counts after the cycle call (the chip's --s3-dump, or the mirror's
+    in 4b's what-if, slot_seed_whatif): none while S3 is off or its cycle isn't this one."""
+    w = CC.make_wrap(frame, period, d.nb, d.cycle, (d.s3a, d.s3b), back=back) if d.active else None
+    return w.preds["1x"][1] if w is not None else np.zeros(max(1, d.nb), bool)
+
+
 def chip_masks(run: X.Run, s3: list[SX.Dump], streams: dict) -> dict[str, list[tuple[float, float, np.ndarray]]]:
     """Per predictor, one (start s, period s, bin mask) per cycle call (audio clock). streams: "kicks" (the chip's kick
     event frames), "onsets" (candidate frames), "snareD" ((frame, decision frame) pairs), "oracle" (anchor frames)."""
@@ -102,8 +109,7 @@ def chip_masks(run: X.Run, s3: list[SX.Dump], streams: dict) -> dict[str, list[t
         d = s3[ci]
         if d.frame != frame:
             raise ValueError(f"S3 dump {ci} at frame {d.frame}, the cycle call at {frame}")
-        w = CC.make_wrap(frame, period, d.nb, d.cycle, (d.s3a, d.s3b), back=back) if d.active else None
-        out["1x"].append((s, p, w.preds["1x"][1] if w is not None else np.zeros(max(1, d.nb), bool)))
+        out["1x"].append((s, p, one_x(d, frame, back, period)))
         gone = rej.upto(i)
         kk = kicks[~np.isin(kicks, np.asarray(sorted(gone), float))] if gone else kicks
         out["sfold_kicks"].append((s, p, local_fold(kk, start_f, period)))
