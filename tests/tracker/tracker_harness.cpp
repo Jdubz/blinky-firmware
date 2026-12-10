@@ -27,6 +27,14 @@
 //   --snare-restarts=PATH: the frame of each new-track signal (S3's 30 s silence reset); both instances restart their
 //   normaliser at the first candidate after it.
 // --no-snare=1: the snare score off (L4: everything else byte-identical).
+// The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
+//   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
+//   predicted hit, nan when none, and the predicted bins of the cycle in force).
+//   --pl-variant=K|K_freeze|K_hold|K_snare  the predicted-hits rule (default: the chips', PatternLockSignal::DEFAULT_VARIANT)
+//   --pl-lock-off=N  the misses in a row that turn the lock off (default 8)
+//   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
+//   The harness checks the signal's invariants as it runs (bins within the cycle, hits <= n <= 16, the next hit ahead
+//   of the frame and within three periods) and exits 1 on a violation.
 // --level-dump=PATH: one row per spectral frame: sframe,end_sample,loop,level,mic_level,valley,peak. level is rhythm
 //   source 2 as the frame wrote it (its own samples' level, plan 11), mic_level the mic's level at that update(),
 //   valley and peak its normalizer's window; loop counts update() calls, so frames sharing a loop came in one update.
@@ -135,6 +143,7 @@ int usage() {
         "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
         "  --snare-restarts=PATH  the frame of each new-track signal (the snare normaliser restarts after it)\n"
         "  --no-snare=1  the snare score off (stage D, L4)\n"
+        "  --pl-variant=K|K_freeze|K_hold|K_snare --pl-lock-off=N --pl-dump=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n");
     return 2;
@@ -528,10 +537,38 @@ static double g_noSnare = -1.0;               // --no-snare=1: the snare score o
 static const char* g_snareDump = nullptr;     // --snare-dump=PATH (stage D)
 static const char* g_snareFullDump = nullptr; // --snare-full-dump=PATH (stage D, the ESP32-S3's configuration)
 static const char* g_snareRestarts = nullptr; // --snare-restarts=PATH (the snare normaliser's new-track signals)
+static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern lock signal after each cycle call (4.27)
+static int g_plVariant = -1;                  // --pl-variant=NAME (PatternLockSignal::Variant)
+static double g_plLockOff = -1.0;             // --pl-lock-off=N
+static unsigned g_plViolations = 0;           // the pattern lock signal's invariants, checked as the harness runs
 
 namespace SignalsTrace {
 FILE* out = nullptr;
 FILE* s3Out = nullptr;
+FILE* plOut = nullptr;
+// After a cycle call: the pattern lock signal's cycle (plan 4.27), and its invariants.
+void plDump(const float* in, const RhythmSignals& r) {
+    const PatternLockSignal& pl = r.patternLock();
+    const int len = pl.len();
+    const uint32_t frame = static_cast<uint32_t>(in[0]);
+    if (len < 1 || len > PatternLockSignal::MAX_BINS || pl.cycleFrame() != frame || pl.hits() > pl.historyLength() ||
+        pl.historyLength() > PatternLockSignal::HIST || (len < 3 && pl.predictedCount() > 0)) {
+        std::fprintf(stderr, "pattern lock invariant: frame %u len %d cycle %u hits %d n %d predicted %d\n",
+                     static_cast<unsigned>(frame), len, static_cast<unsigned>(pl.cycleFrame()), pl.hits(),
+                     pl.historyLength(), pl.predictedCount());
+        g_plViolations++;
+    }
+    if (!plOut) return;
+    std::fprintf(plOut, "%u,%.6g,%.6g,%d,%d,%d,%d,%u|", static_cast<unsigned>(frame), pl.cycleBack(), pl.cyclePeriod(),
+                 len, pl.locked() ? 1 : 0, pl.hits(), pl.historyLength(), static_cast<unsigned>(pl.runSplits()));
+    bool first = true;
+    for (int j = 0; j < len; j++) {
+        if (!pl.predicted(j)) continue;
+        std::fprintf(plOut, first ? "%d" : ",%d", j);
+        first = false;
+    }
+    std::fputc('\n', plOut);
+}
 // After a cycle call: S3's state, its exact Q8 counts (the reference reads the same bins, L3; the studies place the
 // 1x's prediction of the coming cycle from them, L5).
 void s3Dump(const float* in, const RhythmSignals& r) {
@@ -544,6 +581,7 @@ void s3Dump(const float* in, const RhythmSignals& r) {
 }
 void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     if (s3Out && kind == 'C') s3Dump(in, r);
+    if (kind == 'C') plDump(in, r);
     if (!out) return;
     std::fprintf(out, "%c", kind);
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
@@ -578,6 +616,7 @@ static const char* g_onsetDetector = nullptr;  // --onset-detector=NAME
 // --signals-trace and --s3-dump.
 static int rsDriver() {
     static RhythmSignals rs;
+    static float scratchA[PatternLockSignal::MAX_BINS], scratchB[PatternLockSignal::MAX_BINS];
     rs.reset();
     char line[2048];
     while (std::fgets(line, sizeof line, stdin)) {
@@ -596,7 +635,7 @@ static int rsDriver() {
             const int lags[3] = {static_cast<int>(v[2]), static_cast<int>(v[3]), static_cast<int>(v[4])};
             rs.onDecision(frame, v[1], lags, v + 5);
         } else if (kind == 'C' && n == 3) {
-            rs.onCycle(frame, v[1], v[2]);
+            rs.onCycle(frame, v[1], v[2], scratchA, scratchB);
         } else {
             std::fprintf(stderr, "rs-driver: bad command: %s", line);
             return 2;
@@ -715,6 +754,18 @@ int main(int rawArgc, char** rawArgv) {
                 g_snareRestarts = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--pl-dump=", 10) == 0) {
+                g_plDump = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--pl-variant=", 13) == 0) {
+                static const char* const names[PatternLockSignal::VARIANTS] = {"K", "K_freeze", "K_hold", "K_snare"};
+                g_plVariant = -1;
+                for (int k = 0; k < PatternLockSignal::VARIANTS; k++)
+                    if (std::strcmp(eq + 1, names[k]) == 0) g_plVariant = k;
+                if (g_plVariant < 0) return usage();
+                continue;
+            }
             if (std::strncmp(a, "--pattern-dump=", 15) == 0) {
                 g_patternDump = eq + 1;
                 continue;
@@ -758,6 +809,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-kick-evidence=", 19) == 0) g_noKickEvidence = v;
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
             else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
+            else if (std::strncmp(a, "--pl-lock-off=", 14) == 0) g_plLockOff = v;
             else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
             else if (std::strncmp(a, "--onset-min-gap=", 16) == 0) g_onsetMinGap = v;
@@ -797,7 +849,7 @@ int main(int rawArgc, char** rawArgv) {
                       "source,slot,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
                       "kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
-                      "slot_resets\n");
+                      "slot_resets,pl_lock,pl_hits,pl_n,pl_next,pl_nmask\n");
 
     HostTime time;
     HostPdm pdm;
@@ -826,6 +878,8 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);
     if (g_noKickGate > 0) tracker.setKickGateForTest(false);
     if (g_noSnare > 0) tracker.setSnareForTest(false);
+    if (g_plVariant >= 0) tracker.patternLockVariant = static_cast<uint8_t>(g_plVariant);
+    if (g_plLockOff > 0) tracker.setPatternLockOffForTest(static_cast<int>(g_plLockOff));
     if (g_snareDump) {
         SnareDump::out = std::fopen(g_snareDump, "w");
         if (!SnareDump::out) {
@@ -872,7 +926,15 @@ int main(int rawArgc, char** rawArgv) {
             return 2;
         }
     }
-    if (g_signalsTrace || g_s3Dump) tracker.setSignalsTraceHook(SignalsTrace::hook, nullptr);
+    if (g_plDump) {
+        SignalsTrace::plOut = std::fopen(g_plDump, "w");
+        if (!SignalsTrace::plOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_plDump);
+            return 2;
+        }
+    }
+    // Always: the pattern lock signal's invariants are checked at every cycle call (plDump).
+    tracker.setSignalsTraceHook(SignalsTrace::hook, nullptr);
     if (g_onsetMaxFrames >= 0) tracker.onsetMaxFrames = static_cast<uint8_t>(g_onsetMaxFrames);
     if (g_onsetMinGap >= 0) tracker.onsetMinGapFrames = static_cast<uint8_t>(g_onsetMinGap);
     if (g_fluxAvgFrames >= 0) tracker.fluxAverageFrames = static_cast<uint8_t>(g_fluxAvgFrames);
@@ -1054,10 +1116,18 @@ int main(int rawArgc, char** rawArgv) {
         const AudioControl& c = tracker.update(dt);
         const RhythmSignals& rs = tracker.getRhythmSignals();
         const auto rsv = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
+        const PatternLockSignal& pl = rs.patternLock();
+        float next = 0.0f;
+        const bool haveNext = pl.nextHit(tracker.getSignalFrame(), next);
+        if (haveNext && !(next >= 0.0f && next <= 3.0f * pl.cyclePeriod() + 1.0f)) {
+            std::fprintf(stderr, "pattern lock invariant: next hit %g frames ahead, period %g\n", next,
+                         pl.cyclePeriod());
+            g_plViolations++;
+        }
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%u,%u,%.4f,%u\n",
+                          "%.4f,%.4f,%u,%u,%.4f,%u,%d,%d,%d,%.3f,%d\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -1077,7 +1147,8 @@ int main(int rawArgc, char** rawArgv) {
                      rsv(rs.kickEvidence().hasConf(), rs.kickEvidence().conf()),
                      rsv(rs.kickEvidence().hasLast(), rs.kickEvidence().lastPDb()),
                      rs.snare().decided(), rs.snare().events(), rsv(rs.snare().hasP(), rs.snare().p()),
-                     static_cast<unsigned>(tracker.getSlotResetCount()));
+                     static_cast<unsigned>(tracker.getSlotResetCount()), pl.locked() ? 1 : 0, pl.hits(),
+                     pl.historyLength(), rsv(haveNext, next), pl.predictedCount());
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();
@@ -1094,6 +1165,7 @@ int main(int rawArgc, char** rawArgv) {
     if (PhaseTrace::out) std::fclose(PhaseTrace::out);
     if (SignalsTrace::out) std::fclose(SignalsTrace::out);
     if (SignalsTrace::s3Out) std::fclose(SignalsTrace::s3Out);
+    if (SignalsTrace::plOut) std::fclose(SignalsTrace::plOut);
     if (SnareDump::out) std::fclose(SnareDump::out);
     if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
     if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);
@@ -1135,6 +1207,10 @@ int main(int rawArgc, char** rawArgv) {
     if (fired) {
         std::fprintf(stderr, "[HARNESS] %u firmware assert(s) fired during the run (see [ASSERT] lines on stdout)\n", fired);
         return 3;
+    }
+    if (g_plViolations) {
+        std::fprintf(stderr, "[HARNESS] %u pattern lock signal invariant violation(s)\n", g_plViolations);
+        return 1;
     }
     return 0;
 }

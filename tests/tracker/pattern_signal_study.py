@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""The pattern lock signal study (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.27): the candidates for the signal the LEDs
+"""RETIREMENT (owner, 2026-12-09: one implementation of chip logic, the C++): this module's candidate rules (the folds,
+the hold, the lock series) re-implement in Python what blinky-things/audio/PatternLockSignal.h now computes. It drove
+plan 4.27's first measurement only; don't extend it. The follow-up cleanup removes it once the studies read the
+harness's pl_* columns and --pl-dump instead.
+
+The pattern lock signal study (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.27): the candidates for the signal the LEDs
 will read, on every complete review at the time of the run (the corpus's `complete` flag), at the chip's own cycles,
 paired against the chip's fold, with every pre-registered row. Reported only: nothing here changes the chip.
 
