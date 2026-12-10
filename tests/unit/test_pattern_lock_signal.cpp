@@ -310,6 +310,21 @@ static void testKicksNearTheCycleBoundaryCount() {
     }
 }
 
+static void testARunOpenAtAReportWaits() {
+    // a steady kick 1 frame before each 32-frame report; once, it comes 2 frames late, 1 frame after the report. The
+    // prediction (1 frame before the report) and the late event (1 after) are 2 frames apart: one run, open at the
+    // report, carried to the next one and matched there. Settled at the report instead, it would be two misses.
+    Drive d;
+    const Events k = [](uint32_t f) { return f == 1281 || (f != 1279 && f % 32 == 31); };
+    for (uint32_t s = 64; s <= 1376; s += 32) {
+        d.run(s, k);
+        d.cycle(s, 0.0f, 32.0f);
+    }
+    CHECK(d.bins() == one(31) && d.pl.hits() == d.pl.historyLength() && d.pl.historyLength() == 16,
+          "the late kick across a report: bins %s hits %d of %d", str(d.bins()).c_str(), d.pl.hits(),
+          d.pl.historyLength());
+}
+
 // --- 6 ---
 static void testMatching() {
     // events at -3 and 1.5, predictions at 0 and 3: closest first takes (1.5, 0) (a tie with (1.5, 3): the first
@@ -373,6 +388,7 @@ int main() {
     testLockOnOff(PatternLockSignal::LOCK_OFF);
     testLockOnOff(3);
     testKicksNearTheCycleBoundaryCount();
+    testARunOpenAtAReportWaits();
     testMatching();
     testNextHit();
     testClockWrap();
