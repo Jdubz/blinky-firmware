@@ -2445,7 +2445,7 @@ In order:
 **Next (2026-12-09), in order:**
 1. ~~**Pattern lock parity on every review**~~ **Done 2026-12-09:** a cycle starting before its predecessor was a firmware bug, fixed in #431; the scorer reads cycles in report order, as T3 does (§4.26, #432). Parity passes on all 18 (tracker-study 48473806460).
 2. **The first pattern-lock measurement (§4.26, "First use"):** the provisional run is done (§9, tracker-study 48470392011; numbers only). The deciding run follows once the owner's minor flags are pinned: the rows §4.26 pre-registers, on the 18 reviews.
-3. **Refit the trust maps on the 18 reviews** (Q's `PEAK` and `REP` maps were fitted on 11 reviews and the tracker of 2026-12-03, #426), as a candidate judged by PL against the fold.
+3. ~~**Refit the trust maps on the 18 reviews**~~ **Done 2026-12-09 (§9, tracker-study 48484645633):** neither refit decides the per-track AUROC row (the T3-label refit −0.015 PL_f, Holm 0.22; the PL-label refit +0.009, Holm 0.72). The compiled maps stay, and the PL-label refit is kept as a candidate: it helps strongly on dubstep (0.52 → 0.79), the one track where the compiled Q can't see the lock. Nothing on the chip changed.
 4. **Item 8, the period, judged by PL** instead of T3.
 5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
 6. **4b, slot-cache seeding** (phase 4; item 10).
@@ -4930,6 +4930,66 @@ The oracle's PL at h = 1 against the fold: PL_f +0.139, PL_u +0.131 (q 0.003 eac
 - **Predictions on minor hits:** none, as there are no minor hits yet.
 - **Wrap remainder** |P − nq| of the chip's cycles: the median is 0.0–1.7 ms on 14 tracks and 4.2–14.1 ms on breakbeat-drive, dnb-energetic, dubstep and garage; the max is 11.6–66.3 ms.
 - **The full per-track tables** (each predictor's PL beside the fold's, steady-state PL per track, τ by K, every row's per-track deltas) are in the run's artifact.
+
+### The trust maps refit on the 18 reviews, judged by the pattern lock (2026-12-09)
+
+§4.11's refit (pre-registered there, "The refit on the 18 reviews, judged by PL") on the 18 complete reviews. It is a candidate only: nothing on the chip changed.
+- **Run:** tracker-study 48484645633, `trust`, branch `trust-refit-pl` at `e71c2ec` (staging `e98f0b8` plus the study). Truth: blinky-corpus main `91fcacb`. The study's test gate passed first. An earlier run (48481923230) failed at the gate, on an existing test whose stand-in for `add_q` lacked the new target argument; the fix was in the test only.
+- **What is compared:** within each track, how well a Q orders the windows by whether the fold kept its lock (PL_w > 0, at h = 1), as AUROC:
+  - **Q_compiled:** the maps the chip compiles, read from `RhythmSignals.h`;
+  - **refit_T3:** the 12-03 method refit leave-one-track-out with the PAV fix (#422), label T3 ≥ 0.5;
+  - **refit_PL:** the same method, label PL_f,w > 0.
+- **Readings:** PL_u scores 14 tracks; the other 4 lose no window under it.
+
+**Primary rows: per-track AUROC, refit minus compiled; Holm over the 2 refits per reading**
+
+| refit | PL_f mean [95%] | p | Holm | PL_u mean [95%] | p | Holm | reading |
+|---|---|---|---|---|---|---|---|
+| refit_T3 | −0.015 [−0.032, +0.001] | 0.109 | 0.218 | −0.010 [−0.022, +0.003] | 0.162 | 0.324 | within noise (down, down) |
+| refit_PL | +0.009 [−0.021, +0.048] | 0.720 | 0.720 | +0.015 [−0.012, +0.046] | 0.377 | 0.377 | within noise (up, up) |
+
+**Per track** (within-track AUROC, PL_f / PL_u; "lost" is the share of windows where the fold lost its lock):
+
+| track | Q_compiled | refit_T3 | refit_PL | lost |
+|---|---|---|---|---|
+| afrobeat-feelgood-groove | 0.747 / 0.756 | 0.708 / 0.726 | 0.758 / 0.770 | 0.229 |
+| amapiano-vibez | 0.477 / 0.473 | 0.486 / 0.481 | 0.480 / 0.478 | 0.192 |
+| breakbeat-background | 0.558 / 0.505 | 0.586 / 0.531 | 0.517 / 0.452 | 0.270 |
+| breakbeat-drive | 0.571 / 0.565 | 0.605 / 0.593 | 0.609 / 0.599 | 0.146 |
+| dnb-energetic-breakbeat | 0.611 / 0.600 | 0.589 / 0.581 | 0.571 / 0.614 | 0.333 |
+| dnb-liquid-jungle | 0.805 / 0.814 | 0.862 / 0.829 | 0.878 / 0.865 | 0.230 |
+| dubstep-edm-halftime | 0.518 / 0.518 | 0.500 / 0.500 | 0.794 / 0.684 | 0.476 |
+| edm-trap-electro | 0.662 / 0.662 | 0.610 / 0.610 | 0.674 / 0.674 | 0.196 |
+| garage-uk-2step | 0.670 / 0.666 | 0.657 / 0.652 | 0.698 / 0.698 | 0.253 |
+| reggaeton-fuego-lento | 0.906 / 0.920 | 0.865 / 0.902 | 0.842 / 0.875 | 0.375 |
+| techno-deep-ambience | 0.962 / − | 0.957 / − | 0.968 / − | 0.101 |
+| techno-dub-groove | 0.497 / − | 0.509 / − | 0.509 / − | 0.045 |
+| techno-machine-drum | 0.652 / 0.742 | 0.588 / 0.694 | 0.565 / 0.672 | 0.280 |
+| techno-minimal-01 | 0.966 / 0.966 | 0.961 / 0.961 | 0.977 / 0.977 | 0.064 |
+| techno-minimal-emotion | 0.396 / 0.396 | 0.400 / 0.400 | 0.446 / 0.446 | 0.084 |
+| trance-goa-mantra | 0.716 / − | 0.659 / − | 0.680 / − | 0.033 |
+| trance-infected-vibes | 0.881 / − | 0.786 / − | 0.815 / − | 0.064 |
+| trance-party | 0.830 / 0.971 | 0.825 / 0.957 | 0.815 / 0.960 | 0.084 |
+
+- **Where each helps (owner, 2026-12-09):**
+  - refit_PL raises PL_f AUROC on 11 of 18 tracks. Its large gain is dubstep-edm-halftime, 0.518 → 0.794: the track where the fold loses its lock most (48% of windows) and the compiled Q is at chance. It also gains on dnb-liquid-jungle (+0.07) and techno-minimal-emotion (+0.05).
+  - Its losses are on reggaeton-fuego-lento, techno-machine-drum, breakbeat-background and dnb-energetic-breakbeat (−0.04 to −0.09).
+  - Without dubstep its mean is −0.006: the row's direction rests on that one track.
+  - refit_T3 gains on 6 tracks (dnb-liquid-jungle +0.057, breakbeat-drive +0.034) and loses on 12.
+- **Secondary (pooled over tracks, never deciding):**
+  - **Pooled AUROC for the lock kept, PL_f:** compiled 0.714, refit_T3 0.692, refit_PL 0.684.
+  - **The components:** peak_wrap 0.709 and rep 0.654 (compiled); peak_wrap_pl 0.702 and rep_pl 0.645. `rhythmStrength` scores 0.697 (10 tracks up, 8 down).
+  - **The low-quartile failure ratio:** compiled 2.85, refit_T3 3.43, refit_PL 2.73.
+  - **Against T3,** the 12-03 label: compiled 0.827, refit_T3 0.796, refit_PL 0.786. The compiled maps are partly in-sample here (fitted on 11 of these 18 tracks), as §4.11 noted beforehand.
+- **What the trust feeds** (the beat gate, 4a: parked, `beatgatetrust` off). At each generator's open share under `rhythmStrength`, the share of open windows whose fold had lost its lock:
+
+  | generator | open share | rhythmStrength | Q_compiled | refit_T3 | refit_PL |
+  |---|---|---|---|---|---|
+  | Water | 0.679 | 0.157 | 0.124 | 0.115 | 0.121 |
+  | Fire | 0.371 | 0.099 | 0.097 | 0.121 | 0.125 |
+
+  The compiled Q is as good as or better than either refit at Fire's threshold. refit_T3 is slightly better at Water's.
+- **Decision (mine, within the task's rule):** keep the compiled maps; nothing on the chip changes. A refit of fitted constants changes `tq`, `beatTrust` and the gate when `beatgatetrust` is on, so it is a behaviour change, not a correctness fix, and neither refit cleared its row. The refit_PL maps (printed in the run's report and kept in `study.json`) stay as a candidate for 4a or 4d. dubstep's case says Q needs an input that sees a stably wrong period, not new knots.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
