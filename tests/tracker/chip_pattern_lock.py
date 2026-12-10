@@ -40,7 +40,9 @@ below an accent the tracker hasn't counted, so a wrap is the cycle report), each
 **The score** is pattern_lock_study's, as is: confidence_study.pattern_lock at h = 1 on the anchors (the human kicks and
 snares, deduplicated), the boundaries (label breaks and the owner's markers), the minor hits as don't-care, rot-16ths
 on the music's 16ths (track_grid), the windows (C.span_window_starts) from WARMUP_S after the run's start to the
-end of what the chip heard. Both readings, micro over the track's windows.
+end of what the chip heard. Both readings, micro over the track's windows. The warm-up also covers the variant
+switch: `set plvariant` takes effect at the chip's next cycle report (a beat), with the full history (the event rings
+don't depend on the variant), so everything before the first report after the switch is inside it.
 
 **Rows**, per chip (the nRF52840 and the ESP32-S3 run different code paths; never pooled) and per variant:
 - PL_f and PL_u at h = 1 above chance: the mean over tracks (each track the mean of its runs), the bootstrap interval,
