@@ -131,7 +131,8 @@ def test_trust_study_loto_trains_on_the_other_tracks_only(monkeypatch):
     tracks = private_q_tracks()
     seen = []
     real = TS.add_q
-    monkeypatch.setattr(TS, "add_q", lambda train, test: (seen.append((len(train), id(test))), real(train, test))[1])
+    monkeypatch.setattr(TS, "add_q", lambda train, test, target="T3": (seen.append((len(train), id(test))),
+                                                                         real(train, test, target))[1])
     TS.loto_q(tracks)
     assert [s[0] for s in seen] == [3 * 80] * 4
     assert [s[1] for s in seen] == [id(ws) for ws in tracks.values()]
