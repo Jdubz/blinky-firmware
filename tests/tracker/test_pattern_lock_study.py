@@ -189,3 +189,30 @@ def test_real_output_parity_and_scores_on_a17(tmp_path):
     own = sc["per"][PS.ORACLE]["own"]
     assert set(own) == set(PS.NULLS) and own["rot16"]["f"] is not None
     assert sc["per"][PS.ORACLE]["minor"] is not None
+
+
+@harness
+def test_real_output_parity_across_a_period_jump(tmp_path):
+    """A2d (128 BPM, then 60 BPM from 30 s): the chip's cycles change period across the step by more than 10% (a snap),
+    and the study's parity check passes on its outputs there (plan 4.26, "Cycles in report order")."""
+    run, truth, an, streams, s3 = synthetic("A2d", tmp_path)
+    masks = PS.chip_masks(run, s3, streams)
+    per = np.asarray([p for _, p, _ in masks[PS.FOLD]])
+    t = np.asarray([s for s, _, _ in masks[PS.FOLD]])
+    after = t[1:] > truth.sections[0]
+    assert (np.abs(per[1:] / per[:-1] - 1.0)[after] > 0.1).any(), "no period jump after the step"
+    cycles = {p: PS.lock_cycles(masks[p], 0.0 if p == PS.ORACLE else 0.02) for p in PS.PREDICTORS}
+    end = min(truth.duration, len(run.f_rows) / PS.FPS) - 0.03
+    starts = C.span_window_starts(end)
+    breaks = C.label_breaks(truth.kicks)
+    assert PS.parity(cycles, an, truth.kicks, truth.snares, breaks, [], starts, end, truth.beat_s / 4) == \
+        2 + 2 * len(PS.PREDICTORS)
+
+
+def test_cycle_order_counts_repeats():
+    """A start 32.7 ms before its predecessor (breakbeat-drive's at 8.9 s) and one 20 ms after its own are counted;
+    starts 0.3 s apart are not."""
+    got = PS.cycle_order([8.0, 8.3, 8.9150, 8.8823, 8.9023, 9.5])
+    assert (got["before"], got["within_50ms"]) == (1, 1)
+    assert [w["cycle"] for w in got["where"]] == [3, 4] and got["where"][0]["dt_ms"] == pytest.approx(-32.7)
+    assert PS.cycle_order([0.0, 0.3, 0.6]) == {"before": 0, "within_50ms": 0, "where": []}
