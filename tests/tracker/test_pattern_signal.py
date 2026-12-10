@@ -288,8 +288,8 @@ def test_mirror_hold_flicker_lock_equal_the_reference(seed):
 def test_mirror_agreements_equal_the_reference(seed):
     rng = np.random.default_rng(300 + seed)
     a = np.sort(rng.uniform(0, 60, 200))
-    b = np.sort(np.concatenate([a[rng.random(200) < 0.8] + rng.normal(0, 0.015, (rng.random(200) < 0.8).sum()),
-                                rng.uniform(0, 60, 30)]))
+    keep = rng.random(200) < 0.8
+    b = np.sort(np.concatenate([a[keep] + rng.normal(0, 0.015, keep.sum()), rng.uniform(0, 60, 30)]))
     for tol in (S.AGREE_TOL, S.AGREE_TIGHT):
         assert S.agreement(a, b, (5.0, 55.0), tol) == pytest.approx(R.agreement(list(a), list(b), (5.0, 55.0), tol))
     ta, tb = np.sort(rng.uniform(0, 60, 20)), np.sort(rng.uniform(0, 60, 25))
