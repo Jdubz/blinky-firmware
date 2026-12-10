@@ -5349,6 +5349,15 @@ Each predictor's own value, as a mean over tracks:
 - **Why:** the owner's principle of the same day makes the chip measurement the deciding one. Only a port makes that measurement possible. The guard exists to keep an unrepeatable signal off the LEDs, and a reported-only signal doesn't reach them.
 - **What stays:** the spread guard is measured again on the chips, run to run.
 
+**The port on the chips (L6, `Hardware test (PR)` on #443 at `f417181`, build `b211-dev-f4171819`): passed on testbox_grid (nRF52840) and testbox_esp32.**
+- **Fields:** all four streamed on 100% of lines and in range. `pln` has a value on 100% of the groove's late lines on both chips.
+- **Health:** `frames_late` 0, no audio overruns, no reboot.
+- **Cost** (the stage's mean per spectral frame, json info `rsStageUs[7]`, in the worst 5 s window):
+  - **nRF52840:** 65 µs. It's the largest RhythmSignals stage there, and every sample of it was preempted (no clean reading).
+  - **ESP32-S3:** 19 µs, clean.
+- **The warning:** RhythmSignals' total is 278 µs on the nRF52840 and 218 µs on the S3, so `rhythm_signals_cost` warns (limit 200 µs; on #431 it was 192 µs). It is a warning, not a block.
+- **Open:** where the nRF52840's time goes isn't traced yet. Whether to trim it there waits on the chip measurement of the signal's value (every feature goes on both chips, and the nRF52840 is trimmed by measured impact).
+
 **Phase 4 proposal (pending the chip measurement; not taken):**
 - **The step:** the LEDs read the lock signal. `plk` gates pattern-synced scenes, and `pln` places each anticipated hit.
 - **The variant:** whichever `plvariant` the box's chips score best on PL h = 1 against the fold, on the 18 reviews, under §4.27's rules.
