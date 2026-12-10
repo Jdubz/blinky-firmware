@@ -73,11 +73,12 @@ class Run:
         return [(i, ins, out) for i, (k, ins, out) in enumerate(self.trace) if k == "F"]
 
 
-def harness(exe: str, pcm: Path, d: Path, extra=(), fps: float = 60.0) -> dict[str, Path]:
-    """Run the harness with every dump this module reads; returns the file paths."""
+def harness(exe: str, pcm: Path, d: Path, extra=(), fps: float = 60.0, seed: int = 1) -> dict[str, Path]:
+    """Run the harness with every dump this module reads; returns the file paths. seed: the harness's loop-jitter
+    seed (1 unless a study measures run to run)."""
     d.mkdir(parents=True, exist_ok=True)
     f = {k: d / f"{k}.csv" for k in ("rows", "pat", "frames", "acf", "sig")}
-    subprocess.run([exe, str(pcm), str(f["rows"]), str(fps), "0.25", "1", f"--pattern-dump={f['pat']}",
+    subprocess.run([exe, str(pcm), str(f["rows"]), str(fps), "0.25", str(seed), f"--pattern-dump={f['pat']}",
                     f"--frame-features={f['frames']}", f"--acf-trace={f['acf']}", f"--signals-trace={f['sig']}",
                     *extra], check=True)
     return f

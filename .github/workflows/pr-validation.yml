@@ -604,6 +604,11 @@ jobs:
       run: python -m pytest -q -rs tests/tracker/test_pattern_lock_parity.py
     - name: Pattern lock study, L0 (plan 4.26, first use)
       run: python -m pytest -q -rs tests/tracker/test_pattern_lock_study.py
+    # The pattern lock signal (plan 4.27): the candidates' rules (K, K_freeze, K_hold, K_snare), the lock with its
+    # hysteresis, the stability and repeatability measures; known answers, must-fail mutants and the mirror against the
+    # independent reference (L0, L1).
+    - name: Pattern lock signal, L0, L1 and mutants (plan 4.27)
+      run: python -m pytest -q -rs tests/tracker/test_pattern_signal.py
 
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
@@ -743,6 +748,8 @@ jobs:
 
     - name: Pattern lock score on synthetic audio, A3, A12 and A17 (plan 4.26, L2)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_pattern_lock_harness.py tests/tracker/test_pattern_lock_study.py
+    - name: Pattern lock signal through the harness (plan 4.27, L2 and real-output parity)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_pattern_signal_harness.py
 
     - name: Snare stage A on synthetic snares (harness, pattern bias off)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_a.py -k synthetic
