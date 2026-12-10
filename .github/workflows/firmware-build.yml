@@ -150,6 +150,20 @@ jobs:
         v=$(jq -r .version "$OUT/build.json")
         python tools/firmware_release.py check --target "$TARGET" --dir "$OUT" --version "$v"
 
+    # What the off-chip gate (pr-validation.yml, job offchip-gate; tests/offchip/README.md) runs:
+    # the images, in the emulators.
+    - name: Upload the images for the off-chip gate
+      if: inputs.mode == 'check'
+      uses: actions/upload-artifact@v4
+      with:
+        name: offchip-${{ matrix.target.id }}
+        path: |
+          ${{ matrix.target.output_dir }}/blinky-things.ino.elf
+          ${{ matrix.target.output_dir }}/blinky-things.ino.hex
+          ${{ matrix.target.output_dir }}/blinky-things.ino.merged.bin
+        retention-days: 1
+        if-no-files-found: error
+
     - name: Upload the build
       if: inputs.mode != 'check'
       uses: actions/upload-artifact@v4

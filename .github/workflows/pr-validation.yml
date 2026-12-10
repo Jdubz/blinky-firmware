@@ -146,6 +146,21 @@ jobs:
         PLANNED: ${{ needs.firmware.outputs.targets }}
       run: bash scripts/ci_build_leg.sh esp32s3 ESP32-S3
 
+  # Bug and crash gate before any chip (tests/offchip/README.md, .github/workflows/offchip-gate.yml):
+  # the virtual chip (the firmware's audio and render code on the host, release and ASan/UBSan) and
+  # both real images in emulators (nRF52840 in Renode, ESP32-S3 in QEMU). No algorithm scores.
+  offchip:
+    name: Off-chip
+    needs: firmware
+    if: ${{ always() && github.event.pull_request.draft != true && needs.firmware.result == 'success' }}
+    permissions:
+      contents: read
+      packages: write   # the tools image, pushed once per change of tests/offchip/docker
+    uses: ./.github/workflows/offchip-gate.yml
+    with:
+      ref: ${{ github.sha }}
+      artifacts: offchip-
+
   cppcheck:
     name: Static Analysis (cppcheck)
     runs-on: ubuntu-latest

@@ -1,0 +1,101 @@
+# The off-chip gate (tests/offchip/README.md): bug and crash checks on a commit's firmware before
+# any chip takes it. Called after firmware-build.yml by pr-validation.yml (job `offchip`) and
+# dev-build.yml (the box's GitHub fallback, whose package then waits for it).
+#
+#   image: the gate's tools (tests/offchip/docker/Dockerfile: Renode, Espressif's QEMU, g++) on
+#          GHCR, tagged with that directory's git tree hash; built and pushed only when no image
+#          has the tag yet, so an unchanged Dockerfile costs one manifest lookup.
+#   gate:  tests/offchip/gate.py in that image: the virtual chip, release and ASan/UBSan, on the
+#          bundled tracks and edge-case audio, and the real images in emulators (nRF52840 in
+#          Renode, ESP32-S3 in QEMU: boot, the loop, console commands, a reboot; no fault, panic,
+#          watchdog or unexpected reset). The ESP32-S3 image exists only when the caller built
+#          it (pr_compile: a firmware path changed); without it QEMU is skipped and says so.
+name: Off-chip gate
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit (a full sha) whose images firmware-build.yml uploaded in this run.
+        type: string
+        required: true
+      artifacts:
+        description: The images' artifact name prefix, before the target id (offchip- in check mode, firmware-build- otherwise).
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    name: Image
+    runs-on: ubuntu-latest
+    outputs:
+      ref: ${{ steps.tag.outputs.ref }}
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        ref: ${{ inputs.ref }}
+    - name: Tag
+      id: tag
+      run: echo "ref=ghcr.io/jdubz/blinky-offchip:$(git rev-parse HEAD:tests/offchip/docker)" >> "$GITHUB_OUTPUT"
+    - name: Build and push if missing
+      env:
+        REF: ${{ steps.tag.outputs.ref }}
+        GH_TOKEN: ${{ github.token }}
+        ACTOR: ${{ github.actor }}
+      run: |
+        echo "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+        if docker manifest inspect "$REF" >/dev/null 2>&1; then
+          echo "$REF exists"
+        else
+          docker build -t "$REF" tests/offchip/docker
+          docker push "$REF"
+        fi
+
+  gate:
+    name: Gate
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: ${{ needs.image.outputs.ref }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+    steps:
+    - uses: actions/checkout@v5
+      with:
+        ref: ${{ inputs.ref }}
+    - uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.artifacts }}nrf52840
+        path: offchip-build/nrf52840
+    - uses: actions/download-artifact@v4
+      id: s3
+      continue-on-error: true
+      with:
+        name: ${{ inputs.artifacts }}esp32s3
+        path: offchip-build/esp32s3
+    - name: Gate
+      shell: bash
+      env:
+        HAVE_S3: ${{ steps.s3.outcome == 'success' }}
+      run: |
+        skip=()
+        [ "$HAVE_S3" = true ] || { echo "no ESP32-S3 image in this run: QEMU skipped"; skip=(--skip qemu); }
+        python3 tests/offchip/gate.py --nrf offchip-build/nrf52840 --s3 offchip-build/esp32s3 \
+          --out offchip-out "${skip[@]}"
+    - name: Keep the logs
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: offchip-gate
+        path: offchip-out/
+        retention-days: 7
+        if-no-files-found: ignore
