@@ -145,24 +145,27 @@ def test_one_track_end_to_end(tmp_path):
 
 
 @harness
-def test_lock_signal_rows_cross_check(tmp_path):
-    """4.27's fold and oracle rows are the study's own fold and oracle; the label-free signal of K through the study's
-    columns is pattern_signal_study.signal_of's."""
-    import pattern_signal_study as PSS
-    ctx, _ = base_ctx("A17", tmp_path)
-    cc = CS.lock_signal(ctx)
-    for mine, theirs in (("fold", "fold"), ("oracle", PSS.ORACLE)):
-        got = CS.FEATURES[mine].fn(ctx)
-        assert len(got) == len(cc["cycles"][theirs])
-        for (s, p, m), (_, s2, p2, m2) in zip(got, cc["cycles"][theirs]):
-            assert s == pytest.approx(s2 / FPS) and p == pytest.approx(p2 / FPS) and np.array_equal(m, m2), mine
+def test_lock_signal_rows_are_the_chips(tmp_path):
+    """K, K_freeze, K_hold, K_snare come from the chip's C++ (--pl-dump): one cycle per base cycle call, at the call's
+    report start and period; the default variant is the base run's own dump; on A1 (steady, no break) K_freeze and
+    K_hold give K's predictions after 10 s (test_pattern_lock_signal_harness's known answer); the chip's lock goes to
+    the K rows' signal columns and no other feature's."""
+    ctx, _ = base_ctx("A1", tmp_path)
+    calls = ctx.calls()
     k = CS.FEATURES["K"].fn(ctx)
-    col = CS.signal_columns(ctx, k)
-    ref = PSS.signal_of(cc["cycles"]["K"], cc["known"])
-    assert col["locked_share"] == pytest.approx(float(np.mean(ref["locked"])))
-    assert col["flicker"] == ref["flicker"]
-    assert CS.signal_columns(ctx, k[:-1]) is None
-    assert CS.signal_columns(ctx, [(s + 0.01, p, m) for s, p, m in k]) is None   # as many calls, other starts
+    assert len(k) == len(calls)
+    for (s, p, _), (_, f, back, per) in zip(k, calls):
+        assert s == pytest.approx(CS.C.report_start(f, back)) and p == pytest.approx(per / FPS)
+    late = [m.tolist() for s, _, m in k if s >= 10.0]
+    assert any(any(x) for x in late)
+    for v in ("K_freeze", "K_hold"):
+        assert [m.tolist() for s, _, m in CS.FEATURES[v].fn(ctx) if s >= 10.0] == late, v
+    col = CS.signal_columns(ctx, "K", k)
+    lk = [c["lock"] for c in CS.pl_cycles(ctx, "K")]
+    assert col["locked_share"] == pytest.approx(float(np.mean(lk)))
+    assert np.mean([c["lock"] for c in CS.pl_cycles(ctx, "K") if c["frame"] >= 10 * FPS]) >= 0.9   # A1 locks
+    other = CS.signal_columns(ctx, "fold", CS.FEATURES["fold"].fn(ctx))
+    assert other["locked_share"] is None and other["flips_per_min"] is None and other["flicker"] is not None
 
 
 @harness

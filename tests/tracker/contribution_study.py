@@ -26,10 +26,10 @@ moved to the label clock by its known lag, harness_lag):
              fold_H2         the fold at the cycles of the hi-hat grid's H2 what-if run (tatum_whatif)
              1x_H2           the chip's S3 1x in that run
              fold_int        the fold in a run folding at the integer period (--plp-fold-integer=1: 4g off)
-  lock sig.  K               plan 4.27's lock signal candidates (pattern_signal_study.candidate_cycles): the fold's
-             K_freeze        rule on the gated kick events known at each call; frozen while locked; holding its mask
-             K_hold          through a one-cycle change; on the kick and snare D events. The kick events' lag (as 1x)
-             K_snare
+  lock sig.  K               plan 4.27's lock signal, the chip's C++ (PatternLockSignal.h) through the harness's
+             K_freeze        --pl-variant and --pl-dump: the fold's rule on the gated kick events known at each call;
+             K_hold          frozen while locked; holding its mask through a one-cycle change; on the kick and snare
+             K_snare         D events. The kick events' lag (as 1x)
   restored   cc_chosen       the cycle choice's pick (plan 4.24)
              ps_table        the pattern-sequence table's h = 1 prediction (plan 4.18)
              ps_chosen       the table where its own choice picks it, else S3's 1x
@@ -77,8 +77,8 @@ Statistics (all from the per-window counts; micro, as PL itself):
                 since the start), the fold where none has; the first label-free stand-in (it reads past labels).
                 Both against the fold and the best single feature on the same windows. The oracle is left out.
   marginal      per feature, how far the ceiling falls without it (hindsight, and causal at MARGINAL_LOOKBACK)
-  signal        per feature at the base run's calls: plan 4.27's label-free lock rule (pattern_signal_study.signal_of,
-                the gated kick events as its evidence): the share of calls locked, its flips per minute, the flicker
+  signal        per feature: the flicker of its predictions; for K, K_freeze, K_hold, K_snare the chip's own lock
+                (the --pl-dump flag): the share of calls locked and its flips per minute
   stability     per feature: lock flips per minute (an anchor is locked when it sits in a run of LOCK_K matched anchors
                 with no stray prediction, as the lock share counts them), the mean length of the unlocked stretches
                 (lock lost to lock regained), re-lock tau at the label breaks, the lock share; and repeatability: the
@@ -396,46 +396,87 @@ def _fold_int(ctx: Ctx) -> list:
     return fold_masks(ctx.variant("int", ["--frame-features-exact=1", "--plp-fold-integer=1"])[0])
 
 
-def lock_signal(ctx: Ctx) -> dict:
-    """Plan 4.27's candidates (pattern_signal_study.candidate_cycles on the base run): per name, (report frame, start
-    f, period f, mask) per cycle call, harness clock; and the gated kick events known at each call (its lock rule's
-    evidence, which the label-free lock signal of every feature reads, signal_columns)."""
-    import pattern_signal_study as PSS
-    ctx.run.files["snare"] = ctx.files["snare"]
-    return ctx.once("lock_signal", lambda: PSS.candidate_cycles(ctx.run, np.asarray(ctx.anchor_frames, float)))
+PL_VARIANTS = ("K", "K_freeze", "K_hold", "K_snare")
+PL_DEFAULT = "K"                  # the chips' and the harness's default (--pl-variant)
 
 
-def _signal_feature(name: str, doc: str) -> None:
+def read_pl_dump(path: Path) -> list[dict]:
+    """The harness's --pl-dump (the chip's pattern lock signal, PatternLockSignal.h, plan 4.27): per cycle call
+    "frame,back,period,len,locked,hits,n,splits|bin,bin,..." (the bins it predicts for the coming cycle)."""
+    out = []
+    for line in Path(path).read_text().splitlines():
+        head, bins = line.split("|")
+        f, back, period, n, lock, hits, hn, _splits = head.split(",")
+        m = np.zeros(max(1, int(n)), bool)
+        if bins:
+            m[[int(x) for x in bins.split(",")]] = True
+        out.append({"frame": int(f), "back": float(back), "period": float(period), "lock": int(lock) != 0,
+                    "hits": int(hits), "n": int(hn), "mask": m})
+    return out
+
+
+def pl_cycles(ctx: Ctx, variant: str) -> list[dict]:
+    """The chip's pattern lock signal under one variant (the harness's --pl-variant; the switch changes only its own
+    outputs, test_pattern_lock_signal_harness's L4): the base run's dump for the default, else a cached extra run."""
+    if variant == PL_DEFAULT:
+        return ctx.once("pl:" + variant, lambda: read_pl_dump(ctx.files["pl"]))
+
+    def go():
+        d = ctx.d / f"pl_{variant}"
+        d.mkdir(parents=True, exist_ok=True)
+        pl = d / "pl.csv"
+        files = X.harness(ctx.exe, ctx.pcm, d, [f"--pl-variant={variant}", f"--pl-dump={pl}"], fps=ctx.fps)
+        out = read_pl_dump(pl)
+        for q in list(files.values()) + [pl]:
+            Path(q).unlink(missing_ok=True)
+        return out
+    return ctx.once("pl:" + variant, go)
+
+
+def pl_masks(cycles: list[dict]) -> list:
+    """The dump's predictions as a feature's cycles: (report start s, period s, bin mask), harness clock."""
+    return [(C.report_start(c["frame"], c["back"]), c["period"] / FPS, c["mask"]) for c in cycles]
+
+
+def _pl_feature(name: str, doc: str) -> None:
     @feature(name, "kick", "lock signal", doc)
     def _(ctx: Ctx) -> list:
-        return [(s / FPS, p / FPS, np.asarray(m, bool)) for _, s, p, m in lock_signal(ctx)["cycles"][name]]
+        return pl_masks(pl_cycles(ctx, name))
 
 
-for _name, _doc in (("K", "4.27's provisional lock signal: the fold's rule on the gated kick events known at the call"),
-                    ("K_freeze", "4.27: K with the pattern frozen while locked"),
-                    ("K_hold", "4.27: K holding its last mask through a one-cycle change"),
-                    ("K_snare", "4.27: the fold's rule on the gated kick events and snare D's events")):
-    _signal_feature(_name, _doc)
+for _name, _doc in (("K", "4.27's lock signal, the chip's C++ (--pl-variant=K): the fold's rule on the gated kicks"),
+                    ("K_freeze", "4.27, the chip's C++: K with the pattern frozen while locked"),
+                    ("K_hold", "4.27, the chip's C++: K holding its last mask through a one-cycle change"),
+                    ("K_snare", "4.27, the chip's C++: the fold's rule on the gated kicks and snare D's events")):
+    _pl_feature(_name, _doc)
 
 
-def signal_columns(ctx: Ctx, masks: list) -> dict | None:
-    """4.27's label-free lock rule over one feature's predictions at the base run's cycle calls
-    (pattern_signal_study.signal_of with the gated kick events as evidence): the share of calls locked, lock flips per
-    minute of the run, and the flicker (the share of comparable consecutive cycles whose mask changed). None for a
-    feature on another run's calls."""
-    import pattern_signal_study as PSS
-    calls = ctx.calls()
-    known = lock_signal(ctx)["known"]
-    if len(masks) != len(calls) or len(known) != len(calls) or not calls:
+FLICKER_TOL = 0.04                # consecutive cycles at the same period: within 4% (rhythm_ref.within)
+
+
+def flicker(masks: list) -> float | None:
+    """A statistic of a feature's own predictions: the share of consecutive cycles at an unchanged period (the same
+    number of bins, periods within FLICKER_TOL) whose predicted mask changes at all. None with no such pair."""
+    pairs = [(a, b) for a, b in zip(masks[:-1], masks[1:])
+             if len(a[2]) == len(b[2]) and abs(a[1] - b[1]) <= FLICKER_TOL * min(a[1], b[1])]
+    if not pairs:
         return None
-    if any(abs(s - C.report_start(f, b)) > C.EPS_T for (_, f, b, _), (s, _, _) in zip(calls, masks)):
-        return None   # another run's calls (fold_H2, fold_int) that happen to be as many
-    cyc = [(f, s * FPS, p * FPS, np.asarray(m, bool)) for (_, f, _, _), (s, p, m) in zip(calls, masks)]
-    sig = PSS.signal_of(cyc, known)
-    lk = np.asarray(sig["locked"], bool)
-    minutes = (calls[-1][1] - calls[0][1]) / FPS / 60.0
-    return {"locked_share": float(lk.mean()), "flips_per_min": float(np.sum(lk[1:] != lk[:-1]) / minutes)
-            if minutes > 0 else None, "flicker": sig["flicker"]}
+    return sum(not np.array_equal(np.asarray(a[2], bool), np.asarray(b[2], bool)) for a, b in pairs) / len(pairs)
+
+
+def signal_columns(ctx: Ctx, name: str, masks: list) -> dict:
+    """The flicker of every feature's predictions; for the lock-signal rows, the chip's own lock (the dump's flag per
+    cycle call): the share of calls locked and the lock's flips per minute of the run. The chip runs its lock rule on
+    its own variants only, so other features have no label-free lock (the label-based stability row covers them)."""
+    out = {"flicker": flicker(masks), "locked_share": None, "flips_per_min": None}
+    if name in PL_VARIANTS:
+        cyc = pl_cycles(ctx, name)
+        lk = np.array([c["lock"] for c in cyc], bool)
+        minutes = (cyc[-1]["frame"] - cyc[0]["frame"]) / FPS / 60.0 if cyc else 0.0
+        if len(lk):
+            out["locked_share"] = float(lk.mean())
+            out["flips_per_min"] = float(np.sum(lk[1:] != lk[:-1]) / minutes) if minutes > 0 else None
+    return out
 
 
 def period_run(ctx: Ctx, name: str) -> X.Run:
@@ -512,7 +553,7 @@ def restored(ctx: Ctx) -> dict:
         rd = d / "restored.csv"
         files = X.harness(ctx.restored_exe, ctx.pcm, d, [*args, f"--restored-dump={rd}"], fps=ctx.fps)
         files.update(extra)
-        diff = [k for k in ("rows", "frames", "acf", "pat", "sig", "s3", "snare", "phase_trace")
+        diff = [k for k in ("rows", "frames", "acf", "pat", "sig", "s3", "snare", "phase_trace", "pl")
                 if not same_bytes(files[k], ctx.files[k])]
         rows = read_restored_dump(rd)
         calls = ctx.calls()
@@ -552,9 +593,9 @@ def _oracle(ctx: Ctx) -> list:
 
 def base_args(d: Path) -> tuple[list[str], dict]:
     """The reference run's harness options with their dump paths under d, and those paths by name."""
-    p = {"s3": d / "s3dump.csv", "snare": d / "snare.csv", "phase_trace": d / "phase.csv"}
+    p = {"s3": d / "s3dump.csv", "snare": d / "snare.csv", "phase_trace": d / "phase.csv", "pl": d / "pl.csv"}
     return ([f"--s3-dump={p['s3']}", f"--snare-dump={p['snare']}", f"--phase-trace={p['phase_trace']}",
-             "--frame-features-exact=1"], p)
+             f"--pl-dump={p['pl']}", "--frame-features-exact=1"], p)
 
 
 # --- the audio shift -------------------------------------------------------------------------------------------------
@@ -778,7 +819,7 @@ def score_shift(ctx: Ctx, names, inp: TrackInput, anchors: C.Anchors, shift_s: f
     records. The source half: the features' masks from the harness; score_masks does the rest."""
     masks = {n: FEATURES[n].fn(ctx) for n in names}
     lags = {n: ctx.lags[FEATURES[n].lag] + shift_s for n in names}
-    return score_masks(masks, lags, inp, anchors, end_a, grid, full, lambda m: signal_columns(ctx, m))
+    return score_masks(masks, lags, inp, anchors, end_a, grid, full, lambda n, m: signal_columns(ctx, n, m))
 
 
 def score_masks(masks: dict, lags: dict, inp: TrackInput, anchors: C.Anchors, end_a: float, grid: dict, full: bool,
@@ -810,7 +851,7 @@ def score_masks(masks: dict, lags: dict, inp: TrackInput, anchors: C.Anchors, en
              "relock": [None if x is None else {"tau": x["tau"], "locked": x["locked"], "hit": x["entry_hit"]}
                         for x in res["relock"]],
              "cycles": len(cyc), "empty": float(np.mean([len(c[2]) == 0 for c in cyc])) if cyc else None,
-             "signal": signal(masks[n]) if signal else None}
+             "signal": signal(n, masks[n]) if signal else None}
         if full:
             f["rec"] = record(res)
         out["features"][n] = f
@@ -1517,8 +1558,9 @@ def report(tracks: list[dict], names, an: dict, rest: dict, parity: dict) -> str
         s, sh = an["stability"][n], an["shifts"][n]
         L.append(f"  {n:15s} flips/min {f3(s['flips_per_min'])}  unlocked {f3(s['unlocked_mean_s'])} s "
                  f"(n {s['unlocked_n']})  tau@breaks {f3(s['tau_mean_s'])} s (n {s['boundaries']}, not locked "
-                 f"{s['not_locked']})  lock share {f3(s['lock_share'])}  4.27 signal: locked {f3(s['signal_locked_share'])} "
-                 f"flips/min {f3(s['signal_flips_per_min'])} flicker {f3(s['signal_flicker'])}  spread "
+                 f"{s['not_locked']})  lock share {f3(s['lock_share'])}  chip lock (K rows): locked "
+                 f"{f3(s['signal_locked_share'])} flips/min {f3(s['signal_flips_per_min'])}  flicker "
+                 f"{f3(s['signal_flicker'])}  spread "
                  f"{f3(sh['spread_mean'])}  PL_f by shift "
                  + " ".join(f"{k:+g}:{f3(v)}" for k, v in sh["mean_at"].items()))
     L.append("")

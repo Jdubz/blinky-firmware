@@ -491,3 +491,21 @@ def test_mutant_late_fields_fail():
     new3 = [c_line(f, o, new=True) for f in (10, 42, 74)]
     r = CS.pre402_compare(old3, new3, same, late=1)
     assert r["compared"] == 3 and not r["mismatch"]       # the last call's index runs past the dump: not a mismatch
+
+
+def test_flicker_counts_changes_at_an_unchanged_period():
+    m = lambda *b: np.isin(np.arange(4), b)                         # noqa: E731
+    cyc = [(0.0, 1.0, m(0)), (1.0, 1.0, m(0)), (2.0, 1.01, m(0, 2)), (3.0, 1.5, m(1)), (4.5, 1.5, m(1))]
+    assert CS.flicker(cyc) == pytest.approx(1 / 3)                  # 3 comparable pairs (1.0 -> 1.5 isn't), 1 change
+    assert CS.flicker(cyc[:1]) is None
+    assert CS.flicker([(0.0, 1.0, m(0)), (1.0, 1.0, np.isin(np.arange(8), [0]))]) is None   # other bin counts
+
+
+def test_read_pl_dump(tmp_path):
+    p = tmp_path / "pl.csv"
+    p.write_text("100,32,32,8,0,0,0,0|\n132,32,32,8,1,3,4,0|0,4\n")
+    c = CS.read_pl_dump(p)
+    assert [x["lock"] for x in c] == [False, True] and c[1]["hits"] == 3 and c[1]["n"] == 4
+    assert not c[0]["mask"].any() and np.flatnonzero(c[1]["mask"]).tolist() == [0, 4] and len(c[1]["mask"]) == 8
+    s, per, mask = CS.pl_masks(c)[1]
+    assert s == pytest.approx((132 - 32) / 62.5) and per == pytest.approx(32 / 62.5)
