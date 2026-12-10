@@ -438,18 +438,20 @@ SECONDARY_KEYS = ["PL_{r}_h2", "PL_{r}_h4", "wE_{r}", "w8_{r}"]
 SECONDARY_PLAIN = ["T3", "T3s", "lock_share"]
 
 
-def primary(rows: list[dict]) -> dict:
-    """The pre-registered rows: per candidate, PL at h = 1 against the fold on both readings, Holm per reading."""
-    s = {r: {c: V.summarize(deltas(rows, c, f"PL_{r}_h1")) for c in CANDIDATES} for r in READINGS}
-    adj = {r: V.holm({c: s[r][c]["p_two_sided"] for c in CANDIDATES}) for r in READINGS}
+def primary(rows: list[dict], candidates: tuple = CANDIDATES) -> dict:
+    """The pre-registered rows: per candidate, PL at h = 1 against the fold on both readings, Holm per reading (over
+    `candidates`: this study's 4, or another study's pre-registered family)."""
+    s = {r: {c: V.summarize(deltas(rows, c, f"PL_{r}_h1")) for c in candidates} for r in READINGS}
+    adj = {r: V.holm({c: s[r][c]["p_two_sided"] for c in candidates}) for r in READINGS}
     return {c: {"f": s["f"][c], "u": s["u"][c], "holm_f": adj["f"][c], "holm_u": adj["u"][c],
-                "reading": V.primary_reading(s["f"][c], s["u"][c], adj["f"][c], adj["u"][c])} for c in CANDIDATES}
+                "reading": V.primary_reading(s["f"][c], s["u"][c], adj["f"][c], adj["u"][c])} for c in candidates}
 
 
-def secondary(rows: list[dict]) -> dict:
-    """Every pre-specified secondary row, BH q over all of them; the oracle's h = 1 rows are secondary too."""
+def secondary(rows: list[dict], candidates: tuple = CANDIDATES, oracle: str | None = ORACLE) -> dict:
+    """Every pre-specified secondary row, BH q over all of them; the oracle's h = 1 rows are secondary too (None: no
+    oracle)."""
     rs: dict = {}
-    for p in CANDIDATES + (ORACLE,):
+    for p in candidates + ((oracle,) if oracle else ()):
         keys = [k.format(r=r) for k in SECONDARY_KEYS for r in READINGS] + SECONDARY_PLAIN
         if p == ORACLE:
             keys = [f"PL_{r}_h1" for r in READINGS] + keys
