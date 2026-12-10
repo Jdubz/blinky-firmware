@@ -42,6 +42,7 @@ Before anything is scored, each track's real candidate outputs at shift 0 go thr
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import math
 import sys
@@ -599,6 +600,13 @@ def report(rows: list[dict]) -> str:
     return "\n".join(L)
 
 
+def track_job(stem: str, harness: str, fps: float, ffmpeg: str, tmp: str) -> dict:
+    """One track in its own directory (module level: the process pool pickles it)."""
+    d = Path(tmp) / stem
+    d.mkdir()
+    return study_track(stem, harness, fps, ffmpeg, d)
+
+
 def main() -> int:
     from drum_errors_study import reviewed
     from parallel import map_tracks
@@ -615,12 +623,9 @@ def main() -> int:
     stems = [s for s in a.tracks.split(",") if s] or list(reviewed())
     print(f"tracks: {len(stems)} ({', '.join(stems)})", flush=True)
     with tempfile.TemporaryDirectory() as tmp:
-        def one(stem: str) -> dict:
-            d = Path(tmp) / stem
-            d.mkdir()
-            return study_track(stem, a.harness, a.fps, ffmpeg, d)
         rows = []
-        for r in map_tracks(one, stems, a.jobs or 4):
+        job = functools.partial(track_job, harness=a.harness, fps=a.fps, ffmpeg=ffmpeg, tmp=tmp)
+        for r in map_tracks(job, stems, a.jobs or 4):
             rows.append(r)
             print(json.dumps({"track": r["track"], "parity": r["parity"]}), flush=True)
     text = report(rows)
