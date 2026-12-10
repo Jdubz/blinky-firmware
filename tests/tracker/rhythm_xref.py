@@ -861,7 +861,10 @@ def l4_check(on: dict[str, Path], off: dict[str, Path]) -> dict:
 # the trust Q that reads repPred (reported; the LEDs read it only with beatgatetrust on, off by default). The trace's
 # mirror fields are (L, locked, support, agree, agree_lock, rep_pred, rep_n, peakiness, switches, kick_total, trust,
 # high_total). (The pattern-sequence table and the cycle choice, which read S3 too, were removed 2026-12-08.)
-GATE_COLUMNS = ("rep_pred", "rep_n", "beat_trust")
+# The pattern lock signal's columns (plan 4.27, reported only): it folds and checks the gated kick events, so the
+# gate and the kick evidence that feeds it change them by design. Nothing reads them.
+PL_COLUMNS = ("pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")
+GATE_COLUMNS = ("rep_pred", "rep_n", "beat_trust", *PL_COLUMNS)
 GATE_TRACE = frozenset({5, 6, 10})
 
 

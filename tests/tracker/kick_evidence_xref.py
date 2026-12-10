@@ -89,12 +89,12 @@ def failures(x: dict) -> list[str]:
 
 def l4_check(on: dict[str, Path], off: dict[str, Path], dumps: tuple | None = None) -> dict:
     """With the kick evidence off (--no-kick-evidence=1) every other output is byte-identical: the harness rows
-    without its 2 columns, the trace without its 8 fields (inputs included), the pattern, frame and acf dumps, and
+    without its 2 columns and the pattern lock signal's (plan 4.27: it reads the gated kick events), the trace without its 8 fields (inputs included), the pattern, frame and acf dumps, and
     any (on, off) dump pairs given."""
     def rows(path):  # noqa: E306
         lines = Path(path).read_text().splitlines()
         head = lines[0].split(",")
-        keep = [i for i, c in enumerate(head) if c not in KE_COLUMNS]
+        keep = [i for i, c in enumerate(head) if c not in KE_COLUMNS + X.PL_COLUMNS]   # the lock reads gated kicks
         return [",".join(ln.split(",")[i] for i in keep) for ln in lines]
 
     def trace(path):  # noqa: E306
