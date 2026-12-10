@@ -1,0 +1,97 @@
+# The pattern lock signal as the box's real chips ran it (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.27): scores one
+# measurement job's captures with tests/tracker/chip_pattern_lock.py (the pattern lock study's scorer, as is). The
+# test box runs the job (blinky_time blinky-server POST /api/test/pattern-lock), publishes every run to the public
+# prerelease chip-pl-<job> on Jdubz/blinky_time (chip ids replaced by platform names) and dispatches this when the
+# last run is up. Manual runs score any such release:
+#
+#   gh workflow run chip-pattern-lock.yml -f release=chip-pl-<job>
+#
+# Results: the step summary, the log and the `chip-pattern-lock` artifact (JSON with every run's rows). Gates nothing.
+name: Chip pattern lock
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "the box's release on Jdubz/blinky_time (chip-pl-<job id>)"
+        required: true
+      lag_search:
+        description: "also search +-100 ms around each run's measured lag (diagnostic)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: chip-pattern-lock-${{ inputs.release }}
+  cancel-in-progress: false
+
+jobs:
+  score:
+    name: Chip pattern lock (${{ inputs.release }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v5
+    - name: Corpus submodule
+      run: git submodule update --init --depth 1 corpus
+    # The owner's complete reviews land on the corpus's main every few minutes: the scorer reads main, not the pin (as
+    # tracker-study.yml's reviewed-track studies do).
+    - name: Corpus main
+      run: git -C corpus fetch --depth 1 origin main && git -C corpus checkout --detach FETCH_HEAD && git -C corpus log --oneline -1
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+    - name: Install Python deps
+      run: pip install numpy imageio-ffmpeg pytest
+
+    - name: Build harness (the study's harness tests in the gate)
+      run: |
+        mkdir -p build
+        g++ -std=c++17 -O2 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
+          -Iblinky-simulator/include -Iblinky-things \
+          tests/tracker/tracker_harness.cpp blinky-things/audio/AudioTracker.cpp \
+          blinky-things/audio/SharedSpectralAnalysis.cpp blinky-things/inputs/AdaptiveMic.cpp \
+          blinky-things/types/BlinkyAssert.cpp -o build/tracker_harness
+
+    # The test gate (plan R9: a measurement made with an untested tool is not a result): the scorer's own tests and
+    # the pattern lock score's and study's, on corpus main. Any failure or skip stops the job before it scores.
+    - name: Test gate
+      shell: bash
+      run: |
+        TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_chip_pattern_lock.py tests/tracker/test_pattern_lock.py \
+          tests/tracker/test_pattern_lock_parity.py tests/tracker/test_pattern_lock_study.py tests/tracker/test_verdict.py \
+          | tee pytest.txt
+        if grep -q '^SKIPPED' pytest.txt; then grep '^SKIPPED' pytest.txt; echo "::error::tests skipped in the test gate"; exit 1; fi
+
+    - name: Download the captures
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE: ${{ inputs.release }}
+      shell: bash
+      run: |
+        case "$RELEASE" in chip-pl-*) ;; *) echo "::error::not a chip-pl-<job> release: $RELEASE"; exit 1 ;; esac
+        mkdir -p captures
+        gh release download "$RELEASE" -R Jdubz/blinky_time -D captures -p '*.json.gz'
+        ls captures | wc -l
+
+    - name: Score
+      env:
+        LAG_SEARCH: ${{ inputs.lag_search }}
+      shell: bash
+      run: |
+        flag=""; [ "$LAG_SEARCH" = "true" ] || flag="--no-lag-search"
+        python tests/tracker/chip_pattern_lock.py --captures captures --json chip-pattern-lock.json --md summary.md $flag
+        cat summary.md >> "$GITHUB_STEP_SUMMARY"
+
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: chip-pattern-lock
+        path: |
+          chip-pattern-lock.json
+          summary.md
+          pytest.txt
+        if-no-files-found: warn

@@ -626,6 +626,11 @@ jobs:
       run: python -m pytest -q -rs tests/tracker/test_pattern_signal.py
     - name: Contribution study, L0 and mutants (plan 4.28)
       run: python -m pytest -q -rs tests/tracker/test_contribution_study.py
+    # The pattern lock signal on the box's chips (plan 4.27, chip-pattern-lock.yml): the predicted hits rebuilt from the
+    # stream's pln exactly (against a stream that follows PatternLockSignal::nextHit), the cycles, the lock, re-lock and
+    # repeatability rows, must-fail mutants and the whole report on a review.
+    - name: Chip pattern lock scorer, L0 and mutants (plan 4.27)
+      run: python -m pytest -q -rs tests/tracker/test_chip_pattern_lock.py
 
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
