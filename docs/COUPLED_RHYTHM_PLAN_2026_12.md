@@ -1899,6 +1899,23 @@ So the question the score must answer is the owner's: does a predictor lock in w
 - Each prediction stream is scored at its known lag (`harness_lag`: the fold at `ONSET_S`, kick events at `KICK_EVENT_S`, snare and candidate events at `CANDIDATE_S`), with no search (§6).
 - Compared predictors are scored on the windows both score (`confidence_study.pair_micro`), each charged for every prediction in them wherever the other predicts.
 
+**Cycles in report order (2026-12-09; T3's rule).**
+- **What stopped parity:** on breakbeat-drive (tracker-study 48455813461) the chip reported a cycle starting 32.7 ms before the one before it, which the reference refused and the mirror accepted. Traced through the harness (tracker-study 48464973883 and 48465489993, staging 9b0e271):
+  - The tracker held 80 frames, snapped to 20 at frame 566 and back to 80 at frame 572, each a snap (gain 1 at a period jump). The second snap's phase error compared a phase of the 20-frame period with a target of the 80-frame one, and read as a forward crossing of the accent. So the cycle counted at frame 557.2 (reported at 558) was reported again at 572, as one starting at 555.2.
+  - On the 18 reviews, 21 reports did the same, every one at a snap. 12 started before their predecessor (−0.4 to −338 ms: breakbeat-drive 1, dnb-energetic-breakbeat 2, garage-uk-2step 5, reggaeton-fuego-lento 2, techno-machine-drum 1, techno-minimal-01 1). 9 started 0.4–47 ms after it (afrobeat, breakbeat-background, edm-trap, garage 2, reggaeton 3, techno-dub). The next nearest start was 81 ms after its predecessor.
+- **A firmware bug, fixed on the chip (#431).** The same accent was counted twice. Each consumer of the cycle starts, checked:
+  - `beatCount` ticked twice, so the generators got a second beat event for one accent;
+  - S3 learned the kicks between the two starts twice: the cycle before ends at the earlier start with no heard bin, the one before that learned up to the later start, and the restated cycle collects from the earlier one. Its silence clock also counted the unheard cycle as a full period of silence. The kick gate's slot snapping runs inside S3's cycle, so it was hit the same way;
+  - the fold and the pattern bias read no cycle start (the fold comes from the ACF snapshot, the bias from the phase), and S1's pending switch applying at the extra report changes nothing it reports.
+
+  Now a forward correction counts a new accent (a cycle report and a beat) only if the cycle it implies begins more than 50 ms after the last one counted (`PhaseClock::newAccent`). 50 ms is the tolerance within which every score here treats two hits as one event. No correction at a constant period comes that close (it lands at least half a period on), and none of the 18 reviews' constant-period corrections changes. The study prints each run's count (`CYCLE ORDER`), 0 on the 18 reviews since the fix.
+- **The scorer's rule is T3's:**
+  - the cycles are the tracker's reports in report order, each predicting its own times over its own period from its own start;
+  - the predictions are pooled and matched one-to-one over the track;
+  - the span runs from the first report's start to the last report's end.
+  - A cycle that starts before its predecessor (from an older build, or any other source of cycles) is kept as reported: not reordered, dropped or clipped. Where two cycles overlap both predict, and a prediction left unmatched is false, as in T3 (`t3_windows`: two predictions at one time are two predictions).
+  - The reference no longer refuses such a cycle; the mirror never did. So PL and T3 agree on what a cycle is: with the kicks alone as anchors, PL's per-window F is T3's on the same cycles (L0).
+
 **(a) Lock F: next-cycle hit timing, precision counted.**
 - **Matching** as T3 (`pair_index`: maximum one-to-one at ±50 ms), predictions against anchors.
 - **Windows** as T3: 4 s with a 1 s hop after warm-up. Each pair counts in its anchor's window, and each unmatched prediction in its own.
@@ -2016,6 +2033,7 @@ So the question the score must answer is the owner's: does a predictor lock in w
 - **Micro aggregation:** a hand case of two scored windows and one unscored (F = 2/9 over both, 0.4 on the first alone, and reading u counting only the anchored one); and A3's shape with two predictors identical but for the break, one predicting the pattern in bars 18–21 (windows with no anchor), the other silent there: PL_f charges the first (derived 0.75 × 2S/(2S + U) against 0.75), PL_u is equal for both.
 - **Minor hits through one interface:** blinky_scoring's loader when it exists (sorted, its source named), else an empty set whose source says it is absent.
 - **Don't-care events** (owner, 2026-12-08: ghost snares are real but don't matter musically; PASCAL VOC's "difficult"): the scorer takes an optional don't-care set. After the anchors are matched, the predictions still unmatched are matched one-to-one (the same rule) to the don't-care events inside the span. Those predictions are neither hits nor false: not in U_p, not strays, not break predictions. A don't-care event is never an anchor, so missing one costs nothing. L0 case: brk with a ghost a 16th before each snare on 12; a predictor lighting the ghost scores F = 1 with the ghosts as don't-care (10/11 without), and one skipping it scores 1 either way. Mutants: don't-care matches counted as false; don't-care events matched before the anchors. The source is the owner's minor hits (above).
+- **A cycle that starts before its predecessor** (breakbeat-drive's shape, on 4/4): bar 20's cycle reported 60 ms late, then restated 2 frames (32 ms) earlier, 28 ms late. The restated cycle matches bar 20's anchors and the late one's 4 predictions are false, window by window as derived (F_w = 2m / (2m + u_p)); the micro F follows from the same counts. With the kicks alone as anchors, every window's F equals T3's (`t3_windows`) on the same cycles. With the restatement as the last report, the span ends at its end (report order). Mutants: dropping it, clipping it to its predecessor's start, refusing it (the reference until 2026-12-09), and sorting the cycles by start.
 - **Deduplication:**
   - the perfect predictor on 4/4 scores F = 1. Without deduplication it scores R = 4/6, F = 0.8;
   - a flam (a snare 30 ms after a kick) is one anchor;
@@ -2056,7 +2074,7 @@ So the question the score must answer is the owner's: does a predictor lock in w
 - maximum matching by augmenting paths;
 - runs counted anchor by anchor.
 
-The `confidence_study` mirror must equal it: integer outputs exactly (matches, runs, lock anchors, "not locked" counts), floats within 1e-12. It is checked on the L0 fixtures, on 200 random fixtures (random patterns, cycles jittered ±1 frame, random breaks and abstentions), and on the stored predictor outputs of one tracker-study run on every complete review.
+The `confidence_study` mirror must equal it: integer outputs exactly (matches, runs, lock anchors, "not locked" counts), floats within 1e-12. It is checked on the L0 fixtures, on 200 random fixtures (random patterns, cycles jittered ±1 frame, period jumps, some restating the cycle before so that it starts before its predecessor, random breaks and abstentions), and on the stored predictor outputs of one tracker-study run on every complete review.
 
 **L2, audio scenarios through the harness** (`synth.py` truths as anchors; each compares predictors at the same cycles, so the chip's cycle length affects both sides):
 - **A3:** the fold's rule on the truth's anchors (`sfold`) has τ = 0. The scorer's τ for the chip's fold equals a count by hand from its dumped predictions.
@@ -2068,7 +2086,9 @@ The `confidence_study` mirror must equal it: integer outputs exactly (matches, r
   - Generator tests as in §3.2: deterministic by seed; the truth matches the audio; the bass coincides with the accents within 2 ms.
 - A failed expectation here is a finding to trace, as in every L2, not a number to tune.
 
-**L3, L4, L6: not applicable.** No firmware changes.
+- **A2d, a period jump** (128 BPM, then 60 BPM from 30 s): the chip's cycles change period by more than 10% after the step, and the study's real-output parity passes on them (`test_pattern_lock_study.py`).
+
+**L3, L4, L6: not applicable.** No firmware changes. (The cycle-order fix above is a firmware change of its own, with its own tests in #431.)
 
 **L5, measurement:** only after L0–L2 pass. See "First use" below.
 

@@ -117,6 +117,23 @@ def chip_masks(run: X.Run, s3: list[SX.Dump], streams: dict) -> dict[str, list[t
     return out
 
 
+SAME_ACCENT_S = 0.050      # AudioTracker counts an accent once: no report within this of the last one (PhaseClock)
+
+
+def cycle_order(starts: list[float]) -> dict:
+    """The chip's cycle reports (starts s, in report order) that start before their predecessor, or within
+    SAME_ACCENT_S after it: the accent counted again, as a snap to another period did until 2026-12-09 (#431). They are
+    scored as reported, as T3 reads the tracker's cycles (plan 4.26, "Cycles in report order"); counted here so a
+    regression shows."""
+    where = []
+    for i in range(1, len(starts)):
+        d = starts[i] - starts[i - 1]
+        if d <= SAME_ACCENT_S:
+            where.append({"cycle": i, "t": round(starts[i], 4), "dt_ms": round(1000 * d, 2)})
+    return {"before": sum(w["dt_ms"] < 0 for w in where), "within_50ms": sum(w["dt_ms"] >= 0 for w in where),
+            "where": where}
+
+
 def lock_cycles(masks: list[tuple[float, float, np.ndarray]], lag: float) -> list:
     """A predictor's cycles on the label clock: (start, period s, predicted times, bins)."""
     out = []
@@ -363,7 +380,8 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path, parity
     for p in list(files.values()) + [s3d, sn, pcm]:
         Path(p).unlink(missing_ok=True)
     wraps = [C.wrap_remainder(c[1], q) * 1000 for c in cycles[FOLD]]
-    head = {"track": stem, "parity": n_par, "lag_kick_events": kchk.as_dict(), "end": round(end, 3),
+    head = {"track": stem, "parity": n_par, "cycle_order": cycle_order([c[0] for c in masks[FOLD]]),
+            "lag_kick_events": kchk.as_dict(), "end": round(end, 3),
             "boundaries": [{"t": b.t, "sources": list(b.sources), "type": b.type} for b in bnd],
             "sections_reviewed": owner is not None,
             "grid": {"source": "human labels (blinky_scoring.adtof_refine.track_grid)", "bpm": g["bpm"],
@@ -446,6 +464,17 @@ def f3(v) -> str:
     return "-" if v is None or (isinstance(v, float) and not math.isfinite(v)) else f"{v:+.3f}"
 
 
+def order_line(rows: list[dict]) -> str:
+    """The cycle reports out of order (cycle_order), over the tracks."""
+    b = sum(t["cycle_order"]["before"] for t in rows)
+    n = sum(t["cycle_order"]["within_50ms"] for t in rows)
+    on = [f"{t['track']} {t['cycle_order']['before']}/{t['cycle_order']['within_50ms']}" for t in rows
+          if t["cycle_order"]["where"]]
+    return (f"CYCLE ORDER: {b} of the chip's cycle reports start before their predecessor and {n} within 50 ms after "
+            f"it, on {len(on)} of {len(rows)} tracks" + (f" (before/within: {', '.join(on)})" if on else "") +
+            "; scored as reported (plan 4.26, \"Cycles in report order\")")
+
+
 def report(rows: list[dict]) -> str:
     L: list[str] = []
     L.append(f"PATTERN LOCK (plan 4.26): {len(rows)} complete reviews, PL = F - F0 at the chip's cycles (F summed "
@@ -459,6 +488,7 @@ def report(rows: list[dict]) -> str:
         L.append(f"  {t['track']:28s} {g['bpm']:7.2f} BPM  fit {g['fit_within_12ms']:.3f}"
                  f"{'  POOR' if g['poor_fit'] else '      '}  wrap {w['median']} / {w['max']} ms  "
                  f"minor {mn['n']} ({mn['source']})")
+    L.append(order_line(rows))
     L.append("")
     L.append("PER TRACK: PL_f h1 / PL_u h1 (each predictor's on its windows shared with the fold; beside, the fold's "
              "own PL_f h1 on all its windows)")
@@ -589,11 +619,11 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         for stem in stems:
             rows.append(study_track(stem, a.harness, a.fps, ffmpeg, Path(tmp), a.parity_only))
-            print(json.dumps({k: v for k, v in rows[-1].items() if k in ("track", "parity", "boundaries")},
+            print(json.dumps({k: v for k, v in rows[-1].items() if k in ("track", "parity", "cycle_order", "boundaries")},
                              default=str), flush=True)
     if a.parity_only:
         text = f"PARITY: the mirror equals the reference on {len(rows)} tracks ({sum(r['parity'] for r in rows)} " \
-               "comparisons); nothing scored"
+               "comparisons); nothing scored\n" + order_line(rows)
     else:
         text = report(rows)
     print()
