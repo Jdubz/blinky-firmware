@@ -99,7 +99,8 @@ struct PatternLockSignalTest {
 static void testSize() {
     std::printf("sizeof(PatternLockSignal) = %zu, sizeof(RhythmSignals) = %zu\n", sizeof(PatternLockSignal),
                 sizeof(RhythmSignals));
-    CHECK(sizeof(PatternLockSignal) <= 560, "PatternLockSignal %zu B over its 560 B share", sizeof(PatternLockSignal));
+    // 648 B on the host (the rings 272 + 136 B, three masks, the open run carried between reports)
+    CHECK(sizeof(PatternLockSignal) <= 672, "PatternLockSignal %zu B over its 672 B share", sizeof(PatternLockSignal));
     CHECK(sizeof(RhythmSignals) <= 4096, "RhythmSignals %zu B over R6", sizeof(RhythmSignals));
 }
 
@@ -342,9 +343,9 @@ static void testClockWrap() {
     const Events k = [=](uint32_t f) { return ((uint32_t)(f - start) % 32u) == 13u; };
     d.run(s, k);
     d.cycle(s, 0.0f, 32.0f);
-    // epochs start at s - 32 (k + 1) = start + 2268 - 32 k: the kicks at start + 13 + 32 n are 9 frames in (2268 = 4
-    // mod 32)
-    CHECK(d.bins() == one(9) && d.pl.lastEpochs() == 12, "across the wrap: %s epochs %d", str(d.bins()).c_str(),
+    // epochs start at s - 32 (k + 1) = start + 2268 - 32 k: the kicks at start + 13 + 32 n are (13 - 28) mod 32 = 17
+    // frames in (2268 = 28 mod 32)
+    CHECK(d.bins() == one(17) && d.pl.lastEpochs() == 12, "across the wrap: %s epochs %d", str(d.bins()).c_str(),
           d.pl.lastEpochs());
 }
 

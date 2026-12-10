@@ -97,7 +97,7 @@ public:
         } else {
             for (uint32_t f = last_ + 1; f != frame + 1; f++) {
                 const uint32_t i = f % RING;
-                if (bit(kick_, i)) { evicted_ = f - RING; haveEvicted_ = true; }   // ascending: the newest stays
+                if (bitAt(kick_, i)) { evicted_ = f - RING; haveEvicted_ = true; }   // ascending: the newest stays
                 clr(kick_, i);
                 clr(snare_, f % SN_RING);
             }
@@ -160,7 +160,7 @@ public:
     int hits() const { return popcount16((uint16_t)(hist_ & lowMask(histN_))); }
     // The predicted bins of the cycle in force (len() bins; 1 bin and none set when there is no pattern).
     int len() const { return haveCur_ ? curLen_ : 0; }
-    bool predicted(int j) const { return j >= 0 && j < curLen_ && bit(mask_, (uint32_t)j); }
+    bool predicted(int j) const { return j >= 0 && j < curLen_ && bitAt(mask_, (uint32_t)j); }
     int predictedCount() const {
         int n = 0;
         for (int j = 0; j < curLen_; j++) n += predicted(j) ? 1 : 0;
@@ -182,7 +182,7 @@ public:
         const int64_t now = (int64_t)(int32_t)(frame - curFrame_) * Q;
         for (int rep = 0; rep < 3; rep++) {
             for (int j = 0; j < curLen_; j++) {
-                if (!bit(mask_, (uint32_t)j)) continue;
+                if (!bitAt(mask_, (uint32_t)j)) continue;
                 const int64_t t = (int64_t)(-curBackQ_) + (int64_t)rep * curPQ_ + offsetQ(j, curPQ_, curLen_);
                 if (t >= now) {
                     frames = (float)(t - now) / (float)Q;
@@ -198,8 +198,8 @@ public:
     static bool samePattern(const uint8_t* x, const uint8_t* y, int n) {
         bool ax = false, ay = false;
         for (int j = 0; j < n; j++) {
-            ax = ax || bit(x, (uint32_t)j);
-            ay = ay || bit(y, (uint32_t)j);
+            ax = ax || bitAt(x, (uint32_t)j);
+            ay = ay || bitAt(y, (uint32_t)j);
         }
         if (!ax && !ay) return true;
         if (!ax || !ay) return false;
@@ -213,7 +213,7 @@ public:
     static int64_t offsetQ(int j, int32_t pQ, int nb) { return (int64_t)j * pQ / nb; }
 
 private:
-    static bool bit(const uint8_t* m, uint32_t i) { return (m[i >> 3] >> (i & 7)) & 1u; }
+    static bool bitAt(const uint8_t* m, uint32_t i) { return (m[i >> 3] >> (i & 7)) & 1u; }
     static void set(uint8_t* m, uint32_t i) { m[i >> 3] = (uint8_t)(m[i >> 3] | (1u << (i & 7))); }
     static void clr(uint8_t* m, uint32_t i) { m[i >> 3] = (uint8_t)(m[i >> 3] & ~(1u << (i & 7))); }
     static uint16_t lowMask(int n) { return n >= 16 ? (uint16_t)0xFFFF : (uint16_t)((1u << n) - 1u); }
@@ -224,9 +224,9 @@ private:
     }
     static bool covered(const uint8_t* x, const uint8_t* y, int n) {   // every bin of x has one of y within 1
         for (int j = 0; j < n; j++) {
-            if (!bit(x, (uint32_t)j)) continue;
+            if (!bitAt(x, (uint32_t)j)) continue;
             const int l = j == 0 ? n - 1 : j - 1, r = j == n - 1 ? 0 : j + 1;
-            if (!bit(y, (uint32_t)j) && !bit(y, (uint32_t)l) && !bit(y, (uint32_t)r)) return false;
+            if (!bitAt(y, (uint32_t)j) && !bitAt(y, (uint32_t)l) && !bitAt(y, (uint32_t)r)) return false;
         }
         return true;
     }
@@ -241,7 +241,7 @@ private:
         for (int32_t k = 0; k < RING; k++) {
             const uint32_t f = from - (uint32_t)k;
             if (!inRing(f, RING)) return false;
-            if (bit(kick_, f % RING)) { r = -k; return true; }
+            if (bitAt(kick_, f % RING)) { r = -k; return true; }
         }
         return false;
     }
@@ -264,14 +264,14 @@ private:
             int32_t i = baseK + rel;
             if (i < 0) i += RING;
             else if (i >= RING) i -= RING;
-            return bit(o->kick_, (uint32_t)i);
+            return bitAt(o->kick_, (uint32_t)i);
         }
         bool snare(int32_t rel) const {
             if (rel < minS || rel > maxRel) return false;
             int32_t i = baseS + rel;
             if (i < 0) i += SN_RING;
             else if (i >= SN_RING) i -= SN_RING;
-            return bit(o->snare_, (uint32_t)i);
+            return bitAt(o->snare_, (uint32_t)i);
         }
         int train(int32_t rel, bool withSnare) const { return (kick(rel) ? 1 : 0) + (withSnare && snare(rel) ? 1 : 0); }
     };
@@ -564,7 +564,7 @@ private:
                 const int32_t pq = stage == 0 ? prevPQ_ : curPQ_;
                 const int64_t s0 = stage == 0 ? (int64_t)(int32_t)(prevFrame_ - at) * Q - prevBackQ_ : sCur;
                 while (j < mlen) {
-                    if (bit(mk, (uint32_t)j)) {
+                    if (bitAt(mk, (uint32_t)j)) {
                         const int64_t t = s0 + offsetQ(j, pq, mlen);
                         if ((stage == 0 && t >= sCur) || t > 0) { j = mlen; break; }   // past its cycle, or not yet
                         if (t > low && (stage == 1 || t < sCur)) { tp = t; haveP = true; break; }
