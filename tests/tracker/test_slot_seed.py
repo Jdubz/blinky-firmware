@@ -246,3 +246,30 @@ def test_reference_mutants_disagree_with_the_mirror(mutant, monkeypatch):
     else:
         monkeypatch.setattr(R, "Q_SAVE", -1.0)
     assert compare(log) > 0
+
+
+# --- the study's rows and report on made-up tracks (no harness) ------------------------------------------------------
+
+
+def _row(name, d):
+    import slot_seed_study as SS
+    pair = (0.5 + d, 0.5)
+    brk = {"t": 40.0, "windows": 12, **{p: {"PL15_f": pair, "PL15_u": pair, "tau": (1.0 - d, 1.0), "hit": (True, False),
+                                            "seeds_in": 1} for p in SS.VARIANTS}}
+    whole = {p: {**{f"PL_{r}_h{h}": pair for r in "fu" for h in (1, 2, 4)}, "PL15_f": pair, "PL15_u": pair,
+                 "lock_share": (0.6, 0.5)} for p in SS.VARIANTS}
+    return {"track": name, "cycle_calls": 100, "breaks": [brk, {**brk, "t": 80.0}], "whole": whole,
+            "after_seed": {p: {"windows": 5, "PL_f": pair, "PL_u": pair} for p in SS.VARIANTS},
+            "actions": {p: {"new": 1, "seeded": 1} for p in SS.VARIANTS}}
+
+
+def test_study_primary_reads_breaks_and_the_report_renders():
+    import slot_seed_study as SS
+    rows = [_row(f"t{i}", 0.05 + 0.01 * i) for i in range(6)]
+    pr = SS.primary(rows)
+    for p in SS.VARIANTS:
+        assert pr[p]["PL15_f"]["n"] == 12 and pr[p]["PL15_f"]["mean"] > 0 and pr[p]["reading"].startswith("gain")
+        assert pr[p]["tau"]["mean"] < 0 and pr[p]["tau_reading"] == "faster"
+    text = SS.report(rows)
+    assert "PRIMARY" in text and "t5" in text and "12 breaks on 6 tracks" in text
+    assert SS.after_mask([10.0, 11.0, 20.0, 22.0], [10.0]).tolist() == [True, True, True, False]
