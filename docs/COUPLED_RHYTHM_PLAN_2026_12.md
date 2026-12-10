@@ -615,6 +615,22 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - per-track table;
   - camera check as the secondary review, with its delay budget.
 
+#### The refit on the 18 reviews, judged by PL (§7 Next item 3; pre-registered 2026-12-09, before any number)
+
+**Why:** the maps compiled into `RhythmSignals.h` (`PEAK_X/Y`, `REP_X/Y`) and `trustToGate`'s thresholds are the fit of 2026-12-03, on 11 reviews, before the known lag, the tracker's own cycles and #422's PAV fix (tied x pooled). The owner's measure is now the pattern lock (§4.26), so the refit is judged by whether Q predicts where the lock is lost.
+
+**Method (`trust_study.py`, tracker-study mode `trust`):**
+- **Windows:** trust_study's, unchanged (4 s, 1 s hop after warm-up, the tracker's own cycles at the known lag), on every complete review at run time (18 at corpus 91fcacb).
+- **The lock per window:** the fold's PL_w = F_w − F0_w at h = 1, exactly §4.26's (anchors = the human kicks and snares deduplicated, rot-16ths over 20 seeded draws, label breaks and reviewed markers as boundaries), on the same windows. Both readings, PL_f and PL_u. **The lock is lost in a window where PL_w ≤ 0** (no better than chance); kept where PL_w > 0; unscored windows are left out.
+- **Three Qs, each the min of its two maps (peakiness at the cycle start, `repPred`), applied to the window inputs as trust_study does:**
+  - **compiled:** the maps the chip runs, read from the header, through the firmware lookup;
+  - **refit_T3:** the existing method on the 18 reviews: leave one track out, PAV with tied x pooled (#422), the label T3 ≥ 0.5;
+  - **refit_PL:** the same method with the label PL_f,w > 0 (the lock itself).
+- **Primary rows (2 per reading, Holm over the 2):** per track, the refit's within-track AUROC for the lock kept against lost, minus the compiled Q's; the mean over tracks with the paired bootstrap 95% interval and the two-sided sign-flip p (`verdict.summarize`). A row reads gain or loss only when PL_f and PL_u both decide it (`verdict.primary_reading`, §4.26's rule).
+- **Secondary (never deciding):** each Q's pooled AUROC, low-quartile failure ratio and tracks +/− against the lock (both readings) and against T3; components alone; `rhythmStrength`. **What the trust feeds:** the beat gate (4a; `beatgatetrust` is off, so no LED changes today): at each generator's `rhythmStrength` open share (Water 0.3, Fire 0.5), the share of open windows whose lock is lost, for `rhythmStrength`, the compiled Q and each refit, with the matched Q thresholds (`trustToGate`'s knots).
+- **Caveat stated in advance:** the compiled maps were fitted on 11 of the 18 reviews, so on those they are partly in-sample, which favours them; the refits are held out on every track.
+- **Kept as a candidate.** The refit maps (all 18, 16 knots) are printed, not compiled. A refit changes `tq` and `beatTrust`, and the beat gate when `beatgatetrust` is on; it is a refit of fitted constants, not a correctness fix, so nothing on the chip changes without the owner.
+
 ### 4.12 D4: where is pattern prediction lost? (oracle substitution, as D1)
 
 **Question:** when the tracker fails to predict the next cycle's kicks (T3), is it the timing (where each cycle starts and how long it is: period and phase) or the pattern content (where in the cycle it expects kicks, from the bass-flux fold)? Phase 1 suggests timing: T3 0.74 with the phase stable, 0.41 without. D4 measures it per track, offline, with no firmware change.

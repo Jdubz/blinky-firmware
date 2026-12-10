@@ -135,3 +135,148 @@ def test_trust_study_loto_trains_on_the_other_tracks_only(monkeypatch):
     TS.loto_q(tracks)
     assert [s[0] for s in seen] == [3 * 80] * 4
     assert [s[1] for s in seen] == [id(ws) for ws in tracks.values()]
+
+
+# --- the refit judged by the pattern lock (plan 4.11, pre-registered 2026-12-09) -------------------------------------
+
+
+def test_compiled_maps_are_the_headers_and_monotone():
+    """The comparison is always against what the chip compiles: 16 knots per array, read from RhythmSignals.h, x
+    rising and y non-decreasing (the firmware lookup's assumptions), and the lookup at each knot gives its y."""
+    import trust_study as TS
+    maps = TS.compiled_maps()
+    src = TS.HEADER.read_text()
+    for name, (xs, ys) in maps.items():
+        assert len(xs) == len(ys) == 16
+        assert all(b > a for a, b in zip(xs, xs[1:])) and all(b >= a for a, b in zip(ys, ys[1:]))
+        assert all(T.lut(xs, ys, x) == y for x, y in zip(xs, ys))
+        assert f"{xs[0]}f" in src and f"{xs[-1]}f" in src, name   # read from the source, not a copy
+
+
+def test_compiled_maps_fail_on_a_missing_or_short_array(tmp_path):
+    import trust_study as TS
+    good = TS.HEADER.read_text()
+    bad = tmp_path / "h.h"
+    bad.write_text(good.replace("PEAK_Y[TRUST_KNOTS]", "PEAK_Z[TRUST_KNOTS]"))
+    with pytest.raises(ValueError):
+        TS.compiled_maps(bad)
+    bad.write_text(good.replace("0.5191f, ", ""))
+    with pytest.raises(ValueError):
+        TS.compiled_maps(bad)
+
+
+def test_lock_ok_reads_the_windows_pl():
+    import trust_study as TS
+    assert TS.lock_ok({"PL_f": 0.2}) == 1.0 and TS.lock_ok({"PL_f": 0.0}) == 0.0 and TS.lock_ok({"PL_f": -0.1}) == 0.0
+    assert math.isnan(TS.lock_ok({"PL_f": float("nan")})) and math.isnan(TS.lock_ok({}))
+    assert TS.lock_ok({"PL_f": -1.0, "PL_u": 0.3}, "u") == 1.0
+
+
+def _cycles_on(anchor_bins, bars=40, bar=2.0, nb=16, shift_bins=0):
+    """Tracker cycles of one bar each (harness clock = label clock: lag 0), each holding a pattern with peaks at
+    `anchor_bins` moved by shift_bins."""
+    import confidence_study as C
+    pat = np.zeros(nb)
+    pat[[(b + shift_bins) % nb for b in anchor_bins]] = 1.0
+    fps = C.FPS_SPECTRAL
+    return [C.TrackerCycle(int(round((4.0 + i * bar) * fps)), 0.0, bar * fps, pat.copy()) for i in range(bars)]
+
+
+def test_fold_lock_per_window_known_answers():
+    """The fold's per-window PL: a fold on the anchors keeps its lock (PL_w > 0) in every scored window; one an 8th
+    off (2 of 16 bins) misses every anchor and sits at or under chance (PL_w <= 0); an empty pattern abstains, F = F0
+    = 0, so PL_w = 0: lost, never below."""
+    import confidence_study as C
+    import trust_study as TS
+    bins = [0, 4, 8, 12]
+    anchors = np.array([4.0 + i * 2.0 + b / 16 * 2.0 for i in range(40) for b in bins])
+    starts = C.span_window_starts(80.0)
+    good = TS.fold_lock(_cycles_on(bins), 0.0, anchors, [], starts, 84.0, 0.125)
+    off = TS.fold_lock(_cycles_on(bins, shift_bins=2), 0.0, anchors, [], starts, 84.0, 0.125)
+    nul = TS.fold_lock([c._replace(pattern=np.zeros(16)) for c in _cycles_on(bins)], 0.0, anchors, [], starts, 84.0,
+                       0.125)
+    sc = np.isfinite(good["f"])
+    assert sc.sum() > 30
+    assert (good["f"][sc] > 0.4).all() and (good["u"][sc] > 0.4).all()
+    assert (off["f"][sc] <= 0).all()
+    assert np.allclose(nul["f"][sc], 0.0)
+
+
+def _pl_tracks(n_tracks=8, n=40, refit_good=True):
+    """Windows where Q_min ranks the lock perfectly and the compiled Q is flat (AUROC 0.5); Q_min_pl the reverse when
+    refit_good is False (the mutant: a refit that ranks the lock backwards)."""
+    tracks = {}
+    for j in range(n_tracks):
+        ok = (np.arange(n) % 2) == 0
+        x = np.where(ok, 0.8, 0.2) + 0.001 * np.arange(n)
+        tracks[f"t{j}"] = [{"PL_f": 0.2 if o else -0.1, "PL_u": 0.2 if o else -0.1, "T3": 0.6 if o else 0.1,
+                            "Q_compiled": 0.5, "Q_min": float(v), "Q_min_pl": float(v if refit_good else 1 - v)}
+                           for o, v in zip(ok, x)]
+    return tracks
+
+
+def test_refit_rows_read_a_consistent_gain_and_loss():
+    import trust_study as TS
+    good = TS.refit_rows(_pl_tracks())
+    assert good["refit_T3"]["f"]["mean"] == pytest.approx(0.5) and good["refit_T3"]["reading"] == "gain"
+    assert good["refit_PL"]["reading"] == "gain"
+    bad = TS.refit_rows(_pl_tracks(refit_good=False))
+    assert bad["refit_PL"]["f"]["mean"] == pytest.approx(-0.5) and bad["refit_PL"]["reading"] == "loss"
+    assert bad["refit_T3"]["reading"] == "gain"
+
+
+def test_refit_rows_need_both_readings():
+    """A refit that ranks PL_f's lock but not PL_u's (here PL_u says every window kept its lock, so no AUROC) is not
+    a gain: plan 4.26's rule, both readings must decide."""
+    import trust_study as TS
+    tr = _pl_tracks()
+    for ws in tr.values():
+        for w in ws:
+            w["PL_u"] = 0.3
+    rows = TS.refit_rows(tr)
+    assert rows["refit_T3"]["f"]["reading"] == "gain" and rows["refit_T3"]["reading"] != "gain"
+
+
+def test_track_auroc_is_within_track_not_pooled():
+    """The mutant a pooled AUROC would be: two tracks whose Q levels differ by track but rank nothing within either
+    give 0.5 per track, though pooled they separate perfectly."""
+    import trust_study as TS
+    tr = {"a": [{"PL_f": 0.2 if i % 2 else -0.2, "Q_compiled": 0.9} for i in range(20)],
+          "b": [{"PL_f": 0.2 if i % 2 else -0.2, "Q_compiled": 0.1} for i in range(20)]}
+    assert [TS.track_auroc(ws, "Q_compiled", "f") for ws in tr.values()] == [0.5, 0.5]
+    tr2 = {"a": [{"PL_f": 0.2, "Q_compiled": 0.9}] * 10, "b": [{"PL_f": -0.2, "Q_compiled": 0.1}] * 10}
+    assert math.isnan(TS.track_auroc(tr2["a"], "Q_compiled", "f"))
+    assert TS.pl_eval(tr2, ["Q_compiled"])[0]["auroc"] == 1.0
+
+
+@pytest.mark.parametrize("impl,must_pass", [("loto", True), ("leaky", False)])
+def test_trust_study_pl_target_loto_shows_no_leak(impl, must_pass):
+    """The PL-target refit's leave-one-track-out, as the T3 one's leak test: the label is the lock (PL_f > 0)."""
+    import trust_study as TS
+    tracks = private_q_tracks()
+    for ws in tracks.values():
+        for w in ws:
+            w["PL_f"] = 0.1 if w["T3"] >= 0.5 else -0.1
+    if impl == "loto":
+        TS.loto_q(tracks, "PL")
+    else:
+        allw = [w for ws in tracks.values() for w in ws]
+        for ws in tracks.values():
+            TS.add_q(allw, ws, "PL")
+    for key in ("peak_wrap_pl", "rep_pl", "Q_min_pl"):
+        a = [TS.track_auroc(ws, key, "f") for ws in tracks.values()]
+        assert np.isfinite(a).all(), (key, a)
+        if must_pass:
+            assert all(abs(x - 0.5) < 1e-9 for x in a), (key, a)
+        else:
+            assert all(x > 0.54 for x in a), (key, a)
+
+
+def test_add_compiled_applies_the_firmware_lookup_and_min():
+    import trust_study as TS
+    maps = {"peak_wrap": ([0.0, 0.5], [0.1, 0.9]), "rep": ([0.0, 0.5], [0.2, 0.6])}
+    tr = {"t": [{"peakiness": 0.6, "rep_pred": 0.6}, {"peakiness": 0.1, "rep_pred": float("nan")},
+                {"peakiness": float("nan"), "rep_pred": float("nan")}]}
+    TS.add_compiled(tr, maps)
+    assert tr["t"][0]["Q_compiled"] == pytest.approx(0.6) and tr["t"][1]["Q_compiled"] == pytest.approx(0.1)
+    assert math.isnan(tr["t"][2]["Q_compiled"])
