@@ -560,13 +560,13 @@ private:
             bool haveP = false;
             while (stage < 2 && !haveP) {
                 const uint8_t* mk = stage == 0 ? prevMask_ : mask_;
-                const int len = stage == 0 ? prevLen_ : curLen_;
+                const int mlen = stage == 0 ? prevLen_ : curLen_;
                 const int32_t pq = stage == 0 ? prevPQ_ : curPQ_;
                 const int64_t s0 = stage == 0 ? (int64_t)(int32_t)(prevFrame_ - at) * Q - prevBackQ_ : sCur;
-                while (j < len) {
+                while (j < mlen) {
                     if (bit(mk, (uint32_t)j)) {
-                        const int64_t t = s0 + offsetQ(j, pq, len);
-                        if ((stage == 0 && t >= sCur) || t > 0) { j = len; break; }   // past its cycle, or not yet
+                        const int64_t t = s0 + offsetQ(j, pq, mlen);
+                        if ((stage == 0 && t >= sCur) || t > 0) { j = mlen; break; }   // past its cycle, or not yet
                         if (t > low && (stage == 1 || t < sCur)) { tp = t; haveP = true; break; }
                     }
                     j++;

@@ -1333,6 +1333,7 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
 #endif
     }
     // The pattern lock's fold borrows updatePlpAnalysis' buffers: never in use across calls (all on this task).
+    // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
     static_assert(PatternLockSignal::MAX_BINS <= MAX_PATTERN_LEN, "the pattern lock's fold fits the scratch buffers");
     rhythmSignals_.setPatternLockVariant(patternLockVariant);
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
