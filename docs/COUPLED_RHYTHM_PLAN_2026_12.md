@@ -5183,7 +5183,7 @@ The oracle's PL at h = 1 against the fold: PL_f +0.139, PL_u +0.131 (q 0.003 eac
 
 §4.11's refit (pre-registered there, "The refit on the 18 reviews, judged by PL") on the 18 complete reviews. It is a candidate only: nothing on the chip changed.
 - **Screening only (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that."):** every number here comes from the host harness. Before any refit is proposed, it needs confirmation on the box's real chips, with Q and its inputs streamed (`tq`, `fpk`, `rp`) beside the period and phase (`per`, `ph`) the windows are scored on.
-- **Run:** tracker-study 48484645633, `trust`, branch `trust-refit-pl` at `e71c2ec` (staging `e98f0b8` plus the study). Truth: blinky-corpus main `91fcacb`. The study's test gate passed first. An earlier run (48481923230) failed at the gate, on an existing test whose stand-in for `add_q` lacked the new target argument; the fix was in the test only.
+- **Run:** tracker-study 48484645633, `trust`, branch `trust-refit-pl` at `e71c2ec` (staging `e98f0b8` plus the study; tag `measured-trust-refit-2026-12-09`; merged in #438 as `d019dd4`). Truth: blinky-corpus main `91fcacb`. The study's test gate passed first. An earlier run (48481923230) failed at the gate, on an existing test whose stand-in for `add_q` lacked the new target argument; the fix was in the test only.
 - **What is compared:** within each track, how well a Q orders the windows by whether the fold kept its lock (PL_w > 0, at h = 1), as AUROC:
   - **Q_compiled:** the maps the chip compiles, read from `RhythmSignals.h`;
   - **refit_T3:** the 12-03 method refit leave-one-track-out with the PAV fix (#422), label T3 ≥ 0.5;
@@ -5244,7 +5244,8 @@ The oracle's PL at h = 1 against the fold: PL_f +0.139, PL_u +0.131 (q 0.003 eac
 
 §4.5's what-if ("The period by PL", pre-registered there): the tracker's period candidates are kept in the family of S1's lock (S1), at S1's own multiple (S1_exact), or in the family of S2's kick+snare vote (vote). The fold and its cycles follow that period, and each run's fold at its own cycles is scored against today's fold at today's cycles. Harness only: nothing on the chip changed.
 - **Screening only (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that."):** every number here comes from the host harness. A 4c proposal would need confirmation on the box's real chips, with S1's lock (`lp`, `lsup`) streamed beside the period and phase in force (`per`, `ph`). That needs the switch built in the firmware (reported only), so the chip folds on the lock.
-- **Run:** tracker-study 48482854818, `period_lock`, branch `period-by-pl` at `aa14ff0` (staging `e98f0b8` plus the what-if). Truth: blinky-corpus main `91fcacb`, 18 complete reviews.
+- **Run:** tracker-study 48482854818, `period_lock`, branch `period-by-pl` at `aa14ff0` (staging `e98f0b8` plus the what-if; tag `measured-item8-period-2026-12-09`). Truth: blinky-corpus main `91fcacb`, 18 complete reviews.
+  - Reproduced after rebasing onto staging `34efcdc` (#436's `predictors` argument): tracker-study 48492463648 at `747d1d8`, with the primary, stability and re-lock sections identical.
   - The study's test gate passed first: L1, L2 and L4 with their mutants.
   - On every review, the variant outputs equal the reference's (`pattern_lock_study.parity`, 180 comparisons).
 - **The minor flags:** none is pinned yet, so this reads like §9's provisional pattern-lock run: every labelled hit counts.
