@@ -2639,7 +2639,7 @@ In order:
 3. ~~**Refit the trust maps on the 18 reviews**~~ **Done 2026-12-09 (§9, tracker-study 48484645633):** neither refit decides the per-track AUROC row (the T3-label refit −0.015 PL_f, Holm 0.22; the PL-label refit +0.009, Holm 0.72). The compiled maps stay, and the PL-label refit is kept as a candidate: it helps strongly on dubstep (0.52 → 0.79), the one track where the compiled Q can't see the lock. Nothing on the chip changed.
 4. **Item 8, the period, judged by PL** instead of T3.
 5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
-6. **4b, slot-cache seeding** (phase 4; item 10).
+6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design.
 7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** designed and pre-registered; the study (`pattern_signal`) measures K, K_freeze, K_hold and K_snare with the stability and repeatability rows, then the winner is ported to both chips, reported only.
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -5210,6 +5210,50 @@ The oracle's PL at h = 1 against the fold: PL_f +0.139, PL_u +0.131 (q 0.003 eac
 
   The compiled Q is as good as or better than either refit at Fire's threshold. refit_T3 is slightly better at Water's.
 - **Decision (mine, within the task's rule):** keep the compiled maps; nothing on the chip changes. A refit of fitted constants changes `tq`, `beatTrust` and the gate when `beatgatetrust` is on, so it is a behaviour change, not a correctness fix, and neither refit cleared its row. The refit_PL maps (printed in the run's report and kept in `study.json`) stay as a candidate for 4a or 4d. dubstep's case says Q needs an input that sees a stably wrong period, not new knots.
+
+### 4b, slot-cache seeding: the offline what-if (2026-12-09)
+
+The phase 4 section's what-if ("4b, slot-cache seeding: the offline what-if", pre-registered there): the chip's signals trace is replayed through the mirror with 4b's slot cache beside S3 (no confidence boost, save gate Q ≥ 0.462, a reset on S1's switch, recall writing the slot's saved posterior into S3 at 2 cycles per bin). The seeded 1x is set against today's 1x. Harness only: nothing on the chip changed.
+- **Run:** tracker-study 48488757107, `slot_seed`, branch `slot-seed-whatif` at `a3886ea` (staging `e98f0b8` plus the what-if). Truth: blinky-corpus main `91fcacb`, 18 complete reviews.
+  - The study's test gate passed first (2005 passed, 1 xfailed): L0, L1 with its reference mutants, L2 and L4.
+  - With the cache off, the replay equals the chip's `--s3-dump` bin for bin at all 4159 cycle calls.
+  - A first run (48484509165) passed the gate but failed in the report: a per-track key shadowed the track's name. It was fixed, and the report gained a test.
+- **No minor flags are pinned yet:** every labelled hit counts, as in the provisional pattern-lock run.
+
+**Primary rows (the unit is the label break; Holm over the 2 variants per row)**
+
+| variant | PL15_f mean [95%] | Holm | PL15_u mean [95%] | Holm | τ mean [95%] s | Holm | reading |
+|---|---|---|---|---|---|---|---|
+| 1x_seed (replace) | −0.000 [−0.000, +0.000] | 1.00 | −0.000 [−0.000, +0.000] | 1.00 | +0.000 [+0.000, +0.000] | 1.00 | within noise; τ not decided |
+| 1x_seed_add | +0.011 [+0.000, +0.033] | 1.00 | +0.011 [+0.000, +0.033] | 1.00 | −0.147 [−0.441, +0.000] | 1.00 | within noise; τ not decided |
+
+- **Per break** (9 breaks on 6 tracks): every row is 0 except trance-party at 56.5 s under add, PL15 +0.099 and τ −1.32 s.
+  - No seed lands in the 15 s after any break. trance-party's change comes from an add seed before the break whose extra counts carried through it.
+  - As the pre-registration expected: S3 freezes rather than forgets through a gap of up to 32 s, so after a break the active slot matches and S3 still holds its counts. There is nothing to recall.
+- **Where the cache acts at all:** 1034 checks on the 18 tracks.
+  - It opens 24 slots: Q reaches 0.462 at a check on 12 tracks only, and never on 6.
+  - S1's switches clear the slots 55 times. garage-uk-2step alone clears 11 times; afrobeat-feelgood-groove and amapiano-vibez 8 to 9 times each.
+  - It seeds 18 times (replace) or 15 times (add), on 7 tracks.
+
+  | track | seeds (replace) | PL_f 15 s after its seeds, replace / add | whole-track PL_f, replace / add |
+  |---|---|---|---|
+  | techno-minimal-emotion | 6 | −0.055 / −0.035 | −0.029 / −0.020 |
+  | techno-dub-groove | 3 | −0.074 / +0.003 | −0.030 / −0.003 |
+  | trance-party | 2 | −0.030 / +0.145 | −0.009 / +0.011 |
+  | trance-infected-vibes | 2 | −0.001 / +0.015 | +0.012 / +0.009 |
+  | afrobeat-feelgood-groove | 2 | −0.012 / +0.000 | −0.004 / +0.000 |
+  | amapiano-vibez | 2 | +0.010 / +0.000 | +0.000 / +0.000 |
+  | techno-deep-ambience | 1 | +0.000 / +0.000 | +0.000 / +0.000 |
+
+- **Secondary** (BH q, none under 0.05):
+  - Whole-track PL_f at h = 1: replace −0.003, add −0.000.
+  - PL_f in the 15 s after each seed: replace −0.023 (7 tracks), add +0.018.
+  - Lock share +0.002 for both; entry hit 0 for both.
+- **Reading per track:** replacing S3's counts with a recalled section's at 2 cycles hurts where it fires most (the two minimal and dub techno tracks): the recalled posterior is weaker than what S3 was holding. Adding them is neutral to positive (trance-party +0.145 after its seeds). Neither decides, and neither acts at the breaks the row measures.
+- **Decision (mine):** 4b doesn't clear its bar, so there is no port to the chips and no phase 4 proposal. The what-if, the mirror's cache (off by default) and the reference stay, so a later design can be measured the same way. Two findings for the plan:
+  - At these breaks, section memory between sections isn't S3's bottleneck: S3 already survives them.
+  - The Q save gate rarely opens (12 of 18 tracks ever) and S1's switches clear the cache often. Both limit any slot design on these reviews.
+  - If 4b returns, add is the variant to carry: it never lost PL15, and its largest whole-track loss is −0.020 (techno-minimal-emotion).
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
