@@ -82,14 +82,20 @@ FREEZE_BACK = int(R.FREEZE_BACK)
 # --- the candidates' rules (the mirror) ------------------------------------------------------------------------------
 
 
-def freeze_fold(events_f, start_f: float, period_f: float) -> np.ndarray:
-    """K_freeze's mask: the fold's rules with the break epochs skipped (pattern_signal_ref.fold's freeze, in numpy)."""
+def kick_fold(events_f, start_f: float, period_f: float, freeze: bool = False) -> np.ndarray:
+    """K's mask (freeze: K_freeze's): the fold's rules (memory_loss_study.fold_pattern, fold_mask) on the events before
+    the start, in numpy; freeze skips the break epochs (pattern_signal_ref.fold's freeze). The train is built from
+    an integer origin `off`, and each epoch is read at its absolute position (e0 + j P / nb, as the reference computes
+    it) less off: the subtraction is exact, so every epoch's values equal the reference's bit for bit. Exact epoch
+    values matter: equal values (one event at the same phase in two epochs) decide which epoch the Winsorizing drops,
+    and a position computed on another origin (pattern_lock_study.local_fold's) can break such a tie either way and
+    move the pattern by a whole epoch's weight (found by the real-output parity, 2026-12-10)."""
     ev = np.sort(np.round(np.asarray(events_f, float)))
     ev = ev[ev < start_f]
     P = float(period_f)
     nb = max(2, int(P))
     pos = np.arange(nb) * (P / nb)
-    off = max(0, int(math.floor(start_f)) - FREEZE_BACK - 8)
+    off = max(0, int(math.floor(start_f)) - (FREEZE_BACK if freeze else M.FOLD_BUFFER) - 8)
     x = M.impulse_train(ev[ev >= off - 1] - off, int(math.floor(start_f)) - off + 4)
     idx = np.arange(len(x), dtype=float)
     vals = []
@@ -98,12 +104,13 @@ def freeze_fold(events_f, start_f: float, period_f: float) -> np.ndarray:
     while len(vals) < M.FOLD_EPOCHS:
         e0 = start_f - (k + 1) * P
         k += 1
-        if e0 < 0 or e0 < start_f - min(M.FOLD_BUFFER + skipped * P, FREEZE_BACK):
+        reach = min(M.FOLD_BUFFER + skipped * P, FREEZE_BACK) if freeze else M.FOLD_BUFFER
+        if e0 < 0 or e0 < start_f - reach:
             break
-        if in_break(ev, e0, P, start_f):
+        if freeze and in_break(ev, e0, P, start_f):
             skipped += 1
             continue
-        vals.append(np.interp(e0 - off + pos, idx, x, left=0.0, right=0.0))
+        vals.append(np.interp((e0 + pos) - off, idx, x, left=0.0, right=0.0))
     return M.fold_mask(weighted_fold(vals, nb))
 
 
@@ -301,9 +308,9 @@ def candidate_cycles(run: X.Run, oracle_f: np.ndarray, parity_ref: bool = False)
         ks = np.sort(np.concatenate([kk, sd]))
         row = (frame, start_f, period)
         out[FOLD].append((*row, fm))
-        out["K"].append((*row, PS.local_fold(kk, start_f, period)))
-        out["K_freeze"].append((*row, freeze_fold(kk, start_f, period)))
-        out["K_snare"].append((*row, PS.local_fold(ks, start_f, period)))
+        out["K"].append((*row, kick_fold(kk, start_f, period)))
+        out["K_freeze"].append((*row, kick_fold(kk, start_f, period, freeze=True)))
+        out["K_snare"].append((*row, kick_fold(ks, start_f, period)))
         out[ORACLE].append((*row, PS.local_fold(oracle_f, start_f, period)))
         if parity_ref:
             ref["K"].append(R.fold([e for e in kk if e < start_f], start_f, period))
@@ -344,8 +351,9 @@ def tied(pat: list, j: int) -> bool:
 
 def parity(cc: dict, sig: dict) -> int:
     """Masks, K_hold, the lock series and the derived counts: the mirror against the reference. The folds' masks must
-    be equal except at bins where the reference's pattern is tied within TIE (the two compute the train's positions on
-    different origins, so an exact tie can fall either way; counted in "ties"); K_hold and the lock series are the
+    be equal except at bins where the reference's pattern is tied within TIE (the epochs' values are equal bit for bit,
+    kick_fold, but the bins' mean and the weights' exp may differ by an ulp, so an exact tie between bins can fall
+    either way; counted in "ties"); K_hold and the lock series are the
     reference's rules run on the mirror's masks, and must be equal exactly. Returns the comparisons made; raises
     AssertionError at the first difference."""
     n = 0
