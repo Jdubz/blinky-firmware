@@ -433,15 +433,21 @@ def pl_cycles(ctx: Ctx, variant: str) -> list[dict]:
     return ctx.once("pl:" + variant, go)
 
 
-def pl_masks(cycles: list[dict]) -> list:
-    """The dump's predictions as a feature's cycles: (report start s, period s, bin mask), harness clock."""
-    return [(C.report_start(c["frame"], c["back"]), c["period"] / FPS, c["mask"]) for c in cycles]
+def pl_masks(cycles: list[dict], calls: list | None = None) -> list:
+    """The dump's predictions as a feature's cycles: (report start s, period s, bin mask), harness clock. calls: the
+    run's cycle calls (Ctx.calls), one per dump line at the same frame; their back and period (the signals trace's
+    %.9g) are used rather than the dump's %.6g copies."""
+    if calls is None:
+        return [(C.report_start(c["frame"], c["back"]), c["period"] / FPS, c["mask"]) for c in cycles]
+    if len(calls) != len(cycles) or any(c["frame"] != f for c, (_, f, _, _) in zip(cycles, calls)):
+        raise ValueError(f"the pattern lock dump ({len(cycles)} cycles) doesn't match the run's {len(calls)} calls")
+    return [(C.report_start(f, back), per / FPS, c["mask"]) for c, (_, f, back, per) in zip(cycles, calls)]
 
 
 def _pl_feature(name: str, doc: str) -> None:
     @feature(name, "kick", "lock signal", doc)
     def _(ctx: Ctx) -> list:
-        return pl_masks(pl_cycles(ctx, name))
+        return pl_masks(pl_cycles(ctx, name), ctx.calls())   # the switch moves no call (#443's L4)
 
 
 for _name, _doc in (("K", "4.27's lock signal, the chip's C++ (--pl-variant=K): the fold's rule on the gated kicks"),

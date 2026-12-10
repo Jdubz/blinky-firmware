@@ -509,3 +509,8 @@ def test_read_pl_dump(tmp_path):
     assert not c[0]["mask"].any() and np.flatnonzero(c[1]["mask"]).tolist() == [0, 4] and len(c[1]["mask"]) == 8
     s, per, mask = CS.pl_masks(c)[1]
     assert s == pytest.approx((132 - 32) / 62.5) and per == pytest.approx(32 / 62.5)
+    calls = [(0, 100, 32.0000004, 32.0000004), (5, 132, 32.0000004, 32.0000004)]
+    s2, per2, _ = CS.pl_masks(c, calls)[1]
+    assert s2 == (132 - 32.0000004) / 62.5 and per2 == 32.0000004 / 62.5      # the trace's precision
+    with pytest.raises(ValueError):
+        CS.pl_masks(c, [(0, 100, 32.0, 32.0), (5, 133, 32.0, 32.0)])
