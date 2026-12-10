@@ -2639,7 +2639,7 @@ In order:
 3. ~~**Refit the trust maps on the 18 reviews**~~ **Done 2026-12-09 (§9, tracker-study 48484645633):** neither refit decides the per-track AUROC row (the T3-label refit −0.015 PL_f, Holm 0.22; the PL-label refit +0.009, Holm 0.72). The compiled maps stay, and the PL-label refit is kept as a candidate: it helps strongly on dubstep (0.52 → 0.79), the one track where the compiled Q can't see the lock. Nothing on the chip changed.
 4. **Item 8, the period, judged by PL** instead of T3.
 5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
-6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design.
+6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
 7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** designed and pre-registered; the study (`pattern_signal`) measures K, K_freeze, K_hold and K_snare with the stability and repeatability rows, then the winner is ported to both chips, reported only.
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -2700,6 +2700,8 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 | **4g** | Fold the accent at the fractional period (`plpPeriodF_`), not the integer one | The accent residual on synthetic tempos (§9, D3 follow-up) falls to within one frame at every tempo; T2, T3 on the reviews | A correctness bug in a proven path, confirmed at correlation 0.95: the cheapest real improvement phase 2 found |
 
 #### 4b, slot-cache seeding: the offline what-if (§7 Next item 6; designed and pre-registered 2026-12-09, before any number)
+
+**Retired 2026-12-09, after its measurement (owner: one implementation of chip logic, the C++, with no Python reference or mirror copies).** The Python what-if below (a slot cache in the mirror `rhythm_signals_ref`, its reference `slot_seed_ref.py`, `slot_seed_whatif.py`, `slot_seed_study.py` and their tests) was not merged. It is kept for provenance at tag `whatif-4b-slot-seed-2026-12-09` (`a3886ea`, the measured commit). If 4b returns, it is built in RhythmSignals' C++ behind a harness switch, with host-built C++ known answers (`tests/unit/`), harness invariants, mutants, L4, L6 and `Hardware test (PR)`.
 
 **The design (4b's four rules, made concrete):**
 - **Where:** beside S3 in RhythmSignals' mirror (`rhythm_signals_ref.SlotSeed`, off unless enabled), since the cache's only write is now S3's counts. The keys stay today's (`AudioTracker::checkPatternSlots`): the pattern at the cycle start resampled to 16 bins, cosine similarity, recall over 0.70, a new slot under 0.40, reinforcement at 0.15, 4 slots by LRU. A check runs every 4th cycle call (today: every 4 beats behind `plpConfidence_ > 0.1`; the confidence gate goes with the boost).
@@ -5213,6 +5215,8 @@ The oracle's PL at h = 1 against the fold: PL_f +0.139, PL_u +0.131 (q 0.003 eac
 
 ### 4b, slot-cache seeding: the offline what-if (2026-12-09)
 
+**Retired 2026-12-09, after its measurement (owner: one implementation of chip logic, the C++, with no Python reference or mirror copies).** The Python what-if below (a slot cache in the mirror `rhythm_signals_ref`, its reference `slot_seed_ref.py`, `slot_seed_whatif.py`, `slot_seed_study.py` and their tests) was not merged. It is kept for provenance at tag `whatif-4b-slot-seed-2026-12-09` (`a3886ea`, the measured commit). If 4b returns, it is built in RhythmSignals' C++ behind a harness switch, with host-built C++ known answers (`tests/unit/`), harness invariants, mutants, L4, L6 and `Hardware test (PR)`.
+
 The phase 4 section's what-if ("4b, slot-cache seeding: the offline what-if", pre-registered there): the chip's signals trace is replayed through the mirror with 4b's slot cache beside S3 (no confidence boost, save gate Q ≥ 0.462, a reset on S1's switch, recall writing the slot's saved posterior into S3 at 2 cycles per bin). The seeded 1x is set against today's 1x. Harness only: nothing on the chip changed.
 - **Run:** tracker-study 48488757107, `slot_seed`, branch `slot-seed-whatif` at `a3886ea` (staging `e98f0b8` plus the what-if). Truth: blinky-corpus main `91fcacb`, 18 complete reviews.
   - The study's test gate passed first (2005 passed, 1 xfailed): L0, L1 with its reference mutants, L2 and L4.
@@ -5250,7 +5254,7 @@ The phase 4 section's what-if ("4b, slot-cache seeding: the offline what-if", pr
   - PL_f in the 15 s after each seed: replace −0.023 (7 tracks), add +0.018.
   - Lock share +0.002 for both; entry hit 0 for both.
 - **Reading per track:** replacing S3's counts with a recalled section's at 2 cycles hurts where it fires most (the two minimal and dub techno tracks): the recalled posterior is weaker than what S3 was holding. Adding them is neutral to positive (trance-party +0.145 after its seeds). Neither decides, and neither acts at the breaks the row measures.
-- **Decision (mine):** 4b doesn't clear its bar, so there is no port to the chips and no phase 4 proposal. The what-if, the mirror's cache (off by default) and the reference stay, so a later design can be measured the same way. Two findings for the plan:
+- **Decision (mine):** 4b doesn't clear its bar, so there is no port to the chips and no phase 4 proposal. The Python what-if is retired, not merged (see the note above). Findings for the plan:
   - At these breaks, section memory between sections isn't S3's bottleneck: S3 already survives them.
   - The Q save gate rarely opens (12 of 18 tracks ever) and S1's switches clear the cache often. Both limit any slot design on these reviews.
   - If 4b returns, add is the variant to carry: it never lost PL15, and its largest whole-track loss is −0.020 (techno-minimal-emotion).

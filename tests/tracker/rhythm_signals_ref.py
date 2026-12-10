@@ -246,127 +246,6 @@ def top_family(gs):
     return counts[best], reps[best], cent[best]
 
 
-# --- 4b: the slot cache that seeds S3 (plan phase 4 step 4b, "Slot-cache seeding"; harness what-if only) -----------
-# Off unless RhythmSignals.enable_slots() is called: every output above is unchanged with it off. The keys are
-# AudioTracker::checkPatternSlots' (16-bin digests of the pattern at the cycle start, cosine similarity, its thresholds
-# and LRU); what changes: no confidence boost, the save gate is Q, the slots clear on S1's switch, each slot carries
-# S3's posterior at its last save, and a recall writes it into S3 at N0 cycles' strength.
-SLOT_COUNT, SLOT_BINS = 4, 16
-SLOT_SWITCH, SLOT_NEW, SLOT_RATE = F(0.70), F(0.40), F(0.15)   # AudioTracker.h's slotSwitch/New threshold, update rate
-SLOT_CHECK_CYCLES = 4         # a check every 4 cycle calls (today: every 4 beats)
-SLOT_Q_SAVE = F(0.462)        # save and reinforce only with Q at least this (Fire's 0.5 under trustToGate)
-SLOT_N0 = 2                   # a seed's strength: N0 whole cycles of counts per bin
-SEED_MODES = ("replace", "add")
-
-
-def resample(src, n):
-    """AudioTracker::resamplePattern (linear, wrapping), float32."""
-    m = len(src)
-    out = []
-    for i in range(n):
-        pos = F(F(i) / F(n) * F(m))
-        i0 = int(pos) % m
-        fr = F(pos - F(math.floor(pos)))
-        out.append(F(F(src[i0]) * F(F(1) - fr) + F(src[(i0 + 1) % m]) * fr))
-    return out
-
-
-def cosine(a, b):
-    """AudioTracker::cosineSimilarity, float32."""
-    dot, na, nb = F(0), F(0), F(0)
-    for x, y in zip(a, b):
-        dot, na, nb = F(dot + F(x * y)), F(na + F(x * x)), F(nb + F(y * y))
-    den = F(F(np.sqrt(na)) * F(np.sqrt(nb)))
-    return F(dot / den) if den > F(1e-10) else F(0)
-
-
-@dataclass
-class Slot:
-    key: list
-    age: int = 0
-    nb: int = 0               # S3's bins when its posterior was saved (0: none)
-    post: list = field(default_factory=list)
-
-
-class SlotSeed:
-    """4b's slot cache beside S3 (the mirror's; slot_seed_ref.py is its independent reference). check() runs at every
-    SLOT_CHECK_CYCLES-th cycle call, after S3 learned that cycle; it may write S3's counts (the seed)."""
-
-    def __init__(self, mode: str):
-        if mode not in SEED_MODES:
-            raise ValueError(mode)
-        self.mode = mode
-        self.slots: list[Slot | None] = [None] * SLOT_COUNT
-        self.active = -1
-        self.sw = 0
-        self.log: list[dict] = []
-
-    def _allocate(self):
-        for i, s in enumerate(self.slots):
-            if s is None:
-                return i
-        return max(range(SLOT_COUNT), key=lambda i: (self.slots[i].age, -i))
-
-    def check(self, rs: "RhythmSignals", frame: int):
-        entry = {"frame": int(frame), "switches": rs.switches, "q": float(rs.trust), "weakened": rs.s3_weakened,
-                 "s3": rs.s3_post() if rs.s3_active else None, "pattern": list(rs.last_pattern), "action": "none",
-                 "best": -1, "sim": 0.0, "seeded": None, "mean_count": rs.s3_mean_count() if rs.s3_active else 0.0,
-                 "counts": (rs.alpha[:rs.nb], rs.beta[:rs.nb]) if rs.s3_active else None, "after": None}
-        if rs.switches != self.sw:            # reset on a lock change (S1's switch)
-            self.slots, self.active, self.sw = [None] * SLOT_COUNT, -1, rs.switches
-            entry["cleared"] = True
-        rs.s3_weakened = False
-        self.log.append(entry)
-        if len(rs.last_pattern) < 2:
-            return
-        key = resample(rs.last_pattern, SLOT_BINS)
-        best, sim = -1, F(0)
-        for i, s in enumerate(self.slots):
-            if s is None:
-                continue
-            c = cosine(key, s.key)
-            if c > sim:
-                best, sim = i, c
-        entry["best"], entry["sim"] = best, float(sim)
-        save = not math.isnan(rs.trust) and rs.trust >= SLOT_Q_SAVE
-        post = entry["s3"]
-        strong = post is not None and rs.s3_mean_count() >= SLOT_N0 * 256
-        recall = best >= 0 and sim > SLOT_SWITCH and (best != self.active or entry["weakened"])
-        seeded = False
-        if recall and rs.s3_active and self.slots[best].nb:
-            seeded = rs.s3_seed(self.slots[best].nb, self.slots[best].post, self.mode)
-            entry["seeded"] = seeded
-            if seeded:
-                entry["after"] = (rs.alpha[:rs.nb], rs.beta[:rs.nb])
-        if best >= 0 and best != self.active and sim > SLOT_SWITCH:
-            self.active = best
-            for i, s in enumerate(self.slots):
-                if s is not None and i != best:
-                    s.age += 1
-            self.slots[best].age = 0
-            entry["action"] = "recall"
-        elif best == self.active and best >= 0 and sim > SLOT_NEW and save:
-            s = self.slots[best]
-            s.key = [F(F(k) * F(F(1) - SLOT_RATE) + F(c) * SLOT_RATE) for k, c in zip(s.key, key)]
-            if strong and not seeded:
-                if s.nb == len(post):
-                    s.post = [F(F(a) * F(F(1) - SLOT_RATE) + F(b) * SLOT_RATE) for a, b in zip(s.post, post)]
-                else:
-                    s.nb, s.post = len(post), list(post)
-            s.age = 0
-            entry["action"] = "reinforce"
-        elif sim < SLOT_NEW and save:
-            i = self._allocate()
-            self.slots[i] = Slot(key=list(key), nb=len(post) if strong else 0, post=list(post) if strong else [])
-            for j, s in enumerate(self.slots):
-                if s is not None and j != i:
-                    s.age += 1
-            self.active = i
-            entry["action"] = "new"
-        if seeded and entry["action"] == "none":
-            entry["action"] = "recall"
-
-
 class RhythmSignals:
     def __init__(self):
         self.presence, self.kick_pick, self.high_pick = Picker(16), Picker(8), Picker(8)
@@ -394,9 +273,6 @@ class RhythmSignals:
         self.have_prev, self.prev = False, (0, F(0), F(0), F(0), 0)
         self.peakiness = NAN
         self.trust_target, self.trust = NAN, NAN
-        self.last_pattern: list = []
-        self.slot_seed: SlotSeed | None = None   # 4b (enable_slots); None: off
-        self.s3_weakened, self.cycle_calls = False, 0
 
     # --- calls ---
     def on_frame(self, frame, bass, high, sflux):
@@ -452,15 +328,11 @@ class RhythmSignals:
         start = F(F(int(frame)) - F(back))
         lock = self.L if (self.locked and F(self.lock_frame) <= start) else F(0)
         self.prev = (int(frame), F(back), F(period), lock, self.switches)   # the lock and its identity (prevSw_)
-        self.cycle_calls += 1
-        if self.slot_seed is not None and self.cycle_calls % SLOT_CHECK_CYCLES == 0:
-            self.slot_seed.check(self, int(frame))
 
     def on_pattern(self, p):
         p = [F(x) for x in p]
         if not p:
             return
-        self.last_pattern = p
         mx, mn, s = p[0], p[0], F(0)
         for x in p:
             mx, mn = max(mx, x), min(mn, x)
@@ -527,7 +399,6 @@ class RhythmSignals:
         return max(nb, 4)
 
     def _s3_reset(self):
-        self.s3_weakened = True
         self.alpha, self.beta = [0] * MAX_BINS, [0] * MAX_BINS
         self.gate_c, self.gate_n = [0] * MAX_BINS, [0] * MAX_BINS
         self.ema, self.below = NAN, 0
@@ -582,44 +453,6 @@ class RhythmSignals:
                 self.gate_c[i], self.gate_n[i] = c, n
             self.nb = nn
         self.cycle = F(period)
-        return True
-
-    # --- 4b's hooks into S3 (only SlotSeed calls them) ---
-    def enable_slots(self, mode: str):
-        self.slot_seed = SlotSeed(mode)
-
-    def s3_post(self) -> list:
-        """S3's posterior per bin (the 1x reads it): what a slot saves."""
-        return [self._p(i) for i in range(self.nb)]
-
-    def s3_mean_count(self) -> float:
-        return sum(self.alpha[i] + self.beta[i] for i in range(self.nb)) / max(1, self.nb)
-
-    def s3_seed(self, nb_saved: int, post: list, mode: str) -> bool:
-        """Write a saved posterior into S3 at SLOT_N0 cycles' strength: "replace" sets every bin's counts to it, "add"
-        adds them (halving at the ceiling as learning does). A saved bin count of a power-of-two multiple or fraction
-        of today's is tiled or averaged (S3's remap rule); any other: no seed (False)."""
-        nb = self.nb
-        if nb_saved == nb:
-            p = list(post)
-        elif nb_saved < nb and nb % nb_saved == 0 and (nb // nb_saved) in (2, 4):
-            p = [post[i % nb_saved] for i in range(nb)]
-        elif nb_saved > nb and nb_saved % nb == 0 and (nb_saved // nb) in (2, 4):
-            k = nb_saved // nb
-            p = [F(sum(post[i + j * nb] for j in range(k)) / F(k)) for i in range(nb)]
-        else:
-            return False
-        tot = SLOT_N0 * 256
-        for i in range(nb):
-            a = int(round(float(p[i]) * tot))
-            if mode == "replace":
-                self.alpha[i], self.beta[i] = a, tot - a
-            else:
-                self.alpha[i] += a
-                self.beta[i] += tot - a
-                while self.alpha[i] + self.beta[i] > COUNT_CEIL_Q8:
-                    self.alpha[i] //= 2
-                    self.beta[i] //= 2
         return True
 
     def _p(self, i):
@@ -726,7 +559,6 @@ class RhythmSignals:
                     self.ema = F(self.ema + F(F(1) - F(np.exp(-period / NOVELTY_EMA))) * F(self.rep_pred - self.ema))
                 if self.below >= NOVELTY_CYCLES:
                     self.below = 0
-                    self.s3_weakened = True
                     for i in range(nb):
                         self.alpha[i] //= 4
                         self.beta[i] //= 4
@@ -799,12 +631,10 @@ def parse_trace(path):
     return out
 
 
-def replay(trace, decisions=None, rs: RhythmSignals | None = None, after=None) -> list[tuple]:
+def replay(trace, decisions=None) -> list[tuple]:
     """The mirror's outputs after each traced call. decisions: the chip's kick-evidence decisions ((trace index, event
-    frame, kick), rhythm_xref.kick_decisions), applied after the call they were made in (the kick gate); None: none.
-    rs: the instance to drive (4b's what-if passes one with the slot cache on); after(kind, ins, rs): called after each
-    call (slot_seed_whatif reads S3's counts after each cycle call there)."""
-    rs, res = (rs if rs is not None else RhythmSignals()), []
+    frame, kick), rhythm_xref.kick_decisions), applied after the call they were made in (the kick gate); None: none."""
+    rs, res = RhythmSignals(), []
     dec = {i: (f, k) for i, f, k in (decisions or [])}
     for idx, (kind, ins, _) in enumerate(trace):
         if kind == "F":
@@ -817,8 +647,6 @@ def replay(trace, decisions=None, rs: RhythmSignals | None = None, after=None) -
             rs.on_cycle(int(ins[0]), ins[1], ins[2])
         elif kind == "P":
             rs.on_pattern(ins)
-        if after is not None:
-            after(kind, ins, rs)
         res.append(rs.outputs())
     return res
 
