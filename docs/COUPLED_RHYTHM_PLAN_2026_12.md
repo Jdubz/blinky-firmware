@@ -2192,6 +2192,197 @@ The owner asked for proven approaches backed by the literature. Each question be
    - **As built: the nearest bar line, Shift for anything else (count-ins, extra bars).** *Recommended, unchanged.* Not a finer grid: human agreement isn't finer than ±0.5 s. Also, τ and H_E start from the first anchor at or after the marker, so any placement between the last hit before the boundary and the entry gives the same scores.
 
 
+### 4.27 The pattern lock signal for the LEDs (owner, 2026-12-09; designed and pre-registered 2026-12-09, before any measurement of its rows)
+
+**The owner's direction (2026-12-09, verbatim):** "focus on improving the pattern lock in. dont get distracted by specific hit identification and work to get a consistant repeatable signal that can be incorporated into the led design". And, the same day: "a features viability is not necessarily in its absolute score, but in the way it contributes to the whole."
+
+**The goal.** A chip-side signal that:
+- locks to the music's repetition well (high PL, §4.26);
+- stays steady: no flicker, and a quick re-lock after a break;
+- repeats: the same audio gives the same signal whatever its sub-frame start or the run-to-run timing.
+
+The LED generators read it later. Kick or snare detection quality matters here only as far as it moves these numbers. This section designs the signal, pre-registers the rows that judge it, and ranks the candidates. The study is `tests/tracker/pattern_signal_study.py`; the independent reference is `tests/tracker/pattern_signal_ref.py`.
+
+#### What the published methods and systems say (read for this design, 2026-12-09)
+
+The stability literature already in the record (`COUPLED_RHYTHM_LITERATURE_2026_12.md` §1, §3, §6; `PATTERN_RECOGNITION_LITERATURE_2026_12.md` §4) isn't repeated here. It covers Davies & Plumbley's 3-frame consistency before a switch, Krebs's tempo changes only at beats, the bar pointer's pattern switches only at a bar line, Large & Jones's capped synchrony, and Collins & Cross's three taps. What follows is new. [V] means the paper or code itself was read; [U] means an abstract or a secondary source only.
+
+- **Robertson, Stark & Plumbley, "Real-time Visual Beat Tracking using a Comb Filter Matrix", ICMC 2011** [V].
+  - The switch rule: "if w(τnew,θnew)·Y(τnew,θnew) > Y(τf,θf) then set τf,θf to τnew,θnew", with w = g(|Δτ|, σ = 4)·g(|Δθ|, σ = 10). It is a margin that grows with the distance of the move, not a dwell time. A half-beat phase move needs about 7.4× the current score (*derived*).
+  - The authors built it to "synchronise lighting, video…", for "a stability of output which is valuable for aesthetic reasons". Its Hainsworth score is 60.5, against BTrack's 63.7: stability bought with some accuracy.
+  - The record's "hysteresis before switching" (§5 there) paraphrases this rule. The word isn't in the paper.
+- **B-Keeper: Robertson's thesis, QMUL 2009, ch. 3** [V, text without figures]. An accuracy measure gates every tempo and phase update in three zones:
+  - above a threshold plus headroom: sync, raise the threshold, narrow the window;
+  - inside the headroom: sync, change nothing (a dead band);
+  - below the threshold: no sync; widen the window and lower the threshold.
+
+  Drum fills misread unless sync is already good.
+- **IBT (Oliveira et al. 2012; the Marsyas code, `ibt.cpp`)** [V, code]. An agent is lost after **8 consecutive** predictions outside its inner window. A new best agent must beat the old one by a factor (1.0–1.1). State recovery re-runs induction when the 3 s mean of the best score falls.
+- **BTrack (`BTrack.cpp`)** [V, code]. The tempo is re-estimated only when a beat is output, through a Gaussian transition about 10 BPM wide. The next beat is predicted at the midpoint between beats by extending the cumulative score with zero input. There is no lock state.
+- **madmom's online DBN** [V, code]: a per-frame argmax with no lock state. Beats closer than 60/max_bpm are dropped, because the forward path "often reports multiple beats close together".
+- **How lighting and visualizer systems use rhythm:**
+  - **Generated offline:**
+    - rekordbox Lighting needs phrase analysis: "If tracks are not phrase-analyzed, you cannot perform lighting in sync with the tracks" [V, FAQ].
+    - SoundSwitch's Autoscript works offline on the beat grid, and its users report that loose grids break the phrase analysis [V, support pages; U, forums].
+  - **Live:**
+    - SoundSwitch's live BPM mode re-estimates every 5–10 s. After 3 s below threshold it blacks out or holds its state [V].
+    - LedFx's `bar_oscillator` is a flywheel: each beat reloads the period, and between beats it free-runs, "useful when audio cuts" [V, code].
+    - WLED's audio-reactive peak is "high activity in a frequency bin", with a 100 ms refractory time and no clock [V, code].
+    - MilkDrop and projectM give presets band levels relative to a ~4 s average. There is no beat decision [V, code].
+  - **Generated light shows:** Skip-BART (ICLR 2026) [V, via a summary] scores 2.54 of 7 for rhythmic sync with rules, against 4.61 for human designers. It "fails to maintain the long-term rhythmic stability" of human designs.
+  - **No published study of false flashes or flicker** was found.
+- **Perception:**
+  - For repeating pulse trains, people can't tell sync from async above about 4 Hz (Fujisaki & Nishida 2005) [U].
+  - The flash–beep simultaneity window is about 300 ms wide at the 75% criterion, wider when the light leads (+150 / −140 ms) [U].
+  - Sensorimotor synchronisation to flashes fails above about 2.5 Hz (Repp 2006) [U].
+  - Interval discrimination is about 5 ms for sound and about 15 ms for vision [U].
+  - No study of tolerated visual jitter was found.
+- **Repeatability:** no published test of a beat tracker under sub-frame shifts, resampling or small gain changes was found. A test-retest measure here is new.
+
+**What this design takes from it:**
+1. **A lock state with a dead band, not an argmax:** on and off at different evidence (B-Keeper's headroom, IBT's 8 misses), and switches only after consistency (Davies & Plumbley; Robertson's margin).
+2. **A flywheel phase with predicted hits** (LedFx, BTrack). It holds through short losses. The chip already has one: the PLP phase at the period in force.
+3. **Timing slack, but no false flashes.** Perception forgives tens of ms. A flash where nothing repeats, or a pattern that flickers between cycles, is what lighting systems avoid (Robertson's "stability of output").
+4. **Repeatability is ours to measure**, by sub-frame audio shifts and a second loop-timing seed.
+
+#### The signal's contents (on the chip, in `RhythmSignals`, reported only)
+
+| Part | What | Source | Update |
+|---|---|---|---|
+| Cycle position | phase in [0, 1) within the cycle | the PLP phase (exists; `AudioControl.phase`) | every frame |
+| Period in force | frames per cycle | `plpPeriodF_` (exists) | every decision |
+| **Predicted hits** | the cycle's predicted bins (`nb = int(P)` bins, bin 0 at the cycle start) | **the winning candidate below** (K: the fold's rule on the gated kick events) | each cycle report |
+| **Next hit** | frames until the next predicted hit | the predicted bins and the cycle start; past the last bin, the same pattern extrapolated one period (§6's h = 2 rule) | every frame (derived, not stored) |
+| **Lock state** | on or off, with a dead band | the lock rule below | each cycle report |
+| **Confidence** | the share of hits among the last 16 outcomes, with the history length | the same history | each cycle report |
+
+**The lock rule** (label-free and causal: the signal checks its own predictions against the events it is built from):
+- At each cycle report, the cycle that just ended, [s₋₁, s), is checked. Its predicted times are matched one to one, within ±50 ms (PL's tolerance, 3.125 frames), against the gated kick events known at the report whose frames lie in [s₋₁ − 50 ms, s − 50 ms).
+  - The window is shifted by the tolerance, so an event just before a cycle's first bin is checked against that bin, and each event is checked once.
+  - The matching is the pattern lock's rule (closest pairs first, then augmenting paths), so which of two events a prediction takes is defined.
+- Each pair is a hit (1). Each unmatched prediction or event is a miss (0). The outcomes enter a 16-outcome history in time order.
+- **On** after **3** consecutive hits: Collins & Cross's three taps, and §4.26's own lock definition, so the chip's lock is the causal analogue of τ.
+- **Off** after **8** consecutive misses: IBT's "lost" rule. At beat-length cycles that is about 2–4 s of a broken pattern, close to SoundSwitch's 3 s hold.
+- Unchanged in between: the dead band. Off after 3 misses (Davies & Plumbley's 3) is printed as a sensitivity row, never chosen on the reviews.
+- No outcome (no prediction and no event in a cycle) leaves the state unchanged.
+
+**Why the kick events, and why the fold's rule.** §9's provisional run found the fold's rule on the gated kick events (`sfold_kicks`) the only candidate above the chip's fold: PL_f +0.056 [+0.022, +0.095], Holm 0.015. The week's equal-input finding agrees: the input limits the chip, not the memory structure. The bass-flux fold stays what the pattern bias and `plpPulse` read. Nothing here changes it (R1).
+
+**Cost on the nRF52840 (R6), derived; L6 measures it:**
+- **State:**
+  - a bit ring of the gated kick events per frame over the reach: 30 s for K_freeze, 2048 bits = 256 B; K alone needs 792 + 8 frames, 100 B;
+  - the predicted mask, up to 264 bins (`MAX_PATTERN_LEN`), 33 B;
+  - the cycle start and period, 8 B;
+  - the history, its length and the state, 4 B.
+
+  About 0.3 KB in all, against `rsBytes` 2340 of 4096.
+- **Scratch:** the fold's per-bin values for at most 264 bins, borrowed from `AudioTracker::scratchRaw_`, which `updatePlpAnalysis` uses only within its own call on the same task. So no new RAM.
+- **CPU:** one fold per cycle, at most 12 epochs × 264 bins of two bit reads and one multiply-add, plus the Winsorized mean per bin. That is a few hundred µs once per cycle on the nRF52840, about 5–15 µs per frame on average (derived). The lock check reads at most a cycle's predictions and events.
+- **The 60 fps path is untouched:** nothing in the render path, and the LED frame clock is the hardware timer's.
+
+#### The candidates, ranked
+
+All four use the fold's rule (§9's `sfold`: up to 12 epochs, recency decay 0.2 per epoch, the Winsorized mean, the CV blend, min-max, peaks ≥ 0.5) on the kick events gated as the chip gates them (an event the kick evidence has rejected by the cycle call is left out). They are evaluated at each cycle call, on the chip's own cycles, at the kick events' known lag.
+
+1. **K, the fold's rule on the gated kick events** (the provisional winner, `sfold_kicks`). Its primary row repeats the provisional run on the same 18 reviews, so it confirms rather than tests afresh. The new information is its stability and repeatability rows.
+2. **K_freeze: K holding its pattern through a break.**
+   - An epoch is skipped when no event lies within it (±1 frame) and the silence around it is a break: the events on either side are at least 2 s apart (S3's freeze, `FREEZE`; the present stands in for the next event during an ongoing silence).
+   - Skipped epochs don't count toward the fold's 792 frames, and the reach is at most 30 s (`FREEZE_MAX`). So without a break K_freeze is K.
+   - **Target:** τ and H_E. The fold forgets a break longer than 12.7 s (§4.26's A3 finding), so nothing predicts the entry.
+   - **Cost:** it predicts through the break, which PL_f charges and PL_u doesn't (§4.26, question 2).
+3. **K_hold: K with a switch hold.** A new pattern is taken only once it has come twice in a row at an unchanged period (the same bins, the period within 4%). Patterns are the same when every predicted bin of each has one of the other within ±1 bin.
+   - This is Davies & Plumbley's consistency before a switch, and Robertson's "stability of output", applied to the pattern.
+   - **Target:** flicker and agreement under shifts.
+   - **Cost:** one extra cycle of the old pattern at each real change.
+4. **K_snare: the fold's rule on the gated kick events and snare stage D's events together.** The anchors are kicks and snares. Snare D alone was +0.018 (n.s.).
+   - **Target:** the snare-only anchors, matched at 0.237 by `sfold_kicks` (§9).
+   - **Cost:** more false events.
+   - The harness runs the nRF52840's trimmed snare score. The ESP32-S3's full score would differ.
+
+Beside them: the chip's fold (the reference every row pairs against) and the oracle (the fold's rule on the human anchors, the input ceiling, never a candidate).
+
+#### The pre-registered rows (fixed here before the first run; not changed after it, ICH E9 §2.2.2)
+
+**Primary:** per candidate, PL at h = 1 minus the chip's fold's, on both readings (PL_f, PL_u), with Holm over the 4 candidates per reading. A row reads gain or loss only when both readings decide it. This is §4.26's rule, unchanged.
+
+**Secondary:** each per candidate minus the fold's, mean over tracks with a paired bootstrap interval and BH q over every row. They never read gain or loss.
+- **§4.26's rows:** PL at h = 2 and 4, T3, T3s, the lock share, τ and H_E.
+- **Stability:**
+  - `flips`: lock-state changes per minute after warm-up. The same lock rule runs on each predictor's own predictions against the gated kick events, so the fold has a lock state too.
+  - `validity` (R7: a confidence is judged by whether it predicts correctness): per track, the mean window F (PL_f's window F, h = 1) where the lock is on for at least half the window, minus where it is less. It needs 3 windows on each side.
+  - `flicker`: the share of consecutive cycles at an unchanged period whose predicted pattern changes (beyond ±1 bin).
+- **Repeatability.** Each review runs 5 times: shifts of 0, 64, 128 and 192 samples of prepended silence (quarter frames: the sub-frame start), and a second harness loop-jitter seed at shift 0 (run to run). Each run's clock is moved back by its shift.
+  - `spread`: the max − min of the predictor's own PL_f at h = 1 (rot-16ths) over the 5 runs.
+  - `agree`: each other run's h = 1 predicted times against the unshifted run's, as one-to-one F within ±25 ms (half PL's tolerance; perception forgives more, but a light that moves between runs is a defect). ±10 ms is printed beside it as a diagnostic.
+  - `lock_agree`: the share of time (on a 0.1 s grid) where the lock state equals the unshifted run's.
+- **Diagnostics, never deciding:** each predictor's own value of every stability and repeatability row; flips with off after 3; the locked share; per track and by condition (below).
+
+**Where each candidate wins (owner, 2026-12-09: viability is the contribution to the whole).** No candidate is dropped because its mean misses a bar. The report prints:
+- every candidate's per-track PL_f delta, the tracks it lifts by more than 0.02, and its means over four-on-the-floor tracks, the others, tracks with a boundary, and the steady windows;
+- its re-lock (τ, H_E) per boundary.
+
+**Decision rules:**
+- **Clears the bar:** the primary row reads gain (both readings, Holm ≤ 0.05).
+- **Repeatability and stability guards** (a candidate that clears the bar but fails a guard is reported, not ported):
+  - the mean `spread` is no more than the fold's + 0.01;
+  - the mean `agree` is at least the fold's − 0.02;
+  - the mean `flips` is no more than the fold's + 1 per minute.
+- **Selection for the port:** K, unless a variant clears the bar and the guards, is not below K by more than 0.005 on mean PL_f at h = 1, and improves its own target on the mean:
+  - K_freeze: τ lower and H_E higher;
+  - K_hold: `flicker` lower and `agree` higher;
+  - K_snare: PL_f higher.
+
+  If two variants qualify, the one with the larger PL_f gain over K wins.
+- **The lock state** is ported with the winner either way: it is the signal's lock. Its `validity` row decides only whether a phase 4 proposal may use it as a gate (positive on most tracks, sign-flip p ≤ 0.05).
+
+#### Test plan (every layer before any real-track number, R9)
+
+| Layer | What | Where |
+|---|---|---|
+| L0, L1 | **The reference on known answers.** K's fold of a steady kick is its bin; fewer than 2 epochs give nothing; it equals `memory_loss_study.fold_pattern` where both compute positions identically; it never reads the start. K_freeze predicts through a 15 s silence where K can't, reaches at most 30 s, changes nothing without a break (also at a bar-long cycle), and needs 2 s (inclusive). K_hold waits for a second sighting, and follows a period change at once. The lock goes on after 3 hits and off after 8 misses; events a frame early are checked with the cycle they hit. Flips, agreement and lock agreement on hand cases | `test_pattern_signal.py` |
+| L1 | **The study's mirror against the reference** on random fixtures: the folds (masks equal except at exact ties of the reference's pattern), K_freeze, the hold, flicker, the lock series at off 8 and 3, flips, agreements and validity | `test_pattern_signal.py` |
+| Mutants | K_freeze skipping every empty epoch (breaks the no-break identity); a hold that never switches, or switches at once; no dead band (off after 1); a check window without the tolerance shift. Each must fail a test | `test_pattern_signal.py` |
+| L2 | **Through the harness on the synthetic scenarios, with the real-output parity on each:**<br>A1: K locks (at least 90% of the time after 10 s), at most 1 flip per minute, and K_freeze and K_hold equal K.<br>A3: K predicts nothing at the entry and K_freeze predicts it; the lock is off in the break and back within 4 s.<br>A9: no candidate ever locks.<br>A10 (20% of kicks dropped): K holds its lock for at least 90% of the time.<br>A1 shifted by 64 samples: agreement and lock agreement at least 0.9 | `test_pattern_signal_harness.py` |
+| L3 (the port) | The chip's field against the mirror replaying the signals trace (`rhythm_signals_ref.py`): the masks, the lock state and the history identical; the scratch arithmetic in single precision as the chip does it | `test_rhythm_signals_parity.py` |
+| L4 (the port) | Every pre-existing harness output byte-identical with the signal compiled in | as phase 3 |
+| L5 | `tracker-study.yml -f study=pattern_signal`, the rows above | CI |
+| L6 (the port) | The stream field present and in range on both chips; `rsBytes`, the stage's own time; `frames_late` 0; `Hardware test (PR)` | the box |
+
+A failed L2 expectation is a finding to trace, not a number to tune.
+
+#### Where each built feature could feed the signal (owner's scope, 2026-12-09)
+
+What each feature already on the chip or built offline could contribute to the lock signal, and the weakness it could cover. Agent B's contribution study (§4.28) measures them per window, with the restored cycle choice and pattern table.
+
+| Feature | Feeds | Weakness it could cover |
+|---|---|---|
+| S1 lock (§4.5) | period in force; a lock-change reset of the history | period flips that rebuild the fold's epochs at a new period: a reset there is honest, a flip back costs a re-lock |
+| S2 agree (§4.6) | confidence (a failure flag: low agreement predicts failure, Holzapfel) | a lock held at a wrong period whose own predictions still match (the self-check can't see a consistent error) |
+| S3 section memory (§4.7) | predicted hits (an alternative to K, on the same events); `repPred` as confidence | its freeze is K_freeze's source; as a predictor it ties `sfold` on equal input (§9) |
+| S5 synchrony (§4.8, not ported) | confidence of the cycle position | phase jitter against the events; not on the chip |
+| Fold peakiness (§4.10) | confidence | a flat fold (no clear pattern) that still yields a peak after min-max |
+| Kick events (§4.4) | the predicted hits' input (K's train) and the lock's evidence | this is the input; its precision bounds everything (§9) |
+| Kick gate (§4.25) | removes the bass-note events from K's train and from the lock's evidence | false events that don't repeat break the lock (#399) |
+| Gated slot weights (§4.25) | a per-bin weight on K's train | bins confirmed by percussive evidence could outweigh bass notes |
+| Snare D (snare research §9) | predicted hits (K_snare) | the snare-only anchors K misses |
+| The hi-hat grid H2 (§4.16) | period and cycle position (tatum as a period vote) | a period off the 16th grid; T1, not T3, moved |
+| Phase filter PIPPET (§4.17) | cycle position (a smoother phase) | phase jitter that moves predicted hits between runs (the repeatability rows) |
+| Pumping score (§4.19) | confidence of each kick event (the duck after it) | bass notes on moving-bass tracks, where it failed (§9) |
+| Trust Q (§4.11) | confidence | Q predicts T3 failures; it could gate the lock's use, not its state |
+| 4g, the fractional-period fold (§7) | predicted hits' placement (already the fold's rule) | integer-period rounding of the bins; K places bins at P / nb |
+
+#### Port, once a candidate is chosen (reported only, R1)
+
+- **The field:** in `RhythmSignals`, fed at `onCycle` (the fold of the bit ring into the borrowed scratch, then the check of the cycle just ended) and at `onFrame` (pushing and gating events into the bit ring).
+- **Debug stream:**
+  - `plk`: the lock state, 0 or 1;
+  - `plc`: hits among the last outcomes, as "h/n";
+  - `pln`: frames to the next predicted hit, or null with no prediction;
+  - `plm`: the number of predicted hits in the cycle.
+- **Harness columns:** `pl_lock`, `pl_hits`, `pl_n`, `pl_next`, `pl_nmask`.
+- **Signals trace:** the mask's bins after each cycle call, for L3.
+- **Nothing reads it:** no generator, the bias, the phase or the period. Phase 4 (§7) would be the step that makes the LEDs read it, proposed to the owner and not taken here.
+
 ## 5. How the systems interact
 
 ### 5.1 Target graph
@@ -2433,6 +2624,7 @@ In order:
 4. **Item 8, the period, judged by PL** instead of T3.
 5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
 6. **4b, slot-cache seeding** (phase 4; item 10).
+7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** designed and pre-registered; the study (`pattern_signal`) measures K, K_freeze, K_hold and K_snare with the stability and repeatability rows, then the winner is ported to both chips, reported only.
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
 
