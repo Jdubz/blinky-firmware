@@ -1,0 +1,1121 @@
+diff --git a/blinky-things/audio/CycleChoice.h b/blinky-things/audio/CycleChoice.h
+new file mode 100644
+index 0000000..7308e99
+--- /dev/null
++++ b/blinky-things/audio/CycleChoice.h
+@@ -0,0 +1,330 @@
++#pragma once
++// Cycle choice (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.24, item 9), reported only: predict the coming cycle's kicks
++// over a bar-length cycle where that has been predicting better. Owned by RhythmSignals and driven from S3's
++// scoreCycle with S3's own per-cycle kick hits (un-biased kick events, R3). It moves no period, phase or bias, and
++// S3 and the pattern-sequence table keep following S3's held cycle.
++//
++// Candidates: x4, x2 and x3 of S3's cycle when S3's counts (re)form (activation, a cross-family reset, the 30 s
++// silence), allocated in that order from one POOL-bin pool while they fit. Each is a circular bar of m * nb0 of S3's
++// bins with Beta counts per bin (Q8 alpha and beta, Jeffreys prior, S3's ceiling). Their lengths stay fixed in time
++// through S3's within-family remaps (same bin width); a candidate no longer than S3's current cycle is dormant: not
++// learned, not scored, not choosable, its counts kept.
++//
++// Phase: each candidate's pointer is the bin of its bar where the next S3 cycle starts. Every cycle S3 sees while
++// active advances it by the time from that cycle's start to the next one's, in S3's bins, rounded: S3's bins for
++// contiguous cycles, more or fewer across a phase correction or an off-lock cycle. The bar is anchored at a held wrap
++// and then follows time, so a cycle that starts off the beat writes its hits where they fell in time (plan 4.24, as
++// built: the A11 L2 test found wrap-counted slots polluted by the tracker's phase corrections). No downbeat is needed.
++//
++// Each cycle S3 learns: (1) score, causally: S3's 1x and every awake candidate's prediction of the cycle (from the
++// counts before it: circular local maxima, >= left and > right, with p >= 0.4, among bins learned at least once) is
++// matched to the cycle's kept hits (the kick gate's: plan 4.25, fixed 2026-12-07, a hit the gate drops is not a kick
++// the choice should predict), maximum one to one within +-1 bin, not circular; leaky sums M += m, D += kept hits +
++// predictions with lambda = exp(-T / 16 s); F = 2M / D. (2) The choice: each predictor other than the incumbent keeps
++// its own lead time, growing by the cycle's length while its F leads the incumbent's by more than 0.05 and back to 0
++// otherwise; the first to reach 4.5 s becomes the incumbent (several at once: the highest F, ties to the shorter
++// cycle), and every lead restarts. (Until 2026-12-07 one timer followed the best challenger and restarted whenever
++// the best changed, so two predictors trading the lead delayed a switch for ever.) (3) S3's novelty: counts x0.25 and
++// a new section (1x, sums and leads zeroed). (4) Learn at the pointer with S3's snap inside the cycle's segment (never
++// into another cycle's bins). (5) Advance.
++//
++// Every comparison of probabilities is exact in the Q8 integers (cross-multiplied), so the chip and the reference
++// (tests/tracker/cycle_choice_ref.py) read the same bins. No NaN: "not measured" is a flag (the core builds -Ofast).
++
++#include <math.h>
++#include <stdint.h>
++#include <string.h>
++#include <new>
++#include <type_traits>
++
++class CycleChoice {
++    friend struct RhythmSignalsTest;
++
++public:
++    static constexpr int NC = 3;                       // candidates
++    static constexpr int POOL = 216;                   // bins: x4 + x2 + x3 of a 24-bin cycle (dnb's two beats)
++    static constexpr int MAX_SEG = 88;                 // S3's bin cap (RhythmSignals::MAX_BINS): one cycle's bins
++    static constexpr uint32_t CEIL_Q8 = 200 * 256;     // S3's count ceiling
++    static constexpr float FPS = 62.5f;
++    static constexpr float TAU_S = 16.0f;              // the F sums' time constant (one 8-bar phrase at 120 BPM)
++    static constexpr float MARGIN = 0.05f;             // a challenger must lead by more than this (D4's margin)
++    static constexpr float DWELL_S = 4.5f;             // ... for this long (S1's T_switch; Davies & Plumbley)
++    static constexpr int NONE = -1;                    // predictor index: -1 none, 0 = S3's 1x, 1..NC candidates
++
++    // Multiplier of candidate slot c (allocation order).
++    static int mult(int c) { return c == 0 ? 4 : (c == 1 ? 2 : 3); }
++
++    // Every member back to its initializer, in place. `*this = CycleChoice()` built a 932 B temporary on the stack:
++    // on the nRF52840 that is the 4 KB listener task's, under scoreCycle's 2 KB frame (s3Reset -> form), past its end.
++    void reset() { new (this) CycleChoice(); }
++
++    // S3's counts (re)formed on nb0 bins: the candidates re-form there (counts zero, pointers 0), new section.
++    void form(int nb0) {
++        reset();
++        formed_ = true;
++        int used = 0;
++        for (int c = 0; c < NC; c++) {
++            const int n = mult(c) * nb0;
++            if (used + n > POOL) continue;
++            cand_[c].on = true;
++            cand_[c].off = (uint8_t)used;
++            cand_[c].n = (uint8_t)n;
++            used += n;
++        }
++    }
++    bool formed() const { return formed_; }
++
++    // A new section: the 1x is the incumbent, every sum and lead is zeroed.
++    void newSection() {
++        for (int k = 0; k <= NC; k++) sumM_[k] = sumD_[k] = lead_[k] = 0.0f;
++        chosen_ = 0;
++    }
++
++    // S3's novelty event: every candidate's counts x0.25 (S3's rule), and a new section.
++    void novelty() {
++        for (int c = 0; c < NC; c++) {
++            if (!cand_[c].on) continue;
++            for (int i = 0; i < cand_[c].n; i++) {
++                alpha_[cand_[c].off + i] /= 4;
++                beta_[cand_[c].off + i] /= 4;
++            }
++        }
++        newSection();
++    }
++
++    // The pointers move by `bins` of S3's bins (any sign: a phase correction can start the next cycle before this one
++    // ends). Alone for a cycle not learned (frozen on the lock, or off the lock); cycle() calls it for a learned one.
++    void advance(int bins) {
++        if (!formed_) return;
++        for (int c = 0; c < NC; c++) {
++            if (!cand_[c].on) continue;
++            const int n = cand_[c].n;
++            cand_[c].ptr = (uint8_t)(((cand_[c].ptr + bins) % n + n) % n);
++        }
++    }
++
++    // A cycle S3 doesn't learn (frozen on the lock, or off it), with S3's cycle now nb bins: the dormancy rule (S3's
++    // cycle may have just grown past a candidate, frozen cycles included), then the pointers step.
++    void skip(int nb, int toNext) {
++        if (!formed_) return;
++        dormancy(nb);
++        advance(toNext);
++    }
++
++    // A cycle S3 learns (nb bins, its hits; S3's counts a1/b1 before this cycle's novelty and learning; periodF = the
++    // cycle's length in frames; novel = S3's novelty event fired on this cycle; toNext = the bins from its start to the
++    // next cycle's start; keep = the kick gate's verdict per raw hit (plan 4.25; nullptr: every hit kept); nh = the
++    // bins heard before the next start (RhythmSignals::heardBins; -1: all nb): score, choose, learn, advance. Scoring
++    // and learning read the kept hits of the first nh bins; a dropped hit still takes part in the snap. The bins after
++    // the next start are neither hit nor miss: no prediction there is scored, nothing there is learned (2026-12-08).
++    void cycle(const bool* hits, int nb, const uint16_t* a1, const uint16_t* b1, float periodF, bool novel,
++               int toNext, const bool* keep = nullptr, int nh = -1) {
++        if (!formed_ || nb <= 0 || nb > MAX_SEG) return;
++        if (nh < 0 || nh > nb) nh = nb;
++        dormancy(nb);
++        // (1) score every predictor's prediction of this cycle's heard bins, from the counts before it, against its
++        // kept hits
++        const float T = periodF / FPS;
++        const float lam = expf(-T / TAU_S);
++        bool pred[MAX_SEG], kept[MAX_SEG];
++        for (int i = 0; i < nb; i++) kept[i] = hits[i] && (!keep || keep[i]);
++        predict1x(a1, b1, nb, pred);
++        accumulate(0, pred, kept, nh, lam);
++        for (int c = 0; c < NC; c++) {
++            if (!cand_[c].on || !awake(c, nb)) continue;
++            predictSegment(c, cand_[c].ptr, nb, pred);
++            accumulate(c + 1, pred, kept, nh, lam);
++        }
++        haveScore_ = true;
++        // (2) the choice
++        choose(nb, T);
++        // (3) S3's novelty
++        if (novel) novelty();
++        // (4) learn, (5) advance
++        for (int c = 0; c < NC; c++)
++            if (cand_[c].on && awake(c, nb)) learn(c, hits, nh, keep);
++        advance(toNext);
++    }
++
++    // --- reads (reported fields, the harness's dump, the driver) ---
++    int chosen() const { return chosen_; }   // 0 = 1x, else candidate slot + 1
++    // The chosen cycle in S3 cycles of nb bins: 1 for the 1x.
++    float chosenMult(int nb) const {
++        if (chosen_ == 0 || nb <= 0) return 1.0f;
++        return (float)cand_[chosen_ - 1].n / (float)nb;
++    }
++    // F of predictor k (0 = 1x); false while its D is 0.
++    bool f(int k, float& out) const {
++        if (!(sumD_[k] > 0.0f)) return false;
++        out = 2.0f * sumM_[k] / sumD_[k];
++        return true;
++    }
++    bool hasScore() const { return haveScore_; }
++    float sumM(int k) const { return sumM_[k]; }
++    float sumD(int k) const { return sumD_[k]; }
++    float lead(int k) const { return lead_[k]; }   // predictor k's lead time (s; 0 for the incumbent)
++    // The predictor with the longest running lead (ties to the lower index; NONE while none leads), and that lead.
++    int challenger() const {
++        int best = NONE;
++        for (int k = 0; k <= NC; k++)
++            if (lead_[k] > 0.0f && (best == NONE || lead_[k] > lead_[best])) best = k;
++        return best;
++    }
++    float lead() const { const int k = challenger(); return k == NONE ? 0.0f : lead_[k]; }
++    bool on(int c) const { return cand_[c].on; }
++    int bins(int c) const { return cand_[c].n; }
++    int offset(int c) const { return cand_[c].off; }
++    int pointer(int c) const { return cand_[c].ptr; }
++    bool awake(int c, int nb) const { return cand_[c].on && cand_[c].n > nb; }
++    uint16_t alphaAt(int c, int i) const { return alpha_[cand_[c].off + i]; }
++    uint16_t betaAt(int c, int i) const { return beta_[cand_[c].off + i]; }
++
++    // Candidate c's predicted hits over nb bins from bar bin `from` (circularly), into pred[0..nb).
++    void predictSegment(int c, int from, int nb, bool* pred) const {
++        const int n = cand_[c].n;
++        const uint16_t* a = alpha_ + cand_[c].off;
++        const uint16_t* b = beta_ + cand_[c].off;
++        for (int i = 0; i < nb; i++) {
++            const int j = (from + i) % n;
++            pred[i] = peak(a, b, n, j);
++        }
++    }
++
++    // S3's 1x predicted hits on its own counts (nb bins, circular).
++    static void predict1x(const uint16_t* a, const uint16_t* b, int nb, bool* pred) {
++        for (int i = 0; i < nb; i++) pred[i] = peak(a, b, nb, i);
++    }
++
++    // The maximum one-to-one matching of hits and predictions within +-1 bin, not circular: each hit in turn takes the
++    // first free prediction at or after its left neighbour (optimal for unit intervals on a line).
++    static int matches(const bool* hits, const bool* pred, int nb) {
++        int m = 0, j = 0;
++        for (int i = 0; i < nb; i++) {
++            if (!hits[i]) continue;
++            while (j < nb && (!pred[j] || j < i - 1)) j++;
++            if (j < nb && j <= i + 1) { m++; j++; }
++        }
++        return m;
++    }
++
++private:
++    // Candidates no longer than S3's cycle (nb bins) are dormant: their sums and leads are zeroed, and a dormant
++    // incumbent hands back to the 1x at once (every lead restarts against the new incumbent). Run on every cycle S3
++    // sees, so the reported choice is never a candidate shorter than S3's cycle (the chip's L6 found ccm 0.5 after a
++    // remap on a frozen cycle, 2026-12-05).
++    void dormancy(int nb) {
++        for (int c = 0; c < NC; c++) {
++            if (cand_[c].on && !awake(c, nb)) {
++                sumM_[c + 1] = sumD_[c + 1] = lead_[c + 1] = 0.0f;
++                if (chosen_ == c + 1) {
++                    chosen_ = 0;
++                    for (int k = 0; k <= NC; k++) lead_[k] = 0.0f;
++                }
++            }
++        }
++    }
++
++    struct Cand {
++        bool on = false;
++        uint8_t off = 0;      // first bin in the pool
++        uint8_t n = 0;        // bins
++        uint8_t ptr = 0;      // the bar bin where the next S3 cycle starts
++    };
++    static_assert(POOL <= 255, "offsets and lengths are uint8_t");
++
++    // p_i >= p_j exactly: (a_i + 128)(n_j + 256) >= (a_j + 128)(n_i + 256), n = a + b (Q8; p = (a + 0.5)/(n + 1)).
++    static int64_t pnum(uint16_t a) { return (int64_t)a + 128; }
++    static int64_t pden(uint16_t a, uint16_t b) { return (int64_t)a + b + 256; }
++    static bool pGe(uint16_t ai, uint16_t bi, uint16_t aj, uint16_t bj) {
++        return pnum(ai) * pden(aj, bj) >= pnum(aj) * pden(ai, bi);
++    }
++    static bool pGt(uint16_t ai, uint16_t bi, uint16_t aj, uint16_t bj) {
++        return pnum(ai) * pden(aj, bj) > pnum(aj) * pden(ai, bi);
++    }
++    // A predicted hit at bin j of an n-bin circular pattern: learned as a hit (a > 0), >= left, > right, p >= 0.4
++    // ((a + 0.5)/(n + 1) >= 2/5 <=> 5 (a + 128) >= 2 (a + b + 256) in Q8). Until 2026-12-08 (a code review) "learned at
++    // all" (a + b > 0): a bin seen only as misses whose counts a novelty quarter or a x4 remap took to b <= 1/4 has
++    // p = 0.5 / (b + 1) >= 0.4, and was predicted where no hit was ever heard.
++    static bool peak(const uint16_t* a, const uint16_t* b, int n, int j) {
++        if (a[j] == 0) return false;
++        const int l = (j + n - 1) % n, r = (j + 1) % n;
++        return pGe(a[j], b[j], a[l], b[l]) && pGt(a[j], b[j], a[r], b[r]) && 5 * pnum(a[j]) >= 2 * pden(a[j], b[j]);
++    }
++
++    void accumulate(int k, const bool* pred, const bool* hits, int nb, float lam) {
++        int h = 0, p = 0;
++        for (int i = 0; i < nb; i++) { h += hits[i]; p += pred[i]; }
++        const int m = matches(hits, pred, nb);
++        sumM_[k] = lam * sumM_[k] + (float)m;
++        sumD_[k] = lam * sumD_[k] + (float)(h + p);
++    }
++
++    float fOr0(int k) const {
++        float v = 0.0f;
++        return f(k, v) ? v : 0.0f;
++    }
++    int length(int k, int nb) const { return k == 0 ? nb : cand_[k - 1].n; }
++
++    // One lead time per predictor (fixed 2026-12-07): it grows by T while the predictor's F leads the incumbent's by
++    // more than the margin, and restarts at 0 otherwise. The first to hold its lead for DWELL_S becomes the incumbent
++    // (several on the same cycle: the highest F, ties to the shorter cycle); then every lead restarts.
++    void choose(int nb, float T) {
++        const float fc = fOr0(chosen_);
++        int sw = NONE;
++        float swF = 0.0f;
++        for (int k = 0; k <= NC; k++) {
++            if (k == chosen_ || (k > 0 && !awake(k - 1, nb))) { lead_[k] = 0.0f; continue; }
++            const float fk = fOr0(k);
++            if (fk > fc + MARGIN) lead_[k] += T;
++            else lead_[k] = 0.0f;
++            if (lead_[k] >= DWELL_S && (sw == NONE || fk > swF || (fk == swF && length(k, nb) < length(sw, nb)))) {
++                sw = k;
++                swF = fk;
++            }
++        }
++        if (sw != NONE) {
++            chosen_ = (int8_t)sw;
++            for (int k = 0; k <= NC; k++) lead_[k] = 0.0f;
++        }
++    }
++
++    // Learn one cycle's hits at the pointer over its nb heard bins, with S3's snap inside them (a hit moves one bin,
++    // within those bins only, to a neighbour that isn't hit and expects a hit more than its own bin), then the counts
++    // and S3's ceiling. A hit the kick gate drops (keep[i] false) still takes part in the snap and is learned as a miss
++    // where it lands.
++    void learn(int c, const bool* hits, int nb, const bool* keep) {
++        const int n = cand_[c].n, ptr = cand_[c].ptr;
++        uint16_t* a = alpha_ + cand_[c].off;
++        uint16_t* b = beta_ + cand_[c].off;
++        bool lb[MAX_SEG], kb[MAX_SEG];
++        for (int i = 0; i < nb; i++) { lb[i] = hits[i]; kb[i] = hits[i] && (!keep || keep[i]); }
++        for (int i = 0; i < nb; i++) {
++            if (!hits[i]) continue;
++            int best = i;
++            int jb = (ptr + i) % n;
++            const int nbrs[2] = {i - 1, i + 1};
++            for (int t = 0; t < 2; t++) {
++                const int q = nbrs[t];
++                if (q < 0 || q >= nb || hits[q] || lb[q]) continue;
++                const int jq = (ptr + q) % n;
++                // p_q > p_best (no floor on p_q: plan 10 item 7)
++                if (pGt(a[jq], b[jq], a[jb], b[jb])) { best = q; jb = jq; }
++            }
++            if (best != i) { lb[i] = false; lb[best] = true; kb[best] = !keep || keep[i]; kb[i] = false; }
++        }
++        for (int i = 0; i < nb; i++) {
++            const int j = (ptr + i) % n;
++            if (lb[i] && kb[i]) a[j] += 256; else b[j] += 256;
++            if ((uint32_t)a[j] + b[j] > CEIL_Q8) { a[j] /= 2; b[j] /= 2; }
++        }
++    }
++
++    uint16_t alpha_[POOL] = {0}, beta_[POOL] = {0};
++    Cand cand_[NC];
++    float sumM_[NC + 1] = {0.0f, 0.0f, 0.0f, 0.0f}, sumD_[NC + 1] = {0.0f, 0.0f, 0.0f, 0.0f};
++    float lead_[NC + 1] = {0.0f, 0.0f, 0.0f, 0.0f};   // each predictor's lead time (s)
++    int8_t chosen_ = 0;
++    bool formed_ = false, haveScore_ = false;
++};
++
++static_assert(std::is_trivially_destructible<CycleChoice>::value, "CycleChoice::reset() constructs over itself");
+diff --git a/blinky-things/audio/PatternSequence.h b/blinky-things/audio/PatternSequence.h
+new file mode 100644
+index 0000000..d1700cf
+--- /dev/null
++++ b/blinky-things/audio/PatternSequence.h
+@@ -0,0 +1,331 @@
++#pragma once
++// Two-cycle pattern memory, form (b): a pattern-sequence table (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.18), reported
++// only. Owned by RhythmSignals and driven from S3's scoreCycle with S3's own per-cycle kick hits (un-biased kick
++// events, R3), so it follows S3's cycle, lock, remap, reset and silence clock.
++//
++// The patterns it indexes are formed here, not taken from AudioTracker's slot cache. The slot cache holds 16-bin
++// digests of the PLP fold (a recency-weighted average over up to 12 epochs, re-seeded from templates and written back
++// into the fold), checked every 4 cycles behind confidence gates: it says which section the fold is in, not what each
++// cycle held, so it can't tell an A cycle from a B cycle that alternate. Instead each cycle S3 scores is clustered
++// online into at most K = 4 stored patterns, as M1's PS (tests/tracker/ceiling_study.py, BarSequence; Dixon 2004's
++// k = 4): a cycle joins the stored pattern whose predicted hits (circular local maxima of p at or above 0.4) it
++// matches best (F at +-1 bin, one to one, inside the cycle). Each stored pattern keeps Beta counts per bin as S3
++// (Jeffreys prior, S3's +-1-bin snap before learning, inside the cycle), and a K x K table counts which stored pattern
++// followed which. The prediction for the next cycle is the mixture sum_j w_j p_j, w the table's row of the last
++// cycle's pattern with a Jeffreys 0.5 per cell over the patterns stored.
++//
++// Founding and replacing patterns (plan 4.18, revised 2026-12-07; DenStream's outlier buffer and fading weights, Cao,
++// Ester, Qian & Zhou, SDM 2006): a cycle that matches no stored pattern at F 0.8 is an outlier. It founds a pattern
++// only when it matches (F >= 0.8) one of the last OUTLIERS outliers held in a buffer, i.e. once that pattern has been
++// seen twice; a lone outlier is held and the cycle joins its nearest stored pattern. With K stored, the new pattern
++// replaces the one matched least recently, once that one has gone STALE learned cycles unmatched (DenStream deletes a
++// micro-cluster once its faded weight falls below a floor; by recency the victim is the same for a pattern that
++// stopped recurring, and the newest is never the victim, where a faded use starved it: a new pattern's use is always
++// the lowest). Until then the pattern seen twice stays held. An outlier that joins a pattern doesn't count as a match. Until 2026-12-07 any outlier founded a pattern while fewer than K were stored, so noise filled the K slots in
++// the first cycles, and nothing was ever replaced.
++//
++// Learning reads the kick gate's verdicts (plan 4.25), as S3 and the cycle choice do: the assignment, the buffer and
++// the counts take the kept hits, and a hit the gate drops still takes part in the snap and is learned as a miss.
++//
++// Storage (uint16 Q8, as S3): every learned cycle adds one count to each bin of its pattern, a hit or a miss, so a
++// pattern's alpha + beta is the same in every bin: only alpha per bin and one n per pattern are kept (beta = n -
++// alpha). Within a pattern p orders as alpha does, so the snap and the reading compare alpha exactly.
++//
++// S3's rules, applied to the patterns and the table:
++//   count ceiling   a pattern's n above 200 halves its counts (p kept); a table row above 200 halves the row.
++//   remap           within the family the patterns follow S3's exact remap (a longer cycle tiles the counts / k, a
++//                   shorter one sums k slices); the table, the chain and the outlier buffer restart, since they hold
++//                   cycles of the old length, which no longer exist.
++//   reset           whenever S3's counts reset (cross-family, the 30 s silence, (re)activation).
++//   freeze          a frozen cycle (2-30 s without kicks) is not learned and the chain is kept (BarSequence's rule).
++//   off the lock    a cycle S3 doesn't score breaks the chain: the next learned cycle has no predecessor.
++//   novelty         S3's partial reset (x0.25) is not applied: a section change founds or switches stored patterns.
++
++#include <math.h>
++#include <stdint.h>
++#include <string.h>
++
++class PatternSequence {
++    friend struct RhythmSignalsTest;
++
++public:
++    static constexpr int K = 4;                       // stored patterns (Dixon's k)
++    static constexpr int STALE = 32;                  // a pattern replaced must have gone unmatched this many learned
++                                                      // cycles (16 s of beat cycles at 120 BPM: the choice's tau)
++    static constexpr int OUTLIERS = K;                // outlier cycles held: K, so any sequence of up to K distinct
++                                                      // patterns founds them all
++    static constexpr int MAX_BINS = 88;               // S3's bin cap (RhythmSignals::MAX_BINS)
++    static constexpr uint32_t CEIL_Q8 = 200 * 256;    // S3's count ceiling, for a pattern's n and a table row
++    // The choice (plan 4.18): the table only when its summed repPred is above S3's by more than this. Not a preference:
++    // with one stored pattern the table's prediction is S3's own, and the two sums differ only by float rounding.
++    static constexpr float CHOICE_TIE = 1e-3f;
++    // A predicted hit: p >= 0.4 (M1's PEAK_MIN), tested exactly in integers: (a + 0.5) / (n + 1) >= 2/5.
++    // A cycle is an outlier when its F against every stored pattern is below 0.8 (M1's PS_SIM_NEW): 5 F < 4.
++
++    void reset() {
++        memset(alpha_, 0, sizeof(alpha_));
++        memset(n_, 0, sizeof(n_));
++        memset(table_, 0, sizeof(table_));
++        memset(age_, 0, sizeof(age_));
++        memset(buf_, 0, sizeof(buf_));
++        bufN_ = 0;
++        k_ = 0;
++        prev_ = -1;
++    }
++    void breakChain() { prev_ = -1; }
++
++    int stored() const { return k_; }
++    int outliers() const { return bufN_; }
++    uint8_t age(int j) const { return age_[j]; }   // learned cycles since pattern j last matched (saturating)
++    int last() const { return prev_; }
++    bool canPredict() const { return prev_ >= 0 && k_ > 0; }
++
++    // p of stored pattern j at bin i.
++    float p(int j, int i) const { return (alpha_[j][i] / 256.0f + 0.5f) / (n_[j] / 256.0f + 1.0f); }
++
++    // The table's next-pattern probabilities after pattern `from` (row with 0.5 per cell over the stored patterns).
++    void row(int from, float* w) const {
++        uint32_t s = 0;
++        for (int j = 0; j < k_; j++) s += table_[from][j];
++        const float den = s / 256.0f + 0.5f * k_;
++        for (int j = 0; j < k_; j++) w[j] = (table_[from][j] / 256.0f + 0.5f) / den;
++    }
++
++    // Pattern weights h cycles ahead of the last learned cycle (h = 1: the next cycle): the row of the last pattern
++    // stepped through the table h - 1 more times. False when there is no last cycle.
++    bool weights(int h, float* w) const {
++        if (!canPredict() || h < 1) return false;
++        row(prev_, w);
++        for (int step = 1; step < h; step++) {
++            float nw[K] = {0.0f, 0.0f, 0.0f, 0.0f};
++            for (int j = 0; j < k_; j++) {
++                float r[K] = {0.0f, 0.0f, 0.0f, 0.0f};
++                row(j, r);
++                for (int l = 0; l < k_; l++) nw[l] += w[j] * r[l];
++            }
++            for (int j = 0; j < k_; j++) w[j] = nw[j];
++        }
++        return true;
++    }
++
++    // The mixture's p at bin i under weights w.
++    float mix(const float* w, int i) const {
++        float s = 0.0f;
++        for (int j = 0; j < k_; j++) s += w[j] * p(j, i);
++        return s;
++    }
++
++    // repPred of this cycle's hits under the h = 1 mixture: S3's information content with a +-1-bin tolerance inside the
++    // cycle (S3's own wraps: its 1x is circular, the table's patterns follow one another), missed expected hits counted,
++    // against the same base-rate IC0 (r from S3's counts). False with no prediction or ic0 <= 0.
++    bool score(const bool* hits, int nb, float r, float& out) const {
++        float w[K] = {0.0f, 0.0f, 0.0f, 0.0f};
++        if (!weights(1, w)) return false;
++        float ic = 0.0f, ic0 = 0.0f;
++        for (int i = 0; i < nb; i++) {
++            // the +-1-bin tolerance inside the cycle (2026-12-07): its first and last bins are a cycle apart
++            const bool hl = i > 0 && hits[i - 1], hr = i + 1 < nb && hits[i + 1];
++            const bool covered = hits[i] || hl || hr;
++            const float pi = mix(w, i);
++            if (hits[i]) {
++                float q = pi;
++                if (i > 0) { const float a = mix(w, i - 1); if (a > q) q = a; }
++                if (i + 1 < nb) { const float b = mix(w, i + 1); if (b > q) q = b; }
++                ic -= log2f(q);
++                ic0 -= log2f(r);
++            } else if (!covered) {
++                ic -= log2f(1.0f - pi);
++                ic0 -= log2f(1.0f - r);
++            }
++        }
++        if (!(ic0 > 0.0f)) return false;
++        out = 1.0f - ic / ic0;
++        return true;
++    }
++
++    // Learn one cycle's hits (nb bins; keep: the kick gate's verdict per raw hit, nullptr = every hit kept); returns the
++    // stored pattern it joined (-1: an outlier with no stored pattern to join, not learned, the chain broken).
++    int learn(const bool* hits, int nb, const bool* keep = nullptr) {
++        // the kept hits are read through hits and keep (no copy: the audio task's stack, plan 4.18 L6)
++        int best = -1, bm = 0, bd = 1;
++        if (k_ > 0) best = nearest(hits, keep, nb, bm, bd);
++        int j = best;
++        bool matched = best >= 0 && 10 * bm >= 4 * bd;
++        if (!matched) {   // F < 0.8 against every stored pattern: an outlier
++            int o = -1;
++            for (int b = 0; b < bufN_ && o < 0; b++) {
++                int m, d;
++                maskF(hits, keep, [this, b](int i) { return held(b, i); }, nb, m, d);
++                if (10 * m >= 4 * d) o = b;
++            }
++            if (o >= 0 && room()) {
++                j = found(nb, o);
++                matched = true;
++            } else {
++                hold(hits, keep, nb);
++                if (best < 0) { prev_ = -1; return -1; }
++            }
++        }
++        // S3's snap against this pattern's counts, inside the cycle: a hit one bin off a bin that expects it more (and
++        // isn't itself hit) moves there; a dropped hit moves too and is learned as a miss where it lands.
++        bool lb[MAX_BINS], kb[MAX_BINS];
++        for (int i = 0; i < nb; i++) { lb[i] = hits[i]; kb[i] = kept(hits, keep, i); }
++        for (int i = 0; i < nb; i++) {
++            if (!hits[i]) continue;
++            int to = i;
++            const int nbrs[2] = {i - 1, i + 1};
++            for (int t = 0; t < 2; t++) {
++                const int q = nbrs[t];
++                if (q < 0 || q >= nb || hits[q] || lb[q]) continue;
++                if (alpha_[j][q] > alpha_[j][to]) to = q;
++            }
++            if (to != i) { lb[i] = false; lb[to] = true; kb[to] = kept(hits, keep, i); kb[i] = false; }
++        }
++        for (int i = 0; i < nb; i++) if (lb[i] && kb[i]) alpha_[j][i] += 256;
++        n_[j] += 256;
++        if (n_[j] > CEIL_Q8) {   // the ceiling: alpha + beta is n in every bin, so every bin halves at once
++            for (int i = 0; i < nb; i++) alpha_[j][i] /= 2;
++            n_[j] /= 2;
++        }
++        for (int l = 0; l < k_; l++) if (age_[l] < 255) age_[l]++;
++        if (matched) age_[j] = 0;
++        if (prev_ >= 0) {
++            table_[prev_][j] += 256;
++            uint32_t s = 0;
++            for (int l = 0; l < K; l++) s += table_[prev_][l];
++            if (s > CEIL_Q8) for (int l = 0; l < K; l++) table_[prev_][l] /= 2;
++        }
++        prev_ = (int8_t)j;
++        return j;
++    }
++
++    // S3's exact remap of the stored patterns from nb bins to nb * k (longer, tiles / k) or nb / k (shorter, sums);
++    // the table and the chain restart. The caller has checked the new bin count (S3's s3Remap).
++    void remap(int nb, int k, bool longer) {
++        for (int j = 0; j < k_; j++) {
++            if (longer) {
++                for (int i = nb * k - 1; i >= 0; i--) alpha_[j][i] = alpha_[j][i % nb] / k;
++                n_[j] /= k;
++            } else {
++                // Each new bin sums the k old bins it folds; then S3's ceiling (while a + b > ceil, halve both), which
++                // with one n per pattern is the same number of halvings in every bin, known before the sums.
++                const int nn = nb / k;
++                uint32_t n = (uint32_t)n_[j] * k;
++                int halvings = 0;
++                while (n > CEIL_Q8) { n /= 2; halvings++; }
++                for (int i = 0; i < nn; i++) {   // reads bins i + t nn (t >= 1: never written here) before writing i
++                    uint32_t a = 0;
++                    for (int t = 0; t < k; t++) a += alpha_[j][i + t * nn];
++                    alpha_[j][i] = (uint16_t)(a >> halvings);
++                }
++                n_[j] = (uint16_t)n;
++            }
++        }
++        memset(table_, 0, sizeof(table_));
++        prev_ = -1;
++        bufN_ = 0;
++    }
++
++private:
++    static bool kept(const bool* hits, const bool* keep, int i) { return hits[i] && (!keep || keep[i]); }
++    bool held(int b, int i) const { return (buf_[b][i >> 3] >> (i & 7)) & 1u; }
++
++    // The stored pattern a cycle's kept hits match best (F = 2m / d, compared exactly as fractions; first maximum on ties,
++    // as numpy's argmax), and its m, d.
++    int nearest(const bool* hits, const bool* keep, int nb, int& bm, int& bd) const {
++        int best = 0;
++        bm = -1;
++        bd = 1;
++        for (int j = 0; j < k_; j++) {
++            int m, d;
++            maskF(hits, keep, [this, j, nb](int i) { return predicted(j, i, nb); }, nb, m, d);
++            if (bm < 0 || (int32_t)m * bd > (int32_t)bm * d) { best = j; bm = m; bd = d; }
++        }
++        return best;
++    }
++
++    // A pattern can be founded: a slot is free, or the pattern matched least recently has gone STALE learned cycles
++    // unmatched.
++    bool room() const {
++        if (k_ < K) return true;
++        uint8_t oldest = 0;
++        for (int l = 0; l < K; l++) if (age_[l] > oldest) oldest = age_[l];
++        return oldest >= STALE;
++    }
++
++    // Found a pattern from held outlier o and this cycle: in a free slot, or replacing the one matched least recently
++    // (ties to the lower index; its table row and column cleared, and the chain broken if it was the last cycle's). The
++    // held cycle is learned first (no snap: the pattern is empty); the caller learns this one.
++    int found(int nb, int o) {
++        int j = k_;
++        if (k_ < K) {
++            k_++;
++        } else {
++            j = 0;
++            for (int l = 1; l < K; l++) if (age_[l] > age_[j]) j = l;
++            for (int l = 0; l < K; l++) table_[j][l] = table_[l][j] = 0;
++            if (prev_ == j) prev_ = -1;
++        }
++        memset(alpha_[j], 0, sizeof(alpha_[j]));
++        for (int i = 0; i < nb; i++) if (held(o, i)) alpha_[j][i] = 256;
++        n_[j] = 256;
++        age_[j] = 0;
++        for (int b = o; b + 1 < bufN_; b++) memcpy(buf_[b], buf_[b + 1], sizeof(buf_[b]));
++        bufN_--;
++        return j;
++    }
++
++    // Hold an outlier's kept hits (the oldest goes when OUTLIERS are held).
++    void hold(const bool* hits, const bool* keep, int nb) {
++        if (bufN_ == OUTLIERS) {
++            for (int b = 0; b + 1 < OUTLIERS; b++) memcpy(buf_[b], buf_[b + 1], sizeof(buf_[b]));
++            bufN_--;
++        }
++        memset(buf_[bufN_], 0, sizeof(buf_[bufN_]));
++        for (int i = 0; i < nb; i++)
++            if (kept(hits, keep, i)) buf_[bufN_][i >> 3] = (uint8_t)(buf_[bufN_][i >> 3] | (1u << (i & 7)));
++        bufN_++;
++    }
++
++    // Stored pattern j's predicted hit at bin i: a circular local maximum (>= left, > right) with p >= 0.4. Within a
++    // pattern every bin has the same n, so p orders as alpha does and the comparisons are exact integers.
++    bool predicted(int j, int i, int nb) const {
++        const uint16_t a = alpha_[j][i], l = alpha_[j][(i + nb - 1) % nb], r = alpha_[j][(i + 1) % nb];
++        // (a + 0.5) / (n + 1) >= 2/5  <=>  5 (a + 128) >= 2 (n + 256), in Q8
++        return a >= l && a > r && 5u * ((uint32_t)a + 128u) >= 2u * ((uint32_t)n_[j] + 256u);
++    }
++
++    // F between the kept hits and a bin set (pred(i)) at +-1 bin inside the cycle (2026-12-07: not circular, its first
++    // and last bins are a cycle apart), one to one, each hit trying its own bin, then the one below, then the one above:
++    // F = 2m / d with d = hits + predictions (d = 0: both empty, F = 1).
++    template <class Pred>
++    static void maskF(const bool* hits, const bool* keep, Pred pred, int nb, int& m, int& d) {
++        bool used[MAX_BINS];
++        int nh = 0, np = 0;
++        m = 0;
++        for (int i = 0; i < nb; i++) {
++            used[i] = false;
++            if (pred(i)) np++;
++        }
++        for (int i = 0; i < nb; i++) {
++            if (!kept(hits, keep, i)) continue;
++            nh++;
++            const int qs[3] = {i, i - 1, i + 1};
++            for (int t = 0; t < 3; t++) {
++                const int q = qs[t];
++                if (q >= 0 && q < nb && !used[q] && pred(q)) { used[q] = true; m++; break; }
++            }
++        }
++        d = nh + np;
++        if (d == 0) { m = 1; d = 2; }   // both empty: F = 1
++    }
++
++    uint16_t alpha_[K][MAX_BINS] = {{0}};   // Q8 hit counts per bin
++    uint16_t n_[K] = {0};                   // Q8 cycles learned (alpha + beta in every bin)
++    uint16_t table_[K][K] = {{0}};          // Q8: table_[i][j] = cycles of pattern j that followed one of pattern i
++    uint8_t age_[K] = {0};                  // learned cycles since each pattern last matched (saturating at 255)
++    uint8_t buf_[OUTLIERS][(MAX_BINS + 7) / 8] = {{0}};   // the held outliers' kept hits, oldest first
++    int8_t bufN_ = 0;                       // outliers held
++    int8_t k_ = 0;                          // patterns stored
++    int8_t prev_ = -1;                      // the last learned cycle's pattern (-1: no chain)
++};
+diff --git a/blinky-things/audio/RhythmSignals.h b/blinky-things/audio/RhythmSignals.h
+index 10e38a8..5d1737d 100644
+--- a/blinky-things/audio/RhythmSignals.h
++++ b/blinky-things/audio/RhythmSignals.h
+@@ -7,9 +7,9 @@
+ //               event a percussive column above the kick band or a bass note?)
+ //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
+ //               period in force and with the lock (4.6)
+-//   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7). The
+-//               pattern-sequence table (4.18) and the cycle choice (4.24) that rode on S3's cycles were removed
+-//               2026-12-08: neither beat the fold's own rule on the same kick input (plan section 9)
++//   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7), the
++//               pattern-sequence table over S3's cycles (4.18 form (b), PatternSequence.h) and the cycle choice
++//               (4.24, CycleChoice.h: bar-length predictions beside S3's, scored by their realised F)
+ //   onPattern   every PLP analysis: fold peakiness (4.10)
+ //   onSnareFrame every spectral frame: the snare score on the un-biased shadow picker's candidates (SnareScore.h;
+ //               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D), reported only
+@@ -27,15 +27,17 @@
+ #include <stdint.h>
+ #include <string.h>
+ 
++#include "CycleChoice.h"
+ #include "KickEvidence.h"
+ #include "PatternLockSignal.h"
++#include "PatternSequence.h"
+ #include "SnareScore.h"
+ 
+ // Cost profile (plan L6; json info rsStageUs): time spent in the stages inside RhythmSignals' calls, read by
+ // AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
+ // timing only, no output depends on it. now() is unset (nullptr) in the unit tests: nothing is timed there.
+ struct RsProfile {
+-    enum Stage : uint8_t { KICK_EVIDENCE = 0, VOTES, PATTERN_LOCK, COUNT };
++    enum Stage : uint8_t { KICK_EVIDENCE = 0, TABLE, CHOICE, VOTES, PATTERN_LOCK, COUNT };
+     typedef uint32_t (*Now)();
+     static Now& now() { static Now f = nullptr; return f; }
+     static uint32_t* acc() { static uint32_t a[COUNT] = {0}; return a; }
+@@ -97,6 +99,10 @@ public:
+     static constexpr float BIN_FRAMES = 2.0f;                 // S3: bin width (frames, 32 ms)
+     static constexpr int MAX_BINS = 88;                // S3: cycles up to 2.8 s (a 4-beat bar from 86 BPM)
+     static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
++    static_assert(PatternSequence::MAX_BINS == MAX_BINS && PatternSequence::CEIL_Q8 == COUNT_CEIL_Q8,
++                  "the pattern-sequence table follows S3's bins and ceiling");
++    static_assert(CycleChoice::MAX_SEG == MAX_BINS && CycleChoice::CEIL_Q8 == COUNT_CEIL_Q8,
++                  "the cycle choice follows S3's bins and ceiling");
+     // At most one kick event per frame (MIN_GAP >= 1), each decided exactly K frames later: never more than K pending.
+     static_assert(MIN_GAP >= 1 && KickEvidence::PENDING >= KickEvidence::K, "the kick evidence's queue holds every event");
+     static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
+@@ -131,19 +137,40 @@ public:
+     uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
+     uint32_t kickEvents() const { return kickTotal_; }
+     uint32_t highEvents() const { return highTotal_; }   // traced, so L3 parity checks the high-band picker itself
+-    // Host and test reads (the harness's S3 dump): S3's state.
++    // The pattern-sequence table (plan 4.18, form (b); reported only): repPred of the last cycle under the table's
++    // prediction (has: that cycle was scored by S3 and the table had a prediction), the hypothesis chosen for the
++    // coming cycle (1: S3's 1x counts, 2: the table; the one with the higher repPred summed over the section so far,
++    // ties to 1x) and the patterns stored.
++    float psPred() const { return psPred_; }
++    bool hasPsPred() const { return havePs_; }
++    uint8_t psChoice() const { return choice_; }
++    int psStored() const { return ps_.stored(); }
++    // Host and test reads (the harness's prediction dump): S3's state and the table.
++    const PatternSequence& patternSequence() const { return ps_; }
+     bool s3Active() const { return s3Active_; }
+     int s3Bins() const { return nb_; }
+     float s3Cycle() const { return cycle_; }
+     float s3P(int i) const { return p(i); }
++    // Off (the harness's L4 check): the table neither learns nor reports; nothing else changes.
++    void setPatternSequence(bool on) { psOn_ = on; }
++    // The cycle choice (plan 4.24; reported only): the chosen cycle in S3 cycles (1 = S3's 1x), the chosen predictor's
++    // realised F and the 1x's (has: its sums hold a cycle with a hit or a prediction).
++    float ccMult() const { return cc_.chosenMult(nb_); }
++    bool hasCcF() const { float v = 0.0f; return cc_.f(cc_.chosen(), v); }
++    float ccF() const { float v = 0.0f; return cc_.f(cc_.chosen(), v) ? v : 0.0f; }
++    bool hasCc1() const { float v = 0.0f; return cc_.f(0, v); }
++    float cc1() const { float v = 0.0f; return cc_.f(0, v) ? v : 0.0f; }
++    const CycleChoice& cycleChoice() const { return cc_; }
+     uint16_t s3Alpha(int i) const { return alpha_[i]; }
+     uint16_t s3Beta(int i) const { return beta_[i]; }
++    // Off (L4): the cycle choice never forms; nothing else changes.
++    void setCycleChoice(bool on) { ccOn_ = on; if (!on) cc_.reset(); }
+     // The kick evidence (plan 4.25; reported only): each kick event's percussiveness, decided K frames later.
+     const KickEvidence& kickEvidence() const { return ke_; }
+     // Off (L4): nothing is pushed or decided; nothing else changes.
+     void setKickEvidence(bool on) { keOn_ = on; if (!on) ke_.reset(); }
+ 
+-    // The kick gate (plan 4.25, owner-approved 2026-12-06): S3 learns each kick event as a hit only
++    // The kick gate (plan 4.25, owner-approved 2026-12-06): S3 and the cycle choice learn each kick event as a hit only
+     // where its slot confirms at least half the busiest slots' rate (the gated slot-confirmation weights of
+     // KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md section 3.2); elsewhere it counts as a miss. Off (the harness's L4
+     // check): every event is learned as a hit, as before; the slot counts still follow. Host and test reads: the counts.
+@@ -562,6 +589,16 @@ private:
+         memset(gateN_, 0, sizeof(gateN_));
+         haveEma_ = false;
+         below_ = 0;
++        ps_.reset();   // the table follows S3's resets (plan 4.18)
++        if (ccOn_) cc_.form(nb_);   // the cycle choice's candidates re-form on S3's cycle (plan 4.24)
++        ccAnchor_ = true;           // ... their pointers start at this cycle's start (the carry zeroed)
++        newSection();
++    }
++
++    // A new section for the hypothesis choice: S3 reset, remapped or saw a novelty event.
++    void newSection() {
++        sum1_ = sumPs_ = 0.0f;
++        choice_ = 1;
+     }
+ 
+     // periodF's multiple of the lock (1/4, 1/2, 1, 2 or 4; sameFamily's test), 0 with no lock or off its family.
+@@ -613,11 +650,13 @@ private:
+                 gateC_[i] = (uint8_t)(gateC_[i % nb_] / k);
+                 gateN_[i] = (uint8_t)(gateN_[i % nb_] / k);
+             }
++            ps_.remap(nb_, k, true);
+             nb_ *= k;
+         } else {
+             const int k = (int)(1.0f / m + 0.5f);
+             if (nb_ % k) return false;
+             const int nn = nb_ / k;
++            ps_.remap(nb_, k, false);
+             for (int i = 0; i < nn; i++) {
+                 uint32_t a = 0, b = 0, c = 0, n = 0;
+                 for (int j = 0; j < k; j++) {
+@@ -636,7 +675,8 @@ private:
+             }
+             nb_ = nn;
+         }
+-        cycle_ = periodF;
++        cycle_ = periodF;   // the bins keep their width: the cycle choice's pointers keep their carry (plan 4.24)
++        newSection();
+         return true;
+     }
+ 
+@@ -689,7 +729,7 @@ private:
+         }
+     }
+     // S3's p of bin i above bin j's, as they will be after this cycle's novelty quarter (when `novel`): the snap reads
+-    // it. Exact in the Q8 integers (cross-multiplied): since 2026-12-07's removal of the p > 0.5
++    // it. Exact in the Q8 integers (CycleChoice's pGt, cross-multiplied): since 2026-12-07's removal of the p > 0.5
+     // floor, low-p ties such as (alpha 0, beta 1) against (1, 4), both 1/4, are reachable, and a float compare could
+     // break them either way under the core's -Ofast.
+     bool pAfterGt(int i, int j, bool novel) const {
+@@ -762,11 +802,36 @@ private:
+         return true;
+     }
+ 
++    // The cycle choice's pointer step (plan 4.24, revised 2026-12-08): the time from this cycle's start to the next
++    // one's (it began at now - nextBack) in S3's bins of this cycle, (next start - start) x nb / refF, refF the cycle's own
++    // period on the lock (the width S3 bins its hits with) and S3's cycle_ off it, added to a carried remainder and
++    // rounded half away from zero; the step is the whole bins, the carry the rest (Q16 bins, |carry| <= 1/2 bin). So a
++    // start's jitter never accumulates (its two steps' errors cancel through the carry), nothing re-anchors at a period
++    // change (until 2026-12-08 every change of cycle_ re-anchored at that cycle's jittered start, and a tempo that
++    // moved 0.2% per cycle re-anchored on most cycles: the jitter random-walked again), and a stored cycle_ that
++    // differs from the start spacing isn't integrated (each step uses the cycle's own period). Exact in integers: the
++    // elapsed time in Q8 frames (int64), refF in Q8. The carry restarts at S3's reset (formation).
++    int toNextBins(uint32_t startFrame, float back, uint32_t now, float nextBack, float refF) {
++        if (ccAnchor_) {
++            ccCarry_ = 0;
++            ccAnchor_ = false;
++        }
++        const int64_t e = (int64_t)(int32_t)(now - startFrame) * 256 + (int64_t)lroundf((back - nextBack) * 256.0f);
++        const int64_t c = (int64_t)lroundf(refF * 256.0f);
++        const int64_t num = e * nb_ * 65536;
++        const int64_t incMag = (2 * (num < 0 ? -num : num) + c) / (2 * c);   // |num| / c rounded half up
++        const int64_t tot = (int64_t)ccCarry_ + (num < 0 ? -incMag : incMag);
++        const int64_t stepMag = (2 * (tot < 0 ? -tot : tot) + 65536) / (2 * 65536);
++        const int64_t step = tot < 0 ? -stepMag : stepMag;
++        ccCarry_ = (int32_t)(tot - step * 65536);
++        return (int)step;
++    }
++
+     // The bins of this cycle heard before the next one began (plan 4.7, 2026-12-08, a code review): a forward phase
+     // correction reports the next cycle at a decision, after it began, so this cycle can end before its period is out.
+     // Bin b (centred b x period / nb after the start) is heard when it lies before the next start: b x period < span x
+-    // nb, span = the next start (now - nextBack) less this start (startFrame - back). Exact in integers (Q8 frames): the
+-    // count is ceil(span x nb / period), at most nb (span >= period: a whole cycle). Bins at or after
++    // nb, span = the next start (now - nextBack) less this start (startFrame - back). Exact in integers (Q8 frames, as
++    // toNextBins): the count is ceil(span x nb / period), at most nb (span >= period: a whole cycle). Bins at or after
+     // the next start are neither hit nor miss for this cycle; its kicks there are the next cycle's.
+     static int heardBins(uint32_t startFrame, float back, float periodF, uint32_t now, float nextBack, int nb) {
+         const int64_t e = (int64_t)(int32_t)(now - startFrame) * 256 + (int64_t)lroundf((back - nextBack) * 256.0f);
+@@ -782,11 +847,15 @@ private:
+         // too (until 2026-12-08 it kept streaming the last measured value through skipped cycles).
+         haveRep_ = false;
+         haveRepN_ = false;
++        havePs_ = false;
+         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) {
+             // Off the lock: nothing scored, learned, remapped or reset by the period; but the silence clock runs, over
+             // the cycle's own bins, so a new track arriving after 30 s of silence resets S3 even while the tracker's
+             // cycles wander off the lock (they do in silence, where the ACF decides x2 and x3 periods). Plan 4.7.
+             if (s3Active_) silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
++            ps_.breakChain();   // the table's next cycle has no predecessor (plan 4.18)
++            // The cycle choice's bars follow time through the excursion: its length in S3's bins (plan 4.24).
++            if (s3Active_ && ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack, cycle_));
+             return;
+         }
+         if (!s3Active_) {
+@@ -799,7 +868,7 @@ private:
+         } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f) {
+             if (!s3Remap(periodF, lockAtStart, swAtStart)) {
+                 nb_ = nBins(periodF);
+-                if (nb_ > MAX_BINS) { s3Active_ = false; s3SkippedLong_++; return; }
++                if (nb_ > MAX_BINS) { s3Active_ = false; s3SkippedLong_++; cc_.reset(); return; }
+                 cycle_ = periodF;
+                 s3Reset();
+             }
+@@ -831,12 +900,15 @@ private:
+         for (int i = 0; i < nb_; i++) repN_ += (alpha_[i] + beta_[i]) / 256.0f;
+         repN_ /= nb_;
+         haveRepN_ = true;
+-        if (silenceStep(any, periodF)) return;   // freeze / reset on silence
++        if (silenceStep(any, periodF)) {   // freeze / reset on silence
++            if (ccOn_) cc_.skip(nb_, toNextBins(startFrame, back, now, nextBack, periodF));   // the bars keep time (plan 4.24)
++            return;
++        }
+         bool novel = false;
+         // The snap and the kick gate's verdicts on the counts before this cycle (S3's counts as they are now): the
+         // cycle is scored on its kept hits, the events the memory learns as hits (fixed 2026-12-08: scoring every event
+         // charged each gated one about 8.6 bits against the miss the memory had learned for it, so the kick gate drove
+-        // repPred below 0 on steady tracks, holding S1's re-open).
++        // repPred below 0 on steady tracks, holding S1's re-open; the cycle choice scores kept hits since 2026-12-07).
+         // On a novelty cycle the verdicts are read again below, on the quartered counts the cycle is learned into.
+         bool learn[MAX_BINS];
+         bool confL[MAX_BINS];   // the learned bin's event confirmed
+@@ -865,31 +937,46 @@ private:
+             if (ic0 > 0.0f) {
+                 repPred_ = 1.0f - ic / ic0;
+                 haveRep_ = true;
++                // The table's prediction of this cycle, scored as repPred (same kept hits, tolerance and IC0).
++                if (psOn_ && nh == nb_) {   // the table learns whole cycles: a truncated one is skipped (below)
++                    RsProfScope prof(RsProfile::TABLE);
++                    havePs_ = ps_.score(keepHit, nb_, r, psPred_);
++                }
+                 if (!haveEma_) { ema_ = repPred_; haveEma_ = true; }
+                 else {
+                     below_ = repPred_ < ema_ - NOVELTY_MARGIN ? below_ + 1 : 0;
+                     ema_ += (1.0f - expf(-periodF / NOVELTY_EMA)) * (repPred_ - ema_);
+                 }
+-                if (below_ >= NOVELTY_CYCLES) {   // S3's counts x0.25 below
++                if (havePs_) { sum1_ += repPred_; sumPs_ += psPred_; }
++                if (below_ >= NOVELTY_CYCLES) {   // S3's counts x0.25 below, after the cycle choice read them
+                     below_ = 0;
+                     novel = true;
++                    newSection();
+                 }
++                choice_ = sumPs_ > sum1_ + PatternSequence::CHOICE_TIE ? 2 : 1;
+                 if (recentReps_ < NOVELTY_CYCLES) recentReps_++;
+                 recent_[1] = recent_[0];
+                 recent_[0] = repPred_;
+                 recentMax_ = recentReps_ >= 2 ? fmaxf(recent_[0], recent_[1]) : recent_[0];
+             }
+         }
+-        // Learned on S3's counts as they will be after this cycle's novelty quarter (below).
+-        if (novel) {
+-            snapAndGate(hits, conf, true, nh, learn, confL, moved, keepBin, keepHit);
++        // Learned on S3's counts as they will be after this cycle's novelty quarter (below), so the kick gate can tell
++        // the cycle choice which events stay hits before it learns.
++        if (novel) snapAndGate(hits, conf, true, nh, learn, confL, moved, keepBin, keepHit);
++        // The cycle choice (plan 4.24): every predictor's prediction of this cycle from the counts before it (S3's before
++        // its novelty x0.25), then its own learning, of the kick gate's hits.
++        if (ccOn_) {
++            RsProfScope prof(RsProfile::CHOICE);
++            cc_.cycle(hits, nb_, alpha_, beta_, periodF, novel, toNextBins(startFrame, back, now, nextBack, periodF),
++                      keepHit, nh);
++        }
++        if (novel)
+             for (int i = 0; i < nb_; i++) {
+                 alpha_[i] /= 4;
+                 beta_[i] /= 4;
+                 gateC_[i] /= 4;
+                 gateN_[i] /= 4;
+             }
+-        }
+         // learn (no forgetting: build-up section memory), with the count ceiling: a kept event is a hit, a gated one a
+         // miss; every event counts in its bin's n, a confirmed one in c. The heard bins only (heardBins).
+         for (int i = 0; i < nh; i++) {
+@@ -905,6 +992,13 @@ private:
+                 gateN_[i] /= 2;
+             }
+         }
++        if (psOn_) {   // on the cycle's hits with the kick gate's verdicts (plan 4.25); it snaps against its own pattern
++            RsProfScope prof(RsProfile::TABLE);
++            // The table's patterns count whole cycles (one n per pattern, plan 4.18): a cycle cut short by the next
++            // start (nh < nb) is neither scored nor learned there, and the chain breaks, as off the lock.
++            if (nh == nb_) ps_.learn(hits, nb_, keepHit);
++            else ps_.breakChain();
++        }
+     }
+ 
+     float p(int i) const { return (alpha_[i] / 256.0f + 0.5f) / ((alpha_[i] + beta_[i]) / 256.0f + 1.0f); }
+@@ -975,6 +1069,13 @@ private:
+     // S3's section rules (n <= alpha + beta <= 201 events: uint8); the kick ring's rejected flags, one bit per slot
+     uint8_t gateC_[MAX_BINS] = {0}, gateN_[MAX_BINS] = {0};
+     uint8_t kickRej_[(EVENT_RING + 7) / 8] = {0};
++    // the pattern-sequence table (plan 4.18 (b))
++    PatternSequence ps_;
++    float psPred_ = 0.0f, sum1_ = 0.0f, sumPs_ = 0.0f;
++    // the cycle choice (plan 4.24)
++    CycleChoice cc_;
++    // the pointers' carried remainder (toNextBins), Q16 bins; ccAnchor_: zero it at the next step (S3's reset)
++    int32_t ccCarry_ = 0;
+ 
+     // the kick evidence (plan 4.25)
+     KickEvidence ke_;
+@@ -989,12 +1090,14 @@ private:
+     // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
+     uint16_t switches_ = 0;
+     uint16_t lockSw_ = 0, prevSw_ = 0;   // followLock's lock identity (S1's switches then); the reported cycle's
++    uint8_t choice_ = 1;
+     bool havePresence_ = false, haveKick_ = false, haveFrame_ = false, locked_ = false, haveSupport_ = false;
+     bool haveAgree_ = false, haveAgreeLock_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false;
+-    bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, keOn_ = true, snareOn_ = true, havePeak_ = false;
+-    bool haveTarget_ = false, haveTrust_ = false;
++    bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, havePs_ = false, psOn_ = true, ccOn_ = true;
++    bool ccAnchor_ = true, keOn_ = true, snareOn_ = true, havePeak_ = false, haveTarget_ = false, haveTrust_ = false;
+ };
+ 
+ // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, where the
+ // json info's rsBytes is this sizeof (it has no pointers, so the host's equals the chip's).
+-static_assert(sizeof(RhythmSignals) <= 4096, "RhythmSignals over R6's 4096 B: pack or find room, don't trim features");
++// The restored build (tests/tracker/restored_402.patch, host harness only): the two removed structures are back, so
++// R6's chip cap doesn't apply here; the chip's own RhythmSignals.h keeps the assert.
+diff --git a/tests/tracker/tracker_harness.cpp b/tests/tracker/tracker_harness.cpp
+index 8f2f1e9..9157954 100644
+--- a/tests/tracker/tracker_harness.cpp
++++ b/tests/tracker/tracker_harness.cpp
+@@ -18,6 +18,11 @@
+ //   reference (repetition.Q8Repetition) compares bin for bin and the studies read the 1x's predictions from them.
+ //   (Until 2026-12-08 --ps-dump and --cc-dump carried S3's state beside the pattern-sequence table's and the cycle
+ //   choice's, removed then.)
++// --restored-dump=PATH (the restored build only, tests/tracker/restored_402.patch; plan 4.28): at each RhythmSignals
++//   cycle call, after it: frame,back,period,s3_active,nb|cycle choice's mask|table's mask|table-or-1x mask|the 7 fields
++//   the pre-#402 trace carried (ps_pred,ps_choice,ps_stored,ps_last,cc_mult,cc_f,cc_f1). Masks are nb 0/1 characters:
++//   the predictions of the coming cycle by the cycle choice (4.24) and the pattern-sequence table (4.18), removed from
++//   the chip in #402 and restored from their own C++ for the contribution study.
+ // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4: everything else byte-identical).
+ // --no-kick-gate=1: S3 learns every kick event as a hit (plan 4.25's kick gate off, L4).
+ // --snare-dump=PATH: at each decision of the snare score (SNARE_DETECTION_RESEARCH_2026_12.md 9, stage D; the
+@@ -145,6 +150,7 @@ int usage() {
+         "  --rhythm-oracle=PATH [--rhythm-oracle-sources=012] [--rhythm-oracle-dump=PATH]  D1 oracle input\n"
+         "  --acf-snapshots=PATH  each valid decision's source-0 snapshot, period and accent (plan 4g)\n"
+         "  --s3-dump=PATH  S3's counts after each cycle call (plan 4.7)\n"
++        "  --restored-dump=PATH  the restored cycle choice's and table's masks after each cycle call (plan 4.28)\n"
+         "  --no-kick-evidence=1  the kick evidence off (plan 4.25, L4)\n"
+         "  --no-kick-gate=1  S3 learns every kick event (the kick gate off; plan 4.25, L4)\n"
+         "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
+@@ -588,6 +594,7 @@ static double g_noRhythmSignals = -1.0; // --no-rhythm-signals=1: don't compute
+ static double g_beatGateTrust = -1.0;   // --beat-gate-trust=1: beat effects gate on the trust Q (plan 4a)
+ static const char* g_signalsTrace = nullptr;  // --signals-trace=PATH: every RhythmSignals call (plan L3)
+ static const char* g_s3Dump = nullptr;        // --s3-dump=PATH: S3's counts after each cycle call (plan 4.7)
++static const char* g_restoredDump = nullptr;  // --restored-dump=PATH: the restored structures' masks (plan 4.28)
+ static double g_noKickEvidence = -1.0;        // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4)
+ static double g_noKickGate = -1.0;            // --no-kick-gate=1: the kick gate off (plan 4.25, L4)
+ static double g_noSnare = -1.0;               // --no-snare=1: the snare score off (stage D, L4)
+@@ -626,6 +633,54 @@ void plDump(const float* in, const RhythmSignals& r) {
+     }
+     std::fputc('\n', plOut);
+ }
++
++FILE* restoredOut = nullptr;
++// After a cycle call, the restored structures' predictions of the coming cycle (plan 4.28; #402 removed them):
++//   cycle choice  the chosen candidate's bar read from its pointer over S3's nb bins while it is longer than S3's
++//                 cycle (CycleChoice::predictSegment), else S3's 1x (CycleChoice::predict1x on S3's counts)
++//   table         the h = 1 mixture's peaks (circular local maxima, >= left, > right, p >= 0.4: the read every
++//                 pattern of the table uses, PatternSequence::predicted) where the table has a prediction, else S3's 1x
++//   chosen        the table where its own choice picks it (psChoice 2) and it predicts, else S3's 1x
++void restoredDump(const float* in, const RhythmSignals& r) {
++    const int nb = r.s3Active() ? r.s3Bins() : 0;
++    std::fprintf(restoredOut, "%.9g,%.9g,%.9g,%d,%d|", in[0], in[1], in[2], r.s3Active() ? 1 : 0, nb);
++    bool one[RhythmSignals::MAX_BINS] = {false}, cc[RhythmSignals::MAX_BINS] = {false};
++    bool tab[RhythmSignals::MAX_BINS] = {false};
++    bool tableOn = false;
++    if (nb > 0) {
++        uint16_t a[RhythmSignals::MAX_BINS], b[RhythmSignals::MAX_BINS];
++        for (int i = 0; i < nb; i++) { a[i] = r.s3Alpha(i); b[i] = r.s3Beta(i); }
++        CycleChoice::predict1x(a, b, nb, one);
++        const CycleChoice& c = r.cycleChoice();
++        const int k = c.chosen();
++        if (k > 0 && c.awake(k - 1, nb)) c.predictSegment(k - 1, c.pointer(k - 1), nb, cc);
++        else for (int i = 0; i < nb; i++) cc[i] = one[i];
++        const PatternSequence& ps = r.patternSequence();
++        float w[PatternSequence::K] = {0.0f};
++        if (ps.weights(1, w)) {
++            tableOn = true;
++            float m[RhythmSignals::MAX_BINS];
++            for (int i = 0; i < nb; i++) m[i] = ps.mix(w, i);
++            for (int i = 0; i < nb; i++)
++                tab[i] = m[i] >= m[(i + nb - 1) % nb] && m[i] > m[(i + 1) % nb] && m[i] >= 0.4f;
++        } else {
++            for (int i = 0; i < nb; i++) tab[i] = one[i];
++        }
++    }
++    const bool chooseTable = tableOn && r.psChoice() == 2;
++    for (int i = 0; i < nb; i++) std::fputc(cc[i] ? '1' : '0', restoredOut);
++    std::fputc('|', restoredOut);
++    for (int i = 0; i < nb; i++) std::fputc(tab[i] ? '1' : '0', restoredOut);
++    std::fputc('|', restoredOut);
++    for (int i = 0; i < nb; i++) std::fputc((chooseTable ? tab[i] : one[i]) ? '1' : '0', restoredOut);
++    // The 7 fields the pre-#402 signals trace carried after the mirror's 12 (the table's repPred, choice, patterns
++    // stored and last pattern; the cycle choice's chosen cycle in S3 cycles, its F and the 1x's), in that trace's format:
++    // the parity with the pre-#402 firmware compares them call for call (contribution_study.pre402_parity).
++    const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
++    std::fprintf(restoredOut, "|%.9g,%u,%d,%d,%.9g,%.9g,%.9g\n", v(r.hasPsPred(), r.psPred()),
++                 static_cast<unsigned>(r.psChoice()), r.psStored(), r.patternSequence().last(),
++                 static_cast<double>(r.ccMult()), v(r.hasCcF(), r.ccF()), v(r.hasCc1(), r.cc1()));
++}
+ // After a cycle call: S3's state, its exact Q8 counts (the reference reads the same bins, L3; the studies place the
+ // 1x's prediction of the coming cycle from them, L5).
+ void s3Dump(const float* in, const RhythmSignals& r) {
+@@ -639,6 +694,7 @@ void s3Dump(const float* in, const RhythmSignals& r) {
+ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
+     if (s3Out && kind == 'C') s3Dump(in, r);
+     if (kind == 'C') plDump(in, r);
++    if (restoredOut && kind == 'C') restoredDump(in, r);
+     if (!out) return;
+     std::fprintf(out, "%c", kind);
+     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
+@@ -799,6 +855,10 @@ int main(int rawArgc, char** rawArgv) {
+                 g_s3Dump = eq + 1;
+                 continue;
+             }
++            if (std::strncmp(a, "--restored-dump=", 16) == 0) {
++                g_restoredDump = eq + 1;
++                continue;
++            }
+             if (std::strncmp(a, "--snare-dump=", 13) == 0) {
+                 g_snareDump = eq + 1;
+                 continue;
+@@ -1005,6 +1065,13 @@ int main(int rawArgc, char** rawArgv) {
+     }
+     // Always: the pattern lock signal's invariants are checked at every cycle call (plDump).
+     tracker.setSignalsTraceHook(SignalsTrace::hook, nullptr);
++    if (g_restoredDump) {
++        SignalsTrace::restoredOut = std::fopen(g_restoredDump, "w");
++        if (!SignalsTrace::restoredOut) {
++            std::fprintf(stderr, "cannot open %s\n", g_restoredDump);
++            return 2;
++        }
++    }
+     if (g_onsetMaxFrames >= 0) tracker.onsetMaxFrames = static_cast<uint8_t>(g_onsetMaxFrames);
+     if (g_onsetMinGap >= 0) tracker.onsetMinGapFrames = static_cast<uint8_t>(g_onsetMinGap);
+     if (g_fluxAvgFrames >= 0) tracker.fluxAverageFrames = static_cast<uint8_t>(g_fluxAvgFrames);
+@@ -1275,6 +1342,7 @@ int main(int rawArgc, char** rawArgv) {
+     if (SignalsTrace::out) std::fclose(SignalsTrace::out);
+     if (SignalsTrace::s3Out) std::fclose(SignalsTrace::s3Out);
+     if (SignalsTrace::plOut) std::fclose(SignalsTrace::plOut);
++    if (SignalsTrace::restoredOut) std::fclose(SignalsTrace::restoredOut);
+     if (SnareDump::out) std::fclose(SnareDump::out);
+     if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
+     if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);

@@ -16,7 +16,7 @@ on:
       study:
         description: "which study"
         type: choice
-        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, snare_stage_d, snare_memory, snare_memory_diag, snare_memory_diag_tme, subframe, pattern_loss, ceiling, swing, ducking, lock_parity, memory_fold, kick_evidence, pumping, tatum, phase_filter, before_after, memory_loss, pattern_lock, pattern_lock_parity, pattern_signal, period_lock]
+        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, snare_stage_d, snare_memory, snare_memory_diag, snare_memory_diag_tme, subframe, pattern_loss, ceiling, swing, ducking, lock_parity, memory_fold, kick_evidence, pumping, tatum, phase_filter, before_after, memory_loss, pattern_lock, pattern_lock_parity, pattern_signal, period_lock, contribution]
       base:
         description: "before_after only: the git ref whose harness is the 'before' side"
         default: "staging"
@@ -31,7 +31,7 @@ jobs:
   study:
     name: Tracker study (${{ inputs.study }})
     runs-on: ubuntu-latest
-    timeout-minutes: 180  # the test gate first, then the study (snare_stage_b alone takes about 85 min after a 10 min gate; snare_stage_d fits 15 variants)
+    timeout-minutes: 240  # the test gate first, then the study (snare_stage_b alone takes about 85 min after a 10 min gate; snare_stage_d fits 15 variants; contribution runs 3 harnesses x 5 audio shifts per review plus the pre-#402 parity)
     steps:
     - uses: actions/checkout@v5
       with:
@@ -42,7 +42,7 @@ jobs:
     # (blinky-corpus edm/drums_human/), so they read the corpus's current main, not the pin: the reviews
     # land there every few minutes.
     - name: Corpus main (reviewed-track studies)
-      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "snare_stage_d", "snare_memory", "snare_memory_diag", "snare_memory_diag_tme", "subframe", "pattern_loss", "ceiling", "swing", "ducking", "lock_parity", "memory_fold", "kick_evidence", "pumping", "tatum", "phase_filter", "before_after", "memory_loss", "pattern_lock", "pattern_lock_parity", "pattern_signal", "period_lock"]'), inputs.study)
+      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "snare_stage_d", "snare_memory", "snare_memory_diag", "snare_memory_diag_tme", "subframe", "pattern_loss", "ceiling", "swing", "ducking", "lock_parity", "memory_fold", "kick_evidence", "pumping", "tatum", "phase_filter", "before_after", "memory_loss", "pattern_lock", "pattern_lock_parity", "pattern_signal", "period_lock", "contribution"]'), inputs.study)
       run: git -C corpus fetch --depth 1 origin main && git -C corpus checkout --detach FETCH_HEAD && git -C corpus log --oneline -1
 
     - uses: actions/setup-python@v5
@@ -60,6 +60,11 @@ jobs:
           tests/tracker/tracker_harness.cpp blinky-things/audio/AudioTracker.cpp \
           blinky-things/audio/SharedSpectralAnalysis.cpp blinky-things/inputs/AdaptiveMic.cpp \
           blinky-things/types/BlinkyAssert.cpp -o build/tracker_harness
+
+    # The restored build (plan 4.28): the cycle choice and the pattern-sequence table back from their own C++ (removed
+    # in #402), host harness only. The test gate's contribution tests read it, and so does study contribution.
+    - name: Build the restored harness
+      run: tests/tracker/build_restored_harness.sh build/tracker_harness_restored
 
     # before_after's base side: the harness exactly as `base` builds it (its firmware and its harness program), as
     # tracker-ab.yml builds it; the study and the corpus stay this ref's, so both sides are scored the same way.
@@ -79,6 +84,21 @@ jobs:
           blinky-things/audio/SharedSpectralAnalysis.cpp blinky-things/inputs/AdaptiveMic.cpp \
           blinky-things/types/BlinkyAssert.cpp -o ../tracker_harness_base
 
+    # contribution (plan 4.28): the harness as it stood before #402 (e58f70e^: the cycle choice and the pattern-sequence
+    # table still on the chip, traced in its signals trace), so the study can show the restored build equals that
+    # firmware in their fields wherever the two see the same cycles.
+    - name: Build pre-#402 harness (contribution)
+      if: inputs.study == 'contribution'
+      run: |
+        mkdir -p build/pre402
+        git archive "e58f70e^" blinky-things blinky-simulator tests/tracker | tar -x -C build/pre402
+        cd build/pre402
+        g++ -std=c++17 -O2 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
+          -Iblinky-simulator/include -Iblinky-things \
+          tests/tracker/tracker_harness.cpp blinky-things/audio/AudioTracker.cpp \
+          blinky-things/audio/SharedSpectralAnalysis.cpp blinky-things/inputs/AdaptiveMic.cpp \
+          blinky-things/types/BlinkyAssert.cpp -o ../tracker_harness_pre402
+
     # The test gate (coupled-rhythm plan R9: a measurement made with an untested tool is not a result). Before any
     # study runs: the whole tests/tracker suite with the harness and the tracker's C++ unit tests as PR validation
     # runs them. The suite always runs on corpus main (the reviews, adtof_refine and every reviewed-track test need
@@ -91,7 +111,8 @@ jobs:
         git -C corpus fetch --depth 1 origin main
         git -C corpus checkout --detach FETCH_HEAD
         git -C corpus log --oneline -1
-        TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker | tee pytest.txt
+        TRACKER_HARNESS=build/tracker_harness TRACKER_RESTORED_HARNESS=build/tracker_harness_restored \
+          python -m pytest -q -rs tests/tracker | tee pytest.txt
         if grep -q '^SKIPPED' pytest.txt; then grep '^SKIPPED' pytest.txt; echo "::error::tests skipped in the study's test gate"; exit 1; fi
         git -C corpus checkout --detach "$study_corpus"
         UB="-fsanitize=undefined,float-cast-overflow,float-divide-by-zero -fno-sanitize-recover=all"
@@ -141,6 +162,8 @@ jobs:
           subframe) extra=(--noise-out subframe_noise.json) ;;  # each review's own noise (verdict.py, plan section 6)
           before_after) extra=(--base-harness build/tracker_harness_base) ;;  # plan 11: the fix against its base
           pattern_lock_parity) extra=(--parity-only); STUDY=pattern_lock ;;  # plan 4.26: the reference on real outputs only
+          contribution) extra=(--restored-harness build/tracker_harness_restored --pre402-harness build/tracker_harness_pre402 \
+            --npz contribution.npz) ;;  # plan 4.28
         esac
         python "tests/tracker/${STUDY}_study.py" --harness build/tracker_harness --fps "$FPS" \
           --json study.json "${extra[@]}" | tee study.txt
@@ -155,3 +178,4 @@ jobs:
           snare_stage_b_weights.json
           subframe_noise.json
           snare_stage_d_weights/
+          contribution.npz
