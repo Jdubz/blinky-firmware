@@ -2446,6 +2446,56 @@ The owner, 2026-12-09: "why are we maintaining 2 implementations? that just seem
   - L6: blinky_time#609 adds the four fields to the box's hardware check.
 - **Nothing reads it:** no generator, the bias, the phase or the period. Phase 4 (§7) would be the step that makes the LEDs read it.
 
+### 4.28 The feature contribution study: what each predictor adds to the whole (owner, 2026-12-09; built 2026-12-09)
+
+**Why.** Owner, 2026-12-09: "once all aspects are complete we will compare the strengths of each feature to find a wholistic combination that make up for each weakness. we also need to re-review the recently removed feature to see if it succeeds in any place where the current architecture is weak. a features viability is not necessarily in its absolute score, but in the way it contributes to the whole." This study is the combination stage's tool. It measures where each predictor locks in better or worse than the fold, and how far a combination could go. It makes no combination decision, and no feature is dropped on its mean (§6's revised bar).
+
+**Host-harness screening, not a verdict (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that").** Every table this study produces comes from the host harness. The combination stage uses them to choose candidates, and the chosen combination is then confirmed on the box's chips. The scoring half (`score_masks`) is separate from the source: it takes each feature's (start, period, mask) per cycle on the recording's clock plus a lag. Chip-recorded stream fields from box runs (the chip's own cycles and masks, with the run's seek offset in the lag) can therefore be scored by the same PL, as a second data source, once the box records them.
+
+**What it scores.** Each predictor gives one (start, period, bin mask) per cycle call. The pattern lock (§4.26) scores it at h = 1 with the rot-16ths chance level, and the study keeps the per-window counts (M, U_a, U_p, and the same for each of the 20 draws). Every statistic below is computed from those counts, micro, as PL itself. The predictors (`tests/tracker/contribution_study.py`, `FEATURES`):
+
+| Group | Features |
+|---|---|
+| Today | `fold`: the chip's fold (4g fractional) |
+| Evidence | `sfold_kicks` (the kick gate on), `sfold_kicks_ng` (gate off), `sfold_onsets` (full-band candidates), `sfold_snareD`, `sfold_pump` (the events the pumping score keeps, causally) |
+| Memory | `1x` (the chip's S3), `1x_ng` (gate off), `1x_slot` (the gated slot-confirmation weights), `1x_pump` (the pumping score's causal stream) |
+| Timing | `fold_pf` (the fold at the PIPPET shadow's cycles), `fold_H2` and `1x_H2` (the hi-hat grid's H2 what-if run), `fold_int` (integer fold, `--plp-fold-integer=1`) |
+| Lock signal (§4.27) | `K` (the fold's rule on the gated kick events known at each call), `K_freeze`, `K_hold`, `K_snare` (`pattern_signal_study.candidate_cycles`) |
+| Restored | `cc_chosen` (the cycle choice, §4.24), `ps_table` and `ps_chosen` (the pattern-sequence table, §4.18): removed from the chip in #402. They are restored from their own C++ (e58f70e^, with #362's fixes) in a harness-only build of today's firmware (`tests/tracker/restored_402.patch`, built by `build_restored_harness.sh`), so they read today's cycles, #431 included. Its `--restored-dump` gives their masks. Nothing is re-implemented in Python (owner, 2026-12-09: one implementation of chip logic, the C++) |
+| Ceiling | `oracle`: the fold's rules on the human anchors. It is never part of a combination |
+
+A new variant is one decorated function, `@feature(name, lag, group, doc)`, returning its masks on the harness clock from a `Ctx` (the run, its dumps, cached derived streams, `ctx.variant(key, args)` for an extra harness run). §4.27's candidates are wired in this way (above). Item 8's period variants, 4b's seeded 1× and the trust refit's Q (as per-window condition columns, not as features) are added when they land.
+
+**Per-window conditions** (shift 0): period right or wrong (T1 ≥ 0.5); phase stable (T2 > 0.2); S1 lock (S1 reports locked at at least half the window's cycle calls, from the signals trace; `lock_period` stays above 0 from the first lock on, so it cannot split windows); kick events clean or bass-heavy (the share matched one to one to a human kick at ±50 ms, at least 0.5 or below it); density (anchors per beat: < 1, 1–2, ≥ 2); re-lock (the window's centre 0–8 s or 8–30 s after a label break's entry, steady, or drumless); four-on-the-floor; style and track. **The trust Q (§4.11) as condition columns,** low or high at 0.5: `Q_compiled`, the chip's own trust Q from its signals trace (the compiled maps as the firmware runs them), averaged over the window's calls; `Q_min` and `Q_min_pl`, `trust_study`'s leave-one-track-out refits on T3 and on the fold's PL (#438; candidates, not on the chip).
+
+**Statistics.**
+- **Win map.** Each feature minus the fold, on the windows of a condition level that both score. Per track (at least 8 such windows), then the mean over tracks. The 95% interval comes from a moving-block bootstrap of windows within each track: 8-window blocks, 1000 draws. Also per track over all windows. The interval holds the 18 tracks fixed, so it is narrower than the verdict's interval over tracks.
+- **Error correlation.** The Pearson correlation of per-window PL_f on the windows every feature scores, averaged over tracks by Fisher's z.
+- **Ceilings.** The hindsight oracle takes the best feature per window. The causal rule takes the feature with the best micro PL over the windows that ended by this window's start, within 8, 16 or 32 s, or since the start; with no past it uses the fold. The causal rule reads past labels, so it is a first stand-in for a label-free choice.
+- **Marginal contribution.** The ceiling with every candidate minus the ceiling without one: hindsight, and causal at 16 s. The hindsight marginal is taken on the oracle's own objective, the mean per-window PL, so it is never negative. The micro PL of the oracle's choice is also reported; it is not monotone, because ties go to the first-listed feature and the per-window choice pools counts it did not maximise.
+- **The label-free lock signal.** §4.27's lock rule, run over each feature's predictions at the base run's calls with the gated kick events as evidence (`pattern_signal_study.signal_of`). It reports the share of calls locked, the flips per minute and the flicker. It is the label-free counterpart of the stability row.
+- **Stability.** Lock flips per minute: an anchor is locked when it is in a run of 3 matched anchors with no stray, as the lock share counts. Also the mean unlocked stretch, τ at the label breaks, and the lock share. **Repeatability:** the spread (max − min) of each track's PL_f over audio shifts of 0, ±1/4 and ±1/2 frame (whole samples prepended or dropped; every lag moves by the shift).
+
+**Tests (§3).**
+- **L0** (`test_contribution_study.py`):
+  - The study's micro PL, per-window PL and paired PL equal `confidence_study`'s `lock_micro`, `PL_f`/`PL_u` and `pair_micro` on scorer output.
+  - The bootstrap's draw matrix equals the single-draw reading.
+  - The oracle, the combination, the marginals, the correlation and the conditions have known answers. The hindsight marginal is never negative where the micro one is.
+  - `lock_state` counts what `lock_share` counts.
+  - The shift's direction and size are checked.
+  - The plug-in contract has a test.
+  - Must-fail mutants: a causal rule that reads windows still running, and the hindsight oracle passed off as causal, both fail the causality test (choices must not change when every window not yet ended is replaced). A window-by-window bootstrap fails the block test.
+- **L0, the restored dump:** its reader and `pre402_compare` have known answers, and the comparison catches a must-fail mutant (each call checked against the next call's fields).
+- **L2** (`test_contribution_harness.py`, synthetic audio):
+  - The study's fold, 1×, sfold and oracle masks equal `pattern_lock_study.chip_masks`.
+  - Every feature predicts at every cycle call of the run it reads.
+  - The restored build gives today's harness's every other output byte for byte (rows, frame dump, traces, S3, snare and phase dumps), with a dump line per cycle call, and its structures predict.
+  - Half a frame of shift delays the kick events by about half a frame.
+  - One track runs end to end.
+- **Parity with the pre-#402 firmware** (in the study run): the workflow builds the harness at e58f70e^. Its signals trace carried the two structures' 7 fields, and they must equal the restored build's, call for call, while both runs give the two structures the same inputs: the call (frame, back, period), S1's lock period, lock and switches, S3's repPred, the kick-event total and the kick evidence's 8 fields. Outputs the structures never read (the trust Q, S2's agreement, repN on skipped cycles; #421 changed them) are not compared. The fixes since #402 (#421, #431) change some cycles, and the comparison stops at the first call whose inputs differ; the number compared and the input that parted the runs are reported. The checks run on A1–A13 and the 18 reviews, and the late mutant must be caught. On every run and every shift, the restored build must also equal today's harness in every other output. The study refuses to report if any of these fails.
+
+**Run.** `tracker-study.yml`, study `contribution`, on corpus main. The results are in §9.
+
 ## 5. How the systems interact
 
 ### 5.1 Target graph
@@ -2678,6 +2728,7 @@ In order:
 | 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
 | 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
 | 14. Pattern lock score (owner's north star, 2026-12-08) | **Built and tested (§4.26; #407, #408, #409, #412, #417). Parity passes on the 18 reviews (2026-12-09):** 252 comparisons, tracker-study 48473806460, staging `962068c`, corpus 91fcacb. It first stopped on breakbeat-drive (tracker-study 48455813461): the chip reported a cycle starting 32.7 ms before its predecessor. That was a firmware bug, an accent counted twice at a snap to another period, fixed on the chip in #431. The scorer now reads cycles in report order, as T3 does (§4.26, "Cycles in report order", #432). **Provisional measurement done** (§9, "The pattern lock on the 18 reviews (provisional: before the owner's minor flags)", tracker-study 48470392011): numbers only, no verdicts. **Waits on the owner:** the minor flags (schema, loader and reviewer built: corpus#62, #63, blinky_time#600; 0 flags on the 18 reviews) for the deciding run, and the section markers (0 of 18 marked; label breaks stand in) |
+| 15. Feature contribution study (owner, 2026-12-09) | **Built (§4.28):** every predictor, including the cycle choice and the table restored from their C++ in a harness-only build, scored window by window with PL; win map, error correlation, oracle and causal ceilings, marginal contributions, stability and repeatability. Results in §9. No combination decided |
 | Copilot audit fixes (2026-12-08; #418–#422, #426) | Done. No detector, picker or gate changed. The fixes to the reported-only signals (#421) and to the studies (#422) moved 3 of the 75 sub-frame noise values (all on reggaeton-fuego-lento, #426); the committed snare weights, phase 2's deltas and the trust maps are unchanged |
 
 **Next (2026-12-09), in order:**
@@ -2688,6 +2739,7 @@ In order:
 5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
 6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
 7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** measured on the host (§9, 2026-12-09). K, K_freeze and K_snare are a gain over the fold; every candidate fails the spread guard. Ported to both chips with all four variants switchable, reported only (#443). **Next: measure it on the box's chips** (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that"). The box must capture `plk`/`plc`/`pln`/`plm` while it plays the 18 reviews, per `plvariant`, and score them with the PL scorer. A phase 4 proposal follows that measurement (§9).
+8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean.
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
 

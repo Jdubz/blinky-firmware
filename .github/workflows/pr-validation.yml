@@ -609,6 +609,8 @@ jobs:
     # independent reference (L0, L1).
     - name: Pattern lock signal, L0, L1 and mutants (plan 4.27)
       run: python -m pytest -q -rs tests/tracker/test_pattern_signal.py
+    - name: Contribution study, L0 and mutants (plan 4.28)
+      run: python -m pytest -q -rs tests/tracker/test_contribution_study.py
 
     # The equivalence gate below fails when it compared nothing (no trace rows, no valid
     # decision), and passes or fails on the decisions themselves otherwise.
@@ -770,6 +772,14 @@ jobs:
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_pattern_signal_harness.py
     - name: The chip's pattern lock signal through the harness (plan 4.27, L2 and L4 on the C++'s own outputs)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_pattern_lock_signal_harness.py
+
+    # The restored build: the cycle choice and the pattern-sequence table back from their own C++ (removed in #402),
+    # host harness only; the contribution study reads their masks from it (tests/tracker/build_restored_harness.sh).
+    - name: Contribution study on synthetic audio, with the restored build (plan 4.28, L2)
+      run: |
+        tests/tracker/build_restored_harness.sh build/tracker_harness_restored
+        TRACKER_HARNESS=build/tracker_harness TRACKER_RESTORED_HARNESS=build/tracker_harness_restored \
+          python -m pytest -q -rs tests/tracker/test_contribution_harness.py
 
     - name: Snare stage A on synthetic snares (harness, pattern bias off)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_a.py -k synthetic
