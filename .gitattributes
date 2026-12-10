@@ -16,3 +16,6 @@ hooks/** text eol=lf
 # Patches: keep LF and never flag/strip their whitespace. A blank context
 # line is " " and context mirrors the patched source's trailing whitespace.
 *.patch text eol=lf -whitespace
+
+# Audio fixtures (tests/offchip/vchip/tracks): never diffed or normalised.
+*.wav binary

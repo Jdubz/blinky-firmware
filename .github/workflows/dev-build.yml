@@ -7,7 +7,7 @@
 #   gh workflow run -R Jdubz/blinky-firmware dev-build.yml -f sha=<40-hex sha>
 #
 # It compiles that commit for every target with the pinned toolchains (firmware-build.yml, mode
-# dev), packages it with the release validators exactly as staging-build.yml does
+# dev), runs the off-chip gate on the images (offchip-gate.yml), packages it with the release validators exactly as staging-build.yml does
 # (tools/firmware_release.py package --dev), and uploads the artifact `dev-firmware-<sha>`:
 # version b<N>-dev-<sha8>, unsigned, a dev-channel build that only test devices take. The box's
 # server downloads it and verifies it with the same checks as a staging artifact
@@ -92,9 +92,23 @@ jobs:
       ref: ${{ inputs.sha }}
       mode: dev
 
+  # The off-chip gate (tests/offchip/README.md) on the images just built: a failure fails the run
+  # before anything is packaged, so the box never gets a build that crashed off-chip (dev.py,
+  # GitHubBuilds: a failed run is a failed build).
+  offchip:
+    name: Off-chip
+    needs: [trust, build]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/offchip-gate.yml
+    with:
+      ref: ${{ inputs.sha }}
+      artifacts: firmware-build-
+
   package:
     name: Package and upload
-    needs: [trust, build]
+    needs: [trust, build, offchip]
     runs-on: ubuntu-latest
     env:
       SHA: ${{ inputs.sha }}
