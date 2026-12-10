@@ -724,6 +724,11 @@ jobs:
     - name: Coupled-rhythm harness hooks and diagnostics on synthetic audio (plan 3.1, 4.1-4.3)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_harness.py tests/tracker/test_phase2_harness.py tests/tracker/test_synth_scenarios_harness.py
 
+    # Each accent counted once (plan 4.26, "Cycles in report order"): every cycle report starts more than 50 ms after the
+    # one before, on every complete review (the pinned corpus has 18) and across A2d's period jump.
+    - name: The tracker's cycles start in order (harness, every complete review and A2d)
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_cycle_order_harness.py
+
     - name: Pattern lock score on synthetic audio, A3, A12 and A17 (plan 4.26, L2)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_pattern_lock_harness.py tests/tracker/test_pattern_lock_study.py
 
