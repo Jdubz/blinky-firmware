@@ -2423,12 +2423,12 @@ In order:
 | 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections:** 0 of the 18 reviews have `sections_reviewed` at corpus 91fcacb (2026-12-09) |
 | 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
 | 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
-| 14. Pattern lock score (owner's north star, 2026-12-08) | **Built and tested (§4.26; #407, #408, #409, #412, #417):** the scorer (rot-16ths null, micro F, minor hits as don't-care), its L0 tests and mutants, Holm and BH in `verdict.py`, the independent reference with its parity check, scenarios A3, A12 and A17, and `pattern_lock_study.py`. **Parity on the 18 reviews did not complete (2026-12-09; tracker-study 48455813461, staging `1f43238`, corpus 91fcacb; the test gate passed first: 1960 passed, 1 xfailed, no skips):** the first 3 tracks matched (14 comparisons each). On breakbeat-drive, one of the three tracks newly complete, the reference refuses the chip's cycles: cycle 9 starts at 8.859 s, 32.7 ms (2 frames) before cycle 8 at 8.891 s. The mirror accepts such cycles; §4.26 doesn't say what a cycle starting before its predecessor means. No real-track number is made until parity passes on every review (R9). **Waits on the owner:** the minor flags (schema, loader and reviewer built: corpus#62, #63, blinky_time#600; 0 flags on the 18 reviews) for the deciding run, and the section markers (0 of 18 marked; label breaks stand in) |
+| 14. Pattern lock score (owner's north star, 2026-12-08) | **Built and tested (§4.26; #407, #408, #409, #412, #417). Parity passes on the 18 reviews (2026-12-09):** 252 comparisons, tracker-study 48473806460, staging `962068c`, corpus 91fcacb. It first stopped on breakbeat-drive (tracker-study 48455813461): the chip reported a cycle starting 32.7 ms before its predecessor. That was a firmware bug, an accent counted twice at a snap to another period, fixed on the chip in #431. The scorer now reads cycles in report order, as T3 does (§4.26, "Cycles in report order", #432). **Provisional measurement done** (§9, "The pattern lock on the 18 reviews (provisional: before the owner's minor flags)", tracker-study 48470392011): numbers only, no verdicts. **Waits on the owner:** the minor flags (schema, loader and reviewer built: corpus#62, #63, blinky_time#600; 0 flags on the 18 reviews) for the deciding run, and the section markers (0 of 18 marked; label breaks stand in) |
 | Copilot audit fixes (2026-12-08; #418–#422, #426) | Done. No detector, picker or gate changed. The fixes to the reported-only signals (#421) and to the studies (#422) moved 3 of the 75 sub-frame noise values (all on reggaeton-fuego-lento, #426); the committed snare weights, phase 2's deltas and the trust maps are unchanged |
 
 **Next (2026-12-09), in order:**
-1. **Pattern lock parity on every review:** settle what a cycle that starts before its predecessor means (breakbeat-drive, above) in §4.26, in the mirror and the reference alike, with an L0 case; then run `pattern_lock_parity` on all complete reviews.
-2. **The first pattern-lock measurement (§4.26, "First use")** once parity passes, and the deciding run once the owner's minor flags are pinned: the rows §4.26 pre-registers, on the 18 reviews.
+1. ~~**Pattern lock parity on every review**~~ **Done 2026-12-09:** a cycle starting before its predecessor was a firmware bug, fixed in #431; the scorer reads cycles in report order, as T3 does (§4.26, #432). Parity passes on all 18 (tracker-study 48473806460).
+2. **The first pattern-lock measurement (§4.26, "First use"):** the provisional run is done (§9, tracker-study 48470392011; numbers only). The deciding run follows once the owner's minor flags are pinned: the rows §4.26 pre-registers, on the 18 reviews.
 3. **Refit the trust maps on the 18 reviews** (Q's `PEAK` and `REP` maps were fitted on 11 reviews and the tracker of 2026-12-03, #426), as a candidate judged by PL against the fold.
 4. **Item 8, the period, judged by PL** instead of T3.
 5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
@@ -2457,7 +2457,7 @@ Ranked by what each adds to pattern prediction (T3, T3s), from §9's findings, r
 11. **Section truth** (new; §4.20; owner answer 3). Markers in the drum reviewer and seed markers (both done), then the owner's corrections on the 18 test tracks. It runs in parallel in blinky_time, and is a prerequisite for item 12 and for M1's phrase part.
 12. **Phrase position, multi-cue bar voting, breakdown and drop events** (new; §4.21; owner answer 2: low priority, after item 11).
 13. **Swing-aware slots** (new; §4.22), only if M2 finds a track above about 25 ms.
-14. **Pattern lock score** (new, 2026-12-08; §4.26; the owner's north star: "whatever gets us to locking in with musical repetition to build visual scenes with is our true goal"). A scorer change, offline: the human kicks and snares as timing anchors, not classes, scored above chance, with re-lock time after breaks and the section entries' hit rate. Built and tested 2026-12-08 (#407–#417); parity on all 18 reviews is the open step (table above). Its first use re-scores the fold, S3's 1× and the fold's rule on the kick, full-band and snare events.
+14. **Pattern lock score** (new, 2026-12-08; §4.26; the owner's north star: "whatever gets us to locking in with musical repetition to build visual scenes with is our true goal"). A scorer change, offline: the human kicks and snares as timing anchors, not classes, scored above chance, with re-lock time after breaks and the section entries' hit rate. Built and tested 2026-12-08 (#407–#417); parity passes on all 18 reviews and the provisional measurement is in §9 (2026-12-09; table above). Its first use re-scores the fold, S3's 1× and the fold's rule on the kick, full-band and snare events.
 
 **Order of work (owner, 2026-12-04): item 9 comes next, ahead of item 5 (the hi-hat grid).** The numbers stay, so references to them hold. Why:
 - **The two-bar memory (#287, §4.18) can't show M1's gain on the chip** because the tracker holds a cycle about a beat long: on dubstep a beat on 94% of cycles, on dnb-energetic two beats on 75%. A two-cycle memory there spans two or four beats, not two bars, so M1's +0.35 and +0.47 F at the human bar can't appear (§9, "The two-cycle memory, form (b)").
@@ -4790,6 +4790,130 @@ Readings are unchanged except the 1× at h = 1 on the return split, which goes f
 
 **Removed (owner, 2026-12-08):** the pattern-sequence table (§4.18) and the cycle choice (§4.24), with their stream fields, harness outputs, references, tests and studies. S3, the kick evidence and its gate, the fold and the snare score are unchanged. The fold comparison stays as study `memory_fold` (S3's 1× against the fold) and `memory_loss` (1×, `sfold`, the fold).
 - **Result (#402):** `rsBytes` 4088 → 2340 B (−1748), the stage profiler 509 → 413 B; flash −14.9 KB (nRF52840) and −6.5 KB (ESP32-S3). The two stages' share of `rhythm_signals_cost` was about 7 µs per frame (4 + 3 on testbox_esp32, 42d3960's hardware run). The totals move within run-to-run noise: testbox_esp32 198 → 195 µs; testbox_grid's own time 145 µs (132–156 before). The listener's worst-case stack is 2836 → 2716 B of 4096, and `scoreCycle` is no longer on its deepest path.
+
+### The pattern lock on the 18 reviews (provisional: before the owner's minor flags) (2026-12-09)
+
+The first run of §4.26's rows ("First use"). **This entry reports numbers only, with no verdicts or proposals.** The owner hasn't flagged any minor hits yet (0 flags on the 18 reviews), so every labelled hit counts as truth here. The deciding run is the one after the flags are pinned. No section is marked either (0 of 18), so the label breaks stand in as boundaries: 9 breaks on 6 tracks.
+
+- **Parity first** (R9; the gate passed first: 1973 passed, 1 xfailed). Cycles were taken in report order (§4.26, "Cycles in report order"). The mirror equals the reference on all 18 reviews, 252 comparisons (14 per track):
+  - tracker-study 48473806460, staging `962068c`;
+  - and on the fix's branch before it merged: tracker-study 48467254050.
+
+  The chip reports no cycle out of order on any of them (`CYCLE ORDER` 0 / 0) since #431.
+- **Measurement:** tracker-study 48470392011, `pattern_lock`, artifact `study`. It ran on #431's head `dc0eb33` after it was updated with staging. Its tree is identical to staging `962068c`, the commit #431 merged as.
+  - Truth: blinky-corpus main `91fcacb`, 18 complete reviews.
+  - The study's test gate passed first.
+- **Reading the numbers:** a delta is a predictor's PL at the chip's cycles minus the chip's fold's, on the windows both score. PL is F − F0 under rot-16ths, with F summed over a track's windows.
+  - **PL_f** counts drumless predictions as false; **PL_u** leaves them unscored.
+  - Means are over tracks, with a 95% bootstrap interval. p is the two-sided sign-flip p.
+  - Holm runs over the 4 candidates per reading. That is the pre-registered deciding family.
+  - The BH q beside it is exploratory only.
+- **The grids:** two tracks' grids fit POOR (share of the hits within 12 ms of the 16ths under 0.9): garage-uk-2step 0.859 and reggaeton-fuego-lento 0.858. They are scored, and flagged.
+
+**Deciding rows: PL at h = 1, minus the fold's**
+
+| candidate | PL_f mean [95%] | p | Holm | BH (expl.) | PL_u mean [95%] | p | Holm | BH (expl.) | PL_f, PL_u same sign |
+|---|---|---|---|---|---|---|---|---|---|
+| S3's 1× | +0.021 [−0.014, +0.059] | 0.292 | 0.741 | 0.389 | +0.012 [−0.019, +0.045] | 0.493 | 0.985 | 0.657 | 17 of 18 |
+| sfold, kick events | +0.056 [+0.022, +0.095] | 0.0038 | 0.015 | 0.015 | +0.046 [+0.014, +0.085] | 0.0109 | 0.044 | 0.044 | 18 of 18 |
+| sfold, all onsets | −0.058 [−0.149, +0.029] | 0.247 | 0.741 | 0.389 | −0.066 [−0.157, +0.021] | 0.186 | 0.559 | 0.373 | 18 of 18 |
+| sfold, snare D | +0.018 [−0.055, +0.092] | 0.630 | 0.741 | 0.630 | +0.006 [−0.069, +0.081] | 0.868 | 0.985 | 0.868 | 18 of 18 |
+
+PL_f and PL_u agree in sign on every track and candidate but one: S3's 1× on trance-goa-mantra (+0.002 / −0.004). Means over the 11 reviews that aren't four-on-the-floor, PL_f / PL_u:
+- 1×: +0.023 / +0.012;
+- sfold on kicks: +0.050 / +0.038;
+- sfold on onsets: +0.040 / +0.031;
+- sfold on snare D: +0.039 / +0.026.
+
+**Per track: PL_f / PL_u at h = 1, minus the fold's** (the fold's own PL_f at h = 1 beside it; 4/4 marks a four-on-the-floor review)
+
+| track | fold PL_f | 1× | sfold, kicks | sfold, onsets | sfold, snare D |
+|---|---|---|---|---|---|
+| afrobeat-feelgood-groove (4/4) | +0.088 | +0.051 / +0.050 | +0.023 / +0.023 | −0.008 / −0.008 | −0.006 / −0.006 |
+| amapiano-vibez | +0.131 | +0.043 / +0.042 | +0.042 / +0.041 | −0.001 / −0.002 | +0.040 / +0.039 |
+| breakbeat-background | +0.074 | +0.061 / +0.060 | +0.029 / +0.027 | +0.122 / +0.124 | +0.157 / +0.155 |
+| breakbeat-drive | +0.109 | −0.065 / −0.065 | +0.058 / +0.058 | +0.108 / +0.108 | +0.103 / +0.103 |
+| dnb-energetic-breakbeat | +0.045 | −0.050 / −0.056 | −0.007 / −0.013 | +0.065 / +0.062 | +0.033 / +0.029 |
+| dnb-liquid-jungle | +0.151 | +0.204 / +0.171 | +0.116 / +0.084 | +0.352 / +0.335 | +0.345 / +0.319 |
+| dubstep-edm-halftime | +0.024 | −0.046 / −0.055 | +0.019 / +0.010 | +0.062 / +0.054 | −0.010 / −0.019 |
+| edm-trap-electro | +0.086 | −0.031 / −0.031 | +0.067 / +0.067 | −0.047 / −0.047 | −0.069 / −0.069 |
+| garage-uk-2step | +0.063 | −0.055 / −0.056 | +0.037 / +0.036 | +0.053 / +0.053 | +0.052 / +0.052 |
+| reggaeton-fuego-lento | +0.173 | +0.156 / +0.106 | +0.199 / +0.141 | −0.066 / −0.117 | −0.044 / −0.127 |
+| techno-deep-ambience (4/4) | +0.633 | +0.026 / +0.014 | −0.027 / −0.045 | −0.125 / −0.147 | −0.249 / −0.283 |
+| techno-dub-groove | +0.302 | −0.075 / −0.081 | −0.064 / −0.068 | −0.279 / −0.286 | −0.279 / −0.285 |
+| techno-machine-drum | +0.163 | +0.113 / +0.099 | +0.056 / +0.037 | +0.067 / +0.061 | +0.100 / +0.085 |
+| techno-minimal-01 (4/4) | +0.237 | +0.021 / +0.021 | +0.112 / +0.112 | −0.171 / −0.171 | −0.004 / −0.004 |
+| techno-minimal-emotion (4/4) | +0.345 | −0.082 / −0.082 | +0.009 / +0.009 | −0.165 / −0.165 | +0.156 / +0.156 |
+| trance-goa-mantra (4/4) | +0.712 | +0.002 / −0.004 | −0.002 / −0.005 | −0.566 / −0.577 | −0.088 / −0.094 |
+| trance-infected-vibes (4/4) | +0.288 | +0.080 / +0.068 | +0.294 / +0.292 | −0.227 / −0.242 | +0.258 / +0.254 |
+| trance-party (4/4) | +0.634 | +0.025 / +0.014 | +0.040 / +0.031 | −0.218 / −0.226 | −0.163 / −0.186 |
+
+**Secondary rows** (pre-registered; mean delta against the fold, BH q over all of them; never gain or loss). The oracle, the fold's rule on the human anchors, is the input ceiling and isn't a candidate. τ and H_E are per boundary, n 9.
+
+| row | 1× | sfold, kicks | sfold, onsets | sfold, snare D | oracle |
+|---|---|---|---|---|---|
+| PL_f h = 2 | +0.021 (q 0.355) | +0.061 (q 0.003) | −0.060 (q 0.380) | +0.029 (q 0.570) | +0.132 (q 0.005) |
+| PL_u h = 2 | +0.013 (q 0.513) | +0.054 (q 0.006) | −0.066 (q 0.355) | +0.018 (q 0.697) | +0.125 (q 0.007) |
+| PL_f h = 4 | +0.017 (q 0.454) | +0.052 (q 0.015) | −0.070 (q 0.310) | +0.021 (q 0.669) | +0.120 (q 0.014) |
+| PL_u h = 4 | +0.010 (q 0.601) | +0.046 (q 0.020) | −0.075 (q 0.289) | +0.013 (q 0.770) | +0.115 (q 0.015) |
+| entry-weighted wE, f | +0.020 (q 0.454) | +0.055 (q 0.015) | −0.058 (q 0.409) | +0.018 (q 0.697) | +0.139 (q 0.003) |
+| entry-weighted wE, u | +0.011 (q 0.624) | +0.046 (q 0.034) | −0.066 (q 0.355) | +0.006 (q 0.890) | +0.130 (q 0.003) |
+| entry-weighted w8, f | +0.019 (q 0.464) | +0.055 (q 0.015) | −0.057 (q 0.409) | +0.018 (q 0.697) | +0.138 (q 0.003) |
+| entry-weighted w8, u | +0.011 (q 0.643) | +0.046 (q 0.035) | −0.065 (q 0.355) | +0.006 (q 0.890) | +0.130 (q 0.003) |
+| T3 | −0.064 (q 0.098) | −0.002 (q 0.923) | −0.094 (q 0.007) | −0.163 (q 0.003) | +0.045 (q 0.355) |
+| T3s | −0.053 (q 0.034) | +0.007 (q 0.736) | +0.040 (q 0.454) | +0.109 (q 0.034) | +0.111 (q 0.003) |
+| lock share | +0.029 (q 0.513) | +0.040 (q 0.355) | −0.062 (q 0.570) | −0.034 (q 0.669) | +0.173 (q 0.015) |
+| τ (s) | +6.15 (q 0.338) | +2.73 (q 0.513) | +1.75 (q 0.620) | +4.29 (q 0.454) | +3.48 (q 0.570) |
+| H_E | −0.444 (q 0.289) | −0.333 (q 0.409) | −0.222 (q 0.697) | −0.444 (q 0.289) | −0.444 (q 0.289) |
+
+The oracle's PL at h = 1 against the fold: PL_f +0.139, PL_u +0.131 (q 0.003 each).
+
+**Diagnostics** (never deciding):
+- **Each predictor's own micro PL_f, mean over tracks, by null:**
+
+  | predictor | rot-16ths | rot-bins | continuous | margin |
+  |---|---|---|---|---|
+  | fold | +0.236 | +0.252 | +0.258 | +0.021 |
+  | 1× | +0.257 | +0.274 | +0.270 | +0.013 |
+  | sfold, kicks | +0.292 | +0.307 | +0.314 | +0.022 |
+  | sfold, onsets | +0.178 | +0.204 | +0.208 | +0.029 |
+  | sfold, snare D | +0.255 | +0.269 | +0.271 | +0.016 |
+  | oracle | +0.376 | +0.387 | +0.395 | +0.019 |
+
+  rot-16ths decides. rot-bins rotates by the predictor's own bins, continuous by any phase. The margin is continuous minus rot-16ths: the credit for grid and timing alignment.
+- **Against the fold under the diagnostic nulls** (mean delta, rot-bins f / continuous f / steady f):
+  - 1×: +0.022 / +0.012 / +0.024;
+  - sfold on kicks: +0.055 / +0.057 / +0.056;
+  - sfold on onsets: −0.048 / −0.050 / −0.056;
+  - sfold on snare D: +0.017 / +0.013 / +0.020;
+  - the oracle: +0.135 / +0.137 / +0.142.
+- **Re-lock at the 9 label breaks** (mean τ in seconds; the fold's 11.51 s and H_E 0.56):
+
+  | predictor | τ (s) | locked share | H_E |
+  |---|---|---|---|
+  | 1× | 17.66 | 0.67 | 0.11 |
+  | sfold, kicks | 14.25 | 0.78 | 0.22 |
+  | sfold, onsets | 13.27 | 0.78 | 0.33 |
+  | sfold, snare D | 15.80 | 0.67 | 0.11 |
+  | oracle | 14.99 | 0.78 | 0.11 |
+- **Matched share of the anchors** (kick only / snare only / both, mean over tracks):
+
+  | predictor | kick only | snare only | both |
+  |---|---|---|---|
+  | fold | 0.682 | 0.362 | 0.612 |
+  | 1× | 0.515 | 0.150 | 0.524 |
+  | sfold, kicks | 0.548 | 0.237 | 0.538 |
+  | sfold, onsets | 0.648 | 0.550 | 0.700 |
+  | sfold, snare D | 0.315 | 0.427 | 0.543 |
+  | oracle | 0.636 | 0.483 | 0.677 |
+- **PL above the fold's and T3 below it** (h = 1):
+  - 1×: afrobeat, amapiano, techno-minimal-01, trance-goa-mantra, trance-party;
+  - sfold on kicks: dubstep, edm-trap, garage, techno-minimal-emotion;
+  - sfold on onsets: breakbeat-background, dnb-energetic, dnb-liquid, dubstep;
+  - sfold on snare D: breakbeat-drive, dnb-energetic, dnb-liquid, garage, techno-minimal-emotion.
+- **Predictions on minor hits:** none, as there are no minor hits yet.
+- **Wrap remainder** |P − nq| of the chip's cycles: the median is 0.0–1.7 ms on 14 tracks and 4.2–14.1 ms on breakbeat-drive, dnb-energetic, dubstep and garage; the max is 11.6–66.3 ms.
+- **The full per-track tables** (each predictor's PL beside the fold's, steady-state PL per track, τ by K, every row's per-track deltas) are in the run's artifact.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
