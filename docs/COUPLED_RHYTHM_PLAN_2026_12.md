@@ -4973,7 +4973,7 @@ The oracle's PL at h = 1 against the fold: PL_f +0.139, PL_u +0.131 (q 0.003 eac
 
 - **Where each helps (owner, 2026-12-09):**
   - refit_PL raises PL_f AUROC on 11 of 18 tracks. Its large gain is dubstep-edm-halftime, 0.518 → 0.794: the track where the fold loses its lock most (48% of windows) and the compiled Q is at chance. It also gains on dnb-liquid-jungle (+0.07) and techno-minimal-emotion (+0.05).
-  - Its losses are on reggaeton-fuego-lento, techno-machine-drum, breakbeat-background and dnb-energetic-breakbeat (−0.04 to −0.09).
+  - Its losses are on techno-machine-drum, trance-infected-vibes, reggaeton-fuego-lento, breakbeat-background, dnb-energetic-breakbeat and trance-goa-mantra (−0.036 to −0.087).
   - Without dubstep its mean is −0.006: the row's direction rests on that one track.
   - refit_T3 gains on 6 tracks (dnb-liquid-jungle +0.057, breakbeat-drive +0.034) and loses on 12.
 - **Secondary (pooled over tracks, never deciding):**
