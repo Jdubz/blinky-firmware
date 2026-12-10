@@ -44,7 +44,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -259,12 +258,8 @@ def validity(win_f: list[float], starts: list[float], times: np.ndarray, states:
 
 
 def run_harness(exe: str, pcm: Path, d: Path, seed: int, fps: float) -> X.Run:
-    d.mkdir(parents=True, exist_ok=True)
-    f = {k: d / f"{k}.csv" for k in ("rows", "pat", "frames", "acf", "sig")}
     sn = d / "snare.csv"
-    subprocess.run([exe, str(pcm), str(f["rows"]), str(fps), "0.25", str(seed), f"--pattern-dump={f['pat']}",
-                    f"--frame-features={f['frames']}", f"--acf-trace={f['acf']}", f"--signals-trace={f['sig']}",
-                    f"--snare-dump={sn}"], check=True)
+    f = X.harness(exe, pcm, d, [f"--snare-dump={sn}"], fps=fps, seed=seed)
     run = X.load(f)
     run.files["snare"] = sn
     return run
@@ -292,7 +287,7 @@ def candidate_cycles(run: X.Run, oracle_f: np.ndarray, parity_ref: bool = False)
         if kind != "C":
             continue
         frame, back, period = int(ins[0]), float(ins[1]), float(ins[2])
-        start_f = frame - back
+        start_f = C.report_start(frame, back) * FPS
         fold = CC.fold_at(run, ci, frame)
         fm = np.zeros(max(1, len(fold)), bool)
         fm[C.peaks(np.asarray(fold, float))] = True
