@@ -5304,6 +5304,7 @@ The oracle's PL at h = 1 against the fold: PL_f +0.139, PL_u +0.131 (q 0.003 eac
   - **S1_exact** holds the multiple too. It gains most on the flipping tracks (+0.019) and loses on the steady ones (−0.023, from techno-deep-ambience and trance-party): holding a multiple the music leaves costs there.
   - **The vote** puts the most decisions in the beat's family (0.77) but flips almost as often as today. Its large gain on afrobeat-feelgood-groove (+0.211) and its losses on the minimal and dub techno tracks (−0.086 to −0.091) cancel.
 - **Decision (mine):** no variant cleared its row, so 4c is not proposed. S1 and the vote stay available as rows for the combination study (§4.28: `period_whatif.variant_masks`, names `S1`, `S1_exact`, `vote`), where a steadier period may count through other parts. For the stably wrong tracks, the period's family has to come from evidence other than today's decisions; S1's lock follows them.
+- **One implementation (owner, 2026-12-09):** S1's series and both filters run over the C++ (the signals trace's outputs and the harness's `--family` switch). The vote's series is read through the Python mirror (`period_whatif.vote_series`); it is marked for retirement, and any reuse of the vote variant takes RhythmSignals' own vote from a harness dump instead.
 
 ### 4b, slot-cache seeding: the offline what-if (2026-12-09)
 

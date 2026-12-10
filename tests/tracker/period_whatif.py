@@ -87,7 +87,10 @@ def s1_series(trace: list) -> list[tuple[int, float]]:
 
 def vote_series(trace: list) -> list[tuple[int, float]]:
     """(decision frame, S2's kick+snare vote at it, 0 = absent) per D call: the mirror replays the trace's calls (its
-    rings are the chip's, L3) and reads the merged vote with S2's evidence gate (a kick event at most 2 s back)."""
+    rings are the chip's, L3) and reads the merged vote with S2's evidence gate (a kick event at most 2 s back).
+    Marked for retirement (owner, 2026-12-09: one implementation of chip logic, the C++): this reads the vote through
+    the Python mirror. If the vote variant is used again, the harness dumps RhythmSignals' own merged vote per decision
+    instead, and this goes."""
     rs, out = M.RhythmSignals(), []
     for kind, ins, _ in trace:
         if kind == "F":
