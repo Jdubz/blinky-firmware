@@ -365,6 +365,32 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - a window without the 6-frame rule doesn't reach back `T_switch` at 3 frames;
   - a re-open that drops the older entries switches at 7.6 s, not 8.8 s.
 
+#### The period by PL (§7 item 8; designed and pre-registered 2026-12-09, before any number)
+
+**The question:** does folding the pattern on S1's lock (4c's candidate) or on S2's kick+snare vote, instead of today's decision, make the fold lock in better with the music's repetition? Phase 2 could only bound S1's family flips (about +0.03 mean T3), because S1 is reported only and the tracker's cycles always follow today's period. This builds the follow-up tool phase 2 named.
+
+**The what-if (harness only; `period_whatif.py`, the harness's `--family`, `--family-filter`):**
+- One run with the hook off gives the signals trace. From it, per tempo decision: **S1's lock** (`lock_period` while locked; absent before the first lock), and **S2's kick+snare vote** (the merged kick and high-band interval mode, `RhythmSignals::onDecision`'s fifth vote, replayed by the mirror; absent without a kick event in the last 2 s or when it abstains). Each becomes a per-frame series: at a frame, the newest decision strictly before it, so a snapshot never reads its own decision.
+- The harness re-runs with the period candidates filtered at the point the tatum what-if uses (§4.16, after pass 1 lists them, before pass 2 scores them). A dropped candidate is not scored; the winner among the rest is the period, its fold the pattern, its phase the cycles. When the series is absent or no candidate passes, every candidate is kept.
+- **Why the series from the hook-off run holds for every run:** today's decision g comes from the ACF candidates and their scores on the three rhythm sources (input buffers), with no term from the period in force, and the kick and high-band events come from pickers on the spectral front end. So g, the events and the vote are the same with the hook on (an L2 test checks every decision's candidate list and the frame dump are unchanged). What differs: S1's re-open reads the lock-following S3, which learns on the tracker's cycles, so the lock is S1's as the chip computes it on today's cycles.
+- **Variants (the primary family, 3 rows):**
+  - **S1:** candidates in the lock's ×1/×2/×4 family (R5's family; the ACF still picks the multiple);
+  - **S1_exact:** candidates at the lock's own multiple (ratio 1 within 4%), else its family (the multiple held too);
+  - **vote:** candidates in the kick+snare vote's family.
+
+**Test plan (every layer before the number, R9):**
+- **L1** (`test_period_whatif.py`): the filter's keep on known periods (×1, ×2, ×4 both ways in; ×1.5, ×3 out; the 4% edges exact and inclusive), the exact mode and its fallback, absent, off and abstain; the per-frame series reads the newest decision strictly before the frame; S1's series is 0 until locked; the vote on a synthetic event trace (kicks every 30 frames, a high-band hit halfway: 15 frames; 0 before 5 events and 2 s after the last kick); the stability counts. **Mutants:** the ratio form of the family test, a family admitting ×3, a series that reads its own decision, the vote without the evidence gate, the kick vote alone.
+- **L2 and L4** (`test_period_whatif_harness.py`, A2, A5, A13): the dump's keep equals the reference's on every decision; the spectral columns and every decision's candidate list are unchanged with each variant; on A2 with S1_exact the median decision is within 1% of each tempo's multiple; on A13 with S1 every decision after 15 s is in the beat's family; with `--family-filter=0` every output is byte-identical to no hook, and a filter acting at mode 0 (the mutant) changes the rows. A5 is reported.
+- **L3, L6:** not applicable (harness only); a port follows only a pass.
+
+**L5, the deciding measurement (`period_lock_study.py`, tracker-study mode `period_lock`):** every complete review at the run (18 at corpus 91fcacb), each variant's fold at its own cycles scored by §4.26's pattern lock and paired against today's fold at today's cycles (`pair_micro`, the windows both score). The variant outputs go through the independent reference first (`pattern_lock_study.parity`).
+- **Primary rows (pre-registered, one per variant):** PL at h = 1 minus today's fold's, both readings, Holm over the 3 per reading; gain or loss only when PL_f and PL_u both decide (`verdict.primary_reading`).
+- **Secondary (BH q, never deciding):** PL at h = 2 and 4, the entry-weighted rows, T3, T3s, the lock share, τ and H_E (§4.26's rows).
+- **Stability (reported per track and group):** family flips and period jumps (> 10%) of the applied period per minute, the share of decisions in the beat's family (T1's test, a diagnostic), τ at the label breaks.
+- **Groups, fixed now:** the stably wrong tracks (dubstep-edm-halftime, dnb-energetic-breakbeat, from phase 1); the flipping tracks (today's family flips at least 20 a minute, of the rest); the steady rest. Each primary row prints its mean per group, over the non-four-on-the-floor reviews, and the tracks it helps and hurts on.
+- **Reading (owner, 2026-12-09):** a variant is judged by where it helps (per track, per group) as well as by its mean, and none is dropped on its mean alone; the holistic combination (§4.28) reads them as rows.
+- **What a pass means:** 4c becomes a phase 4 proposal (the owner's call), with a reported-only port first. Nothing on the chip changes from the what-if.
+
 ### 4.6 S2: agreement between hypotheses (Zapata; Holzapfel)
 
 **Design:**
