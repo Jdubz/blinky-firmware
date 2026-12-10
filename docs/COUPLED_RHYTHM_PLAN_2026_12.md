@@ -2729,7 +2729,7 @@ In order:
 | 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
 | 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
 | 14. Pattern lock score (owner's north star, 2026-12-08) | **Built and tested (§4.26; #407, #408, #409, #412, #417). Parity passes on the 18 reviews (2026-12-09):** 252 comparisons, tracker-study 48473806460, staging `962068c`, corpus 91fcacb. It first stopped on breakbeat-drive (tracker-study 48455813461): the chip reported a cycle starting 32.7 ms before its predecessor. That was a firmware bug, an accent counted twice at a snap to another period, fixed on the chip in #431. The scorer now reads cycles in report order, as T3 does (§4.26, "Cycles in report order", #432). **Provisional measurement done** (§9, "The pattern lock on the 18 reviews (provisional: before the owner's minor flags)", tracker-study 48470392011): numbers only, no verdicts. **Waits on the owner:** the minor flags (schema, loader and reviewer built: corpus#62, #63, blinky_time#600; 0 flags on the 18 reviews) for the deciding run, and the section markers (0 of 18 marked; label breaks stand in) |
-| 15. Feature contribution study (owner, 2026-12-09) | **Built (§4.28):** every predictor, including the cycle choice and the table restored from their C++ in a harness-only build, scored window by window with PL; win map, error correlation, oracle and causal ceilings, marginal contributions, stability and repeatability. Results in §9. No combination decided |
+| 15. Feature contribution study (owner, 2026-12-09) | **Built (§4.28):** every predictor, including the cycle choice and the table restored from their C++ in a harness-only build, scored window by window with PL; win map, error correlation, oracle and causal ceilings, marginal contributions, stability and repeatability. **Run 2026-12-10 (§9, tracker-study 48525792310; host-harness screening):** K_snare is the best fixed feature (+0.080 over the fold); the causal choice reaches +0.330 against K_snare's +0.316 and the hindsight oracle's +0.417; snare D has the most independent errors; the restored cycle choice and table add little over S3's 1x and are weakest at re-entry. No combination decided |
 | Copilot audit fixes (2026-12-08; #418–#422, #426) | Done. No detector, picker or gate changed. The fixes to the reported-only signals (#421) and to the studies (#422) moved 3 of the 75 sub-frame noise values (all on reggaeton-fuego-lento, #426); the committed snare weights, phase 2's deltas and the trust maps are unchanged |
 
 **Next (2026-12-09), in order:**
@@ -2740,7 +2740,7 @@ In order:
 5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
 6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
 7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** measured on the host (§9, 2026-12-09). K, K_freeze and K_snare are a gain over the fold; every candidate fails the spread guard. Ported to both chips with all four variants switchable, reported only (#443). **Next: measure it on the box's chips** (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that"). The box must capture `plk`/`plc`/`pln`/`plm` while it plays the 18 reviews, per `plvariant`, and score them with the PL scorer. A phase 4 proposal follows that measurement (§9).
-8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean.
+8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals.
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
 
@@ -5518,6 +5518,265 @@ Each predictor's own value, as a mean over tracks:
   2. the spread across repeated runs of a track no worse than the fold's + 0.01, measured on the chip;
   3. flips no more than the fold's + 1 per minute;
   4. `frames_late` 0 and the stage's time within the budget, on both chips.
+
+### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
+
+§4.28's study on the 18 complete reviews: every predictor scored window by window with PL at h = 1, against the fold and against each other. It is a map for the combination stage (§7 Next item 8), not a verdict, and **no combination is decided here.**
+- **Host-harness screening (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that."):** every number below comes from the host harness. A combination chosen from it must be confirmed on the box's chips. The study scores through `score_masks`, so chip-recorded masks from box runs can replace the harness as the data source, with the same scorer.
+- **Run:** tracker-study 48525792310, `contribution`, branch `contribution-study` at `aa1fafa` (staging `7f5c9f5` plus the study; merged as #437, `baed5f6`). Truth: blinky-corpus main `91fcacb`. The study's test gate (L0, L2 with the restored build) passed first. Shifts: 0, ±1/4 and ±1/2 frame.
+- **No minor flags are pinned yet:** every labelled hit counts, as in the provisional pattern-lock run.
+- **The restored structures' checks passed.**
+  - The restored build equals today's harness in every other output, byte for byte, on all 31 runs (5500 cycle calls), the pattern lock dump included.
+  - Its cycle choice and table fields equal the pre-#402 firmware's (e58f70e^) on all 2696 cycle calls compared. Each comparison stops at the first call where the structures' inputs differ: S1's lock period (12 runs), the call itself (7), the kick events or evidence (3 each), S3's repPred (1), or the end of the run (14).
+  - The late mutant was caught on 31 of 31 runs.
+- **The lock-signal rows are the chip's C++** (#443, `--pl-variant`, `--pl-dump`). The Python copy of the rule is no longer used. They match the earlier Python rows to the third decimal. Only two win-map cells moved, both K_snare's and both by 0.001: period wrong (+0.035 against +0.034) and steady (+0.074 against +0.073).
+
+**Own PL and against the fold** (per-track deltas, `verdict.summarize`; up/down out of 18)
+
+| feature | own PL_f | own PL_u | vs the fold, PL_f: mean [95%] | up/down | sign-flip p |
+|---|---|---|---|---|---|
+| fold | +0.236 | +0.251 | – | – | – |
+| sfold_kicks | +0.292 | +0.298 | +0.056 [+0.022, +0.095] | 14/4 | 0.002 |
+| sfold_kicks_ng | +0.260 | +0.265 | +0.023 [−0.010, +0.055] | 14/4 | 0.099 |
+| sfold_onsets | +0.178 | +0.185 | −0.058 [−0.149, +0.029] | 7/11 | 0.877 |
+| sfold_snareD | +0.255 | +0.258 | +0.018 [−0.055, +0.092] | 9/9 | 0.315 |
+| sfold_pump | +0.236 | +0.241 | −0.001 [−0.040, +0.036] | 10/8 | 0.516 |
+| 1x | +0.257 | +0.263 | +0.021 [−0.014, +0.059] | 11/7 | 0.146 |
+| 1x_ng | +0.235 | +0.241 | −0.001 [−0.040, +0.038] | 8/10 | 0.523 |
+| 1x_slot | +0.253 | +0.259 | +0.016 [−0.017, +0.054] | 10/8 | 0.203 |
+| 1x_pump | +0.228 | +0.234 | −0.008 [−0.044, +0.029] | 8/10 | 0.655 |
+| fold_pf | +0.249 | +0.266 | +0.013 [+0.002, +0.025] | 12/6 | 0.017 |
+| fold_H2 | +0.242 | +0.258 | +0.006 [+0.001, +0.011] | 10/4 | 0.024 |
+| 1x_H2 | +0.256 | +0.262 | +0.020 [−0.010, +0.050] | 11/7 | 0.113 |
+| fold_int | +0.210 | +0.222 | −0.026 [−0.064, +0.021] | 3/15 | 0.860 |
+| K | +0.292 | +0.298 | +0.056 [+0.022, +0.095] | 14/4 | 0.002 |
+| K_freeze | +0.287 | +0.299 | +0.050 [+0.019, +0.088] | 13/5 | 0.002 |
+| K_hold | +0.275 | +0.280 | +0.038 [+0.001, +0.077] | 12/6 | 0.035 |
+| K_snare | +0.316 | +0.322 | +0.080 [+0.030, +0.135] | 15/3 | 0.003 |
+| fold_S1 | +0.247 | +0.260 | +0.011 [−0.001, +0.024] | 11/5 | 0.072 |
+| fold_S1_exact | +0.239 | +0.259 | +0.003 [−0.016, +0.021] | 8/9 | 0.403 |
+| fold_vote | +0.235 | +0.249 | −0.001 [−0.026, +0.030] | 6/9 | 0.527 |
+| cc_chosen | +0.249 | +0.263 | +0.013 [−0.013, +0.042] | 9/9 | 0.208 |
+| ps_table | +0.226 | +0.241 | −0.010 [−0.042, +0.021] | 6/12 | 0.729 |
+| ps_chosen | +0.240 | +0.256 | +0.003 [−0.024, +0.033] | 9/9 | 0.414 |
+| oracle | +0.376 | +0.382 | +0.139 [+0.074, +0.212] | 16/2 | 0.000 |
+
+`K` equals `sfold_kicks` window for window, as it should: they apply the same rule to the same gated kicks.
+
+**Win map, PL_f.** Each cell is the feature minus the fold, as a mean over the tracks with at least 8 windows in that condition; the number of tracks is in the header. **Bold** marks cells whose 95% block-bootstrap interval excludes 0. That interval resamples windows within each track and holds the 18 tracks fixed, so it is narrower than the verdict's interval over tracks.
+- **Conditions:**
+  - Period right/wrong: T1.
+  - Phase stable/unstable: T2.
+  - S1 lock: S1's locked flag on at least half the window's calls.
+  - Kicks clean/bass-heavy: kick-event precision of at least 0.5, or below.
+  - Density: anchors per beat.
+  - Re-lock: time since a label break's entry.
+  - 4otf: four-on-the-floor.
+- **Thin conditions:** "no lock" holds only 2 tracks (S1 is locked almost all the time), and "dense" only 2 (afrobeat-feelgood-groove and amapiano-vibez).
+
+| feature | all (18) | period right (18) | period wrong (12) | phase stable (13) | phase unstable (11) | S1 lock (18) | no lock (2) | kicks clean (16) | bass-heavy (13) |
+|---|---|---|---|---|---|---|---|---|---|
+| sfold_kicks | **+0.056** | **+0.051** | +0.013 | **+0.051** | **+0.025** | **+0.054** | +0.024 | **+0.026** | **+0.058** |
+| sfold_kicks_ng | **+0.023** | **+0.021** | **+0.046** | −0.005 | **+0.036** | **+0.022** | +0.051 | **+0.035** | −0.003 |
+| sfold_onsets | **−0.058** | **−0.054** | **+0.030** | **−0.160** | **+0.053** | **−0.060** | **+0.129** | **−0.065** | **−0.049** |
+| sfold_snareD | +0.019 | **+0.036** | +0.020 | **−0.058** | **+0.048** | +0.017 | **+0.086** | **−0.051** | **+0.100** |
+| sfold_pump | −0.001 | −0.005 | **+0.027** | **−0.038** | **+0.027** | −0.002 | +0.051 | **+0.019** | **−0.042** |
+| 1x | **+0.021** | +0.002 | −0.012 | +0.006 | +0.006 | **+0.019** | −0.016 | +0.014 | −0.000 |
+| 1x_ng | −0.001 | **−0.022** | −0.009 | **−0.023** | +0.005 | −0.003 | −0.016 | +0.009 | **−0.026** |
+| 1x_slot | +0.016 | −0.004 | −0.011 | −0.001 | +0.008 | +0.015 | −0.016 | +0.016 | −0.006 |
+| 1x_pump | **−0.008** | **−0.030** | −0.010 | **−0.035** | +0.003 | **−0.009** | −0.016 | −0.002 | **−0.031** |
+| fold_pf | **+0.013** | **+0.011** | **+0.021** | **+0.009** | **+0.023** | **+0.013** | −0.004 | **+0.014** | **+0.011** |
+| fold_H2 | **+0.006** | **+0.004** | **+0.009** | +0.000 | **+0.013** | **+0.006** | +0.019 | **+0.005** | +0.003 |
+| 1x_H2 | **+0.020** | +0.001 | −0.013 | +0.009 | +0.003 | +0.018 | −0.005 | +0.013 | +0.002 |
+| fold_int | **−0.026** | **−0.036** | −0.013 | **−0.049** | **−0.022** | **−0.028** | +0.039 | **−0.047** | −0.017 |
+| K | **+0.056** | **+0.051** | +0.013 | **+0.051** | **+0.025** | **+0.054** | +0.024 | **+0.026** | **+0.058** |
+| K_freeze | **+0.050** | **+0.050** | +0.016 | **+0.054** | **+0.030** | **+0.049** | +0.013 | **+0.028** | **+0.055** |
+| K_hold | **+0.038** | **+0.025** | −0.012 | **+0.038** | −0.000 | **+0.036** | +0.032 | +0.011 | **+0.048** |
+| K_snare | **+0.080** | **+0.103** | **+0.035** | **+0.050** | **+0.064** | **+0.078** | **+0.071** | **+0.044** | **+0.095** |
+| fold_S1 | **+0.011** | +0.000 | **+0.025** | +0.006 | **+0.014** | **+0.012** | **−0.018** | **+0.009** | +0.006 |
+| fold_S1_exact | +0.003 | −0.008 | **+0.031** | +0.006 | **+0.012** | +0.003 | +0.002 | +0.005 | +0.007 |
+| fold_vote | −0.001 | **−0.018** | **+0.029** | −0.016 | **+0.023** | −0.001 | −0.002 | +0.004 | +0.012 |
+| cc_chosen | +0.013 | +0.003 | −0.011 | −0.012 | **+0.029** | +0.009 | +0.083 | +0.017 | −0.003 |
+| ps_table | **−0.010** | **−0.020** | −0.025 | **−0.023** | −0.006 | **−0.014** | +0.083 | −0.009 | **−0.019** |
+| ps_chosen | +0.003 | −0.010 | −0.019 | +0.001 | +0.003 | −0.000 | +0.083 | +0.009 | −0.005 |
+| oracle | **+0.139** | **+0.161** | **+0.063** | **+0.126** | **+0.100** | **+0.137** | **+0.141** | **+0.077** | **+0.171** |
+
+| feature | sparse (17) | medium (14) | dense (2) | relock 0-8 s (6) | relock 8-30 s (6) | steady (18) | 4otf (7) | not 4otf (11) |
+|---|---|---|---|---|---|---|---|---|
+| sfold_kicks | **+0.050** | **+0.044** | +0.002 | **+0.050** | **+0.037** | **+0.045** | **+0.064** | **+0.050** |
+| sfold_kicks_ng | +0.023 | +0.002 | +0.000 | **+0.048** | **+0.043** | **+0.014** | **−0.031** | **+0.058** |
+| sfold_onsets | **−0.062** | **−0.068** | −0.007 | +0.017 | −0.053 | **−0.064** | **−0.211** | **+0.040** |
+| sfold_snareD | +0.010 | **+0.030** | +0.026 | −0.040 | **−0.037** | +0.006 | −0.014 | **+0.039** |
+| sfold_pump | +0.000 | **−0.025** | +0.000 | **+0.040** | **+0.042** | **−0.012** | **−0.076** | **+0.047** |
+| 1x | +0.028 | +0.010 | **+0.071** | **−0.076** | +0.019 | +0.013 | +0.018 | **+0.023** |
+| 1x_ng | +0.012 | **−0.014** | **+0.071** | −0.051 | +0.024 | **−0.013** | **−0.039** | **+0.023** |
+| 1x_slot | +0.029 | +0.004 | **+0.071** | −0.051 | +0.024 | +0.008 | +0.002 | **+0.025** |
+| 1x_pump | +0.004 | **−0.018** | **+0.071** | **−0.076** | −0.002 | **−0.015** | **−0.040** | +0.013 |
+| fold_pf | +0.006 | **+0.022** | **+0.027** | +0.019 | **+0.025** | **+0.012** | +0.007 | **+0.017** |
+| fold_H2 | +0.003 | **+0.008** | +0.014 | +0.006 | +0.009 | **+0.007** | +0.000 | **+0.009** |
+| 1x_H2 | +0.024 | +0.005 | **+0.076** | **−0.065** | +0.018 | +0.010 | +0.021 | +0.019 |
+| fold_int | **−0.022** | **−0.022** | **−0.031** | −0.025 | **−0.059** | **−0.028** | **−0.027** | **−0.025** |
+| K | **+0.050** | **+0.044** | +0.002 | **+0.050** | **+0.037** | **+0.045** | **+0.064** | **+0.050** |
+| K_freeze | **+0.051** | **+0.045** | +0.010 | +0.041 | **+0.042** | **+0.047** | **+0.057** | **+0.046** |
+| K_hold | **+0.043** | **+0.019** | **+0.034** | −0.009 | +0.019 | **+0.029** | **+0.062** | **+0.023** |
+| K_snare | **+0.082** | **+0.078** | +0.021 | **+0.077** | −0.001 | **+0.074** | **+0.083** | **+0.078** |
+| fold_S1 | +0.008 | **+0.011** | −0.003 | +0.046 | +0.009 | **+0.009** | **+0.009** | **+0.011** |
+| fold_S1_exact | −0.008 | **+0.012** | −0.000 | +0.042 | −0.004 | **+0.009** | −0.014 | **+0.013** |
+| fold_vote | −0.010 | +0.001 | **+0.105** | −0.015 | **+0.023** | −0.003 | +0.010 | −0.008 |
+| cc_chosen | −0.000 | **+0.019** | **+0.067** | **−0.128** | +0.012 | +0.016 | +0.002 | +0.019 |
+| ps_table | −0.011 | **−0.013** | +0.031 | −0.033 | −0.018 | **−0.009** | −0.012 | −0.009 |
+| ps_chosen | +0.010 | +0.001 | **+0.055** | −0.071 | −0.003 | +0.005 | +0.005 | +0.002 |
+| oracle | **+0.140** | **+0.144** | **+0.026** | **+0.055** | **+0.052** | **+0.131** | **+0.170** | **+0.120** |
+
+**The trust Q as conditions (§4.11).** Low or high, split at 0.5. `Q_compiled` is the chip's own trust Q, from its trace. `Q_min` and `Q_min_pl` are `trust_study`'s leave-one-track-out refits (#438). Only 2 tracks have 8 or more windows with `Q_min_pl` low.
+
+| feature | Q_compiled low (18) | Q_compiled high (8) | Q_min low (18) | Q_min high (14) | Q_min_pl low (2) | Q_min_pl high (18) |
+|---|---|---|---|---|---|---|
+| sfold_kicks | **+0.065** | +0.018 | **+0.073** | +0.025 | −0.022 | **+0.054** |
+| sfold_kicks_ng | **+0.031** | **+0.040** | **+0.031** | +0.014 | −0.003 | **+0.021** |
+| sfold_onsets | **−0.036** | **−0.143** | **−0.028** | **−0.140** | +0.025 | **−0.059** |
+| sfold_snareD | **+0.055** | **−0.187** | **+0.051** | **−0.067** | −0.028 | +0.018 |
+| sfold_pump | +0.004 | +0.027 | +0.007 | −0.009 | +0.043 | −0.004 |
+| 1x | **+0.024** | −0.000 | +0.005 | +0.022 | −0.004 | **+0.018** |
+| 1x_ng | +0.005 | −0.014 | −0.005 | −0.027 | +0.002 | −0.005 |
+| 1x_slot | **+0.020** | −0.001 | +0.005 | +0.015 | +0.001 | +0.013 |
+| 1x_pump | −0.002 | −0.023 | −0.009 | **−0.039** | −0.003 | **−0.011** |
+| fold_pf | **+0.014** | +0.018 | **+0.014** | +0.001 | −0.004 | **+0.014** |
+| fold_H2 | **+0.005** | **−0.011** | **+0.006** | +0.004 | +0.001 | **+0.005** |
+| 1x_H2 | +0.022 | −0.009 | +0.009 | +0.024 | −0.002 | +0.017 |
+| fold_int | **−0.023** | **−0.037** | **−0.017** | **−0.058** | −0.002 | **−0.028** |
+| K | **+0.065** | +0.018 | **+0.073** | **+0.025** | −0.022 | **+0.054** |
+| K_freeze | **+0.055** | +0.016 | **+0.062** | +0.019 | −0.025 | **+0.049** |
+| K_hold | **+0.046** | +0.022 | **+0.048** | **+0.030** | +0.001 | **+0.036** |
+| K_snare | **+0.088** | +0.047 | **+0.086** | **+0.064** | −0.006 | **+0.080** |
+| fold_S1 | **+0.013** | +0.013 | **+0.012** | −0.000 | +0.015 | **+0.010** |
+| fold_S1_exact | −0.002 | +0.011 | +0.004 | −0.007 | +0.015 | +0.001 |
+| fold_vote | −0.001 | −0.014 | +0.001 | −0.018 | +0.004 | −0.002 |
+| cc_chosen | +0.013 | +0.008 | +0.004 | +0.014 | +0.052 | +0.009 |
+| ps_table | **−0.011** | −0.014 | **−0.017** | −0.014 | +0.047 | **−0.014** |
+| ps_chosen | +0.003 | −0.007 | −0.008 | +0.008 | +0.045 | −0.000 |
+| oracle | **+0.156** | **+0.050** | **+0.155** | **+0.097** | **+0.058** | **+0.139** |
+
+**Error correlation** (per-window PL_f, Pearson, mean over tracks by Fisher's z):
+- **Near-duplicates:** the S3 family (`1x`, `1x_ng`, `1x_slot`, `1x_pump`, `1x_H2`) correlates 0.97–1.00 within itself. The fold family (`fold`, `fold_H2`, `fold_S1`, `fold_vote`) correlates 0.93–1.00. `K`, `K_freeze` and `sfold_kicks` correlate 0.99–1.00. `sfold_kicks_ng` and `sfold_pump` correlate 0.98.
+- **The restored structures are in the S3 family:** `cc_chosen` correlates 0.95 with `1x`, `ps_chosen` 0.98 and `ps_table` 0.86. All three correlate about 0.7 with the fold.
+- **The most independent errors are snare stage D's:** `sfold_snareD` correlates 0.40 with the fold, 0.16–0.21 with the S3 family, and 0.73 with `K_snare`. `sfold_onsets` is next (0.53 with the fold, 0.29–0.35 with the S3 family).
+- **`K_snare` sits between the families:** 0.74 with the fold, 0.54 with `1x`, 0.86 with `K`.
+
+**Ceilings** (the windows every candidate counts; the oracle row excluded):
+
+| | PL_f | PL_u |
+|---|---|---|
+| the fold | +0.236 | +0.251 |
+| best fixed feature (K_snare) | +0.316 | +0.322 |
+| best single feature per track (hindsight) | +0.361 | +0.369 |
+| hindsight oracle, best feature per window (micro PL of its choice) | +0.417 | +0.452 |
+| causal rule, best micro PL over the windows ended in the last 8 / 16 / 32 s / all | +0.328 / +0.330 / +0.325 / +0.327 | +0.343 / +0.339 / +0.334 / +0.335 |
+| the human-anchor input ceiling (`oracle` row, for scale) | +0.376 | +0.382 |
+
+- **The causal rule** reads past labels, so it is a stand-in for a label-free choice, not one.
+  - At 16 s it gains +0.014 PL_f over K_snare alone. The hindsight oracle gains another +0.087 above it.
+  - Most of the per-window room above the best single feature is not reachable by choosing on past windows.
+- **Shares picked by the causal rule at 16 s:** sfold_snareD 0.13, K_snare 0.11, sfold_onsets 0.08, 1x 0.07, fold_pf 0.07, fold_S1_exact 0.07, fold_S1 0.06, cc_chosen 0.05, fold_vote 0.05, fold 0.05. Each other feature is 0.05 or less.
+
+**Marginal contributions** (the ceiling with every candidate minus the ceiling without one, PL_f). The hindsight column is taken on the oracle's own objective, the mean per-window PL, so it is never negative. The causal column is at 16 s.
+- **Ranked by causal marginal:**
+
+  | feature | hindsight | causal 16 s |
+  |---|---|---|
+  | fold_vote | +0.005 | +0.008 |
+  | sfold_snareD | +0.011 | +0.007 |
+  | K_snare | +0.004 | +0.005 |
+  | cc_chosen | +0.002 | +0.000 |
+  | sfold_onsets | +0.004 | +0.001 |
+
+  Every other feature is within ±0.002 on both columns.
+- **Why they are small:** removing one of a near-duplicate pair costs nothing, because its twin covers it. The fold's hindsight marginal is 0, since `fold_H2` and `fold_S1` cover it. Leave-one-out marginals therefore understate a family's value. The combination stage should drop whole families (§4.28's groups) as well as single features.
+- PL_u gives the same order (sfold_snareD +0.011 / +0.007, fold_vote +0.005 / +0.008, K_snare +0.004 / +0.004).
+
+**Stability and repeatability** (shift 0).
+- **Lock (label-based):** a flip means an anchor's lock changes. The unlocked stretch runs from lock lost to lock regained. τ is the time to re-lock after each of the 9 label breaks.
+- **The chip's own lock:** reported for the K rows only, from `--pl-dump`.
+- **Flicker:** the share of consecutive same-period cycles whose mask changes.
+- **Spread:** each track's PL_f max − min over the 5 shifts, as a mean over tracks.
+
+| feature | lock flips/min | unlocked stretch s | τ at breaks s (not locked, of 9) | lock share | chip lock (K rows): locked / flips/min | flicker | PL_f spread over shifts |
+|---|---|---|---|---|---|---|---|
+| fold | 4.64 | 9.6 | 11.5 (1) | 0.22 | – / – | 0.55 | 0.030 |
+| sfold_kicks | 6.33 | 5.4 | 14.2 (2) | 0.26 | – / – | 0.36 | 0.054 |
+| sfold_kicks_ng | 5.57 | 6.3 | 11.4 (1) | 0.22 | – / – | 0.42 | 0.056 |
+| sfold_onsets | 7.70 | 6.0 | 13.3 (2) | 0.16 | – / – | 0.64 | 0.041 |
+| sfold_snareD | 7.71 | 4.7 | 15.8 (3) | 0.19 | – / – | 0.44 | 0.056 |
+| sfold_pump | 5.62 | 5.7 | 12.2 (1) | 0.21 | – / – | 0.43 | 0.061 |
+| 1x | 5.23 | 4.0 | 17.7 (3) | 0.25 | – / – | 0.09 | 0.078 |
+| 1x_ng | 4.68 | 4.3 | 17.5 (3) | 0.21 | – / – | 0.11 | 0.066 |
+| 1x_slot | 4.80 | 4.2 | 17.5 (3) | 0.24 | – / – | 0.08 | 0.059 |
+| 1x_pump | 4.27 | 4.7 | 18.9 (4) | 0.20 | – / – | 0.11 | 0.069 |
+| fold_pf | 5.22 | 8.8 | 15.7 (2) | 0.24 | – / – | 0.56 | 0.045 |
+| fold_H2 | 4.57 | 9.3 | 15.3 (3) | 0.22 | – / – | 0.55 | 0.032 |
+| 1x_H2 | 4.74 | 4.1 | 19.3 (4) | 0.24 | – / – | 0.09 | 0.079 |
+| fold_int | 6.36 | 7.0 | 16.8 (3) | 0.21 | – / – | 0.63 | 0.037 |
+| K | 6.33 | 5.4 | 14.2 (2) | 0.26 | 0.43 / 1.53 | 0.36 | 0.054 |
+| K_freeze | 6.66 | 6.2 | 11.8 (1) | 0.27 | 0.46 / 1.72 | 0.46 | 0.052 |
+| K_hold | 5.80 | 5.9 | 16.6 (1) | 0.26 | 0.42 / 1.59 | 0.12 | 0.059 |
+| K_snare | 9.82 | 4.4 | 11.0 (1) | 0.31 | 0.43 / 1.81 | 0.46 | 0.049 |
+| fold_S1 | 5.26 | 8.9 | 14.0 (3) | 0.23 | – / – | 0.54 | 0.035 |
+| fold_S1_exact | 5.44 | 8.7 | 11.8 (2) | 0.24 | – / – | 0.55 | 0.043 |
+| fold_vote | 4.91 | 8.1 | 9.5 (1) | 0.22 | – / – | 0.55 | 0.039 |
+| cc_chosen | 6.30 | 4.5 | 18.7 (3) | 0.26 | – / – | 0.28 | 0.088 |
+| ps_table | 5.38 | 5.5 | 17.2 (3) | 0.24 | – / – | 0.27 | 0.075 |
+| ps_chosen | 5.74 | 4.2 | 16.3 (3) | 0.26 | – / – | 0.11 | 0.083 |
+| oracle | 10.94 | 4.4 | 15.0 (2) | 0.39 | – / – | 0.46 | 0.049 |
+
+**Where the restored structures beat the current architecture** (cells whose 95% interval is above 0).
+- **`cc_chosen` (the cycle choice):**
+  - **Against the fold:** above it on phase-unstable windows (+0.029), medium density (+0.019) and dense windows (+0.067). The tracks whose own interval is above 0 are amapiano-vibez (+0.048), dnb-liquid-jungle (+0.174) and techno-machine-drum (+0.127). trance-infected-vibes is also up (+0.062).
+  - **Against K_snare:** above it only on dense windows (+0.046). That cell is 2 tracks and rests on amapiano-vibez (+0.157 against the fold there; afrobeat-feelgood-groove −0.023). It is below K_snare on every other condition. Per track it beats K_snare only on trance-goa-mantra.
+  - **Against S3's 1x, which it extends:** −0.008 on the mean, 7 tracks up and 7 down. Up: edm-trap-electro +0.054, garage-uk-2step +0.048, breakbeat-drive +0.040, dubstep-edm-halftime +0.027, techno-minimal-emotion +0.026. Down: reggaeton-fuego-lento −0.183, trance-party −0.067, dnb-liquid-jungle −0.030.
+  - **Its weak spot:** the first 8 s after a label break, at −0.128 against the fold. That is on 6 tracks: dnb-energetic-breakbeat −0.18, reggaeton-fuego-lento −0.19, techno-machine-drum −0.17 and trance-party −0.12. τ at the breaks is 18.7 s, against the fold's 11.5 s. Its PL_f spread over shifts (0.088) is the widest of any feature.
+- **`ps_table` (the pattern-sequence table):** above neither the fold nor K_snare on any condition. Against 1x it is −0.031, 5 tracks up and 12 down. Its wins against the fold are trance-infected-vibes (+0.126) and dnb-liquid-jungle (+0.111). It loses techno-minimal-emotion (−0.172) and techno-dub-groove (−0.115).
+- **`ps_chosen` (the table where its own choice picks it):** above the fold and K_snare on dense windows only (+0.055 against the fold; amapiano-vibez again). Against 1x it is −0.018, 3 tracks up and 11 down.
+- **Reading:** the two removed structures add little that S3's 1x doesn't already give. Their errors are the S3 family's, and they do worst at re-entry, the weakness the current architecture covers with `K_snare` and the fold. Their largest single-track gains (dnb-liquid-jungle, techno-machine-drum, trance-infected-vibes, amapiano-vibez) are tracks where 1x also gains against the fold. In the causal choice, `cc_chosen` is picked on 5% of windows.
+
+**What each feature covers, for the combination stage** (descriptive; no decision):
+- **`K_snare`:**
+  - The best fixed feature (+0.080 over the fold, 15 of 18 tracks up).
+  - Its interval excludes 0 on every condition except dense (2 tracks), re-lock 8–30 s (−0.001), Q_compiled high (+0.047) and Q_min_pl low (2 tracks).
+  - Its largest cells are period right (+0.103) and bass-heavy kicks (+0.095).
+  - It has the most label-lock flips of any predictor (9.8 a minute) and a short τ at the breaks (11.0 s; only `fold_vote` is shorter, at 9.5 s).
+- **`sfold_snareD`:**
+  - The most independent errors, and the largest hindsight marginal.
+  - It wins where the kicks are bass-heavy (+0.100), the phase is unstable (+0.048) or the track isn't 4otf (+0.039).
+  - It loses on clean kicks (−0.051), stable phase (−0.058) and the strongest Q_compiled windows (−0.187).
+  - It complements kick-driven predictors rather than replacing them.
+- **`sfold_onsets`:**
+  - It loses overall (−0.058) but wins where the others are weakest: period wrong (+0.030), phase unstable (+0.053), no S1 lock (+0.129, 2 tracks) and not 4otf (+0.040).
+  - It is worst on 4otf tracks (−0.211).
+- **`fold_vote`:**
+  - Neutral on the mean (−0.001), but the largest causal marginal (+0.008).
+  - It wins period-wrong (+0.029), phase-unstable (+0.023) and dense windows (+0.105).
+  - afrobeat-feelgood-groove alone gains +0.21; techno-dub-groove loses −0.09.
+  - Its family series comes from `period_whatif`'s mirror replay of S2's vote, which is marked for retirement. A combination that keeps it needs the vote's series from the C++.
+- **`fold_S1` / `fold_S1_exact`:**
+  - Small gains (+0.011, +0.003), concentrated where the period is wrong (+0.025, +0.031).
+  - They are the fold's errors otherwise (0.98 and 0.93 correlation with it).
+- **`fold_pf` and `fold_H2`:**
+  - Small but consistent: +0.013 and +0.006, with no track down beyond its noise.
+  - `fold_pf` is positive on every condition except no lock and Q_min_pl low (2 tracks each), from +0.001 to +0.027.
+- **S3's 1x and its inputs:**
+  - The kick gate helps 1x: `1x` +0.021 against `1x_ng` −0.001.
+  - The slot weights and the pumping score do not help: `1x_slot` +0.016, `1x_pump` −0.008.
+  - The family's strength is dense windows (+0.071, 2 tracks). Its flicker is low (0.08–0.11). It is weakest just after a break (−0.05 to −0.08 at 0–8 s).
+- **The kick gate for the fold's rule:** `sfold_kicks` +0.056 against `sfold_kicks_ng` +0.023. The ungated events win where the period is wrong or the track isn't 4otf, and lose on 4otf (−0.031).
+- **`fold_int`** (4g off) is below the fold on almost every condition (−0.026 overall, 3 of 18 tracks up).
+- **The trust Q:** most feature gains over the fold are larger where Q_compiled is low (for example K_snare +0.088 low against +0.047 high, sfold_kicks +0.065 against +0.018). Where the chip trusts the fold, there is less left to add.
+- **Repeatability:** the fold family has the tightest spread over sub-frame shifts (0.030–0.045). The S3 family and the restored structures have the widest (0.059–0.088). The K rows sit between (0.049–0.059).
+
+**Pending rows:**
+- **4b slot seeding:** retired before it merged (#441), so there is no row. It returns only as a C++ harness switch.
+- **`fold_vote`'s series:** from the mirror replay of S2's vote, marked for retirement in `period_whatif`. Its row stays until the vote's series comes from the C++.
+- **The chip as the data source:** box runs of the chip-recorded masks through `score_masks`, with the run's seek offset in the lag, are designed but not run.
+- **Group marginals** (whole families removed at once): not computed. They are the combination stage's first table.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 
