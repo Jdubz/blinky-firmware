@@ -67,3 +67,5 @@ Locations are in `blinky-things/audio/` (`AudioTracker.{h,cpp}`, `AudioControl.h
 | "Octave error" | BPM estimate is off by 2x (half-time or double-time). **Not a visual problem** — events still align with grid subdivisions. |
 | "Hi-hat onset = false positive" | **Yes, since 2026-10-22.** The detector targets kicks and snares (CLAUDE.md: drum-hit detection, not beat detection), so a detection on a lone hat is a false positive. Off-beat *kicks and snares* are still targets: metrical position never decides it. |
 | "Beat-aligned onset" | Ambiguous. Means "an onset that happens to coincide with a metrical beat position." This depends on the music, not the detector. |
+
+<!-- throwaway: off-chip gate required-check probe, never merged -->
