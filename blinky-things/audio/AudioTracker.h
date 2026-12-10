@@ -539,6 +539,9 @@ private:
     float plpAccentPhase_ = 0.0f;             // Epoch-fold accent position (0-1 within period)
     uint8_t plpBestSource_ = 0;                // 0=flux, 1=bass, 2=nn (which source won)
     uint16_t beatCount_ = 0;                    // Beat counter (increments on phase wrap)
+    uint32_t lastCycleFrame_ = 0;               // The last counted accent's cycle: reported at this frame,
+    float lastCycleBack_ = 0.0f;                // this many frames after it began (correctPlpPhase's newAccent)
+    bool haveCycle_ = false;
 
     // === Onset picking (shared by every detector, see OnsetDetector.h) ===
     // Outputs never know which detector ran: control_.onset is the strength
