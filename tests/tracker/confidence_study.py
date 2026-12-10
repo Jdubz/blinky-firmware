@@ -406,7 +406,9 @@ def horizon_predictions(cycles: list[tuple[float, float, np.ndarray]],
     the times this wrap predicts in its own cycle) per wrap, as score_windows builds them. The cycle h ahead is this
     wrap's pattern placed by this wrap's period and phase, extrapolated (h - 1) periods from this wrap: no later wrap
     is read. h = 1 is T3. Returns (predicted times, sorted; the span they cover: from the first wrap's target cycle to
-    the end of the last's)."""
+    the end of the last's). The wraps are taken in report order, as given: one that starts before its predecessor
+    predicts as reported, and "first" and "last" are the first and last reports (plan 4.26, "Cycles in report order":
+    the pattern lock reads cycles as T3 does)."""
     if h < 1:
         raise ValueError(f"horizon must be >= 1, not {h}")
     if not cycles:
