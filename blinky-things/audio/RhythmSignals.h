@@ -13,6 +13,8 @@
 //   onPattern   every PLP analysis: fold peakiness (4.10)
 //   onSnareFrame every spectral frame: the snare score on the un-biased shadow picker's candidates (SnareScore.h;
 //               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D), reported only
+// The pattern lock signal for the LEDs (PatternLockSignal.h, plan 4.27) rides on these: the gated kick events and the
+// snare events feed its rings, and each cycle call checks the cycle that ended and predicts the next one's hits.
 //
 // The Python mirror (tests/tracker/rhythm_signals_ref.py) replays the same calls and must give the same outputs
 // (plan L3). No NaN anywhere: the firmware core builds with -Ofast (-ffinite-math-only), which lets the compiler
@@ -26,13 +28,14 @@
 #include <string.h>
 
 #include "KickEvidence.h"
+#include "PatternLockSignal.h"
 #include "SnareScore.h"
 
 // Cost profile (plan L6; json info rsStageUs): time spent in the stages inside RhythmSignals' calls, read by
 // AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
 // timing only, no output depends on it. now() is unset (nullptr) in the unit tests: nothing is timed there.
 struct RsProfile {
-    enum Stage : uint8_t { KICK_EVIDENCE = 0, VOTES, COUNT };
+    enum Stage : uint8_t { KICK_EVIDENCE = 0, VOTES, PATTERN_LOCK, COUNT };
     typedef uint32_t (*Now)();
     static Now& now() { static Now f = nullptr; return f; }
     static uint32_t* acc() { static uint32_t a[COUNT] = {0}; return a; }
@@ -152,6 +155,12 @@ public:
     // never steps; nothing else changes.
     const SnareScore& snare() const { return snare_; }
     void setSnare(bool on) { snareOn_ = on; if (!on) snare_.reset(); }
+
+    // The pattern lock signal (plan 4.27; reported only): predicted hits, the lock and its history. Host and test
+    // switches: the predicted-hits rule (PatternLockSignal::Variant) and the misses that turn the lock off.
+    const PatternLockSignal& patternLock() const { return pl_; }
+    void setPatternLockVariant(uint8_t v) { pl_.setVariant(v); }
+    void setPatternLockOff(int n) { pl_.setLockOff(n); }
 #ifdef BLINKY_HOST_HARNESS
     // Host only (the harness's --snare-restarts): called at each new-track signal, inside onCycle (static: rsBytes is
     // the device's).
@@ -161,7 +170,10 @@ public:
     void reset() { *this = RhythmSignals(); }
 
     void onSnareFrame(uint32_t frame, const SnareFrame& in) {
-        if (snareOn_) snare_.step(frame, in);
+        if (!snareOn_) return;
+        const uint32_t events = snare_.events();
+        snare_.step(frame, in);
+        if (snare_.events() != events) pl_.onSnare(snare_.lastFrame());   // a decided snare event (K_snare's train)
     }
 
     // ---------------------------------------------------------------------------------------------------
@@ -178,9 +190,11 @@ public:
         highs_.prune(frame);
         lastFrame_ = frame;
         haveFrame_ = true;
+        pl_.onFrame(frame);
         if (kick) {
             kickRejSet(kicks_.head, false);   // the slot the event takes: not rejected (until its decision says so)
             kicks_.push(frame);
+            pl_.onKick(frame);
             lastKick_ = frame;
             haveKick_ = true;
             kickTotal_++;
@@ -192,7 +206,10 @@ public:
         if (keOn_ && rawBands) {
             RsProfScope prof(RsProfile::KICK_EVIDENCE);
             // A decided event the kick evidence rejected is marked in the kick ring: the kick gate reads it.
-            if (ke_.push(frame, rawBands, kick) && !ke_.lastKick()) markRejected(ke_.lastFrame(), frame);
+            if (ke_.push(frame, rawBands, kick) && !ke_.lastKick()) {
+                markRejected(ke_.lastFrame(), frame);
+                pl_.reject(ke_.lastFrame());
+            }
         }
         // Q falls to its target at once and rises toward it with a 2 s time constant.
         if (haveTarget_) {
@@ -226,8 +243,10 @@ public:
     }
 
     // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
-    // pending switch applies, and the cycle that just ended is scored and learned by S3.
-    void onCycle(uint32_t frame, float back, float periodF) {
+    // pending switch applies, and the cycle that just ended is scored and learned by S3. scratchA, scratchB: two
+    // arrays of PatternLockSignal::MAX_BINS floats the pattern lock's fold may overwrite (AudioTracker's
+    // updatePlpAnalysis buffers, idle here); without them it predicts nothing.
+    void onCycle(uint32_t frame, float back, float periodF, float* scratchA = nullptr, float* scratchB = nullptr) {
         if (pending_ > 0.0f) {
             L_ = pending_;
             pending_ = 0.0f;
@@ -252,6 +271,10 @@ public:
         // without one. Until 2026-12-05 the chip took L after the call, locked or not.
         prevLock_ = (locked_ && (float)lockFrame_ <= (float)frame - back) ? L_ : 0.0f;
         prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
+        {
+            RsProfScope prof(RsProfile::PATTERN_LOCK);
+            pl_.onCycle(frame, back, periodF, scratchA, scratchB);
+        }
     }
 
     void onPattern(const float* p, int n) {
@@ -957,6 +980,8 @@ private:
     KickEvidence ke_;
     // the snare score (stage D)
     SnareScore snare_;
+    // the pattern lock signal (plan 4.27)
+    PatternLockSignal pl_;
     // peakiness and trust
     float peakiness_ = 0.0f;
     float trustTarget_ = 0.0f, trust_ = 0.0f;

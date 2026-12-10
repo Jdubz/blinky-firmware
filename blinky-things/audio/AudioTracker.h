@@ -196,6 +196,7 @@ public:
     void setKickEvidenceForTest(bool on) { rhythmSignals_.setKickEvidence(on); }
     void setKickGateForTest(bool on) { rhythmSignals_.setKickGate(on); }
     void setSnareForTest(bool on) { rhythmSignals_.setSnare(on); }
+    void setPatternLockOffForTest(int n) { rhythmSignals_.setPatternLockOff(n); }
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
     // Test hook (plan 4.16, the hi-hat grid's what-if): once per decision, after pass 1 has listed its candidates and
@@ -293,9 +294,11 @@ public:
     // kick evidence (plan 4.25), a tempo decision's S1/S2, a cycle's S3 with peakiness and trust, the snare score
     // (stage D), S2's event votes. json info rsStageUs.
     // RS_STAGE_DECISION is S1 and S2's agreement; S2's event votes are RS_STAGE_VOTES. The pattern-sequence table's and
-    // the cycle choice's stages (after S3) went with them on 2026-12-08: the snare and the votes moved up two.
+    // the cycle choice's stages (after S3) went with them on 2026-12-08: the snare and the votes moved up two. The
+    // pattern lock signal's cycle work (plan 4.27: the check and the fold) is RS_STAGE_PATTERN_LOCK, appended
+    // 2026-12-10 (RS_STAGE_S3 no longer includes it).
     enum RsStage { RS_STAGE_KE_BANDS = 0, RS_STAGE_PICKERS, RS_STAGE_KICK_EVIDENCE, RS_STAGE_DECISION, RS_STAGE_S3,
-                   RS_STAGE_SNARE, RS_STAGE_VOTES, RS_STAGES };
+                   RS_STAGE_SNARE, RS_STAGE_VOTES, RS_STAGE_PATTERN_LOCK, RS_STAGES };
     uint32_t getRsStageUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].mean : 0; }
     uint32_t getRsStageMaxUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].maxClosed : 0; }
     // The code's own time (audio/RsOwnTime.h): per stage, its mean per call over the spans no interrupt landed in
@@ -376,6 +379,9 @@ public:
     // Coupled-rhythm signals, reported only (plan phase 3): nothing in the tracker reads them. false = not
     // computed (harness --no-rhythm-signals=1 proves the existing outputs don't depend on them, plan L4).
     bool rhythmSignalsEnabled = true;
+    // The pattern lock signal's predicted-hits rule (plan 4.27, PatternLockSignal::Variant; reported only): serial
+    // `plvariant`, runtime only, so the box can measure each rule on the chips. Applied at each cycle call.
+    uint8_t patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;
     // Plan 4a: beat-synced effects gate on the trust Q (control.beatGate = Q rescaled) instead of rhythmStrength.
     // Off by default (the owner turns it on after the before/after); runtime setting beatgatetrust.
     bool beatGateTrust = false;
@@ -750,8 +756,8 @@ private:
     // cost static RAM (plenty free) instead of stack. Never used re-entrantly:
     // all callers run sequentially inside update() on the loop task.
     float scratchFold_[MAX_PATTERN_LEN];  // runAcf folds, checkPatternSlots resample
-    float scratchRaw_[MAX_PATTERN_LEN];   // updatePlpAnalysis patternRaw
-    float scratchVar_[MAX_PATTERN_LEN];   // updatePlpAnalysis perBinVariance
+    float scratchRaw_[MAX_PATTERN_LEN];   // updatePlpAnalysis patternRaw; the pattern lock's fold at a cycle call
+    float scratchVar_[MAX_PATTERN_LEN];   // updatePlpAnalysis perBinVariance; the pattern lock's fold at a cycle call
     float scratchNN_[MAX_PATTERN_LEN];    // updatePlpAnalysis NN fold
 
     // === Output ===
