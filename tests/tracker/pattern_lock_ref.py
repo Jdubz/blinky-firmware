@@ -14,6 +14,9 @@ Times are seconds on one clock; TOL = 0.050, WIN = 4.0.
   boundaries       each label break, in time order, merges with the nearest unmerged owner marker within merge + 1e-9
                    (distance tie: the earlier marker); merged = (owner t, ("label", "owner"), type), unmerged break =
                    (t, ("label",), None), unmerged marker = (t, ("owner",), type); sorted by time
+  cycles           in report order, as T3 reads the tracker's reports: a start may lie before the previous cycle's,
+                   and that cycle is kept as reported (not reordered, dropped or clipped; 4.26, "Cycles in report
+                   order"); "first" and "last" below are the first and last reports
   predictions      horizon h: every time moved by (h - 1) * its cycle's period, sorted; span = (first start + (h - 1)
                    first period, last start + h * last period)
   rotate           the chance level: t -> s + ((t - s + phase) % p), one phase per cycle
@@ -156,8 +159,7 @@ def _cycles(cycles: Any) -> list[tuple[float, float, list[float]]]:
             # negative argument, so rotate() can legitimately place a time at s + p (and s + (x % p) can round up).
             if t < s or t > s + p:
                 raise ValueError(f"cycles[{c}].times[{i}] = {t} outside [{s}, {s + p})")
-        if out and s < out[-1][0]:
-            raise ValueError(f"cycles[{c}]: start {s} before the previous cycle's {out[-1][0]}")
+        # A start before the previous cycle's is kept as reported (4.26, "Cycles in report order": T3's rule).
         out.append((s, p, times))
     return out
 

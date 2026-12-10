@@ -787,6 +787,104 @@ def test_secondary_rows_never_read_gain_or_loss():
         assert "gain" not in r and "loss" not in r and "BH q 0.001" in r
 
 
+# --- cycles in report order: a start before its predecessor's (4.26, "Cycles in report order") ----------------------
+# T3's rule (confidence_study.score_windows, t3_windows): the tracker's reports as they come, each predicting its own
+# times; the predictions pooled and matched one-to-one over the track; the span from the first report's start to the
+# last report's end. A cycle that starts before the previous one is kept as reported: not reordered, dropped or
+# clipped. The case is breakbeat-drive's at 8.9 s (staging 9b0e271): bar 20's cycle reported 60 ms late, then again 2
+# frames (32 ms) earlier, 28 ms late.
+
+LATE, BACK_S, BACK_BAR = 0.060, 2 / 62.5, 20
+
+
+def backward_cycles(last: bool = False) -> list:
+    """4/4 bar cycles predicting the anchors; bar BACK_BAR's reported LATE, then restated BACK_S earlier (the restated
+    cycle starting before its predecessor). last: the restatement is the last report."""
+    out = []
+    for c in cycles(BINS["perfect44"], range(BACK_BAR + 1 if last else NBARS)):
+        if c[0] != BACK_BAR * BAR:
+            out.append(c)
+            continue
+        for s in (c[0] + LATE, c[0] + LATE - BACK_S):
+            out.append((s, BAR, C.place(s, BAR, np.asarray(BINS["perfect44"]), NB), NB))
+    return out
+
+
+def check_backward_cycle_kept():
+    """Bar 20's anchors are matched by the restated cycle (28 ms off) and the late cycle's 4 predictions are false
+    (60 ms off, every anchor 500 ms apart): per window F = 2m / (2m + up), m the window's anchors and up the late
+    times in it; micro F from the same counts; PL_f = PL_u (every window holds anchors). With the kicks alone as
+    anchors (no snares: the anchors are the kicks) the per-window F is T3's (t3_windows) on the same cycles."""
+    cyc = backward_cycles()
+    assert cyc[BACK_BAR + 1][0] < cyc[BACK_BAR][0]                 # the restated cycle starts before its predecessor
+    an = anchors(P44)
+    r = lock(cyc, an.t, ph=[])
+    late = BACK_BAR * BAR + LATE + np.asarray(BINS["perfect44"]) * STEP
+    m_tot = up_tot = 0
+    for w0, f, m in zip(STARTS, r["real"]["F_f"], r["real"]["m"]):
+        if not np.isfinite(f):
+            continue
+        up = int(((late >= w0) & (late < w0 + C.WIN_S)).sum())
+        assert m == int(((an.t >= w0) & (an.t < w0 + C.WIN_S)).sum())
+        assert f == pytest.approx(2 * m / (2 * m + up), abs=1e-12), w0
+        m_tot, up_tot = m_tot + m, up_tot + up
+    assert up_tot == 4 * 4                                          # 4 late times, each in 4 windows
+    assert r["micro"]["f"]["F"] == pytest.approx(2 * m_tot / (2 * m_tot + up_tot), abs=1e-12)
+    assert r["micro"]["u"]["F"] == r["micro"]["f"]["F"]
+    kicks = hits(P44, range(NBARS))[0]
+    rk = lock(cyc, kicks, ph=[])
+    t3 = C.t3_windows(rk["pred"], rk["span"], kicks, STARTS)[0]
+    assert np.allclose(rk["real"]["F_f"], t3, equal_nan=True, atol=1e-12)
+
+
+def check_span_in_report_order():
+    """The span runs from the first report's start to the last report's end, in report order, as T3's: here the last
+    report starts 32 ms before its predecessor, so the span ends 32 ms before that predecessor's end."""
+    cyc = backward_cycles(last=True)
+    pred, span = C.horizon_predictions(cyc, 1)
+    assert span == (cyc[0][0], cyc[-1][0] + cyc[-1][1])
+    assert span[1] == pytest.approx(BACK_BAR * BAR + LATE - BACK_S + BAR, abs=1e-12)
+    assert len(pred) == 4 * len(cyc)                                # every report predicts, the restated one too
+
+
+def test_a_cycle_that_starts_before_its_predecessor_is_kept():
+    check_backward_cycle_kept()
+    check_span_in_report_order()
+
+
+def drop_backward(cyc: list) -> list:
+    """Mutant: a cycle starting before the last kept one is dropped."""
+    out = []
+    for c in cyc:
+        if not out or c[0] >= out[-1][0]:
+            out.append(c)
+    return out
+
+
+def clip_backward(cyc: list) -> list:
+    """Mutant: a cycle starting before its predecessor is moved to the predecessor's start, its predictions with it."""
+    out = []
+    for c in cyc:
+        if out and c[0] < out[-1][0]:
+            d = out[-1][0] - c[0]
+            c = (c[0] + d, c[1], np.asarray(c[2], float) + d, *c[3:])
+        out.append(c)
+    return out
+
+
+def refuse_backward(cyc: list) -> list:
+    """Mutant: the reference's rule until 2026-12-09, a start before the previous one's is malformed."""
+    for a, b in zip(cyc, cyc[1:]):
+        if b[0] < a[0]:
+            raise ValueError(f"start {b[0]} before the previous cycle's {a[0]}")
+    return cyc
+
+
+def sort_by_start(cyc: list) -> list:
+    """Mutant: the cycles sorted by start (the span then ends at the latest-starting cycle's end)."""
+    return sorted(cyc, key=lambda c: c[0])
+
+
 # --- must-fail mutants (plan 3.3) ----------------------------------------------------------------------------------
 
 
@@ -899,3 +997,15 @@ def test_mutant_lookahead_horizon_fails(monkeypatch):
 def test_mutant_bh_step_down_fails(monkeypatch):
     monkeypatch.setattr(V, "bh", bh_step_down)
     assert not passes(check_bh)
+
+
+@pytest.mark.parametrize("mutant,check", [(drop_backward, check_backward_cycle_kept),
+                                          (clip_backward, check_backward_cycle_kept),
+                                          (refuse_backward, check_backward_cycle_kept),
+                                          (sort_by_start, check_span_in_report_order)])
+def test_mutant_backward_cycle_rules_fail(mutant, check, monkeypatch):
+    """4.26's rule for a cycle that starts before its predecessor (T3's): dropping it, clipping it to its
+    predecessor's start, refusing it (the reference until 2026-12-09) or sorting the cycles by start each fail."""
+    real = C.horizon_predictions
+    monkeypatch.setattr(C, "horizon_predictions", lambda cyc, h: real(mutant(list(cyc)), h))
+    assert not passes(check)

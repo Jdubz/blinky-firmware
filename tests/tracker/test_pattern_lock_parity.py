@@ -4,7 +4,7 @@ augmenting paths, runs counted anchor by anchor). Integer outputs (matches, coun
 locked") must be equal exactly, floats within 1e-12, nan where the other is nan.
 
 Checked on the L0 fixtures (test_pattern_lock's), and on 200 random fixtures: random patterns and grids, cycles
-jittered by up to one frame, random breaks, abstaining cycles, flams, owner markers, don't-care events, weights and
+jittered by up to one frame, period jumps, cycles starting before their predecessor, random breaks, abstaining cycles, flams, owner markers, don't-care events, weights and
 null phases (continuous and on the 16th grid, drawn here and passed to both, so neither draws its own), and the
 micro F on a mask and the wrap remainder. The study runs the same comparison on its real
 predictor outputs before scoring anything (pattern_lock_study --parity-only).
@@ -139,6 +139,9 @@ L0["entry weighted"] = lambda: l0_fixture(L.bars_bins(lambda b: None if b in L.B
 L0["don't-care"] = lambda: l0_fixture(L.cycles(L.BINS["perfectbrk"] + [L.GHOST]), *L.hits(L.BRK, range(L.NBARS)),
                                       L.DUR, dontcare=[float(x) for x in L.ghost_times()])
 L0["abstains"] = lambda: l0_fixture(L.cycles([]), *L.hits(L.P44, range(L.NBARS)), L.DUR)
+L0["a cycle before its predecessor"] = lambda: l0_fixture(L.backward_cycles(), *L.hits(L.P44, range(L.NBARS)), L.DUR)
+L0["the last report before its predecessor"] = lambda: l0_fixture(L.backward_cycles(last=True),
+                                                                   *L.hits(L.P44, range(L.NBARS)), L.DUR)
 
 
 @pytest.mark.parametrize("name", list(L0))
@@ -182,15 +185,20 @@ def random_fixture(seed: int) -> dict:
     cyc, s = [], r.uniform(0.0, 0.2)
     while s + period <= nbars * bar + 2 * bar:
         start = max(0.0, s + r.choice([-1, 0, 1]) * FRAME_S)
-        if cyc and start < cyc[-1][0]:
-            start = cyc[-1][0]
+        p = period
+        if cyc and r.random() < 0.05:
+            # a period jump, sometimes restating the cycle before: a start before its predecessor's (4.26, "Cycles in
+            # report order"), as the chip's snaps to another period reported until 2026-12-09
+            p = period * r.choice([0.25, 0.5, 2.0, 4.0])
+            if r.random() < 0.5:
+                start = max(0.0, cyc[-1][0] - r.uniform(0.0, 0.35))
         if r.random() < 0.1:
             bins = []                                         # abstains
         else:
             bins = sorted(r.sample(range(nb), r.randint(1, min(nb, 8))))
-        times = np.asarray([start + bi / nb * period for bi in bins], float)
-        cyc.append((start, period, times, nb))
-        s += period
+        times = np.asarray([start + bi / nb * p for bi in bins], float)
+        cyc.append((start, p, times, nb))
+        s = max(s, start) + p
     end_t = nbars * bar
     owner = sorted({(round(r.uniform(0, end_t), 3), r.choice([None, "drop", "breakdown", "build"]))
                     for _ in range(r.randint(0, 3))}, key=lambda m: m[0])
@@ -209,6 +217,13 @@ def random_fixture(seed: int) -> dict:
 @pytest.mark.parametrize("seed", range(200))
 def test_parity_on_random_fixtures(seed):
     check_all(random_fixture(seed))
+
+
+def test_the_random_fixtures_hold_cycles_before_their_predecessor():
+    """The random fixtures exercise 4.26's rule: some cycles start before their predecessor's."""
+    n = sum(any(b[0] < a[0] for a, b in zip(fx["cycles"], fx["cycles"][1:]))
+            for fx in (random_fixture(seed) for seed in range(200)))
+    assert n >= 20, n
 
 
 def test_the_comparison_sees_a_difference():
