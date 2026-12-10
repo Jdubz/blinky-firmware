@@ -70,6 +70,9 @@ def test_every_feature_predicts_at_every_cycle_call(tmp_path):
             want = len(ctx.calls(CS.h2_run(ctx)[0]))
         elif name == "fold_int":
             want = len(ctx.calls(ctx.variant("int", ["--frame-features-exact=1", "--plp-fold-integer=1"])[0]))
+        elif name in ("fold_S1", "fold_S1_exact", "fold_vote"):
+            want = len(CS.period_run(ctx, name[len("fold_"):]).cycles)     # the what-if run's own cycles
+            assert want > 0
         elif name == "fold_pf":
             want = len(out)          # the shadow's own cycles
             assert want > 0
@@ -160,3 +163,17 @@ def test_lock_signal_rows_cross_check(tmp_path):
     assert col["flicker"] == ref["flicker"]
     assert CS.signal_columns(ctx, k[:-1]) is None
     assert CS.signal_columns(ctx, [(s + 0.01, p, m) for s, p, m in k]) is None   # as many calls, other starts
+
+
+@harness
+def test_item8_variants_are_period_whatifs(tmp_path):
+    """fold_S1, fold_S1_exact, fold_vote: the same masks as period_whatif.variant_masks on its own what-if runs (its
+    family series from its hook-off run; the study reads them from the base run's trace)."""
+    import period_whatif as PW
+    ctx, _ = base_ctx("A2", tmp_path / "study")
+    ref = PW.whatif(EXE, ctx.pcm, tmp_path / "ref")
+    for name in PW.VARIANTS:
+        got, want = CS.FEATURES[f"fold_{name}"].fn(ctx), PW.variant_masks(ref[name].run)
+        assert len(got) == len(want), name
+        for (s, p, m), (s2, p2, m2) in zip(got, want):
+            assert (s, p) == (s2, p2) and np.array_equal(m, m2), name

@@ -438,6 +438,36 @@ def signal_columns(ctx: Ctx, masks: list) -> dict | None:
             if minutes > 0 else None, "flicker": sig["flicker"]}
 
 
+def period_run(ctx: Ctx, name: str) -> X.Run:
+    """Item 8's what-if run for one variant (period_whatif, plan 4.5: the harness's --family/--family-filter keep the
+    period candidates in the family of S1's lock or of S2's kick+snare vote). The family series comes from the base
+    run's trace (period_whatif.whatif takes it from its own hook-off run: the same trace, test_contribution_harness
+    checks the masks are the same); the hook-on run is a cached extra run."""
+    import period_whatif as PW
+
+    def series():
+        n = int(max(int(ins[0]) for k, ins, _ in ctx.run.trace if k == "F")) + 2
+        return {"S1": PW.per_frame(PW.s1_series(ctx.run.trace), n),
+                "vote": PW.per_frame(PW.vote_series(ctx.run.trace), n)}
+    ser = ctx.once("period_series", series)
+    src, mode = PW.VARIANTS[name]
+    ff = ctx.d / f"family_{src}.txt"
+    if not ff.exists():
+        PW.write_family_file(ff, ser[src])
+    return ctx.variant(f"period_{name}", [f"--family={ff}", f"--family-filter={mode}"])[0]
+
+
+def _period_feature(name: str) -> None:
+    @feature(f"fold_{name}", "onset", "period", f"the fold in item 8's what-if run, variant {name} (period_whatif)")
+    def _(ctx: Ctx) -> list:
+        import period_whatif as PW
+        return PW.variant_masks(period_run(ctx, name))
+
+
+for _name in ("S1", "S1_exact", "vote"):
+    _period_feature(_name)
+
+
 RESTORED = ("cc_chosen", "ps_table", "ps_chosen")
 
 
