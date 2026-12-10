@@ -236,7 +236,7 @@ def minor_rate(res: dict) -> float | None:
 
 
 def score_track(cycles: dict, anchors: C.Anchors, bnd: list, kicks: np.ndarray, snares: np.ndarray, starts: list,
-                end: float, grid: dict, minor=None) -> dict:
+                end: float, grid: dict, minor=None, predictors: tuple | None = None) -> dict:
     """Every predictor's numbers on one track, its rows against the fold included (track_rows). cycles: predictor ->
     lock_cycles (label clock). kicks, snares: the human hits after warm-up (T3, T3s). grid: track_grid (beat_s:
     rot-16ths' 16th is beat_s / 4). minor: the minor hits (don't-care), or None."""
@@ -281,18 +281,19 @@ def score_track(cycles: dict, anchors: C.Anchors, bnd: list, kicks: np.ndarray, 
             "F": {r: num(r1["micro"][r]["F"]) for r in READINGS},
             "empty_cycles": round(float(np.mean([len(c[2]) == 0 for c in cyc])), 4) if cyc else None,
         }
-    return {"per": per, "rows": track_rows(full, per, steady), "steady": steady.tolist(), "w_E": w_e,
-            "n_anchors": int(len(anchors.t))}
+    return {"per": per, "rows": track_rows(full, per, steady, predictors), "steady": steady.tolist(), "w_E": w_e,
+            "n_anchors": int(len(anchors.t)),
+            "win_F": {p: [float(x) for x in full[p]["res"][1]["real"]["F_f"]] for p in full}}
 
 
-def track_rows(full: dict, per: dict, steady: np.ndarray) -> dict:
+def track_rows(full: dict, per: dict, steady: np.ndarray, predictors: tuple | None = None) -> dict:
     """Per predictor against the fold: (predictor, fold) per row, each the micro PL over the windows both score
     (C.pair_micro: every prediction in them counts, wherever the other predicts), under rot-16ths; the steady windows
     alone; the diagnostic nulls; the entry-weighted rows. T3 and T3s (unchanged: per-window means on the windows both
     score finitely, verdict.shared)."""
     out: dict = {}
     fold = full[FOLD]
-    for p in PREDICTORS:
+    for p in (PREDICTORS if predictors is None else predictors):
         if p == FOLD:
             continue
         mine = full[p]
