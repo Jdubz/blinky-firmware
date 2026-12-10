@@ -51,6 +51,13 @@
 //   decision the candidates are filtered by tau at the snapshot's frame: N bit 1 H1 (tatum_ref.tatum_ok), bit 2 H2
 //   (tatum_ref.in_vote_family); N = 0 filters nothing. When tau is absent or no candidate passes, every candidate is
 //   kept (tatum_ref.keep). The dump logs one row per candidate: sframe,tau,mode,action,i,period,mult,derived,keep.
+// --family=PATH --family-filter=N [--family-filter-dump=PATH]: the period what-if (plan 4.5, 7 item 8), the same
+//   filter point and abstain rule with a period instead of a tatum. PATH holds "sframe,period" per frame
+//   (period_whatif.write_family_file: frames, 0 = absent): S1's lock or S2's kick+snare vote from a run with the hook
+//   off. N = 1 keeps the candidates in the period's x1/x2/x4 family (RhythmSignals::sameFamily); N = 2 keeps those at
+//   its own multiple (ratio 1, within 4%) and, if none is, its family; N = 0 filters nothing. When the period is absent
+//   or no candidate passes, every candidate is kept (period_whatif.keep). The dump has the tatum dump's columns, the
+//   period in the tau column. Not with --tatum (one filter hook).
 //
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
@@ -145,7 +152,8 @@ int usage() {
         "  --no-snare=1  the snare score off (stage D, L4)\n"
         "  --pl-variant=K|K_freeze|K_hold|K_snare --pl-lock-off=N --pl-dump=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
-        "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n");
+        "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n"
+        "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n");
     return 2;
 }
 
@@ -524,6 +532,55 @@ void hook(void*, uint32_t sframe, const int* period, const int* mult, const bool
 }
 }  // namespace Tatum
 
+// ---- The period what-if (--family, --family-filter, --family-filter-dump; plan 4.5, 7 item 8) ----
+// The tatum filter's point, abstain rule and dump, with a period P per frame: the candidates in P's x1/x2/x4 family
+// (mode 1) or at P's own multiple, else its family (mode 2). period_whatif.keep is the same operations in double (the
+// periods are integers, P the reference's float32, the 4% test cross-multiplied as rhythm_ref.within), so the dump's
+// keep column equals the reference's (test_period_whatif_harness).
+static const char* g_family = nullptr;           // --family=PATH
+static int g_familyFilter = 0;                   // --family-filter=N (1 family, 2 own multiple, else family)
+static const char* g_familyFilterDump = nullptr; // --family-filter-dump=PATH
+
+namespace PeriodFamily {
+std::vector<float> bySframe;   // P per frame on RhythmSignals' clock; 0 = absent
+FILE* dump = nullptr;
+bool sameFamily(double a, double b) {
+    const double hi = a > b ? a : b, lo = a > b ? b : a;
+    for (double m : {1.0, 2.0, 4.0})
+        if (Tatum::within(hi, m * lo)) return true;
+    return false;
+}
+bool ratioOne(double a, double b) {
+    const double hi = a > b ? a : b, lo = a > b ? b : a;
+    return Tatum::within(hi, lo);
+}
+void hook(void*, uint32_t sframe, const int* period, const int* mult, const bool* derived, int n, bool* keep) {
+    const double P = sframe < bySframe.size() ? static_cast<double>(bySframe[sframe]) : 0.0;
+    const char* action = "absent";
+    if (g_familyFilter == 0) {
+        action = "off";
+    } else if (P > 0.0) {
+        int kept = 0;
+        if (g_familyFilter == 2) {
+            for (int i = 0; i < n; i++) kept += (keep[i] = ratioOne(period[i], P));
+            action = "filter";
+        }
+        if (kept == 0) {
+            for (int i = 0; i < n; i++) kept += (keep[i] = sameFamily(period[i], P));
+            action = g_familyFilter == 2 ? "family" : "filter";
+        }
+        if (kept == 0) {
+            for (int i = 0; i < n; i++) keep[i] = true;
+            action = "abstain";
+        }
+    }
+    if (dump)
+        for (int i = 0; i < n; i++)
+            std::fprintf(dump, "%u,%.9g,%d,%s,%d,%d,%d,%d,%d\n", sframe, P, g_familyFilter, action, i, period[i],
+                         mult[i], derived[i] ? 1 : 0, keep[i] ? 1 : 0);
+}
+}  // namespace PeriodFamily
+
 // Shared onset gate overrides (negative = keep the firmware default).
 static double g_onsetPatternBias = -1.0;
 static double g_plpFoldInteger = -1.0;  // --plp-fold-integer=1: the pre-4g integer-period fold (A/B)
@@ -797,6 +854,19 @@ int main(int rawArgc, char** rawArgv) {
             if (std::strncmp(a, "--tatum-filter=", 15) == 0) {
                 g_tatumFilter = std::atoi(eq + 1);
                 if (g_tatumFilter < 0 || g_tatumFilter > 3) return usage();
+                continue;
+            }
+            if (std::strncmp(a, "--family=", 9) == 0) {
+                g_family = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--family-filter-dump=", 21) == 0) {
+                g_familyFilterDump = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--family-filter=", 16) == 0) {
+                g_familyFilter = std::atoi(eq + 1);
+                if (g_familyFilter < 0 || g_familyFilter > 2) return usage();
                 continue;
             }
             const double v = std::atof(eq + 1);
@@ -1073,6 +1143,45 @@ int main(int rawArgc, char** rawArgv) {
         }
         tracker.setCandidateFilterHook(Tatum::hook, nullptr);
     }
+    if (g_familyFilter && !g_family) {
+        std::fprintf(stderr, "--family-filter needs --family\n");
+        return 2;
+    }
+    if (g_family && g_tatum) {
+        std::fprintf(stderr, "--family and --tatum share the one filter hook: give one\n");
+        return 2;
+    }
+    if (g_family) {
+        FILE* f = std::fopen(g_family, "r");
+        if (!f) {
+            std::fprintf(stderr, "cannot open %s\n", g_family);
+            return 2;
+        }
+        unsigned sf;
+        float P;
+        while (std::fscanf(f, "%u,%f", &sf, &P) == 2) {
+            if (!(P >= 0.0f)) {
+                std::fprintf(stderr, "--family: bad period %g at frame %u\n", static_cast<double>(P), sf);
+                return 2;
+            }
+            if (PeriodFamily::bySframe.size() <= sf) PeriodFamily::bySframe.resize(sf + 1, 0.0f);
+            PeriodFamily::bySframe[sf] = P;
+        }
+        if (!std::feof(f)) {
+            std::fprintf(stderr, "--family: unreadable line in %s\n", g_family);
+            return 2;
+        }
+        std::fclose(f);
+        if (g_familyFilterDump) {
+            PeriodFamily::dump = std::fopen(g_familyFilterDump, "w");
+            if (!PeriodFamily::dump) {
+                std::fprintf(stderr, "cannot open %s\n", g_familyFilterDump);
+                return 2;
+            }
+            std::fprintf(PeriodFamily::dump, "sframe,tau,mode,action,i,period,mult,derived,keep\n");
+        }
+        tracker.setCandidateFilterHook(PeriodFamily::hook, nullptr);
+    }
 
     FILE* patternOut = nullptr;
     if (g_patternDump) {
@@ -1174,6 +1283,7 @@ int main(int rawArgc, char** rawArgv) {
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);
     if (Tatum::dump) std::fclose(Tatum::dump);
+    if (PeriodFamily::dump) std::fclose(PeriodFamily::dump);
     if (AcfTraceDump::snapshots) std::fclose(AcfTraceDump::snapshots);
     if (costModel) {
         const double secs = time.us / 1e6;

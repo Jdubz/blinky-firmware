@@ -16,7 +16,7 @@ on:
       study:
         description: "which study"
         type: choice
-        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, snare_stage_d, snare_memory, snare_memory_diag, snare_memory_diag_tme, subframe, pattern_loss, ceiling, swing, ducking, lock_parity, memory_fold, kick_evidence, pumping, tatum, phase_filter, before_after, memory_loss, pattern_lock, pattern_lock_parity, pattern_signal]
+        options: [pattern_bias, frame_phase, frame_phase_control, drum_errors, repetition_labels, confidence, offset, oracle, bias_tracks, fractional, phase2, phase2_synthetic, fold, trust, snare_stage_a, snare_stage_b, snare_stage_d, snare_memory, snare_memory_diag, snare_memory_diag_tme, subframe, pattern_loss, ceiling, swing, ducking, lock_parity, memory_fold, kick_evidence, pumping, tatum, phase_filter, before_after, memory_loss, pattern_lock, pattern_lock_parity, pattern_signal, period_lock]
       base:
         description: "before_after only: the git ref whose harness is the 'before' side"
         default: "staging"
@@ -42,7 +42,7 @@ jobs:
     # (blinky-corpus edm/drums_human/), so they read the corpus's current main, not the pin: the reviews
     # land there every few minutes.
     - name: Corpus main (reviewed-track studies)
-      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "snare_stage_d", "snare_memory", "snare_memory_diag", "snare_memory_diag_tme", "subframe", "pattern_loss", "ceiling", "swing", "ducking", "lock_parity", "memory_fold", "kick_evidence", "pumping", "tatum", "phase_filter", "before_after", "memory_loss", "pattern_lock", "pattern_lock_parity", "pattern_signal"]'), inputs.study)
+      if: contains(fromJSON('["drum_errors", "repetition_labels", "confidence", "offset", "oracle", "bias_tracks", "phase2", "fold", "trust", "snare_stage_a", "snare_stage_b", "snare_stage_d", "snare_memory", "snare_memory_diag", "snare_memory_diag_tme", "subframe", "pattern_loss", "ceiling", "swing", "ducking", "lock_parity", "memory_fold", "kick_evidence", "pumping", "tatum", "phase_filter", "before_after", "memory_loss", "pattern_lock", "pattern_lock_parity", "pattern_signal", "period_lock"]'), inputs.study)
       run: git -C corpus fetch --depth 1 origin main && git -C corpus checkout --detach FETCH_HEAD && git -C corpus log --oneline -1
 
     - uses: actions/setup-python@v5

@@ -365,6 +365,32 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - a window without the 6-frame rule doesn't reach back `T_switch` at 3 frames;
   - a re-open that drops the older entries switches at 7.6 s, not 8.8 s.
 
+#### The period by PL (§7 item 8; designed and pre-registered 2026-12-09, before any number)
+
+**The question:** does folding the pattern on S1's lock (4c's candidate) or on S2's kick+snare vote, instead of today's decision, make the fold lock in better with the music's repetition? Phase 2 could only bound S1's family flips (about +0.03 mean T3), because S1 is reported only and the tracker's cycles always follow today's period. This builds the follow-up tool phase 2 named.
+
+**The what-if (harness only; `period_whatif.py`, the harness's `--family`, `--family-filter`):**
+- One run with the hook off gives the signals trace. From it, per tempo decision: **S1's lock** (`lock_period` while locked; absent before the first lock), and **S2's kick+snare vote** (the merged kick and high-band interval mode, `RhythmSignals::onDecision`'s fifth vote, replayed by the mirror; absent without a kick event in the last 2 s or when it abstains). Each becomes a per-frame series: at a frame, the newest decision strictly before it, so a snapshot never reads its own decision.
+- The harness re-runs with the period candidates filtered at the point the tatum what-if uses (§4.16, after pass 1 lists them, before pass 2 scores them). A dropped candidate is not scored; the winner among the rest is the period, its fold the pattern, its phase the cycles. When the series is absent or no candidate passes, every candidate is kept.
+- **Why the series from the hook-off run holds for every run:** today's decision g comes from the ACF candidates and their scores on the three rhythm sources (input buffers), with no term from the period in force, and the kick and high-band events come from pickers on the spectral front end. So g, the events and the vote are the same with the hook on (an L2 test checks every decision's candidate list and the frame dump are unchanged). What differs: S1's re-open reads the lock-following S3, which learns on the tracker's cycles, so the lock is S1's as the chip computes it on today's cycles.
+- **Variants (the primary family, 3 rows):**
+  - **S1:** candidates in the lock's ×1/×2/×4 family (R5's family; the ACF still picks the multiple);
+  - **S1_exact:** candidates at the lock's own multiple (ratio 1 within 4%), else its family (the multiple held too);
+  - **vote:** candidates in the kick+snare vote's family.
+
+**Test plan (every layer before the number, R9):**
+- **L1** (`test_period_whatif.py`): the filter's keep on known periods (×1, ×2, ×4 both ways in; ×1.5, ×3 out; the 4% edges exact and inclusive), the exact mode and its fallback, absent, off and abstain; the per-frame series reads the newest decision strictly before the frame; S1's series is 0 until locked; the vote on a synthetic event trace (kicks every 30 frames, a high-band hit halfway: 15 frames; 0 before 5 events and 2 s after the last kick); the stability counts. **Mutants:** the ratio form of the family test, a family admitting ×3, a series that reads its own decision, the vote without the evidence gate, the kick vote alone.
+- **L2 and L4** (`test_period_whatif_harness.py`, A2, A5, A13): the dump's keep equals the reference's on every decision; the spectral columns and every decision's candidate list are unchanged with each variant; on A2 with S1_exact the median decision is within 1% of each tempo's multiple; on A13 with S1 every decision after 15 s is in the beat's family; with `--family-filter=0` every output is byte-identical to no hook, and a filter acting at mode 0 (the mutant) changes the rows. A5 is reported.
+- **L3, L6:** not applicable (harness only); a port follows only a pass.
+
+**L5, the deciding measurement (`period_lock_study.py`, tracker-study mode `period_lock`):** every complete review at the run (18 at corpus 91fcacb), each variant's fold at its own cycles scored by §4.26's pattern lock and paired against today's fold at today's cycles (`pair_micro`, the windows both score). The variant outputs go through the independent reference first (`pattern_lock_study.parity`).
+- **Primary rows (pre-registered, one per variant):** PL at h = 1 minus today's fold's, both readings, Holm over the 3 per reading; gain or loss only when PL_f and PL_u both decide (`verdict.primary_reading`).
+- **Secondary (BH q, never deciding):** PL at h = 2 and 4, the entry-weighted rows, T3, T3s, the lock share, τ and H_E (§4.26's rows).
+- **Stability (reported per track and group):** family flips and period jumps (> 10%) of the applied period per minute, the share of decisions in the beat's family (T1's test, a diagnostic), τ at the label breaks.
+- **Groups, fixed now:** the stably wrong tracks (dubstep-edm-halftime, dnb-energetic-breakbeat, from phase 1); the flipping tracks (today's family flips at least 20 a minute, of the rest); the steady rest. Each primary row prints its mean per group, over the non-four-on-the-floor reviews, and the tracks it helps and hurts on.
+- **Reading (owner, 2026-12-09):** a variant is judged by where it helps (per track, per group) as well as by its mean, and none is dropped on its mean alone; the holistic combination (§4.28) reads them as rows.
+- **What a pass means:** 4c becomes a phase 4 proposal (the owner's call), with a reported-only port first. Nothing on the chip changes from the what-if.
+
 ### 4.6 S2: agreement between hypotheses (Zapata; Holzapfel)
 
 **Design:**
@@ -2646,7 +2672,7 @@ In order:
 | 5. Hi-hat grid | **Designed, built offline and measured (owner, 2026-12-06; #336, #339, the L5 PR): the bar is missed by every filter.** The harness-only what-if (§4.16) filters the period candidates by the tatum of the chip's high band. Best: H2 (the vote's family), mean T3 0.490 → 0.497 at h = 1 (+0.016 at h = 4), with trap −0.053, and the chip's snare memory down by more than 0.02 on dnb-liquid, reggaeton and techno-machine. T1 rises far more than T3 (amapiano 0.49 → 0.87, techno-machine 0.72 → 0.85). `tatumOk` and `agree_t` earn T1 votes, not T3 votes. No port; nothing on the chip changes (§9). **Re-measured 2026-12-07 after the review's fix (τ needs harmonic support, #361):** H2 T3 +0.005 [95% +0.001, +0.009], up 6 / down 0, trap untouched; with the chip's kick memory and its cycle choice −0.013 [−0.067, +0.033] (dnb-liquid −0.30); trap's 3-3-2 is no genuine ×1.5 period (the labels predict at the bar). A port is the owner's call |
 | 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB |
 | 7. Phase stability (4f) | **Designed, built offline and measured (2026-12-06, §4.17; #343, #344, the L5 PR): the bar is missed at every horizon.** The shadow phase (PIPPET, its template the fold's shape laid over the kick events) gives mean T3 0.490 → 0.488 at h = 1, up on 8 of 15, with dnb-liquid −0.060 and techno-minimal-01 −0.077; D4's timing tracks +0.013 (techno-dub +0.037, techno-machine +0.028; afrobeat and dubstep, whose period is wrong, not). T2 unchanged on the mean. The snare memory's T3s −0.098, mostly its sensitivity to sub-frame cycle starts (§10 item 7). `pfSd` earns a T3 vote. No port; about 36 B of state had it passed. Nothing on the chip changes (§9). **Re-measured 2026-12-07 after the review's fixes (#360):** T3 +0.005 [95% −0.007, +0.019], −0.001 without its top track, 8 up / 7 down (within the noise; techno-minimal-01 −0.077 → −0.023, dnb-liquid −0.060 → −0.015); T3s −0.089 [−0.175, −0.017] on the steady tracks: the cycle choice's pointer bug (§10 item 7, fixed in #362), diagnosed on techno-minimal-01 (§9). **Re-run after #362 (run 47908731087): T3s −0.005 [−0.028, +0.018], the loss gone; T3 +0.005 [−0.006, +0.020].** Up within the noise on T3, flat on T3s. No 4f proposal |
-| 8. The period, judged by T3 | To do; S1's family flips bound at about +0.03 mean T3 |
+| 8. The period, judged by T3 | Judged by PL instead (2026-12-09, §4.5 "The period by PL", §9): no variant decides; S1 cuts family flips by 62% for +0.011 PL_f |
 | 10. Section memory that predicts | **The pattern-sequence table (#287) was removed with the cycle choice (#402, 2026-12-08);** S3's 1× stays, paired against the fold by study `memory_fold`. The history below is as it was. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). **The pumping score's deciding measurement (§4.19 L5, offline, 2026-12-06): build on the chip, no.** Ranking by the pad-band dip lifts kick-event precision on 13 of 15 tracks (mean 0.585 → 0.738 above 1 dB, keeping 45% of the events), and the AUROC is above 0.5 on all 10 pumping tracks; but not on two of the three moving-bass tracks it was for (amapiano 0.504 → 0.402, dnb-liquid 0.382 → 0.218), and as evidence S3's 1× T3 is up on none of them (§9). **The label-free choice between the streams (§4.25, research §3; offline, 2026-12-06):** the gated slot-confirmation weights (candidate 2, gated) clear the bar, chosen T3 +0.030 (0.436 → 0.465 on common windows), no track down by more than 0.02, 59% of the oracle's gain (1× +0.022, 42%). Candidate 1 (the choice by balanced agreement with P) misses (+0.011; trap −0.061) and its bias check fails on 5–6 of 14 tracks; the slot weights miss narrowly (+0.024, three tracks −0.021 to −0.028); the fixed soft weight from P (−0.044) and the logistic calibration (−0.107) miss. A reported-only port of the gated variant is proposed, not built (§9). **The kick gate is built on both chips (owner-approved 2026-12-06, #338):** S3 and the cycle choice learn the gated evidence; on the chip's path 1× T3 +0.022 (bar met), chosen +0.029 with dnb-energetic −0.021 (bar missed by 0.001; owner kept the gate on, 2026-12-06). Re-measured after the snap fix (2026-12-07, §9 "sub-frame shift"): 1× +0.014 with trap −0.054 (missed), chosen +0.021 with trap −0.025; the gain is positive at every sub-frame shift. **Owner, 2026-12-07: the gate stays on** (§6's revised bar: the mean gain decides; trap's loss is a §10 item 7 loose end); `rsBytes` 4060, `rsCleanUs` 118 µs (§9, §8). **The review's fixes (2026-12-07, #362):** the table founds a pattern only once seen twice and replaces a stale one, all three structures match and snap inside the cycle, the cycle choice scores the kept hits with one lead per predictor and an anchored pointer, the gate's reference weights slots by confirmed events; against a same-minute staging control, chosen T3 +0.033 [+0.001, +0.076], the table +0.032 [+0.000, +0.070], the gate on the chip's dumps chosen +0.033 [−0.010, +0.096] (staging +0.017), 1× +0.012 (unchanged), trap the one loser (−0.077 / −0.098); `rsBytes` 4088, within R6 (§9) |
 | 11. Section truth | Reviewer markers, seed markers and the labels' own grid in the reviewer done (blinky_time #565, #567, #572; corpus #56, #57). **Waits on the owner's corrections:** 0 of the 18 reviews have `sections_reviewed` at corpus 91fcacb (2026-12-09) |
 | 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
@@ -2658,7 +2684,7 @@ In order:
 1. ~~**Pattern lock parity on every review**~~ **Done 2026-12-09:** a cycle starting before its predecessor was a firmware bug, fixed in #431; the scorer reads cycles in report order, as T3 does (§4.26, #432). Parity passes on all 18 (tracker-study 48473806460).
 2. **The first pattern-lock measurement (§4.26, "First use"):** the provisional run is done (§9, tracker-study 48470392011; numbers only). The deciding run follows once the owner's minor flags are pinned: the rows §4.26 pre-registers, on the 18 reviews.
 3. ~~**Refit the trust maps on the 18 reviews**~~ **Done 2026-12-09 (§9, tracker-study 48484645633):** neither refit decides the per-track AUROC row (the T3-label refit −0.015 PL_f, Holm 0.22; the PL-label refit +0.009, Holm 0.72). The compiled maps stay, and the PL-label refit is kept as a candidate: it helps strongly on dubstep (0.52 → 0.79), the one track where the compiled Q can't see the lock. Nothing on the chip changed.
-4. **Item 8, the period, judged by PL** instead of T3.
+4. ~~**Item 8, the period, judged by PL**~~ **Done 2026-12-09 (§9, tracker-study 48482854818):** no variant decides its row. Folding on S1's lock: +0.011 PL_f (Holm 0.44), with family flips cut from 43 to 16 a minute. S1 at its own multiple: +0.003. The kick+snare vote: −0.001. S1 helps most on the flipping tracks (+0.015) and does nothing for the two stably wrong ones: a lock in the wrong family stays wrong. 4c stays unproposed; S1 stays a row for the combination study (§4.28).
 5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
 6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
 7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** measured on the host (§9, 2026-12-09). K, K_freeze and K_snare are a gain over the fold; every candidate fails the spread guard. Ported to both chips with all four variants switchable, reported only (#443). **Next: measure it on the box's chips** (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that"). The box must capture `plk`/`plc`/`pln`/`plm` while it plays the 18 reviews, per `plvariant`, and score them with the PL scorer. A phase 4 proposal follows that measurement (§9).
@@ -5177,7 +5203,8 @@ The oracle's PL at h = 1 against the fold: PL_f +0.139, PL_u +0.131 (q 0.003 eac
 ### The trust maps refit on the 18 reviews, judged by the pattern lock (2026-12-09)
 
 §4.11's refit (pre-registered there, "The refit on the 18 reviews, judged by PL") on the 18 complete reviews. It is a candidate only: nothing on the chip changed.
-- **Run:** tracker-study 48484645633, `trust`, branch `trust-refit-pl` at `e71c2ec` (staging `e98f0b8` plus the study). Truth: blinky-corpus main `91fcacb`. The study's test gate passed first. An earlier run (48481923230) failed at the gate, on an existing test whose stand-in for `add_q` lacked the new target argument; the fix was in the test only.
+- **Screening only (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that."):** every number here comes from the host harness. Before any refit is proposed, it needs confirmation on the box's real chips, with Q and its inputs streamed (`tq`, `fpk`, `rp`) beside the period and phase (`per`, `ph`) the windows are scored on.
+- **Run:** tracker-study 48484645633, `trust`, branch `trust-refit-pl` at `e71c2ec` (staging `e98f0b8` plus the study; tag `measured-trust-refit-2026-12-09`; merged in #438 as `d019dd4`). Truth: blinky-corpus main `91fcacb`. The study's test gate passed first. An earlier run (48481923230) failed at the gate, on an existing test whose stand-in for `add_q` lacked the new target argument; the fix was in the test only.
 - **What is compared:** within each track, how well a Q orders the windows by whether the fold kept its lock (PL_w > 0, at h = 1), as AUROC:
   - **Q_compiled:** the maps the chip compiles, read from `RhythmSignals.h`;
   - **refit_T3:** the 12-03 method refit leave-one-track-out with the PAV fix (#422), label T3 ≥ 0.5;
@@ -5233,6 +5260,76 @@ The oracle's PL at h = 1 against the fold: PL_f +0.139, PL_u +0.131 (q 0.003 eac
 
   The compiled Q is as good as or better than either refit at Fire's threshold. refit_T3 is slightly better at Water's.
 - **Decision (mine, within the task's rule):** keep the compiled maps; nothing on the chip changes. A refit of fitted constants changes `tq`, `beatTrust` and the gate when `beatgatetrust` is on, so it is a behaviour change, not a correctness fix, and neither refit cleared its row. The refit_PL maps (printed in the run's report and kept in `study.json`) stay as a candidate for 4a or 4d. dubstep's case says Q needs an input that sees a stably wrong period, not new knots.
+
+### Item 8: the period judged by the pattern lock (2026-12-09)
+
+§4.5's what-if ("The period by PL", pre-registered there): the tracker's period candidates are kept in the family of S1's lock (S1), at S1's own multiple (S1_exact), or in the family of S2's kick+snare vote (vote). The fold and its cycles follow that period, and each run's fold at its own cycles is scored against today's fold at today's cycles. Harness only: nothing on the chip changed.
+- **Screening only (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that."):** every number here comes from the host harness. A 4c proposal would need confirmation on the box's real chips, with S1's lock (`lp`, `lsup`) streamed beside the period and phase in force (`per`, `ph`). That needs the switch built in the firmware (reported only), so the chip folds on the lock.
+- **Run:** tracker-study 48482854818, `period_lock`, branch `period-by-pl` at `aa14ff0` (staging `e98f0b8` plus the what-if; tag `measured-item8-period-2026-12-09`). Truth: blinky-corpus main `91fcacb`, 18 complete reviews.
+  - Reproduced after rebasing onto staging `34efcdc` (#436's `predictors` argument): tracker-study 48492463648 at `747d1d8`, with the primary, stability and re-lock sections identical.
+  - The study's test gate passed first: L1, L2 and L4 with their mutants.
+  - On every review, the variant outputs equal the reference's (`pattern_lock_study.parity`, 180 comparisons).
+- **The minor flags:** none is pinned yet, so this reads like §9's provisional pattern-lock run: every labelled hit counts.
+
+**Primary rows: PL at h = 1, the variant's fold minus today's; Holm over the 3 variants per reading**
+
+| variant | PL_f mean [95%] | p | Holm | PL_u mean [95%] | p | Holm | reading |
+|---|---|---|---|---|---|---|---|
+| S1 | +0.011 [−0.001, +0.024] | 0.145 | 0.435 | +0.009 [−0.004, +0.024] | 0.280 | 0.841 | within noise (up, up) |
+| S1_exact | +0.003 [−0.016, +0.021] | 0.809 | 1.000 | +0.008 [−0.005, +0.024] | 0.341 | 0.841 | within noise (up, up) |
+| vote | −0.001 [−0.026, +0.030] | 0.947 | 1.000 | −0.002 [−0.028, +0.030] | 0.905 | 0.905 | within noise (down, down) |
+
+**Per group, PL_f mean** (groups fixed in §4.5 beforehand):
+
+| variant | stably wrong (2) | flipping (10) | steady (6) | not four-on-the-floor (11) |
+|---|---|---|---|---|
+| S1 | +0.002 | +0.015 | +0.006 | +0.011 |
+| S1_exact | −0.003 | +0.019 | −0.023 | +0.013 |
+| vote | −0.000 | +0.012 | −0.024 | −0.008 |
+
+**Stability: family flips and period jumps per minute, and the share of decisions in the beat's family (means)**
+
+| group | today | S1 | S1_exact | vote |
+|---|---|---|---|---|
+| stably wrong (2) | 64.9 / 77.7, 0.289 | 37.4 / 69.1, 0.312 | 36.8 / 46.0, 0.290 | 73.6 / 95.3, 0.363 |
+| flipping (10) | 61.2 / 76.5, 0.594 | 21.6 / 52.0, 0.651 | 20.7 / 29.0, 0.651 | 45.4 / 64.8, 0.748 |
+| steady (6) | 6.4 / 11.2, 0.979 | 0.5 / 6.0, 1.000 | 0.2 / 1.1, 1.000 | 11.8 / 15.7, 0.945 |
+| all (18) | 43.3 / 54.9, 0.689 | 16.3 / 38.5, 0.730 | 15.6 / 21.6, 0.727 | 37.3 / 51.8, 0.771 |
+
+**Per track** (PL_f / PL_u minus today's fold's; family flips per minute: today, S1, S1_exact, vote):
+
+| track | group | S1 | S1_exact | vote | flips/min |
+|---|---|---|---|---|---|
+| afrobeat-feelgood-groove | flipping | +0.028 / +0.029 | +0.035 / +0.036 | +0.211 / +0.211 | 57, 9, 8, 6 |
+| amapiano-vibez | flipping | −0.006 / −0.007 | −0.005 / −0.005 | +0.028 / +0.028 | 37, 3, 2, 11 |
+| breakbeat-background | flipping | −0.023 / −0.023 | −0.018 / −0.018 | −0.020 / −0.021 | 73, 18, 17, 44 |
+| breakbeat-drive | flipping | −0.001 / −0.001 | −0.008 / −0.008 | −0.005 / −0.005 | 76, 38, 32, 75 |
+| dnb-energetic-breakbeat | stably wrong | +0.003 / +0.002 | −0.005 / −0.006 | −0.001 / −0.001 | 83, 60, 59, 90 |
+| dnb-liquid-jungle | flipping | −0.024 / −0.038 | −0.021 / −0.038 | −0.052 / −0.070 | 36, 24, 24, 44 |
+| dubstep-edm-halftime | stably wrong | +0.000 / +0.000 | −0.002 / −0.002 | +0.000 / +0.000 | 47, 14, 15, 57 |
+| edm-trap-electro | flipping | +0.079 / +0.079 | +0.079 / +0.079 | +0.002 / +0.002 | 66, 18, 18, 64 |
+| garage-uk-2step | flipping | +0.000 / +0.000 | +0.004 / +0.004 | +0.007 / +0.007 | 131, 51, 49, 78 |
+| reggaeton-fuego-lento | flipping | +0.040 / +0.035 | +0.067 / +0.035 | +0.005 / +0.001 | 39, 13, 14, 33 |
+| techno-deep-ambience | steady | +0.003 / +0.000 | −0.089 / +0.010 | +0.000 / +0.000 | 9, 0, 0, 9 |
+| techno-dub-groove | flipping | −0.016 / −0.020 | −0.016 / −0.019 | −0.091 / −0.093 | 35, 18, 18, 47 |
+| techno-machine-drum | flipping | +0.072 / +0.085 | +0.070 / +0.085 | +0.038 / +0.045 | 63, 26, 25, 51 |
+| techno-minimal-01 | steady | +0.000 / +0.000 | +0.003 / +0.003 | −0.009 / −0.009 | 0, 0, 0, 8 |
+| techno-minimal-emotion | steady | +0.000 / +0.000 | +0.000 / +0.000 | −0.086 / −0.086 | 0, 0, 0, 23 |
+| trance-goa-mantra | steady | +0.003 / −0.000 | +0.007 / +0.007 | +0.000 / +0.000 | 8, 0, 0, 7 |
+| trance-infected-vibes | steady | +0.014 / +0.009 | +0.005 / +0.006 | +0.000 / +0.000 | 4, 0, 0, 4 |
+| trance-party | steady | +0.016 / +0.006 | −0.062 / −0.029 | −0.048 / −0.050 | 17, 3, 1, 19 |
+
+- **Secondary** (BH q over 39 rows; none under 0.05):
+  - S1 is up on every horizon and weighting: PL h = 2 +0.012, h = 4 +0.013, T3 +0.008, T3s +0.006, lock share +0.012.
+  - S1_exact's lock share is +0.016 (q 0.086).
+  - At the 9 label breaks (6 tracks), the re-lock τ: S1 13.98 s, S1_exact 11.85 s, vote 9.49 s, against today's fold 11.51 s. Entry hit: 0.44, 0.56 and 0.33 against 0.56. The vote re-locks faster but enters worse.
+- **Reading, per track and group (owner, 2026-12-09):**
+  - **S1 is the steadiest period.** It cuts family flips by 62% and period jumps by 30% (S1_exact cuts jumps by 61%). It costs PL on four flipping tracks (breakbeat-background, dnb-liquid-jungle, techno-dub-groove, amapiano-vibez, −0.006 to −0.024) and gains on six (edm-trap-electro +0.079, techno-machine-drum +0.072, reggaeton-fuego-lento +0.040, afrobeat-feelgood-groove +0.028, trance-party, trance-infected-vibes).
+  - A steadier period doesn't by itself make the fold lock in better. Where the lock is wrong it stays wrong: the two stably wrong tracks move by +0.002 under S1 and their beat share barely changes (0.29 → 0.31).
+  - **S1_exact** holds the multiple too. It gains most on the flipping tracks (+0.019) and loses on the steady ones (−0.023, from techno-deep-ambience and trance-party): holding a multiple the music leaves costs there.
+  - **The vote** puts the most decisions in the beat's family (0.77) but flips almost as often as today. Its large gain on afrobeat-feelgood-groove (+0.211) and its losses on the minimal and dub techno tracks (−0.086 to −0.091) cancel.
+- **Decision (mine):** no variant cleared its row, so 4c is not proposed. S1 and the vote stay available as rows for the combination study (§4.28: `period_whatif.variant_masks`, names `S1`, `S1_exact`, `vote`), where a steadier period may count through other parts. For the stably wrong tracks, the period's family has to come from evidence other than today's decisions; S1's lock follows them.
+- **One implementation (owner, 2026-12-09):** S1's series and both filters run over the C++ (the signals trace's outputs and the harness's `--family` switch). The vote's series is read through the Python mirror (`period_whatif.vote_series`); it is marked for retirement, and any reuse of the vote variant takes RhythmSignals' own vote from a harness dump instead.
 
 ### 4b, slot-cache seeding: the offline what-if (2026-12-09)
 
