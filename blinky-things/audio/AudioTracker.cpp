@@ -1315,6 +1315,12 @@ float AudioTracker::trustToGate(float q) {
 }
 
 void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
+    // The cycle began where the phase crossed 0: phase x period frames before this frame's end, plus a whole period
+    // for each accent crossed after it in the same frame (a multi-beat overrun).
+    const float back = (plpPhase_ + static_cast<float>(laterAccents)) * period;
+    lastCycleFrame_ = signalFrame_;   // the last counted accent, signals or not (correctPlpPhase)
+    lastCycleBack_ = back;
+    haveCycle_ = true;
     if (!rhythmSignalsEnabled) return;
     const uint32_t xRs = time_.costExceptions();
     const uint32_t tRs = time_.costTicks();
@@ -1326,9 +1332,6 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
         if (signalsTraceHook_) signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, plpPatternLen_, rhythmSignals_);
 #endif
     }
-    // The cycle began where the phase crossed 0: phase x period frames before this frame's end, plus a whole period
-    // for each accent crossed after it in the same frame (a multi-beat overrun).
-    const float back = (plpPhase_ + static_cast<float>(laterAccents)) * period;
     rhythmSignals_.onCycle(signalFrame_, back, period);
     const uint32_t dCy = time_.costTicks() - tRs;
     rsFrameUs_ += dCy;
@@ -1621,11 +1624,19 @@ void AudioTracker::correctPlpPhase(float targetPhase, float gain) {
     float p = plpPhase_ + gain * err;
     if (p >= 1.0f) {
         p -= 1.0f;
-        if (!skipNextWrap_) {   // the accent this correction crosses starts a cycle, as countBeat() counts it
-            plpPhase_ = p;
-            signalsCycle((plpPeriodF_ > 1.0f) ? plpPeriodF_ : 33.0f);
+        const float period = (plpPeriodF_ > 1.0f) ? plpPeriodF_ : 33.0f;
+        if (skipNextWrap_) {
+            skipNextWrap_ = false;  // the accent crossed was counted before a backward correction
+        } else if (!haveCycle_ ||
+                   PhaseClock::newAccent(static_cast<int32_t>(signalFrame_ - lastCycleFrame_), lastCycleBack_,
+                                         p * period)) {
+            plpPhase_ = p;          // corrected forward across a new accent: it starts a cycle and counts a beat
+            signalsCycle(period);
+            beatCount_++;
         }
-        countBeat();            // corrected forward across the accent
+        // Otherwise the cycle this phase implies began before the last one counted, or within 50 ms after it: a snap
+        // to another period re-estimated the accent already counted. No second cycle and no second beat for it
+        // (until 2026-12-09 both came, 21 times on 10 of the 18 reviews; plan 4.26, "Cycles in report order").
     } else if (p < 0.0f) {
         p += 1.0f;
         skipNextWrap_ = true;   // stepped back across an accent already counted

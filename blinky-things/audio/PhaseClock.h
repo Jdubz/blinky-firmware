@@ -55,6 +55,24 @@ namespace PhaseClock {
         return {p, static_cast<uint32_t>(wraps)};
     }
 
+    // Two accents closer than this are one musical event: 50 ms, the tolerance every score of the coupled-rhythm plan
+    // matches a hit within, and the one its pattern-lock anchors are deduplicated at (plan 4.26). No period the tracker
+    // holds (20 frames or more) and no forward correction at a constant period (at least half a period on) puts a new
+    // accent this close to the last one.
+    constexpr float SAME_ACCENT_FRAMES = 0.050f * SpectralConstants::SAMPLE_RATE / SAMPLES_PER_FRAME;  // 3.125
+
+    /**
+     * Whether a forward phase correction across the accent counts a new accent. The cycle it implies began `back`
+     * frames before this frame; the last cycle counted began `lastBack` frames before its own report, `sinceLast`
+     * frames ago. A new accent only if the new cycle begins more than SAME_ACCENT_FRAMES after that one; otherwise
+     * the correction re-estimates the accent already counted. Only a phase snap to another period gets there (its
+     * phase error compares phases of two periods): breakbeat-drive snapped 80 -> 20 -> 80 frames at 8.9 s and counted
+     * the accent of frame 557.2 again at frame 572, as one 2 frames earlier.
+     */
+    inline bool newAccent(int32_t sinceLast, float lastBack, float back) {
+        return static_cast<float>(sinceLast) + lastBack - back > SAME_ACCENT_FRAMES;
+    }
+
     /** Spectral frames' worth of time in `samples` mic samples. */
     inline float framesFromSamples(uint32_t samples) {
         return static_cast<float>(samples) / SAMPLES_PER_FRAME;
