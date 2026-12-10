@@ -10,7 +10,6 @@ import numpy as np
 import pytest
 
 import memory_loss_study as M
-import pattern_lock_study as PS
 import pattern_signal_ref as R
 import pattern_signal_study as S
 
@@ -238,7 +237,7 @@ def test_mirror_freeze_fold_equals_the_reference(seed):
         P = float(rng.uniform(20, 100))
         known = [e for e in ev if e < start]
         pat, mask = R.fold(known, start, P, freeze=True)
-        mine = S.freeze_fold(np.asarray(ev, float), start, P)
+        mine = S.kick_fold(np.asarray(ev, float), start, P, freeze=True)
         assert len(mine) == len(mask)
         for j in np.flatnonzero(np.asarray(mine) != np.asarray(mask)):
             assert S.tied(pat, int(j)), (start, P, j)
@@ -251,9 +250,32 @@ def test_mirror_fold_equals_the_reference(seed):
         ev = np.sort(np.unique(rng.integers(0, 4000, 300))).astype(float)
         start, P = float(rng.uniform(900, 4000)), float(rng.uniform(20, 140))
         pat, mask = R.fold([e for e in ev if e < start], start, P)
-        mine = PS.local_fold(ev, start, P)
+        mine = S.kick_fold(ev, start, P)
         for j in np.flatnonzero(np.asarray(mine) != np.asarray(mask)):
             assert S.tied(pat, int(j)), (start, P, j)
+
+
+@pytest.mark.parametrize("freeze", [False, True])
+@pytest.mark.parametrize("P", [32.5, 37.25, 48.0, 64.125])
+def test_mirror_fold_equals_the_reference_where_epochs_tie(P, freeze):
+    """A pattern repeating at a period whose fraction recurs (32.5: every 2 epochs, 37.25: every 4), so equal values
+    in different epochs are common and decide which epoch the Winsorizing drops. The mirror reads each epoch at the
+    reference's absolute positions, so those ties fall the same way (the real-output parity found a K_freeze cycle
+    where an offset origin broke one, 2026-12-10). With a break, for the freeze."""
+    rng = np.random.default_rng(int(P * 8))
+    for trial in range(20):
+        t0 = float(rng.uniform(0, P))
+        offs = sorted({0, int(rng.integers(3, int(P) - 3)), int(rng.integers(3, int(P) - 3))})
+        ev = sorted({int(round(t0 + n * P + b)) for n in range(120) for b in offs})
+        if freeze:
+            cut = int(rng.integers(1500, 2500))
+            ev = [e for e in ev if not cut <= e < cut + int(rng.integers(200, 900))]
+        for start in (float(ev[-1]) + float(rng.uniform(1, P)), float(rng.uniform(2600, ev[-1]))):
+            pat, mask = R.fold([e for e in ev if e < start], start, P, freeze=freeze)
+            mine = S.kick_fold(np.asarray(ev, float), start, P, freeze=freeze)
+            assert len(mine) == len(mask)
+            for j in np.flatnonzero(np.asarray(mine) != np.asarray(mask)):
+                assert S.tied(pat, int(j)), (trial, start, j)
 
 
 @pytest.mark.parametrize("seed", range(6))

@@ -2413,17 +2413,38 @@ What each feature already on the chip or built offline could contribute to the l
 | Trust Q (§4.11) | confidence | Q predicts T3 failures; it could gate the lock's use, not its state |
 | 4g, the fractional-period fold (§7) | predicted hits' placement (already the fold's rule) | integer-period rounding of the bins; K places bins at P / nb |
 
-#### Port, once a candidate is chosen (reported only, R1)
+#### Port (reported only, R1): built 2026-12-09 (#443), one implementation in C++
 
-- **The field:** in `RhythmSignals`, fed at `onCycle` (the fold of the bit ring into the borrowed scratch, then the check of the cycle just ended) and at `onFrame` (pushing and gating events into the bit ring).
-- **Debug stream:**
-  - `plk`: the lock state, 0 or 1;
-  - `plc`: hits among the last outcomes, as "h/n";
-  - `pln`: frames to the next predicted hit, or null with no prediction;
-  - `plm`: the number of predicted hits in the cycle.
-- **Harness columns:** `pl_lock`, `pl_hits`, `pl_n`, `pl_next`, `pl_nmask`.
-- **Signals trace:** the mask's bins after each cycle call, for L3.
-- **Nothing reads it:** no generator, the bias, the phase or the period. Phase 4 (§7) would be the step that makes the LEDs read it, proposed to the owner and not taken here.
+The owner, 2026-12-09: "why are we maintaining 2 implementations? that just seems wasteful and prone to drift." The signal and all four variants are in firmware C++ only (`blinky-things/audio/PatternLockSignal.h`). The Python candidate code that drove the first measurement (`pattern_signal_ref.py`, and the folds and lock in `pattern_signal_study.py`) is marked for retirement and is not extended.
+
+- **The field:** `PatternLockSignal`, held by `RhythmSignals`.
+  - Fed at `onFrame`: gated kick events and snare D events, pushed into bit rings.
+  - Fed at `onCycle`: the fold of the ring into AudioTracker's idle scratch, then the lock's matching.
+- **Variants are a runtime switch:**
+  - serial `plvariant`: 0 K, 1 K_freeze, 2 K_hold, 3 K_snare. It is runtime only: never saved, and `restore_runtime_settings` puts it back to K;
+  - harness `--pl-variant=K|K_freeze|K_hold|K_snare`;
+  - `--pl-lock-off=N` sets the off count for the sensitivity row.
+  - The chips run K.
+- **The lock's matching, changed from the rule above:**
+  - The rule above checked each cycle against the events in [start − 50 ms, next start − 50 ms). A correct prediction in a cycle's last 50 ms then had its event in the next window, and counted as two misses. The C++ unit tests found it (`testKicksNearTheCycleBoundaryCount`).
+  - The fix: predictions and events are matched one-to-one at ±50 ms as one stream.
+  - A run of items closer than 50 ms is settled (closest pairs first, then augmenting paths) once nothing later can join it.
+  - A run still open at a report waits for the next report.
+- **Debug stream**, in "m":
+  - `plk`: the lock, 0 or 1;
+  - `plc`: `[hits, n]` over the last n ≤ 16 outcomes;
+  - `pln`: frames to the next predicted hit, or null;
+  - `plm`: the cycle's predicted hits.
+- **json info:** `plBytes` and `plVariant`, and a `rsStageUs` PATTERN_LOCK stage (index 7).
+- **Harness:**
+  - the rows CSV gains `pl_lock,pl_hits,pl_n,pl_next,pl_nmask`, appended;
+  - `--pl-dump=PATH` writes one line per cycle, `frame,back,period,len,lock,hits,n,run_splits|bins`, and checks invariants (exit 1 on a violation).
+- **Tests:**
+  - `tests/unit/test_pattern_lock_signal.cpp`: known answers at -O1 and -Ofast under UBSan, plus 9 must-fail `PL_MUTANT` builds;
+  - `test_pattern_lock_signal_harness.py`: L2 on the C++'s own outputs (A1, A3, A9, A10);
+  - L4: the switches change only the `pl_*` outputs, and the existing outputs are byte-identical (`test_rhythm_signals_parity`);
+  - L6: blinky_time#609 adds the four fields to the box's hardware check.
+- **Nothing reads it:** no generator, the bias, the phase or the period. Phase 4 (§7) would be the step that makes the LEDs read it.
 
 ## 5. How the systems interact
 
@@ -2666,7 +2687,7 @@ In order:
 4. ~~**Item 8, the period, judged by PL**~~ **Done 2026-12-09 (§9, tracker-study 48482854818):** no variant decides its row. Folding on S1's lock: +0.011 PL_f (Holm 0.44), with family flips cut from 43 to 16 a minute. S1 at its own multiple: +0.003. The kick+snare vote: −0.001. S1 helps most on the flipping tracks (+0.015) and does nothing for the two stably wrong ones: a lock in the wrong family stays wrong. 4c stays unproposed; S1 stays a row for the combination study (§4.28).
 5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
 6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
-7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** designed and pre-registered; the study (`pattern_signal`) measures K, K_freeze, K_hold and K_snare with the stability and repeatability rows, then the winner is ported to both chips, reported only.
+7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** measured on the host (§9, 2026-12-09). K, K_freeze and K_snare are a gain over the fold; every candidate fails the spread guard. Ported to both chips with all four variants switchable, reported only (#443). **Next: measure it on the box's chips** (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that"). The box must capture `plk`/`plc`/`pln`/`plm` while it plays the 18 reviews, per `plvariant`, and score them with the PL scorer. A phase 4 proposal follows that measurement (§9).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
 
@@ -5356,6 +5377,94 @@ The phase 4 section's what-if ("4b, slot-cache seeding: the offline what-if", pr
   - At these breaks, section memory between sections isn't S3's bottleneck: S3 already survives them.
   - The Q save gate rarely opens (12 of 18 tracks ever) and S1's switches clear the cache often. Both limit any slot design on these reviews.
   - If 4b returns, add is the variant to carry: it never lost PL15, and its largest whole-track loss is −0.020 (techno-minimal-emotion).
+
+### The pattern lock signal (§4.27): the host study, and the port (2026-12-09)
+
+§4.27's pre-registered rows on the 18 complete reviews. **The host harness is screening** (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that"). The deciding measurement is on the box's chips (§7 item 7).
+
+- **Run:** tracker-study 48493982244, `pattern_signal`, artifact `study`, branch `plan/pattern-signal-results` (`8f37349`).
+  - Truth: blinky-corpus main, 18 complete reviews.
+  - The test gate passed first, and the mirror equals the reference on every track: 504 comparisons, 0 mask bins at exact ties.
+  - Each review ran 5 times: shifts of 0, 64, 128 and 192 samples, and a second jitter seed.
+- **K's primary row repeats §4.26's provisional fold-rule measurement on the same data.** It confirms that result; it is not a fresh test.
+- **The numbers come from the Python candidates.** The C++ port (#443) computes the same rules, except for the lock's stream matching (§4.27, Port). That matching changes the lock rows (flips, validity, lock_agree), not the predicted hits.
+
+**Primary, PL at h = 1 minus the chip's fold's.** Holm over the 4 candidates per reading; p is the sign-flip p before Holm.
+
+| candidate | PL_f mean [95%] | p | PL_u mean [95%] | p | up/down | reads |
+|---|---|---|---|---|---|---|
+| K | +0.056 [+0.022, +0.095] | 0.002 | +0.046 [+0.014, +0.085] | 0.005 | 14/4 | gain |
+| K_freeze | +0.050 [+0.019, +0.088] | 0.002 | +0.048 [+0.016, +0.086] | 0.005 | 13/5 | gain |
+| K_hold | +0.038 [+0.001, +0.077] | 0.036 | +0.029 [−0.006, +0.067] | 0.074 | 12/6 | within noise |
+| K_snare | +0.080 [+0.030, +0.135] | 0.003 | +0.070 [+0.022, +0.124] | 0.006 | 15/3 | gain |
+
+**Secondary rows** (BH q; they never read gain or loss):
+- **PL at h = 2 and 4:** up for every candidate, by +0.030 to +0.078, q ≤ 0.18.
+- **T3:** flat for every candidate.
+- **T3s:** K_snare +0.103 (q 0.010); the others flat.
+- **Lock share:** K_snare +0.085 (q 0.096).
+- **flips:** down for all, −0.10 to −0.53 per minute.
+- **flicker:** down for all; K_hold −0.43 (q < 0.001).
+- **spread:** up for all, +0.019 to +0.023 (q ≤ 0.04).
+- **agree:** K +0.020, K_snare +0.052, K_hold −0.052.
+- **lock_agree:** −0.008 to −0.027.
+
+Each predictor's own value, as a mean over tracks:
+
+| | fold | K | K_freeze | K_hold | K_snare | oracle |
+|---|---|---|---|---|---|---|
+| flips/min | 1.92 | 1.44 | 1.51 | 1.40 | 1.82 | 1.47 |
+| flicker | 0.48 | 0.29 | 0.37 | 0.05 | 0.38 | 0.37 |
+| spread | 0.034 | 0.053 | 0.053 | 0.056 | 0.053 | 0.052 |
+| agree (25 ms) | 0.625 | 0.645 | 0.643 | 0.573 | 0.677 | 0.737 |
+| lock_agree | 0.880 | 0.865 | 0.863 | 0.872 | 0.853 | 0.852 |
+| validity | 0.180 | 0.161 | 0.196 | 0.185 | 0.159 | 0.175 |
+
+**Re-lock per boundary** (n 9; the fold's τ is 11.5 s and its H_E 0.56):
+
+| | K | K_freeze | K_hold | K_snare |
+|---|---|---|---|---|
+| τ (s) | 14.3 | 11.8 | 16.6 | 11.0 |
+| H_E | 0.22 | 0.44 | 0.33 | 0.22 |
+
+**Where each wins** (the owner's viability rule: the contribution to the whole):
+- **K_snare** lifts the breakbeat and dnb tracks most: breakbeat-background +0.151, dnb-liquid-jungle +0.347, breakbeat-drive +0.122, techno-minimal-01 +0.181. It is the only candidate up on dnb-energetic-breakbeat (+0.049) and techno-minimal-emotion (+0.078). It loses edm-trap-electro (−0.031, where K is +0.067) and techno-dub-groove (−0.111).
+- **K_freeze** buys the re-lock (τ 11.8 against K's 14.3, H_E 0.44 against 0.22). It costs 0.005 of PL_f against K.
+- **K_hold** takes flicker from 0.29 to 0.05 but loses agreement. It is down beyond its noise on breakbeat-background (−0.057).
+- **By condition:** every candidate does about as well on four-on-the-floor tracks as on the others (K +0.064 against +0.050; K_snare +0.083 against +0.078). K_hold is the exception (+0.062 against +0.023).
+- **techno-dub-groove** is down for every candidate (K −0.064), but the oracle is up (+0.076). That is a single-track investigation, not a veto.
+
+**Decision rules, applied:**
+- **The bar:** K, K_freeze and K_snare clear it.
+- **The guards:** every candidate fails the spread guard. The mean spread is 0.053–0.056, against the fold's 0.034 + 0.01.
+  - The oracle, the fold's rule on the human anchors, shows 0.052. So the spread is a property of discrete predictions at the tracker's shifted cycles, not of K's input. The fold's continuous min-max pattern moves less under a sub-frame shift.
+  - Every candidate passes the agree and flips guards.
+- **Selection:** none qualifies, because all fail the guard. By the rule the default stays K.
+- **The lock as a gate:** on its own predictions the lock's validity is positive on most tracks for every candidate: K 9 of 10 (sign-flip p 0.002), K_snare 12 of 12 (p < 0.001), K_freeze 11 of 11. So a phase 4 proposal may use the lock as a gate.
+
+**Deviation (decided 2026-12-09, recorded here):** the rule says a candidate that fails a guard is reported, not ported. It is ported anyway, reported only, with all four variants switchable on the chip (`plvariant`), and nothing reads it.
+- **Why:** the owner's principle of the same day makes the chip measurement the deciding one. Only a port makes that measurement possible. The guard exists to keep an unrepeatable signal off the LEDs, and a reported-only signal doesn't reach them.
+- **What stays:** the spread guard is measured again on the chips, run to run.
+
+**The port on the chips (L6, `Hardware test (PR)` on #443 at `f417181`, build `b211-dev-f4171819`): passed on testbox_grid (nRF52840) and testbox_esp32.**
+- **Fields:** all four streamed on 100% of lines and in range. `pln` has a value on 100% of the groove's late lines on both chips.
+- **Health:** `frames_late` 0, no audio overruns, no reboot.
+- **Cost** (the stage's mean per spectral frame, json info `rsStageUs[7]`, in the worst 5 s window):
+  - **nRF52840:** 65 µs. It's the largest RhythmSignals stage there, and every sample of it was preempted (no clean reading).
+  - **ESP32-S3:** 19 µs, clean.
+- **The warning:** RhythmSignals' total is 278 µs on the nRF52840 and 218 µs on the S3, so `rhythm_signals_cost` warns (limit 200 µs; on #431 it was 192 µs). It is a warning, not a block.
+- **Open:** where the nRF52840's time goes isn't traced yet. Whether to trim it there waits on the chip measurement of the signal's value (every feature goes on both chips, and the nRF52840 is trimmed by measured impact).
+
+**Phase 4 proposal (pending the chip measurement; not taken):**
+- **The step:** the LEDs read the lock signal. `plk` gates pattern-synced scenes, and `pln` places each anticipated hit.
+- **The variant:** whichever `plvariant` the box's chips score best on PL h = 1 against the fold, on the 18 reviews, under §4.27's rules.
+  - K_snare if its chip lead over K holds (+0.024 on the host, not significant).
+  - Otherwise K.
+- **Before it goes to the owner, the chip measurement must show:**
+  1. the gain over the fold on both readings;
+  2. the spread across repeated runs of a track no worse than the fold's + 0.01, measured on the chip;
+  3. flips no more than the fold's + 1 per minute;
+  4. `frames_late` 0 and the stage's time within the budget, on both chips.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 

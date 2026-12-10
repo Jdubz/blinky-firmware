@@ -1332,12 +1332,19 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
         if (signalsTraceHook_) signalsTraceHook_(signalsTraceCtx_, 'P', plpPattern_, plpPatternLen_, rhythmSignals_);
 #endif
     }
-    rhythmSignals_.onCycle(signalFrame_, back, period);
+    // The pattern lock's fold borrows updatePlpAnalysis' buffers: never in use across calls (all on this task).
+    // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
+    static_assert(PatternLockSignal::MAX_BINS <= MAX_PATTERN_LEN, "the pattern lock's fold fits the scratch buffers");
+    rhythmSignals_.setPatternLockVariant(patternLockVariant);
+    const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
+    rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_);
     const uint32_t dCy = time_.costTicks() - tRs;
+    const uint32_t pl = RsProfile::acc()[RsProfile::PATTERN_LOCK] - pl0;
     rsFrameUs_ += dCy;
     // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
     const bool cleanC = time_.costExceptions() == xRs;
-    rsSpan(RS_STAGE_S3, dCy, cleanC);   // S3, peakiness, trust, S1's switch: the whole cycle
+    rsSpan(RS_STAGE_S3, dCy - pl, cleanC);   // S3, peakiness, trust, S1's switch: the whole cycle less the pattern lock
+    rsSpan(RS_STAGE_PATTERN_LOCK, pl, cleanC);
     // A cycle longer than S3's 88 bins (2.8 s) isn't measured: by design (slow bar-length locks, and the periods the
     // ACF decides in silence), not a fault, so not a [FALLBACK] (the hardware test fails on those). It is visible:
     // rp is null for it and the stream's "s3x" counts them.

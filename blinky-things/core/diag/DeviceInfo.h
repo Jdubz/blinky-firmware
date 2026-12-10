@@ -213,7 +213,7 @@ public:
             out.print(AudioTracker::rsProfileBytes());
             // Where RhythmSignals' time goes (mean / max us per frame; AudioTracker::RsStage order): the kick evidence's
             // bands, pickers, kick evidence, decision (S1/S2's agreement), S3 + peakiness/trust, snare score, S2's
-            // event votes.
+            // event votes, the pattern lock signal (plan 4.27: its cycle check and fold).
             out.print(F(",\"rsStageUs\":["));
             for (int k = 0; k < AudioTracker::RS_STAGES; k++) {
                 if (k) out.print(',');
@@ -254,6 +254,11 @@ public:
             out.print(a.getSnareMaxUs());
             out.print(F(",\"snBytes\":"));
             out.print(static_cast<uint32_t>(sizeof(SnareScore)));
+            // The pattern lock signal (plan 4.27, L6): its state's size (part of rsBytes) and its predicted-hits rule.
+            out.print(F(",\"plBytes\":"));
+            out.print(static_cast<uint32_t>(sizeof(PatternLockSignal)));
+            out.print(F(",\"plVariant\":"));
+            out.print(a.getRhythmSignals().patternLock().variant());
         }
 
         // Main-loop fps + frame-time range (#137). The publicly-readable

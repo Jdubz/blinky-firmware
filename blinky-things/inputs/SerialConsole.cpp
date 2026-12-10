@@ -300,6 +300,9 @@ void SerialConsole::registerTrackerSettings() {
         "Beat-synced effects gate on the trust Q, not rhythmStrength (plan 4a; runtime only)");
     settings_.registerBool("plpfoldfrac", &audioCtrl_->plpFoldFractional, "tracker",
         "Fold accent + pattern at the fractional period (plan 4g; 0 = integer, the old fold)");
+    settings_.registerUint8("plvariant", &audioCtrl_->patternLockVariant, "tracker",
+        "Pattern lock signal's predicted hits (plan 4.27; reported only): 0 K, 1 K_freeze, 2 K_hold, 3 K_snare",
+        0, PatternLockSignal::VARIANTS - 1, nullptr, false);
 
     // Rhythm activation
     settings_.registerFloat("activationthreshold", &audioCtrl_->activationThreshold, "tracker",
@@ -1408,6 +1411,7 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->plpDecayRate = 0.2f;
         audioCtrl_->plpFoldFractional = true;  // plan 4g (runtime only, not persisted)
         audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
+        audioCtrl_->patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;   // plan 4.27 (runtime only)
         // Pulse detection
         audioCtrl_->pulseOnsetFloor = AudioTracker::PULSE_ONSET_FLOOR_DEFAULT;
         audioCtrl_->fluxDelta = FluxOnsetDetector::DELTA_DEFAULT;
@@ -2068,6 +2072,23 @@ void SerialConsole::streamTick() {
                     line.print(sn.events());
                     line.print(F(",\"snc\":"));
                     line.print(sn.decided());
+                    // The pattern lock signal for the LEDs (plan 4.27; reported only): the lock ("plk", 0/1), the hits
+                    // among its last outcomes and their count ("plc": [hits, n], n <= 16), the frames to the next
+                    // predicted hit ("pln", null when nothing is predicted) and the predicted bins of the cycle in
+                    // force ("plm").
+                    const PatternLockSignal& pl = rs.patternLock();
+                    line.print(F(",\"plk\":"));
+                    line.print(pl.locked() ? 1 : 0);
+                    line.print(F(",\"plc\":["));
+                    line.print(pl.hits());
+                    line.print(',');
+                    line.print(pl.historyLength());
+                    line.print(F("],\"pln\":"));
+                    float next = 0.0f;
+                    if (!pl.nextHit(audioCtrl_->getSignalFrame(), next)) line.print(F("null"));
+                    else line.printFloat(next, 1);
+                    line.print(F(",\"plm\":"));
+                    line.print(pl.predictedCount());
                 }
                 line.print(F(",\"sl\":{\"id\":"));
                 line.print(audioCtrl_->getActiveSlotId());

@@ -44,7 +44,10 @@
 // ============================================================================
 
 namespace SimulatorTime {
-    // Global simulation time (can be controlled externally)
+    // Global simulation time (can be controlled externally), kept in microseconds so micros()
+    // has its full resolution when a caller sets it (setSimulatedTimeUs: the virtual chip's
+    // 60 fps slots); setSimulatedTime(ms) keeps whole milliseconds, as before.
+    inline uint64_t simulatedTimeUs = 0;
     inline uint32_t simulatedTimeMs = 0;
     inline bool useSimulatedTime = false;
 
@@ -58,11 +61,18 @@ namespace SimulatorTime {
 
     inline void setSimulatedTime(uint32_t ms) {
         simulatedTimeMs = ms;
+        simulatedTimeUs = static_cast<uint64_t>(ms) * 1000u;
+        useSimulatedTime = true;
+    }
+
+    inline void setSimulatedTimeUs(uint64_t us) {
+        simulatedTimeUs = us;
+        simulatedTimeMs = static_cast<uint32_t>(us / 1000u);
         useSimulatedTime = true;
     }
 
     inline void advanceTime(uint32_t deltaMs) {
-        simulatedTimeMs += deltaMs;
+        setSimulatedTimeUs(simulatedTimeUs + static_cast<uint64_t>(deltaMs) * 1000u);
     }
 
     inline void useRealTime() {
@@ -78,6 +88,9 @@ inline uint32_t millis() {
 }
 
 inline uint32_t micros() {
+    if (SimulatorTime::useSimulatedTime) {
+        return static_cast<uint32_t>(SimulatorTime::simulatedTimeUs);
+    }
     return millis() * 1000;
 }
 
