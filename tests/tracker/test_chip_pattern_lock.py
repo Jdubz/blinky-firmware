@@ -527,3 +527,127 @@ def test_mutants_break_the_record_rows(tmp_path: Path, monkeypatch: pytest.Monke
     with pytest.raises(AssertionError):
         test_the_frame_clock_through_delays_and_drift()
     monkeypatch.setattr(CP, "frame_clock", real_clock)
+
+
+# --- where a predictor wins or loses (diagnostics) ---------------------------------------------------------------------
+
+
+def test_near_duplicates_on_the_cycle_circle() -> None:
+    P = 0.5
+    cyc = [(10.0, P, np.array([10.10, 10.13]), 64),      # 30 ms apart: one match window
+           (10.5, P, np.array([10.60, 10.80]), 64),      # 200 ms apart
+           (11.0, P, np.array([11.02, 11.49]), 64),      # 470 ms apart, but 30 ms across the cycle's end
+           (11.5, P, np.zeros(0), 64),                   # abstains: not counted
+           (9.0, P, np.array([9.10, 9.12]), 64)]         # before t_from: not counted
+    assert CP.near_duplicate_share(cyc, 10.0) == pytest.approx(2 / 3)
+    assert CP.near_duplicate_share(cyc[3:4], 10.0) is None
+
+
+def test_false_predictions_on_the_beat_grid() -> None:
+    grid = {"origin_s": 1.0, "beat_s": 0.5}
+    # the beat, its 16th after, the 8th off-beat; each up to 20 ms early or late (half a 16th is 62.5 ms here)
+    t = np.array([1.0, 3.0 - 0.02, 1.125, 2.125 + 0.02, 1.25, 4.25 - 0.02])
+    assert CP.grid_16ths(t, grid) == pytest.approx([1 / 3, 1 / 3, 1 / 3, 0.0], abs=1e-4)
+    assert CP.grid_16ths(np.zeros(0), grid) is None
+
+
+def test_lock_validity_splits_the_windows_by_the_lock() -> None:
+    starts = [float(w) for w in range(0, 20)]                      # 4 s windows, 1 s hop
+    at = np.array([0.0, 10.0])
+    lock = np.array([1, 0])                                       # on until 10 s, off after
+    f_win = [0.9 if w + C.WIN_S / 2 <= 10.0 else 0.4 for w in starts]
+    v = CP.lock_validity(at, lock, starts, f_win)
+    assert v == pytest.approx(0.5)
+    # a window with the lock on for exactly half of it counts as on
+    assert CP.lock_validity(np.array([0.0, 2.0]), np.array([1, 0]), [0.0] * 3 + [10.0] * 3,
+                            [1.0] * 3 + [0.0] * 3) == pytest.approx(1.0)
+    # too few windows on one side: not measured
+    assert CP.lock_validity(at, lock, starts[:8], f_win[:8]) is None
+    # unscored windows (nan) are left out
+    assert CP.lock_validity(at, lock, starts, [float("nan")] * 4 + f_win[4:]) == pytest.approx(0.5)
+
+
+def test_the_diagnostics_through_the_records(tmp_path: Path) -> None:
+    """The signal on the anchors plus false hits on the 8th off-beat, the fold on the anchors only; the signal's lock
+    on for 4 s while it is right and off for 4 s while it is random."""
+    stem, truth_, seek, dur, on, off = review_setup()
+    g, at = truth_.grid, truth_.anchors.t
+    k = np.arange(math.ceil((seek - g["origin_s"]) / g["beat_s"]), (seek + dur - g["origin_s"]) / g["beat_s"])
+    off8 = g["origin_s"] + (k + 0.5) * g["beat_s"]
+    off8 = off8[np.min(np.abs(off8[:, None] - at[None, :]), axis=1) > 0.06]
+    run = CP.score_run(rec_record(stem, 0, 1, np.sort(np.concatenate([on, off8])), on, seek, dur, 230.0, 120.0),
+                       "esp32s3", truth_)
+    d = run["record"]["diag"]
+    n_on = ((on > seek + CP.WARMUP_S)).sum()
+    n_off = ((off8 > seek + CP.WARMUP_S) & (off8 < seek + dur - 0.23)).sum()
+    assert d["sig"]["P"] == pytest.approx(n_on / (n_on + n_off), abs=0.08)
+    assert d["sig"]["R"] > 0.9 and d["fold"]["R"] > 0.9 and d["fold"]["P"] > 0.9
+    assert d["sig"]["fp_16ths"][2] > 0.9
+    # one more prediction per cycle for each off-beat hit: n_off over the cycles after the warm-up (0.5 s each)
+    n_cyc = (dur - 0.23 - CP.WARMUP_S) / 0.5
+    assert d["sig"]["bins_per_cycle"] - d["fold"]["bins_per_cycle"] == pytest.approx(n_off / n_cyc, abs=0.08)
+    assert d["fold"]["near_dup"] < 0.1
+    assert run["input"] == {"transients_per_s": 0.0, "kick_r50": None, "snare_r50": None}
+
+    # validity: right while locked, random while not
+    seg = lambda x: ((x - seek) // 4.0) % 2 == 0             # noqa: E731
+    sig = np.sort(np.concatenate([on[seg(on)], off[~seg(off)]]))
+    locks = lambda c: (int(((0.05 + c * 0.5) // 4.0) % 2 == 0), 1)  # noqa: E731
+    v = CP.score_run(rec_record(stem, 0, 1, sig, on, seek, dur, 230.0, 120.0, locks=locks), "esp32s3", truth_)
+    assert v["record"]["diag"]["sig"]["validity"] > 0.3
+    assert v["record"]["diag"]["sig"]["lock"] == pytest.approx(0.5, abs=0.1)
+    assert v["record"]["diag"]["fold"]["validity"] is None       # the fold's lock never off: no split
+
+
+def test_the_diagnostics_in_the_report(tmp_path: Path) -> None:
+    rows = report_with_records(tmp_path)
+    d = rows["K"]["record"]["diag"]
+    # K: the signal on the anchors, the fold off them
+    assert d["sig_minus_fold"]["P"]["mean"] > 0.5 and d["sig_minus_fold"]["R"]["mean"] > 0.5
+    assert set(d["sig"]) >= set(CP.DIAG_SCALARS) | {"fp_16ths"}
+    md = CP.markdown(json.loads((tmp_path.parent / f"{tmp_path.name}-out.json").read_text()))
+    assert "Where the signal wins or loses against the fold" in md and "K: per track" in md
+    assert "### What each chip heard" in md
+
+
+def test_mutants_break_the_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A beat grid read by floor (an early hit falls a 16th back), a validity split the wrong way round, and the
+    near-duplicate gaps without the wrap across the cycle's end: each must fail a test above."""
+    real16 = CP.grid_16ths
+
+    def floor16(times, grid):
+        t = np.asarray(times, float)
+        if not len(t):
+            return None
+        k = np.floor((t - grid["origin_s"]) / grid["beat_s"] * 4).astype(int) % 4
+        return [round(float(x), 4) for x in np.bincount(k, minlength=4) / len(t)]
+
+    monkeypatch.setattr(CP, "grid_16ths", floor16)
+    with pytest.raises(AssertionError):
+        test_false_predictions_on_the_beat_grid()
+    monkeypatch.setattr(CP, "grid_16ths", real16)
+
+    realv = CP.lock_validity
+
+    def reversed_split(at, lock, starts, f_win, min_windows=CP.VALIDITY_MIN_WINDOWS):
+        v = realv(at, lock, starts, f_win, min_windows)
+        return None if v is None else -v
+
+    monkeypatch.setattr(CP, "lock_validity", reversed_split)
+    with pytest.raises(AssertionError):
+        test_lock_validity_splits_the_windows_by_the_lock()
+    monkeypatch.setattr(CP, "lock_validity", realv)
+
+    def no_wrap(cycles, t_from, tol=C.PL_TOL):
+        n = k = 0
+        for c in cycles:
+            t = np.sort(np.asarray(c[2], float))
+            if c[0] < t_from or not len(t):
+                continue
+            n += 1
+            k += bool(len(t) > 1 and np.diff(t).min() < tol)
+        return k / n if n else None
+
+    monkeypatch.setattr(CP, "near_duplicate_share", no_wrap)
+    with pytest.raises(AssertionError):
+        test_near_duplicates_on_the_cycle_circle()
