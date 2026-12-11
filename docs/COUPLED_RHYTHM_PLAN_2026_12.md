@@ -2812,7 +2812,7 @@ In order:
      - **Per human kick** after the warm-up, on each chip: the largest `pkf` odf within −20 to +80 ms of the kick, at the run's measured lag, and the mean beside it. The kick's margin is r = (odf − mean) / 8 (the delta; the pattern bias is left out, since §9 found it at most 1.10 at the kicks on either chip). Beside it: whether the chip detected the kick (kickR50's rule), and the median odf between the hits.
      - **Rows per chip and track:** the median odf at the kicks; the median between the hits; the share of kicks with r ≥ 1; the share with 0.5 ≤ r < 1 (the near misses).
      - **The hypothesis holds when both of these do:**
-       - (i) on at least 4 of the 6 tracks where the chips' kick recall differs by more than 0.15 (§9: dubstep, trap, dnb-energetic, techno-dub, minimal-emotion, techno-minimal-01), the chip with the lower recall has the larger share of near misses;
+       - (i) on at least 5 of the 7 tracks where the chips' kick recall differs by more than 0.15 (run 48826524811's input table: dubstep, trap, techno-dub, dnb-energetic, minimal-emotion, techno-machine, and techno-minimal-01, where the S3 is lower), the chip with the lower recall has the larger share of near misses;
        - (ii) the nRF52840's median odf at the kicks is below the S3's on at least 14 of the 18 tracks.
 
        Otherwise the scale isn't the cause, and the next reading is the ODF's shape: the max rule and the gap at the kicks.
