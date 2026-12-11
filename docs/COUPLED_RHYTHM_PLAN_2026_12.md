@@ -2462,9 +2462,10 @@ The owner, 2026-12-09: "why are we maintaining 2 implementations? that just seem
 | Evidence | `sfold_kicks` (the kick gate on), `sfold_kicks_ng` (gate off), `sfold_onsets` (full-band candidates), `sfold_snareD`, `sfold_pump` (the events the pumping score keeps, causally) |
 | Memory | `1x` (the chip's S3), `1x_ng` (gate off), `1x_slot` (the gated slot-confirmation weights), `1x_pump` (the pumping score's causal stream) |
 | Timing | `fold_pf` (the fold at the PIPPET shadow's cycles), `fold_H2` and `1x_H2` (the hi-hat grid's H2 what-if run), `fold_int` (integer fold, `--plp-fold-integer=1`) |
-| Period (item 8, §4.5) | `fold_S1`, `fold_S1_exact`, `fold_vote`: the fold in item 8's what-if runs (the harness's `--family`/`--family-filter`, #439), at each run's own cycles. The family series come from the base run's trace; `fold_vote`'s series is `period_whatif`'s mirror replay of S2's vote, which is marked for retirement |
+| Period (item 8, §4.5) | `fold_S1`, `fold_S1_exact`, `fold_vote`: the fold in item 8's what-if runs (the harness's `--family`/`--family-filter`, #439), at each run's own cycles. The family series come from the base run's trace and, for `fold_vote`, from the harness's `--vote-dump`: S2's vote as `RhythmSignals::kickHighVote` computes it (since 2026-12-10; until then `period_whatif` replayed it through the Python mirror) |
 | Lock signal (§4.27) | `K` (the fold's rule on the gated kick events known at each call), `K_freeze`, `K_hold`, `K_snare`: the chip's C++ (`PatternLockSignal.h`, #443) through the harness's `--pl-variant` and `--pl-dump`; `K` is the base run's own dump. No Python copy of the rule |
 | Restored | `cc_chosen` (the cycle choice, §4.24), `ps_table` and `ps_chosen` (the pattern-sequence table, §4.18): removed from the chip in #402. They are restored from their own C++ (e58f70e^, with #362's fixes) in a harness-only build of today's firmware (`tests/tracker/restored_402.patch`, built by `build_restored_harness.sh`), so they read today's cycles, #431 included. Its `--restored-dump` gives their masks. Nothing is re-implemented in Python (owner, 2026-12-09: one implementation of chip logic, the C++) |
+| Snare memory (§7 Next item 5, 2026-12-10) | `1x_snareD`, `ps_table_snareD`, `cc_snareD`: S3's 1x, the restored table and the restored cycle choice learning snare stage D's events instead of the kick events. References, scored but not pooled: `1x_high`, `ps_table_high`, `cc_high` (the same on the high-band events), and the unions `1x+cc_snareD`, `1x+1x_snareD`, `K+cc_snareD`. All from the restored build's C++ (below, "The snare memory by PL") |
 | Ceiling | `oracle`: the fold's rules on the human anchors. It is never part of a combination |
 
 A new variant is one decorated function, `@feature(name, lag, group, doc)`, returning its masks on the harness clock from a `Ctx` (the run, its dumps, cached derived streams, `ctx.variant(key, args)` for an extra harness run). §4.27's candidates are wired in this way (above). Item 8's period variants, 4b's seeded 1× and the trust refit's Q (as per-window condition columns, not as features) are added when they land.
@@ -2496,6 +2497,64 @@ A new variant is one decorated function, `@feature(name, lag, group, doc)`, retu
   - Half a frame of shift delays the kick events by about half a frame.
   - One track runs end to end.
 - **Parity with the pre-#402 firmware** (in the study run): the workflow builds the harness at e58f70e^. Its signals trace carried the two structures' 7 fields, and they must equal the restored build's, call for call, while both runs give the two structures the same inputs: the call (frame, back, period), S1's lock period, lock and switches, S3's repPred, the kick-event total and the kick evidence's 8 fields. Outputs the structures never read (the trust Q, S2's agreement, repN on skipped cycles; #421 changed them) are not compared. The fixes since #402 (#421, #431) change some cycles, and the comparison stops at the first call whose inputs differ; the number compared and the input that parted the runs are reported. The checks run on A1–A13 and the 18 reviews, and the late mutant must be caught. On every run and every shift, the restored build must also equal today's harness in every other output. The study refuses to report if any of these fails.
+
+**The snare memory by PL, and the group marginals (pre-registered 2026-12-10, before any number of these rows).**
+
+*Why.* Stage D's memory forms missed T3s's bar (§7 item 6: chosen T3s 0.299 against the high-band events' 0.231, the mean up but 6 tracks down by more than 0.02). §7 Next item 5 re-judges them by PL. §4.28's first run showed that leave-one-out marginals hide near-duplicates (the fold's marginal is 0 because `fold_H2` and `fold_S1` cover it), so item 8's first step removes whole families.
+
+*How the memory forms are run (one implementation, the C++).* The restored build runs with three host-only switches in `RhythmSignals.h` (`BLINKY_HOST_HARNESS`; the chip's image has none of them):
+- `--s3-events=snare|high`: S3 learns snare D's events (each at its candidate frame, pushed when decided) or the high-band picker's events instead of the kick events. The restored cycle choice and table ride on S3's hits, so they follow. The kick gate is off in these runs, since its evidence is the kick events'.
+- `--s3-couple-from`: S3 feeds the rest of the tracker in two places only, S1's re-open (its repPred collapse) and the snare normaliser's restart (its silence reset). The reference run records both (`--s3-couple-dump`) and the memory run replays them. So S1, the cycles, the kick events and the snare events are the reference run's, and only the memory's events differ. The study checks this on every run: the frame dump, ACF trace, pattern dump, snare, phase and pattern-lock dumps byte for byte, every signals-trace input, S1's outputs, the event totals and the kick evidence. A mismatch stops the study.
+- Snare D's events sit at the candidate lag (16.7 ms). The high-band events and the unions use the kick events' lag, following `K_snare`'s precedent (§4.27), so the snare half of a union is placed 5 ms late.
+
+*Primary rows* (§4.26's rules: PL at h = 1, rot-16ths, micro; B minus A per track on the windows both count; Holm over the two rows within each reading; a row reads gain or loss only when PL_f and PL_u both decide it):
+- **P1, the old bar by PL:** `cc_snareD − cc_high`. This is the cycle choice, the old "chosen" form, on snare D against the high-band events.
+- **P2, beside the kick memory:** `(1x ∪ cc_snareD) − 1x`. S3's kick 1x united with the snare cycle choice, against the kick 1x alone. This is the question the memory exists for: does a snare memory add predicted hits that the kick memory misses?
+
+*The bar.* A primary row passes when it reads gain. The old "no track down by more than 0.02" rule is retired (§6, owner 2026-12-07: the mean gain decides). The tracks that fall are listed as a later investigation, and the mean over the tracks that aren't four-on-the-floor is reported beside each row.
+
+*Secondary rows* (BH within each reading; direction and q, never gain or loss):
+- S1: `1x_snareD − 1x_high`.
+- S2: `ps_table_snareD − ps_table_high`.
+- S3: `(1x ∪ 1x_snareD) − 1x`.
+- S4: `(K ∪ cc_snareD) − K_snare`, the memory form against the chip's existing way of adding snare events to the lock signal.
+- S5–S7: each snare form minus the fold.
+- Descriptive, no test: τ at the label breaks, the lock share, lock flips a minute and the spread over shifts for each snare form (§4.28's stability table).
+
+*Group marginals* (descriptive, for the combination stage; item 8). The pool's features fall into seven families, each feature in exactly one:
+- fold: `fold`, `fold_pf`, `fold_H2`, `fold_int`;
+- period: `fold_S1`, `fold_S1_exact`, `fold_vote`;
+- S3 kick memory: `1x`, `1x_ng`, `1x_slot`, `1x_pump`, `1x_H2`;
+- kick events and K: `sfold_kicks`, `sfold_kicks_ng`, `sfold_pump`, `K`, `K_freeze`, `K_hold`;
+- snare: `sfold_snareD`, `K_snare`, `1x_snareD`, `ps_table_snareD`, `cc_snareD`;
+- onsets: `sfold_onsets`;
+- restored: `cc_chosen`, `ps_table`, `ps_chosen`.
+
+Per track, on one fixed window mask (the windows every pool feature counts), the study reports:
+- **Removed:** the ceiling with every family minus the ceiling without the family. Hindsight on the oracle's own objective (never negative), its micro PL, and causal at 16 s. Without the fold family, the causal rule falls back to the first remaining feature.
+- **Alone:** the family's own three ceilings.
+- **Complementarity:** for each pair of families, the hindsight ceiling of the two together less the better of the two alone. This is never negative, and it is high where two families fail in different windows.
+
+*Literature.* Grouped importance follows Gregorutti, Michel & Saint-Pierre (2015, *Computational Statistics & Data Analysis* 90: 15–35). With strongly correlated predictors, single-variable importance understates each one, and the importance of the whole group measures their joint contribution. **Where we deviate:** they permute a group's variables inside a random forest. Here the group is removed from the chooser's pool and the choice is made again, on PL. This is a leave-group-out ablation. The chooser is the hindsight or causal rule above, not a fitted model, so nothing is refitted.
+
+*Deviations from the old snare memory study* (`snare_memory_study.py`), stated in advance:
+- h = 1 only, PL in place of T3s, so there are no h = 2, 4 rows.
+- The C++ at the chip's own cycle calls replaces the Python mirror's replay. An event decided after S3 scores its cycle is lost, as on the chip; the mirror let a cycle wait for the decision latency.
+- The snare weights are the chip's in-sample `SnareWeights.h`, as for `sfold_snareD` and `K_snare`, not the held-out refits. This flatters every snare form equally, the references excepted.
+- No threshold choice by held-out T3s: stage D's events are the chip's.
+
+*Tests before any number (§3):*
+- **C++ units:** `tests/unit/test_s3_source.cpp`, built with `-DBLINKY_HOST_HARNESS` at -O1 and -Ofast. Four known answers (S3 on the high band learns half a cycle in; the replayed re-open decides S1's switch; the replayed restart owns the snare restarts; under `snare` the high-band events stay out of the high ring), with four must-fail mutants (`RS_HOST_MUTANT` 1–4), in `pr-validation.yml` and the study's test gate. `test_rhythm_signals.cpp`: S2's vote and its gate as `--vote-dump` reads them.
+- **L2** (`test_s3_source_harness.py`):
+  - The new dumps move nothing.
+  - The kick replay is the reference run byte for byte.
+  - Snare and high runs move only S3's outputs, S2's agreement and the trust Q.
+  - The snare cycle choice predicts A4's, A5's and A14's snares, not their kick-only positions.
+  - The restored build's S3 is the plain build's in every mode.
+  - A moved, cut-short or over-long couple file, and `--s3-events` without `--no-kick-gate=1`, exit non-zero.
+  - One vote line per decision, near the beat on A1.
+- **L0** (`test_contribution_study.py`): the unions on the common grid; the family partition; the group removal against a duplicate pair, with a must-fail mutant (removing only one member, the leave-one-out row, reads 0 where the family brings 1/2); one window mask for every set; and the primary family Holm over both rows. 6 of 6 tracks up reads within noise (raw p 0.031, Holm 0.0625), 8 of 8 reads gain, and a reading PL_u doesn't decide reads "decided by drumless stretches".
+- **L0, period_whatif:** the vote reader, its refusals and a mutant without the gate.
 
 **Run.** `tracker-study.yml`, study `contribution`, on corpus main. The results are in §9.
 
@@ -2739,10 +2798,10 @@ In order:
 2. **The first pattern-lock measurement (§4.26, "First use"):** the provisional run is done (§9, tracker-study 48470392011; numbers only). The deciding run follows once the owner's minor flags are pinned: the rows §4.26 pre-registers, on the 18 reviews.
 3. ~~**Refit the trust maps on the 18 reviews**~~ **Done 2026-12-09 (§9, tracker-study 48484645633):** neither refit decides the per-track AUROC row (the T3-label refit −0.015 PL_f, Holm 0.22; the PL-label refit +0.009, Holm 0.72). The compiled maps stay, and the PL-label refit is kept as a candidate: it helps strongly on dubstep (0.52 → 0.79), the one track where the compiled Q can't see the lock. Nothing on the chip changed.
 4. ~~**Item 8, the period, judged by PL**~~ **Done 2026-12-09 (§9, tracker-study 48482854818):** no variant decides its row. Folding on S1's lock: +0.011 PL_f (Holm 0.44), with family flips cut from 43 to 16 a minute. S1 at its own multiple: +0.003. The kick+snare vote: −0.001. S1 helps most on the flipping tracks (+0.015) and does nothing for the two stably wrong ones: a lock in the wrong family stays wrong. 4c stays unproposed; S1 stays a row for the combination study (§4.28).
-5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
+5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar). **Pre-registered 2026-12-10** (§4.28, "The snare memory by PL, and the group marginals"): primary rows `cc_snareD − cc_high` and `(1x ∪ cc_snareD) − 1x`, Holm within each reading, both readings must decide. S3, the cycle choice and the table learn snare D's events in the restored build's C++, with S3's couplings to S1 and the snare score replayed from the reference run.
 6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
 7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** measured on the host (§9, 2026-12-09). K, K_freeze and K_snare are a gain over the fold; every candidate fails the spread guard. Ported to both chips with all four variants switchable, reported only (#443). **Measured on the box's chips 2026-12-10** (§9, "The pattern lock signal on the box's chips"; job `0411d2d3e88d`, 144 runs): every variant is above chance on both chips, and K_snare leads K (S3 +0.057, both readings decide; nRF52840 +0.024, within noise). The fold row the phase 4 proposal needs isn't in the stream. **Next:** stream each cycle's mask and the fold's predicted bins, run the box measurement again, then read the proposal's conditions on the chips.
-8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals.
+8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are pre-registered 2026-12-10 (§4.28):** seven families, removed, alone, and complementarity per pair. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror.
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
 

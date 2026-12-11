@@ -36,6 +36,14 @@ moved to the label clock by its known lag, harness_lag):
                              All three removed from the chip in #402: their own C++ from before it (with #362's fixes)
                              put back in a harness-only build (restored_402.patch), whose --restored-dump gives the
                              masks (tracker_harness.cpp in the patch says how they are read)
+  period     fold_S1         the fold in item 8's what-if runs (period_whatif): S1's lock's family, S1 at its own
+             fold_S1_exact   multiple, S2's kick+snare vote's family (the vote from the harness's --vote-dump: the
+             fold_vote       chip's RhythmSignals::kickHighVote)
+  snare mem. 1x_snareD       S3's 1x, the restored table and the restored cycle choice learning snare stage D's events
+             ps_table_snareD (the restored build with --s3-events=snare, S3's couplings replayed from the reference run:
+             cc_snareD       s3_source), CANDIDATE_S. References, scored and paired but not pooled: 1x_high,
+                             ps_table_high, cc_high (the high-band events), and the unions 1x+cc_snareD, 1x+1x_snareD,
+                             K+cc_snareD (union_masks, the kick events' lag as K_snare's)
   ceiling    oracle          the fold's rules on the human anchors: the input ceiling, never in a combination
 
 A new variant is one decorated function (the plug-in contract, for the other agents' rows):
@@ -77,6 +85,12 @@ Statistics (all from the per-window counts; micro, as PL itself):
                 since the start), the fold where none has; the first label-free stand-in (it reads past labels).
                 Both against the fold and the best single feature on the same windows. The oracle is left out.
   marginal      per feature, how far the ceiling falls without it (hindsight, and causal at MARGINAL_LOOKBACK)
+  groups        per family of FAMILIES (every pool feature in one): the ceiling with every family minus without the
+                family, the family alone, and per pair of families the hindsight ceiling of the two less the better
+                alone (complementarity); one window mask per track for every set (Gregorutti et al. 2015's grouped
+                importance, as a leave-group-out ablation of the chooser)
+  snare rows    the snare memory's pre-registered rows (plan 4.28, 7 item 5): SNARE_PRIMARY with Holm within each
+                reading, both readings deciding; SNARE_SECONDARY with BH
   signal        per feature: the flicker of its predictions; for K, K_freeze, K_hold, K_snare the chip's own lock
                 (the --pl-dump flag): the share of calls locked and its flips per minute
   stability     per feature: lock flips per minute (an anchor is locked when it sits in a run of LOCK_K matched anchors
@@ -90,7 +104,9 @@ signals traces, S3, snare and phase dumps) equals today's harness byte for byte 
 reported only, so nothing else may move). And with --pre402-harness (the harness built from e58f70e^, the firmware
 before #402) the 7 fields the old signals trace carried for them equal the restored build's, call for call, while both
 runs see the same cycles (the fixes since, #421 and #431, change some), with a must-fail mutant (each call against the
-next call's fields). The study refuses to report if either fails. No chip logic is re-implemented in Python here.
+next call's fields). Each snare memory run moves nothing but S3 (s3_source_differs). The study refuses to report if any
+check fails. The 1x_ng, 1x_slot and 1x_pump rows still replay S3 in Python (s3_xref, kick_choice_whatif); every other
+row reads the C++.
 
     python tests/tracker/contribution_study.py --harness build/tracker_harness [--restored-harness PATH]
         [--pre402-harness PATH] [--json out] [--npz out.npz] [--tracks a,b] [--shifts 0,-0.5,-0.25,0.25,0.5] [--jobs N]
@@ -151,12 +167,14 @@ class Feature:
     group: str
     doc: str
     candidate: bool = True  # False: label-informed (the oracle), never in a combination
+    pool: bool = True       # False: scored and paired, but outside the ceilings, marginals and correlations (a
+                            # reference or a union of other rows: plan 4.28's snare memory rows)
 
 
 FEATURES: dict[str, Feature] = {}
 
 
-def feature(name: str, lag: str, group: str, doc: str, candidate: bool = True):
+def feature(name: str, lag: str, group: str, doc: str, candidate: bool = True, pool: bool = True):
     """Register a feature (the plug-in contract in the module docstring)."""
     if lag not in ("onset", "kick", "candidate"):
         raise ValueError(f"lag must be onset, kick or candidate, not {lag!r}")
@@ -164,7 +182,7 @@ def feature(name: str, lag: str, group: str, doc: str, candidate: bool = True):
     def deco(fn):
         if name in FEATURES:
             raise ValueError(f"feature {name} registered twice")
-        FEATURES[name] = Feature(name, fn, lag, group, doc, candidate)
+        FEATURES[name] = Feature(name, fn, lag, group, doc, candidate, pool)
         return fn
     return deco
 
@@ -489,13 +507,14 @@ def period_run(ctx: Ctx, name: str) -> X.Run:
     """Item 8's what-if run for one variant (period_whatif, plan 4.5: the harness's --family/--family-filter keep the
     period candidates in the family of S1's lock or of S2's kick+snare vote). The family series comes from the base
     run's trace (period_whatif.whatif takes it from its own hook-off run: the same trace, test_contribution_harness
-    checks the masks are the same); the hook-on run is a cached extra run."""
+    checks the masks are the same); the hook-on run is a cached extra run. The vote is the chip's own, from the base
+    run's --vote-dump (RhythmSignals::kickHighVote; until 2026-12-10 the Python mirror's replay of it)."""
     import period_whatif as PW
 
     def series():
         n = int(max(int(ins[0]) for k, ins, _ in ctx.run.trace if k == "F")) + 2
         return {"S1": PW.per_frame(PW.s1_series(ctx.run.trace), n),
-                "vote": PW.per_frame(PW.vote_series(ctx.run.trace), n)}
+                "vote": PW.per_frame(PW.vote_series(ctx.files["vote"], ctx.run.trace), n)}
     ser = ctx.once("period_series", series)
     src, mode = PW.VARIANTS[name]
     ff = ctx.d / f"family_{src}.txt"
@@ -559,7 +578,7 @@ def restored(ctx: Ctx) -> dict:
         rd = d / "restored.csv"
         files = X.harness(ctx.restored_exe, ctx.pcm, d, [*args, f"--restored-dump={rd}"], fps=ctx.fps)
         files.update(extra)
-        diff = [k for k in ("rows", "frames", "acf", "pat", "sig", "s3", "snare", "phase_trace", "pl")
+        diff = [k for k in ("rows", "frames", "acf", "pat", "sig", "s3", "snare", "phase_trace", "pl", "vote", "couple")
                 if not same_bytes(files[k], ctx.files[k])]
         rows = read_restored_dump(rd)
         calls = ctx.calls()
@@ -589,6 +608,125 @@ def _ps_chosen(ctx: Ctx) -> list:
     return restored(ctx)["masks"]["ps_chosen"]
 
 
+# --- the snare memory by PL (plan 4.28, 7 item 5) ------------------------------------------------------------------
+# S3 (and the restored cycle choice and table, which ride on it) learning snare stage D's events or the high-band
+# events instead of the kick events: the restored build with --s3-events, the kick gate off (its evidence is the kick
+# events'), and the reference run's S3 couplings replayed (--s3-couple-from: S1's re-open at each decision, the snare
+# normaliser's restarts at each call), so S1, the cycles, the kick events and the snare events are the reference run's
+# and only the memory's events differ. Checked on every run (s3_source's "differs"; the study refuses to report).
+
+S3_SOURCES = ("snare", "high")
+S3_SAME_FILES = ("frames", "acf", "pat", "snare", "phase_trace", "pl")   # byte for byte: nothing else may move
+# The signals trace's outputs S3 doesn't write (S1's lock, support and switches; the event totals); S3's own (repPred,
+# repN, peakiness), S2's agreement (its vote reads the high ring, which holds the snare events under "snare") and the
+# trust Q (it reads both) may differ.
+S3_SAME_FIELDS = (X.O_L, X.O_LOCKED, X.O_SUP, X.O_SW, X.O_KICKS, X.O_HIGHS)
+
+
+def s3_source_differs(base_sig: Path, sig: Path, base: dict, files: dict, events: str) -> list[str]:
+    """What a snare memory run (s3_source) moved that it must not: the files of S3_SAME_FILES, every trace line's
+    inputs, the S3_SAME_FIELDS outputs and the kick evidence's fields; and S2's vote under "high" (the high ring is the
+    reference run's there)."""
+    diff = [k for k in S3_SAME_FILES if not same_bytes(files[k], base[k])]
+    if events == "high" and not same_bytes(files["vote"], base["vote"]):
+        diff.append("vote")
+    a, b = Path(base_sig).read_text().splitlines(), Path(sig).read_text().splitlines()
+    if len(a) != len(b):
+        return diff + ["trace length"]
+    for la, lb in zip(a, b):
+        ia, oa = la.split("|")
+        ib, ob = lb.split("|")
+        oa, ob = oa.split(","), ob.split(",")
+        if ia != ib:
+            return diff + ["trace inputs"]
+        if any(oa[j] != ob[j] for j in S3_SAME_FIELDS):
+            return diff + ["S1 or the event totals"]
+        if oa[X.KE_AT:] != ob[X.KE_AT:]:
+            return diff + ["kick evidence"]
+    return diff
+
+
+def s3_source(ctx: Ctx, events: str) -> dict:
+    """The restored build with S3 learning `events` ("snare": stage D's events at their candidate frames, pushed when
+    decided; "high": the high-band events), the reference run's couplings replayed. Its S3 dump gives the 1x, its
+    restored dump the cycle choice's and the table's masks, at the reference run's cycle calls."""
+    if events not in S3_SOURCES:
+        raise ValueError(f"events must be one of {S3_SOURCES}, not {events!r}")
+
+    def go():
+        if not ctx.restored_exe:
+            raise ValueError("the snare memory rows need the restored build (--restored-harness)")
+        d = ctx.d / f"s3_{events}"
+        p = {"s3": d / "s3dump.csv", "snare": d / "snare.csv", "phase_trace": d / "phase.csv", "pl": d / "pl.csv",
+             "vote": d / "vote.csv"}
+        rd = d / "restored.csv"
+        files = X.harness(ctx.restored_exe, ctx.pcm, d,
+                          [f"--s3-dump={p['s3']}", f"--snare-dump={p['snare']}", f"--phase-trace={p['phase_trace']}",
+                           f"--pl-dump={p['pl']}", "--frame-features-exact=1", f"--vote-dump={p['vote']}",
+                           f"--restored-dump={rd}", f"--s3-events={events}", "--no-kick-gate=1",
+                           f"--s3-couple-from={ctx.files['couple']}"], fps=ctx.fps)
+        files.update(p)
+        diff = s3_source_differs(ctx.files["sig"], files["sig"], ctx.files, files, events)
+        rows = read_restored_dump(rd)
+        calls = ctx.calls()
+        if [(r["frame"], r["back"], r["period"]) for r in rows] != [(f, b, q) for _, f, b, q in calls]:
+            diff.append("cycle calls")
+        s3 = SX.read_dump(p["s3"])
+        rm = restored_masks(rows)
+        out = {"1x": s3_masks(ctx.run, s3), "cc_chosen": rm["cc_chosen"], "ps_table": rm["ps_table"],
+               "check": {"calls": len(rows), "differs": diff}}
+        for q in list(files.values()) + [rd]:
+            Path(q).unlink(missing_ok=True)
+        return out
+    return ctx.once(f"s3_source:{events}", go)
+
+
+def union_masks(a: list, b: list) -> list:
+    """Two features' predictions at the same cycle calls, united: per call the bins either predicts, on the grid of
+    the least common multiple of their bin counts (exact: bin i of n sits at i x (L / n) of L)."""
+    if len(a) != len(b):
+        raise ValueError(f"a union of {len(a)} and {len(b)} cycles")
+    out = []
+    for (s, p, m), (s2, p2, m2) in zip(a, b):
+        if (s, p) != (s2, p2):
+            raise ValueError(f"a union of cycles at different starts or periods: {(s, p)} and {(s2, p2)}")
+        n = math.lcm(len(m), len(m2))
+        u = np.zeros(n, bool)
+        u[np.flatnonzero(m) * (n // len(m))] = True
+        u[np.flatnonzero(m2) * (n // len(m2))] = True
+        out.append((s, p, u))
+    return out
+
+
+def _s3_source_feature(name: str, events: str, form: str, lag: str, pool: bool, doc: str) -> None:
+    @feature(name, lag, "snare memory", doc, pool=pool)
+    def _(ctx: Ctx) -> list:
+        return s3_source(ctx, events)[form]
+
+
+for _name, _ev, _form, _lag, _pool, _doc in (
+        ("1x_snareD", "snare", "1x", "candidate", True, "S3's 1x learning snare D's events (the old 1x form)"),
+        ("ps_table_snareD", "snare", "ps_table", "candidate", True, "the restored table on S3's snare D counts"),
+        ("cc_snareD", "snare", "cc_chosen", "candidate", True, "the restored cycle choice on snare D (the old chosen)"),
+        ("1x_high", "high", "1x", "kick", False, "reference: S3's 1x learning the high-band events"),
+        ("ps_table_high", "high", "ps_table", "kick", False, "reference: the restored table on the high-band events"),
+        ("cc_high", "high", "cc_chosen", "kick", False, "reference: the restored cycle choice on the high-band events")):
+    _s3_source_feature(_name, _ev, _form, _lag, _pool, _doc)
+
+
+def _union_feature(name: str, a: str, b: str, doc: str) -> None:
+    # The kick events' lag for the union (K_snare's precedent, plan 4.27): the snare forms' candidate lag is 5 ms less.
+    @feature(name, "kick", "snare memory", doc, pool=False)
+    def _(ctx: Ctx) -> list:
+        return union_masks(FEATURES[a].fn(ctx), FEATURES[b].fn(ctx))
+
+
+for _name, _a, _b, _doc in (("1x+cc_snareD", "1x", "cc_snareD", "S3's kick 1x united with the snare cycle choice"),
+                            ("1x+1x_snareD", "1x", "1x_snareD", "S3's kick 1x united with the snare 1x"),
+                            ("K+cc_snareD", "K", "cc_snareD", "the lock signal K united with the snare cycle choice")):
+    _union_feature(_name, _a, _b, _doc)
+
+
 @feature("oracle", "kick", "ceiling", "the fold's rules on the human anchors (input ceiling)", candidate=False)
 def _oracle(ctx: Ctx) -> list:
     if ctx.anchor_frames is None:
@@ -598,10 +736,13 @@ def _oracle(ctx: Ctx) -> list:
 
 
 def base_args(d: Path) -> tuple[list[str], dict]:
-    """The reference run's harness options with their dump paths under d, and those paths by name."""
-    p = {"s3": d / "s3dump.csv", "snare": d / "snare.csv", "phase_trace": d / "phase.csv", "pl": d / "pl.csv"}
+    """The reference run's harness options with their dump paths under d, and those paths by name: S2's vote per
+    decision (item 8's vote series) and S3's couplings to S1 and the snare score (the snare memory runs replay them)."""
+    p = {"s3": d / "s3dump.csv", "snare": d / "snare.csv", "phase_trace": d / "phase.csv", "pl": d / "pl.csv",
+         "vote": d / "vote.csv", "couple": d / "couple.txt"}
     return ([f"--s3-dump={p['s3']}", f"--snare-dump={p['snare']}", f"--phase-trace={p['phase_trace']}",
-             f"--pl-dump={p['pl']}", "--frame-features-exact=1"], p)
+             f"--pl-dump={p['pl']}", "--frame-features-exact=1", f"--vote-dump={p['vote']}",
+             f"--s3-couple-dump={p['couple']}"], p)
 
 
 # --- the audio shift -------------------------------------------------------------------------------------------------
@@ -1012,6 +1153,9 @@ def run_input(inp: TrackInput, exe: str, fps: float, tmpd: Path, shifts=SHIFTS, 
         out["shifts"][sh] = sc
         if "restored" in ctx.cache and not full:
             out.setdefault("restored_check_shifts", {})[sh] = ctx.cache["restored"]["check"]
+        for ev in S3_SOURCES:
+            if f"s3_source:{ev}" in ctx.cache:
+                out.setdefault("s3_source_check", {})[f"{ev} {sh:+g}"] = ctx.cache[f"s3_source:{ev}"]["check"]
         for p in list(files.values()) + [s3d, pcm]:
             Path(p).unlink(missing_ok=True)
     return out
@@ -1124,6 +1268,11 @@ def pre402_synthetic(name: str, exe: str, fps: float, restored_exe: str, pre402_
 
 def candidates(names) -> list[str]:
     return [n for n in names if FEATURES[n].candidate]
+
+
+def pool(names) -> list[str]:
+    """The candidates the ceilings, marginals and correlations choose among (not the references and unions)."""
+    return [n for n in candidates(names) if FEATURES[n].pool]
 
 
 def recs(t: dict) -> dict:
@@ -1414,14 +1563,146 @@ def own_rows(tracks: list[dict], names) -> dict:
             own = [t["shifts"][SHIFTS_KEY(t)]["features"][n]["PL"][rd] for t in tracks]
             row[f"own_{rd}"] = float(np.nanmean(np.asarray(own, float)))
             if n != BASE:
-                d = {}
-                for t in tracks:
-                    r = recs(t)
-                    m = usable(r[n], rd) & usable(r[BASE], rd)
-                    x = micro_pl(r[n], m, rd) - micro_pl(r[BASE], m, rd)
-                    d[t["track"]] = x if math.isfinite(x) else None
-                row[f"vs_fold_{rd}"] = V.summarize(d)
+                row[f"vs_fold_{rd}"] = V.summarize(pair_deltas(tracks, BASE, n, rd))
         out[n] = row
+    return out
+
+
+def pair_deltas(tracks: list[dict], a: str, b: str, rd: str) -> dict:
+    """Per track, b's micro PL minus a's on the windows both count (None where either counts none)."""
+    d = {}
+    for t in tracks:
+        r = recs(t)
+        m = usable(r[b], rd) & usable(r[a], rd)
+        x = micro_pl(r[b], m, rd) - micro_pl(r[a], m, rd)
+        d[t["track"]] = x if math.isfinite(x) else None
+    return d
+
+
+# --- the snare memory by PL: the pre-registered rows (plan 4.28, 7 item 5; registered before any number) -----------
+# Each row is (A, B): B's PL minus A's per track on the windows both count, verdict.summarize over tracks.
+SNARE_PRIMARY = {
+    "P1 the old bar by PL: the cycle choice on snare D against it on the high band": ("cc_high", "cc_snareD"),
+    "P2 beside the kick memory: S3's kick 1x united with the snare cycle choice, against the kick 1x": ("1x", "1x+cc_snareD"),
+}
+SNARE_SECONDARY = {
+    "S1 1x: snare D against the high band": ("1x_high", "1x_snareD"),
+    "S2 table: snare D against the high band": ("ps_table_high", "ps_table_snareD"),
+    "S3 the kick 1x united with the snare 1x, against the kick 1x": ("1x", "1x+1x_snareD"),
+    "S4 K united with the snare cycle choice, against K_snare": ("K_snare", "K+cc_snareD"),
+    "S5 the snare 1x against the fold": (BASE, "1x_snareD"),
+    "S6 the snare table against the fold": (BASE, "ps_table_snareD"),
+    "S7 the snare cycle choice against the fold": (BASE, "cc_snareD"),
+}
+
+
+def snare_rows(tracks: list[dict], names) -> dict | None:
+    """The pre-registered rows. Primary: Holm over the two rows within each reading; a row reads gain or loss only
+    when PL_f and PL_u both decide it (verdict.primary_reading). Secondary: BH within each reading, never gain or loss.
+    Beside each primary row, descriptive only: the tracks down (a later investigation, never a veto: mean gain across
+    styles wins) and the mean over the tracks that aren't four-on-the-floor."""
+    need = {x for a, b in list(SNARE_PRIMARY.values()) + list(SNARE_SECONDARY.values()) for x in (a, b)}
+    if not need <= set(names):
+        return None
+    out: dict = {"primary": {}, "secondary": {}}
+    for fam, rows, adjust in (("primary", SNARE_PRIMARY, V.holm), ("secondary", SNARE_SECONDARY, V.bh)):
+        s = {rd: {k: V.summarize(pair_deltas(tracks, a, b, rd)) for k, (a, b) in rows.items()} for rd in READINGS}
+        adj = {rd: adjust({k: s[rd][k]["p_two_sided"] for k in rows}) for rd in READINGS}
+        for k, (a, b) in rows.items():
+            row = {"a": a, "b": b, "f": s["f"][k], "u": s["u"][k], "adj_f": adj["f"][k], "adj_u": adj["u"][k]}
+            if fam == "primary":
+                row["reading"] = V.primary_reading(s["f"][k], s["u"][k], adj["f"][k], adj["u"][k])
+                row["down"] = sorted(t for t, v in s["f"][k]["per_track"].items() if v < 0)
+                n4 = [v for t in tracks if not t.get("four_on_the_floor")
+                      for tr, v in s["f"][k]["per_track"].items() if tr == t["track"]]
+                row["non_4otf_mean_f"] = float(np.mean(n4)) if n4 else None
+            else:
+                row["reading"] = {rd: V.secondary_reading(s[rd][k], adj[rd][k]) for rd in READINGS}
+            out[fam][k] = row
+    return out
+
+
+# --- group marginals (plan 7 item 8, the first step): whole families out of the pool ----------------------------
+# Every pool feature in exactly one family (test_contribution_study checks the partition).
+FAMILIES = {
+    "fold": ("fold", "fold_pf", "fold_H2", "fold_int"),
+    "period": ("fold_S1", "fold_S1_exact", "fold_vote"),
+    "S3 kick memory": ("1x", "1x_ng", "1x_slot", "1x_pump", "1x_H2"),
+    "kick events and K": ("sfold_kicks", "sfold_kicks_ng", "sfold_pump", "K", "K_freeze", "K_hold"),
+    "snare": ("sfold_snareD", "K_snare", "1x_snareD", "ps_table_snareD", "cc_snareD"),
+    "onsets": ("sfold_onsets",),
+    "restored": ("cc_chosen", "ps_table", "ps_chosen"),
+}
+
+
+def families(names) -> dict[str, list[str]]:
+    """FAMILIES restricted to the pool features of this run (a family with none left out)."""
+    pl = set(pool(names))
+    out = {k: [n for n in v if n in pl] for k, v in FAMILIES.items()}
+    return {k: v for k, v in out.items() if v}
+
+
+def ceiling_of(r: dict, names, m: np.ndarray, starts, reading: str, lookback: float | None) -> dict:
+    """The three ceilings of a set of features on the windows of m: hindsight (oracle_mean), its micro PL, causal."""
+    if not names:
+        return {"hindsight": float("nan"), "hindsight_micro": float("nan"), "causal": float("nan")}
+    return {"hindsight": oracle_mean(r, names, m, reading),
+            "hindsight_micro": combined(r, names, hindsight_choice(r, names, m, reading), m, reading),
+            "causal": combined(r, names, causal_choice(r, names, m, starts, lookback, reading), m, reading)}
+
+
+def family_rest(here: list[str], members) -> list[str]:
+    """The features left when a whole family is out (every member, not one: the leave-one-out row is marginal_track)."""
+    return [n for n in here if n not in members]
+
+
+def group_marginal_track(t: dict, fams: dict[str, list[str]], reading: str,
+                         lookback: float | None = MARGINAL_LOOKBACK) -> dict:
+    """One track, on the windows every pool feature counts (one fixed mask for every set): per family the ceiling
+    with every family minus the ceiling without it (removed), the family's own ceiling (alone), and per pair of
+    families the hindsight ceiling of the two together less the better of the two alone (complementarity, >= 0). The
+    causal rule falls back to the first remaining feature in list order (the fold, or the first left without it)."""
+    r = recs(t)
+    every = [n for v in fams.values() for n in v]
+    here = present(r, every, reading)
+    m = common_mask(r, here, reading)
+    full = ceiling_of(r, here, m, t["starts"], reading, lookback)
+    out: dict = {"windows": int(m.sum()), "full": full, "removed": {}, "alone": {}, "pair": {}}
+    for k, v in fams.items():
+        rest = family_rest(here, v)
+        alone = [n for n in here if n in v]
+        wo = ceiling_of(r, rest, m, t["starts"], reading, lookback)
+        out["removed"][k] = {x: (full[x] - wo[x]) if rest else full[x] for x in full}
+        out["alone"][k] = ceiling_of(r, alone, m, t["starts"], reading, lookback)
+    ks = list(fams)
+    for i, a in enumerate(ks):
+        for b in ks[i + 1:]:
+            both = [n for n in here if n in fams[a] or n in fams[b]]
+            best = max((out["alone"][x]["hindsight"] for x in (a, b) if math.isfinite(out["alone"][x]["hindsight"])),
+                       default=float("nan"))
+            out["pair"][f"{a} + {b}"] = oracle_mean(r, both, m, reading) - best if both else float("nan")
+    return out
+
+
+def group_rows(tracks: list[dict], names) -> dict:
+    """group_marginal_track over the tracks, per reading: means over tracks and the per-track values."""
+    fams = families(names)
+    out: dict = {"families": fams}
+    for rd in READINGS:
+        per = {t["track"]: group_marginal_track(t, fams, rd) for t in tracks}
+        g = list(per.values())
+
+        def mean(fn):
+            v = [fn(x) for x in g]
+            v = [x for x in v if x is not None and math.isfinite(x)]
+            return float(np.mean(v)) if v else None
+        out[rd] = {"full": {x: mean(lambda p, x=x: p["full"][x]) for x in ("hindsight", "hindsight_micro", "causal")},
+                   "removed": {k: {x: mean(lambda p, k=k, x=x: p["removed"][k][x])
+                                   for x in ("hindsight", "hindsight_micro", "causal")} for k in fams},
+                   "alone": {k: {x: mean(lambda p, k=k, x=x: p["alone"][k][x])
+                                 for x in ("hindsight", "hindsight_micro", "causal")} for k in fams},
+                   "pair": {k: mean(lambda p, k=k: p["pair"][k]) for k in g[0]["pair"]} if g else {},
+                   "per_track": per}
     return out
 
 
@@ -1440,7 +1721,7 @@ def cellstr(c: dict) -> str:
 
 
 def analyse(tracks: list[dict], names, boots: int = BOOT) -> dict:
-    cands = candidates(names)
+    cands = pool(names)
     out = {"own": own_rows(tracks, names), "win_map": {rd: win_map(tracks, names, rd, boots) for rd in READINGS},
            "correlation": correlations(tracks, cands, "f"), "stability": stability_table(tracks, names),
            "shifts": shift_table(tracks, names)}
@@ -1467,13 +1748,15 @@ def analyse(tracks: list[dict], names, boots: int = BOOT) -> dict:
                                 "causal": float(np.nanmean([m[n]["causal"] for m in mg[rd]])),
                                 "per_track": {t["track"]: m[n] for t, m in zip(tracks, mg[rd])}} for n in cands}
                        for rd in READINGS}
+    out["groups"] = group_rows(tracks, names)
+    out["snare"] = snare_rows(tracks, names)
     return out
 
 
 def restored_rows(tracks: list[dict], names, an: dict, boots: int = BOOT) -> dict:
     """The restored structures against the current architecture: the fold (the chip) and the best current single
     feature by mean (sfold_kicks in the provisional PL run), per condition, with the cells whose interval excludes 0."""
-    cur = [n for n in candidates(names) if FEATURES[n].group != "restored"]
+    cur = [n for n in pool(names) if FEATURES[n].group not in ("restored", "snare memory")]
     best = max(cur, key=lambda n: an["own"][n]["own_f"])
     out = {"best_current": best}
     for n in [x for x in names if FEATURES[x].group == "restored"]:
@@ -1493,15 +1776,15 @@ def restored_rows(tracks: list[dict], names, an: dict, boots: int = BOOT) -> dic
 
 def report(tracks: list[dict], names, an: dict, rest: dict, parity: dict) -> str:
     L: list[str] = []
-    cands = candidates(names)
+    cands = pool(names)
     L.append(f"CONTRIBUTION (plan 4.28), HOST-HARNESS SCREENING: {len(tracks)} complete reviews, PL at h = 1 (rot-16ths, "
              f"micro), the harness's cycles; shifts {', '.join(f'{s:+g}' for s in tracks[0]['shifts'])} frames. A "
              "screen for the combination stage's candidates: only the chips confirm a result (owner, 2026-12-09)")
     L.append("")
-    L.append("FEATURES:")
+    L.append("FEATURES (pool: in the ceilings, marginals and correlations; ref: scored and paired only):")
     for n in names:
         f = FEATURES[n]
-        L.append(f"  {n:15s} {f.group:9s} {f.lag:9s} {f.doc}")
+        L.append(f"  {n:15s} {f.group:12s} {f.lag:9s} {'pool' if n in cands else 'ref ':4s} {f.doc}")
     L.append("")
     L.append(f"RESTORED CHECKS: {parity['summary']}")
     L.append("")
@@ -1580,7 +1863,44 @@ def report(tracks: list[dict], names, an: dict, rest: dict, parity: dict) -> str
         L.append(f"    tracks up vs the fold: {v['tracks_up_vs_fold'] or 'none'}; vs {rest['best_current']}: "
                  f"{v['tracks_up_vs_best'] or 'none'}")
         L.append("    vs " + rest["best_current"] + ": " + " ".join(f"{k}={cellstr(c)}" for k, c in v["vs_best"].items()))
+    L += report_groups(an["groups"])
+    if an.get("snare"):
+        L += report_snare(an["snare"])
     return "\n".join(L)
+
+
+def report_groups(g: dict) -> list[str]:
+    L = ["", "GROUP MARGINALS (plan 7 item 8; one fixed window mask per track: the windows every pool feature counts):"]
+    for k, v in g["families"].items():
+        L.append(f"  {k:18s} {', '.join(v)}")
+    for rd in READINGS:
+        x = g[rd]
+        fu = x["full"]
+        L.append(f"  PL_{rd}: every family: hindsight {f3(fu['hindsight'])} / micro {f3(fu['hindsight_micro'])} / causal "
+                 f"{MARGINAL_LOOKBACK:g}s {f3(fu['causal'])}")
+        L.append(f"  {'family':18s} {'removed: hindsight / micro / causal':38s} alone: hindsight / micro / causal")
+        for k in g["families"]:
+            a, b = x["removed"][k], x["alone"][k]
+            L.append(f"  {k:18s} {f3(a['hindsight'])} / {f3(a['hindsight_micro'])} / {f3(a['causal'])}"
+                     f"{'':16s} {f3(b['hindsight'])} / {f3(b['hindsight_micro'])} / {f3(b['causal'])}")
+        L.append(f"  complementarity (PL_{rd}, hindsight: two families together less the better alone):")
+        for k, v in sorted(x["pair"].items(), key=lambda kv: -(kv[1] if kv[1] is not None else -9)):
+            L.append(f"    {k:40s} {f3(v)}")
+    return L
+
+
+def report_snare(sn: dict) -> list[str]:
+    L = ["", "THE SNARE MEMORY BY PL (plan 4.28, 7 item 5; pre-registered rows, B minus A per track):"]
+    for k, r in sn["primary"].items():
+        L.append(f"  {k} ({r['b']} - {r['a']}): {r['reading']}")
+        for rd in READINGS:
+            L.append(f"    PL_{rd}: {V.line(r[rd])}; Holm p {f3(r['adj_' + rd])}")
+        L.append(f"    tracks down (PL_f; a later investigation, not a veto): {r['down'] or 'none'}; mean over the "
+                 f"non-four-on-the-floor tracks {f3(r['non_4otf_mean_f'])}")
+    for k, r in sn["secondary"].items():
+        L.append(f"  {k} ({r['b']} - {r['a']}): PL_f {r['reading']['f']}; PL_u {r['reading']['u']}")
+        L.append(f"    PL_f: {V.line(r['f'])}")
+    return L
 
 
 def parity_summary(tracks: list[dict], synth: list[dict]) -> dict:
@@ -1593,6 +1913,9 @@ def parity_summary(tracks: list[dict], synth: list[dict]) -> dict:
         for sh, chk in t.get("restored_check_shifts", {}).items():
             if chk["differs"]:
                 differs[f"{t['track']} {sh:+g}"] = chk["differs"]
+    s3src = {f"{t['track']} {k}": c["differs"] for t in tracks for k, c in t.get("s3_source_check", {}).items()
+             if c["differs"]}
+    n_s3src = sum(len(t.get("s3_source_check", {})) for t in tracks)
     n_calls = sum(x.get("restored_check", {}).get("calls", 0) for x in runs)
     pr = [x for x in runs if "pre402" in x]
     bad = {x["track"]: x["pre402"]["mismatch"][:1] for x in pr if x["pre402"]["mismatch"]}
@@ -1603,9 +1926,12 @@ def parity_summary(tracks: list[dict], synth: list[dict]) -> dict:
     for x in pr:
         for k in (x["pre402"].get("stopped") or {}).get("differs", ["end of run"]):
             stops[k] = stops.get(k, 0) + 1
-    ok = not differs and (not pr or (not bad and caught > 0 and compared > 0))
+    ok = not differs and not s3src and (not pr or (not bad and caught > 0 and compared > 0))
     text = (f"the restored build equals today's harness in every other output on {len(runs)} runs ({n_calls} cycle "
             f"calls)" + (f", DIFFERS on {differs}" if differs else "") + "; ")
+    if n_s3src:
+        text += (f"the snare memory runs (S3 on snare D or the high band, couplings replayed) move nothing else on "
+                 f"{n_s3src} runs" + (f", DIFFER on {s3src}" if s3src else "") + "; ")
     if pr:
         text += (f"its removed fields equal the pre-#402 firmware's on {compared} of {total} cycle calls compared "
                  f"(until the cycles differ) over {len(pr)} runs: " + ("all equal" if not bad else f"MISMATCH on "
@@ -1614,7 +1940,8 @@ def parity_summary(tracks: list[dict], synth: list[dict]) -> dict:
                  + f"; where the runs part (runs per differing input): {stops}")
     else:
         text += "pre-#402 parity not run (no --pre402-harness)"
-    return {"ok": ok, "summary": text, "differs": differs, "pre402_mismatch": bad, "compared": compared,
+    return {"ok": ok, "summary": text, "differs": differs, "s3_source_differs": s3src, "pre402_mismatch": bad,
+            "compared": compared,
             "calls": total, "mutant_caught": caught, "stops": stops}
 
 
@@ -1665,8 +1992,8 @@ def main() -> int:
         raise SystemExit("the first shift must be 0 (the reference run)")
     stems = [s for s in a.tracks.split(",") if s] or list(reviewed())
     names = list(FEATURES)
-    if not a.restored_harness:   # without the restored build the restored rows can't be read
-        names = [n for n in names if FEATURES[n].group != "restored"]
+    if not a.restored_harness:   # without the restored build the restored and snare memory rows can't be read
+        names = [n for n in names if FEATURES[n].group not in ("restored", "snare memory")]
     print(f"tracks: {len(stems)} ({', '.join(stems)}); features {len(names)}; shifts {shifts}; jobs {a.jobs}",
           flush=True)
     synth: list[dict] = []
