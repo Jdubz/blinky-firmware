@@ -4,9 +4,9 @@ lock (plan 4.26) in period_lock_study.py.
 
 One run with the hook off gives the signals trace. From it, per tempo decision:
   S1    S1's lock L (the trace's lock_period while locked; absent before the first lock), as the chip reports it
-  vote  S2's kick+snare vote, the mode of the merged kick and high-band event intervals (rhythm_signals_ref.ioi_period
-        on the mirror's rings; RhythmSignals::onDecision's fifth vote), absent without a kick event in the last 2 s
-        (S2's evidence gate) or when it abstains
+  vote  S2's kick+snare vote, the mode of the merged kick and high-band event intervals (RhythmSignals::kickHighVote,
+        onDecision's fifth vote, from the harness's --vote-dump: the chip's C++, no mirror), absent without a kick
+        event in the last 2 s (S2's evidence gate, hasEvidence) or when it abstains
 Each becomes a per-frame series (write_family_file): at a frame, the value of the newest decision strictly before it,
 so a snapshot never reads its own decision or a later one. The harness re-runs with --family (that series) and
 --family-filter: 1 keeps the candidates in its x1/x2/x4 family (R5), 2 those at its own multiple (ratio 1), else its
@@ -32,7 +32,6 @@ from pathlib import Path
 import numpy as np
 
 import confidence_study as C
-import rhythm_signals_ref as M
 import rhythm_xref as X
 
 FPS = 62.5
@@ -85,27 +84,17 @@ def s1_series(trace: list) -> list[tuple[int, float]]:
     return [(int(ins[0]), float(out[0]) if int(out[1]) else 0.0) for kind, ins, out in trace if kind == "D"]
 
 
-def vote_series(trace: list) -> list[tuple[int, float]]:
-    """(decision frame, S2's kick+snare vote at it, 0 = absent) per D call: the mirror replays the trace's calls (its
-    rings are the chip's, L3) and reads the merged vote with S2's evidence gate (a kick event at most 2 s back).
-    Marked for retirement (owner, 2026-12-09: one implementation of chip logic, the C++): this reads the vote through
-    the Python mirror. If the vote variant is used again, the harness dumps RhythmSignals' own merged vote per decision
-    instead, and this goes."""
-    rs, out = M.RhythmSignals(), []
-    for kind, ins, _ in trace:
-        if kind == "F":
-            rs.on_frame(int(ins[0]), ins[1], ins[2], ins[3])
-        elif kind == "D":
-            f = int(ins[0])
-            ev = rs.have_kick and ((f - rs.last_kick) & 0xFFFFFFFF) <= EVIDENCE_FRAMES
-            v = float(M.ioi_period([rs.kicks, rs.highs], f)) if ev else 0.0
-            out.append((f, v if v > 0 else 0.0))
-            rs.on_decision(f, ins[1], [int(x) for x in ins[2:5]], ins[5:8])
-        elif kind == "C":
-            rs.on_cycle(int(ins[0]), ins[1], ins[2])
-        elif kind == "P":
-            rs.on_pattern(ins)
-    return out
+def vote_series(vote_dump: Path, trace: list) -> list[tuple[int, float]]:
+    """(decision frame, S2's kick+snare vote at it, 0 = absent) per D call: the harness's --vote-dump, written by the
+    chip's own C++ after each decision (RhythmSignals::kickHighVote, with hasEvidence as S2's gate: a kick event at most
+    2 s back). Until 2026-12-10 this replayed the trace through the Python mirror (rhythm_signals_ref); the owner's rule
+    is one implementation of chip logic, the C++. The dump's frames must be the trace's decisions, one for one."""
+    rows = np.atleast_1d(np.genfromtxt(vote_dump, delimiter=",", names=True))
+    dec = [int(ins[0]) for kind, ins, _ in trace if kind == "D"]
+    got = [int(r["frame"]) for r in rows] if len(rows) and rows.dtype.names else []
+    if got != dec:
+        raise ValueError(f"{vote_dump}: {len(got)} vote lines for {len(dec)} decisions in the trace, or other frames")
+    return [(int(r["frame"]), float(r["vote"]) if int(r["evidence"]) and float(r["vote"]) > 0 else 0.0) for r in rows]
 
 
 def per_frame(series: list[tuple[int, float]], n_frames: int) -> np.ndarray:
@@ -140,7 +129,7 @@ def run_variant(exe: str, pcm: Path, d: Path, name: str, family_file: Path | Non
                 fps: float = 60.0) -> Variant:
     """One harness run with every dump rhythm_xref reads; with family_file, the hook on at `mode`."""
     d.mkdir(parents=True, exist_ok=True)
-    args = list(extra)
+    args = list(extra) + [f"--vote-dump={d / 'vote.csv'}"]
     fd = None
     if family_file is not None:
         fd = d / "filter.csv"
@@ -158,7 +147,8 @@ def whatif(exe: str, pcm: Path, d: Path, variants=tuple(VARIANTS), extra=(), fps
     d.mkdir(parents=True, exist_ok=True)
     off = run_variant(exe, pcm, d / "off", "off", None, 0, extra, fps)
     n = int(max(int(ins[0]) for k, ins, _ in off.run.trace if k == "F")) + 2
-    series = {"S1": per_frame(s1_series(off.run.trace), n), "vote": per_frame(vote_series(off.run.trace), n)}
+    series = {"S1": per_frame(s1_series(off.run.trace), n),
+              "vote": per_frame(vote_series(d / "off" / "vote.csv", off.run.trace), n)}
     out = {"off": off, "series": series}
     for name in variants:
         src, mode = VARIANTS[name]

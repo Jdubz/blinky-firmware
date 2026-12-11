@@ -132,6 +132,12 @@ jobs:
           build/test_snare_score
           g++ -std=c++17 -Wall -Wextra -Werror $opt -g $UB -Iblinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
           build/test_pattern_lock_signal
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g $UB -DBLINKY_HOST_HARNESS -Iblinky-things tests/unit/test_s3_source.cpp -o build/test_s3_source
+          build/test_s3_source
+        done
+        for m in 1 2 3 4; do
+          g++ -std=c++17 -O1 -DBLINKY_HOST_HARNESS -DRS_HOST_MUTANT=$m -Iblinky-things tests/unit/test_s3_source.cpp -o build/test_s3_source_m$m
+          if build/test_s3_source_m$m > /dev/null; then echo "S3 source mutant $m passed the tests"; exit 1; fi
         done
         # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless
         # DEADLYSIGNAL; setarch -R is refused under Docker's seccomp). https://reviews.llvm.org/D148280

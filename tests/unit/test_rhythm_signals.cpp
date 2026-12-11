@@ -391,6 +391,32 @@ static void testIoiBoundaries() {
     CHECK(voteOf(d, 5, 400) == 79.0f, "a 79-frame interval is in: vote %f", voteOf(d, 5, 400));
 }
 
+// S2's kick+snare vote and its evidence gate as the harness's --vote-dump reads them (kickHighVote, hasEvidence;
+// item 8's vote series since 2026-12-10, period_whatif.vote_series): kicks every 30 frames from frame 30 to 570 with a
+// high-band hit 15 frames after each, both through the real pickers (onFrame). The merged intervals are 15 frames (the
+// kicks alone would vote 30); too few intervals before the fifth event abstain (0); the gate holds while the last kick
+// (570) is at most 125 frames old, inclusive, and the vote itself still reads the rings after the gate closes.
+static void testKickHighVoteAndEvidence() {
+    RhythmSignals r;
+    float v60 = -1.0f, v300 = -1.0f, v594 = -1.0f, kick300 = -1.0f;
+    bool ev594 = false, ev695 = false, ev696 = true, ev0 = true;
+    for (uint32_t f = 1; f < 800; f++) {
+        const bool on = f % 30 == 0 && f < 600, hi = (f + 15) % 30 == 0 && f > 15 && f < 600;
+        r.onFrame(f, on ? 0.5f : 0.0f, hi ? 0.05f : 0.0f, (on || hi) ? 50.0f : 0.0f);
+        if (f == 1) ev0 = r.hasEvidence(f);
+        if (f == 60) v60 = r.kickHighVote(f);
+        if (f == 300) { v300 = r.kickHighVote(f); kick300 = RhythmSignalsTest::kickVote(r, f); }
+        if (f == 594) { v594 = r.kickHighVote(f); ev594 = r.hasEvidence(f); }
+        if (f == 695) ev695 = r.hasEvidence(f);
+        if (f == 696) ev696 = r.hasEvidence(f);
+    }
+    CHECK(!ev0, "no kick yet: no evidence");
+    CHECK(v60 == 0.0f, "three events (two intervals) abstain: vote %f", v60);
+    CHECK(v300 == 15.0f && kick300 == 30.0f, "merged vote 15 (kicks alone 30): %f, %f", v300, kick300);
+    CHECK(v594 == 15.0f && ev594, "the vote and the gate 24 frames after the last kick: %f, %d", v594, ev594 ? 1 : 0);
+    CHECK(ev695 && !ev696, "the gate: 125 frames after the last kick in, 126 out (%d, %d)", ev695 ? 1 : 0, ev696 ? 1 : 0);
+}
+
 // Events are stored mod 65536 and dropped once EVENT_KEEP (32768) frames old, and all of them after a jump that long in
 // the frame clock: no stored age is ambiguous. S1's evidence keeps the last kick's full frame.
 static void testEventsDroppedAt32768() {
@@ -851,6 +877,7 @@ int main() {
     testS3SeesEveryKickOfALongCycle();
     testKickVoteReadsTheNewest96();
     testIoiBoundaries();
+    testKickHighVoteAndEvidence();
     testEventsDroppedAt32768();
     testBinCapEdge();
     testLockSupportTimeConstant();
