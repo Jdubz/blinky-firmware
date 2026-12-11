@@ -33,6 +33,8 @@
 //   --pl-variant=K|K_freeze|K_hold|K_snare  the predicted-hits rule (default: the chips', PatternLockSignal::DEFAULT_VARIANT)
 //   --pl-lock-off=N  the misses in a row that turn the lock off (default 8)
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
+//   --pl-record=PATH  after each cycle call: the cycle record, the stream's "plr" text (PatternLockSignal::
+//                     formatRecord)
 //   The harness checks the signal's invariants as it runs (bins within the cycle, hits <= n <= 16, the next hit ahead
 //   of the frame and within three periods) and exits 1 on a violation.
 // --level-dump=PATH: one row per spectral frame: sframe,end_sample,loop,level,mic_level,valley,peak. level is rhythm
@@ -150,7 +152,8 @@ int usage() {
         "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
         "  --snare-restarts=PATH  the frame of each new-track signal (the snare normaliser restarts after it)\n"
         "  --no-snare=1  the snare score off (stage D, L4)\n"
-        "  --pl-variant=K|K_freeze|K_hold|K_snare --pl-lock-off=N --pl-dump=PATH  the pattern lock signal (plan 4.27)\n"
+        "  --pl-variant=K|K_freeze|K_hold|K_snare --pl-lock-off=N --pl-dump=PATH\n"
+        "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n"
         "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n");
@@ -595,6 +598,7 @@ static const char* g_snareDump = nullptr;     // --snare-dump=PATH (stage D)
 static const char* g_snareFullDump = nullptr; // --snare-full-dump=PATH (stage D, the ESP32-S3's configuration)
 static const char* g_snareRestarts = nullptr; // --snare-restarts=PATH (the snare normaliser's new-track signals)
 static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern lock signal after each cycle call (4.27)
+static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
 static int g_plVariant = -1;                  // --pl-variant=NAME (PatternLockSignal::Variant)
 static double g_plLockOff = -1.0;             // --pl-lock-off=N
 static unsigned g_plViolations = 0;           // the pattern lock signal's invariants, checked as the harness runs
@@ -603,17 +607,49 @@ namespace SignalsTrace {
 FILE* out = nullptr;
 FILE* s3Out = nullptr;
 FILE* plOut = nullptr;
+FILE* plRecOut = nullptr;
+// The cycle record against the signal it reports (plan 4.27): read consistently after the call, every field the
+// signal's own, the masks bit for bit, the fold within its bins.
+bool recordOk(const PatternLockSignal& pl, uint32_t frame, PatternLockSignal::Record& rec) {
+    if (!pl.record(rec)) return false;
+    bool ok = rec.cycle == pl.cycles() && rec.frame == frame && rec.len == pl.len() && rec.locked == pl.locked() &&
+              rec.foldLocked == pl.foldLocked() && rec.variant == pl.variant() && rec.foldLen == pl.foldLen() &&
+              rec.foldLen >= 0 && rec.foldLen <= PatternLockSignal::MAX_BINS && pl.foldRefused() == 0 &&
+              (rec.foldLen >= 3 || [&] {
+                  for (int j = 0; j < rec.foldLen; j++)
+                      if (pl.foldPredicted(j)) return false;
+                  return true;
+              }());
+    for (int j = 0; ok && j < PatternLockSignal::MASK_BYTES * 8; j++) {
+        const bool m = (rec.mask[j >> 3] >> (j & 7)) & 1u, f = (rec.fold[j >> 3] >> (j & 7)) & 1u;
+        ok = m == pl.predicted(j) && f == pl.foldPredicted(j);
+    }
+    return ok;
+}
 // After a cycle call: the pattern lock signal's cycle (plan 4.27), and its invariants.
 void plDump(const float* in, const RhythmSignals& r) {
     const PatternLockSignal& pl = r.patternLock();
     const int len = pl.len();
     const uint32_t frame = static_cast<uint32_t>(in[0]);
+    PatternLockSignal::Record rec;
     if (len < 1 || len > PatternLockSignal::MAX_BINS || pl.cycleFrame() != frame || pl.hits() > pl.historyLength() ||
-        pl.historyLength() > PatternLockSignal::HIST || (len < 3 && pl.predictedCount() > 0)) {
-        std::fprintf(stderr, "pattern lock invariant: frame %u len %d cycle %u hits %d n %d predicted %d\n",
-                     static_cast<unsigned>(frame), len, static_cast<unsigned>(pl.cycleFrame()), pl.hits(),
-                     pl.historyLength(), pl.predictedCount());
+        pl.historyLength() > PatternLockSignal::HIST || (len < 3 && pl.predictedCount() > 0) ||
+        pl.foldHits() > pl.foldHistoryLength() || pl.foldHistoryLength() > PatternLockSignal::HIST ||
+        !recordOk(pl, frame, rec)) {
+        std::fprintf(stderr, "pattern lock invariant: frame %u len %d cycle %u hits %d n %d predicted %d fold %d/%d "
+                     "refused %u\n", static_cast<unsigned>(frame), len, static_cast<unsigned>(pl.cycleFrame()),
+                     pl.hits(), pl.historyLength(), pl.predictedCount(), pl.foldHits(), pl.foldHistoryLength(),
+                     static_cast<unsigned>(pl.foldRefused()));
         g_plViolations++;
+    } else if (plRecOut) {
+        char buf[PatternLockSignal::RECORD_CHARS];
+        const int n = PatternLockSignal::formatRecord(rec, buf);
+        if (n <= 0 || n >= PatternLockSignal::RECORD_CHARS) {
+            std::fprintf(stderr, "pattern lock record: %d characters (limit %d)\n", n,
+                         PatternLockSignal::RECORD_CHARS - 1);
+            g_plViolations++;
+        }
+        std::fprintf(plRecOut, "%s\n", buf);
     }
     if (!plOut) return;
     std::fprintf(plOut, "%u,%.6g,%.6g,%d,%d,%d,%d,%u|", static_cast<unsigned>(frame), pl.cycleBack(), pl.cyclePeriod(),
@@ -811,6 +847,10 @@ int main(int rawArgc, char** rawArgv) {
                 g_snareRestarts = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--pl-record=", 12) == 0) {
+                g_plRecord = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--pl-dump=", 10) == 0) {
                 g_plDump = eq + 1;
                 continue;
@@ -1000,6 +1040,13 @@ int main(int rawArgc, char** rawArgv) {
         SignalsTrace::plOut = std::fopen(g_plDump, "w");
         if (!SignalsTrace::plOut) {
             std::fprintf(stderr, "cannot open %s\n", g_plDump);
+            return 2;
+        }
+    }
+    if (g_plRecord) {
+        SignalsTrace::plRecOut = std::fopen(g_plRecord, "w");
+        if (!SignalsTrace::plRecOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_plRecord);
             return 2;
         }
     }
@@ -1279,6 +1326,7 @@ int main(int rawArgc, char** rawArgv) {
     if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
     if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);
     if (FrameDump::out) std::fclose(FrameDump::out);
+    if (SignalsTrace::plRecOut) std::fclose(SignalsTrace::plRecOut);
     if (LevelDump::out) std::fclose(LevelDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);

@@ -28,13 +28,25 @@
 // events in [start - 50 ms, next start - 50 ms): a hit predicted in a cycle's last 50 ms then had its event in the
 // next window, two misses for a right prediction, found writing these tests, 2026-12-10.)
 //
+// The chip's fold beside it (the reference every pre-registered row pairs against, plan 4.27): at each cycle report
+// the pattern AudioTracker holds (plpPattern_, the bass-flux fold the pattern bias reads) gives its predicted bins by
+// the same peak rule (local maxima >= 0.5, circular; none under 3 bins), placed at j P / n of the cycle in force, and
+// the same lock rule runs on them against the same gated kick events, so the fold has a lock state too.
+//
+// The cycle record (reported only; plan 4.27, "The pattern lock signal on the box's chips"): what a scorer needs to
+// place each cycle's predictions on the chip's frame clock, for the signal and the fold alike: the cycle's number,
+// variant, report frame, start (`back`, Q16) and period (Q16), both locks, and both whole masks. record() copies it
+// consistently (a sequence count, odd while onCycle runs: on the ESP32-S3 the stream reads it from the other core);
+// writeRecord() writes it as the stream's "plr" array, and the host harness's --pl-record writes the same bytes.
+//
 // Times: positions and distances are Q16 fixed point (1/65536 frame) relative to the report frame, so equal epoch
 // values are exactly equal (the Winsorizing's choice of which epoch to drop is then decided by the rule, not by float
 // rounding at the positions' magnitude) and the check's distances tie exactly. C++11 (the nRF52840 core's gnu++11);
 // no NaN anywhere (-Ofast): "none" is a flag.
 //
-// Memory (R6): about 0.5 KB, inside RhythmSignals' 4 KB. The fold's per-bin values use the caller's scratch (two
-// arrays of MAX_BINS floats: AudioTracker's updatePlpAnalysis buffers, idle at a cycle report); without it the fold is
+// Memory (R6): about 0.8 KB, inside RhythmSignals' 4 KB (the reference's mask and its check: about 0.17 KB of it). The
+// fold's per-bin values use the caller's scratch (two arrays of MAX_BINS floats: AudioTracker's updatePlpAnalysis
+// buffers, idle at a cycle report); without it the fold is
 // skipped (no predicted hits). The check's matching works per run of events and predictions closer than 50 ms
 // (independent of each other), at most RUN items a side (PEND carried between reports); a longer run is split
 // (counted: runSplits()).
@@ -117,14 +129,21 @@ public:
     }
 
     // A cycle of `periodF` frames began `back` frames before `frame`: the cycle that ended is checked, then the new
-    // cycle's predicted hits are computed (a, b: MAX_BINS floats each, or nullptr: none).
-    void onCycle(uint32_t frame, float back, float periodF, float* a, float* b) {
+    // cycle's predicted hits are computed (a, b: MAX_BINS floats each, or nullptr: none). fold: the pattern the tracker
+    // holds at this report (foldLen bins; nullptr or 0: none), the reference's predicted bins.
+    void onCycle(uint32_t frame, float back, float periodF, float* a, float* b, const float* fold = nullptr,
+                 int foldLen = 0) {
+        // odd while the cycle's state changes (record()); on one task (the nRF52840) nothing reads it meanwhile
+        __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_RELEASE);
         const int32_t backQ = (int32_t)lroundf(back * (float)Q);
         const int32_t pQ = (int32_t)lroundf(periodF * (float)Q);
         // the cycle in force becomes the previous one: its bins up to this cycle's start are still to be checked
         if (haveCur_) {
-            memcpy(prevMask_, mask_, MASK_BYTES);
-            prevLen_ = curLen_;
+            memcpy(sig_.prevMask, mask_, MASK_BYTES);
+            sig_.prevLen = curLen_;
+            memcpy(ref_.prevMask, PL_MUTANT == 11 ? mask_ : foldMask_, MASK_BYTES);   // mutant 11: see below
+            ref_.prevLen = PL_MUTANT == 11 ? curLen_ : foldLen_;
             prevFrame_ = curFrame_;
             prevBackQ_ = curBackQ_;
             prevPQ_ = curPQ_;
@@ -151,13 +170,18 @@ public:
         curP_ = periodF;
         haveCur_ = true;
         cycles_++;
-        feed(frame);
+        setFold(fold, foldLen);
+        feed(sig_, mask_, curLen_, frame);
+        // mutant 11: the fold's check reads the signal's bins (and the previous cycle's, above)
+        if (PL_MUTANT == 11) feed(ref_, mask_, curLen_, frame);
+        else feed(ref_, foldMask_, foldLen_, frame);
+        __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELEASE);
     }
 
     // --- outputs ---
-    bool locked() const { return locked_; }
-    int historyLength() const { return histN_; }
-    int hits() const { return popcount16((uint16_t)(hist_ & lowMask(histN_))); }
+    bool locked() const { return sig_.locked; }
+    int historyLength() const { return sig_.histN; }
+    int hits() const { return popcount16((uint16_t)(sig_.hist & lowMask(sig_.histN))); }
     // The predicted bins of the cycle in force (len() bins; 1 bin and none set when there is no pattern).
     int len() const { return haveCur_ ? curLen_ : 0; }
     bool predicted(int j) const { return j >= 0 && j < curLen_ && bitAt(mask_, (uint32_t)j); }
@@ -171,7 +195,91 @@ public:
     float cycleBack() const { return (float)curBackQ_ / (float)Q; }
     float cyclePeriod() const { return curP_; }
     uint32_t cycles() const { return cycles_; }
-    uint32_t runSplits() const { return runSplits_; }
+    uint32_t runSplits() const { return sig_.runSplits; }
+    // The chip's fold at the cycle in force (the reference): its bins (0: no pattern at the report), predicted bins and
+    // lock state (the same rule on its predictions); fold patterns refused as longer than MAX_BINS (never on the chip:
+    // AudioTracker's patterns fit, static_assert there).
+    int foldLen() const { return haveCur_ ? foldLen_ : 0; }
+    bool foldPredicted(int j) const { return j >= 0 && j < foldLen_ && bitAt(foldMask_, (uint32_t)j); }
+    bool foldLocked() const { return ref_.locked; }
+    int foldHits() const { return popcount16((uint16_t)(ref_.hist & lowMask(ref_.histN))); }
+    int foldHistoryLength() const { return ref_.histN; }
+    uint32_t foldRefused() const { return foldRefused_; }
+
+    // --- the cycle record ---
+    struct Record {
+        uint32_t cycle, frame;   // the cycle's number (1 = the first report) and its report frame
+        int32_t backQ, pQ;       // its start, Q16 frames before `frame`, and its period, Q16 frames
+        int16_t len, foldLen;    // the signal's bins (1 with none set: no pattern) and the fold's (0: none)
+        uint8_t variant;
+        bool locked, foldLocked;   // both locks after this report's check
+        uint8_t mask[MASK_BYTES], fold[MASK_BYTES];   // bin j at byte j / 8, bit j % 8
+    };
+    // The cycle in force as one consistent record: false before the first report, or while onCycle is running (on the
+    // ESP32-S3 it runs on the audio core; the caller tries again later). A sequence count read before and after the
+    // copy (odd while onCycle runs) tells a torn copy.
+    bool record(Record& r) const {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            const uint32_t s0 = __atomic_load_n(&seq_, __ATOMIC_ACQUIRE);
+            if ((s0 & 1u) && PL_MUTANT != 12) continue;   // mutant 12: a copy taken while onCycle runs
+            if (!haveCur_) return false;
+            r.cycle = cycles_;
+            r.frame = curFrame_;
+            r.backQ = curBackQ_;
+            r.pQ = curPQ_;
+            r.len = curLen_;
+            r.foldLen = foldLen_;
+            r.variant = variant_;
+            r.locked = sig_.locked;
+            r.foldLocked = ref_.locked;
+            memcpy(r.mask, mask_, MASK_BYTES);
+            memcpy(r.fold, foldMask_, MASK_BYTES);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            if (__atomic_load_n(&seq_, __ATOMIC_RELAXED) == s0) return true;
+        }
+        return false;
+    }
+    // The longest formatRecord() text plus its NUL: [c,v,f,bq,pq,k,n,"mask",fn,"fold",fk] with 10-digit counters,
+    // 11-character Q16 values, 3-digit lengths and MAX_BINS bins of hex in each mask.
+    static constexpr int RECORD_CHARS = 1 + 10 + 1 + 1 + 1 + 10 + 1 + 11 + 1 + 11 + 1 + 1 + 1 + 3 + 1 +
+                                        (2 + 2 * MASK_BYTES) + 1 + 3 + 1 + (2 + 2 * MASK_BYTES) + 1 + 1 + 1 + 1;
+    // The record as the stream's "plr" JSON array: [cycle, variant, frame, backQ, pQ, lock, len, "mask", foldLen,
+    // "fold", foldLock]. A mask is ceil(len / 8) bytes in hex, byte 0 first, each byte's bit k bin 8 i + k (an empty
+    // string for no bins). Integers only: nothing rounds. Each character goes to out.put(char) (the stream writes it
+    // straight into its line: no buffer on the loop task's stack).
+    template <class Out>
+    static void writeRecord(const Record& r, Out& out) {
+        out.put('[');
+        putUint(out, r.cycle);
+        out.put(',');
+        putUint(out, r.variant);
+        out.put(',');
+        putUint(out, r.frame);
+        out.put(',');
+        putInt(out, r.backQ);
+        out.put(',');
+        putInt(out, r.pQ);
+        out.put(',');
+        out.put(r.locked ? '1' : '0');
+        out.put(',');
+        putUint(out, (uint32_t)(r.len > 0 ? r.len : 0));
+        putHexMask(out, r.mask, r.len);
+        putUint(out, (uint32_t)(r.foldLen > 0 ? r.foldLen : 0));
+        putHexMask(out, r.fold, r.foldLen);
+        out.put(r.foldLocked ? '1' : '0');
+        out.put(']');
+    }
+    // writeRecord into a char buffer of RECORD_CHARS, NUL-terminated; returns the length (the host harness's
+    // --pl-record, and the tests).
+    static int formatRecord(const Record& r, char* buf) {
+        struct Chars {
+            char* p;
+            void put(char c) { *p++ = c; }
+        } out = {buf};
+        writeRecord(r, out);
+        *out.p = '\0';
+        return (int)(out.p - buf);
+    }
     // The last fold's epochs taken and skipped (K_FREEZE's breaks); 0 when it had none.
     int lastEpochs() const { return lastEpochs_; }
     int lastSkipped() const { return lastSkipped_; }
@@ -213,6 +321,71 @@ public:
     static int64_t offsetQ(int j, int32_t pQ, int nb) { return (int64_t)j * pQ / nb; }
 
 private:
+    // The peak rule (the fold's and every candidate's predicted bins): local maxima >= 0.5 of a circular pattern of nb
+    // bins, the later of two equal neighbours; none under 3 bins.
+    static void peakMask(const float* a, int nb, uint8_t* m) {
+        if (nb < 3) return;
+        for (int j = 0; j < nb; j++) {
+            const float p = a[j], l = a[j == 0 ? nb - 1 : j - 1], r = a[j == nb - 1 ? 0 : j + 1];
+            if (p >= l && p > r && p >= 0.5f) set(m, (uint32_t)j);
+        }
+    }
+    // The reference's bins at this report: the peak rule on the tracker's pattern.
+    void setFold(const float* fold, int n) {
+        memset(foldMask_, 0, MASK_BYTES);
+        foldLen_ = 0;
+        if (!fold || n <= 0) return;
+        if (n > MAX_BINS) {   // never on the chip (AudioTracker's static_assert): counted, and the harness fails on it
+            foldRefused_++;
+            return;
+        }
+        foldLen_ = (int16_t)n;
+        if (PL_MUTANT == 10) {   // mutant 10: the record's fold is the signal's own mask
+            memcpy(foldMask_, mask_, MASK_BYTES);
+            foldLen_ = curLen_;
+            return;
+        }
+        peakMask(fold, n, foldMask_);
+    }
+    template <class Out>
+    static void putUint(Out& out, uint32_t v) {
+        char t[10];
+        int n = 0;
+        do {
+            t[n++] = (char)('0' + v % 10u);
+            v /= 10u;
+        } while (v);
+        while (n) out.put(t[--n]);
+    }
+    template <class Out>
+    static void putInt(Out& out, int32_t v) {
+        if (v < 0) {
+            out.put('-');
+            putUint(out, (uint32_t)0 - (uint32_t)v);
+        } else {
+            putUint(out, (uint32_t)v);
+        }
+    }
+    // ,"<hex>", after a length: ceil(n / 8) bytes of the mask
+    template <class Out>
+    static void putHexMask(Out& out, const uint8_t* m, int n) {
+        static const char H[] = "0123456789abcdef";
+        out.put(',');
+        out.put('"');
+        const int bytes = n > 0 ? (n + 7) / 8 : 0;
+        for (int i = 0; i < bytes; i++) {
+            if (PL_MUTANT == 13) {   // mutant 13: the nibbles swapped
+                out.put(H[m[i] & 15]);
+                out.put(H[m[i] >> 4]);
+                continue;
+            }
+            out.put(H[m[i] >> 4]);
+            out.put(H[m[i] & 15]);
+        }
+        out.put('"');
+        out.put(',');
+    }
+
     static bool bitAt(const uint8_t* m, uint32_t i) { return (m[i >> 3] >> (i & 7)) & 1u; }
     static void set(uint8_t* m, uint32_t i) { m[i >> 3] = (uint8_t)(m[i >> 3] | (1u << (i & 7))); }
     static void clr(uint8_t* m, uint32_t i) { m[i >> 3] = (uint8_t)(m[i >> 3] & ~(1u << (i & 7))); }
@@ -403,11 +576,7 @@ private:
         }
         const float range = mx - mn;
         for (int j = 0; j < nb; j++) a[j] = range > 1e-10f ? (a[j] - mn) / range : 0.0f;
-        if (nb >= 3)
-            for (int j = 0; j < nb; j++) {
-                const float p = a[j], l = a[j == 0 ? nb - 1 : j - 1], r = a[j == nb - 1 ? 0 : j + 1];
-                if (p >= l && p > r && p >= 0.5f) set(m, (uint32_t)j);
-            }
+        peakMask(a, nb, m);
         return nb;
     }
 
@@ -418,17 +587,30 @@ private:
     };
     static constexpr int32_t MAX_SPAN = 16384;   // frames: the stream's reach back from a report (|t| < 2^31 in Q16)
 
-    void outcome(bool hit) {
-        hist_ = (uint16_t)((hist_ << 1) | (hit ? 1u : 0u));
-        if (histN_ < HIST) histN_++;
+    // One predictor's check against the gated kick events (the lock rule): the signal's, and the fold's (the
+    // reference).
+    struct Check {
+        uint8_t prevMask[MASK_BYTES] = {0};   // the previous cycle's bins (checked up to this cycle's start)
+        int32_t pendT[2][PEND] = {{0}};       // the open run carried to the next report: events', predictions' times
+        uint8_t pendN[2] = {0, 0};
+        uint32_t fed = 0, runSplits = 0;
+        uint16_t hist = 0;
+        int16_t prevLen = 0;
+        uint8_t histN = 0;
+        bool haveFed = false, locked = false;
+    };
+
+    void outcome(Check& c, bool hit) const {
+        c.hist = (uint16_t)((c.hist << 1) | (hit ? 1u : 0u));
+        if (c.histN < HIST) c.histN++;
         const int off = PL_MUTANT == 1 ? 1 : lockOff_;   // mutant 1: no dead band
-        if (histN_ >= LOCK_ON && (hist_ & lowMask(LOCK_ON)) == lowMask(LOCK_ON)) locked_ = true;
-        else if (histN_ >= off && (hist_ & lowMask(off)) == 0) locked_ = false;
+        if (c.histN >= LOCK_ON && (c.hist & lowMask(LOCK_ON)) == lowMask(LOCK_ON)) c.locked = true;
+        else if (c.histN >= off && (c.hist & lowMask(off)) == 0) c.locked = false;
     }
 
     // The canonical matching on one run (closest pairs first by (distance, event, prediction); then for each free
     // event in order an augmenting path, neighbours nearest first), then its outcomes in time order.
-    void settle(Item* ev, int ne, Item* pr, int np) {
+    void settle(Check& c, Item* ev, int ne, Item* pr, int np) const {
         for (int i = 0; i < ne; i++) ev[i].match = -1;
         for (int j = 0; j < np; j++) pr[j].match = -1;
         for (;;) {   // closest first
@@ -457,10 +639,10 @@ private:
             while (j < np && pr[j].match >= 0) j++;
             if (i >= ne && j >= np) break;
             if (j >= np || (i < ne && (ev[i].t < pr[j].t || (ev[i].t == pr[j].t && ev[i].match >= 0)))) {
-                outcome(ev[i].match >= 0);
+                outcome(c, ev[i].match >= 0);
                 i++;
             } else {
-                outcome(false);
+                outcome(c, false);
                 j++;
             }
         }
@@ -482,7 +664,7 @@ private:
     }
 
     // One depth-first search for an augmenting path from the free event i0 (each prediction visited once).
-    void augment(Item* ev, int ne, Item* pr, int np, int i0) {
+    static void augment(Item* ev, int ne, Item* pr, int np, int i0) {
         (void)ne;
         int8_t stackE[RUN];
         int32_t stackD[RUN];
@@ -522,19 +704,19 @@ private:
     }
 
     // Adds the items after the last report up to this one's frame `at` (events at frames in (fed, at]; the previous
-    // cycle's bins before this cycle's start, this cycle's from its start; both after `fed` and at most `at`) to the
-    // stream in time order, settling each run once complete; the open run waits in pend_.
-    void feed(uint32_t at) {
+    // cycle's bins before this cycle's start, this cycle's (cur, curLen) from its start; both after `fed` and at most
+    // `at`) to c's stream in time order, settling each run once complete; the open run waits in c.pend.
+    void feed(Check& c, const uint8_t* cur, int curLen, uint32_t at) const {
         Item ev[RUN], pr[RUN];
         int ne = 0, np = 0;
         int64_t lastT = 0;
         bool any = false;
-        const int32_t gap = (int32_t)(at - fed_);
-        if (haveFed_ && gap < 0) return;   // a report before the last one: nothing new
-        const bool cont = haveFed_ && gap <= MAX_SPAN;   // the stream continues from the last report
+        const int32_t gap = (int32_t)(at - c.fed);
+        if (c.haveFed && gap < 0) return;   // a report before the last one: nothing new
+        const bool cont = c.haveFed && gap <= MAX_SPAN;   // the stream continues from the last report
         if (cont) {   // the open run, rebased to `at`
-            for (int i = 0; i < pendN_[0]; i++) ev[ne++].t = pendT_[0][i] - gap * Q;
-            for (int i = 0; i < pendN_[1]; i++) pr[np++].t = pendT_[1][i] - gap * Q;
+            for (int i = 0; i < c.pendN[0]; i++) ev[ne++].t = c.pendT[0][i] - gap * Q;
+            for (int i = 0; i < c.pendN[1]; i++) pr[np++].t = c.pendT[1][i] - gap * Q;
             for (int i = 0; i < ne; i++) {
                 if (!any || ev[i].t > lastT) lastT = ev[i].t;
                 any = true;
@@ -543,10 +725,10 @@ private:
                 if (!any || pr[i].t > lastT) lastT = pr[i].t;
                 any = true;
             }
-        } else if (pendN_[0] + pendN_[1] > 0) {   // too long ago to rebase: its items are misses
-            for (int i = 0; i < pendN_[0] + pendN_[1]; i++) outcome(false);
+        } else if (c.pendN[0] + c.pendN[1] > 0) {   // too long ago to rebase: its items are misses
+            for (int i = 0; i < c.pendN[0] + c.pendN[1]; i++) outcome(c, false);
         }
-        pendN_[0] = pendN_[1] = 0;
+        c.pendN[0] = c.pendN[1] = 0;
         const Reader rd(this, at);
         const int64_t sCur = -(int64_t)curBackQ_;
         // the lower bound (exclusive): the last report's frame; a new stream starts at this cycle's start less TOL
@@ -559,8 +741,8 @@ private:
             int64_t tp = 0;
             bool haveP = false;
             while (stage < 2 && !haveP) {
-                const uint8_t* mk = stage == 0 ? prevMask_ : mask_;
-                const int mlen = stage == 0 ? prevLen_ : curLen_;
+                const uint8_t* mk = stage == 0 ? c.prevMask : cur;
+                const int mlen = stage == 0 ? c.prevLen : curLen;
                 const int32_t pq = stage == 0 ? prevPQ_ : curPQ_;
                 const int64_t s0 = stage == 0 ? (int64_t)(int32_t)(prevFrame_ - at) * Q - prevBackQ_ : sCur;
                 while (j < mlen) {
@@ -582,8 +764,8 @@ private:
             // a gap wider than TOL ends a run (no pair can cross it); a full side splits it (counted)
             const bool full = (takeE ? ne : np) == RUN;
             if (any && (t - lastT > TOL_Q || full)) {
-                if (full && t - lastT <= TOL_Q) runSplits_++;
-                settle(ev, ne, pr, np);
+                if (full && t - lastT <= TOL_Q) c.runSplits++;
+                settle(c, ev, ne, pr, np);
                 ne = np = 0;
             }
             if (takeE) {
@@ -600,35 +782,33 @@ private:
         if (any && (ne || np)) {
             const bool complete = lastT + TOL_Q <= 0 || PL_MUTANT == 2;   // mutant 2: no carry-over
             if (complete || ne > PEND || np > PEND) {
-                if (!complete) runSplits_++;
-                settle(ev, ne, pr, np);
+                if (!complete) c.runSplits++;
+                settle(c, ev, ne, pr, np);
             } else {
-                for (int i = 0; i < ne; i++) pendT_[0][i] = ev[i].t;
-                for (int i = 0; i < np; i++) pendT_[1][i] = pr[i].t;
-                pendN_[0] = (uint8_t)ne;
-                pendN_[1] = (uint8_t)np;
+                for (int i = 0; i < ne; i++) c.pendT[0][i] = ev[i].t;
+                for (int i = 0; i < np; i++) c.pendT[1][i] = pr[i].t;
+                c.pendN[0] = (uint8_t)ne;
+                c.pendN[1] = (uint8_t)np;
             }
         }
-        fed_ = at;
-        haveFed_ = true;
+        c.fed = at;
+        c.haveFed = true;
     }
 
     // the rings: one bit per frame, slot frame % ring
     uint8_t kick_[RING / 8] = {0};
     uint8_t snare_[SN_RING / 8] = {0};
-    // the cycle in force: its reported mask, K's raw mask (K_HOLD), where it started and its period; the previous
-    // cycle's (its bins before this one's start are checked at this cycle's report)
+    // the cycle in force: its reported mask, K's raw mask (K_HOLD), the fold's bins, where it started and its period;
+    // the previous cycle's start and period (its bins before this one's start are checked at this cycle's report)
     uint8_t mask_[MASK_BYTES] = {0};
     uint8_t raw_[MASK_BYTES] = {0};
-    uint8_t prevMask_[MASK_BYTES] = {0};
-    // the open run carried to the next report: its events' and predictions' times (Q16, relative to fed_)
-    int32_t pendT_[2][PEND] = {{0}};
-    uint8_t pendN_[2] = {0, 0};
-    uint32_t last_ = 0, first_ = 0, evicted_ = 0, curFrame_ = 0, prevFrame_ = 0, fed_ = 0, cycles_ = 0, runSplits_ = 0;
+    uint8_t foldMask_[MASK_BYTES] = {0};
+    Check sig_, ref_;   // the signal's check and the fold's
+    uint32_t last_ = 0, first_ = 0, evicted_ = 0, curFrame_ = 0, prevFrame_ = 0, cycles_ = 0, foldRefused_ = 0;
+    uint32_t seq_ = 0;   // the record's sequence count: odd while onCycle runs
     int32_t curBackQ_ = 0, curPQ_ = 0, prevBackQ_ = 0, prevPQ_ = 0;
     float curP_ = 0.0f;
-    int16_t curLen_ = 0, rawLen_ = 0, prevLen_ = 0;
-    uint16_t hist_ = 0;
-    uint8_t histN_ = 0, lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, lastEpochs_ = 0, lastSkipped_ = 0;
-    bool haveFrame_ = false, haveEvicted_ = false, haveCur_ = false, havePrev_ = false, haveFed_ = false, locked_ = false;
+    int16_t curLen_ = 0, rawLen_ = 0, foldLen_ = 0;
+    uint8_t lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, lastEpochs_ = 0, lastSkipped_ = 0;
+    bool haveFrame_ = false, haveEvicted_ = false, haveCur_ = false, havePrev_ = false;
 };

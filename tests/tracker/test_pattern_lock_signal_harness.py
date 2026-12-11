@@ -9,12 +9,17 @@ harness: the C++ is the one implementation, and this file only reads its outputs
   A9   room noise: no variant ever locks
   A10  20% of the kicks dropped: locked at least 90% of the time after 15 s
   L4   the variant switch and the lock-off switch change nothing but the pl_* columns and the dump
+  plr  the cycle record (--pl-record, the stream's "plr" text): one per cycle call, in order, every field the signal's
+       own (the dump's frame, back, period, bins and lock), the fold's bins the peak rule on the pattern the tracker
+       held at the report (the signals trace's P line before each C: confidence_study.tracker_cycles), on every variant;
+       the fold's lock on A1 (at least 90% after 10 s) and never on A9
 
 Needs the host harness: TRACKER_HARNESS=build/tracker_harness.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 
@@ -36,9 +41,10 @@ def run(tmp, name: str, *extra: str) -> dict:
     tmp.mkdir(parents=True, exist_ok=True)
     p = tmp / "in.pcm"
     pcm.tofile(p)
-    files = {k: tmp / f"{k}.csv" for k in ("rows", "pl", "sig")}
+    files = {k: tmp / f"{k}.csv" for k in ("rows", "pl", "sig", "rec")}
     subprocess.run([EXE, str(p), str(files["rows"]), "60", "0.25", "1", f"--pl-dump={files['pl']}",
-                    f"--signals-trace={files['sig']}", *extra], check=True)   # exit 1 on an invariant violation
+                    f"--signals-trace={files['sig']}", f"--pl-record={files['rec']}", *extra],
+                   check=True)   # exit 1 on an invariant violation
     rows = np.genfromtxt(files["rows"], delimiter=",", names=True)
     cycles = []
     for line in files["pl"].read_text().splitlines():
@@ -114,3 +120,54 @@ def test_switches_change_only_the_signal(tmp_path, extra):
 
     assert head(base["files"]["rows"]) == head(other["files"]["rows"])
     assert base["files"]["sig"].read_bytes() == other["files"]["sig"].read_bytes()
+
+
+# --- the cycle record (plr) ---
+
+RECORD_TEXT_MAX = 199       # PatternLockSignal::RECORD_CHARS (200) less its NUL: the longest text
+
+
+def mask_bits(hexs: str, n: int) -> list[int]:
+    """A record's mask: ceil(n / 8) bytes of hex, byte i's bit k bin 8 i + k."""
+    raw = bytes.fromhex(hexs)
+    assert len(raw) == ((n + 7) // 8 if n > 0 else 0)
+    return [j for j in range(n) if (raw[j >> 3] >> (j & 7)) & 1]
+
+
+def q16(x: float) -> int:
+    """lroundf(x * 65536.0f) as the chip computes it: single precision, half away from zero."""
+    v = float(np.float32(x) * np.float32(65536.0))
+    return int(np.floor(abs(v) + 0.5)) * (1 if v >= 0 else -1)
+
+
+@pytest.mark.parametrize("name", ["A1", "A4", "A9"])
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_record_is_the_signal_and_the_fold(tmp_path, name, variant):
+    import confidence_study as C
+    r = run(tmp_path, name, f"--pl-variant={variant}")
+    texts = r["files"]["rec"].read_text().splitlines()
+    recs = [json.loads(t) for t in texts]
+    tc = C.tracker_cycles(r["files"]["sig"])
+    assert len(recs) == len(tc) == len(r["cycles"]) > 0
+    assert max(len(t) for t in texts) <= RECORD_TEXT_MAX
+    for i, (rec, c, d) in enumerate(zip(recs, tc, r["cycles"])):
+        cyc, v, frame, bq, pq, lock, n, mhex, fn, fhex, flock = rec
+        assert cyc == i + 1 and v == VARIANTS.index(variant)
+        assert frame == c.frame == d["frame"]
+        assert bq == q16(c.back) and pq == q16(c.period_f)
+        assert n == d["len"] and mask_bits(mhex, n) == d["bins"] and lock == d["lock"]
+        assert fn == len(c.pattern)
+        assert mask_bits(fhex, fn) == C.peaks(np.asarray(c.pattern, float)).tolist(), i
+        assert flock in (0, 1)
+
+
+def test_fold_lock_on_a1_never_on_a9(tmp_path):
+    def share(name):
+        r = run(tmp_path / name, name)
+        recs = [json.loads(t) for t in r["files"]["rec"].read_text().splitlines()]
+        late = [x for x in recs if x[2] >= 10 * FPS]
+        return float(np.mean([x[10] for x in late])), [x[10] for x in recs]
+    a1, _ = share("A1")
+    _, a9 = share("A9")
+    assert a1 >= 0.9
+    assert not any(a9)

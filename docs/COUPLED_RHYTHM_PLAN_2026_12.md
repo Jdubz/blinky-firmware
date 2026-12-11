@@ -2435,6 +2435,8 @@ The owner, 2026-12-09: "why are we maintaining 2 implementations? that just seem
   - `plc`: `[hits, n]` over the last n ≤ 16 outcomes;
   - `pln`: frames to the next predicted hit, or null;
   - `plm`: the cycle's predicted hits.
+  - `sf`: the frame `pln` counts from (the chip's frame clock, on every line).
+  - `plr`, the cycle record (2026-12-10; on the first line after each cycle report): `[cycle, variant, frame, backQ, pQ, lock, len, "mask", foldLen, "fold", foldLock]`. The start and period are Q16 frames, and each mask is ceil(len / 8) bytes of hex, bit k of byte i being bin 8i + k. It carries the signal's whole mask and the chip's fold's predicted bins (the peak rule on the pattern the tracker holds at the report, as §9's fold row reads it), and both locks: the same lock rule runs on the fold's predictions, against the same gated kick events. From it a scorer places both predictors on the chip's frame clock, at every horizon, and reads the fold's flips (§9, "The pattern lock signal on the box's chips"). The host harness's `--pl-record` writes the same text (`PatternLockSignal::formatRecord`). Cost: about 170 B of state (the fold's mask and its check), the fold's peaks and its check once per cycle, and about 200 characters a cycle on the stream.
 - **json info:** `plBytes` and `plVariant`, and a `rsStageUs` PATTERN_LOCK stage (index 7).
 - **Harness:**
   - the rows CSV gains `pl_lock,pl_hits,pl_n,pl_next,pl_nmask`, appended;
