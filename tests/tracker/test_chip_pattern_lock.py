@@ -651,3 +651,112 @@ def test_mutants_break_the_diagnostics(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(CP, "near_duplicate_share", no_wrap)
     with pytest.raises(AssertionError):
         test_near_duplicates_on_the_cycle_circle()
+
+
+# --- the picker's margin at the kicks (plan §7 item 7a) ---------------------------------------------------------------
+
+
+def margin_scene():
+    """Lines every frame for 30 s, mean 3 throughout and odf 2 between the hits. Kicks every 0.5 s from 2 s, peaking
+    30 ms after each: r = 1.5 and 0.75 in turn from 10 s on (100 before it: the warm-up, left out), with a decoy of
+    50 at 40 ms before and 100 ms after each (outside the window). Snares 250 ms after each kick, odf 20 within 90 ms
+    of them (left out of between). A transient 10 ms after every other kick (the clear ones)."""
+    tau = np.arange(0.0, 30.0, FR)
+    kicks = np.arange(2.0, 30.0, 0.5)
+    snares = kicks + 0.25
+    odf = np.full(len(tau), 2.0)
+    for sn in snares:
+        odf[np.abs(tau - sn) < 0.09] = 20.0
+    trans = []
+    for n, k in enumerate(kicks):
+        for dt, v in ((-0.040, 50.0), (0.100, 50.0)):
+            odf[int(np.argmin(np.abs(tau - (k + dt))))] = v
+        clear = n % 2 == 0
+        odf[int(np.argmin(np.abs(tau - (k + 0.030))))] = 100.0 if k < 10 else (3 + 8 * (1.5 if clear else 0.75))
+        if clear:
+            trans.append(k + 0.010)
+    pkf = [[round(float(o), 1), 3.0] for o in odf]
+    return tau, pkf, kicks, snares, np.asarray(trans)
+
+
+def test_the_margin_at_the_kicks() -> None:
+    tau, pkf, kicks, snares, trans = margin_scene()
+    m = CP.picker_margin(tau, pkf, kicks, snares, trans, 10.0, 30.0)
+    assert m["kicks"] == 40
+    assert m["odf_kick"] == pytest.approx(12.0) and m["mean_kick"] == pytest.approx(3.0)
+    assert m["clear"] == pytest.approx(0.5) and m["near"] == pytest.approx(0.5)
+    assert m["detected"] == pytest.approx(0.5) and m["r_median"] == pytest.approx(1.125)
+    assert m["odf_between"] == pytest.approx(2.0)
+    # lines without pkf (older firmware) read as no margin at all
+    assert CP.picker_margin(tau, [None] * len(tau), kicks, snares, trans, 10.0, 30.0) is None
+
+
+def margin_input(lower_nrf: int, split_yes: int) -> dict:
+    """Two chips on 18 tracks: the nRF52840's odf at the kicks lower on `lower_nrf`, and on `split_yes` of the 7
+    split tracks the lower-recall chip (the S3 on techno-minimal-01, the nRF52840 on the rest) more near misses."""
+    tracks = sorted(set(CP.PKF_SPLIT_TRACKS) | set(f"t{i:02d}" for i in range(18 - len(CP.PKF_SPLIT_TRACKS))))
+    inp = {c: {"kick_r50": {}, "margin": {}} for c in ("nrf52840", "esp32s3")}
+    split = list(CP.PKF_SPLIT_TRACKS)
+    for i, t in enumerate(tracks):
+        s3_low = t == "techno-minimal-01"
+        inp["nrf52840"]["kick_r50"][t], inp["esp32s3"]["kick_r50"][t] = (0.9, 0.6) if s3_low else (0.4, 0.9)
+        yes = t in split and split.index(t) < split_yes
+        lo_near, hi_near = (0.4, 0.1) if yes else (0.1, 0.4)
+        n_near, s_near = (hi_near, lo_near) if s3_low else (lo_near, hi_near)
+        inp["nrf52840"]["margin"][t] = {"odf_kick": 5.0 if i < lower_nrf else 9.0, "near": n_near}
+        inp["esp32s3"]["margin"][t] = {"odf_kick": 7.0, "near": s_near}
+    return inp
+
+
+def test_the_margin_verdict_is_the_fixed_test() -> None:
+    v = CP.margin_verdict(margin_input(14, 5))
+    assert v["holds"] and v["i"]["yes"] == 5 and v["i"]["of"] == 7 and v["ii"] == {"yes": 14, "of": 18, "need": 14}
+    lo = {x["track"]: x["lower"] for x in v["i"]["tracks"]}
+    assert lo["techno-minimal-01"] == "esp32s3" and lo["dubstep-edm-halftime"] == "nrf52840"
+    assert not CP.margin_verdict(margin_input(13, 7))["holds"]
+    assert not CP.margin_verdict(margin_input(18, 4))["holds"]
+    assert "error" in CP.margin_verdict({"nrf52840": {}})
+
+
+def test_the_margin_through_the_report(tmp_path: Path) -> None:
+    from drum_errors_study import reviewed
+    from run_tracker_eval import CORPUS
+    stem = reviewed()[0]
+    truth_ = CP.Truth(stem, CORPUS, 120.0)
+    seek, dur, lag = 5.0, 90.0, 0.230
+    rec = record(stem, 3, 1, truth_.anchors.t, seek, dur, lag * 1000, 120.0)
+    cap = rec["chips"]["nrf52840"]["capture"]
+    tau = np.asarray(cap["music"]["t"]) - lag + seek
+    kk = truth_.kicks
+    near_kick = np.array([bool(len(kk)) and np.min(np.abs(kk - x)) < 0.012 for x in tau + 0.02])
+    cap["music"]["fields"]["pkf"] = [[20.0, 3.0] if k else [2.0, 3.0] for k in near_kick]
+    cap["transients"] = [{"t": round(float(k + lag - seek), 4), "strength": 1.0} for k in kk
+                         if seek < k < seek + dur]
+    (tmp_path / "000.json.gz").write_bytes(gzip.compress(json.dumps(rec).encode()))
+    out = tmp_path.parent / f"{tmp_path.name}-out.json"
+    assert CP.main(["--captures", str(tmp_path), "--json", str(out), "--no-lag-search"]) == 0
+    rep = json.loads(out.read_text())
+    m = rep["input"]["nrf52840"]["margin"][stem]
+    assert m["odf_kick"] == pytest.approx(20.0) and m["clear"] == pytest.approx(1.0)
+    assert m["detected"] == pytest.approx(1.0) and m["odf_between"] == pytest.approx(2.0)
+    assert "error" in rep["margin_verdict"]          # one chip: the fixed test needs both
+    md = CP.markdown(rep)
+    assert "The picker's margin at the kicks" in md and "needs both chips" in md
+
+
+def test_mutants_break_the_margin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window turned round (reaching the decoy before each kick), no tolerance for a detection, and between the
+    hits measured from the kicks alone (the snares' lines counted): each must fail the margin's test."""
+    for name, value in (("PKF_WIN", (-0.080, 0.020)), ("PKF_DETECT_S", 0.0)):
+        with monkeypatch.context() as mp:
+            mp.setattr(CP, name, value)
+            with pytest.raises(AssertionError):
+                test_the_margin_at_the_kicks()
+    real = CP.picker_margin
+
+    def kicks_only(tau, pkf, kicks, snares, trans, t_from, end):
+        return real(tau, pkf, kicks, np.empty(0), trans, t_from, end)
+
+    monkeypatch.setattr(CP, "picker_margin", kicks_only)
+    with pytest.raises(AssertionError):
+        test_the_margin_at_the_kicks()
