@@ -100,6 +100,11 @@ don't depend on the variant), so everything before the first report after the sw
   `lock_agree` (the share of a LOCK_GRID_S grid where plk equals the first run's).
 - The lag: every row is at the run's measured lag (the DAC start plus the rig's calibrated path for the chip's
   platform). Beside it, the offset in LAG_SEARCH_S that maximises the run's real F_f (diagnostic, never used).
+- The picker's margin at the kicks (plan §7 item 7a, fixed before any data; diagnostic only), on firmware that streams
+  `pkf` [odf, mean]: per human kick the largest odf in PKF_WIN and r = (odf - mean) / PKF_DELTA, whether a transient
+  is within PKF_DETECT_S, and the odf between the hits; per chip and track the medians and the shares that clear the
+  delta or nearly do; then the plan's fixed test (`margin_verdict`) on whether the absolute delta reads each front
+  end's scale.
 
     python tests/tracker/chip_pattern_lock.py --captures DIR [--json out.json] [--md summary.md]
 """
@@ -142,6 +147,17 @@ REC_SWITCH = 2                  # records before the variant switch takes effect
 SPREAD_GUARD = 0.01             # the phase 4 proposal's condition 2: spread within the fold's + this
 FLIPS_GUARD = 1.0               # condition 3: flips within the fold's + this per minute
 VALIDITY_MIN_WINDOWS = 3        # plan 4.27's validity: at least this many windows on each side of the lock split
+# The picker's margin at the human kicks (plan §7 item 7a, fixed before any pkf data; diagnostic only)
+PKF_DELTA = 8.0                 # FluxOnsetDetector::DELTA_DEFAULT: the margin's unit (the pattern bias is left out)
+PKF_WIN = (-0.020, 0.080)       # s around a kick: its largest pkf odf, and the mean at that line
+PKF_DETECT_S = 0.050            # kickR50's rule: the kick detected when a transient is within this
+PKF_BETWEEN_S = 0.100           # a line at least this far from every labelled kick and snare is between the hits
+PKF_NEAR = (0.5, 1.0)           # a near miss: 0.5 <= r < 1; r >= 1 clears the delta
+# Plan 7a's hypothesis test: the tracks where the chips' kickR50 differed by more than 0.15 (run 48826524811)
+PKF_SPLIT_TRACKS = ("dnb-energetic-breakbeat", "dubstep-edm-halftime", "edm-trap-electro", "techno-dub-groove",
+                    "techno-machine-drum", "techno-minimal-01", "techno-minimal-emotion")
+PKF_SPLIT_MIN = 5               # (i): the lower-recall chip has the larger near-miss share on at least this many
+PKF_LOWER_MIN = 14              # (ii): the nRF52840's median odf at the kicks is below the S3's on at least this many
 
 
 # --- the captures --------------------------------------------------------------------------------------------------
@@ -182,11 +198,57 @@ def run_lag_s(cap: dict, score: dict | None) -> tuple[float | None, str]:
 def track_clock(cap: dict, seek: float, lag: float, duration_s: float) -> np.ndarray:
     """Each line's time on the track clock: t - lag + seek, with the firmware clock's drift across the run (the syncs
     before and after it) spread linearly over the run."""
-    t = np.asarray((cap.get("music") or {}).get("t") or [], float)
+    return to_track(cap, (cap.get("music") or {}).get("t") or [], seek, lag, duration_s)
+
+
+def to_track(cap: dict, t, seek: float, lag: float, duration_s: float) -> np.ndarray:
+    """Times in s from the audio start (the capture's music lines and transients alike) on the track clock."""
+    t = np.asarray(t, float)
     drift = float(((cap.get("clock") or {}).get("drift_ms") or 0.0)) / 1000.0
     if duration_s > 0 and drift:
         t = t + drift * np.clip(t / duration_s, 0.0, 1.0)
     return t - lag + seek
+
+
+def picker_margin(tau: np.ndarray, pkf: list, kicks: np.ndarray, snares: np.ndarray, trans: np.ndarray,
+                  t_from: float, end: float) -> dict | None:
+    """Plan 7a's reading on one run (diagnostic only): at each human kick in [t_from, end), the largest pkf odf in
+    PKF_WIN and the mean on that line, its margin r = (odf - mean) / PKF_DELTA, and whether a transient is within
+    PKF_DETECT_S (kickR50's rule); and the odf on the lines between the hits. None without pkf lines."""
+    ok = np.array([isinstance(v, (list, tuple)) and len(v) == 2 and None not in v for v in pkf], bool)
+    if not ok.any():
+        return None
+    t = np.asarray(tau, float)[ok]
+    odf = np.array([float(v[0]) for v, o in zip(pkf, ok) if o])
+    mean = np.array([float(v[1]) for v, o in zip(pkf, ok) if o])
+    kk = np.sort(np.asarray(kicks, float))
+    kk = kk[(kk >= t_from) & (kk < end)]
+    tr = np.sort(np.asarray(trans, float))
+    at, mk, r, det = [], [], [], []
+    for k in kk:
+        w = np.flatnonzero((t >= k + PKF_WIN[0]) & (t <= k + PKF_WIN[1]))
+        if not len(w):
+            continue
+        i = w[int(np.argmax(odf[w]))]
+        at.append(odf[i])
+        mk.append(mean[i])
+        r.append((odf[i] - mean[i]) / PKF_DELTA)
+        j = int(np.searchsorted(tr, k))
+        det.append(any(abs(tr[x] - k) <= PKF_DETECT_S for x in (j - 1, j) if 0 <= x < len(tr)))
+    hits = np.sort(np.concatenate([np.asarray(kicks, float), np.asarray(snares, float)]))
+    span = (t >= t_from) & (t < end)
+    if len(hits):
+        j = np.searchsorted(hits, t)
+        after = np.abs(hits[np.minimum(j, len(hits) - 1)] - t)
+        before = np.abs(t - hits[np.maximum(j - 1, 0)])
+        span &= np.minimum(after, before) >= PKF_BETWEEN_S
+    if not at:
+        return {"kicks": 0, "odf_between": PS.num(np.median(odf[span])) if span.any() else None}
+    r = np.asarray(r)
+    return {"kicks": len(at), "odf_kick": PS.num(np.median(at)), "mean_kick": PS.num(np.median(mk)),
+            "odf_between": PS.num(np.median(odf[span])) if span.any() else None,
+            "clear": PS.num(np.mean(r >= PKF_NEAR[1])), "near": PS.num(np.mean((r >= PKF_NEAR[0]) & (r < PKF_NEAR[1]))),
+            "detected": PS.num(np.mean(det)), "r_median": PS.num(np.median(r))}
 
 
 # --- predicted hits from pln -----------------------------------------------------------------------------------------
@@ -547,6 +609,8 @@ class Truth:
         labels = load_drum_labels(corpus / "drums_human" / f"{stem}.drums.json",
                                   corpus / f"{stem}.onsets_consensus.json")
         self.stem = stem
+        self.kicks = np.sort(np.asarray(labels.kicks, float))
+        self.snares = np.sort(np.asarray(labels.snares, float))
         self.anchors = C.pattern_anchors(labels.kicks, labels.snares)
         self.bnd = C.lock_boundaries(C.label_breaks(labels.kicks), C.owner_markers(corpus, stem) or [])
         self.grid = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), float(track_s))
@@ -578,6 +642,10 @@ def score_run(rec: dict, chip: str, truth: Truth, offset: float = 0.0, null: boo
     drums = (score or {}).get("drums") or {}
     out["input"] = {"transients_per_s": len(cap.get("transients") or []) / dur, "kick_r50": drums.get("kickR50"),
                     "snare_r50": drums.get("snareR50")}
+    trans = to_track(cap, [x["t"] for x in cap.get("transients") or []], seek, lag + offset, dur)
+    margin = picker_margin(tau, column(cap, "pkf"), truth.kicks, truth.snares, trans, t_from, end)
+    if margin is not None:
+        out["input"]["margin"] = margin
     if not cyc or not starts:
         return {**out, "error": "no cycles or no windows"}
     ph = PS.phases(cyc, truth.q) if null else []
@@ -678,7 +746,9 @@ def evaluate(recs: list[dict], corpus: Path, search: bool = True) -> dict:
         rec_rows = record_chip_rows(by_v)
         for n, r in rec_rows.items():
             chips[chip][n]["record"] = r
-    return {"meta": meta, "chips": chips, "input": input_rows(runs),
+    inp = input_rows(runs)
+    return {"meta": meta, "chips": chips, "input": inp,
+            "margin_verdict": margin_verdict(inp) if any(c.get("margin") for c in inp.values()) else None,
             "minor": {t: truths[t].minor_src for t in sorted(truths)},
             "runs": {c: {VARIANTS[v]: {t: [{k: x for k, x in r.items() if k not in ("pred", "plk_t", "plk", "pred_rec")}
                                             for r in rs] for t, rs in sorted(bt.items())}
@@ -772,7 +842,41 @@ def input_rows(runs: dict) -> dict:
                 by_t.setdefault(t, []).extend(x["input"] for x in rs if "input" in x)
         out[chip] = {k: {t: mean_of([x[k] for x in xs]) for t, xs in sorted(by_t.items())}
                      for k in ("transients_per_s", "kick_r50", "snare_r50")}
+        mg = {t: [x["margin"] for x in xs if x.get("margin") and x["margin"].get("kicks")] for t, xs in by_t.items()}
+        out[chip]["margin"] = {t: {k: mean_of([m.get(k) for m in ms]) for k in MARGIN_KEYS}
+                               for t, ms in sorted(mg.items()) if ms}
     return out
+
+
+MARGIN_KEYS = ("odf_kick", "mean_kick", "odf_between", "clear", "near", "detected", "r_median")
+
+
+def margin_verdict(inp: dict, a: str = "nrf52840", b: str = "esp32s3") -> dict:
+    """Plan 7a's test, fixed before the data: the absolute delta reads each front end's scale when (i) on at least
+    PKF_SPLIT_MIN of PKF_SPLIT_TRACKS the chip with the lower kickR50 has the larger near-miss share, and (ii) the
+    nRF52840's median odf at the kicks is below the S3's on at least PKF_LOWER_MIN tracks. Diagnostic only."""
+    if a not in inp or b not in inp:
+        return {"error": f"needs both chips ({a}, {b})"}
+    ma, mb = inp[a]["margin"], inp[b]["margin"]
+    split = []
+    for t in PKF_SPLIT_TRACKS:
+        ka, kb = inp[a]["kick_r50"].get(t), inp[b]["kick_r50"].get(t)
+        na, nb = (ma.get(t) or {}).get("near"), (mb.get(t) or {}).get("near")
+        if None in (ka, kb, na, nb) or ka == kb:
+            continue
+        lo_near, hi_near = (na, nb) if ka < kb else (nb, na)
+        split.append({"track": t, "lower": a if ka < kb else b, "lower_near": lo_near, "higher_near": hi_near,
+                      "yes": lo_near > hi_near})
+    both = [t for t in sorted(set(ma) & set(mb)) if ma[t].get("odf_kick") is not None
+            and mb[t].get("odf_kick") is not None]
+    lower = [t for t in both if ma[t]["odf_kick"] < mb[t]["odf_kick"]]
+    i_yes, ii_yes = sum(x["yes"] for x in split), len(lower)
+    holds = i_yes >= PKF_SPLIT_MIN and ii_yes >= PKF_LOWER_MIN
+    return {"i": {"yes": i_yes, "of": len(split), "need": PKF_SPLIT_MIN, "tracks": split},
+            "ii": {"yes": ii_yes, "of": len(both), "need": PKF_LOWER_MIN},
+            "holds": holds,
+            "reading": "the delta reads each front end's scale" if holds
+            else "not the scale: read the ODF's shape next (the max rule and the gap at the kicks)"}
 
 
 def record_chip_rows(by_v: dict) -> dict:
@@ -915,7 +1019,7 @@ def markdown(rep: dict) -> str:
                 L.append(f"| {n} | {V.f(a['mean'])} [{V.f(a['ci95'][0])}, {V.f(a['ci95'][1])}] | {V.f(a['holm'])} | "
                          f"{V.f(b['mean'])} [{V.f(b['ci95'][0])}, {V.f(b['ci95'][1])}] | {V.f(b['holm'])} |")
         L.append("")
-    L += input_markdown(rep.get("input") or {})
+    L += input_markdown(rep.get("input") or {}, rep.get("margin_verdict"))
     return "\n".join(L) + "\n"
 
 
@@ -958,7 +1062,7 @@ def diag_markdown(recd: list) -> list[str]:
     return L
 
 
-def input_markdown(inp: dict) -> list[str]:
+def input_markdown(inp: dict, verdict: dict | None = None) -> list[str]:
     """What each chip heard, per track, side by side (diagnostic)."""
     chips = sorted(inp)
     if not chips:
@@ -981,7 +1085,35 @@ def input_markdown(inp: dict) -> list[str]:
         if r:
             L += ["", f"{a} / {b} transients per second: median {np.median(r):.2f}, lower on "
                   f"{sum(x < 1 for x in r)} of {len(r)} tracks."]
-    return L + [""]
+    return L + margin_markdown(inp, chips, verdict) + [""]
+
+
+def margin_markdown(inp: dict, chips: list[str], v: dict | None) -> list[str]:
+    """Plan 7a's rows: the picker's margin at the human kicks per chip and track, then the fixed test's reading."""
+    if not any(inp[c].get("margin") for c in chips):
+        return []
+    tracks = sorted({t for c in chips for t in inp[c].get("margin", {})})
+    L = ["", "#### The picker's margin at the kicks (plan §7 item 7a; diagnostic only)", "",
+         f"Per kick, the largest pkf odf from {PKF_WIN[0] * 1000:+.0f} to {PKF_WIN[1] * 1000:+.0f} ms and r = (odf - "
+         f"mean) / {PKF_DELTA:g}; between: the median odf on lines at least {PKF_BETWEEN_S * 1000:.0f} ms from every "
+         f"labelled kick and snare; clear: r >= {PKF_NEAR[1]:g}; near: {PKF_NEAR[0]:g} <= r < {PKF_NEAR[1]:g}.", "",
+         "| track | " + " | ".join(f"{c} {k}" for c in chips for k in ("odf kick", "between", "clear", "near",
+                                                                          "detected")) + " |",
+         "|---|" + "---|" * (5 * len(chips))]
+    for t in tracks:
+        cells = []
+        for c in chips:
+            m = inp[c].get("margin", {}).get(t) or {}
+            cells += [V.f(m.get("odf_kick"), 1), V.f(m.get("odf_between"), 1), V.f(m.get("clear"), 2),
+                      V.f(m.get("near"), 2), V.f(m.get("detected"), 2)]
+        L.append(f"| {t} | " + " | ".join(cells) + " |")
+    if v and "error" not in v:
+        L += ["", f"(i) the lower-recall chip has more near misses on {v['i']['yes']} of {v['i']['of']} split tracks "
+              f"(needs {v['i']['need']}); (ii) the nRF52840's odf at the kicks is lower on {v['ii']['yes']} of "
+              f"{v['ii']['of']} tracks (needs {v['ii']['need']}). **{v['reading']}.**"]
+    elif v:
+        L += ["", f"The fixed test: {v['error']}."]
+    return L
 
 
 def main(argv: list[str] | None = None) -> int:
