@@ -141,7 +141,18 @@ def test_one_track_end_to_end(tmp_path):
             assert len(x["conditions"][qn]) == n and len(x["q"][qn]) == n
     an = CS.analyse([t, t2], list(CS.FEATURES), boots=20)
     assert np.isfinite(an["ceilings"]["f"]["hindsight"]) and np.isfinite(an["ceilings"]["u"]["causal"]["16s"])
-    assert set(an["marginal"]["f"]) == set(CS.candidates(CS.FEATURES))
+    assert set(an["marginal"]["f"]) == set(CS.pool(CS.FEATURES))
+    assert set(t["s3_source_check"]) == {f"{ev} {sh:+g}" for ev in CS.S3_SOURCES for sh in (0.0, 0.5)}
+    assert all(c["calls"] > 0 and not c["differs"] for c in t["s3_source_check"].values())
+    g = an["groups"]
+    assert set(g["families"]) == set(CS.FAMILIES)
+    for rd in CS.READINGS:
+        assert set(g[rd]["removed"]) == set(CS.FAMILIES) and len(g[rd]["pair"]) == 21
+        assert all(v["hindsight"] is None or v["hindsight"] >= -1e-12 for v in g[rd]["removed"].values())
+    assert set(an["snare"]["primary"]) == set(CS.SNARE_PRIMARY)
+    assert "THE SNARE MEMORY BY PL" in CS.report([t, t2], list(CS.FEATURES), an,
+                                                 CS.restored_rows([t, t2], list(CS.FEATURES), an, boots=20),
+                                                 CS.parity_summary([t, t2], []))
 
 
 @harness

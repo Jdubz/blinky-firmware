@@ -50,6 +50,12 @@ struct RsProfScope {
     }
 };
 
+#ifdef BLINKY_HOST_HARNESS
+#ifndef RS_HOST_MUTANT
+#define RS_HOST_MUTANT 0   // the host switches' must-fail mutants (tests/unit/test_s3_source.cpp, 1-4); real builds: 0
+#endif
+#endif
+
 class RhythmSignals {
     friend struct RhythmSignalsTest;   // tests/unit/test_rhythm_signals.cpp reads S3's counts
 
@@ -161,10 +167,32 @@ public:
     const PatternLockSignal& patternLock() const { return pl_; }
     void setPatternLockVariant(uint8_t v) { pl_.setVariant(v); }
     void setPatternLockOff(int n) { pl_.setLockOff(n); }
+    // S2's kick+snare vote at a decision (plan 4.6; onDecision's fifth vote): the mode of the merged kick and high-band
+    // event intervals, 0 when it abstains. hasEvidence: a kick event at most 2 s back (S1's and S2's evidence gate).
+    // Host reads (the harness's --vote-dump, item 8's family series): the chip's own vote, no mirror.
+    float kickHighVote(uint32_t frame) const { return ioiPeriod(kicks_, &highs_, frame); }
+    bool hasEvidence(uint32_t frame) const { return haveKick_ && frame - lastKick_ <= EVIDENCE_FRAMES; }
 #ifdef BLINKY_HOST_HARNESS
     // Host only (the harness's --snare-restarts): called at each new-track signal, inside onCycle (static: rsBytes is
     // the device's).
     static inline void (*newTrackHook)() = nullptr;
+    // Host only (the harness's --s3-events; plan 4.28, the snare memory by PL): the events S3 learns, and with it the
+    // structures that ride on S3's cycles in the restored build (the cycle choice and the pattern-sequence table). The
+    // chip's S3 learns the kick events (S3_KICKS). S3_HIGH: the high-band events (the snare evidence before stage D).
+    // S3_SNARE: snare stage D's events, each pushed when decided at its candidate frame, in place of the high-band
+    // events in the high ring (nothing else reads that ring but S2's kick+snare vote, a reported output). Off the kick
+    // events the kick gate has no evidence, so the harness runs these with the gate off. Static: rsBytes is the
+    // device's; no device build has it.
+    enum : uint8_t { S3_KICKS = 0, S3_HIGH = 1, S3_SNARE = 2 };
+    static inline uint8_t s3Events = S3_KICKS;
+    // Host only (the harness's --s3-couple-dump and --s3-couple-from): S3's two couplings to the rest of the tracker,
+    // recorded on one run and replayed on another, so a run whose S3 learns other events keeps the reference run's S1
+    // and snare events. reopenHook(frame, reopen) is called at every decision with S1's re-open (S3's last two scored
+    // cycles below 0) and returns the re-open S1 uses. restartReplay(frame), when set, is asked at every cycle call
+    // whether the reference run's S3 signalled a new track there: the snare score's normaliser restarts then, and S3's
+    // own silence resets restart nothing.
+    static inline bool (*reopenHook)(uint32_t frame, bool reopen) = nullptr;
+    static inline bool (*restartReplay)(uint32_t frame) = nullptr;
 #endif
 
     void reset() { *this = RhythmSignals(); }
@@ -173,7 +201,12 @@ public:
         if (!snareOn_) return;
         const uint32_t events = snare_.events();
         snare_.step(frame, in);
-        if (snare_.events() != events) pl_.onSnare(snare_.lastFrame());   // a decided snare event (K_snare's train)
+        if (snare_.events() != events) {
+            pl_.onSnare(snare_.lastFrame());   // a decided snare event (K_snare's train)
+#ifdef BLINKY_HOST_HARNESS
+            if (s3Events == S3_SNARE) highs_.push(snare_.lastFrame());   // S3's events (host only): its candidate frame
+#endif
+        }
     }
 
     // ---------------------------------------------------------------------------------------------------
@@ -200,6 +233,9 @@ public:
             kickTotal_++;
         }
         if (high) {
+#ifdef BLINKY_HOST_HARNESS
+            if (s3Events != S3_SNARE || RS_HOST_MUTANT == 4)   // the high ring holds the snare events instead (host only; mutant 4: both)
+#endif
             highs_.push(frame);
             highTotal_++;
         }
@@ -224,16 +260,19 @@ public:
     // AudioTracker::acfSnapshot).
     void onDecision(uint32_t frame, float g, const int srcLag[3], const float srcStr[3]) {
         // A kick event at most 2 s back, inclusive (plan 4.5): age <= 125 frames.
-        const bool evidence = haveKick_ && frame - lastKick_ <= EVIDENCE_FRAMES;
+        const bool evidence = hasEvidence(frame);
         float votes[5];
         int nv = 0;
         for (int s = 0; s < 3; s++) votes[nv++] = (srcStr[s] > 0.05f && srcLag[s] > 0) ? (float)srcLag[s] : 0.0f;
         {
             RsProfScope prof(RsProfile::VOTES);
             votes[nv++] = ioiPeriod(kicks_, nullptr, frame);
-            votes[nv++] = ioiPeriod(kicks_, &highs_, frame);
+            votes[nv++] = kickHighVote(frame);
         }
-        const bool reopen = evidence && recentReps_ == NOVELTY_CYCLES && recentMax_ < 0.0f;
+        bool reopen = evidence && recentReps_ == NOVELTY_CYCLES && recentMax_ < 0.0f;
+#ifdef BLINKY_HOST_HARNESS
+        if (reopenHook && RS_HOST_MUTANT != 2) reopen = reopenHook(frame, reopen);   // mutant 2: hook ignored
+#endif
         decide(frame, g, reopen, evidence);
         // Like S1's decisions, agreement needs music: without kick events in the last 2 s it is undefined. On room
         // noise the ACF still decides a period and its source votes clear the 0.05 floor (agree read about 0.3 on the
@@ -249,6 +288,14 @@ public:
     // holds at this report (the one onPattern just read; nullptr: none), the pattern lock's reference.
     void onCycle(uint32_t frame, float back, float periodF, float* scratchA = nullptr, float* scratchB = nullptr,
                  const float* fold = nullptr, int foldLen = 0) {
+#ifdef BLINKY_HOST_HARNESS
+        // A coupled run (restartReplay): the snare score's normaliser restarts where the reference run's S3 signalled a
+        // new track, at this call (there, inside scoreCycle below; nothing in between reads the snare score).
+        if (restartReplay && restartReplay(frame)) {
+            snare_.newTrack();
+            if (newTrackHook) newTrackHook();
+        }
+#endif
         if (pending_ > 0.0f) {
             L_ = pending_;
             pending_ = 0.0f;
@@ -642,10 +689,26 @@ private:
         return true;
     }
 
-    // The kick (frame, from the ring's age at `now`) relative to a cycle start (startFrame - back): an integer
+    // The events S3 learns: the kick events (the chip); on the host, the high ring under --s3-events (s3Events).
+    const EventRing& s3Ring() const {
+#ifdef BLINKY_HOST_HARNESS
+        if (s3Events != S3_KICKS && RS_HOST_MUTANT != 1) return highs_;   // mutant 1: S3 reads the kicks
+#endif
+        return kicks_;
+    }
+    // S3's k-th newest event not rejected by the kick evidence (the kick gate's confirmation). Off the kick events (host
+    // only) there is no kick evidence: every event counts as confirmed, and the harness runs with the gate off.
+    bool s3Confirmed(int k) const {
+#ifdef BLINKY_HOST_HARNESS
+        if (s3Events != S3_KICKS) return true;
+#endif
+        return !kickRej(kickSlot(k));
+    }
+
+    // S3's event (frame, from the ring's age at `now`) relative to a cycle start (startFrame - back): an integer
     // difference first, then the fractional start.
     float kickRel(int k, uint32_t now, uint32_t startFrame, float back) const {
-        const uint32_t e = now - kicks_.age(k, now);
+        const uint32_t e = now - s3Ring().age(k, now);
         return (float)(int32_t)(e - startFrame) + back;
     }
 
@@ -734,11 +797,23 @@ private:
     // Any kick in a cycle of nb bins: from half a bin before its start to half a bin before its end.
     bool anyKick(uint32_t startFrame, float back, float periodF, int nb, uint32_t now) const {
         const float half = periodF / nb * 0.5f;
-        for (int k = 0; k < kicks_.count; k++) {
+        for (int k = 0; k < s3Ring().count; k++) {
             const float rel = kickRel(k, now, startFrame, back);
             if (!(rel < -half || rel >= periodF - half)) return true;
         }
         return false;
+    }
+
+    // S3's new-track signal: the snare score's normaliser restarts (on the host, a coupled run restarts it at the
+    // reference run's calls instead, onCycle).
+    void newTrackSignal() {
+#ifdef BLINKY_HOST_HARNESS
+        if (restartReplay && RS_HOST_MUTANT != 3) return;   // mutant 3: S3's own reset restarts it too
+#endif
+        snare_.newTrack();
+#ifdef BLINKY_HOST_HARNESS
+        if (newTrackHook) newTrackHook();
+#endif
     }
 
     // S3's silence clock (plan 4.7): no kick for FREEZE (2 s) freezes the counts, FREEZE_MAX (30 s) more resets them.
@@ -754,12 +829,7 @@ private:
         frozen_ += periodF;
         if (frozen_ >= FREEZE_MAX) {
             s3Reset();
-            if (first) {
-                snare_.newTrack();
-#ifdef BLINKY_HOST_HARNESS
-                if (newTrackHook) newTrackHook();
-#endif
-            }
+            if (first) newTrackSignal();
         }
         return true;
     }
@@ -815,7 +885,7 @@ private:
         const float span = (float)(int32_t)(now - startFrame) + (back - nextBack);
         const float end = span < periodF ? span : periodF;
         const int nh = heardBins(startFrame, back, periodF, now, nextBack, nb_);
-        for (int k = 0; k < kicks_.count; k++) {
+        for (int k = 0; k < s3Ring().count; k++) {
             // The cycle collects from half a bin before its start to half a bin before its end: a kick just before
             // the next start is the next cycle's bin 0 (repetition.py cycle_hits), never this cycle's too.
             const float rel = kickRel(k, now, startFrame, back);
@@ -826,7 +896,7 @@ private:
             if (b > nb_ - 1) b = nb_ - 1;
             if (b >= nh) continue;   // past the next start (the float edge against the integer count): unheard
             hits[b] = true;
-            if (!kickRej(kickSlot(k))) conf[b] = true;
+            if (s3Confirmed(k)) conf[b] = true;
             any = true;
         }
         repN_ = 0.0f;

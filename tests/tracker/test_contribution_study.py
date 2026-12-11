@@ -12,6 +12,7 @@ import pytest
 
 import confidence_study as C
 import contribution_study as CS
+import rhythm_xref as _X
 
 BAR, NB = 2.0, 16
 
@@ -407,7 +408,7 @@ def test_shift_pcm(tmp_path):
 def test_the_brief_features_are_registered():
     want = {"fold", "sfold_kicks", "sfold_kicks_ng", "sfold_onsets", "sfold_snareD", "sfold_pump", "1x", "1x_ng",
             "1x_slot", "1x_pump", "fold_pf", "fold_H2", "1x_H2", "fold_int", "cc_chosen", "ps_table", "ps_chosen",
-            "oracle"}
+            "1x_snareD", "ps_table_snareD", "cc_snareD", "oracle"}
     assert want <= set(CS.FEATURES)
     assert next(iter(CS.FEATURES)) == CS.BASE
     assert "oracle" not in CS.candidates(CS.FEATURES)
@@ -514,3 +515,149 @@ def test_read_pl_dump(tmp_path):
     assert s2 == (132 - 32.0000004) / 62.5 and per2 == 32.0000004 / 62.5      # the trace's precision
     with pytest.raises(ValueError):
         CS.pl_masks(c, [(0, 100, 32.0, 32.0), (5, 133, 32.0, 32.0)])
+
+
+# --- the snare memory rows and the group marginals (plan 4.28, 7 items 5 and 8) ---------------------------------------
+
+
+def test_snare_memory_rows_are_registered_and_the_references_stay_out_of_the_pool():
+    forms = {"1x_snareD", "ps_table_snareD", "cc_snareD"}
+    refs = {"1x_high", "ps_table_high", "cc_high", "1x+cc_snareD", "1x+1x_snareD", "K+cc_snareD"}
+    assert forms | refs <= set(CS.FEATURES)
+    assert forms <= set(CS.pool(CS.FEATURES)) and not refs & set(CS.pool(CS.FEATURES))
+    assert refs <= set(CS.candidates(CS.FEATURES))          # label-free: scored and paired, just not pooled
+    assert {CS.FEATURES[n].lag for n in forms} == {"candidate"}   # snare D's events sit at their candidate frames
+    for a, b in list(CS.SNARE_PRIMARY.values()) + list(CS.SNARE_SECONDARY.values()):
+        assert a in CS.FEATURES and b in CS.FEATURES
+
+
+def test_families_partition_the_pool():
+    """Every pool feature in exactly one family, and every family name a registered pool feature."""
+    pl = CS.pool(CS.FEATURES)
+    members = [n for v in CS.FAMILIES.values() for n in v]
+    assert sorted(members) == sorted(pl)
+    assert len(members) == len(set(members))
+
+
+def test_union_masks_on_the_common_grid():
+    a = [(1.0, 2.0, np.isin(np.arange(8), [0, 4]))]
+    b = [(1.0, 2.0, np.isin(np.arange(3), [1]))]
+    (s, p, u), = CS.union_masks(a, b)
+    assert (s, p) == (1.0, 2.0) and len(u) == 24 and np.flatnonzero(u).tolist() == [0, 8, 12]
+    assert C.place(s, p, np.flatnonzero(u), len(u)).tolist() == pytest.approx([1.0, 1 + 2 / 3, 2.0])
+    with pytest.raises(ValueError):
+        CS.union_masks(a, [(1.5, 2.0, b[0][2])])
+    with pytest.raises(ValueError):
+        CS.union_masks(a, a + a)
+
+
+def _dup(r):
+    return {k: (v.copy() if hasattr(v, "copy") else v) for k, v in r.items()}
+
+
+def test_group_marginal_removes_the_whole_family():
+    """A and its duplicate A2 in family X, B (the fold) in family Y: leaving A out alone costs nothing (A2 covers it),
+    the family X out costs what A brings (the oracle's mean per-window PL 1 -> 1/2); X alone and Y alone 1/2 each, the
+    two together 1: complementarity 1/2. A third family Z holding another copy of A adds nothing beside X."""
+    a, b = two_halves()
+    t = track("x", {"fold": b, "A": a, "A2": _dup(a), "A3": _dup(a)})
+    fams = {"Y": ["fold"], "X": ["A", "A2"], "Z": ["A3"]}
+    g = CS.group_marginal_track(t, fams, "f", lookback=None)
+    assert g["full"]["hindsight"] == pytest.approx(1.0)
+    assert g["removed"]["X"]["hindsight"] == pytest.approx(0.0)          # Z's copy of A remains
+    assert g["alone"]["X"]["hindsight"] == pytest.approx(0.5) and g["alone"]["Y"]["hindsight"] == pytest.approx(0.5)
+    assert g["pair"]["Y + X"] == pytest.approx(0.5) and g["pair"]["X + Z"] == pytest.approx(0.0)
+    g2 = CS.group_marginal_track(t, {"Y": ["fold"], "X": ["A", "A2", "A3"]}, "f", lookback=None)
+    assert g2["removed"]["X"]["hindsight"] == pytest.approx(0.5)
+    assert g2["removed"]["X"]["hindsight_micro"] == pytest.approx(1 / 3)
+    assert CS.marginal_track(t, ["fold", "A", "A2", "A3"], "f", lookback=None)["A"]["hindsight"] == pytest.approx(0.0)
+
+
+def test_mutant_leave_one_out_passed_off_as_group_removal_fails(monkeypatch):
+    """A family removal that drops only one member (the leave-one-out row) reads 0 where the family brings 1/2."""
+    a, b = two_halves()
+    t = track("x", {"fold": b, "A": a, "A2": _dup(a)})
+    fams = {"Y": ["fold"], "X": ["A", "A2"]}
+    real = CS.group_marginal_track(t, fams, "f", lookback=None)
+    monkeypatch.setattr(CS, "family_rest", lambda here, members: [n for n in here if n != members[0]])
+    mutant = CS.group_marginal_track(t, fams, "f", lookback=None)
+    assert real["removed"]["X"]["hindsight"] == pytest.approx(0.5)
+    assert mutant["removed"]["X"]["hindsight"] == pytest.approx(0.0)
+
+
+def test_group_marginal_uses_one_window_mask():
+    """A feature that counts only some windows narrows the mask for every set alike (the ceilings' rule)."""
+    a, b = two_halves()
+    c = rec(cols((4, 0, 0), (4, 0, 0), (4, 0, 0), (4, 0, 0)), scored=[True, True, False, False])
+    g = CS.group_marginal_track(track("x", {"fold": b, "A": a, "C": c}), {"Y": ["fold"], "X": ["A"], "W": ["C"]}, "f",
+                                lookback=None)
+    assert g["windows"] == 2
+
+
+def _snare_tracks(n):
+    return [{"track": f"t{i}", "four_on_the_floor": i % 2 == 0} for i in range(n)]
+
+
+def test_snare_rows_primary_family_is_holm_over_both_rows(monkeypatch):
+    """Both primary rows up on 6 of 6 tracks in both readings: each raw two-sided p is 2/64 = 0.031, Holm over the two
+    rows 0.0625, so neither reads gain (a mutant without the adjustment would). On 8 of 8 (p 0.0078, Holm 0.016) both
+    read gain. A row PL_u doesn't decide reads "decided by drumless stretches"."""
+    monkeypatch.setattr(CS, "pair_deltas", lambda tracks, a, b, rd: {t["track"]: 0.05 for t in tracks})
+    names = list(CS.FEATURES)
+    six = CS.snare_rows(_snare_tracks(6), names)
+    for r in six["primary"].values():
+        assert r["f"]["p_two_sided"] == pytest.approx(2 / 64) and r["adj_f"] == pytest.approx(2 * 2 / 64)
+        assert r["reading"].startswith("within noise")
+        assert r["down"] == [] and r["non_4otf_mean_f"] == pytest.approx(0.05)
+    eight = CS.snare_rows(_snare_tracks(8), names)
+    assert all(r["reading"] == "gain" for r in eight["primary"].values())
+    sec = eight["secondary"]
+    assert len(sec) == len(CS.SNARE_SECONDARY)
+    assert all("gain" not in r["reading"]["f"] and "BH q" in r["reading"]["f"] for r in sec.values())
+    monkeypatch.setattr(CS, "pair_deltas",
+                        lambda tracks, a, b, rd: {t["track"]: (0.05 if rd == "f" else (-1) ** i * 0.05)
+                                                  for i, t in enumerate(tracks)})
+    mixed = CS.snare_rows(_snare_tracks(8), names)
+    assert all(r["reading"] == "decided by drumless stretches" for r in mixed["primary"].values())
+
+
+def test_snare_rows_need_their_features():
+    assert CS.snare_rows(_snare_tracks(3), [n for n in CS.FEATURES if n != "cc_snareD"]) is None
+
+
+def _sig_line(kind, frame, outs, ke):
+    return f"{kind},{frame},0,32|" + ",".join(str(x) for x in outs) + "," + ",".join(str(x) for x in ke)
+
+
+def test_s3_source_differs_lets_only_s3s_own_outputs_move(tmp_path):
+    outs = list(range(12))
+    ke = [1, 2, 3, 4, 5, 6, 7, 8]
+    base = {k: tmp_path / f"base_{k}" for k in CS.S3_SAME_FILES + ("vote",)}
+    for p in base.values():
+        p.write_text("x\n")
+    files = {k: tmp_path / f"var_{k}" for k in base}
+    for p in files.values():
+        p.write_text("x\n")
+    bs, vs = tmp_path / "bsig", tmp_path / "vsig"
+    bs.write_text(_sig_line("C", 10, outs, ke) + "\n")
+
+    def moved(o=outs, k=ke, kind="C", frame=10, ev="snare"):
+        vs.write_text(_sig_line(kind, frame, o, k) + "\n")
+        return CS.s3_source_differs(bs, vs, base, files, ev)
+    own = list(outs)
+    for j in (X_REP, X_REPN, X_PEAK, X_AGREE, X_AGREE_L, X_TRUST):
+        own[j] = 99
+    assert moved(own) == []                                   # S3's, S2's and the trust Q's outputs may move
+    for j in CS.S3_SAME_FIELDS:
+        o = list(outs)
+        o[j] = 99
+        assert moved(o) == ["S1 or the event totals"]
+    assert moved(k=ke[:-1] + [9]) == ["kick evidence"]
+    assert moved(frame=11) == ["trace inputs"]
+    files["vote"].write_text("y\n")
+    assert moved() == [] and moved(ev="high") == ["vote"]     # the vote reads the snare events only under "snare"
+    files["pl"].write_text("y\n")
+    assert moved() == ["pl"]
+
+
+X_REP, X_REPN, X_PEAK, X_AGREE, X_AGREE_L, X_TRUST = _X.O_REP, _X.O_REPN, _X.O_PEAK, _X.O_AGREE, _X.O_AGREE_L, _X.O_TRUST

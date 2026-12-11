@@ -2462,9 +2462,10 @@ The owner, 2026-12-09: "why are we maintaining 2 implementations? that just seem
 | Evidence | `sfold_kicks` (the kick gate on), `sfold_kicks_ng` (gate off), `sfold_onsets` (full-band candidates), `sfold_snareD`, `sfold_pump` (the events the pumping score keeps, causally) |
 | Memory | `1x` (the chip's S3), `1x_ng` (gate off), `1x_slot` (the gated slot-confirmation weights), `1x_pump` (the pumping score's causal stream) |
 | Timing | `fold_pf` (the fold at the PIPPET shadow's cycles), `fold_H2` and `1x_H2` (the hi-hat grid's H2 what-if run), `fold_int` (integer fold, `--plp-fold-integer=1`) |
-| Period (item 8, §4.5) | `fold_S1`, `fold_S1_exact`, `fold_vote`: the fold in item 8's what-if runs (the harness's `--family`/`--family-filter`, #439), at each run's own cycles. The family series come from the base run's trace; `fold_vote`'s series is `period_whatif`'s mirror replay of S2's vote, which is marked for retirement |
+| Period (item 8, §4.5) | `fold_S1`, `fold_S1_exact`, `fold_vote`: the fold in item 8's what-if runs (the harness's `--family`/`--family-filter`, #439), at each run's own cycles. The family series come from the base run's trace and, for `fold_vote`, from the harness's `--vote-dump`: S2's vote as `RhythmSignals::kickHighVote` computes it (since 2026-12-10; until then `period_whatif` replayed it through the Python mirror) |
 | Lock signal (§4.27) | `K` (the fold's rule on the gated kick events known at each call), `K_freeze`, `K_hold`, `K_snare`: the chip's C++ (`PatternLockSignal.h`, #443) through the harness's `--pl-variant` and `--pl-dump`; `K` is the base run's own dump. No Python copy of the rule |
 | Restored | `cc_chosen` (the cycle choice, §4.24), `ps_table` and `ps_chosen` (the pattern-sequence table, §4.18): removed from the chip in #402. They are restored from their own C++ (e58f70e^, with #362's fixes) in a harness-only build of today's firmware (`tests/tracker/restored_402.patch`, built by `build_restored_harness.sh`), so they read today's cycles, #431 included. Its `--restored-dump` gives their masks. Nothing is re-implemented in Python (owner, 2026-12-09: one implementation of chip logic, the C++) |
+| Snare memory (§7 Next item 5, 2026-12-10) | `1x_snareD`, `ps_table_snareD`, `cc_snareD`: S3's 1x, the restored table and the restored cycle choice learning snare stage D's events instead of the kick events. References, scored but not pooled: `1x_high`, `ps_table_high`, `cc_high` (the same on the high-band events), and the unions `1x+cc_snareD`, `1x+1x_snareD`, `K+cc_snareD`. All from the restored build's C++ (below, "The snare memory by PL") |
 | Ceiling | `oracle`: the fold's rules on the human anchors. It is never part of a combination |
 
 A new variant is one decorated function, `@feature(name, lag, group, doc)`, returning its masks on the harness clock from a `Ctx` (the run, its dumps, cached derived streams, `ctx.variant(key, args)` for an extra harness run). §4.27's candidates are wired in this way (above). Item 8's period variants, 4b's seeded 1× and the trust refit's Q (as per-window condition columns, not as features) are added when they land.
@@ -2496,6 +2497,64 @@ A new variant is one decorated function, `@feature(name, lag, group, doc)`, retu
   - Half a frame of shift delays the kick events by about half a frame.
   - One track runs end to end.
 - **Parity with the pre-#402 firmware** (in the study run): the workflow builds the harness at e58f70e^. Its signals trace carried the two structures' 7 fields, and they must equal the restored build's, call for call, while both runs give the two structures the same inputs: the call (frame, back, period), S1's lock period, lock and switches, S3's repPred, the kick-event total and the kick evidence's 8 fields. Outputs the structures never read (the trust Q, S2's agreement, repN on skipped cycles; #421 changed them) are not compared. The fixes since #402 (#421, #431) change some cycles, and the comparison stops at the first call whose inputs differ; the number compared and the input that parted the runs are reported. The checks run on A1–A13 and the 18 reviews, and the late mutant must be caught. On every run and every shift, the restored build must also equal today's harness in every other output. The study refuses to report if any of these fails.
+
+**The snare memory by PL, and the group marginals (pre-registered 2026-12-10, before any number of these rows).**
+
+*Why.* Stage D's memory forms missed T3s's bar (§7 item 6: chosen T3s 0.299 against the high-band events' 0.231, the mean up but 6 tracks down by more than 0.02). §7 Next item 5 re-judges them by PL. §4.28's first run showed that leave-one-out marginals hide near-duplicates (the fold's marginal is 0 because `fold_H2` and `fold_S1` cover it), so item 8's first step removes whole families.
+
+*How the memory forms are run (one implementation, the C++).* The restored build runs with three host-only switches in `RhythmSignals.h` (`BLINKY_HOST_HARNESS`; the chip's image has none of them):
+- `--s3-events=snare|high`: S3 learns snare D's events (each at its candidate frame, pushed when decided) or the high-band picker's events instead of the kick events. The restored cycle choice and table ride on S3's hits, so they follow. The kick gate is off in these runs, since its evidence is the kick events'.
+- `--s3-couple-from`: S3 feeds the rest of the tracker in two places only, S1's re-open (its repPred collapse) and the snare normaliser's restart (its silence reset). The reference run records both (`--s3-couple-dump`) and the memory run replays them. So S1, the cycles, the kick events and the snare events are the reference run's, and only the memory's events differ. The study checks this on every run: the frame dump, ACF trace, pattern dump, snare, phase and pattern-lock dumps byte for byte, every signals-trace input, S1's outputs, the event totals and the kick evidence. A mismatch stops the study.
+- Snare D's events sit at the candidate lag (16.7 ms). The high-band events and the unions use the kick events' lag, following `K_snare`'s precedent (§4.27), so the snare half of a union is placed 5 ms late.
+
+*Primary rows* (§4.26's rules: PL at h = 1, rot-16ths, micro; B minus A per track on the windows both count; Holm over the two rows within each reading; a row reads gain or loss only when PL_f and PL_u both decide it):
+- **P1, the old bar by PL:** `cc_snareD − cc_high`. This is the cycle choice, the old "chosen" form, on snare D against the high-band events.
+- **P2, beside the kick memory:** `(1x ∪ cc_snareD) − 1x`. S3's kick 1x united with the snare cycle choice, against the kick 1x alone. This is the question the memory exists for: does a snare memory add predicted hits that the kick memory misses?
+
+*The bar.* A primary row passes when it reads gain. The old "no track down by more than 0.02" rule is retired (§6, owner 2026-12-07: the mean gain decides). The tracks that fall are listed as a later investigation, and the mean over the tracks that aren't four-on-the-floor is reported beside each row.
+
+*Secondary rows* (BH within each reading; direction and q, never gain or loss):
+- S1: `1x_snareD − 1x_high`.
+- S2: `ps_table_snareD − ps_table_high`.
+- S3: `(1x ∪ 1x_snareD) − 1x`.
+- S4: `(K ∪ cc_snareD) − K_snare`, the memory form against the chip's existing way of adding snare events to the lock signal.
+- S5–S7: each snare form minus the fold.
+- Descriptive, no test: τ at the label breaks, the lock share, lock flips a minute and the spread over shifts for each snare form (§4.28's stability table).
+
+*Group marginals* (descriptive, for the combination stage; item 8). The pool's features fall into seven families, each feature in exactly one:
+- fold: `fold`, `fold_pf`, `fold_H2`, `fold_int`;
+- period: `fold_S1`, `fold_S1_exact`, `fold_vote`;
+- S3 kick memory: `1x`, `1x_ng`, `1x_slot`, `1x_pump`, `1x_H2`;
+- kick events and K: `sfold_kicks`, `sfold_kicks_ng`, `sfold_pump`, `K`, `K_freeze`, `K_hold`;
+- snare: `sfold_snareD`, `K_snare`, `1x_snareD`, `ps_table_snareD`, `cc_snareD`;
+- onsets: `sfold_onsets`;
+- restored: `cc_chosen`, `ps_table`, `ps_chosen`.
+
+Per track, on one fixed window mask (the windows every pool feature counts), the study reports:
+- **Removed:** the ceiling with every family minus the ceiling without the family. Hindsight on the oracle's own objective (never negative), its micro PL, and causal at 16 s. Without the fold family, the causal rule falls back to the first remaining feature.
+- **Alone:** the family's own three ceilings.
+- **Complementarity:** for each pair of families, the hindsight ceiling of the two together less the better of the two alone. This is never negative, and it is high where two families fail in different windows.
+
+*Literature.* Grouped importance follows Gregorutti, Michel & Saint-Pierre (2015, *Computational Statistics & Data Analysis* 90: 15–35). With strongly correlated predictors, single-variable importance understates each one, and the importance of the whole group measures their joint contribution. **Where we deviate:** they permute a group's variables inside a random forest. Here the group is removed from the chooser's pool and the choice is made again, on PL. This is a leave-group-out ablation. The chooser is the hindsight or causal rule above, not a fitted model, so nothing is refitted.
+
+*Deviations from the old snare memory study* (`snare_memory_study.py`), stated in advance:
+- h = 1 only, PL in place of T3s, so there are no h = 2, 4 rows.
+- The C++ at the chip's own cycle calls replaces the Python mirror's replay. An event decided after S3 scores its cycle is lost, as on the chip; the mirror let a cycle wait for the decision latency.
+- The snare weights are the chip's in-sample `SnareWeights.h`, as for `sfold_snareD` and `K_snare`, not the held-out refits. This flatters every snare form equally, the references excepted.
+- No threshold choice by held-out T3s: stage D's events are the chip's.
+
+*Tests before any number (§3):*
+- **C++ units:** `tests/unit/test_s3_source.cpp`, built with `-DBLINKY_HOST_HARNESS` at -O1 and -Ofast. Four known answers (S3 on the high band learns half a cycle in; the replayed re-open decides S1's switch; the replayed restart owns the snare restarts; under `snare` the high-band events stay out of the high ring), with four must-fail mutants (`RS_HOST_MUTANT` 1–4), in `pr-validation.yml` and the study's test gate. `test_rhythm_signals.cpp`: S2's vote and its gate as `--vote-dump` reads them.
+- **L2** (`test_s3_source_harness.py`):
+  - The new dumps move nothing.
+  - The kick replay is the reference run byte for byte.
+  - Snare and high runs move only S3's outputs, S2's agreement and the trust Q.
+  - The snare cycle choice predicts A4's, A5's and A14's snares, not their kick-only positions.
+  - The restored build's S3 is the plain build's in every mode.
+  - A moved, cut-short or over-long couple file, and `--s3-events` without `--no-kick-gate=1`, exit non-zero.
+  - One vote line per decision, near the beat on A1.
+- **L0** (`test_contribution_study.py`): the unions on the common grid; the family partition; the group removal against a duplicate pair, with a must-fail mutant (removing only one member, the leave-one-out row, reads 0 where the family brings 1/2); one window mask for every set; and the primary family Holm over both rows. 6 of 6 tracks up reads within noise (raw p 0.031, Holm 0.0625), 8 of 8 reads gain, and a reading PL_u doesn't decide reads "decided by drumless stretches".
+- **L0, period_whatif:** the vote reader, its refusals and a mutant without the gate.
 
 **Run.** `tracker-study.yml`, study `contribution`, on corpus main. The results are in §9.
 
@@ -2723,7 +2782,7 @@ In order:
 | T3 at the known lag (owner, 2026-12-05) | Done: the offset search is a cross-check only (§6, §4.0); the numbers are in §9, "T3 at the known lag" |
 | 9. Bar-length cycle | **Removed (owner, 2026-12-08; #402).** Built (#294) and measured (§9): it missed the bar, and against the chip's fold it was within noise. It went out with the pattern-sequence table, their stream fields, references, tests and studies (`rsBytes` 4088 → 2340 B) |
 | 5. Hi-hat grid | **Designed, built offline and measured (owner, 2026-12-06; #336, #339, the L5 PR): the bar is missed by every filter.** The harness-only what-if (§4.16) filters the period candidates by the tatum of the chip's high band. Best: H2 (the vote's family), mean T3 0.490 → 0.497 at h = 1 (+0.016 at h = 4), with trap −0.053, and the chip's snare memory down by more than 0.02 on dnb-liquid, reggaeton and techno-machine. T1 rises far more than T3 (amapiano 0.49 → 0.87, techno-machine 0.72 → 0.85). `tatumOk` and `agree_t` earn T1 votes, not T3 votes. No port; nothing on the chip changes (§9). **Re-measured 2026-12-07 after the review's fix (τ needs harmonic support, #361):** H2 T3 +0.005 [95% +0.001, +0.009], up 6 / down 0, trap untouched; with the chip's kick memory and its cycle choice −0.013 [−0.067, +0.033] (dnb-liquid −0.30); trap's 3-3-2 is no genuine ×1.5 period (the labels predict at the bar). A port is the owner's call |
-| 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB |
+| 6. Snares in the pattern | **Stage D built on both chips, reported only (#309, #312, #315); L5 measured (§9).** The snare events score F 0.697 in-sample (0.637 held out), against the chip's old high-band events at 0.422. As memory evidence (chosen form, T3s h = 1): **0.299**, against the high-band events' 0.231 and the human ceiling's 0.408. **The proposed bar is missed:** the mean is up (+0.067) but 6 tracks fall by more than 0.02 (techno-dub-groove 0.251 → 0, trance-party −0.160, trap −0.070, dnb-liquid, dnb-energetic, amapiano). techno-dub-groove's zero is S3's silence gate meeting sparse false positives (§9), not a bug. **The section reset on a new slot (§4.7, 2026-12-06; offline, #329) misses the bar too:** the snare events with it score 0.286 (chosen, h = 1), 7 tracks down by more than 0.02 against the high-band events as on the chip. It fires on techno-dub-groove at 68.9 s, 21 s into its backbeat, too late to help (0 → 0.046), and twice on techno-minimal-emotion (0.645 → 0.403). The kick memory isn't hurt (0.426 → 0.432; only amapiano moves, +0.089). The memory's port waits; the R6 cap stays 4 KB. **Re-judged by PL (2026-12-11, §9, tracker-study 48719646237; host-harness screening): neither pre-registered row passes.** The snare cycle choice against the high band reads +0.005 PL_f (Holm 0.91); united with the kick 1x, against the kick 1x, it reads −0.012 (Holm 0.77). `K_snare`, which puts the snare events into the fold's rule, beats the lock signal united with the snare memory by 0.051 (BH 0.055 / 0.046). The memory is not a candidate on PL; no port |
 | 7. Phase stability (4f) | **Designed, built offline and measured (2026-12-06, §4.17; #343, #344, the L5 PR): the bar is missed at every horizon.** The shadow phase (PIPPET, its template the fold's shape laid over the kick events) gives mean T3 0.490 → 0.488 at h = 1, up on 8 of 15, with dnb-liquid −0.060 and techno-minimal-01 −0.077; D4's timing tracks +0.013 (techno-dub +0.037, techno-machine +0.028; afrobeat and dubstep, whose period is wrong, not). T2 unchanged on the mean. The snare memory's T3s −0.098, mostly its sensitivity to sub-frame cycle starts (§10 item 7). `pfSd` earns a T3 vote. No port; about 36 B of state had it passed. Nothing on the chip changes (§9). **Re-measured 2026-12-07 after the review's fixes (#360):** T3 +0.005 [95% −0.007, +0.019], −0.001 without its top track, 8 up / 7 down (within the noise; techno-minimal-01 −0.077 → −0.023, dnb-liquid −0.060 → −0.015); T3s −0.089 [−0.175, −0.017] on the steady tracks: the cycle choice's pointer bug (§10 item 7, fixed in #362), diagnosed on techno-minimal-01 (§9). **Re-run after #362 (run 47908731087): T3s −0.005 [−0.028, +0.018], the loss gone; T3 +0.005 [−0.006, +0.020].** Up within the noise on T3, flat on T3s. No 4f proposal |
 | 8. The period, judged by T3 | Judged by PL instead (2026-12-09, §4.5 "The period by PL", §9): no variant decides; S1 cuts family flips by 62% for +0.011 PL_f |
 | 10. Section memory that predicts | **The pattern-sequence table (#287) was removed with the cycle choice (#402, 2026-12-08);** S3's 1× stays, paired against the fold by study `memory_fold`. The history below is as it was. **Better kick evidence: built on both chips, reported only (§4.25; #311, #314, #313, #316). Its L5 misses the bar:** chosen T3 +0.004 on the mean. Up on trance-infected +0.38, techno-minimal-01 +0.23 and trance-party +0.14; down by more than 0.02 on 6 tracks (trap −0.19, techno-minimal-emotion −0.17, techno-dub −0.17). AUROC above 0.5 on 13 of 14. A label-free choice between the streams is the open question (§9). **The pumping score's deciding measurement (§4.19 L5, offline, 2026-12-06): build on the chip, no.** Ranking by the pad-band dip lifts kick-event precision on 13 of 15 tracks (mean 0.585 → 0.738 above 1 dB, keeping 45% of the events), and the AUROC is above 0.5 on all 10 pumping tracks; but not on two of the three moving-bass tracks it was for (amapiano 0.504 → 0.402, dnb-liquid 0.382 → 0.218), and as evidence S3's 1× T3 is up on none of them (§9). **The label-free choice between the streams (§4.25, research §3; offline, 2026-12-06):** the gated slot-confirmation weights (candidate 2, gated) clear the bar, chosen T3 +0.030 (0.436 → 0.465 on common windows), no track down by more than 0.02, 59% of the oracle's gain (1× +0.022, 42%). Candidate 1 (the choice by balanced agreement with P) misses (+0.011; trap −0.061) and its bias check fails on 5–6 of 14 tracks; the slot weights miss narrowly (+0.024, three tracks −0.021 to −0.028); the fixed soft weight from P (−0.044) and the logistic calibration (−0.107) miss. A reported-only port of the gated variant is proposed, not built (§9). **The kick gate is built on both chips (owner-approved 2026-12-06, #338):** S3 and the cycle choice learn the gated evidence; on the chip's path 1× T3 +0.022 (bar met), chosen +0.029 with dnb-energetic −0.021 (bar missed by 0.001; owner kept the gate on, 2026-12-06). Re-measured after the snap fix (2026-12-07, §9 "sub-frame shift"): 1× +0.014 with trap −0.054 (missed), chosen +0.021 with trap −0.025; the gain is positive at every sub-frame shift. **Owner, 2026-12-07: the gate stays on** (§6's revised bar: the mean gain decides; trap's loss is a §10 item 7 loose end); `rsBytes` 4060, `rsCleanUs` 118 µs (§9, §8). **The review's fixes (2026-12-07, #362):** the table founds a pattern only once seen twice and replaces a stale one, all three structures match and snap inside the cycle, the cycle choice scores the kept hits with one lead per predictor and an anchored pointer, the gate's reference weights slots by confirmed events; against a same-minute staging control, chosen T3 +0.033 [+0.001, +0.076], the table +0.032 [+0.000, +0.070], the gate on the chip's dumps chosen +0.033 [−0.010, +0.096] (staging +0.017), 1× +0.012 (unchanged), trap the one loser (−0.077 / −0.098); `rsBytes` 4088, within R6 (§9) |
@@ -2731,7 +2790,7 @@ In order:
 | 12. Phrase, bar vote, breakdown and drop | To do, after item 11 (low priority) |
 | 13. Swing-aware slots | Not built: M2 found no track above 25 ms |
 | 14. Pattern lock score (owner's north star, 2026-12-08) | **Built and tested (§4.26; #407, #408, #409, #412, #417). Parity passes on the 18 reviews (2026-12-09):** 252 comparisons, tracker-study 48473806460, staging `962068c`, corpus 91fcacb. It first stopped on breakbeat-drive (tracker-study 48455813461): the chip reported a cycle starting 32.7 ms before its predecessor. That was a firmware bug, an accent counted twice at a snap to another period, fixed on the chip in #431. The scorer now reads cycles in report order, as T3 does (§4.26, "Cycles in report order", #432). **Provisional measurement done** (§9, "The pattern lock on the 18 reviews (provisional: before the owner's minor flags)", tracker-study 48470392011): numbers only, no verdicts. **Waits on the owner:** the minor flags (schema, loader and reviewer built: corpus#62, #63, blinky_time#600; 0 flags on the 18 reviews) for the deciding run, and the section markers (0 of 18 marked; label breaks stand in) |
-| 15. Feature contribution study (owner, 2026-12-09) | **Built (§4.28):** every predictor, including the cycle choice and the table restored from their C++ in a harness-only build, scored window by window with PL; win map, error correlation, oracle and causal ceilings, marginal contributions, stability and repeatability. **Run 2026-12-10 (§9, tracker-study 48525792310; host-harness screening):** K_snare is the best fixed feature (+0.080 over the fold); the causal choice reaches +0.330 against K_snare's +0.316 and the hindsight oracle's +0.417; snare D has the most independent errors; the restored cycle choice and table add little over S3's 1x and are weakest at re-entry. No combination decided |
+| 15. Feature contribution study (owner, 2026-12-09) | **Built (§4.28):** every predictor, including the cycle choice and the table restored from their C++ in a harness-only build, scored window by window with PL; win map, error correlation, oracle and causal ceilings, marginal contributions, stability and repeatability. **Run 2026-12-10 (§9, tracker-study 48525792310; host-harness screening):** K_snare is the best fixed feature (+0.080 over the fold); the causal choice reaches +0.330 against K_snare's +0.316 and the hindsight oracle's +0.417; snare D has the most independent errors; the restored cycle choice and table add little over S3's 1x and are weakest at re-entry. No combination decided. **Group marginals (2026-12-11, §9, tracker-study 48719646237):** the snare family (`K_snare`, `sfold_snareD` and the snare memory forms) costs the most to remove (+0.024 hindsight, +0.014 causal) and is the best family alone (causal +0.311 against every family's +0.329); next the period family (+0.011 / +0.008, mostly `fold_vote`) and the kick events and K (+0.009 / +0.004). The fold, onsets, restored and S3 kick memory families are covered by the rest (≤ 0.004). `fold_vote`'s series now comes from the C++ (#455) |
 | Copilot audit fixes (2026-12-08; #418–#422, #426) | Done. No detector, picker or gate changed. The fixes to the reported-only signals (#421) and to the studies (#422) moved 3 of the 75 sub-frame noise values (all on reggaeton-fuego-lento, #426); the committed snare weights, phase 2's deltas and the trust maps are unchanged |
 
 **Next (2026-12-09), in order:**
@@ -2739,10 +2798,10 @@ In order:
 2. **The first pattern-lock measurement (§4.26, "First use"):** the provisional run is done (§9, tracker-study 48470392011; numbers only). The deciding run follows once the owner's minor flags are pinned: the rows §4.26 pre-registers, on the 18 reviews.
 3. ~~**Refit the trust maps on the 18 reviews**~~ **Done 2026-12-09 (§9, tracker-study 48484645633):** neither refit decides the per-track AUROC row (the T3-label refit −0.015 PL_f, Holm 0.22; the PL-label refit +0.009, Holm 0.72). The compiled maps stay, and the PL-label refit is kept as a candidate: it helps strongly on dubstep (0.52 → 0.79), the one track where the compiled Q can't see the lock. Nothing on the chip changed.
 4. ~~**Item 8, the period, judged by PL**~~ **Done 2026-12-09 (§9, tracker-study 48482854818):** no variant decides its row. Folding on S1's lock: +0.011 PL_f (Holm 0.44), with family flips cut from 43 to 16 a minute. S1 at its own multiple: +0.003. The kick+snare vote: −0.001. S1 helps most on the flipping tracks (+0.015) and does nothing for the two stably wrong ones: a lock in the wrong family stays wrong. 4c stays unproposed; S1 stays a row for the combination study (§4.28).
-5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
+5. ~~**Re-judge the snare memory by PL**~~ **Done 2026-12-11 (§9, "The snare memory by PL and the group marginals", tracker-study 48719646237; host-harness screening).** Pre-registered 2026-12-10 (§4.28): primary rows `cc_snareD − cc_high` and `(1x ∪ cc_snareD) − 1x`, Holm within each reading, both readings must decide. Neither passes: +0.005 (Holm 0.91) and −0.012 (Holm 0.77) PL_f. The T3s gain over the high band disappears under PL, and the snare forms re-lock slowly after breaks (τ 24–28 s). The snare events earn their place through the fold's rule (`K_snare`, `sfold_snareD`), not a separate memory. No port.
 6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
 7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** measured on the host (§9, 2026-12-09). K, K_freeze and K_snare are a gain over the fold; every candidate fails the spread guard. Ported to both chips with all four variants switchable, reported only (#443). **Measured on the box's chips 2026-12-10** (§9, "The pattern lock signal on the box's chips"; job `0411d2d3e88d`, 144 runs): every variant is above chance on both chips, and K_snare leads K (S3 +0.057, both readings decide; nRF52840 +0.024, within noise). The fold row the phase 4 proposal needs isn't in the stream. **Next:** stream each cycle's mask and the fold's predicted bins, run the box measurement again, then read the proposal's conditions on the chips.
-8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals.
+8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
 
@@ -5805,7 +5864,7 @@ K_freeze and K_hold are in the scorer's summary (artifact `chip-pattern-lock`). 
   - Neutral on the mean (−0.001), but the largest causal marginal (+0.008).
   - It wins period-wrong (+0.029), phase-unstable (+0.023) and dense windows (+0.105).
   - afrobeat-feelgood-groove alone gains +0.21; techno-dub-groove loses −0.09.
-  - Its family series comes from `period_whatif`'s mirror replay of S2's vote, which is marked for retirement. A combination that keeps it needs the vote's series from the C++.
+  - Its family series came from `period_whatif`'s mirror replay of S2's vote in this run. Since 2026-12-11 it comes from the C++ (`--vote-dump`), and the row is unchanged to the third decimal (next section).
 - **`fold_S1` / `fold_S1_exact`:**
   - Small gains (+0.011, +0.003), concentrated where the period is wrong (+0.025, +0.031).
   - They are the fold's errors otherwise (0.98 and 0.93 correlation with it).
@@ -5821,11 +5880,112 @@ K_freeze and K_hold are in the scorer's summary (artifact `chip-pattern-lock`). 
 - **The trust Q:** most feature gains over the fold are larger where Q_compiled is low (for example K_snare +0.088 low against +0.047 high, sfold_kicks +0.065 against +0.018). Where the chip trusts the fold, there is less left to add.
 - **Repeatability:** the fold family has the tightest spread over sub-frame shifts (0.030–0.045). The S3 family and the restored structures have the widest (0.059–0.088). The K rows sit between (0.049–0.059).
 
-**Pending rows:**
+**Pending rows** (updated 2026-12-11):
 - **4b slot seeding:** retired before it merged (#441), so there is no row. It returns only as a C++ harness switch.
-- **`fold_vote`'s series:** from the mirror replay of S2's vote, marked for retirement in `period_whatif`. Its row stays until the vote's series comes from the C++.
+- ~~**`fold_vote`'s series**~~ **done 2026-12-11:** from the C++ (`--vote-dump`, #455); the row is unchanged (next section).
 - **The chip as the data source:** box runs of the chip-recorded masks through `score_masks`, with the run's seek offset in the lag, are designed but not run.
-- **Group marginals** (whole families removed at once): not computed. They are the combination stage's first table.
+- ~~**Group marginals**~~ **done 2026-12-11:** next section.
+- **`1x_ng`, `1x_slot`, `1x_pump`** still replay S3 in Python (`s3_xref`, `kick_choice_whatif`). `1x_ng` could now come from the C++: a `--no-kick-gate=1` run with the couplings replayed (`--s3-couple-from`). The two weighted forms have no C++.
+
+### The snare memory by PL and the group marginals (2026-12-11; host-harness screening)
+
+§7 Next item 5 (the snare memory re-judged by PL) and item 8's first step (group marginals), on the 18 complete reviews. The rows were pre-registered in §4.28 before this run. Like the section above, this is a screen for the combination stage. **No combination is decided and nothing on the chip changes.**
+- **Run:** tracker-study 48719646237, `contribution`, branch `snare-pl-groups` at `054ac733` (staging `7543426b` plus #455). Truth: blinky-corpus main `91fcacb`. The test gate passed first: L0, L2 with the restored build, the C++ units and the four host-switch mutants. Shifts: 0, ±1/4 and ±1/2 frame. No minor flags are pinned.
+- **Checks passed:**
+  - The restored build equals today's harness in every other output on all 31 runs.
+  - Its removed fields equal the pre-#402 firmware's on all 2696 calls compared.
+  - **The 180 snare-memory runs (18 tracks × 5 shifts × snare and high) moved nothing but S3.** Frame dump, ACF trace, pattern dump, snare, phase and pattern-lock dumps were byte for byte; so were every signals-trace input, S1's outputs, the event totals and the kick evidence.
+- **Every earlier row is unchanged** to the third decimal, `fold_vote` included. Its series now comes from the chip's own vote (`RhythmSignals::kickHighVote`), so the mirror's replay of S2's vote matched the C++.
+
+**The pre-registered rows** (B minus A per track, the windows both count; primary rows: Holm within each reading, both readings must decide; secondary rows: BH)
+
+| row | PL_f: mean [95%], up/down of 18 | PL_u: mean | adjusted p (f / u) | reading |
+|---|---|---|---|---|
+| **P1** `cc_snareD − cc_high` (the old bar by PL) | +0.005 [−0.072, +0.079], 11/7 | −0.000 | Holm 0.91 / 1.00 | within noise (PL_f up, PL_u down) |
+| **P2** `(1x ∪ cc_snareD) − 1x` (beside the kick memory) | −0.012 [−0.037, +0.010], 10/8 | −0.006 | Holm 0.77 / 1.00 | within noise (both down) |
+| S1 `1x_snareD − 1x_high` | −0.046 [−0.168, +0.074], 6/12 | −0.048 | BH 0.57 / 0.56 | down |
+| S2 `ps_table_snareD − ps_table_high` | +0.017 [−0.048, +0.090], 9/9 | +0.012 | BH 0.68 / 0.77 | up |
+| S3 `(1x ∪ 1x_snareD) − 1x` | +0.007 [−0.004, +0.022], 7/6 | +0.007 | BH 0.57 / 0.56 | up |
+| S4 `(K ∪ cc_snareD) − K_snare` | −0.051 [−0.083, −0.016], 5/13 | −0.044 | BH 0.055 / 0.046 | down |
+| S5 `1x_snareD − fold` | −0.111 [−0.201, −0.026], 3/15 | −0.123 | BH 0.055 / 0.046 | down |
+| S6 `ps_table_snareD − fold` | −0.102 [−0.174, −0.029], 4/14 | −0.111 | BH 0.055 / 0.046 | down |
+| S7 `cc_snareD − fold` | −0.067 [−0.149, +0.008], 6/12 | −0.075 | BH 0.22 / 0.19 | down |
+
+- **Neither primary row passes.** The memory forms on snare D lock in no better than on the chip's old high-band events (P1). United with S3's kick 1x, the snare cycle choice doesn't add to it (P2).
+  - **The old T3s gain disappears under PL.** On T3s the snare events were +0.067 over the high band, in the chosen form (§7 item 6). PL scores kicks and snares together as anchors, above chance, so a memory that predicts only snares predicts half the anchors at best.
+  - **P1's tracks down** (a later investigation, not a veto): breakbeat-drive, dnb-liquid-jungle, dubstep-edm-halftime, reggaeton-fuego-lento, techno-minimal-emotion, trance-infected-vibes, trance-party (−0.43).
+  - **The non-four-on-the-floor mean:** P1 +0.019, P2 −0.000.
+- **The chip's existing way of adding snares wins.** `K_snare` (the fold's rule on the gated kicks and the snare events) is ahead of the lock signal united with the snare memory by 0.051 (S4; BH 0.055 on PL_f, 0.046 on PL_u), with 13 of 18 tracks down. Putting the snare events into the fold's rule beside the kicks beats predicting them from a separate memory.
+- **Alone, each snare form is far below the fold** (S5–S7, −0.07 to −0.11), as expected of a snare-only predictor scored on kicks and snares.
+
+**The snare forms by condition** (PL_f, each minus the fold; **bold**: the block-bootstrap interval excludes 0; tracks counted as in the section above)
+
+| condition | `1x_snareD` | `ps_table_snareD` | `cc_snareD` | `cc_high` | `1x ∪ cc_snareD` | `1x ∪ 1x_snareD` | `K ∪ cc_snareD` |
+|---|---|---|---|---|---|---|---|
+| all (18) | **−0.111** | **−0.102** | **−0.067** | **−0.072** | +0.009 | **+0.028** | **+0.029** |
+| phase unstable (11) | **−0.014** | −0.007 | −0.004 | **−0.038** | **+0.022** | **+0.022** | **+0.042** |
+| bass-heavy kicks (13) | **−0.077** | **−0.047** | +0.016 | +0.011 | +0.006 | +0.012 | **+0.038** |
+| dense (2) | **+0.038** | **+0.048** | **+0.056** | **+0.050** | **+0.064** | **+0.068** | **+0.032** |
+| relock 0–8 s (6) | **−0.178** | **−0.087** | **−0.157** | **−0.087** | **−0.063** | −0.068 | +0.026 |
+| not 4otf (11) | **−0.026** | **−0.026** | **−0.027** | **−0.046** | **+0.023** | **+0.040** | **+0.044** |
+| 4otf (7) | **−0.243** | **−0.222** | **−0.130** | **−0.113** | −0.012 | +0.009 | +0.006 |
+| Q_compiled high (8) | **−0.280** | **−0.273** | **−0.242** | **−0.259** | −0.021 | −0.002 | −0.019 |
+
+- **The unions help where the kicks are weak:** phase unstable, not 4otf, bass-heavy kicks. These are the same conditions where `sfold_snareD` and `K_snare` win. They lose little where the fold is strong (4otf and Q_compiled high: −0.021 to +0.009). Against the kick 1x alone, though, the difference is within noise (P2, S3).
+- **Re-entry is the snare memory's weak spot:**
+  - τ at the 9 label breaks is 24–28 s for the three snare forms, which are not locked by 30 s at 6, 7 and 9 of the 9 breaks. The fold takes 11.5 s and `K_snare` 11.0 s.
+  - S3 freezes through a break, then resets after 30 s of silence. On sparse snare events the silence clock, which reads S3's own events, runs out more often than on kicks. Its lock share is 0.05–0.10, against the kick 1x's 0.25.
+- **Repeatability is the widest of any row:** the spread over shifts is 0.095–0.099, against the kick 1x's 0.078.
+- **Error correlation:** the snare forms correlate 0.64–0.68 with each other, 0.35–0.46 with `sfold_snareD`, and 0.22–0.37 with every kick-driven row. These are the most independent errors yet. But in the ceilings they are picked on only 1–3% of windows (hindsight and causal), and their leave-one-out marginals are 0.001–0.003.
+
+**The ceilings with the snare forms in the pool:**
+- **Hindsight oracle:** +0.424 PL_f, against +0.417 without them.
+- **Causal at 16 s:** +0.329, against +0.330 without them.
+- **Best fixed feature:** `K_snare`, +0.316, as before.
+- The three new pool features raise the hindsight ceiling slightly and leave the causal one where it was.
+
+**Group marginals** (PL_f; each track on one window mask: the windows every pool feature counts; means over tracks; PL_u gives the same order). Hindsight is the oracle's own objective, the mean per-window PL; micro is the micro PL of the oracle's choice; causal is at 16 s.
+
+| family (features) | removed: hindsight / micro / causal | alone: hindsight / micro / causal |
+|---|---|---|
+| every family | – | +0.429 / +0.424 / +0.329 |
+| **snare** (`sfold_snareD`, `K_snare`, `1x_snareD`, `ps_table_snareD`, `cc_snareD`) | **+0.024 / +0.027 / +0.014** | **+0.353 / +0.384 / +0.311** |
+| period (`fold_S1`, `fold_S1_exact`, `fold_vote`) | +0.011 / +0.010 / +0.008 | +0.294 / +0.287 / +0.255 |
+| kick events and K (`sfold_kicks`, `sfold_kicks_ng`, `sfold_pump`, `K`, `K_freeze`, `K_hold`) | +0.009 / +0.010 / +0.004 | +0.326 / +0.345 / +0.295 |
+| fold (`fold`, `fold_pf`, `fold_H2`, `fold_int`) | +0.004 / −0.002 / −0.000 | +0.304 / +0.294 / +0.256 |
+| onsets (`sfold_onsets`) | +0.004 / +0.004 / +0.002 | +0.178 / +0.178 / +0.178 |
+| restored (`cc_chosen`, `ps_table`, `ps_chosen`) | +0.004 / +0.005 / −0.001 | +0.267 / +0.275 / +0.254 |
+| S3 kick memory (`1x`, `1x_ng`, `1x_slot`, `1x_pump`, `1x_H2`) | +0.003 / +0.002 / +0.001 | +0.255 / +0.278 / +0.262 |
+
+- **The snare family carries the most:**
+  - Removing it costs the most by every measure (+0.024 hindsight, +0.014 causal).
+  - Alone it is the best family: its causal ceiling of +0.311 is within 0.018 of every family's +0.329.
+  - The value is in `sfold_snareD` and `K_snare`, not in the memory forms. Leave-one-out, the memory forms add 0.001–0.003, and `sfold_snareD` +0.008 (hindsight).
+  - `K_snare` carries the kicks as well, so "snare alone" is really kicks and snares through the fold's rule.
+- **The period family is second on removal** (+0.011 hindsight, +0.008 causal), almost all of it `fold_vote`'s (its leave-one-out causal marginal is +0.008). Its windows are the ones where the fold's period is wrong.
+- **The kick events and K come next** (+0.009 / +0.004). `K_snare` covers most of what they bring.
+- **Covered by the others (removal ≤ 0.004, causal ≤ 0.002): the fold, the onsets, the restored cycle choice and table, and S3's kick memory.**
+  - The fold family's causal marginal is 0: the period family's variants are the fold at other periods.
+  - S3's kick memory, the family the chip's `repPred` and the restored structures build on, is the least needed by removal (+0.003 / +0.001).
+
+**Complementarity** (PL_f, hindsight: the ceiling of two families together less the better alone; ≥ 0):
+- **Highest:** S3 kick memory with onsets (+0.028), then each of fold, period, onsets and kick events with the restored family (+0.025 to +0.026), and period or fold with kick events (+0.024).
+- **Lowest:** fold with period (+0.014) and snare with onsets (+0.012), which are near-duplicates in error.
+- **Snare with any family but the onsets is +0.017 to +0.021** (with the onsets +0.012, above). It is lower than the top pairs partly because the snare family alone already reaches the highest single-family ceiling.
+- **Reading:** the families that miss in different windows are the memory-like ones (S3, restored) against the event-driven ones (onsets, kick events, the fold). As a choice on past windows, though, the causal ceiling moves only from the best family alone (+0.311) to every family (+0.329).
+
+**What a chip confirmation of each candidate needs** (the box measures the chips' own masks, §4.27, #452; the fold row is now in the stream, #454):
+- **`K_snare`** (best fixed, and the core of the best family): on both chips already (#443) and measured on the box (job `0411d2d3e88d`). Nothing new is needed.
+- **`sfold_snareD`** (the fold's rule on snare D alone; the largest single leave-one-out hindsight marginal): a `PatternLockSignal` variant on the snare events only. That is one more `--pl-variant`/`plvariant` value beside `K_snare`, at no extra state. The box then captures it like the other variants.
+- **`fold_vote`** (the period family's value): the period what-if is a harness-only filter (`--family`). On the chip it needs the vote's family as a filter in the decision path, behind a setting. That is §4.5's 4c-adjacent change, and it is not reported only.
+- **The snare memory forms:** not candidates on these results (P1 and P2 within noise, S4 a loss). A chip confirmation would need `s3Events` as a chip setting, plus the cycle choice back on the chip (removed in #402; 352–916 B on the nRF52840).
+- **A causal choice among the families:** this rule reads past labels, so it has no chip form yet. A label-free choice would come first: for example the chip's own lock flag per variant (`plk`), as §4.27 reads it.
+
+**For the combination stage** (no decision):
+- The snare family through the fold's rule (`K_snare`, `sfold_snareD`) is what the whole most depends on.
+- The period vote's family adds where the period is wrong.
+- The kick memory, the restored structures and the fold variants are covered by the rest.
+- The snare memory is not a candidate on PL.
 
 ### The human grid fixed (2026-12-04, blinky-corpus#57)
 

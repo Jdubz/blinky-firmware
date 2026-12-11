@@ -90,40 +90,42 @@ def test_s1_series_is_the_lock_only_while_locked():
     assert W.s1_series(tr) == [(100, 0.0), (106, 30.5)]
 
 
-def _trace(kick_every=30, high_off=15, n=1000, stop=None):
-    """A signals trace of F calls: a kick (bass flux and an un-biased onset) every kick_every frames, a high-band hit
-    high_off frames after each, and a D call every 6 frames; kicks stop at `stop` (frames)."""
-    tr = []
-    for f in range(1, n):
-        on = (f % kick_every == 0) and (stop is None or f < stop)
-        hi = ((f - high_off) % kick_every == 0) and (stop is None or f < stop)
-        tr.append(("F", [f, 0.5 if on else 0.0, 0.05 if hi else 0.0, 50.0 if (on or hi) else 0.0], None))
-        if f % 6 == 0:
-            tr.append(("D", [f, 30.0, 0, 0, 0, 0.0, 0.0, 0.0], None))
-    return tr
+def _vote_dump(tmp_path, rows):
+    p = tmp_path / "vote.csv"
+    p.write_text("frame,evidence,vote\n" + "".join(f"{f},{e},{v}\n" for f, e, v in rows))
+    return p
 
 
-def test_vote_series_is_the_merged_interval_mode_with_the_evidence_gate():
-    """Kicks every 30 frames with a high-band hit halfway: the merged vote is 15 frames (the kick vote alone would be
-    30); absent before 5 events, and absent once no kick has come for more than 2 s (S2's evidence gate)."""
-    v = dict(W.vote_series(_trace(stop=600)))
-    assert v[60] == 0.0                                   # too few intervals yet
-    assert v[300] == pytest.approx(15.0)
-    assert v[600 + 6 * 21] == 0.0                         # 126+ frames after the last kick: no evidence
-    assert v[594] == pytest.approx(15.0)
+def _dtrace(frames):
+    return [("D", [f, 30.0, 0, 0, 0, 0.0, 0.0, 0.0], None) for f in frames]
 
 
-def test_mutant_vote_without_the_evidence_gate_fails(monkeypatch):
-    monkeypatch.setattr(W, "EVIDENCE_FRAMES", 10 ** 9)
-    v = dict(W.vote_series(_trace(stop=600)))
-    assert v[600 + 6 * 21] != 0.0
+def test_vote_series_reads_the_chips_vote_with_its_evidence_gate(tmp_path):
+    """The vote series is the harness's --vote-dump (the chip's RhythmSignals::kickHighVote; its known answers are in
+    tests/unit/test_rhythm_signals.cpp): the vote where the evidence gate holds and the vote is positive, else 0."""
+    p = _vote_dump(tmp_path, [(100, 1, 15.0), (106, 0, 15.0), (112, 1, 0.0), (118, 1, 30.5)])
+    assert W.vote_series(p, _dtrace([100, 106, 112, 118])) == [(100, 15.0), (106, 0.0), (112, 0.0), (118, 30.5)]
 
 
-def test_mutant_kick_only_vote_fails(monkeypatch):
-    """The kick vote alone (one ring) reads 30, not the merged 15."""
-    real = W.M.ioi_period
-    monkeypatch.setattr(W.M, "ioi_period", lambda rings, now: real(rings[:1], now))
-    assert dict(W.vote_series(_trace()))[300] == pytest.approx(30.0)
+def test_vote_series_refuses_a_dump_that_isnt_the_traces_decisions(tmp_path):
+    p = _vote_dump(tmp_path, [(100, 1, 15.0), (106, 1, 15.0)])
+    with pytest.raises(ValueError):
+        W.vote_series(p, _dtrace([100, 112]))
+    with pytest.raises(ValueError):
+        W.vote_series(p, _dtrace([100, 106, 112]))
+
+
+def test_mutant_vote_reader_without_the_evidence_gate_fails(tmp_path, monkeypatch):
+    """A reader that ignores the evidence column keeps the vote at 106, which the gate removes."""
+    p = _vote_dump(tmp_path, [(100, 1, 15.0), (106, 0, 15.0)])
+    real = np.genfromtxt
+
+    def no_gate(*a, **k):
+        r = real(*a, **k)
+        r["evidence"] = 1
+        return r
+    monkeypatch.setattr(W.np, "genfromtxt", no_gate)
+    assert dict(W.vote_series(p, _dtrace([100, 106])))[106] != 0.0
 
 
 # --- stability, masks, actions ------------------------------------------------------------------------------------------

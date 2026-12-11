@@ -72,7 +72,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_onset_timing\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_onset_timing\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -624,8 +624,8 @@ jobs:
     # independent reference (L0, L1).
     - name: Pattern lock signal, L0, L1 and mutants (plan 4.27)
       run: python -m pytest -q -rs tests/tracker/test_pattern_signal.py
-    - name: Contribution study, L0 and mutants (plan 4.28)
-      run: python -m pytest -q -rs tests/tracker/test_contribution_study.py
+    - name: Contribution study and the period what-if's vote reader, L0 and mutants (plan 4.28, item 8)
+      run: python -m pytest -q -rs tests/tracker/test_contribution_study.py tests/tracker/test_period_whatif.py
     # The pattern lock signal on the box's chips (plan 4.27, chip-pattern-lock.yml): the predicted hits rebuilt from the
     # stream's pln exactly (against a stream that follows PatternLockSignal::nextHit), the cycles, the lock, re-lock and
     # repeatability rows, must-fail mutants and the whole report on a review.
@@ -720,6 +720,25 @@ jobs:
           echo "mutant $m caught: $(grep -c FAIL build/mutant_$m.txt) check(s) failed"
         done
 
+    # RhythmSignals' host-only switches for the snare memory by PL (plan 4.28; -DBLINKY_HOST_HARNESS, as the harness
+    # builds): the events S3 learns, the replayed S1 re-open and snare restarts; each must-fail mutant (RS_HOST_MUTANT
+    # 1-4) must fail them.
+    - name: RhythmSignals host switches and mutants (UBSan; -O1 and -Ofast)
+      run: |
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -DBLINKY_HOST_HARNESS -Iblinky-things tests/unit/test_s3_source.cpp -o build/test_s3_source
+          build/test_s3_source
+        done
+        for m in 1 2 3 4; do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DBLINKY_HOST_HARNESS -DRS_HOST_MUTANT=$m -Iblinky-things \
+            tests/unit/test_s3_source.cpp -o build/test_s3_source_m$m
+          if build/test_s3_source_m$m > build/s3_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "mutant $m caught: $(grep -c FAIL build/s3_mutant_$m.txt) check(s) failed"
+        done
+
     # The onset STFT's cost window (SharedSpectralAnalysis::getOnsetUs / getOnsetMaxUs, json info): a fake clock with
     # known per-frame costs; mean and maximum published when the 5 s window closes, the next window starting empty.
     - name: Onset STFT cost window (UBSan)
@@ -795,11 +814,11 @@ jobs:
 
     # The restored build: the cycle choice and the pattern-sequence table back from their own C++ (removed in #402),
     # host harness only; the contribution study reads their masks from it (tests/tracker/build_restored_harness.sh).
-    - name: Contribution study on synthetic audio, with the restored build (plan 4.28, L2)
+    - name: Contribution study and the S3 switches on synthetic audio, with the restored build (plan 4.28, L2)
       run: |
         tests/tracker/build_restored_harness.sh build/tracker_harness_restored
         TRACKER_HARNESS=build/tracker_harness TRACKER_RESTORED_HARNESS=build/tracker_harness_restored \
-          python -m pytest -q -rs tests/tracker/test_contribution_harness.py
+          python -m pytest -q -rs tests/tracker/test_contribution_harness.py tests/tracker/test_s3_source_harness.py
 
     - name: Snare stage A on synthetic snares (harness, pattern bias off)
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_a.py -k synthetic
