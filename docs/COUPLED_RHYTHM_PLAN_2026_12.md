@@ -2817,6 +2817,7 @@ In order:
 
        Otherwise the scale isn't the cause, and the next reading is the ODF's shape: the max rule and the gap at the kicks.
      - **Diagnostics only:** no verdict on any variant or the fold. A host row on the same spans (the tracker harness's own picker values) is added if the chip rows leave the question open. This is input work: by §9 the input limits the chip, and it moves every variant and the fold at once.
+     - **Result (2026-12-11; §9, "The picker's margin at the kicks"): the hypothesis holds.** (i) 7 of 7, (ii) 18 of 18. The floor between the hits is the same on both chips, though, so this is the kicks' contrast, not a uniform gain. **Next:** a scale-free peak picker, researched first from the published pickers (`ONSET_DETECTION_LITERATURE_2026_05_02.md` and beyond), with its test fixed before any measurement. It is input work, so it moves every variant and the fold at once.
    - **b. One prediction per match window:** in the signal's peak rule, two peaks closer than PL's tolerance keep the higher one. It is a C++ change with tests; trance-goa on the S3 is its only large case, so it is measured with the next box run, not alone. **Built 2026-12-11** (`PatternLockSignal::oneMatchWindow`, the signal's bins only; the fold, the reference, keeps the chip's own rule): greedy from the highest, the later of two equal, across the cycle's end; exactly 50 ms apart both stay. Known answers and mutants 14–16 in `test_pattern_lock_signal.cpp`.
    - **c. Repeating off-beats that aren't anchors** (afrobeat on the nRF52840) are the north star's question for the owner, not a defect to fix by default.
 8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
@@ -5811,6 +5812,34 @@ So the nRF52840 loses kicks in its detection decision, on audio that reaches it 
 - The signal loses to the fold mainly through missed anchors where its chip's events are thin, which is most of the nRF52840's losses.
 - After that come two narrower causes: two peaks in one match window (trance-goa on the S3), and repeating hits that aren't anchors.
 - The largest single difference is between the chips, not the variants: the nRF52840 decides fewer onsets on music.
+
+### The picker's margin at the kicks (2026-12-11; §7 Next item 7a)
+
+**Data:** pattern-lock job 6079eb96cec0 (K_snare, one run, all 18 complete reviews, both chips) on staging 3a5a18d8 (b211-dev-3a5a18d8), which streams `pkf` (blinky-firmware#466). Scored by `chip_pattern_lock.py` (#468) in CI run 48882931995: 412 tests passed and no run failed. The reading was fixed before the data (§7 item 7a). It is diagnostic only, with no verdict on any variant or the fold.
+
+**The fixed test holds.**
+- **(i):** on all 7 split tracks, the chip with the lower kick recall has more near misses (0.5 ≤ r < 1). The test needed 5. This includes techno-minimal-01, where the S3 is the lower chip.
+- **(ii):** the nRF52840's median odf at the kicks is below the S3's on all 18 tracks. The test needed 14.
+
+**The table** (per track, the median over the kicks):
+
+| | nRF52840 | ESP32-S3 |
+|---|---|---|
+| odf at the kicks (median over tracks) | about 0.46 of the S3's (0.21–0.90) | — |
+| odf between the hits | about 2 | about 2 (nRF52840/S3 1.00; range 0.42–1.05) |
+| mean at the kicks | 3.8 | 7.8 |
+| r = (odf − mean) / 8 | 1.88 | 4.02 |
+| odf / mean at the kicks (per-track medians' ratio, rough) | 5.0 | 5.8 |
+
+- **The worst tracks:** dubstep's kicks have r 0.62 on the nRF52840 (61% near misses, 11% clear) against 3.61 on the S3. Trap has 0.76 against 3.45, and techno-dub has 1.24 against 4.38.
+- **The "detected" column** follows the shares that clear the delta. It agrees with the box scorer's kickR50 to within a few points on every track, so the reading lines up with the chips' own decisions.
+
+**What this means:**
+1. **The kicks sit at the absolute delta on the nRF52840.** On the S3 they are far above it. The delta of 8 was chosen on the host at the device's level (#340), and on the nRF52840 it cuts into the kicks.
+2. **It isn't a uniform gain.** The odf between the hits is the same on both chips (about 2), and SuperFlux is `log10(λ·sum + 1)` per band, so a pure gain cancels out of the flux wherever the bands are in the log regime. The nRF52840's kicks rise less above the same floor. A quieter input sitting nearer the `+1` knee, the MEMS noise subtraction, or the mic's low end could each cause that. This reading doesn't separate them.
+3. **The rough relative margin, odf over the mean, is much closer:** 5.0 against 5.8. So a picker whose threshold is relative to its own context would close most of the gap. On dubstep and trap the nRF52840's kicks are also weaker relative to its own mean (3.3 against 6.5, 3.5 against 6.1), so it wouldn't close all of it.
+
+**Next** (§7 item 7a): a scale-free peak picker, researched first from the published pickers, with its test fixed before measuring. Meanwhile, the front end's share (level, noise subtraction, the mic's low end) is the question behind point 2.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
