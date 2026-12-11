@@ -1,7 +1,14 @@
 """chip_pattern_lock.py, every layer before a real chip's number (plan R9): the predicted hits rebuilt from a stream that
 follows PatternLockSignal::nextHit exactly (lines at their own times, printed after their frame), the cycles, the lock
 rows, the repeatability rows, mutants that must break the rebuild, and the whole report on a real review with
-predictions on its anchors (PL far above chance) and on a random grid (PL near chance)."""
+predictions on its anchors (PL far above chance) and on a random grid (PL near chance).
+
+The cycle record (blinky-firmware#454): the masks read bit for bit (PatternLockSignal::writeRecord's text), the chip's
+frame clock recovered from sf through print delays and a crystal's drift (and refused when the frames jump), each
+cycle placed as the host places it, lost records and a wrong variant refused, and the whole report with records: a
+signal on the anchors against a fold off them reads gain at h = 1, 2 and 4 (and the reverse loss), the flips from
+the records' lock bits, the phase 4 conditions; mutants (the masks read high bit first, the clock from the mean
+delay) break it."""
 
 from __future__ import annotations
 
@@ -277,3 +284,246 @@ def test_a_record_of_another_schema_is_refused(tmp_path: Path) -> None:
     (tmp_path / "x.json").write_text(json.dumps({"schema": "other"}))
     with pytest.raises(ValueError, match="schema"):
         CP.load_captures(tmp_path)
+
+
+
+# --- the cycle record ------------------------------------------------------------------------------------------------
+
+
+def hexmask(bins: list[int], n: int) -> str:
+    """PatternLockSignal::writeRecord's mask: ceil(n / 8) bytes, bin j at byte j / 8, bit j % 8."""
+    raw = bytearray((n + 7) // 8)
+    for j in bins:
+        raw[j >> 3] |= 1 << (j & 7)
+    return raw.hex()
+
+
+def test_masks_read_as_the_chip_writes_them() -> None:
+    # the unit test's known text: bins 0, 4 and 11 of 12 are "1108"
+    assert hexmask([0, 4, 11], 12) == "1108"
+    assert CP.mask_bins("1108", 12) == [0, 4, 11]
+    assert CP.mask_bins("", 0) == [] and CP.mask_bins("00", 1) == []
+    r = CP.Record([7, 3, 1234, -5, 2162688, 1, 12, "1108", 0, "", 0], 0)
+    assert r.start == pytest.approx(1234 + 5 / 65536) and r.period == pytest.approx(33.0) and r.fbins == []
+    for bad, n in (("11", 12), ("1108", 4), ("zz", 8)):
+        with pytest.raises(ValueError):
+            CP.mask_bins(bad, n)
+    with pytest.raises(ValueError):
+        CP.Record([1, 0, 10, 0, 0, 0, 1, "00", 0, "", 0], 0)   # a period of 0
+
+
+class Chip:
+    """A chip's frame clock against the host's: frame f ends at host time c + f FRAME_S (1 + drift)."""
+
+    def __init__(self, c: float = 0.137, drift: float = 40e-6):
+        self.c, self.k = c, FR * (1.0 + drift)
+
+    def frame_at(self, h: float) -> float:
+        return (h - self.c) / self.k
+
+    def host(self, f: float) -> float:
+        return self.c + f * self.k
+
+
+def rec_stream(chip: Chip, cycles: list[tuple[float, float, list[int], int, list[int], int, int, int]], dur: float,
+               variant: int = 0, seed: int = 0, delay=(0.002, 0.010), gap=(0.006, 0.012)) -> dict:
+    """A capture's music columns: lines at their own host times (each frame printed 2-10 ms after it ends), sf on each,
+    and each cycle's record on the first line whose frame is at or past its report. cycles: (start host s, period host
+    s, sig bins, n, fold bins, fn, lock, fold lock)."""
+    rng = np.random.default_rng(seed)
+    reps = []
+    for k, (hs, hp, bins, n, fb, fn, lk, fl) in enumerate(cycles):
+        start = chip.frame_at(hs)
+        frame = int(math.ceil(start))
+        back = frame - start
+        reps.append((frame, [k + 1, variant, frame, int(round(back * CP.Q16)), int(round(hp / chip.k * CP.Q16)), lk, n,
+                             hexmask(bins, n), fn, hexmask(fb, fn), fl]))
+    t, sf, plr = [], [], []
+    h, nxt, last = chip.c + 0.02, 0, 0      # the stream from the chip's first frame on
+    while h < dur:
+        f = max(last, int(math.floor(chip.frame_at(h - rng.uniform(*delay)))))
+        last = f
+        t.append(round(h, 4))
+        sf.append(f)
+        if nxt < len(reps) and f >= reps[nxt][0]:
+            plr.append(reps[nxt][1])
+            nxt += 1
+        else:
+            plr.append(None)
+        h += rng.uniform(*gap)
+    return {"t": t, "fields": {"sf": sf, "plr": plr}}
+
+
+def test_the_frame_clock_through_delays_and_drift() -> None:
+    chip = Chip()
+    cols = rec_stream(chip, [], 120.0)
+    c0, c1, res = CP.frame_clock(np.asarray(cols["t"]), cols["fields"]["sf"])
+    # T(f) is the frame's end plus the shortest print delay (2 ms) and frame age: within 3 ms of 2 ms late
+    for f in (1000, 4000, 7000):
+        late = (c0 + (1 + c1) * f * FR) - chip.host(f)
+        assert 0.0 <= late <= 0.004, late
+    assert abs(c1 - 40e-6) < 15e-6 and res < 0.004
+
+
+def test_the_frame_clock_refuses_a_jump() -> None:
+    cols = rec_stream(Chip(), [], 120.0)
+    sf = [f + (300 if i > len(cols["t"]) // 2 else 0) for i, f in enumerate(cols["fields"]["sf"])]
+    with pytest.raises(ValueError, match="strays"):
+        CP.frame_clock(np.asarray(cols["t"]), sf)
+    with pytest.raises(ValueError, match="too few"):
+        CP.frame_clock(np.asarray(cols["t"][:10]), cols["fields"]["sf"][:10])
+
+
+def steady_records(n: int = 30, start: float = 2.0, period: float = 0.5, bins=(0, 16, 40), nb: int = 64,
+                   fold=(8,), fn: int = 32) -> list:
+    return [(start + k * period, period, list(bins), nb, list(fold), fn, int(k >= 3), 0) for k in range(n)]
+
+
+def test_each_cycle_is_placed_as_the_host_places_it() -> None:
+    chip = Chip(drift=0.0)
+    cyc = steady_records()
+    cols = rec_stream(chip, cyc, 20.0)
+    cap = {"music": cols}
+    recs = CP.records(cap)
+    assert [r.cycle for r in recs] == list(range(1, 31))
+    clock = CP.frame_clock(np.asarray(cols["t"]), cols["fields"]["sf"])
+    out = CP.record_cycles(recs, clock)
+    for k, (hs, hp, bins, nb, fb, fn, _, _) in enumerate(cyc):
+        s, p, times, n = out["sig"][k]
+        assert abs(s - hs) <= 0.004 and abs(p - hp) < 2e-5 and n == nb   # the slope: a few ppm of 0.5 s
+        assert np.allclose(times - s, np.asarray(bins) / nb * hp, atol=1e-9)
+        s2, p2, ft, n2 = out["fold"][k]
+        assert s2 == s and n2 == fn and np.allclose(ft - s, np.asarray(fb) / fn * hp, atol=1e-9)
+    # the records' lock bits: on from the 4th report, never off again: one flip
+    fl = CP.record_flips(recs, clock, "lock", 0.0, 20.0)
+    assert fl["flips"] == pytest.approx(3.0) and 0.0 < fl["lock"] < 1.0
+    assert CP.record_flips(recs, clock, "flock", 0.0, 20.0)["flips"] == 0.0
+
+
+def test_a_record_sent_again_is_read_once() -> None:
+    cols = rec_stream(Chip(), steady_records(5), 6.0)
+    i = next(k for k, v in enumerate(cols["fields"]["plr"]) if v is not None)
+    cols["fields"]["plr"][i + 1] = cols["fields"]["plr"][i]       # the stream re-armed on the same cycle
+    assert len(CP.records({"music": cols})) == 5
+
+
+def rec_record(stem: str, variant: int, run: int, sig_t: np.ndarray, fold_t: np.ndarray, seek: float, dur: float,
+               lag_ms: float, track_s: float, unit_variant: int | None = None, drop: int = 0,
+               locks=None) -> dict:
+    """A run record whose chip's records predict sig_t (signal) and fold_t (fold) on the track clock, through cycles
+    of 0.5 s (64 bins, about 8 ms each) from the run's start, its lines carrying sf and plr. drop: cycle records lost.
+    locks(k) -> (lock, fold lock) per cycle."""
+    lag = lag_ms / 1000.0
+    chip = Chip()
+    P, nb = 0.5, 64
+    cyc = []
+    for k in range(int(dur / P) - 1):
+        hs = 0.05 + k * P                       # host time of the cycle's start
+        ts = hs - lag + seek                    # its track time
+        sb = sorted({int(round((x - ts) / P * nb)) % nb for x in sig_t if ts <= x < ts + P})
+        fb = sorted({int(round((x - ts) / P * nb)) % nb for x in fold_t if ts <= x < ts + P})
+        lk, fl = locks(k) if locks else (1, 0)
+        cyc.append((hs, P, sb, nb, fb, nb, lk, fl))
+    cols = rec_stream(chip, cyc, dur, variant if unit_variant is None else unit_variant, seed=run)
+    if drop:
+        idx = [i for i, v in enumerate(cols["fields"]["plr"]) if v is not None]
+        for i in idx[10:10 + drop]:
+            cols["fields"]["plr"][i] = None
+    tau = np.asarray(cols["t"]) - lag + seek
+    hits = np.sort(sig_t)
+    pln, ph = [], []
+    for x in tau:
+        i = int(np.searchsorted(hits, x + 1e-9))
+        pln.append(None if i >= len(hits) else round((hits[i] - x) / FR, 1))
+        ph.append(round(((x - seek) / P) % 1.0, 2))
+    cols["fields"].update(pln=pln, ph=ph, per=[31] * len(tau), plk=[1] * len(tau))
+    cap = {"audio_start": {"lag_ms": lag_ms}, "clock": {"drift_ms": 0.0}, "music": cols}
+    return {"schema": CP.SCHEMA, "job": "j", "sha": "s", "version": "b0", "unit": {"track": stem, "variant": variant,
+            "run": run}, "seek_s": seek, "duration_ms": dur * 1000, "track_s": track_s,
+            "chips": {"esp32s3": {"capture": cap, "score": None}}, "_file": f"{variant}-{run}.json.gz"}
+
+
+def review_setup():
+    from drum_errors_study import reviewed
+    from run_tracker_eval import CORPUS
+    stem = reviewed()[0]
+    truth_ = CP.Truth(stem, CORPUS, 120.0)
+    at = truth_.anchors.t
+    seek, dur = 5.0, 90.0
+    on = at[(at > seek) & (at < seek + dur)]
+    off = np.sort(np.random.default_rng(0).uniform(seek, seek + dur, len(on)))
+    return stem, truth_, seek, dur, on, off
+
+
+def report_with_records(tmp_path: Path, locks_k=None) -> dict:
+    stem, _truth, seek, dur, on, off = review_setup()
+    recs = [rec_record(stem, 0, r, on, off, seek, dur, 230.0, 120.0, locks=locks_k) for r in (1, 2)]
+    recs += [rec_record(stem, 3, r, off, on, seek, dur, 230.0, 120.0) for r in (1, 2)]
+    for i, rec in enumerate(recs):
+        (tmp_path / f"{i:03d}.json.gz").write_bytes(gzip.compress(json.dumps(rec).encode()))
+    out = tmp_path.parent / f"{tmp_path.name}-out.json"
+    assert CP.main(["--captures", str(tmp_path), "--json", str(out), "--no-lag-search"]) == 0
+    return json.loads(out.read_text())["chips"]["esp32s3"]
+
+
+def test_the_fold_row_from_the_records(tmp_path: Path) -> None:
+    # K: the signal on the anchors, the fold off them, its lock changing every 8 cycles (4 s), the fold's never.
+    # K_snare: the reverse.
+    rows = report_with_records(tmp_path, locks_k=lambda k: (int((k // 8) % 2 == 0), 0))
+    k, ks = rows["K"]["record"], rows["K_snare"]["record"]
+    assert k["minus_fold_h1_f"]["mean"] > 0.3 and k["minus_fold_h1_u"]["mean"] > 0.3
+    assert ks["minus_fold_h1_f"]["mean"] < -0.3
+    # h = 2 and 4 extrapolate each cycle's pattern 1 and 3 periods on: the anchors only roughly repeat at 0.5 s, so
+    # less is left, still above the fold's
+    assert k["minus_fold_h2_f"]["mean"] > 0.1 and k["minus_fold_h4_f"]["mean"] > 0.0
+    assert all("bh_q" in k[f"minus_fold_h{h}_{r}"] for h in (2, 4) for r in ("f", "u"))
+    assert k["own"]["sig_h1_f"]["mean"] > 0.3 and abs(k["own"]["fold_h1_f"]["mean"]) < 0.1
+    # one track: no test can decide it (Holm's family of 2, sign-flip on one value): within noise, never gain
+    assert k["reading"].startswith("within noise") and k["phase4"]["1_gain_over_fold"] is False
+    # the lock flips every 8 cycles of 0.5 s: 15 a minute; the fold's never
+    assert k["flips_per_min"]["sig"] == pytest.approx(15.0, abs=1.0) and k["flips_per_min"]["fold"] == 0.0
+    assert k["phase4"]["3_flips_within_fold"] is False and ks["phase4"]["3_flips_within_fold"] is True
+    assert k["spread"]["sig"] < 0.05 and k["phase4"]["2_spread_within_fold"] is True
+    assert k["records_lost"] == 0 and k["clock_ms_max"] < 4.0
+    # the record's h = 1 hits and pln's are the same hits
+    assert k["rec_vs_pln_agree"] > 0.9
+    assert rows["K"]["agree_record"] == pytest.approx(1.0, abs=0.02)
+
+
+def test_lost_records_and_a_wrong_variant_fail_the_run(tmp_path: Path) -> None:
+    stem, truth_, seek, dur, on, off = review_setup()
+    lost = CP.score_run(rec_record(stem, 0, 1, on, off, seek, dur, 230.0, 120.0, drop=3), "esp32s3", truth_)
+    assert "lost" in lost["error"]
+    wrong = CP.score_run(rec_record(stem, 3, 1, on, off, seek, dur, 230.0, 120.0, unit_variant=0), "esp32s3", truth_)
+    assert "another variant" in wrong["error"]
+    ok = CP.score_run(rec_record(stem, 0, 1, on, off, seek, dur, 230.0, 120.0, drop=1), "esp32s3", truth_)
+    assert "error" not in ok and ok["record"]["records_lost"] == 1
+
+
+def test_mutants_break_the_record_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The masks read high bit first, and the frame clock from the mean print delay (not the earliest): each must fail
+    a test above."""
+    real = CP.mask_bins
+
+    def msb_first(h: str, n: int) -> list[int]:
+        raw = bytes.fromhex(h)
+        return [j for j in range(8 * len(raw)) if (raw[j >> 3] >> (7 - (j & 7))) & 1 and j < n]
+
+    monkeypatch.setattr(CP, "mask_bins", msb_first)
+    with pytest.raises(AssertionError):
+        test_masks_read_as_the_chip_writes_them()
+    monkeypatch.setattr(CP, "mask_bins", real)
+
+    real_clock = CP.frame_clock
+
+    def mean_clock(tau, sf):
+        ok = [x is not None for x in sf]
+        t = np.asarray(tau, float)[ok]
+        x = np.asarray([float(v) for v in sf if v is not None]) * FR
+        c1, c0 = np.polyfit(x, t - x, 1)
+        return float(c0), float(c1), 0.0
+
+    monkeypatch.setattr(CP, "frame_clock", mean_clock)
+    with pytest.raises(AssertionError):
+        test_the_frame_clock_through_delays_and_drift()
+    monkeypatch.setattr(CP, "frame_clock", real_clock)
