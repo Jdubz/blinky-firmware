@@ -5971,7 +5971,7 @@ K_freeze and K_hold are in the scorer's summary (artifact `chip-pattern-lock`). 
 **Complementarity** (PL_f, hindsight: the ceiling of two families together less the better alone; ≥ 0):
 - **Highest:** S3 kick memory with onsets (+0.028), then each of fold, period, onsets and kick events with the restored family (+0.025 to +0.026), and period or fold with kick events (+0.024).
 - **Lowest:** fold with period (+0.014) and snare with onsets (+0.012), which are near-duplicates in error.
-- **Snare with anything is +0.017 to +0.021.** It is lower than the top pairs only because the snare family alone already reaches the highest single-family ceiling.
+- **Snare with any family but the onsets is +0.017 to +0.021** (with the onsets +0.012, above). It is lower than the top pairs partly because the snare family alone already reaches the highest single-family ceiling.
 - **Reading:** the families that miss in different windows are the memory-like ones (S3, restored) against the event-driven ones (onsets, kick events, the fold). As a choice on past windows, though, the causal ceiling moves only from the best family alone (+0.311) to every family (+0.329).
 
 **What a chip confirmation of each candidate needs** (the box measures the chips' own masks, §4.27, #452; the fold row is now in the stream, #454):
