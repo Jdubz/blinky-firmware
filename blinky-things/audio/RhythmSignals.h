@@ -245,8 +245,10 @@ public:
     // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
     // pending switch applies, and the cycle that just ended is scored and learned by S3. scratchA, scratchB: two
     // arrays of PatternLockSignal::MAX_BINS floats the pattern lock's fold may overwrite (AudioTracker's
-    // updatePlpAnalysis buffers, idle here); without them it predicts nothing.
-    void onCycle(uint32_t frame, float back, float periodF, float* scratchA = nullptr, float* scratchB = nullptr) {
+    // updatePlpAnalysis buffers, idle here); without them it predicts nothing. fold, foldLen: the pattern the tracker
+    // holds at this report (the one onPattern just read; nullptr: none), the pattern lock's reference.
+    void onCycle(uint32_t frame, float back, float periodF, float* scratchA = nullptr, float* scratchB = nullptr,
+                 const float* fold = nullptr, int foldLen = 0) {
         if (pending_ > 0.0f) {
             L_ = pending_;
             pending_ = 0.0f;
@@ -273,7 +275,7 @@ public:
         prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
         {
             RsProfScope prof(RsProfile::PATTERN_LOCK);
-            pl_.onCycle(frame, back, periodF, scratchA, scratchB);
+            pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
         }
     }
 
