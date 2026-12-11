@@ -1761,6 +1761,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
 
     float maxAct = 0.0f;
     float shadowPulse = 0.0f;
+    float bestOdf = 0.0f, bestMean = 0.0f;   // the frame's largest ODF step and its mean (reported only)
     for (int s = 0; s < steps; s++) {
         const float o = ev.odf[s];
         bool isMax = true;
@@ -1772,6 +1773,10 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
             mean = sum / static_cast<float>(w3 + 1);
         }
         const float threshold = mean + delta * patternBias;
+        if (s == 0 || o > bestOdf) {
+            bestOdf = o;
+            bestMean = mean;
+        }
         if (pickerStepsSinceOnset_ < UINT32_MAX / 2) pickerStepsSinceOnset_++;
         const bool gapOk = pickerStepsSinceOnset_ > w5;
 
@@ -1821,6 +1826,8 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     }
     onsetActivation_ = maxAct;
     unbiasedPulse_ = shadowPulse;
+    pickerOdf_ = bestOdf;
+    pickerMean_ = bestMean;
 
     return pulseStrength;
 }

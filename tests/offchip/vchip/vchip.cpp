@@ -518,8 +518,14 @@ int main(int argc, char** argv) {
             if (ke.hasConf()) jsonNum(stream, "kcf", ke.conf(), 3); else std::fputs(",\"kcf\":null", stream);
             if (ke.hasLast()) jsonNum(stream, "kpd", ke.lastPDb(), 2); else std::fputs(",\"kpd\":null", stream);
             if (sn.hasP()) jsonNum(stream, "snp", sn.p(), 3); else std::fputs(",\"snp\":null", stream);
-            std::fprintf(stream, ",\"sne\":%u,\"snc\":%u},\"v\":{", static_cast<unsigned>(sn.events()),
+            std::fprintf(stream, ",\"sne\":%u,\"snc\":%u", static_cast<unsigned>(sn.events()),
                          static_cast<unsigned>(sn.decided()));
+            // The picker's margin (plan 7a; reported only): the frame's largest ODF step and the mean at it. SuperFlux
+            // is half-wave rectified, so both are finite and never negative.
+            const float pko = tracker.getPickerOdf(), pkm = tracker.getPickerMean();
+            if (!finite(pko) || !finite(pkm) || pko < -EPS || pkm < -EPS)
+                g_fail.fail("stream_range", g_tMs, "pkf = [%g, %g]", static_cast<double>(pko), static_cast<double>(pkm));
+            std::fprintf(stream, ",\"pkf\":[%.1f,%.1f]},\"v\":{", static_cast<double>(pko), static_cast<double>(pkm));
             jsonNum(stream, "l", fm.getAvgL(), 1, false);
             jsonNum(stream, "mx", fm.getMaxL(), 0);
             jsonNum(stream, "ct", fm.getRmsContrast(), 1);

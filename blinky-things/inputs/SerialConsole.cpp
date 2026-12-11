@@ -2075,6 +2075,15 @@ void SerialConsole::streamTick() {
                     line.print(sn.events());
                     line.print(F(",\"snc\":"));
                     line.print(sn.decided());
+                    // The onset picker's margin this frame (COUPLED_RHYTHM_PLAN 7a; reported only): the frame's largest
+                    // ODF step and the picker's moving mean at it ("pkf": [odf, mean]). The picker fires at
+                    // odf >= mean + delta x the pattern bias, so a scorer reads how close each kick came on this
+                    // chip's own scale.
+                    line.print(F(",\"pkf\":["));
+                    line.printFloat(audioCtrl_->getPickerOdf(), 1);
+                    line.print(',');
+                    line.printFloat(audioCtrl_->getPickerMean(), 1);
+                    line.print(']');
                     // The pattern lock signal for the LEDs (plan 4.27; reported only): the lock ("plk", 0/1), the hits
                     // among its last outcomes and their count ("plc": [hits, n], n <= 16), the frames to the next
                     // predicted hit ("pln", null when nothing is predicted) and the predicted bins of the cycle in

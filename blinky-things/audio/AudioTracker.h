@@ -238,6 +238,11 @@ public:
     // The un-biased shadow picker's strength this frame (0 = no onset): the picker's step without the pattern bias
     // (snare stage D's candidates, R3). Equal to getLastFramePulse() at onsetPatternBias 0.
     float getUnbiasedPulse() const { return unbiasedPulse_; }
+    // The picker's margin this frame (reported only, the stream's "pkf"; COUPLED_RHYTHM_PLAN 7a): the largest ODF
+    // step of the frame and the picker's moving mean at that step. The picker fires where odf >= mean + delta x the
+    // pattern bias (and the max and gap rules hold), so these say how close each frame came, on each chip's own scale.
+    float getPickerOdf() const { return pickerOdf_; }
+    float getPickerMean() const { return pickerMean_; }
     // Rhythm source 2 as the most recent frame wrote it: that frame's own level (plan 11).
     float getLastFrameLevel() const { return nnOnsetBuffer_[(nnWriteIdx_ + NN_BUFFER_SIZE - 1) % NN_BUFFER_SIZE]; }
 
@@ -571,6 +576,8 @@ private:
     uint32_t pickerStepsSinceOnset_ = UINT32_MAX / 2;  // picker steps since the last onset (minimum gap W5)
     uint32_t shadowStepsSinceOnset_ = UINT32_MAX / 2;  // the un-biased shadow's own gap counter (snare stage D)
     float unbiasedPulse_ = 0.0f;                         // the shadow's strength this frame
+    float pickerOdf_ = 0.0f;                             // the frame's largest ODF step (getPickerOdf)
+    float pickerMean_ = 0.0f;                            // the picker's mean at that step (getPickerMean)
     // T1.4/T1.5 — per-onset diagnostics captured by pickOnset at every onset
     // (either detector). Consumed by the TRANSIENT JSON emitter in
     // blinky-things.ino for offline FP/TP class clustering.
