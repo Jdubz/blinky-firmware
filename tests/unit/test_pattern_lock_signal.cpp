@@ -19,11 +19,15 @@
  *   8. The chip's fold beside it (the reference): its bins by the peak rule from the pattern given at the report
  *      (none without one; a pattern past MAX_BINS refused and counted); its lock by the same rule (on with a fold on
  *      the kick, never with one half a cycle off); the signal's outputs the same with and without it.
+ *  10. One prediction per match window (plan §7 item 7b): of two bins closer than 50 ms the higher stays (the later
+ *      of two equal), across the cycle's end too; exactly 50 ms apart both stay; greedy from the highest (a chain keeps
+ *      its ends when the middle is lower, and only the middle when it is highest); end to end, two kick trains 3
+ *      frames (48 ms) apart predict one bin and 4 frames (64 ms) apart two; the fold keeps both (its own rule).
  *   9. The cycle record: false before the first report; every field the signal's own; refused while onCycle runs
  *      (the sequence count); the stream's text exactly, its longest within RECORD_CHARS, its masks read back bit for
  *      bit.
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-13. CI builds this file once per mutant and requires a failure
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-16. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
@@ -94,6 +98,17 @@ struct PatternLockSignalTest {
     static void setSeq(PatternLockSignal& pl, uint32_t s) { pl.seq_ = s; }
     static uint32_t seq(const PatternLockSignal& pl) { return pl.seq_; }
     // settle() on one run, events and predictions in frames; returns the history bits it pushed, newest last.
+    // The signal's bins of a pattern (the peak rule, then one per match window): nb bins over pQ (Q16).
+    static std::vector<int> window(const std::vector<float>& a, int32_t pQ) {
+        uint8_t m[PatternLockSignal::MASK_BYTES] = {0};
+        const int nb = (int)a.size();
+        PatternLockSignal::peakMask(a.data(), nb, m);
+        PatternLockSignal::oneMatchWindow(a.data(), nb, pQ, m);
+        std::vector<int> v;
+        for (int j = 0; j < nb; j++)
+            if (PatternLockSignal::bitAt(m, (uint32_t)j)) v.push_back(j);
+        return v;
+    }
     static std::string outcomes(const std::vector<double>& ev, const std::vector<double>& pr) {
         PatternLockSignal pl;
         PatternLockSignal::Item e[PatternLockSignal::RUN], p[PatternLockSignal::RUN];
@@ -571,6 +586,51 @@ static PatternLockSignal::Record decode(const std::string& s) {
     return r;
 }
 
+// --- 10 ---
+static std::vector<float> peaks(int nb, std::initializer_list<std::pair<int, float>> at) {
+    std::vector<float> v((size_t)nb, 0.0f);
+    for (const auto& p : at) v[(size_t)p.first] = p.second;
+    return v;
+}
+
+static void testOneMatchWindow() {
+    // 32 bins over 32 frames: a bin is a frame (16 ms), TOL 3.125 frames
+    const int32_t P = 32 * PatternLockSignal::Q;
+    typedef std::vector<int> B;
+    const auto w = [&](std::initializer_list<std::pair<int, float>> at, int32_t pQ) {
+        return PatternLockSignalTest::window(peaks(32, at), pQ);
+    };
+    B got;
+    CHECK((got = w({{5, 1.0f}, {8, 0.7f}}, P)) == one(5), "3 frames apart, the first higher: %s", str(got).c_str());
+    CHECK((got = w({{5, 0.7f}, {8, 1.0f}}, P)) == one(8), "3 frames apart, the second higher: %s", str(got).c_str());
+    CHECK((got = w({{5, 0.8f}, {8, 0.8f}}, P)) == one(8), "equal: the later stays: %s", str(got).c_str());
+    CHECK((got = w({{5, 1.0f}, {9, 0.7f}}, P)) == B({5, 9}), "4 frames apart: both: %s", str(got).c_str());
+    CHECK((got = w({{1, 1.0f}, {30, 0.7f}}, P)) == one(1), "across the cycle's end: %s", str(got).c_str());
+    CHECK((got = w({{2, 0.9f}, {5, 1.0f}, {8, 0.9f}}, P)) == one(5), "chain, middle highest: %s", str(got).c_str());
+    CHECK((got = w({{2, 1.0f}, {5, 0.9f}, {8, 0.8f}}, P)) == B({2, 8}), "chain, greedy: %s", str(got).c_str());
+    // exactly TOL apart (two bins of TOL_Q / 2): not closer than the tolerance, both stay
+    CHECK((got = w({{4, 1.0f}, {6, 0.7f}}, 16 * PatternLockSignal::TOL_Q)) == B({4, 6}), "exactly 50 ms: %s",
+          str(got).c_str());
+    // a single peak and none: unchanged
+    CHECK((got = w({{7, 1.0f}}, P)) == one(7) && w({}, P).empty(), "one peak: %s", str(got).c_str());
+
+    // end to end: kicks every cycle at 13 + 32 n (bin 5), and at 16 + 32 n (bin 8, 48 ms later) in the newer epochs
+    // only (the newest 6 of 12 epochs), so bin 5 is the higher; the fold given the same two peaks keeps both (the chip's own rule)
+    for (int gap = 3; gap <= 4; gap++) {
+        Drive d;
+        const Events k = [gap](uint32_t f) {
+            if (f >= 13 && (f - 13) % 32 == 0) return true;
+            return f >= 13 + (uint32_t)gap + 800 && (f - 13 - (uint32_t)gap) % 32 == 0;
+        };
+        d.run(1000, k);
+        const std::vector<float> fold = peaks(32, {{5, 1.0f}, {8, 0.7f}});
+        d.cycle(1000, 0.0f, 32.0f, fold.data(), 32);
+        const B want = gap == 3 ? one(5) : B({5, 5 + gap});
+        CHECK(d.bins() == want, "two trains %d frames apart: %s", gap, str(d.bins()).c_str());
+        CHECK(foldBins(d.pl) == B({5, 8}), "the fold keeps both: %s", str(foldBins(d.pl)).c_str());
+    }
+}
+
 int main() {
     testSize();
     testSteadyKick();
@@ -595,6 +655,7 @@ int main() {
     testFoldLock();
     testRecordFields();
     testRecordText();
+    testOneMatchWindow();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

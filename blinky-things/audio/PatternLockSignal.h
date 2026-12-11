@@ -10,7 +10,8 @@
 //   K         the fold's rule (AudioTracker::updatePlpAnalysis's: up to 12 epochs of the cycle's period before its
 //             start, within 792 frames; per bin the Winsorized, recency-weighted mean (decay 0.2 per epoch, the first
 //             minimum and maximum epoch left out from 4 epochs on), its CV blend toward the fold's mean, min-max) on an
-//             impulse train of the gated kick events; the predicted bins are the pattern's local maxima >= 0.5
+//             impulse train of the gated kick events; the predicted bins are the pattern's local maxima >= 0.5, one
+//             per match window (of two closer than 50 ms on the cycle's circle, the higher; plan §7 item 7b)
 //   K_FREEZE  K with the epochs inside a break skipped (no event within the epoch +-1 frame, and the events either side
 //             at least 2 s apart, the present standing in for the next event): the pattern is held through a break;
 //             the skipped epochs don't count toward the 792 frames, the reach is at most 30 s; without a break it is K
@@ -330,6 +331,30 @@ private:
             if (p >= l && p > r && p >= 0.5f) set(m, (uint32_t)j);
         }
     }
+    // One prediction per match window (plan §7 item 7b; the signal's bins only, the fold is the chip's own rule): of two
+    // predicted bins closer than TOL_Q on the cycle's circle (placed at offsetQ), the higher stays, the later of two
+    // equal. The lock matches one to one within TOL_Q, so the second could only be a miss (plan §9: trance-goa on the
+    // ESP32-S3 had two in one window in half its cycles). Greedy from the highest (non-maximum suppression): each pass
+    // keeps the highest bin not yet kept and clears the others within TOL_Q of it. No scratch beyond one mask.
+    static void oneMatchWindow(const float* a, int nb, int32_t pQ, uint8_t* m) {
+        uint8_t kept[MASK_BYTES] = {0};
+        for (;;) {
+            int best = -1;
+            for (int j = 0; j < nb; j++)
+                if (bitAt(m, (uint32_t)j) && !bitAt(kept, (uint32_t)j) && (best < 0 || (PL_MUTANT == 15 ? a[j] < a[best] : a[j] >= a[best]))) best = j;   // mutant 15: the lower
+            if (best < 0) return;
+            set(kept, (uint32_t)best);
+            const int64_t at = offsetQ(best, pQ, nb);
+            for (int j = 0; j < nb; j++) {
+                if (j == best || !bitAt(m, (uint32_t)j) || bitAt(kept, (uint32_t)j)) continue;
+                int64_t d = offsetQ(j, pQ, nb) - at;
+                if (d < 0) d = -d;
+                if (pQ - d < d && PL_MUTANT != 16) d = pQ - d;   // mutant 16: no wrap across the cycle's end
+                // mutant 14: no suppression
+                if (PL_MUTANT == 14 ? d <= 0 : d < TOL_Q) m[j >> 3] = (uint8_t)(m[j >> 3] & ~(1u << (j & 7)));
+            }
+        }
+    }
     // The reference's bins at this report: the peak rule on the tracker's pattern.
     void setFold(const float* fold, int n) {
         memset(foldMask_, 0, MASK_BYTES);
@@ -577,6 +602,7 @@ private:
         const float range = mx - mn;
         for (int j = 0; j < nb; j++) a[j] = range > 1e-10f ? (a[j] - mn) / range : 0.0f;
         peakMask(a, nb, m);
+        oneMatchWindow(a, nb, pQ, m);
         return nb;
     }
 
