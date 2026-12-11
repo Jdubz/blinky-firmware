@@ -50,6 +50,21 @@ Rows from the record (plan 4.27's, the phase 4 proposal's):
   record's h = 1 hits against `pln`'s (agreement within 25 ms, a diagnostic: they differ only where a report moved a
   cycle's later bins).
 
+**Where a predictor wins or loses (diagnostics from the record, never deciding; plan 4.27 §7 Next item 7: "find
+where the signal loses to the fold, track by track").** Per run and predictor at h = 1, from its own match:
+- `P` (matched over its predictions) and `R` (matched over the anchors), so a loss reads as false predictions or
+  missed anchors;
+- `bins_per_cycle` (its predictions per cycle) beside `anchors_per_cycle`;
+- `near_dup`: the share of its cycles with two predictions within the match tolerance on the cycle's circle (two peaks
+  in one match window: at most one can be a hit);
+- `fp_16ths`: where its false predictions sit on the music's beat, the share at each 16th (the review's grid);
+- `lock` and plan 4.27's pre-registered `validity` (R7): the mean window F with its own lock on for at least half the
+  window, minus with it less (VALIDITY_MIN_WINDOWS on each side, else not measured). By the plan's rule validity
+  decides only whether a phase 4 proposal may gate on the lock (positive on most tracks, sign-flip p <= 0.05).
+Per variant these are summarized over tracks (each track the mean of its runs) with the signal minus the fold for P, R
+and bins per cycle, and per chip `input`: transients per second and the box scorer's kick and snare recall per track
+(what the chip heard), side by side for the chips.
+
 What the pln rebuild below gives and what it doesn't (the rows of every run, with or without records):
 - Each cycle's bins from its report on, exactly (pln at ~60-100 lines/s sees every bin at least 2 frames apart).
 - Not a bin that lies before its report: a cycle starts `back` (< 1 frame) before its report frame, so its bin 0 is
@@ -126,6 +141,7 @@ RECORD_LOSS_MAX = 0.01          # a run may lose at most this share of its cycle
 REC_SWITCH = 2                  # records before the variant switch takes effect (the cycle in force, then the next)
 SPREAD_GUARD = 0.01             # the phase 4 proposal's condition 2: spread within the fold's + this
 FLIPS_GUARD = 1.0               # condition 3: flips within the fold's + this per minute
+VALIDITY_MIN_WINDOWS = 3        # plan 4.27's validity: at least this many windows on each side of the lock split
 
 
 # --- the captures --------------------------------------------------------------------------------------------------
@@ -368,6 +384,7 @@ def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: f
     ph = PS.phases(cyc["sig"], truth.q)       # one draw set: both predictors' cycles have the same starts and periods
     out: dict = {"records": len(recs), "records_lost": lost, "clock_ms": round(1000 * clock[2], 2),
                  "clock_ppm": round(1e6 * clock[1], 1), "PL": {}, "F": {}}
+    h1: dict = {}
     for p in PREDICTORS:
         for h in HORIZONS:
             res = C.pattern_lock(cyc[p], truth.anchors.t, bt, starts, end, h, ph, dontcare=dc)
@@ -376,10 +393,88 @@ def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: f
             out["F"][f"{p}_h{h}"] = {r: PS.num(mic[r]["F"]) for r in READINGS}
             if h == 1:
                 out[f"pred_{p}"] = np.asarray(res["pred"], float)
+                h1[p] = res
     out["flips"] = {p: record_flips(recs, clock, k, t_from, end) for p, k in (("sig", "lock"), ("fold", "flock"))}
+    out["diag"] = {p: record_diag(recs, clock, cyc[p], h1[p], truth, t_from, starts, key)
+                   for p, key in (("sig", "lock"), ("fold", "flock"))}
     span = (t_from, end)
     out["rec_vs_pln_agree"] = agreement(out["pred_sig"], pln_hits, span)
     return out
+
+
+# --- where a predictor wins or loses: per-run diagnostics from the record (never deciding) --------------------------
+
+
+def near_duplicate_share(cycles: list, t_from: float, tol: float = C.PL_TOL) -> float | None:
+    """The share of a predictor's cycles (start, period, predicted times, n; starting at or after t_from, with at least
+    one prediction) holding two predictions closer than tol on the circle of the cycle (the last against the first a
+    period on): two peaks inside one match window, of which at most one can be a hit."""
+    n = k = 0
+    for c in cycles:
+        s0, p, t = c[0], c[1], np.sort(np.asarray(c[2], float))
+        if s0 < t_from or not len(t):
+            continue
+        n += 1
+        if len(t) > 1:
+            gaps = np.diff(np.append(t, t[0] + p))
+            k += bool(gaps.min() < tol)
+    return k / n if n else None
+
+
+def grid_16ths(times: np.ndarray, grid: dict) -> list[float] | None:
+    """Where events sit on the music's beat, as the share at each 16th of it (0 the beat, 2 the 8th off-beat), from
+    the review's grid (track_grid's origin and beat). None for no events."""
+    t = np.asarray(times, float)
+    if not len(t):
+        return None
+    k = np.round((t - grid["origin_s"]) / grid["beat_s"] * 4).astype(int) % 4
+    return [round(float(x), 4) for x in np.bincount(k, minlength=4) / len(t)]
+
+
+def lock_validity(at: np.ndarray, lock: np.ndarray, starts: list, f_win, min_windows: int = VALIDITY_MIN_WINDOWS
+                  ) -> float | None:
+    """Plan 4.27's `validity` (R7: a confidence is judged by whether it predicts correctness): the mean window F where
+    the lock is on for at least half the window, minus where it is less. at, lock: the lock's steps (it changes only
+    at a report); f_win: the predictor's own window F (PL_f's, h = 1) per window start. None with fewer than
+    min_windows scored windows on either side."""
+    on, off = [], []
+    for w0, f in zip(starts, f_win):
+        if f is None or not np.isfinite(f):
+            continue
+        grid = np.arange(w0, w0 + C.WIN_S, LOCK_GRID_S)
+        (on if step_at(at, lock, grid).mean() >= 0.5 else off).append(float(f))
+    if len(on) < min_windows or len(off) < min_windows:
+        return None
+    return float(np.mean(on) - np.mean(off))
+
+
+def record_diag(recs: list[Record], clock: tuple[float, float, float], cycles: list, res: dict, truth: "Truth",
+                t_from: float, starts: list, key: str) -> dict:
+    """One predictor's diagnostics on one run (h = 1, from its pattern_lock result): precision and recall against the
+    anchors, predicted bins per cycle, the near-duplicate share, where its false predictions sit on the beat, its
+    lock's share and validity, and the anchors per cycle."""
+    real = res["real"]
+    m = int(real["n_matches"])
+    fp = np.asarray(real["unmatched"], float)
+    inside = int(np.asarray(real["inside"]).sum())
+    c0, c1, _ = clock
+    at = np.asarray([c0 + r.frame * (1.0 + c1) * FRAME_S for r in recs])
+    lk = np.asarray([getattr(r, key) for r in recs], int)
+    live = [c for c in cycles if c[0] >= t_from]
+    ends = [c[0] + c[1] for c in live]
+    a = truth.anchors.t
+    n_anch = int(((a >= live[0][0]) & (a < ends[-1])).sum()) if live else 0
+    return {
+        "P": None if m + len(fp) == 0 else m / (m + len(fp)),
+        "R": None if inside == 0 else m / inside,
+        "bins_per_cycle": mean_of([len(c[2]) for c in live]),
+        "anchors_per_cycle": None if not live else n_anch / len(live),
+        "near_dup": near_duplicate_share(cycles, t_from),
+        "fp_16ths": grid_16ths(fp[fp >= t_from], truth.grid),
+        "lock": None if not len(at) else float(step_at(at, lk, np.arange(t_from, starts[-1] + C.WIN_S,
+                                                                          LOCK_GRID_S)).mean()) if starts else None,
+        "validity": lock_validity(at, lk, starts, list(real["F_f"])),
+    }
 
 
 # --- the lock state --------------------------------------------------------------------------------------------------
@@ -480,6 +575,9 @@ def score_run(rec: dict, chip: str, truth: Truth, offset: float = 0.0, null: boo
     dc = None if len(truth.minor) == 0 else np.asarray(truth.minor, float)
     out: dict = {"lag_s": lag + offset, "lag_source": lag_src, "hits": int(len(hits)), "withdrawn": withdrawn,
                  "cycles": len(cyc), "windows": len(starts), "lines": len(tau)}
+    drums = (score or {}).get("drums") or {}
+    out["input"] = {"transients_per_s": len(cap.get("transients") or []) / dur, "kick_r50": drums.get("kickR50"),
+                    "snare_r50": drums.get("snareR50")}
     if not cyc or not starts:
         return {**out, "error": "no cycles or no windows"}
     ph = PS.phases(cyc, truth.q) if null else []
@@ -580,7 +678,7 @@ def evaluate(recs: list[dict], corpus: Path, search: bool = True) -> dict:
         rec_rows = record_chip_rows(by_v)
         for n, r in rec_rows.items():
             chips[chip][n]["record"] = r
-    return {"meta": meta, "chips": chips,
+    return {"meta": meta, "chips": chips, "input": input_rows(runs),
             "minor": {t: truths[t].minor_src for t in sorted(truths)},
             "runs": {c: {VARIANTS[v]: {t: [{k: x for k, x in r.items() if k not in ("pred", "plk_t", "plk", "pred_rec")}
                                             for r in rs] for t, rs in sorted(bt.items())}
@@ -636,6 +734,47 @@ def chip_rows(by_v: dict) -> dict:
     return out
 
 
+DIAG_SCALARS = ("P", "R", "bins_per_cycle", "anchors_per_cycle", "near_dup", "lock", "validity")
+
+
+def diag_rows(runs: dict) -> dict:
+    """The record diagnostics of one variant (track -> its runs' record rows): per predictor each scalar's per-track
+    mean over runs, summarized over tracks (verdict.summarize: the mean, its interval, the sign-flip p, the per-track
+    values; never a reading), the false predictions' place on the beat per track, and the signal minus the fold for
+    P, R and bins per cycle. Diagnostics: they decide nothing (plan 4.27's validity decides only whether a phase 4
+    proposal may gate on the lock)."""
+    out: dict = {}
+    per: dict = {}
+    for p in PREDICTORS:
+        out[p] = {}
+        for k in DIAG_SCALARS:
+            per[(p, k)] = {t: mean_of([x["diag"][p][k] for x in rs if "diag" in x]) for t, rs in runs.items()}
+            out[p][k] = V.summarize(per[(p, k)])
+        fp = {}
+        for t, rs in runs.items():
+            v = [x["diag"][p]["fp_16ths"] for x in rs if "diag" in x and x["diag"][p]["fp_16ths"] is not None]
+            fp[t] = None if not v else [round(float(x), 4) for x in np.mean(np.asarray(v), axis=0)]
+        out[p]["fp_16ths"] = fp
+    out["sig_minus_fold"] = {k: V.summarize({t: (None if per[("sig", k)][t] is None or per[("fold", k)][t] is None
+                                                 else per[("sig", k)][t] - per[("fold", k)][t]) for t in runs})
+                             for k in ("P", "R", "bins_per_cycle")}
+    return out
+
+
+def input_rows(runs: dict) -> dict:
+    """What each chip heard, per track over every run of every variant (the input is the variant's only through its
+    timing): transients per second and the drum recall the box's scorer reports (kickR50, snareR50)."""
+    out: dict = {}
+    for chip, by_v in sorted(runs.items()):
+        by_t: dict = {}
+        for by_track in by_v.values():
+            for t, rs in by_track.items():
+                by_t.setdefault(t, []).extend(x["input"] for x in rs if "input" in x)
+        out[chip] = {k: {t: mean_of([x[k] for x in xs]) for t, xs in sorted(by_t.items())}
+                     for k in ("transients_per_s", "kick_r50", "snare_r50")}
+    return out
+
+
 def record_chip_rows(by_v: dict) -> dict:
     """The record's rows per variant on one chip (the module's text): the fold row (primary), h = 2 and 4 against the
     fold (secondary), each predictor's own PL, spread, flips and lock, and the phase 4 proposal's conditions 1-3.
@@ -667,6 +806,7 @@ def record_chip_rows(by_v: dict) -> dict:
             row["spread"][p] = mean_of(sp)
             row["flips_per_min"][p] = mean_of([x["flips"][p]["flips"] for rs in runs.values() for x in rs])
             row["lock"][p] = mean_of([x["flips"][p]["lock"] for rs in runs.values() for x in rs])
+        row["diag"] = diag_rows(runs)
         for h in HORIZONS:
             for r in READINGS:
                 d = {t: (None if per[("sig", h, r)].get(t) is None or per[("fold", h, r)].get(t) is None
@@ -764,6 +904,8 @@ def markdown(rep: dict) -> str:
                          f"{V.f(r['lock']['sig'])} | {V.f(r['lock']['fold'])} | {yn[c['1_gain_over_fold']]} | "
                          f"{yn[c['2_spread_within_fold']]} | {yn[c['3_flips_within_fold']]} | {r['records_lost']} | "
                          f"{V.f(r['clock_ms_max'], 1)} | {V.f(r['rec_vs_pln_agree'])} |")
+        if recd:
+            L += diag_markdown(recd)
         diffs = [(n, r) for n, r in rows.items() if "minus_K_f" in r]
         if diffs:
             L += ["", "Each variant minus K (paired by track; diagnostic):", "",
@@ -773,7 +915,73 @@ def markdown(rep: dict) -> str:
                 L.append(f"| {n} | {V.f(a['mean'])} [{V.f(a['ci95'][0])}, {V.f(a['ci95'][1])}] | {V.f(a['holm'])} | "
                          f"{V.f(b['mean'])} [{V.f(b['ci95'][0])}, {V.f(b['ci95'][1])}] | {V.f(b['holm'])} |")
         L.append("")
+    L += input_markdown(rep.get("input") or {})
     return "\n".join(L) + "\n"
+
+
+def diag_markdown(recd: list) -> list[str]:
+    """Where each variant wins or loses against the fold, per track (diagnostics; never deciding)."""
+    L = ["", "**Where the signal wins or loses against the fold** (diagnostics, h = 1, from the records; never "
+         "deciding). P, R: matched over predictions, matched over anchors; bins: predictions per cycle; near-dup: "
+         "share of cycles with two predictions within 50 ms; validity (plan 4.27, R7): window F with the lock on for "
+         "at least half the window minus with it less, mean over tracks [95% bootstrap], sign-flip p, up/down:", "",
+         "| variant | validity sig | p | up/down | validity fold | p | up/down | P sig - fold | R sig - fold | "
+         "bins sig - fold |", "|---|---|---|---|---|---|---|---|---|---|"]
+
+    def ci(x: dict) -> str:
+        return f"{V.f(x['mean'])} [{V.f(x['ci95'][0])}, {V.f(x['ci95'][1])}]"
+    for n, r in recd:
+        d = r["diag"]
+        vs, vf, sm = d["sig"]["validity"], d["fold"]["validity"], d["sig_minus_fold"]
+        L.append(f"| {n} | {ci(vs)} | {V.f(vs['p_two_sided'])} | {vs['up']}/{vs['down']} | {ci(vf)} | "
+                 f"{V.f(vf['p_two_sided'])} | {vf['up']}/{vf['down']} | {ci(sm['P'])} | {ci(sm['R'])} | "
+                 f"{ci(sm['bins_per_cycle'])} |")
+    for n, r in recd:
+        d = r["diag"]
+        pt = r["minus_fold_h1_f"]["per_track"]
+        L += ["", f"<details><summary>{n}: per track</summary>", "",
+              "| track | PL_f - fold | P sig / fold | R sig / fold | bins sig / fold | anchors / cycle | near-dup sig / "
+              "fold | lock sig / fold | validity sig / fold | sig false on 16ths 0-3 | fold false on 16ths 0-3 |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
+
+        def two(k: str, t: str, nd: int = 2) -> str:
+            return f"{V.f(d['sig'][k]['per_track'].get(t), nd)} / {V.f(d['fold'][k]['per_track'].get(t), nd)}"
+
+        def q(v) -> str:
+            return "-" if v is None else " ".join(f"{x:.2f}" for x in v)
+        for t in sorted(pt):
+            L.append(f"| {t} | {V.f(pt[t])} | {two('P', t)} | {two('R', t)} | {two('bins_per_cycle', t)} | "
+                     f"{V.f(d['sig']['anchors_per_cycle']['per_track'].get(t), 2)} | {two('near_dup', t)} | "
+                     f"{two('lock', t)} | {two('validity', t)} | {q(d['sig']['fp_16ths'].get(t))} | "
+                     f"{q(d['fold']['fp_16ths'].get(t))} |")
+        L += ["", "</details>"]
+    return L
+
+
+def input_markdown(inp: dict) -> list[str]:
+    """What each chip heard, per track, side by side (diagnostic)."""
+    chips = sorted(inp)
+    if not chips:
+        return []
+    tracks = sorted({t for c in chips for t in inp[c]["transients_per_s"]})
+    L = ["### What each chip heard", "",
+         "Per track over every run: transients per second and the box scorer's kick and snare recall (50 ms).", "",
+         "| track | " + " | ".join(f"{c} transients/s" for c in chips) + " | "
+         + " | ".join(f"{c} kickR50" for c in chips) + " | " + " | ".join(f"{c} snareR50" for c in chips) + " |",
+         "|---|" + "---|" * (3 * len(chips))]
+    for t in tracks:
+        cells = [V.f(inp[c]["transients_per_s"].get(t), 1) for c in chips]
+        cells += [V.f(inp[c]["kick_r50"].get(t), 2) for c in chips]
+        cells += [V.f(inp[c]["snare_r50"].get(t), 2) for c in chips]
+        L.append(f"| {t} | " + " | ".join(cells) + " |")
+    if len(chips) == 2:
+        a, b = chips
+        r = [inp[a]["transients_per_s"][t] / inp[b]["transients_per_s"][t] for t in tracks
+             if inp[a]["transients_per_s"].get(t) and inp[b]["transients_per_s"].get(t)]
+        if r:
+            L += ["", f"{a} / {b} transients per second: median {np.median(r):.2f}, lower on "
+                  f"{sum(x < 1 for x in r)} of {len(r)} tracks."]
+    return L + [""]
 
 
 def main(argv: list[str] | None = None) -> int:
