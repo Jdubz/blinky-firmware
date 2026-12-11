@@ -22,16 +22,44 @@ it while still pointing at it (a line within REACHED_FRAMES of it): those are th
 by, the flashes an LED reading pln would show. A hit the chip withdrew first (a new cycle's report moved its
 predictions) is counted (`withdrawn`) and left out.
 
-What this rebuilds and what it doesn't:
+**The cycle record (firmware with blinky-firmware#454: the stream's `sf` and `plr`), the primary rows.** Each cycle
+report's record carries the cycle's start and period on the chip's frame clock and both whole masks, the signal's and
+the chip's fold's (the peak rule on the pattern the tracker held at the report: the reference every pre-registered
+row pairs against), and both locks after the report's check. `sf` on every line is the frame `pln` counts from, so
+each line gives the chip's frame clock against the track clock, late by its print delay: the clock is the lower
+envelope of (line time - sf x FRAME_S), its minimum over CLOCK_CHUNK_S chunks fitted by a line (the chip's crystal
+against the host's), the same earliest-estimate reading `pln`'s hits use. A run whose envelope strays from its line
+by more than CLOCK_TOL_S fails loudly. Each predictor's cycle is then (start, period, its bins at j P / n of the
+period, n), exactly as the host's pattern_signal_study places them, and both are scored by the same rule at h = 1, 2
+and 4 on the same cycles (one rot-16ths draw set for both). Both predictors are at the run's measured lag (the host
+puts the fold at the onset lag, 2 ms after the kick events': far inside the 50 ms tolerance).
+
+Rows from the record (plan 4.27's, the phase 4 proposal's):
+- **The fold row (primary):** each variant's PL at h = 1 minus the fold's on the same runs, paired by track (each
+  track the mean of its runs), on both readings, Holm over the variants per reading; "gain" or "loss" only when both
+  readings decide it (verdict.primary_reading).
+- Secondary (BH q over the chip's secondary rows, never gain or loss): PL at h = 2 and 4 minus the fold's.
+- Each predictor's own PL above chance at each horizon.
+- `spread` (|run 1 - run 2| of own PL_f at h = 1, the mean over tracks) and `flips` (lock changes per minute after
+  warm-up, from the records' lock bits: the lock changes only at a report) for the variant and for the fold on the
+  same runs.
+- The phase 4 proposal's conditions 1-3 per variant: 1 the fold row reads gain; 2 spread within the fold's + 0.01;
+  3 flips within the fold's + 1 per minute. Condition 4 (frames_late, the stage's time) is the hardware test's.
+- Checks: the records' cycle numbers consecutive (lost records counted; a run losing more than RECORD_LOSS_MAX fails),
+  every record after the first REC_SWITCH on the unit's variant (a chip back on the default fails the run), and the
+  record's h = 1 hits against `pln`'s (agreement within 25 ms, a diagnostic: they differ only where a report moved a
+  cycle's later bins).
+
+What the pln rebuild below gives and what it doesn't (the rows of every run, with or without records):
 - Each cycle's bins from its report on, exactly (pln at ~60-100 lines/s sees every bin at least 2 frames apart).
 - Not a bin that lies before its report: a cycle starts `back` (< 1 frame) before its report frame, so its bin 0 is
   already past when the report comes. The stream shows instead the previous cycle's bin 0 extrapolated a period
   (nextHit's second repetition), which is where the chip itself would flash. Where the pattern is unchanged they are
   the same hit; where it changed at the report, this is the old pattern's choice for that one bin.
-- Not h = 2 or 4: those need each cycle's whole mask, which the stream doesn't carry (`plm` is its count only).
-  Streaming the mask (a cycle record on change) would make every horizon exact.
-- Not the chip's fold: its predicted bins aren't streamed either (`pp` is its pattern value at the phase, scaled by
-  the rhythm presence). So the primary row here is PL above chance (rot-16ths), not PL minus the fold's.
+- Not h = 2 or 4: those need each cycle's whole mask (`plm` is its count only). The cycle record carries it.
+- Not the chip's fold: its predicted bins come only in the cycle record (`pp` is its pattern value at the phase,
+  scaled by the rhythm presence). Without records (firmware before blinky-firmware#454) the primary row here is PL
+  above chance (rot-16ths), not PL minus the fold's; with them these rows are diagnostics beside the record's.
 
 **Cycles for the chance level.** rot-16ths rotates each cycle's predictions within the cycle (pattern_lock_study.phases,
 confidence_study.rotate_cycles): the cycles are the stream's phase wraps (`ph` falls by more than 0.5; the phase is held
@@ -88,6 +116,16 @@ AGREE_TOL = 0.025               # s: half the pattern lock's +-50 ms (plan 4.27'
 LAG_SEARCH_S = C.OFFSET_SEARCH_S  # +-100 ms in 4 ms steps (diagnostic)
 VARIANTS = {0: "K", 1: "K_freeze", 2: "K_hold", 3: "K_snare"}
 READINGS = ("f", "u")
+HORIZONS = (1, 2, 4)
+PREDICTORS = ("sig", "fold")    # the record's two: the variant's signal and the chip's fold (the reference)
+Q16 = 65536
+CLOCK_CHUNK_S = 5.0             # the frame clock's envelope: the earliest line in each chunk
+CLOCK_MIN_LINES = 20            # a chunk counts with at least this many lines
+CLOCK_TOL_S = 0.008             # half a frame: an envelope chunk further than this from the fitted line fails the run
+RECORD_LOSS_MAX = 0.01          # a run may lose at most this share of its cycle records (lines the chip dropped)
+REC_SWITCH = 2                  # records before the variant switch takes effect (the cycle in force, then the next)
+SPREAD_GUARD = 0.01             # the phase 4 proposal's condition 2: spread within the fold's + this
+FLIPS_GUARD = 1.0               # condition 3: flips within the fold's + this per minute
 
 
 # --- the captures --------------------------------------------------------------------------------------------------
@@ -198,6 +236,152 @@ def phase_cycles(tau: np.ndarray, ph: list, per: list, hits: np.ndarray) -> list
     return out
 
 
+# --- the cycle record (sf, plr) ----------------------------------------------------------------------------------------
+
+
+class Record:
+    """One cycle record (PatternLockSignal::writeRecord): [cycle, variant, frame, backQ, pQ, lock, len, "mask",
+    foldLen, "fold", foldLock], with the line it came on."""
+
+    __slots__ = ("cycle", "variant", "frame", "back", "period", "lock", "n", "bins", "fn", "fbins", "flock", "line")
+
+    def __init__(self, v: list, line: int):
+        if not isinstance(v, list) or len(v) != 11:
+            raise ValueError(f"line {line}: a cycle record of {len(v) if isinstance(v, list) else type(v)} fields")
+        cyc, var, frame, bq, pq, lock, n, mask, fn, fold, flock = v
+        if pq <= 0 or n < 1 or not 0 <= fn <= 264 or lock not in (0, 1) or flock not in (0, 1):
+            raise ValueError(f"line {line}: a malformed cycle record {v}")
+        self.cycle, self.variant, self.frame = int(cyc), int(var), int(frame)
+        self.back, self.period = bq / Q16, pq / Q16
+        self.lock, self.flock, self.n, self.fn, self.line = int(lock), int(flock), int(n), int(fn), line
+        self.bins, self.fbins = mask_bins(mask, n), mask_bins(fold, fn)
+
+    @property
+    def start(self) -> float:
+        """The cycle's start, frames on the chip's frame clock (frame f ends at f)."""
+        return self.frame - self.back
+
+
+def mask_bins(h: str, n: int) -> list[int]:
+    """A record's mask: ceil(n / 8) bytes of hex, byte i's bit k bin 8 i + k. Malformed masks are refused."""
+    raw = bytes.fromhex(h)
+    if len(raw) != (n + 7) // 8:
+        raise ValueError(f"a mask of {len(raw)} bytes for {n} bins")
+    bins = [j for j in range(8 * len(raw)) if (raw[j >> 3] >> (j & 7)) & 1]
+    if bins and bins[-1] >= n:
+        raise ValueError(f"bin {bins[-1]} in a mask of {n} bins")
+    return bins
+
+
+def records(cap: dict) -> list[Record]:
+    """The capture's cycle records in line order, a record sent again (the stream re-armed on the same cycle) once."""
+    out: list[Record] = []
+    for i, v in enumerate(column(cap, "plr")):
+        if v is None:
+            continue
+        r = Record(v, i)
+        if out and r.cycle == out[-1].cycle and r.frame == out[-1].frame:
+            continue
+        out.append(r)
+    return out
+
+
+def frame_clock(tau: np.ndarray, sf: list) -> tuple[float, float, float]:
+    """The chip's frame clock on the track clock: T(f) = c0 + (1 + c1) f FRAME_S, the lower envelope of the lines'
+    tau - sf FRAME_S (each line late by its print delay), its minimum per CLOCK_CHUNK_S chunk fitted by least squares.
+    Returns (c0, c1, the largest chunk's distance from the line). Fails when the lines can't fix it."""
+    ok = np.asarray([x is not None for x in sf], bool)
+    if ok.sum() < 2 * CLOCK_MIN_LINES:
+        raise ValueError(f"{int(ok.sum())} lines with sf: too few for the frame clock")
+    t = np.asarray(tau, float)[ok]
+    x = np.asarray([float(v) for v in sf if v is not None]) * FRAME_S
+    d = t - x
+    k = np.floor((t - t[0]) / CLOCK_CHUNK_S).astype(int)
+    xs, ds = [], []
+    for c in np.unique(k):
+        sel = k == c
+        if sel.sum() < CLOCK_MIN_LINES:
+            continue
+        i = int(np.argmin(d[sel]))
+        xs.append(float(x[sel][i]))
+        ds.append(float(d[sel][i]))
+    if len(xs) < 2:
+        raise ValueError(f"{len(xs)} frame-clock chunks of {CLOCK_MIN_LINES}+ lines: too few")
+    c1, c0 = np.polyfit(np.asarray(xs), np.asarray(ds), 1)
+    res = float(np.max(np.abs(np.asarray(ds) - (c0 + c1 * np.asarray(xs)))))
+    if res > CLOCK_TOL_S:
+        raise ValueError(f"the frame clock's envelope strays {1000 * res:.1f} ms from its line (limit "
+                         f"{1000 * CLOCK_TOL_S:.0f} ms): the chip's frames and the host's lines disagree")
+    return float(c0), float(c1), res
+
+
+def record_cycles(recs: list[Record], clock: tuple[float, float, float]) -> dict[str, list]:
+    """Per predictor, one cycle per record on the track clock: (start, period s, predicted times, bins), each bin j of
+    n at j / n of the period from the start (C.place: the host's placement); a fold with no pattern abstains."""
+    c0, c1, _ = clock
+    scale = (1.0 + c1) * FRAME_S
+    out: dict[str, list] = {p: [] for p in PREDICTORS}
+    for r in recs:
+        s = c0 + r.start * scale
+        p = r.period * scale
+        out["sig"].append((s, p, C.place(s, p, r.bins, r.n), r.n))
+        out["fold"].append((s, p, C.place(s, p, r.fbins, r.fn) if r.fn else np.zeros(0), r.fn))
+    return out
+
+
+def record_flips(recs: list[Record], clock: tuple[float, float, float], key: str, t_from: float,
+                 t_end: float) -> dict:
+    """A predictor's lock from the records (it changes only at a report): its share of the time and its changes per
+    minute over [t_from, t_end). key: "lock" (the signal's) or "flock" (the fold's)."""
+    if t_end <= t_from or not recs:
+        return {"lock": None, "flips": None}
+    c0, c1, _ = clock
+    at = np.asarray([c0 + r.frame * (1.0 + c1) * FRAME_S for r in recs])
+    k = np.asarray([getattr(r, key) for r in recs], int)
+    grid = np.arange(t_from, t_end, LOCK_GRID_S)
+    on = step_at(at, k, grid)
+    ch = np.flatnonzero(k[1:] != k[:-1]) + 1
+    n = int(((at[ch] >= t_from) & (at[ch] < t_end)).sum())
+    return {"lock": float(on.mean()), "flips": n / ((t_end - t_from) / 60.0)}
+
+
+def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: float, end: float, starts: list,
+                bt: list, dc, pln_hits: np.ndarray) -> dict:
+    """The record's rows for one run on one chip (the module's text), or {"error": ...}."""
+    recs = records(cap)
+    if len(recs) < 2:
+        return {"error": f"{len(recs)} cycle records"}
+    lost = sum(max(0, b.cycle - a.cycle - 1) for a, b in zip(recs, recs[1:]))
+    if any(b.cycle <= a.cycle or b.frame <= a.frame for a, b in zip(recs, recs[1:])):
+        return {"error": "cycle records out of order"}
+    if lost > RECORD_LOSS_MAX * (recs[-1].cycle - recs[0].cycle + 1):
+        return {"error": f"{lost} of {recs[-1].cycle - recs[0].cycle + 1} cycle records lost"}
+    want = int(rec["unit"]["variant"])
+    wrong = [r.cycle for r in recs[REC_SWITCH:] if r.variant != want]
+    if wrong:
+        return {"error": f"{len(wrong)} cycle records on another variant than {want} (first cycle {wrong[0]})"}
+    try:
+        clock = frame_clock(tau, column(cap, "sf"))
+    except ValueError as e:
+        return {"error": str(e)}
+    cyc = record_cycles(recs, clock)
+    ph = PS.phases(cyc["sig"], truth.q)       # one draw set: both predictors' cycles have the same starts and periods
+    out: dict = {"records": len(recs), "records_lost": lost, "clock_ms": round(1000 * clock[2], 2),
+                 "clock_ppm": round(1e6 * clock[1], 1), "PL": {}, "F": {}}
+    for p in PREDICTORS:
+        for h in HORIZONS:
+            res = C.pattern_lock(cyc[p], truth.anchors.t, bt, starts, end, h, ph, dontcare=dc)
+            mic = C.lock_micro(res)
+            out["PL"][f"{p}_h{h}"] = {r: PS.num(mic[r]["PL"]) for r in READINGS}
+            out["F"][f"{p}_h{h}"] = {r: PS.num(mic[r]["F"]) for r in READINGS}
+            if h == 1:
+                out[f"pred_{p}"] = np.asarray(res["pred"], float)
+    out["flips"] = {p: record_flips(recs, clock, k, t_from, end) for p, k in (("sig", "lock"), ("fold", "flock"))}
+    span = (t_from, end)
+    out["rec_vs_pln_agree"] = agreement(out["pred_sig"], pln_hits, span)
+    return out
+
+
 # --- the lock state --------------------------------------------------------------------------------------------------
 
 
@@ -301,6 +485,12 @@ def score_run(rec: dict, chip: str, truth: Truth, offset: float = 0.0, null: boo
     ph = PS.phases(cyc, truth.q) if null else []
     res = C.pattern_lock(cyc, truth.anchors.t, bt, starts, end, 1, ph, dontcare=dc)
     mic = C.lock_micro(res) if null else None
+    if null and any(v is not None for v in column(cap, "plr")):
+        rr = record_rows(rec, cap, tau, truth, t_from, end, starts, bt, dc, hits)
+        if "error" in rr:
+            return {**out, "error": f"cycle record: {rr['error']}"}
+        out["record"] = {k: v for k, v in rr.items() if not k.startswith("pred_")}
+        out["pred_rec"] = rr["pred_sig"].tolist()
     out.update({
         "F": {r: PS.num(C.micro_f(res["real"], None, r)) for r in READINGS},
         "PL": {r: PS.num(mic[r]["PL"]) for r in READINGS} if mic else None,
@@ -343,7 +533,7 @@ def repeatability(runs: list[dict]) -> dict:
     """spread, agree, lock_agree over one (track, variant, chip)'s runs (the first is the reference)."""
     ok = [r for r in runs if "PL" in r and r["PL"]]
     if len(ok) < 2:
-        return {"spread": None, "agree": None, "lock_agree": None}
+        return {"spread": None, "agree": None, "lock_agree": None, "agree_record": None}
     pls = [r["PL"]["f"] for r in ok]
     spread = float(max(pls) - min(pls)) if all(p is not None for p in pls) else None
     base = ok[0]
@@ -355,7 +545,13 @@ def repeatability(runs: list[dict]) -> dict:
         a = step_at(np.asarray(base["plk_t"]), np.asarray(base["plk"]), grid)
         b = step_at(np.asarray(r["plk_t"]), np.asarray(r["plk"]), grid)
         lagree.append(float((a == b).mean()) if len(grid) else None)
-    return {"spread": spread, "agree": mean_of(agree), "lock_agree": mean_of(lagree)}
+    rec_agree = []
+    if all("pred_rec" in r for r in ok):
+        for r in ok[1:]:
+            span = (max(base["span"][0], r["span"][0]), min(base["span"][1], r["span"][1]))
+            rec_agree.append(agreement(np.asarray(r["pred_rec"]), np.asarray(base["pred_rec"]), span))
+    return {"spread": spread, "agree": mean_of(agree), "lock_agree": mean_of(lagree),
+            "agree_record": mean_of(rec_agree) if rec_agree else None}
 
 
 def evaluate(recs: list[dict], corpus: Path, search: bool = True) -> dict:
@@ -381,9 +577,12 @@ def evaluate(recs: list[dict], corpus: Path, search: bool = True) -> dict:
     chips = {}
     for chip, by_v in sorted(runs.items()):
         chips[chip] = chip_rows(by_v)
+        rec_rows = record_chip_rows(by_v)
+        for n, r in rec_rows.items():
+            chips[chip][n]["record"] = r
     return {"meta": meta, "chips": chips,
             "minor": {t: truths[t].minor_src for t in sorted(truths)},
-            "runs": {c: {VARIANTS[v]: {t: [{k: x for k, x in r.items() if k not in ("pred", "plk_t", "plk")}
+            "runs": {c: {VARIANTS[v]: {t: [{k: x for k, x in r.items() if k not in ("pred", "plk_t", "plk", "pred_rec")}
                                             for r in rs] for t, rs in sorted(bt.items())}
                          for v, bt in sorted(by_v.items())} for c, by_v in sorted(runs.items())}}
 
@@ -412,6 +611,7 @@ def chip_rows(by_v: dict) -> dict:
             "lock_share_PL": round(sum(a for a, _ in ls) / sum(b for _, b in ls), 4) if ls and sum(b for _, b in ls) else None,
             "spread": mean_of([x["spread"] for x in rep]), "agree": mean_of([x["agree"] for x in rep]),
             "lock_agree": mean_of([x["lock_agree"] for x in rep]),
+            "agree_record": mean_of([x["agree_record"] for x in rep]),
             "lag_ms": mean_of([1000 * x["lag_s"] for x in all_runs]),
             "lag_search_best_ms_median": None if not lag else float(np.median([x["best_offset_ms"] for x in lag])),
             "F_at_best_minus_at_0": mean_of([x["F_best"] - x["F_at_0"] for x in lag]),
@@ -433,6 +633,72 @@ def chip_rows(by_v: dict) -> dict:
             a = V.holm({n: d[n]["p_two_sided"] for n in others})
             for n in others:
                 out[n][f"minus_K_{r}"] = {**d[n], "holm": a[n]}
+    return out
+
+
+def record_chip_rows(by_v: dict) -> dict:
+    """The record's rows per variant on one chip (the module's text): the fold row (primary), h = 2 and 4 against the
+    fold (secondary), each predictor's own PL, spread, flips and lock, and the phase 4 proposal's conditions 1-3.
+    Variants without records are left out (firmware before the record)."""
+    out: dict = {}
+    diffs: dict = {}     # (variant, h, reading) -> {track: sig - fold}
+    for v, by_t in sorted(by_v.items()):
+        name = VARIANTS[v]
+        runs = {t: [x["record"] for x in rs if "record" in x] for t, rs in by_t.items()}
+        runs = {t: rs for t, rs in runs.items() if rs}
+        if not runs:
+            continue
+        row: dict = {"tracks": len(runs), "runs": sum(len(rs) for rs in runs.values()),
+                     "records_lost": sum(x["records_lost"] for rs in runs.values() for x in rs),
+                     "clock_ms_max": max(x["clock_ms"] for rs in runs.values() for x in rs),
+                     "rec_vs_pln_agree": mean_of([x["rec_vs_pln_agree"] for rs in runs.values() for x in rs]),
+                     "own": {}, "spread": {}, "flips_per_min": {}, "lock": {}}
+        per: dict = {}
+        for p in PREDICTORS:
+            for h in HORIZONS:
+                for r in READINGS:
+                    per[(p, h, r)] = {t: mean_of([x["PL"][f"{p}_h{h}"][r] for x in rs]) for t, rs in runs.items()}
+                    row["own"][f"{p}_h{h}_{r}"] = V.summarize(per[(p, h, r)])
+            sp = []
+            for rs in runs.values():
+                vals = [x["PL"][f"{p}_h1"]["f"] for x in rs]
+                if len(vals) >= 2 and all(x is not None for x in vals):
+                    sp.append(max(vals) - min(vals))
+            row["spread"][p] = mean_of(sp)
+            row["flips_per_min"][p] = mean_of([x["flips"][p]["flips"] for rs in runs.values() for x in rs])
+            row["lock"][p] = mean_of([x["flips"][p]["lock"] for rs in runs.values() for x in rs])
+        for h in HORIZONS:
+            for r in READINGS:
+                d = {t: (None if per[("sig", h, r)].get(t) is None or per[("fold", h, r)].get(t) is None
+                         else per[("sig", h, r)][t] - per[("fold", h, r)][t]) for t in runs}
+                diffs[(name, h, r)] = d
+                row[f"minus_fold_h{h}_{r}"] = V.summarize(d)
+        out[name] = row
+    names = list(out)
+    if not names:
+        return out
+    adj = {r: V.holm({n: out[n][f"minus_fold_h1_{r}"]["p_two_sided"] for n in names}) for r in READINGS}
+    sec = V.bh({f"{n}|{h}|{r}": out[n][f"minus_fold_h{h}_{r}"]["p_two_sided"]
+                for n in names for h in HORIZONS if h > 1 for r in READINGS})
+    for n in names:
+        row = out[n]
+        row["holm_f"], row["holm_u"] = adj["f"][n], adj["u"][n]
+        row["reading"] = V.primary_reading(row["minus_fold_h1_f"], row["minus_fold_h1_u"], adj["f"][n], adj["u"][n])
+        for h in HORIZONS:
+            if h == 1:
+                continue
+            for r in READINGS:
+                q = sec[f"{n}|{h}|{r}"]
+                row[f"minus_fold_h{h}_{r}"]["bh_q"] = q
+                row[f"minus_fold_h{h}_{r}"]["secondary"] = V.secondary_reading(row[f"minus_fold_h{h}_{r}"], q)
+        sp, fl = row["spread"], row["flips_per_min"]
+        row["phase4"] = {
+            "1_gain_over_fold": row["reading"] == "gain",
+            "2_spread_within_fold": (None if sp["sig"] is None or sp["fold"] is None
+                                     else bool(sp["sig"] <= sp["fold"] + SPREAD_GUARD + 1e-12)),
+            "3_flips_within_fold": (None if fl["sig"] is None or fl["fold"] is None
+                                    else bool(fl["sig"] <= fl["fold"] + FLIPS_GUARD + 1e-12)),
+        }
     return out
 
 
@@ -460,6 +726,44 @@ def markdown(rep: dict) -> str:
                      f"{V.f(rl['tau_median'], 2)} ({V.f(rl['locked'], 2)}, n {rl['n']}) | {V.f(r['spread'])} | "
                      f"{V.f(r['agree'])} | {V.f(r['lock_agree'])} | {V.f(r['lag_ms'], 0)} | "
                      f"{V.f(r['lag_search_best_ms_median'], 0)} |")
+        recd = [(n, r["record"]) for n, r in rows.items() if "record" in r]
+        if recd:
+            def ci2(s: dict) -> str:
+                return f"{V.f(s['mean'])} [{V.f(s['ci95'][0])}, {V.f(s['ci95'][1])}]"
+            L += ["", "**Against the chip's fold, from the cycle records** (primary: PL at h = 1, each variant minus the "
+                  "fold on the same runs, paired by track; Holm over the variants per reading):", "",
+                  "| variant | tracks | PL_f - fold [CI] | Holm f | PL_u - fold [CI] | Holm u | up/down (f) | reading |",
+                  "|---|---|---|---|---|---|---|---|"]
+            for n, r in recd:
+                a, b = r["minus_fold_h1_f"], r["minus_fold_h1_u"]
+                L.append(f"| {n} | {r['tracks']} | {ci2(a)} | {V.f(r['holm_f'])} | {ci2(b)} | {V.f(r['holm_u'])} | "
+                         f"{a['up']}/{a['down']} | {r['reading']} |")
+            L += ["", "Secondary (BH q over the chip's h = 2 and 4 rows; never gain or loss):", "",
+                  "| variant | h = 2, PL_f - fold | q | h = 4, PL_f - fold | q | h = 2, PL_u - fold | q | "
+                  "h = 4, PL_u - fold | q |", "|---|---|---|---|---|---|---|---|---|"]
+            for n, r in recd:
+                cells = []
+                for r_ in READINGS:
+                    for h in (2, 4):
+                        x = r[f"minus_fold_h{h}_{r_}"]
+                        cells.append(f"{ci2(x)} | {x['bh_q']:.3f}" if x.get("bh_q") is not None else f"{ci2(x)} | -")
+                L.append(f"| {n} | " + " | ".join(cells) + " |")
+            L += ["", "Own PL above chance (PL_f; h = 1 / 2 / 4), spread, flips and lock, the variant beside the fold "
+                  "on the same runs, and the phase 4 proposal's conditions 1-3:", "",
+                  "| variant | PL_f h1/2/4 | fold PL_f h1/2/4 | spread | fold spread | flips/min | fold flips/min | "
+                  "lock | fold lock | 1 gain | 2 spread | 3 flips | records lost | clock ms | rec vs pln |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+            for n, r in recd:
+                o = r["own"]
+                own = " / ".join(V.f(o[f"sig_h{h}_f"]["mean"]) for h in HORIZONS)
+                fo = " / ".join(V.f(o[f"fold_h{h}_f"]["mean"]) for h in HORIZONS)
+                c = r["phase4"]
+                yn = {True: "yes", False: "no", None: "-"}
+                L.append(f"| {n} | {own} | {fo} | {V.f(r['spread']['sig'])} | {V.f(r['spread']['fold'])} | "
+                         f"{V.f(r['flips_per_min']['sig'], 2)} | {V.f(r['flips_per_min']['fold'], 2)} | "
+                         f"{V.f(r['lock']['sig'])} | {V.f(r['lock']['fold'])} | {yn[c['1_gain_over_fold']]} | "
+                         f"{yn[c['2_spread_within_fold']]} | {yn[c['3_flips_within_fold']]} | {r['records_lost']} | "
+                         f"{V.f(r['clock_ms_max'], 1)} | {V.f(r['rec_vs_pln_agree'])} |")
         diffs = [(n, r) for n, r in rows.items() if "minus_K_f" in r]
         if diffs:
             L += ["", "Each variant minus K (paired by track; diagnostic):", "",

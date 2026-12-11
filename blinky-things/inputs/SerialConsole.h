@@ -380,6 +380,11 @@ private:
     bool streamFast_ = false;      // 100Hz mode for testing
     bool streamNN_ = false;        // NN diagnostic (`stream nn`): the audio listener writes it
     uint32_t streamLastMs_ = 0;
+    // The pattern lock's cycle record ("plr", plan 4.27) last streamed: its cycle number and report frame. Sent once
+    // per cycle, on the first debug line after its report; a stream command re-arms it (the cycle in force goes out
+    // again).
+    uint32_t plRecordCycle_ = 0, plRecordFrame_ = 0;
+    bool plRecordSent_ = false;
     uint32_t batteryLastMs_ = 0;
     static const uint16_t STREAM_PERIOD_MS = 50;        // Normal: ~20Hz for audio
     static const uint8_t MIC_RAW_DECIMALS = 5;          // raw/peak/valley mic levels: 1e-5 resolution (this mic sits below 0.005)

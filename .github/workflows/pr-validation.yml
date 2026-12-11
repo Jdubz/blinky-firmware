@@ -703,7 +703,7 @@ jobs:
         done
 
     # The pattern lock signal (plan 4.27; blinky-things/audio/PatternLockSignal.h, the one implementation): known answers
-    # by construction at -O1 and -Ofast, then each must-fail mutant (PL_MUTANT 1-9) must fail them.
+    # by construction at -O1 and -Ofast, then each must-fail mutant (PL_MUTANT 1-13) must fail them.
     - name: PatternLockSignal unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
@@ -711,7 +711,7 @@ jobs:
             -fno-sanitize-recover=all -Iblinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
           build/test_pattern_lock_signal
         done
-        for m in 1 2 3 4 5 6 7 8 9; do
+        for m in $(seq 1 13); do
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPL_MUTANT=$m -Iblinky-things tests/unit/test_pattern_lock_signal.cpp \
             -o build/test_pattern_lock_signal_m$m
           if build/test_pattern_lock_signal_m$m > build/mutant_$m.txt; then

@@ -729,6 +729,7 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
 #endif
     if (strcmp(cmd, "stream on") == 0) {
         streamEnabled_ = true;
+        plRecordSent_ = false;
         out_.println(F("OK"));
         return true;
     }
@@ -742,6 +743,7 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
 
     if (strcmp(cmd, "stream debug") == 0) {
         streamEnabled_ = true;
+        plRecordSent_ = false;
         streamDebug_ = true;
         out_.println(F("OK debug"));
         return true;
@@ -769,6 +771,7 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
 
     if (strcmp(cmd, "stream fast") == 0) {
         streamEnabled_ = true;
+        plRecordSent_ = false;
         streamFast_ = true;
         out_.println(F("OK fast"));
         return true;
@@ -2075,8 +2078,12 @@ void SerialConsole::streamTick() {
                     // The pattern lock signal for the LEDs (plan 4.27; reported only): the lock ("plk", 0/1), the hits
                     // among its last outcomes and their count ("plc": [hits, n], n <= 16), the frames to the next
                     // predicted hit ("pln", null when nothing is predicted) and the predicted bins of the cycle in
-                    // force ("plm").
+                    // force ("plm"). Then the frame those refer to ("sf": pln counts from its end) and, on the first
+                    // line after each cycle report, the cycle record ("plr", PatternLockSignal::formatRecord: the
+                    // cycle's start and period, the signal's and the chip's fold's whole masks and locks), from which
+                    // a scorer places both predictors on the chip's frame clock.
                     const PatternLockSignal& pl = rs.patternLock();
+                    const uint32_t sf = audioCtrl_->getSignalFrame();   // once: pln and sf name the same frame
                     line.print(F(",\"plk\":"));
                     line.print(pl.locked() ? 1 : 0);
                     line.print(F(",\"plc\":["));
@@ -2085,10 +2092,26 @@ void SerialConsole::streamTick() {
                     line.print(pl.historyLength());
                     line.print(F("],\"pln\":"));
                     float next = 0.0f;
-                    if (!pl.nextHit(audioCtrl_->getSignalFrame(), next)) line.print(F("null"));
+                    if (!pl.nextHit(sf, next)) line.print(F("null"));
                     else line.printFloat(next, 1);
                     line.print(F(",\"plm\":"));
                     line.print(pl.predictedCount());
+                    line.print(F(",\"sf\":"));
+                    line.print(sf);
+                    PatternLockSignal::Record rec;
+                    // false before the first report, or while the audio core is inside a report: the next line sends it
+                    if (pl.record(rec) &&
+                        (!plRecordSent_ || rec.cycle != plRecordCycle_ || rec.frame != plRecordFrame_)) {
+                        struct ToLine {
+                            LineBuffer& l;
+                            void put(char c) { l.write(static_cast<uint8_t>(c)); }
+                        } toLine = {line};
+                        line.print(F(",\"plr\":"));
+                        PatternLockSignal::writeRecord(rec, toLine);
+                        plRecordCycle_ = rec.cycle;
+                        plRecordFrame_ = rec.frame;
+                        plRecordSent_ = true;
+                    }
                 }
                 line.print(F(",\"sl\":{\"id\":"));
                 line.print(audioCtrl_->getActiveSlotId());
