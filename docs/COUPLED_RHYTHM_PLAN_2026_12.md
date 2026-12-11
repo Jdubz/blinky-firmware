@@ -2800,7 +2800,13 @@ In order:
 4. ~~**Item 8, the period, judged by PL**~~ **Done 2026-12-09 (§9, tracker-study 48482854818):** no variant decides its row. Folding on S1's lock: +0.011 PL_f (Holm 0.44), with family flips cut from 43 to 16 a minute. S1 at its own multiple: +0.003. The kick+snare vote: −0.001. S1 helps most on the flipping tracks (+0.015) and does nothing for the two stably wrong ones: a lock in the wrong family stays wrong. 4c stays unproposed; S1 stays a row for the combination study (§4.28).
 5. ~~**Re-judge the snare memory by PL**~~ **Done 2026-12-11 (§9, "The snare memory by PL and the group marginals", tracker-study 48719646237; host-harness screening).** Pre-registered 2026-12-10 (§4.28): primary rows `cc_snareD − cc_high` and `(1x ∪ cc_snareD) − 1x`, Holm within each reading, both readings must decide. Neither passes: +0.005 (Holm 0.91) and −0.012 (Holm 0.77) PL_f. The T3s gain over the high band disappears under PL, and the snare forms re-lock slowly after breaks (τ 24–28 s). The snare events earn their place through the fold's rule (`K_snare`, `sfold_snareD`), not a separate memory. No port.
 6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
-7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** measured on the host (§9, 2026-12-09). K, K_freeze and K_snare are a gain over the fold; every candidate fails the spread guard. Ported to both chips with all four variants switchable, reported only (#443). **Measured on the box's chips 2026-12-10** (§9, "The pattern lock signal on the box's chips"; job `0411d2d3e88d`, 144 runs): every variant is above chance on both chips, and K_snare leads K (S3 +0.057, both readings decide; nRF52840 +0.024, within noise). The fold row the phase 4 proposal needs isn't in the stream. **Next:** stream each cycle's mask and the fold's predicted bins, run the box measurement again, then read the proposal's conditions on the chips.
+7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** measured on the host (§9, 2026-12-09). K, K_freeze and K_snare are a gain over the fold; every candidate fails the spread guard. Ported to both chips with all four variants switchable, reported only (#443). **Measured on the box's chips 2026-12-10** (§9, "The pattern lock signal on the box's chips"; job `0411d2d3e88d`, 144 runs): every variant is above chance on both chips, and K_snare leads K (S3 +0.057, both readings decide; nRF52840 +0.024, within noise). **Against the chip's fold, 2026-12-11** (§9, "The pattern lock signal against the chip's fold"; blinky-firmware#454's cycle record, job `758ea1d5a889`, 144 runs): no variant is a gain over the fold on either chip. K_snare is ahead within noise (S3 +0.036, nRF52840 +0.027 at h = 1, the same at h = 2 and 4). K_snare's lead over K holds (S3 +0.079, decided; nRF52840 +0.016, within noise), so it is the candidate. Its phase 4 conditions read:
+   - 1, gain over the fold on both readings: not met on either chip.
+   - 2, spread within the fold's + 0.01: met on the S3, not met on the nRF52840 (0.0340 against 0.0337).
+   - 3, flips within the fold's + 1 per minute: met on both.
+   - 4, `frames_late` 0 and `overrun_growth` 0 with the spectral frame's mean time (`frameUs`, worst 5 s window) ≤ 12 ms: met on both (worst 8.2 ms nRF52840, 4.4 ms S3).
+
+   **The proposal doesn't go to the owner, and the LEDs don't read the signal.** **Next:** find where the signal loses to the fold, track by track (the record's per-track rows), before any new variant.
 8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -5626,6 +5632,76 @@ K_freeze and K_hold are in the scorer's summary (artifact `chip-pattern-lock`). 
 - **The phase 4 proposal's conditions 1–3 can't be read from this run.** They are against the fold (gain on both readings, spread within the fold's + 0.01, flips within the fold's + 1/min), and the fold's predicted bins aren't streamed. Condition 4 (`frames_late` 0, the stage's time) was last measured by #443's L6 (above).
 
 **Next (§7 Next item 7):** stream a cycle record on change, carrying the signal's whole mask and the fold's predicted bins, so the chip run gives the fold row and h = 2 and 4 exactly (the gap `chip_pattern_lock.py` names). Then run the box measurement again, and read the phase 4 proposal's four conditions on the chips with K_snare as the candidate.
+
+### The pattern lock signal against the chip's fold, on the box's chips (2026-12-11; §4.27, §7 Next item 7)
+
+This is the run the phase 4 proposal's conditions are read on. With the cycle record, the chip run now gives the fold row and h = 2 and 4. The verdicts below are the pre-registered rules' only; the phase 4 step is not taken.
+
+- **What changed:** each cycle report now streams a record (`plr`, blinky-firmware#454, staging `2b3620f1`). It carries the signal's whole mask, the chip's fold bins (the peak rule on the pattern the tracker held at the report), the cycle's start and period, and both locks. Every line also carries the chip's frame counter (`sf`).
+  - **The scorer** (`chip_pattern_lock.py`) maps the frames to the track clock (the lines' lower envelope, fitted per run). It then scores the signal and the fold on the same cycles, with the same rot-16ths draws, at h = 1, 2 and 4.
+  - **The box's hardware check** covers both fields (blinky_time#615).
+  - **Reported only:** the host harness output is byte-identical to staging before the change.
+- **Run:** box job `758ea1d5a889` (blinky_time `POST /api/test/pattern-lock`), firmware `b211-dev-2b3620f1`, the 18 complete reviews, each played twice per `plvariant` (4 variants), both chips at once. All 144 units were played and published (prerelease `chip-pl-758ea1d5a889`).
+  - **Scored by** `chip-pattern-lock.yml` run 48802276818; its 402 tests passed first.
+  - **A first attempt stopped at unit 26** (job `ae3ab7068e88`). The box read the chip's variant back sooner than the firmware applies it (at the next cycle report). blinky_time#621 waits up to 8 s for it. 44 of the 144 units needed a set sent again, and every one took. Every record after the switch carries its unit's variant on both chips.
+- **Records:** about 25,100 per chip. None were lost on the nRF52840; on the S3, 19 were lost in the scored runs and 6 more in the four runs below (lines its serial link dropped).
+  - **Runs dropped:** four S3 runs lost 1–2 of their 91–152 records, over the scorer's per-run limit of 1%, so they are out of the record rows: K_freeze on edm-trap-electro and garage-uk-2step, K_hold and K_snare on garage-uk-2step. Each of those tracks keeps its other run but is left out of that variant's spread.
+  - **Frame clock:** its fit strays at most 2.5 ms from the lines' envelope.
+  - **Hit agreement:** the record's h = 1 hits agree with `pln`'s at 0.85–0.89 (F within 25 ms; they differ only where a report moved a cycle's later bins).
+
+**The fold row (primary):** PL at h = 1, each variant minus the chip's fold on the same runs, paired by track (mean over tracks [95% bootstrap]), Holm over the 4 variants per reading. A cell reads Holm f / Holm u.
+
+| chip | variant | PL_f − fold | PL_u − fold | Holm f / u | up / down | reading |
+|---|---|---|---|---|---|---|
+| ESP32-S3 | K | −0.045 [−0.110, +0.012] | −0.050 [−0.115, +0.007] | 0.48 / 0.40 | 7 / 11 | within noise |
+| ESP32-S3 | K_freeze | −0.051 [−0.119, +0.008] | −0.055 [−0.123, +0.005] | 0.48 / 0.40 | 7 / 11 | within noise |
+| ESP32-S3 | K_hold | −0.056 [−0.110, −0.011] | −0.064 [−0.115, −0.021] | 0.14 / 0.030 | 4 / 14 | decided by drumless stretches |
+| ESP32-S3 | K_snare | +0.036 [−0.013, +0.095] | +0.033 [−0.015, +0.092] | 0.48 / 0.40 | 12 / 6 | within noise |
+| nRF52840 | K | +0.006 [−0.073, +0.099] | −0.005 [−0.084, +0.090] | 1.0 / 1.0 | 8 / 10 | within noise |
+| nRF52840 | K_freeze | +0.002 [−0.081, +0.102] | −0.005 [−0.088, +0.096] | 1.0 / 1.0 | 9 / 9 | within noise |
+| nRF52840 | K_hold | −0.022 [−0.085, +0.048] | −0.029 [−0.092, +0.040] | 1.0 / 1.0 | 7 / 11 | within noise |
+| nRF52840 | K_snare | +0.027 [−0.046, +0.118] | +0.020 [−0.054, +0.112] | 1.0 / 1.0 | 8 / 10 | within noise |
+
+- **Spread across tracks:** the fold row swings widely by track. For K_snare it is down beyond 0.02 on 5 tracks on the S3 and 8 on the nRF52840 (worst: trance-goa-mantra −0.156 and techno-minimal-01 −0.107 on the S3; techno-dub-groove −0.222 on the nRF52840). Others are well up.
+- **Without its top track:** K_snare's fold row is +0.014 on the S3 (without trance-infected) and −0.007 on the nRF52840 (without techno-minimal-01).
+- **Secondary, h = 2 and 4** (BH over the chip's 16 rows): every row repeats h = 1's direction, and its size within 0.015; no q is below 0.11.
+
+**Own PL above chance** (PL_f at h = 1 / 2 / 4, from the records):
+- **K_snare:** +0.227 / +0.216 / +0.212 on the S3 and +0.257 / +0.254 / +0.253 on the nRF52840.
+- **The fold, on the same runs:** +0.191 / +0.185 / +0.180 and +0.230 / +0.218 / +0.221.
+- **The other variants:** on the S3, K, K_freeze and K_hold are below the fold (K +0.145). On the nRF52840, K and K_freeze are within 0.01 of it (K +0.237) and K_hold is below.
+- **The pln rebuild** (the earlier run's method) gives every variant above chance on both chips again, with K_snare highest: S3 +0.246, nRF52840 +0.288.
+
+**K_snare against K** (diagnostic, paired by track, Holm over 3):
+- **S3:** +0.079 [+0.030, +0.138] (Holm 0.010 / 0.008).
+- **nRF52840:** +0.016 [−0.000, +0.036] (Holm 0.20 / 0.14).
+
+So the lead holds as in job `0411d2d3e88d`: decided on the S3, the same sign within noise on the nRF52840. K_snare is the phase 4 candidate.
+
+**The phase 4 proposal's conditions, K_snare on the chips** (each by its rule; S3 / nRF52840):
+
+| condition | rule | ESP32-S3 | nRF52840 |
+|---|---|---|---|
+| 1. gain over the fold | the fold row reads "gain" on both readings | **not met:** within noise, +0.036 / +0.033 (Holm 0.48 / 0.40) | **not met:** within noise, +0.027 / +0.020 (Holm 1.0) |
+| 2. spread | mean \|run 1 − run 2\| of own PL_f ≤ the fold's + 0.01 | met: 0.024 against 0.022 + 0.01 | **not met:** 0.0340 against 0.0237 + 0.01 = 0.0337 |
+| 3. flips | ≤ the fold's + 1 per minute | met: 2.49 against 2.81 | met: 2.29 against 1.99 |
+| 4. frame time | `frames_late` 0 and `overrun_growth` 0, with the spectral frame's mean time (json info `frameUs`, the worst 5 s window) ≤ 12 ms, 75% of the 16 ms period (the load governor's raise line) | met: `frames_late` 0, overruns 0, worst `frameUs` 4.4 ms (median 3.6 ms) | met: `frames_late` 0, overruns 0, worst `frameUs` 8.2 ms (median 6.2 ms) |
+
+- **How condition 4 was read:** from the box's Prometheus series `blinky_device_audio_frame_us`, `blinky_device_frames_late` and `blinky_device_audio_overruns`, over the job's whole span (09:36–14:27 UTC, both chips on `b211-dev-2b3620f1`, 144 runs). The S3's `frames_late` read 62 before the job's flash, on the earlier firmware, and 0 throughout the job.
+- **Context only:** the rhythm code's own time is no longer part of condition 4.
+
+**Readings (by the pre-registered rules):**
+- **The proposal doesn't go to the owner.** Condition 1 fails on both chips: no variant is a gain over the chip's fold on either chip. Condition 2 also fails on the nRF52840, by 0.0003. Conditions 3 and 4 hold on both.
+- **The host's gain over the fold doesn't reproduce on the chips.**
+  - **On the host** (§9, "The pattern lock signal (§4.27): the host study"), K, K_freeze and K_snare were a gain over the fold.
+  - **On the chips,** K_snare is ahead of the fold on both, but inside the noise. K and K_freeze are level with it on the nRF52840 and below it on the S3. K_hold is below it on both, and its loss on the S3 is decided on PL_u only.
+  - **The chip's fold is the stronger reference:** +0.19 (S3) and +0.23 (nRF52840) above chance.
+- **The fold is as steady as the signal.** Its spread (0.017–0.030 across the variants' runs) and flips (1.9–2.8 per minute) are in the signal's own range. So conditions 2 and 3 are close races, not slack.
+- **K_snare stays the best variant on both chips.** The ranking is K_snare, then K and K_freeze, then K_hold, the same as the host and as job `0411d2d3e88d`.
+
+**Open:**
+- **Per track:** the per-track fold rows (artifact `chip-pattern-lock`, `chips.<chip>.K_snare.record.minus_fold_h1_f.per_track`) say where the signal loses to the fold: techno-dub-groove, techno-minimal-01 and techno-minimal-emotion, trance-goa-mantra, afrobeat-feelgood-groove. They are the next investigation, not a veto (owner, 2026-12-07).
+- **Record-loss limit:** the scorer's 1% limit drops a whole S3 run for one or two records lost to serial drops. The box's hardware check allows 5%. Whether the scorer should skip only the lost cycles is a scorer change for a later run, not this one's verdict.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
