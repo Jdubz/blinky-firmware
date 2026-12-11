@@ -2741,7 +2741,7 @@ In order:
 4. ~~**Item 8, the period, judged by PL**~~ **Done 2026-12-09 (§9, tracker-study 48482854818):** no variant decides its row. Folding on S1's lock: +0.011 PL_f (Holm 0.44), with family flips cut from 43 to 16 a minute. S1 at its own multiple: +0.003. The kick+snare vote: −0.001. S1 helps most on the flipping tracks (+0.015) and does nothing for the two stably wrong ones: a lock in the wrong family stays wrong. 4c stays unproposed; S1 stays a row for the combination study (§4.28).
 5. **Re-judge the snare memory by PL** (item 6; it missed T3s's bar).
 6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
-7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** measured on the host (§9, 2026-12-09). K, K_freeze and K_snare are a gain over the fold; every candidate fails the spread guard. Ported to both chips with all four variants switchable, reported only (#443). **Next: measure it on the box's chips** (owner, 2026-12-09: "the local test doesn't measure the true success of the algorithm. only the real chip does that"). The box must capture `plk`/`plc`/`pln`/`plm` while it plays the 18 reviews, per `plvariant`, and score them with the PL scorer. A phase 4 proposal follows that measurement (§9).
+7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** measured on the host (§9, 2026-12-09). K, K_freeze and K_snare are a gain over the fold; every candidate fails the spread guard. Ported to both chips with all four variants switchable, reported only (#443). **Measured on the box's chips 2026-12-10** (§9, "The pattern lock signal on the box's chips"; job `0411d2d3e88d`, 144 runs): every variant is above chance on both chips, and K_snare leads K (S3 +0.057, both readings decide; nRF52840 +0.024, within noise). The fold row the phase 4 proposal needs isn't in the stream. **Next:** stream each cycle's mask and the fold's predicted bins, run the box measurement again, then read the proposal's conditions on the chips.
 8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals.
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -5520,6 +5520,46 @@ Each predictor's own value, as a mean over tracks:
   2. the spread across repeated runs of a track no worse than the fold's + 0.01, measured on the chip;
   3. flips no more than the fold's + 1 per minute;
   4. `frames_late` 0 and the stage's time within the budget, on both chips.
+
+### The pattern lock signal on the box's chips (2026-12-10; §4.27, §7 Next item 7)
+
+The deciding measurement §4.27 asked for (owner, 2026-12-09: "only the real chip does that"). Numbers and readings below; the phase 4 proposal above is still not taken, because the fold row it needs can't be read from this run (below).
+
+- **Run:** box job `0411d2d3e88d` (blinky_time `POST /api/test/pattern-lock`, #611, #613), firmware `b211-dev-e3cdf426` (staging `e3cdf42`, #443's signal, #444's scorer), corpus 91fcacb, the 18 complete reviews. Each review was played twice per `plvariant` (4 variants), both chips at once: 144 units, all played and published (prerelease `chip-pl-0411d2d3e88d`). The box rebooted at unit 131; the durable job resumed and finished (#325). Scored by `chip-pattern-lock.yml` run 48702107220 (`tests/tracker/chip_pattern_lock.py`, its 394 tests passed first).
+- **The first attempt stopped at unit 35:** a chip that restarted came back on the default variant, and the unit failed. #613 sends the variant again before a unit fails.
+- **What the chip's stream supports** (`chip_pattern_lock.py`'s docstring): PL at h = 1 from `pln`'s predicted hits, the lock (`plk`) rows and repeatability. **Not** h = 2 or 4, and **not the fold**: neither the signal's whole mask nor the fold's predicted bins are streamed. So the primary row is PL above chance (rot-16ths), and each variant minus K is a diagnostic.
+
+**PL at h = 1 above chance** (mean over tracks [95% bootstrap]; Holm over the 4 variants per reading; every row reads above chance on both readings):
+
+| chip | K | K_freeze | K_hold | K_snare |
+|---|---|---|---|---|
+| nRF52840, PL_f | +0.244 [+0.153, +0.339] | +0.253 [+0.157, +0.352] | +0.234 [+0.145, +0.331] | +0.267 [+0.176, +0.361] |
+| ESP32-S3, PL_f | +0.178 [+0.120, +0.235] | +0.163 [+0.096, +0.221] | +0.150 [+0.082, +0.215] | +0.235 [+0.159, +0.313] |
+
+PL_u is within 0.007 of PL_f in every cell. K is up on 17 of 18 tracks on the nRF52840 and 16 on the S3; dubstep-edm-halftime is the one track below chance for K_snare on both chips.
+
+**Each variant minus K** (paired by track; diagnostic, Holm over 3):
+- **K_snare:** S3 +0.057 [+0.017, +0.105] (Holm 0.034 / 0.030 on PL_f / PL_u), up 13 / down 5, still +0.042 without its top track (trance-party +0.32, trance-infected +0.28); down beyond 0.02 on garage-uk-2step (−0.053) and dubstep (−0.029). nRF52840 +0.024 [−0.001, +0.053] (Holm 0.32 / 0.25), up 11 / down 7; down on dnb-energetic (−0.048), trance-infected (−0.042) and trance-goa (−0.037).
+- **K_freeze:** S3 −0.016 (Holm 0.12), nRF52840 +0.009 (Holm 1.0).
+- **K_hold:** S3 −0.029 (Holm 0.075), nRF52840 −0.010 (Holm 1.0).
+
+**Stability and repeatability** (two runs per track, so `spread` is |run 1 − run 2|; the host's was max − min over 5 runs and isn't comparable):
+
+| chip | variant | lock share | flips/min | re-lock, plk median s (share locked) | spread | agree (25 ms) | lock agree |
+|---|---|---|---|---|---|---|---|
+| nRF52840 | K | 0.387 | 1.99 | 6.4 (0.71) | 0.035 | 0.481 | 0.822 |
+| nRF52840 | K_snare | 0.448 | 2.17 | 2.4 (0.71) | 0.036 | 0.533 | 0.806 |
+| ESP32-S3 | K | 0.551 | 2.80 | 0.0 (0.93) | 0.055 | 0.488 | 0.738 |
+| ESP32-S3 | K_snare | 0.602 | 2.47 | 9.4 (0.86) | 0.038 | 0.528 | 0.758 |
+
+K_freeze and K_hold are in the scorer's summary (artifact `chip-pattern-lock`). The measured lag is right: the ±100 ms search's best offset has a median within 12 ms of 0 on every row.
+
+**Readings:**
+- **The signal locks to the music's repetition on real hardware, on both chips, for every variant.** This is the first chip evidence; the host's numbers were screening.
+- **K_snare is the best variant on both chips:** a gain over K on the S3 that both readings decide, and the same sign on the nRF52840 within its noise. The host found the same order (+0.024 over K, not significant).
+- **The phase 4 proposal's conditions 1–3 can't be read from this run.** They are against the fold (gain on both readings, spread within the fold's + 0.01, flips within the fold's + 1/min), and the fold's predicted bins aren't streamed. Condition 4 (`frames_late` 0, the stage's time) was last measured by #443's L6 (above).
+
+**Next (§7 Next item 7):** stream a cycle record on change, carrying the signal's whole mask and the fold's predicted bins, so the chip run gives the fold row and h = 2 and 4 exactly (the gap `chip_pattern_lock.py` names). Then run the box measurement again, and read the phase 4 proposal's four conditions on the chips with K_snare as the candidate.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
