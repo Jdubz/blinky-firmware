@@ -1322,11 +1322,11 @@ int main(int rawArgc, char** rawArgv) {
     if (SignalsTrace::out) std::fclose(SignalsTrace::out);
     if (SignalsTrace::s3Out) std::fclose(SignalsTrace::s3Out);
     if (SignalsTrace::plOut) std::fclose(SignalsTrace::plOut);
-    if (SignalsTrace::plRecOut) std::fclose(SignalsTrace::plRecOut);
     if (SnareDump::out) std::fclose(SnareDump::out);
     if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
     if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);
     if (FrameDump::out) std::fclose(FrameDump::out);
+    if (SignalsTrace::plRecOut) std::fclose(SignalsTrace::plRecOut);
     if (LevelDump::out) std::fclose(LevelDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);
