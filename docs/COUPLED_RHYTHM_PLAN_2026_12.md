@@ -2806,7 +2806,10 @@ In order:
    - 3, flips within the fold's + 1 per minute: met on both.
    - 4, `frames_late` 0 and `overrun_growth` 0 with the spectral frame's mean time (`frameUs`, worst 5 s window) ≤ 12 ms: met on both (worst 8.2 ms nRF52840, 4.4 ms S3).
 
-   **The proposal doesn't go to the owner, and the LEDs don't read the signal.** **Next:** find where the signal loses to the fold, track by track (the record's per-track rows), before any new variant.
+   **The proposal doesn't go to the owner, and the LEDs don't read the signal.** ~~**Next:** find where the signal loses to the fold, track by track~~ **Done 2026-12-11** (§9, "Where the signal loses to the fold, track by track"; blinky-firmware#463, run 48826524811). The signal predicts less and more precisely than the fold. It loses mainly through missed anchors where its chip's events are thin, most of all on the nRF52840. Narrower causes are two peaks in one match window (trance-goa on the S3) and repeating off-beats that aren't anchors. The nRF52840 hears 29% fewer transients than the S3 on all 18 tracks, and loses kicks in its detection decision, not its level. K_snare's lock passes §4.27's validity rule on both chips. A lock-based switch to the fold doesn't help (exploratory). **Next, in order:**
+   - **a. The nRF52840's onset decision on music.** It detects 16% of dubstep's kicks against the S3's 97%, at 0.89 of the S3's flux at the kicks, and both chips detect every synthetic kick. First the host harness on the same tracks (the shared code on clean audio), to say which chip the code agrees with. Then, if the nRF52840 is the outlier, the detector's internals on one run of each chip (reported only). This is input work: by §9 the input limits the chip, and it moves every variant and the fold at once.
+   - **b. One prediction per match window:** in the signal's peak rule, two peaks closer than PL's tolerance keep the higher one. It is a C++ change with tests; trance-goa on the S3 is its only large case, so it is measured with the next box run, not alone.
+   - **c. Repeating off-beats that aren't anchors** (afrobeat on the nRF52840) are the north star's question for the owner, not a defect to fix by default.
 8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -5702,6 +5705,92 @@ So the lead holds as in job `0411d2d3e88d`: decided on the S3, the same sign wit
 **Open:**
 - **Per track:** the per-track fold rows (artifact `chip-pattern-lock`, `chips.<chip>.K_snare.record.minus_fold_h1_f.per_track`) say where the signal loses to the fold: techno-dub-groove, techno-minimal-01 and techno-minimal-emotion, trance-goa-mantra, afrobeat-feelgood-groove. They are the next investigation, not a veto (owner, 2026-12-07).
 - **Record-loss limit:** the scorer's 1% limit drops a whole S3 run for one or two records lost to serial drops. The box's hardware check allows 5%. Whether the scorer should skip only the lost cycles is a scorer change for a later run, not this one's verdict.
+
+### Where the signal loses to the fold, track by track (2026-12-11; §4.27, §7 Next item 7)
+
+§7 item 7's next step after job `758ea1d5a889`. Diagnostics only: nothing here decides, and no device behaviour changed.
+
+- **The tool:** the chip scorer's per-track diagnostics (blinky-firmware#463). Per run and predictor at h = 1, from the cycle records, it reports:
+  - P and R against the anchors;
+  - predictions and anchors per cycle;
+  - `near_dup`, the share of cycles with two predictions within 50 ms;
+  - where the false predictions fall on the beat (16ths of the review's grid);
+  - the lock's share and §4.27's pre-registered `validity` row;
+  - per chip, what it heard: transients per second, and the box scorer's kick and snare recall.
+
+  It has known-answer tests, an end-to-end record test and three must-fail mutants.
+- **Run:** the same job, re-scored by `chip-pattern-lock.yml` run 48826524811 (408 tests first). Every earlier row is unchanged against run 48802276818, to the digit.
+
+**The signal's shape: fewer predictions, more of them right.** K_snare minus the fold, mean over tracks [95% bootstrap]:
+
+| | ESP32-S3 | nRF52840 |
+|---|---|---|
+| P | +0.092 [+0.034, +0.155] | +0.113 [+0.024, +0.209] |
+| R | −0.043 [−0.091, +0.001] | −0.140 [−0.208, −0.077] |
+| predictions per cycle | −0.82 [−1.27, −0.40] | −0.99 [−1.53, −0.51] |
+
+K, K_freeze and K_hold have the same shape on both chips: R −0.11 to −0.21, predictions −0.70 to −1.10 per cycle. The signal's wins are precision. On trance-infected-vibes its P is 0.75 against the fold's 0.28 (S3), and on techno-minimal-01 0.82 against 0.19 (nRF52840). The fold over-predicts: 24% of its S3 cycles and 11% of its nRF52840 cycles hold two predictions within 50 ms, against 8% and 2% for the signal.
+
+**Where it loses (K_snare, the fold row per track), by cause:**
+1. **Missed anchors where the chip's events are thin: most of the nRF52840's losses.**
+   - dubstep-edm-halftime: 0.3 transients/s, kick recall 0.16. The signal predicts 0.01 hits per cycle, so R is 0.00 against the fold's 0.49.
+   - dnb-energetic-breakbeat: R 0.11 against 0.51 (kick recall 0.60).
+   - trance-party: R 0.61 against 0.92 (2.9 transients/s).
+   - techno-minimal-emotion: R 0.38 against 0.63 (kick recall 0.69).
+   - edm-trap-electro: R 0.26 against 0.39 (kick recall 0.33).
+   - techno-dub-groove: P and R both about 0.2 below the fold (kick recall 0.65). The signal's own lock is on 17% of the time, against the fold's 82%.
+
+   The fold reads the bass flux, a continuous input, so thin events cost it less.
+2. **Two peaks in one match window:** trance-goa-mantra on the S3, the S3's worst track (−0.156). 50% of its cycles hold two predictions within 50 ms (the fold: 3%), and 80% of its false predictions sit on the beat. So P is 0.56 against 0.75 with R level (0.97 against 0.96). On the nRF52840 the same track has none, and is level with the fold. No other track has more than 17%.
+3. **A repeating hit that isn't an anchor:** afrobeat-feelgood-groove on the nRF52840 (−0.120). The signal predicts 1.33 hits per cycle against the fold's 1.02, with 63% of its false predictions on the 8th off-beat. PL charges a repeating off-beat. Whether an LED should flash on it is the north star's question (owner, 2026-12-08: a mislabelled hit that repeats is a win), not this measure's.
+4. **Hats in the events on the S3:** techno-minimal-01 on the S3 (−0.107). The S3 hears 9.7 transients/s there. The signal predicts 3.0 hits per cycle, its false predictions spread over the 16ths between beats, with R 0.47 against 0.74. On the nRF52840 (5.5 transients/s) the same track predicts 0.89 per cycle at P 0.82, and is the nRF52840's best track (+0.592).
+
+**The chips hear the music differently.** This explains why the same firmware's per-track rows swing between the chips.
+- **Transients:** the nRF52840 hears fewer on 18 of 18 tracks; the S3 hears 1.41× as many (median).
+- **Kick recall, nRF52840 against S3:**
+
+  | track | nRF52840 | S3 |
+  |---|---|---|
+  | dubstep-edm-halftime | 0.16 | 0.97 |
+  | edm-trap-electro | 0.33 | 0.77 |
+  | dnb-energetic-breakbeat | 0.60 | 0.84 |
+  | techno-dub-groove | 0.65 | 0.96 |
+  | techno-minimal-emotion | 0.69 | 0.93 |
+
+**Exploratory readings:** from my analysis scripts, not the CI tool; each is a lead, not a result.
+- **The synthetic stimulus:** both chips detect every kick and every snare (the 180 → 55 Hz sweep and the 3 kHz snare), in the box's last four hardware-check response captures (12-10). The nRF52840's kick raw level is 0.12–0.13 against the S3's 0.14 (about 1 dB), and its kick flux about 15% lower.
+- **The music:** on job `758ea1d5a889`'s captures, the nRF52840's raw flux at the human kicks is 0.87 of the S3's (median over tracks), and between hits 0.52. So the S3 has the noisier floor, not the louder kick. On dubstep the nRF52840 still gets 0.89 of the S3's flux at the kicks, yet detects 16% of them against 97%.
+- **The code:** onset detection is shared by both chips. Only the FFT library (float rounding) and the snare score's weights differ by platform, and the load governor never sheds onset detection's cheap path.
+
+So the nRF52840 loses kicks in its detection decision, on audio that reaches it about as strongly as the S3's.
+
+**The lock's validity** (§4.27's pre-registered row: per track, window F with the lock on for at least half the window minus with it less; mean over tracks [95% bootstrap], sign-flip p, up/down):
+
+| | ESP32-S3 | nRF52840 |
+|---|---|---|
+| K | +0.079 [+0.023, +0.137], p 0.018, 12/5 | +0.098 [+0.047, +0.152], p 0.004, 12/2 |
+| K_freeze | +0.074 [+0.033, +0.116], p 0.004, 13/4 | +0.064 [−0.013, +0.150], p 0.17, 10/4 |
+| K_hold | +0.028 [−0.014, +0.070], p 0.22, 9/7 | +0.164 [+0.075, +0.287], p < 0.001, 14/1 |
+| K_snare | +0.115 [+0.036, +0.197], p 0.010, 16/2 | +0.065 [+0.019, +0.110], p 0.018, 11/4 |
+| the fold's lock (on K_snare's runs) | +0.134 [+0.052, +0.229], p 0.005, 14/3 | +0.092 [+0.033, +0.161], p 0.010, 12/3 |
+
+- **K_snare's lock meets the rule on both chips** (positive on most tracks, p ≤ 0.05). By §4.27 that only decides that a phase 4 proposal may gate on it. No proposal goes (condition 1, above).
+- **What it means:** within a track, the windows the lock calls good are better.
+
+**A label-free switch, screened and not pursued** (exploratory: the rule was chosen after seeing these rows, so it decides nothing; a test would need a fresh run).
+- **The rules:**
+  - swA: the signal's bins when its lock is on, else the fold's;
+  - swB: the fold's when only the fold is locked.
+- **On K_snare's runs, minus the fold (PL_f, h = 1):**
+  - swA: −0.000 (nRF52840) and +0.004 (S3);
+  - swB: +0.037 and +0.017;
+  - the signal alone: +0.027 and +0.036.
+- **Why it fails:** the lock is valid within a track, but the signal's biggest wins are where its lock is mostly off. On techno-minimal-01 its lock is on 0% of the time on the nRF52840, at +0.592. Where the lock is off, the fold is no better.
+
+**Readings:**
+- The signal loses to the fold mainly through missed anchors where its chip's events are thin, which is most of the nRF52840's losses.
+- After that come two narrower causes: two peaks in one match window (trance-goa on the S3), and repeating hits that aren't anchors.
+- The largest single difference is between the chips, not the variants: the nRF52840 decides fewer onsets on music.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
