@@ -969,13 +969,23 @@ jobs:
     # unchanged. By the rule: drum F 0.59 -> 0.61; kick R stays 0.89. On-drum
     # stays 0.51: the rule gives 0.50, and no floor is lowered here (0.016 of
     # margin left).
+    # Re-anchored 2026-12-12 for the peak-relative picker (#473), a trade that
+    # was traced first (plan 9, "Where the on-drum share went"): kick R 0.913 ->
+    # 0.954, snare R 0.906 -> 0.959, on-drum 0.526 -> 0.499, drum F 0.638 ->
+    # 0.637. The old picker at the same recall scores on-drum 0.457, so this is
+    # a new operating point on a better curve, not a worse picker. Kick R
+    # 0.89 -> 0.93 (the gain is now held), on-drum 0.51 -> 0.48; drum F stays.
+    # The mean moves by about 0.002 between loop rates: 0.02 is ample for noise.
+    # THE RULE (owner, 2026-12-12): never lower a floor because it blocks a PR.
+    # First find which tracks, sounds and mechanism lost it. Lower it only for
+    # a measured trade or an explained new baseline, and write the cause here.
     # Re-anchor again when the owner's minor flags land (a detection on a minor
     # hit counts in neither on-drum's nor drum F's denominator).
     - name: Corpus regression gate (edm/, 35/60/90 fps)
       run: |
         python tests/tracker/run_tracker_eval.py --harness build/tracker_harness \
           --min-excess 0.07 --min-tempo 0.66 --min-recall 0.57 \
-          --min-kick-recall 0.89 --min-on-drum 0.51 --min-drum-f 0.61
+          --min-kick-recall 0.93 --min-on-drum 0.48 --min-drum-f 0.61
 
   model-input-check:
     name: Onset Model Input Check

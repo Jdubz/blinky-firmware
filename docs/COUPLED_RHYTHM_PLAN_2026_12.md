@@ -2825,7 +2825,7 @@ In order:
        - **Otherwise** it isn't merged, and the next reading is the front end's kick contrast (§9, point 2).
        - The weight was set on the same 18 tracks, so this tests the chips' real behaviour on fresh captures, not new music.
        - The old picker's job is also 7b's first measurement (its build has one prediction per match window), read against job 758ea1d5a889 as a description only.
-     - **Result (2026-12-12; §9, "The picker's delta from the ODF's recent peaks"): the rule says adopt.** The nRF52840's kickR50 +0.098, no guard broken on either chip. Merging it would also mean lowering the host corpus gate's on-drum floor (0.499 against 0.51), which is the owner's decision.
+     - **Result (2026-12-12; §9, "The picker's delta from the ODF's recent peaks"): the rule says adopt.** The nRF52840's kickR50 +0.098, no guard broken on either chip. The host corpus gate's on-drum floor blocked it (0.499 against 0.51); the loss was traced before the floor moved (§9, "Where the on-drum share went").
    - **b. One prediction per match window:** in the signal's peak rule, two peaks closer than PL's tolerance keep the higher one. It is a C++ change with tests; trance-goa on the S3 is its only large case, so it is measured with the next box run, not alone. **Built 2026-12-11** (`PatternLockSignal::oneMatchWindow`, the signal's bins only; the fold, the reference, keeps the chip's own rule): greedy from the highest, the later of two equal, across the cycle's end; exactly 50 ms apart both stay. Known answers and mutants 14–16 in `test_pattern_lock_signal.cpp`. **Measured 2026-12-12** (§9, the same section): it fixes trance-goa on the S3; the means barely move.
    - **c. Repeating off-beats that aren't anchors** (afrobeat on the nRF52840) are the north star's question for the owner, not a defect to fix by default.
 8. **The combination stage (owner, 2026-12-09):** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
@@ -5878,6 +5878,25 @@ So the nRF52840 loses kicks in its detection decision, on audio that reaches it 
   - The S3's quiet snares under loud kicks drop: techno-dub −0.21, techno-machine −0.14, techno-minimal-01 −0.10 snareR50. This is what a peak-relative threshold does.
 - **The pattern lock hardly moves.** Better kick input on the nRF52840 adds +0.013 to K_snare's PL and +0.007 to the fold's, so missed kicks weren't most of what limits either one. K_snare against the fold stays within noise (nRF52840 +0.027, S3 +0.039): §4.27's condition 1 is still not met, and no proposal goes.
 - **Host A/B** (tracker-ab 48912135654): kick recall 0.913 → 0.954, drum F 0.638 → 0.637, on-drum 0.526 → 0.499, `repS` 0.714 → 0.705.
+
+**Where the on-drum share went** (2026-12-12, after the data; the owner's rule: trace a loss before lowering a floor). The host gate's mean fell 0.526 → 0.499.
+- **Not noise:** the mean differs by about 0.002 between the three loop rates.
+- **Which tracks:** techno-deep-ambience −0.20, dnb-energetic −0.14, techno-machine −0.13, trance-party −0.10, dubstep −0.08, dnb-liquid −0.07. amapiano (+0.09), garage, breakbeat-drive and trance-goa gain.
+- **Which sounds** (the nRF52840's captures, triggers per second, old → new): hats 1.03 → 1.34, other labelled onsets 0.36 → 0.40, 50–100 ms from a drum 0.30 → 0.34, nothing labelled 0.30 → 0.38; on a kick or snare 1.84 → 2.08. Two thirds of the extra misplaced triggers are hats.
+- **The mechanism:** on those tracks the nRF52840's ODF peaks are low, so the delta sits at or near its 4.5 floor (62–95% of the time at it on four of the six) where the old one was 8. Dubstep needs that for its kicks (0.58 → 0.85). The others had nearly all their kicks already, gain only a few snares and pay in hats.
+- **A trade, not a worse picker.** The old picker with a lower fixed delta, at the new one's recall (kicks and snares, host, 60 fps), reaches on-drum 0.457 against 0.498 and drum F 0.598 against 0.637 (tracker-ab 49013526048 … 49013601320):
+
+| host, 60 fps | kickR50 | snareR50 | on-drum | drum F |
+|---|---|---|---|---|
+| fixed delta 8 (old) | 0.911 | 0.906 | 0.526 | 0.638 |
+| fixed 6 | 0.948 | 0.945 | 0.474 | 0.610 |
+| fixed 5.25 | 0.958 | 0.959 | 0.453 | 0.595 |
+| **weight 0.215 (new)** | 0.955 | 0.958 | 0.498 | 0.637 |
+| weight 0.26 | 0.937 | 0.949 | 0.533 | 0.662 |
+| weight 0.30 | 0.922 | 0.942 | 0.565 | 0.684 |
+
+- **Why not a higher weight, which would clear the old floor on the host?** The S3 pays for it in snares under loud kicks. Screened on the chips' captured ODF (it reproduces the measured changes at 0.215 to within 0.02), its snareR50 changes by −0.030 at 0.215, −0.044 at 0.23, −0.054 at 0.24 and −0.074 at 0.26, against the −0.05 guard fixed beforehand. Choosing a new weight now would also be tuning on the tracks that judge it.
+- **Floors:** on-drum 0.51 → 0.48, kickR50 0.89 → 0.93. Winning the on-drum share back is the nRF52840 front end's kick contrast (point 2 of "The picker's margin at the kicks"): higher kick peaks lift the delta off its floor.
 
 **7b's first measurement** (one prediction per match window; the old picker's job against 758ea1d5a889, separate runs, so a description only): trance-goa on the S3, its one large case, goes from −0.156 to +0.062 against the fold. The means barely move: S3 +0.036 → +0.048, nRF52840 +0.027 → +0.022.
 
