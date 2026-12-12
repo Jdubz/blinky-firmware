@@ -2558,6 +2558,52 @@ Per track, on one fixed window mask (the windows every pool feature counts), the
 
 **Run.** `tracker-study.yml`, study `contribution`, on corpus main. The results are in §9.
 
+### 4.29 The combination: an evidence vote for the predicted hits (§7 Next item 8; designed and pre-registered 2026-12-12, before any number of its rows)
+
+**What §4.28 left open.** `K_snare` is the best fixed predictor (+0.080 over the fold). A hard choice of one predictor per window has little room: even reading past labels, the causal rule gains +0.014 over `K_snare`. The hindsight ceiling is another +0.087 above that, because the predictors miss at different times. So the combination blends the evidence for each coming cycle instead of choosing one predictor.
+
+**What the literature says.**
+- **A blend can be weighted online, without labels, with a bound on its regret.** Fixed share (Herbster & Warmuth 1998 [U]; Cesa-Bianchi, Gaillard, Lugosi & Stoltz, NIPS 2012, arXiv 1202.3323 [V]): v_s ∝ w_s·exp(−η·ℓ_s), then w_s = α/d + (1 − α)·v_s. The share α keeps every source alive, so the blend follows a source that becomes good later. Their setting covers convex losses by using the loss's gradient as each source's loss (their §2).
+- **Why the gradient and not each source's own score:** a snare-only source misses every kick, so its own score is poor, yet it adds exactly the hits the others lack. The gradient credits what a source adds to the blend.
+- **Equal weights are a serious rival.** In forecasting, simple averages often beat estimated weights, because estimating the weights adds error (Smith & Wallis 2009 [U], "the forecast combination puzzle"). So the equal vote is a candidate, not only a control.
+- **Beat tracking combines by agreement:** Zapata, Davies & Gómez 2014 [V] take the committee member that agrees most with the others. No published label-free weighting of drum-pattern evidence was found (one search, 2026-12-12).
+
+**The sources** (d = 4). Each gives its own predicted hits for the coming cycle, by the rule the signal already has (the fold's rule, the peaks, one prediction per match window):
+1. the gated kick events (`K`);
+2. snare stage D's events;
+3. the un-biased picker's onset candidates, full band;
+4. the chip's bass-flux fold.
+
+**The vote.** At time t of the cycle, k_s(t) = max(0, 1 − distance to source s's nearest predicted hit / 50 ms), on the cycle's circle. 50 ms is the match tolerance, so hits that would match the same drum support each other.
+- V(t) = Σ w_s·k_s(t) over the sources that predict anything this cycle, their weights rescaled to sum to 1.
+- The predicted hits are V's peaks by the signal's own rule: min-max, local maxima ≥ 0.5, one per match window. A hit only the onsets predict (a hat, say) is left out wherever stronger agreement exists in the cycle.
+
+**The two candidates** (`PatternLockSignal.h`, `plvariant` 4 and 5; reported only, the chips keep K):
+- **`V_eq`**: w_s = ¼, always.
+- **`V_share`**: the weights by fixed share. At each cycle report the cycle that ended is checked:
+  - **The target, label-free:** the gated kick events and snare D's events together, one per 50 ms. These are the chip's best estimate of the anchors. Checking against the kicks alone, as the lock does, would favour the kick source.
+  - **The loss:** the squared error of V at each site, (V − y)². The sites are the events (y = 1) and each predicted hit with no event within 50 ms (y = 0, one per 50 ms). Its gradient for source s is g_s = mean over the sites of (V − y)·k_s, in [−1, 1]. The loss is ℓ_s = (1 + g_s)/2.
+  - **A source that predicted nothing** takes the blend's loss (a sleeping expert), so its standing doesn't change.
+  - **A break** (no event in the last 2 s) changes nothing, the freeze rule K_freeze and S3 have.
+  - **The constants come from the bound, not from the reviews.** One round is one second, so a cycle of T seconds counts T times. For a best source that changes every S rounds, the bound is smallest at α = 1/S and η = √(8·(ln d / S + h(1/S))). S = 16 s, the project's one-phrase constant (§4.24's τ), gives α = 1/16 a second and η = 1.60.
+
+**Rows** (PL at h = 1, rot-16ths, micro; per track on the windows both count; §4.26's rules).
+- **Primary:** P1 `V_eq − K_snare`, P2 `V_share − K_snare`. Holm over the two within each reading. The reference is the best fixed predictor, because a combination that only beats the fold adds nothing.
+- **Screen rule (host, decides only whether the box is used):** a candidate goes to the box if its mean PL_f and PL_u are both above `K_snare`'s. If neither is, the stage's answer is `K_snare` alone, and that is recorded.
+- **Deciding test (both chips, two runs, 18 reviews):** one job per variant set on one build. **Adopt a candidate as the signal's rule** when its PL_f and PL_u minus `K_snare`'s, averaged over the two chips per track, both have a Holm-adjusted p ≤ 0.05, and on neither chip is the mean below −0.01. If both candidates pass, `V_eq` stays unless `V_share` is above it by more than 0.005: the simpler rule wins a tie.
+- **Guards** (§4.27's, against `K_snare`): the PL_f spread between runs at most +0.01, and the lock's flips at most +1 a minute.
+- **Secondary, no decision:** each against the fold; the win map's conditions; the weights' means per track; V_share minus V_eq (what the adaptation adds).
+- The tracks are the ones the predictors were studied on, and the host harness is a screen (owner, 2026-12-09). No constant above is changed after the first number.
+
+**Loops (§5.4):** open. The target is un-biased events, which depend on neither the weights nor the prediction. Nothing reads the vote.
+
+**Cost (derived; L6 measures):** state about 0.29 KB (the onsets' ring 136 B, the four masks 132 B, the weights 16 B), so `rsBytes` 3156 → about 3440 of 4096. Time: three folds a cycle instead of one, at the cycle report only.
+
+**Tests before any number (§3):**
+- **C++ units:** known answers for the sources, the kernel, the vote, the sites, one hand-computed weight step, the break rule and the sleeping source; K, K_freeze, K_hold and K_snare unchanged; must-fail mutants.
+- **L2 through the harness:** A1 (steady kick), A9 (noise: never locks), and a kick and snare pattern where the vote must predict both. The existing variants' outputs stay byte for byte.
+- **L6:** the pattern-lock stage's time and `frames_late` on both chips.
+
 ## 5. How the systems interact
 
 ### 5.1 Target graph
