@@ -109,7 +109,7 @@ jobs:
     # study runs: the whole tests/tracker suite with the harness and the tracker's C++ unit tests as PR validation
     # runs them. The suite always runs on corpus main (the reviews, adtof_refine and every reviewed-track test need
     # it), then the corpus goes back to what this study reads. Any failure or any skip fails the job and no study
-    # runs. One worker per processor, a file's tests on one worker (loadfile: they share its module fixtures).
+    # runs. One worker per processor; a worker with nothing left takes tests waiting on another (worksteal).
     - name: Test gate (tests/tracker with the harness on corpus main, tracker C++ units)
       shell: bash
       run: |
@@ -118,7 +118,7 @@ jobs:
         git -C corpus checkout --detach FETCH_HEAD
         git -C corpus log --oneline -1
         TRACKER_HARNESS=build/tracker_harness TRACKER_RESTORED_HARNESS=build/tracker_harness_restored \
-          python -m pytest -q -rs -n "$(nproc)" --dist loadfile --durations=40 --durations-min=5 tests/tracker | tee pytest.txt
+          python -m pytest -q -rs -n "$(nproc)" --dist worksteal --durations=15 tests/tracker | tee pytest.txt
         if grep -q '^SKIPPED' pytest.txt; then grep '^SKIPPED' pytest.txt; echo "::error::tests skipped in the study's test gate"; exit 1; fi
         git -C corpus checkout --detach "$study_corpus"
         UB="-fsanitize=undefined,float-cast-overflow,float-divide-by-zero -fno-sanitize-recover=all"
