@@ -317,13 +317,14 @@ def test_fractional_fold_puts_the_accent_on_the_bass_flux_peak(tmp_path_factory)
 
 def test_no_rhythm_outputs_before_the_first_onset(tmp_path):
     """Rhythm needs hits (AudioTracker::synthesizeOutputs): before the first onset the rhythm outputs are 0. A tone
-    whose level swings at 2 Hz gives the ACF periodicity (source 2 is the level) while the picker, its delta out of
-    reach, fires nothing. Until 2026-12-08 boot counted as an onset, so rhythm and plp_pulse ran on it for 2-4 s."""
+    whose level swings at 2 Hz gives the ACF periodicity (source 2 is the level) while SuperFlux,
+    its log gain 0, stays 0 and the picker fires nothing. Until 2026-12-08 boot counted as an onset, so rhythm and
+    plp_pulse ran on it for 2-4 s."""
     t = np.arange(5 * S.SR) / S.SR
     x = np.clip(t / 1.5, 0, 1) ** 2 * 0.05 * (0.5 + 0.5 * np.sin(2 * np.pi * 2.0 * t)) * np.sin(2 * np.pi * 150 * t)
     p, out = tmp_path / "am.pcm", tmp_path / "am.csv"
     np.round(x * 32767).astype("<i2").tofile(p)
-    subprocess.run([EXE, str(p), str(out), "60", "0.25", "1", "--flux-delta=1e9"], check=True)
+    subprocess.run([EXE, str(p), str(out), "60", "0.25", "1", "--flux-lambda=0"], check=True)
     rows = np.genfromtxt(out, delimiter=",", names=True)
     assert not (rows["onset"] > 0).any()
     assert rows["rhythm"].max() == 0 and rows["plp_pulse"].max() == 0 and rows["beat_trust"].max() == 0

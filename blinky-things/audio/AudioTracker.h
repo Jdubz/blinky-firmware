@@ -398,8 +398,8 @@ public:
     float odfContrast = 1.25f;
 
     // Pulse detection
-    // Spectral-flux picker delta (FluxOnsetDetector, SuperFlux ODF units).
-    float fluxDelta = FluxOnsetDetector::DELTA_DEFAULT;
+    // Spectral-flux picker delta, as a share of the ODF's recent peak (FluxOnsetDetector, OnsetPeakLevel.h).
+    float fluxPeakWeight = OnsetPeakLevel::WEIGHT_DEFAULT;
     // NN activation threshold (the NN's picker delta). With the online
     // picker (no 96 ms window or cooldown) the old 0.20 fired 10/s; edm/
     // host sweep, drum F at 0 dB: 0.4 0.587 | 0.5 0.632 | 0.55 0.641 |

@@ -37,7 +37,8 @@ PDM Microphone (16kHz, mono)
         |
         ├── [ONSET PATH]  (devices: spectral flux; the onset NN is compiled out)
         │   SuperFlux ODF (audio/OnsetDetector.h)
-        │   → shared online picker (Böck 2012): max of 30 ms, ≥ mean of 100 ms + fluxdelta
+        │   → shared online picker (Böck 2012): max of 30 ms, ≥ mean of 100 ms + δ,
+        │     δ = max(4.5, fluxpeak × the recent ODF peak)
         │     (× pattern bias), 30 ms minimum gap (AudioTracker::pickOnset)
         │   → activation 0-1 (same scale as the NN)
         │   → onset event, pulse envelope (onset strength, 150 ms decay), onset density
@@ -90,7 +91,7 @@ python tests/tracker/run_tracker_eval.py --harness build/tracker_harness \
 
 # On device, from a workstation (device on this machine's USB, music from its speakers; blinky_time's tools/)
 python tools/device_eval.py --port COM3                       # whole corpus, ~13 min
-python tools/device_eval.py --port COM3 --tracks trance-party --commands "set fluxdelta 10"
+python tools/device_eval.py --port COM3 --tracks trance-party --commands "set fluxpeak 0.25"
 
 # On device: validation suite via the test box's server API (test chips only)
 # BLINKY_TESTBOX_URL is the test box's blinky-server, from ~/.config/blinky/hosts.env
@@ -103,7 +104,7 @@ curl -X POST "$BLINKY_TESTBOX_URL/api/test/validate" \
 # On device: parameter sweep via the server API
 curl -X POST "$BLINKY_TESTBOX_URL/api/test/param-sweep" \
   -H 'Content-Type: application/json' \
-  -d '{"device_ids": ["D1"], "param_name": "fluxdelta", "values": [6, 8, 10], "track_dir": "/path/to/corpus/edm"}'
+  -d '{"device_ids": ["D1"], "param_name": "fluxpeak", "values": [0.18, 0.215, 0.25], "track_dir": "/path/to/corpus/edm"}'
 
 # Via MCP tools (poll results with check_test_result(job_id))
 run_test(port: "DEVICE_ID")
@@ -114,7 +115,7 @@ monitor_audio(port: "DEVICE_ID", duration_ms: 3000)
 monitor_transients(port: "DEVICE_ID", duration_ms: 5000)
 ```
 
-The harness takes optional overrides as positional arguments (`plpPhaseGain`, `tempoPriorWidth`, `syncopatedCandidateScale`, `pulseOnsetFloor`, `fluxDelta`); pass them through `run_tracker_eval.py --harness-args`. Picker options go through `--harness-opt` (`--onset-max-frames`, `--onset-min-gap`, `--flux-avg-frames`, `--flux-lambda`, `--onset-pattern-bias`). The harness starts from the `AudioTracker.h` member defaults; the `ConfigStorage.cpp` factory values use the same constants.
+The harness takes optional overrides as positional arguments (`plpPhaseGain`, `tempoPriorWidth`, `syncopatedCandidateScale`, `pulseOnsetFloor`, `fluxPeakWeight`); pass them through `run_tracker_eval.py --harness-args`. Picker options go through `--harness-opt` (`--onset-max-frames`, `--onset-min-gap`, `--flux-avg-frames`, `--flux-lambda`, `--flux-peak`, `--onset-pattern-bias`). The harness starts from the `AudioTracker.h` member defaults; the `ConfigStorage.cpp` factory values use the same constants.
 
 ### Repetition consistency (`repS`), the primary metric for #8
 
@@ -156,7 +157,7 @@ Every parameter below is a serial setting: `set <name> <value>`, `get <name>`, `
 
 | Command | Default | Range | Saved | Description |
 |---------|---------|-------|-------|-------------|
-| `fluxdelta` | 8 | 0.5-60 | yes | Flux onset threshold δ: SuperFlux must exceed its 96 ms mean by this (device onset path) |
+| `fluxpeak` | 0.215 | 0-1 | yes | Flux onset threshold: SuperFlux must exceed its 96 ms mean by this share of its largest recent peak (4 s decay), and by at least 4.5 (device onset path) |
 | `fluxavgframes` | 6 | 0-16 | runtime | Flux picker moving-average frames (W3, 96 ms) |
 | `onsetmaxframes` | 2 | 0-16 | runtime | Picker: onset must be the max of this many previous frames (W1, 32 ms) |
 | `onsetmingap` | 2 | 0-30 | runtime | Picker: minimum frames between onsets (W5, 32 ms) |
@@ -248,7 +249,7 @@ The click-measured lag is the latency correction (the scorer's `latency_ms`). Th
 
 **Test at the device's level.** porkpie_hat with music peaks at about 0.0028 FS, roughly −50 dB below the mastered corpus. Evaluate with the corpus scaled to that level and re-quantized to int16, not at file level. λ = 100, chosen from a −20 to +10 dB test, produced no onsets at all on the hat.
 
-`fluxdelta` = 8 was chosen for the onset STFT at device level (−50 dB, 35/60/90 fps) as the largest δ that keeps kick recall at the previous baseline (0.789): δ 8 gives kick R 0.799, snare R 0.629, drum F 0.640, lone hats 25 %, `repS` 0.715; δ 7 gives 0.830 / 0.684 / 0.652 / 32 % / 0.717. Higher δ trades recall for on-drum share. The full sweep is in `OnsetDetector.h`.
+`fluxpeak` = 0.215 keeps the rate of onsets that are neither kick nor snare that the fixed δ of 8 had, over both test box chips and the 18 reviews (`OnsetPeakLevel.h`; plan §7 item 7a). Higher values trade recall for on-drum share. The fixed δ's own sweep is kept in `OnsetDetector.h`.
 
 ### Rhythm
 
@@ -309,11 +310,11 @@ Watch the fire generator on a bench device with music:
 
 ### Too Many False Positives (pulse/spark effects)
 
-1. Raise `fluxdelta` on a bench device and re-run the edm/ validation.
+1. Raise `fluxpeak` on a bench device and re-run the edm/ validation.
 
 ### Missing Transients
 
-1. Lower `fluxdelta`.
+1. Lower `fluxpeak` (δ never goes under 4.5, the steady-noise floor).
 2. Check the mic level isn't near zero (weak mic or blocked enclosure holes).
 
 ### Rhythm Not Locking
