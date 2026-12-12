@@ -23,6 +23,12 @@ on:
       fps:
         description: "simulated loop rate"
         default: "60"
+      features:
+        description: "contribution only: score just these (comma list, e.g. K_snare,K; the fold always); empty: all"
+        default: ""
+      shifts:
+        description: "contribution only: the sub-frame shifts; 0 alone gives the PL rows without the stability ones"
+        default: "0,-0.5,-0.25,0.25,0.5"
 
 permissions:
   contents: read
@@ -50,7 +56,7 @@ jobs:
         python-version: '3.11'
 
     - name: Install Python deps
-      run: pip install numpy imageio-ffmpeg pytest
+      run: pip install numpy imageio-ffmpeg pytest pytest-xdist
 
     - name: Build harness
       run: |
@@ -103,7 +109,7 @@ jobs:
     # study runs: the whole tests/tracker suite with the harness and the tracker's C++ unit tests as PR validation
     # runs them. The suite always runs on corpus main (the reviews, adtof_refine and every reviewed-track test need
     # it), then the corpus goes back to what this study reads. Any failure or any skip fails the job and no study
-    # runs.
+    # runs. One worker per processor; a worker with nothing left takes tests waiting on another (worksteal).
     - name: Test gate (tests/tracker with the harness on corpus main, tracker C++ units)
       shell: bash
       run: |
@@ -112,7 +118,7 @@ jobs:
         git -C corpus checkout --detach FETCH_HEAD
         git -C corpus log --oneline -1
         TRACKER_HARNESS=build/tracker_harness TRACKER_RESTORED_HARNESS=build/tracker_harness_restored \
-          python -m pytest -q -rs tests/tracker | tee pytest.txt
+          python -m pytest -q -rs -n "$(nproc)" --dist worksteal --durations=15 tests/tracker | tee pytest.txt
         if grep -q '^SKIPPED' pytest.txt; then grep '^SKIPPED' pytest.txt; echo "::error::tests skipped in the study's test gate"; exit 1; fi
         git -C corpus checkout --detach "$study_corpus"
         UB="-fsanitize=undefined,float-cast-overflow,float-divide-by-zero -fno-sanitize-recover=all"
@@ -154,6 +160,8 @@ jobs:
       env:
         STUDY: ${{ inputs.study }}
         FPS: ${{ inputs.fps }}
+        FEATURES: ${{ inputs.features }}
+        SHIFTS: ${{ inputs.shifts }}
       run: |
         extra=()
         if [ "$STUDY" = frame_phase_control ]; then STUDY=frame_phase; extra=(--control); fi
@@ -169,7 +177,7 @@ jobs:
           before_after) extra=(--base-harness build/tracker_harness_base) ;;  # plan 11: the fix against its base
           pattern_lock_parity) extra=(--parity-only); STUDY=pattern_lock ;;  # plan 4.26: the reference on real outputs only
           contribution) extra=(--restored-harness build/tracker_harness_restored --pre402-harness build/tracker_harness_pre402 \
-            --npz contribution.npz) ;;  # plan 4.28
+            --npz contribution.npz "--features=$FEATURES" "--shifts=$SHIFTS") ;;  # plan 4.28
         esac
         python "tests/tracker/${STUDY}_study.py" --harness build/tracker_harness --fps "$FPS" \
           --json study.json "${extra[@]}" | tee study.txt

@@ -522,6 +522,10 @@ jobs:
     # never skip it silently.
     needs: changes
     if: ${{ always() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.audio == 'true') }}
+    # Every pytest step of this job runs on all its processors (pytest-xdist; a worker with nothing left takes tests
+    # waiting on another). Its captured output isn't shown live: a step that wants it asks for -rP, never -s.
+    env:
+      PYTEST_ADDOPTS: "-n auto --dist worksteal"
 
     steps:
     - name: Checkout repository
@@ -537,7 +541,7 @@ jobs:
         python-version: '3.11'
 
     - name: Install Python deps
-      run: pip install numpy imageio-ffmpeg pytest
+      run: pip install numpy imageio-ffmpeg pytest pytest-xdist
 
     - name: Repetition consistency metric tests (#340)
       run: python -m pytest -q tests/tracker/test_consistency.py tests/tracker/test_frame_phase_study.py tests/tracker/test_pattern_bias_study.py
@@ -850,7 +854,7 @@ jobs:
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_d.py -k harness
 
     - name: Snare score on the chip (stage D) - L3 both configurations, R3, L4, L2 kit, chip-side mutants
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -s tests/tracker/test_snare_score_harness.py
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rP tests/tracker/test_snare_score_harness.py
 
     - name: Snare memory study L0 (plan 7 item 6; snare doc 9 D.7) - causal evidence, role matching, the loops
       run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_memory_study.py
@@ -886,17 +890,17 @@ jobs:
     # The chip's kick evidence (plan 4.25) against its reference: driven directly on random band streams (L3), the full
     # harness on A1-A13, A12h, A12p and the kit (exact L3, L4, L2), R3 on ghost hats, each with mutants.
     - name: Kick evidence, C++ vs the reference, R3, L4, L2 (plan 4.25)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs -s tests/tracker/test_kick_evidence_parity.py tests/tracker/test_kick_evidence_harness.py tests/tracker/test_kick_evidence_study.py
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rsP tests/tracker/test_kick_evidence_parity.py tests/tracker/test_kick_evidence_harness.py tests/tracker/test_kick_evidence_study.py
 
     # The label-free choice's what-if on synthetic audio (L2): A12h, A12p, A15 (808s), A15c, A16, A1, the truth-driven
     # choice.
     - name: Kick evidence choice on synthetic audio (L2; KICK_EVIDENCE_CHOICE_RESEARCH 3)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs -s tests/tracker/test_kick_evidence_choice_harness.py
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rsP tests/tracker/test_kick_evidence_choice_harness.py
 
     # The kick gate on the chip (plan 4.25): L3 against the mirror's and S3's references on the chip's
     # kick-evidence decisions, L4 with the gate off, and mutants that must fail the parity.
     - name: Kick gate, C++ vs the references, L4, mutants (plan 4.25)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs -s tests/tracker/test_kick_gate_harness.py
+      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rsP tests/tracker/test_kick_gate_harness.py
 
     - name: On-chip rhythm signals vs the independent references and the mirror, R3, L4 (every corpus track)
       run: python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness --json rhythm_signals_corpus.json
@@ -1057,6 +1061,10 @@ jobs:
     # harness job.
     needs: changes
     if: ${{ always() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.audio == 'true') }}
+    # Every pytest step of this job runs on all its processors (pytest-xdist; a worker with nothing left takes tests
+    # waiting on another). Its captured output isn't shown live: a step that wants it asks for -rP, never -s.
+    env:
+      PYTEST_ADDOPTS: "-n auto --dist worksteal"
 
     steps:
     - name: Checkout repository
@@ -1071,7 +1079,7 @@ jobs:
         python-version: '3.11'
 
     - name: Install Python deps
-      run: pip install numpy imageio-ffmpeg pytest
+      run: pip install numpy imageio-ffmpeg pytest pytest-xdist
 
     # -no-pie: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32 (endless
     # DEADLYSIGNAL; setarch -R is refused under Docker's seccomp). https://reviews.llvm.org/D148280

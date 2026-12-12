@@ -625,6 +625,20 @@ def test_snare_rows_need_their_features():
     assert CS.snare_rows(_snare_tracks(3), [n for n in CS.FEATURES if n != "cc_snareD"]) is None
 
 
+def test_selected_features():
+    """--features: the named ones with the base, in the registry's order; empty is every feature the builds can read;
+    an unknown name, or one whose build is missing, is refused rather than left out."""
+    assert CS.selected("", True) == list(CS.FEATURES)
+    full = CS.selected("", False)
+    assert "K_snare" in full and not {"cc_chosen", "1x_snareD"} & set(full)
+    assert CS.selected("K_snare, K", False) == [n for n in CS.FEATURES if n in ("fold", "K", "K_snare")]
+    assert "cc_chosen" in CS.selected("cc_chosen", True)
+    with pytest.raises(SystemExit, match="no such feature: nope"):
+        CS.selected("K,nope", True)
+    with pytest.raises(SystemExit, match="restored-harness: cc_chosen"):
+        CS.selected("K,cc_chosen", False)
+
+
 def _sig_line(kind, frame, outs, ke):
     return f"{kind},{frame},0,32|" + ",".join(str(x) for x in outs) + "," + ",".join(str(x) for x in ke)
 

@@ -156,6 +156,24 @@ def test_one_track_end_to_end(tmp_path):
 
 
 @harness
+def test_a_short_run_scores_as_the_full_one(tmp_path):
+    """Fewer features and one shift (--features, --shifts 0) change no score, and the study still analyses and reports."""
+    names = CS.selected("K_snare", False)
+    full = CS.run_input(CS.synthetic_input("A4"), EXE, 60.0, tmp_path / "full", shifts=(0.0, 0.5),
+                        names=CS.selected("", False))
+    t = CS.run_input(CS.synthetic_input("A4"), EXE, 60.0, tmp_path / "short", shifts=(0.0,), names=names)
+    f, s = full["shifts"][0.0]["features"], t["shifts"][0.0]["features"]
+    assert list(s) == names == ["fold", "K_snare"]
+    for n in names:
+        assert s[n]["PL"] == f[n]["PL"], n
+    tracks = [t, {**t, "track": "A4 again"}]
+    CS.add_trust(tracks)
+    an = CS.analyse(tracks, names, boots=20)
+    text = CS.report(tracks, names, an, CS.restored_rows(tracks, names, an, boots=20), CS.parity_summary(tracks, []))
+    assert "K_snare" in text and an["snare"] is None
+
+
+@harness
 def test_lock_signal_rows_are_the_chips(tmp_path):
     """K, K_freeze, K_hold, K_snare come from the chip's C++ (--pl-dump): one cycle per base cycle call, at the call's
     report start and period; the default variant is the base run's own dump; on A1 (steady, no break) K_freeze and
