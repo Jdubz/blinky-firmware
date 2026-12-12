@@ -414,22 +414,25 @@ def _fold_int(ctx: Ctx) -> list:
     return fold_masks(ctx.variant("int", ["--frame-features-exact=1", "--plp-fold-integer=1"])[0])
 
 
-PL_VARIANTS = ("K", "K_freeze", "K_hold", "K_snare")
+PL_VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "V_eq", "V_share")
+VOTE_SOURCES = ("kick", "snare", "onset", "fold")   # PatternLockSignal::Source
 PL_DEFAULT = "K"                  # the chips' and the harness's default (--pl-variant)
 
 
 def read_pl_dump(path: Path) -> list[dict]:
     """The harness's --pl-dump (the chip's pattern lock signal, PatternLockSignal.h, plan 4.27): per cycle call
-    "frame,back,period,len,locked,hits,n,splits|bin,bin,..." (the bins it predicts for the coming cycle)."""
+    "frame,back,period,len,locked,hits,n,splits|bin,bin,..." (the bins it predicts for the coming cycle), and for the
+    vote's variants (plan 4.29) "|w,w,w,w", its sources' weights (VOTE_SOURCES)."""
     out = []
     for line in Path(path).read_text().splitlines():
-        head, bins = line.split("|")
+        head, bins, *rest = line.split("|")
         f, back, period, n, lock, hits, hn, _splits = head.split(",")
         m = np.zeros(max(1, int(n)), bool)
         if bins:
             m[[int(x) for x in bins.split(",")]] = True
         out.append({"frame": int(f), "back": float(back), "period": float(period), "lock": int(lock) != 0,
-                    "hits": int(hits), "n": int(hn), "mask": m})
+                    "hits": int(hits), "n": int(hn), "mask": m,
+                    "w": [float(x) for x in rest[0].split(",")] if rest else None})
     return out
 
 
@@ -462,8 +465,8 @@ def pl_masks(cycles: list[dict], calls: list | None = None) -> list:
     return [(C.report_start(f, back), per / FPS, c["mask"]) for c, (_, f, back, per) in zip(cycles, calls)]
 
 
-def _pl_feature(name: str, doc: str) -> None:
-    @feature(name, "kick", "lock signal", doc)
+def _pl_feature(name: str, doc: str, pool: bool = True) -> None:
+    @feature(name, "kick", "lock signal", doc, pool=pool)
     def _(ctx: Ctx) -> list:
         return pl_masks(pl_cycles(ctx, name), ctx.calls())   # the switch moves no call (#443's L4)
 
@@ -473,6 +476,10 @@ for _name, _doc in (("K", "4.27's lock signal, the chip's C++ (--pl-variant=K): 
                     ("K_hold", "4.27, the chip's C++: K holding its last mask through a one-cycle change"),
                     ("K_snare", "4.27, the chip's C++: the fold's rule on the gated kicks and snare D's events")):
     _pl_feature(_name, _doc)
+# Combinations of the pool's evidence, so scored and paired but not in the pool (its ceilings stay comparable).
+for _name, _doc in (("V_eq", "4.29, the chip's C++: the equal vote of the kicks', snares', onsets' and fold's hits"),
+                    ("V_share", "4.29, the chip's C++: the vote weighted by fixed share on what each source adds")):
+    _pl_feature(_name, _doc, pool=False)
 
 
 FLICKER_TOL = 0.04                # consecutive cycles at the same period: within 4% (rhythm_ref.within)
@@ -492,10 +499,13 @@ def signal_columns(ctx: Ctx, name: str, masks: list) -> dict:
     """The flicker of every feature's predictions; for the lock-signal rows, the chip's own lock (the dump's flag per
     cycle call): the share of calls locked and the lock's flips per minute of the run. The chip runs its lock rule on
     its own variants only, so other features have no label-free lock (the label-based stability row covers them)."""
-    out = {"flicker": flicker(masks), "locked_share": None, "flips_per_min": None}
+    out = {"flicker": flicker(masks), "locked_share": None, "flips_per_min": None, "weights": None}
     if name in PL_VARIANTS:
         cyc = pl_cycles(ctx, name)
         lk = np.array([c["lock"] for c in cyc], bool)
+        ws = [c["w"] for c in cyc if c["w"]]
+        if ws:
+            out["weights"] = dict(zip(VOTE_SOURCES, np.mean(ws, axis=0).tolist()))
         minutes = (cyc[-1]["frame"] - cyc[0]["frame"]) / FPS / 60.0 if cyc else 0.0
         if len(lk):
             out["locked_share"] = float(lk.mean())
@@ -1596,16 +1606,44 @@ SNARE_SECONDARY = {
 }
 
 
+# The combination (plan 4.29; registered before any number): against the best fixed predictor, K_snare.
+VOTE_PRIMARY = {
+    "P1 the equal vote against K_snare": ("K_snare", "V_eq"),
+    "P2 the fixed-share vote against K_snare": ("K_snare", "V_share"),
+}
+VOTE_SECONDARY = {
+    "S1 the equal vote against the fold": (BASE, "V_eq"),
+    "S2 the fixed-share vote against the fold": (BASE, "V_share"),
+    "S3 what the adaptation adds: fixed share against equal": ("V_eq", "V_share"),
+}
+
+
 def snare_rows(tracks: list[dict], names) -> dict | None:
+    return paired_rows(tracks, names, SNARE_PRIMARY, SNARE_SECONDARY)
+
+
+def vote_rows(tracks: list[dict], names) -> dict | None:
+    """Plan 4.29's rows, with its screen rule per candidate (does it go to the box: above K_snare on both means) and
+    the vote's mean weights per track."""
+    out = paired_rows(tracks, names, VOTE_PRIMARY, VOTE_SECONDARY)
+    if out is None:
+        return None
+    out["to_the_box"] = [r["b"] for r in out["primary"].values() if r["f"]["mean"] > 0 and r["u"]["mean"] > 0]
+    out["weights"] = {t["track"]: t["shifts"][SHIFTS_KEY(t)]["features"]["V_share"].get("signal", {}).get("weights")
+                      for t in tracks if "shifts" in t}
+    return out
+
+
+def paired_rows(tracks: list[dict], names, primary: dict, secondary: dict) -> dict | None:
     """The pre-registered rows. Primary: Holm over the two rows within each reading; a row reads gain or loss only
     when PL_f and PL_u both decide it (verdict.primary_reading). Secondary: BH within each reading, never gain or loss.
     Beside each primary row, descriptive only: the tracks down (a later investigation, never a veto: mean gain across
     styles wins) and the mean over the tracks that aren't four-on-the-floor."""
-    need = {x for a, b in list(SNARE_PRIMARY.values()) + list(SNARE_SECONDARY.values()) for x in (a, b)}
+    need = {x for a, b in list(primary.values()) + list(secondary.values()) for x in (a, b)}
     if not need <= set(names):
         return None
     out: dict = {"primary": {}, "secondary": {}}
-    for fam, rows, adjust in (("primary", SNARE_PRIMARY, V.holm), ("secondary", SNARE_SECONDARY, V.bh)):
+    for fam, rows, adjust in (("primary", primary, V.holm), ("secondary", secondary, V.bh)):
         s = {rd: {k: V.summarize(pair_deltas(tracks, a, b, rd)) for k, (a, b) in rows.items()} for rd in READINGS}
         adj = {rd: adjust({k: s[rd][k]["p_two_sided"] for k in rows}) for rd in READINGS}
         for k, (a, b) in rows.items():
@@ -1750,6 +1788,7 @@ def analyse(tracks: list[dict], names, boots: int = BOOT) -> dict:
                        for rd in READINGS}
     out["groups"] = group_rows(tracks, names)
     out["snare"] = snare_rows(tracks, names)
+    out["vote"] = vote_rows(tracks, names)
     return out
 
 
@@ -1866,6 +1905,8 @@ def report(tracks: list[dict], names, an: dict, rest: dict, parity: dict) -> str
     L += report_groups(an["groups"])
     if an.get("snare"):
         L += report_snare(an["snare"])
+    if an.get("vote"):
+        L += report_vote(an["vote"])
     return "\n".join(L)
 
 
@@ -1889,8 +1930,21 @@ def report_groups(g: dict) -> list[str]:
     return L
 
 
+def report_vote(vo: dict) -> list[str]:
+    L = report_rows("THE EVIDENCE VOTE (plan 4.29; pre-registered rows, B minus A per track):", vo)
+    L.append(f"  Screen rule (above K_snare on both means): to the box: {', '.join(vo['to_the_box']) or 'none'}")
+    L.append("  V_share's mean weights per track (" + ", ".join(VOTE_SOURCES) + "):")
+    for k, w in vo["weights"].items():
+        L.append(f"    {k:28s} " + (" ".join(f"{w[s]:.2f}" for s in VOTE_SOURCES) if w else "-"))
+    return L
+
+
 def report_snare(sn: dict) -> list[str]:
-    L = ["", "THE SNARE MEMORY BY PL (plan 4.28, 7 item 5; pre-registered rows, B minus A per track):"]
+    return report_rows("THE SNARE MEMORY BY PL (plan 4.28, 7 item 5; pre-registered rows, B minus A per track):", sn)
+
+
+def report_rows(title: str, sn: dict) -> list[str]:
+    L = ["", title]
     for k, r in sn["primary"].items():
         L.append(f"  {k} ({r['b']} - {r['a']}): {r['reading']}")
         for rd in READINGS:

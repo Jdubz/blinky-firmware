@@ -1341,7 +1341,7 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     rhythmSignals_.setPatternLockVariant(patternLockVariant);
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
     rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_,
-                           plpPatternLen_ > 0 ? plpPattern_ : nullptr, plpPatternLen_);
+                           plpPatternLen_ > 0 ? plpPattern_ : nullptr, plpPatternLen_, scratchNN_);
     const uint32_t dCy = time_.costTicks() - tRs;
     const uint32_t pl = RsProfile::acc()[RsProfile::PATTERN_LOCK] - pl0;
     rsFrameUs_ += dCy;

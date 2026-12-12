@@ -198,6 +198,7 @@ public:
     void reset() { *this = RhythmSignals(); }
 
     void onSnareFrame(uint32_t frame, const SnareFrame& in) {
+        pl_.onPulse(frame, in.pulse > 0.0f);   // the vote's onset candidates (plan 4.29)
         if (!snareOn_) return;
         const uint32_t events = snare_.events();
         snare_.step(frame, in);
@@ -282,12 +283,12 @@ public:
     }
 
     // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
-    // pending switch applies, and the cycle that just ended is scored and learned by S3. scratchA, scratchB: two
-    // arrays of PatternLockSignal::MAX_BINS floats the pattern lock's fold may overwrite (AudioTracker's
+    // pending switch applies, and the cycle that just ended is scored and learned by S3. scratchA, B (and C, the
+    // vote's, last): arrays of PatternLockSignal::MAX_BINS floats the pattern lock may overwrite (AudioTracker's
     // updatePlpAnalysis buffers, idle here); without them it predicts nothing. fold, foldLen: the pattern the tracker
     // holds at this report (the one onPattern just read; nullptr: none), the pattern lock's reference.
     void onCycle(uint32_t frame, float back, float periodF, float* scratchA = nullptr, float* scratchB = nullptr,
-                 const float* fold = nullptr, int foldLen = 0) {
+                 const float* fold = nullptr, int foldLen = 0, float* scratchC = nullptr) {
 #ifdef BLINKY_HOST_HARNESS
         // A coupled run (restartReplay): the snare score's normaliser restarts where the reference run's S3 signalled a
         // new track, at this call (there, inside scoreCycle below; nothing in between reads the snare score).
@@ -322,7 +323,7 @@ public:
         prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
         {
             RsProfScope prof(RsProfile::PATTERN_LOCK);
-            pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
+            pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, scratchC);
         }
     }
 

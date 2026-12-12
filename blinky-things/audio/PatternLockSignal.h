@@ -19,6 +19,11 @@
 //             (the same bins, the period within 4%); patterns are the same when every bin of each has one of the
 //             other within +-1 bin
 //   K_SNARE   K on the gated kick events and snare stage D's events together
+//   V_EQ, V_SHARE  the evidence vote (plan 4.29): four sources (the gated kicks, the snare events, the un-biased onset
+//             candidates, the chip's bass-flux fold) each give their own predicted bins by K's rule; a source supports
+//             time t by 1 - (distance to its nearest hit on the cycle's circle) / 50 ms, and the predicted bins are the
+//             peaks (K's rule) of the weighted mean support; none when neither the kicks nor the snares predict. V_EQ weighs them equally. V_SHARE weighs them by fixed
+//             share (Herbster & Warmuth 1998; Cesa-Bianchi et al. 2012) on what each adds to the vote: updateWeights().
 // The lock (label-free, causal): the predicted hits (each cycle's bins, from its start to the next cycle's) and the
 // gated kick events are matched one to one within +-50 ms as one stream: at each cycle report the items up to the
 // report frame are added in time order; a run of items closer than 50 ms to each other is settled (closest pairs
@@ -45,7 +50,7 @@
 // rounding at the positions' magnitude) and the check's distances tie exactly. C++11 (the nRF52840 core's gnu++11);
 // no NaN anywhere (-Ofast): "none" is a flag.
 //
-// Memory (R6): about 0.8 KB, inside RhythmSignals' 4 KB (the reference's mask and its check: about 0.17 KB of it). The
+// Memory (R6): about 1.1 KB (the vote's ring, masks and weights: about 0.29 KB), inside RhythmSignals' 4 KB (the reference's mask and its check: about 0.17 KB of it). The
 // fold's per-bin values use the caller's scratch (two arrays of MAX_BINS floats: AudioTracker's updatePlpAnalysis
 // buffers, idle at a cycle report); without it the fold is
 // skipped (no predicted hits). The check's matching works per run of events and predictions closer than 50 ms
@@ -67,7 +72,8 @@ class PatternLockSignal {
     friend struct PatternLockSignalTest;
 
 public:
-    enum Variant : uint8_t { K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, VARIANTS = 4 };
+    enum Variant : uint8_t { K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, V_EQ = 4, V_SHARE = 5, VARIANTS = 6 };
+    enum Source : uint8_t { S_KICK = 0, S_SNARE = 1, S_ONSET = 2, S_FOLD = 3, SOURCES = 4 };
     static constexpr uint8_t DEFAULT_VARIANT = K;
 
     static constexpr int MAX_BINS = 264;          // AudioTracker::MAX_PATTERN_LEN: the scratch's length
@@ -82,13 +88,25 @@ public:
     static constexpr int32_t Q = 65536;           // Q16
     static constexpr int32_t TOL_Q = 204800;      // 50 ms = 3.125 frames, exactly
     static constexpr int LOCK_ON = 3;
+    // V_SHARE's constants, from the regret bound and not from any track: for a best source that changes every S = 16 s
+    // (one round a second, d = 4 sources) the bound is smallest at alpha = 1 / S and
+    // eta = sqrt(8 (ln d / S + h(1 / S))) = 1.601, h the binary entropy (nats).
+    static constexpr float SHARE_ETA = 1.601f;            // per second, on a loss in [0, 1]
+    static constexpr float SHARE_LOG_KEEP = -0.0645385f;  // ln(1 - 1 / 16), per second
+    static constexpr float FRAME_S = 0.016f;
     static constexpr int LOCK_OFF = 8;
     static constexpr int HIST = 16;
     static constexpr int RUN = 16;                // the matching's items a side per run
     static constexpr int PEND = 8;                // a run's items a side carried from one report to the next
 
     void reset() { *this = PatternLockSignal(); }
-    void setVariant(uint8_t v) { variant_ = v < VARIANTS ? v : DEFAULT_VARIANT; }
+    void setVariant(uint8_t v) {
+        v = v < VARIANTS ? v : (uint8_t)DEFAULT_VARIANT;
+        if (v == variant_) return;
+        variant_ = v;
+        for (int i = 0; i < SOURCES; i++) w_[i] = 1.0f / SOURCES;   // the vote starts afresh
+        srcLen_ = 0;
+    }
     uint8_t variant() const { return variant_; }
     void setLockOff(int n) { lockOff_ = (uint8_t)(n < 1 ? 1 : (n > HIST ? HIST : n)); }
 
@@ -107,12 +125,14 @@ public:
             if (newestKickAtOrBefore(last_, r)) { evicted_ = last_ + (uint32_t)r; haveEvicted_ = true; }
             memset(kick_, 0, sizeof kick_);
             memset(snare_, 0, sizeof snare_);
+            memset(onset_, 0, sizeof onset_);
         } else {
             for (uint32_t f = last_ + 1; f != frame + 1; f++) {
                 const uint32_t i = f % RING;
                 if (bitAt(kick_, i)) { evicted_ = f - RING; haveEvicted_ = true; }   // ascending: the newest stays
                 clr(kick_, i);
                 clr(snare_, f % SN_RING);
+                clr(onset_, f % SN_RING);
             }
         }
         last_ = frame;
@@ -128,12 +148,18 @@ public:
     void onSnare(uint32_t frame) {
         if (inRing(frame, SN_RING)) set(snare_, frame % SN_RING);
     }
+    // The un-biased picker's pulse at each spectral frame: a candidate is the first frame of each run of pulses.
+    void onPulse(uint32_t frame, bool on) {
+        if (on && !prevPulse_ && inRing(frame, SN_RING)) set(onset_, frame % SN_RING);
+        prevPulse_ = on;
+    }
 
     // A cycle of `periodF` frames began `back` frames before `frame`: the cycle that ended is checked, then the new
-    // cycle's predicted hits are computed (a, b: MAX_BINS floats each, or nullptr: none). fold: the pattern the tracker
-    // holds at this report (foldLen bins; nullptr or 0: none), the reference's predicted bins.
+    // cycle's predicted hits are computed (a, b, c: MAX_BINS floats each, or nullptr: none; only the vote needs c).
+    // fold: the pattern the tracker holds at this report (foldLen bins; nullptr or 0: none), the reference's predicted
+    // bins and the vote's fourth source.
     void onCycle(uint32_t frame, float back, float periodF, float* a, float* b, const float* fold = nullptr,
-                 int foldLen = 0) {
+                 int foldLen = 0, float* c = nullptr) {
         // odd while the cycle's state changes (record()); on one task (the nRF52840) nothing reads it meanwhile
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -151,7 +177,14 @@ public:
             havePrev_ = true;
         }
         uint8_t m[MASK_BYTES];
-        const int len = predict(frame, backQ, pQ, periodF, variant_ == K_FREEZE, variant_ == K_SNARE, a, b, m);
+        int len;
+        if (variant_ == V_EQ || variant_ == V_SHARE) {
+            if (variant_ == V_SHARE && haveCur_) updateWeights(frame, backQ);
+            len = vote(frame, backQ, pQ, periodF, a, b, c, fold, foldLen, m);
+        } else {
+            len = predict(frame, backQ, pQ, periodF, variant_ == K_FREEZE, variant_ == K_SNARE ? T_KICK | T_SNARE : T_KICK,
+                          a, b, m);
+        }
         if (variant_ == K_HOLD && haveCur_) {
             const bool comparable = rawLen_ == len && curLen_ == len && ratioOne(periodF, curP_);
             bool keep = comparable && !samePattern(m, mask_, len) && !samePattern(m, raw_, len);
@@ -281,6 +314,9 @@ public:
         *out.p = '\0';
         return (int)(out.p - buf);
     }
+    // The vote's weight of a source and whether it predicts bin j of the cycle in force (V_EQ, V_SHARE).
+    float weight(int source) const { return w_[source]; }
+    bool sourcePredicted(int source, int j) const { return j >= 0 && j < srcLen_ && bitAt(src_[source], (uint32_t)j); }
     // The last fold's epochs taken and skipped (K_FREEZE's breaks); 0 when it had none.
     int lastEpochs() const { return lastEpochs_; }
     int lastSkipped() const { return lastSkipped_; }
@@ -444,6 +480,9 @@ private:
         return false;
     }
 
+    // Which event trains a fold reads.
+    static constexpr uint8_t T_KICK = 1, T_SNARE = 2, T_ONSET = 4;
+
     // The rings read relative to a report frame `at` (one modulo per cycle, none per read): frame at + rel is in a
     // ring when rel lies in [minRel, maxRel].
     struct Reader {
@@ -464,14 +503,19 @@ private:
             else if (i >= RING) i -= RING;
             return bitAt(o->kick_, (uint32_t)i);
         }
-        bool snare(int32_t rel) const {
+        bool shortRing(const uint8_t* ring, int32_t rel) const {
             if (rel < minS || rel > maxRel) return false;
             int32_t i = baseS + rel;
             if (i < 0) i += SN_RING;
             else if (i >= SN_RING) i -= SN_RING;
-            return bitAt(o->snare_, (uint32_t)i);
+            return bitAt(ring, (uint32_t)i);
         }
-        int train(int32_t rel, bool withSnare) const { return (kick(rel) ? 1 : 0) + (withSnare && snare(rel) ? 1 : 0); }
+        bool snare(int32_t rel) const { return shortRing(o->snare_, rel); }
+        bool onset(int32_t rel) const { return shortRing(o->onset_, rel); }
+        int train(int32_t rel, uint8_t trains) const {
+            return ((trains & T_KICK) && kick(rel) ? 1 : 0) + ((trains & T_SNARE) && snare(rel) ? 1 : 0) +
+                   ((trains & T_ONSET) && onset(rel) ? 1 : 0);
+        }
     };
 
     // K_FREEZE's break search state across one cycle's epochs, newest first: the newest event before the last
@@ -522,7 +566,7 @@ private:
 
     // The predicted bins for a cycle starting backQ before `at` with period pQ: m gets the mask; returns its length
     // (1 with nothing set when there is no pattern).
-    int predict(uint32_t at, int32_t backQ, int32_t pQ, float periodF, bool freeze, bool snare, float* a, float* b,
+    int predict(uint32_t at, int32_t backQ, int32_t pQ, float periodF, bool freeze, uint8_t trains, float* a, float* b,
                 uint8_t* m) {
         memset(m, 0, MASK_BYTES);
         lastEpochs_ = lastSkipped_ = 0;
@@ -565,7 +609,7 @@ private:
                 const int64_t pos = e0s[r] + off;
                 const int32_t i = floorQ(pos);
                 const int32_t frac = (int32_t)(pos - (int64_t)i * Q);
-                v[r] = rd.train(i, snare) * (Q - frac) + rd.train(i + 1, snare) * frac;
+                v[r] = rd.train(i, trains) * (Q - frac) + rd.train(i + 1, trains) * frac;
             }
             int lo = -1, hi = -1;
             if (E >= 4 && PL_MUTANT != 7) {   // mutant 7: no Winsorizing
@@ -604,6 +648,165 @@ private:
         peakMask(a, nb, m);
         oneMatchWindow(a, nb, pQ, m);
         return nb;
+    }
+
+    // --- the evidence vote (plan 4.29) ---
+    // A distance on a circle of pQ.
+    static int64_t circular(int64_t d, int32_t pQ) {
+        if (d < 0) d = -d;
+        return pQ - d < d && PL_MUTANT != 17 ? pQ - d : d;   // mutant 17: no wrap across the cycle's end
+    }
+    // A source's support at offset t of the cycle (srcLen_ bins over pQ): 1 at its nearest predicted hit, 0 at 50 ms.
+    float support(int source, int64_t t, int32_t pQ) const {
+        int64_t best = TOL_Q;
+        for (int j = 0; j < srcLen_; j++) {
+            if (!bitAt(src_[source], (uint32_t)j)) continue;
+            const int64_t d = circular(offsetQ(j, pQ, srcLen_) - t, pQ);
+            if (d < best) best = d;
+        }
+        return 1.0f - (float)best * (1.0f / (float)TOL_Q);
+    }
+    bool awake(int source) const {
+        for (int i = 0; i < MASK_BYTES; i++)
+            if (src_[source][i]) return true;
+        return false;
+    }
+    // The awake sources' weights, rescaled to sum to 1 (0 for a source that predicts nothing); false when none does.
+    bool awakeWeights(float* u) const {
+        float tot = 0.0f;
+        for (int i = 0; i < SOURCES; i++) tot += u[i] = awake(i) ? w_[i] : 0.0f;
+        if (!(tot > 0.0f)) return false;
+        for (int i = 0; i < SOURCES; i++) u[i] /= tot;
+        return true;
+    }
+
+    // The vote's predicted bins for a cycle (predict()'s arguments and return). Each source's bins are kept for the
+    // weights' update at the next report.
+    int vote(uint32_t at, int32_t backQ, int32_t pQ, float periodF, float* a, float* b, float* c, const float* fold,
+             int foldLen, uint8_t* m) {
+        memset(m, 0, MASK_BYTES);
+        memset(src_, 0, sizeof src_);
+        srcLen_ = 0;
+        if (!a || !b || !c) return 1;
+        static const uint8_t TRAIN[3] = {T_KICK, T_SNARE, T_ONSET};
+        int nb = 1;
+        for (int i = 0; i < 3; i++) nb = predict(at, backQ, pQ, periodF, false, TRAIN[i], a, b, src_[i]);
+        if (nb < 3) {   // too little heard (the same for every train): no source, the fold included
+            memset(src_, 0, sizeof src_);
+            return nb;
+        }
+        srcLen_ = (int16_t)nb;
+        if (fold && foldLen > 0 && foldLen <= MAX_BINS) {
+            for (int j = 0; j < nb; j++) a[j] = fold[j * foldLen / nb];
+            peakMask(a, nb, src_[S_FOLD]);
+            oneMatchWindow(a, nb, pQ, src_[S_FOLD]);
+        }
+        float u[SOURCES];
+        // the onsets and the fold back a kick or a snare, they never make a hit alone (hats aren't a target, R2)
+        if ((!awake(S_KICK) && !awake(S_SNARE) && PL_MUTANT != 24) || !awakeWeights(u)) {   // mutant 24: they do
+            memset(src_, 0, sizeof src_);
+            return nb;
+        }
+        const int near = (int)((int64_t)TOL_Q * nb / pQ) + 1;   // a hit supports the bins within 50 ms of it
+        for (int j = 0; j < nb; j++) c[j] = 0.0f;
+        for (int i = 0; i < SOURCES; i++) {
+            if (!(u[i] > 0.0f)) continue;
+            for (int j = 0; j < nb; j++) b[j] = 0.0f;
+            for (int h = 0; h < nb; h++) {
+                if (!bitAt(src_[i], (uint32_t)h)) continue;
+                for (int k = -near; k <= near; k++) {
+                    const int j = (((h + k) % nb) + nb) % nb;
+                    const int64_t d = circular(offsetQ(j, pQ, nb) - offsetQ(h, pQ, nb), pQ);
+                    if (d >= TOL_Q) continue;
+                    const float v = 1.0f - (float)d * (1.0f / (float)TOL_Q);
+                    if (v > b[j]) b[j] = v;
+                }
+            }
+            for (int j = 0; j < nb; j++) c[j] += u[i] * b[j];
+        }
+        float mn = c[0], mx = c[0];
+        for (int j = 1; j < nb; j++) {
+            if (c[j] < mn) mn = c[j];
+            if (c[j] > mx) mx = c[j];
+        }
+        const float range = mx - mn;
+        for (int j = 0; j < nb; j++) c[j] = range > 1e-10f ? (c[j] - mn) / range : 0.0f;
+        peakMask(c, nb, m);
+        oneMatchWindow(c, nb, pQ, m);
+        return nb;
+    }
+
+    // V_SHARE's weights, at the report that ends the cycle in force (curFrame_, curBackQ_, curPQ_, src_): `at` and backQ
+    // are the new cycle's. The target is label-free: the gated kicks and the snare events heard in the cycle, one per
+    // 50 ms (y = 1); a hit some source predicted with no event within 50 ms is a site with y = 0 (one per 50 ms). The
+    // loss is (V - y)^2 at each site; a source's share of its gradient, g = mean of (V - y) support in [-1, 1], is what
+    // moving weight to it would cost the vote. Fixed share on (1 + g) / 2, a cycle of T seconds counting T rounds.
+    void updateWeights(uint32_t at, int32_t backQ) {
+        const int32_t gap = (int32_t)(at - curFrame_);
+        if (srcLen_ < 3 || gap < 0 || gap > MAX_SPAN) return;
+        const int64_t start = -(int64_t)gap * Q - curBackQ_;   // the ended cycle's start, relative to `at`
+        const int64_t end = -(int64_t)backQ;                   // and its end: the new cycle's start
+        // a prediction covers one cycle: with no report for longer, what came after it is neither right nor wrong
+        const int64_t span = end - start > curPQ_ && PL_MUTANT != 23 ? curPQ_ : end - start;   // mutant 23: all of it
+        float u[SOURCES];
+        if (span <= 0 || !awakeWeights(u)) return;
+        const Reader rd(this, at);
+        // its events have left the rings (no report for over 17 s): it can't be checked
+        if (start - TOL_Q < (int64_t)rd.minS * Q && PL_MUTANT != 25) return;   // mutant 25: checked all the same
+        const int32_t last = floorQ(start + span - 1);         // the cycle's last frame
+        bool present = false;                                  // a break: nothing heard for 2 s
+        for (int32_t r = last; r > last - FREEZE && !present; r--) present = rd.train(r, T_KICK | T_SNARE) != 0;
+        if (!present && PL_MUTANT != 18) return;               // mutant 18: learns through a break
+        float g[SOURCES] = {0.0f};
+        int sites = 0;
+        int64_t prev = 0;
+        bool any = false;
+        for (int32_t r = -floorQ(-start); r <= last; r++) {    // the events
+            if (!rd.train(r, PL_MUTANT == 19 ? T_KICK : (uint8_t)(T_KICK | T_SNARE))) continue;   // mutant 19: kicks only
+            const int64_t t = (int64_t)r * Q - start;
+            if (any && t - prev < TOL_Q) continue;
+            any = true;
+            prev = t;
+            addSite(g, u, t, 1.0f);
+            sites++;
+        }
+        any = false;
+        for (int j = 0; j < srcLen_; j++) {                    // the hits nothing answered
+            bool hit = false;
+            for (int i = 0; i < SOURCES; i++) hit = hit || bitAt(src_[i], (uint32_t)j);
+            const int64_t t = offsetQ(j, curPQ_, srcLen_);
+            if (!hit || t >= span || (any && t - prev < TOL_Q)) continue;
+            bool heard = false;
+            const int32_t hi = floorQ(start + t + TOL_Q);
+            for (int32_t r = -floorQ(-(start + t - TOL_Q)); r <= hi && !heard; r++) heard = rd.train(r, T_KICK | T_SNARE) != 0;
+            if (heard) continue;
+            any = true;
+            prev = t;
+            addSite(g, u, t, 0.0f);
+            sites++;
+        }
+        if (!sites) return;
+        float blend = 0.0f;
+        for (int i = 0; i < SOURCES; i++) {
+            g[i] /= (float)sites;
+            blend += u[i] * g[i];
+        }
+        const float sec = (float)span * (FRAME_S / (float)Q);
+        float tot = 0.0f;
+        for (int i = 0; i < SOURCES; i++) {
+            const float gi = u[i] > 0.0f || PL_MUTANT == 20 ? g[i] : blend;   // asleep: the vote's own loss (mutant 20: not)
+            tot += w_[i] *= expf(-SHARE_ETA * sec * 0.5f * (1.0f + gi));
+        }
+        const float keep = PL_MUTANT == 21 ? 1.0f : expf(SHARE_LOG_KEEP * sec);   // mutant 21: no share
+        for (int i = 0; i < SOURCES; i++) w_[i] = (1.0f - keep) / SOURCES + keep * w_[i] / tot;
+    }
+    void addSite(float* g, const float* u, int64_t t, float y) const {
+        float k[SOURCES], v = 0.0f;
+        for (int i = 0; i < SOURCES; i++) {
+            k[i] = support(i, t, curPQ_);
+            v += u[i] * k[i];
+        }
+        for (int i = 0; i < SOURCES; i++) g[i] += (PL_MUTANT == 22 ? (y > 0.5f ? -1.0f : 1.0f) : v - y) * k[i];   // mutant 22: its own score
     }
 
     // --- the check ---
@@ -824,6 +1027,10 @@ private:
     // the rings: one bit per frame, slot frame % ring
     uint8_t kick_[RING / 8] = {0};
     uint8_t snare_[SN_RING / 8] = {0};
+    uint8_t onset_[SN_RING / 8] = {0};
+    // the vote: each source's predicted bins of the cycle in force (srcLen_ bins; 0: none) and its weight
+    uint8_t src_[SOURCES][MASK_BYTES] = {{0}};
+    float w_[SOURCES] = {0.25f, 0.25f, 0.25f, 0.25f};
     // the cycle in force: its reported mask, K's raw mask (K_HOLD), the fold's bins, where it started and its period;
     // the previous cycle's start and period (its bins before this one's start are checked at this cycle's report)
     uint8_t mask_[MASK_BYTES] = {0};
@@ -834,7 +1041,7 @@ private:
     uint32_t seq_ = 0;   // the record's sequence count: odd while onCycle runs
     int32_t curBackQ_ = 0, curPQ_ = 0, prevBackQ_ = 0, prevPQ_ = 0;
     float curP_ = 0.0f;
-    int16_t curLen_ = 0, rawLen_ = 0, foldLen_ = 0;
+    int16_t curLen_ = 0, rawLen_ = 0, foldLen_ = 0, srcLen_ = 0;
     uint8_t lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, lastEpochs_ = 0, lastSkipped_ = 0;
-    bool haveFrame_ = false, haveEvicted_ = false, haveCur_ = false, havePrev_ = false;
+    bool prevPulse_ = false, haveFrame_ = false, haveEvicted_ = false, haveCur_ = false, havePrev_ = false;
 };

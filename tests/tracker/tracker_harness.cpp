@@ -42,9 +42,10 @@
 // The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
 //   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
 //   predicted hit, nan when none, and the predicted bins of the cycle in force).
-//   --pl-variant=K|K_freeze|K_hold|K_snare  the predicted-hits rule (default: the chips', PatternLockSignal::DEFAULT_VARIANT)
+//   --pl-variant=K|K_freeze|K_hold|K_snare|V_eq|V_share  the predicted-hits rule (default: the chips', PatternLockSignal::DEFAULT_VARIANT)
 //   --pl-lock-off=N  the misses in a row that turn the lock off (default 8)
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
+//                   (the vote's variants: |their sources' weights, kick, snare, onset, fold)
 //   --pl-record=PATH  after each cycle call: the cycle record, the stream's "plr" text (PatternLockSignal::
 //                     formatRecord)
 //   The harness checks the signal's invariants as it runs (bins within the cycle, hits <= n <= 16, the next hit ahead
@@ -168,7 +169,7 @@ int usage() {
         "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
         "  --s3-events=kicks|high|snare  the events S3 learns (plan 4.28; high and snare need --no-kick-gate=1)\n"
         "  --s3-couple-dump=PATH | --s3-couple-from=PATH  record / replay S3's couplings (S1's re-open, restarts)\n"
-        "  --pl-variant=K|K_freeze|K_hold|K_snare --pl-lock-off=N --pl-dump=PATH\n"
+        "  --pl-variant=K|K_freeze|K_hold|K_snare|V_eq|V_share --pl-lock-off=N --pl-dump=PATH\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n"
@@ -715,6 +716,14 @@ void plDump(const float* in, const RhythmSignals& r) {
         }
         std::fprintf(plRecOut, "%s\n", buf);
     }
+    if (pl.variant() == PatternLockSignal::V_EQ || pl.variant() == PatternLockSignal::V_SHARE) {   // the vote's weights
+        float tot = 0.0f;
+        for (int i = 0; i < PatternLockSignal::SOURCES; i++) tot += pl.weight(i);
+        if (!(tot > 0.999f && tot < 1.001f)) {
+            std::fprintf(stderr, "the vote's weights sum to %g at frame %u\n", tot, static_cast<unsigned>(frame));
+            std::exit(1);
+        }
+    }
     if (!plOut) return;
     std::fprintf(plOut, "%u,%.6g,%.6g,%d,%d,%d,%d,%u|", static_cast<unsigned>(frame), pl.cycleBack(), pl.cyclePeriod(),
                  len, pl.locked() ? 1 : 0, pl.hits(), pl.historyLength(), static_cast<unsigned>(pl.runSplits()));
@@ -724,6 +733,8 @@ void plDump(const float* in, const RhythmSignals& r) {
         std::fprintf(plOut, first ? "%d" : ",%d", j);
         first = false;
     }
+    if (pl.variant() == PatternLockSignal::V_EQ || pl.variant() == PatternLockSignal::V_SHARE)
+        for (int i = 0; i < PatternLockSignal::SOURCES; i++) std::fprintf(plOut, i ? ",%.6g" : "|%.6g", pl.weight(i));
     std::fputc('\n', plOut);
 }
 // After a cycle call: S3's state, its exact Q8 counts (the reference reads the same bins, L3; the studies place the
@@ -941,7 +952,7 @@ int main(int rawArgc, char** rawArgv) {
                 continue;
             }
             if (std::strncmp(a, "--pl-variant=", 13) == 0) {
-                static const char* const names[PatternLockSignal::VARIANTS] = {"K", "K_freeze", "K_hold", "K_snare"};
+                static const char* const names[PatternLockSignal::VARIANTS] = {"K", "K_freeze", "K_hold", "K_snare", "V_eq", "V_share"};
                 g_plVariant = -1;
                 for (int k = 0; k < PatternLockSignal::VARIANTS; k++)
                     if (std::strcmp(eq + 1, names[k]) == 0) g_plVariant = k;

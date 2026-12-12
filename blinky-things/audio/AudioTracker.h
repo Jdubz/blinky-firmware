@@ -765,7 +765,7 @@ private:
     float scratchFold_[MAX_PATTERN_LEN];  // runAcf folds, checkPatternSlots resample
     float scratchRaw_[MAX_PATTERN_LEN];   // updatePlpAnalysis patternRaw; the pattern lock's fold at a cycle call
     float scratchVar_[MAX_PATTERN_LEN];   // updatePlpAnalysis perBinVariance; the pattern lock's fold at a cycle call
-    float scratchNN_[MAX_PATTERN_LEN];    // updatePlpAnalysis NN fold
+    float scratchNN_[MAX_PATTERN_LEN];    // updatePlpAnalysis NN fold; the pattern lock's vote at a cycle call
 
     // === Output ===
     AudioControl control_;
