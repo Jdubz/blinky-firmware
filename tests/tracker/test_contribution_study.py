@@ -625,6 +625,28 @@ def test_snare_rows_need_their_features():
     assert CS.snare_rows(_snare_tracks(3), [n for n in CS.FEATURES if n != "cc_snareD"]) is None
 
 
+def test_vote_rows_screen_rule_and_holm(monkeypatch):
+    """Plan 4.29: both candidates against K_snare, Holm over the two; a candidate goes to the box only when both of its
+    means are above K_snare's."""
+    up = {("V_eq", "f"): 0.05, ("V_eq", "u"): 0.05, ("V_share", "f"): 0.05, ("V_share", "u"): -0.01}
+    monkeypatch.setattr(CS, "pair_deltas", lambda tracks, a, b, rd: {t["track"]: up[b, rd] for t in tracks})
+    v = CS.vote_rows(_snare_tracks(6), list(CS.FEATURES))
+    assert [(r["a"], r["b"]) for r in v["primary"].values()] == [("K_snare", "V_eq"), ("K_snare", "V_share")]
+    assert all(r["adj_f"] == pytest.approx(4 / 64) for r in v["primary"].values())
+    assert v["to_the_box"] == ["V_eq"]
+    assert any("to the box: V_eq" in ln for ln in CS.report_vote(v))
+    assert CS.vote_rows(_snare_tracks(3), ["fold", "K_snare", "V_eq"]) is None
+    assert not {"V_eq", "V_share"} & set(CS.pool(list(CS.FEATURES)))
+
+
+def test_read_pl_dump_reads_the_votes_weights(tmp_path):
+    p = tmp_path / "pl.csv"
+    p.write_text("10,1,4,4,1,3,5,0|0,2\n14,1,4,4,0,3,5,0||0.1,0.2,0.3,0.4\n")
+    a, b = CS.read_pl_dump(p)
+    assert a["mask"].tolist() == [True, False, True, False] and a["w"] is None
+    assert not b["mask"].any() and b["w"] == [0.1, 0.2, 0.3, 0.4]
+
+
 def _sig_line(kind, frame, outs, ke):
     return f"{kind},{frame},0,32|" + ",".join(str(x) for x in outs) + "," + ",".join(str(x) for x in ke)
 

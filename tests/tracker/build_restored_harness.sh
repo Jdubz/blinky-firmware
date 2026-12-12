@@ -17,6 +17,9 @@ root="$(git rev-parse --show-toplevel)"
 case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
 src="$(mktemp -d)"
 trap 'rm -rf "$src"' EXIT
+if ! git -C "$root" diff --quiet HEAD -- blinky-things blinky-simulator tests/tracker; then
+    echo "warning: builds HEAD, without this tree's uncommitted changes" >&2
+fi
 git -C "$root" archive HEAD blinky-things blinky-simulator tests/tracker | tar -x -C "$src"
 if ! (cd "$src" && git apply "$root/tests/tracker/restored_402.patch"); then
     echo "restored_402.patch no longer applies to this tree: refresh it (see this script's header)" >&2

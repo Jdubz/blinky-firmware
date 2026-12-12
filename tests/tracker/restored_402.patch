@@ -1024,7 +1024,7 @@ index 8f2f1e9..9157954 100644
  static double g_noKickGate = -1.0;            // --no-kick-gate=1: the kick gate off (plan 4.25, L4)
  static double g_noSnare = -1.0;               // --no-snare=1: the snare score off (stage D, L4)
 @@ -626,6 +633,54 @@ void plDump(const float* in, const RhythmSignals& r) {
-     }
+         for (int i = 0; i < PatternLockSignal::SOURCES; i++) std::fprintf(plOut, i ? ",%.6g" : "|%.6g", pl.weight(i));
      std::fputc('\n', plOut);
  }
 +

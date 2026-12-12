@@ -7,6 +7,11 @@ harness: the C++ is the one implementation, and this file only reads its outputs
   A3   15 s breakdown from 30 s (longer than the fold's 12.7 s): K predicts nothing near the returning kick, K_freeze
        does; the lock is off in the break and back within 4 s of the return
   A9   room noise: no variant ever locks
+  A1, A11, A14  the evidence vote (plan 4.29): on a steady kick, a two-bar kick and snare pattern with hats, and a kick
+       with snares, both variants predict at least the share of the drums K_snare does, and at least 90% of what they
+       predict is a drum; the equal weights never move; every run's weights sum to 1 (the harness checks each cycle)
+  A8   hats alone: the vote predicts nothing (its onset source never makes a hit by itself)
+  A12  the tracker goes long without a cycle report: the weights stay finite
   A10  20% of the kicks dropped: locked at least 90% of the time after 15 s
   L4   the variant switch and the lock-off switch change nothing but the pl_* columns and the dump
   plr  the cycle record (--pl-record, the stream's "plr" text): one per cycle call, in order, every field the signal's
@@ -32,7 +37,7 @@ import synth as SY
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 FPS = 62.5
-VARIANTS = ("K", "K_freeze", "K_hold", "K_snare")
+VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "V_eq", "V_share")
 PL_COLUMNS = 5   # pl_lock,pl_hits,pl_n,pl_next,pl_nmask: the rows' last columns
 
 
@@ -48,11 +53,12 @@ def run(tmp, name: str, *extra: str) -> dict:
     rows = np.genfromtxt(files["rows"], delimiter=",", names=True)
     cycles = []
     for line in files["pl"].read_text().splitlines():
-        head, bins = line.split("|")
+        head, bins, *w = line.split("|")
         f, back, period, n, lock, hits, hn, _splits = head.split(",")
         cycles.append({"frame": int(f), "back": float(back), "period": float(period), "len": int(n),
                        "lock": int(lock), "hits": int(hits), "n": int(hn),
-                       "bins": [int(b) for b in bins.split(",")] if bins else []})
+                       "bins": [int(b) for b in bins.split(",")] if bins else [],
+                       "w": [float(x) for x in w[0].split(",")] if w else None})
     return {"rows": rows, "cycles": cycles, "truth": truth, "files": files}
 
 
@@ -105,12 +111,39 @@ def test_a9_never_locks(tmp_path):
         assert not r["rows"]["pl_lock"].any(), v
 
 
+@pytest.mark.parametrize("variant", ["V_eq", "V_share"])
+@pytest.mark.parametrize("name", ["A1", "A11", "A14"])
+def test_the_vote_predicts_the_drums_and_not_the_hats(tmp_path, name, variant):
+    r = run(tmp_path, name, f"--pl-variant={variant}")
+    end = r["cycles"][-1]["frame"] / FPS - 1.0
+    inside = lambda p: p[(p >= 10.0) & (p <= end)]   # noqa: E731
+    p, ks = inside(predicted_times(r)), inside(predicted_times(run(tmp_path / "ks", name, "--pl-variant=K_snare")))
+    drums = np.unique(np.round([x for x in r["truth"].kicks + r["truth"].snares if 10.0 <= x <= end], 3))
+    near = lambda a, b: np.array([np.abs(b - x).min() <= 0.05 for x in a])   # noqa: E731
+    assert near(drums, p).mean() >= near(drums, ks).mean()
+    assert near(p, drums).mean() >= 0.9
+    w = np.array([c["w"] for c in r["cycles"]])
+    assert w.shape[1] == 4 and np.allclose(w.sum(axis=1), 1.0, atol=1e-5)
+    if variant == "V_eq":
+        assert (w == 0.25).all()
+    else:
+        assert np.ptp(w, axis=0).max() > 0.01
+
+
+@pytest.mark.parametrize("variant", ["V_eq", "V_share"])
+def test_the_vote_on_hats_alone_and_through_a_long_gap(tmp_path, variant):
+    hats = run(tmp_path / "A8", "A8", f"--pl-variant={variant}")
+    assert not any(c["bins"] for c in hats["cycles"])
+    gap = run(tmp_path / "A12", "A12", f"--pl-variant={variant}")
+    assert np.allclose([sum(c["w"]) for c in gap["cycles"]], 1.0, atol=1e-5)
+
+
 def test_a10_dropped_kicks_keep_the_lock(tmp_path):
     r = run(tmp_path / "K", "A10")
     assert locked_share(r, 15.0, 58.0) >= 0.9
 
 
-@pytest.mark.parametrize("extra", [("--pl-variant=K_snare",), ("--pl-variant=K_freeze", "--pl-lock-off=3")])
+@pytest.mark.parametrize("extra", [("--pl-variant=K_snare",), ("--pl-variant=V_share",), ("--pl-variant=K_freeze", "--pl-lock-off=3")])
 def test_switches_change_only_the_signal(tmp_path, extra):
     base = run(tmp_path / "base", "A4")
     other = run(tmp_path / "other", "A4", *extra)

@@ -4,7 +4,7 @@
 harness's numbers (pattern_signal_study) are screening; these are the deciding ones.
 
 The captures come from the test box (blinky_time's blinky-server testing/pattern_lock.py, POST /api/test/pattern-lock):
-every complete review, each variant (`set plvariant N`: 0 K, 1 K_freeze, 2 K_hold, 3 K_snare), each run its own
+every complete review, each variant (`set plvariant N`: 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 V_eq, 5 V_share), each run its own
 playback from the manifest seek offset to the end of the track (at least 90 s), both chips at once. Each run is one
 gzipped JSON on blinky_time's prerelease chip-pl-<job>, with every chip's raw capture: its music-stream "m" objects in
 columns (`plk`, `plc`, `pln`, `plm`, `ph`, `per`, the firmware's `ts`, ...) on the host clock, seconds from the
@@ -136,7 +136,7 @@ WARMUP_S = 10.0                 # run_tracker_eval.WARMUP_S, from the run's own 
 LOCK_GRID_S = 0.1               # plk sampled on this grid (lock_agree), as pattern_signal_study
 AGREE_TOL = 0.025               # s: half the pattern lock's +-50 ms (plan 4.27's `agree`)
 LAG_SEARCH_S = C.OFFSET_SEARCH_S  # +-100 ms in 4 ms steps (diagnostic)
-VARIANTS = {0: "K", 1: "K_freeze", 2: "K_hold", 3: "K_snare"}
+VARIANTS = {0: "K", 1: "K_freeze", 2: "K_hold", 3: "K_snare", 4: "V_eq", 5: "V_share"}
 READINGS = ("f", "u")
 HORIZONS = (1, 2, 4)
 PREDICTORS = ("sig", "fold")    # the record's two: the variant's signal and the chip's fold (the reference)

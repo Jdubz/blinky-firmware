@@ -27,7 +27,14 @@
  *      (the sequence count); the stream's text exactly, its longest within RECORD_CHARS, its masks read back bit for
  *      bit.
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-16. CI builds this file once per mutant and requires a failure
+ *  11. The evidence vote (plan 4.29): one source alone predicts its own bins; a kick and snare pattern with hats gives
+ *      the kicks and the snares and leaves out the hats only the onsets predict; support crosses the cycle's end; one
+ *      weight step worked by hand from the sites; a source that predicted nothing keeps its standing; a break of 2 s
+ *      changes no weight; equal weights never move; switching the variant starts afresh; hats and a fold without a
+ *      kick or a snare predict nothing; with no report for a while only the predicted
+ *      cycle counts, and none once its events have left the rings.
+ *
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-25. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
@@ -109,6 +116,13 @@ struct PatternLockSignalTest {
             if (PatternLockSignal::bitAt(m, (uint32_t)j)) v.push_back(j);
         return v;
     }
+    // a source's support at `t` frames of a cycle of nb one-frame bins with its one predicted hit at bin `hit`
+    static double support(int nb, int hit, double t) {
+        PatternLockSignal pl;
+        pl.srcLen_ = (int16_t)nb;
+        PatternLockSignal::set(pl.src_[0], (uint32_t)hit);
+        return pl.support(0, (int64_t)(t * PatternLockSignal::Q), nb * PatternLockSignal::Q);
+    }
     static std::string outcomes(const std::vector<double>& ev, const std::vector<double>& pr) {
         PatternLockSignal pl;
         PatternLockSignal::Item e[PatternLockSignal::RUN], p[PatternLockSignal::RUN];
@@ -125,9 +139,9 @@ struct PatternLockSignalTest {
 static void testSize() {
     std::printf("sizeof(PatternLockSignal) = %zu, sizeof(RhythmSignals) = %zu\n", sizeof(PatternLockSignal),
                 sizeof(RhythmSignals));
-    // 816 B on the host (the rings 272 + 136 B, three masks, two checks with their open runs: the signal's and the
-    // fold's)
-    CHECK(sizeof(PatternLockSignal) <= 832, "PatternLockSignal %zu B over its 832 B share", sizeof(PatternLockSignal));
+    // 1104 B on the host (the rings 272 + 2 x 136 B, seven masks, two checks with their open runs: the signal's and the
+    // fold's; the vote is 288 B of it)
+    CHECK(sizeof(PatternLockSignal) <= 1120, "PatternLockSignal %zu B over its 1120 B share", sizeof(PatternLockSignal));
     CHECK(sizeof(RhythmSignals) <= 4096, "RhythmSignals %zu B over R6", sizeof(RhythmSignals));
 }
 
@@ -631,7 +645,214 @@ static void testOneMatchWindow() {
     }
 }
 
+// --- 11: the evidence vote ---
+// Kicks, snares and onset candidates at offsets of a cycle of P frames, reported at every cycle start (back 0).
+struct VoteDrive {
+    PatternLockSignal pl;
+    float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS], c[PatternLockSignal::MAX_BINS];
+    std::vector<int> kicks, snares, onsets;
+    std::vector<float> fold;
+    int P;
+    uint32_t next = 0;
+    VoteDrive(uint8_t variant, int period) : P(period) { pl.setVariant(variant); }
+    static bool has(const std::vector<int>& v, int x) {
+        for (size_t i = 0; i < v.size(); i++)
+            if (v[i] == x) return true;
+        return false;
+    }
+    // `n` cycles, each ending in the report at the next cycle's first frame (that frame's events come after it)
+    void cycles(int n, bool sound = true) {
+        for (int k = 0; k < n * P; k++) {
+            const int at = (int)(next % (uint32_t)P);
+            pl.onFrame(next);
+            if (at == 0 && next > 0) pl.onCycle(next, 0.0f, (float)P, a, b, fold.empty() ? nullptr : fold.data(), (int)fold.size(), c);
+            if (sound && has(kicks, at)) pl.onKick(next);
+            if (sound && has(snares, at)) pl.onSnare(next);
+            pl.onPulse(next, sound && has(onsets, at));
+            next++;
+        }
+    }
+    void report() {
+        pl.onFrame(next);
+        pl.onCycle(next, 0.0f, (float)P, a, b, fold.empty() ? nullptr : fold.data(), (int)fold.size(), c);
+    }
+    std::vector<int> bins() const {
+        std::vector<int> v;
+        for (int j = 0; j < pl.len(); j++)
+            if (pl.predicted(j)) v.push_back(j);
+        return v;
+    }
+    void pattern(int kick) {   // the tracker's fold: one peak on the kick
+        fold.assign((size_t)P, 0.0f);
+        fold[(size_t)kick] = 1.0f;
+    }
+};
+static std::vector<int> list(int x, int y) {
+    std::vector<int> v(1, x);
+    v.push_back(y);
+    return v;
+}
+
+static void testVoteBins() {
+    const uint8_t both[2] = {PatternLockSignal::V_EQ, PatternLockSignal::V_SHARE};
+    for (int i = 0; i < 2; i++) {
+        VoteDrive one_(both[i], 40);   // the kicks alone: their own bin
+        one_.kicks = one(7);
+        one_.cycles(8);
+        CHECK(one_.bins() == one(7), "variant %d, kicks alone: %s", both[i], str(one_.bins()).c_str());
+        VoteDrive d(both[i], 60);      // kick 5, snare 35, hats 20 and 50 (onsets on all four, the fold on the kick)
+        d.kicks = one(5);
+        d.snares = one(35);
+        d.onsets = list(5, 20);
+        d.onsets.push_back(35);
+        d.onsets.push_back(50);
+        d.pattern(5);
+        d.cycles(4);
+        CHECK(d.bins() == list(5, 35), "variant %d, kick and snare with hats: %s", both[i], str(d.bins()).c_str());
+        CHECK(d.pl.sourcePredicted(PatternLockSignal::S_KICK, 5) && !d.pl.sourcePredicted(PatternLockSignal::S_KICK, 35) &&
+                  d.pl.sourcePredicted(PatternLockSignal::S_SNARE, 35) && d.pl.sourcePredicted(PatternLockSignal::S_ONSET, 20) &&
+                  d.pl.sourcePredicted(PatternLockSignal::S_FOLD, 5) && !d.pl.sourcePredicted(PatternLockSignal::S_FOLD, 20),
+              "each source predicts its own bins");
+        VoteDrive none(both[i], 60);   // silence: nothing
+        none.cycles(8);
+        CHECK(none.bins().empty(), "variant %d, silence: %s", both[i], str(none.bins()).c_str());
+        VoteDrive few(both[i], 60);    // one cycle heard: too little for a fold, whatever the tracker's pattern says
+        few.kicks = one(5);
+        few.pattern(5);
+        few.cycles(2);
+        CHECK(few.bins().empty(), "variant %d, one cycle heard: %s", both[i], str(few.bins()).c_str());
+    }
+    // Support: 1 at the hit, 1 - d / 50 ms around it, across the cycle's end too, 0 from 50 ms on.
+    const double at[6] = {0, 1, 2, 4, 58, 56}, want[6] = {1, 0.68, 0.36, 0, 0.36, 0};
+    for (int i = 0; i < 6; i++) {
+        const double got = PatternLockSignalTest::support(60, 0, at[i]);
+        CHECK(std::fabs(got - want[i]) < 1e-5, "support at %g of a hit at 0: %g, want %g", at[i], got, want[i]);
+    }
+}
+
+// One weight step by hand. Kick 5 (kick, onset, fold), snare 35 (snare, onset), hats 20 and 50 (onset only), a cycle of
+// 60 frames = 0.96 s, equal weights before it. Support V: 0.75 at 5, 0.5 at 35, 0.25 at each hat. Sites: the two events
+// (y = 1) and the two hats (y = 0). g = mean over the four of (V - y) for the sources with a hit there.
+static void testVoteWeightStep() {
+    VoteDrive d(PatternLockSignal::V_SHARE, 60);
+    d.kicks = one(5);
+    d.snares = one(35);
+    d.onsets = list(5, 20);
+    d.onsets.push_back(35);
+    d.onsets.push_back(50);
+    d.pattern(5);
+    d.cycles(2);   // reports at 60 (one cycle heard: no sources, so no step follows it)
+    d.report();    // at 120: the first vote
+    for (int i = 0; i < 4; i++) CHECK(d.pl.weight(i) == 0.25f, "before the first step weight %d is %g", i, d.pl.weight(i));
+    d.next++;      // frame 120's report is done: its events, then the rest of its cycle and the report at 180
+    for (uint32_t f = 121; f <= 180; f++, d.next++) {
+        const int at = (int)(f % 60);
+        d.pl.onFrame(f);
+        if (at == 0) d.pl.onCycle(f, 0.0f, 60.0f, d.a, d.b, d.fold.data(), 60, d.c);
+        if (VoteDrive::has(d.kicks, at)) d.pl.onKick(f);
+        if (VoteDrive::has(d.snares, at)) d.pl.onSnare(f);
+        d.pl.onPulse(f, VoteDrive::has(d.onsets, at));
+    }
+    const double g[4] = {-0.25 / 4, -0.5 / 4, (-0.25 - 0.5 + 0.25 + 0.25) / 4, -0.25 / 4};
+    double v[4], tot = 0;
+    for (int i = 0; i < 4; i++) tot += v[i] = 0.25 * std::exp(-1.601 * 0.96 * 0.5 * (1 + g[i]));
+    const double keep = std::pow(15.0 / 16.0, 0.96);
+    for (int i = 0; i < 4; i++) {
+        const double want = (1 - keep) / 4 + keep * v[i] / tot;
+        CHECK(std::fabs(d.pl.weight(i) - want) < 1e-5, "weight %d after one step: %.7f, by hand %.7f", i, d.pl.weight(i), want);
+    }
+    CHECK(d.pl.weight(1) > d.pl.weight(0), "the snare source adds what the others lack: its weight rises");
+}
+
+static void testVoteSleepBreakAndEqual() {
+    // no snares at all: the snare source is asleep, so its weight only moves by the share, toward a quarter. The onset
+    // source predicts hats nothing answers and loses weight.
+    VoteDrive d(PatternLockSignal::V_SHARE, 60);
+    d.kicks = one(5);
+    d.onsets = list(5, 20);
+    d.pattern(5);
+    d.cycles(20);
+    float tot = 0.0f;
+    for (int i = 0; i < 4; i++) tot += d.pl.weight(i);
+    CHECK(std::fabs(tot - 1.0f) < 1e-5f, "the weights sum to 1: %g", tot);
+    CHECK(std::fabs(d.pl.weight(1) - 0.25f) < 0.01f, "the sleeping source keeps its quarter: %g", d.pl.weight(1));
+    CHECK(d.pl.weight(2) < 0.20f && d.pl.weight(0) > 0.25f, "onsets %g, kicks %g", d.pl.weight(2), d.pl.weight(0));
+    // a break: once 2 s have passed with nothing heard, no weight moves
+    d.cycles(4, false);
+    const float before[4] = {d.pl.weight(0), d.pl.weight(1), d.pl.weight(2), d.pl.weight(3)};
+    d.cycles(3, false);
+    for (int i = 0; i < 4; i++) CHECK(d.pl.weight(i) == before[i], "weight %d moved in a break: %g to %g", i, before[i], d.pl.weight(i));
+    // the equal vote's weights never move; a switched variant starts afresh, setting the same one again doesn't
+    d.pl.setVariant(PatternLockSignal::V_SHARE);
+    CHECK(d.pl.weight(2) == before[2], "the same variant set again keeps the weights");
+    d.pl.setVariant(PatternLockSignal::V_EQ);
+    CHECK(d.pl.weight(2) == 0.25f, "a new variant starts at equal weights: %g", d.pl.weight(2));
+    d.cycles(8);
+    for (int i = 0; i < 4; i++) CHECK(d.pl.weight(i) == 0.25f, "equal weight %d is %g", i, d.pl.weight(i));
+}
+
+// Onsets and the tracker's fold without a kick or a snare: a hat pattern is not a prediction.
+static void testVoteNeedsAKickOrASnare() {
+    VoteDrive d(PatternLockSignal::V_EQ, 60);
+    d.onsets = list(20, 50);
+    d.pattern(5);
+    d.cycles(8);
+    CHECK(d.bins().empty(), "hats and a fold alone: %s", str(d.bins()).c_str());
+}
+
+// No cycle report for a while (the tracker holds no period): only the cycle predicted counts, so after 5 cycles without
+// a report the weights are as after one. After 200 its events have left the rings: no weight moves.
+static void testVoteLongGap() {
+    float w[3][4], before[4] = {0};
+    const int gaps[3] = {1, 5, 200};
+    for (int i = 0; i < 3; i++) {
+        VoteDrive d(PatternLockSignal::V_SHARE, 60);
+        d.kicks = one(5);
+        d.onsets = list(5, 20);
+        d.cycles(6);
+        d.report();   // at 360
+        for (int k = 0; k < 4; k++) before[k] = d.pl.weight(k);
+        // then gaps[i] cycles of sound and the next report
+        for (uint32_t f = 361; f <= 360u + 60u * (uint32_t)gaps[i]; f++) {
+            d.pl.onFrame(f);
+            if (f == 360u + 60u * (uint32_t)gaps[i]) d.pl.onCycle(f, 0.0f, 60.0f, d.a, d.b, nullptr, 0, d.c);
+            if (f % 60 == 5) d.pl.onKick(f);
+            d.pl.onPulse(f, f % 60 == 5 || f % 60 == 20);
+        }
+        float tot = 0.0f;
+        for (int k = 0; k < 4; k++) tot += w[i][k] = d.pl.weight(k);
+        CHECK(tot > 0.999f && tot < 1.001f, "after a gap of %d cycles the weights sum to %g", gaps[i], tot);
+    }
+    for (int k = 0; k < 4; k++) {
+        CHECK(std::fabs(w[0][k] - w[1][k]) < 1e-5f, "weight %d: %g after one cycle, %g after five", k, w[0][k], w[1][k]);
+        CHECK(w[2][k] == before[k], "weight %d moved on a cycle whose events are gone: %g to %g", k, before[k], w[2][k]);
+    }
+    CHECK(w[0][2] != before[2], "one cycle moves the weights");
+    // A cycle half gone from the rings: its snare (frame 5 of 120) has left the snares' 1088 frames when the next report
+    // comes 1100 after its start, its kick (frame 65) has not. Read as it stands, the snare would count as never heard.
+    VoteDrive d(PatternLockSignal::V_SHARE, 120);
+    d.kicks = one(65);
+    d.snares = one(5);
+    d.cycles(6);
+    d.report();   // at 720
+    CHECK(d.pl.sourcePredicted(PatternLockSignal::S_SNARE, 5) && d.pl.sourcePredicted(PatternLockSignal::S_KICK, 65), "both predicted");
+    const float held[2] = {d.pl.weight(0), d.pl.weight(1)};
+    for (uint32_t f = 721; f <= 1820; f++) {
+        d.pl.onFrame(f);
+        if (f == 1820) d.pl.onCycle(f, 0.0f, 120.0f, d.a, d.b, nullptr, 0, d.c);
+        if (f % 120 == 65) d.pl.onKick(f);
+        if (f % 120 == 5) d.pl.onSnare(f);
+    }
+    CHECK(d.pl.weight(0) == held[0] && d.pl.weight(1) == held[1], "a half-gone cycle moved the weights: kick %g to %g, snare %g to %g",
+          held[0], d.pl.weight(0), held[1], d.pl.weight(1));
+}
+
 int main() {
+    testVoteBins();
+    testVoteNeedsAKickOrASnare();
+    testVoteLongGap();
+    testVoteWeightStep();
+    testVoteSleepBreakAndEqual();
     testSize();
     testSteadyKick();
     testTooFewEpochs();
