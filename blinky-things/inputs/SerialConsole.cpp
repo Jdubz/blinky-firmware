@@ -327,8 +327,8 @@ void SerialConsole::registerTrackerSettings() {
     // Pulse detection tuning
     settings_.registerFloat("pulseonsetfloor", &audioCtrl_->pulseOnsetFloor, "tracker",
         "NN activation threshold for peak-picking", 0.0f, 1.0f, onParamChanged);
-    settings_.registerFloat("fluxdelta", &audioCtrl_->fluxDelta, "tracker",
-        "Spectral-flux picker delta above the SuperFlux moving average", 0.5f, 60.0f,
+    settings_.registerFloat("fluxpeak", &audioCtrl_->fluxPeakWeight, "tracker",
+        "Spectral-flux picker delta above the SuperFlux moving average, as a share of its recent peak", 0.0f, 1.0f,
         onParamChanged);
 
     // Shared onset gates (AudioTracker::pickOnset, both detectors). Runtime
@@ -1417,7 +1417,7 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;   // plan 4.27 (runtime only)
         // Pulse detection
         audioCtrl_->pulseOnsetFloor = AudioTracker::PULSE_ONSET_FLOOR_DEFAULT;
-        audioCtrl_->fluxDelta = FluxOnsetDetector::DELTA_DEFAULT;
+        audioCtrl_->fluxPeakWeight = OnsetPeakLevel::WEIGHT_DEFAULT;
         audioCtrl_->odfPeakHoldDecay = 0.85f;
         // Shared onset picker + gates (runtime only, OnsetDetector.h)
         audioCtrl_->onsetPatternBias = AudioTracker::ONSET_PATTERN_BIAS_DEFAULT;

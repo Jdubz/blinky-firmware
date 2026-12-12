@@ -47,7 +47,7 @@ curl -X POST "$BLINKY_TESTBOX_URL/api/test/validate" \
 # Parameter sweep (3 devices, 3 values)
 curl -X POST "$BLINKY_TESTBOX_URL/api/test/param-sweep" \
   -H 'Content-Type: application/json' \
-  -d '{"device_ids": ["D1","D2","D3"], "param_name": "fluxdelta", "values": [6, 8, 10], "track_dir": "/path/to/corpus/edm"}'
+  -d '{"device_ids": ["D1","D2","D3"], "param_name": "fluxpeak", "values": [0.18, 0.215, 0.25], "track_dir": "/path/to/corpus/edm"}'
 
 # Poll for results
 curl "$BLINKY_TESTBOX_URL/api/test/jobs/{job_id}"

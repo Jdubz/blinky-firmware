@@ -15,6 +15,10 @@ on:
       release:
         description: "the box's release on Jdubz/blinky_time (chip-pl-<job id>)"
         required: true
+      baseline:
+        description: "optional: the old picker's release (chip-pl-<job id>), for plan 7a's picker comparison"
+        required: false
+        default: ""
       lag_search:
         description: "also search +-100 ms around each run's measured lag (diagnostic)"
         type: boolean
@@ -70,19 +74,28 @@ jobs:
       env:
         GH_TOKEN: ${{ github.token }}
         RELEASE: ${{ inputs.release }}
+        BASELINE: ${{ inputs.baseline }}
       shell: bash
       run: |
         case "$RELEASE" in chip-pl-*) ;; *) echo "::error::not a chip-pl-<job> release: $RELEASE"; exit 1 ;; esac
         mkdir -p captures
         gh release download "$RELEASE" -R Jdubz/blinky_time -D captures -p '*.json.gz'
         ls captures | wc -l
+        if [ -n "$BASELINE" ]; then
+          case "$BASELINE" in chip-pl-*) ;; *) echo "::error::not a chip-pl-<job> release: $BASELINE"; exit 1 ;; esac
+          mkdir -p baseline
+          gh release download "$BASELINE" -R Jdubz/blinky_time -D baseline -p '*.json.gz'
+          ls baseline | wc -l
+        fi
 
     - name: Score
       env:
         LAG_SEARCH: ${{ inputs.lag_search }}
+        BASELINE: ${{ inputs.baseline }}
       shell: bash
       run: |
         flag=""; [ "$LAG_SEARCH" = "true" ] || flag="--no-lag-search"
+        [ -z "$BASELINE" ] || flag="$flag --baseline baseline"
         python tests/tracker/chip_pattern_lock.py --captures captures --json chip-pattern-lock.json --md summary.md $flag
         cat summary.md >> "$GITHUB_STEP_SUMMARY"
 

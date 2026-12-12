@@ -1,6 +1,6 @@
 # Audio-Reactive Architecture (AudioTracker)
 
-> **Last checked against the code: 2026-11-23 (SETTINGS_VERSION 100).** The task is **drum-hit detection** (kicks and snares, on the beat or not), not beat or all-onset detection. The only validation corpus is `corpus/edm/` (the blinky-corpus submodule), scored with the drum metrics against the drum labels and with repetition consistency (`repS`, below). When in doubt, `audio/AudioTracker.{h,cpp}`, `audio/OnsetDetector.h` and `audio/SharedSpectralAnalysis.h` win.
+> **Last checked against the code: 2026-11-23 (SETTINGS_VERSION 100; onset picking 2026-12-11, 101).** The task is **drum-hit detection** (kicks and snares, on the beat or not), not beat or all-onset detection. The only validation corpus is `corpus/edm/` (the blinky-corpus submodule), scored with the drum metrics against the drum labels and with repetition consistency (`repS`, below). When in doubt, `audio/AudioTracker.{h,cpp}`, `audio/OnsetDetector.h` and `audio/SharedSpectralAnalysis.h` win.
 
 ## Overview
 
@@ -333,7 +333,7 @@ SharedSpectralAnalysis ─► OnsetDetector ─► OnsetEvidence {count, odf[]} 
 
   The paper's online values are 30 / 100 / 30 ms. W1 = 2 (`onsetmaxframes`), W3 = 6 (`fluxavgframes`, flux only) and W5 = 2 (`onsetmingap`) are set in 62.5 fps spectral frames and scaled by the rate, so they are 32 / 96 / 32 ms at any rate. These are runtime-tunable and not saved. There's no look-ahead: the onset is reported at the step that peaks.
 - **Per-detector δ and average:**
-  - Flux: `fluxdelta`, default 8, saved (settings v100). Re-chosen for the onset STFT (#20) at device level (−50 dB, 35/60/90 fps) by the criterion that chose 7 before: the largest δ that keeps kick recall at the previous baseline (0.789). δ 8: kick R 0.799, snare R 0.629, drum F 0.640, lone hats 25 %, repS 0.715; δ 7: 0.830 / 0.684 / 0.652 / 32 % / 0.717. Before #20 (δ 7): 0.789 / 0.727 / 0.638 / 46 % / 0.661. The sweep is in `OnsetDetector.h`. Flux uses the moving average.
+  - Flux: δ follows the ODF's own recent peaks (`audio/OnsetPeakLevel.h`): δ = max(4.5, `fluxpeak` × v), v the largest ODF step so far, decaying with a 4 s time constant; `fluxpeak` 0.215, saved (settings v101). The form is Glover, Lazzarini & Timoney's causal threshold (EURASIP JASP 2011:68, eq. 1–2), with v kept up to date as adaptive whitening keeps its peaks (Stowell & Plumbley, ICMC 2007). It replaced a fixed δ of 8, which read each front end's kick contrast: the nRF52840's kicks sat at it (`docs/COUPLED_RHYTHM_PLAN_2026_12.md` §9, "The picker's margin at the kicks"). The floor of 4.5 is the lowest δ steady noise crosses less than once in 10 minutes, at any level. Flux uses the moving average.
   - NN: `pulseonsetfloor`, default 0.55, saved. Its activation is already a probability, so the NN uses a fixed threshold with no moving average. The old 0.20 fired 10/s without the window and cooldown.
 - **What it replaced, and why:**
   - **Deleted** in the same change: the 96 ms local-max window, the tempo-adaptive 40–150 ms cooldown, the adaptive flux baseline (`pulsethreshmult`, `fluxonsetfloor`, `blfastdrop`, `blslowrise`), and the crest, beat-grid, re-arm, bass-ratio and presence gates.
@@ -377,7 +377,8 @@ Each of these was built and measured, and lost or broke something. Don't re-run 
 - The NN as a gate on spectral flux: the NN as the primary signal was better when the NN was on.
 - PLP beat-grid AND-gate on onsets (`beatgridmin`, b142): suppressed 65–84% of true onsets. Deleted in #292.
 - A refractory cooldown or stacked gates after the picker (tempo-adaptive cooldown, bass-ratio, crest, presence, re-arm): the cooldown blocked 61–71% of the kicks the old picker missed, usually behind an earlier non-drum detection. Deleted in #292; picking is the Böck 2012 online picker only.
-- An adaptive flux baseline (`pulsethreshmult`, `fluxonsetfloor`): it settled at the noise floor and fired 3–6/s on steady noise.
+- An adaptive flux baseline (`pulsethreshmult`, `fluxonsetfloor`): it settled at the noise floor and fired 3–6/s on steady noise. Any threshold that follows the signal needs a floor measured on noise (`OnsetPeakLevel::DELTA_MIN`).
+- A flux threshold relative to its ~100 ms mean alone (a ratio, or aubio's median + α·mean): on the chips' own captures it barely narrows the gap between them (plan §7 item 7a, 2026-12-11).
 - A low-band-only (62–187 Hz) kick flux: bass lines share the band, so it does not separate kicks.
 - SuperFlux voting bands cut below 5 kHz: ≤ 3 kHz drops snare recall to 75%. Frequency alone can't isolate drums.
 - An absolute noise gate, or level-based silence detection: on this weak mic they swallowed quiet music or reset tempo in breakdowns (removed twice; v98).

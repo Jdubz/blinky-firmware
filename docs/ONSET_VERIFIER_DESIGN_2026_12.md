@@ -57,7 +57,7 @@ Per track (today → 8 features, running averages): amapiano 0.81 → 0.87, dnb-
 
 CLAUDE.md asks that a new stage replace a mechanism, not stack on one. The picker has two decision mechanisms left after #280:
 
-- **The picker's delta** (`fluxDelta`, `pulseOnsetFloor`) is today the only precision control: it was swept for the best drum F, trading misses for hats. With a verifier, delta stops deciding and only proposes: it is re-set for recall (candidates are cheap to reject) and the verifier carries precision. Same parameter, one job instead of two; its new value comes from the adoption sweep, inside this design.
+- **The picker's delta** (`fluxPeakWeight`, a fixed `fluxDelta` until plan 7a; `pulseOnsetFloor`) is today the only precision control: it was swept for the best drum F, trading misses for hats. With a verifier, delta stops deciding and only proposes: it is re-set for recall (candidates are cheap to reject) and the verifier carries precision. Same parameter, one job instead of two; its new value comes from the adoption sweep, inside this design.
 - **The rhythm-pattern bias** (`onsetPatternBias`) also rejects candidates, by position. The owner wants it (it is how musical repetition shows), so it stays. Measure whether, once the verifier exists, the bias still adds drum F or repetition consistency (`repS`); if it doesn't, the owner decides whether it goes. The PLP pattern value at the candidate could instead be a verifier input, folding the two into one decision. That's an open choice for the owner.
 
 ## 5. Failure modes to fix before it ships

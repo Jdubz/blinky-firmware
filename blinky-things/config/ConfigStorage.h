@@ -146,7 +146,8 @@ public:
     // Version 100: SuperFlux on the overlapped onset STFT (#178); fluxDelta
     //   default 7 -> 8 (its ODF has another scale). Same layout: the bump
     //   only makes stored settings take the new default.
-    static const uint8_t SETTINGS_VERSION = 100;
+    // Version 101: fluxDelta (a fixed 8) becomes fluxPeakWeight (OnsetPeakLevel.h); same layout, another meaning
+    static const uint8_t SETTINGS_VERSION = 101;
 
     // Fields ordered by size to minimize padding (floats, uint16, uint8/int8)
     struct StoredFireParams {
@@ -255,7 +256,7 @@ public:
 
         // Pulse detection
         float pulseOnsetFloor;
-        float fluxDelta;          // v99: spectral-flux picker delta (SuperFlux)
+        float fluxPeakWeight;     // v101: spectral-flux picker delta, a share of the ODF's recent peak
 
         // (Percival ACF + comb filter bank removed v80)
         // (phaseCorrectRate removed v91 — PLP refactored to direct pattern interpolation)
