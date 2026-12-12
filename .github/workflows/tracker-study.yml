@@ -23,6 +23,12 @@ on:
       fps:
         description: "simulated loop rate"
         default: "60"
+      features:
+        description: "contribution only: score just these (comma list, e.g. K_snare,K; the fold always); empty: all"
+        default: ""
+      shifts:
+        description: "contribution only: the sub-frame shifts; 0 alone gives the PL rows without the stability ones"
+        default: "0,-0.5,-0.25,0.25,0.5"
 
 permissions:
   contents: read
@@ -154,6 +160,8 @@ jobs:
       env:
         STUDY: ${{ inputs.study }}
         FPS: ${{ inputs.fps }}
+        FEATURES: ${{ inputs.features }}
+        SHIFTS: ${{ inputs.shifts }}
       run: |
         extra=()
         if [ "$STUDY" = frame_phase_control ]; then STUDY=frame_phase; extra=(--control); fi
@@ -169,7 +177,7 @@ jobs:
           before_after) extra=(--base-harness build/tracker_harness_base) ;;  # plan 11: the fix against its base
           pattern_lock_parity) extra=(--parity-only); STUDY=pattern_lock ;;  # plan 4.26: the reference on real outputs only
           contribution) extra=(--restored-harness build/tracker_harness_restored --pre402-harness build/tracker_harness_pre402 \
-            --npz contribution.npz) ;;  # plan 4.28
+            --npz contribution.npz "--features=$FEATURES" "--shifts=$SHIFTS") ;;  # plan 4.28
         esac
         python "tests/tracker/${STUDY}_study.py" --harness build/tracker_harness --fps "$FPS" \
           --json study.json "${extra[@]}" | tee study.txt

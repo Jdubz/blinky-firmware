@@ -1968,6 +1968,20 @@ def save_npz(path: Path, tracks: list[dict]) -> None:
     np.savez_compressed(path, **arr)
 
 
+def selected(spec: str, restored: bool) -> list[str]:
+    """The features to score: every one, or --features' (the base always), in the registry's order. Without the restored
+    build its rows and the snare memory's can't be read: left out of a full run, refused when asked for by name."""
+    needs = {n for n, f in FEATURES.items() if f.group in ("restored", "snare memory")}
+    want = {s.strip() for s in spec.split(",") if s.strip()}
+    if not want:
+        return [n for n in FEATURES if restored or n not in needs]
+    if want - set(FEATURES):
+        raise SystemExit(f"no such feature: {', '.join(sorted(want - set(FEATURES)))}")
+    if not restored and want & needs:
+        raise SystemExit(f"these need --restored-harness: {', '.join(sorted(want & needs))}")
+    return [n for n in FEATURES if n in want | {BASE}]
+
+
 def main() -> int:
     from drum_errors_study import reviewed
     from parallel import DEFAULT_JOBS, map_tracks
@@ -1982,6 +1996,7 @@ def main() -> int:
     ap.add_argument("--json", type=Path)
     ap.add_argument("--npz", type=Path)
     ap.add_argument("--tracks", default="")
+    ap.add_argument("--features", default="", help="score only these (comma list; the fold always): the short study")
     ap.add_argument("--shifts", default=",".join(f"{s:g}" for s in SHIFTS))
     ap.add_argument("--jobs", type=int, default=DEFAULT_JOBS)
     ap.add_argument("--boot", type=int, default=BOOT)
@@ -1991,9 +2006,9 @@ def main() -> int:
     if shifts[0] != 0.0:
         raise SystemExit("the first shift must be 0 (the reference run)")
     stems = [s for s in a.tracks.split(",") if s] or list(reviewed())
-    names = list(FEATURES)
-    if not a.restored_harness:   # without the restored build the restored and snare memory rows can't be read
-        names = [n for n in names if FEATURES[n].group not in ("restored", "snare memory")]
+    names = selected(a.features, bool(a.restored_harness))
+    if not any(FEATURES[n].group in ("restored", "snare memory") for n in names):
+        a.restored_harness = a.pre402_harness = None   # nothing scored reads the restored build: no parity runs
     print(f"tracks: {len(stems)} ({', '.join(stems)}); features {len(names)}; shifts {shifts}; jobs {a.jobs}",
           flush=True)
     synth: list[dict] = []
