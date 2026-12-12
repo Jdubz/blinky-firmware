@@ -13,7 +13,7 @@
 // detector changes only the evidence and the detector's picker constants,
 // never how they are used.
 //
-// Per detector: the ODF, the picker's delta, whether the threshold is
+// Per detector: the ODF, the picker's delta (fixed, or following the ODF), whether the threshold is
 // relative to the ODF's recent mean (averageFrames), and how an ODF value
 // maps onto the 0-1 activation scale. That scale is the NN's: a
 // probability-like value; flux is mapped onto it (FluxOnsetDetector::
@@ -22,6 +22,7 @@
 
 #include <math.h>
 #include "SharedSpectralAnalysis.h"
+#include "OnsetPeakLevel.h"
 #include "HostCostHook.h"
 
 // Detector tunables, read each frame. They live on AudioTracker (the
@@ -29,7 +30,7 @@
 // and are passed in, so a detector holds only its own running state.
 struct OnsetDetectorParams {
     // Spectral flux (SuperFlux)
-    float fluxDelta;           // picker delta above the ODF's moving average
+    float fluxPeakWeight;      // picker delta as a share of the ODF's recent peak (OnsetPeakLevel.h)
     uint8_t fluxAverageFrames; // moving-average window before the frame (W3)
     // NN
     float pulseOnsetFloor;     // activation threshold for peak picking
@@ -63,7 +64,10 @@ public:
     // Picker threshold: the ODF must reach (mean of the last averageFrames
     // frames and this one) + delta, the delta scaled by the shared gates.
     // averageFrames 0 = no moving average (a fixed threshold, delta).
+    // The picker reads it before each ODF step and reports the step after it,
+    // so a delta that follows the ODF (flux) sees only the past.
     virtual float delta(const OnsetDetectorParams& p) const = 0;
+    virtual void stepped(float /*odf*/) {}
     virtual int averageFrames(const OnsetDetectorParams& p) const = 0;
     // The 0-1 activation of an ODF value, given the moving average and the
     // ungated delta: the onset strength and the pulse-envelope input.
@@ -73,7 +77,8 @@ public:
 // --- Spectral flux (SuperFlux) ----------------------------------------------
 // SuperFlux (Boeck & Widmer, DAFx-13; SharedSpectralAnalysis::getSuperFlux)
 // with the online picker's relative threshold: an onset reaches the mean of
-// the last 100 ms (W3 = 6 spectral frames = 12 onset frames) plus delta.
+// the last 100 ms (W3 = 6 spectral frames = 12 onset frames) plus delta, a
+// share of the ODF's recent peak (OnsetPeakLevel.h; a fixed 8 until plan 7a).
 // Evidence at the onset STFT's 125 fps (#178). Before #178 (62.5 fps frames,
 // hop = window), edm/ host harness
 // (#280; kick + snare labels, +-50 ms, 0 dB): drum F 0.648, on-drum 55%,
@@ -82,6 +87,7 @@ public:
 // window: 0.580 / 48% / 79% / 59% / 5.2, and 3-6 det/s on noise.
 class FluxOnsetDetector : public OnsetDetector {
 public:
+    // History: the fixed delta this replaced.
     // Re-chosen for the onset STFT (#178; its ODF sums 85 bands, not 62) by
     // the criterion that chose 7 before (#280), fixed before the sweep: the
     // largest delta that keeps kick recall at the previous baseline (0.789),
@@ -95,7 +101,6 @@ public:
     //   11  0.713 / 0.472 / 0.592 / 0.139 / 0.680
     // Before #178 (62.5 fps frames, delta 7): 0.789 / 0.727 / 0.638 / 0.464
     // / 0.661. Snare labels are provisional (#284).
-    static constexpr float DELTA_DEFAULT = 8.0f;
     static constexpr uint8_t AVERAGE_FRAMES_DEFAULT = 6;  // 96 ms (Boeck 2012: 100 ms)
 
     // Activation at the threshold (margin = delta) and its growth above it:
@@ -118,11 +123,15 @@ public:
     }
     int evidenceRate() const override { return SpectralConstants::ONSET_FRAMES_PER_FRAME; }
 
-    float delta(const OnsetDetectorParams& p) const override { return p.fluxDelta; }
+    float delta(const OnsetDetectorParams& p) const override { return peak_.delta(p.fluxPeakWeight); }
+    void stepped(float odf) override { peak_.step(odf); }
     int averageFrames(const OnsetDetectorParams& p) const override { return p.fluxAverageFrames; }
     float activation(float odf, float mean, float delta) const override {
         return activationOfRatio((odf - mean) / delta);
     }
+
+private:
+    OnsetPeakLevel peak_;
 };
 
 // --- Onset NN ----------------------------------------------------------------

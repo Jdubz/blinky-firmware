@@ -111,7 +111,7 @@ void ConfigStorage::loadSettingsDefaults() {
     data_.tracker.activationThreshold = 0.3f;
     data_.tracker.pulseOnsetFloor = AudioTracker::PULSE_ONSET_FLOOR_DEFAULT;  // v99
     data_.tracker.odfContrast = 1.25f;
-    data_.tracker.fluxDelta = FluxOnsetDetector::DELTA_DEFAULT;  // v99
+    data_.tracker.fluxPeakWeight = OnsetPeakLevel::WEIGHT_DEFAULT;  // v101
     data_.tracker.odfPeakHoldDecay = 0.85f;
     data_.tracker.energyMicWeight = 0.30f;
     data_.tracker.energyMelWeight = 0.30f;
@@ -461,7 +461,7 @@ void ConfigStorage::loadConfiguration(FireParams& fireParams, WaterParams& water
         validateFloat(data_.tracker.activationThreshold, 0.0f, 1.0f, F("tracker.actThresh"));
         validateFloat(data_.tracker.pulseOnsetFloor, 0.0f, 1.0f, F("tracker.pulseOnsetFloor"));
         validateFloat(data_.tracker.odfContrast, 0.1f, 4.0f, F("tracker.odfContrast"));
-        validateFloat(data_.tracker.fluxDelta, 0.5f, 60.0f, F("tracker.fluxDelta"));
+        validateFloat(data_.tracker.fluxPeakWeight, 0.0f, 1.0f, F("tracker.fluxPeakWeight"));
         validateFloat(data_.tracker.odfPeakHoldDecay, 0.5f, 0.99f, F("tracker.odfPkDecay"));
         validateFloat(data_.tracker.energyMicWeight, 0.0f, 1.0f, F("tracker.eMicW"));
         validateFloat(data_.tracker.energyMelWeight, 0.0f, 1.0f, F("tracker.eMelW"));
@@ -492,7 +492,7 @@ void ConfigStorage::loadConfiguration(FireParams& fireParams, WaterParams& water
         tracker->activationThreshold = data_.tracker.activationThreshold;
         tracker->pulseOnsetFloor = data_.tracker.pulseOnsetFloor;
         tracker->odfContrast = data_.tracker.odfContrast;
-        tracker->fluxDelta = data_.tracker.fluxDelta;  // v99
+        tracker->fluxPeakWeight = data_.tracker.fluxPeakWeight;  // v101
         tracker->odfPeakHoldDecay = data_.tracker.odfPeakHoldDecay;
         tracker->energyMicWeight = data_.tracker.energyMicWeight;
         tracker->energyMelWeight = data_.tracker.energyMelWeight;
@@ -590,7 +590,7 @@ void ConfigStorage::saveConfiguration(const FireParams& fireParams, const WaterP
         data_.tracker.activationThreshold = tracker->activationThreshold;
         data_.tracker.pulseOnsetFloor = tracker->pulseOnsetFloor;
         data_.tracker.odfContrast = tracker->odfContrast;
-        data_.tracker.fluxDelta = tracker->fluxDelta;  // v99
+        data_.tracker.fluxPeakWeight = tracker->fluxPeakWeight;  // v101
         data_.tracker.odfPeakHoldDecay = tracker->odfPeakHoldDecay;
         data_.tracker.energyMicWeight = tracker->energyMicWeight;
         data_.tracker.energyMelWeight = tracker->energyMelWeight;

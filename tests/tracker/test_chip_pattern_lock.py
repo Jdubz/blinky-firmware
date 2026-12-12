@@ -587,7 +587,7 @@ def test_the_diagnostics_through_the_records(tmp_path: Path) -> None:
     n_cyc = (dur - 0.23 - CP.WARMUP_S) / 0.5
     assert d["sig"]["bins_per_cycle"] - d["fold"]["bins_per_cycle"] == pytest.approx(n_off / n_cyc, abs=0.08)
     assert d["fold"]["near_dup"] < 0.1
-    assert run["input"] == {"transients_per_s": 0.0, "kick_r50": None, "snare_r50": None}
+    assert run["input"] == {"transients_per_s": 0.0, "kick_r50": None, "snare_r50": None, "drum_f": None}
 
     # validity: right while locked, random while not
     seg = lambda x: ((x - seek) // 4.0) % 2 == 0             # noqa: E731
@@ -760,3 +760,85 @@ def test_mutants_break_the_margin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(CP, "picker_margin", kicks_only)
     with pytest.raises(AssertionError):
         test_the_margin_at_the_kicks()
+
+
+# --- plan 7a's picker comparison -----------------------------------------------------------------------------------
+
+
+def picker_rep(kick_n: float = 0.8, n: int = 18, **delta: float) -> dict:
+    """A report as evaluate() makes it: two runs a track on both chips; delta: "<chip prefix>_<metric>" -> the shift
+    from the base values (a small per-track spread, so no two tracks are equal)."""
+    runs: dict = {}
+    for chip, pre in (("nrf52840", "n"), ("esp32s3", "s")):
+        by_t = {}
+        for i in range(n):
+            def val(k: str, base: float) -> float:
+                return base + 0.001 * i + delta.get(f"{pre}_{k}", 0.0)
+            pl = {f"{p}_h1": {"f": val(f"pl_{p}", 0.5) + 0.1, "u": val(f"pl_{p}", 0.5) - 0.1} for p in ("sig", "fold")}
+            by_t[f"t{i:02d}"] = [
+                {"input": {"kick_r50": val("kick_r50", kick_n) + e, "snare_r50": val("snare_r50", 0.8) + e,
+                           "drum_f": val("drum_f", 0.6) + e, "transients_per_s": 4.0}, "record": {"PL": pl}}
+                for e in (-0.01, 0.01)]
+        runs[chip] = {"K_snare": by_t}
+    return {"runs": runs, "meta": {"jobs": ["x"], "versions": ["b1"]}}
+
+
+# The rule as pre-registered (plan 7a), not read from the code under test.
+GUARDS = {"drum_f": -0.02, "pl_fold": -0.02, "pl_sig": -0.02, "kick_r50": -0.05, "snare_r50": -0.05}
+
+
+def test_the_picker_rule() -> None:
+    old = picker_rep()
+    v = CP.picker_verdict(picker_rep(n_kick_r50=0.08), old)
+    assert v["adopt"] and v["primary"] and not v["guards_broken"]
+    row = v["rows"]["nrf52840"]["kick_r50"]
+    assert row["mean"] == pytest.approx(0.08) and row["n"] == 18 and row["old"] == pytest.approx(0.8085)
+    assert v["rows"]["nrf52840"]["pl_fold"]["old"] == pytest.approx(0.5085)      # the mean of the two readings
+    # no gain, a loss, or the gain on the other chip: not adopted
+    assert not CP.picker_verdict(old, old)["adopt"]
+    assert not CP.picker_verdict(picker_rep(n_kick_r50=-0.08), old)["primary"]
+    assert not CP.picker_verdict(picker_rep(s_kick_r50=0.08), old)["primary"]
+    # every guard, on each chip: just inside passes, just outside blocks, and names itself
+    for pre, chip in (("n", "nrf52840"), ("s", "esp32s3")):
+        for k, g in GUARDS.items():
+            if (pre, k) == ("n", "kick_r50"):
+                continue                                            # the primary's own row
+            ok = CP.picker_verdict(picker_rep(n_kick_r50=0.08, **{f"{pre}_{k}": g + 0.004}), old)
+            bad = CP.picker_verdict(picker_rep(n_kick_r50=0.08, **{f"{pre}_{k}": g - 0.004}), old)
+            assert ok["adopt"], (chip, k)
+            assert not bad["adopt"] and len(bad["guards_broken"]) == 1, (chip, k)
+            assert bad["guards_broken"][0].startswith(f"{chip} {k}:")
+    assert "**Adopt:** yes" in CP.picker_markdown(v, picker_rep(), old)
+
+
+def test_the_picker_rule_refuses_a_smaller_comparison() -> None:
+    old, new = picker_rep(), picker_rep(n_kick_r50=0.08)
+    assert "error" in CP.picker_verdict(picker_rep(n=17, n_kick_r50=0.08), old)
+    del new["runs"]["esp32s3"]
+    assert "error" in CP.picker_verdict(new, old)
+    lost = picker_rep(n_kick_r50=0.08)
+    for r in lost["runs"]["nrf52840"]["K_snare"]["t03"]:
+        r["record"] = {}                                            # both runs of one track without a record
+    v = CP.picker_verdict(lost, old)
+    assert "error" in v and "No verdict" in CP.picker_markdown(v, lost, old)
+
+
+def test_mutants_break_the_picker_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No guards; an alpha nothing can meet; one reading of the pattern lock only; old minus new."""
+    with monkeypatch.context() as mp:
+        mp.setattr(CP, "PICKER_GUARDS", {k: -9.0 for k in CP.PICKER_GUARDS})
+        with pytest.raises(AssertionError):
+            test_the_picker_rule()
+    with monkeypatch.context() as mp:
+        mp.setattr(CP, "PICKER_ALPHA", 0.0)
+        with pytest.raises(AssertionError):
+            test_the_picker_rule()
+    with monkeypatch.context() as mp:
+        mp.setattr(CP, "READINGS", ("f",))
+        with pytest.raises(AssertionError):
+            test_the_picker_rule()
+    real = CP.picker_verdict
+    with monkeypatch.context() as mp:
+        mp.setattr(CP, "picker_verdict", lambda new, old: real(old, new))
+        with pytest.raises(AssertionError):
+            test_the_picker_rule()

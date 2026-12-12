@@ -90,7 +90,7 @@ bool AudioTracker::begin(uint32_t sampleRate) {
 }
 
 OnsetDetectorParams AudioTracker::detectorParams() const {
-    return OnsetDetectorParams{fluxDelta, fluxAverageFrames, pulseOnsetFloor, nnProfile};
+    return OnsetDetectorParams{fluxPeakWeight, fluxAverageFrames, pulseOnsetFloor, nnProfile};
 }
 
 bool AudioTracker::selectOnsetDetector(const char* name) {
@@ -1756,7 +1756,6 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
                        detector_->averageFrames(params) <= PICKER_WINDOW_MAX_FRAMES,
                        "onset picker window exceeds PICKER_WINDOW_MAX_FRAMES");
     const uint32_t w5 = static_cast<uint32_t>(onsetMinGapFrames) * static_cast<uint32_t>(rate);
-    const float delta = detector_->delta(params);
     const int steps = (ev.count <= ONSET_EVIDENCE_MAX) ? ev.count : ONSET_EVIDENCE_MAX;
 
     float maxAct = 0.0f;
@@ -1764,6 +1763,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     float bestOdf = 0.0f, bestMean = 0.0f;   // the frame's largest ODF step and its mean (reported only)
     for (int s = 0; s < steps; s++) {
         const float o = ev.odf[s];
+        const float delta = detector_->delta(params);  // from the steps before this one
         bool isMax = true;
         for (int k = 0; k < w1 && isMax; k++) isMax = (o >= odfHistory_[k]);
         float mean = 0.0f;
@@ -1823,6 +1823,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
 
         for (int k = ONSET_HISTORY_MAX - 1; k > 0; k--) odfHistory_[k] = odfHistory_[k - 1];
         odfHistory_[0] = o;
+        detector_->stepped(o);
     }
     onsetActivation_ = maxAct;
     unbiasedPulse_ = shadowPulse;

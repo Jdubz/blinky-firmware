@@ -105,8 +105,10 @@ don't depend on the variant), so everything before the first report after the sw
   is within PKF_DETECT_S, and the odf between the hits; per chip and track the medians and the shares that clear the
   delta or nearly do; then the plan's fixed test (`margin_verdict`) on whether the absolute delta reads each front
   end's scale.
+- With --baseline: plan 7a's picker comparison, this job's runs minus the baseline job's on the same tracks, and the
+  rule fixed before its data (`picker_verdict`).
 
-    python tests/tracker/chip_pattern_lock.py --captures DIR [--json out.json] [--md summary.md]
+    python tests/tracker/chip_pattern_lock.py --captures DIR [--baseline DIR] [--json out.json] [--md summary.md]
 """
 
 from __future__ import annotations
@@ -148,7 +150,7 @@ SPREAD_GUARD = 0.01             # the phase 4 proposal's condition 2: spread wit
 FLIPS_GUARD = 1.0               # condition 3: flips within the fold's + this per minute
 VALIDITY_MIN_WINDOWS = 3        # plan 4.27's validity: at least this many windows on each side of the lock split
 # The picker's margin at the human kicks (plan §7 item 7a, fixed before any pkf data; diagnostic only)
-PKF_DELTA = 8.0                 # FluxOnsetDetector::DELTA_DEFAULT: the margin's unit (the pattern bias is left out)
+PKF_DELTA = 8.0                 # the fixed delta until OnsetPeakLevel.h: the margin's unit, kept so rows stay comparable
 PKF_WIN = (-0.020, 0.080)       # s around a kick: its largest pkf odf, and the mean at that line
 PKF_DETECT_S = 0.050            # kickR50's rule: the kick detected when a transient is within this
 PKF_BETWEEN_S = 0.100           # a line at least this far from every labelled kick and snare is between the hits
@@ -157,6 +159,11 @@ PKF_NEAR = (0.5, 1.0)           # a near miss: 0.5 <= r < 1; r >= 1 clears the d
 PKF_SPLIT_TRACKS = ("dnb-energetic-breakbeat", "dubstep-edm-halftime", "edm-trap-electro", "techno-dub-groove",
                     "techno-machine-drum", "techno-minimal-01", "techno-minimal-emotion")
 PKF_SPLIT_MIN = 5               # (i): the lower-recall chip has the larger near-miss share on at least this many
+# Plan 7a's picker comparison (two jobs on the same tracks, new picker minus old; fixed before its data)
+PICKER_ALPHA = 0.05             # the primary: the nRF52840's kickR50 up, paired two-sided sign-flip p at most this
+PICKER_GUARDS = {"drum_f": -0.02, "pl_fold": -0.02, "pl_sig": -0.02, "kick_r50": -0.05, "snare_r50": -0.05}
+#                                 every guard, on both chips: the mean change over the tracks is at least this
+PICKER_TRACKS_MIN = 18          # every complete review, on both chips, in both jobs
 PKF_LOWER_MIN = 14              # (ii): the nRF52840's median odf at the kicks is below the S3's on at least this many
 
 
@@ -641,7 +648,7 @@ def score_run(rec: dict, chip: str, truth: Truth, offset: float = 0.0, null: boo
                  "cycles": len(cyc), "windows": len(starts), "lines": len(tau)}
     drums = (score or {}).get("drums") or {}
     out["input"] = {"transients_per_s": len(cap.get("transients") or []) / dur, "kick_r50": drums.get("kickR50"),
-                    "snare_r50": drums.get("snareR50")}
+                    "snare_r50": drums.get("snareR50"), "drum_f": drums.get("drumF")}
     trans = to_track(cap, [x["t"] for x in cap.get("transients") or []], seek, lag + offset, dur)
     margin = picker_margin(tau, column(cap, "pkf"), truth.kicks, truth.snares, trans, t_from, end)
     if margin is not None:
@@ -841,7 +848,7 @@ def input_rows(runs: dict) -> dict:
             for t, rs in by_track.items():
                 by_t.setdefault(t, []).extend(x["input"] for x in rs if "input" in x)
         out[chip] = {k: {t: mean_of([x[k] for x in xs]) for t, xs in sorted(by_t.items())}
-                     for k in ("transients_per_s", "kick_r50", "snare_r50")}
+                     for k in ("transients_per_s", "kick_r50", "snare_r50", "drum_f")}
         mg = {t: [x["margin"] for x in xs if x.get("margin") and x["margin"].get("kicks")] for t, xs in by_t.items()}
         out[chip]["margin"] = {t: {k: mean_of([m.get(k) for m in ms]) for k in MARGIN_KEYS}
                                for t, ms in sorted(mg.items()) if ms}
@@ -877,6 +884,69 @@ def margin_verdict(inp: dict, a: str = "nrf52840", b: str = "esp32s3") -> dict:
             "holds": holds,
             "reading": "the delta reads each front end's scale" if holds
             else "not the scale: read the ODF's shape next (the max rule and the gap at the kicks)"}
+
+
+def picker_tables(rep: dict) -> dict:
+    """Per chip, per metric, per track: the mean over the report's runs (evaluate()'s report) of what the picker
+    comparison reads. pl_*: the pattern lock at h = 1 from the cycle records, the mean of its two readings."""
+    out: dict = {}
+    for chip, by_v in rep["runs"].items():
+        by_t: dict = {}
+        for by_track in by_v.values():
+            for t, rs in by_track.items():
+                by_t.setdefault(t, []).extend(rs)
+        tab: dict = {k: {t: mean_of([(x.get("input") or {}).get(k) for x in rs]) for t, rs in by_t.items()}
+                     for k in ("kick_r50", "snare_r50", "drum_f", "transients_per_s")}
+        for p in PREDICTORS:
+            tab[f"pl_{p}"] = {}
+            for t, rs in by_t.items():
+                vals = [[((x.get("record") or {}).get("PL") or {}).get(f"{p}_h1", {}).get(r) for r in READINGS]
+                        for x in rs]
+                tab[f"pl_{p}"][t] = mean_of([None if None in v else sum(v) / len(v) for v in vals])
+        out[chip] = tab
+    return out
+
+
+def picker_verdict(new: dict, old: dict, a: str = "nrf52840", b: str = "esp32s3") -> dict:
+    """Plan 7a's rule for the new picker, fixed before its data: adopt when the nRF52840's kickR50 rises (paired over the
+    tracks, sign-flip p <= PICKER_ALPHA) and every guard holds on both chips. A chip or a track missing from either job
+    is an error, never a smaller comparison."""
+    tn, to = picker_tables(new), picker_tables(old)
+    rows: dict = {}
+    for c in (a, b):
+        if c not in tn or c not in to:
+            return {"error": f"{c} is missing from a job"}
+        rows[c] = {}
+        for k in (*PICKER_GUARDS, "transients_per_s"):
+            x, y = tn[c][k], to[c][k]
+            d = {t: x[t] - y[t] for t in sorted(set(x) & set(y)) if x[t] is not None and y[t] is not None}
+            if len(d) < PICKER_TRACKS_MIN or set(x) != set(y):
+                return {"error": f"{c} {k}: {len(d)} tracks in both jobs, not {PICKER_TRACKS_MIN}"}
+            rows[c][k] = {**V.summarize(d), "old": mean_of([y[t] for t in d]), "new": mean_of([x[t] for t in d]),
+                          "per_track": {t: round(v, 4) for t, v in d.items()}}
+    p = rows[a]["kick_r50"]
+    primary = bool(p["mean"] > 0 and p["p_two_sided"] <= PICKER_ALPHA)
+    broken = [f"{c} {k}: {rows[c][k]['mean']:+.3f} (at least {g:+.2f})" for c in (a, b)
+              for k, g in PICKER_GUARDS.items() if rows[c][k]["mean"] < g]
+    return {"rows": rows, "primary": primary, "guards_broken": broken, "adopt": primary and not broken}
+
+
+def picker_markdown(v: dict, new: dict, old: dict) -> str:
+    out = ["", "## The picker, new minus old (plan 7a; the rule fixed before the data)", "",
+           f"New: {', '.join(new['meta']['versions'])} (job {', '.join(map(str, new['meta']['jobs']))}); "
+           f"old: {', '.join(old['meta']['versions'])} (job {', '.join(map(str, old['meta']['jobs']))})", ""]
+    if "error" in v:
+        return "\n".join([*out, f"**No verdict:** {v['error']}", ""])
+    out += ["| chip | metric | old | new | change | guard |", "|---|---|---|---|---|---|"]
+    for c, ks in v["rows"].items():
+        for k, s in ks.items():
+            g = PICKER_GUARDS.get(k)
+            out.append(f"| {c} | {k} | {V.f(s['old'])} | {V.f(s['new'])} | {V.line(s)} | "
+                       f"{'' if g is None else f'{g:+.2f}'} |")
+    out += ["", f"**Primary** (nrf52840 kick_r50 up, p <= {PICKER_ALPHA}): {'yes' if v['primary'] else 'no'}",
+            f"**Guards broken:** {'; '.join(v['guards_broken']) or 'none'}",
+            f"**Adopt:** {'yes' if v['adopt'] else 'no'}", ""]
+    return "\n".join(out)
 
 
 def record_chip_rows(by_v: dict) -> dict:
@@ -1124,6 +1194,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", type=Path)
     ap.add_argument("--md", type=Path)
     ap.add_argument("--no-lag-search", action="store_true")
+    ap.add_argument("--baseline", type=Path, help="the old picker's run records: adds plan 7a's picker comparison")
     a = ap.parse_args(argv)
     recs = load_captures(a.captures)
     if not recs:
@@ -1131,6 +1202,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     rep = evaluate(recs, a.corpus, search=not a.no_lag_search)
     md = markdown(rep)
+    if a.baseline:
+        base = load_captures(a.baseline)
+        if not base:
+            print(f"no run records under {a.baseline}", file=sys.stderr)
+            return 1
+        old = evaluate(base, a.corpus, search=False)
+        rep["picker"] = picker_verdict(rep, old)
+        rep["picker"]["baseline"] = old["meta"]
+        md += picker_markdown(rep["picker"], rep, old)
     print(md)
     if a.json:
         a.json.write_text(json.dumps(rep, indent=1, default=float) + "\n")
