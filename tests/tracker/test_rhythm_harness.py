@@ -175,7 +175,6 @@ def test_offset_decomposition_on_a1(a1):
     assert off == pytest.approx(delay - lag, abs=0.016), f"offset {off:.4f} delay {delay:.4f} lag {lag:.4f}"
 
 
-FRAME_S = 1 / 62.5
 
 
 @pytest.fixture(scope="module")
@@ -203,6 +202,16 @@ def at_rows(rows, times, col):
     return rows[col][np.clip(np.searchsorted(t, times), 0, len(t) - 1)]
 
 
+def frames_apart(rows, times, others):
+    """Per time, the spectral frames to the nearest of `others` (both runs share their rows' clock). Counted, not timed:
+    one frame's step is one loop row, up to about 33 ms here (60 fps with 25% jitter)."""
+    if not len(others):
+        return np.full(len(times), np.inf)
+    n = np.cumsum(rows["frames"])
+    a, b = at_rows({"t_ms": rows["t_ms"], "n": n}, times, "n"), at_rows({"t_ms": rows["t_ms"], "n": n}, others, "n")
+    return np.min(np.abs(a[:, None] - b[None, :]), axis=1)
+
+
 def test_bias_only_removes_detections(ghosts):
     """Plan 4.2 L2 (A1 with ghost hats): at least 99% of the bias-on detections have a bias-off detection within one
     frame, every exception is listed with its pattern value, and the bias did remove something (else the test tests
@@ -210,7 +219,7 @@ def test_bias_only_removes_detections(ghosts):
     _, rows_on, rows_off = ghosts
     on, _ = C.edges(rows_on)
     off, _ = C.edges(rows_off)
-    near = np.array([np.min(np.abs(off - d)) <= FRAME_S + 1e-6 for d in on]) if len(off) else np.zeros(len(on), bool)
+    near = frames_apart(rows_on, on, off) <= 1
     exceptions = [(round(float(t), 3), round(float(v), 3)) for t, v in zip(on[~near], at_rows(rows_on, on[~near], "plp_value"))]
     assert len(on) < len(off), (len(on), len(off))
     assert near.mean() >= 0.99, {"exceptions (t, pattern value)": exceptions}
@@ -222,14 +231,14 @@ def test_bias_removes_off_pattern_detections_only(ghosts):
     truth, rows_on, rows_off = ghosts
     on, _ = C.edges(rows_on)
     off, _ = C.edges(rows_off)
-    removed = np.array([d for d in off if not len(on) or np.min(np.abs(on - d)) > FRAME_S + 1e-6])
+    removed = off[frames_apart(rows_off, off, on) > 1]
     assert len(removed), "the bias removed nothing"
     vals = at_rows(rows_off, removed, "plp_value")
     assert np.median(vals) < 0.5, list(zip(np.round(removed, 3), np.round(vals, 3)))
     k = np.asarray(truth.kicks)
     lag = lag_of(off, k)
-    kick_dets = [d for d in off if np.min(np.abs(k - (d - lag))) <= 0.05]
-    lost = [round(float(d), 3) for d in kick_dets if not len(on) or np.min(np.abs(on - d)) > FRAME_S + 1e-6]
+    kick_dets = np.array([d for d in off if np.min(np.abs(k - (d - lag))) <= 0.05])
+    lost = np.round(kick_dets[frames_apart(rows_off, kick_dets, on) > 1], 3).tolist()   # one frame later is not lost
     assert not lost, lost
 
 
