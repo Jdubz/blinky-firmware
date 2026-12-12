@@ -72,7 +72,7 @@ Tracks like ambient or sparse techno with low rhythm confidence may actually sho
 
 ### Onset Density Target
 
-For smooth visuals, aim for **2-4 major visual events per bar** (kicks and snares). The flux detector (SuperFlux, #280) fired about 4.5/s in music, and about 56% of its onsets landed on a kick or snare (measured before the onset STFT, #20; not re-measured for the current framing), and the rest are mostly other percussive onsets, hi-hats included. Hi-hats and cymbals should NOT drive big visual events; they create overly busy, jittery effects. Keep them small in the generators (strength scaling, burst thresholds). `fluxdelta` trades recall for on-drum share. Don't tune the detector to drop real kicks and snares.
+For smooth visuals, aim for **2-4 major visual events per bar** (kicks and snares). The flux detector (SuperFlux, #280) fired about 4.5/s in music, and about 56% of its onsets landed on a kick or snare (measured before the onset STFT, #20; not re-measured for the current framing), and the rest are mostly other percussive onsets, hi-hats included. Hi-hats and cymbals should NOT drive big visual events; they create overly busy, jittery effects. Keep them small in the generators (strength scaling, burst thresholds). `fluxpeak` trades recall for on-drum share. Don't tune the detector to drop real kicks and snares.
 
 ### Testing Priorities (Ordered by Visual Impact)
 
