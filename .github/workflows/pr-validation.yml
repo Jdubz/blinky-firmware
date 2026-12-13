@@ -761,7 +761,7 @@ jobs:
       run: |
         set -o pipefail
         TRACKER_HARNESS=build/tracker_harness TRACKER_RESTORED_HARNESS=build/tracker_harness_restored \
-          python -m pytest -q -rs --durations=15 tests/tracker | tee pytest.txt
+          python -m pytest -q -rsfE --durations=15 tests/tracker | tee pytest.txt
         if grep -E '^SKIPPED.*TRACKER_(RESTORED_)?HARNESS' pytest.txt; then
           echo "::error::tests skipped for want of a harness"; exit 1
         fi
