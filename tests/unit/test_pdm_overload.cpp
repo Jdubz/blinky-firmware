@@ -97,6 +97,18 @@ int main() {
         for (int i = 0; i < 2000; i++) if (p.next(-31000) != -31000) held++;
         EXPECT(held == PdmOverload::MAX_HOLD && p.falseHolds() == 1, "held %d", held);
     }
+    {   // A click that lands off the rail: held for SMEAR samples, no more.
+        PdmOverload p;
+        p.next(27000);
+        int held = 0;
+        for (int i = 0; i < 200; i++) if (p.next(0) != 0) held++;
+        EXPECT(held == PdmOverload::SMEAR && p.falseHolds() == 1, "held %d", held);
+    }
+    {   // A fall just as fast from lower down isn't a flip: only the top flips.
+        PdmOverload p;
+        p.next(PdmOverload::TOP);
+        EXPECT(p.next(-31000) == -31000 && p.flips() == 0, "a fall from below the top was held");
+    }
     {   // Audio lost between two samples: not a fall.
         PdmOverload p;
         p.next(27000);
