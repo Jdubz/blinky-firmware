@@ -839,6 +839,19 @@ jobs:
       # Also its mel front end and the bytes' hash, as FrameOnsetNN.h does (#291).
       run: python tools/check_model_input.py
 
+    - name: The mel front-end check refuses what FrameOnsetNN.h refuses (#291)
+      # A header on another front end, none, or a forged waiver hash.
+      run: |
+        pip install pytest
+        python -m pytest -v tests/tools/test_check_model_input.py
+
+  mel-contract:
+    name: Mel Front End Contract (blinky_time#295)
+    runs-on: ubuntu-latest
+    # Heavy: skipped on a draft PR (see `on:`).
+    if: ${{ github.event.pull_request.draft != true }}
+
+    steps:
     - name: Checkout repository
       uses: actions/checkout@v5
 
