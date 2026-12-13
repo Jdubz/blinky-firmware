@@ -7,6 +7,7 @@
 #include <driver/i2s_common.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include "../../audio/PcmUnwrap.h"
 #include "../../audio/SharedSpectralAnalysis.h"  // SpectralConstants::FFT_SIZE
 
 /**
@@ -24,6 +25,10 @@
  *   2. Partial DMA reads: ESP-IDF i2s_channel_read() returns ESP_ERR_TIMEOUT
  *      when the full requested size isn't read before timeout, but bytesRead
  *      can be >0 (partial DMA buffer). poll() checks only bytesRead, not err.
+ *
+ * Overload: the S3's PDM-to-PCM converter wraps round past full scale instead of saturating,
+ * so poll() unwraps the samples first (audio/PcmUnwrap.h) and the end of the chain saturates,
+ * as the nRF52840's PDM does. `mic raw` counts the excursions.
  *
  * DC: the S3's PDM-to-PCM filter has no high-pass, so poll() removes the front end's
  * DC offset (a first-order DC blocker, 20 Hz corner) before the gain (#108).
@@ -52,7 +57,7 @@
  * poll(): the queue that fills while setup() finishes is not a loss of the loop's.
  *
  * Raw statistics (`mic raw`): mean, RMS, min and max of the samples as read, before
- * the DC blocker and the software gain, since the last call. They show the front end itself (DC offset,
+ * the unwrapping, the DC blocker and the software gain, since the last call. They show the front end itself (DC offset,
  * level in silence) with no gain or analysis in the way.
  *
  * Hardware: MSM381ACT PDM mic, CLK=GPIO42, DATA=GPIO41
@@ -94,6 +99,9 @@ public:
     // its settings mailbox, at its frame boundary).
     RawStats takeRawStats();
     float softwareGain() const { return softwareGain_; }
+    // Times the converter wrapped past full scale since boot, and those given up (PcmUnwrap).
+    uint32_t wraps() const { return unwrap_.excursions(); }
+    uint32_t wrapResyncs() const { return unwrap_.resyncs(); }
 
 private:
     // One DMA buffer per analysis frame (see the class comment), six of them (96 ms).
@@ -115,6 +123,9 @@ private:
     volatile uint32_t dmaBytesLost_ = 0;
     volatile bool countDrops_ = false;         // set by the first poll()
     static bool onRecvQueueOverflow(i2s_chan_handle_t, i2s_event_data_t* event, void* ctx);
+
+    PcmUnwrap unwrap_;                         // the audio listener's, as the DC blocker
+    uint32_t  unwrapOverflows_ = 0;            // dmaOverflows_ at the last buffer
 
     // DC blocker state (poll(), on the audio listener: the loop task, or its own task).
     static constexpr float DC_BLOCK_HZ = 20.0f;

@@ -230,7 +230,7 @@ void Esp32PdmMic::poll() {
     }
 }
 
-// One DMA buffer, read into staging_: statistics, DC blocker, gain, then the callback.
+// One DMA buffer, read into staging_: statistics, unwrapping, DC blocker, gain, then the callback.
 void Esp32PdmMic::deliver(int samples) {
     stagingCount_ = samples;
 
@@ -258,13 +258,19 @@ void Esp32PdmMic::deliver(int samples) {
     // only DC has to go, kick fundamentals start around 40-50 Hz, and the nRF52840
     // chain has no high-pass at all (at 50 Hz this one costs 0.6 dB, 35.5 Hz would 1.8).
     const float gain = (softwareGain_ > 1.01f) ? softwareGain_ : 1.0f;
+    // A dropped DMA buffer is a splice: the samples either side of it aren't neighbours.
+    const uint32_t overflows = dmaOverflows_;
+    if (overflows != unwrapOverflows_) {
+        unwrapOverflows_ = overflows;
+        unwrap_.reset();
+    }
     if (!dcPrimed_) {
         dcPrevIn_ = staging_[0];  // start settled: no step from 0 to the offset
         dcPrevOut_ = 0.0f;
         dcPrimed_ = true;
     }
     for (int i = 0; i < stagingCount_; i++) {
-        const float x = staging_[i];
+        const float x = (float)unwrap_.next(staging_[i]);
         const float y = x - dcPrevIn_ + dcR_ * dcPrevOut_;
         dcPrevIn_ = x;
         dcPrevOut_ = y;
