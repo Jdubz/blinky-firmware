@@ -522,10 +522,11 @@ jobs:
     # never skip it silently.
     needs: changes
     if: ${{ always() && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.audio == 'true') }}
-    # Every pytest step of this job runs on all its processors (pytest-xdist; a worker with nothing left takes tests
-    # waiting on another). Its captured output isn't shown live: a step that wants it asks for -rP, never -s.
+    # pytest runs on all the processors (pytest-xdist; a worker with nothing left takes tests waiting on another), and
+    # the corpus scripts one track per processor, so numpy's own threads would only compete with them.
     env:
       PYTEST_ADDOPTS: "-n auto --dist worksteal"
+      OPENBLAS_NUM_THREADS: "1"
 
     steps:
     - name: Checkout repository
@@ -542,104 +543,6 @@ jobs:
 
     - name: Install Python deps
       run: pip install numpy imageio-ffmpeg pytest pytest-xdist
-
-    - name: Repetition consistency metric tests (#340)
-      run: python -m pytest -q tests/tracker/test_consistency.py tests/tracker/test_frame_phase_study.py tests/tracker/test_pattern_bias_study.py
-
-    - name: Repetition tracker reference tests (coupled-rhythm plan S3)
-      run: python -m pytest -q tests/tracker/test_repetition.py
-
-    - name: Section reset on a new slot, L1 known answers and mutants (plan 4.7, 2026-12-06)
-      run: python -m pytest -q tests/tracker/test_section_reset.py
-
-    - name: Confidence-study scorer validation, the known detection lag, and D1/D2 L0 (coupled-rhythm plan 4.0-4.2)
-      run: python -m pytest -q tests/tracker/test_confidence_study.py tests/tracker/test_harness_lag.py tests/tracker/test_diagnostics_study.py tests/tracker/test_t3_cycles.py
-
-    - name: Synthetic audio fixture tests (coupled-rhythm plan 3.2)
-      run: python -m pytest -q tests/tracker/test_synth.py
-
-    - name: Snare stage A study, known-answer tests (SNARE_DETECTION_RESEARCH stage A)
-      run: python -m pytest -q tests/tracker/test_snare_stage_a.py
-
-    - name: Snare stage B study, known-answer and R3 mutation tests (SNARE_DETECTION_RESEARCH stage B)
-      run: python -m pytest -q tests/tracker/test_snare_stage_b.py
-
-    - name: Snare stage D reference, the study code and mutants (SNARE_DETECTION_RESEARCH 9, D.8 L1)
-      run: python -m pytest -q tests/tracker/test_snare_stage_d.py
-
-    - name: Coupled-rhythm reference signals, known-answer tests (plan 4.4-4.10)
-      run: python -m pytest -q tests/tracker/test_rhythm_ref.py tests/tracker/test_phase2_study.py tests/tracker/test_trust.py tests/tracker/test_no_nan_tests.py tests/tracker/test_rhythm_signals_mirror.py
-
-    # Its track_grid test is skipped while the corpus pin predates blinky_scoring.adtof_refine (skipif on the module);
-    # tracker-study.yml's test gate runs the whole suite on corpus main, skips refused, before any study measures.
-    - name: D4 pattern-loss oracles, known-answer and mutation tests (plan 4.12)
-      run: python -m pytest -q -rs tests/tracker/test_pattern_loss_study.py
-
-    # The label-only measurements M1-M3 (plan 4.13-4.15) and the scorer's pattern-prediction extensions (plan section
-    # 6: horizons, +-30 ms, Brier). Their reviewed-track and track_grid tests skip while the corpus pin predates the
-    # reviews and adtof_refine; tracker-study.yml's test gate runs them on corpus main, skips refused.
-    - name: M1-M3 and the section 6 scorer extensions, known-answer and mutation tests (plan 4.13-4.15, 6)
-      run: python -m pytest -q -rs tests/tracker/test_scorer_extensions.py tests/tracker/test_ceiling_study.py tests/tracker/test_swing_study.py tests/tracker/test_ducking_study.py
-
-    # S3's 1x against the fold (plan section 9): the study's L0. (The pattern-sequence table's and the cycle choice's
-    # references and tests were removed with them, 2026-12-08.)
-    - name: Memory-fold study L0 (plan 9)
-      run: python -m pytest -q -rs tests/tracker/test_memory_fold_study.py
-
-    # The kick evidence's reference (plan 4.25): known answers on synthetic band levels and its must-fail mutants (L1),
-    # and the header's level table against the reference's.
-    - name: Kick evidence reference, L1 and mutants; its study's L0 (plan 4.25)
-      run: python -m pytest -q -rs tests/tracker/test_kick_evidence.py tests/tracker/test_kick_evidence_parity.py tests/tracker/test_kick_evidence_study.py
-
-    # The label-free kick-evidence choice (KICK_EVIDENCE_CHOICE_RESEARCH 3.1-3.2, offline): candidate 1's and candidate
-    # 2's references, known answers and must-fail mutants (L1).
-    - name: Kick evidence choice references, L1 and mutants (candidates 1 and 2)
-      run: python -m pytest -q -rs tests/tracker/test_stream_choice.py tests/tracker/test_slot_confirmation.py
-
-    # The kick gate (plan 4.25, owner-approved 2026-12-06): S3 learns the gated evidence. Its
-    # reference's known answers and must-fail mutants (L1).
-    - name: Kick gate reference, L1 and mutants (plan 4.25)
-      run: python -m pytest -q -rs tests/tracker/test_kick_gate.py
-
-    # How a verdict is read (plan section 6, 2026-12-07): the shared verdict helper (bootstrap interval, sign-flip p,
-    # leave-one-out, per-track noise) and every compared pair on shared windows. Known answers and mutants.
-    - name: Measurement layer, verdicts and shared windows, L0 and mutants (plan section 6)
-      run: python -m pytest -q -rs tests/tracker/test_verdict.py tests/tracker/test_shared_windows.py
-    # The scorer fixes of the measurement review (2026-12-07): ties, duplicates, maximum matching, the grid-fit pool,
-    # track names; a T3 pair straddling a window edge and the 0.4 read threshold's cliff. Known answers and mutants.
-    - name: Scorer fixes, L0 and mutants (measurement review 2026-12-07)
-      run: python -m pytest -q -rs tests/tracker/test_scorer_fixes.py
-    - name: Measurement layer, the kick gate on the chip's dumps, L0 and mutants (review 2026-12-07)
-      run: python -m pytest -q -rs tests/tracker/test_kick_gate_chip.py
-    - name: Measurement layer, the snare memory held out, L0 and mutants (review 2026-12-07)
-      run: python -m pytest -q -rs tests/tracker/test_snare_heldout.py
-    - name: The section reset's threshold by average run lengths (cusum_arl, review 2026-12-07)
-      run: python -m pytest -q -rs tests/tracker/test_cusum_arl.py
-    # The pattern lock score (plan 4.26, 2026-12-08): anchors, the lock F and its continuous chance level, re-lock,
-    # don't-care events, Holm and BH. Known answers derived from each case's construction, and must-fail mutants.
-    - name: Pattern lock score, L0 and mutants (plan 4.26)
-      run: python -m pytest -q -rs tests/tracker/test_pattern_lock.py
-    - name: Pattern lock score, the mirror against the independent reference (plan 4.26, L1)
-      run: python -m pytest -q -rs tests/tracker/test_pattern_lock_parity.py
-    - name: Pattern lock study, L0 (plan 4.26, first use)
-      run: python -m pytest -q -rs tests/tracker/test_pattern_lock_study.py
-    # The pattern lock signal (plan 4.27): the candidates' rules (K, K_freeze, K_hold, K_snare), the lock with its
-    # hysteresis, the stability and repeatability measures; known answers, must-fail mutants and the mirror against the
-    # independent reference (L0, L1).
-    - name: Pattern lock signal, L0, L1 and mutants (plan 4.27)
-      run: python -m pytest -q -rs tests/tracker/test_pattern_signal.py
-    - name: Contribution study and the period what-if's vote reader, L0 and mutants (plan 4.28, item 8)
-      run: python -m pytest -q -rs tests/tracker/test_contribution_study.py tests/tracker/test_period_whatif.py
-    # The pattern lock signal on the box's chips (plan 4.27, chip-pattern-lock.yml): the predicted hits rebuilt from the
-    # stream's pln exactly (against a stream that follows PatternLockSignal::nextHit), the cycles, the lock, re-lock and
-    # repeatability rows, must-fail mutants and the whole report on a review.
-    - name: Chip pattern lock scorer, L0 and mutants (plan 4.27)
-      run: python -m pytest -q -rs tests/tracker/test_chip_pattern_lock.py
-
-    # The equivalence gate below fails when it compared nothing (no trace rows, no valid
-    # decision), and passes or fails on the decisions themselves otherwise.
-    - name: ACF equivalence gate tests
-      run: python -m pytest -q tests/tracker/test_acf_equivalence.py
 
     - name: Build harness (UBSan and release)
       run: |
@@ -811,105 +714,25 @@ jobs:
     - name: Tempo decisions equal the batch ACF (edm/)
       run: python tests/tracker/acf_equivalence.py --harness build/tracker_harness
 
-    # acf_reference.h was changed to fold like the firmware in the same PR as 4g (#225), so the gate above can't catch
-    # a mistake they share: the accent fold against a numpy fold written from its definition.
-    - name: Accent fold at the fractional period vs an independent fold (plan 4g, L1 + L3)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_fold_reference.py
+    # The restored build (plan 4.28): the cycle choice and the pattern-sequence table back from their own C++ (removed
+    # in #402), host harness only. The contribution tests read it.
+    - name: Build the restored harness
+      run: tests/tracker/build_restored_harness.sh build/tracker_harness_restored
 
-    - name: Onset STFT matches a numpy SuperFlux (#178)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_onset_stft.py
-    - name: The picker's delta on noise, low-contrast kicks and a bang (harness, plan 7a)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_picker_level_harness.py
-
-    - name: Coupled-rhythm harness hooks and diagnostics on synthetic audio (plan 3.1, 4.1-4.3)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_harness.py tests/tracker/test_phase2_harness.py tests/tracker/test_synth_scenarios_harness.py
-
-    # Each accent counted once (plan 4.26, "Cycles in report order"): every cycle report starts more than 50 ms after the
-    # one before, on every complete review (the pinned corpus has 18) and across A2d's period jump.
-    - name: The tracker's cycles start in order (harness, every complete review and A2d)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_cycle_order_harness.py
-
-    - name: Pattern lock score on synthetic audio, A3, A12 and A17 (plan 4.26, L2)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_pattern_lock_harness.py tests/tracker/test_pattern_lock_study.py
-    - name: Pattern lock signal through the harness (plan 4.27, L2 and real-output parity)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_pattern_signal_harness.py
-    - name: The chip's pattern lock signal through the harness (plan 4.27, L2 and L4 on the C++'s own outputs)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_pattern_lock_signal_harness.py
-
-    # The restored build: the cycle choice and the pattern-sequence table back from their own C++ (removed in #402),
-    # host harness only; the contribution study reads their masks from it (tests/tracker/build_restored_harness.sh).
-    - name: Contribution study and the S3 switches on synthetic audio, with the restored build (plan 4.28, L2)
+    # The whole folder in one run, so a new test file runs without being listed here, and the job waits for the
+    # longest test once rather than once per step. Tests of complete reviews skip on a corpus pin without them (the
+    # study's gate runs them on corpus main); a test skipped because a harness isn't set fails the step.
+    - name: Tracker tests (tests/tracker, with the harness and the restored build)
       run: |
-        tests/tracker/build_restored_harness.sh build/tracker_harness_restored
+        set -o pipefail
         TRACKER_HARNESS=build/tracker_harness TRACKER_RESTORED_HARNESS=build/tracker_harness_restored \
-          python -m pytest -q -rs tests/tracker/test_contribution_harness.py tests/tracker/test_s3_source_harness.py
-
-    - name: Snare stage A on synthetic snares (harness, pattern bias off)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_a.py -k synthetic
-
-    - name: Snare stage B on the synthetic snare-role kit (harness, committed weights, -60/-50/-40 dB)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_b.py -k synthetic_kit
-
-    - name: Snare stage D, the harness's exact frame dump through both reference paths (SNARE_DETECTION_RESEARCH 9)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_stage_d.py -k harness
-
-    - name: Snare score on the chip (stage D) - L3 both configurations, R3, L4, L2 kit, chip-side mutants
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rP tests/tracker/test_snare_score_harness.py
-
-    - name: Snare memory study L0 (plan 7 item 6; snare doc 9 D.7) - causal evidence, role matching, the loops
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_snare_memory_study.py
-
-    # The section reset on a new slot (plan 4.7, 2026-12-06; offline): the memories with it over the chip's cycles on
-    # A1-A14 (no reset on A1-A13; A14's at its derived cycle) and a mutant.
-    - name: Section reset on a new slot, L2 on synthetic audio (plan 4.7)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_section_reset_harness.py
-
-    # The pumping score's deciding measurement (plan 4.19 L5, offline): L0/L1 and its mutants, L2 on A1, A12, A12p.
-    - name: Pumping study L0, L1 and L2 (plan 4.19)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_pumping_study.py
-
-    - name: On-chip rhythm signals, mirror parity and no influence (plan phase 3, L3 + L4)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_signals_parity.py
-
-    # The mirror above copies the C++ (it copied the dead high band too). These compare the firmware's own outputs
-    # with the phase 2 references written before the port (rhythm_ref.py, repetition.py, phase2_study.py's
-    # pickers), plus R3 (events unchanged by the pattern bias) and L4, each comparison with a mutant it must catch.
-    - name: On-chip rhythm signals vs the independent references, R3, L4 (synthetic A1-A13)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_rhythm_signals_reference.py
-
-    # The plan's per-scenario expectations (4.4-4.7, 4.10) on the firmware's own outputs, each with a wrong variant
-    # that must fail it.
-    - name: On-chip rhythm signals, firmware L2 on synthetic scenarios (plan 4.4-4.10)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rx tests/tracker/test_rhythm_signals_l2.py
-
-    # The chip's S3 (plan 4.7) against its reference, count for count after every cycle call on A1-A13 (L3), with
-    # mutants that must fail.
-    - name: S3, C++ vs the reference (plan 4.7)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rs tests/tracker/test_s3_harness.py
-
-    # The chip's kick evidence (plan 4.25) against its reference: driven directly on random band streams (L3), the full
-    # harness on A1-A13, A12h, A12p and the kit (exact L3, L4, L2), R3 on ghost hats, each with mutants.
-    - name: Kick evidence, C++ vs the reference, R3, L4, L2 (plan 4.25)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rsP tests/tracker/test_kick_evidence_parity.py tests/tracker/test_kick_evidence_harness.py tests/tracker/test_kick_evidence_study.py
-
-    # The label-free choice's what-if on synthetic audio (L2): A12h, A12p, A15 (808s), A15c, A16, A1, the truth-driven
-    # choice.
-    - name: Kick evidence choice on synthetic audio (L2; KICK_EVIDENCE_CHOICE_RESEARCH 3)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rsP tests/tracker/test_kick_evidence_choice_harness.py
-
-    # The kick gate on the chip (plan 4.25): L3 against the mirror's and S3's references on the chip's
-    # kick-evidence decisions, L4 with the gate off, and mutants that must fail the parity.
-    - name: Kick gate, C++ vs the references, L4, mutants (plan 4.25)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q -rsP tests/tracker/test_kick_gate_harness.py
+          python -m pytest -q -rs --durations=15 tests/tracker | tee pytest.txt
+        if grep -E '^SKIPPED.*TRACKER_(RESTORED_)?HARNESS' pytest.txt; then
+          echo "::error::tests skipped for want of a harness"; exit 1
+        fi
 
     - name: On-chip rhythm signals vs the independent references and the mirror, R3, L4 (every corpus track)
       run: python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness --json rhythm_signals_corpus.json
-
-    - name: D4 pattern-loss oracles on synthetic audio (harness, plan 4.12 L2)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_pattern_loss_study.py -k l2
-
-    - name: M3 ducking on synthetic audio, A12p and A12 (harness, plan 4.15 L2)
-      run: TRACKER_HARNESS=build/tracker_harness python -m pytest -q tests/tracker/test_ducking_study.py -k l2
 
     - name: UBSan stress (silence, gap, clip, noise, hum, clicks at 15/60/250 fps)
       run: python tests/tracker/run_stress.py --harness build/tracker_harness_ubsan
