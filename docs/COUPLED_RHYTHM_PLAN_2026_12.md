@@ -2877,8 +2877,10 @@ In order:
        - The old picker's job is also 7b's first measurement (its build has one prediction per match window), read against job 758ea1d5a889 as a description only.
      - **Result (2026-12-12; §9, "The picker's delta from the ODF's recent peaks"): the rule says adopt.** The nRF52840's kickR50 +0.098, no guard broken on either chip. The host corpus gate's on-drum floor blocked it (0.499 against 0.51); the loss was traced before the floor moved (§9, "Where the on-drum share went").
      - **Closed 2026-12-13 (§9, "The box played too loud"):** the gap between the chips was the rig. The box overloaded both mics, and the S3's distortion read as stronger kicks. At a level neither clips at, the chips agree.
+     - **The floor, closed 2026-12-13 (§9, "The picker's floor"):** dubstep's and trap's missed kicks sit under the fixed floor. Lowering it doesn't change the pattern lock, so it stays.
    - **b. One prediction per match window:** in the signal's peak rule, two peaks closer than PL's tolerance keep the higher one. It is a C++ change with tests; trance-goa on the S3 is its only large case, so it is measured with the next box run, not alone. **Built 2026-12-11** (`PatternLockSignal::oneMatchWindow`, the signal's bins only; the fold, the reference, keeps the chip's own rule): greedy from the highest, the later of two equal, across the cycle's end; exactly 50 ms apart both stay. Known answers and mutants 14–16 in `test_pattern_lock_signal.cpp`. **Measured 2026-12-12** (§9, the same section): it fixes trance-goa on the S3; the means barely move.
    - **c. Repeating off-beats that aren't anchors** (afrobeat on the nRF52840) are the north star's question for the owner, not a defect to fix by default.
+   - **d. The chips' K_snare against the host's (next):** K_snare loses about 0.07 PL between the host and both chips on the same seconds, and the fold nothing (§9, "Where the chips' pattern lock falls short"). Compare the kick and snare D events themselves, host against chip, on the five tracks that lose most, before changing anything.
 8. **The combination stage (owner, 2026-12-09). Done 2026-12-12 (§4.29, §9 "The evidence vote"): an evidence vote of kicks, snares, onsets and the fold didn't beat `K_snare`, so `K_snare` alone is the answer and nothing was merged. The brief, as it stood:** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -5967,7 +5969,7 @@ So the nRF52840 loses kicks in its detection decision, on audio that reaches it 
 
 **What the mel bands show** (`stream nn`, both chips on the same playback, 7 tracks): on five of them every band of the S3, up to 8 kHz, reads at its ceiling at the kicks; the nRF52840's bands above 1 kHz rise 0–11 dB. A kick has no such energy up there. It is overload.
 
-**Both mics were clipping.** At the box's level, 1.4% of dubstep's samples were at full scale on the nRF52840 and 2.1% on the S3. 12 dB lower, none were, on any of the 18 tracks on either chip. The same tracks give the same raw flux in every job since 2026-11-25, so **every chip result from then until 2026-12-13 was measured like this.** The nRF52840 clips flat. The S3 also splatters, and its raw mean moves from +1240 to −2036 counts, which points to its PDM converter wrapping round past full scale (inferred, not proven).
+**Both mics were clipping.** At the box's level, 1.4% of dubstep's samples were at full scale on the nRF52840 and 2.1% on the S3. 12 dB lower, none were, on any of the 18 tracks on either chip. The same tracks give the same raw flux in every job since 2026-11-25, so **every chip result from then until 2026-12-13 was measured like this.** The nRF52840 clips flat. The S3 also splatters, and its raw mean moves from +1240 to −2036 counts, because its PDM converter flips overloaded peaks to the other rail ("The ESP32-S3's overload repair" below).
 
 **The deciding run**, fixed before its data: the level chosen by clipping alone, never by a score; then the same build, variant (K_snare), two runs and 18 tracks, with only the level changed (job dbfb7afcc7c9 against 33034e89bbdb; scored in run 49155074385, 415 tests first). Quiet minus loud, mean over tracks [95% bootstrap]:
 
@@ -5998,7 +6000,49 @@ So the nRF52840 loses kicks in its detection decision, on audio that reaches it 
 
 **What remains hard on both chips:** dubstep (kickR50 0.47 and 0.49) and trap (0.52 and 0.61), whose kicks sit at the picker's floor.
 
-**Next:** the S3 at overload. Dance floors run at 97–106 dB(A), more with the bass counted, so a device near the subwoofers can hear what the box was playing. There the S3 loses 0.10 of its snares and 0.055 of the fold's PL, and the nRF52840 nothing.
+**Next:** the S3 at overload. Dance floors run at 97–106 dB(A), more with the bass counted, so a device near the subwoofers can hear what the box was playing. There the S3 loses 0.10 of its snares and 0.055 of the fold's PL, and the nRF52840 nothing. **Tried and not adopted 2026-12-13, next section.**
+
+### The ESP32-S3's overload repair (2026-12-13): not adopted
+
+**The fault, from raw samples dumped on the box's chip:** at overload the mic's output goes flat at about +28,000 counts. Pushed further, the S3's PDM-to-PCM converter reads about −31,000 until the sound eases. Each flip is a full-scale step, smeared over 2–4 samples, so one loud kick fills every band to 8 kHz. Negative peaks are right. It is not a modular wrap: undoing one sample by sample (Itoh's phase unwrapping) lost track at the smeared edges, and clipping rose to five times as much.
+
+**The repair** (blinky-firmware#489, closed unmerged; code and recorded samples are there): hold the mic's limit from the flip until the samples are back near the top. Clipped samples on dubstep fell from 10,492 to 5,788 (nRF52840: 7,160).
+
+**The deciding run**, its rule fixed before the data: at the old loud level, two runs, 18 tracks, the same firmware with and without it (job 840430529767 against dbfb7afcc7c9; run 49169058517). ESP32-S3, mean over tracks [95% bootstrap]:
+
+| | change | rule |
+|---|---|---|
+| kickR50 | **−0.107** [−0.181, −0.042] | no worse than −0.05: fails |
+| snareR50 | +0.013 [−0.052, +0.078] | this or drum F above zero: neither |
+| drum F | **−0.044** [−0.069, −0.021] | |
+| the fold's PL | +0.036 [+0.010, +0.068] | no worse than −0.02: passes |
+
+The nRF52840, the control, didn't move. The speaker was turned down for 24 s of one play by mistake (techno-deep-ambience, run 2); the verdict is the same without that track.
+
+**Why it loses:** the splatter was also what made an overloaded kick stand out. Don't retry a waveform repair alone.
+
+### The picker's floor and the kicks of dubstep and trap (2026-12-13; host-harness screening): 4.5 stays
+
+**Why they are missed** (the quiet job 33034e89bbdb, per 16 ms line, so approximate): on dubstep 48% (nRF52840) and 56% (S3) of the kicks, and on trap 32% and 42%, peak under the fixed floor of 4.5, at a median of about 3 over the mean. The level of earlier peaks blocks only 1–7% of them, and nearly every missed kick has a peak.
+
+**A lower floor is a trade:** at 3.0, recall rises on those two tracks (kicks +0.10 to +0.25), and drum F falls by about 0.01 on average on both chips (sparse techno and trance lose most). It also fires 1–3 times a minute on steady noise at 3.5, which is what the floor is there to stop (`test_steady_noise_fires_nothing`).
+
+**It doesn't reach the pattern lock** (`contribution`, floors 3.5 and 3.0 against 4.5, 18 tracks): the fold and K are unchanged to the last digit, because the fold reads the bass flux and K the kick events, never the picker. K_snare: −0.001 [−0.004, +0.002] and −0.001 [−0.005, +0.002]. The rule set beforehand (a mean gain for the fold or K_snare) isn't met, so nothing goes to the chips.
+
+**So the picker's recall isn't a lever on the pattern lock.** It matters only to what reacts to single hits.
+
+### Where the chips' pattern lock falls short of the host's (2026-12-13): the open question
+
+K_snare beats the fold by +0.086 on the host and by about +0.02 on the chips. The host scores whole tracks and the box plays a part of some, so the host's windows were cut to the box's seconds (the host still heard what came before). Mean PL_f over 18 tracks:
+
+| | host, whole | host, the box's seconds | nRF52840 | ESP32-S3 |
+|---|---|---|---|---|
+| fold | 0.236 | 0.240 | 0.242 | 0.239 |
+| K_snare | 0.322 | **0.332** | **0.265** | **0.257** |
+
+**The span isn't the reason, and the fold isn't hurt.** On the 7 tracks the box plays from within 4 s of the start, K_snare is 0.371 on the host and 0.304 and 0.297 on the chips. Both chips lose on the same tracks: techno-minimal-emotion (0.36 against 0.03 and 0.10), dnb-liquid-jungle (0.55 against 0.34 and 0.27), techno-deep-ambience (0.64 against 0.47 and 0.43), trance-party (0.65 against 0.49 and 0.44), reggaeton (0.31 against 0.15 and 0.13).
+
+So what differs is in K_snare's own inputs, the kick and snare events, after the speaker, the room and the mic.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
