@@ -102,7 +102,7 @@ int main() {
         p.next(27000);
         int held = 0;
         for (int i = 0; i < 200; i++) if (p.next(0) != 0) held++;
-        EXPECT(held == PdmOverload::SMEAR && p.falseHolds() == 1, "held %d", held);
+        EXPECT(held == 6 && p.falseHolds() == 1, "held %d", held);
     }
     {   // A fall just as fast from lower down isn't a flip: only the top flips.
         PdmOverload p;
