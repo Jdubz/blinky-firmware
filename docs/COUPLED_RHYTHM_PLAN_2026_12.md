@@ -2876,6 +2876,7 @@ In order:
        - The weight was set on the same 18 tracks, so this tests the chips' real behaviour on fresh captures, not new music.
        - The old picker's job is also 7b's first measurement (its build has one prediction per match window), read against job 758ea1d5a889 as a description only.
      - **Result (2026-12-12; §9, "The picker's delta from the ODF's recent peaks"): the rule says adopt.** The nRF52840's kickR50 +0.098, no guard broken on either chip. The host corpus gate's on-drum floor blocked it (0.499 against 0.51); the loss was traced before the floor moved (§9, "Where the on-drum share went").
+     - **Closed 2026-12-13 (§9, "The box played too loud"):** the gap between the chips was the rig. The box overloaded both mics, and the S3's distortion read as stronger kicks. At a level neither clips at, the chips agree.
    - **b. One prediction per match window:** in the signal's peak rule, two peaks closer than PL's tolerance keep the higher one. It is a C++ change with tests; trance-goa on the S3 is its only large case, so it is measured with the next box run, not alone. **Built 2026-12-11** (`PatternLockSignal::oneMatchWindow`, the signal's bins only; the fold, the reference, keeps the chip's own rule): greedy from the highest, the later of two equal, across the cycle's end; exactly 50 ms apart both stay. Known answers and mutants 14–16 in `test_pattern_lock_signal.cpp`. **Measured 2026-12-12** (§9, the same section): it fixes trance-goa on the S3; the means barely move.
    - **c. Repeating off-beats that aren't anchors** (afrobeat on the nRF52840) are the north star's question for the owner, not a defect to fix by default.
 8. **The combination stage (owner, 2026-12-09). Done 2026-12-12 (§4.29, §9 "The evidence vote"): an evidence vote of kicks, snares, onsets and the fold didn't beat `K_snare`, so `K_snare` alone is the answer and nothing was merged. The brief, as it stood:** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
@@ -5666,6 +5667,8 @@ Each predictor's own value, as a mean over tracks:
 
 ### The pattern lock signal on the box's chips (2026-12-10; §4.27, §7 Next item 7)
 
+> **Corrected 2026-12-13:** both mics were clipping in this data, and the gap between the chips was mostly the ESP32-S3's distortion, not the nRF52840's front end ("The box played too loud", below).
+
 The deciding measurement §4.27 asked for (owner, 2026-12-09: "only the real chip does that"). Numbers and readings below; the phase 4 proposal above is still not taken, because the fold row it needs can't be read from this run (below).
 
 - **Run:** box job `0411d2d3e88d` (blinky_time `POST /api/test/pattern-lock`, #611, #613), firmware `b211-dev-e3cdf426` (staging `e3cdf42`, #443's signal, #444's scorer), corpus 91fcacb, the 18 complete reviews. Each review was played twice per `plvariant` (4 variants), both chips at once: 144 units, all played and published (prerelease `chip-pl-0411d2d3e88d`). The box rebooted at unit 131; the durable job resumed and finished (#325). Scored by `chip-pattern-lock.yml` run 48702107220 (`tests/tracker/chip_pattern_lock.py`, its 394 tests passed first).
@@ -5705,6 +5708,8 @@ K_freeze and K_hold are in the scorer's summary (artifact `chip-pattern-lock`). 
 **Next (§7 Next item 7):** stream a cycle record on change, carrying the signal's whole mask and the fold's predicted bins, so the chip run gives the fold row and h = 2 and 4 exactly (the gap `chip_pattern_lock.py` names). Then run the box measurement again, and read the phase 4 proposal's four conditions on the chips with K_snare as the candidate.
 
 ### The pattern lock signal against the chip's fold, on the box's chips (2026-12-11; §4.27, §7 Next item 7)
+
+> **Corrected 2026-12-13:** both mics were clipping in this data, and the gap between the chips was mostly the ESP32-S3's distortion, not the nRF52840's front end ("The box played too loud", below).
 
 This is the run the phase 4 proposal's conditions are read on. With the cycle record, the chip run now gives the fold row and h = 2 and 4. The verdicts below are the pre-registered rules' only; the phase 4 step is not taken.
 
@@ -5775,6 +5780,8 @@ So the lead holds as in job `0411d2d3e88d`: decided on the S3, the same sign wit
 - **Record-loss limit:** the scorer's 1% limit drops a whole S3 run for one or two records lost to serial drops. The box's hardware check allows 5%. Whether the scorer should skip only the lost cycles is a scorer change for a later run, not this one's verdict.
 
 ### Where the signal loses to the fold, track by track (2026-12-11; §4.27, §7 Next item 7)
+
+> **Corrected 2026-12-13:** both mics were clipping in this data, and the gap between the chips was mostly the ESP32-S3's distortion, not the nRF52840's front end ("The box played too loud", below).
 
 §7 item 7's next step after job `758ea1d5a889`. Diagnostics only: nothing here decides, and no device behaviour changed.
 
@@ -5873,6 +5880,8 @@ So the nRF52840 loses kicks in its detection decision, on audio that reaches it 
 
 ### The picker's margin at the kicks (2026-12-11; §7 Next item 7a)
 
+> **Corrected 2026-12-13:** both mics were clipping in this data, and the gap between the chips was mostly the ESP32-S3's distortion, not the nRF52840's front end ("The box played too loud", below).
+
 **Data:** pattern-lock job 6079eb96cec0 (K_snare, one run, all 18 complete reviews, both chips) on staging 3a5a18d8 (b211-dev-3a5a18d8), which streams `pkf` (blinky-firmware#466). Scored by `chip_pattern_lock.py` (#468) in CI run 48882931995: 412 tests passed and no run failed. The reading was fixed before the data (§7 item 7a). It is diagnostic only, with no verdict on any variant or the fold.
 
 **The fixed test holds.**
@@ -5900,6 +5909,8 @@ So the nRF52840 loses kicks in its detection decision, on audio that reaches it 
 **Next** (§7 item 7a): a scale-free peak picker, researched first from the published pickers, with its test fixed before measuring. Meanwhile, the front end's share (level, noise subtraction, the mic's low end) is the question behind point 2.
 
 ### The picker's delta from the ODF's recent peaks (2026-12-12; §7 Next item 7a)
+
+> **Corrected 2026-12-13:** both mics were clipping in this data, and the gap between the chips was mostly the ESP32-S3's distortion, not the nRF52840's front end ("The box played too loud", below).
 
 **Data:** two pattern-lock jobs back to back (K_snare, two runs, all 18 complete reviews, both chips; 36 runs each, none failed): the old picker on staging 62847d99 (job cc3b0cf8367d), the new one on blinky-firmware#473's build 1b446118 (job dbfb7afcc7c9). Scored by `chip_pattern_lock.py --baseline` in CI run 48928850236 (415 tests first), by the rule fixed in §7 item 7a before either job ran.
 
@@ -5949,6 +5960,45 @@ So the nRF52840 loses kicks in its detection decision, on audio that reaches it 
 - **Floors:** on-drum 0.51 → 0.48, kickR50 0.89 → 0.93. Winning the on-drum share back is the nRF52840 front end's kick contrast (point 2 of "The picker's margin at the kicks"): higher kick peaks lift the delta off its floor.
 
 **7b's first measurement** (one prediction per match window; the old picker's job against 758ea1d5a889, separate runs, so a description only): trance-goa on the S3, its one large case, goes from −0.156 to +0.062 against the fold. The means barely move: S3 +0.036 → +0.048, nRF52840 +0.027 → +0.022.
+
+### The box played too loud (2026-12-13; §7 Next item 7a): the gap between the chips was the rig
+
+**The question:** why the nRF52840's kicks rise less above the same floor than the ESP32-S3's ("The picker's margin at the kicks", point 2). That section suspected the nRF52840's front end.
+
+**What the mel bands show** (`stream nn`, both chips on the same playback, 7 tracks): on five of them every band of the S3, up to 8 kHz, reads at its ceiling at the kicks; the nRF52840's bands above 1 kHz rise 0–11 dB. A kick has no such energy up there. It is overload.
+
+**Both mics were clipping.** At the box's level, 1.4% of dubstep's samples were at full scale on the nRF52840 and 2.1% on the S3. 12 dB lower, none were, on any of the 18 tracks on either chip. The same tracks give the same raw flux in every job since 2026-11-25, so **every chip result from then until 2026-12-13 was measured like this.** The nRF52840 clips flat. The S3 also splatters, and its raw mean moves from +1240 to −2036 counts, which points to its PDM converter wrapping round past full scale (inferred, not proven).
+
+**The deciding run**, fixed before its data: the level chosen by clipping alone, never by a score; then the same build, variant (K_snare), two runs and 18 tracks, with only the level changed (job dbfb7afcc7c9 against 33034e89bbdb; scored in run 49155074385, 415 tests first). Quiet minus loud, mean over tracks [95% bootstrap]:
+
+| | nRF52840 | ESP32-S3 |
+|---|---|---|
+| kickR50 | 0.899 → 0.891, −0.008 [−0.028, +0.009] | 0.925 → 0.898, −0.027 [−0.108, +0.047] |
+| snareR50 | 0.903 → 0.902, −0.000 [−0.007, +0.005] | 0.814 → 0.917, **+0.103 [+0.027, +0.187]** |
+| drum F | 0.621 → 0.619, −0.002 [−0.012, +0.007] | 0.581 → 0.637, **+0.056 [+0.004, +0.108]** |
+| the fold's PL | 0.237 → 0.249, +0.011 [−0.003, +0.029] | 0.190 → 0.245, **+0.055 [+0.015, +0.101]** |
+| K_snare's PL | 0.261 → 0.267, +0.005 [−0.011, +0.024] | 0.227 → 0.258, +0.032 [−0.030, +0.125] |
+
+**The chips now hear alike.** The odf at the kicks was about half the S3's on the nRF52840, lower on all 18 tracks; now it is lower on 5 of 18 and within 11% on every track. K_snare against the fold stays within noise on both (S3 +0.018 [−0.052, +0.098], nRF52840 +0.023 [−0.046, +0.105]).
+
+**What it overturns:**
+1. **The nRF52840 has no front-end fault.** Its kicks were right and the S3's were inflated. The work on its "kick contrast" ends here.
+2. **Lone hats aren't the nRF52840's problem.** They trigger 1.33 times a second on it and 1.40 on the S3 (1.10 when loud, where the splatter hid them). They are the shared detector's, and the host's.
+3. **The picker's weight was capped by distortion.** Above 0.23 the S3 seemed to lose too many snares under loud kicks. On clean captures it doesn't (the change from 0.215, per line of the capture, so approximate):
+
+| weight | nRF52840 kick / snare / drum F / on-drum | ESP32-S3 |
+|---|---|---|
+| 0.24 | −0.015 / −0.009 / +0.007 / +0.013 | −0.008 / −0.004 / +0.010 / +0.015 |
+| 0.26 | −0.029 / −0.017 / +0.011 / +0.023 | −0.015 / −0.007 / +0.018 / +0.029 |
+| 0.30 | −0.060 / −0.038 / +0.017 / +0.041 | −0.037 / −0.016 / +0.031 / +0.054 |
+
+   What is left is a plain trade of recall for precision on both chips. 0.215 stays: this is tuning on the tracks that judge it, and nothing here says the pattern lock would gain.
+
+**What still stands:** the peak-relative picker. On clean captures it beats the fixed delta on kicks and snares on both chips (+0.08 and +0.07 on the nRF52840, +0.09 and +0.08 on the S3) at the same drum F (within about 0.01). The nRF52840's results hardly move, so its rows in the sections above hold. The S3's don't: read them as "at overload".
+
+**What remains hard on both chips:** dubstep (kickR50 0.47 and 0.49) and trap (0.52 and 0.61), whose kicks sit at the picker's floor.
+
+**Next:** the S3 at overload. Dance floors run at 97–106 dB(A), more with the bass counted, so a device near the subwoofers can hear what the box was playing. There the S3 loses 0.10 of its snares and 0.055 of the fold's PL, and the nRF52840 nothing.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
