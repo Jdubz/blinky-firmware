@@ -1008,10 +1008,10 @@ bool SerialConsole::handleAudioStatusCommand(const char* cmd) {
         out_.print(s.max);
         out_.print(F(",\"gain\":"));
         out_.print(pdm.softwareGain(), 2);
-        out_.print(F(",\"wraps\":"));
-        out_.print(pdm.wraps());
-        out_.print(F(",\"wrapResyncs\":"));
-        out_.print(pdm.wrapResyncs());
+        out_.print(F(",\"flips\":"));
+        out_.print(pdm.flips());
+        out_.print(F(",\"falseHolds\":"));
+        out_.print(pdm.falseHolds());
         out_.print(F(",\"dmaOverflows\":"));
         out_.print(pdm.dmaOverflows());
         out_.print(F(",\"dmaSamplesLost\":"));

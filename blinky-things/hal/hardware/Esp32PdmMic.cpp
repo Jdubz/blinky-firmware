@@ -230,7 +230,7 @@ void Esp32PdmMic::poll() {
     }
 }
 
-// One DMA buffer, read into staging_: statistics, unwrapping, DC blocker, gain, then the callback.
+// One DMA buffer, read into staging_: statistics, overload repair, DC blocker, gain, then the callback.
 void Esp32PdmMic::deliver(int samples) {
     stagingCount_ = samples;
 
@@ -260,9 +260,9 @@ void Esp32PdmMic::deliver(int samples) {
     const float gain = (softwareGain_ > 1.01f) ? softwareGain_ : 1.0f;
     // A dropped DMA buffer is a splice: the samples either side of it aren't neighbours.
     const uint32_t overflows = dmaOverflows_;
-    if (overflows != unwrapOverflows_) {
-        unwrapOverflows_ = overflows;
-        unwrap_.reset();
+    if (overflows != overloadOverflows_) {
+        overloadOverflows_ = overflows;
+        overload_.reset();
     }
     if (!dcPrimed_) {
         dcPrevIn_ = staging_[0];  // start settled: no step from 0 to the offset
@@ -270,7 +270,7 @@ void Esp32PdmMic::deliver(int samples) {
         dcPrimed_ = true;
     }
     for (int i = 0; i < stagingCount_; i++) {
-        const float x = (float)unwrap_.next(staging_[i]);
+        const float x = overload_.next(staging_[i]);
         const float y = x - dcPrevIn_ + dcR_ * dcPrevOut_;
         dcPrevIn_ = x;
         dcPrevOut_ = y;
