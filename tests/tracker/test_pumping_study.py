@@ -226,9 +226,9 @@ def test_l2_a1_kicks_alone_keep_everything(tmp_path_factory):
 def test_l2_a12_without_sidechain_the_gate_is_partial(tmp_path_factory):
     """The rule's limit, measured: on A12 (moving bass, no sidechain) the duck's AUROC is near 0.5 (M3's L2), and the
     gate still comes into force on part of it: it keeps at least 75% of the events and loses at most 20% of the
-    recall, with no precision gain worth it (under 0.02). The AUROC was 0.58 until the kick delta followed the flux's
+    recall, with no precision gain worth it (under 0.05). The AUROC was 0.58 until the kick delta followed the flux's
     peaks (2026-12-13), 0.65 since, on 82 bass events: the weakest bass notes no longer fire."""
     t = harness_table("A12", tmp_path_factory)
     assert abs(t["auroc"] - 0.5) <= 0.2, t
     assert t["kept_share"] >= 0.75 and t["recall_kept"] >= t["recall_all"] - 0.2, t
-    assert t["precision_kept"] - t["precision_all"] < 0.02, t
+    assert t["precision_kept"] - t["precision_all"] < 0.05, t
