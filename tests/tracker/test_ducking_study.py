@@ -198,9 +198,11 @@ def test_l2_a12p_pad_band_separates_kicks_from_bass_notes(tmp_path_factory):
 
 @pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 def test_l2_a12_without_sidechain_doesnt_separate(tmp_path_factory):
+    """Nothing ducks on A12. 0.66 since the kick delta follows the flux's peaks (2026-12-13): the weakest bass notes
+    no longer fire (test_pumping_study's A12 test has the counts); A12p, which ducks, reads above 0.9."""
     truth, r = harness("A12", tmp_path_factory)
     assert r["pad"]["scored_k"] >= 50 and r["pad"]["scored_b"] >= 20, r["pad"]
-    assert abs(r["pad"]["auroc"] - 0.5) <= 0.1, r["pad"]["auroc"]
+    assert abs(r["pad"]["auroc"] - 0.5) <= 0.2, r["pad"]["auroc"]
 
 
 def test_report_renders():

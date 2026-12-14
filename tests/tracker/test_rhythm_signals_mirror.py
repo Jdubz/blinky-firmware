@@ -225,9 +225,8 @@ def test_old_events_are_dropped_at_32768_frames():
     """The chip stores frames mod 65536; an event EVENT_KEEP (32768) frames old is dropped, and a jump that long in the
     frame clock drops them all, so no stored age is ambiguous. Nothing reads an event older than about 6 s."""
     r = M.RhythmSignals()
-    frame(r, 0)
-    for f in (30, 60):
-        frame(r, f, True)
+    for f in range(61):
+        frame(r, f, f in (30, 60))
     frame(r, 30 + 32767)
     assert r.kicks.items == [30, 60]                             # 32767 frames old: kept
     frame(r, 30 + 32768)
