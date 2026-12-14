@@ -738,8 +738,10 @@ private:
 
     // `stream pcm`: the mic's raw samples, every whole block waiting (inputs/PcmStream.h has the format). Without room for
     // a line the block stays in the mic's ring and goes out at a later step. Not inlined: 1.3 KB of buffers.
+    // Whether a host is there is SerialOut's to judge: on the ESP32-S3 `Serial` reads false for milliseconds at a time
+    // (UsbLinkGate.h), and stopping on it lost 48 ms each time (the box's first capture, 2026-12-13).
     __attribute__((noinline)) void pcmLines() {
-        const bool on = SerialConsole::pcmStreamEnabled() && Serial;
+        const bool on = SerialConsole::pcmStreamEnabled();
         const AdaptiveMic& mic = tracker_->getMic();
         if (on && !pcmWasOn_) mic.startPcm(pcm_);
         pcmWasOn_ = on;
