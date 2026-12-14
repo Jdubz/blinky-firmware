@@ -28,9 +28,10 @@
  *      bit.
  *
  *  11. K_SNARE: its pattern is stage D's events alone; its lock is checked against those and the gated kicks, a kick
- *      within 3 frames of a stage D event counted once; the fold's lock stays on the gated kicks.
+ *      within 3 frames of a stage D event counted once, with stage D's 2 and the kick evidence's 4 frames of delay and
+ *      a report on any frame of the hit; the fold's lock stays on the gated kicks.
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-20. CI builds this file once per mutant and requires a failure
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-22. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
@@ -76,7 +77,7 @@ struct Drive {
         for (;; next++) {
             pl.onFrame(next);
             if (kick(next)) pl.onKick(next);
-            if (snare && snare(next)) pl.onSnare(next);
+            if (snare && next >= 2 && snare(next - 2)) pl.onSnare(next - 2);   // stage D decides 2 frames late
             if (next == to) { next++; return; }
         }
     }
@@ -129,7 +130,7 @@ struct PatternLockSignalTest {
 static void testSize() {
     std::printf("sizeof(PatternLockSignal) = %zu, sizeof(RhythmSignals) = %zu\n", sizeof(PatternLockSignal),
                 sizeof(RhythmSignals));
-    // 816 B on the host (the rings 272 + 136 B, three masks, two checks with their open runs: the signal's and the
+    // 832 B on the host (the rings 272 + 136 B, three masks, two checks with their open runs: the signal's and the
     // fold's)
     CHECK(sizeof(PatternLockSignal) <= 832, "PatternLockSignal %zu B over its 832 B share", sizeof(PatternLockSignal));
     CHECK(sizeof(RhythmSignals) <= 4096, "RhythmSignals %zu B over R6", sizeof(RhythmSignals));
@@ -675,16 +676,38 @@ static void testSnareTrain() {
         CHECK(d.bins() == one(13) && d.pl.locked() == same && d.pl.hits() == (same ? 16 : 8),
               "a kick %d frames from the event: %d/%d", off, d.pl.hits(), d.pl.historyLength());
     }
-    // a kick the kick evidence rejected is no miss
-    Drive rej(PatternLockSignal::K_SNARE);
-    const Events kicks = every32(21);
-    for (uint32_t c = 64; c <= 1400; c += 32) {
-        rej.run(c, kicks, every32(13));
-        for (uint32_t f = c - 31; f <= c; f++)
-            if (kicks(f)) rej.pl.reject(f);
-        rej.cycle(c, 0.0f, 32.0f);
+    // a kick the kick evidence rejects (4 frames after it) is no miss, wherever it falls against the report
+    for (uint32_t at = 0; at < 32; at++) {
+        Drive rej(PatternLockSignal::K_SNARE);
+        const Events kicks = every32(32 + at), snares = every32(32 + (at + 16) % 32);
+        for (uint32_t f = 0; f <= 1400; f++) {
+            rej.run(f, kicks, snares);
+            if (f >= 4 && kicks(f - 4)) rej.pl.reject(f - 4);
+            if (f >= 64 && f % 32 == 0) rej.cycle(f, 0.0f, 32.0f);
+        }
+        CHECK(rej.pl.locked() && rej.pl.hits() == 16, "rejected kicks on bin %u: %d/%d", (unsigned)at, rej.pl.hits(),
+              rej.pl.historyLength());
     }
-    CHECK(rej.pl.locked() && rej.pl.hits() == 16, "rejected kicks: %d/%d", rej.pl.hits(), rej.pl.historyLength());
+    // every place in the cycle, the report on its start or 6.5 frames into it: the stage D event is decided after a
+    // report that falls on it or on the next frame, its kick (the same hit, up to 3 frames either side) can fall on the
+    // other side of a report, and a prediction of the cycle that ended can wait for the next one. Always one hit.
+    for (int late = 0; late < 2; late++) {
+        const uint32_t rep = late ? 6 : 0;       // the report's frame in the cycle of 32
+        const float back = late ? 6.5f : 0.0f;
+        for (uint32_t at = 0; at < 32; at++) {
+            for (int off = -3; off <= 4; off++) {   // 4: no kick
+                Drive d(PatternLockSignal::K_SNARE);
+                const Events ks = off == 4 ? none : every32((uint32_t)(64 + (int)at + off)), sd = every32(64 + at);
+                for (uint32_t c = 64 + rep; c <= 1500; c += 32) {
+                    d.run(c, ks, sd);
+                    d.cycle(c, back, 32.0f);
+                }
+                CHECK(d.pl.predictedCount() == 1 && d.pl.locked() && d.pl.historyLength() == 16 && d.pl.hits() == 16,
+                      "report %u, event %u, kick %d: %d predicted, %d/%d", (unsigned)rep, (unsigned)at, off,
+                      d.pl.predictedCount(), d.pl.hits(), d.pl.historyLength());
+            }
+        }
+    }
 }
 
 int main() {

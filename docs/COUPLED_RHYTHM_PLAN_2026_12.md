@@ -6145,7 +6145,9 @@ So what differs is in K_snare's own inputs, the kick and snare events, after the
 |---|---|---|---|
 | the gated kicks (as it was) | 0.40 | 0.67 / 0.40 | 0.705 |
 | the snare score's events (the trial) | 0.15 | 0.73 / 0.47 | 0.582 |
-| **both, a kick within 3 frames of a snare event counted once** | **0.50** | **0.65 / 0.37** | **0.731** |
+| **both, a kick within 3 frames of a snare event counted once** | **0.43** | **0.69 / 0.37** | **0.727** |
+
+The check stops 5 frames before the cycle report: stage D decides an event 2 frames after its frame, so a check up to the report missed events there or counted one hit twice (found in #501's review; that first form read 0.731 with the lock on for 0.50).
 
 The fold's lock stays on the gated kicks. The lock's check is screened on the recordings only; the next pattern-lock job on the chips reads it there. The predictions are the ones the chips tested.
 
