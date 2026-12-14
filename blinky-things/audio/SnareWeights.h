@@ -90,8 +90,8 @@ struct SnareCfgS3 {
     static constexpr float wRaw(int i) { return SnareCfgS3Data::W_RAW[i]; }
     static constexpr float wZ(int j) { return SnareCfgS3Data::W_Z[j]; }
     static constexpr float BIAS = -9.01152051f;
-    static constexpr float TAU = 0.3f;
-    static constexpr float LOGIT_TAU = -0.84729786f;   // event iff logit >= this
+    static constexpr float TAU = 0.05f;
+    static constexpr float LOGIT_TAU = -2.94443898f;   // event iff logit >= this
     static constexpr float ALPHA = 0.03125f;
     static constexpr float ANCHOR_Q = 0.75f;
     static constexpr float Q_STEP = 0.25f;
@@ -129,8 +129,8 @@ struct SnareCfgNrf {
     static constexpr float wRaw(int i) { return SnareCfgNrfData::W_RAW[i]; }
     static constexpr float wZ(int j) { return SnareCfgNrfData::W_Z[j]; }
     static constexpr float BIAS = -9.01152051f;
-    static constexpr float TAU = 0.3f;
-    static constexpr float LOGIT_TAU = -0.84729786f;   // event iff logit >= this
+    static constexpr float TAU = 0.05f;
+    static constexpr float LOGIT_TAU = -2.94443898f;   // event iff logit >= this
     static constexpr float ALPHA = 0.03125f;
     static constexpr float ANCHOR_Q = 0.75f;
     static constexpr float Q_STEP = 0.25f;
