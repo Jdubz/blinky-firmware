@@ -41,12 +41,12 @@ KICK_PEAK_WEIGHT, KICK_PEAK_TAU = 0.4, 4.0 * 62.5   # RhythmSignals.h: the share
 
 def peak_delta(x: np.ndarray, floor: float) -> np.ndarray:
     """The kick picker's delta per frame: KICK_PEAK_WEIGHT times the largest value before the frame, each aged by exp(-age / tau)
-    (OnsetPeakLevel.h), at least floor. Written as that maximum, not as the chip's recursion."""
+    from the frame after it (OnsetPeakLevel.h: delta[t] = weight * v[t-1]), at least floor. Written as that maximum, not as the chip's recursion."""
     x = np.asarray(x, float)
     n, tau = np.arange(len(x)), KICK_PEAK_TAU
     logs = np.where(x > 0, np.log(np.maximum(x, 1e-300)), -np.inf) + n / tau
     best = np.concatenate([[-np.inf], np.maximum.accumulate(logs)[:-1]]) if len(x) else logs
-    return np.maximum(floor, KICK_PEAK_WEIGHT * np.exp(best - n / tau))
+    return np.maximum(floor, KICK_PEAK_WEIGHT * np.exp(best - (n - 1) / tau))
 
 
 def pick_events(x: np.ndarray, delta, pre_max: int = PRE_MAX, pre_avg: int = PRE_AVG,
