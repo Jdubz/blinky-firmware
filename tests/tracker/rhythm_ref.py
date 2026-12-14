@@ -36,17 +36,32 @@ PRE_AVG = 6   # frames averaged for the threshold (100 ms)
 MIN_GAP = 3   # frames between events (50 ms)
 
 
-def pick_events(x: np.ndarray, delta: float, pre_max: int = PRE_MAX, pre_avg: int = PRE_AVG,
+KICK_PEAK_WEIGHT, KICK_PEAK_TAU = 0.4, 4.0 * 62.5   # RhythmSignals.h: the share of the recent peak; 4 s in frames
+
+
+def peak_delta(x: np.ndarray, floor: float) -> np.ndarray:
+    """The kick picker's delta per frame: KICK_PEAK_WEIGHT times the largest value before the frame, each aged by exp(-age / tau)
+    (OnsetPeakLevel.h), at least floor. Written as that maximum, not as the chip's recursion."""
+    x = np.asarray(x, float)
+    n, tau = np.arange(len(x)), KICK_PEAK_TAU
+    logs = np.where(x > 0, np.log(np.maximum(x, 1e-300)), -np.inf) + n / tau
+    best = np.concatenate([[-np.inf], np.maximum.accumulate(logs)[:-1]]) if len(x) else logs
+    return np.maximum(floor, KICK_PEAK_WEIGHT * np.exp(best - n / tau))
+
+
+def pick_events(x: np.ndarray, delta, pre_max: int = PRE_MAX, pre_avg: int = PRE_AVG,
                 min_gap: int = MIN_GAP) -> np.ndarray:
     """Frame indices where x is the maximum of the last pre_max+1 frames, at least delta above their
-    pre_avg+1-frame mean, and min_gap frames after the previous event. Causal: frame n uses n and earlier."""
+    pre_avg+1-frame mean, and min_gap frames after the previous event. Causal: frame n uses n and earlier.
+    delta: one value, or one per frame (peak_delta)."""
     x = np.asarray(x, float)
+    delta = np.broadcast_to(np.asarray(delta, float), x.shape)
     out, last = [], -10 ** 9
     for n in range(len(x)):
         a, b = max(0, n - pre_max), max(0, n - pre_avg)
         if x[n] < x[a:n + 1].max():
             continue
-        if x[n] < x[b:n + 1].mean() + delta:
+        if x[n] < x[b:n + 1].mean() + delta[n]:
             continue
         if n - last < min_gap:
             continue

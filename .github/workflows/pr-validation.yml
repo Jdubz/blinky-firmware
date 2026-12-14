@@ -663,7 +663,7 @@ jobs:
         done
 
     # The flux picker's delta from the ODF's recent peaks (OnsetPeakLevel.h, plan 7a): known answers, then each must-fail
-    # mutant (OPL_MUTANT 1-6) must fail them.
+    # mutant (OPL_MUTANT 1-7) must fail them.
     - name: OnsetPeakLevel unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
@@ -671,7 +671,7 @@ jobs:
             -fno-sanitize-recover=all -Iblinky-things tests/unit/test_onset_peak_level.cpp -o build/test_onset_peak_level
           build/test_onset_peak_level
         done
-        for m in $(seq 1 6); do
+        for m in $(seq 1 7); do
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -DOPL_MUTANT=$m -Iblinky-things tests/unit/test_onset_peak_level.cpp \
             -o build/test_onset_peak_level_m$m
           if build/test_onset_peak_level_m$m > build/opl_mutant_$m.txt; then

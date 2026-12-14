@@ -41,7 +41,7 @@ import rhythm_signals_ref as M
 from confidence_study import read_patterns, tracker_cycles
 
 FPS = 62.5
-KICK_DELTA = 0.02                  # RhythmSignals::KICK_DELTA (phase2_study.DEFAULT_DELTA_K, the LOTO fit)
+KICK_DELTA = 0.02                  # RhythmSignals::KICK_DELTA, the kick delta's floor (phase2_study.DEFAULT_DELTA_K)
 HIGH_DELTA = 0.002745              # RhythmSignals::HIGH_DELTA (phase2_study.DEFAULT_DELTA_H, the all-tracks fit)
 PRESENCE_FRAMES = 125              # phase2_study.PRESENCE_S (2 s) in frames
 EVIDENCE_FRAMES = 125              # S1's and S2's music gate: a kick event at most 2 s back, inclusive (plan 4.5)
@@ -148,6 +148,11 @@ def frame_numbers(run: Run) -> np.ndarray:
     return np.asarray([int(ins[0]) for _, ins, _ in run.f_rows], np.int64)
 
 
+def kick_or_fixed_delta(x: np.ndarray, col: int, delta: float) -> np.ndarray:
+    """The picker's delta per frame: the kicks' (bass flux, col 1) follows the flux's recent peaks, the highs' is fixed."""
+    return RR.peak_delta(x, delta) if col == 1 else np.full(len(x), float(delta))
+
+
 def ref_event_rows(run: Run, col: int, delta: float) -> np.ndarray:
     """The reference picker (rhythm_ref.pick_events, float64) on the firmware's exact inputs (the trace's onFrame
     inputs: bass flux col 1, high flux col 2), gated as phase2_study.gated does (an event counts within 2 s, here 125
@@ -155,7 +160,7 @@ def ref_event_rows(run: Run, col: int, delta: float) -> np.ndarray:
     x = np.asarray([ins[col] for _, ins, _ in run.f_rows], float)
     sf = np.asarray([ins[3] for _, ins, _ in run.f_rows], float)
     fr = frame_numbers(run)
-    picks = RR.pick_events(x, delta)
+    picks = RR.pick_events(x, kick_or_fixed_delta(x, col, delta))
     pres = RR.pick_events(sf, P.PRESENCE_DELTA, pre_avg=P.PRESENCE_AVG, min_gap=2)
     if not len(picks) or not len(pres):
         return picks[:0]
@@ -188,9 +193,10 @@ def compare_events_exact(run: Run, which: str) -> dict:
     ref = ref_event_rows(run, col, delta)
     x = np.asarray([ins[col] for _, ins, _ in run.f_rows], float)
     only_fw, only_ref = diff_rows(fw, ref)
+    deltas = kick_or_fixed_delta(x, col, delta)
     diffs, unexplained, ties = [], [], []
     for n, side in sorted([(n, "fw") for n in only_fw] + [(n, "ref") for n in only_ref]):
-        m = pick_margin(x, n, delta)
+        m = pick_margin(x, n, deltas[n])
         tie = m <= TIE * max(1e-3, abs(float(x[n])))
         after_tie = any(0 < n - t <= RR.MIN_GAP for t in ties)
         if tie:
@@ -1099,6 +1105,7 @@ MUTANTS = {
     # name: (what it gets wrong, run -> context manager or mutated run)
     "dead_high_band": "high-band events never fire (the pre-2026-12-03 chip)",
     "kick_delta_0.03": "the kick picker at a delta other than the fitted 0.02",
+    "kick_delta_fixed": "the kick picker at its floor alone, deaf to the flux's recent peaks (before 2026-12-13)",
     "s1_x2_other_family": "the supervisor treats x2 / x4 as different families (plan 4.5 mutation)",
     "s1_switch_mid_cycle": "the supervisor switches at the decision, not the cycle boundary (plan 4.5 mutation)",
     "s2_x2_disagrees": "agreement counts x2 as disagreement (plan 4.6 mutation)",
@@ -1121,6 +1128,9 @@ def mutant_failures(run: Run, name: str) -> list[str]:
     if name == "kick_delta_0.03":
         import sys
         with _patch(sys.modules[__name__], "KICK_DELTA", 0.03):
+            return failures(cross_reference(run))
+    if name == "kick_delta_fixed":
+        with _patch(RR, "KICK_PEAK_WEIGHT", 0.0):
             return failures(cross_reference(run))
     if name == "s1_x2_other_family":
         with _patch(RR, "fold_to", _x1_only), _patch(RR, "family_ratio", lambda a, b, tol=RR.FAMILY_TOL: 1.0 if _x1_family(a, b, tol) else None):

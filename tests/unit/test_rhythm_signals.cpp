@@ -421,9 +421,7 @@ static void testKickHighVoteAndEvidence() {
 // the frame clock: no stored age is ambiguous. S1's evidence keeps the last kick's full frame.
 static void testEventsDroppedAt32768() {
     RhythmSignals r;
-    frame(r, 0, false);
-    frame(r, 30, true);
-    frame(r, 60, true);
+    for (uint32_t f = 0; f <= 60; f++) frame(r, f, f == 30 || f == 60);
     frame(r, 30 + 32767, false);
     CHECK(RhythmSignalsTest::kicksKept(r) == 2, "32767 frames old: kept (%d)", RhythmSignalsTest::kicksKept(r));
     frame(r, 30 + 32768, false);

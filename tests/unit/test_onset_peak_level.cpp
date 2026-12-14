@@ -7,7 +7,9 @@
  *      and its share one period later.
  *   4. Scale-free above the floor: an ODF k times larger gives a delta k times larger.
  *   5. One bang at 2.5 times the music's peaks is forgotten within 4 s; the delta never rises while the ODF is 0.
- * Must-fail mutants: OPL_MUTANT 1-6. CI builds this file once per mutant and requires a failure.
+ *   6. At another rate with its own floor (the kick picker's, 16 ms frames), skipped steps age the level as steps of
+ *      silence do.
+ * Must-fail mutants: OPL_MUTANT 1-7. CI builds this file once per mutant and requires a failure.
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_onset_peak_level.cpp -o build/test_onset_peak_level
  */
@@ -82,6 +84,20 @@ int main() {
         CHECK(!rose);
         CHECK(p.level() < 40.0f);
         CHECK(p.level() > 35.0f);
+    }
+    {   // 6. the kick picker's use
+        constexpr float D2 = OnsetPeakLevel::DECAY * OnsetPeakLevel::DECAY;
+        OnsetPeakLevel a, b;
+        CHECK(a.delta(0.4f, 0.02f) == 0.02f);
+        a.step(1.0f, D2);
+        b.step(1.0f, D2);
+        CHECK(near(a.delta(0.4f, 0.02f), 0.4f, 1e-6f));
+        for (int i = 0; i < 250; i++) a.step(0.0f, D2);
+        b.skip(250, D2);
+        CHECK(near(a.level(), std::exp(-1.0f), 1e-3f));
+        CHECK(near(a.level(), b.level(), 1e-4f));
+        b.skip(40000, D2);
+        CHECK(b.delta(0.4f, 0.02f) == 0.02f);
     }
     std::printf("%d/%d onset peak level checks passed\n", g_total - g_failed, g_total);
     return g_failed ? 1 : 0;

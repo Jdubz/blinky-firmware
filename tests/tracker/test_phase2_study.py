@@ -79,11 +79,12 @@ def test_high_delta_is_the_chips():
 
     import rhythm_signals_ref as RSR
     h = (Path(__file__).resolve().parents[2] / "blinky-things/audio/RhythmSignals.h").read_text()
-    chip = {k: float(re.search(rf"float {k} = ([0-9.e-]+)f;", h).group(1)) for k in ("KICK_DELTA", "HIGH_DELTA")}
+    chip = {k: float(re.search(rf"float {k} = ([0-9.e-]+)f;", h).group(1)) for k in ("KICK_DELTA", "HIGH_DELTA", "KICK_PEAK_WEIGHT")}
     assert P.DEFAULT_DELTA_H == RSR.HIGH_DELTA
     assert chip["HIGH_DELTA"] == pytest.approx(float(RSR.HIGH_DELTA), rel=1e-6)
     assert chip["KICK_DELTA"] == pytest.approx(float(RSR.KICK_DELTA), rel=1e-6)
     assert P.DEFAULT_DELTA_K == pytest.approx(float(RSR.KICK_DELTA), rel=1e-6)
+    assert chip["KICK_PEAK_WEIGHT"] == P.RR.KICK_PEAK_WEIGHT == pytest.approx(float(RSR.KICK_PEAK_WEIGHT), rel=1e-6)
     assert P.HIGH_DELTA_GRID.min() <= chip["HIGH_DELTA"] <= P.HIGH_DELTA_GRID.max()
 
 

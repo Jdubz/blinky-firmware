@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "KickEvidence.h"
+#include "OnsetPeakLevel.h"
 #include "PatternLockSignal.h"
 #include "SnareScore.h"
 
@@ -65,7 +66,13 @@ public:
     static constexpr int PRE_MAX = 2;            // picker: frames looked back for the maximum (30 ms)
     static constexpr int PRE_AVG = 6;            // picker: frames averaged for the threshold (100 ms)
     static constexpr int MIN_GAP = 3;            // picker: frames between events (50 ms)
-    static constexpr float KICK_DELTA = 0.02f;   // bass-flux picker delta (leave-one-track-out fit, phase 2)
+    // The bass-flux picker's delta: KICK_PEAK_WEIGHT of the flux's own recent peaks (OnsetPeakLevel.h), at least
+    // KICK_DELTA (leave-one-track-out fit, phase 2, on audio at -50 dB). The bass flux grows with the level, so the
+    // floor alone fires on bass notes in louder audio: 2.7 events a second at -50 dB, 6.7 at -20 dB and on both chips.
+    // The weight is the one tried that gives -20 dB the event rate the floor was fitted at, never a score's choice.
+    static constexpr float KICK_DELTA = 0.02f;
+    static constexpr float KICK_PEAK_WEIGHT = 0.4f;
+    static constexpr float KICK_PEAK_DECAY = OnsetPeakLevel::DECAY * OnsetPeakLevel::DECAY;   // 4 s, per 16 ms frame
     // high-band picker delta, on getHighFlux (a per-bin mean, peaks 0.003-0.02): the leave-one-track-out fit
     // against the human snares, all tracks (phase2_study.py, plan section 9, "Fixed 2026-12-03"); the kick delta, 0.02,
     // never fired on it
@@ -215,7 +222,10 @@ public:
         if (presence_.step(superFlux, PRESENCE_DELTA, PRE_MAX, PRESENCE_AVG, PRESENCE_MIN_GAP, frame))
             lastPresence_ = frame, havePresence_ = true;
         const bool present = havePresence_ && frame - lastPresence_ <= PRESENCE_FRAMES;
-        const bool kick = kickPick_.step(bassFlux, KICK_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) && present;
+        if (haveFrame_ && frame - lastFrame_ > 1) kickPeak_.skip(frame - lastFrame_ - 1, KICK_PEAK_DECAY);
+        const bool kick = kickPick_.step(bassFlux, kickPeak_.delta(KICK_PEAK_WEIGHT, KICK_DELTA), PRE_MAX, PRE_AVG,
+                                         MIN_GAP, frame) && present;
+        kickPeak_.step(bassFlux, KICK_PEAK_DECAY);
         const bool high = highPick_.step(highFlux, HIGH_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) && present;
         // Drop events EVENT_KEEP frames old (all of them after a jump that long), so every stored age is < 65536.
         if (haveFrame_ && frame - lastFrame_ >= EVENT_KEEP) kicks_.count = highs_.count = 0;
@@ -1014,6 +1024,7 @@ private:
     // pickers and events
     Picker<16> presence_;            // needs PRESENCE_AVG + 1 = 13
     Picker<8> kickPick_, highPick_;   // need PRE_AVG + 1 = 7
+    OnsetPeakLevel kickPeak_;         // the bass flux's recent peaks
     uint32_t lastPresence_ = 0;
     EventRing kicks_, highs_;
     uint32_t lastKick_ = 0, lastFrame_ = 0;   // full frames: S1's evidence, and the jump check of the rings

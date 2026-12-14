@@ -20,7 +20,8 @@ import numpy as np
 F = np.float32
 FPS = F(62.5)
 PRE_MAX, PRE_AVG, MIN_GAP = 2, 6, 3
-KICK_DELTA = F(0.02)
+KICK_DELTA = F(0.02)       # the kick delta's floor
+KICK_PEAK_WEIGHT, KICK_PEAK_DECAY = F(0.4), F(F(0.998002) * F(0.998002))   # OnsetPeakLevel.h, per 16 ms frame
 HIGH_DELTA = F(0.002745)   # RhythmSignals.h: the snare fit on getHighFlux (phase2_study.py, plan §9, 2026-12-03)
 PRESENCE_DELTA, PRESENCE_AVG, PRESENCE_MIN_GAP = F(8.0), 12, 2
 PRESENCE_FRAMES = EVIDENCE_FRAMES = 125
@@ -260,6 +261,7 @@ class RhythmSignals:
         self.lock_frame = 0
         self.support, self.last_support_frame = NAN, 0
         self.agree, self.agree_lock = NAN, NAN
+        self.kick_level = F(0)   # the bass flux's recent peaks
         self.alpha = [0] * MAX_BINS
         self.beta = [0] * MAX_BINS
         self.gate_c, self.gate_n = [0] * MAX_BINS, [0] * MAX_BINS   # the kick gate's slot counts (plan 4.25)
@@ -279,7 +281,12 @@ class RhythmSignals:
         if self.presence.step(sflux, PRESENCE_DELTA, PRE_MAX, PRESENCE_AVG, PRESENCE_MIN_GAP, frame):
             self.last_presence, self.have_presence = frame, True
         present = self.have_presence and frame - self.last_presence <= PRESENCE_FRAMES
-        kick = self.kick_pick.step(bass, KICK_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) and present
+        if self.have_frame and ((frame - self.last_frame) & 0xFFFFFFFF) > 1:
+            gap = ((frame - self.last_frame) & 0xFFFFFFFF) - 1
+            self.kick_level = F(self.kick_level * F(KICK_PEAK_DECAY ** F(gap)))
+        delta = max(KICK_DELTA, F(KICK_PEAK_WEIGHT * self.kick_level))
+        kick = self.kick_pick.step(bass, delta, PRE_MAX, PRE_AVG, MIN_GAP, frame) and present
+        self.kick_level = max(F(bass), F(self.kick_level * KICK_PEAK_DECAY))
         hi = self.high_pick.step(high, HIGH_DELTA, PRE_MAX, PRE_AVG, MIN_GAP, frame) and present
         if self.have_frame and ((frame - self.last_frame) & 0xFFFFFFFF) >= EVENT_KEEP:
             self.kicks.items, self.highs.items = [], []

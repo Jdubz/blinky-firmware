@@ -132,7 +132,9 @@ def evidence(event_frames: np.ndarray, frame: int) -> bool:
 
 
 def kick_events(frames: np.ndarray, delta: float) -> np.ndarray:
-    ev = frames["t"].astype(float)[RR.pick_events(frames["bassflux"].astype(float), delta)]
+    """delta: the floor; above it the delta follows the flux's recent peaks (rhythm_ref.peak_delta)."""
+    x = frames["bassflux"].astype(float)
+    ev = frames["t"].astype(float)[RR.pick_events(x, RR.peak_delta(x, delta))]
     return gated(ev, presence_times(frames))
 
 
