@@ -753,7 +753,7 @@ private:
             LineBuffer line(BLINKY_SERIAL);
             line.print(F("{\"type\":\"PCM\",\"i\":"));
             line.print(first);
-            line.print(F(",\"b\":\""));
+            line.print(F(",\"s\":\""));
             // 24 samples (48 bytes, 64 characters) at a time; the last piece is shorter
             for (uint32_t k = 0; k < PcmStream::BLOCK; k += 24) {
                 const uint32_t n = PcmStream::BLOCK - k < 24 ? PcmStream::BLOCK - k : 24;

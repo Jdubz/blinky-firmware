@@ -34,7 +34,7 @@ int main() {
     CHECK(b64("foob") == "Zm9vYg==" && b64("fooba") == "Zm9vYmE=" && b64("foobar") == "Zm9vYmFy");
     CHECK(b64("\xfb\xff\xbf") == "+/+/");
     CHECK(PcmStream::B64_LEN == 684 && PcmStream::MAX_LINE <= 768);
-    CHECK(std::strlen("{\"type\":\"PCM\",\"i\":4294967295,\"b\":\"") + PcmStream::B64_LEN + std::strlen("\"}\r\n") <=
+    CHECK(std::strlen("{\"type\":\"PCM\",\"i\":4294967295,\"s\":\"") + PcmStream::B64_LEN + std::strlen("\"}\r\n") <=
           PcmStream::MAX_LINE);
 
     // Random block sizes, across the index's wrap at 2^32: every sample once, in order, nothing from before the start

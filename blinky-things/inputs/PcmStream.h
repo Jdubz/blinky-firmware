@@ -4,7 +4,7 @@
 //
 // A second reader on AdaptiveMic's sample ring: no memory of its own beyond an index, and the analysis's reader isn't
 // touched. Whole blocks of BLOCK samples go out, one line each:
-//   {"type":"PCM","i":<absolute index of the first sample>,"b":"<base64 of BLOCK little-endian int16>"}
+//   {"type":"PCM","i":<absolute index of the first sample>,"s":"<base64 of BLOCK little-endian int16>"}
 // Nothing is lost silently: "i" counts samples since the mic started, so a gap in it is exactly what was lost. A line that
 // doesn't fit the USB ring waits in the sample ring (128 ms); past that the oldest samples are skipped and counted.
 //
