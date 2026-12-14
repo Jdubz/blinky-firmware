@@ -2336,7 +2336,7 @@ All four use the fold's rule (§9's `sfold`: up to 12 epochs, recency decay 0.2 
    - This is Davies & Plumbley's consistency before a switch, and Robertson's "stability of output", applied to the pattern.
    - **Target:** flicker and agreement under shifts.
    - **Cost:** one extra cycle of the old pattern at each real change.
-4. **K_snare: the fold's rule on the gated kick events and snare stage D's events together.** The anchors are kicks and snares. Snare D alone was +0.018 (n.s.).
+4. **K_snare: the fold's rule on the gated kick events and snare stage D's events together.** The anchors are kicks and snares. Snare D alone was +0.018 (n.s.). **Since 2026-12-14 the train is stage D's events alone** (§9, "The kick events leave the lock signal"), and its lock is checked against those and the gated kicks.
    - **Target:** the snare-only anchors, matched at 0.237 by `sfold_kicks` (§9).
    - **Cost:** more false events.
    - The harness runs the nRF52840's trimmed snare score. The ESP32-S3's full score would differ.
@@ -2883,7 +2883,8 @@ In order:
    - **d. The chips' K_snare against the host's (open):** K_snare loses about 0.07 PL between the host and both chips on the same seconds, and the fold nothing (§9, "Where the chips' pattern lock falls short"). Compare the kick and snare D events themselves, host against chip, on the five tracks that lose most, before changing anything.
      - **Compared 2026-12-13 (§9, "The events behind the gap"):** on the chips the kick events fire on bass notes, the snare score sits low, and the kick check confirms half as many real kicks as on the host. Fixing the first alone, a kick delta that follows the bass flux's peaks, gained +0.060 on the host and nothing on the chips (#492, not adopted).
      - **Closed for the snare score 2026-12-13 (§9, "The host on the chips' own mics"):** run on the chips' mic recordings, the host gives the chips' K_snare (per-track correlation 0.96 and 0.97), so the gap is mostly the sound. The snare cut-off goes from 0.30 to 0.05: K_snare +0.028 on the nRF52840 and +0.034 on the S3, adopted (#499).
-     - **Next:** the kick check (`KickEvidence`), also fitted on clean audio, refitted and screened on the recordings with each track held out, then confirmed on the chips.
+     - **Closed for the kick events 2026-12-14 (§9, "The kick events leave the lock signal"):** no cut-off of the kick check helps, and K_snare without any kick events does better on both chips (+0.024 and +0.035), adopted. Its lock is checked against kicks and snare events together.
+     - **Next:** why a better hit detector loses on techno-minimal-01, and what separates a hit that carries the pattern from one that doesn't.
 8. **The combination stage (owner, 2026-12-09). Done 2026-12-12 (§4.29, §9 "The evidence vote"): an evidence vote of kicks, snares, onsets and the fold didn't beat `K_snare`, so `K_snare` alone is the answer and nothing was merged. The brief, as it stood:** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -6108,6 +6109,45 @@ So what differs is in K_snare's own inputs, the kick and snare events, after the
 - **What gains:** techno-minimal-emotion (+0.25, +0.15) and techno-deep-ambience (+0.09, +0.15), both among the tracks that lost most between host and chips; then trap and dnb-liquid. trance-goa (−0.06, −0.02) and dnb-energetic (−0.05, −0.01) lose a little.
 - **The trade:** on clean audio K_snare falls 0.024 [−0.055, +0.001]. One fixed number fits one way of listening, and the devices listen through a mic.
 - **Against the fold** K_snare is now at +0.054 [−0.020, +0.140] on the S3, still within noise (Holm p 0.23).
+
+### The kick events leave the lock signal (2026-12-14): adopted
+
+**Retuning the kick check doesn't help.** `KickEvidence`'s 6.02 dB was fitted on clean audio. On the chips' own scores (job 33034e89bbdb, human kicks, each track held out) both chips choose 3.5 dB, which confirms about 0.60 of the real kicks and 0.36 of the other events, against 0.33 and 0.17. On the mic recordings K_snare then loses (nRF52840 −0.015, ESP32-S3 −0.031), so it isn't adopted. The check is weak through a mic whatever the cut-off: AUC 0.63 and 0.65.
+
+**The kick events were the problem.** `PatternLockSignal::reject()` drops each rejected kick outright. (The relative per-slot gate is S3's memory, not this signal's.) On the recordings, with the snare cut-off at 0.05:
+
+| kick events in K_snare | nRF52840 | ESP32-S3 |
+|---|---|---|
+| all | 0.213 | 0.211 |
+| confirmed at 6.02 dB (as it was) | 0.289 | 0.303 |
+| none | 0.318 | 0.320 |
+
+**Why the snare score is enough:** at 0.05 it fires on drum hits, not only snares. On the chips (job 95a313db8fe0) 82% of its events land on a labelled kick or snare (24% by chance). It finds 0.67 and 0.69 of the snares and 0.38 and 0.32 of the kicks that have no snare with them.
+
+**A better hit detector didn't help either.** The same score refitted on the recordings for "a kick or a snare", each track held out, finds hits far better (F 0.725 against 0.608), but its K_snare is 0.300 and 0.296: +0.010 and −0.007 against the signal as it was, and below the plain snare score. techno-minimal-01 alone loses about 0.28. Why isn't known. So hit F doesn't predict the pattern lock, and only the pattern lock decides.
+
+**The change:** K_snare's train is the snare score's events alone. On the chips (job 6a506621a3c3 against 95a313db8fe0, two runs, 18 tracks, scoring run 49253924539; rule fixed before the data: K_snare up on both chips, by 0.01 on average, with neither drum F nor the fold down by more than 0.02):
+
+| | nRF52840 | ESP32-S3 |
+|---|---|---|
+| K_snare PL | +0.024 [−0.007, +0.069], 12/6 | +0.035 [+0.006, +0.077], 13/5 |
+| fold PL (control) | −0.014 | −0.002 |
+| drum F | −0.000 | +0.001 |
+| K_snare minus the fold, now | +0.087 [−0.004, +0.193] | +0.092 [+0.007, +0.189] |
+
+- **Met: adopted.** Averaged over the chips +0.030 [+0.001, +0.073]. techno-minimal-emotion gives most of it (+0.33 on both); without it +0.012.
+- **Against the fold** it isn't a decided gain yet (PL_f, Holm p 0.125 on the nRF52840 and 0.077 on the S3).
+- The fold doesn't read what changed, so its −0.014 is the difference between two jobs.
+
+**The lock's check.** The trial build checked the lock against the snare score's events only, and it was on for 0.2 of the time instead of 0.5. Three checks on the recordings, per 4 s window: the lock on, against the window's own F ≥ 0.5 (rule fixed first: the highest balanced accuracy, the old check unless beaten by 0.02):
+
+| the predictions are checked against | lock on | F locked / not | balanced accuracy |
+|---|---|---|---|
+| the gated kicks (as it was) | 0.40 | 0.67 / 0.40 | 0.705 |
+| the snare score's events (the trial) | 0.15 | 0.73 / 0.47 | 0.582 |
+| **both, a kick within 3 frames of a snare event counted once** | **0.50** | **0.65 / 0.37** | **0.731** |
+
+The fold's lock stays on the gated kicks. The lock's check is screened on the recordings only; the next pattern-lock job on the chips reads it there. The predictions are the ones the chips tested.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 

@@ -27,7 +27,10 @@
  *      (the sequence count); the stream's text exactly, its longest within RECORD_CHARS, its masks read back bit for
  *      bit.
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-16. CI builds this file once per mutant and requires a failure
+ *  11. K_SNARE: its pattern is stage D's events alone; its lock is checked against those and the gated kicks, a kick
+ *      within 3 frames of a stage D event counted once; the fold's lock stays on the gated kicks.
+ *
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-20. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
@@ -69,10 +72,11 @@ struct Drive {
     bool started = false;
     explicit Drive(uint8_t variant = PatternLockSignal::K, uint32_t start = 0) : next(start) { pl.setVariant(variant); }
     // frames up to and including `to`
-    void run(uint32_t to, const Events& kick) {
+    void run(uint32_t to, const Events& kick, const Events& snare = nullptr) {
         for (;; next++) {
             pl.onFrame(next);
             if (kick(next)) pl.onKick(next);
+            if (snare && snare(next)) pl.onSnare(next);
             if (next == to) { next++; return; }
         }
     }
@@ -492,7 +496,7 @@ static void testRecordFields() {
     const std::vector<float> on = peakAt(33, 13);
     uint32_t seq0 = PatternLockSignalTest::seq(d.pl);
     for (uint32_t s = 64; s <= 1000; s += 32) {
-        d.run(s, k);
+        d.run(s, k, k);   // each hit a kick and a stage D event (K_snare's train)
         d.cycle(s, 0.25f, 32.0f, on.data(), 33);
     }
     CHECK(PatternLockSignalTest::seq(d.pl) == seq0 + 2u * d.pl.cycles(), "the sequence count: %u after %u reports",
@@ -631,6 +635,58 @@ static void testOneMatchWindow() {
     }
 }
 
+// --- 11 ---
+static Events every32(uint32_t at) {
+    return [at](uint32_t f) { return f >= at && (f - at) % 32 == 0; };
+}
+
+static void testSnareTrain() {
+    // cycles of 32 frames from 64; stage D's events on bin 13, kicks on bin 21 (8 frames later) or within one hit of 13
+    const Events none = [](uint32_t) { return false; };
+    const std::vector<float> onKick = peakAt(32, 21);
+    const auto drive = [](Drive& d, const Events& k, const Events& s, const float* fold) {
+        for (uint32_t c = 64; c <= 1400; c += 32) {
+            d.run(c, k, s);
+            d.cycle(c, 0.0f, 32.0f, fold, fold ? 32 : 0);
+        }
+    };
+    // the pattern is stage D's alone, and K's is the kicks' alone
+    Drive sn(PatternLockSignal::K_SNARE), k(PatternLockSignal::K);
+    drive(sn, every32(21), every32(13), onKick.data());
+    drive(k, every32(21), every32(13), nullptr);
+    CHECK(sn.bins() == one(13), "K_snare reads stage D's events alone: %s", str(sn.bins()).c_str());
+    CHECK(k.bins() == one(21), "K reads the kicks alone: %s", str(k.bins()).c_str());
+    // the kick it doesn't predict is a miss every cycle: hit, miss, hit, miss never locks
+    CHECK(!sn.pl.locked() && sn.pl.hits() == 8 && sn.pl.historyLength() == 16, "an unpredicted kick is a miss: %d/%d",
+          sn.pl.hits(), sn.pl.historyLength());
+    // the fold on the kicks locks: its check reads the gated kicks only, so stage D's events aren't its misses
+    CHECK(sn.pl.foldLocked() && sn.pl.foldHits() == 16, "the fold's lock stays on the kicks: %d/%d", sn.pl.foldHits(),
+          sn.pl.foldHistoryLength());
+    // no kicks at all: stage D's own events are the hits
+    Drive alone(PatternLockSignal::K_SNARE);
+    drive(alone, none, every32(13), nullptr);
+    CHECK(alone.bins() == one(13) && alone.pl.locked() && alone.pl.hits() == 16, "stage D's events confirm: %d/%d",
+          alone.pl.hits(), alone.pl.historyLength());
+    // a kick 1 to 3 frames either side of the stage D event is the same hit; 4 frames away it is its own
+    for (int off = -4; off <= 4; off++) {
+        Drive d(PatternLockSignal::K_SNARE);
+        drive(d, every32((uint32_t)(13 + off)), every32(13), nullptr);
+        const bool same = off >= -3 && off <= 3;
+        CHECK(d.bins() == one(13) && d.pl.locked() == same && d.pl.hits() == (same ? 16 : 8),
+              "a kick %d frames from the event: %d/%d", off, d.pl.hits(), d.pl.historyLength());
+    }
+    // a kick the kick evidence rejected is no miss
+    Drive rej(PatternLockSignal::K_SNARE);
+    const Events kicks = every32(21);
+    for (uint32_t c = 64; c <= 1400; c += 32) {
+        rej.run(c, kicks, every32(13));
+        for (uint32_t f = c - 31; f <= c; f++)
+            if (kicks(f)) rej.pl.reject(f);
+        rej.cycle(c, 0.0f, 32.0f);
+    }
+    CHECK(rej.pl.locked() && rej.pl.hits() == 16, "rejected kicks: %d/%d", rej.pl.hits(), rej.pl.historyLength());
+}
+
 int main() {
     testSize();
     testSteadyKick();
@@ -656,6 +712,7 @@ int main() {
     testRecordFields();
     testRecordText();
     testOneMatchWindow();
+    testSnareTrain();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;
