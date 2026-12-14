@@ -28,8 +28,8 @@ moved to the label clock by its known lag, harness_lag):
              fold_int        the fold in a run folding at the integer period (--plp-fold-integer=1: 4g off)
   lock sig.  K               plan 4.27's lock signal, the chip's C++ (PatternLockSignal.h) through the harness's
              K_freeze        --pl-variant and --pl-dump: the fold's rule on the gated kick events known at each call;
-             K_hold          frozen while locked; holding its mask through a one-cycle change; on the kick and snare
-             K_snare         D events. The kick events' lag (as 1x)
+             K_hold          frozen while locked; holding its mask through a one-cycle change; on snare D's events
+             K_snare         alone (until 2026-12-14 with the kick events). The kick events' lag (as 1x)
   restored   cc_chosen       the cycle choice's pick (plan 4.24)
              ps_table        the pattern-sequence table's h = 1 prediction (plan 4.18)
              ps_chosen       the table where its own choice picks it, else S3's 1x
@@ -471,7 +471,7 @@ def _pl_feature(name: str, doc: str) -> None:
 for _name, _doc in (("K", "4.27's lock signal, the chip's C++ (--pl-variant=K): the fold's rule on the gated kicks"),
                     ("K_freeze", "4.27, the chip's C++: K with the pattern frozen while locked"),
                     ("K_hold", "4.27, the chip's C++: K holding its last mask through a one-cycle change"),
-                    ("K_snare", "4.27, the chip's C++: the fold's rule on the gated kicks and snare D's events")):
+                    ("K_snare", "4.27, the chip's C++: the fold's rule on snare D's events alone (2026-12-14; before, with the kicks)")):
     _pl_feature(_name, _doc)
 
 
