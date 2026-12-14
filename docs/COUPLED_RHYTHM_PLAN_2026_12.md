@@ -2880,7 +2880,9 @@ In order:
      - **The floor, closed 2026-12-13 (§9, "The picker's floor"):** dubstep's and trap's missed kicks sit under the fixed floor. Lowering it doesn't change the pattern lock, so it stays.
    - **b. One prediction per match window:** in the signal's peak rule, two peaks closer than PL's tolerance keep the higher one. It is a C++ change with tests; trance-goa on the S3 is its only large case, so it is measured with the next box run, not alone. **Built 2026-12-11** (`PatternLockSignal::oneMatchWindow`, the signal's bins only; the fold, the reference, keeps the chip's own rule): greedy from the highest, the later of two equal, across the cycle's end; exactly 50 ms apart both stay. Known answers and mutants 14–16 in `test_pattern_lock_signal.cpp`. **Measured 2026-12-12** (§9, the same section): it fixes trance-goa on the S3; the means barely move.
    - **c. Repeating off-beats that aren't anchors** (afrobeat on the nRF52840) are the north star's question for the owner, not a defect to fix by default.
-   - **d. The chips' K_snare against the host's (next):** K_snare loses about 0.07 PL between the host and both chips on the same seconds, and the fold nothing (§9, "Where the chips' pattern lock falls short"). Compare the kick and snare D events themselves, host against chip, on the five tracks that lose most, before changing anything.
+   - **d. The chips' K_snare against the host's (open):** K_snare loses about 0.07 PL between the host and both chips on the same seconds, and the fold nothing (§9, "Where the chips' pattern lock falls short"). Compare the kick and snare D events themselves, host against chip, on the five tracks that lose most, before changing anything.
+     - **Compared 2026-12-13 (§9, "The events behind the gap"):** on the chips the kick events fire on bass notes, the snare score sits low, and the kick check confirms half as many real kicks as on the host. Fixing the first alone, a kick delta that follows the bass flux's peaks, gained +0.060 on the host and nothing on the chips (#492, not adopted).
+     - **Next:** make the host hear what the chips hear (the box's speaker, room and mic) and check that it reproduces the chips' K_snare, before another change is screened on it. Then the snare score and the kick check, both fitted on clean audio.
 8. **The combination stage (owner, 2026-12-09). Done 2026-12-12 (§4.29, §9 "The evidence vote"): an evidence vote of kicks, snares, onsets and the fold didn't beat `K_snare`, so `K_snare` alone is the answer and nothing was merged. The brief, as it stood:** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -6043,6 +6045,40 @@ K_snare beats the fold by +0.086 on the host and by about +0.02 on the chips. Th
 **The span isn't the reason, and the fold isn't hurt.** On the 7 tracks the box plays from within 4 s of the start, K_snare is 0.371 on the host and 0.304 and 0.297 on the chips. Both chips lose on the same tracks: techno-minimal-emotion (0.36 against 0.03 and 0.10), dnb-liquid-jungle (0.55 against 0.34 and 0.27), techno-deep-ambience (0.64 against 0.47 and 0.43), trance-party (0.65 against 0.49 and 0.44), reggaeton (0.31 against 0.15 and 0.13).
 
 So what differs is in K_snare's own inputs, the kick and snare events, after the speaker, the room and the mic.
+
+### The events behind the gap, and a kick delta that follows the peaks (2026-12-13): not adopted
+
+**The events, host against chips** (the box's seconds of the 18 tracks, human labels ±50 ms, one delay per stream; host decoded at −20 dB, near the level the chips hear):
+
+| | host | nRF52840 | ESP32-S3 |
+|---|---|---|---|
+| kick events a second | 6.7 (2.7 at the usual −50 dB) | 6.6 | 6.3 |
+| their precision / recall | 0.25 / 0.98 | 0.24 / 0.93 | 0.24 / 0.91 |
+| real kicks the kick evidence confirms | 0.68 | 0.36 | 0.37 |
+| snare D recall | 0.82 | 0.26 | 0.27 |
+| snare D score, AUC | 0.95 | 0.84 | 0.86 |
+
+**One cause was level, and the host shows it too:** the kick picker's delta was a fixed 0.02, fitted at −50 dB. The bass flux grows with the level, so bass notes fire. It costs K_snare 0.042 [−0.085, −0.001] on the host between −50 and −20 dB.
+
+**The change tried** (blinky-firmware#492, closed unmerged): the delta is 0.4 of the bass flux's own recent peak (`OnsetPeakLevel`), at least 0.02. Host: K_snare 0.280 → 0.340 at −20 dB, +0.060 [+0.023, +0.113], 16 tracks up and 2 down; +0.003 at −50 dB.
+
+**On the chips** (K_snare, two runs, 18 tracks: job 4308134a95e7 against 33034e89bbdb; scoring run 49195278622). Rule fixed before the data: K_snare's PL up on both chips, by 0.01 on average, with neither drum F nor the fold down by more than 0.02.
+
+| | nRF52840 | ESP32-S3 |
+|---|---|---|
+| K_snare PL | +0.002 [−0.028, +0.032] | −0.004 [−0.042, +0.031] |
+| fold PL (control) | −0.005 | −0.003 |
+| drum F | −0.001 | +0.001 |
+| kick events, precision | 0.24 → 0.58 | 0.24 → 0.61 |
+| kick events, recall | 0.93 → 0.78 | 0.91 → 0.78 |
+
+**The rule isn't met: not adopted.** The events became what the host promised and the pattern lock didn't move (averaged over the chips −0.001 [−0.034, +0.030], 8 up, 10 down). Trap and reggaeton gained about 0.08; techno-minimal-emotion and trance-goa lost 0.12 to 0.18.
+
+**A lead, not a proven cause: the kick evidence.** Its score (how much the bands above the kick jump, §4.25) was fitted on clean audio. With the new events, a real kick scores a median 8.1 dB on the host and 4.7 dB on the chips, and kicks against the rest separate with AUC 0.75 on the host and 0.62 on the chips. So 6.02 dB confirms 0.60 of the real kicks on the host and about 0.29 on the chips. What that costs the pattern lock isn't known: the kick gate compares slots with each other, so an even loss across slots doesn't by itself drop kicks.
+
+**The snare score is off in the same way.** A cut-off of 0.05 instead of 0.30, chosen with each track held out, lifts snare F from 0.33 to 0.52 on the nRF52840 and from 0.34 to 0.56 on the S3 (17 of 18 tracks up on each). The same cut-off lowers the host's from 0.73 to 0.57, so one fixed number fits one way of listening. Its effect on the pattern lock isn't measured.
+
+**The lesson for screening:** matching the host's level isn't enough. A +0.060 gain there was worth nothing on the chips, so the host needs the chips' sound before its gains on kick and snare events predict anything.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
