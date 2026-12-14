@@ -583,6 +583,8 @@ Stage A/B's candidates are the main SuperFlux picker's onsets with the pattern b
 - **The prominences** are the mean of allT and of the noise band over the k frames before n (k = 62 in stage B; fewer at boot). They are kept in a float ring of k frames per band and summed only at candidate frames.
 - **The decision is stage B's committed rule, the global threshold:** event iff logit ≥ logit(τ), which equals p ≥ τ. p = σ(logit) is reported. Otsu (+128 B) stays offline on the reported p: within 0.01 of global, it trades places with one track (§8.8).
 
+**The cut-off on the chips is 0.05, not the fit's 0.30 (2026-12-13).** A snare heard through the mic scores lower than on the clean audio the fit used. The number and its test on both chips are in the coupled-rhythm plan's §9, "The host on the chips' own mics". A refit (`snare_stage_d_study.py`) writes the clean-audio number back into the weights file, so set the cut-off again after one.
+
 **The weights are refitted on exact inputs, then fixed.** Stage B fitted on the frame dump at `%.5f`, while the chip computes in float32. The harness gains `--frame-features-exact=1` (every column at `%.9g`, which round-trips a float32). The refit (D.6) uses the unchanged stage B procedure on exact dumps, with the rule fixed to global, since that is what the chip carries. The report gives the committed model's held-out F on exact inputs beside the refit's, so the effect of precision is measured, not assumed. A generator writes `blinky-things/audio/SnareWeights.h` from the JSON, and a test fails if the two differ.
 
 ### D.4 Where it lives, what it reports
