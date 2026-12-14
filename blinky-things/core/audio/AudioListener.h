@@ -598,6 +598,7 @@ private:
     __attribute__((noinline)) void debugLines(uint32_t now) {
         transientLine(now);
         nnLine(now);
+        pcmLines();
     }
 
     // A discrete onset event, when `debug transient on`. Uses lastPulseStrength (floor-tracking
@@ -735,6 +736,36 @@ private:
         line.println(F("}"));
     }
 
+    // `stream pcm`: the mic's raw samples, every whole block waiting (inputs/PcmStream.h has the format). Without room for
+    // a line the block stays in the mic's ring and goes out at a later step. Not inlined: 1.3 KB of buffers.
+    __attribute__((noinline)) void pcmLines() {
+        const bool on = SerialConsole::pcmStreamEnabled() && Serial;
+        const AdaptiveMic& mic = tracker_->getMic();
+        if (on && !pcmWasOn_) mic.startPcm(pcm_);
+        pcmWasOn_ = on;
+        if (!on) return;
+        static_assert(PcmStream::MAX_LINE <= LineBuffer::CAPACITY, "a PCM line goes out in one write");
+        int16_t block[PcmStream::BLOCK];
+        uint32_t first = 0;
+        const uint32_t lost = pcm_.samplesLost();
+        // cppcheck-suppress knownConditionTrueFalse  // always room off the nRF52840 (no SerialOut)
+        while (SerialConsole::streamRoom() && mic.nextPcm(pcm_, block, first)) {
+            LineBuffer line(BLINKY_SERIAL);
+            line.print(F("{\"type\":\"PCM\",\"i\":"));
+            line.print(first);
+            line.print(F(",\"s\":\""));
+            // 24 samples (48 bytes, 64 characters) at a time; the last piece is shorter
+            for (uint32_t k = 0; k < PcmStream::BLOCK; k += 24) {
+                const uint32_t n = PcmStream::BLOCK - k < 24 ? PcmStream::BLOCK - k : 24;
+                char b64[64];
+                PcmStream::base64(reinterpret_cast<const uint8_t*>(block + k), n * 2, b64);
+                line.write(reinterpret_cast<const uint8_t*>(b64), (n * 2 + 2) / 3 * 4);
+            }
+            line.println(F("\"}"));
+        }
+        if (pcm_.samplesLost() != lost) SerialConsole::streamLineDropped();   // json info streamDropped
+    }
+
     AudioTracker* tracker_ = nullptr;
     Bus bus_;
     Mailbox mailbox_;
@@ -744,6 +775,8 @@ private:
     uint32_t onsetUsRing_[AudioFrame::kOnsetRing] = {0};
     // NN stream state (listener only).
     bool nnWasOn_ = false;
+    bool pcmWasOn_ = false;
+    PcmStream pcm_;   // `stream pcm`
     uint32_t lastNnFrameCount_ = 0;
     uint32_t nnDroppedFc_ = 0;
     // Bench: the burn (written by the console, read by the step: one aligned word) and the
