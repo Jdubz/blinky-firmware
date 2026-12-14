@@ -2884,7 +2884,8 @@ In order:
      - **Compared 2026-12-13 (§9, "The events behind the gap"):** on the chips the kick events fire on bass notes, the snare score sits low, and the kick check confirms half as many real kicks as on the host. Fixing the first alone, a kick delta that follows the bass flux's peaks, gained +0.060 on the host and nothing on the chips (#492, not adopted).
      - **Closed for the snare score 2026-12-13 (§9, "The host on the chips' own mics"):** run on the chips' mic recordings, the host gives the chips' K_snare (per-track correlation 0.96 and 0.97), so the gap is mostly the sound. The snare cut-off goes from 0.30 to 0.05: K_snare +0.028 on the nRF52840 and +0.034 on the S3, adopted (#499).
      - **Closed for the kick events 2026-12-14 (§9, "The kick events leave the lock signal"):** no cut-off of the kick check helps, and K_snare without any kick events does better on both chips (+0.024 and +0.035), adopted. Its lock is checked against kicks and snare events together.
-     - **Next:** why a better hit detector loses on techno-minimal-01, and what separates a hit that carries the pattern from one that doesn't.
+     - **What limits it now, found 2026-12-14 (§9, "What limits K_snare now"):** the cycle's length. On 7 of the 18 tracks half or more of the tracker's cycles aren't a whole number of beats. Better hits can add at most 0.08, and two better detectors added almost nothing.
+     - **Next:** the period lock (S1, §4.5) as K_snare's cycle, retested with today's events on the recordings, judged by the pattern lock, then on the chips. Its earlier tests read the old kick events.
 8. **The combination stage (owner, 2026-12-09). Done 2026-12-12 (§4.29, §9 "The evidence vote"): an evidence vote of kicks, snares, onsets and the fold didn't beat `K_snare`, so `K_snare` alone is the answer and nothing was merged. The brief, as it stood:** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -6124,7 +6125,7 @@ So what differs is in K_snare's own inputs, the kick and snare events, after the
 
 **Why the snare score is enough:** at 0.05 it fires on drum hits, not only snares. On the chips (job 95a313db8fe0) 82% of its events land on a labelled kick or snare (24% by chance). It finds 0.67 and 0.69 of the snares and 0.38 and 0.32 of the kicks that have no snare with them.
 
-**A better hit detector didn't help either.** The same score refitted on the recordings for "a kick or a snare", each track held out, finds hits far better (F 0.725 against 0.608), but its K_snare is 0.300 and 0.296: +0.010 and −0.007 against the signal as it was, and below the plain snare score. techno-minimal-01 alone loses about 0.28. Why isn't known. So hit F doesn't predict the pattern lock, and only the pattern lock decides.
+**A better hit detector didn't help either.** The same score refitted on the recordings for "a kick or a snare", each track held out, finds hits far better (F 0.725 against 0.608), but its K_snare is 0.300 and 0.296: +0.010 and −0.007 against the signal as it was, and below the plain snare score. techno-minimal-01 alone loses about 0.28 (why: the next section). So hit F doesn't predict the pattern lock, and only the pattern lock decides.
 
 **The change:** K_snare's train is the snare score's events alone. On the chips (job 6a506621a3c3 against 95a313db8fe0, two runs, 18 tracks, scoring run 49253924539; rule fixed before the data: K_snare up on both chips, by 0.01 on average, with neither drum F nor the fold down by more than 0.02):
 
@@ -6149,7 +6150,41 @@ So what differs is in K_snare's own inputs, the kick and snare events, after the
 
 The check stops 5 frames before the cycle report: stage D decides an event 2 frames after its frame, so a check up to the report missed events there or counted one hit twice (found in #501's review; that first form read 0.731 with the lock on for 0.50).
 
-The fold's lock stays on the gated kicks. The lock's check is screened on the recordings only; the next pattern-lock job on the chips reads it there. The predictions are the ones the chips tested.
+The fold's lock stays on the gated kicks. **On the chips** (the merged build, job 77711ca8dfd2, scoring run 49280457304): the lock is on 0.46 and 0.45 of the time (nRF52840, S3), and its validity is +0.157 and +0.120, against +0.051 and +0.075 before. The predictions repeat the trial's (+0.006 and −0.001), so the gain held in a second job. This job is the baseline for the next change.
+
+### What limits K_snare now (2026-12-14): the cycle's length, not the hits
+
+Everything here is the host on the chips' mic recordings, 18 tracks, the mean of both chips: a screen and a diagnosis, nothing adopted. Today's K_snare reads 0.322 there and the fold 0.226.
+
+**A better hit detector isn't the way.** The refit for "a kick or a snare" lost because its cut-off, chosen by hit F, floods steady tracks: on techno-minimal-01 4.7 events a second instead of 1.0, precision 0.43 instead of 0.80. With each track's cut-off chosen by the pattern lock of the other 17 (0.6 to 0.8), it gains +0.012 on the nRF52840 and +0.003 on the S3, under the rule's +0.02: not adopted. The same choice for today's snare score finds nothing better than 0.05.
+
+**Perfect hits would score 0.405.** That is K's rule on the human kicks and snares, at the tracker's own cycles. So better events can add at most about 0.08.
+
+**Longer cycles aren't the way either.** The same rule over 1, 2, 3 and 4 of the tracker's cycles: 0.322, 0.291, 0.266, 0.244 on the snare score's events. The best multiple per track in hindsight is 0.342. This agrees with the cycle choice's removal (#402), now with better events.
+
+**The tracker's cycle is often not a whole number of beats.** The same rule on the human beat grid, cycles of 1, 2 and 4 beats:
+
+| events | the tracker's cycles | 1 beat | 2 beats | 4 beats |
+|---|---|---|---|---|
+| the snare score's | 0.322 | 0.368 | 0.379 | 0.371 |
+| human hits | 0.405 | 0.444 | 0.489 | 0.566 |
+
+On 7 tracks at least 48% of the tracker's cycles are none of ½, 1, 2 or 4 beats (within 4%). A pattern can't repeat on them:
+
+| track | cycles off | K_snare now | on the true 2-beat cycle |
+|---|---|---|---|
+| dnb-energetic-breakbeat | 0.99 | −0.01 | 0.43 |
+| breakbeat-background | 0.88 | 0.18 | 0.41 |
+| garage-uk-2step | 0.81 | 0.19 | 0.35 |
+| edm-trap-electro | 0.65 | 0.20 | 0.28 |
+| dnb-liquid-jungle | 0.61 | 0.38 | 0.47 |
+| breakbeat-drive | 0.58 | 0.17 | 0.27 |
+| techno-machine-drum | 0.48 | 0.27 | 0.33 |
+| mean of the 7 | | 0.20 | 0.36 |
+
+- **What it could give:** about +0.06 over all 18 tracks if those seven had the right cycle. That is an upper limit: the grid is the labels'.
+- **The steady tracks don't want it:** techno-minimal-01, techno-minimal-emotion, trance-goa and trance-infected score higher on the tracker's one-beat cycle than on the true 2-beat one.
+- **This isn't about octaves.** A pattern folds the same at any multiple of its period. 1.5 beats (the median on three of the seven) isn't one.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
