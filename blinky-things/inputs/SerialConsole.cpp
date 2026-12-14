@@ -694,9 +694,10 @@ bool SerialConsole::handleRecordCommand(const char* cmd) {
         bool withMel = (strcmp(arg, "start mel") == 0);
         // JSON streams share the BLE link with record packets and would eat
         // the audio budget — turn them off for the session, and say so.
-        if (streamEnabled_ || streamNN_) {
+        if (streamEnabled_ || streamNN_ || streamPcm_) {
             streamEnabled_ = false;
             streamNN_ = false;
+            streamPcm_ = false;
             out_.println(F("{\"info\":\"stream disabled for record session\"}"));
         }
         recordStream_->start(withMel, out_);
@@ -729,6 +730,7 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
 #endif
     if (strcmp(cmd, "stream on") == 0) {
         streamEnabled_ = true;
+        streamPcm_ = false;
         plRecordSent_ = false;
         out_.println(F("OK"));
         return true;
@@ -737,6 +739,7 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
     if (strcmp(cmd, "stream off") == 0) {
         streamEnabled_ = false;
         streamNN_ = false;
+        streamPcm_ = false;
         out_.println(F("OK"));
         return true;
     }
@@ -745,6 +748,7 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
         streamEnabled_ = true;
         plRecordSent_ = false;
         streamDebug_ = true;
+        streamPcm_ = false;
         out_.println(F("OK debug"));
         return true;
     }
@@ -753,6 +757,7 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
         streamDebug_ = false;
         streamFast_ = false;
         streamNN_ = false;
+        streamPcm_ = false;
         out_.println(F("OK normal"));
         return true;
     }
@@ -765,7 +770,18 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
         // (core/audio/AudioListener::nnLine: the first line after a fresh start has skip = 0.)
         streamNN_ = true;        // one NN line per listener step with a new frame
         streamFast_ = false;
+        streamPcm_ = false;
         out_.println(F("OK nn"));
+        return true;
+    }
+
+    // The mic's raw samples (inputs/PcmStream.h), alone: about 45 kB/s.
+    if (strcmp(cmd, "stream pcm") == 0) {
+        streamEnabled_ = false;
+        streamNN_ = false;
+        streamFast_ = false;
+        streamPcm_ = true;
+        out_.println(F("OK pcm"));
         return true;
     }
 
@@ -773,6 +789,7 @@ bool SerialConsole::handleStreamCommand(const char* cmd) {
         streamEnabled_ = true;
         plRecordSent_ = false;
         streamFast_ = true;
+        streamPcm_ = false;
         out_.println(F("OK fast"));
         return true;
     }

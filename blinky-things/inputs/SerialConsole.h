@@ -295,6 +295,8 @@ public:
     // `stream nn` is on: the audio listener writes one NN line per step with a new frame
     // (core/audio/AudioListener). Read from the listener; written by the console.
     static bool nnStreamEnabled() { return instance_ && instance_->streamNN_; }
+    // `stream pcm` is on: the audio listener writes the mic's raw samples (inputs/PcmStream.h).
+    static bool pcmStreamEnabled() { return instance_ && instance_->streamPcm_; }
 
     /// Process a command line (from USB serial, BLE NUS, or BLE broadcast).
     void handleCommand(const char* cmd);
@@ -379,6 +381,7 @@ private:
     bool streamDebug_ = false;     // Include debug fields (baselines, raw energy)
     bool streamFast_ = false;      // 100Hz mode for testing
     bool streamNN_ = false;        // NN diagnostic (`stream nn`): the audio listener writes it
+    bool streamPcm_ = false;       // raw mic samples (`stream pcm`): the audio listener writes them
     uint32_t streamLastMs_ = 0;
     // The pattern lock's cycle record ("plr", plan 4.27) last streamed: its cycle number and report frame. Sent once
     // per cycle, on the first debug line after its report; a stream command re-arms it (the cycle in force goes out

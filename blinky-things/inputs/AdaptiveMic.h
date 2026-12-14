@@ -3,6 +3,7 @@
 #include "../hal/interfaces/IPdmMic.h"
 #include "../hal/interfaces/ISystemTime.h"
 #include "../hal/PlatformConstants.h"
+#include "PcmStream.h"
 
 // Utility functions for integer/float clamp to avoid pulling in math.h
 static inline float maxValue(float a, float b) { return (a > b) ? a : b; }
@@ -173,6 +174,12 @@ public:
   // extrapolate the rhythm phase to the moment of drawing (audio/PhaseClock.h).
   uint32_t samplesHeardSince(uint32_t idx, uint32_t nowMs) const;
 
+  // `stream pcm` (PcmStream.h): a second reader on the sample ring, for the listener only.
+  void startPcm(PcmStream& s) const { s.start(writeIndex()); }
+  bool nextPcm(PcmStream& s, int16_t out[PcmStream::BLOCK], uint32_t& first) const {
+    return s.next(s_fftRing, [this] { return writeIndex(); }, out, first);
+  }
+
   // Drop everything captured so far (the external consumer starts at the
   // current write position) WITHOUT counting it as an overrun. For the end
   // of setup(): the PDM starts seconds before the loop's first drain, so the
@@ -214,6 +221,13 @@ public:
   static void onPDMdata();
 
 private:
+  uint32_t writeIndex() const {
+    time_.disableInterrupts();
+    const uint32_t w = s_fftWriteIdx;
+    time_.enableInterrupts();
+    return w;
+  }
+
   IPdmMic& pdm_;
   ISystemTime& time_;
 
