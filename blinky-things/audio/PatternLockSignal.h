@@ -3,7 +3,7 @@
 //
 // Held by RhythmSignals, which feeds it: every frame (the ring of the gated kick events advances), each kick event
 // (its frame's bit set), each rejection by the kick evidence (the event's bit cleared: the kick gate), each snare
-// stage D event (K_snare's second train), and each cycle report (the check of the cycle that ended, then the next
+// stage D event (K_snare's train), and each cycle report (the check of the cycle that ended, then the next
 // cycle's predicted hits). Nothing reads it but the stream and the host harness.
 //
 // Predicted hits (plan 4.27, "The candidates"; the rule is selected at run time, the chips run DEFAULT_VARIANT):
@@ -18,13 +18,18 @@
 //   K_HOLD    K whose reported pattern switches only when the new one has come twice in a row at an unchanged period
 //             (the same bins, the period within 4%); patterns are the same when every bin of each has one of the
 //             other within +-1 bin
-//   K_SNARE   K on the gated kick events and snare stage D's events together
+//   K_SNARE   K on snare stage D's events alone. Through the mic that score fires on kicks and snares alike (82% of its
+//             events on one or the other), and the kick events only blurred the pattern (plan §9, 2026-12-14; until then
+//             the train was both). Its lock is checked against both kinds of event, below.
 // The lock (label-free, causal): the predicted hits (each cycle's bins, from its start to the next cycle's) and the
 // gated kick events are matched one to one within +-50 ms as one stream: at each cycle report the items up to the
 // report frame are added in time order; a run of items closer than 50 ms to each other is settled (closest pairs
 // first, then augmenting paths) once no later item can join it, and a run still open at the report waits for the next
 // one. A pair is a hit (1), an unmatched prediction or event a miss (0), in time order (a hit before a miss at the
-// same time), into a 16-outcome history. On after 3 hits in a row, off after LOCK_OFF (8) misses in a row, unchanged
+// same time), into a 16-outcome history. K_SNARE's predictions are matched to the gated kick events and stage D's events
+// together, a kick within 3 frames (48 ms) of a stage D event being the same hit, counted once. Stage D decides an event
+// 2 frames after its frame, so that check stops LATE (5) frames before the report, where every event and every pair is
+// known; the last frames wait for the next report. On after 3 hits in a row, off after LOCK_OFF (8) misses in a row, unchanged
 // between (the dead band). Confidence: the hits among the history. (Plan 4.27 first checked each cycle against the
 // events in [start - 50 ms, next start - 50 ms): a hit predicted in a cycle's last 50 ms then had its event in the
 // next window, two misses for a right prediction, found writing these tests, 2026-12-10.)
@@ -32,7 +37,7 @@
 // The chip's fold beside it (the reference every pre-registered row pairs against, plan 4.27): at each cycle report
 // the pattern AudioTracker holds (plpPattern_, the bass-flux fold the pattern bias reads) gives its predicted bins by
 // the same peak rule (local maxima >= 0.5, circular; none under 3 bins), placed at j P / n of the cycle in force, and
-// the same lock rule runs on them against the same gated kick events, so the fold has a lock state too.
+// the same lock rule runs on them against the gated kick events (whatever the variant), so the fold has a lock state too.
 //
 // The cycle record (reported only; plan 4.27, "The pattern lock signal on the box's chips"): what a scorer needs to
 // place each cycle's predictions on the chip's frame clock, for the signal and the fold alike: the cycle's number,
@@ -81,6 +86,8 @@ public:
     static constexpr int SN_RING = 1088;          // K_SNARE reads BUFFER + back + 2
     static constexpr int32_t Q = 65536;           // Q16
     static constexpr int32_t TOL_Q = 204800;      // 50 ms = 3.125 frames, exactly
+    static constexpr int32_t SAME_HIT = 3;        // a kick this close to a stage D event (frames) is the same hit
+    static constexpr int32_t LATE = 5;            // stage D's 2 frames of delay + SAME_HIT (the kick evidence takes 4)
     static constexpr int LOCK_ON = 3;
     static constexpr int LOCK_OFF = 8;
     static constexpr int HIST = 16;
@@ -172,10 +179,11 @@ public:
         haveCur_ = true;
         cycles_++;
         setFold(fold, foldLen);
-        feed(sig_, mask_, curLen_, frame);
+        feed(sig_, mask_, curLen_, frame, variant_ == K_SNARE && PL_MUTANT != 19);   // mutant 19: kicks only
         // mutant 11: the fold's check reads the signal's bins (and the previous cycle's, above)
-        if (PL_MUTANT == 11) feed(ref_, mask_, curLen_, frame);
-        else feed(ref_, foldMask_, foldLen_, frame);
+        if (PL_MUTANT == 11) feed(ref_, mask_, curLen_, frame, false);
+        // mutant 20: the fold's check follows the variant
+        else feed(ref_, foldMask_, foldLen_, frame, PL_MUTANT == 20 && variant_ == K_SNARE);
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELEASE);
     }
 
@@ -471,7 +479,20 @@ private:
             else if (i >= SN_RING) i -= SN_RING;
             return bitAt(o->snare_, (uint32_t)i);
         }
-        int train(int32_t rel, bool withSnare) const { return (kick(rel) ? 1 : 0) + (withSnare && snare(rel) ? 1 : 0); }
+        // the fold's impulse train: stage D's events (K_SNARE), or the gated kick events
+        int train(int32_t rel, bool snares) const {
+            if (PL_MUTANT == 17) return (kick(rel) ? 1 : 0) + (snares && snare(rel) ? 1 : 0);   // mutant 17: both
+            return (snares ? snare(rel) : kick(rel)) ? 1 : 0;
+        }
+        // an event of the lock's check: a gated kick, or (both) a stage D event or a kick with none within 3 frames
+        bool hit(int32_t rel, bool both) const {
+            if (!both) return kick(rel);
+            if (snare(rel)) return true;
+            if (!kick(rel)) return false;
+            for (int32_t d = 1; d <= SAME_HIT && PL_MUTANT != 18; d++)   // mutant 18: one hit counted twice
+                if (snare(rel - d) || snare(rel + d)) return false;
+            return true;
+        }
     };
 
     // K_FREEZE's break search state across one cycle's epochs, newest first: the newest event before the last
@@ -618,7 +639,9 @@ private:
     struct Check {
         uint8_t prevMask[MASK_BYTES] = {0};   // the previous cycle's bins (checked up to this cycle's start)
         int32_t pendT[2][PEND] = {{0}};       // the open run carried to the next report: events', predictions' times
+        int32_t lateT[2] = {0, 0};            // predictions of the cycle that ended, between the check's end and its own
         uint8_t pendN[2] = {0, 0};
+        uint8_t lateN = 0;                    // at most 2: they are at least 50 ms apart (oneMatchWindow), in 5 frames
         uint32_t fed = 0, runSplits = 0;
         uint16_t hist = 0;
         int16_t prevLen = 0;
@@ -732,11 +755,14 @@ private:
     // Adds the items after the last report up to this one's frame `at` (events at frames in (fed, at]; the previous
     // cycle's bins before this cycle's start, this cycle's (cur, curLen) from its start; both after `fed` and at most
     // `at`) to c's stream in time order, settling each run once complete; the open run waits in c.pend.
-    void feed(Check& c, const uint8_t* cur, int curLen, uint32_t at) const {
+    void feed(Check& c, const uint8_t* cur, int curLen, uint32_t at, bool both) const {
         Item ev[RUN], pr[RUN];
         int ne = 0, np = 0;
         int64_t lastT = 0;
         bool any = false;
+        // the check reads up to `late` frames before the report; the times carried over are relative to that frame (c.fed)
+        const int32_t late = both && PL_MUTANT != 21 ? LATE : 0;   // mutant 21: reads events not decided yet
+        const int64_t endQ = -(int64_t)late * Q;
         const int32_t gap = (int32_t)(at - c.fed);
         if (c.haveFed && gap < 0) return;   // a report before the last one: nothing new
         const bool cont = c.haveFed && gap <= MAX_SPAN;   // the stream continues from the last report
@@ -751,10 +777,16 @@ private:
                 if (!any || pr[i].t > lastT) lastT = pr[i].t;
                 any = true;
             }
-        } else if (c.pendN[0] + c.pendN[1] > 0) {   // too long ago to rebase: its items are misses
-            for (int i = 0; i < c.pendN[0] + c.pendN[1]; i++) outcome(c, false);
+        } else {   // too long ago to rebase: its items are misses
+            for (int i = 0; i < c.pendN[0] + c.pendN[1] + c.lateN; i++) outcome(c, false);
+            c.lateN = 0;
         }
         c.pendN[0] = c.pendN[1] = 0;
+        int64_t carried[2];   // the last report's late predictions: before every bin read below
+        const int nCarried = c.lateN;
+        for (int i = 0; i < nCarried; i++) carried[i] = (int64_t)c.lateT[i] - (int64_t)gap * Q;
+        c.lateN = 0;
+        int iCarried = 0;
         const Reader rd(this, at);
         const int64_t sCur = -(int64_t)curBackQ_;
         // the lower bound (exclusive): the last report's frame; a new stream starts at this cycle's start less TOL
@@ -765,7 +797,8 @@ private:
         if ((int64_t)r * Q <= low) r++;
         for (;;) {
             int64_t tp = 0;
-            bool haveP = false;
+            bool haveP = iCarried < nCarried;
+            if (haveP) tp = carried[iCarried];
             while (stage < 2 && !haveP) {
                 const uint8_t* mk = stage == 0 ? c.prevMask : cur;
                 const int mlen = stage == 0 ? c.prevLen : curLen;
@@ -774,15 +807,21 @@ private:
                 while (j < mlen) {
                     if (bitAt(mk, (uint32_t)j)) {
                         const int64_t t = s0 + offsetQ(j, pq, mlen);
-                        if ((stage == 0 && t >= sCur) || t > 0) { j = mlen; break; }   // past its cycle, or not yet
+                        if (stage == 0 && t >= sCur) { j = mlen; break; }   // past its cycle
+                        if (t > endQ) {   // not yet: this cycle's bins are read again at the next report, the last's aren't
+                            if (stage == 0 && t <= 0 && c.lateN < 2 && PL_MUTANT != 22)   // mutant 22: forgotten
+                                c.lateT[c.lateN++] = (int32_t)(t - endQ);
+                            j++;
+                            continue;
+                        }
                         if (t > low && (stage == 1 || t < sCur)) { tp = t; haveP = true; break; }
                     }
                     j++;
                 }
                 if (!haveP) { stage++; j = 0; }
             }
-            while (r <= 0 && !rd.kick(r)) r++;
-            const bool haveE = r <= 0;
+            while (r <= -late && !rd.hit(r, both)) r++;
+            const bool haveE = r <= -late;
             if (!haveE && !haveP) break;
             const int64_t te = (int64_t)r * Q;
             const bool takeE = haveE && (!haveP || te <= tp);
@@ -799,25 +838,26 @@ private:
                 r++;
             } else {
                 pr[np++].t = (int32_t)t;
-                j++;
+                if (iCarried < nCarried) iCarried++;
+                else j++;
             }
             lastT = t;
             any = true;
         }
-        // complete when nothing later can join: every later item is after `at` (time > 0)
+        // complete when nothing later can join: every later item is after the check's end (time > endQ)
         if (any && (ne || np)) {
-            const bool complete = lastT + TOL_Q <= 0 || PL_MUTANT == 2;   // mutant 2: no carry-over
+            const bool complete = lastT + TOL_Q <= endQ || PL_MUTANT == 2;   // mutant 2: no carry-over
             if (complete || ne > PEND || np > PEND) {
                 if (!complete) c.runSplits++;
                 settle(c, ev, ne, pr, np);
             } else {
-                for (int i = 0; i < ne; i++) c.pendT[0][i] = ev[i].t;
-                for (int i = 0; i < np; i++) c.pendT[1][i] = pr[i].t;
+                for (int i = 0; i < ne; i++) c.pendT[0][i] = ev[i].t - (int32_t)endQ;
+                for (int i = 0; i < np; i++) c.pendT[1][i] = pr[i].t - (int32_t)endQ;
                 c.pendN[0] = (uint8_t)ne;
                 c.pendN[1] = (uint8_t)np;
             }
         }
-        c.fed = at;
+        c.fed = at - (uint32_t)late;
         c.haveFed = true;
     }
 
