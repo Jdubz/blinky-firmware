@@ -92,7 +92,8 @@ def test_a3_freeze_predicts_the_return(tmp_path):
     k = run(tmp_path / "K", "A3")
     fz = run(tmp_path / "F", "A3", "--pl-variant=K_freeze")
     entry = min(x for x in k["truth"].kicks if x > 40.0)
-    near = lambda p: bool((np.abs(p - entry) <= 0.05).any())   # noqa: E731
+    # One prediction a beat, 15.5 s after the last kick: the held period's drift over that time is 0.1 s.
+    near = lambda p: bool((np.abs(p - entry) <= 0.1).any())   # noqa: E731
     assert not near(predicted_times(k))
     assert near(predicted_times(fz))
     assert locked_share(k, 38.0, entry - 0.5) == 0.0

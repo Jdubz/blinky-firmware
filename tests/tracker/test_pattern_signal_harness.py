@@ -57,7 +57,8 @@ def test_a3_freeze_predicts_the_entry_and_the_lock_returns(tmp_path):
     off in the break (8 misses) and is back within 4 s of the return."""
     truth, cc, sig, _ = synthetic("A3", tmp_path)
     entry = min(k for k in truth.kicks if k > 40.0)
-    near = lambda pr: bool((np.abs(pr - entry) <= 0.05).any())    # noqa: E731
+    # one prediction a beat after 15.5 s without a kick: the held period has drifted by 0.1 s
+    near = lambda pr: bool((np.abs(pr - entry) <= 0.1).any())    # noqa: E731
     assert not near(preds_s(cc["cycles"]["K"]))
     assert near(preds_s(cc["cycles"]["K_freeze"]))
     assert locked_share(sig["K"], 38.0, entry - 0.5) == 0.0
