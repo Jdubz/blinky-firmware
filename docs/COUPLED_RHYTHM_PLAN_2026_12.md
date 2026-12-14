@@ -2885,7 +2885,8 @@ In order:
      - **Closed for the snare score 2026-12-13 (§9, "The host on the chips' own mics"):** run on the chips' mic recordings, the host gives the chips' K_snare (per-track correlation 0.96 and 0.97), so the gap is mostly the sound. The snare cut-off goes from 0.30 to 0.05: K_snare +0.028 on the nRF52840 and +0.034 on the S3, adopted (#499).
      - **Closed for the kick events 2026-12-14 (§9, "The kick events leave the lock signal"):** no cut-off of the kick check helps, and K_snare without any kick events does better on both chips (+0.024 and +0.035), adopted. Its lock is checked against kicks and snare events together.
      - **What limits it now, found 2026-12-14 (§9, "What limits K_snare now"):** the cycle's length. On 5 of the 18 tracks half or more of the tracker's cycles are none of ½, 1, 2 or 4 beats. Better hits can add at most 0.08, and two better detectors added almost nothing. The period lock (S1) as the cycle adds +0.002, S2's vote loses 0.022.
-     - **Next:** how to choose among the tracker's own period candidates. The right one is usually there, and a perfect choice is worth about +0.04. First: do the snare score's own events repeat better at the right candidate than at the one the tracker picks?
+     - **Closed 2026-12-14:** choosing better among the tracker's own period candidates. A perfect choice is worth about +0.04; S1's lock, S2's vote and the events' own repetition (with and without a margin) all miss the rule (§9).
+     - **Next:** open. The candidates screened on the recordings are used up: better hits, longer cycles, another choice of period. K_snare's lead over the fold (+0.09 on both chips) stands.
 8. **The combination stage (owner, 2026-12-09). Done 2026-12-12 (§4.29, §9 "The evidence vote"): an evidence vote of kicks, snares, onsets and the fold didn't beat `K_snare`, so `K_snare` alone is the answer and nothing was merged. The brief, as it stood:** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -6198,6 +6199,21 @@ dnb-liquid-jungle (0.45), breakbeat-drive (0.37), techno-machine-drum (0.32) and
 - None of the three meets the rule: not adopted.
 - **S1 locks onto the wrong family where it matters:** on breakbeat-background and dnb-energetic 0.90 and 0.99 of the cycles are still off with it. It settles on what the tracker decides most often, and there that is the wrong period.
 - **The right period is usually among the tracker's candidates:** with the filter told the beat, the share off falls to 0.09 or less on all tracks but dnb-liquid (0.25) and dnb-energetic (0.43). So the choice among them is what fails, and choosing better is worth at most about 0.04.
+
+**The events' own repetition doesn't choose better either.** A what-if, same rule (+0.02, neither chip down). At each decision every candidate period is scored by the snare score's events of the last 792 frames: the share with an event one period earlier (±3 frames), against chance. The filter then keeps the best candidate's family.
+
+| the filter is given | nRF52840 | S3 | both, 95% interval |
+|---|---|---|---|
+| the best-repeating candidate | −0.012 | −0.003 | −0.008 [−0.045, +0.030] |
+| the same, gated kicks added to the events | −0.043 | −0.048 | −0.045 [−0.096, +0.002] |
+| the best-repeating, only where it beats the tracker's pick by a margin (0.3 or 0.4, chosen per track on the other 17) | −0.003 | +0.010 | +0.003 [−0.019, +0.024] |
+
+- **It helps where the pick is wrong:** edm-trap +0.14, garage +0.09, dnb-energetic +0.09, breakbeat-background +0.08, amapiano +0.04 (the first row, mean of both chips).
+- **It costs as much where the pick is right:** trance-goa and techno-minimal-01 −0.15, trance-infected −0.14.
+- **No margin separates the two.** Where the pick is right, another candidate still repeats better by 0.34 (techno-minimal-01) to 0.53 (techno-dub-groove) at the median, as much as on many of the wrong picks (0.35 to 0.59 on the five tracks above).
+- The margin rule was thought of after seeing the first row, so on these same tracks. It failed anyway.
+
+Five ways to choose the period have now missed the rule. It isn't tried further without new evidence about the period.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
