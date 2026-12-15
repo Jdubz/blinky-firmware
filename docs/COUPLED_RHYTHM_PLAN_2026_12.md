@@ -2856,7 +2856,7 @@ In order:
    - 3, flips within the fold's + 1 per minute: met on both.
    - 4, `frames_late` 0 and `overrun_growth` 0 with the spectral frame's mean time (`frameUs`, worst 5 s window) ≤ 12 ms: met on both (worst 8.2 ms nRF52840, 4.4 ms S3).
 
-   **The proposal doesn't go to the owner, and the LEDs don't read the signal.** ~~**Next:** find where the signal loses to the fold, track by track~~ **Done 2026-12-11** (§9, "Where the signal loses to the fold, track by track"; blinky-firmware#463, run 48826524811). The signal predicts less and more precisely than the fold. It loses mainly through missed anchors where its chip's events are thin, most of all on the nRF52840. Narrower causes are two peaks in one match window (trance-goa on the S3) and repeating off-beats that aren't anchors. The nRF52840 hears 29% fewer transients than the S3 on all 18 tracks, and loses kicks in its detection decision, not its level. K_snare's lock passes §4.27's validity rule on both chips. A lock-based switch to the fold doesn't help (exploratory). **Next, in order:**
+   **The proposal doesn't go to the owner, and the LEDs don't read the signal.** **Run again 2026-12-15** (§9, "The pattern lock signal against the chip's fold, again"; job `cf06099820de`, with the mics at a clean level and today's K_snare): K_snare +0.082 (nRF52840) and +0.091 (S3) over the fold, within noise on both (Holm 0.65 and 0.46), so condition 1 still fails and the proposal still doesn't go. ~~**Next:** find where the signal loses to the fold, track by track~~ **Done 2026-12-11** (§9, "Where the signal loses to the fold, track by track"; blinky-firmware#463, run 48826524811). The signal predicts less and more precisely than the fold. It loses mainly through missed anchors where its chip's events are thin, most of all on the nRF52840. Narrower causes are two peaks in one match window (trance-goa on the S3) and repeating off-beats that aren't anchors. The nRF52840 hears 29% fewer transients than the S3 on all 18 tracks, and loses kicks in its detection decision, not its level. K_snare's lock passes §4.27's validity rule on both chips. A lock-based switch to the fold doesn't help (exploratory). **Next, in order:**
    - **a. The chips' onset decisions on music.** The nRF52840 detects 16% of dubstep's kicks against the S3's 97%, at 0.89 of the S3's flux at the kicks, and both chips detect every synthetic kick. The host harness (the shared code on clean audio) sits between them, at 0.58 (§9), so both front ends move the decision, in opposite directions. **The hypothesis to test first:** the flux picker's delta is absolute, 8.0 SuperFlux units above the 100 ms mean (`FluxOnsetDetector::DELTA_DEFAULT`, `OnsetDetector.h`), so it reads each front end's scale. Kicks that are borderline on clean audio would then pass on the hotter, noisier S3 and fail on the nRF52840, whose flux is about 13–15% lower. **The test:** stream the picker's SuperFlux and its mean (reported only), then read them at the human kicks and between them, on one run of each chip, beside the host's on the same span. If the kicks sit at the delta and the chips' scales differ, the remedy is a picker that doesn't depend on scale. That is a design question for the published peak pickers (research first), not a per-chip tuning. **The reading, fixed before any `pkf` data (2026-12-11):**
      - **Data:** one pattern-lock job on the box (K_snare, one run, every complete review) on the staging commit with `pkf` (blinky-firmware#466), scored in CI by `chip_pattern_lock.py` (#468: `input.<chip>.margin`, `margin_verdict`). The staging quality suite keeps no raw captures, so it can't carry the reading.
      - **Per human kick** after the warm-up, on each chip: the largest `pkf` odf within −20 to +80 ms of the kick, at the run's measured lag, and the mean beside it. The kick's margin is r = (odf − mean) / 8 (the delta; the pattern bias is left out, since §9 found it at most 1.10 at the kicks on either chip). Beside it: whether the chip detected the kick (kickR50's rule), and the median odf between the hits.
@@ -6310,6 +6310,34 @@ The open question above: a label-free choice per track between K_snare and K_sof
 - **Why it still misses:** its gain over K_snare is the same as K_soft's alone. On some tracks it splits its time between the two (amapiano, garage, techno-dub) and earns about their average. On a few it holds the worse one: dnb-liquid on the ESP32-S3 (−0.11), and techno-minimal-01 on both chips.
 
 **The K_snare/K_soft choice is closed: K_snare stays.** The capture's mic recordings (36b085584f82), kept for this question, are deleted.
+
+### The pattern lock signal against the chip's fold, again (2026-12-15; §4.27): within noise, the proposal stays
+
+§4.27's deciding run, repeated. The 2026-12-11 run (above) was made while both mics clipped (§9, "The box played too loud"), and K_snare has changed since: the snare cut-off went to 0.05 (#499), and its kick events came out (#501). The rules are §4.27's pre-registered rows, unchanged, and were noted before the job.
+- **Run:** box job `cf06099820de`, staging df534c48 (the last firmware change; staging differs since only in docs and the scorer), the 18 complete reviews, each played twice per `plvariant` (4 variants), both chips: 144 runs, all played and published.
+- **Scored by** `chip-pattern-lock.yml` run 49652388432 (staging 9e012344; its 417 tests passed first), with #512's scorer: the S3 lost 2 cycle records, their spans were skipped, and no run was dropped. The nRF52840 lost none.
+- **This is a second look at the same 18 tracks.** Both of K_snare's changes since 12-11 were adopted on chip jobs on these tracks. The captures are fresh, but the music isn't.
+
+**The fold row (primary):** PL at h = 1, K_snare minus the chip's fold on the same runs, paired by track, Holm over the 4 variants per reading.
+
+| chip | PL_f − fold | PL_u − fold | Holm f / u | up / down | without its top track | reading |
+|---|---|---|---|---|---|---|
+| nRF52840 | +0.082 [−0.011, +0.191] | +0.074 [−0.020, +0.185] | 0.65 / 0.73 | 12 / 6 | +0.050 | within noise |
+| ESP32-S3 | +0.091 [−0.004, +0.200] | +0.085 [−0.012, +0.195] | 0.46 / 0.59 | 11 / 7 | +0.062 | within noise |
+
+- **K, K_freeze and K_hold** are within noise of the fold on both chips (−0.038 to +0.001), all below K_snare.
+- **The top track on both chips is techno-minimal-01** (+0.62 and +0.60). The worst are techno-deep-ambience, techno-dub-groove and afrobeat (−0.10 to −0.21).
+- **Own PL above chance at h = 1:** K_snare +0.319 (nRF52840) and +0.328 (S3), the fold +0.236 and +0.237. Against 12-11, K_snare's own PL rose by about 0.06–0.10 and the fold's by up to 0.05, with the level fixed (§9, "The box played too loud").
+- **Secondary, h = 2 and 4:** K_snare +0.093 to +0.099 over the fold on both chips; no q below 0.41.
+- **Validity of K_snare's lock:** +0.109 on the nRF52840 (p 0.11) and +0.133 on the S3 (p 0.001).
+
+**The phase 4 proposal's conditions, for K_snare:**
+- 1, the fold row reads gain: **not met on either chip** (within noise).
+- 2, spread within the fold's + 0.01: met on the nRF52840 (0.031 against 0.024 + 0.01), not on the S3 (0.032 against 0.020 + 0.01).
+- 3, flips within the fold's + 1 per minute: met on both.
+- 4, not read: condition 1 already fails.
+
+**The proposal doesn't go to the owner, and the LEDs don't read the signal.** K_snare stays the best variant on both chips, about +0.08 to +0.09 over the fold on the mean. With 18 tracks and Holm over 4 variants, a lead of that size, carried most by one track, isn't decided. More varied reviewed tracks (§10 item 8, the owner's) would test it more fairly than another run on these 18.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
