@@ -2888,7 +2888,7 @@ In order:
      - **Closed 2026-12-14:** choosing better among the tracker's own period candidates. A perfect choice is worth about +0.04; S1's lock, S2's vote and the events' own repetition (with and without a margin) all miss the rule (§9).
      - **Recall and a bar, found 2026-12-14 (§9, "Recall and a bar-long memory, together"):** the two limits are one. Missed hits cost the pattern lock only on a bar-long memory, and a bar-long memory pays only with more of the hits: with the refitted hit score on the true bar, +0.10 over K_snare on common windows. The pattern lock score favours longer cycles; comparisons across cycle lengths now use common windows.
      - **The hit score's soft fold, 2026-12-14 (§9, "The hit score's soft fold"): not adopted.** A beat-or-bar chooser missed (+0.006). Folding every scored candidate weighted by a refitted hit score over the bar met its screen (+0.043 on common windows; a leak in the screen's reading was found and removed first). Built in C++ as `K_soft` (#507), it gave +0.026 on the tracker's cycles, under the +0.03 rule, so there was no chip job. The port is faithful; the gain was the scoring window.
-     - **Open:** a label-free per-track choice between K_snare and K_soft (+0.058 in hindsight) needs a check that favours neither.
+     - **Closed 2026-12-15 (§9, "A check that favours neither"): K_snare stays.** A per-track choice between K_snare and K_soft checked each variant against its own fold's evidence, chance-corrected: +0.027 over K_snare, under the +0.03 rule. It picks the right side on most tracks, but the gain it can reach on these recordings is K_soft's own.
 8. **The combination stage (owner, 2026-12-09). Done 2026-12-12 (§4.29, §9 "The evidence vote"): an evidence vote of kicks, snares, onsets and the fold didn't beat `K_snare`, so `K_snare` alone is the answer and nothing was merged. The brief, as it stood:** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -6283,7 +6283,33 @@ The leak cost nothing here, and the margin buys nothing, so the chip reads the p
 - **The port is faithful:** the Python fold on the build's own hit p scores the same on every track, within 0.01. The gain shrinks from the screen to the gate because of the scoring windows: the human bars against the tracker's own cycles. The chips are scored on the tracker's cycles, which is why the gate uses them.
 - **Who wins and who loses is unchanged.** The two breakbeats, dnb-liquid, garage and techno-machine gain 0.11–0.17. The steady tracks lose 0.05–0.20 (techno-minimal-01, techno-minimal-emotion, trance-goa, trance-infected). The best of the two per track, in hindsight, is 0.371 against K_snare's 0.313.
 
-**Open:** a label-free choice per track between K_snare and K_soft is worth up to +0.058 in hindsight. The chooser above failed because its check read one side's own events. Both variants' locks are checked against the same events (the gated kicks and stage D's), but those are K_snare's own train, so that check favours K_snare as the hit events favoured B. A check that favours neither is the open question; nothing is built until there is one.
+**Open (closed in the next section):** a label-free choice per track between K_snare and K_soft is worth up to +0.058 in hindsight. The chooser above failed because its check read one side's own events. Both variants' locks are checked against the same events (the gated kicks and stage D's), but those are K_snare's own train, so that check favours K_snare as the hit events favoured B. A check that favours neither is the open question; nothing is built until there is one.
+
+### A check that favours neither (2026-12-15)
+
+The open question above: a label-free choice per track between K_snare and K_soft, with a check that favours neither. Host on the same recordings and builds as the K_soft gate (#507's harness, held-out hit weights per track), scored per tracker cycle. The rule was set before any number.
+
+**The check is symmetric: each variant is judged against the evidence it folds itself.**
+- K_snare's predictions for a cycle are matched against the stage D events in it. K_soft's are matched against every scored candidate, weighted by its hit p.
+- Each is matched one to one within 50 ms and chance-corrected by the same rot-16ths null as PL (the 15 rotations by 1/16 of the cycle).
+- It is causal: a cycle is checked at the first call after it ends, with only the candidates decided by then. The sums are leaky (τ 16 s).
+- The choice uses the cycle choice's settings (§4.24), as the beat-or-bar chooser did: start on K_snare, switch on a lead of 0.05 held for 4.5 s. Nothing was tuned.
+- **Rule:** +0.03 over K_snare on both chips' mean, neither chip down.
+
+| per tracker cycle | nRF52840 | ESP32-S3 | both, against K_snare |
+|---|---|---|---|
+| K_snare | 0.312 | 0.314 | |
+| K_soft alone (the gate's row, reproduced) | 0.341 | 0.337 | +0.026 [−0.024, +0.073], 11 up, 7 down |
+| **the choice, each checked on its own evidence** (the candidate) | 0.344 | 0.335 | **+0.027** [+0.001, +0.054], 9 up, 8 down; +0.020 without its best |
+| diagnostic: the chip's own lock flags as the check | 0.336 | 0.326 | +0.018 |
+| diagnostic: every scored candidate, weight 1, for both | 0.343 | 0.327 | +0.022 |
+| the better of the two per track and chip, in hindsight | | | 0.370 |
+
+- **The rule is missed** (+0.027 against +0.03), so nothing goes to the chip, and **K_snare stays the lock signal.**
+- **The check points the right way.** On the 25 track-chip pairs where the two variants differ by at least 0.03, it spends most of the time on the better one on 18 (0.85 weighted by the gap). It keeps the steady tracks on K_snare (trance-infected, trance-goa, techno-minimal-emotion) and the breakbeats on K_soft. Switching itself costs nothing: 0.002 against a mix of the two at the shares chosen, with a median of 0.5 switches a minute.
+- **Why it still misses:** its gain over K_snare is the same as K_soft's alone. On some tracks it splits its time between the two (amapiano, garage, techno-dub) and earns about their average. On a few it holds the worse one: dnb-liquid on the ESP32-S3 (−0.11), and techno-minimal-01 on both chips.
+
+**The K_snare/K_soft choice is closed: K_snare stays.** The capture's mic recordings (36b085584f82), kept for this question, are deleted.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
