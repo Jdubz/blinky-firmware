@@ -142,6 +142,9 @@ public:
     bool hasP() const { return hasP_; }              // a candidate has been decided and scored
     float p() const { return p_; }                    // the last decided, scored candidate's p
     float logit() const { return logit_; }
+    // The hit score's p of the last decided, scored candidate (the same features and z values under the hit weights,
+    // C::hitWRaw / hitWZ / HIT_BIAS: any labelled kick or snare; plan §9, 2026-12-14). The pattern lock's K_SOFT folds it.
+    float pHit() const { return pHit_; }
     bool lastEvent() const { return lastEvent_; }
     bool lastScored() const { return lastScored_; }  // the last decided candidate had z values (past the warm-up)
     uint32_t lastFrame() const { return lastN_; }    // its candidate frame (the caller's clock)
@@ -243,17 +246,22 @@ private:
         if (anchor) acc_[j] = (1.0f - C::ALPHA) * acc_[j] + C::ALPHA * x;
     }
 
-    // The raw and normalised terms of feature f (with value x) in the logit; the z state is the candidate's.
-    float terms(uint8_t f, float x, bool anchor) {
+    // The raw and normalised terms of feature f (with value x) in the logit, and in the hit score's (added to h); the z
+    // state is the candidate's.
+    float terms(uint8_t f, float x, bool anchor, float& h) {
         float t = 0.0f;
         const int r = C::rawIdx(f), j = C::zIdx(f);
-        if (r >= 0) t += C::wRaw(r) * x;
+        if (r >= 0) {
+            t += C::wRaw(r) * x;
+            h += C::hitWRaw(r) * x;
+        }
         if (j >= 0) {
             const float z = zOf(j, x);
 #ifdef BLINKY_HOST_HARNESS
             debug.z[f] = z;
 #endif
             t += C::wZ(j) * z;
+            h += C::hitWZ(j) * z;
             learn(j, x, anchor);
         }
 #ifdef BLINKY_HOST_HARNESS
@@ -339,10 +347,11 @@ private:
         q_ = q + C::Q_STEP * (qdev_ / qw_) * (C::ANCHOR_Q - (str < q ? 1.0f : 0.0f));
         pend_.anchor = str >= q;
         pend_.scored = seen_ >= C::MIN_SEEN;
-        float l = C::BIAS;
+        float l = C::BIAS, h = C::HIT_BIAS;
         for (uint8_t f = 0; f < COUNT; f++)
-            if (!delayed(f) && featureOn(f)) l += terms(f, x[f], pend_.anchor);
+            if (!delayed(f) && featureOn(f)) l += terms(f, x[f], pend_.anchor, h);
         pend_.logit = l;
+        pend_.hitLogit = h;
         pend_.n = frame;
         pend_.dAll = dAll; pend_.dNoise = dNoise; pend_.dBody = dBody; pend_.dTop = dTop;
         pend_.dPall = dPall; pend_.dPnoise = dPnoise; pend_.dPbody = dPbody;
@@ -361,9 +370,9 @@ private:
         late[DECAY1_NOISE] = pend_.dNoise1 - pend_.dNoise;
         late[DECAY2_TOP] = dTop2 - pend_.dTop;
         late[NOISE_OUTLASTS_BODY] = late[DECAY2_NOISE] - late[DECAY2_BODY];
-        float l = pend_.logit;
+        float l = pend_.logit, h = pend_.hitLogit;
         for (uint8_t f = 0; f < COUNT; f++)
-            if (delayed(f) && featureOn(f)) l += terms(f, late[f], pend_.anchor);
+            if (delayed(f) && featureOn(f)) l += terms(f, late[f], pend_.anchor, h);
         // the shared weights, then the warm-up count
         if (accw_ > 0.0f) madw_ = (1.0f - C::ALPHA) * madw_ + C::ALPHA;
         if (pend_.anchor) accw_ = (1.0f - C::ALPHA) * accw_ + C::ALPHA;
@@ -375,6 +384,8 @@ private:
             logit_ = l;
             const float lc = l > 30.0f ? 30.0f : (l < -30.0f ? -30.0f : l);   // expf stays finite (-Ofast)
             p_ = 1.0f / (1.0f + exp2Fast(-lc * 1.44269504f));   // e^-l = 2^(-l / ln 2)
+            const float hc = h > 30.0f ? 30.0f : (h < -30.0f ? -30.0f : h);
+            pHit_ = 1.0f / (1.0f + exp2Fast(-hc * 1.44269504f));
             lastEvent_ = l >= C::LOGIT_TAU;
             hasP_ = true;
             scored_++;
@@ -408,7 +419,7 @@ private:
     uint8_t seen_ = 0;
     // the pending candidate
     struct Pending {
-        float logit = 0.0f;
+        float logit = 0.0f, hitLogit = 0.0f;
         uint32_t n = 0;
         float dAll = 0.0f, dNoise = 0.0f, dBody = 0.0f, dTop = 0.0f, dPall = 0.0f, dPnoise = 0.0f, dPbody = 0.0f;
         float mAll = 0.0f, mNoise = 0.0f, mBody = 0.0f, dNoise1 = 0.0f;
@@ -417,7 +428,7 @@ private:
     } pend_;
     bool pending_ = false;
     // outputs
-    float p_ = 0.0f, logit_ = 0.0f;
+    float p_ = 0.0f, logit_ = 0.0f, pHit_ = 0.0f;
     bool hasP_ = false, lastEvent_ = false, lastScored_ = false;
     bool restart_ = false;   // newTrack() was called: the normaliser restarts at the next candidate (fills padding)
     uint32_t lastN_ = 0, decided_ = 0, scored_ = 0, events_ = 0, dropped_ = 0;

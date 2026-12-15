@@ -29,7 +29,8 @@ moved to the label clock by its known lag, harness_lag):
   lock sig.  K               plan 4.27's lock signal, the chip's C++ (PatternLockSignal.h) through the harness's
              K_freeze        --pl-variant and --pl-dump: the fold's rule on the gated kick events known at each call;
              K_hold          frozen while locked; holding its mask through a one-cycle change; on snare D's events
-             K_snare         alone (until 2026-12-14 with the kick events). The kick events' lag (as 1x)
+             K_snare         alone (until 2026-12-14 with the kick events); K_soft: every scored candidate weighted
+             K_soft          by the hit score's p, folded over the bar (2026-12-14). The kick events' lag (as 1x)
   restored   cc_chosen       the cycle choice's pick (plan 4.24)
              ps_table        the pattern-sequence table's h = 1 prediction (plan 4.18)
              ps_chosen       the table where its own choice picks it, else S3's 1x
@@ -414,7 +415,7 @@ def _fold_int(ctx: Ctx) -> list:
     return fold_masks(ctx.variant("int", ["--frame-features-exact=1", "--plp-fold-integer=1"])[0])
 
 
-PL_VARIANTS = ("K", "K_freeze", "K_hold", "K_snare")
+PL_VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "K_soft")
 PL_DEFAULT = "K"                  # the chips' and the harness's default (--pl-variant)
 
 
@@ -471,7 +472,8 @@ def _pl_feature(name: str, doc: str) -> None:
 for _name, _doc in (("K", "4.27's lock signal, the chip's C++ (--pl-variant=K): the fold's rule on the gated kicks"),
                     ("K_freeze", "4.27, the chip's C++: K with the pattern frozen while locked"),
                     ("K_hold", "4.27, the chip's C++: K holding its last mask through a one-cycle change"),
-                    ("K_snare", "4.27, the chip's C++: the fold's rule on snare D's events alone (2026-12-14; before, with the kicks)")):
+                    ("K_snare", "4.27, the chip's C++: the fold's rule on snare D's events alone (2026-12-14; before, with the kicks)"),
+                    ("K_soft", "4.27, the chip's C++: every scored candidate weighted by the hit score's p, folded over the bar (2026-12-14)")):
     _pl_feature(_name, _doc)
 
 

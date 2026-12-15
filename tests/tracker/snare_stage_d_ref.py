@@ -64,7 +64,7 @@ PROMINENCES = ("prominence_db", "noise_prominence_db")
 # --- RAM model (D.5): sizeof(SnareScoreT<config>) as SnareScore.h lays it out (no pointers, so the host's layout is the
 # nRF52840's). tests/unit/test_snare_score.cpp holds sizeof to this formula for several configurations, and
 # test_snare_stage_d.py holds these constants to the C++ test's. An empty array still takes one element. -------------
-BYTES_FIXED = 172          # the previous frame's bands, the ring indices, the normaliser's shared state, the pending
+BYTES_FIXED = 180          # the previous frame's bands, the ring indices, the normaliser's shared state, the pending
 #                            candidate, outputs and counters
 BYTES_PER_RING_FRAME = 4   # one float per frame per ring
 BYTES_PER_Z = 8            # anchor mean and MAD per normalised feature
