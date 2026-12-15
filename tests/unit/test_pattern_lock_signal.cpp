@@ -31,7 +31,12 @@
  *      within 3 frames of a stage D event counted once, with stage D's 2 and the kick evidence's 4 frames of delay and
  *      a report on any frame of the hit; the fold's lock stays on the gated kicks.
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-22. CI builds this file once per mutant and requires a failure
+ *  12. K_SOFT: the bar's multiple (powers of two into 1.5-3 s); the candidates folded by their p over the bar and read
+ *      over the cycle in force (a strong hit once a bar is predicted in that bar's cycle only; with equal weights, or
+ *      at the cycle's own period, it would be every cycle); its lock checked as K_SNARE's; the candidate store (frame
+ *      order, the oldest dropped when full, gone after SN_RING frames and after a jump past the ring; p in 1/255).
+ *
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-27. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
@@ -102,6 +107,11 @@ static std::string str(const std::vector<int>& v) {
 struct PatternLockSignalTest {
     static void setSeq(PatternLockSignal& pl, uint32_t s) { pl.seq_ = s; }
     static uint32_t seq(const PatternLockSignal& pl) { return pl.seq_; }
+    // K_SOFT's candidate k (0 the oldest): its frame and p in 1/P_UNIT
+    static uint32_t candFrame(const PatternLockSignal& pl, int k) { return pl.candFrame(k); }
+    static int candP(const PatternLockSignal& pl, int k) {
+        return pl.candP_[(pl.candHead_ + k) % PatternLockSignal::CANDS];
+    }
     // settle() on one run, events and predictions in frames; returns the history bits it pushed, newest last.
     // The signal's bins of a pattern (the peak rule, then one per match window): nb bins over pQ (Q16).
     static std::vector<int> window(const std::vector<float>& a, int32_t pQ) {
@@ -130,9 +140,9 @@ struct PatternLockSignalTest {
 static void testSize() {
     std::printf("sizeof(PatternLockSignal) = %zu, sizeof(RhythmSignals) = %zu\n", sizeof(PatternLockSignal),
                 sizeof(RhythmSignals));
-    // 832 B on the host (the rings 272 + 136 B, three masks, two checks with their open runs: the signal's and the
-    // fold's)
-    CHECK(sizeof(PatternLockSignal) <= 832, "PatternLockSignal %zu B over its 832 B share", sizeof(PatternLockSignal));
+    // 1320 B on the host (the rings 272 + 136 B, three masks, two checks with their open runs: the signal's and the
+    // fold's; K_SOFT's 160 candidates of 3 B)
+    CHECK(sizeof(PatternLockSignal) <= 1320, "PatternLockSignal %zu B over its 1320 B share", sizeof(PatternLockSignal));
     CHECK(sizeof(RhythmSignals) <= 4096, "RhythmSignals %zu B over R6", sizeof(RhythmSignals));
 }
 
@@ -710,6 +720,102 @@ static void testSnareTrain() {
     }
 }
 
+// --- 12 ---
+static void testBarMultiple() {
+    struct Case { float p; int q; };
+    const Case cases[] = {{31.25f, 4}, {32.0f, 4}, {20.0f, 8}, {46.875f, 2}, {46.8f, 4}, {93.75f, 1}, {93.7f, 2},
+                          {100.0f, 1}, {200.0f, 1}, {2.0f, 64}, {1.0f, 64}};
+    for (const Case& c : cases)
+        CHECK(PatternLockSignal::barMultiple(c.p) == c.q, "barMultiple(%g) = %d, want %d", (double)c.p,
+              PatternLockSignal::barMultiple(c.p), c.q);
+}
+
+// Cycles of 32 frames from 64 (the bar: 4 cycles, 128 frames); a candidate 5 frames into every cycle, decided 2 frames
+// late, p 0.9 in every fourth cycle (from the cycle at 64) and 0.1 in the others; with `events`, a stage D event at each
+// strong candidate. Returns the signal after the report at `to`.
+static void softBar(Drive& d, uint32_t to, bool events) {
+    const auto cand = [](uint32_t f) { return f >= 64 && (f - 64) % 32 == 5; };
+    for (uint32_t f = 0; f <= to; f++) {
+        d.pl.onFrame(f);
+        if (f >= 2 && cand(f - 2)) {
+            const bool strong = (f - 2 - 64) % 128 == 5;
+            d.pl.onCandidate(f - 2, strong ? 0.9f : 0.1f);
+            if (events && strong) d.pl.onSnare(f - 2);
+        }
+        if (f >= 64 && (f - 64) % 32 == 0) d.cycle(f, 0.0f, 32.0f);
+    }
+}
+
+static void testSoftFold() {
+    // each cycle of the last bar: the strong candidate's bin in its own cycle, nothing in the other three
+    for (uint32_t k = 0; k < 4; k++) {
+        Drive d(PatternLockSignal::K_SOFT);
+        const uint32_t at = 64 + 32 * (40 + k);   // cycle 40 + k: the bar's cycle k
+        softBar(d, at, false);
+        const std::vector<int> want = k == 0 ? one(5) : std::vector<int>();
+        CHECK(d.bins() == want && d.pl.len() == 32 && d.pl.lastMultiple() == 4, "the bar's cycle %u: %s (%d bins, x%d)",
+              (unsigned)k, str(d.bins()).c_str(), d.pl.len(), d.pl.lastMultiple());
+    }
+    // K_snare on the same events (stage D's at the strong candidates only): the beat fold of one hit a bar predicts it
+    // in every cycle
+    Drive ks(PatternLockSignal::K_SNARE);
+    softBar(ks, 64 + 32 * 41, true);
+    CHECK(ks.bins() == one(5), "K_snare's beat fold: %s", str(ks.bins()).c_str());
+    // the lock: K_SOFT's predictions against stage D's events (no kicks): a hit every bar, nothing else predicted
+    Drive lk(PatternLockSignal::K_SOFT);
+    softBar(lk, 64 + 32 * 120, true);
+    CHECK(lk.pl.locked() && lk.pl.hits() == 16 && lk.pl.historyLength() == 16, "K_soft's lock on stage D's events: %d/%d",
+          lk.pl.hits(), lk.pl.historyLength());
+    // too little history (one bar): nothing
+    Drive early(PatternLockSignal::K_SOFT);
+    softBar(early, 64 + 32 * 4, false);
+    CHECK(early.bins().empty(), "one bar heard: %s", str(early.bins()).c_str());
+}
+
+static void testCandidates() {
+    // frame order: an older or equal frame is ignored; p in 1/255, rounded, clamped
+    PatternLockSignal pl;
+    pl.onFrame(0);
+    for (uint32_t f = 1; f <= 100; f++) pl.onFrame(f);
+    pl.onCandidate(98, 0.5f);
+    pl.onCandidate(97, 0.9f);
+    pl.onCandidate(98, 0.9f);
+    pl.onCandidate(99, 1.5f);
+    pl.onCandidate(100, -0.2f);
+    CHECK(pl.candidates() == 3 && PatternLockSignalTest::candFrame(pl, 0) == 98 &&
+              PatternLockSignalTest::candP(pl, 0) == 128 && PatternLockSignalTest::candP(pl, 1) == 255 &&
+              PatternLockSignalTest::candP(pl, 2) == 0,
+          "frame order and p: %d held, p %d %d %d", pl.candidates(), PatternLockSignalTest::candP(pl, 0),
+          PatternLockSignalTest::candP(pl, 1), PatternLockSignalTest::candP(pl, 2));
+    // full: the oldest leaves, counted
+    PatternLockSignal full;
+    for (uint32_t f = 0; f < 400; f++) {
+        full.onFrame(f);
+        full.onCandidate(f, 0.5f);
+    }
+    CHECK(full.candidates() == PatternLockSignal::CANDS && full.candDropped() == 400 - PatternLockSignal::CANDS &&
+              PatternLockSignalTest::candFrame(full, 0) == 400 - PatternLockSignal::CANDS &&
+              PatternLockSignalTest::candFrame(full, PatternLockSignal::CANDS - 1) == 399,
+          "full: %d held, %u dropped, oldest %u, newest %u", full.candidates(), (unsigned)full.candDropped(),
+          (unsigned)PatternLockSignalTest::candFrame(full, 0),
+          (unsigned)PatternLockSignalTest::candFrame(full, full.candidates() - 1));
+    // SN_RING frames later they are gone (frame by frame), and after a jump past the ring
+    PatternLockSignal aged;
+    for (uint32_t f = 0; f < 10; f++) {
+        aged.onFrame(f);
+        aged.onCandidate(f, 0.5f);
+    }
+    for (uint32_t f = 10; f < 9 + (uint32_t)PatternLockSignal::SN_RING; f++) aged.onFrame(f);
+    const int before = aged.candidates();
+    aged.onFrame(9 + (uint32_t)PatternLockSignal::SN_RING);
+    CHECK(before == 1 && aged.candidates() == 0, "aged out: %d then %d", before, aged.candidates());
+    PatternLockSignal jump;
+    jump.onFrame(0);
+    jump.onCandidate(0, 0.5f);
+    jump.onFrame(70000);
+    CHECK(jump.candidates() == 0, "a jump past the ring: %d held", jump.candidates());
+}
+
 int main() {
     testSize();
     testSteadyKick();
@@ -736,6 +842,9 @@ int main() {
     testRecordText();
     testOneMatchWindow();
     testSnareTrain();
+    testBarMultiple();
+    testSoftFold();
+    testCandidates();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

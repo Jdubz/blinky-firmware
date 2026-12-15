@@ -2887,7 +2887,8 @@ In order:
      - **What limits it now, found 2026-12-14 (§9, "What limits K_snare now"):** the cycle's length. On 5 of the 18 tracks half or more of the tracker's cycles are none of ½, 1, 2 or 4 beats. Better hits can add at most 0.08, and two better detectors added almost nothing. The period lock (S1) as the cycle adds +0.002, S2's vote loses 0.022.
      - **Closed 2026-12-14:** choosing better among the tracker's own period candidates. A perfect choice is worth about +0.04; S1's lock, S2's vote and the events' own repetition (with and without a margin) all miss the rule (§9).
      - **Recall and a bar, found 2026-12-14 (§9, "Recall and a bar-long memory, together"):** the two limits are one. Missed hits cost the pattern lock only on a bar-long memory, and a bar-long memory pays only with more of the hits: with the refitted hit score on the true bar, +0.10 over K_snare on common windows. The pattern lock score favours longer cycles; comparisons across cycle lengths now use common windows.
-     - **Next:** a causal, per-track choice between today's K_snare and a bar-long fold of a higher-recall score, at the tracker's own cycles (label-free 0.345 on common windows, 0.384 with the beat's family known).
+     - **The hit score's soft fold, built 2026-12-14 (§9, "The hit score's soft fold"):** a beat-or-bar chooser missed (+0.006). Folding every scored candidate weighted by a refitted hit score over the bar met its rule on the host: +0.043 over K_snare on common windows, both chips up. A leak in the first screen's reading was found and removed first. It is built as `K_soft` (`plvariant` 4).
+     - **Next:** the host gate on the C++, then the chips decide (rules in that section).
 8. **The combination stage (owner, 2026-12-09). Done 2026-12-12 (§4.29, §9 "The evidence vote"): an evidence vote of kicks, snares, onsets and the fold didn't beat `K_snare`, so `K_snare` alone is the answer and nothing was merged. The brief, as it stood:** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -6237,9 +6238,47 @@ On common windows (the human bars):
 - **More recall pays only with a bar-long memory, and a bar-long memory pays only with more recall.** The refitted hit score alone loses on the beat (0.315); it gains 0.10 over today's K_snare on the bar. That is why it lost when screened alone on the tracker's cycles (the section above).
 - **The steady tracks are the exception:** on techno-minimal-01, -emotion, trance-goa and trance-infected today's sparse events on the beat (0.63–0.71) beat any bar (0.35–0.48).
 - **Read the bar from the tracker's own cycles:** the bar-long fold at the multiple of the tracker's cycle that is 1.5–3 s long, read for each of its cycles. With the refitted score: 0.345 label-free, 0.384 when the tracker is told the beat's family, against 0.431 on the true bar.
-- **The tracker's period is precise enough for a bar:** fractional, with a median error of 0.0001–0.0005 in the beat's family (at most 0.06 frames over a bar). Reading a bar-long fold one cycle at a time costs only where a hit a few ms early wraps to the fold's end: read as times, with 50 ms of margin, every hit scores 0.572 per beat against 0.565 per bar.
+- **The tracker's period is precise enough for a bar:** fractional, with a median error of 0.0001–0.0005 in the beat's family (at most 0.06 frames over a bar). ~~Reading a bar-long fold one cycle at a time costs only where a hit a few ms early wraps to the fold's end: read as times, with 50 ms of margin, every hit scores 0.572 per beat against 0.565 per bar.~~ Withdrawn: that reading leaked (next section).
 
-So the open part is the cycle's family again (0.345 → 0.384), now with events that pay for a bar. A causal choice between the beat-long K_snare and a bar-long fold of a higher-recall score is the next question; its rule is set before its numbers.
+So the open part was the cycle's family again (0.345 → 0.384), now with events that pay for a bar. The next section answers it without a choice.
+
+### The hit score's soft fold (2026-12-14)
+
+Host on the second capture's recordings (job 36b085584f82), mean of both chips, scored on common windows (the human bars) unless stated. Every rule below was set before its numbers.
+
+**A beat-or-bar chooser misses.** At each tracker cycle, both A (K_snare's beat fold of today's snare events, 0.327) and B (a bar-long fold of the refitted hit score's events at cut-off 0.3) predicted the coming cycle. Each was checked when its cycle ended against the hit events in it (label-free), and the choice switched on a lead of 0.05 held for 4.5 s (the cycle choice's settings, §4.24). Rule: +0.03 over A on both chips' mean. Result **0.333, +0.006: not met.** In hindsight a per-track choice is worth 0.400. The check was against B's own events, so it favoured B: on trance-infected it chose B for 90% of the time, where A scores 0.71 and B 0.35.
+
+**No choice is needed: fold the hit score itself.** Instead of events at a cut-off, every candidate the snare score decides and scores adds its hit-score p at its frame. Nothing else in the fold changes: the fold's rule, reach, reliability blend, min-max and peak rule. The fold runs over the multiple of the tracker's cycle that is 1.5–3 s long and is read over each tracker cycle. Each track uses its held-out hit weights.
+
+| | nRF52840 | ESP32-S3 | both, against A |
+|---|---|---|---|
+| A: K_snare (beat fold, today's events) | 0.328 | 0.326 | |
+| **soft fold over the bar** (the candidate) | 0.369 | 0.370 | **+0.043** [−0.008, +0.090], 14 tracks up, 4 down; +0.035 without its best |
+| soft fold over the beat | 0.349 | 0.345 | +0.020 |
+
+- **The rule (+0.03 on both chips' mean, neither chip down) is met:** nRF52840 +0.041, ESP32-S3 +0.044.
+- **The weights carry it.** Today's snare score folded the same way over the bar scores 0.271 (first screen): low p everywhere on the kicks it was trained to reject. The hit score over the beat gains half as much.
+- **The steady tracks still lose,** on a bar as before: trance-goa −0.19, trance-infected −0.15, techno-minimal-emotion −0.10 (both chips' mean).
+
+**A leak, found before the port.** The first screen read each cycle's predictions from 50 ms before its start, to catch hits a few ms early. But the fold's newest epoch ends at the cycle's start, so a hit in those 50 ms was in the data that predicted it. Rescored three ways under the same rule:
+
+- with the leak (the first screen): +0.041;
+- leak-free, the same window (the fold starts 50 ms earlier): +0.043, the rule's row above;
+- with no margin at all: +0.045.
+
+The leak cost nothing here, and the margin buys nothing, so the chip reads the plain cycle. **Withdrawn:** the previous section's "read as times, with 50 ms of margin, every hit scores 0.572 per beat against 0.565 per bar". That reading had the same leak. The chooser's B used it too, and the chooser missed anyway.
+
+**Built for the chips: `K_soft`, `plvariant` 4** (`PatternLockSignal`):
+- **The hit score is a second weight set on the snare score's own columns and z values** (`tests/tracker/snare_hit_weights.json`, fitted on all 18 tracks of both chips' recordings; generated into `SnareWeights.h` by `gen_snare_weights.py --hit`). `SnareScore::pHit()` adds a dot product per candidate and no state beyond its 8 B. The harness dumps it as `phit`; L3 checks it against the reference's features (`snare_xref.compare`), with a must-fail on a shifted weight.
+- **Every scored candidate goes into a store of 160:** the frame's low 16 bits, and p in 1/255. They leave after `SN_RING` frames, or as the oldest when the store is full (counted). The recordings' densest 1088 frames hold 163; the fold reads at most about 800 frames.
+- **The fold is K_snare's code:** `predict()` split into the epochs, the per-bin fold over a train reader (K's rings, or K_soft's store through one cursor per epoch) and the shaping. K's arithmetic is unchanged; the existing tests pass untouched.
+- **Its predictions:** at the bar (`barMultiple`: the power of two bringing the period into 1.5–3 s; the period itself when longer), the bar fold's predicted bins before the cycle's own period, each moved to the cycle's nearest bin. The lock is checked as K_snare's.
+- **R6:** `PatternLockSignal` 832 → 1320 B; `RhythmSignals` 3668 of 4096 B.
+- **Tests:** unit known answers. A strong hit once a bar is predicted in that bar's cycle only; with equal weights or at the beat, every cycle would predict it. Also the bar multiple, the store, and the lock. Mutants 23–27 (CI now runs 1–27). In the harness: L4 (the switch changes only the signal) and the record on every variant.
+
+**Next, under rules set before any C++ number:**
+1. **Host gate:** the C++ harness on the recordings, each track built with its held-out hit weights, scored per tracker cycle as the chips are. K_soft must beat K_snare by +0.03 on both chips' mean, with neither chip down; otherwise no chip job.
+2. **Chip decision:** a pattern-lock job on the box with variants 3 and 4 on every complete review. The same rule decides, and a win makes K_soft the default variant. The chips run the weights fitted on all 18 tracks, so the result is in-sample for the score (held-out AUROC 0.877); it is reported with that caveat.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
