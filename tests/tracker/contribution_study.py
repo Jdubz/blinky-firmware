@@ -1631,7 +1631,7 @@ FAMILIES = {
     "period": ("fold_S1", "fold_S1_exact", "fold_vote"),
     "S3 kick memory": ("1x", "1x_ng", "1x_slot", "1x_pump", "1x_H2"),
     "kick events and K": ("sfold_kicks", "sfold_kicks_ng", "sfold_pump", "K", "K_freeze", "K_hold"),
-    "snare": ("sfold_snareD", "K_snare", "1x_snareD", "ps_table_snareD", "cc_snareD"),
+    "snare": ("sfold_snareD", "K_snare", "K_soft", "1x_snareD", "ps_table_snareD", "cc_snareD"),
     "onsets": ("sfold_onsets",),
     "restored": ("cc_chosen", "ps_table", "ps_chosen"),
 }
