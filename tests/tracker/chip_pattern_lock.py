@@ -45,7 +45,9 @@ Rows from the record (plan 4.27's, the phase 4 proposal's):
   same runs.
 - The phase 4 proposal's conditions 1-3 per variant: 1 the fold row reads gain; 2 spread within the fold's + 0.01;
   3 flips within the fold's + 1 per minute. Condition 4 (frames_late, the stage's time) is the hardware test's.
-- Checks: the records' cycle numbers consecutive (lost records counted; a run losing more than RECORD_LOSS_MAX fails),
+- Checks: the records' cycle numbers consecutive (lost records counted; a run losing more than RECORD_LOSS_MAX fails,
+  the box's hardware check's limit; below it the lost cycles' span is skipped: from the end of the cycle before the
+  gap to the start of the one after it, the anchors there are neither hits nor misses, for every predictor alike),
   every record after the first REC_SWITCH on the unit's variant (a chip back on the default fails the run), and the
   record's h = 1 hits against `pln`'s (agreement within 25 ms, a diagnostic: they differ only where a report moved a
   cycle's later bins).
@@ -144,7 +146,8 @@ Q16 = 65536
 CLOCK_CHUNK_S = 5.0             # the frame clock's envelope: the earliest line in each chunk
 CLOCK_MIN_LINES = 20            # a chunk counts with at least this many lines
 CLOCK_TOL_S = 0.008             # half a frame: an envelope chunk further than this from the fitted line fails the run
-RECORD_LOSS_MAX = 0.01          # a run may lose at most this share of its cycle records (lines the chip dropped)
+RECORD_LOSS_MAX = 0.05          # a run may lose at most this share of its cycle records (lines the chip dropped):
+#                                 blinky_time's hardware check (PLR_LOST_MAX); the lost cycles' span is skipped
 REC_SWITCH = 2                  # records before the variant switch takes effect (the cycle in force, then the next)
 SPREAD_GUARD = 0.01             # the phase 4 proposal's condition 2: spread within the fold's + this
 FLIPS_GUARD = 1.0               # condition 3: flips within the fold's + this per minute
@@ -430,6 +433,24 @@ def record_flips(recs: list[Record], clock: tuple[float, float, float], key: str
     return {"lock": float(on.mean()), "flips": n / ((t_end - t_from) / 60.0)}
 
 
+def lost_spans(recs: list[Record], clock: tuple[float, float, float]) -> list[tuple[float, float]]:
+    """Where cycle records were lost, on the track clock: from the end of the cycle before each gap in the cycle
+    numbers (its start plus its period, where its predictions end) to the start of the cycle after it."""
+    c0, c1, _ = clock
+    scale = (1.0 + c1) * FRAME_S
+    return [(c0 + (a.start + a.period) * scale, c0 + b.start * scale)
+            for a, b in zip(recs, recs[1:]) if b.cycle - a.cycle > 1 and b.start > a.start + a.period]
+
+
+def in_spans(t: np.ndarray, spans: list[tuple[float, float]]) -> np.ndarray:
+    """Which of the times fall in any of the [lo, hi) spans."""
+    t = np.asarray(t, float)
+    out = np.zeros(len(t), bool)
+    for lo, hi in spans:
+        out |= (t >= lo) & (t < hi)
+    return out
+
+
 def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: float, end: float, starts: list,
                 bt: list, dc, pln_hits: np.ndarray) -> dict:
     """The record's rows for one run on one chip (the module's text), or {"error": ...}."""
@@ -450,13 +471,19 @@ def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: f
     except ValueError as e:
         return {"error": str(e)}
     cyc = record_cycles(recs, clock)
+    gaps = lost_spans(recs, clock)          # the lost cycles: their anchors neither hits nor misses
+    skip = in_spans(truth.anchors.t, gaps)
+    anchors_t = truth.anchors.t[~skip]
+    if skip.any():
+        dc = np.sort(np.concatenate([np.zeros(0) if dc is None else np.asarray(dc, float), truth.anchors.t[skip]]))
     ph = PS.phases(cyc["sig"], truth.q)       # one draw set: both predictors' cycles have the same starts and periods
-    out: dict = {"records": len(recs), "records_lost": lost, "clock_ms": round(1000 * clock[2], 2),
+    out: dict = {"records": len(recs), "records_lost": lost, "lost_s": round(sum(hi - lo for lo, hi in gaps), 3),
+                 "anchors_skipped": int(skip.sum()), "clock_ms": round(1000 * clock[2], 2),
                  "clock_ppm": round(1e6 * clock[1], 1), "PL": {}, "F": {}}
     h1: dict = {}
     for p in PREDICTORS:
         for h in HORIZONS:
-            res = C.pattern_lock(cyc[p], truth.anchors.t, bt, starts, end, h, ph, dontcare=dc)
+            res = C.pattern_lock(cyc[p], anchors_t, bt, starts, end, h, ph, dontcare=dc)
             mic = C.lock_micro(res)
             out["PL"][f"{p}_h{h}"] = {r: PS.num(mic[r]["PL"]) for r in READINGS}
             out["F"][f"{p}_h{h}"] = {r: PS.num(mic[r]["F"]) for r in READINGS}
@@ -464,7 +491,7 @@ def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: f
                 out[f"pred_{p}"] = np.asarray(res["pred"], float)
                 h1[p] = res
     out["flips"] = {p: record_flips(recs, clock, k, t_from, end) for p, k in (("sig", "lock"), ("fold", "flock"))}
-    out["diag"] = {p: record_diag(recs, clock, cyc[p], h1[p], truth, t_from, starts, key)
+    out["diag"] = {p: record_diag(recs, clock, cyc[p], h1[p], truth, t_from, starts, key, anchors_t)
                    for p, key in (("sig", "lock"), ("fold", "flock"))}
     span = (t_from, end)
     out["rec_vs_pln_agree"] = agreement(out["pred_sig"], pln_hits, span)
@@ -518,10 +545,11 @@ def lock_validity(at: np.ndarray, lock: np.ndarray, starts: list, f_win, min_win
 
 
 def record_diag(recs: list[Record], clock: tuple[float, float, float], cycles: list, res: dict, truth: "Truth",
-                t_from: float, starts: list, key: str) -> dict:
+                t_from: float, starts: list, key: str, anchors_t: np.ndarray | None = None) -> dict:
     """One predictor's diagnostics on one run (h = 1, from its pattern_lock result): precision and recall against the
     anchors, predicted bins per cycle, the near-duplicate share, where its false predictions sit on the beat, its
-    lock's share and validity, and the anchors per cycle."""
+    lock's share and validity, and the anchors per cycle. anchors_t: the anchors scored (lost records' left out);
+    default the review's."""
     real = res["real"]
     m = int(real["n_matches"])
     fp = np.asarray(real["unmatched"], float)
@@ -531,7 +559,7 @@ def record_diag(recs: list[Record], clock: tuple[float, float, float], cycles: l
     lk = np.asarray([getattr(r, key) for r in recs], int)
     live = [c for c in cycles if c[0] >= t_from]
     ends = [c[0] + c[1] for c in live]
-    a = truth.anchors.t
+    a = truth.anchors.t if anchors_t is None else anchors_t
     n_anch = int(((a >= live[0][0]) & (a < ends[-1])).sum()) if live else 0
     return {
         "P": None if m + len(fp) == 0 else m / (m + len(fp)),
