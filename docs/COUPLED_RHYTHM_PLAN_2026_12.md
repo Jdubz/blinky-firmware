@@ -6753,8 +6753,7 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
 
 ## 10. Open questions
 
-1. **Snares.** Phase 0 shows they repeat as much as kicks, and the literature's rhythm priors helped snares most. Detection is what limits them. Should the chip ever track snare repetition, once a snare signal can be detected without bias (the verifier, a high band)? This is the owner's call.
-   - **Researched 2026-12-03** (`SNARE_DETECTION_RESEARCH_2026_12.md`; the owner wants snare detection improved: the band is full of other percussion). Recommendation: a reported-only snare-role score on the un-biased candidates (track-relative timbre features, weights fixed offline on the reviews); snare repetition only after an offline reference reproduces the human snare pattern on the reviews. Its §6 lists the owner's questions.
+1. **Snares. Answered (2026-12-13/14):** stage D's snare score runs on both chips (§7 item 6), and its events are the lock signal's evidence: K_snare folds them alone (cut-off 0.05, #499; no kick events, #501). The research behind it is `SNARE_DETECTION_RESEARCH_2026_12.md`.
 2. **The ×3 family.** Are 3-beat cycles ever right on the reviewed material, or is every ×3 lock an error? S1's L5 run answers it.
 3. **Q's final shape.** Decided by which signals earn a vote, not chosen in advance.
 4. **D1 answered it:** the period decision is the bottleneck, not the kick signal (§9). Phase 2 leads with S1 and S2, and S2 gains a kick-plus-snare-band vote.
@@ -6766,106 +6765,43 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
    - hats as period evidence: **answered**, yes, reported only, judged on the full system (§4.16).
 
    Still open:
-   - **Can S3's held cycle be a bar** on the tracks with bar-long patterns? The claim in §4.7 is being checked there. It decides what the two-bar memory's "2×" means (§4.18) and whether phrase position can count bars (§4.21a).
-   - **Can M1 decide the phrase items** with so few phrase events per track (research §5)? If it can't, phrase position and the crash stay unbuilt rather than being built on thin evidence.
+   - ~~**Can S3's held cycle be a bar**~~ **No longer decides anything (2026-12-15):** the two-bar memory missed its bar (§4.18) and went out with the pattern-sequence table and the cycle choice (#402). A bar-long memory came back on the lock signal's side, as a multiple of the tracker's cycle (§9, "Recall and a bar-long memory, together"; K_soft, not adopted).
+   - **Can M1 decide the phrase items** with so few phrase events per track (research §5)? If it can't, phrase position and the crash stay unbuilt rather than being built on thin evidence. Waits on section truth (§7 item 11, the owner's corrections).
    - **Which features stay on the nRF52840**, once each is measured (§8). The owner's rule: as many as possible, trimmed by measured impact.
-   - **The phase filter on the chip.** It is in the "Don't retry" family (§4.17), so porting it, even reported only, is an owner checkpoint after its offline L5.
+   - ~~**The phase filter on the chip.**~~ **Closed (2026-12-15):** it missed its bar at every horizon (§4.17), so there is nothing to port.
    - **When to look at NN assistance again** (owner answer 1: after programmatic detection). If a rhythm network returns, its targets must respect CLAUDE.md's rule against beat-tracker output (§4.23).
 
-7. **Loose ends (2026-12-04), being investigated.** Each is found, not yet explained, unless marked. Each gets a root cause before any fix, and a fix gets its tests before any number moves (R9).
-   - **trance-infected-vibes under 4g: explained (2026-12-05); 4g is right and the integer fold was right by accident. No fix.**
-     - The loss is precision: 0.52 → 0.34, recall 1.00 → 0.95, predicted kicks per cycle 1.56 → 2.22. The tracker holds the beat in every window under both folds.
-     - The extra predictions are two bass-line notes per beat (the off-beat 8th and the last 16th), none of them a kick. The integer fold's drift (0.21 frame per epoch) smeared their narrow bass-flux peaks below the 0.5 peak threshold; 4g folds them in place, at it.
-     - So it is the evidence (bass flux; kick-event precision 0.29 here), D4's pattern-content loss: with the human kicks the tracker's T3 is 0.92 (D1). trap's −0.03 is the same kind, smaller. Numbers: §9, "4g on the reviews". Tool: `fold` mode's prediction detail (#297).
-   - **reggaeton-fuego-lento from 86 s: explained and fixed (2026-12-05, #298); the study's S1 wasn't the chip's, and L3 couldn't see it.** Not `t1_of`: after the first lock S1's lock is never undefined.
-     - **At 86 s:** today's period sits at 163 frames (×8 the grid beat of 20.4). The study's lock was 20.4 (×1), the chip's 81.7–84 (×4): one family. S1's families are relative to the lock (×1, ×2, ×4 either way, never ×8), so the study's lock switched to 163 at 90.6 s (wrong for T1) and held it; the chip's folds it at ×2.
-     - **From 5 s:** the chip's S1 re-opened at 4.5 s and locked at 81.7; the study's didn't and locked at 20.4. The re-open reads S3, and the study's S3 wasn't the chip's:
-       - the lock a cycle follows: before S1's first lock both sides took L (which follows g until then) as the lock, read at different times; the study also missed the switch applied at a boundary for the cycle it starts;
-       - the cycles: the study ran S1's boundaries and S3 on the pattern dump's wraps, and scored each cycle at start + period over its whole span. The dump writes when the 60 fps rows' output phase falls by more than 0.5, so it misses forward corrections near half a cycle and adds the re-crossing after a backward one (0–23 of the tracker's cycles missing, 0–55 extra per reviewed track). The chip scores a cycle when the next is reported, on the kicks it has by then. reggaeton's cycle at 3.12 s scored −0.96 on the chip and −0.68 in the study.
-     - **Why L3 missed it:** it fed the reference S1 the chip's own re-open and boundaries, and the reference S3 the chip's own lock. Nothing compared the study's S1, on its own inputs, with the chip's.
-     - **The L3 extension (#298):** `rhythm_xref.cross_reference` runs `phase2_study.run_signals` on every harness run and fails when its lock differs from the chip's for more than one decision in a row. It failed on the code before the fix (run 47460010612): reggaeton 1169 decisions, amapiano 8, garage 3, dnb-energetic 2.
-     - **The fix (#298):** one lock rule on every side (`phase2_study.cycle_lock_of`: S1's lock as of the cycle's report, none before the first lock or for a cycle that began before it), and the study's S1 and S3 on the tracker's cycle reports (`tracker_reports`) in the chip's order. Now the study's lock equals the chip's at every decision on all 15 reviews (`lock_parity`, run 47465530573). Reported-only signals; the tracker is unchanged (L4). What moved: §9 phase 2 (S1 T1 0.772 → 0.788, reggaeton 0.76 → 1.00; S3's bins and the S3/S1 signal rows); the chip's signals by at most 0.002 in AUROC.
-     - **Every study's T3 on the tracker's cycles: done (2026-12-06, #303).**
-       - **The change:** T3, T3s, the horizons, ±30 ms, S3's bins, S5 and peakiness read the tracker's cycle reports (`confidence_study.tracker_cycles`), each predicting with the pattern it held at the start, placed by one function (`cycle_predictions` / `place`). The tests come first (§4.0; `test_t3_cycles.py`, with an AST check that every study does it).
-       - **Also found:** the dump's starts lagged the audio by the row's latency, a median 7 ms in the harness (0–17 ms; its PDM blocks arrive at loop time, so the output phase's extrapolation misses it). That was D3's leftover 7 ms: the median residual is now 0.0 ms, and 4g's synthetic residual is within ±1.2 ms (it was 6–8).
-       - **What moved** (§9, "T3 on the tracker's own cycles"):
-         - mean T3 0.491 → 0.487 (0.486 → 0.490 without the offset search);
-         - techno-minimal-01 0.56 → 0.48: the offset search takes a false −76 ms maximum there, since the cycles alone move it by −0.007;
-         - D4: amapiano neither → mixed, so timing 4 / pattern 4 / mixed 1 / neither 5;
-         - 4g's gain +0.041 → +0.029 (+0.045 → +0.040 without the search), still 9 tracks better and now only trance-infected worse (−0.24);
-         - the firmware's `repPred` loses its phase 1 T3 vote (11/3 of 14); 4a's single components lose theirs, while every Q variant keeps its T3 vote;
-         - the two-bar table identical (its cycles were already the C calls);
-         - the cycle choice's L5 byte-identical (likewise), its verdicts unchanged.
-       - **No §7 decision changed.** D3 now explains the T3 offset, the condition §6 set for dropping the offset search. **Done (owner, 2026-12-05, #310):** T3 is scored at the known lag, the search a cross-check (§9, "T3 at the known lag"): mean 0.487 → 0.490, techno-minimal-01 0.48 → 0.56, dnb-energetic and dubstep −0.01.
-       - **Found by it, not yet confirmed:** D4's emulated-fold variants (refold, O-timing) search to +13 to +32 ms on the right-period tracks. The likely cause is the bass-flux delay (about 20 ms) left in the emulation's fold, which the tracker's own cycles don't carry. It is inside ±50 ms (refold moved by at most 0.02 there), but it makes refold a slightly late copy of today's fold.
-     - **For the owner (S1 is reported only):** S1's lock value depends on where it first locked, and its family rule is relative to that value, so two locks of one family can disagree about a ×8. A canonical lock (the family member in the beat range) would remove the dependence. Proposed, not built.
-   - **The studies' detection lag: resolved (2026-12-05, #296).** The studies searched it per track, and on techno-minimal-01 the search was ambiguous (−10 ms against 220 ms) and the tie went the wrong way.
-     - No lag was stored anywhere: the simulated rig's 0 ms prior is a tie-break only.
-     - `harness_lag.py` now holds the rig's calibrated lags: onsets 23.7 ms, kick events 21.7 ms, the medians of the per-track searches on the reviews. Every study that scores the reviews uses them. The search is a cross-check that prints and flags any track more than 20 ms away; it flags techno-minimal-01's onsets and techno-minimal-emotion's kick events on every run. Known-answer and mutant tests are in §4.0.
-     - **Re-run** (§9, "The known detection lag"; control runs on the base reproduce the old numbers exactly):
-       - techno-minimal-01's T4 kick recall 0.967 → 0.988, drum F 0.439 → 0.449, T3 offset 40 → 7 ms;
-       - every T3 offset moved by its old lag minus 23.7 ms; no vote changed.
-     - **One correction to what this item said:** D4 was not unaffected. Its "today" (T3) was, but the emulated fold and O-pattern moved by up to 0.05 and 0.02, because they put the tracker's cycles on the frame dump. Its "dominant" didn't change on any track.
-     - **Also found:** M3's dip window reads each track's lag error directly, by up to 0.06 AUROC. Its pad band went 12 → 11 of 14; the rule still holds.
-   - **Stale snare weights: refitted (2026-12-05, #304).** `snare_stage_b_weights.json` is now fitted on all 15 complete reviews by the documented procedure (run 47467400896, after the test gate). The gate includes stage B's new held-out leak test, with a must-fail leaky variant.
-     - **The rule:** the procedure picks the global threshold. Held-out F from −50 dB, mean / worst level: global 0.625 / 0.622, Otsu 0.617 / 0.611, prior EM 0.566 / 0.561. At 13 reviews prior EM had won by 0.001.
-     - **The model:** τ 0.35 → 0.15. The feature weights correlate at 0.95 with the old ones.
-     - **Unstable, so stated rather than chosen:** across truth sets the pick went prior EM → global. Within the 15, dropping dubstep or trance-infected-vibes makes it Otsu (by 0.003), and the folds' τ runs from 0.10 to 0.35. Global and Otsu are within 0.01; prior EM is clearly behind.
-     - **On the synthetic kit:** the refit scores a lone clap 0.66–0.85 (0.08–0.15 before) and fires on it. The score reads sound, not role (snare doc §8.8).
-   - **The nRF52840's late frame:** `frames_late` 1 in the lights phase of some hardware runs since 2026-12-03 22:00 (none in 37 runs before; never on the ESP32-S3). Box load and #258's `micros()` reads are ruled out. #271's counters (`framesLateBy`, `lastLateWhy`, the `SerialOut` wait counters) are on staging now and say why the next one happened.
-   - **The memories' T3 moved with sub-frame cycle starts: explained (2026-12-07); two causes fixed, one open** (§9, "The memories against a sub-frame shift of the cycle starts"). Found on goa (#346): moving every cycle start by +0.5 frame took the human-snare T3s from 0.877 to 0.530.
-     - **Fixed:** S3's snap had a p > 1/2 floor (the chip and the references), so a sparse slot jittered across a bin edge split in two and was predicted or not depending on the sub-frame position. Separately, the snare memory study lost events decided after their cycle was scored.
-     - **Before → after:** the nRF snare events' chosen T3s moves by 0.234 → 0.125 per review across the shifts; their 15-review mean by 0.15 → 0.04.
-     - **Re-measured:** the kick gate's 1× bar flips to missed (trap); the gate's gain stays positive at every shift. No other verdict and no decision changes.
-     - **The table's circular snap: fixed (2026-12-07, §4.18 "Revised").** A hit at bin 0 that a stored pattern expected at bin nb − 1 was learned there, a cycle later in time (goa's T3s 0.91 → 0.15 at +0.2 frame). The table now snaps, matches and scores within its cycle, as the cycle choice's candidates do, and M1's `BarSequence` with it.
-       - No verdict rests on the table (§4.18 missed at every horizon).
-     - **What remains:** a per-review change under about 0.1, or a mean change under about 0.03, between cycle sets that differ by a fraction of a frame is within the noise.
-   - **trap under the kick gate (found 2026-12-07; for later, owner; relabelled 2026-12-07).** After the snap fix, trap is the one track the gate costs: 1× −0.054, chosen −0.025, and at every sub-frame shift (mean −0.03 to −0.05). **It is not 808s** (a review's `trap_diag.py`): trap's 1× runs at one to two beats, so on two-beat cycles the kick on 1 and the clap on 3 share bin 0, a confirmed slot that sets a high reference rate. Of the 11 events the gate drops, 7 are claps, snares or neither, and the 4 kicks are near the threshold (P just under β), not click-less. So the lead is a percussive non-kick sharing a kick slot (§4.25, "What it can't do"), plus kicks P scores marginally.
-   - **The cycle choice's pointer random-walks when cycle starts jitter (found 2026-12-07 by the measurement review): fixed (2026-12-07, #362, §4.24 "Revised").** The T3 offset cross-check flagged the bar form at +26 to +31 ms on synthetic A12p, A15, A15c and A16 (run 47760244586), while the 1× agreed.
-     - **The cause:** `RhythmSignals::toNextBins` (and `cycle_choice_xref.to_next_bins`) rounds each cycle's pointer step to whole bins on its own. Its error adds up as a random walk, so a candidate longer than one cycle (the bar oracle, any chosen n > nb) reads bins it wrote n/nb cycles earlier at a pointer that has drifted.
-     - **Shown on the study's own replay** (`snare_memory_study.choice_wraps` on a steady 128 BPM tracker, perfect four-on-the-floor evidence):
-       - steady cycle starts: 1×, bar and chosen all score T3 1.00 at offset 0;
-       - starts jittered by ±0.6 frame: the bar falls to 0.17–0.37 and lands +21 to +42 ms late, while the 1× and the chosen form stay at 1.00;
-       - with the step's rounding remainder carried (round the running position), the bar is back to 1.00.
-     - **Not a scorer bug** (`segment` and the pointer's reading are right). The fix belongs to the chip and its references, with L3 parity.
-   - **The snare memory's threshold: one global tau can't serve both kinds of track (found 2026-12-07, §9 "The snare review's fixes").** Chosen by held-out T3s, tau falls to 0.20: trance-infected gains 0.12, and goa and techno-minimal-01 lose 0.15–0.17, where precision limits T3s. A per-track label-free rule on p (Otsu, prior EM; D.1 allows any rule offline) is the open question. The subframe, phase-filter and tatum studies' frame-clock snare events moved from `ONSET_S` to `CANDIDATE_S` (2026-12-08, #386).
-   - **The render-activity check** on the nRF52840 has been marginal since 4g (0.050–0.056 against its 0.051 bar). Not yet looked at: whether the check's bar, the render, or 4g's effect on what the generators see is the cause.
+7. **Loose ends (2026-12-04). Each is closed unless marked open** (reviewed 2026-12-15); the details are in §9 and the PRs.
+   - **trance-infected-vibes under 4g:** explained 2026-12-05, no fix. 4g is right, and the integer fold was right by accident: its drift smeared two bass notes per beat below the peak threshold (§9, "4g on the reviews").
+   - **reggaeton-fuego-lento from 86 s:** fixed (#298). The study's S1 wasn't the chip's: it locked at another member of the family and ran on the pattern dump's wraps. Now one lock rule runs on every side (`phase2_study.cycle_lock_of`), the studies read the tracker's cycle reports, and an L3 check (`rhythm_xref.cross_reference`) compares the study's S1 with the chip's at every decision. Every study's T3 then moved to the tracker's own cycles (#303) and to the known lag (#310).
+     - **Open, minor:** D4's emulated fold searches to +13 to +32 ms on the right-period tracks, probably the bass-flux delay left in the emulation. It is inside ±50 ms, and no decision rests on it.
+     - **Proposed, not built (S1 is reported only):** a canonical S1 lock, the family member in the beat range, so that two locks of one family can't disagree about a ×8. S1 as the lock signal's cycle added only +0.002 (§9, "What limits K_snare now").
+   - **The studies' detection lag:** resolved (#296). `harness_lag.py` holds the rig's calibrated lags; the search is a cross-check.
+   - **Stale snare weights:** refitted (#304). Stage B's choice of threshold rule is unstable across truth sets, so it is stated rather than chosen.
+   - **The nRF52840's late frame** (`frames_late` 1 in some hardware runs from 2026-12-03): `frames_late` now blocks in the hardware test (blinky_time's strict rules), and the hardware tests pass with it at 0 (most recently #507's, 2026-12-14).
+   - **The memories against a sub-frame shift of the cycle starts:** two causes fixed (S3's snap floor; the snare memory study's late events). The table's circular snap was fixed, then the table was removed (#402). What remains is noise: a change under about 0.1 per review, or 0.03 in the mean, between cycle sets a fraction of a frame apart.
+   - **Open (the owner's, for later): trap under the kick gate.** The gate costs trap 0.054 at 1×. A clap shares the kick's slot on two-beat cycles, and its kicks score just under β. It isn't 808s (`trap_diag.py`). The lock signal no longer reads kick events (#501); the fold's lock still does.
+   - **The cycle choice's pointer random walk:** fixed (#362), then removed with the cycle choice (#402).
+   - **The snare memory's one global tau:** superseded. The snare memory isn't on the chip, and the lock signal's snare cut-off was chosen on the chips' own mic recordings (0.05, #499).
+   - **Open: the render-activity check** on the nRF52840 sat at its bar after 4g (0.050–0.056 against 0.051). blinky_time#576 then moved its reference to just before the next hit, not inside Fire's burst. Whether the check is now too lenient is unverified.
 
-8. **Open actions from the 2026-12-07 review** (five independent reviewers covering every change from 2026-12-04 to 12-07, checked against the cited papers and reference code). The fixes that landed are in git and §9: #347, #349–#352, #355–#363, #365, #369, and blinky_time #581, #588. What is still open:
-   - **In progress:**
-     - **CycleChoice's pointer:** fit the cycle spacing from the actual starts, so that a stored-period bias can't drift it, and place each hit at its absolute bar position, so that it holds under ±1.3 frames of jitter. Then re-measure the phase filter's T3s, whose loss was this pointer (§4.17).
-     - **Snares:**
-       - choose τ by held-out T3s, not hit F;
-       - widen the L2 grid (λ = 10 sits at its top);
-       - size the section reset's CUSUM by average run length (h = 29 came from a fill heuristic) and diagnose techno-minimal-emotion's two resets;
-       - build the lone-clap L2 kit variants (D.8);
-       - the snare normaliser across songs;
-       - the known lag in stage D's study;
-       - the weak causality tests;
-       - then re-measure, held out.
-   - **Not started:**
-     - the render-activity check's leniency since blinky_time #576 (unverified);
-     - HueRotationEffect not restarted after a test pattern (it predates this work; low).
+8. **Open actions from the 2026-12-07 review** (five independent reviewers covering every change from 2026-12-04 to 12-07, checked against the cited papers and reference code). The fixes are in git and §9: #347, #349–#352, #355–#363, #365, #369, #371, #373, #386, and blinky_time #581, #588.
+   - **Closed since (reviewed 2026-12-15):**
+     - CycleChoice's pointer: the cycle choice was removed (#402), and the phase filter's re-measure with it.
+     - Every snare item: τ by held-out T3s, the L2 grid (now λ 30), the reset by average run length (h = 38), the lone-clap kits, the normaliser across songs, the known lag, the weak causality tests, and the held-out re-measure (§9, "The snare review's fixes" and "The kick-stream replay and the snare event lag fixed"; #371, #373, #386).
+     - A debugger attach leaving DWT on: the firmware turns it off at boot (#355).
+     - The owner's: b276 promoted to stable; `serial_dropped` blocking (blinky_time #590); `rsProfBytes` outside R6.
+   - **Still open:**
+     - the render-activity check's leniency since blinky_time#576 (item 7);
+     - HueRotationEffect after a test pattern (low; it predates this work): its clock is `millis()`, and nothing restarts it when a pattern ends (the generator's clocks restart, `RenderPipeline::render`), so its hue jumps once by the paused span.
    - **To watch:**
      - The ESP32-S3 once stopped sending its stream for 28 s while its link read as connected. This may be an HWCDC transmit stall that #350 doesn't cover.
      - Own time (`rsCleanUs`) is often unknown for stages that run rarely, so the box then judges wall time.
-     - A debugger attach leaves DWT on until the next boot (#355 turns it off at boot).
    - **The owner's:**
-     - ~~b276 proposed for stable (blinky_time #589)~~: **promoted by the owner, 2026-12-07** (the first stable without #320's `micros()` regression; b271–b275 have it). Deploying it to the fleet is the owner's.
-     - ~~`serial_dropped` ready to block (blinky_time #587)~~: **blocking, owner 2026-12-07** (blinky_time #590).
-     - ~~`rsProfBytes`~~: **owner, 2026-12-07: the 509 B of CPU-timing records don't count against R6** (measurement, not a rhythm feature; kept in every build).
-     - More varied reviewed tracks (breakbeat, half-time, dancehall, live drums) would test features more fairly. The 15 reviews are mostly four-on-the-floor, and a variant chosen on them carries a winner's-curse risk.
-     - The section-marker corrections (item 11).
+     - More varied reviewed tracks (breakbeat, half-time, dancehall, live drums) would test features more fairly. The 18 reviews are mostly four-on-the-floor, and a variant chosen on them carries a winner's-curse risk.
+     - The section-marker corrections (§7 item 11).
 
-9. **The pattern lock score (§4.26, designed 2026-12-08; the owner's review).** Its six open questions, each researched against the literature on 2026-12-08:
-   - the boundaries while no review has owner section markers. **Changed:** label breaks and owner markers both kept, side by side (was: owner markers replace label breaks);
-   - whether predictions in drumless stretches count as false. **Changed:** both readings, false and unscored, and a verdict needs both to agree (was: unscored);
-   - the section entry's weight. **Changed:** no weight in PL; the entry hit rate reported on its own, with a weighted sensitivity row (was: one bar's anchors);
-   - whether PL becomes the deciding headline, with T3 and T3s beside. Unchanged, but **narrowed:** one primary row per candidate (PL at h = 1), everything else secondary, so the Holm family is 4 rows, not 16;
-   - whether the reviewer gets an impact marker now. Unchanged: later; drops come from drop-typed section markers;
-   - where the reviewer places section markers (new). Unchanged: the nearest bar line, with Shift for exact placement.
-
-   Options, sources and recommendations are in §4.26.
+9. **The pattern lock score's open questions (§4.26, 2026-12-08): settled when it was built** (#407–#417), as §4.26 recommends: label breaks and owner markers side by side as boundaries; predictions in drumless stretches read both ways (false and unscored), with a verdict needing both; no entry weight in PL (the entry hit rate reported on its own); PL at h = 1 the one primary row per candidate (a Holm family of 4); the impact marker later; section markers at the nearest bar line. The options and sources are in §4.26.
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
