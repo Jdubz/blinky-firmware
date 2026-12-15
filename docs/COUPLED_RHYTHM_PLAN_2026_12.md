@@ -2886,7 +2886,8 @@ In order:
      - **Closed for the kick events 2026-12-14 (§9, "The kick events leave the lock signal"):** no cut-off of the kick check helps, and K_snare without any kick events does better on both chips (+0.024 and +0.035), adopted. Its lock is checked against kicks and snare events together.
      - **What limits it now, found 2026-12-14 (§9, "What limits K_snare now"):** the cycle's length. On 5 of the 18 tracks half or more of the tracker's cycles are none of ½, 1, 2 or 4 beats. Better hits can add at most 0.08, and two better detectors added almost nothing. The period lock (S1) as the cycle adds +0.002, S2's vote loses 0.022.
      - **Closed 2026-12-14:** choosing better among the tracker's own period candidates. A perfect choice is worth about +0.04; S1's lock, S2's vote and the events' own repetition (with and without a margin) all miss the rule (§9).
-     - **Next:** open. The candidates screened on the recordings are used up: better hits, longer cycles, another choice of period. K_snare's lead over the fold (+0.09 on both chips) stands.
+     - **Recall and a bar, found 2026-12-14 (§9, "Recall and a bar-long memory, together"):** the two limits are one. Missed hits cost the pattern lock only on a bar-long memory, and a bar-long memory pays only with more of the hits: with the refitted hit score on the true bar, +0.10 over K_snare on common windows. The pattern lock score favours longer cycles; comparisons across cycle lengths now use common windows.
+     - **Next:** a causal, per-track choice between today's K_snare and a bar-long fold of a higher-recall score, at the tracker's own cycles (label-free 0.345 on common windows, 0.384 with the beat's family known).
 8. **The combination stage (owner, 2026-12-09). Done 2026-12-12 (§4.29, §9 "The evidence vote"): an evidence vote of kicks, snares, onsets and the fold didn't beat `K_snare`, so `K_snare` alone is the answer and nothing was merged. The brief, as it stood:** once the aspects above are complete, compare what each feature contributes to the whole with the contribution study (§4.28, item 15; `contribution_study.py`, tracker-study `contribution`). New variants plug in as one `@feature` function each. No feature is dropped on its mean. The first results are in §9 ("The feature contribution study on the 18 reviews", 2026-12-10): start from its win map, error correlation and ceilings, and add group marginals (whole families removed at once), since near-duplicates hide each other in the leave-one-out marginals. **The group marginals are done (2026-12-11, §9):** the snare family carries the most, then the period vote's family and the kick events with K; the fold variants, onsets, S3's kick memory and the restored structures are covered by the rest. `fold_vote`'s series now comes from the chip's C++ (`--vote-dump`), not the mirror. **What the combination stage still needs:** a label-free choice (the causal rule reads past labels; the chips' own lock flag per variant is the obvious input), the chips' masks as the data source (§4.27's box runs, with the fold row now streamed, #454), and a chip form for each candidate it keeps (§9 lists what each needs: `sfold_snareD` is one more lock-signal variant; `fold_vote` needs the vote's family in the chip's decision path).
 
 Also done on 2026-12-04, outside the numbered list: the proportional vote bar (owner's decision, §6), R6 raised to 4 KB (owner's decision, §1), the human grid fixed (`track_grid`, corpus #57, §9), and the late-frame diagnostics on the chips (#271). The loose ends found along the way are in §10, item 7.
@@ -6155,6 +6156,8 @@ The fold's lock stays on the gated kicks. **On the chips** (the merged build, jo
 
 ### What limits K_snare now (2026-12-14): the cycle's length, not the hits
 
+> **Read with the next section.** The pattern lock isn't comparable across cycle lengths: the same predictions score higher on longer cycles. The rows below that compare cycles of different lengths (the human grid, the true 2-beat cycle, the cycle multiples, the period filters) lean toward the longer ones. The next section re-scores the main ones on common windows; the conclusions there replace these where they differ.
+
 Everything here is the host on the chips' mic recordings, 18 tracks, the mean of both chips: a screen and a diagnosis, nothing adopted. Today's K_snare reads 0.322 there and the fold 0.226.
 
 **A better hit detector isn't the way.** The refit for "a kick or a snare" lost because its cut-off, chosen by hit F, floods steady tracks: on techno-minimal-01 4.7 events a second instead of 1.0, precision 0.43 instead of 0.80. With each track's cut-off chosen by the pattern lock of the other 17 (0.6 to 0.8), it gains +0.012 on the nRF52840 and +0.003 on the S3, under the rule's +0.02: not adopted. The same choice for today's snare score finds nothing better than 0.05.
@@ -6214,6 +6217,29 @@ dnb-liquid-jungle (0.45), breakbeat-drive (0.37), techno-machine-drum (0.32) and
 - The margin rule was thought of after seeing the first row, so on these same tracks. It failed anyway.
 
 Five ways to choose the period have now missed the rule. It isn't tried further without new evidence about the period.
+
+### Recall and a bar-long memory, together (2026-12-14, a second capture)
+
+A new capture on the merged build (job 36b085584f82, both chips, no loss) reproduces the first: K_snare 0.312 and 0.314, the fold 0.231 and 0.225, every grid and human row within 0.015. Host on the recordings, mean of both chips, a diagnosis: nothing is adopted.
+
+**The score favours longer cycles.** The chance level (rot-16ths, §4.26) rotates each cycle's predictions by k of its n 16ths, k from 0 to n − 1, so it holds the real prediction 1 time in n: in 4 on a beat-long cycle, in 16 on a bar. A predictor given the coming cycle's own hits scores 0.670 on 1-beat cycles, 0.699 on 2, 0.711 on 4 and 0.703 on 8. The same predictions (the human hits folded over 4 beats) score 0.441 read a beat at a time and 0.565 read a bar at a time. **Comparisons on the same cycles are unaffected:** every chip measurement, #499, #501, and every pairing against the fold. **Comparisons across cycle lengths need common windows.** Below, every predictor's predicted times are regrouped into the human bars (16 16ths each) and scored there, whatever cycle they were made on.
+
+**Missed hits are the loss, and only on a bar.** The chip's events are right 83% of the time but find 41% of the hits (timing spread 6.6 ms). Each kind of error repaired from the labels, on the true 4-beat cycle: no false events 0.378, right times 0.372, no missed hits 0.552 (perfect hits 0.565), against 0.366 as they are. A longer memory (the fold's reach doubled or quadrupled) adds nothing.
+
+On common windows (the human bars):
+
+| events | today's K_snare | true timing, a beat-long memory | true timing, a bar-long memory |
+|---|---|---|---|
+| the snare score's (today) | 0.327 | 0.373 | 0.366 |
+| the hit score refitted on the recordings, cut-off 0.3 (held out; precision 0.72, recall 0.69) | | 0.315 | 0.431 |
+| every hit | | 0.450 | 0.565 |
+
+- **More recall pays only with a bar-long memory, and a bar-long memory pays only with more recall.** The refitted hit score alone loses on the beat (0.315); it gains 0.10 over today's K_snare on the bar. That is why it lost when screened alone on the tracker's cycles (the section above).
+- **The steady tracks are the exception:** on techno-minimal-01, -emotion, trance-goa and trance-infected today's sparse events on the beat (0.63–0.71) beat any bar (0.35–0.48).
+- **Read the bar from the tracker's own cycles:** the bar-long fold at the multiple of the tracker's cycle that is 1.5–3 s long, read for each of its cycles. With the refitted score: 0.345 label-free, 0.384 when the tracker is told the beat's family, against 0.431 on the true bar.
+- **The tracker's period is precise enough for a bar:** fractional, with a median error of 0.0001–0.0005 in the beat's family (at most 0.06 frames over a bar). Reading a bar-long fold one cycle at a time costs only where a hit a few ms early wraps to the fold's end: read as times, with 50 ms of margin, every hit scores 0.572 per beat against 0.565 per bar.
+
+So the open part is the cycle's family again (0.345 → 0.384), now with events that pay for a bar. A causal choice between the beat-long K_snare and a bar-long fold of a higher-recall score is the next question; its rule is set before its numbers.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
