@@ -409,9 +409,10 @@ def test_a_record_sent_again_is_read_once() -> None:
 
 def rec_record(stem: str, variant: int, run: int, sig_t: np.ndarray, fold_t: np.ndarray, seek: float, dur: float,
                lag_ms: float, track_s: float, unit_variant: int | None = None, drop: int = 0,
-               locks=None) -> dict:
+               locks=None, drop_at: int = 10) -> dict:
     """A run record whose chip's records predict sig_t (signal) and fold_t (fold) on the track clock, through cycles
-    of 0.5 s (64 bins, about 8 ms each) from the run's start, its lines carrying sf and plr. drop: cycle records lost.
+    of 0.5 s (64 bins, about 8 ms each) from the run's start, its lines carrying sf and plr. drop: cycle records lost,
+    from the drop_at-th on.
     locks(k) -> (lock, fold lock) per cycle."""
     lag = lag_ms / 1000.0
     chip = Chip()
@@ -427,7 +428,7 @@ def rec_record(stem: str, variant: int, run: int, sig_t: np.ndarray, fold_t: np.
     cols = rec_stream(chip, cyc, dur, variant if unit_variant is None else unit_variant, seed=run)
     if drop:
         idx = [i for i, v in enumerate(cols["fields"]["plr"]) if v is not None]
-        for i in idx[10:10 + drop]:
+        for i in idx[drop_at:drop_at + drop]:
             cols["fields"]["plr"][i] = None
     tau = np.asarray(cols["t"]) - lag + seek
     hits = np.sort(sig_t)
@@ -492,12 +493,43 @@ def test_the_fold_row_from_the_records(tmp_path: Path) -> None:
 
 def test_lost_records_and_a_wrong_variant_fail_the_run(tmp_path: Path) -> None:
     stem, truth_, seek, dur, on, off = review_setup()
-    lost = CP.score_run(rec_record(stem, 0, 1, on, off, seek, dur, 230.0, 120.0, drop=3), "esp32s3", truth_)
+    # 178 cycle records: 10 lost (5.6%) is past the box's 5%, so the run fails
+    lost = CP.score_run(rec_record(stem, 0, 1, on, off, seek, dur, 230.0, 120.0, drop=10, drop_at=60), "esp32s3",
+                        truth_)
     assert "lost" in lost["error"]
     wrong = CP.score_run(rec_record(stem, 3, 1, on, off, seek, dur, 230.0, 120.0, unit_variant=0), "esp32s3", truth_)
     assert "another variant" in wrong["error"]
     ok = CP.score_run(rec_record(stem, 0, 1, on, off, seek, dur, 230.0, 120.0, drop=1), "esp32s3", truth_)
     assert "error" not in ok and ok["record"]["records_lost"] == 1
+
+
+def test_lost_records_skip_their_span_not_the_run() -> None:
+    """Records lost after the warm-up (4 cycles of 0.5 s at 30 s): the run is scored, the anchors in the lost span are
+    neither hits nor misses, so a signal on every anchor keeps its PL; the fold (off the anchors) keeps its own."""
+    stem, truth_, seek, dur, on, off = review_setup()
+    full = CP.score_run(rec_record(stem, 0, 1, on, off, seek, dur, 230.0, 120.0), "esp32s3", truth_)
+    gap = CP.score_run(rec_record(stem, 0, 1, on, off, seek, dur, 230.0, 120.0, drop=4, drop_at=60), "esp32s3",
+                       truth_)
+    assert "error" not in gap, gap.get("error")
+    r = gap["record"]
+    assert r["records_lost"] == 4 and r["lost_s"] == pytest.approx(2.0, abs=0.05) and r["anchors_skipped"] >= 2
+    for p in ("sig_h1", "fold_h1"):
+        for rd in ("f", "u"):
+            assert r["PL"][p][rd] == pytest.approx(full["record"]["PL"][p][rd], abs=0.008), (p, rd)
+    assert r["diag"]["sig"]["R"] == pytest.approx(full["record"]["diag"]["sig"]["R"], abs=0.005)
+
+
+def test_lost_spans_and_in_spans() -> None:
+    class R:
+        def __init__(self, cycle, frame, period):
+            self.cycle, self.frame, self.back, self.period = cycle, frame, 0.0, period
+            self.start = frame
+    recs = [R(1, 0, 10), R(2, 10, 10), R(5, 40, 10), R(6, 50, 10)]
+    spans = CP.lost_spans(recs, (1.0, 0.0, 0.0))
+    assert spans == [pytest.approx((1.0 + 20 * CP.FRAME_S, 1.0 + 40 * CP.FRAME_S))]
+    t = np.array([1.0 + 19 * CP.FRAME_S, 1.0 + 20 * CP.FRAME_S, 1.0 + 39.9 * CP.FRAME_S, 1.0 + 40 * CP.FRAME_S])
+    assert CP.in_spans(t, spans).tolist() == [False, True, True, False]
+    assert CP.lost_spans(recs[:2], (1.0, 0.0, 0.0)) == []
 
 
 def test_mutants_break_the_record_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -527,6 +559,13 @@ def test_mutants_break_the_record_rows(tmp_path: Path, monkeypatch: pytest.Monke
     with pytest.raises(AssertionError):
         test_the_frame_clock_through_delays_and_drift()
     monkeypatch.setattr(CP, "frame_clock", real_clock)
+
+    # the lost cycles' anchors counted as misses (the span not skipped): the signal's PL falls with the lost records
+    real_spans = CP.in_spans
+    monkeypatch.setattr(CP, "in_spans", lambda t, spans: np.zeros(len(np.asarray(t)), bool))
+    with pytest.raises(AssertionError):
+        test_lost_records_skip_their_span_not_the_run()
+    monkeypatch.setattr(CP, "in_spans", real_spans)
 
 
 # --- where a predictor wins or loses (diagnostics) ---------------------------------------------------------------------
