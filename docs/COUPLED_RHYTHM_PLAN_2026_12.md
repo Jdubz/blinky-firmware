@@ -6395,7 +6395,7 @@ Every row so far was a whole-track mean. This one asks which system states the l
 - **The rule is met; K_gate is the default** (`DEFAULT_VARIANT`; the hardware checks take variant 5 since blinky_time#632). It is larger on the chips than on the host screen (+0.041).
 - **The gate does what the screen said:** on the 10 broken-beat tracks it runs K_soft 67–93% of the cycles; on the 8 steady ones 0–11%. Their differences (−0.06 to +0.07) are between separate runs of what is nearly K_snare on both sides.
 - **For the phase 4 proposal (§7), diagnostic only:** K_gate's row against the fold reads gain on both chips (condition 1, which K_snare missed). Conditions 2 and 3 hold on the nRF52840; on the ESP32-S3 the spread between runs is 0.038 against the fold's 0.021 (condition 2 is 0.031). That run lost 5 records against K_snare's 1. The proposal doesn't go, and the LEDs don't read the signal.
-- **Next:** the spread on the ESP32-S3. Two runs per track can't separate the gate's choice flipping between runs (a rate near 10 a minute) from the records lost.
+- **Next:** the spread on the ESP32-S3. Two runs per track can't separate the gate's choice flipping between runs (a rate near 10 a minute) from the records lost. **Done 2026-12-16** (below, "The ESP32-S3's spread under K_gate"): neither; it is noise the guard can't resolve.
 
 ### Holding the period under K_gate (2026-12-16; owner: "continue with the period flapping fix in the tracker")
 
@@ -6411,6 +6411,26 @@ Item 8 held the tracker's period to S1's lock and judged the fold (within noise)
 - **A steadier period doesn't make anything lock in better:** the fold and K_snare are flat under both holds, as in item 8. The flapping marks the tracks that are hard to fold; it doesn't make them hard. The low PL in the windows after a switch ("Where in time the lock is lost") is the same tracks, not the switches' cost.
 - **The hold takes K_gate's cue away:** with fewer switches the gate reads K_soft less (36% → 30% → 13%), and K_soft is what carried the broken-beat tracks.
 - Where the period sits off the beat's family (38% of the windows, PL 0.15) is the larger loss, and a hold keeps whatever family it has: the family has to come from evidence other than today's decisions (item 8's reading too).
+
+### The ESP32-S3's spread under K_gate (2026-12-16; exploratory, read after the job's numbers, decides nothing)
+
+**The question:** K_gate's ESP32-S3 spread between runs (0.038) failed §7's condition 2 (the fold's 0.021 + 0.01) in job `95a4b6cd30e0`. Was it the gate's choice flipping between runs, the 5 records lost, or noise? The job's records were rescored on the build host at staging 53a46ebb (the scorer's own numbers), and the gate's state was rebuilt per run from the records' periods with the chip's rule.
+
+| spread between runs (mean over tracks of \|run 1 − run 2\|, PL_f at h = 1) | nRF52840 | ESP32-S3 |
+|---|---|---|
+| the fold in the K_snare runs / in the K_gate runs (the same code) | 0.014 / 0.032 | 0.024 / 0.021 |
+| the same fold, one set of runs minus the other | −0.017 [−0.031, −0.006] | +0.004 [−0.008, +0.018] |
+| K_snare: spread; condition 2 against its runs' fold | 0.028, **not met** | 0.030, met |
+| K_gate: spread; condition 2 against its runs' fold | 0.036, met | 0.038, **not met** |
+| K_gate on the 8 steady tracks (K_snare's rule 85–100% of cycles) / K_snare there | 0.029 / 0.029 | **0.045 / 0.017** |
+| K_gate on the 10 broken-beat tracks (K_soft 52–96%) / K_snare there | 0.041 / 0.026 | 0.033 / 0.041 |
+| minus the fold pooled over all 4 runs (mean pairwise): K_snare / K_gate | +0.006 / +0.014 [+0.004, +0.024] | +0.008 / +0.016 [−0.000, +0.034] |
+
+- **Condition 2 can't be read at its tolerance with two runs a track.** Its reference, the fold's spread in the same runs, moves 0.017 between two sets of runs of identical code, more than the guard's 0.01. In this job K_snare fails it on the nRF52840 and K_gate on the ESP32-S3.
+- **The ESP32-S3's excess is on the steady tracks, where K_gate runs K_snare's rule:** 0.045 against K_snare's 0.017 on the same code (trance-goa-mantra 0.066 at 0% K_soft in both runs). Where the gate's own choice is in force, its spread is below K_snare's. The nRF52840 is the other way round. Over both chips on the broken-beat tracks it is 0.037 against 0.034.
+- **Not the gate flipping, not the records lost:** the K_soft share differs by more than 0.1 between runs on 2 tracks on the ESP32-S3 and 6 on the nRF52840, not where the spread is. The lost records cover under 1 s each.
+- **The rest of the repeatability holds:** the predicted hits agree between runs as often as K_snare's or more (0.646 / 0.655 against 0.629 / 0.649, ESP32-S3 / nRF52840). The lock flag agrees less (0.744 / 0.732 against 0.795 / 0.778), but K_gate is locked more of the time (0.51 against 0.42). Its validity holds on both chips (+0.193 / +0.114, sign-flip p ≤ 0.003).
+- **Nothing to build:** nothing shows the gate making the signal less repeatable. K_gate may add about 0.01 over the pooled fold on both chips, which two runs can't settle. **Before the next chip job that reads condition 2,** set a reading the data can resolve (more runs a track, or the pooled fold with an interval), before its numbers.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
