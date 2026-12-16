@@ -177,7 +177,7 @@ Every parameter below is a serial setting: `set <name> <value>`, `get <name>`, `
 | `plpsigfloor` | 0.10 | 0.01-0.5 | yes | Smoothed mic level for full PLP confidence |
 | `plpdecay` | 0.2 | 0.05-1.0 | yes | Epoch-fold recency decay |
 | `plpfoldfrac` | on | bool | runtime | Fold the accent and the PLP pattern at the fractional period (coupled-rhythm plan 4g); off = the old integer-period fold, for A/B only |
-| `plvariant` | 0 | 0-3 | runtime | The pattern lock signal's predicted-hits rule (coupled-rhythm plan 4.27; reported only, nothing reads it): 0 K (the fold's rule on the gated kick events), 1 K_freeze, 2 K_hold, 3 K_snare (the same rule on the snare score's events alone), for measuring each on the chips |
+| `plvariant` | 5 | 0-5 | runtime | The pattern lock signal's predicted-hits rule (coupled-rhythm plan 4.27; reported only, nothing reads it): 0 K (the fold's rule on the gated kick events), 1 K_freeze, 2 K_hold, 3 K_snare (the same rule on the snare score's events alone), 4 K_soft (the same rule on every candidate the snare score scores, weighted by its hit score and folded over the bar), 5 K_gate (K_soft while the tracker's period switches at least 10 times a minute, else K_snare; the default since blinky-firmware#520), for measuring each on the chips |
 | `beatgatetrust` | off | bool | runtime | Beat-synced effects (Fire's locked beat, Water's beat waves) gate on the trust Q (`beatGate`) instead of `rhythmStrength` (coupled-rhythm plan 4a) |
 | `plpvarsens` | 0.0 | 0.0-50.0 | yes | Not read by the current tracker code |
 | `activationthreshold` | 0.3 | 0.0-1.0 | yes | Not read by the current tracker code |
