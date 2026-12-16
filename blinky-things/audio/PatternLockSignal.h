@@ -126,6 +126,7 @@ public:
     static constexpr float SW_RATE = 10.0f;
 
     void reset() { *this = PatternLockSignal(); }
+    // Out of range runs the default; the caller (AudioTracker, from the range-checked plvariant) asserts first.
     void setVariant(uint8_t v) { variant_ = v < VARIANTS ? v : DEFAULT_VARIANT; }
     uint8_t variant() const { return variant_; }
     void setLockOff(int n) { lockOff_ = (uint8_t)(n < 1 ? 1 : (n > HIST ? HIST : n)); }
