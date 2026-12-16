@@ -6379,7 +6379,7 @@ Every row so far was a whole-track mean. This one asks which system states the l
 - Where the gate trails the hindsight row (dnb-liquid on the nRF52840 0.49 against 0.60, dnb-energetic 0.03–0.06 against 0.07–0.08), the rate starts at 0 and takes some cycles to rise.
 - It doesn't depend on the threshold's value: 8 and 12 a minute give +0.045 and +0.037.
 
-**Built for the chip as `K_gate` (`plvariant` 5, reported only; blinky_time#632 lets the box's job run it):** the rate in `PatternLockSignal::onCycle`, then K_SOFT's or K_SNARE's prediction, the lock checked as K_SNARE's; 8 B. Unit known answers (the rate, its decay, the choice report for report against both variants on the same input) and mutants 28–30. The chip job decides with the same rule, K_gate against K_snare.
+**Built for the chip as `K_gate` (`plvariant` 5, reported only; blinky_time#632 lets the box's job run it):** the rate in `PatternLockSignal::onCycle`, then K_SOFT's or K_SNARE's prediction, the lock checked as K_SNARE's; 8 B. Unit known answers (the rate, its decay, the choice report for report against both variants on the same input) and mutants 28–30. The harness's C++ K_gate on the same recordings and weights equals the screen's gate on every track and chip (largest difference 0.0000). The chip job decides with the same rule, K_gate against K_snare.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
