@@ -6397,6 +6397,21 @@ Every row so far was a whole-track mean. This one asks which system states the l
 - **For the phase 4 proposal (§7), diagnostic only:** K_gate's row against the fold reads gain on both chips (condition 1, which K_snare missed). Conditions 2 and 3 hold on the nRF52840; on the ESP32-S3 the spread between runs is 0.038 against the fold's 0.021 (condition 2 is 0.031). That run lost 5 records against K_snare's 1. The proposal doesn't go, and the LEDs don't read the signal.
 - **Next:** the spread on the ESP32-S3. Two runs per track can't separate the gate's choice flipping between runs (a rate near 10 a minute) from the records lost.
 
+### Holding the period under K_gate (2026-12-16; owner: "continue with the period flapping fix in the tracker")
+
+Item 8 held the tracker's period to S1's lock and judged the fold (within noise). Since then the chips' default signal is K_gate, which reads the period's switch rate, so the hold was screened again against it. **The rule (set before any number):** item 8's hook (`--family` from the hook-off run's S1 series; filter 1 = S1's family, 2 = S1's own multiple), staging `bad48976`, on a fresh capture of both chips' mics (`b6d11a11ba31`, no loss, kept private and deleted when decided), K_gate's PL per tracker cycle at its own cycles, held minus today's. A row passes at +0.03 on both chips' mean with neither chip down; a pass would have built the hold on the chip behind a setting, for a chip job to decide. The screen's own tests passed first (the hook at mode 0 gives today's numbers exactly; mode 1 cuts garage-uk-2step's flips from 117 to 36 a minute).
+
+| period | fold | K_snare | K_gate (nRF52840 / ESP32-S3) | K_gate − today, both | family flips / period jumps per min | K_gate on K_soft |
+|---|---|---|---|---|---|---|
+| today | 0.224 / 0.236 | 0.319 / 0.330 | 0.368 / 0.374 | | 35 / 46 | 36% |
+| S1's family | 0.225 / 0.233 | 0.319 / 0.326 | 0.356 / 0.368 | −0.009 [−0.024, +0.004], 8 up, 7 down, Holm 0.28 | 13 / 35 | 30% |
+| S1's multiple | 0.216 / 0.228 | 0.313 / 0.329 | 0.320 / 0.341 | **−0.040 [−0.064, −0.019], 2 up, 15 down, Holm 0.001** | 12 / 17 | 13% |
+
+- **Neither row passes; holding at S1's multiple loses.** The hold isn't built.
+- **A steadier period doesn't make anything lock in better:** the fold and K_snare are flat under both holds, as in item 8. The flapping marks the tracks that are hard to fold; it doesn't make them hard. The low PL in the windows after a switch ("Where in time the lock is lost") is the same tracks, not the switches' cost.
+- **The hold takes K_gate's cue away:** with fewer switches the gate reads K_soft less (36% → 30% → 13%), and K_soft is what carried the broken-beat tracks.
+- Where the period sits off the beat's family (38% of the windows, PL 0.15) is the larger loss, and a hold keeps whatever family it has: the family has to come from evidence other than today's decisions (item 8's reading too).
+
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
 §4.28's study on the 18 complete reviews: every predictor scored window by window with PL at h = 1, against the fold and against each other. It is a map for the combination stage (§7 Next item 8), not a verdict, and **no combination is decided here.**
