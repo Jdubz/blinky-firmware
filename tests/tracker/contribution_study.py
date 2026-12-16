@@ -416,7 +416,7 @@ def _fold_int(ctx: Ctx) -> list:
 
 
 PL_VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "K_soft", "K_gate")
-PL_DEFAULT = "K"                  # the chips' and the harness's default (--pl-variant)
+PL_DEFAULT = "K_gate"             # the chips' and the harness's default (--pl-variant)
 
 
 def read_pl_dump(path: Path) -> list[dict]:
