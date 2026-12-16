@@ -132,6 +132,22 @@ def test_chip_side_mutant_fails(how, tmp_path_factory):
 
 
 @needs_harness
+def test_hit_score_checked(tmp_path_factory):
+    """phit is checked: the logit formula reproduces stage D's own logit, and a shifted hit weight fails."""
+    on = runs("kit-50", tmp_path_factory)[0]
+    frames = SX.read_dump(on["frames"])
+    w, v = SX.weights_and_variant(SX.header_sources()["nrf"])
+    ref = R.run(frames, w, v, pulse="upulse")
+    scored = [o for o in ref if o["scored"]]
+    assert scored and max(abs(SX.logit_of(w, o) - o["logit"]) for o in scored) < 1e-6
+    hit, _ = SX.weights_and_variant(SX.header_sources()["hit"])
+    good = SX.compare(frames, SX.read_dump(on["snare"]), w, v, hit=hit)
+    assert good["failures"] == [] and good["max_dphit"] < SX.P_TOL, good
+    bad = {**hit, "w": [hit["w"][0]] + hit["w"][2:] + [hit["w"][1]]}
+    assert SX.compare(frames, SX.read_dump(on["snare"]), w, v, hit=bad)["failures"]
+
+
+@needs_harness
 def test_reference_with_a_shifted_weight_fails(tmp_path_factory):
     on = runs("kit-50", tmp_path_factory)[0]
     w, v = SX.weights_and_variant(SX.header_sources()["s3"])
@@ -202,7 +218,7 @@ def test_header_is_the_generators_output(tmp_path):
     src = SX.header_sources()
     out = tmp_path / "h.h"
     subprocess.run([sys.executable, str(SX.REPO / "tools" / "gen_snare_weights.py"), "--s3", str(src["s3"]),
-                    "--nrf", str(src["nrf"]), "--out", str(out)], check=True)
+                    "--nrf", str(src["nrf"]), "--hit", str(src["hit"]), "--out", str(out)], check=True)
     assert out.read_text() == SX.HEADER.read_text(), "regenerate blinky-things/audio/SnareWeights.h"
 
 
