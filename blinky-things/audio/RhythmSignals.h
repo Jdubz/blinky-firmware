@@ -199,8 +199,10 @@ public:
 
     void onSnareFrame(uint32_t frame, const SnareFrame& in) {
         if (!snareOn_) return;
-        const uint32_t events = snare_.events();
+        const uint32_t events = snare_.events(), decided = snare_.decided();
         snare_.step(frame, in);
+        // every scored candidate, weighted by the hit score (K_soft's train)
+        if (snare_.decided() != decided && snare_.lastScored()) pl_.onCandidate(snare_.lastFrame(), snare_.pHit());
         if (snare_.events() != events) {
             pl_.onSnare(snare_.lastFrame());   // a decided snare event (K_snare's train)
 #ifdef BLINKY_HOST_HARNESS

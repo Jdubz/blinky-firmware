@@ -21,6 +21,22 @@
 //   K_SNARE   K on snare stage D's events alone. Through the mic that score fires on kicks and snares alike (82% of its
 //             events on one or the other), and the kick events only blurred the pattern (plan §9, 2026-12-14; until then
 //             the train was both). Its lock is checked against both kinds of event, below.
+//   K_SOFT    the fold's rule on every candidate the snare score decides and scores, each weighted by the hit score's p
+//             (its second set of weights, fitted to any labelled kick or snare: SnareScore::pHit), folded over the
+//             multiple of the cycle's period that is 1.5-3 s (the bar: barMultiple, powers of two; the period itself
+//             when it is longer), read over the cycle in force: the bar fold's predicted bins (the peak rule and one per
+//             match window, at the bar's period) before the cycle's own period, each on the cycle's nearest bin. More
+//             recall pays only with a bar-long memory and the reverse (plan §9, 2026-12-14: "Recall and a bar-long
+//             memory, together", "The hit score's soft fold"). Its lock is checked as K_SNARE's.
+//   K_GATE    K_SOFT's mask while the tracker's period flaps, else K_SNARE's: the switch rate (switchRate()) is a leaky
+//             count of cycle reports whose period differs from the previous cycle's by more than 4% (decay SW_TAU, 30 s),
+//             per minute, and K_SOFT is read while it is at least SW_RATE (10 a minute). The tracker takes each
+//             decision's best candidate with no hold (AudioTracker::acfDecide): on the 18 reviews the steady tracks
+//             switch 0-7 times a minute and the broken-beat ones 13-40, and those are the two groups on which K_SNARE
+//             (sparse events on the beat) and K_SOFT (more recall over a bar) each win (plan §9, "Where in time the lock
+//             is lost" and "The switch rate as the choice", 2026-12-15; Davies & Plumbley 2007 likewise keep their
+//             context-dependent state only while the tracker's observations stay consistent). The rate is the tracker's
+//             own state, so it favours neither variant. Its lock is checked as K_SNARE's.
 // The lock (label-free, causal): the predicted hits (each cycle's bins, from its start to the next cycle's) and the
 // gated kick events are matched one to one within +-50 ms as one stream: at each cycle report the items up to the
 // report frame are added in time order; a run of items closer than 50 ms to each other is settled (closest pairs
@@ -50,7 +66,9 @@
 // rounding at the positions' magnitude) and the check's distances tie exactly. C++11 (the nRF52840 core's gnu++11);
 // no NaN anywhere (-Ofast): "none" is a flag.
 //
-// Memory (R6): about 0.8 KB, inside RhythmSignals' 4 KB (the reference's mask and its check: about 0.17 KB of it). The
+// Memory (R6): about 1.3 KB, inside RhythmSignals' 4 KB (the reference's mask and its check: about 0.17 KB of it; K_SOFT's
+// candidates 0.48 KB: CANDS of 3 B, a frame's low 16 bits and p in 1/255, kept for SN_RING frames, the oldest dropped
+// when full, counted: candDropped()). The
 // fold's per-bin values use the caller's scratch (two arrays of MAX_BINS floats: AudioTracker's updatePlpAnalysis
 // buffers, idle at a cycle report); without it the fold is
 // skipped (no predicted hits). The check's matching works per run of events and predictions closer than 50 ms
@@ -72,7 +90,7 @@ class PatternLockSignal {
     friend struct PatternLockSignalTest;
 
 public:
-    enum Variant : uint8_t { K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, VARIANTS = 4 };
+    enum Variant : uint8_t { K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, K_SOFT = 4, K_GATE = 5, VARIANTS = 6 };
     static constexpr uint8_t DEFAULT_VARIANT = K;
 
     static constexpr int MAX_BINS = 264;          // AudioTracker::MAX_PATTERN_LEN: the scratch's length
@@ -93,6 +111,19 @@ public:
     static constexpr int HIST = 16;
     static constexpr int RUN = 16;                // the matching's items a side per run
     static constexpr int PEND = 8;                // a run's items a side carried from one report to the next
+    // K_SOFT: the scored candidates kept (the most in any SN_RING frames on the 18 reviews' recordings, both chips: 163;
+    // the fold reads at most BUFFER + a cycle's back + 2 frames, about 3/4 of that), p's unit, and the bar's span in
+    // frames (1.5 s and 3 s at 62.5 frames a second)
+    static constexpr int CANDS = 160;
+    static constexpr int P_UNIT = 255;
+    static constexpr float BAR_MIN_F = 93.75f;
+    static constexpr float BAR_MAX_F = 187.5f;
+    // K_GATE: a period switch (the cycle's period against the previous cycle's), the rate's decay (frames: 30 s at 62.5
+    // frames a second) and the rate (per minute) from which K_SOFT is read; set before any measurement of the gate
+    // (the gap between the two groups' rates on job cf06099820de), never fitted
+    static constexpr float SW_TOL = 0.04f;
+    static constexpr float SW_TAU_F = 1875.0f;
+    static constexpr float SW_RATE = 10.0f;
 
     void reset() { *this = PatternLockSignal(); }
     void setVariant(uint8_t v) { variant_ = v < VARIANTS ? v : DEFAULT_VARIANT; }
@@ -114,6 +145,7 @@ public:
             if (newestKickAtOrBefore(last_, r)) { evicted_ = last_ + (uint32_t)r; haveEvicted_ = true; }
             memset(kick_, 0, sizeof kick_);
             memset(snare_, 0, sizeof snare_);
+            if (PL_MUTANT != 27) candN_ = 0;   // mutant 27: candidates kept past SN_RING frames
         } else {
             for (uint32_t f = last_ + 1; f != frame + 1; f++) {
                 const uint32_t i = f % RING;
@@ -123,6 +155,11 @@ public:
             }
         }
         last_ = frame;
+        // K_SOFT's candidates older than SN_RING frames leave (so a frame's low 16 bits always place it)
+        while (candN_ > 0 && candAge(0) >= (uint32_t)SN_RING && PL_MUTANT != 27) {
+            candHead_ = (uint8_t)((candHead_ + 1) % CANDS);
+            candN_--;
+        }
     }
     void onKick(uint32_t frame) {
         if (inRing(frame, RING)) set(kick_, frame % RING);
@@ -134,6 +171,24 @@ public:
     }
     void onSnare(uint32_t frame) {
         if (inRing(frame, SN_RING)) set(snare_, frame % SN_RING);
+    }
+    // A candidate the snare score decided and scored, at its frame, with the hit score's p (K_SOFT's train; every
+    // variant keeps them, so a switch to K_SOFT has its history). In frame order; a candidate older than the newest is
+    // ignored. Full: the oldest is dropped (counted).
+    void onCandidate(uint32_t frame, float p) {
+        if (!inRing(frame, SN_RING)) return;
+        if (candN_ > 0 && (int32_t)(frame - candFrame(candN_ - 1)) <= 0) return;
+        if (candN_ == CANDS) {
+            candDropped_++;
+            if (PL_MUTANT == 26) return;   // mutant 26: the newest dropped instead
+            candHead_ = (uint8_t)((candHead_ + 1) % CANDS);
+            candN_--;
+        }
+        const float q = p <= 0.0f ? 0.0f : (p >= 1.0f ? (float)P_UNIT : p * (float)P_UNIT + 0.5f);
+        const int i = (candHead_ + candN_) % CANDS;
+        candF_[i] = (uint16_t)frame;
+        candP_[i] = (uint8_t)q;
+        candN_++;
     }
 
     // A cycle of `periodF` frames began `back` frames before `frame`: the cycle that ended is checked, then the new
@@ -157,8 +212,16 @@ public:
             prevPQ_ = curPQ_;
             havePrev_ = true;
         }
+        // the switch rate (every variant keeps it, so a switch to K_GATE has its history)
+        if (haveCur_) {
+            if (PL_MUTANT != 28) swCount_ *= expf(-(float)(frame - curFrame_) / SW_TAU_F);   // mutant 28: no decay
+            if (fabsf(periodF - curP_) > SW_TOL * curP_ && PL_MUTANT != 29) swCount_ += 1.0f;  // mutant 29: no switches
+        }
+        // mutant 30: the gate the wrong way round
+        gateSoft_ = (switchRate() >= SW_RATE) != (PL_MUTANT == 30);
+        const uint8_t v = variant_ == K_GATE ? (uint8_t)(gateSoft_ ? K_SOFT : K_SNARE) : variant_;
         uint8_t m[MASK_BYTES];
-        const int len = predict(frame, backQ, pQ, periodF, variant_ == K_FREEZE, variant_ == K_SNARE, a, b, m);
+        const int len = predict(frame, backQ, pQ, periodF, v, a, b, m);
         if (variant_ == K_HOLD && haveCur_) {
             const bool comparable = rawLen_ == len && curLen_ == len && ratioOne(periodF, curP_);
             bool keep = comparable && !samePattern(m, mask_, len) && !samePattern(m, raw_, len);
@@ -179,7 +242,9 @@ public:
         haveCur_ = true;
         cycles_++;
         setFold(fold, foldLen);
-        feed(sig_, mask_, curLen_, frame, variant_ == K_SNARE && PL_MUTANT != 19);   // mutant 19: kicks only
+        // mutant 19: kicks only
+        feed(sig_, mask_, curLen_, frame,
+             (variant_ == K_SNARE || variant_ == K_SOFT || variant_ == K_GATE) && PL_MUTANT != 19);
         // mutant 11: the fold's check reads the signal's bins (and the previous cycle's, above)
         if (PL_MUTANT == 11) feed(ref_, mask_, curLen_, frame, false);
         // mutant 20: the fold's check follows the variant
@@ -214,6 +279,23 @@ public:
     int foldHits() const { return popcount16((uint16_t)(ref_.hist & lowMask(ref_.histN))); }
     int foldHistoryLength() const { return ref_.histN; }
     uint32_t foldRefused() const { return foldRefused_; }
+    // K_SOFT's candidates held and dropped (the store full), and the last bar fold's multiple of the period (1 before
+    // the first, or for another variant).
+    int candidates() const { return candN_; }
+    uint32_t candDropped() const { return candDropped_; }
+    int lastMultiple() const { return lastMult_; }
+    // The tracker's period switches per minute at the last cycle report (K_GATE's rate; kept for every variant), and
+    // whether K_GATE read K_SOFT there.
+    float switchRate() const { return swCount_ * (60.0f * 62.5f / SW_TAU_F); }
+    bool gateSoft() const { return gateSoft_; }
+    // The bar (K_SOFT): the power of two that brings periodF into 1.5-3 s (BAR_MIN_F to BAR_MAX_F frames); 1 when the
+    // period is longer. At most 64 (a period of 1.5 frames or more reaches the bar by then).
+    static int barMultiple(float periodF) {
+        if (PL_MUTANT == 24) return 1;   // mutant 24: no bar
+        int q = 1;
+        while (q < 64 && periodF * (float)q < BAR_MIN_F) q *= 2;   // doubling from below 1.5 s stays within 3 s
+        return q;
+    }
 
     // --- the cycle record ---
     struct Record {
@@ -541,22 +623,61 @@ private:
         return end - before >= (int64_t)FREEZE * Q;
     }
 
-    // The predicted bins for a cycle starting backQ before `at` with period pQ: m gets the mask; returns its length
-    // (1 with nothing set when there is no pattern).
-    int predict(uint32_t at, int32_t backQ, int32_t pQ, float periodF, bool freeze, bool snare, float* a, float* b,
-                uint8_t* m) {
+    // The predicted bins for a cycle starting backQ before `at` with period pQ under variant v: m gets the mask; returns
+    // its length (1 with nothing set when there is no pattern).
+    int predict(uint32_t at, int32_t backQ, int32_t pQ, float periodF, uint8_t v, float* a, float* b, uint8_t* m) {
         memset(m, 0, MASK_BYTES);
         lastEpochs_ = lastSkipped_ = 0;
+        lastMult_ = 1;
         const int nb = periodF >= 2.0f ? (int)periodF : 2;
         if (!a || !b || nb > MAX_BINS || pQ <= 0) return 1;
-        static const float W[EPOCHS] = {1.0f,        0.81873075f, 0.67032005f, 0.54881164f, 0.44932896f, 0.36787944f,
-                                        0.30119421f, 0.24659696f, 0.20189652f, 0.16529889f, 0.13533528f, 0.11080316f};
         const int64_t s = -(int64_t)backQ;
         const Reader rd(this, at);
+        if (v != K_SOFT) {
+            const bool snare = v == K_SNARE;
+            int64_t e0s[EPOCHS];
+            const int E = epochs(rd, at, s, pQ, v == K_FREEZE, e0s);
+            if (E < 2) return 1;
+            KickTrain tr = {&rd, snare};
+            foldBins(e0s, E, nb, pQ, tr, 1.0f / (float)Q, a, b);
+            shape(a, b, nb, pQ, m);
+            return nb;
+        }
+        // K_SOFT: the fold at the bar, read over this cycle
+        const int q = barMultiple(periodF);
+        const float barF = periodF * (float)q;
+        const int nbBar = barF >= 2.0f ? (int)barF : 2;
+        const int64_t barQ = (int64_t)pQ * q;
+        if (nbBar > MAX_BINS || barQ > INT32_MAX) return 1;
+        lastMult_ = (uint8_t)q;
+        int64_t e0s[EPOCHS];
+        const int E = epochs(rd, at, s, (int32_t)barQ, false, e0s);
+        if (E < 2) return 1;
+        SoftTrain tr(this, at);
+        foldBins(e0s, E, nbBar, (int32_t)barQ, tr, 1.0f / ((float)Q * (float)P_UNIT), a, b);
+        uint8_t mb[MASK_BYTES];
+        memset(mb, 0, MASK_BYTES);
+        shape(a, b, nbBar, (int32_t)barQ, mb);
+        // each bar bin before the cycle's own period, on the cycle's nearest bin (the last for one within half a bin
+        // of the end)
+        for (int j = 0; j < nbBar; j++) {
+            if (!bitAt(mb, (uint32_t)j)) continue;
+            const int64_t off = offsetQ(j, (int32_t)barQ, nbBar);
+            if (off >= pQ && PL_MUTANT != 25) continue;   // mutant 25: the bar's later bins kept (on the last bin)
+            int64_t k = (off * nb + pQ / 2) / pQ;
+            if (k > nb - 1) k = nb - 1;
+            set(m, (uint32_t)k);
+        }
+        return nb;
+    }
+
+    // The epochs the fold reads for a cycle starting at s (Q16, relative to `at`) with period pQ: up to EPOCHS starts,
+    // newest first, into e0s; each within BUFFER frames (K_FREEZE: its breaks skipped, up to FREEZE_BACK) and at or after
+    // the first frame heard. Returns how many.
+    int epochs(const Reader& rd, uint32_t at, int64_t s, int32_t pQ, bool freeze, int64_t* e0s) {
         BreakCache cache;
         const uint32_t heard = at - first_;
         const uint32_t since = heard > (uint32_t)(4 * RING) ? (uint32_t)(4 * RING) : heard;
-        int64_t e0s[EPOCHS];
         int E = 0, skipped = 0;
         for (int k = 0; E < EPOCHS; k++) {
             const int64_t e0 = s - (int64_t)(k + 1) * pQ;
@@ -577,8 +698,52 @@ private:
         }
         lastEpochs_ = (uint8_t)E;
         lastSkipped_ = (uint8_t)(skipped > 255 ? 255 : skipped);
-        if (E < 2) return 1;
-        float fm = 0.0f;
+        return E;
+    }
+
+    // The fold's trains: tr(r, i, t0, t1) gives the train at frames i and i + 1 (relative to the report) for epoch r,
+    // in units (K's: an event is 1; K_SOFT's: p in 1/P_UNIT). For one epoch, i only grows from call to call.
+    struct KickTrain {
+        const Reader* rd;
+        bool snare;
+        void operator()(int, int32_t i, int32_t& t0, int32_t& t1) const {
+            t0 = rd->train(i, snare);
+            t1 = rd->train(i + 1, snare);
+        }
+    };
+    // K_SOFT's: the candidates' p summed per frame, through one cursor per epoch (the candidates are in frame order)
+    struct SoftTrain {
+        const PatternLockSignal* o;
+        int32_t ahead;   // the newest frame heard relative to the report
+        int16_t cur[EPOCHS];
+        SoftTrain(const PatternLockSignal* self, uint32_t at) : o(self), ahead((int32_t)(self->last_ - at)) {
+            for (int r = 0; r < EPOCHS; r++) cur[r] = 0;
+        }
+        int32_t rel(int k) const { return ahead - (int32_t)o->candAge(k); }
+        int32_t weight(int k) const {
+            if (PL_MUTANT == 23) return P_UNIT;   // mutant 23: every candidate weighs 1
+            return o->candP_[(o->candHead_ + k) % CANDS];
+        }
+        void operator()(int r, int32_t i, int32_t& t0, int32_t& t1) {
+            int k = cur[r];
+            while (k < o->candN_ && rel(k) < i) k++;
+            cur[r] = (int16_t)k;
+            t0 = t1 = 0;
+            for (; k < o->candN_; k++) {
+                const int32_t f = rel(k);
+                if (f == i) t0 += weight(k);
+                else if (f == i + 1) t1 += weight(k);
+                else break;
+            }
+        }
+    };
+
+    // Per bin the Winsorized, recency-weighted mean of the epochs' train (linear between frames) and its variance, into
+    // a and b; unit: one train unit's value.
+    template <class Train>
+    static void foldBins(const int64_t* e0s, int E, int nb, int32_t pQ, Train& tr, float unit, float* a, float* b) {
+        static const float W[EPOCHS] = {1.0f,        0.81873075f, 0.67032005f, 0.54881164f, 0.44932896f, 0.36787944f,
+                                        0.30119421f, 0.24659696f, 0.20189652f, 0.16529889f, 0.13533528f, 0.11080316f};
         for (int j = 0; j < nb; j++) {
             const int64_t off = offsetQ(j, pQ, nb);
             int32_t v[EPOCHS];
@@ -586,7 +751,9 @@ private:
                 const int64_t pos = e0s[r] + off;
                 const int32_t i = floorQ(pos);
                 const int32_t frac = (int32_t)(pos - (int64_t)i * Q);
-                v[r] = rd.train(i, snare) * (Q - frac) + rd.train(i + 1, snare) * frac;
+                int32_t t0, t1;
+                tr(r, i, t0, t1);
+                v[r] = t0 * (Q - frac) + t1 * frac;
             }
             int lo = -1, hi = -1;
             if (E >= 4 && PL_MUTANT != 7) {   // mutant 7: no Winsorizing
@@ -599,7 +766,7 @@ private:
             float tot = 0.0f, sm = 0.0f, sq = 0.0f;
             for (int r = 0; r < E; r++) {
                 if (r == lo || r == hi) continue;
-                const float x = (float)v[r] * (1.0f / (float)Q);
+                const float x = (float)v[r] * unit;
                 tot += W[r];
                 sm += W[r] * x;
                 sq += W[r] * x * x;
@@ -608,8 +775,14 @@ private:
             const float var = sq / tot - mean * mean;
             a[j] = mean;
             b[j] = var > 0.0f ? var : 0.0f;
-            fm += mean;
         }
+    }
+
+    // The fold's pattern from its per-bin means and variances (a, b): the CV blend toward the fold's mean, min-max into
+    // a, then the predicted bins into m (the peak rule, one per match window at the period pQ).
+    static void shape(float* a, const float* b, int nb, int32_t pQ, uint8_t* m) {
+        float fm = 0.0f;
+        for (int j = 0; j < nb; j++) fm += a[j];
         fm /= (float)nb;
         float mn = 0.0f, mx = 0.0f;
         for (int j = 0; j < nb; j++) {
@@ -624,8 +797,13 @@ private:
         for (int j = 0; j < nb; j++) a[j] = range > 1e-10f ? (a[j] - mn) / range : 0.0f;
         peakMask(a, nb, m);
         oneMatchWindow(a, nb, pQ, m);
-        return nb;
     }
+
+    // K_SOFT's candidate k (0 the oldest): its age in frames from the newest frame heard, and its frame
+    uint32_t candAge(int k) const {
+        return (uint16_t)((uint16_t)last_ - candF_[(candHead_ + k) % CANDS]);
+    }
+    uint32_t candFrame(int k) const { return last_ - candAge(k); }
 
     // --- the check ---
     struct Item {
@@ -869,12 +1047,19 @@ private:
     uint8_t mask_[MASK_BYTES] = {0};
     uint8_t raw_[MASK_BYTES] = {0};
     uint8_t foldMask_[MASK_BYTES] = {0};
+    // K_SOFT's candidates, oldest first from candHead_: each frame's low 16 bits and the hit score's p in 1/P_UNIT
+    uint16_t candF_[CANDS] = {0};
+    uint8_t candP_[CANDS] = {0};
+    uint32_t candDropped_ = 0;
     Check sig_, ref_;   // the signal's check and the fold's
     uint32_t last_ = 0, first_ = 0, evicted_ = 0, curFrame_ = 0, prevFrame_ = 0, cycles_ = 0, foldRefused_ = 0;
     uint32_t seq_ = 0;   // the record's sequence count: odd while onCycle runs
     int32_t curBackQ_ = 0, curPQ_ = 0, prevBackQ_ = 0, prevPQ_ = 0;
     float curP_ = 0.0f;
+    float swCount_ = 0.0f;   // K_GATE: the leaky count of period switches
+    bool gateSoft_ = false;
     int16_t curLen_ = 0, rawLen_ = 0, foldLen_ = 0;
-    uint8_t lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, lastEpochs_ = 0, lastSkipped_ = 0;
+    uint8_t lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, lastEpochs_ = 0, lastSkipped_ = 0, lastMult_ = 1;
+    uint8_t candHead_ = 0, candN_ = 0;
     bool haveFrame_ = false, haveEvicted_ = false, haveCur_ = false, havePrev_ = false;
 };

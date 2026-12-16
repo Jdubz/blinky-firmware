@@ -21,7 +21,8 @@
 // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4: everything else byte-identical).
 // --no-kick-gate=1: S3 learns every kick event as a hit (plan 4.25's kick gate off, L4).
 // --snare-dump=PATH: at each decision of the snare score (SNARE_DETECTION_RESEARCH_2026_12.md 9, stage D; the
-//   target's configuration, RhythmSignals' instance): frame,decided,scored,logit,p,event, then the 50 features and
+//   target's configuration, RhythmSignals' instance): frame,decided,scored,logit,p,event,dframe,phit (phit: the hit
+//   score's p, K_soft's weight), then the 50 features and
 //   the 50 z values (SnareScore's host debug record). --snare-full-dump=PATH: the same for the ESP32-S3's full
 //   configuration, a standalone instance fed the same frames (the host builds the nRF52840's as the target).
 //   --snare-restarts=PATH: the frame of each new-track signal (S3's 30 s silence reset); both instances restart their
@@ -42,7 +43,7 @@
 // The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
 //   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
 //   predicted hit, nan when none, and the predicted bins of the cycle in force).
-//   --pl-variant=K|K_freeze|K_hold|K_snare  the predicted-hits rule (default: the chips', PatternLockSignal::DEFAULT_VARIANT)
+//   --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate  the predicted-hits rule (default: the chips', PatternLockSignal::DEFAULT_VARIANT)
 //   --pl-lock-off=N  the misses in a row that turn the lock off (default 8)
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
 //   --pl-record=PATH  after each cycle call: the cycle record, the stream's "plr" text (PatternLockSignal::
@@ -168,7 +169,7 @@ int usage() {
         "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
         "  --s3-events=kicks|high|snare  the events S3 learns (plan 4.28; high and snare need --no-kick-gate=1)\n"
         "  --s3-couple-dump=PATH | --s3-couple-from=PATH  record / replay S3's couplings (S1's re-open, restarts)\n"
-        "  --pl-variant=K|K_freeze|K_hold|K_snare --pl-lock-off=N --pl-dump=PATH\n"
+        "  --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate --pl-lock-off=N --pl-dump=PATH\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n"
@@ -281,7 +282,7 @@ static const char* g_levelDump = nullptr;
 // ---- Snare score dumps (--snare-dump / --snare-full-dump, stage D) ----
 // One row per decision: the candidate's frame (RhythmSignals' clock), the decisions so far, scored, logit, p, event,
 // the decision's own frame (dframe: the clock at the decision, 2 frames after the candidate unless an overrun advanced
-// the clock by more), then the 50 features and 50 z values from SnareScore's host debug record (written at the decision, before a
+// the clock by more), the hit score's p (phit), then the 50 features and 50 z values from SnareScore's host debug record (written at the decision, before a
 // candidate at the same frame starts). The full configuration runs standalone on the same frames, from the frame hook.
 namespace SnareDump {
 FILE* out = nullptr;
@@ -301,16 +302,16 @@ void newTrack() {
 
 template <class S>
 void write(FILE* f, const S& s) {
-    std::fprintf(f, "%u,%u,%d,%.9g,%.9g,%d,%u", s.lastFrame(), s.decided(), s.lastScored() ? 1 : 0,
+    std::fprintf(f, "%u,%u,%d,%.9g,%.9g,%d,%u,%.9g", s.lastFrame(), s.decided(), s.lastScored() ? 1 : 0,
                  static_cast<double>(s.logit()), static_cast<double>(s.p()), s.lastEvent() ? 1 : 0,
-                 tracker->getSignalFrame());
+                 tracker->getSignalFrame(), static_cast<double>(s.pHit()));
     for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",%.9g", static_cast<double>(S::debug.x[i]));
     for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",%.9g", static_cast<double>(S::debug.z[i]));
     std::fputc('\n', f);
 }
 
 void header(FILE* f) {
-    std::fprintf(f, "frame,decided,scored,logit,p,event,dframe");
+    std::fprintf(f, "frame,decided,scored,logit,p,event,dframe,phit");
     for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",x%d", i);
     for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(f, ",z%d", i);
     std::fputc('\n', f);
@@ -941,7 +942,8 @@ int main(int rawArgc, char** rawArgv) {
                 continue;
             }
             if (std::strncmp(a, "--pl-variant=", 13) == 0) {
-                static const char* const names[PatternLockSignal::VARIANTS] = {"K", "K_freeze", "K_hold", "K_snare"};
+                static const char* const names[PatternLockSignal::VARIANTS] = {"K", "K_freeze", "K_hold", "K_snare",
+                                                                                "K_soft", "K_gate"};
                 g_plVariant = -1;
                 for (int k = 0; k < PatternLockSignal::VARIANTS; k++)
                     if (std::strcmp(eq + 1, names[k]) == 0) g_plVariant = k;

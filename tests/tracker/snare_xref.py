@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import math
 import subprocess
 from pathlib import Path
 
@@ -33,11 +34,19 @@ DEGENERATE = 1e-6       # a z whose scale is below this x (|x| + 1) is a constan
 
 
 def header_sources(header: Path = HEADER) -> dict[str, Path]:
-    """The weights files the generated header was written from: {"s3": path, "nrf": path}."""
-    m = re.search(r"^// Sources: --s3 (\S+) --nrf (\S+)$", header.read_text(), re.M)
+    """The weights files the generated header was written from: {"s3": path, "nrf": path, "hit": path}."""
+    m = re.search(r"^// Sources: --s3 (\S+) --nrf (\S+) --hit (\S+)$", header.read_text(), re.M)
     if not m:
         raise ValueError(f"{header}: no Sources line")
-    return {"s3": REPO / m.group(1), "nrf": REPO / m.group(2)}
+    return {"s3": REPO / m.group(1), "nrf": REPO / m.group(2), "hit": REPO / m.group(3)}
+
+
+def logit_of(weights: dict, o: dict) -> float:
+    """A weights file's logit on one reference decision's features and z values (its columns: raw names, then z_ names;
+    w bias first): the hit score's, whose p the chip dumps as phit."""
+    w = weights["w"]
+    return float(w[0] + sum(wi * (o["z"][c[2:]] if c.startswith("z_") else o["x"][c])
+                            for wi, c in zip(w[1:], weights["feature_names"])))
 
 
 def weights_and_variant(path: Path) -> tuple[dict, R.Variant]:
@@ -68,17 +77,19 @@ def read_restarts(path) -> list[int]:
     return [int(x) for x in Path(path).read_text().split()[1:]]
 
 
-def compare(frames: np.ndarray, chip: np.ndarray, weights: dict, variant: R.Variant, restarts=()) -> dict:
+def compare(frames: np.ndarray, chip: np.ndarray, weights: dict, variant: R.Variant, restarts=(),
+            hit: dict | None = None) -> dict:
     """The reference on the frame dump (candidates from upulse) against the chip's dump. Returns counts and the
     failures: candidates (integers) identical; scored flags identical; p, logit, every computed feature and z within
     tolerance (a z of a constant feature, scale below DEGENERATE, is counted, not failed); each decision's frame (dframe)
-    the reference's (its decision row's clock); events identical except at most MAX_TIES with the reference's p within P_TOL of tau."""
+    the reference's (its decision row's clock); events identical except at most MAX_TIES with the reference's p within P_TOL of tau.
+    hit: the hit score's weights file (the same columns): the chip's phit within P_TOL of its p on the reference's features."""
     ref = R.run(frames, weights, variant, pulse="upulse", restarts=restarts)
     sframe = frames["sframe"].astype(np.int64)
     fails: list[str] = []
     out = {"candidates": len(ref), "chip": len(chip), "restarts": len(list(restarts)), "events_ref": sum(o["event"] for o in ref),
            "events_chip": int(chip["event"].sum()) if len(chip) else 0, "ties": 0, "degenerate_z": 0,
-           "max_dp": 0.0, "max_dlogit": 0.0}
+           "max_dp": 0.0, "max_dlogit": 0.0, "max_dphit": 0.0}
     if len(ref) != len(chip):
         fails.append(f"candidates: reference {len(ref)}, chip {len(chip)}")
     names = list(R.BASE_FEATURES)
@@ -112,6 +123,12 @@ def compare(frames: np.ndarray, chip: np.ndarray, weights: dict, variant: R.Vari
             fails.append(f"candidate {i} frame {o['n']}: p reference {o['p']:.6f}, chip {float(c['p']):.6f}")
         if dl > LOGIT_TOL and not degenerate:
             fails.append(f"candidate {i} frame {o['n']}: logit reference {o['logit']:.6f}, chip {float(c['logit']):.6f}")
+        if hit is not None and not degenerate:
+            ph = 1.0 / (1.0 + math.exp(-min(30.0, max(-30.0, logit_of(hit, o)))))
+            dh = abs(float(c["phit"]) - ph)
+            out["max_dphit"] = max(out["max_dphit"], dh)
+            if dh > P_TOL:
+                fails.append(f"candidate {i} frame {o['n']}: phit reference {ph:.6f}, chip {float(c['phit']):.6f}")
         if bool(c["event"]) != o["event"]:
             if abs(o["p"] - weights["tau"]) < P_TOL or degenerate:
                 out["ties"] += 1
@@ -128,9 +145,10 @@ def check_run(files: dict[str, Path]) -> dict:
     frames = read_dump(files["frames"])
     src = header_sources()
     res = {}
+    hit, _ = weights_and_variant(src["hit"])
     for tag, key in (("nrf", "snare"), ("s3", "snare_full")):
         w, v = weights_and_variant(src[tag])
-        res[tag] = compare(frames, read_dump(files[key]), w, v, read_restarts(files.get("restarts")))
+        res[tag] = compare(frames, read_dump(files[key]), w, v, read_restarts(files.get("restarts")), hit)
     return res
 
 
