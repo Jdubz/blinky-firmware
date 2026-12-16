@@ -91,7 +91,7 @@ class PatternLockSignal {
 
 public:
     enum Variant : uint8_t { K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, K_SOFT = 4, K_GATE = 5, VARIANTS = 6 };
-    static constexpr uint8_t DEFAULT_VARIANT = K;
+    static constexpr uint8_t DEFAULT_VARIANT = K_GATE;   // plan §9, "K_gate on the chips" (job 95a4b6cd30e0)
 
     static constexpr int MAX_BINS = 264;          // AudioTracker::MAX_PATTERN_LEN: the scratch's length
     static constexpr int MASK_BYTES = (MAX_BINS + 7) / 8;
@@ -126,6 +126,7 @@ public:
     static constexpr float SW_RATE = 10.0f;
 
     void reset() { *this = PatternLockSignal(); }
+    // Out of range runs the default; the caller (AudioTracker, from the range-checked plvariant) asserts first.
     void setVariant(uint8_t v) { variant_ = v < VARIANTS ? v : DEFAULT_VARIANT; }
     uint8_t variant() const { return variant_; }
     void setLockOff(int n) { lockOff_ = (uint8_t)(n < 1 ? 1 : (n > HIST ? HIST : n)); }

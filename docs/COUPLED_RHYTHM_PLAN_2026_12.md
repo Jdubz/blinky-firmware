@@ -6381,6 +6381,22 @@ Every row so far was a whole-track mean. This one asks which system states the l
 
 **Built for the chip as `K_gate` (`plvariant` 5, reported only; blinky_time#632 lets the box's job run it):** the rate in `PatternLockSignal::onCycle`, then K_SOFT's or K_SNARE's prediction, the lock checked as K_SNARE's; 8 B. Unit known answers (the rate, its decay, the choice report for report against both variants on the same input) and mutants 28–30. The harness's C++ K_gate on the same recordings and weights equals the screen's gate on every track and chip (largest difference 0.0000). The chip job decides with the same rule, K_gate against K_snare.
 
+### K_gate on the chips (2026-12-15): the default
+
+**The rule (set before the job):** job `95a4b6cd30e0` (staging df745467, both chips, every complete review, 2 runs, variants K_snare and K_gate), `chip_pattern_lock.py`'s record rows, PL_f per tracker cycle at h = 1, each track the mean of its runs. K_gate − K_snare at least +0.03 on both chips' mean, neither chip down → K_gate becomes the chips' default. One job decides.
+
+| per tracker cycle | nRF52840 | ESP32-S3 | both |
+|---|---|---|---|
+| K_snare | 0.323 | 0.326 | |
+| K_gate | 0.375 | 0.381 | |
+| K_gate − K_snare | +0.052 (11 up, 5 down) | +0.055 (11 up, 4 down) | **+0.053 [+0.024, +0.083], 13 up, 4 down, +0.047 without its best, sign-flip p 0.004** |
+| K_gate − the fold | +0.141, Holm 0.025, gain | +0.141, Holm 0.018, gain | |
+
+- **The rule is met; K_gate is the default** (`DEFAULT_VARIANT`; the hardware checks take variant 5 since blinky_time#632). It is larger on the chips than on the host screen (+0.041).
+- **The gate does what the screen said:** on the 10 broken-beat tracks it runs K_soft 67–93% of the cycles; on the 8 steady ones 0–11%. Their differences (−0.06 to +0.07) are between separate runs of what is nearly K_snare on both sides.
+- **For the phase 4 proposal (§7), diagnostic only:** K_gate's row against the fold reads gain on both chips (condition 1, which K_snare missed). Conditions 2 and 3 hold on the nRF52840; on the ESP32-S3 the spread between runs is 0.038 against the fold's 0.021 (condition 2 is 0.031). That run lost 5 records against K_snare's 1. The proposal doesn't go, and the LEDs don't read the signal.
+- **Next:** the spread on the ESP32-S3. Two runs per track can't separate the gate's choice flipping between runs (a rate near 10 a minute) from the records lost.
+
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
 §4.28's study on the 18 complete reviews: every predictor scored window by window with PL at h = 1, against the fold and against each other. It is a map for the combination stage (§7 Next item 8), not a verdict, and **no combination is decided here.**

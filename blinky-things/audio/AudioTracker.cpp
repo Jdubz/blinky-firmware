@@ -1338,6 +1338,8 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // and the tracker's pattern fits the pattern lock's reference mask (its predicted bins at this report)
     // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
     static_assert(MAX_PATTERN_LEN <= PatternLockSignal::MAX_BINS, "the tracker's pattern fits the pattern lock's mask");
+    // plvariant is registered 0..VARIANTS-1, so an out-of-range value is a bug: say so (setVariant then runs the default)
+    BLINKY_ASSERT_ONCE(patternLockVariant < PatternLockSignal::VARIANTS, "[FALLBACK] plvariant out of range: the default");
     rhythmSignals_.setPatternLockVariant(patternLockVariant);
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
     rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_,

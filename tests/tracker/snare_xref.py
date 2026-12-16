@@ -23,6 +23,9 @@ import snare_stage_d_ref as R
 REPO = Path(__file__).resolve().parents[2]
 HEADER = REPO / "blinky-things" / "audio" / "SnareWeights.h"
 SNARE_COLUMNS = ("snare_decided", "snare_events", "snare_p")
+# The pattern lock signal's columns: under a rule that reads snare events (K_snare, K_soft, K_gate: the chips' default)
+# they follow the score by design (plan §9, "K_gate on the chips"); under K they must not.
+PL_COLUMNS = ("pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")
 
 # Tolerances: the chip in float32, the reference in float64 on the same float32 inputs.
 P_TOL = 1e-4
@@ -173,10 +176,12 @@ def rows_without(path: Path, drop=SNARE_COLUMNS) -> list[str]:
     return [",".join(ln.split(",")[i] for i in keep) for ln in lines]
 
 
-def l4_check(on: dict[str, Path], off: dict[str, Path], also=()) -> dict:
-    """L4: with the snare score off (--no-snare=1) the harness rows without the snare columns, and every other file
-    both runs wrote (pairs in `also`), are byte-identical; the score ran in one run and not in the other."""
-    out = {"rows_identical": rows_without(on["rows"]) == rows_without(off["rows"])}
+def l4_check(on: dict[str, Path], off: dict[str, Path], also=(), pl_reads_snare: bool = False) -> dict:
+    """L4: with the snare score off (--no-snare=1) the harness rows without the snare columns (and the pattern lock's,
+    when the runs' rule reads snare events), and every other file both runs wrote (pairs in `also`), are
+    byte-identical; the score ran in one run and not in the other."""
+    drop = SNARE_COLUMNS + (PL_COLUMNS if pl_reads_snare else ())
+    out = {"rows_identical": rows_without(on["rows"], drop) == rows_without(off["rows"], drop)}
     for k, (a, b) in enumerate(also):
         out[f"also{k}_identical"] = Path(a).read_bytes() == Path(b).read_bytes()
     ron, roff = np.genfromtxt(on["rows"], delimiter=",", names=True), np.genfromtxt(off["rows"], delimiter=",", names=True)

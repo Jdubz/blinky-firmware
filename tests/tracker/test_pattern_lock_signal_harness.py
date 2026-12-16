@@ -78,7 +78,7 @@ def predicted_times(r: dict) -> np.ndarray:
 
 
 def test_a1_locks_and_holds(tmp_path):
-    r = run(tmp_path / "K", "A1")
+    r = run(tmp_path / "K", "A1", "--pl-variant=K")
     assert locked_share(r, 10.0, 58.0) >= 0.9
     assert flips_per_min(r, 10.0, 58.0) <= 1.0
     assert all(c["len"] >= 1 and all(0 <= b < c["len"] for b in c["bins"]) for c in r["cycles"])
@@ -89,7 +89,7 @@ def test_a1_locks_and_holds(tmp_path):
 
 
 def test_a3_freeze_predicts_the_return(tmp_path):
-    k = run(tmp_path / "K", "A3")
+    k = run(tmp_path / "K", "A3", "--pl-variant=K")
     fz = run(tmp_path / "F", "A3", "--pl-variant=K_freeze")
     entry = min(x for x in k["truth"].kicks if x > 40.0)
     near = lambda p: bool((np.abs(p - entry) <= 0.05).any())   # noqa: E731
@@ -106,11 +106,12 @@ def test_a9_never_locks(tmp_path):
 
 
 def test_a10_dropped_kicks_keep_the_lock(tmp_path):
-    r = run(tmp_path / "K", "A10")
+    r = run(tmp_path / "K", "A10", "--pl-variant=K")
     assert locked_share(r, 15.0, 58.0) >= 0.9
 
 
-@pytest.mark.parametrize("extra", [("--pl-variant=K_snare",), ("--pl-variant=K_soft",), ("--pl-variant=K_gate",),
+@pytest.mark.parametrize("extra", [("--pl-variant=K",), ("--pl-variant=K_snare",), ("--pl-variant=K_soft",),
+                                   ("--pl-variant=K_gate",),
                                    ("--pl-variant=K_freeze", "--pl-lock-off=3")])
 def test_switches_change_only_the_signal(tmp_path, extra):
     base = run(tmp_path / "base", "A4")
@@ -172,3 +173,10 @@ def test_fold_lock_on_a1_never_on_a9(tmp_path):
     _, a9 = share("A9")
     assert a1 >= 0.9
     assert not any(a9)
+
+
+def test_the_default_is_k_gate(tmp_path):
+    """The chips' and the harness's default (PatternLockSignal::DEFAULT_VARIANT; plan §9, "K_gate on the chips")."""
+    r = run(tmp_path / "d", "A1")
+    recs = [json.loads(t) for t in r["files"]["rec"].read_text().splitlines()]
+    assert recs and all(x[1] == VARIANTS.index("K_gate") for x in recs)
