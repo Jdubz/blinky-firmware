@@ -104,7 +104,7 @@ def check_track(stem: str, exe: str, ffmpeg: str, tmp: str) -> dict:
             and sn_r3["shadow_is_pulse_at_0"]):
         fails.append(f"snare R3: {sn_r3}")
     also = [(base[k], no_snare[k]) for k in ("pat", "frames", "acf", "sig")] + [(dump, s3_nosn)]
-    sn_l4 = SX.l4_check(base, no_snare, also)
+    sn_l4 = SX.l4_check(base, no_snare, also, pl_reads_snare=True)   # the default rule, K_gate, reads snare events
     if not (all(v for k, v in sn_l4.items() if k.endswith("_identical")) and sn_l4["score_ran"]):
         fails.append(f"snare L4: {sn_l4}")
     caught = [m for m in X.MUTANTS if X.mutant_failures(run, m)]

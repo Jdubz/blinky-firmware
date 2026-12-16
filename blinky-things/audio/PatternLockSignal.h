@@ -91,7 +91,7 @@ class PatternLockSignal {
 
 public:
     enum Variant : uint8_t { K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, K_SOFT = 4, K_GATE = 5, VARIANTS = 6 };
-    static constexpr uint8_t DEFAULT_VARIANT = K;
+    static constexpr uint8_t DEFAULT_VARIANT = K_GATE;   // plan §9, "K_gate on the chips" (job 95a4b6cd30e0)
 
     static constexpr int MAX_BINS = 264;          // AudioTracker::MAX_PATTERN_LEN: the scratch's length
     static constexpr int MASK_BYTES = (MAX_BINS + 7) / 8;
