@@ -6432,6 +6432,24 @@ Item 8 held the tracker's period to S1's lock and judged the fold (within noise)
 - **The rest of the repeatability holds:** the predicted hits agree between runs as often as K_snare's or more (0.646 / 0.655 against 0.629 / 0.649, ESP32-S3 / nRF52840). The lock flag agrees less (0.744 / 0.732 against 0.795 / 0.778), but K_gate is locked more of the time (0.51 against 0.42). Its validity holds on both chips (+0.193 / +0.114, sign-flip p ≤ 0.003).
 - **Nothing to build:** nothing shows the gate making the signal less repeatable. K_gate may add about 0.01 over the pooled fold on both chips, which two runs can't settle. **Before the next chip job that reads condition 2,** set a reading the data can resolve (more runs a track, or the pooled fold with an interval), before its numbers.
 
+### Sub-bass kicks under the picker (2026-12-16; exploratory, decides nothing): bounded out, not designed
+
+**The question:** dubstep-edm-halftime and edm-trap-electro have the lowest pattern lock on both chips (K_gate 0.00 / −0.02 and 0.24 / 0.27, ESP32-S3 / nRF52840), and the chips pick only 0.45–0.63 of their kicks (job `95a4b6cd30e0`). Is it the input, and is it worth a design?
+
+**Why the kicks are missed** (host harness on clean audio, staging 14e99aee, `--frame-features`; each human kick after 10 s, per band the flux at the kick over that band's own level between the hits):
+
+| track | picked (±50 ms) | SuperFlux at the kick / between | 62–312 Hz | 875 Hz and up |
+|---|---|---|---|---|
+| dubstep-edm-halftime | 0.85 | 7.4 / 1.75 | 22–31× | 3–7× |
+| edm-trap-electro | 0.72 | 8.1 / 1.95 | 45–50× | 3–6× |
+| dnb-energetic-breakbeat | 0.99 | 14.9 / 1.74 | 26–38× | 4–17× |
+| trance-goa-mantra | 1.00 | 35.3 / 1.57 | 48–55× | 14–42× |
+
+- **The kicks are strong but narrow:** sub-bass with no click. SuperFlux sums all 50 mel bands, so they reach about a fifth of a broadband kick's value and sit near the picker's floor (`OnsetPeakLevel::DELTA_MIN` 4.5 above a mean of about 2). Through the box's speaker and the mics the low end is weaker still.
+- **The bound rules it out:** perfect human hits at the tracker's own cycles score 0.08 on dubstep (the snare score 0.01) and 0.38 on trap (0.20), from "What limits K_snare now". Both tracks with perfect hits add at most +0.014 to the 18-track mean, under the +0.03 every recent rule asked for, before any loss elsewhere. On the true 2-beat cycle dubstep reaches 0.31: its limit is the tracker's cycle, not the hits.
+- **A narrow-band kick ODF would also bring back the bass-note problem** (the kick events' precision 0.24; #492, #501). Not designed.
+- **What is left for the pattern lock is the tracker's cycle:** perfect hits score 0.405 at its cycles and 0.566 on a true 4-beat bar. Five period choosers and the hold have missed; it stays closed without new evidence about the period.
+
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
 §4.28's study on the 18 complete reviews: every predictor scored window by window with PL at h = 1, against the fold and against each other. It is a map for the combination stage (§7 Next item 8), not a verdict, and **no combination is decided here.**
