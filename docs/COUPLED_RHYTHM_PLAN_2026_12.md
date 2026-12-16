@@ -6339,6 +6339,48 @@ The open question above: a label-free choice per track between K_snare and K_sof
 
 **The proposal doesn't go to the owner, and the LEDs don't read the signal.** K_snare stays the best variant on both chips, about +0.08 to +0.09 over the fold on the mean. With 18 tracks and Holm over 4 variants, a lead of that size, carried most by one track, isn't decided. More varied reviewed tracks (§10 item 8, the owner's) would test it more fairly than another run on these 18.
 
+### Where in time the lock is lost (2026-12-15; owner: "investigate and test system interactions")
+
+Every row so far was a whole-track mean. This one asks which system states the loss sits in. Data: the cycle records of job `cf06099820de` (K_snare and the chip's fold on the same runs, both chips, 18 tracks), the merged scorer's 4 s windows at h = 1, micro PL_f. The states and the rule were set before any number. A state is worth a design when removing its windows adds at least +0.03 on both chips' mean and the gain shows on at least 10 of 18 tracks.
+
+| windows | share | K_snare PL (nRF52840 / ESP32-S3) | removing them adds (K_snare / fold) |
+|---|---|---|---|
+| all | 1 | 0.319 / 0.328 | |
+| a cycle off the beat's family (not ½, 1, 2 or 4 beats within 4%) | 0.38 | 0.146 / 0.146 | +0.056 / +0.064 |
+| within 4 s of a period switch (> 4% between cycles) | 0.50 | 0.191 / 0.219 | +0.028 / +0.052 |
+| the signal unlocked | 0.55 | 0.228 / 0.246 | +0.018 / +0.044 |
+| 15 s after a label break or the warm-up | 0.23 | 0.318 / 0.312 | +0.002 / 0.000 |
+| none of the four (steady) | 0.25 | 0.431 / 0.453 | |
+
+- **No learning or re-lock loss.** After breaks, and by age (0–20, 20–40 and 40+ s), the PL is the same.
+- **The loss is in the tracker's period, and it costs the fold as much:** a tracker-side interaction, not the signal's. Neither state meets the rule alone ("off" is up on 9 and 10 of 17 tracks per chip).
+- **The period flaps on half the tracks.** `AudioTracker::acfDecide` takes each decision's best candidate with no hold, and snaps the phase on a jump of more than 10%. Switches per minute, whole run, both chips and both runs: the 8 steady tracks (afrobeat, the three trance, techno-deep, -dub, -minimal-01, -minimal-emotion) 0–7 (one run 11.7); the 10 broken-beat tracks 13.5–40 (amapiano, both breakbeats, both dnb, dubstep, trap, garage, reggaeton, techno-machine). On these the tracker moves between candidates such as 0.75, 1, 1.5 and 4 beats, about equally often within the family, into it and out of it.
+- **The switch rate separates the two groups on which every earlier choice split.** K_soft and the repetition chooser win on the broken tracks and lose on the steady ones, and no margin on their own evidence told the two apart (§9, "What limits K_snare now", "A check that favours neither"). The rate is the tracker's own state, so it favours neither variant.
+
+### The switch rate as the choice between K_snare and K_soft (2026-12-15)
+
+**The rule (set before any number of it):**
+- r = a leaky count of cycle reports whose period differs from the previous cycle's by more than 4%, decay 30 s, per minute. It is causal and the same for every variant.
+- K_soft's mask while r ≥ 10 a minute, else K_snare's. The threshold is the gap in the rates above, fixed before the screen; nothing else was tuned.
+- **Screen:** PR #507's C++ harness on a fresh capture of both chips' mics (`1f0aa6668b06`, no loss, kept private and deleted when this is decided), each track with hit weights refitted on it and held out (AUROC 0.88), scored per tracker cycle as the chips are.
+- **Rule:** at least +0.03 over K_snare on both chips' mean, neither chip down. Then a chip form, every test layer, and a chip job with the same rule.
+- **Control:** K_snare and K_soft within 0.02 of the last capture's.
+
+| per tracker cycle | nRF52840 | ESP32-S3 | both, against K_snare |
+|---|---|---|---|
+| K_snare | 0.313 | 0.316 | |
+| K_soft alone | 0.346 | 0.345 | +0.031 [−0.018, +0.075], 12 up, 6 down |
+| **the gate at 10 a minute** (the candidate) | 0.357 | 0.355 | **+0.041 [+0.019, +0.067], 10 up, 1 down; +0.035 without its best** |
+| diagnostic: the gate at 8 / 12 a minute | | | +0.045 / +0.037 |
+| diagnostic: K_soft on every track whose whole-run rate is ≥ 10 (hindsight) | | | +0.049 |
+
+- **The control is met** (last capture: K_snare 0.312/0.314, K_soft 0.341/0.337), and **the rule is met** on both chips (+0.044, +0.039).
+- **The steady tracks never leave K_snare** (on K_soft 0% of the time on all 8, but 16% on trance-party's ESP32-S3 recording, −0.02 there: the one loss). The broken tracks spend 54–100% of the time on K_soft.
+- Where the gate trails the hindsight row (dnb-liquid on the nRF52840 0.49 against 0.60, dnb-energetic 0.03–0.06 against 0.07–0.08), the rate starts at 0 and takes some cycles to rise.
+- It doesn't depend on the threshold's value: 8 and 12 a minute give +0.045 and +0.037.
+
+**Built for the chip as `K_gate` (`plvariant` 5, reported only; blinky_time#632 lets the box's job run it):** the rate in `PatternLockSignal::onCycle`, then K_SOFT's or K_SNARE's prediction, the lock checked as K_SNARE's; 8 B. Unit known answers (the rate, its decay, the choice report for report against both variants on the same input) and mutants 28–30. The chip job decides with the same rule, K_gate against K_snare.
+
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 
 §4.28's study on the 18 complete reviews: every predictor scored window by window with PL at h = 1, against the fold and against each other. It is a map for the combination stage (§7 Next item 8), not a verdict, and **no combination is decided here.**
