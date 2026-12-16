@@ -32,7 +32,7 @@ import synth as SY
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 FPS = 62.5
-VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "K_soft")
+VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "K_soft", "K_gate")
 PL_COLUMNS = 5   # pl_lock,pl_hits,pl_n,pl_next,pl_nmask: the rows' last columns
 
 
@@ -110,7 +110,7 @@ def test_a10_dropped_kicks_keep_the_lock(tmp_path):
     assert locked_share(r, 15.0, 58.0) >= 0.9
 
 
-@pytest.mark.parametrize("extra", [("--pl-variant=K_snare",), ("--pl-variant=K_soft",),
+@pytest.mark.parametrize("extra", [("--pl-variant=K_snare",), ("--pl-variant=K_soft",), ("--pl-variant=K_gate",),
                                    ("--pl-variant=K_freeze", "--pl-lock-off=3")])
 def test_switches_change_only_the_signal(tmp_path, extra):
     base = run(tmp_path / "base", "A4")

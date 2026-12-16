@@ -36,7 +36,12 @@
  *      at the cycle's own period, it would be every cycle); its lock checked as K_SNARE's; the candidate store (frame
  *      order, the oldest dropped when full, gone after SN_RING frames and after a jump past the ring; p in 1/255).
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-27. CI builds this file once per mutant and requires a failure
+ *  13. K_GATE: the switch rate's known answers (none at a steady period or a 3% wobble; a switch every report reads
+ *      its rate per minute; one switch reads 2 a minute and decays by e in 30 s); at a steady period it reads K_SNARE,
+ *      and with a flapping period it reads K_SOFT's mask once the rate reaches 10 a minute and K_SNARE's before,
+ *      report for report against both run on the same input.
+ *
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-30. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
@@ -140,9 +145,9 @@ struct PatternLockSignalTest {
 static void testSize() {
     std::printf("sizeof(PatternLockSignal) = %zu, sizeof(RhythmSignals) = %zu\n", sizeof(PatternLockSignal),
                 sizeof(RhythmSignals));
-    // 1320 B on the host (the rings 272 + 136 B, three masks, two checks with their open runs: the signal's and the
-    // fold's; K_SOFT's 160 candidates of 3 B)
-    CHECK(sizeof(PatternLockSignal) <= 1320, "PatternLockSignal %zu B over its 1320 B share", sizeof(PatternLockSignal));
+    // 1328 B on the host (the rings 272 + 136 B, three masks, two checks with their open runs: the signal's and the
+    // fold's; K_SOFT's 160 candidates of 3 B; K_GATE's switch count and choice)
+    CHECK(sizeof(PatternLockSignal) <= 1328, "PatternLockSignal %zu B over its 1328 B share", sizeof(PatternLockSignal));
     CHECK(sizeof(RhythmSignals) <= 4096, "RhythmSignals %zu B over R6", sizeof(RhythmSignals));
 }
 
@@ -816,6 +821,86 @@ static void testCandidates() {
     CHECK(jump.candidates() == 0, "a jump past the ring: %d held", jump.candidates());
 }
 
+// --- 13 ---
+// Reports at the cumulative frames of `periods` from 64; candidates and stage D events as softBar's (5 frames into
+// every 32, the strong one every 128 frames). Returns each report's bins and the gate's state.
+struct GateRun {
+    std::vector<std::vector<int>> bins;
+    std::vector<bool> soft;
+    std::vector<float> rate;
+};
+static GateRun gateRun(uint8_t variant, const std::vector<float>& periods) {
+    Drive d(variant);
+    GateRun out;
+    double at = 64.0;
+    size_t k = 0;
+    const uint32_t end = 64 + 40 * 128;
+    for (uint32_t f = 0; f <= end && k < periods.size(); f++) {
+        d.pl.onFrame(f);
+        if (f >= 2 && f - 2 >= 64 && (f - 2 - 64) % 32 == 5) {
+            const bool strong = (f - 2 - 64) % 128 == 5;
+            d.pl.onCandidate(f - 2, strong ? 0.9f : 0.1f);
+            if (strong) d.pl.onSnare(f - 2);
+        }
+        if (f == (uint32_t)std::lround(at)) {
+            d.cycle(f, (float)(f - at), periods[k]);
+            out.bins.push_back(d.bins());
+            out.soft.push_back(d.pl.gateSoft());
+            out.rate.push_back(d.pl.switchRate());
+            at += periods[k++];
+        }
+    }
+    return out;
+}
+
+static void testGate() {
+    // the rate's known answers
+    const std::vector<float> steady(120, 32.0f);
+    GateRun st = gateRun(PatternLockSignal::K_GATE, steady);
+    bool none = true;
+    for (float r : st.rate) none = none && r == 0.0f;
+    CHECK(none, "a steady period: a switch rate");
+    std::vector<float> wob;
+    for (int i = 0; i < 120; i++) wob.push_back(i % 2 ? 32.0f : 32.96f);   // 3%
+    GateRun wb = gateRun(PatternLockSignal::K_GATE, wob);
+    none = true;
+    for (float r : wb.rate) none = none && r == 0.0f;
+    CHECK(none, "a 3%% wobble counted as switches");
+    std::vector<float> flap;
+    for (int i = 0; i < 120; i++) flap.push_back(i % 2 ? 32.0f : 34.0f);   // 6.25%: a switch at every report
+    GateRun fl = gateRun(PatternLockSignal::K_GATE, flap);
+    // steady state: one switch per 33 frames on average, decay 1875 frames: 1 / (1 - e^(-33/1875)) switches held
+    const double held = 1.0 / (1.0 - std::exp(-33.0 / 1875.0)), want = held * 60.0 * 62.5 / 1875.0;
+    // after 119 reports the count is within 13% of its limit (e^(-119 x 33 / 1875) = 0.12)
+    CHECK(fl.rate.back() > 0.85 * want && fl.rate.back() < 1.01 * want, "a switch every report: %.1f a minute, limit %.1f",
+          (double)fl.rate.back(), want);
+    std::vector<float> once(1, 32.0f);
+    once.push_back(40.0f);
+    for (int i = 0; i < 80; i++) once.push_back(40.0f);
+    GateRun on = gateRun(PatternLockSignal::K_GATE, once);
+    // one switch: 2 a minute at once, then e^(-dt / 1875 frames)
+    const double after = 40.0 * 47;   // 47 reports of 40 frames later
+    CHECK(std::fabs(on.rate[1] - 2.0f) < 1e-4f && std::fabs(on.rate[48] - 2.0 * std::exp(-after / 1875.0)) < 1e-3,
+          "one switch: %.4f, then %.4f (want 2 and %.4f)", (double)on.rate[1], (double)on.rate[48],
+          2.0 * std::exp(-after / 1875.0));
+    // the choice: at a steady period K_SNARE's bins at every report, never K_SOFT
+    GateRun sn = gateRun(PatternLockSignal::K_SNARE, steady);
+    bool same = st.bins == sn.bins, off = true;
+    for (bool b : st.soft) off = off && !b;
+    CHECK(same && off, "steady: the gate isn't K_snare (bins same %d, never soft %d)", (int)same, (int)off);
+    // with a flapping period: K_SOFT's bins from the report where the rate reaches 10 a minute, K_SNARE's before
+    GateRun fs = gateRun(PatternLockSignal::K_SOFT, flap), fn = gateRun(PatternLockSignal::K_SNARE, flap);
+    int first = -1, wrong = 0, differ = 0;
+    for (size_t i = 0; i < fl.bins.size(); i++) {
+        const bool soft = fl.rate[i] >= PatternLockSignal::SW_RATE;
+        if (soft && first < 0) first = (int)i;
+        if (soft != fl.soft[i] || fl.bins[i] != (soft ? fs.bins[i] : fn.bins[i])) wrong++;
+        if (fs.bins[i] != fn.bins[i]) differ++;
+    }
+    CHECK(first > 1 && first < 20 && wrong == 0 && differ > 10, "flapping: soft from report %d, %d reports wrong, the two "
+          "variants differ on %d", first, wrong, differ);
+}
+
 int main() {
     testSize();
     testSteadyKick();
@@ -845,6 +930,7 @@ int main() {
     testBarMultiple();
     testSoftFold();
     testCandidates();
+    testGate();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

@@ -28,6 +28,15 @@
 //             match window, at the bar's period) before the cycle's own period, each on the cycle's nearest bin. More
 //             recall pays only with a bar-long memory and the reverse (plan §9, 2026-12-14: "Recall and a bar-long
 //             memory, together", "The hit score's soft fold"). Its lock is checked as K_SNARE's.
+//   K_GATE    K_SOFT's mask while the tracker's period flaps, else K_SNARE's: the switch rate (switchRate()) is a leaky
+//             count of cycle reports whose period differs from the previous cycle's by more than 4% (decay SW_TAU, 30 s),
+//             per minute, and K_SOFT is read while it is at least SW_RATE (10 a minute). The tracker takes each
+//             decision's best candidate with no hold (AudioTracker::acfDecide): on the 18 reviews the steady tracks
+//             switch 0-7 times a minute and the broken-beat ones 13-40, and those are the two groups on which K_SNARE
+//             (sparse events on the beat) and K_SOFT (more recall over a bar) each win (plan §9, "Where in time the lock
+//             is lost" and "The switch rate as the choice", 2026-12-15; Davies & Plumbley 2007 likewise keep their
+//             context-dependent state only while the tracker's observations stay consistent). The rate is the tracker's
+//             own state, so it favours neither variant. Its lock is checked as K_SNARE's.
 // The lock (label-free, causal): the predicted hits (each cycle's bins, from its start to the next cycle's) and the
 // gated kick events are matched one to one within +-50 ms as one stream: at each cycle report the items up to the
 // report frame are added in time order; a run of items closer than 50 ms to each other is settled (closest pairs
@@ -81,7 +90,7 @@ class PatternLockSignal {
     friend struct PatternLockSignalTest;
 
 public:
-    enum Variant : uint8_t { K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, K_SOFT = 4, VARIANTS = 5 };
+    enum Variant : uint8_t { K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, K_SOFT = 4, K_GATE = 5, VARIANTS = 6 };
     static constexpr uint8_t DEFAULT_VARIANT = K;
 
     static constexpr int MAX_BINS = 264;          // AudioTracker::MAX_PATTERN_LEN: the scratch's length
@@ -109,6 +118,12 @@ public:
     static constexpr int P_UNIT = 255;
     static constexpr float BAR_MIN_F = 93.75f;
     static constexpr float BAR_MAX_F = 187.5f;
+    // K_GATE: a period switch (the cycle's period against the previous cycle's), the rate's decay (frames: 30 s at 62.5
+    // frames a second) and the rate (per minute) from which K_SOFT is read; set before any measurement of the gate
+    // (the gap between the two groups' rates on job cf06099820de), never fitted
+    static constexpr float SW_TOL = 0.04f;
+    static constexpr float SW_TAU_F = 1875.0f;
+    static constexpr float SW_RATE = 10.0f;
 
     void reset() { *this = PatternLockSignal(); }
     void setVariant(uint8_t v) { variant_ = v < VARIANTS ? v : DEFAULT_VARIANT; }
@@ -197,8 +212,16 @@ public:
             prevPQ_ = curPQ_;
             havePrev_ = true;
         }
+        // the switch rate (every variant keeps it, so a switch to K_GATE has its history)
+        if (haveCur_) {
+            if (PL_MUTANT != 28) swCount_ *= expf(-(float)(frame - curFrame_) / SW_TAU_F);   // mutant 28: no decay
+            if (fabsf(periodF - curP_) > SW_TOL * curP_ && PL_MUTANT != 29) swCount_ += 1.0f;  // mutant 29: no switches
+        }
+        // mutant 30: the gate the wrong way round
+        gateSoft_ = (switchRate() >= SW_RATE) != (PL_MUTANT == 30);
+        const uint8_t v = variant_ == K_GATE ? (uint8_t)(gateSoft_ ? K_SOFT : K_SNARE) : variant_;
         uint8_t m[MASK_BYTES];
-        const int len = predict(frame, backQ, pQ, periodF, variant_, a, b, m);
+        const int len = predict(frame, backQ, pQ, periodF, v, a, b, m);
         if (variant_ == K_HOLD && haveCur_) {
             const bool comparable = rawLen_ == len && curLen_ == len && ratioOne(periodF, curP_);
             bool keep = comparable && !samePattern(m, mask_, len) && !samePattern(m, raw_, len);
@@ -220,7 +243,8 @@ public:
         cycles_++;
         setFold(fold, foldLen);
         // mutant 19: kicks only
-        feed(sig_, mask_, curLen_, frame, (variant_ == K_SNARE || variant_ == K_SOFT) && PL_MUTANT != 19);
+        feed(sig_, mask_, curLen_, frame,
+             (variant_ == K_SNARE || variant_ == K_SOFT || variant_ == K_GATE) && PL_MUTANT != 19);
         // mutant 11: the fold's check reads the signal's bins (and the previous cycle's, above)
         if (PL_MUTANT == 11) feed(ref_, mask_, curLen_, frame, false);
         // mutant 20: the fold's check follows the variant
@@ -260,6 +284,10 @@ public:
     int candidates() const { return candN_; }
     uint32_t candDropped() const { return candDropped_; }
     int lastMultiple() const { return lastMult_; }
+    // The tracker's period switches per minute at the last cycle report (K_GATE's rate; kept for every variant), and
+    // whether K_GATE read K_SOFT there.
+    float switchRate() const { return swCount_ * (60.0f * 62.5f / SW_TAU_F); }
+    bool gateSoft() const { return gateSoft_; }
     // The bar (K_SOFT): the power of two that brings periodF into 1.5-3 s (BAR_MIN_F to BAR_MAX_F frames); 1 when the
     // period is longer. At most 64 (a period of 1.5 frames or more reaches the bar by then).
     static int barMultiple(float periodF) {
@@ -1028,6 +1056,8 @@ private:
     uint32_t seq_ = 0;   // the record's sequence count: odd while onCycle runs
     int32_t curBackQ_ = 0, curPQ_ = 0, prevBackQ_ = 0, prevPQ_ = 0;
     float curP_ = 0.0f;
+    float swCount_ = 0.0f;   // K_GATE: the leaky count of period switches
+    bool gateSoft_ = false;
     int16_t curLen_ = 0, rawLen_ = 0, foldLen_ = 0;
     uint8_t lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, lastEpochs_ = 0, lastSkipped_ = 0, lastMult_ = 1;
     uint8_t candHead_ = 0, candN_ = 0;
