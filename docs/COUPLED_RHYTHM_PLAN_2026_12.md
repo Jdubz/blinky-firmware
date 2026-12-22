@@ -6450,6 +6450,58 @@ Item 8 held the tracker's period to S1's lock and judged the fold (within noise)
 - **A narrow-band kick ODF would also bring back the bass-note problem** (the kick events' precision 0.24; #492, #501). Not designed.
 - **What is left for the pattern lock is the tracker's cycle:** perfect hits score 0.405 at its cycles and 0.566 on a true 4-beat bar. Five period choosers and the hold have missed; it stays closed without new evidence about the period.
 
+### Trap, the period decision against the literature, and the lag-20 edge (2026-12-21; host screens, the chips' recordings)
+
+Owner, 2026-12-21: "keep investigating trap. marking the hits correctly is less important than consistancy ... The north star is pattern lock, NOT onset type. continue improving, testing, and fixing the pattern detection. be sure to carefully review all imlementations and compare our implementations to the literature and research to find flaws."
+
+**Trap's period.**
+- On clean audio, 27% of edm-trap-electro's decisions fall outside the beat family. The winner is always source 2's (mic level) ×1 candidate at 34 frames, 1.26 beats.
+- On the chips (job `95a4b6cd30e0`), trap's cycles sit mostly at 20–21 frames, 0.75 beat (the dotted eighth). 0.37–0.76 of each run is outside the family.
+- Trap's snares repeat at 1.5 / 1.25 / 1.25 beats, so a 1.25-beat lag is a real repetition of the hits, not noise.
+- Pass 2's decomposition: the off-family winners beat the in-family 54 frames on the tempo prior (+0.475 in log score), while the fold contrast favours 54 (−0.44).
+
+**A comb-filtered beat peak (Davies & Plumbley 2007).** A beat lag scored on the sum of its multiples.
+- It fixes trap's period: off-family 27% → 1%. Source 2's in-family best lag rises 0.09 → 0.97.
+- It lost K_gate 0.03–0.04 on the 18 tracks (both forms), because the steady period turns off K_gate's K_soft half.
+  - Trap: K_snare 0.056 → 0.075 and the fold 0.086 → 0.139, but K_gate 0.168 → 0.076.
+  - dnb-liquid-jungle collapses (the comb picks 29 frames).
+- The period and K_gate's switch cue are entangled; a better period is not a drop-in. Not built.
+
+**A review of the period decision against the literature** (Ellis 2007, Davies & Plumbley 2007, Percival & Tzanetakis 2014, Böck et al. 2015). The findings:
+- The derived family is handicapped against its ×1 parent.
+- The 120 BPM prior is applied to period/multiplier, which favours 1.5- and 1.75-beat lags on fast tracks.
+- The sources' scales differ about 20×, so the dedupe depends on slot order and source.
+- Sources 1 and 2 are level envelopes, not onset strength.
+- **The peak detector at lag 20 starts from zeros** (verified): the falling flank of any peak below 20 enters the top 5 as a beat peak at 20. That happened about 3,000 times on techno-machine-drum's decisions, 1,119 on amapiano and 834 on afrobeat.
+
+Each finding was screened as a toggle on clean audio (host, −20 dB, bar null, rules set first: mean ≥ +0.02 with at most 3 tracks down by more than 0.05):
+
+| toggle | K_gate_bar | K_snare_bar |
+|---|---|---|
+| lag-20 seed (r(16), r(18)) | +0.004 | +0.004 |
+| no tempo prior | +0.011 | +0.014 |
+| prior width 1.4 | +0.007 | +0.009 |
+| sources scaled to unit variance | +0.004 | +0.015 |
+| no √m penalty on derived | +0.000 | +0.003 |
+| all four ("P") | +0.024 | +0.025 |
+| P + no reliability blend in the fold ("PB") | +0.029 | +0.020 |
+
+**On the chips' own recordings** (capture `437f7bee0641`, both chips, 18 tracks; screened on the host, then deleted). The control was met: base K_gate 0.360 / 0.360 against the chip job's 0.381 / 0.375. Rules required ≥ +0.03, the mean of both chips, neither chip down:
+- P: K_gate_bar +0.009. Missed.
+- PB: +0.021 (S3 +0.014, nRF +0.028). Missed.
+- K_soft as the default instead of K_gate: K_soft_bar − K_gate_bar +0.015. Missed.
+
+None is adopted.
+
+**What is adopted.** The lag-20 seed, as a bug fix that costs nothing (its rule): the detector starts from r(16) and r(18). On the recordings it read K_gate_bar −0.002 (S3 −0.003, nRF −0.001) and K_snare_bar +0.002, with no track down by more than 0.05.
+- `acf_reference.h` has the same fix, plus a named wrong variant.
+- `test_acf_peak_lag` case 6: an 18.4-frame smeared train has no beat peak at 19–21. The from-zeros variant reports one at 20 (0.45).
+
+**Also measured, not yet built.**
+- Stage D's event flips with the frame phase (sample shifts 0 / 64 / 128 / 192, clean audio): a candidate is present at 0.94 of the human kicks and snares and flips at 0.03, but the event flips at 0.19 (up to 0.33).
+  - Its features read the hop = window 16 ms Hamming frame, not the overlapped onset STFT (512 points, hop 128) that already exists.
+  - A held-out refit on the overlapped frames is the next study.
+
 ### The chance level's bias against bar knowledge, and the bar null (2026-12-21; a scorer fix, reported beside rot-16ths)
 
 Found by a literature review of the scorer (owner, 2026-12-21: "carefully review all implementations and compare our implementations to the literature and research to find flaws"), checked by hand and on the scorer.
