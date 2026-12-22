@@ -623,6 +623,31 @@ def pair_micro(a: dict, b: dict, mask=None) -> dict:
     return {r: (ma[r]["PL"], mb[r]["PL"]) for r in ("f", "u")}
 
 
+def bar_cycles(cycles: list, h: int, origin: float, beat_s: float) -> list:
+    """The bar null's cycles (2026-12-21): the predictions at horizon h regrouped into the music's bars (track_grid's
+    origin and beat, 4 beats a bar, 16 16ths), as (start, bar s, predicted times, 16) per bar that the predictions'
+    span touches. Rotating these by rot-16ths (deciding_phases with q = beat_s / 4) moves each prediction by a whole
+    number of 16ths within its own bar, whatever cycle it was made on: one chance level for every predictor and every
+    cycle length. The per-cycle rot-16ths keeps each tracker cycle's prediction count, so on a beat-long cycle it keeps
+    which beats of the bar hold the hits and scores that bar knowledge as chance; and its F0 depends on the cycle's
+    length (plan 4.26, 2026-12-14). Under the bar null E[M0] = sum over bars of A_b P_b / 16 (constrained surrogates:
+    Theiler et al. 1992; the window defines what the null keeps: Amarasingham et al. 2012)."""
+    if not (beat_s > 0):
+        raise ValueError(f"the beat must be > 0 s, not {beat_s}")
+    pred, span = horizon_predictions(cycles, h)
+    if not cycles or span[1] <= span[0]:
+        return []
+    bar = 4.0 * beat_s
+    k0 = int(math.floor((span[0] - origin) / bar))
+    k1 = int(math.ceil((span[1] - origin) / bar))
+    out = []
+    for k in range(k0, k1):
+        b0 = origin + k * bar
+        t = pred[(pred >= b0) & (pred < b0 + bar)]
+        out.append((b0, bar, t, 16))
+    return out
+
+
 def wrap_remainder(period: float, q: float) -> float:
     """|P - n q|, n = round(P / q) (at least 1): how far off the 16th grid rot-16ths puts a prediction that wraps."""
     if not (period > 0 and q > 0):
@@ -908,20 +933,25 @@ def without(a, b) -> np.ndarray:
 
 def pattern_lock(cycles: list, anchors_t, boundaries_t, starts: list[float], end: float, h: int,
                  phases_list: list[list[float]], weights=None, k: int | None = None,
-                 cap: float = TAU_CAP_S, dontcare=None) -> dict:
+                 cap: float = TAU_CAP_S, dontcare=None, null_cycles: list | None = None) -> dict:
     """One predictor's pattern lock at horizon h. cycles: (start, period s, predicted times[, nb]) per tracker cycle,
     on the label clock (an empty cycle abstains: no false predictions, and its anchors are misses). The chance level:
     the same score after rotate_cycles by each draw's phases (the caller's: deciding_phases for every row that
     decides), the mean over the draws (the rotation of an empty cycle is empty, so an abstainer's PL is 0, never
     below). "micro": the track's PL per reading (lock_micro, what the rows read); PL_f, PL_u = F - F0 per window
     (diagnostics).
+    null_cycles: the cycles the draws rotate instead of `cycles` (bar_cycles: the bar null), already at horizon h,
+    scored on the real predictions' span; phases_list then holds their phases. None: the per-cycle null.
     dontcare: events that are neither anchors nor false (lock_match). At h = 1 also the re-lock per boundary (relock, real and per draw; `end` is its cap at the end of the track, which
     the caller sets no later than the predictions' span), the lock share and the break predictions."""
     pred, span = horizon_predictions(cycles, h)
     real = lock_windows(anchors_t, pred, span, starts, weights, dontcare=dontcare)
     draws = []
     for ph in phases_list:
-        p0, s0 = horizon_predictions(rotate_cycles(cycles, ph), h)
+        if null_cycles is None:
+            p0, s0 = horizon_predictions(rotate_cycles(cycles, ph), h)
+        else:
+            p0, s0 = horizon_predictions(rotate_cycles(null_cycles, ph), 1)[0], span
         draws.append(lock_windows(anchors_t, p0, s0, starts, weights, dontcare=dontcare))
     out: dict = {"real": real, "pred": pred, "span": span, "draws": draws}
     out["micro"] = lock_micro(out)
