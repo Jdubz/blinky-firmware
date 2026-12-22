@@ -46,6 +46,12 @@ struct AcfRefDecision {
     // Pass 1's beat peaks (lag 0 = an empty slot), for the known-answer tests.
     int beatPeakLag[5];
     float beatPeakStrength[5];
+    // The candidates pass 2 scored (period, strength, multiplier, derived), for the known-answer tests.
+    int numCandidates;
+    int candPeriod[40];
+    float candStrength[40];
+    int candMult[40];
+    bool candDerived[40];
 };
 
 inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const int countsIn[3],
@@ -330,6 +336,13 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                 }
             }
         }
+    }
+
+    static_assert(MAX_CANDIDATES <= 40, "AcfRefDecision's candidate arrays");
+    out.numCandidates = numCandidates;
+    for (int c = 0; c < numCandidates; c++) {
+        out.candPeriod[c] = candidates[c].period; out.candStrength[c] = candidates[c].acfStrength;
+        out.candMult[c] = candidates[c].multiplier; out.candDerived[c] = candidates[c].derived;
     }
 
     // --- Pass 2: Score candidates by epoch-fold pattern quality ---
