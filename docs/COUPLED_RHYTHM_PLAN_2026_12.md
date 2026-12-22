@@ -6596,7 +6596,8 @@ Three re-reads came before it, each with its rule set before its numbers (host h
 
 **The change** (`AudioTracker::acfSnapshot`, mirrored in `tests/tracker/acf_reference.h`). It replaces both rules:
 - Every multiplied (m > 1) and derived candidate sits at its source's largest unbiased normalized ACF within 2 frames of its nominal lag, and that value is its strength. The 2 frames are the quantization bound, not a fitted constant. Each metrical level's period comes from its own periodicity (Klapuri, Eronen & Astola 2006).
-- One dedupe rule for same-source candidates within 10%, ordinary or derived: the higher own-lag ACF stays. The derived-versus-derived rule of plan 11 is the same rule.
+- One dedupe rule for same-source candidates within 10%, ordinary or derived: the higher own-lag ACF stays. The derived-versus-derived rule of plan 11 is the same rule. At the same lag it is the same candidate, and the first stays.
+- Candidates are generated from the beat peaks strongest first. The top-5 array's slot order was whichever slot held the weakest peak when a new one arrived, and the dedupe keeps the first candidate it meets. A rounding-level difference reordered it on trap and changed the decision (54 × 2 = 108 against 34 × 3 = 102).
 - Cost: at most 5 table reads per bar-level candidate, from the incremental ACF tables.
 
 **Gate 1** (synthetic, label-free; 120–180 BPM by 1, two seeds; in-family share). Pre-set: breakbeat and backbeat each +0.20, four-on-the-floor ≥ 0.99, half-time down ≤ 0.05.
@@ -6607,21 +6608,22 @@ Three re-reads came before it, each with its rule set before its numbers (host h
 | own-lag strength only | 0.203 | 0.637 | 1.000 | 0.957 | miss |
 | one dedupe rule only | 0.404 | 0.654 | 1.000 | 0.967 | miss (backbeat +0.192) |
 | both | 0.404 | 0.654 | 1.000 | 0.946 | miss |
-| **own peak (this change)** | **0.584** | **0.873** | **1.000** | **0.995** | **pass** |
+| own peak (the scratch toggle) | 0.584 | 0.873 | 1.000 | 0.995 | pass |
+| **own peak, final (peaks strongest first)** | **0.569** | **0.868** | **1.000** | **1.000** | **pass** |
 
 The first three missed because the bar sat on its quantized lag: bars near an integer lag held the family at 0.65, others 0.16–0.41.
 
 **Gate 2** (18 reviews, the exact bar null, from 10 s). Pre-set: K_gate ≥ +0.02 with at most 3 tracks down by more than 0.05.
-- K_gate: +0.023 [+0.006, +0.043], 5 tracks up by more than 0.05, none down by more: **pass**.
-- K_snare +0.041 [+0.015, +0.071]; the fold +0.016 [−0.005, +0.039]. Rot-16ths gives the same picture.
-- Gains: trap +0.103 (its bar cycles 0.05 → 0.56 of decisions), techno-dub +0.101, garage +0.087, dnb-energetic +0.063, dubstep +0.058, amapiano +0.039.
-- Losses: breakbeat-bg −0.035, reggaeton −0.028.
+- The final build: K_gate +0.023 [+0.005, +0.045], 5 tracks up by more than 0.05, none down by more: **pass**. (The scratch toggle: +0.023 [+0.006, +0.043].)
+- K_snare +0.040 [+0.014, +0.069]; the fold +0.027 [+0.002, +0.055]. Rot-16ths gives the same picture.
+- K_gate gains: techno-dub +0.144, garage +0.083, dnb-energetic +0.061, dubstep +0.059, trap +0.059 (its bar cycles 0.05 → 0.51 of decisions; K_snare +0.178), techno-machine +0.038.
+- Losses: breakbeat-bg −0.046, reggaeton −0.030.
 
 **Tests.**
 - `test_acf_peak_lag.cpp` case 7: the breakbeat at 127 BPM. The bar candidate sits at 117–119 with its own ACF ≥ 0.85, and the decision is the bar. The wrong variant (`barOwnPeak = false`) has no candidate there and decides 1.5 beats, so it must fail.
 - The sweep over 120–180 BPM is printed, not asserted: 6 of 16 tempos in the family against 4 before. Two causes remain. Pass 2 still scores the 1.5-beat peak as a beat, and a derived hypothesis can now displace the true bar (172 BPM: 2/5 of the 3.5-beat peak gives 5.5 beats at ACF 0.857, against the bar's 0.843).
 - The earlier wrong variants (the rounded vertex, the first derived bar stays) are read with `barOwnPeak = false`, as they were written. The own peak alone recovers the rounded vertex's beat (a ×2 candidate finds 58.6 from a beat rounded to 30), so each variant isolates its own mechanism.
-- The batch reference equals the firmware on every edm/ snapshot (`acf_equivalence.py`).
+- The batch reference equals the firmware on every edm/ snapshot (`acf_equivalence.py`: 23,581 of 23,581 decisions, periodF within 1.9e-5 frames). The reference now sums lags in double: the firmware's tables are exact, and a float sum's rounding flipped a near-tie in the long-lag refinement on garage (0.3 frame).
 
 **Next:** a chip job on both chips. The bar null decides, against the standing +0.03 bar.
 
