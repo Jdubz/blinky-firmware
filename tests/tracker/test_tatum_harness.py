@@ -6,8 +6,9 @@ Asserted:
                  while the window holds a fill, where the 8th can lose its harmonic support)
   A1, A9, A13    no tatum (off-beat quarter hats, room noise, no hats): tau absent on every frame, every decision's
                  filter reads "absent", and the run with both filters on equals the hook off
-  A13h           tau within 2% of the 16th; H1 keeps the x1.5 decisions (6 sixteenths pass); H2 and both put every
-                 decision after 8 s in the beat's family, and T3 against the truth kicks rises
+  A13h           tau within 2% of the 16th; the hook-off decisions in the beat's family (90%; until 2026-12-22 they
+                 held x1.5) and H1 keeps them there; H2 and both put every decision after 8 s in the beat's family,
+                 and T3 against the truth kicks rises
   A6             the period right and tau present: every filter leaves the decisions unchanged (no loss)
   every run      the dump's keep equals tatum_ref.keep on the same tau and periods (the C++ filter is the
                  reference's); the frame dump's high flux is identical with the hook on and off (tau stays valid)
@@ -113,14 +114,17 @@ def test_a13h_tau_at_the_16th(tmp_path_factory):
     assert np.isfinite(tau).all() and np.abs(tau / want - 1).max() <= 0.02
 
 
-def test_a13h_h1_keeps_the_1_5_decisions(tmp_path_factory):
+def test_a13h_h1_keeps_the_decisions(tmp_path_factory):
+    """Until 2026-12-22 the hook-off decisions held x1.5 on A13h (over 20%), and H1 kept them (six 16ths pass its
+    grid). Since the bar candidates' own evidence (plan section 9) the hook-off decisions are in the beat's family, and
+    H1, which removes only candidates off the tatum's grid, keeps them there."""
     r, truth, _ = wi("A13h", tmp_path_factory)
     beat = truth.beat_s * FPS
     off, h1 = multiples(r["off"], beat), multiples(r["H1"], beat)
     print(f"\nA13h decisions after {AFTER_S:g} s, multiple of the beat: off {shares(off)}; H1 {shares(h1)}")
-    s15 = lambda m: float(np.mean(np.abs(m / 1.5 - 1) <= T.FAMILY_TOL))  # noqa: E731
-    assert s15(off) > 0.2                                  # the case exists with the hook off
-    assert abs(s15(h1) - s15(off)) <= 0.02
+    fam = lambda m: float(np.mean([W.in_beat_family(x * beat, beat) for x in m]))  # noqa: E731
+    assert fam(off) >= 0.9
+    assert abs(fam(h1) - fam(off)) <= 0.02
 
 
 @pytest.mark.parametrize("mode", ["H2", "both"])
