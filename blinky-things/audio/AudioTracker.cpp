@@ -823,21 +823,28 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     AcfCandidate* candidates = acfCands_;
     int numCandidates = 0;
 
-    // A bar-level candidate's own evidence (2026-12-22, plan section 9 "The bar candidates' own evidence"): every
-    // multiplied or syncopation-derived candidate sits at the largest unbiased ACF of its source within
-    // BAR_PEAK_RADIUS frames of its nominal lag, and that value is its strength. The nominal lag is quantized (an
-    // integer beat lag times m, or a derived beat rounded before the bar multiplier) and misses a fractional bar by up
-    // to 2 frames, so the radius is that bound, not a fitted constant. Each metrical level's period from its own
-    // periodicity: Klapuri, Eronen & Astola 2006. Until then an ordinary xm candidate carried its parent beat peak's
-    // strength, never its own lag's, and the true bar of a breakbeat lost to the 1.5-beat peak.
+    // A bar-level candidate's own evidence (2026-12-22, plan section 9 "The bar candidates' own evidence"). Each metrical
+    // level's period comes from its own periodicity (Klapuri, Eronen & Astola 2006):
+    //   - every multiplied or syncopation-derived candidate sits at the largest unbiased ACF of its source within
+    //     BAR_PEAK_RADIUS frames of its nominal lag. The nominal lag is quantized (an integer beat lag times m, or a
+    //     derived beat rounded before the bar multiplier) and misses a fractional bar by up to 2 frames, so the radius
+    //     is that bound, not a fitted constant;
+    //   - the levels of one beat peak (x1..x4) describe one periodicity, so they share one strength: the family's best
+    //     evidence, the max of the beat's pass-1 peak and its members' own-peak ACFs. Per-member strengths ranked a
+    //     family's levels by how near each lands to an integer lag (a 29.3-frame beat: r(29) split, r(88) whole), so a
+    //     sharp four-on-the-floor took x3. Until 2026-12-22 every member carried the beat's own strength, so a
+    //     breakbeat's true bar (its beat's x4, ACF 0.90) lost to the 1.5-beat peak (0.67) on the beat's 0.45.
+    auto rAt = [&](int src, int L) -> float {
+        const int count = sourceCounts[src];
+        return acfCentered(src, L) / static_cast<float>(count - L) / (zeroLags[src] / static_cast<float>(count));
+    };
     auto ownPeak = [&](int src, int nominal, int* lagOut) -> float {
         const int count = sourceCounts[src];
-        const float zeroMean = zeroLags[src] / static_cast<float>(count);
         float best = -1.0f;
         int bestLag = nominal;
         for (int L = nominal - BAR_PEAK_RADIUS; L <= nominal + BAR_PEAK_RADIUS; L++) {
             if (L <= 0 || L > MAX_PATTERN_LEN || L >= count / 2) continue;
-            const float r = acfCentered(src, L) / static_cast<float>(count - L) / zeroMean;
+            const float r = rAt(src, L);
             if (r > best) { best = r; bestLag = L; }
         }
         *lagOut = bestLag;
@@ -846,6 +853,8 @@ void AudioTracker::acfSnapshot(int periodFrames) {
 
     for (int k = 0; k < ACF_TOP_N; k++) {
         if (beatPeaks[k].strength < 0.01f) continue;
+        const int first = numCandidates;
+        float family = beatPeaks[k].strength;   // the beat itself: its own pass-1 peak
         for (int m = 0; m < ACF_NUM_MULTIPLIERS; m++) {
             int cPeriod = beatPeaks[k].period * MULTIPLIERS[m];
             if (cPeriod > MAX_PATTERN_LEN) continue;
@@ -858,15 +867,16 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             }
             if (dup) continue;
 
-            float strength = beatPeaks[k].strength;   // the beat itself: its own pass-1 peak
             if (MULTIPLIERS[m] > 1) {
-                strength = ownPeak(beatPeaks[k].source, cPeriod, &cPeriod);
-                if (strength < 0.05f) continue;
+                const float own = ownPeak(beatPeaks[k].source, cPeriod, &cPeriod);
+                if (own < 0.05f) continue;
+                if (own > family) family = own;
             }
             if (numCandidates < ACF_MAX_CANDIDATES) {
-                candidates[numCandidates++] = { strength, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
+                candidates[numCandidates++] = { 0.0f, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
             }
         }
+        for (int c = first; c < numCandidates; c++) candidates[c].acfStrength = family;
     }
     const uint32_t tSync = time_.micros();
 
@@ -902,7 +912,8 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                     // strong-source version, which is the whole point here.
                     // One rule for every same-source candidate within 10%,
                     // ordinary or derived: the one with the higher own-lag ACF
-                    // stays (2026-12-22). Until then an ordinary candidate always
+                    // stays (2026-12-22; an ordinary one's own-lag ACF, not its
+                    // family's strength). Until then an ordinary candidate always
                     // suppressed a derived one, a choice #166 made for phase lock,
                     // the visual target before the pattern lock; and of two derived
                     // bars the higher ACF stayed (plan 11: dnb-liquid-jungle's 92
@@ -916,7 +927,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                     if (acf < 0.05f) continue;
                     if (dup >= 0) {
                         // At the same lag it is the same candidate (the same ACF, up to rounding): the first stays.
-                        if (cP != candidates[dup].period && acf > candidates[dup].acfStrength)
+                        if (cP != candidates[dup].period && acf > rAt(src, candidates[dup].period))
                             candidates[dup] = { acf, cP, src, SYNC_MULT[m], true };
                     } else if (numCandidates < ACF_MAX_CANDIDATES) {
                         candidates[numCandidates++] = { acf, cP, src, SYNC_MULT[m], true };

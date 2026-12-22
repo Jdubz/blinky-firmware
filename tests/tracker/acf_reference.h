@@ -30,11 +30,16 @@ struct AcfRefParams {
     // of tests/unit/test_acf_peak_lag.cpp.
     bool seedBelowMinLag = true;
     // Plan 9 (2026-12-22, "The bar candidates' own evidence"): every multiplied or derived candidate at its source's
-    // largest unbiased ACF within 2 frames of its nominal lag, that value its strength; one same-source dedupe rule
+    // largest unbiased ACF within 2 frames of its nominal lag; a derived one's strength that value, a beat peak's levels
+    // one strength (the max of the beat's peak and its members' own-peak ACFs); one same-source dedupe rule
     // (the higher ACF stays, ordinary or derived); candidates generated from the beat peaks strongest first.
     // false: as before (an ordinary xm candidate carries its parent beat peak's strength at the nominal lag and
     // suppresses a derived one; the peaks in slot order); the named wrong variant of tests/unit/test_acf_peak_lag.cpp.
     bool barOwnPeak = true;
+    // With barOwnPeak: a beat peak's levels share the family's best strength. false: each its own-peak ACF (the first
+    // build, 2026-12-22), which ranked a family's levels by how near each lands to an integer lag; the named wrong
+    // variant of tests/unit/test_acf_peak_lag.cpp case 8.
+    bool familyStrength = true;
 };
 
 struct AcfRefDecision {
@@ -222,22 +227,24 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     ScoredCandidate candidates[MAX_CANDIDATES] = {};
     int numCandidates = 0;
 
-    // A bar-level candidate's own evidence (AudioTracker's ownPeak): the largest unbiased ACF within 2 frames of the
-    // nominal lag, and its lag.
+    // A bar-level candidate's own evidence (AudioTracker's rAt / ownPeak): the unbiased normalized ACF at a lag, and
+    // its largest value within 2 frames of a nominal lag, with that lag.
     static constexpr int BAR_PEAK_RADIUS = 2;
-    auto ownPeak = [&](int src, int nominal, int* lagOut) -> float {
+    auto rAt = [&](int src, int L) -> float {
         const float* buf = sources[src];
         const int count = sourceCounts[src];
-        float zero = 0.0f;
+        double zero = 0.0, sum = 0.0;
         for (int i = 0; i < count; i++) zero += buf[i] * buf[i];
-        const float zeroMean = zero / static_cast<float>(count);
+        for (int i = 0; i < count - L; i++) sum += buf[i] * buf[i + L];
+        return static_cast<float>(sum / static_cast<double>(count - L) / (zero / static_cast<double>(count)));
+    };
+    auto ownPeak = [&](int src, int nominal, int* lagOut) -> float {
+        const int count = sourceCounts[src];
         float best = -1.0f;
         int bestLag = nominal;
         for (int L = nominal - BAR_PEAK_RADIUS; L <= nominal + BAR_PEAK_RADIUS; L++) {
             if (L <= 0 || L > MAX_PATTERN_LEN || L >= count / 2) continue;
-            double sum = 0.0;
-            for (int i = 0; i < count - L; i++) sum += buf[i] * buf[i + L];
-            const float r = sum / static_cast<float>(count - L) / zeroMean;
+            const float r = rAt(src, L);
             if (r > best) { best = r; bestLag = L; }
         }
         *lagOut = bestLag;
@@ -246,6 +253,8 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
 
     for (int k = 0; k < TOP_N; k++) {
         if (beatPeaks[k].strength < 0.01f) continue;
+        const int first = numCandidates;
+        float family = beatPeaks[k].strength;   // AudioTracker: one strength per beat peak's levels, the family's best
         for (int m = 0; m < NUM_MULTIPLIERS; m++) {
             int cPeriod = beatPeaks[k].period * MULTIPLIERS[m];
             if (cPeriod > MAX_PATTERN_LEN) continue;
@@ -258,15 +267,18 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
             }
             if (dup) continue;
 
-            float strength = beatPeaks[k].strength;
             if (prm.barOwnPeak && MULTIPLIERS[m] > 1) {
-                strength = ownPeak(beatPeaks[k].source, cPeriod, &cPeriod);
-                if (strength < 0.05f) continue;
+                const float own = ownPeak(beatPeaks[k].source, cPeriod, &cPeriod);
+                if (own < 0.05f) continue;
+                if (own > family) family = own;
             }
             if (numCandidates < MAX_CANDIDATES) {
-                candidates[numCandidates++] = { strength, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
+                const float own = (prm.barOwnPeak && MULTIPLIERS[m] > 1) ? rAt(beatPeaks[k].source, cPeriod) : beatPeaks[k].strength;
+                candidates[numCandidates++] = { own, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
             }
         }
+        if (prm.barOwnPeak && prm.familyStrength)
+            for (int c = first; c < numCandidates; c++) candidates[c].acfStrength = family;
     }
 
     // --- Syncopation-derived bar candidates (#166) ---
@@ -326,7 +338,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                         const float acf = ownPeak(src, cPeriod, &cP);
                         if (acf < 0.05f) continue;
                         if (dup >= 0) {
-                            if (prm.strongerDerivedBar && cP != candidates[dup].period && acf > candidates[dup].acfStrength)
+                            if (prm.strongerDerivedBar && cP != candidates[dup].period && acf > rAt(src, candidates[dup].period))
                                 candidates[dup] = { acf, cP, src, SYNC_MULT[m], true };
                         } else if (numCandidates < MAX_CANDIDATES) {
                             candidates[numCandidates++] = { acf, cP, src, SYNC_MULT[m], true };

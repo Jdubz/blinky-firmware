@@ -28,10 +28,15 @@
  *   7. A breakbeat bar (kicks on 16ths 0, 6, 10, snares 4, 12, 8th hats), onsets at fractional
  *      frames (2026-12-22, plan 9 "The bar candidates' own evidence"). Its 1.5- and 2.5-beat ACF peaks are strong and its
  *      true beat weak; the bar repeats exactly. At 127 BPM (bar 118.1) the bar candidate sits at its own ACF peak
- *      (117..119, strength >= 0.85) and the decision is the bar.
+ *      (117..119, strength >= 0.85: the family's, here the bar's) and the decision is in the beat's family.
  *      Wrong variant (barOwnPeak = false: an ordinary xm candidate carries its parent's strength at the nominal lag, 120,
  *      and suppresses a derived bar): no candidate at the bar's peak, and the decision is 1.5 beats. It must fail.
- *      The sweep over tempos is printed, not asserted (the family at 6 of 16 tempos, as before 4).
+ *      The sweep over tempos is printed, not asserted (the family at 8 of 16 tempos, as before 4).
+ *
+ *   8. A sharp impulse train at 29.3 frames (128 BPM; one-frame pulses, as the rhythm oracle feeds every source). A beat
+ *      peak's levels (x1..x4) share one strength, the family's best: the decision is in the beat's family.
+ *      Wrong variant (familyStrength = false: each level its own-peak ACF): x3 wins, its lag 88 sitting on 87.9 while
+ *      the beat's 29 splits its peak with 30 (the quantization bias CI's oracle test found). It must fail the check.
  *
  * Compile and run (CI: pr-validation.yml, the tracker harness job):
  *   g++ -std=c++17 -O2 -I blinky-things tests/unit/test_acf_peak_lag.cpp -o build/test_acf_peak_lag
@@ -145,6 +150,26 @@ static int candidateIn(const AcfRefDecision& d, int lo, int hi) {
     for (int c = 0; c < d.numCandidates; c++) if (d.candPeriod[c] >= lo && d.candPeriod[c] <= hi) return c;
     return -1;
 }
+// Case 8: a sharp impulse train (one-frame pulses, the next frame at half) at `period` frames, as the rhythm oracle
+// feeds every source. Returns the decision's period over the period.
+static float impulseRatio(float period, bool family) {
+    std::vector<float> lvl(N, 0.0f), zero(N, 0.0f);
+    for (float t = 0.4f; t < N; t += period) {
+        const int i = static_cast<int>(t);
+        lvl[i] += 1.0f;
+        if (i + 1 < N) lvl[i + 1] += 0.5f;
+    }
+    double mean = 0.0;
+    for (float x : lvl) mean += x;
+    mean /= N;
+    for (float& x : lvl) x -= static_cast<float>(mean);
+    const float* src[3] = { lvl.data(), lvl.data(), lvl.data() };
+    const int counts[3] = { N, N, N };
+    AcfRefParams prm{0.2f, 1.0f, 0.8f};
+    prm.familyStrength = family;
+    const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
+    return d.valid ? d.period / period : 0.0f;
+}
 static bool inFamily(float ratio) {
     for (float m : {1.0f, 2.0f, 4.0f}) if (std::fabs(ratio / m - 1.0f) <= 0.04f) return true;
     return false;
@@ -175,13 +200,12 @@ int main() {
     const AcfRefDecision bb = breakbeat(127.0f, true), bbOld = breakbeat(127.0f, false);
     const int cb = candidateIn(bb, 117, 119), cbOld = candidateIn(bbOld, 117, 119);
     EXPECT(cb >= 0 && bb.candMult[cb] == 4 && bb.candStrength[cb] >= 0.85f,
-           "breakbeat 127 BPM: no x4 candidate at 117..119 with its own ACF >= 0.85 (index %d)", cb);
-    EXPECT(std::fabs(ratio(bb, 127.0f) / 4.0f - 1.0f) <= 0.04f, "breakbeat 127 BPM: decision x%.2f, want the bar", ratio(bb, 127.0f));
+           "breakbeat 127 BPM: no x4 candidate at 117..119 with strength >= 0.85 (index %d)", cb);
+    EXPECT(inFamily(ratio(bb, 127.0f)), "breakbeat 127 BPM: decision x%.2f, want the beat's family", ratio(bb, 127.0f));
     EXPECT(cbOld < 0, "the wrong variant must have no candidate at the bar's own peak 117..119");
     EXPECT(std::fabs(ratio(bbOld, 127.0f) / 1.5f - 1.0f) <= 0.04f, "the wrong variant must decide 1.5 beats: x%.2f", ratio(bbOld, 127.0f));
     // Reported, not asserted: the same over 120-180 BPM. Not every tempo reaches the family: pass 2 still scores the
-    // 1.5-beat peak as a beat (no multiplier penalty), and a derived hypothesis can now displace an ordinary bar (172:
-    // 2/5 of the 3.5-beat peak gives 120 frames, 5.5 beats, ACF 0.857 against the true bar's 0.843).
+    // 1.5-beat peak as a beat (no multiplier penalty), and the beat's family competes with it on strength alone.
     int fam = 0, famOld = 0, n7 = 0;
     std::printf("breakbeat period / beat, own peak (as before):");
     for (float bpm = 120.0f; bpm <= 180.0f; bpm += 4.0f) {
@@ -190,6 +214,13 @@ int main() {
         std::printf(" %.0f:%.2f(%.2f)", bpm, r, rOld);
     }
     std::printf("; in the family %d (%d) of %d\n", fam, famOld, n7);
+    // Case 8: a sharp impulse train at 29.3 frames (128 BPM). The beat's levels share one strength, and the decision is
+    // in the family; the wrong variant (familyStrength = false: each level its own-peak ACF) takes x3, whose lag 88 sits
+    // on 87.9 while the beat's 29 splits its peak with 30.
+    const float imp = impulseRatio(29.3f, true), impOld = impulseRatio(29.3f, false);
+    EXPECT(inFamily(imp), "impulse train 29.3: decision x%.2f, want the beat's family", imp);
+    EXPECT(std::fabs(impOld / 3.0f - 1.0f) <= 0.04f, "the wrong variant (per-level strength) must take x3: x%.2f", impOld);
+    std::printf("impulse train 29.3: x%.2f (per-level strength x%.2f)\n", imp, impOld);
     std::printf("flank train peaks:");
     for (int k = 0; k < 5; k++) std::printf(" %d(%.2f)", fl.beatPeakLag[k], fl.beatPeakStrength[k]);
     std::printf("; from zeros:");
