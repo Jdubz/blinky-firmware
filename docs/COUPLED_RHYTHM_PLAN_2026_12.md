@@ -6576,6 +6576,7 @@ The chance level was the mean of 20 draws of the null: each cycle (rot-16ths) or
 - Must-fail mutant: scoring each group alone counts an anchor that two overlapping cycles can reach twice, and it misses the enumeration.
 - On the 18 reviews (shift 0; fold, K_snare, K_soft and K_gate; both nulls; micro PL_f from 10 s), the gap to a 2,000-draw Monte Carlo averages 0.0004–0.0006, with a maximum of 0.0012–0.0018. That is the Monte Carlo's own standard error (about 0.0005). The pre-set rule allowed a mean of 0.002 and a maximum of 0.006.
 - It removes the 20 draws' per-track SD of 0.004–0.007 on every row.
+- What it computes exactly is the null's expected counts. F⁰ is F of those counts, where the draws gave the mean of each draw's F: a ratio of expectations against an expectation of ratios. The two agree within the figures above per track. Per window (the combination's correlations and hindsight oracle read per-window PL), on dubstep, garage, techno-minimal-01 and trance-party, the mean |difference| is 0.001–0.005 (95th percentile ≤ 0.012), with no signed bias beyond ±0.002. That is about the 2,000-draw Monte Carlo's own error there, and an order of magnitude below the 20 draws' per-window noise.
 
 ### The chance level's bias against bar knowledge, and the bar null (2026-12-21; a scorer fix, reported beside rot-16ths)
 

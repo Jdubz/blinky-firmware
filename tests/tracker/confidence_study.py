@@ -1089,8 +1089,11 @@ def pattern_lock(cycles: list, anchors_t, boundaries_t, starts: list[float], end
     scored on the real predictions' span; phases_list then holds their phases. None: the per-cycle null.
     dontcare: events that are neither anchors nor false (lock_match). At h = 1 also the re-lock per boundary (relock, real and per draw; `end` is its cap at the end of the track, which
     the caller sets no later than the predictions' span), the lock share and the break predictions.
-    exact_q: the music's 16th (s): the chance level is the null's exact expectation (expected_lock_windows, 2026-12-22)
-    instead of the draws' mean, its one "draw" the expected counts (so lock_micro, record and every reader of the draws
+    exact_q: the music's 16th (s): the chance level from the null's exact expected counts (expected_lock_windows,
+    2026-12-22) instead of draws. F0 is then F of the expected counts, where the draws gave the mean of each draw's F
+    (a ratio of expectations against an expectation of ratios): on the 18 reviews they agree within 0.0006 per track
+    (micro) and 0.005 per window (mean; p95 0.012), about a 2,000-draw Monte Carlo's own error. Its one "draw" is the
+    expected counts (so lock_micro, record and every reader of the draws
     take it unchanged); phases_list then feeds only the re-lock's null (relock_null), and may be empty."""
     pred, span = horizon_predictions(cycles, h)
     real = lock_windows(anchors_t, pred, span, starts, weights, dontcare=dontcare)
