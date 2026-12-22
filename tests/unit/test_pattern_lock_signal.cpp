@@ -34,14 +34,15 @@
  *  12. K_SOFT: the bar's multiple (powers of two into 1.5-3 s); the candidates folded by their p over the bar and read
  *      over the cycle in force (a strong hit once a bar is predicted in that bar's cycle only; with equal weights, or
  *      at the cycle's own period, it would be every cycle); its lock checked as K_SNARE's; the candidate store (frame
- *      order, the oldest dropped when full, gone after SN_RING frames and after a jump past the ring; p in 1/255).
+ *      order, the oldest dropped when full, gone after SN_RING frames and after a jump past the ring; p in 1/255);
+ *      one prediction per match window on the cycle's circle (the bar's next downbeat just before the period).
  *
  *  13. K_GATE: the switch rate's known answers (none at a steady period or a 3% wobble; a switch every report reads
  *      its rate per minute; one switch reads 2 a minute and decays by e in 30 s); at a steady period it reads K_SNARE,
  *      and with a flapping period it reads K_SOFT's mask once the rate reaches 10 a minute and K_SNARE's before,
  *      report for report against both run on the same input.
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-30. CI builds this file once per mutant and requires a failure
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-31. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
@@ -777,6 +778,43 @@ static void testSoftFold() {
     CHECK(early.bins().empty(), "one bar heard: %s", str(early.bins()).c_str());
 }
 
+// K_SOFT at a fractional period: cycles of 32.4 frames, a strong candidate at every cycle's start. The bar (4 cycles,
+// 129.6 frames) has 129 bins 1.0047 frames apart, so the second cycle's downbeat is bar bin 32 at 32.15 frames, before
+// the period: on the cycle it rounds to bin 32, clamped to bin 31, 1 frame from bin 0 across the wrap. One of the two
+// is predicted, never both (two in one match window: the second can only be a miss).
+static void testSoftWrap() {
+    Drive d(PatternLockSignal::K_SOFT);
+    const double P = 32.4;
+    uint32_t nextRep = 64;
+    int reps = 0;
+    for (uint32_t f = 0; f <= 64 + 41 * 33; f++) {
+        d.pl.onFrame(f);
+        // candidates at each cycle start (the nearest frame), decided 2 frames late
+        if (f >= 2) {
+            const double c = (double)(f - 2) - 64.0;
+            const double r = c / P - std::floor(c / P + 0.5);
+            if (c >= 0.0 && std::fabs(r * P) < 0.5) d.pl.onCandidate(f - 2, 0.9f);
+        }
+        if (f == nextRep) {
+            const double s = 64.0 + P * reps;
+            d.cycle(f, (float)(f - s), (float)P);
+            reps++;
+            nextRep = (uint32_t)std::ceil(64.0 + P * reps);
+        }
+    }
+    const std::vector<int> v = d.bins();
+    const int nb = d.pl.len();
+    bool close = false;
+    for (size_t i = 0; i < v.size(); i++)
+        for (size_t k = i + 1; k < v.size(); k++) {
+            double dd = std::fabs((v[k] - v[i]) * P / nb);
+            if (P - dd < dd) dd = P - dd;
+            if (dd < 3.125) close = true;
+        }
+    CHECK(nb == 32 && d.pl.lastMultiple() == 4 && v.size() == 1 && (v[0] == 0 || v[0] == 31) && !close,
+          "K_soft at the wrap: %s (%d bins, x%d)", str(v).c_str(), nb, d.pl.lastMultiple());
+}
+
 static void testCandidates() {
     // frame order: an older or equal frame is ignored; p in 1/255, rounded, clamped
     PatternLockSignal pl;
@@ -929,6 +967,7 @@ int main() {
     testSnareTrain();
     testBarMultiple();
     testSoftFold();
+    testSoftWrap();
     testCandidates();
     testGate();
     if (failures) {
