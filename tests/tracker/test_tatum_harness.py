@@ -8,7 +8,7 @@ Asserted:
                  filter reads "absent", and the run with both filters on equals the hook off
   A13h           tau within 2% of the 16th; the hook-off decisions in the beat's family (90%; until 2026-12-22 they
                  held x1.5) and H1 keeps them there; H2 and both put every decision after 8 s in the beat's family,
-                 and T3 against the truth kicks rises
+                 and T3 against the truth kicks doesn't fall (it rose while the hook-off run held x1.5)
   A6             the period right and tau present: every filter leaves the decisions unchanged (no loss)
   every run      the dump's keep equals tatum_ref.keep on the same tau and periods (the C++ filter is the
                  reference's); the frame dump's high flux is identical with the hook on and off (tau stays valid)
@@ -137,7 +137,7 @@ def test_a13h_h2_puts_every_decision_in_the_family_and_t3_rises(mode, tmp_path_f
     t_off, t_on = t3_truth(r["off"], truth), t3_truth(r[mode], truth)
     print(f"\nA13h {mode}: {shares(late[:, 1] / beat)}; in family {fam.mean():.3f}; T3 off {t_off:.3f} -> {t_on:.3f}")
     assert fam.all()
-    assert t_on > t_off
+    assert t_on >= t_off   # rose while the hook-off run held x1.5 (until 2026-12-22); never falls now it is right
 
 
 @pytest.mark.parametrize("mode", ["H1", "H2", "both"])

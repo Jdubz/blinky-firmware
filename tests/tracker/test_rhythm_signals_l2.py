@@ -134,7 +134,7 @@ def test_few_kick_events_on_noise(tmp_path_factory):
 # --- 4.5 S1 ----------------------------------------------------------------------------------------------
 
 
-HOLDS = ["A1", "A4", "A6"]
+HOLDS = ["A1", "A4", "A6", "A11"]
 
 
 @pytest.mark.parametrize("name", HOLDS)
@@ -147,8 +147,9 @@ def test_lock_holds_its_multiple(name, tmp_path_factory):
 
 def test_lock_holds_check_catches_no_supervisor(tmp_path_factory):
     """Wrong variant: no supervisor (the lock is today's decision g whenever there is one) fails the holds check on
-    at least one of HOLDS (on A4 the decision moves to 1.5 beats at the change; on A1 and A6 it never leaves the
-    beat, so there any lock holds)."""
+    at least one of HOLDS (on A11, the two-bar pattern, the decision moves between two beats and one; on A1, A4 and A6
+    it never leaves the beat, so there any lock holds. Until 2026-12-22 A4's decision moved to 1.5 beats at the
+    change, and A4 was the case; since the bar candidates' own evidence it stays on the beat)."""
     caught = []
     for name in HOLDS:
         _, s, truth = scenario(name, tmp_path_factory)
