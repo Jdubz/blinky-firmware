@@ -6531,6 +6531,40 @@ Replaying stage D's shift-0 events into the shifted runs widens it rather than n
   - Its features read the hop = window 16 ms Hamming frame, not the overlapped onset STFT (512 points, hop 128) that already exists.
   - A held-out refit on the overlapped frames would steady the events. Shelved as a consistency fix by the spread result above.
 
+### Where the lock's run-to-run spread comes from, and the review's remaining findings (2026-12-22; host screens)
+
+Owner, 2026-12-21: "The north star is pattern lock, NOT onset type." Consistency first: the same audio moved by a fraction of a frame moves a track's PL_f by about 0.05 (§9 "The lock's sub-frame spread"). Each test below had its rule set before its numbers. All are on clean −20 dB audio, the 18 reviews, frame shifts 0, ±0.25 and ±0.5, the bar null, and the dump's own cycles.
+
+**Freezing the lock's inputs.** The shift-0 run recorded the pattern lock's inputs: its cycle calls (frame, back, period), the kick events and the gate's rejections, and stage D's candidates and events. Each condition replayed some of them into every shifted run at the same music time. Cycles were replayed exactly; events were rounded to the nearest frame. At shift 0 every replay equals the native run exactly. The mean range over shifts:
+
+| replayed | K_gate | K_snare | K_soft | fold |
+|---|---|---|---|---|
+| nothing | 0.054 | 0.052 | 0.046 | 0.033 |
+| the cycles | 0.060 | 0.051 | 0.070 | 0.033 |
+| the kicks | 0.054 | 0.052 | 0.046 | 0.033 |
+| kicks and stage D | 0.079 | 0.079 | 0.056 | 0.033 |
+| all of them | 0.086 | 0.077 | 0.071 | 0.033 |
+
+- The kicks change nothing. They reach only the label-free lock check, never K_snare's or K_soft's predictions.
+- Freezing raises the spread. With everything frozen, the only perturbation left is each event's offset of up to half a frame against the exact cycle grid, and that alone moves techno-minimal-01 by 0.24.
+
+**The fold's kernel.** `foldBins` reads each event by linear interpolation over one-frame bins, about 7 bins per 16th note at 128 BPM. Pattern models in the literature use coarser cells, for example 64 per bar in Krebs et al. 2013. A triangular kernel of half-width 2 or 3 frames lowers the frozen spread (0.086 → 0.072 / 0.067), but not the native one (0.054 → 0.059 / 0.060). The level at shift 0 rose slightly (K_gate 0.255 → 0.266), below the +0.03 any candidate needs. Not built.
+
+**The chance level's own noise** (scorer review #9). Rescoring the same runs under 8 seeds of the null's draws gives a per-track SD of PL_f of about 0.006, and an SD of 0.002 for the 18-track mean. A cycle more or less re-aligns every draw after it, so across shifts this is about 7% of the spread's variance. An exact expectation over the rotations would remove it; not built yet.
+
+**Cycles not restated** (fold/lock review #2). The tracker's partial phase corrections (gain 0.3) and its period changes between wraps restate nothing. The next cycle's start misses the previous start plus its period by more than 1/16 of a cycle at 34% of transitions, and by more than a quarter at 16%. Per track this ranges from 1% (trance-goa-mantra) to 71% (garage-uk-2step, median 11.5 frames). The scorer places every cycle's bins over its whole period, while the chip's lock check cuts them at the next start. Scoring the chip's way ("cut only") moves K_gate's lead over the fold from +0.013 to +0.008 on the bar null, and the spread not at all. Real but immaterial; the scorer is unchanged.
+
+**Where that leaves consistency.** No single input, not the fold's frame resolution, not the null's draws and not the scorer's placement makes the spread. The prediction is a hard cut (local maxima ≥ 0.5 of a 12-epoch fold), so a bin near the cut flips under any perturbation and stays flipped for cycles. Per-track differences under about 0.05 from one run are noise; 18-track means (SD about 0.005) carry the decisions.
+
+**K_soft's two predictions in one match window** (fold/lock review #8). K_soft ran the one-per-window rule on the bar's circle, then clamped the bar's next downbeat (a fraction of a frame before the period) onto the cycle's last bin, one frame from bin 0 across the wrap. This happened in 236 of 2,499 cycles (9.4%), every one across the wrap. Fixed here: the rule runs again on the cycle's circle, with mutant 31 and `testSoftWrap`. The level effect is K_gate −0.001: the scorer and the lock check already cut each cycle's bins at the next start.
+
+**The period decision: a veto for no repetition.** A pass-1 peak at L whose source has no positive correlation at 2L (max of r(2L−1..2L+1) ≤ 0) was skipped. K_gate_bar −0.023: dnb-liquid-jungle's true beat was vetoed (0.557 → 0.114), dnb-energetic gained 0.07, and dubstep was unchanged, because source 2's 22-frame peak repeats at 43–45 at most decisions. Not built. Add it to the period screens of 2026-12-21: none moved the mean by +0.02.
+
+**Checked, nothing to change.**
+- The lock check reads kicks before the gate decides (fold/lock review #7): only without stage D's events (`LATE` 0). That is the fold reference and K, K_freeze and K_hold, and only their label-free lock flag. K_snare, K_soft and K_gate wait `LATE` (5) frames, more than the gate's 4.
+- The picker fires on the first step above the threshold that is at least every recent step (front-end review #5). That is Böck et al. 2012's online setting (madmom's `online=True`: no post-max). The comment "this step is the peak" overstates it.
+- The minimum gap is `> W5` steps, which is 40 ms at two steps a frame, not the 32 ms the comment gives (front-end review #7; Böck's online value is 30 ms). It matters only for hits closer than 40 ms.
+
 ### The chance level's bias against bar knowledge, and the bar null (2026-12-21; a scorer fix, reported beside rot-16ths)
 
 Found by a literature review of the scorer (owner, 2026-12-21: "carefully review all implementations and compare our implementations to the literature and research to find flaws"), checked by hand and on the scorer.
