@@ -991,12 +991,12 @@ def score_masks(masks: dict, lags: dict, inp: TrackInput, anchors: C.Anchors, en
     out: dict = {"starts": starts, "end": end, "features": {}}
     for n in names:
         cyc = PS.lock_cycles(masks[n], lags[n])
-        res = C.pattern_lock(cyc, anchors.t, bt, starts, end, 1, PS.phases(cyc, q), dontcare=dc)
+        # The chance level is exact (confidence_study.expected_lock_windows, 2026-12-22): no draws, no seed.
+        res = C.pattern_lock(cyc, anchors.t, bt, starts, end, 1, [], dontcare=dc, exact_q=q)
         # The bar null beside it (2026-12-21, confidence_study.bar_cycles): the same predictions against a chance
         # level rotated within the music's bars, the same for every cycle length.
         bars = C.bar_cycles(cyc, 1, grid["origin_s"], grid["beat_s"])
-        res_bar = C.pattern_lock(cyc, anchors.t, bt, starts, end, 1, PS.phases(bars, q), dontcare=dc,
-                                 null_cycles=bars)
+        res_bar = C.pattern_lock(cyc, anchors.t, bt, starts, end, 1, [], dontcare=dc, null_cycles=bars, exact_q=q)
         real = res["real"]
         st = lock_state(anchors.t, real["inside"], real["matched"], real["unmatched"])
         stab = stability(anchors.t, real["inside"], st, res["span"])

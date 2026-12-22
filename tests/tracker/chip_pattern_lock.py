@@ -476,14 +476,13 @@ def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: f
     anchors_t = truth.anchors.t[~skip]
     if skip.any():
         dc = np.sort(np.concatenate([np.zeros(0) if dc is None else np.asarray(dc, float), truth.anchors.t[skip]]))
-    ph = PS.phases(cyc["sig"], truth.q)       # one draw set: both predictors' cycles have the same starts and periods
     out: dict = {"records": len(recs), "records_lost": lost, "lost_s": round(sum(hi - lo for lo, hi in gaps), 3),
                  "anchors_skipped": int(skip.sum()), "clock_ms": round(1000 * clock[2], 2),
                  "clock_ppm": round(1e6 * clock[1], 1), "PL": {}, "F": {}}
     h1: dict = {}
     for p in PREDICTORS:
         for h in HORIZONS:
-            res = C.pattern_lock(cyc[p], anchors_t, bt, starts, end, h, ph, dontcare=dc)
+            res = C.pattern_lock(cyc[p], anchors_t, bt, starts, end, h, [], dontcare=dc, exact_q=truth.q)   # exact chance
             mic = C.lock_micro(res)
             out["PL"][f"{p}_h{h}"] = {r: PS.num(mic[r]["PL"]) for r in READINGS}
             out["F"][f"{p}_h{h}"] = {r: PS.num(mic[r]["F"]) for r in READINGS}
@@ -493,8 +492,8 @@ def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: f
                 # The bar null (2026-12-21, confidence_study.bar_cycles): the same predictions against a chance level
                 # rotated within the music's bars, one for every predictor and cycle length. Read beside rot-16ths.
                 bars = C.bar_cycles(cyc[p], 1, truth.grid["origin_s"], truth.grid["beat_s"])
-                rb = C.pattern_lock(cyc[p], anchors_t, bt, starts, end, 1, PS.phases(bars, truth.q), dontcare=dc,
-                                    null_cycles=bars)
+                rb = C.pattern_lock(cyc[p], anchors_t, bt, starts, end, 1, [], dontcare=dc, null_cycles=bars,
+                                    exact_q=truth.q)
                 out["PL"][f"{p}_h1_bar"] = {r: PS.num(C.lock_micro(rb)[r]["PL"]) for r in READINGS}
     out["flips"] = {p: record_flips(recs, clock, k, t_from, end) for p, k in (("sig", "lock"), ("fold", "flock"))}
     out["diag"] = {p: record_diag(recs, clock, cyc[p], h1[p], truth, t_from, starts, key, anchors_t)
@@ -689,8 +688,7 @@ def score_run(rec: dict, chip: str, truth: Truth, offset: float = 0.0, null: boo
         out["input"]["margin"] = margin
     if not cyc or not starts:
         return {**out, "error": "no cycles or no windows"}
-    ph = PS.phases(cyc, truth.q) if null else []
-    res = C.pattern_lock(cyc, truth.anchors.t, bt, starts, end, 1, ph, dontcare=dc)
+    res = C.pattern_lock(cyc, truth.anchors.t, bt, starts, end, 1, [], dontcare=dc, exact_q=truth.q if null else None)
     mic = C.lock_micro(res) if null else None
     if null and any(v is not None for v in column(cap, "plr")):
         rr = record_rows(rec, cap, tau, truth, t_from, end, starts, bt, dc, hits)
