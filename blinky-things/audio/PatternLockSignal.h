@@ -25,7 +25,8 @@
 //             (its second set of weights, fitted to any labelled kick or snare: SnareScore::pHit), folded over the
 //             multiple of the cycle's period that is 1.5-3 s (the bar: barMultiple, powers of two; the period itself
 //             when it is longer), read over the cycle in force: the bar fold's predicted bins (the peak rule and one per
-//             match window, at the bar's period) before the cycle's own period, each on the cycle's nearest bin. More
+//             match window, at the bar's period) before the cycle's own period, each on the cycle's nearest bin, then
+//             one per match window on the cycle's circle. More
 //             recall pays only with a bar-long memory and the reverse (plan §9, 2026-12-14: "Recall and a bar-long
 //             memory, together", "The hit score's soft fold"). Its lock is checked as K_SNARE's.
 //   K_GATE    K_SOFT's mask while the tracker's period flaps, else K_SNARE's: the switch rate (switchRate()) is a leaky
@@ -660,15 +661,22 @@ private:
         memset(mb, 0, MASK_BYTES);
         shape(a, b, nbBar, (int32_t)barQ, mb);
         // each bar bin before the cycle's own period, on the cycle's nearest bin (the last for one within half a bin
-        // of the end)
+        // of the end), valued by its highest bar bin (b, free once shape() has read it)
         for (int j = 0; j < nbBar; j++) {
             if (!bitAt(mb, (uint32_t)j)) continue;
             const int64_t off = offsetQ(j, (int32_t)barQ, nbBar);
             if (off >= pQ && PL_MUTANT != 25) continue;   // mutant 25: the bar's later bins kept (on the last bin)
             int64_t k = (off * nb + pQ / 2) / pQ;
             if (k > nb - 1) k = nb - 1;
+            if (!bitAt(m, (uint32_t)k) || a[j] > b[k]) b[k] = a[j];
             set(m, (uint32_t)k);
         }
+        // One prediction per match window again, now on the cycle's circle (2026-12-22): the bar's check ran on the
+        // bar's circle, where the next cycle's downbeat a fraction of a frame before pQ (the bar's bins are spaced
+        // barF / (int)barF > 1 frame) is a whole cycle from bin 0, but the clamp above puts it on bin nb - 1, beside
+        // bin 0 across the cycle's wrap; rounding can also bring two bins closer than TOL_Q. Found in 9.4% of K_SOFT's
+        // cycles on the 18 reviews, every one across the wrap.
+        if (PL_MUTANT != 31) oneMatchWindow(b, nb, pQ, m);   // mutant 31: the bar's check only
         return nb;
     }
 
