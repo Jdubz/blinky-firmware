@@ -6223,7 +6223,7 @@ Five ways to choose the period have now missed the rule. It isn't tried further 
 
 A new capture on the merged build (job 36b085584f82, both chips, no loss) reproduces the first: K_snare 0.312 and 0.314, the fold 0.231 and 0.225, every grid and human row within 0.015. Host on the recordings, mean of both chips, a diagnosis: nothing is adopted.
 
-**The score favours longer cycles.** The chance level (rot-16ths, §4.26) rotates each cycle's predictions by k of its n 16ths, k from 0 to n − 1, so it holds the real prediction 1 time in n: in 4 on a beat-long cycle, in 16 on a bar. A predictor given the coming cycle's own hits scores 0.670 on 1-beat cycles, 0.699 on 2, 0.711 on 4 and 0.703 on 8. The same predictions (the human hits folded over 4 beats) score 0.441 read a beat at a time and 0.565 read a bar at a time. **Comparisons on the same cycles are unaffected:** every chip measurement, #499, #501, and every pairing against the fold. **Comparisons across cycle lengths need common windows.** Below, every predictor's predicted times are regrouped into the human bars (16 16ths each) and scored there, whatever cycle they were made on.
+**The score favours longer cycles.** The chance level (rot-16ths, §4.26) rotates each cycle's predictions by k of its n 16ths, k from 0 to n − 1, so it holds the real prediction 1 time in n: in 4 on a beat-long cycle, in 16 on a bar. A predictor given the coming cycle's own hits scores 0.670 on 1-beat cycles, 0.699 on 2, 0.711 on 4 and 0.703 on 8. The same predictions (the human hits folded over 4 beats) score 0.441 read a beat at a time and 0.565 read a bar at a time. **Comparisons on the same cycles are unaffected:** every chip measurement, #499, #501, and every pairing against the fold. *(Corrected 2026-12-21, §9 "The chance level's bias against bar knowledge": this is wrong. On the same beat-long cycles the per-cycle null also charges a predictor that knows the bar.)* **Comparisons across cycle lengths need common windows.** Below, every predictor's predicted times are regrouped into the human bars (16 16ths each) and scored there, whatever cycle they were made on.
 
 **Missed hits are the loss, and only on a bar.** The chip's events are right 83% of the time but find 41% of the hits (timing spread 6.6 ms). Each kind of error repaired from the labels, on the true 4-beat cycle: no false events 0.378, right times 0.372, no missed hits 0.552 (perfect hits 0.565), against 0.366 as they are. A longer memory (the fold's reach doubled or quadrupled) adds nothing.
 
@@ -6449,6 +6449,41 @@ Item 8 held the tracker's period to S1's lock and judged the fold (within noise)
 - **The bound rules it out:** perfect human hits at the tracker's own cycles score 0.08 on dubstep (the snare score 0.01) and 0.38 on trap (0.20), from "What limits K_snare now". Both tracks with perfect hits add at most +0.014 to the 18-track mean, under the +0.03 every recent rule asked for, before any loss elsewhere. On the true 2-beat cycle dubstep reaches 0.31: its limit is the tracker's cycle, not the hits.
 - **A narrow-band kick ODF would also bring back the bass-note problem** (the kick events' precision 0.24; #492, #501). Not designed.
 - **What is left for the pattern lock is the tracker's cycle:** perfect hits score 0.405 at its cycles and 0.566 on a true 4-beat bar. Five period choosers and the hold have missed; it stays closed without new evidence about the period.
+
+### The chance level's bias against bar knowledge, and the bar null (2026-12-21; a scorer fix, reported beside rot-16ths)
+
+Found by a literature review of the scorer (owner, 2026-12-21: "carefully review all implementations and compare our implementations to the literature and research to find flaws"), checked by hand and on the scorer.
+
+**The bias.** rot-16ths rotates each tracker cycle's predictions within that cycle, so it keeps each cycle's prediction count. Its expected matches are E[M0] = Σ_c A_c P_c / n_c, where A_c and P_c are the anchors and predictions in cycle c and n_c its 16ths. On a beat-long cycle (n = 4), the count in each beat already says where in the bar the hits are, and the null scores that as chance. This holds even when two predictors are scored on the same cycles, contrary to the 2026-12-14 note above.
+
+**Worked case** (`test_pattern_lock_bar_null.py`; anchors on 16ths 0, 2, 4, 8, 12 of each bar, 1-beat cycles):
+- X predicts the beats (0, 4, 8, 12) and Y the bar's own pattern (0, 2, 4, 8).
+- Both match 4 of 5 anchors with 4 predictions, so F is 8/9 for both.
+- Under rot-16ths, X's PL is 0.611 and Y's 0.556. Y is charged 0.056 for knowing the bar.
+- On bar-long cycles both score 0.611.
+
+So rot-16ths under-credits bar-aware predictors, K_soft and K_gate's soft path, on the tracker's mostly beat-long cycles. K_soft's +0.026 miss against +0.03 (§9 "The hit score's soft fold") was read on it.
+
+**The bar null** (`confidence_study.bar_cycles`, `pattern_lock(..., null_cycles=)`):
+- Each prediction is rotated by a whole number of 16ths within its own music bar (`track_grid`'s origin and beat), whatever cycle it was made on.
+- E[M0] = Σ_b A_b P_b / 16 over the bars: one chance level for every predictor and every cycle length (constrained surrogates, Theiler et al. 1992; the resampling window defines what the null keeps, Amarasingham et al. 2012).
+- The real score is unchanged.
+- Tests: the worked case, cycle-length invariance (Y on 1-, 2- and 4-beat cycles scores alike), the derived bias of rot-16ths, and a must-fail mutant (the per-cycle null fails both invariance checks).
+- `contribution_study` reports `PL_bar` beside `PL`; `chip_pattern_lock` reports a bar-null table beside the record's fold rows.
+
+**The last chip job re-read on it** (job `95a4b6cd30e0`, K_snare and K_gate, two runs, 18 tracks; reported only):
+
+| PL_f − the fold | nRF52840 | ESP32-S3 |
+|---|---|---|
+| K_gate, rot-16ths (as decided, §9 "K_gate on the chips") | +0.141 | +0.141 |
+| K_gate, bar null | +0.158 [+0.068, +0.254] | +0.158 [+0.062, +0.258] |
+| K_snare, bar null | +0.098 [+0.010, +0.197] | +0.101 [+0.009, +0.208] |
+
+- K_gate's lead over the fold grows on the bar null, as the bias predicts for its bar-long half.
+
+**What changes next:**
+- Rows comparing predictors that differ in bar knowledge or in cycle length are read on the bar null from now on, with rot-16ths beside it. Each rule names the null before its numbers.
+- The earlier verdicts read across cycle lengths or bar knowledge (K_soft's miss, the period hold's rows, "Where in time the lock is lost") are open to a re-read on the next capture.
 
 ### The feature contribution study on the 18 reviews (2026-12-10; host-harness screening)
 

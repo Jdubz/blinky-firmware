@@ -992,11 +992,17 @@ def score_masks(masks: dict, lags: dict, inp: TrackInput, anchors: C.Anchors, en
     for n in names:
         cyc = PS.lock_cycles(masks[n], lags[n])
         res = C.pattern_lock(cyc, anchors.t, bt, starts, end, 1, PS.phases(cyc, q), dontcare=dc)
+        # The bar null beside it (2026-12-21, confidence_study.bar_cycles): the same predictions against a chance
+        # level rotated within the music's bars, the same for every cycle length.
+        bars = C.bar_cycles(cyc, 1, grid["origin_s"], grid["beat_s"])
+        res_bar = C.pattern_lock(cyc, anchors.t, bt, starts, end, 1, PS.phases(bars, q), dontcare=dc,
+                                 null_cycles=bars)
         real = res["real"]
         st = lock_state(anchors.t, real["inside"], real["matched"], real["unmatched"])
         stab = stability(anchors.t, real["inside"], st, res["span"])
         m = res["micro"]
         f = {"PL": {r: m[r]["PL"] for r in READINGS}, "F": {r: m[r]["F"] for r in READINGS},
+             "PL_bar": {r: res_bar["micro"][r]["PL"] for r in READINGS},
              "stability": stab, "lock_share": res["lock_share"],
              "relock": [None if x is None else {"tau": x["tau"], "locked": x["locked"], "hit": x["entry_hit"]}
                         for x in res["relock"]],
@@ -1004,6 +1010,7 @@ def score_masks(masks: dict, lags: dict, inp: TrackInput, anchors: C.Anchors, en
              "signal": signal(n, masks[n]) if signal else None}
         if full:
             f["rec"] = record(res)
+            f["rec_bar"] = record(res_bar)
         out["features"][n] = f
     return out
 
