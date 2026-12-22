@@ -6565,6 +6565,66 @@ Owner, 2026-12-21: "The north star is pattern lock, NOT onset type." Consistency
 - The picker fires on the first step above the threshold that is at least every recent step (front-end review #5). That is Böck et al. 2012's online setting (madmom's `online=True`: no post-max). The comment "this step is the peak" overstates it.
 - The minimum gap is `> W5` steps, which is 40 ms at two steps a frame, not the 32 ms the comment gives (front-end review #7; Böck's online value is 30 ms). It matters only for hits closer than 40 ms.
 
+### The bar candidates' own evidence (2026-12-22; a tempo-ACF fix, host gates passed, chips decide)
+
+Three re-reads came before it, each with its rule set before its numbers (host harness, clean audio, the 18 reviews, exact chance levels, micro PL_f from 10 s).
+
+**The cycle is still the limit, on the bar null.** "The cycle is the limit" had compared cycle lengths under rot-16ths, which charges bar knowledge (the section below). Re-read with K_snare's fold on the bar null:
+
+| K_snare PL_f | tracker cycles | true 1 beat | 2 beats | 4 beats |
+|---|---|---|---|---|
+| native stage D events | 0.234 | 0.293 | 0.304 | 0.335 |
+| the human kicks and snares | 0.390 | 0.456 | 0.488 | 0.569 |
+
+- Human hits at 4 beats minus at the tracker's cycles: +0.179, against a pre-set +0.05. The verdict stands.
+- Today's events on the labels' true cycles gain +0.06 to +0.10. This is an upper bound on what a right period gives, since the grid is the labels'. The gain is on the off-period tracks (dnb-energetic, dubstep, breakbeat-bg, garage); no one cycle length is best everywhere.
+
+**The hi-hat tatum filter (§4.16) on the pattern lock: a miss, and why.** The harness's `--tatum-filter` what-if was judged on T3 only. On K_gate (bar null), H2 gains +0.011 [+0.003, +0.019], with none down. That is below +0.03.
+- It helps where the tatum is present (techno-machine +0.049, amapiano +0.048, dnb-liquid +0.042).
+- It is absent on the off-period tracks (trap and breakbeat-bg 0.00 of frames, dubstep and techno-dub 0.02).
+- Two causes:
+  - Trap and techno-dub have a strong 16th pulse but always fail harmonic support. Their 2τ or 4τ falls between integer lags, the peak splits across the two (trap at 13.48: 0.20 and 0.22), and the max-of-three read sees half of it. On a synthetic 16th pulse at 120–180 BPM, presence runs from 0.00 to 0.93 on the multiples' sub-frame fraction alone. That is a flaw in `tatum_ref.supported` and the C++ what-if, both test-only; nothing is built.
+  - Dubstep, breakbeat-bg and reggaeton have no high-band pulse to read.
+
+**The flaw in the tempo ACF.** The same question asked of the tempo ACF found a defect on a known answer.
+- A clean synthetic breakbeat: kicks on 16ths 0, 6 and 10, snares on 4 and 12, 8th hats, 120–180 BPM.
+- Staging's decision is in the beat's family (×1, ×2 or ×4 within 4%, after 15 s) on 15.5% of decisions. It holds 1.5 beats, where the pattern never repeats. Four-on-the-floor scores 100%.
+- The candidate dump at 127 BPM showed two rules behind it:
+  - **An ordinary ×m candidate carried its parent beat peak's strength** (0.502 at the nominal 4 × 30 = 120), never the ACF at its own lag. The bar's own peak is 0.90 at 118.
+  - **A same-source ordinary candidate within 10% always suppressed a syncopation-derived bar** (#166 kept this "deliberately" for phase lock, the visual target before the pattern lock). The derived bar is the one that uses its own lag's ACF.
+- The bar's nominal lag is quantized (an integer beat lag × m, or a derived beat rounded before the bar multiplier), so it misses a fractional bar by up to 2 frames.
+
+**The change** (`AudioTracker::acfSnapshot`, mirrored in `tests/tracker/acf_reference.h`). It replaces both rules:
+- Every multiplied (m > 1) and derived candidate sits at its source's largest unbiased normalized ACF within 2 frames of its nominal lag, and that value is its strength. The 2 frames are the quantization bound, not a fitted constant. Each metrical level's period comes from its own periodicity (Klapuri, Eronen & Astola 2006).
+- One dedupe rule for same-source candidates within 10%, ordinary or derived: the higher own-lag ACF stays. The derived-versus-derived rule of plan 11 is the same rule.
+- Cost: at most 5 table reads per bar-level candidate, from the incremental ACF tables.
+
+**Gate 1** (synthetic, label-free; 120–180 BPM by 1, two seeds; in-family share). Pre-set: breakbeat and backbeat each +0.20, four-on-the-floor ≥ 0.99, half-time down ≤ 0.05.
+
+| variant | breakbeat | backbeat | four | half-time | verdict |
+|---|---|---|---|---|---|
+| staging | 0.155 | 0.462 | 1.000 | 0.957 | |
+| own-lag strength only | 0.203 | 0.637 | 1.000 | 0.957 | miss |
+| one dedupe rule only | 0.404 | 0.654 | 1.000 | 0.967 | miss (backbeat +0.192) |
+| both | 0.404 | 0.654 | 1.000 | 0.946 | miss |
+| **own peak (this change)** | **0.584** | **0.873** | **1.000** | **0.995** | **pass** |
+
+The first three missed because the bar sat on its quantized lag: bars near an integer lag held the family at 0.65, others 0.16–0.41.
+
+**Gate 2** (18 reviews, the exact bar null, from 10 s). Pre-set: K_gate ≥ +0.02 with at most 3 tracks down by more than 0.05.
+- K_gate: +0.023 [+0.006, +0.043], 5 tracks up by more than 0.05, none down by more: **pass**.
+- K_snare +0.041 [+0.015, +0.071]; the fold +0.016 [−0.005, +0.039]. Rot-16ths gives the same picture.
+- Gains: trap +0.103 (its bar cycles 0.05 → 0.56 of decisions), techno-dub +0.101, garage +0.087, dnb-energetic +0.063, dubstep +0.058, amapiano +0.039.
+- Losses: breakbeat-bg −0.035, reggaeton −0.028.
+
+**Tests.**
+- `test_acf_peak_lag.cpp` case 7: the breakbeat at 127 BPM. The bar candidate sits at 117–119 with its own ACF ≥ 0.85, and the decision is the bar. The wrong variant (`barOwnPeak = false`) has no candidate there and decides 1.5 beats, so it must fail.
+- The sweep over 120–180 BPM is printed, not asserted: 6 of 16 tempos in the family against 4 before. Two causes remain. Pass 2 still scores the 1.5-beat peak as a beat, and a derived hypothesis can now displace the true bar (172 BPM: 2/5 of the 3.5-beat peak gives 5.5 beats at ACF 0.857, against the bar's 0.843).
+- The earlier wrong variants (the rounded vertex, the first derived bar stays) are read with `barOwnPeak = false`, as they were written. The own peak alone recovers the rounded vertex's beat (a ×2 candidate finds 58.6 from a beat rounded to 30), so each variant isolates its own mechanism.
+- The batch reference equals the firmware on every edm/ snapshot (`acf_equivalence.py`).
+
+**Next:** a chip job on both chips. The bar null decides, against the standing +0.03 bar.
+
 ### The exact chance level (2026-12-22; a scorer fix, no draws)
 
 The chance level was the mean of 20 draws of the null: each cycle (rot-16ths) or bar (the bar null) rotated by a uniform whole number of its 16ths, independently. `confidence_study.expected_lock_windows` now computes that expectation exactly, with no seed. `contribution_study` and `chip_pattern_lock` pass `exact_q` (the 16th) to `pattern_lock`, and the null's one row is the expected counts. `pattern_lock_study` keeps its draws, because its re-lock null reads each draw's matches.

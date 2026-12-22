@@ -159,7 +159,7 @@ Still as described: the period decision is applied blindly (G1), `plpConfidence_
 3. **Outputs:** candidate list to B7.
 4. **Confidence:**
    - A peak needs ACF > 0.05 (`AT.cpp:612, 740`).
-   - For ×m candidates `acfStrength` is the *parent beat peak's* ACF, not the ACF at the multiplied lag (`AT.cpp:681`).
+   - For ×m candidates `acfStrength` was the *parent beat peak's* ACF, not the ACF at the multiplied lag (`AT.cpp:681`). Fixed 2026-12-22: every ×m (m > 1) and derived candidate sits at its own ACF peak within 2 frames of its nominal lag, with that strength, and one dedupe rule keeps the higher ACF (plan §9, "The bar candidates' own evidence").
 5. **Feedback:** none. It never reads the previous decision.
 6. **Memory:** 12.67 s window, never cleared after `begin`. No silence or track reset (`AT.cpp:241-247`).
 
