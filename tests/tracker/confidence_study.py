@@ -731,6 +731,150 @@ def lock_windows(anchors_t, pred, span: tuple[float, float], starts: list[float]
     return out
 
 
+def null_groups(cycles: list, h: int) -> list:
+    """The rot-16ths null's groups at horizon h: each cycle as horizon_predictions places it h - 1 periods on (start and
+    times moved together), so rotating a group equals rotating the cycle and then extrapolating it."""
+    return [(c[0] + (h - 1) * c[1], c[1], np.asarray(c[2], float) + (h - 1) * c[1], *c[3:]) for c in cycles]
+
+
+def expected_lock_windows(groups: list, anchors_t, span: tuple[float, float], starts: list[float], q: float,
+                          weights=None, tol: float = PL_TOL, dontcare=None) -> dict:
+    """lock_windows' per-window counts expected under the null, exactly: the chance level without draws (2026-12-22;
+    owner: "build the exact chance level in the scorer"). groups: (start, period s, predicted times, ...) as
+    rotate_cycles reads them; each is rotated by a uniform whole number k of the music's 16ths q, k in [0, n),
+    n = round(period / q) (at least 1: grid_phases' draw), all groups independently. The expectation is the mean over
+    every joint rotation, which no enumeration reaches on a track (n^cycles), but lock_match decides each cluster on its
+    own: a run of anchors, predictions and don't-care events, each within tol of the next, is matched by pair_index
+    whatever lies beyond it (closest pairs first, then augmenting paths, both inside the run; then the don't-care events
+    against the run's unmatched predictions). So one sweep in time carries the distribution over the live groups'
+    rotations with each state's open cluster; when the next item is more than tol past the cluster's last, the cluster
+    is closed and decided by lock_match itself (its outcome cached by content), its matched anchors and unmatched
+    predictions counted with the state's probability. A group is born tol before its start (no earlier item reaches its
+    predictions) and leaves the state once its last prediction is in a cluster; identical states merge, so the work
+    is the live groups' rotations, not their product over the track. Exact: the same matching on the same clusters.
+    Returns lock_windows' keys for the counts (Mw, Uaw, up, m, ua; floats), F_f / F_u from them, scored, anchored."""
+    if not q > 0:
+        raise ValueError(f"the 16th must be > 0 s, not {q}")
+    at = np.asarray(anchors_t, float)
+    wt = np.ones(len(at)) if weights is None else np.asarray(weights, float)
+    if len(wt) != len(at):
+        raise ValueError(f"{len(wt)} weights for {len(at)} anchors")
+    ins = (at >= span[0]) & (at < span[1])
+    pa = np.zeros(len(at))                                    # P(anchor matched)
+    dc = np.sort(np.asarray([] if dontcare is None else dontcare, float))
+    dc = dc[(dc >= span[0]) & (dc < span[1])]
+    rot = []                                                  # per group, per rotation k: its sorted times
+    for g in groups:
+        s, p, t = float(g[0]), float(g[1]), np.asarray(g[2], float)
+        n = max(1, int(round(p / q)))
+        rot.append([tuple(np.sort(s + np.mod(t - s + k * q, p)).tolist()) for k in range(n)])
+    # the fixed items in time order: anchors (inside the span) and don't-care events; births before items at a time
+    items = sorted([(float(at[i]), 1, "a", int(i)) for i in np.flatnonzero(ins)]
+                   + [(float(e), 1, "c", j) for j, e in enumerate(dc)]
+                   + [(float(g[0]) - tol, 0, "b", gi) for gi, g in enumerate(groups) if len(g[2])],
+                   key=lambda x: (x[0], x[1], x[3]))
+    up_t: list[float] = []
+    up_p: list[float] = []
+    cache: dict = {}
+
+    def decide(cl: tuple, pr: float) -> None:
+        """A closed cluster (anchor indices, prediction times, don't-care indices), decided as lock_match decides it."""
+        ai, pt, ci = cl
+        if not pt:
+            return                                            # anchors alone: missed; events alone: nothing
+        if len(pt) == 1 and len(ai) <= 1 and not ci:
+            if ai:
+                pa[ai[0]] += pr                               # one anchor, one prediction, within tol: a pair
+            else:
+                up_t.append(pt[0])
+                up_p.append(pr)
+            return
+        res = cache.get(cl)
+        if res is None:
+            _, matched, un, _ = lock_match(at[list(ai)], np.asarray(pt), span, tol,
+                                           dc[list(ci)] if ci else None)
+            res = ([ai[i] for i in np.flatnonzero(matched)], [float(u) for u in un])
+            cache[cl] = res
+        for i in res[0]:
+            pa[i] += pr
+        for u in res[1]:
+            up_t.append(u)
+            up_p.append(pr)
+
+    def advance(st: tuple, cl: tuple, last: float, until: float, pr: float):
+        """The state's predictions before `until` joined in time order (each closing the open cluster when more than
+        tol past its last item); groups whose predictions are all in leave."""
+        ai, pt, ci = cl
+        while True:
+            nxt, slot = None, -1
+            for li, (gi, k, i) in enumerate(st):
+                x = rot[gi][k]
+                if i < len(x) and x[i] < until and (nxt is None or x[i] < nxt):
+                    nxt, slot = x[i], li
+            if nxt is None:
+                break
+            if (ai or pt or ci) and nxt - last > tol + EPS_T:
+                decide((ai, pt, ci), pr)
+                ai, pt, ci = (), (), ()
+            pt = pt + (nxt,)
+            last = nxt
+            gi, k, i = st[slot]
+            st = st[:slot] + ((gi, k, i + 1),) + st[slot + 1:]
+        st = tuple(g for g in st if g[2] < len(rot[g[0]][g[1]]))
+        return st, (ai, pt, ci), last
+
+    # state: (live groups as (group, k, predictions joined), open cluster, its last item's time) -> probability
+    states: dict = {((), ((), (), ()), -math.inf): 1.0}
+    for now, _, kind, idx in items:
+        nxt: dict = {}
+        for (st, cl, last), pr in states.items():
+            st, cl, last = advance(st, cl, last, now, pr)
+            if kind == "b":
+                for k in range(len(rot[idx])):
+                    key = (st + ((idx, k, 0),), cl, last)
+                    nxt[key] = nxt.get(key, 0.0) + pr / len(rot[idx])
+                continue
+            ai, pt, ci = cl
+            if (ai or pt or ci) and now - last > tol + EPS_T:
+                decide(cl, pr)
+                ai, pt, ci = (), (), ()
+            if kind == "a":
+                ai = ai + (idx,)
+            else:
+                ci = ci + (idx,)
+            key = (st, (ai, pt, ci), now)
+            nxt[key] = nxt.get(key, 0.0) + pr
+        states = nxt
+    for (st, cl, last), pr in states.items():
+        st, cl, last = advance(st, cl, last, math.inf, pr)
+        decide(cl, pr)
+    ut, upp = np.asarray(up_t, float), np.asarray(up_p, float)
+    nan = float("nan")
+    out: dict = {k: [] for k in ("F_f", "F_u", "m", "ua", "up", "Mw", "Uaw", "scored", "anchored")}
+    for w0 in starts:
+        w1 = w0 + WIN_S
+        if not (w0 >= span[0] and w1 <= span[1]):
+            for k, v in (("F_f", nan), ("F_u", nan), ("m", 0.0), ("ua", 0.0), ("up", 0.0), ("Mw", 0.0),
+                         ("Uaw", 0.0), ("scored", False), ("anchored", False)):
+                out[k].append(v)
+            continue
+        a = ins & (at >= w0) & (at < w1)
+        M, Ua = float((wt * pa)[a].sum()), float((wt * (1.0 - pa))[a].sum())
+        up = float(upp[(ut >= w0) & (ut < w1)].sum())
+        den = 2 * M + Ua + up
+        f = 2 * M / den if den > 0 else nan
+        out["F_f"].append(f)
+        out["F_u"].append(f if a.any() else nan)
+        out["m"].append(float(pa[a].sum()))
+        out["ua"].append(float((1.0 - pa[a]).sum()))
+        out["up"].append(up)
+        out["Mw"].append(M)
+        out["Uaw"].append(Ua)
+        out["scored"].append(True)
+        out["anchored"].append(bool(a.any()))
+    return out
+
+
 def micro_f(rec: dict, mask=None, reading: str = "f") -> float:
     """A track's lock F from its windows' counts summed (micro), not a mean of per-window F: segment-based sound
     event detection accumulates TP, FP and FN "over the entire test data, and the metrics are calculated based on the
@@ -933,7 +1077,8 @@ def without(a, b) -> np.ndarray:
 
 def pattern_lock(cycles: list, anchors_t, boundaries_t, starts: list[float], end: float, h: int,
                  phases_list: list[list[float]], weights=None, k: int | None = None,
-                 cap: float = TAU_CAP_S, dontcare=None, null_cycles: list | None = None) -> dict:
+                 cap: float = TAU_CAP_S, dontcare=None, null_cycles: list | None = None,
+                 exact_q: float | None = None) -> dict:
     """One predictor's pattern lock at horizon h. cycles: (start, period s, predicted times[, nb]) per tracker cycle,
     on the label clock (an empty cycle abstains: no false predictions, and its anchors are misses). The chance level:
     the same score after rotate_cycles by each draw's phases (the caller's: deciding_phases for every row that
@@ -943,7 +1088,13 @@ def pattern_lock(cycles: list, anchors_t, boundaries_t, starts: list[float], end
     null_cycles: the cycles the draws rotate instead of `cycles` (bar_cycles: the bar null), already at horizon h,
     scored on the real predictions' span; phases_list then holds their phases. None: the per-cycle null.
     dontcare: events that are neither anchors nor false (lock_match). At h = 1 also the re-lock per boundary (relock, real and per draw; `end` is its cap at the end of the track, which
-    the caller sets no later than the predictions' span), the lock share and the break predictions."""
+    the caller sets no later than the predictions' span), the lock share and the break predictions.
+    exact_q: the music's 16th (s): the chance level from the null's exact expected counts (expected_lock_windows,
+    2026-12-22) instead of draws. F0 is then F of the expected counts, where the draws gave the mean of each draw's F
+    (a ratio of expectations against an expectation of ratios): on the 18 reviews they agree within 0.0006 per track
+    (micro) and 0.005 per window (mean; p95 0.012), about a 2,000-draw Monte Carlo's own error. Its one "draw" is the
+    expected counts (so lock_micro, record and every reader of the draws
+    take it unchanged); phases_list then feeds only the re-lock's null (relock_null), and may be empty."""
     pred, span = horizon_predictions(cycles, h)
     real = lock_windows(anchors_t, pred, span, starts, weights, dontcare=dontcare)
     draws = []
@@ -954,15 +1105,18 @@ def pattern_lock(cycles: list, anchors_t, boundaries_t, starts: list[float], end
             p0, s0 = horizon_predictions(rotate_cycles(null_cycles, ph), 1)[0], span
         draws.append(lock_windows(anchors_t, p0, s0, starts, weights, dontcare=dontcare))
     out: dict = {"real": real, "pred": pred, "span": span, "draws": draws}
+    if exact_q is not None:
+        groups = null_groups(cycles, h) if null_cycles is None else null_cycles
+        out["draws"] = [expected_lock_windows(groups, anchors_t, span, starts, exact_q, weights, dontcare=dontcare)]
     out["micro"] = lock_micro(out)
     for r in ("f", "u"):
-        f0 = null_mean([d[f"F_{r}"] for d in draws], len(starts))
+        f0 = null_mean([d[f"F_{r}"] for d in out["draws"]], len(starts))
         out[f"F0_{r}"] = f0
         out[f"PL_{r}"] = np.asarray(real[f"F_{r}"], float) - f0
     if h == 1:
         out["relock"] = relock(anchors_t, real["inside"], real["matched"], real["unmatched"], boundaries_t, end, k, cap)
         out["relock_null"] = [relock(anchors_t, d["inside"], d["matched"], d["unmatched"], boundaries_t, end, k, cap)
-                              for d in draws]
+                              for d in draws]   # the draws' own matches (the exact chance level has none)
         out["lock_share"] = lock_share(anchors_t, real["inside"], real["matched"], real["unmatched"], k)
         out["break"] = break_rate(without(pred, real["ignored"]), anchors_t, span, starts)
     return out
