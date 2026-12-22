@@ -6496,6 +6496,7 @@ None is adopted.
 **What is adopted.** The lag-20 seed, as a bug fix that costs nothing (its rule): the detector starts from r(16) and r(18). On the recordings it read K_gate_bar −0.002 (S3 −0.003, nRF −0.001) and K_snare_bar +0.002, with no track down by more than 0.05.
 - `acf_reference.h` has the same fix, plus a named wrong variant.
 - `test_acf_peak_lag` case 6: an 18.4-frame smeared train has no beat peak at 19–21. The from-zeros variant reports one at 20 (0.45).
+- A3's breakdown (§4.6's note on S3's remap): the break's last decision was this flank, source 1's lag 20 × 3 = 60 (2.05 beats). It is now the true 3-beat cycle, 87 frames. K_freeze's entry tests had passed on the artifact: its 60-frame cycle put three predictions in the entry's beat, one 32 ms from it. With 87 frames against 87.9, the frozen fold drifts over the 15 s gap and predicts the return 192 ms early. The memory holds (K predicts nothing there) and the grid doesn't. The two tests now ask for the entry's beat, not 50 ms. The lock's asserts are unchanged and pass.
 
 **Also measured, not yet built.**
 - Stage D's event flips with the frame phase (sample shifts 0 / 64 / 128 / 192, clean audio): a candidate is present at 0.94 of the human kicks and snares and flips at 0.03, but the event flips at 0.19 (up to 0.33).
