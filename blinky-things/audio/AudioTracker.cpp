@@ -798,6 +798,23 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         }
     }
 
+    // The beat peaks strongest first (ties: the shorter lag, then the lower source). The array's slot order was
+    // whichever slot held the weakest peak when a new one arrived, so a rounding-level change in one weak peak
+    // could reorder it, and the candidate dedupe below keeps the first candidate it meets (2026-12-22: on trap, the
+    // order decided 54 x 2 = 108 against 34 x 3 = 102, and the decision). Now the stronger parent's candidate stays.
+    for (int i = 1; i < ACF_TOP_N; i++) {
+        const AcfPeak p = beatPeaks[i];
+        int j = i - 1;
+        while (j >= 0 && (beatPeaks[j].strength < p.strength ||
+                          (beatPeaks[j].strength == p.strength &&
+                           (beatPeaks[j].period > p.period ||
+                            (beatPeaks[j].period == p.period && beatPeaks[j].source > p.source))))) {
+            beatPeaks[j + 1] = beatPeaks[j];
+            j--;
+        }
+        beatPeaks[j + 1] = p;
+    }
+
     // --- Generate bar-level candidates from beat-peak multiples ---
     // Bar patterns are 2×/3×/4× the beat period. Epoch-fold variance scoring
     // selects bar-length periods over beat-length when the pattern is structured

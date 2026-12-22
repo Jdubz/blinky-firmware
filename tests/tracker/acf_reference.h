@@ -27,10 +27,10 @@ struct AcfRefParams {
     // of tests/unit/test_acf_peak_lag.cpp.
     bool seedBelowMinLag = true;
     // Plan 9 (2026-12-22, "The bar candidates' own evidence"): every multiplied or derived candidate at its source's
-    // largest unbiased ACF within 2 frames of its nominal lag, that value its strength, and one same-source dedupe rule
-    // (the higher ACF stays, ordinary or derived). false: as before (an ordinary xm candidate carries its parent beat
-    // peak's strength at the nominal lag, and suppresses a derived one); the named wrong variant of
-    // tests/unit/test_acf_peak_lag.cpp.
+    // largest unbiased ACF within 2 frames of its nominal lag, that value its strength; one same-source dedupe rule
+    // (the higher ACF stays, ordinary or derived); candidates generated from the beat peaks strongest first.
+    // false: as before (an ordinary xm candidate carries its parent beat peak's strength at the nominal lag and
+    // suppresses a derived one; the peaks in slot order); the named wrong variant of tests/unit/test_acf_peak_lag.cpp.
     bool barOwnPeak = true;
 };
 
@@ -174,6 +174,23 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
             prevPrevAcf = prevAcf;
             prevAcf = acfVal;
         }
+    }
+
+    // The beat peaks strongest first (ties: the shorter lag, then the lower source). The array's slot order was
+    // whichever slot held the weakest peak when a new one arrived, so a rounding-level change in one weak peak
+    // could reorder it, and the candidate dedupe below keeps the first candidate it meets (2026-12-22: on trap, the
+    // order decided 54 x 2 = 108 against 34 x 3 = 102, and the decision). Now the stronger parent's candidate stays.
+    if (prm.barOwnPeak) for (int i = 1; i < TOP_N; i++) {
+        const AcfPeak p = beatPeaks[i];
+        int j = i - 1;
+        while (j >= 0 && (beatPeaks[j].strength < p.strength ||
+                          (beatPeaks[j].strength == p.strength &&
+                           (beatPeaks[j].period > p.period ||
+                            (beatPeaks[j].period == p.period && beatPeaks[j].source > p.source))))) {
+            beatPeaks[j + 1] = beatPeaks[j];
+            j--;
+        }
+        beatPeaks[j + 1] = p;
     }
 
     for (int k = 0; k < TOP_N; k++) { out.beatPeakLag[k] = beatPeaks[k].period; out.beatPeakStrength[k] = beatPeaks[k].strength; }
