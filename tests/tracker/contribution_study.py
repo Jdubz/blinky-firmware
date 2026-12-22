@@ -769,7 +769,8 @@ def shift_pcm(src: Path, dst: Path, n: int) -> float:
 
 def record(res: dict) -> dict:
     """The per-window counts behind a pattern_lock result (h = 1): real (3, W) = matched, missed anchors, unmatched
-    predictions; draws (D, 3, W); which windows are scored and anchored."""
+    predictions; draws (D, 3, W): the null's counts (D = 1, the expected counts, for the exact chance level); which
+    windows are scored and anchored."""
     def cnt(r):
         return np.array([r["Mw"], r["Uaw"], r["up"]], float)
     real = res["real"]
@@ -965,7 +966,7 @@ class TrackInput:
 
 def score_shift(ctx: Ctx, names, inp: TrackInput, anchors: C.Anchors, shift_s: float, end_a: float,
                 grid: dict, full: bool) -> dict:
-    """Every feature's pattern lock on one host-harness run (h = 1, rot-16ths draws). full: keep the per-window
+    """Every feature's pattern lock on one host-harness run (h = 1, the exact rot-16ths and bar chance levels). full: keep the per-window
     records. The source half: the features' masks from the harness; score_masks does the rest."""
     masks = {n: FEATURES[n].fn(ctx) for n in names}
     lags = {n: ctx.lags[FEATURES[n].lag] + shift_s for n in names}
@@ -991,12 +992,12 @@ def score_masks(masks: dict, lags: dict, inp: TrackInput, anchors: C.Anchors, en
     out: dict = {"starts": starts, "end": end, "features": {}}
     for n in names:
         cyc = PS.lock_cycles(masks[n], lags[n])
-        res = C.pattern_lock(cyc, anchors.t, bt, starts, end, 1, PS.phases(cyc, q), dontcare=dc)
+        # The chance level is exact (confidence_study.expected_lock_windows, 2026-12-22): no draws, no seed.
+        res = C.pattern_lock(cyc, anchors.t, bt, starts, end, 1, [], dontcare=dc, exact_q=q)
         # The bar null beside it (2026-12-21, confidence_study.bar_cycles): the same predictions against a chance
         # level rotated within the music's bars, the same for every cycle length.
         bars = C.bar_cycles(cyc, 1, grid["origin_s"], grid["beat_s"])
-        res_bar = C.pattern_lock(cyc, anchors.t, bt, starts, end, 1, PS.phases(bars, q), dontcare=dc,
-                                 null_cycles=bars)
+        res_bar = C.pattern_lock(cyc, anchors.t, bt, starts, end, 1, [], dontcare=dc, null_cycles=bars, exact_q=q)
         real = res["real"]
         st = lock_state(anchors.t, real["inside"], real["matched"], real["unmatched"])
         stab = stability(anchors.t, real["inside"], st, res["span"])
