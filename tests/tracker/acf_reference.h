@@ -306,7 +306,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                         const float acf = ownPeak(src, cPeriod, &cP);
                         if (acf < 0.05f) continue;
                         if (dup >= 0) {
-                            if (prm.strongerDerivedBar && acf > candidates[dup].acfStrength)
+                            if (prm.strongerDerivedBar && cP != candidates[dup].period && acf > candidates[dup].acfStrength)
                                 candidates[dup] = { acf, cP, src, SYNC_MULT[m], true };
                         } else if (numCandidates < MAX_CANDIDATES) {
                             candidates[numCandidates++] = { acf, cP, src, SYNC_MULT[m], true };

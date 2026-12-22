@@ -898,7 +898,8 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                     const float acf = ownPeak(src, cPeriod, &cP);
                     if (acf < 0.05f) continue;
                     if (dup >= 0) {
-                        if (acf > candidates[dup].acfStrength)
+                        // At the same lag it is the same candidate (the same ACF, up to rounding): the first stays.
+                        if (cP != candidates[dup].period && acf > candidates[dup].acfStrength)
                             candidates[dup] = { acf, cP, src, SYNC_MULT[m], true };
                     } else if (numCandidates < ACF_MAX_CANDIDATES) {
                         candidates[numCandidates++] = { acf, cP, src, SYNC_MULT[m], true };
