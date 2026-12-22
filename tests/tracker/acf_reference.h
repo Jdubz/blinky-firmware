@@ -3,6 +3,9 @@
 // before the incremental ACF (ACF phase 1): the batch ACF over
 // the mean-subtracted snapshot buffers, verbatim except that it takes the
 // snapshot as arguments and returns the decision instead of applying it.
+// The lag sums accumulate in double (2026-12-22): the firmware's tables are exact (int64), and a float sum's
+// rounding (~1e-5 relative over ~400 products) flipped a near-tie in the long-lag refinement's argmax (garage,
+// 0.3 frame). Double keeps the reference at the exact maths the firmware computes.
 // Test-only (tests/tracker, --acf-trace): the firmware's spread, table-driven
 // decision is compared against it on the same snapshots. Remove it when a
 // change to the tempo maths (phase 2) makes the two differ on purpose.
@@ -102,11 +105,11 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         // Extend one step past ACF_MAX_LAG so a peak AT the boundary is detected
         // (the 3-point detector looks one step back).
         int scanEnd = min(ACF_MAX_LAG + ACF_STEP, count / 2 - 1);
-        auto rAt = [&](int L) { float v = 0.0f; for (int i = 0; i < count - L; i++) v += buf[i] * buf[i + L]; return v / zeroLag; };
+        auto rAt = [&](int L) { double v = 0.0; for (int i = 0; i < count - L; i++) v += buf[i] * buf[i + L]; return static_cast<float>(v / zeroLag); };
         float prevAcf = prm.seedBelowMinLag ? rAt(ACF_MIN_LAG - ACF_STEP) : 0.0f;
         float prevPrevAcf = prm.seedBelowMinLag ? rAt(ACF_MIN_LAG - 2 * ACF_STEP) : 0.0f;
         for (int lag = ACF_MIN_LAG; lag <= scanEnd; lag += ACF_STEP) {
-            float sum = 0.0f;
+            double sum = 0.0;
             int overlap = count - lag;
             for (int i = 0; i < overlap; i++) {
                 sum += buf[i] * buf[i + lag];
@@ -232,7 +235,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         int bestLag = nominal;
         for (int L = nominal - BAR_PEAK_RADIUS; L <= nominal + BAR_PEAK_RADIUS; L++) {
             if (L <= 0 || L > MAX_PATTERN_LEN || L >= count / 2) continue;
-            float sum = 0.0f;
+            double sum = 0.0;
             for (int i = 0; i < count - L; i++) sum += buf[i] * buf[i + L];
             const float r = sum / static_cast<float>(count - L) / zeroMean;
             if (r > best) { best = r; bestLag = L; }
@@ -340,7 +343,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                     if (ordinaryDup) continue;
                     // Unbiased normalized ACF at the bar lag.
                     const int overlap = count - cPeriod;
-                    float sum = 0.0f;
+                    double sum = 0.0;
                     for (int i = 0; i < overlap; i++) sum += buf[i] * buf[i + cPeriod];
                     const float acf = clampf(sum / static_cast<float>(overlap) / zeroMean, 0.0f, 1.0f);
                     if (acf < 0.05f) continue;
@@ -492,7 +495,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         // measured ~0.7% short (29.07 vs 29.30 frames at 128 BPM), a steady
         // phase drift the corrections had to keep fighting.
         auto acfAt = [&](int L) -> float {
-            float sum = 0.0f;
+            double sum = 0.0;
             int overlap = count - L;
             for (int i = 0; i < overlap; i++) sum += buf[i] * buf[i + L];
             return (overlap > 0) ? sum / static_cast<float>(overlap) : 0.0f;
