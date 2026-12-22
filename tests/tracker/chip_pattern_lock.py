@@ -490,6 +490,12 @@ def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: f
             if h == 1:
                 out[f"pred_{p}"] = np.asarray(res["pred"], float)
                 h1[p] = res
+                # The bar null (2026-12-21, confidence_study.bar_cycles): the same predictions against a chance level
+                # rotated within the music's bars, one for every predictor and cycle length. Read beside rot-16ths.
+                bars = C.bar_cycles(cyc[p], 1, truth.grid["origin_s"], truth.grid["beat_s"])
+                rb = C.pattern_lock(cyc[p], anchors_t, bt, starts, end, 1, PS.phases(bars, truth.q), dontcare=dc,
+                                    null_cycles=bars)
+                out["PL"][f"{p}_h1_bar"] = {r: PS.num(C.lock_micro(rb)[r]["PL"]) for r in READINGS}
     out["flips"] = {p: record_flips(recs, clock, k, t_from, end) for p, k in (("sig", "lock"), ("fold", "flock"))}
     out["diag"] = {p: record_diag(recs, clock, cyc[p], h1[p], truth, t_from, starts, key, anchors_t)
                    for p, key in (("sig", "lock"), ("fold", "flock"))}
@@ -1009,6 +1015,13 @@ def record_chip_rows(by_v: dict) -> dict:
             row["flips_per_min"][p] = mean_of([x["flips"][p]["flips"] for rs in runs.values() for x in rs])
             row["lock"][p] = mean_of([x["flips"][p]["lock"] for rs in runs.values() for x in rs])
         row["diag"] = diag_rows(runs)
+        bar = {p: {t: mean_of([x["PL"][f"{p}_h1_bar"]["f"] for x in rs if f"{p}_h1_bar" in x["PL"]])
+                   for t, rs in runs.items()} for p in PREDICTORS}
+        for p in PREDICTORS:
+            row["own"][f"{p}_h1_bar_f"] = V.summarize(bar[p])
+        row["minus_fold_h1_bar_f"] = V.summarize(
+            {t: (None if bar["sig"].get(t) is None or bar["fold"].get(t) is None else bar["sig"][t] - bar["fold"][t])
+             for t in runs})
         for h in HORIZONS:
             for r in READINGS:
                 d = {t: (None if per[("sig", h, r)].get(t) is None or per[("fold", h, r)].get(t) is None
@@ -1080,6 +1093,14 @@ def markdown(rep: dict) -> str:
                 a, b = r["minus_fold_h1_f"], r["minus_fold_h1_u"]
                 L.append(f"| {n} | {r['tracks']} | {ci2(a)} | {V.f(r['holm_f'])} | {ci2(b)} | {V.f(r['holm_u'])} | "
                          f"{a['up']}/{a['down']} | {r['reading']} |")
+            L += ["", "The bar null beside it (2026-12-21: the chance level rotated within the music's bars, the same "
+                  "for every predictor and cycle length; reported, not yet deciding):", "",
+                  "| variant | PL_f bar null | fold PL_f bar null | PL_f - fold, bar null [CI] | up/down |",
+                  "|---|---|---|---|---|"]
+            for n, r in recd:
+                a = r["minus_fold_h1_bar_f"]
+                L.append(f"| {n} | {V.f(r['own']['sig_h1_bar_f']['mean'])} | {V.f(r['own']['fold_h1_bar_f']['mean'])} "
+                         f"| {ci2(a)} | {a['up']}/{a['down']} |")
             L += ["", "Secondary (BH q over the chip's h = 2 and 4 rows; never gain or loss):", "",
                   "| variant | h = 2, PL_f - fold | q | h = 4, PL_f - fold | q | h = 2, PL_u - fold | q | "
                   "h = 4, PL_u - fold | q |", "|---|---|---|---|---|---|---|---|---|"]
