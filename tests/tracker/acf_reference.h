@@ -22,6 +22,10 @@ struct AcfRefParams {
     // Plan 11: of two same-source derived bar candidates within 10%, the one with the higher ACF stays (the firmware
     // since 2026-12-08). false: the first one stays, as before; the named wrong variant of test_acf_peak_lag.cpp.
     bool strongerDerivedBar = true;
+    // Plan 11 (2026-12-21): the peak detector starts from r(16) and r(18), not from zeros (the firmware since then).
+    // false: zeros, so the falling flank of a peak below lag 20 counted as a beat peak at 20; the named wrong variant
+    // of tests/unit/test_acf_peak_lag.cpp.
+    bool seedBelowMinLag = true;
 };
 
 struct AcfRefDecision {
@@ -33,6 +37,9 @@ struct AcfRefDecision {
     int source;
     int multiplier;
     float strength;
+    // Pass 1's beat peaks (lag 0 = an empty slot), for the known-answer tests.
+    int beatPeakLag[5];
+    float beatPeakStrength[5];
 };
 
 inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const int countsIn[3],
@@ -83,7 +90,9 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         // Extend one step past ACF_MAX_LAG so a peak AT the boundary is detected
         // (the 3-point detector looks one step back).
         int scanEnd = min(ACF_MAX_LAG + ACF_STEP, count / 2 - 1);
-        float prevAcf = 0.0f, prevPrevAcf = 0.0f;
+        auto rAt = [&](int L) { float v = 0.0f; for (int i = 0; i < count - L; i++) v += buf[i] * buf[i + L]; return v / zeroLag; };
+        float prevAcf = prm.seedBelowMinLag ? rAt(ACF_MIN_LAG - ACF_STEP) : 0.0f;
+        float prevPrevAcf = prm.seedBelowMinLag ? rAt(ACF_MIN_LAG - 2 * ACF_STEP) : 0.0f;
         for (int lag = ACF_MIN_LAG; lag <= scanEnd; lag += ACF_STEP) {
             float sum = 0.0f;
             int overlap = count - lag;
@@ -154,6 +163,8 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
             prevAcf = acfVal;
         }
     }
+
+    for (int k = 0; k < TOP_N; k++) { out.beatPeakLag[k] = beatPeaks[k].period; out.beatPeakStrength[k] = beatPeaks[k].strength; }
 
     // --- Generate bar-level candidates from beat-peak multiples ---
     // Bar patterns are 2×/3×/4× the beat period. Epoch-fold variance scoring

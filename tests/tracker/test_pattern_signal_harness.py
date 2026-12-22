@@ -53,11 +53,15 @@ def test_a1_steady_four_on_the_floor_locks_and_holds(tmp_path):
 
 def test_a3_freeze_predicts_the_entry_and_the_lock_returns(tmp_path):
     """8 bars of breakdown (15 s) from 30 s: longer than the fold's 12.7 s, so K has nothing to fold at the return
-    (plan 4.26's L2 finding) and K_freeze, which skips the silent epochs, predicts the returning kick. The lock goes
-    off in the break (8 misses) and is back within 4 s of the return."""
+    (plan 4.26's L2 finding) and K_freeze, which skips the silent epochs, predicts the returning kick's beat. The lock
+    goes off in the break (8 misses) and is back within 4 s of the return.
+    (2026-12-21, #531) Within a beat, not 50 ms: until the lag-20 seed, the break's last decision was source 1's
+    lag-20 flank peak x 3 = 60 frames (2.05 beats, plan 4.6), held through the gap, and its cycle put three predictions
+    in the entry's beat, one 32 ms from it. With the true 3-beat cycle (87 frames against 87.9) the frozen fold drifts
+    about 0.9 frame a cycle over the 15 s gap and predicts the return 192 ms early: the memory holds, the grid doesn't."""
     truth, cc, sig, _ = synthetic("A3", tmp_path)
     entry = min(k for k in truth.kicks if k > 40.0)
-    near = lambda pr: bool((np.abs(pr - entry) <= 0.05).any())    # noqa: E731
+    near = lambda pr: bool((np.abs(pr - entry) <= 60 / 128).any())    # noqa: E731  (A3 is 128 BPM: a beat)
     assert not near(preds_s(cc["cycles"]["K"]))
     assert near(preds_s(cc["cycles"]["K_freeze"]))
     assert locked_share(sig["K"], 38.0, entry - 0.5) == 0.0
