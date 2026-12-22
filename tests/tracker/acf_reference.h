@@ -40,6 +40,10 @@ struct AcfRefParams {
     // build, 2026-12-22), which ranked a family's levels by how near each lands to an integer lag; the named wrong
     // variant of tests/unit/test_acf_peak_lag.cpp case 8.
     bool familyStrength = true;
+    // With barOwnPeak: pass 2 folds each candidate at its fractional period (the decision's refinement). false: at its
+    // integer period, where a fractional period's epochs drift and lag quantization decides between candidates; the
+    // named wrong variant of tests/unit/test_acf_peak_lag.cpp case 9.
+    bool fractionalPass2 = true;
 };
 
 struct AcfRefDecision {
@@ -377,6 +381,91 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         out.candMult[c] = candidates[c].multiplier; out.candDerived[c] = candidates[c].derived;
     }
 
+    auto refinePeriod = [&](int bestSource, int bestPeriod, int bestMultiplier, bool bestDerived) -> float {
+        // --- Fractional period ---
+        // Candidate periods are integer frames (the fold needs integer bins), but
+        // a real tempo almost never is: 124 BPM = 30.24 frames. Advancing phase
+        // by 1/30 would gain ~1% per beat and rely on corrections to claw it
+        // back. Refine the beat-level lag at FULL resolution (the scan used
+        // step 2) with parabolic interpolation on the winning source, then
+        // scale by the multiplier.
+        //
+        // Syncopation-derived winners (#166) are refined at their BAR lag instead
+        // and not rescaled: they exist precisely because the beat-lag ACF peak is
+        // weak or absent, so refining at bestPeriod / bestMultiplier would chase
+        // an unrelated peak (or keep the rounded integer) and leave period error
+        // in the phase advance.
+        float periodF = static_cast<float>(bestPeriod);
+        {
+            const float* buf = sources[bestSource];
+            const int count = sourceCounts[bestSource];
+            const int refineMultiplier = bestDerived ? 1 : bestMultiplier;
+            int lag = bestPeriod / refineMultiplier;
+            // UNBIASED estimator (divide by overlap). The plain sum shrinks
+            // linearly with lag, which tilts the peak toward shorter lags —
+            // measured ~0.7% short (29.07 vs 29.30 frames at 128 BPM), a steady
+            // phase drift the corrections had to keep fighting.
+            auto acfAt = [&](int L) -> float {
+                double sum = 0.0;
+                int overlap = count - L;
+                for (int i = 0; i < overlap; i++) sum += buf[i] * buf[i + L];
+                return (overlap > 0) ? sum / static_cast<float>(overlap) : 0.0f;
+            };
+            if (lag > 2 && lag + 1 < count / 2) {
+                float a = acfAt(lag - 1), b = acfAt(lag), c = acfAt(lag + 1);
+                // Hill-climb up to 2 steps if the step-2 scan landed beside the peak.
+                for (int step = 0; step < 2; step++) {
+                    if (a > b && lag - 2 > 2) { c = b; b = a; lag--; a = acfAt(lag - 1); }
+                    else if (c > b && lag + 2 < count / 2) { a = b; b = c; lag++; c = acfAt(lag + 1); }
+                    else break;
+                }
+                float frac = 0.0f;
+                float denom = a - 2.0f * b + c;
+                if (b >= a && b >= c && denom < -1e-12f) {
+                    frac = clampf(0.5f * (a - c) / denom, -0.5f, 0.5f);
+                }
+                float lagF = static_cast<float>(lag) + frac;
+
+                // Long-lag refinement. Onsets are quantized to whole frames, so
+                // the ACF around one period is lopsided (e.g. 0 / .7 / .3 at lags
+                // 28/29/30 for a true 29.3) and the parabola lands ~0.15 frame
+                // short — a steady phase drift. The K-th repetition of the
+                // period carries the same quantization error spread over K
+                // periods: refine the peak near K·lagF and divide by K.
+                int K = static_cast<int>((count / 2 - 2) / lagF);
+                if (K > 12) K = 12;
+                if (K >= 3) {
+                    int center = static_cast<int>(K * lagF + 0.5f);
+                    int halfWin = K / 2 + 1;  // ±0.5 frame/period uncertainty × K
+                    int bestL = center;
+                    float bestV = -1e30f;
+                    for (int L = center - halfWin; L <= center + halfWin; L++) {
+                        if (L < 2 || L + 1 >= count) continue;
+                        float v = acfAt(L);
+                        if (v > bestV) { bestV = v; bestL = L; }
+                    }
+                    float la = acfAt(bestL - 1), lb = bestV, lc = acfAt(bestL + 1);
+                    float ld = la - 2.0f * lb + lc;
+                    float lfrac = 0.0f;
+                    if (lb >= la && lb >= lc && ld < -1e-12f) {
+                        lfrac = clampf(0.5f * (la - lc) / ld, -0.5f, 0.5f);
+                    }
+                    float refined = (static_cast<float>(bestL) + lfrac) / static_cast<float>(K);
+                    // Accept only if it agrees with the short-lag estimate (a
+                    // different peak family at long lag would mean a tempo
+                    // change inside the buffer).
+                    if (fabsf(refined - lagF) < 0.75f) lagF = refined;
+                }
+                periodF = lagF * static_cast<float>(refineMultiplier);
+                // The fold's integer period must stay the nearest integer.
+                if (fabsf(periodF - static_cast<float>(bestPeriod)) > 1.5f) {
+                    periodF = static_cast<float>(bestPeriod);
+                }
+            }
+        }
+        return periodF;
+    };
+
     // --- Pass 2: Score candidates by epoch-fold pattern quality ---
     // Reuses tempogram Pass 2 logic: the period that produces the highest-contrast
     // pattern is the one that creates the best visual pulse. Each candidate is
@@ -397,15 +486,20 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
 
         if (cCount < cPeriod * 2) continue;
 
-        // Recency-weighted epoch fold
+        // Recency-weighted epoch fold; AudioTracker folds at the candidate's fractional period (fractionalPass2).
+        const float stepF = (prm.barOwnPeak && prm.fractionalPass2)
+            ? refinePeriod(cSource, cPeriod, candidates[c].multiplier, candidates[c].derived) : static_cast<float>(cPeriod);
         float* fold = scratchFold;
         memset(fold, 0, cPeriod * sizeof(float));
         float totalWeight = 0.0f;
         int epochs = 0;
-        for (int offset = cCount - cPeriod; offset >= 0; offset -= cPeriod) {
+        for (float start = static_cast<float>(cCount - cPeriod); start >= 0.0f; start -= stepF) {
             float weight = expf(-plpDecayRate * epochs);  // ~3-epoch half-life
             for (int j = 0; j < cPeriod; j++) {
-                fold[j] += cBuf[offset + j] * weight;
+                const float idx = start + j;
+                const int i = static_cast<int>(idx);
+                const float f = idx - static_cast<float>(i);
+                fold[j] += (f > 0.0f ? cBuf[i] + f * (cBuf[i + 1] - cBuf[i]) : cBuf[i]) * weight;
             }
             totalWeight += weight;
             epochs++;
@@ -483,87 +577,8 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     out.strength = bestStrength;
     if (bestScore < 0.0f) { out.valid = false; return out; }
 
-    // --- Fractional period ---
-    // Candidate periods are integer frames (the fold needs integer bins), but
-    // a real tempo almost never is: 124 BPM = 30.24 frames. Advancing phase
-    // by 1/30 would gain ~1% per beat and rely on corrections to claw it
-    // back. Refine the beat-level lag at FULL resolution (the scan used
-    // step 2) with parabolic interpolation on the winning source, then
-    // scale by the multiplier.
-    //
-    // Syncopation-derived winners (#166) are refined at their BAR lag instead
-    // and not rescaled: they exist precisely because the beat-lag ACF peak is
-    // weak or absent, so refining at bestPeriod / bestMultiplier would chase
-    // an unrelated peak (or keep the rounded integer) and leave period error
-    // in the phase advance.
-    float periodF = static_cast<float>(bestPeriod);
-    {
-        const float* buf = sources[bestSource];
-        const int count = sourceCounts[bestSource];
-        const int refineMultiplier = bestDerived ? 1 : bestMultiplier;
-        int lag = bestPeriod / refineMultiplier;
-        // UNBIASED estimator (divide by overlap). The plain sum shrinks
-        // linearly with lag, which tilts the peak toward shorter lags —
-        // measured ~0.7% short (29.07 vs 29.30 frames at 128 BPM), a steady
-        // phase drift the corrections had to keep fighting.
-        auto acfAt = [&](int L) -> float {
-            double sum = 0.0;
-            int overlap = count - L;
-            for (int i = 0; i < overlap; i++) sum += buf[i] * buf[i + L];
-            return (overlap > 0) ? sum / static_cast<float>(overlap) : 0.0f;
-        };
-        if (lag > 2 && lag + 1 < count / 2) {
-            float a = acfAt(lag - 1), b = acfAt(lag), c = acfAt(lag + 1);
-            // Hill-climb up to 2 steps if the step-2 scan landed beside the peak.
-            for (int step = 0; step < 2; step++) {
-                if (a > b && lag - 2 > 2) { c = b; b = a; lag--; a = acfAt(lag - 1); }
-                else if (c > b && lag + 2 < count / 2) { a = b; b = c; lag++; c = acfAt(lag + 1); }
-                else break;
-            }
-            float frac = 0.0f;
-            float denom = a - 2.0f * b + c;
-            if (b >= a && b >= c && denom < -1e-12f) {
-                frac = clampf(0.5f * (a - c) / denom, -0.5f, 0.5f);
-            }
-            float lagF = static_cast<float>(lag) + frac;
-
-            // Long-lag refinement. Onsets are quantized to whole frames, so
-            // the ACF around one period is lopsided (e.g. 0 / .7 / .3 at lags
-            // 28/29/30 for a true 29.3) and the parabola lands ~0.15 frame
-            // short — a steady phase drift. The K-th repetition of the
-            // period carries the same quantization error spread over K
-            // periods: refine the peak near K·lagF and divide by K.
-            int K = static_cast<int>((count / 2 - 2) / lagF);
-            if (K > 12) K = 12;
-            if (K >= 3) {
-                int center = static_cast<int>(K * lagF + 0.5f);
-                int halfWin = K / 2 + 1;  // ±0.5 frame/period uncertainty × K
-                int bestL = center;
-                float bestV = -1e30f;
-                for (int L = center - halfWin; L <= center + halfWin; L++) {
-                    if (L < 2 || L + 1 >= count) continue;
-                    float v = acfAt(L);
-                    if (v > bestV) { bestV = v; bestL = L; }
-                }
-                float la = acfAt(bestL - 1), lb = bestV, lc = acfAt(bestL + 1);
-                float ld = la - 2.0f * lb + lc;
-                float lfrac = 0.0f;
-                if (lb >= la && lb >= lc && ld < -1e-12f) {
-                    lfrac = clampf(0.5f * (la - lc) / ld, -0.5f, 0.5f);
-                }
-                float refined = (static_cast<float>(bestL) + lfrac) / static_cast<float>(K);
-                // Accept only if it agrees with the short-lag estimate (a
-                // different peak family at long lag would mean a tempo
-                // change inside the buffer).
-                if (fabsf(refined - lagF) < 0.75f) lagF = refined;
-            }
-            periodF = lagF * static_cast<float>(refineMultiplier);
-            // The fold's integer period must stay the nearest integer.
-            if (fabsf(periodF - static_cast<float>(bestPeriod)) > 1.5f) {
-                periodF = static_cast<float>(bestPeriod);
-            }
-        }
-    }
+    // The fractional period (AudioTracker::acfRefinePeriod): the winner's, as pass 2 folded it.
+    float periodF = refinePeriod(bestSource, bestPeriod, bestMultiplier, bestDerived);
 
     // --- Accent position from the TRANSIENT source ---
     // The winning period may come from the bass-energy or NN buffer, but

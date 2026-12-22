@@ -31,12 +31,18 @@
  *      (117..119, strength >= 0.85: the family's, here the bar's) and the decision is in the beat's family.
  *      Wrong variant (barOwnPeak = false: an ordinary xm candidate carries its parent's strength at the nominal lag, 120,
  *      and suppresses a derived bar): no candidate at the bar's peak, and the decision is 1.5 beats. It must fail.
- *      The sweep over tempos is printed, not asserted (the family at 8 of 16 tempos, as before 4).
+ *      The sweep over tempos is printed, not asserted (the family at 11 of 16 tempos, as before 4).
  *
  *   8. A sharp impulse train at 29.3 frames (128 BPM; one-frame pulses, as the rhythm oracle feeds every source). A beat
  *      peak's levels (x1..x4) share one strength, the family's best: the decision is in the beat's family.
  *      Wrong variant (familyStrength = false: each level its own-peak ACF): x3 wins, its lag 88 sitting on 87.9 while
  *      the beat's 29 splits its peak with 30 (the quantization bias CI's oracle test found). It must fail the check.
+ *
+ *   9. An isochronous kick train (one-frame attack, decay 0.3) at 120-180 BPM by 2, onsets at fractional frames. Every
+ *      level of the beat folds to the same shape, so pass 2's sqrt(m) penalty must choose x1: pass 2 folds each
+ *      candidate at its fractional period (the decision's refinement), and x1 wins at 24 or more of 31 tempos, x3 never.
+ *      Wrong variant (fractionalPass2 = false: the integer period, whose epochs drift by the fraction, so a 29.3-frame
+ *      beat folded at 29 loses its contrast while x3 at 88 keeps it): x1 at 21 or fewer. It must fail the check.
  *
  * Compile and run (CI: pr-validation.yml, the tracker harness job):
  *   g++ -std=c++17 -O2 -I blinky-things tests/unit/test_acf_peak_lag.cpp -o build/test_acf_peak_lag
@@ -170,6 +176,26 @@ static float impulseRatio(float period, bool family) {
     const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
     return d.valid ? d.period / period : 0.0f;
 }
+// Case 9: kicks on every beat (one-frame attack, decay 0.3), onsets at fractional frames, at `bpm`. Returns the
+// decision's period over the beat.
+static float pulseRatio(float bpm, bool fractional) {
+    const float beat = 62.5f * 60.0f / bpm;
+    std::vector<float> lvl(N, 0.0f), zero(N, 0.0f);
+    for (float t = 0.4f; t < N; t += beat) {
+        float v = 1.0f;
+        for (int i = static_cast<int>(t); i < N && v > 1e-4f; i++, v *= 0.3f) lvl[i] += v;
+    }
+    double mean = 0.0;
+    for (float x : lvl) mean += x;
+    mean /= N;
+    for (float& x : lvl) x -= static_cast<float>(mean);
+    const float* src[3] = { lvl.data(), lvl.data(), lvl.data() };
+    const int counts[3] = { N, N, N };
+    AcfRefParams prm{0.2f, 1.0f, 0.8f};
+    prm.fractionalPass2 = fractional;
+    const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
+    return d.valid ? d.period / beat : 0.0f;
+}
 static bool inFamily(float ratio) {
     for (float m : {1.0f, 2.0f, 4.0f}) if (std::fabs(ratio / m - 1.0f) <= 0.04f) return true;
     return false;
@@ -221,6 +247,18 @@ int main() {
     EXPECT(inFamily(imp), "impulse train 29.3: decision x%.2f, want the beat's family", imp);
     EXPECT(std::fabs(impOld / 3.0f - 1.0f) <= 0.04f, "the wrong variant (per-level strength) must take x3: x%.2f", impOld);
     std::printf("impulse train 29.3: x%.2f (per-level strength x%.2f)\n", imp, impOld);
+    // Case 9: an isochronous kick train, 120-180 BPM by 2. Every level folds to the same shape, so pass 2's sqrt(m)
+    // penalty must choose x1: at 24 or more of the 31 tempos, and never x3. The wrong variant (fractionalPass2 =
+    // false: each candidate folded at its integer period) must choose x1 at 21 or fewer.
+    int x1 = 0, x1Old = 0, x3 = 0, n9 = 0;
+    for (float bpm = 120.0f; bpm <= 180.0f; bpm += 2.0f) {
+        const float r = pulseRatio(bpm, true), rOld = pulseRatio(bpm, false);
+        x1 += std::fabs(r - 1.0f) <= 0.04f; x1Old += std::fabs(rOld - 1.0f) <= 0.04f;
+        x3 += std::fabs(r / 3.0f - 1.0f) <= 0.04f; n9++;
+    }
+    EXPECT(x1 >= 24 && x3 == 0, "kick train: x1 at %d of %d tempos (want >= 24), x3 at %d (want 0)", x1, n9, x3);
+    EXPECT(x1Old <= 21, "the wrong variant (integer-period fold) must choose x1 at 21 or fewer: %d", x1Old);
+    std::printf("kick train: x1 at %d of %d tempos (integer-period fold %d)\n", x1, n9, x1Old);
     std::printf("flank train peaks:");
     for (int k = 0; k < 5; k++) std::printf(" %d(%.2f)", fl.beatPeakLag[k], fl.beatPeakStrength[k]);
     std::printf("; from zeros:");

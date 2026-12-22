@@ -640,6 +640,7 @@ private:
     float acfBestStrength_ = 0.0f;
     float acfBestAccentBin_ = 0.0f;
     int acfBestPeriod_ = 0;
+    float acfBestPeriodF_ = 0.0f;   // the winner's fractional period (acfRefinePeriod)
     int acfBestSource_ = 0;
     int acfBestMultiplier_ = 1;
     bool acfBestDerived_ = false;
@@ -790,6 +791,7 @@ private:
     void sourceVote(int src, int count, int step, float zeroLag);   // S2's per-source vote (srcBestLag_)
     void sourceVoteAt(int src, int lag, float r);
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)
+    float acfRefinePeriod(int src, int period, int multiplier, bool derived);  // a candidate's fractional period
     void acfDecide();                            // refinement, accent fold, apply period + phase
     void runAcfJob(bool finishAll);              // the steps due at this frame offset
     bool acfPlpDue() const;                      // PLP runs in this frame's job step

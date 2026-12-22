@@ -956,6 +956,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfBestScore_ = -1.0f;
     acfBestStrength_ = 0.0f;
     acfBestPeriod_ = static_cast<int>(OSS_FRAMES_PER_MIN / 120.0f);
+    acfBestPeriodF_ = static_cast<float>(acfBestPeriod_);
     acfBestAccentBin_ = 0.0f;
     acfBestSource_ = 0;
     acfBestMultiplier_ = 1;
@@ -1001,15 +1002,17 @@ void AudioTracker::acfScoreCandidates(int upTo) {
 
         if (cCount < cPeriod * 2) continue;
 
-        // Recency-weighted epoch fold
+        // Recency-weighted epoch fold at the candidate's fractional period: epoch k starts k periods before the
+        // newest one, its frames read between samples (as 4g's accent fold).
+        const float periodF = acfRefinePeriod(cSource, cPeriod, cand.multiplier, cand.derived);
         float* fold = scratchFold_;
         memset(fold, 0, cPeriod * sizeof(float));
         float totalWeight = 0.0f;
         int epochs = 0;
-        for (int offset = cCount - cPeriod; offset >= 0; offset -= cPeriod) {
+        for (float start = static_cast<float>(cCount - cPeriod); start >= 0.0f; start -= periodF) {
             float weight = expf(-acfJobDecay_ * epochs);  // ~3-epoch half-life
             for (int j = 0; j < cPeriod; j++) {
-                fold[j] += cBuf[offset + j] * weight;
+                fold[j] += sampleLinear(cBuf, start + j) * weight;
             }
             totalWeight += weight;
             epochs++;
@@ -1076,6 +1079,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
             acfBestScore_ = score;
             acfBestStrength_ = cand.acfStrength;
             acfBestPeriod_ = cPeriod;
+            acfBestPeriodF_ = periodF;
             acfBestAccentBin_ = refinedBin;
             acfBestSource_ = cSource;
             acfBestMultiplier_ = cand.multiplier;
@@ -1085,70 +1089,37 @@ void AudioTracker::acfScoreCandidates(int upTo) {
     if (upTo > acfNextCand_) acfNextCand_ = upTo;
 }
 
-void AudioTracker::acfDecide() {
-    // Any candidates a shortened schedule left unscored (runAcfJob slots).
-    if (acfNextCand_ < acfNumCands_) acfScoreCandidates(acfNumCands_);
-
-    const uint32_t tRefine = time_.micros();
-    const float bestScore = acfBestScore_;
-    const float bestStrength = acfBestStrength_;
-    const int bestPeriod = acfBestPeriod_;
-    float bestAccentBin = acfBestAccentBin_;
-    const int bestSource = acfBestSource_;
-    const int bestMultiplier = acfBestMultiplier_;
-    const bool bestDerived = acfBestDerived_;
-
-    acfPeakStrength_ = bestStrength;
-
-    // Periodicity strength from ACF peak (already normalized 0-1)
-    float newStrength = clampf(bestStrength, 0.0f, 1.0f);
-    periodicityStrength_ = periodicityStrength_ * 0.5f + newStrength * 0.5f;
-
-    // No candidate (silence / flat buffers): keep the last period and phase
-    // rather than steering toward the default placeholder period.
-    if (bestScore < 0.0f) {
-#ifdef BLINKY_HOST_HARNESS
-        if (acfTraceHook_) {
-            AcfTrace tr = {};
-            for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.counts[s] = acfSnapCount_[s]; }
-            tr.snapFrame = acfSnapFrame_;
-            tr.applyFrame = frameClock_;
-            tr.valid = false;
-            acfTraceHook_(acfTraceCtx_, tr);
-        }
-#endif
-        signalsDecision(0.0f);
-        const uint32_t t = time_.micros() - tRefine;
-        acfStageCost_[ACF_STAGE_REFINE].add(t, time_.millis());
-        acfJobUs_ += t;
-        return;
-    }
-
+// A candidate's fractional period (pass 2 folds at it; the decision applies the winner's). Pass 2 used to fold every
+// candidate at its integer period, and a fractional period's epochs drift by the fraction each: a 29.3-frame beat
+// folded at 29 lost three quarters of its contrast while x3 at 88 (87.9) kept it, so lag quantization decided
+// between candidates (2026-12-22, plan section 9 "The bar candidates' own evidence"). Folding at a trial fractional
+// period is epoch folding as the period search does it (Leahy et al. 1983); 4g's accent fold already did.
+float AudioTracker::acfRefinePeriod(int src, int period, int multiplier, bool derived) {
     // --- Fractional period ---
     // Candidate periods are integer frames (the fold needs integer bins), but
     // a real tempo almost never is: 124 BPM = 30.24 frames. Advancing phase
     // by 1/30 would gain ~1% per beat and rely on corrections to claw it
     // back. Refine the beat-level lag at FULL resolution (the scan used
-    // step 2) with parabolic interpolation on the winning source, then
+    // step 2) with parabolic interpolation on the candidate's source, then
     // scale by the multiplier.
     //
-    // Syncopation-derived winners (#166) are refined at their BAR lag instead
+    // Syncopation-derived candidates (#166) are refined at their BAR lag instead
     // and not rescaled: they exist precisely because the beat-lag ACF peak is
-    // weak or absent, so refining at bestPeriod / bestMultiplier would chase
+    // weak or absent, so refining at period / multiplier would chase
     // an unrelated peak (or keep the rounded integer) and leave period error
     // in the phase advance.
-    float periodF = static_cast<float>(bestPeriod);
+    float periodF = static_cast<float>(period);
     {
-        const int count = acfSnapCount_[bestSource];
-        const int refineMultiplier = bestDerived ? 1 : bestMultiplier;
-        int lag = bestPeriod / refineMultiplier;
+        const int count = acfSnapCount_[src];
+        const int refineMultiplier = derived ? 1 : multiplier;
+        int lag = period / refineMultiplier;
         // UNBIASED estimator (divide by overlap). The plain sum shrinks
         // linearly with lag, which tilts the peak toward shorter lags —
         // measured ~0.7% short (29.07 vs 29.30 frames at 128 BPM), a steady
         // phase drift the corrections had to keep fighting.
         auto acfAt = [&](int L) -> float {
             int overlap = count - L;
-            return (overlap > 0) ? acfCentered(bestSource, L) / static_cast<float>(overlap) : 0.0f;
+            return (overlap > 0) ? acfCentered(src, L) / static_cast<float>(overlap) : 0.0f;
         };
         if (lag > 2 && lag + 1 < count / 2) {
             float a = acfAt(lag - 1), b = acfAt(lag), c = acfAt(lag + 1);
@@ -1197,11 +1168,53 @@ void AudioTracker::acfDecide() {
             }
             periodF = lagF * static_cast<float>(refineMultiplier);
             // The fold's integer period must stay the nearest integer.
-            if (fabsf(periodF - static_cast<float>(bestPeriod)) > 1.5f) {
-                periodF = static_cast<float>(bestPeriod);
+            if (fabsf(periodF - static_cast<float>(period)) > 1.5f) {
+                periodF = static_cast<float>(period);
             }
         }
     }
+    return periodF;
+}
+
+void AudioTracker::acfDecide() {
+    // Any candidates a shortened schedule left unscored (runAcfJob slots).
+    if (acfNextCand_ < acfNumCands_) acfScoreCandidates(acfNumCands_);
+
+    const uint32_t tRefine = time_.micros();
+    const float bestScore = acfBestScore_;
+    const float bestStrength = acfBestStrength_;
+    const int bestPeriod = acfBestPeriod_;
+    float bestAccentBin = acfBestAccentBin_;
+    const int bestSource = acfBestSource_;
+
+    acfPeakStrength_ = bestStrength;
+
+    // Periodicity strength from ACF peak (already normalized 0-1)
+    float newStrength = clampf(bestStrength, 0.0f, 1.0f);
+    periodicityStrength_ = periodicityStrength_ * 0.5f + newStrength * 0.5f;
+
+    // No candidate (silence / flat buffers): keep the last period and phase
+    // rather than steering toward the default placeholder period.
+    if (bestScore < 0.0f) {
+#ifdef BLINKY_HOST_HARNESS
+        if (acfTraceHook_) {
+            AcfTrace tr = {};
+            for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.counts[s] = acfSnapCount_[s]; }
+            tr.snapFrame = acfSnapFrame_;
+            tr.applyFrame = frameClock_;
+            tr.valid = false;
+            acfTraceHook_(acfTraceCtx_, tr);
+        }
+#endif
+        signalsDecision(0.0f);
+        const uint32_t t = time_.micros() - tRefine;
+        acfStageCost_[ACF_STAGE_REFINE].add(t, time_.millis());
+        acfJobUs_ += t;
+        return;
+    }
+
+    // The fractional period: the winner's, from pass 2 (acfRefinePeriod).
+    const float periodF = acfBestPeriodF_;
     const uint32_t tAccent = time_.micros();
 
     // --- Accent position from the TRANSIENT source ---
@@ -1306,7 +1319,7 @@ void AudioTracker::acfDecide() {
         float snapTarget = framesSinceAccent / periodF;
         tr.snapTargetPhase = snapTarget - floorf(snapTarget);
         tr.source = bestSource;
-        tr.multiplier = bestMultiplier;
+        tr.multiplier = acfBestMultiplier_;
         tr.strength = bestStrength;
         acfTraceHook_(acfTraceCtx_, tr);
     }
