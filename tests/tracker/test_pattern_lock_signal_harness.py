@@ -89,10 +89,15 @@ def test_a1_locks_and_holds(tmp_path):
 
 
 def test_a3_freeze_predicts_the_return(tmp_path):
+    """K has nothing to fold at the return; K_freeze, which skips the silent epochs, predicts the returning kick's
+    beat. (2026-12-21, #531) Within a beat, not 50 ms: until the lag-20 seed, the break's last decision was source 1's
+    lag-20 flank peak x 3 = 60 frames (2.05 beats, plan 4.6), held through the gap, and its cycle put three predictions
+    in the entry's beat, one 32 ms from it. With the true 3-beat cycle (87 frames against 87.9) the frozen fold drifts
+    about 0.9 frame a cycle over the 15 s gap and predicts the return 192 ms early: the memory holds, the grid doesn't."""
     k = run(tmp_path / "K", "A3", "--pl-variant=K")
     fz = run(tmp_path / "F", "A3", "--pl-variant=K_freeze")
     entry = min(x for x in k["truth"].kicks if x > 40.0)
-    near = lambda p: bool((np.abs(p - entry) <= 0.05).any())   # noqa: E731
+    near = lambda p: bool((np.abs(p - entry) <= 60 / 128).any())   # noqa: E731  (A3 is 128 BPM: a beat)
     assert not near(predicted_times(k))
     assert near(predicted_times(fz))
     assert locked_share(k, 38.0, entry - 0.5) == 0.0

@@ -728,7 +728,13 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         // Extend one step past ACF_MAX_LAG so a peak AT the boundary is detected
         // (the 3-point detector looks one step back).
         int scanEnd = min(ACF_MAX_LAG + ACF_STEP, count / 2 - 1);
-        float prevAcf = 0.0f, prevPrevAcf = 0.0f;
+        // The detector starts from the two grid lags below the scan (16 and 18), not from zeros. From zeros, lag 20
+        // passed the "rose from the lag before" test whatever r(18) was, so the falling flank of a peak below 20
+        // (a fast hat or 16th pulse) entered the top 5 as a beat peak at 20 (2026-12-21: about 3,000 such flank
+        // peaks on techno-machine-drum's decisions, 834 on afrobeat, 1,119 on amapiano). Lags 16 and 18 can't be
+        // peaks themselves (the range check below), and S2's vote doesn't read them.
+        float prevPrevAcf = acfCentered(src, ACF_MIN_LAG - 2 * ACF_STEP) / zeroLag;
+        float prevAcf = acfCentered(src, ACF_MIN_LAG - ACF_STEP) / zeroLag;
         for (int lag = ACF_MIN_LAG; lag <= scanEnd; lag += ACF_STEP) {
             float acfVal = acfCentered(src, lag) / zeroLag;
             if (rhythmSignalsEnabled && lag <= ACF_MAX_LAG) sourceVoteAt(src, lag, acfVal);
