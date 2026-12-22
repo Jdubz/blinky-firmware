@@ -731,6 +731,146 @@ def lock_windows(anchors_t, pred, span: tuple[float, float], starts: list[float]
     return out
 
 
+def null_groups(cycles: list, h: int) -> list:
+    """The rot-16ths null's groups at horizon h: each cycle as horizon_predictions places it h - 1 periods on (start and
+    times moved together), so rotating a group equals rotating the cycle and then extrapolating it."""
+    return [(c[0] + (h - 1) * c[1], c[1], np.asarray(c[2], float) + (h - 1) * c[1], *c[3:]) for c in cycles]
+
+
+def expected_lock_windows(groups: list, anchors_t, span: tuple[float, float], starts: list[float], q: float,
+                          weights=None, tol: float = PL_TOL, dontcare=None) -> dict:
+    """lock_windows' per-window counts expected under the null, exactly: the chance level without draws (2026-12-22;
+    owner: "build the exact chance level in the scorer"). groups: (start, period s, predicted times, ...) as
+    rotate_cycles reads them; each is rotated by a uniform whole number k of the music's 16ths q, k in [0, n),
+    n = round(period / q) (at least 1: grid_phases' draw), all groups independently.
+    How: lock_match's anchor matching is a maximum one-to-one matching within +-tol, and on a line with one tolerance
+    for every pair, taking the anchors in time order and giving each the earliest free prediction within tol is a
+    maximum matching (points against equal-length intervals, earliest deadline first). So one sweep in time carries the
+    distribution over the live groups' rotations and the predictions they have used: a group is born tol before its
+    start (no earlier anchor reaches it) and dies 3 tol after its end; a don't-care event takes the earliest free
+    prediction within tol (lock_match's second matching) 2 tol after its time, when no anchor can still take those
+    predictions; a prediction that no anchor or event can reach any more is counted unmatched, at its time, with its
+    state's probability. Identical states merge, so the work is the live groups' rotations, not their product over the
+    track. Exact for the matched counts; among matchings of equal size the scorer's closest-first choice can leave a
+    different item unmatched, which moves a count between windows only when the two sit in different windows.
+    Returns lock_windows' keys for the counts (Mw, Uaw, up, m, ua; floats), F_f / F_u from them, scored, anchored."""
+    if not q > 0:
+        raise ValueError(f"the 16th must be > 0 s, not {q}")
+    at = np.asarray(anchors_t, float)
+    wt = np.ones(len(at)) if weights is None else np.asarray(weights, float)
+    if len(wt) != len(at):
+        raise ValueError(f"{len(wt)} weights for {len(at)} anchors")
+    ins = (at >= span[0]) & (at < span[1])
+    pa = np.zeros(len(at))                                    # P(anchor matched)
+    dc = np.sort(np.asarray([] if dontcare is None else dontcare, float))
+    dc = dc[(dc >= span[0]) & (dc < span[1])]
+    rot = []                                                  # per group, per rotation k: its sorted times
+    for g in groups:
+        s, p, t = float(g[0]), float(g[1]), np.asarray(g[2], float)
+        n = max(1, int(round(p / q)))
+        rot.append([np.sort(s + np.mod(t - s + k * q, p)) for k in range(n)])
+    # events (time, order, kind, index); at one time: births, anchors, don't-care events, deaths
+    ev = []
+    for gi, g in enumerate(groups):
+        if len(g[2]):
+            ev.append((float(g[0]) - tol, 0, "b", gi))
+            ev.append((float(g[0]) + float(g[1]) + 3 * tol, 3, "d", gi))
+    ev += [(float(at[i]), 1, "a", int(i)) for i in np.flatnonzero(ins)]
+    ev += [(float(e) + 2 * tol, 2, "c", j) for j, e in enumerate(dc)]
+    ev.sort(key=lambda x: (x[0], x[1], x[3]))
+    states: dict = {(): 1.0}    # live groups in birth order: (group, k, used prediction indices, how many are final)
+    up_t: list[float] = []
+    up_p: list[float] = []
+
+    def settle(states: dict, now: float, gone: int | None = None) -> dict:
+        """Predictions no anchor or don't-care event can reach any more (before now - 3 tol; all of group `gone`):
+        the unused ones counted unmatched; they leave the state."""
+        out: dict = {}
+        for st, pr in states.items():
+            new = []
+            for gi, k, used, done in st:
+                x = rot[gi][k]
+                lim = len(x) if gi == gone else int(np.searchsorted(x, now - 3 * tol, side="left"))
+                if lim > done:
+                    for i in range(done, lim):
+                        if i not in used:
+                            up_t.append(float(x[i]))
+                            up_p.append(pr)
+                    used = frozenset(i for i in used if i >= lim)
+                    done = lim
+                if gi != gone:
+                    new.append((gi, k, used, done))
+            key = tuple(new)
+            out[key] = out.get(key, 0.0) + pr
+        return out
+
+    for now, _, kind, idx in ev:
+        if kind == "b":
+            n = len(rot[idx])
+            nxt: dict = {}
+            for st, pr in states.items():
+                for k in range(n):
+                    key = st + ((idx, k, frozenset(), 0),)
+                    nxt[key] = nxt.get(key, 0.0) + pr / n
+            states = nxt
+            continue
+        if kind == "d":
+            states = settle(states, now, gone=idx)
+            continue
+        states = settle(states, now)
+        x0 = float(at[idx]) if kind == "a" else float(dc[idx])
+        nxt = {}
+        for st, pr in states.items():
+            best = None                                       # (time, live slot, index): the earliest free one
+            for li, (gi, k, used, done) in enumerate(st):
+                x = rot[gi][k]
+                i = max(done, int(np.searchsorted(x, x0 - tol, side="left")))
+                while i < len(x) and x[i] <= x0 + tol:
+                    if i not in used:
+                        if best is None or x[i] < best[0]:
+                            best = (float(x[i]), li, i)
+                        break
+                    i += 1
+            if best is None:
+                key = st
+            else:
+                if kind == "a":
+                    pa[idx] += pr
+                lst = list(st)
+                gi, k, used, done = lst[best[1]]
+                lst[best[1]] = (gi, k, used | {best[2]}, done)
+                key = tuple(lst)
+            nxt[key] = nxt.get(key, 0.0) + pr
+        states = nxt
+    if states != {(): 1.0} and any(st for st in states):
+        raise AssertionError("the sweep ended with live groups")   # every group's death is an event
+    ut, upp = np.asarray(up_t, float), np.asarray(up_p, float)
+    nan = float("nan")
+    out: dict = {k: [] for k in ("F_f", "F_u", "m", "ua", "up", "Mw", "Uaw", "scored", "anchored")}
+    for w0 in starts:
+        w1 = w0 + WIN_S
+        if not (w0 >= span[0] and w1 <= span[1]):
+            for k, v in (("F_f", nan), ("F_u", nan), ("m", 0.0), ("ua", 0.0), ("up", 0.0), ("Mw", 0.0),
+                         ("Uaw", 0.0), ("scored", False), ("anchored", False)):
+                out[k].append(v)
+            continue
+        a = ins & (at >= w0) & (at < w1)
+        M, Ua = float((wt * pa)[a].sum()), float((wt * (1.0 - pa))[a].sum())
+        up = float(upp[(ut >= w0) & (ut < w1)].sum())
+        den = 2 * M + Ua + up
+        f = 2 * M / den if den > 0 else nan
+        out["F_f"].append(f)
+        out["F_u"].append(f if a.any() else nan)
+        out["m"].append(float(pa[a].sum()))
+        out["ua"].append(float((1.0 - pa[a]).sum()))
+        out["up"].append(up)
+        out["Mw"].append(M)
+        out["Uaw"].append(Ua)
+        out["scored"].append(True)
+        out["anchored"].append(bool(a.any()))
+    return out
+
+
 def micro_f(rec: dict, mask=None, reading: str = "f") -> float:
     """A track's lock F from its windows' counts summed (micro), not a mean of per-window F: segment-based sound
     event detection accumulates TP, FP and FN "over the entire test data, and the metrics are calculated based on the
@@ -933,7 +1073,8 @@ def without(a, b) -> np.ndarray:
 
 def pattern_lock(cycles: list, anchors_t, boundaries_t, starts: list[float], end: float, h: int,
                  phases_list: list[list[float]], weights=None, k: int | None = None,
-                 cap: float = TAU_CAP_S, dontcare=None, null_cycles: list | None = None) -> dict:
+                 cap: float = TAU_CAP_S, dontcare=None, null_cycles: list | None = None,
+                 exact_q: float | None = None) -> dict:
     """One predictor's pattern lock at horizon h. cycles: (start, period s, predicted times[, nb]) per tracker cycle,
     on the label clock (an empty cycle abstains: no false predictions, and its anchors are misses). The chance level:
     the same score after rotate_cycles by each draw's phases (the caller's: deciding_phases for every row that
@@ -943,7 +1084,10 @@ def pattern_lock(cycles: list, anchors_t, boundaries_t, starts: list[float], end
     null_cycles: the cycles the draws rotate instead of `cycles` (bar_cycles: the bar null), already at horizon h,
     scored on the real predictions' span; phases_list then holds their phases. None: the per-cycle null.
     dontcare: events that are neither anchors nor false (lock_match). At h = 1 also the re-lock per boundary (relock, real and per draw; `end` is its cap at the end of the track, which
-    the caller sets no later than the predictions' span), the lock share and the break predictions."""
+    the caller sets no later than the predictions' span), the lock share and the break predictions.
+    exact_q: the music's 16th (s): the chance level is the null's exact expectation (expected_lock_windows, 2026-12-22)
+    instead of the draws' mean, its one "draw" the expected counts (so lock_micro, record and every reader of the draws
+    take it unchanged); phases_list then feeds only the re-lock's null (relock_null), and may be empty."""
     pred, span = horizon_predictions(cycles, h)
     real = lock_windows(anchors_t, pred, span, starts, weights, dontcare=dontcare)
     draws = []
@@ -954,15 +1098,18 @@ def pattern_lock(cycles: list, anchors_t, boundaries_t, starts: list[float], end
             p0, s0 = horizon_predictions(rotate_cycles(null_cycles, ph), 1)[0], span
         draws.append(lock_windows(anchors_t, p0, s0, starts, weights, dontcare=dontcare))
     out: dict = {"real": real, "pred": pred, "span": span, "draws": draws}
+    if exact_q is not None:
+        groups = null_groups(cycles, h) if null_cycles is None else null_cycles
+        out["draws"] = [expected_lock_windows(groups, anchors_t, span, starts, exact_q, weights, dontcare=dontcare)]
     out["micro"] = lock_micro(out)
     for r in ("f", "u"):
-        f0 = null_mean([d[f"F_{r}"] for d in draws], len(starts))
+        f0 = null_mean([d[f"F_{r}"] for d in out["draws"]], len(starts))
         out[f"F0_{r}"] = f0
         out[f"PL_{r}"] = np.asarray(real[f"F_{r}"], float) - f0
     if h == 1:
         out["relock"] = relock(anchors_t, real["inside"], real["matched"], real["unmatched"], boundaries_t, end, k, cap)
         out["relock_null"] = [relock(anchors_t, d["inside"], d["matched"], d["unmatched"], boundaries_t, end, k, cap)
-                              for d in draws]
+                              for d in draws]   # the draws' own matches (the exact chance level has none)
         out["lock_share"] = lock_share(anchors_t, real["inside"], real["matched"], real["unmatched"], k)
         out["break"] = break_rate(without(pred, real["ignored"]), anchors_t, span, starts)
     return out
