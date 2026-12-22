@@ -742,17 +742,16 @@ def expected_lock_windows(groups: list, anchors_t, span: tuple[float, float], st
     """lock_windows' per-window counts expected under the null, exactly: the chance level without draws (2026-12-22;
     owner: "build the exact chance level in the scorer"). groups: (start, period s, predicted times, ...) as
     rotate_cycles reads them; each is rotated by a uniform whole number k of the music's 16ths q, k in [0, n),
-    n = round(period / q) (at least 1: grid_phases' draw), all groups independently.
-    How: lock_match's anchor matching is a maximum one-to-one matching within +-tol, and on a line with one tolerance
-    for every pair, taking the anchors in time order and giving each the earliest free prediction within tol is a
-    maximum matching (points against equal-length intervals, earliest deadline first). So one sweep in time carries the
-    distribution over the live groups' rotations and the predictions they have used: a group is born tol before its
-    start (no earlier anchor reaches it) and dies 3 tol after its end; a don't-care event takes the earliest free
-    prediction within tol (lock_match's second matching) 2 tol after its time, when no anchor can still take those
-    predictions; a prediction that no anchor or event can reach any more is counted unmatched, at its time, with its
-    state's probability. Identical states merge, so the work is the live groups' rotations, not their product over the
-    track. Exact for the matched counts; among matchings of equal size the scorer's closest-first choice can leave a
-    different item unmatched, which moves a count between windows only when the two sit in different windows.
+    n = round(period / q) (at least 1: grid_phases' draw), all groups independently. The expectation is the mean over
+    every joint rotation, which no enumeration reaches on a track (n^cycles), but lock_match decides each cluster on its
+    own: a run of anchors, predictions and don't-care events, each within tol of the next, is matched by pair_index
+    whatever lies beyond it (closest pairs first, then augmenting paths, both inside the run; then the don't-care events
+    against the run's unmatched predictions). So one sweep in time carries the distribution over the live groups'
+    rotations with each state's open cluster; when the next item is more than tol past the cluster's last, the cluster
+    is closed and decided by lock_match itself (its outcome cached by content), its matched anchors and unmatched
+    predictions counted with the state's probability. A group is born tol before its start (no earlier item reaches its
+    predictions) and leaves the state once its last prediction is in a cluster; identical states merge, so the work
+    is the live groups' rotations, not their product over the track. Exact: the same matching on the same clusters.
     Returns lock_windows' keys for the counts (Mw, Uaw, up, m, ua; floats), F_f / F_u from them, scored, anchored."""
     if not q > 0:
         raise ValueError(f"the 16th must be > 0 s, not {q}")
@@ -768,82 +767,87 @@ def expected_lock_windows(groups: list, anchors_t, span: tuple[float, float], st
     for g in groups:
         s, p, t = float(g[0]), float(g[1]), np.asarray(g[2], float)
         n = max(1, int(round(p / q)))
-        rot.append([np.sort(s + np.mod(t - s + k * q, p)) for k in range(n)])
-    # events (time, order, kind, index); at one time: births, anchors, don't-care events, deaths
-    ev = []
-    for gi, g in enumerate(groups):
-        if len(g[2]):
-            ev.append((float(g[0]) - tol, 0, "b", gi))
-            ev.append((float(g[0]) + float(g[1]) + 3 * tol, 3, "d", gi))
-    ev += [(float(at[i]), 1, "a", int(i)) for i in np.flatnonzero(ins)]
-    ev += [(float(e) + 2 * tol, 2, "c", j) for j, e in enumerate(dc)]
-    ev.sort(key=lambda x: (x[0], x[1], x[3]))
-    states: dict = {(): 1.0}    # live groups in birth order: (group, k, used prediction indices, how many are final)
+        rot.append([tuple(np.sort(s + np.mod(t - s + k * q, p)).tolist()) for k in range(n)])
+    # the fixed items in time order: anchors (inside the span) and don't-care events; births before items at a time
+    items = sorted([(float(at[i]), 1, "a", int(i)) for i in np.flatnonzero(ins)]
+                   + [(float(e), 1, "c", j) for j, e in enumerate(dc)]
+                   + [(float(g[0]) - tol, 0, "b", gi) for gi, g in enumerate(groups) if len(g[2])],
+                   key=lambda x: (x[0], x[1], x[3]))
     up_t: list[float] = []
     up_p: list[float] = []
+    cache: dict = {}
 
-    def settle(states: dict, now: float, gone: int | None = None) -> dict:
-        """Predictions no anchor or don't-care event can reach any more (before now - 3 tol; all of group `gone`):
-        the unused ones counted unmatched; they leave the state."""
-        out: dict = {}
-        for st, pr in states.items():
-            new = []
-            for gi, k, used, done in st:
-                x = rot[gi][k]
-                lim = len(x) if gi == gone else int(np.searchsorted(x, now - 3 * tol, side="left"))
-                if lim > done:
-                    for i in range(done, lim):
-                        if i not in used:
-                            up_t.append(float(x[i]))
-                            up_p.append(pr)
-                    used = frozenset(i for i in used if i >= lim)
-                    done = lim
-                if gi != gone:
-                    new.append((gi, k, used, done))
-            key = tuple(new)
-            out[key] = out.get(key, 0.0) + pr
-        return out
-
-    for now, _, kind, idx in ev:
-        if kind == "b":
-            n = len(rot[idx])
-            nxt: dict = {}
-            for st, pr in states.items():
-                for k in range(n):
-                    key = st + ((idx, k, frozenset(), 0),)
-                    nxt[key] = nxt.get(key, 0.0) + pr / n
-            states = nxt
-            continue
-        if kind == "d":
-            states = settle(states, now, gone=idx)
-            continue
-        states = settle(states, now)
-        x0 = float(at[idx]) if kind == "a" else float(dc[idx])
-        nxt = {}
-        for st, pr in states.items():
-            best = None                                       # (time, live slot, index): the earliest free one
-            for li, (gi, k, used, done) in enumerate(st):
-                x = rot[gi][k]
-                i = max(done, int(np.searchsorted(x, x0 - tol, side="left")))
-                while i < len(x) and x[i] <= x0 + tol:
-                    if i not in used:
-                        if best is None or x[i] < best[0]:
-                            best = (float(x[i]), li, i)
-                        break
-                    i += 1
-            if best is None:
-                key = st
+    def decide(cl: tuple, pr: float) -> None:
+        """A closed cluster (anchor indices, prediction times, don't-care indices), decided as lock_match decides it."""
+        ai, pt, ci = cl
+        if not pt:
+            return                                            # anchors alone: missed; events alone: nothing
+        if len(pt) == 1 and len(ai) <= 1 and not ci:
+            if ai:
+                pa[ai[0]] += pr                               # one anchor, one prediction, within tol: a pair
             else:
-                if kind == "a":
-                    pa[idx] += pr
-                lst = list(st)
-                gi, k, used, done = lst[best[1]]
-                lst[best[1]] = (gi, k, used | {best[2]}, done)
-                key = tuple(lst)
+                up_t.append(pt[0])
+                up_p.append(pr)
+            return
+        res = cache.get(cl)
+        if res is None:
+            _, matched, un, _ = lock_match(at[list(ai)], np.asarray(pt), span, tol,
+                                           dc[list(ci)] if ci else None)
+            res = ([ai[i] for i in np.flatnonzero(matched)], [float(u) for u in un])
+            cache[cl] = res
+        for i in res[0]:
+            pa[i] += pr
+        for u in res[1]:
+            up_t.append(u)
+            up_p.append(pr)
+
+    def advance(st: tuple, cl: tuple, last: float, until: float, pr: float):
+        """The state's predictions before `until` joined in time order (each closing the open cluster when more than
+        tol past its last item); groups whose predictions are all in leave."""
+        ai, pt, ci = cl
+        while True:
+            nxt, slot = None, -1
+            for li, (gi, k, i) in enumerate(st):
+                x = rot[gi][k]
+                if i < len(x) and x[i] < until and (nxt is None or x[i] < nxt):
+                    nxt, slot = x[i], li
+            if nxt is None:
+                break
+            if (ai or pt or ci) and nxt - last > tol + EPS_T:
+                decide((ai, pt, ci), pr)
+                ai, pt, ci = (), (), ()
+            pt = pt + (nxt,)
+            last = nxt
+            gi, k, i = st[slot]
+            st = st[:slot] + ((gi, k, i + 1),) + st[slot + 1:]
+        st = tuple(g for g in st if g[2] < len(rot[g[0]][g[1]]))
+        return st, (ai, pt, ci), last
+
+    # state: (live groups as (group, k, predictions joined), open cluster, its last item's time) -> probability
+    states: dict = {((), ((), (), ()), -math.inf): 1.0}
+    for now, _, kind, idx in items:
+        nxt: dict = {}
+        for (st, cl, last), pr in states.items():
+            st, cl, last = advance(st, cl, last, now, pr)
+            if kind == "b":
+                for k in range(len(rot[idx])):
+                    key = (st + ((idx, k, 0),), cl, last)
+                    nxt[key] = nxt.get(key, 0.0) + pr / len(rot[idx])
+                continue
+            ai, pt, ci = cl
+            if (ai or pt or ci) and now - last > tol + EPS_T:
+                decide(cl, pr)
+                ai, pt, ci = (), (), ()
+            if kind == "a":
+                ai = ai + (idx,)
+            else:
+                ci = ci + (idx,)
+            key = (st, (ai, pt, ci), now)
             nxt[key] = nxt.get(key, 0.0) + pr
         states = nxt
-    if states != {(): 1.0} and any(st for st in states):
-        raise AssertionError("the sweep ended with live groups")   # every group's death is an event
+    for (st, cl, last), pr in states.items():
+        st, cl, last = advance(st, cl, last, math.inf, pr)
+        decide(cl, pr)
     ut, upp = np.asarray(up_t, float), np.asarray(up_p, float)
     nan = float("nan")
     out: dict = {k: [] for k in ("F_f", "F_u", "m", "ua", "up", "Mw", "Uaw", "scored", "anchored")}

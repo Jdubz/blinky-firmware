@@ -21,16 +21,16 @@ import confidence_study as C  # noqa: E402
 TOL = C.PL_TOL
 
 
-def track(seed: int, n_cyc: int = 9, period: float = 0.5, jitter: float = 0.06):
-    """Cycles of about `period` s from 0 with starts jittered (overlaps and gaps), 1-3 predictions each, anchors near a
-    jittered grid and two don't-care events."""
+def track(seed: int, n_cyc: int = 9, period: float = 0.5, jitter: float = 0.06, overlap: float = 0.0):
+    """Cycles of about `period` s from 0 with starts jittered (overlaps and gaps; `overlap` s more of each cycle under
+    the next), 1-3 predictions each, anchors near a jittered grid and two don't-care events."""
     rng = np.random.default_rng(seed)
     cyc, s = [], 0.0
     for _ in range(n_cyc):
         p = period * (1 + rng.uniform(-0.08, 0.08))
         t = np.sort(s + rng.uniform(0, p, rng.integers(1, 4)))
         cyc.append((s, p, t, 8))
-        s += p + rng.uniform(-jitter, jitter)
+        s += p - overlap + rng.uniform(-jitter, jitter)
     end = cyc[-1][0] + cyc[-1][1]
     grid = np.arange(0.0, end, 0.125)
     at = np.sort((grid + rng.normal(0, 0.012, len(grid)))[rng.random(len(grid)) < 0.4])
@@ -84,6 +84,16 @@ def test_rot16_equals_the_enumeration(seed):
     ex = C.expected_lock_windows(cyc, at, span, starts, q, dontcare=dc)
     br = brute(cyc, at, span, starts, q, dc)
     assert same(ex, br), (seed, {k: (ex[k], br[k]) for k in br})
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_overlapping_cycles(seed):
+    """Restated cycles (a third of the tracker's transitions move by over a 16th): each cycle runs 0.15 s under the
+    next, so an anchor two groups can reach is common."""
+    cyc, at, dc = track(300 + seed, overlap=0.15)
+    q = 0.25
+    span, starts = (0.0, cyc[-1][0] + cyc[-1][1]), [0.0]
+    assert same(C.expected_lock_windows(cyc, at, span, starts, q, dontcare=dc), brute(cyc, at, span, starts, q, dc))
 
 
 @pytest.mark.parametrize("seed", range(3))
@@ -146,7 +156,7 @@ def test_mutant_one_group_at_a_time_fails():
     """Scoring each group alone counts an anchor two overlapping cycles can reach twice: it misses the enumeration."""
     bad = 0
     for seed in range(6):
-        cyc, at, dc = track(seed)
+        cyc, at, dc = track(300 + seed, overlap=0.15)
         span, starts = (0.0, cyc[-1][0] + cyc[-1][1]), [0.0]
         if not same(one_at_a_time(cyc, at, span, starts, 0.25, dc), brute(cyc, at, span, starts, 0.25, dc)):
             bad += 1
