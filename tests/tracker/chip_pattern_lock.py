@@ -31,7 +31,7 @@ envelope of (line time - sf x FRAME_S), its minimum over CLOCK_CHUNK_S chunks fi
 against the host's), the same earliest-estimate reading `pln`'s hits use. A run whose envelope strays from its line
 by more than CLOCK_TOL_S fails loudly. Each predictor's cycle is then (start, period, its bins at j P / n of the
 period, n), exactly as the host's pattern_signal_study places them, and both are scored by the same rule at h = 1, 2
-and 4 on the same cycles (one rot-16ths draw set for both). Both predictors are at the run's measured lag (the host
+and 4 on the same cycles, against the exact rot-16ths chance level (confidence_study.expected_lock_windows). Both predictors are at the run's measured lag (the host
 puts the fold at the onset lag, 2 ms after the kick events': far inside the 50 ms tolerance).
 
 Rows from the record (plan 4.27's, the phase 4 proposal's):

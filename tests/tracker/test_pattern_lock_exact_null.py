@@ -161,3 +161,20 @@ def test_mutant_one_group_at_a_time_fails():
         if not same(one_at_a_time(cyc, at, span, starts, 0.25, dc), brute(cyc, at, span, starts, 0.25, dc)):
             bad += 1
     assert bad >= 3, f"the mutant matched the enumeration on {6 - bad} of 6 tracks"
+
+
+def test_bar_null_through_pattern_lock_and_record():
+    """pattern_lock with null_cycles and exact_q gives the enumeration's F0; contribution_study.record reads its one
+    row of expected counts (the same windows as the real score)."""
+    import contribution_study as CS
+    cyc, at, dc = track(400, n_cyc=12)
+    beat = 0.5
+    bars = [b for b in C.bar_cycles(cyc, 1, 0.0, beat) if len(b[2])]
+    pred, span = C.horizon_predictions(cyc, 1)
+    res = C.pattern_lock(cyc, at, [], [0.0], span[1], 1, [], dontcare=dc, null_cycles=bars, exact_q=beat / 4)
+    br = brute(bars, at, span, [0.0], beat / 4, dc)
+    f0 = 2 * br["Mw"][0] / (2 * br["Mw"][0] + br["Uaw"][0] + br["up"][0])
+    assert math.isclose(res["micro"]["f"]["F0"], f0, abs_tol=1e-9)
+    rec = CS.record(res)
+    assert rec["draws"].shape == (1, 3, 1)
+    assert math.isclose(CS.micro_pl(rec, np.ones(1), "f"), res["micro"]["f"]["PL"], abs_tol=1e-12)

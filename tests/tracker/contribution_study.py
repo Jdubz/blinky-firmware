@@ -769,7 +769,8 @@ def shift_pcm(src: Path, dst: Path, n: int) -> float:
 
 def record(res: dict) -> dict:
     """The per-window counts behind a pattern_lock result (h = 1): real (3, W) = matched, missed anchors, unmatched
-    predictions; draws (D, 3, W); which windows are scored and anchored."""
+    predictions; draws (D, 3, W): the null's counts (D = 1, the expected counts, for the exact chance level); which
+    windows are scored and anchored."""
     def cnt(r):
         return np.array([r["Mw"], r["Uaw"], r["up"]], float)
     real = res["real"]
@@ -965,7 +966,7 @@ class TrackInput:
 
 def score_shift(ctx: Ctx, names, inp: TrackInput, anchors: C.Anchors, shift_s: float, end_a: float,
                 grid: dict, full: bool) -> dict:
-    """Every feature's pattern lock on one host-harness run (h = 1, rot-16ths draws). full: keep the per-window
+    """Every feature's pattern lock on one host-harness run (h = 1, the exact rot-16ths and bar chance levels). full: keep the per-window
     records. The source half: the features' masks from the harness; score_masks does the rest."""
     masks = {n: FEATURES[n].fn(ctx) for n in names}
     lags = {n: ctx.lags[FEATURES[n].lag] + shift_s for n in names}
