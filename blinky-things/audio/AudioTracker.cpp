@@ -491,6 +491,7 @@ void AudioTracker::addOssSample(float ungatedFlux) {
 static constexpr int ACF_MIN_LAG = 20;    // ~200 BPM beat rate
 static constexpr int ACF_MAX_LAG = 80;    // ~49 BPM beat rate
 static constexpr int ACF_STEP = 2;
+static constexpr int BAR_PEAK_RADIUS = 2;  // frames: a bar-level candidate's own ACF peak around its nominal lag
 
 void AudioTracker::pushRhythmSample(int src, float x) {
     // The rhythm sources are in [0, 1]: bass flux contrast and mic level are
@@ -805,6 +806,27 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     AcfCandidate* candidates = acfCands_;
     int numCandidates = 0;
 
+    // A bar-level candidate's own evidence (2026-12-22, plan section 9 "The bar candidates' own evidence"): every
+    // multiplied or syncopation-derived candidate sits at the largest unbiased ACF of its source within
+    // BAR_PEAK_RADIUS frames of its nominal lag, and that value is its strength. The nominal lag is quantized (an
+    // integer beat lag times m, or a derived beat rounded before the bar multiplier) and misses a fractional bar by up
+    // to 2 frames, so the radius is that bound, not a fitted constant. Each metrical level's period from its own
+    // periodicity: Klapuri, Eronen & Astola 2006. Until then an ordinary xm candidate carried its parent beat peak's
+    // strength, never its own lag's, and the true bar of a breakbeat lost to the 1.5-beat peak.
+    auto ownPeak = [&](int src, int nominal, int* lagOut) -> float {
+        const int count = sourceCounts[src];
+        const float zeroMean = zeroLags[src] / static_cast<float>(count);
+        float best = -1.0f;
+        int bestLag = nominal;
+        for (int L = nominal - BAR_PEAK_RADIUS; L <= nominal + BAR_PEAK_RADIUS; L++) {
+            if (L <= 0 || L > MAX_PATTERN_LEN || L >= count / 2) continue;
+            const float r = acfCentered(src, L) / static_cast<float>(count - L) / zeroMean;
+            if (r > best) { best = r; bestLag = L; }
+        }
+        *lagOut = bestLag;
+        return clampf(best, 0.0f, 1.0f);
+    };
+
     for (int k = 0; k < ACF_TOP_N; k++) {
         if (beatPeaks[k].strength < 0.01f) continue;
         for (int m = 0; m < ACF_NUM_MULTIPLIERS; m++) {
@@ -819,8 +841,13 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             }
             if (dup) continue;
 
+            float strength = beatPeaks[k].strength;   // the beat itself: its own pass-1 peak
+            if (MULTIPLIERS[m] > 1) {
+                strength = ownPeak(beatPeaks[k].source, cPeriod, &cPeriod);
+                if (strength < 0.05f) continue;
+            }
             if (numCandidates < ACF_MAX_CANDIDATES) {
-                candidates[numCandidates++] = { beatPeaks[k].strength, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
+                candidates[numCandidates++] = { strength, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
             }
         }
     }
@@ -832,9 +859,9 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     // beats, while the true beat lag barely shows up in any source. The bar
     // (4 beats) still correlates strongly. So from each beat peak L derive the
     // beat hypotheses b = 2L/3 (L was 1.5 beats) and 2L/5 (L was 2.5 beats), and
-    // add bar-level candidates at 2b and 4b scored with the ACTUAL ACF at that
-    // lag, not the parent peak's. Wrong hypotheses get a weak ACF and lose in
-    // Pass 2 on their own; nothing is forced. Cost: <= TOP_N*4 table reads.
+    // add bar-level candidates at 2b and 4b, each at its own ACF peak (ownPeak
+    // above). Wrong hypotheses get a weak ACF and lose in Pass 2 on their own;
+    // nothing is forced. Cost: <= TOP_N*4*5 table reads.
     if (syncopatedCandidateScale > 0.0f) {
         static constexpr int FRAC_NUM[ACF_SYNC_FRACS] = { 2, 2 };
         static constexpr int FRAC_DEN[ACF_SYNC_FRACS] = { 3, 5 };
@@ -843,18 +870,11 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             if (beatPeaks[k].strength < 0.01f) continue;
             const int src = beatPeaks[k].source;
             const int count = sourceCounts[src];
-            const float zero = zeroLags[src];  // a beat peak's source passed pass 1's zero-lag check
-            if (zero < 1e-10f) continue;
-            const float zeroMean = zero / static_cast<float>(count);
+            if (zeroLags[src] < 1e-10f) continue;  // a beat peak's source passed pass 1's zero-lag check
             for (int f = 0; f < ACF_SYNC_FRACS; f++) {
-                // b is rounded BEFORE the bar multiplier, so 4-beat candidates
-                // sit on multiples of 4 frames and can miss the exact bar peak
-                // by up to 2 frames (L=56, 2/5 -> 88, true 90). Rounding once
-                // after both factors was measured on edm/: tempo 0.729 ->
-                // 0.735 but phase lock (excess) 0.094 -> 0.091 (more tracks
-                // lock to bar cycles, which phase-lock worse). Phase lock drives
-                // the visuals, so the coarser rounding stays until bar-level
-                // phase alignment itself improves.
+                // b is rounded before the bar multiplier, so a nominal bar sits
+                // on a multiple of 4 frames and can miss the true bar by up to 2
+                // (L=56, 2/5 -> 88, true 90); ownPeak finds the bar's own peak.
                 const int b = (beatPeaks[k].period * FRAC_NUM[f] + FRAC_DEN[f] / 2) / FRAC_DEN[f];
                 if (b < ACF_MIN_LAG) continue;
                 for (int m = 0; m < ACF_SYNC_MULTS; m++) {
@@ -863,37 +883,25 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                     // Dedupe within this source only: the same period from a
                     // weak source (e.g. a flat bass ACF) must not hide the
                     // strong-source version, which is the whole point here.
-                    //
-                    // Same-source ordinary candidates DO suppress a derived one
-                    // at the same period, deliberately. Letting derived bar
-                    // candidates bypass them was measured on edm/: tempo
-                    // 0.729 -> 0.748 but phase lock (excess) 0.094 -> 0.087,
-                    // because more tracks then lock to bar-length cycles.
-                    // Phase lock is what the visuals animate on, so it wins.
-                    //
-                    // An earlier DERIVED candidate nearby is another beat
-                    // hypothesis's bar, not this one's: the bar with the
-                    // higher ACF stays (plan 11). Keeping the first was an
-                    // order accident: on dnb-liquid-jungle the 1.5-beat peak
-                    // at 34 frames gives 92 (ACF 0.20), which hid the 2.5-beat
-                    // peak's 88 (ACF 0.54, the true bar).
-                    bool ordinaryDup = false;
-                    int derivedDup = -1;
+                    // One rule for every same-source candidate within 10%,
+                    // ordinary or derived: the one with the higher own-lag ACF
+                    // stays (2026-12-22). Until then an ordinary candidate always
+                    // suppressed a derived one, a choice #166 made for phase lock,
+                    // the visual target before the pattern lock; and of two derived
+                    // bars the higher ACF stayed (plan 11: dnb-liquid-jungle's 92
+                    // had hidden its true 88).
+                    int dup = -1;
                     for (int c = 0; c < numCandidates; c++) {
-                        if (candidates[c].source != src || abs(cPeriod - candidates[c].period) > cPeriod / 10) continue;
-                        if (!candidates[c].derived) { ordinaryDup = true; break; }
-                        if (derivedDup < 0) derivedDup = c;
+                        if (candidates[c].source == src && abs(cPeriod - candidates[c].period) <= cPeriod / 10) { dup = c; break; }
                     }
-                    if (ordinaryDup) continue;
-                    // Unbiased normalized ACF at the bar lag.
-                    const int overlap = count - cPeriod;
-                    const float acf = clampf(acfCentered(src, cPeriod) / static_cast<float>(overlap) / zeroMean, 0.0f, 1.0f);
+                    int cP = cPeriod;
+                    const float acf = ownPeak(src, cPeriod, &cP);
                     if (acf < 0.05f) continue;
-                    if (derivedDup >= 0) {
-                        if (acf > candidates[derivedDup].acfStrength)
-                            candidates[derivedDup] = { acf, cPeriod, src, SYNC_MULT[m], true };
+                    if (dup >= 0) {
+                        if (acf > candidates[dup].acfStrength)
+                            candidates[dup] = { acf, cP, src, SYNC_MULT[m], true };
                     } else if (numCandidates < ACF_MAX_CANDIDATES) {
-                        candidates[numCandidates++] = { acf, cPeriod, src, SYNC_MULT[m], true };
+                        candidates[numCandidates++] = { acf, cP, src, SYNC_MULT[m], true };
                     }
                 }
             }

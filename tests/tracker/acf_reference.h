@@ -26,6 +26,12 @@ struct AcfRefParams {
     // false: zeros, so the falling flank of a peak below lag 20 counted as a beat peak at 20; the named wrong variant
     // of tests/unit/test_acf_peak_lag.cpp.
     bool seedBelowMinLag = true;
+    // Plan 9 (2026-12-22, "The bar candidates' own evidence"): every multiplied or derived candidate at its source's
+    // largest unbiased ACF within 2 frames of its nominal lag, that value its strength, and one same-source dedupe rule
+    // (the higher ACF stays, ordinary or derived). false: as before (an ordinary xm candidate carries its parent beat
+    // peak's strength at the nominal lag, and suppresses a derived one); the named wrong variant of
+    // tests/unit/test_acf_peak_lag.cpp.
+    bool barOwnPeak = true;
 };
 
 struct AcfRefDecision {
@@ -190,6 +196,28 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     ScoredCandidate candidates[MAX_CANDIDATES] = {};
     int numCandidates = 0;
 
+    // A bar-level candidate's own evidence (AudioTracker's ownPeak): the largest unbiased ACF within 2 frames of the
+    // nominal lag, and its lag.
+    static constexpr int BAR_PEAK_RADIUS = 2;
+    auto ownPeak = [&](int src, int nominal, int* lagOut) -> float {
+        const float* buf = sources[src];
+        const int count = sourceCounts[src];
+        float zero = 0.0f;
+        for (int i = 0; i < count; i++) zero += buf[i] * buf[i];
+        const float zeroMean = zero / static_cast<float>(count);
+        float best = -1.0f;
+        int bestLag = nominal;
+        for (int L = nominal - BAR_PEAK_RADIUS; L <= nominal + BAR_PEAK_RADIUS; L++) {
+            if (L <= 0 || L > MAX_PATTERN_LEN || L >= count / 2) continue;
+            float sum = 0.0f;
+            for (int i = 0; i < count - L; i++) sum += buf[i] * buf[i + L];
+            const float r = sum / static_cast<float>(count - L) / zeroMean;
+            if (r > best) { best = r; bestLag = L; }
+        }
+        *lagOut = bestLag;
+        return clampf(best, 0.0f, 1.0f);
+    };
+
     for (int k = 0; k < TOP_N; k++) {
         if (beatPeaks[k].strength < 0.01f) continue;
         for (int m = 0; m < NUM_MULTIPLIERS; m++) {
@@ -204,8 +232,13 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
             }
             if (dup) continue;
 
+            float strength = beatPeaks[k].strength;
+            if (prm.barOwnPeak && MULTIPLIERS[m] > 1) {
+                strength = ownPeak(beatPeaks[k].source, cPeriod, &cPeriod);
+                if (strength < 0.05f) continue;
+            }
             if (numCandidates < MAX_CANDIDATES) {
-                candidates[numCandidates++] = { beatPeaks[k].strength, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
+                candidates[numCandidates++] = { strength, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
             }
         }
     }
@@ -250,12 +283,30 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                     // weak source (e.g. a flat bass ACF) must not hide the
                     // strong-source version, which is the whole point here.
                     //
-                    // Same-source ordinary candidates DO suppress a derived one
-                    // at the same period, deliberately. Letting derived bar
+                    // The rule before (barOwnPeak = false): same-source ordinary candidates
+                    // DO suppress a derived one at the same period, deliberately. Letting derived bar
                     // candidates bypass them was measured on edm/: tempo
                     // 0.729 -> 0.748 but phase lock (excess) 0.094 -> 0.087,
                     // because more tracks then lock to bar-length cycles.
                     // Phase lock is what the visuals animate on, so it wins.
+                    if (prm.barOwnPeak) {
+                        // AudioTracker's rule since 2026-12-22: the first same-source candidate within 10%, ordinary
+                        // or derived, is replaced when this bar's own-peak ACF is higher (strongerDerivedBar = false
+                        // keeps the first, as plan 11's wrong variant).
+                        int dup = -1;
+                        for (int c = 0; c < numCandidates; c++)
+                            if (candidates[c].source == src && abs(cPeriod - candidates[c].period) <= cPeriod / 10) { dup = c; break; }
+                        int cP = cPeriod;
+                        const float acf = ownPeak(src, cPeriod, &cP);
+                        if (acf < 0.05f) continue;
+                        if (dup >= 0) {
+                            if (prm.strongerDerivedBar && acf > candidates[dup].acfStrength)
+                                candidates[dup] = { acf, cP, src, SYNC_MULT[m], true };
+                        } else if (numCandidates < MAX_CANDIDATES) {
+                            candidates[numCandidates++] = { acf, cP, src, SYNC_MULT[m], true };
+                        }
+                        continue;
+                    }
                     bool ordinaryDup = false;
                     int derivedDup = -1;
                     for (int c = 0; c < numCandidates; c++) {
