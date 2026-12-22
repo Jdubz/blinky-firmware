@@ -25,6 +25,13 @@
  *      Wrong variant (seedBelowMinLag = false, the detector starts from zeros): lag 20 "rose" from 0 and enters as a
  *      beat peak. It must fail the check.
  *
+ *   7. A breakbeat bar (kicks on 16ths 0, 6, 10, snares 4, 12, 8th hats) at 120-180 BPM by 4, onsets at fractional
+ *      frames (2026-12-22, plan 9 "The bar candidates' own evidence"). Its 1.5- and 2.5-beat ACF peaks are strong and its
+ *      true beat weak; the bar repeats exactly. Every multiplied or derived candidate at its own ACF peak (within 2 frames
+ *      of its nominal lag, that value its strength): the decision is in the beat's family at all but 2 tempos.
+ *      Wrong variant (barOwnPeak = false: an ordinary xm candidate carries its parent's strength at the nominal lag and
+ *      suppresses a derived bar): it misses the family at most tempos (x1.5). It must fail the check.
+ *
  * Compile and run (CI: pr-validation.yml, the tracker harness job):
  *   g++ -std=c++17 -O2 -I blinky-things tests/unit/test_acf_peak_lag.cpp -o build/test_acf_peak_lag
  *   build/test_acf_peak_lag
@@ -56,6 +63,10 @@ static int decide(float period, float decay, bool exact) {
     const int counts[3] = { N, N, N };
     AcfRefParams prm{0.2f, 1.0f, 0.8f};   // AudioTracker's defaults (plpDecayRate, syncopatedCandidateScale, tempoPriorWidth)
     prm.exactPeakLag = exact;
+    // The rounded-vertex variant is read as it was written (2026-12-07), before the bar candidates took their own ACF
+    // peak: since then a x2 candidate finds the true double beat (58.6) even from a beat peak rounded to 30, so the
+    // variant alone no longer misses the beat. Each named variant isolates its own mechanism.
+    if (!exact) prm.barOwnPeak = false;
     const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
     if (!d.valid) return -1;
     return d.period / d.multiplier;
@@ -100,9 +111,38 @@ static int decideBar(int bar, const std::vector<float>& hits, const std::vector<
     const int counts[3] = { N, N, N };
     AcfRefParams prm{0.2f, 1.0f, 0.8f};
     prm.strongerDerivedBar = stronger;
+    if (!stronger) prm.barOwnPeak = false;   // the first-stays variant as written (plan 11), before the bars' own peaks
     const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
     if (mult) *mult = d.multiplier;
     return d.valid ? d.period : -1;
+}
+
+// Case 7: a breakbeat bar (kicks on 16ths 0, 6, 10; snares 4, 12; 8th hats at a third of the weight) at `bpm`, one-frame
+// attack, decay 0.3, onsets at their fractional frames (+0.4). Returns the decision's period over the beat (0: none).
+static float breakbeatRatio(float bpm, bool own) {
+    const float beat = 62.5f * 60.0f / bpm, s16 = beat / 4.0f;
+    std::vector<float> lvl(N, 0.0f), zero(N, 0.0f);
+    const int kick[] = {0, 6, 10}, snare[] = {4, 12};
+    for (float b0 = 0.4f; b0 < N; b0 += 4.0f * beat) {
+        auto hit = [&](float t, float w) { float v = w; for (int i = static_cast<int>(t); i < N && v > 1e-4f; i++, v *= 0.3f) lvl[i] += v; };
+        for (int k : kick) hit(b0 + k * s16, 1.0f);
+        for (int k : snare) hit(b0 + k * s16, 0.8f);
+        for (int k = 0; k < 16; k += 2) hit(b0 + k * s16, 0.3f);
+    }
+    double mean = 0.0;
+    for (float x : lvl) mean += x;
+    mean /= N;
+    for (float& x : lvl) x -= static_cast<float>(mean);
+    const float* src[3] = { zero.data(), zero.data(), lvl.data() };
+    const int counts[3] = { N, N, N };
+    AcfRefParams prm{0.2f, 1.0f, 0.8f};
+    prm.barOwnPeak = own;
+    const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
+    return d.valid ? static_cast<float>(d.period) / beat : 0.0f;
+}
+static bool inFamily(float ratio) {
+    for (float m : {1.0f, 2.0f, 4.0f}) if (std::fabs(ratio / m - 1.0f) <= 0.04f) return true;
+    return false;
 }
 
 int main() {
@@ -124,6 +164,18 @@ int main() {
     EXPECT(!hasPeakIn(fl, 19, 21), "18.4-frame smeared train: a beat peak at 19..21 (the flank of the 18-frame peak)");
     EXPECT(hasPeakIn(fl, 36, 38), "18.4-frame smeared train: no beat peak at 36..38 (its own second peak)");
     EXPECT(hasPeakIn(flOld, 19, 21), "the wrong variant (detector from zeros) must report the lag-20 flank peak");
+    // Case 7: the breakbeat over tempos, the decision in the beat's family (x1, x2, x4 within 4%) with the bars' own
+    // peaks; the wrong variant (barOwnPeak = false, the parent's strength at the nominal lag) must miss it on most.
+    int fam = 0, famOld = 0, n7 = 0;
+    std::printf("breakbeat period / beat, own peak (as before):");
+    for (float bpm = 120.0f; bpm <= 180.0f; bpm += 4.0f) {
+        const float r = breakbeatRatio(bpm, true), rOld = breakbeatRatio(bpm, false);
+        fam += inFamily(r); famOld += inFamily(rOld); n7++;
+        std::printf(" %.0f:%.2f(%.2f)", bpm, r, rOld);
+    }
+    std::printf("\n");
+    EXPECT(fam >= n7 - 2, "breakbeat: in the beat's family at %d of %d tempos, want all but 2", fam, n7);
+    EXPECT(famOld <= n7 / 2, "the wrong variant (parent strength, nominal lag) must miss the family at most tempos: %d of %d", famOld, n7);
     std::printf("flank train peaks:");
     for (int k = 0; k < 5; k++) std::printf(" %d(%.2f)", fl.beatPeakLag[k], fl.beatPeakStrength[k]);
     std::printf("; from zeros:");
