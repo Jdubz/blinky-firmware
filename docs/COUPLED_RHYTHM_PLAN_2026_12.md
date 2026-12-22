@@ -6498,10 +6498,38 @@ None is adopted.
 - `test_acf_peak_lag` case 6: an 18.4-frame smeared train has no beat peak at 19–21. The from-zeros variant reports one at 20 (0.45).
 - A3's breakdown (§4.6's note on S3's remap): the break's last decision was this flank, source 1's lag 20 × 3 = 60 (2.05 beats). It is now the true 3-beat cycle, 87 frames. K_freeze's entry tests had passed on the artifact: its 60-frame cycle put three predictions in the entry's beat, one 32 ms from it. With 87 frames against 87.9, the frozen fold drifts over the 15 s gap and predicts the return 192 ms early. The memory holds (K predicts nothing there) and the grid doesn't. The two tests now ask for the entry's beat, not 50 ms. The lock's asserts are unchanged and pass.
 
+**Where the lock fails on the chips (job `95a4b6cd30e0`, bar null).** Trap is now mid-pack (K_gate 0.24 / 0.28 against the fold's 0.11 / 0.16). The lowest two on both chips:
+- dubstep-edm-halftime: K_gate ≈ 0.
+- dnb-energetic-breakbeat: 0.08–0.09.
+
+On dubstep (180 BPM grid, beat 20.83 frames), 65% of decisions sit at 22 frames. That is source 2's broad level hump (r(22) 0.306, r(41) < 0), not the beat. It takes pass 1's slot from source 0's true 21 (r 0.308, whose strength comes from the step-2 grid's parabola, about 0.24). The screens below were exploratory, on clean audio, against K_gate_bar:
+
+| change | K_gate_bar | dubstep off-family |
+|---|---|---|
+| a peak's strength = r at its exact lag | +0.006 | 0.65 → 0.70 |
+| the 10% merge within a source only | +0.012 (fold −0.046) | 0.76 |
+| both | +0.014 | 0.79 |
+| pass 1 without source 2 (mic level) | −0.101 | 0.56 |
+| pass 1 without sources 1 and 2 | −0.061 | 0.55 |
+
+The level source carries the period on most tracks. Without it, dubstep (+0.13) and dnb-energetic (+0.10) gain, but the mean falls far. Every principled change to the period decision screened on 2026-12-21 traded tracks against each other, and none moved the mean by +0.02. The decision looks near a local optimum for this candidate set.
+
+**Checked and not built.**
+- The switch rate's zero start: real only at boot. The count is reset only there, and in a set it carries the previous track's 30 s.
+- The trim's tie rule, which drops the newest tied epoch first: K_gate_bar −0.002.
+- The scorer's look-back: a cycle starts about 1 frame before its report, and the fold's epochs are whole periods before it (mutant 8). There is no peek.
+
+**The lock's sub-frame spread.** Each variant was run at frame shifts 0, ±0.25 and ±0.5 on clean audio. The range of PL_f across the shifts on a track:
+- the fold: 0.033;
+- K_snare: 0.052;
+- K_gate: 0.054 (max 0.133).
+
+Replaying stage D's shift-0 events into the shifted runs widens it rather than narrowing it (K_gate 0.079). The spread is the whole system's sensitivity to small timing changes, not stage D's flips. Per-track differences under about 0.05 from one run are inside it; means over 18 tracks are not.
+
 **Also measured, not yet built.**
 - Stage D's event flips with the frame phase (sample shifts 0 / 64 / 128 / 192, clean audio): a candidate is present at 0.94 of the human kicks and snares and flips at 0.03, but the event flips at 0.19 (up to 0.33).
   - Its features read the hop = window 16 ms Hamming frame, not the overlapped onset STFT (512 points, hop 128) that already exists.
-  - A held-out refit on the overlapped frames is the next study.
+  - A held-out refit on the overlapped frames would steady the events. Shelved as a consistency fix by the spread result above.
 
 ### The chance level's bias against bar knowledge, and the bar null (2026-12-21; a scorer fix, reported beside rot-16ths)
 
