@@ -1017,8 +1017,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         bool explained = false;
         for (int i = 0; i < interp.numPrimes && !explained; i++)
             explained = !NestedPeriod::showsMore(NestedPeriod::byDivisor(cBuf, cCount, cPeriod, periodF,
-                                                                         interp.primes[i], acfJobDecay_, nestSum_,
-                                                                         NEST_CAP));
+                                                                         interp.primes[i], nestSum_, NEST_CAP));
         if (explained) continue;
         float* fold = scratchFold_;
         memset(fold, 0, cPeriod * sizeof(float));

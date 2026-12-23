@@ -529,8 +529,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         if (prm.nestedTest && !prm.nestedAcceptAll) {
             bool explained = false;
             for (int i = 0; i < numPrimes && !explained; i++) {
-                const NestedPeriod::Verdict v = NestedPeriod::byDivisor(cBuf, cCount, cPeriod, stepF, primes[i],
-                                                                       plpDecayRate, nestSum,
+                const NestedPeriod::Verdict v = NestedPeriod::byDivisor(cBuf, cCount, cPeriod, stepF, primes[i], nestSum,
                                                                        MAX_PATTERN_LEN + MAX_PATTERN_LEN / 2,
                                                                        prm.nestedEnvelope ? NestedPeriod::QUANT : 0,
                                                                        prm.nestedSmooth ? NestedPeriod::BOX : 0);

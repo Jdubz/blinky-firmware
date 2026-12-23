@@ -44,7 +44,11 @@
 // place under a frame of jitter. (Its mutant passes case 9, kick trains with nothing to jitter between, and for that
 // the smoothing was briefly removed; case 10 is the case it serves, and its mutant fails there.)
 //
-// Degrees of freedom. The epochs are recency-weighted: Kish's n_eff = (sum w)^2 / sum w^2. The bins are neither
+// Every epoch the buffer holds weighs the same, as in the AoV (each cycle a replicate): under the null the
+// minimum-variance choice. (2026-12-22: the first form reused pass 2's recency weights, exp(-0.2 e); four chance drops
+// in a row at one beat of A10's newest epochs, ~64 % of the weight, then read z 6.8 against 6.2, and 3.1 against 5.8
+// unweighted.) The weight algebra below stays general (w, w2; Kish's n_eff = (sum w)^2 / sum w^2 = epochs here).
+// Degrees of freedom. The bins are neither
 // independent (the smoothing alone correlates neighbours 0.92) nor of equal variance (an onset's bins carry nearly all
 // of it): the repeated-measures case, whose standard answer is the Greenhouse-Geisser epsilon (Greenhouse & Geisser
 // 1959, from Box 1954's theorem on quadratic forms in ANOVA): both mean squares are scaled chi-squares on
@@ -121,14 +125,14 @@ struct Verdict;
 inline bool showsMore(const Verdict& v);
 
 // Is a candidate of integer period `period` (its fold's bins), fractional `periodF`, explained by its sub-period
-// periodF / q? Its own pass over the epochs pass 2 folds (newest at count - period, stepped by periodF, weights
-// exp(-decay e); an epoch too near the buffer's start for the margin ends the pass). sum: the caller's storage, cap
-// floats; lb shrinks until the q profiles and the per-bin moments fit it (q (lb + 2 quant) + lb <= cap). quant: the envelope's half-width, box the
-// smoothing's (0: none; the mutants).
+// periodF / q? Its own pass over the epochs pass 2 folds (newest at count - period, stepped by periodF, all weighted
+// alike; an epoch too near the buffer's start for the margin ends the pass). sum: the caller's storage, cap floats; lb
+// shrinks until the q profiles and the per-bin moments fit it (q (lb + 2 quant) + lb <= cap). quant: the envelope's
+// half-width, box the smoothing's (0: none; the mutants).
 // Each class's profile is kept quant bins beyond the lb it is compared on, so the envelope sees an onset a class
 // boundary splits.
-inline Verdict byDivisor(const float* x, int count, int period, float periodF, int q, float decay, float* sum,
-                         int cap, int quant = QUANT, int box = BOX) {
+inline Verdict byDivisor(const float* x, int count, int period, float periodF, int q, float* sum, int cap,
+                         int quant = QUANT, int box = BOX) {
     Verdict r{false, false, 0.0f, 0.0f, 0.0f, 0.0f};
     const float sub = periodF / static_cast<float>(q);
     const int margin = quant + box;   // reads beyond a class's compared bins: the envelope's and the smoothing's
@@ -153,7 +157,7 @@ inline Verdict byDivisor(const float* x, int count, int period, float periodF, i
     float lagSum[LAGS + 1] = {};   // per lag d >= 1: sum of weighted products v_j v_(j+d) within a class
     int epochs = 0;
     for (float start = static_cast<float>(count - period); start >= static_cast<float>(margin); start -= periodF) {
-        const float wt = expf(-decay * static_cast<float>(epochs));
+        const float wt = 1.0f;
         for (int k = 0; k < q; k++) {
             const int s0 = static_cast<int>(start + static_cast<float>(k) * sub + 0.5f) - quant;
             float* row = sum + k * l2;
