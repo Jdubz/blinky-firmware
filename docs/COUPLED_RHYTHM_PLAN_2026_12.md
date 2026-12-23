@@ -66,7 +66,7 @@ The summary of the whole plan as it is now. §7 keeps the history of each item a
 
 **The order (owner, 2026-12-22: "yes, that order is correct").** The owner's model: onsets carry a sonic signature (how much they stand out, their band), not a class; similar onsets that repeat weigh more; any repeated signal counts; unlabelled repeats aren't misses.
 1. **The scorer stops charging unlabelled repeats** (done 2026-12-22, §9 "Unlabelled repeats are don't-care"). The ranking barely moved; the class-free fold stays last unweighted, so weighting by repetition is the gap. A cycle-stability reading is reported beside PL.
-2. **A class-free signature memory**, researched and designed first: each onset's salience and band profile, similar onsets grouped without class names, each group folded on the cycle and weighted by its own predictability; non-onset signals (bass energy, band envelopes, level) folded the same way. In the lock path it replaces the snare score and the kick gate rather than adding to them.
+2. **A class-free signature memory** (built host only and **failed its gate**, 2026-12-22: §9 "K_sig"; `SIGNATURE_MEMORY_DESIGN_2026_12.md`), researched and designed first: each onset's salience and band profile, similar onsets grouped without class names, each group folded on the cycle and weighted by its own predictability; non-onset signals (bass energy, band envelopes, level) folded the same way. In the lock path it replaces the snare score and the kick gate rather than adding to them.
 3. **No choice between beat and bar.** The tracker reports the family; the memory is nested, each finer bin shrunk toward its coarser one by the evidence the two halves differ (no threshold, so nothing flips). K_gate's switch-rate cue counts within-family flaps today, which ties the default to the flapping.
 4. **#537 is re-judged under the new scorer.** Before that: its ordinary ×m bars refine at period / m and fall back to the integer period when that lands more than 1.5 frames away (dubstep: 207 of 1,210 decisions, 17%); and the beat counter the LEDs burst on ticks per cycle, so on trap the bursts move from beats to bars on half the decisions, never measured visually.
 No more tuning of the period decision: every screen since 2026-12-21 landed within ±0.02.
@@ -6632,6 +6632,18 @@ Owner, 2026-12-22: "I suspect we are too focused on onset identification ... ons
 - Off on 40–75% of cycles on 8 tracks: breakbeat-bg 0.70, garage 0.75, dubstep 0.72, dnb-energetic 0.69, dnb-liquid 0.59, amapiano 0.47, trap 0.42, techno-machine 0.40.
 - Changes to or from off: up to 23.5 a minute (trap, techno-machine), about one every 2.5 s. Within the family up to 11.3 a minute (reggaeton), 9.5 (techno-dub).
 - The steady tracks (techno-minimal, trance) change under 2 a minute. These are the counts the LEDs would see as jumps; PL can't see them.
+
+### K_sig: groups weighted by their own record (2026-12-22; host only, failed the gate, removed)
+
+Step 2 of the order. Design, gate and what was learned: `SIGNATURE_MEMORY_DESIGN_2026_12.md`. K_soft's candidates, grouped by the 11 band attack dBs (leader clustering, 6 dB RMS, 8 groups), each group weighted by its prequential chance-corrected F gain (α 0.97, floored at 0) in place of `pHit`, times salience.
+
+| | fold | sfold_onsets | K_snare | K_soft | K_gate | K_sig |
+|---|---|---|---|---|---|---|
+| mean PL_f (18, bar null, repeats don't-care, 5 shifts) | 0.251 | 0.199 | 0.251 | 0.315 | 0.270 | **0.087** |
+
+- K_sig − K_soft −0.227, 97.5% CI [−0.334, −0.142], 17 of 18 tracks down by more than 0.05: a miss. The code was removed; its last version is PR #541's commit 83dd69e3.
+- Two build defects came before that number, both lessons for any future record: a record must score a cycle whose candidates are all stored (they arrive 2 frames late, so the cycle that just ended charged every end-of-cycle sound a miss: the kicks' group was floored on techno-deep), and groups that predict different hits must add in one fold (a mean of each group's normalised fold put every peak under the peak rule's level).
+- Not measured: uniform group weights on the same candidates, so whether the records choose worse than no choice.
 
 ### The exact chance level (2026-12-22; a scorer fix, no draws)
 
