@@ -441,7 +441,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     bnd = C.lock_boundaries(breaks, owner or [])
     g = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), o0["end_a"])
     q = g["beat_s"] / 4
-    minor, minor_src = C.minor_hits(labels)
+    minor, minor_src = C.dontcare_events(labels, CORPUS / f"{stem}.onsets_consensus.json", g["beat_s"])
     cycles0 = {p: PS.lock_cycles(chip_masks_of(o0["cc"]["cycles"][p]), lags0[p]) for p in PREDICTORS}
     sc = PS.score_track(cycles0, anchors, bnd, kicks, snares, starts, end, g, minor, predictors=PREDICTORS)
     # the lock state on the label clock, per predictor (shift 0)

@@ -655,7 +655,8 @@ class Truth:
         self.bnd = C.lock_boundaries(C.label_breaks(labels.kicks), C.owner_markers(corpus, stem) or [])
         self.grid = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), float(track_s))
         self.q = self.grid["beat_s"] / 4
-        self.minor, self.minor_src = C.minor_hits(labels)
+        self.minor, self.minor_src = C.dontcare_events(labels, corpus / f"{stem}.onsets_consensus.json",
+                                                       self.grid["beat_s"])
 
 
 # --- one run on one chip -----------------------------------------------------------------------------------------------

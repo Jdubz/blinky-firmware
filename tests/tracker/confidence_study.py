@@ -1067,6 +1067,68 @@ def minor_hits(labels) -> tuple[np.ndarray, str]:
     return t, f"load_drum_labels minor_kicks + minor_snares ({len(t)})"
 
 
+REPEAT_BEATS = (1.0, 2.0, 4.0)   # unlabelled_repeats: the lags, in human beats, at which an unlabelled onset repeats
+
+
+def consensus_onsets(path) -> np.ndarray:
+    """The corpus's offline onset consensus for a track (<stem>.onsets_consensus.json: the detectors' agreed onsets,
+    computed off the chip and the harness), sorted times in s. A missing or malformed file raises: the don't-care set
+    is never silently empty."""
+    data = json.loads(Path(path).read_text())
+    if not isinstance(data.get("onsets"), list):
+        raise ValueError(f"{path}: no 'onsets' list")
+    return np.sort(np.asarray([float(o["time"]) for o in data["onsets"]], float))
+
+
+def unlabelled_repeats(onsets, labelled, beat_s: float, tol: float = PL_TOL,
+                       lags: tuple = REPEAT_BEATS) -> np.ndarray:
+    """The real, repeating events the labels don't name (owner, 2026-12-22: "the labels only name the most important
+    kick and snare events, other unlabeled repeated onsets should not be considered misses if they help improve the
+    pattern lock"): the onsets (consensus_onsets) farther than tol from every labelled hit (kicks, snares and minor
+    hits), each of which repeats: another onset (labelled or not) within tol of t - L or t + L, L = each of `lags`
+    human beats (beat_s, the track's grid: scorer-side, as the bar null). A prediction on one is neither a hit nor
+    false (lock_match's don't-care); missing one costs nothing. An isolated event (a fill, a crash) is not in it:
+    only repetition earns the pass. Sorted times."""
+    if not beat_s > 0:
+        raise ValueError(f"beat {beat_s} must be > 0 s")
+    on = np.sort(np.asarray(onsets, float))
+    lab = np.sort(np.asarray(labelled, float))
+    if len(on) == 0:
+        return on
+
+    def near(ref: np.ndarray, t: np.ndarray) -> np.ndarray:
+        """Per t: is some ref within tol (inclusive)."""
+        if len(ref) == 0:
+            return np.zeros(len(t), bool)
+        i = np.clip(np.searchsorted(ref, t), 1, len(ref) - 1) if len(ref) > 1 else np.zeros(len(t), int)
+        d = np.abs(ref[i] - t)
+        if len(ref) > 1:
+            d = np.minimum(d, np.abs(ref[i - 1] - t))
+        return d <= tol + 1e-9
+
+    cand = on[~near(lab, on)]
+    every = np.sort(np.concatenate([on, lab]))
+    rep = np.zeros(len(cand), bool)
+    for L in lags:
+        for sgn in (-1.0, 1.0):
+            rep |= near(every, cand + sgn * L * beat_s)
+    return cand[rep]
+
+
+def dontcare_events(labels, consensus_path, beat_s: float) -> tuple[np.ndarray, str]:
+    """The pattern lock's don't-care set: the owner's minor hits (minor_hits) and the unlabelled repeats
+    (unlabelled_repeats, against every labelled kick, snare and minor hit). The source string says what each part
+    holds, for every study to print. consensus_path None: an input with no consensus (a synthetic track), minor hits
+    only, said so in the source string."""
+    minor, msrc = minor_hits(labels)
+    if consensus_path is None:
+        return minor, f"{msrc}; no onset consensus for this input: no unlabelled repeats"
+    labelled = np.concatenate([np.asarray(labels.kicks, float), np.asarray(labels.snares, float), minor])
+    rep = unlabelled_repeats(consensus_onsets(consensus_path), labelled, beat_s)
+    t = np.sort(np.concatenate([minor, rep]))
+    return t, f"{msrc}; unlabelled repeats of the onset consensus at {'/'.join(f'{x:g}' for x in REPEAT_BEATS)} beats ({len(rep)})"
+
+
 def without(a, b) -> np.ndarray:
     """a (sorted) with each value of b removed once."""
     a = list(np.sort(np.asarray(a, float)))
