@@ -415,7 +415,7 @@ def _fold_int(ctx: Ctx) -> list:
     return fold_masks(ctx.variant("int", ["--frame-features-exact=1", "--plp-fold-integer=1"])[0])
 
 
-PL_VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "K_soft", "K_gate", "K_sig")
+PL_VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "K_soft", "K_gate")
 PL_DEFAULT = "K_gate"             # the chips' and the harness's default (--pl-variant)
 
 
@@ -474,8 +474,7 @@ for _name, _doc in (("K", "4.27's lock signal, the chip's C++ (--pl-variant=K): 
                     ("K_hold", "4.27, the chip's C++: K holding its last mask through a one-cycle change"),
                     ("K_snare", "4.27, the chip's C++: the fold's rule on snare D's events alone (2026-12-14; before, with the kicks)"),
                     ("K_soft", "4.27, the chip's C++: every scored candidate weighted by the hit score's p, folded over the bar (2026-12-14)"),
-                    ("K_gate", "4.27, the chip's C++: K_soft while the tracker's period switches >= 10 a minute, else K_snare (2026-12-15)"),
-                    ("K_sig", "SIGNATURE_MEMORY_DESIGN_2026_12.md, the C++ (host only): K_soft's candidates grouped by sonic signature, each group weighted by its own chance-corrected record (2026-12-22)")):
+                    ("K_gate", "4.27, the chip's C++: K_soft while the tracker's period switches >= 10 a minute, else K_snare (2026-12-15)")):
     _pl_feature(_name, _doc)
 
 
@@ -1644,7 +1643,7 @@ FAMILIES = {
     "S3 kick memory": ("1x", "1x_ng", "1x_slot", "1x_pump", "1x_H2"),
     "kick events and K": ("sfold_kicks", "sfold_kicks_ng", "sfold_pump", "K", "K_freeze", "K_hold"),
     "snare": ("sfold_snareD", "K_snare", "K_soft", "K_gate", "1x_snareD", "ps_table_snareD", "cc_snareD"),
-    "onsets": ("sfold_onsets", "K_sig"),   # K_sig: every candidate, grouped by signature, no class
+    "onsets": ("sfold_onsets",),
     "restored": ("cc_chosen", "ps_table", "ps_chosen"),
 }
 

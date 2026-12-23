@@ -43,7 +43,7 @@
 // The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
 //   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
 //   predicted hit, nan when none, and the predicted bins of the cycle in force).
-//   --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_sig  the predicted-hits rule (default: the chips', PatternLockSignal::DEFAULT_VARIANT)
+//   --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate  the predicted-hits rule (default: the chips', PatternLockSignal::DEFAULT_VARIANT)
 //   --pl-lock-off=N  the misses in a row that turn the lock off (default 8)
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
 //   --pl-record=PATH  after each cycle call: the cycle record, the stream's "plr" text (PatternLockSignal::
@@ -169,7 +169,7 @@ int usage() {
         "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
         "  --s3-events=kicks|high|snare  the events S3 learns (plan 4.28; high and snare need --no-kick-gate=1)\n"
         "  --s3-couple-dump=PATH | --s3-couple-from=PATH  record / replay S3's couplings (S1's re-open, restarts)\n"
-        "  --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_sig --pl-lock-off=N --pl-dump=PATH\n"
+        "  --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate --pl-lock-off=N --pl-dump=PATH\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid's what-if (plan 4.16)\n"
@@ -943,7 +943,7 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--pl-variant=", 13) == 0) {
                 static const char* const names[PatternLockSignal::VARIANTS] = {"K", "K_freeze", "K_hold", "K_snare",
-                                                                                "K_soft", "K_gate", "K_sig"};
+                                                                                "K_soft", "K_gate"};
                 g_plVariant = -1;
                 for (int k = 0; k < PatternLockSignal::VARIANTS; k++)
                     if (std::strcmp(eq + 1, names[k]) == 0) g_plVariant = k;

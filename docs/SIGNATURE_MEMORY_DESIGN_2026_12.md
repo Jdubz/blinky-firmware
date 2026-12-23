@@ -1,6 +1,8 @@
-# The signature memory: class-free events weighted by their own repetition (design, 2026-12-22; built host only, not measured)
+# The signature memory: class-free events weighted by their own repetition (design, 2026-12-22; built host only, failed its host gate, removed)
 
 **Owner, 2026-12-22:** "onsets should simply be given a sonic signature based on how much they stand out in the mix and their frequency band/content. when similar onsets are more repetitive and predictable they should be tracked by the pattern with more importance. we dont care if it is a kick, snare, or hat. we should also be tracking patterns outside of onsets ... any repeated signal should influence the pattern lock." Step 2 of the order in `COUPLED_RHYTHM_PLAN_2026_12.md` ("Where it stands").
+
+**Result (2026-12-22):** K_sig scored 0.087 against K_soft's 0.315 (mean PL_f, 18 reviews, exact bar null, unlabelled repeats don't-care, five sub-frame shifts), 17 of 18 tracks down by more than 0.05; below the unweighted class-free fold (0.199). It missed Step 1's gate and was removed (plan §9 "K_sig"; the code is PR #541's commit 83dd69e3). The design below is as built.
 
 ## Why
 
