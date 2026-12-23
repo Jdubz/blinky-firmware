@@ -6,8 +6,8 @@
 
 ## Why
 
-- The pattern lock signal's best predictor on the host, K_soft (0.317 on the exact bar null with unlabelled repeats don't-care, plan §9 2026-12-22), folds every candidate onset weighted by `SnareScore::pHit`. That weight is a logistic model fitted to the human kicks and snares: a class model by another name.
-- The same fold unweighted (`sfold_onsets`) scores 0.197. So the weighting is what carries K_soft, and the owner's model says what it should be instead: how well similar events repeat, measured by the chip itself.
+- The pattern lock signal's best predictor on the host, K_soft (0.317 on the exact bar null with unlabelled repeats don't-care, plan §9 2026-12-22, at shift 0; 0.315 averaged over the five sub-frame shifts of the gate run below), folds every candidate onset weighted by `SnareScore::pHit`. That weight is a logistic model fitted to the human kicks and snares: a class model by another name.
+- The same fold unweighted (`sfold_onsets`) scores 0.197 (0.199 over the five shifts). So the weighting is what carries K_soft, and the owner's model says what it should be instead: how well similar events repeat, measured by the chip itself.
 - K_snare and the kick gate are class-shaped too (stage D's snare classifier, the kick-versus-bass check). The design would replace all three in the lock path rather than add a fourth.
 
 ## Research (`[V]` read this session in the source or code; `[R]` recalled, not checked)
