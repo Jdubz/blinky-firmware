@@ -64,10 +64,12 @@ The summary of the whole plan as it is now. §7 keeps the history of each item a
 | S5 phase synchrony | Not ported (the owner's phase 3 choice) |
 | Phase 4 (the LEDs reading the signal) | Not proposed until the rhythm work is done |
 
-**Next (proposed 2026-12-22; the owner is realigning priorities).**
-1. The period decision at the metrical boundary, so that #537 can land: research a decision between levels that holds without a period hold. The published form is joint decoding of the levels over time (Klapuri, Eronen & Astola 2006; the bar pointer of Krebs et al. 2015). An HMM phase tracker is on the Don't-retry list (`AUDIO_ARCHITECTURE.md`, removed v64), so this needs its new reason stated first.
-2. #537's chip job once its tests pass.
-3. The rest of the table above, in the owner's order.
+**The order (owner, 2026-12-22: "yes, that order is correct").** The owner's model: onsets carry a sonic signature (how much they stand out, their band), not a class; similar onsets that repeat weigh more; any repeated signal counts; unlabelled repeats aren't misses.
+1. **The scorer stops charging unlabelled repeats** (done 2026-12-22, §9 "Unlabelled repeats are don't-care"). The ranking barely moved; the class-free fold stays last unweighted, so weighting by repetition is the gap. A cycle-stability reading is reported beside PL.
+2. **A class-free signature memory**, researched and designed first: each onset's salience and band profile, similar onsets grouped without class names, each group folded on the cycle and weighted by its own predictability; non-onset signals (bass energy, band envelopes, level) folded the same way. In the lock path it replaces the snare score and the kick gate rather than adding to them.
+3. **No choice between beat and bar.** The tracker reports the family; the memory is nested, each finer bin shrunk toward its coarser one by the evidence the two halves differ (no threshold, so nothing flips). K_gate's switch-rate cue counts within-family flaps today, which ties the default to the flapping.
+4. **#537 is re-judged under the new scorer.** Before that: its ordinary ×m bars refine at period / m and fall back to the integer period when that lands more than 1.5 frames away (dubstep: 207 of 1,210 decisions, 17%); and the beat counter the LEDs burst on ticks per cycle, so on trap the bursts move from beats to bars on half the decisions, never measured visually.
+No more tuning of the period decision: every screen since 2026-12-21 landed within ±0.02.
 
 ### What changed in this revision (from §9's phase 0 and 1 results)
 
@@ -2112,6 +2114,12 @@ So the question the score must answer is the owner's: does a predictor lock in w
 - **Micro aggregation:** a hand case of two scored windows and one unscored (F = 2/9 over both, 0.4 on the first alone, and reading u counting only the anchored one); and A3's shape with two predictors identical but for the break, one predicting the pattern in bars 18–21 (windows with no anchor), the other silent there: PL_f charges the first (derived 0.75 × 2S/(2S + U) against 0.75), PL_u is equal for both.
 - **Minor hits through one interface:** blinky_scoring's loader when it exists (sorted, its source named), else an empty set whose source says it is absent.
 - **Don't-care events** (owner, 2026-12-08: ghost snares are real but don't matter musically; PASCAL VOC's "difficult"): the scorer takes an optional don't-care set. After the anchors are matched, the predictions still unmatched are matched one-to-one (the same rule) to the don't-care events inside the span. Those predictions are neither hits nor false: not in U_p, not strays, not break predictions. A don't-care event is never an anchor, so missing one costs nothing. L0 case: brk with a ghost a 16th before each snare on 12; a predictor lighting the ghost scores F = 1 with the ghosts as don't-care (10/11 without), and one skipping it scores 1 either way. Mutants: don't-care matches counted as false; don't-care events matched before the anchors. The source is the owner's minor hits (above).
+- **Unlabelled repeats are don't-care too** (owner, 2026-12-22: "the labels only name the most important kick and snare events, other unlabeled repeated onsets should not be considered "misses" if they help improve the pattern lock"). `confidence_study.dontcare_events` adds them to the minor hits for every study and the chip scorer:
+  - the events are the corpus's offline onset consensus (five detectors, `<stem>.onsets_consensus.json`), computed off the chip and the harness, so the score never forgives the chip's own events;
+  - farther than 50 ms from every labelled kick, snare or minor hit (those stay the anchors' or the minor hits');
+  - each repeats: another onset within 50 ms of 1, 2 or 4 human beats before or after it (`track_grid`, scorer-side as the bar null). A lone fill or crash doesn't pass.
+  - This answers §6 question 2's objection to an inferred don't-care: it isn't inferred from missing labels, and a breakdown with nothing playing has no consensus onsets, so lights there are still false. The anchors still demand recall; the change only stops charging predictions that land on real, repeating sound (hats, percussion, bass notes).
+  - Tests: `test_pattern_lock_unlabelled_repeats.py` (known answers at each lag and the tolerance, anchors left to the anchors, the three named wrong variants, the match through `lock_windows`, no consensus = today's set, missing or malformed files raise).
 - **A cycle that starts before its predecessor** (breakbeat-drive's shape, on 4/4): bar 20's cycle reported 60 ms late, then restated 2 frames (32 ms) earlier, 28 ms late. The restated cycle matches bar 20's anchors and the late one's 4 predictions are false, window by window as derived (F_w = 2m / (2m + u_p)); the micro F follows from the same counts. With the kicks alone as anchors, every window's F equals T3's (`t3_windows`) on the same cycles. With the restatement as the last report, the span ends at its end (report order). Mutants: dropping it, clipping it to its predecessor's start, refusing it (the reference until 2026-12-09), and sorting the cycles by start.
 - **Deduplication:**
   - the perfect predictor on 4/4 scores F = 1. Without deduplication it scores R = 4/6, F = 0.8;
@@ -6601,6 +6609,29 @@ Owner, 2026-12-21: "The north star is pattern lock, NOT onset type." Consistency
 - The lock check reads kicks before the gate decides (fold/lock review #7): only without stage D's events (`LATE` 0). That is the fold reference and K, K_freeze and K_hold, and only their label-free lock flag. K_snare, K_soft and K_gate wait `LATE` (5) frames, more than the gate's 4.
 - The picker fires on the first step above the threshold that is at least every recent step (front-end review #5). That is Böck et al. 2012's online setting (madmom's `online=True`: no post-max). The comment "this step is the peak" overstates it.
 - The minimum gap is `> W5` steps, which is 40 ms at two steps a frame, not the 32 ms the comment gives (front-end review #7; Böck's online value is 30 ms). It matters only for hits closer than 40 ms.
+
+### Unlabelled repeats are don't-care (2026-12-22; a scorer change, host re-score, report only)
+
+Owner, 2026-12-22: "I suspect we are too focused on onset identification ... onsets should simply be given a sonic signature based on how much they stand out in the mix and their frequency band/content. when similar onsets are more repetitive and predictable they should be tracked by the pattern with more importance. we dont care if it is a kick, snare, or hat ... any repeated signal should influence the pattern lock. the labels only name the most important kick and snare events, other unlabeled repeated onsets should not be considered "misses" if they help improve the pattern lock."
+
+**The change** (§4.26, "Unlabelled repeats are don't-care too"; rule set before any number): a prediction on an onset of the offline consensus that no label names, and that repeats at 1, 2 or 4 human beats, is neither a hit nor false. 143–812 such events per track.
+
+**The re-score** (host harness on staging's C++, clean audio, the 18 reviews, the exact bar null, micro PL_f from 10 s; old don't-care = the minor hits, none yet):
+
+| | fold | sfold_kicks | sfold_onsets | sfold_snareD | 1x | K | K_snare | K_soft | K_gate | oracle |
+|---|---|---|---|---|---|---|---|---|---|---|
+| old | 0.246 | 0.305 | 0.169 | 0.232 | 0.261 | 0.306 | 0.234 | 0.319 | 0.259 | 0.387 |
+| new | 0.254 | 0.309 | 0.197 | 0.253 | 0.268 | 0.310 | 0.255 | 0.317 | 0.269 | 0.391 |
+
+- **It forgives 30–41% of the false predictions, and the chance level rises nearly as much.** The bar null's rotated predictions land on the same dense, repeating sound. So a predictor gains only for being on repeating sound at the right moments, more than a rotated copy would. Example: `sfold_onsets` on techno-deep-ambience, F 0.65 → 0.83 and chance 0.31 → 0.41.
+- **The ranking barely moves** (K_gate and 1x swap; K_snare passes the fold). The old scorer's charge on unlabelled events was not what held the class-free predictors back.
+- **The class-free fold is still last.** `sfold_onsets` (every un-biased onset, folded unweighted) gains the most (+0.028) and stays at 0.197. The best is K_soft (0.317), whose events are weighted by how well they repeat. The gap is the weighting by repetition, not the class: the owner's model (similar onsets grouped, each weighted by its own predictability) is the next design (§7, "Where it stands", step 2).
+- **K_soft over K_gate on clean audio:** +0.048, one track down by more than 0.05. On the chips' recordings it was +0.015 (2026-12-21), under the rule. Not re-decided here.
+
+**The cycle's stability (report only, no rule yet).** The tracker's cycles classed as ½, 1, 2 or 4 human beats within 4%, else off:
+- Off on 40–75% of cycles on 8 tracks: breakbeat-bg 0.70, garage 0.75, dubstep 0.72, dnb-energetic 0.69, dnb-liquid 0.59, amapiano 0.47, trap 0.42, techno-machine 0.40.
+- Changes to or from off: up to 23.5 a minute (trap, techno-machine), about one every 2.5 s. Within the family up to 11.3 a minute (reggaeton), 9.5 (techno-dub).
+- The steady tracks (techno-minimal, trance) change under 2 a minute. These are the counts the LEDs would see as jumps; PL can't see them.
 
 ### The exact chance level (2026-12-22; a scorer fix, no draws)
 

@@ -614,6 +614,11 @@ def test_the_diagnostics_through_the_records(tmp_path: Path) -> None:
     k = np.arange(math.ceil((seek - g["origin_s"]) / g["beat_s"]), (seek + dur - g["origin_s"]) / g["beat_s"])
     off8 = g["origin_s"] + (k + 0.5) * g["beat_s"]
     off8 = off8[np.min(np.abs(off8[:, None] - at[None, :]), axis=1) > 0.06]
+    # false hits land on nothing: not on a don't-care event either (the unlabelled repeats, 2026-12-22: an off-beat hat
+    # is a real, repeating event, so a prediction on it is neither a hit nor false)
+    if len(truth_.minor):
+        off8 = off8[np.min(np.abs(off8[:, None] - np.asarray(truth_.minor)[None, :]), axis=1) > 0.06]
+    assert len(off8) > 20, "too few off-beat 8ths left with nothing on them"
     run = CP.score_run(rec_record(stem, 0, 1, np.sort(np.concatenate([on, off8])), on, seek, dur, 230.0, 120.0),
                        "esp32s3", truth_)
     d = run["record"]["diag"]

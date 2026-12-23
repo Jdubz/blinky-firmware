@@ -70,7 +70,7 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     bnd = C.lock_boundaries(breaks, owner or [])
     g = AR.track_grid(np.asarray(labels.kicks), np.asarray(labels.snares), end_a)
     q = g["beat_s"] / 4
-    minor, minor_src = C.minor_hits(labels)
+    minor, minor_src = C.dontcare_events(labels, CORPUS / f"{stem}.onsets_consensus.json", g["beat_s"])
     n_par = PLS.parity(cycles, anchors, labels.kicks, labels.snares, breaks, owner or [], starts, end, q, minor)
     sc = PLS.score_track(cycles, anchors, bnd, kicks, snares, starts, end, g, minor, predictors=(FOLD,) + VARIANTS)
     beat_f = g["beat_s"] * W.FPS
