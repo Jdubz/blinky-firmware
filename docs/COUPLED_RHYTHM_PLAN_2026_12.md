@@ -41,7 +41,7 @@ The summary of the whole plan as it is now. §7 keeps the history of each item a
 **On the chips today.** Behaviour changed since phase 3 only through bug fixes and the onset picker: 4g (the accent fold at the fractional period), the picker's δ from the ODF's recent peaks (#473), and the lag-20 seed of pass 1's peak detector (#531). Everything else is reported only:
 - S1 (period supervisor and lock), S2 (agreement), S3 (kick section memory with the kick gate), fold peakiness;
 - stage D, the snare score (cut-off 0.05, #499);
-- the pattern lock signal, five variants behind `plvariant`, K_gate the default (#520): K_soft while the tracker's period flaps, else K_snare. On the box's chips K_snare is +0.08 / +0.09 PL over the fold, within noise (2026-12-15), so the proposal to the owner doesn't go yet.
+- the pattern lock signal, six values of `plvariant` (five rules and K_gate, which switches between two of them), K_gate the default (#520): K_soft while the tracker's period flaps, else K_snare. On the box's chips K_snare is +0.08 / +0.09 PL over the fold, within noise (2026-12-15), so the proposal to the owner doesn't go yet.
 
 **What the work since 2026-12-10 found.**
 - **The period is the limit.** On the bar null, the human kicks and snares on true 4-beat cycles score +0.179 over the tracker's cycles, and today's events on the labels' true cycles +0.06 to +0.10, on the off-period tracks (dnb-energetic, dubstep, breakbeat-bg, garage). Better hits alone add at most 0.08; two better detectors added almost nothing (2026-12-14).
