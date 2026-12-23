@@ -2,6 +2,7 @@
 #include "../types/BlinkyAssert.h"
 #include "HostCostHook.h"
 #include "BpmJump.h"
+#include "NestedPeriod.h"
 #include <math.h>
 #include <string.h>
 
@@ -1005,19 +1006,29 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         // Recency-weighted epoch fold at the candidate's fractional period: epoch k starts k periods before the
         // newest one, its frames read between samples (as 4g's accent fold).
         const float periodF = acfRefinePeriod(cSource, cPeriod, cand.multiplier, cand.derived);
+        // A multiplied or derived candidate is scored only if its period is more than its sub-period repeated
+        // (NestedPeriod.h: the nested AoV test, in this same epoch loop). It replaced the sqrt(multiplier) penalty.
+        NestedPeriod::Accum nest;
+        const bool nested = cand.multiplier > 1;
+        if (nested && !NestedPeriod::begin(nest, cand.multiplier, cPeriod, periodF, nestSum_, nestSeg_)) continue;
         float* fold = scratchFold_;
         memset(fold, 0, cPeriod * sizeof(float));
-        float totalWeight = 0.0f;
+        float totalWeight = 0.0f, totalWeight2 = 0.0f, sumSq = 0.0f;
         int epochs = 0;
         for (float start = static_cast<float>(cCount - cPeriod); start >= 0.0f; start -= periodF) {
             float weight = expf(-acfJobDecay_ * epochs);  // ~3-epoch half-life
             for (int j = 0; j < cPeriod; j++) {
-                fold[j] += sampleLinear(cBuf, start + j) * weight;
+                const float x = sampleLinear(cBuf, start + j);
+                fold[j] += x * weight;
+                sumSq += x * x * weight;
             }
+            if (nested) NestedPeriod::epoch(nest, cBuf, start, weight);
             totalWeight += weight;
+            totalWeight2 += weight * weight;
             epochs++;
         }
         if (epochs < 2) continue;
+        if (nested && !NestedPeriod::accept(nest)) continue;
         for (int j = 0; j < cPeriod; j++) fold[j] /= totalWeight;
 
         // Pattern variance (contrast) — higher = more structured
@@ -1031,14 +1042,20 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         }
         variance /= cPeriod;
 
-        // Combined score: ACF periodicity × pattern contrast.
-        // Multiplier penalty: higher multipliers (2×/3×/4×) must produce
-        // proportionally more variance to beat the base period. Without this,
-        // 4× bar periods always win because they capture more structure.
-        // Penalty: divide by sqrt(multiplier) — 2× needs 1.41× more contrast,
-        // 4× needs 2× more contrast to win over the beat-level period.
-        float multiplierPenalty = sqrtf(static_cast<float>(cand.multiplier));
-        float score = cand.acfStrength * sqrtf(variance) / multiplierPenalty;
+        // Combined score: ACF periodicity x the fold's contrast less its noise. A fold of E epochs carries each bin's
+        // epoch-to-epoch spread over E (a bar has fewer epochs than its beat, so more of it); the expected noise
+        // variance is the bins' mean variance of the weighted mean, s^2 sum w^2 / (sum w)^2 with s^2 the within-bin
+        // variance (reliability weights). Subtracting it lets a bar and a beat compare their structure, which the
+        // sqrt(multiplier) penalty stood in for (plan 9, "The nested-period test"); a longer period that adds no
+        // structure has already been refused by the nested test above.
+        float ssWithin = sumSq;
+        for (int j = 0; j < cPeriod; j++) ssWithin -= totalWeight * fold[j] * fold[j];
+        const float v1 = totalWeight - totalWeight2 / totalWeight;
+        const float noise = (ssWithin > 0.0f ? ssWithin : 0.0f) / (static_cast<float>(cPeriod) * v1)
+                            * totalWeight2 / (totalWeight * totalWeight);
+        const float contrast = variance - noise;
+        // contrast <= 0: the fold holds no more than its noise, so no structure (the estimate, not a fallback)
+        float score = cand.acfStrength * sqrtf(contrast > 0.0f ? contrast : 0.0f);
         if (cand.derived) score *= acfJobSyncScale_;
 
         // Tempo prior on the BEAT lag (Ellis 2007-style log-Gaussian around

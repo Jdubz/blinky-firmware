@@ -14,6 +14,8 @@
 #include <cstring>
 #include <algorithm>
 
+#include "audio/NestedPeriod.h"   // the nested-period test, the firmware's own arithmetic
+
 struct AcfRefParams {
     float plpDecayRate;
     float syncopatedCandidateScale;
@@ -44,6 +46,16 @@ struct AcfRefParams {
     // integer period, where a fractional period's epochs drift and lag quantization decides between candidates; the
     // named wrong variant of tests/unit/test_acf_peak_lag.cpp case 9.
     bool fractionalPass2 = true;
+    // Plan 9 (2026-12-22, "The nested-period test"): a multiplied or derived candidate is scored only if its period is
+    // more than its sub-period repeated (NestedPeriod.h), and every score is the fold's contrast less its noise, with
+    // no sqrt(multiplier). false: the sqrt(multiplier) penalty on the raw variance (the FRAC build); the named wrong
+    // variant of tests/unit/test_acf_peak_lag.cpp cases 10-11.
+    bool nestedTest = true;
+    // With nestedTest: the sub-periods compared by area within +-NestedPeriod::BOX frames. false: sample by sample
+    // (box 0), the mutant that shows the alignment ripple accepting x3.
+    bool nestedBox = true;
+    // With nestedTest: the must-fail mutant that accepts every candidate (no test, no sqrt(multiplier)).
+    bool nestedAcceptAll = false;
 };
 
 struct AcfRefDecision {
@@ -64,6 +76,8 @@ struct AcfRefDecision {
     float candStrength[40];
     int candMult[40];
     bool candDerived[40];
+    bool candScored[40];   // pass 2 scored it (false: too short, or refused by the nested-period test)
+    float candZ[40], candThr[40], candScore[40];   // the nested test's statistic and threshold; pass 2's score
 };
 
 inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const int countsIn[3],
@@ -77,6 +91,8 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     const float syncopatedCandidateScale = prm.syncopatedCandidateScale;
     const float tempoPriorWidth = prm.tempoPriorWidth;
     static float scratchFold[MAX_PATTERN_LEN];
+    static float nestSum[MAX_PATTERN_LEN];
+    static float nestSeg[MAX_PATTERN_LEN / 2];
     const float* sources[3] = { srcIn[0], srcIn[1], srcIn[2] };
     const int sourceCounts[3] = { countsIn[0], countsIn[1], countsIn[2] };
     const int ossCount_ = sourceCounts[0];
@@ -379,6 +395,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     for (int c = 0; c < numCandidates; c++) {
         out.candPeriod[c] = candidates[c].period; out.candStrength[c] = candidates[c].acfStrength;
         out.candMult[c] = candidates[c].multiplier; out.candDerived[c] = candidates[c].derived;
+        out.candScored[c] = false; out.candZ[c] = out.candThr[c] = out.candScore[c] = 0.0f;
     }
 
     auto refinePeriod = [&](int bestSource, int bestPeriod, int bestMultiplier, bool bestDerived) -> float {
@@ -489,9 +506,13 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         // Recency-weighted epoch fold; AudioTracker folds at the candidate's fractional period (fractionalPass2).
         const float stepF = (prm.barOwnPeak && prm.fractionalPass2)
             ? refinePeriod(cSource, cPeriod, candidates[c].multiplier, candidates[c].derived) : static_cast<float>(cPeriod);
+        NestedPeriod::Accum nest;
+        const bool nested = prm.nestedTest && candidates[c].multiplier > 1;
+        if (nested && !NestedPeriod::begin(nest, candidates[c].multiplier, cPeriod, stepF, nestSum, nestSeg,
+                                           prm.nestedBox ? NestedPeriod::BOX : 0)) continue;
         float* fold = scratchFold;
         memset(fold, 0, cPeriod * sizeof(float));
-        float totalWeight = 0.0f;
+        float totalWeight = 0.0f, totalWeight2 = 0.0f, sumSq = 0.0f;
         int epochs = 0;
         for (float start = static_cast<float>(cCount - cPeriod); start >= 0.0f; start -= stepF) {
             float weight = expf(-plpDecayRate * epochs);  // ~3-epoch half-life
@@ -499,12 +520,22 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                 const float idx = start + j;
                 const int i = static_cast<int>(idx);
                 const float f = idx - static_cast<float>(i);
-                fold[j] += (f > 0.0f ? cBuf[i] + f * (cBuf[i + 1] - cBuf[i]) : cBuf[i]) * weight;
+                const float x = f > 0.0f ? cBuf[i] + f * (cBuf[i + 1] - cBuf[i]) : cBuf[i];
+                fold[j] += x * weight;
+                sumSq += x * x * weight;
             }
+            if (nested) NestedPeriod::epoch(nest, cBuf, start, weight);
             totalWeight += weight;
+            totalWeight2 += weight * weight;
             epochs++;
         }
         if (epochs < 2) continue;
+        if (nested) {
+            const NestedPeriod::Verdict v = NestedPeriod::test(nest);
+            out.candZ[c] = v.z; out.candThr[c] = v.thr;
+            if (!(prm.nestedAcceptAll || v.ok)) continue;
+        }
+        out.candScored[c] = true;
         for (int j = 0; j < cPeriod; j++) fold[j] /= totalWeight;
 
         // Pattern variance (contrast) — higher = more structured
@@ -524,8 +555,19 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         // 4× bar periods always win because they capture more structure.
         // Penalty: divide by sqrt(multiplier) — 2× needs 1.41× more contrast,
         // 4× needs 2× more contrast to win over the beat-level period.
-        float multiplierPenalty = sqrtf(static_cast<float>(candidates[c].multiplier));
-        float score = candidates[c].acfStrength * sqrtf(variance) / multiplierPenalty;
+        float score;
+        if (prm.nestedTest) {   // AudioTracker::acfScoreCandidates: the contrast less its noise
+            float ssWithin = sumSq;
+            for (int j = 0; j < cPeriod; j++) ssWithin -= totalWeight * fold[j] * fold[j];
+            const float v1 = totalWeight - totalWeight2 / totalWeight;
+            const float noise = (ssWithin > 0.0f ? ssWithin : 0.0f) / (static_cast<float>(cPeriod) * v1)
+                                * totalWeight2 / (totalWeight * totalWeight);
+            const float contrast = variance - noise;
+            score = candidates[c].acfStrength * sqrtf(contrast > 0.0f ? contrast : 0.0f);
+        } else {
+            float multiplierPenalty = sqrtf(static_cast<float>(candidates[c].multiplier));
+            score = candidates[c].acfStrength * sqrtf(variance) / multiplierPenalty;
+        }
         if (candidates[c].derived) score *= syncopatedCandidateScale;
 
         // Tempo prior on the BEAT lag (Ellis 2007-style log-Gaussian around
@@ -538,6 +580,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
             float oct = log2f(beatLag / (OSS_FRAMES_PER_MIN / 120.0f)) / tempoPriorWidth;
             score *= expf(-0.5f * oct * oct);
         }
+        out.candScore[c] = score;
 
         if (score > bestScore) {
             // Phase from epoch-fold peak position (where the main accent falls).

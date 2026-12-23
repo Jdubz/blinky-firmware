@@ -39,10 +39,21 @@
  *      the beat's 29 splits its peak with 30 (the quantization bias CI's oracle test found). It must fail the check.
  *
  *   9. An isochronous kick train (one-frame attack, decay 0.3) at 120-180 BPM by 2, onsets at fractional frames. Every
- *      level of the beat folds to the same shape, so pass 2's sqrt(m) penalty must choose x1: pass 2 folds each
+ *      level of the beat folds to the same shape, so pass 2 must choose x1 (since 2026-12-22 the nested-period test
+ *      refuses every multiplied level: its sub-periods are alike; before, sqrt(m)): pass 2 folds each
  *      candidate at its fractional period (the decision's refinement), and x1 wins at 24 or more of 31 tempos, x3 never.
  *      Wrong variant (fractionalPass2 = false: the integer period, whose epochs drift by the fraction, so a 29.3-frame
  *      beat folded at 29 loses its contrast while x3 at 88 keeps it): x1 at 21 or fewer. It must fail the check.
+ *
+ *  10. Beats that differ (2026-12-22, plan 9 "The nested-period test"): kicks on every beat at heights 1, 0.5, 1, 0.5
+ *      and a hit a 16th after beat 2 (0.6), onsets at fractional frames, 120-180 BPM by 2: the music repeats every bar
+ *      and its beats are unlike. A bar level (x2 or x4) at 90% or more of the 31 tempos.
+ *      Wrong variant (nestedTest = false: the sqrt(multiplier) penalty on the raw variance, the FRAC build): 50% or
+ *      fewer. It must fail the check.
+ *
+ *  11. The nested test's own mutants on case 9's isochronous sweep, where x1 must stay at 24 or more and x3 never:
+ *      nestedBox = false (sub-periods compared sample by sample, so alignment ripple counts as structure) and
+ *      nestedAcceptAll (every candidate accepted: no test, no sqrt(multiplier)) must each fail that check.
  *
  * Compile and run (CI: pr-validation.yml, the tracker harness job):
  *   g++ -std=c++17 -O2 -I blinky-things tests/unit/test_acf_peak_lag.cpp -o build/test_acf_peak_lag
@@ -173,12 +184,22 @@ static float impulseRatio(float period, bool family) {
     const int counts[3] = { N, N, N };
     AcfRefParams prm{0.2f, 1.0f, 0.8f};
     prm.familyStrength = family;
+    // The per-level variant is read with the sqrt(multiplier) penalty it was written against (2026-12-22): the nested-
+    // period test alone refuses x3 on an impulse train, so each named variant isolates its own mechanism.
+    if (!family) prm.nestedTest = false;
     const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
     return d.valid ? d.period / period : 0.0f;
 }
 // Case 9: kicks on every beat (one-frame attack, decay 0.3), onsets at fractional frames, at `bpm`. Returns the
 // decision's period over the beat.
+static float pulseRatio(float bpm, const AcfRefParams& prm);
 static float pulseRatio(float bpm, bool fractional) {
+    AcfRefParams prm{0.2f, 1.0f, 0.8f};
+    prm.fractionalPass2 = fractional;
+    if (!fractional) prm.nestedTest = false;   // the integer-fold variant as written, against sqrt(multiplier)
+    return pulseRatio(bpm, prm);
+}
+static float pulseRatio(float bpm, const AcfRefParams& prm) {
     const float beat = 62.5f * 60.0f / bpm;
     std::vector<float> lvl(N, 0.0f), zero(N, 0.0f);
     for (float t = 0.4f; t < N; t += beat) {
@@ -191,10 +212,38 @@ static float pulseRatio(float bpm, bool fractional) {
     for (float& x : lvl) x -= static_cast<float>(mean);
     const float* src[3] = { lvl.data(), lvl.data(), lvl.data() };
     const int counts[3] = { N, N, N };
-    AcfRefParams prm{0.2f, 1.0f, 0.8f};
-    prm.fractionalPass2 = fractional;
     const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
     return d.valid ? d.period / beat : 0.0f;
+}
+// Case 10: kicks on every beat at 1, 0.5, 1, 0.5 and a hit a 16th after beat 2 (0.6), decay 0.3, onsets at fractional
+// frames, at `bpm`. Returns the decision's period over the beat.
+static float unlikeRatio(float bpm, bool nested) {
+    const float beat = 62.5f * 60.0f / bpm;
+    std::vector<float> lvl(N, 0.0f);
+    auto hit = [&](float t, float w) { float v = w; for (int i = static_cast<int>(t); i < N && v > 1e-4f; i++, v *= 0.3f) lvl[i] += v; };
+    for (float b0 = 0.4f; b0 < N; b0 += 4.0f * beat) {
+        for (int k = 0; k < 4; k++) hit(b0 + k * beat, k % 2 ? 0.5f : 1.0f);
+        hit(b0 + 1.25f * beat, 0.6f);
+    }
+    double mean = 0.0;
+    for (float x : lvl) mean += x;
+    mean /= N;
+    for (float& x : lvl) x -= static_cast<float>(mean);
+    const float* src[3] = { lvl.data(), lvl.data(), lvl.data() };
+    const int counts[3] = { N, N, N };
+    AcfRefParams prm{0.2f, 1.0f, 0.8f};
+    prm.nestedTest = nested;
+    const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
+    return d.valid ? d.period / beat : 0.0f;
+}
+struct Sweep { int x1 = 0, x3 = 0, n = 0; };
+static Sweep pulseSweep(const AcfRefParams& prm) {
+    Sweep w;
+    for (float bpm = 120.0f; bpm <= 180.0f; bpm += 2.0f) {
+        const float r = pulseRatio(bpm, prm);
+        w.x1 += std::fabs(r - 1.0f) <= 0.04f; w.x3 += std::fabs(r / 3.0f - 1.0f) <= 0.04f; w.n++;
+    }
+    return w;
 }
 static bool inFamily(float ratio) {
     for (float m : {1.0f, 2.0f, 4.0f}) if (std::fabs(ratio / m - 1.0f) <= 0.04f) return true;
@@ -259,6 +308,27 @@ int main() {
     EXPECT(x1 >= 24 && x3 == 0, "kick train: x1 at %d of %d tempos (want >= 24), x3 at %d (want 0)", x1, n9, x3);
     EXPECT(x1Old <= 21, "the wrong variant (integer-period fold) must choose x1 at 21 or fewer: %d", x1Old);
     std::printf("kick train: x1 at %d of %d tempos (integer-period fold %d)\n", x1, n9, x1Old);
+    // Case 10: beats that differ, 120-180 BPM by 2: a bar level (x2 or x4) at >= 90% of tempos; the sqrt(multiplier)
+    // variant (nestedTest = false) at <= 50%.
+    int bars = 0, barsOld = 0, n10 = 0;
+    std::printf("unlike beats period / beat (sqrt(m)):");
+    for (float bpm = 120.0f; bpm <= 180.0f; bpm += 2.0f) {
+        const float r = unlikeRatio(bpm, true), rOld = unlikeRatio(bpm, false);
+        auto isBar = [](float q) { return std::fabs(q / 2.0f - 1.0f) <= 0.04f || std::fabs(q / 4.0f - 1.0f) <= 0.04f; };
+        bars += isBar(r); barsOld += isBar(rOld); n10++;
+        std::printf(" %.0f:%.2f(%.2f)", bpm, r, rOld);
+    }
+    std::printf("; a bar level at %d (%d) of %d\n", bars, barsOld, n10);
+    EXPECT(bars * 10 >= n10 * 9, "unlike beats: a bar level at %d of %d tempos, want >= 90%%", bars, n10);
+    EXPECT(barsOld * 2 <= n10, "the wrong variant (sqrt(multiplier)) must take a bar level at <= 50%%: %d of %d", barsOld, n10);
+    // Case 11: the nested test's mutants on case 9's sweep must fail its check (x1 >= 24, x3 never).
+    AcfRefParams noBox{0.2f, 1.0f, 0.8f}, all{0.2f, 1.0f, 0.8f};
+    noBox.nestedBox = false;
+    all.nestedAcceptAll = true;
+    const Sweep sb = pulseSweep(noBox), sa = pulseSweep(all);
+    EXPECT(!(sb.x1 >= 24 && sb.x3 == 0), "the no-box mutant must fail the kick-train check: x1 %d, x3 %d", sb.x1, sb.x3);
+    EXPECT(!(sa.x1 >= 24 && sa.x3 == 0), "the accept-all mutant must fail the kick-train check: x1 %d, x3 %d", sa.x1, sa.x3);
+    std::printf("kick train mutants: no box x1 %d x3 %d; accept all x1 %d x3 %d (of %d)\n", sb.x1, sb.x3, sa.x1, sa.x3, sb.n);
     std::printf("flank train peaks:");
     for (int k = 0; k < 5; k++) std::printf(" %d(%.2f)", fl.beatPeakLag[k], fl.beatPeakStrength[k]);
     std::printf("; from zeros:");
