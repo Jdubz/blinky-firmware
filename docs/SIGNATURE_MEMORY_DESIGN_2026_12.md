@@ -1,4 +1,4 @@
-# The signature memory: class-free events weighted by their own repetition (design, 2026-12-22; not built)
+# The signature memory: class-free events weighted by their own repetition (design, 2026-12-22; built host only, not measured)
 
 **Owner, 2026-12-22:** "onsets should simply be given a sonic signature based on how much they stand out in the mix and their frequency band/content. when similar onsets are more repetitive and predictable they should be tracked by the pattern with more importance. we dont care if it is a kick, snare, or hat. we should also be tracking patterns outside of onsets ... any repeated signal should influence the pattern lock." Step 2 of the order in `COUPLED_RHYTHM_PLAN_2026_12.md` ("Where it stands").
 
@@ -39,23 +39,24 @@
 ## Design (K_sig, a `plvariant` beside the five rules)
 
 **Signature.**
-- Per un-biased candidate (`AudioTracker::getUnbiasedPulse`, as K_soft): the 11 band attacks (`ATTACK1_B0..B10`, 62.5 Hz–8 kHz) with their mean removed (the shape), plus the mean (the overall attack).
-- Each is z-scored by a running median/MAD, track-relative and restarted on S3's new-track signal.
-- Salience = `PROMINENCE_DB`.
+- K_soft's own candidates (every decided, scored snare-score candidate), so the comparison isolates the weighting: the class model's `pHit` against each group's own record.
+- The signature is the 11 band attack dBs (`ATTACK1_B0..B10`, 62.5 Hz–8 kHz) as they are: all in dB, so a Euclidean distance over them needs no normaliser (none, no warm-up).
+- Salience = `PROMINENCE_DB`, clipped to [0, 40] dB (the uint8 store's range; not tuned).
 
 **Groups.**
-- G = 8 on both chips. Each candidate joins its nearest centroid, or spawns a group beyond a distance threshold set on synthetic audio only.
-- When all 8 are used, the one least recently assigned and least weighted is replaced, and its events are marked unassigned so they can't pollute the new group's fold.
-- Centroid rate 1/min(n, 64).
+- Leader clustering (Hartigan 1975), G = 8: each candidate joins its nearest centroid within R = 6 dB RMS over the bands (a doubling of amplitude per band), else it spawns a group.
+- When all 8 are used, the stalest group with no weight is replaced (else the least weighted). Its generation is bumped, so its old events no longer count in the new group's fold.
+- Centroid rate 1/min(n, 64). Groups and records restart on S3's new-track signal.
 
 **Folds.**
 - Per group: K_soft's own `foldBins` and shape on its events, at K_soft's cycle (the power-of-two multiple of the period in 1.5–3 s; no beat/bar choice, plan step 3), weighted by salience.
 - One fold code path, the group id a filter.
 
 **Weights.**
-- Fixed-share DMA on each group's prequential gain. At each cycle report, the group's frozen prediction for the cycle just ended (made from earlier epochs only) is scored against that group's own events in it.
-- The score is chance-corrected by the exact rotation null over that cycle's bins, so a dense group (hats in every 16th) gains nothing for filling every bin and a sparse, consistent one gains a lot.
-- α = 0.97 per cycle and c = 0.001/G, fixed now from DMA's published range.
+- Each group's prequential record. At each cycle report, the group's prediction for the cycle just ended, recomputed from the epochs before that cycle only, is scored against that group's own events in it.
+- The score is the F at the match tolerance minus its exact mean over every rotation of the predicted bins. A dense, even group (hats in every 16th) gains nothing for filling every bin; a sparse, consistent one gains a lot.
+- The weight is the record's forgotten mean (α = 0.97 per report, from dynamic model averaging's published range), floored at 0.
+- Not DMA's likelihood product: the groups predict different events, so a likelihood mixture has no common target, and the chance-corrected gain needs no temperature constant. A dormant group revives as soon as its gain turns positive, which is what DMA's fixed share was for.
 
 **Not self-referential.** The weights and the combined mask feed nothing back: not the assignment, not the folds, not the period.
 
@@ -63,7 +64,7 @@
 - The combined profile Σ w·f / Σ w goes through the existing peak rule (one prediction per 50 ms window).
 - Each predicted hit's strength is Σ w·f·(the group's mean salience at that bin), for "big visuals for big hits". Reported only, like everything in the lock path.
 
-**Envelopes (a second variant, K_sig_env).** The low, mid and high band fluxes as three more members: leaky phase histograms on the nRF52840, full refolds on the ESP32-S3. They are scored by the same prequential rule.
+**Envelopes (a second variant, K_sig_env; not built yet).** The low, mid and high band fluxes as three more members: leaky phase histograms on the nRF52840, full refolds on the ESP32-S3. They are scored by the same prequential rule.
 
 **Memory on the nRF52840 (estimate, to be measured in `rsBytes`):**
 
@@ -97,7 +98,7 @@ The chip's own `locked()` check, which matches predictions against the gated kic
 
 ## The test plan and the gate (set 2026-12-22, before any number)
 
-**Step 0: every test before any real track** ("test fully before measuring").
+**Step 0: every test before any real track** ("test fully before measuring"). Built for K_sig (`tests/unit/test_pattern_lock_signal.cpp` section 14, mutants 32–36, all caught), plus the harness's end-to-end and no-influence checks: grouping within and beyond the radius, salience not splitting a group, a periodic sound taking over 80% of the weight from a random one and from a dense even one, its prediction in its own cycle of the bar only, salience shaping the fold, a first-heard sound earning no record (no peek), slow drift staying one group, a new track restarting the groups.
 - Synthetic scenarios (harness WAVs):
   - a periodic timbre beside a random one: the periodic group takes over 80% of the weight within 16 cycles;
   - two identical sounds at different salience: one group, strength follows salience;

@@ -1644,7 +1644,7 @@ FAMILIES = {
     "S3 kick memory": ("1x", "1x_ng", "1x_slot", "1x_pump", "1x_H2"),
     "kick events and K": ("sfold_kicks", "sfold_kicks_ng", "sfold_pump", "K", "K_freeze", "K_hold"),
     "snare": ("sfold_snareD", "K_snare", "K_soft", "K_gate", "1x_snareD", "ps_table_snareD", "cc_snareD"),
-    "onsets": ("sfold_onsets",),
+    "onsets": ("sfold_onsets", "K_sig"),   # K_sig: every candidate, grouped by signature, no class
     "restored": ("cc_chosen", "ps_table", "ps_chosen"),
 }
 
