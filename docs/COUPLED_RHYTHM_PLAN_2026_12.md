@@ -6638,7 +6638,7 @@ With both: Gate 1 in-family break 0.901, backbeat 0.952, four-on-the-floor 1.000
 
 √m compares a bar's extra structure with the beat's own contrast, not with noise: var(fold at mP) = var(P fold tiled) + R, and √m asks R ≥ (m − 1) var(P fold). The stronger the beat, the more a real bar is refused.
 
-### The nested-period test (2026-12-22; designed, gate set, not built)
+### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
 
 **Research.**
 - Sethares & Staley 1999 (periodicity transforms, small-to-large): keep the shortest period that explains the signal; a longer one only for the power it removes beyond it. Their threshold is a free fraction of power; not adopted.
@@ -6659,6 +6659,20 @@ With both: Gate 1 in-family break 0.901, backbeat 0.952, four-on-the-floor 1.000
 - Gate 1, against the current PR head: each in-family share at most 0.02 below it; four-on-the-floor ×3 = 0.
 - Gate 2 (K_gate, bar null): against staging, the PR's gate (≥ +0.02, CI above 0, at most 3 tracks down by more than 0.05); against the current head, the CI's lower bound ≥ −0.01.
 - On a miss: one mechanism fix, then it goes; 3σ and ±3 frames are not tuned. A Gate 2 loss against the head is adopted only as an explained trade. Then the chip job (both chips, +0.03, bar null deciding).
+
+**Built, and what building found (2026-12-22; no track number was read, Gates 1 and 2 never ran).** Unit cases first, then the full tracker suite at each step.
+- **The envelope.** The ±3 box alone let ×3 through on case 9 (z 7.5 at 146 BPM): onsets land on whole frames, so each beat keeps its own quantization offset. Each class is now read at whole frames and compared with every other class within a ±2-bin LB_Keogh envelope (Keogh & Ratanamahatana 2005; the onset's floor < 1 frame plus the read's rounding ≤ 0.5).
+- **The tempo prior** (case 10 at 27 of 31): a true bar generated as ×2 of the 2-beat peak was weighed as a 64 BPM beat. The prior now reads the best beat among every pass-1 peak the candidate is a whole number of (Klapuri, Eronen & Astola 2006's joint levels), and those ratios give the divisors tested. Sound on its own, independent of the test.
+- **Five statistical flaws, each fixed by its published method:**
+  - the between-class term on the pairwise scale, 2q/(q − 1) too large;
+  - the AR(1) τ, Bartlett's factor for a mean, where a mean square needs the Greenhouse–Geisser ε (1959; Box 1954) on heteroscedastic, correlated bins;
+  - F's linear normal approximation, 3.8 where the 3σ point is about 6.6 at ν₁ ≈ 2 (now Paulson's transform);
+  - recency weights in the test, where the AoV weighs every cycle alike;
+  - an explained candidate dropped rather than scored at its sub-period (Sethares & Staley's smallest explaining period).
+- **A minimum of 5 epochs**, derived from a null simulation (impulse trains with hits dropped at random): at 2 to 3 epochs the F null accepted 0.8–3.7 % against 0.13 %. No test can claim 3σ from two repetitions: a distribution-free one over 2 epochs × 3 classes has 15 partitions, p ≥ 0.067. Unit case 12 held it.
+- **The suite never passed:** 12 → 9 → 5 → 12 failures. A16 and the clap kit passed at times; A5's novelty came back. Each fix traded one scenario set for another.
+- **The root none of them reaches.** Where the music repeats every two beats on one source and every beat on another (A14's backbeat over four-on-the-floor kicks, A11, A16), the ×2 verdict sits at its threshold and flips every few hundred ms. ×1 and ×2 score alike, so the decision flaps. Reading every verdict on every source made it worse (A3's breakdown took ×3/×4); an upward step (a period a multiple shows more than becomes the multiple) changed nothing. √m had decided that boundary for ×1, for good. Holding the verdict needs hysteresis, i.e. a period hold, which the owner ruled out.
+- **By the gate's rule it goes.** This PR stays at its own-peak form with its three scenario failures. The work is kept off the repo (a local branch and patches). Not to be rebuilt without an answer for the boundary (§10 item 10). What stands: √m measures a bar's extra structure against the beat's contrast, not noise; the prior should read the best-explaining beat.
 
 ### The exact chance level (2026-12-22; a scorer fix, no draws)
 
