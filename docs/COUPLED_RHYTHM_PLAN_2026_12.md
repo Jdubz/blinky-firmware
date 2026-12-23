@@ -6747,6 +6747,15 @@ The chip job missed its rule by 0.003 on the nRF52840, inside the measurement's 
 - **The tracker suite:** 2,259 passed, 2 failed. A16's stream choice and A5's novelty now pass. The clap kit still fails.
   - **New: `s1_switch_mid_cycle` was caught on no scenario.** Its only catches (A12, A16) were switches to a 176-frame cycle: six beats, a derived bar 4 × 44 from the 1.5-beat peak, over music that repeats every four beats. Fix 1 removes exactly that decision.
   - The corpus parity check catches the mutant on 10 of 18 tracks (`rhythm_signals_corpus.py`, exit 0), so it joins `s3_lock_rule_before` as corpus-only, with the reason in the test.
+- **Fix 1 on the chips** (the same rule, fixed before the jobs: +0.03 on both chips, now against the mean of two staging jobs to absorb the job-to-job shift). Jobs: staging A 652baaf2c6f0, fix 1 42467de88390 (52be931f), staging B 1cf3b12bb849, scored in runs 51298268382, 51422780719 and 51437246845.
+
+| chip | staging A | staging B | fix 1 | fix 1 − mean(A, B) (95%) | up | down by more than 0.05 |
+|---|---|---|---|---|---|---|
+| nRF52840 | 0.403 | 0.392 | 0.429 | +0.032 [+0.010, +0.057] | 13/18 | 0 |
+| ESP32-S3 | 0.391 | 0.386 | 0.418 | +0.0296 [+0.005, +0.057] | 10/18 | 0 |
+
+  - **By the rule, a miss again:** the ESP32-S3 is short by 0.0004. The first job missed on the nRF52840 by 0.003.
+  - The same staging build moved by −0.011 (nRF) and −0.006 (S3) between its two jobs, the size of both shortfalls. Over four chip comparisons on two builds, #537 gives +0.027 and +0.032 on the nRF52840, +0.034 and +0.030 on the S3, and every 95% interval is above 0.
 - **Left: the clap kit.** It fails on phase, not cycle length. The test expects a beat cycle to hold claps on 2 and 4 at p ≈ ½, but this kit's beats differ, so the beat cycle's start re-anchors three times a bar and the claps split across two bins at p ≈ 0.25.
 
 ### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
