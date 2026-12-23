@@ -795,8 +795,12 @@ private:
         const int64_t barQ = (int64_t)pQ * q;
         if (nbBar > MAX_BINS || barQ > INT32_MAX) return 1;
         lastMult_ = (uint8_t)q;
-        // the record: each group's prediction for [s - pQ, s) from the epochs before it, against its events there
-        const int64_t sPrev = s - pQ;
+        // the record: each group's prediction for the cycle before the one that ended, [s - 2 pQ, s - pQ), from the
+        // epochs before it, against its events there. That cycle is decided: a candidate is stored (finished) 2 frames
+        // after its frame, so the cycle that just ended can still lack its last events (the lock's check stops LATE
+        // frames before the report for the same reason). Mutant 37: the cycle that just ended (an end-of-cycle hit then
+        // reads as a miss on every cycle).
+        const int64_t sPrev = PL_MUTANT == 37 ? s - pQ : s - 2 * pQ;
         for (int g = 0; g < SIG_G; g++) {
             if (!sg_.live[g]) continue;
             uint8_t pm[MASK_BYTES];
@@ -810,8 +814,8 @@ private:
                 const int ci = (candHead_ + k) % CANDS;
                 if (sg_.candG[ci] != g || sg_.candGen[ci] != sg_.gen[g]) continue;
                 const int64_t pos = (int64_t)(ahead - (int32_t)candAge(k)) * Q;
-                if (pos < s - pQ || pos >= s) continue;
-                int64_t j = ((pos - (s - pQ)) * nb) / pQ;
+                if (pos < sPrev || pos >= sPrev + pQ) continue;
+                int64_t j = ((pos - sPrev) * nb) / pQ;
                 if (j > nb - 1) j = nb - 1;
                 if (!bitAt(em, (uint32_t)j)) { set(em, (uint32_t)j); ne++; }
             }

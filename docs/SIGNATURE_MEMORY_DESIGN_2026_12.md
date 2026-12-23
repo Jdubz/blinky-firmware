@@ -53,7 +53,7 @@
 - One fold code path, the group id a filter.
 
 **Weights.**
-- Each group's prequential record. At each cycle report, the group's prediction for the cycle just ended, recomputed from the epochs before that cycle only, is scored against that group's own events in it.
+- Each group's prequential record. At each cycle report, the group's prediction for the cycle before the one that just ended, recomputed from the epochs before it only, is scored against that group's own events in it. That cycle is fully decided: a candidate is stored 2 frames after its frame, so the cycle that just ended can lack its last hits (the lock's check stops `LATE` frames early for the same reason). Scoring the cycle that just ended charged every end-of-cycle sound a miss each cycle: the first host run floored the kicks' group on techno-deep-ambience and scored K_sig at chance (mean 0.004).
 - The score is the F at the match tolerance minus its exact mean over every rotation of the predicted bins. A dense, even group (hats in every 16th) gains nothing for filling every bin; a sparse, consistent one gains a lot.
 - The weight is the record's forgotten mean (α = 0.97 per report, from dynamic model averaging's published range), floored at 0.
 - Not DMA's likelihood product: the groups predict different events, so a likelihood mixture has no common target, and the chance-corrected gain needs no temperature constant. A dormant group revives as soon as its gain turns positive, which is what DMA's fixed share was for.
@@ -98,7 +98,7 @@ The chip's own `locked()` check, which matches predictions against the gated kic
 
 ## The test plan and the gate (set 2026-12-22, before any number)
 
-**Step 0: every test before any real track** ("test fully before measuring"). Built for K_sig (`tests/unit/test_pattern_lock_signal.cpp` section 14, mutants 32–36, all caught), plus the harness's end-to-end and no-influence checks: grouping within and beyond the radius, salience not splitting a group, a periodic sound taking over 80% of the weight from a random one and from a dense even one, its prediction in its own cycle of the bar only, salience shaping the fold, a first-heard sound earning no record (no peek), slow drift staying one group, a new track restarting the groups.
+**Step 0: every test before any real track** ("test fully before measuring"). Built for K_sig (`tests/unit/test_pattern_lock_signal.cpp` section 14, mutants 32–37, all caught), plus the harness's end-to-end and no-influence checks: grouping within and beyond the radius, salience not splitting a group, a periodic sound taking over 80% of the weight from a random one and from a dense even one (also on the cycle's last frame, stored after the report), its prediction in its own cycle of the bar only, salience shaping the fold, a first-heard sound earning no record (no peek), slow drift staying one group, a new track restarting the groups.
 - Synthetic scenarios (harness WAVs):
   - a periodic timbre beside a random one: the periodic group takes over 80% of the weight within 16 cycles;
   - two identical sounds at different salience: one group, strength follows salience;

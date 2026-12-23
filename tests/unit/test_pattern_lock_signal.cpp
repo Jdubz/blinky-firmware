@@ -46,10 +46,11 @@
  *      beyond it another; salience doesn't split a group); a sound repeating once a bar takes the weight from one at
  *      random positions and from a dense, evenly spaced one (chance correction), and is predicted in its own cycle of
  *      the bar only; salience shapes a group's fold (a quiet hit beside a loud one isn't predicted); a new track
- *      restarts the groups; nothing predicted without a weighted group; a sound heard for the first time earns no
+ *      restarts the groups; a sound on the cycle's last frame (stored after the report) earns its record;
+ *      nothing predicted without a weighted group; a sound heard for the first time earns no
  *      record (the record never reads the cycle it scores); a slow drift in timbre stays one group.
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-36. CI builds this file once per mutant and requires a failure
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-37. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
@@ -1002,17 +1003,18 @@ static void testSigGroups() {
     CHECK(e.pl.sigGroups() == 0, "a new track: %d groups", e.pl.sigGroups());
 }
 
-// Sound A 5 frames into the bar's first cycle every bar; with `rival` 1 a sound B at a random frame once a bar, 2 a
+// Sound A `off` frames into the bar's first cycle every bar; with `rival` 1 a sound B at a random frame once a bar, 2 a
 // sound C every 4 frames (dense, evenly spaced). A's weight share and the prediction in each cycle of the last bar.
-static void testSigWeights(int rival) {
+// off 31: A on the cycle's last frame, stored 2 frames later (after the cycle's report), as every candidate is.
+static void testSigWeights(int rival, uint32_t off = 5) {
     for (uint32_t k = 0; k < 4; k++) {
         Drive d(PatternLockSignal::K_SIG);
         std::vector<SigEvent> ev;
         uint32_t x = 12345u;
         const uint32_t to = 64 + 32 * (60 + k);
         for (uint32_t bar = 64; bar + 128 <= to + 128; bar += 128) {
-            std::vector<SigEvent> inBar = {{bar + 5, sigOf(20.0f), 30.0f}};
-            if (rival == 1) inBar.push_back({bar + 9 + lcg(x) % 110, sigOf(20.0f, true), 30.0f});
+            std::vector<SigEvent> inBar = {{bar + off, sigOf(20.0f), 30.0f}};
+            if (rival == 1) inBar.push_back({bar + 36 + lcg(x) % 88, sigOf(20.0f, true), 30.0f});
             if (rival == 2)
                 for (uint32_t f = bar + 2; f < bar + 128; f += 4) inBar.push_back({f, sigOf(-20.0f), 30.0f});
             std::sort(inBar.begin(), inBar.end(), [](const SigEvent& u, const SigEvent& v) { return u.frame < v.frame; });
@@ -1022,14 +1024,15 @@ static void testSigWeights(int rival) {
         sigRun(d, ev, to);
         float tot = 0.0f, wa = 0.0f;
         for (int g = 0; g < PatternLockSignal::SIG_G; g++) tot += d.pl.sigWeight(g);
-        int ga = -1;   // A's group: a held candidate 5 frames into a bar's first cycle
+        int ga = -1;   // A's group: a held candidate `off` frames into a bar's first cycle
         for (int c = 0; c < d.pl.candidates() && ga < 0; c++)
-            if ((PatternLockSignalTest::candFrame(d.pl, c) + 128 - 69) % 128 == 0) ga = d.pl.sigGroupOf(c);
+            if ((PatternLockSignalTest::candFrame(d.pl, c) + 128 - 64 - off) % 128 == 0) ga = d.pl.sigGroupOf(c);
         wa = ga >= 0 ? d.pl.sigWeight(ga) : 0.0f;
-        CHECK(tot > 0.0f && wa / tot >= 0.8f, "rival %d, cycle %u: A's share of the weight %.3f (total %.3f)", rival,
-              (unsigned)k, tot > 0.0f ? (double)(wa / tot) : 0.0, (double)tot);
-        const std::vector<int> want = k == 0 ? one(5) : std::vector<int>();
-        CHECK(d.bins() == want, "rival %d, the bar's cycle %u: %s", rival, (unsigned)k, str(d.bins()).c_str());
+        CHECK(tot > 0.0f && wa / tot >= 0.8f, "rival %d, A at %u, cycle %u: A's share of the weight %.3f (total %.3f)",
+              rival, (unsigned)off, (unsigned)k, tot > 0.0f ? (double)(wa / tot) : 0.0, (double)tot);
+        const std::vector<int> want = k == 0 ? one((int)off) : std::vector<int>();
+        CHECK(d.bins() == want, "rival %d, A at %u, the bar's cycle %u: %s", rival, (unsigned)off, (unsigned)k,
+              str(d.bins()).c_str());
     }
 }
 
@@ -1047,9 +1050,9 @@ static void testSigSalience() {
           str(d.bins()).c_str());
 }
 
-// A sound heard for the first time, in the cycle that just ended, two bars in (two epochs: no Winsorizing to hide a
-// peek): nothing before it could predict it, so its group's record is exactly 0; a record that read the cycle it is
-// scored on would credit it.
+// A sound heard for the first time, in the cycle the record scores (the one before the cycle that just ended), two
+// bars in (two epochs: no Winsorizing to hide a peek): nothing before it could predict it, so its group's record is
+// exactly 0; a record that read the cycle it is scored on would credit it.
 static void testSigNoPeek() {
     Drive d(PatternLockSignal::K_SIG);
     const uint32_t c = 64 + 128 * 2 + 32;   // bar 2's second cycle
@@ -1057,7 +1060,7 @@ static void testSigNoPeek() {
     for (uint32_t bar = 64; bar <= 64 + 128 * 2; bar += 128) ev.push_back({bar + 5, sigOf(20.0f), 30.0f});
     ev.push_back({c + 10, sigOf(20.0f, true), 30.0f});
     std::sort(ev.begin(), ev.end(), [](const SigEvent& u, const SigEvent& v) { return u.frame < v.frame; });
-    sigRun(d, ev, c + 32);
+    sigRun(d, ev, c + 64);
     int gc = -1;
     for (int k = 0; k < d.pl.candidates(); k++)
         if (PatternLockSignalTest::candFrame(d.pl, k) == c + 10) gc = d.pl.sigGroupOf(k);
@@ -1116,7 +1119,9 @@ int main() {
 #if PL_SIGNATURE
     testSigGroups();
     testSigWeights(1);
+    testSigWeights(1, 31);
     testSigWeights(2);
+    testSigWeights(2, 31);
     testSigSalience();
     testSigNoPeek();
     testSigDrift();
