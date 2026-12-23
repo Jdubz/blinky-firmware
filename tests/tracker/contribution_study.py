@@ -960,8 +960,9 @@ class TrackInput:
     write_pcm: Callable          # (path) -> None: the harness PCM at the device level
     kicks: list
     snares: list
-    labels: object               # what C.minor_hits reads
+    labels: object               # what C.dontcare_events reads
     owner: list | None = None    # the owner's reviewed section markers, or None
+    consensus: Path | None = None  # the onset consensus (C.dontcare_events' unlabelled repeats); None: synthetic
 
 
 def score_shift(ctx: Ctx, names, inp: TrackInput, anchors: C.Anchors, shift_s: float, end_a: float,
@@ -987,7 +988,7 @@ def score_masks(masks: dict, lags: dict, inp: TrackInput, anchors: C.Anchors, en
     breaks = C.label_breaks(inp.kicks)
     bnd = C.lock_boundaries(breaks, inp.owner or [])
     bt = [b.t for b in bnd]
-    minor, _ = C.minor_hits(inp.labels)
+    minor, _ = C.dontcare_events(inp.labels, inp.consensus, grid["beat_s"])
     dc = None if len(minor) == 0 else np.asarray(minor, float)
     out: dict = {"starts": starts, "end": end, "features": {}}
     for n in names:
@@ -1237,7 +1238,8 @@ def review_input(stem: str, ffmpeg: str) -> TrackInput:
     from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, decode
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
     return TrackInput(stem, lambda p: decode(ffmpeg, CORPUS / f"{stem}.mp3", p, DEVICE_LEVEL_DB),
-                      list(labels.kicks), list(labels.snares), labels, C.owner_markers(CORPUS, stem))
+                      list(labels.kicks), list(labels.snares), labels, C.owner_markers(CORPUS, stem),
+                      CORPUS / f"{stem}.onsets_consensus.json")
 
 
 def synthetic_input(name: str) -> TrackInput:
