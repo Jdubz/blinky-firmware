@@ -100,7 +100,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     const float syncopatedCandidateScale = prm.syncopatedCandidateScale;
     const float tempoPriorWidth = prm.tempoPriorWidth;
     static float scratchFold[MAX_PATTERN_LEN];
-    static float nestSum[MAX_PATTERN_LEN];
+    static float nestSum[MAX_PATTERN_LEN + MAX_PATTERN_LEN / 2];
     const float* sources[3] = { srcIn[0], srcIn[1], srcIn[2] };
     const int sourceCounts[3] = { countsIn[0], countsIn[1], countsIn[2] };
     const int ossCount_ = sourceCounts[0];
@@ -530,11 +530,12 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
             bool explained = false;
             for (int i = 0; i < numPrimes && !explained; i++) {
                 const NestedPeriod::Verdict v = NestedPeriod::byDivisor(cBuf, cCount, cPeriod, stepF, primes[i],
-                                                                       plpDecayRate, nestSum, MAX_PATTERN_LEN,
+                                                                       plpDecayRate, nestSum,
+                                                                       MAX_PATTERN_LEN + MAX_PATTERN_LEN / 2,
                                                                        prm.nestedEnvelope ? NestedPeriod::QUANT : 0,
                                                                        prm.nestedSmooth ? NestedPeriod::BOX : 0);
                 out.candZ[c] = v.z; out.candThr[c] = v.thr;
-                explained = v.explained;
+                explained = !NestedPeriod::showsMore(v);
             }
             if (explained) continue;
         }

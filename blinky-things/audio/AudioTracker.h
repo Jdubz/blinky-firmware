@@ -765,7 +765,10 @@ private:
     // cost static RAM (plenty free) instead of stack. Never used re-entrantly:
     // all callers run sequentially inside update() on the loop task.
     float scratchFold_[MAX_PATTERN_LEN];  // runAcf folds, checkPatternSlots resample
-    float nestSum_[MAX_PATTERN_LEN];      // pass 2's nested-period test: the classes' weighted sums (NestedPeriod.h)
+    // pass 2's nested-period test (NestedPeriod.h): the classes' weighted sums (<= MAX_PATTERN_LEN) and the per-bin
+    // moments (<= MAX_PATTERN_LEN / 2, a half-period's bins)
+    static constexpr int NEST_CAP = MAX_PATTERN_LEN + MAX_PATTERN_LEN / 2;
+    float nestSum_[NEST_CAP];
     float scratchRaw_[MAX_PATTERN_LEN];   // updatePlpAnalysis patternRaw; the pattern lock's fold at a cycle call
     float scratchVar_[MAX_PATTERN_LEN];   // updatePlpAnalysis perBinVariance; the pattern lock's fold at a cycle call
     float scratchNN_[MAX_PATTERN_LEN];    // updatePlpAnalysis NN fold
