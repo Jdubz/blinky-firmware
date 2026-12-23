@@ -68,7 +68,7 @@ The summary of the whole plan as it is now. §7 keeps the history of each item a
 1. **The scorer stops charging unlabelled repeats** (done 2026-12-22, §9 "Unlabelled repeats are don't-care"). The ranking barely moved; the class-free fold stays last unweighted, so weighting by repetition is the gap. A cycle-stability reading is reported beside PL.
 2. **A class-free signature memory** (built host only and **failed its gate**, 2026-12-22: §9 "K_sig"; `SIGNATURE_MEMORY_DESIGN_2026_12.md`), researched and designed first: each onset's salience and band profile, similar onsets grouped without class names, each group folded on the cycle and weighted by its own predictability; non-onset signals (bass energy, band envelopes, level) folded the same way. In the lock path it replaces the snare score and the kick gate rather than adding to them.
 3. **No choice between beat and bar: dropped (owner, 2026-12-23: "pivot on step 3").** Its premise didn't hold. Of the tracker's period switches on the 18 reviews (cycle reports, changes over 4%), only 25% are within a power-of-two family (174 of 691); 75% change family. Most are the syncopation relations: 3:2 (247), 5:4 and 8:5 (82), 5:3 and 6:5 (66). The lock's bar memory already spans ×2 flips (`barMultiple`), so a family report and a ×2-nested memory would fix the minority, and K_gate's cue would barely change. A perfect period choice was worth about +0.04 (2026-12-14). The flapping comes from the bar candidates, which is step 4.
-4. **#537 is re-judged under the new scorer** (host: passed, 2026-12-23, §9 "The fractional-period fallback"; the chips next). Before that: its ordinary ×m bars refine at period / m and fall back to the integer period when that lands more than 1.5 frames away (dubstep: 207 of 1,210 decisions, 17%); and the beat counter the LEDs burst on ticks per cycle, so on trap the bursts move from beats to bars on half the decisions, never measured visually.
+4. **#537 is re-judged under the new scorer** (host: passed; chips: +0.034 on the S3, +0.027 on the nRF52840 against +0.03, a miss; 2026-12-23, §9 "The fractional-period fallback"). Before that: its ordinary ×m bars refine at period / m and fall back to the integer period when that lands more than 1.5 frames away (dubstep: 207 of 1,210 decisions, 17%); and the beat counter the LEDs burst on ticks per cycle, so on trap the bursts move from beats to bars on half the decisions, never measured visually.
 No more tuning of the period decision: every screen since 2026-12-21 landed within ±0.02.
 
 ### What changed in this revision (from §9's phase 0 and 1 results)
@@ -6683,7 +6683,7 @@ With both: Gate 1 in-family break 0.901, backbeat 0.952, four-on-the-floor 1.000
 
 √m compares a bar's extra structure with the beat's own contrast, not with noise: var(fold at mP) = var(P fold tiled) + R, and √m asks R ≥ (m − 1) var(P fold). The stronger the beat, the more a real bar is refused.
 
-### The fractional-period fallback (2026-12-23; a tempo-ACF fix on PR #537, host re-judge passed, the chips next)
+### The fractional-period fallback (2026-12-23; a tempo-ACF fix on PR #537: host re-judge passed, chip job missed on the nRF52840 by 0.003)
 
 Step 4 of the order. #537's ordinary ×m bars fell back to the integer period on 17% of dubstep's decisions.
 
@@ -6703,9 +6703,17 @@ Step 4 of the order. #537's ordinary ×m bars fell back to the integer period on
 | period switches a minute, within / across families | 4.8 / 12.7 | 4.9 / 9.8 | |
 
 - The largest gains are trap (+0.074), breakbeat-drive (+0.063), amapiano (+0.046) and garage (+0.043). Dubstep is unchanged at −0.040, though its cross-family switches rose from 14.3 to 24.4 a minute.
+- **The chip job (2026-12-23): missed on the nRF52840 by 0.003.** The rule, set before the jobs: K_gate's micro PL_f against the bar null, new minus old per track, at least +0.03 on both chips. Two jobs back to back (K_gate, two runs, the 18 reviews, both chips): staging 6ce71126 (job 652baaf2c6f0, scored in run 51298268382), then this PR's 954916cd (job ccca3108e015, run 51312919982). 417 scorer tests passed before each.
+
+| chip | staging | #537 | change (95%) | up | down by more than 0.05 |
+|---|---|---|---|---|---|
+| ESP32-S3 | 0.391 | 0.426 | +0.034 [+0.013, +0.058] | 13/18 | 0 |
+| nRF52840 | 0.403 | 0.430 | +0.027 [+0.001, +0.056] | 12/18 | 1 |
+
+  - The gains are where the host put them: breakbeat-drive (+0.18 nRF, +0.14 S3), breakbeat-background (+0.13, +0.08), techno-dub (+0.10, +0.13), trap (+0.04, +0.11).
+  - The nRF's one loser is techno-deep-ambience, −0.101 in both runs (0.59 to 0.49). On the S3 the same track gains +0.032, and the host is flat on it. Its period decisions are the same in both builds: 84% at the 30-frame beat, with the same ×2 and ×4 stretches at the same times. Yet the nRF's own drum F there fell by 0.045 (the other tracks' changes: sd 0.015; the S3's: −0.002), and onset picking reads no tempo. A techno-deep-only pair on the chips is re-running it, as a diagnostic: the miss stands either way.
 - **Still open:**
   - The same three scenario failures, from √m at the ×1/×2 boundary (A16, A5's novelty, the clap kit): nothing new, nothing fixed.
-  - The chip job: both chips, +0.03, bar null.
   - The beat counter the LEDs burst on ticks per cycle, so where the cycle is a bar the bursts move from beats to bars (trap, on half the decisions); never measured visually.
 
 ### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
