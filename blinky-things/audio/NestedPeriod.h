@@ -69,7 +69,14 @@ constexpr float SIGMAS = 3.0f;    // the acceptance in sigmas of the null
 constexpr int QUANT = 2;          // bins a class may be off by under the null: onset floor (< 1) + read rounding (<= 0.5)
 constexpr int MAX_KERN = 2 * BOX + 1;
 constexpr int LAGS = 2 * BOX;     // the covariance band, lags (the smoothing's span)
-constexpr int MAX_PRIMES = 6;     // distinct primes of the ratios (a ratio is at most 264 / 20 = 13)
+constexpr int MAX_PRIMES = 6;
+// The fewest epochs the test reads. The F null assumes Gaussian bins; an onset train's noise is hits present or
+// absent, and with few epochs a chance absence at one position in every epoch leaves no within-class noise to see:
+// a null simulation (isochronous impulse trains, hits dropped at random, 4000 seeds a cell) accepted 0.8-3.7 % at 2-3
+// epochs against the nominal 0.13 %, and at 5 epochs <= 0.03 % with 20 % drops and <= 0.23 % with 40 % (q 2, 3, 4).
+// Derived from that simulation, not from any track. (No test of any form can claim 3 sigma from two repetitions: a
+// distribution-free one over 2 epochs x 3 classes has 15 partitions, p >= 0.067.)
+constexpr int MIN_EPOCHS = 5;     // distinct primes of the ratios (a ratio is at most 264 / 20 = 13)
 
 // The distinct prime factors of m, ascending; returns how many (at most maxOut).
 inline int primeFactors(int m, int* out, int maxOut) {
@@ -96,7 +103,7 @@ inline int addPrimes(int m, int* set, int n, int maxOut) {
 }
 
 struct Verdict {
-    bool tested;      // false: under 2 QUANT + 2 bins, 2 epochs or the dof F's transform needs; nothing shown
+    bool tested;      // false: under 2 QUANT + 2 bins, MIN_EPOCHS epochs or the dof F's transform needs
     bool explained;   // the period is its sub-period repeated, within noise
     float z;          // between / within mean square (F)
     float thr;        // F's 3-sigma point at the effective dof
@@ -128,11 +135,11 @@ inline bool showsMore(const Verdict& v);
 // periodF / q? Its own pass over the epochs pass 2 folds (newest at count - period, stepped by periodF, all weighted
 // alike; an epoch too near the buffer's start for the margin ends the pass). sum: the caller's storage, cap floats; lb
 // shrinks until the q profiles and the per-bin moments fit it (q (lb + 2 quant) + lb <= cap). quant: the envelope's
-// half-width, box the smoothing's (0: none; the mutants).
+// half-width, box the smoothing's (0: none; the mutants); minEpochs the fewest epochs read (2: the mutant).
 // Each class's profile is kept quant bins beyond the lb it is compared on, so the envelope sees an onset a class
 // boundary splits.
 inline Verdict byDivisor(const float* x, int count, int period, float periodF, int q, float* sum, int cap,
-                         int quant = QUANT, int box = BOX) {
+                         int quant = QUANT, int box = BOX, int minEpochs = MIN_EPOCHS) {
     Verdict r{false, false, 0.0f, 0.0f, 0.0f, 0.0f};
     const float sub = periodF / static_cast<float>(q);
     const int margin = quant + box;   // reads beyond a class's compared bins: the envelope's and the smoothing's
@@ -178,7 +185,7 @@ inline Verdict byDivisor(const float* x, int count, int period, float periodF, i
         w2 += wt * wt;
         epochs++;
     }
-    if (epochs < 2) { r.tested = false; return r; }
+    if (epochs < minEpochs) { r.tested = false; return r; }
     const float v1 = w - w2 / w;                // the reliability-weight denominator per bin
     const float neff = w * w / w2;
     if (v1 <= 0.0f || neff <= 1.0f) { r.tested = false; return r; }

@@ -56,6 +56,11 @@
  *  11. The nested test's own mutants on case 9's isochronous sweep, where x1 must stay at 24 or more and x3 never:
  *      nestedEnvelope = false (no timing allowance, so onset quantization counts as structure) and nestedAcceptAll
  *      (every candidate accepted: no test, no sqrt(multiplier)) must each fail that check.
+ *  12. The nested test's null (NestedPeriod::byDivisor alone): an isochronous impulse train at 29.3 frames, each hit
+ *      dropped at random (20 % and 40 %), cut into q = 2, 3, 4 classes at 5 and 7 epochs, 1000 seeds a cell: the test
+ *      shows a period more than its sub-period on <= 0.3 % of each cell (3 sigma one-sided is 0.13 %; the design
+ *      simulation measured <= 0.23 %). Mutant: minEpochs = 2 at 2 and 3 epochs, the form before MIN_EPOCHS, must
+ *      exceed 0.5 % in some cell.
  *
  * Compile and run (CI: pr-validation.yml, the tracker harness job):
  *   g++ -std=c++17 -O2 -I blinky-things tests/unit/test_acf_peak_lag.cpp -o build/test_acf_peak_lag
@@ -63,6 +68,7 @@
  */
 #include <cmath>
 #include <cstdio>
+#include <random>
 #include <vector>
 
 #include "../tracker/acf_reference.h"
@@ -251,6 +257,32 @@ static Sweep pulseSweep(const AcfRefParams& prm) {
     }
     return w;
 }
+// Case 12: the share of null trials (an isochronous train, hits dropped at random) the nested test calls more than the
+// sub-period, for q classes over `epochs` epochs.
+static float nullShowsMore(int q, int epochs, float drop, int minEpochs) {
+    const float beat = 29.3f, periodF = q * beat;
+    const int period = static_cast<int>(periodF + 0.5f);
+    const int count = static_cast<int>(epochs * periodF) + NestedPeriod::QUANT + NestedPeriod::BOX + 1;
+    static float sum[400];
+    int shows = 0, n = 0;
+    for (int seed = 0; seed < 1000; seed++) {
+        std::mt19937 g(static_cast<unsigned>(seed));
+        std::uniform_real_distribution<float> u(0.0f, 1.0f);
+        std::vector<float> x(count, 0.0f);
+        for (float t = u(g) * beat; t < count; t += beat) {
+            if (u(g) < drop) continue;
+            const int i = static_cast<int>(t);
+            const float shape[3] = {1.0f, 0.4f, 0.15f};
+            for (int k = 0; k < 3 && i + k < count; k++) x[i + k] += shape[k];
+        }
+        const NestedPeriod::Verdict v = NestedPeriod::byDivisor(x.data(), count, period, periodF, q, sum, 400,
+                                                                NestedPeriod::QUANT, NestedPeriod::BOX, minEpochs);
+        n++;
+        shows += NestedPeriod::showsMore(v);
+    }
+    return static_cast<float>(shows) / static_cast<float>(n);
+}
+
 static bool inFamily(float ratio) {
     for (float m : {1.0f, 2.0f, 4.0f}) if (std::fabs(ratio / m - 1.0f) <= 0.04f) return true;
     return false;
@@ -338,6 +370,25 @@ int main() {
     EXPECT(!(sb.x1 >= 24 && sb.x3 == 0), "the no-envelope mutant must fail the kick-train check: x1 %d, x3 %d", sb.x1, sb.x3);
     EXPECT(!(sa.x1 >= 24 && sa.x3 == 0), "the accept-all mutant must fail the kick-train check: x1 %d, x3 %d", sa.x1, sa.x3);
     std::printf("kick train mutants: no envelope x1 %d x3 %d; accept all x1 %d x3 %d (of %d)\n", sb.x1, sb.x3, sa.x1, sa.x3, sb.n);
+
+    // Case 12: the nested test's null.
+    float worst = 0.0f, worstMutant = 0.0f;
+    std::printf("nested null (shows more, %% of 1000):");
+    for (int q : {2, 3, 4})
+        for (float drop : {0.2f, 0.4f}) {
+            for (int e : {5, 7}) {
+                const float r = nullShowsMore(q, e, drop, NestedPeriod::MIN_EPOCHS);
+                worst = r > worst ? r : worst;
+                std::printf(" q%d/%.0f%%/E%d %.1f", q, drop * 100.0f, e, r * 100.0f);
+            }
+            for (int e : {2, 3}) {
+                const float r = nullShowsMore(q, e, drop, 2);
+                worstMutant = r > worstMutant ? r : worstMutant;
+            }
+        }
+    std::printf("; worst %.2f%%, the 2-epoch mutant at 2-3 epochs %.2f%%\n", worst * 100.0f, worstMutant * 100.0f);
+    EXPECT(worst <= 0.003f, "the nested test's null: shows more on %.2f%% of a cell, want <= 0.3%%", worst * 100.0f);
+    EXPECT(worstMutant > 0.005f, "the 2-epoch mutant must exceed 0.5%% somewhere: worst %.2f%%", worstMutant * 100.0f);
     std::printf("flank train peaks:");
     for (int k = 0; k < 5; k++) std::printf(" %d(%.2f)", fl.beatPeakLag[k], fl.beatPeakStrength[k]);
     std::printf("; from zeros:");
