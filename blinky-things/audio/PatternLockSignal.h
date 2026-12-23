@@ -796,11 +796,12 @@ private:
         if (nbBar > MAX_BINS || barQ > INT32_MAX) return 1;
         lastMult_ = (uint8_t)q;
         // the record: each group's prediction for [s - pQ, s) from the epochs before it, against its events there
-        const int64_t sPrev = PL_MUTANT == 33 ? s : s - pQ;   // mutant 33: the prediction reads the cycle it predicts
+        const int64_t sPrev = s - pQ;
         for (int g = 0; g < SIG_G; g++) {
             if (!sg_.live[g]) continue;
             uint8_t pm[MASK_BYTES];
-            const int np = groupBins(at, rd, g, sPrev, pQ, (int32_t)barQ, nbBar, nb, a, b, pm);
+            // mutant 33: the prediction reads the cycle it is scored on (its newest epoch starts there)
+            const int np = groupBins(at, rd, g, sPrev, pQ, (int32_t)barQ, nbBar, nb, a, b, pm, PL_MUTANT == 33);
             uint8_t em[MASK_BYTES];
             memset(em, 0, MASK_BYTES);
             int ne = 0;
@@ -848,11 +849,13 @@ private:
     // Group g's predicted cycle bins (into pm, nb bins over pQ) for the cycle starting at s: its bar fold, shaped, onto
     // the cycle. Returns how many (0: too few epochs).
     int groupBins(uint32_t at, const Reader& rd, int g, int64_t s, int32_t pQ, int32_t barQ, int nbBar, int nb,
-                  float* a, float* b, uint8_t* pm) {
+                  float* a, float* b, uint8_t* pm, bool future = false) {
         memset(pm, 0, MASK_BYTES);
         int64_t e0s[EPOCHS];
         const int E = epochs(rd, at, s, barQ, false, e0s);
         if (E < 2) return 0;
+        if (future)
+            for (int r = 0; r < E; r++) e0s[r] += barQ;
         SigTrain tr(this, at, g);
         foldBins(e0s, E, nbBar, barQ, tr, 1.0f / ((float)Q * 255.0f), a, b);
         uint8_t mb[MASK_BYTES];

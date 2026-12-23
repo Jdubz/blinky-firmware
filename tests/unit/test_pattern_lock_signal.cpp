@@ -46,7 +46,8 @@
  *      beyond it another; salience doesn't split a group); a sound repeating once a bar takes the weight from one at
  *      random positions and from a dense, evenly spaced one (chance correction), and is predicted in its own cycle of
  *      the bar only; salience shapes a group's fold (a quiet hit beside a loud one isn't predicted); a new track
- *      restarts the groups; nothing predicted without a weighted group.
+ *      restarts the groups; nothing predicted without a weighted group; a sound heard for the first time earns no
+ *      record (the record never reads the cycle it scores); a slow drift in timbre stays one group.
  *
  * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-36. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
@@ -1046,6 +1047,34 @@ static void testSigSalience() {
           str(d.bins()).c_str());
 }
 
+// A sound heard for the first time, in the cycle that just ended, two bars in (two epochs: no Winsorizing to hide a
+// peek): nothing before it could predict it, so its group's record is exactly 0; a record that read the cycle it is
+// scored on would credit it.
+static void testSigNoPeek() {
+    Drive d(PatternLockSignal::K_SIG);
+    const uint32_t c = 64 + 128 * 2 + 32;   // bar 2's second cycle
+    std::vector<SigEvent> ev;
+    for (uint32_t bar = 64; bar <= 64 + 128 * 2; bar += 128) ev.push_back({bar + 5, sigOf(20.0f), 30.0f});
+    ev.push_back({c + 10, sigOf(20.0f, true), 30.0f});
+    std::sort(ev.begin(), ev.end(), [](const SigEvent& u, const SigEvent& v) { return u.frame < v.frame; });
+    sigRun(d, ev, c + 32);
+    int gc = -1;
+    for (int k = 0; k < d.pl.candidates(); k++)
+        if (PatternLockSignalTest::candFrame(d.pl, k) == c + 10) gc = d.pl.sigGroupOf(k);
+    CHECK(gc >= 0 && d.pl.sigGroups() == 2 && d.pl.sigWeight(gc) == 0.0f, "the new sound's record: group %d, %.4f", gc,
+          gc >= 0 ? (double)d.pl.sigWeight(gc) : -1.0);
+}
+
+// A slow drift in timbre (0.1 dB per hit in every band, 12 dB over 120 hits): the group follows it, one group.
+static void testSigDrift() {
+    Drive d(PatternLockSignal::K_SIG);
+    std::vector<SigEvent> ev;
+    for (int k = 0; k < 120; k++) ev.push_back({(uint32_t)(64 + 5 + 32 * k), sigOf(20.0f + 0.1f * (float)k), 30.0f});
+    sigRun(d, ev, 64 + 32 * 121);
+    CHECK(d.pl.sigGroups() == 1 && d.pl.sigSpawns() == 1, "drift: %d groups, %u spawns", d.pl.sigGroups(),
+          (unsigned)d.pl.sigSpawns());
+}
+
 static void testSigNothing() {
     Drive d(PatternLockSignal::K_SIG);
     sigRun(d, {}, 64 + 32 * 20);
@@ -1089,6 +1118,8 @@ int main() {
     testSigWeights(1);
     testSigWeights(2);
     testSigSalience();
+    testSigNoPeek();
+    testSigDrift();
     testSigNothing();
 #endif
     if (failures) {
