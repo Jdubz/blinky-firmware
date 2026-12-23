@@ -37,17 +37,23 @@
 //     its own, which a single shift per class could not allow (the first form of this fix: x8 accepted at 164 BPM,
 //     z 9), and against the classes' average a pure shift still left a residual at every peak (averaging shifted
 //     copies lowers the top). The envelope only shrinks residuals, so under pure noise the test is conservative.
-// The design compared sub-periods smoothed over the scorer's +-3 frames as well; with the envelope the smoothing
-// changed nothing (its mutant passed case 9), so by the plan's rule it went.
+// Each epoch's sub-periods are compared smoothed over +-BOX frames, the scorer's +-50 ms hit window (a trapezoid: box
+// +-1 convolved with box +-(BOX - 1)). A one-frame onset that lands a frame earlier or later from epoch to epoch swings
+// a bin between its peak and its tail, and that within-class spread swamped real differences: two-beat cycles whose
+// beats alternate 1 and 0.5 read z 1.67 against 1.86 unsmoothed (unit case 10). The trapezoid keeps a hit's area in
+// place under a frame of jitter. (Its mutant passes case 9, kick trains with nothing to jitter between, and for that
+// the smoothing was briefly removed; case 10 is the case it serves, and its mutant fails there.)
 //
 // Effective degrees of freedom: Kish's n_eff = (sum w)^2 / sum w^2 for the recency-weighted epochs; tau = (1 + rho1) /
 // (1 - rho1) (the AR(1) correction, Bartlett 1946) for the correlated bins, rho1 from the within-class residuals.
 // Accept when the between-class mean square exceeds the within-class one by 3 sigma of F's normal approximation,
-// 1 + 3 sqrt(2 / nu1 + 2 / nu2). Neither 3 sigma nor QUANT is tuned (plan 9's gate fixed 3 sigma; QUANT is derived).
+// 1 + 3 sqrt(2 / nu1 + 2 / nu2). None of 3 sigma, QUANT and BOX is tuned (plan 9's gate fixed 3 sigma; QUANT and BOX are derived).
 namespace NestedPeriod {
 
+constexpr int BOX = 3;            // the smoothing half-width, frames (the scorer's +-50 ms at 62.5 Hz)
 constexpr float SIGMAS = 3.0f;    // the acceptance in sigmas of the null
 constexpr int QUANT = 2;          // bins a class may be off by under the null: onset floor (< 1) + read rounding (<= 0.5)
+constexpr int MAX_KERN = 2 * BOX + 1;
 constexpr int MAX_PRIMES = 6;     // distinct primes of the ratios (a ratio is at most 264 / 20 = 13)
 
 // The distinct prime factors of m, ascending; returns how many (at most maxOut).
@@ -85,33 +91,42 @@ struct Verdict {
 // Is a candidate of integer period `period` (its fold's bins), fractional `periodF`, explained by its sub-period
 // periodF / q? Its own pass over the epochs pass 2 folds (newest at count - period, stepped by periodF, weights
 // exp(-decay e); an epoch too near the buffer's start for the margin ends the pass). sum: the caller's storage, cap
-// floats; lb shrinks until the q profiles fit it (q lb + 2 q quant <= cap). quant: the envelope's half-width (0: none,
-// the mutant).
+// floats; lb shrinks until the q profiles fit it (q lb + 2 q quant <= cap). quant: the envelope's half-width, box the
+// smoothing's (0: none; the mutants).
 // Each class's profile is kept quant bins beyond the lb it is compared on, so the envelope sees an onset a class
 // boundary splits.
 inline Verdict byDivisor(const float* x, int count, int period, float periodF, int q, float decay, float* sum,
-                         int cap, int quant = QUANT) {
+                         int cap, int quant = QUANT, int box = BOX) {
     Verdict r{false, false, 0.0f, 0.0f, 0.0f};
     const float sub = periodF / static_cast<float>(q);
-    // Every read inside the newest epoch: round((q - 1) sub) + lb + quant <= period.
+    const int margin = quant + box;   // reads beyond a class's compared bins: the envelope's and the smoothing's
+    // Every read inside the newest epoch: round((q - 1) sub) + lb + margin <= period.
     int lb = static_cast<int>(sub);
-    while (lb > 0 && static_cast<float>(q - 1) * sub + 0.5f + static_cast<float>(lb + quant) > static_cast<float>(period)) lb--;
+    while (lb > 0 && static_cast<float>(q - 1) * sub + 0.5f + static_cast<float>(lb + margin) > static_cast<float>(period)) lb--;
     while (lb > 0 && q * (lb + 2 * quant) > cap) lb--;
     if (lb < 2 * QUANT + 2) return r;
     const int l2 = lb + 2 * quant;   // a class's profile: lb compared bins and quant either side
     r.tested = true;
+    float kern[MAX_KERN] = {};
+    if (box == 0) {
+        kern[0] = 1.0f;
+    } else {
+        for (int i = -1; i <= 1; i++)
+            for (int j = -(box - 1); j <= box - 1; j++) kern[box + i + j] += 1.0f;
+    }
     const int n = q * lb;
     for (int i = 0; i < q * l2; i++) sum[i] = 0.0f;
     float w = 0.0f, w2 = 0.0f, sq = 0.0f, cr = 0.0f;
     int epochs = 0;
-    for (float start = static_cast<float>(count - period); start >= static_cast<float>(quant); start -= periodF) {
+    for (float start = static_cast<float>(count - period); start >= static_cast<float>(margin); start -= periodF) {
         const float wt = expf(-decay * static_cast<float>(epochs));
         for (int k = 0; k < q; k++) {
             const int s0 = static_cast<int>(start + static_cast<float>(k) * sub + 0.5f) - quant;
             float* row = sum + k * l2;
             float prev = 0.0f;
             for (int j = 0; j < l2; j++) {
-                const float v = x[s0 + j];
+                float v = 0.0f;
+                for (int i = -box; i <= box; i++) v += kern[i + box] * x[s0 + j + i];
                 row[j] += wt * v;
                 if (j < quant || j >= quant + lb) continue;   // the moments over the compared bins only
                 sq += wt * v * v;
@@ -153,6 +168,10 @@ inline Verdict byDivisor(const float* x, int count, int period, float periodF, i
             ssb += d2 / static_cast<float>(q - 1);
         }
     }
+    // On the ANOVA scale: sum_k (m_k - mean)^2 = (q - 1) / (2 q) sum_k mean_{l != k} (m_k - m_l)^2, exactly with no
+    // envelope (2026-12-22: left on the pairwise scale, 2q / (q - 1) times too large, pure noise read z ~ 3 for thirds
+    // and 4 for halves: A10's randomly dropped kicks passed x3).
+    ssb *= static_cast<float>(q - 1) / (2.0f * static_cast<float>(q));
     mean /= static_cast<float>(n);
     const float var = msq - static_cast<float>(n) * mean * mean;
     r.rel = var > 0.0f ? ssb / var : 0.0f;

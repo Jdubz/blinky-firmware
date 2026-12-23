@@ -55,6 +55,9 @@ struct AcfRefParams {
     // With nestedTest: the null allows each class NestedPeriod::QUANT bins of timing (the LB_Keogh envelope). false:
     // none, the mutant that shows onset quantization accepting x3 on an isochronous train.
     bool nestedEnvelope = true;
+    // With nestedTest: each epoch's sub-periods smoothed over +-NestedPeriod::BOX frames. false: unsmoothed, the mutant
+    // whose frame-jitter spread hides real differences (case 10).
+    bool nestedSmooth = true;
     // With nestedTest: the must-fail mutant that accepts every candidate (no test, no sqrt(multiplier)).
     bool nestedAcceptAll = false;
     // Plan 9 (2026-12-22): pass 2 reads a candidate's metrical interpretation (TempoPrior.h): the tempo prior at the beat
@@ -528,7 +531,8 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
             for (int i = 0; i < numPrimes && !explained; i++) {
                 const NestedPeriod::Verdict v = NestedPeriod::byDivisor(cBuf, cCount, cPeriod, stepF, primes[i],
                                                                        plpDecayRate, nestSum, MAX_PATTERN_LEN,
-                                                                       prm.nestedEnvelope ? NestedPeriod::QUANT : 0);
+                                                                       prm.nestedEnvelope ? NestedPeriod::QUANT : 0,
+                                                                       prm.nestedSmooth ? NestedPeriod::BOX : 0);
                 out.candZ[c] = v.z; out.candThr[c] = v.thr;
                 explained = v.explained;
             }
