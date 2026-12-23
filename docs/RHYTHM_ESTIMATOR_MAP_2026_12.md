@@ -4,7 +4,7 @@ Every estimator in the audio path, what it reads, what it feeds, what confidence
 
 Read from staging at e2d9528. Paths are under `blinky-things/` unless noted; `AT.cpp`/`AT.h` = `audio/AudioTracker.cpp`/`.h`. **Line numbers drift:** search for the named symbol when they no longer match. Update this map when an estimator, an edge or a confidence changes.
 
-## Changes since e2d9528 (2026-12-03)
+## Changes since e2d9528 (2026-12-03; updated 2026-12-22)
 
 The entries below describe e2d9528. What has changed since:
 
@@ -15,6 +15,13 @@ The entries below describe e2d9528. What has changed since:
 | **`beatStability_` retired** | B10 | It carried no information about correctness (phase 1: T1 AUROC 0.46, T3 0.42). Its stream key `bs`, its serial line and its harness column are gone. |
 | **Pass 1 records each source's best lag** (`srcBestLag_`, `srcBestStr_`) | B6 | S2's per-source votes. Nothing else reads them. |
 | **`SharedSpectralAnalysis::getHighFlux()`** | B2 | The 2–8 kHz half-wave flux per bin, already computed for the weighted flux. Now stored for B17's high-band events. |
+| **Snare score, stage D** (`audio/SnareScore.h`, `SnareWeights.h`; #309, #312, #315), reported only | B17 | A logistic timbre score on each un-biased onset candidate, track-relative; cut-off 0.05 fitted on the chips' own mics (#499). Its events are the pattern lock signal's snare evidence. |
+| **Kick evidence and the kick gate** (`audio/KickEvidence.h`; #311–#316, #338), reported only | B17 | A percussive confirmation of each kick event; S3's memory counts a kick only when its slot confirms it (the gate, on both chips). |
+| **Pattern lock signal** (`audio/PatternLockSignal.h`; #443, #470, #501, #507, #520), reported only | B17 | Predicted hits per cycle, six values of `plvariant`: the rules K, K_freeze, K_hold, K_snare (the snare events alone) and K_soft, and K_gate (the default) (K_soft while the period flaps, else K_snare). One prediction per match window. Nothing reads it. |
+| **The pattern-sequence table and the cycle choice removed** (#402) | B17 | Both missed their bars (plan §4.24, §4.18); their stream fields, references, tests and studies went with them. |
+| **The picker's δ from the ODF's recent peaks** (`audio/OnsetPeakLevel.h`, #473): a behaviour change | B4 | δ = max(4.5, 0.215·v), v the largest ODF step with a 4 s decay, in place of the fixed 8.0 (Glover, Lazzarini & Timoney 2011; Stowell & Plumbley 2007). nRF52840 kick recall 0.80 → 0.90. |
+| **Pass 1's peak detector starts from r(16) and r(18)** (#531): a bug fix | B6 | It started from zeros, so the falling flank of any peak below lag 20 entered the top 5 as a beat peak at 20. |
+| **Open: bar candidates at their own ACF peak, family strength, fractional pass-2 folds** (PR #537, not merged) | B6, B7 | See plan §9, "The bar candidates' own evidence". Until it merges B6/B7 describe staging. |
 | **Comments fixed** | B2, B9, B10, B7 | `AudioControl.h` no longer claims a cosine fallback or a `max()`. The PLP fold comment and the header now say bass-flux OSS. The tempo prior's 0.60 → 0.67 note sits on `tempoPriorWidth`. `AUDIO_ARCHITECTURE.md` says the slot check runs every 4 cycles. |
 
 Still as described: the period decision is applied blindly (G1), `plpConfidence_` gates the bias, and `plpNNAgreement_` (no information on correctness) still feeds `plpConfidence_`. Removing it is a behaviour change, so it waits for 4a/4d. `plpVarianceSens` is still persisted and unread: removing it means a settings-version bump.

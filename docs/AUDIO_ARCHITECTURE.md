@@ -391,6 +391,16 @@ Each of these was built and measured, and lost or broke something. Don't re-run 
 - Band-specific (mid/high flux) epoch-fold: regressed 8–10 of 18 tracks.
 - Duple-support scoring for syncopated tempo (#166): did not help.
 
+**The period decision, judged by the pattern lock** (coupled-rhythm plan §9, 2026-12-14 to 12-22; firmware PRs here). Each traded tracks against each other and none moved the 18-track mean by its rule:
+- Five period choosers among the tracker's own candidates: S1's lock, S2's vote, the events' own repetition with and without a margin (2026-12-14). A perfect choice is worth about +0.04.
+- A comb-filtered beat peak (Davies & Plumbley 2007): fixes trap's period, loses K_gate 0.03–0.04 (the steady period turns off K_gate's K_soft half).
+- No tempo prior, a wider prior, sources scaled to unit variance, no √m on derived candidates, all four together; a peak's strength at its exact lag; the 10% merge within a source only; pass 1 without the level sources (2026-12-21).
+- Holding the period under K_gate (#523); a veto for no repetition at 2L; the hi-hat tatum filter on the pattern lock (+0.011).
+- The nested-period test in place of √m (2026-12-22, PR #537's §9): sound alone, but its verdict flips where two levels are both right, and the decision flaps. Not without an answer for that boundary (plan §10 item 10).
+
+**The lock's predicted hits** (plan §9; `docs/SIGNATURE_MEMORY_DESIGN_2026_12.md`):
+- K_sig, K_soft's candidates grouped by their band attacks (leader clustering, 6 dB) and weighted by each group's own chance-corrected record instead of `pHit` (2026-12-22): 0.087 against K_soft's 0.315 on the host, 17 of 18 tracks down, below the unweighted fold (0.199). A per-group record of this kind needs a new reason, not new constants.
+
 ---
 
 ## ESP32-S3 Platform Notes
