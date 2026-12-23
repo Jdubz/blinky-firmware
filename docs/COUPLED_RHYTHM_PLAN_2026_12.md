@@ -1,4 +1,4 @@
-# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03, 2026-12-04 and 2026-12-05; status 2026-12-09)
+# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03, 2026-12-04 and 2026-12-05; status 2026-12-22)
 
 **Owner direction (2026-12-02):** we over-estimate how reliable tempo, phase and pattern detection are. These estimators should assist and correct each other; none is independent. The chip should track reliability and repetition itself, something like `repS`: the more times a pattern has repeated recently, the more likely it is to happen again. New signals live beside the proven mechanisms, reported only, until they are shown to be reliable. Only then may they influence the pattern bias or anything else, and the owner decides each such step.
 
@@ -31,6 +31,43 @@ And: "be very careful about building carefully and testing thoroughly to guarant
 - It predicts the next cycle's kicks and snares well on most of the reviewed tracks, not only the steady four-on-the-floor ones (today 4 of 15 above T3 0.6, §9).
 
 Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved step at a time.
+
+### Where it stands (2026-12-22): the roadmap
+
+The summary of the whole plan as it is now. §7 keeps the history of each item and §9 the measurements; this section is the one to read first.
+
+**The goal** (owner, 2026-12-08 and 2026-12-21): lock in with the music's repetition, so the LEDs can build visual scenes on it. The measure is the pattern lock score (§4.26: the human kicks and snares as timing anchors, chance-corrected on the bar null, §9 2026-12-21/22). Onset type is not the goal: a hat posing as a snare is fine if the lock rises. Tempo is a diagnostic. The LEDs don't read any of this until the rhythm work is done (owner, 2026-12-15).
+
+**On the chips today.** Behaviour changed since phase 3 only through bug fixes and the onset picker: 4g (the accent fold at the fractional period), the picker's δ from the ODF's recent peaks (#473), and the lag-20 seed of pass 1's peak detector (#531). Everything else is reported only:
+- S1 (period supervisor and lock), S2 (agreement), S3 (kick section memory with the kick gate), fold peakiness;
+- stage D, the snare score (cut-off 0.05, #499);
+- the pattern lock signal, six values of `plvariant` (five rules and K_gate, which switches between two of them), K_gate the default (#520): K_soft while the tracker's period flaps, else K_snare. On the box's chips K_snare is +0.08 / +0.09 PL over the fold, within noise (2026-12-15), so the proposal to the owner doesn't go yet.
+
+**What the work since 2026-12-10 found.**
+- **The period is the limit.** On the bar null, the human kicks and snares on true 4-beat cycles score +0.179 over the tracker's cycles, and today's events on the labels' true cycles +0.06 to +0.10, on the off-period tracks (dnb-energetic, dubstep, breakbeat-bg, garage). Better hits alone add at most 0.08; two better detectors added almost nothing (2026-12-14).
+- **Choosing among today's candidates doesn't fix it.** Five period choosers (2026-12-14), the comb, the prior, source scaling, the derived penalty, the dedupe, exact strength, the sources, the fold kernel and a period hold (2026-12-21, #523) each traded tracks and none moved the mean by +0.02. The decision looks near a local optimum for this candidate set.
+- **The candidate set had a defect** (2026-12-22, PR #537, open). A bar candidate carried its parent beat's ACF at a quantized lag, and pass 2 folded at integer periods. Fixed (every bar at its own ACF peak, family strength, fractional pass-2 folds): host gates pass (K_gate +0.025 [+0.014, +0.038], K_snare +0.036; the synthetic breakbeat's in-family share 0.155 → 0.901). Three scenario tests fail from one root: with fair folds, √m picks the beat where the music repeats every two beats or every bar (the clap kit, A16, A5).
+- **The nested-period test was built in place of √m and failed its own step 0** (2026-12-22, #537's §9). In isolation it is sound (an AoV test of the bar against its sub-period, null-calibrated). But where the music repeats every two beats on one source and every beat on another, the ×2 verdict sits at its threshold and flips, and the decision flaps; √m had decided it for ×1 for good. Shelved; not to be rebuilt without an answer for that boundary.
+- **The scorer** was corrected twice: the bar null (#529; the per-cycle rot-16ths null charged bar knowledge) and the exact chance level (#535, no draws).
+- **Consistency.** The lock's run-to-run spread (K_gate 0.054 per track across sub-frame shifts) is the whole system's sensitivity at the fold's hard cut, not one input. Per-track differences under about 0.05 from one run are noise; 18-track means (SD about 0.005) decide.
+
+**Open in the plan, and why.**
+
+| Item | State |
+|---|---|
+| PR #537 (bar candidates at their own peak) | Host gates pass; three scenario failures from √m at the ×1/×2 boundary. Needs a decision rule that holds at that boundary, or the owner's call on the three tests. Then its chip job (both chips, +0.03, bar null) |
+| The deciding pattern-lock run (§4.26) | Waits on the owner's minor-hit flags (shelved, 2026-12-15) |
+| Section truth (§7 item 11), then phrase / bar vote / drops (item 12) | Waits on the owner's section-marker corrections (shelved) |
+| Trap under the kick gate (§10 item 7) | The owner's, for later |
+| Repeating off-beats that aren't anchors (afrobeat; §7 7c) | The north star's question for the owner |
+| Swing-aware slots (item 13) | Not built: no track above 25 ms |
+| S5 phase synchrony | Not ported (the owner's phase 3 choice) |
+| Phase 4 (the LEDs reading the signal) | Not proposed until the rhythm work is done |
+
+**Next (proposed 2026-12-22; the owner is realigning priorities).**
+1. The period decision at the metrical boundary, so that #537 can land: research a decision between levels that holds without a period hold. The published form is joint decoding of the levels over time (Klapuri, Eronen & Astola 2006; the bar pointer of Krebs et al. 2015). An HMM phase tracker is on the Don't-retry list (`AUDIO_ARCHITECTURE.md`, removed v64), so this needs its new reason stated first.
+2. #537's chip job once its tests pass.
+3. The rest of the table above, in the owner's order.
 
 ### What changed in this revision (from §9's phase 0 and 1 results)
 
@@ -2821,7 +2858,7 @@ In order:
 
 ### Next, pattern first (2026-12-03)
 
-**Where the list stands (2026-12-09).** Details per item below; results in §9. Corpus pin 91fcacb (#428): all 18 test tracks are complete reviews, and drum F counts a kick and a snare in unison as one target (corpus#68).
+**Where the list stands (2026-12-09; the current summary is "Where it stands (2026-12-22)" at the top).** Details per item below; results in §9. Corpus pin 91fcacb (#428): all 18 test tracks are complete reviews, and drum F counts a kick and a snare in unison as one target (corpus#68).
 
 | Item | State |
 |---|---|
@@ -7104,6 +7141,7 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
      - The section-marker corrections (§7 item 11).
 
 9. **The pattern lock score's open questions (§4.26, 2026-12-08): settled when it was built** (#407–#417), as §4.26 recommends: label breaks and owner markers side by side as boundaries; predictions in drumless stretches read both ways (false and unscored), with a verdict needing both; no entry weight in PL (the entry hit rate reported on its own); PL at h = 1 the one primary row per candidate (a Holm family of 4); the impact marker later; section markers at the nearest bar line. The options and sources are in §4.26.
+10. **The decision between metrical levels (open, 2026-12-22).** Where the music repeats every two beats on one source and every beat on another (a backbeat over four-on-the-floor kicks, bass notes every two beats), both levels are right and they score alike. √m settles it for the lower level for good, and refuses real bars where the beats differ (PR #537's three scenario failures). A threshold test of "the bar is more than its beats" settles it by its verdict, which flips at the boundary (the nested-period test, shelved 2026-12-22). A period hold is ruled out (owner), and an HMM phase tracker is on the Don't-retry list (removed v64). The open question: what decides between two right levels, consistently, without either. Octave itself doesn't matter (patterns fold the same at any multiple); the flapping does.
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
