@@ -56,6 +56,14 @@
  *      and rescaled, back to the integer beyond 1.5 frames): the fallback, on dubstep 201 of 1,210 decisions on the
  *      host. It must fail the check.
  *
+ *  12. One estimator for every candidate's strength (2026-12-23, plan 9 "The candidates' strength: one estimator").
+ *      Case 10's bar patterns: a derived candidate's strength is the biased normalized ACF at its lag (pass 1's
+ *      estimator), and an ordinary bar-level one's (its family's best) is at least that. Wrong variant
+ *      (oneEstimator = false: the unbiased value, 1/(1 - L/N) above, 1.18 at a 120-frame bar): derived strengths off
+ *      the biased value. It must fail the check. (Not "no level above its beat": frame quantization can make a
+ *      near-integer multiple's ACF exceed a split beat's on either estimator, which is why a family shares one
+ *      strength, case 8.)
+ *
  * Compile and run (CI: pr-validation.yml, the tracker harness job):
  *   g++ -std=c++17 -O2 -I blinky-things tests/unit/test_acf_peak_lag.cpp -o build/test_acf_peak_lag
  *   build/test_acf_peak_lag
@@ -185,6 +193,7 @@ static float impulseRatio(float period, bool family) {
     const int counts[3] = { N, N, N };
     AcfRefParams prm{0.2f, 1.0f, 0.8f};
     prm.familyStrength = family;
+    prm.oneEstimator = family;   // the first build (2026-12-22): per-level strengths, each its unbiased own-peak ACF
     const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
     return d.valid ? d.period / period : 0.0f;
 }
@@ -211,14 +220,20 @@ static float pulseRatio(float bpm, bool fractional) {
 // Cases 10 and 11: the four bar patterns over 120-180 BPM by 4 on one source (2). Counts the bar-level candidates
 // (x2-x4 or derived), those not on a local maximum of the source's unbiased normalized ACF, and those whose fractional
 // period is their integer one though their own peak's vertex is not.
-struct BarSweep { int cands = 0, flank = 0, integer = 0; };
+struct BarSweep { int cands = 0, flank = 0, integer = 0, derived = 0, offBiased = 0; };
 static float unbiasedR(const std::vector<float>& x, int L) {
     double z = 0.0, s = 0.0;
     for (int i = 0; i < N; i++) z += x[i] * x[i];
     for (int i = 0; i < N - L; i++) s += x[i] * x[i + L];
     return static_cast<float>(s / (N - L) / (z / N));
 }
-static BarSweep barSweep(bool localMax, bool ownLag) {
+static float biasedR(const std::vector<float>& x, int L) {
+    double z = 0.0, s = 0.0;
+    for (int i = 0; i < N; i++) z += x[i] * x[i];
+    for (int i = 0; i < N - L; i++) s += x[i] * x[i + L];
+    return static_cast<float>(s / z);
+}
+static BarSweep barSweep(bool localMax, bool ownLag, bool oneEstimator = true) {
     struct Hit { float s16, w; };
     const std::vector<std::vector<Hit>> pats = {
         {{0, 1}, {8, 0.9f}, {0, 0.3f}, {2, 0.3f}, {4, 0.3f}, {6, 0.3f}, {8, 0.3f}, {10, 0.3f}, {12, 0.3f}, {14, 0.3f}},
@@ -248,6 +263,7 @@ static BarSweep barSweep(bool localMax, bool ownLag) {
             AcfRefParams prm{0.2f, 1.0f, 0.8f};
             prm.ownPeakLocalMax = localMax;
             prm.refineOwnLag = ownLag;
+            prm.oneEstimator = oneEstimator;
             const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
             for (int c = 0; c < d.numCandidates && c < 40; c++) {
                 if (d.candMult[c] == 1 && !d.candDerived[c]) continue;
@@ -260,6 +276,10 @@ static BarSweep barSweep(bool localMax, bool ownLag) {
                 const float a = unbiasedR(lvl, L - 1), cc = unbiasedR(lvl, L + 1), den = a - 2.0f * r0 + cc;
                 const float vertex = den < -1e-12f ? 0.5f * (a - cc) / den : 0.0f;
                 if (d.candPeriodF[c] == static_cast<float>(L) && std::fabs(vertex) > 0.05f) out.integer++;
+                // case 12: the strength on pass 1's estimator
+                const float rb = biasedR(lvl, L);
+                if (d.candDerived[c]) { out.derived++; if (std::fabs(d.candStrength[c] - std::fmin(rb, 1.0f)) > 1e-4f) out.offBiased++; }
+                else if (d.candStrength[c] < rb - 1e-4f) out.offBiased++;
             }
         }
     return out;
@@ -294,8 +314,9 @@ int main() {
     // nominal 4 x 30 = 120 with the beat peak's strength, and decides 1.5 beats.
     const AcfRefDecision bb = breakbeat(127.0f, true), bbOld = breakbeat(127.0f, false);
     const int cb = candidateIn(bb, 117, 119), cbOld = candidateIn(bbOld, 117, 119);
-    EXPECT(cb >= 0 && bb.candMult[cb] == 4 && bb.candStrength[cb] >= 0.85f,
-           "breakbeat 127 BPM: no x4 candidate at 117..119 with strength >= 0.85 (index %d)", cb);
+    // 0.85 on the unbiased ACF; the strength is the biased one (case 12), the same evidence times (1 - L/N)
+    EXPECT(cb >= 0 && bb.candMult[cb] == 4 && bb.candStrength[cb] >= 0.85f * (1.0f - bb.candPeriod[cb] / static_cast<float>(N)),
+           "breakbeat 127 BPM: no x4 candidate at 117..119 with strength >= 0.85 (1 - L/N) (index %d)", cb);
     EXPECT(inFamily(ratio(bb, 127.0f)), "breakbeat 127 BPM: decision x%.2f, want the beat's family", ratio(bb, 127.0f));
     EXPECT(cbOld < 0, "the wrong variant must have no candidate at the bar's own peak 117..119");
     EXPECT(std::fabs(ratio(bbOld, 127.0f) / 1.5f - 1.0f) <= 0.04f, "the wrong variant must decide 1.5 beats: x%.2f", ratio(bbOld, 127.0f));
@@ -310,8 +331,8 @@ int main() {
     }
     std::printf("; in the family %d (%d) of %d\n", fam, famOld, n7);
     // Case 8: a sharp impulse train at 29.3 frames (128 BPM). The beat's levels share one strength, and the decision is
-    // in the family; the wrong variant (familyStrength = false: each level its own-peak ACF) takes x3, whose lag 88 sits
-    // on 87.9 while the beat's 29 splits its peak with 30.
+    // in the family; the wrong variant (the first build: familyStrength and oneEstimator false, each level its unbiased
+    // own-peak ACF) takes x3, whose lag 88 sits on 87.9 while the beat's 29 splits its peak with 30.
     const float imp = impulseRatio(29.3f, true), impOld = impulseRatio(29.3f, false);
     EXPECT(inFamily(imp), "impulse train 29.3: decision x%.2f, want the beat's family", imp);
     EXPECT(std::fabs(impOld / 3.0f - 1.0f) <= 0.04f, "the wrong variant (per-level strength) must take x3: x%.2f", impOld);
@@ -340,6 +361,14 @@ int main() {
            bsRescaled.integer, bsRescaled.cands);
     std::printf("bar patterns: %d bar-level candidates; on a flank %d (+-2 window %d); integer period %d (rescaled %d)\n",
                 bs.cands, bs.flank, bsFlank.flank, bs.integer, bsRescaled.integer);
+    // Case 12: every candidate's strength on pass 1's estimator.
+    const BarSweep bsUnbiased = barSweep(true, true, false);
+    EXPECT(bs.derived > 20 && bs.offBiased == 0, "bar patterns: %d of %d bar-level strengths off the biased ACF, want 0",
+           bs.offBiased, bs.cands);
+    EXPECT(bsUnbiased.offBiased > 0, "the wrong variant (unbiased strengths) must leave strengths off it: %d of %d",
+           bsUnbiased.offBiased, bsUnbiased.cands);
+    std::printf("bar patterns: %d derived; strengths off the biased ACF %d (unbiased %d)\n", bs.derived, bs.offBiased,
+                bsUnbiased.offBiased);
     std::printf("flank train peaks:");
     for (int k = 0; k < 5; k++) std::printf(" %d(%.2f)", fl.beatPeakLag[k], fl.beatPeakStrength[k]);
     std::printf("; from zeros:");

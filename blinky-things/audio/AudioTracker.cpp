@@ -834,12 +834,20 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     //     family's levels by how near each lands to an integer lag (a 29.3-frame beat: r(29) split, r(88) whole), so a
     //     sharp four-on-the-floor took x3. Until 2026-12-22 every member carried the beat's own strength, so a
     //     breakbeat's true bar (its beat's x4, ACF 0.90) lost to the 1.5-beat peak (0.67) on the beat's 0.45.
+    // Two estimators, each for its job (2026-12-23, plan section 9 "The candidates' strength: one estimator"):
+    //   - rAt, the unbiased normalized ACF (divided by the overlap), LOCATES a peak: the plain sum shrinks with lag
+    //     and tilts a peak short (acfRefinePeriod);
+    //   - rB, the biased one (the plain sum over the zero lag), is every candidate's STRENGTH, as pass 1's beat peaks
+    //     are, so strengths at different lags compare (Ellis 2007, librosa and madmom use it throughout). Until
+    //     2026-12-23 a bar's strength was its unbiased value: 1/(1 - L/N) above a beat's at the same periodicity
+    //     (1.18 at a 120-frame bar, 1.43 at 240), with twice the noise at N/2 (Bartlett 1946).
     auto rAt = [&](int src, int L) -> float {
         const int count = sourceCounts[src];
         return acfCentered(src, L) / static_cast<float>(count - L) / (zeroLags[src] / static_cast<float>(count));
     };
+    auto rB = [&](int src, int L) -> float { return acfCentered(src, L) / zeroLags[src]; };
     auto ownPeak = [&](int src, int nominal, int* lagOut) -> float {
-        // The candidate's own ACF peak: the largest value within BAR_PEAK_RADIUS of its nominal lag (the nominal's
+        // The candidate's own ACF peak (its strength rB at that lag): the largest rAt within BAR_PEAK_RADIUS of its nominal lag (the nominal's
         // own precision: m times an integer beat peak, +-m/2; a derived bar from a rounded beat, +-2), if it is a
         // peak. A largest value on the window's edge with a higher one just beyond is the flank of a peak outside
         // the hypothesis' precision: the ACF doesn't support it, so no candidate (-1). Until 2026-12-23 the largest
@@ -866,7 +874,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         const int out = bestLag == lo ? bestLag - 1 : (bestLag == hi ? bestLag + 1 : 0);
         if (out > 0 && out < count / 2 && rAt(src, out) > best) return -1.0f;   // beyond MAX_PATTERN_LEN too
         *lagOut = bestLag;
-        return clampf(best, 0.0f, 1.0f);
+        return clampf(rB(src, bestLag), 0.0f, 1.0f);   // located on rAt, its strength on pass 1's estimator
     };
 
     for (int k = 0; k < ACF_TOP_N; k++) {
@@ -945,7 +953,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                     if (acf < 0.05f) continue;
                     if (dup >= 0) {
                         // At the same lag it is the same candidate (the same ACF, up to rounding): the first stays.
-                        if (cP != candidates[dup].period && acf > rAt(src, candidates[dup].period))
+                        if (cP != candidates[dup].period && acf > rB(src, candidates[dup].period))
                             candidates[dup] = { acf, cP, src, SYNC_MULT[m], true };
                     } else if (numCandidates < ACF_MAX_CANDIDATES) {
                         candidates[numCandidates++] = { acf, cP, src, SYNC_MULT[m], true };

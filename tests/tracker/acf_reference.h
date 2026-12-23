@@ -51,6 +51,10 @@ struct AcfRefParams {
     // With barOwnPeak: every bar-level candidate is refined at its own lag. false: an ordinary xm one at period / m,
     // rescaled (and back to the integer period beyond 1.5 frames); the named wrong variant of case 11.
     bool refineOwnLag = true;
+    // With barOwnPeak (2026-12-23, plan 9 "The candidates' strength: one estimator"): a bar-level candidate's strength
+    // is the biased normalized ACF at its own peak, pass 1's estimator (its lag is still found on the unbiased one).
+    // false: the unbiased value, 1/(1 - L/N) above a beat's at the same periodicity; the named wrong variant of case 12.
+    bool oneEstimator = true;
 };
 
 struct AcfRefDecision {
@@ -250,6 +254,17 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         for (int i = 0; i < count - L; i++) sum += buf[i] * buf[i + L];
         return static_cast<float>(sum / static_cast<double>(count - L) / (zero / static_cast<double>(count)));
     };
+    // A candidate's strength (AudioTracker's rB): the biased normalized ACF, pass 1's estimator; with oneEstimator
+    // false, the unbiased rAt (the wrong variant).
+    auto rS = [&](int src, int L) -> float {
+        if (!prm.oneEstimator) return rAt(src, L);
+        const float* buf = sources[src];
+        const int count = sourceCounts[src];
+        double zero = 0.0, sum = 0.0;
+        for (int i = 0; i < count; i++) zero += buf[i] * buf[i];
+        for (int i = 0; i < count - L; i++) sum += buf[i] * buf[i + L];
+        return static_cast<float>(sum / zero);
+    };
     auto ownPeak = [&](int src, int nominal, int* lagOut) -> float {
         const int count = sourceCounts[src];
         const int radius = BAR_PEAK_RADIUS;
@@ -270,7 +285,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
             if (out > 0 && out < count / 2 && rAt(src, out) > best) return -1.0f;   // beyond MAX_PATTERN_LEN too
         }
         *lagOut = bestLag;
-        return clampf(best, 0.0f, 1.0f);
+        return clampf(rS(src, bestLag), 0.0f, 1.0f);
     };
 
     for (int k = 0; k < TOP_N; k++) {
@@ -295,7 +310,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                 if (own > family) family = own;
             }
             if (numCandidates < MAX_CANDIDATES) {
-                const float own = (prm.barOwnPeak && MULTIPLIERS[m] > 1) ? rAt(beatPeaks[k].source, cPeriod) : beatPeaks[k].strength;
+                const float own = (prm.barOwnPeak && MULTIPLIERS[m] > 1) ? rS(beatPeaks[k].source, cPeriod) : beatPeaks[k].strength;
                 candidates[numCandidates++] = { own, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
             }
         }
@@ -360,7 +375,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                         const float acf = ownPeak(src, cPeriod, &cP);
                         if (acf < 0.05f) continue;
                         if (dup >= 0) {
-                            if (prm.strongerDerivedBar && cP != candidates[dup].period && acf > rAt(src, candidates[dup].period))
+                            if (prm.strongerDerivedBar && cP != candidates[dup].period && acf > rS(src, candidates[dup].period))
                                 candidates[dup] = { acf, cP, src, SYNC_MULT[m], true };
                         } else if (numCandidates < MAX_CANDIDATES) {
                             candidates[numCandidates++] = { acf, cP, src, SYNC_MULT[m], true };
