@@ -65,4 +65,49 @@ inline Interpretation interpret(int period, int multiplier, const int* beatLags,
     return r;
 }
 
+// The smallest period that explains a candidate (Sethares & Staley 1999's small-to-large search): while the nested
+// test doesn't show the period to be more than a sub-period P / q (q a prime of its interpretation, NestedPeriod.h),
+// the candidate becomes that sub-period, with its own interpretation, and is asked again. Pass 2 scores what is left.
+// (2026-12-22: an explained candidate was dropped, on the assumption that its sub-period was scored as another
+// candidate. It need not be: on A11's mic level the 2-beat pass-1 peak was explained by its half, the beat lag was a
+// peak of another source only, the beat family left the source and its 1.5-beat peak won for 12 s.)
+// ownOnly: the divisors of the own multiplier only (unit case 10's parent-prior variant); quant, box: the test's
+// mutants.
+struct Reduced {
+    int period;
+    float periodF;
+    int multiplier;          // the candidate's own, divided by each divisor it is reduced by (1 when it doesn't divide)
+    Interpretation interp;   // at the reduced period
+    NestedPeriod::Verdict last;   // the last verdict read (a diagnostic; tested false when none was)
+};
+inline Reduced smallestExplaining(const float* x, int count, int period, float periodF, int multiplier,
+                                  const int* beatLags, int numPeaks, int radius, float width, float framesPerMin,
+                                  float* sum, int cap, bool ownOnly = false, int quant = NestedPeriod::QUANT,
+                                  int box = NestedPeriod::BOX) {
+    Reduced r{period, periodF, multiplier, interpret(period, multiplier, beatLags, numPeaks, radius, width, framesPerMin),
+              {false, false, 0.0f, 0.0f, 0.0f, 0.0f}};
+    // Each step divides the period by a prime >= 2, so a 264-frame cycle is reduced at most 8 times.
+    for (int step = 0; step < 8; step++) {
+        int primes[NestedPeriod::MAX_PRIMES];
+        int n = 0;
+        if (ownOnly) {
+            n = NestedPeriod::addPrimes(r.multiplier, primes, 0, NestedPeriod::MAX_PRIMES);
+        } else {
+            n = r.interp.numPrimes;
+            for (int i = 0; i < n; i++) primes[i] = r.interp.primes[i];
+        }
+        int by = 0;
+        for (int i = 0; i < n && by == 0; i++) {
+            r.last = NestedPeriod::byDivisor(x, count, r.period, r.periodF, primes[i], sum, cap, quant, box);
+            if (!NestedPeriod::showsMore(r.last)) by = primes[i];
+        }
+        if (by == 0) return r;
+        r.periodF /= static_cast<float>(by);
+        r.period = static_cast<int>(r.periodF + 0.5f);
+        r.multiplier = r.multiplier % by == 0 ? r.multiplier / by : 1;
+        r.interp = interpret(r.period, r.multiplier, beatLags, numPeaks, radius, width, framesPerMin);
+    }
+    return r;
+}
+
 }  // namespace TempoPrior

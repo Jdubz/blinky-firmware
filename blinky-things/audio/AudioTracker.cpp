@@ -998,27 +998,25 @@ void AudioTracker::acfScoreCandidates(int upTo) {
 #ifdef BLINKY_HOST_HARNESS
         if (!acfCandKeep_[c]) continue;   // the what-if's filter (plan 4.16): not scored
 #endif
-        int cPeriod = cand.period;
         int cSource = cand.source;
         const float* cBuf = acfSource(cSource);
         int cCount = acfSnapCount_[cSource];
 
-        if (cCount < cPeriod * 2) continue;
+        if (cCount < cand.period * 2) continue;
 
         // Recency-weighted epoch fold at the candidate's fractional period: epoch k starts k periods before the
         // newest one, its frames read between samples (as 4g's accent fold).
-        const float periodF = acfRefinePeriod(cSource, cPeriod, cand.multiplier, cand.derived);
-        // A multiplied or derived candidate, or one that is a multiple of a pass-1 beat peak, is scored only if no
-        // sub-period explains it (NestedPeriod.h: the nested AoV test). It replaced the sqrt(multiplier) penalty.
-        // Its metrical interpretation (TempoPrior.h): the beat prior that best explains the cycle, and the divisors
-        // of every whole ratio to a pass-1 beat peak (its own multiplier's included), whatever generated it.
-        const TempoPrior::Interpretation interp = TempoPrior::interpret(
-            cPeriod, cand.multiplier, acfBeatLag_, ACF_TOP_N, BAR_PEAK_RADIUS, acfJobPriorWidth_, OSS_FRAMES_PER_MIN);
-        bool explained = false;
-        for (int i = 0; i < interp.numPrimes && !explained; i++)
-            explained = !NestedPeriod::showsMore(NestedPeriod::byDivisor(cBuf, cCount, cPeriod, periodF,
-                                                                         interp.primes[i], nestSum_, NEST_CAP));
-        if (explained) continue;
+        // A multiplied or derived candidate, or one that is a multiple of a pass-1 beat peak, is scored at the
+        // smallest period that explains it (TempoPrior::smallestExplaining: the nested AoV test, NestedPeriod.h, at
+        // each divisor of its metrical interpretation). It replaced the sqrt(multiplier) penalty. The interpretation
+        // also gives the beat prior that best explains the cycle (TempoPrior.h).
+        const TempoPrior::Reduced red = TempoPrior::smallestExplaining(
+            cBuf, cCount, cand.period, acfRefinePeriod(cSource, cand.period, cand.multiplier, cand.derived),
+            cand.multiplier, acfBeatLag_, ACF_TOP_N, BAR_PEAK_RADIUS, acfJobPriorWidth_, OSS_FRAMES_PER_MIN, nestSum_,
+            NEST_CAP);
+        const int cPeriod = red.period;
+        const float periodF = red.periodF;
+        const TempoPrior::Interpretation& interp = red.interp;
         float* fold = scratchFold_;
         memset(fold, 0, cPeriod * sizeof(float));
         float totalWeight = 0.0f, totalWeight2 = 0.0f, sumSq = 0.0f;
@@ -1098,7 +1096,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
             acfBestPeriodF_ = periodF;
             acfBestAccentBin_ = refinedBin;
             acfBestSource_ = cSource;
-            acfBestMultiplier_ = cand.multiplier;
+            acfBestMultiplier_ = red.multiplier;
             acfBestDerived_ = cand.derived;
         }
     }

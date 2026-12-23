@@ -508,35 +508,24 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         int cSource = candidates[c].source;
         const float* cBuf = sources[cSource];
         int cCount = sourceCounts[cSource];
+        int cMultiplier = candidates[c].multiplier;
 
         if (cCount < cPeriod * 2) continue;
 
         // Recency-weighted epoch fold; AudioTracker folds at the candidate's fractional period (fractionalPass2).
-        const float stepF = (prm.barOwnPeak && prm.fractionalPass2)
+        float stepF = (prm.barOwnPeak && prm.fractionalPass2)
             ? refinePeriod(cSource, cPeriod, candidates[c].multiplier, candidates[c].derived) : static_cast<float>(cPeriod);
         int lags[TOP_N];
         for (int k = 0; k < TOP_N; k++) lags[k] = beatPeaks[k].strength > 0.0f ? beatPeaks[k].period : 0;
-        const TempoPrior::Interpretation interp = TempoPrior::interpret(
+        TempoPrior::Interpretation interp = TempoPrior::interpret(
             cPeriod, candidates[c].multiplier, lags, TOP_N, BAR_PEAK_RADIUS, tempoPriorWidth, OSS_FRAMES_PER_MIN);
-        int primes[NestedPeriod::MAX_PRIMES];
-        int numPrimes = 0;
-        if (prm.priorBestBeat) {
-            numPrimes = interp.numPrimes;
-            for (int i = 0; i < numPrimes; i++) primes[i] = interp.primes[i];
-        } else {
-            numPrimes = NestedPeriod::addPrimes(candidates[c].multiplier, primes, 0, NestedPeriod::MAX_PRIMES);
-        }
-        if (prm.nestedTest && !prm.nestedAcceptAll) {
-            bool explained = false;
-            for (int i = 0; i < numPrimes && !explained; i++) {
-                const NestedPeriod::Verdict v = NestedPeriod::byDivisor(cBuf, cCount, cPeriod, stepF, primes[i], nestSum,
-                                                                       MAX_PATTERN_LEN + MAX_PATTERN_LEN / 2,
-                                                                       prm.nestedEnvelope ? NestedPeriod::QUANT : 0,
-                                                                       prm.nestedSmooth ? NestedPeriod::BOX : 0);
-                out.candZ[c] = v.z; out.candThr[c] = v.thr;
-                explained = !NestedPeriod::showsMore(v);
-            }
-            if (explained) continue;
+        if (prm.nestedTest && !prm.nestedAcceptAll) {   // AudioTracker: the smallest period that explains it
+            const TempoPrior::Reduced red = TempoPrior::smallestExplaining(
+                cBuf, cCount, cPeriod, stepF, cMultiplier, lags, TOP_N, BAR_PEAK_RADIUS, tempoPriorWidth,
+                OSS_FRAMES_PER_MIN, nestSum, MAX_PATTERN_LEN + MAX_PATTERN_LEN / 2, !prm.priorBestBeat,
+                prm.nestedEnvelope ? NestedPeriod::QUANT : 0, prm.nestedSmooth ? NestedPeriod::BOX : 0);
+            out.candZ[c] = red.last.z; out.candThr[c] = red.last.thr;
+            cPeriod = red.period; stepF = red.periodF; cMultiplier = red.multiplier; interp = red.interp;
         }
         float* fold = scratchFold;
         memset(fold, 0, cPeriod * sizeof(float));
@@ -600,7 +589,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         if (prm.priorBestBeat) {
             score *= interp.prior;
         } else if (tempoPriorWidth > 0.0f) {
-            float beatLag = static_cast<float>(cPeriod) / static_cast<float>(candidates[c].multiplier);
+            float beatLag = static_cast<float>(cPeriod) / static_cast<float>(cMultiplier);
             float oct = log2f(beatLag / (OSS_FRAMES_PER_MIN / 120.0f)) / tempoPriorWidth;
             score *= expf(-0.5f * oct * oct);
         }
@@ -635,7 +624,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
             bestPeriod = cPeriod;
             bestAccentBin = refinedBin;
             bestSource = cSource;
-            bestMultiplier = candidates[c].multiplier;
+            bestMultiplier = cMultiplier;
             bestDerived = candidates[c].derived;
         }
     }

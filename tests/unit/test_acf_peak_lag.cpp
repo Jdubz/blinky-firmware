@@ -90,8 +90,10 @@ static int decide(float period, float decay, bool exact) {
     prm.exactPeakLag = exact;
     // The rounded-vertex variant is read as it was written (2026-12-07), before the bar candidates took their own ACF
     // peak: since then a x2 candidate finds the true double beat (58.6) even from a beat peak rounded to 30, so the
-    // variant alone no longer misses the beat. Each named variant isolates its own mechanism.
-    if (!exact) prm.barOwnPeak = false;
+    // variant alone no longer misses the beat. Each named variant isolates its own mechanism. Likewise the nested-period
+    // test (2026-12-22): it scores an explained bar at its sub-period, the bar's fractional period over q, which lands
+    // on the beat from a rounded vertex too; so the variant runs with the sqrt(m) scoring it was written against.
+    if (!exact) { prm.barOwnPeak = false; prm.nestedTest = false; prm.priorBestBeat = false; }
     const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
     if (!d.valid) return -1;
     return d.period / d.multiplier;
