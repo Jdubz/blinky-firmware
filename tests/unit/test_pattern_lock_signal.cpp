@@ -42,7 +42,13 @@
  *      and with a flapping period it reads K_SOFT's mask once the rate reaches 10 a minute and K_SNARE's before,
  *      report for report against both run on the same input.
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-31. CI builds this file once per mutant and requires a failure
+ *  14. K_SIG (docs/SIGNATURE_MEMORY_DESIGN_2026_12.md): candidates group by signature (within 6 dB RMS one group,
+ *      beyond it another; salience doesn't split a group); a sound repeating once a bar takes the weight from one at
+ *      random positions and from a dense, evenly spaced one (chance correction), and is predicted in its own cycle of
+ *      the bar only; salience shapes a group's fold (a quiet hit beside a loud one isn't predicted); a new track
+ *      restarts the groups; nothing predicted without a weighted group.
+ *
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-36. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
@@ -50,7 +56,11 @@
 #ifndef ARDUINO_ARCH_NRF52
 #define ARDUINO_ARCH_NRF52 1
 #endif
+#ifndef PL_SIGNATURE
+#define PL_SIGNATURE 1   // K_SIG's tests (host only in the firmware, always here)
+#endif
 
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -148,8 +158,14 @@ static void testSize() {
                 sizeof(RhythmSignals));
     // 1328 B on the host (the rings 272 + 136 B, three masks, two checks with their open runs: the signal's and the
     // fold's; K_SOFT's 160 candidates of 3 B; K_GATE's switch count and choice)
-    CHECK(sizeof(PatternLockSignal) <= 1328, "PatternLockSignal %zu B over its 1328 B share", sizeof(PatternLockSignal));
-    CHECK(sizeof(RhythmSignals) <= 4096, "RhythmSignals %zu B over R6", sizeof(RhythmSignals));
+#if PL_SIGNATURE
+    const size_t sig = sizeof(PatternLockSignal::Sig);   // K_SIG's host-only state, not the device's
+#else
+    const size_t sig = 0;
+#endif
+    CHECK(sizeof(PatternLockSignal) - sig <= 1328, "PatternLockSignal %zu B over its 1328 B share",
+          sizeof(PatternLockSignal) - sig);
+    CHECK(sizeof(RhythmSignals) - sig <= 4096, "RhythmSignals %zu B over R6", sizeof(RhythmSignals) - sig);
 }
 
 // --- 2 ---
@@ -939,6 +955,104 @@ static void testGate() {
           "variants differ on %d", first, wrong, differ);
 }
 
+#if PL_SIGNATURE
+// --- 14 ---
+// A signature: every band at `level` dB, or alternating level / 0 when `shape`.
+static std::vector<float> sigOf(float level, bool shape = false) {
+    std::vector<float> v(PatternLockSignal::SIG_NB, level);
+    if (shape)
+        for (int k = 1; k < PatternLockSignal::SIG_NB; k += 2) v[k] = 0.0f;
+    return v;
+}
+struct SigEvent {
+    uint32_t frame;
+    std::vector<float> att;
+    float prom;
+};
+// Cycles of 32 frames from 64 (the bar: 4 cycles); each candidate decided 2 frames late; reports up to `to`.
+static void sigRun(Drive& d, const std::vector<SigEvent>& ev, uint32_t to) {
+    size_t k = 0;
+    for (uint32_t f = 0; f <= to; f++) {
+        d.pl.onFrame(f);
+        while (k < ev.size() && ev[k].frame + 2 == f) {
+            d.pl.onCandidate(ev[k].frame, 0.5f, ev[k].att.data(), ev[k].prom);
+            k++;
+        }
+        if (f >= 64 && (f - 64) % 32 == 0) d.cycle(f, 0.0f, 32.0f);
+    }
+}
+static uint32_t lcg(uint32_t& x) { return x = x * 1664525u + 1013904223u; }
+
+static void testSigGroups() {
+    Drive d(PatternLockSignal::K_SIG);
+    std::vector<SigEvent> ev;
+    for (uint32_t f = 100; f < 1000; f += 37) {
+        const int kind = (int)((f / 37) % 4);
+        // 0: A loud, 1: A quiet (one group whatever the salience), 2: A + 3 dB in every band (within 6), 3: B (far)
+        ev.push_back({f, kind == 2 ? sigOf(23.0f) : (kind == 3 ? sigOf(20.0f, true) : sigOf(20.0f)),
+                      kind == 1 ? 3.0f : 30.0f});
+    }
+    sigRun(d, ev, 1100);
+    CHECK(d.pl.sigGroups() == 2, "two signatures, %d groups", d.pl.sigGroups());
+    Drive e(PatternLockSignal::K_SIG);
+    sigRun(e, {{100, sigOf(20.0f), 30.0f}, {140, sigOf(27.0f), 30.0f}}, 200);
+    CHECK(e.pl.sigGroups() == 2, "7 dB apart: %d groups", e.pl.sigGroups());
+    e.pl.sigNewTrack();
+    CHECK(e.pl.sigGroups() == 0, "a new track: %d groups", e.pl.sigGroups());
+}
+
+// Sound A 5 frames into the bar's first cycle every bar; with `rival` 1 a sound B at a random frame once a bar, 2 a
+// sound C every 4 frames (dense, evenly spaced). A's weight share and the prediction in each cycle of the last bar.
+static void testSigWeights(int rival) {
+    for (uint32_t k = 0; k < 4; k++) {
+        Drive d(PatternLockSignal::K_SIG);
+        std::vector<SigEvent> ev;
+        uint32_t x = 12345u;
+        const uint32_t to = 64 + 32 * (60 + k);
+        for (uint32_t bar = 64; bar + 128 <= to + 128; bar += 128) {
+            std::vector<SigEvent> inBar = {{bar + 5, sigOf(20.0f), 30.0f}};
+            if (rival == 1) inBar.push_back({bar + 9 + lcg(x) % 110, sigOf(20.0f, true), 30.0f});
+            if (rival == 2)
+                for (uint32_t f = bar + 2; f < bar + 128; f += 4) inBar.push_back({f, sigOf(-20.0f), 30.0f});
+            std::sort(inBar.begin(), inBar.end(), [](const SigEvent& u, const SigEvent& v) { return u.frame < v.frame; });
+            for (const SigEvent& e : inBar)
+                if (e.frame + 2 <= to) ev.push_back(e);
+        }
+        sigRun(d, ev, to);
+        float tot = 0.0f, wa = 0.0f;
+        for (int g = 0; g < PatternLockSignal::SIG_G; g++) tot += d.pl.sigWeight(g);
+        int ga = -1;   // A's group: a held candidate 5 frames into a bar's first cycle
+        for (int c = 0; c < d.pl.candidates() && ga < 0; c++)
+            if ((PatternLockSignalTest::candFrame(d.pl, c) + 128 - 69) % 128 == 0) ga = d.pl.sigGroupOf(c);
+        wa = ga >= 0 ? d.pl.sigWeight(ga) : 0.0f;
+        CHECK(tot > 0.0f && wa / tot >= 0.8f, "rival %d, cycle %u: A's share of the weight %.3f (total %.3f)", rival,
+              (unsigned)k, tot > 0.0f ? (double)(wa / tot) : 0.0, (double)tot);
+        const std::vector<int> want = k == 0 ? one(5) : std::vector<int>();
+        CHECK(d.bins() == want, "rival %d, the bar's cycle %u: %s", rival, (unsigned)k, str(d.bins()).c_str());
+    }
+}
+
+// One group: a loud hit 5 frames into every cycle and a quiet one at 21. The fold weighs them by salience: only the
+// loud one is predicted.
+static void testSigSalience() {
+    Drive d(PatternLockSignal::K_SIG);
+    std::vector<SigEvent> ev;
+    for (uint32_t c = 64; c < 64 + 32 * 40; c += 32) {
+        ev.push_back({c + 5, sigOf(20.0f), 30.0f});
+        ev.push_back({c + 21, sigOf(20.0f), 6.0f});
+    }
+    sigRun(d, ev, 64 + 32 * 40);
+    CHECK(d.pl.sigGroups() == 1 && d.bins() == one(5), "salience: %d groups, %s", d.pl.sigGroups(),
+          str(d.bins()).c_str());
+}
+
+static void testSigNothing() {
+    Drive d(PatternLockSignal::K_SIG);
+    sigRun(d, {}, 64 + 32 * 20);
+    CHECK(d.bins().empty() && d.pl.len() == 1, "no candidates: %s (%d bins)", str(d.bins()).c_str(), d.pl.len());
+}
+#endif
+
 int main() {
     testSize();
     testSteadyKick();
@@ -970,6 +1084,13 @@ int main() {
     testSoftWrap();
     testCandidates();
     testGate();
+#if PL_SIGNATURE
+    testSigGroups();
+    testSigWeights(1);
+    testSigWeights(2);
+    testSigSalience();
+    testSigNothing();
+#endif
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

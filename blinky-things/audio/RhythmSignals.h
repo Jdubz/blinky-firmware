@@ -202,7 +202,13 @@ public:
         const uint32_t events = snare_.events(), decided = snare_.decided();
         snare_.step(frame, in);
         // every scored candidate, weighted by the hit score (K_soft's train)
-        if (snare_.decided() != decided && snare_.lastScored()) pl_.onCandidate(snare_.lastFrame(), snare_.pHit());
+        if (snare_.decided() != decided && snare_.lastScored()) {
+#if PL_SIGNATURE
+            pl_.onCandidate(snare_.lastFrame(), snare_.pHit(), snare_.lastAttacks(), snare_.lastProminence());
+#else
+            pl_.onCandidate(snare_.lastFrame(), snare_.pHit());
+#endif
+        }
         if (snare_.events() != events) {
             pl_.onSnare(snare_.lastFrame());   // a decided snare event (K_snare's train)
 #ifdef BLINKY_HOST_HARNESS
@@ -295,6 +301,9 @@ public:
         // new track, at this call (there, inside scoreCycle below; nothing in between reads the snare score).
         if (restartReplay && restartReplay(frame)) {
             snare_.newTrack();
+#if PL_SIGNATURE
+            pl_.sigNewTrack();
+#endif
             if (newTrackHook) newTrackHook();
         }
 #endif
@@ -813,6 +822,9 @@ private:
         if (restartReplay && RS_HOST_MUTANT != 3) return;   // mutant 3: S3's own reset restarts it too
 #endif
         snare_.newTrack();
+#if PL_SIGNATURE
+        pl_.sigNewTrack();
+#endif
 #ifdef BLINKY_HOST_HARNESS
         if (newTrackHook) newTrackHook();
 #endif
@@ -1071,4 +1083,10 @@ private:
 
 // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, where the
 // json info's rsBytes is this sizeof (it has no pointers, so the host's equals the chip's).
+#if PL_SIGNATURE
+// The host's K_SIG state is not the device's (PatternLockSignal::Sig, host only): R6 checks the rest.
+static_assert(sizeof(RhythmSignals) - sizeof(PatternLockSignal::Sig) <= 4096,
+              "RhythmSignals over R6's 4096 B: pack or find room, don't trim features");
+#else
 static_assert(sizeof(RhythmSignals) <= 4096, "RhythmSignals over R6's 4096 B: pack or find room, don't trim features");
+#endif

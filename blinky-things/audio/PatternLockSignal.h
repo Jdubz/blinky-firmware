@@ -38,6 +38,17 @@
 //             is lost" and "The switch rate as the choice", 2026-12-15; Davies & Plumbley 2007 likewise keep their
 //             context-dependent state only while the tracker's observations stay consistent). The rate is the tracker's
 //             own state, so it favours neither variant. Its lock is checked as K_SNARE's.
+//   K_SIG     (host only until adopted: PL_SIGNATURE; docs/SIGNATURE_MEMORY_DESIGN_2026_12.md) K_SOFT's candidates
+//             without a class: each joins a group by its sonic signature (the 11 band attack dBs; leader clustering,
+//             Hartigan 1975: the nearest centroid within SIG_R_DB RMS, else a new group, SIG_G at most, the stalest
+//             unweighted one replaced), weighted in its group's fold by its salience (the prominence over the frames
+//             before it, dB, clipped to SIG_SAL_MAX). Each group is folded over the bar as K_SOFT, and weighted by its
+//             own record: at each report, the chance-corrected F of what its fold predicted for the cycle just ended
+//             (from the epochs before it) against its own events there (F minus its mean over every rotation of the
+//             predicted bins), forgotten at SIG_ALPHA per report, floored at 0. The prediction: the weighted mean of
+//             the groups' shaped bar folds, the peak rule, onto the cycle's bins as K_SOFT. Its lock is checked as
+//             K_SNARE's. The owner, 2026-12-22: "when similar onsets are more repetitive and predictable they should be
+//             tracked by the pattern with more importance. we dont care if it is a kick, snare, or hat."
 // The lock (label-free, causal): the predicted hits (each cycle's bins, from its start to the next cycle's) and the
 // gated kick events are matched one to one within +-50 ms as one stream: at each cycle report the items up to the
 // report frame are added in time order; a run of items closer than 50 ms to each other is settled (closest pairs
@@ -86,12 +97,23 @@
 #ifndef PL_MUTANT
 #define PL_MUTANT 0
 #endif
+// K_SIG (host only until adopted, docs/SIGNATURE_MEMORY_DESIGN_2026_12.md): its state doesn't fit R6 beside what it
+// would replace. On by default in the host harness; the chips' builds have none of it.
+#ifndef PL_SIGNATURE
+#ifdef BLINKY_HOST_HARNESS
+#define PL_SIGNATURE 1
+#else
+#define PL_SIGNATURE 0
+#endif
+#endif
 
 class PatternLockSignal {
     friend struct PatternLockSignalTest;
 
 public:
-    enum Variant : uint8_t { K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, K_SOFT = 4, K_GATE = 5, VARIANTS = 6 };
+    enum Variant : uint8_t {
+        K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, K_SOFT = 4, K_GATE = 5, K_SIG = 6, VARIANTS = 6 + PL_SIGNATURE
+    };
     static constexpr uint8_t DEFAULT_VARIANT = K_GATE;   // plan §9, "K_gate on the chips" (job 95a4b6cd30e0)
 
     static constexpr int MAX_BINS = 264;          // AudioTracker::MAX_PATTERN_LEN: the scratch's length
@@ -125,6 +147,18 @@ public:
     static constexpr float SW_TOL = 0.04f;
     static constexpr float SW_TAU_F = 1875.0f;
     static constexpr float SW_RATE = 10.0f;
+#if PL_SIGNATURE
+    // K_SIG's constants, fixed before any measurement (docs/SIGNATURE_MEMORY_DESIGN_2026_12.md): groups, the join radius
+    // (RMS over the bands: a doubling of amplitude per band), the centroid's slowest rate (1/64), the salience's range
+    // (the uint8 store's), the record's forgetting per report (dynamic model averaging's range, Raftery et al. 2010)
+    static constexpr int SIG_G = 8;
+    static constexpr int SIG_NB = 11;
+    static constexpr float SIG_R_DB = 6.0f;
+    static constexpr int SIG_RATE_N = 64;
+    static constexpr float SIG_SAL_MAX = 40.0f;
+    static constexpr float SIG_ALPHA = 0.97f;
+    static constexpr uint8_t SIG_NONE = 0xFF;
+#endif
 
     void reset() { *this = PatternLockSignal(); }
     // Out of range runs the default; the caller (AudioTracker, from the range-checked plvariant) asserts first.
@@ -193,6 +227,69 @@ public:
         candN_++;
     }
 
+#if PL_SIGNATURE
+    // K_SIG's: the same candidate with its signature (SIG_NB band attack dBs) and prominence (dB). Every variant keeps
+    // the groups, as every variant keeps the candidates.
+    void onCandidate(uint32_t frame, float p, const float* attackDb, float prominenceDb) {
+        onCandidate(frame, p);
+        if (candN_ == 0 || candFrame(candN_ - 1) != frame) return;   // not stored (out of the ring, or out of order)
+        const int i = (candHead_ + candN_ - 1) % CANDS;
+        const float sal = prominenceDb <= 0.0f ? 0.0f : (prominenceDb >= SIG_SAL_MAX ? SIG_SAL_MAX : prominenceDb);
+        sg_.candS[i] = (uint8_t)(sal * (255.0f / SIG_SAL_MAX) + 0.5f);
+        int best = -1;
+        float bd = 0.0f;
+        for (int g = 0; g < SIG_G; g++) {
+            if (!sg_.live[g]) continue;
+            float d = 0.0f;
+            for (int k = 0; k < SIG_NB; k++) d += (attackDb[k] - sg_.cen[g][k]) * (attackDb[k] - sg_.cen[g][k]);
+            d = sqrtf(d / (float)SIG_NB);
+            if (best < 0 || d < bd) { best = g; bd = d; }
+        }
+        int g = best;
+        if (best < 0 || bd > SIG_R_DB) {
+            g = -1;
+            for (int k = 0; k < SIG_G && g < 0; k++)
+                if (!sg_.live[k]) g = k;
+            if (g < 0) {   // full: the stalest group without weight, else the least weighted
+                for (int k = 0; k < SIG_G; k++) {
+                    if (sg_.w[k] > 0.0f) continue;
+                    if (g < 0 || (int32_t)(sg_.used[k] - sg_.used[g]) < 0) g = k;
+                }
+                if (g < 0) {
+                    g = 0;
+                    for (int k = 1; k < SIG_G; k++)
+                        if (sg_.w[k] < sg_.w[g]) g = k;
+                }
+                sg_.replaced++;
+            }
+            sg_.live[g] = true;
+            sg_.gen[g]++;          // its old events no longer count for it
+            sg_.n[g] = 0;
+            sg_.w[g] = 0.0f;
+            for (int k = 0; k < SIG_NB; k++) sg_.cen[g][k] = attackDb[k];
+            sg_.spawns++;
+        }
+        if (sg_.n[g] < 65535) sg_.n[g]++;
+        const float rate = 1.0f / (float)(sg_.n[g] < SIG_RATE_N ? sg_.n[g] : SIG_RATE_N);
+        for (int k = 0; k < SIG_NB; k++) sg_.cen[g][k] += rate * (attackDb[k] - sg_.cen[g][k]);
+        sg_.used[g] = frame;
+        sg_.joins++;
+        sg_.candG[i] = PL_MUTANT == 32 ? (uint8_t)((g + sg_.joins) % SIG_G) : (uint8_t)g;   // mutant 32: shuffled ids
+        sg_.candGen[i] = sg_.gen[sg_.candG[i]];
+    }
+    // A new track (S3's 30 s silence reset): the groups and their records restart.
+    void sigNewTrack() { sg_ = Sig(); }
+    int sigGroups() const {
+        int n = 0;
+        for (int g = 0; g < SIG_G; g++) n += sg_.live[g] ? 1 : 0;
+        return n;
+    }
+    float sigWeight(int g) const { return g >= 0 && g < SIG_G && sg_.w[g] > 0.0f ? sg_.w[g] : 0.0f; }
+    int sigGroupOf(int k) const { return sg_.candG[(candHead_ + k) % CANDS]; }   // candidate k (0 the oldest)
+    uint32_t sigSpawns() const { return sg_.spawns; }
+    uint32_t sigReplaced() const { return sg_.replaced; }
+#endif
+
     // A cycle of `periodF` frames began `back` frames before `frame`: the cycle that ended is checked, then the new
     // cycle's predicted hits are computed (a, b: MAX_BINS floats each, or nullptr: none). fold: the pattern the tracker
     // holds at this report (foldLen bins; nullptr or 0: none), the reference's predicted bins.
@@ -246,7 +343,7 @@ public:
         setFold(fold, foldLen);
         // mutant 19: kicks only
         feed(sig_, mask_, curLen_, frame,
-             (variant_ == K_SNARE || variant_ == K_SOFT || variant_ == K_GATE) && PL_MUTANT != 19);
+             (variant_ == K_SNARE || variant_ == K_SOFT || variant_ == K_GATE || variant_ == K_SIG) && PL_MUTANT != 19);
         // mutant 11: the fold's check reads the signal's bins (and the previous cycle's, above)
         if (PL_MUTANT == 11) feed(ref_, mask_, curLen_, frame, false);
         // mutant 20: the fold's check follows the variant
@@ -635,6 +732,9 @@ private:
         if (!a || !b || nb > MAX_BINS || pQ <= 0) return 1;
         const int64_t s = -(int64_t)backQ;
         const Reader rd(this, at);
+#if PL_SIGNATURE
+        if (v == K_SIG) return predictSig(at, rd, s, pQ, periodF, nb, a, b, m);
+#endif
         if (v != K_SOFT) {
             const bool snare = v == K_SNARE;
             int64_t e0s[EPOCHS];
@@ -660,15 +760,22 @@ private:
         uint8_t mb[MASK_BYTES];
         memset(mb, 0, MASK_BYTES);
         shape(a, b, nbBar, (int32_t)barQ, mb);
-        // each bar bin before the cycle's own period, on the cycle's nearest bin (the last for one within half a bin
-        // of the end), valued by its highest bar bin (b, free once shape() has read it)
+        barToCycle(a, mb, nbBar, (int32_t)barQ, nb, pQ, b, m);
+        return nb;
+    }
+
+    // The bar's predicted bins (mb, valued by val) onto the cycle's: each bar bin before the cycle's own period, on the
+    // cycle's nearest bin (the last for one within half a bin of the end), valued by its highest bar bin (into b, free
+    // once shape() has read it), then one prediction per match window on the cycle's circle. K_SOFT's and K_SIG's.
+    static void barToCycle(const float* val, const uint8_t* mb, int nbBar, int32_t barQ, int nb, int32_t pQ, float* b,
+                           uint8_t* m) {
         for (int j = 0; j < nbBar; j++) {
             if (!bitAt(mb, (uint32_t)j)) continue;
             const int64_t off = offsetQ(j, (int32_t)barQ, nbBar);
             if (off >= pQ && PL_MUTANT != 25) continue;   // mutant 25: the bar's later bins kept (on the last bin)
             int64_t k = (off * nb + pQ / 2) / pQ;
             if (k > nb - 1) k = nb - 1;
-            if (!bitAt(m, (uint32_t)k) || a[j] > b[k]) b[k] = a[j];
+            if (!bitAt(m, (uint32_t)k) || val[j] > b[k]) b[k] = val[j];
             set(m, (uint32_t)k);
         }
         // One prediction per match window again, now on the cycle's circle (2026-12-22): the bar's check ran on the
@@ -677,8 +784,116 @@ private:
         // bin 0 across the cycle's wrap; rounding can also bring two bins closer than TOL_Q. Found in 9.4% of K_SOFT's
         // cycles on the 18 reviews, every one across the wrap.
         if (PL_MUTANT != 31) oneMatchWindow(b, nb, pQ, m);   // mutant 31: the bar's check only
+    }
+#if PL_SIGNATURE
+    // K_SIG: the groups' records are updated on the cycle that ended, then their weighted bar folds predict this one.
+    int predictSig(uint32_t at, const Reader& rd, int64_t s, int32_t pQ, float periodF, int nb, float* a, float* b,
+                   uint8_t* m) {
+        const int q = barMultiple(periodF);
+        const float barF = periodF * (float)q;
+        const int nbBar = barF >= 2.0f ? (int)barF : 2;
+        const int64_t barQ = (int64_t)pQ * q;
+        if (nbBar > MAX_BINS || barQ > INT32_MAX) return 1;
+        lastMult_ = (uint8_t)q;
+        // the record: each group's prediction for [s - pQ, s) from the epochs before it, against its events there
+        const int64_t sPrev = PL_MUTANT == 33 ? s : s - pQ;   // mutant 33: the prediction reads the cycle it predicts
+        for (int g = 0; g < SIG_G; g++) {
+            if (!sg_.live[g]) continue;
+            uint8_t pm[MASK_BYTES];
+            const int np = groupBins(at, rd, g, sPrev, pQ, (int32_t)barQ, nbBar, nb, a, b, pm);
+            uint8_t em[MASK_BYTES];
+            memset(em, 0, MASK_BYTES);
+            int ne = 0;
+            const int32_t ahead = (int32_t)(last_ - at);
+            for (int k = 0; k < candN_; k++) {
+                const int ci = (candHead_ + k) % CANDS;
+                if (sg_.candG[ci] != g || sg_.candGen[ci] != sg_.gen[g]) continue;
+                const int64_t pos = (int64_t)(ahead - (int32_t)candAge(k)) * Q;
+                if (pos < s - pQ || pos >= s) continue;
+                int64_t j = ((pos - (s - pQ)) * nb) / pQ;
+                if (j > nb - 1) j = nb - 1;
+                if (!bitAt(em, (uint32_t)j)) { set(em, (uint32_t)j); ne++; }
+            }
+            if (np + ne == 0) continue;   // nothing predicted and nothing heard: no evidence either way
+            const float gain = chanceGain(pm, np, em, ne, nb, pQ);
+            sg_.w[g] = SIG_ALPHA * sg_.w[g] + (1.0f - SIG_ALPHA) * gain;
+        }
+        // the prediction: the weighted mean of the groups' shaped bar folds for the cycle starting at s
+        float* comb = sg_.comb;
+        for (int j = 0; j < nbBar; j++) comb[j] = 0.0f;
+        float tot = 0.0f;
+        for (int g = 0; g < SIG_G; g++) {
+            if (!sg_.live[g]) continue;
+            const float w = PL_MUTANT == 35 ? 1.0f : sg_.w[g];   // mutant 35: every group weighs the same
+            if (w <= 0.0f) continue;
+            int64_t e0s[EPOCHS];
+            const int E = epochs(rd, at, s, (int32_t)barQ, false, e0s);
+            if (E < 2) continue;
+            SigTrain tr(this, at, g);
+            foldBins(e0s, E, nbBar, (int32_t)barQ, tr, 1.0f / ((float)Q * 255.0f), a, b);
+            uint8_t mg[MASK_BYTES];
+            shape(a, b, nbBar, (int32_t)barQ, mg);
+            for (int j = 0; j < nbBar; j++) comb[j] += w * a[j];
+            tot += w;
+        }
+        if (tot <= 0.0f) return 1;
+        for (int j = 0; j < nbBar; j++) comb[j] /= tot;
+        uint8_t mb[MASK_BYTES];
+        memset(mb, 0, MASK_BYTES);
+        peakMask(comb, nbBar, mb);
+        oneMatchWindow(comb, nbBar, (int32_t)barQ, mb);
+        barToCycle(comb, mb, nbBar, (int32_t)barQ, nb, pQ, b, m);
         return nb;
     }
+    // Group g's predicted cycle bins (into pm, nb bins over pQ) for the cycle starting at s: its bar fold, shaped, onto
+    // the cycle. Returns how many (0: too few epochs).
+    int groupBins(uint32_t at, const Reader& rd, int g, int64_t s, int32_t pQ, int32_t barQ, int nbBar, int nb,
+                  float* a, float* b, uint8_t* pm) {
+        memset(pm, 0, MASK_BYTES);
+        int64_t e0s[EPOCHS];
+        const int E = epochs(rd, at, s, barQ, false, e0s);
+        if (E < 2) return 0;
+        SigTrain tr(this, at, g);
+        foldBins(e0s, E, nbBar, barQ, tr, 1.0f / ((float)Q * 255.0f), a, b);
+        uint8_t mb[MASK_BYTES];
+        memset(mb, 0, MASK_BYTES);
+        shape(a, b, nbBar, barQ, mb);
+        barToCycle(a, mb, nbBar, barQ, nb, pQ, b, pm);
+        int n = 0;
+        for (int j = 0; j < nb; j++) n += bitAt(pm, (uint32_t)j) ? 1 : 0;
+        return n;
+    }
+    // The chance-corrected F of predicted bins pm (np) against event bins em (ne) on a cycle of nb bins over pQ: F at
+    // the match tolerance (one to one, greedy in bin order, circular) minus its mean over every rotation of pm.
+    static float chanceGain(const uint8_t* pm, int np, const uint8_t* em, int ne, int nb, int32_t pQ) {
+        const int tolB = (int)(((int64_t)TOL_Q * nb) / pQ);
+        const float f = 2.0f * (float)matchCount(pm, em, nb, 0, tolB) / (float)(np + ne);
+        if (PL_MUTANT == 34) return f;   // mutant 34: no chance correction
+        float f0 = 0.0f;
+        for (int r = 0; r < nb; r++) f0 += 2.0f * (float)matchCount(pm, em, nb, r, tolB) / (float)(np + ne);
+        return f - f0 / (float)nb;
+    }
+    // Pairs between pm rotated by r and em, within tolB bins on the circle: each prediction in bin order takes the
+    // nearest free event (the earlier of two equally near).
+    static int matchCount(const uint8_t* pm, const uint8_t* em, int nb, int r, int tolB) {
+        uint8_t used[MASK_BYTES];
+        memset(used, 0, MASK_BYTES);
+        int h = 0;
+        for (int j = 0; j < nb; j++) {
+            if (!bitAt(pm, (uint32_t)j)) continue;
+            const int c = (j + r) % nb;
+            int best = -1, bdist = 0;
+            for (int d = -tolB; d <= tolB; d++) {
+                const int e = ((c + d) % nb + nb) % nb;
+                if (!bitAt(em, (uint32_t)e) || bitAt(used, (uint32_t)e)) continue;
+                const int ad = d < 0 ? -d : d;
+                if (best < 0 || ad < bdist) { best = e; bdist = ad; }
+            }
+            if (best >= 0) { set(used, (uint32_t)best); h++; }
+        }
+        return h;
+    }
+#endif
 
     // The epochs the fold reads for a cycle starting at s (Q16, relative to `at`) with period pQ: up to EPOCHS starts,
     // newest first, into e0s; each within BUFFER frames (K_FREEZE: its breaks skipped, up to FREEZE_BACK) and at or after
@@ -746,6 +961,38 @@ private:
             }
         }
     };
+
+#if PL_SIGNATURE
+    // K_SIG's: group g's current members' salience summed per frame (SoftTrain's cursor)
+    struct SigTrain {
+        const PatternLockSignal* o;
+        int32_t ahead;
+        int g;
+        int16_t cur[EPOCHS];
+        SigTrain(const PatternLockSignal* self, uint32_t at, int group)
+            : o(self), ahead((int32_t)(self->last_ - at)), g(group) {
+            for (int r = 0; r < EPOCHS; r++) cur[r] = 0;
+        }
+        int32_t rel(int k) const { return ahead - (int32_t)o->candAge(k); }
+        int32_t weight(int k) const {
+            const int ci = (o->candHead_ + k) % CANDS;
+            if (o->sg_.candG[ci] != g || o->sg_.candGen[ci] != o->sg_.gen[g]) return 0;
+            return PL_MUTANT == 36 ? 255 : o->sg_.candS[ci];   // mutant 36: salience ignored
+        }
+        void operator()(int r, int32_t i, int32_t& t0, int32_t& t1) {
+            int k = cur[r];
+            while (k < o->candN_ && rel(k) < i) k++;
+            cur[r] = (int16_t)k;
+            t0 = t1 = 0;
+            for (; k < o->candN_; k++) {
+                const int32_t f = rel(k);
+                if (f == i) t0 += weight(k);
+                else if (f == i + 1) t1 += weight(k);
+                else break;
+            }
+        }
+    };
+#endif
 
     // Per bin the Winsorized, recency-weighted mean of the epochs' train (linear between frames) and its variance, into
     // a and b; unit: one train unit's value.
@@ -1060,6 +1307,26 @@ private:
     uint16_t candF_[CANDS] = {0};
     uint8_t candP_[CANDS] = {0};
     uint32_t candDropped_ = 0;
+#if PL_SIGNATURE
+ public:   // RhythmSignals' static_assert reads its size
+    // K_SIG's groups (host only: not in R6's 4 KB, RhythmSignals' static_assert leaves it out)
+    struct Sig {
+        float cen[SIG_G][SIG_NB] = {{0}};
+        float w[SIG_G] = {0};                 // the forgotten chance-corrected gain (the weight: > 0 only)
+        uint32_t used[SIG_G] = {0};           // the last frame a candidate joined
+        uint16_t n[SIG_G] = {0};
+        uint8_t gen[SIG_G] = {0};             // bumped when the slot is reused: older members no longer count
+        bool live[SIG_G] = {false};
+        uint8_t candG[CANDS];                 // per candidate slot: its group (SIG_NONE: none), generation, salience
+        uint8_t candGen[CANDS] = {0};
+        uint8_t candS[CANDS] = {0};
+        float comb[MAX_BINS] = {0};           // the weighted fold (scratch)
+        uint32_t spawns = 0, replaced = 0, joins = 0;
+        Sig() { memset(candG, SIG_NONE, sizeof candG); }
+    };
+ private:
+    Sig sg_;
+#endif
     Check sig_, ref_;   // the signal's check and the fold's
     uint32_t last_ = 0, first_ = 0, evicted_ = 0, curFrame_ = 0, prevFrame_ = 0, cycles_ = 0, foldRefused_ = 0;
     uint32_t seq_ = 0;   // the record's sequence count: odd while onCycle runs

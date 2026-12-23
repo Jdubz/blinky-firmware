@@ -28,6 +28,15 @@
 #include <stdint.h>
 #include <string.h>
 
+// The pattern lock's K_SIG (PatternLockSignal.h): host only until adopted.
+#ifndef PL_SIGNATURE
+#ifdef BLINKY_HOST_HARNESS
+#define PL_SIGNATURE 1
+#else
+#define PL_SIGNATURE 0
+#endif
+#endif
+
 // One spectral frame's inputs (AudioTracker::processFrame; the frame dump's columns of the same names).
 struct SnareFrame {
     float pulse;          // the un-biased shadow picker's strength (0 = none)
@@ -170,6 +179,17 @@ public:
     static inline Debug debug;
     // Called at each decision, after the outputs are set and before a candidate at the same frame starts.
     static inline void (*decideHook)(const SnareScoreT&) = nullptr;
+#endif
+#if PL_SIGNATURE
+    // The pattern lock's K_SIG (host only): the last decided candidate's sonic signature, its band attack dBs
+    // (ATTACK1_B0..B10) and prominence (PROMINENCE_DB), set with the outputs. Static (one score per process), so the
+    // state's size is the device's.
+    static inline float sigAttack[NB] = {0};
+    static inline float sigProminence = 0.0f;
+    static inline float pendAttack_[NB] = {0};
+    static inline float pendProminence_ = 0.0f;
+    const float* lastAttacks() const { return sigAttack; }
+    float lastProminence() const { return sigProminence; }
 #endif
 
     // One spectral frame. `frame` is the caller's clock (reported with the decision).
@@ -353,6 +373,10 @@ private:
         pend_.logit = l;
         pend_.hitLogit = h;
         pend_.n = frame;
+#if PL_SIGNATURE
+        for (int b = 0; b < NB; b++) pendAttack_[b] = x[ATTACK1_B0 + b];
+        pendProminence_ = RING_ALL > 0 ? x[PROMINENCE_DB] : 0.0f;
+#endif
         pend_.dAll = dAll; pend_.dNoise = dNoise; pend_.dBody = dBody; pend_.dTop = dTop;
         pend_.dPall = dPall; pend_.dPnoise = dPnoise; pend_.dPbody = dPbody;
         pend_.stage = 1;
@@ -379,6 +403,10 @@ private:
         if (seen_ < 255) seen_++;
         decided_++;
         lastN_ = pend_.n;
+#if PL_SIGNATURE
+        for (int b = 0; b < NB; b++) sigAttack[b] = pendAttack_[b];
+        sigProminence = pendProminence_;
+#endif
         lastScored_ = pend_.scored;
         if (pend_.scored) {
             logit_ = l;
