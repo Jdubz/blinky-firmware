@@ -67,8 +67,8 @@ The summary of the whole plan as it is now. §7 keeps the history of each item a
 **The order (owner, 2026-12-22: "yes, that order is correct").** The owner's model: onsets carry a sonic signature (how much they stand out, their band), not a class; similar onsets that repeat weigh more; any repeated signal counts; unlabelled repeats aren't misses.
 1. **The scorer stops charging unlabelled repeats** (done 2026-12-22, §9 "Unlabelled repeats are don't-care"). The ranking barely moved; the class-free fold stays last unweighted, so weighting by repetition is the gap. A cycle-stability reading is reported beside PL.
 2. **A class-free signature memory** (built host only and **failed its gate**, 2026-12-22: §9 "K_sig"; `SIGNATURE_MEMORY_DESIGN_2026_12.md`), researched and designed first: each onset's salience and band profile, similar onsets grouped without class names, each group folded on the cycle and weighted by its own predictability; non-onset signals (bass energy, band envelopes, level) folded the same way. In the lock path it replaces the snare score and the kick gate rather than adding to them.
-3. **No choice between beat and bar.** The tracker reports the family; the memory is nested, each finer bin shrunk toward its coarser one by the evidence the two halves differ (no threshold, so nothing flips). K_gate's switch-rate cue counts within-family flaps today, which ties the default to the flapping.
-4. **#537 is re-judged under the new scorer.** Before that: its ordinary ×m bars refine at period / m and fall back to the integer period when that lands more than 1.5 frames away (dubstep: 207 of 1,210 decisions, 17%); and the beat counter the LEDs burst on ticks per cycle, so on trap the bursts move from beats to bars on half the decisions, never measured visually.
+3. **No choice between beat and bar: dropped (owner, 2026-12-23: "pivot on step 3").** Its premise didn't hold. Of the tracker's period switches on the 18 reviews (cycle reports, changes over 4%), only 25% are within a power-of-two family (174 of 691); 75% change family. Most are the syncopation relations: 3:2 (247), 5:4 and 8:5 (82), 5:3 and 6:5 (66). The lock's bar memory already spans ×2 flips (`barMultiple`), so a family report and a ×2-nested memory would fix the minority, and K_gate's cue would barely change. A perfect period choice was worth about +0.04 (2026-12-14). The flapping comes from the bar candidates, which is step 4.
+4. **#537 is re-judged under the new scorer** (host: passed, 2026-12-23, §9 "The fractional-period fallback"; the chips next). Before that: its ordinary ×m bars refine at period / m and fall back to the integer period when that lands more than 1.5 frames away (dubstep: 207 of 1,210 decisions, 17%); and the beat counter the LEDs burst on ticks per cycle, so on trap the bursts move from beats to bars on half the decisions, never measured visually.
 No more tuning of the period decision: every screen since 2026-12-21 landed within ±0.02.
 
 ### What changed in this revision (from §9's phase 0 and 1 results)
@@ -6682,6 +6682,31 @@ With both: Gate 1 in-family break 0.901, backbeat 0.952, four-on-the-floor 1.000
 - A5: the true 174 BPM beat and the 1.5-beat 117 BPM peak score within 2%, and the decision flaps.
 
 √m compares a bar's extra structure with the beat's own contrast, not with noise: var(fold at mP) = var(P fold tiled) + R, and √m asks R ≥ (m − 1) var(P fold). The stronger the beat, the more a real bar is refused.
+
+### The fractional-period fallback (2026-12-23; a tempo-ACF fix on PR #537, host re-judge passed, the chips next)
+
+Step 4 of the order. #537's ordinary ×m bars fell back to the integer period on 17% of dubstep's decisions.
+
+- **The cause** (host, an instrumented build): `ownPeak` took the largest ACF value within ±2 frames of a candidate's nominal lag, whatever it was. On dubstep 40% of those searches ended on the window's edge with the ACF still rising beyond it (breakbeat-drive 30%, dnb-energetic 21%, trap 9%): the candidate sat on the flank of another lag's peak. 193 of dubstep's 201 fallback winners were such flanks.
+- **The fix:**
+  - A largest value on the window's edge, as searched, with a higher value just beyond is no candidate. The window stays ±2 frames, the nominal's own precision (m times an integer beat peak; a derived bar from a rounded beat). A wider window let a derived bar reach another multiple's strong peak (a 21.4-frame train's 5 beats) and win with it.
+  - Every bar-level candidate is refined at its own lag, as derived ones were. That removes the rescale from period / m, and with it the fallback.
+  - Tests: `test_acf_peak_lag.cpp` cases 10 and 11. Four bar patterns at 120–180 BPM give 522 bar-level candidates: 0 on a flank and 0 fallbacks. The named wrong variants leave 13 and 9.
+- **Re-judged under the new scorer** (host; the 18 reviews, exact bar null, unlabelled repeats don't-care, five sub-frame shifts; the rule set before the run): K_gate +0.022 (95% [+0.011, +0.035]), 13 of 18 tracks up, none down by more than 0.05. **It passes.**
+
+| | staging | #537 | change (95%) |
+|---|---|---|---|
+| K_gate (the chips' default) | 0.270 | 0.292 | +0.022 [+0.011, +0.035] |
+| K_soft | 0.315 | 0.337 | +0.023 [+0.011, +0.035] |
+| K_snare | 0.251 | 0.289 | +0.037 [+0.018, +0.060] |
+| fold | 0.251 | 0.273 | +0.021 [+0.006, +0.038] |
+| period switches a minute, within / across families | 4.8 / 12.7 | 4.9 / 9.8 | |
+
+- The largest gains are trap (+0.074), breakbeat-drive (+0.063), amapiano (+0.046) and garage (+0.043). Dubstep is unchanged at −0.040, though its cross-family switches rose from 14.3 to 24.4 a minute.
+- **Still open:**
+  - The same three scenario failures, from √m at the ×1/×2 boundary (A16, A5's novelty, the clap kit): nothing new, nothing fixed.
+  - The chip job: both chips, +0.03, bar null.
+  - The beat counter the LEDs burst on ticks per cycle, so where the cycle is a bar the bursts move from beats to bars (trap, on half the decisions); never measured visually.
 
 ### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
 
