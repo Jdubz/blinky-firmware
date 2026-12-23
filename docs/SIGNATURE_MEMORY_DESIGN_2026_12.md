@@ -61,8 +61,9 @@
 **Not self-referential.** The weights and the combined mask feed nothing back: not the assignment, not the folds, not the period.
 
 **Output.**
-- The combined profile Σ w·f / Σ w goes through the existing peak rule (one prediction per 50 ms window).
-- Each predicted hit's strength is Σ w·f·(the group's mean salience at that bin), for "big visuals for big hits". Reported only, like everything in the lock path.
+- K_soft's own fold, with K_soft's `p` replaced: each candidate weighs its group's record relative to the best group's, times its salience. Then K_soft's shape, peak rule and mapping onto the cycle.
+- One train, not a mean of per-group folds: the groups predict different hits, so their events add. The first build took the weighted mean of each group's own normalised fold; every peak was divided by the number of groups that had one and fell under the peak rule's level, so K_sig predicted nothing on most cycles (the second host run, 0.034). `testSigTwoSounds` holds it.
+- Each predicted hit's strength (for "big visuals for big hits") is the fold's value there, which already carries salience and the record. Reported only, like everything in the lock path.
 
 **Envelopes (a second variant, K_sig_env; not built yet).** The low, mid and high band fluxes as three more members: leaky phase histograms on the nRF52840, full refolds on the ESP32-S3. They are scored by the same prequential rule.
 

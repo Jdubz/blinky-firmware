@@ -47,7 +47,7 @@
  *      random positions and from a dense, evenly spaced one (chance correction), and is predicted in its own cycle of
  *      the bar only; salience shapes a group's fold (a quiet hit beside a loud one isn't predicted); a new track
  *      restarts the groups; a sound on the cycle's last frame (stored after the report) earns its record;
- *      nothing predicted without a weighted group; a sound heard for the first time earns no
+ *      two sounds at their own places both predicted; nothing predicted without a weighted group; a sound heard for the first time earns no
  *      record (the record never reads the cycle it scores); a slow drift in timbre stays one group.
  *
  * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-37. CI builds this file once per mutant and requires a failure
@@ -1036,6 +1036,25 @@ static void testSigWeights(int rival, uint32_t off = 5) {
     }
 }
 
+// Two sounds, each once a bar at its own place (A 5 frames into the bar's first cycle, B 6 into its third): both have
+// records, and each is predicted in its own cycle (their events add in one fold, as K_SOFT's; a mean of each group's
+// own normalised fold halved both peaks, under the peak rule's level, and predicted neither: the first host run).
+static void testSigTwoSounds() {
+    for (uint32_t k = 0; k < 4; k++) {
+        Drive d(PatternLockSignal::K_SIG);
+        std::vector<SigEvent> ev;
+        const uint32_t to = 64 + 32 * (60 + k);
+        for (uint32_t bar = 64; bar <= to; bar += 128) {
+            if (bar + 5 + 2 <= to) ev.push_back({bar + 5, sigOf(20.0f), 30.0f});
+            if (bar + 70 + 2 <= to) ev.push_back({bar + 70, sigOf(20.0f, true), 30.0f});
+        }
+        sigRun(d, ev, to);
+        const std::vector<int> want = k == 0 ? one(5) : (k == 2 ? one(6) : std::vector<int>());
+        CHECK(d.pl.sigGroups() == 2 && d.bins() == want, "two sounds, the bar's cycle %u: %d groups, %s", (unsigned)k,
+              d.pl.sigGroups(), str(d.bins()).c_str());
+    }
+}
+
 // One group: a loud hit 5 frames into every cycle and a quiet one at 21. The fold weighs them by salience: only the
 // loud one is predicted.
 static void testSigSalience() {
@@ -1123,6 +1142,7 @@ int main() {
     testSigWeights(2);
     testSigWeights(2, 31);
     testSigSalience();
+    testSigTwoSounds();
     testSigNoPeek();
     testSigDrift();
     testSigNothing();

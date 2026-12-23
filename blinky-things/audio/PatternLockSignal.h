@@ -823,31 +823,28 @@ private:
             const float gain = chanceGain(pm, np, em, ne, nb, pQ);
             sg_.w[g] = SIG_ALPHA * sg_.w[g] + (1.0f - SIG_ALPHA) * gain;
         }
-        // the prediction: the weighted mean of the groups' shaped bar folds for the cycle starting at s
-        float* comb = sg_.comb;
-        for (int j = 0; j < nbBar; j++) comb[j] = 0.0f;
-        float tot = 0.0f;
+        // the prediction: K_SOFT's fold of every candidate, each weighing its group's record relative to the best
+        // group's (in place of K_SOFT's p) times its salience; then K_SOFT's shape, its peak rule and the cycle's bins.
+        // One train, as K_SOFT's: the groups predict different hits, so their events add (a mean of each group's own
+        // normalised fold divided every peak by the number of groups that had one, under the peak rule's level).
+        float wmax = 0.0f;
+        for (int g = 0; g < SIG_G; g++)
+            if (sg_.live[g] && sg_.w[g] > wmax) wmax = sg_.w[g];
+        if (wmax <= 0.0f && PL_MUTANT != 35) return 1;   // no group has a record: nothing predicted
+        uint8_t wq[SIG_G];
         for (int g = 0; g < SIG_G; g++) {
-            if (!sg_.live[g]) continue;
-            const float w = PL_MUTANT == 35 ? 1.0f : sg_.w[g];   // mutant 35: every group weighs the same
-            if (w <= 0.0f) continue;
-            int64_t e0s[EPOCHS];
-            const int E = epochs(rd, at, s, (int32_t)barQ, false, e0s);
-            if (E < 2) continue;
-            SigTrain tr(this, at, g);
-            foldBins(e0s, E, nbBar, (int32_t)barQ, tr, 1.0f / ((float)Q * 255.0f), a, b);
-            uint8_t mg[MASK_BYTES];
-            shape(a, b, nbBar, (int32_t)barQ, mg);
-            for (int j = 0; j < nbBar; j++) comb[j] += w * a[j];
-            tot += w;
+            const float r = PL_MUTANT == 35 ? 1.0f : (sg_.w[g] > 0.0f ? sg_.w[g] / wmax : 0.0f);   // mutant 35: all 1
+            wq[g] = sg_.live[g] ? (uint8_t)(r * 255.0f + 0.5f) : 0;
         }
-        if (tot <= 0.0f) return 1;
-        for (int j = 0; j < nbBar; j++) comb[j] /= tot;
+        int64_t e0s[EPOCHS];
+        const int E = epochs(rd, at, s, (int32_t)barQ, false, e0s);
+        if (E < 2) return 1;
+        SigTrain tr(this, at, -1, wq);
+        foldBins(e0s, E, nbBar, (int32_t)barQ, tr, 1.0f / ((float)Q * 255.0f), a, b);
         uint8_t mb[MASK_BYTES];
         memset(mb, 0, MASK_BYTES);
-        peakMask(comb, nbBar, mb);
-        oneMatchWindow(comb, nbBar, (int32_t)barQ, mb);
-        barToCycle(comb, mb, nbBar, (int32_t)barQ, nb, pQ, b, m);
+        shape(a, b, nbBar, (int32_t)barQ, mb);
+        barToCycle(a, mb, nbBar, (int32_t)barQ, nb, pQ, b, m);
         return nb;
     }
     // Group g's predicted cycle bins (into pm, nb bins over pQ) for the cycle starting at s: its bar fold, shaped, onto
@@ -974,17 +971,22 @@ private:
     struct SigTrain {
         const PatternLockSignal* o;
         int32_t ahead;
-        int g;
+        int g;              // one group's train (its own record), or -1: every group's, each weighed by wq
+        const uint8_t* wq;  // g -1: each group's record relative to the best's, in 1/255
         int16_t cur[EPOCHS];
-        SigTrain(const PatternLockSignal* self, uint32_t at, int group)
-            : o(self), ahead((int32_t)(self->last_ - at)), g(group) {
+        SigTrain(const PatternLockSignal* self, uint32_t at, int group, const uint8_t* groupWeights = nullptr)
+            : o(self), ahead((int32_t)(self->last_ - at)), g(group), wq(groupWeights) {
             for (int r = 0; r < EPOCHS; r++) cur[r] = 0;
         }
         int32_t rel(int k) const { return ahead - (int32_t)o->candAge(k); }
+        // in 1/255, the range K_SOFT's p has (foldBins scales by Q16: a wider weight overflows its int32)
         int32_t weight(int k) const {
             const int ci = (o->candHead_ + k) % CANDS;
-            if (o->sg_.candG[ci] != g || o->sg_.candGen[ci] != o->sg_.gen[g]) return 0;
-            return PL_MUTANT == 36 ? 255 : o->sg_.candS[ci];   // mutant 36: salience ignored
+            const int cg = o->sg_.candG[ci];
+            if (g >= 0 ? cg != g : cg >= SIG_G) return 0;
+            if (o->sg_.candGen[ci] != o->sg_.gen[cg]) return 0;   // the group was replaced since
+            const int32_t sal = PL_MUTANT == 36 ? 255 : o->sg_.candS[ci];   // mutant 36: salience ignored
+            return g >= 0 ? sal : (sal * wq[cg] + 127) / 255;
         }
         void operator()(int r, int32_t i, int32_t& t0, int32_t& t1) {
             int k = cur[r];
@@ -1327,7 +1329,6 @@ private:
         uint8_t candG[CANDS];                 // per candidate slot: its group (SIG_NONE: none), generation, salience
         uint8_t candGen[CANDS] = {0};
         uint8_t candS[CANDS] = {0};
-        float comb[MAX_BINS] = {0};           // the weighted fold (scratch)
         uint32_t spawns = 0, replaced = 0, joins = 0;
         Sig() { memset(candG, SIG_NONE, sizeof candG); }
     };
