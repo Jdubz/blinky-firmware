@@ -3,6 +3,7 @@
 #include "HostCostHook.h"
 #include "BpmJump.h"
 #include "NestedPeriod.h"
+#include "TempoPrior.h"
 #include <math.h>
 #include <string.h>
 
@@ -815,6 +816,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         }
         beatPeaks[j + 1] = p;
     }
+    for (int k = 0; k < ACF_TOP_N; k++) acfBeatLag_[k] = beatPeaks[k].strength > 0.0f ? beatPeaks[k].period : 0;
 
     // --- Generate bar-level candidates from beat-peak multiples ---
     // Bar patterns are 2×/3×/4× the beat period. Epoch-fold variance scoring
@@ -1006,11 +1008,17 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         // Recency-weighted epoch fold at the candidate's fractional period: epoch k starts k periods before the
         // newest one, its frames read between samples (as 4g's accent fold).
         const float periodF = acfRefinePeriod(cSource, cPeriod, cand.multiplier, cand.derived);
-        // A multiplied or derived candidate is scored only if its period is more than its sub-period repeated
-        // (NestedPeriod.h: the nested AoV test, in this same epoch loop). It replaced the sqrt(multiplier) penalty.
-        NestedPeriod::Accum nest;
-        const bool nested = cand.multiplier > 1;
-        if (nested && !NestedPeriod::begin(nest, cand.multiplier, cPeriod, periodF, nestSum_, nestSeg_)) continue;
+        // A multiplied or derived candidate, or one that is a multiple of a pass-1 beat peak, is scored only if no
+        // sub-period explains it (NestedPeriod.h: the nested AoV test). It replaced the sqrt(multiplier) penalty.
+        // Its metrical interpretation (TempoPrior.h): the beat prior that best explains the cycle, and the divisors
+        // of every whole ratio to a pass-1 beat peak (its own multiplier's included), whatever generated it.
+        const TempoPrior::Interpretation interp = TempoPrior::interpret(
+            cPeriod, cand.multiplier, acfBeatLag_, ACF_TOP_N, BAR_PEAK_RADIUS, acfJobPriorWidth_, OSS_FRAMES_PER_MIN);
+        bool explained = false;
+        for (int i = 0; i < interp.numPrimes && !explained; i++)
+            explained = NestedPeriod::byDivisor(cBuf, cCount, cPeriod, periodF, interp.primes[i], acfJobDecay_,
+                                                nestSum_, MAX_PATTERN_LEN).explained;
+        if (explained) continue;
         float* fold = scratchFold_;
         memset(fold, 0, cPeriod * sizeof(float));
         float totalWeight = 0.0f, totalWeight2 = 0.0f, sumSq = 0.0f;
@@ -1022,13 +1030,11 @@ void AudioTracker::acfScoreCandidates(int upTo) {
                 fold[j] += x * weight;
                 sumSq += x * x * weight;
             }
-            if (nested) NestedPeriod::epoch(nest, cBuf, start, weight);
             totalWeight += weight;
             totalWeight2 += weight * weight;
             epochs++;
         }
         if (epochs < 2) continue;
-        if (nested && !NestedPeriod::accept(nest)) continue;
         for (int j = 0; j < cPeriod; j++) fold[j] /= totalWeight;
 
         // Pattern variance (contrast) — higher = more structured
@@ -1058,16 +1064,9 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         float score = cand.acfStrength * sqrtf(contrast > 0.0f ? contrast : 0.0f);
         if (cand.derived) score *= acfJobSyncScale_;
 
-        // Tempo prior on the BEAT lag (Ellis 2007-style log-Gaussian around
-        // 120 BPM). ACF peaks at 1.5x / 2x the true beat lag are often as
-        // strong as the beat itself on syncopated material; multiplied up to
-        // bar length they produced 6-8-beat "cycles". The prior breaks those
-        // ties toward musically common tempi without forbidding any.
-        if (acfJobPriorWidth_ > 0.0f) {
-            float beatLag = static_cast<float>(cPeriod) / static_cast<float>(cand.multiplier);
-            float oct = log2f(beatLag / (OSS_FRAMES_PER_MIN / 120.0f)) / acfJobPriorWidth_;
-            score *= expf(-0.5f * oct * oct);
-        }
+        // Tempo prior on the beat that best explains the cycle (TempoPrior.h: the pass-1 beat peaks it is a whole
+        // number of, and its own parent's; Ellis 2007's log-Gaussian around 120 BPM).
+        score *= interp.prior;
 
         if (score > acfBestScore_) {
             // Phase from epoch-fold peak position (where the main accent falls).

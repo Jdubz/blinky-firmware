@@ -15,6 +15,7 @@
 #include <algorithm>
 
 #include "audio/NestedPeriod.h"   // the nested-period test, the firmware's own arithmetic
+#include "audio/TempoPrior.h"     // pass 2's tempo prior, likewise
 
 struct AcfRefParams {
     float plpDecayRate;
@@ -51,11 +52,16 @@ struct AcfRefParams {
     // no sqrt(multiplier). false: the sqrt(multiplier) penalty on the raw variance (the FRAC build); the named wrong
     // variant of tests/unit/test_acf_peak_lag.cpp cases 10-11.
     bool nestedTest = true;
-    // With nestedTest: the sub-periods compared by area within +-NestedPeriod::BOX frames. false: sample by sample
-    // (box 0), the mutant that shows the alignment ripple accepting x3.
-    bool nestedBox = true;
+    // With nestedTest: the null allows each class NestedPeriod::QUANT bins of timing (the LB_Keogh envelope). false:
+    // none, the mutant that shows onset quantization accepting x3 on an isochronous train.
+    bool nestedEnvelope = true;
     // With nestedTest: the must-fail mutant that accepts every candidate (no test, no sqrt(multiplier)).
     bool nestedAcceptAll = false;
+    // Plan 9 (2026-12-22): pass 2 reads a candidate's metrical interpretation (TempoPrior.h): the tempo prior at the beat
+    // that best explains the cycle, and the nested test on any multiple of a pass-1 beat peak. false: the prior at the
+    // candidate's parent's lag (period / multiplier) and the test on its own multiplier; the named wrong variant of
+    // test_acf_peak_lag.cpp case 10.
+    bool priorBestBeat = true;
 };
 
 struct AcfRefDecision {
@@ -92,7 +98,6 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     const float tempoPriorWidth = prm.tempoPriorWidth;
     static float scratchFold[MAX_PATTERN_LEN];
     static float nestSum[MAX_PATTERN_LEN];
-    static float nestSeg[MAX_PATTERN_LEN / 2];
     const float* sources[3] = { srcIn[0], srcIn[1], srcIn[2] };
     const int sourceCounts[3] = { countsIn[0], countsIn[1], countsIn[2] };
     const int ossCount_ = sourceCounts[0];
@@ -506,10 +511,29 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         // Recency-weighted epoch fold; AudioTracker folds at the candidate's fractional period (fractionalPass2).
         const float stepF = (prm.barOwnPeak && prm.fractionalPass2)
             ? refinePeriod(cSource, cPeriod, candidates[c].multiplier, candidates[c].derived) : static_cast<float>(cPeriod);
-        NestedPeriod::Accum nest;
-        const bool nested = prm.nestedTest && candidates[c].multiplier > 1;
-        if (nested && !NestedPeriod::begin(nest, candidates[c].multiplier, cPeriod, stepF, nestSum, nestSeg,
-                                           prm.nestedBox ? NestedPeriod::BOX : 0)) continue;
+        int lags[TOP_N];
+        for (int k = 0; k < TOP_N; k++) lags[k] = beatPeaks[k].strength > 0.0f ? beatPeaks[k].period : 0;
+        const TempoPrior::Interpretation interp = TempoPrior::interpret(
+            cPeriod, candidates[c].multiplier, lags, TOP_N, BAR_PEAK_RADIUS, tempoPriorWidth, OSS_FRAMES_PER_MIN);
+        int primes[NestedPeriod::MAX_PRIMES];
+        int numPrimes = 0;
+        if (prm.priorBestBeat) {
+            numPrimes = interp.numPrimes;
+            for (int i = 0; i < numPrimes; i++) primes[i] = interp.primes[i];
+        } else {
+            numPrimes = NestedPeriod::addPrimes(candidates[c].multiplier, primes, 0, NestedPeriod::MAX_PRIMES);
+        }
+        if (prm.nestedTest && !prm.nestedAcceptAll) {
+            bool explained = false;
+            for (int i = 0; i < numPrimes && !explained; i++) {
+                const NestedPeriod::Verdict v = NestedPeriod::byDivisor(cBuf, cCount, cPeriod, stepF, primes[i],
+                                                                       plpDecayRate, nestSum, MAX_PATTERN_LEN,
+                                                                       prm.nestedEnvelope ? NestedPeriod::QUANT : 0);
+                out.candZ[c] = v.z; out.candThr[c] = v.thr;
+                explained = v.explained;
+            }
+            if (explained) continue;
+        }
         float* fold = scratchFold;
         memset(fold, 0, cPeriod * sizeof(float));
         float totalWeight = 0.0f, totalWeight2 = 0.0f, sumSq = 0.0f;
@@ -524,17 +548,11 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                 fold[j] += x * weight;
                 sumSq += x * x * weight;
             }
-            if (nested) NestedPeriod::epoch(nest, cBuf, start, weight);
             totalWeight += weight;
             totalWeight2 += weight * weight;
             epochs++;
         }
         if (epochs < 2) continue;
-        if (nested) {
-            const NestedPeriod::Verdict v = NestedPeriod::test(nest);
-            out.candZ[c] = v.z; out.candThr[c] = v.thr;
-            if (!(prm.nestedAcceptAll || v.ok)) continue;
-        }
         out.candScored[c] = true;
         for (int j = 0; j < cPeriod; j++) fold[j] /= totalWeight;
 
@@ -575,7 +593,9 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         // strong as the beat itself on syncopated material; multiplied up to
         // bar length they produced 6-8-beat "cycles". The prior breaks those
         // ties toward musically common tempi without forbidding any.
-        if (tempoPriorWidth > 0.0f) {
+        if (prm.priorBestBeat) {
+            score *= interp.prior;
+        } else if (tempoPriorWidth > 0.0f) {
             float beatLag = static_cast<float>(cPeriod) / static_cast<float>(candidates[c].multiplier);
             float oct = log2f(beatLag / (OSS_FRAMES_PER_MIN / 120.0f)) / tempoPriorWidth;
             score *= expf(-0.5f * oct * oct);
