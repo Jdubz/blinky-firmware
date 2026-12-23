@@ -6716,6 +6716,39 @@ Step 4 of the order. #537's ordinary ×m bars fell back to the integer period on
   - The same three scenario failures, from √m at the ×1/×2 boundary (A16, A5's novelty, the clap kit): nothing new, nothing fixed.
   - The beat counter the LEDs burst on ticks per cycle, so where the cycle is a bar the bursts move from beats to bars (trap, on half the decisions); never measured visually.
 
+### The candidates' strength: one estimator (2026-12-23; PR #537 against the literature, a correctness fix)
+
+The chip job missed its rule by 0.003 on the nRF52840, inside the measurement's own noise. So the owner asked for a judgement from the mechanism itself, against the literature, instead of shelving it.
+
+**The measurement can't decide 0.003.** A track's score varies by 0.021 (nRF52840) and 0.026 (ESP32-S3) from run to run. That puts ±0.005 of noise on the 18-track mean change; a re-run moves it by about ±0.007. The mean's uncertainty is ±0.012–0.015, mostly the effect differing between tracks, which more runs don't remove. Whole jobs shift too: techno-deep-ambience on the nRF scored 0.59/0.60 in one staging job and 0.58/0.54/0.48 in another.
+
+**#537 against the literature** (a research pass over papers and reference code, then checked here):
+- **Correct:**
+  - each level at its own periodicity (Klapuri, Eronen & Astola 2006);
+  - folding at the trial fractional period (Leahy et al. 1983);
+  - a candidate needs a local maximum within its precision (the flank rule);
+  - strongest-first ordering;
+  - the log-Gaussian beat prior (Ellis 2007).
+- **One defect, fixed here: two ACF estimators in one comparison.**
+  - Pass 1's beat strength is the biased normalised ACF (the sum over the zero lag). The bar-level own peaks were the unbiased one (divided by the overlap): 1/(1 − L/N) higher at the same periodicity, 1.18 at a 120-frame bar and 1.43 at 240.
+  - No reference mixes them: Ellis 2007, librosa and madmom use the biased estimator throughout, and BTrack (Davies & Plumbley 2007) the unbiased. The unbiased estimator's noise doubles at N/2 (Bartlett 1946).
+  - Within a family the strength is shared, so the mixture only tilted comparisons between families, toward derived bars.
+  - **Now:** a peak is still located on the unbiased ACF, which doesn't pull peaks short. Its strength is the biased value, pass 1's estimator, and the derived-bar dedupe compares on it.
+- **Small, left as is: the fractional fold's interpolation.** The newest epoch starts on a whole sample and the older ones are linearly interpolated, a fractional-delay low-pass (Laakso et al. 1996). Against an integer period that loses 2–7% of contrast for onsets 0.7–2 frames wide.
+- **Pre-existing, the next question: the level rule (√m) has no noise model.**
+  - Leahy's statistic judges a fold's contrast against its noise, σ²/N_eff (χ² with bins − 1 degrees of freedom; Z²ₙ and the H-test, Bachetti et al. 2021). √m equals the noise-floor ratio of an unweighted fold: reduced χ², not significance.
+  - Measured on clean trains, within one family: ×2/×1 = 0.71–0.79 and ×4/×1 = 0.50–0.62 for plain beats, downbeats up to 4× louder, and kick-snare alternation. Only a downbeat alone reaches about 1. So with fair folds the bar essentially never beats its own beat.
+  - Staging's bars won through unfair (integer) beat folds and inflated derived bars; #537 made the folds fair.
+  - The references don't let levels compete in one argmax. Ellis 2007's TPS2/TPS3 and Davies & Plumbley's comb filter let the bar lags add to the beat's score.
+
+**Fix 1's results:**
+- Unit case 12 (with its wrong variant). Case 7's strength bound is now on the biased estimator. Case 8's wrong variant is the first build as it was, unbiased per-level strengths: with biased per-level strengths the impulse train no longer takes ×3. The breakbeat sweep lands in the beat's family at 9 of 16 tempos (6 before).
+- **Host re-judge, the same rule as step 4:** K_gate +0.022 [+0.009, +0.036] against staging, 13 of 18 up, none down by more than 0.05: **pass**. K_soft +0.022, K_snare +0.035, fold +0.022, and no predictor drops a track by more than 0.05. It is as good as 954916cd, so the fix costs nothing.
+- **The tracker suite:** 2,259 passed, 2 failed. A16's stream choice and A5's novelty now pass. The clap kit still fails.
+  - **New: `s1_switch_mid_cycle` was caught on no scenario.** Its only catches (A12, A16) were switches to a 176-frame cycle: six beats, a derived bar 4 × 44 from the 1.5-beat peak, over music that repeats every four beats. Fix 1 removes exactly that decision.
+  - The corpus parity check catches the mutant on 10 of 18 tracks (`rhythm_signals_corpus.py`, exit 0), so it joins `s3_lock_rule_before` as corpus-only, with the reason in the test.
+- **Left: the clap kit.** It fails on phase, not cycle length. The test expects a beat cycle to hold claps on 2 and 4 at p ≈ ½, but this kit's beats differ, so the beat cycle's start re-anchors three times a bar and the claps split across two bins at p ≈ 0.25.
+
 ### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
 
 **Research.**
