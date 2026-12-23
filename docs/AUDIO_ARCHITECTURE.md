@@ -398,6 +398,9 @@ Each of these was built and measured, and lost or broke something. Don't re-run 
 - Holding the period under K_gate (#523); a veto for no repetition at 2L; the hi-hat tatum filter on the pattern lock (+0.011).
 - The nested-period test in place of √m (2026-12-22, PR #537's §9): sound alone, but its verdict flips where two levels are both right, and the decision flaps. Not without an answer for that boundary (plan §10 item 10).
 
+**The lock's predicted hits** (plan §9; `docs/SIGNATURE_MEMORY_DESIGN_2026_12.md`):
+- K_sig, K_soft's candidates grouped by their band attacks (leader clustering, 6 dB) and weighted by each group's own chance-corrected record instead of `pHit` (2026-12-22): 0.087 against K_soft's 0.315 on the host, 17 of 18 tracks down, below the unweighted fold (0.199). A per-group record of this kind needs a new reason, not new constants.
+
 ---
 
 ## ESP32-S3 Platform Notes
