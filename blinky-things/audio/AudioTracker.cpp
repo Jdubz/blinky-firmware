@@ -839,14 +839,32 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         return acfCentered(src, L) / static_cast<float>(count - L) / (zeroLags[src] / static_cast<float>(count));
     };
     auto ownPeak = [&](int src, int nominal, int* lagOut) -> float {
+        // The candidate's own ACF peak: the largest value within BAR_PEAK_RADIUS of its nominal lag (the nominal's
+        // own precision: m times an integer beat peak, +-m/2; a derived bar from a rounded beat, +-2), if it is a
+        // peak. A largest value on the window's edge with a higher one just beyond is the flank of a peak outside
+        // the hypothesis' precision: the ACF doesn't support it, so no candidate (-1). Until 2026-12-23 the largest
+        // value was taken whatever it was: on dubstep 40% of these searches ended on a rising edge, and the winners
+        // among them fell back to the integer period (plan section 9, "The fractional-period fallback"). A wider
+        // window is wrong too: a derived bar's window then reaches another multiple's strong peak (a 21.4-frame
+        // train's 5 beats, 107, from a 104 nominal) and wins with it.
         const int count = sourceCounts[src];
+        const int radius = BAR_PEAK_RADIUS;
         float best = -1.0f;
         int bestLag = nominal;
-        for (int L = nominal - BAR_PEAK_RADIUS; L <= nominal + BAR_PEAK_RADIUS; L++) {
+        for (int L = nominal - radius; L <= nominal + radius; L++) {
             if (L <= 0 || L > MAX_PATTERN_LEN || L >= count / 2) continue;
             const float r = rAt(src, L);
             if (r > best) { best = r; bestLag = L; }
         }
+        if (best < 0.0f) return -1.0f;   // no lag in range
+        // the window's edges as searched (cut at MAX_PATTERN_LEN and count / 2): a largest value there is checked
+        // against the lag just beyond
+        int lo = nominal - radius, hi = nominal + radius;
+        if (lo < 1) lo = 1;
+        if (hi > MAX_PATTERN_LEN) hi = MAX_PATTERN_LEN;
+        if (hi > count / 2 - 1) hi = count / 2 - 1;
+        const int out = bestLag == lo ? bestLag - 1 : (bestLag == hi ? bestLag + 1 : 0);
+        if (out > 0 && out < count / 2 && rAt(src, out) > best) return -1.0f;   // beyond MAX_PATTERN_LEN too
         *lagOut = bestLag;
         return clampf(best, 0.0f, 1.0f);
     };
@@ -869,7 +887,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
 
             if (MULTIPLIERS[m] > 1) {
                 const float own = ownPeak(beatPeaks[k].source, cPeriod, &cPeriod);
-                if (own < 0.05f) continue;
+                if (own < 0.05f) continue;   // no peak of its own (-1), or too weak
                 if (own > family) family = own;
             }
             if (numCandidates < ACF_MAX_CANDIDATES) {
@@ -1103,15 +1121,18 @@ float AudioTracker::acfRefinePeriod(int src, int period, int multiplier, bool de
     // step 2) with parabolic interpolation on the candidate's source, then
     // scale by the multiplier.
     //
-    // Syncopation-derived candidates (#166) are refined at their BAR lag instead
-    // and not rescaled: they exist precisely because the beat-lag ACF peak is
-    // weak or absent, so refining at period / multiplier would chase
-    // an unrelated peak (or keep the rounded integer) and leave period error
-    // in the phase advance.
+    // Every bar-level candidate (x2-x4 and the syncopation-derived, #166) sits
+    // at its own ACF peak (ownPeak) and is refined there, not rescaled from
+    // period / multiplier: that lag is the beat's peak, which the bar's own
+    // need not be twice or four times of. Until 2026-12-23 an ordinary xm one
+    // was refined at period / m and fell back to the integer period when that
+    // landed more than 1.5 frames away (dubstep: 201 of 1,210 decisions).
+    (void)multiplier;
+    (void)derived;
     float periodF = static_cast<float>(period);
     {
         const int count = acfSnapCount_[src];
-        const int refineMultiplier = derived ? 1 : multiplier;
+        const int refineMultiplier = 1;
         int lag = period / refineMultiplier;
         // UNBIASED estimator (divide by overlap). The plain sum shrinks
         // linearly with lag, which tilts the peak toward shorter lags —

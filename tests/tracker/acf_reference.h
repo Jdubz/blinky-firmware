@@ -44,6 +44,13 @@ struct AcfRefParams {
     // integer period, where a fractional period's epochs drift and lag quantization decides between candidates; the
     // named wrong variant of tests/unit/test_acf_peak_lag.cpp case 9.
     bool fractionalPass2 = true;
+    // With barOwnPeak (2026-12-23, plan 9 "The fractional-period fallback"): a largest value on the +-2-frame window's
+    // edge with a higher one beyond is a flank, so no candidate. false: the window's largest value, whatever it is;
+    // the named wrong variant of tests/unit/test_acf_peak_lag.cpp case 10.
+    bool ownPeakLocalMax = true;
+    // With barOwnPeak: every bar-level candidate is refined at its own lag. false: an ordinary xm one at period / m,
+    // rescaled (and back to the integer period beyond 1.5 frames); the named wrong variant of case 11.
+    bool refineOwnLag = true;
 };
 
 struct AcfRefDecision {
@@ -64,6 +71,7 @@ struct AcfRefDecision {
     float candStrength[40];
     int candMult[40];
     bool candDerived[40];
+    float candPeriodF[40];   // the fractional period pass 2 folds each at (its integer period without fractionalPass2)
 };
 
 inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const int countsIn[3],
@@ -244,12 +252,22 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
     };
     auto ownPeak = [&](int src, int nominal, int* lagOut) -> float {
         const int count = sourceCounts[src];
+        const int radius = BAR_PEAK_RADIUS;
         float best = -1.0f;
         int bestLag = nominal;
-        for (int L = nominal - BAR_PEAK_RADIUS; L <= nominal + BAR_PEAK_RADIUS; L++) {
+        for (int L = nominal - radius; L <= nominal + radius; L++) {
             if (L <= 0 || L > MAX_PATTERN_LEN || L >= count / 2) continue;
             const float r = rAt(src, L);
             if (r > best) { best = r; bestLag = L; }
+        }
+        if (prm.ownPeakLocalMax) {
+            if (best < 0.0f) return -1.0f;
+            int lo = nominal - radius, hi = nominal + radius;   // the window as searched
+            if (lo < 1) lo = 1;
+            if (hi > MAX_PATTERN_LEN) hi = MAX_PATTERN_LEN;
+            if (hi > count / 2 - 1) hi = count / 2 - 1;
+            const int out = bestLag == lo ? bestLag - 1 : (bestLag == hi ? bestLag + 1 : 0);
+            if (out > 0 && out < count / 2 && rAt(src, out) > best) return -1.0f;   // beyond MAX_PATTERN_LEN too
         }
         *lagOut = bestLag;
         return clampf(best, 0.0f, 1.0f);
@@ -399,7 +417,8 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         {
             const float* buf = sources[bestSource];
             const int count = sourceCounts[bestSource];
-            const int refineMultiplier = bestDerived ? 1 : bestMultiplier;
+            const int refineMultiplier =
+                bestDerived || (prm.barOwnPeak && prm.refineOwnLag && bestMultiplier > 1) ? 1 : bestMultiplier;
             int lag = bestPeriod / refineMultiplier;
             // UNBIASED estimator (divide by overlap). The plain sum shrinks
             // linearly with lag, which tilts the peak toward shorter lags —
@@ -489,6 +508,7 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
         // Recency-weighted epoch fold; AudioTracker folds at the candidate's fractional period (fractionalPass2).
         const float stepF = (prm.barOwnPeak && prm.fractionalPass2)
             ? refinePeriod(cSource, cPeriod, candidates[c].multiplier, candidates[c].derived) : static_cast<float>(cPeriod);
+        if (c < 40) out.candPeriodF[c] = stepF;
         float* fold = scratchFold;
         memset(fold, 0, cPeriod * sizeof(float));
         float totalWeight = 0.0f;

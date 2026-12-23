@@ -44,6 +44,18 @@
  *      Wrong variant (fractionalPass2 = false: the integer period, whose epochs drift by the fraction, so a 29.3-frame
  *      beat folded at 29 loses its contrast while x3 at 88 keeps it): x1 at 21 or fewer. It must fail the check.
  *
+ *  10. Bar-level candidates on their own ACF peaks (2026-12-23, plan 9 "The fractional-period fallback"). Four bar
+ *      patterns (half-time dubstep, 2-step garage, trap, a breakbeat; hats on the 8ths or 16ths), 120-180 BPM by 4,
+ *      onsets at fractional frames. Every x2-x4 or derived candidate must sit on a local maximum of its source's
+ *      unbiased ACF (within its nominal's +-2 frames; beyond, it is dropped, not moved: cases 1-9 hold that).
+ *      Wrong variant (ownPeakLocalMax = false: the window's largest value, whatever it is): candidates on another
+ *      lag's flank. It must fail the check.
+ *  11. The same sweep: no bar-level candidate's fractional period (pass 2's fold period) is its integer period
+ *      where its own peak's parabola vertex is more than 0.05 frame away (refined at its own peak it has that
+ *      fraction). Wrong variant (refineOwnLag = false: refined at period / m
+ *      and rescaled, back to the integer beyond 1.5 frames): the fallback, on dubstep 201 of 1,210 decisions on the
+ *      host. It must fail the check.
+ *
  * Compile and run (CI: pr-validation.yml, the tracker harness job):
  *   g++ -std=c++17 -O2 -I blinky-things tests/unit/test_acf_peak_lag.cpp -o build/test_acf_peak_lag
  *   build/test_acf_peak_lag
@@ -196,6 +208,63 @@ static float pulseRatio(float bpm, bool fractional) {
     const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
     return d.valid ? d.period / beat : 0.0f;
 }
+// Cases 10 and 11: the four bar patterns over 120-180 BPM by 4 on one source (2). Counts the bar-level candidates
+// (x2-x4 or derived), those not on a local maximum of the source's unbiased normalized ACF, and those whose fractional
+// period is their integer one though their own peak's vertex is not.
+struct BarSweep { int cands = 0, flank = 0, integer = 0; };
+static float unbiasedR(const std::vector<float>& x, int L) {
+    double z = 0.0, s = 0.0;
+    for (int i = 0; i < N; i++) z += x[i] * x[i];
+    for (int i = 0; i < N - L; i++) s += x[i] * x[i + L];
+    return static_cast<float>(s / (N - L) / (z / N));
+}
+static BarSweep barSweep(bool localMax, bool ownLag) {
+    struct Hit { float s16, w; };
+    const std::vector<std::vector<Hit>> pats = {
+        {{0, 1}, {8, 0.9f}, {0, 0.3f}, {2, 0.3f}, {4, 0.3f}, {6, 0.3f}, {8, 0.3f}, {10, 0.3f}, {12, 0.3f}, {14, 0.3f}},
+        {{0, 1}, {7, 1}, {10, 0.9f}, {4, 0.8f}, {12, 0.8f}, {2, 0.3f}, {6, 0.3f}, {10, 0.3f}, {14, 0.3f}},
+        {{0, 1}, {3, 0.9f}, {6, 0.9f}, {11, 0.8f}, {8, 0.9f}, {0, 0.3f}, {1, 0.3f}, {2, 0.3f}, {3, 0.3f}, {4, 0.3f},
+         {5, 0.3f}, {6, 0.3f}, {7, 0.3f}, {8, 0.3f}, {9, 0.3f}, {10, 0.3f}, {11, 0.3f}, {12, 0.3f}, {13, 0.3f},
+         {14, 0.3f}, {15, 0.3f}},
+        {{0, 1}, {6, 1}, {10, 1}, {4, 0.8f}, {12, 0.8f}, {0, 0.3f}, {2, 0.3f}, {4, 0.3f}, {6, 0.3f}, {8, 0.3f},
+         {10, 0.3f}, {12, 0.3f}, {14, 0.3f}},
+    };
+    BarSweep out;
+    for (const auto& pat : pats)
+        for (float bpm = 120.0f; bpm <= 180.0f; bpm += 4.0f) {
+            const float beat = 62.5f * 60.0f / bpm, s16 = beat / 4.0f;
+            std::vector<float> lvl(N, 0.0f), zero(N, 0.0f);
+            for (float b0 = 0.4f; b0 < N; b0 += 4.0f * beat)
+                for (const Hit& h : pat) {
+                    float v = h.w;
+                    for (int i = static_cast<int>(b0 + h.s16 * s16); i < N && v > 1e-4f; i++, v *= 0.3f) lvl[i] += v;
+                }
+            double mean = 0.0;
+            for (float x : lvl) mean += x;
+            mean /= N;
+            for (float& x : lvl) x -= static_cast<float>(mean);
+            const float* src[3] = { zero.data(), zero.data(), lvl.data() };
+            const int counts[3] = { N, N, N };
+            AcfRefParams prm{0.2f, 1.0f, 0.8f};
+            prm.ownPeakLocalMax = localMax;
+            prm.refineOwnLag = ownLag;
+            const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
+            for (int c = 0; c < d.numCandidates && c < 40; c++) {
+                if (d.candMult[c] == 1 && !d.candDerived[c]) continue;
+                const int L = d.candPeriod[c];
+                out.cands++;
+                const float r0 = unbiasedR(lvl, L);
+                if (unbiasedR(lvl, L - 1) > r0 || unbiasedR(lvl, L + 1) > r0) out.flank++;
+                // the fallback: the integer period although the own peak's parabola vertex is elsewhere (a symmetric
+                // peak's vertex is the integer, and a lag too long for the K-th-repetition refinement keeps it)
+                const float a = unbiasedR(lvl, L - 1), cc = unbiasedR(lvl, L + 1), den = a - 2.0f * r0 + cc;
+                const float vertex = den < -1e-12f ? 0.5f * (a - cc) / den : 0.0f;
+                if (d.candPeriodF[c] == static_cast<float>(L) && std::fabs(vertex) > 0.05f) out.integer++;
+            }
+        }
+    return out;
+}
+
 static bool inFamily(float ratio) {
     for (float m : {1.0f, 2.0f, 4.0f}) if (std::fabs(ratio / m - 1.0f) <= 0.04f) return true;
     return false;
@@ -259,6 +328,18 @@ int main() {
     EXPECT(x1 >= 24 && x3 == 0, "kick train: x1 at %d of %d tempos (want >= 24), x3 at %d (want 0)", x1, n9, x3);
     EXPECT(x1Old <= 21, "the wrong variant (integer-period fold) must choose x1 at 21 or fewer: %d", x1Old);
     std::printf("kick train: x1 at %d of %d tempos (integer-period fold %d)\n", x1, n9, x1Old);
+    // Cases 10 and 11: the bar-level candidates on their own peaks, refined there.
+    const BarSweep bs = barSweep(true, true), bsFlank = barSweep(false, true), bsRescaled = barSweep(true, false);
+    EXPECT(bs.cands > 100 && bs.flank == 0, "bar patterns: %d of %d bar-level candidates on a flank, want 0", bs.flank,
+           bs.cands);
+    EXPECT(bsFlank.flank > 0, "the wrong variant (+-2-frame window) must leave a candidate on a flank: %d of %d",
+           bsFlank.flank, bsFlank.cands);
+    EXPECT(bs.integer == 0, "bar patterns: %d of %d bar-level candidates refined to their integer period, want 0",
+           bs.integer, bs.cands);
+    EXPECT(bsRescaled.integer > 0, "the wrong variant (refined at period / m) must fall back to an integer: %d of %d",
+           bsRescaled.integer, bsRescaled.cands);
+    std::printf("bar patterns: %d bar-level candidates; on a flank %d (+-2 window %d); integer period %d (rescaled %d)\n",
+                bs.cands, bs.flank, bsFlank.flank, bs.integer, bsRescaled.integer);
     std::printf("flank train peaks:");
     for (int k = 0; k < 5; k++) std::printf(" %d(%.2f)", fl.beatPeakLag[k], fl.beatPeakStrength[k]);
     std::printf("; from zeros:");
