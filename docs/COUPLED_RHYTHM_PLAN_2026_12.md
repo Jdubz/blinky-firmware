@@ -1,4 +1,4 @@
-# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03, 2026-12-04 and 2026-12-05; status 2026-12-22)
+# Coupled rhythm estimators: the plan (2026-12-02, revised 2026-12-03, 2026-12-04 and 2026-12-05; status 2026-12-24)
 
 **Owner direction (2026-12-02):** we over-estimate how reliable tempo, phase and pattern detection are. These estimators should assist and correct each other; none is independent. The chip should track reliability and repetition itself, something like `repS`: the more times a pattern has repeated recently, the more likely it is to happen again. New signals live beside the proven mechanisms, reported only, until they are shown to be reliable. Only then may they influence the pattern bias or anything else, and the owner decides each such step.
 
@@ -32,44 +32,93 @@ And: "be very careful about building carefully and testing thoroughly to guarant
 
 Phases 0–3 change no device behaviour. Phase 4 changes it one owner-approved step at a time.
 
-### Where it stands (2026-12-22): the roadmap
+### Where it stands (2026-12-24): the roadmap
 
 The summary of the whole plan as it is now. §7 keeps the history of each item and §9 the measurements; this section is the one to read first.
 
-**The goal** (owner, 2026-12-08 and 2026-12-21): lock in with the music's repetition, so the LEDs can build visual scenes on it. The measure is the pattern lock score (§4.26: the human kicks and snares as timing anchors, chance-corrected on the bar null, §9 2026-12-21/22). Onset type is not the goal: a hat posing as a snare is fine if the lock rises. Tempo is a diagnostic. The LEDs don't read any of this until the rhythm work is done (owner, 2026-12-15).
+**The goal** (owner, 2026-12-08 and 2026-12-21): lock in with the music's repetition, so the LEDs can build visual scenes on it. The measure is the pattern lock score (§4.26): the human kicks and snares are the timing anchors, chance-corrected on the bar null. Unlabelled repeats count as neither hits nor misses (§9 2026-12-21/22). Onset type is not the goal: a hat posing as a snare is fine if the lock rises. Tempo is a diagnostic. The LEDs don't read any of this until the rhythm work is done (owner, 2026-12-15).
 
-**On the chips today.** Behaviour changed since phase 3 only through bug fixes and the onset picker: 4g (the accent fold at the fractional period), the picker's δ from the ODF's recent peaks (#473), and the lag-20 seed of pass 1's peak detector (#531). Everything else is reported only:
-- S1 (period supervisor and lock), S2 (agreement), S3 (kick section memory with the kick gate), fold peakiness;
-- stage D, the snare score (cut-off 0.05, #499);
-- the pattern lock signal, six values of `plvariant` (five rules and K_gate, which switches between two of them), K_gate the default (#520): K_soft while the tracker's period flaps, else K_snare. On the box's chips K_snare is +0.08 / +0.09 PL over the fold, within noise (2026-12-15), so the proposal to the owner doesn't go yet.
+**Owner direction (2026-12-24): finish building and testing every feature, then decide what to retire.** "each feature doesnt stand on it's own, they are intended to combine so that the whole is greater than the sum of it's parts." So no feature is removed on a standalone screen. Each one is judged by what the whole system loses without it (part C below).
 
-**What the work since 2026-12-10 found.**
-- **The period is the limit.** On the bar null, the human kicks and snares on true 4-beat cycles score +0.179 over the tracker's cycles, and today's events on the labels' true cycles +0.06 to +0.10, on the off-period tracks (dnb-energetic, dubstep, breakbeat-bg, garage). Better hits alone add at most 0.08; two better detectors added almost nothing (2026-12-14).
-- **Choosing among today's candidates doesn't fix it.** Five period choosers (2026-12-14), the comb, the prior, source scaling, the derived penalty, the dedupe, exact strength, the sources, the fold kernel and a period hold (2026-12-21, #523) each traded tracks and none moved the mean by +0.02. The decision looks near a local optimum for this candidate set.
-- **The candidate set had a defect** (2026-12-22, PR #537, open). A bar candidate carried its parent beat's ACF at a quantized lag, and pass 2 folded at integer periods. Fixed (every bar at its own ACF peak, family strength, fractional pass-2 folds): host gates pass (K_gate +0.025 [+0.014, +0.038], K_snare +0.036; the synthetic breakbeat's in-family share 0.155 → 0.901). Three scenario tests fail from one root: with fair folds, √m picks the beat where the music repeats every two beats or every bar (the clap kit, A16, A5).
-- **The nested-period test was built in place of √m and failed its own step 0** (2026-12-22, #537's §9). In isolation it is sound (an AoV test of the bar against its sub-period, null-calibrated). But where the music repeats every two beats on one source and every beat on another, the ×2 verdict sits at its threshold and flips, and the decision flaps; √m had decided it for ×1 for good. Shelved; not to be rebuilt without an answer for that boundary.
-- **The scorer** was corrected twice: the bar null (#529; the per-cycle rot-16ths null charged bar knowledge) and the exact chance level (#535, no draws).
-- **Consistency.** The lock's run-to-run spread (K_gate 0.054 per track across sub-frame shifts) is the whole system's sensitivity at the fold's hard cut, not one input. Per-track differences under about 0.05 from one run are noise; 18-track means (SD about 0.005) decide.
+**On the chips today.** Device behaviour has changed since phase 3 only through bug fixes and the tempo/phase corrections:
+- 4g (the accent fold at the fractional period);
+- the picker's δ from the ODF's recent peaks (#473);
+- the lag-20 seed of pass 1's peak detector (#531);
+- #537: bar candidates at their own ACF peak, one estimator for every candidate's strength, and the accent's continuity prior. On the chips, K_gate +0.039 (nRF52840) and +0.037 (ESP32-S3) against staging, on the bar null.
 
-**Open in the plan, and why.**
+Everything else is reported only:
+- S1 (period supervisor and lock), S2 (agreement), S3 (kick section memory with the kick gate), S4 (novelty: a partial reset of S3), fold peakiness and Q (trust);
+- stage D, the snare score, whose hit weight `pHit` K_soft folds by;
+- the pattern lock signal, six values of `plvariant`. K_gate is the default (#520): K_soft while the tracker's period flaps, else K_snare.
+
+**What the work through 2026-12-24 found.**
+- **The period is the main loss**, and most of it changes family. 75% of the tracker's period switches on the 18 reviews are cross-family, mostly syncopation relations (3:2, 5:4, 8:5). The human kicks and snares on true 4-beat cycles score +0.179 over the tracker's cycles.
+- **Flapping between levels of one family is not a loss.**
+  - Restricting the decision to the beat drops K_gate −0.053, because the bar is the evidence that picks the family on broken beats.
+  - Making the lock's cycle level-invariant is neutral (+0.002). It cuts within-family switches from 4.9 to 0.4 a minute, which matters for what the LEDs would see, not for PL.
+  - Both are in §9, "The √m level rule and the decision between levels". No reference decides between nested levels in one argmax.
+- **Weighting events is what carries the lock.** K_soft folds every candidate onset weighted by `pHit`, a logistic on band attack levels and prominence, fitted to any labelled kick or snare: a class-free importance weight. Without the weight the same fold scores 0.199 against 0.315.
+  - Learning each sound group's weight on the chip from its own record (K_sig) scored 0.087. The fold already weights repetition: a sound at the same bar position accumulates.
+  - On clean audio K_soft leads K_gate by +0.049 [+0.005, +0.106]. Through the chips' mics they tie.
+- **Phase continuity matters:** with #537 the fold rose +0.04 on both chips; the accent's prior alone was +0.021 of it on the host.
+- **Most standalone tuning is exhausted.** Every period-decision screen since 2026-12-21 landed within ±0.02. Per-track differences under about 0.05 from one run are noise; 18-track means decide.
+
+**What the standalone screens can't show.** §5 designed these signals as one coupled system. The features were to feed each other through the couplings of phase 4 (§5.2), but only the internal loops run (S3 re-opening S1, S4 resetting S3). The pattern lock signal came after §5, and nothing feeds it from S1, S3, Q or the slot cache. The one combination tried, the evidence vote (§4.29), combined predictors' outputs, not these signals. So the combination itself is the untested part.
+
+**The build-out (owner, 2026-12-24).** Every item keeps the plan's rules:
+- reported only, behind a switch;
+- test layers and mutants before any number;
+- rules set before the run;
+- host screen, then both chips.
+
+*A. Features still to build or port:*
+
+| Feature | State | Work |
+|---|---|---|
+| S5 phase synchrony (§4.8) | Python reference only (phase 3 didn't port it) | C++ in RhythmSignals, reported |
+| The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | Designed, not built | **Built on `SnareScore::pHit`** (owner, 2026-12-24): each picked onset gets the `pHit` of its matching candidate; no second scorer. Reported |
+| The hi-hat grid as period evidence (§4.16) | Host what-if (H2 +0.005 alone) | C++ port, reported |
+| Pumping as kick evidence (§4.19) | Offline (a trade alone) | C++ port, reported |
+| Swing-aware slots (§4.22) | Not built | No reviewed track swings over 25 ms, so nothing can test it yet |
+| Minor-hit flags, section markers, then phrase position, bar vote, breakdown and drop events (§4.20, §4.21) | Waiting on the owner's review time | After the markers |
+
+*B. The couplings, rewired to the pattern lock signal:*
+
+| Step | Coupling | Its target |
+|---|---|---|
+| §5.3 | The three memories combined by their certainty (IDyOM's w = H^(−b)): S3 (this section), the slot cache (earlier sections), the templates (long-term), beside the lock's folds | PL, and PL after breaks |
+| Q → lock | Q and `repPred` choose or weight the lock's predictors, in place of K_gate's switch-rate proxy | PL |
+| 4c | S1's lock as the cycle the fold and the lock signal read | PL, switches a minute |
+| 4b | The slot cache seeds memory after a break (in C++; the retired Python what-if's "add" variant first) | PL15, τ |
+| 4d | The picker's pattern bias scaled by Q, shaped by S3's `p_b` | Drum precision without recall loss |
+| 4f | Phase correction weighted by S5, with a bounded gain and its stability test (loop L7) | T2, PL |
+| 4e | The verifier as a vote | Its design doc's gates |
+
+4a (Q gating LED effects) stays parked with the LEDs.
+
+*C. Judge the whole, then decide:*
+- The full coupled system against today: host, then both chips.
+- Then leave-one-out from the full system, every feature and coupling (§4.28's contribution study generalised to signals). What the whole loses without an item is its value.
+- Retirement is decided on that evidence, item by item, by the owner.
+
+**The order.**
+1. This roadmap.
+2. Part A's ports: S5, the verifier, the hi-hat grid, the pumping score. The couplings need them.
+3. Part B one coupling at a time: §5.3's memory combination and Q → lock first, since they carry the owner's "repetition weighs more".
+4. Part C.
+
+The owner's label work (minor flags, section markers) runs in parallel when there is time.
+
+**Open with the owner.**
 
 | Item | State |
 |---|---|
-| PR #537 (bar candidates at their own peak) | Host gates pass; three scenario failures from √m at the ×1/×2 boundary. Needs a decision rule that holds at that boundary, or the owner's call on the three tests. Then its chip job (both chips, +0.03, bar null) |
-| The deciding pattern-lock run (§4.26) | Waits on the owner's minor-hit flags (shelved, 2026-12-15) |
-| Section truth (§7 item 11), then phrase / bar vote / drops (item 12) | Waits on the owner's section-marker corrections (shelved) |
+| The deciding pattern-lock run (§4.26) | Waits on the minor-hit flags |
+| Section truth (§7 item 11), then phrase, bar vote and drops (item 12) | Waits on the section-marker corrections |
 | Trap under the kick gate (§10 item 7) | The owner's, for later |
 | Repeating off-beats that aren't anchors (afrobeat; §7 7c) | The north star's question for the owner |
-| Swing-aware slots (item 13) | Not built: no track above 25 ms |
-| S5 phase synchrony | Not ported (the owner's phase 3 choice) |
+| LED beat pulses after #537 (the beat counter ticks per cycle; on trap the bursts move between beats and bars) | Unmeasured; LEDs parked |
 | Phase 4 (the LEDs reading the signal) | Not proposed until the rhythm work is done |
-
-**The order (owner, 2026-12-22: "yes, that order is correct").** The owner's model: onsets carry a sonic signature (how much they stand out, their band), not a class; similar onsets that repeat weigh more; any repeated signal counts; unlabelled repeats aren't misses.
-1. **The scorer stops charging unlabelled repeats** (done 2026-12-22, §9 "Unlabelled repeats are don't-care"). The ranking barely moved; the class-free fold stays last unweighted, so weighting by repetition is the gap. A cycle-stability reading is reported beside PL.
-2. **A class-free signature memory** (built host only and **failed its gate**, 2026-12-22: §9 "K_sig"; `SIGNATURE_MEMORY_DESIGN_2026_12.md`), researched and designed first: each onset's salience and band profile, similar onsets grouped without class names, each group folded on the cycle and weighted by its own predictability; non-onset signals (bass energy, band envelopes, level) folded the same way. In the lock path it replaces the snare score and the kick gate rather than adding to them.
-3. **No choice between beat and bar: dropped (owner, 2026-12-23: "pivot on step 3").** Its premise didn't hold. Of the tracker's period switches on the 18 reviews (cycle reports, changes over 4%), only 25% are within a power-of-two family (174 of 691); 75% change family. Most are the syncopation relations: 3:2 (247), 5:4 and 8:5 (82), 5:3 and 6:5 (66). The lock's bar memory already spans ×2 flips (`barMultiple`), so a family report and a ×2-nested memory would fix the minority, and K_gate's cue would barely change. A perfect period choice was worth about +0.04 (2026-12-14). The flapping comes from the bar candidates, which is step 4.
-4. **#537 is re-judged under the new scorer** (host: passed; chips: +0.034 on the S3, +0.027 on the nRF52840 against +0.03, a miss; 2026-12-23, §9 "The fractional-period fallback"). Before that: its ordinary ×m bars refine at period / m and fall back to the integer period when that lands more than 1.5 frames away (dubstep: 207 of 1,210 decisions, 17%); and the beat counter the LEDs burst on ticks per cycle, so on trap the bursts move from beats to bars on half the decisions, never measured visually.
-No more tuning of the period decision: every screen since 2026-12-21 landed within ±0.02.
 
 ### What changed in this revision (from §9's phase 0 and 1 results)
 
@@ -112,7 +161,7 @@ No more tuning of the period decision: every screen since 2026-12-21 landed with
 | **Fixed templates** | 8 templates seeded into slots | Permanent writes | The weakest long-term prior (§5.3) |
 | **Confidences** | `periodicityStrength_`, `plpConfidence_`, `plpMeanReliability_`, `plpNNAgreement_` (`beatStability_` retired 2026-12-03) | Measured (§9, 15 reviews): fold peakiness, `repPred` and `plpMeanReliability_` earn T3 votes, S2 `agree` a T1 vote; `plpNNAgreement_` carries nothing but feeds `plpConfidence_` | `plpNNAgreement_` goes with 4a/4d, since removing it changes the bias gate |
 | **LED gates** | `rhythmStrength` = ACF height × onset recency | Tells tracks apart, not moments (within-track T3 signs 4/5) | Phase 4a: gate on **Q** |
-| **Onset verifier** | Designed, shadow only | — | One more reported signal |
+| **Onset verifier** | Designed, shadow only | — | Built on `SnareScore::pHit` (owner, 2026-12-24), reported; 4e its vote |
 
 ## 3. How every feature is tested
 
