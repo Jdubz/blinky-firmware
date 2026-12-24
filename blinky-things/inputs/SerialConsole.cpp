@@ -2058,13 +2058,18 @@ void SerialConsole::streamTick() {
                 {
                     // null while not measured: the has...() flags, never a NaN test (the firmware builds -Ofast).
                     const RhythmSignals& rs = audioCtrl_->getRhythmSignals();
-                    const float vals[8] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
-                                           rs.repPred(), rs.repN(), rs.peakiness(), rs.trust()};
-                    const bool have[8] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
-                                          rs.hasRepPred(), rs.hasRepN(), rs.hasPeakiness(), rs.hasTrust()};
-                    static const char* const keys[8] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
-                                                        ",\"rp\":", ",\"rn\":", ",\"fpk\":", ",\"tq\":"};
-                    for (int vi = 0; vi < 8; vi++) {
+                    // S5 (plan 4.8): synchrony ("sy") and its running signed offset in ms ("dph"), null until a
+                    // kick event was placed on the fold's predictions.
+                    const float vals[10] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
+                                            rs.repPred(), rs.repN(), rs.peakiness(), rs.trust(),
+                                            rs.sync(), rs.syncPhaseMs()};
+                    const bool have[10] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
+                                           rs.hasRepPred(), rs.hasRepN(), rs.hasPeakiness(), rs.hasTrust(),
+                                           rs.hasSync(), rs.hasSync()};
+                    static const char* const keys[10] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
+                                                         ",\"rp\":", ",\"rn\":", ",\"fpk\":", ",\"tq\":",
+                                                         ",\"sy\":", ",\"dph\":"};
+                    for (int vi = 0; vi < 10; vi++) {
                         line.print(keys[vi]);
                         if (!have[vi]) line.print(F("null"));
                         else line.printFloat(vals[vi], 3);

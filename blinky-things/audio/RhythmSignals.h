@@ -4,7 +4,8 @@
 // Fed by AudioTracker at four points, it computes signals that nothing else reads yet:
 //   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on un-biased
 //               SuperFlux onsets ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
-//               event a percussive column above the kick band or a bass note?)
+//               event a percussive column above the kick band or a bass note?); S5 phase synchrony (4.8, Synchrony.h): each
+//               kick event against the nearest kick position the tracker's fold predicts (the pattern lock's reference)
 //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
 //               period in force and with the lock (4.6)
 //   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7). The
@@ -30,6 +31,7 @@
 #include "KickEvidence.h"
 #include "PatternLockSignal.h"
 #include "SnareScore.h"
+#include "Synchrony.h"
 
 // Cost profile (plan L6; json info rsStageUs): time spent in the stages inside RhythmSignals' calls, read by
 // AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
@@ -131,6 +133,13 @@ public:
     float peakiness() const { return peakiness_; }
     bool hasPeakiness() const { return havePeak_; }
     float trust() const { return trust_; }           // Q (has: once a map input is available)
+    // S5 (plan 4.8): synchrony, the running signed offset (ms, + late) and the last event's own offset (has: once an
+    // event was placed), and the events placed.
+    float sync() const { return sync_.s; }
+    float syncPhaseMs() const { return sync_.dMs; }
+    float syncLastOffsetMs() const { return lastSyncOffMs_; }
+    bool hasSync() const { return sync_.has(); }
+    uint32_t syncEvents() const { return sync_.n; }
     bool hasTrust() const { return haveTrust_; }
     uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
@@ -230,6 +239,12 @@ public:
             kickRejSet(kicks_.head, false);   // the slot the event takes: not rejected (until its decision says so)
             kicks_.push(frame);
             pl_.onKick(frame);
+            // S5 (plan 4.8): the event against the fold's predicted kick positions, the cycle in force
+            float off;
+            if (pl_.foldOffset(frame, off)) {
+                lastSyncOffMs_ = off * (1000.0f / FPS);
+                sync_.update(lastSyncOffMs_);
+            }
             lastKick_ = frame;
             haveKick_ = true;
             kickTotal_++;
@@ -1056,6 +1071,8 @@ private:
     SnareScore snare_;
     // the pattern lock signal (plan 4.27)
     PatternLockSignal pl_;
+    Synchrony sync_;              // S5 (plan 4.8)
+    float lastSyncOffMs_ = 0.0f;  // the last placed event's own offset, ms
     // peakiness and trust
     float peakiness_ = 0.0f;
     float trustTarget_ = 0.0f, trust_ = 0.0f;

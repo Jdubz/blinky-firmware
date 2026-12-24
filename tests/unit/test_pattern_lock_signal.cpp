@@ -23,6 +23,9 @@
  *      of two equal), across the cycle's end too; exactly 50 ms apart both stay; greedy from the highest (a chain keeps
  *      its ends when the middle is lower, and only the middle when it is highest); end to end, two kick trains 3
  *      frames (48 ms) apart predict one bin and 4 frames (64 ms) apart two; the fold keeps both (its own rule).
+ *  8b. S5's input (plan 4.8, foldOffset): an event's offset from the nearest bin the fold predicts, the cycle in
+ *      force and its neighbours, on integer and fractional cycles; nothing without a cycle or a fold (mutants 32: this
+ *      cycle only; 33: the signal's bins).
  *   9. The cycle record: false before the first report; every field the signal's own; refused while onCycle runs
  *      (the sequence count); the stream's text exactly, its longest within RECORD_CHARS, its masks read back bit for
  *      bit.
@@ -502,6 +505,38 @@ static void testFoldLock() {
           "a fold half a cycle off never locks (fold %d/%d)", bad.pl.foldHits(), bad.pl.foldHistoryLength());
 }
 
+// S5's input (plan 4.8): an event's signed offset from the nearest bin the fold predicts, over the cycle in force and
+// the one either side. A 40-frame cycle from 990 (reported at 1000, back 10) with the fold's peaks at bins 0 and 20
+// (positions 990 and 1010, then 1030, 1050; 950, 970 before): known answers by construction.
+static void testFoldOffset() {
+    Drive d;
+    float off = 99.0f;
+    CHECK(!d.pl.foldOffset(1000, off) && off == 99.0f, "no cycle: nothing to place");
+    d.run(1000, [](uint32_t) { return false; });
+    d.cycle(1000, 10.0f, 40.0f);
+    CHECK(!d.pl.foldOffset(1000, off), "a cycle without a fold: nothing to place");
+    std::vector<float> fold(40, 0.1f);
+    fold[0] = 1.0f;
+    fold[20] = 0.9f;
+    d.cycle(1000, 10.0f, 40.0f, fold.data(), 40);
+    const struct { uint32_t frame; float want; } cases[] = {
+        {990, 0.0f},    // on bin 0
+        {1011, 1.0f},   // a frame after bin 20
+        {1029, -1.0f},  // a frame before the next cycle's bin 0 (1030)
+        {975, 5.0f},    // five frames after the last cycle's bin 20 (970)
+        {1000, 10.0f},  // halfway between bin 0 (990) and bin 20 (1010): the tie goes to the earlier (late by 10)
+    };
+    for (const auto& c : cases) {
+        const bool got = d.pl.foldOffset(c.frame, off);
+        CHECK(got && off == c.want, "frame %u: offset %g, want %g", (unsigned)c.frame, got ? off : -999.0f, c.want);
+    }
+    // A fractional cycle: 40.5 frames from 999.75 (reported at 1000, back 0.25): bin 20 sits at 999.75 + 20.25 = 1020,
+    // exactly in Q16.
+    d.cycle(1000, 0.25f, 40.5f, fold.data(), 40);
+    CHECK(d.pl.foldOffset(1020, off) && off == 0.0f, "fractional cycle: offset %g, want 0", off);
+    CHECK(d.pl.foldOffset(1021, off) && off == 1.0f, "fractional cycle: offset %g, want 1", off);
+}
+
 // --- 9 ---
 static PatternLockSignal::Record decode(const std::string& s);
 
@@ -961,6 +996,7 @@ int main() {
     testFrameJump();
     testFoldBins();
     testFoldLock();
+    testFoldOffset();
     testRecordFields();
     testRecordText();
     testOneMatchWindow();

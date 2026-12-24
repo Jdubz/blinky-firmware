@@ -75,7 +75,7 @@ Everything else is reported only:
 
 | Feature | State | Work |
 |---|---|---|
-| S5 phase synchrony (§4.8) | Python reference only (phase 3 didn't port it) | C++ in RhythmSignals, reported |
+| S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8) | L5 on the reviews |
 | The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | Designed, not built | **Built on `SnareScore::pHit`** (owner, 2026-12-24): each picked onset gets the `pHit` of its matching candidate; no second scorer. Reported |
 | The hi-hat grid as period evidence (§4.16) | Host what-if (H2 +0.005 alone) | C++ port, reported |
 | Pumping as kick evidence (§4.19) | Offline (a trade alone) | C++ port, reported |
@@ -664,6 +664,17 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 **Result (2026-12-06, §9, "The section reset on a new slot"):** every test layer passed; L5 misses the snare bar (0.286 chosen, 7 tracks down) and doesn't hurt the kicks (+0.006). On techno-dub-groove it fires 21 s into the backbeat, too late; on the chip's irregular cycles the backbeat hits 12 of 26 cycles in 45–65 s, and the cycles are fewer than the beats. It stays offline.
 
 ### 4.8 S5: phase synchrony (new; Large & Jones 1999, B-Keeper)
+
+**Built on the chips, reported only (2026-12-24; roadmap part A).**
+- **Where:** `blinky-things/audio/Synchrony.h`, fed by `RhythmSignals::onFrame` at each un-biased kick event. `PatternLockSignal::foldOffset` gives the event's signed offset from the nearest bin the tracker's fold predicts (the pattern lock's reference bins). It looks over the cycle in force and the one either side, and it is causal: an event just before a report is placed on the cycle that is ending. A tie goes to the earlier position.
+- **Outputs:** stream `sy` and `dph` (null until an event was placed); harness columns `sync` and `sync_dph`. `--s5-dump` writes every placed event (frame, sync, dph, own offset), and every frame checks the range.
+- **Cost:** 12 B; `sizeof(RhythmSignals)` is 3688 B.
+- **Tests:**
+  - Known answers in `tests/unit/test_rhythm_signals.cpp`: the cap (an uncapped copy fails it), +40 ms, beyond the clamp, uniform offsets at 469 and 300 ms, no clock, and RhythmSignals with and without a fold.
+  - `foldOffset`'s known answers in `test_pattern_lock_signal.cpp`, with PL_MUTANT 32 (this cycle only) and 33 (the signal's bins) caught.
+  - L2 and R3 in `tests/tracker/test_synchrony_harness.py`. On A1–A13 and the scenarios, every existing output is byte-identical to staging (L4).
+- **The L3 parity against the Python reference is not run:** the C++ is the one implementation (owner, 2026-12-09), and its known answers replace it.
+- **L5 is next:** AUROC and per-track signs against PL on the 18 reviews.
 
 **Why:** phase is the largest loss (§9), and no current signal measures it.
 
@@ -3080,7 +3091,7 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 | S1 supervisor | ~24 B | O(1) per decision |
 | S2 agreement | ~70 B | O(1) per event, O(3) per decision |
 | S3 section memory | ~550 B | O(≤ 132) per cycle, < 0.5 ms |
-| S5 synchrony | ~16 B | O(1) per event |
+| S5 synchrony | 12 B (built 2026-12-24) | O(bins × 3) per kick event |
 | S4 novelty | ~8 B | O(1) per cycle |
 | Fold peakiness | 4 B | O(len) per analysis |
 | **Total** | **≈ 0.7 KB** (about 10 LEDs of the ~420 ceiling) | well under 0.1 ms per frame on average |
