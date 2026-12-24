@@ -654,6 +654,27 @@ jobs:
           echo "verifier mutant $m caught: $(grep -c FAIL build/ver_mutant_$m.txt) check(s) failed"
         done
 
+    # The hi-hat grid (plan 4.16; blinky-things/audio/Tatum.h, the one implementation since the Python reference's
+    # retirement): known answers by construction at -O1 and -Ofast, then each must-fail mutant (TATUM_MUTANT 1-8: the
+    # beat-range search, the largest peak, no refinement, no floor, no harmonic support, no reduction, no tolerance, an
+    # undoubled vote) must fail them.
+    - name: Tatum unit tests and mutants (UBSan; -O1 and -Ofast)
+      run: |
+        mkdir -p build
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_tatum.cpp -o build/test_tatum
+          build/test_tatum
+        done
+        for m in $(seq 1 8); do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DTATUM_MUTANT=$m -Iblinky-things tests/unit/test_tatum.cpp \
+            -o build/test_tatum_m$m
+          if build/test_tatum_m$m > build/tatum_mutant_$m.txt; then
+            echo "tatum mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "tatum mutant $m caught: $(grep -c FAIL build/tatum_mutant_$m.txt) check(s) failed"
+        done
+
     # The pattern lock signal (plan 4.27; blinky-things/audio/PatternLockSignal.h, the one implementation): known answers
     # by construction at -O1 and -Ofast, then each must-fail mutant (PL_MUTANT 1-33) must fail them.
     - name: PatternLockSignal unit tests and mutants (UBSan; -O1 and -Ofast)
