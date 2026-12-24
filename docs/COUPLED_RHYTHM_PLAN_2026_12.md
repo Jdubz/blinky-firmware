@@ -674,7 +674,20 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - `foldOffset`'s known answers in `test_pattern_lock_signal.cpp`, with PL_MUTANT 32 (this cycle only) and 33 (the signal's bins) caught.
   - L2 and R3 in `tests/tracker/test_synchrony_harness.py`. On A1–A13 and the scenarios, every existing output is byte-identical to staging (L4).
 - **The L3 parity against the Python reference is not run:** the C++ is the one implementation (owner, 2026-12-09), and its known answers replace it.
-- **L5 is next:** AUROC and per-track signs against PL on the 18 reviews.
+- **L5 (2026-12-24; host, the 18 reviews, exact bar null, unlabelled repeats don't-care, 4 s windows from 10 s; report only, no gate).** Each signal is read at a window's start; the target is whether the lock beats chance in that window (PL_w > 0). On those windows the lock is lost 13–21% of the time.
+
+  | signal | K_gate's lock: pooled AUROC | within-track +/− | fold's lock: pooled AUROC | within-track +/− |
+  |---|---|---|---|---|
+  | S5 `sync` | 0.564 | **13/4** of 17 | 0.576 | 11/7 |
+  | S5 abs(`dph`) | 0.445 | 4/13 | 0.474 | 8/10 |
+  | `repPred` | 0.573 | 9/8 | 0.670 | 9/8 of 17 |
+  | Q | **0.704** | 10/7 | 0.686 | **13/5** |
+  | fold peakiness | 0.694 | 9/8 | **0.693** | 12/6 |
+
+  - **S5 is weak alone but new information.** Within tracks it agrees in sign with K_gate's lock most often (13/4), while its pooled AUROC is the lowest of the positive signals.
+  - **It is nearly independent of the others** (per-track Spearman, median: Q 0.01, peakiness −0.04, `repPred` 0.15). So what it adds is for part C's combination to show.
+  - **abs(`dph`) runs backwards** (larger offsets in kept windows): the running offset is a steady bias (−3 to −20 ms on the locked tracks, D3), not a failure signal.
+  - **Q's within-track signs against the lock (10/7, 13/5) are far below its 13/0 against T3 (§9, "4a").** The bar null and the 4 s windows are a harder target than T3.
 
 **Why:** phase is the largest loss (§9), and no current signal measures it.
 
