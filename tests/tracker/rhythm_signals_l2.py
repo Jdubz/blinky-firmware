@@ -149,7 +149,7 @@ def _locked(dec, after_s=0.0):
 
 
 def check_holds(dec: list, beat_s: float | None = None) -> dict:
-    """A1, A3, A4, A6: once locked, zero switches and the lock never leaves the ratio-1 neighbourhood of its first
+    """A1, A3, A4, A6, A11: once locked, zero switches and the lock never leaves the ratio-1 neighbourhood of its first
     value (the held multiple doesn't flip: L moves only by tracking g at ratio 1); with beat_s, the lock is in the beat's
     family (A6: a half-time feel whose held multiple is a beat multiple)."""
     lk = _locked(dec)

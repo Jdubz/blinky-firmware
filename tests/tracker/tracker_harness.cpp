@@ -384,8 +384,9 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
         std::fputc('\n', snapshots);
     }
     if (!out) return;
-    const AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth,
-                           tracker->plpFoldFractional};
+    AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth,
+                     tracker->plpFoldFractional};
+    prm.priorBin = t.valid ? t.priorBin : -1.0f;   // the running phase's prediction (the reference has none)
     const AcfRefDecision r = acfReferenceDecision(t.sources, t.counts, prm);
     std::fprintf(out, "%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.7f,%.7f,%.7f,%.7f",
                  t.snapFrame, t.applyFrame, t.valid ? 1 : 0, r.valid ? 1 : 0,
@@ -605,6 +606,7 @@ void hook(void*, uint32_t sframe, const int* period, const int* mult, const bool
 
 // Shared onset gate overrides (negative = keep the firmware default).
 static double g_onsetPatternBias = -1.0;
+static double g_noPhasePrior = -1.0;    // --no-phase-prior=1: the accent fold's largest value (the wrong variant)
 static double g_plpFoldInteger = -1.0;  // --plp-fold-integer=1: the pre-4g integer-period fold (A/B)
 static double g_noRhythmSignals = -1.0; // --no-rhythm-signals=1: don't compute them (plan L4)
 static double g_beatGateTrust = -1.0;   // --beat-gate-trust=1: beat effects gate on the trust Q (plan 4a)
@@ -1002,6 +1004,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--render-cost-us=", 17) == 0) g_renderCostUs = v;
             else if (std::strncmp(a, "--onset-pattern-bias=", 21) == 0) g_onsetPatternBias = v;
             else if (std::strncmp(a, "--plp-fold-integer=", 19) == 0) g_plpFoldInteger = v;
+            else if (std::strncmp(a, "--no-phase-prior=", 17) == 0) g_noPhasePrior = v;
             else if (std::strncmp(a, "--no-rhythm-signals=", 20) == 0) g_noRhythmSignals = v;
             else if (std::strncmp(a, "--no-kick-evidence=", 19) == 0) g_noKickEvidence = v;
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
@@ -1070,6 +1073,7 @@ int main(int rawArgc, char** rawArgv) {
     }
     if (g_onsetPatternBias >= 0) tracker.onsetPatternBias = static_cast<float>(g_onsetPatternBias);
     if (g_plpFoldInteger > 0) tracker.plpFoldFractional = false;
+    if (g_noPhasePrior > 0) tracker.plpPhasePrior = false;
     if (g_noRhythmSignals > 0) tracker.rhythmSignalsEnabled = false;
     if (g_beatGateTrust > 0) tracker.beatGateTrust = true;
     if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);

@@ -134,7 +134,7 @@ def test_few_kick_events_on_noise(tmp_path_factory):
 # --- 4.5 S1 ----------------------------------------------------------------------------------------------
 
 
-HOLDS = ["A1", "A4", "A6"]
+HOLDS = ["A1", "A4", "A6", "A11"]
 
 
 @pytest.mark.parametrize("name", HOLDS)
@@ -147,8 +147,9 @@ def test_lock_holds_its_multiple(name, tmp_path_factory):
 
 def test_lock_holds_check_catches_no_supervisor(tmp_path_factory):
     """Wrong variant: no supervisor (the lock is today's decision g whenever there is one) fails the holds check on
-    at least one of HOLDS (on A4 the decision moves to 1.5 beats at the change; on A1 and A6 it never leaves the
-    beat, so there any lock holds)."""
+    at least one of HOLDS (on A11, the two-bar pattern, the decision moves between two beats and one; on A1, A4 and A6
+    it never leaves the beat, so there any lock holds. Until 2026-12-22 A4's decision moved to 1.5 beats at the
+    change, and A4 was the case; since the bar candidates' own evidence it stays on the beat)."""
     caught = []
     for name in HOLDS:
         _, s, truth = scenario(name, tmp_path_factory)
@@ -268,11 +269,19 @@ def test_repetition_remembers_through_a_breakdown(tmp_path_factory):
 
 def test_repetition_drops_at_a_section_change_and_recovers(tmp_path_factory):
     """A4: below 0 within 2 bars of the change, then recovers. Wrong variant: no novelty partial reset, so the old
-    section's counts keep predicting."""
+    section's counts keep predicting: it recovers more slowly, mean repPred over bars 1-4 after the change at least
+    EARLY_GAIN below. (Until the accent's continuity prior, 2026-12-23, it never recovered: 0.06 over the last 10 s,
+    the beat cycle's phase flipping on A4's breakbeat smeared its bins. With a steady phase S3 relearns either way,
+    0.65 and 0.62 over the last 10 s, and the reset's effect is its speed: bars 1-4 0.54 against 0.46.)"""
     run, s, truth = scenario("A4", tmp_path_factory)
     L.check_rep_drop_and_recovery(s.cyc, truth.sections[0], bar_s(truth), truth.duration)
-    fails(L.check_rep_drop_and_recovery, s3_series(run, s, (REP, "NOVELTY_KEEP", 1.0)), truth.sections[0],
-          bar_s(truth), truth.duration)
+    early = lambda cyc: float(np.mean([v for t, v in L._scored(cyc, truth.sections[0] + bar_s(truth),
+                                                                 truth.sections[0] + 5 * bar_s(truth))]))
+    keep = s3_series(run, s, (REP, "NOVELTY_KEEP", 1.0))
+    assert early(s.cyc) >= early(keep) + EARLY_GAIN, (early(s.cyc), early(keep))
+
+
+EARLY_GAIN = 0.04   # half the reset's measured early gain on A4 (0.54 against 0.46, 2026-12-23)
 
 
 def test_fills_fire_no_novelty_reset(tmp_path_factory):

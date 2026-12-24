@@ -172,10 +172,11 @@ def test_a17_locking_to_the_bass_beats_the_kicks_alone_and_loses_on_t3(tmp_path)
     assert got["T3"][0] < got["T3"][1], got["T3"]
 
 
-@pytest.mark.xfail(strict=True, reason="4.26's A17 expectation for the chip's fold does not hold (2026-12-08: PL_f "
-                   "0.195 against sfold on the kicks' 0.264): reported to the owner, not changed here")
 def test_a17_the_chips_fold_locks_to_the_bass(tmp_path):
-    """Plan 4.26's A17 as written: the chip's bass-flux fold above sfold on the truth's kicks alone on PL."""
+    """Plan 4.26's A17 as written: the chip's bass-flux fold above sfold on the truth's kicks alone on PL. A strict
+    xfail from 2026-12-08 (PL_f 0.195 against 0.264) until the accent's continuity prior (2026-12-23, plan 9 "The beat
+    phase on off-beat kicks"): A17's sparse breakbeat kicks flipped the beat fold's accent between its peaks; with the
+    prior 0.541 against 0.467."""
     truth, an, ws, starts, end = a17_streams(tmp_path)
     fold = lock_cycles(ws["kicks"], "fold", HL.ONSET_S)
     kicks = lock_cycles(ws["kicks"], "sfold", 0.0)
