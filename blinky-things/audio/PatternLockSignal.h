@@ -290,6 +290,14 @@ public:
     // whether K_GATE read K_SOFT there.
     float switchRate() const { return swCount_ * (60.0f * 62.5f / SW_TAU_F); }
     bool gateSoft() const { return gateSoft_; }
+#ifdef BLINKY_HOST_HARNESS
+    // The beat-level what-if (coupled-rhythm plan 9, 2026-12-24; harness --snare-at-bar=1): K_SNARE folds at the bar
+    // and reads it over the cycle, as K_SOFT does. Host diagnostics only.
+    static bool& snareAtBarWhatIf() {
+        static bool on = false;
+        return on;
+    }
+#endif
     // The bar (K_SOFT): the power of two that brings periodF into 1.5-3 s (BAR_MIN_F to BAR_MAX_F frames); 1 when the
     // period is longer. At most 64 (a period of 1.5 frames or more reaches the bar by then).
     static int barMultiple(float periodF) {
@@ -635,7 +643,11 @@ private:
         if (!a || !b || nb > MAX_BINS || pQ <= 0) return 1;
         const int64_t s = -(int64_t)backQ;
         const Reader rd(this, at);
-        if (v != K_SOFT) {
+        bool atBar = v == K_SOFT;
+#ifdef BLINKY_HOST_HARNESS
+        if (v == K_SNARE && snareAtBarWhatIf()) atBar = true;
+#endif
+        if (!atBar) {
             const bool snare = v == K_SNARE;
             int64_t e0s[EPOCHS];
             const int E = epochs(rd, at, s, pQ, v == K_FREEZE, e0s);
@@ -655,8 +667,13 @@ private:
         int64_t e0s[EPOCHS];
         const int E = epochs(rd, at, s, (int32_t)barQ, false, e0s);
         if (E < 2) return 1;
-        SoftTrain tr(this, at);
-        foldBins(e0s, E, nbBar, (int32_t)barQ, tr, 1.0f / ((float)Q * (float)P_UNIT), a, b);
+        if (v == K_SOFT) {
+            SoftTrain tr(this, at);
+            foldBins(e0s, E, nbBar, (int32_t)barQ, tr, 1.0f / ((float)Q * (float)P_UNIT), a, b);
+        } else {
+            KickTrain tr = {&rd, true};   // the what-if's K_SNARE at the bar
+            foldBins(e0s, E, nbBar, (int32_t)barQ, tr, 1.0f / (float)Q, a, b);
+        }
         uint8_t mb[MASK_BYTES];
         memset(mb, 0, MASK_BYTES);
         shape(a, b, nbBar, (int32_t)barQ, mb);

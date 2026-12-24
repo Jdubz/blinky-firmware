@@ -74,6 +74,12 @@
 //   or no candidate passes, every candidate is kept (period_whatif.keep). The dump has the tatum dump's columns, the
 //   period in the tau column. Not with --tatum (one filter hook).
 //
+// --beat-level=N [--beat-level-dump=PATH]: the beat-level what-if (plan 9, "The √m level rule and the decision between
+//   levels", 2026-12-24): at each decision only the ordinary x1 candidates are scored (N = 1), or the ordinary x1 and
+//   x3 (N = 2); every candidate is kept when none passes. Not with --tatum or --family (one filter hook). The dump has
+//   the tatum dump's columns (tau 0). --snare-at-bar=1: K_SNARE folds at the bar (PatternLockSignal::barMultiple) and
+//   reads it over the cycle, as K_SOFT does (PatternLockSignal::snareAtBarWhatIf). Diagnostics, never a chip setting.
+//
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
 // device runs. Build with BLINKY_HOST_NN (build_host_nn.sh) to run the real NN.
@@ -604,6 +610,29 @@ void hook(void*, uint32_t sframe, const int* period, const int* mult, const bool
 }
 }  // namespace PeriodFamily
 
+// ---- The beat-level what-if (--beat-level, --beat-level-dump; plan 9, 2026-12-24) ----
+static int g_beatLevel = 0;                 // --beat-level=N (1: ordinary x1; 2: ordinary x1 and x3)
+static const char* g_beatLevelDump = nullptr;
+static double g_snareAtBar = -1.0;          // --snare-at-bar=1
+
+namespace BeatLevel {
+FILE* dump = nullptr;
+void hook(void*, uint32_t sframe, const int* period, const int* mult, const bool* derived, int n, bool* keep) {
+    int kept = 0;
+    for (int i = 0; i < n; i++)
+        kept += (keep[i] = !derived[i] && (mult[i] == 1 || (g_beatLevel == 2 && mult[i] == 3)));
+    const char* action = "filter";
+    if (kept == 0) {
+        for (int i = 0; i < n; i++) keep[i] = true;
+        action = "abstain";
+    }
+    if (dump)
+        for (int i = 0; i < n; i++)
+            std::fprintf(dump, "%u,0,%d,%s,%d,%d,%d,%d,%d\n", sframe, g_beatLevel, action, i, period[i], mult[i],
+                         derived[i] ? 1 : 0, keep[i] ? 1 : 0);
+}
+}  // namespace BeatLevel
+
 // Shared onset gate overrides (negative = keep the firmware default).
 static double g_onsetPatternBias = -1.0;
 static double g_noPhasePrior = -1.0;    // --no-phase-prior=1: the accent fold's largest value (the wrong variant)
@@ -998,6 +1027,14 @@ int main(int rawArgc, char** rawArgv) {
                 if (g_familyFilter < 0 || g_familyFilter > 2) return usage();
                 continue;
             }
+            if (std::strncmp(a, "--beat-level-dump=", 18) == 0) {
+                g_beatLevelDump = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--beat-level=", 13) == 0) {
+                g_beatLevel = std::atoi(eq + 1);
+                continue;
+            }
             const double v = std::atof(eq + 1);
             if (std::strncmp(a, "--nn-cost-us=", 13) == 0) g_nnCostUs = v;
             else if (std::strncmp(a, "--frame-cost-us=", 16) == 0) g_frameCostUs = v;
@@ -1005,6 +1042,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--onset-pattern-bias=", 21) == 0) g_onsetPatternBias = v;
             else if (std::strncmp(a, "--plp-fold-integer=", 19) == 0) g_plpFoldInteger = v;
             else if (std::strncmp(a, "--no-phase-prior=", 17) == 0) g_noPhasePrior = v;
+            else if (std::strncmp(a, "--snare-at-bar=", 15) == 0) g_snareAtBar = v;
             else if (std::strncmp(a, "--no-rhythm-signals=", 20) == 0) g_noRhythmSignals = v;
             else if (std::strncmp(a, "--no-kick-evidence=", 19) == 0) g_noKickEvidence = v;
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
@@ -1371,6 +1409,30 @@ int main(int rawArgc, char** rawArgv) {
         }
         tracker.setCandidateFilterHook(PeriodFamily::hook, nullptr);
     }
+    if (g_beatLevelDump && !g_beatLevel) {
+        std::fprintf(stderr, "--beat-level-dump needs --beat-level\n");
+        return 2;
+    }
+    if (g_beatLevel) {
+        if (g_beatLevel != 1 && g_beatLevel != 2) {
+            std::fprintf(stderr, "--beat-level must be 1 or 2\n");
+            return 2;
+        }
+        if (g_family || g_tatum) {
+            std::fprintf(stderr, "--beat-level shares the one filter hook with --family and --tatum: give one\n");
+            return 2;
+        }
+        if (g_beatLevelDump) {
+            BeatLevel::dump = std::fopen(g_beatLevelDump, "w");
+            if (!BeatLevel::dump) {
+                std::fprintf(stderr, "cannot open %s\n", g_beatLevelDump);
+                return 2;
+            }
+            std::fprintf(BeatLevel::dump, "sframe,tau,mode,action,i,period,mult,derived,keep\n");
+        }
+        tracker.setCandidateFilterHook(BeatLevel::hook, nullptr);
+    }
+    if (g_snareAtBar > 0.0) PatternLockSignal::snareAtBarWhatIf() = true;
 
     FILE* patternOut = nullptr;
     if (g_patternDump) {
