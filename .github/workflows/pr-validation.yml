@@ -643,6 +643,16 @@ jobs:
             -fno-sanitize-recover=all -Iblinky-things tests/unit/test_rhythm_signals.cpp -o build/test_rhythm_signals
           build/test_rhythm_signals
         done
+        # the onset verifier's must-fail mutants (VER_MUTANT 1-4: a frame late, no wait for the pending candidate, p
+        # for pHit, picks counted with the score off)
+        for m in $(seq 1 4); do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DVER_MUTANT=$m -Iblinky-things tests/unit/test_rhythm_signals.cpp \
+            -o build/test_rhythm_signals_v$m
+          if build/test_rhythm_signals_v$m > build/ver_mutant_$m.txt; then
+            echo "verifier mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "verifier mutant $m caught: $(grep -c FAIL build/ver_mutant_$m.txt) check(s) failed"
+        done
 
     # The pattern lock signal (plan 4.27; blinky-things/audio/PatternLockSignal.h, the one implementation): known answers
     # by construction at -O1 and -Ofast, then each must-fail mutant (PL_MUTANT 1-33) must fail them.

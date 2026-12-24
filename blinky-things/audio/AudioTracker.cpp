@@ -369,6 +369,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
                             spectral_.getSnareNoiseBandFlux(), spectral_.getSnareBandFluxSum()};
         const uint32_t xSn = time_.costExceptions();
         const uint32_t tSn = time_.costTicks();
+        if (pulse > 0.0f) rhythmSignals_.onPick(signalFrame_);   // the onset verifier: before its candidate's step
         rhythmSignals_.onSnareFrame(signalFrame_, sf);
         snFrameUs_ = time_.costTicks() - tSn;
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
