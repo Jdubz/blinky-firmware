@@ -6799,6 +6799,46 @@ The clap kit's failure (above) is the beat phase.
   **Pass on both chips.** The chip's fold gains +0.043 (nRF) and +0.044 (S3) over staging.
 - The third staging job's scoring run never finished: on a run of switches the exact chance level's sweep reached 10^7 joint rotations. The scorer now bounds the sweep and estimates the same expectation from seeded draws past it, naming the rows (#544). That job's deciding rows were all still exact.
 
+### The √m level rule and the decision between levels (2026-12-24; research, no code)
+
+Pass 2 decides between a beat and its bars in one argmax. Within a family every level shares one strength (the family's best, #537) and one tempo prior (on the beat lag), so the choice is fold contrast alone: `√var / √m`.
+
+**√m is the wrong noise floor for this fold.** √m is the noise-floor ratio of an unweighted fold, whose bar epochs are 1/m as many. Pass 2 weights epochs by e^(−0.2k) per epoch, so a bar fold reaches m times further back. Measured on pass 2's own fold (N = 792, a 124 BPM beat, Kish's effective n):
+
+| level | epochs | effective epochs | noise ratio (√, Kish) | noise ratio (simulated, white / AR(1) 0.6) | √m |
+|---|---|---|---|---|---|
+| ×1 | 26 | 9.9 | 1.00 | 1.00 | 1.00 |
+| ×2 | 13 | 8.7 | 1.07 | 1.12 / 1.14 | 1.41 |
+| ×4 | 6 | 5.4 | 1.36 | 1.56 / 1.53 | 2.00 |
+
+**Fixing the floor doesn't fix the decision.** On patterns the bar's contrast is only a little above its beat's, because the shared beat structure dominates the variance (√var, ×2/×1 and ×4/×1, with noise):
+- beat-periodic: 1.01 and 1.08;
+- kick-snare accents 1, .6, 1, .6: 1.02 and 1.11;
+- downbeat only, 1, .3, .3, .3: 1.09 and 1.40.
+
+Against a correct floor (1.07–1.14 at ×2) the levels sit within a few percent of each other. That is the boundary where the nested-period test flapped, so a better noise model would bring the flapping back.
+
+**What the references do: none decides between nested levels in one argmax.**
+- **BTrack** (Stark's implementation of Davies & Plumbley 2007, read in its source) decides only the beat period. Higher levels support it: comb teeth at τ, 2τ, 3τ, 4τ, each averaged over its 2a − 1 lags, Rayleigh-weighted, and an observation of comb(τ) + comb(2τ). Continuity is a Gaussian transition between tempo bins.
+- **Davies & Plumbley 2006** (EUSIPCO, read in full) decides the beats per bar separately, once per piece, from the ACF at the beat period: duple if r(2τ) + r(4τ) > r(3τ) + r(6τ), else triple. The downbeat then comes from a second, separate step.
+- **Ellis 2007's** TPS2/TPS3 (from the 12-23 audit) adds the double and triple lags into the beat's score: levels support the beat, they don't compete with it.
+- **Klapuri, Eronen & Astola 2006** estimate the tatum, tactus and measure as three levels, each with its own prior on its ratio to the tactus. The bar-pointer models (Whiteley 2006; Krebs, Böck & Widmer 2013) hold the bar as its own state variable. (Klapuri's full text was not reachable today; this is from the abstract and the papers that cite it.)
+
+**What answers §10 item 10.** Make no decision between two right levels:
+1. The tracker decides the beat family, with its bar levels as support (TPS / comb), never as rivals.
+2. The cycle the pattern is held on is a separate estimate: the beats per bar from the ACF at beat multiples (Davies & Plumbley 2006, duple or triple), so it is detected, not assumed. The power of two puts the cycle in 1.5–3 s (K_soft's `barMultiple`, already on the chips).
+3. Within-family switches (up to 11.3 a minute on reggaeton, 9.5 on techno-dub; "Unlabelled repeats are don't-care", above) then can't happen. The ×2 verdict flapping between sources that repeat every one and every two beats has nothing to decide. No hold, no threshold verdict, no HMM: the boundary is removed, not held.
+
+What it doesn't touch: cross-family competition (×3 against ×4, derived 2L/3), which is most of the flapping on the off-period tracks. The duple/triple choice is still an argmax, but between two ACF sums that differ widely on duple music, not within a few percent.
+
+**Earlier evidence to re-read, not to trust.** Item 9's fixed-bar oracle (2026-12-05, #294) was flat (+0.004 T3), but it was measured before the bar null (#529). The per-cycle null used then charged bar knowledge against a predictor.
+
+**Next (a diagnostic before any design):** host what-ifs on the 18 tracks and the scenarios:
+- (a) pass 2 restricted to the beat level, with the pattern consumers (K_snare and the chip's fold) folding at `barMultiple` of the beat;
+- (b) the same with the duple/triple test choosing ×3.
+
+Read beside (a) and (b): in-family switches a minute, K_gate on the bar null, and the clap kit, A16 and A5. If (a) holds K_gate and removes the in-family switches, design it (rule and gate set first). If K_gate drops, find which tracks lose and why before anything else.
+
 ### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
 
 **Research.**
@@ -7409,7 +7449,7 @@ A cross-check, not truth: the archived consensus beat labels' downbeats agree wi
      - The section-marker corrections (§7 item 11).
 
 9. **The pattern lock score's open questions (§4.26, 2026-12-08): settled when it was built** (#407–#417), as §4.26 recommends: label breaks and owner markers side by side as boundaries; predictions in drumless stretches read both ways (false and unscored), with a verdict needing both; no entry weight in PL (the entry hit rate reported on its own); PL at h = 1 the one primary row per candidate (a Holm family of 4); the impact marker later; section markers at the nearest bar line. The options and sources are in §4.26.
-10. **The decision between metrical levels (open, 2026-12-22).** Where the music repeats every two beats on one source and every beat on another (a backbeat over four-on-the-floor kicks, bass notes every two beats), both levels are right and they score alike. √m settles it for the lower level for good, and refuses real bars where the beats differ (PR #537's three scenario failures). A threshold test of "the bar is more than its beats" settles it by its verdict, which flips at the boundary (the nested-period test, shelved 2026-12-22). A period hold is ruled out (owner), and an HMM phase tracker is on the Don't-retry list (removed v64). The open question: what decides between two right levels, consistently, without either. Octave itself doesn't matter (patterns fold the same at any multiple); the flapping does.
+10. **The decision between metrical levels (open, 2026-12-22).** Where the music repeats every two beats on one source and every beat on another (a backbeat over four-on-the-floor kicks, bass notes every two beats), both levels are right and they score alike. √m settles it for the lower level for good, and refuses real bars where the beats differ (PR #537's three scenario failures). A threshold test of "the bar is more than its beats" settles it by its verdict, which flips at the boundary (the nested-period test, shelved 2026-12-22). A period hold is ruled out (owner), and an HMM phase tracker is on the Don't-retry list (removed v64). The open question: what decides between two right levels, consistently, without either. Octave itself doesn't matter (patterns fold the same at any multiple); the flapping does. **Researched 2026-12-24** (§9, "The √m level rule and the decision between levels"): no reference decides between nested levels in one argmax. They decide the beat with its levels as support, and the beats per bar separately (Davies & Plumbley 2006). The answer is to make no level decision; a diagnostic what-if comes first.
 
 ## 11. Housekeeping found by the map (separate small PRs, no behaviour change)
 
