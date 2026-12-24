@@ -89,11 +89,14 @@ def test_rot16_equals_the_enumeration(seed):
 @pytest.mark.parametrize("seed", range(4))
 def test_overlapping_cycles(seed):
     """Restated cycles (a third of the tracker's transitions move by over a 16th): each cycle runs 0.15 s under the
-    next, so an anchor two groups can reach is common."""
-    cyc, at, dc = track(300 + seed, overlap=0.15)
+    next, so an anchor two groups can reach is common. 13 cycles, so the overlapped track still spans the 4 s window
+    (with 9 it ended at about 3.2 s, the window was unscored and the test compared zeros until 2026-12-24)."""
+    cyc, at, dc = track(300 + seed, n_cyc=13, overlap=0.15)
     q = 0.25
     span, starts = (0.0, cyc[-1][0] + cyc[-1][1]), [0.0]
-    assert same(C.expected_lock_windows(cyc, at, span, starts, q, dontcare=dc), brute(cyc, at, span, starts, q, dc))
+    br = brute(cyc, at, span, starts, q, dc)
+    assert span[1] >= C.WIN_S and br["Mw"][0] > 0 and br["Uaw"][0] > 0, (span, br)
+    assert same(C.expected_lock_windows(cyc, at, span, starts, q, dontcare=dc), br)
 
 
 @pytest.mark.parametrize("seed", range(3))
@@ -150,6 +153,25 @@ def test_the_draws_converge_to_it():
     mc = C.pattern_lock(cyc, at, [], [0.0], span[1], 1, ph, dontcare=dc)
     ex = C.pattern_lock(cyc, at, [], [0.0], span[1], 1, [], dontcare=dc, exact_q=q)
     assert abs(mc["micro"]["f"]["F0"] - ex["micro"]["f"]["F0"]) < 0.01
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_past_the_state_bound_it_samples_the_same_null(seed):
+    """Past max_states the expectation is estimated from draws of the same joint rotations (2026-12-24: a run of
+    switches on a chip capture, 10^7 joint rotations). Cycles overlapping 0.15 s, with the bound forced to 4: the
+    sampled counts equal the enumeration within their sampling error (4000 draws; the counts are summed over one
+    window of a few anchors, so 0.05), and it says so. Unforced, the same input is swept exactly."""
+    cyc, at, dc = track(500 + seed, n_cyc=13, overlap=0.15)
+    q = 0.25
+    span, starts = (0.0, cyc[-1][0] + cyc[-1][1]), [0.0]
+    br = brute(cyc, at, span, starts, q, dc)
+    ex = C.expected_lock_windows(cyc, at, span, starts, q, dontcare=dc)
+    sm = C.expected_lock_windows(cyc, at, span, starts, q, dontcare=dc, max_states=4)
+    assert ex["null"] == "exact" and ex["states"] == 0 and same(ex, br)
+    assert sm["null"] == f"sampled:{C.EXACT_SAMPLED_DRAWS}" and sm["states"] > 4
+    assert span[1] >= C.WIN_S and br["Mw"][0] > 0 and br["Uaw"][0] > 0, (span, br)
+    assert same(sm, br, tol=0.05), {k: (sm[k], br[k]) for k in ("Mw", "Uaw", "up")}
+    assert not same(sm, br), "the sampled counts equal the sweep's to 1e-9: the bound did not stop it"
 
 
 def test_mutant_one_group_at_a_time_fails():
