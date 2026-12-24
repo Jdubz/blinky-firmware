@@ -6756,7 +6756,12 @@ The chip job missed its rule by 0.003 on the nRF52840, inside the measurement's 
 
   - **By the rule, a miss again:** the ESP32-S3 is short by 0.0004. The first job missed on the nRF52840 by 0.003.
   - The same staging build moved by −0.011 (nRF) and −0.006 (S3) between its two jobs, the size of both shortfalls. Over four chip comparisons on two builds, #537 gives +0.027 and +0.032 on the nRF52840, +0.034 and +0.030 on the S3, and every 95% interval is above 0.
-- **Left: the clap kit.** It fails on phase, not cycle length. The test expects a beat cycle to hold claps on 2 and 4 at p ≈ ½, but this kit's beats differ, so the beat cycle's start re-anchors three times a bar and the claps split across two bins at p ≈ 0.25.
+- **The owner's decision (2026-12-23): adopted on the evidence.** Both chips gain about +0.03, every interval is above 0, the mechanism is audited, and the +0.03 line sits inside the measurement's noise. It merges once the clap-kit test passes.
+- **Left: the clap kit fails on phase, not cycle length.** The kit's kicks fall on beat 0 and beat 1.5 of each bar, so only the bar repeats.
+  - Staging held the 125-frame bar, with every cycle starting on the downbeat (15 of 16 after 10 s).
+  - #537 holds the 31-frame beat, and its cycle starts land at beats 1.0, 1.75, 2.5 and 3.5 of every bar, unevenly. Not one perfect-sound clap after 20 s is in pattern (share 0.0, the rule is ≥ 0.5).
+  - **The cause:** the phase is the peak of a recency-weighted bass-flux fold at the decided period, read at every decision with gain 0.3 (`acfDecide`, `correctPlpPhase`). At the beat this kit's fold has two equal kick peaks, at phase 0 and ½ (one kick a bar each), and the recency weighting makes the latest kick win, so the target flips every beat.
+  - This is a beat-phase defect on off-beat kicks (2-step, trap), not a test premise; staging hid it by holding the bar. The literature picks beat phase with a continuity term or a comb over the beat positions, not a fresh argmax per analysis (Ellis 2007, Davies & Plumbley 2007). Being researched before any design.
 
 ### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
 
