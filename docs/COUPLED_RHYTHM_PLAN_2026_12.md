@@ -6846,6 +6846,13 @@ Read beside (a) and (b): in-family switches a minute, K_gate on the bar null, an
 - **Why:** on those three tracks staging decides the true beat's ×4 bar (1.40, 1.73, 1.85 s; 44–74% of decisions). Their kicks (16ths 0, 6, 10) aren't periodic at the beat, so the beat's own fold has no contrast. Without its bar the true beat can't win, and a 3:2 or other-family period does (0.53, 0.54, 0.69 s). **The bar is the evidence that picks the family, not only its rival.** Removing rivals is not the same as making levels support the beat.
 - **Next candidate** (a diagnostic, rule first): keep every level as evidence (today's argmax) and make the cycle level-invariant: the decided family's beat × `barMultiple`. A within-family level change then can't move the cycle, and no level is removed.
 
+**The level-invariant cycle, run (2026-12-24; same branch, harness switch `--level-cycle`; rule set before the run): neutral, no design.** The tempo decision is unchanged. The pattern lock's cycle is the decided family's bar, B × `barMultiple(B)`, with B the decided period over its multiplier. Tracker reports at a power-of-two subdivision start a bar only once the running one ends, so the bar's phase is kept; ×3, derived and longer levels pass through as today.
+- **K_gate +0.002 [−0.037, +0.040]**, 10/18 up, 3 tracks down by more than 0.05. Within-family switches 4.9 → 0.4 a minute (the adapter works); cross-family 10.3 → 7.4.
+- **The moves are (s)'s trade again.** On steady tracks the gate stays on K_snare, which now folds at the bar: techno-deep 0.573 → 0.351, trance-goa 0.436 → 0.353, trance-party 0.443 → 0.369. Sparse and broken tracks gain: techno-minimal-01 0.084 → 0.288, reggaeton 0.179 → 0.285, amapiano 0.260 → 0.319.
+- **The bar's kept phase adds little over (s):** K_snare +0.012 [−0.000, +0.026], K_gate +0.011 [−0.007, +0.031].
+- **K_soft** +0.014 [−0.004, +0.036], none down. Its gain sits on tracks where the gate reads K_snare (trance-party +0.123, techno-minimal-01 +0.116). On the 11 tracks switching ≥ 10 a minute, where the gate reads K_soft, it is +0.003, so K_soft alone on the level-invariant bar would gain about nothing.
+- **Conclusion: the cycle's level is not where the lock is lost.** Within-family flapping costs the gate little once K_soft folds at the bar, which it already does. Folding K_snare at the bar is a trade between steady and broken tracks, not a gain. Don't retry either as a level fix.
+
 ### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
 
 **Research.**
