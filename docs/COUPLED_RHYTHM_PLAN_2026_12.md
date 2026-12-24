@@ -6789,7 +6789,15 @@ The clap kit's failure (above) is the beat phase.
   - K_gate −0.004 [−0.010, +0.001], no track down by more than 0.05 (lowest trance-infected −0.046): **pass**.
   - Against staging: K_gate +0.018 [+0.003, +0.034].
   - **The chip's fold gains +0.021 [+0.010, +0.034] over fix 1 (14 of 18 up);** K_soft unchanged; K_snare −0.004.
-- **Next:** the chips, fix 2 against three staging jobs, +0.03 on both, rule fixed before the jobs.
+- **Chips** (rule fixed before the jobs: K_gate against the mean of three staging jobs, +0.03 on both chips): fix 2's job `f715f32e5b54` against staging `652baaf2c6f0`, `1cf3b12bb849` and `e6a4825429d3`.
+
+  | chip | staging (three jobs) | fix 2 | fix 2 − staging [95% CI] | up | down > 0.05 | fix 2 − fix 1 |
+  |---|---|---|---|---|---|---|
+  | nRF52840 | 0.403 / 0.392 / 0.385 | 0.432 | +0.039 [+0.017, +0.063] | 13/18 | 0 | +0.002 |
+  | ESP32-S3 | 0.391 / 0.386 / 0.398 | 0.429 | +0.037 [+0.019, +0.058] | 16/18 | 0 | +0.011 |
+
+  **Pass on both chips.** The chip's fold gains +0.043 (nRF) and +0.044 (S3) over staging.
+- The third staging job's scoring run never finished: on a run of switches the exact chance level's sweep reached 10^7 joint rotations. The scorer now bounds the sweep and estimates the same expectation from seeded draws past it, naming the rows (#544). That job's deciding rows were all still exact.
 
 ### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
 
