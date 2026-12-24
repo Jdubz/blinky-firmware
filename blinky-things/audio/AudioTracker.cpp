@@ -1329,6 +1329,9 @@ void AudioTracker::acfDecide() {
 
     plpBestPeriod_ = bestPeriod;
     plpPeriodF_ = periodF;
+#ifdef BLINKY_HOST_HARNESS
+    PatternLockSignal::whatIfBeatF() = periodF / static_cast<float>(acfBestMultiplier_);   // the level-cycle what-if
+#endif
     signalsDecision(periodF);
     plpBestSource_ = static_cast<uint8_t>(bestSource);
     plpAccentBin_ = bestAccentBin;

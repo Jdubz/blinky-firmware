@@ -199,6 +199,9 @@ public:
     void onCycle(uint32_t frame, float back, float periodF, float* a, float* b, const float* fold = nullptr,
                  int foldLen = 0) {
         // odd while the cycle's state changes (record()); on one task (the nRF52840) nothing reads it meanwhile
+#ifdef BLINKY_HOST_HARNESS
+        if (levelCycleWhatIf() && !levelCycleMap(frame, back, periodF)) return;   // the what-if: not a cycle of ours
+#endif
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
         const int32_t backQ = (int32_t)lroundf(back * (float)Q);
@@ -297,6 +300,26 @@ public:
         static bool on = false;
         return on;
     }
+    // The level-invariant cycle what-if (plan 9, 2026-12-24; harness --level-cycle=1, 2 its wrong variant): the cycle
+    // the pattern lock reads is the decided family's bar, C = B x barMultiple(B), B the decided candidate's beat lag
+    // (its period / multiplier, whatIfBeatF(), set by AudioTracker when a decision is applied). A tracker report at a
+    // power-of-two subdivision of C (x1, x2 of the bar's beat) starts a bar cycle only once the running bar cycle has
+    // ended (its start within half a report period of S + C), so a level flap inside the family moves neither the
+    // period nor the bar's phase; a report at C itself starts one at the tracker's own phase; any other (x3, derived,
+    // longer than the bar) passes as today, at the tracker's period. A beat change over SW_TOL is a new family: the bar
+    // restarts at that report. Host diagnostics only.
+    static int& levelCycleWhatIf() {
+        static int on = 0;
+        return on;
+    }
+    static float& whatIfBeatF() {
+        static float b = 0.0f;
+        return b;
+    }
+    struct LevelCycleCounts {
+        uint32_t taken, skipped, passed, restarts;
+    };
+    LevelCycleCounts levelCycleCounts() const { return {lc_.taken, lc_.skipped, lc_.passed, lc_.restarts}; }
 #endif
     // The bar (K_SOFT): the power of two that brings periodF into 1.5-3 s (BAR_MIN_F to BAR_MAX_F frames); 1 when the
     // period is longer. At most 64 (a period of 1.5 frames or more reaches the bar by then).
@@ -1082,6 +1105,42 @@ private:
     uint32_t seq_ = 0;   // the record's sequence count: odd while onCycle runs
     int32_t curBackQ_ = 0, curPQ_ = 0, prevBackQ_ = 0, prevPQ_ = 0;
     float curP_ = 0.0f;
+#ifdef BLINKY_HOST_HARNESS
+    struct LevelCycle {
+        bool have = false;
+        double start = 0.0;   // the running bar cycle's start, frames
+        float period = 0.0f, beat = 0.0f;
+        uint32_t taken = 0, skipped = 0, passed = 0, restarts = 0;
+    } lc_;
+    // The what-if's map of one tracker report: false skips it; true passes it on, periodF the cycle's period.
+    bool levelCycleMap(uint32_t frame, float back, float& periodF) {
+        const float B = whatIfBeatF();
+        if (!(B > 1.0f)) return true;   // no decision applied yet: the tracker's cycle
+        const float C = B * (float)barMultiple(B);
+        const double t0 = (double)frame - (double)back;
+        const bool atBar = fabsf(periodF - C) <= SW_TOL * C;
+        bool sub = false;
+        for (int k = 2; k <= 64 && !sub; k *= 2) sub = fabsf(periodF * (float)k - C) <= SW_TOL * C;
+        if (!atBar && !sub) {   // not a power-of-two level of the family's bar: today's cycle
+            lc_.have = false;
+            lc_.passed++;
+            return true;
+        }
+        const bool same = lc_.have && fabsf(B - lc_.beat) <= SW_TOL * lc_.beat;
+        if (sub && same && levelCycleWhatIf() != 2 && t0 < lc_.start + (double)lc_.period - 0.5 * (double)periodF) {
+            lc_.skipped++;   // inside the running bar cycle (mode 2, the wrong variant: every report starts one)
+            return false;
+        }
+        if (lc_.have && !same) lc_.restarts++;
+        lc_.have = true;
+        lc_.start = t0;
+        lc_.period = C;
+        lc_.beat = B;
+        lc_.taken++;
+        periodF = C;
+        return true;
+    }
+#endif
     float swCount_ = 0.0f;   // K_GATE: the leaky count of period switches
     bool gateSoft_ = false;
     int16_t curLen_ = 0, rawLen_ = 0, foldLen_ = 0;

@@ -79,6 +79,9 @@
 //   x3 (N = 2); every candidate is kept when none passes. Not with --tatum or --family (one filter hook). The dump has
 //   the tatum dump's columns (tau 0). --snare-at-bar=1: K_SNARE folds at the bar (PatternLockSignal::barMultiple) and
 //   reads it over the cycle, as K_SOFT does (PatternLockSignal::snareAtBarWhatIf). Diagnostics, never a chip setting.
+// --level-cycle=1: the level-invariant cycle what-if (plan 9, 2026-12-24): the pattern lock reads the decided family's
+//   bar (PatternLockSignal::levelCycleWhatIf); 2 is its wrong variant (every report at a subdivision starts a bar
+//   cycle). Reports it skips write no --pl-dump/--pl-record row; its counts go to stderr ("level-cycle: ...").
 //
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
@@ -614,6 +617,7 @@ void hook(void*, uint32_t sframe, const int* period, const int* mult, const bool
 static int g_beatLevel = 0;                 // --beat-level=N (1: ordinary x1; 2: ordinary x1 and x3)
 static const char* g_beatLevelDump = nullptr;
 static double g_snareAtBar = -1.0;          // --snare-at-bar=1
+static double g_levelCycle = -1.0;          // --level-cycle=1 (2: the wrong variant)
 
 namespace BeatLevel {
 FILE* dump = nullptr;
@@ -727,6 +731,7 @@ void plDump(const float* in, const RhythmSignals& r) {
     const PatternLockSignal& pl = r.patternLock();
     const int len = pl.len();
     const uint32_t frame = static_cast<uint32_t>(in[0]);
+    if (PatternLockSignal::levelCycleWhatIf() && pl.cycleFrame() != frame) return;   // a report the what-if skipped
     PatternLockSignal::Record rec;
     if (len < 1 || len > PatternLockSignal::MAX_BINS || pl.cycleFrame() != frame || pl.hits() > pl.historyLength() ||
         pl.historyLength() > PatternLockSignal::HIST || (len < 3 && pl.predictedCount() > 0) ||
@@ -1043,6 +1048,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--plp-fold-integer=", 19) == 0) g_plpFoldInteger = v;
             else if (std::strncmp(a, "--no-phase-prior=", 17) == 0) g_noPhasePrior = v;
             else if (std::strncmp(a, "--snare-at-bar=", 15) == 0) g_snareAtBar = v;
+            else if (std::strncmp(a, "--level-cycle=", 14) == 0) g_levelCycle = v;
             else if (std::strncmp(a, "--no-rhythm-signals=", 20) == 0) g_noRhythmSignals = v;
             else if (std::strncmp(a, "--no-kick-evidence=", 19) == 0) g_noKickEvidence = v;
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
@@ -1433,6 +1439,13 @@ int main(int rawArgc, char** rawArgv) {
         tracker.setCandidateFilterHook(BeatLevel::hook, nullptr);
     }
     if (g_snareAtBar > 0.0) PatternLockSignal::snareAtBarWhatIf() = true;
+    if (g_levelCycle > 0.0) {
+        if (g_levelCycle != 1.0 && g_levelCycle != 2.0) {
+            std::fprintf(stderr, "--level-cycle must be 1 or 2\n");
+            return 2;
+        }
+        PatternLockSignal::levelCycleWhatIf() = static_cast<int>(g_levelCycle);
+    }
 
     FILE* patternOut = nullptr;
     if (g_patternDump) {
@@ -1569,6 +1582,12 @@ int main(int rawArgc, char** rawArgv) {
     if (fired) {
         std::fprintf(stderr, "[HARNESS] %u firmware assert(s) fired during the run (see [ASSERT] lines on stdout)\n", fired);
         return 3;
+    }
+    if (PatternLockSignal::levelCycleWhatIf()) {
+        const PatternLockSignal::LevelCycleCounts c = tracker.getRhythmSignals().patternLock().levelCycleCounts();
+        std::fprintf(stderr, "level-cycle: taken %u skipped %u passed %u restarts %u\n", static_cast<unsigned>(c.taken),
+                     static_cast<unsigned>(c.skipped), static_cast<unsigned>(c.passed),
+                     static_cast<unsigned>(c.restarts));
     }
     if (g_plViolations) {
         std::fprintf(stderr, "[HARNESS] %u pattern lock signal invariant violation(s)\n", g_plViolations);
