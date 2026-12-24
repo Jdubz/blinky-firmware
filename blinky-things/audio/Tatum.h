@@ -90,8 +90,9 @@ public:
         // the largest multiple m of tau0 that still has its peak in the search's range
         for (int m = static_cast<int>(static_cast<float>(TAU_MAX) / tau0); m >= 2 && TATUM_MUTANT != 3; m--) {
             const int c = static_cast<int>(floorf(static_cast<float>(m) * tau0 + 0.5f));
-            const int Ls[3] = {c, c - 1, c + 1};
-            for (int L : Ls) {
+            static const int OFF[3] = {0, -1, 1};   // the rounded multiple first, then its neighbours
+            for (int j = 0; j < 3; j++) {
+                const int L = c + OFF[j];
                 if (L >= TAU_MIN && L <= TAU_MAX && isPeak(r, L)) {
                     tau = parabola(r, L) / static_cast<float>(m);
                     return true;
@@ -114,9 +115,9 @@ public:
     static bool ok(float P, float tau) {
         const float p = reduce(P);
         static const int K[5] = {2, 3, 4, 6, 8};
-        for (int k : K)
-            if (within(p, static_cast<float>(k) * tau)) return true;
-        return false;
+        bool any = false;
+        for (int j = 0; j < 5; j++) any = any || within(p, static_cast<float>(K[j]) * tau);
+        return any;
     }
     static float vote(float tau) {
         float v = tau;
