@@ -98,6 +98,11 @@ TEMPOS = ["steady:128", "steady:133", "steady:141", "steady:174", "A1", "A5"]   
 
 
 def snapshots(name, tmp, extra=()):
+    """The firmware's accent snapshots. With the accent's continuity prior off (--no-phase-prior=1): these tests read
+    the fold (its fractional epochs, plan 4g), and the reference takes the fold's largest value; the prior's choice
+    between peaks is checked against acf_reference.h by acf_equivalence.py (its accent bins) and by
+    test_phase_prior_harness.py."""
+    extra = ("--no-phase-prior=1", *extra)
     pcm, _ = S.scenario(name)
     p = tmp / "in.pcm"
     pcm.tofile(p)

@@ -6763,6 +6763,34 @@ The chip job missed its rule by 0.003 on the nRF52840, inside the measurement's 
   - **The cause:** the phase is the peak of a recency-weighted bass-flux fold at the decided period, read at every decision with gain 0.3 (`acfDecide`, `correctPlpPhase`). At the beat this kit's fold has two equal kick peaks, at phase 0 and ½ (one kick a bar each), and the recency weighting makes the latest kick win, so the target flips every beat.
   - This is a beat-phase defect on off-beat kicks (2-step, trap), not a test premise; staging hid it by holding the bar. The literature picks beat phase with a continuity term or a comb over the beat positions, not a fresh argmax per analysis (Ellis 2007, Davies & Plumbley 2007). Being researched before any design.
 
+### The beat phase on off-beat kicks (2026-12-23; the accent's continuity prior, PR #537)
+
+The clap kit's failure (above) is the beat phase.
+- **The cause:** the accent is the largest value of a recency-weighted bass-flux fold at the decided period, read at every decision. Where the kicks fall on beat 0 and beat 1.5, the beat-length fold has two equal peaks (one kick a bar each, at phases 0 and ½). The newest kick is the largest, so the accent flipped every beat.
+- **What the literature does** (a research pass over papers and reference code):
+  - Every published tracker breaks such a tie by continuity: Davies & Plumbley 2007's context-dependent state (a Gaussian on the predicted beat), BTrack's W2, Ellis 2007's transition cost, madmom's state space.
+  - On bass flux alone no evidence can break it, since both phases get one kick a bar. A comb over metrical positions gives a tie, and PLP (Grosche & Müller 2011) cancels to zero at the beat rate here.
+- **The rule** (`AudioTracker::plpPhasePrior`, mirrored in `acf_reference.h`):
+  - Of the fold's local maxima the accent is the one with the largest height above the mean, times a Gaussian of 0.25 periods in its distance from the bin the running phase predicts. The research's model gave the same results from 0.15 to 0.4.
+  - It picks a peak and never moves one: the refinement reads the raw fold.
+  - It is off on a period jump, where the phase snaps.
+  - There is no threshold and no hold. A real imbalance larger than the prior's ratio wins, and a moved accent wins once the old peak decays.
+  - It replaces the plain largest value (harness `--no-phase-prior=1` is the wrong variant).
+- **Tests:** `test_phase_prior_harness.py`:
+  - the clap kit's cycle starts on one grid, within 0.006 beat (the wrong variant is on none);
+  - a quarter-beat move of the kit at 30 s is followed once the old content has left the ACF's buffer (12.6 s; the period itself is upset until then, prior or not).
+- **Suite changes:**
+  - The clap kit passes.
+  - A17's strict xfail now passes: the chip's fold above sfold on the kicks, 0.541 against 0.467, where it was 0.195 against 0.264. The marker is removed.
+  - A4's no-reset variant now recovers too (0.62 against 0.65), because a steady phase lets S3 relearn either way. Its must-fail is now the reset's real effect, speed: bars 1–4 after the change, 0.54 against 0.46.
+  - The Python fold reference takes the largest value, so its tests run without the prior. The prior's parity is `acf_equivalence.py` against `acf_reference.h`, which passes on every corpus decision.
+  - `rhythm_signals_corpus.py` passes.
+- **Host, the rule set before the run** (K_gate against fix 1: mean ≥ −0.005, 95% lower bound > −0.02, no track down by more than 0.05):
+  - K_gate −0.004 [−0.010, +0.001], no track down by more than 0.05 (lowest trance-infected −0.046): **pass**.
+  - Against staging: K_gate +0.018 [+0.003, +0.034].
+  - **The chip's fold gains +0.021 [+0.010, +0.034] over fix 1 (14 of 18 up);** K_soft unchanged; K_snare −0.004.
+- **Next:** the chips, fix 2 against three staging jobs, +0.03 on both, rule fixed before the jobs.
+
 ### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
 
 **Research.**

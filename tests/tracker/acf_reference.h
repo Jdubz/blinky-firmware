@@ -55,6 +55,9 @@ struct AcfRefParams {
     // is the biased normalized ACF at its own peak, pass 1's estimator (its lag is still found on the unbiased one).
     // false: the unbiased value, 1/(1 - L/N) above a beat's at the same periodicity; the named wrong variant of case 12.
     bool oneEstimator = true;
+    // The accent's continuity prior (AudioTracker::plpPhasePrior, 2026-12-23): the accent bin the running phase
+    // predicts (the trace's priorBin; the reference has no running phase), -1 for none: the fold's largest value.
+    float priorBin = -1.0f;
 };
 
 struct AcfRefDecision {
@@ -651,6 +654,22 @@ inline AcfRefDecision acfReferenceDecision(const float* const srcIn[3], const in
                 if (fold[j] > peakVal) { peakVal = fold[j]; peakBin = j; }
             }
             mean /= bestPeriod;
+            // AudioTracker's continuity prior: of the fold's local maxima, the largest height above the mean times
+            // a Gaussian (0.25 periods) in the wrapped distance from priorBin.
+            if (prm.priorBin >= 0.0f) {
+                const float sigma = 0.25f * static_cast<float>(bestPeriod);
+                float bestScore = 0.0f;
+                for (int j = 0; j < bestPeriod; j++) {
+                    const float h = fold[j] - mean;
+                    if (h <= 0.0f) continue;
+                    const float prv = fold[(j - 1 + bestPeriod) % bestPeriod], nxt = fold[(j + 1) % bestPeriod];
+                    if (!(fold[j] > prv && fold[j] >= nxt)) continue;
+                    float d = std::fabs(static_cast<float>(j) - prm.priorBin);
+                    if (d > 0.5f * bestPeriod) d = static_cast<float>(bestPeriod) - d;
+                    const float score = h * std::exp(-0.5f * (d / sigma) * (d / sigma));
+                    if (score > bestScore) { bestScore = score; peakBin = j; peakVal = fold[j]; }
+                }
+            }
             // Only trust a fold with a real peak (flat fold = no kick structure).
             if (peakVal > mean + 1e-6f) {
                 float refined = static_cast<float>(peakBin);

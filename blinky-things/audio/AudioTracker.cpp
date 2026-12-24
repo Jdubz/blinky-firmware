@@ -1255,6 +1255,18 @@ void AudioTracker::acfDecide() {
     // (measured on techno-dub-groove: 30% of the time in 0.9-1.0). The OSS
     // buffer is half-wave-rectified bass flux (kick onsets, no trend), so
     // its fold peak is where the kick actually lands in the cycle.
+    // A period jump > 10% means a different rhythm interpretation: snap phase.
+    bool periodJump = !phaseLocked_ ||
+                      abs(bestPeriod - plpBestPeriod_) > plpBestPeriod_ / 10;
+    // The accent the running phase predicts, at the snapshot (the decision is applied acfJobPhaseFrames_ frames
+    // after it): the continuity prior's centre, -1 for none (a period jump snaps the phase instead).
+    float priorBin = -1.0f;
+    if (plpPhasePrior && !periodJump && plpPeriodF_ > 1.0f) {
+        float snapPhase = plpPhase_ - acfJobPhaseFrames_ / plpPeriodF_;
+        snapPhase -= floorf(snapPhase);
+        priorBin = static_cast<float>(bestPeriod - 1) - snapPhase * periodF;
+        priorBin -= floorf(priorBin / static_cast<float>(bestPeriod)) * static_cast<float>(bestPeriod);
+    }
     const int ossCount = acfSnapCount_[0];
     if (ossCount >= bestPeriod * 2) {
         float* fold = scratchFold_;
@@ -1279,6 +1291,26 @@ void AudioTracker::acfDecide() {
                 if (fold[j] > peakVal) { peakVal = fold[j]; peakBin = j; }
             }
             mean /= bestPeriod;
+            // The continuity prior: of the fold's peaks (local maxima, circular), the one with the largest height
+            // above the mean times a Gaussian in its wrapped distance from priorBin. It picks a peak and never moves
+            // one (the refinement below reads the raw fold). Where two peaks are equally strong (kicks on beats 0 and
+            // 1.5 fold to phases 0 and 1/2 of the beat, one a bar each) the recency weights made the newest kick the
+            // largest, so the accent flipped every beat; any real imbalance larger than the prior's ratio still wins,
+            // and a moved accent wins once the old peak has decayed. No threshold, no hold.
+            if (priorBin >= 0.0f) {
+                const float sigma = PHASE_PRIOR_SIGMA * static_cast<float>(bestPeriod);
+                float bestPeak = 0.0f;
+                for (int j = 0; j < bestPeriod; j++) {
+                    const float h = fold[j] - mean;
+                    if (h <= 0.0f) continue;
+                    const float prv = fold[(j - 1 + bestPeriod) % bestPeriod], nxt = fold[(j + 1) % bestPeriod];
+                    if (!(fold[j] > prv && fold[j] >= nxt)) continue;
+                    float d = fabsf(static_cast<float>(j) - priorBin);
+                    if (d > 0.5f * bestPeriod) d = static_cast<float>(bestPeriod) - d;
+                    const float score = h * expf(-0.5f * (d / sigma) * (d / sigma));
+                    if (score > bestPeak) { bestPeak = score; peakBin = j; peakVal = fold[j]; }
+                }
+            }
             // Only trust a fold with a real peak (flat fold = no kick structure).
             if (peakVal > mean + 1e-6f) {
                 float refined = static_cast<float>(peakBin);
@@ -1294,10 +1326,6 @@ void AudioTracker::acfDecide() {
         }
     }
     const uint32_t tApply = time_.micros();
-
-    // A period jump > 10% means a different rhythm interpretation: snap phase.
-    bool periodJump = !phaseLocked_ ||
-                      abs(bestPeriod - plpBestPeriod_) > plpBestPeriod_ / 10;
 
     plpBestPeriod_ = bestPeriod;
     plpPeriodF_ = periodF;
@@ -1347,6 +1375,7 @@ void AudioTracker::acfDecide() {
         tr.accentBin = bestAccentBin;
         float snapTarget = framesSinceAccent / periodF;
         tr.snapTargetPhase = snapTarget - floorf(snapTarget);
+        tr.priorBin = priorBin;
         tr.source = bestSource;
         tr.multiplier = acfBestMultiplier_;
         tr.strength = bestStrength;
