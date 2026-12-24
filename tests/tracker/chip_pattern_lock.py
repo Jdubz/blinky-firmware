@@ -483,6 +483,7 @@ def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: f
     for p in PREDICTORS:
         for h in HORIZONS:
             res = C.pattern_lock(cyc[p], anchors_t, bt, starts, end, h, [], dontcare=dc, exact_q=truth.q)   # exact chance
+            sampled(out, f"{p}_h{h}", res)
             mic = C.lock_micro(res)
             out["PL"][f"{p}_h{h}"] = {r: PS.num(mic[r]["PL"]) for r in READINGS}
             out["F"][f"{p}_h{h}"] = {r: PS.num(mic[r]["F"]) for r in READINGS}
@@ -494,6 +495,7 @@ def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: f
                 bars = C.bar_cycles(cyc[p], 1, truth.grid["origin_s"], truth.grid["beat_s"])
                 rb = C.pattern_lock(cyc[p], anchors_t, bt, starts, end, 1, [], dontcare=dc, null_cycles=bars,
                                     exact_q=truth.q)
+                sampled(out, f"{p}_h1_bar", rb)
                 out["PL"][f"{p}_h1_bar"] = {r: PS.num(C.lock_micro(rb)[r]["PL"]) for r in READINGS}
     out["flips"] = {p: record_flips(recs, clock, k, t_from, end) for p, k in (("sig", "lock"), ("fold", "flock"))}
     out["diag"] = {p: record_diag(recs, clock, cyc[p], h1[p], truth, t_from, starts, key, anchors_t)
@@ -501,6 +503,14 @@ def record_rows(rec: dict, cap: dict, tau: np.ndarray, truth: "Truth", t_from: f
     span = (t_from, end)
     out["rec_vs_pln_agree"] = agreement(out["pred_sig"], pln_hits, span)
     return out
+
+
+def sampled(out: dict, name: str, res: dict) -> None:
+    """Note a chance level that expected_lock_windows estimated from draws (its sweep passed EXACT_MAX_STATES): the
+    record's "null_sampled" maps the row to the state count that stopped the sweep. Absent where every row is exact."""
+    d = res["draws"][0] if res["draws"] else {}
+    if str(d.get("null", "exact")).startswith("sampled"):
+        out.setdefault("null_sampled", {})[name] = d["states"]
 
 
 # --- where a predictor wins or loses: per-run diagnostics from the record (never deciding) --------------------------
@@ -996,6 +1006,7 @@ def record_chip_rows(by_v: dict) -> dict:
             continue
         row: dict = {"tracks": len(runs), "runs": sum(len(rs) for rs in runs.values()),
                      "records_lost": sum(x["records_lost"] for rs in runs.values() for x in rs),
+                     "null_sampled": sum(len(x.get("null_sampled", {})) for rs in runs.values() for x in rs),
                      "clock_ms_max": max(x["clock_ms"] for rs in runs.values() for x in rs),
                      "rec_vs_pln_agree": mean_of([x["rec_vs_pln_agree"] for rs in runs.values() for x in rs]),
                      "own": {}, "spread": {}, "flips_per_min": {}, "lock": {}}
@@ -1126,6 +1137,11 @@ def markdown(rep: dict) -> str:
                          f"{V.f(r['lock']['sig'])} | {V.f(r['lock']['fold'])} | {yn[c['1_gain_over_fold']]} | "
                          f"{yn[c['2_spread_within_fold']]} | {yn[c['3_flips_within_fold']]} | {r['records_lost']} | "
                          f"{V.f(r['clock_ms_max'], 1)} | {V.f(r['rec_vs_pln_agree'])} |")
+        smp = [(n, r["null_sampled"]) for n, r in recd if r.get("null_sampled")]
+        if smp:
+            L += ["", "Chance levels estimated from draws, not swept exactly (expected_lock_windows passed "
+                  f"EXACT_MAX_STATES; per run and row, in the JSON's null_sampled): "
+                  + ", ".join(f"{n} {k}" for n, k in smp) + "."]
         if recd:
             L += diag_markdown(recd)
         diffs = [(n, r) for n, r in rows.items() if "minus_K_f" in r]
