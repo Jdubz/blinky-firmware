@@ -75,7 +75,7 @@ Everything else is reported only:
 
 | Feature | State | Work |
 |---|---|---|
-| S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8) | L5 on the reviews |
+| S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8); L5 done: weak alone, nearly independent of Q | Part C's combination |
 | The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported) | L5 on the reviews; 4e its vote |
 | The hi-hat grid as period evidence (§4.16) | Host what-if (H2 +0.005 alone) | C++ port, reported |
 | Pumping as kick evidence (§4.19) | Offline (a trade alone) | C++ port, reported |
