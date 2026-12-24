@@ -76,7 +76,7 @@ Everything else is reported only:
 | Feature | State | Work |
 |---|---|---|
 | S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8); L5 done: weak alone, nearly independent of Q | Part C's combination |
-| The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported) | L5 on the reviews; 4e its vote |
+| The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported). L5: held out by track, drum F 0.639 → 0.769 (+0.130 [+0.084, +0.179], 16/2), AUROC 0.877 against strength's 0.719 | 4e its vote, in part C |
 | The hi-hat grid as period evidence (§4.16) | Host what-if (H2 +0.005 alone) | C++ port, reported |
 | Pumping as kick evidence (§4.19) | Offline (a trade alone) | C++ port, reported |
 | Swing-aware slots (§4.22) | Not built | No reviewed track swings over 25 ms, so nothing can test it yet |

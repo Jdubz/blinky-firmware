@@ -12,6 +12,21 @@ A design for blinky-firmware#8, not yet built. It adds a second stage that score
   - `tests/unit/test_rhythm_signals.cpp`, with must-fail `VER_MUTANT` 1–4.
   - `tests/tracker/test_verifier_harness.py`: with the bias at 0, every pick past the score's first 2 frames has its candidate. Scored picks carry the snare dump's `pHit`.
   - Every existing output is unchanged (L4).
+- **Its first measurement (2026-12-24; host, the 18 complete reviews, device level, 60 fps; rules set before the numbers; reported only).**
+  - **Setup:** 9,620 picks, of which 98.8% were scored, 0.1% were in the warm-up and 1.1% were unmatched. A pick is true when it is matched one-to-one to a human kick or snare within the drum tolerance (the drum-errors study's scoring).
+  - **Weights:** the shipped hit weights were fitted on the chips' recordings of these same tracks. So the number that counts is a refit on the host's candidates, held out by track. It uses the nRF configuration's 50 columns, L2 λ 10 and a cut-off chosen leave-one-track-out.
+
+  | | AUROC true vs false (pooled; within-track signs) | mean drum F (today 0.639) | tracks up/down |
+  |---|---|---|---|
+  | onset strength (today's per-pick score) | 0.719; 17/1 | — | — |
+  | shipped `pHit`, cut-off 0.1 | 0.871; 18/0 | 0.755 (+0.116 [+0.073, +0.160]) | 16/2 |
+  | **refit held out by track, cut-off 0.3** | **0.877; 18/0** | **0.769 (+0.130 [+0.084, +0.179])** | **16/2** |
+  | refit in-sample (the fit's optimism) | 0.934; 18/0 | 0.818 | 18/0 |
+
+  - **It beats onset strength.** At the same share of picks removed per track, the held-out score beats onset strength by +0.097 (18/0).
+  - **The two tracks it loses are the ones section 5 predicted:** dubstep (−0.062) and trap (−0.047).
+  - **The shipped weights aren't inflated by their fit:** their gain lies inside the held-out interval.
+  - **Next:** whether its vote helps the pattern lock (4e) is part C's question, in combination.
 - **What sections 3–6 still decide:** the adoption steps (section 6) are measured on these picks. The section 3 normalizer and weights are `pHit`'s, not the 8-feature model.
 
 **Owner, 2026-12-02: a signal beside the proven mechanisms, not a decision.** Until it is shown reliable, on hardware as well as offline, the verifier only computes and reports its score at each onset. No LED, picker, pattern-bias, tempo or repetition decision uses it. If it proves reliable, the owner decides what it may inform, and how it should assist and be corrected by the other estimators (tempo, phase, pattern, an on-chip repetition measure; research in progress). Every number here is measured against the owner's complete reviews only (blinky-corpus `edm/drums_human/`, 11 tracks on 2026-12-02); unreviewed tracks' labels are not accurate and play no part.
