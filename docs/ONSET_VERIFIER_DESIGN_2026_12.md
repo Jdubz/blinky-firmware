@@ -4,6 +4,16 @@ A design for blinky-firmware#8, not yet built. It adds a second stage that score
 
 **Owner, 2026-12-24: build it on `SnareScore::pHit`.** Stage D's hit weight already scores each un-biased candidate by whether it sounds like a labelled kick or snare (band attack levels and prominence, fitted offline). The pattern lock's best predictor folds by it. So the verifier is that score carried to each picked onset, not a second scorer. The sections below are the 2026-12-02 design: its problem, measurements and adoption gates still apply, while its feature set and weights are `pHit`'s. The plan's roadmap (`COUPLED_RHYTHM_PLAN_2026_12.md`, "Where it stands", part A) holds the build.
 
+**Built 2026-12-24, reported only.**
+- **Where:** AudioTracker hands each picked onset's frame to `RhythmSignals::onPick` before that frame's snare step. When the snare score decides the un-biased candidate at the same frame, the pick takes its `pHit`. The pick is in the warm-up if the score's normaliser was still warming up. It is unmatched if there was no candidate at its frame: the pattern bias admitted a pick the un-biased picker didn't make, or the score's first 2 frames.
+- **Outputs:** stream `vp` (the last scored pick's `pHit`); harness column `ver_p`; `--verifier-dump` (every settled pick).
+- **Cost:** 48 B; `sizeof(RhythmSignals)` is 3736 B.
+- **Tests:**
+  - `tests/unit/test_rhythm_signals.cpp`, with must-fail `VER_MUTANT` 1–4.
+  - `tests/tracker/test_verifier_harness.py`: with the bias at 0, every pick past the score's first 2 frames has its candidate. Scored picks carry the snare dump's `pHit`.
+  - Every existing output is unchanged (L4).
+- **What sections 3–6 still decide:** the adoption steps (section 6) are measured on these picks. The section 3 normalizer and weights are `pHit`'s, not the 8-feature model.
+
 **Owner, 2026-12-02: a signal beside the proven mechanisms, not a decision.** Until it is shown reliable, on hardware as well as offline, the verifier only computes and reports its score at each onset. No LED, picker, pattern-bias, tempo or repetition decision uses it. If it proves reliable, the owner decides what it may inform, and how it should assist and be corrected by the other estimators (tempo, phase, pattern, an on-chip repetition measure; research in progress). Every number here is measured against the owner's complete reviews only (blinky-corpus `edm/drums_human/`, 11 tracks on 2026-12-02); unreviewed tracks' labels are not accurate and play no part.
 
 **2026-12-05: the kick-against-bass half is designed separately.** The owner made better kick input the next step of the coupled-rhythm plan. Its question is different from this note's: not drum hit against hat at the picker, but kick against bass note among the un-biased kick-band events that S3, the pattern-sequence table and the cycle choice learn from. It is `COUPLED_RHYTHM_PLAN_2026_12.md` §4.25: a percussive confirmation of each kick event (median-filter harmonic/percussive separation, FitzGerald 2010; Driedger et al. 2014), with no fitted weights, reported only. This note's verifier is unchanged.
