@@ -178,6 +178,7 @@ public:
         float periodF;
         float accentBin;
         float snapTargetPhase;   // phase target at snapFrame (before the elapsed-frame shift)
+        float priorBin;          // the accent bin the running phase predicts (the continuity prior), -1 for none
         int source;
         int multiplier;
         float strength;
@@ -381,6 +382,12 @@ public:
     // period put each older epoch (period - integer) frames off, shifting the accent by ~4x that with the
     // recency weights: up to ~26 ms, by tempo (correlation 0.95 on synthetic tempos). false = the old fold.
     bool plpFoldFractional = true;
+    // The accent's continuity prior (2026-12-23, coupled-rhythm plan section 9 "The beat phase on off-beat kicks"):
+    // of the accent fold's peaks, the one nearest the accent the running phase predicts wins a tie, weighted by a
+    // Gaussian of PHASE_PRIOR_SIGMA periods (Davies & Plumbley 2007's context-dependent state; BTrack's W2). Not on a
+    // period jump (the phase snaps). false = the fold's largest value, as before (harness --no-phase-prior=1).
+    bool plpPhasePrior = true;
+    static constexpr float PHASE_PRIOR_SIGMA = 0.25f;   // periods
     // Coupled-rhythm signals, reported only (plan phase 3): nothing in the tracker reads them. false = not
     // computed (harness --no-rhythm-signals=1 proves the existing outputs don't depend on them, plan L4).
     bool rhythmSignalsEnabled = true;
@@ -640,6 +647,7 @@ private:
     float acfBestStrength_ = 0.0f;
     float acfBestAccentBin_ = 0.0f;
     int acfBestPeriod_ = 0;
+    float acfBestPeriodF_ = 0.0f;   // the winner's fractional period (acfRefinePeriod)
     int acfBestSource_ = 0;
     int acfBestMultiplier_ = 1;
     bool acfBestDerived_ = false;
@@ -790,6 +798,7 @@ private:
     void sourceVote(int src, int count, int step, float zeroLag);   // S2's per-source vote (srcBestLag_)
     void sourceVoteAt(int src, int lag, float r);
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)
+    float acfRefinePeriod(int src, int period, int multiplier, bool derived);  // a candidate's fractional period
     void acfDecide();                            // refinement, accent fold, apply period + phase
     void runAcfJob(bool finishAll);              // the steps due at this frame offset
     bool acfPlpDue() const;                      // PLP runs in this frame's job step

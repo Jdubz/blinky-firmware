@@ -491,6 +491,7 @@ void AudioTracker::addOssSample(float ungatedFlux) {
 static constexpr int ACF_MIN_LAG = 20;    // ~200 BPM beat rate
 static constexpr int ACF_MAX_LAG = 80;    // ~49 BPM beat rate
 static constexpr int ACF_STEP = 2;
+static constexpr int BAR_PEAK_RADIUS = 2;  // frames: a bar-level candidate's own ACF peak around its nominal lag
 
 void AudioTracker::pushRhythmSample(int src, float x) {
     // The rhythm sources are in [0, 1]: bass flux contrast and mic level are
@@ -797,6 +798,23 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         }
     }
 
+    // The beat peaks strongest first (ties: the shorter lag, then the lower source). The array's slot order was
+    // whichever slot held the weakest peak when a new one arrived, so a rounding-level change in one weak peak
+    // could reorder it, and the candidate dedupe below keeps the first candidate it meets (2026-12-22: on trap, the
+    // order decided 54 x 2 = 108 against 34 x 3 = 102, and the decision). Now the stronger parent's candidate stays.
+    for (int i = 1; i < ACF_TOP_N; i++) {
+        const AcfPeak p = beatPeaks[i];
+        int j = i - 1;
+        while (j >= 0 && (beatPeaks[j].strength < p.strength ||
+                          (beatPeaks[j].strength == p.strength &&
+                           (beatPeaks[j].period > p.period ||
+                            (beatPeaks[j].period == p.period && beatPeaks[j].source > p.source))))) {
+            beatPeaks[j + 1] = beatPeaks[j];
+            j--;
+        }
+        beatPeaks[j + 1] = p;
+    }
+
     // --- Generate bar-level candidates from beat-peak multiples ---
     // Bar patterns are 2×/3×/4× the beat period. Epoch-fold variance scoring
     // selects bar-length periods over beat-length when the pattern is structured
@@ -805,8 +823,64 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     AcfCandidate* candidates = acfCands_;
     int numCandidates = 0;
 
+    // A bar-level candidate's own evidence (2026-12-22, plan section 9 "The bar candidates' own evidence"). Each metrical
+    // level's period comes from its own periodicity (Klapuri, Eronen & Astola 2006):
+    //   - every multiplied or syncopation-derived candidate sits at the largest unbiased ACF of its source within
+    //     BAR_PEAK_RADIUS frames of its nominal lag. The nominal lag is quantized (an integer beat lag times m, or a
+    //     derived beat rounded before the bar multiplier) and misses a fractional bar by up to 2 frames, so the radius
+    //     is that bound, not a fitted constant;
+    //   - the levels of one beat peak (x1..x4) describe one periodicity, so they share one strength: the family's best
+    //     evidence, the max of the beat's pass-1 peak and its members' own-peak ACFs. Per-member strengths ranked a
+    //     family's levels by how near each lands to an integer lag (a 29.3-frame beat: r(29) split, r(88) whole), so a
+    //     sharp four-on-the-floor took x3. Until 2026-12-22 every member carried the beat's own strength, so a
+    //     breakbeat's true bar (its beat's x4, ACF 0.90) lost to the 1.5-beat peak (0.67) on the beat's 0.45.
+    // Two estimators, each for its job (2026-12-23, plan section 9 "The candidates' strength: one estimator"):
+    //   - rAt, the unbiased normalized ACF (divided by the overlap), LOCATES a peak: the plain sum shrinks with lag
+    //     and tilts a peak short (acfRefinePeriod);
+    //   - rB, the biased one (the plain sum over the zero lag), is every candidate's STRENGTH, as pass 1's beat peaks
+    //     are, so strengths at different lags compare (Ellis 2007, librosa and madmom use it throughout). Until
+    //     2026-12-23 a bar's strength was its unbiased value: 1/(1 - L/N) above a beat's at the same periodicity
+    //     (1.18 at a 120-frame bar, 1.43 at 240), with twice the noise at N/2 (Bartlett 1946).
+    auto rAt = [&](int src, int L) -> float {
+        const int count = sourceCounts[src];
+        return acfCentered(src, L) / static_cast<float>(count - L) / (zeroLags[src] / static_cast<float>(count));
+    };
+    auto rB = [&](int src, int L) -> float { return acfCentered(src, L) / zeroLags[src]; };
+    auto ownPeak = [&](int src, int nominal, int* lagOut) -> float {
+        // The candidate's own ACF peak (its strength rB at that lag): the largest rAt within BAR_PEAK_RADIUS of its nominal lag (the nominal's
+        // own precision: m times an integer beat peak, +-m/2; a derived bar from a rounded beat, +-2), if it is a
+        // peak. A largest value on the window's edge with a higher one just beyond is the flank of a peak outside
+        // the hypothesis' precision: the ACF doesn't support it, so no candidate (-1). Until 2026-12-23 the largest
+        // value was taken whatever it was: on dubstep 40% of these searches ended on a rising edge, and the winners
+        // among them fell back to the integer period (plan section 9, "The fractional-period fallback"). A wider
+        // window is wrong too: a derived bar's window then reaches another multiple's strong peak (a 21.4-frame
+        // train's 5 beats, 107, from a 104 nominal) and wins with it.
+        const int count = sourceCounts[src];
+        const int radius = BAR_PEAK_RADIUS;
+        float best = -1.0f;
+        int bestLag = nominal;
+        for (int L = nominal - radius; L <= nominal + radius; L++) {
+            if (L <= 0 || L > MAX_PATTERN_LEN || L >= count / 2) continue;
+            const float r = rAt(src, L);
+            if (r > best) { best = r; bestLag = L; }
+        }
+        if (best < 0.0f) return -1.0f;   // no lag in range
+        // the window's edges as searched (cut at MAX_PATTERN_LEN and count / 2): a largest value there is checked
+        // against the lag just beyond
+        int lo = nominal - radius, hi = nominal + radius;
+        if (lo < 1) lo = 1;
+        if (hi > MAX_PATTERN_LEN) hi = MAX_PATTERN_LEN;
+        if (hi > count / 2 - 1) hi = count / 2 - 1;
+        const int out = bestLag == lo ? bestLag - 1 : (bestLag == hi ? bestLag + 1 : 0);
+        if (out > 0 && out < count / 2 && rAt(src, out) > best) return -1.0f;   // beyond MAX_PATTERN_LEN too
+        *lagOut = bestLag;
+        return clampf(rB(src, bestLag), 0.0f, 1.0f);   // located on rAt, its strength on pass 1's estimator
+    };
+
     for (int k = 0; k < ACF_TOP_N; k++) {
         if (beatPeaks[k].strength < 0.01f) continue;
+        const int first = numCandidates;
+        float family = beatPeaks[k].strength;   // the beat itself: its own pass-1 peak
         for (int m = 0; m < ACF_NUM_MULTIPLIERS; m++) {
             int cPeriod = beatPeaks[k].period * MULTIPLIERS[m];
             if (cPeriod > MAX_PATTERN_LEN) continue;
@@ -819,10 +893,16 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             }
             if (dup) continue;
 
+            if (MULTIPLIERS[m] > 1) {
+                const float own = ownPeak(beatPeaks[k].source, cPeriod, &cPeriod);
+                if (own < 0.05f) continue;   // no peak of its own (-1), or too weak
+                if (own > family) family = own;
+            }
             if (numCandidates < ACF_MAX_CANDIDATES) {
-                candidates[numCandidates++] = { beatPeaks[k].strength, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
+                candidates[numCandidates++] = { 0.0f, cPeriod, beatPeaks[k].source, MULTIPLIERS[m], false };
             }
         }
+        for (int c = first; c < numCandidates; c++) candidates[c].acfStrength = family;
     }
     const uint32_t tSync = time_.micros();
 
@@ -832,9 +912,9 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     // beats, while the true beat lag barely shows up in any source. The bar
     // (4 beats) still correlates strongly. So from each beat peak L derive the
     // beat hypotheses b = 2L/3 (L was 1.5 beats) and 2L/5 (L was 2.5 beats), and
-    // add bar-level candidates at 2b and 4b scored with the ACTUAL ACF at that
-    // lag, not the parent peak's. Wrong hypotheses get a weak ACF and lose in
-    // Pass 2 on their own; nothing is forced. Cost: <= TOP_N*4 table reads.
+    // add bar-level candidates at 2b and 4b, each at its own ACF peak (ownPeak
+    // above). Wrong hypotheses get a weak ACF and lose in Pass 2 on their own;
+    // nothing is forced. Cost: <= TOP_N*4*5 table reads.
     if (syncopatedCandidateScale > 0.0f) {
         static constexpr int FRAC_NUM[ACF_SYNC_FRACS] = { 2, 2 };
         static constexpr int FRAC_DEN[ACF_SYNC_FRACS] = { 3, 5 };
@@ -843,18 +923,11 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             if (beatPeaks[k].strength < 0.01f) continue;
             const int src = beatPeaks[k].source;
             const int count = sourceCounts[src];
-            const float zero = zeroLags[src];  // a beat peak's source passed pass 1's zero-lag check
-            if (zero < 1e-10f) continue;
-            const float zeroMean = zero / static_cast<float>(count);
+            if (zeroLags[src] < 1e-10f) continue;  // a beat peak's source passed pass 1's zero-lag check
             for (int f = 0; f < ACF_SYNC_FRACS; f++) {
-                // b is rounded BEFORE the bar multiplier, so 4-beat candidates
-                // sit on multiples of 4 frames and can miss the exact bar peak
-                // by up to 2 frames (L=56, 2/5 -> 88, true 90). Rounding once
-                // after both factors was measured on edm/: tempo 0.729 ->
-                // 0.735 but phase lock (excess) 0.094 -> 0.091 (more tracks
-                // lock to bar cycles, which phase-lock worse). Phase lock drives
-                // the visuals, so the coarser rounding stays until bar-level
-                // phase alignment itself improves.
+                // b is rounded before the bar multiplier, so a nominal bar sits
+                // on a multiple of 4 frames and can miss the true bar by up to 2
+                // (L=56, 2/5 -> 88, true 90); ownPeak finds the bar's own peak.
                 const int b = (beatPeaks[k].period * FRAC_NUM[f] + FRAC_DEN[f] / 2) / FRAC_DEN[f];
                 if (b < ACF_MIN_LAG) continue;
                 for (int m = 0; m < ACF_SYNC_MULTS; m++) {
@@ -863,37 +936,27 @@ void AudioTracker::acfSnapshot(int periodFrames) {
                     // Dedupe within this source only: the same period from a
                     // weak source (e.g. a flat bass ACF) must not hide the
                     // strong-source version, which is the whole point here.
-                    //
-                    // Same-source ordinary candidates DO suppress a derived one
-                    // at the same period, deliberately. Letting derived bar
-                    // candidates bypass them was measured on edm/: tempo
-                    // 0.729 -> 0.748 but phase lock (excess) 0.094 -> 0.087,
-                    // because more tracks then lock to bar-length cycles.
-                    // Phase lock is what the visuals animate on, so it wins.
-                    //
-                    // An earlier DERIVED candidate nearby is another beat
-                    // hypothesis's bar, not this one's: the bar with the
-                    // higher ACF stays (plan 11). Keeping the first was an
-                    // order accident: on dnb-liquid-jungle the 1.5-beat peak
-                    // at 34 frames gives 92 (ACF 0.20), which hid the 2.5-beat
-                    // peak's 88 (ACF 0.54, the true bar).
-                    bool ordinaryDup = false;
-                    int derivedDup = -1;
+                    // One rule for every same-source candidate within 10%,
+                    // ordinary or derived: the one with the higher own-lag ACF
+                    // stays (2026-12-22; an ordinary one's own-lag ACF, not its
+                    // family's strength). Until then an ordinary candidate always
+                    // suppressed a derived one, a choice #166 made for phase lock,
+                    // the visual target before the pattern lock; and of two derived
+                    // bars the higher ACF stayed (plan 11: dnb-liquid-jungle's 92
+                    // had hidden its true 88).
+                    int dup = -1;
                     for (int c = 0; c < numCandidates; c++) {
-                        if (candidates[c].source != src || abs(cPeriod - candidates[c].period) > cPeriod / 10) continue;
-                        if (!candidates[c].derived) { ordinaryDup = true; break; }
-                        if (derivedDup < 0) derivedDup = c;
+                        if (candidates[c].source == src && abs(cPeriod - candidates[c].period) <= cPeriod / 10) { dup = c; break; }
                     }
-                    if (ordinaryDup) continue;
-                    // Unbiased normalized ACF at the bar lag.
-                    const int overlap = count - cPeriod;
-                    const float acf = clampf(acfCentered(src, cPeriod) / static_cast<float>(overlap) / zeroMean, 0.0f, 1.0f);
+                    int cP = cPeriod;
+                    const float acf = ownPeak(src, cPeriod, &cP);
                     if (acf < 0.05f) continue;
-                    if (derivedDup >= 0) {
-                        if (acf > candidates[derivedDup].acfStrength)
-                            candidates[derivedDup] = { acf, cPeriod, src, SYNC_MULT[m], true };
+                    if (dup >= 0) {
+                        // At the same lag it is the same candidate (the same ACF, up to rounding): the first stays.
+                        if (cP != candidates[dup].period && acf > rB(src, candidates[dup].period))
+                            candidates[dup] = { acf, cP, src, SYNC_MULT[m], true };
                     } else if (numCandidates < ACF_MAX_CANDIDATES) {
-                        candidates[numCandidates++] = { acf, cPeriod, src, SYNC_MULT[m], true };
+                        candidates[numCandidates++] = { acf, cP, src, SYNC_MULT[m], true };
                     }
                 }
             }
@@ -919,6 +982,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfBestScore_ = -1.0f;
     acfBestStrength_ = 0.0f;
     acfBestPeriod_ = static_cast<int>(OSS_FRAMES_PER_MIN / 120.0f);
+    acfBestPeriodF_ = static_cast<float>(acfBestPeriod_);
     acfBestAccentBin_ = 0.0f;
     acfBestSource_ = 0;
     acfBestMultiplier_ = 1;
@@ -964,15 +1028,17 @@ void AudioTracker::acfScoreCandidates(int upTo) {
 
         if (cCount < cPeriod * 2) continue;
 
-        // Recency-weighted epoch fold
+        // Recency-weighted epoch fold at the candidate's fractional period: epoch k starts k periods before the
+        // newest one, its frames read between samples (as 4g's accent fold).
+        const float periodF = acfRefinePeriod(cSource, cPeriod, cand.multiplier, cand.derived);
         float* fold = scratchFold_;
         memset(fold, 0, cPeriod * sizeof(float));
         float totalWeight = 0.0f;
         int epochs = 0;
-        for (int offset = cCount - cPeriod; offset >= 0; offset -= cPeriod) {
+        for (float start = static_cast<float>(cCount - cPeriod); start >= 0.0f; start -= periodF) {
             float weight = expf(-acfJobDecay_ * epochs);  // ~3-epoch half-life
             for (int j = 0; j < cPeriod; j++) {
-                fold[j] += cBuf[offset + j] * weight;
+                fold[j] += sampleLinear(cBuf, start + j) * weight;
             }
             totalWeight += weight;
             epochs++;
@@ -1039,6 +1105,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
             acfBestScore_ = score;
             acfBestStrength_ = cand.acfStrength;
             acfBestPeriod_ = cPeriod;
+            acfBestPeriodF_ = periodF;
             acfBestAccentBin_ = refinedBin;
             acfBestSource_ = cSource;
             acfBestMultiplier_ = cand.multiplier;
@@ -1048,70 +1115,40 @@ void AudioTracker::acfScoreCandidates(int upTo) {
     if (upTo > acfNextCand_) acfNextCand_ = upTo;
 }
 
-void AudioTracker::acfDecide() {
-    // Any candidates a shortened schedule left unscored (runAcfJob slots).
-    if (acfNextCand_ < acfNumCands_) acfScoreCandidates(acfNumCands_);
-
-    const uint32_t tRefine = time_.micros();
-    const float bestScore = acfBestScore_;
-    const float bestStrength = acfBestStrength_;
-    const int bestPeriod = acfBestPeriod_;
-    float bestAccentBin = acfBestAccentBin_;
-    const int bestSource = acfBestSource_;
-    const int bestMultiplier = acfBestMultiplier_;
-    const bool bestDerived = acfBestDerived_;
-
-    acfPeakStrength_ = bestStrength;
-
-    // Periodicity strength from ACF peak (already normalized 0-1)
-    float newStrength = clampf(bestStrength, 0.0f, 1.0f);
-    periodicityStrength_ = periodicityStrength_ * 0.5f + newStrength * 0.5f;
-
-    // No candidate (silence / flat buffers): keep the last period and phase
-    // rather than steering toward the default placeholder period.
-    if (bestScore < 0.0f) {
-#ifdef BLINKY_HOST_HARNESS
-        if (acfTraceHook_) {
-            AcfTrace tr = {};
-            for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.counts[s] = acfSnapCount_[s]; }
-            tr.snapFrame = acfSnapFrame_;
-            tr.applyFrame = frameClock_;
-            tr.valid = false;
-            acfTraceHook_(acfTraceCtx_, tr);
-        }
-#endif
-        signalsDecision(0.0f);
-        const uint32_t t = time_.micros() - tRefine;
-        acfStageCost_[ACF_STAGE_REFINE].add(t, time_.millis());
-        acfJobUs_ += t;
-        return;
-    }
-
+// A candidate's fractional period (pass 2 folds at it; the decision applies the winner's). Pass 2 used to fold every
+// candidate at its integer period, and a fractional period's epochs drift by the fraction each: a 29.3-frame beat
+// folded at 29 lost three quarters of its contrast while x3 at 88 (87.9) kept it, so lag quantization decided
+// between candidates (2026-12-22, plan section 9 "The bar candidates' own evidence"). Folding at a trial fractional
+// period is epoch folding as the period search does it (Leahy et al. 1983); 4g's accent fold already did.
+float AudioTracker::acfRefinePeriod(int src, int period, int multiplier, bool derived) {
     // --- Fractional period ---
     // Candidate periods are integer frames (the fold needs integer bins), but
     // a real tempo almost never is: 124 BPM = 30.24 frames. Advancing phase
     // by 1/30 would gain ~1% per beat and rely on corrections to claw it
     // back. Refine the beat-level lag at FULL resolution (the scan used
-    // step 2) with parabolic interpolation on the winning source, then
+    // step 2) with parabolic interpolation on the candidate's source, then
     // scale by the multiplier.
     //
-    // Syncopation-derived winners (#166) are refined at their BAR lag instead
-    // and not rescaled: they exist precisely because the beat-lag ACF peak is
-    // weak or absent, so refining at bestPeriod / bestMultiplier would chase
-    // an unrelated peak (or keep the rounded integer) and leave period error
-    // in the phase advance.
-    float periodF = static_cast<float>(bestPeriod);
+    // Every bar-level candidate (x2-x4 and the syncopation-derived, #166) sits
+    // at its own ACF peak (ownPeak) and is refined there, not rescaled from
+    // period / multiplier: that lag is the beat's peak, which the bar's own
+    // need not be twice or four times of. Until 2026-12-23 an ordinary xm one
+    // was refined at period / m and fell back to the integer period when that
+    // landed more than 1.5 frames away (dubstep: 201 of 1,210 decisions).
+    (void)multiplier;
+    (void)derived;
+    float periodF = static_cast<float>(period);
     {
-        const int count = acfSnapCount_[bestSource];
-        const int refineMultiplier = bestDerived ? 1 : bestMultiplier;
-        int lag = bestPeriod / refineMultiplier;
+        const int count = acfSnapCount_[src];
+        const int refineMultiplier = 1;
+        int lag = period / refineMultiplier;
         // UNBIASED estimator (divide by overlap). The plain sum shrinks
         // linearly with lag, which tilts the peak toward shorter lags —
         // measured ~0.7% short (29.07 vs 29.30 frames at 128 BPM), a steady
         // phase drift the corrections had to keep fighting.
         auto acfAt = [&](int L) -> float {
             int overlap = count - L;
-            return (overlap > 0) ? acfCentered(bestSource, L) / static_cast<float>(overlap) : 0.0f;
+            return (overlap > 0) ? acfCentered(src, L) / static_cast<float>(overlap) : 0.0f;
         };
         if (lag > 2 && lag + 1 < count / 2) {
             float a = acfAt(lag - 1), b = acfAt(lag), c = acfAt(lag + 1);
@@ -1160,11 +1197,53 @@ void AudioTracker::acfDecide() {
             }
             periodF = lagF * static_cast<float>(refineMultiplier);
             // The fold's integer period must stay the nearest integer.
-            if (fabsf(periodF - static_cast<float>(bestPeriod)) > 1.5f) {
-                periodF = static_cast<float>(bestPeriod);
+            if (fabsf(periodF - static_cast<float>(period)) > 1.5f) {
+                periodF = static_cast<float>(period);
             }
         }
     }
+    return periodF;
+}
+
+void AudioTracker::acfDecide() {
+    // Any candidates a shortened schedule left unscored (runAcfJob slots).
+    if (acfNextCand_ < acfNumCands_) acfScoreCandidates(acfNumCands_);
+
+    const uint32_t tRefine = time_.micros();
+    const float bestScore = acfBestScore_;
+    const float bestStrength = acfBestStrength_;
+    const int bestPeriod = acfBestPeriod_;
+    float bestAccentBin = acfBestAccentBin_;
+    const int bestSource = acfBestSource_;
+
+    acfPeakStrength_ = bestStrength;
+
+    // Periodicity strength from ACF peak (already normalized 0-1)
+    float newStrength = clampf(bestStrength, 0.0f, 1.0f);
+    periodicityStrength_ = periodicityStrength_ * 0.5f + newStrength * 0.5f;
+
+    // No candidate (silence / flat buffers): keep the last period and phase
+    // rather than steering toward the default placeholder period.
+    if (bestScore < 0.0f) {
+#ifdef BLINKY_HOST_HARNESS
+        if (acfTraceHook_) {
+            AcfTrace tr = {};
+            for (int s = 0; s < 3; s++) { tr.sources[s] = acfSource(s); tr.counts[s] = acfSnapCount_[s]; }
+            tr.snapFrame = acfSnapFrame_;
+            tr.applyFrame = frameClock_;
+            tr.valid = false;
+            acfTraceHook_(acfTraceCtx_, tr);
+        }
+#endif
+        signalsDecision(0.0f);
+        const uint32_t t = time_.micros() - tRefine;
+        acfStageCost_[ACF_STAGE_REFINE].add(t, time_.millis());
+        acfJobUs_ += t;
+        return;
+    }
+
+    // The fractional period: the winner's, from pass 2 (acfRefinePeriod).
+    const float periodF = acfBestPeriodF_;
     const uint32_t tAccent = time_.micros();
 
     // --- Accent position from the TRANSIENT source ---
@@ -1176,6 +1255,18 @@ void AudioTracker::acfDecide() {
     // (measured on techno-dub-groove: 30% of the time in 0.9-1.0). The OSS
     // buffer is half-wave-rectified bass flux (kick onsets, no trend), so
     // its fold peak is where the kick actually lands in the cycle.
+    // A period jump > 10% means a different rhythm interpretation: snap phase.
+    bool periodJump = !phaseLocked_ ||
+                      abs(bestPeriod - plpBestPeriod_) > plpBestPeriod_ / 10;
+    // The accent the running phase predicts, at the snapshot (the decision is applied acfJobPhaseFrames_ frames
+    // after it): the continuity prior's centre, -1 for none (a period jump snaps the phase instead).
+    float priorBin = -1.0f;
+    if (plpPhasePrior && !periodJump && plpPeriodF_ > 1.0f) {
+        float snapPhase = plpPhase_ - acfJobPhaseFrames_ / plpPeriodF_;
+        snapPhase -= floorf(snapPhase);
+        priorBin = static_cast<float>(bestPeriod - 1) - snapPhase * periodF;
+        priorBin -= floorf(priorBin / static_cast<float>(bestPeriod)) * static_cast<float>(bestPeriod);
+    }
     const int ossCount = acfSnapCount_[0];
     if (ossCount >= bestPeriod * 2) {
         float* fold = scratchFold_;
@@ -1200,6 +1291,26 @@ void AudioTracker::acfDecide() {
                 if (fold[j] > peakVal) { peakVal = fold[j]; peakBin = j; }
             }
             mean /= bestPeriod;
+            // The continuity prior: of the fold's peaks (local maxima, circular), the one with the largest height
+            // above the mean times a Gaussian in its wrapped distance from priorBin. It picks a peak and never moves
+            // one (the refinement below reads the raw fold). Where two peaks are equally strong (kicks on beats 0 and
+            // 1.5 fold to phases 0 and 1/2 of the beat, one a bar each) the recency weights made the newest kick the
+            // largest, so the accent flipped every beat; any real imbalance larger than the prior's ratio still wins,
+            // and a moved accent wins once the old peak has decayed. No threshold, no hold.
+            if (priorBin >= 0.0f) {
+                const float sigma = PHASE_PRIOR_SIGMA * static_cast<float>(bestPeriod);
+                float bestPeak = 0.0f;
+                for (int j = 0; j < bestPeriod; j++) {
+                    const float h = fold[j] - mean;
+                    if (h <= 0.0f) continue;
+                    const float prv = fold[(j - 1 + bestPeriod) % bestPeriod], nxt = fold[(j + 1) % bestPeriod];
+                    if (!(fold[j] > prv && fold[j] >= nxt)) continue;
+                    float d = fabsf(static_cast<float>(j) - priorBin);
+                    if (d > 0.5f * bestPeriod) d = static_cast<float>(bestPeriod) - d;
+                    const float score = h * expf(-0.5f * (d / sigma) * (d / sigma));
+                    if (score > bestPeak) { bestPeak = score; peakBin = j; peakVal = fold[j]; }
+                }
+            }
             // Only trust a fold with a real peak (flat fold = no kick structure).
             if (peakVal > mean + 1e-6f) {
                 float refined = static_cast<float>(peakBin);
@@ -1215,10 +1326,6 @@ void AudioTracker::acfDecide() {
         }
     }
     const uint32_t tApply = time_.micros();
-
-    // A period jump > 10% means a different rhythm interpretation: snap phase.
-    bool periodJump = !phaseLocked_ ||
-                      abs(bestPeriod - plpBestPeriod_) > plpBestPeriod_ / 10;
 
     plpBestPeriod_ = bestPeriod;
     plpPeriodF_ = periodF;
@@ -1268,8 +1375,9 @@ void AudioTracker::acfDecide() {
         tr.accentBin = bestAccentBin;
         float snapTarget = framesSinceAccent / periodF;
         tr.snapTargetPhase = snapTarget - floorf(snapTarget);
+        tr.priorBin = priorBin;
         tr.source = bestSource;
-        tr.multiplier = bestMultiplier;
+        tr.multiplier = acfBestMultiplier_;
         tr.strength = bestStrength;
         acfTraceHook_(acfTraceCtx_, tr);
     }

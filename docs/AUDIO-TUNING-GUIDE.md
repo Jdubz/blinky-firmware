@@ -257,7 +257,7 @@ Factory defaults above. The CI corpus gate (`tracker-harness` job in `.github/wo
 
 ### Known Limitations
 
-- **Bar-length periods phase-lock worse than beat-length ones.** Syncopation-derived candidates (#166) trade a little tempo accuracy for phase lock on purpose.
+- **Bar-length periods phase-lock worse than beat-length ones.** #166 kept bar candidates off their own peaks for phase lock. Since 2026-12-22 the pattern lock decides instead (the north star): bar candidates take their own ACF peak, and more syncopated tracks lock to bar cycles.
 - **Breakdowns without percussion:** rhythm outputs fade (by design, "rhythm needs hits").
 - **Weak mic:** music can sit near the mic's noise floor; that's why there is no gate.
 - Open issues: this repo's GitHub issues (#8 is the consistency umbrella; #20, #26).

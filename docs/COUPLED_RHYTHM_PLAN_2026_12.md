@@ -67,8 +67,8 @@ The summary of the whole plan as it is now. §7 keeps the history of each item a
 **The order (owner, 2026-12-22: "yes, that order is correct").** The owner's model: onsets carry a sonic signature (how much they stand out, their band), not a class; similar onsets that repeat weigh more; any repeated signal counts; unlabelled repeats aren't misses.
 1. **The scorer stops charging unlabelled repeats** (done 2026-12-22, §9 "Unlabelled repeats are don't-care"). The ranking barely moved; the class-free fold stays last unweighted, so weighting by repetition is the gap. A cycle-stability reading is reported beside PL.
 2. **A class-free signature memory** (built host only and **failed its gate**, 2026-12-22: §9 "K_sig"; `SIGNATURE_MEMORY_DESIGN_2026_12.md`), researched and designed first: each onset's salience and band profile, similar onsets grouped without class names, each group folded on the cycle and weighted by its own predictability; non-onset signals (bass energy, band envelopes, level) folded the same way. In the lock path it replaces the snare score and the kick gate rather than adding to them.
-3. **No choice between beat and bar.** The tracker reports the family; the memory is nested, each finer bin shrunk toward its coarser one by the evidence the two halves differ (no threshold, so nothing flips). K_gate's switch-rate cue counts within-family flaps today, which ties the default to the flapping.
-4. **#537 is re-judged under the new scorer.** Before that: its ordinary ×m bars refine at period / m and fall back to the integer period when that lands more than 1.5 frames away (dubstep: 207 of 1,210 decisions, 17%); and the beat counter the LEDs burst on ticks per cycle, so on trap the bursts move from beats to bars on half the decisions, never measured visually.
+3. **No choice between beat and bar: dropped (owner, 2026-12-23: "pivot on step 3").** Its premise didn't hold. Of the tracker's period switches on the 18 reviews (cycle reports, changes over 4%), only 25% are within a power-of-two family (174 of 691); 75% change family. Most are the syncopation relations: 3:2 (247), 5:4 and 8:5 (82), 5:3 and 6:5 (66). The lock's bar memory already spans ×2 flips (`barMultiple`), so a family report and a ×2-nested memory would fix the minority, and K_gate's cue would barely change. A perfect period choice was worth about +0.04 (2026-12-14). The flapping comes from the bar candidates, which is step 4.
+4. **#537 is re-judged under the new scorer** (host: passed; chips: +0.034 on the S3, +0.027 on the nRF52840 against +0.03, a miss; 2026-12-23, §9 "The fractional-period fallback"). Before that: its ordinary ×m bars refine at period / m and fall back to the integer period when that lands more than 1.5 frames away (dubstep: 207 of 1,210 decisions, 17%); and the beat counter the LEDs burst on ticks per cycle, so on trap the bursts move from beats to bars on half the decisions, never measured visually.
 No more tuning of the period decision: every screen since 2026-12-21 landed within ±0.02.
 
 ### What changed in this revision (from §9's phase 0 and 1 results)
@@ -6609,6 +6609,231 @@ Owner, 2026-12-21: "The north star is pattern lock, NOT onset type." Consistency
 - The lock check reads kicks before the gate decides (fold/lock review #7): only without stage D's events (`LATE` 0). That is the fold reference and K, K_freeze and K_hold, and only their label-free lock flag. K_snare, K_soft and K_gate wait `LATE` (5) frames, more than the gate's 4.
 - The picker fires on the first step above the threshold that is at least every recent step (front-end review #5). That is Böck et al. 2012's online setting (madmom's `online=True`: no post-max). The comment "this step is the peak" overstates it.
 - The minimum gap is `> W5` steps, which is 40 ms at two steps a frame, not the 32 ms the comment gives (front-end review #7; Böck's online value is 30 ms). It matters only for hits closer than 40 ms.
+
+### The bar candidates' own evidence (2026-12-22; a tempo-ACF fix, host gates passed, three scenario failures open)
+
+Three re-reads came before it, each with its rule set before its numbers (host harness, clean audio, the 18 reviews, exact chance levels, micro PL_f from 10 s).
+
+**The cycle is still the limit, on the bar null.** "The cycle is the limit" had compared cycle lengths under rot-16ths, which charges bar knowledge (the section below). Re-read with K_snare's fold on the bar null:
+
+| K_snare PL_f | tracker cycles | true 1 beat | 2 beats | 4 beats |
+|---|---|---|---|---|
+| native stage D events | 0.234 | 0.293 | 0.304 | 0.335 |
+| the human kicks and snares | 0.390 | 0.456 | 0.488 | 0.569 |
+
+- Human hits at 4 beats minus at the tracker's cycles: +0.179, against a pre-set +0.05. The verdict stands.
+- Today's events on the labels' true cycles gain +0.06 to +0.10. This is an upper bound on what a right period gives, since the grid is the labels'. The gain is on the off-period tracks (dnb-energetic, dubstep, breakbeat-bg, garage); no one cycle length is best everywhere.
+
+**The hi-hat tatum filter (§4.16) on the pattern lock: a miss, and why.** The harness's `--tatum-filter` what-if was judged on T3 only. On K_gate (bar null), H2 gains +0.011 [+0.003, +0.019], with none down. That is below +0.03.
+- It helps where the tatum is present (techno-machine +0.049, amapiano +0.048, dnb-liquid +0.042).
+- It is absent on the off-period tracks (trap and breakbeat-bg 0.00 of frames, dubstep and techno-dub 0.02).
+- Two causes:
+  - Trap and techno-dub have a strong 16th pulse but always fail harmonic support. Their 2τ or 4τ falls between integer lags, the peak splits across the two (trap at 13.48: 0.20 and 0.22), and the max-of-three read sees half of it. On a synthetic 16th pulse at 120–180 BPM, presence runs from 0.00 to 0.93 on the multiples' sub-frame fraction alone. That is a flaw in `tatum_ref.supported` and the C++ what-if, both test-only; nothing is built.
+  - Dubstep, breakbeat-bg and reggaeton have no high-band pulse to read.
+
+**The flaw in the tempo ACF.** The same question asked of the tempo ACF found a defect on a known answer.
+- A clean synthetic breakbeat: kicks on 16ths 0, 6 and 10, snares on 4 and 12, 8th hats, 120–180 BPM.
+- Staging's decision is in the beat's family (×1, ×2 or ×4 within 4%, after 15 s) on 15.5% of decisions. It holds 1.5 beats, where the pattern never repeats. Four-on-the-floor scores 100%.
+- The candidate dump at 127 BPM showed two rules behind it:
+  - **An ordinary ×m candidate carried its parent beat peak's strength** (0.502 at the nominal 4 × 30 = 120), never the ACF at its own lag. The bar's own peak is 0.90 at 118.
+  - **A same-source ordinary candidate within 10% always suppressed a syncopation-derived bar** (#166 kept this "deliberately" for phase lock, the visual target before the pattern lock). The derived bar is the one that uses its own lag's ACF.
+- The bar's nominal lag is quantized (an integer beat lag × m, or a derived beat rounded before the bar multiplier), so it misses a fractional bar by up to 2 frames.
+
+**The change** (`AudioTracker::acfSnapshot`, mirrored in `tests/tracker/acf_reference.h`). It replaces both rules:
+- Every multiplied (m > 1) and derived candidate sits at its source's largest unbiased normalized ACF within 2 frames of its nominal lag, and that value is its strength. The 2 frames are the quantization bound, not a fitted constant. Each metrical level's period comes from its own periodicity (Klapuri, Eronen & Astola 2006).
+- One dedupe rule for same-source candidates within 10%, ordinary or derived: the higher own-lag ACF stays. The derived-versus-derived rule of plan 11 is the same rule. At the same lag it is the same candidate, and the first stays.
+- Candidates are generated from the beat peaks strongest first. The top-5 array's slot order was whichever slot held the weakest peak when a new one arrived, and the dedupe keeps the first candidate it meets. A rounding-level difference reordered it on trap and changed the decision (54 × 2 = 108 against 34 × 3 = 102).
+- Cost: at most 5 table reads per bar-level candidate, from the incremental ACF tables.
+
+**Gate 1** (synthetic, label-free; 120–180 BPM by 1, two seeds; in-family share). Pre-set: breakbeat and backbeat each +0.20, four-on-the-floor ≥ 0.99, half-time down ≤ 0.05.
+
+| variant | breakbeat | backbeat | four | half-time | verdict |
+|---|---|---|---|---|---|
+| staging | 0.155 | 0.462 | 1.000 | 0.957 | |
+| own-lag strength only | 0.203 | 0.637 | 1.000 | 0.957 | miss |
+| one dedupe rule only | 0.404 | 0.654 | 1.000 | 0.967 | miss (backbeat +0.192) |
+| both | 0.404 | 0.654 | 1.000 | 0.946 | miss |
+| own peak (the scratch toggle) | 0.584 | 0.873 | 1.000 | 0.995 | pass |
+| **own peak, final (peaks strongest first)** | **0.569** | **0.868** | **1.000** | **1.000** | **pass** |
+
+The first three missed because the bar sat on its quantized lag: bars near an integer lag held the family at 0.65, others 0.16–0.41.
+
+**Gate 2** (18 reviews, the exact bar null, from 10 s). Pre-set: K_gate ≥ +0.02 with at most 3 tracks down by more than 0.05.
+- The final build: K_gate +0.023 [+0.005, +0.045], 5 tracks up by more than 0.05, none down by more: **pass**. (The scratch toggle: +0.023 [+0.006, +0.043].)
+- K_snare +0.040 [+0.014, +0.069]; the fold +0.027 [+0.002, +0.055]. Rot-16ths gives the same picture.
+- K_gate gains: techno-dub +0.144, garage +0.083, dnb-energetic +0.061, dubstep +0.059, trap +0.059 (its bar cycles 0.05 → 0.51 of decisions; K_snare +0.178), techno-machine +0.038.
+- Losses: breakbeat-bg −0.046, reggaeton −0.030.
+
+**Tests.**
+- `test_acf_peak_lag.cpp` case 7: the breakbeat at 127 BPM. The bar candidate sits at 117–119 with its own ACF ≥ 0.85, and the decision is the bar. The wrong variant (`barOwnPeak = false`) has no candidate there and decides 1.5 beats, so it must fail.
+- The sweep over 120–180 BPM is printed, not asserted: 6 of 16 tempos in the family against 4 before. Two causes remain. Pass 2 still scores the 1.5-beat peak as a beat, and a derived hypothesis can now displace the true bar (172 BPM: 2/5 of the 3.5-beat peak gives 5.5 beats at ACF 0.857, against the bar's 0.843).
+- The earlier wrong variants (the rounded vertex, the first derived bar stays) are read with `barOwnPeak = false`, as they were written. The own peak alone recovers the rounded vertex's beat (a ×2 candidate finds 58.6 from a beat rounded to 30), so each variant isolates its own mechanism.
+- The batch reference equals the firmware on every edm/ snapshot (`acf_equivalence.py`: 23,581 of 23,581 decisions, periodF within 1.9e-5 frames). The reference now sums lags in double: the firmware's tables are exact, and a float sum's rounding flipped a near-tie in the long-lag refinement on garage (0.3 frame).
+
+**What CI found, and two more fixes.** The full tracker suite failed 11 scenario tests on the own-peak build. Two causes:
+- *Per-level strength.* Each level carried its own ACF value, so a family's levels were ranked by how close each lag fell to a whole frame: on a 128 BPM impulse train ×3 (87.9 ≈ 88) beat the beat (29.3, split between 29 and 30). Every member of a beat's family now carries the family's best value.
+- *Integer folds in pass 2.* Pass 2 folded each candidate at its integer period, so a fractional beat smeared while a near-integer multiple stayed sharp: the same bias, in the variance. Pass 2 now folds every candidate at its fractional period (`acfRefinePeriod`, the decision's refinement factored out; epoch folding at a trial period, Leahy et al. 1983, as 4g's accent fold already did).
+
+With both: Gate 1 in-family break 0.901, backbeat 0.952, four-on-the-floor 1.000 (×3 never), half 1.000. Gate 2 K_gate +0.025 [+0.014, +0.038], 3 tracks up by more than 0.05, none down by more (worst reggaeton −0.013); K_snare +0.036 [+0.016, +0.056]. Unit cases 8 (impulse train, ×3 on the wrong variant) and 9 (isochronous sweep, ×1 at 25 of 31; integer folds 19) guard them. Two tests rested on the removed defect and were rewritten (A13h's T3 rise; the supervisor's must-fail case moved from A4 to A11).
+
+**Three failures left, one root.** The clap kit's role verdict, A16's stream choice before its change, and A5's novelty. With fair folds, pass 2's √m penalty picks the beat where the music repeats every two beats or every bar:
+- Clap kit: staging held the bar (its beat at 31 frames smeared, the bar at 125 was exact). Now it holds the beat, whose start re-anchors three times a bar because this kit's beats differ; the snare memory splits the claps across two bins at p ≈ 0.25 and predicts none.
+- A15/A16: the mix repeats every two beats (bass notes on 16ths 3 and 11). Staging moved to two-beat cycles; now the bass-note bin fills every other cycle and the kick-evidence choice leaves stream 1 at 30 s.
+- A5: the true 174 BPM beat and the 1.5-beat 117 BPM peak score within 2%, and the decision flaps.
+
+√m compares a bar's extra structure with the beat's own contrast, not with noise: var(fold at mP) = var(P fold tiled) + R, and √m asks R ≥ (m − 1) var(P fold). The stronger the beat, the more a real bar is refused.
+
+### The fractional-period fallback (2026-12-23; a tempo-ACF fix on PR #537: host re-judge passed, chip job missed on the nRF52840 by 0.003)
+
+Step 4 of the order. #537's ordinary ×m bars fell back to the integer period on 17% of dubstep's decisions.
+
+- **The cause** (host, an instrumented build): `ownPeak` took the largest ACF value within ±2 frames of a candidate's nominal lag, whatever it was. On dubstep 40% of those searches ended on the window's edge with the ACF still rising beyond it (breakbeat-drive 30%, dnb-energetic 21%, trap 9%): the candidate sat on the flank of another lag's peak. 193 of dubstep's 201 fallback winners were such flanks.
+- **The fix:**
+  - A largest value on the window's edge, as searched, with a higher value just beyond is no candidate. The window stays ±2 frames, the nominal's own precision (m times an integer beat peak; a derived bar from a rounded beat). A wider window let a derived bar reach another multiple's strong peak (a 21.4-frame train's 5 beats) and win with it.
+  - Every bar-level candidate is refined at its own lag, as derived ones were. That removes the rescale from period / m, and with it the fallback.
+  - Tests: `test_acf_peak_lag.cpp` cases 10 and 11. Four bar patterns at 120–180 BPM give 522 bar-level candidates: 0 on a flank and 0 fallbacks. The named wrong variants leave 13 and 9.
+- **Re-judged under the new scorer** (host; the 18 reviews, exact bar null, unlabelled repeats don't-care, five sub-frame shifts; the rule set before the run): K_gate +0.022 (95% [+0.011, +0.035]), 13 of 18 tracks up, none down by more than 0.05. **It passes.**
+
+| | staging | #537 | change (95%) |
+|---|---|---|---|
+| K_gate (the chips' default) | 0.270 | 0.292 | +0.022 [+0.011, +0.035] |
+| K_soft | 0.315 | 0.337 | +0.023 [+0.011, +0.035] |
+| K_snare | 0.251 | 0.289 | +0.037 [+0.018, +0.060] |
+| fold | 0.251 | 0.273 | +0.021 [+0.006, +0.038] |
+| period switches a minute, within / across families | 4.8 / 12.7 | 4.9 / 9.8 | |
+
+- The largest gains are trap (+0.074), breakbeat-drive (+0.063), amapiano (+0.046) and garage (+0.043). Dubstep is unchanged at −0.040, though its cross-family switches rose from 14.3 to 24.4 a minute.
+- **The chip job (2026-12-23): missed on the nRF52840 by 0.003.** The rule, set before the jobs: K_gate's micro PL_f against the bar null, new minus old per track, at least +0.03 on both chips. Two jobs back to back (K_gate, two runs, the 18 reviews, both chips): staging 6ce71126 (job 652baaf2c6f0, scored in run 51298268382), then this PR's 954916cd (job ccca3108e015, run 51312919982). 417 scorer tests passed before each.
+
+| chip | staging | #537 | change (95%) | up | down by more than 0.05 |
+|---|---|---|---|---|---|
+| ESP32-S3 | 0.391 | 0.426 | +0.034 [+0.013, +0.058] | 13/18 | 0 |
+| nRF52840 | 0.403 | 0.430 | +0.027 [+0.001, +0.056] | 12/18 | 1 |
+
+  - The gains are where the host put them: breakbeat-drive (+0.18 nRF, +0.14 S3), breakbeat-background (+0.13, +0.08), techno-dub (+0.10, +0.13), trap (+0.04, +0.11).
+  - The nRF's one loser is techno-deep-ambience, −0.101 in both runs (0.59 to 0.49). On the S3 the same track gains +0.032, and the host is flat on it. Its period decisions are the same in both builds: 84% at the 30-frame beat, with the same ×2 and ×4 stretches at the same times. Yet the nRF's own drum F there fell by 0.045 (the other tracks' changes: sd 0.015; the S3's: −0.002), and onset picking reads no tempo. A techno-deep-only pair on the chips (3 runs each, jobs ba5a8f242db6 and 50b80ae1ca66) gave the nRF 0.532 on staging and 0.531 on #537: the first job's loss was capture variance (staging's own three runs span 0.48–0.58), not #537. The miss stands by its rule: its one loser was noise, and the rule's margin (0.003) is under the two-run noise.
+- **Still open:**
+  - The same three scenario failures, from √m at the ×1/×2 boundary (A16, A5's novelty, the clap kit): nothing new, nothing fixed.
+  - The beat counter the LEDs burst on ticks per cycle, so where the cycle is a bar the bursts move from beats to bars (trap, on half the decisions); never measured visually.
+
+### The candidates' strength: one estimator (2026-12-23; PR #537 against the literature, a correctness fix)
+
+The chip job missed its rule by 0.003 on the nRF52840, inside the measurement's own noise. So the owner asked for a judgement from the mechanism itself, against the literature, instead of shelving it.
+
+**The measurement can't decide 0.003.** A track's score varies by 0.021 (nRF52840) and 0.026 (ESP32-S3) from run to run. That puts ±0.005 of noise on the 18-track mean change; a re-run moves it by about ±0.007. The mean's uncertainty is ±0.012–0.015, mostly the effect differing between tracks, which more runs don't remove. Whole jobs shift too: techno-deep-ambience on the nRF scored 0.59/0.60 in one staging job and 0.58/0.54/0.48 in another.
+
+**#537 against the literature** (a research pass over papers and reference code, then checked here):
+- **Correct:**
+  - each level at its own periodicity (Klapuri, Eronen & Astola 2006);
+  - folding at the trial fractional period (Leahy et al. 1983);
+  - a candidate needs a local maximum within its precision (the flank rule);
+  - strongest-first ordering;
+  - the log-Gaussian beat prior (Ellis 2007).
+- **One defect, fixed here: two ACF estimators in one comparison.**
+  - Pass 1's beat strength is the biased normalised ACF (the sum over the zero lag). The bar-level own peaks were the unbiased one (divided by the overlap): 1/(1 − L/N) higher at the same periodicity, 1.18 at a 120-frame bar and 1.43 at 240.
+  - No reference mixes them: Ellis 2007, librosa and madmom use the biased estimator throughout, and BTrack (Davies & Plumbley 2007) the unbiased. The unbiased estimator's noise doubles at N/2 (Bartlett 1946).
+  - Within a family the strength is shared, so the mixture only tilted comparisons between families, toward derived bars.
+  - **Now:** a peak is still located on the unbiased ACF, which doesn't pull peaks short. Its strength is the biased value, pass 1's estimator, and the derived-bar dedupe compares on it.
+- **Small, left as is: the fractional fold's interpolation.** The newest epoch starts on a whole sample and the older ones are linearly interpolated, a fractional-delay low-pass (Laakso et al. 1996). Against an integer period that loses 2–7% of contrast for onsets 0.7–2 frames wide.
+- **Pre-existing, the next question: the level rule (√m) has no noise model.**
+  - Leahy's statistic judges a fold's contrast against its noise, σ²/N_eff (χ² with bins − 1 degrees of freedom; Z²ₙ and the H-test, Bachetti et al. 2021). √m equals the noise-floor ratio of an unweighted fold: reduced χ², not significance.
+  - Measured on clean trains, within one family: ×2/×1 = 0.71–0.79 and ×4/×1 = 0.50–0.62 for plain beats, downbeats up to 4× louder, and kick-snare alternation. Only a downbeat alone reaches about 1. So with fair folds the bar essentially never beats its own beat.
+  - Staging's bars won through unfair (integer) beat folds and inflated derived bars; #537 made the folds fair.
+  - The references don't let levels compete in one argmax. Ellis 2007's TPS2/TPS3 and Davies & Plumbley's comb filter let the bar lags add to the beat's score.
+
+**Fix 1's results:**
+- Unit case 12 (with its wrong variant). Case 7's strength bound is now on the biased estimator. Case 8's wrong variant is the first build as it was, unbiased per-level strengths: with biased per-level strengths the impulse train no longer takes ×3. The breakbeat sweep lands in the beat's family at 9 of 16 tempos (6 before).
+- **Host re-judge, the same rule as step 4:** K_gate +0.022 [+0.009, +0.036] against staging, 13 of 18 up, none down by more than 0.05: **pass**. K_soft +0.022, K_snare +0.035, fold +0.022, and no predictor drops a track by more than 0.05. It is as good as 954916cd, so the fix costs nothing.
+- **The tracker suite:** 2,259 passed, 2 failed. A16's stream choice and A5's novelty now pass. The clap kit still fails.
+  - **New: `s1_switch_mid_cycle` was caught on no scenario.** Its only catches (A12, A16) were switches to a 176-frame cycle: six beats, a derived bar 4 × 44 from the 1.5-beat peak, over music that repeats every four beats. Fix 1 removes exactly that decision.
+  - The corpus parity check catches the mutant on 10 of 18 tracks (`rhythm_signals_corpus.py`, exit 0), so it joins `s3_lock_rule_before` as corpus-only, with the reason in the test.
+- **Fix 1 on the chips** (the same rule, fixed before the jobs: +0.03 on both chips, now against the mean of two staging jobs to absorb the job-to-job shift). Jobs: staging A 652baaf2c6f0, fix 1 42467de88390 (52be931f), staging B 1cf3b12bb849, scored in runs 51298268382, 51422780719 and 51437246845.
+
+| chip | staging A | staging B | fix 1 | fix 1 − mean(A, B) (95%) | up | down by more than 0.05 |
+|---|---|---|---|---|---|---|
+| nRF52840 | 0.403 | 0.392 | 0.429 | +0.032 [+0.010, +0.057] | 13/18 | 0 |
+| ESP32-S3 | 0.391 | 0.386 | 0.418 | +0.0296 [+0.005, +0.057] | 10/18 | 0 |
+
+  - **By the rule, a miss again:** the ESP32-S3 is short by 0.0004. The first job missed on the nRF52840 by 0.003.
+  - The same staging build moved by −0.011 (nRF) and −0.006 (S3) between its two jobs, the size of both shortfalls. Over four chip comparisons on two builds, #537 gives +0.027 and +0.032 on the nRF52840, +0.034 and +0.030 on the S3, and every 95% interval is above 0.
+- **The owner's decision (2026-12-23): adopted on the evidence.** Both chips gain about +0.03, every interval is above 0, the mechanism is audited, and the +0.03 line sits inside the measurement's noise. It merges once the clap-kit test passes.
+- **Left: the clap kit fails on phase, not cycle length.** The kit's kicks fall on beat 0 and beat 1.5 of each bar, so only the bar repeats.
+  - Staging held the 125-frame bar, with every cycle starting on the downbeat (15 of 16 after 10 s).
+  - #537 holds the 31-frame beat, and its cycle starts land at beats 1.0, 1.75, 2.5 and 3.5 of every bar, unevenly. Not one perfect-sound clap after 20 s is in pattern (share 0.0, the rule is ≥ 0.5).
+  - **The cause:** the phase is the peak of a recency-weighted bass-flux fold at the decided period, read at every decision with gain 0.3 (`acfDecide`, `correctPlpPhase`). At the beat this kit's fold has two equal kick peaks, at phase 0 and ½ (one kick a bar each), and the recency weighting makes the latest kick win, so the target flips every beat.
+  - This is a beat-phase defect on off-beat kicks (2-step, trap), not a test premise; staging hid it by holding the bar. The literature picks beat phase with a continuity term or a comb over the beat positions, not a fresh argmax per analysis (Ellis 2007, Davies & Plumbley 2007). Being researched before any design.
+
+### The beat phase on off-beat kicks (2026-12-23; the accent's continuity prior, PR #537)
+
+The clap kit's failure (above) is the beat phase.
+- **The cause:** the accent is the largest value of a recency-weighted bass-flux fold at the decided period, read at every decision. Where the kicks fall on beat 0 and beat 1.5, the beat-length fold has two equal peaks (one kick a bar each, at phases 0 and ½). The newest kick is the largest, so the accent flipped every beat.
+- **What the literature does** (a research pass over papers and reference code):
+  - Every published tracker breaks such a tie by continuity: Davies & Plumbley 2007's context-dependent state (a Gaussian on the predicted beat), BTrack's W2, Ellis 2007's transition cost, madmom's state space.
+  - On bass flux alone no evidence can break it, since both phases get one kick a bar. A comb over metrical positions gives a tie, and PLP (Grosche & Müller 2011) cancels to zero at the beat rate here.
+- **The rule** (`AudioTracker::plpPhasePrior`, mirrored in `acf_reference.h`):
+  - Of the fold's local maxima the accent is the one with the largest height above the mean, times a Gaussian of 0.25 periods in its distance from the bin the running phase predicts. The research's model gave the same results from 0.15 to 0.4.
+  - It picks a peak and never moves one: the refinement reads the raw fold.
+  - It is off on a period jump, where the phase snaps.
+  - There is no threshold and no hold. A real imbalance larger than the prior's ratio wins, and a moved accent wins once the old peak decays.
+  - It replaces the plain largest value (harness `--no-phase-prior=1` is the wrong variant).
+- **Tests:** `test_phase_prior_harness.py`:
+  - the clap kit's cycle starts on one grid, within 0.006 beat (the wrong variant is on none);
+  - a quarter-beat move of the kit at 30 s is followed once the old content has left the ACF's buffer (12.6 s; the period itself is upset until then, prior or not).
+- **Suite changes:**
+  - The clap kit passes.
+  - A17's strict xfail now passes: the chip's fold above sfold on the kicks, 0.541 against 0.467, where it was 0.195 against 0.264. The marker is removed.
+  - A4's no-reset variant now recovers too (0.62 against 0.65), because a steady phase lets S3 relearn either way. Its must-fail is now the reset's real effect, speed: bars 1–4 after the change, 0.54 against 0.46.
+  - The Python fold reference takes the largest value, so its tests run without the prior. The prior's parity is `acf_equivalence.py` against `acf_reference.h`, which passes on every corpus decision.
+  - `rhythm_signals_corpus.py` passes.
+- **Host, the rule set before the run** (K_gate against fix 1: mean ≥ −0.005, 95% lower bound > −0.02, no track down by more than 0.05):
+  - K_gate −0.004 [−0.010, +0.001], no track down by more than 0.05 (lowest trance-infected −0.046): **pass**.
+  - Against staging: K_gate +0.018 [+0.003, +0.034].
+  - **The chip's fold gains +0.021 [+0.010, +0.034] over fix 1 (14 of 18 up);** K_soft unchanged; K_snare −0.004.
+- **Chips** (rule fixed before the jobs: K_gate against the mean of three staging jobs, +0.03 on both chips): fix 2's job `f715f32e5b54` against staging `652baaf2c6f0`, `1cf3b12bb849` and `e6a4825429d3`.
+
+  | chip | staging (three jobs) | fix 2 | fix 2 − staging [95% CI] | up | down > 0.05 | fix 2 − fix 1 |
+  |---|---|---|---|---|---|---|
+  | nRF52840 | 0.403 / 0.392 / 0.385 | 0.432 | +0.039 [+0.017, +0.063] | 13/18 | 0 | +0.002 |
+  | ESP32-S3 | 0.391 / 0.386 / 0.398 | 0.429 | +0.037 [+0.019, +0.058] | 16/18 | 0 | +0.011 |
+
+  **Pass on both chips.** The chip's fold gains +0.043 (nRF) and +0.044 (S3) over staging.
+- The third staging job's scoring run never finished: on a run of switches the exact chance level's sweep reached 10^7 joint rotations. The scorer now bounds the sweep and estimates the same expectation from seeded draws past it, naming the rows (#544). That job's deciding rows were all still exact.
+
+### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
+
+**Research.**
+- Sethares & Staley 1999 (periodicity transforms, small-to-large): keep the shortest period that explains the signal; a longer one only for the power it removes beyond it. Their threshold is a free fraction of power; not adopted.
+- Schwarzenberg-Czerny 1989 (the AoV periodogram) and Davies 1990: phase-binned one-way ANOVA with a known F distribution. Its nested form, the P-periodic model inside the mP-periodic one, is the F test of the extra between-bin variance that √m approximated.
+- The half-period problem of eclipsing binaries: period searches return P/2 when the two minima look alike, and 2P is accepted only when odd and even epochs differ beyond their errors (Kepler's odd/even depth test; about 3σ in light-curve work). The same question as "do the beats differ?".
+- Gouyon & Herrera 2003: the meter is the period at which beat segments recur.
+- Effective samples: Bartlett's AR(1) correction τ = (1 + ρ₁)/(1 − ρ₁) for correlated frames; Kish's effective n for the recency-weighted epochs.
+
+**A flaw in the textbook test here.** The sampled ODF is not exactly beat-periodic below a frame. Where mP is near a whole number of frames, each beat position keeps the same sub-frame offset every bar, so beat peaks differ by alignment ripple, deterministically. With little noise (isochronous trains) a pure noise test would accept ×3 at 29.3 frames: the integer bias again. The test therefore compares beat positions by area within the scorer's own tolerance: a box sum over ±3 frames (±50 ms, the pattern-lock hit window). Area under a peak barely depends on its alignment, and two beats whose events agree within the window predict the same hits.
+
+**Design (replaces √m; no new penalty).**
+1. Every candidate with multiplier M > 1, ordinary or derived, is tested against its sub-period P/d (d = 2 for even M: ×2 against the beat, ×4 against the half-bar; d = 3 for ×3). In pass 2's own epoch loop each bar epoch's d sub-segments are read at start + kP/d, box-summed, and accumulated per class (sum, sum of squares, the lag-1 residual product), with the epoch's recency weight.
+2. Z = between-class mean square / within-class mean square, with ν₁ = (d − 1)·L/τ and ν₂ = (n_eff − 1)·d·L/τ. The candidate is accepted when Z > 1 + 3·√(2/ν₁ + 2/ν₂) (3σ of F's normal approximation); a rejected candidate is not scored.
+3. Score = strength × √max(0, var − noise) × prior × derived scale, with noise the fold's mean per-bin variance of the weighted mean. No √m.
+
+**Gate (set before any number).**
+- Step 0, tests: unit cases for beats that differ (a bar level at ≥ 90% of 120–180 BPM; √m restored ≤ 50%) and the isochronous sweep (×3 never, ×1 ≥ 24 of 31). Mutants: no box sum must fail the sweep, or the box sum goes; accept-always must fail it. Firmware equals the reference on every edm/ decision. The full suite passes with no test rewritten for this change, the three above included.
+- Gate 1, against the current PR head: each in-family share at most 0.02 below it; four-on-the-floor ×3 = 0.
+- Gate 2 (K_gate, bar null): against staging, the PR's gate (≥ +0.02, CI above 0, at most 3 tracks down by more than 0.05); against the current head, the CI's lower bound ≥ −0.01.
+- On a miss: one mechanism fix, then it goes; 3σ and ±3 frames are not tuned. A Gate 2 loss against the head is adopted only as an explained trade. Then the chip job (both chips, +0.03, bar null deciding).
+
+**Built, and what building found (2026-12-22; no track number was read, Gates 1 and 2 never ran).** Unit cases first, then the full tracker suite at each step.
+- **The envelope.** The ±3 box alone let ×3 through on case 9 (z 7.5 at 146 BPM): onsets land on whole frames, so each beat keeps its own quantization offset. Each class is now read at whole frames and compared with every other class within a ±2-bin LB_Keogh envelope (Keogh & Ratanamahatana 2005; the onset's floor < 1 frame plus the read's rounding ≤ 0.5).
+- **The tempo prior** (case 10 at 27 of 31): a true bar generated as ×2 of the 2-beat peak was weighed as a 64 BPM beat. The prior now reads the best beat among every pass-1 peak the candidate is a whole number of (Klapuri, Eronen & Astola 2006's joint levels), and those ratios give the divisors tested. Sound on its own, independent of the test.
+- **Five statistical flaws, each fixed by its published method:**
+  - the between-class term on the pairwise scale, 2q/(q − 1) too large;
+  - the AR(1) τ, Bartlett's factor for a mean, where a mean square needs the Greenhouse–Geisser ε (1959; Box 1954) on heteroscedastic, correlated bins;
+  - F's linear normal approximation, 3.8 where the 3σ point is about 6.6 at ν₁ ≈ 2 (now Paulson's transform);
+  - recency weights in the test, where the AoV weighs every cycle alike;
+  - an explained candidate dropped rather than scored at its sub-period (Sethares & Staley's smallest explaining period).
+- **A minimum of 5 epochs**, derived from a null simulation (impulse trains with hits dropped at random): at 2 to 3 epochs the F null accepted 0.8–3.7 % against 0.13 %. No test can claim 3σ from two repetitions: a distribution-free one over 2 epochs × 3 classes has 15 partitions, p ≥ 0.067. Unit case 12 held it.
+- **The suite never passed:** 12 → 9 → 5 → 12 failures. A16 and the clap kit passed at times; A5's novelty came back. Each fix traded one scenario set for another.
+- **The root none of them reaches.** Where the music repeats every two beats on one source and every beat on another (A14's backbeat over four-on-the-floor kicks, A11, A16), the ×2 verdict sits at its threshold and flips every few hundred ms. ×1 and ×2 score alike, so the decision flaps. Reading every verdict on every source made it worse (A3's breakdown took ×3/×4); an upward step (a period a multiple shows more than becomes the multiple) changed nothing. √m had decided that boundary for ×1, for good. Holding the verdict needs hysteresis, i.e. a period hold, which the owner ruled out.
+- **By the gate's rule it goes.** This PR stays at its own-peak form with its three scenario failures. The work is kept off the repo (a local branch and patches). Not to be rebuilt without an answer for the boundary (§10 item 10). What stands: √m measures a bar's extra structure against the beat's contrast, not noise; the prior should read the best-explaining beat.
 
 ### Unlabelled repeats are don't-care (2026-12-22; a scorer change, host re-score, report only)
 

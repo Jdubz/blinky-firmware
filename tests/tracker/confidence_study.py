@@ -59,6 +59,12 @@ PEAK_MIN = 0.5
 T3_OFFSET_S = 0.0
 OFFSET_SEARCH_S = np.arange(-0.100, 0.1001, 0.004)   # the cross-check's grid (t3_offset_search), never T3's offset
 NULL_DRAWS = 20
+# expected_lock_windows' bound on its sweep's live states (the joint rotations of the groups alive at once). Past it
+# the same expected counts come from EXACT_SAMPLED_DRAWS seeded draws of the same null (2026-12-24: dnb-liquid-jungle
+# on staging, chip job e6a4825429d3, six cycles within 2 s from a run of switches: 10^7 joint rotations, the scorer
+# never finished).
+EXACT_MAX_STATES = 100_000
+EXACT_SAMPLED_DRAWS = 4000
 
 ROW_SIGNALS = ["plp_conf", "rhythm", "periodicity", "acf_peak", "reliability", "nn_agree"]  # beatStability retired (phase 1)
 # The firmware's coupled-rhythm signals (plan phase 3), when the harness writes them.
@@ -738,7 +744,8 @@ def null_groups(cycles: list, h: int) -> list:
 
 
 def expected_lock_windows(groups: list, anchors_t, span: tuple[float, float], starts: list[float], q: float,
-                          weights=None, tol: float = PL_TOL, dontcare=None) -> dict:
+                          weights=None, tol: float = PL_TOL, dontcare=None,
+                          max_states: int = EXACT_MAX_STATES, sampled_draws: int = EXACT_SAMPLED_DRAWS) -> dict:
     """lock_windows' per-window counts expected under the null, exactly: the chance level without draws (2026-12-22;
     owner: "build the exact chance level in the scorer"). groups: (start, period s, predicted times, ...) as
     rotate_cycles reads them; each is rotated by a uniform whole number k of the music's 16ths q, k in [0, n),
@@ -752,6 +759,12 @@ def expected_lock_windows(groups: list, anchors_t, span: tuple[float, float], st
     predictions counted with the state's probability. A group is born tol before its start (no earlier item reaches its
     predictions) and leaves the state once its last prediction is in a cluster; identical states merge, so the work
     is the live groups' rotations, not their product over the track. Exact: the same matching on the same clusters.
+    The work is the product of the live groups' rotation counts, so where many cycles overlap (a run of switches,
+    each wrap predicting its whole next period) no sweep finishes: past max_states live states the same expectation
+    is estimated instead, from sampled_draws joint rotations drawn uniformly (seeded: SEED), each matched by lock_match
+    over the track; P(anchor matched) and the unmatched predictions' weights are their means over the draws, and the
+    windows' counts and F come from them as from the sweep's (the same ratio of expected counts, never a mean of F).
+    "null" says which: "exact", or "sampled:<draws>" with "states" the count that stopped the sweep.
     Returns lock_windows' keys for the counts (Mw, Uaw, up, m, ua; floats), F_f / F_u from them, scored, anchored."""
     if not q > 0:
         raise ValueError(f"the 16th must be > 0 s, not {q}")
@@ -845,9 +858,28 @@ def expected_lock_windows(groups: list, anchors_t, span: tuple[float, float], st
             key = (st, (ai, pt, ci), now)
             nxt[key] = nxt.get(key, 0.0) + pr
         states = nxt
-    for (st, cl, last), pr in states.items():
-        st, cl, last = advance(st, cl, last, math.inf, pr)
-        decide(cl, pr)
+        if len(states) > max_states:
+            too_many = len(states)
+            break
+    else:
+        too_many = 0
+    if too_many:
+        pa[:] = 0.0
+        up_t.clear()
+        up_p.clear()
+        rng = np.random.default_rng(SEED)
+        aidx = np.flatnonzero(ins)
+        w = 1.0 / sampled_draws
+        for _ in range(sampled_draws):
+            pred = [t for r in rot for t in r[int(rng.integers(0, len(r)))]]
+            _, matched, un, _ = lock_match(at[aidx], np.asarray(pred, float), span, tol, dc if len(dc) else None)
+            pa[aidx[matched]] += w
+            up_t.extend(float(u) for u in un)
+            up_p.extend([w] * len(un))
+    else:
+        for (st, cl, last), pr in states.items():
+            st, cl, last = advance(st, cl, last, math.inf, pr)
+            decide(cl, pr)
     ut, upp = np.asarray(up_t, float), np.asarray(up_p, float)
     nan = float("nan")
     out: dict = {k: [] for k in ("F_f", "F_u", "m", "ua", "up", "Mw", "Uaw", "scored", "anchored")}
@@ -872,6 +904,8 @@ def expected_lock_windows(groups: list, anchors_t, span: tuple[float, float], st
         out["Uaw"].append(Ua)
         out["scored"].append(True)
         out["anchored"].append(bool(a.any()))
+    out["null"] = f"sampled:{sampled_draws}" if too_many else "exact"
+    out["states"] = too_many
     return out
 
 
