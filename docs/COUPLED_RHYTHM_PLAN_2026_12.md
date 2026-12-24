@@ -6839,6 +6839,13 @@ What it doesn't touch: cross-family competition (×3 against ×4, derived 2L/3),
 
 Read beside (a) and (b): in-family switches a minute, K_gate on the bar null, and the clap kit, A16 and A5. If (a) holds K_gate and removes the in-family switches, design it (rule and gate set first). If K_gate drops, find which tracks lose and why before anything else.
 
+**The what-if, run (2026-12-24; branch `exp/beat-level-whatif`, harness switches `--beat-level`, `--snare-at-bar`; host, the 18 reviews, bar null, 5 shifts; rule set before the run):**
+- **(a) drops.** K_gate −0.053 [−0.119, +0.003], 7 tracks down by more than 0.05. Within-family switches 4.9 → 1.9 a minute; cross-family 10.3 → 14.2. (b) is the same (−0.053).
+- **The level restriction alone** (K_soft, which doesn't read the snare switch): −0.043, nearly all on dnb-liquid (0.546 → 0.103), trap (0.254 → 0.086) and garage (0.249 → 0.142).
+- **K_snare at the bar alone** (s): neutral on the mean (+0.003 ± 0.041) but a trade. It helps the broken beats (amapiano +0.105, dnb-energetic +0.051, trap +0.048) and costs the steady four-on-the-floor tracks (techno-deep −0.216, trance-party −0.150), where the bar fold's fewer epochs cost what the beat fold had.
+- **Why:** on those three tracks staging decides the true beat's ×4 bar (1.40, 1.73, 1.85 s; 44–74% of decisions). Their kicks (16ths 0, 6, 10) aren't periodic at the beat, so the beat's own fold has no contrast. Without its bar the true beat can't win, and a 3:2 or other-family period does (0.53, 0.54, 0.69 s). **The bar is the evidence that picks the family, not only its rival.** Removing rivals is not the same as making levels support the beat.
+- **Next candidate** (a diagnostic, rule first): keep every level as evidence (today's argmax) and make the cycle level-invariant: the decided family's beat × `barMultiple`. A within-family level change then can't move the cycle, and no level is removed.
+
 ### The nested-period test (2026-12-22; designed, gate set, built: failed step 0, shelved)
 
 **Research.**
