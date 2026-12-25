@@ -22,7 +22,8 @@ import snare_stage_d_ref as R
 
 REPO = Path(__file__).resolve().parents[2]
 HEADER = REPO / "blinky-things" / "audio" / "SnareWeights.h"
-SNARE_COLUMNS = ("snare_decided", "snare_events", "snare_p")
+# ver_p is the onset verifier's: SnareScore::pHit carried to each pick (2026-12-24), so it follows the score by design
+SNARE_COLUMNS = ("snare_decided", "snare_events", "snare_p", "ver_p")
 # The pattern lock signal's columns: under a rule that reads snare events (K_snare, K_soft, K_gate: the chips' default)
 # they follow the score by design (plan §9, "K_gate on the chips"); under K they must not.
 PL_COLUMNS = ("pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")
