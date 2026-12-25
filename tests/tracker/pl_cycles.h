@@ -8,7 +8,9 @@
 // pQ / 65536 frames; its predicted bins are the mask's set bits (byte i's bit k is bin 8 i + k), bin j at j / len of the
 // period from the start. --pl-mem-dump writes, after the same calls, frame,memories,w_F,w_S3,w_T,template,s3_period,
 // s3_bins|F|S3|T (K_mem's memories present, bits PatternLockSignal::MEM_F | MEM_S3 | MEM_T, their normalised weights
-// in 1/255, S3's view, and each memory's own reading as bins of the cycle; tracker_harness.cpp).
+// in 1/255, S3's view, and each memory's own reading as bins of the cycle; tracker_harness.cpp). --pl-gate-dump writes,
+// after the same calls, frame,rate,gate_soft,has_q,q,q_soft,has_rep,rep_map,has_peak,peak_map (the switch rate per
+// minute and K_gate's choice, the trust Q and K_q's choice under the run's gate, and Q's two map values; plan 5.3b).
 //
 // Placement (as the scorers placed the harness's cycles, confidence_study.report_start and pattern_lock_study's
 // lock_cycles before the Python was retired): the frame clock is RhythmSignals' spectral frames, 62.5 a second (frame
@@ -23,8 +25,8 @@
 //
 // Must-fail mutants (PLS_MUTANT, built by tests/tracker/test_pl_cycles.sh; 0 in every real build): 1 the lag's sign
 // flipped, 2 bins at j P / (len + 1), 5 the frame clock at the loop's 60 fps, 6 the start at the report frame (back
-// ignored), 8 the memory majority read as w > 127 of 255 (two rounded halves each counted). Mutants 3, 4 and 7 are in
-// study_stats.h.
+// ignored), 8 the memory majority read as w > 127 of 255 (two rounded halves each counted), 9 K_q's share of cycles on
+// K_soft read from K_gate's choice. Mutants 3, 4 and 7 are in study_stats.h.
 
 #include <cstdint>
 #include <cstdio>
@@ -284,6 +286,72 @@ inline bool carried(const MemLine& m, int k) {
     int others = 0;
     for (int j = 0; j < 3; j++) others += j == k ? 0 : m.w[j];
     return PLS_MUTANT == 8 ? 2 * m.w[k] > 255 : m.w[k] > others;
+}
+
+// One --pl-gate-dump line: frame,rate,gate_soft,has_q,q,q_soft,has_rep,rep_map,has_peak,peak_map (plan 5.3b).
+struct GateLine {
+    long long frame = 0;
+    double rate = 0;          // the switch rate, per minute (K_gate's)
+    bool gateSoft = false;    // K_gate read K_soft
+    bool hasQ = false;
+    double q = 0;             // RhythmSignals' trust Q at the report
+    bool qSoft = false;       // K_q read K_soft (under the run's --pl-q-gate)
+    bool hasRep = false, hasPeak = false;
+    double rep = 0, peak = 0;   // Q's two map values
+};
+
+// The gate dump, one line per record (the same cycle calls, frame for frame). Flags are 0 or 1, the rate >= 0, Q and
+// the maps in [0, 1].
+inline std::vector<GateLine> parseGateDump(const std::vector<std::string>& lines, const std::vector<Record>& recs,
+                                           const std::string& name) {
+    if (lines.size() != recs.size())
+        throw std::runtime_error(name + ": " + std::to_string(lines.size()) + " gate lines for " +
+                                 std::to_string(recs.size()) + " cycle records");
+    std::vector<GateLine> out;
+    for (size_t i = 0; i < lines.size(); i++) {
+        const std::string where = name + ":" + std::to_string(i + 1);
+        const std::string& line = lines[i];
+        long long f = 0;
+        int gs = 0, hq = 0, qs = 0, hr = 0, hp = 0, used = 0;
+        double rate = 0, q = 0, rp = 0, pk = 0;
+        if (std::sscanf(line.c_str(), "%lld,%lf,%d,%d,%lf,%d,%d,%lf,%d,%lf%n", &f, &rate, &gs, &hq, &q, &qs, &hr, &rp, &hp,
+                        &pk, &used) != 10 ||
+            used != static_cast<int>(line.size()))
+            throw std::runtime_error(where + ": not frame,rate,gate_soft,has_q,q,q_soft,has_rep,rep_map,has_peak,"
+                                     "peak_map: " + line);
+        if (f != recs[i].frame)
+            throw std::runtime_error(where + ": frame " + std::to_string(f) + " against the record's " +
+                                     std::to_string(recs[i].frame));
+        auto flag = [](int x) { return x == 0 || x == 1; };
+        auto unit = [](double x) { return x >= 0.0 && x <= 1.0; };
+        if (!flag(gs) || !flag(hq) || !flag(qs) || !flag(hr) || !flag(hp) || !(rate >= 0.0) || !unit(q) || !unit(rp) ||
+            !unit(pk))
+            throw std::runtime_error(where + ": a malformed gate line: " + line);
+        GateLine g;
+        g.frame = f;
+        g.rate = rate;
+        g.gateSoft = gs != 0;
+        g.hasQ = hq != 0;
+        g.q = q;
+        g.qSoft = qs != 0;
+        g.hasRep = hr != 0;
+        g.rep = rp;
+        g.hasPeak = hp != 0;
+        g.peak = pk;
+        out.push_back(g);
+    }
+    return out;
+}
+
+inline std::vector<GateLine> readGateDump(const std::string& path, const std::vector<Record>& recs) {
+    return parseGateDump(readLines(path), recs, path);
+}
+
+// Which choice a row's share of cycles on K_soft reads: K_gate's or K_q's.
+enum class Soft { NONE, GATE, Q };
+inline bool readSoft(const GateLine& g, Soft s) {
+    if (s == Soft::NONE) throw std::runtime_error("a share of K_soft for a row without a gate");
+    return s == Soft::GATE || PLS_MUTANT == 9 ? g.gateSoft : g.qSoft;
 }
 
 // The windows [s, s + WIN_S] that lie in [t, t + span] (plan 4b's after_mask, 15 s after a boundary).

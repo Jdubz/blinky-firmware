@@ -301,7 +301,7 @@ void SerialConsole::registerTrackerSettings() {
     settings_.registerBool("plpfoldfrac", &audioCtrl_->plpFoldFractional, "tracker",
         "Fold accent + pattern at the fractional period (plan 4g; 0 = integer, the old fold)");
     settings_.registerUint8("plvariant", &audioCtrl_->patternLockVariant, "tracker",
-        "Pattern lock signal's predicted hits (plan 4.27; reported only): 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate, 6 K_mem",
+        "Pattern lock signal's predicted hits (plan 4.27; reported only): 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate, 6 K_mem, 7 K_q",
         0, PatternLockSignal::VARIANTS - 1, nullptr, false);
 
     // Rhythm activation
