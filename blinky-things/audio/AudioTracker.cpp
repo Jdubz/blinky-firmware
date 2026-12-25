@@ -1481,15 +1481,18 @@ void AudioTracker::signalsDecision(float periodF) {
     if (!rhythmSignalsEnabled) return;
     const uint32_t xRs = time_.costExceptions();
     const uint32_t vo0 = RsProfile::acc()[RsProfile::VOTES];
+    const uint32_t ta0 = RsProfile::acc()[RsProfile::TATUM];
     const uint32_t tRs = time_.costTicks();
     rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_);
     const uint32_t dDe = time_.costTicks() - tRs;
     const uint32_t vo = RsProfile::acc()[RsProfile::VOTES] - vo0;
+    const uint32_t ta = RsProfile::acc()[RsProfile::TATUM] - ta0;
     // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
     const bool cleanD = time_.costExceptions() == xRs;
     rsFrameUs_ += dDe;
-    rsSpan(RS_STAGE_DECISION, dDe - vo, cleanD);    // S1 and S2's agreement
-    if (vo) rsSpan(RS_STAGE_VOTES, vo, cleanD);     // S2's event votes (the inter-event-interval modes)
+    rsSpan(RS_STAGE_DECISION, dDe - vo - ta, cleanD);   // S1 and S2's agreement
+    if (vo) rsSpan(RS_STAGE_VOTES, vo, cleanD);         // S2's event votes (the inter-event-interval modes)
+    if (ta) rsSpan(RS_STAGE_TATUM, ta, cleanD);         // the hi-hat grid's tau (plan 4.16)
 #ifdef BLINKY_HOST_HARNESS
     if (signalsTraceHook_) {
         const float in[8] = {static_cast<float>(signalFrame_), periodF,

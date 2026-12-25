@@ -302,9 +302,10 @@ public:
     // RS_STAGE_DECISION is S1 and S2's agreement; S2's event votes are RS_STAGE_VOTES. The pattern-sequence table's and
     // the cycle choice's stages (after S3) went with them on 2026-12-08: the snare and the votes moved up two. The
     // pattern lock signal's cycle work (plan 4.27: the check and the fold) is RS_STAGE_PATTERN_LOCK, appended
-    // 2026-12-10 (RS_STAGE_S3 no longer includes it).
+    // 2026-12-10 (RS_STAGE_S3 no longer includes it). The hi-hat grid's tau at a decision (plan 4.16) is RS_STAGE_TATUM,
+    // appended 2026-12-24 (RS_STAGE_DECISION no longer includes it).
     enum RsStage { RS_STAGE_KE_BANDS = 0, RS_STAGE_PICKERS, RS_STAGE_KICK_EVIDENCE, RS_STAGE_DECISION, RS_STAGE_S3,
-                   RS_STAGE_SNARE, RS_STAGE_VOTES, RS_STAGE_PATTERN_LOCK, RS_STAGES };
+                   RS_STAGE_SNARE, RS_STAGE_VOTES, RS_STAGE_PATTERN_LOCK, RS_STAGE_TATUM, RS_STAGES };
     uint32_t getRsStageUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].mean : 0; }
     uint32_t getRsStageMaxUs(int k) const { return (k >= 0 && k < RS_STAGES) ? rsStageCost_[k].maxClosed : 0; }
     // The code's own time (audio/RsOwnTime.h): per stage, its mean per call over the spans no interrupt landed in

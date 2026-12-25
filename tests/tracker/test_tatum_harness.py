@@ -1,5 +1,5 @@
-"""L2 and L4 for the hi-hat grid's what-if (plan 4.16): the full harness on synthetic audio, tau from the reference on
-the harness's own frame dump (tatum_whatif), the filters applied through --tatum-filter.
+"""L2 and L4 for the hi-hat grid (plan 4.16): the full harness on synthetic audio, tau from the chip's own Tatum
+(RhythmSignals, --tatum-dump and --tatum-decisions; tatum_whatif), the filters applied through --tatum-filter.
 
 Asserted:
   A5, A6, A8     hats on 8ths: tau within 2% of the 8th; present on every frame once the window has filled (A5: but
@@ -10,11 +10,15 @@ Asserted:
                  held x1.5) and H1 keeps them there; H2 and both put every decision after 8 s in the beat's family,
                  and T3 against the truth kicks doesn't fall (it rose while the hook-off run held x1.5)
   A6             the period right and tau present: every filter leaves the decisions unchanged (no loss)
-  every run      the dump's keep equals tatum_ref.keep on the same tau and periods (the C++ filter is the
-                 reference's); the frame dump's high flux is identical with the hook on and off (tau stays valid)
-  L4             --tatum with --tatum-filter=0: rows, signals trace and pattern dump byte-identical to no --tatum
-  R3             tau is identical with the pattern bias at 0.3 and at 0 on A1 with graded ghost hats; a tatum read from
-                 the picked onsets (the frame dump's pulse) differs (the mutant)
+  every run      the filter's tau at each snapshot is the chip's per-frame tau at that frame; its actions follow the
+                 abstain rule; tau, the high flux and the frame clock are identical with the hook on and off (tau stays
+                 valid). At each decision the chip's tau is its per-frame tau, tatumOk is present exactly where tau and
+                 a period are, and agree_t equals agree where tau is absent (the reported outputs)
+  L4             --tatum-filter=0: rows, signals trace, pattern, ACF and frame dumps byte-identical to no hook
+  R3             tau (present: 8th hats) is identical with the pattern bias at 0.3 and at 0 with graded ghost hats; the
+                 chip's tatum fed the picked onsets instead (--rs-driver with the frame dump's pulse as its high flux)
+                 differs (the mutant)
+The L1 known answers, and Tatum::ok's and the vote family's, are tests/unit/test_tatum.cpp's (C++, with mutants).
 Reported: A5's decisions (today mostly x1.5; H2 moves them into the family) and A13h's shares with the hook off.
 
 Needs the host harness: TRACKER_HARNESS=build/tracker_harness. Each test prints what it measured.
@@ -28,10 +32,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+import subprocess
+
 import confidence_study as C
 import harness_lag as HL
 import synth as S
-import tatum_ref as T
 import tatum_whatif as W
 
 EXE = os.environ.get("TRACKER_HARNESS")
@@ -90,7 +95,7 @@ def test_8th_hats_read_the_8th(name, tmp_path_factory):
         fill_start = (np.floor(t / bar / 8) * 8 + 7) * bar
         fill_start = np.where(fill_start > t, fill_start - 8 * bar, fill_start)
         assert np.isfinite(tau).mean() >= 0.98
-        assert np.all(t - fill_start <= T.WINDOW / FPS + bar), t
+        assert np.all(t - fill_start <= W.WINDOW / FPS + bar), t
     else:
         assert np.isfinite(tau).all()
     assert np.nanmax(np.abs(tau / want - 1)) <= 0.02
@@ -156,31 +161,62 @@ def test_a5_reported(tmp_path_factory):
         print(f"\nA5 {m}: {shares(multiples(r[m], beat))} {W.actions(r[m])} T3 {t3_truth(r[m], truth):.3f}")
 
 
-# --- the filter is the reference's; tau stays valid -------------------------------------------------------------------
+# --- the filter reads the chip's tau; tau stays valid; the reported outputs -------------------------------------------
 
 
 @pytest.mark.parametrize("name", ["A5", "A6", "A13h"])
-def test_filter_parity_and_input_identity(name, tmp_path_factory):
+def test_filter_reads_the_chips_tau_and_input_identity(name, tmp_path_factory):
     r, _, _ = wi(name, tmp_path_factory)
     tau_by = dict(zip(r["sframe"].tolist(), r["tau"].tolist()))
-    off_fr = r["off"].run.frames
+    off = r["off"]
     for m in ("H1", "H2", "both"):
         v = r[m]
-        # the tatum's input (the high flux on RhythmSignals' clock) is the same with the filter on: the picks and
-        # everything after the decision may move, the spectral front end doesn't
+        # the tatum's input (the high flux on RhythmSignals' clock) and tau itself are the same with the filter on:
+        # the picks and everything after the decision may move, the spectral front end doesn't
         for col in ("t", "sframe", "highflux"):
-            assert np.array_equal(v.run.frames[col], off_fr[col]), col
+            assert np.array_equal(v.run.frames[col], off.run.frames[col]), col
+        assert np.array_equal(v.sframe, off.sframe) and np.array_equal(v.tau, off.tau, equal_nan=True)
         f = v.filt
         bad = 0
         for sf in np.unique(f["sframe"]):
             rows = f[f["sframe"] == sf]
-            tau = tau_by.get(int(sf), float("nan"))
-            want_tau = np.float32(tau) if np.isfinite(tau) else np.float32(0.0)
-            assert all(np.float32(t) == want_tau for t in rows["tau"])     # %.9g of a float32: exact as float32
-            keep, act = T.keep([float(p) for p in rows["period"]], tau, W.MODES[m])
-            bad += int(list(rows["keep"].astype(bool)) != keep or rows["action"][0] != act)
-        print(f"\n{name} {m}: {len(np.unique(f['sframe']))} decisions, {bad} differ from tatum_ref.keep; {W.actions(v)}")
+            tau = tau_by[int(sf)]
+            want = np.float32(tau) if np.isfinite(tau) else np.float32(0.0)
+            bad += int(not all(np.float32(t) == want for t in rows["tau"]))   # %.9g of a float32: exact
+            act, keep = rows["action"][0], rows["keep"].astype(bool)
+            assert all(a == act for a in rows["action"])
+            if act in ("absent", "abstain"):
+                assert keep.all() and ((act == "absent") == (want == 0))
+            else:
+                assert act == "filter" and keep.any() and want > 0
+        print(f"\n{name} {m}: {len(np.unique(f['sframe']))} decisions, tau differs from the per-frame dump on {bad}; "
+              f"{W.actions(v)}")
         assert bad == 0
+
+
+@pytest.mark.parametrize("name", ["A5", "A13h", "A1"])
+def test_reported_outputs_at_each_decision(name, tmp_path_factory):
+    r, _, _ = wi(name, tmp_path_factory, ("both",))
+    off = r["off"]
+    dec = off.dec
+    tau_by = dict(zip(off.sframe.tolist(), off.tau.tolist()))
+    assert len(dec) > 100
+    for row in dec:
+        tau = tau_by[int(row["frame"])]
+        assert np.array_equal(row["tau"], np.float32(tau), equal_nan=True) or np.float32(row["tau"]) == np.float32(tau)
+        assert np.isnan(row["tatum_ok"]) == (not np.isfinite(tau) or not row["g"] > 0)
+        if not np.isfinite(tau):
+            assert np.array_equal(row["agree_t"], row["agree"], equal_nan=True)
+        assert np.isnan(row["agree_t"]) == np.isnan(row["agree"])   # both need the same evidence
+    present = np.isfinite(dec["tau"])
+    print(f"\n{name}: {len(dec)} decisions, tau present {present.mean():.3f}, tatumOk true "
+          f"{np.nanmean(dec['tatum_ok']) if present.any() else float('nan'):.3f}, agree_t > agree on "
+          f"{np.mean(dec['agree_t'] > dec['agree']):.3f}")
+    # the rows carry the last decision's values: their tatum column is one of the decisions' (or nan before the first)
+    rows = np.genfromtxt(off.run.rows_path, delimiter=",", names=True)
+    seen = set(np.float32(dec["tau"][present]).tolist())
+    rt = rows["tatum"][np.isfinite(rows["tatum"])]
+    assert all(any(abs(x - y) <= 1e-5 for y in seen) for x in np.unique(np.round(rt, 5)))
 
 
 # --- L4 -----------------------------------------------------------------------------------------------------------------
@@ -190,7 +226,7 @@ def test_filter_parity_and_input_identity(name, tmp_path_factory):
 def test_l4_hook_off_is_byte_identical(name, tmp_path_factory):
     r, _, p = wi(name, tmp_path_factory)
     d = tmp_path_factory.mktemp(f"tat_l4_{name}")
-    v = W.run_variant(EXE, p, d, 0, r["tau_file"])
+    v = W.run_variant(EXE, p, d, 0)
     acts = W.actions(v)
     assert acts["off"] > 0 and acts["off"] == sum(acts.values())
     for k in ("rows", "sig", "pat", "acf", "frames"):
@@ -201,7 +237,7 @@ def test_mutant_filter_on_by_default_fails_l4(tmp_path_factory):
     """A filter that acts with --tatum-filter=0 (here: mode 3 standing in) changes the rows on A13h."""
     r, _, p = wi("A13h", tmp_path_factory)
     d = tmp_path_factory.mktemp("tat_l4m")
-    v = W.run_variant(EXE, p, d, 3, r["tau_file"])
+    v = W.run_variant(EXE, p, d, 3)
     assert Path(v.run.files["rows"]).read_bytes() != Path(r["off"].run.files["rows"]).read_bytes()
 
 
@@ -210,9 +246,11 @@ def test_mutant_filter_on_by_default_fails_l4(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def ghosts(tmp_path_factory):
-    """A1 plus graded off-pattern ghost hats (test_rhythm_harness.ghosts' construction), where the bias moves picks."""
+    """Four on the floor with closed hats on every 8th (a tatum the high flux carries: A1's off-beat hats read absent,
+    which made the R3 identity vacuous until 2026-12-24), plus graded off-pattern ghost hats on odd 16ths
+    (test_rhythm_harness.ghosts' construction), where the bias moves picks."""
     tr = S.Track(60, seed=0)
-    tr.bars(S.FOUR_FLOOR, 128, 0.0, 32)
+    tr.bars({"K": [0, 4, 8, 12], "S": [], "H": [0, 2, 4, 6, 8, 10, 12, 14]}, 128, 0.0, 32)
     rng = np.random.default_rng(5)
     step = 60 / 128 / 4
     for b in range(32):
@@ -221,8 +259,8 @@ def ghosts(tmp_path_factory):
     d = tmp_path_factory.mktemp("tat_ghosts")
     p = d / "g.pcm"
     tr.render().tofile(p)
-    on = W.run_variant(EXE, p, d / "on", 0, None, ["--onset-pattern-bias=0.3"]).run
-    off = W.run_variant(EXE, p, d / "off", 0, None, ["--onset-pattern-bias=0"]).run
+    on = W.run_variant(EXE, p, d / "on", None, ["--onset-pattern-bias=0.3"])
+    off = W.run_variant(EXE, p, d / "off", None, ["--onset-pattern-bias=0"])
     return on, off
 
 
@@ -232,11 +270,25 @@ def r3_same(a: np.ndarray, b: np.ndarray) -> bool:
 
 def test_r3_tau_is_unbiased(ghosts):
     on, off = ghosts
-    assert r3_same(W.tatum_of(on)[1], W.tatum_of(off)[1])
+    assert np.isfinite(on.tau).any()      # the scene has a tatum: the test can see a change
+    assert r3_same(on.tau, off.tau)
 
 
-def test_mutant_tatum_from_picks_fails_r3(ghosts):
+def tau_from_picks(v: W.Variant, d: Path) -> np.ndarray:
+    """The mutant: the chip's tatum (RhythmSignals through --rs-driver) fed the frame dump's picks as its high flux."""
+    d.mkdir(parents=True, exist_ok=True)
+    fr = v.run.frames
+    pulse = np.clip(np.asarray(fr["pulse"], np.float32), 0, 1)
+    zeros = ",0" * 11
+    calls = "".join(f"F,{int(f)},0,{float(x):.9g},0{zeros}\n" for f, x in zip(fr["sframe"], pulse))
+    subprocess.run([EXE, f"--rs-driver={d}"], input=calls, text=True, check=True, capture_output=True)
+    t = np.genfromtxt(d / "tatum.csv", delimiter=",", names=True)
+    return np.where(t["tau"] > 0, t["tau"], np.nan)
+
+
+def test_mutant_tatum_from_picks_fails_r3(ghosts, tmp_path):
     on, off = ghosts
-    picks = lambda run: T.tatum_series(np.clip(np.asarray(run.frames["pulse"], np.float32), 0, 1))  # noqa: E731
-    assert not np.array_equal(on.frames["pulse"], off.frames["pulse"])   # the bias moved picks: the test can see it
-    assert not r3_same(picks(on), picks(off))
+    assert not np.array_equal(on.run.frames["pulse"], off.run.frames["pulse"])   # the bias moved picks: visible
+    a, b = tau_from_picks(on, tmp_path / "on"), tau_from_picks(off, tmp_path / "off")
+    print(f"\nfrom picks: tau present {np.isfinite(a).mean():.3f} / {np.isfinite(b).mean():.3f}")
+    assert not r3_same(a, b)

@@ -7,7 +7,9 @@
 //               event a percussive column above the kick band or a bass note?); S5 phase synchrony (4.8, Synchrony.h): each
 //               kick event against the nearest kick position the tracker's fold predicts (the pattern lock's reference)
 //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
-//               period in force and with the lock (4.6)
+//               period in force and with the lock (4.6); the hi-hat grid (4.16, Tatum.h): the tatum of the high band's
+//               last 4.1 s (pushed each onFrame), whether today's period is a tatum multiple, and S2's agreement with
+//               the tatum's vote added
 //   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7). The
 //               pattern-sequence table (4.18) and the cycle choice (4.24) that rode on S3's cycles were removed
 //               2026-12-08: neither beat the fold's own rule on the same kick input (plan section 9)
@@ -40,12 +42,13 @@
 #include "PatternLockSignal.h"
 #include "SnareScore.h"
 #include "Synchrony.h"
+#include "Tatum.h"
 
 // Cost profile (plan L6; json info rsStageUs): time spent in the stages inside RhythmSignals' calls, read by
 // AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
 // timing only, no output depends on it. now() is unset (nullptr) in the unit tests: nothing is timed there.
 struct RsProfile {
-    enum Stage : uint8_t { KICK_EVIDENCE = 0, VOTES, PATTERN_LOCK, COUNT };
+    enum Stage : uint8_t { KICK_EVIDENCE = 0, VOTES, PATTERN_LOCK, TATUM, COUNT };
     typedef uint32_t (*Now)();
     static Now& now() { static Now f = nullptr; return f; }
     static uint32_t* acc() { static uint32_t a[COUNT] = {0}; return a; }
@@ -164,6 +167,18 @@ public:
     static inline void (*verifyHook)(uint32_t pickFrame, VerifyStatus st, float pHit) = nullptr;
 #endif
     bool hasTrust() const { return haveTrust_; }
+    // The hi-hat grid (plan 4.16, Tatum.h; reported only), as of the last decision: tau, the tatum in frames (has: the
+    // window full and a supported peak); tatumOk, today's period a tatum multiple (has: tau and a period); agreeT, S2's
+    // agree with the tatum's vote added (has: as agree; equal to agree when tau is absent).
+    float tatum() const { return tau_; }
+    bool hasTatum() const { return haveTau_; }
+    bool tatumOk() const { return tatumOk_; }
+    bool hasTatumOk() const { return haveTatumOk_; }
+    float agreeT() const { return agreeT_; }
+    bool hasAgreeT() const { return haveAgreeT_; }
+    // High-flux samples outside [0, 1] the tatum refused (a bug upstream; the harness checks 0).
+    uint32_t tatumRejected() const { return tatum_.rejected(); }
+    const Tatum& tatumWindow() const { return tatum_; }
     uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
     uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
@@ -266,6 +281,7 @@ public:
     // ---------------------------------------------------------------------------------------------------
     // rawBands: the frame's 11 band means before the compressor (KickEvidence::bandMeans), or nullptr (no kick evidence).
     void onFrame(uint32_t frame, float bassFlux, float highFlux, float superFlux, const float* rawBands = nullptr) {
+        tatum_.push(highFlux);   // every frame: the hi-hat grid reads the band, never its events (R3)
         if (presence_.step(superFlux, PRESENCE_DELTA, PRE_MAX, PRESENCE_AVG, PRESENCE_MIN_GAP, frame))
             lastPresence_ = frame, havePresence_ = true;
         const bool present = havePresence_ && frame - lastPresence_ <= PRESENCE_FRAMES;
@@ -321,7 +337,7 @@ public:
     void onDecision(uint32_t frame, float g, const int srcLag[3], const float srcStr[3]) {
         // A kick event at most 2 s back, inclusive (plan 4.5): age <= 125 frames.
         const bool evidence = hasEvidence(frame);
-        float votes[5];
+        float votes[6];   // the three sources, the two event votes, and the tatum's
         int nv = 0;
         for (int s = 0; s < 3; s++) votes[nv++] = (srcStr[s] > 0.05f && srcLag[s] > 0) ? (float)srcLag[s] : 0.0f;
         {
@@ -339,6 +355,15 @@ public:
         // synthetic A9 until 2026-12-04; plan 4.6 expects undefined).
         haveAgree_ = evidence && agreement(g, votes, nv, agree_);
         haveAgreeLock_ = evidence && agreement(L_, votes, nv, agreeLock_);
+        // The hi-hat grid (plan 4.16): tau on the window as it stands, its mark on today's period, and agree_t
+        {
+            RsProfScope prof(RsProfile::TATUM);
+            haveTau_ = tatum_.compute(tau_);
+        }
+        haveTatumOk_ = haveTau_ && g > 0.0f;
+        tatumOk_ = haveTatumOk_ && Tatum::ok(g, tau_);
+        if (haveTau_) votes[nv++] = Tatum::vote(tau_);
+        haveAgreeT_ = evidence && agreement(g, votes, nv, agreeT_);
     }
 
     // A phase wrap began a cycle of `periodF` frames `back` frames before `frame` (back = phase x period): S1's
@@ -1143,6 +1168,8 @@ private:
 #endif
     }
 
+    Tatum tatum_;                 // the hi-hat grid (plan 4.16): the high band's last 256 frames, Q24
+    float tau_ = 0.0f, agreeT_ = 0.0f;
     Synchrony sync_;              // S5 (plan 4.8)
     float lastSyncOffMs_ = 0.0f;  // the last placed event's own offset, ms
     static constexpr int PICK_RING = 4;
@@ -1162,9 +1189,11 @@ private:
     bool havePresence_ = false, haveKick_ = false, haveFrame_ = false, locked_ = false, haveSupport_ = false;
     bool haveAgree_ = false, haveAgreeLock_ = false, s3Active_ = false, haveEma_ = false, haveRep_ = false;
     bool haveRepN_ = false, havePrev_ = false, gateOn_ = true, keOn_ = true, snareOn_ = true, havePeak_ = false;
-    bool haveTarget_ = false, haveTrust_ = false;
+    bool haveTarget_ = false, haveTrust_ = false, haveTau_ = false, tatumOk_ = false, haveTatumOk_ = false;
+    bool haveAgreeT_ = false;
 };
 
-// R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, where the
-// json info's rsBytes is this sizeof (it has no pointers, so the host's equals the chip's).
-static_assert(sizeof(RhythmSignals) <= 4096, "RhythmSignals over R6's 4096 B: pack or find room, don't trim features");
+// R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, raised to
+// 5 KB for the hi-hat grid's exact port (owner, 2026-12-24; ask before going past it), where the json info's rsBytes is
+// this sizeof (it has no pointers, so the host's equals the chip's).
+static_assert(sizeof(RhythmSignals) <= 5120, "RhythmSignals over R6's 5120 B: pack or find room, don't trim features");

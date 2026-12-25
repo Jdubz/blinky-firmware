@@ -1,9 +1,10 @@
-"""The hi-hat grid's what-if (plan 4.16): the tracker re-run with its period candidates filtered by the tatum.
+"""The hi-hat grid's what-if (plan 4.16): the tracker re-run with its period candidates filtered by the chip's tatum.
 
-One run with the hook off gives the frame dump (float32 high flux, --frame-features-exact=1); the reference
-(tatum_ref) computes tau per frame from it, causally; the harness re-runs with --tatum (that tau) and --tatum-filter
-(H1 = 1, H2 = 2, both = 3). The high flux is computed before any decision, so tau from the first run is tau for every
-run (test_tatum_harness checks the frame dumps are byte-identical). Harness only: device builds have no hook.
+Every run dumps the chip's own tau per frame (--tatum-dump: RhythmSignals' Tatum, Tatum.h) and its values at each
+decision (--tatum-decisions: tau, tatumOk, agree, agree_t). With a mode, the harness filters the period candidates by
+that tau at each snapshot (--tatum-filter: H1 = 1, H2 = 2, both = 3; Tatum::ok and Tatum::inVoteFamily). The high flux
+is computed before any decision, so tau is the same in every run (test_tatum_harness checks it). Harness only: device
+builds have no hook. Until 2026-12-24 tau came from the Python reference (tatum_ref, retired for the C++ port).
 
 Used by the L2 tests (test_tatum_harness.py) and the L5 study (tatum_study.py).
 """
@@ -15,57 +16,66 @@ from pathlib import Path
 
 import numpy as np
 
+import rhythm_ref as RR
 import rhythm_xref as X
-import tatum_ref as T
 
 FPS = 62.5
-MODES = {"off": 0, "H1": T.H1, "H2": T.H2, "both": T.H1 | T.H2}
+H1, H2 = 1, 2
+MODES = {"off": 0, "H1": H1, "H2": H2, "both": H1 | H2}
+WINDOW = 256              # Tatum::WINDOW: tau is absent until it is full
+REDUCE_MAX = 80.0         # Tatum::REDUCE_MAX
 
 
 @dataclass
 class Variant:
-    mode: int
+    mode: int | None
     run: X.Run
     filt: np.ndarray | None     # the filter dump (structured), None with the hook off
+    sframe: np.ndarray          # the frames of the chip's tau (RhythmSignals' clock)
+    tau: np.ndarray             # its tau per frame, nan where absent
+    dec: np.ndarray             # per decision: frame, g, tau, tatum_ok, agree, agree_t (nan where not measured)
 
 
-def run_variant(exe: str, pcm: Path, d: Path, mode: int, tau_file: Path | None, extra=(), fps: float = 60.0,
+def run_variant(exe: str, pcm: Path, d: Path, mode: int | None, extra=(), fps: float = 60.0,
                 snare: bool = False) -> Variant:
-    """One harness run with every dump rhythm_xref reads (frame dump exact); with tau_file, the hook on at `mode`;
-    snare: also the nRF52840 configuration's snare dump (d/snare.csv, the chip's snare events for T3s)."""
+    """One harness run with every dump rhythm_xref reads (frame dump exact) and the chip's tatum dumps; with a mode,
+    the filter hook on at it (0: installed, filtering nothing: the L4 check); snare: also the nRF52840 configuration's
+    snare dump (d/snare.csv, the chip's snare events for T3s)."""
     d.mkdir(parents=True, exist_ok=True)
-    args = ["--frame-features-exact=1", *extra]
+    td, dd = d / "tau.csv", d / "tatum_dec.csv"
+    args = ["--frame-features-exact=1", f"--tatum-dump={td}", f"--tatum-decisions={dd}", *extra]
     if snare:
         args.append(f"--snare-dump={d / 'snare.csv'}")
     fd = None
-    if tau_file is not None:
+    if mode is not None:
         fd = d / "filter.csv"
-        args += [f"--tatum={tau_file}", f"--tatum-filter={mode}", f"--tatum-filter-dump={fd}"]
+        args += [f"--tatum-filter={mode}", f"--tatum-filter-dump={fd}"]
     files = X.harness(exe, pcm, d, args, fps=fps)
     filt = None
     if fd is not None:
         filt = np.atleast_1d(np.genfromtxt(fd, delimiter=",", names=True, dtype=None, encoding="utf-8"))
-    return Variant(mode, X.load(files), filt)
-
-
-def tatum_of(run: X.Run) -> tuple[np.ndarray, np.ndarray]:
-    """(sframe, tau) per frame of a run's frame dump, tau from the reference (nan: absent)."""
-    fr = run.frames
-    return np.asarray(fr["sframe"], int), T.tatum_series(np.asarray(fr["highflux"], np.float32))
+    t = np.atleast_1d(np.genfromtxt(td, delimiter=",", names=True))
+    tau = np.where(t["tau"] > 0, t["tau"], np.nan)
+    dec = np.atleast_1d(np.genfromtxt(dd, delimiter=",", names=True))
+    return Variant(mode, X.load(files), filt, np.asarray(t["sframe"], int), tau, dec)
 
 
 def whatif(exe: str, pcm: Path, d: Path, modes=("H1", "H2", "both"), extra=(), fps: float = 60.0,
            snare: bool = False) -> dict:
-    """The hook off, tau, and each filter: {"off": Variant, "sframe", "tau", "tau_file", mode name: Variant}."""
+    """The hook off and each filter: {"off": Variant, "sframe", "tau" (the hook-off run's), mode name: Variant}."""
     d.mkdir(parents=True, exist_ok=True)
-    out = {"off": run_variant(exe, pcm, d / "off", 0, None, extra, fps, snare)}
-    sf, tau = tatum_of(out["off"].run)
-    tf = d / "tau.txt"
-    T.write_tatum_file(tf, sf, tau)
-    out.update(sframe=sf, tau=tau, tau_file=tf)
+    out = {"off": run_variant(exe, pcm, d / "off", None, extra, fps, snare)}
+    out.update(sframe=out["off"].sframe, tau=out["off"].tau)
     for m in modes:
-        out[m] = run_variant(exe, pcm, d / m, MODES[m], tf, extra, fps, snare)
+        out[m] = run_variant(exe, pcm, d / m, MODES[m], extra, fps, snare)
     return out
+
+
+def reduce_period(p: float) -> float:
+    """Halved until it is at most REDUCE_MAX (Tatum::reduce; exact in float)."""
+    while p > REDUCE_MAX:
+        p = p / 2.0
+    return p
 
 
 def decisions(run: X.Run) -> np.ndarray:
@@ -74,8 +84,8 @@ def decisions(run: X.Run) -> np.ndarray:
 
 
 def in_beat_family(period: float, beat_f: float) -> bool:
-    """The decision's period in the beat's x2/x4 family after the reduction (R5; tatum_ref's test, against the beat)."""
-    return period > 0 and T.RR.same_family(T.reduce_period(period), T.reduce_period(beat_f))
+    """The decision's period in the beat's x2/x4 family after the reduction (R5; against the human beat: analysis)."""
+    return period > 0 and RR.same_family(reduce_period(period), reduce_period(beat_f))
 
 
 def actions(v: Variant) -> dict[str, int]:

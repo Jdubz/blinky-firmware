@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The hi-hat grid's deciding measurement (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.16, L5), on the owner's complete
 reviews. A harness-only what-if: nothing here changes the chip, and hats are never scored (the evidence is the chip's
-high flux; tatum_ref).
+high flux; tau, tatumOk and agree_t are the chip's own, RhythmSignals' Tatum since 2026-12-24).
 
 Per review: the tracker with the hook off, then with its period candidates filtered by the tatum (tatum_whatif): H1
 (tatumOk), H2 (the vote's family) and both. For each run:
@@ -34,7 +34,7 @@ Measured beside the bar (review, 2026-12-07: T1 rose and T3 didn't):
 
 The flags (hook off): tatumOk (the share of the window's decisions with tatumOk true, where tau is present) and
 agree_t (S2's agreement with the tatum vote added) through the plan's vote bar (confidence_study.evaluate), beside the
-reference's agree on the chip's votes.
+chip's agree, all from the harness's --tatum-decisions dump.
 
     python tests/tracker/tatum_study.py --harness build/tracker_harness [--json out.json]
 """
@@ -60,7 +60,6 @@ import rhythm_xref as X  # noqa: E402
 import snare_memory_study as SM  # noqa: E402
 import snare_xref as SX  # noqa: E402
 import verdict as V  # noqa: E402
-import tatum_ref as T  # noqa: E402
 import tatum_whatif as W  # noqa: E402
 
 FPS = 62.5
@@ -69,7 +68,7 @@ VARIANTS = ("off",) + FILTERS
 HORIZONS = C.HORIZONS
 BAR_DROP = 0.02
 T1_LOSS = 0.9
-FLAG_SIGNALS = ["tatum_ok", "agree_t", "agree_ref"]
+FLAG_SIGNALS = ["tatum_ok", "agree_t", "agree"]
 FORMS = SM.FORMS                        # the kick memory's forms (T3k)
 MULTS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0)
 LABEL_CYCLES = (1.0, 1.5, 2.0, 4.0)     # the labels' cycles, in human beats
@@ -84,33 +83,12 @@ def mean_of(wins: list[dict], k: str) -> float | None:
     return round(float(np.nanmean(v)), 3) if np.isfinite(v).any() else None
 
 
-def decision_flags(run: X.Run, tau_by: dict) -> list[tuple[float, float, float, float]]:
-    """Per tempo decision (the signals trace's D calls): (time s on the harness clock, tatumOk as 1/0 or nan, agree_t,
-    the reference's agree). The votes are rhythm_xref.replay_agreement's (the chip's source votes, the kick and merged
-    event votes over the newest EVENT_RING, the music gate), and agree_t adds the tatum vote at the decision's frame."""
-    kicks, highs, out = [], [], []
-    pk = ph = 0
-    for kind, ins, o in run.trace:
-        if kind == "F":
-            fr = int(ins[0])
-            if o[X.O_KICKS] > pk:
-                kicks.append(fr)
-            if o[X.O_HIGHS] > ph:
-                highs.append(fr)
-            pk, ph = o[X.O_KICKS], o[X.O_HIGHS]
-        elif kind == "D":
-            frame, g = int(ins[0]), float(ins[1])
-            tau = tau_by.get(frame, float("nan"))
-            src = [float(ins[2 + s]) if (ins[5 + s] > 0.05 and ins[2 + s] > 0) else None for s in range(3)]
-            votes = src + [RR.ioi_period_frames(kicks, frame, RR.EVENT_RING),
-                           RR.ioi_period_frames(RR.merged_ring(kicks, highs, frame, RR.EVENT_RING), frame, None)]
-            music = bool(kicks) and frame - kicks[-1] <= X.EVIDENCE_FRAMES
-            P_g = g if g > 0 else None
-            ok = T.tatum_ok(g, tau) if g > 0 else None
-            a_t = T.agreement_t(P_g, votes, tau) if music else math.nan
-            a = RR.agreement(P_g, votes) if music else math.nan
-            out.append((frame / FPS, math.nan if ok is None else float(ok), a_t, a))
-    return out
+def decision_flags(v: W.Variant) -> list[tuple[float, float, float, float]]:
+    """Per tempo decision: (time s on the harness clock, tatumOk as 1/0 or nan, agree_t, agree), the chip's own values
+    as onDecision left them (the harness's --tatum-decisions)."""
+    d = v.dec
+    return [(float(f) / FPS, float(ok), float(a_t), float(a))
+            for f, ok, a_t, a in zip(d["frame"], d["tatum_ok"], d["agree_t"], d["agree"])]
 
 
 def add_flags(wins: list[dict], flags: list[tuple], lag: float) -> None:
@@ -250,7 +228,6 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     beat_f = g["beat_s"] * FPS
     kicks = np.asarray([k for k in labels.kicks if C.WARMUP_S <= k <= end], float)
     snares = np.asarray([s for s in labels.snares if C.WARMUP_S <= s <= end], float)
-    tau_by = dict(zip(r["sframe"].tolist(), r["tau"].tolist()))
     out = {"track": stem, "bpm": g["bpm"], "onset_lag": chk.as_dict(), "variants": {},
            "labels": {"ioi": ioi_shares(labels.kicks, g["beat_s"]),
                       "cycles": label_cycles(labels.kicks, g["origin_s"], g["beat_s"], end)}}
@@ -268,9 +245,9 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
         if name != "off":
             rec["decisions"] = decision_shares(v, r["off"])
         else:
-            add_flags(wins, decision_flags(v.run, tau_by), chk.lag_s)
+            add_flags(wins, decision_flags(v), chk.lag_s)
             out["windows"] = wins
-            pres = np.isfinite(r["tau"][T.WINDOW:])
+            pres = np.isfinite(r["tau"][W.WINDOW:])
             rec["tau_present_frames"] = round(float(pres.mean()), 3) if len(pres) else None
             rec["tau_median"] = round(float(np.nanmedian(r["tau"])), 3) if np.isfinite(r["tau"]).any() else None
         out["variants"][name] = rec
