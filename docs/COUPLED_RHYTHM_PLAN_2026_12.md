@@ -87,7 +87,7 @@ Everything else is reported only:
 | Step | Coupling | Its target |
 |---|---|---|
 | §5.3 | The three memories combined by their certainty (IDyOM's w = H^(−b)): S3 (this section), the slot cache (earlier sections), the templates (long-term), beside the lock's folds. **Built, reported only** (`K_mem`, `plvariant` 6; §5.3, "as designed"). First host screen: primary +0.043, CI [−0.019, +0.101], not met. S3 over-weighted after the tracker re-references its cycle (open: S3's alignment); b = 0 is +0.068 [+0.020, +0.117] | PL, and PL after breaks |
-| Q → lock | Q and `repPred` choose or weight the lock's predictors, in place of K_gate's switch-rate proxy | PL |
+| Q → lock | Q and `repPred` choose or weight the lock's predictors, in place of K_gate's switch-rate proxy. **Designed 2026-12-25** (§5.3b: K_soft while Q < 0.5, else K_snare, as `K_q`, `plvariant` 7); building | PL |
 | 4c | S1's lock as the cycle the fold and the lock signal read | PL, switches a minute |
 | 4b | The slot cache seeds memory after a break (in C++; the retired Python what-if's "add" variant first) | PL15, τ |
 | 4d | The picker's pattern bias scaled by Q, shaped by S3's `p_b` | Drum precision without recall loss |
@@ -2895,6 +2895,41 @@ What flows from each row to each column. "today" = exists now; "rep" = reported 
   - A carry of the tracker's own corrections, turning the counts. The corrections that keep a slightly long period on the music (0.013 frames a cycle on techno-minimal-01) added up as if the music had moved: repPred 0.725 → 0.580.
   - Alignment by likelihood, turning the counts by the best offset over 2 cycles with an MDL penalty. After 34.65 s the kept kick events sit in two bins (0 and 3), so whole-pattern shifts swapped one for the other back and forth: repPred fell on all three smoke tracks.
 - **Open:** a memory indexed by the tracker's phase can't tell a re-referenced cycle from a moving pattern. It needs the alignment inferred jointly, as a bar-pointer model does; that isn't built. Until then, S3's certainty overstates it after a re-reference, and how much it costs grows with b.
+
+### 5.3b Q → lock: the trust chooses the lock's predictor (part B; designed 2026-12-25, before any number)
+
+**The question.** K_gate (the chips' default) reads K_soft's prediction while the tracker's period flaps and K_snare's otherwise. Its gate is the switch rate: a proxy, the tracker's own state, chosen because it split the steady tracks from the broken ones (§9, "The switch rate as the choice"). The trust Q (§4.11) measures the thing the proxy stands for. Q is min(map(fold peakiness at the cycle start), map(`repPred`)), and the maps are monotone fits of P(the pattern prediction holds) (T3, 12-03). In L5, Q predicted where K_gate's lock is lost better than any other signal (pooled AUROC 0.704). The owner's "repetition weighs more" is the same idea: when the cycle's pattern repeats and is predicted, read the event predictor (K_snare); when it doesn't, read the tolerant soft one (K_soft).
+
+**Precedent.** Choosing between predictors by a reliability estimate of the current output:
+- Degara et al., "Reliability-informed beat tracking of musical signals" (IEEE TASLP 20(1), 2012), estimate how reliable the tracker's output is and use that estimate to act on it.
+- Zapata, Davies & Gómez, "Multi-feature beat tracking" (IEEE/ACM TASLP 22(4), 2014), choose among a committee of trackers by their agreement.
+
+Here the committee is the lock's two predictors and the reliability is Q. It is the choice form of the coupling. §5.3 (K_mem) is the weighting form, by each memory's certainty.
+
+**The rule (`K_q`, `plvariant` 7):**
+- At each cycle report, K_soft's prediction while Q < 0.5, else K_snare's. The lock is checked as K_snare's, as K_gate's is.
+- Q is RhythmSignals' trust at that frame: causal, falling at once and rising with its 2 s time constant. Until Q has a value, read K_snare, K_gate's choice at a rate of 0.
+- **Why 0.5 and nothing tuned:** the maps are fitted as a probability that the prediction holds, so 0.5 is the decision point at equal costs. The switch rate's 10 a minute was likewise fixed before its screen.
+- Q's maps are the compiled ones (fitted on clean audio). They are not refitted for this.
+
+**Loops.** Q → the lock's choice is open: nothing reads the lock signal back (the LEDs are parked). Q's own inputs don't depend on the lock.
+
+**Known risk, stated in advance.** Q's inputs read lower on the ESP32-S3's mic (§9 "4a": `repPred` 0.34 against 0.52 on goa), so the chips may choose K_soft more than the host. The host screen can't show it; the chip job reports each platform's K_soft share per track. S3's alignment defect (§5.3, "The first screen") lowers `repPred` after a re-referenced cycle. Through Q that pushes the choice toward K_soft, which is the reaction wanted there.
+
+**Tests:**
+- known answers: Q above and below 0.5, exactly 0.5 (K_snare), no Q yet, Q falling mid-run;
+- the choice report by report against K_snare and K_soft on the same input;
+- every other variant byte-identical (L4);
+- must-fail mutants: the threshold's side flipped, the switch rate read instead of Q, and a Q from the previous report.
+
+**The host screen** (C++ `tests/tracker/pl_study.cpp`, the 18 reviews, exactly as §5.3's: PL_f on the exact chance level, 60 fps, −50 dB, the known lag):
+- **Primary:** K_q minus K_gate: the mean over tracks, a paired bootstrap 95% CI (10 000 seeded resamples), the tracks won and lost, and the exact sign-flip p. The bar is the same as K_mem's: a mean of at least +0.03 with the CI's lower end above 0, then a chip job against K_gate on both chips (the box's rule as K_gate's own: at least +0.03 on both chips' mean, neither chip down).
+- **Secondary** (Benjamini–Hochberg, reported, none decides):
+  - K_q minus K_snare;
+  - the gate read from each of Q's maps alone (`repPred`'s, peakiness's);
+  - the gate from either signal (rate ≥ 10 or Q < 0.5) and from both (rate ≥ 10 and Q < 0.5);
+  - the share of cycles on K_soft per track, against K_gate's.
+- A mean inside the noise is judged per track on its mechanism (where the two gates disagree, and which predictor scored there), as §5.3's rule says.
 
 ### 5.4 Loops: each one and why it is safe
 
