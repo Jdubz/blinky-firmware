@@ -47,12 +47,13 @@ jobs:
       with:
         python-version: '3.11'
 
-    - name: Install Python deps
-      run: pip install numpy imageio-ffmpeg
+    - name: Install Python deps (ffmpeg for the corpus gate)
+      run: pip install imageio-ffmpeg
 
-    - name: Build harness
+    - name: Build harness and the corpus gate
       run: |
         mkdir -p build
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp tests/tracker/corpus_gate.cpp -o build/corpus_gate
         g++ -std=c++17 -O2 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
           -Iblinky-simulator/include -Iblinky-things \
           tests/tracker/tracker_harness.cpp blinky-things/audio/AudioTracker.cpp \
@@ -60,7 +61,7 @@ jobs:
           blinky-things/types/BlinkyAssert.cpp -o build/tracker_harness
 
     # The old side is the harness exactly as `base` builds it (its firmware and its
-    # harness program); the eval scripts and the corpus stay this ref's, so both sides
+    # harness program); the corpus gate and the corpus stay this ref's, so both sides
     # are scored on the same labels.
     - name: Build base harness
       if: inputs.base != ''
@@ -92,6 +93,7 @@ jobs:
         for o in $OPTS; do
           case "$o" in --[a-z]*=*) args+=("--harness-opt=$o") ;; *) echo "::error::not a --name=value option: $o"; exit 1 ;; esac
         done
-        python tests/tracker/run_tracker_eval.py --harness build/tracker_harness \
+        FFMPEG="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
+        build/corpus_gate --harness build/tracker_harness --ffmpeg "$FFMPEG" \
           --compare "$old" --fps $FPS "${args[@]}" | tee ab.txt
         { echo '```'; echo "new = this ref ${OPTS:+with $OPTS}, old = ${BASE:-this ref} defaults"; grep -E '^(new|old):' ab.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

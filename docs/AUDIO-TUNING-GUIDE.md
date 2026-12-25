@@ -82,11 +82,11 @@ PDM Microphone (16kHz, mono)
 ### Quick Commands
 
 ```bash
-# Host: real tracker on the corpus (see tests/tracker/README.md for the build line)
-python tests/tracker/run_tracker_eval.py --harness build/tracker_harness
+# Host: real tracker on the corpus (see tests/tracker/README.md for the build lines)
+build/corpus_gate --harness build/tracker_harness
 
 # Host: compare two builds, or try other loop rates
-python tests/tracker/run_tracker_eval.py --harness build/tracker_harness \
+build/corpus_gate --harness build/tracker_harness \
     --compare build/tracker_harness_old --fps 35 60 90
 
 # On device, from a workstation (device on this machine's USB, music from its speakers; blinky_time's tools/)
@@ -115,16 +115,16 @@ monitor_audio(port: "DEVICE_ID", duration_ms: 3000)
 monitor_transients(port: "DEVICE_ID", duration_ms: 5000)
 ```
 
-The harness takes optional overrides as positional arguments (`plpPhaseGain`, `tempoPriorWidth`, `syncopatedCandidateScale`, `pulseOnsetFloor`, `fluxPeakWeight`); pass them through `run_tracker_eval.py --harness-args`. Picker options go through `--harness-opt` (`--onset-max-frames`, `--onset-min-gap`, `--flux-avg-frames`, `--flux-lambda`, `--flux-peak`, `--onset-pattern-bias`). The harness starts from the `AudioTracker.h` member defaults; the `ConfigStorage.cpp` factory values use the same constants.
+The harness takes optional overrides as positional arguments (`plpPhaseGain`, `tempoPriorWidth`, `syncopatedCandidateScale`, `pulseOnsetFloor`, `fluxPeakWeight`); pass them through `corpus_gate --harness-args`. Picker options go through `--harness-opt` (`--onset-max-frames`, `--onset-min-gap`, `--flux-avg-frames`, `--flux-lambda`, `--flux-peak`, `--onset-pattern-bias`). The harness starts from the `AudioTracker.h` member defaults; the `ConfigStorage.cpp` factory values use the same constants.
 
 ### Repetition consistency (`repS`), the primary metric for #8
 
-`tests/tracker/consistency.py` scores whether repeated audio gets repeated light, with no labels: the reference is the track's own audio. It finds the track's repeat lag L (a bar or a few), keeps only regions whose audio really matches the audio one lag later, and matches detections there one-to-one with detections one lag later (±32 ms).
+`tests/tracker/consistency.h` scores whether repeated audio gets repeated light, with no labels: the reference is the track's own audio. It finds the track's repeat lag L (a bar or a few), keeps only regions whose audio really matches the audio one lag later, and matches detections there one-to-one with detections one lag later (±32 ms).
 - `rep`: the share of hits that fire in both repeats. 1 = every hit that fires in one repeat fires in the next.
 - `repS`: strength agreement, `1 − Σ|s_a − s_b| / Σ max(s_a, s_b)`, with an unmatched detection paired with 0. 1 = the same hits at the same strengths.
 - `coverage`: the share of time that is a repeated region; `n`: detections scored (below 20, `rep` and `repS` are NaN).
 
-`repS` measures the owner's complaint directly ("somewhat random which hits trigger"), so it is #8's primary number. It doesn't replace the drum metrics: a detector that fires on a fixed grid would score well on `repS` and badly on recall. A consistency change ships only if `repS` goes up without lowering kick recall or on-drum share, or raising noise triggers (`tests/tracker/README.md`). CI runs its unit tests (`tests/tracker/test_consistency.py`).
+`repS` measures the owner's complaint directly ("somewhat random which hits trigger"), so it is #8's primary number. It doesn't replace the drum metrics: a detector that fires on a fixed grid would score well on `repS` and badly on recall. A consistency change ships only if `repS` goes up without lowering kick recall or on-drum share, or raising noise triggers (`tests/tracker/README.md`). CI runs its unit tests (`tests/tracker/test_consistency.cpp`).
 
 ### Testing Methodology
 
@@ -273,9 +273,9 @@ Factory defaults above. The CI corpus gate (`tracker-harness` job in `.github/wo
 ### Phase 1: Host baseline
 
 1. Build the harness for the old and new code (`tests/tracker/README.md`).
-2. Run `run_tracker_eval.py --harness <new> --compare <old>` on the whole corpus.
+2. Run `build/corpus_gate --harness <new> --compare <old>` on the whole corpus.
 3. Check kick/snare recall, on-drum share, `repS`, `lock`, `worst20s` and `bpm` per track, at several `--fps` values. The numbers should barely move with fps.
-4. For onset changes, run with the CPU cost model too (`--harness-args --nn-cost-us=... --frame-cost-us=3200 --render-cost-us=4500`) so frame-rate cost shows up.
+4. For onset changes, run with the CPU cost model too (`--harness-opt=--nn-cost-us=... --harness-opt=--frame-cost-us=3200 --harness-opt=--render-cost-us=4500`) so frame-rate cost shows up.
 
 ### Phase 2: Sweep (if needed)
 
