@@ -88,7 +88,7 @@ Everything else is reported only:
 |---|---|---|
 | §5.3 | The three memories combined by their certainty (IDyOM's w = H^(−b)): S3 (this section), the slot cache (earlier sections), the templates (long-term), beside the lock's folds. **Built, reported only** (`K_mem`, `plvariant` 6; §5.3, "as designed"). First host screen: primary +0.043, CI [−0.019, +0.101], not met. S3 over-weighted after the tracker re-references its cycle (open: S3's alignment); b = 0 is +0.068 [+0.020, +0.117] | PL, and PL after breaks |
 | Q → lock | Q and `repPred` choose or weight the lock's predictors, in place of K_gate's switch-rate proxy. **Built, reported only** (§5.3b: K_soft while Q < 0.5, else K_snare, as `K_q`, `plvariant` 7). Host screen 2026-12-25: primary +0.035, CI [+0.003, +0.076], 11 won and 5 lost, sign-flip p 0.061: the bar met, so a chip job against K_gate decides. Most of the gain is K_q reading K_soft (82% of cycles against K_gate's 52%) on steady techno and trance; trance-party −0.05 | PL |
-| 4c | S1's lock as the cycle the fold and the lock signal read | PL, switches a minute |
+| 4c | S1's lock as the cycle the fold and the lock signal read. **Built behind a host switch 2026-12-25** (§5.3c: `S1Cycle.h` in AudioTracker's decision, `--s1-cycle`; S1 keeps reading the unfiltered decision). Host screen 2026-12-25: primary (K_q +4c − K_q) +0.002, CI [−0.007, +0.010], 9 won and 7 lost, sign-flip p 0.71: not met, inside the noise. Family flips 9.4 → 3.6 a minute, but PL flat: dubstep −0.048 (a held wrong family), garage +0.046, trap +0.027; K_q's K_soft share unchanged (0.815 → 0.817). No chip setting | PL, switches a minute |
 | 4b | The slot cache seeds memory after a break (in C++; the retired Python what-if's "add" variant first) | PL15, τ |
 | 4d | The picker's pattern bias scaled by Q, shaped by S3's `p_b` | Drum precision without recall loss |
 | 4f | Phase correction weighted by S5, with a bounded gain and its stability test (loop L7) | T2, PL |
@@ -2945,6 +2945,78 @@ Here the committee is the lock's two predictors and the reliability is Q. It is 
 - **Shares of cycles on K_soft** (mean over tracks, from the warm-up): K_gate 0.52, K_q 0.82 (+0.29 [+0.12, +0.48] per track), rep alone 0.20, peak alone 0.49, Q or the rate 0.85, Q and the rate 0.49.
 - **What carried it:** Q is below 0.5 on most cycles of most tracks, so K_q reads K_soft far more than K_gate does. The maps are fitted probabilities that the next cycle's kicks are predicted, and that probability is under one half most of the time; peakiness's map reaches 0.5 only above a peakiness of about 0.88. The gain is on the steady tracks where K_gate never leaves K_snare: K_q reads K_soft on 100% of techno-minimal-01's cycles, 94% of trance-infected-vibes', 81% of techno-dub-groove's and 70–99% of minimal-emotion's and goa's. Those are K_soft's own gains on clean audio (§9: K_soft leads K_gate by +0.049 on the host). The one real loss, trance-party (−0.051), is the same choice the other way: K_q reads K_soft on 23% of its cycles where K_snare holds. On the broken-beat tracks both gates are mostly on K_soft and tie.
 - **Read with the known risk:** through the chips' mics K_soft and K_gate tied (§9, 2026-12-14/15), and Q's inputs read lower on the ESP32-S3, so the chips may read K_soft even more. The host's gain is mostly "K_soft more often". The chip job decides whether that holds through the mics; it needs the box's record check to take variant 7, and it reports each platform's K_soft share per track.
+
+### 5.3c 4c: S1's lock as the cycle (part B; designed 2026-12-25, before any number)
+
+**What was found before.**
+- **Item 8** (2026-12-09): folding on S1's lock gave the fold +0.011 PL_f, within noise, while cutting family flips from 43 to 16 a minute.
+- **The hold under K_gate** (§9, "Holding the period under K_gate", 2026-12-16): K_gate −0.009 at S1's family and −0.040 at S1's own multiple. The mechanism: the hold took K_gate's cue away. K_gate reads K_soft while the period switches 10 or more times a minute, so with fewer switches it read K_soft less (36% → 30% → 13%), and K_soft carried the broken-beat tracks.
+- **What has changed:** K_q (§5.3b) gates on the trust Q, not on switches, so that interaction is gone. 4c under K_q is a new combination, not a re-run.
+- Both earlier screens took S1's lock from a separate run with the hook off: two passes, no feedback.
+
+**Precedent.** Davies & Plumbley, "Context-dependent beat tracking of musical audio" (IEEE TASLP 15(3), 2007): a general state that follows the evidence, and a context-dependent state that holds the period once observations agree with it, leaving only when they consistently disagree. S1 is that supervisor (§4.5). 4c lets its context state set the period in force.
+
+**The rule (built in AudioTracker, the chip's own decision path; a host switch first, a chip setting only if the host screen passes):**
+- At each ACF decision, while S1 has a lock (`lockPeriod()` > 0), the period in force is chosen only from the candidates in the lock's ×1/×2/×4 family (`RhythmSignals::sameFamily`, 4% inclusive, cross-multiplied). Among those, the same rule picks the best as today.
+- None in the family, or no lock: every candidate is kept (abstain), as the what-if's hook did.
+- **S1 reads the unfiltered decision.** S1's window must keep counting the best candidate before the filter, or no other family could ever reach 60% and S1 could never switch (a self-locking loop). The filter changes only the period in force, and everything that reads it: the fold, the phase, the cycles and the lock signal.
+- Family only. S1's own multiple lost −0.040 under K_gate and stays a secondary row.
+
+**Loops.** L1 (§5.4: lock → bins → `repPred` → S1 re-open) now runs in one pass: the cycles that S3 and `repPred` read follow the lock, and a collapse still re-opens S1. That is corrective, as before. It is the loop the two-pass what-if couldn't show. S1 → its own input is cut by the rule above.
+
+**Tests:**
+- known answers: a locked S1 and an off-family best candidate → the in-family candidate in force; none in family → today's choice; no lock → today's choice;
+- S1 switching family while the filter is on: it still switches, from the unfiltered decisions;
+- the switch off → every output byte-identical (L4);
+- must-fail mutants: S1 fed the filtered decision (it must then fail the switching test), no abstain, own multiple instead of family.
+
+**The host screen** (C++ `tests/tracker/pl_study.cpp`, the 18 reviews, exactly as §5.3's: PL_f on the exact chance level, 60 fps, −50 dB, the known lag):
+- **Primary:** K_q with 4c minus K_q without: the mean over tracks, a paired bootstrap 95% CI (10 000 seeded resamples), wins and losses, and the exact sign-flip p. The bar is a mean of at least +0.03 with the CI's lower end above 0. If it clears the bar, the chip setting is built and a chip job decides (both chips, at least +0.03 on their mean, neither chip down).
+- **Secondary** (Benjamini–Hochberg, reported, none decides):
+  - K_gate with 4c minus K_gate: the 12-16 result, now on clean audio and in one pass;
+  - K_q with 4c minus K_gate: the combination against today;
+  - the fold with 4c minus without;
+  - S1's own multiple under K_q;
+  - family flips and period jumps a minute;
+  - K_q's share of cycles on K_soft with and without 4c, since a steadier period may raise Q and move K_q toward K_snare.
+- A mean inside the noise is judged per track on its mechanism, as §5.3's rule says.
+
+**As built (2026-12-25):** `blinky-things/audio/S1Cycle.h`, in AudioTracker's own decision path (`acfSnapshot`, `acfScoreCandidates`, `acfDecide`), behind a host switch (`S1Cycle::mode()`, a function-local static as `memBias()`; the chips run OFF; the harness's `--s1-cycle=0|1|2`).
+- **Where the filter sits:** pass 2 scores every candidate as before, and its running best stays the unfiltered decision. Beside it, the best candidate in S1's lock's family (and, in mode 2, the best at its own multiple) is kept by the same rule: the highest score, the first of equal ones. A candidate is tested at its fractional period, the one it would put in force and the value S1's window holds. The lock is read once per decision, at the snapshot that lists its candidates: `locked()` with its `lockPeriod()`, since before the first lock `lockPeriod()` follows every decision.
+- **What S1 reads:** `RhythmSignals::onDecision`'s g, the unfiltered best (`S1Cycle::s1Input`). Everything after the choice follows the period in force: the >10% phase snap, the accent fold and the phase, the cycles, S3, the lock signal and the BPM. S2's agreement and the tatum mark are defined on g, so they read the unfiltered decision too (reported only).
+- **The old what-if:** `--family`/`--family-filter` stays as it was, a hook that drops candidates before pass 2. `--s1-cycle` refuses to run with it or with `--tatum-filter`, since S1 would then read a filtered decision.
+- **Sizes:** AudioTracker +56 B (host 75 176 → 75 232; two kept bests and the lock). RhythmSignals unchanged at 5 028 B.
+- **Tests:**
+  - `tests/unit/test_s1_cycle.cpp`, known answers: the in-family best over an off-family one, mode 2's own multiple first and its fallback to the family, abstain, no lock, off, the 4% edges, the lock only once locked;
+  - one pass through RhythmSignals: S1 switches family through the filter from the unfiltered decisions, and the period in force follows from the switch's first decision;
+  - S1C_MUTANT 1–4 must fail them (S1 fed the filtered decision, no abstain, mode 1 reading the own multiple, the lock read before S1 locks), wired into CI.
+  - L4 with the switch off: byte-identical to the base on techno-minimal-01, breakbeat-drive and trance-party, for the default, K_gate, K_q, K_mem, K_snare, K_soft and the `--family` hook (rows, records, the gate, pattern-lock, S3, pattern, ACF, phase, signals and frame dumps), with and without `--s1-cycle=0`.
+  - One pass on the harness, mode 1: S1 read a period other than the one in force on 3, 226 and 80 decisions of those tracks, and the period in force was in the lock's family on all but one. S1 still switched: 4 times on breakbeat-drive, as without 4c.
+  - UBSan clean in both modes. pl_study's new helpers (`plc::placeFoldCycles`, `plc::stability`) have known answers, and PLS_MUTANT 10–12 must fail them.
+
+**The host screen (2026-12-25; `pl_study --screen s1cycle`, the 18 reviews, run on the build host).**
+- **Primary, not met:** K_q with 4c minus K_q gave a mean of +0.002, 95% CI [−0.007, +0.010], with 9 tracks won and 7 lost (2 won and 1 lost by more than 0.02), exact sign-flip p 0.71. The CI spans 0, inside the noise.
+- **Per track** (K_q +4c − K_q):
+  - gains: garage-uk-2step +0.046, edm-trap-electro +0.027, reggaeton-fuego-lento +0.019, amapiano-vibez +0.012;
+  - the one large loss: dubstep-edm-halftime −0.048;
+  - the rest within ±0.01: afrobeat +0.003, goa +0.002, machine-drum +0.001, trance-party +0.001, deep-ambience −0.001, infected-vibes −0.002, liquid-jungle −0.003, breakbeat-drive −0.008, breakbeat-background −0.009, dnb-energetic −0.009;
+  - unchanged on the minimal, emotion and dub techno tracks.
+- **Secondary rows** (Benjamini–Hochberg over 4, none decides):
+  - K_gate +4c − K_gate: +0.000 [−0.011, +0.014], q 0.99;
+  - K_q +4c − K_gate: +0.037 [+0.004, +0.077], 13 won and 5 lost, q 0.23. This is K_q's own gain, which 4c leaves unchanged;
+  - fold +4c − fold: +0.005 [−0.003, +0.014], q 0.53;
+  - S1's own multiple under K_q (− K_q): +0.000 [−0.030, +0.024], q 0.99; dnb-liquid-jungle −0.197.
+- **Family flips / period jumps a minute** (mean over tracks):
+  - today 9.4 / 13.8, 4c 3.6 / 9.7, 4c own 3.7 / 6.7;
+  - on the broken-beat tracks, for example, dubstep went from 27.0 to 9.4 flips and garage from 20.3 to 14.4.
+- **Shares of cycles on K_soft:** K_q 0.815, K_q +4c 0.817 (per track +0.003 [−0.011, +0.015]), K_gate 0.522, K_gate +4c 0.433 (the 12-16 mechanism again: fewer switches, less K_soft under K_gate), K_q +4c own 0.803.
+- **The mechanism:**
+  - 4c holds the period as designed, cutting flips by 62%, as in item 8. It moves neither the lock signal nor the fold, as in item 8 and the 12-16 hold. A steadier period doesn't by itself make the lock follow the repetition better.
+  - The steadier period didn't raise Q either. K_q's share on K_soft is unchanged, so the interaction §5.3c named didn't happen.
+  - Where 4c lost, it held a wrong family. On dubstep-edm-halftime, a stably wrong track since phase 1, F_f fell 0.058 → 0.042 while its chance level rose 0.065 → 0.097.
+  - Where it gained, it held the family through the flips. On garage and trap, F_f rose 0.412 → 0.473 and 0.437 → 0.458.
+  - The two net out. As item 8 and 12-16 found, the family has to come from evidence other than today's decisions; S1 is built from them.
+- **By the rule, no chip setting is built.** The switch stays a host row for part C's combination.
 
 ### 5.4 Loops: each one and why it is safe
 

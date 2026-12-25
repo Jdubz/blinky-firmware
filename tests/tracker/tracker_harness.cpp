@@ -105,6 +105,11 @@
 //   its own multiple (ratio 1, within 4%) and, if none is, its family; N = 0 filters nothing. When the period is absent
 //   or no candidate passes, every candidate is kept (period_whatif.keep). The dump has the tatum dump's columns, the
 //   period in the tau column. Not with --tatum-filter (one filter hook).
+// --s1-cycle=N: 4c, S1's lock as the cycle (plan 5.3c; blinky-things/audio/S1Cycle.h, the chip's own one-pass decision
+//   path, not a hook): N = 1 the period in force from the candidates in S1's lock's x1/x2/x4 family, N = 2 its own
+//   multiple then its family, N = 0 off (today's). S1 reads the unfiltered decision. Not with --family, --family-filter
+//   or --tatum-filter: those drop candidates before pass 2 scores them, so S1's input would be filtered too (and two
+//   period filters would compound).
 //
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
@@ -207,7 +212,8 @@ int usage() {
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum-dump=PATH --tatum-decisions=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid\n"
         "  --pumping-dump=PATH [--pump-band=low|pad]  the pumping score's decided events\n"
-        "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n");
+        "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n"
+        "  --s1-cycle=0|1|2  4c: S1's lock as the cycle (plan 5.3c; 1 its family, 2 its own multiple then family)\n");
     return 2;
 }
 
@@ -568,6 +574,8 @@ void hook(void*, uint32_t sframe, const int* period, const int* mult, const bool
 static const char* g_family = nullptr;           // --family=PATH
 static int g_familyFilter = 0;                   // --family-filter=N (1 family, 2 own multiple, else family)
 static const char* g_familyFilterDump = nullptr; // --family-filter-dump=PATH
+static bool g_familyFilterGiven = false;         // --family-filter given (any N: --s1-cycle refuses it)
+static int g_s1Cycle = -1;                       // --s1-cycle=N (plan 5.3c); -1: not given
 
 namespace PeriodFamily {
 std::vector<float> bySframe;   // P per frame on RhythmSignals' clock; 0 = absent
@@ -1125,8 +1133,15 @@ int main(int rawArgc, char** rawArgv) {
                 g_familyFilterDump = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--s1-cycle=", 11) == 0) {
+                const char* v = eq + 1;
+                if (!(v[0] >= '0' && v[0] < '0' + S1Cycle::MODES && v[1] == '\0')) return usage();
+                g_s1Cycle = v[0] - '0';
+                continue;
+            }
             if (std::strncmp(a, "--family-filter=", 16) == 0) {
                 g_familyFilter = std::atoi(eq + 1);
+                g_familyFilterGiven = true;
                 if (g_familyFilter < 0 || g_familyFilter > 2) return usage();
                 continue;
             }
@@ -1499,6 +1514,12 @@ int main(int rawArgc, char** rawArgv) {
         TatumFilter::tracker = &tracker;
         tracker.setCandidateFilterHook(TatumFilter::hook, nullptr);
     }
+    if (g_s1Cycle >= 0 && (g_family || g_familyFilterGiven || g_familyFilterDump || g_tatumFilter >= 0)) {
+        std::fprintf(stderr, "--s1-cycle is not with --family, --family-filter or --tatum-filter: they filter the "
+                             "candidates before S1 reads the decision (plan 5.3c)\n");
+        return 2;
+    }
+    if (g_s1Cycle > 0) S1Cycle::mode() = static_cast<S1Cycle::Mode>(g_s1Cycle);
     if (g_familyFilter && !g_family) {
         std::fprintf(stderr, "--family-filter needs --family\n");
         return 2;

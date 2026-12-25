@@ -15,6 +15,21 @@
 //     K_q rep, K_q peak, K_q q_or_rate, K_q q_and_rate: the secondary gates (--pl-q-gate=...), each against K_gate
 //     beside them, not tested: the share of cycles on K_soft per track (K_gate's, each K_q row's) and where K_q's
 //     and K_gate's choices disagree (--pl-gate-dump)
+//   s1cycle (plan 5.3c, "4c: S1's lock as the cycle"): the period in force chosen from S1's lock's family
+//     (--s1-cycle=1; S1Cycle.h, the chip's own one-pass decision path), under K_q and K_gate and for the fold.
+//     K_gate          the reference (today's period)
+//     K_q             without 4c
+//     K_q +4c         the primary: K_q +4c - K_q
+//     K_gate +4c      secondary: K_gate +4c - K_gate
+//                     secondary: K_q +4c - K_gate (the combination against today)
+//     fold, fold +4c  the chip's fold (each record's reference bins, placeFoldCycles) without and with 4c; secondary:
+//                     fold +4c - fold
+//     K_q +4c own     S1's own multiple, then its family (--s1-cycle=2); secondary: K_q +4c own - K_q
+//     beside them, not tested: family flips and period jumps a minute per track for each period (today's, 4c's,
+//     4c own's; plc::stability), and the shares of cycles on K_soft (K_q's with and without 4c among them)
+//   The rows with 4c run on other cycles than K_gate's: every row's cycle calls must be the first row's of its period
+//   (today's: K_gate; 4c: K_q +4c; 4c own: K_q +4c own), and pairs on different cycles are compared on the windows both
+//   score (pair_micro), as any pair.
 //
 // Per track: the audio decoded once at -50 dB (the device's level, run_tracker_eval's), the harness (60 fps, loop
 // jitter 0.25, seed 1: the corpus gate's) run once per row with --pl-record (and --pl-mem-dump for K_mem,
@@ -23,13 +38,14 @@
 // kick events' known lag 0.0217 s, bin j at j / len of the period; K_snare's precedent, plan 4.27), scored from the
 // warm-up (10 s) to the run's end on the labels' clock (its spectral frames / 62.5 s less the lag), at h = 1 against the
 // exact rot-16ths chance level: chip_pattern_lock.score_run's span with no seek. Every row's cycle calls must be
-// K_gate's (frame, start, period and the fold's bins: the variant changes only its own outputs, plan 4.27's L4).
+// those of the first row on its period (K_gate's for today's period; frame, start, period and the fold's bins: the
+// variant changes only its own outputs, plan 4.27's L4).
 //
 // Reported per track and row: PL (reading f, u beside it), F, F0, the lock share; for kmem the re-lock time after each
 // boundary and PL in the 15 s after it, and the share of cycles each memory carried more than half the weight; for kq
 // the shares of cycles on K_soft.
 // The decision rule, exactly as plans 5.3 and 5.3b state it (tests/tracker/study_stats.h):
-//   PRIMARY    the primary row - K_gate, PL_f per track on the windows both score (pair_micro): the mean, a paired
+//   PRIMARY    the primary pair (kmem, kq: the primary row - K_gate; s1cycle: K_q +4c - K_q), PL_f per track on the windows both score (pair_micro): the mean, a paired
 //              bootstrap 95% CI (10 000 resamples, seeded), the tracks won and lost, the exact sign-flip p. The bar
 //              (K_soft's): mean >= +0.03 and the CI's lower end > 0. A mean inside the noise is not a shelve by itself.
 //   SECONDARY  Benjamini-Hochberg over the screen's secondary rows (kmem: b=0, b=2, b=16, +T and the relock row, K_mem
@@ -41,7 +57,7 @@
 //
 //   g++ -std=c++17 -O2 -pthread -I<corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/pl_study.cpp
 //     -o build/pl_study
-//   build/pl_study --harness build/tracker_harness [--screen kmem|kq] [--corpus corpus/edm] [--tracks a b ...]
+//   build/pl_study --harness build/tracker_harness [--screen kmem|kq|s1cycle] [--corpus corpus/edm] [--tracks a b ...]
 //     [--jobs N] [--ffmpeg PATH] [--json out.json]
 //
 // (track, row) runs go --jobs at a time (default: the CPU count); output in track order.
@@ -49,7 +65,8 @@
 // Diagnostics (plans 5.3 and 5.3b: a near miss is judged on its mechanism per track):
 //   build/pl_study --harness build/tracker_harness [--screen S] --diag STEM [--diag-rows K_gate,K_mem_b7,K_mem_b0]
 // runs that track's chosen rows only (names as above, case, spaces, '=' and '_' ignored; the screen's rows; default
-// kmem K_gate,K_mem_b7,K_mem_b0, kq K_gate,K_q,K_snare) and prints one line per
+// kmem K_gate,K_mem_b7,K_mem_b0, kq K_gate,K_q,K_snare, s1cycle K_q+4c,K_gate+4c,fold+4c; the rows must share one
+// period) and prints one line per
 // scorer window (score_cycles' windows: [w, w + 4 s) at 1 s hops from the warm-up, labels' clock): each row's F_f, the
 // window's exact chance F0, matched / predicted / anchor counts, and the labelled kicks and snares (ms from the window's
 // start); and one line per cycle (under the window in whose first second it starts): its start, period and report
@@ -102,6 +119,8 @@ struct RowDef {
     std::vector<std::string> args;
     bool mem;                     // --pl-mem-dump (K_mem)
     plc::Soft soft = plc::Soft::NONE;   // --pl-gate-dump: which choice its K_soft share reads
+    int period = 0;               // the period in force: 0 today's, 1 4c (--s1-cycle=1), 2 4c own (--s1-cycle=2)
+    bool fold = false;            // score the chip's fold (the records' reference bins), not the signal
 };
 
 // A compared pair of rows: a - b, per track.
@@ -109,14 +128,15 @@ struct Pair {
     size_t a, b;
 };
 
-// A screen: its rows (row 0 the reference, K_gate: every row's cycles must be its), the primary pair (a row against
-// row 0), the secondary pairs (BH over them, with the relock row when `relock`), and the default diagnostic rows.
+// A screen: its rows (row 0 the reference, K_gate: every row's cycles must be those of the first row on its period),
+// the primary pair, the secondary pairs (BH over them, with the relock row when `relock`), and the default diagnostic
+// rows.
 struct Screen {
     const char* key;
     const char* title;
     const char* bar;   // what clearing the bar starts
     std::vector<RowDef> rows;
-    size_t primary;
+    Pair primary;
     std::vector<Pair> secondary;
     bool relock;
     const char* diagRows;
@@ -136,7 +156,7 @@ const std::vector<Screen>& screens() {
              {"K_mem b=7 +T", PatternLockSignal::K_MEM,
               {"--pl-variant=K_mem", "--pl-mem-bias=7", "--pl-mem-templates=1"}, true},
          },
-         1,
+         {1, 0},
          {{2, 0}, {3, 0}, {4, 0}, {5, 0}},
          true,
          "K_gate,K_mem_b7,K_mem_b0"},
@@ -151,10 +171,26 @@ const std::vector<Screen>& screens() {
              {"K_q q_or_rate", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q_or_rate"}, false, S::Q},
              {"K_q q_and_rate", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q_and_rate"}, false, S::Q},
          },
-         1,
+         {1, 0},
          {{1, 2}, {3, 0}, {4, 0}, {5, 0}, {6, 0}},
          false,
          "K_gate,K_q,K_snare"},
+        {"s1cycle", "PLAN 5.3c HOST SCREEN: 4c (S1's lock as the cycle) under K_q, against K_q without it",
+         "the chip setting is built and a chip job decides (both chips)",
+         {
+             {"K_gate", PatternLockSignal::K_GATE, {"--pl-variant=K_gate"}, false, S::GATE},
+             {"K_q", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q"}, false, S::Q},
+             {"K_q +4c", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q", "--s1-cycle=1"}, false, S::Q, 1},
+             {"K_gate +4c", PatternLockSignal::K_GATE, {"--pl-variant=K_gate", "--s1-cycle=1"}, false, S::GATE, 1},
+             {"fold", PatternLockSignal::K_GATE, {"--pl-variant=K_gate"}, false, S::NONE, 0, true},
+             {"fold +4c", PatternLockSignal::K_GATE, {"--pl-variant=K_gate", "--s1-cycle=1"}, false, S::NONE, 1, true},
+             {"K_q +4c own", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q", "--s1-cycle=2"}, false, S::Q,
+              2},
+         },
+         {2, 1},
+         {{3, 0}, {2, 0}, {5, 4}, {6, 1}},
+         false,
+         "K_q+4c,K_gate+4c,fold+4c"},
     };
     return s;
 }
@@ -163,6 +199,7 @@ const Screen* g_screen = nullptr;   // the screen run (main sets it before any r
 const std::vector<RowDef>& rows() { return g_screen->rows; }
 constexpr size_t GATE = 0;
 const char* const MEM_NAMES[3] = {"F", "S3", "T"};
+const char* const PERIOD_NAMES[3] = {"today", "4c", "4c own"};
 
 std::string pairName(const Pair& p) { return std::string(rows()[p.a].name) + " - " + rows()[p.b].name; }
 
@@ -193,6 +230,7 @@ struct Row {
     // from the warm-up: cycles, those on K_soft (the row's own choice), and where K_q's and K_gate's choices disagree
     // (K_q soft and K_gate snare, and the reverse; one run's dump holds both: each is kept for every variant)
     long long gateCycles = 0, softCycles = 0, qOnlySoft = 0, gateOnlySoft = 0;
+    plc::Stability stab;   // the period's family flips and jumps from the warm-up (plan 5.3c)
     double harnessS = 0, scoreS = 0;
 };
 
@@ -280,9 +318,11 @@ void runRow(const Track& t, size_t ri, Row& out, const Args& a, const std::strin
 
     // score_cycles' composition, as chip_pattern_lock.score_run (no seek): from the warm-up to the run's end
     const bs::Truth& tr = *t.truth;
-    const auto cyc = plc::placeCycles(out.recs, plc::KICK_EVENT_S);
+    const auto cyc = def.fold ? plc::placeFoldCycles(out.recs, plc::KICK_EVENT_S)
+                              : plc::placeCycles(out.recs, plc::KICK_EVENT_S);
     const double tFrom = bs::PL_WARMUP_S;
     out.end = t.endA - plc::KICK_EVENT_S;
+    out.stab = plc::stability(out.recs, plc::KICK_EVENT_S, tFrom, out.end);
     out.rs = bs::score_cycles(cyc, tr, tFrom, out.end);
     if (out.rs.error) throw std::runtime_error(std::string(def.name) + ": " + *out.rs.error);
     // the same call kept whole, for the pairings (pair_micro) and the windows after each boundary
@@ -321,12 +361,15 @@ void runRow(const Track& t, size_t ri, Row& out, const Args& a, const std::strin
     fs::remove(csv);
 }
 
-// Every row's cycle calls are the first row's (K_gate's in the study): the variant changes only the signal's bins and
-// lock (plan 4.27, L4). which: the rows' indices into rows().
+// Every row's cycle calls are those of the first row on its period (K_gate's for today's): the variant changes only the
+// signal's bins and lock (plan 4.27, L4). which: the rows' indices into rows().
 void checkSameCycles(const std::vector<Row>& r, const std::vector<size_t>& which) {
-    const auto& g = r[0].recs;
-    const std::string ref = rows()[which[0]].name;
     for (size_t ri = 1; ri < r.size(); ri++) {
+        size_t first = 0;
+        while (rows()[which[first]].period != rows()[which[ri]].period) first++;
+        if (first == ri) continue;
+        const auto& g = r[first].recs;
+        const std::string ref = rows()[which[first]].name;
         const auto& x = r[ri].recs;
         const std::string name = rows()[which[ri]].name;
         if (x.size() != g.size())
@@ -411,7 +454,7 @@ std::string summaryLine(const Summary& s) {
 
 int usage(const char* argv0) {
     std::fprintf(stderr,
-                 "usage: %s --harness PATH [--screen kmem|kq] [--corpus DIR] [--tracks STEM ...] [--jobs N] "
+                 "usage: %s --harness PATH [--screen kmem|kq|s1cycle] [--corpus DIR] [--tracks STEM ...] [--jobs N] "
                  "[--ffmpeg PATH] [--json PATH] [--fps F] [--level-db DB] [--diag STEM [--diag-rows K_gate,...]]\n",
                  argv0);
     return 2;
@@ -466,6 +509,11 @@ int runDiag(const Args& a, const std::string& ffmpeg, const std::string& tmp) {
         }
         if (std::find(which.begin(), which.end(), found) != which.end()) {
             std::fprintf(stderr, "ERROR: --diag-rows: %s twice\n", rows()[found].name);
+            return 2;
+        }
+        if (!which.empty() && rows()[found].period != rows()[which[0]].period) {
+            std::fprintf(stderr, "ERROR: --diag-rows: %s runs on another period than %s (one period a diagnostic)\n",
+                         rows()[found].name, rows()[which[0]].name);
             return 2;
         }
         which.push_back(found);
@@ -539,7 +587,10 @@ int runDiag(const Args& a, const std::string& ffmpeg, const std::string& tmp) {
                         rec.periodFrames(), rec.frame);
             for (size_t k = 0; k < which.size(); k++) {
                 const auto& x = res[k].recs[c];
-                std::printf(" | %s %s", rows()[which[k]].name, binsMs(x.bins, x.len, cyc[c].period).c_str());
+                const bool fold = rows()[which[k]].fold;
+                std::printf(" | %s %s", rows()[which[k]].name,
+                            (fold ? binsMs(x.foldBins, x.foldLen, cyc[c].period) : binsMs(x.bins, x.len, cyc[c].period))
+                                .c_str());
                 if (rows()[which[k]].soft != plc::Soft::NONE) {
                     const auto& g = res[k].gate[c];
                     char q[32];
@@ -602,7 +653,7 @@ int main(int argc, char** argv) {
     for (const auto& sc : screens())
         if (a.screen == sc.key) g_screen = &sc;
     if (!g_screen) {
-        std::fprintf(stderr, "--screen: no screen '%s' (kmem, kq)\n", a.screen.c_str());
+        std::fprintf(stderr, "--screen: no screen '%s' (kmem, kq, s1cycle)\n", a.screen.c_str());
         return usage(argv[0]);
     }
     if (a.diagRows.empty()) a.diagRows = g_screen->diagRows;
@@ -665,10 +716,10 @@ int main(int argc, char** argv) {
 
     // ---- the pairs: the primary (against K_gate) first, then the secondary rows ----
     const Screen& sc = *g_screen;
-    std::vector<Pair> pairs = {{sc.primary, GATE}};
+    std::vector<Pair> pairs = {sc.primary};
     pairs.insert(pairs.end(), sc.secondary.begin(), sc.secondary.end());
     const size_t nP = pairs.size();
-    const size_t PRIMARY = sc.primary;
+    const size_t PRIMARY = sc.primary.a, BASE = sc.primary.b;   // kmem and kq: BASE is K_gate (GATE)
 
     // ---- per track: each pair on the windows both score, and (kmem) the 15 s after each boundary ----
     struct Break {
@@ -687,8 +738,9 @@ int main(int argc, char** argv) {
             pm[i][pi] = bs::pair_micro(res[i][pairs[pi].a].pl, res[i][pairs[pi].b].pl);
             if (pi != 0) continue;
             if (!std::isfinite(pm[i][pi].a_f) || !std::isfinite(pm[i][pi].b_f)) {
-                std::fprintf(stderr, "ERROR %s: the primary PL isn't finite (%s %g, K_gate %g)\n",
-                             tracks[i].stem.c_str(), rows()[PRIMARY].name, pm[i][pi].a_f, pm[i][pi].b_f);
+                std::fprintf(stderr, "ERROR %s: the primary PL isn't finite (%s %g, %s %g)\n",
+                             tracks[i].stem.c_str(), rows()[PRIMARY].name, pm[i][pi].a_f, rows()[BASE].name,
+                             pm[i][pi].b_f);
                 return 1;
             }
         }
@@ -765,21 +817,21 @@ int main(int argc, char** argv) {
     std::printf("%s, %zu complete reviews, %g fps, %g dB, the lock signal at the kick events' known lag %.4f s, scored "
                 "from %.0f s to the run's end at h = 1 on the exact rot-16ths chance level\n\n",
                 sc.title, tracks.size(), a.fps, a.levelDb, plc::KICK_EVENT_S, bs::PL_WARMUP_S);
-    std::printf("PER TRACK: PL_f (PL_u) of K_gate and %s, and each pair's difference (PL_f, the windows both score)\n",
-                rows()[PRIMARY].name);
-    std::printf("%-30s %15s %15s", "track", "K_gate", rows()[PRIMARY].name);
+    std::printf("PER TRACK: PL_f (PL_u) of %s and %s, and each pair's difference (PL_f, the windows both score)\n",
+                rows()[BASE].name, rows()[PRIMARY].name);
+    std::printf("%-30s %15s %15s", "track", rows()[BASE].name, rows()[PRIMARY].name);
     for (size_t pi = 0; pi < nP; pi++) std::printf(" %16s", pairName(pairs[pi]).c_str());
     std::printf("\n");
     for (size_t i = 0; i < tracks.size(); i++) {
-        const auto& g = res[i][GATE].rs;
+        const auto& g = res[i][BASE].rs;
         const auto& p = res[i][PRIMARY].rs;
         std::printf("%-30s %7s (%s) %7s (%s)", tracks[i].stem.c_str(), f3(g.PL[0]).c_str(), u3(g.PL[1]).c_str(),
                     f3(p.PL[0]).c_str(), u3(p.PL[1]).c_str());
         for (size_t pi = 0; pi < nP; pi++) std::printf(" %16s", f3(pm[i][pi].a_f - pm[i][pi].b_f).c_str());
         std::printf("\n");
     }
-    std::printf("\nPER TRACK: F_f and F0_f (K_gate / %s), lock share (K_gate / %s), cycles, boundaries", rows()[PRIMARY].name,
-                rows()[PRIMARY].name);
+    std::printf("\nPER TRACK: F_f and F0_f (%s / %s), lock share (%s / %s), cycles, boundaries", rows()[BASE].name,
+                rows()[PRIMARY].name, rows()[BASE].name, rows()[PRIMARY].name);
     const bool anyMem = std::any_of(rows().begin(), rows().end(), [](const RowDef& r) { return r.mem; });
     std::vector<size_t> softRows;
     for (size_t ri = 0; ri < nR; ri++)
@@ -796,7 +848,7 @@ int main(int argc, char** argv) {
     if (!softRows.empty()) std::printf(" %6s %6s", "q>g", "g>q");
     std::printf("\n");
     for (size_t i = 0; i < tracks.size(); i++) {
-        const auto& g = res[i][GATE];
+        const auto& g = res[i][BASE];
         const auto& p = res[i][PRIMARY];
         std::printf("%-30s %6s/%6s %6s/%6s %6s/%6s %6lld %4zu", tracks[i].stem.c_str(), u3(g.rs.F[0]).c_str(),
                     u3(p.rs.F[0]).c_str(), u3(g.rs.F0[0]).c_str(), u3(p.rs.F0[0]).c_str(),
@@ -812,6 +864,33 @@ int main(int argc, char** argv) {
         if (!softRows.empty())
             std::printf(" %6s %6s", u3(share(p.qOnlySoft, p.gateCycles)).c_str(),
                         u3(share(p.gateOnlySoft, p.gateCycles)).c_str());
+        std::printf("\n");
+    }
+    // the period's stability (plan 5.3c): per period in force, the first row on it (every row on it has its cycles)
+    std::vector<size_t> periodRows;
+    for (size_t ri = 0; ri < nR; ri++) {
+        bool seen = false;
+        for (size_t pr : periodRows) seen = seen || rows()[pr].period == rows()[ri].period;
+        if (!seen) periodRows.push_back(ri);
+    }
+    std::vector<std::array<double, 2>> stabMean(periodRows.size(), {0.0, 0.0});
+    if (periodRows.size() > 1) {
+        std::printf("\nPER TRACK: the period in force, family flips / period jumps a minute (consecutive cycles not in "
+                    "one x1/x2/x4 family / more than 4%% apart; cycles starting from the warm-up)\n%-30s", "track");
+        for (size_t pr : periodRows) std::printf(" %15s", PERIOD_NAMES[rows()[pr].period]);
+        std::printf("\n");
+        for (size_t i = 0; i < tracks.size(); i++) {
+            std::printf("%-30s", tracks[i].stem.c_str());
+            for (size_t k = 0; k < periodRows.size(); k++) {
+                const auto& st = res[i][periodRows[k]].stab;
+                std::printf("     %5.1f/%5.1f", st.flipsPerMin(), st.jumpsPerMin());
+                stabMean[k][0] += st.flipsPerMin() / static_cast<double>(tracks.size());
+                stabMean[k][1] += st.jumpsPerMin() / static_cast<double>(tracks.size());
+            }
+            std::printf("\n");
+        }
+        std::printf("%-30s", "mean");
+        for (const auto& m : stabMean) std::printf("     %5.1f/%5.1f", m[0], m[1]);
         std::printf("\n");
     }
     if (sc.relock) {
@@ -836,7 +915,7 @@ int main(int argc, char** argv) {
     }
 
     const Summary& pr = rowF[0];
-    std::printf("\nPRIMARY  %s - K_gate, PL_f: %s\n", rows()[PRIMARY].name, summaryLine(pr).c_str());
+    std::printf("\nPRIMARY  %s, PL_f: %s\n", pairName(pairs[0]).c_str(), summaryLine(pr).c_str());
     std::printf("         (PL_u beside it: %s)\n", summaryLine(rowU[0]).c_str());
     const bool clears = pr.mean >= BAR_MEAN && pr.lo > 0;
     std::printf("BAR      mean >= +%.2f and the CI's lower end > 0: ", BAR_MEAN);
@@ -894,13 +973,16 @@ int main(int argc, char** argv) {
             softMean[ri] = s / static_cast<double>(tracks.size());
             std::printf(" %s %s", rows()[ri].name, u3(softMean[ri]).c_str());
         }
+        // the primary's share against its base's (kq: K_gate's; s1cycle: K_q's without 4c)
+        const size_t softBase = rows()[BASE].soft != plc::Soft::NONE ? BASE : GATE;
         std::vector<double> sa, sb;
         for (size_t i = 0; i < tracks.size(); i++) {
             sa.push_back(share(res[i][PRIMARY].softCycles, res[i][PRIMARY].gateCycles));
-            sb.push_back(share(res[i][GATE].softCycles, res[i][GATE].gateCycles));
+            sb.push_back(share(res[i][softBase].softCycles, res[i][softBase].gateCycles));
         }
         softPair = summarize(sa, sb);
-        std::printf("\n  %s's share - K_gate's (per track): %s\n", rows()[PRIMARY].name, summaryLine(softPair).c_str());
+        std::printf("\n  %s's share - %s's (per track): %s\n", rows()[PRIMARY].name, rows()[softBase].name,
+                    summaryLine(softPair).c_str());
     }
 
     double harnessS = 0, scoreS = 0;
@@ -941,6 +1023,8 @@ int main(int argc, char** argv) {
             Value args = Value::array();
             for (const auto& x : r.args) args.push_back(Value(x));
             d.set("args", args);
+            d.set("period", Value(PERIOD_NAMES[r.period]));
+            if (r.fold) d.set("scores", Value("the chip's fold"));
             rl.push_back(d);
         }
         cfg.set("rows", rl);
@@ -972,6 +1056,11 @@ int main(int argc, char** argv) {
                     m.set("gate_soft_q_snare", num(share(r.gateOnlySoft, r.gateCycles)));
                     x.set("k_soft_share", m);
                 }
+                Value st = Value::object();
+                st.set("pairs", Value::integer(r.stab.pairs));
+                st.set("family_flips_per_min", num(r.stab.flipsPerMin()));
+                st.set("period_jumps_per_min", num(r.stab.jumpsPerMin()));
+                x.set("stability", st);
                 x.set("harness_s", num(r.harnessS, 2));
                 x.set("score_s", num(r.scoreS, 2));
                 rr.set(rows()[ri].name, x);
@@ -1046,7 +1135,18 @@ int main(int argc, char** argv) {
             Value sj = Value::object();
             for (size_t ri : softRows) sj.set(rows()[ri].name, num(softMean[ri]));
             sec.set("k_soft_shares_mean", sj);
-            sec.set("k_soft_share_primary_minus_K_gate", summaryJson(softPair));
+            sec.set(BASE == GATE ? "k_soft_share_primary_minus_K_gate" : "k_soft_share_primary_minus_base",
+                    summaryJson(softPair));
+        }
+        if (periodRows.size() > 1) {
+            Value sj = Value::object();
+            for (size_t k = 0; k < periodRows.size(); k++) {
+                Value m = Value::object();
+                m.set("family_flips_per_min", num(stabMean[k][0]));
+                m.set("period_jumps_per_min", num(stabMean[k][1]));
+                sj.set(PERIOD_NAMES[rows()[periodRows[k]].period], m);
+            }
+            sec.set("stability_mean", sj);
         }
         v.set("secondary", sec);
         o.set("verdict", v);
