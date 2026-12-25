@@ -104,6 +104,7 @@ public:
     static constexpr int IOI_BINS = 74;   // ceil((IOI_MAX - IOI_MIN) / IOI_BIN)
     static constexpr int IOI_MIN_COUNT = 4;
     static constexpr float FAMILY_TOL = 0.04f;
+    static_assert(PatternLockSignal::MEM_TOL == FAMILY_TOL, "K_MEM reads S3 at S3's family tolerance");
     static constexpr float T_SWITCH = 4.5f * FPS;      // S1 window (frames)
     static constexpr float FULL_TOL = 0.15f * FPS;     // S1: the window is full once its run spans T_switch - 0.15 s
     // S1 reads at most one decision per S1_MIN_GAP frames (96 ms), so the 48-entry window holds every decision of the
@@ -393,6 +394,8 @@ public:
             if (newTrackHook) newTrackHook();
         }
 #endif
+        // mutant 39 (PatternLockSignal.h's numbering): K_MEM reads S3 before it learns the cycle that ended
+        if (PL_MUTANT == 39) patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
         if (pending_ > 0.0f) {
             L_ = pending_;
             pending_ = 0.0f;
@@ -417,10 +420,7 @@ public:
         // without one. Until 2026-12-05 the chip took L after the call, locked or not.
         prevLock_ = (locked_ && (float)lockFrame_ <= (float)frame - back) ? L_ : 0.0f;
         prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
-        {
-            RsProfScope prof(RsProfile::PATTERN_LOCK);
-            pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
-        }
+        if (PL_MUTANT != 39) patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
     }
 
     void onPattern(const float* p, int n) {
@@ -452,6 +452,15 @@ public:
     }
 
 private:
+    // The pattern lock's cycle report, after S3 learned the cycle that ended: S3's counts go to K_MEM as a read-only
+    // view (plan 5.3 as designed), none while S3 is inactive.
+    void patternLockCycle(uint32_t frame, float back, float periodF, float* scratchA, float* scratchB, const float* fold,
+                          int foldLen) {
+        RsProfScope prof(RsProfile::PATTERN_LOCK);
+        const PatternLockSignal::MemoryView s3 = {alpha_, beta_, nb_, cycle_};
+        pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, s3Active_ ? &s3 : nullptr);
+    }
+
     // --- online Böck picker (the Python pick_events, causal) ---
     template <int N>
     struct Picker {

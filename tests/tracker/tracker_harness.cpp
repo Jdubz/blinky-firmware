@@ -42,7 +42,13 @@
 // The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
 //   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
 //   predicted hit, nan when none, and the predicted bins of the cycle in force).
-//   --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate  the predicted-hits rule (default: the chips', PatternLockSignal::DEFAULT_VARIANT)
+//   --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_mem  the predicted-hits rule (default: the chips',
+//                    PatternLockSignal::DEFAULT_VARIANT)
+//   --pl-mem-bias=B  K_mem's bias b (default 7, the chips'; plan 5.3 as designed); --pl-mem-templates=1: K_mem reads
+//                    the templates too (off on the chips)
+//   --pl-mem-dump=PATH  after each cycle call: frame,memories,w_F,w_S3,w_T,template (K_mem's memories present, bits
+//                    1 F, 2 S3, 4 T, and their normalised weights in 1/255 steps; template -1 unless T; host only, the
+//                    stream's record is unchanged)
 //   --pl-lock-off=N  the misses in a row that turn the lock off (default 8)
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
 //   --pl-record=PATH  after each cycle call: the cycle record, the stream's "plr" text (PatternLockSignal::
@@ -185,7 +191,8 @@ int usage() {
         "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
         "  --s3-events=kicks|high|snare  the events S3 learns (plan 4.28; high and snare need --no-kick-gate=1)\n"
         "  --s3-couple-dump=PATH | --s3-couple-from=PATH  record / replay S3's couplings (S1's re-open, restarts)\n"
-        "  --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate --pl-lock-off=N --pl-dump=PATH\n"
+        "  --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_mem --pl-lock-off=N --pl-dump=PATH\n"
+        "  --pl-mem-bias=B --pl-mem-templates=1 --pl-mem-dump=PATH  K_mem's bias, templates and memories (plan 5.3)\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum-dump=PATH --tatum-decisions=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid\n"
@@ -615,6 +622,9 @@ static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern loc
 static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
 static int g_plVariant = -1;                  // --pl-variant=NAME (PatternLockSignal::Variant)
 static double g_plLockOff = -1.0;             // --pl-lock-off=N
+static double g_plMemBias = -1.0;             // --pl-mem-bias=B (K_mem's b; plan 5.3)
+static double g_plMemTemplates = -1.0;        // --pl-mem-templates=1 (K_mem reads the templates)
+static const char* g_plMemDump = nullptr;     // --pl-mem-dump=PATH: K_mem's memories and weights after each cycle call
 static unsigned g_plViolations = 0;           // the pattern lock signal's invariants, checked as the harness runs
 static const char* g_voteDump = nullptr;      // --vote-dump=PATH: S2's kick+snare vote at each decision (item 8)
 static const char* g_s3Events = nullptr;      // --s3-events=kicks|high|snare (plan 4.28)
@@ -667,6 +677,7 @@ FILE* out = nullptr;
 FILE* s3Out = nullptr;
 FILE* plOut = nullptr;
 FILE* plRecOut = nullptr;
+FILE* plMemOut = nullptr;   // --pl-mem-dump
 // The cycle record against the signal it reports (plan 4.27): read consistently after the call, every field the
 // signal's own, the masks bit for bit, the fold within its bins.
 bool recordOk(const PatternLockSignal& pl, uint32_t frame, PatternLockSignal::Record& rec) {
@@ -732,6 +743,20 @@ void plDump(const float* in, const RhythmSignals& r) {
         }
         std::fprintf(plRecOut, "%s\n", buf);
     }
+    // K_mem's memories: none for another variant; with any present, the normalised weights sum to 1 (to rounding)
+    const int mem = pl.memories();
+    const int wq = static_cast<int>(std::lround((pl.memWeight(0) + pl.memWeight(1) + pl.memWeight(2)) * 255.0f));
+    if ((pl.variant() != PatternLockSignal::K_MEM && mem != 0) || (mem != 0 && (wq < 253 || wq > 257))) {
+        std::fprintf(stderr, "pattern lock memories: frame %u variant %d memories %d weights %d/255\n",
+                     static_cast<unsigned>(frame), pl.variant(), mem, wq);
+        g_plViolations++;
+    }
+    if (plMemOut)
+        std::fprintf(plMemOut, "%u,%d,%d,%d,%d,%d\n", static_cast<unsigned>(frame), mem,
+                     static_cast<int>(std::lround(pl.memWeight(0) * 255.0f)),
+                     static_cast<int>(std::lround(pl.memWeight(1) * 255.0f)),
+                     static_cast<int>(std::lround(pl.memWeight(2) * 255.0f)),
+                     (mem & PatternLockSignal::MEM_T) ? pl.memTemplate() : -1);
     if (!plOut) return;
     std::fprintf(plOut, "%u,%.6g,%.6g,%d,%d,%d,%d,%u|", static_cast<unsigned>(frame), pl.cycleBack(), pl.cyclePeriod(),
                  len, pl.locked() ? 1 : 0, pl.hits(), pl.historyLength(), static_cast<unsigned>(pl.runSplits()));
@@ -931,6 +956,10 @@ int main(int rawArgc, char** rawArgv) {
                 g_plRecord = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--pl-mem-dump=", 14) == 0) {
+                g_plMemDump = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--pl-dump=", 10) == 0) {
                 g_plDump = eq + 1;
                 continue;
@@ -945,7 +974,7 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--pl-variant=", 13) == 0) {
                 static const char* const names[PatternLockSignal::VARIANTS] = {"K", "K_freeze", "K_hold", "K_snare",
-                                                                                "K_soft", "K_gate"};
+                                                                                "K_soft", "K_gate", "K_mem"};
                 g_plVariant = -1;
                 for (int k = 0; k < PatternLockSignal::VARIANTS; k++)
                     if (std::strcmp(eq + 1, names[k]) == 0) g_plVariant = k;
@@ -1023,6 +1052,8 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
             else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
             else if (std::strncmp(a, "--pl-lock-off=", 14) == 0) g_plLockOff = v;
+            else if (std::strncmp(a, "--pl-mem-bias=", 14) == 0) g_plMemBias = v;
+            else if (std::strncmp(a, "--pl-mem-templates=", 19) == 0) g_plMemTemplates = v;
             else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
             else if (std::strncmp(a, "--onset-min-gap=", 16) == 0) g_onsetMinGap = v;
@@ -1094,6 +1125,8 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noSnare > 0) tracker.setSnareForTest(false);
     if (g_plVariant >= 0) tracker.patternLockVariant = static_cast<uint8_t>(g_plVariant);
     if (g_plLockOff > 0) tracker.setPatternLockOffForTest(static_cast<int>(g_plLockOff));
+    if (g_plMemBias >= 0) PatternLockSignal::memBias() = static_cast<float>(g_plMemBias);
+    if (g_plMemTemplates > 0) PatternLockSignal::memTemplates() = true;
     if (g_snareDump) {
         SnareDump::out = std::fopen(g_snareDump, "w");
         if (!SnareDump::out) {
@@ -1195,6 +1228,13 @@ int main(int rawArgc, char** rawArgv) {
         SignalsTrace::plOut = std::fopen(g_plDump, "w");
         if (!SignalsTrace::plOut) {
             std::fprintf(stderr, "cannot open %s\n", g_plDump);
+            return 2;
+        }
+    }
+    if (g_plMemDump) {
+        SignalsTrace::plMemOut = std::fopen(g_plMemDump, "w");
+        if (!SignalsTrace::plMemOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_plMemDump);
             return 2;
         }
     }
@@ -1496,6 +1536,7 @@ int main(int rawArgc, char** rawArgv) {
     if (SignalsTrace::out) std::fclose(SignalsTrace::out);
     if (SignalsTrace::s3Out) std::fclose(SignalsTrace::s3Out);
     if (SignalsTrace::plOut) std::fclose(SignalsTrace::plOut);
+    if (SignalsTrace::plMemOut) std::fclose(SignalsTrace::plMemOut);
     if (SnareDump::out) std::fclose(SnareDump::out);
     if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
     if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);

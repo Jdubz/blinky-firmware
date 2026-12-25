@@ -38,6 +38,31 @@
 //             is lost" and "The switch rate as the choice", 2026-12-15; Davies & Plumbley 2007 likewise keep their
 //             context-dependent state only while the tracker's observations stay consistent). The rate is the tracker's
 //             own state, so it favours neither variant. Its lock is checked as K_SNARE's.
+//   K_MEM     the memories combined by their certainty (plan 5.3, "as designed", 2026-12-24; IDyOM's rule, from its code:
+//             github.com/mtpearce/idyom mvs/prediction-sets.lisp and mvs/params.lisp; Pearce, Conklin & Wiggins, CMMR
+//             2004, LNCS 3310, 2005, found the weighted geometric mean better than the arithmetic). Over the cycle in
+//             force (nb bins at offsetQ), each memory present gives a per-bin hit probability p_m(j) in (0, 1):
+//               F   the lock's own fold, on the train K_GATE reads at this report (stage D's events, or K_SOFT's
+//                   candidates by p while the gate reads K_SOFT; read at the cycle's own period, not the bar, so every
+//                   memory is on one grid), as counts (S3's estimator): h_r(j) the train's largest value within +-1 frame
+//                   of the bin's position in epoch r, unweighted; p_F = (sum_r h_r + 0.5) / (E + 1). Absent under 2 epochs.
+//               S3  RhythmSignals' section memory (kick events), read after it learned the cycle that ended, through a
+//                   read-only view (MemoryView): its p at the S3 bin S3 would learn an event at bin j's phase into
+//                   (lround(j nbS3 / nb), the last half bin wrapping to bin 0, as scoreCycle places events). Present only
+//                   with counts and its cycle within 4% of the cycle in force (else it predicts another cycle).
+//               T   the templates (SeedTemplates.h; host switch memTemplates(), off: they are 4/4 bar priors): the row
+//                   of highest cosine with F's counts resampled to 16 bins (AudioTracker's resampling), used above 0.5
+//                   (the seeding rule); p_T = (2 t / max t + 0.5) / 3, t resampled onto nb. Needs F.
+//             (The slot cache joins as a fourth memory once 4b rebuilds it as a cache of S3's posteriors: today it holds
+//             bass-flux digests, not event probabilities.) Weights per memory per cycle: H_rel = the mean binary entropy
+//             of its p over the bins (bits; H_max 1 bit a bin), w = max(H_rel, MEM_H_FLOOR)^(-b), b = memBias() (7,
+//             IDyOM's STM-LTM default; the floor stands in for its safe-expt; normalised in the log domain, so no power
+//             overflows). Per bin, geometric over {hit, no hit}: g1 = sum (w/W) ln p, g0 = sum (w/W) ln(1 - p),
+//             p = 1 / (1 + e^(g0 - g1)); one memory present: its p exactly; none: nothing predicted. Read as the lock
+//             reads a fold (min-max, the peak rule, one per match window; no CV blend: p carries the evidence), checked
+//             as K_SNARE's. F's +-1-frame count puts an exactly repeated hit on 2-3 adjacent bins and the peak rule
+//             takes the later, so F alone predicts it up to a frame late (inside the 50 ms match). The memories present
+//             and their weights are host outputs (memories(), memWeight()); the stream's record is unchanged.
 // The lock (label-free, causal): the predicted hits (each cycle's bins, from its start to the next cycle's) and the
 // gated kick events are matched one to one within +-50 ms as one stream: at each cycle report the items up to the
 // report frame are added in time order; a run of items closer than 50 ms to each other is settled (closest pairs
@@ -81,6 +106,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "SeedTemplates.h"
+
 // Must-fail mutants for the unit tests (tests/unit/test_pattern_lock_signal.cpp, built once per mutant by CI): 0 in
 // every real build, where each `PL_MUTANT == n` test is a constant false the compiler removes.
 #ifndef PL_MUTANT
@@ -91,7 +118,9 @@ class PatternLockSignal {
     friend struct PatternLockSignalTest;
 
 public:
-    enum Variant : uint8_t { K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, K_SOFT = 4, K_GATE = 5, VARIANTS = 6 };
+    enum Variant : uint8_t {
+        K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, K_SOFT = 4, K_GATE = 5, K_MEM = 6, VARIANTS = 7
+    };
     static constexpr uint8_t DEFAULT_VARIANT = K_GATE;   // plan §9, "K_gate on the chips" (job 95a4b6cd30e0)
 
     static constexpr int MAX_BINS = 264;          // AudioTracker::MAX_PATTERN_LEN: the scratch's length
@@ -125,6 +154,31 @@ public:
     static constexpr float SW_TOL = 0.04f;
     static constexpr float SW_TAU_F = 1875.0f;
     static constexpr float SW_RATE = 10.0f;
+    // K_MEM (plan 5.3 as designed): IDyOM's default STM-LTM bias, the floor on a memory's relative entropy, S3's period
+    // tolerance (RhythmSignals::FAMILY_TOL, asserted there), the templates' refusal (AudioTracker's seeding rule), and
+    // the memories' bits in memories()
+    static constexpr float MEM_BIAS = 7.0f;
+    static constexpr float MEM_H_FLOOR = 1e-3f;
+    static constexpr float MEM_TOL = 0.04f;
+    static constexpr float MEM_T_SIM = 0.5f;
+    enum : uint8_t { MEM_F = 1, MEM_S3 = 2, MEM_T = 4 };
+    // S3's counts as K_MEM reads them (RhythmSignals' S3, read only; valid for the onCycle call it is passed to)
+    struct MemoryView {
+        const uint16_t* alpha;   // Q8 hit and miss counts, nb bins
+        const uint16_t* beta;
+        int nb;
+        float periodF;   // the cycle S3's bins span (frames)
+    };
+    // K_MEM's host switches: the bias b and the templates T (function-local statics, as RsProfile's: the signal's size
+    // is unchanged; nothing on the chips sets them, so they run b = 7 with F and S3)
+    static float& memBias() {
+        static float b = MEM_BIAS;
+        return b;
+    }
+    static bool& memTemplates() {
+        static bool t = false;
+        return t;
+    }
 
     void reset() { *this = PatternLockSignal(); }
     // Out of range runs the default; the caller (AudioTracker, from the range-checked plvariant) asserts first.
@@ -195,9 +249,11 @@ public:
 
     // A cycle of `periodF` frames began `back` frames before `frame`: the cycle that ended is checked, then the new
     // cycle's predicted hits are computed (a, b: MAX_BINS floats each, or nullptr: none). fold: the pattern the tracker
-    // holds at this report (foldLen bins; nullptr or 0: none), the reference's predicted bins.
+    // holds at this report (foldLen bins; nullptr or 0: none), the reference's predicted bins. s3: S3's counts after it
+    // learned the cycle that ended (K_MEM's memory S3; nullptr: S3 inactive). Under K_MEM, b holds the combined p after
+    // the call (len() bins; the host reads it).
     void onCycle(uint32_t frame, float back, float periodF, float* a, float* b, const float* fold = nullptr,
-                 int foldLen = 0) {
+                 int foldLen = 0, const MemoryView* s3 = nullptr) {
         // odd while the cycle's state changes (record()); on one task (the nRF52840) nothing reads it meanwhile
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -223,7 +279,7 @@ public:
         gateSoft_ = (switchRate() >= SW_RATE) != (PL_MUTANT == 30);
         const uint8_t v = variant_ == K_GATE ? (uint8_t)(gateSoft_ ? K_SOFT : K_SNARE) : variant_;
         uint8_t m[MASK_BYTES];
-        const int len = predict(frame, backQ, pQ, periodF, v, a, b, m);
+        const int len = predict(frame, backQ, pQ, periodF, v, a, b, m, s3);
         if (variant_ == K_HOLD && haveCur_) {
             const bool comparable = rawLen_ == len && curLen_ == len && ratioOne(periodF, curP_);
             bool keep = comparable && !samePattern(m, mask_, len) && !samePattern(m, raw_, len);
@@ -246,7 +302,7 @@ public:
         setFold(fold, foldLen);
         // mutant 19: kicks only
         feed(sig_, mask_, curLen_, frame,
-             (variant_ == K_SNARE || variant_ == K_SOFT || variant_ == K_GATE) && PL_MUTANT != 19);
+             (variant_ == K_SNARE || variant_ == K_SOFT || variant_ == K_GATE || variant_ == K_MEM) && PL_MUTANT != 19);
         // mutant 11: the fold's check reads the signal's bins (and the previous cycle's, above)
         if (PL_MUTANT == 11) feed(ref_, mask_, curLen_, frame, false);
         // mutant 20: the fold's check follows the variant
@@ -318,6 +374,12 @@ public:
     // whether K_GATE read K_SOFT there.
     float switchRate() const { return swCount_ * (60.0f * 62.5f / SW_TAU_F); }
     bool gateSoft() const { return gateSoft_; }
+    // K_MEM at the last cycle report (host outputs; 0 for another variant): the memories present (MEM_F | MEM_S3 |
+    // MEM_T), the template T read (0-7, when MEM_T), and each memory's normalised weight w/W (0 F, 1 S3, 2 T), in
+    // 1/P_UNIT.
+    uint8_t memories() const { return (uint8_t)(memMask_ & 7u); }
+    int memTemplate() const { return (memMask_ >> 4) & 7; }
+    float memWeight(int k) const { return k >= 0 && k < 3 ? (float)memW_[k] / (float)P_UNIT : 0.0f; }
     // The bar (K_SOFT): the power of two that brings periodF into 1.5-3 s (BAR_MIN_F to BAR_MAX_F frames); 1 when the
     // period is longer. At most 64 (a period of 1.5 frames or more reaches the bar by then).
     static int barMultiple(float periodF) {
@@ -655,14 +717,18 @@ private:
 
     // The predicted bins for a cycle starting backQ before `at` with period pQ under variant v: m gets the mask; returns
     // its length (1 with nothing set when there is no pattern).
-    int predict(uint32_t at, int32_t backQ, int32_t pQ, float periodF, uint8_t v, float* a, float* b, uint8_t* m) {
+    int predict(uint32_t at, int32_t backQ, int32_t pQ, float periodF, uint8_t v, float* a, float* b, uint8_t* m,
+                const MemoryView* s3) {
         memset(m, 0, MASK_BYTES);
         lastEpochs_ = lastSkipped_ = 0;
         lastMult_ = 1;
+        memMask_ = 0;
+        memW_[0] = memW_[1] = memW_[2] = 0;
         const int nb = periodF >= 2.0f ? (int)periodF : 2;
         if (!a || !b || nb > MAX_BINS || pQ <= 0) return 1;
         const int64_t s = -(int64_t)backQ;
         const Reader rd(this, at);
+        if (v == K_MEM) return predictMem(rd, at, s, pQ, periodF, nb, a, b, m, s3);
         if (v != K_SOFT) {
             const bool snare = v == K_SNARE;
             int64_t e0s[EPOCHS];
@@ -705,6 +771,204 @@ private:
         // bin 0 across the cycle's wrap; rounding can also bring two bins closer than TOL_Q. Found in 9.4% of K_SOFT's
         // cycles on the 18 reviews, every one across the wrap.
         if (PL_MUTANT != 31) oneMatchWindow(b, nb, pQ, m);   // mutant 31: the bar's check only
+        return nb;
+    }
+
+    // --- K_MEM: the memories combined by their certainty (plan 5.3 as designed; the header's K_MEM) ---
+    // The memories present at one report, each read per bin: p(k, j), k = 0 F, 1 S3, 2 T.
+    struct Memories {
+        const float* counts = nullptr;   // F: sum_r h_r(j) per bin (the caller's a), E epochs
+        int E = 0, nb = 0, tpl = -1;
+        float tMax = 0.0f;
+        const MemoryView* s3 = nullptr;
+        bool have(int k) const { return k == 0 ? counts != nullptr : (k == 1 ? s3 != nullptr : tpl >= 0); }
+        // S3's bin for bin j: the one an event at j's phase is learned into (lround(j nbS3 / nb); RhythmSignals'
+        // scoreCycle), the last half bin wrapping to bin 0
+        int s3Bin(int j) const {
+            int i = (int)((2 * (int64_t)j * s3->nb + nb) / (2 * (int64_t)nb));
+            if (i >= s3->nb) i -= s3->nb;
+            return i;
+        }
+        // template tpl resampled onto nb bins (AudioTracker::resamplePattern's rule)
+        float t(int j) const { return resampled(SEED_TEMPLATES[tpl], SEED_TEMPLATE_BINS, j, nb); }
+        float p(int k, int j) const {
+            if (k == 0) return (counts[j] + 0.5f) / ((float)E + 1.0f);
+            if (k == 1) {   // RhythmSignals::p, the same expression
+                const int i = s3Bin(j);
+                return (s3->alpha[i] / 256.0f + 0.5f) / ((s3->alpha[i] + s3->beta[i]) / 256.0f + 1.0f);
+            }
+            return (2.0f * t(j) / tMax + 0.5f) / 3.0f;
+        }
+    };
+    // dst[i] of AudioTracker::resamplePattern(src, srcLen, dst, dstLen), the same arithmetic
+    static float resampled(const float* src, int srcLen, int i, int dstLen) {
+        const float srcPos = (float)i / (float)dstLen * (float)srcLen;
+        const int idx0 = (int)srcPos % srcLen;
+        const float frac = srcPos - floorf(srcPos);
+        const int idx1 = (idx0 + 1) % srcLen;
+        return src[idx0] * (1.0f - frac) + src[idx1] * frac;
+    }
+    // binary entropy in bits, p in (0, 1)
+    static float h2(float p) { return -(p * log2f(p) + (1.0f - p) * log2f(1.0f - p)); }
+    // ln w for a relative entropy h: w = max(h, MEM_H_FLOOR)^(-b). The floor stands in for IDyOM's safe-expt; today's
+    // memories never reach it (their p are counts with a prior, at least 1 / (2 (n + 1)) from 0 and 1).
+    static float memLogWeight(float h, float bias) {
+        if (h < MEM_H_FLOOR && PL_MUTANT != 44) h = MEM_H_FLOOR;   // mutant 44: no floor
+        return (PL_MUTANT == 35 ? bias : -bias) * logf(h);       // mutant 35: weights not inverted
+    }
+
+    // The combined p of the memories present into out (nb bins), their normalised weights into wn (per memory; 0 when
+    // absent); returns how many are present. Bias b. One present: its p exactly; none: out untouched.
+    static int combine(const Memories& mem, float bias, float* out, float* wn) {
+        int ks[3], n = 0;
+        for (int k = 0; k < 3; k++) {
+            wn[k] = 0.0f;
+            if (mem.have(k)) ks[n++] = k;
+        }
+        if (n == 0) return 0;
+        if (n == 1) {
+            wn[ks[0]] = 1.0f;
+            for (int j = 0; j < mem.nb; j++) out[j] = mem.p(ks[0], j);
+            return 1;
+        }
+        // ln w = -b ln max(H_rel, floor), normalised as exp(ln w - max ln w) / sum
+        float lw[3], mx = 0.0f;
+        for (int i = 0; i < n; i++) {
+            float h = 0.0f;
+            for (int j = 0; j < mem.nb; j++) h += h2(mem.p(ks[i], j));
+            h /= (float)mem.nb;
+            lw[i] = memLogWeight(h, bias);
+            if (i == 0 || lw[i] > mx) mx = lw[i];
+        }
+        float W = 0.0f;
+        for (int i = 0; i < n; i++) W += (lw[i] = expf(lw[i] - mx));
+        for (int i = 0; i < n; i++) wn[ks[i]] = lw[i] / W;
+        for (int j = 0; j < mem.nb; j++) {
+            float w[3];
+            for (int i = 0; i < n; i++) w[i] = wn[ks[i]];
+            if (PL_MUTANT == 36) {   // mutant 36: weights per bin, from each bin's own entropy
+                float m2 = 0.0f, s2 = 0.0f;
+                for (int i = 0; i < n; i++) {
+                    w[i] = memLogWeight(h2(mem.p(ks[i], j)), bias);
+                    if (i == 0 || w[i] > m2) m2 = w[i];
+                }
+                for (int i = 0; i < n; i++) s2 += (w[i] = expf(w[i] - m2));
+                for (int i = 0; i < n; i++) w[i] /= s2;
+            }
+            float g1 = 0.0f, g0 = 0.0f, ar = 0.0f;
+            for (int i = 0; i < n; i++) {
+                const float p = mem.p(ks[i], j);
+                g1 += w[i] * logf(p);
+                g0 += w[i] * logf(1.0f - p);
+                ar += w[i] * p;
+            }
+            if (PL_MUTANT == 34) out[j] = ar;                 // mutant 34: the arithmetic mean
+            else if (PL_MUTANT == 41) out[j] = expf(g1);      // mutant 41: not normalised over {hit, no hit}
+            else out[j] = 1.0f / (1.0f + expf(g0 - g1));
+        }
+        return n;
+    }
+
+    // F's counts (the lock's fold as counts): per bin sum_r h_r(j), h_r the train's largest value within +-1 frame of
+    // the bin's position in epoch r (stage D's events: 1; K_SOFT's candidates: p), into c.
+    void countBins(const Reader& rd, uint32_t at, const int64_t* e0s, int E, int nb, int32_t pQ, bool soft,
+                   float* c) const {
+        int cur[EPOCHS] = {0};   // soft: each epoch's first candidate not before its last bin's window
+        const int32_t ahead = (int32_t)(last_ - at);
+        for (int j = 0; j < nb; j++) {
+            const int64_t off = offsetQ(j, pQ, nb);
+            float sum = 0.0f;
+            for (int r = 0; r < E; r++) {
+                const int64_t pos = e0s[r] + off;
+                int32_t lo = -floorQ(-(pos - Q)), hi = floorQ(pos + Q);   // frames f with |f - pos| <= 1
+                if (PL_MUTANT == 38) lo = hi = floorQ(pos + Q / 2);       // mutant 38: the nearest frame only
+                float h = 0.0f;
+                if (!soft) {
+                    for (int32_t f = lo; f <= hi && h == 0.0f; f++)
+                        if (rd.snare(f)) h = 1.0f;
+                } else {
+                    int k = cur[r];
+                    while (k < candN_ && ahead - (int32_t)candAge(k) < lo) k++;
+                    cur[r] = k;
+                    for (; k < candN_ && ahead - (int32_t)candAge(k) <= hi; k++) {
+                        const float q = (float)candP_[(candHead_ + k) % CANDS] / (float)P_UNIT;
+                        if (q > h) h = q;
+                    }
+                }
+                sum += PL_MUTANT == 37 ? expf(-0.2f * (float)r) * h : h;   // mutant 37: recency weights
+            }
+            c[j] = sum;
+        }
+    }
+
+    // T: the template of highest cosine with F's counts resampled to 16 bins (AudioTracker's resampling and cosine,
+    // the first of equals), refused at MEM_T_SIM or below (-1); tMax its largest value resampled onto nb.
+    static int bestTemplate(const float* counts, int nb, float& tMax) {
+        float d[SEED_TEMPLATE_BINS];
+        for (int i = 0; i < SEED_TEMPLATE_BINS; i++) d[i] = resampled(counts, nb, i, SEED_TEMPLATE_BINS);
+        int best = -1;
+        float bestSim = 0.0f;
+        for (int t = 0; t < NUM_SEED_TEMPLATES; t++) {
+            float dot = 0.0f, na = 0.0f, nt = 0.0f;
+            for (int i = 0; i < SEED_TEMPLATE_BINS; i++) {
+                dot += d[i] * SEED_TEMPLATES[t][i];
+                na += d[i] * d[i];
+                nt += SEED_TEMPLATES[t][i] * SEED_TEMPLATES[t][i];
+            }
+            const float denom = sqrtf(na) * sqrtf(nt);
+            const float sim = denom > 1e-10f ? dot / denom : 0.0f;   // no evidence: no template (AudioTracker's)
+            if (sim > bestSim) {
+                bestSim = sim;
+                best = t;
+            }
+        }
+        if (best < 0 || (bestSim <= MEM_T_SIM && PL_MUTANT != 43)) return -1;   // mutant 43: never refused
+        tMax = 0.0f;
+        for (int j = 0; j < nb; j++) {
+            const float t = resampled(SEED_TEMPLATES[best], SEED_TEMPLATE_BINS, j, nb);
+            if (t > tMax) tMax = t;
+        }
+        return best;
+    }
+
+    // K_MEM's predicted bins for the cycle (s, pQ; nb bins): F's counts into a, the combination into b, its min-max
+    // into a, then the lock's reading (the peak rule, one per match window).
+    int predictMem(const Reader& rd, uint32_t at, int64_t s, int32_t pQ, float periodF, int nb, float* a, float* b,
+                   uint8_t* m, const MemoryView* s3) {
+        Memories mem;
+        mem.nb = nb;
+        int64_t e0s[EPOCHS];
+        const int E = epochs(rd, at, s, pQ, false, e0s);
+        if (E >= 2) {
+            countBins(rd, at, e0s, E, nb, pQ, gateSoft_, a);
+            mem.counts = a;
+            mem.E = E;
+        }
+        // mutant 40: S3 present at any period
+        if (s3 && s3->alpha && s3->beta && s3->nb > 0 && (ratioOne(s3->periodF, periodF) || PL_MUTANT == 40)) {
+            bool any = false;
+            for (int i = 0; i < s3->nb && !any; i++) any = s3->alpha[i] + s3->beta[i] > 0;
+            if (any) mem.s3 = s3;
+        }
+        if (mem.counts && memTemplates()) mem.tpl = bestTemplate(a, nb, mem.tMax);
+        float wn[3];
+        const int n = combine(mem, memBias(), b, wn);
+        for (int k = 0; k < 3; k++) {
+            if (mem.have(k)) memMask_ = (uint8_t)(memMask_ | (1u << k));
+            memW_[k] = (uint8_t)(wn[k] * (float)P_UNIT + 0.5f);
+        }
+        if (mem.tpl >= 0) memMask_ = (uint8_t)(memMask_ | (mem.tpl << 4));
+        if (n == 0) return 1;
+        float mn = b[0], mx = b[0];
+        for (int j = 1; j < nb; j++) {
+            if (b[j] < mn) mn = b[j];
+            if (b[j] > mx) mx = b[j];
+        }
+        const float range = mx - mn;
+        for (int j = 0; j < nb; j++)
+            a[j] = PL_MUTANT == 42 ? b[j] : (range > 1e-10f ? (b[j] - mn) / range : 0.0f);   // mutant 42: no min-max
+        peakMask(a, nb, m);
+        oneMatchWindow(a, nb, pQ, m);
         return nb;
     }
 
@@ -1098,5 +1362,6 @@ private:
     int16_t curLen_ = 0, rawLen_ = 0, foldLen_ = 0;
     uint8_t lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, lastEpochs_ = 0, lastSkipped_ = 0, lastMult_ = 1;
     uint8_t candHead_ = 0, candN_ = 0;
+    uint8_t memMask_ = 0, memW_[3] = {0, 0, 0};   // K_MEM's memories (and template) and weights at the last report
     bool haveFrame_ = false, haveEvicted_ = false, haveCur_ = false, havePrev_ = false;
 };

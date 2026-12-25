@@ -49,7 +49,7 @@ The summary of the whole plan as it is now. §7 keeps the history of each item a
 Everything else is reported only:
 - S1 (period supervisor and lock), S2 (agreement), S3 (kick section memory with the kick gate), S4 (novelty: a partial reset of S3), fold peakiness and Q (trust);
 - stage D, the snare score, whose hit weight `pHit` K_soft folds by;
-- the pattern lock signal, six values of `plvariant`. K_gate is the default (#520): K_soft while the tracker's period flaps, else K_snare.
+- the pattern lock signal, seven values of `plvariant`. K_gate is the default (#520): K_soft while the tracker's period flaps, else K_snare. K_mem (§5.3) combines the memories by their certainty.
 
 **What the work through 2026-12-24 found.**
 - **The period is the main loss**, and most of it changes family. 75% of the tracker's period switches on the 18 reviews are cross-family, mostly syncopation relations (3:2, 5:4, 8:5). The human kicks and snares on true 4-beat cycles score +0.179 over the tracker's cycles.
@@ -86,7 +86,7 @@ Everything else is reported only:
 
 | Step | Coupling | Its target |
 |---|---|---|
-| §5.3 | The three memories combined by their certainty (IDyOM's w = H^(−b)): S3 (this section), the slot cache (earlier sections), the templates (long-term), beside the lock's folds | PL, and PL after breaks |
+| §5.3 | The three memories combined by their certainty (IDyOM's w = H^(−b)): S3 (this section), the slot cache (earlier sections), the templates (long-term), beside the lock's folds. **Built, reported only; host screen next** (`K_mem`, `plvariant` 6; §5.3, "as designed") | PL, and PL after breaks |
 | Q → lock | Q and `repPred` choose or weight the lock's predictors, in place of K_gate's switch-rate proxy | PL |
 | 4c | S1's lock as the cycle the fold and the lock signal read | PL, switches a minute |
 | 4b | The slot cache seeds memory after a break (in C++; the retired Python what-if's "add" variant first) | PL15, τ |
@@ -2845,6 +2845,28 @@ What flows from each row to each column. "today" = exists now; "rep" = reported 
 
 - **Combination (phase 4d only):** weight each memory's per-bin prediction by its certainty, `w = H^(−b)` (IDyOM's rule; b was 2–16 there, so it is measured here).
 - Stored memories contribute **predictions, never confidence**.
+
+#### §5.3 as designed (2026-12-24; pre-registered before any number)
+
+**The rule's source.** IDyOM's own code (github.com/mtpearce/idyom): `mvs/prediction-sets.lisp` takes each model's relative entropy H/H_max (1.0 when H_max is 0), weights it `w = H_rel^(−bias)` (`safe-expt` caps the overflow), drops empty prediction sets, and combines geometrically, `p(e) ∝ Π_m p_m(e)^(w_m/Σw)`, renormalised; `mvs/params.lisp` defaults to `*ltm-stm-combination*` geometric with `*ltm-stm-bias*` 7 (`*viewpoint-bias*` 2). Pearce, Conklin & Wiggins (CMMR 2004, LNCS 3310, 2005) found the weighted geometric mean better than the arithmetic one.
+
+**Built as `K_mem`** (`PatternLockSignal::K_MEM`, `plvariant` 6, `--pl-variant=K_mem`; reported only, the chips keep K_gate). At each cycle report, for the cycle in force (nb = (int)P bins, bin j at `offsetQ(j, pQ, nb)`), each memory present gives a per-bin hit probability p_m(j) in (0, 1):
+1. **F, the lock's own fold** (very short term: the last E ≤ 12 epochs), on the train K_gate reads at this report (stage D's events, or K_soft's candidates by their p while the gate reads K_soft; K_soft's train is read at the cycle's own period here, not the bar, so every memory is on one grid). Per bin the epochs' evidence as counts, S3's estimator: h_r(j) = the train's largest value within ±1 frame of the bin's position in epoch r (an event is 1, a candidate its p), unweighted (no recency weights, no Winsorizing); p_F(j) = (Σ_r h_r(j) + 0.5) / (E + 1). Absent when E < 2.
+2. **S3, section memory** (kick events): S3's own p at the S3 bin that holds bin j's phase, read after S3 learned the cycle that ended (RhythmSignals scores S3 before the lock's report). The S3 bin is the one S3 would learn an event at that position into (`lround(j·nb_S3/nb)`, the last half-bin wrapping to bin 0, as `scoreCycle` places events; S3's bins are P/nb_S3 ≤ 2 frames wide, not exactly `BIN_FRAMES`). Present only while S3 is active, holds counts, and its cycle is within the 4% family tolerance of the cycle in force (else it predicts another cycle). RhythmSignals passes a read-only view (pointers to the counts, nb, its period), no copy.
+3. **T, the templates** (long term, fixed): the `SEED_TEMPLATES` row (`audio/SeedTemplates.h`, shared with AudioTracker's seeding, unchanged) with the highest cosine against F's counts resampled to 16 bins (AudioTracker's resampling), used only above 0.5 (the seeding rule); p_T(j) = (2·t(j)/max t + 0.5)/3, t resampled onto nb (two pseudo-cycles, as 4b's recall). The templates are 4/4 bar priors ("never assume 4/4"), so **T is off in the primary**, on behind a host switch only (a secondary row). Needs F.
+4. **The slot cache is not in this version:** it holds bass-flux amplitude digests, not event probabilities. 4b rebuilds it as a cache of S3's posteriors, and it joins the combination then, as a fourth memory.
+
+**Weights**, per memory per cycle: H_rel,m = (1/nb) Σ_j H2(p_m(j)) (binary entropy in bits; H_max = 1 bit a bin, the cycle read as nb independent binary events); w_m = max(H_rel,m, 10⁻³)^(−b). The floor stands in for `safe-expt` (ours is a floor on H, documented); the normalised weights are computed in the log domain, so no power overflows. b = 7 in the primary (IDyOM's STM–LTM default); a host switch sets it (secondary rows b = 0, 2, 16).
+
+**Combination per bin**, geometric over {hit, no hit}: g1 = Σ_m (w_m/W) ln p_m(j), g0 = Σ_m (w_m/W) ln(1 − p_m(j)), p(j) = 1/(1 + e^(g0 − g1)). One memory present: p = p_m exactly. None: nothing predicted.
+
+**The reading is the lock's, unchanged:** min-max of p, the peak rule (local maxima ≥ 0.5), one prediction per match window; the lock checked as K_snare's (kicks and stage D events). No CV blend: p already carries the evidence. A consequence, by construction: F's ±1-frame count puts an exactly repeated hit on 2–3 adjacent bins (bins are about a frame apart), and the peak rule takes the later of equal neighbours, so a hit F alone predicts sits up to 1 frame (16 ms) late, inside the 50 ms match; with S3 present the plateau is S3's bin (its later lock bin).
+
+**No influence, no new state:** nothing reads K_mem but the stream's record and the harness; stored memories give predictions, never confidence. 4 B in the signal (the memories present and their normalised weights, for the harness; on the host `PatternLockSignal` 1324 → 1328 B, `RhythmSignals` 5016 → 5020 B of R6's 5 KB); b and T are function-local host switches (the chips run b = 7, F + S3); scratch: the fold's two arrays. The stream's `plr` is unchanged (the box's parser takes exactly 11 fields and variants 0–5): the memories and weights are host only (`--pl-mem-dump`). The box needs variant 6 in its list before a chip job runs K_mem.
+
+**Tests** (`tests/unit/test_pl_memory.cpp`, known answers by construction; PL_MUTANT 34–44 must fail them; 39 is RhythmSignals' order, S3 read before it learns): the combination (one memory exact, two identical, b = 0 the plain geometric mean, a certain memory outweighing a flat one at b = 7 by the formula's number, the floor, none present), F's counts and its ±1-frame boundary, S3's bin mapping, period and empty checks, T's choice and refusal, end to end through RhythmSignals (a kick train locks; with S3 and F agreeing the bins are K_snare's or a frame later by the rule above), and L4 (every other variant's record byte-identical to staging's on corpus tracks).
+
+**Next: the host screen** on the 18 reviews, K_mem against K_gate on the bar null, primary b = 7 with F + S3; secondary rows b = 0, 2, 16 and +T.
 
 ### 5.4 Loops: each one and why it is safe
 
