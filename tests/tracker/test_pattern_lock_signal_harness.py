@@ -30,7 +30,7 @@ import synth as SY
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 FPS = 62.5
-VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "K_soft", "K_gate")
+VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "K_soft", "K_gate", "K_mem")
 PL_COLUMNS = ("pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")   # by name: later columns follow them (S5's)
 
 
