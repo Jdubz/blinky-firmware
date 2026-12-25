@@ -102,14 +102,15 @@ Compare the same track across `--fps` values: the numbers should barely move.
 
 The `tracker-harness` job in `.github/workflows/pr-validation.yml` runs on every PR that touches the audio pipeline or the harness. Besides the incremental-ACF unit test (`tests/unit/test_sliding_acf.cpp`) and the tempo decision equivalence above, it does three things:
 
-- **UBSan stress:** builds the harness with `-fsanitize=undefined,float-cast-overflow,float-divide-by-zero -fno-sanitize-recover=all` and runs `run_stress.py`. That covers synthetic silence, an 8 s gap, clipping, white noise, 50 Hz hum and 128 BPM clicks, each at 15, 60 and 250 loop fps. Any UB, crash, firmware `BLINKY_ASSERT` after `begin()` (the harness exits 3), empty output or non-finite phase/bpm fails the job. The corpus gate uses the same harness, so a tripped assert fails it too. It also checks the level normalizer on a smooth noise riser: `level` must not stay pinned at 1.0 for 2 s or more (#176).
+- **UBSan stress:** builds the harness with `-fsanitize=undefined,float-cast-overflow,float-divide-by-zero -fno-sanitize-recover=all` and runs `stress_gate.cpp` (C++; its own must-fail check first: `stress_gate_fake.cpp`, a fake harness with each fault). That covers synthetic silence, an 8 s gap, clipping, white noise, 50 Hz hum and 128 BPM clicks, each at 15, 60 and 250 loop fps. Any UB, crash, firmware `BLINKY_ASSERT` after `begin()` (the harness exits 3), empty output or non-finite phase/bpm fails the job. The corpus gate uses the same harness, so a tripped assert fails it too. It also checks the level normalizer on a smooth noise riser: `level` must not stay pinned at 1.0 for 2 s or more (#176).
 - **Frame-rate gate:** runs the release build with the CPU cost model below (NN off, as on devices) and fails if the simulated frame rate is under 150 fps.
 - **Corpus gate:** runs `run_tracker_eval.py` with `--min-kick-recall`, `--min-on-drum` and `--min-drum-f` (the primary gate) plus `--min-excess`, `--min-tempo` and `--min-recall`, each set just under the current baseline. Raise the floors in the workflow when the tracker improves. It and the tempo decision equivalence run the 18 tracks in parallel on the runner's cores (`--jobs`, above).
 
 To run the stress set locally:
 
 ```bash
-python tests/tracker/run_stress.py --harness build/tracker_harness_ubsan
+g++ -std=c++17 -O2 tests/tracker/stress_gate.cpp -o build/stress_gate
+build/stress_gate build/tracker_harness_ubsan
 ```
 
 ## CPU cost model
