@@ -97,15 +97,10 @@ inline std::vector<long long> maskBins(const std::string& hex, int n) {
     return out;
 }
 
-// One record line. `where` names it in errors (file:line).
-inline Record parseRecord(const std::string& line, const std::string& where) {
-    namespace json = blinky_scoring::json;
-    json::Value v;
-    try {
-        v = json::parse(line);
-    } catch (const std::exception& e) {
-        throw std::runtime_error(where + ": not a cycle record (" + e.what() + "): " + line);
-    }
+// One record, parsed (the harness's line, or a chip stream's "plr" value). `where` names it in errors, `line` is its
+// text there.
+inline Record parseRecordValue(const blinky_scoring::json::Value& v, const std::string& where,
+                               const std::string& line) {
     if (!v.is_array() || v.size() != 11)
         throw std::runtime_error(where + ": a cycle record must be an array of 11 fields: " + line);
     const auto& a = v.as_array();
@@ -135,6 +130,18 @@ inline Record parseRecord(const std::string& line, const std::string& where) {
         throw std::runtime_error(where + ": " + e.what() + ": " + line);
     }
     return r;
+}
+
+// One record line. `where` names it in errors (file:line).
+inline Record parseRecord(const std::string& line, const std::string& where) {
+    namespace json = blinky_scoring::json;
+    json::Value v;
+    try {
+        v = json::parse(line);
+    } catch (const std::exception& e) {
+        throw std::runtime_error(where + ": not a cycle record (" + e.what() + "): " + line);
+    }
+    return parseRecordValue(v, where, line);
 }
 
 inline std::vector<std::string> readLines(const std::string& path) {

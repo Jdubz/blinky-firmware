@@ -781,6 +781,16 @@ jobs:
         g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp -Iblinky-things -Itests/tracker \
           tests/tracker/pl_study.cpp -o build/pl_study
 
+    # The chip bundle scorer (tests/tracker/chip_pl.cpp, a study run by hand on the box jobs' downloaded bundles, not
+    # here): its rules (chip_pl.h: the unit and meta checks, the lag, the track and frame clocks, the records, the lost
+    # spans, the comparison, gzip -dc through a pipe) against known answers on synthetic bundles at -O0, -O2 and under
+    # UBSan + ASan, every must-fail mutant (CPL_MUTANT 1-11: the lag's sign, the seek ignored, the clock from the mean
+    # delay, the drift ignored, lost spans not skipped, a resent record read twice, no variant-switch allowance, the
+    # span's end without the lag, no loss limit, runs pooled in the comparison, gzip's exit ignored), and the tool
+    # compiled (no zlib: gzip on PATH).
+    - name: Chip bundle scorer, tests and mutants (chip_pl.h)
+      run: tests/tracker/test_chip_pl.sh corpus/cpp build
+
     # The flux picker's delta from the ODF's recent peaks (OnsetPeakLevel.h, plan 7a): known answers, then each must-fail
     # mutant (OPL_MUTANT 1-6) must fail them.
     - name: OnsetPeakLevel unit tests and mutants (UBSan; -O1 and -Ofast)
