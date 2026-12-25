@@ -963,6 +963,7 @@ private:
             for (int i = 0; i < s3->nb && !any; i++) any = s3->alpha[i] + s3->beta[i] > 0;
             if (any) mem.s3 = s3;
         }
+        // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
         if (mem.counts && memTemplates()) mem.tpl = bestTemplate(a, nb, mem.tMax);
         float wn[3];
         const int n = combine(mem, memBias(), b, wn);
