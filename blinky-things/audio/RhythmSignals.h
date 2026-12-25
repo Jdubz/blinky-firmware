@@ -232,6 +232,7 @@ public:
     // switches: the predicted-hits rule (PatternLockSignal::Variant) and the misses that turn the lock off.
     const PatternLockSignal& patternLock() const { return pl_; }
     void setPatternLockVariant(uint8_t v) { pl_.setVariant(v); }
+    void setPatternLockMemBias(uint8_t b) { pl_.setMemBias(b); }
     void setPatternLockOff(int n) { pl_.setLockOff(n); }
     // S2's kick+snare vote at a decision (plan 4.6; onDecision's fifth vote): the mode of the merged kick and high-band
     // event intervals, 0 when it abstains. hasEvidence: a kick event at most 2 s back (S1's and S2's evidence gate).
