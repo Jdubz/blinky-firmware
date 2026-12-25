@@ -1113,6 +1113,38 @@ The L5 is re-run after the measurement-layer PRs (§6), with the review's measur
 
 The L5 study (`tatum_study.py`, tracker-study mode `tatum`) ran after its test gate and beside a same-hour staging control, which its hook-off columns equal exactly. **H1, H2 and both each miss the bar at h = 1, 2 and 4.** The best, H2 at h = 1, gives mean T3 +0.007 (+0.010 on the period-loss tracks), with trap −0.053, and the chip's snare memory down by more than 0.02 on dnb-liquid, reggaeton and techno-machine. The tatum lifts T1 (amapiano 0.49 → 0.87 under H2), and `tatumOk` and `agree_t` earn T1 votes, but T3 barely moves. No port (step 4) and no phase 4 proposal; the owner's choices are in §9.
 
+#### C++ port (2026-12-24): built on both chips, reported only
+
+The owner's roadmap ports every feature before part C judges them in combination (owner, 2026-12-24); the what-if's miss above is not a retirement. The owner raised R6 to 5 KB for the exact port (2026-12-24).
+- **Where:** `blinky-things/audio/Tatum.h`, a member of `RhythmSignals`. `onFrame` pushes the high flux each frame; `onDecision` reports τ, `tatumOk(g)` and `agree_t`. Stream `tt` (τ, frames), `tok` (1/0) and `agt`, each null until measured; harness columns `tatum`, `tatum_ok`, `agree_t`; cost stage `rsStageUs` 8 (`RS_STAGE_TATUM`).
+- **Exact, without the lag table:** the samples are Q24 as designed, but each lag is summed from scratch in int64 when τ is asked for (a decision), only at the lags the search reads. So it costs the 1028 B ring, not the 1.7 KB of a running 82-lag table. `sizeof(RhythmSignals)` is 4780 B on both chips (was 3736 B).
+- **No silent clamp:** a high-flux sample outside [0, 1] is refused and counted (`tatumRejected`); the harness fails a run with any.
+- **The reference is retired** (`tatum_ref.py`, `test_tatum_ref.py`). The C++ is the one implementation (owner, 2026-12-09). The what-if (`--tatum-filter`), `tatum_whatif.py`, `tatum_study.py` and the contribution study's H2 read the chip's own τ and flags (`--tatum-dump`, `--tatum-decisions`); `--tatum=PATH` is gone.
+
+**Tests:**
+- **L1** (`tests/unit/test_tatum.cpp`, in CI at -O1 and -Ofast under UBSan): the centered sums against a direct double sum at every lag; out-of-range samples refused; absent until the window fills, then causal. The known answers within 1%: 16ths and 8ths at 128, accented 16ths, 16ths at 174 (the 16th, not the dotted 8th), the triplet, swung 16ths at the 8th. 16ths with 20% dropped over five seeds read absent on some frames but are never wrong: within 2% wherever present, median within 1%, present on at least half. Absent on a flam, white noise, a constant and silence. Also harmonic support, `ok` (the multiples, the 4% edges), the reduction, the vote, the vote family, and the triplet limit (`ok` keeps the beat, the vote's family drops it).
+  - **Mutants (`TATUM_MUTANT` 1–8, CI):** the beat-range search, the largest peak, no refinement, no floor, no harmonic support, no reduction, no tolerance, an undoubled vote. Each fails. The reference's other three mutants are covered elsewhere: the look-ahead window by causality, and H1-for-H2 and no abstain by the harness's action checks.
+- **L2** (`test_tatum_harness.py`, on the chip's τ): A5, A6, A8 within 2% of the 8th (A5 present on 0.993 of frames: its fills); A13h within 2% of the 16th; A1, A9, A13 absent with every filter action "absent" and the rows unchanged; A6 unchanged by every filter. At every snapshot the filter's τ is the per-frame τ at that frame (599 decisions × 3 filters × 3 scenes, 0 differences). τ, the high flux and the frame clock are identical with each filter on. At each decision the reported τ is the per-frame τ, `tatumOk` is present exactly where τ and a period are, and `agree_t` equals `agree` where τ is absent.
+  - **Changed since 12-07, from the tracker's own changes:** A13h's hook-off decisions are now all ×1 (no longer 61% ×1.5), so H2 has nothing to fix there; A5 is still ×1.5 on 98.7%, and H2 moves it to ×1 on 99.1%.
+  - **R3 found vacuous and fixed:** A1's off-beat hats read absent, so the ghost-hat identity compared two all-absent series. The scene now has 8th hats under the ghosts: τ present on 93% of frames, the bias moves 28 picks, τ identical. The mutant (the chip's tatum fed the picks, through `--rs-driver`) differs.
+- **L3** (one-off, before the retirement): on A1–A13, A13h and the 18 reviews (about 140k frames), τ present on exactly the reference's frames and within 5×10⁻⁸ frames of it.
+- **L4:** on A1–A13, A12h, A12p, A13h, A16 and A17, every harness output against the base build (the rows less the three new columns, the signals trace, the pattern, ACF and frame dumps) is byte-identical.
+- **L5** (rule set before the numbers, as S5's: per 4 s window from 10 s, the lock kept is PL_w > 0 against the exact bar null; signals read causally at the window's start; reported only, no gate):
+
+  | Signal | K_gate lock: pooled AUROC | within-track +/− | fold lock: pooled AUROC | within-track +/− |
+  |---|---|---|---|---|
+  | `tatumOk` | 0.622 | 6/1 of 12 | 0.670 | 7/1 of 12 |
+  | τ present | 0.566 | 8/7 | 0.581 | 7/9 |
+  | `agree_t` | 0.571 | 10/6 | 0.620 | 9/8 |
+  | `agree` | 0.563 | 10/6 | 0.606 | 9/8 |
+  | Q (reference) | 0.704 | 10/7 | 0.686 | 13/5 |
+  | peakiness (reference) | 0.694 | 9/8 | 0.693 | 12/6 |
+
+  - **`tatumOk` leans the right way on nearly every track where it is measured;** its limit is coverage. τ is present on a median of about a quarter of the scored windows, and on almost none of breakbeat-background, trap, dubstep, reggaeton and techno-dub (0–1%). On dnb-liquid, techno-deep, techno-minimal-01 and trance-goa it is present on 84–95%.
+  - **`agree_t` is `agree` with one more vote:** their per-track Spearman has a median of 0.99, so the tatum's vote adds little to S2. `agree_t` and Q are nearly independent (median 0.11).
+  - Weak alone, as the what-if found. Part C measures it in combination.
+- **L6** (the hardware test on the PR): fields present and in range, `rsBytes` 4780, the stage's cost, `frames_late` 0.
+
 ### 4.17 A pattern-template phase filter (PIPPET), beside today's phase (§7 item 7; designed 2026-12-06)
 
 **Why:** phase 1 found phase the largest single loss: T3 0.74 with the period right and the phase stable, 0.41 with it unstable (§9). D4 found the timing (period and phase together) the dominant loss on 4 tracks: afrobeat, dubstep, techno-dub and techno-machine, and reggaeton outside the pool (§9). After a 40 ms kick displacement today's phase overshoots (A7, §9). PIPPET (Cannon 2021; research §2.8, literature §4.3) is a causal Bayesian phase filter whose expectation template is a bar pattern:
