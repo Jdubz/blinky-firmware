@@ -74,6 +74,24 @@ The definitions live with the code: the drum and all-onset scores in `corpus_gat
 
 Compare the same track across `--fps` values: the numbers should barely move.
 
+## Studies
+
+C++ programs on the harness and the corpus's C++ scorer (blinky-corpus `cpp/`, `blinky_scoring/pattern_lock_score.h`). They need a corpus pin that carries the pattern lock scorer (blinky-corpus#70); until the pin moves, point `-I` and `--corpus` at a blinky-corpus checkout that has it. They run on the build host, not in CI.
+
+**`pl_study`, plan §5.3's host screen** (`docs/COUPLED_RHYTHM_PLAN_2026_12.md`, "§5.3 as designed"): K_mem against the chips' K_gate on every complete review.
+- **Rows:** K_gate (the reference), K_mem b = 7 (the primary), K_mem b = 0, 2, 16, and b = 7 with the templates. Each is one harness run per track (60 fps, jitter 0.25, seed 1, the audio decoded once at −50 dB) with `--pl-record` (and `--pl-mem-dump` for K_mem).
+- **Cycles:** each record is a cycle on the labels' clock (`pl_cycles.h`): it starts at (frame − back) / 62.5 s less the kick events' known lag (0.0217 s, `harness_lag.py`'s `KICK_EVENT_S`), with bin j at j / len of the period. Every row's cycle calls must be K_gate's.
+- **Scoring:** `score_cycles` from the 10 s warm-up to the run's end on the labels' clock, at h = 1 against the exact rot-16ths chance level.
+- **Reported per track and row:** PL (reading f, with u beside it), F, F0, the lock share, the re-lock time and PL in the 15 s after each boundary, and for K_mem the share of cycles each memory carried more than half the weight.
+- **The verdict, as the plan states it** (`study_stats.h`): the primary K_mem b = 7 − K_gate has its mean, a paired bootstrap 95% CI (10 000 resamples, seeded), wins and losses, and the bar (mean ≥ +0.03 and CI lower > 0). The secondary rows (b = 0, 2, 16, +T and the relock row) get Benjamini–Hochberg q over paired sign-flip p values (exact up to 22 units, else 100 000 seeded draws).
+- **Failures:** a harness crash, an empty or malformed record, a truth that fails to load, or a row whose cycles differ from K_gate's fails the run with no verdict.
+- **Tests:** `tests/tracker/test_pl_cycles.sh [scorer include dir]` runs the known answers (`test_pl_cycles.cpp`) and the must-fail mutants (`PLS_MUTANT` 1–8).
+
+```bash
+g++ -std=c++17 -O2 -pthread -I<blinky-corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/pl_study.cpp -o build/pl_study
+build/pl_study --harness build/tracker_harness --corpus <blinky-corpus>/edm --jobs "$(nproc)" --json build/pl_study.json
+```
+
 ## CI
 
 The `tracker-harness` job in `.github/workflows/pr-validation.yml` runs on every PR that touches the audio pipeline or the harness. Besides the incremental-ACF unit test (`tests/unit/test_sliding_acf.cpp`) and the tempo decision equivalence above, it does three things:
