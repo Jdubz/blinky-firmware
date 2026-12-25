@@ -28,7 +28,7 @@ The only validation corpus is `corpus/edm/` (18 tracks; the blinky-corpus submod
 
 ```bash
 # Rhythm tracker on the edm/ corpus, no device needed (build steps in tests/tracker/README.md)
-python tests/tracker/run_tracker_eval.py --harness build/tracker_harness
+build/corpus_gate --harness build/tracker_harness
 ```
 
 ### Run Tests via blinky-server API

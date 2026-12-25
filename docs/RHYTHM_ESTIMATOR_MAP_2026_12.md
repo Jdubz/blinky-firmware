@@ -340,10 +340,10 @@ Still as described: the period decision is applied blindly (G1), `plpConfidence_
 
 ## D. Measured reliability on record (point 7)
 
-**How tests/tracker defines the metrics** (`tests/tracker/run_tracker_eval.py`):
-- **tempo:** share of post-warmup time with `period_f` within ±4% of 0.5/1/2/4 beats (`:148-157`). Octave and bar errors count as correct; 2/3, 1.5× and 3-beat count as wrong. There is no separate octave metric.
-- **lock:** max over m ∈ {1,2,4} of |mean e^{2πi·m·phase}| at strong ground-truth onsets (`:142-145`). **excess** = lock minus a random-time null (`:220-233`).
-- **repS:** strength agreement across detected repeats (`tests/tracker/consistency.py:30-36, 173-220`).
+**How tests/tracker defines the metrics** (`tests/tracker/tracker_metrics.h`, `consistency.h`, scored by `corpus_gate.cpp`):
+- **tempo:** share of post-warmup time with `period_f` within ±4% of 0.5/1/2/4 beats (`tempoScore`). Octave and bar errors count as correct; 2/3, 1.5× and 3-beat count as wrong. There is no separate octave metric.
+- **lock:** max over m ∈ {1,2,4} of |mean e^{2πi·m·phase}| at strong ground-truth onsets (`lockScore`). **excess** = lock minus a random-time null (`evaluate`).
+- **repS:** strength agreement across detected repeats (`tests/tracker/consistency.h`, `score`).
 - **Never scored:** the harness writes `plp_conf` and `rhythm` to its CSV (`tests/tracker/tracker_harness.cpp:340-347`), but no script scores them. **Whether any confidence predicts correctness has never been measured.**
 
 **Tempo**
@@ -366,7 +366,7 @@ Still as described: the period decision is applied blindly (G1), `plpConfidence_
 - Accent-at-"now" bug: 30% of the time phase sat in 0.9–1.0 on techno-dub-groove, before the OSS accent fold (`AT.cpp:1002`).
 
 **Pattern**
-- No metric compares the PLP pattern with ground truth (`.pattern_gt.json` is read for BPM only, `run_tracker_eval.py:246-247`).
+- No metric compares the PLP pattern with ground truth (`.pattern_gt.json` is read for BPM only, `corpus_gate.cpp`).
 - The bias is "neutral on edm/ drum F and repS (0.662 on and off, 2026-11-03)" (`docs/AUDIO_ARCHITECTURE.md:341`). That predates the #178 onset STFT.
 - The bias pattern is a bass-flux fold, so it favours kicks: a code reading, not a measurement (`docs/ADAPTIVE_DETECTION_RESEARCH_2026_11.md:38`).
 
