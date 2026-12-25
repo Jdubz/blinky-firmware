@@ -9,7 +9,6 @@ tests/tracker/harness_lag.py
 tests/tracker/parallel.py
 tests/tracker/run_tracker_eval.py
 tests/tracker/synth.py
-tests/tracker/test_consistency.py
 tests/tracker/test_cycle_order_harness.py
 tests/tracker/test_frame_level_harness.py
 tests/tracker/test_harness_lag.py

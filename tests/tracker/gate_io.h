@@ -94,13 +94,21 @@ inline std::string findFfmpeg(const std::string& explicitPath) {
 }
 
 // Decodes `src` to the harness's PCM at `dst` (mono, 16 kHz, int16 LE) at `levelDb` re the file's level: the
-// samples are scaled, rounded half to even (np.round) and clipped back to int16, as the mic quantizes them.
-inline void decodeTrack(const std::string& ffmpeg, const std::string& src, const std::string& dst, double levelDb) {
+// samples are scaled, rounded half to even (np.round) and clipped back to int16, as the mic quantizes them. Returns
+// the clean file-level samples (-1..1, sample / 32768, before the level change): the corpus gate's repetition
+// consistency reads the clean audio, not the device-level copy (consistency.h).
+inline std::vector<double> decodeTrackClean(const std::string& ffmpeg, const std::string& src,
+                                            const std::string& dst, double levelDb) {
     const Run r = run({ffmpeg, "-v", "error", "-y", "-i", src, "-ac", "1", "-ar", "16000", "-f", "s16le", dst},
                       dst + ".ffmpeg");
     if (r.exitCode != 0) throw std::runtime_error("ffmpeg failed on " + src + ": " + r.err);
-    if (levelDb == 0.0) return;
     const std::string raw = slurp(dst);
+    std::vector<double> clean(raw.size() / 2);
+    for (size_t i = 0; i < clean.size(); i++)
+        clean[i] = static_cast<int16_t>(static_cast<uint16_t>(static_cast<unsigned char>(raw[2 * i]) |
+                                                              (static_cast<unsigned char>(raw[2 * i + 1]) << 8))) /
+                   32768.0;
+    if (levelDb == 0.0) return clean;
     const double g = std::pow(10.0, levelDb / 20.0);
     std::vector<unsigned char> buf(raw.size() & ~size_t(1));
     for (size_t i = 0; i + 1 < raw.size(); i += 2) {
@@ -117,6 +125,12 @@ inline void decodeTrack(const std::string& ffmpeg, const std::string& src, const
     const size_t n = std::fwrite(buf.data(), 1, buf.size(), f);
     std::fclose(f);
     if (n != buf.size()) throw std::runtime_error("short write to " + dst);
+    return clean;
+}
+
+// As decodeTrackClean, without the clean samples.
+inline void decodeTrack(const std::string& ffmpeg, const std::string& src, const std::string& dst, double levelDb) {
+    decodeTrackClean(ffmpeg, src, dst, levelDb);
 }
 
 // A CSV with a header row, every column read as numbers. A cell that isn't a number (or is "nan") reads NaN: the
