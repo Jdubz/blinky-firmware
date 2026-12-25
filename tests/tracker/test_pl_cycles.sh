@@ -17,7 +17,9 @@ MUTANTS=8
 mkdir -p "$OUT"
 FLAGS=(-std=c++17 -Wall -Wextra -Werror -Wno-psabi -I"$INC" -I"$ROOT/tests/tracker")
 SRC="$ROOT/tests/tracker/test_pl_cycles.cpp"
-for variant in "-O0" "-O2" "-O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all"; do
+# -no-pie on the ASan build: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32
+# (DEADLYSIGNAL at start; setarch -R is refused under Docker's seccomp), as every ASan step in pr-validation.yml.
+for variant in "-O0" "-O2" "-O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all"; do
     # shellcheck disable=SC2086  # the variant is a list of flags
     "$CXX" "${FLAGS[@]}" $variant "$SRC" -o "$OUT/test_pl_cycles"
     echo "-- test_pl_cycles $variant"
