@@ -14,19 +14,26 @@
 //   - bh: Benjamini & Hochberg (1995), step-up: the i-th smallest of m finite p's (from 1) times m / i, capped at 1,
 //     made monotone by a running minimum from the largest down; a row with no p keeps none (NaN) and isn't counted in m.
 //
+//   - Summary / summarize: one paired row (a - b over tracks): n, the mean, the bootstrap interval, the sign-flip p and
+//     its method, and the tracks won and lost (beside them, by more than MOVE); summaryLine and summaryJson print it
+//     (pl_study's and chip_pl's rows read the same).
+//
 // Must-fail mutants (PLS_MUTANT): 3 BH without the sort (the rows taken in the given order), 4 the bootstrap unpaired
 // (each arm resampled on its own), 7 the sign-flip p one-sided.
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "blinky_scoring/json.h"
 #include "blinky_scoring/pattern_lock.h"   // SplitMix64
 
 #ifndef PLS_MUTANT
@@ -149,6 +156,80 @@ inline std::pair<int, int> winsLosses(const std::vector<double>& d, double margi
         l += v < -margin - EPS ? 1 : 0;
     }
     return {w, l};
+}
+
+// ---- one paired row, as the studies print it ----
+
+constexpr double MOVE = 0.02;   // plan 6: tracks that rose and fell by more than 0.02, beside the counts
+
+inline blinky_scoring::json::Value num(double x, int digits = 6) {
+    if (!std::isfinite(x)) return blinky_scoring::json::Value();
+    return blinky_scoring::json::Value::number(blinky_scoring::json::py_round(x, digits));
+}
+
+inline std::string f3(double x) {
+    if (!std::isfinite(x)) return "    -  ";
+    char b[32];
+    std::snprintf(b, sizeof b, "%+.3f", x);
+    return b;
+}
+
+inline std::string u3(double x) {
+    if (!std::isfinite(x)) return "  -  ";
+    char b[32];
+    std::snprintf(b, sizeof b, "%.3f", x);
+    return b;
+}
+
+struct Summary {
+    int n = 0;
+    double mean = NAN, lo = NAN, hi = NAN, p = NAN, q = NAN;
+    std::string method;
+    int won = 0, lost = 0, won2 = 0, lost2 = 0;
+};
+
+// a - b per track (paired, the same tracks in the same order): no tracks, no numbers.
+inline Summary summarize(const std::vector<double>& a, const std::vector<double>& b) {
+    if (a.size() != b.size()) throw std::runtime_error("a paired row of unequal arms");
+    Summary s;
+    s.n = static_cast<int>(a.size());
+    if (a.empty()) return s;
+    std::vector<double> d;
+    for (size_t i = 0; i < a.size(); i++) d.push_back(a[i] - b[i]);
+    s.mean = mean(d);
+    const auto ci = pairedBootstrapCI(a, b);
+    s.lo = ci.first;
+    s.hi = ci.second;
+    const auto sf = signFlipP(d);
+    s.p = sf.p;
+    s.method = sf.method;
+    std::tie(s.won, s.lost) = winsLosses(d);
+    std::tie(s.won2, s.lost2) = winsLosses(d, MOVE);
+    return s;
+}
+
+inline blinky_scoring::json::Value summaryJson(const Summary& s) {
+    using blinky_scoring::json::Value;
+    Value o = Value::object();
+    o.set("n", Value::integer(s.n));
+    o.set("mean", num(s.mean));
+    o.set("ci95", Value::array({num(s.lo), num(s.hi)}));
+    o.set("p_sign_flip_two_sided", num(s.p, 6));
+    o.set("p_method", Value(s.method));
+    if (std::isfinite(s.q)) o.set("bh_q", num(s.q, 6));
+    o.set("won", Value::integer(s.won));
+    o.set("lost", Value::integer(s.lost));
+    o.set("won_by_more_than_0_02", Value::integer(s.won2));
+    o.set("lost_by_more_than_0_02", Value::integer(s.lost2));
+    return o;
+}
+
+inline std::string summaryLine(const Summary& s) {
+    char b[400];
+    std::snprintf(b, sizeof b, "n %d, mean %s, 95%% CI [%s, %s], won %d lost %d (by > 0.02: won %d lost %d), p %.4f (%s)",
+                  s.n, f3(s.mean).c_str(), f3(s.lo).c_str(), f3(s.hi).c_str(), s.won, s.lost, s.won2, s.lost2, s.p,
+                  s.method.c_str());
+    return b;
 }
 
 }  // namespace pls

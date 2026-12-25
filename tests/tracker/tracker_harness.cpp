@@ -50,8 +50,8 @@
 //   --pl-gate-dump=PATH  after each cycle call: frame,rate,gate_soft,has_q,q,q_soft,has_rep,rep_map,has_peak,peak_map
 //                    (the switch rate per minute and K_gate's choice, RhythmSignals' trust and K_q's choice under its
 //                    gate, both kept for every variant, and Q's two map values; host only: every other output unchanged)
-//   --pl-mem-bias=B  K_mem's bias b (default 7, the chips'; plan 5.3 as designed); --pl-mem-templates=1: K_mem reads
-//                    the templates too (off on the chips)
+//   --pl-mem-bias=B  K_mem's bias b, an integer 0..16 (the chips' setting plmembias, default 7; plan 5.3 as designed);
+//                    --pl-mem-templates=1: K_mem reads the templates too (off on the chips)
 //   --pl-mem-dump=PATH  after each cycle call: frame,memories,w_F,w_S3,w_T,template,s3_period,s3_bins|F|S3|T (K_mem's
 //                    memories present, bits 1 F, 2 S3, 4 T, and their normalised weights in 1/255 steps; template -1
 //                    unless T; S3's view as RhythmSignals passed it, the cycle its bins span (frames) and their count,
@@ -640,7 +640,7 @@ static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern loc
 static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
 static int g_plVariant = -1;                  // --pl-variant=NAME (PatternLockSignal::Variant)
 static double g_plLockOff = -1.0;             // --pl-lock-off=N
-static double g_plMemBias = -1.0;             // --pl-mem-bias=B (K_mem's b; plan 5.3)
+static int g_plMemBias = -1;                  // --pl-mem-bias=B (K_mem's b, plmembias; plan 5.3)
 static double g_plMemTemplates = -1.0;        // --pl-mem-templates=1 (K_mem reads the templates)
 static const char* g_plMemDump = nullptr;     // --pl-mem-dump=PATH: K_mem's memories and weights after each cycle call
 static int g_plQGate = -1;                    // --pl-q-gate=NAME (PatternLockSignal::QGate; plan 5.3b)
@@ -1145,6 +1145,14 @@ int main(int rawArgc, char** rawArgv) {
                 if (g_familyFilter < 0 || g_familyFilter > 2) return usage();
                 continue;
             }
+            if (std::strncmp(a, "--pl-mem-bias=", 14) == 0) {
+                // the chips' setting: an integer 0..MEM_BIAS_MAX, anything else refused
+                char* end = nullptr;
+                const long b = std::strtol(eq + 1, &end, 10);
+                if (end == eq + 1 || *end != '\0' || b < 0 || b > PatternLockSignal::MEM_BIAS_MAX) return usage();
+                g_plMemBias = static_cast<int>(b);
+                continue;
+            }
             const double v = std::atof(eq + 1);
             if (std::strncmp(a, "--nn-cost-us=", 13) == 0) g_nnCostUs = v;
             else if (std::strncmp(a, "--frame-cost-us=", 16) == 0) g_frameCostUs = v;
@@ -1157,7 +1165,6 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
             else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
             else if (std::strncmp(a, "--pl-lock-off=", 14) == 0) g_plLockOff = v;
-            else if (std::strncmp(a, "--pl-mem-bias=", 14) == 0) g_plMemBias = v;
             else if (std::strncmp(a, "--pl-mem-templates=", 19) == 0) g_plMemTemplates = v;
             else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
@@ -1230,7 +1237,7 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noSnare > 0) tracker.setSnareForTest(false);
     if (g_plVariant >= 0) tracker.patternLockVariant = static_cast<uint8_t>(g_plVariant);
     if (g_plLockOff > 0) tracker.setPatternLockOffForTest(static_cast<int>(g_plLockOff));
-    if (g_plMemBias >= 0) PatternLockSignal::memBias() = static_cast<float>(g_plMemBias);
+    if (g_plMemBias >= 0) tracker.patternLockMemBias = static_cast<uint8_t>(g_plMemBias);
     if (g_plMemTemplates > 0) PatternLockSignal::memTemplates() = true;
     if (g_plQGate >= 0) PatternLockSignal::qGate() = static_cast<PatternLockSignal::QGate>(g_plQGate);
     if (g_snareDump) {

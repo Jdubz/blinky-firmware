@@ -94,6 +94,18 @@ g++ -std=c++17 -O2 -pthread -I<blinky-corpus>/cpp -Iblinky-things -Itests/tracke
 build/pl_study --harness build/tracker_harness --corpus <blinky-corpus>/edm --jobs "$(nproc)" --json build/pl_study.json
 ```
 
+**`chip_pl`, the pattern lock on the box's chips** (plan §4.27 and §5.3: the chips decide). It reads the downloaded bundles of one or more box jobs (blinky_time's `chip-pl-<job>` releases: `gh release download chip-pl-<job> -R Jdubz/blinky_time -p '*.json.gz'` into an empty directory; never commit one, they hold raw chip captures).
+- **Rows:** a variant and, for K_mem, its bias (`K_gate`, `K_mem:b7`), from each bundle's unit and meta, checked against each other and the asset's name.
+- **Cycles:** each chip's cycle records (`plr`) on the track clock (`chip_pl.h`): line time − the measured lag + the seek, the chip's frame clock from the lower envelope of the lines' `sf`, bin j at j / len of the period; lost cycles' spans don't-care; the signal and the chip's fold on the same cycles.
+- **Scoring:** `score_cycles` from 10 s after the run's start to the end of what the chip heard, h = 1, the exact rot-16ths chance level. A run failing a check (records lost past 5%, another variant, the frame clock) is listed and the exit status is 1.
+- **`--compare A B`:** per chip, A − B over the tracks both rows scored, each track the mean over its runs of PL_f: the mean, the paired bootstrap 95% CI, won/lost and the exact sign-flip p (`study_stats.h`, as `pl_study`).
+- **Tests:** `tests/tracker/test_chip_pl.sh [scorer include dir]` runs the known answers (`test_chip_pl.cpp`, synthetic bundles) and the must-fail mutants (`CPL_MUTANT` 1–11), then builds the tool. Bundles are decompressed by `gzip -dc` through a pipe (no zlib headers needed; gzip's failure fails the read).
+
+```bash
+g++ -std=c++17 -O2 -pthread -I<blinky-corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/chip_pl.cpp -o build/chip_pl
+build/chip_pl --corpus <blinky-corpus>/edm --compare K_mem:b7 K_gate --compare K_mem:b0 K_gate --json out.json DIR [DIR ...]
+```
+
 ## CI
 
 The `tracker-harness` job in `.github/workflows/pr-validation.yml` runs on every PR that touches the audio pipeline or the harness. Besides the incremental-ACF unit test (`tests/unit/test_sliding_acf.cpp`) and the tempo decision equivalence above, it does three things:

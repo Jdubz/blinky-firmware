@@ -729,10 +729,10 @@ jobs:
         done
 
     # K_MEM, the pattern lock's memories combined by their certainty (plan 5.3 as designed; PatternLockSignal.h, fed by
-    # RhythmSignals.h): known answers by construction at -O1 and -Ofast, then each must-fail mutant (PL_MUTANT 34-44:
+    # RhythmSignals.h): known answers by construction at -O1 and -Ofast, then each must-fail mutant (PL_MUTANT 34-44, 48:
     # the arithmetic mean, weights not inverted, per-bin weights, F's recency weights, F's old box count, S3 read before it
     # learns, S3 at another period, no normalisation over hit and no hit, no min-max, the templates never refused, no
-    # entropy floor) must fail them.
+    # entropy floor, the plmembias setting ignored) must fail them.
     - name: K_MEM unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
@@ -740,7 +740,7 @@ jobs:
             -fno-sanitize-recover=all -Iblinky-things tests/unit/test_pl_memory.cpp -o build/test_pl_memory
           build/test_pl_memory
         done
-        for m in $(seq 34 44); do
+        for m in $(seq 34 44) 48; do
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPL_MUTANT=$m -Iblinky-things tests/unit/test_pl_memory.cpp \
             -o build/test_pl_memory_m$m
           if build/test_pl_memory_m$m > build/mem_mutant_$m.txt; then
@@ -801,6 +801,16 @@ jobs:
         tests/tracker/test_pl_cycles.sh corpus/cpp build
         g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp -Iblinky-things -Itests/tracker \
           tests/tracker/pl_study.cpp -o build/pl_study
+
+    # The chip bundle scorer (tests/tracker/chip_pl.cpp, a study run by hand on the box jobs' downloaded bundles, not
+    # here): its rules (chip_pl.h: the unit and meta checks, the lag, the track and frame clocks, the records, the lost
+    # spans, the comparison, gzip -dc through a pipe) against known answers on synthetic bundles at -O0, -O2 and under
+    # UBSan + ASan, every must-fail mutant (CPL_MUTANT 1-11: the lag's sign, the seek ignored, the clock from the mean
+    # delay, the drift ignored, lost spans not skipped, a resent record read twice, no variant-switch allowance, the
+    # span's end without the lag, no loss limit, runs pooled in the comparison, gzip's exit ignored), and the tool
+    # compiled (no zlib: gzip on PATH).
+    - name: Chip bundle scorer, tests and mutants (chip_pl.h)
+      run: tests/tracker/test_chip_pl.sh corpus/cpp build
 
     # The flux picker's delta from the ODF's recent peaks (OnsetPeakLevel.h, plan 7a): known answers, then each must-fail
     # mutant (OPL_MUTANT 1-6) must fail them.

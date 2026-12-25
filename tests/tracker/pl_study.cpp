@@ -105,12 +105,18 @@ namespace {
 namespace fs = std::filesystem;
 namespace bs = blinky_scoring;
 using bs::json::Value;
+using pls::f3;
+using pls::num;
+using pls::Summary;
+using pls::summarize;
+using pls::summaryJson;
+using pls::summaryLine;
+using pls::u3;
 
 constexpr double DEVICE_LEVEL_DB = -50.0;   // run_tracker_eval.DEVICE_LEVEL_DB
 constexpr const char* JITTER = "0.25";      // run_tracker_eval's --jitter default
 constexpr const char* LOOP_SEED = "1";      // and --seed
 constexpr double BAR_MEAN = 0.03;           // plan 5.3 (K_soft's bar, plan 9, 2026-12-14)
-constexpr double MOVE = 0.02;               // plan 6: tracks that rose and fell by more than 0.02, beside the counts
 constexpr double ALPHA = 0.05;
 
 struct RowDef {
@@ -383,74 +389,7 @@ void checkSameCycles(const std::vector<Row>& r, const std::vector<size_t>& which
     }
 }
 
-Value num(double x, int digits = 6) {
-    if (!std::isfinite(x)) return Value();
-    return Value::number(bs::json::py_round(x, digits));
-}
-
-std::string f3(double x) {
-    if (!std::isfinite(x)) return "    -  ";
-    char b[32];
-    std::snprintf(b, sizeof b, "%+.3f", x);
-    return b;
-}
-
-std::string u3(double x) {
-    if (!std::isfinite(x)) return "  -  ";
-    char b[32];
-    std::snprintf(b, sizeof b, "%.3f", x);
-    return b;
-}
-
 double share(long long a, long long b) { return b > 0 ? static_cast<double>(a) / static_cast<double>(b) : NAN; }
-
-struct Summary {
-    int n = 0;
-    double mean = NAN, lo = NAN, hi = NAN, p = NAN, q = NAN;
-    std::string method;
-    int won = 0, lost = 0, won2 = 0, lost2 = 0;
-};
-
-Summary summarize(const std::vector<double>& a, const std::vector<double>& b) {
-    Summary s;
-    s.n = static_cast<int>(a.size());
-    if (a.empty()) return s;
-    std::vector<double> d;
-    for (size_t i = 0; i < a.size(); i++) d.push_back(a[i] - b[i]);
-    s.mean = pls::mean(d);
-    const auto ci = pls::pairedBootstrapCI(a, b);
-    s.lo = ci.first;
-    s.hi = ci.second;
-    const auto sf = pls::signFlipP(d);
-    s.p = sf.p;
-    s.method = sf.method;
-    std::tie(s.won, s.lost) = pls::winsLosses(d);
-    std::tie(s.won2, s.lost2) = pls::winsLosses(d, MOVE);
-    return s;
-}
-
-Value summaryJson(const Summary& s) {
-    Value o = Value::object();
-    o.set("n", Value::integer(s.n));
-    o.set("mean", num(s.mean));
-    o.set("ci95", Value::array({num(s.lo), num(s.hi)}));
-    o.set("p_sign_flip_two_sided", num(s.p, 6));
-    o.set("p_method", Value(s.method));
-    if (std::isfinite(s.q)) o.set("bh_q", num(s.q, 6));
-    o.set("won", Value::integer(s.won));
-    o.set("lost", Value::integer(s.lost));
-    o.set("won_by_more_than_0_02", Value::integer(s.won2));
-    o.set("lost_by_more_than_0_02", Value::integer(s.lost2));
-    return o;
-}
-
-std::string summaryLine(const Summary& s) {
-    char b[400];
-    std::snprintf(b, sizeof b, "n %d, mean %s, 95%% CI [%s, %s], won %d lost %d (by > 0.02: won %d lost %d), p %.4f (%s)",
-                  s.n, f3(s.mean).c_str(), f3(s.lo).c_str(), f3(s.hi).c_str(), s.won, s.lost, s.won2, s.lost2, s.p,
-                  s.method.c_str());
-    return b;
-}
 
 int usage(const char* argv0) {
     std::fprintf(stderr,

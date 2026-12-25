@@ -254,11 +254,14 @@ public:
             out.print(a.getSnareMaxUs());
             out.print(F(",\"snBytes\":"));
             out.print(static_cast<uint32_t>(sizeof(SnareScore)));
-            // The pattern lock signal (plan 4.27, L6): its state's size (part of rsBytes) and its predicted-hits rule.
+            // The pattern lock signal (plan 4.27, L6): its state's size (part of rsBytes), its predicted-hits rule and
+            // K_MEM's bias b (plan 5.3).
             out.print(F(",\"plBytes\":"));
             out.print(static_cast<uint32_t>(sizeof(PatternLockSignal)));
             out.print(F(",\"plVariant\":"));
             out.print(a.getRhythmSignals().patternLock().variant());
+            out.print(F(",\"plMemBias\":"));
+            out.print(a.getRhythmSignals().patternLock().memBias());
         }
 
         // Main-loop fps + frame-time range (#137). The publicly-readable

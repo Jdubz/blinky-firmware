@@ -19,9 +19,13 @@
  *   5. End to end through RhythmSignals: S3 read after it learned the cycle that ended (its p bin for bin), a steady
  *      4-beat kick train predicts the kicks and locks; with S3 and F agreeing the bins are K_SNARE's, on even and odd
  *      frames (S3's 2-frame bins span two lock bins; F's single peak decides between them).
+ *   6. The bias b from the setting (plmembias, PatternLockSignal::setMemBias): 7 by default, 0..16 kept, out of range
+ *      the default; with F and S3 present, b = 0 weighs them equally and gives the plain geometric mean by hand, and
+ *      b = 2, 7, 16 give the formula's weights by hand; through RhythmSignals b = 0 weighs F and S3 equally at the
+ *      kick train's last report, and every other variant's records are the same at b = 0 and b = 16.
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 34-44 (39 in RhythmSignals.h). CI builds this file once per
- * mutant and requires a failure (pr-validation.yml, "K_MEM unit tests").
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 34-44 and 48 (39 in RhythmSignals.h; 48: the setting ignored,
+ * b = 7). CI builds this file once per mutant and requires a failure (pr-validation.yml, "K_MEM unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pl_memory.cpp -o build/test_pl_memory
  */
@@ -357,7 +361,7 @@ static Drive templateRun(std::vector<uint32_t> at, int extraCycle) {
 
 static void testTemplates() {
     // off by default
-    CHECK(!PL::memTemplates() && PL::memBias() == PL::MEM_BIAS, "the switches' defaults");
+    CHECK(!PL::memTemplates() && PL().memBias() == PL::MEM_BIAS, "the switches' defaults");
     const std::vector<uint32_t> fourFloor = {0, 16, 32, 48};
     Drive off = templateRun(fourFloor, -1);
     CHECK(off.pl.memories() == PL::MEM_F, "T off by default: memories %d", off.pl.memories());
@@ -471,6 +475,111 @@ static void testEndToEnd() {
     }
 }
 
+// --- 6: the bias from the setting ---
+static double h2d(double p) { return -(p * std::log2(p) + (1.0 - p) * std::log2(1.0 - p)); }
+
+static void testBias() {
+    // the setting's range: 7 by default, 0..16 kept, out of range the default
+    PL r;
+    CHECK(r.memBias() == 7 && PL::MEM_BIAS == 7 && PL::MEM_BIAS_MAX == 16, "the default bias %d", r.memBias());
+    r.setMemBias(0);
+    const uint8_t b0 = r.memBias();
+    r.setMemBias(16);
+    const uint8_t b16 = r.memBias();
+    r.setMemBias(17);
+    CHECK(b0 == 0 && b16 == 16 && r.memBias() == PL::MEM_BIAS, "the bias set 0, 16, 17: %d %d %d", b0, b16,
+          r.memBias());
+
+    // F (stage D's events at 13 + 32 n, 12 epochs at the report at 1000: bin 5) and S3 (16 bins of 2 frames, a hit
+    // 6 in 7 at S3 bin 3, the rest 1 in 7), a 32-frame cycle: both present, the weights and p by hand per b
+    uint16_t al[16], be[16];
+    for (int i = 0; i < 16; i++) {
+        al[i] = (uint16_t)(256 * (i == 3 ? 6 : 1));
+        be[i] = (uint16_t)(256 * (i == 3 ? 1 : 6));
+    }
+    const PL::MemoryView v = {al, be, 16, 32.0f};
+    const Events train = [](uint32_t f) { return f >= 13 && (f - 13) % 32 == 0; };
+    double pf[32], ps[32], hF = 0.0, hS = 0.0;
+    for (int j = 0; j < 32; j++) {
+        pf[j] = (j == 5 ? 12.5 : (j == 4 || j == 6 ? 6.5 : 0.5)) / 13.0;
+        const int k = j == 31 ? 0 : (j + 1) / 2;
+        ps[j] = s3p(al[k], be[k]);
+        hF += h2d(pf[j]);
+        hS += h2d(ps[j]);
+    }
+    hF /= 32;
+    hS /= 32;
+    const uint8_t biases[] = {0, 2, 7, 16};
+    for (uint8_t bias : biases) {
+        Drive d;
+        d.pl.setMemBias(bias);
+        d.run(1000, train);
+        d.cycle(1000, 0.0f, 32.0f, &v);
+        const double wF = std::pow(hF, -(double)bias), wS = std::pow(hS, -(double)bias), W = wF + wS;
+        double worst = 0.0;
+        for (int j = 0; j < 32; j++) {
+            const double g1 = (wF * std::log(pf[j]) + wS * std::log(ps[j])) / W;
+            const double g0 = (wF * std::log(1.0 - pf[j]) + wS * std::log(1.0 - ps[j])) / W;
+            worst = std::fmax(worst, std::fabs(d.b[j] - 1.0 / (1.0 + std::exp(g0 - g1))));
+        }
+        const double q = 0.5 / 255.0 + 1e-6;   // the weights are kept in 1/255 steps
+        CHECK(d.pl.memories() == (PL::MEM_F | PL::MEM_S3) && std::fabs(d.pl.memWeight(0) - wF / W) <= q &&
+                  std::fabs(d.pl.memWeight(1) - wS / W) <= q && worst < 1e-4,
+              "b = %d from the setting: memories %d, weights %g %g (by hand %g %g; H %.4f %.4f bits), p %g off", bias,
+              d.pl.memories(), d.pl.memWeight(0), d.pl.memWeight(1), wF / W, wS / W, hF, hS, worst);
+        if (bias == 0) {
+            // equal weights: the plain geometric mean over {hit, no hit}
+            double gm = 0.0;
+            for (int j = 0; j < 32; j++) {
+                const double g = std::sqrt(pf[j] * ps[j]), h = std::sqrt((1.0 - pf[j]) * (1.0 - ps[j]));
+                gm = std::fmax(gm, std::fabs(d.b[j] - g / (g + h)));
+            }
+            CHECK(d.pl.memWeight(0) == d.pl.memWeight(1) && gm < 1e-5, "b = 0: weights %g %g, %g off the geometric mean",
+                  d.pl.memWeight(0), d.pl.memWeight(1), gm);
+        }
+    }
+
+    // through RhythmSignals: b = 0 weighs F and S3 equally at the kick train's last report (at b = 7 S3's counts
+    // outweigh F's)
+    static float a[PL::MAX_BINS], b[PL::MAX_BINS];
+    float w0[2] = {0, 0}, w7[2] = {0, 0};
+    for (int i = 0; i < 2; i++) {
+        RhythmSignals rs;
+        rs.setPatternLockVariant(PL::K_MEM);
+        rs.setPatternLockMemBias(i == 0 ? 0 : 7);
+        rsRun(rs, a, b, 0, true, 10 + 128 * 30, nullptr);
+        float* w = i == 0 ? w0 : w7;
+        w[0] = rs.patternLock().memWeight(0);
+        w[1] = rs.patternLock().memWeight(1);
+        CHECK(rs.patternLock().memories() == (PL::MEM_F | PL::MEM_S3) && rs.patternLock().memBias() == (i ? 7 : 0),
+              "RhythmSignals at b = %d: memories %d, bias %d", i ? 7 : 0, rs.patternLock().memories(),
+              rs.patternLock().memBias());
+    }
+    CHECK(w0[0] == w0[1] && w7[0] != w7[1], "RhythmSignals: weights at b = 0 %g %g, at b = 7 %g %g", w0[0], w0[1],
+          w7[0], w7[1]);
+
+    // every other variant: the same records at b = 0 and b = 16, report by report
+    for (uint8_t var = 0; var < PL::VARIANTS; var++) {
+        if (var == PL::K_MEM) continue;
+        std::vector<std::string> recs[2];
+        for (int i = 0; i < 2; i++) {
+            RhythmSignals rs;
+            rs.setPatternLockVariant(var);
+            rs.setPatternLockMemBias(i == 0 ? 0 : 16);
+            rsRun(rs, a, b, 1, true, 10 + 128 * 12, [&](uint32_t) {
+                PL::Record rec;
+                char buf[PL::RECORD_CHARS];
+                if (rs.patternLock().record(rec)) {
+                    PL::formatRecord(rec, buf);
+                    recs[i].push_back(buf);
+                }
+            });
+        }
+        CHECK(recs[0] == recs[1] && recs[0].size() == 13, "variant %d: records differ between b = 0 and 16 (%zu, %zu)",
+              var, recs[0].size(), recs[1].size());
+    }
+}
+
 int main() {
     std::printf("sizeof(PatternLockSignal) = %zu, sizeof(RhythmSignals) = %zu\n", sizeof(PL), sizeof(RhythmSignals));
     testCombination();
@@ -478,6 +587,7 @@ int main() {
     testS3();
     testTemplates();
     testEndToEnd();
+    testBias();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;

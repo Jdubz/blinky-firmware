@@ -57,10 +57,10 @@
 //                   (the seeding rule); p_T = (2 t / max t + 0.5) / 3, t resampled onto nb. Needs F.
 //             (The slot cache joins as a fourth memory once 4b rebuilds it as a cache of S3's posteriors: today it holds
 //             bass-flux digests, not event probabilities.) Weights per memory per cycle: H_rel = the mean binary entropy
-//             of its p over the bins (bits; H_max 1 bit a bin), w = max(H_rel, MEM_H_FLOOR)^(-b), b = memBias() (7,
-//             IDyOM's STM-LTM default; the floor stands in for its safe-expt; normalised in the log domain, so no power
-//             overflows). Per bin, geometric over {hit, no hit}: g1 = sum (w/W) ln p, g0 = sum (w/W) ln(1 - p),
-//             p = 1 / (1 + e^(g0 - g1)); one memory present: its p exactly; none: nothing predicted. Read as the lock
+//             of its p over the bins (bits; H_max 1 bit a bin), w = max(H_rel, MEM_H_FLOOR)^(-b), b = memBias() (the
+//             setting plmembias, 0..16, default 7: IDyOM's STM-LTM default; the floor stands in for its safe-expt;
+//             normalised in the log domain, so no power overflows). Per bin, geometric over {hit, no hit}: g1 =
+//             sum (w/W) ln p, g0 = sum (w/W) ln(1 - p), p = 1 / (1 + e^(g0 - g1)); one memory present: its p exactly; none: nothing predicted. Read as the lock
 //             reads a fold (min-max, the peak rule, one per match window; no CV blend: p carries the evidence), checked
 //             as K_SNARE's. (Until 2026-12-24, before any number, F's count was a box, any value within +-1 frame
 //             counting 1: an exactly repeated hit made a 2-3 bin plateau and the peak rule took its last bin, a frame
@@ -173,7 +173,8 @@ public:
     // K_MEM (plan 5.3 as designed): IDyOM's default STM-LTM bias, the floor on a memory's relative entropy, S3's period
     // tolerance (RhythmSignals::FAMILY_TOL, asserted there), the templates' refusal (AudioTracker's seeding rule), and
     // the memories' bits in memories()
-    static constexpr float MEM_BIAS = 7.0f;
+    static constexpr uint8_t MEM_BIAS = 7;
+    static constexpr uint8_t MEM_BIAS_MAX = 16;   // plmembias' range, 0..16 (IDyOM's was 2-16; b = 0: equal weights)
     static constexpr float MEM_H_FLOOR = 1e-3f;
     static constexpr float MEM_TOL = 0.04f;
     static constexpr float MEM_T_SIM = 0.5f;
@@ -185,12 +186,8 @@ public:
         int nb;
         float periodF;   // the cycle S3's bins span (frames)
     };
-    // K_MEM's host switches: the bias b and the templates T (function-local statics, as RsProfile's: the signal's size
-    // is unchanged; nothing on the chips sets them, so they run b = 7 with F and S3)
-    static float& memBias() {
-        static float b = MEM_BIAS;
-        return b;
-    }
+    // K_MEM's host switch for the templates T (a function-local static, as RsProfile's: the signal's size is
+    // unchanged; nothing on the chips sets it, so they run F and S3)
     static bool& memTemplates() {
         static bool t = false;
         return t;
@@ -217,6 +214,10 @@ public:
     // Out of range runs the default; the caller (AudioTracker, from the range-checked plvariant) asserts first.
     void setVariant(uint8_t v) { variant_ = v < VARIANTS ? v : DEFAULT_VARIANT; }
     uint8_t variant() const { return variant_; }
+    // K_MEM's bias b (serial `plmembias`, runtime only; the harness's --pl-mem-bias). Out of range runs the default;
+    // the caller (AudioTracker, from the range-checked plmembias) asserts first. No other variant reads it.
+    void setMemBias(uint8_t b) { memBias_ = b <= MEM_BIAS_MAX ? b : MEM_BIAS; }
+    uint8_t memBias() const { return memBias_; }
     void setLockOff(int n) { lockOff_ = (uint8_t)(n < 1 ? 1 : (n > HIST ? HIST : n)); }
 
     // --- feeding ---
@@ -1046,7 +1047,7 @@ private:
         // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
         if (mem.counts && memTemplates()) mem.tpl = bestTemplate(a, nb, mem.tMax);
         float wn[3];
-        const int n = combine(mem, memBias(), b, wn);
+        const int n = combine(mem, PL_MUTANT == 48 ? (float)MEM_BIAS : (float)memBias_, b, wn);   // mutant 48: b ignored
         for (int k = 0; k < 3; k++) {
             if (mem.have(k)) memMask_ = (uint8_t)(memMask_ | (1u << k));
             memW_[k] = (uint8_t)(wn[k] * (float)P_UNIT + 0.5f);
@@ -1485,7 +1486,7 @@ private:
     float swCount_ = 0.0f;   // K_GATE: the leaky count of period switches
     bool gateSoft_ = false, qSoft_ = false;   // K_GATE's and K_Q's choice at the last report
     int16_t curLen_ = 0, rawLen_ = 0, foldLen_ = 0;
-    uint8_t lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, lastEpochs_ = 0, lastSkipped_ = 0, lastMult_ = 1;
+    uint8_t lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, memBias_ = MEM_BIAS, lastEpochs_ = 0, lastSkipped_ = 0, lastMult_ = 1;
     uint8_t candHead_ = 0, candN_ = 0;
     uint8_t memMask_ = 0, memW_[3] = {0, 0, 0};   // K_MEM's memories (and template) and weights at the last report
     bool haveFrame_ = false, haveEvicted_ = false, haveCur_ = false, havePrev_ = false;

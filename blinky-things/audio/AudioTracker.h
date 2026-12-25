@@ -397,6 +397,9 @@ public:
     // The pattern lock signal's predicted-hits rule (plan 4.27, PatternLockSignal::Variant; reported only): serial
     // `plvariant`, runtime only, so the box can measure each rule on the chips. Applied at each cycle call.
     uint8_t patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;
+    // K_MEM's bias b (plan 5.3; PatternLockSignal::memBias): serial `plmembias`, runtime only, so the box can run K_MEM
+    // at each b on the chips. Applied at each cycle call; no other variant reads it.
+    uint8_t patternLockMemBias = PatternLockSignal::MEM_BIAS;
     // Plan 4a: beat-synced effects gate on the trust Q (control.beatGate = Q rescaled) instead of rhythmStrength.
     // Off by default (the owner turns it on after the before/after); runtime setting beatgatetrust.
     bool beatGateTrust = false;
