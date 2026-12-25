@@ -2868,6 +2868,18 @@ What flows from each row to each column. "today" = exists now; "rep" = reported 
 
 **Next: the host screen**, a C++ study on the C++ pattern lock scorer being ported (no Python studies), on the 18 reviews, K_mem against K_gate on the bar null, primary b = 7 with F + S3; secondary rows b = 0, 2, 16 and +T.
 
+**The decision rule, set before any number (2026-12-24).**
+- **The unit:** a track's PL on the exact chance level, with reading f and the lock signal's cycles placed at the kick events' known lag (harness_lag's KICK_EVENT_S, K_snare's precedent). There are 18 complete reviews, at 60 fps and −50 dB.
+- **Primary:** K_mem (b = 7, F + S3) minus K_gate.
+  - Report the mean over the tracks, a paired bootstrap 95% CI (10 000 resamples, seeded) and the tracks won and lost.
+  - The bar is K_soft's (§9, 2026-12-14): a mean of at least +0.03 with the CI's lower end above 0. If it clears the bar, K_mem goes to both chips, which decide.
+  - A mean inside the noise (the CI spans 0) isn't a shelve by itself. The mechanism is judged per track (which memory carried the weight, and where the lock was lost) before any call ("Judge near-misses on evidence").
+- **Secondary** (Benjamini–Hochberg over the rows, reported, none decides):
+  - b = 0, 2 and 16, and +T;
+  - PL in the 15 s after each label break (relock), K_mem against K_gate;
+  - the share of cycles each memory carried more than half the weight.
+- **Per the owner's rules:** the mean gain across styles decides, and a single losing track is a later investigation. A track whose labels aren't complete isn't scored.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
