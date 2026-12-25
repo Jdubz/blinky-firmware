@@ -1,7 +1,5 @@
 """Phase 3 tests of the on-chip RhythmSignals (docs/COUPLED_RHYTHM_PLAN_2026_12.md):
 
-  L3 parity       the harness traces every call the tracker makes into RhythmSignals; the Python mirror
-                  (rhythm_signals_ref.py) replays them and must give the same outputs after every call
   L2 high band    the firmware's own high-band events (the frames where its traced count steps) land on the
                   synthetic snares: until 2026-12-03 HIGH_DELTA was 0.02 and the picker never fired on getHighFlux
   L4 no influence with the signals switched off (--no-rhythm-signals=1) every pre-existing output is byte-identical
@@ -16,9 +14,7 @@ import pytest
 
 import numpy as np
 
-import phase2_study as P
-import rhythm_signals_ref as M
-import rhythm_xref as X
+import gate_support as G
 import synth as S
 
 EXE = os.environ.get("TRACKER_HARNESS")
@@ -39,15 +35,6 @@ def run(tmp, name, extra=()):
 
 
 @pytest.mark.parametrize("name", SCENARIOS)
-def test_firmware_matches_the_mirror(name, tmp_path):
-    f = run(tmp_path, name)
-    trace = M.parse_trace(f["sig"])
-    assert any(k == "D" for k, _, _ in trace) and any(k == "C" for k, _, _ in trace)
-    res = M.compare(trace, M.replay(trace, X.kick_decisions(f["sig"])))  # the kick gate reads the chip's decisions
-    assert all(v == 0 for v in res["mismatches"].values()), res
-
-
-@pytest.mark.parametrize("name", SCENARIOS)
 def test_signals_do_not_influence_the_tracker(name, tmp_path):
     (tmp_path / "on").mkdir()
     (tmp_path / "off").mkdir()
@@ -65,7 +52,7 @@ def test_firmware_high_band_events_find_the_snares(name, tmp_path):
     """The chip's high-band events at its real input scale. Hats share the band, so only recall is asked of them."""
     f = run(tmp_path, name)
     _, truth = S.scenario(name)
-    trace = M.parse_trace(f["sig"])
+    trace = G.parse_trace(f["sig"])
     frames, prev = [], 0
     for kind, ins, out in trace:
         if kind == "F" and out[11] > prev:
@@ -74,5 +61,5 @@ def test_firmware_high_band_events_find_the_snares(name, tmp_path):
             prev = out[11]
     snares = np.asarray([s for s in truth.snares if s >= 0.1])
     assert len(frames) > 0, "the high-band picker never fired"
-    sc = P.event_score(np.asarray(frames) / float(M.FPS), snares)
+    sc = G.event_score(np.asarray(frames) / G.FPS, snares)
     assert sc["recall"] >= 0.9, sc

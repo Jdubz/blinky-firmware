@@ -165,28 +165,26 @@ The owner's label work (minor flags, section markers) runs in parallel when ther
 
 ## 3. How every feature is tested
 
-The owner asked for test plans that guarantee the implementation is right. "Right" has three parts, and each needs its own tests:
+The owner asked for test plans that guarantee the implementation is right. **Everything is C++, in the code the chips run (owner, 2026-12-25; CLAUDE.md, "C++ Only for Audio Logic and Studies"): the feature, its variants, its tests and its study. There is no Python reference, mirror, what-if or study, and so no parity layer.** "Right" has two parts, each with its own tests:
 
-1. **The code does what the design says.** Synthetic inputs with known answers.
-2. **The firmware matches the reference.** The Python reference and the C++ produce the same numbers on the same input.
-3. **The measurement is valid.** The scorer gives known answers on known cases before its numbers on real tracks are believed.
+1. **The code does what the design says.** C++ tests on inputs whose answers are known by construction, and must-fail mutants that prove the tests can fail.
+2. **The measurement is valid.** The C++ scorer gives known answers on known cases before its numbers on real tracks are believed.
 
 ### 3.1 Test layers
 
-Each feature in §4 says which layers apply and what each must show.
+Each feature in §4 says which layers apply and what each must show. (Feature sections written before 2026-12-25 name Python references, L3 parity runs and Python studies; those files are deleted, and the record of what they found stays.)
 
 | Layer | What | Where it runs | Passes when |
 |---|---|---|---|
-| **L0 scorer validation** | The measurement tool on synthetic truth: a perfect tracker, a phase-shifted one, a wrong-period one, a random one, each with its expected score | `pytest`, PR validation | Every case gives its expected value within a stated tolerance |
-| **L1 unit, known answer** | The Python reference on synthetic event/decision/pattern sequences built to have one right answer, including the failure cases the design names | `pytest`, PR validation | All pass, **and** at least one test fails on a known-wrong variant (the mutation check, §3.3) |
-| **L2 audio scenarios** | The full host harness on synthesized audio (§3.2) with known tempo, pattern and events | `pytest` with the harness, PR validation | The feature's stated expectation per scenario |
-| **L3 parity** | The C++ (host harness build) against the Python reference on the same input: synthetic scenarios and the 11 reviewed tracks | CI job | Integer outputs (events, locks, bins) identical; floats within stated tolerance |
-| **L4 no influence** | With the feature compiled in, every pre-existing harness column on the full corpus is byte-identical to the build without it | CI job (phase 3) | `cmp` equal on every track |
-| **L5 measurement** | The feature's signal against T1–T4 on the reviews, with the §6 bar | `tracker-study.yml` | Reported. Earns a vote only by clearing the bar |
+| **L0 scorer validation** | The C++ scorer on synthetic truth: a perfect tracker, a phase-shifted one, a wrong-period one, a random one, each with its expected score | C++ unit tests, PR validation | Every case gives its expected value within a stated tolerance |
+| **L1 unit, known answer** | The feature's C++ (`tests/unit/`) on synthetic sequences built to have one right answer, including the failure cases the design names, at -O1 and -Ofast under UBSan | PR validation | All pass, **and** every must-fail mutant (`<NAME>_MUTANT`, one build each) fails at least one (§3.3) |
+| **L2 audio scenarios** | The full host harness on synthesized audio (§3.2) with known tempo, pattern and events | Harness checks, PR validation (the Python ones written before the rule are on `tests/tracker/PYTHON_GATES.txt` until rewritten in C++) | The feature's stated expectation per scenario |
+| **L4 no influence** | With the feature compiled in, every pre-existing harness output on the scenarios and the corpus is byte-identical to the build without it | CI job | `cmp` equal on every track |
+| **L5 measurement** | The feature's signal against the targets on the reviews, with the §6 bar: a C++ study program linking the same code and the C++ scorer | The build host | Reported. Earns a vote only by clearing the bar |
 | **L6 on device** | Fields present and in range on both test chips; RAM and per-stage cost; `frames_late` 0 | Hardware gate | Ranges hold, cost within budget, no late frames |
-| **L7 influence A/B** (phase 4 only) | Setting off vs on, on the reviews and the corpus gate | `tracker-study.yml` + PR validation | The step's target improves and no gate regresses |
+| **L7 influence A/B** (phase 4 only) | Setting off vs on, on the reviews and the corpus gate | A C++ study + PR validation | The step's target improves and no gate regresses |
 
-### 3.2 Shared fixture: synthetic audio (`tests/tracker/synth.py`)
+### 3.2 Shared fixture: synthetic audio (`tests/tracker/synth.py`, a Python gate until rewritten in C++)
 
 One generator for every L2 test. It writes 16 kHz PCM for the harness and a truth file (event times per class, the beat grid, the section boundaries).
 

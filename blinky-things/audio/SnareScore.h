@@ -21,8 +21,7 @@
 // SnareWeights.h, generated from the study's weights files (tools/gen_snare_weights.py): a measured variant on the
 // ESP32-S3, the nRF52840's variant chosen by measured impact under R6 (section 9, D.6).
 //
-// The Python reference (tests/tracker/snare_stage_d_ref.py) computes the same from the host harness's exact frame
-// dump (L3). No NaN anywhere (the core builds -Ofast): "not measured" is a flag. Header-only.
+// No NaN anywhere (the core builds -Ofast): "not measured" is a flag. Header-only.
 
 #include <math.h>
 #include <stdint.h>
@@ -42,7 +41,7 @@ constexpr int NB = 11;
 constexpr int EDGES[NB + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128};
 constexpr float BIN_HZ = 62.5f;
 constexpr float EPS_DB = 1e-5f;   // not EPS: the ESP32-S3's xtensa specreg.h defines EPS
-// The 50 base features, stage B's order (snare_stage_b_weights.json "base_feature_names").
+// The 50 base features, stage B's order (the weights files' "base_feature_names", e.g. snare_stage_d_weights_nrf.json).
 enum Id : uint8_t {
     STRENGTH, ACT, SUPERFLUX, FLUX, BASSFLUX, HIGHFLUX, HFC, FLAT, CREST, CENT, ROLL, ATTACK1, ATTACK2,
     ATTACK1_B0, ATTACK1_B1, ATTACK1_B2, ATTACK1_B3, ATTACK1_B4, ATTACK1_B5, ATTACK1_B6, ATTACK1_B7, ATTACK1_B8,

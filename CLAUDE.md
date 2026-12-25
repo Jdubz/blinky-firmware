@@ -15,7 +15,7 @@ This file contains **critical behavior rules only** for the firmware (nRF52840, 
 
 ## Git hooks: CI's fast checks run before every commit
 
-Run `./scripts/install-hooks.sh` in every clone, scratch clones included: `hooks/pre-commit` and `hooks/pre-push` run `scripts/fast_checks.sh` (topology, include guards, syntax, static init, and cppcheck 2.16.0 on push) on what changed (`docs/DEVELOPMENT.md`, "First-time setup"). A hook failure is a CI failure caught early: fix it, don't `--no-verify` past it.
+Run `./scripts/install-hooks.sh` in every clone, scratch clones included: `hooks/pre-commit` and `hooks/pre-push` run `scripts/fast_checks.sh` (topology, include guards, syntax, static init, no Python in the audio workflow, and cppcheck 2.16.0 on push) on what changed (`docs/DEVELOPMENT.md`, "First-time setup"). A hook failure is a CI failure caught early: fix it, don't `--no-verify` past it.
 
 ## CRITICAL: Upload Safety (nRF52840)
 
@@ -140,6 +140,16 @@ Concrete consequences:
 
 Parameter sweeps are fine *inside* a literature-backed design (to set its constants); they are not a design method.
 
+## CRITICAL: C++ Only for Audio Logic and Studies (no Python, ever)
+
+**Every audio feature, variant, what-if and study is written in C++, in the code the chips run, from the start** (owner, 2026-12-25: "we MUST start in C++ and run the exact same code on the chips. NEVER duplicate the work. No python for audio studies whatsoever"). Python copies of chip logic drifted from the firmware and put mistakes between the implementations; each "port" did the work twice.
+
+- **Never write audio logic in Python:** no reference, mirror, replay, parity copy, prototype, what-if or candidate rule, not even "to compare against" or "offline only". A variant is a host-harness switch in the C++ (`tests/tracker/tracker_harness.cpp`).
+- **Studies are C++ programs** linking the same code: the metrics, the scorer, the statistics and the verdict. There is one scorer, in C++, used by the studies and called by the test box's checks.
+- **Correctness comes from C++:** known-answer unit tests (`tests/unit/`) with must-fail mutants, harness invariants, synthetic scenarios with answers known by construction, byte-identical no-influence checks (L4) and the hardware test.
+- **Deleted means deleted:** no dead functions, docstring copies of a definition or "retired" notes. A definition and its rationale live in the C++ header.
+- **Enforced:** `scripts/check_no_python_audio.py` (the git hooks and CI) refuses any `.py` or `.ipynb` under `tests/tracker/` or `blinky-things/` except the Python CI gates written before the rule. Those are listed in `tests/tracker/PYTHON_GATES.txt`, a list that only shrinks: each gate is deleted the day its C++ replacement lands. Never add an entry, and never route around the check.
+
 ## CRITICAL: Validation Corpus
 
 **The only validation corpus is `corpus/edm/` (18 tracks; the blinky-corpus submodule).** It contains representative EDM with clear percussion (techno×5, trance×3, dnb×2, breakbeat×2, dubstep, garage, reggaeton, trap, afrobeat, amapiano) — the content the system is designed to perform on. Lock in performance here before measuring anything else.
@@ -232,7 +242,7 @@ No host names, private or tailnet addresses, or mDNS names, in code, docs or tes
 | `docs/KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md` | Research: how the chip could choose, label-free and causally, between all kick events and the percussively confirmed ones (or weight them): why the realised-F choice is circular, why P alone can't decide (808s against bass notes), and three candidates using a second view (balanced agreement with P, slot-confirmed fractional counts, a three-view latent-class estimate), each with its test plan and the owner's questions. Not a plan |
 | `docs/SIGNATURE_MEMORY_DESIGN_2026_12.md` | Design, built host only and failed its gate (2026-12-22: 0.087 vs K_soft 0.315): class-free onset signatures (salience + band shape), grouped online without classes, each group folded on the cycle and weighted by its own chance-corrected prediction record (K_sig); what it would replace (stage D, the kick gate, K_snare/K_soft/K_gate), its memory, failure modes and the gate |
 | `docs/RHYTHM_ESTIMATOR_MAP_2026_12.md` | Reference: every audio estimator's inputs, outputs, confidence, feedback, memory and measured reliability, the blind-trust points, and resource bounds (staging e2d9528; line numbers drift) |
-| `docs/COUPLED_RHYTHM_PLAN_2026_12.md` | Plan: period supervisor, agreement, kick section memory, phase synchrony and novelty, all reported only, each with a full test plan (scorer validation, known-answer units, synthetic audio scenarios, C++/Python parity, byte-identical no-influence, measurement on the owner's reviews, on-device, mutation checks); diagnostics D1–D3; the interaction matrix and loops; phases 0–4 and results |
+| `docs/COUPLED_RHYTHM_PLAN_2026_12.md` | Plan: period supervisor, agreement, kick section memory, phase synchrony and novelty, all reported only, each with a full test plan (scorer validation, known-answer units, synthetic audio scenarios, byte-identical no-influence, measurement on the owner's reviews, on-device, mutation checks); diagnostics D1–D3; the interaction matrix and loops; phases 0–4 and results |
 | `docs/GENERATOR_EFFECT_ARCHITECTURE.md` | Generator / Effect / Renderer pattern; animations keep absolute time (`FrameClock`, physics substeps); render safety |
 | `docs/HARDWARE.md` | XIAO nRF52840 Sense / Sense Plus, device layouts, test box grid wiring |
 | `docs/NEXTGEN_ESP32S3_PLAN.md` | Next-gen fixtures on the XIAO ESP32-S3 Sense: dual-core architecture (renderer has priority, audio listener on the other core), NN feasibility (P3), multi-platform code, risks, bench gates |

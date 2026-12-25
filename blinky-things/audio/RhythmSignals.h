@@ -23,8 +23,7 @@
 // The pattern lock signal for the LEDs (PatternLockSignal.h, plan 4.27) rides on these: the gated kick events and the
 // snare events feed its rings, and each cycle call checks the cycle that ended and predicts the next one's hits.
 //
-// The Python mirror (tests/tracker/rhythm_signals_ref.py) replays the same calls and must give the same outputs
-// (plan L3). No NaN anywhere: the firmware core builds with -Ofast (-ffinite-math-only), which lets the compiler
+// No NaN anywhere: the firmware core builds with -Ofast (-ffinite-math-only), which lets the compiler
 // drop NaN tests, so "not measured" is an explicit flag (has...()) and no arithmetic can make a NaN.
 // Header-only: no build list changes. Times are spectral frames (62.5 per second) on the tracker's
 // audio clock (frames processed plus frames lost to overruns), the clock the phase advances on; differences are
@@ -83,7 +82,7 @@ public:
     static constexpr int MIN_GAP = 3;            // picker: frames between events (50 ms)
     static constexpr float KICK_DELTA = 0.02f;   // bass-flux picker delta (leave-one-track-out fit, phase 2)
     // high-band picker delta, on getHighFlux (a per-bin mean, peaks 0.003-0.02): the leave-one-track-out fit
-    // against the human snares, all tracks (phase2_study.py, plan section 9, "Fixed 2026-12-03"); the kick delta, 0.02,
+    // against the human snares, all tracks (plan section 9, "Fixed 2026-12-03"); the kick delta, 0.02,
     // never fired on it
     static constexpr float HIGH_DELTA = 0.002745f;
     static constexpr float PRESENCE_DELTA = 8.0f;  // the flux detector's delta, on SuperFlux
@@ -127,7 +126,7 @@ public:
     static constexpr float NOVELTY_EMA = 8.0f * FPS, NOVELTY_MARGIN = 0.3f;
     static constexpr int NOVELTY_CYCLES = 2;
     // Trust Q (plan 4a, 4.11): monotone maps from fold peakiness (at the cycle start) and S3's repPred to
-    // P(the next cycle's kicks are predicted), fitted on the owner's reviews (tests/tracker/trust_study.py, all
+    // P(the next cycle's kicks are predicted), fitted on the owner's reviews (plan 4.11, all
     // tracks, 16 knots); Q = the min of the available maps, falling at once and rising with a 2 s time constant.
     static constexpr int TRUST_KNOTS = 16;    // the maps' tables live in updateTrustTarget() (function-local)
     static constexpr float TRUST_RISE = 0.00796808f;   // 1 - exp(-1 / (2 s x 62.5 fps)) per frame
@@ -1087,7 +1086,7 @@ private:
     }
 
     void updateTrustTarget() {
-        // Fitted on the owner's reviews (tests/tracker/trust_study.py, all tracks, 16 knots: x, P(T3 ok)).
+        // Fitted on the owner's reviews (plan 4.11, all tracks, 16 knots: x, P(T3 ok)).
         static const float PEAK_X[TRUST_KNOTS] = {0.5191f, 0.6859f, 0.728f, 0.7692f, 0.8197f, 0.8429f, 0.8604f, 0.8714f,
                                                   0.8808f, 0.8888f, 0.8957f, 0.905f, 0.9175f, 0.9249f, 0.9284f, 0.9728f};
         static const float PEAK_Y[TRUST_KNOTS] = {0.0f, 0.0f, 0.0f, 0.0167f, 0.0217f, 0.0972f, 0.2222f, 0.4732f,

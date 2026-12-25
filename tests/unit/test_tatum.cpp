@@ -1,8 +1,7 @@
 /**
  * Tatum unit tests (blinky-things/audio/Tatum.h; docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.16), native C++. These are the
- * plan's L1, replacing the Python reference's (tests/tracker/test_tatum_ref.py, retired 2026-12-24 after the C++ matched
- * it on the scenarios and the 18 reviews: tau present on the same frames, within 5e-8 frames). Expected values are derived from each train's construction (the 16th
- * of a 128 BPM beat is 62.5 * 60 / 128 / 4 = 7.324 frames), never read from the code.
+ * plan's L1. Expected values are derived from each train's construction (the 16th of a 128 BPM beat is
+ * 62.5 * 60 / 128 / 4 = 7.324 frames), never read from the code.
  *
  * The trains: pulses at the high flux's scale (peaks 0.03 over a floor of |N(0, 1e-4)|), each split between the two
  * frames around its fractional time by linear interpolation.

@@ -395,7 +395,7 @@ FILE* snapshots = nullptr;   // --acf-snapshots=PATH: each valid decision's sour
 const AudioTracker* tracker = nullptr;
 void hook(void*, const AudioTracker::AcfTrace& t) {
     // The accent fold reads rhythm source 0's mean-subtracted snapshot (acfSource(0)): dump it with the decision's
-    // period, fractional period and accent, so an independent fold (tests/tracker/fold_reference.py) can check it.
+    // period, fractional period and accent.
     if (snapshots && t.valid) {
         std::fprintf(snapshots, "%u,%d,%.9g,%.9g,%.9g,%d", t.snapFrame, t.period, t.periodF, t.accentBin,
                      tracker->plpDecayRate, t.counts[0]);
@@ -420,8 +420,8 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
     // mean-subtracted autocorrelation over its zero-lag value is largest (the first on equal values), and that value;
     // no lag (0) for a silent or constant source (zero-lag energy below 1e-10). The per-source votes of the
     // coupled-rhythm plan's agreement signal (S2), computed here in double from the snapshot; the firmware computes the
-    // same from its integer ACF tables (AudioTracker::sourceVote), and rhythm_xref.py compares the two. The value is
-    // printed in full: phase 2 reads "r > 0.05" from it. The runner-up (the largest value at any other lag, the
+    // same from its integer ACF tables (AudioTracker::sourceVote). The value is printed in full: phase 2 reads
+    // "r > 0.05" from it. The runner-up (the largest value at any other lag, the
     // src*_lag2 / src*_r2 columns) lets the comparison tell a precision tie (two lags equal within float precision)
     // from a wrong lag.
     // src*_lag_grid: the pre-2026-12-04 chip's vote, for the record (rhythm_xref reports how often it left the
@@ -859,8 +859,8 @@ static int rsDriver() {
     return 0;
 }
 
-// --ke-driver (alone): drive blinky-things/audio/KickEvidence.h directly, one frame per stdin line (plan 4.25, L3 against
-// tests/tracker/kick_evidence_ref.py on any band stream):
+// --ke-driver (alone): drive blinky-things/audio/KickEvidence.h directly, one frame per stdin line (plan 4.25), on any
+// band stream:
 //   F frame event b0 .. b10   a frame (event 0/1, the 11 band means)  -> "frame,P,n,kick" if an event was scored, else
 //                             "-"; then ",decided,confirmed,abstained,kcf" (nan before the first decision)
 //   X                         reset                                    -> "ok"

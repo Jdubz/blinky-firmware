@@ -39,7 +39,7 @@ Still as described: the period decision is applied blindly (G1), `plpConfidence_
 4. **Confidence:** these *are* confidences. Measured on the reviews (plan §9): fold peakiness earns a T3 vote; firmware `repPred` is at the bar (T3 AUROC 0.86, 7/1, 2.14). The S1 lock raises T1 on 8 tracks and lowers it on dubstep and dnb-energetic.
 5. **Feedback:** none into the tracker. Internally, S1 re-opens when S3's `repPred` collapses with kick events present, and S3 follows S1's lock.
 6. **Memory:** about 1.4 KB. Kick ring 32, merged ring 48, supervisor window 48 decisions, S3 88 bins × 2 × uint16.
-7. **Tests:** the mirror (`tests/tracker/rhythm_signals_ref.py`) replays every traced call and must match (L3); off vs on leaves every pre-existing output byte-identical (L4); `tests/unit/test_rhythm_signals.cpp` covers uptime, counter wrap, aliasing, the remap ceiling, off-lock cycles and too-long cycles. A cycle too long for 88 bins isn't measured, by design: `rp` is null for it, and the stream's `s3x` counts them. It is not a `[FALLBACK]`, because the hardware test fails on those.
+7. **Tests:** off vs on leaves every pre-existing output byte-identical (L4); `tests/unit/test_rhythm_signals.cpp` covers uptime, counter wrap, aliasing, the remap ceiling, off-lock cycles and too-long cycles. A cycle too long for 88 bins isn't measured, by design: `rp` is null for it, and the stream's `s3x` counts them. It is not a `[FALLBACK]`, because the hardware test fails on those.
 
 **Headline (e2d9528):** tempo, phase and pattern are open-loop. Picked onsets never reach the tempo, phase or pattern estimators. Nothing measures whether any confidence predicts correctness. The confidence the LEDs see (`rhythmStrength`) is not the one the onset bias uses (`plpConfidence_`).
 
@@ -368,7 +368,6 @@ Still as described: the period decision is applied blindly (G1), `plpConfidence_
 **Pattern**
 - No metric compares the PLP pattern with ground truth (`.pattern_gt.json` is read for BPM only, `run_tracker_eval.py:246-247`).
 - The bias is "neutral on edm/ drum F and repS (0.662 on and off, 2026-11-03)" (`docs/AUDIO_ARCHITECTURE.md:341`). That predates the #178 onset STFT.
-- `tests/tracker/pattern_bias_study.py` results are not in this repo.
 - The bias pattern is a bass-flux fold, so it favours kicks: a code reading, not a measurement (`docs/ADAPTIVE_DETECTION_RESEARCH_2026_11.md:38`).
 
 **repS**
