@@ -1,5 +1,6 @@
 """L2 and L4 for the hi-hat grid (plan 4.16): the full harness on synthetic audio, tau from the chip's own Tatum
-(RhythmSignals, --tatum-dump and --tatum-decisions; tatum_whatif), the filters applied through --tatum-filter.
+(RhythmSignals, --tatum-dump and --tatum-decisions; gate_support.tatum_whatif), the filters applied through
+--tatum-filter.
 
 Asserted:
   A5, A6, A8     hats on 8ths: tau within 2% of the 8th; present on every frame once the window has filled (A5: but
@@ -29,15 +30,14 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+import subprocess
+
 import numpy as np
 import pytest
 
-import subprocess
-
-import confidence_study as C
+import gate_support as G
 import harness_lag as HL
 import synth as S
-import tatum_whatif as W
 
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
@@ -54,12 +54,12 @@ def wi(name, tmp_path_factory, modes=("H1", "H2", "both")):
         d = tmp_path_factory.mktemp(f"tat_{name}")
         p = d / f"{name}.pcm"
         pcm.tofile(p)
-        _cache[key] = (W.whatif(EXE, p, d, modes), truth, p)
+        _cache[key] = (G.tatum_whatif(EXE, p, d, modes), truth, p)
     return _cache[key]
 
 
-def multiples(v: W.Variant, beat_f: float) -> np.ndarray:
-    dd = W.decisions(v.run)
+def multiples(v: G.TatumVariant, beat_f: float) -> np.ndarray:
+    dd = G.decisions(v.run)
     m = dd[(dd[:, 0] / FPS > AFTER_S) & (dd[:, 1] > 0)]
     return m[:, 1] / beat_f
 
@@ -70,11 +70,11 @@ def shares(m: np.ndarray) -> dict:
     return {float(a): round(float(b) / len(m), 3) for a, b in sorted(zip(u, c), key=lambda x: -x[1])[:5]}
 
 
-def t3_truth(v: W.Variant, truth) -> float:
+def t3_truth(v: G.TatumVariant, truth) -> float:
     rows = np.genfromtxt(v.run.rows_path, delimiter=",", names=True)
     end = float(rows["t_ms"][-1]) / 1000.0
-    kicks = np.asarray([k for k in truth.kicks if C.WARMUP_S <= k <= end], float)
-    wins, _, _ = C.score_windows(rows, v.run.cycles, kicks, np.zeros(0), np.zeros(0), HL.ONSET_S, truth.beat_s, end)
+    kicks = np.asarray([k for k in truth.kicks if G.WARMUP_S <= k <= end], float)
+    wins, _, _ = G.score_windows(rows, v.run.cycles, kicks, np.zeros(0), np.zeros(0), HL.ONSET_S, truth.beat_s, end)
     return float(np.nanmean([w["T3"] for w in wins]))
 
 
@@ -95,7 +95,7 @@ def test_8th_hats_read_the_8th(name, tmp_path_factory):
         fill_start = (np.floor(t / bar / 8) * 8 + 7) * bar
         fill_start = np.where(fill_start > t, fill_start - 8 * bar, fill_start)
         assert np.isfinite(tau).mean() >= 0.98
-        assert np.all(t - fill_start <= W.WINDOW / FPS + bar), t
+        assert np.all(t - fill_start <= G.TATUM_WINDOW / FPS + bar), t
     else:
         assert np.isfinite(tau).all()
     assert np.nanmax(np.abs(tau / want - 1)) <= 0.02
@@ -105,7 +105,7 @@ def test_8th_hats_read_the_8th(name, tmp_path_factory):
 def test_no_tatum_reads_absent_and_changes_nothing(name, tmp_path_factory):
     r, _, _ = wi(name, tmp_path_factory, ("both",))
     assert not np.isfinite(r["tau"]).any()
-    acts = W.actions(r["both"])
+    acts = G.tatum_actions(r["both"])
     print(f"\n{name}: actions {acts}")
     assert acts["absent"] > 0 and acts["absent"] == sum(acts.values())
     assert Path(r["both"].run.rows_path).read_bytes() == Path(r["off"].run.rows_path).read_bytes()
@@ -127,7 +127,7 @@ def test_a13h_h1_keeps_the_decisions(tmp_path_factory):
     beat = truth.beat_s * FPS
     off, h1 = multiples(r["off"], beat), multiples(r["H1"], beat)
     print(f"\nA13h decisions after {AFTER_S:g} s, multiple of the beat: off {shares(off)}; H1 {shares(h1)}")
-    fam = lambda m: float(np.mean([W.in_beat_family(x * beat, beat) for x in m]))  # noqa: E731
+    fam = lambda m: float(np.mean([G.in_beat_family(x * beat, beat) for x in m]))  # noqa: E731
     assert fam(off) >= 0.9
     assert abs(fam(h1) - fam(off)) <= 0.02
 
@@ -136,9 +136,9 @@ def test_a13h_h1_keeps_the_decisions(tmp_path_factory):
 def test_a13h_h2_puts_every_decision_in_the_family_and_t3_rises(mode, tmp_path_factory):
     r, truth, _ = wi("A13h", tmp_path_factory)
     beat = truth.beat_s * FPS
-    dd = W.decisions(r[mode].run)
+    dd = G.decisions(r[mode].run)
     late = dd[(dd[:, 0] / FPS > AFTER_S) & (dd[:, 1] > 0)]
-    fam = np.array([W.in_beat_family(p, beat) for p in late[:, 1]])
+    fam = np.array([G.in_beat_family(p, beat) for p in late[:, 1]])
     t_off, t_on = t3_truth(r["off"], truth), t3_truth(r[mode], truth)
     print(f"\nA13h {mode}: {shares(late[:, 1] / beat)}; in family {fam.mean():.3f}; T3 off {t_off:.3f} -> {t_on:.3f}")
     assert fam.all()
@@ -149,16 +149,16 @@ def test_a13h_h2_puts_every_decision_in_the_family_and_t3_rises(mode, tmp_path_f
 def test_a6_no_loss_where_the_period_is_right(mode, tmp_path_factory):
     r, truth, _ = wi("A6", tmp_path_factory)
     beat = truth.beat_s * FPS
-    off = W.decisions(r["off"].run)
-    assert all(W.in_beat_family(p, beat) for p in off[off[:, 0] / FPS > AFTER_S, 1] if p > 0)
-    assert np.array_equal(W.decisions(r[mode].run), off)
+    off = G.decisions(r["off"].run)
+    assert all(G.in_beat_family(p, beat) for p in off[off[:, 0] / FPS > AFTER_S, 1] if p > 0)
+    assert np.array_equal(G.decisions(r[mode].run), off)
 
 
 def test_a5_reported(tmp_path_factory):
     r, truth, _ = wi("A5", tmp_path_factory)
     beat = truth.beat_s * FPS
     for m in ("off", "H1", "H2", "both"):
-        print(f"\nA5 {m}: {shares(multiples(r[m], beat))} {W.actions(r[m])} T3 {t3_truth(r[m], truth):.3f}")
+        print(f"\nA5 {m}: {shares(multiples(r[m], beat))} {G.tatum_actions(r[m])} T3 {t3_truth(r[m], truth):.3f}")
 
 
 # --- the filter reads the chip's tau; tau stays valid; the reported outputs -------------------------------------------
@@ -190,7 +190,7 @@ def test_filter_reads_the_chips_tau_and_input_identity(name, tmp_path_factory):
             else:
                 assert act == "filter" and keep.any() and want > 0
         print(f"\n{name} {m}: {len(np.unique(f['sframe']))} decisions, tau differs from the per-frame dump on {bad}; "
-              f"{W.actions(v)}")
+              f"{G.tatum_actions(v)}")
         assert bad == 0
 
 
@@ -226,8 +226,8 @@ def test_reported_outputs_at_each_decision(name, tmp_path_factory):
 def test_l4_hook_off_is_byte_identical(name, tmp_path_factory):
     r, _, p = wi(name, tmp_path_factory)
     d = tmp_path_factory.mktemp(f"tat_l4_{name}")
-    v = W.run_variant(EXE, p, d, 0)
-    acts = W.actions(v)
+    v = G.tatum_run_variant(EXE, p, d, 0)
+    acts = G.tatum_actions(v)
     assert acts["off"] > 0 and acts["off"] == sum(acts.values())
     for k in ("rows", "sig", "pat", "acf", "frames"):
         assert Path(v.run.files[k]).read_bytes() == Path(r["off"].run.files[k]).read_bytes(), k
@@ -237,7 +237,7 @@ def test_mutant_filter_on_by_default_fails_l4(tmp_path_factory):
     """A filter that acts with --tatum-filter=0 (here: mode 3 standing in) changes the rows on A13h."""
     r, _, p = wi("A13h", tmp_path_factory)
     d = tmp_path_factory.mktemp("tat_l4m")
-    v = W.run_variant(EXE, p, d, 3)
+    v = G.tatum_run_variant(EXE, p, d, 3)
     assert Path(v.run.files["rows"]).read_bytes() != Path(r["off"].run.files["rows"]).read_bytes()
 
 
@@ -259,8 +259,8 @@ def ghosts(tmp_path_factory):
     d = tmp_path_factory.mktemp("tat_ghosts")
     p = d / "g.pcm"
     tr.render().tofile(p)
-    on = W.run_variant(EXE, p, d / "on", None, ["--onset-pattern-bias=0.3"])
-    off = W.run_variant(EXE, p, d / "off", None, ["--onset-pattern-bias=0"])
+    on = G.tatum_run_variant(EXE, p, d / "on", None, ["--onset-pattern-bias=0.3"])
+    off = G.tatum_run_variant(EXE, p, d / "off", None, ["--onset-pattern-bias=0"])
     return on, off
 
 
@@ -274,7 +274,7 @@ def test_r3_tau_is_unbiased(ghosts):
     assert r3_same(on.tau, off.tau)
 
 
-def tau_from_picks(v: W.Variant, d: Path) -> np.ndarray:
+def tau_from_picks(v: G.TatumVariant, d: Path) -> np.ndarray:
     """The mutant: the chip's tatum (RhythmSignals through --rs-driver) fed the frame dump's picks as its high flux."""
     d.mkdir(parents=True, exist_ok=True)
     fr = v.run.frames

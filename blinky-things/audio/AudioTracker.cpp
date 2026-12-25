@@ -1418,7 +1418,7 @@ void AudioTracker::addBassSample(float bassEnergy) {
 
 float AudioTracker::trustToGate(float q) {
     // Q onto the rhythmStrength scale the generators' thresholds use, monotone and piecewise linear through the
-    // points where each threshold opens the same share of windows on the reviews (tests/tracker/trust_study.py):
+    // points where each threshold opens the same share of windows on the reviews (plan 4.11):
     // Water 0.3 <-> Q 0.051, Fire 0.5 <-> Q 0.462.
     static const float QX[4] = {0.0f, 0.051f, 0.462f, 1.0f};
     static const float GY[4] = {0.0f, 0.3f, 0.5f, 1.0f};

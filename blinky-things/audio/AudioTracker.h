@@ -190,7 +190,7 @@ public:
     // Test hook (coupled-rhythm plan D1): replace the value pushed into rhythm source `src` (0 bass flux,
     // 1 bass energy, 2 mic level) for this frame, e.g. with an oracle built from human kicks.
     // Test hook (plan L3): every call into RhythmSignals ('F' frame, 'D' decision, 'C' cycle, 'P' pattern) with
-    // its inputs, after the call, so the Python mirror can replay them and compare the outputs.
+    // its inputs, after the call (the host harness's --signals-trace).
     using SignalsTraceHook = void (*)(void* ctx, char kind, const float* in, int n, const RhythmSignals& out);
     void setSignalsTraceHook(SignalsTraceHook hook, void* ctx) { signalsTraceHook_ = hook; signalsTraceCtx_ = ctx; }
     // Test switches (L4): one part of RhythmSignals off; every other output must stay byte-identical.

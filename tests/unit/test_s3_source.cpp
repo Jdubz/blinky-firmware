@@ -2,7 +2,7 @@
  * RhythmSignals' host-only switches for the snare memory by PL (plan 4.28, 7 item 5; built with
  * -DBLINKY_HOST_HARNESS, as the tracker harness is): the events S3 learns (s3Events), the replayed S1 re-open
  * (reopenHook) and the replayed snare normaliser restarts (restartReplay). Known answers, each with a must-fail mutant
- * (RS_HOST_MUTANT 1-4, pr-validation.yml and tracker-study.yml build each and require a failure):
+ * (RS_HOST_MUTANT 1-4, pr-validation.yml builds each and requires a failure):
  *
  *   1. S3_HIGH: S3 learns the high-band events, half a cycle after the kicks, not the kicks (mutant 1: the kicks).
  *   2. reopenHook: S1 takes the hook's re-open, not its own: a hook that refuses every re-open delays the switch to

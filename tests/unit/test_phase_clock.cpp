@@ -15,7 +15,7 @@
  *   - the must-fail variant (plan 3.3): the old rule, every forward crossing a new accent, counts breakbeat-drive's
  *     accent twice.
  *
- * Compile and run (CI: pr-validation.yml, "Tracker Harness"; the tracker-study test gate):
+ * Compile and run (CI: pr-validation.yml, "Tracker Harness"):
  *   g++ -std=c++17 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
  *     -Iblinky-simulator/include -Iblinky-things tests/unit/test_phase_clock.cpp -o build/test_phase_clock \
  *     && build/test_phase_clock

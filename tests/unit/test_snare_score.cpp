@@ -13,7 +13,7 @@
  *   6. newTrack(): the normaliser restarts at the next candidate (its warm-up again; the candidate's p equals a fresh
  *      score's on the same candidates since the signal), a pending candidate finishes on the old state, the size holds.
  *
- * Compile and run (CI: pr-validation.yml, "Tracker Harness"; tracker-study.yml's test gate):
+ * Compile and run (CI: pr-validation.yml, "Tracker Harness"):
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_snare_score.cpp -o build/test_snare_score
  */
 #ifndef ARDUINO_ARCH_NRF52
@@ -39,7 +39,7 @@ static int failures = 0;
         }                                                   \
     } while (0)
 
-// The RAM model (snare_stage_d_ref.py: BYTES_FIXED, BYTES_PER_RING_FRAME, BYTES_PER_Z).
+// The RAM model (BYTES_FIXED, BYTES_PER_RING_FRAME, BYTES_PER_Z).
 constexpr int BYTES_FIXED = 180;
 constexpr int BYTES_PER_RING_FRAME = 4;
 constexpr int BYTES_PER_Z = 8;

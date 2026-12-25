@@ -18,8 +18,6 @@
  *      decision cadence (acfPeriodMs 50-500) and its window spans T_switch; a re-open that ends keeps the older
  *      entries; the evidence boundary (125 frames, inclusive); exact 4% families, an exact 60% share, an event exactly
  *      8 s old and a 64-frame interval; S3's 30 s silence reset with the cycles off the lock.
- *      tests/tracker/test_rhythm_signals_mirror.py runs the same cases on the Python mirror, with a wrong variant of
- *      each that must fail.
  *   8. Agreement needs kick events in the last 2 s, like S1's decisions (undefined on room noise).
  *  (13 and 14, the pattern-sequence table's and the cycle choice's cases, went with them on 2026-12-08.)
  *  15. S5, phase synchrony (plan 4.8): the cap (an uncapped copy must fail it), +40 ms settles at cos(0.4 pi) and
@@ -340,7 +338,7 @@ static void testHighBandFiresAtRealScale() {
     CHECK(q.highEvents() == 0, "high-band events on a steady band: %u", q.highEvents());
 }
 
-// Firmware-only choices of the port (rhythm_xref.py applies them to the reference; these pin them):
+// Firmware-only choices of the design (these pin them):
 
 // S3 sees every kick of the longest cycle it scores (176 frames, 88 bins) at the densest the picker allows (one per 3
 // frames): 58 kicks, each learned as a hit in its own bin. The old 32-event ring kept the newest 32 (frames 24..117

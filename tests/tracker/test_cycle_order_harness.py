@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import confidence_study as C
+import gate_support as G
 
 EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
@@ -32,7 +32,7 @@ pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 SAME_ACCENT_S = 0.050          # PhaseClock::SAME_ACCENT_FRAMES / 62.5
 
 
-def run(pcm: Path, d: Path) -> tuple[list[C.TrackerCycle], list[tuple[int, float, bool]]]:
+def run(pcm: Path, d: Path) -> tuple[list[G.TrackerCycle], list[tuple[int, float, bool]]]:
     """The harness on one PCM: the tracker's cycle reports and the phase trace's decisions (frame, period, snapped)."""
     sig, pt = d / "sig.csv", d / "phase.csv"
     subprocess.run([EXE, str(pcm), str(d / "rows.csv"), "60", "0.25", "1", f"--signals-trace={sig}",
@@ -42,21 +42,20 @@ def run(pcm: Path, d: Path) -> tuple[list[C.TrackerCycle], list[tuple[int, float
         v = line.split(",")
         if v[0] == "D":
             dec.append((int(v[1]), float(v[3]), float(v[4]) != 0.0))
-    return C.tracker_cycles(sig), dec
+    return G.tracker_cycles(sig), dec
 
 
-def out_of_order(cycles: list[C.TrackerCycle]) -> list[tuple[int, float, float]]:
+def out_of_order(cycles: list[G.TrackerCycle]) -> list[tuple[int, float, float]]:
     """(index, start, previous start) of each report starting at most SAME_ACCENT_S after the one before."""
-    s = [C.report_start(c.frame, c.back) for c in cycles]
+    s = [G.report_start(c.frame, c.back) for c in cycles]
     return [(i, round(s[i], 6), round(s[i - 1], 6)) for i in range(1, len(s)) if s[i] - s[i - 1] <= SAME_ACCENT_S]
 
 
 def reviewed_or_skip() -> list[str]:
-    from drum_errors_study import reviewed
     try:
-        return reviewed()
+        return G.reviewed()
     except SystemExit:
-        pytest.skip("no complete human reviews in this corpus checkout (tracker-study.yml reads corpus main)")
+        pytest.skip("no complete human reviews in this corpus checkout")
 
 
 def track_order(stem: str) -> tuple[str, int, list]:
@@ -87,7 +86,7 @@ def test_a2d_counts_each_accent_once_across_a_period_jump(tmp_path):
     p = tmp_path / "in.pcm"
     pcm.tofile(p)
     cycles, dec = run(p, tmp_path)
-    step_f = truth.sections[0] * C.FPS_SPECTRAL
+    step_f = truth.sections[0] * G.FPS_SPECTRAL
     assert any(snap and f > step_f for f, _, snap in dec), "no snap after the tempo step: A2d no longer covers a jump"
     assert len(cycles) > 50
     assert not out_of_order(cycles), out_of_order(cycles)
@@ -96,7 +95,7 @@ def test_a2d_counts_each_accent_once_across_a_period_jump(tmp_path):
 def test_the_order_check_sees_a_repeat():
     """The checker itself: a report 2 frames before its predecessor and one 2 frames after it (32 ms) are caught, one 4
     frames after (64 ms) is not."""
-    cyc = [C.TrackerCycle(558, 0.8096, 80.0, np.zeros(0), 0), C.TrackerCycle(572, 16.8543, 80.0, np.zeros(0), 0)]
+    cyc = [G.TrackerCycle(558, 0.8096, 80.0, np.zeros(0), 0), G.TrackerCycle(572, 16.8543, 80.0, np.zeros(0), 0)]
     assert [i for i, *_ in out_of_order(cyc)] == [1]
     assert out_of_order([cyc[0], cyc[0]._replace(frame=560)]) != []
     assert out_of_order([cyc[0], cyc[0]._replace(frame=562)]) == []
