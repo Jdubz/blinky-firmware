@@ -2062,17 +2062,21 @@ void SerialConsole::streamTick() {
                     // kick event was placed on the fold's predictions. The onset verifier ("vp"): the last scored
                     // picked onset's hit score (SnareScore::pHit), null until one was scored. The hi-hat grid (plan
                     // 4.16), as of the last decision: the tatum in frames ("tt", null when absent) and S2's agreement
-                    // with its vote added ("agt", null as "agr"); "tok" below.
-                    const float vals[13] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
+                    // with its vote added ("agt", null as "agr"); "tok" below. The pumping score (plan 4.19): the
+                    // latest scored kick event's pad-band dip in dB ("dk", null until one is scored); "pmp" below.
+                    const float vals[14] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
                                             rs.repPred(), rs.repN(), rs.peakiness(), rs.trust(),
-                                            rs.sync(), rs.syncPhaseMs(), rs.verifyP(), rs.tatum(), rs.agreeT()};
-                    const bool have[13] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
+                                            rs.sync(), rs.syncPhaseMs(), rs.verifyP(), rs.tatum(), rs.agreeT(),
+                                            rs.duck()};
+                    const bool have[14] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
                                            rs.hasRepPred(), rs.hasRepN(), rs.hasPeakiness(), rs.hasTrust(),
-                                           rs.hasSync(), rs.hasSync(), rs.hasVerify(), rs.hasTatum(), rs.hasAgreeT()};
-                    static const char* const keys[13] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
+                                           rs.hasSync(), rs.hasSync(), rs.hasVerify(), rs.hasTatum(), rs.hasAgreeT(),
+                                           rs.hasDuck()};
+                    static const char* const keys[14] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
                                                          ",\"rp\":", ",\"rn\":", ",\"fpk\":", ",\"tq\":",
-                                                         ",\"sy\":", ",\"dph\":", ",\"vp\":", ",\"tt\":", ",\"agt\":"};
-                    for (int vi = 0; vi < 13; vi++) {
+                                                         ",\"sy\":", ",\"dph\":", ",\"vp\":", ",\"tt\":", ",\"agt\":",
+                                                         ",\"dk\":"};
+                    for (int vi = 0; vi < 14; vi++) {
                         line.print(keys[vi]);
                         if (!have[vi]) line.print(F("null"));
                         else line.printFloat(vals[vi], 3);
@@ -2081,6 +2085,10 @@ void SerialConsole::streamTick() {
                     line.print(F(",\"tok\":"));
                     if (!rs.hasTatumOk()) line.print(F("null"));
                     else line.print(rs.tatumOk() ? 1 : 0);
+                    // pumping in force ("pmp": 1 or 0; null until 32 kick events were scored)
+                    line.print(F(",\"pmp\":"));
+                    if (!rs.hasPumping()) line.print(F("null"));
+                    else line.print(rs.pumping() ? 1 : 0);
                     line.print(F(",\"s3x\":"));   // cycles too long for S3's bins (not measured, by design)
                     line.print(rs.s3SkippedLong());
                     // The kick evidence (plan 4.25): the share of decided kick events confirmed as percussive, an 8 s

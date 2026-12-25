@@ -74,6 +74,12 @@
 //   tau on the window as it stands. --tatum-decisions=PATH: after each onDecision call, frame,g,tau,tatum_ok,agree,
 //   agree_t (nan where not measured), the chip's own values. Any high-flux sample the tatum refused (outside [0, 1])
 //   fails the run.
+// The pumping score (plan 4.19; RhythmSignals' Pumping, reported only): the rows end with duck,pump (the latest scored
+//   kick event's pad-band dip in dB, pumping in force; nan until measured). --pumping-dump=PATH: each decided kick
+//   event, in decision order: frame,decided,scored,duck,rejected,in_force (duck nan when unscored; in_force the rule's
+//   state the event was judged by), the chip's own values. --pump-band=low: the low band (FFT bins 1-4, M3's second
+//   band) in place of the pad band (host only). Any event lost (dropped(): a jump in frames, or the queue's unreachable
+//   overflow) or two decided on one frame fails the run.
 // --tatum-filter=N [--tatum-filter-dump=PATH]: the hi-hat grid's what-if. At each decision the candidates are filtered
 //   by the chip's tau at the snapshot's frame: N bit 1 H1 (Tatum::ok), bit 2 H2 (Tatum::inVoteFamily); N = 0 filters
 //   nothing (the hook installed, the L4 check). When tau is absent or no candidate passes, every candidate is kept. The
@@ -185,6 +191,7 @@ int usage() {
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum-dump=PATH --tatum-decisions=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid\n"
+        "  --pumping-dump=PATH [--pump-band=low|pad]  the pumping score's decided events\n"
         "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n");
     return 2;
 }
@@ -512,6 +519,7 @@ static int g_tatumFilter = -1;                  // --tatum-filter=N (bit 1 H1, b
 static const char* g_tatumFilterDump = nullptr; // --tatum-filter-dump=PATH
 static const char* g_tatumDump = nullptr;       // --tatum-dump=PATH
 static const char* g_tatumDecisions = nullptr;  // --tatum-decisions=PATH
+static const char* g_pumpDump = nullptr;        // --pumping-dump=PATH
 static const char* g_phaseTrace = nullptr;      // --phase-trace=PATH (plan 4.17, the phase filter's inputs)
 
 namespace TatumFilter {
@@ -693,6 +701,9 @@ FILE* voteOut = nullptr;   // --vote-dump
 FILE* s5Out = nullptr;     // --s5-dump
 FILE* tatumOut = nullptr;  // --tatum-dump
 FILE* tatumDecOut = nullptr;  // --tatum-decisions
+FILE* pumpOut = nullptr;      // --pumping-dump
+uint32_t pumpSeen = 0;        // decisions written (or checked) so far
+uint32_t pumpViolations = 0;  // two decided on one frame
 uint32_t s5Seen = 0;
 // After an onFrame call: S5's range, and its update when one came (plan 4.8).
 void s5Dump(const float* in, const RhythmSignals& r) {
@@ -762,6 +773,16 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
         float tau = 0.0f;
         const bool have = r.tatumWindow().compute(tau);
         std::fprintf(tatumOut, "%u,%.9g\n", static_cast<unsigned>(in[0]), have ? static_cast<double>(tau) : 0.0);
+    }
+    if (kind == 'F') {   // the pumping score: at most one event decided per frame (Pumping.h, PENDING)
+        const Pumping& pm = r.pumpingScore();
+        if (pm.decided() > pumpSeen + 1) pumpViolations++;
+        if (pm.decided() != pumpSeen && pumpOut)
+            std::fprintf(pumpOut, "%u,%u,%d,%.9g,%d,%d\n", static_cast<unsigned>(pm.lastFrame()),
+                         static_cast<unsigned>(in[0]), pm.lastScored() ? 1 : 0,
+                         pm.lastScored() ? static_cast<double>(pm.lastDuck()) : NAN, pm.lastRejected() ? 1 : 0,
+                         pm.lastInForce() ? 1 : 0);
+        pumpSeen = pm.decided();
     }
     if (kind == 'D' && tatumDecOut) {   // as onDecision left them
         const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
@@ -1019,6 +1040,15 @@ int main(int rawArgc, char** rawArgv) {
                 g_tatumDecisions = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--pumping-dump=", 15) == 0) {
+                g_pumpDump = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--pump-band=", 12) == 0) {
+                if (std::strcmp(eq + 1, "low") == 0) Pumping::hostLo = 0, Pumping::hostHi = 2;
+                else if (std::strcmp(eq + 1, "pad") != 0) return usage();
+                continue;
+            }
             if (std::strncmp(a, "--tatum-filter-dump=", 20) == 0) {
                 g_tatumFilterDump = eq + 1;
                 continue;
@@ -1092,7 +1122,7 @@ int main(int rawArgc, char** rawArgv) {
                       "source,slot,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
                       "kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
-                      "slot_resets,pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t\n");
+                      "slot_resets,pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t,duck,pump\n");
 
     HostTime time;
     HostPdm pdm;
@@ -1254,6 +1284,14 @@ int main(int rawArgc, char** rawArgv) {
             return 2;
         }
         std::fprintf(SignalsTrace::tatumOut, "sframe,tau\n");
+    }
+    if (g_pumpDump) {
+        SignalsTrace::pumpOut = std::fopen(g_pumpDump, "w");
+        if (!SignalsTrace::pumpOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_pumpDump);
+            return 2;
+        }
+        std::fprintf(SignalsTrace::pumpOut, "frame,decided,scored,duck,rejected,in_force\n");
     }
     if (g_tatumDecisions) {
         SignalsTrace::tatumDecOut = std::fopen(g_tatumDecisions, "w");
@@ -1484,7 +1522,7 @@ int main(int rawArgc, char** rawArgv) {
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%u,%u,%.4f,%u,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f\n",
+                          "%.4f,%.4f,%u,%u,%.4f,%u,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f,%.4f,%.0f\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -1508,7 +1546,8 @@ int main(int rawArgc, char** rawArgv) {
                      pl.historyLength(), rsv(haveNext, next), pl.predictedCount(),
                      rsv(rs.hasSync(), rs.sync()), rsv(rs.hasSync(), rs.syncPhaseMs()),
                      rsv(rs.hasVerify(), rs.verifyP()), rsv(rs.hasTatum(), rs.tatum()),
-                     rsv(rs.hasTatumOk(), rs.tatumOk() ? 1.0f : 0.0f), rsv(rs.hasAgreeT(), rs.agreeT()));
+                     rsv(rs.hasTatumOk(), rs.tatumOk() ? 1.0f : 0.0f), rsv(rs.hasAgreeT(), rs.agreeT()),
+                     rsv(rs.hasDuck(), rs.duck()), rsv(rs.hasPumping(), rs.pumping() ? 1.0f : 0.0f));
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();
@@ -1584,6 +1623,15 @@ int main(int rawArgc, char** rawArgv) {
     }
     if (SignalsTrace::tatumOut) std::fclose(SignalsTrace::tatumOut);
     if (SignalsTrace::tatumDecOut) std::fclose(SignalsTrace::tatumDecOut);
+    if (SignalsTrace::pumpOut) std::fclose(SignalsTrace::pumpOut);
+    {
+        const Pumping& pm = tracker.getRhythmSignals().pumpingScore();
+        if (pm.dropped() || SignalsTrace::pumpViolations) {
+            std::fprintf(stderr, "[HARNESS] the pumping score lost %u event(s); %u frame(s) decided two\n",
+                         pm.dropped(), SignalsTrace::pumpViolations);
+            return 1;
+        }
+    }
     if (tracker.getRhythmSignals().tatumRejected()) {
         std::fprintf(stderr, "[HARNESS] the tatum refused %u high-flux sample(s) outside [0, 1]\n",
                      tracker.getRhythmSignals().tatumRejected());

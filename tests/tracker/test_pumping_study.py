@@ -1,11 +1,11 @@
-"""L0/L1 for the pumping score's deciding measurement (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.19, L5), offline:
-pumping_study.py. Written before the study is run on any review.
+"""Tests of the pumping score's deciding measurement (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.19, L5), offline:
+pumping_study.py.
 
-L0 (the measure on synthetic truth): precision above a dip threshold, when each event's dip is decided, the causal
-evidence stream (an event counts until it is decided not to dip while pumping is in force), the event table on
-synthetic band levels with known dips. L1 (the evidence rule's known answers): pumping in force from the recent
-events' dips. L2 (the host harness, TRACKER_HARNESS): A12p (a kick-keyed duck) separates and the rule drops bass-note
-events there; A1 (kicks alone) drops nothing, and A12 (no sidechain) shows the gate's limit. Mutants (plan 3.3) must fail.
+The duck and the rule are the chip's (blinky-things/audio/Pumping.h, read through the harness's --pumping-dump), with
+their known answers and mutants in tests/unit/test_pumping.cpp. Here the study's own parts: L0 precision above a dip threshold, the causal evidence stream (an event
+counts until it is decided not to dip while pumping is in force), the chip dump's alignment to the kick events, the
+event table on a synthetic dump. L2 (the host harness, TRACKER_HARNESS): A12p (a kick-keyed duck) separates and the
+rule drops bass-note events there; A1 (kicks alone) drops nothing, and A12 (no sidechain) shows the gate's limit.
 """
 
 from __future__ import annotations
@@ -16,34 +16,26 @@ import os
 import numpy as np
 import pytest
 
-import ducking_study as D
 import pumping_study as P
 import synth as S
 
 FPS = 62.5
-FR = D.FRAME_S
 DUR = 60.0
 EXE = os.environ.get("TRACKER_HARNESS")
-
-
-def frames_of(level_db_at, dur=DUR):
-    """A frame dump (t, r0..r10) whose every band has the level level_db_at(t) (dB) in the frame ending at t."""
-    n = int(dur / FR)
-    fr = np.zeros(n, dtype=[("t", float)] + [(f"r{b}", float) for b in range(11)])
-    fr["t"] = (np.arange(n) + 1) * FR
-    lv = 10 ** (np.array([level_db_at(t - FR / 2) for t in fr["t"]]) / 20)
-    for b in range(11):
-        fr[f"r{b}"] = lv
-    return fr
-
-
-def duck(t, events, depth=6.0, start=0.050, stop=0.200):
-    return -depth if any(start <= t - e < stop for e in events) else 0.0
-
-
 K_EV = np.arange(1.0, DUR - 1.0, 1.0)          # label clock: K every second, B half a second after each
 B_EV = K_EV + 0.5
 LAG = 0.03
+
+
+def dump_of(ev_frames, ducks, rejected, decided=None) -> np.ndarray:
+    """A chip --pumping-dump for these events (nan duck: unscored)."""
+    n = len(ev_frames)
+    out = np.zeros(n, dtype=[(c, float) for c in ("frame", "decided", "scored", "duck", "rejected", "in_force")])
+    d = np.asarray(ducks, float)
+    out["frame"] = ev_frames
+    out["decided"] = decided if decided is not None else np.asarray(ev_frames) + 20
+    out["scored"], out["duck"], out["rejected"] = np.isfinite(d), d, rejected
+    return out
 
 
 # --- L0: the measure ---------------------------------------------------------------------------------------------------
@@ -56,14 +48,6 @@ def test_precision_above_known_answers():
     assert P.precision_above(d, k, 1.0) == (3 / 4, 4)
     assert P.precision_above(d, k, 3.5) == (1.0, 2)
     assert P.precision_above(d, k, 9.0) == (None, 0)
-
-
-def test_decision_frame_known_answers():
-    """Decided when the dip's window has ended (the next event or 300 ms after the onset, on the label clock) and the
-    frame holding its last centre has ended: (end + lag + half a frame) in frames, rounded up."""
-    assert P.decision_frame(10.0, 10.5, 0.02) == math.ceil((10.3 + 0.02 + FR / 2) * FPS)
-    assert P.decision_frame(10.0, 10.1, 0.02) == math.ceil((10.1 + 0.02 + FR / 2) * FPS)
-    assert P.decision_frame(10.0, math.inf, 0.0) == math.ceil((10.3 + FR / 2) * FPS)
 
 
 def test_causal_stream_keeps_pending_and_unscored_events():
@@ -87,58 +71,47 @@ def test_look_ahead_mutant_differs():
     assert look(110) != P.causal_stream(ev, dec, reject)(110)
 
 
-# --- L1: the evidence rule: drop a non-dipping event only while pumping is in force ----------------------------------------
+def test_read_dump_of_a_run_that_decided_nothing(tmp_path):
+    f = tmp_path / "pump.csv"
+    f.write_text("frame,decided,scored,duck,rejected,in_force\n")
+    d = P.read_dump(f)
+    assert len(d) == 0
+    _, dec, rej, _ = P.chip_rule([100, 140], d)
+    assert dec == [P.NEVER, P.NEVER] and rej == [False, False]
 
 
-def test_pumping_in_force_from_the_recent_dips():
-    """In force while at least half of the last 32 decided, scored events dipped more than 1 dB; fewer than 32
-    decided: not in force."""
-    assert P.WINDOW == 32 and P.SHARE == (1, 2) and P.THETA_DB == 1.0
-    assert P.in_force([2.0] * 16 + [0.0] * 16)                    # 16 of 32: in force
-    assert not P.in_force([2.0] * 15 + [0.0] * 17)                # 15 of 32
-    assert not P.in_force([2.0] * 31)                             # fewer than 32 decided
-    assert P.in_force([0.0] * 40 + [2.0] * 16 + [0.0] * 16)       # only the last 32 count
-    assert P.in_force([math.nan, 2.0] * 4 + [2.0] * 12 + [0.0] * 16)   # unscored ones don't count
-    assert not P.in_force([1.0] * 32)                             # exactly 1 dB isn't a dip
+def test_chip_rule_aligns_the_dump_to_the_kick_events():
+    """The dump is the events decided by the run's end, a prefix of the kick events; the rest are pending for good."""
+    ev = [100, 140, 180, 220]
+    d, dec, rej, force = P.chip_rule(ev, dump_of(ev[:3], [6.0, np.nan, 0.0], [0, 0, 1]))
+    assert np.isclose(d[0], 6.0) and math.isnan(d[1]) and d[2] == 0.0 and math.isnan(d[3])
+    assert dec == [120, 160, 200, P.NEVER] and rej == [False, False, True, False] and not force.any()
+    assert P.causal_stream(ev, dec, rej)(10 ** 6) == [100, 140, 220]
+    with pytest.raises(ValueError):
+        P.chip_rule([100, 141], dump_of([100, 140], [0.0, 0.0], [0, 0]))
 
 
-def test_rejections_follow_the_rule():
-    """Each event's rejection uses only the events decided before it (its own decision time): not in force -> kept;
-    in force and dipping -> kept; in force and not dipping -> rejected; unscored -> kept."""
-    ducks = [2.0] * 32 + [0.0, 3.0, math.nan, 0.5]
-    dec = list(range(10, 10 * (len(ducks) + 1), 10))
-    rej = P.rejections(ducks, dec)
-    assert rej[:32] == [False] * 32
-    assert rej[32:] == [True, False, False, True]
-    assert P.rejections([0.0] * 36, dec) == [False] * 36              # never in force: nothing dropped
-
-
-def test_rejections_use_only_earlier_decisions():
-    """Decision order, not event order: an event decided earlier than a later-numbered one is counted first."""
-    ducks = [0.0] + [2.0] * 32
-    dec = [1000] + list(range(10, 330, 10))     # event 0 is decided last
-    assert P.rejections(ducks, dec)[0] is True
-
-
-def synthetic_table(depth=6.0):
-    fr = frames_of(lambda t: duck(t, K_EV, depth=depth))
+def synthetic_table(depth=6.0, rule=True):
+    """K events dip `depth`, B don't; the chip's rule as it acts there: from the 33rd decided event on (pumping in
+    force once 32 are decided, half of them dipping), every B event is rejected."""
     ev_label = np.sort(np.r_[K_EV, B_EV])
     ev_frames = [int(round((t + LAG) * FPS)) for t in ev_label]
-    return P.event_table(fr, ev_frames, K_EV, LAG, 0.0, DUR)
+    is_k = np.isclose(ev_label[:, None], K_EV[None, :]).any(1)
+    ducks = np.where(is_k, depth, 0.0)
+    rej = (~is_k) & (np.arange(len(ev_label)) >= 32) & rule & (depth > 1.0)
+    return P.event_table(ev_frames, dump_of(ev_frames, ducks, rej), K_EV, LAG, 0.0, DUR)
 
 
 def test_event_table_on_synthetic_dips():
-    """K events dip 6 dB, B events don't: AUROC 1; precision 0.5 for all events; the first 32 decided events (16 B)
-    are kept before pumping is in force, every later B event is dropped, so precision kept = K / (K + 16); recall
-    unchanged; the track pumps."""
+    """AUROC 1; precision 0.5 for all events; the first 32 decided events (16 B) kept, every later B dropped, so
+    precision kept = K / (K + 16); recall unchanged; the track pumps."""
     t = synthetic_table()
     assert t["auroc"] == 1.0
     assert math.isclose(t["precision_all"], 0.5, abs_tol=0.01)
     assert t["precision_above_1dB"] == 1.0
     assert t["pumps"] is True
     assert t["recall_kept"] == t["recall_all"] == 1.0
-    assert t["B_kept"] == 16                         # B events among the first 32 decided (they alternate with K)
-    assert t["K_kept"] == t["K"]
+    assert t["B_kept"] == 16 and t["K_kept"] == t["K"]
     assert math.isclose(t["precision_kept"], round(t["K"] / (t["K"] + 16), 3), abs_tol=1e-9)
 
 
@@ -146,28 +119,6 @@ def test_event_table_without_dips_keeps_everything():
     t = synthetic_table(depth=0.0)
     assert t["auroc"] == 0.5 and t["pumps"] is False
     assert t["kept_share"] == 1.0 and t["precision_kept"] == t["precision_all"]
-
-
-def test_mutant_fixed_threshold_without_the_gate_fails():
-    """Mutation: dropping every non-dipping event whether or not pumping is in force drops every event of a track
-    without dips (fails the keep-everything test)."""
-    orig = P.in_force
-    P.in_force = lambda ducks: True
-    try:
-        with pytest.raises(AssertionError):
-            test_event_table_without_dips_keeps_everything()
-    finally:
-        P.in_force = orig
-
-
-def test_mutant_unscored_dropped_fails():
-    orig = P.UNSCORED_KEPT
-    P.UNSCORED_KEPT = False
-    try:
-        with pytest.raises(AssertionError):
-            test_rejections_follow_the_rule()
-    finally:
-        P.UNSCORED_KEPT = orig
 
 
 def test_decide_known_answers():
@@ -198,12 +149,13 @@ def harness_table(name, tmp_path_factory):
         pcm, truth = S.scenario(name)
         p = tmp / "in.pcm"
         pcm.tofile(p)
-        run = X.load(X.harness(EXE, p, tmp / "r"))
+        pump = tmp / "pump.csv"
+        run = X.load(X.harness(EXE, p, tmp / "r", [f"--pumping-dump={pump}"]))
         ev = P.kick_event_frames(run)
         ev_s = np.asarray(ev, float) / FPS
         k = np.asarray(truth.kicks, float)
-        lag = float(np.median([ev_s[np.argmin(np.abs(ev_s - x))] - x for x in k]))
-        _cache[name] = P.event_table(run.frames, ev, k, lag, 2.0, len(run.f_rows) / FPS)
+        lag = float(np.median([ev_s[np.argmin(np.abs(ev_s - x))] - x for x in k]))   # the classes' (synthetic truth)
+        _cache[name] = P.event_table(ev, P.read_dump(pump), k, lag, 2.0, len(run.f_rows) / FPS)
     return _cache[name]
 
 

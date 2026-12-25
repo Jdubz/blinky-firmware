@@ -5,7 +5,9 @@
 //   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on un-biased
 //               SuperFlux onsets ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
 //               event a percussive column above the kick band or a bass note?); S5 phase synchrony (4.8, Synchrony.h): each
-//               kick event against the nearest kick position the tracker's fold predicts (the pattern lock's reference)
+//               kick event against the nearest kick position the tracker's fold predicts (the pattern lock's reference);
+//               the pumping score (4.19, Pumping.h): each kick event's pad-band dip after it, and whether pumping is in
+//               force
 //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
 //               period in force and with the lock (4.6); the hi-hat grid (4.16, Tatum.h): the tatum of the high band's
 //               last 4.1 s (pushed each onFrame), whether today's period is a tatum multiple, and S2's agreement with
@@ -40,6 +42,7 @@
 
 #include "KickEvidence.h"
 #include "PatternLockSignal.h"
+#include "Pumping.h"
 #include "SnareScore.h"
 #include "Synchrony.h"
 #include "Tatum.h"
@@ -118,6 +121,8 @@ public:
     static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
     // At most one kick event per frame (MIN_GAP >= 1), each decided exactly K frames later: never more than K pending.
     static_assert(MIN_GAP >= 1 && KickEvidence::PENDING >= KickEvidence::K, "the kick evidence's queue holds every event");
+    static_assert(Pumping::NB == KickEvidence::NB, "the pumping score reads the kick evidence's band means");
+    static_assert(MIN_GAP >= 2, "the pumping score's queue: a cut event is decided the frame after the next event");
     static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
     static constexpr float NOVELTY_EMA = 8.0f * FPS, NOVELTY_MARGIN = 0.3f;
     static constexpr int NOVELTY_CYCLES = 2;
@@ -179,6 +184,13 @@ public:
     // High-flux samples outside [0, 1] the tatum refused (a bug upstream; the harness checks 0).
     uint32_t tatumRejected() const { return tatum_.rejected(); }
     const Tatum& tatumWindow() const { return tatum_; }
+    // The pumping score (plan 4.19, Pumping.h; reported only): the latest scored kick event's duck, the pad band's dip
+    // after it in dB (has: an event scored); pumping in force (has: 32 scored events decided).
+    bool hasDuck() const { return pump_.hasDuck(); }
+    float duck() const { return pump_.duck(); }
+    bool hasPumping() const { return pump_.hasInForce(); }
+    bool pumping() const { return pump_.inForce(); }
+    const Pumping& pumpingScore() const { return pump_; }
     uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
     uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
@@ -315,6 +327,7 @@ public:
             highs_.push(frame);
             highTotal_++;
         }
+        if (rawBands) pump_.push(frame, rawBands, kick);   // the un-biased kick events, as the kick evidence's
         if (keOn_ && rawBands) {
             RsProfScope prof(RsProfile::KICK_EVIDENCE);
             // A decided event the kick evidence rejected is marked in the kick ring: the kick gate reads it.
@@ -1169,6 +1182,7 @@ private:
     }
 
     Tatum tatum_;                 // the hi-hat grid (plan 4.16): the high band's last 256 frames, Q24
+    Pumping pump_;                // the pumping score (plan 4.19): the pad band's last 32 levels, the events in flight
     float tau_ = 0.0f, agreeT_ = 0.0f;
     Synchrony sync_;              // S5 (plan 4.8)
     float lastSyncOffMs_ = 0.0f;  // the last placed event's own offset, ms
