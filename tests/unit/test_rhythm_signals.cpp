@@ -34,11 +34,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 
 #ifndef ARDUINO_ARCH_NRF52
 #define ARDUINO_ARCH_NRF52 1   // hal/Platform.h: RhythmSignals owns the snare score; the host builds the nRF52840's
 #endif
+#define BLINKY_RS_UNIT_TEST 1   // RhythmSignals::verifyHook (the verifier's per-pick log)
 #include "audio/RhythmSignals.h"
 
 static int failures = 0;
@@ -899,6 +901,152 @@ static float uniformMean(float dMs) {
     }
     return (float)(sum / 1000.0);
 }
+// The onset verifier (owner 2026-12-24: SnareScore::pHit carried to each picked onset; reported only). Frames with
+// seeded random spectra and features in the real ranges (the harness's snare dump on A1: rolloff in bins, superflux in
+// tens), so the scored pHit values spread over (0, 1) instead of saturating; a pulse on the un-biased candidate frames.
+struct VerFrames {
+    float mag[128];
+    SnareFrame f;
+    uint32_t seed = 1;
+    float rnd() {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(seed >> 8) * (1.0f / 16777216.0f);
+    }
+    VerFrames() {
+        std::memset(&f, 0, sizeof(f));
+        f.mag = mag;
+    }
+    void fill(float pulse) {
+        const bool c = pulse > 0.0f;
+        const float lift = c ? 2.0f * rnd() : 0.0f;
+        for (int i = 0; i < 128; i++)
+            mag[i] = 0.02f * (0.5f + rnd()) * (1.0f + (c ? lift * rnd() * (i < 20 ? 2.0f : 1.0f) : 0.0f));
+        f.pulse = pulse;
+        f.act = c ? 0.2f + 0.6f * rnd() : 0.0f;
+        f.superflux = c ? 10.0f + 50.0f * lift : 1.0f;
+        f.flux = f.superflux; f.bassflux = f.superflux * rnd(); f.highflux = f.superflux * rnd();
+        f.hfc = 0.1f + lift; f.flat = 0.2f + 0.3f * rnd(); f.crest = 2.0f + 3.0f * rnd(); f.cent = 500.0f + 2000.0f * rnd();
+        f.roll = 2.0f + 40.0f * rnd(); f.rawflux = f.superflux; f.noiseFlux = 0.1f * f.superflux * rnd();
+        f.bandFluxSum = 0.5f * f.superflux;
+    }
+};
+struct VerLog {
+    static inline int n = 0;
+    static inline uint32_t frame[64];
+    static inline int st[64];
+    static inline float p[64];
+    static void hook(uint32_t f, RhythmSignals::VerifyStatus s, float ph) {
+        if (n < 64) { frame[n] = f; st[n] = s; p[n] = ph; }
+        n++;
+    }
+};
+// One frame: a pick (onPick before the step, as AudioTracker calls it) and/or an un-biased candidate pulse.
+static void verStep(RhythmSignals& r, VerFrames& fr, uint32_t f, bool pick, float pulse) {
+    fr.fill(pulse);
+    if (pick) r.onPick(f);
+    r.onSnareFrame(f, fr.f);
+}
+static void testVerifierKnownAnswers() {
+    RhythmSignals::verifyHook = &VerLog::hook;
+    RhythmSignals r;
+    VerFrames fr;
+    VerLog::n = 0;
+    uint32_t f = 5000;
+    for (int i = 0; i < 5; i++) verStep(r, fr, f++, false, 0.0f);
+    // the normaliser's warm-up: candidates with a pick at the same frame settle as VER_WARMUP, 2 steps later
+    int warm = 0;
+    while (!r.snare().hasP() && warm < 300) {
+        const uint32_t c = f;
+        verStep(r, fr, f++, true, 0.3f + 0.1f * static_cast<float>(warm % 5));
+        CHECK(r.verifyWaiting() == 1 && VerLog::n == warm, "warm-up pick %d at %u waits for its candidate", warm, c);
+        verStep(r, fr, f++, false, 0.0f);
+        verStep(r, fr, f++, false, 0.0f);   // decided here (2 steps after the candidate)
+        CHECK(r.verifyWaiting() == 0, "warm-up pick %d settled at its decision", warm);
+        for (int i = 0; i < 12; i++) verStep(r, fr, f++, false, 0.0f);
+        warm++;
+    }
+    CHECK(warm > 0 && warm < 64 && VerLog::n == warm, "warm-up: %d candidates, %d settled", warm, VerLog::n);
+    // the loop's last candidate was the first scored one; every one before it was in the warm-up
+    bool allWarm = true;
+    for (int i = 0; i + 1 < warm && i < 64; i++) allWarm = allWarm && VerLog::st[i] == RhythmSignals::VER_WARMUP;
+    CHECK(allWarm && VerLog::st[warm - 1] == RhythmSignals::VER_SCORED && r.hasVerify(),
+          "warm-up picks VER_WARMUP (%d), then the first scored (status %d)", allWarm, VerLog::st[warm - 1]);
+    // scored picks: each gets exactly the candidate's pHit (not p), at its own frame
+    int base = VerLog::n;
+    bool exact = true, differ = false;
+    float prev = -1.0f;
+    for (int k = 0; k < 8; k++) {
+        const uint32_t c = f;
+        verStep(r, fr, f++, true, 0.2f + 0.1f * static_cast<float>(k));
+        verStep(r, fr, f++, false, 0.0f);
+        verStep(r, fr, f++, false, 0.0f);
+        const int i = base + k;
+        exact = exact && VerLog::n == i + 1 && VerLog::frame[i] == c && VerLog::st[i] == RhythmSignals::VER_SCORED &&
+                VerLog::p[i] == r.snare().pHit() && r.verifyP() == r.snare().pHit() && r.verifyFrame() == c &&
+                r.snare().lastFrame() == c;
+        differ = differ || (prev >= 0.0f && VerLog::p[i] != prev);
+        prev = VerLog::p[i];
+        for (int j = 0; j < 12; j++) verStep(r, fr, f++, false, 0.0f);
+    }
+    CHECK(exact, "scored picks: the candidate's own pHit at its frame (n %d)", VerLog::n);
+    bool notP = false;
+    for (int k = 0; k < 8; k++) notP = notP || VerLog::p[base + k] != 0.0f;
+    CHECK(differ && notP && r.snare().pHit() != r.snare().p(),
+          "pHit varies and differs from p (the test can tell them apart)");
+    // a pick with no candidate (no pulse at its frame) settles UNMATCHED at once, and a later candidate's score
+    // doesn't reach it
+    base = VerLog::n;
+    const uint32_t lone = f;
+    verStep(r, fr, f++, true, 0.0f);
+    CHECK(VerLog::n == base + 1 && VerLog::frame[base] == lone && VerLog::st[base] == RhythmSignals::VER_UNMATCHED &&
+              r.verifyWaiting() == 0, "a pick without a candidate: UNMATCHED at once (n %d)", VerLog::n - base);
+    // a pick one frame before a candidate: UNMATCHED, while the candidate (no pick at its frame) settles nothing
+    base = VerLog::n;
+    const uint32_t early = f;
+    verStep(r, fr, f++, true, 0.0f);
+    verStep(r, fr, f++, false, 0.5f);
+    verStep(r, fr, f++, false, 0.0f);
+    verStep(r, fr, f++, false, 0.0f);
+    CHECK(VerLog::n == base + 1 && VerLog::frame[base] == early && VerLog::st[base] == RhythmSignals::VER_UNMATCHED,
+          "a pick before a candidate: UNMATCHED, the candidate scores no pick (n %d)", VerLog::n - base);
+    for (int j = 0; j < 12; j++) verStep(r, fr, f++, false, 0.0f);
+    // a pick on the second frame of a pulse run: the candidate is the run's first frame, so it has none
+    base = VerLog::n;
+    verStep(r, fr, f++, false, 0.5f);
+    const uint32_t second = f;
+    verStep(r, fr, f++, true, 0.5f);
+    verStep(r, fr, f++, false, 0.0f);
+    verStep(r, fr, f++, false, 0.0f);
+    CHECK(VerLog::n == base + 1 && VerLog::frame[base] == second && VerLog::st[base] == RhythmSignals::VER_UNMATCHED,
+          "a pick inside a pulse run: UNMATCHED");
+    for (int j = 0; j < 12; j++) verStep(r, fr, f++, false, 0.0f);
+    // a pick at the candidate's frame and one in each of the two frames while it is pending: the first is scored at the
+    // decision; the other two wait on the pending candidate (it may be theirs until it is decided), then have none
+    base = VerLog::n;
+    const uint32_t c3 = f;
+    verStep(r, fr, f++, true, 0.6f);
+    verStep(r, fr, f++, true, 0.0f);
+    CHECK(r.verifyWaiting() == 2 && VerLog::n == base, "two picks wait on the pending candidate (waiting %d)",
+          r.verifyWaiting());
+    verStep(r, fr, f++, true, 0.0f);
+    CHECK(VerLog::n == base + 3 && VerLog::frame[base] == c3 && VerLog::st[base] == RhythmSignals::VER_SCORED &&
+              VerLog::frame[base + 1] == c3 + 1 && VerLog::st[base + 1] == RhythmSignals::VER_UNMATCHED &&
+              VerLog::frame[base + 2] == c3 + 2 && VerLog::st[base + 2] == RhythmSignals::VER_UNMATCHED,
+          "only the candidate's own frame is scored (n %d)", VerLog::n - base);
+    // the counts: every pick settled once
+    const uint32_t settled = r.verifyCount(RhythmSignals::VER_SCORED) + r.verifyCount(RhythmSignals::VER_WARMUP) +
+                             r.verifyCount(RhythmSignals::VER_UNMATCHED);
+    CHECK(settled == r.verifyPicks() && r.verifyWaiting() == 0 && r.verifyOverflow() == 0 &&
+              settled == static_cast<uint32_t>(VerLog::n),
+          "every pick settled once: picks %u settled %u hook %d", r.verifyPicks(), settled, VerLog::n);
+    // the score off: picks are ignored
+    r.setSnare(false);
+    const uint32_t picks = r.verifyPicks();
+    verStep(r, fr, f++, true, 0.5f);
+    CHECK(r.verifyPicks() == picks && r.verifyWaiting() == 0, "snare score off: no pick counted");
+    RhythmSignals::verifyHook = nullptr;
+}
+
 static void testSynchronyKnownAnswers() {
     CHECK(!Synchrony().has(), "a fresh Synchrony has no value");
     CHECK(capHolds<Synchrony>(), "events on their positions: s at the cap");
@@ -981,6 +1129,7 @@ int main() {
     testOverlapKickLearnedOnce();
     testSynchronyKnownAnswers();
     testSynchronyInRhythmSignals();
+    testVerifierKnownAnswers();
     std::printf("sizeof(RhythmSignals) %zu B, of which KickEvidence %zu B, SnareScore %zu B\n", sizeof(RhythmSignals),
                 sizeof(KickEvidence), sizeof(SnareScore));
     if (failures) {

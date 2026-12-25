@@ -152,6 +152,9 @@ public:
     uint32_t scored() const { return scored_; }
     uint32_t events() const { return events_; }      // p >= tau
     uint32_t dropped() const { return dropped_; }    // a candidate that arrived while one was pending (never, by D.2)
+    // A candidate started and not yet decided, and its frame (the onset verifier waits on it: RhythmSignals::onPick).
+    bool pendingCandidate() const { return pending_; }
+    uint32_t pendingFrame() const { return pend_.n; }
 
     void reset() { *this = SnareScoreT(); }
     // A new track: the normaliser (anchors, MADs, the strength quantile, the warm-up count) restarts at the next

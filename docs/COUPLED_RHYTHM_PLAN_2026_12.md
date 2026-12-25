@@ -75,8 +75,8 @@ Everything else is reported only:
 
 | Feature | State | Work |
 |---|---|---|
-| S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8) | L5 on the reviews |
-| The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | Designed, not built | **Built on `SnareScore::pHit`** (owner, 2026-12-24): each picked onset gets the `pHit` of its matching candidate; no second scorer. Reported |
+| S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8); L5 done: weak alone, nearly independent of Q | Part C's combination |
+| The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported). L5: held out by track, drum F 0.639 → 0.769 (+0.130 [+0.084, +0.179], 16/2), AUROC 0.877 against strength's 0.719 | 4e its vote, in part C |
 | The hi-hat grid as period evidence (§4.16) | Host what-if (H2 +0.005 alone) | C++ port, reported |
 | Pumping as kick evidence (§4.19) | Offline (a trade alone) | C++ port, reported |
 | Swing-aware slots (§4.22) | Not built | No reviewed track swings over 25 ms, so nothing can test it yet |
@@ -161,7 +161,7 @@ The owner's label work (minor flags, section markers) runs in parallel when ther
 | **Fixed templates** | 8 templates seeded into slots | Permanent writes | The weakest long-term prior (§5.3) |
 | **Confidences** | `periodicityStrength_`, `plpConfidence_`, `plpMeanReliability_`, `plpNNAgreement_` (`beatStability_` retired 2026-12-03) | Measured (§9, 15 reviews): fold peakiness, `repPred` and `plpMeanReliability_` earn T3 votes, S2 `agree` a T1 vote; `plpNNAgreement_` carries nothing but feeds `plpConfidence_` | `plpNNAgreement_` goes with 4a/4d, since removing it changes the bias gate |
 | **LED gates** | `rhythmStrength` = ACF height × onset recency | Tells tracks apart, not moments (within-track T3 signs 4/5) | Phase 4a: gate on **Q** |
-| **Onset verifier** | Designed, shadow only | — | Built on `SnareScore::pHit` (owner, 2026-12-24), reported; 4e its vote |
+| **Onset verifier** | **Built 2026-12-24**, reported (stream `vp`) | — | On `SnareScore::pHit` (owner, 2026-12-24); 4e its vote |
 
 ## 3. How every feature is tested
 
