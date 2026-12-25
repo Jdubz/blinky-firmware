@@ -281,7 +281,9 @@ public:
     // nearest bin the fold predicts, over the cycle in force and the one either side of it (each the cycle's bins
     // shifted a period). False when there is none to place (no cycle, no fold, or none of its bins predicted). Causal:
     // the cycle in force when the event is heard, so an event just before a report is placed on the cycle ending.
-    // Halfway between two positions the earlier wins (the event is late): the bins in order, the strictly nearer kept.
+    // Halfway between two positions the earlier wins (the event is late): of two equally near, the positive offset is
+    // kept. The scan isn't in time order across the cycle boundary (bin 0's next-cycle copy comes before the later bins),
+    // so the tie is decided by the sign, not by which came first (review, 2026-12-24).
     bool foldOffset(uint32_t frame, float& offsetFrames) const {
         if (!haveCur_ || foldLen_ <= 0 || curPQ_ <= 0) return false;
         // the event relative to the cycle's start, Q16 (a signed 32-bit frame difference: events are recent)
@@ -296,7 +298,8 @@ public:
             const int64_t at = offsetQ(j, curPQ_, n);
             for (int k = PL_MUTANT == 32 ? 0 : -1; k <= (PL_MUTANT == 32 ? 0 : 1); k++) {   // mutant 32: this cycle only
                 const int64_t d = e - (at + (int64_t)k * curPQ_);
-                if (!found || (d < 0 ? -d : d) < (best < 0 ? -best : best)) best = d, found = true;
+                const int64_t ad = d < 0 ? -d : d, ab = best < 0 ? -best : best;
+                if (!found || ad < ab || (ad == ab && d > best)) best = d, found = true;
             }
         }
         if (found) offsetFrames = (float)best / (float)Q;

@@ -525,6 +525,8 @@ static void testFoldOffset() {
         {1029, -1.0f},  // a frame before the next cycle's bin 0 (1030)
         {975, 5.0f},    // five frames after the last cycle's bin 20 (970)
         {1000, 10.0f},  // halfway between bin 0 (990) and bin 20 (1010): the tie goes to the earlier (late by 10)
+        {1020, 10.0f},  // halfway between bin 20 (1010) and the next cycle's bin 0 (1030): the earlier again, across the
+                        // cycle boundary, where the bins' scan order isn't time order (review, 2026-12-24)
     };
     for (const auto& c : cases) {
         const bool got = d.pl.foldOffset(c.frame, off);
