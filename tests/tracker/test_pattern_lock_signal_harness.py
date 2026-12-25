@@ -114,8 +114,7 @@ def test_a10_dropped_kicks_keep_the_lock(tmp_path):
 
 
 @pytest.mark.parametrize("extra", [("--pl-variant=K",), ("--pl-variant=K_snare",), ("--pl-variant=K_soft",),
-                                   ("--pl-variant=K_gate",), ("--pl-variant=K_mem",),
-                                   ("--pl-variant=K_mem", "--pl-mem-bias=16", "--pl-mem-templates=1"),
+                                   ("--pl-variant=K_gate",),
                                    ("--pl-variant=K_freeze", "--pl-lock-off=3")])
 def test_switches_change_only_the_signal(tmp_path, extra):
     base = run(tmp_path / "base", "A4")

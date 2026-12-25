@@ -7,17 +7,18 @@
  *      (weights 1/2 each); b = 0 is the plain geometric mean over {hit, no hit}, by hand; at b = 7 a certain memory
  *      outweighs a flat one by the formula's number, by hand, with the certainty taken per memory (not per bin); the
  *      relative-entropy floor; none present predicts nothing.
- *   2. F's counts: a train repeating exactly gives (E + 0.5) / (E + 1) on its bins and 0.5 / (E + 1) off them; the
- *      +-1-frame tolerance (an event 1 frame off counts, 2 frames off doesn't); unweighted; K_SOFT's candidates by their
- *      largest p in the window; under 2 epochs F is absent. The peak rule on F's 3-bin plateau takes the later bin.
+ *   2. F's counts, triangular: a train repeating exactly on integer frames gives (E + 0.5) / (E + 1) on its bin,
+ *      (E / 2 + 0.5) / (E + 1) a frame off and 0.5 / (E + 1) two frames off, so the peak is the event's own bin (K_SNARE's);
+ *      half a frame between two bins, 3/4 on each and 1/4 on the next (the later of the two predicted, as K_SNARE); the
+ *      count unweighted; K_SOFT's candidates by their largest weighted p; under 2 epochs F is absent.
  *   3. S3: its bins (2 frames) on the lock's bins as S3 places events (lock bins 2k - 1 and 2k read S3 bin k, the last
  *      half bin wrapping to bin 0), its p exactly; a period outside the 4% tolerance, empty counts or no view: absent;
  *      the min-max reading (S3 alone, its p all below 0.5, still predicts its peak).
  *   4. T: off by default; on via the switch, the template of highest cosine (4otf on four-on-the-floor) and the
  *      combination with F by hand; refused at a cosine of 0.5 or less.
  *   5. End to end through RhythmSignals: S3 read after it learned the cycle that ended (its p bin for bin), a steady
- *      4-beat kick train predicts the kicks and locks; with S3 and F agreeing the bins are K_SNARE's on a hit on an
- *      even frame and a frame later on an odd one (S3's bin's later lock bin).
+ *      4-beat kick train predicts the kicks and locks; with S3 and F agreeing the bins are K_SNARE's, on even and odd
+ *      frames (S3's 2-frame bins span two lock bins; F's single peak decides between them).
  *
  * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 34-44 (39 in RhythmSignals.h). CI builds this file once per
  * mutant and requires a failure (pr-validation.yml, "K_MEM unit tests").
@@ -216,16 +217,34 @@ static void testCombination() {
 // --- 2: F's counts ---
 static void testFCounts() {
     // stage D's events at 13 + 32 n, a cycle at 1000 (= 8 mod 32): 12 epochs, each event 5 frames in (bin 5)
+    const Events train = [](uint32_t f) { return f >= 13 && (f - 13) % 32 == 0; };
     Drive d;
-    d.run(1000, [](uint32_t f) { return f >= 13 && (f - 13) % 32 == 0; });
+    d.run(1000, train);
     d.cycle(1000, 0.0f, 32.0f);
-    const float on = (12.0f + 0.5f) / (12.0f + 1.0f), off = 0.5f / (12.0f + 1.0f);
+    const float on = (12.0f + 0.5f) / (12.0f + 1.0f), near = (6.0f + 0.5f) / (12.0f + 1.0f), off = 0.5f / (12.0f + 1.0f);
     bool ok = d.pl.memories() == PL::MEM_F && d.pl.lastEpochs() == 12 && d.pl.memWeight(0) == 1.0f;
-    for (int j = 0; j < 32; j++) ok = ok && same(d.b[j], (j >= 4 && j <= 6) ? on : off);   // 1 frame off counts, 2 don't
-    CHECK(ok, "an exact train: memories %d epochs %d, p(3..7) %g %g %g %g %g (want %g on 4-6, %g)", d.pl.memories(),
-          d.pl.lastEpochs(), d.b[3], d.b[4], d.b[5], d.b[6], d.b[7], on, off);
-    // the peak rule on the 3-bin plateau: the later of equal neighbours
-    CHECK(d.bins() == one(6), "F alone predicts the plateau's last bin: %s", str(d.bins()).c_str());
+    for (int j = 0; j < 32; j++) ok = ok && same(d.b[j], j == 5 ? on : (j == 4 || j == 6 ? near : off));
+    CHECK(ok, "an exact train: memories %d epochs %d, p(3..7) %g %g %g %g %g (want %g, %g, %g)", d.pl.memories(),
+          d.pl.lastEpochs(), d.b[3], d.b[4], d.b[5], d.b[6], d.b[7], off, near, on);
+    // one peak, on the event's own bin: K_SNARE's
+    Drive ks(PL::K_SNARE);
+    ks.run(1000, train);
+    ks.cycle(1000, 0.0f, 32.0f);
+    CHECK(d.bins() == one(5) && ks.bins() == one(5), "F predicts the event's bin: %s (K_snare %s)",
+          str(d.bins()).c_str(), str(ks.bins()).c_str());
+    // half a frame later the event sits between bins 5 and 6: 3/4 on each, 1/4 on bins 4 and 7; the peak rule takes the
+    // later of the two equal bins, as it does for K_SNARE
+    Drive h;
+    h.run(1000, train);
+    h.cycle(1000, 0.5f, 32.0f);
+    Drive hs(PL::K_SNARE);
+    hs.run(1000, train);
+    hs.cycle(1000, 0.5f, 32.0f);
+    const float tq = (9.0f + 0.5f) / 13.0f, oq = (3.0f + 0.5f) / 13.0f;
+    CHECK(same(h.b[5], tq) && same(h.b[6], tq) && same(h.b[4], oq) && same(h.b[7], oq) && same(h.b[3], off) &&
+              h.bins() == one(6) && hs.bins() == one(6),
+          "half a frame off: p(3..7) %g %g %g %g %g (want %g, %g, %g x2), bins %s (K_snare %s)", h.b[3], h.b[4], h.b[5],
+          h.b[6], h.b[7], off, oq, tq, str(h.bins()).c_str(), str(hs.bins()).c_str());
     // the lock is checked as K_SNARE's: stage D's events are its hits (a frame early of the prediction)
     Drive lk;
     for (uint32_t c = 64; c <= 1400; c += 32) {
@@ -240,8 +259,9 @@ static void testFCounts() {
     e.cycle(40, 0.0f, 32.0f);
     CHECK(e.pl.memories() == 0 && e.pl.lastEpochs() == 1, "one epoch: memories %d", e.pl.memories());
 
-    // K_SOFT's candidates: each window's largest p. Every cycle a candidate 5 frames in (p 0.3) and 6 frames in (p
-    // 0.9); in one epoch (the 4th newest) the 6-frame one is 0.4. Bin 4 (frames 3-5 in) reads 0.3, bins 5-7 the larger.
+    // K_SOFT's candidates: each bin's largest p x (1 - |d| / 2). Every cycle a candidate 5 frames in (p 0.3) and 6
+    // frames in (p 0.9); in one epoch (the 4th newest) the 6-frame one is 0.4. Bin 4 reads half the first; bin 5 the
+    // first or half the second, the larger; bin 6 the second or half the first; bin 7 half the second; bins 3 and 8 none.
     PL pl;
     for (uint32_t f = 0; f <= 1000; f++) {
         pl.onFrame(f);
@@ -251,15 +271,18 @@ static void testFCounts() {
     float c[32];
     const int E = T::counts(pl, 1000, 0.0f, 32.0f, true, c);
     const float q3 = 77.0f / 255.0f, q9 = 230.0f / 255.0f, q4 = 102.0f / 255.0f;   // p in 1/255, rounded
-    float want5 = 0.0f, want4 = 0.0f;
+    float want[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // bins 4-7
     for (int r = 0; r < 12; r++) {
-        want5 += r == 3 ? q4 : q9;
-        want4 += q3;
+        const float q = r == 3 ? q4 : q9;
+        want[0] += q3 * 0.5f;
+        want[1] += q3 > q * 0.5f ? q3 : q * 0.5f;
+        want[2] += q > q3 * 0.5f ? q : q3 * 0.5f;
+        want[3] += q * 0.5f;
     }
-    CHECK(E == 12 && same(c[4], want4) && same(c[5], want5) && same(c[6], want5) && same(c[7], want5) && c[3] == 0.0f &&
-              c[8] == 0.0f,
-          "candidates: E %d, counts %g %g %g %g %g %g (want 0, %g, %g x3, 0)", E, c[3], c[4], c[5], c[6], c[7], c[8],
-          want4, want5);
+    CHECK(E == 12 && same(c[4], want[0]) && same(c[5], want[1]) && same(c[6], want[2]) && same(c[7], want[3]) &&
+              c[3] == 0.0f && c[8] == 0.0f,
+          "candidates: E %d, counts %g %g %g %g %g %g (want 0, %g, %g, %g, %g, 0)", E, c[3], c[4], c[5], c[6], c[7], c[8],
+          want[0], want[1], want[2], want[3]);
     // the same signal read on stage D's train: no events, no counts
     T::counts(pl, 1000, 0.0f, 32.0f, false, c);
     float sum = 0.0f;
@@ -429,7 +452,7 @@ static void testEndToEnd() {
               "kicks: bins %s, locked %d, memories %d", str(rsBins(r)).c_str(), (int)r.patternLock().locked(),
               r.patternLock().memories());
     }
-    // S3 and F agreeing (stage D's events at the kicks): K_SNARE's bins on even frames, a frame later on odd ones
+    // S3 and F agreeing (stage D's events at the kicks): K_SNARE's bins, on even and odd frames
     for (uint32_t off = 0; off < 2; off++) {
         RhythmSignals m, s;
         m.setPatternLockVariant(PL::K_MEM);
@@ -439,7 +462,7 @@ static void testEndToEnd() {
         std::vector<int> wantS, wantM;
         for (int k = 0; k < 4; k++) {
             wantS.push_back(32 * k + (int)off);
-            wantM.push_back(32 * k + 2 * (int)off);   // S3 learns an odd frame into the next bin: its later lock bin
+            wantM.push_back(32 * k + (int)off);
         }
         CHECK(rsBins(s) == wantS && rsBins(m) == wantM && m.patternLock().locked() &&
                   m.patternLock().memories() == (PL::MEM_F | PL::MEM_S3),

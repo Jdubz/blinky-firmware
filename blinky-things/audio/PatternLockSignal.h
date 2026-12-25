@@ -44,8 +44,10 @@
 //             force (nb bins at offsetQ), each memory present gives a per-bin hit probability p_m(j) in (0, 1):
 //               F   the lock's own fold, on the train K_GATE reads at this report (stage D's events, or K_SOFT's
 //                   candidates by p while the gate reads K_SOFT; read at the cycle's own period, not the bar, so every
-//                   memory is on one grid), as counts (S3's estimator): h_r(j) the train's largest value within +-1 frame
-//                   of the bin's position in epoch r, unweighted; p_F = (sum_r h_r + 0.5) / (E + 1). Absent under 2 epochs.
+//                   memory is on one grid), as counts (S3's estimator): h_r(j) the train's largest value x max(0, 1 -
+//                   |d| / 2), d the frame's distance (frames) from the bin's position in epoch r (an event on the bin
+//                   counts 1, a frame off 0.5, two frames off 0: a tolerance for jitter with one peak at the event's own
+//                   frame), unweighted; p_F = (sum_r h_r + 0.5) / (E + 1). Absent under 2 epochs.
 //               S3  RhythmSignals' section memory (kick events), read after it learned the cycle that ended, through a
 //                   read-only view (MemoryView): its p at the S3 bin S3 would learn an event at bin j's phase into
 //                   (lround(j nbS3 / nb), the last half bin wrapping to bin 0, as scoreCycle places events). Present only
@@ -60,9 +62,10 @@
 //             overflows). Per bin, geometric over {hit, no hit}: g1 = sum (w/W) ln p, g0 = sum (w/W) ln(1 - p),
 //             p = 1 / (1 + e^(g0 - g1)); one memory present: its p exactly; none: nothing predicted. Read as the lock
 //             reads a fold (min-max, the peak rule, one per match window; no CV blend: p carries the evidence), checked
-//             as K_SNARE's. F's +-1-frame count puts an exactly repeated hit on 2-3 adjacent bins and the peak rule
-//             takes the later, so F alone predicts it up to a frame late (inside the 50 ms match). The memories present
-//             and their weights are host outputs (memories(), memWeight()); the stream's record is unchanged.
+//             as K_SNARE's. (Until 2026-12-24, before any number, F's count was a box, any value within +-1 frame
+//             counting 1: an exactly repeated hit made a 2-3 bin plateau and the peak rule took its last bin, a frame
+//             late.) The memories present and their weights are host outputs (memories(), memWeight()); the stream's
+//             record is unchanged.
 // The lock (label-free, causal): the predicted hits (each cycle's bins, from its start to the next cycle's) and the
 // gated kick events are matched one to one within +-50 ms as one stream: at each cycle report the items up to the
 // report frame are added in time order; a run of items closer than 50 ms to each other is settled (closest pairs
@@ -869,31 +872,41 @@ private:
         return n;
     }
 
-    // F's counts (the lock's fold as counts): per bin sum_r h_r(j), h_r the train's largest value within +-1 frame of
-    // the bin's position in epoch r (stage D's events: 1; K_SOFT's candidates: p), into c.
+    // F's counts (the lock's fold as counts): per bin sum_r h_r(j), h_r the train's largest value (stage D's events: 1;
+    // K_SOFT's candidates: p) times max(0, 1 - |d| / 2), d the frame's distance from the bin's position in epoch r
+    // (frames), into c.
     void countBins(const Reader& rd, uint32_t at, const int64_t* e0s, int E, int nb, int32_t pQ, bool soft,
                    float* c) const {
-        int cur[EPOCHS] = {0};   // soft: each epoch's first candidate not before its last bin's window
+        int cur[EPOCHS] = {0};   // soft: each epoch's first candidate not before its last bin's window start
         const int32_t ahead = (int32_t)(last_ - at);
         for (int j = 0; j < nb; j++) {
             const int64_t off = offsetQ(j, pQ, nb);
             float sum = 0.0f;
             for (int r = 0; r < E; r++) {
                 const int64_t pos = e0s[r] + off;
-                int32_t lo = -floorQ(-(pos - Q)), hi = floorQ(pos + Q);   // frames f with |f - pos| <= 1
-                if (PL_MUTANT == 38) lo = hi = floorQ(pos + Q / 2);       // mutant 38: the nearest frame only
+                // the frames with |d| < 2 (the window's ends weigh 0)
+                const int32_t lo = -floorQ(-(pos - 2 * Q)), hi = floorQ(pos + 2 * Q);
                 float h = 0.0f;
-                if (!soft) {
-                    for (int32_t f = lo; f <= hi && h == 0.0f; f++)
-                        if (rd.snare(f)) h = 1.0f;
-                } else {
-                    int k = cur[r];
-                    while (k < candN_ && ahead - (int32_t)candAge(k) < lo) k++;
-                    cur[r] = k;
-                    for (; k < candN_ && ahead - (int32_t)candAge(k) <= hi; k++) {
-                        const float q = (float)candP_[(candHead_ + k) % CANDS] / (float)P_UNIT;
-                        if (q > h) h = q;
+                // soft: the epoch's first candidate at or after the window (the windows only move up), then a scan
+                int k = cur[r];
+                while (soft && k < candN_ && ahead - (int32_t)candAge(k) < lo) k++;
+                cur[r] = k;
+                for (int32_t f = lo; f <= hi; f++) {
+                    int64_t d = (int64_t)f * Q - pos;
+                    if (d < 0) d = -d;
+                    float w = 1.0f - (float)d / (float)(2 * Q);
+                    if (PL_MUTANT == 38) w = d <= Q ? 1.0f : 0.0f;   // mutant 38: the box, any value within +-1 frame
+                    if (w <= 0.0f) continue;
+                    float x;
+                    if (!soft) {
+                        x = rd.snare(f) ? 1.0f : 0.0f;
+                    } else {   // the candidate at frame f, if any
+                        while (k < candN_ && ahead - (int32_t)candAge(k) < f) k++;
+                        x = k < candN_ && ahead - (int32_t)candAge(k) == f
+                                ? (float)candP_[(candHead_ + k) % CANDS] / (float)P_UNIT
+                                : 0.0f;
                     }
+                    if (x * w > h) h = x * w;
                 }
                 sum += PL_MUTANT == 37 ? expf(-0.2f * (float)r) * h : h;   // mutant 37: recency weights
             }

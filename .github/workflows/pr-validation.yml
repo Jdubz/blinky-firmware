@@ -730,7 +730,7 @@ jobs:
 
     # K_MEM, the pattern lock's memories combined by their certainty (plan 5.3 as designed; PatternLockSignal.h, fed by
     # RhythmSignals.h): known answers by construction at -O1 and -Ofast, then each must-fail mutant (PL_MUTANT 34-44:
-    # the arithmetic mean, weights not inverted, per-bin weights, F's recency weights, F's tolerance 0, S3 read before it
+    # the arithmetic mean, weights not inverted, per-bin weights, F's recency weights, F's old box count, S3 read before it
     # learns, S3 at another period, no normalisation over hit and no hit, no min-max, the templates never refused, no
     # entropy floor) must fail them.
     - name: K_MEM unit tests and mutants (UBSan; -O1 and -Ofast)
