@@ -14,8 +14,7 @@
 //   ..., slot_resets   (the last column: slot-cache resets on a tempo jump so far, plan 11)
 // --pattern-dump=PATH: at each phase wrap, t_ms,period_f,len and the accent-aligned pattern (len values).
 // --s3-dump=PATH: at each RhythmSignals cycle call (plan 4.7, S3's section memory), after it:
-//   frame,back,period,s3_active,nb,s3_cycle|S3's alpha (nb Q8 ints);S3's beta (nb Q8 ints). Exact counts, so the
-//   reference (repetition.Q8Repetition) compares bin for bin and the studies read the 1x's predictions from them.
+//   frame,back,period,s3_active,nb,s3_cycle|S3's alpha (nb Q8 ints);S3's beta (nb Q8 ints): the exact counts.
 //   (Until 2026-12-08 --ps-dump and --cc-dump carried S3's state beside the pattern-sequence table's and the cycle
 //   choice's, removed then.)
 // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4: everything else byte-identical).
@@ -177,7 +176,6 @@ int usage() {
         "  --acf-trace=PATH  each tempo decision next to the old batch code's on the same snapshot\n"
         "  --phase-trace=PATH  the phase filter's inputs (plan 4.17): decisions, patterns, today's phase per frame\n"
         "  --rhythm-oracle=PATH [--rhythm-oracle-sources=012] [--rhythm-oracle-dump=PATH]  D1 oracle input\n"
-        "  --acf-snapshots=PATH  each valid decision's source-0 snapshot, period and accent (plan 4g)\n"
         "  --s3-dump=PATH  S3's counts after each cycle call (plan 4.7)\n"
         "  --no-kick-evidence=1  the kick evidence off (plan 4.25, L4)\n"
         "  --no-kick-gate=1  S3 learns every kick event (the kick gate off; plan 4.25, L4)\n"
@@ -391,17 +389,8 @@ void harnessFrameHook(void*) {
 // same snapshot. tests/tracker/acf_gate.cpp gates them.
 namespace AcfTraceDump {
 FILE* out = nullptr;
-FILE* snapshots = nullptr;   // --acf-snapshots=PATH: each valid decision's source-0 snapshot (plan 4g, L3)
 const AudioTracker* tracker = nullptr;
 void hook(void*, const AudioTracker::AcfTrace& t) {
-    // The accent fold reads rhythm source 0's mean-subtracted snapshot (acfSource(0)): dump it with the decision's
-    // period, fractional period and accent.
-    if (snapshots && t.valid) {
-        std::fprintf(snapshots, "%u,%d,%.9g,%.9g,%.9g,%d", t.snapFrame, t.period, t.periodF, t.accentBin,
-                     tracker->plpDecayRate, t.counts[0]);
-        for (int i = 0; i < t.counts[0]; i++) std::fprintf(snapshots, ",%.9g", t.sources[0][i]);
-        std::fputc('\n', snapshots);
-    }
     if (!out) return;
     AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth,
                      tracker->plpFoldFractional};
@@ -491,7 +480,6 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
 }
 }  // namespace AcfTraceDump
 static const char* g_acfTrace = nullptr;
-static const char* g_acfSnapshots = nullptr;  // --acf-snapshots=PATH
 static const char* g_patternDump = nullptr;  // --pattern-dump=PATH
 static const char* g_rhythmOracle = nullptr;        // --rhythm-oracle=PATH
 static const char* g_rhythmOracleSources = "0";     // --rhythm-oracle-sources=0|01|012
@@ -859,51 +847,7 @@ static int rsDriver() {
     return 0;
 }
 
-// --ke-driver (alone): drive blinky-things/audio/KickEvidence.h directly, one frame per stdin line (plan 4.25), on any
-// band stream:
-//   F frame event b0 .. b10   a frame (event 0/1, the 11 band means)  -> "frame,P,n,kick" if an event was scored, else
-//                             "-"; then ",decided,confirmed,abstained,kcf" (nan before the first decision)
-//   X                         reset                                    -> "ok"
-//   Q m                       q8db(m)                                  -> the level
-static int keDriver() {
-    static KickEvidence ke;
-    ke.reset();
-    char line[1024];
-    while (std::fgets(line, sizeof line, stdin)) {
-        if (line[0] == 'X') {
-            ke.reset();
-            std::puts("ok");
-            continue;
-        }
-        if (line[0] == 'Q') {
-            float m = 0.0f;
-            if (std::sscanf(line + 1, "%f", &m) != 1) {
-                std::fprintf(stderr, "ke-driver: bad command: %s", line);
-                return 2;
-            }
-            std::printf("%d\n", static_cast<int>(KickEvidence::q8db(m)));
-            continue;
-        }
-        unsigned long frame = 0;
-        int ev = 0;
-        float b[KickEvidence::NB];
-        if (line[0] != 'F' || std::sscanf(line + 1, "%lu %d %f %f %f %f %f %f %f %f %f %f %f", &frame, &ev, &b[0], &b[1],
-                                          &b[2], &b[3], &b[4], &b[5], &b[6], &b[7], &b[8], &b[9], &b[10]) != 13) {
-            std::fprintf(stderr, "ke-driver: bad command: %s", line);
-            return 2;
-        }
-        if (ke.push(static_cast<uint32_t>(frame), b, ev != 0))
-            std::printf("%lu,%d,%u,%d", static_cast<unsigned long>(ke.lastFrame()), static_cast<int>(ke.lastP()),
-                        static_cast<unsigned>(ke.lastN()), ke.lastKick() ? 1 : 0);
-        else std::fputc('-', stdout);
-        std::printf(",%u,%u,%u,%.9g\n", static_cast<unsigned>(ke.decided()), static_cast<unsigned>(ke.confirmed()),
-                    static_cast<unsigned>(ke.abstained()), ke.hasConf() ? static_cast<double>(ke.conf()) : NAN);
-    }
-    return 0;
-}
-
 int main(int rawArgc, char** rawArgv) {
-    if (rawArgc == 2 && std::strcmp(rawArgv[1], "--ke-driver") == 0) return keDriver();
     if (rawArgc == 2 && std::strncmp(rawArgv[1], "--rs-driver=", 12) == 0) {
         const std::string dir = rawArgv[1] + 12;
         SignalsTrace::out = std::fopen((dir + "/sig.csv").c_str(), "w");
@@ -945,10 +889,6 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--acf-trace=", 12) == 0) {
                 g_acfTrace = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--acf-snapshots=", 16) == 0) {
-                g_acfSnapshots = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--signals-trace=", 16) == 0) {
@@ -1354,15 +1294,6 @@ int main(int rawArgc, char** rawArgv) {
     if (FrameDump::out || SnareDump::fullOut || PhaseTrace::out || LevelDump::out)
         tracker.setFrameHook(harnessFrameHook, nullptr);
 
-    if (g_acfSnapshots) {
-        AcfTraceDump::snapshots = std::fopen(g_acfSnapshots, "w");
-        if (!AcfTraceDump::snapshots) {
-            std::fprintf(stderr, "cannot open %s\n", g_acfSnapshots);
-            return 2;
-        }
-        AcfTraceDump::tracker = &tracker;
-        tracker.setAcfTraceHook(AcfTraceDump::hook, nullptr);
-    }
     if (g_acfTrace) {
         AcfTraceDump::out = std::fopen(g_acfTrace, "w");
         if (!AcfTraceDump::out) {
@@ -1575,7 +1506,6 @@ int main(int rawArgc, char** rawArgv) {
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);
     if (TatumFilter::dump) std::fclose(TatumFilter::dump);
     if (PeriodFamily::dump) std::fclose(PeriodFamily::dump);
-    if (AcfTraceDump::snapshots) std::fclose(AcfTraceDump::snapshots);
     if (costModel) {
         const double secs = time.us / 1e6;
         std::fprintf(stderr, "[COST] loops=%llu sim_s=%.1f fps=%.1f nn_per_s=%.1f nn_cpu=%.0f%%\n",

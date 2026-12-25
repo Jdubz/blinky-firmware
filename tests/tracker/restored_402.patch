@@ -1,6 +1,6 @@
 diff --git a/blinky-things/audio/CycleChoice.h b/blinky-things/audio/CycleChoice.h
 new file mode 100644
-index 00000000..7308e99f
+index 0000000..7308e99
 --- /dev/null
 +++ b/blinky-things/audio/CycleChoice.h
 @@ -0,0 +1,330 @@
@@ -336,7 +336,7 @@ index 00000000..7308e99f
 +static_assert(std::is_trivially_destructible<CycleChoice>::value, "CycleChoice::reset() constructs over itself");
 diff --git a/blinky-things/audio/PatternSequence.h b/blinky-things/audio/PatternSequence.h
 new file mode 100644
-index 00000000..d1700cf2
+index 0000000..d1700cf
 --- /dev/null
 +++ b/blinky-things/audio/PatternSequence.h
 @@ -0,0 +1,331 @@
@@ -672,7 +672,7 @@ index 00000000..d1700cf2
 +    int8_t prev_ = -1;                      // the last learned cycle's pattern (-1: no chain)
 +};
 diff --git a/blinky-things/audio/RhythmSignals.h b/blinky-things/audio/RhythmSignals.h
-index 4307e6ef..d0d2ac3b 100644
+index 191c962..26cf058 100644
 --- a/blinky-things/audio/RhythmSignals.h
 +++ b/blinky-things/audio/RhythmSignals.h
 @@ -12,9 +12,9 @@
@@ -688,7 +688,7 @@ index 4307e6ef..d0d2ac3b 100644
  //   onPattern   every PLP analysis: fold peakiness (4.10)
  //   onSnareFrame every spectral frame: the snare score on the un-biased shadow picker's candidates (SnareScore.h;
  //               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D), reported only
-@@ -40,8 +40,10 @@
+@@ -39,8 +39,10 @@
  #define VER_MUTANT 0
  #endif
  
@@ -699,7 +699,7 @@ index 4307e6ef..d0d2ac3b 100644
  #include "Pumping.h"
  #include "SnareScore.h"
  #include "Synchrony.h"
-@@ -51,7 +53,7 @@
+@@ -50,7 +52,7 @@
  // AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
  // timing only, no output depends on it. now() is unset (nullptr) in the unit tests: nothing is timed there.
  struct RsProfile {
@@ -708,7 +708,7 @@ index 4307e6ef..d0d2ac3b 100644
      typedef uint32_t (*Now)();
      static Now& now() { static Now f = nullptr; return f; }
      static uint32_t* acc() { static uint32_t a[COUNT] = {0}; return a; }
-@@ -119,6 +121,10 @@ public:
+@@ -118,6 +120,10 @@ public:
      static constexpr float BIN_FRAMES = 2.0f;                 // S3: bin width (frames, 32 ms)
      static constexpr int MAX_BINS = 88;                // S3: cycles up to 2.8 s (a 4-beat bar from 86 BPM)
      static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
@@ -719,7 +719,7 @@ index 4307e6ef..d0d2ac3b 100644
      // At most one kick event per frame (MIN_GAP >= 1), each decided exactly K frames later: never more than K pending.
      static_assert(MIN_GAP >= 1 && KickEvidence::PENDING >= KickEvidence::K, "the kick evidence's queue holds every event");
      static_assert(Pumping::NB == KickEvidence::NB, "the pumping score reads the kick evidence's band means");
-@@ -196,19 +202,40 @@ public:
+@@ -195,19 +201,40 @@ public:
      uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
      uint32_t kickEvents() const { return kickTotal_; }
      uint32_t highEvents() const { return highTotal_; }   // traced, so L3 parity checks the high-band picker itself
@@ -762,7 +762,7 @@ index 4307e6ef..d0d2ac3b 100644
      // where its slot confirms at least half the busiest slots' rate (the gated slot-confirmation weights of
      // KICK_EVIDENCE_CHOICE_RESEARCH_2026_12.md section 3.2); elsewhere it counts as a miss. Off (the harness's L4
      // check): every event is learned as a hit, as before; the slot counts still follow. Host and test reads: the counts.
-@@ -709,6 +736,16 @@ private:
+@@ -708,6 +735,16 @@ private:
          memset(gateN_, 0, sizeof(gateN_));
          haveEma_ = false;
          below_ = 0;
@@ -779,7 +779,7 @@ index 4307e6ef..d0d2ac3b 100644
      }
  
      // periodF's multiple of the lock (1/4, 1/2, 1, 2 or 4; sameFamily's test), 0 with no lock or off its family.
-@@ -760,11 +797,13 @@ private:
+@@ -759,11 +796,13 @@ private:
                  gateC_[i] = (uint8_t)(gateC_[i % nb_] / k);
                  gateN_[i] = (uint8_t)(gateN_[i % nb_] / k);
              }
@@ -793,7 +793,7 @@ index 4307e6ef..d0d2ac3b 100644
              for (int i = 0; i < nn; i++) {
                  uint32_t a = 0, b = 0, c = 0, n = 0;
                  for (int j = 0; j < k; j++) {
-@@ -783,7 +822,8 @@ private:
+@@ -782,7 +821,8 @@ private:
              }
              nb_ = nn;
          }
@@ -803,7 +803,7 @@ index 4307e6ef..d0d2ac3b 100644
          return true;
      }
  
-@@ -852,7 +892,7 @@ private:
+@@ -851,7 +891,7 @@ private:
          }
      }
      // S3's p of bin i above bin j's, as they will be after this cycle's novelty quarter (when `novel`): the snap reads
@@ -812,7 +812,7 @@ index 4307e6ef..d0d2ac3b 100644
      // floor, low-p ties such as (alpha 0, beta 1) against (1, 4), both 1/4, are reachable, and a float compare could
      // break them either way under the core's -Ofast.
      bool pAfterGt(int i, int j, bool novel) const {
-@@ -932,11 +972,36 @@ private:
+@@ -931,11 +971,36 @@ private:
          return true;
      }
  
@@ -851,7 +851,7 @@ index 4307e6ef..d0d2ac3b 100644
      // the next start are neither hit nor miss for this cycle; its kicks there are the next cycle's.
      static int heardBins(uint32_t startFrame, float back, float periodF, uint32_t now, float nextBack, int nb) {
          const int64_t e = (int64_t)(int32_t)(now - startFrame) * 256 + (int64_t)lroundf((back - nextBack) * 256.0f);
-@@ -952,11 +1017,15 @@ private:
+@@ -951,11 +1016,15 @@ private:
          // too (until 2026-12-08 it kept streaming the last measured value through skipped cycles).
          haveRep_ = false;
          haveRepN_ = false;
@@ -867,7 +867,7 @@ index 4307e6ef..d0d2ac3b 100644
              return;
          }
          if (!s3Active_) {
-@@ -969,7 +1038,7 @@ private:
+@@ -968,7 +1037,7 @@ private:
          } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f) {
              if (!s3Remap(periodF, lockAtStart, swAtStart)) {
                  nb_ = nBins(periodF);
@@ -876,7 +876,7 @@ index 4307e6ef..d0d2ac3b 100644
                  cycle_ = periodF;
                  s3Reset();
              }
-@@ -1001,12 +1070,15 @@ private:
+@@ -1000,12 +1069,15 @@ private:
          for (int i = 0; i < nb_; i++) repN_ += (alpha_[i] + beta_[i]) / 256.0f;
          repN_ /= nb_;
          haveRepN_ = true;
@@ -894,7 +894,7 @@ index 4307e6ef..d0d2ac3b 100644
          // On a novelty cycle the verdicts are read again below, on the quartered counts the cycle is learned into.
          bool learn[MAX_BINS];
          bool confL[MAX_BINS];   // the learned bin's event confirmed
-@@ -1035,31 +1107,46 @@ private:
+@@ -1034,31 +1106,46 @@ private:
              if (ic0 > 0.0f) {
                  repPred_ = 1.0f - ic / ic0;
                  haveRep_ = true;
@@ -946,7 +946,7 @@ index 4307e6ef..d0d2ac3b 100644
          // learn (no forgetting: build-up section memory), with the count ceiling: a kept event is a hit, a gated one a
          // miss; every event counts in its bin's n, a confirmed one in c. The heard bins only (heardBins).
          for (int i = 0; i < nh; i++) {
-@@ -1075,6 +1162,13 @@ private:
+@@ -1074,6 +1161,13 @@ private:
                  gateN_[i] /= 2;
              }
          }
@@ -960,7 +960,7 @@ index 4307e6ef..d0d2ac3b 100644
      }
  
      float p(int i) const { return (alpha_[i] / 256.0f + 0.5f) / ((alpha_[i] + beta_[i]) / 256.0f + 1.0f); }
-@@ -1145,6 +1239,13 @@ private:
+@@ -1144,6 +1238,13 @@ private:
      // S3's section rules (n <= alpha + beta <= 201 events: uint8); the kick ring's rejected flags, one bit per slot
      uint8_t gateC_[MAX_BINS] = {0}, gateN_[MAX_BINS] = {0};
      uint8_t kickRej_[(EVENT_RING + 7) / 8] = {0};
@@ -974,7 +974,7 @@ index 4307e6ef..d0d2ac3b 100644
  
      // the kick evidence (plan 4.25)
      KickEvidence ke_;
-@@ -1200,14 +1301,16 @@ private:
+@@ -1199,14 +1300,16 @@ private:
      // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
      uint16_t switches_ = 0;
      uint16_t lockSw_ = 0, prevSw_ = 0;   // followLock's lock identity (S1's switches then); the reported cycle's
@@ -998,30 +998,30 @@ index 4307e6ef..d0d2ac3b 100644
 +// The restored build (tests/tracker/restored_402.patch, host harness only): the two removed structures are back, so
 +// R6's chip cap doesn't apply here; the chip's own RhythmSignals.h keeps the assert.
 diff --git a/tests/tracker/tracker_harness.cpp b/tests/tracker/tracker_harness.cpp
-index 0c18662b..897a4edd 100644
+index 09114c5..aace987 100644
 --- a/tests/tracker/tracker_harness.cpp
 +++ b/tests/tracker/tracker_harness.cpp
-@@ -18,6 +18,11 @@
- //   reference (repetition.Q8Repetition) compares bin for bin and the studies read the 1x's predictions from them.
+@@ -17,6 +17,11 @@
+ //   frame,back,period,s3_active,nb,s3_cycle|S3's alpha (nb Q8 ints);S3's beta (nb Q8 ints): the exact counts.
  //   (Until 2026-12-08 --ps-dump and --cc-dump carried S3's state beside the pattern-sequence table's and the cycle
  //   choice's, removed then.)
 +// --restored-dump=PATH (the restored build only, tests/tracker/restored_402.patch; plan 4.28): at each RhythmSignals
 +//   cycle call, after it: frame,back,period,s3_active,nb|cycle choice's mask|table's mask|table-or-1x mask|the 7 fields
 +//   the pre-#402 trace carried (ps_pred,ps_choice,ps_stored,ps_last,cc_mult,cc_f,cc_f1). Masks are nb 0/1 characters:
 +//   the predictions of the coming cycle by the cycle choice (4.24) and the pattern-sequence table (4.18), removed from
-+//   the chip in #402 and restored from their own C++ for the contribution study.
++//   the chip in #402 and restored from their own C++ (test_s3_source_harness.py).
  // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4: everything else byte-identical).
  // --no-kick-gate=1: S3 learns every kick event as a hit (plan 4.25's kick gate off, L4).
  // --snare-dump=PATH: at each decision of the snare score (SNARE_DETECTION_RESEARCH_2026_12.md 9, stage D; the
-@@ -179,6 +184,7 @@ int usage() {
+@@ -177,6 +182,7 @@ int usage() {
+         "  --phase-trace=PATH  the phase filter's inputs (plan 4.17): decisions, patterns, today's phase per frame\n"
          "  --rhythm-oracle=PATH [--rhythm-oracle-sources=012] [--rhythm-oracle-dump=PATH]  D1 oracle input\n"
-         "  --acf-snapshots=PATH  each valid decision's source-0 snapshot, period and accent (plan 4g)\n"
          "  --s3-dump=PATH  S3's counts after each cycle call (plan 4.7)\n"
 +        "  --restored-dump=PATH  the restored cycle choice's and table's masks after each cycle call (plan 4.28)\n"
          "  --no-kick-evidence=1  the kick evidence off (plan 4.25, L4)\n"
          "  --no-kick-gate=1  S3 learns every kick event (the kick gate off; plan 4.25, L4)\n"
          "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
-@@ -613,6 +619,7 @@ static double g_noRhythmSignals = -1.0; // --no-rhythm-signals=1: don't compute
+@@ -601,6 +607,7 @@ static double g_noRhythmSignals = -1.0; // --no-rhythm-signals=1: don't compute
  static double g_beatGateTrust = -1.0;   // --beat-gate-trust=1: beat effects gate on the trust Q (plan 4a)
  static const char* g_signalsTrace = nullptr;  // --signals-trace=PATH: every RhythmSignals call (plan L3)
  static const char* g_s3Dump = nullptr;        // --s3-dump=PATH: S3's counts after each cycle call (plan 4.7)
@@ -1029,7 +1029,7 @@ index 0c18662b..897a4edd 100644
  static double g_noKickEvidence = -1.0;        // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4)
  static double g_noKickGate = -1.0;            // --no-kick-gate=1: the kick gate off (plan 4.25, L4)
  static double g_noSnare = -1.0;               // --no-snare=1: the snare score off (stage D, L4)
-@@ -755,6 +762,54 @@ void plDump(const float* in, const RhythmSignals& r) {
+@@ -743,6 +750,54 @@ void plDump(const float* in, const RhythmSignals& r) {
      }
      std::fputc('\n', plOut);
  }
@@ -1075,7 +1075,7 @@ index 0c18662b..897a4edd 100644
 +    for (int i = 0; i < nb; i++) std::fputc((chooseTable ? tab[i] : one[i]) ? '1' : '0', restoredOut);
 +    // The 7 fields the pre-#402 signals trace carried after the mirror's 12 (the table's repPred, choice, patterns
 +    // stored and last pattern; the cycle choice's chosen cycle in S3 cycles, its F and the 1x's), in that trace's format:
-+    // the parity with the pre-#402 firmware compares them call for call (contribution_study.pre402_parity).
++    // the parity with the pre-#402 firmware compares them call for call.
 +    const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
 +    std::fprintf(restoredOut, "|%.9g,%u,%d,%d,%.9g,%.9g,%.9g\n", v(r.hasPsPred(), r.psPred()),
 +                 static_cast<unsigned>(r.psChoice()), r.psStored(), r.patternSequence().last(),
@@ -1084,7 +1084,7 @@ index 0c18662b..897a4edd 100644
  // After a cycle call: S3's state, its exact Q8 counts (the reference reads the same bins, L3; the studies place the
  // 1x's prediction of the coming cycle from them, L5).
  void s3Dump(const float* in, const RhythmSignals& r) {
-@@ -791,6 +846,7 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
+@@ -779,6 +834,7 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
                       v(r.hasTatumOk(), r.tatumOk() ? 1.0f : 0.0f), v(r.hasAgree(), r.agree()),
                       v(r.hasAgreeT(), r.agreeT()));
      }
@@ -1092,7 +1092,7 @@ index 0c18662b..897a4edd 100644
      if (!out) return;
      std::fprintf(out, "%c", kind);
      for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
-@@ -959,6 +1015,10 @@ int main(int rawArgc, char** rawArgv) {
+@@ -899,6 +955,10 @@ int main(int rawArgc, char** rawArgv) {
                  g_s3Dump = eq + 1;
                  continue;
              }
@@ -1103,7 +1103,7 @@ index 0c18662b..897a4edd 100644
              if (std::strncmp(a, "--snare-dump=", 13) == 0) {
                  g_snareDump = eq + 1;
                  continue;
-@@ -1310,6 +1370,13 @@ int main(int rawArgc, char** rawArgv) {
+@@ -1250,6 +1310,13 @@ int main(int rawArgc, char** rawArgv) {
      }
      // Always: the pattern lock signal's invariants are checked at every cycle call (plDump).
      tracker.setSignalsTraceHook(SignalsTrace::hook, nullptr);
@@ -1117,7 +1117,7 @@ index 0c18662b..897a4edd 100644
      if (g_onsetMaxFrames >= 0) tracker.onsetMaxFrames = static_cast<uint8_t>(g_onsetMaxFrames);
      if (g_onsetMinGap >= 0) tracker.onsetMinGapFrames = static_cast<uint8_t>(g_onsetMinGap);
      if (g_fluxAvgFrames >= 0) tracker.fluxAverageFrames = static_cast<uint8_t>(g_fluxAvgFrames);
-@@ -1565,6 +1632,7 @@ int main(int rawArgc, char** rawArgv) {
+@@ -1496,6 +1563,7 @@ int main(int rawArgc, char** rawArgv) {
      if (SignalsTrace::out) std::fclose(SignalsTrace::out);
      if (SignalsTrace::s3Out) std::fclose(SignalsTrace::s3Out);
      if (SignalsTrace::plOut) std::fclose(SignalsTrace::plOut);
