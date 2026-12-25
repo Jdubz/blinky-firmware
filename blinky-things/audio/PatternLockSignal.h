@@ -383,6 +383,24 @@ public:
     uint8_t memories() const { return (uint8_t)(memMask_ & 7u); }
     int memTemplate() const { return (memMask_ >> 4) & 7; }
     float memWeight(int k) const { return k >= 0 && k < 3 ? (float)memW_[k] / (float)P_UNIT : 0.0f; }
+#ifdef BLINKY_HOST_HARNESS
+    // Host only (the harness's --pl-mem-dump; plan 5.3's diagnostics): at each K_MEM report, each memory's own reading
+    // (the lock's reading of that memory's p alone: min-max, the peak rule, one per match window), and S3's view as
+    // RhythmSignals passed it (its bins and the cycle they span, frames; 0 without a view), whether or not K_MEM took
+    // it (S3 is absent outside the 4% tolerance). The hook only reads: the signal and its outputs are unchanged (L4).
+    struct MemReading {
+        int nb;
+        int s3Nb;
+        float s3PeriodF;
+        uint8_t present;                // MEM_F | MEM_S3 | MEM_T
+        uint8_t masks[3][MASK_BYTES];   // F, S3, T: bin j at byte j / 8, bit j % 8
+    };
+    typedef void (*MemReadingHook)(const MemReading&);
+    static MemReadingHook& memReadingHook() {
+        static MemReadingHook h = nullptr;
+        return h;
+    }
+#endif
     // The bar (K_SOFT): the power of two that brings periodF into 1.5-3 s (BAR_MIN_F to BAR_MAX_F frames); 1 when the
     // period is longer. At most 64 (a period of 1.5 frames or more reaches the bar by then).
     static int barMultiple(float periodF) {
@@ -972,19 +990,50 @@ private:
             memW_[k] = (uint8_t)(wn[k] * (float)P_UNIT + 0.5f);
         }
         if (mem.tpl >= 0) memMask_ = (uint8_t)(memMask_ | (mem.tpl << 4));
+#ifdef BLINKY_HOST_HARNESS
+        if (memReadingHook()) memReadings(mem, pQ, s3);   // before a is overwritten: F's counts are in it
+#endif
         if (n == 0) return 1;
-        float mn = b[0], mx = b[0];
+        readMem(b, nb, pQ, a, m);
+        return nb;
+    }
+
+    // K_MEM's reading of a per-bin p (nb bins): its min-max into a, then the peak rule and one prediction per match
+    // window into m.
+    static void readMem(const float* p, int nb, int32_t pQ, float* a, uint8_t* m) {
+        float mn = p[0], mx = p[0];
         for (int j = 1; j < nb; j++) {
-            if (b[j] < mn) mn = b[j];
-            if (b[j] > mx) mx = b[j];
+            if (p[j] < mn) mn = p[j];
+            if (p[j] > mx) mx = p[j];
         }
         const float range = mx - mn;
         for (int j = 0; j < nb; j++)
-            a[j] = PL_MUTANT == 42 ? b[j] : (range > 1e-10f ? (b[j] - mn) / range : 0.0f);   // mutant 42: no min-max
+            a[j] = PL_MUTANT == 42 ? p[j] : (range > 1e-10f ? (p[j] - mn) / range : 0.0f);   // mutant 42: no min-max
         peakMask(a, nb, m);
         oneMatchWindow(a, nb, pQ, m);
-        return nb;
     }
+
+#ifdef BLINKY_HOST_HARNESS
+    // Each memory's own reading (memReadingHook): readMem of its p alone, which is K_MEM's own when it is the only one
+    // present (combine gives its p exactly). Reads only.
+    static void memReadings(const Memories& mem, int32_t pQ, const MemoryView* s3) {
+        MemReading r;
+        memset(&r, 0, sizeof r);
+        r.nb = mem.nb;
+        if (s3) {
+            r.s3Nb = s3->nb;
+            r.s3PeriodF = s3->periodF;
+        }
+        float p[MAX_BINS], a[MAX_BINS];
+        for (int k = 0; k < 3; k++) {
+            if (!mem.have(k)) continue;
+            r.present = (uint8_t)(r.present | (1u << k));
+            for (int j = 0; j < mem.nb; j++) p[j] = mem.p(k, j);
+            readMem(p, mem.nb, pQ, a, r.masks[k]);
+        }
+        memReadingHook()(r);
+    }
+#endif
 
     // The epochs the fold reads for a cycle starting at s (Q16, relative to `at`) with period pQ: up to EPOCHS starts,
     // newest first, into e0s; each within BUFFER frames (K_FREEZE: its breaks skipped, up to FREEZE_BACK) and at or after

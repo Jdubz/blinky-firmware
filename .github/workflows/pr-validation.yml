@@ -749,6 +749,18 @@ jobs:
           echo "mutant $m caught: $(grep -c FAIL build/mem_mutant_$m.txt) check(s) failed"
         done
 
+    # Plan 5.3's host screen (tests/tracker/pl_study.cpp, a study run on the build host, not here): its cycle placement
+    # and statistics (pl_cycles.h, study_stats.h) against known answers at -O0, -O2 and under UBSan + ASan, every
+    # must-fail mutant (PLS_MUTANT 1-8: the lag's sign, bins at j P / (n + 1), BH without the sort, the bootstrap
+    # unpaired, the 60 fps clock, back ignored, a one-sided p, the memory majority at 128/255), and the study compiled.
+    # Needs the corpus pin with the C++ pattern lock scorer (corpus/cpp/blinky_scoring/pattern_lock_score.h,
+    # blinky-corpus#70).
+    - name: Pattern lock study helpers, tests and mutants (pl_cycles.h, study_stats.h)
+      run: |
+        tests/tracker/test_pl_cycles.sh corpus/cpp build
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp -Iblinky-things -Itests/tracker \
+          tests/tracker/pl_study.cpp -o build/pl_study
+
     # The flux picker's delta from the ODF's recent peaks (OnsetPeakLevel.h, plan 7a): known answers, then each must-fail
     # mutant (OPL_MUTANT 1-6) must fail them.
     - name: OnsetPeakLevel unit tests and mutants (UBSan; -O1 and -Ofast)
