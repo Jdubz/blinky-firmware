@@ -77,8 +77,8 @@ Everything else is reported only:
 |---|---|---|
 | S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8); L5 done: weak alone, nearly independent of Q | Part C's combination |
 | The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported). L5: held out by track, drum F 0.639 → 0.769 (+0.130 [+0.084, +0.179], 16/2), AUROC 0.877 against strength's 0.719 | 4e its vote, in part C |
-| The hi-hat grid as period evidence (§4.16) | **Built 2026-12-24** (`Tatum.h` in RhythmSignals, stream `tt`, `tok`, `agt`; reported); equals the retired reference exactly; R6 raised to 5 KB for it. L5 done: `tatumOk` leans right where τ is present (6/1 of 12), but τ is present on about a quarter of windows; `agree_t` ≈ `agree` | L6 on the PR; H2 as a coupling in part B, part C's combination |
-| Pumping as kick evidence (§4.19) | Offline (a trade alone) | C++ port, reported |
+| The hi-hat grid as period evidence (§4.16) | **Built 2026-12-24** (`Tatum.h` in RhythmSignals, stream `tt`, `tok`, `agt`; reported); matched the Python reference exactly, which is deleted; R6 raised to 5 KB for it. L5 done: `tatumOk` leans right where τ is present (6/1 of 12), but τ is present on about a quarter of windows; `agree_t` ≈ `agree` | L6 on the PR; H2 as a coupling in part B, part C's combination |
+| Pumping as kick evidence (§4.19) | **Built 2026-12-25** (`Pumping.h` in RhythmSignals, stream `dk`, `pmp`; reported); matched the Python it replaced exactly (L3), which is deleted; `rsBytes` 5016 | L6 on the PR; its vote as kick evidence in part B, part C's combination |
 | Swing-aware slots (§4.22) | Not built | No reviewed track swings over 25 ms, so nothing can test it yet |
 | Minor-hit flags, section markers, then phrase position, bar vote, breakdown and drop events (§4.20, §4.21) | Waiting on the owner's review time | After the markers |
 
@@ -165,28 +165,26 @@ The owner's label work (minor flags, section markers) runs in parallel when ther
 
 ## 3. How every feature is tested
 
-The owner asked for test plans that guarantee the implementation is right. "Right" has three parts, and each needs its own tests:
+The owner asked for test plans that guarantee the implementation is right. **Everything is C++, in the code the chips run (owner, 2026-12-25; CLAUDE.md, "C++ Only for Audio Logic and Studies"): the feature, its variants, its tests and its study. There is no Python reference, mirror, what-if or study, and so no parity layer.** "Right" has two parts, each with its own tests:
 
-1. **The code does what the design says.** Synthetic inputs with known answers.
-2. **The firmware matches the reference.** The Python reference and the C++ produce the same numbers on the same input.
-3. **The measurement is valid.** The scorer gives known answers on known cases before its numbers on real tracks are believed.
+1. **The code does what the design says.** C++ tests on inputs whose answers are known by construction, and must-fail mutants that prove the tests can fail.
+2. **The measurement is valid.** The C++ scorer gives known answers on known cases before its numbers on real tracks are believed. It is being built: the drum and onset scores are ported (blinky-corpus `cpp/blinky_scoring/`), the pattern lock score is in progress, and until each lands the CI gates that still use the Python scorer are listed in `tests/tracker/PYTHON_GATES.txt`.
 
 ### 3.1 Test layers
 
-Each feature in §4 says which layers apply and what each must show.
+Each feature in §4 says which layers apply and what each must show. (Feature sections written before 2026-12-25 name Python references, L3 parity runs and Python studies; those files are deleted, and the record of what they found stays.)
 
 | Layer | What | Where it runs | Passes when |
 |---|---|---|---|
-| **L0 scorer validation** | The measurement tool on synthetic truth: a perfect tracker, a phase-shifted one, a wrong-period one, a random one, each with its expected score | `pytest`, PR validation | Every case gives its expected value within a stated tolerance |
-| **L1 unit, known answer** | The Python reference on synthetic event/decision/pattern sequences built to have one right answer, including the failure cases the design names | `pytest`, PR validation | All pass, **and** at least one test fails on a known-wrong variant (the mutation check, §3.3) |
-| **L2 audio scenarios** | The full host harness on synthesized audio (§3.2) with known tempo, pattern and events | `pytest` with the harness, PR validation | The feature's stated expectation per scenario |
-| **L3 parity** | The C++ (host harness build) against the Python reference on the same input: synthetic scenarios and the 11 reviewed tracks | CI job | Integer outputs (events, locks, bins) identical; floats within stated tolerance |
-| **L4 no influence** | With the feature compiled in, every pre-existing harness column on the full corpus is byte-identical to the build without it | CI job (phase 3) | `cmp` equal on every track |
-| **L5 measurement** | The feature's signal against T1–T4 on the reviews, with the §6 bar | `tracker-study.yml` | Reported. Earns a vote only by clearing the bar |
+| **L0 scorer validation** | The C++ scorer on synthetic truth: a perfect tracker, a phase-shifted one, a wrong-period one, a random one, each with its expected score | C++ unit tests, PR validation | Every case gives its expected value within a stated tolerance |
+| **L1 unit, known answer** | The feature's C++ (`tests/unit/`) on synthetic sequences built to have one right answer, including the failure cases the design names, at -O1 and -Ofast under UBSan | PR validation | All pass, **and** every must-fail mutant (`<NAME>_MUTANT`, one build each) fails at least one (§3.3) |
+| **L2 audio scenarios** | The full host harness on synthesized audio (§3.2) with known tempo, pattern and events | Harness checks, PR validation (the Python ones written before the rule are on `tests/tracker/PYTHON_GATES.txt` until rewritten in C++) | The feature's stated expectation per scenario |
+| **L4 no influence** | With the feature compiled in, every pre-existing harness output on the scenarios and the corpus is byte-identical to the build without it | CI job | `cmp` equal on every track |
+| **L5 measurement** | The feature's signal against the targets on the reviews, with the §6 bar: a C++ study program linking the same code and the C++ scorer | The build host | Reported. Earns a vote only by clearing the bar |
 | **L6 on device** | Fields present and in range on both test chips; RAM and per-stage cost; `frames_late` 0 | Hardware gate | Ranges hold, cost within budget, no late frames |
-| **L7 influence A/B** (phase 4 only) | Setting off vs on, on the reviews and the corpus gate | `tracker-study.yml` + PR validation | The step's target improves and no gate regresses |
+| **L7 influence A/B** (phase 4 only) | Setting off vs on, on the reviews and the corpus gate | A C++ study + PR validation | The step's target improves and no gate regresses |
 
-### 3.2 Shared fixture: synthetic audio (`tests/tracker/synth.py`)
+### 3.2 Shared fixture: synthetic audio (`tests/tracker/synth.py`, a Python gate until rewritten in C++)
 
 One generator for every L2 test. It writes 16 kHz PCM for the harness and a truth file (event times per class, the beat grid, the section boundaries).
 
@@ -1119,7 +1117,7 @@ The owner's roadmap ports every feature before part C judges them in combination
 - **Where:** `blinky-things/audio/Tatum.h`, a member of `RhythmSignals`. `onFrame` pushes the high flux each frame; `onDecision` reports τ, `tatumOk(g)` and `agree_t`. Stream `tt` (τ, frames), `tok` (1/0) and `agt`, each null until measured; harness columns `tatum`, `tatum_ok`, `agree_t`; cost stage `rsStageUs` 8 (`RS_STAGE_TATUM`).
 - **Exact, without the lag table:** the samples are Q24 as designed, but each lag is summed from scratch in int64 when τ is asked for (a decision), only at the lags the search reads. So it costs the 1028 B ring, not the 1.7 KB of a running 82-lag table. `sizeof(RhythmSignals)` is 4780 B on both chips (was 3736 B).
 - **No silent clamp:** a high-flux sample outside [0, 1] is refused and counted (`tatumRejected`); the harness fails a run with any.
-- **The reference is retired** (`tatum_ref.py`, `test_tatum_ref.py`). The C++ is the one implementation (owner, 2026-12-09). The what-if (`--tatum-filter`), `tatum_whatif.py`, `tatum_study.py` and the contribution study's H2 read the chip's own τ and flags (`--tatum-dump`, `--tatum-decisions`); `--tatum=PATH` is gone.
+- **The Python reference is deleted** (`tatum_ref.py`, `test_tatum_ref.py`). The C++ is the one implementation (owner, 2026-12-09). The what-if (`--tatum-filter`), `tatum_whatif.py`, `tatum_study.py` and the contribution study's H2 read the chip's own τ and flags (`--tatum-dump`, `--tatum-decisions`); `--tatum=PATH` is gone.
 
 **Tests:**
 - **L1** (`tests/unit/test_tatum.cpp`, in CI at -O1 and -Ofast under UBSan): the centered sums against a direct double sum at every lag; out-of-range samples refused; absent until the window fills, then causal. The known answers within 1%: 16ths and 8ths at 128, accented 16ths, 16ths at 174 (the 16th, not the dotted 8th), the triplet, swung 16ths at the 8th. 16ths with 20% dropped over five seeds read absent on some frames but are never wrong: within 2% wherever present, median within 1%, present on at least half. Absent on a flam, white noise, a constant and silence. Also harmonic support, `ok` (the multiples, the 4% edges), the reduction, the vote, the vote family, and the triplet limit (`ok` keeps the beat, the vote's family drops it).
@@ -1127,7 +1125,7 @@ The owner's roadmap ports every feature before part C judges them in combination
 - **L2** (`test_tatum_harness.py`, on the chip's τ): A5, A6, A8 within 2% of the 8th (A5 present on 0.993 of frames: its fills); A13h within 2% of the 16th; A1, A9, A13 absent with every filter action "absent" and the rows unchanged; A6 unchanged by every filter. At every snapshot the filter's τ is the per-frame τ at that frame (599 decisions × 3 filters × 3 scenes, 0 differences). τ, the high flux and the frame clock are identical with each filter on. At each decision the reported τ is the per-frame τ, `tatumOk` is present exactly where τ and a period are, and `agree_t` equals `agree` where τ is absent.
   - **Changed since 12-07, from the tracker's own changes:** A13h's hook-off decisions are now all ×1 (no longer 61% ×1.5), so H2 has nothing to fix there; A5 is still ×1.5 on 98.7%, and H2 moves it to ×1 on 99.1%.
   - **R3 found vacuous and fixed:** A1's off-beat hats read absent, so the ghost-hat identity compared two all-absent series. The scene now has 8th hats under the ghosts: τ present on 93% of frames, the bias moves 28 picks, τ identical. The mutant (the chip's tatum fed the picks, through `--rs-driver`) differs.
-- **L3** (one-off, before the retirement): on A1–A13, A13h and the 18 reviews (about 140k frames), τ present on exactly the reference's frames and within 5×10⁻⁸ frames of it.
+- **L3** (one-off, before the Python was deleted): on A1–A13, A13h and the 18 reviews (about 140k frames), τ present on exactly the reference's frames and within 5×10⁻⁸ frames of it.
 - **L4:** on A1–A13, A12h, A12p, A13h, A16 and A17, every harness output against the base build (the rows less the three new columns, the signals trace, the pattern, ACF and frame dumps) is byte-identical.
 - **L5** (rule set before the numbers, as S5's: per 4 s window from 10 s, the lock kept is PL_w > 0 against the exact bar null; signals read causally at the window's start; reported only, no gate):
 
@@ -1474,6 +1472,29 @@ The L5 study (`phase_filter_study.py`, tracker-study mode `phase_filter`) ran af
   - **Mutants, must fail:** a look-ahead stream (the final decision applied before it is made); the rule without the gate; unscored events dropped.
 - **Result (2026-12-06, §9):** every test passed; the AUROC half of the rule is met (10 of 10 pumping tracks), the T3 half is missed (0 of 3 moving-bass tracks up), so **build on the chip: no**. Ranking by `duck` lifts kick-event precision on 13 of 15 tracks, but on only one of the three it was for.
 
+
+#### C++ port (2026-12-25): built on both chips, reported only
+
+The owner's roadmap ports every feature before part C judges them in combination (owner, 2026-12-24); the L5 study's "build on the chip: no" above is not a retirement. `blinky-things/audio/Pumping.h`, a member of `RhythmSignals` fed in `onFrame` with the frame's 11 pre-compressor band means and the un-biased kick events (the kick evidence's inputs), is the one implementation:
+- **The level:** the pad band (bands 3–5, FFT bins 7–19) as the frame dump's bin-weighted mean, 20 log10, in a 32-frame float ring.
+- **The frames:** M3's windows in seconds, at the kick events' known lag (21.7 ms) and each frame ending at f/62.5 s, become whole frames with no ties. For an event at e: pre e−7..e−2; window e+2..e+17, cut at e2−1 by a next event e2 ≤ e+18; late from e+12 (e2−6); decided on e+20 (e2+1). The unit test derives these from the seconds for every e and e2.
+- **The dip and the rule:** as M3 and the L5 study set them (3-frame running median, the return condition; in force with half of the last 32 decided, scored events dipping more than 1 dB; a decided non-dip rejected while in force; unscored never).
+- **Outputs:** stream `dk` (the latest scored event's duck, dB) and `pmp` (pumping in force, null until 32 scored); harness columns `duck`, `pump`, `--pumping-dump` (every decided event: frame, decision frame, scored, duck, rejected, the state it was judged by) and `--pump-band=low` (host only, M3's second band). A lost event fails a harness run.
+- **One implementation:** the Python dip and rule are deleted. M3's study, the L5 study and the contribution study's `pump` streams read the chip's dump.
+- **RAM:** `sizeof(RhythmSignals)` 4780 → 5016 B on both chips, under R6's 5 KB.
+
+**Tests (all before any number):**
+- **L1** `tests/unit/test_pumping.cpp`, in CI at -O1 and -Ofast under UBSan, with 9 must-fail mutants (`PUMP_MUTANT`: the raw level, the window from the event, no gate, unscored rejected, the event in its own history, a non-strict 1 dB, a 16-event window, no return condition, the baseline past the event), each caught. Cases:
+  - the level against a double; the frames against the definition in seconds;
+  - a 6 dB duck reads 6 dB, at −40 and −60 dB, and from the onset;
+  - no dip on a flat level, a dip that starts before the event, a dip on the attack's frames only, a continuing decay, a swell, an earlier duck's release;
+  - the window ends at the next event; a close pair unscored; the decision frames;
+  - the rule (32 needed, exactly half, strict 1 dB, unscored ignored, earlier decisions only); a jump in frames.
+- **L2** (`test_ducking_study.py`, `test_pumping_study.py`, on the chip's dump): A12p separates (AUROC ≥ 0.9) and the rule drops bass notes; A12 at 0.5 ± 0.1 with the gate's limit; A1 keeps everything.
+- **L3** (one-off, before the Python was deleted): on A1–A17, A2d, A12h, A12p, A13h, A15c and the 18 reviews, both bands on A12, A12p and the reviews (57 runs, 14,671 events): every decision frame, scoring and rejection equal to the Python's, ducks within 1.2×10⁻⁵ dB.
+- **L4:** on A1–A13, A12h, A12p, A13h, A16 and A17, every harness output byte-identical to staging (rows less the two new columns, signals trace, pattern, ACF and frame dumps).
+- **L5** is the study above (2026-12-06), unchanged by the port: the C++ gives the same ducks and rejections.
+- **L6** on the PR: `dk` and `pmp` in range on both chips, `rsBytes` 5016, `frames_late` 0.
 ### 4.20 Section truth (owner answer 3; prerequisite for the structure items)
 
 **Why:** phrase and structure signals have no truth today: novelty fired twice in 11 labelled tracks (§9). The owner's order (2026-12-04):
@@ -3165,7 +3186,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 | Hi-hat (tatum) grid (§4.16) | 0.3–0.6 KB (int16 history); as designed ≈ 1.22 KB; **built (2026-12-24): 1032 B measured** (the 4.1 s Q24 ring; no lag table: each lag summed from scratch at a decision) | one ring write per frame; at each decision about 25–35 lag sums of up to 252 int64 MACs (L6 measures it, stage `rsStageUs` 8) |
 | Phase filter (§4.17) | ≈ 0.1 KB; **as designed, ≈ 36 B** (φ, V, the anchor, the period, flags, 8 event phases in Q15), ≈ 85 B with a cached 16-slot template | 1–3 Gaussian terms per frame locked (≤ 48 with V at its bound, ≈ 50–80 µs); the template's alignment per analysis (≈ 10⁴ terms as written) dominates |
 | Two-bar memory (§4.18) | +0.55 KB (S3's bins doubled), or 64 B (a 4 × 4 table). **Built as (b): +764 B measured** (the patterns the table indexes are 712 B of it) | as S3, per cycle |
-| Pumping score (§4.19) | ≈ 0.1 KB | O(1) per frame and per event |
+| Pumping score (§4.19) | built: 236 B measured (the pad band's 32 levels, 4 events in flight, the rule's 32-event bits) | O(1) per frame (one log10); per event, medians of at most 16 |
 | Phrase position (§4.21a) | ≈ 16 B | O(1) per bar |
 | Multi-cue bar vote (§4.21b) | ≈ 0.2 KB | O(1) per frame |
 | Breakdown and drop events (§4.21c) | ≈ 16 B | O(1) per frame |

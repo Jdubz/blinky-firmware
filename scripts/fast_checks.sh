@@ -50,14 +50,38 @@ esac
 # worktree and session. All git calls happen here, before the cd: in the main checkout a
 # hook's GIT_INDEX_FILE is a relative path.
 GIT_DIR_ABS="$(git rev-parse --absolute-git-dir)"
+# The audio Python check's inputs: the tracked audio files of what is checked, and the list of
+# Python gates at the base it may not grow beyond (HEAD for a commit, the range's start for a
+# push; none for --all). No base file: the base has no list.
+PY_IN="$(mktemp -d "${TMPDIR:-/tmp}/fast-checks-py.XXXXXX")"
+trap 'rm -rf "$PY_IN"' EXIT
+PY_TRACKED="$PY_IN/tracked"
+case "${1:-}" in
+--staged) PY_BASE=HEAD ;;
+--range) PY_BASE="${2%%..*}" ;;
+*) PY_BASE="" ;;
+esac
+PY_BASE_ARGS=()
+if [ -n "$PY_BASE" ]; then
+    PY_BASE_ARGS=(--base-list "$PY_IN/base_list")
+    git show "$PY_BASE:tests/tracker/PYTHON_GATES.txt" > "$PY_IN/base_list" 2>/dev/null || rm -f "$PY_IN/base_list"
+    if git cat-file -e "$PY_BASE:scripts/check_no_python_audio.py" 2>/dev/null; then
+        PY_BASE_ARGS+=(--base-had-check)
+    fi
+fi
+if [ -n "$SNAP_FROM" ] && [ "$SNAP_FROM" != index ]; then
+    git ls-tree -r --name-only "$SNAP_FROM" -- tests/tracker blinky-things > "$PY_TRACKED"
+else
+    git ls-files -- tests/tracker blinky-things > "$PY_TRACKED"
+fi
 if [ -n "$SNAP_FROM" ]; then
     SNAP="$(mktemp -d "${TMPDIR:-/tmp}/fast-checks.XXXXXX")"
-    trap 'rm -rf "$SNAP" "$SNAP.index"' EXIT
+    trap 'rm -rf "$SNAP" "$SNAP.index" "$PY_IN"' EXIT
     if [ "$SNAP_FROM" != index ]; then
         export GIT_INDEX_FILE="$SNAP.index"
         git read-tree "$SNAP_FROM"
     fi
-    { git ls-files -z -- blinky-things .topology-allowlist; printf '%s\n' "$FILES" | tr '\n' '\0'; } |
+    { git ls-files -z -- blinky-things tests/tracker .topology-allowlist; printf '%s\n' "$FILES" | tr '\n' '\0'; } |
         sort -zu | git checkout-index -z --stdin --prefix="$SNAP/"
     cd "$SNAP"
 fi
@@ -109,6 +133,16 @@ if [ -n "$FW" ]; then
             note "cppcheck $CPPCHECK_PIN (CI's pin) not installed here: CI runs it (build it as pr-validation.yml does)"
         fi
     fi
+fi
+
+# No Python in the audio workflow (CLAUDE.md, "C++ Only for Audio Logic and Studies"), on every
+# commit and push, over the whole snapshot (its git inputs were read before the cd, above).
+if out="$(python3 "$ROOT/scripts/check_no_python_audio.py" --root "$PWD" --tracked "$PY_TRACKED" \
+    "${PY_BASE_ARGS[@]}" 2>&1)"; then
+    ok "no Python in the audio workflow"
+else
+    printf '%s\n' "$out" | grep -v '^ok:' | tail -20
+    fail "no Python in the audio workflow (CLAUDE.md, \"C++ Only for Audio Logic and Studies\")"
 fi
 
 # Documentation Check: no network topology (the repo is public), the changed files only.

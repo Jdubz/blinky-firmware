@@ -1,19 +1,14 @@
-"""Known-answer tests for harness_lag.py: the studies score the reviews at the harness's known detection lag, with the
-search as a cross-check only (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.0 and 10 item 7).
+"""Known-answer tests for harness_lag.py: the reviews are scored at the harness's known detection lag, with the search
+as a cross-check only (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.0 and 10 item 7).
 """
 
 import inspect
-import re
 import textwrap
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-import confidence_study as C
 import harness_lag as HL
-
-HERE = Path(__file__).resolve().parent
 
 
 def labels_spread(n=118, seed=5):
@@ -110,16 +105,6 @@ def test_the_disagreement_threshold(shift, flagged):
     assert chk.disagrees is flagged and chk.lag_s == HL.ONSET_S
 
 
-def test_confidence_study_detection_lag_takes_the_known_lag():
-    """confidence_study.detection_lag (the studies' entry point) on the two-peak case, through DrumLabels."""
-    from blinky_scoring.types import DrumLabels
-    det, ref, dur = two_peaks()
-    det = det + C.WARMUP_S
-    labels = DrumLabels(list(ref[::2] + C.WARMUP_S), list(ref[1::2] + C.WARMUP_S), [])
-    chk = C.detection_lag(det, labels, dur + C.WARMUP_S, HL.ONSET_S, "two peaks")
-    assert chk.lag_s == HL.ONSET_S and chk.ambiguous and chk.disagrees
-
-
 def test_as_dict_round_trips():
     det, ref, dur = two_peaks()
     chk = HL.known(det, ref, dur, HL.ONSET_S, "x")
@@ -197,94 +182,3 @@ def test_mutant_fails_a_known_answer_check(name):
         except AssertionError:
             failed.append(check.__name__)
     assert failed, f"mutant {name} passed every known-answer check"
-
-
-# --- every study that scores the reviews takes its lag from harness_lag ----------------------------------------------
-
-# Studies that still estimate a lag themselves, and why that isn't this search on the reviews' picked onsets or events.
-NOT_KNOWN_LAG = {
-    "snare_stage_a_study.py": "its candidates (stage A's own detector) re-centred by the median offset (refine_lag)",
-    "snare_stage_b_study.py": "stage A's prepare",
-    "frame_phase_study.py": "every corpus track, against kick_weighted labels where there is no review",
-    "pattern_bias_study.py": "every corpus track, against kick_weighted labels where there is no review",
-}
-REVIEW_STUDIES = {
-    "confidence_study.py": "HL.ONSET_S", "drum_errors_study.py": "HL.ONSET_S", "diagnostics_study.py": "HL.ONSET_S",
-    "pattern_loss_study.py": "HL.ONSET_S", "phase2_study.py": "HL.ONSET_S", "trust_study.py": "HL.ONSET_S",
-    "ducking_study.py": "HL.KICK_EVENT_S", "memory_fold_study.py": "HL.KICK_EVENT_S", "tatum_study.py": "HL.ONSET_S",
-    "snare_stage_d_study.py": "HL.CANDIDATE_S", "snare_memory_study.py": "HL.CANDIDATE_S",
-    "before_after_study.py": "HL.ONSET_S",
-}
-SEARCH = re.compile(r"score_drums\(|estimate_lag\(|\.lag_ms or 0")
-
-
-def test_review_studies_take_the_known_lag():
-    for name, const in REVIEW_STUDIES.items():
-        src = (HERE / name).read_text()
-        assert const in src, f"{name} doesn't use {const}"
-        assert not SEARCH.search(src), f"{name} searches a lag itself: {SEARCH.search(src).group(0)}"
-
-
-def test_no_other_study_searches_a_lag():
-    for p in sorted(HERE.glob("*_study.py")):
-        if p.name in NOT_KNOWN_LAG or p.name in REVIEW_STUDIES:
-            continue
-        m = SEARCH.search(p.read_text())
-        assert not m, f"{p.name} searches a lag itself ({m.group(0)}): take harness_lag's known lag"
-
-
-def snare_event_lags(sources: dict[str, str]) -> list[tuple[str, int, str]]:
-    """(file, line, the known lag passed) of every harness_lag.known call on snare events (its `what` names them) in
-    the given study sources."""
-    import ast
-    out = []
-    for name, src in sources.items():
-        for node in ast.walk(ast.parse(src)):
-            if not isinstance(node, ast.Call):
-                continue
-            f = node.func
-            fname = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
-            if fname == "known" and len(node.args) >= 5 and "snare event" in ast.unparse(node.args[4]):
-                out.append((name, node.lineno, ast.unparse(node.args[3])))
-    return out
-
-
-def check_snare_events_on_the_frame_clock(sources: dict[str, str]) -> list[tuple[str, int, str]]:
-    """The calls that place the chip's snare events (frame-clock events: RhythmSignals' frame / 62.5) at any lag but
-    harness_lag.CANDIDATE_S."""
-    return [c for c in snare_event_lags(sources) if c[2] != "HL.CANDIDATE_S"]
-
-
-STUDY_SOURCES = {p.name: p.read_text() for p in sorted(HERE.glob("*_study.py"))}
-
-
-def test_snare_events_sit_at_the_frame_clocks_lag():
-    """Every study places the chip's snare events at harness_lag.CANDIDATE_S, the frame clock's known lag, as
-    snare_memory_study does (plan 10 item 7; the subframe, phase-filter and tatum studies used ONSET_S, the rows'
-    clock, until 2026-12-08). The four studies that score them are all found."""
-    found = {c[0] for c in snare_event_lags(STUDY_SOURCES)}
-    assert {"snare_memory_study.py", "subframe_study.py", "phase_filter_study.py", "tatum_study.py"} <= found, found
-    assert not check_snare_events_on_the_frame_clock(STUDY_SOURCES)
-
-
-@pytest.mark.parametrize("study", ["subframe_study.py", "phase_filter_study.py", "tatum_study.py"])
-def test_mutant_snare_events_at_the_onset_lag_fail(study):
-    """The old placement (ONSET_S, the rows' clock) is caught in each study that had it."""
-    src = dict(STUDY_SOURCES)
-    src[study] = src[study].replace("HL.CANDIDATE_S", "HL.ONSET_S")
-    assert [c[0] for c in check_snare_events_on_the_frame_clock(src)] == [study]
-
-
-def test_every_detection_lag_call_passes_a_known_lag():
-    """confidence_study.detection_lag (and pattern_loss_study's wrapper) take the known lag as their 4th argument: a
-    study still calling the old three-argument form (the search's lag) is caught here, not at run time."""
-    import ast
-    bad = []
-    for p in sorted(HERE.glob("*_study.py")):
-        for node in ast.walk(ast.parse(p.read_text())):
-            if isinstance(node, ast.Call):
-                f = node.func
-                name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
-                if name == "detection_lag" and len(node.args) < 4 and "known_s" not in {k.arg for k in node.keywords}:
-                    bad.append(f"{p.name}:{node.lineno}")
-    assert not bad, f"detection_lag without a known lag: {bad}"

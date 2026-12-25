@@ -34,6 +34,22 @@ jobs:
       uses: actions/checkout@v5
       with:
         fetch-depth: 0
+    # CLAUDE.md, "C++ Only for Audio Logic and Studies": no Python implementation, reference, mirror or study of
+    # audio logic; the Python CI gates left from before the rule (tests/tracker/PYTHON_GATES.txt) may only shrink,
+    # against the merge base (a PR) or the previous head (a push).
+    - name: No Python in the audio workflow
+      env:
+        EVENT: ${{ github.event_name }}
+        BASE_REF: ${{ github.base_ref }}
+        BEFORE: ${{ github.event.before }}
+      run: |
+        if [ "$EVENT" = pull_request ]; then
+          python3 scripts/check_no_python_audio.py --base "$(git merge-base "origin/$BASE_REF" HEAD)"
+        elif [ -n "$BEFORE" ] && ! [[ "$BEFORE" =~ ^0+$ ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+          python3 scripts/check_no_python_audio.py --base "$BEFORE"
+        else
+          python3 scripts/check_no_python_audio.py
+        fi
     - name: Diff against the base
       id: diff
       env:
@@ -72,7 +88,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -388,7 +404,7 @@ jobs:
         python -m pytest -v tests/tools/test_release_gate.py tests/tools/test_staging_download.py tests/tools/test_uf2_upload_ports.py \
           tests/tools/test_firmware_release_esp32s3.py tests/tools/test_build_targets.py tests/tools/test_esp32s3_ota_signing.py \
           tests/tools/test_check_stack_depth.py tests/tools/test_swd_recover.py tests/tools/test_check_static_init.py \
-          tests/tools/test_ask_build_service.py tests/tools/test_tracker_study.py
+          tests/tools/test_ask_build_service.py
 
   static-init-safety:
     name: Static Init Safety Check
@@ -632,7 +648,7 @@ jobs:
           build/test_phase_clock
         done
 
-    # RhythmSignals (plan phase 3): the long-run cases the 60 s parity clips can't reach: uptime and the counter's
+    # RhythmSignals (plan phase 3): the long-run cases the 60 s scenario clips can't reach: uptime and the counter's
     # wrap, a quiet gap past 16-bit frame aliasing, a remap at the count ceiling, off-lock and too-long cycles.
     - name: RhythmSignals long-run checks (UBSan; -O1 and the firmware core's -Ofast)
       run: |
@@ -654,8 +670,7 @@ jobs:
           echo "verifier mutant $m caught: $(grep -c FAIL build/ver_mutant_$m.txt) check(s) failed"
         done
 
-    # The hi-hat grid (plan 4.16; blinky-things/audio/Tatum.h, the one implementation since the Python reference's
-    # retirement): known answers by construction at -O1 and -Ofast, then each must-fail mutant (TATUM_MUTANT 1-8: the
+    # The hi-hat grid (plan 4.16; blinky-things/audio/Tatum.h, the one implementation): known answers by construction at -O1 and -Ofast, then each must-fail mutant (TATUM_MUTANT 1-8: the
     # beat-range search, the largest peak, no refinement, no floor, no harmonic support, no reduction, no tolerance, an
     # undoubled vote) must fail them.
     - name: Tatum unit tests and mutants (UBSan; -O1 and -Ofast)
@@ -673,6 +688,26 @@ jobs:
             echo "tatum mutant $m passed the tests: they don't catch it"; exit 1
           fi
           echo "tatum mutant $m caught: $(grep -c FAIL build/tatum_mutant_$m.txt) check(s) failed"
+        done
+
+    # The pumping score (plan 4.19; blinky-things/audio/Pumping.h, the one implementation): known answers from each
+    # case's construction and the event's frames from M3's definition in seconds, at -O1 and -Ofast, then each must-fail
+    # mutant (PUMP_MUTANT 1-9) must fail them.
+    - name: Pumping unit tests and mutants (UBSan; -O1 and -Ofast)
+      run: |
+        mkdir -p build
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_pumping.cpp -o build/test_pumping
+          build/test_pumping
+        done
+        for m in $(seq 1 9); do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPUMP_MUTANT=$m -Iblinky-things tests/unit/test_pumping.cpp \
+            -o build/test_pumping_m$m
+          if build/test_pumping_m$m > build/pumping_mutant_$m.txt; then
+            echo "pumping mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "pumping mutant $m caught: $(grep -c FAIL build/pumping_mutant_$m.txt) check(s) failed"
         done
 
     # The pattern lock signal (plan 4.27; blinky-things/audio/PatternLockSignal.h, the one implementation): known answers
@@ -740,8 +775,8 @@ jobs:
           blinky-things/types/BlinkyAssert.cpp -o build/test_onset_timing
         build/test_onset_timing
 
-    # The snare score (SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D): sizeof against the trim study's RAM
-    # model, candidates and their 2-frame decision, known feature values, finite outputs on silence, the rule.
+    # The snare score (SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D): sizeof against the RAM model,
+    # candidates and their 2-frame decision, known feature values, finite outputs on silence, the rule.
     - name: SnareScore unit tests (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
@@ -782,18 +817,31 @@ jobs:
 
     # Every tempo decision on edm/ (incremental tables, spread over the acfPeriodMs cycle)
     # must equal the old batch runAcf's on the same snapshot (tests/tracker/acf_reference.h):
-    # same period, multiplier and source, periodF within 1e-3 frames, phase within 1e-4.
+    # same period, multiplier and source, periodF within 1e-3 frames, phase within 1e-4 (tests/tracker/acf_gate.cpp).
+    # First its own must-fail check on one track: each fault acf_gate_fake.sh puts in the trace must fail it.
     - name: Tempo decisions equal the batch ACF (edm/)
-      run: python tests/tracker/acf_equivalence.py --harness build/tracker_harness
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread tests/tracker/acf_gate.cpp -o build/acf_gate
+        FFMPEG="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
+        export ACF_HARNESS=build/tracker_harness
+        for m in ok onerow; do
+          ACF_FAKE=$m build/acf_gate --harness tests/tracker/acf_gate_fake.sh --ffmpeg "$FFMPEG" --tracks trance-party > /dev/null
+        done
+        for m in period nan novalid empty none; do
+          if ACF_FAKE=$m build/acf_gate --harness tests/tracker/acf_gate_fake.sh --ffmpeg "$FFMPEG" --tracks trance-party > build/acf_fake_$m.txt; then
+            echo "the ACF gate passed a trace with fault '$m': it can't catch it"; exit 1
+          fi
+        done
+        build/acf_gate --harness build/tracker_harness --ffmpeg "$FFMPEG"
 
     # The restored build (plan 4.28): the cycle choice and the pattern-sequence table back from their own C++ (removed
-    # in #402), host harness only. The contribution tests read it.
+    # in #402), host harness only. test_s3_source_harness.py reads it (its S3 must be the plain build's).
     - name: Build the restored harness
       run: tests/tracker/build_restored_harness.sh build/tracker_harness_restored
 
-    # The whole folder in one run, so a new test file runs without being listed here, and the job waits for the
-    # longest test once rather than once per step. Tests of complete reviews skip on a corpus pin without them (the
-    # study's gate runs them on corpus main); a test skipped because a harness isn't set fails the step.
+    # The whole folder in one run (the Python gates of tests/tracker/PYTHON_GATES.txt), and the job waits for the
+    # longest test once rather than once per step. Tests of complete reviews skip on a corpus pin without them; a test
+    # skipped because a harness isn't set fails the step.
     - name: Tracker tests (tests/tracker, with the harness and the restored build)
       run: |
         set -o pipefail
@@ -803,11 +851,18 @@ jobs:
           echo "::error::tests skipped for want of a harness"; exit 1
         fi
 
-    - name: On-chip rhythm signals vs the independent references and the mirror, R3, L4 (every corpus track)
-      run: python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness --json rhythm_signals_corpus.json
-
+    # tests/tracker/stress_gate.cpp; first its own must-fail check: a fake harness with each fault must fail it.
     - name: UBSan stress (silence, gap, clip, noise, hum, clicks at 15/60/250 fps)
-      run: python tests/tracker/run_stress.py --harness build/tracker_harness_ubsan
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/tracker/stress_gate.cpp -o build/stress_gate
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/tracker/stress_gate_fake.cpp -o build/stress_gate_fake
+        STRESS_FAKE=ok build/stress_gate build/stress_gate_fake > /dev/null
+        for m in exit3 sanitizer norows nanbpm pinned hijack; do
+          if STRESS_FAKE=$m build/stress_gate build/stress_gate_fake > build/stress_fake_$m.txt; then
+            echo "the stress gate passed a fake harness with fault '$m': it can't catch it"; exit 1
+          fi
+        done
+        build/stress_gate build/tracker_harness_ubsan
 
     # CPU cost model calibrated to porkpie_hat (tests/tracker/README.md). The
     # device build (NN off) must leave the renderer its frame rate: 177 fps
@@ -1002,17 +1057,21 @@ jobs:
       env:
         ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
         TRACKER_HARNESS: build/tracker_harness_asan
-      run: python -m pytest -q -rs tests/tracker/test_s3_harness.py tests/tracker/test_kick_gate_harness.py
+      run: python -m pytest -q -rs tests/tracker/test_rhythm_signals_l2.py tests/tracker/test_kick_gate_harness.py
 
-    - name: On-chip rhythm signals on every corpus track under ASan (L3, L4)
+    # Every corpus track through the ASan build once (60 fps): a crash or a sanitizer report fails the step; the
+    # scores gate nothing here (the release build's corpus gate holds the floors).
+    - name: Every corpus track under ASan
       env:
         ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
-      run: python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness_asan --json rhythm_signals_corpus_asan.json
+      run: python tests/tracker/run_tracker_eval.py --harness build/tracker_harness_asan --fps 60
 
     - name: Stress (silence, gap, clip, noise, hum, clicks) under ASan
       env:
         ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
-      run: python tests/tracker/run_stress.py --harness build/tracker_harness_asan
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/tracker/stress_gate.cpp -o build/stress_gate
+        build/stress_gate build/tracker_harness_asan
 
   tracker-harness-nn:
     name: Tracker Harness with real onset NN (host TFLite Micro)
@@ -1066,7 +1125,9 @@ jobs:
         bash tests/tracker/build_host_nn.sh --out build/host_nn
 
     - name: Stress run with the NN path
-      run: python tests/tracker/run_stress.py --harness build/host_nn/tracker_harness_nn
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/tracker/stress_gate.cpp -o build/stress_gate
+        build/stress_gate build/host_nn/tracker_harness_nn
 
     # The embedded model must initialize: a refused model (e.g. the 80-mel
     # v36 export, initError 5) silently runs every device on the fallback

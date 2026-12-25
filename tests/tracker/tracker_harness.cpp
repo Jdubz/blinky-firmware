@@ -14,8 +14,7 @@
 //   ..., slot_resets   (the last column: slot-cache resets on a tempo jump so far, plan 11)
 // --pattern-dump=PATH: at each phase wrap, t_ms,period_f,len and the accent-aligned pattern (len values).
 // --s3-dump=PATH: at each RhythmSignals cycle call (plan 4.7, S3's section memory), after it:
-//   frame,back,period,s3_active,nb,s3_cycle|S3's alpha (nb Q8 ints);S3's beta (nb Q8 ints). Exact counts, so the
-//   reference (repetition.Q8Repetition) compares bin for bin and the studies read the 1x's predictions from them.
+//   frame,back,period,s3_active,nb,s3_cycle|S3's alpha (nb Q8 ints);S3's beta (nb Q8 ints): the exact counts.
 //   (Until 2026-12-08 --ps-dump and --cc-dump carried S3's state beside the pattern-sequence table's and the cycle
 //   choice's, removed then.)
 // --no-kick-evidence=1: the kick evidence off (plan 4.25, L4: everything else byte-identical).
@@ -74,6 +73,12 @@
 //   tau on the window as it stands. --tatum-decisions=PATH: after each onDecision call, frame,g,tau,tatum_ok,agree,
 //   agree_t (nan where not measured), the chip's own values. Any high-flux sample the tatum refused (outside [0, 1])
 //   fails the run.
+// The pumping score (plan 4.19; RhythmSignals' Pumping, reported only): the rows end with duck,pump (the latest scored
+//   kick event's pad-band dip in dB, pumping in force; nan until measured). --pumping-dump=PATH: each decided kick
+//   event, in decision order: frame,decided,scored,duck,rejected,in_force (duck nan when unscored; in_force the rule's
+//   state the event was judged by), the chip's own values. --pump-band=low: the low band (FFT bins 1-4, M3's second
+//   band) in place of the pad band (host only). Any event lost (dropped(): a jump in frames, or the queue's unreachable
+//   overflow) or two decided on one frame fails the run.
 // --tatum-filter=N [--tatum-filter-dump=PATH]: the hi-hat grid's what-if. At each decision the candidates are filtered
 //   by the chip's tau at the snapshot's frame: N bit 1 H1 (Tatum::ok), bit 2 H2 (Tatum::inVoteFamily); N = 0 filters
 //   nothing (the hook installed, the L4 check). When tau is absent or no candidate passes, every candidate is kept. The
@@ -171,7 +176,6 @@ int usage() {
         "  --acf-trace=PATH  each tempo decision next to the old batch code's on the same snapshot\n"
         "  --phase-trace=PATH  the phase filter's inputs (plan 4.17): decisions, patterns, today's phase per frame\n"
         "  --rhythm-oracle=PATH [--rhythm-oracle-sources=012] [--rhythm-oracle-dump=PATH]  D1 oracle input\n"
-        "  --acf-snapshots=PATH  each valid decision's source-0 snapshot, period and accent (plan 4g)\n"
         "  --s3-dump=PATH  S3's counts after each cycle call (plan 4.7)\n"
         "  --no-kick-evidence=1  the kick evidence off (plan 4.25, L4)\n"
         "  --no-kick-gate=1  S3 learns every kick event (the kick gate off; plan 4.25, L4)\n"
@@ -185,6 +189,7 @@ int usage() {
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum-dump=PATH --tatum-decisions=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid\n"
+        "  --pumping-dump=PATH [--pump-band=low|pad]  the pumping score's decided events\n"
         "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n");
     return 2;
 }
@@ -381,20 +386,11 @@ void harnessFrameHook(void*) {
 // ---- Tempo decision trace (--acf-trace=PATH, ACF equivalence) ----
 // One row per decision: the firmware's (incremental tables, spread over the
 // cycle) and the old batch runAcf's (tests/tracker/acf_reference.h) on the
-// same snapshot. tests/tracker/acf_equivalence.py summarizes them.
+// same snapshot. tests/tracker/acf_gate.cpp gates them.
 namespace AcfTraceDump {
 FILE* out = nullptr;
-FILE* snapshots = nullptr;   // --acf-snapshots=PATH: each valid decision's source-0 snapshot (plan 4g, L3)
 const AudioTracker* tracker = nullptr;
 void hook(void*, const AudioTracker::AcfTrace& t) {
-    // The accent fold reads rhythm source 0's mean-subtracted snapshot (acfSource(0)): dump it with the decision's
-    // period, fractional period and accent, so an independent fold (tests/tracker/fold_reference.py) can check it.
-    if (snapshots && t.valid) {
-        std::fprintf(snapshots, "%u,%d,%.9g,%.9g,%.9g,%d", t.snapFrame, t.period, t.periodF, t.accentBin,
-                     tracker->plpDecayRate, t.counts[0]);
-        for (int i = 0; i < t.counts[0]; i++) std::fprintf(snapshots, ",%.9g", t.sources[0][i]);
-        std::fputc('\n', snapshots);
-    }
     if (!out) return;
     AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth,
                      tracker->plpFoldFractional};
@@ -413,8 +409,8 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
     // mean-subtracted autocorrelation over its zero-lag value is largest (the first on equal values), and that value;
     // no lag (0) for a silent or constant source (zero-lag energy below 1e-10). The per-source votes of the
     // coupled-rhythm plan's agreement signal (S2), computed here in double from the snapshot; the firmware computes the
-    // same from its integer ACF tables (AudioTracker::sourceVote), and rhythm_xref.py compares the two. The value is
-    // printed in full: phase 2 reads "r > 0.05" from it. The runner-up (the largest value at any other lag, the
+    // same from its integer ACF tables (AudioTracker::sourceVote). The value is printed in full: phase 2 reads
+    // "r > 0.05" from it. The runner-up (the largest value at any other lag, the
     // src*_lag2 / src*_r2 columns) lets the comparison tell a precision tie (two lags equal within float precision)
     // from a wrong lag.
     // src*_lag_grid: the pre-2026-12-04 chip's vote, for the record (rhythm_xref reports how often it left the
@@ -484,7 +480,6 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
 }
 }  // namespace AcfTraceDump
 static const char* g_acfTrace = nullptr;
-static const char* g_acfSnapshots = nullptr;  // --acf-snapshots=PATH
 static const char* g_patternDump = nullptr;  // --pattern-dump=PATH
 static const char* g_rhythmOracle = nullptr;        // --rhythm-oracle=PATH
 static const char* g_rhythmOracleSources = "0";     // --rhythm-oracle-sources=0|01|012
@@ -512,6 +507,7 @@ static int g_tatumFilter = -1;                  // --tatum-filter=N (bit 1 H1, b
 static const char* g_tatumFilterDump = nullptr; // --tatum-filter-dump=PATH
 static const char* g_tatumDump = nullptr;       // --tatum-dump=PATH
 static const char* g_tatumDecisions = nullptr;  // --tatum-decisions=PATH
+static const char* g_pumpDump = nullptr;        // --pumping-dump=PATH
 static const char* g_phaseTrace = nullptr;      // --phase-trace=PATH (plan 4.17, the phase filter's inputs)
 
 namespace TatumFilter {
@@ -693,6 +689,9 @@ FILE* voteOut = nullptr;   // --vote-dump
 FILE* s5Out = nullptr;     // --s5-dump
 FILE* tatumOut = nullptr;  // --tatum-dump
 FILE* tatumDecOut = nullptr;  // --tatum-decisions
+FILE* pumpOut = nullptr;      // --pumping-dump
+uint32_t pumpSeen = 0;        // decisions written (or checked) so far
+uint32_t pumpViolations = 0;  // two decided on one frame
 uint32_t s5Seen = 0;
 // After an onFrame call: S5's range, and its update when one came (plan 4.8).
 void s5Dump(const float* in, const RhythmSignals& r) {
@@ -762,6 +761,16 @@ void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
         float tau = 0.0f;
         const bool have = r.tatumWindow().compute(tau);
         std::fprintf(tatumOut, "%u,%.9g\n", static_cast<unsigned>(in[0]), have ? static_cast<double>(tau) : 0.0);
+    }
+    if (kind == 'F') {   // the pumping score: at most one event decided per frame (Pumping.h, PENDING)
+        const Pumping& pm = r.pumpingScore();
+        if (pm.decided() > pumpSeen + 1) pumpViolations++;
+        if (pm.decided() != pumpSeen && pumpOut)
+            std::fprintf(pumpOut, "%u,%u,%d,%.9g,%d,%d\n", static_cast<unsigned>(pm.lastFrame()),
+                         static_cast<unsigned>(in[0]), pm.lastScored() ? 1 : 0,
+                         pm.lastScored() ? static_cast<double>(pm.lastDuck()) : NAN, pm.lastRejected() ? 1 : 0,
+                         pm.lastInForce() ? 1 : 0);
+        pumpSeen = pm.decided();
     }
     if (kind == 'D' && tatumDecOut) {   // as onDecision left them
         const auto v = [](bool have, float x) { return have ? static_cast<double>(x) : NAN; };
@@ -838,51 +847,7 @@ static int rsDriver() {
     return 0;
 }
 
-// --ke-driver (alone): drive blinky-things/audio/KickEvidence.h directly, one frame per stdin line (plan 4.25, L3 against
-// tests/tracker/kick_evidence_ref.py on any band stream):
-//   F frame event b0 .. b10   a frame (event 0/1, the 11 band means)  -> "frame,P,n,kick" if an event was scored, else
-//                             "-"; then ",decided,confirmed,abstained,kcf" (nan before the first decision)
-//   X                         reset                                    -> "ok"
-//   Q m                       q8db(m)                                  -> the level
-static int keDriver() {
-    static KickEvidence ke;
-    ke.reset();
-    char line[1024];
-    while (std::fgets(line, sizeof line, stdin)) {
-        if (line[0] == 'X') {
-            ke.reset();
-            std::puts("ok");
-            continue;
-        }
-        if (line[0] == 'Q') {
-            float m = 0.0f;
-            if (std::sscanf(line + 1, "%f", &m) != 1) {
-                std::fprintf(stderr, "ke-driver: bad command: %s", line);
-                return 2;
-            }
-            std::printf("%d\n", static_cast<int>(KickEvidence::q8db(m)));
-            continue;
-        }
-        unsigned long frame = 0;
-        int ev = 0;
-        float b[KickEvidence::NB];
-        if (line[0] != 'F' || std::sscanf(line + 1, "%lu %d %f %f %f %f %f %f %f %f %f %f %f", &frame, &ev, &b[0], &b[1],
-                                          &b[2], &b[3], &b[4], &b[5], &b[6], &b[7], &b[8], &b[9], &b[10]) != 13) {
-            std::fprintf(stderr, "ke-driver: bad command: %s", line);
-            return 2;
-        }
-        if (ke.push(static_cast<uint32_t>(frame), b, ev != 0))
-            std::printf("%lu,%d,%u,%d", static_cast<unsigned long>(ke.lastFrame()), static_cast<int>(ke.lastP()),
-                        static_cast<unsigned>(ke.lastN()), ke.lastKick() ? 1 : 0);
-        else std::fputc('-', stdout);
-        std::printf(",%u,%u,%u,%.9g\n", static_cast<unsigned>(ke.decided()), static_cast<unsigned>(ke.confirmed()),
-                    static_cast<unsigned>(ke.abstained()), ke.hasConf() ? static_cast<double>(ke.conf()) : NAN);
-    }
-    return 0;
-}
-
 int main(int rawArgc, char** rawArgv) {
-    if (rawArgc == 2 && std::strcmp(rawArgv[1], "--ke-driver") == 0) return keDriver();
     if (rawArgc == 2 && std::strncmp(rawArgv[1], "--rs-driver=", 12) == 0) {
         const std::string dir = rawArgv[1] + 12;
         SignalsTrace::out = std::fopen((dir + "/sig.csv").c_str(), "w");
@@ -924,10 +889,6 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--acf-trace=", 12) == 0) {
                 g_acfTrace = eq + 1;
-                continue;
-            }
-            if (std::strncmp(a, "--acf-snapshots=", 16) == 0) {
-                g_acfSnapshots = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--signals-trace=", 16) == 0) {
@@ -1019,6 +980,15 @@ int main(int rawArgc, char** rawArgv) {
                 g_tatumDecisions = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--pumping-dump=", 15) == 0) {
+                g_pumpDump = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--pump-band=", 12) == 0) {
+                if (std::strcmp(eq + 1, "low") == 0) Pumping::hostLo = 0, Pumping::hostHi = 2;
+                else if (std::strcmp(eq + 1, "pad") != 0) return usage();
+                continue;
+            }
             if (std::strncmp(a, "--tatum-filter-dump=", 20) == 0) {
                 g_tatumFilterDump = eq + 1;
                 continue;
@@ -1092,7 +1062,7 @@ int main(int rawArgc, char** rawArgv) {
                       "source,slot,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
                       "kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
-                      "slot_resets,pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t\n");
+                      "slot_resets,pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t,duck,pump\n");
 
     HostTime time;
     HostPdm pdm;
@@ -1255,6 +1225,14 @@ int main(int rawArgc, char** rawArgv) {
         }
         std::fprintf(SignalsTrace::tatumOut, "sframe,tau\n");
     }
+    if (g_pumpDump) {
+        SignalsTrace::pumpOut = std::fopen(g_pumpDump, "w");
+        if (!SignalsTrace::pumpOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_pumpDump);
+            return 2;
+        }
+        std::fprintf(SignalsTrace::pumpOut, "frame,decided,scored,duck,rejected,in_force\n");
+    }
     if (g_tatumDecisions) {
         SignalsTrace::tatumDecOut = std::fopen(g_tatumDecisions, "w");
         if (!SignalsTrace::tatumDecOut) {
@@ -1316,15 +1294,6 @@ int main(int rawArgc, char** rawArgv) {
     if (FrameDump::out || SnareDump::fullOut || PhaseTrace::out || LevelDump::out)
         tracker.setFrameHook(harnessFrameHook, nullptr);
 
-    if (g_acfSnapshots) {
-        AcfTraceDump::snapshots = std::fopen(g_acfSnapshots, "w");
-        if (!AcfTraceDump::snapshots) {
-            std::fprintf(stderr, "cannot open %s\n", g_acfSnapshots);
-            return 2;
-        }
-        AcfTraceDump::tracker = &tracker;
-        tracker.setAcfTraceHook(AcfTraceDump::hook, nullptr);
-    }
     if (g_acfTrace) {
         AcfTraceDump::out = std::fopen(g_acfTrace, "w");
         if (!AcfTraceDump::out) {
@@ -1484,7 +1453,7 @@ int main(int rawArgc, char** rawArgv) {
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%u,%u,%.4f,%u,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f\n",
+                          "%.4f,%.4f,%u,%u,%.4f,%u,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f,%.4f,%.0f\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -1508,7 +1477,8 @@ int main(int rawArgc, char** rawArgv) {
                      pl.historyLength(), rsv(haveNext, next), pl.predictedCount(),
                      rsv(rs.hasSync(), rs.sync()), rsv(rs.hasSync(), rs.syncPhaseMs()),
                      rsv(rs.hasVerify(), rs.verifyP()), rsv(rs.hasTatum(), rs.tatum()),
-                     rsv(rs.hasTatumOk(), rs.tatumOk() ? 1.0f : 0.0f), rsv(rs.hasAgreeT(), rs.agreeT()));
+                     rsv(rs.hasTatumOk(), rs.tatumOk() ? 1.0f : 0.0f), rsv(rs.hasAgreeT(), rs.agreeT()),
+                     rsv(rs.hasDuck(), rs.duck()), rsv(rs.hasPumping(), rs.pumping() ? 1.0f : 0.0f));
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();
@@ -1536,7 +1506,6 @@ int main(int rawArgc, char** rawArgv) {
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);
     if (TatumFilter::dump) std::fclose(TatumFilter::dump);
     if (PeriodFamily::dump) std::fclose(PeriodFamily::dump);
-    if (AcfTraceDump::snapshots) std::fclose(AcfTraceDump::snapshots);
     if (costModel) {
         const double secs = time.us / 1e6;
         std::fprintf(stderr, "[COST] loops=%llu sim_s=%.1f fps=%.1f nn_per_s=%.1f nn_cpu=%.0f%%\n",
@@ -1584,6 +1553,15 @@ int main(int rawArgc, char** rawArgv) {
     }
     if (SignalsTrace::tatumOut) std::fclose(SignalsTrace::tatumOut);
     if (SignalsTrace::tatumDecOut) std::fclose(SignalsTrace::tatumDecOut);
+    if (SignalsTrace::pumpOut) std::fclose(SignalsTrace::pumpOut);
+    {
+        const Pumping& pm = tracker.getRhythmSignals().pumpingScore();
+        if (pm.dropped() || SignalsTrace::pumpViolations) {
+            std::fprintf(stderr, "[HARNESS] the pumping score lost %u event(s); %u frame(s) decided two\n",
+                         pm.dropped(), SignalsTrace::pumpViolations);
+            return 1;
+        }
+    }
     if (tracker.getRhythmSignals().tatumRejected()) {
         std::fprintf(stderr, "[HARNESS] the tatum refused %u high-flux sample(s) outside [0, 1]\n",
                      tracker.getRhythmSignals().tatumRejected());

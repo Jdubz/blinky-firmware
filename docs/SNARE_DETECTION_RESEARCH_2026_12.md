@@ -237,7 +237,7 @@ Everything except the second S3 instance fits under 1 KB together with the verif
 
 ## 5. A staged plan, with the measurement that decides each step
 
-Offline work runs in CI (`tracker-study.yml`) or on the Spark, never on the test box.
+Offline work runs in CI or on the Spark, never on the test box, and is C++ (CLAUDE.md, "C++ Only for Audio Logic and Studies"; the Python stages below are the record of work done before that rule, their code deleted 2026-12-25).
 
 **Stage A: offline reference, timbre only** (Python on the harness's `--frame-features` dump plus un-biased candidate times; no firmware change). **Done 2026-12-03; results in §7.**
 1. **Coverage ceiling:** the share of human snares with an un-biased candidate within ±50 ms, per track. If it is low on a track, no classifier fixes it; that is a detection problem (as trap's and dubstep's kicks are).

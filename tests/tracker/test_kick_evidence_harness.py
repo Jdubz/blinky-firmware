@@ -1,10 +1,8 @@
 """The kick evidence in the full harness (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.25):
 
-  L3  the firmware against the reference (kick_evidence_xref.replay: the mirror's picker for the events, the reference
-      on the traced band means) after every onFrame call, exact; the chip-side mutants must fail it
   L4  with the kick evidence off (--no-kick-evidence=1) every other output is byte-identical, S3's dump included
   R3  its decisions are byte-identical with the pattern bias at 0.3 and at 0 on A1 with graded ghost hats (where the
-      bias moves picks); a reference fed the picked onsets differs, so it would fail
+      bias moves picks)
   L2  per scenario, the decisions against the truth: A1 (kicks confirmed at -60, -50 and -40 dB), A12h and A12p
       (kicks confirmed, lone bass notes rejected, AUROC; bass notes under a hat reported), A12 (lone bass notes
       rejected), the kit (bass rejected, kick confirmed; snares, claps and the tom reported), the scale (A12h at -60
@@ -20,9 +18,7 @@ import os
 import numpy as np
 import pytest
 
-import kick_evidence_ref as R
-import kick_evidence_xref as KX
-import rhythm_xref as X
+import gate_support as G
 import synth as S
 
 EXE = os.environ.get("TRACKER_HARNESS")
@@ -30,6 +26,7 @@ pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 FPS = 62.5
 SCENARIOS = [f"A{i}" for i in range(1, 14)] + ["A12h", "A12p", "kit"]
 TOL = 1.5 / FPS          # an event's class: a truth onset within 1.5 frames, after the run's lag
+CLAMP_Q8 = 127 * 256     # KickEvidence::CLAMP_Q8 (blinky-things/audio/KickEvidence.h): levels clamped to +-127 dB
 _cache: dict = {}
 
 
@@ -56,10 +53,10 @@ def runs(name, tmp_path_factory, level_db: float = S.DEVICE_LEVEL_DB):
         # Both runs with the kick gate off (plan 4.25, 2026-12-06): S3 reads the kick evidence
         # through the gate, so its L4 is "nothing else changes" with the gate's reading of it removed; the gate's own L4
         # is test_kick_gate_harness.py. The kick evidence's own outputs don't depend on the gate.
-        on = X.harness(EXE, p, tmp / "on", [f"--s3-dump={dumps[0]}", "--no-kick-gate=1"])
+        on = G.harness(EXE, p, tmp / "on", [f"--s3-dump={dumps[0]}", "--no-kick-gate=1"])
         off = None
         if level_db == S.DEVICE_LEVEL_DB:
-            off = X.harness(EXE, p, tmp / "off", ["--no-kick-evidence=1", f"--s3-dump={dumps[1]}", "--no-kick-gate=1"])
+            off = G.harness(EXE, p, tmp / "off", ["--no-kick-evidence=1", f"--s3-dump={dumps[1]}", "--no-kick-gate=1"])
         _cache[key] = (on, off, dumps, truth)
     return _cache[key]
 
@@ -67,7 +64,7 @@ def runs(name, tmp_path_factory, level_db: float = S.DEVICE_LEVEL_DB):
 def decisions(sig) -> list[tuple[int, int, int, int]]:
     """(event frame, P, n, kick) of every decided event, from the trace (the decided total steps)."""
     out, prev = [], 0
-    for f in KX.ke_fields(sig):
+    for f in G.ke_fields(sig):
         if f[0] > prev:
             out.append((f[3], f[4], f[5], f[6]))
         prev = f[0]
@@ -101,34 +98,14 @@ def auroc(pos, neg) -> float:
     return float(gt)
 
 
-# --- L3, L4 ----------------------------------------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("name", SCENARIOS)
-def test_firmware_matches_the_reference(name, tmp_path_factory):
-    on, _, _, _ = runs(name, tmp_path_factory)
-    x = KX.replay(on["sig"])
-    assert KX.failures(x) == [], KX.failures(x)
+# --- L4 --------------------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("name", SCENARIOS)
 def test_kick_evidence_off_changes_nothing_else(name, tmp_path_factory):
     on, off, dumps, _ = runs(name, tmp_path_factory)
-    r = KX.l4_check(on, off, ((dumps[0], dumps[1]),))
+    r = G.ke_l4_check(on, off, ((dumps[0], dumps[1]),))
     assert all(v for k, v in r.items() if k.endswith("_identical")) and r["evidence_off"], r
-
-
-def test_kick_evidence_is_on(tmp_path_factory):
-    """L3 and L4 aren't vacuous: events are decided on every scenario with kicks, and some are confirmed."""
-    for name in ("A1", "A12h", "kit"):
-        x = KX.replay(runs(name, tmp_path_factory)[0]["sig"])
-        assert x["decided"] > 20 and 0 < x["confirmed"], (name, x)
-
-
-@pytest.mark.parametrize("mutant", KX.CHIP_MUTANTS)
-def test_chip_mutant_is_caught(mutant, tmp_path_factory, tmp_path):
-    on, _, _, _ = runs("A12h", tmp_path_factory)
-    assert KX.chip_mutant_failures(on["sig"], tmp_path, mutant)
 
 
 # --- R3 --------------------------------------------------------------------------------------------------------------
@@ -147,21 +124,16 @@ def ghosts(tmp_path_factory):
             tr.hit("H", b * 16 * step + s * step, float(10 ** rng.uniform(-1.5, 0.0)))
     p = tmp / "in.pcm"
     tr.render().tofile(p)
-    base = X.harness(EXE, p, tmp / "base", ["--onset-pattern-bias=0.3"])
-    bias0 = X.harness(EXE, p, tmp / "bias0", ["--onset-pattern-bias=0"])
+    base = G.harness(EXE, p, tmp / "base", ["--onset-pattern-bias=0.3"])
+    bias0 = G.harness(EXE, p, tmp / "bias0", ["--onset-pattern-bias=0"])
     return base, bias0
 
 
 def test_decisions_are_unbiased(ghosts):
     base, bias0 = ghosts
-    assert X.r3_check(base, bias0)["bias_changed_onsets"]          # the comparison can see a difference
-    r = KX.r3_check(base, bias0)
+    assert G.r3_check(base, bias0)["bias_changed_onsets"]          # the comparison can see a difference
+    r = G.ke_r3_check(base, bias0)
     assert r["kick_evidence_identical"], r
-
-
-def test_r3_mutant_is_caught(ghosts):
-    """Scoring the picked (biased) onsets instead of the un-biased kick events changes the decisions with the bias."""
-    assert KX.r3_mutant_check(*ghosts)
 
 
 # --- L2 --------------------------------------------------------------------------------------------------------------
@@ -245,8 +217,8 @@ def test_scale_a12h(tmp_path_factory):
 
 @pytest.mark.parametrize("name", SCENARIOS)
 def test_fields_in_range(name, tmp_path_factory):
-    for f in KX.ke_fields(runs(name, tmp_path_factory)[0]["sig"]):
+    for f in G.ke_fields(runs(name, tmp_path_factory)[0]["sig"]):
         dec, conf_n, ab, frame, p, n, kick, conf = f
-        assert 0 <= conf_n <= dec and ab >= 0 and -R.CLAMP_Q8 * 2 <= p <= R.CLAMP_Q8 * 2 and 0 <= n <= 8
+        assert 0 <= conf_n <= dec and ab >= 0 and -CLAMP_Q8 * 2 <= p <= CLAMP_Q8 * 2 and 0 <= n <= 8
         assert kick in (0, 1) and (np.isnan(conf) if dec == 0 else 0.0 <= conf <= 1.0)
         assert (frame == -1) == (dec == 0)

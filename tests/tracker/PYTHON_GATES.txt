@@ -1,0 +1,35 @@
+# The Python CI gates written before the C++-only rule (CLAUDE.md, "C++ Only for Audio Logic and Studies"), one path
+# per line. This list only shrinks: each entry leaves the day its C++ replacement lands (delete the file and its line
+# together), and nothing joins it, ever. scripts/check_no_python_audio.py enforces it in the git hooks and CI: any .py
+# or .ipynb under tests/tracker/ or blinky-things/ not listed here fails, and so does a line the base's list doesn't
+# have. When the last gate is gone this file stays, holding only this header.
+tests/tracker/consistency.py
+tests/tracker/gate_support.py
+tests/tracker/harness_lag.py
+tests/tracker/parallel.py
+tests/tracker/run_tracker_eval.py
+tests/tracker/synth.py
+tests/tracker/test_consistency.py
+tests/tracker/test_cycle_order_harness.py
+tests/tracker/test_frame_level_harness.py
+tests/tracker/test_harness_lag.py
+tests/tracker/test_kick_evidence_harness.py
+tests/tracker/test_kick_gate_harness.py
+tests/tracker/test_no_nan_tests.py
+tests/tracker/test_pattern_lock_signal_harness.py
+tests/tracker/test_period_family_harness.py
+tests/tracker/test_phase_filter_harness.py
+tests/tracker/test_phase_prior_harness.py
+tests/tracker/test_picker_level_harness.py
+tests/tracker/test_rhythm_harness.py
+tests/tracker/test_rhythm_signals_harness.py
+tests/tracker/test_rhythm_signals_l2.py
+tests/tracker/test_rhythm_signals_l4_harness.py
+tests/tracker/test_s3_source_harness.py
+tests/tracker/test_slot_reset_harness.py
+tests/tracker/test_snare_score_harness.py
+tests/tracker/test_synchrony_harness.py
+tests/tracker/test_synth_kit.py
+tests/tracker/test_synth.py
+tests/tracker/test_tatum_harness.py
+tests/tracker/test_verifier_harness.py

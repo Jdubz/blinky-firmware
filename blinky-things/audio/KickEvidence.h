@@ -12,7 +12,7 @@
 //                 kick = P >= BETA_Q8 (6.02 dB); n = the margins >= BETA_Q8
 //               with fewer than RING frames held the event is abstained (counted, not scored)
 //
-// Nothing on the chip reads it (R1). The Python reference (tests/tracker/kick_evidence_ref.py) is written from the plan.
+// Nothing on the chip reads it (R1).
 // The levels come from an integer table log2 and everything after them is integer, so the decisions are exact (L3). No NaN: "not measured" is a has...() flag (the firmware core builds with -Ofast).
 // Frames here are calls, one per spectral frame; an event's frame number is carried for reporting.
 
@@ -44,8 +44,7 @@ public:
     // member indexed at run time needs a definition outside the class.
 
     // The 11 bands' mean magnitude, summed bin by bin in order (the reference's order).
-    // FFT bins (62.5 Hz each); tests/tracker/tracker_harness.cpp FrameDump::EDGES and kick_evidence_ref.EDGES are the
-    // same table.
+    // FFT bins (62.5 Hz each); tests/tracker/tracker_harness.cpp FrameDump::EDGES is the same table.
     static void bandMeans(const float* mags, float out[NB]) {
         static const int EDGES[NB + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, LAST_BIN_END};
         for (int b = 0; b < NB; b++) {

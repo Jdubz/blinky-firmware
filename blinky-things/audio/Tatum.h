@@ -27,8 +27,7 @@
 // The floors were set on synthetic room noise (A9, seeds 0-4, device level), never on the reviews: its largest r over
 // the search reached 0.35, and the floors are the next multiple of 0.05 above that.
 //
-// Until 2026-12-24 this was the Python reference tests/tracker/tatum_ref.py, measured through a harness what-if
-// (plan 4.16, section 9). This port is the one implementation (owner, 2026-12-09): C++, on both chips.
+// The one implementation (owner, 2026-12-09): C++, on both chips (plan 4.16, section 9).
 // RAM: 1032 B (the Q24 ring). R6 rose to 5 KB for it (owner, 2026-12-24).
 
 #include <math.h>

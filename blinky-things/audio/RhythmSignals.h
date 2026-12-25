@@ -5,7 +5,9 @@
 //   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on un-biased
 //               SuperFlux onsets ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
 //               event a percussive column above the kick band or a bass note?); S5 phase synchrony (4.8, Synchrony.h): each
-//               kick event against the nearest kick position the tracker's fold predicts (the pattern lock's reference)
+//               kick event against the nearest kick position the tracker's fold predicts (the pattern lock's reference);
+//               the pumping score (4.19, Pumping.h): each kick event's pad-band dip after it, and whether pumping is in
+//               force
 //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
 //               period in force and with the lock (4.6); the hi-hat grid (4.16, Tatum.h): the tatum of the high band's
 //               last 4.1 s (pushed each onFrame), whether today's period is a tatum multiple, and S2's agreement with
@@ -21,8 +23,7 @@
 // The pattern lock signal for the LEDs (PatternLockSignal.h, plan 4.27) rides on these: the gated kick events and the
 // snare events feed its rings, and each cycle call checks the cycle that ended and predicts the next one's hits.
 //
-// The Python mirror (tests/tracker/rhythm_signals_ref.py) replays the same calls and must give the same outputs
-// (plan L3). No NaN anywhere: the firmware core builds with -Ofast (-ffinite-math-only), which lets the compiler
+// No NaN anywhere: the firmware core builds with -Ofast (-ffinite-math-only), which lets the compiler
 // drop NaN tests, so "not measured" is an explicit flag (has...()) and no arithmetic can make a NaN.
 // Header-only: no build list changes. Times are spectral frames (62.5 per second) on the tracker's
 // audio clock (frames processed plus frames lost to overruns), the clock the phase advances on; differences are
@@ -40,6 +41,7 @@
 
 #include "KickEvidence.h"
 #include "PatternLockSignal.h"
+#include "Pumping.h"
 #include "SnareScore.h"
 #include "Synchrony.h"
 #include "Tatum.h"
@@ -80,7 +82,7 @@ public:
     static constexpr int MIN_GAP = 3;            // picker: frames between events (50 ms)
     static constexpr float KICK_DELTA = 0.02f;   // bass-flux picker delta (leave-one-track-out fit, phase 2)
     // high-band picker delta, on getHighFlux (a per-bin mean, peaks 0.003-0.02): the leave-one-track-out fit
-    // against the human snares, all tracks (phase2_study.py, plan section 9, "Fixed 2026-12-03"); the kick delta, 0.02,
+    // against the human snares, all tracks (plan section 9, "Fixed 2026-12-03"); the kick delta, 0.02,
     // never fired on it
     static constexpr float HIGH_DELTA = 0.002745f;
     static constexpr float PRESENCE_DELTA = 8.0f;  // the flux detector's delta, on SuperFlux
@@ -118,11 +120,13 @@ public:
     static constexpr uint16_t COUNT_CEIL_Q8 = 200 * 256;
     // At most one kick event per frame (MIN_GAP >= 1), each decided exactly K frames later: never more than K pending.
     static_assert(MIN_GAP >= 1 && KickEvidence::PENDING >= KickEvidence::K, "the kick evidence's queue holds every event");
+    static_assert(Pumping::NB == KickEvidence::NB, "the pumping score reads the kick evidence's band means");
+    static_assert(MIN_GAP >= 2, "the pumping score's queue: a cut event is decided the frame after the next event");
     static constexpr float FREEZE = 2.0f * FPS, FREEZE_MAX = 30.0f * FPS;
     static constexpr float NOVELTY_EMA = 8.0f * FPS, NOVELTY_MARGIN = 0.3f;
     static constexpr int NOVELTY_CYCLES = 2;
     // Trust Q (plan 4a, 4.11): monotone maps from fold peakiness (at the cycle start) and S3's repPred to
-    // P(the next cycle's kicks are predicted), fitted on the owner's reviews (tests/tracker/trust_study.py, all
+    // P(the next cycle's kicks are predicted), fitted on the owner's reviews (plan 4.11, all
     // tracks, 16 knots); Q = the min of the available maps, falling at once and rising with a 2 s time constant.
     static constexpr int TRUST_KNOTS = 16;    // the maps' tables live in updateTrustTarget() (function-local)
     static constexpr float TRUST_RISE = 0.00796808f;   // 1 - exp(-1 / (2 s x 62.5 fps)) per frame
@@ -179,6 +183,13 @@ public:
     // High-flux samples outside [0, 1] the tatum refused (a bug upstream; the harness checks 0).
     uint32_t tatumRejected() const { return tatum_.rejected(); }
     const Tatum& tatumWindow() const { return tatum_; }
+    // The pumping score (plan 4.19, Pumping.h; reported only): the latest scored kick event's duck, the pad band's dip
+    // after it in dB (has: an event scored); pumping in force (has: 32 scored events decided).
+    bool hasDuck() const { return pump_.hasDuck(); }
+    float duck() const { return pump_.duck(); }
+    bool hasPumping() const { return pump_.hasInForce(); }
+    bool pumping() const { return pump_.inForce(); }
+    const Pumping& pumpingScore() const { return pump_; }
     uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
     uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
@@ -315,6 +326,7 @@ public:
             highs_.push(frame);
             highTotal_++;
         }
+        if (rawBands) pump_.push(frame, rawBands, kick);   // the un-biased kick events, as the kick evidence's
         if (keOn_ && rawBands) {
             RsProfScope prof(RsProfile::KICK_EVIDENCE);
             // A decided event the kick evidence rejected is marked in the kick ring: the kick gate reads it.
@@ -1074,7 +1086,7 @@ private:
     }
 
     void updateTrustTarget() {
-        // Fitted on the owner's reviews (tests/tracker/trust_study.py, all tracks, 16 knots: x, P(T3 ok)).
+        // Fitted on the owner's reviews (plan 4.11, all tracks, 16 knots: x, P(T3 ok)).
         static const float PEAK_X[TRUST_KNOTS] = {0.5191f, 0.6859f, 0.728f, 0.7692f, 0.8197f, 0.8429f, 0.8604f, 0.8714f,
                                                   0.8808f, 0.8888f, 0.8957f, 0.905f, 0.9175f, 0.9249f, 0.9284f, 0.9728f};
         static const float PEAK_Y[TRUST_KNOTS] = {0.0f, 0.0f, 0.0f, 0.0167f, 0.0217f, 0.0972f, 0.2222f, 0.4732f,
@@ -1169,6 +1181,7 @@ private:
     }
 
     Tatum tatum_;                 // the hi-hat grid (plan 4.16): the high band's last 256 frames, Q24
+    Pumping pump_;                // the pumping score (plan 4.19): the pad band's last 32 levels, the events in flight
     float tau_ = 0.0f, agreeT_ = 0.0f;
     Synchrony sync_;              // S5 (plan 4.8)
     float lastSyncOffMs_ = 0.0f;  // the last placed event's own offset, ms

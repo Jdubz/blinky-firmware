@@ -23,7 +23,7 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import rhythm_xref as X  # noqa: E402
+import gate_support as G  # noqa: E402
 import synth as S  # noqa: E402
 
 EXE = os.environ.get("TRACKER_HARNESS")
@@ -51,7 +51,7 @@ def _starts(pcm: np.ndarray, d: Path, extra=()) -> tuple[np.ndarray, np.ndarray]
     """(cycle start times s, their periods frames) from the tracker's cycle reports."""
     p = d / "in.pcm"
     pcm.tofile(p)
-    run = X.load(X.harness(EXE, p, d / "r", ["--onset-pattern-bias=0.3", *extra]))
+    run = G.load(G.harness(EXE, p, d / "r", ["--onset-pattern-bias=0.3", *extra]))
     t = np.asarray([(c.frame - c.back) / 62.5 for c in run.cycles], float)
     per = np.asarray([c.period_f for c in run.cycles], float)
     return t, per
