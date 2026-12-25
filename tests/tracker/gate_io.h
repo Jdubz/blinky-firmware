@@ -80,6 +80,45 @@ inline Run run(const std::vector<std::string>& argv, const std::string& tmpPrefi
     return r;
 }
 
+// The ffmpeg binary: `explicitPath` if given, else the first `ffmpeg` on PATH. Missing is an error (never a skip).
+inline std::string findFfmpeg(const std::string& explicitPath) {
+    if (!explicitPath.empty()) return explicitPath;
+    const char* path = std::getenv("PATH");
+    std::stringstream dirs(path ? path : "");
+    std::string d;
+    while (std::getline(dirs, d, ':')) {
+        const std::string exe = (d.empty() ? "." : d) + "/ffmpeg";
+        if (access(exe.c_str(), X_OK) == 0) return exe;
+    }
+    throw std::runtime_error("ffmpeg not found (put it on PATH or pass --ffmpeg)");
+}
+
+// Decodes `src` to the harness's PCM at `dst` (mono, 16 kHz, int16 LE) at `levelDb` re the file's level: the
+// samples are scaled, rounded half to even (np.round) and clipped back to int16, as the mic quantizes them.
+inline void decodeTrack(const std::string& ffmpeg, const std::string& src, const std::string& dst, double levelDb) {
+    const Run r = run({ffmpeg, "-v", "error", "-y", "-i", src, "-ac", "1", "-ar", "16000", "-f", "s16le", dst},
+                      dst + ".ffmpeg");
+    if (r.exitCode != 0) throw std::runtime_error("ffmpeg failed on " + src + ": " + r.err);
+    if (levelDb == 0.0) return;
+    const std::string raw = slurp(dst);
+    const double g = std::pow(10.0, levelDb / 20.0);
+    std::vector<unsigned char> buf(raw.size() & ~size_t(1));
+    for (size_t i = 0; i + 1 < raw.size(); i += 2) {
+        const auto u = static_cast<uint16_t>(static_cast<unsigned char>(raw[i]) |
+                                             (static_cast<unsigned char>(raw[i + 1]) << 8));
+        double x = std::nearbyint(static_cast<int16_t>(u) * g);
+        x = x < -32768.0 ? -32768.0 : (x > 32767.0 ? 32767.0 : x);
+        const auto v = static_cast<uint16_t>(static_cast<int16_t>(x));
+        buf[i] = static_cast<unsigned char>(v & 0xFF);
+        buf[i + 1] = static_cast<unsigned char>(v >> 8);
+    }
+    FILE* f = std::fopen(dst.c_str(), "wb");
+    if (!f) throw std::runtime_error("can't write " + dst);
+    const size_t n = std::fwrite(buf.data(), 1, buf.size(), f);
+    std::fclose(f);
+    if (n != buf.size()) throw std::runtime_error("short write to " + dst);
+}
+
 // A CSV with a header row, every column read as numbers. A cell that isn't a number (or is "nan") reads NaN: the
 // gates check finiteness where it matters. A row with the wrong number of cells fails.
 struct Csv {

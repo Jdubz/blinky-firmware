@@ -782,9 +782,22 @@ jobs:
 
     # Every tempo decision on edm/ (incremental tables, spread over the acfPeriodMs cycle)
     # must equal the old batch runAcf's on the same snapshot (tests/tracker/acf_reference.h):
-    # same period, multiplier and source, periodF within 1e-3 frames, phase within 1e-4.
+    # same period, multiplier and source, periodF within 1e-3 frames, phase within 1e-4 (tests/tracker/acf_gate.cpp).
+    # First its own must-fail check on one track: each fault acf_gate_fake.sh puts in the trace must fail it.
     - name: Tempo decisions equal the batch ACF (edm/)
-      run: python tests/tracker/acf_equivalence.py --harness build/tracker_harness
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread tests/tracker/acf_gate.cpp -o build/acf_gate
+        FFMPEG="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
+        export ACF_HARNESS=build/tracker_harness
+        for m in ok onerow; do
+          ACF_FAKE=$m build/acf_gate --harness tests/tracker/acf_gate_fake.sh --ffmpeg "$FFMPEG" --tracks trance-party > /dev/null
+        done
+        for m in period nan novalid empty none; do
+          if ACF_FAKE=$m build/acf_gate --harness tests/tracker/acf_gate_fake.sh --ffmpeg "$FFMPEG" --tracks trance-party > build/acf_fake_$m.txt; then
+            echo "the ACF gate passed a trace with fault '$m': it can't catch it"; exit 1
+          fi
+        done
+        build/acf_gate --harness build/tracker_harness --ffmpeg "$FFMPEG"
 
     # The restored build (plan 4.28): the cycle choice and the pattern-sequence table back from their own C++ (removed
     # in #402), host harness only. The contribution tests read it.

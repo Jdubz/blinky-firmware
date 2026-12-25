@@ -189,7 +189,7 @@ corpus audio at simulated loop rates).
 9. **k = 4, decide**: **fractional period** (from the held tables) and **accent position** (on the bass-flux fold), then phase correction toward the target moved on by the frames since the snapshot. **BPM**: `OSS_FRAMES_PER_MIN / P_frac`, clamped to `bpmMin`..`bpmMax`, EMA with `tempoSmoothing`. A decision that moves the held BPM by more than the factor 1 + 0.15 / (1 − `tempoSmoothing`) (×2 at the default), up or down, clears the pattern slots (`BpmJump.h`). The tables catch up (3 samples per frame, 1 in the PLP frame, all before the next snapshot).
 10. **k = 5, PLP analysis** (`updatePlpAnalysis()`, on the snapshot): robust epoch fold, normalization, agreement with the level fold, rotation to accent-aligned storage, confidence update.
 
-Every step reads the snapshot, so each decision is the one the old inline code made at the snapshot frame (`tests/tracker/acf_equivalence.py`: all 23,581 decisions on edm/ identical); it is applied 4 frames (64 ms) later. Shorter cycles compress the slots (P = 1 runs everything in one frame); a cycle shortened at runtime finishes the running decision first.
+Every step reads the snapshot, so each decision is the one the old inline code made at the snapshot frame (`tests/tracker/acf_gate.cpp`: all 23,581 decisions on edm/ identical); it is applied 4 frames (64 ms) later. Shorter cycles compress the slots (P = 1 runs everything in one frame); a cycle shortened at runtime finishes the running decision first.
 
 **Every 4 cycles** (a cycle is the locked period, a beat or a bar): pattern slot check (recall, reinforce or allocate; template seeding for new slots) when PLP confidence > 0.1.
 
