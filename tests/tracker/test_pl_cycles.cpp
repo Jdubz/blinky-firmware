@@ -104,21 +104,41 @@ static void testSequence() {
     CHECK(throws([] { plc::parseRecords({rec(1, 6, 32)}, 5, "s"); }), "another variant");
     CHECK(throws([] { plc::parseRecords({rec(1, 5, 64), rec(2, 5, 32)}, 5, "s"); }), "a frame going back");
 
-    // the memory dump pairs with the records line for line
-    const auto mem = plc::parseMemDump({"32,3,128,128,0,-1", "64,3,128,127,0,-1", "64,7,10,20,225,4"}, ok, "m");
+    // the memory dump pairs with the records line for line; each memory's own reading follows its present bit
+    const auto mem = plc::parseMemDump(
+        {"32,3,128,128,0,-1,32,16|3,9|4|", "64,3,128,127,0,-1,31.5,16||0|", "64,7,10,20,225,4,32,16|1|2|3,31"}, ok, "m");
     CHECK(mem.size() == 3 && mem[1].memories == 3 && mem[1].w[0] == 128 && mem[2].templ == 4, "memory lines");
+    CHECK(mem[0].peaks[0] == std::vector<long long>({3, 9}) && mem[0].peaks[1] == std::vector<long long>({4}) &&
+              mem[0].peaks[2].empty() && mem[2].peaks[2] == std::vector<long long>({3, 31}),
+          "each memory's reading");
+    CHECK(mem[1].s3PeriodF == 31.5 && mem[1].s3Nb == 16, "S3's view: %g frames, %d bins", mem[1].s3PeriodF,
+          mem[1].s3Nb);
     CHECK(plc::carried(mem[1], 0) && !plc::carried(mem[1], 1) && plc::carried(mem[2], 2) && !plc::carried(mem[2], 1),
           "more than half the weight: 128 of 255 against 127 yes, 127 no; 225 of 255 yes");
     CHECK(!plc::carried(mem[0], 0) && !plc::carried(mem[0], 1), "two equal halves (each rounded to 128): neither");
-    CHECK(throws([&] { plc::parseMemDump({"32,0,0,0,0,-1"}, ok, "m"); }), "fewer lines than records");
-    CHECK(throws([&] { plc::parseMemDump({"32,0,0,0,0,-1", "65,3,128,127,0,-1", "64,3,1,2,0,-1"}, ok, "m"); }),
-          "a frame that isn't the record's");
-    CHECK(throws([&] { plc::parseMemDump({"32,1,0,9,0,-1", "64,0,0,0,0,-1", "64,0,0,0,0,-1"}, ok, "m"); }),
-          "a weight for an absent memory");
-    CHECK(throws([&] { plc::parseMemDump({"32,1,255,0,0,3", "64,0,0,0,0,-1", "64,0,0,0,0,-1"}, ok, "m"); }),
-          "a template without T");
-    CHECK(throws([&] { plc::parseMemDump({"32,0,0,0,0,-1,", "64,0,0,0,0,-1", "64,0,0,0,0,-1"}, ok, "m"); }),
-          "a trailing field");
+    // alone, a memory's reading is the record's bins (here none); with no view S3's fields are 0,0
+    const auto alone = plc::parseMemDump({"32,1,255,0,0,-1,0,0|||", "64,0,0,0,0,-1,0,0|||", "64,2,0,255,0,-1,33,20|||"},
+                                         ok, "m");
+    CHECK(alone.size() == 3 && alone[0].s3Nb == 0, "alone and absent");
+    const std::string E = "64,0,0,0,0,-1,0,0|||";
+    const char* bad[] = {
+        "32,0,0,0,0,-1",                      // the old six fields
+        "32,0,0,0,0,-1,0,0||",                // a group missing
+        "32,1,0,9,0,-1,0,0|||",               // a weight for an absent memory
+        "32,1,255,0,0,3,0,0|||",              // a template without T
+        "32,1,255,0,0,-1,0,0|||5",            // a reading for an absent memory
+        "32,1,255,0,0,-1,0,0|5||",            // alone, a reading unlike the record's (no bins)
+        "32,3,128,127,0,-1,32,16|40|1|",      // a bin past the cycle's 32
+        "32,3,128,127,0,-1,32,16|9,3|1|",     // not ascending
+        "32,3,128,127,0,-1,32,16|a|1|",       // not a bin
+        "32,2,0,255,0,-1,0,0||1|",            // S3 present without a view
+        "32,0,0,0,0,-1,32,0|||",              // a view of no bins
+        "32,0,0,0,0,-1,0,0|||,",              // a stray comma
+    };
+    for (const char* b : bad)
+        CHECK(throws([&] { plc::parseMemDump({b, E, E}, ok, "m"); }), "accepted %s", b);
+    CHECK(throws([&] { plc::parseMemDump({E, E}, ok, "m"); }), "fewer lines than records");
+    CHECK(throws([&] { plc::parseMemDump({"33,0,0,0,0,-1,0,0|||", E, E}, ok, "m"); }), "a frame that isn't the record's");
 }
 
 static void testPlacement() {

@@ -34,9 +34,19 @@
 //     [--ffmpeg PATH] [--json out.json]
 //
 // (track, row) runs go --jobs at a time (default: the CPU count); output in track order.
+//
+// Diagnostics (plan 5.3: a near miss is judged on its mechanism per track):
+//   build/pl_study --harness build/tracker_harness --diag STEM [--diag-rows K_gate,K_mem_b7,K_mem_b0]
+// runs that track's chosen rows only (names as above, case, spaces, '=' and '_' ignored) and prints one line per
+// scorer window (score_cycles' windows: [w, w + 4 s) at 1 s hops from the warm-up, labels' clock): each row's F_f, the
+// window's exact chance F0, matched / predicted / anchor counts, and the labelled kicks and snares (ms from the window's
+// start); and one line per cycle (under the window in whose first second it starts): its start, period and report
+// frame, each row's predicted bins (ms in the cycle) and, for K_mem, the memories present, their weights, each one's
+// own reading (--pl-mem-dump's, the lock's reading of that memory's p alone) and S3's view (its cycle and bins).
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -45,6 +55,7 @@
 #include <filesystem>
 #include <functional>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -94,8 +105,9 @@ constexpr size_t GATE = 0, PRIMARY = 1;
 const char* const MEM_NAMES[3] = {"F", "S3", "T"};
 
 struct Args {
-    std::string harness, ffmpeg, corpus = "corpus/edm", json;
+    std::string harness, ffmpeg, corpus = "corpus/edm", json, diag;
     std::vector<std::string> tracks;
+    std::string diagRows = "K_gate,K_mem_b7,K_mem_b0";
     double fps = 60.0, levelDb = DEVICE_LEVEL_DB;
     unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
 };
@@ -232,19 +244,22 @@ void runRow(const Track& t, size_t ri, Row& out, const Args& a, const std::strin
     fs::remove(csv);
 }
 
-// Every row's cycle calls are K_gate's: the variant changes only the signal's bins and lock (plan 4.27, L4).
-void checkSameCycles(const std::vector<Row>& r) {
-    const auto& g = r[GATE].recs;
+// Every row's cycle calls are the first row's (K_gate's in the study): the variant changes only the signal's bins and
+// lock (plan 4.27, L4). which: the rows' indices into rows().
+void checkSameCycles(const std::vector<Row>& r, const std::vector<size_t>& which) {
+    const auto& g = r[0].recs;
+    const std::string ref = rows()[which[0]].name;
     for (size_t ri = 1; ri < r.size(); ri++) {
         const auto& x = r[ri].recs;
+        const std::string name = rows()[which[ri]].name;
         if (x.size() != g.size())
-            throw std::runtime_error(std::string(rows()[ri].name) + ": " + std::to_string(x.size()) +
-                                     " cycle records against K_gate's " + std::to_string(g.size()));
+            throw std::runtime_error(name + ": " + std::to_string(x.size()) + " cycle records against " + ref + "'s " +
+                                     std::to_string(g.size()));
         for (size_t i = 0; i < g.size(); i++)
             if (x[i].frame != g[i].frame || x[i].backQ != g[i].backQ || x[i].pQ != g[i].pQ ||
                 x[i].foldLen != g[i].foldLen || x[i].foldBins != g[i].foldBins || x[i].foldLock != g[i].foldLock)
-                throw std::runtime_error(std::string(rows()[ri].name) + ": cycle " + std::to_string(i + 1) +
-                                         " isn't K_gate's (the variant moved a cycle call or the fold)");
+                throw std::runtime_error(name + ": cycle " + std::to_string(i + 1) + " isn't " + ref +
+                                         "'s (the variant moved a cycle call or the fold)");
     }
 }
 
@@ -320,9 +335,151 @@ std::string summaryLine(const Summary& s) {
 int usage(const char* argv0) {
     std::fprintf(stderr,
                  "usage: %s --harness PATH [--corpus DIR] [--tracks STEM ...] [--jobs N] [--ffmpeg PATH] "
-                 "[--json PATH] [--fps F] [--level-db DB]\n",
+                 "[--json PATH] [--fps F] [--level-db DB] [--diag STEM [--diag-rows K_gate,K_mem_b7,...]]\n",
                  argv0);
     return 2;
+}
+
+// A row's key for --diag-rows: lower case without spaces, '=' or '_' ("K_mem b=7 +T" and "K_mem_b7+T": kmemb7+t).
+std::string rowKey(const std::string& s) {
+    std::string o;
+    for (char c : s)
+        if (c != ' ' && c != '=' && c != '_') o += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return o;
+}
+
+// Bins of a cycle as times in it (ms): j / len x the period.
+std::string binsMs(const std::vector<long long>& bins, int len, double periodS) {
+    if (bins.empty()) return "-";
+    std::string o;
+    for (long long j : bins) {
+        char b[24];
+        std::snprintf(b, sizeof b, "%s%.0f", o.empty() ? "" : ",", 1000.0 * periodS * static_cast<double>(j) / len);
+        o += b;
+    }
+    return o;
+}
+
+// Hits in [w0, w1) as ms from w0.
+std::string hitsMs(const std::vector<double>& t, double w0, double w1) {
+    std::string o;
+    for (double x : t)
+        if (x >= w0 && x < w1) {
+            char b[24];
+            std::snprintf(b, sizeof b, "%s%.0f", o.empty() ? "" : ",", 1000.0 * (x - w0));
+            o += b;
+        }
+    return o.empty() ? "-" : o;
+}
+
+// --diag STEM: one track, the chosen rows, per scorer window and per cycle (pl_study's header).
+int runDiag(const Args& a, const std::string& ffmpeg, const std::string& tmp) {
+    std::vector<size_t> which;
+    for (size_t at = 0;;) {
+        const size_t comma = a.diagRows.find(',', at);
+        const std::string want = rowKey(a.diagRows.substr(at, comma == std::string::npos ? std::string::npos : comma - at));
+        size_t found = rows().size();
+        for (size_t ri = 0; ri < rows().size(); ri++)
+            if (rowKey(rows()[ri].name) == want) found = ri;
+        if (found == rows().size()) {
+            std::string names;
+            for (const auto& r : rows()) names += std::string(names.empty() ? "" : ", ") + r.name;
+            std::fprintf(stderr, "ERROR: --diag-rows: no row '%s' (rows: %s)\n", want.c_str(), names.c_str());
+            return 2;
+        }
+        if (std::find(which.begin(), which.end(), found) != which.end()) {
+            std::fprintf(stderr, "ERROR: --diag-rows: %s twice\n", rows()[found].name);
+            return 2;
+        }
+        which.push_back(found);
+        if (comma == std::string::npos) break;
+        at = comma + 1;
+    }
+    Track t;
+    t.stem = a.diag;
+    std::vector<Row> res(which.size());
+    std::vector<std::string> errors;
+    try {
+        prepareTrack(t, a, ffmpeg, tmp);
+    } catch (const std::exception& e) {
+        errors.push_back(t.stem + ": " + e.what());
+    }
+    if (errors.empty())
+        errors = parallelFor(
+            which.size(), a.jobs, [&](size_t k) { runRow(t, which[k], res[k], a, tmp); },
+            [&](size_t k) { return t.stem + " " + rows()[which[k]].name; });
+    if (errors.empty()) {
+        try {
+            checkSameCycles(res, which);
+        } catch (const std::exception& e) {
+            errors.push_back(t.stem + ": " + e.what());
+        }
+    }
+    fs::remove_all(tmp);
+    if (!errors.empty()) {
+        for (const auto& e : errors) std::fprintf(stderr, "ERROR %s\n", e.c_str());
+        std::fprintf(stderr, "[DIAG FAIL] %zu error(s)\n", errors.size());
+        return 1;
+    }
+    const bs::Truth& tr = *t.truth;
+    const Row& r0 = res[0];
+    const auto cyc = plc::placeCycles(r0.recs, plc::KICK_EVENT_S);
+    std::printf("DIAG %s: %.1f s, %zu cycles, rows", t.stem.c_str(), t.endA, r0.recs.size());
+    for (size_t k = 0; k < which.size(); k++)
+        std::printf(" %s (PL_f %s, F_f %s)", rows()[which[k]].name, f3(res[k].rs.PL[0]).c_str(),
+                    u3(res[k].rs.F[0]).c_str());
+    std::printf("\nWindows: score_cycles' [w, w + %.0f s) at %.0f s hops from %.0f s, on the labels' clock. Per window "
+                "and row: F_f, F0 (the window's exact chance F_f), m matched / p predicted / l anchors (labels "
+                "less don't-care), '-' unscored; then the labelled kicks K and snares S as ms from the window's "
+                "start. Per cycle (listed under the window in whose first %.0f s it starts; the last window takes the "
+                "rest): its number, start (s, and ms from the window's start), period (frames), report frame, each "
+                "row's predicted bins (ms in the cycle) and, for K_mem, the memories present with their weights "
+                "(1/255), each memory's own reading (ms in the cycle) and S3's view (its cycle in frames / its bins; "
+                "'no view' without one; S3 is absent outside 4%% of the cycle in force).\n",
+                bs::WIN_S, bs::HOP_S, bs::PL_WARMUP_S, bs::HOP_S);
+    const auto& starts = r0.starts;
+    size_t c = 0;
+    while (c < cyc.size() && cyc[c].start < (starts.empty() ? 0.0 : starts[0])) c++;
+    for (size_t w = 0; w < starts.size(); w++) {
+        const double w0 = starts[w], w1 = w0 + bs::WIN_S;
+        std::printf("w %6.1f", w0);
+        for (size_t k = 0; k < which.size(); k++) {
+            const auto& pl = res[k].pl;
+            if (!pl.real.scored[w]) {
+                std::printf(" | %s -", rows()[which[k]].name);
+                continue;
+            }
+            std::printf(" | %s F %s F0 %s m %.0f p %.0f l %.0f", rows()[which[k]].name, u3(pl.real.F_f[w]).c_str(),
+                        u3(pl.F0_f[w]).c_str(), pl.real.m[w], pl.real.m[w] + pl.real.up[w],
+                        pl.real.m[w] + pl.real.ua[w]);
+        }
+        std::printf(" | K %s S %s\n", hitsMs(tr.kicks, w0, w1).c_str(), hitsMs(tr.snares, w0, w1).c_str());
+        const double until = w + 1 < starts.size() ? w0 + bs::HOP_S : std::numeric_limits<double>::infinity();
+        for (; c < cyc.size() && cyc[c].start < until; c++) {
+            const auto& rec = r0.recs[c];
+            std::printf("  c %4lld %8.3f (%+5.0f) P %6.2f f%-6lld", rec.cycle, cyc[c].start, 1000.0 * (cyc[c].start - w0),
+                        rec.periodFrames(), rec.frame);
+            for (size_t k = 0; k < which.size(); k++) {
+                const auto& x = res[k].recs[c];
+                std::printf(" | %s %s", rows()[which[k]].name, binsMs(x.bins, x.len, cyc[c].period).c_str());
+                if (!rows()[which[k]].mem) continue;
+                const auto& m = res[k].mem[c];
+                std::string mem;
+                for (int j = 0; j < 3; j++)
+                    if ((m.memories >> j) & 1)
+                        mem += std::string(mem.empty() ? "" : " ") + MEM_NAMES[j] + " " + std::to_string(m.w[j]) + " (" +
+                               binsMs(m.peaks[j], x.len, cyc[c].period) + ")";
+                char view[64];
+                if (m.s3Nb > 0)
+                    std::snprintf(view, sizeof view, "S3 view %.2f/%d", m.s3PeriodF, m.s3Nb);
+                else
+                    std::snprintf(view, sizeof view, "S3 no view");
+                std::printf(" [%s; %s]", mem.empty() ? "no memory" : mem.c_str(), view);
+            }
+            std::printf("\n");
+        }
+    }
+    return 0;
 }
 
 }  // namespace
@@ -342,6 +499,8 @@ int main(int argc, char** argv) {
             else if (k == "--json") a.json = val();
             else if (k == "--fps") a.fps = std::stod(val());
             else if (k == "--level-db") a.levelDb = std::stod(val());
+            else if (k == "--diag") a.diag = val();
+            else if (k == "--diag-rows") a.diagRows = val();
             else if (k == "--jobs") a.jobs = static_cast<unsigned>(std::max(1, std::stoi(val())));
             else if (k == "--tracks") {
                 while (i + 1 < argc && std::string(argv[i + 1]).rfind("--", 0) != 0) a.tracks.push_back(argv[++i]);
@@ -352,6 +511,10 @@ int main(int argc, char** argv) {
         }
     }
     if (a.harness.empty()) return usage(argv[0]);
+    if (!a.diag.empty() && (!a.json.empty() || !a.tracks.empty())) {
+        std::fprintf(stderr, "--diag runs one track and writes no JSON: not with --tracks or --json\n");
+        return usage(argv[0]);
+    }
     const auto tStart = std::chrono::steady_clock::now();
 
     std::string ffmpeg;
@@ -374,6 +537,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     const std::string tmp = tmpl;
+    if (!a.diag.empty()) return runDiag(a, ffmpeg, tmp);
     const size_t nR = rows().size();
 
     std::vector<Track> tracks(stems.size());
@@ -390,7 +554,9 @@ int main(int argc, char** argv) {
     if (errors.empty())
         for (size_t i = 0; i < tracks.size(); i++) {
             try {
-                checkSameCycles(res[i]);
+                std::vector<size_t> all(nR);
+                for (size_t ri = 0; ri < nR; ri++) all[ri] = ri;
+                checkSameCycles(res[i], all);
             } catch (const std::exception& e) {
                 errors.push_back(tracks[i].stem + ": " + e.what());
             }

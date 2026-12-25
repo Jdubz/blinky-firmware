@@ -6,8 +6,9 @@
 // (blinky-things/audio/PatternLockSignal.h, writeRecord): [cycle, variant, frame, backQ, pQ, lock, len, "mask",
 // foldLen, "fold", foldLock]. The cycle in force began backQ / 65536 frames before the report frame and lasts
 // pQ / 65536 frames; its predicted bins are the mask's set bits (byte i's bit k is bin 8 i + k), bin j at j / len of the
-// period from the start. --pl-mem-dump writes, after the same calls, frame,memories,w_F,w_S3,w_T,template (K_mem's
-// memories present, bits PatternLockSignal::MEM_F | MEM_S3 | MEM_T, and their normalised weights in 1/255).
+// period from the start. --pl-mem-dump writes, after the same calls, frame,memories,w_F,w_S3,w_T,template,s3_period,
+// s3_bins|F|S3|T (K_mem's memories present, bits PatternLockSignal::MEM_F | MEM_S3 | MEM_T, their normalised weights
+// in 1/255, S3's view, and each memory's own reading as bins of the cycle; tracker_harness.cpp).
 //
 // Placement (as the scorers placed the harness's cycles, confidence_study.report_start and pattern_lock_study's
 // lock_cycles before the Python was retired): the frame clock is RhythmSignals' spectral frames, 62.5 a second (frame
@@ -189,15 +190,38 @@ inline std::vector<blinky_scoring::Cycle> placeCycles(const std::vector<Record>&
     return out;
 }
 
-// One --pl-mem-dump line.
+// One --pl-mem-dump line: frame,memories,w_F,w_S3,w_T,template,s3_period,s3_bins|F|S3|T.
 struct MemLine {
     long long frame = 0;
-    int memories = 0;      // MEM_F 1 | MEM_S3 2 | MEM_T 4
-    int w[3] = {0, 0, 0};  // F, S3, T: normalised weights, 1/255
+    int memories = 0;       // MEM_F 1 | MEM_S3 2 | MEM_T 4
+    int w[3] = {0, 0, 0};   // F, S3, T: normalised weights, 1/255
     int templ = -1;
+    double s3PeriodF = 0;   // S3's view as RhythmSignals passed it: the cycle its bins span (frames), 0 without one
+    int s3Nb = 0;           // and its bins
+    std::vector<long long> peaks[3];   // each memory's own reading (bins of the record's cycle); empty when absent
 };
 
-// The memory dump, one line per record (the same cycle calls, frame for frame).
+// A comma-separated list of bins, ascending, each below n ("" for none).
+inline std::vector<long long> binList(const std::string& s, int n, const std::string& where) {
+    std::vector<long long> out;
+    if (s.empty()) return out;
+    size_t at = 0;
+    for (;;) {
+        const size_t comma = s.find(',', at);
+        const std::string tok = s.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+        if (tok.empty() || tok.find_first_not_of("0123456789") != std::string::npos)
+            throw std::runtime_error(where + ": not a list of bins '" + s + "'");
+        const long long j = std::stoll(tok);
+        if (j >= n || (!out.empty() && j <= out.back()))
+            throw std::runtime_error(where + ": bins '" + s + "' not ascending below " + std::to_string(n));
+        out.push_back(j);
+        if (comma == std::string::npos) return out;
+        at = comma + 1;
+    }
+}
+
+// The memory dump, one line per record (the same cycle calls, frame for frame). Each memory's reading is on the
+// record's cycle (its len bins), present exactly when the memory is, and the record's own bins when it is alone.
 inline std::vector<MemLine> parseMemDump(const std::vector<std::string>& lines, const std::vector<Record>& recs,
                                          const std::string& name) {
     if (lines.size() != recs.size())
@@ -206,27 +230,46 @@ inline std::vector<MemLine> parseMemDump(const std::vector<std::string>& lines, 
     std::vector<MemLine> out;
     for (size_t i = 0; i < lines.size(); i++) {
         const std::string where = name + ":" + std::to_string(i + 1);
+        const std::string& line = lines[i];
+        std::vector<std::string> parts;
+        for (size_t at = 0;;) {
+            const size_t bar = line.find('|', at);
+            parts.push_back(line.substr(at, bar == std::string::npos ? std::string::npos : bar - at));
+            if (bar == std::string::npos) break;
+            at = bar + 1;
+        }
         long long f = 0;
-        int m = 0, a = 0, b = 0, c = 0, t = 0, used = 0;
-        if (std::sscanf(lines[i].c_str(), "%lld,%d,%d,%d,%d,%d%n", &f, &m, &a, &b, &c, &t, &used) != 6 ||
-            used != static_cast<int>(lines[i].size()))
-            throw std::runtime_error(where + ": not frame,memories,w_F,w_S3,w_T,template: " + lines[i]);
+        int m = 0, a = 0, b = 0, c = 0, t = 0, nb = 0, used = 0;
+        double sp = 0;
+        if (parts.size() != 4 ||
+            std::sscanf(parts[0].c_str(), "%lld,%d,%d,%d,%d,%d,%lf,%d%n", &f, &m, &a, &b, &c, &t, &sp, &nb, &used) != 8 ||
+            used != static_cast<int>(parts[0].size()))
+            throw std::runtime_error(where + ": not frame,memories,w_F,w_S3,w_T,template,s3_period,s3_bins|F|S3|T: " +
+                                     line);
         if (f != recs[i].frame)
             throw std::runtime_error(where + ": frame " + std::to_string(f) + " against the record's " +
                                      std::to_string(recs[i].frame));
         if (m < 0 || m > 7 || a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || t < -1 || t > 7 ||
-            ((m & 4) == 0) != (t == -1))
-            throw std::runtime_error(where + ": a malformed memory line: " + lines[i]);
+            ((m & 4) == 0) != (t == -1) || !(sp >= 0) || nb < 0 || (nb == 0) != (sp == 0) || ((m & 2) && nb == 0))
+            throw std::runtime_error(where + ": a malformed memory line: " + line);
         const int w[3] = {a, b, c};
-        for (int k = 0; k < 3; k++)
-            if (!((m >> k) & 1) && w[k] != 0)
-                throw std::runtime_error(where + ": a weight for a memory that isn't present: " + lines[i]);
         MemLine ml;
         ml.frame = f;
         ml.memories = m;
-        for (int k = 0; k < 3; k++) ml.w[k] = w[k];
         ml.templ = t;
-        out.push_back(ml);
+        ml.s3PeriodF = sp;
+        ml.s3Nb = nb;
+        for (int k = 0; k < 3; k++) {
+            ml.w[k] = w[k];
+            ml.peaks[k] = binList(parts[1 + k], recs[i].len, where);
+            if (!((m >> k) & 1) && (w[k] != 0 || !ml.peaks[k].empty()))
+                throw std::runtime_error(where + ": a weight or a reading for a memory that isn't present: " + line);
+        }
+        for (int k = 0; k < 3; k++)
+            if (m == (1 << k) && ml.peaks[k] != recs[i].bins)
+                throw std::runtime_error(where + ": memory " + std::to_string(k) +
+                                         " alone reads other bins than the record's: " + line);
+        out.push_back(std::move(ml));
     }
     return out;
 }
