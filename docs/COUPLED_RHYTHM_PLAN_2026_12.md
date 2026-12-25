@@ -168,7 +168,7 @@ The owner's label work (minor flags, section markers) runs in parallel when ther
 The owner asked for test plans that guarantee the implementation is right. **Everything is C++, in the code the chips run (owner, 2026-12-25; CLAUDE.md, "C++ Only for Audio Logic and Studies"): the feature, its variants, its tests and its study. There is no Python reference, mirror, what-if or study, and so no parity layer.** "Right" has two parts, each with its own tests:
 
 1. **The code does what the design says.** C++ tests on inputs whose answers are known by construction, and must-fail mutants that prove the tests can fail.
-2. **The measurement is valid.** The C++ scorer gives known answers on known cases before its numbers on real tracks are believed.
+2. **The measurement is valid.** The C++ scorer gives known answers on known cases before its numbers on real tracks are believed. It is being built: the drum and onset scores are ported (blinky-corpus `cpp/blinky_scoring/`), the pattern lock score is in progress, and until each lands the CI gates that still use the Python scorer are listed in `tests/tracker/PYTHON_GATES.txt`.
 
 ### 3.1 Test layers
 

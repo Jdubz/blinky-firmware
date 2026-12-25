@@ -44,8 +44,7 @@ public:
     // member indexed at run time needs a definition outside the class.
 
     // The 11 bands' mean magnitude, summed bin by bin in order (the reference's order).
-    // FFT bins (62.5 Hz each); tests/tracker/tracker_harness.cpp FrameDump::EDGES and kick_evidence_ref.EDGES are the
-    // same table.
+    // FFT bins (62.5 Hz each); tests/tracker/tracker_harness.cpp FrameDump::EDGES is the same table.
     static void bandMeans(const float* mags, float out[NB]) {
         static const int EDGES[NB + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, LAST_BIN_END};
         for (int b = 0; b < NB; b++) {
