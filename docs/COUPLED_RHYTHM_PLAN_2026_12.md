@@ -86,7 +86,7 @@ Everything else is reported only:
 
 | Step | Coupling | Its target |
 |---|---|---|
-| §5.3 | The three memories combined by their certainty (IDyOM's w = H^(−b)): S3 (this section), the slot cache (earlier sections), the templates (long-term), beside the lock's folds. **Built, reported only; host screen next** (`K_mem`, `plvariant` 6; §5.3, "as designed") | PL, and PL after breaks |
+| §5.3 | The three memories combined by their certainty (IDyOM's w = H^(−b)): S3 (this section), the slot cache (earlier sections), the templates (long-term), beside the lock's folds. **Built, reported only** (`K_mem`, `plvariant` 6; §5.3, "as designed"). First host screen: primary +0.043, CI [−0.019, +0.101], not met. S3 over-weighted after the tracker re-references its cycle (open: S3's alignment); b = 0 is +0.068 [+0.020, +0.117] | PL, and PL after breaks |
 | Q → lock | Q and `repPred` choose or weight the lock's predictors, in place of K_gate's switch-rate proxy | PL |
 | 4c | S1's lock as the cycle the fold and the lock signal read | PL, switches a minute |
 | 4b | The slot cache seeds memory after a break (in C++; the retired Python what-if's "add" variant first) | PL15, τ |
@@ -2879,6 +2879,22 @@ What flows from each row to each column. "today" = exists now; "rep" = reported 
   - PL in the 15 s after each label break (relock), K_mem against K_gate;
   - the share of cycles each memory carried more than half the weight.
 - **Per the owner's rules:** the mean gain across styles decides, and a single losing track is a later investigation. A track whose labels aren't complete isn't scored.
+
+**The first screen (2026-12-25; C++ `tests/tracker/pl_study.cpp`, the 18 reviews, run on the build host).**
+- **Primary, not met:** K_mem (b = 7, F + S3) minus K_gate gave a mean of +0.043, 95% CI [−0.019, +0.101], with 10 tracks won and 8 lost.
+- **Secondary rows** (Benjamini–Hochberg):
+  - b = 0: +0.068 [+0.020, +0.117], q 0.08;
+  - b = 2: +0.057 [+0.003, +0.111];
+  - b = 16: +0.040;
+  - +T: +0.043;
+  - PL in the 15 s after each break: −0.006 over 9 breaks.
+- **The mechanism:**
+  - The gains come where S3 carries the weight: trance and techno, +0.13 to +0.26.
+  - The largest loss, techno-minimal-emotion at −0.302 (−0.09 at b = 0), is S3's coordinates. S3 indexes its counts by position in the tracker's cycle. At 34.65 s the tracker re-referenced its cycle 70 ms early, and at 106.42 s 78 ms late. Between them S3 kept predicting the old position while F followed within 1–2 cycles. At b = 7, S3's longer counts give it about 220/255 of the weight.
+- **Two fixes tried on S3, both failing their sanity check (repPred on the smoke tracks), so neither was kept:**
+  - A carry of the tracker's own corrections, turning the counts. The corrections that keep a slightly long period on the music (0.013 frames a cycle on techno-minimal-01) added up as if the music had moved: repPred 0.725 → 0.580.
+  - Alignment by likelihood, turning the counts by the best offset over 2 cycles with an MDL penalty. After 34.65 s the kept kick events sit in two bins (0 and 3), so whole-pattern shifts swapped one for the other back and forth: repPred fell on all three smoke tracks.
+- **Open:** a memory indexed by the tracker's phase can't tell a re-referenced cycle from a moving pattern. It needs the alignment inferred jointly, as a bar-pointer model does; that isn't built. Until then, S3's certainty overstates it after a re-reference, and how much it costs grows with b.
 
 ### 5.4 Loops: each one and why it is safe
 
