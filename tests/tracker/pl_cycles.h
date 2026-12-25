@@ -26,8 +26,11 @@
 // Must-fail mutants (PLS_MUTANT, built by tests/tracker/test_pl_cycles.sh; 0 in every real build): 1 the lag's sign
 // flipped, 2 bins at j P / (len + 1), 5 the frame clock at the loop's 60 fps, 6 the start at the report frame (back
 // ignored), 8 the memory majority read as w > 127 of 255 (two rounded halves each counted), 9 K_q's share of cycles on
-// K_soft read from K_gate's choice. Mutants 3, 4 and 7 are in study_stats.h.
+// K_soft read from K_gate's choice, 10 a family flip read as any change past ratio one (x2 and x4 counted), 11 a period
+// jump at 10% (the phase snap's) instead of 4%, 12 the fold's cycles placed from the signal's bins. Mutants 3, 4 and 7
+// are in study_stats.h.
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
@@ -197,6 +200,59 @@ inline std::vector<blinky_scoring::Cycle> placeCycles(const std::vector<Record>&
     out.reserve(recs.size());
     for (const auto& r : recs) out.push_back(placeCycle(r, lagS));
     return out;
+}
+
+// The chip's fold on the same cycle (the record's reference, plan 4.27): its bins over foldLen (bin j at j / foldLen of
+// the period from the start); a record without a fold (foldLen 0) abstains. chip_pl.h's fold cycles, for the host.
+inline blinky_scoring::Cycle placeFoldCycle(const Record& r, double lagS) {
+    blinky_scoring::Cycle c = placeCycle(r, lagS);
+    const std::vector<long long>& bins = PLS_MUTANT == 12 ? r.bins : r.foldBins;
+    const int n = PLS_MUTANT == 12 ? r.len : r.foldLen;
+    c.times = n > 0 ? blinky_scoring::place(c.start, c.period, bins, n) : std::vector<double>{};
+    c.nb = n;
+    return c;
+}
+
+inline std::vector<blinky_scoring::Cycle> placeFoldCycles(const std::vector<Record>& recs, double lagS) {
+    std::vector<blinky_scoring::Cycle> out;
+    out.reserve(recs.size());
+    for (const auto& r : recs) out.push_back(placeFoldCycle(r, lagS));
+    return out;
+}
+
+// x within 4% of m y, cross-multiplied and inclusive (RhythmSignals::within, in double: the harness's PeriodFamily).
+inline bool within4(double x, double y) { return std::fabs(x - y) <= 0.04 * y; }
+// One x1/x2/x4 family (RhythmSignals::sameFamily).
+inline bool sameFamily(double a, double b) {
+    const double hi = a > b ? a : b, lo = a > b ? b : a;
+    if (PLS_MUTANT == 10) return within4(hi, lo);
+    return within4(hi, lo) || within4(hi, 2.0 * lo) || within4(hi, 4.0 * lo);
+}
+
+// The period's stability (plan 5.3c, item 8's): over consecutive cycle records whose later cycle starts in [from, to)
+// on the labels' clock (placeCycle's start), a family flip when the two periods are not in one x1/x2/x4 family, a
+// period jump when the period moved by more than 4% of the earlier one (PatternLockSignal's switch rate, SW_TOL). Per
+// minute of [from, to).
+struct Stability {
+    long long pairs = 0, flips = 0, jumps = 0;
+    double minutes = 0;
+    double flipsPerMin() const { return minutes > 0 ? static_cast<double>(flips) / minutes : 0.0; }
+    double jumpsPerMin() const { return minutes > 0 ? static_cast<double>(jumps) / minutes : 0.0; }
+};
+
+inline Stability stability(const std::vector<Record>& recs, double lagS, double from, double to) {
+    if (!(to > from)) throw std::runtime_error("a stability span that isn't positive");
+    Stability s;
+    s.minutes = (to - from) / 60.0;
+    for (size_t i = 1; i < recs.size(); i++) {
+        const double start = placeCycle(recs[i], lagS).start;
+        if (start < from || start >= to) continue;
+        const double p0 = recs[i - 1].periodFrames(), p1 = recs[i].periodFrames();
+        s.pairs++;
+        if (!sameFamily(p0, p1)) s.flips++;
+        if (std::fabs(p1 - p0) > (PLS_MUTANT == 11 ? 0.10 : 0.04) * p0) s.jumps++;
+    }
+    return s;
 }
 
 // One --pl-mem-dump line: frame,memories,w_F,w_S3,w_T,template,s3_period,s3_bins|F|S3|T.

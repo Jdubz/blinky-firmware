@@ -2,6 +2,7 @@
 
 #include "RhythmSignals.h"
 #include "RsOwnTime.h"
+#include "S1Cycle.h"
 #include "AudioControl.h"
 #include "../hal/Platform.h"
 
@@ -345,6 +346,7 @@ public:
     // Slot-cache resets on a tempo jump since begin() (BpmJump::resetsSlots; the host harness's slot_resets column).
     uint32_t getSlotResetCount() const { return slotResets_; }
     const RhythmSignals& getRhythmSignals() const { return rhythmSignals_; }
+    const S1Cycle& getS1Cycle() const { return s1c_; }   // 4c (plan 5.3c): the last decision's lock and choice
     const struct PatternSlot& getSlot(int i) const { return slots_[i]; }
     static constexpr int getSlotCount() { return SLOT_COUNT; }
     void resetSlots();
@@ -655,6 +657,9 @@ private:
     int acfBestSource_ = 0;
     int acfBestMultiplier_ = 1;
     bool acfBestDerived_ = false;
+    // 4c (plan 5.3c; S1Cycle.h): the bests kept in S1's lock's family beside the running best above, which stays the
+    // unfiltered decision S1 reads; the host switch S1Cycle::mode() is OFF on the chips (nothing kept, as before)
+    S1Cycle s1c_;
     // Snapshot
     int acfSnapCount_[3] = {0, 0, 0};
     float acfSnapLevelEnv_ = 0.0f;
