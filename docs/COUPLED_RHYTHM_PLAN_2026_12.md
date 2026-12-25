@@ -78,7 +78,7 @@ Everything else is reported only:
 | S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8); L5 done: weak alone, nearly independent of Q | Part C's combination |
 | The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported). L5: held out by track, drum F 0.639 → 0.769 (+0.130 [+0.084, +0.179], 16/2), AUROC 0.877 against strength's 0.719 | 4e its vote, in part C |
 | The hi-hat grid as period evidence (§4.16) | **Built 2026-12-24** (`Tatum.h` in RhythmSignals, stream `tt`, `tok`, `agt`; reported); equals the retired reference exactly; R6 raised to 5 KB for it. L5 done: `tatumOk` leans right where τ is present (6/1 of 12), but τ is present on about a quarter of windows; `agree_t` ≈ `agree` | L6 on the PR; H2 as a coupling in part B, part C's combination |
-| Pumping as kick evidence (§4.19) | Offline (a trade alone) | C++ port, reported |
+| Pumping as kick evidence (§4.19) | **Built 2026-12-25** (`Pumping.h` in RhythmSignals, stream `dk`, `pmp`; reported); equals the retired Python dip and rule exactly (L3); `rsBytes` 5016 | L6 on the PR; its vote as kick evidence in part B, part C's combination |
 | Swing-aware slots (§4.22) | Not built | No reviewed track swings over 25 ms, so nothing can test it yet |
 | Minor-hit flags, section markers, then phrase position, bar vote, breakdown and drop events (§4.20, §4.21) | Waiting on the owner's review time | After the markers |
 
@@ -1474,6 +1474,29 @@ The L5 study (`phase_filter_study.py`, tracker-study mode `phase_filter`) ran af
   - **Mutants, must fail:** a look-ahead stream (the final decision applied before it is made); the rule without the gate; unscored events dropped.
 - **Result (2026-12-06, §9):** every test passed; the AUROC half of the rule is met (10 of 10 pumping tracks), the T3 half is missed (0 of 3 moving-bass tracks up), so **build on the chip: no**. Ranking by `duck` lifts kick-event precision on 13 of 15 tracks, but on only one of the three it was for.
 
+
+#### C++ port (2026-12-25): built on both chips, reported only
+
+The owner's roadmap ports every feature before part C judges them in combination (owner, 2026-12-24); the L5 study's "build on the chip: no" above is not a retirement. `blinky-things/audio/Pumping.h`, a member of `RhythmSignals` fed in `onFrame` with the frame's 11 pre-compressor band means and the un-biased kick events (the kick evidence's inputs), is the one implementation:
+- **The level:** the pad band (bands 3–5, FFT bins 7–19) as the frame dump's bin-weighted mean, 20 log10, in a 32-frame float ring.
+- **The frames:** M3's windows in seconds, at the kick events' known lag (21.7 ms) and each frame ending at f/62.5 s, become whole frames with no ties. For an event at e: pre e−7..e−2; window e+2..e+17, cut at e2−1 by a next event e2 ≤ e+18; late from e+12 (e2−6); decided on e+20 (e2+1). The unit test derives these from the seconds for every e and e2.
+- **The dip and the rule:** as M3 and the L5 study set them (3-frame running median, the return condition; in force with half of the last 32 decided, scored events dipping more than 1 dB; a decided non-dip rejected while in force; unscored never).
+- **Outputs:** stream `dk` (the latest scored event's duck, dB) and `pmp` (pumping in force, null until 32 scored); harness columns `duck`, `pump`, `--pumping-dump` (every decided event: frame, decision frame, scored, duck, rejected, the state it was judged by) and `--pump-band=low` (host only, M3's second band). A lost event fails a harness run.
+- **One implementation:** `ducking_study.dip` and its helpers and `pumping_study`'s rule (`decision_frame`, `in_force`, `rejections`, `ducks_of`) are retired. M3's study, the L5 study and the contribution study's `pump` streams read the chip's dump.
+- **RAM:** `sizeof(RhythmSignals)` 4780 → 5016 B on both chips, under R6's 5 KB.
+
+**Tests (all before any number):**
+- **L1** `tests/unit/test_pumping.cpp`, in CI at -O1 and -Ofast under UBSan, with 9 must-fail mutants (`PUMP_MUTANT`: the raw level, the window from the event, no gate, unscored rejected, the event in its own history, a non-strict 1 dB, a 16-event window, no return condition, the baseline past the event), each caught. Cases:
+  - the level against a double; the frames against the definition in seconds;
+  - a 6 dB duck reads 6 dB, at −40 and −60 dB, and from the onset;
+  - no dip on a flat level, a dip that starts before the event, a dip on the attack's frames only, a continuing decay, a swell, an earlier duck's release;
+  - the window ends at the next event; a close pair unscored; the decision frames;
+  - the rule (32 needed, exactly half, strict 1 dB, unscored ignored, earlier decisions only); a jump in frames.
+- **L2** (`test_ducking_study.py`, `test_pumping_study.py`, on the chip's dump): A12p separates (AUROC ≥ 0.9) and the rule drops bass notes; A12 at 0.5 ± 0.1 with the gate's limit; A1 keeps everything.
+- **L3** (one-off, before the retirement): on A1–A17, A2d, A12h, A12p, A13h, A15c and the 18 reviews, both bands on A12, A12p and the reviews (57 runs, 14,671 events): every decision frame, scoring and rejection equal to the Python's, ducks within 1.2×10⁻⁵ dB.
+- **L4:** on A1–A13, A12h, A12p, A13h, A16 and A17, every harness output byte-identical to staging (rows less the two new columns, signals trace, pattern, ACF and frame dumps).
+- **L5** is the study above (2026-12-06), unchanged by the port: the C++ gives the same ducks and rejections.
+- **L6** on the PR: `dk` and `pmp` in range on both chips, `rsBytes` 5016, `frames_late` 0.
 ### 4.20 Section truth (owner answer 3; prerequisite for the structure items)
 
 **Why:** phrase and structure signals have no truth today: novelty fired twice in 11 labelled tracks (§9). The owner's order (2026-12-04):
@@ -3165,7 +3188,7 @@ The diagnostics (D1–D3) and the synthetic fixture are host-only and cost nothi
 | Hi-hat (tatum) grid (§4.16) | 0.3–0.6 KB (int16 history); as designed ≈ 1.22 KB; **built (2026-12-24): 1032 B measured** (the 4.1 s Q24 ring; no lag table: each lag summed from scratch at a decision) | one ring write per frame; at each decision about 25–35 lag sums of up to 252 int64 MACs (L6 measures it, stage `rsStageUs` 8) |
 | Phase filter (§4.17) | ≈ 0.1 KB; **as designed, ≈ 36 B** (φ, V, the anchor, the period, flags, 8 event phases in Q15), ≈ 85 B with a cached 16-slot template | 1–3 Gaussian terms per frame locked (≤ 48 with V at its bound, ≈ 50–80 µs); the template's alignment per analysis (≈ 10⁴ terms as written) dominates |
 | Two-bar memory (§4.18) | +0.55 KB (S3's bins doubled), or 64 B (a 4 × 4 table). **Built as (b): +764 B measured** (the patterns the table indexes are 712 B of it) | as S3, per cycle |
-| Pumping score (§4.19) | ≈ 0.1 KB | O(1) per frame and per event |
+| Pumping score (§4.19) | built: 236 B measured (the pad band's 32 levels, 4 events in flight, the rule's 32-event bits) | O(1) per frame (one log10); per event, medians of at most 16 |
 | Phrase position (§4.21a) | ≈ 16 B | O(1) per bar |
 | Multi-cue bar vote (§4.21b) | ≈ 0.2 KB | O(1) per frame |
 | Breakdown and drop events (§4.21c) | ≈ 16 B | O(1) per frame |

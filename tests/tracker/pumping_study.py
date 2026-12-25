@@ -7,21 +7,23 @@ own deciding measurement comes first: does ranking the chip's kick events by the
 M3's reference function ducking_study.dip, frozen) lift kick-event precision on reggaeton, dnb-liquid and amapiano
 (the moving-bass tracks it is for) and across the reviews; and what does using it as evidence do to T3?
 
-Per review, one harness run at the device level (pattern bias 0.3, the default) with the signals trace and the frame
-dump (pre-compressor band levels r0..r10).
+Per review, one harness run at the device level (pattern bias 0.3, the default) with the signals trace and the
+pumping dump (--pumping-dump: the chip's Pumping.h, every decided kick event's duck and rule).
 
 Events: the chip's kick events (its RhythmSignals' kick-event count steps), placed on the label clock at the kick
 events' known lag (harness_lag.KICK_EVENT_S; the search is the cross-check). K: a human kick within +-50 ms; B: none
-(ducking_study.classes). duck: ducking_study.dip in the pad band, anchored on the label clock as M3 anchored it; nan
-(unscored) when the next event follows within about 130 ms.
+(ducking_study.classes). duck: the chip's (Pumping.h: M3's dip in the pad band, at the known lag; nan when unscored,
+the next event within about 130 ms). Until 2026-12-25 the dip and the rule were Python here and in ducking_study; the
+C++ matched them on the scenarios and the 18 reviews (every decision, scoring and rejection; ducks within 1.2e-5 dB)
+before they were retired.
 
 The ranking (the first question): within-track AUROC of duck, K against B; precision of the events dipping more than 0,
 1 and 3 dB against all events; the share kept.
 
 Using it as evidence (the second): a label-free, causal rule, set before any review was measured, on the synthetic
-A12p (a kick-keyed duck) and A12 and A1 (none):
+A12p (a kick-keyed duck) and A12 and A1 (none), now the chip's (Pumping.h):
   decided   an event's duck is known once its window has ended (the next event or 300 ms after its onset) and the
-            frame holding the window's last centre has ended (decision_frame)
+            frame holding the window's last centre has ended (Pumping::frames)
   in force  pumping is in force while at least SHARE (half) of the last WINDOW (32) decided, scored events dipped
             more than THETA_DB (1 dB: M3's "dipping" criterion); fewer than 32 decided: not in force. Set on the
             synthetic scenarios only: on A12 (no sidechain) a third of the events dip more than 1 dB from the bass
@@ -71,11 +73,6 @@ import snare_memory_study as M  # noqa: E402
 import verdict as V  # noqa: E402
 
 FPS = 62.5
-BAND = "pad"
-THETA_DB = 1.0
-WINDOW = 32
-SHARE = (1, 2)
-UNSCORED_KEPT = True
 PUMP_DB = 1.0
 MIN_CLASS = 10
 BAR_DROP = 0.02
@@ -96,37 +93,30 @@ def precision_above(ducks, is_k, thr: float) -> tuple[float | None, int]:
     return (float(k[m].mean()) if m.any() else None), int(m.sum())
 
 
-def decision_frame(onset: float, next_onset: float, lag: float) -> int:
-    """The frame by which an event's duck is known (harness clock): its window ends at the next event or 300 ms after
-    the onset (label clock), and the frame holding the window's last centre ends half a frame later."""
-    end = min(onset + D.AFTER_S[1], next_onset)
-    return int(math.ceil((end + lag + D.FRAME_S / 2) * FPS - 1e-9))
+NEVER = 1 << 40   # the decision frame of an event the run ended before deciding: pending for good
 
 
-def in_force(ducks_decided) -> bool:
-    """Pumping in force: at least SHARE of the last WINDOW decided, scored events dipped more than THETA_DB."""
-    d = [x for x in ducks_decided if np.isfinite(x)]
-    if len(d) < WINDOW:
-        return False
-    n = sum(x > THETA_DB for x in d[-WINDOW:])
-    return n * SHARE[1] >= WINDOW * SHARE[0]
+def read_dump(path) -> np.ndarray:
+    """The chip's --pumping-dump: frame, decided, scored, duck (nan unscored), rejected, in_force per decided event."""
+    c = np.genfromtxt(path, delimiter=",", names=True, ndmin=1)
+    return c if c.dtype.names else np.zeros(0, dtype=[(n, float) for n in
+                                                         ("frame", "decided", "scored", "duck", "rejected", "in_force")])
 
 
-def rejections(ducks, dec) -> list[bool]:
-    """Per event (in event order): rejected or not, each from the events decided before it (decision order)."""
-    order = sorted(range(len(ducks)), key=lambda i: (dec[i], i))
-    out = [False] * len(ducks)
-    history: list[float] = []
-    for i in order:
-        d = ducks[i]
-        if not np.isfinite(d):
-            out[i] = not UNSCORED_KEPT
-        elif d > THETA_DB:
-            out[i] = False
-        else:
-            out[i] = in_force(history)
-        history.append(d)
-    return out
+def chip_rule(ev_frames: list[int], dump: np.ndarray) -> tuple[np.ndarray, list[int], list[bool], np.ndarray]:
+    """The chip's pumping score aligned to its kick events (in time order): (duck, decision frame, rejected, the
+    rule's in-force state each was judged by). The dump holds the events decided by the run's end, in order: a prefix
+    of the events; the rest are pending for good (decision NEVER, duck nan, never rejected)."""
+    n = len(dump)
+    if [int(x) for x in dump["frame"]] != [int(e) for e in ev_frames[:n]]:
+        raise ValueError("the pumping dump's events are not the chip's kick events")
+    m = len(ev_frames)
+    duck = np.full(m, np.nan)
+    duck[:n] = np.where(dump["scored"] > 0, dump["duck"], np.nan)
+    dec = [int(x) for x in dump["decided"]] + [NEVER] * (m - n)
+    rej = [bool(x) for x in dump["rejected"]] + [False] * (m - n)
+    force = np.r_[dump["in_force"] > 0, np.zeros(m - n, bool)]
+    return duck, dec, rej, force
 
 
 def causal_stream(events: list[int], dec: list[int], reject: list[bool]):
@@ -146,26 +136,19 @@ def kick_event_frames(run: X.Run) -> list[int]:
     return out
 
 
-def ducks_of(frames: np.ndarray, ev_frames: list[int], lag: float) -> tuple[np.ndarray, np.ndarray, list[int]]:
-    """(onsets on the label clock, duck per event, decision frame per event); events in time order."""
-    on = np.asarray(ev_frames, float) / FPS - lag
-    if np.any(np.diff(on) < 0):
-        raise ValueError("events must be in time order")
-    d = D.dips(frames["t"].astype(float), D.band_level_db(frames, BAND), on)
-    nxt = np.append(on[1:], math.inf)
-    return on, d, [decision_frame(o, n, lag) for o, n in zip(on, nxt)]
-
-
 def recall(events_label: np.ndarray, kicks: np.ndarray) -> float | None:
     if not len(kicks):
         return None
     return float(np.mean(D.classes(np.asarray(kicks, float), np.asarray(events_label, float))))
 
 
-def event_table(frames: np.ndarray, ev_frames: list[int], kicks_label, lag: float, t_min: float, t_max: float) -> dict:
-    """The ranking and the rule's effect on the events in [t_min, t_max] (label clock)."""
-    on, d, dec = ducks_of(frames, ev_frames, lag)
-    rej = np.asarray(rejections(list(d), dec), bool)
+def event_table(ev_frames: list[int], dump: np.ndarray, kicks_label, lag: float, t_min: float, t_max: float) -> dict:
+    """The ranking and the chip's rule's effect on its kick events in [t_min, t_max] (label clock)."""
+    on = np.asarray(ev_frames, float) / FPS - lag
+    if np.any(np.diff(on) < 0):
+        raise ValueError("events must be in time order")
+    d, _, rej, _ = chip_rule(ev_frames, dump)
+    rej = np.asarray(rej, bool)
     kicks = np.asarray(kicks_label, float)
     w = (on >= t_min) & (on <= t_max)
     kw = kicks[(kicks >= t_min) & (kicks <= t_max)]
@@ -211,7 +194,9 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
-    files = X.harness(exe, pcm, tmpd / stem, ["--onset-pattern-bias=0.3"], fps=fps)
+    pump = tmpd / stem / "pump.csv"
+    files = X.harness(exe, pcm, tmpd / stem, ["--onset-pattern-bias=0.3", f"--pumping-dump={pump}"], fps=fps)
+    files["pump"] = pump
     run = X.load(files)
     end = float(len(run.f_rows)) / FPS
     ev = kick_event_frames(run)
@@ -219,17 +204,16 @@ def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dic
     ev_s = np.asarray(ev, float) / FPS
     chk = HL.known(ev_s[ev_s >= WARMUP_S], kicks, end - WARMUP_S, HL.KICK_EVENT_S, f"{stem} kick events")
     lag = chk.lag_s
-    table = event_table(run.frames, ev, labels.kicks, lag, WARMUP_S, end - lag)
-    _, d, dec = ducks_of(run.frames, ev, lag)
-    rej = rejections(list(d), dec)
+    dump = read_dump(pump)
+    table = event_table(ev, dump, labels.kicks, lag, WARMUP_S, end - lag)
+    _, dec, rej, force = chip_rule(ev, dump)
     starts = C.span_window_starts(end - lag)
     provs = {"all": M.kick_provider(run), "ducked": causal_stream(ev, dec, rej),
              "ducked_decided": M.constant([e for e, r in zip(ev, rej) if not r]),
              "human": M.constant([int(round((k + lag) * FPS)) for k in labels.kicks])}
     t3 = M.shared_means({s: M.t3s_windows(run, p, kicks, starts, lag) for s, p in provs.items()})
     out = {"track": stem, **chk.as_dict(), "events": table, "T3": t3, "fold_T3_h1": fold_t3(run, kicks, starts, lag),
-           "in_force_share": round(float(np.mean([in_force([x for x, dd in zip(d, dec) if dd <= f])
-                                                   for f in dec[::8]])), 3) if dec else None}
+           "in_force_share": round(float(np.mean(force[:len(dump)])), 3) if len(dump) else None}
     for p in list(files.values()) + [pcm]:
         Path(p).unlink(missing_ok=True)
     return out
