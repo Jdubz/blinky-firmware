@@ -2060,21 +2060,27 @@ void SerialConsole::streamTick() {
                     const RhythmSignals& rs = audioCtrl_->getRhythmSignals();
                     // S5 (plan 4.8): synchrony ("sy") and its running signed offset in ms ("dph"), null until a
                     // kick event was placed on the fold's predictions. The onset verifier ("vp"): the last scored
-                    // picked onset's hit score (SnareScore::pHit), null until one was scored.
-                    const float vals[11] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
+                    // picked onset's hit score (SnareScore::pHit), null until one was scored. The hi-hat grid (plan
+                    // 4.16), as of the last decision: the tatum in frames ("tt", null when absent) and S2's agreement
+                    // with its vote added ("agt", null as "agr"); "tok" below.
+                    const float vals[13] = {rs.lockPeriod(), rs.lockSupport(), rs.agree(), rs.agreeLock(),
                                             rs.repPred(), rs.repN(), rs.peakiness(), rs.trust(),
-                                            rs.sync(), rs.syncPhaseMs(), rs.verifyP()};
-                    const bool have[11] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
+                                            rs.sync(), rs.syncPhaseMs(), rs.verifyP(), rs.tatum(), rs.agreeT()};
+                    const bool have[13] = {rs.lockPeriod() > 0.0f, rs.hasLockSupport(), rs.hasAgree(), rs.hasAgreeLock(),
                                            rs.hasRepPred(), rs.hasRepN(), rs.hasPeakiness(), rs.hasTrust(),
-                                           rs.hasSync(), rs.hasSync(), rs.hasVerify()};
-                    static const char* const keys[11] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
+                                           rs.hasSync(), rs.hasSync(), rs.hasVerify(), rs.hasTatum(), rs.hasAgreeT()};
+                    static const char* const keys[13] = {",\"lp\":", ",\"lsup\":", ",\"agr\":", ",\"agl\":",
                                                          ",\"rp\":", ",\"rn\":", ",\"fpk\":", ",\"tq\":",
-                                                         ",\"sy\":", ",\"dph\":", ",\"vp\":"};
-                    for (int vi = 0; vi < 11; vi++) {
+                                                         ",\"sy\":", ",\"dph\":", ",\"vp\":", ",\"tt\":", ",\"agt\":"};
+                    for (int vi = 0; vi < 13; vi++) {
                         line.print(keys[vi]);
                         if (!have[vi]) line.print(F("null"));
                         else line.printFloat(vals[vi], 3);
                     }
+                    // the last decision's period a tatum multiple ("tok": 1 or 0; null without tau or a period)
+                    line.print(F(",\"tok\":"));
+                    if (!rs.hasTatumOk()) line.print(F("null"));
+                    else line.print(rs.tatumOk() ? 1 : 0);
                     line.print(F(",\"s3x\":"));   // cycles too long for S3's bins (not measured, by design)
                     line.print(rs.s3SkippedLong());
                     // The kick evidence (plan 4.25): the share of decided kick events confirmed as percussive, an 8 s

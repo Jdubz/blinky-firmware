@@ -5,9 +5,9 @@ the flags on the harness's own decisions.
              without T3s are left out of condition 4, not counted as 0
   mutants    the bar without the period-loss condition, without the per-track drop, or blind to T3s passes a row set
              it must fail
-  flags      (harness) on A13h the reference's agree on the chip's votes equals the chip's agree at every decision (so
-             agree_t differs from it only by the tatum vote), tatumOk is nan exactly where tau is absent, and agree_t
-             equals agree where tau is absent
+  flags      (harness) on A13h and A1 the study's flags are the chip's own at its decisions (--tatum-decisions): agree
+             equals the signals trace's at every decision, tatumOk is nan exactly where tau is absent or there is no
+             period, and agree_t equals agree where tau is absent
 """
 
 from __future__ import annotations
@@ -116,27 +116,28 @@ EXE = os.environ.get("TRACKER_HARNESS")
 
 @pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 @pytest.mark.parametrize("name", ["A13h", "A1"])
-def test_flags_on_the_chips_votes(name, tmp_path):
+def test_flags_are_the_chips(name, tmp_path):
+    """The study's flags are the chip's values at its own decisions: one per D call of the signals trace, at its
+    frame, agree equal to the trace's (the chip's S2), tatumOk nan exactly where tau is absent or there is no period."""
     pcm, _ = S.scenario(name)
     p = tmp_path / "a.pcm"
     pcm.tofile(p)
     r = W.whatif(EXE, p, tmp_path, ())
-    run = r["off"].run
+    v = r["off"]
+    flags = TS.decision_flags(v)
+    d_calls = [(int(i[0]), float(i[1]), o[X.O_AGREE]) for k, i, o in v.run.trace if k == "D"]
+    assert len(flags) == len(d_calls) > 100
     tau_by = dict(zip(r["sframe"].tolist(), r["tau"].tolist()))
-    flags = TS.decision_flags(run, tau_by)
-    chip = [o[X.O_AGREE] for k, _, o in run.trace if k == "D"]
-    frames = [int(i[0]) for k, i, _ in run.trace if k == "D"]
-    assert len(flags) == len(chip) > 100
-    same = [(math.isnan(a) and math.isnan(c)) or (not math.isnan(a) and abs(a - c) <= 1e-6)
-            for (_, _, _, a), c in zip(flags, chip)]
-    assert all(same), f"{same.count(False)} decisions differ from the chip's agree"
-    absent = [not math.isfinite(tau_by.get(f, float("nan"))) for f in frames]
-    for (_, ok, a_t, a), ab in zip(flags, absent):
-        assert math.isnan(ok) == ab or (not ab and math.isnan(ok))   # nan where tau is absent (or no period)
-        if ab:
+    for (t, ok, a_t, a), (frame, g, chip_agree) in zip(flags, d_calls):
+        assert abs(t * TS.FPS - frame) < 1e-6
+        assert (math.isnan(a) and math.isnan(chip_agree)) or abs(a - chip_agree) <= 1e-6
+        absent = not math.isfinite(tau_by[frame])
+        assert math.isnan(ok) == (absent or not g > 0)
+        if absent:
             assert (math.isnan(a_t) and math.isnan(a)) or a_t == a
-    print(f"\n{name}: {len(flags)} decisions, tau absent on {np.mean(absent):.3f}, tatumOk true on "
-          f"{np.nanmean([f[1] for f in flags]) if not all(absent) else float('nan'):.3f}")
+    oks = [f[1] for f in flags if not math.isnan(f[1])]
+    print(f"\n{name}: {len(flags)} decisions, tatumOk measured on {len(oks)}, true on "
+          f"{np.mean(oks) if oks else float('nan'):.3f}")
 
 
 # --- the review's measurements (2026-12-07) ---------------------------------------------------------------------------

@@ -393,11 +393,8 @@ def _fold_pf(ctx: Ctx) -> list:
 
 
 def h2_run(ctx: Ctx) -> tuple[X.Run, list]:
-    import tatum_ref as T
-    fr = ctx.run.frames
-    tf = ctx.d / "tau.txt"
-    T.write_tatum_file(tf, np.asarray(fr["sframe"], int), T.tatum_series(np.asarray(fr["highflux"], np.float32)))
-    return ctx.variant("H2", ["--frame-features-exact=1", f"--tatum={tf}", f"--tatum-filter={T.H2}"])
+    import tatum_whatif as TW
+    return ctx.variant("H2", ["--frame-features-exact=1", f"--tatum-filter={TW.H2}"])   # the chip's own tau
 
 
 @feature("fold_H2", "onset", "timing", "the fold at the cycles of the hi-hat grid's H2 what-if")
