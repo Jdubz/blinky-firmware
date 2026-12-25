@@ -802,9 +802,22 @@ jobs:
 
     # Every tempo decision on edm/ (incremental tables, spread over the acfPeriodMs cycle)
     # must equal the old batch runAcf's on the same snapshot (tests/tracker/acf_reference.h):
-    # same period, multiplier and source, periodF within 1e-3 frames, phase within 1e-4.
+    # same period, multiplier and source, periodF within 1e-3 frames, phase within 1e-4 (tests/tracker/acf_gate.cpp).
+    # First its own must-fail check on one track: each fault acf_gate_fake.sh puts in the trace must fail it.
     - name: Tempo decisions equal the batch ACF (edm/)
-      run: python tests/tracker/acf_equivalence.py --harness build/tracker_harness
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread tests/tracker/acf_gate.cpp -o build/acf_gate
+        FFMPEG="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
+        export ACF_HARNESS=build/tracker_harness
+        for m in ok onerow; do
+          ACF_FAKE=$m build/acf_gate --harness tests/tracker/acf_gate_fake.sh --ffmpeg "$FFMPEG" --tracks trance-party > /dev/null
+        done
+        for m in period nan novalid empty none; do
+          if ACF_FAKE=$m build/acf_gate --harness tests/tracker/acf_gate_fake.sh --ffmpeg "$FFMPEG" --tracks trance-party > build/acf_fake_$m.txt; then
+            echo "the ACF gate passed a trace with fault '$m': it can't catch it"; exit 1
+          fi
+        done
+        build/acf_gate --harness build/tracker_harness --ffmpeg "$FFMPEG"
 
     # The restored build (plan 4.28): the cycle choice and the pattern-sequence table back from their own C++ (removed
     # in #402), host harness only. The contribution tests read it.
@@ -826,8 +839,18 @@ jobs:
     - name: On-chip rhythm signals vs the independent references and the mirror, R3, L4 (every corpus track)
       run: python tests/tracker/rhythm_signals_corpus.py --harness build/tracker_harness --json rhythm_signals_corpus.json
 
+    # tests/tracker/stress_gate.cpp; first its own must-fail check: a fake harness with each fault must fail it.
     - name: UBSan stress (silence, gap, clip, noise, hum, clicks at 15/60/250 fps)
-      run: python tests/tracker/run_stress.py --harness build/tracker_harness_ubsan
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/tracker/stress_gate.cpp -o build/stress_gate
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/tracker/stress_gate_fake.cpp -o build/stress_gate_fake
+        STRESS_FAKE=ok build/stress_gate build/stress_gate_fake > /dev/null
+        for m in exit3 sanitizer norows nanbpm pinned hijack; do
+          if STRESS_FAKE=$m build/stress_gate build/stress_gate_fake > build/stress_fake_$m.txt; then
+            echo "the stress gate passed a fake harness with fault '$m': it can't catch it"; exit 1
+          fi
+        done
+        build/stress_gate build/tracker_harness_ubsan
 
     # CPU cost model calibrated to porkpie_hat (tests/tracker/README.md). The
     # device build (NN off) must leave the renderer its frame rate: 177 fps
@@ -1032,7 +1055,9 @@ jobs:
     - name: Stress (silence, gap, clip, noise, hum, clicks) under ASan
       env:
         ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
-      run: python tests/tracker/run_stress.py --harness build/tracker_harness_asan
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/tracker/stress_gate.cpp -o build/stress_gate
+        build/stress_gate build/tracker_harness_asan
 
   tracker-harness-nn:
     name: Tracker Harness with real onset NN (host TFLite Micro)
@@ -1086,7 +1111,9 @@ jobs:
         bash tests/tracker/build_host_nn.sh --out build/host_nn
 
     - name: Stress run with the NN path
-      run: python tests/tracker/run_stress.py --harness build/host_nn/tracker_harness_nn
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/tracker/stress_gate.cpp -o build/stress_gate
+        build/stress_gate build/host_nn/tracker_harness_nn
 
     # The embedded model must initialize: a refused model (e.g. the 80-mel
     # v36 export, initError 5) silently runs every device on the fallback

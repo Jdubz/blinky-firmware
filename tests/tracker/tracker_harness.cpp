@@ -388,7 +388,7 @@ void harnessFrameHook(void*) {
 // ---- Tempo decision trace (--acf-trace=PATH, ACF equivalence) ----
 // One row per decision: the firmware's (incremental tables, spread over the
 // cycle) and the old batch runAcf's (tests/tracker/acf_reference.h) on the
-// same snapshot. tests/tracker/acf_equivalence.py summarizes them.
+// same snapshot. tests/tracker/acf_gate.cpp gates them.
 namespace AcfTraceDump {
 FILE* out = nullptr;
 FILE* snapshots = nullptr;   // --acf-snapshots=PATH: each valid decision's source-0 snapshot (plan 4g, L3)
