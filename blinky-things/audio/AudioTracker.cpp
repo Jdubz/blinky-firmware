@@ -2,6 +2,7 @@
 #include "../types/BlinkyAssert.h"
 #include "HostCostHook.h"
 #include "BpmJump.h"
+#include "SeedTemplates.h"
 #include <math.h>
 #include <string.h>
 
@@ -11,22 +12,9 @@
 
 static constexpr float TWO_PI_F = 6.28318530718f;
 
-// Cold-start template bank: 8 common rhythmic patterns (16 bins = 16th-note resolution).
-// Used ONLY for 1-bar seeding during cold start — not for runtime matching or caching.
-// ~512 bytes flash. Each pattern normalized to sum ~1.0.
-static constexpr int NUM_SEED_TEMPLATES = 8;
-static constexpr int SEED_TEMPLATE_BINS = 16;
+// Cold-start template bank (SeedTemplates.h, shared with the pattern lock signal's K_MEM): used ONLY for 1-bar seeding
+// during cold start, not for runtime matching or caching.
 static_assert(SLOT_BINS == SEED_TEMPLATE_BINS, "SLOT_BINS must match SEED_TEMPLATE_BINS for cosine similarity");
-static const float SEED_TEMPLATES[NUM_SEED_TEMPLATES][SEED_TEMPLATE_BINS] = {
-    {0.25f,0.0f,0.0f,0.0f, 0.25f,0.0f,0.0f,0.0f, 0.25f,0.0f,0.0f,0.0f, 0.25f,0.0f,0.0f,0.0f},  // 4otf
-    {0.20f,0.0f,0.0f,0.0f, 0.30f,0.0f,0.0f,0.0f, 0.20f,0.0f,0.0f,0.0f, 0.30f,0.0f,0.0f,0.0f},  // backbeat
-    {0.35f,0.0f,0.0f,0.0f, 0.0f,0.0f,0.0f,0.0f,  0.35f,0.0f,0.0f,0.0f, 0.15f,0.0f,0.0f,0.15f}, // halftime
-    {0.20f,0.0f,0.0f,0.15f,0.0f,0.0f,0.20f,0.0f,  0.10f,0.0f,0.0f,0.0f, 0.15f,0.0f,0.20f,0.0f}, // breakbeat
-    {0.15f,0.0f,0.10f,0.0f,0.15f,0.0f,0.10f,0.0f,  0.15f,0.0f,0.10f,0.0f,0.15f,0.0f,0.10f,0.0f}, // 8th note
-    {0.25f,0.0f,0.10f,0.0f,0.0f,0.0f,0.0f,0.0f,   0.30f,0.0f,0.0f,0.10f,0.0f,0.0f,0.15f,0.10f}, // dnb
-    {0.20f,0.0f,0.0f,0.15f,0.0f,0.0f,0.20f,0.0f,  0.0f,0.0f,0.0f,0.15f, 0.20f,0.0f,0.0f,0.10f}, // dembow
-    {0.50f,0.0f,0.0f,0.0f, 0.0f,0.0f,0.0f,0.0f,  0.10f,0.0f,0.0f,0.0f, 0.20f,0.0f,0.0f,0.20f},  // sparse
-};
 
 static inline float clampf(float v, float lo, float hi) {
     if (v < lo) return lo;

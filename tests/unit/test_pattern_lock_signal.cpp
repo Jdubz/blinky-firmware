@@ -150,7 +150,7 @@ static void testSize() {
     std::printf("sizeof(PatternLockSignal) = %zu, sizeof(RhythmSignals) = %zu\n", sizeof(PatternLockSignal),
                 sizeof(RhythmSignals));
     // 1328 B on the host (the rings 272 + 136 B, three masks, two checks with their open runs: the signal's and the
-    // fold's; K_SOFT's 160 candidates of 3 B; K_GATE's switch count and choice)
+    // fold's; K_SOFT's 160 candidates of 3 B; K_GATE's switch count and choice; K_MEM's memories and weights, 4 B)
     CHECK(sizeof(PatternLockSignal) <= 1328, "PatternLockSignal %zu B over its 1328 B share", sizeof(PatternLockSignal));
     CHECK(sizeof(RhythmSignals) <= 5120, "RhythmSignals %zu B over R6 (5 KB, owner 2026-12-24)", sizeof(RhythmSignals));
 }
