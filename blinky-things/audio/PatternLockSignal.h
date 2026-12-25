@@ -277,6 +277,34 @@ public:
     // AudioTracker's patterns fit, static_assert there).
     int foldLen() const { return haveCur_ ? foldLen_ : 0; }
     bool foldPredicted(int j) const { return j >= 0 && j < foldLen_ && bitAt(foldMask_, (uint32_t)j); }
+    // S5's input (plan 4.8; RhythmSignals' Synchrony): the signed offset, in frames, of an event at `frame` from the
+    // nearest bin the fold predicts, over the cycle in force and the one either side of it (each the cycle's bins
+    // shifted a period). False when there is none to place (no cycle, no fold, or none of its bins predicted). Causal:
+    // the cycle in force when the event is heard, so an event just before a report is placed on the cycle ending.
+    // Halfway between two positions the earlier wins (the event is late): of two equally near, the positive offset is
+    // kept. The scan isn't in time order across the cycle boundary (bin 0's next-cycle copy comes before the later bins),
+    // so the tie is decided by the sign, not by which came first (review, 2026-12-24).
+    bool foldOffset(uint32_t frame, float& offsetFrames) const {
+        if (!haveCur_ || foldLen_ <= 0 || curPQ_ <= 0) return false;
+        // the event relative to the cycle's start, Q16 (a signed 32-bit frame difference: events are recent)
+        const int64_t e = (int64_t)(int32_t)(frame - curFrame_) * Q + curBackQ_;
+        bool found = false;
+        int64_t best = 0;
+        // mutant 33: the signal's own bins instead of the fold's
+        const uint8_t* m = PL_MUTANT == 33 ? mask_ : foldMask_;
+        const int n = PL_MUTANT == 33 ? curLen_ : foldLen_;
+        for (int j = 0; j < n; j++) {
+            if (!bitAt(m, (uint32_t)j)) continue;
+            const int64_t at = offsetQ(j, curPQ_, n);
+            for (int k = PL_MUTANT == 32 ? 0 : -1; k <= (PL_MUTANT == 32 ? 0 : 1); k++) {   // mutant 32: this cycle only
+                const int64_t d = e - (at + (int64_t)k * curPQ_);
+                const int64_t ad = d < 0 ? -d : d, ab = best < 0 ? -best : best;
+                if (!found || ad < ab || (ad == ab && d > best)) best = d, found = true;
+            }
+        }
+        if (found) offsetFrames = (float)best / (float)Q;
+        return found;
+    }
     bool foldLocked() const { return ref_.locked; }
     int foldHits() const { return popcount16((uint16_t)(ref_.hist & lowMask(ref_.histN))); }
     int foldHistoryLength() const { return ref_.histN; }

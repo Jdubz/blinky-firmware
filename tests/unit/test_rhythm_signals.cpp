@@ -22,6 +22,9 @@
  *      each that must fail.
  *   8. Agreement needs kick events in the last 2 s, like S1's decisions (undefined on room noise).
  *  (13 and 14, the pattern-sequence table's and the cycle choice's cases, went with them on 2026-12-08.)
+ *  15. S5, phase synchrony (plan 4.8): the cap (an uncapped copy must fail it), +40 ms settles at cos(0.4 pi) and
+ *      +40 ms, beyond the clamp counts as the clamp, uniform offsets settle at -(1 - 200 ms / D) at two spacings, no
+ *      clock; through RhythmSignals, kicks on the fold's positions reach the cap and no fold places nothing.
  *   7. The high-band picker fires at the scale of its real input (getHighFlux, a per-bin mean: peaks of 0.003-0.02
  *      on the reviews). Until 2026-12-03 HIGH_DELTA was the kick delta (0.02) and it never fired on the chip.
  *
@@ -31,6 +34,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 
 #ifndef ARDUINO_ARCH_NRF52
 #define ARDUINO_ARCH_NRF52 1   // hal/Platform.h: RhythmSignals owns the snare score; the host builds the nRF52840's
@@ -860,6 +864,87 @@ static void testKickEvidenceKnownAnswers() {
     }
 }
 
+// --- S5, phase synchrony (plan 4.8): Synchrony's known answers, and RhythmSignals' use of it ---
+// A copy without the cap: the plan's must-fail variant of the cap check.
+struct SynchronyNoCap : Synchrony {
+    void update(float offsetMs) {
+        float u = offsetMs / CLAMP_MS;
+        if (u > 1.0f) u = 1.0f;
+        if (u < -1.0f) u = -1.0f;
+        s -= ETA * (s - cosf(3.14159265f * u));
+        dMs += ETA * (u * CLAMP_MS - dMs);
+        n++;
+    }
+};
+template <class S>
+static bool capHolds() {   // events on their positions: s rises to the cap and stays there, never above it
+    S sy;
+    bool never = true;
+    for (int i = 0; i < 200; i++) {
+        sy.update(0.0f);
+        never = never && sy.s <= Synchrony::CAP;
+    }
+    return never && sy.s == Synchrony::CAP;
+}
+// Offsets uniform within +-D/2 (positions D apart): within the clamp the cosine averages 0 and every offset beyond it
+// counts -1, so s settles at -(1 - 200 ms / D). The mean of s over events 200-1200.
+static float uniformMean(float dMs) {
+    Synchrony sy;
+    uint32_t x = 12345u;
+    double sum = 0.0;
+    for (int i = 0; i < 1200; i++) {
+        x = x * 1664525u + 1013904223u;   // a fixed LCG: the same draws every run
+        sy.update(((float)(x >> 8) / 16777216.0f - 0.5f) * dMs);
+        if (i >= 200) sum += sy.s;
+    }
+    return (float)(sum / 1000.0);
+}
+static void testSynchronyKnownAnswers() {
+    CHECK(!Synchrony().has(), "a fresh Synchrony has no value");
+    CHECK(capHolds<Synchrony>(), "events on their positions: s at the cap");
+    CHECK(!capHolds<SynchronyNoCap>(), "the uncapped variant passes the cap check: the check can't fail");
+    Synchrony late;
+    for (int i = 0; i < 200; i++) late.update(40.0f);
+    CHECK(std::fabs(late.s - cosf(0.4f * 3.14159265f)) < 1e-4f && std::fabs(late.dMs - 40.0f) < 1.0f,
+          "all +40 ms: s %g (want %g), dMs %g (want 40)", late.s, cosf(0.4f * 3.14159265f), late.dMs);
+    Synchrony beyond;
+    for (int i = 0; i < 200; i++) beyond.update(-150.0f);
+    CHECK(std::fabs(beyond.s + 1.0f) < 1e-4f && std::fabs(beyond.dMs + 100.0f) < 1e-3f,
+          "beyond the clamp counts as the clamp: s %g (want -1), dMs %g (want -100)", beyond.s, beyond.dMs);
+    for (float dMs : {469.0f, 300.0f}) {
+        const float got = uniformMean(dMs), want = -(1.0f - 200.0f / dMs);
+        CHECK(std::fabs(got - want) < 0.05f, "uniform offsets, positions %g ms apart: s %g, want %g", dMs, got, want);
+    }
+    Synchrony a, b;   // no clock: the update depends only on the state before it, whatever time has passed
+    a.update(10.0f);
+    b = a;
+    a.update(-20.0f);
+    b.update(-20.0f);
+    CHECK(a.s == b.s && a.dMs == b.dMs && a.n == 2, "the same state and offset give the same update");
+}
+// Through RhythmSignals: a kick every 30 frames (its bass flux and onset together), a cycle reported on each kick with
+// a fold peaking on bin 0. Every event sits on a predicted position, so synchrony reaches the cap with no offset;
+// without the fold no event is placed.
+static void testSynchronyInRhythmSignals() {
+    for (bool withFold : {true, false}) {
+        RhythmSignals r;
+        float fold[30];
+        for (int j = 0; j < 30; j++) fold[j] = j == 0 ? 1.0f : 0.1f;
+        float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
+        for (uint32_t f = 0; f < 2000; f++) {
+            const bool k = f % 30 == 0;
+            r.onFrame(f, k ? 1.0f : 0.0f, 0.0f, k ? 20.0f : 0.0f);
+            if (k && f > 0) r.onCycle(f, 0.0f, 30.0f, a, b, withFold ? fold : nullptr, withFold ? 30 : 0);
+        }
+        if (withFold)
+            CHECK(r.hasSync() && r.syncEvents() > 50 && r.sync() >= 0.9f && std::fabs(r.syncPhaseMs()) < 1.0f,
+                  "on the predictions: has %d events %u sync %g dph %g", r.hasSync(), (unsigned)r.syncEvents(),
+                  r.sync(), r.syncPhaseMs());
+        else
+            CHECK(!r.hasSync() && r.syncEvents() == 0, "no fold: %u events placed", (unsigned)r.syncEvents());
+    }
+}
+
 int main() {
     testUptime();
     testQuietGapCantAlias();
@@ -894,6 +979,8 @@ int main() {
     testKickEvidenceKnownAnswers();
     testCutShortCycleLearnsHeardBins();
     testOverlapKickLearnedOnce();
+    testSynchronyKnownAnswers();
+    testSynchronyInRhythmSignals();
     std::printf("sizeof(RhythmSignals) %zu B, of which KickEvidence %zu B, SnareScore %zu B\n", sizeof(RhythmSignals),
                 sizeof(KickEvidence), sizeof(SnareScore));
     if (failures) {

@@ -35,7 +35,7 @@ Still as described: the period decision is applied blindly (G1), `plpConfidence_
    - **S3:** section memory over each cycle (cycles start at counted accents, `signalsCycle`). Q8 hit/miss counts per bin of about 32 ms, at most 88 bins, no forgetting, a count ceiling, an exact remap within a family, a reset across families or after 30 s of silence, a partial reset on novelty, and one-bin jitter snapped. Outputs `repPred` and `repN`.
    - **Fold peakiness:** `(max − mean)/max` of the PLP pattern.
 2. **Inputs:** bass flux, high-band flux, SuperFlux (B1, B2); each decision's period and per-source lags (B6–B8); the phase wrap (B10); the PLP pattern (B9). Never picked onsets (plan R3).
-3. **Outputs:** debug stream `lp`, `lsup`, `agr`, `agl`, `rp`, `rn`, `fpk` (null until measured, from explicit flags: no NaN, since the core builds with -Ofast) and `s3x`, and harness columns `lock_period` … `peakiness`. **No consumer in the firmware.**
+3. **Outputs:** debug stream `lp`, `lsup`, `agr`, `agl`, `rp`, `rn`, `fpk`, S5's `sy` and `dph` (2026-12-24) (null until measured, from explicit flags: no NaN, since the core builds with -Ofast) and `s3x`, and harness columns `lock_period` … `peakiness`. **No consumer in the firmware.**
 4. **Confidence:** these *are* confidences. Measured on the reviews (plan §9): fold peakiness earns a T3 vote; firmware `repPred` is at the bar (T3 AUROC 0.86, 7/1, 2.14). The S1 lock raises T1 on 8 tracks and lowers it on dubstep and dnb-energetic.
 5. **Feedback:** none into the tracker. Internally, S1 re-opens when S3's `repPred` collapses with kick events present, and S3 follows S1's lock.
 6. **Memory:** about 1.4 KB. Kick ring 32, merged ring 48, supervisor window 48 decisions, S3 88 bins × 2 × uint16.
