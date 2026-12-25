@@ -149,6 +149,10 @@ public:
     float peakiness() const { return peakiness_; }
     bool hasPeakiness() const { return havePeak_; }
     float trust() const { return trust_; }           // Q (has: once a map input is available)
+    // Q's two map values as of the last update (has: hasPeakiness(), hasRepPred()), without Q's rise filter: the
+    // pattern lock's host-only gates (PatternLockSignal::qGate(), plan 5.3b)
+    float peakMap() const { return peakMap_; }
+    float repMap() const { return repMap_; }
     // S5 (plan 4.8): synchrony, the running signed offset (ms, + late) and the last event's own offset (has: once an
     // event was placed), and the events placed.
     float sync() const { return sync_.s; }
@@ -228,6 +232,7 @@ public:
     // switches: the predicted-hits rule (PatternLockSignal::Variant) and the misses that turn the lock off.
     const PatternLockSignal& patternLock() const { return pl_; }
     void setPatternLockVariant(uint8_t v) { pl_.setVariant(v); }
+    void setPatternLockMemBias(uint8_t b) { pl_.setMemBias(b); }
     void setPatternLockOff(int n) { pl_.setLockOff(n); }
     // S2's kick+snare vote at a decision (plan 4.6; onDecision's fifth vote): the mode of the merged kick and high-band
     // event intervals, 0 when it abstains. hasEvidence: a kick event at most 2 s back (S1's and S2's evidence gate).
@@ -453,12 +458,14 @@ public:
 
 private:
     // The pattern lock's cycle report, after S3 learned the cycle that ended: S3's counts go to K_MEM as a read-only
-    // view (plan 5.3 as designed), none while S3 is inactive.
+    // view (plan 5.3 as designed), none while S3 is inactive; the trust as of this report (Q after the cycle's update)
+    // to K_Q (plan 5.3b).
     void patternLockCycle(uint32_t frame, float back, float periodF, float* scratchA, float* scratchB, const float* fold,
                           int foldLen) {
         RsProfScope prof(RsProfile::PATTERN_LOCK);
         const PatternLockSignal::MemoryView s3 = {alpha_, beta_, nb_, cycle_};
-        pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, s3Active_ ? &s3 : nullptr);
+        const PatternLockSignal::TrustView q = {haveTrust_, trust_, haveRep_, repMap_, havePeak_, peakMap_};
+        pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, s3Active_ ? &s3 : nullptr, &q);
     }
 
     // --- online Böck picker (the Python pick_events, causal) ---
@@ -1107,6 +1114,8 @@ private:
         // The min of the maps whose inputs are measured; no target until one is.
         const float a = havePeak_ ? lut(PEAK_X, PEAK_Y, peakiness_) : 0.0f;
         const float b = haveRep_ ? lut(REP_X, REP_Y, repPred_) : 0.0f;
+        peakMap_ = a;
+        repMap_ = b;
         haveTarget_ = havePeak_ || haveRep_;
         if (havePeak_ && haveRep_) trustTarget_ = a < b ? a : b;
         else if (havePeak_) trustTarget_ = a;
@@ -1204,6 +1213,7 @@ private:
     // peakiness and trust
     float peakiness_ = 0.0f;
     float trustTarget_ = 0.0f, trust_ = 0.0f;
+    float peakMap_ = 0.0f, repMap_ = 0.0f;   // the maps' values at the last update (the pattern lock's host gates)
 
     // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
     uint16_t switches_ = 0;

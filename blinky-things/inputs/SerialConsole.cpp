@@ -301,8 +301,11 @@ void SerialConsole::registerTrackerSettings() {
     settings_.registerBool("plpfoldfrac", &audioCtrl_->plpFoldFractional, "tracker",
         "Fold accent + pattern at the fractional period (plan 4g; 0 = integer, the old fold)");
     settings_.registerUint8("plvariant", &audioCtrl_->patternLockVariant, "tracker",
-        "Pattern lock signal's predicted hits (plan 4.27; reported only): 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate, 6 K_mem",
+        "Pattern lock signal's predicted hits (plan 4.27; reported only): 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate, 6 K_mem, 7 K_q",
         0, PatternLockSignal::VARIANTS - 1, nullptr, false);
+    settings_.registerUint8("plmembias", &audioCtrl_->patternLockMemBias, "tracker",
+        "K_mem's bias b: memory weights max(H, 1e-3)^-b (plan 5.3; reported only; 0 = equal weights)",
+        0, PatternLockSignal::MEM_BIAS_MAX, nullptr, false);
 
     // Rhythm activation
     settings_.registerFloat("activationthreshold", &audioCtrl_->activationThreshold, "tracker",
@@ -1432,6 +1435,7 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->plpFoldFractional = true;  // plan 4g (runtime only, not persisted)
         audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
         audioCtrl_->patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;   // plan 4.27 (runtime only)
+        audioCtrl_->patternLockMemBias = PatternLockSignal::MEM_BIAS;          // plan 5.3 (runtime only)
         // Pulse detection
         audioCtrl_->pulseOnsetFloor = AudioTracker::PULSE_ONSET_FLOOR_DEFAULT;
         audioCtrl_->fluxPeakWeight = OnsetPeakLevel::WEIGHT_DEFAULT;

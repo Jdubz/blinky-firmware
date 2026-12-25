@@ -976,6 +976,8 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfBestSource_ = 0;
     acfBestMultiplier_ = 1;
     acfBestDerived_ = false;
+    // 4c (plan 5.3c): S1's lock as at this snapshot, for the whole decision (OFF on the chips: nothing kept)
+    s1c_.begin(S1Cycle::mode(), rhythmSignalsEnabled ? S1Cycle::lockOf(rhythmSignals_) : 0.0f);
 
     acfJobActive_ = true;
     acfJobDecided_ = false;
@@ -1067,7 +1069,11 @@ void AudioTracker::acfScoreCandidates(int upTo) {
             score *= expf(-0.5f * oct * oct);
         }
 
-        if (score > acfBestScore_) {
+        // 4c (plan 5.3c): a candidate in S1's lock's family that beats the best kept there is kept too; the running
+        // best below stays every candidate's (S1 reads it)
+        const bool better = score > acfBestScore_;
+        const bool kept = s1c_.wants(periodF, score);
+        if (better || kept) {
             // Phase from epoch-fold peak position (where the main accent falls).
             // Parabolic interpolation on the 3 bins around the peak gives sub-frame
             // precision (~0.3% vs ~3% integer-bin at 120 BPM). Same technique used
@@ -1091,14 +1097,28 @@ void AudioTracker::acfScoreCandidates(int upTo) {
                 }
             }
 
-            acfBestScore_ = score;
-            acfBestStrength_ = cand.acfStrength;
-            acfBestPeriod_ = cPeriod;
-            acfBestPeriodF_ = periodF;
-            acfBestAccentBin_ = refinedBin;
-            acfBestSource_ = cSource;
-            acfBestMultiplier_ = cand.multiplier;
-            acfBestDerived_ = cand.derived;
+            if (better) {
+                acfBestScore_ = score;
+                acfBestStrength_ = cand.acfStrength;
+                acfBestPeriod_ = cPeriod;
+                acfBestPeriodF_ = periodF;
+                acfBestAccentBin_ = refinedBin;
+                acfBestSource_ = cSource;
+                acfBestMultiplier_ = cand.multiplier;
+                acfBestDerived_ = cand.derived;
+            }
+            if (kept) {
+                S1Cycle::Best b;
+                b.score = score;
+                b.strength = cand.acfStrength;
+                b.periodF = periodF;
+                b.accentBin = refinedBin;
+                b.period = static_cast<int16_t>(cPeriod);
+                b.source = static_cast<uint8_t>(cSource);
+                b.multiplier = static_cast<uint8_t>(cand.multiplier);
+                b.derived = cand.derived;
+                s1c_.offer(b);
+            }
         }
     }
     if (upTo > acfNextCand_) acfNextCand_ = upTo;
@@ -1198,6 +1218,23 @@ void AudioTracker::acfDecide() {
     // Any candidates a shortened schedule left unscored (runAcfJob slots).
     if (acfNextCand_ < acfNumCands_) acfScoreCandidates(acfNumCands_);
 
+    // 4c (plan 5.3c; S1Cycle.h): S1 reads the unfiltered best (0: no candidate); the period in force is the best kept
+    // in S1's lock's family while it has one, else today's (abstain, no lock, or the switch off: the chips).
+    const float s1Unfiltered = acfBestScore_ < 0.0f ? 0.0f : acfBestPeriodF_;
+    s1c_.decide();
+    if (const S1Cycle::Best* in = s1c_.inForce()) {
+        acfBestScore_ = in->score;
+        acfBestStrength_ = in->strength;
+        acfBestPeriod_ = in->period;
+        acfBestPeriodF_ = in->periodF;
+        acfBestAccentBin_ = in->accentBin;
+        acfBestSource_ = in->source;
+        acfBestMultiplier_ = in->multiplier;
+        acfBestDerived_ = in->derived;
+    } else if (s1c_.choice() == S1Cycle::C_NONE) {
+        acfBestScore_ = -1.0f;   // mutant 2 (no abstain): no candidate in force, the last period kept
+    }
+
     const uint32_t tRefine = time_.micros();
     const float bestScore = acfBestScore_;
     const float bestStrength = acfBestStrength_;
@@ -1224,7 +1261,7 @@ void AudioTracker::acfDecide() {
             acfTraceHook_(acfTraceCtx_, tr);
         }
 #endif
-        signalsDecision(0.0f);
+        signalsDecision(S1Cycle::s1Input(s1Unfiltered, 0.0f));
         const uint32_t t = time_.micros() - tRefine;
         acfStageCost_[ACF_STAGE_REFINE].add(t, time_.millis());
         acfJobUs_ += t;
@@ -1318,7 +1355,7 @@ void AudioTracker::acfDecide() {
 
     plpBestPeriod_ = bestPeriod;
     plpPeriodF_ = periodF;
-    signalsDecision(periodF);
+    signalsDecision(S1Cycle::s1Input(s1Unfiltered, periodF));
     plpBestSource_ = static_cast<uint8_t>(bestSource);
     plpAccentBin_ = bestAccentBin;
     plpAccentPhase_ = bestAccentBin / static_cast<float>(bestPeriod);  // diagnostic
@@ -1444,6 +1481,9 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // plvariant is registered 0..VARIANTS-1, so an out-of-range value is a bug: say so (setVariant then runs the default)
     BLINKY_ASSERT_ONCE(patternLockVariant < PatternLockSignal::VARIANTS, "[FALLBACK] plvariant out of range: the default");
     rhythmSignals_.setPatternLockVariant(patternLockVariant);
+    // plmembias is registered 0..MEM_BIAS_MAX, so an out-of-range value is a bug: say so (setMemBias runs the default)
+    BLINKY_ASSERT_ONCE(patternLockMemBias <= PatternLockSignal::MEM_BIAS_MAX, "[FALLBACK] plmembias out of range: 7");
+    rhythmSignals_.setPatternLockMemBias(patternLockMemBias);
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
     rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_,
                            plpPatternLen_ > 0 ? plpPattern_ : nullptr, plpPatternLen_);

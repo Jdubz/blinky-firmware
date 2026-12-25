@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The pattern lock study's helpers (tests/tracker/pl_cycles.h, study_stats.h): their known-answer tests
-# (tests/tracker/test_pl_cycles.cpp) at -O0, -O2 and under UBSan + ASan, then every must-fail mutant (PLS_MUTANT 1-8)
+# (tests/tracker/test_pl_cycles.cpp) at -O0, -O2 and under UBSan + ASan, then every must-fail mutant (PLS_MUTANT 1-12)
 # must fail them. Needs the corpus's C++ scorer (blinky-corpus cpp/, the pattern lock score: corpus PR #70).
 #
 #   tests/tracker/test_pl_cycles.sh [SCORER_INCLUDE_DIR] [BUILD_DIR]   (defaults: corpus/cpp, build)
@@ -9,7 +9,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 INC="${1:-$ROOT/corpus/cpp}"
 OUT="${2:-$ROOT/build}"
 CXX="${CXX:-g++}"
-MUTANTS=8
+MUTANTS=12
 [ -f "$INC/blinky_scoring/pattern_lock_score.h" ] || {
     echo "no pattern lock scorer at $INC (blinky_scoring/pattern_lock_score.h): the corpus pin needs blinky-corpus#70" >&2
     exit 2

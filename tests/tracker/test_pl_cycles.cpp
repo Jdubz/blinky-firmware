@@ -7,12 +7,15 @@
 //      and bins 0 and 31 set starts at 990 / 62.5 - 0.0217 = 15.8183 s and predicts 15.8183 and
 //      15.8183 + 31/32 x 0.512 = 16.3143 s: a cycle spanning its report (16.0 s on the harness clock, 15.9783 on the
 //      labels'); the lag moves every time by exactly -0.0217 s; a half-frame back; an empty mask abstains.
-//   3. The 15 s after a break, the run's length, the memory majority.
+//   2b. The chip's fold placed on the record's cycle (its own bins over its own length); a record without one abstains.
+//   2c. Family flips and period jumps per minute (plan 5.3c) on a hand-made period sequence, both 4% edges inclusive.
+//   3. The 15 s after a break, the run's length, the memory majority; the gate dump (plan 5.3b) and which choice a
+//      row's share of K_soft reads.
 //   4. Statistics: numpy's linear quantile; the paired bootstrap of a constant delta is that delta exactly, of {0, 1}
 //      the interval [0, 1]; the sign-flip p by enumeration (d = 1, 2, 3: 2 of 8; four equal deltas: 2 of 16; 1, -1:
 //      all 4), the sampled path against the exact one; BH by hand (sorted, capped, NaN rows left out).
 //
-// Must-fail mutants (PLS_MUTANT 1-8, pl_cycles.h and study_stats.h): tests/tracker/test_pl_cycles.sh builds this file
+// Must-fail mutants (PLS_MUTANT 1-12, pl_cycles.h and study_stats.h): tests/tracker/test_pl_cycles.sh builds this file
 // once per mutant and requires a failure.
 //
 //   g++ -std=c++17 -O2 -I<corpus>/cpp -Itests/tracker tests/tracker/test_pl_cycles.cpp -o build/test_pl_cycles
@@ -139,6 +142,31 @@ static void testSequence() {
         CHECK(throws([&] { plc::parseMemDump({b, E, E}, ok, "m"); }), "accepted %s", b);
     CHECK(throws([&] { plc::parseMemDump({E, E}, ok, "m"); }), "fewer lines than records");
     CHECK(throws([&] { plc::parseMemDump({"33,0,0,0,0,-1,0,0|||", E, E}, ok, "m"); }), "a frame that isn't the record's");
+
+    // the gate dump pairs with the records line for line; K_gate's and K_q's choices each from its own column
+    const auto g = plc::parseGateDump({"32,0,0,0,0,0,0,0,0,0", "64,12.5,1,1,0.75,0,1,0.9,1,0.75",
+                                       "64,3,0,1,0.25,1,1,0.25,0,0"},
+                                      ok, "g");
+    CHECK(g.size() == 3 && g[1].rate == 12.5 && g[1].hasQ && g[1].q == 0.75 && g[2].hasRep && g[2].rep == 0.25 &&
+              !g[2].hasPeak,
+          "gate lines");
+    CHECK(plc::readSoft(g[1], plc::Soft::GATE) && !plc::readSoft(g[1], plc::Soft::Q) &&
+              !plc::readSoft(g[2], plc::Soft::GATE) && plc::readSoft(g[2], plc::Soft::Q),
+          "K_gate's choice from gate_soft, K_q's from q_soft");
+    CHECK(throws([&] { plc::readSoft(g[0], plc::Soft::NONE); }), "a share for a row without a gate");
+    const std::string G = "64,0,0,0,0,0,0,0,0,0";
+    const char* badG[] = {
+        "32,0,0,0,0,0,0,0,0",        // nine fields
+        "32,0,2,0,0,0,0,0,0,0",      // a flag of 2
+        "32,-1,0,0,0,0,0,0,0,0",     // a negative rate
+        "32,0,0,1,1.5,0,0,0,0,0",    // Q past 1
+        "32,0,0,0,0,0,1,-0.1,0,0",   // a map below 0
+        "32,0,0,0,0,0,0,0,0,0,",     // a stray comma
+        "32,0,0,0,0,0,0,0,0,nan",    // not a number
+    };
+    for (const char* b : badG) CHECK(throws([&] { plc::parseGateDump({b, G, G}, ok, "g"); }), "accepted %s", b);
+    CHECK(throws([&] { plc::parseGateDump({G, G}, ok, "g"); }), "fewer gate lines than records");
+    CHECK(throws([&] { plc::parseGateDump({"33,0,0,0,0,0,0,0,0,0", G, G}, ok, "g"); }), "a gate frame not the record's");
 }
 
 static void testPlacement() {
@@ -163,6 +191,50 @@ static void testPlacement() {
     CHECK(near(f.start, 99.5 / 62.5) && f.times.empty(), "half a frame back, no bins: abstains");
     const auto all = plc::placeCycles({r, r}, plc::KICK_EVENT_S);
     CHECK(all.size() == 2 && near(all[1].start, 15.8183), "one cycle per record");
+}
+
+// The chip's fold on the record's cycle (plan 4.27's reference): REC's fold has 4 bins, bins 0 and 2 set, so it predicts
+// the start and the start + 2/4 x 0.512 = 16.0743 s; a record with no fold abstains.
+static void testFoldPlacement() {
+    const plc::Record r = plc::parseRecord(REC, "t");
+    const auto c = plc::placeFoldCycle(r, plc::KICK_EVENT_S);
+    CHECK(near(c.start, 15.8183) && near(c.period, 0.512) && c.nb == 4, "the fold on the signal's cycle, 4 bins (%lld)",
+          c.nb);
+    CHECK(c.times.size() == 2 && near(c.times[0], 15.8183) && near(c.times[1], 16.0743),
+          "the fold's bins 0 and 2 of 4: 15.8183 and 16.0743 (%zu times)", c.times.size());
+    const auto none = plc::placeFoldCycle(plc::parseRecord("[1,5,100,0,2097152,0,32,\"01000000\",0,\"\",0]", "t"), 0.0);
+    CHECK(none.times.empty() && none.nb == 0, "no fold: abstains (the signal's bin 0 not read)");
+    CHECK(plc::placeFoldCycles({r, r}, plc::KICK_EVENT_S).size() == 2, "one fold cycle per record");
+}
+
+// Family flips and period jumps (plan 5.3c): periods 25, 25, 26, 50, 26, 26, 27.5, 39, 104, 26 frames, a record every
+// 100 frames from frame 1000 (back 0, lag 0: record i starts at 16 + 1.6 i s). The pairs: 25 -> 26 exactly 4% (one family,
+// no jump: both tests inclusive), 26 -> 50 and 50 -> 26 (x2 within 4% of 52: no flip, a jump), 26 -> 27.5 (5.8%: a flip
+// and a jump, under 10%), 27.5 -> 39 and 39 -> 104 (flips and jumps), 104 -> 26 (x4: a jump). 3 flips, 6 jumps over
+// [17.6, 32) s, 0.24 minutes; from 20.9 s the pair ending at 20.8 s (26 -> 50) is out.
+static void testStability() {
+    const double P[10] = {25, 25, 26, 50, 26, 26, 27.5, 39, 104, 26};
+    std::vector<plc::Record> recs;
+    for (int i = 0; i < 10; i++) {
+        plc::Record r;
+        r.cycle = i + 1;
+        r.frame = 1000 + 100 * i;
+        r.backQ = 0;
+        r.pQ = static_cast<long long>(P[i] * plc::Q16);
+        r.len = 1;
+        recs.push_back(r);
+    }
+    const auto s = plc::stability(recs, 0.0, 17.6, 32.0);
+    CHECK(s.pairs == 9 && s.flips == 3 && s.jumps == 6, "9 pairs, 3 flips, 6 jumps: %lld, %lld, %lld", s.pairs, s.flips,
+          s.jumps);
+    CHECK(near(s.minutes, 0.24) && near(s.flipsPerMin(), 12.5) && near(s.jumpsPerMin(), 25.0),
+          "per minute of 0.24: 12.5 and 25 (%.12g, %.12g)", s.flipsPerMin(), s.jumpsPerMin());
+    const auto w = plc::stability(recs, 0.0, 20.9, 32.0);
+    CHECK(w.pairs == 6 && w.flips == 3 && w.jumps == 5, "from 20.9 s: 6 pairs, 3 flips, 5 jumps: %lld, %lld, %lld",
+          w.pairs, w.flips, w.jumps);
+    CHECK(plc::sameFamily(25, 104) && !plc::sameFamily(25, 104.01) && plc::sameFamily(52, 25) && !plc::sameFamily(75, 25),
+          "x4 at exactly 4%% in, past it out; x2 in, x3 out");
+    CHECK(throws([&] { plc::stability(recs, 0.0, 20.0, 20.0); }), "an empty span");
 }
 
 static void testWindows() {
@@ -242,6 +314,8 @@ int main() {
     testRecord();
     testSequence();
     testPlacement();
+    testFoldPlacement();
+    testStability();
     testWindows();
     testStats();
     if (failures) {
