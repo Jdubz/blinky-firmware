@@ -33,7 +33,7 @@ EXE = os.environ.get("TRACKER_HARNESS")
 pytestmark = pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 FPS = 62.5
 VARIANTS = ("K", "K_freeze", "K_hold", "K_snare", "K_soft", "K_gate")
-PL_COLUMNS = 5   # pl_lock,pl_hits,pl_n,pl_next,pl_nmask: the rows' last columns
+PL_COLUMNS = ("pl_lock", "pl_hits", "pl_n", "pl_next", "pl_nmask")   # by name: later columns follow them (S5's)
 
 
 def run(tmp, name: str, *extra: str) -> dict:
@@ -123,9 +123,15 @@ def test_switches_change_only_the_signal(tmp_path, extra):
     other = run(tmp_path / "other", "A4", *extra)
 
     def head(path):
-        return [",".join(line.split(",")[:-PL_COLUMNS]) for line in path.read_text().splitlines()]
+        lines = [line.split(",") for line in path.read_text().splitlines()]
+        keep = [i for i, c in enumerate(lines[0]) if c not in PL_COLUMNS]
+        assert len(keep) == len(lines[0]) - len(PL_COLUMNS), lines[0]
+        return [",".join(row[i] for i in keep) for row in lines]
 
-    assert head(base["files"]["rows"]) == head(other["files"]["rows"])
+    a, b = head(base["files"]["rows"]), head(other["files"]["rows"])
+    # the first difference, not pytest's diff of the whole lists (quadratic on 3750 rows: it ran 40 min, 2026-12-24)
+    diff = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), None)
+    assert len(a) == len(b) and diff is None, (len(a), len(b), diff, a[0], diff is not None and (a[diff], b[diff]))
     assert base["files"]["sig"].read_bytes() == other["files"]["sig"].read_bytes()
 
 

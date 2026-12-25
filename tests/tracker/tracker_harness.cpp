@@ -48,6 +48,14 @@
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
 //   --pl-record=PATH  after each cycle call: the cycle record, the stream's "plr" text (PatternLockSignal::
 //                     formatRecord)
+// The onset verifier (owner 2026-12-24; ONSET_VERIFIER_DESIGN_2026_12.md, reported only): the rows end with ver_p (the
+//   last scored picked onset's SnareScore::pHit, nan until one). --verifier-dump=PATH: each settled pick, "frame,status,
+//   phit" (status 0 scored, 1 in the score's warm-up, 2 no un-biased candidate at its frame); the run fails if a pick
+//   is lost or settled twice.
+// S5, phase synchrony (plan 4.8; RhythmSignals' Synchrony, reported only): the rows end with sync,sync_dph (nan until
+//   a kick event was placed). --s5-dump=PATH: after each onFrame call that placed a kick event,
+//   frame,sync,dph_ms,offset_ms (the event's own offset from the nearest kick the fold predicts). Every frame checks
+//   its range (sync in [-1, 0.95], dph within +-100 ms): a violation fails the run.
 //   The harness checks the signal's invariants as it runs (bins within the cycle, hits <= n <= 16, the next hit ahead
 //   of the frame and within three periods) and exits 1 on a violation.
 // --level-dump=PATH: one row per spectral frame: sframe,end_sample,loop,level,mic_level,valley,peak. level is rhythm
@@ -618,6 +626,10 @@ static double g_noSnare = -1.0;               // --no-snare=1: the snare score o
 static const char* g_snareDump = nullptr;     // --snare-dump=PATH (stage D)
 static const char* g_snareFullDump = nullptr; // --snare-full-dump=PATH (stage D, the ESP32-S3's configuration)
 static const char* g_snareRestarts = nullptr; // --snare-restarts=PATH (the snare normaliser's new-track signals)
+static const char* g_s5Dump = nullptr;        // --s5-dump=PATH: S5 at each placed kick event (4.8)
+static const char* g_verifierDump = nullptr;  // --verifier-dump=PATH: each settled picked onset (the verifier)
+static FILE* g_verifierOut = nullptr;
+static unsigned g_s5Violations = 0;
 static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern lock signal after each cycle call (4.27)
 static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
 static int g_plVariant = -1;                  // --pl-variant=NAME (PatternLockSignal::Variant)
@@ -693,6 +705,22 @@ bool recordOk(const PatternLockSignal& pl, uint32_t frame, PatternLockSignal::Re
     return ok;
 }
 FILE* voteOut = nullptr;   // --vote-dump
+FILE* s5Out = nullptr;     // --s5-dump
+uint32_t s5Seen = 0;
+// After an onFrame call: S5's range, and its update when one came (plan 4.8).
+void s5Dump(const float* in, const RhythmSignals& r) {
+    if (r.hasSync() && !(r.sync() >= -1.0f && r.sync() <= Synchrony::CAP && r.syncPhaseMs() >= -Synchrony::CLAMP_MS &&
+                         r.syncPhaseMs() <= Synchrony::CLAMP_MS)) {
+        std::fprintf(stderr, "S5 invariant: frame %u sync %g dph %g\n", static_cast<unsigned>(in[0]), r.sync(),
+                     r.syncPhaseMs());
+        g_s5Violations++;
+    }
+    if (r.syncEvents() == s5Seen) return;
+    s5Seen = r.syncEvents();
+    if (s5Out)
+        std::fprintf(s5Out, "%u,%.9g,%.9g,%.9g\n", static_cast<unsigned>(in[0]), r.sync(), r.syncPhaseMs(),
+                     r.syncLastOffsetMs());
+}
 // After a cycle call: the pattern lock signal's cycle (plan 4.27), and its invariants.
 void plDump(const float* in, const RhythmSignals& r) {
     const PatternLockSignal& pl = r.patternLock();
@@ -742,6 +770,7 @@ void s3Dump(const float* in, const RhythmSignals& r) {
 void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     if (s3Out && kind == 'C') s3Dump(in, r);
     if (kind == 'C') plDump(in, r);
+    if (kind == 'F') s5Dump(in, r);
     if (!out) return;
     std::fprintf(out, "%c", kind);
     for (int i = 0; i < n; i++) std::fprintf(out, ",%.9g", in[i]);
@@ -943,6 +972,14 @@ int main(int rawArgc, char** rawArgv) {
                 g_plDump = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--verifier-dump=", 16) == 0) {
+                g_verifierDump = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--s5-dump=", 10) == 0) {
+                g_s5Dump = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--pl-variant=", 13) == 0) {
                 static const char* const names[PatternLockSignal::VARIANTS] = {"K", "K_freeze", "K_hold", "K_snare",
                                                                                 "K_soft", "K_gate"};
@@ -1049,7 +1086,7 @@ int main(int rawArgc, char** rawArgv) {
                       "source,slot,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
                       "kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
-                      "slot_resets,pl_lock,pl_hits,pl_n,pl_next,pl_nmask\n");
+                      "slot_resets,pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p\n");
 
     HostTime time;
     HostPdm pdm;
@@ -1189,6 +1226,25 @@ int main(int rawArgc, char** rawArgv) {
         SignalsTrace::plRecOut = std::fopen(g_plRecord, "w");
         if (!SignalsTrace::plRecOut) {
             std::fprintf(stderr, "cannot open %s\n", g_plRecord);
+            return 2;
+        }
+    }
+    if (g_verifierDump) {
+        g_verifierOut = std::fopen(g_verifierDump, "w");
+        if (!g_verifierOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_verifierDump);
+            return 2;
+        }
+        std::fprintf(g_verifierOut, "frame,status,phit\n");
+        RhythmSignals::verifyHook = [](uint32_t f, RhythmSignals::VerifyStatus st, float p) {
+            std::fprintf(g_verifierOut, "%u,%d,%.9g\n", static_cast<unsigned>(f), static_cast<int>(st),
+                         static_cast<double>(p));
+        };
+    }
+    if (g_s5Dump) {
+        SignalsTrace::s5Out = std::fopen(g_s5Dump, "w");
+        if (!SignalsTrace::s5Out) {
+            std::fprintf(stderr, "cannot open %s\n", g_s5Dump);
             return 2;
         }
     }
@@ -1425,7 +1481,7 @@ int main(int rawArgc, char** rawArgv) {
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%u,%u,%.4f,%u,%d,%d,%d,%.3f,%d\n",
+                          "%.4f,%.4f,%u,%u,%.4f,%u,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -1446,7 +1502,9 @@ int main(int rawArgc, char** rawArgv) {
                      rsv(rs.kickEvidence().hasLast(), rs.kickEvidence().lastPDb()),
                      rs.snare().decided(), rs.snare().events(), rsv(rs.snare().hasP(), rs.snare().p()),
                      static_cast<unsigned>(tracker.getSlotResetCount()), pl.locked() ? 1 : 0, pl.hits(),
-                     pl.historyLength(), rsv(haveNext, next), pl.predictedCount());
+                     pl.historyLength(), rsv(haveNext, next), pl.predictedCount(),
+                     rsv(rs.hasSync(), rs.sync()), rsv(rs.hasSync(), rs.syncPhaseMs()),
+                     rsv(rs.hasVerify(), rs.verifyP()));
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();
@@ -1507,6 +1565,22 @@ int main(int rawArgc, char** rawArgv) {
     if (fired) {
         std::fprintf(stderr, "[HARNESS] %u firmware assert(s) fired during the run (see [ASSERT] lines on stdout)\n", fired);
         return 3;
+    }
+    if (SignalsTrace::s5Out) std::fclose(SignalsTrace::s5Out);
+    if (g_verifierOut) std::fclose(g_verifierOut);
+    {   // the verifier's invariants: every pick settled once or still waiting, and the ring never filled
+        const RhythmSignals& vr = tracker.getRhythmSignals();
+        uint32_t settled = 0;
+        for (int st = 0; st < 3; st++) settled += vr.verifyCount(static_cast<RhythmSignals::VerifyStatus>(st));
+        if (vr.verifyOverflow() || settled + vr.verifyWaiting() != vr.verifyPicks() || vr.verifyWaiting() > 3) {
+            std::fprintf(stderr, "[HARNESS] verifier invariant: picks %u settled %u waiting %u overflow %u\n",
+                         vr.verifyPicks(), settled, vr.verifyWaiting(), vr.verifyOverflow());
+            return 1;
+        }
+    }
+    if (g_s5Violations) {
+        std::fprintf(stderr, "[HARNESS] %u S5 invariant violation(s)\n", g_s5Violations);
+        return 1;
     }
     if (g_plViolations) {
         std::fprintf(stderr, "[HARNESS] %u pattern lock signal invariant violation(s)\n", g_plViolations);

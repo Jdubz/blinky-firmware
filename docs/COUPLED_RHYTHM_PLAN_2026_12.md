@@ -75,8 +75,8 @@ Everything else is reported only:
 
 | Feature | State | Work |
 |---|---|---|
-| S5 phase synchrony (§4.8) | Python reference only (phase 3 didn't port it) | C++ in RhythmSignals, reported |
-| The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | Designed, not built | **Built on `SnareScore::pHit`** (owner, 2026-12-24): each picked onset gets the `pHit` of its matching candidate; no second scorer. Reported |
+| S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8); L5 done: weak alone, nearly independent of Q | Part C's combination |
+| The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported). L5: held out by track, drum F 0.639 → 0.769 (+0.130 [+0.084, +0.179], 16/2), AUROC 0.877 against strength's 0.719 | 4e its vote, in part C |
 | The hi-hat grid as period evidence (§4.16) | Host what-if (H2 +0.005 alone) | C++ port, reported |
 | Pumping as kick evidence (§4.19) | Offline (a trade alone) | C++ port, reported |
 | Swing-aware slots (§4.22) | Not built | No reviewed track swings over 25 ms, so nothing can test it yet |
@@ -161,7 +161,7 @@ The owner's label work (minor flags, section markers) runs in parallel when ther
 | **Fixed templates** | 8 templates seeded into slots | Permanent writes | The weakest long-term prior (§5.3) |
 | **Confidences** | `periodicityStrength_`, `plpConfidence_`, `plpMeanReliability_`, `plpNNAgreement_` (`beatStability_` retired 2026-12-03) | Measured (§9, 15 reviews): fold peakiness, `repPred` and `plpMeanReliability_` earn T3 votes, S2 `agree` a T1 vote; `plpNNAgreement_` carries nothing but feeds `plpConfidence_` | `plpNNAgreement_` goes with 4a/4d, since removing it changes the bias gate |
 | **LED gates** | `rhythmStrength` = ACF height × onset recency | Tells tracks apart, not moments (within-track T3 signs 4/5) | Phase 4a: gate on **Q** |
-| **Onset verifier** | Designed, shadow only | — | Built on `SnareScore::pHit` (owner, 2026-12-24), reported; 4e its vote |
+| **Onset verifier** | **Built 2026-12-24**, reported (stream `vp`) | — | On `SnareScore::pHit` (owner, 2026-12-24); 4e its vote |
 
 ## 3. How every feature is tested
 
@@ -664,6 +664,30 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
 **Result (2026-12-06, §9, "The section reset on a new slot"):** every test layer passed; L5 misses the snare bar (0.286 chosen, 7 tracks down) and doesn't hurt the kicks (+0.006). On techno-dub-groove it fires 21 s into the backbeat, too late; on the chip's irregular cycles the backbeat hits 12 of 26 cycles in 45–65 s, and the cycles are fewer than the beats. It stays offline.
 
 ### 4.8 S5: phase synchrony (new; Large & Jones 1999, B-Keeper)
+
+**Built on the chips, reported only (2026-12-24; roadmap part A).**
+- **Where:** `blinky-things/audio/Synchrony.h`, fed by `RhythmSignals::onFrame` at each un-biased kick event. `PatternLockSignal::foldOffset` gives the event's signed offset from the nearest bin the tracker's fold predicts (the pattern lock's reference bins). It looks over the cycle in force and the one either side, and it is causal: an event just before a report is placed on the cycle that is ending. A tie goes to the earlier position.
+- **Outputs:** stream `sy` and `dph` (null until an event was placed); harness columns `sync` and `sync_dph`. `--s5-dump` writes every placed event (frame, sync, dph, own offset), and every frame checks the range.
+- **Cost:** 12 B; `sizeof(RhythmSignals)` is 3688 B.
+- **Tests:**
+  - Known answers in `tests/unit/test_rhythm_signals.cpp`: the cap (an uncapped copy fails it), +40 ms, beyond the clamp, uniform offsets at 469 and 300 ms, no clock, and RhythmSignals with and without a fold.
+  - `foldOffset`'s known answers in `test_pattern_lock_signal.cpp`, with PL_MUTANT 32 (this cycle only) and 33 (the signal's bins) caught.
+  - L2 and R3 in `tests/tracker/test_synchrony_harness.py`. On A1–A13 and the scenarios, every existing output is byte-identical to staging (L4).
+- **The L3 parity against the Python reference is not run:** the C++ is the one implementation (owner, 2026-12-09), and its known answers replace it.
+- **L5 (2026-12-24; host, the 18 reviews, exact bar null, unlabelled repeats don't-care, 4 s windows from 10 s; report only, no gate).** Each signal is read at a window's start; the target is whether the lock beats chance in that window (PL_w > 0). On those windows the lock is lost 13–21% of the time.
+
+  | signal | K_gate's lock: pooled AUROC | within-track +/− | fold's lock: pooled AUROC | within-track +/− |
+  |---|---|---|---|---|
+  | S5 `sync` | 0.564 | **13/4** of 17 | 0.576 | 11/7 |
+  | S5 abs(`dph`) | 0.445 | 4/13 | 0.474 | 8/10 |
+  | `repPred` | 0.573 | 9/8 | 0.670 | 9/8 of 17 |
+  | Q | **0.704** | 10/7 | 0.686 | **13/5** |
+  | fold peakiness | 0.694 | 9/8 | **0.693** | 12/6 |
+
+  - **S5 is weak alone but new information.** Within tracks it agrees in sign with K_gate's lock most often (13/4), while its pooled AUROC is the lowest of the positive signals.
+  - **It is nearly independent of the others** (per-track Spearman, median: Q 0.01, peakiness −0.04, `repPred` 0.15). So what it adds is for part C's combination to show.
+  - **abs(`dph`) runs backwards** (larger offsets in kept windows): the running offset is a steady bias (−3 to −20 ms on the locked tracks, D3), not a failure signal.
+  - **Q's within-track signs against the lock (10/7, 13/5) are far below its 13/0 against T3 (§9, "4a").** The bar null and the 4 s windows are a harder target than T3.
 
 **Why:** phase is the largest loss (§9), and no current signal measures it.
 
@@ -3080,7 +3104,7 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 | S1 supervisor | ~24 B | O(1) per decision |
 | S2 agreement | ~70 B | O(1) per event, O(3) per decision |
 | S3 section memory | ~550 B | O(≤ 132) per cycle, < 0.5 ms |
-| S5 synchrony | ~16 B | O(1) per event |
+| S5 synchrony | 12 B (built 2026-12-24) | O(bins × 3) per kick event |
 | S4 novelty | ~8 B | O(1) per cycle |
 | Fold peakiness | 4 B | O(len) per analysis |
 | **Total** | **≈ 0.7 KB** (about 10 LEDs of the ~420 ceiling) | well under 0.1 ms per frame on average |

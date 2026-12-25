@@ -4,7 +4,8 @@
 // Fed by AudioTracker at four points, it computes signals that nothing else reads yet:
 //   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on un-biased
 //               SuperFlux onsets ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
-//               event a percussive column above the kick band or a bass note?)
+//               event a percussive column above the kick band or a bass note?); S5 phase synchrony (4.8, Synchrony.h): each
+//               kick event against the nearest kick position the tracker's fold predicts (the pattern lock's reference)
 //   onDecision  every tempo decision: S1 period supervisor (plan 4.5), S2 agreement of the votes with the
 //               period in force and with the lock (4.6)
 //   onCycle     every phase wrap: S3 section memory over the previous cycle, following S1's lock (4.7). The
@@ -13,6 +14,8 @@
 //   onPattern   every PLP analysis: fold peakiness (4.10)
 //   onSnareFrame every spectral frame: the snare score on the un-biased shadow picker's candidates (SnareScore.h;
 //               SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D), reported only
+//   onPick      each picked onset, before that frame's onSnareFrame: the onset verifier gives it the hit score (pHit) of
+//               the un-biased candidate at its frame (owner, 2026-12-24; ONSET_VERIFIER_DESIGN_2026_12.md), reported only
 // The pattern lock signal for the LEDs (PatternLockSignal.h, plan 4.27) rides on these: the gated kick events and the
 // snare events feed its rings, and each cycle call checks the cycle that ended and predicts the next one's hits.
 //
@@ -27,9 +30,16 @@
 #include <stdint.h>
 #include <string.h>
 
+// Must-fail mutants of the onset verifier (tests/unit/test_rhythm_signals.cpp, built once per mutant by CI): 0 in every
+// real build, where each `VER_MUTANT == n` test is a constant false the compiler removes.
+#ifndef VER_MUTANT
+#define VER_MUTANT 0
+#endif
+
 #include "KickEvidence.h"
 #include "PatternLockSignal.h"
 #include "SnareScore.h"
+#include "Synchrony.h"
 
 // Cost profile (plan L6; json info rsStageUs): time spent in the stages inside RhythmSignals' calls, read by
 // AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
@@ -131,6 +141,28 @@ public:
     float peakiness() const { return peakiness_; }
     bool hasPeakiness() const { return havePeak_; }
     float trust() const { return trust_; }           // Q (has: once a map input is available)
+    // S5 (plan 4.8): synchrony, the running signed offset (ms, + late) and the last event's own offset (has: once an
+    // event was placed), and the events placed.
+    float sync() const { return sync_.s; }
+    float syncPhaseMs() const { return sync_.dMs; }
+    float syncLastOffsetMs() const { return lastSyncOffMs_; }
+    bool hasSync() const { return sync_.has(); }
+    uint32_t syncEvents() const { return sync_.n; }
+    // The onset verifier (owner 2026-12-24: SnareScore::pHit carried to each picked onset; reported only). Each pick is
+    // settled once: SCORED (the un-biased candidate at its frame was decided and scored: its pHit), WARMUP (decided in
+    // the score's normaliser warm-up: no pHit) or UNMATCHED (no candidate at its frame: the pattern bias admitted a
+    // pick the un-biased picker didn't make). verifyP(): the last scored pick's pHit (has: once one was scored).
+    enum VerifyStatus : uint8_t { VER_SCORED = 0, VER_WARMUP = 1, VER_UNMATCHED = 2 };
+    float verifyP() const { return verP_; }
+    bool hasVerify() const { return haveVer_; }
+    uint32_t verifyFrame() const { return verFrame_; }
+    uint32_t verifyPicks() const { return verPicks_; }        // picks reported (onPick calls while the score is on)
+    uint32_t verifyCount(VerifyStatus st) const { return verN_[st]; }
+    uint8_t verifyWaiting() const { return pickFill_; }        // picks not settled yet (at most 2: see settlePicks)
+#if defined(BLINKY_HOST_HARNESS) || defined(BLINKY_RS_UNIT_TEST)
+    // Host only (the harness's --verifier-dump, the unit tests): each settled pick, in pick order.
+    static inline void (*verifyHook)(uint32_t pickFrame, VerifyStatus st, float pHit) = nullptr;
+#endif
     bool hasTrust() const { return haveTrust_; }
     uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
@@ -160,7 +192,10 @@ public:
     // The snare score (stage D; reported only): its state and outputs (SnareScore.h). Off (the harness's L4 check): it
     // never steps; nothing else changes.
     const SnareScore& snare() const { return snare_; }
-    void setSnare(bool on) { snareOn_ = on; if (!on) snare_.reset(); }
+    void setSnare(bool on) {
+        snareOn_ = on;
+        if (!on) { snare_.reset(); pickFill_ = 0; }
+    }
 
     // The pattern lock signal (plan 4.27; reported only): predicted hits, the lock and its history. Host and test
     // switches: the predicted-hits rule (PatternLockSignal::Variant) and the misses that turn the lock off.
@@ -209,7 +244,24 @@ public:
             if (s3Events == S3_SNARE) highs_.push(snare_.lastFrame());   // S3's events (host only): its candidate frame
 #endif
         }
+        if (pickFill_) settlePicks(snare_.decided() != decided);
     }
+
+    // The onset verifier: one picked onset at `frame` (AudioTracker::pickOnset's pulse), called before onSnareFrame for
+    // the same frame, whose step may start the un-biased candidate at that frame.
+    void onPick(uint32_t frame) {
+        if (!snareOn_ && VER_MUTANT != 4) return;
+        verPicks_++;
+        // settlePicks leaves at most 2 waiting (the pending candidate's frame and one after it), so the ring can't fill
+        if (pickFill_ == PICK_RING) {
+            settle(picks_[0], VER_UNMATCHED, 0.0f);   // unreachable (see settlePicks); counted, never lost
+            for (int i = 1; i < PICK_RING; i++) picks_[i - 1] = picks_[i];
+            pickFill_--;
+            verOverflow_++;
+        }
+        picks_[pickFill_++] = frame;
+    }
+    uint32_t verifyOverflow() const { return verOverflow_; }   // the unreachable case above (the harness checks 0)
 
     // ---------------------------------------------------------------------------------------------------
     // rawBands: the frame's 11 band means before the compressor (KickEvidence::bandMeans), or nullptr (no kick evidence).
@@ -230,6 +282,12 @@ public:
             kickRejSet(kicks_.head, false);   // the slot the event takes: not rejected (until its decision says so)
             kicks_.push(frame);
             pl_.onKick(frame);
+            // S5 (plan 4.8): the event against the fold's predicted kick positions, the cycle in force
+            float off;
+            if (pl_.foldOffset(frame, off)) {
+                lastSyncOffMs_ = off * (1000.0f / FPS);
+                sync_.update(lastSyncOffMs_);
+            }
             lastKick_ = frame;
             haveKick_ = true;
             kickTotal_++;
@@ -1056,6 +1114,44 @@ private:
     SnareScore snare_;
     // the pattern lock signal (plan 4.27)
     PatternLockSignal pl_;
+    // The verifier's picks waiting for their candidate (pick order). The score decides one candidate at a time, in
+    // frame order, 2 steps after it starts (SnareScore::step), so after a step a pick is final unless a candidate is
+    // pending at or before its frame: a pick at the decided candidate's frame is scored (or in the warm-up); any
+    // other pick before the pending candidate, or any pick with none pending, has no candidate and never will.
+    void settlePicks(bool decidedNow) {
+        int k = 0;
+        for (int i = 0; i < pickFill_; i++) {
+            const uint32_t f = picks_[i];
+            const bool at = f == snare_.lastFrame() + (VER_MUTANT == 1 ? 1u : 0u);   // mutant 1: a frame late
+            if (decidedNow && at) {
+                if (snare_.lastScored()) settle(f, VER_SCORED, VER_MUTANT == 3 ? snare_.p() : snare_.pHit());
+                else settle(f, VER_WARMUP, 0.0f);
+            } else if (VER_MUTANT != 2 && snare_.pendingCandidate() &&
+                       static_cast<int32_t>(f - snare_.pendingFrame()) >= 0) {
+                picks_[k++] = f;   // its candidate may be the pending one
+            } else {
+                settle(f, VER_UNMATCHED, 0.0f);
+            }
+        }
+        pickFill_ = static_cast<uint8_t>(k);
+    }
+    void settle(uint32_t f, VerifyStatus st, float p) {
+        verN_[st]++;
+        if (st == VER_SCORED) { verP_ = p; verFrame_ = f; haveVer_ = true; }
+#if defined(BLINKY_HOST_HARNESS) || defined(BLINKY_RS_UNIT_TEST)
+        if (verifyHook) verifyHook(f, st, p);
+#endif
+    }
+
+    Synchrony sync_;              // S5 (plan 4.8)
+    float lastSyncOffMs_ = 0.0f;  // the last placed event's own offset, ms
+    static constexpr int PICK_RING = 4;
+    uint32_t picks_[PICK_RING] = {0};   // the verifier's waiting picks
+    uint8_t pickFill_ = 0;
+    bool haveVer_ = false;
+    float verP_ = 0.0f;
+    uint32_t verFrame_ = 0, verPicks_ = 0, verOverflow_ = 0;
+    uint32_t verN_[3] = {0, 0, 0};      // by VerifyStatus
     // peakiness and trust
     float peakiness_ = 0.0f;
     float trustTarget_ = 0.0f, trust_ = 0.0f;
