@@ -19,7 +19,7 @@ on:
 
 jobs:
   # Which slow checks this change needs. The tracker harnesses (~4 min each; the 18 tracks
-  # run in parallel on the runner's cores, tests/tracker/parallel.py) replay the corpus
+  # run in parallel on the runner's cores, tests/tracker/corpus_gate.cpp --jobs) replay the corpus
   # through the audio pipeline, so they run only when something they build or read
   # changed. They stay required checks: a job skipped by its own `if` reports success, while
   # a workflow-level path filter would leave a required check waiting forever.
@@ -569,7 +569,7 @@ jobs:
     needs: [changes, tracker-harness-ask]
     if: ${{ !cancelled() && needs.tracker-harness-ask.outputs.verdict != 'success' && github.event.pull_request.draft != true && (needs.changes.result != 'success' || needs.changes.outputs.audio == 'true') }}
     # pytest runs on all the processors (pytest-xdist; a worker with nothing left takes tests waiting on another), and
-    # the corpus scripts one track per processor, so numpy's own threads would only compete with them.
+    # the corpus gate one track per processor, so numpy's own threads would only compete with them.
     env:
       PYTEST_ADDOPTS: "-n auto --dist worksteal"
       OPENBLAS_NUM_THREADS: "1"
@@ -864,6 +864,12 @@ jobs:
         done
         build/stress_gate build/tracker_harness_ubsan
 
+    # The corpus gate's repetition consistency (tests/tracker/consistency.h) on synthetic audio whose repeats are known.
+    - name: Repetition consistency on synthetic loops
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror tests/tracker/test_consistency.cpp -o build/test_consistency
+        build/test_consistency
+
     # CPU cost model calibrated to porkpie_hat (tests/tracker/README.md). The
     # device build (NN off) must leave the renderer its frame rate: 177 fps
     # simulated, matching the hat's measured 179 fps.
@@ -880,7 +886,7 @@ jobs:
           exit 1
         fi
 
-    # The corpus plays at the device's level (run_tracker_eval.py --level-db,
+    # The corpus plays at the device's level (corpus_gate --level-db,
     # default -50 dB re the mastered file, int16): porkpie_hat's mic peaks at
     # ~0.003 FS with music, and file-level testing hid a detector that fired
     # nothing on the device (#280). Floors sit just under the device-level
@@ -935,9 +941,25 @@ jobs:
     # a measured trade or an explained new baseline, and write the cause here.
     # Re-anchor again when the owner's minor flags land (a detection on a minor
     # hit counts in neither on-drum's nor drum F's denominator).
+    #
+    # tests/tracker/corpus_gate.cpp (C++; the scorer is the corpus's, corpus/cpp/blinky_scoring). First its own
+    # must-fail check on one track (corpus_gate_fake.sh, the real harness with one fault in its output): each fault must
+    # fail it, at floors far under any track's scores so the unchanged run passes on one track.
     - name: Corpus regression gate (edm/, 35/60/90 fps)
       run: |
-        python tests/tracker/run_tracker_eval.py --harness build/tracker_harness \
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp tests/tracker/corpus_gate.cpp -o build/corpus_gate
+        FFMPEG="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
+        export CORPUS_HARNESS=build/tracker_harness
+        FAKE_FLOORS="--min-excess 0.02 --min-tempo 0.3 --min-recall 0.2 --min-f1 0.1 --min-kick-recall 0.3 --min-on-drum 0.2 --min-drum-f 0.2"
+        CORPUS_FAKE=ok build/corpus_gate --harness tests/tracker/corpus_gate_fake.sh --ffmpeg "$FFMPEG" \
+          --tracks trance-party --fps 60 $FAKE_FLOORS > /dev/null
+        for m in nanphase norows none crash noonsets; do
+          if CORPUS_FAKE=$m build/corpus_gate --harness tests/tracker/corpus_gate_fake.sh --ffmpeg "$FFMPEG" \
+              --tracks trance-party --fps 60 $FAKE_FLOORS > build/corpus_fake_$m.txt; then
+            echo "the corpus gate passed a harness with fault '$m': it can't catch it"; exit 1
+          fi
+        done
+        build/corpus_gate --harness build/tracker_harness --ffmpeg "$FFMPEG" \
           --min-excess 0.07 --min-tempo 0.66 --min-recall 0.57 \
           --min-kick-recall 0.93 --min-on-drum 0.48 --min-drum-f 0.61
 
@@ -1064,7 +1086,10 @@ jobs:
     - name: Every corpus track under ASan
       env:
         ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
-      run: python tests/tracker/run_tracker_eval.py --harness build/tracker_harness_asan --fps 60
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp tests/tracker/corpus_gate.cpp -o build/corpus_gate
+        FFMPEG="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
+        build/corpus_gate --harness build/tracker_harness_asan --ffmpeg "$FFMPEG" --fps 60
 
     - name: Stress (silence, gap, clip, noise, hum, clicks) under ASan
       env:
@@ -1101,8 +1126,8 @@ jobs:
       with:
         python-version: '3.11'
 
-    - name: Install Python deps
-      run: pip install numpy imageio-ffmpeg
+    - name: Install Python deps (ffmpeg for the corpus gate)
+      run: pip install imageio-ffmpeg
 
     - name: Install TFLite Micro library
       run: |
@@ -1166,4 +1191,7 @@ jobs:
     # corpus tempo 0.726 -> 0.621 unnoticed).
     - name: Corpus regression gate with the NN (edm/, 35/60/90 fps)
       run: |
-        python tests/tracker/run_tracker_eval.py --harness build/host_nn/tracker_harness_nn           --min-excess 0.07 --min-tempo 0.66 --min-recall 0.25
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp tests/tracker/corpus_gate.cpp -o build/corpus_gate
+        FFMPEG="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
+        build/corpus_gate --harness build/host_nn/tracker_harness_nn --ffmpeg "$FFMPEG" \
+          --min-excess 0.07 --min-tempo 0.66 --min-recall 0.25

@@ -12,7 +12,7 @@ Use it to check that tempo, phase and beat count don't depend on loop rate and d
 - It finds the library installed by `tools/setup_tflite_lib.sh`, or you can pass `--lib <dir>/src`.
 - Use `CXX`/`AR` to pick a toolchain, and `JOBS` to set compile parallelism (default: `nproc`).
 - With zig, pin `pip install ziglang==0.13.0` (clang 18). Clang 19 and later reject the library's bundled flatbuffers (`stl_emulation.h`), which GCC accepts.
-- On Windows (Git Bash), the output is `tracker_harness_nn.exe`, and `run_tracker_eval.py` needs absolute harness paths (`$(cygpath -w ...)`).
+- On Windows (Git Bash), the output is `tracker_harness_nn.exe`.
 
 ```bash
 CXX="python -m ziglang c++" AR="python -m ziglang ar" tests/tracker/build_host_nn.sh --out build/host_nn
@@ -20,7 +20,7 @@ CXX="python -m ziglang c++" AR="python -m ziglang ar" tests/tracker/build_host_n
 
 ```bash
 tests/tracker/build_host_nn.sh --out build/host_nn
-python tests/tracker/run_tracker_eval.py --harness build/host_nn/tracker_harness_nn --compare build/tracker_harness
+build/corpus_gate --harness build/host_nn/tracker_harness_nn --compare build/tracker_harness
 ```
 
 CI's `tracker-harness-nn` job builds it and runs the stress set with it. It also fails if:
@@ -48,53 +48,28 @@ c++ -std=c++17 -O2 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_
 ## Run
 
 ```bash
-python tests/tracker/run_tracker_eval.py --harness build/tracker_harness \
-    [--compare build/tracker_harness_old] [--tracks techno-minimal-01] [--fps 35 60 90]
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp tests/tracker/corpus_gate.cpp -o build/corpus_gate
+build/corpus_gate --harness build/tracker_harness \
+    [--compare build/tracker_harness_old] [--tracks techno-minimal-01] [--fps 35 60 90] [--jobs N]
 ```
 
-- **Corpus:** `corpus/edm/` (the validation corpus).
-- **Ground truth:** `.onsets_consensus.json`, and for the drum metrics `kick_weighted/<track>.kick_weighted.json`, cleaned (kept only where a consensus onset backed by ≥ 2 systems lies within 70 ms).
-- **Decoding:** needs `ffmpeg` on PATH or `pip install imageio-ffmpeg`.
-- **Concurrency:** the tracks run at the same time, one process each, `--jobs N` at once (default: the CPU count; `--jobs 1` runs them one after another). The output is in corpus order and the numbers are the same either way. `acf_gate` (C++) takes `--jobs` too.
+- **The corpus gate** (`corpus_gate.cpp`, C++): every track at every loop rate through the harness binary it is given, at the device's level (`--level-db`, default -50 dB), one table row per run and the means per build. `--harness-args` and `--harness-opt=--name=value` go to the new build only; `--min-*` are the gate's floors (below). Its must-fail check is `corpus_gate_fake.sh`.
+- **Corpus:** `corpus/edm/` (the validation corpus; `--corpus DIR` for another checkout). The scorer is the corpus's C++ one, `corpus/cpp/blinky_scoring`.
+- **Ground truth:** `.onsets_consensus.json` (strong onsets for the rhythm metrics, all onsets for F1), `.pattern_gt.json`'s BPM for `tempo`, and for the drum metrics the corpus's `drum_label_path` (the owner's complete review, else ADTOF).
+- **Decoding:** needs `ffmpeg` on PATH or `--ffmpeg PATH` (CI uses the one from `pip install imageio-ffmpeg`).
+- **Concurrency:** the tracks run at the same time, one thread each, `--jobs N` at once (default: the CPU count; `--jobs 1` runs them one after another). The output is in corpus order and the numbers are the same either way. `acf_gate` (C++) takes `--jobs` too.
 - **A/B in CI (#8):** `gh workflow run tracker-ab.yml -f opts="--onset-pattern-bias=0"` runs the corpus with the same binary twice, defaults (`old`) and the given options (`new`), and puts both summaries in the run's step summary. It gates nothing; it is for measuring one suspect at a time. With `-f base=<ref>` (and `--ref <branch>`), `old` is the harness built from that ref instead, so a firmware change is measured before/after on the branch's corpus pin for both sides.
 - **Tempo decision equivalence:** `--acf-trace=PATH` logs every tempo decision next to the old batch ACF's on the same snapshot (`acf_reference.h`, a test-only copy of `runAcf` before the incremental tables); `build/acf_gate --harness build/tracker_harness` (`tests/tracker/acf_gate.cpp`, C++; build it with `g++ -std=c++17 -O2 -pthread tests/tracker/acf_gate.cpp -o build/acf_gate`) runs it over edm/ and fails on any difference in period, multiplier or source; `acf_gate_fake.sh` is its must-fail check. CI runs it. Remove both when a tempo change (phase 2) makes the decisions differ on purpose.
 - **Studies:** C++ programs linking the same code the chips run, never Python (CLAUDE.md, "C++ Only for Audio Logic and Studies"). The Python here is the CI gates written before that rule, listed in `PYTHON_GATES.txt`; each is deleted when its C++ replacement lands, and nothing joins the list.
 
 ### Metrics
 
-**Drum metrics are the primary score** (#294; CLAUDE.md: the detector targets kicks and snares). They come from `blinky_scoring/drum_scoring.py` in the corpus submodule (blinky-corpus), the same code blinky-server uses to score device runs. They're computed after warm-up with one-to-one matching, after removing a constant per-run lag estimated against the drum labels.
+The definitions live with the code: the drum and all-onset scores in `corpus_gate.cpp`'s header comment (the scorer is the corpus's), the rhythm metrics (`lock`, `excess`, `worst20s`, `tempo`, `recall`, `bpm`) in `tracker_metrics.h`, repetition consistency (`rep`, `repS`, `cov`, `n`) in `consistency.h` (its known-answer tests: `test_consistency.cpp`, run in CI).
 
-| Metric | Meaning |
-|---|---|
-| `kR50` / `kR30` | Kicks with a detection within ±50 / ±30 ms |
-| `sR50` | Snares with a detection within ±50 ms. **Provisional** until the label fixes in #284; not gated |
-| `onDrum` | Share of detections within ±50 ms of a kick or snare |
-| `drumF` | F1 of detections against kicks + snares at ±50 ms |
-| `loneHat` | Share of lone hats (no kick or snare within 50 ms) that fired a detection (summary line) |
-| `det/s` | Detections per second (summary line) |
-
-**Repetition consistency** (#8, `tests/tracker/consistency.py`, tests in `test_consistency.py`). This is label-free: it asks whether repeated audio gets repeated light. Each track's clean decoded audio (log-mel on an 8 ms hop, finer than the firmware's 16 ms frames, so a hit whose strength the firmware's framing changed (#20) is scored, not dropped from the regions) gives a repeat lag: the peak of frame-to-frame similarity over lags of 1.5–8 s that stands highest above the curve's local median (short lags are always more alike), never an end of the range and the repeated regions. A frame belongs to a repeated region when its ±250 ms log-mel patch correlates with the patch one lag later above that track's own null: the 99th percentile of the same correlation at random lags that sit between 16th-note grid lines, because at a lag on the grid the audio may genuinely repeat. Detections in those regions are matched one-to-one with detections one lag later, within ±32 ms. The eval prints each track's lag next to its annotated bar length, as a sanity check.
-
-| Metric | Meaning |
-|---|---|
-| `rep` | Share of detections in repeated audio that fire again one repeat later (2 × matched / all) |
-| `repS` | The same, weighted by strength: 1 − Σ\|sₐ − s_b\| / Σ max(sₐ, s_b), where an unmatched detection pairs with 0. 1 = the same hits at the same strengths |
-| `coverage` | Share of the scored time that is repeated audio (`cov`) |
-| `n` | Detections scored. Below 20, `rep` and `repS` are NaN (too few to say anything); the summary counts the scored runs |
-
-It measures "which hits trigger looks random" directly. It doesn't replace the drum metrics: a detector that fires on a fixed grid would score well here and badly there. A consistency change ships only if consistency goes up without lowering kick recall or on-drum share, or raising noise triggers.
-
-Rhythm and all-onset metrics (secondary):
-
-| Metric | Meaning |
-|---|---|
-| `lock` | Phase consistency at strong ground-truth onsets (0..1) |
-| `excess` | `lock` minus the `lock` of the same phase trace sampled at random times. ~0 means no real alignment. Use this, not raw `lock`, to compare builds |
-| `tempo` | Fraction of post-warm-up time where the tracked period is a valid multiple (1/2, 1, 2 or 4 beats, ±4%) of the track's tempo from `.pattern_gt.json` |
-| `worst20s` | Worst 20 s window of `lock`, which catches drift |
-| `recall` | Strong onsets with a fired onset within ±50 ms |
-| `f1`, `prec` | All-onset F1 and precision, scored as on a device. A secondary number: it scored 0.68 while the hat looked random (#280) |
-| `bpm` | Median BPM after warm-up |
+- **Drum metrics are the primary score** (#294; CLAUDE.md: the detector targets kicks and snares): `kR50`, `onDrum` and `drumF` are gated; `sR50` is reported only.
+- **Repetition consistency** (#8) measures "which hits trigger looks random" directly, with no labels. It doesn't replace the drum metrics: a detector that fires on a fixed grid would score well here and badly there. A consistency change ships only if consistency goes up without lowering kick recall or on-drum share, or raising noise triggers. Each track's repeat lag prints next to its annotated bar length, as a sanity check.
+- **Compare builds on `excess`, not raw `lock`.** Its null (random times) and the repeated regions' null (random off-grid lags) are seeded draws: `excess` moves by about 0.006 (one standard deviation) per run between seeds, about 0.001 on the corpus mean.
+- **All-onset F1** is a secondary number: it scored 0.68 while the hat looked random (#280).
 
 Compare the same track across `--fps` values: the numbers should barely move.
 
@@ -104,7 +79,7 @@ The `tracker-harness` job in `.github/workflows/pr-validation.yml` runs on every
 
 - **UBSan stress:** builds the harness with `-fsanitize=undefined,float-cast-overflow,float-divide-by-zero -fno-sanitize-recover=all` and runs `stress_gate.cpp` (C++; its own must-fail check first: `stress_gate_fake.cpp`, a fake harness with each fault). That covers synthetic silence, an 8 s gap, clipping, white noise, 50 Hz hum and 128 BPM clicks, each at 15, 60 and 250 loop fps. Any UB, crash, firmware `BLINKY_ASSERT` after `begin()` (the harness exits 3), empty output or non-finite phase/bpm fails the job. The corpus gate uses the same harness, so a tripped assert fails it too. It also checks the level normalizer on a smooth noise riser: `level` must not stay pinned at 1.0 for 2 s or more (#176).
 - **Frame-rate gate:** runs the release build with the CPU cost model below (NN off, as on devices) and fails if the simulated frame rate is under 150 fps.
-- **Corpus gate:** runs `run_tracker_eval.py` with `--min-kick-recall`, `--min-on-drum` and `--min-drum-f` (the primary gate) plus `--min-excess`, `--min-tempo` and `--min-recall`, each set just under the current baseline. Raise the floors in the workflow when the tracker improves. It and the tempo decision equivalence run the 18 tracks in parallel on the runner's cores (`--jobs`, above).
+- **Corpus gate:** runs `corpus_gate.cpp` (its own must-fail check first: `corpus_gate_fake.sh`, the real harness with one fault in its output) with `--min-kick-recall`, `--min-on-drum` and `--min-drum-f` (the primary gate) plus `--min-excess`, `--min-tempo` and `--min-recall`, each set just under the current baseline. A run the harness fails, that writes no rows or a non-finite value, fails it whatever the floors. Raise the floors in the workflow when the tracker improves. It and the tempo decision equivalence run the 18 tracks in parallel on the runner's cores (`--jobs`, above). The ASan job runs it once more, at 60 fps with no floors, on the ASan build.
 
 To run the stress set locally:
 
