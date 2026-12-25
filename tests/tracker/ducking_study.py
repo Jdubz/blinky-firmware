@@ -6,33 +6,15 @@ the level dip after an event tell human kicks from bass-only events? No detector
 describes kick-keyed pumping qualitatively; research 2.4), so this measures it on the owner's reviews, offline, from
 the harness's frame dump. No firmware change.
 
-Events: the un-biased kick-band events (plan 4.4; phase2_study.kick_events at the chip's delta). Their lag behind
+Events: the un-biased kick-band events (plan 4.4; the chip's RhythmSignals kick events). Their lag behind
 the human kicks is the known one (harness_lag.KICK_EVENT_S; blinky_scoring's lag search is the cross-check only), and
 each event, moved onto the label clock, is
   K  within +-50 ms of a human kick, or
   B  matching no human kick (bass-only, plentiful where kick-event precision is 0.31-0.49).
 
-Per event and band, the dip (dB), from the band's level L (the frame dump's mean raw magnitude over the band's bins,
-before the compressor; 20 log10):
-  pre     the median of L over the frames that end at or before the event's onset, within 100 ms of it
-          (the baseline ends at the event)
-  window  the frames from 30 ms after the onset to the next event or 300 ms, whichever comes first
-  S       L over the window through a 3-frame running median (the sustained level: a single frame's kick transient,
-          hat or analysis null doesn't count)
-  trough  the minimum of S before the window's last LATE_S (96 ms)
-  late    the median of S over the window's last LATE_S
-  dip     max(0, min(pre, late) - trough): the level falls below both where it was before the event and where it comes
-          back to. A decay that began before the event and continues has no return (late <= trough): no dip. A level
-          rising through the window (a swell, or the release of an earlier kick's duck) starts above pre: no dip.
-
-Why not the plan's first wording (pre less the minimum 30-300 ms after, through a minimum filter): on the synthetic
-A12, with no sidechain, it separated kicks from bass notes at AUROC 0.7-0.8 (emulated): it read the bass line's own
-decay after a kick, the next kick's duck inside a bass note's 300 ms, and the frame analysis's beating (a 55 Hz note
-in 62.5 Hz bins of 16 ms frames swings its band level 20 dB at 7.5 Hz) as dips. The return condition, the window
-ending at the next event and the median filter remove those. The constants (SUSTAIN_FRAMES 3, LATE_S 96 ms) were set
-on the synthetic A12p and A12 (A12 0.55-0.57, A12p 1.0, emulated over sub-frame anchor offsets; plan: never on the
-reviews). An event whose next event follows within about 130 ms has no room for a trough and a return: not scored,
-and the counts say how many were.
+Per event and band, the dip (dB): the chip's (blinky-things/audio/Pumping.h, which defines it and says why), read
+through the harness's --pumping-dump, --pump-band=low for the low band. Events too close to the next one to score are
+counted.
 
 Bands (named before the run):
   low  FFT bins 1-4 (about 60-280 Hz: the frame dump's bands 0-1), where the kick itself sits
@@ -62,61 +44,10 @@ import phase2_study as P2  # noqa: E402
 from run_tracker_eval import CORPUS, DEVICE_LEVEL_DB, WARMUP_S, decode, find_ffmpeg  # noqa: E402
 from blinky_scoring.drum_scoring import DRUM_TOL_SEC, load_drum_labels  # noqa: E402
 
-FRAME_S = 1.0 / C.FPS_SPECTRAL          # a frame dump row: the frame ending at its t
-BAND_EDGES = [1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128]   # tracker_harness.cpp FrameDump::EDGES (FFT bins)
-BANDS = {"low": (0, 2), "pad": (3, 6)}  # frame dump band indices [lo, hi): low = bins 1-4, pad = bins 7-19
-PRE_S = 0.100
-AFTER_S = (0.030, 0.300)
-LATE_S = 0.096                          # 6 frames: the return level
-SUSTAIN_FRAMES = 3
-LEVEL_FLOOR = 1e-12                     # true digital silence: log of 0; any real level is far above it
+FPS = C.FPS_SPECTRAL
+BANDS = {"low": "low", "pad": "pad"}    # the harness's --pump-band: low = FFT bins 1-4, pad = bins 7-19
 MIN_EVENTS = 10                         # a track counts for the decision with at least this many K and B events
 DECIDE_BAND = "pad"
-
-
-def band_level_db(frames: np.ndarray, band: str) -> np.ndarray:
-    """20 log10 of the band's mean raw magnitude per frame: the dump's per-band means (r0..r10) weighted by their bin
-    counts."""
-    lo, hi = BANDS[band]
-    w = np.diff(BAND_EDGES)[lo:hi].astype(float)
-    m = sum(frames[f"r{b}"].astype(float) * w[i] for i, b in enumerate(range(lo, hi))) / w.sum()
-    return 20.0 * np.log10(np.maximum(m, LEVEL_FLOOR))
-
-
-def running_median(x: np.ndarray, w: int = SUSTAIN_FRAMES) -> np.ndarray:
-    """Centred running median of w frames, the window cut at the ends (it never reaches outside x)."""
-    h = w // 2
-    return np.array([np.median(x[max(0, i - h): i + h + 1]) for i in range(len(x))])
-
-
-def pre_frames(ft: np.ndarray, onset: float) -> np.ndarray:
-    """The baseline's frames: those that end at or before the onset, within PRE_S of it (the baseline ends at the
-    event)."""
-    return (ft <= onset) & (ft > onset - PRE_S)
-
-
-def dip(ft: np.ndarray, level: np.ndarray, onset: float, next_onset: float = math.inf) -> float:
-    """The dip (dB) after an event at `onset` (s), the next event at `next_onset`. ft: each frame's end time. nan when
-    the window is too short to hold a trough and a return (the next event within about 130 ms)."""
-    pre = level[pre_frames(ft, onset)]
-    centre = ft - FRAME_S / 2
-    end = min(onset + AFTER_S[1], next_onset)
-    w = (centre >= onset + AFTER_S[0]) & (centre < end)
-    if not len(pre) or not w.any():
-        return float("nan")
-    s = running_median(level[w])
-    c = centre[w]
-    early, late = s[c < end - LATE_S], s[c >= end - LATE_S]
-    if not len(early) or not len(late):
-        return float("nan")
-    return max(0.0, min(float(np.median(pre)), float(np.median(late))) - float(early.min()))
-
-
-def dips(ft: np.ndarray, level: np.ndarray, onsets: np.ndarray) -> np.ndarray:
-    """dip() for each onset (sorted), each window ending at the next onset."""
-    on = np.sort(np.asarray(onsets, float))
-    nxt = np.append(on[1:], math.inf)
-    return np.array([dip(ft, level, o, n) for o, n in zip(on, nxt)])
 
 
 def classes(events_label: np.ndarray, kicks: np.ndarray, tol: float = DRUM_TOL_SEC) -> np.ndarray:
@@ -148,22 +79,22 @@ def auroc_spread(n_k: int, n_b: int) -> float:
     return math.sqrt((n_k + n_b + 1) / (12.0 * n_k * n_b)) if n_k and n_b else float("nan")
 
 
-def analyze(frames: np.ndarray, events_h: np.ndarray, kicks: np.ndarray, end: float, lag: float,
-            t_min: float = WARMUP_S) -> dict:
-    """M3 on one track. frames: the harness frame dump (with r0..r10); events_h: the kick events (harness clock);
-    kicks: the human kicks (label clock); lag: the events' lag (s; harness clock = label clock + lag). Events from
-    t_min on (label clock)."""
-    ev = np.sort(np.asarray(events_h, float))
-    # Each event's onset on the label clock. The harness reads the decoded audio from its first sample, so the frame
-    # dump's clock is the label clock (up to the decoder's offset of a few ms): the windows are anchored there too.
+def analyze(dumps: dict, kicks: np.ndarray, lag: float, t_min: float = WARMUP_S) -> dict:
+    """M3 on one track. dumps: the chip's --pumping-dump per band (the same events in each); kicks: the human kicks
+    (label clock); lag: the events' lag (s; harness clock = label clock + lag). Events from t_min on (label clock)."""
+    ev = dumps[DECIDE_BAND]["frame"].astype(float) / FPS
+    # Each event's onset on the label clock. The harness reads the decoded audio from its first sample, so its frame
+    # clock is the label clock (up to the decoder's offset of a few ms): the chip anchors the windows there too.
     onsets = ev - lag
     keep = onsets >= t_min
     is_k = classes(onsets, kicks)
-    ft = frames["t"].astype(float)
     out = {"lag_ms": round(lag * 1000, 1), "events": int(keep.sum()), "K": int((is_k & keep).sum()),
            "B": int((~is_k & keep).sum())}
     for band in BANDS:
-        d = dips(ft, band_level_db(frames, band), onsets)
+        dump = dumps[band]
+        if not np.array_equal(dump["frame"], dumps[DECIDE_BAND]["frame"]):
+            raise ValueError(f"the {band} band's dump has other events")
+        d = np.where(dump["scored"] > 0, dump["duck"], np.nan)
         ok = keep & np.isfinite(d)
         dk, db = d[ok & is_k], d[ok & b_mask(is_k)]
         out[band] = {"auroc": two_sample_auroc(dk, db),
@@ -176,17 +107,30 @@ def analyze(frames: np.ndarray, events_h: np.ndarray, kicks: np.ndarray, end: fl
     return out
 
 
+def chip_dumps(exe: str, pcm: Path, tmpd: Path, tag: str, fps: float = 60.0) -> tuple[np.ndarray, dict]:
+    """One harness run per band: (the rows, {band: the chip's --pumping-dump})."""
+    import pumping_study as PU   # here: pumping_study imports this module
+    dumps, rows = {}, None
+    for band in BANDS:
+        dp = tmpd / f"{tag}_pump_{band}.csv"
+        r, _, _ = P2.harness_outputs(exe, pcm, tmpd, f"{tag}_{band}", fps,
+                                     extra=[f"--pumping-dump={dp}", f"--pump-band={band}"])
+        rows = r if rows is None else rows
+        dumps[band] = PU.read_dump(dp)
+    return rows, dumps
+
+
 def study_track(stem: str, exe: str, fps: float, ffmpeg: str, tmpd: Path) -> dict:
     labels = load_drum_labels(CORPUS / "drums_human" / f"{stem}.drums.json", CORPUS / f"{stem}.onsets_consensus.json")
     pcm = tmpd / f"{stem}.pcm"
     decode(ffmpeg, CORPUS / f"{stem}.mp3", pcm, DEVICE_LEVEL_DB)
-    rows, frames, _ = P2.harness_outputs(exe, pcm, tmpd, stem, fps)
+    rows, dumps = chip_dumps(exe, pcm, tmpd, stem, fps)
     end = float(rows["t_ms"][-1] / 1000.0)
-    ek = P2.kick_events(frames, P2.DEFAULT_DELTA_K)
+    ek = dumps[DECIDE_BAND]["frame"].astype(float) / FPS
     kicks = np.asarray(labels.kicks, float)
     kw = kicks[(kicks >= WARMUP_S) & (kicks <= end)]
     chk = HL.known(ek[ek >= WARMUP_S], kw, end - WARMUP_S, HL.KICK_EVENT_S, f"{stem} kick events")
-    return {"track": stem, **analyze(frames, ek, kicks, end, chk.lag_s), **chk.as_dict()}
+    return {"track": stem, **analyze(dumps, kicks, chk.lag_s), **chk.as_dict()}
 
 
 def f3(v) -> str:

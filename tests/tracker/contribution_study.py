@@ -306,8 +306,8 @@ def replays(ctx: Ctx) -> dict:
         view = ctx.view()
         ev = [int(x) for x in ctx.kick_events()]
         asof = KES.AsOf(view, lambda p, k: (k, SL.Q))
-        _, ducks, dec = PU.ducks_of(ctx.run.frames, ev, ctx.klag)
-        pump = PU.causal_stream(ev, dec, PU.rejections(list(ducks), dec))
+        _, dec, rej, _ = PU.chip_rule(ev, PU.read_dump(ctx.files["pump"]))   # the chip's own (Pumping.h)
+        pump = PU.causal_stream(ev, dec, rej)
         lock = W.Lockstep({"ng": SX.Replay(), "slot": SL.WeightedReplay(asof, "gated"), "pump": SX.Replay()},
                           {"ng": view.events(ev), "slot": view.events(ev), "pump": pump}, {"slot": asof})
         W.drive(ctx.run, lock)
@@ -739,10 +739,10 @@ def base_args(d: Path) -> tuple[list[str], dict]:
     """The reference run's harness options with their dump paths under d, and those paths by name: S2's vote per
     decision (item 8's vote series) and S3's couplings to S1 and the snare score (the snare memory runs replay them)."""
     p = {"s3": d / "s3dump.csv", "snare": d / "snare.csv", "phase_trace": d / "phase.csv", "pl": d / "pl.csv",
-         "vote": d / "vote.csv", "couple": d / "couple.txt"}
+         "vote": d / "vote.csv", "couple": d / "couple.txt", "pump": d / "pump.csv"}
     return ([f"--s3-dump={p['s3']}", f"--snare-dump={p['snare']}", f"--phase-trace={p['phase_trace']}",
              f"--pl-dump={p['pl']}", "--frame-features-exact=1", f"--vote-dump={p['vote']}",
-             f"--s3-couple-dump={p['couple']}"], p)
+             f"--s3-couple-dump={p['couple']}", f"--pumping-dump={p['pump']}"], p)
 
 
 # --- the audio shift -------------------------------------------------------------------------------------------------
