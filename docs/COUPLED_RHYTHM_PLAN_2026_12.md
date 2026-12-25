@@ -49,7 +49,7 @@ The summary of the whole plan as it is now. §7 keeps the history of each item a
 Everything else is reported only:
 - S1 (period supervisor and lock), S2 (agreement), S3 (kick section memory with the kick gate), S4 (novelty: a partial reset of S3), fold peakiness and Q (trust);
 - stage D, the snare score, whose hit weight `pHit` K_soft folds by;
-- the pattern lock signal, seven values of `plvariant`. K_gate is the default (#520): K_soft while the tracker's period flaps, else K_snare. K_mem (§5.3) combines the memories by their certainty.
+- the pattern lock signal, eight values of `plvariant`. K_gate is the default (#520): K_soft while the tracker's period flaps, else K_snare. K_mem (§5.3) combines the memories by their certainty. K_q (§5.3b) reads K_soft while the trust Q is below 0.5.
 
 **What the work through 2026-12-24 found.**
 - **The period is the main loss**, and most of it changes family. 75% of the tracker's period switches on the 18 reviews are cross-family, mostly syncopation relations (3:2, 5:4, 8:5). The human kicks and snares on true 4-beat cycles score +0.179 over the tracker's cycles.
@@ -87,7 +87,7 @@ Everything else is reported only:
 | Step | Coupling | Its target |
 |---|---|---|
 | §5.3 | The three memories combined by their certainty (IDyOM's w = H^(−b)): S3 (this section), the slot cache (earlier sections), the templates (long-term), beside the lock's folds. **Built, reported only** (`K_mem`, `plvariant` 6; §5.3, "as designed"). First host screen: primary +0.043, CI [−0.019, +0.101], not met. S3 over-weighted after the tracker re-references its cycle (open: S3's alignment); b = 0 is +0.068 [+0.020, +0.117] | PL, and PL after breaks |
-| Q → lock | Q and `repPred` choose or weight the lock's predictors, in place of K_gate's switch-rate proxy | PL |
+| Q → lock | Q and `repPred` choose or weight the lock's predictors, in place of K_gate's switch-rate proxy. **Built, reported only** (§5.3b: K_soft while Q < 0.5, else K_snare, as `K_q`, `plvariant` 7). Host screen 2026-12-25: primary +0.035, CI [+0.003, +0.076], 11 won and 5 lost, sign-flip p 0.061: the bar met, so a chip job against K_gate decides. Most of the gain is K_q reading K_soft (82% of cycles against K_gate's 52%) on steady techno and trance; trance-party −0.05 | PL |
 | 4c | S1's lock as the cycle the fold and the lock signal read | PL, switches a minute |
 | 4b | The slot cache seeds memory after a break (in C++; the retired Python what-if's "add" variant first) | PL15, τ |
 | 4d | The picker's pattern bias scaled by Q, shaped by S3's `p_b` | Drum precision without recall loss |
@@ -2895,6 +2895,56 @@ What flows from each row to each column. "today" = exists now; "rep" = reported 
   - A carry of the tracker's own corrections, turning the counts. The corrections that keep a slightly long period on the music (0.013 frames a cycle on techno-minimal-01) added up as if the music had moved: repPred 0.725 → 0.580.
   - Alignment by likelihood, turning the counts by the best offset over 2 cycles with an MDL penalty. After 34.65 s the kept kick events sit in two bins (0 and 3), so whole-pattern shifts swapped one for the other back and forth: repPred fell on all three smoke tracks.
 - **Open:** a memory indexed by the tracker's phase can't tell a re-referenced cycle from a moving pattern. It needs the alignment inferred jointly, as a bar-pointer model does; that isn't built. Until then, S3's certainty overstates it after a re-reference, and how much it costs grows with b.
+
+### 5.3b Q → lock: the trust chooses the lock's predictor (part B; designed 2026-12-25, before any number)
+
+**The question.** K_gate (the chips' default) reads K_soft's prediction while the tracker's period flaps and K_snare's otherwise. Its gate is the switch rate: a proxy, the tracker's own state, chosen because it split the steady tracks from the broken ones (§9, "The switch rate as the choice"). The trust Q (§4.11) measures the thing the proxy stands for. Q is min(map(fold peakiness at the cycle start), map(`repPred`)), and the maps are monotone fits of P(the pattern prediction holds) (T3, 12-03). In L5, Q predicted where K_gate's lock is lost better than any other signal (pooled AUROC 0.704). The owner's "repetition weighs more" is the same idea: when the cycle's pattern repeats and is predicted, read the event predictor (K_snare); when it doesn't, read the tolerant soft one (K_soft).
+
+**Precedent.** Choosing between predictors by a reliability estimate of the current output:
+- Degara et al., "Reliability-informed beat tracking of musical signals" (IEEE TASLP 20(1), 2012), estimate how reliable the tracker's output is and use that estimate to act on it.
+- Zapata, Davies & Gómez, "Multi-feature beat tracking" (IEEE/ACM TASLP 22(4), 2014), choose among a committee of trackers by their agreement.
+
+Here the committee is the lock's two predictors and the reliability is Q. It is the choice form of the coupling. §5.3 (K_mem) is the weighting form, by each memory's certainty.
+
+**The rule (`K_q`, `plvariant` 7):**
+- At each cycle report, K_soft's prediction while Q < 0.5, else K_snare's. The lock is checked as K_snare's, as K_gate's is.
+- Q is RhythmSignals' trust at that frame: causal, falling at once and rising with its 2 s time constant. Until Q has a value, read K_snare, K_gate's choice at a rate of 0.
+- **Why 0.5 and nothing tuned:** the maps are fitted as a probability that the prediction holds, so 0.5 is the decision point at equal costs. The switch rate's 10 a minute was likewise fixed before its screen.
+- Q's maps are the compiled ones (fitted on clean audio). They are not refitted for this.
+
+**Loops.** Q → the lock's choice is open: nothing reads the lock signal back (the LEDs are parked). Q's own inputs don't depend on the lock.
+
+**Known risk, stated in advance.** Q's inputs read lower on the ESP32-S3's mic (§9 "4a": `repPred` 0.34 against 0.52 on goa), so the chips may choose K_soft more than the host. The host screen can't show it; the chip job reports each platform's K_soft share per track. S3's alignment defect (§5.3, "The first screen") lowers `repPred` after a re-referenced cycle. Through Q that pushes the choice toward K_soft, which is the reaction wanted there.
+
+**Tests:**
+- known answers: Q above and below 0.5, exactly 0.5 (K_snare), no Q yet, Q falling mid-run;
+- the choice report by report against K_snare and K_soft on the same input;
+- every other variant byte-identical (L4);
+- must-fail mutants: the threshold's side flipped, the switch rate read instead of Q, and a Q from the previous report.
+
+**The host screen** (C++ `tests/tracker/pl_study.cpp`, the 18 reviews, exactly as §5.3's: PL_f on the exact chance level, 60 fps, −50 dB, the known lag):
+- **Primary:** K_q minus K_gate: the mean over tracks, a paired bootstrap 95% CI (10 000 seeded resamples), the tracks won and lost, and the exact sign-flip p. The bar is the same as K_mem's: a mean of at least +0.03 with the CI's lower end above 0, then a chip job against K_gate on both chips (the box's rule as K_gate's own: at least +0.03 on both chips' mean, neither chip down).
+- **Secondary** (Benjamini–Hochberg, reported, none decides):
+  - K_q minus K_snare;
+  - the gate read from each of Q's maps alone (`repPred`'s, peakiness's);
+  - the gate from either signal (rate ≥ 10 or Q < 0.5) and from both (rate ≥ 10 and Q < 0.5);
+  - the share of cycles on K_soft per track, against K_gate's.
+- A mean inside the noise is judged per track on its mechanism (where the two gates disagree, and which predictor scored there), as §5.3's rule says.
+
+**As built (2026-12-25):** `PatternLockSignal::K_Q` (`plvariant` 7, `--pl-variant=K_q`), the trust passed into `onCycle` by RhythmSignals at the report (after the cycle's update), the choice kept for every variant (`qSoft()`). The secondary gates are a host switch (`--pl-q-gate`); rep and peak read that map's value at the report as `updateTrustTarget` computed it (Q's rise filter is Q's only), K_snare without a value. `--pl-gate-dump` writes each report's rate, both choices, Q and the map values; the harness checks K_q's choice against the trust at every report. PatternLockSignal 1328 B (unchanged), RhythmSignals 5020 → 5028 B (the two map values). Tests: `tests/unit/test_pl_q.cpp` and PL_MUTANT 45–47; L4 byte-identical to staging (every other variant and the default, records, dumps, rows, signals trace, S3, pattern and ACF dumps) on techno-minimal-01 and breakbeat-drive. The `plr` record is unchanged; the box's record check needs variant 7 before a chip job runs K_q.
+
+**The host screen (2026-12-25; `pl_study --screen kq`, the 18 reviews, run on the build host).**
+- **Primary, the bar met:** K_q minus K_gate gave a mean of +0.035, 95% CI [+0.003, +0.076], with 11 tracks won, 5 lost and 2 tied (6 won and 1 lost by more than 0.02), exact sign-flip p 0.061. By the rule this goes to a chip job against K_gate on both chips, which decides (at least +0.03 on both chips' mean, neither chip down).
+- **Per track** (K_q − K_gate): techno-minimal-01 +0.244, trance-infected-vibes +0.258, techno-dub-groove +0.071, techno-minimal-emotion +0.034, trance-goa-mantra +0.033, amapiano-vibez +0.023, techno-machine-drum +0.016, breakbeat-drive +0.008, techno-deep-ambience +0.004, reggaeton-fuego-lento +0.003, garage-uk-2step +0.002; dnb-energetic-breakbeat and dubstep-edm-halftime 0.000; breakbeat-background −0.001, afrobeat-feelgood-groove −0.002, edm-trap-electro −0.003, dnb-liquid-jungle −0.009, trance-party −0.051.
+- **Secondary rows** (Benjamini–Hochberg, none decides):
+  - K_q − K_snare: +0.033 [−0.006, +0.078], q 0.29;
+  - repPred's map alone: +0.010 [−0.005, +0.026], q 0.35;
+  - peakiness's map alone: +0.024 [−0.002, +0.058], q 0.29;
+  - Q or the rate: +0.034 [+0.002, +0.075], q 0.29;
+  - Q and the rate: +0.001 [−0.002, +0.005], q 0.61.
+- **Shares of cycles on K_soft** (mean over tracks, from the warm-up): K_gate 0.52, K_q 0.82 (+0.29 [+0.12, +0.48] per track), rep alone 0.20, peak alone 0.49, Q or the rate 0.85, Q and the rate 0.49.
+- **What carried it:** Q is below 0.5 on most cycles of most tracks, so K_q reads K_soft far more than K_gate does. The maps are fitted probabilities that the next cycle's kicks are predicted, and that probability is under one half most of the time; peakiness's map reaches 0.5 only above a peakiness of about 0.88. The gain is on the steady tracks where K_gate never leaves K_snare: K_q reads K_soft on 100% of techno-minimal-01's cycles, 94% of trance-infected-vibes', 81% of techno-dub-groove's and 70–99% of minimal-emotion's and goa's. Those are K_soft's own gains on clean audio (§9: K_soft leads K_gate by +0.049 on the host). The one real loss, trance-party (−0.051), is the same choice the other way: K_q reads K_soft on 23% of its cycles where K_snare holds. On the broken-beat tracks both gates are mostly on K_soft and tie.
+- **Read with the known risk:** through the chips' mics K_soft and K_gate tied (§9, 2026-12-14/15), and Q's inputs read lower on the ESP32-S3, so the chips may read K_soft even more. The host's gain is mostly "K_soft more often". The chip job decides whether that holds through the mics; it needs the box's record check to take variant 7, and it reports each platform's K_soft share per track.
 
 ### 5.4 Loops: each one and why it is safe
 

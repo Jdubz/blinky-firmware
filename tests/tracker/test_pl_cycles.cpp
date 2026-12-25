@@ -7,12 +7,13 @@
 //      and bins 0 and 31 set starts at 990 / 62.5 - 0.0217 = 15.8183 s and predicts 15.8183 and
 //      15.8183 + 31/32 x 0.512 = 16.3143 s: a cycle spanning its report (16.0 s on the harness clock, 15.9783 on the
 //      labels'); the lag moves every time by exactly -0.0217 s; a half-frame back; an empty mask abstains.
-//   3. The 15 s after a break, the run's length, the memory majority.
+//   3. The 15 s after a break, the run's length, the memory majority; the gate dump (plan 5.3b) and which choice a
+//      row's share of K_soft reads.
 //   4. Statistics: numpy's linear quantile; the paired bootstrap of a constant delta is that delta exactly, of {0, 1}
 //      the interval [0, 1]; the sign-flip p by enumeration (d = 1, 2, 3: 2 of 8; four equal deltas: 2 of 16; 1, -1:
 //      all 4), the sampled path against the exact one; BH by hand (sorted, capped, NaN rows left out).
 //
-// Must-fail mutants (PLS_MUTANT 1-8, pl_cycles.h and study_stats.h): tests/tracker/test_pl_cycles.sh builds this file
+// Must-fail mutants (PLS_MUTANT 1-9, pl_cycles.h and study_stats.h): tests/tracker/test_pl_cycles.sh builds this file
 // once per mutant and requires a failure.
 //
 //   g++ -std=c++17 -O2 -I<corpus>/cpp -Itests/tracker tests/tracker/test_pl_cycles.cpp -o build/test_pl_cycles
@@ -139,6 +140,31 @@ static void testSequence() {
         CHECK(throws([&] { plc::parseMemDump({b, E, E}, ok, "m"); }), "accepted %s", b);
     CHECK(throws([&] { plc::parseMemDump({E, E}, ok, "m"); }), "fewer lines than records");
     CHECK(throws([&] { plc::parseMemDump({"33,0,0,0,0,-1,0,0|||", E, E}, ok, "m"); }), "a frame that isn't the record's");
+
+    // the gate dump pairs with the records line for line; K_gate's and K_q's choices each from its own column
+    const auto g = plc::parseGateDump({"32,0,0,0,0,0,0,0,0,0", "64,12.5,1,1,0.75,0,1,0.9,1,0.75",
+                                       "64,3,0,1,0.25,1,1,0.25,0,0"},
+                                      ok, "g");
+    CHECK(g.size() == 3 && g[1].rate == 12.5 && g[1].hasQ && g[1].q == 0.75 && g[2].hasRep && g[2].rep == 0.25 &&
+              !g[2].hasPeak,
+          "gate lines");
+    CHECK(plc::readSoft(g[1], plc::Soft::GATE) && !plc::readSoft(g[1], plc::Soft::Q) &&
+              !plc::readSoft(g[2], plc::Soft::GATE) && plc::readSoft(g[2], plc::Soft::Q),
+          "K_gate's choice from gate_soft, K_q's from q_soft");
+    CHECK(throws([&] { plc::readSoft(g[0], plc::Soft::NONE); }), "a share for a row without a gate");
+    const std::string G = "64,0,0,0,0,0,0,0,0,0";
+    const char* badG[] = {
+        "32,0,0,0,0,0,0,0,0",        // nine fields
+        "32,0,2,0,0,0,0,0,0,0",      // a flag of 2
+        "32,-1,0,0,0,0,0,0,0,0",     // a negative rate
+        "32,0,0,1,1.5,0,0,0,0,0",    // Q past 1
+        "32,0,0,0,0,0,1,-0.1,0,0",   // a map below 0
+        "32,0,0,0,0,0,0,0,0,0,",     // a stray comma
+        "32,0,0,0,0,0,0,0,0,nan",    // not a number
+    };
+    for (const char* b : badG) CHECK(throws([&] { plc::parseGateDump({b, G, G}, ok, "g"); }), "accepted %s", b);
+    CHECK(throws([&] { plc::parseGateDump({G, G}, ok, "g"); }), "fewer gate lines than records");
+    CHECK(throws([&] { plc::parseGateDump({"33,0,0,0,0,0,0,0,0,0", G, G}, ok, "g"); }), "a gate frame not the record's");
 }
 
 static void testPlacement() {

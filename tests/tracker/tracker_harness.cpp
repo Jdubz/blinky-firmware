@@ -42,8 +42,14 @@
 // The pattern lock signal (plan 4.27, RhythmSignals' PatternLockSignal; reported only): the rows end with
 //   pl_lock,pl_hits,pl_n,pl_next,pl_nmask (the lock, the hits among its last n <= 16 outcomes, the frames to the next
 //   predicted hit, nan when none, and the predicted bins of the cycle in force).
-//   --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_mem  the predicted-hits rule (default: the chips',
+//   --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_mem|K_q  the predicted-hits rule (default: the chips',
 //                    PatternLockSignal::DEFAULT_VARIANT)
+//   --pl-q-gate=q|rep|peak|q_or_rate|q_and_rate  K_q's gate (plan 5.3b; default q, the chips'): Q < 0.5; repPred's or
+//                    peakiness's map value alone at the report (no rise filter, which is Q's only); either Q < 0.5 or
+//                    the switch rate >= 10 a minute; both (PatternLockSignal::qGate(), host only)
+//   --pl-gate-dump=PATH  after each cycle call: frame,rate,gate_soft,has_q,q,q_soft,has_rep,rep_map,has_peak,peak_map
+//                    (the switch rate per minute and K_gate's choice, RhythmSignals' trust and K_q's choice under its
+//                    gate, both kept for every variant, and Q's two map values; host only: every other output unchanged)
 //   --pl-mem-bias=B  K_mem's bias b (default 7, the chips'; plan 5.3 as designed); --pl-mem-templates=1: K_mem reads
 //                    the templates too (off on the chips)
 //   --pl-mem-dump=PATH  after each cycle call: frame,memories,w_F,w_S3,w_T,template,s3_period,s3_bins|F|S3|T (K_mem's
@@ -194,7 +200,8 @@ int usage() {
         "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
         "  --s3-events=kicks|high|snare  the events S3 learns (plan 4.28; high and snare need --no-kick-gate=1)\n"
         "  --s3-couple-dump=PATH | --s3-couple-from=PATH  record / replay S3's couplings (S1's re-open, restarts)\n"
-        "  --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_mem --pl-lock-off=N --pl-dump=PATH\n"
+        "  --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_mem|K_q --pl-lock-off=N --pl-dump=PATH\n"
+        "  --pl-q-gate=q|rep|peak|q_or_rate|q_and_rate --pl-gate-dump=PATH  K_q's gate and the choices (plan 5.3b)\n"
         "  --pl-mem-bias=B --pl-mem-templates=1 --pl-mem-dump=PATH  K_mem's bias, templates and memories (plan 5.3)\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
@@ -628,6 +635,8 @@ static double g_plLockOff = -1.0;             // --pl-lock-off=N
 static double g_plMemBias = -1.0;             // --pl-mem-bias=B (K_mem's b; plan 5.3)
 static double g_plMemTemplates = -1.0;        // --pl-mem-templates=1 (K_mem reads the templates)
 static const char* g_plMemDump = nullptr;     // --pl-mem-dump=PATH: K_mem's memories and weights after each cycle call
+static int g_plQGate = -1;                    // --pl-q-gate=NAME (PatternLockSignal::QGate; plan 5.3b)
+static const char* g_plGateDump = nullptr;    // --pl-gate-dump=PATH: K_gate's and K_q's choice after each cycle call
 static unsigned g_plViolations = 0;           // the pattern lock signal's invariants, checked as the harness runs
 static const char* g_voteDump = nullptr;      // --vote-dump=PATH: S2's kick+snare vote at each decision (item 8)
 static const char* g_s3Events = nullptr;      // --s3-events=kicks|high|snare (plan 4.28)
@@ -681,6 +690,7 @@ FILE* s3Out = nullptr;
 FILE* plOut = nullptr;
 FILE* plRecOut = nullptr;
 FILE* plMemOut = nullptr;   // --pl-mem-dump
+FILE* plGateOut = nullptr;  // --pl-gate-dump
 // K_mem's per-memory readings at the last cycle call (PatternLockSignal::memReadingHook, set with --pl-mem-dump)
 PatternLockSignal::MemReading memReading;
 bool memReadingSeen = false;
@@ -803,6 +813,27 @@ void plDump(const float* in, const RhythmSignals& r) {
         std::fputc('\n', plMemOut);
         memReadingSeen = false;
     }
+    // K_q's choice is RhythmSignals' trust at the report (its gate's rule; plan 5.3b), kept for every variant
+    {
+        const PatternLockSignal::QGate g = PatternLockSignal::qGate();
+        const bool rate = pl.switchRate() >= PatternLockSignal::SW_RATE;
+        const bool low = r.hasTrust() && r.trust() < PatternLockSignal::Q_SOFT;
+        const bool want = g == PatternLockSignal::QG_REP    ? r.hasRepPred() && r.repMap() < PatternLockSignal::Q_SOFT
+                          : g == PatternLockSignal::QG_PEAK ? r.hasPeakiness() && r.peakMap() < PatternLockSignal::Q_SOFT
+                          : g == PatternLockSignal::QG_Q_OR_RATE  ? rate || low
+                          : g == PatternLockSignal::QG_Q_AND_RATE ? rate && low
+                                                                  : low;
+        if (pl.qSoft() != want || pl.gateSoft() != rate) {
+            std::fprintf(stderr, "pattern lock choice: frame %u, K_q soft %d (want %d), K_gate soft %d (rate %g)\n",
+                         static_cast<unsigned>(frame), pl.qSoft() ? 1 : 0, want ? 1 : 0, pl.gateSoft() ? 1 : 0,
+                         pl.switchRate());
+            g_plViolations++;
+        }
+    }
+    if (plGateOut)
+        std::fprintf(plGateOut, "%u,%.9g,%d,%d,%.9g,%d,%d,%.9g,%d,%.9g\n", static_cast<unsigned>(frame), pl.switchRate(),
+                     pl.gateSoft() ? 1 : 0, r.hasTrust() ? 1 : 0, r.trust(), pl.qSoft() ? 1 : 0, r.hasRepPred() ? 1 : 0,
+                     r.repMap(), r.hasPeakiness() ? 1 : 0, r.peakMap());
     if (!plOut) return;
     std::fprintf(plOut, "%u,%.6g,%.6g,%d,%d,%d,%d,%u|", static_cast<unsigned>(frame), pl.cycleBack(), pl.cyclePeriod(),
                  len, pl.locked() ? 1 : 0, pl.hits(), pl.historyLength(), static_cast<unsigned>(pl.runSplits()));
@@ -1006,6 +1037,19 @@ int main(int rawArgc, char** rawArgv) {
                 g_plMemDump = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--pl-gate-dump=", 15) == 0) {
+                g_plGateDump = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--pl-q-gate=", 12) == 0) {
+                static const char* const names[PatternLockSignal::QG_GATES] = {"q", "rep", "peak", "q_or_rate",
+                                                                               "q_and_rate"};
+                g_plQGate = -1;
+                for (int k = 0; k < PatternLockSignal::QG_GATES; k++)
+                    if (std::strcmp(eq + 1, names[k]) == 0) g_plQGate = k;
+                if (g_plQGate < 0) return usage();
+                continue;
+            }
             if (std::strncmp(a, "--pl-dump=", 10) == 0) {
                 g_plDump = eq + 1;
                 continue;
@@ -1020,7 +1064,7 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--pl-variant=", 13) == 0) {
                 static const char* const names[PatternLockSignal::VARIANTS] = {"K", "K_freeze", "K_hold", "K_snare",
-                                                                                "K_soft", "K_gate", "K_mem"};
+                                                                                "K_soft", "K_gate", "K_mem", "K_q"};
                 g_plVariant = -1;
                 for (int k = 0; k < PatternLockSignal::VARIANTS; k++)
                     if (std::strcmp(eq + 1, names[k]) == 0) g_plVariant = k;
@@ -1173,6 +1217,7 @@ int main(int rawArgc, char** rawArgv) {
     if (g_plLockOff > 0) tracker.setPatternLockOffForTest(static_cast<int>(g_plLockOff));
     if (g_plMemBias >= 0) PatternLockSignal::memBias() = static_cast<float>(g_plMemBias);
     if (g_plMemTemplates > 0) PatternLockSignal::memTemplates() = true;
+    if (g_plQGate >= 0) PatternLockSignal::qGate() = static_cast<PatternLockSignal::QGate>(g_plQGate);
     if (g_snareDump) {
         SnareDump::out = std::fopen(g_snareDump, "w");
         if (!SnareDump::out) {
@@ -1284,6 +1329,13 @@ int main(int rawArgc, char** rawArgv) {
             return 2;
         }
         PatternLockSignal::memReadingHook() = SignalsTrace::onMemReading;
+    }
+    if (g_plGateDump) {
+        SignalsTrace::plGateOut = std::fopen(g_plGateDump, "w");
+        if (!SignalsTrace::plGateOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_plGateDump);
+            return 2;
+        }
     }
     if (g_plRecord) {
         SignalsTrace::plRecOut = std::fopen(g_plRecord, "w");
@@ -1584,6 +1636,7 @@ int main(int rawArgc, char** rawArgv) {
     if (SignalsTrace::s3Out) std::fclose(SignalsTrace::s3Out);
     if (SignalsTrace::plOut) std::fclose(SignalsTrace::plOut);
     if (SignalsTrace::plMemOut) std::fclose(SignalsTrace::plMemOut);
+    if (SignalsTrace::plGateOut) std::fclose(SignalsTrace::plGateOut);
     if (SnareDump::out) std::fclose(SnareDump::out);
     if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
     if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);

@@ -66,6 +66,19 @@
 //             counting 1: an exactly repeated hit made a 2-3 bin plateau and the peak rule took its last bin, a frame
 //             late.) The memories present and their weights are host outputs (memories(), memWeight()); the stream's
 //             record is unchanged.
+//   K_Q       K_SOFT's mask while the trust Q is below Q_SOFT (0.5), else K_SNARE's (plan 5.3b, designed 2026-12-25
+//             before any number): K_GATE's choice, with the trust in place of the switch rate, the proxy it stands
+//             for. Q is RhythmSignals' (plan 4.11: the min of the monotone maps from fold peakiness and repPred to
+//             P(the pattern prediction holds), falling at once, rising with a 2 s time constant) at the cycle report,
+//             passed in (TrustView); no Q yet: K_SNARE (K_GATE's choice at a rate of 0). 0.5 is the maps' decision
+//             point at equal costs (they are fitted as a probability), never tuned. The precedents: Degara et al.,
+//             IEEE TASLP 20(1), 2012 (act on an estimate of the tracker's reliability) and Zapata, Davies & Gomez,
+//             IEEE/ACM TASLP 22(4), 2014 (choose among a committee). The choice (qSoft()) is kept for every variant,
+//             as the switch rate is. Host only, the screen's secondary gates (qGate(), a function-local static the
+//             chips never set: they run QG_Q): the gate from one map alone (repPred's or peakiness's map value at the
+//             report as RhythmSignals computed it, without Q's rise filter, which applies to Q only; no value: K_SNARE),
+//             and Q with the switch rate (either: rate >= SW_RATE or Q < Q_SOFT; both: the two). Its lock is checked as
+//             K_SNARE's.
 // The lock (label-free, causal): the predicted hits (each cycle's bins, from its start to the next cycle's) and the
 // gated kick events are matched one to one within +-50 ms as one stream: at each cycle report the items up to the
 // report frame are added in time order; a run of items closer than 50 ms to each other is settled (closest pairs
@@ -122,7 +135,7 @@ class PatternLockSignal {
 
 public:
     enum Variant : uint8_t {
-        K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, K_SOFT = 4, K_GATE = 5, K_MEM = 6, VARIANTS = 7
+        K = 0, K_FREEZE = 1, K_HOLD = 2, K_SNARE = 3, K_SOFT = 4, K_GATE = 5, K_MEM = 6, K_Q = 7, VARIANTS = 8
     };
     static constexpr uint8_t DEFAULT_VARIANT = K_GATE;   // plan §9, "K_gate on the chips" (job 95a4b6cd30e0)
 
@@ -181,6 +194,23 @@ public:
     static bool& memTemplates() {
         static bool t = false;
         return t;
+    }
+    // K_Q (plan 5.3b): the trust from which K_SOFT is no longer read (the maps' decision point), the trust at a cycle
+    // report as RhythmSignals passes it (each value meaningful only with its flag), and the host's secondary gates
+    // (a function-local static as memBias(); the chips run QG_Q)
+    static constexpr float Q_SOFT = 0.5f;
+    struct TrustView {
+        bool hasQ;
+        float q;         // Q (RhythmSignals::trust(), has: hasTrust())
+        bool hasRep;
+        float rep;       // repPred's map value at the report (has: hasRepPred())
+        bool hasPeak;
+        float peak;      // fold peakiness's map value (has: hasPeakiness())
+    };
+    enum QGate : uint8_t { QG_Q = 0, QG_REP = 1, QG_PEAK = 2, QG_Q_OR_RATE = 3, QG_Q_AND_RATE = 4, QG_GATES = 5 };
+    static QGate& qGate() {
+        static QGate g = QG_Q;
+        return g;
     }
 
     void reset() { *this = PatternLockSignal(); }
@@ -254,9 +284,9 @@ public:
     // cycle's predicted hits are computed (a, b: MAX_BINS floats each, or nullptr: none). fold: the pattern the tracker
     // holds at this report (foldLen bins; nullptr or 0: none), the reference's predicted bins. s3: S3's counts after it
     // learned the cycle that ended (K_MEM's memory S3; nullptr: S3 inactive). Under K_MEM, b holds the combined p after
-    // the call (len() bins; the host reads it).
+    // the call (len() bins; the host reads it). trust: RhythmSignals' trust at this report (K_Q's; nullptr: none).
     void onCycle(uint32_t frame, float back, float periodF, float* a, float* b, const float* fold = nullptr,
-                 int foldLen = 0, const MemoryView* s3 = nullptr) {
+                 int foldLen = 0, const MemoryView* s3 = nullptr, const TrustView* trust = nullptr) {
         // odd while the cycle's state changes (record()); on one task (the nRF52840) nothing reads it meanwhile
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -280,7 +310,10 @@ public:
         }
         // mutant 30: the gate the wrong way round
         gateSoft_ = (switchRate() >= SW_RATE) != (PL_MUTANT == 30);
-        const uint8_t v = variant_ == K_GATE ? (uint8_t)(gateSoft_ ? K_SOFT : K_SNARE) : variant_;
+        qSoft_ = qChoice(trust);   // K_Q's choice (every variant keeps it, as the rate)
+        const uint8_t v = variant_ == K_GATE ? (uint8_t)(gateSoft_ ? K_SOFT : K_SNARE)
+                          : variant_ == K_Q  ? (uint8_t)(qSoft_ ? K_SOFT : K_SNARE)
+                                             : variant_;
         uint8_t m[MASK_BYTES];
         const int len = predict(frame, backQ, pQ, periodF, v, a, b, m, s3);
         if (variant_ == K_HOLD && haveCur_) {
@@ -305,7 +338,8 @@ public:
         setFold(fold, foldLen);
         // mutant 19: kicks only
         feed(sig_, mask_, curLen_, frame,
-             (variant_ == K_SNARE || variant_ == K_SOFT || variant_ == K_GATE || variant_ == K_MEM) && PL_MUTANT != 19);
+             (variant_ == K_SNARE || variant_ == K_SOFT || variant_ == K_GATE || variant_ == K_MEM || variant_ == K_Q) &&
+                 PL_MUTANT != 19);
         // mutant 11: the fold's check reads the signal's bins (and the previous cycle's, above)
         if (PL_MUTANT == 11) feed(ref_, mask_, curLen_, frame, false);
         // mutant 20: the fold's check follows the variant
@@ -377,6 +411,8 @@ public:
     // whether K_GATE read K_SOFT there.
     float switchRate() const { return swCount_ * (60.0f * 62.5f / SW_TAU_F); }
     bool gateSoft() const { return gateSoft_; }
+    // Whether K_Q read K_SOFT at the last cycle report (kept for every variant; under qGate()'s gate).
+    bool qSoft() const { return qSoft_; }
     // K_MEM at the last cycle report (host outputs; 0 for another variant): the memories present (MEM_F | MEM_S3 |
     // MEM_T), the template T read (0-7, when MEM_T), and each memory's normalised weight w/W (0 F, 1 S3, 2 T), in
     // 1/P_UNIT.
@@ -734,6 +770,32 @@ private:
         c.afterR = fr;
         const int64_t end = found ? (int64_t)fr * Q : s;
         return end - before >= (int64_t)FREEZE * Q;
+    }
+
+    // K_Q's choice at a cycle report (the header's K_Q): K_SOFT while Q < Q_SOFT; no Q yet: K_SNARE. The host's
+    // secondary gates (qGate()) read one map alone, or Q with the switch rate (this report's, as K_GATE's).
+    bool qChoice(const TrustView* t) const {
+#if PL_MUTANT == 47
+        // mutant 47: the trust of the previous report (a static: the mutant's own build only)
+        static TrustView last = {false, 0.0f, false, 0.0f, false, 0.0f};
+        const TrustView prev = last;
+        last = t ? *t : TrustView{false, 0.0f, false, 0.0f, false, 0.0f};
+        t = &prev;
+#endif
+        // mutant 45: the threshold's side flipped (0.5 reads K_SOFT)
+        bool low = t && t->hasQ && (PL_MUTANT == 45 ? t->q <= Q_SOFT : t->q < Q_SOFT);
+        const bool rate = switchRate() >= SW_RATE;
+        if (PL_MUTANT == 46) low = rate;   // mutant 46: the switch rate read instead of Q
+        const QGate g = qGate();
+        // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
+        if (g == QG_REP) return t && t->hasRep && t->rep < Q_SOFT;
+        // cppcheck-suppress knownConditionTrueFalse ; as above
+        if (g == QG_PEAK) return t && t->hasPeak && t->peak < Q_SOFT;
+        // cppcheck-suppress knownConditionTrueFalse ; as above
+        if (g == QG_Q_OR_RATE) return rate || low;
+        // cppcheck-suppress knownConditionTrueFalse ; as above
+        if (g == QG_Q_AND_RATE) return rate && low;
+        return low;   // QG_Q (the harness refuses any other value)
     }
 
     // The predicted bins for a cycle starting backQ before `at` with period pQ under variant v: m gets the mask; returns
@@ -1421,7 +1483,7 @@ private:
     int32_t curBackQ_ = 0, curPQ_ = 0, prevBackQ_ = 0, prevPQ_ = 0;
     float curP_ = 0.0f;
     float swCount_ = 0.0f;   // K_GATE: the leaky count of period switches
-    bool gateSoft_ = false;
+    bool gateSoft_ = false, qSoft_ = false;   // K_GATE's and K_Q's choice at the last report
     int16_t curLen_ = 0, rawLen_ = 0, foldLen_ = 0;
     uint8_t lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, lastEpochs_ = 0, lastSkipped_ = 0, lastMult_ = 1;
     uint8_t candHead_ = 0, candN_ = 0;
