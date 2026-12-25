@@ -46,9 +46,12 @@
 //                    PatternLockSignal::DEFAULT_VARIANT)
 //   --pl-mem-bias=B  K_mem's bias b (default 7, the chips'; plan 5.3 as designed); --pl-mem-templates=1: K_mem reads
 //                    the templates too (off on the chips)
-//   --pl-mem-dump=PATH  after each cycle call: frame,memories,w_F,w_S3,w_T,template (K_mem's memories present, bits
-//                    1 F, 2 S3, 4 T, and their normalised weights in 1/255 steps; template -1 unless T; host only, the
-//                    stream's record is unchanged)
+//   --pl-mem-dump=PATH  after each cycle call: frame,memories,w_F,w_S3,w_T,template,s3_period,s3_bins|F|S3|T (K_mem's
+//                    memories present, bits 1 F, 2 S3, 4 T, and their normalised weights in 1/255 steps; template -1
+//                    unless T; S3's view as RhythmSignals passed it, the cycle its bins span (frames) and their count,
+//                    0,0 without one, taken or not; then each memory's own reading, the bins the lock's reading gives
+//                    its p alone, empty when absent (PatternLockSignal::memReadingHook; the signal's own bins when it
+//                    is alone, checked). Host only: the stream's record and every other output are unchanged)
 //   --pl-lock-off=N  the misses in a row that turn the lock off (default 8)
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
 //   --pl-record=PATH  after each cycle call: the cycle record, the stream's "plr" text (PatternLockSignal::
@@ -678,6 +681,17 @@ FILE* s3Out = nullptr;
 FILE* plOut = nullptr;
 FILE* plRecOut = nullptr;
 FILE* plMemOut = nullptr;   // --pl-mem-dump
+// K_mem's per-memory readings at the last cycle call (PatternLockSignal::memReadingHook, set with --pl-mem-dump)
+PatternLockSignal::MemReading memReading;
+bool memReadingSeen = false;
+void onMemReading(const PatternLockSignal::MemReading& r) {
+    if (memReadingSeen) {
+        std::fprintf(stderr, "pattern lock memories: two readings in one cycle call\n");
+        g_plViolations++;
+    }
+    memReading = r;
+    memReadingSeen = true;
+}
 // The cycle record against the signal it reports (plan 4.27): read consistently after the call, every field the
 // signal's own, the masks bit for bit, the fold within its bins.
 bool recordOk(const PatternLockSignal& pl, uint32_t frame, PatternLockSignal::Record& rec) {
@@ -751,12 +765,44 @@ void plDump(const float* in, const RhythmSignals& r) {
                      static_cast<unsigned>(frame), pl.variant(), mem, wq);
         g_plViolations++;
     }
-    if (plMemOut)
-        std::fprintf(plMemOut, "%u,%d,%d,%d,%d,%d\n", static_cast<unsigned>(frame), mem,
+    if (plMemOut) {
+        // each memory's own reading: present exactly when K_mem holds it, and the signal's own bins when it is alone
+        const bool kmem = pl.variant() == PatternLockSignal::K_MEM;
+        if (kmem != memReadingSeen || (memReadingSeen && memReading.present != mem)) {
+            std::fprintf(stderr, "pattern lock memories: frame %u, a reading %d with memories %d (variant %d)\n",
+                         static_cast<unsigned>(frame), memReadingSeen ? memReading.present : -1, mem, pl.variant());
+            g_plViolations++;
+        }
+        const PatternLockSignal::MemReading* r = memReadingSeen ? &memReading : nullptr;
+        auto maskBit = [](const uint8_t* m, int j) { return ((m[j >> 3] >> (j & 7)) & 1u) != 0; };
+        if (r && (mem == PatternLockSignal::MEM_F || mem == PatternLockSignal::MEM_S3 || mem == PatternLockSignal::MEM_T)) {
+            const int k = mem == PatternLockSignal::MEM_F ? 0 : (mem == PatternLockSignal::MEM_S3 ? 1 : 2);
+            for (int j = 0; j < PatternLockSignal::MASK_BYTES * 8; j++)
+                if (maskBit(r->masks[k], j) != pl.predicted(j)) {
+                    std::fprintf(stderr, "pattern lock memories: frame %u, memory %d alone reads bin %d unlike the "
+                                 "signal\n", static_cast<unsigned>(frame), k, j);
+                    g_plViolations++;
+                    break;
+                }
+        }
+        std::fprintf(plMemOut, "%u,%d,%d,%d,%d,%d,%.9g,%d", static_cast<unsigned>(frame), mem,
                      static_cast<int>(std::lround(pl.memWeight(0) * 255.0f)),
                      static_cast<int>(std::lround(pl.memWeight(1) * 255.0f)),
                      static_cast<int>(std::lround(pl.memWeight(2) * 255.0f)),
-                     (mem & PatternLockSignal::MEM_T) ? pl.memTemplate() : -1);
+                     (mem & PatternLockSignal::MEM_T) ? pl.memTemplate() : -1, r ? r->s3PeriodF : 0.0f,
+                     r ? r->s3Nb : 0);
+        for (int k = 0; k < 3; k++) {
+            std::fputc('|', plMemOut);
+            bool first = true;
+            for (int j = 0; r && j < r->nb; j++) {
+                if (!maskBit(r->masks[k], j)) continue;
+                std::fprintf(plMemOut, first ? "%d" : ",%d", j);
+                first = false;
+            }
+        }
+        std::fputc('\n', plMemOut);
+        memReadingSeen = false;
+    }
     if (!plOut) return;
     std::fprintf(plOut, "%u,%.6g,%.6g,%d,%d,%d,%d,%u|", static_cast<unsigned>(frame), pl.cycleBack(), pl.cyclePeriod(),
                  len, pl.locked() ? 1 : 0, pl.hits(), pl.historyLength(), static_cast<unsigned>(pl.runSplits()));
@@ -1237,6 +1283,7 @@ int main(int rawArgc, char** rawArgv) {
             std::fprintf(stderr, "cannot open %s\n", g_plMemDump);
             return 2;
         }
+        PatternLockSignal::memReadingHook() = SignalsTrace::onMemReading;
     }
     if (g_plRecord) {
         SignalsTrace::plRecOut = std::fopen(g_plRecord, "w");
