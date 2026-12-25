@@ -15,9 +15,9 @@ Asserted:
                  valid). At each decision the chip's tau is its per-frame tau, tatumOk is present exactly where tau and
                  a period are, and agree_t equals agree where tau is absent (the reported outputs)
   L4             --tatum-filter=0: rows, signals trace, pattern, ACF and frame dumps byte-identical to no hook
-  R3             tau is identical with the pattern bias at 0.3 and at 0 on A1 with graded ghost hats; the chip's tatum
-                 fed the picked onsets instead (--rs-driver with the frame dump's pulse as its high flux) differs (the
-                 mutant)
+  R3             tau (present: 8th hats) is identical with the pattern bias at 0.3 and at 0 with graded ghost hats; the
+                 chip's tatum fed the picked onsets instead (--rs-driver with the frame dump's pulse as its high flux)
+                 differs (the mutant)
 The L1 known answers, and Tatum::ok's and the vote family's, are tests/unit/test_tatum.cpp's (C++, with mutants).
 Reported: A5's decisions (today mostly x1.5; H2 moves them into the family) and A13h's shares with the hook off.
 
@@ -246,9 +246,11 @@ def test_mutant_filter_on_by_default_fails_l4(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def ghosts(tmp_path_factory):
-    """A1 plus graded off-pattern ghost hats (test_rhythm_harness.ghosts' construction), where the bias moves picks."""
+    """Four on the floor with closed hats on every 8th (a tatum the high flux carries: A1's off-beat hats read absent,
+    which made the R3 identity vacuous until 2026-12-24), plus graded off-pattern ghost hats on odd 16ths
+    (test_rhythm_harness.ghosts' construction), where the bias moves picks."""
     tr = S.Track(60, seed=0)
-    tr.bars(S.FOUR_FLOOR, 128, 0.0, 32)
+    tr.bars({"K": [0, 4, 8, 12], "S": [], "H": [0, 2, 4, 6, 8, 10, 12, 14]}, 128, 0.0, 32)
     rng = np.random.default_rng(5)
     step = 60 / 128 / 4
     for b in range(32):
