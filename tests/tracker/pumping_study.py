@@ -4,7 +4,7 @@ nothing here changes the chip.
 
 M3 (plan 4.15) met its rule on the pad band (K events dip more than B on 11 of 14 tracks), so 4.19 would be built. Its
 own deciding measurement comes first: does ranking the chip's kick events by the pad band's dip after them (`duck`,
-M3's reference function ducking_study.dip, frozen) lift kick-event precision on reggaeton, dnb-liquid and amapiano
+M3's measure, frozen) lift kick-event precision on reggaeton, dnb-liquid and amapiano
 (the moving-bass tracks it is for) and across the reviews; and what does using it as evidence do to T3?
 
 Per review, one harness run at the device level (pattern bias 0.3, the default) with the signals trace and the
@@ -12,26 +12,14 @@ pumping dump (--pumping-dump: the chip's Pumping.h, every decided kick event's d
 
 Events: the chip's kick events (its RhythmSignals' kick-event count steps), placed on the label clock at the kick
 events' known lag (harness_lag.KICK_EVENT_S; the search is the cross-check). K: a human kick within +-50 ms; B: none
-(ducking_study.classes). duck: the chip's (Pumping.h: M3's dip in the pad band, at the known lag; nan when unscored,
-the next event within about 130 ms). Until 2026-12-25 the dip and the rule were Python here and in ducking_study; the
-C++ matched them on the scenarios and the 18 reviews (every decision, scoring and rejection; ducks within 1.2e-5 dB)
-before they were retired.
+(ducking_study.classes). duck: the chip's (Pumping.h, M3's dip in the pad band; nan when unscored).
 
 The ranking (the first question): within-track AUROC of duck, K against B; precision of the events dipping more than 0,
 1 and 3 dB against all events; the share kept.
 
-Using it as evidence (the second): a label-free, causal rule, set before any review was measured, on the synthetic
-A12p (a kick-keyed duck) and A12 and A1 (none), now the chip's (Pumping.h):
-  decided   an event's duck is known once its window has ended (the next event or 300 ms after its onset) and the
-            frame holding the window's last centre has ended (Pumping::frames)
-  in force  pumping is in force while at least SHARE (half) of the last WINDOW (32) decided, scored events dipped
-            more than THETA_DB (1 dB: M3's "dipping" criterion); fewer than 32 decided: not in force. Set on the
-            synthetic scenarios only: on A12 (no sidechain) a third of the events dip more than 1 dB from the bass
-            line's own dynamics and the frame analysis's beating, on A12p (a 6 dB kick-keyed duck) half; a third over
-            16 events (the first choice) dropped 38% of A12's events, half over 32 drops 14% and keeps A12p's
-            separation (L2). The gate separates the two only partly; that is a limit of the rule, reported
-  rejected  an event decided not to dip (duck <= 1 dB) while pumping is in force (from the events decided before it);
-            an unscored event is never rejected
+Using it as evidence (the second): the chip's label-free, causal rule (Pumping.h, which defines it and says how its
+constants were set, on the synthetic A12p, A12 and A1 before any review was measured): a decided event that didn't dip
+is rejected while pumping is in force. Here:
   stream    at each cycle call, the chip's events except those already rejected: an event not yet decided counts
             (causal_stream; S3 learns at cycle ends and can't wait for a dip that comes later)
 Streams through the memory (snare_memory_study's loop: S3's 1x at the chip's cycles and lock; the pattern-sequence

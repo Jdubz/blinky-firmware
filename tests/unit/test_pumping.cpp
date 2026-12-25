@@ -1,8 +1,6 @@
 /**
- * Pumping unit tests (blinky-things/audio/Pumping.h; docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.19), native C++. These are
- * the plan's L1, replacing the Python reference's (tests/tracker/test_ducking_study.py's dip cases and
- * test_pumping_study.py's rule cases, retired 2026-12-25 once the C++ matched them on the scenarios and the 18 reviews).
- * Expected values come from each case's construction, and the event's frames from M3's definition in seconds (the
+ * Pumping unit tests (blinky-things/audio/Pumping.h; docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.19), native C++: the
+ * plan's L1. Expected values come from each case's construction, and the event's frames from M3's definition in seconds (the
  * frame ending at f/62.5 s, the onset 21.7 ms before the event's frame), never from the code.
  *
  * Must-fail mutants (PUMP_MUTANT, CI builds each): 1 the raw level, not relative; 2 the window from the event, not

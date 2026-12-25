@@ -2,8 +2,7 @@
 pumping_study.py.
 
 The duck and the rule are the chip's (blinky-things/audio/Pumping.h, read through the harness's --pumping-dump), with
-their known answers and mutants in tests/unit/test_pumping.cpp since 2026-12-25 (the Python rule was retired once the
-C++ matched it). Here the study's own parts: L0 precision above a dip threshold, the causal evidence stream (an event
+their known answers and mutants in tests/unit/test_pumping.cpp. Here the study's own parts: L0 precision above a dip threshold, the causal evidence stream (an event
 counts until it is decided not to dip while pumping is in force), the chip dump's alignment to the kick events, the
 event table on a synthetic dump. L2 (the host harness, TRACKER_HARNESS): A12p (a kick-keyed duck) separates and the
 rule drops bass-note events there; A1 (kicks alone) drops nothing, and A12 (no sidechain) shows the gate's limit.

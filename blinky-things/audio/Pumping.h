@@ -32,9 +32,18 @@
 //   rejected  an event decided not to dip while pumping was in force, from the events decided before it; an unscored
 //             event is never rejected and doesn't count
 //
-// Until 2026-12-25 this was Python (tests/tracker/ducking_study.dip, pumping_study.rejections), read off the harness's
-// frame dump. This port is the one implementation (owner, 2026-12-09): C++, on both chips. No NaN: "not measured" is a
-// has...() flag (the firmware core builds with -Ofast).
+// Why this dip and not the plan's first wording (pre less the minimum 30-300 ms after, through a minimum filter): on
+// the synthetic A12, with no sidechain, that separated kicks from bass notes at AUROC 0.7-0.8. It read the bass line's
+// own decay after a kick, the next kick's duck inside a bass note's 300 ms, and the frame analysis's beating (a 55 Hz
+// note in 62.5 Hz bins of 16 ms frames swings its band level 20 dB at 7.5 Hz) as dips. The return condition, the window
+// ending at the next event and the running median remove those. Their constants (3 frames, 96 ms) were set on A12p and
+// A12 only (A12 0.55-0.57, A12p 1.0, over sub-frame anchor offsets), never on the reviews.
+// Why half of 32 for the rule: on A12 a third of the events dip more than 1 dB from the bass line's own dynamics and the
+// beating, on A12p (a 6 dB kick-keyed duck) half. A third over 16 events (the first choice) dropped 38% of A12's events;
+// half over 32 drops 14% and keeps A12p's separation. The gate separates the two only partly: a limit of the rule.
+//
+// The one implementation (owner, 2026-12-09): C++, on both chips. No NaN: "not measured" is a has...() flag (the
+// firmware core builds with -Ofast).
 
 #include <math.h>
 #include <stdint.h>

@@ -12,28 +12,9 @@ each event, moved onto the label clock, is
   K  within +-50 ms of a human kick, or
   B  matching no human kick (bass-only, plentiful where kick-event precision is 0.31-0.49).
 
-Per event and band, the dip (dB), from the band's level L (the mean raw magnitude over the band's bins, before the
-compressor; 20 log10). The chip computes it (blinky-things/audio/Pumping.h, read through the harness's --pumping-dump;
---pump-band=low for the low band); until 2026-12-25 it was Python here, and the C++ matched it before it was retired:
-  pre     the median of L over the frames that end at or before the event's onset, within 100 ms of it
-          (the baseline ends at the event)
-  window  the frames from 30 ms after the onset to the next event or 300 ms, whichever comes first
-  S       L over the window through a 3-frame running median (the sustained level: a single frame's kick transient,
-          hat or analysis null doesn't count)
-  trough  the minimum of S before the window's last LATE_S (96 ms)
-  late    the median of S over the window's last LATE_S
-  dip     max(0, min(pre, late) - trough): the level falls below both where it was before the event and where it comes
-          back to. A decay that began before the event and continues has no return (late <= trough): no dip. A level
-          rising through the window (a swell, or the release of an earlier kick's duck) starts above pre: no dip.
-
-Why not the plan's first wording (pre less the minimum 30-300 ms after, through a minimum filter): on the synthetic
-A12, with no sidechain, it separated kicks from bass notes at AUROC 0.7-0.8 (emulated): it read the bass line's own
-decay after a kick, the next kick's duck inside a bass note's 300 ms, and the frame analysis's beating (a 55 Hz note
-in 62.5 Hz bins of 16 ms frames swings its band level 20 dB at 7.5 Hz) as dips. The return condition, the window
-ending at the next event and the median filter remove those. The constants (SUSTAIN_FRAMES 3, LATE_S 96 ms) were set
-on the synthetic A12p and A12 (A12 0.55-0.57, A12p 1.0, emulated over sub-frame anchor offsets; plan: never on the
-reviews). An event whose next event follows within about 130 ms has no room for a trough and a return: not scored,
-and the counts say how many were.
+Per event and band, the dip (dB): the chip's (blinky-things/audio/Pumping.h, which defines it and says why), read
+through the harness's --pumping-dump, --pump-band=low for the low band. Events too close to the next one to score are
+counted.
 
 Bands (named before the run):
   low  FFT bins 1-4 (about 60-280 Hz: the frame dump's bands 0-1), where the kick itself sits

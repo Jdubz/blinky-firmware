@@ -1,7 +1,7 @@
 """Tests of M3, ducking after kicks against bass notes (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.15).
 
 The dip itself is the chip's (blinky-things/audio/Pumping.h), with its known answers and mutants in
-tests/unit/test_pumping.cpp (since 2026-12-25; the Python dip was retired once the C++ matched it). Here, M3's analysis:
+tests/unit/test_pumping.cpp. Here, M3's analysis:
 L0 on synthetic chip dumps (the classes, the AUROC, the lag alignment, the decision rule, the report); L2 the host
 harness on the synthetic A12p (a kick-keyed duck on the pad and the bass) and A12 (no sidechain), with
 TRACKER_HARNESS=build/tracker_harness. Mutation checks (plan 3.3) run the study's own code with one part replaced.
@@ -151,9 +151,8 @@ def test_l2_a12p_pad_band_separates_kicks_from_bass_notes(tmp_path_factory):
 
 @pytest.mark.skipif(not EXE, reason="TRACKER_HARNESS not set")
 def test_l2_a12_without_sidechain_doesnt_separate(tmp_path_factory):
-    """Within three of its sampling spreads of 0.5, as the no-dip case at L0, and far below A12p. The chip anchors the
-    windows at the kick events' known lag (21.7 ms), as M3 did on the reviews; this test anchored at the searched lag
-    (16 ms here) until the port, where the retired Python read 0.592, and 0.612 at the known lag (the chip: 0.606)."""
+    """Within three of its sampling spreads of 0.5, as the no-dip case at L0, and far below A12p. The windows are
+    anchored at the kick events' known lag (21.7 ms), as on the reviews (0.606 here)."""
     truth, r = harness("A12", tmp_path_factory)
     p = r["pad"]
     assert p["scored_k"] >= 50 and p["scored_b"] >= 20, p
