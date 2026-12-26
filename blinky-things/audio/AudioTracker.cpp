@@ -125,10 +125,11 @@ uint32_t AudioTracker::discardSetupBacklog() {
 const AudioControl& AudioTracker::update(float dt) {
     uint32_t nowMs = time_.millis();
     updateStartUs_ = time_.micros();
+    updateStartTicks_ = costNow();
 
     // 1. Mic input
     mic_.update(dt);
-    micCost_.add(time_.micros() - updateStartUs_, nowMs);
+    micCost_.add(costUs(costNow() - updateStartTicks_), nowMs);
 
     // Per-update aggregates: update() may process 0..N spectral frames.
     lastPulseStrength_ = 0.0f;
@@ -168,7 +169,7 @@ const AudioControl& AudioTracker::update(float dt) {
     uint32_t samplesBudget = mic_.getPendingSamples();
     pendingAtStart_ = samplesBudget;
     for (int drainIter = 0; drainIter < MAX_DRAIN_ITERS && samplesBudget > 0; drainIter++) {
-        const uint32_t tFrame = time_.micros();
+        const uint32_t tFrame = costNow();
         uint32_t overrunsBefore = AdaptiveMic::getOverrunCount();
         uint32_t want = static_cast<uint32_t>(spectral_.samplesNeeded());
         if (want > samplesBudget) want = samplesBudget;
@@ -180,9 +181,9 @@ const AudioControl& AudioTracker::update(float dt) {
         if (samplesRead == 0) break;  // ring empty
         spectral_.addSamples(sampleBuffer, samplesRead);
         if (!spectral_.hasSamples()) break;  // partial window — rest arrives next update()
-        const uint32_t tSpectral = time_.micros();
+        const uint32_t tSpectral = costNow();
         spectral_.process();
-        spectralCost_.add(time_.micros() - tSpectral, time_.millis());
+        spectralCost_.add(costUs(costNow() - tSpectral), time_.millis());
         BLINKY_HOST_COST(HostCost::FRAME);
         // When this frame completed: the samples still waiting behind it (already there when
         // update() started) arrived after it, at the sample rate.
@@ -231,7 +232,7 @@ const AudioControl& AudioTracker::update(float dt) {
         }
         processFrame(expensive, elapsedFrames);
         framesThisUpdate_++;
-        frameCost_.add(time_.micros() - tFrame, time_.millis());
+        frameCost_.add(costUs(costNow() - tFrame), time_.millis());
         if (rhythmSignalsEnabled) {
             // Ticks of the fine cost clock (ISystemTime::costTicks: TIMER4 at 16 MHz on the nRF52840), as us.
             const uint32_t tpu = time_.costTicksPerUs();
@@ -281,7 +282,7 @@ const AudioControl& AudioTracker::update(float dt) {
     // 5. Output synthesis
     synthesizeOutputs(dt, nowMs);
 
-    if (framesThisUpdate_ > 0) updateCost_.add(time_.micros() - updateStartUs_, time_.millis());
+    if (framesThisUpdate_ > 0) updateCost_.add(costUs(costNow() - updateStartTicks_), time_.millis());
     return control_;
 }
 
@@ -430,7 +431,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // Warmup: 100 frames (1.6 s); ACF_MAX_LAG (80) is the hard minimum.
     // A decision starts every acfPeriodFrames and is spread over that cycle
     // (runAcfJob), so no single frame carries the whole analysis.
-    const uint32_t tSlice = time_.micros();
+    const uint32_t tSlice = costNow();
     if (acfJobActive_) acfJobPhaseFrames_ += elapsedFrames;
     framesSinceAcf_++;
     int acfPeriodFrames = static_cast<int>(acfPeriodMs * OSS_FRAME_RATE / 1000.0f + 0.5f);
@@ -451,17 +452,17 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     if (!acfJobActive_ || acfJobDecided_) {
         const int pending = acfTable_[0].pending();
         if (pending > 0) {
-            const uint32_t tu = time_.micros();
+            const uint32_t tu = costNow();
             // Up to 3 per frame, 1 in the frame that runs PLP (the heaviest
             // step), all before a snapshot.
             const int n = startDecision ? -1 : (acfPlpDue() ? 1 : 3);
             for (int src = 0; src < 3; src++) acfTable_[src].applyPending(n);
-            acfStageCost_[ACF_STAGE_UPDATE].add(time_.micros() - tu, time_.millis());
+            acfStageCost_[ACF_STAGE_UPDATE].add(costUs(costNow() - tu), time_.millis());
         }
     }
     if (startDecision) acfSnapshot(acfPeriodFrames);
     if (acfJobActive_) runAcfJob(false);
-    acfSliceCost_.add(time_.micros() - tSlice, time_.millis());
+    acfSliceCost_.add(costUs(costNow() - tSlice), time_.millis());
 
     if (frameHook_) frameHook_(frameHookCtx_);
 }
@@ -587,26 +588,27 @@ void AudioTracker::runAcfJob(bool finishAll) {
             if (slot(1 + g) > k) break;
             const int groupEnd = (acfNumCands_ * (g + 1)) / acfJobGroups_;
             if (groupEnd > acfNextCand_) {
-                const uint32_t t0 = time_.micros();
+                const uint32_t t0 = costNow();
                 acfScoreCandidates(groupEnd);
-                const uint32_t dt = time_.micros() - t0;
-                acfJobPass2Us_ += dt;
-                acfJobUs_ += dt;
+                const uint32_t dt = costNow() - t0;
+                acfJobPass2Ticks_ += dt;
+                acfJobTicks_ += dt;
             }
         }
         if (slot(acfJobGroups_ + 1) <= k) {
             const uint32_t nowMs = time_.millis();
-            acfStageCost_[ACF_STAGE_PASS2].add(acfJobPass2Us_, nowMs);
+            acfStageCost_[ACF_STAGE_PASS2].add(costUs(acfJobPass2Ticks_), nowMs);
             acfDecide();
             acfJobDecided_ = true;
-            acfCost_.add(acfJobUs_, time_.millis());
-            lastAcfDurationMs_ = acfJobUs_ / 1000;  // Profile: ACF only ([FPS] log)
+            const uint32_t acfUs = costUs(acfJobTicks_);
+            acfCost_.add(acfUs, time_.millis());
+            lastAcfDurationMs_ = acfUs / 1000;  // Profile: ACF only ([FPS] log)
         }
     }
     if (acfJobDecided_ && slot(acfJobGroups_ + 2) <= k) {
-        const uint32_t t0 = time_.micros();
+        const uint32_t t0 = costNow();
         updatePlpAnalysis();
-        const uint32_t dt = time_.micros() - t0;
+        const uint32_t dt = costUs(costNow() - t0);
         lastPlpMs_ = dt / 1000;                 // Profile: PLP analysis only
         plpCost_.add(dt, time_.millis());
         acfJobActive_ = false;
@@ -652,7 +654,7 @@ void AudioTracker::sourceVote(int src, int count, int step, float zeroLag) {
 }
 
 void AudioTracker::acfSnapshot(int periodFrames) {
-    const uint32_t tLin = time_.micros();
+    const uint32_t tLin = costNow();
     acfSnapFrame_ = frameClock_;
     acfSnapCount_[0] = ossCount_;
     acfSnapCount_[1] = bassCount_;
@@ -684,7 +686,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         BLINKY_ASSERT_ONCE(acfTable_[src].pending() == 0 && acfTable_[src].count() == sourceCounts[src],
                            "AudioTracker: ACF table out of step with its source buffer");
     }
-    const uint32_t tP1 = time_.micros();
+    const uint32_t tP1 = costNow();
 
     // --- Pass 1: Multi-source ACF at beat-level lags ---
     // Scan lags 20-80 (200-49 BPM beat rate) with step=2.
@@ -893,7 +895,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         }
         for (int c = first; c < numCandidates; c++) candidates[c].acfStrength = family;
     }
-    const uint32_t tSync = time_.micros();
+    const uint32_t tSync = costNow();
 
     // --- Syncopation-derived bar candidates (#166) ---
     // Breakbeat / DnB / 2-step accent patterns (kick on 1 and the "and" of 3,
@@ -951,7 +953,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             }
         }
     }
-    const uint32_t tEnd = time_.micros();
+    const uint32_t tEnd = costNow();
 
     acfNumCands_ = numCandidates;
     acfNextCand_ = 0;
@@ -991,13 +993,13 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfJobDecay_ = plpDecayRate;
     acfJobPriorWidth_ = tempoPriorWidth;
     acfJobSyncScale_ = syncopatedCandidateScale;
-    acfJobPass2Us_ = 0;
-    acfJobUs_ = tEnd - tLin;
+    acfJobPass2Ticks_ = 0;
+    acfJobTicks_ = tEnd - tLin;
 
     const uint32_t nowMs = time_.millis();
-    acfStageCost_[ACF_STAGE_LINEARIZE].add(tP1 - tLin, nowMs);
-    acfStageCost_[ACF_STAGE_PASS1].add(tSync - tP1, nowMs);
-    acfStageCost_[ACF_STAGE_SYNC].add(tEnd - tSync, nowMs);
+    acfStageCost_[ACF_STAGE_LINEARIZE].add(costUs(tP1 - tLin), nowMs);
+    acfStageCost_[ACF_STAGE_PASS1].add(costUs(tSync - tP1), nowMs);
+    acfStageCost_[ACF_STAGE_SYNC].add(costUs(tEnd - tSync), nowMs);
 }
 
 void AudioTracker::acfScoreCandidates(int upTo) {
@@ -1235,7 +1237,7 @@ void AudioTracker::acfDecide() {
         acfBestScore_ = -1.0f;   // mutant 2 (no abstain): no candidate in force, the last period kept
     }
 
-    const uint32_t tRefine = time_.micros();
+    const uint32_t tRefine = costNow();
     const float bestScore = acfBestScore_;
     const float bestStrength = acfBestStrength_;
     const int bestPeriod = acfBestPeriod_;
@@ -1262,15 +1264,15 @@ void AudioTracker::acfDecide() {
         }
 #endif
         signalsDecision(S1Cycle::s1Input(s1Unfiltered, 0.0f));
-        const uint32_t t = time_.micros() - tRefine;
-        acfStageCost_[ACF_STAGE_REFINE].add(t, time_.millis());
-        acfJobUs_ += t;
+        const uint32_t t = costNow() - tRefine;
+        acfStageCost_[ACF_STAGE_REFINE].add(costUs(t), time_.millis());
+        acfJobTicks_ += t;
         return;
     }
 
     // The fractional period: the winner's, from pass 2 (acfRefinePeriod).
     const float periodF = acfBestPeriodF_;
-    const uint32_t tAccent = time_.micros();
+    const uint32_t tAccent = costNow();
 
     // --- Accent position from the TRANSIENT source ---
     // The winning period may come from the bass-energy or NN buffer, but
@@ -1351,7 +1353,7 @@ void AudioTracker::acfDecide() {
             }
         }
     }
-    const uint32_t tApply = time_.micros();
+    const uint32_t tApply = costNow();
 
     plpBestPeriod_ = bestPeriod;
     plpPeriodF_ = periodF;
@@ -1424,11 +1426,11 @@ void AudioTracker::acfDecide() {
     }
     prevBpm_ = bpm_;
 
-    const uint32_t tEnd = time_.micros();
+    const uint32_t tEnd = costNow();
     const uint32_t nowMs = time_.millis();
-    acfStageCost_[ACF_STAGE_REFINE].add(tAccent - tRefine, nowMs);
-    acfStageCost_[ACF_STAGE_ACCENT].add(tApply - tAccent, nowMs);
-    acfJobUs_ += tEnd - tRefine;
+    acfStageCost_[ACF_STAGE_REFINE].add(costUs(tAccent - tRefine), nowMs);
+    acfStageCost_[ACF_STAGE_ACCENT].add(costUs(tApply - tAccent), nowMs);
+    acfJobTicks_ += tEnd - tRefine;
 }
 
 // ============================================================================

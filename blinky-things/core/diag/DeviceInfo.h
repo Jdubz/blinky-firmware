@@ -9,6 +9,7 @@
 #include "../../render/RenderPipeline.h"
 #include "../../audio/AudioTracker.h"
 #include "../../audio/LoopMetrics.h"
+#include "StreamCost.h"
 #include "../../inputs/AdaptiveMic.h"
 #include "../../inputs/SerialOut.h"
 #include "../../comms/BleNus.h"
@@ -145,11 +146,15 @@ public:
             out.print(a.getSpectral().getRawMelSaturatedCount());
             out.print(F(",\"melTotal\":"));
             out.print(a.getSpectral().getRawMelTotalCount());
-            // Onset STFT cost per spectral frame, mean and max over the last
-            // closed 5 s window (#178; the staging suite reports it, #349).
-            // The whole audio frame (AudioTracker: mic, spectral, frame, update), mean / max
-            // us over the last closed 5 s window, so the stages add up to the listener's step
-            // (`json listener` stepUs). spectral holds onset; frame holds spectral and acfSlice.
+            // Every audio cost below (mic through snMaxUs) is us of wall time on the fine cost
+            // clock (ISystemTime::costTicks, audio/CostWindow.h: TIMER4 at 16 MHz on the
+            // nRF52840, esp_timer on the ESP32-S3), mean / max over the last closed 5 s window;
+            // a span counts whatever preempts it. Before 2026-12-25 all but rs* and sn* were
+            // micros(), on the nRF52840 the FreeRTOS tick (1024 Hz: maxima in steps of 976.6 us).
+            // Onset STFT cost per spectral frame (#178; the staging suite reports it, #349).
+            // The whole audio frame (AudioTracker: mic, spectral, frame, update), so the stages
+            // add up to the listener's step (`json listener` stepUs, which is micros()).
+            // spectral holds onset; frame holds spectral and acfSlice.
             out.print(F(",\"micUs\":"));
             out.print(a.getMicUs());
             out.print(F(",\"spectralUs\":"));
@@ -173,8 +178,7 @@ public:
             // frames). acfSlice: all tempo work in one spectral frame, i.e. what one loop
             // iteration carries (compare maxFrameMs). acfStage: per stage, in AcfStage order
             // [linearize, pass1, sync, pass2, refine, accent, update]; update is per frame
-            // (incremental ACF tables), the rest per decision. Device micros() is the RTOS tick
-            // (~977 us steps): means are dithered estimates, maxima quantized to ~1 ms.
+            // (incremental ACF tables), the rest per decision.
             out.print(F(",\"acfUs\":"));
             out.print(a.getAcfUs());
             out.print(F(",\"acfMaxUs\":"));
@@ -263,6 +267,18 @@ public:
             out.print(F(",\"plMemBias\":"));
             out.print(a.getRhythmSignals().patternLock().memBias());
         }
+        // The debug stream lines' cost to the task that writes them (core/diag/StreamCost.h): mean / max us per
+        // line written over the last closed 5 s window of lines, fine cost clock. streamNn: `stream nn`'s line, on
+        // the audio listener's task, in its step but in no tracker timer above; stream: `stream on`'s line, on
+        // the loop task. 0 and 0 until that stream has run 5 s; after it stops, its last window stays.
+        out.print(F(",\"streamNnUs\":"));
+        out.print(StreamCost::nnLine().mean);
+        out.print(F(",\"streamNnMaxUs\":"));
+        out.print(StreamCost::nnLine().maxClosed);
+        out.print(F(",\"streamUs\":"));
+        out.print(StreamCost::line().mean);
+        out.print(F(",\"streamMaxUs\":"));
+        out.print(StreamCost::line().maxClosed);
 
         // Main-loop fps + frame-time range (#137). The publicly-readable
         // values are the LAST CLOSED 5 s window — stable from one read to

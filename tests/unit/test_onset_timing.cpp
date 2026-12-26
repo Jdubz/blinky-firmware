@@ -5,8 +5,9 @@
  *
  * test_onset_stft.py runs this path in the tracker harness, whose clock doesn't move during the
  * onset computation, so every measured cost there is 0 and no test read the getters. Here a fake
- * clock gives each frame a known onset cost (process() reads micros() before and after the
- * onset frames) and moves millis() 16 ms a frame:
+ * clock gives each frame a known onset cost (process() reads the fine cost clock, costTicks(), before
+ * and after the onset frames, at 16 ticks per us as TIMER4 on the nRF52840) and moves millis() 16 ms a
+ * frame:
  *   - nothing is published before the first window closes (both getters 0);
  *   - the frame at which 5 s has passed closes the window: mean = sum / frames (integer), max;
  *   - the next window starts empty: its mean and max are its own frames' only (a short cheap
@@ -37,16 +38,25 @@ static int g_failed = 0;
         }                                                    \
     } while (0)
 
-// process() reads micros() twice a frame, around the onset frames: the first read returns the
-// frame's start, the second the start plus its cost.
+// process() reads costTicks() twice a frame, around the onset frames: the first read returns the
+// frame's start, the second the start plus its cost, in ticks of kTicksPerUs. micros() is never the
+// cost clock: a read of it is counted and fails the frame.
 class FakeClock : public ISystemTime {
 public:
+    static constexpr uint32_t kTicksPerUs = 16;
     uint32_t ms = 0;
     uint32_t us = 0;
     uint32_t cost = 0;
     mutable int reads = 0;
+    mutable int microsReads = 0;
     uint32_t millis() const override { return ms; }
-    uint32_t micros() const override { return (reads++ % 2 == 0) ? us : us + cost; }
+    uint32_t micros() const override { microsReads++; return us; }
+    uint32_t costTicks() const override {
+        // The start is offset so that a tick count wraps inside the window (uint32 differences).
+        const uint32_t start = us * kTicksPerUs + 0xFFF00000u;
+        return (reads++ % 2 == 0) ? start : start + cost * kTicksPerUs + (kTicksPerUs - 1);
+    }
+    uint32_t costTicksPerUs() const override { return kTicksPerUs; }
     void delay(uint32_t) override {}
     void delayMicroseconds(uint32_t) override {}
     void disableInterrupts() override {}
@@ -62,10 +72,13 @@ static void frameAt(FakeClock& clk, uint32_t ms, uint32_t cost) {
     clk.us = ms * 1000u;
     clk.cost = cost;
     const int reads = clk.reads;
+    const int microsReads = clk.microsReads;
     bool ready = false;
     while (!ready) ready = g_sp.addSamples(zeros, g_sp.samplesNeeded());
     g_sp.process();
-    CHECK(clk.reads == reads + 2, "process() read micros() %d times (want 2)", clk.reads - reads);
+    CHECK(clk.reads == reads + 2, "process() read costTicks() %d times (want 2)", clk.reads - reads);
+    CHECK(clk.microsReads == microsReads, "process() read micros() %d times (want 0: the cost clock times it)",
+          clk.microsReads - microsReads);
 }
 
 int main() {

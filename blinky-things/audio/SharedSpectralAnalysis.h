@@ -153,7 +153,8 @@ public:
      * The clock that times the onset STFT (#178, #349): set by AudioTracker::begin.
      * getOnsetUs() / getOnsetMaxUs(): its cost per spectral frame (all
      * ONSET_FRAMES_PER_FRAME onset frames), mean and max over the last closed
-     * ONSET_TIMING_WINDOW_MS window; 0 until one closes. `json info` reports them.
+     * ONSET_TIMING_WINDOW_MS window; 0 until one closes. `json info` reports them. Timed on
+     * the clock's fine cost clock (ISystemTime::costTicks: TIMER4 on the nRF52840).
      */
     void setClock(const ISystemTime* clock) { clock_ = clock; }
     uint32_t getOnsetUs() const { return onsetUsMean_; }
