@@ -140,6 +140,37 @@ CLAUDE.md asks that a new stage replace a mechanism, not stack on one. The picke
    - **(d) Against the picker:** the picker's own repeat, the Dice of the picks 2P / (n₁ + n₂), and of the true picks; the same after the cut-off (the picks kept; the true picks kept). A strength cut-off matched per track to the share of paired picks `vp` drops, with its agreement on the same pairs: a score read straight from the mic, with no normaliser. **Reading:** the verifier adds inconsistency to what the chips output when the kept picks' Dice is below the picks' Dice, and to the hits they output when the kept true picks' Dice is below the true picks'. A matched strength cut-off agreeing within a point of `vp` says the flip level is what any cut-off dropping that share gets from the mic; one agreeing clearly more points at the score.
    - **The pair's offset:** the flip rate by |Δt| between the two picks on the track clock (≤ 8 ms, 8–16 ms, > 16 ms): picks a frame apart see different frames.
    - **What a flip costs:** drum F at 0.1 against each run with its flipped pairs' picks decided by truth (kept iff on a hit: the most the flips can cost), and decided by the pair's mean `vp` (consistent, with no new information): per track the mean over its runs, the mean change with its paired interval by track.
+
+   **Why paired picks flip: the result (2026-12-26).** The miss is noise at the boundary. Every test passed before any number was read (`test_chip_pl.sh`: CPL 1–11, CPV 1–16). Numbers from `chip_pl --verifier-flips` on the job above; intervals are 95% by track.
+
+   | | nRF52840 | ESP32-S3 | both chips |
+   |---|---|---|---|
+   | pairs with a `vp` in both; flips | 6,802; 725 | 7,035; 752 | 13,837; 1,477 |
+   | kept or dropped alike | 89.3% [87.4, 91.5] | 89.3% [87.2, 91.6] | 89.3% [87.4, 91.5] |
+   | median \|vp − 0.1\|, flipping (stable) pairs' picks | 0.050 (0.544) | 0.047 (0.460) | 0.049 (0.501) |
+   | flip rate observed; one-noise model (MAD; plain SD) | 10.7%; 11.5% (12.5%) | 10.7%; 11.0% (12.2%) | 10.7%; 11.2% (12.5%) |
+   | observed − model (MAD), points | −0.85 [−1.74, +0.05] | −0.27 [−0.97, +0.48] | −0.51 [−1.20, +0.15] |
+   | sd(D), the paired picks' logit difference (MAD) | 1.38 | 1.14 | 1.24 |
+   | D's autocorrelation along a track, lag 1 (lag 16) | −0.010 [−0.063, +0.049] (+0.014) | +0.007 [−0.057, +0.087] (+0.027) | −0.002 [−0.056, +0.060] (+0.019) |
+   | P(flip) after a flip; after a stable pair | 10.0%; 10.8% | 10.2%; 10.8% | 10.1%; 10.8% |
+   | flip rate: < 10 s, 10–30 s, ≥ 30 s into the run | 10.8%, 10.5%, 10.7% | 12.8%, 11.6%, 10.1% | 11.8%, 11.1%, 10.4% |
+   | flip rate with no unpartnered pick in the 2 s before; with one or more | 10.5%; 10.7% | 10.7%; 10.7% | 10.6%; 10.7% |
+   | flip rate, pairs both on a hit; both false (share of the flips) | 1.7% (8.3%); 19.9% (91.7%) | 2.0% (9.6%); 19.5% (90.4%) | 1.9% (8.9%); 19.7% (91.1%) |
+   | hits lost to flips; false picks kept by them | 60; 665 | 72; 680 | 132; 1,345 |
+   | flip rate by the pair's offset: ≤ 8 ms, 8–16 ms, > 16 ms | 10.0%, 11.0%, 12.0% | 9.8%, 13.5%, 26.4% (53 pairs) | 9.9%, 12.0%, 12.6% |
+   | drum F at 0.1; flips decided by truth; by the pair's mean `vp` | 0.714; +0.024 [+0.018, +0.029], 18/0; −0.004 [−0.007, −0.001], 3/15 | 0.731; +0.028 [+0.021, +0.034], 18/0; −0.002 [−0.007, +0.002], 6/12 | 0.722; +0.026 [+0.020, +0.031]; −0.003 [−0.007, +0.001] |
+   | Dice of the picks (of the true picks) | 0.857 (0.934) | 0.925 (0.970) | 0.891 (0.952) |
+   | Dice after the cut-off: kept (kept true) | 0.832 (0.928) | 0.880 (0.963) | 0.856 (0.945) |
+   | a strength cut-off matched per track: alike | 79.2% | 73.4% | 76.2% |
+
+   - **The shortfall is inside the noise.** 0.90 lies inside the by-track interval on each chip and on both, and the interval is about ±2 points wide. The track-to-track spread is real (trance-infected-vibes 0.82 to breakbeat-drive 0.98, on both chips alike).
+   - **(a) Yes: the flips are boundary noise.** Flipping pairs sit near 0.1 (median distance 0.049, against 0.50 for stable pairs). One noise of the same spread for every pick predicts the flip rate to within a point, a little above what is seen, on both chips. That noise is about 0.9 on the logit per pick (sd(D) / √2), a factor of about 2.4 in odds. So "near" reaches past [0.05, 0.2], which holds only 36% of the flips.
+   - **(b) No: the normaliser doesn't drift apart between runs.** Paired differences don't persist along a track (lag 1 ≈ 0, its interval about ±0.06), flips don't follow flips, and unpartnered picks before a pair don't raise its flip rate. The first 10 s flip a little more on the ESP32-S3 (12.8% against 10.1% after 30 s), which fits the warm-up, but it holds only a tenth of the pairs.
+   - **(c) Mostly false picks.** 91% of the flips are pairs of two false picks, which flip at 19.7%; pairs of two hits flip at 1.9%. Only 132 of 13,837 pairs lost a hit to a flip. No pair met a minor hit.
+   - **(d) The verifier's per-pick repeat is about the picker's.** The picker itself fails to repeat about 11% of its picks (Dice 0.891), as often as the verifier flips. After the cut-off the kept picks' Dice is 3.5 points lower (0.856), but the true picks' Dice drops only 0.7 points (0.952 → 0.945): the extra disagreement is in false picks. A strength cut-off dropping the same share per track agrees only 76%, so a cut on the mic's own level repeats far worse than `vp` does.
+   - **The pair's offset** adds a little: pairs more than a frame apart flip at 12–13%, against 9.9% within 8 ms.
+   - **What the flips cost.** Deciding every flipped pair by truth would add +0.026 drum F, the most they can cost. Deciding each pair alike by its mean `vp` changes drum F by −0.003 [−0.007, +0.001]. Consistency alone buys nothing, because a flipped pick near 0.1 is a coin toss at any cut-off.
+   - **Verdict:** the repeat miss is the boundary's own noise, not a defect: the flips are what the measured per-pick spread gives at the density of picks near 0.1, with no drift, mostly on false picks, and they cost no drum F. The 90% bar was set without a baseline, and the mic's own matched baseline repeats at 76%. The rest of step 3 stands as met on both chips. Whether to read step 3 as met is the owner's call (the registered rule is unchanged); 4e still needs the owner's decision on what the verifier may inform (R1).
 4. **Only then,** and only as the owner decides, may it influence anything.
 5. **The weights** are fitted by a script in `tests/tracker/` from the study output and written to a generated header with a check that the header matches the script's output. They are refitted and re-scored, the same way, as the owner completes reviews; a refit replaces the header only if step 1 shows a mean gain.
 
