@@ -29,7 +29,7 @@
 //           k tau for k in {2, 3, 4, 6, 8} within 4% (cross-multiplied, as RhythmSignals::within).
 //   vote    tau doubled until it is at least 20 frames: in its beat's family by construction.
 // The floors were set on synthetic room noise (A9, seeds 0-4, device level), never on the reviews: each is the lowest
-// multiple of 0.05 at which tau is absent on every full window of every seed (0.40; at 0.35 tau appears on up to 0.5%
+// multiple of 0.05 at which tau is absent on every full window of every seed (0.40; at 0.35 tau appears on up to 0.4%
 // of windows). The single-lag floors (2026-12-24) were the next multiple above the largest single r (0.35); the pair
 // mass reads room noise higher (0.41-0.51, its flux correlated over adjacent frames), so it is the joint test that
 // keeps the noise out, not each floor alone.
