@@ -1135,6 +1135,7 @@ int main(int argc, char** argv) {
     // the shares of cycles on K_soft: the mean over tracks per row, and the primary's against K_gate's (reported)
     std::vector<double> softMean(nR, NAN);
     Summary softPair;
+    size_t softA = PRIMARY, softB = GATE;
     if (!softRows.empty()) {
         std::printf("  shares of cycles on K_soft (mean over tracks, from the warm-up):");
         for (size_t ri : softRows) {
@@ -1143,16 +1144,28 @@ int main(int argc, char** argv) {
             softMean[ri] = s / static_cast<double>(tracks.size());
             std::printf(" %s %s", rows()[ri].name, u3(softMean[ri]).c_str());
         }
-        // the primary's share against its base's (kq: K_gate's; s1cycle: K_q's without 4c)
-        const size_t softBase = rows()[BASE].soft != plc::Soft::NONE ? BASE : GATE;
-        std::vector<double> sa, sb;
-        for (size_t i = 0; i < tracks.size(); i++) {
-            sa.push_back(share(res[i][PRIMARY].softCycles, res[i][PRIMARY].gateCycles));
-            sb.push_back(share(res[i][softBase].softCycles, res[i][softBase].gateCycles));
+        // the primary's share against its base's (kq: K_gate's; s1cycle: K_q's without 4c); slot, whose primary reads
+        // no Q: K_q +4b add's against K_q's
+        softA = PRIMARY;
+        softB = rows()[BASE].soft != plc::Soft::NONE ? BASE : GATE;
+        if (rows()[softA].soft == plc::Soft::NONE)
+            for (size_t ri : softRows)
+                if (rows()[ri].base >= 0) {
+                    softA = ri;
+                    softB = static_cast<size_t>(rows()[ri].base);
+                }
+        if (rows()[softA].soft != plc::Soft::NONE && rows()[softB].soft != plc::Soft::NONE) {
+            std::vector<double> sa, sb;
+            for (size_t i = 0; i < tracks.size(); i++) {
+                sa.push_back(share(res[i][softA].softCycles, res[i][softA].gateCycles));
+                sb.push_back(share(res[i][softB].softCycles, res[i][softB].gateCycles));
+            }
+            softPair = summarize(sa, sb);
+            std::printf("\n  %s's share - %s's (per track): %s\n", rows()[softA].name, rows()[softB].name,
+                        summaryLine(softPair).c_str());
+        } else {
+            std::printf("\n");
         }
-        softPair = summarize(sa, sb);
-        std::printf("\n  %s's share - %s's (per track): %s\n", rows()[PRIMARY].name, rows()[softBase].name,
-                    summaryLine(softPair).c_str());
     }
 
     double harnessS = 0, scoreS = 0;
@@ -1339,8 +1352,11 @@ int main(int argc, char** argv) {
             Value sj = Value::object();
             for (size_t ri : softRows) sj.set(rows()[ri].name, num(softMean[ri]));
             sec.set("k_soft_shares_mean", sj);
-            sec.set(BASE == GATE ? "k_soft_share_primary_minus_K_gate" : "k_soft_share_primary_minus_base",
-                    summaryJson(softPair));
+            if (softPair.n) {
+                Value sp = summaryJson(softPair);
+                sp.set("pair", Value(std::string(rows()[softA].name) + " - " + rows()[softB].name));
+                sec.set(BASE == GATE ? "k_soft_share_primary_minus_K_gate" : "k_soft_share_primary_minus_base", sp);
+            }
         }
         if (periodRows.size() > 1) {
             Value sj = Value::object();
