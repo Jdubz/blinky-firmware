@@ -27,11 +27,12 @@
 #include "SerialLine.h"          // log*: one write per line
 #include "../core/audio/AudioListener.h"  // audioListener(): its settings mailbox
 #include "../core/diag/FrameTiming.h"      // json frametime
+#include "../core/diag/StreamCost.h"       // json info streamUs: the stream line's cost
+#include "../hal/DefaultHal.h"             // the fine cost clock (StreamCost); Esp32PdmMic: `mic raw`
 #ifdef BLINKY_PLATFORM_NRF52840
 #include "../comms/BleScanner.h"
 #include "../comms/RecordStream.h"
 #elif defined(BLINKY_PLATFORM_ESP32S3)
-#include "../hal/DefaultHal.h"                 // Esp32PdmMic: `mic raw`
 #include <esp_core_dump.h>                     // `crash`: the last panic's core dump
 #include <esp_system.h>                        // esp_reset_reason()
 #endif
@@ -1921,6 +1922,8 @@ void SerialConsole::streamTick() {
         streamLineDropped();
     } else if (streamEnabled_ && mic_ && (now - streamLastMs_ >= period)) {
         streamLastMs_ = now;
+        // The line's cost on the loop task (json info streamUs; core/diag/StreamCost.h): formatting and the write.
+        const uint32_t t0 = DefaultHal::time().costTicks();
 
         // Output compact JSON for web app (abbreviated field names for serial bandwidth)
         // Format: {"a":{"l":0.45,"t":0.85,"pk":0.32,"vl":0.04,"raw":0.12,"h":32,"alive":1,"z":0.15}}
@@ -2209,6 +2212,8 @@ void SerialConsole::streamTick() {
         }
 
         line.println(F("}"));
+        StreamCost::line().add(
+            (DefaultHal::time().costTicks() - t0) / DefaultHal::time().costTicksPerUs(), millis());
         // streamRoom() reserved STREAM_LINE_RESERVE for this line: a longer one could stall mid-line again.
         BLINKY_ASSERT_ONCE(line.lastLineLength() <= STREAM_LINE_RESERVE,
                            "SerialConsole: a stream line is longer than its reserve (STREAM_LINE_RESERVE)");

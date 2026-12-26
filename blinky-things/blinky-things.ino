@@ -377,11 +377,11 @@ void setup() {
   // iteration (see line ~761) for a charging-state that can never
   // change. The downstream call sites all null-check `battery` already,
   // so leaving it null is the cleanest "fully disabled" state.
-  // The fine cost clock (rsUs, rsStageUs, snUs, rsIntPct; ISystemTime::costTicks), before the tracker
+  // The fine cost clock (every audio cost in json info, rsIntPct; ISystemTime::costTicks), before the tracker
   // times anything. On the nRF52840 it is TIMER4, never the DWT cycle counter: the core's micros()
   // turns into CYCCNT / 64 while that runs (hal/nrf52840/CostClock.h).
   if (!DefaultHal::time().beginCostClock()) {
-    BLINKY_SERIAL.println(F("[FALLBACK] cost clock: TIMER4 didn't count; rsUs, rsStageUs and snUs read 0"));
+    BLINKY_SERIAL.println(F("[FALLBACK] cost clock: TIMER4 didn't count; every audio cost in json info reads 0"));
   }
 #ifdef BLINKY_PLATFORM_NRF52840
   if (nrf52840::CostClock::cycleCounterWasOn()) {

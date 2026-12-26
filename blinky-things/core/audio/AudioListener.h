@@ -15,6 +15,8 @@
 #include "../../inputs/SerialConsole.h"  // LineBuffer, debug channels, stream room
 #include "../../hal/DeviceInfo.h"        // micOverruns() for the NN line
 #include "../../hal/BootHal.h"           // platform::Watchdog: the listener task is watched
+#include "../../hal/DefaultHal.h"         // the fine cost clock: the NN line's cost
+#include "../diag/StreamCost.h"           // json info streamNnUs
 #include "../../config/Constants.h"      // MIN_FRAME_TIME
 
 /**
@@ -687,6 +689,8 @@ private:
             if (first) nnWasOn_ = false;  // still owe the first line
             return;
         }
+        // Its cost on this task (json info streamNnUs; core/diag/StreamCost.h): formatting and the write.
+        const uint32_t t0 = DefaultHal::time().costTicks();
         const uint32_t skip = first ? 0 : fc - lastNnFrameCount_ - 1;
         lastNnFrameCount_ = fc;
         const float* mel = spectral.getRawMelBands();
@@ -734,6 +738,8 @@ private:
         line.print(F(",\"rflux\":"));
         line.printFloat(spectral.getRawSpectralFlux(), 4);
         line.println(F("}"));
+        StreamCost::nnLine().add(
+            (DefaultHal::time().costTicks() - t0) / DefaultHal::time().costTicksPerUs(), millis());
     }
 
     // `stream pcm`: the mic's raw samples, every whole block waiting (inputs/PcmStream.h has the format). Without room for

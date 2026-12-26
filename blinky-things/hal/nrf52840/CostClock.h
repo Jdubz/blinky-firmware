@@ -9,8 +9,8 @@
 namespace nrf52840 {
 
 /**
- * CostClock - the nRF52840's fine cost clock (ISystemTime::costTicks / costExceptions: json info
- * rsUs, rsStageUs, rsCleanUs, rsIntPct, snUs). ArduinoSystemTime forwards to it.
+ * CostClock - the nRF52840's fine cost clock (ISystemTime::costTicks / costExceptions: every audio
+ * cost json info reports, audio/CostWindow.h, and rsCleanUs, rsIntPct). ArduinoSystemTime forwards to it.
  *
  * Time: TIMER4, free running at 16 MHz, 32 bits (it wraps every 268 s; costs are uint32
  * differences of a few ms). A read captures the counter into CC[kCaptureCc] and reads it back,
