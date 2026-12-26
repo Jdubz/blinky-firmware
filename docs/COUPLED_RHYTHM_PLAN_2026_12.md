@@ -91,7 +91,7 @@ Everything else is reported only:
 | 4c | S1's lock as the cycle the fold and the lock signal read. **Built behind a host switch 2026-12-25** (§5.3c: `S1Cycle.h` in AudioTracker's decision, `--s1-cycle`; S1 keeps reading the unfiltered decision). Host screen 2026-12-25: primary (K_q +4c − K_q) +0.002, CI [−0.007, +0.010], 9 won and 7 lost, sign-flip p 0.71: not met, inside the noise. Family flips 9.4 → 3.6 a minute, but PL flat: dubstep −0.048 (a held wrong family), garage +0.046, trap +0.027; K_q's K_soft share unchanged (0.815 → 0.817). No chip setting | PL, switches a minute |
 | 4b | The slot cache of S3's posteriors: recall by prediction, seeding S3 (add, replace) or K_mem's fourth memory C (mem). **Built behind a host switch 2026-12-25** (§5.3d: `SlotCache.h` in RhythmSignals, `--slot-cache`; R6 +80 B). Host screen 2026-12-25: break rows not met (add PL15_f +0.010, replace +0.015, mem +0.006, each Holm p ≥ 0.75; τ not slower); whole track K_mem b=7 +4b add − K_mem b=7 −0.001 [−0.003, +0.001]. It acts rarely (16 seeds on 9 tracks), since S3 survives the breaks. No chip job | PL15, τ |
 | 4d | The picker's pattern bias scaled by Q, shaped by S3's `p_b`. **Built behind a host switch 2026-12-26** (§5.3e: `PatternBias.h` in the picker, `--bias-q`; Q in place of conf, capped at today's 1.3, `p_b` one-sided; R6 unchanged). Host screen 2026-12-26: primary (4d q − today) onDrum −0.002 [−0.005, +0.000], kickR50 −0.000, snareR50 +0.001: not met, neither moves; qpb trades precision −0.003 for recall +0.002; β 0.6 onDrum +0.008 [+0.002, +0.014] (Holm p 0.08), but at equal strength Q's gate loses to conf's (−0.009): its gain is the strength. The bias helps on 17 of 18 tracks (today − off drumF +0.012), low-Q ones included, so the gate removes help. PL records byte-identical (198 of 198). No chip setting | Drum precision without recall loss |
-| 4f | Phase correction weighted by S5, with a bounded gain and its stability test (loop L7) | T2, PL |
+| 4f | Phase correction weighted by S5, with a bounded gain and its stability test (loop L7). **Built behind a host switch 2026-12-26** (§5.3f: `PhaseS5.h`, `--phase-s5`; each kick event moves the phase by w (100 ms/π) sin(π d/100 ms), w S5's live synchrony, and the fold's pull falls to 0.3 (1 − w); R6 unchanged). L7 (the A7 step, `l7_step.cpp`, CI) passes on every seed (from the 5th kick 0.85 frame; today's 2.35 fails). Host screen 2026-12-26: not met. T2 +0.000 [−0.004, +0.004], T3 −0.001 [−0.003, +0.000]; PL_f K_gate +0.014 [−0.001, +0.033], K_q +0.007, K_mem b = 0 −0.002. The gate is mostly closed on the reviews (mean w 0.21, the kick events 105 ms from the fold's predicted kicks); K_gate's change is its switch, not the phase (the fold's PL +0.000). No chip setting | T2, PL |
 | 4e | The verifier as a vote | Its design doc's gates |
 
 4a (Q gating LED effects) stays parked with the LEDs.
@@ -3230,6 +3230,104 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
   - today's rule at β 0.6 − today: onDrum +0.017 [+0.009, +0.026], drumF +0.013 [+0.005, +0.021], lone hats −0.035. But it costs kick recall −0.009 [−0.020, −0.002] and snare recall −0.005 [−0.011, −0.001], past the −0.01 margin on both. That is a tuning of today's bias, a trade along its strength, not 4d. It would need its own pre-registered rule.
 - **By the rule, no chip setting is built.** The switch stays a host row for part C's combination, all three rows with it. Q's gate doesn't find where the pattern bias hurts, because the bias hurts almost nowhere on these reviews. A gain would have to come from sharpening what the bias suppresses (the snares the fold can't see, the off-pattern hats), not from when it acts.
 
+### 5.3f 4f: the phase correction weighted by S5 (part B; designed 2026-12-26, before any number)
+
+**What was found before.**
+- **Today's phase** (`AudioTracker::acfDecide`, `correctPlpPhase`): every tempo decision (about every 100 ms) pulls the phase toward the accent fold's target with gain `plpPhaseGain` 0.3, or snaps it on a period jump. The kick events never move it. The fold integrates the bass flux over 792 frames (recency e^−0.2k, the continuity prior of #537), so after the kicks move it lags.
+- **A7** (§9; §4.17): after a 40 ms kick displacement today's phase holds the old position for 4 kicks and then jumps (measured against the known kicks, below). Phase 1 found phase the largest single loss: T3 0.74 with the phase stable, 0.41 without (§9). D4 found the timing dominant on 4 tracks.
+- **S5** (§4.8, `Synchrony.h`) measures the un-biased kick events' offset from the fold's predicted kicks and their synchrony s (Large & Jones's update, cos(π·Δ/100 ms), capped 0.95). It is reported only.
+- §4.17's phase filter (PIPPET) is the other design candidate for 4f. It needs a template and re-anchoring machinery that isn't on the chip. 4f as built here is the smaller B-Keeper-style coupling that phase 4's row names; the filter stays a candidate.
+
+**Precedent** (`COUPLED_RHYTHM_LITERATURE_2026_12.md`, verified):
+- **B-Keeper** (Robertson & Plumbley, NIME 2007; CMJ 37(2), 2013): kick-mic onsets update tempo only when timing accuracy passes a threshold; phase correction is weighted; windows self-adjust. Fills cause trouble "unless its synchronisation is already accurate". So the correction is weighted by how accurate the synchronisation already is.
+- **Large & Kolen** (1994): phase coupling as the gradient of an oscillator's expectation; here the gradient of S5's own synchrony cos(πu), which is (1/π) sin(πu) on S5's circle.
+- **Vorberg & Schulze** (J. Math. Psychol. 46, 2002): linear phase correction of the asynchrony, d′ = (1 − α) d. It settles monotonically for α in (0, 1], oscillates for α in (1, 2) and diverges beyond 2. This is the stability bound.
+- **Kalman view:** a correction gain is the measurement's share of the precision. S5's s maps to the events' spread (1 − s ≈ π²σ²/(2·100²)), so w = s is the events' precision weight.
+
+**The rule** (`blinky-things/audio/PhaseS5.h`, in `AudioTracker::phaseS5Event` and `acfDecide`; a host switch first, the harness's `--phase-s5=off|on|events`; a chip setting only if the host screen passes):
+- **At each un-biased kick event** (RhythmSignals' kick events, the ones S5 reads; R3):
+  - **the live offset d**: the event's signed time from the nearest kick the fold predicts (`PatternLockSignal::foldPredicted`, bins at j·P/n of the cycle in force and one cycle either side), placed by the phase as it stands now. Not S5's offset from the last cycle report's start: on a bar cycle a correction mid-cycle would be seen again by every later event of that cycle and counted again (an integrator).
+  - **the accuracy w** = max(0, s), from a live synchrony of these offsets, read **before** this event updates it (B-Keeper's gate: a stray event in a locked groove moves the phase little; scattered events, s ≤ 0, not at all).
+  - **the coupling** c = GAIN · w · (100 ms/π) · sin(π·d/100 ms), zero at and beyond ±100 ms (S5's clamp: an event that far is not this kick). The phase moves by c toward the event.
+  - **GAIN = 1**, the top of the monotone range: 0 < c/d ≤ w ≤ 0.95 at every offset inside the window, so α < 1 always and the event loop alone can't overshoot. |c| ≤ 0.95 · 100/π = 30.2 ms.
+- **The fold's pull (ON):** each decision's pull toward the fold's target is 0.3 · (1 − w), with a floor of 5% at the cap (the long-term estimate always pulls; the snap on a period jump is unchanged). The weight moves from the fold to the events while the events confirm the phase, and back as they stop.
+- **EVENTS** (a secondary row): the event coupling with today's fold pull, to separate the two halves.
+- **GAIN, the one constant set on synthetic audio** (as §4.17's σ², never on the reviews), from the two the coupling literature names. Large & Kolen's half-strength coupling, GAIN 0.5, fails A7: the fold's lagging pull (about 5 decisions a beat at 0.3 (1 − w)) holds the phase 1.1–1.4 frames late at the 5th kick on every seed. GAIN 1 passes it (below).
+- **What it replaces:** if adopted, ON replaces the fold's fixed 0.3 pull with its S5-weighted share. Nothing else is added.
+
+**The chips' sound.** Host clean-audio gains reversed on the chips three times (K_soft, K_mem, K_q). 4f's error has one direction there: kick events that scatter through a chip's mic lower s, so w falls, the events move the phase less and the fold's pull returns to today's 0.3. The worst case on a chip is today's phase. The box chip job decides, and it reports w's mean per chip.
+
+**Loop L7** (§5.4): S5 → phase → predicted positions → S5 is closed. It is safe by construction (α < 1, the window) and by test (the A7 step below), a hard gate before any screen.
+
+**State and cost:** a live `Synchrony` in AudioTracker, 12 B (R6 unchanged: RhythmSignals is untouched). Per kick event (about 2 a second): one pass over the fold's predicted bins (n ≤ 264, three positions each), one `sinf`, S5's update (one `cosf`). Per decision: one multiply. OFF on the chips returns at the first test.
+
+**Tests (as built):**
+- `tests/unit/test_phase_s5.cpp`, known answers by construction at −O1 and −Ofast (UBSan):
+  - the coupling: 0 at d = 0, ±31.83·w at ±50 ms, 0 at and beyond ±100 ms, odd, 0 < c/d ≤ w inside the window, the 30.24 ms bound;
+  - the accuracy (none before an event, 0 for s ≤ 0, the cap);
+  - the fold's gain (today's under OFF and EVENTS, 0.3 (1 − w), the 5% floor);
+  - the live offset (nearest predicted bin, its copies a cycle either side, the tie, no fold or period);
+  - the closed loop against its recurrence in double: no sign change for steps of 10, 40, 60 and 90 ms; up to 60 ms it at least halves every 3 events; at 90 ms the gate closes (w 0 within 6 events) and leaves the step to the fold.
+- `PS5_MUTANT` 1, 3, 5, 6 must fail them (the linear coupling, GAIN 2, no floor, the sign reversed).
+- **Harness invariants** on every run, any mode (exit 1): the offset recomputed in double from the fold's bins and the phase before the event; w from a replica of the live synchrony before the event's update; the correction the rule at the header's GAIN (0 under off) within its bound; the phase after it; the fold gain (today's under off and events, 0.3 (1 − w) under on, never below the floor, 1 on a jump). Mutants 2 (w after the event's own update), 4 (the stale reference: the cycle's start) and 6 trip them.
+- **The A7 step, loop L7** (`tests/tracker/l7_step.cpp`, CI): A7 synthesized in C++ (synth.py's kick and hat, SplitMix64 noise), the real tracker with the loop closed, seeds 0–3. The residual is the phase's error at each true kick, as the tracker predicted it before the kick (the `--phase-trace` F line of the last frame before the kick's sample, carried to the kick's time), less its mean before the step (the tracker's fixed lag). From the 5th kick after the step and after its end, every residual within 1 frame, no overshoot beyond 1 frame, and every residual within 1 frame before the step. §4.17's event residual (each event against the fold's nearest bin) is printed beside it, for information. It also moves when the fold's pattern changes under a phase that holds (its peak bin 0 ↔ 1 at a cycle report), and with the frame grid's placement of each event. Neither of those is the loop's.
+- **L4:** the switch absent and `--phase-s5=off`, byte-identical to staging on all 18 reviews for every variant.
+- `restored_402.patch` still applies.
+- **T2 in C++** (`tests/tracker/phase_metrics.h`, phase 1's definition from the deleted `confidence_study.py`: windows, lock over m = 1, 2, 4, the random-row null): known answers in `tests/tracker/test_phase_metrics.cpp`, `PHM_MUTANT` 1–4 must fail them.
+
+**The host screen** (pre-registered here before any number; C++ `tests/tracker/phase_study.cpp`, the 18 reviews, 60 fps, loop jitter 0.25, seed 1, −50 dB, from the warm-up, at the kick events' known lag):
+- **Rows:** K_gate (the chips' rule, today's phase), K_gate +4f; K_q, K_q +4f; K_mem b = 0, K_mem b = 0 +4f (the best host rows); K_gate +4f events (secondary).
+- **Each row's cycles and phase column must be those of the first row on its phase** (the variant moves only the signal's bins), or the study fails. So T2 and T3 are one number per phase.
+- **Scoring per track:**
+  - **T2:** the human kicks' phase lock at the rows' phase, less the random-row null, the mean over 4 s windows.
+  - **T3:** the fold's predicted bins at each cycle against the human kicks, ±50 ms one to one, micro F over the scorer's windows, no null.
+  - **PL_f:** the signal's pattern lock (`score_cycles`' composition, exact rot-16ths null), paired on the windows both rows score (`pair_micro`), and the fold's for K_gate's rows.
+- **Primary, Holm over the five** (per track a − b; the mean, the paired bootstrap 95% CI with 10 000 seeded resamples, the exact sign-flip p, won and lost):
+  - T2 and T3, K_gate +4f − K_gate;
+  - PL_f, K_gate +4f − K_gate, K_q +4f − K_q, K_mem b = 0 +4f − K_mem b = 0.
+  - A PL row passes at mean ≥ +0.03 (K_soft's bar), CI low > 0 and Holm p ≤ 0.05. T2 or T3 passes at mean > 0, CI low > 0 and Holm p ≤ 0.05. Either is lost at CI high < 0.
+- **Secondary** (Benjamini–Hochberg over six, none decides): events − K_gate on T2, T3 and PL_f; K_gate +4f − events on PL_f (the fold's weighting); the fold's PL_f, +4f − K_gate and events − K_gate.
+- **Reported per track:** the kick events read and corrected, the mean w, |offset|, |correction| and fold gain.
+- **What follows:**
+  - if a PL row passes and neither T2 nor T3 is lost, 4f's chip setting is built and a box job on both chips decides (the same rule per chip);
+  - otherwise each miss is judged on its mechanism per track ("Judge near-misses on evidence"), stays a host row for part C's combination, and nothing is retired.
+
+**As built (2026-12-26):**
+- **L7, the A7 step** (seeds 0–3, the worst over the seeds, frames; the phase at the known kicks):
+
+  | mode | before the step | from the 5th kick after the step | overshoot | after its end (from the 5th) | overshoot | L7 |
+  |---|---|---|---|---|---|---|
+  | **on** | 0.44 | 0.85 | 0.45 | 0.60 | 0.60 | **passes, every seed** |
+  | events | 0.27 | 2.01 | 0.58 | 0.55 | 0.55 | fails |
+  | off (today) | 0.15 | 2.35 | 0.55 | 0.58 | 0.58 | fails |
+  | GAIN 0.5 (design run) | 0.22 | 1.36 | 0.39 | 0.83 | 0.45 | fails |
+  | mutant 3 (GAIN 2) | 1.26 | 2.74 | 1.34 | 1.70 | 0.96 | fails |
+
+  - Today's phase holds the old position for 4 kicks (2.3–2.5 frames) and then jumps to the new one at the 5th; it doesn't oscillate against the truth. §4.17's "overshoot" was the event residual, which also moves with the fold's peak bin.
+  - On, the kicks after the step read 2.19, 0.99, 0.38, 0.38, 0.52 frames. EVENTS alone can't move it: today's 0.3 fold pull, at 5 decisions a beat, outweighs the events while the fold still holds the old kicks. So the fold's weighting is what makes the loop follow.
+  - Mutants 2, 4 and 6 trip the harness's invariants on the first event that reads them.
+- **L4:** with the switch absent and with `--phase-s5=off`, byte-identical to staging `b4d17c4` on all 18 reviews for every variant (default, K, K_freeze, K_hold, K_snare, K_soft, K_gate, K_mem, K_q): rows, records, `--pl-dump`, the gate, signals, S3, pattern, ACF, phase, frame, verifier and memory dumps, 162 of 162.
+- **On:** 72 UBSan runs (the 18 reviews × on under K_gate, K_q and K_mem b = 0, and events) finished with every invariant held.
+- **Unit tests:** pass at −O1 and −Ofast; `PS5_MUTANT` 1, 3, 5 and 6 each fail them. T2's known answers pass at −O0, −O2 and under UBSan + ASan; `PHM_MUTANT` 1–4 each fail them. `restored_402.patch` applies, and its harness builds.
+- **Cost** (the build host, TSC cycles, the median of 101 batches): 160–210 cycles per kick event with 16–32 bins in the cycle, 340 with 64, 915 with 264 (the scan over the fold's bins). A kick event comes about twice a second, so at most a few µs a second on the nRF52840, against its 16 ms frame. The fold's weight is 3 cycles per decision. State: 12 B of `Synchrony` in AudioTracker (16 B in the host's layout). R6 stays at 5 108 B.
+
+**The host screen (2026-12-26; `phase_study`, the 18 reviews, run on the build host).** No row passes.
+
+| 4f − without | T2 | T3 | PL_f |
+|---|---|---|---|
+| K_gate +4f − K_gate | +0.000 [−0.004, +0.004], 7 won, 11 lost, Holm p 1 | −0.001 [−0.003, +0.000], 3 won, 8 lost, Holm p 0.90 | +0.014 [−0.001, +0.033], 12 won, 6 lost, Holm p 0.90 |
+| K_q +4f − K_q | (the same phase) | (the same phase) | +0.007 [−0.004, +0.023], 10 won, 8 lost, Holm p 1 |
+| K_mem b = 0 +4f − K_mem b = 0 | (the same phase) | (the same phase) | −0.002 [−0.006, +0.001], 8 won, 10 lost, Holm p 1 |
+
+- **Primary, not met:** no PL row reaches +0.03, and neither T2 nor T3 moves (each interval within ±0.004). Neither is lost either.
+- **Secondary** (BH over six, none below q 0.42): events − K_gate T2 −0.001, T3 −0.000, PL_f +0.010 [−0.003, +0.026]; K_gate +4f − events PL_f +0.004 [+0.000, +0.009]; the fold's PL_f +0.000 (+4f and events alike).
+- **Mechanism:** 4f barely moves the phase on the reviews, because its gate is closed on most of them.
+  - The mean w is 0.21 (from 0.03 on breakbeat-drive to 0.77 on techno-deep). The kick events sit 105 ms on average from the fold's nearest predicted kick, many beyond the 100 ms window. The fold predicts few kicks per cycle (its peak rule), and the other kick events read as off the prediction.
+  - Where it acts, each correction is small: 1.4 ms per event on average (4.3 ms on techno-deep, 3.0 on trance-infected). T2 and T3 stay within 0.03 on every track. The fold's PL is unchanged (+0.000).
+  - **The K_gate PL change is the signal's predictor reacting, not the phase.** techno-deep +0.122, techno-minimal-01 +0.097, trance-party +0.038, minimal-emotion +0.034; trance-goa −0.037, trance-infected −0.015. The same tracks move under events, and the fold's PL doesn't, so it is K_gate's switch choosing differently on cycles a few ms apart. Under K_mem b = 0 (no switch) the change is −0.002. Read as a near miss on its mechanism, it is not a phase gain.
+  - The A7 failure that 4f fixes (a sudden displacement of every kick) doesn't occur on these reviews: there today's phase isn't lost by lagging a kick step, and where it is unsure the events are too scattered to correct it.
+- **By the rule, no chip setting is built.** The switch stays a host row for part C's combination. A phase gain on the reviews would need the events nearer the predictions: the gate reads every kick event against a fold that predicts only its peaks, so the off-peak kicks close it. Reading each event against the signal's own predicted bins (K_soft's hits), or weighting w per predicted bin, are the candidates. Neither is built.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
@@ -3241,7 +3339,7 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 | **L4** repetition-shaped bias (4d) | counts → bias → picks | Open | Counts come from kick events | §4.4 R3 test |
 | **L5** trust → LEDs (4a) | Q → generators | Output only | Nothing reads the LEDs back | — |
 | **L6** novelty → reset | `repPred` drop → partial reset | Corrective | A sustained drop with events present; a partial reset | §4.9 A4/A5 |
-| **L7** phase weighting (4f) | S5 → phase correction → predicted positions → S5 | **Closed** | S5's events are un-biased, but its reference positions come from the phase it would correct: a wrong phase corrected toward the events is the intent, but the gain must be bounded and the loop gain measured (stability test in 4f's L7) | 4f's L7 |
+| **L7** phase weighting (4f) | S5 → phase correction → predicted positions → S5 | **Closed** | S5's events are un-biased, but its reference positions come from the phase it would correct: a wrong phase corrected toward the events is the intent, but the gain must be bounded and the loop gain measured (stability test in 4f's L7) | 4f's L7: the A7 step with the loop closed (`tests/tracker/l7_step.cpp`, CI; §5.3f), α = c/d ≤ w ≤ 0.95 |
 | **L8** phase-filter template (§4.17, 4f) | fold → template → filter phase → (in 4f) whatever the filter's phase is allowed to set (the rotation, the cycles S3 learns on) | Open while reported (the fold's epochs are frames at the period and don't depend on any phase; only its rotation follows the accent); **closed** in 4f only through what it sets | The template is bass flux, not picks; σ² keeps the gain from falling to 0; nothing reads `pfPhase` until L7 | §4.17 A7 step (settles within 4 cycles, overshoot ≤ 1 frame); L4; 4f's L7 |
 | **L9** tatum → period (§4.16) | high-band flux → tatum → mark and vote → period | Open | The tatum reads raw high-band flux, which depends on neither the period nor the picks | §4.16 L4; the R3 mutation |
 | **L10** bar vote → phase (§4.21b, in §4.17) | onsets placed by the phase → per-slot sums → bar-phase vote → phase | **Closed**, as L7 | Leaky sums over minutes; a bounded observation weight; reported only | §4.21b independence test; L7 |

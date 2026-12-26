@@ -333,6 +333,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // Hi-hats/snares in the high band create non-periodic ACF peaks that
     // overwhelm the kick pattern (especially in breakbeat/DnB).
     float bassFlux = spectral_.getBassFlux();
+    const uint32_t kicksBefore = rhythmSignals_.kickEvents();   // 4f: a kick event this frame (phaseS5Event)
     if (rhythmSignalsEnabled) {
         const uint32_t xRs = time_.costExceptions();
         const uint32_t tRs = time_.costTicks();
@@ -429,6 +430,9 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // --- Phase step for THIS frame (before analysis, so a correction made
     // below refers to the frame just added — the newest bin of the fold) ---
     advancePlpPhase(elapsedFrames);
+    // 4f (PhaseS5.h): the kick event this frame, if any, against the predictions placed by the phase just advanced
+    // (its frame's end, where S5 places it too).
+    if (rhythmSignals_.kickEvents() != kicksBefore) phaseS5Event();
 
     // --- ACF period detection + PLP pattern analysis, cadence in frames ---
     // Warmup: 100 frames (1.6 s); ACF_MAX_LAG (80) is the hard minimum.
@@ -1407,7 +1411,17 @@ void AudioTracker::acfDecide() {
     if (framesSinceAccent < 0.0f) framesSinceAccent += static_cast<float>(bestPeriod);
     float targetPhase = (framesSinceAccent + acfJobPhaseFrames_) / periodF;
     targetPhase -= floorf(targetPhase);
-    correctPlpPhase(targetPhase, periodJump ? 1.0f : plpPhaseGain);
+    // 4f (PhaseS5.h): under ON the fold's pull is weighted down by the live synchrony; OFF and EVENTS keep today's.
+    const PhaseS5::Mode ps5 = PhaseS5::mode();
+    const float ps5W = PhaseS5::weight(phaseSync_);
+    const float foldGain = PhaseS5::foldGain(ps5, plpPhaseGain, ps5W);
+    correctPlpPhase(targetPhase, periodJump ? 1.0f : foldGain);
+#ifdef BLINKY_HOST_HARNESS
+    if (PhaseS5::hook()) {
+        const float v[4] = {periodJump ? 1.0f : foldGain, ps5W, plpPhaseGain, periodJump ? 1.0f : 0.0f};
+        PhaseS5::hook()('D', signalFrame_, v, 4);
+    }
+#endif
     phaseLocked_ = true;
 #ifdef BLINKY_HOST_HARNESS
     if (phaseTraceHook_) {
@@ -1830,6 +1844,41 @@ void AudioTracker::correctPlpPhase(float targetPhase, float gain) {
         skipNextWrap_ = true;   // stepped back across an accent already counted
     }
     plpPhase_ = p;
+}
+
+void AudioTracker::phaseS5Event() {
+    // 4f (PhaseS5.h, plan 5.3f): the kick event's live offset from the fold's predicted kicks, the accuracy w of the
+    // events before it, then the bounded coupling. OFF runs none of it on the chips; the harness's hook reads it in any
+    // mode (OFF and its hook move nothing).
+    const PhaseS5::Mode m = PhaseS5::mode();
+#ifdef BLINKY_HOST_HARNESS
+    const bool traced = PhaseS5::hook() != nullptr;
+#else
+    const bool traced = false;
+#endif
+    // cppcheck-suppress knownConditionTrueFalse ; traced is the harness's hook (false on the chips), mode() a host switch
+    if (m == PhaseS5::OFF && !traced) return;
+    if (!phaseLocked_ || !(plpPeriodF_ > 1.0f)) return;   // no phase yet: nothing places the event
+    float off = 0.0f;
+    const float pos = (PS5_MUTANT == 4 && haveCycle_)
+                          ? static_cast<float>(signalFrame_ - lastCycleFrame_) + lastCycleBack_   // the cycle's start
+                          : plpPhase_ * plpPeriodF_;
+    if (!PhaseS5::liveOffset(rhythmSignals_.patternLock(), pos, plpPeriodF_, off)) return;
+    const float offMs = off * PhaseS5::FRAME_MS;
+    float w = PhaseS5::weight(phaseSync_);
+    phaseSync_.update(offMs);
+    if (PS5_MUTANT == 2) w = PhaseS5::weight(phaseSync_);
+    const float corrMs = m == PhaseS5::OFF ? 0.0f : PhaseS5::eventCorrectionMs(w, offMs);
+#ifdef BLINKY_HOST_HARNESS
+    if (traced) {   // before the correction: a forward crossing reports a cycle, which moves the fold's bins on
+        const float v[6] = {plpPhase_, plpPeriodF_, off, w, corrMs, phaseSync_.s};
+        PhaseS5::hook()('E', signalFrame_, v, 6);
+    }
+#endif
+    if (corrMs != 0.0f) correctPlpPhase(plpPhase_ - corrMs / (PhaseS5::FRAME_MS * plpPeriodF_), 1.0f);
+#ifdef BLINKY_HOST_HARNESS
+    if (traced) PhaseS5::hook()('A', signalFrame_, &plpPhase_, 1);
+#endif
 }
 
 void AudioTracker::advancePlpPhase(float frames) {
