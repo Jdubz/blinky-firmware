@@ -991,6 +991,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfJobGroups_ = groups;
     acfJobPhaseFrames_ = 0.0f;
     acfJobDecay_ = plpDecayRate;
+    acfDecayCount_ = 0;   // the weights are this decay's (acfEpochWeight)
     acfJobPriorWidth_ = tempoPriorWidth;
     acfJobSyncScale_ = syncopatedCandidateScale;
     acfJobPass2Ticks_ = 0;
@@ -1029,7 +1030,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         float totalWeight = 0.0f;
         int epochs = 0;
         for (float start = static_cast<float>(cCount - cPeriod); start >= 0.0f; start -= periodF) {
-            float weight = expf(-acfJobDecay_ * epochs);  // ~3-epoch half-life
+            float weight = acfEpochWeight(epochs);  // ~3-epoch half-life
             for (int j = 0; j < cPeriod; j++) {
                 fold[j] += sampleLinear(cBuf, start + j) * weight;
             }
@@ -1305,7 +1306,7 @@ void AudioTracker::acfDecide() {
         // read between samples; at the integer period each older epoch drifted (period - integer) frames.
         const float step = plpFoldFractional ? periodF : static_cast<float>(bestPeriod);
         for (float start = static_cast<float>(ossCount - bestPeriod); start >= 0.0f; start -= step) {
-            float weight = expf(-acfJobDecay_ * epochs);
+            float weight = acfEpochWeight(epochs);
             for (int j = 0; j < bestPeriod; j++) fold[j] += sampleLinear(ossLinear_, start + j) * weight;
             totalWeight += weight;
             epochs++;
@@ -1537,6 +1538,17 @@ void AudioTracker::rsSpan(int stage, uint32_t ticks, bool clean) {
     rsStageTicks_[stage] += ticks;
     rsOwn_.span(stage, ticks, clean);
     if (!clean) rsFrameDirty_ = true;
+}
+
+// Epoch k's weight in pass 2's and the accent fold's recency weighting: expf(-acfJobDecay_ * k), the expression both
+// computed for every epoch of every candidate (~300 expf a decision), so the same float. Each k is computed once per
+// decision and kept (the folds count k up from 0 one at a time); a k past the table is computed as before. One value
+// per call on purpose: a fill loop could be vectorized with another expf (glibc's SIMD expf under -Ofast on the host).
+float AudioTracker::acfEpochWeight(int k) {
+    if (k < acfDecayCount_) return acfDecayTable_[k];
+    const float w = expf(-acfJobDecay_ * k);
+    if (k == acfDecayCount_ && k < ACF_DECAY_TABLE) acfDecayTable_[acfDecayCount_++] = w;
+    return w;
 }
 
 float AudioTracker::sampleLinear(const float* x, float idx) {

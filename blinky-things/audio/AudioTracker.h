@@ -677,6 +677,12 @@ private:
     // Pass 2's scoring parameters as at the snapshot: the job spreads over frames and the console can change them in
     // between, so every candidate of one decision is scored with one set (2026-12-08).
     float acfJobDecay_ = 0.0f;        // plpDecayRate
+    // The epochs' recency weights at acfJobDecay_ (acfEpochWeight): expf(-acfJobDecay_ * k), each computed once per
+    // decision, k < acfDecayCount_ (0 at the snapshot). 48 holds every epoch of a fold at a period above 16.5 frames
+    // (792 / 48); a later epoch's weight is computed as before.
+    static constexpr int ACF_DECAY_TABLE = 48;
+    float acfDecayTable_[ACF_DECAY_TABLE] = {0};
+    int acfDecayCount_ = 0;
     float acfJobPriorWidth_ = 0.0f;   // tempoPriorWidth
     float acfJobSyncScale_ = 1.0f;    // syncopatedCandidateScale
     uint32_t acfJobPass2Ticks_ = 0;  // this decision's pass 2 so far (cost clock ticks)
@@ -786,6 +792,7 @@ private:
     void pushRhythmSample(int src, float x);    // incremental ACF table (deferred apply)
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
     static float sampleLinear(const float* x, float idx);  // x at a fractional index (interpolated)
+    float acfEpochWeight(int k);                 // epoch k's recency weight in this decision's folds
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
     // a counted accent starts a cycle for rhythmSignals_; laterAccents: accents crossed after it in this frame
     void signalsCycle(float period, uint32_t laterAccents = 0);
