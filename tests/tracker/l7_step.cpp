@@ -41,43 +41,16 @@
 #include <vector>
 
 #include "gate_io.h"
+#include "scene_synth.h"
 
 namespace {
 
-constexpr int SR = 16000;
 constexpr double BPM = 128.0;
 constexpr double SHIFT_S = 0.040;
-constexpr double MIX_RMS_DBFS = -10.0, DEVICE_LEVEL_DB = -50.0;
 constexpr double FRAMES_PER_S = 62.5;
 constexpr double TOL_FRAMES = 1.0;
 constexpr int SETTLE_EVENT = 5;   // from the 5th event after a transition
 constexpr double STEADY_FROM_S = 10.0;
-
-// synth.py's kick: 0.30 s, f = 50 + 70 exp(-t / 0.03), the body decaying at 0.08 s, a noise click at 0.002 s x 0.3.
-std::vector<double> kick(gate::Noise& rng) {
-    const int n = static_cast<int>(0.30 * SR);
-    std::vector<double> x(n);
-    double ph = 0.0;
-    for (int i = 0; i < n; i++) {
-        const double t = static_cast<double>(i) / SR;
-        ph += 2.0 * M_PI * (50.0 + 70.0 * std::exp(-t / 0.03)) / SR;
-        x[i] = std::sin(ph) * std::exp(-t / 0.08) + rng.uniform() * std::sqrt(3.0) * std::exp(-t / 0.002) * 0.3;
-    }
-    return x;
-}
-
-// synth.py's hat: 0.08 s of twice-differenced noise (high-passed), x 0.25, decaying at 0.015 s.
-std::vector<double> hat(gate::Noise& rng) {
-    const int n = static_cast<int>(0.08 * SR);
-    std::vector<double> w(n), d1(n), x(n);
-    for (int i = 0; i < n; i++) w[i] = rng.uniform() * std::sqrt(3.0);
-    for (int i = 0; i < n; i++) d1[i] = w[i] - (i ? w[i - 1] : 0.0);
-    for (int i = 0; i < n; i++) {
-        const double t = static_cast<double>(i) / SR;
-        x[i] = 0.25 * (d1[i] - (i ? d1[i - 1] : 0.0)) * std::exp(-t / 0.015);
-    }
-    return x;
-}
 
 struct A7 {
     std::vector<double> pcm;     // at the device level (-1..1)
@@ -87,36 +60,24 @@ struct A7 {
 
 A7 synthA7(uint64_t seed) {
     gate::Noise rng(0x4F37A7ull * 1000003ull + seed);
-    const std::vector<double> K = kick(rng), H = hat(rng);
+    const std::vector<double> K = scene::kick(rng), H = scene::hat(rng);
     const double beat = 60.0 / BPM, bar = 4.0 * beat, step16 = beat / 4.0;
     A7 a;
     a.step = 12 * bar;
     a.end = a.step + 16 * bar;
     a.duration = a.end + 4 * bar;   // 60 s
     a.beat = beat;
-    std::vector<double> x(static_cast<size_t>(a.duration * SR) + SR, 0.0);
-    auto hit = [&](const std::vector<double>& s, double t) {
-        if (t >= a.duration) return;
-        const long i0 = std::lround(t * SR);
-        for (size_t k = 0; k < s.size() && i0 + static_cast<long>(k) < static_cast<long>(x.size()); k++)
-            x[static_cast<size_t>(i0) + k] += s[k];
-    };
+    scene::Mix m(a.duration);
     for (int b = 0; b < 32; b++) {
         const double t0 = b * bar;
         const double shift = (b >= 12 && b < 28) ? SHIFT_S : 0.0;
         for (int st : {0, 4, 8, 12}) {
-            hit(K, t0 + st * step16 + shift);
+            m.hit(K, t0 + st * step16 + shift);
             a.kicks.push_back(t0 + st * step16 + shift);
         }
-        for (int st : {2, 6, 10, 14}) hit(H, t0 + st * step16);
+        for (int st : {2, 6, 10, 14}) m.hit(H, t0 + st * step16);
     }
-    x.resize(static_cast<size_t>(a.duration * SR));
-    double ss = 0.0;
-    for (double v : x) ss += v * v;
-    const double g = std::pow(10.0, MIX_RMS_DBFS / 20.0) / std::sqrt(ss / x.size()) *
-                     std::pow(10.0, DEVICE_LEVEL_DB / 20.0);
-    for (double& v : x) v *= g;
-    a.pcm = std::move(x);
+    a.pcm = m.render();
     return a;
 }
 

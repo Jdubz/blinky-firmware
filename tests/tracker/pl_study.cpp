@@ -43,7 +43,21 @@
 //     (mean > 0, Holm p <= 0.05), tau not slower (not mean > 0 at Holm p <= 0.05) and no whole-track loss (not mean < 0
 //     at BH q <= 0.05 over the three). Beside them, not tested: the cache's actions per track (--slot-dump) and PL_f in
 //     the 15 s after each seed (MEM: each recall) against the row without 4b, the unit the seed.
-//   The rows with 4c run on other cycles than K_gate's: every row's cycle calls must be the first row's of its period
+//   tatum (plan 5.3h, "H2: the hi-hat grid as period evidence"): the period in force chosen from the candidates the tatum
+//     supports (--tatum-period=beat; TatumPeriod.h, the chip's own decision path and its setting tatumperiod) wherever
+//     the tatum is present, today's choice elsewhere, under K_gate, K_q and K_mem b=0 and for the fold.
+//     K_gate          the reference (today's period)
+//     K_gate +H2      the primary: K_gate +H2 - K_gate
+//     K_q, K_q +H2    secondary: K_q +H2 - K_q
+//     K_mem b=0, +H2  secondary: K_mem b=0 +H2 - K_mem b=0
+//     fold, fold +H2  the chip's fold (placeFoldCycles); secondary: fold +H2 - fold
+//     K_gate +H2 period   the what-if's whole-period test (--tatum-period=period); secondary: - K_gate
+//     T2 (phase_metrics.h: the human kicks' phase lock at the rows' phase, less the random-row null, over 4 s
+//                     windows) and family flips a minute (plc::stability), each K_gate +H2 - K_gate: secondary
+//     beside them, not tested: H2's actions per track (the harness's [TATUM-PERIOD] line: the shares of decisions
+//     with the tatum absent, abstaining and kept, and those whose period H2 moved), family flips and period jumps a
+//     minute per period
+//   The rows with 4c (or H2) run on other cycles than K_gate's: every row's cycle calls must be the first row's of its period
 //   (today's: K_gate; 4c: K_q +4c; 4c own: K_q +4c own), and pairs on different cycles are compared on the windows both
 //   score (pair_micro), as any pair.
 //
@@ -73,7 +87,7 @@
 //
 //   g++ -std=c++17 -O2 -pthread -I<corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/pl_study.cpp
 //     -o build/pl_study
-//   build/pl_study --harness build/tracker_harness [--screen kmem|kq|s1cycle|slot] [--corpus corpus/edm] [--tracks a b ...]
+//   build/pl_study --harness build/tracker_harness [--screen kmem|kq|s1cycle|slot|tatum] [--corpus corpus/edm] [--tracks a b ...]
 //     [--jobs N] [--ffmpeg PATH] [--json out.json]
 //
 // (track, row) runs go --jobs at a time (default: the CPU count); output in track order.
@@ -115,8 +129,10 @@
 #include "audio/SlotCache.h"
 #include "blinky_scoring/pattern_lock_score.h"
 #include "gate_io.h"
+#include "phase_metrics.h"
 #include "pl_cycles.h"
 #include "study_stats.h"
+#include "tracker_metrics.h"
 
 namespace {
 
@@ -143,7 +159,8 @@ struct RowDef {
     std::vector<std::string> args;
     bool mem;                     // --pl-mem-dump (K_mem)
     plc::Soft soft = plc::Soft::NONE;   // --pl-gate-dump: which choice its K_soft share reads
-    int period = 0;               // the period in force: 0 today's, 1 4c (--s1-cycle=1), 2 4c own (--s1-cycle=2)
+    int period = 0;               // the period in force: 0 today's, 1 4c (--s1-cycle=1), 2 4c own (--s1-cycle=2),
+                                  // 3 H2 (--tatum-period=beat), 4 H2 period (--tatum-period=period)
     bool fold = false;            // score the chip's fold (the records' reference bins), not the signal
     bool slot = false;            // --slot-dump (4b: the cache's actions)
     int base = -1;                // 4b: the row without the cache (PL_f in the 15 s after each seed against it)
@@ -168,6 +185,9 @@ struct Screen {
     const char* diagRows;
     // 4b's pre-registered break rows (plan phase 4, 4b): PL15_f and tau per pair, Holm over the pairs, and the bar
     std::vector<Pair> breakPairs = {};
+    // H2's scalar secondaries (plan 5.3h), each a - b per track, in the BH family with the PL rows: T2, family flips a
+    // minute
+    std::vector<Pair> t2Pairs = {}, flipPairs = {};
 };
 
 const std::vector<Screen>& screens() {
@@ -245,6 +265,30 @@ const std::vector<Screen>& screens() {
          true,
          "K_gate,K_mem_b7,K_mem_b7+4badd",
          {{2, 1}, {3, 1}, {4, 1}}},
+        {"tatum", "PLAN 5.3h HOST SCREEN: H2 (the hi-hat grid as period evidence) under K_gate, against K_gate without it",
+         "a chip job (both chips) decides; whatever the screen, H2 enters part C",
+         {
+             {"K_gate", PatternLockSignal::K_GATE, {"--pl-variant=K_gate"}, false, S::GATE},
+             {"K_gate +H2", PatternLockSignal::K_GATE, {"--pl-variant=K_gate", "--tatum-period=beat"}, false, S::GATE, 3},
+             {"K_q", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q"}, false, S::Q},
+             {"K_q +H2", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q", "--tatum-period=beat"}, false,
+              S::Q, 3},
+             {"K_mem b=0", PatternLockSignal::K_MEM, {"--pl-variant=K_mem", "--pl-mem-bias=0"}, true},
+             {"K_mem b=0 +H2", PatternLockSignal::K_MEM,
+              {"--pl-variant=K_mem", "--pl-mem-bias=0", "--tatum-period=beat"}, true, S::NONE, 3},
+             {"fold", PatternLockSignal::K_GATE, {"--pl-variant=K_gate"}, false, S::NONE, 0, true},
+             {"fold +H2", PatternLockSignal::K_GATE, {"--pl-variant=K_gate", "--tatum-period=beat"}, false, S::NONE, 3,
+              true},
+             {"K_gate +H2 period", PatternLockSignal::K_GATE, {"--pl-variant=K_gate", "--tatum-period=period"}, false,
+              S::GATE, 4},
+         },
+         {1, 0},
+         {{3, 2}, {5, 4}, {7, 6}, {8, 0}},
+         false,
+         "K_gate,fold,K_q",
+         {},
+         {{1, 0}},
+         {{1, 0}}},
     };
     return s;
 }
@@ -253,7 +297,7 @@ const Screen* g_screen = nullptr;   // the screen run (main sets it before any r
 const std::vector<RowDef>& rows() { return g_screen->rows; }
 constexpr size_t GATE = 0;
 const char* const MEM_NAMES[3] = {"F", "S3", "T"};
-const char* const PERIOD_NAMES[3] = {"today", "4c", "4c own"};
+const char* const PERIOD_NAMES[5] = {"today", "4c", "4c own", "H2", "H2 period"};
 
 std::string pairName(const Pair& p) { return std::string(rows()[p.a].name) + " - " + rows()[p.b].name; }
 
@@ -285,6 +329,10 @@ struct Row {
     // (K_q soft and K_gate snare, and the reverse; one run's dump holds both: each is kept for every variant)
     long long gateCycles = 0, softCycles = 0, qOnlySoft = 0, gateOnlySoft = 0;
     plc::Stability stab;   // the period's family flips and jumps from the warm-up (plan 5.3c)
+    // H2 (plan 5.3h): T2 at the row's phase (NaN when no window scored), and the harness's [TATUM-PERIOD] counts
+    // (decisions, absent, abstain, kept, moved; -1 when the row runs no H2)
+    double t2 = NAN;
+    long long tp[5] = {-1, -1, -1, -1, -1};
     // 4b (--slot-dump): the cache's actions over the run (SlotCache's A_* bits), and the label-clock times of its seeds
     // (MEM: its recalls), from the warm-up
     long long slotCalls = 0, slotAct[7] = {0, 0, 0, 0, 0, 0, 0};
@@ -453,8 +501,28 @@ void runRow(const Track& t, size_t ri, Row& out, const Args& a, const std::strin
             out.qOnlySoft += g.qSoft && !g.gateSoft ? 1 : 0;
             out.gateOnlySoft += g.gateSoft && !g.qSoft ? 1 : 0;
         }
+    // H2 (plan 5.3h): its actions, and T2 at the row's phase (the harness's rows: their phase column)
+    if (std::any_of(def.args.begin(), def.args.end(),
+                    [](const std::string& x) { return x.rfind("--tatum-period=", 0) == 0; })) {
+        const size_t at = h.err.find("[TATUM-PERIOD] ");
+        if (at == std::string::npos) throw std::runtime_error(std::string(def.name) + ": no [TATUM-PERIOD] line");
+        const std::string line = h.err.substr(at, h.err.find('\n', at) - at);
+        static const char* const KEYS[5] = {"decisions", "absent", "abstain", "kept", "moved"};
+        for (int k = 0; k < 5; k++) {
+            const std::string key = std::string(" ") + KEYS[k] + "=";
+            const size_t q = line.find(key);
+            if (q == std::string::npos) throw std::runtime_error(std::string(def.name) + ": [TATUM-PERIOD] has no " + KEYS[k]);
+            out.tp[k] = std::stoll(line.substr(q + key.size()));
+        }
+    }
+    if (!g_screen->t2Pairs.empty()) {
+        const tracker_metrics::Run r = tracker_metrics::fromCsv(gate::readCsv(csv));
+        if (r.t.empty()) throw std::runtime_error(std::string(def.name) + ": no rows");
+        std::vector<double> tl;
+        for (double x : r.t) tl.push_back(x - plc::KICK_EVENT_S);
+        out.t2 = phm::t2(tl, r.phase, tr.kicks).mean;
+    }
     out.scoreS = seconds(t0);
-    // the harness's rows are not read: only the records
     fs::remove(csv);
 }
 
@@ -484,7 +552,7 @@ double share(long long a, long long b) { return b > 0 ? static_cast<double>(a) /
 
 int usage(const char* argv0) {
     std::fprintf(stderr,
-                 "usage: %s --harness PATH [--screen kmem|kq|s1cycle|slot] [--corpus DIR] [--tracks STEM ...] [--jobs N] "
+                 "usage: %s --harness PATH [--screen kmem|kq|s1cycle|slot|tatum] [--corpus DIR] [--tracks STEM ...] [--jobs N] "
                  "[--ffmpeg PATH] [--json PATH] [--fps F] [--level-db DB] [--diag STEM [--diag-rows K_gate,...]]\n",
                  argv0);
     return 2;
@@ -683,7 +751,7 @@ int main(int argc, char** argv) {
     for (const auto& sc : screens())
         if (a.screen == sc.key) g_screen = &sc;
     if (!g_screen) {
-        std::fprintf(stderr, "--screen: no screen '%s' (kmem, kq, s1cycle, slot)\n", a.screen.c_str());
+        std::fprintf(stderr, "--screen: no screen '%s' (kmem, kq, s1cycle, slot, tatum)\n", a.screen.c_str());
         return usage(argv[0]);
     }
     if (a.diagRows.empty()) a.diagRows = g_screen->diagRows;
@@ -835,13 +903,32 @@ int main(int argc, char** argv) {
         }
     }
     Summary relock = sc.relock ? summarize(ra, rb) : Summary();
-    // BH over the secondary rows (and the relock row)
+    // H2's scalar secondaries (plan 5.3h): T2 and family flips a minute, per track a - b (a track with T2 NaN in either
+    // row is left out of that pair only)
+    auto scalarPair = [&](const Pair& p, bool t2) {
+        std::vector<double> xa, xb;
+        for (size_t i = 0; i < tracks.size(); i++) {
+            const Row &ra2 = res[i][p.a], &rb2 = res[i][p.b];
+            const double va = t2 ? ra2.t2 : ra2.stab.flipsPerMin(), vb = t2 ? rb2.t2 : rb2.stab.flipsPerMin();
+            if (std::isfinite(va) && std::isfinite(vb)) xa.push_back(va), xb.push_back(vb);
+        }
+        return summarize(xa, xb);
+    };
+    std::vector<Summary> t2S, flipS;
+    for (const Pair& p : sc.t2Pairs) t2S.push_back(scalarPair(p, true));
+    for (const Pair& p : sc.flipPairs) flipS.push_back(scalarPair(p, false));
+    // BH over the secondary rows (and the relock row, and H2's scalar rows)
     std::vector<double> ps;
     for (size_t pi = 1; pi < nP; pi++) ps.push_back(rowF[pi].p);
     if (sc.relock) ps.push_back(relock.n ? relock.p : NAN);
+    for (const auto& x : t2S) ps.push_back(x.n ? x.p : NAN);
+    for (const auto& x : flipS) ps.push_back(x.n ? x.p : NAN);
     const auto qs = pls::bh(ps);
     for (size_t pi = 1; pi < nP; pi++) rowF[pi].q = qs[pi - 1];
-    if (sc.relock) relock.q = qs.back();
+    size_t qi = nP - 1;
+    if (sc.relock) relock.q = qs[qi++];
+    for (auto& x : t2S) x.q = qs[qi++];
+    for (auto& x : flipS) x.q = qs[qi++];
 
     // ---- 4b's break rows (plan phase 4, 4b, pre-registered 2026-12-09): PL15_f and tau per pair, Holm over the pairs;
     // the whole track per pair, BH over the pairs; the bar ----
@@ -979,6 +1066,37 @@ int main(int argc, char** argv) {
         for (const auto& m : stabMean) std::printf("     %5.1f/%5.1f", m[0], m[1]);
         std::printf("\n");
     }
+    // H2's actions per track (plan 5.3h; reported): the shares of decisions with the tatum absent, abstaining and kept,
+    // and of those whose period H2 moved, for each row running H2 on its own period (the first such row), and T2
+    std::vector<size_t> tpRows;
+    for (size_t ri = 0; ri < nR; ri++)
+        if (res.front()[ri].tp[0] >= 0 &&
+            std::none_of(tpRows.begin(), tpRows.end(), [&](size_t x) { return rows()[x].period == rows()[ri].period; }))
+            tpRows.push_back(ri);
+    if (!tpRows.empty()) {
+        std::printf("\nPER TRACK: H2's actions, shares of decisions (absent / abstain / kept / moved)");
+        if (!sc.t2Pairs.empty()) std::printf(", and T2 (%s / %s)", rows()[sc.t2Pairs[0].b].name, rows()[sc.t2Pairs[0].a].name);
+        std::printf("\n%-30s", "track");
+        for (size_t ri : tpRows) std::printf(" %27s", rows()[ri].name);
+        std::printf("\n");
+        std::vector<std::array<double, 4>> mean(tpRows.size(), {0, 0, 0, 0});
+        for (size_t i = 0; i < tracks.size(); i++) {
+            std::printf("%-30s", tracks[i].stem.c_str());
+            for (size_t k = 0; k < tpRows.size(); k++) {
+                const auto& r = res[i][tpRows[k]];
+                double sh[4];
+                for (int j = 0; j < 4; j++) sh[j] = share(r.tp[j + 1], r.tp[0]);
+                for (int j = 0; j < 4; j++) mean[k][j] += sh[j] / static_cast<double>(tracks.size());
+                std::printf("     %s/%s/%s/%s", u3(sh[0]).c_str(), u3(sh[1]).c_str(), u3(sh[2]).c_str(), u3(sh[3]).c_str());
+            }
+            if (!sc.t2Pairs.empty())
+                std::printf("   T2 %s / %s", f3(res[i][sc.t2Pairs[0].b].t2).c_str(), f3(res[i][sc.t2Pairs[0].a].t2).c_str());
+            std::printf("\n");
+        }
+        std::printf("%-30s", "mean");
+        for (const auto& m : mean) std::printf("     %s/%s/%s/%s", u3(m[0]).c_str(), u3(m[1]).c_str(), u3(m[2]).c_str(), u3(m[3]).c_str());
+        std::printf("\n");
+    }
     if (sc.relock) {
         std::printf("\nPER BOUNDARY: PL_f in the 15 s after it (K_gate, %s, their difference) and the re-lock time "
                     "tau (s; * capped, not locked)\n",
@@ -1023,6 +1141,13 @@ int main(int argc, char** argv) {
     for (size_t pi = 1; pi < nP; pi++)
         std::printf("  %-28s %s, BH q %.4f%s\n", pairName(pairs[pi]).c_str(), summaryLine(rowF[pi]).c_str(), rowF[pi].q,
                     rowF[pi].q <= ALPHA ? " (q <= 0.05)" : "");
+    for (size_t k = 0; k < t2S.size(); k++)
+        std::printf("  %-28s %s, BH q %.4f%s\n", ("T2 " + pairName(sc.t2Pairs[k])).c_str(), summaryLine(t2S[k]).c_str(),
+                    t2S[k].q, t2S[k].q <= ALPHA ? " (q <= 0.05)" : "");
+    for (size_t k = 0; k < flipS.size(); k++)
+        std::printf("  %-28s %s, BH q %.4f%s (below 0: fewer flips; won = more)\n",
+                    ("flips/min " + pairName(sc.flipPairs[k])).c_str(), summaryLine(flipS[k]).c_str(), flipS[k].q,
+                    flipS[k].q <= ALPHA ? " (q <= 0.05)" : "");
     if (sc.relock) {
         if (relock.n)
             std::printf("  %-28s %s, BH q %.4f%s (unit: the boundary; %d without a scored window left out)\n",
@@ -1229,6 +1354,13 @@ int main(int argc, char** argv) {
                 st.set("family_flips_per_min", num(r.stab.flipsPerMin()));
                 st.set("period_jumps_per_min", num(r.stab.jumpsPerMin()));
                 x.set("stability", st);
+                if (std::isfinite(r.t2)) x.set("T2", num(r.t2));
+                if (r.tp[0] >= 0) {
+                    static const char* const KEYS[5] = {"decisions", "absent", "abstain", "kept", "moved"};
+                    Value tj2 = Value::object();
+                    for (int k = 0; k < 5; k++) tj2.set(KEYS[k], Value::integer(r.tp[k]));
+                    x.set("tatum_period", tj2);
+                }
                 if (rows()[ri].slot) {
                     static const char* const ACT[7] = {"save", "open", "recall", "seed", "release", "clear", "long"};
                     Value sj = Value::object();
@@ -1290,6 +1422,9 @@ int main(int argc, char** argv) {
             s.set("u", summaryJson(rowU[pi]));
             sec.set(pairName(pairs[pi]), s);
         }
+        for (size_t k = 0; k < t2S.size(); k++) sec.set("T2 " + pairName(sc.t2Pairs[k]), summaryJson(t2S[k]));
+        for (size_t k = 0; k < flipS.size(); k++)
+            sec.set("family flips per min " + pairName(sc.flipPairs[k]), summaryJson(flipS[k]));
         if (sc.relock) {
             Value rlj = summaryJson(relock);
             rlj.set("boundaries_unscored", Value::integer(breaksUnscored));

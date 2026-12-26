@@ -62,6 +62,12 @@ public:
     static constexpr float REDUCE_MAX = 80.0f;    // the beat-lag range's top (ACF_MAX_LAG)
     static constexpr float VOTE_MIN = 20.0f;      // its bottom (ACF_MIN_LAG)
 
+    // A measurement made elsewhere (H2's, at a decision's snapshot; plan 5.3h): have false, absent.
+    struct Measured {
+        bool have;
+        float tau;
+    };
+
     // One spectral frame's high flux. false: outside [0, 1], a bug upstream (the flux is a mean of positive differences
     // of compressed magnitudes). The sample is not taken, and rejected() counts it; the harness fails on any.
     bool push(float x) {
