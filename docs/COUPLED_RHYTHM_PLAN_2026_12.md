@@ -97,7 +97,7 @@ Everything else is reported only:
 4a (Q gating LED effects) stays parked with the LEDs.
 
 *C. Judge the whole, then decide:*
-- Design 1 (owner-approved 2026-12-26; §5.3h): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Design 2 (the verifier's weights refit for recall) follows.
+- Design 1 (owner-approved 2026-12-26; §5.3h): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Built and tested 2026-12-26. Its synthetic gate fails 3 of 13 scenarios (A5, A B A's return, 50% drops on one seed), so its host screen is blocked; §5.3h has the mechanism and what would move them. Design 2 (the verifier's weights refit for recall) follows.
 - The full coupled system against today: host, then both chips.
 - Then leave-one-out from the full system, every feature and coupling (§4.28's contribution study generalised to signals). What the whole loses without an item is its value.
 - Retirement is decided on that evidence, item by item, by the owner.
@@ -3463,7 +3463,8 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **Hypotheses.** At each tempo decision, pass 2's scored ACF candidates collapse into at most 4 bar-length hypotheses, one per period family.
   - Octave levels are one family: beats compared at one canonical level ([20, 40) frames, 94–188 BPM) within RhythmSignals' 4%.
   - A family's bar is its beat × the power of two that brings it into 1.5–3 s (K_soft's `barMultiple` rule).
-  - A family with a ×3 member takes Davies & Plumbley's duple/triple test (2006: duple if r(2b) + r(4b) > r(3b) + r(6b), the unbiased ACF of the family's own source at the decision's snapshot). [U]: the rule as the approved design states it; the paper was not retrievable for this build (the download was a challenge page). Triple: three beats × the power of two. A family without a ×3 member has no 3-beat periodicity in the ACF, so it is duple. Nothing assumes 4/4.
+  - Every family takes Davies & Plumbley's duple/triple test (2006: triple when r(3b) + r(6b) beats r(2b) + r(4b), the ACF at the beat's multiples). [U]: the rule as the approved design states it; the paper was not retrievable for this build (the download was a challenge page). As built (`AudioTracker::acfMetre`, `BarCycle::triple`), each r(kb) is the normalised unbiased ACF summed over the 4 integer lags around kb, the three ACF sources are pooled, and triple needs the difference above 2 standard errors (each lag's 1/√N, Bartlett 1946). Triple: three beats × the power of two. Otherwise, a tie included, duple. Nothing assumes 4/4.
+  - Two hypotheses whose bars coincide within 4% (three beats of 26.8 frames and four of 40.2 are both 161 frames) are one hypothesis, with their weights summed: the tracker's slot is kept, else the heavier. Their folds are the same predictor, so no score can part them.
   - The tracker's own family is always among the four.
 - **Phase.** Each hypothesis carries its own cycle start and a whole-16th offset from the tracker's cycle start (reported). The tracker's family's cycle snaps to the tracker's cycle start plus whole 16ths at every report, so it follows the tracker's phase. Design 1 never sets a phase. The fold is circular, so its forecast for a frame doesn't depend on where its epochs are anchored.
 - **Scoring, prequential** (Dawid 1984; Gneiting & Raftery 2007). Each hypothesis is scored at the end of each of its own cycles, LATE (5) frames after, once the snare score has decided every candidate in it.
@@ -3483,18 +3484,22 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **Klapuri, Eronen & Astola 2006's continuity prior** on the tracker's own period is not used. It holds the period; here the prior sits on the family and switches cost α, which the evidence pays.
 - **Krebs, Böck & Widmer 2013 and Krebs et al. 2015** infer the bar's position jointly with tempo over a full state space (bar-pointer models). Design 1 keeps 4 discrete hypotheses on top of the tracker's decision, at 64 B and one hypothesis's fold a frame. It is a small particle set, not the HMM, chosen for the nRF52840's budget.
 - **Holzapfel et al. 2014** ("a wrong class means a wrong bar length") and **Schreiber & Müller 2017** (tempo octave errors are the dominant failure of single-tempo estimators) support choosing the bar by family with the octaves collapsed.
-- **Davies & Plumbley 2006's test** is applied only to families with a ×3 ACF member. Their rule reads the beat's ACF at all four multiples. Here a family without the ×3 periodicity defaults to duple, because the test then compares against a lag the ACF didn't find.
+- **Davies & Plumbley 2006's test** is read with two changes, each forced by a defect the synthetic gate found. As first built (one source's ACF, interpolated at the exact multiples, applied only to families with a ×3 member), four-on-the-floor read as triple and the 3/4 as duple on every seed. Two causes:
+  - **The frame grid.** At a fractional multiple of the beat, the hit pairs split between two integer lags. A narrow-peaked source (full-band flux) then reads high at one multiple and low at another: A1's 3-beat lag read 0.98 against 0.67 at its 2-beat lag. Each r(kb) is therefore the sum over the 4 lags around kb.
+  - **Ties on a beat-periodic source.** On a source that repeats every beat, all four sums are equal, so the plain comparison is a coin toss. The bass band is beat-periodic on the 3/4 too, because its snare body sits at 180 Hz. The three sources are therefore pooled, and triple needs a 2-standard-error lead; otherwise the bar is duple, today's bar.
+  - On the gate's audio: the 3/4 gives z = +9.3 (triple); four-on-the-floor gives 0.3 (duple); the breakbeats and half-time give −36 to −40.
 
 **Settings:** the firmware's `barcycle` (runtime only, default 0, reset by `restore_runtime_settings`, reported in `json info` as `barCycle`), on both chips. The harness's `--bar-cycle=off|on`, and `--bar-dump=PATH` (the hypotheses at every report and every score as it lands).
 
 **Cost:**
 - **R6:** `BarCycle` is 64 B in PatternLockSignal (4 × 12 B of hypotheses, 8 B of the spread fold's sums, 8 B shared). `rsBytes` goes from 5112 to 5176 B. The R6 assert is raised by 56 B, from 5120 to 5176 B, within the owner's +64 B for this design alone. The fold's scratch is AudioTracker's PLP buffers, which are free between calls, as K_mem's.
-- **CPU:** one hypothesis's fold a frame at most, at most 256 (bin, epoch) reads a frame, in two passes (the fold's mean, then the score). It runs only when the setting is on. Measured below; the bar is about 0.5 ms extra in the worst frame on the nRF52840, and its frame-clock check still passes.
+- **CPU:** one hypothesis's fold a frame at most, at most 64 (bin, epoch) reads a frame, in two passes (the fold's mean, then the score). Each epoch's first candidate is found by binary search. It runs only when the setting is on. Measured below; the bar is about 0.5 ms extra in the worst frame on the nRF52840, and its frame-clock check still passes.
 
 **Tests (before any real-track number):**
 - **Units** (`tests/unit/test_bar_cycle.cpp`, −O1 and −Ofast, UBSan; known answers by construction):
-  - the octave collapse, the 4% edge across the canonical range, the cut to 4 with the tracker's family kept, the ×3 flag (not for a derived ×3);
-  - `barMult`, Davies & Plumbley's sums (a tie is duple), a 3/4 bar's beats;
+  - the octave collapse, the 4% edge across the canonical range, the cut to 4 with the tracker's family kept;
+  - `barMult`, Davies & Plumbley's test at its 2-standard-error edge (a tie and no source read are duple) and its variance, a 3/4 bar's beats;
+  - two families with the same bar merged (summed weight, the tracker's slot kept, else the heavier);
   - the first decision at the prior (0.6, 0.2, 0.2), one Hedge step and one fixed-share step by hand, α's rule, a new family's entry at α π;
   - the fallback to the tracker's family with no evidence, and its following a change of the tracker's family; within-family matching keeping slots and weights;
   - the return within 8 rounds once the evidence turns;
@@ -3537,6 +3542,51 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 | K_gate +D1 | this screen's primary | pending |
 
 **The chips (owner's rule for Part C):** non-inferiority on both chips, the CI's lower end above −0.01 on each, plus resilience checks: ±6 dB of level, dropped kicks, noise, and the spread between runs. A box job only if the host screen earns it; this PR runs no box job and flashes no chip.
+
+**As built and tested (2026-12-26).** The gate fails 3 of its 13 scenarios, so the host screen was not run (no real-track number). Everything else passes.
+- **Units:** pass at −O1 and −Ofast (UBSan). All six mutants fail them.
+- **L4:** byte-identical to staging (9e38b184) on all 18 reviews × 9 variants, all 15 dumps, with the switch absent and with `--bar-cycle=off`. `restored_402.patch` applies.
+- **On:** the 18 reviews under K_soft and K_gate with the switch on, ASan + UBSan: every run exits 0, with every invariant held.
+- **R6:** `rsBytes` 5112 → 5176 B. The assert was raised by 56 B (5120 → 5176), within the owner's 64 B. `BarCycle` is 64 B.
+- **CPU** (host bench: x86 cycles per frame, the per-frame minimum over 7 runs, K_soft and K_gate):
+  - With READS = 64, the worst frame is 8000 cycles (p99 7300, mean 4300). Every cycle of every hypothesis is scored, landing 46 frames after the cycle ends on average.
+  - With READS = 256 the worst frame was 27 000 cycles. With 48, scores fell behind and were skipped.
+  - At 2–3 Cortex-M4F cycles per x86 cycle (CoreMark/MHz 3.4 against about 6.7; sqrtf and divides at 14), the worst frame is 16 000–24 000 cycles: **0.25–0.38 ms at 64 MHz**. This is an estimate, not a chip measurement. The setting is off by default, so the box's nRF frame-clock check runs it off. A chip job with `barcycle 1` would measure it (`rs_stage_us[PATTERN_LOCK]`).
+- **The synthetic gate** (seeds 0–3, each judged section). Today's share (the tracker's period's family) is shown beside it.
+
+| Scenario | Gate | D1 | Today | Verdict |
+|---|---|---|---|---|
+| Breakbeat 120 / 140 / 160 BPM | ≥ 0.90 | 1.000 | 1.000 | pass |
+| Breakbeat 180 BPM | ≥ 0.90 | 0.953–0.963 | 0.953–1.000 | pass |
+| A1, four-on-the-floor | 1.000, ≥ today | 1.000 | 1.000 | pass |
+| A6, half-time | ≥ 0.90 | 1.000 | 1.000 | pass |
+| 3/4 | ≥ 0.90, 3-beat bar | 1.000 | 0.000 | pass |
+| **A5** | ≥ 0.90 | **0.807–0.820** | 0.000–0.011 | **fail** |
+| 30% of kicks dropped | ≥ 0.90 | 0.906–1.000 | 0.804–1.000 | pass |
+| 50% of kicks dropped | ≥ 0.75 | 1.000 on seeds 1–3; **0.675 on seed 0** | 0.583–0.805 | **fail** (seed 0) |
+| ±10 dB level steps | ≥ 0.90 | 0.988–1.000 | 0.678–0.718 | pass |
+| 15 s break | ≥ 0.90 in each section | 1.000, 1.000 | 1.000, 0.818 | pass |
+| **A B A** | ≥ 0.90 in each section | 0.881–0.976, 1.000, **0.625** | 0.976, 1.000, 0.875 | **fail** (the third section) |
+
+  - Mutant 4 (α = 0) fails A B A: its third section scores 0.000.
+  - Mutant 5 (a flat prior) passes four-on-the-floor (1.000, not below today's).
+  - CI runs the passing scenarios as a gate, and the three failures as expected failures, so a change that fixes one fails CI until this record is updated.
+- **Two defects the gate found and the build fixed.** Each was traced by mechanism before the fix:
+  - Davies & Plumbley's test as first read (see "Where it departs").
+  - Twins. Two families with the same bar split the weight. The switch between them then rode on the prior alone: in A B A's section B, the old label held for 10 s after the tracker had moved. The fix is the merge; Hedge on two identical experts is Hedge on one with the summed weight. Section B now scores 1.000; before the fix the old label held for 10 s of its 17.7 s window. The 15 s break failed on seed 0 (0.852) before this fix and the spread's change from 256 to 64 reads a frame, and passes after them. Which of the two moved it was not separated.
+- **Why the three still fail** (traced in the bar and score dumps; no constant was tuned):
+  - **D1's evidence is the snare score's pHit train, as designed** ("the target: the cycle's pHit-weighted candidates"). On the gate's breakbeat, the candidates' mean pHit by 16th is 0.91 at the backbeat on 16th 12. It is 0.12 at the snare on 16th 4, and 0.00–0.04 at the kicks on 16ths 0, 6 and 10.
+    - So the evidence between the 4-beat bar and the 3:2 family's 6-beat bar is about one weighted snare a bar. That makes the per-cycle Brier gap 0.1–0.4, which is ~0.2–0.8 nats at η = 2.
+    - Against that, fixed share moves α = (cycle / 16 s) of the mass to the prior, half of it on the tracker's family, at every report. That is about 0.13 a bar at 174 BPM.
+    - Where the tracker sits in the wrong family (A5: today 0.000), the weights settle near 0.5 / 0.4, so the choice flips (A5 0.81). The same holds on 50% drops seed 0, where the tracker alternates between the two families.
+  - **A B A's return is bounded by the tracker's memory.** The true family is absent from the tracker's candidates until its ACF turns over: 11 s after the section starts, since the ACF holds 792 frames, 12.7 s. Today is wrong for those 11 s too (0.875).
+    - Design 1 can only take a family the tracker offers. That family then enters at α π against the established hypothesis, whose fold also still holds section B, and needs 4 s more of evidence (D1 0.625).
+    - The gate's 8 s is shorter than that memory, for today as well as for D1.
+- **What would move them** (design changes, not tuning; each changes something the approved design fixed, so none was made here):
+  1. A target that carries the kicks: for example the candidates' kick-or-snare hit probability rather than the snare score's pHit, which is also what K_soft folds. This would roughly triple the evidence a bar on breakbeats, but it changes K_soft's own input.
+  2. A smaller switching rate α, or less of the prior on the tracker's family. The design sets α at one switch per 16 s and keeps the prior on the tracker's family on purpose: weak evidence should give today's behaviour.
+  3. A new family scored back over the cycles already in the buffer when it enters, rather than from its first own cycle. That is the prequential record it would have had if it had been tracked. It would shorten the return by about a bar's worth of folds, but not the tracker's 11 s.
+- **Not built:** `pl_study --screen barcycle`, the screen pre-registered above. It is left until the gate passes, so that it is built against the design it measures. Until then no real-track number exists for Design 1.
 
 ### 5.4 Loops: each one and why it is safe
 

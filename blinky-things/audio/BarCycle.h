@@ -17,12 +17,24 @@
 //   - octave levels are one family: beats are compared at one canonical level, the power of two in [BEAT_LO, BEAT_HI)
 //     frames (94-188 BPM), within TOL (RhythmSignals' 4%, cross-multiplied), so a beat and its bars can't flap;
 //   - the family's beat is its best-scoring member's; its score is that member's pass-2 score;
-//   - the families are kept by score, the tracker's own family (the candidate in force) always among them.
+//   - the families are kept by score, the tracker's own family (the candidate in force) always among them;
+//   - two hypotheses whose bars coincide (within TOL: e.g. three beats of 26.8 and four of 40.2, 161 frames) are one
+//     hypothesis (merge()): their folds are the same predictor (the fold is circular), so no score can part them, and
+//     two copies would split the weight and leave the switch between them to the prior alone (the gate's ABA section
+//     B held the old label 10 s after the tracker had moved). Hedge on two identical experts is Hedge on one with the
+//     summed weight; the tracker's slot is the one kept, else the heavier.
 // Each hypothesis's bar is its beat times barMultiple (barMult(): the power of two that brings it into 1.5-3 s,
-// PatternLockSignal::barMultiple's rule), or, for a family with a x3 member, three beats times barMultiple when Davies
-// & Plumbley's duple/triple test says triple (EUSIPCO 2006: duple if r(2b) + r(4b) > r(3b) + r(6b), the unbiased ACF at
-// the beat's multiples, read by AudioTracker at the decision's snapshot). A family without a x3 member has no 3-beat
-// periodicity of its own (the ACF found no peak there), so its bar is duple. Nothing assumes 4/4.
+// PatternLockSignal::barMultiple's rule), or three beats times barMultiple when Davies & Plumbley's duple/triple test
+// says triple (2006: triple when r(3b) + r(6b) beats r(2b) + r(4b), the ACF at the beat's multiples), read by
+// AudioTracker at the decision's snapshot (acfMetre) with two changes, each found by the synthetic gate:
+//   - each r(kb) is the normalised unbiased ACF summed over the WIN integer lags around kb (floor(kb) - 1 to
+//     floor(kb) + 2): at a fractional multiple the frame grid splits the hit pairs between two lags, so one lag (or an
+//     interpolation) reads a narrow-peaked source low at one multiple and high at another (four-on-the-floor read as
+//     triple on every report);
+//   - the three ACF sources are pooled and triple needs the difference above Z_TRIPLE standard errors (the large-lag
+//     bound, each lag 1/sqrt(N): Bartlett 1946), so a beat-periodic signal, whose four sums tie, keeps the duple bar
+//     rather than a coin toss (triple()).
+// Nothing assumes 4/4: a 3/4 whose bar shows in the ACF takes the 3-beat bar.
 //
 // PHASE. Each hypothesis carries its cycle (its bar's start, startQ4, and the bar) and a whole-16th offset from the
 // tracker's phase (off: the hypothesis's 16ths, beat / 4, from the tracker's cycle start at the last report, modulo the
@@ -44,7 +56,9 @@
 //     so hypotheses scored over different cycles compare (each frame is scored once by each, in time).
 //   The scored cycle never enters its own fold; the prediction never feeds the target (nothing here reaches the
 //   picker or the snare score). The fold is spread over frames: a pass for the fold's mean (the CV blend's), then a
-//   pass for the score, at most READS (bin, epoch) reads a frame, one hypothesis at a time.
+//   pass for the score, at most READS (bin, epoch) reads a frame, one hypothesis at a time. Cost (host bench, x86
+//   cycles, the per-frame minimum over 7 runs): READS = 64 takes at most 8000 a frame, every cycle of every
+//   hypothesis scored, 46 frames after its end on average; 256 takes 27000 a frame, 48 falls behind (scores skipped).
 //
 // WEIGHTS. Hedge's log-weights (Freund & Schapire 1997): lw -= ETA x loss, ETA = 2, the squared loss's mixability
 // constant on [0, 1] (Vovk 2001). At each cycle report, fixed share with a related-strategies prior (Herbster & Warmuth
@@ -96,9 +110,11 @@ public:
     static constexpr float ALPHA_MAX = 0.5f;
     static constexpr float LW_FLOOR = -60.0f;   // a weight of e^-60: never chosen, finite (no -inf under -Ofast)
     static constexpr int LATE = 5;              // PatternLockSignal::LATE: stage D's delay + its same-hit margin
-    static constexpr int READS = 256;           // (bin, epoch) fold reads a frame (the spread)
+    static constexpr int READS = 64;            // (bin, epoch) fold reads a frame (the spread; see the cost note above)
     static constexpr uint8_t NONE = 0xFF;
     static constexpr int Q4 = 16;               // the cycles' clock: 1/16 frame, mod 2^16 (4096 frames)
+    static constexpr int WIN = 4;               // the ACF lags summed around each multiple of the beat (acfMetre)
+    static constexpr float Z_TRIPLE = 2.0f;     // standard errors the triple sums must lead by
 
     // One of pass 2's scored candidates (AudioTracker::acfScoreCandidates): its fractional period, multiplier,
     // whether syncopation-derived, its pass-2 score (< 0: not scored) and source.
@@ -110,8 +126,7 @@ public:
         bool derived;
     };
     // A family at one decision (collapse()): its canonical beat, best score, the best member's index, source and
-    // period, whether it has a x3 member, then (AudioTracker) the duple/triple verdict and the bar's beats, and H2's
-    // factor in (0, 1].
+    // period, then (AudioTracker) the duple/triple verdict and the bar's beats, and H2's factor in (0, 1].
     struct Family {
         float beat;
         float score;
@@ -121,7 +136,6 @@ public:
         uint8_t src;
         uint8_t bestMult;
         uint8_t mult;   // the bar's beats: barMult(beat) (duple) or 3 barMult(3 beat) (triple)
-        bool hasTriple;
         bool triple;
     };
 
@@ -156,8 +170,11 @@ public:
         while (q < 64 && periodF * (float)q < BAR_MIN_F) q *= 2;
         return q;
     }
-    // Davies & Plumbley 2006's duple/triple test on the ACF at the beat's multiples: triple when r(3b) + r(6b) wins.
-    static bool triple(float r2, float r3, float r4, float r6) { return r3 + r6 > r2 + r4; }
+    // Davies & Plumbley 2006's duple/triple test: d = (W3 + W6) - (W2 + W4), each W the normalised ACF summed over WIN
+    // lags around that multiple of the beat, pooled over the sources read (var: their d's variance under no metric
+    // periodicity, 4 WIN / N per source); triple when d leads by Z_TRIPLE standard errors. No source read: duple.
+    static bool triple(float d, float var) { return var > 0.0f && d > Z_TRIPLE * sqrtf(var); }
+    static float metreVar(int count) { return count > 0 ? (float)(4 * WIN) / (float)count : 0.0f; }
     // The bar's beats for a family: duple, its beat's barMult; triple, 3 times barMult(3 beat).
     static uint8_t barBeats(float beat, bool tri) {
         return (uint8_t)(tri ? 3 * barMult(3.0f * beat) : barMult(beat));
@@ -197,10 +214,8 @@ public:
                 g.src = c.src;
                 g.bestMult = c.mult;
                 g.mult = 0;
-                g.hasTriple = false;
                 g.triple = false;
             }
-            if (c.mult == 3 && !c.derived) all[f].hasTriple = true;
             if (bi == decided) trk = f;
         }
         // keep the N best (they are in score order); the tracker's family replaces the N-th when it is below
@@ -284,6 +299,7 @@ public:
             if (i == trk) newTrk = (uint8_t)slot;
         }
         trk_ = newTrk;
+        merge();
         if (first) choose();
     }
 
@@ -359,6 +375,38 @@ private:
         uint8_t mult = 0;        // the bar's beats
         uint8_t off = 0;         // whole 16ths from the tracker's cycle start at the last report, modulo the bar
     };
+
+    // Hypotheses with the same bar merge ("HYPOTHESES"): log-weights summed (log-sum-exp), the tracker's slot kept,
+    // else the heavier; the slot being scored waits for its score (its bar is the scored one until then).
+    void merge() {
+        for (int h = 0; h < n_; h++) {
+            for (int g = h + 1; g < n_; g++) {
+                if (h == cur_ || g == cur_ || !famEq(barF(h), barF(g))) continue;
+                const bool keepH = h == trk_ || (g != trk_ && h_[h].lw >= h_[g].lw);
+                const int k = keepH ? h : g, d = keepH ? g : h;
+                const float hi = h_[k].lw > h_[d].lw ? h_[k].lw : h_[d].lw;
+                h_[k].lw = hi + logf(expf(h_[k].lw - hi) + expf(h_[d].lw - hi));
+                if (arg_ == d) arg_ = (uint8_t)k;
+                drop(d);
+                h = -1;   // the slots moved: start again
+                break;
+            }
+        }
+    }
+    // The last slot moves into slot d (its H2 factor, and the tracker's, the chosen and the scored indices with it).
+    void drop(int d) {
+        const int last = n_ - 1;
+        if (d != last) {
+            h_[d] = h_[last];
+            setH2(d, h2(last));
+            if (trk_ == last) trk_ = (uint8_t)d;
+            if (arg_ == last) arg_ = (uint8_t)d;
+            if (cur_ == last) cur_ = (uint8_t)d;
+        }
+        h_[last] = Hyp();
+        n_ = (uint8_t)last;
+        if (rr() >= n_) flags_ = (uint8_t)(flags_ & ~RR_MASK);
+    }
 
     void setH2(int h, float w) {
         int q = (int)(w * 16.0f + 0.5f) - 1;   // (0, 1] in 16ths: 1/16 .. 1

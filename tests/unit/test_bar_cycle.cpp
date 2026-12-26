@@ -4,11 +4,13 @@
  * construction.
  *
  *   1. The families: the octave collapse (30, 60 x2, 120 x4 and 60 x1 are one family, 45 another), the 4% edge across
- *      the canonical range (20.2 and 39.9), the score order, the cut to N with the tracker's family kept, the x3 flag.
- *   2. The bars: barMult's rule, Davies & Plumbley's duple/triple sum, a triple bar's beats.
+ *      the canonical range (20.2 and 39.9), the score order, the cut to N with the tracker's family kept.
+ *   2. The bars: barMult's rule, Davies & Plumbley's duple/triple test (two standard errors; a tie is duple), its
+ *      variance, a triple bar's beats.
  *   3. The weights: the first decision at the prior (0.6, 0.2, 0.2 for three families, the tracker's first), one Hedge
  *      step (lw -= 2 x loss) by hand, one fixed-share step (w <- 0.9 w + 0.1 pi at a 100-frame cycle) by hand, alpha's
- *      rule, a new family entering at alpha x pi.
+ *      rule, a new family entering at alpha x pi; two families with the same bar merged (summed weight, the tracker's
+ *      slot kept, else the heavier).
  *   4. The fallback: with no scores the choice is the tracker's family, and follows it when the tracker's family
  *      changes; a decision's families matched within the family keep their slots and weights.
  *   5. The return: after a run where one hypothesis wins, the other wins within 8 rounds of the evidence turning.
@@ -86,7 +88,6 @@ static BarCycle::Family fam(float beat, bool tri = false) {
     f.cand = 0;
     f.src = 0;
     f.bestMult = 1;
-    f.hasTriple = tri;
     f.triple = tri;
     f.mult = BarCycle::barBeats(beat, tri);
     return f;
@@ -102,13 +103,12 @@ static void testFamilies() {
     CHECK(nf == 2 && near(f[0].beat, 30.0) && near(f[1].beat, 22.5) && trk == 1,
           "octaves collapse: %d families, beats %g %g, tracker %d", nf, nf > 0 ? (double)f[0].beat : 0.0,
           nf > 1 ? (double)f[1].beat : 0.0, trk);
-    CHECK(nf >= 1 && f[0].hasTriple && f[0].cand == 0 && near(f[0].score, 1.0) && f[0].bestMult == 1,
-          "the family's best member and its x3 member");
-    CHECK(nf >= 2 && !f[1].hasTriple, "no x3 member, no triple flag");
-    // a derived x3 member is not a 3-beat periodicity of its own
+    CHECK(nf >= 1 && f[0].cand == 0 && near(f[0].score, 1.0) && f[0].bestMult == 1 && !f[0].triple && f[0].mult == 0,
+          "the family's best member, no verdict yet");
+    // a derived candidate's beat is its derived beat (90 / 3 = 30): the same family
     const BarCycle::Cand cd[] = {cand(30.0f, 1.0f), cand(90.0f, 0.5f, 3, true)};
     nf = BarCycle::collapse(cd, 2, 0, f, trk);
-    CHECK(nf == 1 && !f[0].hasTriple && trk == 0, "a derived x3: %d families, triple %d", nf, nf ? f[0].hasTriple : -1);
+    CHECK(nf == 1 && trk == 0, "a derived x3: %d families", nf);
     // the canonical range's edge: 20.2 and 39.9 are one level apart within 4%
     CHECK(BarCycle::famEq(BarCycle::canonical(20.2f), BarCycle::canonical(39.9f)), "20.2 and 39.9: one family");
     CHECK(near(BarCycle::canonical(80.0f), 20.0) && near(BarCycle::canonical(10.0f), 20.0) &&
@@ -131,9 +131,11 @@ static void testBars() {
     CHECK(BarCycle::barMult(32.0f) == 4 && BarCycle::barMult(22.0f) == 8 && BarCycle::barMult(24.0f) == 4 &&
               BarCycle::barMult(100.0f) == 1,
           "barMult");
-    CHECK(BarCycle::triple(0.2f, 0.5f, 0.1f, 0.3f) && !BarCycle::triple(0.5f, 0.2f, 0.4f, 0.1f) &&
-              !BarCycle::triple(0.3f, 0.3f, 0.3f, 0.3f),
-          "Davies & Plumbley's sums (a tie is duple)");
+    // the variance: 4 windows of WIN lags, 1/N each; at N = 800, 16/800 = 0.02, so triple needs d > 2 sqrt(0.02) = 0.283
+    CHECK(near(BarCycle::metreVar(800), 0.02) && BarCycle::metreVar(0) == 0.0f, "metreVar");
+    CHECK(BarCycle::triple(0.29f, 0.02f) && !BarCycle::triple(0.28f, 0.02f) && !BarCycle::triple(0.0f, 0.02f) &&
+              !BarCycle::triple(-1.0f, 0.02f) && !BarCycle::triple(5.0f, 0.0f),
+          "Davies & Plumbley's test: two standard errors, a tie and no source duple");
     CHECK(BarCycle::barBeats(30.0f, false) == 4 && BarCycle::barBeats(30.0f, true) == 6 &&
               BarCycle::barBeats(40.0f, true) == 3 && BarCycle::barBeats(22.0f, false) == 8,
           "bar beats: %d %d %d %d", BarCycle::barBeats(30.0f, false), BarCycle::barBeats(30.0f, true),
@@ -179,6 +181,28 @@ static void testWeights() {
     c.onDecision(300, g, 4, 0, 50.0f);
     CHECK(c.count() == 4 && near(c.logWeight(3), std::log(0.05 * 0.5 / 3.0), 1e-4), "a new family's entry: %g",
           (double)c.logWeight(3));
+    // the same bar from two families (three beats of 26.8 twice, eight of 20.1: 160.8 frames) is one
+    // hypothesis, its weight the sum: the tracker's slot kept
+    BarCycle m;
+    m.setOn(true);
+    const BarCycle::Family t[] = {fam(32.0f), fam(26.8f, true), fam(20.1f)};
+    CHECK(near(BarCycle::barBeats(26.8f, true) * 26.8, 160.8, 1e-3) && BarCycle::barBeats(20.1f, false) == 8,
+          "the twins' bars");
+    m.onDecision(0, t, 3, 2, 32.0f);
+    m.weights(w);
+    const int k = m.trackerFamily();
+    CHECK(m.count() == 2 && k >= 0 && near(m.beat(k), 20.1) && near(w[k], 0.8) && near(w[1 - k], 0.2),
+          "twins merged into the tracker's: %d hypotheses, the tracker's %g weight %g", m.count(),
+          k >= 0 ? (double)m.beat(k) : -1.0, k >= 0 ? (double)w[k] : -1.0);
+    // neither the tracker's: the heavier kept (a tie: the lower slot), the tracker's slot follows the move
+    BarCycle n;
+    n.setOn(true);
+    n.onDecision(0, t, 3, 0, 32.0f);
+    n.weights(w);
+    const int j = n.trackerFamily();
+    CHECK(n.count() == 2 && j >= 0 && near(n.beat(j), 32.0) && near(w[j], 0.6) && near(n.beat(1 - j), 26.8) &&
+              near(w[1 - j], 0.4),
+          "twins merged: %d hypotheses, weights %g %g", n.count(), (double)w[0], (double)w[1]);
 }
 
 // --- 4 ---
@@ -295,9 +319,10 @@ static void testScore() {
         double loss = scoreOne(p, 10, frames, maxStep, le);
         double want = -x * x + 127.0 * (x * unitHalf) * (x * unitHalf);
         CHECK(near(loss, want, 2e-5), "p %g, the hit repeated: loss %.7f, want %.7f", (double)p, loss, want);
-        // E = 2: READS / 3 = 85 bins a frame: 2 frames a pass, 4 in all
-        CHECK(frames == 4 && maxStep <= BarCycle::READS / 3 && le != -2, "the spread: %d frames, %d bins a frame",
-              frames, maxStep);
+        // E = 2: READS / 3 bins a frame over the 128 bins, two passes
+        const int per = BarCycle::READS / 3, wantFrames = 2 * ((128 + per - 1) / per);
+        CHECK(frames == wantFrames && maxStep <= per && le != -2, "the spread: %d frames (want %d), %d bins a frame",
+              frames, wantFrames, maxStep);
         loss = scoreOne(p, 50, frames, maxStep, le);
         want = x * x - 2.0 * (x * unitHalf) * x + 127.0 * (x * unitHalf) * (x * unitHalf);
         CHECK(near(loss, want, 2e-5), "p %g, the hit moved: loss %.7f, want %.7f", (double)p, loss, want);

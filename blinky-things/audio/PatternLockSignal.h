@@ -287,14 +287,14 @@ public:
         const int per = BarCycle::READS / (E + 1);
         const int j0 = bar_.bin_, j1 = j0 + (per < 1 ? 1 : per) < nb ? j0 + (per < 1 ? 1 : per) : nb;
         const float unit = 1.0f / ((float)Q * (float)P_UNIT);
-        SoftTrain tr(this, frame, BC_MUTANT == 2);   // mutant 2: hard events
+        SoftTrain tr(this, frame, BC_MUTANT == 2, true);   // mutant 2: hard events
         foldBins(e0s, E, nb, barQ, tr, unit, a, b, j0, j1);
         const bool passB = (bar_.flags_ & BarCycle::F_PASS_B) != 0;
         if (!passB) {
             for (int j = j0; j < j1; j++) bar_.acc_[0] += a[j];
         } else {
             const float fm = bar_.acc_[0] / (float)nb;
-            SoftTrain ty(this, frame, BC_MUTANT == 2);
+            SoftTrain ty(this, frame, BC_MUTANT == 2, true);
             for (int j = j0; j < j1; j++) {
                 // the forecast: K_SOFT's CV blend toward the fold's mean (shape()'s first step)
                 const float mean = a[j];
@@ -1302,9 +1302,11 @@ private:
         int32_t ahead;   // the newest frame heard relative to the report
         int16_t cur[EPOCHS];
         bool hard;   // every candidate weighs 1 (Design 1's mutant 2 only)
-        SoftTrain(const PatternLockSignal* self, uint32_t at, bool hardEvents = false)
+        // seek: each epoch's cursor starts by binary search (Design 1's spread fold starts mid-cycle every frame; the
+        // same candidates, found in log time); otherwise from the oldest, as K_SOFT's whole fold reads them
+        SoftTrain(const PatternLockSignal* self, uint32_t at, bool hardEvents = false, bool seek = false)
             : o(self), ahead((int32_t)(self->last_ - at)), hard(hardEvents) {
-            for (int r = 0; r < EPOCHS; r++) cur[r] = 0;
+            for (int r = 0; r < EPOCHS; r++) cur[r] = (int16_t)(seek ? -1 : 0);
         }
         int32_t rel(int k) const { return ahead - (int32_t)o->candAge(k); }
         int32_t weight(int k) const {
@@ -1313,6 +1315,15 @@ private:
         }
         void operator()(int r, int32_t i, int32_t& t0, int32_t& t1) {
             int k = cur[r];
+            if (k < 0) {   // the first candidate at or after i (the candidates are in frame order)
+                int hi = o->candN_;
+                k = 0;
+                while (k < hi) {
+                    const int mid = (k + hi) / 2;
+                    if (rel(mid) < i) k = mid + 1;
+                    else hi = mid;
+                }
+            }
             while (k < o->candN_ && rel(k) < i) k++;
             cur[r] = (int16_t)k;
             t0 = t1 = 0;

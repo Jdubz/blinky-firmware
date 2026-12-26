@@ -976,7 +976,7 @@ index f353d1b..41eeafd 100644
  
      // the kick evidence (plan 4.25)
      KickEvidence ke_;
-@@ -1254,14 +1357,16 @@ private:
+@@ -1254,15 +1357,16 @@ private:
      // Small members last, together (R6, 2026-12-07: each lone bool between 4-byte members padded 3 bytes)
      uint16_t switches_ = 0;
      uint16_t lockSw_ = 0, prevSw_ = 0;   // followLock's lock identity (S1's switches then); the reported cycle's
@@ -993,8 +993,9 @@ index f353d1b..41eeafd 100644
  
  // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, raised to
 -// 5 KB for the hi-hat grid's exact port (owner, 2026-12-24; ask before going past it), where the json info's rsBytes is
--// this sizeof (it has no pointers, so the host's equals the chip's).
--static_assert(sizeof(RhythmSignals) <= 5120, "RhythmSignals over R6's 5120 B: pack or find room, don't trim features");
+-// this sizeof (it has no pointers, so the host's equals the chip's). Raised by 56 B to 5176 for Part C's Design 1
+-// (BarCycle, 64 B; the owner allowed up to +64 B for it alone, 2026-12-26): exactly what it needs over 5112 B.
+-static_assert(sizeof(RhythmSignals) <= 5176, "RhythmSignals over R6's 5176 B: pack or find room, don't trim features");
 +// 5 KB for the hi-hat grid's exact port (owner, 2026-12-24), where the json info's rsBytes is this sizeof (it has no
 +// pointers, so the host's equals the chip's).
 +// The restored build (tests/tracker/restored_402.patch, host harness only): the two removed structures are back, so

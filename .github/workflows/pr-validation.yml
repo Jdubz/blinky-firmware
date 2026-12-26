@@ -88,7 +88,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_pl_memory\.cpp$|tests/unit/test_pl_q\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_phase_s5\.cpp$|tests/unit/test_verifier_vote\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_pl_memory\.cpp$|tests/unit/test_pl_q\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_bar_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_phase_s5\.cpp$|tests/unit/test_verifier_vote\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -828,6 +828,27 @@ jobs:
           echo "mutant $m caught: $(grep -c FAIL build/s1c_mutant_$m.txt) check(s) failed"
         done
 
+    # Part C's Design 1, the bar-cycle filter for K_soft's cycle (plan 5.3h; blinky-things/audio/BarCycle.h, behind
+    # `barcycle`, off): known answers by construction at -O1 and -Ofast (the families, the bars and Davies & Plumbley's
+    # test, Hedge and fixed share by hand, the twins' merge, the fallback, the return, the phase, the score through the
+    # signal's spread fold, the output), then each must-fail mutant (BC_MUTANT 1-6: the scored cycle in its own fold,
+    # hard events, no octave collapse, alpha 0, a flat prior, the biased picker's onsets as the target) must fail them.
+    - name: BarCycle unit tests and mutants (UBSan; -O1 and -Ofast)
+      run: |
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_bar_cycle.cpp -o build/test_bar_cycle
+          build/test_bar_cycle
+        done
+        for m in 1 2 3 4 5 6; do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DBC_MUTANT=$m -Iblinky-things tests/unit/test_bar_cycle.cpp \
+            -o build/test_bar_cycle_m$m
+          if build/test_bar_cycle_m$m > build/bc_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "mutant $m caught: $(grep -c FAIL build/bc_mutant_$m.txt) check(s) failed"
+        done
+
     # 4d, the picker's pattern bias scaled by Q and shaped by S3's p_b (plan 5.3e; blinky-things/audio/PatternBias.h,
     # AudioTracker::pickOnset behind a host switch): known answers by construction at -O1 and -Ofast (today's rule, the
     # cap, Q read from RhythmSignals, p_b through S3's bins), then each must-fail mutant (PB_MUTANT 1-8: Q read as conf,
@@ -1092,6 +1113,32 @@ jobs:
           fi
           echo "mutant $m caught: $(grep -E -m1 'FAIL|invariant' build/l7_mutant_$m.txt | cut -c1-160)"
         done
+
+    # Design 1's synthetic gates (plan 5.3h; tests/tracker/bar_gate.cpp) on the real tracker, the switch on (UBSan
+    # build: the harness's invariants too), seeds 0-3, each judged section at its pre-registered share. The plan
+    # records three failures (A5, A B A's third section, 50% of kicks dropped on seed 0): they block the real-track
+    # screen, and run here as expected failures, so a change that passes one fails this step until the record is
+    # updated. Mutant 4 (alpha 0: no return after A B A) must fail A B A; mutant 5 (a flat prior) is run on
+    # four-on-the-floor and reported.
+    - name: Design 1 bar gate (synthetic; recorded failures; mutants 4 and 5)
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Itests/tracker tests/tracker/bar_gate.cpp -o build/bar_gate
+        build/bar_gate --harness build/tracker_harness_ubsan --jobs 4 --expect pass \
+          --only bb120,bb140,bb160,bb180,a1,a6,waltz,drop30,level,break
+        build/bar_gate --harness build/tracker_harness_ubsan --jobs 4 --expect pass --only drop50 --seeds 1,2,3
+        for sc in a5 aba; do
+          build/bar_gate --harness build/tracker_harness_ubsan --jobs 4 --expect fail --only $sc
+        done
+        build/bar_gate --harness build/tracker_harness_ubsan --jobs 4 --expect fail --only drop50 --seeds 0
+        SRCS="tests/tracker/tracker_harness.cpp blinky-things/audio/AudioTracker.cpp \
+          blinky-things/audio/SharedSpectralAnalysis.cpp blinky-things/inputs/AdaptiveMic.cpp \
+          blinky-things/types/BlinkyAssert.cpp"
+        FLAGS="-std=c++17 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
+          -Iblinky-simulator/include -Iblinky-things"
+        for m in 4 5; do g++ $FLAGS -O2 -DBC_MUTANT=$m $SRCS -o build/tracker_harness_bc_m$m; done
+        build/bar_gate --harness build/tracker_harness_bc_m4 --jobs 4 --expect fail --only aba
+        build/bar_gate --harness build/tracker_harness_bc_m5 --jobs 4 --only a1 --expect pass || \
+          echo "mutant 5 (a flat prior) fails four-on-the-floor (reported, plan 5.3h)"
 
     # 4e's vote on real music (plan 5.3g; tests/tracker/vote_check.cpp): one complete review at -50 dB, the switch
     # absent and off byte-identical, wait and early with every path taken (held, kept late, dropped; early keeps) and the

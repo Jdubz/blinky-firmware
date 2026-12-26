@@ -10,7 +10,8 @@
 //
 // The measure, per run: at every cycle report from the section's judged window (the harness's --bar-dump C lines), is
 // the chosen hypothesis in the true beat's family (canonical beats within 4%, BarCycle::famEq) with the true metre (a
-// 3-beat bar for 3/4: beats a multiple of 3; else not)? The share of reports that are, over every judged window. Also
+// 3-beat bar for 3/4: beats a multiple of 3; else not)? The share of reports that are, in each judged window (each
+// must pass; the run's share over all of them is printed too). Also
 // reported: the same share for today's cycle (the tracker's period: its family; triple only when the period is three
 // beats), for information and for four-on-the-floor's non-inferiority.
 //
@@ -278,11 +279,15 @@ bool famEq(double a, double b) {
 
 struct Share {
     int n = 0, d1 = 0, today = 0;
+    std::vector<int> wn, wd1, wtoday;   // per judged window (the plan's gate is per section)
 };
 
 // The C lines: frame,n,chosen,tracker,softbar,period|beat:beats:off16:w:h2;...
 Share judge(const std::string& dump, const Scenario& sc) {
     Share s;
+    s.wn.assign(sc.windows.size(), 0);
+    s.wd1.assign(sc.windows.size(), 0);
+    s.wtoday.assign(sc.windows.size(), 0);
     std::istringstream in(gate::slurp(dump));
     std::string line;
     while (std::getline(in, line)) {
@@ -293,8 +298,12 @@ Share judge(const std::string& dump, const Scenario& sc) {
         if (f.size() != 7) throw std::runtime_error("a malformed C line: " + line);
         const double t = std::stod(f[1]) / FPS;
         const Window* w = nullptr;
-        for (const auto& x : sc.windows)
-            if (t >= x.from && t < x.to) w = &x;
+        size_t wi = 0;
+        for (size_t k = 0; k < sc.windows.size(); k++)
+            if (t >= sc.windows[k].from && t < sc.windows[k].to) {
+                w = &sc.windows[k];
+                wi = k;
+            }
         if (!w) continue;
         const int chosen = std::stoi(f[3]);
         const double period = std::stod(f[6]);
@@ -310,14 +319,20 @@ Share judge(const std::string& dump, const Scenario& sc) {
         }
         const double truth = canonical(w->beatF);
         s.n++;
+        s.wn[wi]++;
         if (chosen >= 0 && chosen < static_cast<int>(hyps.size()) && famEq(hyps[chosen].first, truth) &&
-            (hyps[chosen].second % 3 == 0) == w->triple)
+            (hyps[chosen].second % 3 == 0) == w->triple) {
             s.d1++;
+            s.wd1[wi]++;
+        }
         // today's: the tracker's period's family; triple when the period is three beats times a power of two
         const double r = period / w->beatF;
         const double r3 = r / 3.0;
         const bool tri = r3 > 0.9 && std::fabs(std::log2(r3) - std::round(std::log2(r3))) < 0.06;
-        if (famEq(canonical(period), truth) && tri == w->triple) s.today++;
+        if (famEq(canonical(period), truth) && tri == w->triple) {
+            s.today++;
+            s.wtoday[wi]++;
+        }
     }
     return s;
 }
@@ -348,7 +363,11 @@ Result runOne(const std::string& harness, const std::string& name, int seed, con
         r.s = judge(base + ".bar", sc);
         if (r.s.n < 20) throw std::runtime_error("fewer than 20 cycle reports judged");
         const double d1 = static_cast<double>(r.s.d1) / r.s.n, today = static_cast<double>(r.s.today) / r.s.n;
-        r.pass = d1 >= sc.minShare - 1e-12 && (!sc.fourFloor || d1 >= today - 1e-12);
+        r.pass = !sc.fourFloor || d1 >= today - 1e-12;
+        for (size_t k = 0; k < r.s.wn.size(); k++) {   // every judged window (section) at the gate
+            if (r.s.wn[k] < 5) throw std::runtime_error("fewer than 5 cycle reports in a judged window");
+            r.pass = r.pass && static_cast<double>(r.s.wd1[k]) / r.s.wn[k] >= sc.minShare - 1e-12;
+        }
     } catch (const std::exception& e) {
         r.error = e.what();
     }
@@ -432,9 +451,18 @@ int main(int argc, char** argv) {
             continue;
         }
         all = all && r.pass;
-        std::printf("BAR %-7s seed %d: D1 %.3f (%d/%d), today %.3f: %s\n", r.name.c_str(), r.seed,
+        std::string per;
+        if (r.s.wn.size() > 1)
+            for (size_t k = 0; k < r.s.wn.size(); k++) {
+                char b[96];
+                std::snprintf(b, sizeof b, "%s w%zu D1 %.3f today %.3f", k ? ";" : " [", k + 1,
+                              static_cast<double>(r.s.wd1[k]) / r.s.wn[k], static_cast<double>(r.s.wtoday[k]) / r.s.wn[k]);
+                per += b;
+            }
+        if (!per.empty()) per += "]";
+        std::printf("BAR %-7s seed %d: D1 %.3f (%d/%d), today %.3f%s: %s\n", r.name.c_str(), r.seed,
                     static_cast<double>(r.s.d1) / r.s.n, r.s.d1, r.s.n, static_cast<double>(r.s.today) / r.s.n,
-                    r.pass ? "PASS" : "FAIL");
+                    per.c_str(), r.pass ? "PASS" : "FAIL");
     }
     if (keep.empty()) std::filesystem::remove_all(dir);
     if (error) return 1;

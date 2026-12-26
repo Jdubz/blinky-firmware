@@ -1484,21 +1484,42 @@ void AudioTracker::acfDecide() {
     acfJobTicks_ += tEnd - tRefine;
 }
 
-// The unbiased normalized ACF (acfSnapshot's rAt, without the zero lag's scale, which Davies & Plumbley's comparison
-// doesn't need) at a fractional lag, linear between the integer lags; -1 outside the snapshot's table.
-float AudioTracker::acfUnbiasedAt(int src, float lag) {
-    const int count = acfSnapCount_[src];
-    const int l0 = static_cast<int>(lag);
-    if (!(lag >= 1.0f) || l0 + 1 > ACF_TABLE_MAX_LAG || l0 + 1 >= count / 2) return -1.0f;
-    const float fr = lag - static_cast<float>(l0);
-    const float r0 = acfCentered(src, l0) / static_cast<float>(count - l0);
-    const float r1 = acfCentered(src, l0 + 1) / static_cast<float>(count - l0 - 1);
-    return r0 * (1.0f - fr) + r1 * fr;
+// Davies & Plumbley's duple/triple sums for a beat of `beat` frames (BarCycle::triple): over the three sources, the
+// normalised unbiased ACF summed over BarCycle::WIN lags around 2, 3, 4 and 6 beats, d += (W3 + W6) - (W2 + W4), var +=
+// BarCycle::metreVar(N). A source with no energy (its zero lag), or a window outside its table or half its count, is
+// not read.
+void AudioTracker::acfMetre(float beat, float& d, float& var) {
+    static const int K[4] = {2, 3, 4, 6};
+    static const float SIGN[4] = {-1.0f, 1.0f, -1.0f, 1.0f};
+    d = var = 0.0f;
+    for (int src = 0; src < 3; src++) {
+        const int count = acfSnapCount_[src];
+        if (count < 2) continue;
+        const float r0 = acfCentered(src, 0) / static_cast<float>(count);
+        if (!(r0 > 1e-12f)) continue;   // silence: a source with no energy has no metre to read (duple is correct)
+        float ds = 0.0f;
+        bool ok = true;
+        for (int k = 0; k < 4 && ok; k++) {
+            const int l0 = static_cast<int>(floorf(static_cast<float>(K[k]) * beat)) - 1;
+            float w = 0.0f;
+            for (int l = l0; l < l0 + BarCycle::WIN; l++) {
+                if (l < 1 || l > ACF_TABLE_MAX_LAG || l >= count / 2) {
+                    ok = false;
+                    break;
+                }
+                w += acfCentered(src, l) / static_cast<float>(count - l);
+            }
+            ds += SIGN[k] * w / r0;
+        }
+        if (!ok) continue;
+        d += ds;
+        var += BarCycle::metreVar(count);
+    }
 }
 
 // Design 1 (BarCycle.h, "HYPOTHESES"): pass 2's scored candidates collapsed into at most BarCycle::N families, the
-// one in force among them; a family with a x3 member takes Davies & Plumbley's duple/triple test on its source's ACF at
-// its canonical beat's multiples (a lag outside the table: duple); H2's factor where H2 provides one.
+// one in force among them; each takes Davies & Plumbley's duple/triple test at its canonical beat (acfMetre); H2's
+// factor where H2 provides one.
 void AudioTracker::barCycleDecision(float cycleF) {
     BarCycle::Cand cs[ACF_MAX_CANDIDATES];
     int decided = -1;
@@ -1514,13 +1535,9 @@ void AudioTracker::barCycleDecision(float cycleF) {
     int trk = -1;
     const int nf = BarCycle::collapse(cs, acfNumCands_, decided, f, trk);
     for (int i = 0; i < nf; i++) {
-        f[i].triple = false;
-        if (f[i].hasTriple) {
-            const float r2 = acfUnbiasedAt(f[i].src, 2.0f * f[i].beat), r3 = acfUnbiasedAt(f[i].src, 3.0f * f[i].beat);
-            const float r4 = acfUnbiasedAt(f[i].src, 4.0f * f[i].beat), r6 = acfUnbiasedAt(f[i].src, 6.0f * f[i].beat);
-            const bool inTable = r2 > -1.0f && r3 > -1.0f && r4 > -1.0f && r6 > -1.0f;
-            f[i].triple = inTable && BarCycle::triple(r2, r3, r4, r6);
-        }
+        float d = 0.0f, var = 0.0f;
+        acfMetre(f[i].beat, d, var);
+        f[i].triple = BarCycle::triple(d, var);
         f[i].mult = BarCycle::barBeats(f[i].beat, f[i].triple);
         f[i].h2 = 1.0f;
         // cppcheck-suppress knownConditionTrueFalse ; H2 sets it when it lands; nullptr until then

@@ -849,7 +849,7 @@ private:
     float acfRefinePeriod(int src, int period, int multiplier, bool derived);  // a candidate's fractional period
     void acfDecide();                            // refinement, accent fold, apply period + phase
     void barCycleDecision(float cycleF);         // Design 1: the decision's families, their bars, to RhythmSignals
-    float acfUnbiasedAt(int src, float lag);     // the unbiased ACF at a fractional lag (Davies & Plumbley's test)
+    void acfMetre(float beat, float& d, float& var);   // Design 1: Davies & Plumbley's duple/triple sums at a beat
     void runAcfJob(bool finishAll);              // the steps due at this frame offset
     bool acfPlpDue() const;                      // PLP runs in this frame's job step
     float pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params);  // One frame; returns onset strength (0 = none)
