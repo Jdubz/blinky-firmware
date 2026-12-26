@@ -130,6 +130,21 @@
 //   Invariants, checked on every run (exit 1): off, the bias is today's rule; q and qpb, it is the rule recomputed
 //   here from Q (RhythmSignals' trust as the picker read it), the pattern and S3's counts, within [1, 1.3]; q reads no
 //   p_b; qpb reads p_b exactly where S3 holds a cycle of this period, and never biases more than q at the same inputs.
+// --verifier-vote=off|wait|early: 4e, the onset verifier as a vote (plan 5.3g; blinky-things/audio/VerifierVote.h, the
+//   firmware setting verifiervote). wait: a pick whose un-biased candidate starts at its frame, past the score's warm-up,
+//   is held until the candidate is decided (2 frames) and emitted iff pHit >= 0.1; a pick without one is emitted at
+//   once. early: wait, except a pick whose early hit logit plus the running 5% quantile of the delayed part clears
+//   logit(0.1), emitted at once. The rows' onset columns are the emitted onsets; ver_p, --verifier-dump and every
+//   estimator still read the picker's own picks. With the switch given, one stderr line, "[VERIFIER-VOTE] mode=...
+//   picks=N unmatched=N warmup=N early=N held=N kept_late=N dropped=N flushed=N kept=N delayed_share=... added_ms=...
+//   q_n=N q=...": the picks by what the vote did, the share of the kept picks emitted late and the mean latency that
+//   adds over the kept picks (2 frames of 16 ms each late one), and EARLY's quantile at the end. Invariants, checked
+//   on every run (any mode, exit 1): every frame's emitted onset is the picker's while the vote is off, and the
+//   strongest emission the vote reported while on; every pick the vote saw is the verifier's (RhythmSignals::onPick,
+//   an independent path): unmatched there iff emitted at once as unmatched, in the warm-up iff emitted at once as
+//   warm-up, scored iff early-kept or held; a held pick decided at the verifier's own decision of it, 2 frames later,
+//   kept iff its pHit >= 0.1; an early keep iff the rule recomputed here from a replica of the vote's quantile (its
+//   update written out again, fed the vote's learnt values), never under wait; no anomaly.
 // --phase-s5=off|on|events: 4f, the phase correction weighted by S5 (plan 5.3f; blinky-things/audio/PhaseS5.h,
 //   AudioTracker's own phase path, a host switch: the chips run off). on: each un-biased kick event moves the phase
 //   toward itself by w (100 ms / pi) sin(pi d / 100 ms), d its live offset from the fold's nearest predicted kick
@@ -150,6 +165,7 @@
 #include "audio/AudioTracker.h"
 #include "audio/PatternBias.h"
 #include "audio/PhaseS5.h"
+#include "audio/VerifierVote.h"
 #include "types/BlinkyAssert.h"
 #include "audio/HostCostHook.h"
 #include "acf_reference.h"
@@ -159,6 +175,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <random>
 #include <string>
 #include <utility>
@@ -250,6 +267,7 @@ int usage() {
         "  --s1-cycle=0|1|2  4c: S1's lock as the cycle (plan 5.3c; 1 its family, 2 its own multiple then family)\n"
         "  --slot-cache=off|add|replace|mem [--slot-clear-on-switch=1] [--slot-dump=PATH]  4b's slot cache (plan 5.3d)\n"
         "  --bias-q=off|q|qpb  4d: the pattern bias scaled by Q, shaped by S3's p_b with qpb (plan 5.3e)\n"
+        "  --verifier-vote=off|wait|early  4e: the onset verifier as a vote (plan 5.3g)\n"
         "  --phase-s5=off|on|events [--phase-s5-dump=PATH]  4f: the phase correction weighted by S5 (plan 5.3f)\n");
     return 2;
 }
@@ -436,11 +454,13 @@ void frame() {
 
 // The tracker's one frame hook: the frame dump, the standalone full snare score and the phase trace's frame lines,
 // each when asked for.
+namespace VoteCheck { void frame(); }   // 4e's frame check (below)
 void harnessFrameHook(void*) {
     if (FrameDump::out) FrameDump::hook(nullptr);
     if (SnareDump::fullOut) SnareDump::stepFull();
     if (PhaseTrace::out) PhaseTrace::frame();
     if (LevelDump::out) LevelDump::hook();
+    VoteCheck::frame();
 }
 
 // ---- Tempo decision trace (--acf-trace=PATH, ACF equivalence) ----
@@ -795,6 +815,162 @@ void summary() {
                  withQ ? sumQ / withQ : 0.0, withPb / n);
 }
 }  // namespace BiasCheck
+
+static int g_verifierVote = -1;                  // --verifier-vote=NAME (VerifierVote::Mode; plan 5.3g); -1: not given
+
+// 4e's invariants and summary (--verifier-vote; plan 5.3g): every frame's emitted onset, every pick the vote saw against
+// the verifier's own settlement of it (RhythmSignals::verifyHook), and EARLY's quantile against a replica.
+namespace VoteCheck {
+using VV = VerifierVote;
+const AudioTracker* tracker = nullptr;
+int mode = VV::OFF;
+unsigned violations = 0;
+struct Pick {
+    float pulse = 0.0f;
+    int first = -1, resolved = -1;   // the vote's event at the pick's frame; a held pick's decision
+    uint32_t resolvedAt = 0;
+    int ver = -1;                    // the verifier's status (RhythmSignals::VerifyStatus), -1 until settled
+    float verP = 0.0f;
+    uint32_t verAt = 0;
+};
+std::map<uint32_t, Pick> picks;
+float frameEmit = 0.0f;   // the strongest emission the vote reported this frame
+bool frameVoted = false;
+// the replica of EARLY's quantile (VerifierVote::learn, written out again)
+bool rInit = false;
+float rq = 0.0f, rdev = 0.0f, rw = 0.0f;
+unsigned rn = 0;
+long long counts[VV::EVENTS] = {0};
+uint32_t maxDelay = 0;
+void fail(const char* what, uint32_t frame, double got, double want) {
+    if (violations++ < 10)
+        std::fprintf(stderr, "verifier vote invariant: %s at frame %u (%.9g, expected %.9g)\n", what, frame, got, want);
+}
+void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pHit, float hEarly, float q, uint8_t qn,
+          float x) {
+    counts[e]++;
+    frameVoted = true;
+    if (e == VV::LEARN) {
+        if (!rInit) {
+            rq = x;
+            rInit = true;
+        }
+        const float q0 = rq;
+        rdev = (1.0f - VV::ALPHA) * rdev + VV::ALPHA * std::fabs(x - q0);
+        rw = (1.0f - VV::ALPHA) * rw + VV::ALPHA;
+        rq = q0 + VV::Q_STEP * (rdev / rw) * (VV::EARLY_Q - (x < q0 ? 1.0f : 0.0f));
+        rn = std::min(rn + 1, 255u);
+        if (q != rq) fail("the quantile isn't its rule", frame, q, rq);
+        if (qn != rn) fail("the quantile's count", frame, qn, rn);
+        return;
+    }
+    const bool emits = e == VV::NOW_UNMATCHED || e == VV::NOW_WARMUP || e == VV::NOW_EARLY || e == VV::KEPT_LATE ||
+                       e == VV::FLUSHED;
+    if (emits && pulse > frameEmit) frameEmit = pulse;
+    if (e == VV::FLUSHED) fail("a held pick flushed (the mode is fixed for a run)", frame, pickFrame, 0);
+    if (e == VV::NOW_UNMATCHED || e == VV::NOW_WARMUP || e == VV::NOW_EARLY || e == VV::HELD) {
+        if (pickFrame != frame) fail("a pick's first event isn't at its frame", frame, pickFrame, frame);
+        if (picks.count(pickFrame)) fail("a pick seen twice", frame, pickFrame, 0);
+        Pick& p = picks[pickFrame];
+        p.pulse = pulse;
+        p.first = e;
+        if (e == VV::NOW_EARLY || e == VV::HELD) {
+            const bool early = mode == VV::EARLY && rn >= VV::Q_WARMUP && hEarly + rq >= VV::LOGIT_CUT;
+            if ((e == VV::NOW_EARLY) != early) fail("the early keep isn't the rule at the replica's quantile", frame,
+                                                   e == VV::NOW_EARLY, early);
+        }
+        return;
+    }
+    auto it = picks.find(pickFrame);
+    if (it == picks.end() || it->second.first != VV::HELD || it->second.resolved >= 0) {
+        fail("a decision for a pick not held", frame, pickFrame, 0);
+        return;
+    }
+    it->second.resolved = e;
+    it->second.resolvedAt = frame;
+    it->second.verP = pHit;   // checked against the verifier's below
+    const uint32_t d = frame - pickFrame;
+    maxDelay = std::max(maxDelay, d);
+    if (d != 2) fail("a held pick not decided 2 frames after it (the score's n+2)", frame, d, 2);
+    if (std::fabs(pulse - it->second.pulse) > 0.0f) fail("a held pick's strength changed", frame, pulse, it->second.pulse);
+}
+// The verifier's settlements, by pick frame (an unmatched pick settles inside the frame's snare step, before the vote
+// sees it; the others 2 frames later, before the vote decides them): matched to the vote's picks at the run's end.
+struct Settled {
+    int st = -1;
+    float p = 0.0f;
+    uint32_t at = 0;
+};
+std::map<uint32_t, Settled> settled;
+void onVerify(uint32_t f, RhythmSignals::VerifyStatus st, float p) {
+    if (mode == VV::OFF) return;
+    if (settled.count(f)) fail("a pick settled twice", f, st, settled[f].st);
+    Settled& x = settled[f];
+    x.st = st;
+    x.p = p;
+    x.at = tracker ? tracker->getSignalFrame() : 0;
+}
+void frame() {
+    const float got = tracker->getLastFramePulse();
+    const float want = mode == VV::OFF ? tracker->getLastPickPulse() : frameEmit;
+    if (got != want) fail("the frame's emitted onset", tracker->getSignalFrame(), got, want);
+    if (mode == VV::OFF && frameVoted) fail("the vote ran while off", tracker->getSignalFrame(), 1, 0);
+    frameEmit = 0.0f;
+    frameVoted = false;
+}
+void finish() {
+    if (tracker->getVerifierVote().anomalies()) fail("anomalies", 0, tracker->getVerifierVote().anomalies(), 0);
+    if (mode == VV::OFF) return;
+    const uint32_t last = tracker->getSignalFrame();
+    for (const auto& kv : settled)
+        if (!picks.count(kv.first)) fail("the verifier settled a pick the vote didn't see", kv.first, kv.second.st, 0);
+    for (auto& kv : picks) {
+        const uint32_t f = kv.first;
+        Pick& p = kv.second;
+        const auto sv = settled.find(f);
+        if (sv != settled.end()) {
+            if (p.first == VV::HELD && p.resolved >= 0 && sv->second.st == RhythmSignals::VER_SCORED &&
+                p.verP != sv->second.p)
+                fail("a held pick decided on another pHit", f, p.verP, sv->second.p);
+            p.ver = sv->second.st;
+            p.verP = sv->second.p;
+            p.verAt = sv->second.at;
+        }
+        if (p.ver < 0) {   // not settled: only within the score's 2 frames before the run's end
+            if (last - f > 2) fail("a pick the verifier never settled", f, p.first, 0);
+            continue;
+        }
+        if (p.ver == RhythmSignals::VER_UNMATCHED && p.first != VV::NOW_UNMATCHED)
+            fail("an unmatched pick not emitted at once", f, p.first, VV::NOW_UNMATCHED);
+        if (p.ver == RhythmSignals::VER_WARMUP && p.first != VV::NOW_WARMUP)
+            fail("a warm-up pick not emitted at once", f, p.first, VV::NOW_WARMUP);
+        if (p.ver == RhythmSignals::VER_SCORED) {
+            if (p.first != VV::NOW_EARLY && p.first != VV::HELD) fail("a scored pick neither early nor held", f, p.first, VV::HELD);
+            if (p.first == VV::HELD) {
+                const int want = p.verP >= VV::CUT ? VV::KEPT_LATE : VV::DROPPED;
+                if (p.resolved != want) fail("a held pick's decision isn't pHit >= 0.1", f, p.resolved, want);
+                if (p.resolvedAt != p.verAt) fail("a held pick decided off its candidate's decision", f, p.resolvedAt, p.verAt);
+            }
+        }
+    }
+    if (picks.size() != tracker->getRhythmSignals().verifyPicks())
+        fail("the vote's picks aren't the verifier's", last, picks.size(), tracker->getRhythmSignals().verifyPicks());
+}
+void summary() {
+    static const char* const NAMES[3] = {"off", "wait", "early"};
+    const long long kept = counts[VV::NOW_UNMATCHED] + counts[VV::NOW_WARMUP] + counts[VV::NOW_EARLY] +
+                           counts[VV::KEPT_LATE];
+    const double share = kept ? (double)counts[VV::KEPT_LATE] / kept : 0.0;
+    const double frameMs = 1000.0 * SpectralConstants::FFT_SIZE / SpectralConstants::SAMPLE_RATE;   // 16 ms
+    std::fprintf(stderr,
+                 "[VERIFIER-VOTE] mode=%s picks=%zu unmatched=%lld warmup=%lld early=%lld held=%lld kept_late=%lld "
+                 "dropped=%lld flushed=%lld kept=%lld delayed_share=%.6f added_ms=%.4f max_delay_frames=%u "
+                 "q_n=%u q=%.6f\n",
+                 NAMES[mode], picks.size(), counts[VV::NOW_UNMATCHED], counts[VV::NOW_WARMUP], counts[VV::NOW_EARLY],
+                 counts[VV::HELD], counts[VV::KEPT_LATE], counts[VV::DROPPED], counts[VV::FLUSHED], kept, share,
+                 share * 2.0 * frameMs, maxDelay, rn, (double)rq);
+}
+}  // namespace VoteCheck
 
 namespace PeriodFamily {
 std::vector<float> bySframe;   // P per frame on RhythmSignals' clock; 0 = absent
@@ -1439,6 +1615,15 @@ int main(int rawArgc, char** rawArgv) {
                 if (g_slotCache < 0) return usage();
                 continue;
             }
+            if (std::strncmp(a, "--verifier-vote=", 16) == 0) {
+                const char* v = eq + 1;
+                g_verifierVote = std::strcmp(v, "off") == 0     ? VerifierVote::OFF
+                                 : std::strcmp(v, "wait") == 0  ? VerifierVote::WAIT
+                                 : std::strcmp(v, "early") == 0 ? VerifierVote::EARLY
+                                                                : -1;
+                if (g_verifierVote < 0) return usage();
+                continue;
+            }
             if (std::strncmp(a, "--bias-q=", 9) == 0) {
                 const char* v = eq + 1;
                 g_biasQ = std::strcmp(v, "off") == 0   ? PatternBias::OFF
@@ -1555,9 +1740,14 @@ int main(int rawArgc, char** rawArgv) {
         return 2;
     }
     if (g_onsetPatternBias >= 0) tracker.onsetPatternBias = static_cast<float>(g_onsetPatternBias);
+    if (g_verifierVote >= 0) tracker.verifierVote = static_cast<uint8_t>(g_verifierVote);
+    VoteCheck::tracker = &tracker;
+    VerifierVote::hook() = VoteCheck::hook;
     if (g_plpFoldInteger > 0) tracker.plpFoldFractional = false;
     if (g_noPhasePrior > 0) tracker.plpPhasePrior = false;
     if (g_noRhythmSignals > 0) tracker.rhythmSignalsEnabled = false;
+    // the vote's effective mode: without the rhythm signals there is no score, and the vote passes every pick (OFF)
+    VoteCheck::mode = tracker.rhythmSignalsEnabled ? tracker.verifierVote : static_cast<uint8_t>(VerifierVote::OFF);
     if (g_beatGateTrust > 0) tracker.beatGateTrust = true;
     if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);
     if (g_noKickGate > 0) tracker.setKickGateForTest(false);
@@ -1700,11 +1890,14 @@ int main(int rawArgc, char** rawArgv) {
             return 2;
         }
         std::fprintf(g_verifierOut, "frame,status,phit\n");
-        RhythmSignals::verifyHook = [](uint32_t f, RhythmSignals::VerifyStatus st, float p) {
+    }
+    // every settled pick: the dump (when asked for) and 4e's invariants (VoteCheck, any mode)
+    RhythmSignals::verifyHook = [](uint32_t f, RhythmSignals::VerifyStatus st, float p) {
+        if (g_verifierOut)
             std::fprintf(g_verifierOut, "%u,%d,%.9g\n", static_cast<unsigned>(f), static_cast<int>(st),
                          static_cast<double>(p));
-        };
-    }
+        VoteCheck::onVerify(f, st, p);
+    };
     if (g_tatumDump) {
         SignalsTrace::tatumOut = std::fopen(g_tatumDump, "w");
         if (!SignalsTrace::tatumOut) {
@@ -1779,8 +1972,7 @@ int main(int rawArgc, char** rawArgv) {
         std::fprintf(LevelDump::out, "sframe,end_sample,loop,level,mic_level,valley,peak\n");
         LevelDump::tracker = &tracker;
     }
-    if (FrameDump::out || SnareDump::fullOut || PhaseTrace::out || LevelDump::out)
-        tracker.setFrameHook(harnessFrameHook, nullptr);
+    tracker.setFrameHook(harnessFrameHook, nullptr);   // every run: 4e's frame check (VoteCheck::frame)
 
     if (g_acfTrace) {
         AcfTraceDump::out = std::fopen(g_acfTrace, "w");
@@ -2106,6 +2298,12 @@ int main(int rawArgc, char** rawArgv) {
     if (g_phaseS5 >= 0) PhaseCheck::summary();
     if (PhaseCheck::violations) {
         std::fprintf(stderr, "[HARNESS] %u phase-s5 invariant violation(s)\n", PhaseCheck::violations);
+        return 1;
+    }
+    VoteCheck::finish();
+    if (g_verifierVote >= 0) VoteCheck::summary();
+    if (VoteCheck::violations) {
+        std::fprintf(stderr, "[HARNESS] %u verifier vote invariant violation(s)\n", VoteCheck::violations);
         return 1;
     }
     if (g_biasQ >= 0) BiasCheck::summary();
