@@ -3,6 +3,7 @@
 #include "RhythmSignals.h"
 #include "RsOwnTime.h"
 #include "CostWindow.h"
+#include "BarCycle.h"
 #include "S1Cycle.h"
 #include "PhaseS5.h"
 #include "VerifierVote.h"
@@ -409,6 +410,10 @@ public:
     // K_MEM's bias b (plan 5.3; PatternLockSignal::memBias): serial `plmembias`, runtime only, so the box can run K_MEM
     // at each b on the chips. Applied at each cycle call; no other variant reads it.
     uint8_t patternLockMemBias = PatternLockSignal::MEM_BIAS;
+    // Part C's Design 1 (BarCycle.h; plan Part C): the bar-cycle filter for K_soft's cycle, reported only. Serial
+    // `barcycle`, runtime only (off: K_soft folds at barMultiple of the tracker's period, today's), so the box can run it
+    // on the chips; the harness's --bar-cycle sets the same field. Read every frame.
+    bool barCycle = false;
     // Plan 4a: beat-synced effects gate on the trust Q (control.beatGate = Q rescaled) instead of rhythmStrength.
     // Off by default (the owner turns it on after the before/after); runtime setting beatgatetrust.
     bool beatGateTrust = false;
@@ -695,6 +700,10 @@ private:
     // 4c (plan 5.3c; S1Cycle.h): the bests kept in S1's lock's family beside the running best above, which stays the
     // unfiltered decision S1 reads; the host switch S1Cycle::mode() is OFF on the chips (nothing kept, as before)
     S1Cycle s1c_;
+    // Design 1 (BarCycle.h): each candidate's pass-2 score this decision (-1: not scored) and fractional period, for
+    // the hypotheses' families at acfDecide
+    float acfCandScore_[ACF_MAX_CANDIDATES] = {0};
+    float acfCandPeriodF_[ACF_MAX_CANDIDATES] = {0};
     // Snapshot
     int acfSnapCount_[3] = {0, 0, 0};
     float acfSnapLevelEnv_ = 0.0f;
@@ -839,6 +848,8 @@ private:
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)
     float acfRefinePeriod(int src, int period, int multiplier, bool derived);  // a candidate's fractional period
     void acfDecide();                            // refinement, accent fold, apply period + phase
+    void barCycleDecision(float cycleF);         // Design 1: the decision's families, their bars, to RhythmSignals
+    float acfUnbiasedAt(int src, float lag);     // the unbiased ACF at a fractional lag (Davies & Plumbley's test)
     void runAcfJob(bool finishAll);              // the steps due at this frame offset
     bool acfPlpDue() const;                      // PLP runs in this frame's job step
     float pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params);  // One frame; returns onset strength (0 = none)

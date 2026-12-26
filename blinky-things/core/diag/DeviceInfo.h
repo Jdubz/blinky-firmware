@@ -266,6 +266,8 @@ public:
             out.print(a.getRhythmSignals().patternLock().variant());
             out.print(F(",\"plMemBias\":"));
             out.print(a.getRhythmSignals().patternLock().memBias());
+            out.print(F(",\"barCycle\":"));   // Part C's Design 1 (BarCycle.h), the setting barcycle
+            out.print(a.getRhythmSignals().patternLock().barCycle().on() ? 1 : 0);
         }
         // The debug stream lines' cost to the task that writes them (core/diag/StreamCost.h): mean / max us per
         // line written over the last closed 5 s window of lines, fine cost clock. streamNn: `stream nn`'s line, on

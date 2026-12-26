@@ -126,6 +126,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "BarCycle.h"
 #include "SeedTemplates.h"
 #include "SlotCache.h"
 
@@ -137,6 +138,7 @@
 
 class PatternLockSignal {
     friend struct PatternLockSignalTest;
+    friend struct BarCycleTest;
 
 public:
     enum Variant : uint8_t {
@@ -226,6 +228,128 @@ public:
     uint8_t memBias() const { return memBias_; }
     void setLockOff(int n) { lockOff_ = (uint8_t)(n < 1 ? 1 : (n > HIST ? HIST : n)); }
 
+    // --- Part C's Design 1: the bar-cycle filter for K_SOFT's cycle (BarCycle.h; the runtime setting barcycle, off on
+    // the chips by default). Off: nothing below runs and K_SOFT folds at barMultiple() of the tracker's period. ---
+    static_assert(BarCycle::BAR_MIN_F == BAR_MIN_F, "the hypotheses' bars use K_SOFT's 1.5 s");
+    static_assert(BarCycle::LATE == LATE, "a hypothesis is scored once stage D has decided its cycle");
+    void setBarCycle(bool on) { bar_.setOn(on); }
+    const BarCycle& barCycle() const { return bar_; }
+    // A tempo decision's families (AudioTracker, BarCycle::collapse) and the tracker's own; cycleF: the tracker's cycle
+    // in force (alpha at a new family's entry).
+    void onBarDecision(uint32_t frame, const BarCycle::Family* f, int nf, int trk, float cycleF) {
+        bar_.onDecision(frame, f, nf, trk, cycleF);
+    }
+    // The cycle K_SOFT folds on for a tracker cycle of periodF frames: today's (periodF x barMultiple) unless the
+    // filter is on and has chosen a hypothesis whose bar differs from it by more than 4% (then that bar).
+    float softBarF(float periodF) const {
+        const float today = periodF * (float)barMultiple(periodF);
+        const int h = bar_.on() ? bar_.chosen() : -1;
+        if (h < 0) return today;
+        const float L = bar_.barF(h);
+        if (!(L >= 2.0f) || L > (float)MAX_BINS || ratioOne(L, today)) return today;
+        return L;
+    }
+    // Every frame (after its candidates): at most one hypothesis's spread fold advances by at most BarCycle::READS
+    // reads (a, b: MAX_BINS floats of scratch, free between calls; nullptr: nothing). When its last bin is in, the
+    // hypothesis's prequential Brier score updates its weight (BarCycle.h, "SCORING").
+    void barStep(uint32_t frame, float* a, float* b) {
+        if (!bar_.on() || bar_.n_ == 0 || !a || !b || !haveFrame_) return;
+        if (bar_.cur_ == BarCycle::NONE) {
+            const int due = bar_.due(frame);
+            if (due < 0) return;
+            bar_.cur_ = (uint8_t)due;
+            bar_.bin_ = 0;
+            bar_.acc_[0] = bar_.acc_[1] = 0.0f;
+            bar_.flags_ = (uint8_t)(bar_.flags_ & ~BarCycle::F_PASS_B);
+        }
+        const int h = bar_.cur_;
+        const float L = bar_.barF(h);
+        const int nb = L >= 2.0f ? (int)L : 0;
+        if (nb < 2 || nb > MAX_BINS || nb > 255) {
+            bar_.scored(h, 0.0f, false);
+            return;
+        }
+        const int32_t barQ = (int32_t)lroundf(L * (float)Q);
+        // the cycle's start relative to this frame (Q16): its age on the Q4 clock
+        const uint16_t ageQ4 = (uint16_t)((uint16_t)(frame * (uint32_t)BarCycle::Q4) - bar_.h_[h].startQ4);
+        const int64_t s = -(int64_t)ageQ4 * (Q / BarCycle::Q4);
+        const Reader rd(this, frame);
+        int64_t e0s[EPOCHS];
+        const uint8_t keepE = lastEpochs_, keepS = lastSkipped_;   // the lock's own outputs stay the last report's
+        // mutant 1: the scored cycle inside its own fold (the epochs end at the cycle's end)
+        const int E = epochs(rd, frame, BC_MUTANT == 1 ? s + barQ : s, barQ, false, e0s);
+        lastEpochs_ = keepE;
+        lastSkipped_ = keepS;
+        if (E < 2) {
+            bar_.scored(h, 0.0f, false);
+            return;
+        }
+        const int per = BarCycle::READS / (E + 1);
+        const int j0 = bar_.bin_, j1 = j0 + (per < 1 ? 1 : per) < nb ? j0 + (per < 1 ? 1 : per) : nb;
+        const float unit = 1.0f / ((float)Q * (float)P_UNIT);
+        SoftTrain tr(this, frame, BC_MUTANT == 2);   // mutant 2: hard events
+        foldBins(e0s, E, nb, barQ, tr, unit, a, b, j0, j1);
+        const bool passB = (bar_.flags_ & BarCycle::F_PASS_B) != 0;
+        if (!passB) {
+            for (int j = j0; j < j1; j++) bar_.acc_[0] += a[j];
+        } else {
+            const float fm = bar_.acc_[0] / (float)nb;
+            SoftTrain ty(this, frame, BC_MUTANT == 2);
+            for (int j = j0; j < j1; j++) {
+                // the forecast: K_SOFT's CV blend toward the fold's mean (shape()'s first step)
+                const float mean = a[j];
+                const float cv = mean > 0.01f ? sqrtf(b[j]) / mean : 1.0f;
+                const float rel = 1.0f / (1.0f + cv * cv);
+                const float f = mean * rel + fm * (1.0f - rel);
+                // the target: the scored cycle at the same bin, read as one more epoch
+                const int64_t pos = s + offsetQ(j, barQ, nb);
+                const int32_t i = floorQ(pos);
+                const int32_t frac = (int32_t)(pos - (int64_t)i * Q);
+                int32_t t0, t1;
+                ty(0, i, t0, t1);
+#if BC_MUTANT == 6
+                t0 = biasedPick(frame, i) ? P_UNIT : 0;   // mutant 6: the biased picker's onsets as the target
+                t1 = biasedPick(frame, i + 1) ? P_UNIT : 0;
+#endif
+                const float y = (float)(t0 * (Q - frac) + t1 * frac) * unit;
+                bar_.acc_[1] += f * f - 2.0f * f * y;
+            }
+        }
+        bar_.bin_ = (uint8_t)j1;
+        if (j1 < nb) return;
+        if (!passB) {
+            bar_.flags_ = (uint8_t)(bar_.flags_ | BarCycle::F_PASS_B);
+            bar_.bin_ = 0;
+            return;
+        }
+        const float loss = bar_.acc_[1] * (L / (float)nb);   // per frame of the bar
+#ifdef BLINKY_HOST_HARNESS
+        if (barScoreHook()) barScoreHook()(frame, h, bar_.h_[h].startQ4, L, E, loss);
+#endif
+        bar_.scored(h, loss, true);
+    }
+#ifdef BLINKY_HOST_HARNESS
+    // Host only (the harness's --bar-dump): each hypothesis's score as it lands (its cycle's start on the Q4 clock).
+    typedef void (*BarScoreHook)(uint32_t frame, int h, uint16_t startQ4, float barF, int epochs, float loss);
+    static BarScoreHook& barScoreHook() {
+        static BarScoreHook f = nullptr;
+        return f;
+    }
+#endif
+#if BC_MUTANT == 6
+    // mutant 6 only: the biased picker's onsets (RhythmSignals::onPick), the last 512 frames
+    static uint8_t* biasedRing() {
+        static uint8_t r[64] = {0};
+        return r;
+    }
+    void onBiasedPick(uint32_t frame) { biasedRing()[(frame % 512) >> 3] |= (uint8_t)(1u << (frame & 7)); }
+    bool biasedPick(uint32_t at, int32_t rel) const {
+        const uint32_t f = at + (uint32_t)rel;
+        if ((int32_t)(at - f) < 0 || at - f >= 500u) return false;
+        return (biasedRing()[(f % 512) >> 3] >> (f & 7)) & 1u;
+    }
+#endif
+
     // --- feeding ---
     // Every frame, before any event of that frame: the ring moves to `frame` (frames it skips are empty).
     void onFrame(uint32_t frame) {
@@ -242,6 +366,7 @@ public:
             memset(kick_, 0, sizeof kick_);
             memset(snare_, 0, sizeof snare_);
             if (PL_MUTANT != 27) candN_ = 0;   // mutant 27: candidates kept past SN_RING frames
+            bar_.restartCycles(frame);   // Design 1: the hypotheses' cycles start again at the present
         } else {
             for (uint32_t f = last_ + 1; f != frame + 1; f++) {
                 const uint32_t i = f % RING;
@@ -250,6 +375,10 @@ public:
                 clr(snare_, f % SN_RING);
             }
         }
+#if BC_MUTANT == 6
+        for (uint32_t f = last_ + 1; f != frame + 1 && f - last_ <= 512u; f++)
+            biasedRing()[(f % 512) >> 3] &= (uint8_t)~(1u << (f & 7));
+#endif
         last_ = frame;
         // K_SOFT's candidates older than SN_RING frames leave (so a frame's low 16 bits always place it)
         while (candN_ > 0 && candAge(0) >= (uint32_t)SN_RING && PL_MUTANT != 27) {
@@ -320,6 +449,8 @@ public:
         // mutant 30: the gate the wrong way round
         gateSoft_ = (switchRate() >= SW_RATE) != (PL_MUTANT == 30);
         qSoft_ = qChoice(trust);   // K_Q's choice (every variant keeps it, as the rate)
+        // Design 1 (BarCycle.h): the tracker's family follows its phase, fixed share, the choice of K_SOFT's cycle
+        bar_.onCycle(frame, back, periodF);
         const uint8_t v = variant_ == K_GATE ? (uint8_t)(gateSoft_ ? K_SOFT : K_SNARE)
                           : variant_ == K_Q  ? (uint8_t)(qSoft_ ? K_SOFT : K_SNARE)
                                              : variant_;
@@ -836,13 +967,17 @@ private:
             shape(a, b, nb, pQ, m);
             return nb;
         }
-        // K_SOFT: the fold at the bar, read over this cycle
+        // K_SOFT: the fold at the bar, read over this cycle. The bar is today's (barMultiple of the period) unless
+        // Design 1 chose another hypothesis's (softBarF; BarCycle.h, "OUTPUT"), then that bar, tiled over the cycle
+        // when the cycle is longer.
         const int q = barMultiple(periodF);
-        const float barF = periodF * (float)q;
+        const float softF = softBarF(periodF);
+        const bool d1 = softF != periodF * (float)q;
+        const float barF = d1 ? softF : periodF * (float)q;
         const int nbBar = barF >= 2.0f ? (int)barF : 2;
-        const int64_t barQ = (int64_t)pQ * q;
+        const int64_t barQ = d1 ? (int64_t)lroundf(barF * (float)Q) : (int64_t)pQ * q;
         if (nbBar > MAX_BINS || barQ > INT32_MAX) return 1;
-        lastMult_ = (uint8_t)q;
+        lastMult_ = (uint8_t)(d1 ? 0 : q);   // 0: Design 1's bar, not a multiple of the period
         int64_t e0s[EPOCHS];
         const int E = epochs(rd, at, s, (int32_t)barQ, false, e0s);
         if (E < 2) return 1;
@@ -852,15 +987,19 @@ private:
         memset(mb, 0, MASK_BYTES);
         shape(a, b, nbBar, (int32_t)barQ, mb);
         // each bar bin before the cycle's own period, on the cycle's nearest bin (the last for one within half a bin
-        // of the end), valued by its highest bar bin (b, free once shape() has read it)
-        for (int j = 0; j < nbBar; j++) {
-            if (!bitAt(mb, (uint32_t)j)) continue;
-            const int64_t off = offsetQ(j, (int32_t)barQ, nbBar);
-            if (off >= pQ && PL_MUTANT != 25) continue;   // mutant 25: the bar's later bins kept (on the last bin)
-            int64_t k = (off * nb + pQ / 2) / pQ;
-            if (k > nb - 1) k = nb - 1;
-            if (!bitAt(m, (uint32_t)k) || a[j] > b[k]) b[k] = a[j];
-            set(m, (uint32_t)k);
+        // of the end), valued by its highest bar bin (b, free once shape() has read it). A bar shorter than the cycle
+        // (only Design 1's) repeats over it: copy c at c bars.
+        for (int64_t c0 = 0; c0 == 0 || c0 < pQ; c0 += barQ) {
+            for (int j = 0; j < nbBar; j++) {
+                if (!bitAt(mb, (uint32_t)j)) continue;
+                const int64_t off = c0 + offsetQ(j, (int32_t)barQ, nbBar);
+                if (off >= pQ && PL_MUTANT != 25) continue;   // mutant 25: the bar's later bins kept (on the last bin)
+                int64_t k = (off * nb + pQ / 2) / pQ;
+                if (k > nb - 1) k = nb - 1;
+                if (!bitAt(m, (uint32_t)k) || a[j] > b[k]) b[k] = a[j];
+                set(m, (uint32_t)k);
+            }
+            if (barQ >= pQ) break;   // today's bar: one copy (it is at least the cycle)
         }
         // One prediction per match window again, now on the cycle's circle (2026-12-22): the bar's check ran on the
         // bar's circle, where the next cycle's downbeat a fraction of a frame before pQ (the bar's bins are spaced
@@ -1162,12 +1301,14 @@ private:
         const PatternLockSignal* o;
         int32_t ahead;   // the newest frame heard relative to the report
         int16_t cur[EPOCHS];
-        SoftTrain(const PatternLockSignal* self, uint32_t at) : o(self), ahead((int32_t)(self->last_ - at)) {
+        bool hard;   // every candidate weighs 1 (Design 1's mutant 2 only)
+        SoftTrain(const PatternLockSignal* self, uint32_t at, bool hardEvents = false)
+            : o(self), ahead((int32_t)(self->last_ - at)), hard(hardEvents) {
             for (int r = 0; r < EPOCHS; r++) cur[r] = 0;
         }
         int32_t rel(int k) const { return ahead - (int32_t)o->candAge(k); }
         int32_t weight(int k) const {
-            if (PL_MUTANT == 23) return P_UNIT;   // mutant 23: every candidate weighs 1
+            if (PL_MUTANT == 23 || hard) return P_UNIT;   // mutant 23: every candidate weighs 1
             return o->candP_[(o->candHead_ + k) % CANDS];
         }
         void operator()(int r, int32_t i, int32_t& t0, int32_t& t1) {
@@ -1185,12 +1326,14 @@ private:
     };
 
     // Per bin the Winsorized, recency-weighted mean of the epochs' train (linear between frames) and its variance, into
-    // a and b; unit: one train unit's value.
+    // a and b; unit: one train unit's value. Bins j0 to j1 (all by default: Design 1 spreads its folds over frames).
     template <class Train>
-    static void foldBins(const int64_t* e0s, int E, int nb, int32_t pQ, Train& tr, float unit, float* a, float* b) {
+    static void foldBins(const int64_t* e0s, int E, int nb, int32_t pQ, Train& tr, float unit, float* a, float* b,
+                         int j0 = 0, int j1 = -1) {
         static const float W[EPOCHS] = {1.0f,        0.81873075f, 0.67032005f, 0.54881164f, 0.44932896f, 0.36787944f,
                                         0.30119421f, 0.24659696f, 0.20189652f, 0.16529889f, 0.13533528f, 0.11080316f};
-        for (int j = 0; j < nb; j++) {
+        if (j1 < 0) j1 = nb;
+        for (int j = j0; j < j1; j++) {
             const int64_t off = offsetQ(j, pQ, nb);
             int32_t v[EPOCHS];
             for (int r = 0; r < E; r++) {
@@ -1508,5 +1651,6 @@ private:
     uint8_t lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, memBias_ = MEM_BIAS, lastEpochs_ = 0, lastSkipped_ = 0, lastMult_ = 1;
     uint8_t candHead_ = 0, candN_ = 0;
     uint8_t memMask_ = 0, memW_[3] = {0, 0, 0};   // K_MEM's memories (and template) and weights at the last report
+    BarCycle bar_;   // Design 1 (off: never read)
     bool haveFrame_ = false, haveEvicted_ = false, haveCur_ = false, havePrev_ = false;
 };

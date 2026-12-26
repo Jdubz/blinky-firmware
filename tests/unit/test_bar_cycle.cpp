@@ -1,0 +1,362 @@
+/**
+ * Part C's Design 1, the bar-cycle filter for K_soft's cycle (blinky-things/audio/BarCycle.h, PatternLockSignal's
+ * barStep and softBarF; docs/COUPLED_RHYTHM_PLAN_2026_12.md, Part C, "Design 1"), native C++: known answers by
+ * construction.
+ *
+ *   1. The families: the octave collapse (30, 60 x2, 120 x4 and 60 x1 are one family, 45 another), the 4% edge across
+ *      the canonical range (20.2 and 39.9), the score order, the cut to N with the tracker's family kept, the x3 flag.
+ *   2. The bars: barMult's rule, Davies & Plumbley's duple/triple sum, a triple bar's beats.
+ *   3. The weights: the first decision at the prior (0.6, 0.2, 0.2 for three families, the tracker's first), one Hedge
+ *      step (lw -= 2 x loss) by hand, one fixed-share step (w <- 0.9 w + 0.1 pi at a 100-frame cycle) by hand, alpha's
+ *      rule, a new family entering at alpha x pi.
+ *   4. The fallback: with no scores the choice is the tracker's family, and follows it when the tracker's family
+ *      changes; a decision's families matched within the family keep their slots and weights.
+ *   5. The return: after a run where one hypothesis wins, the other wins within 8 rounds of the evidence turning.
+ *   6. The phase: the tracker's family snaps to the tracker's cycle start plus whole 16ths, offsets by hand; due()'s
+ *      timing (LATE frames after the cycle's end).
+ *   7. The prequential score through PatternLockSignal::barStep, by hand: a 128-frame bar, two epochs of one hit at bin
+ *      10 (p = 1, or p = 0.5 stored as 128/255): the hit repeated scores -x^2 + 127 x^2 / 65536, the hit moved to bin 50
+ *      scores x^2 - 2 x^2 / 256 + 127 x^2 / 65536 (K_soft's CV blend: an empty bin forecasts half the fold's mean). The
+ *      spread: at most READS / (E + 1) bins a frame, two passes; the lock's own epoch counts untouched.
+ *   8. The output: softBarF is today's bar for the tracker's family (within 4%) and the hypothesis's otherwise; K_soft
+ *      tiles a 96-frame bar over a 192-frame cycle (bins 5, 53, 101 and 149), lastMultiple() 0.
+ *
+ * Must-fail mutants (BC_MUTANT 1-6, BarCycle.h; CI builds this file once per mutant and requires a failure):
+ *   1 the scored cycle inside its own fold (case 7, the moved hit), 2 hard events (case 7 at p = 0.5), 3 no octave
+ *   collapse (case 1), 4 alpha = 0 (cases 3 and 5), 5 a flat prior (case 3), 6 the target from the biased picker's
+ *   onsets (case 7).
+ *
+ *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_bar_cycle.cpp -o build/test_bar_cycle
+ */
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#ifndef ARDUINO_ARCH_NRF52
+#define ARDUINO_ARCH_NRF52 1   // hal/Platform.h: the host builds the nRF52840's
+#endif
+#include "audio/BarCycle.h"
+#include "audio/PatternLockSignal.h"
+
+static int failures = 0;
+#define CHECK(cond, ...)                                    \
+    do {                                                    \
+        if (!(cond)) {                                      \
+            failures++;                                     \
+            std::printf("FAIL %s:%d: ", __FILE__, __LINE__); \
+            std::printf(__VA_ARGS__);                       \
+            std::printf("\n");                              \
+        }                                                   \
+    } while (0)
+
+static bool near(double x, double y, double tol = 1e-5) { return std::fabs(x - y) <= tol; }
+
+struct BarCycleTest {
+    static void scored(BarCycle& c, int h, float loss) { c.scored(h, loss, true); }
+    static void share(BarCycle& c, float a) { c.share(a); }
+    static void choose(BarCycle& c) { c.choose(); }
+    static uint16_t startQ4(const BarCycle& c, int h) { return c.h_[h].startQ4; }
+    static void setStart(BarCycle& c, int h, uint16_t s) { c.h_[h].startQ4 = s; }
+    static void setLw(BarCycle& c, int h, float lw) { c.h_[h].lw = lw; }
+    static BarCycle& bar(PatternLockSignal& pl) { return pl.bar_; }
+    static int bin(const PatternLockSignal& pl) { return pl.bar_.bin_; }
+    static bool passB(const PatternLockSignal& pl) { return (pl.bar_.flags_ & BarCycle::F_PASS_B) != 0; }
+    static int lastEpochs(const PatternLockSignal& pl) { return pl.lastEpochs_; }
+};
+
+static BarCycle::Cand cand(float periodF, float score, int mult = 1, bool derived = false) {
+    BarCycle::Cand c;
+    c.periodF = periodF;
+    c.score = score;
+    c.mult = (uint8_t)mult;
+    c.src = 0;
+    c.derived = derived;
+    return c;
+}
+
+// A family as AudioTracker hands it over: the canonical beat, duple, H2's factor 1.
+static BarCycle::Family fam(float beat, bool tri = false) {
+    BarCycle::Family f;
+    f.beat = beat;
+    f.score = 1.0f;
+    f.bestPeriodF = beat;
+    f.h2 = 1.0f;
+    f.cand = 0;
+    f.src = 0;
+    f.bestMult = 1;
+    f.hasTriple = tri;
+    f.triple = tri;
+    f.mult = BarCycle::barBeats(beat, tri);
+    return f;
+}
+
+// --- 1 ---
+static void testFamilies() {
+    const BarCycle::Cand cs[] = {cand(30.0f, 1.0f), cand(60.0f, 0.9f, 2), cand(120.0f, 0.8f, 4), cand(45.0f, 0.7f),
+                                 cand(60.0f, 0.6f), cand(90.0f, 0.5f, 3), cand(70.0f, -1.0f)};
+    BarCycle::Family f[BarCycle::N];
+    int trk = -1;
+    int nf = BarCycle::collapse(cs, 7, 3, f, trk);
+    CHECK(nf == 2 && near(f[0].beat, 30.0) && near(f[1].beat, 22.5) && trk == 1,
+          "octaves collapse: %d families, beats %g %g, tracker %d", nf, nf > 0 ? (double)f[0].beat : 0.0,
+          nf > 1 ? (double)f[1].beat : 0.0, trk);
+    CHECK(nf >= 1 && f[0].hasTriple && f[0].cand == 0 && near(f[0].score, 1.0) && f[0].bestMult == 1,
+          "the family's best member and its x3 member");
+    CHECK(nf >= 2 && !f[1].hasTriple, "no x3 member, no triple flag");
+    // a derived x3 member is not a 3-beat periodicity of its own
+    const BarCycle::Cand cd[] = {cand(30.0f, 1.0f), cand(90.0f, 0.5f, 3, true)};
+    nf = BarCycle::collapse(cd, 2, 0, f, trk);
+    CHECK(nf == 1 && !f[0].hasTriple && trk == 0, "a derived x3: %d families, triple %d", nf, nf ? f[0].hasTriple : -1);
+    // the canonical range's edge: 20.2 and 39.9 are one level apart within 4%
+    CHECK(BarCycle::famEq(BarCycle::canonical(20.2f), BarCycle::canonical(39.9f)), "20.2 and 39.9: one family");
+    CHECK(near(BarCycle::canonical(80.0f), 20.0) && near(BarCycle::canonical(10.0f), 20.0) &&
+              near(BarCycle::canonical(39.0f), 39.0) && near(BarCycle::canonical(40.0f), 20.0),
+          "canonical levels");
+    CHECK(!BarCycle::famEq(BarCycle::canonical(30.0f), BarCycle::canonical(45.0f)), "3:2 is another family");
+    // the cut to N: six families, the tracker's (the weakest) replaces the N-th
+    const BarCycle::Cand c6[] = {cand(21.0f, 0.9f), cand(23.0f, 0.8f), cand(25.0f, 0.7f), cand(28.0f, 0.6f),
+                                 cand(32.0f, 0.5f), cand(36.0f, 0.4f)};
+    nf = BarCycle::collapse(c6, 6, 5, f, trk);
+    CHECK(nf == BarCycle::N && trk == BarCycle::N - 1 && near(f[3].beat, 36.0) && near(f[0].beat, 21.0) &&
+              near(f[2].beat, 25.0),
+          "the cut: %d families, tracker %d, last %g", nf, trk, nf ? (double)f[nf - 1].beat : 0.0);
+    nf = BarCycle::collapse(c6, 6, -1, f, trk);
+    CHECK(nf == BarCycle::N && trk == -1 && near(f[3].beat, 28.0), "no tracker's family: the best N");
+}
+
+// --- 2 ---
+static void testBars() {
+    CHECK(BarCycle::barMult(32.0f) == 4 && BarCycle::barMult(22.0f) == 8 && BarCycle::barMult(24.0f) == 4 &&
+              BarCycle::barMult(100.0f) == 1,
+          "barMult");
+    CHECK(BarCycle::triple(0.2f, 0.5f, 0.1f, 0.3f) && !BarCycle::triple(0.5f, 0.2f, 0.4f, 0.1f) &&
+              !BarCycle::triple(0.3f, 0.3f, 0.3f, 0.3f),
+          "Davies & Plumbley's sums (a tie is duple)");
+    CHECK(BarCycle::barBeats(30.0f, false) == 4 && BarCycle::barBeats(30.0f, true) == 6 &&
+              BarCycle::barBeats(40.0f, true) == 3 && BarCycle::barBeats(22.0f, false) == 8,
+          "bar beats: %d %d %d %d", BarCycle::barBeats(30.0f, false), BarCycle::barBeats(30.0f, true),
+          BarCycle::barBeats(40.0f, true), BarCycle::barBeats(22.0f, false));
+    BarCycle c;
+    c.setOn(true);
+    const BarCycle::Family f[] = {fam(36.0f, true), fam(36.0f, false)};
+    c.onDecision(100, f, 1, 0, 36.0f);
+    CHECK(c.count() == 1 && c.beats(0) == 3 && near(c.barF(0), 108.0), "a 3/4 bar: %d beats, %g frames", c.beats(0),
+          (double)c.barF(0));
+}
+
+// --- 3 ---
+static void testWeights() {
+    BarCycle c;
+    c.onDecision(0, nullptr, 0, -1, 32.0f);
+    CHECK(c.count() == 0, "off: nothing");
+    c.setOn(true);
+    const BarCycle::Family f[] = {fam(32.0f), fam(24.0f), fam(21.0f)};
+    c.onDecision(100, f, 3, 0, 32.0f);
+    float w[BarCycle::N];
+    c.weights(w);
+    CHECK(c.count() == 3 && near(w[0], 0.6) && near(w[1], 0.2) && near(w[2], 0.2) && c.chosen() == 0 &&
+              c.trackerFamily() == 0,
+          "the prior: %g %g %g, chosen %d", (double)w[0], (double)w[1], (double)w[2], c.chosen());
+    // one Hedge step: loss 0.5 on the tracker's family: 0.6 e^-1, 0.2, 0.2, normalised
+    BarCycleTest::scored(c, 0, 0.5f);
+    c.weights(w);
+    const double e = 0.6 * std::exp(-1.0), W = e + 0.4;
+    CHECK(near(w[0], e / W) && near(w[1], 0.2 / W) && near(w[2], 0.2 / W), "one Hedge step: %g %g %g", (double)w[0],
+          (double)w[1], (double)w[2]);
+    // one fixed-share step through a cycle report (alpha = 100 / 1000): w <- 0.9 w + 0.1 pi
+    CHECK(near(BarCycle::alpha(100.0f), 0.1) && near(BarCycle::alpha(32.0f), 0.032) &&
+              near(BarCycle::alpha(900.0f), 0.5),
+          "alpha: %g", (double)BarCycle::alpha(100.0f));
+    c.onCycle(200, 0.0f, 100.0f);
+    float v[BarCycle::N];
+    c.weights(v);
+    CHECK(near(v[0], 0.9 * e / W + 0.06) && near(v[1], 0.9 * 0.2 / W + 0.02) && near(v[2], 0.9 * 0.2 / W + 0.02),
+          "one fixed-share step: %g %g %g", (double)v[0], (double)v[1], (double)v[2]);
+    // a new family at a later decision enters at alpha x pi (the tracker's cycle 50: alpha 0.05, pi (1 - RHO) / 3)
+    const BarCycle::Family g[] = {fam(32.0f), fam(24.0f), fam(21.0f), fam(28.0f)};
+    c.onDecision(300, g, 4, 0, 50.0f);
+    CHECK(c.count() == 4 && near(c.logWeight(3), std::log(0.05 * 0.5 / 3.0), 1e-4), "a new family's entry: %g",
+          (double)c.logWeight(3));
+}
+
+// --- 4 ---
+static void testFallback() {
+    BarCycle c;
+    c.setOn(true);
+    const BarCycle::Family f[] = {fam(32.0f), fam(24.0f), fam(21.0f)};
+    c.onDecision(0, f, 3, 1, 32.0f);
+    for (int k = 0; k < 50; k++) c.onCycle(32 * (k + 1), 0.0f, 32.0f);
+    CHECK(c.chosen() == 1, "no evidence: the tracker's family (%d)", c.chosen());
+    // the tracker moves to family 2 (its beat within 4%, the same family): its slot is kept, and the choice follows it
+    const BarCycle::Family g[] = {fam(32.0f), fam(24.0f), fam(21.5f)};
+    const float lw0 = c.logWeight(0);
+    c.onDecision(1700, g, 3, 2, 32.0f);
+    CHECK(c.count() == 3 && c.trackerFamily() == 2 && near(c.beat(2), 21.5) && c.logWeight(0) == lw0,
+          "matched within the family: %d slots, tracker %d", c.count(), c.trackerFamily());
+    int k = 0;
+    for (; k < 400 && c.chosen() != 2; k++) c.onCycle(1700 + 32 * (k + 1), 0.0f, 32.0f);
+    CHECK(c.chosen() == 2 && k < 400, "the choice follows the tracker's family after %d reports", k);
+    // off resets
+    c.setOn(false);
+    CHECK(c.count() == 0 && c.chosen() == -1 && !c.on(), "off: reset");
+}
+
+// --- 5 ---
+static void testReturn() {
+    BarCycle c;
+    c.setOn(true);
+    const BarCycle::Family f[] = {fam(32.0f), fam(24.0f)};
+    c.onDecision(0, f, 2, 0, 100.0f);
+    for (int k = 0; k < 30; k++) {   // A: the second family wins every round
+        BarCycleTest::scored(c, 1, -0.5f);
+        BarCycleTest::scored(c, 0, 0.0f);
+        c.onCycle(100 * (k + 1), 0.0f, 100.0f);
+    }
+    CHECK(c.chosen() == 1, "A: the second family (%d)", c.chosen());
+    int k = 0;
+    for (; k < 30 && c.chosen() != 0; k++) {   // B: the first wins every round
+        BarCycleTest::scored(c, 0, -0.5f);
+        BarCycleTest::scored(c, 1, 0.0f);
+        c.onCycle(3100 + 100 * k, 0.0f, 100.0f);
+    }
+    CHECK(c.chosen() == 0 && k <= 8, "the return after %d rounds", k);
+}
+
+// --- 6 ---
+static void testPhase() {
+    BarCycle c;
+    c.setOn(true);
+    const BarCycle::Family f[] = {fam(32.0f), fam(24.0f)};
+    c.onDecision(100, f, 2, 0, 32.0f);   // both cycles start at frame 100 (Q4 1600)
+    // the tracker's cycle started at frame 200 (back 0): the tracker's family snaps to 200 - 12 x 8 (its 16ths are 8
+    // frames) = frame 104, offset -12 mod 16 = 4; the other family's 16ths are 6 frames: -100 / 6 = -16.67 -> -17 mod 16
+    // = 15, its start unchanged
+    c.onCycle(200, 0.0f, 32.0f);
+    CHECK(BarCycleTest::startQ4(c, 0) == 104 * 16 && c.offset16(0) == 4, "the tracker's family: start %u, offset %d",
+          (unsigned)BarCycleTest::startQ4(c, 0), c.offset16(0));
+    CHECK(BarCycleTest::startQ4(c, 1) == 100 * 16 && c.offset16(1) == 15, "another family: start %u, offset %d",
+          (unsigned)BarCycleTest::startQ4(c, 1), c.offset16(1));
+    // due: the bar (128 frames from 104) ends at 232; scored from 237; the other (96 from 100) at 201
+    CHECK(c.due(200) == -1 && c.due(201) == 1, "due at the other's end + LATE: %d %d", c.due(200), c.due(201));
+    BarCycleTest::setStart(c, 1, 300 * 16);
+    CHECK(c.due(236) == -1 && c.due(237) == 0, "due at the tracker family's end + LATE");
+}
+
+// --- 7: the prequential score through PatternLockSignal ---
+// One hypothesis (beat 32: a 128-frame bar) entering at frame `start`; candidates p at frame 10 of every bar before it
+// (the epochs) and at `hitInCycle` of the scored bar. Returns the loss (from the log-weight's fall) and the frames the
+// spread took; checks each frame's bins against the READS budget.
+static double scoreOne(float p, int hitInCycle, int& frames, int& maxStep, int& lockEpochs) {
+    PatternLockSignal pl;
+    pl.setVariant(PatternLockSignal::K_SOFT);
+    pl.setBarCycle(true);
+    float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
+    const uint32_t start = 256;   // two epochs before it: frames 0 and 128
+    frames = 0;
+    maxStep = 0;
+    float lw0 = 0.0f;
+    lockEpochs = -1;
+    for (uint32_t f = 0; f < 600; f++) {
+        pl.onFrame(f);
+        const bool hit = f < start ? f % 128 == 10 : (f < start + 128 && (int)(f - start) == hitInCycle);
+        if (hit) pl.onCandidate(f, p);
+        if (f == start) {
+            const BarCycle::Family fm[] = {fam(32.0f)};
+            pl.onBarDecision(f, fm, 1, 0, 32.0f);
+            lw0 = pl.barCycle().logWeight(0);
+            lockEpochs = BarCycleTest::lastEpochs(pl);
+        }
+        if (f > start) {
+            const int bin0 = BarCycleTest::bin(pl);
+            const bool b0 = BarCycleTest::passB(pl);
+            const bool was = pl.barCycle().scoring() >= 0;
+            pl.barStep(f, a, b);
+            const bool now = pl.barCycle().scoring() >= 0;
+            if (was || now) frames++;
+            const int bin1 = BarCycleTest::bin(pl);
+            if (now && b0 == BarCycleTest::passB(pl) && bin1 - bin0 > maxStep) maxStep = bin1 - bin0;
+            if (was && !now) {
+                if (BarCycleTest::lastEpochs(pl) != lockEpochs) lockEpochs = -2;
+                return (lw0 - pl.barCycle().logWeight(0)) / BarCycle::ETA;
+            }
+        }
+    }
+    return 1e9;
+}
+
+static void testScore() {
+    const double unitHalf = 1.0 / 256.0;   // an empty bin's forecast: half the fold's mean, 1/128 x 1/2, for x = 1
+    for (int pi = 0; pi < 2; pi++) {
+        const float p = pi == 0 ? 1.0f : 0.5f;
+        const double x = pi == 0 ? 1.0 : 128.0 / 255.0;   // p as the signal stores it
+        int frames = 0, maxStep = 0, le = 0;
+        double loss = scoreOne(p, 10, frames, maxStep, le);
+        double want = -x * x + 127.0 * (x * unitHalf) * (x * unitHalf);
+        CHECK(near(loss, want, 2e-5), "p %g, the hit repeated: loss %.7f, want %.7f", (double)p, loss, want);
+        // E = 2: READS / 3 = 85 bins a frame: 2 frames a pass, 4 in all
+        CHECK(frames == 4 && maxStep <= BarCycle::READS / 3 && le != -2, "the spread: %d frames, %d bins a frame",
+              frames, maxStep);
+        loss = scoreOne(p, 50, frames, maxStep, le);
+        want = x * x - 2.0 * (x * unitHalf) * x + 127.0 * (x * unitHalf) * (x * unitHalf);
+        CHECK(near(loss, want, 2e-5), "p %g, the hit moved: loss %.7f, want %.7f", (double)p, loss, want);
+    }
+}
+
+// --- 8: the output ---
+static void testOutput() {
+    PatternLockSignal pl;
+    pl.setVariant(PatternLockSignal::K_SOFT);
+    CHECK(pl.softBarF(48.0f) == 96.0f, "off: today's bar");
+    pl.setBarCycle(true);
+    pl.onFrame(0);
+    const BarCycle::Family f24[] = {fam(24.0f)};
+    pl.onBarDecision(0, f24, 1, 0, 48.0f);
+    CHECK(pl.softBarF(48.0f) == 96.0f && pl.softBarF(47.0f) == 94.0f, "the tracker's family: today's exact bar (%g)",
+          (double)pl.softBarF(47.0f));
+    CHECK(pl.softBarF(192.0f) == 96.0f && pl.softBarF(30.0f) == 96.0f, "another bar: the hypothesis's (%g, %g)",
+          (double)pl.softBarF(192.0f), (double)pl.softBarF(30.0f));
+
+    // K_soft over a 192-frame cycle on a 96-frame bar with hits at 5 and 53: tiled, bins 5, 53, 101, 149
+    PatternLockSignal q;
+    q.setVariant(PatternLockSignal::K_SOFT);
+    q.setBarCycle(true);
+    float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
+    bool decided = false;
+    for (uint32_t fr = 0; fr <= 960; fr++) {
+        q.onFrame(fr);
+        if (fr >= 2 && (fr - 2) % 96 == 5) q.onCandidate(fr - 2, 0.9f);
+        if (fr >= 2 && (fr - 2) % 96 == 53) q.onCandidate(fr - 2, 0.9f);
+        if (!decided) {
+            q.onBarDecision(fr, f24, 1, 0, 192.0f);
+            decided = true;
+        }
+        if (fr % 192 == 0 && fr > 0) q.onCycle(fr, 0.0f, 192.0f, a, b);
+    }
+    std::vector<int> v;
+    for (int j = 0; j < q.len(); j++)
+        if (q.predicted(j)) v.push_back(j);
+    std::string s;
+    for (int j : v) s += std::to_string(j) + " ";
+    CHECK(q.len() == 192 && q.lastMultiple() == 0 && v == std::vector<int>({5, 53, 101, 149}),
+          "the tiled bar: %d bins, x%d, predicted %s", q.len(), q.lastMultiple(), s.c_str());
+}
+
+int main() {
+    testFamilies();
+    testBars();
+    testWeights();
+    testFallback();
+    testReturn();
+    testPhase();
+    testScore();
+    testOutput();
+    std::printf("sizeof(BarCycle) = %zu\n", sizeof(BarCycle));
+    if (failures) {
+        std::printf("%d check(s) FAILED\n", failures);
+        return 1;
+    }
+    std::printf("bar cycle: all checks passed\n");
+    return 0;
+}

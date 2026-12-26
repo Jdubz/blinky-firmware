@@ -359,6 +359,18 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
         rsSpan(RS_STAGE_SNARE, snFrameUs_, time_.costExceptions() == xSn);
         rsFrameUs_ += snFrameUs_;
+        // Part C's Design 1 (BarCycle.h): at most one hypothesis's spread fold advances (updatePlpAnalysis' buffers
+        // are free between calls), timed as the pattern lock's work
+        rhythmSignals_.setBarCycle(barCycle);
+        if (barCycle) {
+            const uint32_t xB = time_.costExceptions();
+            const uint32_t tB = time_.costTicks();
+            rhythmSignals_.onBarFrame(signalFrame_, scratchRaw_, scratchVar_);
+            const uint32_t dB = time_.costTicks() - tB;
+            // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
+            rsSpan(RS_STAGE_PATTERN_LOCK, dB, time_.costExceptions() == xB);
+            rsFrameUs_ += dB;
+        }
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
             float in[4 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(),
@@ -981,6 +993,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
 
     acfNumCands_ = numCandidates;
     acfNextCand_ = 0;
+    for (int c = 0; c < numCandidates; c++) acfCandScore_[c] = -1.0f;   // Design 1: none scored yet
 #ifdef BLINKY_HOST_HARNESS
     for (int c = 0; c < numCandidates; c++) acfCandKeep_[c] = true;
     if (candFilterHook_ && numCandidates > 0) {
@@ -1093,6 +1106,8 @@ void AudioTracker::acfScoreCandidates(int upTo) {
             float oct = log2f(beatLag / (OSS_FRAMES_PER_MIN / 120.0f)) / acfJobPriorWidth_;
             score *= expf(-0.5f * oct * oct);
         }
+        acfCandScore_[c] = score;   // Design 1 (BarCycle.h): every scored candidate's score, for its families
+        acfCandPeriodF_[c] = periodF;
 
         // 4c (plan 5.3c): a candidate in S1's lock's family that beats the best kept there is kept too; the running
         // best below stays every candidate's (S1 reads it)
@@ -1459,11 +1474,63 @@ void AudioTracker::acfDecide() {
     }
     prevBpm_ = bpm_;
 
+    // Part C's Design 1: this decision's families and their bars (the tables are still the snapshot's)
+    if (rhythmSignalsEnabled && barCycle) barCycleDecision(periodF);
+
     const uint32_t tEnd = costNow();
     const uint32_t nowMs = time_.millis();
     acfStageCost_[ACF_STAGE_REFINE].add(costUs(tAccent - tRefine), nowMs);
     acfStageCost_[ACF_STAGE_ACCENT].add(costUs(tApply - tAccent), nowMs);
     acfJobTicks_ += tEnd - tRefine;
+}
+
+// The unbiased normalized ACF (acfSnapshot's rAt, without the zero lag's scale, which Davies & Plumbley's comparison
+// doesn't need) at a fractional lag, linear between the integer lags; -1 outside the snapshot's table.
+float AudioTracker::acfUnbiasedAt(int src, float lag) {
+    const int count = acfSnapCount_[src];
+    const int l0 = static_cast<int>(lag);
+    if (!(lag >= 1.0f) || l0 + 1 > ACF_TABLE_MAX_LAG || l0 + 1 >= count / 2) return -1.0f;
+    const float fr = lag - static_cast<float>(l0);
+    const float r0 = acfCentered(src, l0) / static_cast<float>(count - l0);
+    const float r1 = acfCentered(src, l0 + 1) / static_cast<float>(count - l0 - 1);
+    return r0 * (1.0f - fr) + r1 * fr;
+}
+
+// Design 1 (BarCycle.h, "HYPOTHESES"): pass 2's scored candidates collapsed into at most BarCycle::N families, the
+// one in force among them; a family with a x3 member takes Davies & Plumbley's duple/triple test on its source's ACF at
+// its canonical beat's multiples (a lag outside the table: duple); H2's factor where H2 provides one.
+void AudioTracker::barCycleDecision(float cycleF) {
+    BarCycle::Cand cs[ACF_MAX_CANDIDATES];
+    int decided = -1;
+    for (int c = 0; c < acfNumCands_; c++) {
+        const AcfCandidate& k = acfCands_[c];
+        cs[c] = {acfCandPeriodF_[c], acfCandScore_[c], static_cast<uint8_t>(k.multiplier),
+                 static_cast<uint8_t>(k.source), k.derived};
+        if (decided < 0 && cs[c].score >= 0.0f && cs[c].periodF == acfBestPeriodF_ &&
+            k.multiplier == acfBestMultiplier_ && k.derived == acfBestDerived_ && k.source == acfBestSource_)
+            decided = c;
+    }
+    BarCycle::Family f[BarCycle::N];
+    int trk = -1;
+    const int nf = BarCycle::collapse(cs, acfNumCands_, decided, f, trk);
+    for (int i = 0; i < nf; i++) {
+        f[i].triple = false;
+        if (f[i].hasTriple) {
+            const float r2 = acfUnbiasedAt(f[i].src, 2.0f * f[i].beat), r3 = acfUnbiasedAt(f[i].src, 3.0f * f[i].beat);
+            const float r4 = acfUnbiasedAt(f[i].src, 4.0f * f[i].beat), r6 = acfUnbiasedAt(f[i].src, 6.0f * f[i].beat);
+            const bool inTable = r2 > -1.0f && r3 > -1.0f && r4 > -1.0f && r6 > -1.0f;
+            f[i].triple = inTable && BarCycle::triple(r2, r3, r4, r6);
+        }
+        f[i].mult = BarCycle::barBeats(f[i].beat, f[i].triple);
+        f[i].h2 = 1.0f;
+        // cppcheck-suppress knownConditionTrueFalse ; H2 sets it when it lands; nullptr until then
+        if (BarCycle::h2Weight()) {
+            const float w = BarCycle::h2Weight()(f[i].bestPeriodF, f[i].bestMult);
+            BLINKY_ASSERT_ONCE(w > 0.0f && w <= 1.0f, "[FALLBACK] H2's factor outside (0, 1]: clamped");
+            f[i].h2 = w > 1.0f ? 1.0f : (w > 0.0625f ? w : 0.0625f);
+        }
+    }
+    rhythmSignals_.onBarDecision(signalFrame_, f, nf, trk, cycleF);
 }
 
 // ============================================================================

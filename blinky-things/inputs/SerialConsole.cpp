@@ -307,6 +307,8 @@ void SerialConsole::registerTrackerSettings() {
     settings_.registerUint8("plmembias", &audioCtrl_->patternLockMemBias, "tracker",
         "K_mem's bias b: memory weights max(H, 1e-3)^-b (plan 5.3; reported only; 0 = equal weights)",
         0, PatternLockSignal::MEM_BIAS_MAX, nullptr, false);
+    settings_.registerBool("barcycle", &audioCtrl_->barCycle, "tracker",
+        "Part C Design 1: bar-cycle filter picks K_soft's cycle (reported only; runtime only, off by default)");
 
     // Rhythm activation
     settings_.registerFloat("activationthreshold", &audioCtrl_->activationThreshold, "tracker",
@@ -1441,6 +1443,7 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
         audioCtrl_->patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;   // plan 4.27 (runtime only)
         audioCtrl_->patternLockMemBias = PatternLockSignal::MEM_BIAS;          // plan 5.3 (runtime only)
+        audioCtrl_->barCycle = false;                                          // Part C Design 1 (runtime only)
         // Pulse detection
         audioCtrl_->pulseOnsetFloor = AudioTracker::PULSE_ONSET_FLOOR_DEFAULT;
         audioCtrl_->fluxPeakWeight = OnsetPeakLevel::WEIGHT_DEFAULT;
