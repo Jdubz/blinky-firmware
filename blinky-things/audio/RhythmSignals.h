@@ -369,8 +369,10 @@ public:
 
     // g: today's period (frames; <= 0 = no candidate). srcLag/srcStr: each ACF source's best beat lag, the lag in
     // 20-80 frames (every one) where its normalized autocorrelation is largest, and that value (plan 4.6;
-    // AudioTracker::acfSnapshot).
-    void onDecision(uint32_t frame, float g, const int srcLag[3], const float srcStr[3]) {
+    // AudioTracker::acfSnapshot). tauIn: the tatum already measured for this decision (H2 on, at its snapshot: plan
+    // 5.3h), reported as is; nullptr (H2 off, the default): measured here on the window as it stands.
+    void onDecision(uint32_t frame, float g, const int srcLag[3], const float srcStr[3],
+                    const Tatum::Measured* tauIn = nullptr) {
         // A kick event at most 2 s back, inclusive (plan 4.5): age <= 125 frames.
         const bool evidence = hasEvidence(frame);
         float votes[6];   // the three sources, the two event votes, and the tatum's
@@ -392,7 +394,10 @@ public:
         haveAgree_ = evidence && agreement(g, votes, nv, agree_);
         haveAgreeLock_ = evidence && agreement(L_, votes, nv, agreeLock_);
         // The hi-hat grid (plan 4.16): tau on the window as it stands, its mark on today's period, and agree_t
-        {
+        if (tauIn) {
+            haveTau_ = tauIn->have;
+            if (haveTau_) tau_ = tauIn->tau;
+        } else {
             RsProfScope prof(RsProfile::TATUM);
             haveTau_ = tatum_.compute(tau_);
         }

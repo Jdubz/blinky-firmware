@@ -1,5 +1,5 @@
 #pragma once
-// Part C's Design 1: a bar-cycle filter for K_soft's cycle (docs/COUPLED_RHYTHM_PLAN_2026_12.md, Part C, "Design 1";
+// Part C's Design 1: a bar-cycle filter for K_soft's cycle (docs/COUPLED_RHYTHM_PLAN_2026_12.md, 5.3i, Part C's "Design 1";
 // owner-approved 2026-12-26). Reported only, behind the runtime setting `barcycle` (off: the chips' default) and the
 // harness's --bar-cycle=off|on. It sets no phase and no tempo: the tracker keeps its period in force, its phase, the
 // BPM, K_snare's cycle and K_gate's switch-rate cue. It chooses only the cycle K_soft folds on (K_soft itself and
@@ -64,8 +64,9 @@
 // constant on [0, 1] (Vovk 2001). At each cycle report, fixed share with a related-strategies prior (Herbster & Warmuth
 // 1998; Koolen & de Rooij 2013): w <- (1 - alpha) w + alpha pi, alpha = the tracker's cycle / 16 s (one switch per 16 s
 // of the tracker's cycles), pi the prior over the hypotheses present: RHO on the tracker's own family, (1 - RHO) /
-// (N - 1) on each other, each times H2's soft factor (the hi-hat grid's beat/tatum integer weight in (0, 1], from
-// h2Weight(); 1 until H2 provides it), normalised. A move within a family is free (octaves are collapsed). A cross-
+// (N - 1) on each other, each times H2's soft factor (TatumPeriod::factor at the decision's snapshot: 1 with no tatum,
+// else a Gaussian in the family's beat's distance in octaves from the tatum vote's binary family; held at 4 bits,
+// 1/16 to 1, so it is a prior factor and never a veto), normalised. A move within a family is free (octaves are collapsed). A cross-
 // family switch costs alpha. A new family enters at alpha pi (the share fixed share gives a strategy it switches to),
 // all of them at pi at the first decision. So weak evidence gives today's behaviour: the tracker's family, whose bar is
 // today's K_soft bar. The switching prior accumulates evidence on the fold's cycle; it is not a hold on the tracker's
@@ -138,14 +139,6 @@ public:
         uint8_t mult;   // the bar's beats: barMult(beat) (duple) or 3 barMult(3 beat) (triple)
         bool triple;
     };
-
-    // H2's soft prior factor (the hi-hat grid's beat/tatum integer weight, in (0, 1], for a candidate's period and
-    // multiplier): set by H2 when it lands (nullptr: 1 for every family). A function-local static: no state in R6.
-    typedef float (*H2Weight)(float periodF, int multiplier);
-    static H2Weight& h2Weight() {
-        static H2Weight f = nullptr;
-        return f;
-    }
 
     // --- the families (static: AudioTracker's decision) ---
     static bool within(float x, float y) { return fabsf(x - y) <= TOL * y; }

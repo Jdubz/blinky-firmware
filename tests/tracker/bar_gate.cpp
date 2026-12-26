@@ -1,6 +1,6 @@
 // Part C's Design 1, the bar-cycle filter for K_soft's cycle (blinky-things/audio/BarCycle.h): its synthetic gates on
 // the real tracker (the harness binary it is given), with answers known by construction. A hard gate: no screen of
-// Design 1 on real tracks until every scenario passes (docs/COUPLED_RHYTHM_PLAN_2026_12.md, Part C, "Design 1": the
+// Design 1 on real tracks until every scenario passes (docs/COUPLED_RHYTHM_PLAN_2026_12.md, 5.3i, Part C's "Design 1": the
 // thresholds were set there before the first run).
 //
 // The audio is tests/tracker/synth.py's kind, synthesized here in C++ (CLAUDE.md, "C++ Only"): its kick (a 120 -> 50 Hz

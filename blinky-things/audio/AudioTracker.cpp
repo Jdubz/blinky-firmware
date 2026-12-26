@@ -1017,6 +1017,35 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfBestDerived_ = false;
     // 4c (plan 5.3c): S1's lock as at this snapshot, for the whole decision (OFF on the chips: nothing kept)
     s1c_.begin(S1Cycle::mode(), rhythmSignalsEnabled ? S1Cycle::lockOf(rhythmSignals_) : 0.0f);
+    // H2 (plan 5.3h; TatumPeriod.h): the tatum on the high band's window at this snapshot, for the whole decision.
+    // Off (the default) measures nothing here; on, RhythmSignals' report at the decision reuses this measurement
+    // (signalsDecision), so a decision still measures tau once.
+    {
+        // tatumperiod is registered 0..MODES-1, so an out-of-range value is a bug: say so, and run off
+        BLINKY_ASSERT_ONCE(tatumPeriod < TatumPeriod::MODES, "[FALLBACK] tatumperiod out of range: off");
+        const TatumPeriod::Mode tm =
+            tatumPeriod < TatumPeriod::MODES ? static_cast<TatumPeriod::Mode>(tatumPeriod) : TatumPeriod::OFF;
+        float tau = 0.0f;
+        bool have = false;
+        // Design 1 reads the same tatum for H2's soft factor (barCycleDecision), so it measures it here too when on
+        if ((tm != TatumPeriod::OFF || barCycle) && rhythmSignalsEnabled) {
+            const uint32_t xTa = time_.costExceptions();
+            const uint32_t tTa = time_.costTicks();
+            have = rhythmSignals_.tatumWindow().compute(tau);
+            // cppcheck-suppress duplicateExpression ; a hardware counter read twice: it moves while compute runs
+            const uint32_t dTa = time_.costTicks() - tTa;
+            // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
+            rsSpan(RS_STAGE_TATUM, dTa, time_.costExceptions() == xTa);   // the hi-hat grid's tau (plan 4.16)
+            rsFrameUs_ += dTa;
+        }
+        tp_.begin(tm, have, tau);
+        barTauMeasured_ = barCycle && rhythmSignalsEnabled;
+        barTau_ = Tatum::Measured{barTauMeasured_ && have && tau > 0.0f, barTauMeasured_ && have ? tau : 0.0f};
+    }
+#ifdef BLINKY_HOST_HARNESS
+    acfSnapSignalFrame_ = signalFrame_;
+    acfScoredN_ = 0;
+#endif
 
     acfJobActive_ = true;
     acfJobDecided_ = false;
@@ -1109,11 +1138,19 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         acfCandScore_[c] = score;   // Design 1 (BarCycle.h): every scored candidate's score, for its families
         acfCandPeriodF_[c] = periodF;
 
+#ifdef BLINKY_HOST_HARNESS
+        acfScoredF_[acfScoredN_] = periodF;
+        acfScoredP_[acfScoredN_] = static_cast<int16_t>(cPeriod);
+        acfScoredM_[acfScoredN_] = static_cast<uint8_t>(cand.multiplier);
+        acfScoredS_[acfScoredN_++] = score;
+#endif
         // 4c (plan 5.3c): a candidate in S1's lock's family that beats the best kept there is kept too; the running
-        // best below stays every candidate's (S1 reads it)
+        // best below stays every candidate's. H2 (plan 5.3h): one the tatum supports that beats H2's kept best is
+        // kept too; while H2 acts, 4c sees only the candidates H2 supports (H2 is evidence: S1 reads its decision).
         const bool better = score > acfBestScore_;
-        const bool kept = s1c_.wants(periodF, score);
-        if (better || kept) {
+        const bool tKept = tp_.wants(periodF, cPeriod, cand.multiplier, score);
+        const bool kept = (!tp_.acting() || tp_.passes(periodF, cPeriod, cand.multiplier)) && s1c_.wants(periodF, score);
+        if (better || kept || tKept) {
             // Phase from epoch-fold peak position (where the main accent falls).
             // Parabolic interpolation on the 3 bins around the peak gives sub-frame
             // precision (~0.3% vs ~3% integer-bin at 120 BPM). Same technique used
@@ -1147,7 +1184,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
                 acfBestMultiplier_ = cand.multiplier;
                 acfBestDerived_ = cand.derived;
             }
-            if (kept) {
+            if (kept || tKept) {
                 S1Cycle::Best b;
                 b.score = score;
                 b.strength = cand.acfStrength;
@@ -1157,7 +1194,8 @@ void AudioTracker::acfScoreCandidates(int upTo) {
                 b.source = static_cast<uint8_t>(cSource);
                 b.multiplier = static_cast<uint8_t>(cand.multiplier);
                 b.derived = cand.derived;
-                s1c_.offer(b);
+                if (kept) s1c_.offer(b);
+                if (tKept) tp_.offer(b);
             }
         }
     }
@@ -1258,8 +1296,27 @@ void AudioTracker::acfDecide() {
     // Any candidates a shortened schedule left unscored (runAcfJob slots).
     if (acfNextCand_ < acfNumCands_) acfScoreCandidates(acfNumCands_);
 
-    // 4c (plan 5.3c; S1Cycle.h): S1 reads the unfiltered best (0: no candidate); the period in force is the best kept
-    // in S1's lock's family while it has one, else today's (abstain, no lock, or the switch off: the chips).
+#ifdef BLINKY_HOST_HARNESS
+    const float unfilteredF = acfBestScore_ < 0.0f ? 0.0f : acfBestPeriodF_;
+#endif
+    // H2 (plan 5.3h; TatumPeriod.h): the best the tatum supports, while it is present and one was scored; else today's
+    // (absent, abstain, or the switch off: the chips' default).
+    tp_.decide();
+    if (const TatumPeriod::Best* in = tp_.inForce()) {
+        acfBestScore_ = in->score;
+        acfBestStrength_ = in->strength;
+        acfBestPeriod_ = in->period;
+        acfBestPeriodF_ = in->periodF;
+        acfBestAccentBin_ = in->accentBin;
+        acfBestSource_ = in->source;
+        acfBestMultiplier_ = in->multiplier;
+        acfBestDerived_ = in->derived;
+    } else if (tp_.action() == TatumPeriod::A_NONE) {
+        acfBestScore_ = -1.0f;   // mutant 2 (no abstain): no candidate in force, the last period kept
+    }
+    // 4c (plan 5.3c; S1Cycle.h): S1 reads the decision before its own filter, H2's (0: no candidate); the period in
+    // force is the best kept in S1's lock's family while it has one, else that decision (abstain, no lock, or the
+    // switch off: the chips).
     const float s1Unfiltered = acfBestScore_ < 0.0f ? 0.0f : acfBestPeriodF_;
     s1c_.decide();
     if (const S1Cycle::Best* in = s1c_.inForce()) {
@@ -1274,6 +1331,14 @@ void AudioTracker::acfDecide() {
     } else if (s1c_.choice() == S1Cycle::C_NONE) {
         acfBestScore_ = -1.0f;   // mutant 2 (no abstain): no candidate in force, the last period kept
     }
+#ifdef BLINKY_HOST_HARNESS
+    if (tatumPeriodHook_) {
+        const TatumPeriodTrace tr{acfSnapSignalFrame_, &tp_, acfScoredF_, acfScoredP_, acfScoredM_, acfScoredS_,
+                                  acfScoredN_, unfilteredF, s1Unfiltered,
+                                  acfBestScore_ < 0.0f ? 0.0f : acfBestPeriodF_};
+        tatumPeriodHook_(tatumPeriodCtx_, tr);
+    }
+#endif
 
     const uint32_t tRefine = costNow();
     const float bestScore = acfBestScore_;
@@ -1539,13 +1604,10 @@ void AudioTracker::barCycleDecision(float cycleF) {
         acfMetre(f[i].beat, d, var);
         f[i].triple = BarCycle::triple(d, var);
         f[i].mult = BarCycle::barBeats(f[i].beat, f[i].triple);
-        f[i].h2 = 1.0f;
-        // cppcheck-suppress knownConditionTrueFalse ; H2 sets it when it lands; nullptr until then
-        if (BarCycle::h2Weight()) {
-            const float w = BarCycle::h2Weight()(f[i].bestPeriodF, f[i].bestMult);
-            BLINKY_ASSERT_ONCE(w > 0.0f && w <= 1.0f, "[FALLBACK] H2's factor outside (0, 1]: clamped");
-            f[i].h2 = w > 1.0f ? 1.0f : (w > 0.0625f ? w : 0.0625f);
-        }
+        // H2's soft factor at the snapshot's tatum (BarCycle.h, "WEIGHTS"): (0, 1] by construction
+        const float w = TatumPeriod::factor(barTau_, f[i].beat);
+        BLINKY_ASSERT_ONCE(w > 0.0f && w <= 1.0f, "[FALLBACK] H2's factor outside (0, 1]: read as 1");
+        f[i].h2 = w > 0.0f && w <= 1.0f ? w : 1.0f;
     }
     rhythmSignals_.onBarDecision(signalFrame_, f, nf, trk, cycleF);
 }
@@ -1630,7 +1692,12 @@ void AudioTracker::signalsDecision(float periodF) {
     const uint32_t vo0 = RsProfile::acc()[RsProfile::VOTES];
     const uint32_t ta0 = RsProfile::acc()[RsProfile::TATUM];
     const uint32_t tRs = time_.costTicks();
-    rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_);
+    // H2 on (plan 5.3h) or Design 1 on (BarCycle.h, plan 5.3i): the tatum measured at this decision's snapshot,
+    // reused (its cost counted there, in the same stage); both off: measured here, as before
+    const bool h2On = tp_.currentMode() != TatumPeriod::OFF;
+    const Tatum::Measured pre = h2On ? Tatum::Measured{tp_.hasTau(), tp_.tau()} : barTau_;
+    const bool reuse = h2On || barTauMeasured_;
+    rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_, reuse ? &pre : nullptr);
     const uint32_t dDe = time_.costTicks() - tRs;
     const uint32_t vo = RsProfile::acc()[RsProfile::VOTES] - vo0;
     const uint32_t ta = RsProfile::acc()[RsProfile::TATUM] - ta0;

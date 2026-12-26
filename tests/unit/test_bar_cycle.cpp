@@ -1,6 +1,6 @@
 /**
  * Part C's Design 1, the bar-cycle filter for K_soft's cycle (blinky-things/audio/BarCycle.h, PatternLockSignal's
- * barStep and softBarF; docs/COUPLED_RHYTHM_PLAN_2026_12.md, Part C, "Design 1"), native C++: known answers by
+ * barStep and softBarF; docs/COUPLED_RHYTHM_PLAN_2026_12.md, 5.3i, Part C's "Design 1"), native C++: known answers by
  * construction.
  *
  *   1. The families: the octave collapse (30, 60 x2, 120 x4 and 60 x1 are one family, 45 another), the 4% edge across
@@ -10,7 +10,7 @@
  *   3. The weights: the first decision at the prior (0.6, 0.2, 0.2 for three families, the tracker's first), one Hedge
  *      step (lw -= 2 x loss) by hand, one fixed-share step (w <- 0.9 w + 0.1 pi at a 100-frame cycle) by hand, alpha's
  *      rule, a new family entering at alpha x pi; two families with the same bar merged (summed weight, the tracker's
- *      slot kept, else the heavier).
+ *      slot kept, else the heavier); H2's soft factor in the prior at 4 bits, and TatumPeriod::factor's answers.
  *   4. The fallback: with no scores the choice is the tracker's family, and follows it when the tracker's family
  *      changes; a decision's families matched within the family keep their slots and weights.
  *   5. The return: after a run where one hypothesis wins, the other wins within 8 rounds of the evidence turning.
@@ -41,6 +41,7 @@
 #endif
 #include "audio/BarCycle.h"
 #include "audio/PatternLockSignal.h"
+#include "audio/TatumPeriod.h"
 
 static int failures = 0;
 #define CHECK(cond, ...)                                    \
@@ -181,6 +182,29 @@ static void testWeights() {
     c.onDecision(300, g, 4, 0, 50.0f);
     CHECK(c.count() == 4 && near(c.logWeight(3), std::log(0.05 * 0.5 / 3.0), 1e-4), "a new family's entry: %g",
           (double)c.logWeight(3));
+    // H2's soft factor times the prior, held at 4 bits (1/16 to 1): 1, 0.5 and 1e-6 (read as 1/16, never a veto)
+    BarCycle q;
+    q.setOn(true);
+    BarCycle::Family hf[] = {fam(32.0f), fam(24.0f), fam(21.0f)};
+    hf[1].h2 = 0.5f;
+    hf[2].h2 = 1e-6f;
+    q.onDecision(0, hf, 3, 0, 32.0f);
+    q.weights(w);
+    {
+        const double p0 = 0.5, p1 = 0.5 / 3.0 * 0.5, p2 = 0.5 / 3.0 / 16.0, P = p0 + p1 + p2;
+        CHECK(near(q.h2(1), 0.5) && near(q.h2(2), 1.0 / 16.0) && near(w[0], p0 / P) && near(w[1], p1 / P) &&
+                  near(w[2], p2 / P),
+              "H2's factor in the prior: %g %g %g", (double)w[0], (double)w[1], (double)w[2]);
+    }
+    // TatumPeriod::factor, the factor AudioTracker passes: 1 with no tatum, 1 on the tatum's binary family, small at 3:2
+    {
+        const Tatum::Measured none{false, 0.0f}, t{true, 8.0f};
+        const float on = TatumPeriod::factor(t, 4.0f * Tatum::vote(8.0f));
+        const float off = TatumPeriod::factor(t, 1.5f * Tatum::vote(8.0f));
+        CHECK(TatumPeriod::factor(none, 30.0f) == 1.0f && near(on, 1.0) && off > 0.0f && off < 1e-3,
+              "H2's factor: no tatum %g, the family %g, 3:2 %g", (double)TatumPeriod::factor(none, 30.0f), (double)on,
+              (double)off);
+    }
     // the same bar from two families (three beats of 26.8 twice, eight of 20.1: 160.8 frames) is one
     // hypothesis, its weight the sum: the tracker's slot kept
     BarCycle m;
