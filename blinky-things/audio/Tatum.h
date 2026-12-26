@@ -17,15 +17,22 @@
 //           (C[0]/n). Samples are SlidingAcf's Q24, so every lag sum is exact in int64. Each lag is summed from scratch
 //           when tau is asked for (at a decision), only at the lags the search reads. A running table of the 82 lags
 //           would cost 656 B more for less CPU than this needs.
-//   tau     the shortest lag in TAU_MIN..TAU_MAX where r has a local maximum at or above R_FLOOR, with harmonic support:
-//           r reaches H_FLOOR within one lag of 2 tau and of 4 tau. It is refined by the parabola through its
+//   mass    a peak's height at about lag c: the larger of the two adjacent pairs holding c (each pair the sum of its two
+//           lags when both are positive, else the larger). A period between two lags puts each pair of pulses on one
+//           lag or the other in shares set by the fraction, so a single lag reads only part of the peak; the pair
+//           reads all of it at any fraction (plan 4.16, the fractional-lag fix of 2026-12-26).
+//   tau     the shortest lag in TAU_MIN..TAU_MAX where r has a local maximum whose mass reaches R_FLOOR, with harmonic
+//           support: the mass at 2 tau and at 4 tau (rounded) reaches H_FLOOR. It is refined by the parabola through its
 //           neighbours, then again at the largest multiple that has its own peak in TAU_MIN..TAU_MAX (integer lags
 //           sample a fractional period's peak coarsely, and the error divides by the multiple).
 //   ok(P)   P halved until it is at most 80 frames (a held 2-beat cycle or a bar counts as its beat's family, R5), is
 //           k tau for k in {2, 3, 4, 6, 8} within 4% (cross-multiplied, as RhythmSignals::within).
 //   vote    tau doubled until it is at least 20 frames: in its beat's family by construction.
-// The floors were set on synthetic room noise (A9, seeds 0-4, device level), never on the reviews: its largest r over
-// the search reached 0.35, and the floors are the next multiple of 0.05 above that.
+// The floors were set on synthetic room noise (A9, seeds 0-4, device level), never on the reviews: each is the lowest
+// multiple of 0.05 at which tau is absent on every full window of every seed (0.40; at 0.35 tau appears on up to 0.5%
+// of windows). The single-lag floors (2026-12-24) were the next multiple above the largest single r (0.35); the pair
+// mass reads room noise higher (0.41-0.51, its flux correlated over adjacent frames), so it is the joint test that
+// keeps the noise out, not each floor alone.
 //
 // The one implementation (owner, 2026-12-09): C++, on both chips (plan 4.16, section 9).
 // RAM: 1032 B (the Q24 ring). R6 rose to 5 KB for it (owner, 2026-12-24).
@@ -45,7 +52,7 @@ public:
     static constexpr int WINDOW = 256;            // frames: 4.096 s, Seppaenen 2006's 512 samples at 125 Hz
     static constexpr int TAU_MIN = TATUM_MUTANT == 1 ? 20 : 4;   // mutant 1: the beat range
     static constexpr int TAU_MAX = TATUM_MUTANT == 1 ? 40 : 20;  // a 16th at 187 BPM to an 8th at 94 BPM
-    static constexpr int LAG_MAX = 4 * TAU_MAX + 1;              // 4 tau at TAU_MAX, and one lag past it
+    static constexpr int LAG_MAX = 4 * TAU_MAX + 3;  // 4 tau0 rounds to at most 82 (tau0 <= 20.5), its pair reads 83
     static constexpr float R_FLOOR = TATUM_MUTANT == 4 ? -1.0f : 0.40f;
     static constexpr float H_FLOOR = TATUM_MUTANT == 4 ? -1.0f : 0.40f;
     static constexpr float ZERO_LAG_MIN = 1e-10f;  // C[0] below this: silence or a constant (as the tempo ACF)
@@ -77,7 +84,7 @@ public:
         if (!(r.c0 >= ZERO_LAG_MIN)) return false;
         int lag = 0;
         for (int L = TAU_MIN; L <= TAU_MAX && !lag; L++) {
-            if (isPeak(r, L) && r.at(L) >= R_FLOOR && (TATUM_MUTANT == 5 || supported(r, parabola(r, L)))) lag = L;
+            if (isPeak(r, L) && mass(r, L) >= R_FLOOR && (TATUM_MUTANT == 5 || supported(r, parabola(r, L)))) lag = L;
         }
 #if TATUM_MUTANT == 2
         // mutant 2: the largest qualifying peak instead of the shortest
@@ -175,20 +182,32 @@ public:
     static_assert((WINDOW & (WINDOW - 1)) == 0, "the window is a power of two (sample's mask)");
 
     static bool isPeak(R& r, int L) { return r.at(L) > r.at(L - 1) && r.at(L) >= r.at(L + 1); }
-    // At each multiple m in {2, 4} of tau0, r reaches H_FLOOR at a lag within one of m tau0 (rounded).
+    // The two adjacent lags L and L + 1 together: their sum when both are positive, else the larger.
+    static float pair(R& r, int L) {
+        const float a = r.at(L), b = r.at(L + 1);
+        return a > 0.0f && b > 0.0f ? a + b : (a > b ? a : b);
+    }
+    // The height of the peak at about lag c: the larger of the two pairs holding c (lags c - 1 .. c + 1, as before).
+    // A pulse train whose period falls between two lags puts each pair of pulses on one lag or the other, in shares
+    // set by the fraction, so one lag reads only part of the peak (16ths at 13.25 frames: 0.39 at lags 26 and 27,
+    // 0.68 at 26 for 13.0) and presence swung 0-1 on the sub-frame fraction alone. The pair holds the whole peak at
+    // any fraction. Mutant 9: the single largest lag (before 2026-12-26).
+    static float mass(R& r, int c) {
+        if (TATUM_MUTANT == 9) {
+            float best = r.at(c);
+            if (r.at(c - 1) > best) best = r.at(c - 1);
+            if (r.at(c + 1) > best) best = r.at(c + 1);
+            return best;
+        }
+        const float lo = pair(r, c - 1), hi = pair(r, c);
+        return lo > hi ? lo : hi;
+    }
+    // At each multiple m in {2, 4} of tau0, the peak's height at m tau0 (rounded) reaches H_FLOOR.
     static bool supported(R& r, float tau0) {
         static const int M[2] = {2, 4};
         for (int m : M) {
             const int c = static_cast<int>(floorf(static_cast<float>(m) * tau0 + 0.5f));
-            float best = -2.0f;
-            bool any = false;
-            for (int L = c - 1; L <= c + 1; L++) {
-                if (L <= 0 || L > LAG_MAX) continue;
-                const float v = r.at(L);
-                if (!any || v > best) best = v;
-                any = true;
-            }
-            if (!any || best < H_FLOOR) return false;
+            if (c < 2 || mass(r, c) < H_FLOOR) return false;
         }
         return true;
     }

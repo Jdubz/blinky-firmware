@@ -8,7 +8,7 @@
  *
  * Must-fail mutants (TATUM_MUTANT, CI builds each): 1 the beat-range search, 2 the largest peak instead of the
  * shortest, 3 no refinement at a multiple, 4 no floor, 5 no harmonic support, 6 no reduction, 7 no tolerance, 8 an
- * undoubled vote.
+ * undoubled vote, 9 a peak's height read at its single largest lag (the fractional-lag defect).
  *
  *   g++ -std=c++17 -Wall -Wextra -Werror -O1 -Iblinky-things tests/unit/test_tatum.cpp -o build/test_tatum
  */
@@ -67,6 +67,17 @@ static std::vector<float> train(double period, int n = 1200, double amp = 0.03, 
         x[i + 1] += a * f;
     }
     return std::vector<float>(x.begin(), x.end());
+}
+
+// Pulses every `period` frames from frame 3, each on the one frame nearest its time (no split), at amplitude 0.03 over
+// a floor |N(0, noise)|: what an onset between two frames does to a frame-rate flux when the band's attack is sharp.
+static std::vector<float> nearest(double period, double noise, uint64_t seed, int n = 1200) {
+    Rng rng(seed);
+    std::vector<float> x(n);
+    for (int i = 0; i < n; i++) x[i] = static_cast<float>(std::fabs(rng.normal() * noise));
+    for (double t = 3.0 + 0.37 * static_cast<double>(seed); t < n - 2; t += period)
+        x[static_cast<int>(std::floor(t + 0.5))] += 0.03f;
+    return x;
 }
 
 // A flam on each beat: two hits `gap` frames apart, the second at 0.8.
@@ -219,6 +230,50 @@ static void testSupported() {
     CHECK(!Tatum::supported(r, 7.3f), "no support at 2 tau");
 }
 
+// The fractional-lag defect (plan 4.16, 2026-12-26): a period between two lags splits its peak across them, so read at
+// one lag tau's presence swung 0.01-1.00 on the sub-frame fraction alone (16ths at 13.0-13.75 frames, noise 0.01: 0.01
+// at 13.25, 13.5 and 13.75). Read as the pair's mass it is the same at every fraction: present on at least 90% of the
+// settled frames of each of four seeds at each fraction, within 3% wherever present. (Not L1's 1%: at 13.5 the rounded
+// pulses alternate 13- and 14-frame gaps, so the peak is flat over two lags and the parabola errs by up to 2.5%; no
+// multiple of it is in the search range to refine at.)
+static void testFractional() {
+    for (double period : {13.0, 13.25, 13.5, 13.75}) {
+        int n = 0, present = 0;
+        double worst = 0.0;
+        for (uint64_t seed = 0; seed < 4; seed++) {
+            const std::vector<float> v = series(nearest(period, 0.01, seed));
+            for (size_t i = 300; i < v.size(); i++) {
+                n++;
+                if (!(v[i] > 0.0f)) continue;
+                present++;
+                worst = std::fmax(worst, std::fabs(v[i] / period - 1.0));
+            }
+        }
+        CHECK(present >= 0.9 * n && worst <= 3 * ACC, "a %.2f-frame grid between lags: present on %d of %d, worst %.2f%%",
+              period, present, n, worst * 100);
+    }
+    // by hand: a peak split over two lags is the pair's whole height; a negative neighbour doesn't lower a lone peak
+    Tatum t;
+    for (int i = 0; i < Tatum::WINDOW; i++) t.push(0.0f);
+    Tatum::R r(t);
+    auto set = [&](int L, float v) {
+        r.r[L] = v;
+        r.done[L >> 3] |= static_cast<uint8_t>(1u << (L & 7));
+    };
+    for (int L = 0; L <= Tatum::LAG_MAX; L++) set(L, 0.0f);
+    set(26, 0.22f); set(27, 0.20f);
+    CHECK(std::fabs(Tatum::mass(r, 27) - 0.42f) < 1e-6f && std::fabs(Tatum::mass(r, 26) - 0.42f) < 1e-6f,
+          "a split peak's mass is the pair's sum (%.3f, %.3f)", Tatum::mass(r, 26), Tatum::mass(r, 27));
+    set(40, 0.5f); set(41, -0.2f); set(39, -0.1f);
+    CHECK(std::fabs(Tatum::mass(r, 40) - 0.5f) < 1e-6f, "a lone peak's mass is its own height (%.3f)", Tatum::mass(r, 40));
+    set(7, 0.5f); set(14, 0.21f); set(15, 0.21f); set(29, 0.5f);   // 2 x 7.3 = 14.6 -> 15, split over 14 and 15
+    CHECK(Tatum::supported(r, 7.3f), "support split over two lags at 2 tau");
+    set(14, 0.0f);
+    CHECK(!Tatum::supported(r, 7.3f), "half of it is under the floor");
+    // the largest multiple reaches past 4 TAU_MAX: tau0 20.5 rounds 4 tau0 to 82, whose pair reads 83
+    static_assert(Tatum::LAG_MAX >= 83, "the pair at 4 tau0 = 82 is inside R");
+}
+
 static void testOkVoteFamily() {
     const float tau = static_cast<float>(B128 / 4);
     struct { float mult; bool ok; } cases[] = {{4, true}, {6, true}, {5, false}, {4.2f, false}, {4.1f, true},
@@ -252,6 +307,7 @@ int main() {
     testWindowAndCausality();
     testKnownAnswers();
     testSupported();
+    testFractional();
     testOkVoteFamily();
     std::printf("sizeof(Tatum) %zu B\n", sizeof(Tatum));
     if (failures) {
