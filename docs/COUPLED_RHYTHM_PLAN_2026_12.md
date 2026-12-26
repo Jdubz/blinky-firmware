@@ -93,7 +93,7 @@ Everything else is reported only:
 | 4d | The picker's pattern bias scaled by Q, shaped by S3's `p_b`. **Built behind a host switch 2026-12-26** (§5.3e: `PatternBias.h` in the picker, `--bias-q`; Q in place of conf, capped at today's 1.3, `p_b` one-sided; R6 unchanged). Host screen 2026-12-26: primary (4d q − today) onDrum −0.002 [−0.005, +0.000], kickR50 −0.000, snareR50 +0.001: not met, neither moves; qpb trades precision −0.003 for recall +0.002; β 0.6 onDrum +0.008 [+0.002, +0.014] (Holm p 0.08), but at equal strength Q's gate loses to conf's (−0.009): its gain is the strength. The bias helps on 17 of 18 tracks (today − off drumF +0.012), low-Q ones included, so the gate removes help. PL records byte-identical (198 of 198). No chip setting | Drum precision without recall loss |
 | 4f | Phase correction weighted by S5, with a bounded gain and its stability test (loop L7). **Built behind a host switch 2026-12-26** (§5.3f: `PhaseS5.h`, `--phase-s5`; each kick event moves the phase by w (100 ms/π) sin(π d/100 ms), w S5's live synchrony, and the fold's pull falls to 0.3 (1 − w); R6 unchanged). L7 (the A7 step, `l7_step.cpp`, CI) passes on every seed (from the 5th kick 0.85 frame; today's 2.35 fails). Host screen 2026-12-26: not met. T2 +0.000 [−0.004, +0.004], T3 −0.001 [−0.003, +0.000]; PL_f K_gate +0.014 [−0.001, +0.033], K_q +0.007, K_mem b = 0 −0.002. The gate is mostly closed on the reviews (mean w 0.21, the kick events 105 ms from the fold's predicted kicks); K_gate's change is its switch, not the phase (the fold's PL +0.000). No chip setting | T2, PL |
 | 4e | The verifier as a vote: picks with pHit < 0.1 dropped, the pattern bias kept (owner, 2026-12-26). **Built behind a setting 2026-12-26** (§5.3g: `VerifierVote.h`, `verifiervote` 0 off, 1 wait, 2 early; R6 +4 B). pHit is decided 2 frames after the pick, so wait holds every scored pick 32 ms, and early emits at once those whose early logit already clears the cut by the late part's 5% quantile. Host screen 2026-12-26: early − today drum F +0.092 [+0.048, +0.136], 14/4, Holm p 0.003: **passes**; wait +0.071 [+0.003, +0.130], Holm p 0.050: a near miss. Both +0.115 to +0.118 at their own lag; the box's latency check moves +31 to +32 ms (its strict rule blocks past 30). PL records byte-identical (144/144). Chip job: `verifiervote` 0 against 2 (and 1) | Drum F; the latency is the owner's call |
-| H2 | The hi-hat grid (tatum) as period evidence: the candidates whose beat isn't a binary multiple of the grid are removed where the tatum is present, today's choice elsewhere. **Built 2026-12-26 behind the chip setting `tatumperiod`** (§5.3h: `TatumPeriod.h` in AudioTracker's decision path, `--tatum-period=off\|beat\|period`; the beat, not the whole period, so no metre is assumed; R6 unchanged). Host screen pre-registered in §5.3h | PL, flips a minute |
+| H2 | The hi-hat grid (tatum) as period evidence: the candidates whose beat isn't a binary multiple of the grid are removed where the tatum is present, today's choice elsewhere. **Built 2026-12-26 behind the chip setting `tatumperiod`** (§5.3h: `TatumPeriod.h` in AudioTracker's decision path, `--tatum-period=off\|beat\|period`; the beat, not the whole period, so no metre is assumed; R6 unchanged). Host screen 2026-12-26 (on the fractional-lag fix, §4.16): not met, PL_f K_gate +0.009 [+0.000, +0.020] (11 won, 5 lost; garage +0.089, trap −0.020, where the 3-3-2 makes 1.5 beats a real local period), K_q +0.007, K_mem b = 0 +0.010, T2 +0.007 [+0.001, +0.013]. τ present on 55% of decisions, H2 moves 6%. Enters part C through `tatumperiod`; its soft factor `TatumPeriod::factor` is for Design 1 | PL, flips a minute |
 
 4a (Q gating LED effects) stays parked with the LEDs.
 
@@ -3552,6 +3552,33 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
   - A near miss (CI spanning 0) is judged on its mechanism plus the CIs: where H2 acts, where it moves the period, and whether those tracks gain. It is never shelved on the margin alone.
 - **The mic risk:** host clean-audio gains reversed on the chips three times (K_soft, K_mem, K_q). The tatum reads the 2–8 kHz band, which the chips' mics hear through the room. There τ may be absent more often (H2 then abstains: today's choice) or present at a wrong grid (H2 then filters wrongly). A chip job decides, and it reports H2's action shares per chip.
 - **What follows, whatever the screen shows:** H2 enters part C as an item through `tatumperiod` (both modes). No box job runs from this screen. The box's chip jobs must learn to set `tatumperiod`, as they did for `plvariant` (blinky_time#636, #637).
+
+**Tests run before any number (2026-12-26):**
+- **Unit:** `test_tatum_period` at −O1 and −Ofast under UBSan; mutants 1–7 each fail it.
+- **Scenes:** pass on seeds 0–3 (UBSan harness). On SYNC, off is cross-family on 57–91% of decisions and beat on none. On BARE, τ is absent and both modes are byte-identical to off. On STOP, from 36 s H2 is today's choice. Harness mutants 3 and 4 fail the scenes through the invariants.
+- **L4:** 162 of 162 runs (18 reviews × 9 variants, switch absent and off) are byte-identical to the base, on every dump and on stderr. The base was staging before the fix and staging + the fix after it.
+- **On-mode invariants:** 90 UBSan runs (18 reviews × K_gate beat, K_gate period, K_q beat, K_mem b = 0 beat, and K_q beat with `--s1-cycle=1`) with no violation. An ASan (`-no-pie`) run of K_q + H2 + 4c on two tracks is clean.
+- `restored_402.patch` applies. The L7 step's output is byte-identical to staging's after the shared synthesis moved to `scene_synth.h`.
+
+**The screen, run twice.** The pre-registered run used staging's tatum. The owner then accepted the research that found its fractional-lag defect (§4.16, the fix of 2026-12-26), and the screen was run again on the fixed tatum with nothing else changed. **The second run is the record:** the first measured H2 through a defect that left τ absent where the hats sit between two frame lags.
+
+| PL_f, mean over 18 [95% CI by track] | Before the fix | After the fix (the record) |
+|---|---|---|
+| **Primary: K_gate +H2 − K_gate** | +0.005 [−0.000, +0.012], 8 won 5 lost | **+0.009 [+0.000, +0.020], 11 won 5 lost, p 0.079** |
+| K_q +H2 − K_q | +0.005 [+0.001, +0.011] | +0.007 [−0.000, +0.017], q 0.29 |
+| K_mem b = 0 +H2 − K_mem b = 0 | +0.005 [−0.007, +0.015] | +0.010 [−0.007, +0.026], q 0.42 |
+| the fold +H2 − the fold | +0.004 [+0.002, +0.008], q 0.044 | +0.003 [−0.004, +0.009], q 0.42 |
+| K_gate +H2 period − K_gate | +0.007 [+0.000, +0.014] | +0.010 [+0.000, +0.022], q 0.25 |
+| T2, K_gate +H2 − K_gate | +0.001 [−0.001, +0.003] | +0.007 [+0.001, +0.013], q 0.16 |
+| family flips a minute, K_gate +H2 − K_gate | −1.21 [−2.40, −0.16] | −0.91 [−2.86, +0.83], q 0.42 |
+| H2's shares (absent / kept / moved) | 0.67 / 0.32 / 0.03 | 0.45 / 0.54 / 0.06 |
+
+**Against the rule: not met.** The mean is +0.009 against the bar's +0.03; the CI's lower end is +0.000. It is not a near miss on the margin: the CI's upper end, +0.020, is below the bar. The mechanism is the expected one, though:
+- **Gains come where H2 moves the period.** garage-uk-2step +0.089 (moved on 25% of decisions; flips 20.3 → 10.5 a minute), breakbeat-drive +0.035 (flips 11.4 → 5.4), dnb-liquid +0.019, dubstep +0.014, amapiano +0.010 (flips 12.1 → 2.6).
+- **The one real loss is edm-trap-electro, −0.020.** The fix made its grid visible (τ on 53% of decisions, moved on 17%), and its flips rose from 14.2 to 20.4 a minute. Its kick is the 3-3-2, so 1.5 beats is a genuine local period there, which H2 forbids. That is §4.16's named risk ("whether trap's 3-3-2 makes ×1.5 a genuine local period that H2 forbids"), now measured. It is a later investigation, not a veto. The other losses are −0.005 or smaller.
+- Where τ is present and today's period is already in the family (techno, trance), H2 keeps today's choice and changes nothing.
+
+**What follows:** as pre-registered, H2 enters part C through `tatumperiod`, both modes, beside the soft factor for Design 1. The mic risk stands: the chips hear the 2–8 kHz band through the room, and the gains above are on clean audio.
 
 ### 5.4 Loops: each one and why it is safe
 
