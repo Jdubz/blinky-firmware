@@ -3493,7 +3493,7 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 
 **Cost:**
 - **R6:** `BarCycle` is 64 B in PatternLockSignal (4 × 12 B of hypotheses, 8 B of the spread fold's sums, 8 B shared). `rsBytes` goes from 5112 to 5176 B. The R6 assert is raised by 56 B, from 5120 to 5176 B, within the owner's +64 B for this design alone. The fold's scratch is AudioTracker's PLP buffers, which are free between calls, as K_mem's.
-- **CPU:** one hypothesis's fold a frame at most, at most 64 (bin, epoch) reads a frame, in two passes (the fold's mean, then the score). Each epoch's first candidate is found by binary search. It runs only when the setting is on. Measured below; the bar is about 0.5 ms extra in the worst frame on the nRF52840, and its frame-clock check still passes.
+- **CPU:** one hypothesis's fold a frame at most, at most 64 (bin, epoch) reads a frame, in two passes (the fold's mean, then the score). Each epoch's first candidate is found by binary search. It runs only when the setting is on. The bar is about 0.5 ms extra in the worst frame on the nRF52840, with the frame-clock check passing with the setting on. Below is the host estimate; no chip has run it on yet.
 
 **Tests (before any real-track number):**
 - **Units** (`tests/unit/test_bar_cycle.cpp`, −O1 and −Ofast, UBSan; known answers by construction):
