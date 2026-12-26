@@ -15,8 +15,13 @@
 // exit 1 (the table and comparisons printed) when any run failed its checks, a playback failed, or a comparison is
 // unpaired (a track scored for one row and not the other) or empty.
 //
+// --verifier: the onset verifier's shadow numbers instead (docs/ONSET_VERIFIER_DESIGN_2026_12.md section 6, step 3; the
+// rules are tests/tracker/chip_verifier.h's): per chip each pick's vp from the stream, its truth from the drum score,
+// the pooled AUROC, drum F at the cut-offs, the repeats and the registered verdict. --verifier-diag: the vp recovery's
+// counts only. Exit 1 when a run fails its checks (drum F not the box's), 2 on a malformed bundle.
+//
 //   g++ -std=c++17 -O2 -pthread -I<corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/chip_pl.cpp -o build/chip_pl
-//   build/chip_pl [--corpus corpus/edm] [--compare K_mem:b7 K_gate ...] [--jobs N] [--json out.json] DIR [DIR ...]
+//   build/chip_pl [--corpus corpus/edm] [--compare K_mem:b7 K_gate ... | --verifier] [--jobs N] [--json out.json] DIR ...
 
 #include <algorithm>
 #include <atomic>
@@ -34,6 +39,7 @@
 #include <vector>
 
 #include "chip_pl.h"
+#include "chip_verifier.h"
 
 namespace {
 
@@ -55,11 +61,12 @@ struct Args {
     std::vector<std::string> dirs;
     std::vector<std::pair<cpl::Row, cpl::Row>> compare;
     unsigned jobs = 0;
+    int verifier = 0;   // 1: --verifier-diag (the vp recovery's counts only), 2: --verifier (the step 3 study)
 };
 
 int usage(const char* a0) {
     std::fprintf(stderr,
-                 "usage: %s [--corpus DIR] [--compare ROW ROW ...] [--jobs N] [--json PATH] DIR [DIR ...]\n"
+                 "usage: %s [--corpus DIR] [--compare ROW ROW ...] [--verifier | --verifier-diag] [--jobs N] [--json PATH] DIR [DIR ...]\n"
                  "  a ROW is a variant (K, K_freeze, K_hold, K_snare, K_soft, K_gate) or K_mem:bN (N 0..16)\n",
                  a0);
     return 2;
@@ -72,6 +79,188 @@ std::string lagCell(const cpl::ChipScore& c) {
 }
 
 Value scoreJson(const bs::RunScore& r) { return r.as_dict(false); }
+
+// ---- --verifier / --verifier-diag: the onset verifier's shadow numbers (tests/tracker/chip_verifier.h) ----
+
+std::string pct(double x) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.1f%%", 100 * x);
+    return b;
+}
+
+int runVerifier(const Args& a, const std::vector<fs::path>& files) {
+    std::vector<cpv::Run> runs;
+    std::vector<std::vector<cpv::Run>> results(files.size());
+    std::atomic<size_t> next{0};
+    std::string fatal;
+    std::mutex mu;
+    auto work = [&]() {
+        for (;;) {
+            const size_t i = next++;
+            if (i >= files.size()) return;
+            try {
+                const std::string name = files[i].filename().string();
+                const std::string raw =
+                    endsWith(name, ".gz") ? cpl::gunzip(files[i].string()) : bs::json::read_file(files[i]);
+                const Value b = bs::json::parse(raw);
+                const cpl::Unit u = cpl::parseUnit(b, name);
+                if (u.failed) throw std::runtime_error(name + ": a failed playback (" + u.failedWhy + ")");
+                const bs::DrumLabels labels = cpv::segmentLabels(a.corpus, u);
+                const Value& chips = b.at("chips");
+                for (size_t k = 0; k < chips.size(); k++)
+                    results[i].push_back(cpv::scoreRun(u, chips.keys()[k], chips.values()[k], labels));
+            } catch (const std::exception& e) {
+                std::lock_guard<std::mutex> g(mu);
+                if (fatal.empty()) fatal = e.what();
+            }
+        }
+    };
+    std::vector<std::thread> pool;
+    for (unsigned j = 0; j < std::min<size_t>(a.jobs, files.size()); j++) pool.emplace_back(work);
+    for (auto& t : pool) t.join();
+    if (!fatal.empty()) {
+        std::fprintf(stderr, "chip_pl --verifier: %s\n", fatal.c_str());
+        return 2;
+    }
+    for (auto& r : results) runs.insert(runs.end(), r.begin(), r.end());
+    std::set<std::tuple<std::string, std::string, int>> seen;
+    std::set<std::string> chips;
+    int errors = 0;
+    for (const auto& r : runs) {
+        if (!seen.insert({r.track, r.chip, r.run}).second) {
+            std::fprintf(stderr, "chip_pl --verifier: %s run %d on %s seen twice\n", r.track.c_str(), r.run, r.chip.c_str());
+            return 2;
+        }
+        chips.insert(r.chip);
+        if (r.error) {
+            errors++;
+            std::printf("%-28s %-9s run %d ERROR: %s\n", r.track.c_str(), r.chip.c_str(), r.run, r.error->c_str());
+        }
+    }
+    if (errors) {
+        std::printf("%d run(s) failed: no study\n", errors);
+        return 1;
+    }
+
+    std::printf("ONSET VERIFIER ON THE CHIPS: %zu runs; a pick's vp: the stream's first vp change %lld..%lld frames after "
+                "its frame (chip_verifier.h)\n",
+                runs.size(), cpv::VP_LO, cpv::VP_HI);
+    {
+        long long off = 0;
+        for (const auto& r : runs) off += r.offByOne;
+        std::printf("drum F today: the box's on every run, %lld of them only to within one true positive (capture times to 0.1 ms)\n", off);
+    }
+    Value out = Value::object();
+    for (const auto& chip : chips) {
+        const cpv::ChipStudy s = cpv::study(runs, chip);
+        std::printf("\n== %s: %zu tracks, %lld picks\n", chip.c_str(), s.tracks.size(), s.picks);
+        std::printf("  vp: %lld set (%s), %lld none (unscored, or the last pick's pHit again), %lld before the first line; "
+                    "%lld on minor hits; %lld vp events, %lld orphans (%s)\n",
+                    s.set, pct(s.share(s.set, s.picks)).c_str(), s.none, s.noLine, s.minor, s.events, s.orphans,
+                    pct(s.share(s.orphans, s.events)).c_str());
+        std::printf("  event delay (frames after the pick's):");
+        for (const auto& [d, n] : s.delays) std::printf(" %lld:%lld", d, n);
+        std::printf("\n");
+        // the picks' gaps in frames (how close two picks come: the window's room)
+        std::map<long long, long long> gaps;
+        for (const auto& r : runs) {
+            if (r.chip != chip) continue;
+            for (size_t i = 1; i < r.picks.size(); i++)
+                if (r.picks[i].frame >= 0 && r.picks[i - 1].frame >= 0) {
+                    const long long g = r.picks[i].frame - r.picks[i - 1].frame;
+                    if (g <= 2 * cpv::VP_HI) gaps[g]++;
+                }
+        }
+        std::printf("  pick gaps up to %lld frames:", 2 * cpv::VP_HI);
+        for (const auto& [g, n] : gaps) std::printf(" %lld:%lld", g, n);
+        std::printf("\n");
+        Value cj = Value::object();
+        cj.set("picks", Value::integer(s.picks));
+        cj.set("vp_set", Value::integer(s.set));
+        cj.set("vp_none", Value::integer(s.none));
+        cj.set("vp_before_first_line", Value::integer(s.noLine));
+        cj.set("on_minor", Value::integer(s.minor));
+        cj.set("events", Value::integer(s.events));
+        cj.set("orphans", Value::integer(s.orphans));
+        if (a.verifier == 1) {
+            out.set(chip, cj);
+            continue;
+        }
+
+        std::printf("  readable (>= 90%% of picks with a vp, <= 1%% orphan events): %s\n", s.readable() ? "yes" : "NO");
+        std::printf("  AUROC true vs false, pooled [95%% by-track bootstrap]: vp %.3f [%.3f, %.3f], strength %.3f; vp - "
+                    "strength [%+.3f, %+.3f]; within-track vp > 0.5 on %d/%d (strength %d/%d)\n",
+                    s.pooled.vp, s.pooled.vpLo, s.pooled.vpHi, s.pooled.strength, s.pooled.dLo, s.pooled.dHi, s.withinVp,
+                    s.withinN, s.withinStrength, s.withinN);
+        for (int c = 0; c < 2; c++)
+            std::printf("  drum F at cut-off %.1f: today %.3f -> %.3f; %s\n", cpv::CUTS[c], pls::mean(s.fToday),
+                        pls::mean(s.fCut[c]), pls::summaryLine(s.gain[c]).c_str());
+        std::printf("  per track (mean over runs): today, cut 0.1, cut 0.3, AUROC vp, strength\n");
+        for (size_t i = 0; i < s.tracks.size(); i++)
+            std::printf("    %-28s %.3f %s %s  %.3f %.3f\n", s.tracks[i].c_str(), s.fToday[i],
+                        pls::f3(s.fCut[0][i] - s.fToday[i]).c_str(), pls::f3(s.fCut[1][i] - s.fToday[i]).c_str(),
+                        s.aurocVp[i], s.aurocStrength[i]);
+        std::printf("  repeats (%zu tracks, runs 1 and 2): %lld of run 1's %lld picks paired within %.0f ms, %lld with a vp "
+                    "in both; vp r %.3f; kept or dropped alike at 0.1 %s, at 0.3 %s; per-track gain r at 0.1 %.3f, at 0.3 "
+                    "%.3f; per-track AUROC r %.3f\n",
+                    s.repTracks.size(), s.repPaired, s.repPicks, 1000 * cpv::REPEAT_TOL_S, s.repBoth, s.repVpR,
+                    pct(s.agreeShare(0)).c_str(), pct(s.agreeShare(1)).c_str(), s.gainR(0), s.gainR(1),
+                    cpv::pearson(s.auroc1, s.auroc2));
+        for (size_t i = 0; i < s.repTracks.size(); i++)
+            std::printf("    %-28s gain 0.1 run 1 %s run 2 %s; AUROC %.3f %.3f\n", s.repTracks[i].c_str(),
+                        pls::f3(s.gain1[0][i]).c_str(), pls::f3(s.gain2[0][i]).c_str(), s.auroc1[i], s.auroc2[i]);
+        std::printf("  VERDICT %s: separates %s, helps at 0.1 %s, consistent %s%s\n", chip.c_str(),
+                    s.separates() ? "yes" : "no", s.helps() ? "yes" : "no", s.consistent() ? "yes" : "no",
+                    s.readable() ? "" : " (NOT READABLE: the vp recovery failed its bar)");
+        Value au = Value::object();
+        au.set("vp", pls::num(s.pooled.vp));
+        au.set("vp_ci95", Value::array({pls::num(s.pooled.vpLo), pls::num(s.pooled.vpHi)}));
+        au.set("strength", pls::num(s.pooled.strength));
+        au.set("vp_minus_strength_ci95", Value::array({pls::num(s.pooled.dLo), pls::num(s.pooled.dHi)}));
+        au.set("within_vp", Value::integer(s.withinVp));
+        au.set("within_strength", Value::integer(s.withinStrength));
+        au.set("within_n", Value::integer(s.withinN));
+        cj.set("auroc", au);
+        cj.set("drum_f_today", pls::num(pls::mean(s.fToday)));
+        for (int c = 0; c < 2; c++) {
+            Value g = pls::summaryJson(s.gain[c]);
+            g.set("drum_f", pls::num(pls::mean(s.fCut[c])));
+            cj.set(c == 0 ? "cut_0_1" : "cut_0_3", g);
+        }
+        Value per = Value::object();
+        for (size_t i = 0; i < s.tracks.size(); i++)
+            per.set(s.tracks[i], Value::array({pls::num(s.fToday[i]), pls::num(s.fCut[0][i]), pls::num(s.fCut[1][i]),
+                                               pls::num(s.aurocVp[i]), pls::num(s.aurocStrength[i])}));
+        cj.set("per_track_today_cut01_cut03_aurocvp_aurocstrength", per);
+        Value rep = Value::object();
+        rep.set("paired", Value::integer(s.repPaired));
+        rep.set("both_vp", Value::integer(s.repBoth));
+        rep.set("vp_r", pls::num(s.repVpR));
+        rep.set("agree_0_1", pls::num(s.agreeShare(0)));
+        rep.set("agree_0_3", pls::num(s.agreeShare(1)));
+        rep.set("gain_r_0_1", pls::num(s.gainR(0)));
+        rep.set("gain_r_0_3", pls::num(s.gainR(1)));
+        cj.set("repeats", rep);
+        Value v = Value::object();
+        v.set("readable", Value(s.readable()));
+        v.set("separates", Value(s.separates()));
+        v.set("helps", Value(s.helps()));
+        v.set("consistent", Value(s.consistent()));
+        cj.set("verdict", v);
+        out.set(chip, cj);
+    }
+    if (!a.json.empty()) {
+        FILE* f = std::fopen(a.json.c_str(), "w");
+        if (!f) {
+            std::fprintf(stderr, "can't write %s\n", a.json.c_str());
+            return 2;
+        }
+        const std::string s = bs::json::dump(out) + "\n";
+        std::fwrite(s.data(), 1, s.size(), f);
+        std::fclose(f);
+    }
+    return 0;
+}
 
 }  // namespace
 
@@ -86,6 +275,8 @@ int main(int argc, char** argv) {
             };
             if (k == "--corpus") a.corpus = val();
             else if (k == "--json") a.json = val();
+            else if (k == "--verifier") a.verifier = 2;
+            else if (k == "--verifier-diag") a.verifier = 1;
             else if (k == "--jobs") a.jobs = static_cast<unsigned>(std::max(1, std::stoi(val())));
             else if (k == "--compare") {
                 const cpl::Row x = cpl::parseRow(val()), y = cpl::parseRow(val());
@@ -119,6 +310,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "no bundles (*.json.gz, *.json) under %s\n", a.dirs.front().c_str());
         return 2;
     }
+
+    if (a.verifier) return runVerifier(a, files);
 
     // ---- score every bundle (--jobs at a time; the truth loaded once per track) ----
     std::vector<Result> results(files.size());
