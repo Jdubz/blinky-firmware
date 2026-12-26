@@ -18,7 +18,8 @@
 // --verifier: the onset verifier's shadow numbers instead (docs/ONSET_VERIFIER_DESIGN_2026_12.md section 6, step 3; the
 // rules are tests/tracker/chip_verifier.h's): per chip each pick's vp from the stream, its truth from the drum score,
 // the pooled AUROC, drum F at the cut-offs, the repeats and the registered verdict. --verifier-diag: the vp recovery's
-// counts only. Exit 1 when a run fails its checks (drum F not the box's), 2 on a malformed bundle.
+// counts only. --verifier-flips: why paired picks flip across the cut-off (chip_verifier.h's flip study). Exit 1 when a
+// run fails its checks (drum F not the box's), 2 on a malformed bundle.
 //
 //   g++ -std=c++17 -O2 -pthread -I<corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/chip_pl.cpp -o build/chip_pl
 //   build/chip_pl [--corpus corpus/edm] [--compare K_mem:b7 K_gate ... | --verifier] [--jobs N] [--json out.json] DIR ...
@@ -61,12 +62,12 @@ struct Args {
     std::vector<std::string> dirs;
     std::vector<std::pair<cpl::Row, cpl::Row>> compare;
     unsigned jobs = 0;
-    int verifier = 0;   // 1: --verifier-diag (the vp recovery's counts only), 2: --verifier (the step 3 study)
+    int verifier = 0;   // 1: --verifier-diag (the vp counts), 2: --verifier (the step 3 study), 3: --verifier-flips
 };
 
 int usage(const char* a0) {
     std::fprintf(stderr,
-                 "usage: %s [--corpus DIR] [--compare ROW ROW ...] [--verifier | --verifier-diag] [--jobs N] [--json PATH] DIR [DIR ...]\n"
+                 "usage: %s [--corpus DIR] [--compare ROW ROW ...] [--verifier | --verifier-diag | --verifier-flips] [--jobs N] [--json PATH] DIR [DIR ...]\n"
                  "  a ROW is a variant (K, K_freeze, K_hold, K_snare, K_soft, K_gate) or K_mem:bN (N 0..16)\n",
                  a0);
     return 2;
@@ -86,6 +87,126 @@ std::string pct(double x) {
     char b[32];
     std::snprintf(b, sizeof b, "%.1f%%", 100 * x);
     return b;
+}
+
+bool writeJson(const std::string& path, const Value& out) {
+    FILE* f = std::fopen(path.c_str(), "w");
+    if (!f) {
+        std::fprintf(stderr, "can't write %s\n", path.c_str());
+        return false;
+    }
+    const std::string s = bs::json::dump(out) + "\n";
+    std::fwrite(s.data(), 1, s.size(), f);
+    std::fclose(f);
+    return true;
+}
+
+std::string rate(long long f, long long n) {
+    char b[64];
+    std::snprintf(b, sizeof b, "%lld/%lld (%s)", f, n, n ? pct(static_cast<double>(f) / static_cast<double>(n)).c_str() : "-");
+    return b;
+}
+
+// --verifier-flips: why paired picks flip across the cut-off (chip_verifier.h, the flip study), per chip and both.
+int runFlips(const Args& a, const std::vector<cpv::Run>& runs) {
+    const std::vector<cpv::FlipSeq> seqs = cpv::flipSeqs(runs);
+    std::map<std::string, std::vector<std::vector<const cpv::FlipSeq*>>> byChip;
+    std::map<std::string, std::vector<const cpv::FlipSeq*>> byTrack;
+    for (const auto& s : seqs) {
+        byChip[s.chip].push_back({&s});
+        byTrack[s.track].push_back(&s);
+    }
+    std::vector<std::pair<std::string, std::vector<std::vector<const cpv::FlipSeq*>>>> sets(byChip.begin(), byChip.end());
+    std::vector<std::vector<const cpv::FlipSeq*>> both;
+    for (auto& [t, g] : byTrack) both.push_back(g);
+    sets.emplace_back("both chips", both);
+    std::printf("WHY PAIRED PICKS FLIP at cut-off %.1f (chip_verifier.h's flip study): %zu track sequences\n",
+                cpv::FLIP_CUT, seqs.size());
+    Value out = Value::object();
+    for (const auto& [name, groups] : sets) {
+        const cpv::FlipReport r = cpv::flipReport(name, groups);
+        const cpv::FlipStats& f = r.all;
+        std::printf("\n== %s: %zu tracks, %lld pairs with a vp in both, %lld flip\n", name.c_str(), r.tracks.size(), f.pairs,
+                    f.flips);
+        std::printf("  agreement %.4f [95%% by track %.4f, %.4f]; 0.90 %s\n", f.agree, r.agreeLo, r.agreeHi,
+                    r.agreeLo <= 0.90 && 0.90 <= r.agreeHi ? "inside" : "outside");
+        std::printf("  boundary: |vp - %.1f| per pick, quartiles: flipping %.3f %.3f %.3f; stable %.3f %.3f %.3f; flips with "
+                    "both vp in [%.2f, %.2f]: %s\n",
+                    cpv::FLIP_CUT, r.distFlip[0], r.distFlip[1], r.distFlip[2], r.distStable[0], r.distStable[1],
+                    r.distStable[2], cpv::NEAR_LO, cpv::NEAR_HI, rate(r.nearFlips, f.flips).c_str());
+        std::printf("  noise model: sd(D) robust %.3f, plain %.3f; flip rate observed %.4f, predicted %.4f (robust), %.4f "
+                    "(plain); observed - predicted (robust) %+.4f [%+.4f, %+.4f]\n",
+                    f.sdRobust, f.sdPlain, 1.0 - f.agree, f.predRobust, f.predPlain, (1.0 - f.agree) - f.predRobust,
+                    r.excessLo, r.excessHi);
+        std::printf("  drift: D autocorrelation lag 1 %+.3f [%+.3f, %+.3f], lag %d %+.3f; P(flip) after a flip %.4f, after "
+                    "a stable pair %.4f\n",
+                    f.acf1, r.acf1Lo, r.acf1Hi, cpv::ACF_FAR, f.acfFar, f.afterFlip, f.afterStable);
+        std::printf("  by time from the run's start: < %.0f s %s; %.0f-%.0f s %s; >= %.0f s %s\n", cpv::TIME_EDGES[0],
+                    rate(r.timeF[0], r.timeN[0]).c_str(), cpv::TIME_EDGES[0], cpv::TIME_EDGES[1],
+                    rate(r.timeF[1], r.timeN[1]).c_str(), cpv::TIME_EDGES[1], rate(r.timeF[2], r.timeN[2]).c_str());
+        std::printf("  an unpartnered pick in the %.0f s before: none %s; one or more %s\n", cpv::BEFORE_S,
+                    rate(r.unpF[0], r.unpN[0]).c_str(), rate(r.unpF[1], r.unpN[1]).c_str());
+        std::printf("  by the pair's offset: <= %.0f ms %s; %.0f-%.0f ms %s; > %.0f ms %s\n", 1000 * cpv::DT_EDGES[0],
+                    rate(r.dtF[0], r.dtN[0]).c_str(), 1000 * cpv::DT_EDGES[0], 1000 * cpv::DT_EDGES[1],
+                    rate(r.dtF[1], r.dtN[1]).c_str(), 1000 * cpv::DT_EDGES[1], rate(r.dtF[2], r.dtN[2]).c_str());
+        std::printf("  by truth (flip rate; share of the flips):");
+        for (int c = 0; c < cpv::PC_N; c++)
+            std::printf(" %s %s, %s;", cpv::PC_NAMES[c], rate(r.clsF[c], r.clsN[c]).c_str(),
+                        pct(f.flips ? static_cast<double>(r.clsF[c]) / static_cast<double>(f.flips) : NAN).c_str());
+        std::printf("\n  hits lost to flips %lld, false picks kept by them %lld\n", r.hitsLost, r.falseKept);
+        std::printf("  cost: drum F at %.1f %.4f; flips decided by truth %s; by the pair's mean vp %s\n", cpv::FLIP_CUT,
+                    pls::mean(r.fCut), pls::summaryLine(r.costOracle).c_str(), pls::summaryLine(r.costMean).c_str());
+        std::printf("  baselines: Dice of the picks %.4f, of the true picks %.4f; after the cut-off: kept %.4f, kept true "
+                    "%.4f; a strength cut-off matched per track: agreement %.4f (%lld flips)\n",
+                    r.dicePicks(), r.diceTrue(), r.diceKept(), r.diceKeptTrue(),
+                    1.0 - static_cast<double>(r.sFlips) / static_cast<double>(f.pairs), r.sFlips);
+        std::printf("  per track agreement:");
+        for (size_t i = 0; i < r.tracks.size(); i++) std::printf(" %s %.3f;", r.tracks[i].c_str(), r.trackAgree[i]);
+        std::printf("\n");
+        Value j = Value::object();
+        j.set("pairs", Value::integer(f.pairs));
+        j.set("flips", Value::integer(f.flips));
+        j.set("agree", pls::num(f.agree));
+        j.set("agree_ci95", Value::array({pls::num(r.agreeLo), pls::num(r.agreeHi)}));
+        j.set("dist_flip_q", Value::array({pls::num(r.distFlip[0]), pls::num(r.distFlip[1]), pls::num(r.distFlip[2])}));
+        j.set("dist_stable_q",
+              Value::array({pls::num(r.distStable[0]), pls::num(r.distStable[1]), pls::num(r.distStable[2])}));
+        j.set("near_flips", Value::integer(r.nearFlips));
+        j.set("sd_robust", pls::num(f.sdRobust));
+        j.set("sd_plain", pls::num(f.sdPlain));
+        j.set("pred_robust", pls::num(f.predRobust));
+        j.set("pred_plain", pls::num(f.predPlain));
+        j.set("excess_ci95", Value::array({pls::num(r.excessLo), pls::num(r.excessHi)}));
+        j.set("acf1", pls::num(f.acf1));
+        j.set("acf1_ci95", Value::array({pls::num(r.acf1Lo), pls::num(r.acf1Hi)}));
+        j.set("acf_far", pls::num(f.acfFar));
+        j.set("after_flip", pls::num(f.afterFlip));
+        j.set("after_stable", pls::num(f.afterStable));
+        auto counts = [](const long long* fl, const long long* n, int k) {
+            Value v = Value::array();
+            for (int i = 0; i < k; i++) v.push_back(Value::array({Value::integer(fl[i]), Value::integer(n[i])}));
+            return v;
+        };
+        j.set("time_flips_n", counts(r.timeF, r.timeN, 3));
+        j.set("unpartnered_before_flips_n", counts(r.unpF, r.unpN, 2));
+        j.set("offset_flips_n", counts(r.dtF, r.dtN, 3));
+        j.set("truth_flips_n", counts(r.clsF, r.clsN, cpv::PC_N));
+        j.set("hits_lost", Value::integer(r.hitsLost));
+        j.set("false_kept", Value::integer(r.falseKept));
+        j.set("cost_truth", pls::summaryJson(r.costOracle));
+        j.set("cost_mean_vp", pls::summaryJson(r.costMean));
+        j.set("dice_picks", pls::num(r.dicePicks()));
+        j.set("dice_true", pls::num(r.diceTrue()));
+        j.set("dice_kept", pls::num(r.diceKept()));
+        j.set("dice_kept_true", pls::num(r.diceKeptTrue()));
+        j.set("strength_flips", Value::integer(r.sFlips));
+        Value per = Value::object();
+        for (size_t i = 0; i < r.tracks.size(); i++) per.set(r.tracks[i], pls::num(r.trackAgree[i]));
+        j.set("per_track_agree", per);
+        out.set(name, j);
+    }
+    if (!a.json.empty() && !writeJson(a.json, out)) return 2;
+    return 0;
 }
 
 int runVerifier(const Args& a, const std::vector<fs::path>& files) {
@@ -141,6 +262,7 @@ int runVerifier(const Args& a, const std::vector<fs::path>& files) {
         std::printf("%d run(s) failed: no study\n", errors);
         return 1;
     }
+    if (a.verifier == 3) return runFlips(a, runs);
 
     std::printf("ONSET VERIFIER ON THE CHIPS: %zu runs; a pick's vp: the stream's first vp change %lld..%lld frames after "
                 "its frame (chip_verifier.h)\n",
@@ -277,6 +399,7 @@ int main(int argc, char** argv) {
             else if (k == "--json") a.json = val();
             else if (k == "--verifier") a.verifier = 2;
             else if (k == "--verifier-diag") a.verifier = 1;
+            else if (k == "--verifier-flips") a.verifier = 3;
             else if (k == "--jobs") a.jobs = static_cast<unsigned>(std::max(1, std::stoi(val())));
             else if (k == "--compare") {
                 const cpl::Row x = cpl::parseRow(val()), y = cpl::parseRow(val());

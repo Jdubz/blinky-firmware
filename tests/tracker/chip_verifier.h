@@ -29,12 +29,16 @@
 // the first line after it, 2 the first line's vp counted as an event, 3 no expiry (an event goes to the earliest
 // waiting pick however far back), 4 a cut-off drops the picks without a vp, 5 an AUROC tie counted as a win, 6 the
 // AUROC's bootstrap resamples picks, not tracks, 7 the repeat matching on the run clock (lag and seek left out), 8 the
-// box's drumF not checked.
+// box's drumF not checked. 9-16: the flip study's (its section, below).
+//
+// **Why paired picks flip** (`--verifier-flips`; step 3's follow-up, registered in the design note before its
+// numbers): the flip study at the end of this file.
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -78,6 +82,9 @@ struct Run {
     long long events = 0, orphans = 0;
     bool offByOne = false;   // drum F reproduced the box's only to within one true positive (scoreRun)
     double fToday = NAN, fBox = NAN, fCut[2] = {NAN, NAN};
+    // what drum F was scored on (scoreRun): the flip study re-scores the run with some picks' decisions changed
+    std::shared_ptr<const bs::DrumLabels> labels;
+    double durationS = 0, lagMs = 0;
     std::optional<std::string> error;
     // per state: how many picks
     long long count(VpState s) const {
@@ -193,6 +200,8 @@ inline Run scoreRun(const cpl::Unit& u, const std::string& chip, const Value& en
     r.chip = chip;
     r.run = u.run;
     r.seek = u.seek;
+    r.labels = std::make_shared<const bs::DrumLabels>(labels);
+    r.durationS = u.durationS;
     const std::string where = u.file + " " + chip;
     const Value& cap = cpl::member(entry, "capture", where);
     const Value& score = cpl::member(entry, "score", where);
@@ -209,6 +218,7 @@ inline Run scoreRun(const cpl::Unit& u, const std::string& chip, const Value& en
         throw std::runtime_error(where + ": score.drums lagPriorMs and lagMs disagree");
     r.fBox = cpl::number(drums, "drumF", where + " score.drums");
     r.lagS = lagMs / 1000.0;
+    r.lagMs = lagMs;
     const Value& tr = cpl::member(cap, "transients", where);
     if (!tr.is_array()) throw std::runtime_error(where + ": transients is not a list");
     for (const auto& x : tr.as_array()) {
@@ -354,18 +364,26 @@ struct Repeat {
     long long agree[2] = {0, 0};
 };
 
-inline Repeat repeatPairs(const Run& a, const Run& b) {
+// The one-to-one pairing of run 1's (a) and run 2's (b) picks: on the track clock, within REPEAT_TOL_S (the drum
+// score's matching, blinky_scoring::detail::match_sorted), in time order; ia[k] and ib[k] are pair k's picks.
+inline long long matchRuns(const Run& a, const Run& b, std::vector<size_t>& ia, std::vector<size_t>& ib) {
     auto clock = [](const Run& r) {
         std::vector<double> t;
         for (const auto& p : r.picks) t.push_back(CPV_MUTANT == 7 ? p.t : p.t - r.lagS + r.seek);
         return t;
     };
     const std::vector<double> ta = clock(a), tb = clock(b);   // in pick order: sorted (the transients are)
+    ia.clear();
+    ib.clear();
+    return bs::detail::match_sorted(ta, tb, REPEAT_TOL_S, &ib, &ia);
+}
+
+inline Repeat repeatPairs(const Run& a, const Run& b) {
     Repeat out;
-    out.picks1 = static_cast<long long>(ta.size());
-    out.picks2 = static_cast<long long>(tb.size());
-    std::vector<size_t> ib, ia;   // matched b (refs) and a (ests)
-    out.paired = bs::detail::match_sorted(ta, tb, REPEAT_TOL_S, &ib, &ia);
+    out.picks1 = static_cast<long long>(a.picks.size());
+    out.picks2 = static_cast<long long>(b.picks.size());
+    std::vector<size_t> ia, ib;
+    out.paired = matchRuns(a, b, ia, ib);
     for (size_t k = 0; k < ib.size(); k++) {
         const Pick& p = a.picks[ia[k]];
         const Pick& q = b.picks[ib[k]];
@@ -478,6 +496,393 @@ inline ChipStudy study(const std::vector<Run>& runs, const std::string& chip) {
     for (int c = 0; c < 2; c++) s.gain[c] = pls::summarize(s.fCut[c], s.fToday);
     s.repVpR = pearson(v1, v2);   // the paired picks' vp, pooled over tracks
     return s;
+}
+
+// ---- why paired picks flip across the cut-off (section 6, step 3's follow-up; registered before its numbers) ----
+//
+// A pair (matchRuns' pairing, a vp in both picks) flips when one pick's vp is below the cut-off 0.1 and the other's
+// isn't. Measured per chip, and on both chips together (a track's pairs on both chips one unit of the bootstrap):
+//   agreement  the share of pairs that don't flip, with its 95% bootstrap interval by track (pls::N_BOOT, seed 0).
+//   boundary   per pick |vp - 0.1|, flipping pairs against stable ones (quartiles); the share of flips with both vp in
+//              [0.05, 0.2]. The flip rate that one homogeneous noise predicts: on the logit, a pick is its pair's true
+//              value plus noise of one spread for every pick, so a pair's mean m and difference D are independent and
+//              the pair flips when |D| > 2 |m - c| (c = logit 0.1): P(flip | m) = 2 (1 - Phi(2 |m - c| / sd(D))),
+//              summed over the pairs at their own m; sd(D) robust (1.4826 MAD) and plain (n - 1). Observed minus
+//              predicted (robust), with its interval by track.
+//   drift      the autocorrelation of D at lags 1 and 16 along each track's pairs in time order, centred on that
+//              track's mean D (lag 1 with its interval by track); P(flip) after a flipped pair against after a stable
+//              one; the flip rate by time from the run's start (< 10 s, 10-30 s, >= 30 s) and with or without an
+//              unpartnered pick (either run) in the 2 s before the pair on the track clock; per-track flip rates.
+//   truth      pairs by their two picks' truth: both on a hit, both false, one on a hit and one false, a minor hit in
+//              either; per class its share of the flips and its flip rate.
+//   offset     the flip rate by |run 2's time - run 1's| on the track clock: <= 8 ms, 8-16 ms, 16-32 ms.
+//   cost       drum F at 0.1 against each run with its flipped pairs' picks decided by truth (kept iff on a hit: the
+//              most the flips can cost; a minor hit's pick unchanged) and by the pair's mean vp (consistent, with no
+//              new information): per track the mean over its runs, the change's mean with its paired bootstrap
+//              interval by track. Hits lost to flips (the dropped pick of a flipped pair on a hit) and false picks
+//              kept by them (the kept pick false).
+//   baselines  the picker's own repeat: the Dice of the picks, 2 P / (n1 + n2) (P pairs), and of the true picks;
+//              the same after the cut-off (Dice of the picks kept, and of the true picks kept; a pick without a vp is
+//              kept, as drumFAt). A strength cut-off matched to vp's drop rate per track: that track's paired picks'
+//              strength quantile at the share of them vp drops, and its agreement on the same pairs.
+// Must-fail mutants: 9 a vp exactly at the cut-off counted as dropped in a flip, 10 the noise model without its factor
+// 2, 11 the autocorrelation over the tracks strung together on one mean, 12 the agreement's bootstrap resamples pairs,
+// 13 the truth decision applied to every pair, 14 a pick without a vp dropped in the kept counts, 15 the strength
+// quantile over every pick of both runs, 16 the unpartnered window after the pair.
+
+constexpr double FLIP_CUT = CUTS[0];
+constexpr double VP_UNIT = 0.0005;                 // half the stream's last decimal: a vp of 0 or 1 read this far in
+constexpr double NEAR_LO = 0.05, NEAR_HI = 0.2;    // within a factor 2 of the cut-off
+constexpr double BEFORE_S = 2.0;                   // an unpartnered pick this long before a pair
+constexpr double TIME_EDGES[2] = {10.0, 30.0};     // s from the run's start
+constexpr double DT_EDGES[2] = {0.008, 0.016};     // |the pair's offset| on the track clock
+constexpr int ACF_FAR = 16;
+enum PairClass : int { PC_HIT = 0, PC_FALSE = 1, PC_MIXED = 2, PC_MINOR = 3, PC_N = 4 };
+constexpr const char* PC_NAMES[PC_N] = {"both on a hit", "both false", "one on a hit, one false", "a minor hit"};
+
+inline bool flipDropped(double vp) { return CPV_MUTANT == 9 ? vp <= FLIP_CUT : vp < FLIP_CUT; }
+inline double logitVp(double v) {
+    const double x = std::min(std::max(v, VP_UNIT), 1.0 - VP_UNIT);
+    return std::log(x / (1.0 - x));
+}
+inline double normCdf(double x) { return 0.5 * std::erfc(-x / std::sqrt(2.0)); }
+
+struct PairRec {
+    double t = 0, tc = 0;                              // run 1's pick: s from the run's start; on the track clock
+    double vp1 = 0, vp2 = 0, s1 = 0, s2 = 0, dt = 0;   // dt: run 2's pick - run 1's on the track clock (s)
+    int truth1 = bs::PICK_FALSE, truth2 = bs::PICK_FALSE;
+    bool unpBefore = false;   // an unpartnered pick (either run) in the BEFORE_S before tc
+    bool sFlip = false;       // the matched strength cut-off flips it (flipSeq)
+    bool flip() const { return flipDropped(vp1) != flipDropped(vp2); }
+    double d() const { return logitVp(vp1) - logitVp(vp2); }
+    double m() const { return 0.5 * (logitVp(vp1) + logitVp(vp2)); }
+    int cls() const {
+        if (truth1 == bs::PICK_MINOR || truth2 == bs::PICK_MINOR) return PC_MINOR;
+        if (truth1 == bs::PICK_DRUM && truth2 == bs::PICK_DRUM) return PC_HIT;
+        if (truth1 == bs::PICK_FALSE && truth2 == bs::PICK_FALSE) return PC_FALSE;
+        return PC_MIXED;
+    }
+};
+
+// One track's two runs on one chip: the pairs with a vp in both (time order), the counts the Dice read, drum F.
+struct FlipSeq {
+    std::string track, chip;
+    std::vector<PairRec> pairs;
+    long long n1 = 0, n2 = 0, paired = 0;                   // picks; pairs
+    long long t1 = 0, t2 = 0, pairedTrue = 0;               // true picks; pairs of two true picks
+    long long k1 = 0, k2 = 0, pairedKept = 0;               // picks kept at the cut-off; pairs of two kept
+    long long kt1 = 0, kt2 = 0, pairedKeptTrue = 0;         // true picks kept; pairs of two of them
+    long long hitsLost = 0, falseKept = 0;
+    double strengthCut = NAN;
+    double fCut = NAN, fOracle = NAN, fMean = NAN;          // the mean over the two runs
+};
+
+// A pick kept at the cut-off (drumFAt's rule: a pick without a vp is kept).
+inline std::vector<char> keptAt(const Run& r) {
+    std::vector<char> k;
+    for (const auto& p : r.picks) k.push_back(p.state == VP_SET ? !(p.vp < FLIP_CUT) : CPV_MUTANT != 14);
+    return k;
+}
+
+inline double drumFKept(const Run& r, const std::vector<char>& keep) {
+    if (!r.labels) throw std::runtime_error(r.track + " run " + std::to_string(r.run) + ": no labels to re-score");
+    std::vector<bs::Detection> det;
+    for (size_t i = 0; i < r.picks.size(); i++)
+        if (keep[i]) det.emplace_back(r.picks[i].t, r.picks[i].strength);
+    return bs::score_drums(det, *r.labels, r.durationS, r.lagMs).drum_f;
+}
+
+inline FlipSeq flipSeq(const Run& a, const Run& b) {
+    FlipSeq s;
+    s.track = a.track;
+    s.chip = a.chip;
+    std::vector<size_t> ia, ib;
+    s.paired = matchRuns(a, b, ia, ib);
+    s.n1 = static_cast<long long>(a.picks.size());
+    s.n2 = static_cast<long long>(b.picks.size());
+    std::vector<char> pa(a.picks.size(), 0), pb(b.picks.size(), 0);
+    for (size_t k = 0; k < ia.size(); k++) pa[ia[k]] = pb[ib[k]] = 1;
+    std::vector<double> unp;   // the unpartnered picks on the track clock
+    for (size_t i = 0; i < a.picks.size(); i++)
+        if (!pa[i]) unp.push_back(a.picks[i].t - a.lagS + a.seek);
+    for (size_t i = 0; i < b.picks.size(); i++)
+        if (!pb[i]) unp.push_back(b.picks[i].t - b.lagS + b.seek);
+    std::sort(unp.begin(), unp.end());
+    const std::vector<char> ka = keptAt(a), kb = keptAt(b);
+    for (const Run* r : {&a, &b})
+        if (std::fabs(drumFKept(*r, r == &a ? ka : kb) - r->fCut[0]) > 1e-12)
+            throw std::runtime_error(r->track + " run " + std::to_string(r->run) + ": the kept picks don't give fCut");
+    auto isHit = [](const Pick& p) { return p.truth == bs::PICK_DRUM; };
+    for (size_t i = 0; i < a.picks.size(); i++) {
+        s.t1 += isHit(a.picks[i]);
+        s.k1 += ka[i];
+        s.kt1 += ka[i] && isHit(a.picks[i]);
+    }
+    for (size_t i = 0; i < b.picks.size(); i++) {
+        s.t2 += isHit(b.picks[i]);
+        s.k2 += kb[i];
+        s.kt2 += kb[i] && isHit(b.picks[i]);
+    }
+    std::vector<char> oa = ka, ob = kb, ma = ka, mb = kb;
+    auto byTruth = [](const Pick& p, char now) { return p.truth == bs::PICK_MINOR ? now : static_cast<char>(p.truth == bs::PICK_DRUM); };
+    for (size_t k = 0; k < ia.size(); k++) {
+        const Pick& p = a.picks[ia[k]];
+        const Pick& q = b.picks[ib[k]];
+        const bool hp = isHit(p), hq = isHit(q), kp = ka[ia[k]], kq = kb[ib[k]];
+        s.pairedTrue += hp && hq;
+        s.pairedKept += kp && kq;
+        s.pairedKeptTrue += kp && kq && hp && hq;
+        if (p.state != VP_SET || q.state != VP_SET) continue;
+        PairRec r;
+        r.t = p.t;
+        r.tc = p.t - a.lagS + a.seek;
+        r.dt = (q.t - b.lagS + b.seek) - r.tc;
+        r.vp1 = p.vp;
+        r.vp2 = q.vp;
+        r.s1 = p.strength;
+        r.s2 = q.strength;
+        r.truth1 = p.truth;
+        r.truth2 = q.truth;
+        const auto lo = CPV_MUTANT == 16 ? std::upper_bound(unp.begin(), unp.end(), r.tc)
+                                         : std::lower_bound(unp.begin(), unp.end(), r.tc - BEFORE_S);
+        r.unpBefore = CPV_MUTANT == 16 ? lo != unp.end() && *lo <= r.tc + BEFORE_S : lo != unp.end() && *lo < r.tc;
+        if (r.flip()) {
+            const bool aDropped = !kp;
+            s.hitsLost += isHit(aDropped ? p : q);
+            s.falseKept += (aDropped ? q : p).truth == bs::PICK_FALSE;
+            const char keep = 0.5 * (p.vp + q.vp) >= FLIP_CUT;
+            ma[ia[k]] = mb[ib[k]] = keep;
+        }
+        if (r.flip() || CPV_MUTANT == 13) {
+            oa[ia[k]] = byTruth(p, oa[ia[k]]);
+            ob[ib[k]] = byTruth(q, ob[ib[k]]);
+        }
+        s.pairs.push_back(r);
+    }
+    // the strength cut-off matched to vp's drop rate on this track's pairs
+    std::vector<double> str;
+    long long drops = 0;
+    for (const auto& r : s.pairs) {
+        str.push_back(r.s1);
+        str.push_back(r.s2);
+        drops += (r.vp1 < FLIP_CUT) + (r.vp2 < FLIP_CUT);
+    }
+    if (CPV_MUTANT == 15) {
+        str.clear();
+        for (const auto& p : a.picks) str.push_back(p.strength);
+        for (const auto& p : b.picks) str.push_back(p.strength);
+    }
+    if (!s.pairs.empty()) {
+        s.strengthCut = pls::quantile(str, static_cast<double>(drops) / (2.0 * static_cast<double>(s.pairs.size())));
+        for (auto& r : s.pairs) r.sFlip = (r.s1 < s.strengthCut) != (r.s2 < s.strengthCut);
+    }
+    s.fCut = 0.5 * (a.fCut[0] + b.fCut[0]);
+    s.fOracle = 0.5 * (drumFKept(a, oa) + drumFKept(b, ob));
+    s.fMean = 0.5 * (drumFKept(a, ma) + drumFKept(b, mb));
+    return s;
+}
+
+// The statistics the bootstrap redraws, over a set of track sequences.
+struct FlipStats {
+    long long pairs = 0, flips = 0;
+    double agree = NAN, sdRobust = NAN, sdPlain = NAN, predRobust = NAN, predPlain = NAN;   // predicted flip rates
+    double acf1 = NAN, acfFar = NAN, afterFlip = NAN, afterStable = NAN;
+};
+
+inline double medianOf(std::vector<double> x) { return pls::quantile(std::move(x), 0.5); }
+
+inline FlipStats flipStats(const std::vector<const FlipSeq*>& seqs) {
+    FlipStats f;
+    std::vector<std::vector<double>> ds;   // D per sequence
+    std::vector<double> all, ms;
+    long long nAfterF = 0, fAfterF = 0, nAfterS = 0, fAfterS = 0;
+    for (const FlipSeq* s : seqs) {
+        ds.emplace_back();
+        for (size_t i = 0; i < s->pairs.size(); i++) {
+            const PairRec& r = s->pairs[i];
+            f.pairs++;
+            f.flips += r.flip();
+            ds.back().push_back(r.d());
+            all.push_back(r.d());
+            ms.push_back(r.m());
+            if (i) {
+                if (s->pairs[i - 1].flip()) nAfterF++, fAfterF += r.flip();
+                else nAfterS++, fAfterS += r.flip();
+            }
+        }
+    }
+    if (!f.pairs) return f;
+    f.agree = 1.0 - static_cast<double>(f.flips) / static_cast<double>(f.pairs);
+    f.afterFlip = nAfterF ? static_cast<double>(fAfterF) / static_cast<double>(nAfterF) : NAN;
+    f.afterStable = nAfterS ? static_cast<double>(fAfterS) / static_cast<double>(nAfterS) : NAN;
+    const double med = medianOf(all);
+    std::vector<double> dev;
+    for (double d : all) dev.push_back(std::fabs(d - med));
+    f.sdRobust = 1.4826 * medianOf(dev);
+    if (all.size() > 1) {
+        const double mu = pls::mean(all);
+        double ss = 0;
+        for (double d : all) ss += (d - mu) * (d - mu);
+        f.sdPlain = std::sqrt(ss / static_cast<double>(all.size() - 1));
+    }
+    const double c = logitVp(FLIP_CUT), k = CPV_MUTANT == 10 ? 1.0 : 2.0;
+    auto predict = [&](double sd) -> double {
+        if (!(sd > 0)) return NAN;
+        double p = 0;
+        for (double m : ms) p += 2.0 * (1.0 - normCdf(k * std::fabs(m - c) / sd));
+        return p / static_cast<double>(ms.size());
+    };
+    f.predRobust = predict(f.sdRobust);
+    f.predPlain = predict(f.sdPlain);
+    if (CPV_MUTANT == 11) {   // the tracks strung together, one mean
+        std::vector<double> one;
+        for (const auto& d : ds) one.insert(one.end(), d.begin(), d.end());
+        ds.assign(1, one);
+    }
+    double num1 = 0, numFar = 0, den = 0;
+    for (const auto& d : ds) {
+        if (d.empty()) continue;
+        const double mu = pls::mean(d);
+        for (size_t i = 0; i < d.size(); i++) {
+            den += (d[i] - mu) * (d[i] - mu);
+            if (i + 1 < d.size()) num1 += (d[i] - mu) * (d[i + 1] - mu);
+            if (i + ACF_FAR < d.size()) numFar += (d[i] - mu) * (d[i + ACF_FAR] - mu);
+        }
+    }
+    if (den > 0) {
+        f.acf1 = num1 / den;
+        f.acfFar = numFar / den;
+    }
+    return f;
+}
+
+struct FlipReport {
+    std::string name;
+    FlipStats all;
+    double agreeLo = NAN, agreeHi = NAN, excessLo = NAN, excessHi = NAN, acf1Lo = NAN, acf1Hi = NAN;
+    double distFlip[3] = {NAN, NAN, NAN}, distStable[3] = {NAN, NAN, NAN};   // |vp - cut| quartiles, per pick
+    long long nearFlips = 0;   // flips with both vp in [NEAR_LO, NEAR_HI]
+    long long timeN[3] = {0, 0, 0}, timeF[3] = {0, 0, 0}, unpN[2] = {0, 0}, unpF[2] = {0, 0};
+    long long dtN[3] = {0, 0, 0}, dtF[3] = {0, 0, 0}, clsN[PC_N] = {0, 0, 0, 0}, clsF[PC_N] = {0, 0, 0, 0};
+    long long sFlips = 0;
+    long long n1 = 0, n2 = 0, paired = 0, t1 = 0, t2 = 0, pairedTrue = 0, k1 = 0, k2 = 0, pairedKept = 0, kt1 = 0,
+              kt2 = 0, pairedKeptTrue = 0, hitsLost = 0, falseKept = 0;
+    std::vector<std::string> tracks;
+    std::vector<double> trackAgree, fCut, fOracle, fMean;   // per track (its sequences' mean)
+    pls::Summary costOracle, costMean;                      // fOracle - fCut, fMean - fCut
+    static double dice(long long m, long long a, long long b) {
+        return a + b ? 2.0 * static_cast<double>(m) / static_cast<double>(a + b) : NAN;
+    }
+    double dicePicks() const { return dice(paired, n1, n2); }
+    double diceTrue() const { return dice(pairedTrue, t1, t2); }
+    double diceKept() const { return dice(pairedKept, k1, k2); }
+    double diceKeptTrue() const { return dice(pairedKeptTrue, kt1, kt2); }
+};
+
+// `groups`: per track, its sequences (one per chip in the report). The bootstrap redraws whole tracks.
+inline FlipReport flipReport(const std::string& name, const std::vector<std::vector<const FlipSeq*>>& groups,
+                             int nBoot = pls::N_BOOT, std::uint64_t seed = pls::SEED) {
+    FlipReport out;
+    out.name = name;
+    std::vector<const FlipSeq*> flat;
+    for (const auto& g : groups) {
+        if (g.empty()) throw std::runtime_error("a track with no sequence");
+        flat.insert(flat.end(), g.begin(), g.end());
+        long long n = 0, fl = 0;
+        double fc = 0, fo = 0, fm = 0;
+        for (const FlipSeq* s : g) {
+            for (const auto& r : s->pairs) n++, fl += r.flip();
+            fc += s->fCut;
+            fo += s->fOracle;
+            fm += s->fMean;
+        }
+        const double k = static_cast<double>(g.size());
+        out.tracks.push_back(g[0]->track);
+        out.trackAgree.push_back(n ? 1.0 - static_cast<double>(fl) / static_cast<double>(n) : NAN);
+        out.fCut.push_back(fc / k);
+        out.fOracle.push_back(fo / k);
+        out.fMean.push_back(fm / k);
+    }
+    out.all = flipStats(flat);
+    if (!out.all.pairs) throw std::runtime_error(name + ": no pairs with a vp in both");
+    std::vector<double> dF, dS;
+    for (const FlipSeq* s : flat) {
+        out.n1 += s->n1, out.n2 += s->n2, out.paired += s->paired;
+        out.t1 += s->t1, out.t2 += s->t2, out.pairedTrue += s->pairedTrue;
+        out.k1 += s->k1, out.k2 += s->k2, out.pairedKept += s->pairedKept;
+        out.kt1 += s->kt1, out.kt2 += s->kt2, out.pairedKeptTrue += s->pairedKeptTrue;
+        out.hitsLost += s->hitsLost, out.falseKept += s->falseKept;
+        for (const auto& r : s->pairs) {
+            const bool fl = r.flip();
+            auto& dist = fl ? dF : dS;
+            dist.push_back(std::fabs(r.vp1 - FLIP_CUT));
+            dist.push_back(std::fabs(r.vp2 - FLIP_CUT));
+            if (fl) {
+                auto near = [](double v) { return v >= NEAR_LO && v <= NEAR_HI; };
+                out.nearFlips += near(r.vp1) && near(r.vp2);
+            }
+            const int tb = r.t < TIME_EDGES[0] ? 0 : (r.t < TIME_EDGES[1] ? 1 : 2);
+            out.timeN[tb]++, out.timeF[tb] += fl;
+            out.unpN[r.unpBefore]++, out.unpF[r.unpBefore] += fl;
+            const double adt = std::fabs(r.dt);
+            const int db = adt <= DT_EDGES[0] ? 0 : (adt <= DT_EDGES[1] ? 1 : 2);
+            out.dtN[db]++, out.dtF[db] += fl;
+            out.clsN[r.cls()]++, out.clsF[r.cls()] += fl;
+            out.sFlips += r.sFlip;
+        }
+    }
+    for (int q = 0; q < 3; q++) {
+        if (!dF.empty()) out.distFlip[q] = pls::quantile(dF, 0.25 * (q + 1));
+        if (!dS.empty()) out.distStable[q] = pls::quantile(dS, 0.25 * (q + 1));
+    }
+    out.costOracle = pls::summarize(out.fOracle, out.fCut);
+    out.costMean = pls::summarize(out.fMean, out.fCut);
+    // the bootstrap by track
+    blinky_scoring::SplitMix64 rng(seed);
+    std::vector<double> ag, ex, ac;
+    const long long n = static_cast<long long>(groups.size());
+    std::vector<PairRec> allPairs;
+    for (const FlipSeq* s : flat) allPairs.insert(allPairs.end(), s->pairs.begin(), s->pairs.end());
+    for (int b = 0; b < nBoot; b++) {
+        std::vector<const FlipSeq*> draw;
+        FlipSeq pooled;   // mutant 12's pick-level draw
+        if (CPV_MUTANT == 12) {
+            const long long m = static_cast<long long>(allPairs.size());
+            for (long long k = 0; k < m; k++) pooled.pairs.push_back(allPairs[static_cast<size_t>(rng.integers(0, m))]);
+            draw.push_back(&pooled);
+        } else {
+            for (long long k = 0; k < n; k++) {
+                const auto& g = groups[static_cast<size_t>(rng.integers(0, n))];
+                draw.insert(draw.end(), g.begin(), g.end());
+            }
+        }
+        const FlipStats f = flipStats(draw);
+        if (!f.pairs) continue;
+        ag.push_back(f.agree);
+        if (std::isfinite(f.predRobust)) ex.push_back((1.0 - f.agree) - f.predRobust);
+        if (std::isfinite(f.acf1)) ac.push_back(f.acf1);
+    }
+    if (ag.empty()) throw std::runtime_error(name + ": no bootstrap resample had pairs");
+    out.agreeLo = pls::quantile(ag, 0.025);
+    out.agreeHi = pls::quantile(ag, 0.975);
+    if (!ex.empty()) out.excessLo = pls::quantile(ex, 0.025), out.excessHi = pls::quantile(ex, 0.975);
+    if (!ac.empty()) out.acf1Lo = pls::quantile(ac, 0.025), out.acf1Hi = pls::quantile(ac, 0.975);
+    return out;
+}
+
+// Every chip's sequences (tracks with runs 1 and 2), chip by chip in name order, tracks in name order.
+inline std::vector<FlipSeq> flipSeqs(const std::vector<Run>& runs) {
+    std::map<std::pair<std::string, std::string>, std::pair<const Run*, const Run*>> by;   // (chip, track)
+    for (const auto& r : runs) {
+        if (r.error) throw std::runtime_error(r.track + " run " + std::to_string(r.run) + " on " + r.chip + ": " + *r.error);
+        auto& slot = by[{r.chip, r.track}];
+        if (r.run == 1) slot.first = &r;
+        if (r.run == 2) slot.second = &r;
+    }
+    std::vector<FlipSeq> out;
+    for (const auto& [key, rr] : by)
+        if (rr.first && rr.second) out.push_back(flipSeq(*rr.first, *rr.second));
+    return out;
 }
 
 }  // namespace cpv
