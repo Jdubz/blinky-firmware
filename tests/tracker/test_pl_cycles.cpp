@@ -13,9 +13,9 @@
 //      row's share of K_soft reads.
 //   4. Statistics: numpy's linear quantile; the paired bootstrap of a constant delta is that delta exactly, of {0, 1}
 //      the interval [0, 1]; the sign-flip p by enumeration (d = 1, 2, 3: 2 of 8; four equal deltas: 2 of 16; 1, -1:
-//      all 4), the sampled path against the exact one; BH by hand (sorted, capped, NaN rows left out).
+//      all 4), the sampled path against the exact one; BH and Holm by hand (sorted, capped, NaN rows left out).
 //
-// Must-fail mutants (PLS_MUTANT 1-12, pl_cycles.h and study_stats.h): tests/tracker/test_pl_cycles.sh builds this file
+// Must-fail mutants (PLS_MUTANT 1-13, pl_cycles.h and study_stats.h): tests/tracker/test_pl_cycles.sh builds this file
 // once per mutant and requires a failure.
 //
 //   g++ -std=c++17 -O2 -I<corpus>/cpp -Itests/tracker tests/tracker/test_pl_cycles.cpp -o build/test_pl_cycles
@@ -303,6 +303,18 @@ static void testStats() {
     const auto qc = pls::bh({0.9, 0.8});
     CHECK(near(qc[0], 0.9) && near(qc[1], 0.9), "capped and monotone: %.6g %.6g", qc[0], qc[1]);
     CHECK(throws([] { pls::bh({1.5}); }), "a p over 1");
+    // Holm by hand: p = .01 .04 .03 sorted .01 .03 .04 -> 3p, 2p, 1p = .03 .06 .04 -> running maximum .03 .06 .06
+    const auto h = pls::holm({0.01, 0.04, 0.03});
+    CHECK(h.size() == 3 && near(h[0], 0.03) && near(h[1], 0.06) && near(h[2], 0.06),
+          "Holm %.6g %.6g %.6g, not .03 .06 .06", h[0], h[1], h[2]);
+    // a NaN row isn't counted (m = 2): .02 -> .04, .6 -> .6
+    const auto hn = pls::holm({0.6, NAN, 0.02});
+    CHECK(near(hn[0], 0.6) && std::isnan(hn[1]) && near(hn[2], 0.04), "Holm NaN left out: %.6g %.6g %.6g", hn[0],
+          hn[1], hn[2]);
+    // the cap: .7 -> min(1, 1.4) = 1, then .8 -> max(1, .8) = 1
+    const auto hc = pls::holm({0.8, 0.7});
+    CHECK(near(hc[0], 1.0) && near(hc[1], 1.0), "Holm capped and monotone: %.6g %.6g", hc[0], hc[1]);
+    CHECK(throws([] { pls::holm({-0.1}); }), "Holm: a p below 0");
 
     const auto wl = pls::winsLosses({0.1, -0.05, 0.0, 0.03});
     const auto wl2 = pls::winsLosses({0.1, -0.05, 0.0, 0.03, -0.01}, 0.02);
