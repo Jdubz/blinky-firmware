@@ -1018,6 +1018,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             const uint32_t xTa = time_.costExceptions();
             const uint32_t tTa = time_.costTicks();
             have = rhythmSignals_.tatumWindow().compute(tau);
+            // cppcheck-suppress duplicateExpression ; a hardware counter read twice: it moves while compute runs
             const uint32_t dTa = time_.costTicks() - tTa;
             // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
             rsSpan(RS_STAGE_TATUM, dTa, time_.costExceptions() == xTa);   // the hi-hat grid's tau (plan 4.16)
