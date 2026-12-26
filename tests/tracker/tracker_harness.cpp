@@ -110,6 +110,18 @@
 //   multiple then its family, N = 0 off (today's). S1 reads the unfiltered decision. Not with --family, --family-filter
 //   or --tatum-filter: those drop candidates before pass 2 scores them, so S1's input would be filtered too (and two
 //   period filters would compound).
+// --tatum-period=off|beat|period: H2, the hi-hat grid as period evidence (plan 5.3h; blinky-things/audio/
+//   TatumPeriod.h, the chip's own decision path and its setting tatumperiod, which this sets). beat: at each decision
+//   where the tatum is present at its snapshot, the period in force is the best scored candidate whose beat (period /
+//   multiplier) is in the tatum vote's x1/x2/x4 family; period: whose whole period is (plan 4.16's what-if H2). No
+//   tatum, or none such scored: today's choice. --tatum-period-dump=PATH: one line per decision,
+//   "sframe,action,tau,unfiltered,h2,in_force" (action: TatumPeriod's A_*; tau 0 when absent; periods 0 for none).
+//   With --tatum-period given (any mode) the run prints "[TATUM-PERIOD] mode=... decisions=N absent=N abstain=N
+//   kept=N moved=N" (moved: H2's decision not today's) and checks, at every decision (exit 1): tau and its presence
+//   are the window's at the snapshot (measured here at the snapshot); the action is the rule's (off, absent, abstain
+//   or kept) from every scored candidate's test recomputed in double; H2's decision is the first best-scored passing
+//   candidate (today's when off, absent or abstaining), S1's input is it, and with 4c on the period in force passes
+//   the test whenever H2 kept one. Not with --tatum-filter, --family or --family-filter (they drop candidates first).
 // --slot-cache=off|add|replace|mem: 4b, the slot cache of S3's posteriors (plan 5.3d; blinky-things/audio/SlotCache.h,
 //   RhythmSignals' own, a host switch: the chips run off). add / replace: a recall seeds S3 at 2 pseudo-cycles per bin;
 //   mem: no seed, K_mem reads the recalled slot as its fourth memory C (not with --pl-mem-dump, whose lines hold F, S3
@@ -268,7 +280,8 @@ int usage() {
         "  --slot-cache=off|add|replace|mem [--slot-clear-on-switch=1] [--slot-dump=PATH]  4b's slot cache (plan 5.3d)\n"
         "  --bias-q=off|q|qpb  4d: the pattern bias scaled by Q, shaped by S3's p_b with qpb (plan 5.3e)\n"
         "  --verifier-vote=off|wait|early  4e: the onset verifier as a vote (plan 5.3g)\n"
-        "  --phase-s5=off|on|events [--phase-s5-dump=PATH]  4f: the phase correction weighted by S5 (plan 5.3f)\n");
+        "  --phase-s5=off|on|events [--phase-s5-dump=PATH]  4f: the phase correction weighted by S5 (plan 5.3f)\n"
+        "  --tatum-period=off|beat|period [--tatum-period-dump=PATH]  H2: the hi-hat grid as period evidence (plan 5.3h)\n");
     return 2;
 }
 
@@ -745,6 +758,113 @@ void summary() {
                  decisions ? sumGain / decisions : 0.0);
 }
 }  // namespace PhaseCheck
+
+// H2's invariants and summary (--tatum-period; plan 5.3h): the tatum measured here at each snapshot (a candidate filter
+// hook that keeps every candidate), and each decision's action and choice against the rule recomputed in double.
+static int g_tatumPeriod = -1;                   // --tatum-period=NAME (TatumPeriod::Mode); -1: not given
+static const char* g_tatumPeriodDump = nullptr;  // --tatum-period-dump=PATH
+namespace TatumPeriodCheck {
+const AudioTracker* tracker = nullptr;
+FILE* dump = nullptr;
+unsigned violations = 0, ties = 0;
+long long decisions = 0, absent = 0, abstain = 0, kept = 0, moved = 0;
+bool haveSnap = false, snapHave = false;
+uint32_t snapFrame = 0;
+float snapTau = 0.0f;
+void fail(const char* what, uint32_t frame, double got, double want) {
+    if (violations++ < 10)
+        std::fprintf(stderr, "tatum-period invariant at frame %u: %s (%.9g, expected %.9g)\n", frame, what, got, want);
+}
+// keeps every candidate: records the tatum on the window at the snapshot
+void snapshot(void*, uint32_t sframe, const int*, const int*, const bool*, int, bool*) {
+    float tau = 0.0f;
+    snapHave = tracker->getRhythmSignals().tatumWindow().compute(tau);
+    snapTau = snapHave ? tau : 0.0f;
+    snapFrame = sframe;
+    haveSnap = true;
+}
+// x in y's x1/x2/x4 family after halving x into the beat range, the vote doubled to 20 (Tatum's rule, in double):
+// 1 in, 0 out, -1 within 1e-5 of a 4% edge (a tie the float test may decide either way)
+int inFamily(double x, double tau) {
+    while (x > 80.0) x /= 2.0;
+    double v = tau;
+    while (v < 20.0) v *= 2.0;
+    const double hi = std::max(x, v), lo = std::min(x, v);
+    int r = 0;
+    for (double k : {1.0, 2.0, 4.0}) {
+        const double d = std::fabs(hi - k * lo) - 0.04 * k * lo;
+        if (std::fabs(d) <= 1e-5 * k * lo) return -1;
+        if (d < 0.0) r = 1;
+    }
+    return r;
+}
+void hook(void*, const AudioTracker::TatumPeriodTrace& t) {
+    const TatumPeriod& tp = *t.tp;
+    const uint32_t f = t.snapSignalFrame;
+    const int mode = static_cast<int>(tp.currentMode());
+    decisions++;
+    if (mode != g_tatumPeriod) fail("the decision's mode isn't the switch's", f, mode, g_tatumPeriod);
+    const bool on = g_tatumPeriod != TatumPeriod::OFF;
+    if (on) {
+        // (the hook runs only when pass 1 listed a candidate: with none scored there may be no measurement)
+        if (!haveSnap) {
+            if (t.n > 0) fail("no tatum measured at this decision's snapshot", f, 0.0, f);
+        } else if (snapFrame != f) {
+            fail("the snapshot's tatum is another decision's", f, snapFrame, f);
+        } else if (tp.hasTau() != snapHave) fail("tau's presence isn't the snapshot window's", f, tp.hasTau(), snapHave);
+        else if (snapHave && tp.tau() != snapTau) fail("tau isn't the snapshot window's", f, tp.tau(), snapTau);
+    } else if (tp.hasTau()) {
+        fail("tau measured with the switch off", f, tp.tau(), 0.0);
+    }
+    haveSnap = false;
+    // the rule, from the scored candidates
+    int want = TatumPeriod::A_OFF;
+    double wantF = t.unfilteredF;
+    bool tie = false;
+    if (on && !tp.hasTau()) want = TatumPeriod::A_ABSENT;
+    if (on && tp.hasTau()) {
+        double bestS = -1.0;
+        for (int i = 0; i < t.n; i++) {
+            const double P = t.periodF[i];
+            const double x = g_tatumPeriod == TatumPeriod::BEAT ? P / t.multiplier[i] : P;
+            const int in = inFamily(x, tp.tau());
+            if (in < 0) tie = true;
+            if (in == 1 && t.score[i] > bestS) bestS = t.score[i], wantF = P;
+        }
+        want = bestS >= 0.0 ? TatumPeriod::A_KEPT : TatumPeriod::A_ABSTAIN;
+        if (want == TatumPeriod::A_ABSTAIN) wantF = t.unfilteredF;
+    }
+    if (tie) {
+        ties++;
+    } else {
+        if (tp.action() != want) fail("the action isn't the rule's", f, tp.action(), want);
+        if (t.h2F != static_cast<float>(wantF)) fail("H2's decision isn't the rule's", f, t.h2F, wantF);
+    }
+    if (tp.action() == TatumPeriod::A_KEPT && S1Cycle::mode() != S1Cycle::OFF && t.inForceF > 0.0f) {
+        // 4c's choice among the candidates H2 keeps (the in-force candidate's multiplier: the scored one at its period)
+        bool found = false, pass = false;
+        for (int i = 0; i < t.n && !found; i++)
+            if (t.periodF[i] == t.inForceF) {
+                found = true;
+                pass = tp.passes(t.periodF[i], t.period[i], t.multiplier[i]);
+            }
+        if (!found || !pass) fail("4c put a period in force that H2 doesn't keep", f, t.inForceF, t.h2F);
+    }
+    if (S1Cycle::mode() == S1Cycle::OFF && t.inForceF != t.h2F) fail("in force isn't H2's decision", f, t.inForceF, t.h2F);
+    absent += tp.action() == TatumPeriod::A_ABSENT;
+    abstain += tp.action() == TatumPeriod::A_ABSTAIN;
+    kept += tp.action() == TatumPeriod::A_KEPT;
+    moved += t.h2F != t.unfilteredF;
+    if (dump)
+        std::fprintf(dump, "%u,%d,%.9g,%.9g,%.9g,%.9g\n", f, static_cast<int>(tp.action()),
+                     tp.hasTau() ? static_cast<double>(tp.tau()) : 0.0, t.unfilteredF, t.h2F, t.inForceF);
+}
+void summary() {
+    static const char* const NAMES[3] = {"off", "beat", "period"};
+    std::fprintf(stderr, "[TATUM-PERIOD] mode=%s decisions=%lld absent=%lld abstain=%lld kept=%lld moved=%lld ties=%u\n",
+                 NAMES[g_tatumPeriod], decisions, absent, abstain, kept, moved, ties);
+}
+}  // namespace TatumPeriodCheck
 
 // 4d's invariants and summary (--bias-q; plan 5.3e): every frame's bias against the rule recomputed here, in double,
 // from what the picker read (PatternBias::hook), and the run's means.
@@ -1662,6 +1782,19 @@ int main(int rawArgc, char** rawArgv) {
                 if (g_phaseS5 < 0) return usage();
                 continue;
             }
+            if (std::strncmp(a, "--tatum-period=", 15) == 0) {
+                const char* v = eq + 1;
+                g_tatumPeriod = std::strcmp(v, "off") == 0      ? TatumPeriod::OFF
+                                : std::strcmp(v, "beat") == 0   ? TatumPeriod::BEAT
+                                : std::strcmp(v, "period") == 0 ? TatumPeriod::PERIOD
+                                                                : -1;
+                if (g_tatumPeriod < 0) return usage();
+                continue;
+            }
+            if (std::strncmp(a, "--tatum-period-dump=", 20) == 0) {
+                g_tatumPeriodDump = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--phase-s5-dump=", 16) == 0) {
                 g_phaseS5Dump = eq + 1;
                 continue;
@@ -2066,6 +2199,29 @@ int main(int rawArgc, char** rawArgv) {
         return 2;
     }
     if (g_s1Cycle > 0) S1Cycle::mode() = static_cast<S1Cycle::Mode>(g_s1Cycle);
+    if (g_tatumPeriodDump && g_tatumPeriod < 0) {
+        std::fprintf(stderr, "--tatum-period-dump needs --tatum-period\n");
+        return 2;
+    }
+    if (g_tatumPeriod >= 0) {
+        if (g_family || g_familyFilterGiven || g_familyFilterDump || g_tatumFilter >= 0) {
+            std::fprintf(stderr, "--tatum-period is not with --family, --family-filter or --tatum-filter: they drop "
+                                 "candidates before pass 2 (plan 5.3h)\n");
+            return 2;
+        }
+        if (g_tatumPeriodDump) {
+            TatumPeriodCheck::dump = std::fopen(g_tatumPeriodDump, "w");
+            if (!TatumPeriodCheck::dump) {
+                std::fprintf(stderr, "cannot open %s\n", g_tatumPeriodDump);
+                return 2;
+            }
+            std::fprintf(TatumPeriodCheck::dump, "sframe,action,tau,unfiltered,h2,in_force\n");
+        }
+        tracker.tatumPeriod = static_cast<uint8_t>(g_tatumPeriod);
+        TatumPeriodCheck::tracker = &tracker;
+        tracker.setCandidateFilterHook(TatumPeriodCheck::snapshot, nullptr);
+        tracker.setTatumPeriodHook(TatumPeriodCheck::hook, nullptr);
+    }
     if (g_biasQ > 0) PatternBias::mode() = static_cast<PatternBias::Mode>(g_biasQ);
     PatternBias::hook = BiasCheck::hook;
     if (g_phaseS5 > 0) PhaseS5::mode() = static_cast<PhaseS5::Mode>(g_phaseS5);
@@ -2324,6 +2480,12 @@ int main(int rawArgc, char** rawArgv) {
     if (g_verifierVote >= 0) VoteCheck::summary();
     if (VoteCheck::violations) {
         std::fprintf(stderr, "[HARNESS] %u verifier vote invariant violation(s)\n", VoteCheck::violations);
+        return 1;
+    }
+    if (TatumPeriodCheck::dump) std::fclose(TatumPeriodCheck::dump);
+    if (g_tatumPeriod >= 0) TatumPeriodCheck::summary();
+    if (TatumPeriodCheck::violations) {
+        std::fprintf(stderr, "[HARNESS] %u tatum-period invariant violation(s)\n", TatumPeriodCheck::violations);
         return 1;
     }
     if (g_biasQ >= 0) BiasCheck::summary();
