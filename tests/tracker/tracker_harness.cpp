@@ -1742,11 +1742,12 @@ int main(int rawArgc, char** rawArgv) {
     if (g_onsetPatternBias >= 0) tracker.onsetPatternBias = static_cast<float>(g_onsetPatternBias);
     if (g_verifierVote >= 0) tracker.verifierVote = static_cast<uint8_t>(g_verifierVote);
     VoteCheck::tracker = &tracker;
-    VoteCheck::mode = tracker.verifierVote;
     VerifierVote::hook() = VoteCheck::hook;
     if (g_plpFoldInteger > 0) tracker.plpFoldFractional = false;
     if (g_noPhasePrior > 0) tracker.plpPhasePrior = false;
     if (g_noRhythmSignals > 0) tracker.rhythmSignalsEnabled = false;
+    // the vote's effective mode: without the rhythm signals there is no score, and the vote passes every pick (OFF)
+    VoteCheck::mode = tracker.rhythmSignalsEnabled ? tracker.verifierVote : static_cast<uint8_t>(VerifierVote::OFF);
     if (g_beatGateTrust > 0) tracker.beatGateTrust = true;
     if (g_noKickEvidence > 0) tracker.setKickEvidenceForTest(false);
     if (g_noKickGate > 0) tracker.setKickGateForTest(false);

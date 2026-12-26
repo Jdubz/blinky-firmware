@@ -7,6 +7,7 @@
 //   OFF       the switch absent and --verifier-vote=off write byte-identical rows (the vote's code isn't run);
 //   WAIT      the harness exits 0 (invariants held) with picks held, kept late and dropped, none early or flushed;
 //   EARLY     exits 0 with picks early-kept as well, and its quantile warmed up;
+//   NO RS     without the rhythm signals there is no score: wait passes every pick, its rows the switch off's;
 //   MUTANT    the harness built with VV_MUTANT=9 (the vote stepped before the frame's snare step) must fail WAIT.
 //   g++ -std=c++17 -O2 -Itests/tracker tests/tracker/vote_check.cpp -o build/vote_check
 //   build/vote_check --harness build/tracker_harness_ubsan [--mutant build/tracker_harness_vv_m9] [--ffmpeg PATH]
@@ -127,6 +128,14 @@ int main(int argc, char** argv) {
             check(c.qn >= 32, "early: the quantile warmed up");
             check(c.unmatched + c.warmup + c.early + c.held == c.picks, "early: every pick accounted for");
         }
+
+        std::printf("NO RHYTHM SIGNALS\n");
+        const gate::Run nOff = run(harness, "nrs_off", {"--no-rhythm-signals=1"});
+        const gate::Run nWait = run(harness, "nrs_wait", {"--no-rhythm-signals=1", "--verifier-vote=wait"});
+        check(nOff.exitCode == 0 && nWait.exitCode == 0,
+              "no rhythm signals: exit 0, every invariant held" + (nWait.exitCode ? ": " + nWait.err.substr(0, 600) : ""));
+        const std::string rn = gate::slurp(tmp + "/nrs_off.csv"), rw = gate::slurp(tmp + "/nrs_wait.csv");
+        check(!rn.empty() && rn == rw, "no rhythm signals: wait's rows are the switch off's (every pick passed)");
 
         if (!mutant.empty()) {
             std::printf("MUTANT 9 (the vote before the snare step)\n");
