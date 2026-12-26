@@ -174,6 +174,7 @@ public:
     }
     // S1 switched at this call (the host's literal rule 3): every slot clears.
     void lockChanged() {
+        // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
         if (!clearOnSwitch()) return;
         bool any = false;
         for (int k = 0; k < SLOTS; k++) any = any || slots_[k].nb != 0;
