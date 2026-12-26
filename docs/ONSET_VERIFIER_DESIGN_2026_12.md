@@ -34,6 +34,13 @@ A design for blinky-firmware#8, not yet built. It adds a second stage that score
 - **The timing it has to solve:** `pHit` is decided 2 frames (32 ms) after the pick. The score's 8 delayed terms (attack maxima at n + 1, decays at n + 2) are part of the model, so `pHit` can't be read at the pick's own frame.
   - WAIT holds every scored pick until it is known: the owner's rule exactly, +32 ms on each kept onset.
   - EARLY emits at once the picks whose early part already clears the cut by the late part's running 5% quantile, and holds only the rest. Drops never cost latency.
+- **Host screen (2026-12-26, plan §5.3g):**
+  - drum F against today at today's lag: early +0.092 [+0.048, +0.136] (14 up / 4 down; passes); wait +0.071 [+0.003, +0.130] (13/5; Holm p 0.050, a near miss);
+  - at each row's own lag, +0.115 and +0.118: the held-out estimate;
+  - the latency: wait delays 95% of the kept onsets (30.5 ms mean), early 70% (22.5 ms). On the kicks both move the box's latency check by about +31 ms, which its strict rule blocks (beyond 30 ms);
+  - losers: dubstep and trap, the failure modes of §5, plus garage and techno-minimal-01, which lose only to the delay.
+
+  Next is a chip job (`verifiervote` 0 against 2, and 1). The latency is the owner's call.
 
 **Owner, 2026-12-02: a signal beside the proven mechanisms, not a decision.** Until it is shown reliable, on hardware as well as offline, the verifier only computes and reports its score at each onset. No LED, picker, pattern-bias, tempo or repetition decision uses it. If it proves reliable, the owner decides what it may inform, and how it should assist and be corrected by the other estimators (tempo, phase, pattern, an on-chip repetition measure; research in progress). Every number here is measured against the owner's complete reviews only (blinky-corpus `edm/drums_human/`, 11 tracks on 2026-12-02); unreviewed tracks' labels are not accurate and play no part.
 
