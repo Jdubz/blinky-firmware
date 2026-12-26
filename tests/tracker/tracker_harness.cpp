@@ -841,7 +841,7 @@ bool rInit = false;
 float rq = 0.0f, rdev = 0.0f, rw = 0.0f;
 unsigned rn = 0;
 long long counts[VV::EVENTS] = {0};
-uint32_t maxDelay = 0, otherDelay = 0;
+uint32_t maxDelay = 0;
 void fail(const char* what, uint32_t frame, double got, double want) {
     if (violations++ < 10)
         std::fprintf(stderr, "verifier vote invariant: %s at frame %u (%.9g, expected %.9g)\n", what, frame, got, want);
@@ -891,7 +891,7 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
     it->second.verP = pHit;   // checked against the verifier's below
     const uint32_t d = frame - pickFrame;
     maxDelay = std::max(maxDelay, d);
-    if (d != 2) otherDelay++;
+    if (d != 2) fail("a held pick not decided 2 frames after it (the score's n+2)", frame, d, 2);
     if (std::fabs(pulse - it->second.pulse) > 0.0f) fail("a held pick's strength changed", frame, pulse, it->second.pulse);
 }
 // The verifier's settlements, by pick frame (an unmatched pick settles inside the frame's snare step, before the vote
