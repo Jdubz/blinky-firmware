@@ -918,8 +918,8 @@ private:
         return (PL_MUTANT == 35 ? bias : -bias) * logf(h);       // mutant 35: weights not inverted
     }
 
-    // The combined p of the memories present into out (nb bins), their normalised weights into wn (per memory; 0 when
-    // absent); returns how many are present. Bias b. One present: its p exactly; none: out untouched.
+    // The combined p of the memories present into out (nb bins), their normalised weights into wn (MEMS floats, per
+    // memory; 0 when absent); returns how many are present. Bias b. One present: its p exactly; none: out untouched.
     static int combine(const Memories& mem, float bias, float* out, float* wn) {
         int ks[MEMS], n = 0;
         for (int k = 0; k < MEMS; k++) {
