@@ -76,7 +76,7 @@ Everything else is reported only:
 | Feature | State | Work |
 |---|---|---|
 | S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8); L5 done: weak alone, nearly independent of Q | Part C's combination |
-| The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported). L5: held out by track, drum F 0.639 → 0.769 (+0.130 [+0.084, +0.179], 16/2), AUROC 0.877 against strength's 0.719. **Chips (step 3, 2026-12-26, job b5bce43bb5ec): not met as registered.** AUROC 0.920 (nRF52840) and 0.919 (ESP32-S3) against strength's 0.655 and 0.680 (18/0 both; in-sample for the weights); drum F at 0.1 +0.093 [+0.070, +0.119] (18/0) and +0.090 [+0.064, +0.119] (17/1). Consistency missed: 89.3% of paired picks kept or dropped alike (bar 90%), per-track gain r 0.97–0.98. **Why pairs flip (2026-12-26): noise at the boundary.** 89.3% [87.4, 91.5] by track holds 0.90; one homogeneous per-pick noise predicts the flip rate (−0.5 points [−1.2, +0.2]); no normaliser drift (lag-1 r −0.002); 91% of flips are false picks; deciding pairs alike costs no drum F (−0.003 [−0.007, +0.001]); the picker itself repeats at Dice 0.891 and a matched strength cut-off at 76% | 4e its vote, in part C, with the owner's R1 decision and reading of the repeat miss |
+| The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported). L5: held out by track, drum F 0.639 → 0.769 (+0.130 [+0.084, +0.179], 16/2), AUROC 0.877 against strength's 0.719. **Chips (step 3, 2026-12-26, job b5bce43bb5ec): not met as registered.** AUROC 0.920 (nRF52840) and 0.919 (ESP32-S3) against strength's 0.655 and 0.680 (18/0 both; in-sample for the weights); drum F at 0.1 +0.093 [+0.070, +0.119] (18/0) and +0.090 [+0.064, +0.119] (17/1). Consistency missed: 89.3% of paired picks kept or dropped alike (bar 90%), per-track gain r 0.97–0.98. **Why pairs flip (2026-12-26): noise at the boundary.** 89.3% [87.4, 91.5] by track holds 0.90; one homogeneous per-pick noise predicts the flip rate (−0.5 points [−1.2, +0.2]); no normaliser drift (lag-1 r −0.002); 91% of flips are false picks; deciding pairs alike costs no drum F (−0.003 [−0.007, +0.001]); the picker itself repeats at Dice 0.891 and a matched strength cut-off at 76% | 4e its vote: approved by the owner 2026-12-26 (pHit < 0.1 dropped, beside the bias), built behind `verifiervote` (§5.3g); host screen: early passes, wait a near miss, both at about +31 ms on the kicks; the chip job next |
 | The hi-hat grid as period evidence (§4.16) | **Built 2026-12-24** (`Tatum.h` in RhythmSignals, stream `tt`, `tok`, `agt`; reported); matched the Python reference exactly, which is deleted; R6 raised to 5 KB for it. L5 done: `tatumOk` leans right where τ is present (6/1 of 12), but τ is present on about a quarter of windows; `agree_t` ≈ `agree` | L6 on the PR; H2 as a coupling in part B, part C's combination |
 | Pumping as kick evidence (§4.19) | **Built 2026-12-25** (`Pumping.h` in RhythmSignals, stream `dk`, `pmp`; reported); matched the Python it replaced exactly (L3), which is deleted; `rsBytes` 5016 | L6 on the PR; its vote as kick evidence in part B, part C's combination |
 | Swing-aware slots (§4.22) | Not built | No reviewed track swings over 25 ms, so nothing can test it yet |
@@ -92,7 +92,7 @@ Everything else is reported only:
 | 4b | The slot cache of S3's posteriors: recall by prediction, seeding S3 (add, replace) or K_mem's fourth memory C (mem). **Built behind a host switch 2026-12-25** (§5.3d: `SlotCache.h` in RhythmSignals, `--slot-cache`; R6 +80 B). Host screen 2026-12-25: break rows not met (add PL15_f +0.010, replace +0.015, mem +0.006, each Holm p ≥ 0.75; τ not slower); whole track K_mem b=7 +4b add − K_mem b=7 −0.001 [−0.003, +0.001]. It acts rarely (16 seeds on 9 tracks), since S3 survives the breaks. No chip job | PL15, τ |
 | 4d | The picker's pattern bias scaled by Q, shaped by S3's `p_b`. **Built behind a host switch 2026-12-26** (§5.3e: `PatternBias.h` in the picker, `--bias-q`; Q in place of conf, capped at today's 1.3, `p_b` one-sided; R6 unchanged). Host screen 2026-12-26: primary (4d q − today) onDrum −0.002 [−0.005, +0.000], kickR50 −0.000, snareR50 +0.001: not met, neither moves; qpb trades precision −0.003 for recall +0.002; β 0.6 onDrum +0.008 [+0.002, +0.014] (Holm p 0.08), but at equal strength Q's gate loses to conf's (−0.009): its gain is the strength. The bias helps on 17 of 18 tracks (today − off drumF +0.012), low-Q ones included, so the gate removes help. PL records byte-identical (198 of 198). No chip setting | Drum precision without recall loss |
 | 4f | Phase correction weighted by S5, with a bounded gain and its stability test (loop L7). **Built behind a host switch 2026-12-26** (§5.3f: `PhaseS5.h`, `--phase-s5`; each kick event moves the phase by w (100 ms/π) sin(π d/100 ms), w S5's live synchrony, and the fold's pull falls to 0.3 (1 − w); R6 unchanged). L7 (the A7 step, `l7_step.cpp`, CI) passes on every seed (from the 5th kick 0.85 frame; today's 2.35 fails). Host screen 2026-12-26: not met. T2 +0.000 [−0.004, +0.004], T3 −0.001 [−0.003, +0.000]; PL_f K_gate +0.014 [−0.001, +0.033], K_q +0.007, K_mem b = 0 −0.002. The gate is mostly closed on the reviews (mean w 0.21, the kick events 105 ms from the fold's predicted kicks); K_gate's change is its switch, not the phase (the fold's PL +0.000). No chip setting | T2, PL |
-| 4e | The verifier as a vote | Its design doc's gates |
+| 4e | The verifier as a vote: picks with pHit < 0.1 dropped, the pattern bias kept (owner, 2026-12-26). **Built behind a setting 2026-12-26** (§5.3g: `VerifierVote.h`, `verifiervote` 0 off, 1 wait, 2 early; R6 +4 B). pHit is decided 2 frames after the pick, so wait holds every scored pick 32 ms, and early emits at once those whose early logit already clears the cut by the late part's 5% quantile. Host screen 2026-12-26: early − today drum F +0.092 [+0.048, +0.136], 14/4, Holm p 0.003: **passes**; wait +0.071 [+0.003, +0.130], Holm p 0.050: a near miss. Both +0.115 to +0.118 at their own lag; the box's latency check moves +31 to +32 ms (its strict rule blocks past 30). PL records byte-identical (144/144). Chip job: `verifiervote` 0 against 2 (and 1) | Drum F; the latency is the owner's call |
 
 4a (Q gating LED effects) stays parked with the LEDs.
 
@@ -161,7 +161,7 @@ The owner's label work (minor flags, section markers) runs in parallel when ther
 | **Fixed templates** | 8 templates seeded into slots | Permanent writes | The weakest long-term prior (§5.3) |
 | **Confidences** | `periodicityStrength_`, `plpConfidence_`, `plpMeanReliability_`, `plpNNAgreement_` (`beatStability_` retired 2026-12-03) | Measured (§9, 15 reviews): fold peakiness, `repPred` and `plpMeanReliability_` earn T3 votes, S2 `agree` a T1 vote; `plpNNAgreement_` carries nothing but feeds `plpConfidence_` | `plpNNAgreement_` goes with 4a/4d, since removing it changes the bias gate |
 | **LED gates** | `rhythmStrength` = ACF height × onset recency | Tells tracks apart, not moments (within-track T3 signs 4/5) | Phase 4a: gate on **Q** |
-| **Onset verifier** | **Built 2026-12-24**, reported (stream `vp`) | — | On `SnareScore::pHit` (owner, 2026-12-24); 4e its vote |
+| **Onset verifier** | **Built 2026-12-24**, reported (stream `vp`); its vote behind `verifiervote` (off, §5.3g) | — | On `SnareScore::pHit` (owner, 2026-12-24); 4e its vote (owner, 2026-12-26) |
 
 ## 3. How every feature is tested
 
@@ -3359,6 +3359,127 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
   - The A7 failure that 4f fixes (a sudden displacement of every kick) doesn't occur on these reviews: there today's phase isn't lost by lagging a kick step, and where it is unsure the events are too scattered to correct it.
 - **By the rule, no chip setting is built.** The switch stays a host row for part C's combination. A phase gain on the reviews would need the events nearer the predictions: the gate reads every kick event against a fold that predicts only its peaks, so the off-peak kicks close it. Reading each event against the signal's own predicted bins (K_soft's hits), or weighting w per predicted bin, are the candidates. Neither is built.
 
+### 5.3g 4e: the onset verifier as a vote (part B; the owner's decision 2026-12-26; designed and pre-registered 2026-12-26, before any number)
+
+**The owner's decision (2026-12-26; R1's approval of the edge "the verifier into picking", §5.4's forbidden list):** a picker vote. A picked onset whose verifier score (`SnareScore::pHit`, carried to each pick by `RhythmSignals::onPick`, stream `vp`) is below 0.1 is dropped. The rhythm-pattern bias (`onsetPatternBias`) is kept beside it, unchanged. A host screen first, then a chip job. Re-setting the picker's delta for recall (`ONSET_VERIFIER_DESIGN_2026_12.md` §4) comes later, not now.
+
+**What was found before.**
+- **Host, held out by track** (the design note, "Built"): AUROC 0.877; drum F 0.639 → 0.755 at the shipped weights' cut-off 0.1 (picks dropped from today's list offline, so with no latency in it).
+- **Chips** (job b5bce43bb5ec, the design note §6 step 3): `vp` AUROC 0.92 on both chips; drum F +0.093 [+0.070, +0.119] on the nRF52840 (18 tracks up, 0 down) and +0.090 [+0.064, +0.119] on the ESP32-S3 (17/1; dubstep −0.018 the only loser). The run-to-run flips are noise at the cut-off and cost no drum F (#585, #587).
+
+**When pHit is known, from the code.**
+- **The pick** is emitted at its own frame n. `AudioTracker::pickOnset` fires at the ODF's peak step with no look-ahead, and the same frame carries it to every output: the frame's pulse (the stream's `FRAME_PULSE`, the harness's rows), the update's onset and its time (`control.onset`, `onsetUs`, the HitClock's catch-up), the listener's onset list and the onset density.
+- **pHit** is decided at frame n + 2. `SnareScore` starts the un-biased candidate at n (the shadow picker fires at the same step) and sums the terms known then: the hit logit's early part h_n, with the z values from the normaliser before the candidate. At n + 1 it reads the attack maxima; at n + 2 the decays. Its 8 delayed terms then complete the logit: attack2, noise_attack2, body_rise2, decay1_noise, decay2_noise, decay2_body, decay2_top and noise_outlasts_body.
+  - All 8 are raw features. Under the shipped hit weights they weigh +0.011 to +0.189 per dB, while attack1 and body_rise1 weigh −0.171 and −0.066. The score reads whether the sound is still rising a frame after its onset, against how sharply it rose at it. The late terms are part of the model, not a correction to it.
+  - So pHit exists exactly 2 frames (32 ms at 62.5 frames a second) after the pick, on both chips. The stream's `vp` change lands 1–5 frames after the pick on the nRF52840 and 2–4 on the ESP32-S3 only because the stream's lines and the frames don't align (the design note's §6, step 3's recovery rule).
+
+**The options weighed.**
+- **Decide at the pick's frame.** The approved score can't be: its early part h_n alone is a different model, whose weights were fitted with the late terms present. A frame-n model would need a refit on the chips' recordings, which were deleted (2026-12-14), and its own host and chip evidence. It would not be the score the owner decided on.
+- **Emit at once and retract at n + 2.** The LEDs would still flash on every hat. That is not a vote.
+- **Wait for pHit (WAIT).** The owner's rule, exact. It costs +32 ms on every kept onset that has a score (96% of the kept picks in the one-review probe below). The box's `detection_latency` rule (blinky-server `strict_rules`) passes within ±10 ms, warns to ±30 and blocks beyond. Staging reads about −0.6 to −3.6 ms there, so +32 ms puts a chip at about its block level.
+- **Wait only where it is needed (EARLY).** Dropping costs no latency, because a dropped onset never shows. Only keeps need an early answer.
+  - The rule: a pick is emitted at once when its early part already clears the cut by a margin the late terms rarely take back, h_n + q ≥ logit(0.1), where q is the running 5% quantile of the late part (h − h_n) over the track's decided candidates. Every other scored pick waits for pHit as WAIT does.
+  - This is the early-exit cascade (Viola & Jones, CVPR 2001: decide where the evidence already settles it, and spend more only on the ambiguous). It is also the delayed decision of real-time percussion classification (Stowell & Plumbley, J. New Music Research 39(3), 2010): a drum sound's class is read better from the frames after its onset, so a real-time classifier delays its decision. We delay only the decisions that need it.
+  - **Disagreement with WAIT:** if the late part is independent of the early part, at most 5% of the early keeps would have been dropped by WAIT. They are picks whose logit ends near the cut, which step 3's flip study found to be coin tosses at any cut-off (deciding them alike cost no drum F).
+  - **The quantile:** the snare normaliser's stochastic approximation (`SnareScore::start`), at its rates (α 1/32, step 0.25 × the running mean absolute deviation). It learns every decided, scored candidate (un-biased, not only the picks), so a pick's own candidate never informs its own early test. It decides nothing until 32 candidates (1/α) are learnt.
+  - **Why 5%:** the conventional 95% bound, fixed here before any number of the screen. A probe of the harness while it was being built, on one review (techno-deep-ambience; the vote's counts only, no drum score read; nothing tuned on it), saw 108 early keeps there, with 57% of the kept picks still waiting (18.2 ms added over the kept picks, against WAIT's 96% and 30.8 ms).
+- **What the perception literature allows.** ITU-R BT.1359 (1998) puts the detectability threshold of sound arriving before the picture at about 45 ms, and acceptability at 90 ms. A light that follows the sound is that case. The owner's bar is stricter: about 5 ms isn't visible, and onsets must stay reactive (2026-11-30). The box's strict rule is stricter still. So the latency is the owner's call, reported beside the gain.
+
+**The rule** (`blinky-things/audio/VerifierVote.h`, in `AudioTracker::voteFrame`, after the frame's snare step):
+- **Settings:** the firmware setting `verifiervote` (0 off, 1 wait, 2 early; runtime only, default 0, reset by `restore_runtime_settings`) and the harness's `--verifier-vote=off|wait|early`.
+- **Off** (the chips' default) runs today's code: the frame's onset goes out where it did, and the vote's code isn't called.
+- **Wait and early:** a pick with no un-biased candidate at its frame, or with one in the score's normaliser warm-up, has no pHit and never will. It is emitted at once, as step 3 kept every pick without a `vp` at every cut-off.
+- **A held pick** is emitted at its decision iff pHit ≥ 0.1, with its own strength and its own frame's time (`onsetUs`, the HitClock's reference: emitted late, timed where it was heard).
+- **Two onsets in one frame:** a held pick decided beside the frame's own pick emitted at once (early, unmatched or in the warm-up): two hits a gap apart that the hold brought together. Both go out, in order, each with its own time, into the update's onset list (`MAX_ONSETS_PER_UPDATE` 8 → 9 for the one held onset an update can carry in). The frame's pulse is the stronger.
+- **Switching off** emits a held onset at once (flushed, never lost). Without the rhythm signals there is no score, and the vote passes the pick.
+- **What stays as it was:** the picker's own state (its gap, the last onset's frame and the rhythm presence that reads it), the pattern bias, the delta and every estimator. The vote filters the output only.
+- **What it replaces:** nothing yet. The design note's §4 has the delta re-set for recall once the vote carries precision; that is the next step, not this one.
+
+**Loops.** The vote reads the un-biased candidate's score (R3) and writes only the emitted onsets: the LEDs, the stream and the listener. No estimator reads them, so it is open, like L2. The screen checks this rather than assuming it.
+
+**The chips' sound.** Host clean-audio wins reversed on the chips 3 times (K_soft, K_mem, K_q). This vote's chip evidence is unusually direct: step 3 measured its exact selection (`vp` < 0.1 dropped) through both mics, +0.093 and +0.090 drum F. What the screen adds is what step 3 couldn't see: the cost of the delay in drum F at the box's own lag, and EARLY's disagreement with WAIT.
+- The delay is the same 2 frames on both chips, and the box scores at its measured lag, so the host's latency cost should carry over.
+- EARLY's late-part quantile reads the delayed terms through each chip's mic, so its share of early keeps may differ per chip. The box job reports it.
+
+**Cost:** `VerifierVote` is 72 B in AudioTracker. R6's `rsBytes` goes from 5108 to 5112 B, for `SnareScore`'s `lastHitLate`, within 12 B of the cap. The vote is untouched while off. Cycles below.
+
+**Tests (as built):**
+- `tests/unit/test_verifier_vote.cpp`, known answers by construction at −O1 and −Ofast (UBSan), on a fake snare score:
+  - WAIT's hold and its exact cut (kept at 0.1, dropped at 0.0999), with the pick's own strength and time;
+  - picks with no candidate (none pending, or one from an earlier frame) and in the warm-up, emitted at once;
+  - EARLY's test at an exact quantile (−1 from constant late parts), with no early keep before 32 learnt;
+  - the quantile near the 5th percentile of a cycled 0..99, not the median;
+  - the flush when switched off, with the frame's own pick after it; a held pick decided beside a new one, both emitted in order with their times; only scored decisions learnt; an impossible decision counted as an anomaly, with its onset kept.
+- `VV_MUTANT` 1–8 and 10 must fail them (CI): keep iff pHit > 0.1, unmatched picks dropped, warm-up picks dropped, the early test without the quantile, the quantile at the median, a held onset timed at its emission, early keeps before the warm-up, a held onset lost when switched off, two emissions in one frame cut to the stronger.
+- **Harness invariants** on every run, any mode (exit 1; `tracker_harness.cpp`, VoteCheck):
+  - every frame's emitted onset is the picker's while the vote is off, and the strongest the vote reported while on; every emission the vote reported is in the update's onset list, in order;
+  - every pick the vote saw is the verifier's own (RhythmSignals' settlement, an independent path), and the two agree: unmatched iff emitted at once as unmatched, in the warm-up iff emitted at once as warm-up, scored iff early-kept or held;
+  - a held pick is decided at the verifier's decision of it, 2 frames later, and kept iff its pHit ≥ 0.1;
+  - an early keep holds iff the rule, recomputed from a replica of the quantile, does (never under wait); no anomaly.
+- **The vote on a review** (`tests/tracker/vote_check.cpp`, CI; techno-deep-ambience at −50 dB, UBSan): the switch absent and off write byte-identical rows; wait and early take every path (held, kept late, dropped, early keeps) with the invariants held; mutant 9 (the vote stepped before the snare step) is refused by them.
+- **L4:** the switch absent and `--verifier-vote=off`, byte-identical to staging on all 18 reviews for every variant.
+- `restored_402.patch` still applies.
+- `vote_study --self-test` (CI): the identity check's column rule and the median, against known answers.
+
+**The host screen** (pre-registered here before any number; C++ `tests/tracker/vote_study.cpp`, the 18 complete reviews, device level −50 dB, 60 fps, loop jitter 0.25, seed 1, from the warm-up, K_gate):
+- **Rows:** today (`--verifier-vote=off`, the chips' rule); **wait** (the owner's rule, exact: the primary); early.
+- **Scoring:** the corpus's C++ drum scorer (`score_drums`, the corpus gate's metrics). Every row is scored at today's row's lag, which is passed as the measured lag, as the box passes its own. So a row that emits later loses score rather than having its delay searched away.
+  - Per track: drumF, onDrum (the precision), kickR50, snareR50 and loneHat.
+  - Per row: the vote's counts (picks unmatched, in the warm-up, early-kept, held, kept late, dropped).
+- **Primary** (per track a − b; the mean, the paired bootstrap 95% CI with 10 000 seeded resamples, the exact sign-flip p, won and lost): drumF, wait − today and early − today, Holm over the two. A row passes at mean > 0, CI low > 0 and Holm p ≤ 0.05.
+- **Latency** (reported beside the primary; it decides nothing, the trade is the owner's call):
+  - per row, the share of kept picks emitted late and the mean latency that adds over the kept picks, in ms;
+  - the box rule's own reading: each row's music check at today's lag (`score_drums`' `check_ms`, as blinky-server's `detection_latency` reads `lagCheckMs − lagMs`), less today's on the same track. The median is taken over the tracks the box would count in both (kickR50 ≥ 0.5, a check that isn't ambiguous and is at most 40 ms wide), against the strict rule's 10 ms (pass) and 30 ms (block).
+- **Secondary** (Benjamini–Hochberg, none decides):
+  - onDrum, kickR50, snareR50 and loneHat, each vote row − today;
+  - drumF of each vote row at its own lag − today: the vote's choice of picks apart from its timing, so the difference from the primary is the delay's cost;
+  - early − wait on drumF.
+- **Identity** (any difference fails the study): every row's pattern lock record is byte-identical to today's under K_gate, and under K_q and K_mem b = 0 (the best host rows). Every row's harness rows are today's apart from the two onset columns: the phase, the period and every estimator column. So T2 and T3 are one number per track, and PL_f's difference is exactly 0 (R3).
+- **Reported per track:** every metric, the row's own lag and drumF there, the check offset, and the vote's counts and latency.
+- **The mean gain across styles decides.** A single losing track is a later investigation, not a veto (owner, 2026-12-07). Dubstep is the expected loser (the design note §5).
+- **What follows:**
+  - **A row that passes:** its setting goes to a box job on both chips, which decides by the same rule per chip, with the box's `detection_latency` reported. The latency is the owner's call.
+  - **A miss:** judged on its mechanism per track ("Judge near-misses on evidence"). It stays a host row, and nothing is retired.
+
+**As built (2026-12-26):**
+- **L4:** with the switch absent and with `--verifier-vote=off`, byte-identical to staging `3f03325` on all 18 reviews for every variant (default, K, K_freeze, K_hold, K_snare, K_soft, K_gate, K_mem, K_q): rows, records, `--pl-dump`, the gate, signals, S3, pattern, ACF, phase, frame, verifier, snare and memory dumps, 162 of 162.
+- **On:** 72 ASan + UBSan runs (`-no-pie`; the 18 reviews × wait, early, wait under K_q, early under K_mem b = 0) finished with every invariant held.
+- **Unit tests:** pass at −O1 and −Ofast, and `VV_MUTANT` 1–8 and 10 each fail them. `vote_check` passes, and mutant 9 is refused by the invariants. `restored_402.patch` applies.
+- **Cost** (the build host, TSC cycles, the median of 101 batches, three runs): 132–135 cycles per pick over its 3 frames (the hold, the wait, the decision with EARLY's quantile update), about 5 per frame without a pick or a decision. That is a few µs per pick on the nRF52840, against its 16 ms frame. State: 72 B in AudioTracker, and the update's onset list 8 B more (9 entries); `rsBytes` 5112 B.
+
+**The host screen (2026-12-26, after every test layer passed on the PR head 6e77ffcd; `vote_study`, the 18 complete reviews, K_gate):** early passes its rule; wait misses it by its p alone. Both lose about 32 ms of latency on the kicks, which the box's strict rule blocks.
+
+| Row − today | drumF at today's lag (primary) | won / lost | Holm p | drumF at its own lag | onDrum | kickR50 | snareR50 | loneHat |
+|---|---|---|---|---|---|---|---|---|
+| **wait** | +0.071 [+0.003, +0.130] | 13 / 5 | 0.050 (raw 0.0501): **not met** | +0.118 [+0.074, +0.161], 16 / 2 | +0.176 | −0.228 | −0.103 | −0.291 |
+| **early** | **+0.092 [+0.048, +0.136]** | 14 / 4 | **0.003: passes** | +0.115 [+0.072, +0.157], 16 / 2 | +0.192 | −0.197 | −0.062 | −0.289 |
+| early − wait | +0.021 [+0.002, +0.055] | 13 / 5 | (BH q 0.014) | | | | | |
+
+**The latency** (reported beside the gain; the trade is the owner's call):
+
+| Row | Kept picks emitted late | Mean added latency over kept picks | The box's check moves (median, 14 tracks the box counts) | The box's strict `detection_latency` |
+|---|---|---|---|---|
+| wait | 95.3% | 30.5 ms | +32.0 ms | blocks (beyond ±30 ms) |
+| early | 70.4% | 22.5 ms | +31.0 ms | blocks (beyond ±30 ms) |
+
+**Reading it.**
+- **The selection is the verifier's.** At each row's own lag (the delay searched away) drum F gains +0.118 (wait) and +0.115 (early). That is the held-out host estimate (+0.116) and close to the chips' offline +0.093 and +0.090. Precision (onDrum) gains +0.18 to +0.19 and lone hats fall by 0.29; 41% of the picks are dropped.
+- **The delay's cost at the box's lag:** 0.047 drum F for wait and 0.023 for early.
+  - **techno-minimal-01 carries most of it.** At today's lag, wait's delayed onsets there miss their hits. Its music check jumps to +64.6 ms (another alignment, not counted by the box), and drum F is 0.070 at today's lag against 0.677 at its own. Early, with 46% of its kept picks there emitted at once, keeps 0.371. Wait's primary without that one track would pass easily; it misses only by p (0.0501 against 0.05), with its CI above 0.
+  - **kickR50 at today's lag** falls by 0.20 to 0.23, mostly from the delay. The kicks are the picks EARLY can least often keep early, so its check moves 31 ms, nearly wait's 32.
+- **Losers:**
+  - early: dubstep −0.041, trap −0.042, garage −0.024 and techno-minimal-01 −0.068;
+  - wait: the same four, plus amapiano −0.011.
+  - Dubstep and trap also lose at their own lag (−0.036 to −0.039): the failure modes the design note §5 predicted. The other two gain at their own lag; there the delay is the loss.
+- **Identity:** 144 of 144 byte-identical to today's. That covers the pattern lock records under K_gate, K_q and K_mem b = 0, and every row's columns besides the onsets. So T2, T3 and PL_f are unchanged, exactly (R3).
+- **The mic risk:** step 3 measured this exact selection through both chips' mics, and the host's own-lag gain matches it. What the chips add is the delay's cost at the box's lag, with their own lags and mics. EARLY's share of early keeps may differ per chip, because its quantile reads the delayed terms through each mic.
+
+**By the rule, early goes to the chips; wait is a near miss** (its CI excludes 0, the p is 0.0001 over the bar, and the mechanism, one track pushed out of the window by the delay, is understood). Both are reported for the owner beside the latency, which is the owner's call: about +31 ms on the kicks (+22.5 ms mean over all kept onsets with early), at the box's strict-rule block level.
+
+- **The chip job:** a box job on both chips (nRF52840 and ESP32-S3), all 18 reviews, `verifiervote` 0 (today) against 2 (early), with 1 (wait) as the owner's exact rule. It is a runtime setting, `set verifiervote <v>`, applied after the validation's reset.
+- **The decision rule per chip:** the same as here (drum F, each row − 0, at the run's measured lag). The box's `detection_latency` is reported, and expected at about +31 ms.
+- **The build:** staging once this merges (the setting defaults to 0, so staging's image carries it), or `gh_dev_build` of the merged sha.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
@@ -3376,8 +3497,9 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 | **L10** bar vote → phase (§4.21b, in §4.17) | onsets placed by the phase → per-slot sums → bar-phase vote → phase | **Closed**, as L7 | Leaky sums over minutes; a bounded observation weight; reported only | §4.21b independence test; L7 |
 | **L11** phrase position → S3 resets (§4.21a) | breakdown/drop events → phrase counter → no S3 reset on a phrase-final fill | Open | The events come from kick presence, not from S3; at most one bar per phrase is spared | §4.21a L1; A5 |
 | **L12** pumping → S3 evidence (§4.19) | band levels after kick events → `duck` → S3 weights | Open | The band levels depend on neither S3 nor the picks | §4.19 L4; the R3 mutation |
+| **L13** verifier vote (4e) | un-biased candidate → pHit → vote → emitted onsets | Output only | The score reads the un-biased candidates (R3); nothing reads the emitted onsets | §5.3g's identity check; L4; the harness's invariants |
 
-Forbidden edges, collected: picked onsets into any estimator (R3); stored evidence into any confidence (L3); `repS` as a tuning target (R7); agreement used as truth (R7); hats as a target (R2), also when their grid serves as period evidence (§4.16); section seeds or any teacher's output as truth (R2, §4.20, §4.23); the verifier into picking until the owner approves (R1).
+Forbidden edges, collected: picked onsets into any estimator (R3); stored evidence into any confidence (L3); `repS` as a tuning target (R7); agreement used as truth (R7); hats as a target (R2), also when their grid serves as period evidence (§4.16); section seeds or any teacher's output as truth (R2, §4.20, §4.23); the verifier into picking until the owner approves (R1; approved 2026-12-26 as 4e's vote, §5.3g).
 
 ## 6. How correctness is measured (on all complete reviews)
 
@@ -3628,7 +3750,7 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 | **4b** | Slot cache: no confidence boost on recall; recall seeds S3 at `n₀ = 2`; reset on a lock change; save gate on Q | PL in the 15 s after label breaks and τ (pre-registered below, 2026-12-09); no self-reinforcement | The decrease bug was fixed separately (#384). Offline what-if first (below). Built in C++ 2026-12-25 with recall by prediction and slots keyed by their cycle's family (§5.3d); host screen not met |
 | **4c** | S1 controls the period | Flips per minute, T1, T2, T3 | Needs phase 2's flipping and stably-wrong results |
 | **4d** | Pattern bias gated or scaled by Q (and, later, shaped by `p_b`), bounded, a strong onset overrides | T4 precision without recall loss | Moves earlier if D2 shows harm on low-T3 tracks |
-| **4e** | The verifier as a vote | Its design doc's gates | Only if its shadow numbers earn it. Step 3 (2026-12-26): separates and helps on both chips, the repeat bar missed by 0.7 points (89.3% against 90%). Why pairs flip (2026-12-26): noise at the boundary, inside the by-track interval [87.4, 91.5]; one per-pick noise explains the flip rate, no drift, 91% of the flips false picks, no drum F cost; `ONSET_VERIFIER_DESIGN_2026_12.md` §6 |
+| **4e** | The verifier as a vote | Its design doc's gates | Only if its shadow numbers earn it. Step 3 (2026-12-26): separates and helps on both chips, the repeat bar missed by 0.7 points (89.3% against 90%). Why pairs flip (2026-12-26): noise at the boundary, inside the by-track interval [87.4, 91.5]; one per-pick noise explains the flip rate, no drift, 91% of the flips false picks, no drum F cost; `ONSET_VERIFIER_DESIGN_2026_12.md` §6. The owner approved the vote (2026-12-26); built behind `verifiervote` (§5.3g), host screen: early passes (+0.092), wait a near miss (+0.071), at +31 to +32 ms on the kicks; a chip job next |
 | **4f** | Phase correction weighted by S5 (a B-Keeper-style accuracy gate), with a bounded gain | T2, T3 | Closed loop L7: needs a stability test (a step displacement on A7 must settle without oscillation within 4 cycles). Design candidate: the phase filter (§4.17), run beside today's phase first (loop L8) |
 | **4g** | Fold the accent at the fractional period (`plpPeriodF_`), not the integer one | The accent residual on synthetic tempos (§9, D3 follow-up) falls to within one frame at every tempo; T2, T3 on the reviews | A correctness bug in a proven path, confirmed at correlation 0.95: the cheapest real improvement phase 2 found |
 

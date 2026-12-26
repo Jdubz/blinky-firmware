@@ -162,6 +162,7 @@ Every parameter below is a serial setting: `set <name> <value>`, `get <name>`, `
 | `onsetmaxframes` | 2 | 0-16 | runtime | Picker: onset must be the max of this many previous frames (W1, 32 ms) |
 | `onsetmingap` | 2 | 0-30 | runtime | Picker: minimum frames between onsets (W5, 32 ms) |
 | `onsetpatternbias` | 0.3 | 0.0-2.0 | runtime | Rhythm-pattern bias: max δ boost where the pattern predicts no hit, 0 = off. Wanted; tune it, don't remove it |
+| `verifiervote` | 0 | 0-2 | runtime | The onset verifier as a vote (coupled-rhythm plan 5.3g; `VerifierVote.h`; the owner's decision 2026-12-26): a pick whose `SnareScore::pHit` is below 0.1 is dropped, beside the pattern bias. 0 off (every pick emitted at its frame), 1 wait (each scored pick held until its pHit is known, 2 frames: +32 ms on every kept onset with a score), 2 early (wait, except picks whose early hit logit plus the running 5% quantile of the late part already clears the cut, emitted at once). The harness's `--verifier-vote` sets the same field. For the chip job |
 | `pulsedecay` | 150 | 30-600 ms | runtime | Pulse envelope decay time constant after each onset |
 | `odfpkdecay` | 0.85 | 0.5-0.99 | yes | Flux peak-hold decay per frame (energy synthesis) |
 | `pulseonsetfloor` | 0.55 | 0.0-1.0 | yes | NN activation threshold (NN builds only) |
