@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The chip bundle scorer (tests/tracker/chip_pl.h) and its onset verifier study (tests/tracker/chip_verifier.h): their
 # known-answer tests (tests/tracker/test_chip_pl.cpp, tests/tracker/test_chip_verifier.cpp) at -O0, -O2 and under
-# UBSan + ASan, then every must-fail mutant (CPL_MUTANT 1-11, CPV_MUTANT 1-8) must fail them, and the tool compiles.
+# UBSan + ASan, then every must-fail mutant (CPL_MUTANT 1-11, CPV_MUTANT 1-16) must fail them, and the tool compiles.
 # Needs the corpus's C++ scorer (blinky-corpus cpp/: the pattern lock score and drum_pick_truth) and gzip on PATH (no
 # zlib).
 #
@@ -23,7 +23,7 @@ mkdir -p "$OUT"
 FLAGS=(-std=c++17 -Wall -Wextra -Werror -Wno-psabi -I"$INC" -I"$ROOT/blinky-things" -I"$ROOT/tests/tracker")
 survived=0
 # test file, its mutant macro, its mutant count
-for suite in "test_chip_pl CPL_MUTANT 11" "test_chip_verifier CPV_MUTANT 8"; do
+for suite in "test_chip_pl CPL_MUTANT 11" "test_chip_verifier CPV_MUTANT 16"; do
     read -r name macro mutants <<< "$suite"
     SRC="$ROOT/tests/tracker/$name.cpp"
     # -no-pie on the ASan build: GCC <14's ASan heap sits where a PIE lands ~1 run in 4 at vm.mmap_rnd_bits=32
