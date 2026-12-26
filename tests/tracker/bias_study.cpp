@@ -10,6 +10,7 @@
 //   4d qpb     v shaped by S3's p_b, max(v, p_b) (--bias-q=qpb)
 //   4d q b0.6  beta 0.6 under the same cap (--bias-q=q --onset-pattern-bias=0.6): the tuning row
 //   off        no bias (--onset-pattern-bias=0): D2's reference
+//   today b0.6 today's rule at beta 0.6 (added after the first screen: a diagnostic, reported, never tested)
 // Per track and row, from the warm-up (10 s) to the run's end, every row at today's row's lag (score_drums' estimate
 // on today's detections, passed to the others, so rows differ only in their detections): kickR50, snareR50, onDrum
 // (the share of detections on a kick or snare: the precision 4d targets), drumF, loneHat; and the harness's
@@ -86,8 +87,11 @@ const std::vector<RowDef> ROWS = {
     {"4d qpb", {"--bias-q=qpb"}},
     {"4d q b0.6", {"--bias-q=q", "--onset-pattern-bias=0.6"}},
     {"off", {"--bias-q=off", "--onset-pattern-bias=0"}},
+    // added after the first screen (2026-12-26), a diagnostic of the tuning row's mechanism, reported and not tested:
+    // today's rule at beta 0.6, so 4d q b0.6 - today b0.6 is Q's gating at equal strength
+    {"today b0.6", {"--bias-q=off", "--onset-pattern-bias=0.6"}},
 };
-constexpr size_t TODAY = 0, OFF = 4;
+constexpr size_t TODAY = 0, OFF = 4, TODAY_B06 = 5;
 const std::vector<size_t> FOUR_D = {1, 2, 3};
 // The PL check's other variants: today and each 4d row, records against today's under the same variant.
 const std::vector<std::pair<const char*, std::vector<std::string>>> PL_VARIANTS = {
@@ -402,6 +406,20 @@ int main(int argc, char** argv) {
             secJ.set(sec[i].name, summaryJson(sec[i].s));
         }
 
+        // POST-HOC (added after the first screen's numbers; reported, not tested): the tuning row at equal strength
+        std::printf("\nPOST-HOC (added after the first screen, 2026-12-26; reported, none tested)\n");
+        Value postJ = Value::object();
+        for (const auto& pr : std::vector<std::pair<size_t, size_t>>{{3, TODAY_B06}, {TODAY_B06, TODAY}}) {
+            std::printf("  %s - %s\n", ROWS[pr.first].name, ROWS[pr.second].name);
+            Value r = Value::object();
+            for (int m = 0; m < 5; m++) {
+                const Summary x = pairOn(ts, pr.first, pr.second, m);
+                std::printf("    %-8s %s\n", METRICS[m], summaryLine(x).c_str());
+                r.set(METRICS[m], summaryJson(x));
+            }
+            postJ.set(std::string(ROWS[pr.first].name) + " - " + ROWS[pr.second].name, r);
+        }
+
         // the mechanism, means over tracks
         std::printf("\nMECHANISM (means over tracks): bias used / today's at the same inputs, shares biased, Q, p_b\n");
         for (size_t ri = 0; ri < ROWS.size(); ri++) {
@@ -428,6 +446,7 @@ int main(int argc, char** argv) {
         if (!a.json.empty()) {
             out.set("primary", rowsJ);
             out.set("secondary", secJ);
+            out.set("post_hoc", postJ);
             out.set("pl_identical", Value::integer(plChecked - plDiff));
             out.set("pl_checked", Value::integer(plChecked));
             Value tr = Value::object();
