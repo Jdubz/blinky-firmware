@@ -1145,8 +1145,9 @@ int main(int argc, char** argv) {
         std::printf("  %-28s %s, BH q %.4f%s\n", ("T2 " + pairName(sc.t2Pairs[k])).c_str(), summaryLine(t2S[k]).c_str(),
                     t2S[k].q, t2S[k].q <= ALPHA ? " (q <= 0.05)" : "");
     for (size_t k = 0; k < flipS.size(); k++)
-        std::printf("  %-28s %s, BH q %.4f%s\n", ("flips/min " + pairName(sc.flipPairs[k])).c_str(),
-                    summaryLine(flipS[k]).c_str(), flipS[k].q, flipS[k].q <= ALPHA ? " (q <= 0.05)" : "");
+        std::printf("  %-28s %s, BH q %.4f%s (below 0: fewer flips; won = more)\n",
+                    ("flips/min " + pairName(sc.flipPairs[k])).c_str(), summaryLine(flipS[k]).c_str(), flipS[k].q,
+                    flipS[k].q <= ALPHA ? " (q <= 0.05)" : "");
     if (sc.relock) {
         if (relock.n)
             std::printf("  %-28s %s, BH q %.4f%s (unit: the boundary; %d without a scored window left out)\n",
