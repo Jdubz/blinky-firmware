@@ -110,6 +110,17 @@
 //   multiple then its family, N = 0 off (today's). S1 reads the unfiltered decision. Not with --family, --family-filter
 //   or --tatum-filter: those drop candidates before pass 2 scores them, so S1's input would be filtered too (and two
 //   period filters would compound).
+// --slot-cache=off|add|replace|mem: 4b, the slot cache of S3's posteriors (plan 5.3d; blinky-things/audio/SlotCache.h,
+//   RhythmSignals' own, a host switch: the chips run off). add / replace: a recall seeds S3 at 2 pseudo-cycles per bin;
+//   mem: no seed, K_mem reads the recalled slot as its fourth memory C (not with --pl-mem-dump, whose lines hold F, S3
+//   and T). --slot-clear-on-switch=1 (needs a mode other than off): every slot clears at S1's switches (the plan's
+//   literal rule 3, a secondary row). --slot-dump=PATH: after each cycle call,
+//   frame,action,active,recalled,s3_nb,s3_cycle,ic_s3,then per slot nb,period,lead,ic (action: SlotCache's A_* bits; -1
+//   for none; ic: nan when not scored at that call). Invariants, checked on every run whatever the mode (exit 1): off,
+//   nothing acts and every slot stays empty; a save only with Q >= 0.5 at the report, of S3's own posterior (its bins,
+//   cycle and levels), never with a seed; a seed only under add or replace, its slot active; a recall only of a slot in
+//   S3's family that beat S3 on this and the previous scored cycle with none unscored between; K_mem's C only under mem
+//   with a recall in force.
 //
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
@@ -213,7 +224,8 @@ int usage() {
         "  --tatum-dump=PATH --tatum-decisions=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid\n"
         "  --pumping-dump=PATH [--pump-band=low|pad]  the pumping score's decided events\n"
         "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n"
-        "  --s1-cycle=0|1|2  4c: S1's lock as the cycle (plan 5.3c; 1 its family, 2 its own multiple then family)\n");
+        "  --s1-cycle=0|1|2  4c: S1's lock as the cycle (plan 5.3c; 1 its family, 2 its own multiple then family)\n"
+        "  --slot-cache=off|add|replace|mem [--slot-clear-on-switch=1] [--slot-dump=PATH]  4b's slot cache (plan 5.3d)\n");
     return 2;
 }
 
@@ -576,6 +588,9 @@ static int g_familyFilter = 0;                   // --family-filter=N (1 family,
 static const char* g_familyFilterDump = nullptr; // --family-filter-dump=PATH
 static bool g_familyFilterGiven = false;         // --family-filter given (any N: --s1-cycle refuses it)
 static int g_s1Cycle = -1;                       // --s1-cycle=N (plan 5.3c); -1: not given
+static int g_slotCache = -1;                     // --slot-cache=NAME (SlotCache::Mode; plan 5.3d); -1: not given
+static double g_slotClear = -1.0;                // --slot-clear-on-switch=1
+static const char* g_slotDump = nullptr;         // --slot-dump=PATH
 
 namespace PeriodFamily {
 std::vector<float> bySframe;   // P per frame on RhythmSignals' clock; 0 = absent
@@ -699,6 +714,75 @@ FILE* plOut = nullptr;
 FILE* plRecOut = nullptr;
 FILE* plMemOut = nullptr;   // --pl-mem-dump
 FILE* plGateOut = nullptr;  // --pl-gate-dump
+FILE* slotOut = nullptr;    // --slot-dump
+unsigned slotViolations = 0;
+// 4b's comparisons at the current cycle call (SlotCache::compareHook) and whether each slot beat S3 at the last
+// compared call (reset by a call without a comparison)
+float slotIc[SlotCache::SLOTS], slotIcS3 = 0.0f;
+bool slotScoredNow[SlotCache::SLOTS] = {false, false}, slotBeatNow[SlotCache::SLOTS] = {false, false};
+bool slotBeatPrev[SlotCache::SLOTS] = {false, false};
+void onSlotCompare(int k, float icK, float icS3) {
+    slotIc[k] = icK;
+    slotIcS3 = icS3;
+    slotScoredNow[k] = true;
+    slotBeatNow[k] = icK < icS3;
+}
+// After a cycle call: 4b's invariants (plan 5.3d) and the dump line.
+void slotDump(const float* in, const RhythmSignals& r) {
+    const SlotCache& c = r.slotCache();
+    const uint32_t frame = static_cast<uint32_t>(in[0]);
+    const uint8_t act = c.action();
+    const SlotCache::Mode mode = SlotCache::mode();
+    auto bad = [&](const char* what) {
+        std::fprintf(stderr, "slot cache invariant: frame %u action %d active %d recalled %d: %s\n",
+                     static_cast<unsigned>(frame), act, c.active(), c.recalled(), what);
+        slotViolations++;
+    };
+    if (mode == SlotCache::OFF) {
+        bool empty = act == 0 && c.active() < 0 && c.recalled() < 0;
+        for (int k = 0; k < SlotCache::SLOTS; k++) empty = empty && c.slot(k).nb == 0;
+        if (!empty) bad("off, yet it acted or holds a slot");
+    }
+    if ((act & SlotCache::A_SEED) &&
+        (!(act & SlotCache::A_RECALL) || (act & SlotCache::A_SAVE) || (mode != SlotCache::ADD && mode != SlotCache::REPLACE) ||
+         c.active() != c.recalled() || c.active() < 0))
+        bad("a seed without its recall, saved back, outside add or replace, or not the active slot");
+    if (act & SlotCache::A_SAVE) {
+        if (!(r.hasTrust() && r.trust() >= SlotCache::SAVE_Q)) bad("a save with Q under the gate");
+        const int k = c.active();
+        if (k < 0) {
+            bad("a save with no active slot");
+        } else {
+            const SlotCache::Slot& s = c.slot(k);
+            bool same = s.nb == r.s3Bins() && std::fabs(s.periodF() - r.s3Cycle()) <= 0.5f / 256.0f;
+            for (int i = 0; same && i < s.nb; i++) same = SlotCache::nibble(s, i) == SlotCache::level(r.s3P(i));
+            if (!same) bad("the saved slot isn't S3's posterior");
+        }
+    }
+    if (act & SlotCache::A_RECALL) {
+        const int k = c.recalled();
+        if (k < 0 || !slotScoredNow[k] || !slotBeatNow[k] || !slotBeatPrev[k] ||
+            SlotCache::multiple(r.s3Cycle(), c.slot(k).periodF()) == 0.0f)
+            bad("a recall of a slot that didn't beat S3 on two scored cycles in a row, or off S3's family");
+    }
+    const bool memC = (r.patternLock().memories() & PatternLockSignal::MEM_C) != 0;
+    if (memC && !(mode == SlotCache::MEM && c.recalled() >= 0)) bad("K_mem's C without a recall in force under mem");
+    if (slotOut) {
+        auto icStr = [](bool scored, float x) { return scored ? static_cast<double>(x) : NAN; };
+        bool any = false;
+        for (int k = 0; k < SlotCache::SLOTS; k++) any = any || slotScoredNow[k];
+        std::fprintf(slotOut, "%u,%d,%d,%d,%d,%.9g,%.9g", static_cast<unsigned>(frame), act, c.active(), c.recalled(),
+                     r.s3Bins(), r.s3Cycle(), icStr(any, slotIcS3));
+        for (int k = 0; k < SlotCache::SLOTS; k++)
+            std::fprintf(slotOut, ",%d,%.9g,%d,%.9g", c.slot(k).nb, c.slot(k).periodF(), c.slot(k).lead,
+                         icStr(slotScoredNow[k], slotIc[k]));
+        std::fputc('\n', slotOut);
+    }
+    for (int k = 0; k < SlotCache::SLOTS; k++) {
+        slotBeatPrev[k] = c.compared() && slotScoredNow[k] && slotBeatNow[k];
+        slotScoredNow[k] = slotBeatNow[k] = false;
+    }
+}
 // K_mem's per-memory readings at the last cycle call (PatternLockSignal::memReadingHook, set with --pl-mem-dump)
 PatternLockSignal::MemReading memReading;
 bool memReadingSeen = false;
@@ -777,7 +861,8 @@ void plDump(const float* in, const RhythmSignals& r) {
     }
     // K_mem's memories: none for another variant; with any present, the normalised weights sum to 1 (to rounding)
     const int mem = pl.memories();
-    const int wq = static_cast<int>(std::lround((pl.memWeight(0) + pl.memWeight(1) + pl.memWeight(2)) * 255.0f));
+    const int wq = static_cast<int>(
+        std::lround((pl.memWeight(0) + pl.memWeight(1) + pl.memWeight(2) + pl.memWeight(3)) * 255.0f));
     if ((pl.variant() != PatternLockSignal::K_MEM && mem != 0) || (mem != 0 && (wq < 253 || wq > 257))) {
         std::fprintf(stderr, "pattern lock memories: frame %u variant %d memories %d weights %d/255\n",
                      static_cast<unsigned>(frame), pl.variant(), mem, wq);
@@ -866,6 +951,7 @@ void s3Dump(const float* in, const RhythmSignals& r) {
 void hook(void*, char kind, const float* in, int n, const RhythmSignals& r) {
     if (s3Out && kind == 'C') s3Dump(in, r);
     if (kind == 'C') plDump(in, r);
+    if (kind == 'C') slotDump(in, r);
     if (kind == 'F') s5Dump(in, r);
     if (kind == 'F' && tatumOut) {   // the chip's tau on the window as it stands, every frame (plan 4.16)
         float tau = 0.0f;
@@ -1139,6 +1225,20 @@ int main(int rawArgc, char** rawArgv) {
                 g_s1Cycle = v[0] - '0';
                 continue;
             }
+            if (std::strncmp(a, "--slot-cache=", 13) == 0) {
+                const char* v = eq + 1;
+                g_slotCache = std::strcmp(v, "off") == 0       ? SlotCache::OFF
+                              : std::strcmp(v, "add") == 0     ? SlotCache::ADD
+                              : std::strcmp(v, "replace") == 0 ? SlotCache::REPLACE
+                              : std::strcmp(v, "mem") == 0     ? SlotCache::MEM
+                                                               : -1;
+                if (g_slotCache < 0) return usage();
+                continue;
+            }
+            if (std::strncmp(a, "--slot-dump=", 12) == 0) {
+                g_slotDump = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--family-filter=", 16) == 0) {
                 g_familyFilter = std::atoi(eq + 1);
                 g_familyFilterGiven = true;
@@ -1166,6 +1266,7 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
             else if (std::strncmp(a, "--pl-lock-off=", 14) == 0) g_plLockOff = v;
             else if (std::strncmp(a, "--pl-mem-templates=", 19) == 0) g_plMemTemplates = v;
+            else if (std::strncmp(a, "--slot-clear-on-switch=", 23) == 0) g_slotClear = v;
             else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
             else if (std::strncmp(a, "--onset-max-frames=", 19) == 0) g_onsetMaxFrames = v;
             else if (std::strncmp(a, "--onset-min-gap=", 16) == 0) g_onsetMinGap = v;
@@ -1527,6 +1628,24 @@ int main(int rawArgc, char** rawArgv) {
         return 2;
     }
     if (g_s1Cycle > 0) S1Cycle::mode() = static_cast<S1Cycle::Mode>(g_s1Cycle);
+    if (g_slotClear > 0 && g_slotCache <= SlotCache::OFF) {
+        std::fprintf(stderr, "--slot-clear-on-switch needs --slot-cache=add|replace|mem (plan 5.3d)\n");
+        return 2;
+    }
+    if (g_slotCache == SlotCache::MEM && g_plMemDump) {
+        std::fprintf(stderr, "--slot-cache=mem is not with --pl-mem-dump: its lines hold F, S3 and T only (plan 5.3d)\n");
+        return 2;
+    }
+    if (g_slotCache > 0) SlotCache::mode() = static_cast<SlotCache::Mode>(g_slotCache);
+    if (g_slotClear > 0) SlotCache::clearOnSwitch() = true;
+    SlotCache::compareHook = SignalsTrace::onSlotCompare;
+    if (g_slotDump) {
+        SignalsTrace::slotOut = std::fopen(g_slotDump, "w");
+        if (!SignalsTrace::slotOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_slotDump);
+            return 2;
+        }
+    }
     if (g_familyFilter && !g_family) {
         std::fprintf(stderr, "--family-filter needs --family\n");
         return 2;
@@ -1742,6 +1861,11 @@ int main(int rawArgc, char** rawArgv) {
     }
     if (g_plViolations) {
         std::fprintf(stderr, "[HARNESS] %u pattern lock signal invariant violation(s)\n", g_plViolations);
+        return 1;
+    }
+    if (SignalsTrace::slotOut) std::fclose(SignalsTrace::slotOut);
+    if (SignalsTrace::slotViolations) {
+        std::fprintf(stderr, "[HARNESS] %u slot cache invariant violation(s)\n", SignalsTrace::slotViolations);
         return 1;
     }
     if (S3Couple::out) std::fclose(S3Couple::out);

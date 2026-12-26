@@ -55,8 +55,12 @@
 //               T   the templates (SeedTemplates.h; host switch memTemplates(), off: they are 4/4 bar priors): the row
 //                   of highest cosine with F's counts resampled to 16 bins (AudioTracker's resampling), used above 0.5
 //                   (the seeding rule); p_T = (2 t / max t + 0.5) / 3, t resampled onto nb. Needs F.
-//             (The slot cache joins as a fourth memory once 4b rebuilds it as a cache of S3's posteriors: today it holds
-//             bass-flux digests, not event probabilities.) Weights per memory per cycle: H_rel = the mean binary entropy
+//               C   4b's slot cache in MEM mode (SlotCache.h, plan 5.3d; a host switch, off on the chips): the recalled
+//                   section, an earlier S3 posterior that predicted S3's last cycles better than S3 itself, passed in while
+//                   that holds; its level's p at the slot bin of bin j's phase (lround(j nbSlot / nb), wrapping, as S3's),
+//                   present only with its cycle within 4% of the cycle in force. Its weight (memWeight(3)) is the rest of
+//                   1 after the others' stored weights.
+//             Weights per memory per cycle: H_rel = the mean binary entropy
 //             of its p over the bins (bits; H_max 1 bit a bin), w = max(H_rel, MEM_H_FLOOR)^(-b), b = memBias() (the
 //             setting plmembias, 0..16, default 7: IDyOM's STM-LTM default; the floor stands in for its safe-expt;
 //             normalised in the log domain, so no power overflows). Per bin, geometric over {hit, no hit}: g1 =
@@ -123,6 +127,7 @@
 #include <string.h>
 
 #include "SeedTemplates.h"
+#include "SlotCache.h"
 
 // Must-fail mutants for the unit tests (tests/unit/test_pattern_lock_signal.cpp, built once per mutant by CI): 0 in
 // every real build, where each `PL_MUTANT == n` test is a constant false the compiler removes.
@@ -178,7 +183,8 @@ public:
     static constexpr float MEM_H_FLOOR = 1e-3f;
     static constexpr float MEM_TOL = 0.04f;
     static constexpr float MEM_T_SIM = 0.5f;
-    enum : uint8_t { MEM_F = 1, MEM_S3 = 2, MEM_T = 4 };
+    enum : uint8_t { MEM_F = 1, MEM_S3 = 2, MEM_T = 4, MEM_C = 8 };
+    static constexpr int MEMS = 4;   // F, S3, T, C
     // S3's counts as K_MEM reads them (RhythmSignals' S3, read only; valid for the onCycle call it is passed to)
     struct MemoryView {
         const uint16_t* alpha;   // Q8 hit and miss counts, nb bins
@@ -286,8 +292,10 @@ public:
     // holds at this report (foldLen bins; nullptr or 0: none), the reference's predicted bins. s3: S3's counts after it
     // learned the cycle that ended (K_MEM's memory S3; nullptr: S3 inactive). Under K_MEM, b holds the combined p after
     // the call (len() bins; the host reads it). trust: RhythmSignals' trust at this report (K_Q's; nullptr: none).
+    // slotC: 4b's recalled slot in MEM mode (K_MEM's memory C; nullptr: none, always on the chips).
     void onCycle(uint32_t frame, float back, float periodF, float* a, float* b, const float* fold = nullptr,
-                 int foldLen = 0, const MemoryView* s3 = nullptr, const TrustView* trust = nullptr) {
+                 int foldLen = 0, const MemoryView* s3 = nullptr, const TrustView* trust = nullptr,
+                 const SlotCache::Slot* slotC = nullptr) {
         // odd while the cycle's state changes (record()); on one task (the nRF52840) nothing reads it meanwhile
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -316,7 +324,7 @@ public:
                           : variant_ == K_Q  ? (uint8_t)(qSoft_ ? K_SOFT : K_SNARE)
                                              : variant_;
         uint8_t m[MASK_BYTES];
-        const int len = predict(frame, backQ, pQ, periodF, v, a, b, m, s3);
+        const int len = predict(frame, backQ, pQ, periodF, v, a, b, m, s3, slotC);
         if (variant_ == K_HOLD && haveCur_) {
             const bool comparable = rawLen_ == len && curLen_ == len && ratioOne(periodF, curP_);
             bool keep = comparable && !samePattern(m, mask_, len) && !samePattern(m, raw_, len);
@@ -415,11 +423,16 @@ public:
     // Whether K_Q read K_SOFT at the last cycle report (kept for every variant; under qGate()'s gate).
     bool qSoft() const { return qSoft_; }
     // K_MEM at the last cycle report (host outputs; 0 for another variant): the memories present (MEM_F | MEM_S3 |
-    // MEM_T), the template T read (0-7, when MEM_T), and each memory's normalised weight w/W (0 F, 1 S3, 2 T), in
-    // 1/P_UNIT.
-    uint8_t memories() const { return (uint8_t)(memMask_ & 7u); }
+    // MEM_T | MEM_C), the template T read (0-7, when MEM_T), and each memory's normalised weight w/W (0 F, 1 S3, 2 T, in
+    // 1/P_UNIT; 3 C, the rest of 1, when C is present: its own byte would cross R6).
+    uint8_t memories() const { return (uint8_t)(memMask_ & 15u); }
     int memTemplate() const { return (memMask_ >> 4) & 7; }
-    float memWeight(int k) const { return k >= 0 && k < 3 ? (float)memW_[k] / (float)P_UNIT : 0.0f; }
+    float memWeight(int k) const {
+        if (k >= 0 && k < 3) return (float)memW_[k] / (float)P_UNIT;
+        if (k != 3 || !(memMask_ & MEM_C)) return 0.0f;
+        const float r = 1.0f - (float)(memW_[0] + memW_[1] + memW_[2]) / (float)P_UNIT;
+        return r > 0.0f ? r : 0.0f;
+    }
 #ifdef BLINKY_HOST_HARNESS
     // Host only (the harness's --pl-mem-dump; plan 5.3's diagnostics): at each K_MEM report, each memory's own reading
     // (the lock's reading of that memory's p alone: min-max, the peak rule, one per match window), and S3's view as
@@ -429,8 +442,8 @@ public:
         int nb;
         int s3Nb;
         float s3PeriodF;
-        uint8_t present;                // MEM_F | MEM_S3 | MEM_T
-        uint8_t masks[3][MASK_BYTES];   // F, S3, T: bin j at byte j / 8, bit j % 8
+        uint8_t present;                   // MEM_F | MEM_S3 | MEM_T | MEM_C
+        uint8_t masks[MEMS][MASK_BYTES];   // F, S3, T, C: bin j at byte j / 8, bit j % 8
     };
     typedef void (*MemReadingHook)(const MemReading&);
     static MemReadingHook& memReadingHook() {
@@ -802,7 +815,7 @@ private:
     // The predicted bins for a cycle starting backQ before `at` with period pQ under variant v: m gets the mask; returns
     // its length (1 with nothing set when there is no pattern).
     int predict(uint32_t at, int32_t backQ, int32_t pQ, float periodF, uint8_t v, float* a, float* b, uint8_t* m,
-                const MemoryView* s3) {
+                const MemoryView* s3, const SlotCache::Slot* slotC) {
         memset(m, 0, MASK_BYTES);
         lastEpochs_ = lastSkipped_ = 0;
         lastMult_ = 1;
@@ -812,7 +825,7 @@ private:
         if (!a || !b || nb > MAX_BINS || pQ <= 0) return 1;
         const int64_t s = -(int64_t)backQ;
         const Reader rd(this, at);
-        if (v == K_MEM) return predictMem(rd, at, s, pQ, periodF, nb, a, b, m, s3);
+        if (v == K_MEM) return predictMem(rd, at, s, pQ, periodF, nb, a, b, m, s3, slotC);
         if (v != K_SOFT) {
             const bool snare = v == K_SNARE;
             int64_t e0s[EPOCHS];
@@ -859,13 +872,16 @@ private:
     }
 
     // --- K_MEM: the memories combined by their certainty (plan 5.3 as designed; the header's K_MEM) ---
-    // The memories present at one report, each read per bin: p(k, j), k = 0 F, 1 S3, 2 T.
+    // The memories present at one report, each read per bin: p(k, j), k = 0 F, 1 S3, 2 T, 3 C.
     struct Memories {
         const float* counts = nullptr;   // F: sum_r h_r(j) per bin (the caller's a), E epochs
         int E = 0, nb = 0, tpl = -1;
         float tMax = 0.0f;
         const MemoryView* s3 = nullptr;
-        bool have(int k) const { return k == 0 ? counts != nullptr : (k == 1 ? s3 != nullptr : tpl >= 0); }
+        const SlotCache::Slot* c = nullptr;
+        bool have(int k) const {
+            return k == 0 ? counts != nullptr : (k == 1 ? s3 != nullptr : (k == 2 ? tpl >= 0 : c != nullptr));
+        }
         // S3's bin for bin j: the one an event at j's phase is learned into (lround(j nbS3 / nb); RhythmSignals'
         // scoreCycle), the last half bin wrapping to bin 0
         int s3Bin(int j) const {
@@ -881,6 +897,7 @@ private:
                 const int i = s3Bin(j);
                 return (s3->alpha[i] / 256.0f + 0.5f) / ((s3->alpha[i] + s3->beta[i]) / 256.0f + 1.0f);
             }
+            if (k == 3) return SlotCache::mapP(*c, 1.0f, nb, j);   // the slot's bin at j's phase (s3Bin's rule)
             return (2.0f * t(j) / tMax + 0.5f) / 3.0f;
         }
     };
@@ -904,8 +921,8 @@ private:
     // The combined p of the memories present into out (nb bins), their normalised weights into wn (per memory; 0 when
     // absent); returns how many are present. Bias b. One present: its p exactly; none: out untouched.
     static int combine(const Memories& mem, float bias, float* out, float* wn) {
-        int ks[3], n = 0;
-        for (int k = 0; k < 3; k++) {
+        int ks[MEMS], n = 0;
+        for (int k = 0; k < MEMS; k++) {
             wn[k] = 0.0f;
             if (mem.have(k)) ks[n++] = k;
         }
@@ -916,7 +933,7 @@ private:
             return 1;
         }
         // ln w = -b ln max(H_rel, floor), normalised as exp(ln w - max ln w) / sum
-        float lw[3], mx = 0.0f;
+        float lw[MEMS], mx = 0.0f;
         for (int i = 0; i < n; i++) {
             float h = 0.0f;
             for (int j = 0; j < mem.nb; j++) h += h2(mem.p(ks[i], j));
@@ -928,7 +945,7 @@ private:
         for (int i = 0; i < n; i++) W += (lw[i] = expf(lw[i] - mx));
         for (int i = 0; i < n; i++) wn[ks[i]] = lw[i] / W;
         for (int j = 0; j < mem.nb; j++) {
-            float w[3];
+            float w[MEMS];
             for (int i = 0; i < n; i++) w[i] = wn[ks[i]];
             if (PL_MUTANT == 36) {   // mutant 36: weights per bin, from each bin's own entropy
                 float m2 = 0.0f, s2 = 0.0f;
@@ -1028,7 +1045,7 @@ private:
     // K_MEM's predicted bins for the cycle (s, pQ; nb bins): F's counts into a, the combination into b, its min-max
     // into a, then the lock's reading (the peak rule, one per match window).
     int predictMem(const Reader& rd, uint32_t at, int64_t s, int32_t pQ, float periodF, int nb, float* a, float* b,
-                   uint8_t* m, const MemoryView* s3) {
+                   uint8_t* m, const MemoryView* s3, const SlotCache::Slot* slotC) {
         Memories mem;
         mem.nb = nb;
         int64_t e0s[EPOCHS];
@@ -1046,11 +1063,13 @@ private:
         }
         // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
         if (mem.counts && memTemplates()) mem.tpl = bestTemplate(a, nb, mem.tMax);
-        float wn[3];
+        // C (4b MEM): the recalled slot, on the cycle in force's period as S3 (none on the chips)
+        if (slotC && slotC->nb > 0 && ratioOne(slotC->periodF(), periodF)) mem.c = slotC;
+        float wn[MEMS];
         const int n = combine(mem, PL_MUTANT == 48 ? (float)MEM_BIAS : (float)memBias_, b, wn);   // mutant 48: b ignored
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; k < MEMS; k++) {
             if (mem.have(k)) memMask_ = (uint8_t)(memMask_ | (1u << k));
-            memW_[k] = (uint8_t)(wn[k] * (float)P_UNIT + 0.5f);
+            if (k < 3) memW_[k] = (uint8_t)(wn[k] * (float)P_UNIT + 0.5f);
         }
         if (mem.tpl >= 0) memMask_ = (uint8_t)(memMask_ | (mem.tpl << 4));
 #ifdef BLINKY_HOST_HARNESS
@@ -1088,7 +1107,7 @@ private:
             r.s3PeriodF = s3->periodF;
         }
         float p[MAX_BINS], a[MAX_BINS];
-        for (int k = 0; k < 3; k++) {
+        for (int k = 0; k < MEMS; k++) {
             if (!mem.have(k)) continue;
             r.present = (uint8_t)(r.present | (1u << k));
             for (int j = 0; j < mem.nb; j++) p[j] = mem.p(k, j);
