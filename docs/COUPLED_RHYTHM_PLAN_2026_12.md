@@ -1143,6 +1143,37 @@ The owner's roadmap ports every feature before part C judges them in combination
   - Weak alone, as the what-if found. Part C measures it in combination.
 - **L6** (the hardware test on the PR): fields present and in range, `rsBytes` 4780, the stage's cost, `frames_late` 0.
 
+#### The fractional-lag fix (2026-12-26)
+
+- **The defect:** a peak's height was read at one integer lag (τ's, and the largest within one lag of 2τ and of 4τ). A grid whose period falls between two lags puts each pair of pulses on one lag or the other, in shares set by the fraction. A single lag then reads only part of the peak: 16ths at 13.25 frames read 0.39 at lags 26 and 27, where 13.0 reads 0.68 at 26. So τ's presence swung 0.01–1.00 on the sub-frame fraction alone (four seeds, noise 0.01), and trap's grid (13.4 frames) was present on 0.1% of its rows.
+- **The fix:** a peak's height is its **mass**, the larger of the two adjacent pairs holding the lag. Each pair is the sum of its two lags when both are positive, else the larger. The pair holds the whole peak at any fraction. The lags read are unchanged (c − 1 .. c + 1); `LAG_MAX` grows by two so that the pair at 4τ₀ = 82 is inside R (on the stack, not in R6).
+- **The floors stay 0.40**, now set as the lowest multiple of 0.05 at which τ is absent on every full window of A9 (seeds 0–4, device level; at 0.35 it appears on up to 0.4% of windows). Room noise's flux is correlated over adjacent frames, so its pair mass reads 0.41–0.51 where its single largest r read 0.28–0.36. The joint test (a peak, 2τ and 4τ) keeps noise out, not each floor alone.
+- **Tests:** `test_tatum.cpp`'s fractional known answers: 16ths at 13.0, 13.25, 13.5 and 13.75 frames on single-frame pulses (noise 0.01, four seeds), present on at least 90% of settled frames at each fraction, within 3% wherever present. The 3% is not L1's 1% because 13.5's alternating 13/14 gaps flatten the peak for the parabola. Also a split peak's mass by hand, a lone peak with negative neighbours, and support split at 2τ. Mutant 9 (the single lag) must fail them: it reads 13.25 present on 3% of frames. Every earlier known answer and `test_tatum_harness.py` pass unchanged.
+- **What changes:** on the 18 reviews only τ's outputs (`tatum`, `tatum_ok`, `agree_t`, the tatum dumps); every other row, record and dump is byte-identical to staging under the default variant, K_gate and K_q. τ's presence over the rows rises from a mean of 0.32 to 0.54:
+
+  | Track | Before | After |
+  |---|---|---|
+  | afrobeat-feelgood-groove | 0.10 | 0.43 |
+  | amapiano-vibez | 0.59 | 0.91 |
+  | breakbeat-background | 0.00 | 0.01 |
+  | breakbeat-drive | 0.20 | 0.28 |
+  | dnb-energetic-breakbeat | 0.20 | 0.25 |
+  | dnb-liquid-jungle | 0.80 | 0.84 |
+  | dubstep-edm-halftime | 0.01 | 0.14 |
+  | edm-trap-electro | 0.00 | 0.52 |
+  | garage-uk-2step | 0.19 | 0.55 |
+  | reggaeton-fuego-lento | 0.04 | 0.36 |
+  | techno-deep-ambience | 0.76 | 0.78 |
+  | techno-dub-groove | 0.02 | 0.49 |
+  | techno-machine-drum | 0.33 | 0.75 |
+  | techno-minimal-01 | 0.92 | 0.97 |
+  | techno-minimal-emotion | 0.22 | 0.48 |
+  | trance-goa-mantra | 0.72 | 0.83 |
+  | trance-infected-vibes | 0.29 | 0.49 |
+  | trance-party | 0.36 | 0.65 |
+
+- **On the chips** this changes `tok` and `agt` (reported only, R6 unchanged). L5's earlier reading (τ on about a quarter of windows) predates the fix.
+
 ### 4.17 A pattern-template phase filter (PIPPET), beside today's phase (§7 item 7; designed 2026-12-06)
 
 **Why:** phase 1 found phase the largest single loss: T3 0.74 with the period right and the phase stable, 0.41 with it unstable (§9). D4 found the timing (period and phase together) the dominant loss on 4 tracks: afrobeat, dubstep, techno-dub and techno-machine, and reggaeton outside the pool (§9). After a 40 ms kick displacement today's phase overshoots (A7, §9). PIPPET (Cannon 2021; research §2.8, literature §4.3) is a causal Bayesian phase filter whose expectation template is a bar pattern:
