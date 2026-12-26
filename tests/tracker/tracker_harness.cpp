@@ -121,12 +121,22 @@
 //   cycle and levels), never with a seed; a seed only under add or replace, its slot active; a recall only of a slot in
 //   S3's family that beat S3 on this and the previous scored cycle with none unscored between; K_mem's C only under mem
 //   with a recall in force.
+// --bias-q=off|q|qpb: 4d, the picker's pattern bias scaled by the trust Q (plan 5.3e; blinky-things/audio/
+//   PatternBias.h, AudioTracker::pickOnset's own path, a host switch: the chips run off). q: 1 + min(beta Q (1 - v),
+//   0.3) with beta = onsetPatternBias (--onset-pattern-bias); qpb: v shaped by S3's p_b, max(v, p_b). Every run (any
+//   mode) prints one stderr line, "[PATTERN-BIAS] mode=... frames=N mean=... mean_today=... active=... active_today=...
+//   q_share=... mean_q=... pb_share=...": over the picker's evidence frames, the mean bias used and today's rule's at
+//   the same inputs, the shares of frames biased (> 1.001) by each, the share with Q and its mean, the share with p_b.
+//   Invariants, checked on every run (exit 1): off, the bias is today's rule; q and qpb, it is the rule recomputed
+//   here from Q (RhythmSignals' trust as the picker read it), the pattern and S3's counts, within [1, 1.3]; q reads no
+//   p_b; qpb reads p_b exactly where S3 holds a cycle of this period, and never biases more than q at the same inputs.
 //
 // Default build: no TFLite, and the onset NN is off (BLINKY_ONSET_NN_ENABLED=0,
 // as on devices), so onset pulses come from spectral flux, exactly as the
 // device runs. Build with BLINKY_HOST_NN (build_host_nn.sh) to run the real NN.
 
 #include "audio/AudioTracker.h"
+#include "audio/PatternBias.h"
 #include "types/BlinkyAssert.h"
 #include "audio/HostCostHook.h"
 #include "acf_reference.h"
@@ -225,7 +235,8 @@ int usage() {
         "  --pumping-dump=PATH [--pump-band=low|pad]  the pumping score's decided events\n"
         "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n"
         "  --s1-cycle=0|1|2  4c: S1's lock as the cycle (plan 5.3c; 1 its family, 2 its own multiple then family)\n"
-        "  --slot-cache=off|add|replace|mem [--slot-clear-on-switch=1] [--slot-dump=PATH]  4b's slot cache (plan 5.3d)\n");
+        "  --slot-cache=off|add|replace|mem [--slot-clear-on-switch=1] [--slot-dump=PATH]  4b's slot cache (plan 5.3d)\n"
+        "  --bias-q=off|q|qpb  4d: the pattern bias scaled by Q, shaped by S3's p_b with qpb (plan 5.3e)\n");
     return 2;
 }
 
@@ -591,6 +602,77 @@ static int g_s1Cycle = -1;                       // --s1-cycle=N (plan 5.3c); -1
 static int g_slotCache = -1;                     // --slot-cache=NAME (SlotCache::Mode; plan 5.3d); -1: not given
 static double g_slotClear = -1.0;                // --slot-clear-on-switch=1
 static const char* g_slotDump = nullptr;         // --slot-dump=PATH
+static int g_biasQ = -1;                         // --bias-q=NAME (PatternBias::Mode; plan 5.3e); -1: not given
+
+// 4d's invariants and summary (--bias-q; plan 5.3e): every frame's bias against the rule recomputed here, in double,
+// from what the picker read (PatternBias::hook), and the run's means.
+namespace BiasCheck {
+unsigned violations = 0;
+long long frames = 0, active = 0, activeToday = 0, withQ = 0, withPb = 0;
+double sum = 0.0, sumToday = 0.0, sumQ = 0.0;
+int mode = -1;
+void fail(const char* what, double got, double want) {
+    if (violations++ < 10) std::fprintf(stderr, "pattern bias invariant: %s (%.9g, expected %.9g)\n", what, got, want);
+}
+void hook(PatternBias::Mode m, float beta, const PatternBias::Inputs& in, float phase, float periodF, float bias,
+          const RhythmSignals& rs) {
+    const double tol = 1e-5;
+    if (mode < 0) mode = m;
+    if (m != mode) fail("the mode changed within a run", m, mode);
+    const double today = in.conf > PatternBias::CONF_MIN ? 1.0 + (double)beta * in.conf * (1.0 - in.v) : 1.0;
+    frames++;
+    sum += bias;
+    sumToday += today;
+    active += bias > 1.001f ? 1 : 0;
+    activeToday += today > 1.001 ? 1 : 0;
+    if (!(bias >= 1.0f)) fail("bias below 1", bias, 1.0);
+    if (m == PatternBias::OFF) {
+        if (std::fabs(bias - today) > tol) fail("off: the bias isn't today's rule", bias, today);
+        return;
+    }
+    if (in.haveQ != rs.hasTrust()) fail("Q's presence isn't RhythmSignals'", in.haveQ, rs.hasTrust());
+    if (in.haveQ && in.q != rs.trust()) fail("Q isn't RhythmSignals' trust", in.q, rs.trust());
+    if (in.haveQ) {
+        withQ++;
+        sumQ += in.q;
+    }
+    // p_b recomputed: S3 holds a cycle of this period (4%, cross-multiplied), bin lround(phase nb) and its neighbours
+    bool havePb = false;
+    double pb = 0.0;
+    const int nb = rs.s3Bins();
+    const double c = rs.s3Cycle(), P = periodF;
+    if (m == PatternBias::Q_PB && rs.s3Active() && nb > 0 && P > 0 && c > 0) {
+        const double hi = std::max(P, c), lo = std::min(P, c);
+        if ((float)std::fabs((float)hi - (float)lo) <= 0.04f * (float)lo) {
+            havePb = true;
+            int b = (int)std::lround((double)std::min(std::max(phase, 0.0f), 1.0f) * nb);
+            if (b >= nb) b -= nb;
+            for (int k = -1; k <= 1; k++) pb = std::max(pb, (double)rs.s3P((b + k + nb) % nb));
+        }
+    }
+    if (in.havePb != havePb) fail("p_b read where S3 doesn't hold this period's cycle, or not read where it does",
+                                  in.havePb, havePb);
+    if (havePb && std::fabs(in.pb - pb) > tol) fail("p_b isn't S3's at the phase", in.pb, pb);
+    withPb += in.havePb ? 1 : 0;
+    const double v = in.havePb ? std::max((double)in.v, (double)in.pb) : in.v;
+    const double q = in.haveQ ? std::min(std::max((double)in.q, 0.0), 1.0) : 0.0;
+    const double want = in.haveQ ? 1.0 + std::min((double)beta * q * (1.0 - v), (double)PatternBias::CAP) : 1.0;
+    if (std::fabs(bias - want) > tol) fail("the bias isn't the rule", bias, want);
+    if (bias > 1.0f + PatternBias::CAP + 1e-6f) fail("the bias above its cap", bias, 1.0 + PatternBias::CAP);
+    const double qOnly = in.haveQ ? 1.0 + std::min((double)beta * q * (1.0 - in.v), (double)PatternBias::CAP) : 1.0;
+    if (bias > qOnly + tol) fail("p_b raised the bias", bias, qOnly);
+}
+void summary() {
+    if (mode < 0) return;
+    static const char* const NAMES[3] = {"off", "q", "qpb"};
+    const double n = frames > 0 ? (double)frames : 1.0;
+    std::fprintf(stderr,
+                 "[PATTERN-BIAS] mode=%s frames=%lld mean=%.6f mean_today=%.6f active=%.6f active_today=%.6f "
+                 "q_share=%.6f mean_q=%.6f pb_share=%.6f\n",
+                 NAMES[mode], frames, sum / n, sumToday / n, active / n, activeToday / n, withQ / n,
+                 withQ ? sumQ / withQ : 0.0, withPb / n);
+}
+}  // namespace BiasCheck
 
 namespace PeriodFamily {
 std::vector<float> bySframe;   // P per frame on RhythmSignals' clock; 0 = absent
@@ -1235,6 +1317,15 @@ int main(int rawArgc, char** rawArgv) {
                 if (g_slotCache < 0) return usage();
                 continue;
             }
+            if (std::strncmp(a, "--bias-q=", 9) == 0) {
+                const char* v = eq + 1;
+                g_biasQ = std::strcmp(v, "off") == 0   ? PatternBias::OFF
+                          : std::strcmp(v, "q") == 0   ? PatternBias::Q
+                          : std::strcmp(v, "qpb") == 0 ? PatternBias::Q_PB
+                                                       : -1;
+                if (g_biasQ < 0) return usage();
+                continue;
+            }
             if (std::strncmp(a, "--slot-dump=", 12) == 0) {
                 g_slotDump = eq + 1;
                 continue;
@@ -1628,6 +1719,8 @@ int main(int rawArgc, char** rawArgv) {
         return 2;
     }
     if (g_s1Cycle > 0) S1Cycle::mode() = static_cast<S1Cycle::Mode>(g_s1Cycle);
+    if (g_biasQ > 0) PatternBias::mode() = static_cast<PatternBias::Mode>(g_biasQ);
+    PatternBias::hook = BiasCheck::hook;
     if (g_slotClear > 0 && g_slotCache <= SlotCache::OFF) {
         std::fprintf(stderr, "--slot-clear-on-switch needs --slot-cache=add|replace|mem (plan 5.3d)\n");
         return 2;
@@ -1861,6 +1954,11 @@ int main(int rawArgc, char** rawArgv) {
     }
     if (g_plViolations) {
         std::fprintf(stderr, "[HARNESS] %u pattern lock signal invariant violation(s)\n", g_plViolations);
+        return 1;
+    }
+    if (g_biasQ >= 0) BiasCheck::summary();
+    if (BiasCheck::violations) {
+        std::fprintf(stderr, "[HARNESS] %u pattern bias invariant violation(s)\n", BiasCheck::violations);
         return 1;
     }
     if (SignalsTrace::slotOut) std::fclose(SignalsTrace::slotOut);

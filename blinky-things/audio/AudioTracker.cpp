@@ -4,6 +4,7 @@
 #include "BpmJump.h"
 #include "SeedTemplates.h"
 #include "FoldLinear.h"
+#include "PatternBias.h"
 #include <math.h>
 #include <string.h>
 
@@ -1905,12 +1906,35 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     // turns it off. One value per spectral frame (the PLP phase steps per
     // spectral frame).
     static constexpr float plpBiasMinConfidence = 0.3f;  // only above 30% confidence
+    static_assert(plpBiasMinConfidence == PatternBias::CONF_MIN, "PatternBias::today() is this rule");
     float patternBias = 1.0f;
-    if (plpConfidence_ > plpBiasMinConfidence) {
-        float patternVal = clampf(plpPulseValue_, 0.0f, 1.0f);
-        // At pattern minimum (0.0): bias = 1 + onsetPatternBias; at maximum: 1.0
-        float suppressAmount = onsetPatternBias * plpConfidence_ * (1.0f - patternVal);
-        patternBias = 1.0f + suppressAmount;
+    // 4d (plan 5.3e; PatternBias.h): a host switch, the chips run OFF (today's rule, below, unchanged)
+    const PatternBias::Mode biasMode = PatternBias::mode();
+    // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
+    if (biasMode != PatternBias::OFF && rhythmSignalsEnabled) {
+        PatternBias::Inputs in;
+        patternBias = PatternBias::multiplier(biasMode, onsetPatternBias, rhythmSignals_, plpConfidence_,
+                                              plpPulseValue_, plpPhase_, plpPeriodF_, in);
+#ifdef BLINKY_HOST_HARNESS
+        if (PatternBias::hook) PatternBias::hook(biasMode, onsetPatternBias, in, plpPhase_, plpPeriodF_, patternBias,
+                                                 rhythmSignals_);
+#endif
+    } else {
+        if (plpConfidence_ > plpBiasMinConfidence) {
+            float patternVal = clampf(plpPulseValue_, 0.0f, 1.0f);
+            // At pattern minimum (0.0): bias = 1 + onsetPatternBias; at maximum: 1.0
+            float suppressAmount = onsetPatternBias * plpConfidence_ * (1.0f - patternVal);
+            patternBias = 1.0f + suppressAmount;
+        }
+#ifdef BLINKY_HOST_HARNESS
+        if (PatternBias::hook) {
+            PatternBias::Inputs in;
+            in.conf = plpConfidence_;
+            in.v = clampf(plpPulseValue_, 0.0f, 1.0f);
+            PatternBias::hook(PatternBias::OFF, onsetPatternBias, in, plpPhase_, plpPeriodF_, patternBias,
+                              rhythmSignals_);
+        }
+#endif
     }
 
     // --- Online peak picking (Boeck, Krebs & Schedl 2012; AudioTracker.h) ---

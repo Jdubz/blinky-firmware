@@ -384,21 +384,6 @@ void readSlotDump(const std::string& path, const RowDef& def, Row& out) {
     }
 }
 
-// Holm's adjusted p per row (NaN in, NaN out): 4b's break rows (plan phase 4, 4b: "Holm over the variants").
-std::vector<double> holm(const std::vector<double>& p) {
-    std::vector<size_t> idx;
-    for (size_t i = 0; i < p.size(); i++)
-        if (!std::isnan(p[i])) idx.push_back(i);
-    std::stable_sort(idx.begin(), idx.end(), [&](size_t x, size_t y) { return p[x] < p[y]; });
-    std::vector<double> q(p.size(), NAN);
-    double run = 0.0;
-    for (size_t r = 0; r < idx.size(); r++) {
-        run = std::max(run, std::min(1.0, static_cast<double>(idx.size() - r) * p[idx[r]]));
-        q[idx[r]] = run;
-    }
-    return q;
-}
-
 void runRow(const Track& t, size_t ri, Row& out, const Args& a, const std::string& tmp) {
     const RowDef& def = rows()[ri];
     const std::string base = tmp + "/" + t.stem + "/row" + std::to_string(ri);
@@ -901,7 +886,7 @@ int main(int argc, char** argv) {
             tp.push_back(brs[k].tau.n ? brs[k].tau.p : NAN);
             wp.push_back(brs[k].whole.p);
         }
-        const auto ph = holm(pp), th = holm(tp), wq = pls::bh(wp);
+        const auto ph = pls::holm(pp), th = pls::holm(tp), wq = pls::bh(wp);
         for (size_t k = 0; k < brs.size(); k++) {
             BreakRow& b = brs[k];
             b.pl15Holm = ph[k];

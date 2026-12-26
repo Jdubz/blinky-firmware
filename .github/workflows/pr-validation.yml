@@ -828,12 +828,33 @@ jobs:
           echo "mutant $m caught: $(grep -c FAIL build/s1c_mutant_$m.txt) check(s) failed"
         done
 
+    # 4d, the picker's pattern bias scaled by Q and shaped by S3's p_b (plan 5.3e; blinky-things/audio/PatternBias.h,
+    # AudioTracker::pickOnset behind a host switch): known answers by construction at -O1 and -Ofast (today's rule, the
+    # cap, Q read from RhythmSignals, p_b through S3's bins), then each must-fail mutant (PB_MUTANT 1-8: Q read as conf,
+    # the 0.3 floor on Q, no cap, shaping by min, p_b off its period, no neighbours, the bin by floor, Q shaped) must
+    # fail them.
+    - name: 4d pattern bias unit tests and mutants (UBSan; -O1 and -Ofast)
+      run: |
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_pattern_bias.cpp -o build/test_pattern_bias
+          build/test_pattern_bias
+        done
+        for m in $(seq 1 8); do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPB_MUTANT=$m -Iblinky-things tests/unit/test_pattern_bias.cpp \
+            -o build/test_pattern_bias_m$m
+          if build/test_pattern_bias_m$m > build/pb_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "mutant $m caught: $(grep -c FAIL build/pb_mutant_$m.txt) check(s) failed"
+        done
+
     # Plan 5.3's, 5.3b's and 5.3c's host screens (tests/tracker/pl_study.cpp, a study run on the build host, not here): its cycle
     # placement and statistics (pl_cycles.h, study_stats.h) against known answers at -O0, -O2 and under UBSan + ASan,
-    # every must-fail mutant (PLS_MUTANT 1-12: the lag's sign, bins at j P / (n + 1), BH without the sort, the bootstrap
+    # every must-fail mutant (PLS_MUTANT 1-13: the lag's sign, bins at j P / (n + 1), BH without the sort, the bootstrap
     # unpaired, the 60 fps clock, back ignored, a one-sided p, the memory majority at 128/255, K_q's share of K_soft
-    # read from K_gate's choice, a flip at ratio one, a jump at 10%, the fold from the signal's bins), and the study
-    # compiled.
+    # read from K_gate's choice, a flip at ratio one, a jump at 10%, the fold from the signal's bins, Holm without its
+    # running maximum), and the studies compiled (pl_study, and 4d's bias_study, plan 5.3e).
     # Needs the corpus pin with the C++ pattern lock scorer (corpus/cpp/blinky_scoring/pattern_lock_score.h,
     # blinky-corpus#70).
     - name: Pattern lock study helpers, tests and mutants (pl_cycles.h, study_stats.h)
@@ -841,6 +862,8 @@ jobs:
         tests/tracker/test_pl_cycles.sh corpus/cpp build
         g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp -Iblinky-things -Itests/tracker \
           tests/tracker/pl_study.cpp -o build/pl_study
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp -Itests/tracker tests/tracker/bias_study.cpp \
+          -o build/bias_study
 
     # The chip bundle scorer (tests/tracker/chip_pl.cpp, a study run by hand on the box jobs' downloaded bundles, not
     # here): its rules (chip_pl.h: the unit and meta checks, the lag, the track and frame clocks, the records, the lost
