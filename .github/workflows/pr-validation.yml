@@ -911,8 +911,10 @@ jobs:
     # UBSan + ASan, every must-fail mutant (CPL_MUTANT 1-11: the lag's sign, the seek ignored, the clock from the mean
     # delay, the drift ignored, lost spans not skipped, a resent record read twice, no variant-switch allowance, the
     # span's end without the lag, no loss limit, runs pooled in the comparison, gzip's exit ignored), and the tool
-    # compiled (no zlib: gzip on PATH).
-    - name: Chip bundle scorer, tests and mutants (chip_pl.h)
+    # compiled (no zlib: gzip on PATH). With it the onset verifier study (chip_verifier.h): CPV_MUTANT 1-8 (the frame
+    # from the line after, the first line an event, no expiry, no-vp picks dropped, a tie a win, picks resampled, the
+    # run clock in the repeats, the box's drum F unchecked).
+    - name: Chip bundle scorer, tests and mutants (chip_pl.h, chip_verifier.h)
       run: tests/tracker/test_chip_pl.sh corpus/cpp build
 
     # The flux picker's delta from the ODF's recent peaks (OnsetPeakLevel.h, plan 7a): known answers, then each must-fail
