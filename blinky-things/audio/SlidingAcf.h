@@ -86,34 +86,36 @@ public:
     // Raw lag product sum P[l], Q24^2 units (tests).
     int64_t rawLag(int l) const { return lag_[l]; }
 
-    // head[l] = sum of the first l samples of the window, tail[l] = sum of the
-    // last l, for l = 0..maxLag (Q24 units). maxLag <= min(MAX_LAG, count()).
+    // ends[l] = head[l] + tail[l]: the sum of the first l samples of the window plus the sum of the last l, for
+    // l = fromLag + 1 .. maxLag (Q24 units, exact in int64), extending ends[0..fromLag] from an earlier call on the
+    // same window state (fromLag = 0 builds it: ends[0] = 0). fromLag <= maxLag <= min(MAX_LAG, count()). Only the
+    // sum enters centered(), so one array, extended in place, serves every lag read so far.
     // Returns sum / count^2, centered()'s other per-window input.
-    double prefixSums(int64_t* head, int64_t* tail, int maxLag) const {
-        int h = applySlot_ - count_;          // oldest sample of the window
+    double prefixSums(int64_t* ends, int fromLag, int maxLag) const {
+        int h = applySlot_ - count_ + fromLag;   // the window's sample fromLag (oldest first)
         if (h < 0) h += RING;
-        int t = applySlot_;                   // one past the newest
-        head[0] = 0;
-        tail[0] = 0;
-        for (int l = 1; l <= maxLag; l++) {
-            head[l] = head[l - 1] + ring_[h];
+        int t = applySlot_ - fromLag;            // one past the window's fromLag-th newest sample
+        if (t < 0) t += RING;
+        if (fromLag == 0) ends[0] = 0;
+        for (int l = fromLag + 1; l <= maxLag; l++) {
+            const int64_t first = ring_[h];
             if (++h == RING) h = 0;
             if (--t < 0) t = RING - 1;
-            tail[l] = tail[l - 1] + ring_[t];
+            ends[l] = ends[l - 1] + first + ring_[t];
         }
         const double n = static_cast<double>(count_);
         return static_cast<double>(sum_) / (n * n);
     }
 
     // C[l] in source units^2, from prefixSums() of the same window state
-    // (head, tail and its return value). 0 <= l < count(), l <= MAX_LAG.
-    float centered(int l, const int64_t* head, const int64_t* tail, double sumOverN2) const {
+    // (ends and its return value). 0 <= l < count(), l <= MAX_LAG.
+    float centered(int l, const int64_t* ends, double sumOverN2) const {
         const int64_t n = count_;
         const int64_t pairs = n - l;
         // C = P - (S / n^2) D with D = n (A + B) - pairs * S; D is exact in
         // int64 (|D| < 2^45), only the last product and difference are double
         // (soft-float on the M4: two int64->double, a multiply, a subtract).
-        const int64_t ab = 2 * sum_ - head[l] - tail[l];
+        const int64_t ab = 2 * sum_ - ends[l];
         const int64_t d = n * ab - pairs * sum_;
         const double c = static_cast<double>(lag_[l]) - sumOverN2 * static_cast<double>(d);
         return static_cast<float>(c) * INV_Q2F;  // exact power-of-two scaling
