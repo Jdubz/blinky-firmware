@@ -15,16 +15,18 @@
  *      last 3200 is near the 5th percentile (within [0, 12]), not the median.
  *   6. Switched off while holding: the held onset is emitted at once (flushed), never lost; the pick of that frame
  *      too.
- *   7. A held pick decided at the frame of a new unmatched pick: one onset, the stronger, with its own time.
+ *   7. A held pick decided at the frame of a new unmatched pick: both onsets, in order, each with its own time; the
+ *      frame's pulse the stronger.
  *   8. Only scored decisions are learnt (a warm-up decision isn't).
  *   9. A decision of another candidate while a pick is held (impossible in the tracker: one pending candidate at a
  *      time) is counted as an anomaly and the onset kept.
  *
- * Must-fail mutants (VV_MUTANT 1-8, VerifierVote.h; CI builds this file once per mutant and requires a failure): 1 keep
- * iff pHit > 0.1 (case 1), 2 unmatched picks dropped (case 2), 3 warm-up picks dropped (case 3), 4 the early test
- * without the quantile (case 4), 5 the quantile at the median (case 5), 6 a held onset timed at its emission (case 1),
- * 7 early keeps before the warm-up (case 4), 8 a held onset lost when switched off (case 6). Mutant 9 is in
- * AudioTracker's call: the harness's invariants refuse it (tests/tracker/tracker_harness.cpp, VoteCheck).
+ * Must-fail mutants (VV_MUTANT 1-8 and 10, VerifierVote.h; CI builds this file once per mutant and requires a
+ * failure): 1 keep iff pHit > 0.1 (case 1), 2 unmatched picks dropped (case 2), 3 warm-up picks dropped (case 3), 4 the
+ * early test without the quantile (case 4), 5 the quantile at the median (case 5), 6 a held onset timed at its emission
+ * (case 1), 7 early keeps before the warm-up (case 4), 8 a held onset lost when switched off (case 6), 10 two emissions
+ * in one frame cut to the stronger (cases 6 and 7). Mutant 9 is in AudioTracker's call: the harness's invariants refuse
+ * it (tests/tracker/tracker_harness.cpp, VoteCheck).
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_verifier_vote.cpp -o build/test_verifier_vote
  */
@@ -79,14 +81,18 @@ struct FakeScore {
 
 static uint32_t usOf(uint32_t f) { return 1000000u + 16000u * f; }
 
-// One frame: the step, its output and time.
+// One frame: the step, its emissions, and the stronger one's strength and time (0 and 0 for none).
 struct Out {
+    VV::Emitted e;
     float pulse;
     uint32_t us;
 };
 static Out step(VV& v, VV::Mode m, FakeScore& s, uint32_t f, float pick = 0.0f) {
     Out o;
-    o.pulse = v.step(m, pick, f, usOf(f), s, o.us);
+    const uint8_t n = v.step(m, pick, f, usOf(f), s, o.e);
+    CHECK(n == o.e.n && n <= 2, "frame %u: %u emissions", f, n);
+    o.pulse = o.e.strongest();
+    o.us = o.e.n == 0 ? 0 : (o.e.n == 1 || o.e.pulse[0] >= o.e.pulse[1] ? o.e.us[0] : o.e.us[1]);
     return o;
 }
 
@@ -212,6 +218,8 @@ static void testFlush() {
     CHECK(v.holding(), "held");
     Out o = step(v, VV::OFF, s, 5, 0.3f);
     CHECK(o.pulse == 0.9f && o.us == usOf(4) && !v.holding(), "switched off: the held onset flushed (out %g)", o.pulse);
+    CHECK(o.e.n == 2 && o.e.pulse[0] == 0.9f && o.e.pulse[1] == 0.3f && o.e.us[1] == usOf(5),
+          "and the frame's own pick after it (%u)", o.e.n);
     CHECK(v.events(VV::FLUSHED) == 1, "counted flushed");
 }
 
@@ -226,10 +234,11 @@ static void testSameFrame() {
         step(v, VV::WAIT, s, 11);
         s.decide(0.8f);
         Out o = step(v, VV::WAIT, s, 12, other);   // no candidate at 12: unmatched
-        const float want = other > 0.7f ? other : 0.7f;
-        const uint32_t wantUs = other > 0.7f ? usOf(12) : usOf(10);
-        CHECK(o.pulse == want && o.us == wantUs, "two emissions in one frame: the stronger (%g at %u, expected %g at %u)",
-              o.pulse, o.us, want, wantUs);
+        CHECK(o.e.n == 2 && o.e.pulse[0] == 0.7f && o.e.us[0] == usOf(10) && o.e.pulse[1] == other &&
+                  o.e.us[1] == usOf(12),
+              "two emissions in one frame: both, in order (%u: %g at %u, %g at %u)", o.e.n, o.e.pulse[0], o.e.us[0],
+              o.e.pulse[1], o.e.us[1]);
+        CHECK(o.pulse == (other > 0.7f ? other : 0.7f), "the frame's pulse the stronger (%g)", o.pulse);
     }
 }
 

@@ -41,7 +41,10 @@
 //          been learnt, EARLY waits as WAIT does.
 //
 // Every emission carries the pick's own strength and frame time (AudioTracker's onset time, the HitClock's catch-up
-// reference): a held onset is emitted late but timed where it was heard.
+// reference): a held onset is emitted late but timed where it was heard. A frame can emit two onsets: a held one
+// decided (or flushed) and the frame's own pick emitted at once (EARLY, unmatched, warm-up), two hits a gap apart that
+// the hold brought into one frame. Both go out, in their order (AudioTracker's onset list carries each with its own
+// time; the frame's pulse is the stronger).
 //
 // State: 72 B in AudioTracker (not RhythmSignals: R6's rsBytes grows only by SnareScore's 4 B lastHitLate, 5108 to
 // 5112). No NaN (-Ofast): "none" is a flag or a count. C++11 (the nRF52840 core's gnu++11). Header-only.
@@ -50,7 +53,8 @@
 // harness's invariants; 0 in every real build): 1 keep iff pHit > CUT (the boundary), 2 a pick without a candidate
 // dropped, 3 a pick in the warm-up dropped, 4 the early test without the quantile (h_n alone against the cut), 5 the
 // quantile at the median, 6 a held onset timed at its emission, 7 early keeps before the warm-up, 8 a held onset lost
-// when the vote is switched off, 9 the vote stepped before the frame's snare step (AudioTracker).
+// when the vote is switched off, 9 the vote stepped before the frame's snare step (AudioTracker), 10 two emissions in
+// one frame cut to the stronger.
 
 #include <math.h>
 #include <stdint.h>
@@ -72,14 +76,22 @@ public:
     static constexpr float Q_STEP = 0.25f;             // and its quantile step (SnareCfg Q_STEP)
     static constexpr uint8_t Q_WARMUP = 32;            // candidates learnt before EARLY decides early (1 / ALPHA)
 
+    // A frame's emissions, in order (a held onset before the frame's own pick): at most 2 (one held onset at a time).
+    struct Emitted {
+        uint8_t n = 0;
+        float pulse[2] = {0.0f, 0.0f};
+        uint32_t us[2] = {0, 0};
+        float strongest() const { return n == 0 ? 0.0f : (n == 1 || pulse[0] >= pulse[1] ? pulse[0] : pulse[1]); }
+    };
+
     // One spectral frame, after the frame's snare step. pick: the picker's strength this frame (0 = none); frame: the
     // snare score's clock (RhythmSignals' signal frame); us: this frame's time. m = OFF flushes a held onset (the
-    // setting switched off, or the rhythm signals disabled) and passes the pick. Returns the strength emitted this
-    // frame (0 = none) and its time in outUs. S: the snare score's interface (SnareScoreT; a fake in the unit test).
+    // setting switched off, or the rhythm signals disabled) and passes the pick. Writes the frame's emissions, each
+    // with its strength and its own frame's time, and returns how many. S: the snare score's interface (SnareScoreT; a
+    // fake in the unit test).
     template <class S>
-    float step(Mode m, float pick, uint32_t frame, uint32_t us, const S& s, uint32_t& outUs) {
-        float out = 0.0f;
-        outUs = 0;
+    uint8_t step(Mode m, float pick, uint32_t frame, uint32_t us, const S& s, Emitted& out) {
+        out = Emitted();
         const uint32_t dec = s.decided();
         const bool decidedNow = haveDecided_ && dec != decidedSeen_;
         decidedSeen_ = dec;
@@ -88,10 +100,10 @@ public:
             if (held_ && VV_MUTANT != 8) {
                 held_ = false;
                 count(FLUSHED, heldFrame_, frame, heldPulse_, s);
-                emit(out, outUs, heldPulse_, heldUs_);
+                emit(out, heldPulse_, heldUs_);
             }
-            if (pick > 0.0f) emit(out, outUs, pick, us);
-            return out;
+            if (pick > 0.0f) emit(out, pick, us);
+            return out.n;
         }
         if (decidedNow && s.lastScored()) learn(s.lastHitLate(), frame, s);
         if (held_ && decidedNow) {
@@ -100,10 +112,10 @@ public:
             if (s.lastFrame() != heldFrame_) {
                 anomalies_++;   // impossible (see AudioTracker::processFrame); counted, the onset kept
                 count(FLUSHED, heldFrame_, frame, heldPulse_, s);
-                emit(out, outUs, heldPulse_, heldUs_);
+                emit(out, heldPulse_, heldUs_);
             } else if (!s.lastScored() || (VV_MUTANT == 1 ? s.pHit() > CUT : s.pHit() >= CUT)) {
                 count(KEPT_LATE, heldFrame_, frame, heldPulse_, s);
-                emit(out, outUs, heldPulse_, VV_MUTANT == 6 ? us : heldUs_);
+                emit(out, heldPulse_, VV_MUTANT == 6 ? us : heldUs_);
             } else {
                 count(DROPPED, heldFrame_, frame, heldPulse_, s);
             }
@@ -113,18 +125,18 @@ public:
             const bool matched = s.pendingCandidate() && s.pendingFrame() == frame;
             if (!matched) {
                 count(NOW_UNMATCHED, frame, frame, pick, s);
-                if (VV_MUTANT != 2) emit(out, outUs, pick, us);
+                if (VV_MUTANT != 2) emit(out, pick, us);
             } else if (!s.pendingScored()) {
                 count(NOW_WARMUP, frame, frame, pick, s);
-                if (VV_MUTANT != 3) emit(out, outUs, pick, us);
+                if (VV_MUTANT != 3) emit(out, pick, us);
             } else if (m == EARLY && earlyKeep(s.pendingHitLogit())) {
                 count(NOW_EARLY, frame, frame, pick, s);
-                emit(out, outUs, pick, us);
+                emit(out, pick, us);
             } else {
                 if (held_) {   // impossible: a candidate can't start while the held one's is pending
                     anomalies_++;
                     count(FLUSHED, heldFrame_, frame, heldPulse_, s);
-                    emit(out, outUs, heldPulse_, heldUs_);
+                    emit(out, heldPulse_, heldUs_);
                 }
                 held_ = true;
                 heldFrame_ = frame;
@@ -133,7 +145,7 @@ public:
                 count(HELD, frame, frame, pick, s);
             }
         }
-        return out;
+        return out.n;
     }
 
     // EARLY's test on a pick's early part (the quantile as it stands: before its own candidate is decided).
@@ -161,11 +173,21 @@ public:
     }
 
 private:
-    static void emit(float& out, uint32_t& outUs, float pulse, uint32_t us) {
-        if (pulse > out) {   // one onset per frame: the strongest, as AudioTracker's per-update aggregate
-            out = pulse;
-            outUs = us;
+    // At most 2 by construction (a frame resolves at most one held onset and has at most one pick).
+    void emit(Emitted& out, float pulse, uint32_t us) {
+        if (VV_MUTANT == 10 && out.n == 1) {   // mutant 10: the stronger only
+            if (pulse > out.pulse[0]) {
+                out.pulse[0] = pulse;
+                out.us[0] = us;
+            }
+            return;
         }
+        if (out.n >= 2) {
+            anomalies_++;   // impossible; counted, the earlier two kept
+            return;
+        }
+        out.pulse[out.n] = pulse;
+        out.us[out.n++] = us;
     }
     template <class S>
     void count(Event e, uint32_t pickFrame, uint32_t frame, float pulse, const S& s) {

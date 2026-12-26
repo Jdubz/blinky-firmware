@@ -835,6 +835,9 @@ struct Pick {
 };
 std::map<uint32_t, Pick> picks;
 float frameEmit = 0.0f;   // the strongest emission the vote reported this frame
+float frameEmits[2] = {0.0f, 0.0f};   // the frame's emissions, in order
+unsigned frameEmitN = 0;
+long long doubleFrames = 0;   // frames that emitted two onsets (a held one decided beside the frame's own pick)
 bool frameVoted = false;
 // the replica of EARLY's quantile (VerifierVote::learn, written out again)
 bool rInit = false;
@@ -867,6 +870,10 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
     const bool emits = e == VV::NOW_UNMATCHED || e == VV::NOW_WARMUP || e == VV::NOW_EARLY || e == VV::KEPT_LATE ||
                        e == VV::FLUSHED;
     if (emits && pulse > frameEmit) frameEmit = pulse;
+    if (emits) {
+        if (frameEmitN < 2) frameEmits[frameEmitN] = pulse;
+        frameEmitN++;
+    }
     if (e == VV::FLUSHED) fail("a held pick flushed (the mode is fixed for a run)", frame, pickFrame, 0);
     if (e == VV::NOW_UNMATCHED || e == VV::NOW_WARMUP || e == VV::NOW_EARLY || e == VV::HELD) {
         if (pickFrame != frame) fail("a pick's first event isn't at its frame", frame, pickFrame, frame);
@@ -915,6 +922,19 @@ void frame() {
     const float want = mode == VV::OFF ? tracker->getLastPickPulse() : frameEmit;
     if (got != want) fail("the frame's emitted onset", tracker->getSignalFrame(), got, want);
     if (mode == VV::OFF && frameVoted) fail("the vote ran while off", tracker->getSignalFrame(), 1, 0);
+    // every emission is in the update's onset list, in order, as its last entries (two in a frame both go out)
+    if (mode != VV::OFF) {
+        const int n = tracker->getOnsetsThisUpdate();
+        if (frameEmitN > 2 || static_cast<int>(frameEmitN) > n)
+            fail("the frame's emissions aren't in the onset list", tracker->getSignalFrame(), n, frameEmitN);
+        else
+            for (unsigned j = 0; j < frameEmitN; j++)
+                if (tracker->getUpdateOnset(n - static_cast<int>(frameEmitN) + static_cast<int>(j)) != frameEmits[j])
+                    fail("an emission missing from the onset list", tracker->getSignalFrame(),
+                         tracker->getUpdateOnset(n - static_cast<int>(frameEmitN) + static_cast<int>(j)), frameEmits[j]);
+    }
+    if (frameEmitN == 2) doubleFrames++;
+    frameEmitN = 0;
     frameEmit = 0.0f;
     frameVoted = false;
 }
@@ -965,10 +985,10 @@ void summary() {
     std::fprintf(stderr,
                  "[VERIFIER-VOTE] mode=%s picks=%zu unmatched=%lld warmup=%lld early=%lld held=%lld kept_late=%lld "
                  "dropped=%lld flushed=%lld kept=%lld delayed_share=%.6f added_ms=%.4f max_delay_frames=%u "
-                 "q_n=%u q=%.6f\n",
+                 "double_frames=%lld q_n=%u q=%.6f\n",
                  NAMES[mode], picks.size(), counts[VV::NOW_UNMATCHED], counts[VV::NOW_WARMUP], counts[VV::NOW_EARLY],
                  counts[VV::HELD], counts[VV::KEPT_LATE], counts[VV::DROPPED], counts[VV::FLUSHED], kept, share,
-                 share * 2.0 * frameMs, maxDelay, rn, (double)rq);
+                 share * 2.0 * frameMs, maxDelay, doubleFrames, rn, (double)rq);
 }
 }  // namespace VoteCheck
 

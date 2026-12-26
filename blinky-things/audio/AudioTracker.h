@@ -258,7 +258,8 @@ public:
 
     // Every onset the last update() fired, in order (one per frame at most): the audio
     // listener counts them into AudioBus's onset sequence (core/audio/AudioBus.h).
-    static constexpr int MAX_ONSETS_PER_UPDATE = 8;  // = update()'s frame budget
+    // update()'s frame budget (8), plus the one onset 4e's vote can hold across an update (emitted in the next)
+    static constexpr int MAX_ONSETS_PER_UPDATE = 9;
     int getOnsetsThisUpdate() const { return onsetsThisUpdate_; }
     int getFramesThisUpdate() const { return framesThisUpdate_; }  // spectral frames the last update() processed
     float getUpdateOnset(int i) const { return updateOnsets_[i]; }

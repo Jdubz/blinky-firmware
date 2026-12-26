@@ -873,10 +873,11 @@ jobs:
     # 4e, the onset verifier as a vote (plan 5.3g; blinky-things/audio/VerifierVote.h, AudioTracker::voteFrame, the
     # setting verifiervote, default off): known answers by construction at -O1 and -Ofast on a fake snare score (WAIT's
     # hold and its exact cut, the picks without a candidate or in the warm-up, EARLY's test and its quantile, the flush,
-    # one onset per frame), then each must-fail mutant (VV_MUTANT 1-8: keep iff pHit > 0.1, unmatched picks dropped,
-    # warm-up picks dropped, the early test without the quantile, the quantile at the median, a held onset timed at its
-    # emission, early keeps before the warm-up, a held onset lost when switched off) must fail them. Mutant 9 (the vote
-    # before the snare step) is AudioTracker's: the vote check below refuses it through the harness's invariants.
+    # both onsets of a frame), then each must-fail mutant (VV_MUTANT 1-8 and 10: keep iff pHit > 0.1, unmatched picks
+    # dropped, warm-up picks dropped, the early test without the quantile, the quantile at the median, a held onset
+    # timed at its emission, early keeps before the warm-up, a held onset lost when switched off, two emissions in one
+    # frame cut to the stronger) must fail them. Mutant 9 (the vote before the snare step) is AudioTracker's: the vote
+    # check below refuses it through the harness's invariants.
     - name: 4e verifier vote unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
@@ -884,7 +885,7 @@ jobs:
             -fno-sanitize-recover=all -Iblinky-things tests/unit/test_verifier_vote.cpp -o build/test_verifier_vote
           build/test_verifier_vote
         done
-        for m in $(seq 1 8); do
+        for m in 1 2 3 4 5 6 7 8 10; do
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -DVV_MUTANT=$m -Iblinky-things tests/unit/test_verifier_vote.cpp \
             -o build/test_verifier_vote_m$m
           if build/test_verifier_vote_m$m > build/vv_mutant_$m.txt; then

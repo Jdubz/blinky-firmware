@@ -3359,7 +3359,7 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **Off** (the chips' default) runs today's code: the frame's onset goes out where it did, and the vote's code isn't called.
 - **Wait and early:** a pick with no un-biased candidate at its frame, or with one in the score's normaliser warm-up, has no pHit and never will. It is emitted at once, as step 3 kept every pick without a `vp` at every cut-off.
 - **A held pick** is emitted at its decision iff pHit ≥ 0.1, with its own strength and its own frame's time (`onsetUs`, the HitClock's reference: emitted late, timed where it was heard).
-- **One onset per frame:** the strongest, as the update's aggregate already takes.
+- **Two onsets in one frame:** a held pick decided beside the frame's own pick emitted at once (early, unmatched or in the warm-up): two hits a gap apart that the hold brought together. Both go out, in order, each with its own time, into the update's onset list (`MAX_ONSETS_PER_UPDATE` 8 → 9 for the one held onset an update can carry in). The frame's pulse is the stronger.
 - **Switching off** emits a held onset at once (flushed, never lost). Without the rhythm signals there is no score, and the vote passes the pick.
 - **What stays as it was:** the picker's own state (its gap, the last onset's frame and the rhythm presence that reads it), the pattern bias, the delta and every estimator. The vote filters the output only.
 - **What it replaces:** nothing yet. The design note's §4 has the delta re-set for recall once the vote carries precision; that is the next step, not this one.
@@ -3378,10 +3378,10 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
   - picks with no candidate (none pending, or one from an earlier frame) and in the warm-up, emitted at once;
   - EARLY's test at an exact quantile (−1 from constant late parts), with no early keep before 32 learnt;
   - the quantile near the 5th percentile of a cycled 0..99, not the median;
-  - the flush when switched off; one onset per frame, the stronger; only scored decisions learnt; an impossible decision counted as an anomaly, with its onset kept.
-- `VV_MUTANT` 1–8 must fail them (CI): keep iff pHit > 0.1, unmatched picks dropped, warm-up picks dropped, the early test without the quantile, the quantile at the median, a held onset timed at its emission, early keeps before the warm-up, a held onset lost when switched off.
+  - the flush when switched off, with the frame's own pick after it; a held pick decided beside a new one, both emitted in order with their times; only scored decisions learnt; an impossible decision counted as an anomaly, with its onset kept.
+- `VV_MUTANT` 1–8 and 10 must fail them (CI): keep iff pHit > 0.1, unmatched picks dropped, warm-up picks dropped, the early test without the quantile, the quantile at the median, a held onset timed at its emission, early keeps before the warm-up, a held onset lost when switched off, two emissions in one frame cut to the stronger.
 - **Harness invariants** on every run, any mode (exit 1; `tracker_harness.cpp`, VoteCheck):
-  - every frame's emitted onset is the picker's while the vote is off, and the strongest the vote reported while on;
+  - every frame's emitted onset is the picker's while the vote is off, and the strongest the vote reported while on; every emission the vote reported is in the update's onset list, in order;
   - every pick the vote saw is the verifier's own (RhythmSignals' settlement, an independent path), and the two agree: unmatched iff emitted at once as unmatched, in the warm-up iff emitted at once as warm-up, scored iff early-kept or held;
   - a held pick is decided at the verifier's decision of it, 2 frames later, and kept iff its pHit ≥ 0.1;
   - an early keep holds iff the rule, recomputed from a replica of the quantile, does (never under wait); no anomaly.
@@ -3413,7 +3413,7 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 **As built (2026-12-26):**
 - **L4:** with the switch absent and with `--verifier-vote=off`, byte-identical to staging `3f03325` on all 18 reviews for every variant (default, K, K_freeze, K_hold, K_snare, K_soft, K_gate, K_mem, K_q): rows, records, `--pl-dump`, the gate, signals, S3, pattern, ACF, phase, frame, verifier, snare and memory dumps, 162 of 162.
 - **On:** 72 ASan + UBSan runs (`-no-pie`; the 18 reviews × wait, early, wait under K_q, early under K_mem b = 0) finished with every invariant held.
-- **Unit tests:** pass at −O1 and −Ofast, and `VV_MUTANT` 1–8 each fail them. `vote_check` passes, and mutant 9 is refused by the invariants. `restored_402.patch` applies.
+- **Unit tests:** pass at −O1 and −Ofast, and `VV_MUTANT` 1–8 and 10 each fail them. `vote_check` passes, and mutant 9 is refused by the invariants. `restored_402.patch` applies.
 - **Cost** (the build host, TSC cycles, the median of 101 batches, three runs): 132–135 cycles per pick over its 3 frames (the hold, the wait, the decision with EARLY's quantile update), about 5 per frame without a pick or a decision. That is a few µs per pick on the nRF52840, against its 16 ms frame. State: 72 B in AudioTracker; `rsBytes` 5112 B.
 
 ### 5.4 Loops: each one and why it is safe

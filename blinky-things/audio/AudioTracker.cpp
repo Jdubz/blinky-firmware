@@ -162,7 +162,8 @@ const AudioControl& AudioTracker::update(float dt) {
     // means a stall never leaves backlog that would later overrun.
     constexpr int MAX_DRAIN_ITERS = 8;
     // cppcheck-suppress knownConditionTrueFalse  // a compile-time check: true is the point
-    static_assert(MAX_ONSETS_PER_UPDATE >= MAX_DRAIN_ITERS, "one onset per frame: the onset list must hold a whole update");
+    static_assert(MAX_ONSETS_PER_UPDATE >= MAX_DRAIN_ITERS + 1,
+                  "one onset per frame, plus 4e's vote's one held onset: the onset list must hold a whole update");
     // Drain only the samples already waiting when update() starts. Samples
     // that arrive while we process (one NN inference is ~12 ms, close to the
     // 16 ms frame period) wait for the next update(). Chasing them was the
@@ -1923,8 +1924,8 @@ void AudioTracker::emitOnset(float pulse, uint32_t us) {
     if (pulse > 0.0f) {
         if (onsetsThisUpdate_ == 0) firstPickUs_ = time_.micros();  // latency budget
         onsetCountInWindow_++;  // onset density counts detected onsets
-        // At most one onset per frame and MAX_DRAIN_ITERS frames per update() (static_assert
-        // in update()), so the list can't overflow.
+        // At most one onset per frame and MAX_DRAIN_ITERS frames per update(), plus 4e's one held onset carried in
+        // from the update before (static_assert in update()), so the list can't overflow.
         BLINKY_ASSERT_ONCE(onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE,
             "AudioTracker: more onsets in one update() than its frame budget (onset dropped)");
         if (onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE) {
@@ -1940,11 +1941,14 @@ void AudioTracker::voteFrame(float pulse) {
     const VerifierVote::Mode m =
         rhythmSignalsEnabled ? static_cast<VerifierVote::Mode>(verifierVote) : VerifierVote::OFF;
     const uint32_t anomalies = vote_.anomalies();
-    uint32_t us = 0;
-    const float out = vote_.step(m, pulse, signalFrame_, currentFrameEndUs_, rhythmSignals_.snare(), us);
+    VerifierVote::Emitted e;
+    vote_.step(m, pulse, signalFrame_, currentFrameEndUs_, rhythmSignals_.snare(), e);
     BLINKY_ASSERT_ONCE(vote_.anomalies() == anomalies,
                        "AudioTracker: the verifier vote held two picks or lost a held pick's candidate (onset kept)");
-    emitOnset(out, us);
+    // every emission into the onset list, in order with its own time; the frame's pulse is the stronger
+    if (e.n == 0) emitOnset(0.0f, currentFrameEndUs_);
+    for (uint8_t i = 0; i < e.n; i++) emitOnset(e.pulse[i], e.us[i]);
+    lastFramePulse_ = e.strongest();
 }
 
 float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params) {
