@@ -27,6 +27,22 @@
 //     K_q +4c own     S1's own multiple, then its family (--s1-cycle=2); secondary: K_q +4c own - K_q
 //     beside them, not tested: family flips and period jumps a minute per track for each period (today's, 4c's,
 //     4c own's; plc::stability), and the shares of cycles on K_soft (K_q's with and without 4c among them)
+//   slot (plan 5.3d, "4b: the slot cache of S3's posteriors"): earlier sections' S3 posteriors recalled by prediction
+//     (--slot-cache=add|replace|mem; SlotCache.h, RhythmSignals' own behind a host switch). 4b reaches the lock only
+//     through S3 (K_mem's memory S3, K_q's Q from repPred), so it is screened under K_mem and K_q; K_gate reads no S3.
+//     K_gate          the reference (the chips' rule)
+//     K_mem b=7       without 4b
+//     K_mem b=7 +4b add      the primary: +4b add - K_mem b=7 (the 2026-12-09 what-if's variant to carry)
+//     K_mem b=7 +4b replace, +4b mem (K_mem's fourth memory C, no seed), +4b add clear (rule 3's literal reset at
+//                     S1's switches): secondary, each against K_mem b=7
+//     K_mem b=0, K_mem b=0 +4b add   secondary: +4b add - b=0 (the best host row, plan 5.3's +0.068 over K_gate)
+//     K_q, K_q +4b add               secondary: +4b add - K_q
+//                     secondary: K_mem b=7 +4b add - K_gate, K_mem b=0 +4b add - K_gate (against the chips' rule)
+//     the break rows (pre-registered 2026-12-09, plan phase 4's 4b): add, replace and mem against K_mem b=7, PL15_f in
+//     the 15 s after each label break and the re-lock time tau, Holm over the three; a variant passes with a PL15 gain
+//     (mean > 0, Holm p <= 0.05), tau not slower (not mean > 0 at Holm p <= 0.05) and no whole-track loss (not mean < 0
+//     at BH q <= 0.05 over the three). Beside them, not tested: the cache's actions per track (--slot-dump) and PL_f in
+//     the 15 s after each seed (MEM: each recall) against the row without 4b, the unit the seed.
 //   The rows with 4c run on other cycles than K_gate's: every row's cycle calls must be the first row's of its period
 //   (today's: K_gate; 4c: K_q +4c; 4c own: K_q +4c own), and pairs on different cycles are compared on the windows both
 //   score (pair_micro), as any pair.
@@ -57,7 +73,7 @@
 //
 //   g++ -std=c++17 -O2 -pthread -I<corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/pl_study.cpp
 //     -o build/pl_study
-//   build/pl_study --harness build/tracker_harness [--screen kmem|kq|s1cycle] [--corpus corpus/edm] [--tracks a b ...]
+//   build/pl_study --harness build/tracker_harness [--screen kmem|kq|s1cycle|slot] [--corpus corpus/edm] [--tracks a b ...]
 //     [--jobs N] [--ffmpeg PATH] [--json out.json]
 //
 // (track, row) runs go --jobs at a time (default: the CPU count); output in track order.
@@ -65,7 +81,8 @@
 // Diagnostics (plans 5.3 and 5.3b: a near miss is judged on its mechanism per track):
 //   build/pl_study --harness build/tracker_harness [--screen S] --diag STEM [--diag-rows K_gate,K_mem_b7,K_mem_b0]
 // runs that track's chosen rows only (names as above, case, spaces, '=' and '_' ignored; the screen's rows; default
-// kmem K_gate,K_mem_b7,K_mem_b0, kq K_gate,K_q,K_snare, s1cycle K_q+4c,K_gate+4c,fold+4c; the rows must share one
+// kmem K_gate,K_mem_b7,K_mem_b0, kq K_gate,K_q,K_snare, s1cycle K_q+4c,K_gate+4c,fold+4c, slot K_gate,K_mem_b7,
+// K_mem_b7+4badd; the rows must share one
 // period) and prints one line per
 // scorer window (score_cycles' windows: [w, w + 4 s) at 1 s hops from the warm-up, labels' clock): each row's F_f, the
 // window's exact chance F0, matched / predicted / anchor counts, and the labelled kicks and snares (ms from the window's
@@ -95,6 +112,7 @@
 #include <vector>
 
 #include "audio/PatternLockSignal.h"
+#include "audio/SlotCache.h"
 #include "blinky_scoring/pattern_lock_score.h"
 #include "gate_io.h"
 #include "pl_cycles.h"
@@ -127,6 +145,8 @@ struct RowDef {
     plc::Soft soft = plc::Soft::NONE;   // --pl-gate-dump: which choice its K_soft share reads
     int period = 0;               // the period in force: 0 today's, 1 4c (--s1-cycle=1), 2 4c own (--s1-cycle=2)
     bool fold = false;            // score the chip's fold (the records' reference bins), not the signal
+    bool slot = false;            // --slot-dump (4b: the cache's actions)
+    int base = -1;                // 4b: the row without the cache (PL_f in the 15 s after each seed against it)
 };
 
 // A compared pair of rows: a - b, per track.
@@ -146,6 +166,8 @@ struct Screen {
     std::vector<Pair> secondary;
     bool relock;
     const char* diagRows;
+    // 4b's pre-registered break rows (plan phase 4, 4b): PL15_f and tau per pair, Holm over the pairs, and the bar
+    std::vector<Pair> breakPairs = {};
 };
 
 const std::vector<Screen>& screens() {
@@ -197,6 +219,32 @@ const std::vector<Screen>& screens() {
          {{3, 0}, {2, 0}, {5, 4}, {6, 1}},
          false,
          "K_q+4c,K_gate+4c,fold+4c"},
+        {"slot", "PLAN 5.3d HOST SCREEN: 4b (the slot cache of S3's posteriors) under K_mem and K_q, against each without it",
+         "a chip job (both chips) decides",
+         {
+             {"K_gate", PatternLockSignal::K_GATE, {"--pl-variant=K_gate"}, false},
+             {"K_mem b=7", PatternLockSignal::K_MEM, {"--pl-variant=K_mem", "--pl-mem-bias=7"}, true},
+             {"K_mem b=7 +4b add", PatternLockSignal::K_MEM,
+              {"--pl-variant=K_mem", "--pl-mem-bias=7", "--slot-cache=add"}, true, S::NONE, 0, false, true, 1},
+             {"K_mem b=7 +4b replace", PatternLockSignal::K_MEM,
+              {"--pl-variant=K_mem", "--pl-mem-bias=7", "--slot-cache=replace"}, true, S::NONE, 0, false, true, 1},
+             {"K_mem b=7 +4b mem", PatternLockSignal::K_MEM,
+              {"--pl-variant=K_mem", "--pl-mem-bias=7", "--slot-cache=mem"}, false, S::NONE, 0, false, true, 1},
+             {"K_mem b=7 +4b add clear", PatternLockSignal::K_MEM,
+              {"--pl-variant=K_mem", "--pl-mem-bias=7", "--slot-cache=add", "--slot-clear-on-switch=1"}, true, S::NONE,
+              0, false, true, 1},
+             {"K_mem b=0", PatternLockSignal::K_MEM, {"--pl-variant=K_mem", "--pl-mem-bias=0"}, true},
+             {"K_mem b=0 +4b add", PatternLockSignal::K_MEM,
+              {"--pl-variant=K_mem", "--pl-mem-bias=0", "--slot-cache=add"}, true, S::NONE, 0, false, true, 6},
+             {"K_q", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q"}, false, S::Q},
+             {"K_q +4b add", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q", "--slot-cache=add"}, false,
+              S::Q, 0, false, true, 8},
+         },
+         {2, 1},
+         {{3, 1}, {4, 1}, {5, 1}, {7, 6}, {9, 8}, {2, 0}, {7, 0}},
+         true,
+         "K_gate,K_mem_b7,K_mem_b7+4badd",
+         {{2, 1}, {3, 1}, {4, 1}}},
     };
     return s;
 }
@@ -237,6 +285,10 @@ struct Row {
     // (K_q soft and K_gate snare, and the reverse; one run's dump holds both: each is kept for every variant)
     long long gateCycles = 0, softCycles = 0, qOnlySoft = 0, gateOnlySoft = 0;
     plc::Stability stab;   // the period's family flips and jumps from the warm-up (plan 5.3c)
+    // 4b (--slot-dump): the cache's actions over the run (SlotCache's A_* bits), and the label-clock times of its seeds
+    // (MEM: its recalls), from the warm-up
+    long long slotCalls = 0, slotAct[7] = {0, 0, 0, 0, 0, 0, 0};
+    std::vector<double> slotActs;
     double harnessS = 0, scoreS = 0;
 };
 
@@ -296,10 +348,62 @@ void prepareTrack(Track& t, const Args& a, const std::string& ffmpeg, const std:
     t.decodeS = seconds(t0);
 }
 
+// 4b's --slot-dump: one line per cycle call, "frame,action,active,recalled,s3_nb,s3_cycle,ic_s3" then 4 fields per slot
+// (tracker_harness.cpp, SignalsTrace::slotDump). The actions counted from the warm-up (the report's frame on the labels'
+// clock less the kick events' lag), and the times of the seeds (MEM: the recalls).
+void readSlotDump(const std::string& path, const RowDef& def, Row& out) {
+    const std::vector<std::string> lines = plc::readLines(path);
+    if (lines.size() != out.recs.size())
+        throw std::runtime_error(std::string(def.name) + ": " + std::to_string(lines.size()) + " slot dump lines against " +
+                                 std::to_string(out.recs.size()) + " records");
+    const bool mem = std::find(def.args.begin(), def.args.end(), "--slot-cache=mem") != def.args.end();
+    for (size_t i = 0; i < lines.size(); i++) {
+        std::vector<std::string> f;
+        std::string cur;
+        for (char c : lines[i] + ",") {
+            if (c == ',') {
+                f.push_back(cur);
+                cur.clear();
+            } else {
+                cur += c;
+            }
+        }
+        if (f.size() != 7 + 4 * SlotCache::SLOTS)
+            throw std::runtime_error(std::string(def.name) + ": slot dump line " + std::to_string(i + 1) + " has " +
+                                     std::to_string(f.size()) + " fields");
+        const long long frame = std::stoll(f[0]);
+        const int act = std::stoi(f[1]);
+        if (frame != out.recs[i].frame || act < 0 || act > 127)
+            throw std::runtime_error(std::string(def.name) + ": slot dump line " + std::to_string(i + 1) +
+                                     " isn't record " + std::to_string(i + 1) + "'s call");
+        const double t = static_cast<double>(frame) / plc::FRAMES_PER_S - plc::KICK_EVENT_S;
+        if (t < bs::PL_WARMUP_S) continue;
+        out.slotCalls++;
+        for (int b = 0; b < 7; b++) out.slotAct[b] += (act >> b) & 1;
+        if (act & (mem ? SlotCache::A_RECALL : SlotCache::A_SEED)) out.slotActs.push_back(t);
+    }
+}
+
+// Holm's adjusted p per row (NaN in, NaN out): 4b's break rows (plan phase 4, 4b: "Holm over the variants").
+std::vector<double> holm(const std::vector<double>& p) {
+    std::vector<size_t> idx;
+    for (size_t i = 0; i < p.size(); i++)
+        if (!std::isnan(p[i])) idx.push_back(i);
+    std::stable_sort(idx.begin(), idx.end(), [&](size_t x, size_t y) { return p[x] < p[y]; });
+    std::vector<double> q(p.size(), NAN);
+    double run = 0.0;
+    for (size_t r = 0; r < idx.size(); r++) {
+        run = std::max(run, std::min(1.0, static_cast<double>(idx.size() - r) * p[idx[r]]));
+        q[idx[r]] = run;
+    }
+    return q;
+}
+
 void runRow(const Track& t, size_t ri, Row& out, const Args& a, const std::string& tmp) {
     const RowDef& def = rows()[ri];
     const std::string base = tmp + "/" + t.stem + "/row" + std::to_string(ri);
-    const std::string rec = base + ".plr", mem = base + ".mem", gdump = base + ".gate", csv = base + ".csv";
+    const std::string rec = base + ".plr", mem = base + ".mem", gdump = base + ".gate", csv = base + ".csv",
+                      sdump = base + ".slot";
     char fps[32];
     std::snprintf(fps, sizeof fps, "%g", a.fps);
     std::vector<std::string> argv = {a.harness, t.pcm, csv, fps, JITTER, LOOP_SEED};
@@ -307,6 +411,7 @@ void runRow(const Track& t, size_t ri, Row& out, const Args& a, const std::strin
     argv.push_back("--pl-record=" + rec);
     if (def.mem) argv.push_back("--pl-mem-dump=" + mem);
     if (def.soft != plc::Soft::NONE) argv.push_back("--pl-gate-dump=" + gdump);
+    if (def.slot) argv.push_back("--slot-dump=" + sdump);
     auto t0 = std::chrono::steady_clock::now();
     const gate::Run h = gate::run(argv, base + ".harness");
     out.harnessS = seconds(t0);
@@ -321,6 +426,7 @@ void runRow(const Track& t, size_t ri, Row& out, const Args& a, const std::strin
                                  " after the run's " + std::to_string(frames) + " frames");
     if (def.mem) out.mem = plc::readMemDump(mem, out.recs);
     if (def.soft != plc::Soft::NONE) out.gate = plc::readGateDump(gdump, out.recs);
+    if (def.slot) readSlotDump(sdump, def, out);
 
     // score_cycles' composition, as chip_pattern_lock.score_run (no seek): from the warm-up to the run's end
     const bs::Truth& tr = *t.truth;
@@ -393,7 +499,7 @@ double share(long long a, long long b) { return b > 0 ? static_cast<double>(a) /
 
 int usage(const char* argv0) {
     std::fprintf(stderr,
-                 "usage: %s --harness PATH [--screen kmem|kq|s1cycle] [--corpus DIR] [--tracks STEM ...] [--jobs N] "
+                 "usage: %s --harness PATH [--screen kmem|kq|s1cycle|slot] [--corpus DIR] [--tracks STEM ...] [--jobs N] "
                  "[--ffmpeg PATH] [--json PATH] [--fps F] [--level-db DB] [--diag STEM [--diag-rows K_gate,...]]\n",
                  argv0);
     return 2;
@@ -592,7 +698,7 @@ int main(int argc, char** argv) {
     for (const auto& sc : screens())
         if (a.screen == sc.key) g_screen = &sc;
     if (!g_screen) {
-        std::fprintf(stderr, "--screen: no screen '%s' (kmem, kq, s1cycle)\n", a.screen.c_str());
+        std::fprintf(stderr, "--screen: no screen '%s' (kmem, kq, s1cycle, slot)\n", a.screen.c_str());
         return usage(argv[0]);
     }
     if (a.diagRows.empty()) a.diagRows = g_screen->diagRows;
@@ -752,6 +858,62 @@ int main(int argc, char** argv) {
     for (size_t pi = 1; pi < nP; pi++) rowF[pi].q = qs[pi - 1];
     if (sc.relock) relock.q = qs.back();
 
+    // ---- 4b's break rows (plan phase 4, 4b, pre-registered 2026-12-09): PL15_f and tau per pair, Holm over the pairs;
+    // the whole track per pair, BH over the pairs; the bar ----
+    struct BreakRow {
+        Summary pl15, tau, whole;
+        double pl15Holm = NAN, tauHolm = NAN, wholeQ = NAN;
+        int unscored = 0;
+        bool pass = false;
+    };
+    std::vector<BreakRow> brs(sc.breakPairs.size());
+    {
+        std::vector<double> pp, tp, wp;
+        for (size_t k = 0; k < brs.size(); k++) {
+            const Pair& bp = sc.breakPairs[k];
+            std::vector<double> a15, b15, ta, tb, wa, wb;
+            for (const auto& br : breaks) {
+                if (std::isfinite(br.pl15f[bp.a]) && std::isfinite(br.pl15f[bp.b])) {
+                    a15.push_back(br.pl15f[bp.a]);
+                    b15.push_back(br.pl15f[bp.b]);
+                } else {
+                    brs[k].unscored++;
+                }
+                if (br.relock[bp.a] && br.relock[bp.b]) {
+                    ta.push_back(br.relock[bp.a]->tau);
+                    tb.push_back(br.relock[bp.b]->tau);
+                }
+            }
+            for (size_t i = 0; i < tracks.size(); i++) {
+                const auto m = bs::pair_micro(res[i][bp.a].pl, res[i][bp.b].pl);
+                if (!std::isfinite(m.a_f) || !std::isfinite(m.b_f)) {
+                    std::fprintf(stderr, "ERROR %s: %s's PL_f isn't finite\n", tracks[i].stem.c_str(),
+                                 pairName(bp).c_str());
+                    return 1;
+                }
+                wa.push_back(m.a_f);
+                wb.push_back(m.b_f);
+            }
+            brs[k].pl15 = summarize(a15, b15);
+            brs[k].tau = summarize(ta, tb);
+            brs[k].whole = summarize(wa, wb);
+            pp.push_back(brs[k].pl15.n ? brs[k].pl15.p : NAN);
+            tp.push_back(brs[k].tau.n ? brs[k].tau.p : NAN);
+            wp.push_back(brs[k].whole.p);
+        }
+        const auto ph = holm(pp), th = holm(tp), wq = pls::bh(wp);
+        for (size_t k = 0; k < brs.size(); k++) {
+            BreakRow& b = brs[k];
+            b.pl15Holm = ph[k];
+            b.tauHolm = th[k];
+            b.wholeQ = wq[k];
+            const bool gain = b.pl15.n && b.pl15.mean > 0 && b.pl15Holm <= ALPHA;
+            const bool slower = b.tau.n && b.tau.mean > 0 && b.tauHolm <= ALPHA;
+            const bool loss = b.whole.mean < 0 && b.wholeQ <= ALPHA;
+            b.pass = gain && !slower && !loss;
+        }
+    }
+
     // ---- print ----
     std::printf("%s, %zu complete reviews, %g fps, %g dB, the lock signal at the kick events' known lag %.4f s, scored "
                 "from %.0f s to the run's end at h = 1 on the exact rot-16ths chance level\n\n",
@@ -846,9 +1008,14 @@ int main(int argc, char** argv) {
             };
             std::string src;
             for (const auto& s : br.sources) src += (src.empty() ? "" : "+") + s;
-            std::printf("  %-30s t %7.2f (%s) windows %2d  PL15 %s %s d %s  tau %s %s\n", tracks[br.track].stem.c_str(),
+            std::printf("  %-30s t %7.2f (%s) windows %2d  PL15 %s %s d %s  tau %s %s", tracks[br.track].stem.c_str(),
                         br.t, src.c_str(), br.windows, f3(br.pl15f[GATE]).c_str(), f3(br.pl15f[PRIMARY]).c_str(),
                         f3(br.pl15f[PRIMARY] - br.pl15f[GATE]).c_str(), tau(GATE).c_str(), tau(PRIMARY).c_str());
+            // 4b: each break pair's PL15 difference and tau (a, b)
+            for (const Pair& bp : sc.breakPairs)
+                std::printf("  | %s: d %s tau %s %s", rows()[bp.a].name, f3(br.pl15f[bp.a] - br.pl15f[bp.b]).c_str(),
+                            tau(bp.a).c_str(), tau(bp.b).c_str());
+            std::printf("\n");
         }
         if (breaks.empty()) std::printf("  (no boundary after the warm-up)\n");
     }
@@ -874,11 +1041,75 @@ int main(int argc, char** argv) {
     if (sc.relock) {
         if (relock.n)
             std::printf("  %-28s %s, BH q %.4f%s (unit: the boundary; %d without a scored window left out)\n",
-                        "relock PL15 b=7 - K_gate", summaryLine(relock).c_str(), relock.q,
+                        ("relock PL15 " + pairName({PRIMARY, GATE})).c_str(), summaryLine(relock).c_str(), relock.q,
                         relock.q <= ALPHA ? " (q <= 0.05)" : "", breaksUnscored);
         else
-            std::printf("  %-28s no boundary scored (%d without a scored window)\n", "relock PL15 b=7 - K_gate",
-                        breaksUnscored);
+            std::printf("  %-28s no boundary scored (%d without a scored window)\n",
+                        ("relock PL15 " + pairName({PRIMARY, GATE})).c_str(), breaksUnscored);
+    }
+    // 4b: the break rows and their bar (pre-registered), then the cache's actions and PL after each seed (reported)
+    std::vector<Summary> afterAct(nR);
+    if (!brs.empty()) {
+        std::printf("\n4b BREAK ROWS (plan phase 4, 4b, pre-registered 2026-12-09; the unit the label break, Holm over the "
+                    "%zu variants; the whole track BH over them)\n", brs.size());
+        for (size_t k = 0; k < brs.size(); k++) {
+            const BreakRow& b = brs[k];
+            const std::string n = pairName(sc.breakPairs[k]);
+            std::printf("  %s\n    PL15_f  %s, Holm p %.4f (%d breaks without a scored window)\n", n.c_str(),
+                        summaryLine(b.pl15).c_str(), b.pl15Holm, b.unscored);
+            std::printf("    tau     %s, Holm p %.4f\n", summaryLine(b.tau).c_str(), b.tauHolm);
+            std::printf("    whole   %s, BH q %.4f\n", summaryLine(b.whole).c_str(), b.wholeQ);
+            std::printf("    BAR (a PL15 gain at Holm p <= 0.05, tau not slower, no whole-track loss at BH q <= 0.05): %s\n",
+                        b.pass ? "PASSES" : "NOT MET");
+        }
+    }
+    bool anySlot = false;
+    for (size_t ri = 0; ri < nR; ri++) anySlot = anySlot || rows()[ri].slot;
+    if (anySlot) {
+        static const char* const ACT[7] = {"save", "open", "recall", "seed", "release", "clear", "long"};
+        std::printf("\n4b ACTIONS per track and row, from the warm-up (cycle calls: save open recall seed release clear "
+                    "long)\n");
+        for (size_t i = 0; i < tracks.size(); i++) {
+            std::printf("  %-30s", tracks[i].stem.c_str());
+            for (size_t ri = 0; ri < nR; ri++) {
+                if (!rows()[ri].slot) continue;
+                const Row& r = res[i][ri];
+                std::printf(" | %lld:", r.slotCalls);
+                for (int b = 0; b < 7; b++) std::printf(" %lld", r.slotAct[b]);
+            }
+            std::printf("\n");
+        }
+        std::printf("  rows:");
+        for (size_t ri = 0; ri < nR; ri++)
+            if (rows()[ri].slot) std::printf(" | %s", rows()[ri].name);
+        std::printf("\n  totals:");
+        for (size_t ri = 0; ri < nR; ri++) {
+            if (!rows()[ri].slot) continue;
+            long long t[7] = {0, 0, 0, 0, 0, 0, 0};
+            for (size_t i = 0; i < tracks.size(); i++)
+                for (int b = 0; b < 7; b++) t[b] += res[i][ri].slotAct[b];
+            std::printf(" |");
+            for (int b = 0; b < 7; b++) std::printf(" %s %lld", ACT[b], t[b]);
+        }
+        std::printf("\n  PL_f in the %.0f s after each seed (mem: each recall), the row - its row without 4b (the unit "
+                    "the seed; reported):\n", plc::AFTER_BREAK_S);
+        for (size_t ri = 0; ri < nR; ri++) {
+            const RowDef& d = rows()[ri];
+            if (!d.slot || d.base < 0) continue;
+            std::vector<double> xa, xb;
+            for (size_t i = 0; i < tracks.size(); i++)
+                for (double t : res[i][ri].slotActs) {
+                    const auto mask = plc::afterMask(res[i][d.base].starts, t);
+                    const auto m = bs::pair_micro(res[i][ri].pl, res[i][d.base].pl, &mask);
+                    if (std::isfinite(m.a_f) && std::isfinite(m.b_f)) {
+                        xa.push_back(m.a_f);
+                        xb.push_back(m.b_f);
+                    }
+                }
+            afterAct[ri] = summarize(xa, xb);
+            std::printf("    %-26s %s\n", (std::string(d.name) + " - " + rows()[d.base].name).c_str(),
+                        summaryLine(afterAct[ri]).c_str());
+        }
     }
     std::vector<std::array<double, 4>> memMean(nR, {NAN, NAN, NAN, NAN});
     if (anyMem) {
@@ -904,6 +1135,7 @@ int main(int argc, char** argv) {
     // the shares of cycles on K_soft: the mean over tracks per row, and the primary's against K_gate's (reported)
     std::vector<double> softMean(nR, NAN);
     Summary softPair;
+    size_t softA = PRIMARY, softB = GATE;
     if (!softRows.empty()) {
         std::printf("  shares of cycles on K_soft (mean over tracks, from the warm-up):");
         for (size_t ri : softRows) {
@@ -912,16 +1144,28 @@ int main(int argc, char** argv) {
             softMean[ri] = s / static_cast<double>(tracks.size());
             std::printf(" %s %s", rows()[ri].name, u3(softMean[ri]).c_str());
         }
-        // the primary's share against its base's (kq: K_gate's; s1cycle: K_q's without 4c)
-        const size_t softBase = rows()[BASE].soft != plc::Soft::NONE ? BASE : GATE;
-        std::vector<double> sa, sb;
-        for (size_t i = 0; i < tracks.size(); i++) {
-            sa.push_back(share(res[i][PRIMARY].softCycles, res[i][PRIMARY].gateCycles));
-            sb.push_back(share(res[i][softBase].softCycles, res[i][softBase].gateCycles));
+        // the primary's share against its base's (kq: K_gate's; s1cycle: K_q's without 4c); slot, whose primary reads
+        // no Q: K_q +4b add's against K_q's
+        softA = PRIMARY;
+        softB = rows()[BASE].soft != plc::Soft::NONE ? BASE : GATE;
+        if (rows()[softA].soft == plc::Soft::NONE)
+            for (size_t ri : softRows)
+                if (rows()[ri].base >= 0) {
+                    softA = ri;
+                    softB = static_cast<size_t>(rows()[ri].base);
+                }
+        if (rows()[softA].soft != plc::Soft::NONE && rows()[softB].soft != plc::Soft::NONE) {
+            std::vector<double> sa, sb;
+            for (size_t i = 0; i < tracks.size(); i++) {
+                sa.push_back(share(res[i][softA].softCycles, res[i][softA].gateCycles));
+                sb.push_back(share(res[i][softB].softCycles, res[i][softB].gateCycles));
+            }
+            softPair = summarize(sa, sb);
+            std::printf("\n  %s's share - %s's (per track): %s\n", rows()[softA].name, rows()[softB].name,
+                        summaryLine(softPair).c_str());
+        } else {
+            std::printf("\n");
         }
-        softPair = summarize(sa, sb);
-        std::printf("\n  %s's share - %s's (per track): %s\n", rows()[PRIMARY].name, rows()[softBase].name,
-                    summaryLine(softPair).c_str());
     }
 
     double harnessS = 0, scoreS = 0;
@@ -1000,6 +1244,13 @@ int main(int argc, char** argv) {
                 st.set("family_flips_per_min", num(r.stab.flipsPerMin()));
                 st.set("period_jumps_per_min", num(r.stab.jumpsPerMin()));
                 x.set("stability", st);
+                if (rows()[ri].slot) {
+                    static const char* const ACT[7] = {"save", "open", "recall", "seed", "release", "clear", "long"};
+                    Value sj = Value::object();
+                    sj.set("calls", Value::integer(r.slotCalls));
+                    for (int b = 0; b < 7; b++) sj.set(ACT[b], Value::integer(r.slotAct[b]));
+                    x.set("slot_cache", sj);
+                }
                 x.set("harness_s", num(r.harnessS, 2));
                 x.set("score_s", num(r.scoreS, 2));
                 rr.set(rows()[ri].name, x);
@@ -1059,6 +1310,33 @@ int main(int argc, char** argv) {
             rlj.set("boundaries_unscored", Value::integer(breaksUnscored));
             sec.set("relock PL15 K_mem b=7", rlj);
         }
+        if (!brs.empty()) {
+            Value bj = Value::object();
+            for (size_t k = 0; k < brs.size(); k++) {
+                Value b = Value::object();
+                Value x = summaryJson(brs[k].pl15);
+                x.set("holm_p", num(brs[k].pl15Holm));
+                x.set("breaks_unscored", Value::integer(brs[k].unscored));
+                b.set("PL15_f", x);
+                Value tj2 = summaryJson(brs[k].tau);
+                tj2.set("holm_p", num(brs[k].tauHolm));
+                b.set("tau", tj2);
+                Value w = summaryJson(brs[k].whole);
+                w.set("bh_q_over_variants", num(brs[k].wholeQ));
+                b.set("whole_track_PL_f", w);
+                b.set("passes", Value(brs[k].pass));
+                bj.set(pairName(sc.breakPairs[k]), b);
+            }
+            v.set("break_rows_4b", bj);
+        }
+        if (anySlot) {
+            Value aj = Value::object();
+            for (size_t ri = 0; ri < nR; ri++) {
+                if (!rows()[ri].slot || rows()[ri].base < 0) continue;
+                aj.set(rows()[ri].name + std::string(" - ") + rows()[rows()[ri].base].name, summaryJson(afterAct[ri]));
+            }
+            sec.set("PL15_after_each_seed_4b", aj);
+        }
         if (anyMem) {
             Value mj = Value::object();
             for (size_t ri = 0; ri < nR; ri++) {
@@ -1074,8 +1352,11 @@ int main(int argc, char** argv) {
             Value sj = Value::object();
             for (size_t ri : softRows) sj.set(rows()[ri].name, num(softMean[ri]));
             sec.set("k_soft_shares_mean", sj);
-            sec.set(BASE == GATE ? "k_soft_share_primary_minus_K_gate" : "k_soft_share_primary_minus_base",
-                    summaryJson(softPair));
+            if (softPair.n) {
+                Value sp = summaryJson(softPair);
+                sp.set("pair", Value(std::string(rows()[softA].name) + " - " + rows()[softB].name));
+                sec.set(BASE == GATE ? "k_soft_share_primary_minus_K_gate" : "k_soft_share_primary_minus_base", sp);
+            }
         }
         if (periodRows.size() > 1) {
             Value sj = Value::object();

@@ -22,6 +22,8 @@
 //               the un-biased candidate at its frame (owner, 2026-12-24; ONSET_VERIFIER_DESIGN_2026_12.md), reported only
 // The pattern lock signal for the LEDs (PatternLockSignal.h, plan 4.27) rides on these: the gated kick events and the
 // snare events feed its rings, and each cycle call checks the cycle that ended and predicts the next one's hits.
+// 4b's slot cache (SlotCache.h, plan 5.3d; a host switch, the chips run it OFF) rides on S3's cycles: earlier sections'
+// posteriors, a recall seeding S3 or read by K_MEM as a fourth memory.
 //
 // No NaN anywhere: the firmware core builds with -Ofast (-ffinite-math-only), which lets the compiler
 // drop NaN tests, so "not measured" is an explicit flag (has...()) and no arithmetic can make a NaN.
@@ -42,6 +44,7 @@
 #include "KickEvidence.h"
 #include "PatternLockSignal.h"
 #include "Pumping.h"
+#include "SlotCache.h"
 #include "SnareScore.h"
 #include "Synchrony.h"
 #include "Tatum.h"
@@ -105,6 +108,8 @@ public:
     static constexpr int IOI_MIN_COUNT = 4;
     static constexpr float FAMILY_TOL = 0.04f;
     static_assert(PatternLockSignal::MEM_TOL == FAMILY_TOL, "K_MEM reads S3 at S3's family tolerance");
+    static_assert(SlotCache::TOL == FAMILY_TOL, "4b's slots are read in S3's remap family");
+    static_assert(SlotCache::SAVE_Q == PatternLockSignal::Q_SOFT, "4b's save gate is the maps' decision point, K_Q's");
     static constexpr float T_SWITCH = 4.5f * FPS;      // S1 window (frames)
     static constexpr float FULL_TOL = 0.15f * FPS;     // S1: the window is full once its run spans T_switch - 0.15 s
     // S1 reads at most one decision per S1_MIN_GAP frames (96 ms), so the 48-entry window holds every decision of the
@@ -195,6 +200,8 @@ public:
     bool hasPumping() const { return pump_.hasInForce(); }
     bool pumping() const { return pump_.inForce(); }
     const Pumping& pumpingScore() const { return pump_; }
+    // 4b's slot cache (plan 5.3d; host switch SlotCache::mode(), OFF on the chips): its slots and last call's actions.
+    const SlotCache& slotCache() const { return slots_; }
     uint16_t switches() const { return switches_; }
     uint32_t s3SkippedLong() const { return s3SkippedLong_; }   // cycles too long for S3's bins (stream "s3x")
     uint32_t lastKickFrame() const { return haveKick_ ? lastKick_ : 0; }
@@ -401,10 +408,14 @@ public:
 #endif
         // mutant 39 (PatternLockSignal.h's numbering): K_MEM reads S3 before it learns the cycle that ended
         if (PL_MUTANT == 39) patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
+        // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
+        const bool slotsOn = SlotCache::mode() != SlotCache::OFF;
+        if (slotsOn) slots_.begin();
         if (pending_ > 0.0f) {
             L_ = pending_;
             pending_ = 0.0f;
             switches_++;
+            if (slotsOn) slots_.lockChanged();
         }
         if (havePrev_) {
             scoreCycle(prevFrame_, prevBack_, prevPeriod_, prevLock_, prevSw_, frame, back);
@@ -414,6 +425,8 @@ public:
             if (!haveRep_) recentReps_ = 0;
         }
         updateTrustTarget();
+        // 4b's save gate reads Q as of this report, after the cycle's update (plan 5.3d)
+        if (slotsOn) slots_.end(haveTrust_, trust_, S3P{this}, nb_, cycle_, s3MeanCycles());
         havePrev_ = true;
         prevFrame_ = frame;
         prevBack_ = back;
@@ -465,7 +478,10 @@ private:
         RsProfScope prof(RsProfile::PATTERN_LOCK);
         const PatternLockSignal::MemoryView s3 = {alpha_, beta_, nb_, cycle_};
         const PatternLockSignal::TrustView q = {haveTrust_, trust_, haveRep_, repMap_, havePeak_, peakMap_};
-        pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, s3Active_ ? &s3 : nullptr, &q);
+        // 4b MEM: the recall in force, K_MEM's fourth memory C (plan 5.3d)
+        const SlotCache::Slot* c =
+            SlotCache::mode() == SlotCache::MEM && slots_.recalled() >= 0 ? &slots_.slot(slots_.recalled()) : nullptr;
+        pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, s3Active_ ? &s3 : nullptr, &q, c);
     }
 
     // --- online Böck picker (the Python pick_events, causal) ---
@@ -718,6 +734,7 @@ private:
     }
 
     void s3Reset() {
+        slots_.release();   // 4b: a new section opens a slot at its first save (plan 5.3d)
         memset(alpha_, 0, sizeof(alpha_));
         memset(beta_, 0, sizeof(beta_));
         memset(gateC_, 0, sizeof(gateC_));
@@ -1065,8 +1082,12 @@ private:
                 recentMax_ = recentReps_ >= 2 ? fmaxf(recent_[0], recent_[1]) : recent_[0];
             }
         }
+        // 4b (plan 5.3d): the slots against S3 on this cycle's kept hits, S3's counts before it learns (as repPred)
+        // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
+        if (any && SlotCache::mode() != SlotCache::OFF) slots_.compare(S3P{this}, keepHit, nh, nb_, cycle_);
         // Learned on S3's counts as they will be after this cycle's novelty quarter (below).
         if (novel) {
+            slots_.release();   // 4b: a new section
             snapAndGate(hits, conf, true, nh, learn, confL, moved, keepBin, keepHit);
             for (int i = 0; i < nb_; i++) {
                 alpha_[i] /= 4;
@@ -1075,6 +1096,9 @@ private:
                 gateN_[i] /= 4;
             }
         }
+        // 4b: a recall seeds S3 before it learns the cycle (plan 5.3d)
+        // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
+        if (SlotCache::mode() != SlotCache::OFF) slots_.learning(alpha_, beta_, nb_, cycle_, COUNT_CEIL_Q8);
         // learn (no forgetting: build-up section memory), with the count ceiling: a kept event is a hit, a gated one a
         // miss; every event counts in its bin's n, a confirmed one in c. The heard bins only (heardBins).
         for (int i = 0; i < nh; i++) {
@@ -1093,6 +1117,17 @@ private:
     }
 
     float p(int i) const { return (alpha_[i] / 256.0f + 0.5f) / ((alpha_[i] + beta_[i]) / 256.0f + 1.0f); }
+    // S3's p as the slot cache reads it (SlotCache's accessors), and its mean cycles per bin (repN after learning)
+    struct S3P {
+        const RhythmSignals* rs;
+        float operator()(int i) const { return rs->p(i); }
+    };
+    float s3MeanCycles() const {
+        if (nb_ <= 0) return 0.0f;
+        float n = 0.0f;
+        for (int i = 0; i < nb_; i++) n += (alpha_[i] + beta_[i]) / 256.0f;
+        return n / nb_;
+    }
 
     // The last knot at or below x (the first knot below it).
     static float lut(const float* xs, const float* ys, float x) {
@@ -1200,6 +1235,7 @@ private:
 
     Tatum tatum_;                 // the hi-hat grid (plan 4.16): the high band's last 256 frames, Q24
     Pumping pump_;                // the pumping score (plan 4.19): the pad band's last 32 levels, the events in flight
+    SlotCache slots_;             // 4b (plan 5.3d): earlier sections' S3 posteriors; untouched while its mode is OFF
     float tau_ = 0.0f, agreeT_ = 0.0f;
     Synchrony sync_;              // S5 (plan 4.8)
     float lastSyncOffMs_ = 0.0f;  // the last placed event's own offset, ms

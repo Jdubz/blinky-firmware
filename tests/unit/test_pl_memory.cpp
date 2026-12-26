@@ -128,7 +128,7 @@ static void testCombination() {
     const int nb = 8;
     float cnt[nb];
     uint16_t al[nb], be[nb];
-    float out[nb], wn[3];
+    float out[nb], wn[PL::MEMS];
     // one memory (S3 alone): its p exactly, weight 1
     for (int i = 0; i < nb; i++) { al[i] = (uint16_t)(256 * i + 37); be[i] = (uint16_t)(512 + 100 * i); }
     PL::MemoryView v = {al, be, nb, 16.0f};

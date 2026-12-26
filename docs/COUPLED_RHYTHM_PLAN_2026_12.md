@@ -89,7 +89,7 @@ Everything else is reported only:
 | §5.3 | The three memories combined by their certainty (IDyOM's w = H^(−b)): S3 (this section), the slot cache (earlier sections), the templates (long-term), beside the lock's folds. **Built, reported only** (`K_mem`, `plvariant` 6; §5.3, "as designed"). First host screen: primary +0.043, CI [−0.019, +0.101], not met. S3 over-weighted after the tracker re-references its cycle (open: S3's alignment); b = 0 is +0.068 [+0.020, +0.117]. **Chip job a61a7dd32dc8 (2026-12-25): loses on both chips** (b = 7: −0.095 ESP32-S3, −0.044 nRF52840; b = 0: −0.080, −0.047). Not adopted | PL, and PL after breaks |
 | Q → lock | Q and `repPred` choose or weight the lock's predictors, in place of K_gate's switch-rate proxy. **Built, reported only** (§5.3b: K_soft while Q < 0.5, else K_snare, as `K_q`, `plvariant` 7). Host screen 2026-12-25: primary +0.035, CI [+0.003, +0.076], 11 won and 5 lost, sign-flip p 0.061: the bar met, so a chip job against K_gate decides. Most of the gain is K_q reading K_soft (82% of cycles against K_gate's 52%) on steady techno and trance; trance-party −0.05. **Chip job a61a7dd32dc8: not met** (ESP32-S3 −0.027 [−0.052, −0.001], nRF52840 −0.001). Not adopted; K_gate stays | PL |
 | 4c | S1's lock as the cycle the fold and the lock signal read. **Built behind a host switch 2026-12-25** (§5.3c: `S1Cycle.h` in AudioTracker's decision, `--s1-cycle`; S1 keeps reading the unfiltered decision). Host screen 2026-12-25: primary (K_q +4c − K_q) +0.002, CI [−0.007, +0.010], 9 won and 7 lost, sign-flip p 0.71: not met, inside the noise. Family flips 9.4 → 3.6 a minute, but PL flat: dubstep −0.048 (a held wrong family), garage +0.046, trap +0.027; K_q's K_soft share unchanged (0.815 → 0.817). No chip setting | PL, switches a minute |
-| 4b | The slot cache seeds memory after a break (in C++; the retired Python what-if's "add" variant first) | PL15, τ |
+| 4b | The slot cache of S3's posteriors: recall by prediction, seeding S3 (add, replace) or K_mem's fourth memory C (mem). **Built behind a host switch 2026-12-25** (§5.3d: `SlotCache.h` in RhythmSignals, `--slot-cache`; R6 +80 B). Host screen 2026-12-25: break rows not met (add PL15_f +0.010, replace +0.015, mem +0.006, each Holm p ≥ 0.75; τ not slower); whole track K_mem b=7 +4b add − K_mem b=7 −0.001 [−0.003, +0.001]. It acts rarely (16 seeds on 9 tracks), since S3 survives the breaks. No chip job | PL15, τ |
 | 4d | The picker's pattern bias scaled by Q, shaped by S3's `p_b` | Drum precision without recall loss |
 | 4f | Phase correction weighted by S5, with a bounded gain and its stability test (loop L7) | T2, PL |
 | 4e | The verifier as a vote | Its design doc's gates |
@@ -3038,6 +3038,102 @@ Here the committee is the lock's two predictors and the reliability is Q. It is 
   - The two net out. As item 8 and 12-16 found, the family has to come from evidence other than today's decisions; S1 is built from them.
 - **By the rule, no chip setting is built.** The switch stays a host row for part C's combination.
 
+### 5.3d 4b: the slot cache of S3's posteriors (part B; designed 2026-12-25, before any number)
+
+**What was found before.** The 2026-12-09 what-if (§9, "4b, slot-cache seeding"; Python, retired, tag `whatif-4b-slot-seed-2026-12-09`) kept today's B11 keys (cosine on the bass-flux fold, recall over 0.70, 4 slots) and cleared every slot at S1's switches. It didn't clear its bar:
+- no seed in the 15 s after any of the 9 label breaks, because S3 freezes through a gap of up to 32 s rather than forgetting;
+- the Q gate opened on 12 tracks only, and S1's switches emptied the cache 55 times (11 on garage alone);
+- add was neutral to positive (trance-party +0.145 after its seeds); replace hurt where it fired most.
+
+What has changed since: the lock signal (§4.27) is what's measured, and S3 reaches it only through K_mem's memory S3 (§5.3) and K_q's Q (`repPred`, §5.3b). Under K_gate, the chips' rule, the lock reads no S3, so 4b can't move K_gate's PL at all. It is screened under K_mem and K_q.
+
+**Precedent.**
+- IDyOM's short-term model is a cache of what was heard earlier in the piece (Kuhn & De Mori; Pearce 2005).
+- In a bar-pointer tracker the rhythm pattern in force is the pattern state that best predicts the observations (Krebs, Böck & Widmer, ISMIR 2013).
+- One or two patterns per rhythm family do as well as more (Holzapfel, Krebs & Srinivasamurthy, ISMIR 2014, with its errata; Krebs et al., EUSIPCO 2014).
+- Structure boundaries are where sections return: 80% of EDM drops sit on one, and a break is the bass drum's removal (Yadati et al., IEEE TMM 2018). Vande Veire & De Bie (2018) matched the drop to a low-to-high loudness change in 82.4% of 160 dnb songs.
+- Causal structure analysis is still open (Nieto et al. 2020), so the cache uses no boundary detector. A section's return shows as a stored pattern predicting the kicks better than S3 does.
+
+**The rule (`blinky-things/audio/SlotCache.h`, a member of RhythmSignals; a host switch first, a chip setting only if the host screen passes):**
+- **What a slot holds:** S3's posterior p per bin, at 4 bits (level q = ⌊16p⌋, read as (q + ½)/16), with its bin count and the cycle its bins span. There are 2 slots × 64 bins (cycles up to 128 frames, 2 s), within R6: RhythmSignals goes from 5 028 to 5 108 B (+80 B) of the 5 120 cap. A cycle over 64 bins isn't saved; the harness counts it.
+- **The save gate (rule 4):** at a cycle S3 learned, S3's posterior is written into the active slot while Q ≥ 0.5 (the maps' decision point, K_q's `Q_SOFT`) and S3 holds at least N₀ = 2 cycles per bin, never on the call a seed was written. With no active slot, the save opens one: an empty slot, else the one used least recently, never MEM's recall in force.
+- **Release:** S3's reset (lock change across the family, 30 s of silence) and its novelty quarter release the active slot. The next save opens another, so section A's slot survives section B.
+- **Recall by prediction:** at each cycle S3 scores (kick events in it), each slot in the cycle's ×1/×2/×4 family (4%, S3's remap rule; tiled or averaged by phase), other than the active one, is scored on the cycle's kept hits with S3's own information content (`repPred`'s ic), against S3's own ic. A slot that beat S3 strictly on 2 scored cycles in a row is recalled (S3's novelty and S1's re-open also read 2). An unscored cycle ends every run. Of several, the lowest ic wins. This replaces B11's cosine, the gate that rarely opened.
+- **The seed (rule 2):**
+  - **add** (the primary, the what-if's variant to carry) adds N₀ = 2 pseudo-cycles of the slot's p to S3's counts, after the novelty quarter and before S3 learns the cycle, under S3's ceiling;
+  - **replace** sets S3's counts to them;
+  - the recalled slot becomes the active one.
+  - **mem** seeds nothing: K_mem reads the recalled slot as a fourth memory C (§5.3, point 4), with S3's bin mapping, while it beats S3, weighted with the others by IDyOM's rule.
+- **No confidence (rule 1):** nothing reads the cache but S3 (a seed) and K_mem (C). Q and S1 read `repPred`, which scores S3 against the cycle's own kicks. The seed lands after the cycle is scored, so `repPred`, Q and S1 at the seed's own report are exactly the off run's (L3).
+- **A lock change (rule 3):** a slot is read only in its own cycle's family, so a pattern is never read on another period, which is what the reset was for. A family the lock returns to finds its pattern. The literal reset at S1's switches, which emptied the what-if's cache 55 times, is a secondary row (`--slot-clear-on-switch=1`).
+- **The 12-09 finding:** at the label breaks S3 freezes and still predicts, so no slot beats it and the cache does nothing there, as it should. The cache acts where S3 has lost the section: after a reset (a lock change, a silence past the freeze), and in A B A after B was learned over A.
+
+**Loops.** L3 (recall → confidence → reinforce) is cut: recall writes only S3's counts or K_mem's input. Recall → S3 → `repPred` → Q → the save gate → the slot is a loop, but saving never changes S3, and a seed is never saved back on its own call.
+
+**Tests (as built):**
+- `tests/unit/test_slot_cache.cpp`, known answers by construction at −O1 and −Ofast:
+  - the levels, the family (4% inclusive; ×3 and ×1.5 refused) and the mapping by phase (tiles, pairs averaged, 16 bins read on 20);
+  - the ic by hand;
+  - the save gate (Q exactly 0.5 saves, no Q never, repN 1.9 doesn't, an unscored call doesn't, 72 bins counted);
+  - the recall on two leads, not one, broken by a tie or an unscored call;
+  - add and replace counts by hand, and the ceiling;
+  - no save on the seed's call; the family read; release; least-recently-used eviction, never MEM's recall in force; the active slot never compared; MEM's start and end; the literal reset;
+  - end to end through RhythmSignals, A for 40 cycles, B for 40, 35 s of silence, then A: two slots opened, A recalled on its second cycle back, L3 up to the seed, `repPred` above the off run's after it, MEM S3-neutral with C read only under a recall.
+- `PL_MUTANT` 49–58 must fail them, wired into CI: one lead, no Q gate, a seed saved back, read off the family, no release, add writing replace's counts, the active slot compared, MEM's C kept after S3 caught up, the multiple ignored, the slot used last evicted.
+- Harness invariants on every run: off, nothing acts and the slots stay empty; a save only at Q ≥ 0.5, of S3's own posterior; a seed only under add or replace, never saved back; a recall only of a slot in the family that beat S3 on this and the previous scored cycle; K_mem's C only under mem with a recall in force.
+- L4: the switch off, byte-identical to staging on all 18 reviews for every variant.
+- `restored_402.patch` refreshed onto the new file.
+
+**The host screen** (pre-registered here before any number; `pl_study --screen slot`, the 18 reviews, as §5.3's: PL_f on the exact chance level, 60 fps, −50 dB, the known lag):
+- **The break rows** (the 2026-12-09 pre-registration, phase 4's 4b): add, replace and mem, each against K_mem b=7, the unit the label break. Holm over the three:
+  - **PL15_f:** PL in the 15 s after each break;
+  - **τ:** the re-lock time at the break.
+- **A variant passes** with a PL15 gain (mean > 0 at Holm p ≤ 0.05), τ not slower (not a mean > 0 at Holm p ≤ 0.05) and no whole-track loss (not a mean < 0 at BH q ≤ 0.05 over the three).
+- **Whole track:** K_mem b=7 +4b add − K_mem b=7, against §5.3's bar (a mean of at least +0.03, the CI's lower end above 0).
+- **Secondary** (BH, reported, none decides):
+  - replace, mem and add with the literal reset, each − K_mem b=7;
+  - add under the best host row, K_mem b=0 (+0.068 over K_gate on the host, §5.3);
+  - add under K_q;
+  - K_mem b=7 +4b add and K_mem b=0 +4b add, each − K_gate.
+- **Reported:** the cache's actions per track, and PL_f in the 15 s after each seed (mem: each recall) against the row without 4b.
+- **A pass** (the break bar or the whole-track bar) leads to a chip job on both chips: K_mem b=0 with and without 4b add, and K_gate, the chips' setting built first. Without a pass the switch stays a host row for part C's combination. K_mem and K_q lost on the chips (job a61a7dd32dc8), so a 4b gain that rides on them is screened on the host only.
+
+**As built (2026-12-25):**
+- **L4:** with the switch off (absent, and `--slot-cache=off`), byte-identical to staging `7a701ba` on all 18 reviews for every variant (default, K, K_freeze, K_hold, K_snare, K_soft, K_gate, K_mem, K_q): the rows, records, `--pl-dump`, the gate, signals, S3, pattern, ACF, phase, frame and memory dumps, 162 of 162.
+- **On:** 108 UBSan runs (the 18 reviews × add, replace, mem and add with the reset under K_mem, add under K_q, and off) finished with every invariant held.
+- **Unit tests:** pass at −O1 and −Ofast, and mutants 49–58 each fail them.
+- **Cost:** nothing runs per frame; the cache works only at cycle calls (one per tracker cycle, about every 0.3–2 s). On the build host (TSC cycles, the A B A drive, median), RhythmSignals' `onCycle` goes from 27 838 to 31 758 under K_gate and from 66 888 to 70 424 under K_mem. The cache's own calls cost:
+  - a comparison of two slots: 6 390 at 32 bins, 12 890 at 64;
+  - a seed: 3 192 at 32 bins, 6 340 at 64;
+  - a save: 218 at 32 bins, 394 at 64.
+- **Size:** R6 grows +80 B, to 5 108 of 5 120 B.
+
+**The host screen (2026-12-25; `pl_study --screen slot`, the 18 reviews, run on the build host).** No row passes.
+- **The break rows, not met** (9 breaks on 6 tracks; Holm over the 3 variants):
+  - add: PL15_f +0.010 [−0.000, +0.024], Holm p 1.00; τ −0.94 s [−2.83, 0.00], Holm p 1.00; whole track −0.001, BH q 0.77;
+  - replace: PL15_f +0.015 [+0.000, +0.034], Holm p 0.75; τ −0.21 s, Holm p 1.00; whole track +0.009, BH q 0.75;
+  - mem: PL15_f +0.006 [−0.009, +0.025], Holm p 1.00; τ 0; whole track +0.001.
+  - Only amapiano's second break (136 s; add +0.057, τ 16.2 → 7.7 s) and trance-party's (56.5 s; add +0.035, replace +0.079, mem +0.072) move. Everywhere else the rows are 0. As the 12-09 what-if found, S3 freezes through these breaks and still predicts after them, so no slot beats it there.
+- **Primary (whole track), not met:** K_mem b=7 +4b add − K_mem b=7 is −0.001 [−0.003, +0.001], 4 won and 2 lost, p 0.59. The losses: techno-minimal-emotion −0.018 and breakbeat-drive −0.010.
+- **Secondary** (BH over 8, none decides):
+  - replace +0.009 [−0.001, +0.023], q 0.67 (minimal-emotion +0.094, dub-groove +0.072);
+  - mem +0.001;
+  - add with the literal reset −0.001;
+  - add under K_mem b=0 +0.000;
+  - add under K_q −0.000; K_q's share of cycles on K_soft is unchanged (0.815);
+  - K_mem b=7 +4b add − K_gate +0.042 [−0.022, +0.101];
+  - K_mem b=0 +4b add − K_gate +0.068 [+0.021, +0.117], q 0.13: b=0's own gain (§5.3), which 4b leaves unchanged.
+- **Where the cache acts** (K_mem b=7 +4b add, from the warm-up):
+  - 613 saves, 10 slots opened, 16 seeds on 9 tracks, 3 cycles too long to save (afrobeat);
+  - the Q gate never opened on 5 tracks (dnb-energetic, dubstep, garage, techno-minimal-01, goa);
+  - the literal reset cleared the cache only 7 times in the on runs (55 in the what-if), because slots are rarely filled when S1 switches;
+  - PL_f in the 15 s after each seed: add −0.003 [−0.015, +0.007] (16 seeds), replace +0.054 [−0.009, +0.144] (15), mem −0.001 (43 recalls).
+- **The mechanism:**
+  - The cache does what it was built to do: it recalls an earlier section where S3 has lost it (after resets, in A B A), and the recalled pattern predicts S3's next cycles better (the unit test, and 16 seeds on the reviews).
+  - It acts too rarely on these reviews to move the lock. Their sections mostly return through breaks that S3 survives, the Q gate closes on 5 tracks, and a seed of 2 pseudo-cycles is soon outweighed by S3's own counts.
+  - Replace's gains sit on two tracks where S3 carries K_mem (more than half the weight on 100% and 86% of cycles). Replace moves weight from S3 to F there (minimal-emotion's F share 0.00 → 0.06, dub-groove's 0.14 → 0.20). That is §5.3's finding that S3 is over-weighted, not a section recalled.
+- **By the rule, no chip job.** The switch stays a host row for part C's combination. K_mem and K_q, the rules 4b reaches the lock through, lost on the chips (job a61a7dd32dc8). A chip job for 4b would need either rule adopted first, or the chips' setting built.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
@@ -3212,7 +3308,7 @@ In order:
 3. ~~**Refit the trust maps on the 18 reviews**~~ **Done 2026-12-09 (§9, tracker-study 48484645633):** neither refit decides the per-track AUROC row (the T3-label refit −0.015 PL_f, Holm 0.22; the PL-label refit +0.009, Holm 0.72). The compiled maps stay, and the PL-label refit is kept as a candidate: it helps strongly on dubstep (0.52 → 0.79), the one track where the compiled Q can't see the lock. Nothing on the chip changed.
 4. ~~**Item 8, the period, judged by PL**~~ **Done 2026-12-09 (§9, tracker-study 48482854818):** no variant decides its row. Folding on S1's lock: +0.011 PL_f (Holm 0.44), with family flips cut from 43 to 16 a minute. S1 at its own multiple: +0.003. The kick+snare vote: −0.001. S1 helps most on the flipping tracks (+0.015) and does nothing for the two stably wrong ones: a lock in the wrong family stays wrong. 4c stays unproposed; S1 stays a row for the combination study (§4.28).
 5. ~~**Re-judge the snare memory by PL**~~ **Done 2026-12-11 (§9, "The snare memory by PL and the group marginals", tracker-study 48719646237; host-harness screening).** Pre-registered 2026-12-10 (§4.28): primary rows `cc_snareD − cc_high` and `(1x ∪ cc_snareD) − 1x`, Holm within each reading, both readings must decide. Neither passes: +0.005 (Holm 0.91) and −0.012 (Holm 0.77) PL_f. The T3s gain over the high band disappears under PL, and the snare forms re-lock slowly after breaks (τ 24–28 s). The snare events earn their place through the fold's rule (`K_snare`, `sfold_snareD`), not a separate memory. No port.
-6. ~~**4b, slot-cache seeding**~~ **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
+6. ~~**4b, slot-cache seeding**~~ **Built in C++ behind a host switch and screened 2026-12-25 (§5.3d): not met, no chip job.** **Offline what-if done 2026-12-09 (§9, tracker-study 48488757107):** it doesn't clear its bar. No seed falls in the 15 s after any of the 9 label breaks, because S3 freezes through them rather than forgetting. Over the whole tracks the cache seeds 18 times on 7 tracks and is cleared 55 times by S1's switches. Not ported; 4b stays a design. The Python what-if is retired under the owner's one-implementation rule: it is kept at tag `whatif-4b-slot-seed-2026-12-09`, and a return would be built in the C++.
 7. **The pattern lock signal for the LEDs (§4.27, owner 2026-12-09):** measured on the host (§9, 2026-12-09). K, K_freeze and K_snare are a gain over the fold; every candidate fails the spread guard. Ported to both chips with all four variants switchable, reported only (#443). **Measured on the box's chips 2026-12-10** (§9, "The pattern lock signal on the box's chips"; job `0411d2d3e88d`, 144 runs): every variant is above chance on both chips, and K_snare leads K (S3 +0.057, both readings decide; nRF52840 +0.024, within noise). **Against the chip's fold, 2026-12-11** (§9, "The pattern lock signal against the chip's fold"; blinky-firmware#454's cycle record, job `758ea1d5a889`, 144 runs): no variant is a gain over the fold on either chip. K_snare is ahead within noise (S3 +0.036, nRF52840 +0.027 at h = 1, the same at h = 2 and 4). K_snare's lead over K holds (S3 +0.079, decided; nRF52840 +0.016, within noise), so it is the candidate. Its phase 4 conditions read:
    - 1, gain over the fold on both readings: not met on either chip.
    - 2, spread within the fold's + 0.01: met on the S3, not met on the nRF52840 (0.0340 against 0.0337).
@@ -3304,7 +3400,7 @@ Each step sits behind a setting. It must pass L7 on its own target, with no regr
 | Step | Change | Target | Notes |
 |---|---|---|---|
 | **4a** | Generators gate beat-synced effects on **Q** instead of `rhythmStrength` | Beat effects only where T1/T3 pass | **Parked (owner, 2026-12-03: LEDs wait).** Built behind `beatgatetrust` (off). On the chips: small gain on the nRF, a loss on the S3 (Q depends on the mic) |
-| **4b** | Slot cache: no confidence boost on recall; recall seeds S3 at `n₀ = 2`; reset on a lock change; save gate on Q | PL in the 15 s after label breaks and τ (pre-registered below, 2026-12-09); no self-reinforcement | The decrease bug was fixed separately (#384). Offline what-if first (below) |
+| **4b** | Slot cache: no confidence boost on recall; recall seeds S3 at `n₀ = 2`; reset on a lock change; save gate on Q | PL in the 15 s after label breaks and τ (pre-registered below, 2026-12-09); no self-reinforcement | The decrease bug was fixed separately (#384). Offline what-if first (below). Built in C++ 2026-12-25 with recall by prediction and slots keyed by their cycle's family (§5.3d); host screen not met |
 | **4c** | S1 controls the period | Flips per minute, T1, T2, T3 | Needs phase 2's flipping and stably-wrong results |
 | **4d** | Pattern bias gated or scaled by Q (and, later, shaped by `p_b`), bounded, a strong onset overrides | T4 precision without recall loss | Moves earlier if D2 shows harm on low-T3 tracks |
 | **4e** | The verifier as a vote | Its design doc's gates | Only if its shadow numbers earn it |
