@@ -40,7 +40,7 @@ static int failures = 0;
     } while (0)
 
 // The RAM model (BYTES_FIXED, BYTES_PER_RING_FRAME, BYTES_PER_Z).
-constexpr int BYTES_FIXED = 180;
+constexpr int BYTES_FIXED = 184;   // 180 + 4: 4e's lastHitLate (plan 5.3g)
 constexpr int BYTES_PER_RING_FRAME = 4;
 constexpr int BYTES_PER_Z = 8;
 
