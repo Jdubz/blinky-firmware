@@ -154,6 +154,12 @@ public:
     // A candidate started and not yet decided, and its frame (the onset verifier waits on it: RhythmSignals::onPick).
     bool pendingCandidate() const { return pending_; }
     uint32_t pendingFrame() const { return pend_.n; }
+    // 4e's vote (VerifierVote.h, plan 5.3g): the pending candidate's warm-up flag and the hit logit's early part
+    // (HIT_BIAS and every term known at its frame), and the last decided, scored candidate's delayed part (the hit
+    // logit less its early part: the 8 terms of frames n+1 and n+2). Reported only to the vote.
+    bool pendingScored() const { return pend_.scored; }
+    float pendingHitLogit() const { return pend_.hitLogit; }
+    float lastHitLate() const { return hitLate_; }
 
     void reset() { *this = SnareScoreT(); }
     // A new track: the normaliser (anchors, MADs, the strength quantile, the warm-up count) restarts at the next
@@ -388,6 +394,7 @@ private:
             p_ = 1.0f / (1.0f + exp2Fast(-lc * 1.44269504f));   // e^-l = 2^(-l / ln 2)
             const float hc = h > 30.0f ? 30.0f : (h < -30.0f ? -30.0f : h);
             pHit_ = 1.0f / (1.0f + exp2Fast(-hc * 1.44269504f));
+            hitLate_ = h - pend_.hitLogit;
             lastEvent_ = l >= C::LOGIT_TAU;
             hasP_ = true;
             scored_++;
@@ -430,7 +437,7 @@ private:
     } pend_;
     bool pending_ = false;
     // outputs
-    float p_ = 0.0f, logit_ = 0.0f, pHit_ = 0.0f;
+    float p_ = 0.0f, logit_ = 0.0f, pHit_ = 0.0f, hitLate_ = 0.0f;
     bool hasP_ = false, lastEvent_ = false, lastScored_ = false;
     bool restart_ = false;   // newTrack() was called: the normaliser restarts at the next candidate (fills padding)
     uint32_t lastN_ = 0, decided_ = 0, scored_ = 0, events_ = 0, dropped_ = 0;

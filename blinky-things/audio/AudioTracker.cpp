@@ -162,7 +162,8 @@ const AudioControl& AudioTracker::update(float dt) {
     // means a stall never leaves backlog that would later overrun.
     constexpr int MAX_DRAIN_ITERS = 8;
     // cppcheck-suppress knownConditionTrueFalse  // a compile-time check: true is the point
-    static_assert(MAX_ONSETS_PER_UPDATE >= MAX_DRAIN_ITERS, "one onset per frame: the onset list must hold a whole update");
+    static_assert(MAX_ONSETS_PER_UPDATE >= MAX_DRAIN_ITERS + 1,
+                  "one onset per frame, plus 4e's vote's one held onset: the onset list must hold a whole update");
     // Drain only the samples already waiting when update() starts. Samples
     // that arrive while we process (one NN inference is ~12 ms, close to the
     // 16 ms frame period) wait for the next update(). Chasing them was the
@@ -310,23 +311,12 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
 
     // --- Discrete onset + activation: shared peak picking and gates ---
     float pulse = pickOnset(ev, params);
-    lastFramePulse_ = pulse;
-    if (pulse > lastPulseStrength_) {
-        lastPulseStrength_ = pulse;
-        lastPulseUs_ = currentFrameEndUs_;
-    }
-    if (pulse > 0.0f) {
-        if (onsetsThisUpdate_ == 0) firstPickUs_ = time_.micros();  // latency budget
-        onsetCountInWindow_++;  // onset density counts detected onsets
-        // At most one onset per frame and MAX_DRAIN_ITERS frames per update() (static_assert
-        // in update()), so the list can't overflow.
-        BLINKY_ASSERT_ONCE(onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE,
-            "AudioTracker: more onsets in one update() than its frame budget (onset dropped)");
-        if (onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE) {
-            updateOnsetUs_[onsetsThisUpdate_] = currentFrameEndUs_;
-            updateOnsets_[onsetsThisUpdate_++] = pulse;
-        }
-    }
+    lastPickPulse_ = pulse;
+    // 4e (VerifierVote.h, plan 5.3g): with the vote on, the frame's onset is decided after the frame's snare step
+    // (below); off, it goes out here as before. A held onset still goes out if the vote is switched off.
+    BLINKY_ASSERT_ONCE(verifierVote < VerifierVote::MODES, "AudioTracker: verifierVote out of range");
+    const bool voteOn = verifierVote != VerifierVote::OFF || vote_.holding();
+    if (!voteOn) emitOnset(pulse, currentFrameEndUs_);
 
     // --- Rhythm buffers ---
     // Bass-only flux for ACF period detection — isolates kick energy.
@@ -363,6 +353,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         const uint32_t xSn = time_.costExceptions();
         const uint32_t tSn = time_.costTicks();
         if (pulse > 0.0f) rhythmSignals_.onPick(signalFrame_);   // the onset verifier: before its candidate's step
+        if (VV_MUTANT == 9 && voteOn) voteFrame(pulse);   // mutant 9: the vote before the snare step
         rhythmSignals_.onSnareFrame(signalFrame_, sf);
         snFrameUs_ = time_.costTicks() - tSn;
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
@@ -377,6 +368,9 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         }
 #endif
     }
+    // 4e: the vote, after the snare step has started the candidate at a pick's frame (or decided a held pick's)
+    if (voteOn && VV_MUTANT != 9) voteFrame(pulse);
+
     float bassContrast;
     if (odfContrast == 2.0f) {
         bassContrast = bassFlux * bassFlux;
@@ -1917,6 +1911,45 @@ float AudioTracker::patternValueAt(float phase) const {
 // ============================================================================
 // Onset Picking (online peak picker, Boeck et al. 2012)
 // ============================================================================
+
+// One frame's onset into the outputs: the frame's pulse, the update's strongest onset and its time, the onset list
+// the listener publishes, the density count and the latency budget's first pick. `us` is when the onset was heard
+// (its frame's completion): a held onset (4e's vote) keeps its own frame's time.
+void AudioTracker::emitOnset(float pulse, uint32_t us) {
+    lastFramePulse_ = pulse;
+    if (pulse > lastPulseStrength_) {
+        lastPulseStrength_ = pulse;
+        lastPulseUs_ = us;
+    }
+    if (pulse > 0.0f) {
+        if (onsetsThisUpdate_ == 0) firstPickUs_ = time_.micros();  // latency budget
+        onsetCountInWindow_++;  // onset density counts detected onsets
+        // At most one onset per frame and MAX_DRAIN_ITERS frames per update(), plus 4e's one held onset carried in
+        // from the update before (static_assert in update()), so the list can't overflow.
+        BLINKY_ASSERT_ONCE(onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE,
+            "AudioTracker: more onsets in one update() than its frame budget (onset dropped)");
+        if (onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE) {
+            updateOnsetUs_[onsetsThisUpdate_] = us;
+            updateOnsets_[onsetsThisUpdate_++] = pulse;
+        }
+    }
+}
+
+// 4e (VerifierVote.h, plan 5.3g): the vote on this frame's pick and any held one. Without the rhythm signals there is
+// no score: the vote passes the pick and flushes a held one (OFF).
+void AudioTracker::voteFrame(float pulse) {
+    const VerifierVote::Mode m =
+        rhythmSignalsEnabled ? static_cast<VerifierVote::Mode>(verifierVote) : VerifierVote::OFF;
+    const uint32_t anomalies = vote_.anomalies();
+    VerifierVote::Emitted e;
+    vote_.step(m, pulse, signalFrame_, currentFrameEndUs_, rhythmSignals_.snare(), e);
+    BLINKY_ASSERT_ONCE(vote_.anomalies() == anomalies,
+                       "AudioTracker: the verifier vote held two picks or lost a held pick's candidate (onset kept)");
+    // every emission into the onset list, in order with its own time; the frame's pulse is the stronger
+    if (e.n == 0) emitOnset(0.0f, currentFrameEndUs_);
+    for (uint8_t i = 0; i < e.n; i++) emitOnset(e.pulse[i], e.us[i]);
+    lastFramePulse_ = e.strongest();
+}
 
 float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams& params) {
     // Runs exactly once per spectral frame (processFrame), for whichever
