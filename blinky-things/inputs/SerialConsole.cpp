@@ -347,6 +347,10 @@ void SerialConsole::registerTrackerSettings() {
     settings_.registerUint8("verifiervote", &audioCtrl_->verifierVote, "tracker",
         "Onset verifier vote (plan 5.3g): 0 off, 1 wait (hold each scored pick 32 ms, drop pHit < 0.1), 2 early",
         0, VerifierVote::MODES - 1, nullptr, false);
+    // Part C's Design 2 (coupled-rhythm plan, "Part C, Design 2"; SnareWeightsRefit.h). Runtime only.
+    settings_.registerUint8("softrecall", &audioCtrl_->softRecall, "tracker",
+        "Soft recall (Part C Design 2): 0 off, 1 the un-biased candidates at the refit's lower floor, pHit refit",
+        0, AudioTracker::SOFT_RECALL_MODES - 1, nullptr, false);
     // Online peak picker windows (Boeck 2012; AudioTracker.h). Runtime only.
     settings_.registerUint8("onsetmaxframes", &audioCtrl_->onsetMaxFrames, "tracker",
         "Onset picker: peak must be the max of this many previous frames (W1)", 0,
@@ -1452,6 +1456,7 @@ void SerialConsole::restoreDefaults() {
         // Shared onset picker + gates (runtime only, OnsetDetector.h)
         audioCtrl_->onsetPatternBias = AudioTracker::ONSET_PATTERN_BIAS_DEFAULT;
         audioCtrl_->verifierVote = VerifierVote::OFF;                          // plan 5.3g (runtime only)
+        audioCtrl_->softRecall = AudioTracker::SOFT_RECALL_OFF;                // Part C Design 2 (runtime only)
         audioCtrl_->onsetMaxFrames = AudioTracker::ONSET_MAX_FRAMES_DEFAULT;
         audioCtrl_->onsetMinGapFrames = AudioTracker::ONSET_MIN_GAP_FRAMES_DEFAULT;
         audioCtrl_->fluxAverageFrames = FluxOnsetDetector::AVERAGE_FRAMES_DEFAULT;

@@ -354,7 +354,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         const uint32_t tSn = time_.costTicks();
         if (pulse > 0.0f) rhythmSignals_.onPick(signalFrame_);   // the onset verifier: before its candidate's step
         if (VV_MUTANT == 9 && voteOn) voteFrame(pulse);   // mutant 9: the vote before the snare step
-        rhythmSignals_.onSnareFrame(signalFrame_, sf);
+        rhythmSignals_.onSnareFrame(signalFrame_, sf, softRecall == SOFT_RECALL_ON);
         snFrameUs_ = time_.costTicks() - tSn;
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
         rsSpan(RS_STAGE_SNARE, snFrameUs_, time_.costExceptions() == xSn);
@@ -2108,6 +2108,11 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
 
     float maxAct = 0.0f;
     float shadowPulse = 0.0f;
+    // Part C's Design 2 (softrecall): the shadow's floor as a share of the picker's delta (1: today's, the picker's own)
+    BLINKY_ASSERT_ONCE(softRecall < SOFT_RECALL_MODES, "AudioTracker: softRecall out of range");
+    const bool softOn = softRecall == SOFT_RECALL_ON;
+    const float candShare = SnareScore::Refit::floor();
+    BLINKY_ASSERT_ONCE(!softOn || (candShare > 0.0f && candShare <= 1.0f), "AudioTracker: the refit's floor is outside (0, 1]");
     float bestOdf = 0.0f, bestMean = 0.0f;   // the frame's largest ODF step and its mean (reported only)
     for (int s = 0; s < steps; s++) {
         const float o = ev.odf[s];
@@ -2136,8 +2141,11 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
         // The un-biased shadow (snare stage D, SNARE_DETECTION_RESEARCH_2026_12.md 9 D.2): the same step without the
         // pattern bias, with its own gap. It reads the same ODF history and touches nothing the picker uses, so the
         // picks above are unchanged; at onsetPatternBias 0 it equals them step for step. Reported-only signals read it.
+        // Under softrecall its floor is candShare of delta (more real hits enter as candidates; pHit carries
+        // precision, ONSET_VERIFIER_DESIGN_2026_12.md 4); its strength (act) stays on the picker's delta.
         if (shadowStepsSinceOnset_ < UINT32_MAX / 2) shadowStepsSinceOnset_++;
-        if (isMax && o > 0.0f && o >= mean + delta && shadowStepsSinceOnset_ > w5) {
+        const float candDelta = softOn ? delta * candShare : delta;   // off: the picker's delta, unchanged
+        if (isMax && o > 0.0f && o >= mean + candDelta && shadowStepsSinceOnset_ > w5) {
             if (act > shadowPulse) shadowPulse = act;
             shadowStepsSinceOnset_ = 0;
         }

@@ -1018,7 +1018,10 @@ jobs:
         build/test_onset_timing
 
     # The snare score (SNARE_DETECTION_RESEARCH_2026_12.md section 9, stage D): sizeof against the RAM model,
-    # candidates and their 2-frame decision, known feature values, finite outputs on silence, the rule.
+    # candidates and their 2-frame decision, known feature values, finite outputs on silence, the rule; Part C's
+    # Design 2 refit path (off: today's; on: the refit's pHit, the event's p unchanged), then each must-fail mutant
+    # (SRC_MUTANT 1-4: the shipped columns, the pumping terms without PUMP, the shipped bias, in-force's weight on the
+    # duck) must fail them.
     - name: SnareScore unit tests (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
@@ -1026,6 +1029,19 @@ jobs:
             -fno-sanitize-recover=all -Iblinky-things tests/unit/test_snare_score.cpp -o build/test_snare_score
           build/test_snare_score
         done
+        for m in 1 2 3 4; do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DSRC_MUTANT=$m -Iblinky-things tests/unit/test_snare_score.cpp \
+            -o build/test_snare_score_m$m
+          if build/test_snare_score_m$m > build/test_snare_score_mutant_$m.txt; then
+            echo "SRC_MUTANT $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
+
+    # Part C's Design 2 refit tool (tests/tracker/hit_refit.h, pcm_replay.h; plan "Part C, Design 2"): known answers,
+    # every must-fail mutant (HRF_MUTANT 1-9), the tool built, and the generated SnareWeightsRefit.h checked against
+    # the committed weights (tests/tracker/hit_refit_weights.json).
+    - name: Hit refit tool (tests, mutants, the header check)
+      run: tests/tracker/test_hit_refit.sh corpus/cpp build
 
     # The listener/renderer handoff (blinky-things/core/audio/AudioBus.h, SettingsMailbox.h):
     # one onset per draw, merged at the maximum when skipped, the seqlock's bounded read, organic

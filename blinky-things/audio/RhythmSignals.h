@@ -271,10 +271,19 @@ public:
 
     void reset() { *this = RhythmSignals(); }
 
-    void onSnareFrame(uint32_t frame, const SnareFrame& in) {
+    // refit: Part C's Design 2 (AudioTracker's softrecall): a candidate starting this frame takes the refit hit weights,
+    // with the pumping score's state as their two optional terms (SnareCtx). false: today's score exactly.
+    void onSnareFrame(uint32_t frame, const SnareFrame& in, bool refit = false) {
         if (!snareOn_) return;
         const uint32_t events = snare_.events(), decided = snare_.decided();
-        snare_.step(frame, in);
+        if (!refit) {
+            snare_.step(frame, in);
+        } else {
+            const float d = pump_.hasDuck() ? pump_.duck() : 0.0f;   // duck() >= 0 (Pumping::decide)
+            const SnareCtx ctx{true, d > SnareRefitFeat::PUMP_DUCK_MAX ? SnareRefitFeat::PUMP_DUCK_MAX : d,
+                               pump_.hasInForce() && pump_.inForce() ? 1.0f : 0.0f};
+            snare_.step(frame, in, ctx);
+        }
         // every scored candidate, weighted by the hit score (K_soft's train)
         if (snare_.decided() != decided && snare_.lastScored()) pl_.onCandidate(snare_.lastFrame(), snare_.pHit());
         if (snare_.events() != events) {

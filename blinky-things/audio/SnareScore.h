@@ -36,6 +36,27 @@ struct SnareFrame {
     float bandFluxSum;    // SharedSpectralAnalysis::getSnareBandFluxSum
 };
 
+// Part C's Design 2 (setting softrecall; COUPLED_RHYTHM_PLAN_2026_12.md, "Part C, Design 2"), per frame from
+// RhythmSignals: whether a candidate starting this frame takes the refit hit weights (SnareWeightsRefit.h) instead of
+// the shipped ones (SnareWeights.h), and the pumping score's state at its frame (Pumping.h), the refit's two optional
+// terms: the latest scored kick event's duck (dB, at most PUMP_DUCK_MAX; 0 before one) and 1 while pumping is in force
+// (0 before WINDOW events). Off (refit false) the hit score is today's exactly and the pumping terms are never read.
+struct SnareCtx {
+    bool refit;
+    float duck;
+    float inForce;
+};
+namespace SnareRefitFeat {
+constexpr int PUMP_N = 2;            // duck, in force
+constexpr float PUMP_DUCK_MAX = 12.0f;
+}  // namespace SnareRefitFeat
+// Must-fail mutants of the refit path (SRC_MUTANT 1-4, tests/unit/test_snare_score.cpp; 0 in every real build): 1 the
+// shipped column weights under the refit, 2 the pumping terms read when the refit has none, 3 the shipped bias under
+// the refit, 4 the in-force weight on the duck.
+#ifndef SRC_MUTANT
+#define SRC_MUTANT 0
+#endif
+
 namespace SnareFeat {
 constexpr int NB = 11;
 constexpr int EDGES[NB + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128};
@@ -128,13 +149,49 @@ inline float flatness(const float* E, const float* lg, int b0, int b1) {
 }  // namespace SnareFeat
 
 #include "SnareWeights.h"   // after SnareFeat: the configurations use its ids
+#include "SnareWeightsRefit.h"
 
-template <class C>
+#ifdef BLINKY_HOST_HARNESS
+// Host only (the harness's --hit-refit=FILE): the refit's weights, pumping terms and floor read from here instead of
+// the generated header, so a study runs each track on the weights fitted without it (hit_refit.cpp's held-out folds).
+// Static: the state's size (rsBytes) is the device's; no device build has it.
+struct SnareRefitHost {
+    static inline bool on = false;
+    static inline float wRaw[SnareFeat::COUNT] = {0};   // the target configuration's raw columns (the first NRAW)
+    static inline float wZ[SnareFeat::COUNT] = {0};     // its z columns (the first NZ)
+    static inline float bias = 0.0f;
+    static inline bool pump = false;
+    static inline float pumpW[SnareRefitFeat::PUMP_N] = {0};
+    static inline float floor = 1.0f;
+};
+#endif
+// The refit as the score reads it: the generated header's R, or on the host the table above when set.
+template <class R>
+struct SnareRefitRead {
+#ifdef BLINKY_HOST_HARNESS
+    static float wRaw(int i) { return SnareRefitHost::on ? SnareRefitHost::wRaw[i] : R::hitWRaw(i); }
+    static float wZ(int j) { return SnareRefitHost::on ? SnareRefitHost::wZ[j] : R::hitWZ(j); }
+    static float bias() { return SnareRefitHost::on ? SnareRefitHost::bias : R::HIT_BIAS; }
+    static bool pump() { return SnareRefitHost::on ? SnareRefitHost::pump : R::PUMP; }
+    static float pumpW(int k) { return SnareRefitHost::on ? SnareRefitHost::pumpW[k] : R::pumpW(k); }
+    static float floor() { return SnareRefitHost::on ? SnareRefitHost::floor : R::FLOOR; }
+#else
+    static constexpr float wRaw(int i) { return R::hitWRaw(i); }
+    static constexpr float wZ(int j) { return R::hitWZ(j); }
+    static constexpr float bias() { return R::HIT_BIAS; }
+    static constexpr bool pump() { return R::PUMP; }
+    static constexpr float pumpW(int k) { return R::pumpW(k); }
+    static constexpr float floor() { return R::FLOOR; }
+#endif
+};
+
+template <class C, class R = SnareRefitTarget>
 class SnareScoreT {
     friend struct SnareScoreTest;   // tests/unit/test_snare_score.cpp
 
 public:
     using Cfg = C;
+    using Refit = SnareRefitRead<R>;
     static constexpr int NB = SnareFeat::NB;
 
     // --- outputs (reported) ---
@@ -174,14 +231,18 @@ public:
     struct Debug {
         float x[SnareFeat::COUNT] = {0};
         float z[SnareFeat::COUNT] = {0};
+        float pump[SnareRefitFeat::PUMP_N] = {0};   // the candidate's SnareCtx duck and in-force (the refit's dump)
+        bool refit = false;                          // its hit weights were the refit's
     };
     static inline Debug debug;
     // Called at each decision, after the outputs are set and before a candidate at the same frame starts.
     static inline void (*decideHook)(const SnareScoreT&) = nullptr;
 #endif
 
-    // One spectral frame. `frame` is the caller's clock (reported with the decision).
-    void step(uint32_t frame, const SnareFrame& in) {
+    // One spectral frame. `frame` is the caller's clock (reported with the decision). ctx: Design 2's per-frame
+    // inputs (SnareCtx); the two-argument form is today's (the shipped hit weights).
+    void step(uint32_t frame, const SnareFrame& in) { step(frame, in, SnareCtx{false, 0.0f, 0.0f}); }
+    void step(uint32_t frame, const SnareFrame& in, const SnareCtx& ctx) {
         float T[NB] = {0};   // band totals (the dump's per-bin mean times the band's bins); every band written below
         for (int b = 0; b < NB; b++) {
             float e = 0.0f;
@@ -205,7 +266,7 @@ public:
         }
         if (in.pulse > 0.0f && !(prevPulse_ > 0.0f) && seenFrames_ >= 2) {
             if (pending_) dropped_++;
-            else start(frame, in, T, s);
+            else start(frame, in, T, s, ctx);
         }
         prevPulse_ = in.pulse;
         for (int b = 0; b < NB; b++) prevT_[b] = T[b];
@@ -261,7 +322,7 @@ private:
         const int r = C::rawIdx(f), j = C::zIdx(f);
         if (r >= 0) {
             t += C::wRaw(r) * x;
-            h += C::hitWRaw(r) * x;
+            h += (pend_.refit && SRC_MUTANT != 1 ? Refit::wRaw(r) : C::hitWRaw(r)) * x;   // mutant 1
         }
         if (j >= 0) {
             const float z = zOf(j, x);
@@ -269,7 +330,7 @@ private:
             debug.z[f] = z;
 #endif
             t += C::wZ(j) * z;
-            h += C::hitWZ(j) * z;
+            h += (pend_.refit && SRC_MUTANT != 1 ? Refit::wZ(j) : C::hitWZ(j)) * z;
             learn(j, x, anchor);
         }
 #ifdef BLINKY_HOST_HARNESS
@@ -286,8 +347,12 @@ private:
         restart_ = false;
     }
 
-    void start(uint32_t frame, const SnareFrame& in, const float* T, const Sums& s) {
+    // The columns a configuration's raw weights cover (C++11: one return), for the refit's table size.
+    static constexpr int rawCols(int f) { return f >= SnareFeat::COUNT ? 0 : (C::rawIdx(f) >= 0 ? 1 : 0) + rawCols(f + 1); }
+
+    void start(uint32_t frame, const SnareFrame& in, const float* T, const Sums& s, const SnareCtx& ctx) {
         using namespace SnareFeat;
+        static_assert(R::NRAW == rawCols(0) && R::NZ == NZ, "the refit (SnareWeightsRefit.h) covers the target's columns");
         if (restart_) restartNormaliser();   // before any z: the candidate is the new track's first
         float E[NB] = {0}, lg[NB] = {0};   // per-bin means and their logs: only the flatnesses read them
         for (int b = 0; b < NB; b++) {
@@ -355,7 +420,16 @@ private:
         q_ = q + C::Q_STEP * (qdev_ / qw_) * (C::ANCHOR_Q - (str < q ? 1.0f : 0.0f));
         pend_.anchor = str >= q;
         pend_.scored = seen_ >= C::MIN_SEEN;
-        float l = C::BIAS, h = C::HIT_BIAS;
+        pend_.refit = ctx.refit;   // the candidate keeps its weights to its decision
+        float l = C::BIAS, h = ctx.refit && SRC_MUTANT != 3 ? Refit::bias() : C::HIT_BIAS;   // mutant 3
+        if (ctx.refit && (Refit::pump() || SRC_MUTANT == 2)) {   // Design 2's pumping terms, known at the candidate's frame
+            h += Refit::pumpW(0) * ctx.duck + Refit::pumpW(1) * (SRC_MUTANT == 4 ? ctx.duck : ctx.inForce);   // mutant 4
+        }
+#ifdef BLINKY_HOST_HARNESS
+        debug.pump[0] = ctx.duck;
+        debug.pump[1] = ctx.inForce;
+        debug.refit = ctx.refit;
+#endif
         for (uint8_t f = 0; f < COUNT; f++)
             if (!delayed(f) && featureOn(f)) l += terms(f, x[f], pend_.anchor, h);
         pend_.logit = l;
@@ -434,6 +508,7 @@ private:
         float mAll = 0.0f, mNoise = 0.0f, mBody = 0.0f, dNoise1 = 0.0f;
         uint8_t stage = 0;
         bool anchor = false, scored = false;
+        bool refit = false;   // Design 2: the refit hit weights (SnareCtx::refit at its frame; fills padding)
     } pend_;
     bool pending_ = false;
     // outputs
