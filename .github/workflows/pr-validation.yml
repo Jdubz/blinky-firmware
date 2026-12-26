@@ -875,7 +875,8 @@ jobs:
     # every must-fail mutant (PLS_MUTANT 1-13: the lag's sign, bins at j P / (n + 1), BH without the sort, the bootstrap
     # unpaired, the 60 fps clock, back ignored, a one-sided p, the memory majority at 128/255, K_q's share of K_soft
     # read from K_gate's choice, a flip at ratio one, a jump at 10%, the fold from the signal's bins, Holm without its
-    # running maximum), and the studies compiled (pl_study, and 4d's bias_study, plan 5.3e).
+    # running maximum), and the studies compiled (pl_study, 4d's bias_study, plan 5.3e, and 4f's phase_study, plan 5.3f,
+    # with T2's known answers and mutants).
     # Needs the corpus pin with the C++ pattern lock scorer (corpus/cpp/blinky_scoring/pattern_lock_score.h,
     # blinky-corpus#70).
     - name: Pattern lock study helpers, tests and mutants (pl_cycles.h, study_stats.h)
@@ -885,6 +886,24 @@ jobs:
           tests/tracker/pl_study.cpp -o build/pl_study
         g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp -Itests/tracker tests/tracker/bias_study.cpp \
           -o build/bias_study
+        # 4f's screen (plan 5.3f): T2 (phase_metrics.h) against known answers and its mutants (PHM_MUTANT 1-4), then
+        # phase_study compiled
+        for opt in -O0 -O2 "-O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all"; do
+          # shellcheck disable=SC2086  # a list of flags
+          g++ -std=c++17 -Wall -Wextra -Werror -Wno-psabi $opt -Icorpus/cpp -Itests/tracker \
+            tests/tracker/test_phase_metrics.cpp -o build/test_phase_metrics
+          build/test_phase_metrics
+        done
+        for m in 1 2 3 4; do
+          g++ -std=c++17 -Wall -Wextra -Werror -Wno-psabi -O1 -DPHM_MUTANT=$m -Icorpus/cpp -Itests/tracker \
+            tests/tracker/test_phase_metrics.cpp -o build/test_phase_metrics_m$m
+          if build/test_phase_metrics_m$m > build/phm_mutant_$m.txt; then
+            echo "T2 mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "T2 mutant $m caught: $(grep -c FAIL build/phm_mutant_$m.txt) check(s) failed"
+        done
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-psabi -pthread -Icorpus/cpp -Iblinky-things -Itests/tracker \
+          tests/tracker/phase_study.cpp -o build/phase_study
 
     # The chip bundle scorer (tests/tracker/chip_pl.cpp, a study run by hand on the box jobs' downloaded bundles, not
     # here): its rules (chip_pl.h: the unit and meta checks, the lag, the track and frame clocks, the records, the lost
