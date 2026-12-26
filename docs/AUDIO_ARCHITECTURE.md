@@ -427,6 +427,8 @@ ESP32-S3 has no hardware PDM gain register. `setGain()` applies a software linea
 
 ## Resource Usage
 
+Every cost `json info` reports (`micUs` through `snMaxUs`, and the stream lines') is wall time in us on the fine cost clock, `ISystemTime::costTicks` (`audio/CostWindow.h`): TIMER4 at 16 MHz on the nRF52840, `esp_timer` on the ESP32-S3; mean and max over the last closed 5 s window. A span counts whatever preempts it (on the nRF52840 the listener runs below the render loop, USB and the SoftDevice). Before 2026-12-25 all but `rs*` and `sn*` were `micros()`, on the nRF52840 the FreeRTOS tick: maxima in steps of 976.6 us, means dithered.
+
 | Component | RAM | CPU Time | Notes |
 |-----------|-----|----------|-------|
 | Spectral frame (FFT, compressor, mel, flux) | a few KB | ~3.2 ms/frame on porkpie_hat (before #20) | |
@@ -435,6 +437,7 @@ ESP32-S3 has no hardware PDM gain register. `setGain()` applies a software linea
 | Incremental ACF tables | ~26 KB (3 × 6.5 KB + 6.5 KB head/tail sums) | ~0.27 ms per frame (3 × 404 lags × ~14 cycles, two SMLALs each; code estimate) | `acfStageUs[6]` (update) |
 | Scratch buffers | ~4 KB | - | 4 × 264 floats, class members so they stay off the 4 KB loop stack |
 | ACF + PLP analysis | - | ACF ~3.5 ms + PLP 1-2 ms per 100 ms, spread over 6 frames: at most ~2 ms in any one (code estimate; was 17-19.5 ms + 1-2 ms in one frame, measured) | `json info`: `acfUs`/`acfMaxUs` (per decision), `plpUs`/`plpMaxUs`, `acfSliceUs`/`acfSliceMaxUs` (per frame), `acfStageUs`/`acfStageMaxUs` [linearize, pass1, sync, pass2, refine, accent, update] |
+| Debug stream lines | - | not in any tracker timer: `stream nn`'s line is in the listener's step (audio task), `stream on`'s in the loop | `json info`: `streamNnUs`/`streamNnMaxUs`, `streamUs`/`streamMaxUs` (per line written; `core/diag/StreamCost.h`) |
 | FrameOnsetNN | 8 KB arena + input window | ~12 ms/inference (NN builds only) | The class and its arena are still in device builds; the model never runs there |
 
 ---

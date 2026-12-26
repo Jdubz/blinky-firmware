@@ -15,7 +15,8 @@ public:
     virtual uint32_t millis() const = 0;
     virtual uint32_t micros() const = 0;
 
-    // Fine cost timing (the rhythm signals' and the snare score's cost windows, json info rsUs / snUs): a free-running
+    // Fine cost timing (every audio cost window json info reports, audio/CostWindow.h: mic, spectral, onset, frame,
+    // update, acf*, plp, rs*, sn, and the stream lines' core/diag/StreamCost.h): a free-running
     // counter and its ticks per microsecond. Differences are taken in ticks (uint32 wrap-safe), then divided. Default:
     // micros(). On the nRF52840 micros() is the FreeRTOS tick (~977 us steps) only while the DWT cycle counter is off
     // (the core returns CYCCNT / 64 when it is on), so ArduinoSystemTime counts TIMER4 there instead

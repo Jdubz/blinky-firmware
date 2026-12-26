@@ -2,6 +2,7 @@
 
 #include "RhythmSignals.h"
 #include "RsOwnTime.h"
+#include "CostWindow.h"
 #include "S1Cycle.h"
 #include "AudioControl.h"
 #include "../hal/Platform.h"
@@ -150,9 +151,10 @@ public:
     // frames of one acfPeriodMs cycle, so what a single loop iteration carries is the slice:
     // all tempo work in one spectral frame (the incremental ACF update plus whatever analysis
     // steps fall in it). `json info` reports these next to maxFrameMs.
-    // Device note: micros() on this core is the FreeRTOS tick (1024 Hz, ~977 us steps; the
-    // firmware keeps the DWT cycle counter off, hal/nrf52840/CostClock.h), so a mean is a
-    // dithered estimate and a max is quantized to ~1 ms.
+    // Every cost here is wall time on the fine cost clock (ISystemTime::costTicks; CostWindow.h):
+    // TIMER4 at 16 MHz on the nRF52840 (hal/nrf52840/CostClock.h; micros() there is the FreeRTOS
+    // tick, ~977 us steps), esp_timer on the ESP32-S3. A span counts whatever preempts it (the
+    // render loop, USB, the SoftDevice), as before; only the resolution changed.
     uint32_t getAcfUs() const { return acfCost_.mean; }
     uint32_t getAcfMaxUs() const { return acfCost_.maxClosed; }
     uint32_t getPlpUs() const { return plpCost_.mean; }
@@ -579,7 +581,8 @@ private:
     uint32_t currentFrameEndUs_ = 0;  // the frame processFrame() is on: when it completed
     uint32_t lastPulseUs_ = 0;        // when the strongest onset of the last update() happened
     int onsetsThisUpdate_ = 0;
-    uint32_t updateStartUs_ = 0;   // time_.micros() at update() entry
+    uint32_t updateStartUs_ = 0;   // time_.micros() at update() entry (onset times)
+    uint32_t updateStartTicks_ = 0;  // costNow() at update() entry (mic, update costs)
     uint32_t firstPickUs_ = 0;     // time_.micros() when this update() fired its first onset
     uint32_t pendingAtStart_ = 0;  // mic samples waiting at update() entry
     FrameHook frameHook_ = nullptr;
@@ -676,8 +679,8 @@ private:
     float acfJobDecay_ = 0.0f;        // plpDecayRate
     float acfJobPriorWidth_ = 0.0f;   // tempoPriorWidth
     float acfJobSyncScale_ = 1.0f;    // syncopatedCandidateScale
-    uint32_t acfJobPass2Us_ = 0;
-    uint32_t acfJobUs_ = 0;         // this decision's ACF work so far (acfCost_)
+    uint32_t acfJobPass2Ticks_ = 0;  // this decision's pass 2 so far (cost clock ticks)
+    uint32_t acfJobTicks_ = 0;       // this decision's ACF work so far (cost clock ticks; acfCost_)
 #ifdef BLINKY_HOST_HARNESS
     AcfTraceHook acfTraceHook_ = nullptr;
     void* acfTraceCtx_ = nullptr;
@@ -718,25 +721,11 @@ private:
     uint32_t lastAcfDurationMs_ = 0;  // Timing: last runAcf()+updatePlpAnalysis() duration
     uint32_t lastPlpMs_ = 0;       // Timing: last updatePlpAnalysis() duration
 
-    // Mean and max of a recurring cost (us) over windows of COST_WINDOW_MS; the getters read
-    // the last closed window, so a read is stable within one.
-    static constexpr uint32_t COST_WINDOW_MS = 5000;
-    struct CostWindow {
-        uint32_t sum = 0, count = 0, max = 0;   // the open window
-        uint32_t mean = 0, maxClosed = 0;       // the last closed window
-        uint32_t startMs = 0;
-        void add(uint32_t us, uint32_t nowMs) {
-            sum += us;
-            count++;
-            if (us > max) max = us;
-            if (nowMs - startMs >= COST_WINDOW_MS) {
-                mean = sum / count;   // count >= 1: this add just counted
-                maxClosed = max;
-                sum = count = max = 0;
-                startMs = nowMs;
-            }
-        }
-    };
+    // The cost windows (CostWindow.h): us of the fine cost clock, the last closed window.
+    static constexpr uint32_t COST_WINDOW_MS = CostWindow::WINDOW_MS;
+    // A cost span's ends (costNow) and its length in us (costUs); ticks are uint32 differences.
+    uint32_t costNow() const { return time_.costTicks(); }
+    uint32_t costUs(uint32_t ticks) const { return ticks / time_.costTicksPerUs(); }
     CostWindow acfCost_;
     CostWindow plpCost_;
     CostWindow acfSliceCost_;
