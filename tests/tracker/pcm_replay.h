@@ -9,7 +9,8 @@
 // seek + n - d, d the delay from the capture's start to the sound. d is estimated by cross-correlating the onset
 // envelopes (10 ms frames: the positive part of the log energy's first difference, zero-mean) of the recording and of
 // the clean track from its seek, over lags 0 to MAX_DELAY_S, on the first XCORR_S of the recording; the lag of the
-// largest normalised correlation, with the runner-up outside +-50 ms beside it (the peak's margin). A harness time t
+// largest normalised correlation, with the runner-up outside +-50 ms beside it (the peak's margin; a recording whose
+// margin is under MIN_MARGIN is refused, never guessed). A harness time t
 // on the recording is then t + shift on the track clock, shift = seek - d (to 10 ms; the drum score's lag search
 // takes the rest). The capture's own losses are its JSON's: a recording with an error is refused, and lost samples
 // (filled with silence by the capture) are reported.
@@ -38,6 +39,7 @@ constexpr int HOP = 160;                 // 10 ms
 constexpr double MAX_DELAY_S = 3.0;
 constexpr double XCORR_S = 90.0;
 constexpr double MARGIN_EXCLUDE_S = 0.05;
+constexpr double MIN_MARGIN = 0.1;       // a delay whose peak doesn't clear the runner-up by this is refused
 
 // A 16-bit mono PCM WAV at RATE: its samples (the data chunk, any other chunk skipped). Anything else is refused.
 inline std::vector<int16_t> readWav(const std::string& path) {
@@ -114,6 +116,7 @@ struct Delay {
     double d = 0;        // s, the sound's delay into the recording
     double peak = 0;     // the normalised correlation at d
     double second = 0;   // the largest outside +-MARGIN_EXCLUDE_S of d
+    bool clear() const { return peak - second >= MIN_MARGIN; }
 };
 // The delay of `rec` against `clean` from its sample seekSample (both at RATE).
 inline Delay estimateDelay(const std::vector<double>& rec, const std::vector<double>& clean, size_t seekSample) {
@@ -180,6 +183,10 @@ inline Recording prepareRecording(const std::string& ffmpeg, const std::string& 
     std::vector<double> r(rec.size());
     for (size_t i = 0; i < rec.size(); i++) r[i] = rec[i] / 32768.0;
     out.delay = estimateDelay(r, clean, static_cast<size_t>(std::llround(out.seekS * RATE)));
+    if (!out.delay.clear())
+        throw std::runtime_error(base + ": no clear delay against the clean track (peak " + std::to_string(out.delay.peak) +
+                                 " at " + std::to_string(out.delay.d) + " s, the next " + std::to_string(out.delay.second) +
+                                 "): not this track, or not its audio");
     out.shift = shiftOf(out.seekS, out.delay);
     return out;
 }

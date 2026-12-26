@@ -199,6 +199,12 @@ void testPcmDelay() {
     CHECK(std::fabs(e.d - d) <= 0.011, "pcm: delay %.3f s, not %.2f", e.d, d);
     CHECK(e.peak > e.second + 0.2, "pcm: the peak %.2f isn't clear of the next %.2f", e.peak, e.second);
     CHECK(std::fabs(pcmr::shiftOf(seek, e) - (seek - e.d)) < 1e-12, "pcm: the shift isn't seek - delay");
+    CHECK(e.clear(), "pcm: a clear delay refused (margin %.2f)", e.peak - e.second);
+    // a recording of something else (noise) has no clear delay
+    std::vector<double> other;
+    for (int i = 0; i < 100 * pcmr::RATE; i++) other.push_back(0.1 * gauss(r));
+    const pcmr::Delay o = pcmr::estimateDelay(other, clean, static_cast<size_t>(seek * pcmr::RATE));
+    CHECK(!o.clear(), "pcm: noise gave a clear delay %.2f s (peak %.2f, next %.2f)", o.d, o.peak, o.second);
     // the recording's time t is the track's t + seek - d: a burst at recording time d + 1 s is at track time seek + 1
     CHECK(std::fabs((d + 1.0 + pcmr::shiftOf(seek, e)) - (seek + 1.0)) <= 0.011, "pcm: the clock is off");
 }
