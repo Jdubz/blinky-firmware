@@ -95,7 +95,7 @@ static void runKind(Kind kind, const char* name, long frames, unsigned seed) {
     std::mt19937 rng(seed);
     Acf acf;
     std::vector<float> hist;  // every pushed float, for the batch references
-    std::vector<int64_t> head(MAX_LAG + 1), tail(MAX_LAG + 1);
+    std::vector<int64_t> ends(MAX_LAG + 1), part(MAX_LAG + 1);
     std::vector<float> oldC;
     std::vector<double> dblC;
     Stats st;
@@ -132,13 +132,38 @@ static void runKind(Kind kind, const char* name, long frames, unsigned seed) {
         }
 
         // 2. Accuracy vs the old float batch and a double batch.
-        const double sumOverN2 = acf.prefixSums(head.data(), tail.data(), maxLag);
+        const double sumOverN2 = acf.prefixSums(ends.data(), 0, maxLag);
+        // 1b. The end sums, exact: head + tail from the window, and built in two calls (extended from a shorter
+        // build, as acfCentered extends them) the same as in one.
+        {
+            int64_t head = 0, tail = 0;
+            bool endsExact = ends[0] == 0;
+            for (int l = 1; l <= maxLag && endsExact; l++) {
+                head += Acf::quantize(win[l - 1]);
+                tail += Acf::quantize(win[n - l]);
+                if (ends[l] != head + tail) {
+                    endsExact = false;
+                    EXPECT(false, "%s t=%ld lag %d: ends %lld != head + tail %lld", name, t, l,
+                           static_cast<long long>(ends[l]), static_cast<long long>(head + tail));
+                }
+            }
+            const int mid = static_cast<int>(t % (maxLag + 1));
+            acf.prefixSums(part.data(), 0, mid);
+            EXPECT(acf.prefixSums(part.data(), mid, maxLag) == sumOverN2, "%s t=%ld: sum / n^2 differs", name, t);
+            for (int l = 0; l <= maxLag; l++) {
+                if (part[l] != ends[l]) {
+                    EXPECT(false, "%s t=%ld lag %d (extended from %d): %lld != %lld", name, t, l, mid,
+                           static_cast<long long>(part[l]), static_cast<long long>(ends[l]));
+                    break;
+                }
+            }
+        }
         oldBatch(win, oldC, maxLag);
         doubleBatch(win, dblC, maxLag);
         const double scale = dblC[0];
         if (scale <= 0) continue;
         for (int l = 0; l <= maxLag; l++) {
-            const double eNew = std::fabs(acf.centered(l, head.data(), tail.data(), sumOverN2) - dblC[l]) / scale;
+            const double eNew = std::fabs(acf.centered(l, ends.data(), sumOverN2) - dblC[l]) / scale;
             const double eOld = std::fabs(oldC[l] - dblC[l]) / scale;
             st.maxNew = std::max(st.maxNew, eNew);
             st.maxOld = std::max(st.maxOld, eOld);

@@ -39,6 +39,7 @@ AudioTracker::AudioTracker(IPdmMic& pdm, ISystemTime& time)
 {
     g_profileTime = &time;
     RsProfile::now() = profileNow;
+    acfTablesChanged();   // the memo's keys start empty (-1)
 }
 
 AudioTracker::~AudioTracker() {
@@ -458,6 +459,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
             // step), all before a snapshot.
             const int n = startDecision ? -1 : (acfPlpDue() ? 1 : 3);
             for (int src = 0; src < 3; src++) acfTable_[src].applyPending(n);
+            acfTablesChanged();
             acfStageCost_[ACF_STAGE_UPDATE].add(costUs(costNow() - tu), time_.millis());
         }
     }
@@ -497,6 +499,7 @@ void AudioTracker::pushRhythmSample(int src, float x) {
         // the table at most 4 frames after a snapshot). Catch up and say so.
         BLINKY_ASSERT_ONCE(false, "AudioTracker: ACF table held past its slack");
         acfTable_[src].applyPending();
+        acfTablesChanged();
         acfTable_[src].push(RhythmAcf::quantize(x));
     }
 }
@@ -520,19 +523,41 @@ float AudioTracker::acfCentered(int src, int lag) {
         BLINKY_ASSERT_ONCE(false, "AudioTracker: ACF lag outside the table");
         return 0.0f;
     }
-    if (src != acfPrefixSrc_ || lag > acfPrefixMaxLag_) {
-        // Head/tail sums (O(maxLag)) up to the end of the lag range this read
+    // A value read before from this window: the same function of the same frozen table (acfTablesChanged).
+    const int key = src * (ACF_TABLE_MAX_LAG + 1) + lag;
+    const int slot = (lag * 3 + src) & (ACF_MEMO - 1);
+    if (acfMemoKey_[slot] == key) return acfMemoVal_[slot];
+    if (lag > acfPrefixMaxLag_[src]) {
+        // End sums (O(maxLag)) up to the end of the lag range this read
         // belongs to: pass 1 (beat lags), syncopation / bar refinement (up to a
         // bar), or long-lag refinement (the whole table).
         int maxLag = ACF_TABLE_MAX_LAG;
         if (lag <= ACF_MAX_LAG + ACF_STEP + 3) maxLag = ACF_MAX_LAG + ACF_STEP + 3;
         else if (lag <= MAX_PATTERN_LEN + 3) maxLag = MAX_PATTERN_LEN + 3;
         if (maxLag > t.count() - 1) maxLag = t.count() - 1;
-        acfSumOverN2_ = t.prefixSums(acfHead_, acfTail_, maxLag);
-        acfPrefixSrc_ = src;
-        acfPrefixMaxLag_ = maxLag;
+        // The source's region; the whole table doesn't fit one, so it runs into the next (source 2's ends the pool).
+        const int start = maxLag < ACF_PREFIX_REGION ? ACF_PREFIX_REGION * src
+                        : (src == 2 ? ACF_PREFIX_POOL - (ACF_TABLE_MAX_LAG + 1) : ACF_PREFIX_REGION * src);
+        const int from = (acfPrefixMaxLag_[src] >= 0 && acfPrefixStart_[src] == start) ? acfPrefixMaxLag_[src] : 0;
+        acfSumOverN2_[src] = t.prefixSums(acfPrefix_ + start, from, maxLag);
+        acfPrefixStart_[src] = start;
+        acfPrefixMaxLag_[src] = maxLag;
+        for (int other = 0; other < 3; other++) {
+            if (other == src || acfPrefixMaxLag_[other] < 0) continue;
+            const int oStart = acfPrefixStart_[other];
+            if (oStart < start + maxLag + 1 && start < oStart + acfPrefixMaxLag_[other] + 1)
+                acfPrefixMaxLag_[other] = -1;   // overwritten: rebuilt when read again
+        }
     }
-    return t.centered(lag, acfHead_, acfTail_, acfSumOverN2_);
+    const float v = t.centered(lag, acfPrefix_ + acfPrefixStart_[src], acfSumOverN2_[src]);
+    acfMemoKey_[slot] = static_cast<int16_t>(key);
+    acfMemoVal_[slot] = v;
+    return v;
+}
+
+void AudioTracker::acfTablesChanged() {
+    for (int src = 0; src < 3; src++) acfPrefixMaxLag_[src] = -1;
+    for (int i = 0; i < ACF_MEMO; i++) acfMemoKey_[i] = -1;
 }
 
 // Copy a circular buffer's last `count` samples, oldest first (two runs, no
@@ -681,8 +706,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         for (int i = 0; i < count; i++) sources[src][i] -= mean;
     }
     // The tables hold the same window (all pending samples applied by the caller).
-    acfPrefixSrc_ = -1;
-    acfPrefixMaxLag_ = -1;
+    acfTablesChanged();
     for (int src = 0; src < 3; src++) {
         BLINKY_ASSERT_ONCE(acfTable_[src].pending() == 0 && acfTable_[src].count() == sourceCounts[src],
                            "AudioTracker: ACF table out of step with its source buffer");
