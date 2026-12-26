@@ -88,7 +88,7 @@ jobs:
         # SharedSpectralAnalysis, AdaptiveMic, BlinkyAssert; SerialOut.h since #85), their scripts, the TFLite pin
         # the NN harness builds against, the corpus they replay (and .gitmodules, which decides
         # what its checkout fetches), and this workflow.
-        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_pl_memory\.cpp$|tests/unit/test_pl_q\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
+        audio='^(blinky-things/audio/|blinky-things/hal/|blinky-things/inputs/AdaptiveMic\.|blinky-things/inputs/SerialOut\.|blinky-things/types/BlinkyAssert\.|blinky-simulator/include/|tests/tracker/|tests/unit/test_sliding_acf\.cpp$|tests/unit/test_acf_peak_lag\.cpp$|tests/unit/test_bpm_jump\.cpp$|tests/unit/test_phase_clock\.cpp$|tests/unit/test_rhythm_signals\.cpp$|tests/unit/test_s3_source\.cpp$|tests/unit/test_snare_score\.cpp$|tests/unit/test_pattern_lock_signal\.cpp$|tests/unit/test_pl_memory\.cpp$|tests/unit/test_pl_q\.cpp$|tests/unit/test_s1_cycle\.cpp$|tests/unit/test_tatum\.cpp$|tests/unit/test_fold_linear\.cpp$|tests/unit/test_pumping\.cpp$|tests/unit/test_onset_timing\.cpp$|tests/unit/test_onset_peak_level\.cpp$|tests/unit/test_phase_s5\.cpp$|tools/gen_snare_weights\.py$|blinky-things/core/audio/|tests/unit/test_audio_bus\.cpp$|tests/unit/test_load_governor\.cpp$|tests/unit/test_pcm_stream\.cpp$|tools/setup_tflite_lib\.sh$|tools/firmware_toolchain\.json$|tools/targets/nrf52840\.json$|corpus$|\.gitmodules$|\.github/workflows/pr-validation\.yml$)'
         # Every file the harness sources include, asked of the compiler (both builds; -MG: the
         # NN build's TFLite headers aren't here), so a new include outside the list above
         # still runs them.
@@ -849,12 +849,34 @@ jobs:
           echo "mutant $m caught: $(grep -c FAIL build/pb_mutant_$m.txt) check(s) failed"
         done
 
+    # 4f, the phase correction weighted by S5 (plan 5.3f; blinky-things/audio/PhaseS5.h, AudioTracker::phaseS5Event
+    # behind a host switch): known answers by construction at -O1 and -Ofast (the sine coupling, its window and bound,
+    # the accuracy, the fold's weight and floor, the live offset, the closed loop's recurrence), then each must-fail
+    # mutant (PS5_MUTANT 1, 3, 5, 6: the linear coupling, the gain 2, no floor, the sign reversed) must fail them.
+    # Mutants 2 and 4 are in AudioTracker's call: the L7 step below refuses them through the harness's invariants.
+    - name: 4f phase S5 unit tests and mutants (UBSan; -O1 and -Ofast)
+      run: |
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_phase_s5.cpp -o build/test_phase_s5
+          build/test_phase_s5
+        done
+        for m in 1 3 5 6; do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DPS5_MUTANT=$m -Iblinky-things tests/unit/test_phase_s5.cpp \
+            -o build/test_phase_s5_m$m
+          if build/test_phase_s5_m$m > build/ps5_mutant_$m.txt; then
+            echo "mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "mutant $m caught: $(grep -c FAIL build/ps5_mutant_$m.txt) check(s) failed"
+        done
+
     # Plan 5.3's, 5.3b's and 5.3c's host screens (tests/tracker/pl_study.cpp, a study run on the build host, not here): its cycle
     # placement and statistics (pl_cycles.h, study_stats.h) against known answers at -O0, -O2 and under UBSan + ASan,
     # every must-fail mutant (PLS_MUTANT 1-13: the lag's sign, bins at j P / (n + 1), BH without the sort, the bootstrap
     # unpaired, the 60 fps clock, back ignored, a one-sided p, the memory majority at 128/255, K_q's share of K_soft
     # read from K_gate's choice, a flip at ratio one, a jump at 10%, the fold from the signal's bins, Holm without its
-    # running maximum), and the studies compiled (pl_study, and 4d's bias_study, plan 5.3e).
+    # running maximum), and the studies compiled (pl_study, 4d's bias_study, plan 5.3e, and 4f's phase_study, plan 5.3f,
+    # with T2's known answers and mutants).
     # Needs the corpus pin with the C++ pattern lock scorer (corpus/cpp/blinky_scoring/pattern_lock_score.h,
     # blinky-corpus#70).
     - name: Pattern lock study helpers, tests and mutants (pl_cycles.h, study_stats.h)
@@ -864,6 +886,24 @@ jobs:
           tests/tracker/pl_study.cpp -o build/pl_study
         g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp -Itests/tracker tests/tracker/bias_study.cpp \
           -o build/bias_study
+        # 4f's screen (plan 5.3f): T2 (phase_metrics.h) against known answers and its mutants (PHM_MUTANT 1-4), then
+        # phase_study compiled
+        for opt in -O0 -O2 "-O1 -g -fsanitize=undefined,address -no-pie -fno-sanitize-recover=all"; do
+          # shellcheck disable=SC2086  # a list of flags
+          g++ -std=c++17 -Wall -Wextra -Werror -Wno-psabi $opt -Icorpus/cpp -Itests/tracker \
+            tests/tracker/test_phase_metrics.cpp -o build/test_phase_metrics
+          build/test_phase_metrics
+        done
+        for m in 1 2 3 4; do
+          g++ -std=c++17 -Wall -Wextra -Werror -Wno-psabi -O1 -DPHM_MUTANT=$m -Icorpus/cpp -Itests/tracker \
+            tests/tracker/test_phase_metrics.cpp -o build/test_phase_metrics_m$m
+          if build/test_phase_metrics_m$m > build/phm_mutant_$m.txt; then
+            echo "T2 mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "T2 mutant $m caught: $(grep -c FAIL build/phm_mutant_$m.txt) check(s) failed"
+        done
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-psabi -pthread -Icorpus/cpp -Iblinky-things -Itests/tracker \
+          tests/tracker/phase_study.cpp -o build/phase_study
 
     # The chip bundle scorer (tests/tracker/chip_pl.cpp, a study run by hand on the box jobs' downloaded bundles, not
     # here): its rules (chip_pl.h: the unit and meta checks, the lag, the track and frame clocks, the records, the lost
@@ -997,6 +1037,29 @@ jobs:
         if grep -E '^SKIPPED.*TRACKER_(RESTORED_)?HARNESS' pytest.txt; then
           echo "::error::tests skipped for want of a harness"; exit 1
         fi
+
+    # 4f's stability test, loop L7 (plan 5.3f; tests/tracker/l7_step.cpp): A7's 40 ms kick step on the real tracker
+    # with the loop closed, the phase at the known kicks settled within 4 kicks and no overshoot beyond 1 frame, seeds
+    # 0-3. 4f on must pass (UBSan build: its invariants too); today's phase (off) must fail it, so the test can; and
+    # each harness mutant must fail it: 2 (w read after the event's own update) and 4 (the stale reference) through the
+    # harness's invariants, 3 (the gain 2) on the loop itself, 6 (the sign reversed) both ways.
+    - name: 4f L7 step (A7, the loop closed; must-fail off and mutants)
+      run: |
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -Itests/tracker tests/tracker/l7_step.cpp -o build/l7_step
+        build/l7_step --harness build/tracker_harness_ubsan --mode on --expect pass
+        build/l7_step --harness build/tracker_harness --mode off --expect fail
+        SRCS="tests/tracker/tracker_harness.cpp blinky-things/audio/AudioTracker.cpp \
+          blinky-things/audio/SharedSpectralAnalysis.cpp blinky-things/inputs/AdaptiveMic.cpp \
+          blinky-things/types/BlinkyAssert.cpp"
+        FLAGS="-std=c++17 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
+          -Iblinky-simulator/include -Iblinky-things"
+        for m in 2 3 4 6; do
+          g++ $FLAGS -O2 -DPS5_MUTANT=$m $SRCS -o build/tracker_harness_ps5_m$m
+          if build/l7_step --harness build/tracker_harness_ps5_m$m --mode on --seeds 0 > build/l7_mutant_$m.txt 2>&1; then
+            echo "mutant $m passed L7: it doesn't catch it"; cat build/l7_mutant_$m.txt; exit 1
+          fi
+          echo "mutant $m caught: $(grep -E -m1 'FAIL|invariant' build/l7_mutant_$m.txt | cut -c1-160)"
+        done
 
     # tests/tracker/stress_gate.cpp; first its own must-fail check: a fake harness with each fault must fail it.
     - name: UBSan stress (silence, gap, clip, noise, hum, clicks at 15/60/250 fps)
