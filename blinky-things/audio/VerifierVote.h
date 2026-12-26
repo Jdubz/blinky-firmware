@@ -1,0 +1,202 @@
+#pragma once
+// 4e: the onset verifier as a vote (docs/COUPLED_RHYTHM_PLAN_2026_12.md 5.3g; ONSET_VERIFIER_DESIGN_2026_12.md 4 and
+// 6). The owner's decision (2026-12-26, R1): a picked onset whose verifier score (SnareScore::pHit, the hit score of
+// the un-biased candidate at its frame: what RhythmSignals::onPick reports as `vp`) is below CUT = 0.1 is dropped.
+// The rhythm-pattern bias stays beside it, unchanged; the picker's delta is not re-set here (that is later).
+//
+// The vote filters the picker's output only. The picker's own state (its gap, the last onset's frame, the presence
+// that reads it) and every estimator are untouched: the picks feed no estimator (R3), so nothing upstream of the
+// onsets the device emits can move. AudioTracker::processFrame runs it after the frame's snare step, so the candidate
+// at the pick's frame has started.
+//
+// When pHit is known (SnareScore.h, "timing"): the score decides a candidate 2 frames after it starts. At the
+// candidate frame n it sums the features that need only frames n-1 and n (the hit logit's early part, h_n); at n+1
+// it reads the attack maxima, at n+2 the decays, and the hit score's 8 delayed terms (attack2, noise_attack2,
+// body_rise2, the decays; all raw features with positive weights in the shipped hit weights) complete the logit. The
+// picker emits each onset at its own frame n with no look-ahead. So an exact vote has to hold every kept onset 2
+// frames, 32 ms at 62.5 frames a second. The early part alone is a different score from the approved one, and its
+// weights were fitted with the delayed terms in the model, so it can't be read as pHit at frame n.
+//
+// The modes (`verifiervote`, runtime only; the harness's --verifier-vote):
+//   OFF    today: every pick is emitted at its frame (the chips' default; the vote's code is not called).
+//   WAIT   the owner's rule, exact. A pick whose candidate starts at its frame and is past the score's warm-up is held
+//          until the candidate is decided (2 frames), then emitted iff pHit >= CUT. A pick with no candidate at its
+//          frame (the pattern bias moved the picker off the un-biased one, or the score's first 2 frames) or one in the
+//          score's normaliser warm-up has no pHit and never will: it is emitted at once, as the chips' step-3 study
+//          kept every pick without a `vp` at every cut-off. Cost: +32 ms on every kept onset that had a score.
+//   EARLY  WAIT, except that a pick is emitted at once when its early part already clears the cut by a margin the
+//          delayed terms rarely take back: h_n + q >= logit(CUT), with q the running EARLY_Q (5%) quantile of the
+//          delayed part (h - h_n) over the track's decided candidates. A delayed decision only where it is needed:
+//          detect at once, decide later only the ambiguous ones (the early-exit cascade, Viola & Jones, CVPR 2001; the
+//          delayed decision of real-time percussion classification, Stowell & Plumbley, J. New Music Research 39(3),
+//          2010, whose classifier gained from analysis frames after the onset). Dropping costs no latency (a dropped
+//          onset never shows), so only keeps are made early and every drop still waits for pHit. The disagreement with
+//          WAIT is bounded by the quantile: if the delayed part is independent of the early part, at most EARLY_Q of
+//          the early keeps would have been dropped, and only picks whose logit ends near the cut (step 3's flip study:
+//          those are coin tosses at any cut-off, deciding them alike cost no drum F).
+//          The quantile: stochastic approximation as the snare normaliser's (SnareScore::start: q moves by
+//          Q_STEP x the running mean absolute deviation x (EARLY_Q - [x < q]), the deviation at ALPHA 1/32), on every
+//          decided, scored candidate (un-biased: not only the picks), causal (a candidate is learnt when decided, so a
+//          pick's own candidate never informs its early test). Until Q_WARMUP (32, one memory length 1/ALPHA) have
+//          been learnt, EARLY waits as WAIT does.
+//
+// Every emission carries the pick's own strength and frame time (AudioTracker's onset time, the HitClock's catch-up
+// reference): a held onset is emitted late but timed where it was heard.
+//
+// State: 72 B in AudioTracker (not RhythmSignals: R6's rsBytes grows only by SnareScore's 4 B lastHitLate, 5108 to
+// 5112). No NaN (-Ofast): "none" is a flag or a count. C++11 (the nRF52840 core's gnu++11). Header-only.
+//
+// Must-fail mutants (VV_MUTANT; tests/unit/test_verifier_vote.cpp, and 9 in AudioTracker's call, refused by the
+// harness's invariants; 0 in every real build): 1 keep iff pHit > CUT (the boundary), 2 a pick without a candidate
+// dropped, 3 a pick in the warm-up dropped, 4 the early test without the quantile (h_n alone against the cut), 5 the
+// quantile at the median, 6 a held onset timed at its emission, 7 early keeps before the warm-up, 8 a held onset lost
+// when the vote is switched off, 9 the vote stepped before the frame's snare step (AudioTracker).
+
+#include <math.h>
+#include <stdint.h>
+
+#ifndef VV_MUTANT
+#define VV_MUTANT 0
+#endif
+
+class VerifierVote {
+public:
+    enum Mode : uint8_t { OFF = 0, WAIT = 1, EARLY = 2, MODES = 3 };
+    // What happened to a pick (or a learnt candidate), for the host's invariants (hook) and the counts.
+    enum Event : uint8_t { NOW_UNMATCHED = 0, NOW_WARMUP, NOW_EARLY, HELD, KEPT_LATE, DROPPED, FLUSHED, LEARN, EVENTS };
+
+    static constexpr float CUT = 0.1f;                 // the owner's cut-off, 2026-12-26
+    static constexpr float LOGIT_CUT = -2.19722458f;   // ln(0.1 / 0.9): pHit >= CUT iff the hit logit >= this
+    static constexpr float EARLY_Q = 0.05f;            // EARLY's quantile of the delayed part
+    static constexpr float ALPHA = 0.03125f;           // the snare normaliser's rate (SnareCfg ALPHA)
+    static constexpr float Q_STEP = 0.25f;             // and its quantile step (SnareCfg Q_STEP)
+    static constexpr uint8_t Q_WARMUP = 32;            // candidates learnt before EARLY decides early (1 / ALPHA)
+
+    // One spectral frame, after the frame's snare step. pick: the picker's strength this frame (0 = none); frame: the
+    // snare score's clock (RhythmSignals' signal frame); us: this frame's time. m = OFF flushes a held onset (the
+    // setting switched off, or the rhythm signals disabled) and passes the pick. Returns the strength emitted this
+    // frame (0 = none) and its time in outUs. S: the snare score's interface (SnareScoreT; a fake in the unit test).
+    template <class S>
+    float step(Mode m, float pick, uint32_t frame, uint32_t us, const S& s, uint32_t& outUs) {
+        float out = 0.0f;
+        outUs = 0;
+        const uint32_t dec = s.decided();
+        const bool decidedNow = haveDecided_ && dec != decidedSeen_;
+        decidedSeen_ = dec;
+        haveDecided_ = true;
+        if (m == OFF) {
+            if (held_ && VV_MUTANT != 8) {
+                held_ = false;
+                count(FLUSHED, heldFrame_, frame, heldPulse_, s);
+                emit(out, outUs, heldPulse_, heldUs_);
+            }
+            if (pick > 0.0f) emit(out, outUs, pick, us);
+            return out;
+        }
+        if (decidedNow && s.lastScored()) learn(s.lastHitLate(), frame, s);
+        if (held_ && decidedNow) {
+            // the held pick's candidate is the one just decided (one pending candidate at a time, decided in order)
+            held_ = false;
+            if (s.lastFrame() != heldFrame_) {
+                anomalies_++;   // impossible (see AudioTracker::processFrame); counted, the onset kept
+                count(FLUSHED, heldFrame_, frame, heldPulse_, s);
+                emit(out, outUs, heldPulse_, heldUs_);
+            } else if (!s.lastScored() || (VV_MUTANT == 1 ? s.pHit() > CUT : s.pHit() >= CUT)) {
+                count(KEPT_LATE, heldFrame_, frame, heldPulse_, s);
+                emit(out, outUs, heldPulse_, VV_MUTANT == 6 ? us : heldUs_);
+            } else {
+                count(DROPPED, heldFrame_, frame, heldPulse_, s);
+            }
+        }
+        if (pick > 0.0f) {
+            picks_++;
+            const bool matched = s.pendingCandidate() && s.pendingFrame() == frame;
+            if (!matched) {
+                count(NOW_UNMATCHED, frame, frame, pick, s);
+                if (VV_MUTANT != 2) emit(out, outUs, pick, us);
+            } else if (!s.pendingScored()) {
+                count(NOW_WARMUP, frame, frame, pick, s);
+                if (VV_MUTANT != 3) emit(out, outUs, pick, us);
+            } else if (m == EARLY && earlyKeep(s.pendingHitLogit())) {
+                count(NOW_EARLY, frame, frame, pick, s);
+                emit(out, outUs, pick, us);
+            } else {
+                if (held_) {   // impossible: a candidate can't start while the held one's is pending
+                    anomalies_++;
+                    count(FLUSHED, heldFrame_, frame, heldPulse_, s);
+                    emit(out, outUs, heldPulse_, heldUs_);
+                }
+                held_ = true;
+                heldFrame_ = frame;
+                heldPulse_ = pick;
+                heldUs_ = us;
+                count(HELD, frame, frame, pick, s);
+            }
+        }
+        return out;
+    }
+
+    // EARLY's test on a pick's early part (the quantile as it stands: before its own candidate is decided).
+    bool earlyKeep(float hEarly) const {
+        if (VV_MUTANT == 4) return hEarly >= LOGIT_CUT;
+        if (qn_ < Q_WARMUP && VV_MUTANT != 7) return false;
+        return hEarly + q_ >= LOGIT_CUT;
+    }
+
+    bool holding() const { return held_; }
+    bool hasQuantile() const { return qn_ >= Q_WARMUP; }
+    float quantile() const { return q_; }
+    uint8_t learnt() const { return qn_; }
+    uint32_t picks() const { return picks_; }
+    uint32_t events(Event e) const { return n_[e]; }
+    uint32_t anomalies() const { return anomalies_; }
+
+    // Host only (the harness's invariants): every event, with the pick's frame (the learnt candidate's for LEARN), the
+    // frame it happened at, the decided candidate's pHit and the vote's state after it.
+    typedef void (*Hook)(Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pHit, float hEarly, float q,
+                         uint8_t qn, float x);
+    static Hook& hook() {
+        static Hook h = nullptr;
+        return h;
+    }
+
+private:
+    static void emit(float& out, uint32_t& outUs, float pulse, uint32_t us) {
+        if (pulse > out) {   // one onset per frame: the strongest, as AudioTracker's per-update aggregate
+            out = pulse;
+            outUs = us;
+        }
+    }
+    template <class S>
+    void count(Event e, uint32_t pickFrame, uint32_t frame, float pulse, const S& s) {
+        n_[e]++;
+        if (hook()) {
+            const bool decided = e == KEPT_LATE || e == DROPPED;
+            hook()(e, pickFrame, frame, pulse, decided ? s.pHit() : 0.0f,
+                   s.pendingCandidate() ? s.pendingHitLogit() : 0.0f, q_, qn_, 0.0f);
+        }
+    }
+    template <class S>
+    void learn(float x, uint32_t frame, const S& s) {
+        const float level = VV_MUTANT == 5 ? 0.5f : EARLY_Q;
+        if (!qInit_) {
+            q_ = x;
+            qInit_ = true;
+        }
+        const float q = q_;
+        qdev_ = (1.0f - ALPHA) * qdev_ + ALPHA * fabsf(x - q);
+        qw_ = (1.0f - ALPHA) * qw_ + ALPHA;
+        q_ = q + Q_STEP * (qdev_ / qw_) * (level - (x < q ? 1.0f : 0.0f));
+        if (qn_ < 255) qn_++;
+        n_[LEARN]++;
+        if (hook()) hook()(LEARN, s.lastFrame(), frame, 0.0f, s.pHit(), 0.0f, q_, qn_, x);
+    }
+
+    uint32_t heldFrame_ = 0, heldUs_ = 0, decidedSeen_ = 0;
+    float heldPulse_ = 0.0f;
+    float q_ = 0.0f, qdev_ = 0.0f, qw_ = 0.0f;   // EARLY's quantile of the delayed part
+    uint32_t picks_ = 0, anomalies_ = 0;
+    uint32_t n_[EVENTS] = {0};
+    uint8_t qn_ = 0;
+    bool held_ = false, qInit_ = false, haveDecided_ = false;
+};

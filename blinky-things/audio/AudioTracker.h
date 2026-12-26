@@ -5,6 +5,7 @@
 #include "CostWindow.h"
 #include "S1Cycle.h"
 #include "PhaseS5.h"
+#include "VerifierVote.h"
 #include "AudioControl.h"
 #include "../hal/Platform.h"
 
@@ -240,6 +241,10 @@ public:
     // Pulse strength fired by the frame most recently processed (0 = none).
     // getLastOnsetStrength() is the max over all frames of the last update().
     float getLastFramePulse() const { return lastFramePulse_; }
+    // The picker's own strength this frame, before 4e's vote (VerifierVote.h): equal to getLastFramePulse() while the
+    // vote is off. The onset verifier (RhythmSignals::onPick) reports on these picks whatever the vote does.
+    float getLastPickPulse() const { return lastPickPulse_; }
+    const VerifierVote& getVerifierVote() const { return vote_; }
     // The un-biased shadow picker's strength this frame (0 = no onset): the picker's step without the pattern bias
     // (snare stage D's candidates, R3). Equal to getLastFramePulse() at onsetPatternBias 0.
     float getUnbiasedPulse() const { return unbiasedPulse_; }
@@ -444,6 +449,11 @@ public:
     // keep it switchable for A/B tests. Was NN-only.
     static constexpr float ONSET_PATTERN_BIAS_DEFAULT = 0.3f;
     float onsetPatternBias = ONSET_PATTERN_BIAS_DEFAULT;
+    // 4e, the onset verifier as a vote (VerifierVote.h, plan 5.3g; owner 2026-12-26): VerifierVote::Mode, serial
+    // `verifiervote`, runtime only. 0 off (the default: every pick emitted at its frame), 1 wait (a scored pick held
+    // until its pHit is known, 2 frames, and dropped below 0.1), 2 early (wait, except picks whose early score already
+    // clears the cut). The pattern bias above stays beside it.
+    uint8_t verifierVote = VerifierVote::OFF;
 
     // Pulse envelope decay (synthesizeOutputs). Shorter than the gaps between
     // drum hits, so each hit shows as its own flash: kick+snare inter-onset
@@ -580,6 +590,8 @@ private:
     float odfPeakHold_ = 0.0f;        // Peak-hold of spectral flux: energy synthesis + presence gate
     float lastPulseStrength_ = 0.0f;  // Max pulse fired by any frame processed in the last update()
     float lastFramePulse_ = 0.0f;     // Pulse fired by the most recent frame
+    float lastPickPulse_ = 0.0f;      // the picker's own pulse this frame, before 4e's vote
+    VerifierVote vote_;               // 4e (VerifierVote.h): untouched while verifierVote is off
     float updateOnsets_[MAX_ONSETS_PER_UPDATE] = {0};  // onsets of the last update(), in order
     uint32_t updateOnsetUs_[MAX_ONSETS_PER_UPDATE] = {0};  // their frames' completion, micros()
     uint32_t currentFrameEndUs_ = 0;  // the frame processFrame() is on: when it completed
@@ -812,6 +824,8 @@ private:
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
     float acfEpochWeight(int k);                 // epoch k's recency weight in this decision's folds
     void phaseS5Event();                          // 4f: one kick event's coupling (PhaseS5.h)
+    void emitOnset(float pulse, uint32_t us);     // one frame's onset into the outputs (after 4e's vote, if on)
+    void voteFrame(float pulse);                  // 4e: the vote's step (VerifierVote.h)
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
     // a counted accent starts a cycle for rhythmSignals_; laterAccents: accents crossed after it in this frame
     void signalsCycle(float period, uint32_t laterAccents = 0);

@@ -29,6 +29,12 @@ A design for blinky-firmware#8, not yet built. It adds a second stage that score
   - **Next:** whether its vote helps the pattern lock (4e) is part C's question, in combination.
 - **What sections 3–6 still decide:** the adoption steps (section 6) are measured on these picks. The section 3 normalizer and weights are `pHit`'s, not the 8-feature model.
 
+**Owner, 2026-12-26: the vote (4e; R1's approval).** A picker vote: a pick whose `pHit` (stream `vp`) is below 0.1 is dropped. The rhythm-pattern bias stays beside it, unchanged (section 4's open choice: beside, not replaced, not an input). A host screen first, then a chip job. Re-setting the picker's delta for recall (section 4) comes later, not now.
+- **Built behind a setting** (`VerifierVote.h`, in `AudioTracker::voteFrame`; `verifiervote`, default 0 off; the harness's `--verifier-vote`). Its design, tests and screen are the plan's §5.3g.
+- **The timing it has to solve:** `pHit` is decided 2 frames (32 ms) after the pick. The score's 8 delayed terms (attack maxima at n + 1, decays at n + 2) are part of the model, so `pHit` can't be read at the pick's own frame.
+  - WAIT holds every scored pick until it is known: the owner's rule exactly, +32 ms on each kept onset.
+  - EARLY emits at once the picks whose early part already clears the cut by the late part's running 5% quantile, and holds only the rest. Drops never cost latency.
+
 **Owner, 2026-12-02: a signal beside the proven mechanisms, not a decision.** Until it is shown reliable, on hardware as well as offline, the verifier only computes and reports its score at each onset. No LED, picker, pattern-bias, tempo or repetition decision uses it. If it proves reliable, the owner decides what it may inform, and how it should assist and be corrected by the other estimators (tempo, phase, pattern, an on-chip repetition measure; research in progress). Every number here is measured against the owner's complete reviews only (blinky-corpus `edm/drums_human/`, 11 tracks on 2026-12-02); unreviewed tracks' labels are not accurate and play no part.
 
 **2026-12-05: the kick-against-bass half is designed separately.** The owner made better kick input the next step of the coupled-rhythm plan. Its question is different from this note's: not drum hit against hat at the picker, but kick against bass note among the un-biased kick-band events that S3, the pattern-sequence table and the cycle choice learn from. It is `COUPLED_RHYTHM_PLAN_2026_12.md` §4.25: a percussive confirmation of each kick event (median-filter harmonic/percussive separation, FitzGerald 2010; Driedger et al. 2014), with no fitted weights, reported only. This note's verifier is unchanged.
@@ -182,5 +188,6 @@ CLAUDE.md asks that a new stage replace a mechanism, not stack on one. The picke
 
 ## Open questions for the owner
 
-- Does the verifier replace the pattern bias, take the pattern value as an input, or sit beside it (section 4)?
+- ~~Does the verifier replace the pattern bias, take the pattern value as an input, or sit beside it (section 4)?~~ Beside it (owner, 2026-12-26).
+- The vote's latency: WAIT's +32 ms on every kept onset, or EARLY's smaller delay with its disagreement (plan §5.3g's screen reports both).
 - Is a drum-F gain with `repS` unchanged enough, or must `repS` rise too?
