@@ -135,6 +135,7 @@ public:
     struct R {
         explicit R(const Tatum& t) : w(t) {
             for (int i = 0; i < WINDOW; i++) S += w.sample(i);
+            sOverN2 = static_cast<double>(S) / (static_cast<double>(WINDOW) * static_cast<double>(WINDOW));
             c0 = centered(0);
         }
         float at(int L) {
@@ -157,19 +158,21 @@ public:
             const int64_t n = WINDOW;
             const int64_t ab = 2 * S - head - tail;
             const int64_t d = n * ab - (n - L) * S;
-            const double sOverN2 = static_cast<double>(S) / (static_cast<double>(n) * static_cast<double>(n));
             const double c = static_cast<double>(P) - sOverN2 * static_cast<double>(d);
             return static_cast<float>(c) * INV_Q2F;
         }
         const Tatum& w;
         int64_t S = 0;
+        double sOverN2 = 0.0;   // S / n^2, the window's (once, not per lag)
         float c0 = 0.0f;
         float r[LAG_MAX + 1] = {0};
         uint8_t done[(LAG_MAX + 8) / 8] = {0};
     };
 
     // Sample i of the window, oldest first (0 .. WINDOW - 1). The window must be full.
-    int32_t sample(int i) const { return ring_[(head_ + i) % WINDOW]; }
+    // A mask, not %: head_ + i >= 0, so the same slot, without signed division's fix-up in the lag loops.
+    int32_t sample(int i) const { return ring_[(head_ + i) & (WINDOW - 1)]; }
+    static_assert((WINDOW & (WINDOW - 1)) == 0, "the window is a power of two (sample's mask)");
 
     static bool isPeak(R& r, int L) { return r.at(L) > r.at(L - 1) && r.at(L) >= r.at(L + 1); }
     // At each multiple m in {2, 4} of tau0, r reaches H_FLOOR at a lag within one of m tau0 (rounded).
