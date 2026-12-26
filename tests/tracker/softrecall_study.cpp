@@ -1,4 +1,4 @@
-// Part C's Design 2 host screen (docs/COUPLED_RHYTHM_PLAN_2026_12.md 5.3h, the decision rule set before any number):
+// Part C's Design 2 host screen (docs/COUPLED_RHYTHM_PLAN_2026_12.md 5.3-D2, the decision rule set before any number):
 // recall at the bar through soft evidence, the setting softrecall (--soft-recall=on) with each track's hit score
 // refitted without it (hit_refit's held-out folds, --hit-refit=FOLDS/<stem>.txt), against the same variant off. A
 // study, not a CI gate (CLAUDE.md, "C++ Only for Audio Logic and Studies").
@@ -14,7 +14,7 @@
 // the warm-up (10 s) to the run's end, at h = 1, PL_f against the bar null (bar_cycles at the review's grid, the exact
 // level; primary) and against the exact rot-16ths null (beside it). Each pair compared on the windows both score
 // (pair_micro).
-// The decision rule (plan 5.3h, as stated there; study_stats.h):
+// The decision rule (plan 5.3-D2, as stated there; study_stats.h):
 //   PRIMARY    K_gate +D2 - K_gate and K_soft +D2 - K_soft, PL_f (bar null) per track: the mean, the paired bootstrap
 //              95% CI (10 000 seeded resamples), won and lost, the exact sign-flip p, Holm over the two. A row passes at
 //              mean > 0, CI low > 0 and Holm p <= 0.05; one that passes goes to the chips.
@@ -352,7 +352,7 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < ss.size(); i++) ss[i].q = bq[i];
 
         const std::string src = a.pcmDir.empty() ? "clean audio at -50 dB" : "the " + a.chip + " recordings";
-        std::printf("softrecall_study (plan 5.3h): %zu complete reviews, %s, 60 fps; %.0f s\n\n", tracks.size(), src.c_str(),
+        std::printf("softrecall_study (plan 5.3-D2): %zu complete reviews, %s, 60 fps; %.0f s\n\n", tracks.size(), src.c_str(),
                     runS);
         std::printf("per track: floor, decided (K_soft +D2), dropped; PL_f bar null: K_gate, +D2, K_soft, +D2; rot-16ths: the same\n");
         for (size_t t = 0; t < tracks.size(); t++) {

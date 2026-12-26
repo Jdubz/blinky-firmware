@@ -106,7 +106,7 @@ Everything else is reported only:
 1. This roadmap.
 2. Part A's ports: S5, the verifier, the hi-hat grid, the pumping score. The couplings need them.
 3. Part B one coupling at a time: §5.3's memory combination and Q → lock first, since they carry the owner's "repetition weighs more".
-4. Part C. Design 2 (recall at the bar through soft evidence, §5.3h): built behind `softrecall`, off by default.
+4. Part C. Design 2 (recall at the bar through soft evidence, §5.3-D2): built behind `softrecall`, off by default.
 
 The owner's label work (minor flags, section markers) runs in parallel when there is time.
 
@@ -3581,7 +3581,7 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 **What follows:** as pre-registered, H2 enters part C through `tatumperiod`, both modes, beside the soft factor for Design 1. The mic risk stands: the chips hear the 2–8 kHz band through the room, and the gains above are on clean audio.
 
 
-### 5.3h Part C, Design 2: recall at the bar through soft evidence (the owner's approval 2026-12-26; designed and pre-registered 2026-12-26, before any number)
+### 5.3-D2 Part C, Design 2: recall at the bar through soft evidence (the owner's approval 2026-12-26; designed and pre-registered 2026-12-26, before any number)
 
 **The owner's decision (2026-12-26):** Design 2 of Part C. Refit the hit score `pHit` (the weight K_soft folds and the verifier reads) on the chips' own mic recordings. Lower the floor of the candidates it scores, so that K_soft's fold sees more of each bar and `pHit` carries the precision. Pumping enters only as a feature of the logistic, kept only if it raises held-out AUROC; no separate pumping → S3 coupling.
 
@@ -3685,7 +3685,7 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 | **L11** phrase position → S3 resets (§4.21a) | breakdown/drop events → phrase counter → no S3 reset on a phrase-final fill | Open | The events come from kick presence, not from S3; at most one bar per phrase is spared | §4.21a L1; A5 |
 | **L12** pumping → S3 evidence (§4.19) | band levels after kick events → `duck` → S3 weights | Open | The band levels depend on neither S3 nor the picks | §4.19 L4; the R3 mutation |
 | **L13** verifier vote (4e) | un-biased candidate → pHit → vote → emitted onsets | Output only | The score reads the un-biased candidates (R3); nothing reads the emitted onsets | §5.3g's identity check; L4; the harness's invariants |
-| **L14** soft recall (Part C, Design 2) | un-biased candidates below the picker's line → refit pHit → K_soft's fold → the lock | Open | The shadow's line and the refit read the un-biased ODF and spectra; the picks, the period and the phase don't read the fold | §5.3h's identity check (picks and cycle calls); L4 |
+| **L14** soft recall (Part C, Design 2) | un-biased candidates below the picker's line → refit pHit → K_soft's fold → the lock | Open | The shadow's line and the refit read the un-biased ODF and spectra; the picks, the period and the phase don't read the fold | §5.3-D2's identity check (picks and cycle calls); L4 |
 
 Forbidden edges, collected: picked onsets into any estimator (R3); stored evidence into any confidence (L3); `repS` as a tuning target (R7); agreement used as truth (R7); hats as a target (R2), also when their grid serves as period evidence (§4.16); section seeds or any teacher's output as truth (R2, §4.20, §4.23); the verifier into picking until the owner approves (R1; approved 2026-12-26 as 4e's vote, §5.3g).
 
