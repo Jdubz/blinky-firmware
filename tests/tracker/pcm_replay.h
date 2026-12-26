@@ -8,7 +8,8 @@
 // The clocks. The capture starts before the track plays, so the recording's sample n is the track's sample
 // seek + n - d, d the delay from the capture's start to the sound. d is estimated by cross-correlating the onset
 // envelopes (10 ms frames: the positive part of the log energy's first difference, zero-mean) of the recording and of
-// the clean track from its seek, over lags 0 to MAX_DELAY_S, on the first XCORR_S of the recording; the lag of the
+// the clean track from its seek, over lags 0 to MAX_DELAY_S (1 s: the rig's delay is about 0.2 s, and a loop-based
+// track correlates nearly as well a bar later), on the first XCORR_S of the recording; the lag of the
 // largest normalised correlation, with the runner-up outside +-50 ms beside it (the peak's margin; a recording whose
 // margin is under MIN_MARGIN is refused, never guessed). A harness time t
 // on the recording is then t + shift on the track clock, shift = seek - d (to 10 ms; the drum score's lag search
@@ -18,6 +19,7 @@
 // Tested by tests/tracker/test_hit_refit.cpp (a synthetic recording delayed by a known d; HRF_MUTANT 9: the shift's
 // sign).
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -36,7 +38,8 @@ namespace pcmr {
 
 constexpr int RATE = 16000;
 constexpr int HOP = 160;                 // 10 ms
-constexpr double MAX_DELAY_S = 3.0;
+constexpr double MAX_DELAY_S = 1.0;   // the rig's capture-to-sound delay is ~0.2 s; a bar later would be a loop's twin
+constexpr double RIG_SPREAD_S = 0.1;  // every track of one chip within this of the chip's median delay
 constexpr double XCORR_S = 90.0;
 constexpr double MARGIN_EXCLUDE_S = 0.05;
 constexpr double MIN_MARGIN = 0.1;       // a delay whose peak doesn't clear the runner-up by this is refused
@@ -189,6 +192,21 @@ inline Recording prepareRecording(const std::string& ffmpeg, const std::string& 
                                  "): not this track, or not its audio");
     out.shift = shiftOf(out.seekS, out.delay);
     return out;
+}
+
+// The rig's delay is the capture's, not the track's: one chip's recordings must agree. Throws, naming every track
+// farther than RIG_SPREAD_S from their median (a beat's or a bar's twin taken for the start).
+inline double checkRig(const std::vector<std::string>& names, const std::vector<double>& delays) {
+    if (names.size() != delays.size() || delays.empty()) throw std::runtime_error("checkRig: no delays");
+    std::vector<double> s = delays;
+    std::sort(s.begin(), s.end());
+    const double med = s.size() % 2 ? s[s.size() / 2] : 0.5 * (s[s.size() / 2 - 1] + s[s.size() / 2]);
+    std::string bad;
+    for (size_t i = 0; i < delays.size(); i++)
+        if (std::fabs(delays[i] - med) > RIG_SPREAD_S) bad += " " + names[i] + " (" + std::to_string(delays[i]) + " s)";
+    if (!bad.empty())
+        throw std::runtime_error("delays away from the chip's median " + std::to_string(med) + " s:" + bad);
+    return med;
 }
 
 }  // namespace pcmr

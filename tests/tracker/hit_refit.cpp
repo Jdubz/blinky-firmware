@@ -284,10 +284,14 @@ int fitMain(const Args& a) {
     std::vector<TrackRun> runs(stems.size());
     for (size_t i = 0; i < stems.size(); i++) runs[i].stem = stems[i];
     auto t0 = std::chrono::steady_clock::now();
-    std::vector<std::string> err = parallelFor(runs.size(), b.jobs, [&](size_t i) {
-        prepare(runs[i], b, tmp);
-        runFloors(runs[i], b, tmp, cols);
-    });
+    std::vector<std::string> err = parallelFor(runs.size(), b.jobs, [&](size_t i) { prepare(runs[i], b, tmp); });
+    if (err.empty() && !a.pcmDir.empty()) {   // one chip's delays agree (pcm_replay.h's rig check)
+        std::vector<std::string> n;
+        std::vector<double> d;
+        for (const auto& r : runs) n.push_back(r.stem), d.push_back(r.delay.d);
+        std::fprintf(stderr, "[hit_refit] the rig's delay: %.2f s (median)\n", pcmr::checkRig(n, d));
+    }
+    if (err.empty()) err = parallelFor(runs.size(), b.jobs, [&](size_t i) { runFloors(runs[i], b, tmp, cols); });
     if (!err.empty()) {
         for (const auto& e : err) std::fprintf(stderr, "ERROR %s\n", e.c_str());
         return 1;

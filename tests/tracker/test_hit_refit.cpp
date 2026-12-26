@@ -205,6 +205,15 @@ void testPcmDelay() {
     for (int i = 0; i < 100 * pcmr::RATE; i++) other.push_back(0.1 * gauss(r));
     const pcmr::Delay o = pcmr::estimateDelay(other, clean, static_cast<size_t>(seek * pcmr::RATE));
     CHECK(!o.clear(), "pcm: noise gave a clear delay %.2f s (peak %.2f, next %.2f)", o.d, o.peak, o.second);
+    // one chip's delays must agree: a track a beat away is refused, the rest pass at their median
+    CHECK(std::fabs(pcmr::checkRig({"a", "b", "c"}, {0.22, 0.24, 0.21}) - 0.22) < 1e-12, "pcm: the rig's median");
+    bool threw = false;
+    try {
+        pcmr::checkRig({"a", "b", "c"}, {0.22, 0.24, 0.77});
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw, "pcm: a delay a beat away passed the rig check");
     // the recording's time t is the track's t + seek - d: a burst at recording time d + 1 s is at track time seek + 1
     CHECK(std::fabs((d + 1.0 + pcmr::shiftOf(seek, e)) - (seek + 1.0)) <= 0.011, "pcm: the clock is off");
 }

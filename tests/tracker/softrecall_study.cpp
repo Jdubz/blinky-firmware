@@ -273,6 +273,12 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < stems.size(); i++) tracks[i].stem = stems[i];
         auto t0 = std::chrono::steady_clock::now();
         auto err = parallelFor(tracks.size(), a.jobs, [&](size_t i) { prepare(tracks[i], a, tmp); });
+        if (err.empty() && !a.pcmDir.empty()) {   // one chip's delays agree (pcm_replay.h's rig check)
+            std::vector<std::string> n;
+            std::vector<double> d;
+            for (const auto& t : tracks) n.push_back(t.stem), d.push_back(t.delay.d);
+            std::fprintf(stderr, "[softrecall_study] the rig's delay: %.2f s (median)\n", pcmr::checkRig(n, d));
+        }
         std::vector<std::vector<Row>> res(tracks.size(), std::vector<Row>(NR));
         if (err.empty())
             err = parallelFor(tracks.size() * NR, a.jobs,
