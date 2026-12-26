@@ -897,9 +897,10 @@ jobs:
     # H2, the hi-hat grid as period evidence (plan 5.3h; blinky-things/audio/TatumPeriod.h, AudioTracker's decision path
     # behind the setting tatumperiod, off by default): known answers by construction at -O1 and -Ofast (a cross-family
     # best rejected where the tatum contradicts it, today's choice where there is no tatum or nothing it supports, the
-    # three-beat bar kept, the fractional beat, the 4% edges, no stale tau, the triplet limit), then each must-fail
-    # mutant (TP_MUTANT 1-5: the whole period in the beat mode, no abstain, H1 for the vote's family, a stale tau, the
-    # integer beat) must fail them.
+    # three-beat bar kept, the fractional beat, the 4% edges, no stale tau, the triplet limit, the soft factor), then
+    # each must-fail mutant (TP_MUTANT 1-7: the whole period in the beat mode, no abstain, H1 for the vote's family, a
+    # stale tau, the integer beat; for the soft factor Design 1 reads, no tatum weighing 0 and the factor as the hard
+    # test) must fail them.
     - name: H2 tatum period unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
@@ -907,7 +908,7 @@ jobs:
             -fno-sanitize-recover=all -Iblinky-things tests/unit/test_tatum_period.cpp -o build/test_tatum_period
           build/test_tatum_period
         done
-        for m in 1 2 3 4 5; do
+        for m in 1 2 3 4 5 6 7; do
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -DTP_MUTANT=$m -Iblinky-things tests/unit/test_tatum_period.cpp \
             -o build/test_tatum_period_m$m
           if build/test_tatum_period_m$m > build/tp_mutant_$m.txt; then

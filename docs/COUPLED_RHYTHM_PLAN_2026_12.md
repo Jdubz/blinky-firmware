@@ -3504,11 +3504,20 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **At each ACF decision's snapshot**, the tatum on the high band's last 4.1 s (`Tatum::compute`, §4.16). While it is present, the period in force is chosen only from the candidates it supports. Among those, today's rule picks: the highest score, the first of equal ones (a best kept beside pass 2's running best, as 4c's).
 - **BEAT (1, the coupling):** the candidate's beat, its fractional period over its multiplier (pass 2's beat hypothesis, the one the tempo prior scores), is in the tatum vote's ×1/×2/×4 family (`Tatum::inVoteFamily`, 4%). The beat is a binary multiple of the grid. A beat at 3:2, 5:4 or 8:5 (6, 5 or 6.4 sixteenths) fails.
 - **PERIOD (2, a secondary row):** the whole period in the vote's family after halving into the beat range, §4.16's what-if H2.
-- **No tatum** (the window not full, no supported peak, silence) **or no supported candidate scored: every candidate**, today's choice. τ is absent on about three quarters of the windows, so most decisions are today's.
+- **No tatum** (the window not full, no supported peak, silence) **or no supported candidate scored: every candidate**, today's choice. Before the fractional-lag fix (§4.16, 2026-12-26) τ was absent on about three quarters of the rows; after it, on about half (mean presence 0.32 → 0.54), so many decisions are still today's.
 - **Why the beat, not the period (decided here).** The what-if's whole-period test rejects a three-beat bar (×3 of the beat), so it assumes a duple metre ("detect, never assume 4/4"). The tatum constrains the tactus (Klapuri's g), not the measure (his f), so BEAT leaves the multiplier free. Its cost: a 3:2 switch between two bars built on the true beat (×2 ↔ ×3) isn't caught. PERIOD catches it, so it is the secondary row.
 - **Hats are never a target (R2):** the high band only marks candidates. Pass 2 still folds the bass sources, the accent fold reads the bass flux, and nothing is scored against hats. L9 (§5.4) stays open: the tatum reads raw high-band flux, which depends on neither the period nor the picks.
 - **With 4c:** H2 is evidence, not the decision's own history, so S1 reads H2's decision (4c's "unfiltered" input is the decision before S1's own filter). 4c chooses only among the candidates H2 keeps while H2 acts. There is no loop: τ never reads a decision. (§5.3c's harness refusal of `--tatum-filter` stays: that hook drops candidates before pass 2.)
 - **The known limit:** a triplet tatum (swing, shuffle, 12/8) doubles to 4/3 of the beat, so the true beat fails. H2 then abstains unless a 4/3-beat candidate was listed. No reviewed track swings more than 25 ms (§4.22).
+
+**The soft factor, for part C's Design 1** (owner, 2026-12-26: the bar-cycle filter takes the hat grid as a soft prior factor, never as a rule it must obey). `TatumPeriod::factor(m, beat)` returns the same evidence as a weight in (0, 1] for a candidate beat in frames:
+- 1 with no tatum.
+- Otherwise exp(−d² / 2σ²), where d is the beat's distance in octaves from the nearest power-of-two multiple of the tatum's vote, and σ = log₂ 1.04 (T1's 4%), so the hard test's edge weighs e^−½ = 0.61.
+- A 3:2, 5:4 or 8:5 beat weighs below 1e−6. The weight never reaches 0 (d ≤ ½ octave, so at least e^−39).
+- **Basis:** Klapuri, Eronen & Astola 2006 model the tactus–tatum relation as a Gaussian mixture about whole ratios favouring 2 and 4. Their weights are a hand-set figure, so none is copied: the components are the binary ones H2 tests, and the width is the tolerance H2 already uses.
+- It is a pure function (no state, no R6). Design 1 multiplies it in with its other factors.
+- `--tatum-period` keeps the hard filter: it is the form §4.16's what-if measured and the one screened here. The literature gives no grounded weight for the soft form to be screened against.
+- **Tests:** known answers in `test_tatum_period.cpp` (case 9), and mutants 6 (no tatum weighs 0) and 7 (the hard test as the factor) must fail.
 
 **State and cost:** `TatumPeriod` is 32 B in AudioTracker (a kept best, τ and the mode) plus the setting's byte. RhythmSignals is unchanged (R6 5108 B). Off, nothing is measured at the snapshot and RhythmSignals measures τ at the decision's report, as today. On, τ is measured at the snapshot and the report reuses it (`RhythmSignals::onDecision`'s `tauIn`), so a decision measures τ once either way (stage `rsStageUs` 8). Per scored candidate: one family test, a few float operations.
 
@@ -3519,7 +3528,7 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
   - nothing supported: abstain;
   - a three-beat bar kept by BEAT and dropped by PERIOD;
   - the fractional beat; the 4% edges; no stale τ; the triplet limit.
-- `TP_MUTANT` 1–5 must fail them: the whole period in the beat mode, no abstain, H1 (`Tatum::ok`) for the vote's family, a stale τ, the integer beat.
+- `TP_MUTANT` 1–7 must fail them: the whole period in the beat mode, no abstain, H1 (`Tatum::ok`) for the vote's family, a stale τ, the integer beat; for the soft factor, no tatum weighing 0 and the hard test as the factor.
 - **Harness invariants** on every run with `--tatum-period` (exit 1): τ and its presence are the window's at the snapshot, measured again there by the harness; the action is the rule's from every scored candidate's test, recomputed in double (4% edges within 1e-5 counted as ties, not judged); H2's decision is the first best-scored passing candidate (today's when off, absent or abstaining); with 4c off it is the period in force; with 4c on the period in force passes the test whenever H2 kept one.
 - **The synthetic known-answer test** (`tests/tracker/tatum_period_scene.cpp`, CI; synth.py's kick and hat in C++, `scene_synth.h`, shared with `l7_step.cpp`). The 3-3-2 kick at 128 BPM (kicks on 16th steps 0, 6, 12) with closed hats on every 16th, seeds 0–3, from 8 s:
   - off: today's choice is cross-family on at least a third of the decisions;
