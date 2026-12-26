@@ -10,7 +10,7 @@ The entries below describe e2d9528. What has changed since:
 
 | Change | Entries | What it does |
 |---|---|---|
-| **Plan 4g** (#225): the accent fold (B8), the PLP pattern fold and its mic-level fold (B9) step back by the **fractional** period `plpPeriodF_`, reading between samples (`sampleLinear`) | B8, B9 | The integer step shifted the accent by up to ~26 ms, depending on the tempo. Now constant at 6–8 ms. On the reviews T3 0.42 → 0.46, T2 0.198 → 0.220, median accent residual 19 → 8 ms. Behind `plpFoldFractional` (serial `plpfoldfrac`). The tempo candidate scoring fold (B7) still steps by the integer period. |
+| **Plan 4g** (#225): the accent fold (B8), the PLP pattern fold and its mic-level fold (B9) step back by the **fractional** period `plpPeriodF_`, reading between samples (`FoldLinear::sample`) | B8, B9 | The integer step shifted the accent by up to ~26 ms, depending on the tempo. Now constant at 6–8 ms. On the reviews T3 0.42 → 0.46, T2 0.198 → 0.220, median accent residual 19 → 8 ms. Behind `plpFoldFractional` (serial `plpfoldfrac`). The tempo candidate scoring fold (B7) still steps by the integer period. |
 | **Plan phase 3** (#226): new **B17 RhythmSignals**, reported only | new | See B17 below. |
 | **`beatStability_` retired** | B10 | It carried no information about correctness (phase 1: T1 AUROC 0.46, T3 0.42). Its stream key `bs`, its serial line and its harness column are gone. |
 | **Pass 1 records each source's best lag** (`srcBestLag_`, `srcBestStr_`) | B6 | S2's per-source votes. Nothing else reads them. |

@@ -3,6 +3,7 @@
 #include "HostCostHook.h"
 #include "BpmJump.h"
 #include "SeedTemplates.h"
+#include "FoldLinear.h"
 #include <math.h>
 #include <string.h>
 
@@ -1031,9 +1032,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         int epochs = 0;
         for (float start = static_cast<float>(cCount - cPeriod); start >= 0.0f; start -= periodF) {
             float weight = acfEpochWeight(epochs);  // ~3-epoch half-life
-            for (int j = 0; j < cPeriod; j++) {
-                fold[j] += sampleLinear(cBuf, start + j) * weight;
-            }
+            FoldLinear::addRuns(fold, cBuf, start, cPeriod, weight);
             totalWeight += weight;
             epochs++;
         }
@@ -1307,7 +1306,7 @@ void AudioTracker::acfDecide() {
         const float step = plpFoldFractional ? periodF : static_cast<float>(bestPeriod);
         for (float start = static_cast<float>(ossCount - bestPeriod); start >= 0.0f; start -= step) {
             float weight = acfEpochWeight(epochs);
-            for (int j = 0; j < bestPeriod; j++) fold[j] += sampleLinear(ossLinear_, start + j) * weight;
+            FoldLinear::addRuns(fold, ossLinear_, start, bestPeriod, weight);
             totalWeight += weight;
             epochs++;
         }
@@ -1551,13 +1550,6 @@ float AudioTracker::acfEpochWeight(int k) {
     return w;
 }
 
-float AudioTracker::sampleLinear(const float* x, float idx) {
-    // Callers keep idx in [0, count - 1]: the newest epoch starts at an integer index, older ones lower.
-    const int i = static_cast<int>(idx);
-    const float f = idx - static_cast<float>(i);
-    return f > 0.0f ? x[i] + f * (x[i + 1] - x[i]) : x[i];
-}
-
 void AudioTracker::updatePlpAnalysis() {
     // --- 1. Use raw period from ACF (not BPM-smoothed) ---
     int patLen = plpBestPeriod_;
@@ -1619,7 +1611,7 @@ void AudioTracker::updatePlpAnalysis() {
                 float nnMean = 0.0f;
                 if (nnCount >= count) {
                     for (int j = 0; j < patLen; j++) {
-                        nnMean += sampleLinear(nnLinear_, start + j);
+                        nnMean += FoldLinear::sample(nnLinear_, start + j);
                     }
                     nnMean /= patLen;
                 }
@@ -1637,7 +1629,7 @@ void AudioTracker::updatePlpAnalysis() {
             // Collect this bin's value across all epochs
             int ep = 0;
             for (float start = static_cast<float>(count - patLen); start >= 0.0f && ep < actualEpochs; start -= step) {
-                epochVals[ep] = sampleLinear(epochFoldLinear_, start + j);
+                epochVals[ep] = FoldLinear::sample(epochFoldLinear_, start + j);
                 ep++;
             }
 
@@ -1723,9 +1715,7 @@ void AudioTracker::updatePlpAnalysis() {
             float nnWeight = 0.0f;
             float w = 1.0f;
             for (float start = static_cast<float>(nnCount - patLen); start >= 0.0f; start -= step) {
-                for (int j = 0; j < patLen; j++) {
-                    nnFold[j] += sampleLinear(nnLinear_, start + j) * w;
-                }
+                FoldLinear::addRuns(nnFold, nnLinear_, start, patLen, w);
                 nnWeight += w;
                 w *= decayFactor;
                 if (w < 0.01f) break;

@@ -791,7 +791,6 @@ private:
     void addBassSample(float bassEnergy);
     void pushRhythmSample(int src, float x);    // incremental ACF table (deferred apply)
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
-    static float sampleLinear(const float* x, float idx);  // x at a fractional index (interpolated)
     float acfEpochWeight(int k);                 // epoch k's recency weight in this decision's folds
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
     // a counted accent starts a cycle for rhythmSignals_; laterAccents: accents crossed after it in this frame

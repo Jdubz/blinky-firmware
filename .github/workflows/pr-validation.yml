@@ -690,6 +690,26 @@ jobs:
           echo "tatum mutant $m caught: $(grep -c FAIL build/tatum_mutant_$m.txt) check(s) failed"
         done
 
+    # The fractional fold (blinky-things/audio/FoldLinear.h): addRuns adds exactly what the per-sample fold adds,
+    # compared as bytes at every binade edge, on ties and at the folds' own starts, at -O1, -O2 and -Ofast; then each
+    # must-fail mutant (FOLD_MUTANT 1-2: one run per epoch, runs one sample into the next binade) must fail.
+    - name: FoldLinear unit tests and mutants (UBSan; -O1, -O2 and -Ofast)
+      run: |
+        mkdir -p build
+        for opt in -O1 -O2 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined,float-cast-overflow,float-divide-by-zero \
+            -fno-sanitize-recover=all -Iblinky-things tests/unit/test_fold_linear.cpp -o build/test_fold_linear
+          build/test_fold_linear
+        done
+        for m in 1 2; do
+          g++ -std=c++17 -Wall -Wextra -Werror -O1 -DFOLD_MUTANT=$m -Iblinky-things tests/unit/test_fold_linear.cpp \
+            -o build/test_fold_linear_m$m
+          if build/test_fold_linear_m$m > build/fold_mutant_$m.txt; then
+            echo "fold mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+          echo "fold mutant $m caught: $(grep -c FAIL build/fold_mutant_$m.txt) check(s) failed"
+        done
+
     # The pumping score (plan 4.19; blinky-things/audio/Pumping.h, the one implementation): known answers from each
     # case's construction and the event's frames from M3's definition in seconds, at -O1 and -Ofast, then each must-fail
     # mutant (PUMP_MUTANT 1-9) must fail them.
