@@ -622,12 +622,27 @@ private:
     static constexpr int ACF_TABLE_SLACK = 16;
     using RhythmAcf = SlidingAcf<OSS_BUFFER_SIZE, ACF_TABLE_MAX_LAG, ACF_TABLE_SLACK>;
     RhythmAcf acfTable_[3];                       // 0 = bass flux (OSS), 1 = bass energy, 2 = mic level
-    // Window head/tail sums of one source (RhythmAcf::prefixSums), cached per decision.
-    int64_t acfHead_[ACF_TABLE_MAX_LAG + 1] = {};
-    int64_t acfTail_[ACF_TABLE_MAX_LAG + 1] = {};
-    int acfPrefixSrc_ = -1;
-    int acfPrefixMaxLag_ = -1;
-    double acfSumOverN2_ = 0.0;
+    // Each source's window end sums (RhythmAcf::prefixSums), kept for the decision and extended as reads reach
+    // longer lags (acfCentered). One pool, a region per source: up to a bar's lags (tier 267) every source keeps its
+    // own, so pass 2 switching between sources rebuilds nothing; a source reading the whole table (the long-lag
+    // refinement) takes 405 entries and evicts the source it overlaps. The pool is the two head and tail arrays it
+    // replaced (2026-12-25).
+    static constexpr int ACF_PREFIX_POOL = 2 * (ACF_TABLE_MAX_LAG + 1);
+    static constexpr int ACF_PREFIX_REGION = ACF_PREFIX_POOL / 3;
+    int64_t acfPrefix_[ACF_PREFIX_POOL] = {};
+    int acfPrefixStart_[3] = {0, 0, 0};
+    int acfPrefixMaxLag_[3] = {-1, -1, -1};   // -1: none built for this window
+    double acfSumOverN2_[3] = {0.0, 0.0, 0.0};
+    // acfCentered's values this decision, direct-mapped by (lag, source): pass 2 reads a lag again within a few reads
+    // (rAt then rB, a refinement re-reading a peak), ~110 of ~450 reads a decision. Key src * 405 + lag, -1 empty.
+    static constexpr int ACF_MEMO = 128;
+    int16_t acfMemoKey_[ACF_MEMO];
+    float acfMemoVal_[ACF_MEMO] = {0};
+    void acfTablesChanged();                      // the tables' window moved: forget every sum and value read from it
+    static_assert(ACF_PREFIX_REGION > MAX_PATTERN_LEN + 3, "a bar's lags fit a source's prefix region");
+    static_assert(ACF_PREFIX_REGION + ACF_TABLE_MAX_LAG + 1 <= ACF_PREFIX_POOL, "source 1's whole table fits the pool");
+    static_assert(3 * (ACF_TABLE_MAX_LAG + 1) <= 32767, "memo key fits int16_t");
+    static_assert((ACF_MEMO & (ACF_MEMO - 1)) == 0, "memo size is a power of two");
 
     // === Tempo decision, spread over one acfPeriodMs cycle (runAcfJob) ===
     // Frame 0 snapshots the sources (linearized, mean-subtracted) and the ACF tables, and
@@ -677,6 +692,12 @@ private:
     // Pass 2's scoring parameters as at the snapshot: the job spreads over frames and the console can change them in
     // between, so every candidate of one decision is scored with one set (2026-12-08).
     float acfJobDecay_ = 0.0f;        // plpDecayRate
+    // The epochs' recency weights at acfJobDecay_ (acfEpochWeight): expf(-acfJobDecay_ * k), each computed once per
+    // decision, k < acfDecayCount_ (0 at the snapshot). 48 holds every epoch of a fold at a period above 16.5 frames
+    // (792 / 48); a later epoch's weight is computed as before.
+    static constexpr int ACF_DECAY_TABLE = 48;
+    float acfDecayTable_[ACF_DECAY_TABLE] = {0};
+    int acfDecayCount_ = 0;
     float acfJobPriorWidth_ = 0.0f;   // tempoPriorWidth
     float acfJobSyncScale_ = 1.0f;    // syncopatedCandidateScale
     uint32_t acfJobPass2Ticks_ = 0;  // this decision's pass 2 so far (cost clock ticks)
@@ -785,7 +806,7 @@ private:
     void addBassSample(float bassEnergy);
     void pushRhythmSample(int src, float x);    // incremental ACF table (deferred apply)
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
-    static float sampleLinear(const float* x, float idx);  // x at a fractional index (interpolated)
+    float acfEpochWeight(int k);                 // epoch k's recency weight in this decision's folds
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
     // a counted accent starts a cycle for rhythmSignals_; laterAccents: accents crossed after it in this frame
     void signalsCycle(float period, uint32_t laterAccents = 0);

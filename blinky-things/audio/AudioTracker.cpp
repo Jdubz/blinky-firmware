@@ -3,6 +3,7 @@
 #include "HostCostHook.h"
 #include "BpmJump.h"
 #include "SeedTemplates.h"
+#include "FoldLinear.h"
 #include <math.h>
 #include <string.h>
 
@@ -38,6 +39,7 @@ AudioTracker::AudioTracker(IPdmMic& pdm, ISystemTime& time)
 {
     g_profileTime = &time;
     RsProfile::now() = profileNow;
+    acfTablesChanged();   // the memo's keys start empty (-1)
 }
 
 AudioTracker::~AudioTracker() {
@@ -457,6 +459,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
             // step), all before a snapshot.
             const int n = startDecision ? -1 : (acfPlpDue() ? 1 : 3);
             for (int src = 0; src < 3; src++) acfTable_[src].applyPending(n);
+            acfTablesChanged();
             acfStageCost_[ACF_STAGE_UPDATE].add(costUs(costNow() - tu), time_.millis());
         }
     }
@@ -496,6 +499,7 @@ void AudioTracker::pushRhythmSample(int src, float x) {
         // the table at most 4 frames after a snapshot). Catch up and say so.
         BLINKY_ASSERT_ONCE(false, "AudioTracker: ACF table held past its slack");
         acfTable_[src].applyPending();
+        acfTablesChanged();
         acfTable_[src].push(RhythmAcf::quantize(x));
     }
 }
@@ -519,19 +523,41 @@ float AudioTracker::acfCentered(int src, int lag) {
         BLINKY_ASSERT_ONCE(false, "AudioTracker: ACF lag outside the table");
         return 0.0f;
     }
-    if (src != acfPrefixSrc_ || lag > acfPrefixMaxLag_) {
-        // Head/tail sums (O(maxLag)) up to the end of the lag range this read
+    // A value read before from this window: the same function of the same frozen table (acfTablesChanged).
+    const int key = src * (ACF_TABLE_MAX_LAG + 1) + lag;
+    const int slot = (lag * 3 + src) & (ACF_MEMO - 1);
+    if (acfMemoKey_[slot] == key) return acfMemoVal_[slot];
+    if (lag > acfPrefixMaxLag_[src]) {
+        // End sums (O(maxLag)) up to the end of the lag range this read
         // belongs to: pass 1 (beat lags), syncopation / bar refinement (up to a
         // bar), or long-lag refinement (the whole table).
         int maxLag = ACF_TABLE_MAX_LAG;
         if (lag <= ACF_MAX_LAG + ACF_STEP + 3) maxLag = ACF_MAX_LAG + ACF_STEP + 3;
         else if (lag <= MAX_PATTERN_LEN + 3) maxLag = MAX_PATTERN_LEN + 3;
         if (maxLag > t.count() - 1) maxLag = t.count() - 1;
-        acfSumOverN2_ = t.prefixSums(acfHead_, acfTail_, maxLag);
-        acfPrefixSrc_ = src;
-        acfPrefixMaxLag_ = maxLag;
+        // The source's region; the whole table doesn't fit one, so it runs into the next (source 2's ends the pool).
+        const int start = maxLag < ACF_PREFIX_REGION ? ACF_PREFIX_REGION * src
+                        : (src == 2 ? ACF_PREFIX_POOL - (ACF_TABLE_MAX_LAG + 1) : ACF_PREFIX_REGION * src);
+        const int from = (acfPrefixMaxLag_[src] >= 0 && acfPrefixStart_[src] == start) ? acfPrefixMaxLag_[src] : 0;
+        acfSumOverN2_[src] = t.prefixSums(acfPrefix_ + start, from, maxLag);
+        acfPrefixStart_[src] = start;
+        acfPrefixMaxLag_[src] = maxLag;
+        for (int other = 0; other < 3; other++) {
+            if (other == src || acfPrefixMaxLag_[other] < 0) continue;
+            const int oStart = acfPrefixStart_[other];
+            if (oStart < start + maxLag + 1 && start < oStart + acfPrefixMaxLag_[other] + 1)
+                acfPrefixMaxLag_[other] = -1;   // overwritten: rebuilt when read again
+        }
     }
-    return t.centered(lag, acfHead_, acfTail_, acfSumOverN2_);
+    const float v = t.centered(lag, acfPrefix_ + acfPrefixStart_[src], acfSumOverN2_[src]);
+    acfMemoKey_[slot] = static_cast<int16_t>(key);
+    acfMemoVal_[slot] = v;
+    return v;
+}
+
+void AudioTracker::acfTablesChanged() {
+    for (int src = 0; src < 3; src++) acfPrefixMaxLag_[src] = -1;
+    for (int i = 0; i < ACF_MEMO; i++) acfMemoKey_[i] = -1;
 }
 
 // Copy a circular buffer's last `count` samples, oldest first (two runs, no
@@ -680,8 +706,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
         for (int i = 0; i < count; i++) sources[src][i] -= mean;
     }
     // The tables hold the same window (all pending samples applied by the caller).
-    acfPrefixSrc_ = -1;
-    acfPrefixMaxLag_ = -1;
+    acfTablesChanged();
     for (int src = 0; src < 3; src++) {
         BLINKY_ASSERT_ONCE(acfTable_[src].pending() == 0 && acfTable_[src].count() == sourceCounts[src],
                            "AudioTracker: ACF table out of step with its source buffer");
@@ -991,6 +1016,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfJobGroups_ = groups;
     acfJobPhaseFrames_ = 0.0f;
     acfJobDecay_ = plpDecayRate;
+    acfDecayCount_ = 0;   // the weights are this decay's (acfEpochWeight)
     acfJobPriorWidth_ = tempoPriorWidth;
     acfJobSyncScale_ = syncopatedCandidateScale;
     acfJobPass2Ticks_ = 0;
@@ -1029,10 +1055,8 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         float totalWeight = 0.0f;
         int epochs = 0;
         for (float start = static_cast<float>(cCount - cPeriod); start >= 0.0f; start -= periodF) {
-            float weight = expf(-acfJobDecay_ * epochs);  // ~3-epoch half-life
-            for (int j = 0; j < cPeriod; j++) {
-                fold[j] += sampleLinear(cBuf, start + j) * weight;
-            }
+            float weight = acfEpochWeight(epochs);  // ~3-epoch half-life
+            FoldLinear::addRuns(fold, cBuf, start, cPeriod, weight);
             totalWeight += weight;
             epochs++;
         }
@@ -1305,8 +1329,8 @@ void AudioTracker::acfDecide() {
         // read between samples; at the integer period each older epoch drifted (period - integer) frames.
         const float step = plpFoldFractional ? periodF : static_cast<float>(bestPeriod);
         for (float start = static_cast<float>(ossCount - bestPeriod); start >= 0.0f; start -= step) {
-            float weight = expf(-acfJobDecay_ * epochs);
-            for (int j = 0; j < bestPeriod; j++) fold[j] += sampleLinear(ossLinear_, start + j) * weight;
+            float weight = acfEpochWeight(epochs);
+            FoldLinear::addRuns(fold, ossLinear_, start, bestPeriod, weight);
             totalWeight += weight;
             epochs++;
         }
@@ -1539,11 +1563,15 @@ void AudioTracker::rsSpan(int stage, uint32_t ticks, bool clean) {
     if (!clean) rsFrameDirty_ = true;
 }
 
-float AudioTracker::sampleLinear(const float* x, float idx) {
-    // Callers keep idx in [0, count - 1]: the newest epoch starts at an integer index, older ones lower.
-    const int i = static_cast<int>(idx);
-    const float f = idx - static_cast<float>(i);
-    return f > 0.0f ? x[i] + f * (x[i + 1] - x[i]) : x[i];
+// Epoch k's weight in pass 2's and the accent fold's recency weighting: expf(-acfJobDecay_ * k), the expression both
+// computed for every epoch of every candidate (~300 expf a decision), so the same float. Each k is computed once per
+// decision and kept (the folds count k up from 0 one at a time); a k past the table is computed as before. One value
+// per call on purpose: a fill loop could be vectorized with another expf (glibc's SIMD expf under -Ofast on the host).
+float AudioTracker::acfEpochWeight(int k) {
+    if (k < acfDecayCount_) return acfDecayTable_[k];
+    const float w = expf(-acfJobDecay_ * k);
+    if (k == acfDecayCount_ && k < ACF_DECAY_TABLE) acfDecayTable_[acfDecayCount_++] = w;
+    return w;
 }
 
 void AudioTracker::updatePlpAnalysis() {
@@ -1607,7 +1635,7 @@ void AudioTracker::updatePlpAnalysis() {
                 float nnMean = 0.0f;
                 if (nnCount >= count) {
                     for (int j = 0; j < patLen; j++) {
-                        nnMean += sampleLinear(nnLinear_, start + j);
+                        nnMean += FoldLinear::sample(nnLinear_, start + j);
                     }
                     nnMean /= patLen;
                 }
@@ -1625,7 +1653,7 @@ void AudioTracker::updatePlpAnalysis() {
             // Collect this bin's value across all epochs
             int ep = 0;
             for (float start = static_cast<float>(count - patLen); start >= 0.0f && ep < actualEpochs; start -= step) {
-                epochVals[ep] = sampleLinear(epochFoldLinear_, start + j);
+                epochVals[ep] = FoldLinear::sample(epochFoldLinear_, start + j);
                 ep++;
             }
 
@@ -1711,9 +1739,7 @@ void AudioTracker::updatePlpAnalysis() {
             float nnWeight = 0.0f;
             float w = 1.0f;
             for (float start = static_cast<float>(nnCount - patLen); start >= 0.0f; start -= step) {
-                for (int j = 0; j < patLen; j++) {
-                    nnFold[j] += sampleLinear(nnLinear_, start + j) * w;
-                }
+                FoldLinear::addRuns(nnFold, nnLinear_, start, patLen, w);
                 nnWeight += w;
                 w *= decayFactor;
                 if (w < 0.01f) break;
