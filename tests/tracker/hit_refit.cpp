@@ -349,6 +349,17 @@ int fitMain(const Args& a) {
     std::printf("%s", line("C nested floor: refit vs shipped", pc).c_str());
     const pls::Summary sfs = pls::summarize(sfC, sfToday);
     std::printf("soft F, C refit at its floor - shipped at floor 1: %s\n", pls::summaryLine(sfs).c_str());
+    // the calibration beside the ranking: mean p on the true and the false candidates, held out (A, floor 1)
+    double pt = 0, pf = 0, st = 0, sf = 0;
+    long long nt = 0, nf = 0;
+    for (const auto& f : A)
+        for (size_t i = 0; i < f.held.p.size(); i++) {
+            if (f.held.truth[i] == 1) pt += f.held.p[i], st += f.held.ship[i], nt++;
+            else if (f.held.truth[i] == 0) pf += f.held.p[i], sf += f.held.ship[i], nf++;
+        }
+    std::printf("mean p, A held out (floor 1): true %.3f refit / %.3f shipped; false %.3f / %.3f (%lld true, %lld false)\n",
+                pt / static_cast<double>(nt), st / static_cast<double>(nt), pf / static_cast<double>(nf),
+                sf / static_cast<double>(nf), nt, nf);
     std::printf("\nfinal (every track): floor %g, lambda %g, pumping %s\n", fin.floor, fin.lambda, fin.pump ? "on" : "off");
 
     Value rep = Value::object();

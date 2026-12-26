@@ -3627,11 +3627,45 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 
 **Cost:** no new state. `SnareScore`'s pending candidate keeps its refit flag in padding; `SnareCtx` is passed by reference; the refit's weights are constexpr tables in flash (2 × 52 floats). `rsBytes` stays 5112 B, `sizeof(SnareScore)` 480 B. CPU: on, the shadow's line falls, so more candidates are scored; the cost per candidate is today's. Measured below.
 
-**Tests (as built):**
+**Tests:**
 - `tests/unit/test_snare_score.cpp` (−O1 and −Ofast, UBSan): off is today's whatever the refit holds; on, zero column weights give exactly the bias's p, the pumping terms count only when the refit has them, each on its own term, the identity refit is today's, and the event's p never moves; a candidate keeps the weights it started with; the host table replaces the header's; the size holds. `SRC_MUTANT` 1–4 must fail them (CI).
 - `tests/tracker/test_hit_refit.cpp` (−O0, −O2, ASan + UBSan; `test_hit_refit.sh`, CI): the fit recovers a known logistic on a raw scale far from standard (weights, bias with the means, calibration), λ → ∞ leaves the bias at the prevalence's logit, minor hits are left out; AUROC and its ties, soft F, pooled AUROC and within-track wins; a separator only the held-out track has is not found held out, a shared one is; the inner choice picks the other tracks' floor where the held-out track alone would flip it; pumping's rule; the header round trip and the check against a changed weight or bias; the PCM delay of a synthetic recording to 10 ms and its clock. `HRF_MUTANT` 1–9 must fail them: the fit sees the held-out track, the header check ignores the weights, the floor chosen with the held-out track, pumping kept without the AUROC gain, the raw-scale bias without the means, an AUROC tie a win, the bias penalised, soft F with the minor hits, the shift's sign. Then `--check-header` passes on the committed header and refuses a copy with one weight changed.
 - **L4:** with the switch absent and with `--soft-recall=off`, byte-identical to staging on all 18 reviews for every variant (4f's and 4e's dump list). With `--soft-recall=on` at the bootstrap refit, the records are byte-identical too.
 - `restored_402.patch` still applies.
+
+**As built (2026-12-26):**
+- **L4:** with the switch absent and with `--soft-recall=off`, byte-identical to staging `9e38b18` on all 18 reviews for every variant (default, K, K_freeze, K_hold, K_snare, K_soft, K_gate, K_mem, K_q): rows, records, `--pl-dump`, the gate, signals, S3, pattern, ACF, phase, frame, verifier, snare, memory, S5, phase-S5, tatum, pumping, slot and level dumps, 162 of 162; and under K_gate with `--verifier-vote=early`, `--verifier-vote=wait` and `--phase-s5=on` (the vote and phase-S5 dumps among them), 54 of 54. With `--soft-recall=on` and the bootstrap header, rows and records byte-identical to staging under K_soft and K_gate, 36 of 36.
+- **On:** 36 UBSan runs (the 18 reviews × K_soft at floor 0.35 with pumping terms, K_gate at floor 0.5 with `--verifier-vote=early`) finished clean.
+- **Unit tests:** `test_snare_score` passes at −O1 and −Ofast, and `SRC_MUTANT` 1–4 each fail it. `test_hit_refit.sh` passes at −O0, −O2 and under ASan + UBSan, `HRF_MUTANT` 1–9 each fail it, and the header check passes and refuses a changed copy. `restored_402.patch` applies.
+- **Cost:** `rsBytes` 5112 B and `sizeof(SnareScore)` 480 B, both unchanged. On the build host (TSC, medians of 4000), a frame of the snare score costs about 440 cycles without a candidate, about 3 700 at a candidate's start and 980 at its decision, with or without the refit. So a candidate costs what it costs today, and the worst frame (one start and one decision) is today's. Only the candidates' rate moves: not at all at floor 1; on dubstep, the review with the most, +43% at 0.65 and +161% at 0.35.
+
+**The fit on clean audio (2026-12-26; `hit_refit`, the 18 reviews, −50 dB):**
+
+| Held out, pooled AUROC [95% by track] | Refit | Shipped | Gain | Within-track wins |
+|---|---|---|---|---|
+| A: floor 1, no pumping | 0.861 [0.820, 0.903] | 0.861 | +0.000 [−0.033, +0.034] | 12 / 18 |
+| B: floor 1, +pumping against without | 0.863 | 0.861 | +0.002 [−0.003, +0.007] | 7 / 18 |
+| C: the nested floor | 0.860 | 0.861 | −0.001 [−0.033, +0.033] | 12 / 18 |
+
+- **Pumping: not kept** (B's interval reaches below 0). The header has no pumping terms.
+- **The floor:** the inner choice kept 1 on 16 of the 18 folds, and 0.65 on dnb-energetic-breakbeat and dubstep. The final model: floor 1, λ 100.
+- **The ranking doesn't move; the calibration does.** Held out at floor 1, the mean p on the true candidates is 0.698 refit against 0.499 shipped, on the false ones 0.284 against 0.110 (47% of the candidates are true on clean audio). Soft F, refit at its floor against shipped at floor 1: +0.099 [+0.069, +0.129], 17/1. The shipped weights came from the chips' recordings, so on clean audio they under-weight every candidate.
+
+**The screen on clean audio (2026-12-26; `softrecall_study`, the held-out folds):**
+
+| Row | PL_f, bar null (primary) | Won / lost | Holm p | rot-16ths (secondary) |
+|---|---|---|---|---|
+| **K_soft +D2 − K_soft** | **+0.054 [+0.025, +0.085]** | 15 / 3 | **0.004: passes** | +0.048 [+0.018, +0.081], BH q 0.014 |
+| **K_gate +D2 − K_gate** | **+0.026 [+0.005, +0.054]** | 10 / 2 | **0.034: passes** | +0.020 [−0.001, +0.047], BH q 0.130 |
+| K_soft +D2 − K_gate (secondary) | +0.105 [+0.054, +0.165] | 15 / 3 | | BH q 0.001 |
+
+- **Identity:** every +D2 row's picks and cycle calls are its base row's, 36 of 36, so drum F is unchanged exactly.
+- **Losers:** dubstep −0.030 (both variants; one of the two tracks whose fold took floor 0.65), edm-trap-electro −0.036 (both), techno-minimal-emotion −0.058 (K_soft).
+- **Reading it:** the gain is the refit's calibration on clean audio, not a lower floor (floor 1 on 16 of 18) or a better ranking (AUROC unchanged). The shipped weights were fitted on the chips' recordings, where they may already be calibrated. So clean audio can't decide this design: the recordings' fit and screen do.
+
+**On the chips' recordings:** pending. Capture 3910416955ad failed before it recorded (no staging build of its sha yet); its re-run, job 1580900493f5, is queued on the box behind the PR queue.
+- **The D1 × D2 2×2:** pending until Design 1 merges.
+- **The header:** stays the bootstrap (floor 1, the shipped weights, no pumping) until the recordings' fit. A clean-audio refit is not what the chips hear, and the header ships to both.
 
 ### 5.4 Loops: each one and why it is safe
 
