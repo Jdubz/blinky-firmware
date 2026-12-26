@@ -6,6 +6,7 @@
 //          so the kick intervals are 1.5, 1.5 and 1 beats), closed hats on every 16th. Today's choice holds 1.5 beats
 //          (or its multiples) on most decisions; the hats' grid is the beat's binary subdivision, which contradicts it.
 //   BARE   the same kicks with no hats: no tatum.
+//   STOP   SYNC for 30 s, then the same kicks with no hats: the tatum goes once its 4.1 s window has passed the last hat.
 // Each decision's period (the harness's --tatum-period-dump: today's choice, H2's decision) is read against the true
 // beat B: "whole beats" when P / B is within 4% of a whole number 1..8 (any metre: three beats count), "cross-family"
 // otherwise. From 8 s (the tatum's window and the tracker's warm-up), seeds 0-3:
@@ -15,6 +16,8 @@
 //      a tenth of off's;
 //   3. BARE, beat and period: the tatum is absent at every decision, and every row of the harness's output equals the
 //      run with the switch off, byte for byte (today's choice kept where there is no tatum).
+//   4. STOP, beat: from 36 s (the last hat at 30 s, the window 4.1 s, a 2 s margin) the tatum is absent at every
+//      decision and H2's decision is today's (no stale tatum).
 // The same with --tatum-period=period on SYNC (2) is reported, not tested.
 //   g++ -std=c++17 -O2 -Wall -Wextra -Werror -Itests/tracker tests/tracker/tatum_period_scene.cpp -o build/tatum_period_scene
 //   build/tatum_period_scene --harness build/tracker_harness [--seeds 0,1,2,3] [--keep DIR] [--expect pass|fail]
@@ -39,7 +42,7 @@ constexpr double FRAMES_PER_S = 62.5;
 constexpr double FROM_S = 8.0;
 constexpr double TOL = 0.04;
 
-std::vector<double> synth(bool hats, uint64_t seed) {
+std::vector<double> synth(bool hats, uint64_t seed, double hatsUntil = 60.0) {
     gate::Noise rng(0x7A7A11ull * 1000003ull + seed);
     const std::vector<double> K = scene::kick(rng), H = scene::hat(rng);
     const double beat = 60.0 / BPM, bar = 4.0 * beat, step16 = beat / 4.0;
@@ -48,7 +51,8 @@ std::vector<double> synth(bool hats, uint64_t seed) {
         const double t0 = b * bar;
         for (int st : {0, 6, 12}) m.hit(K, t0 + st * step16);
         if (hats)
-            for (int st = 0; st < 16; st++) m.hit(H, t0 + st * step16);
+            for (int st = 0; st < 16; st++)
+                if (t0 + st * step16 < hatsUntil) m.hit(H, t0 + st * step16);
     }
     return m.render();
 }
@@ -183,7 +187,19 @@ int main(int argc, char** argv) {
                             present, acted, same ? "equal to" : "DIFFERENT from");
                 c3 = c3 && present == 0 && acted == 0 && same;
             }
-            pass = pass && c1 && c2 && c3;
+            gate::writePcm(sd + "_stop.pcm", synth(true, static_cast<uint64_t>(seed), 30.0));
+            harness(h, sd + "_stop_beat", sd + "_stop.pcm", "beat");
+            int after = 0, present = 0, notToday = 0;
+            for (const auto& l : readDump(sd + "_stop_beat.tp")) {
+                if (l.t < 36.0) continue;
+                after++;
+                present += l.tau > 0.0 || l.action != 1;
+                notToday += l.h2 != l.unfiltered;
+            }
+            const bool c4 = after > 0 && present == 0 && notToday == 0;
+            std::printf("seed %d STOP beat: %d decisions from 36 s, tau present or not absent on %d, H2 not today's on %d: "
+                        "%s\n", seed, after, present, notToday, c4 ? "ok" : "FAIL");
+            pass = pass && c1 && c2 && c3 && c4;
         } catch (const std::exception& e) {
             std::fprintf(stderr, "ERROR seed %d: %s\n", seed, e.what());
             error = true;

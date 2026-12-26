@@ -3525,6 +3525,8 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
   - off: today's choice is cross-family on at least a third of the decisions;
   - beat: τ present on at least 90% and within 2% of the 16th, every decision H2 acted on in whole beats, the cross-family share at most a tenth of off's;
   - the same kicks without hats: τ absent at every decision, and the rows byte-identical to off, for both modes.
+  - hats stopping at 30 s: from 36 s τ absent at every decision and H2's decision today's (no stale τ);
+  - harness mutants 3 and 4 must fail the scenes (through the invariants); 1, 2 and 5 change nothing there and are the unit tests'.
 - **L4:** with the switch absent and with `--tatum-period=off`, byte-identical to staging on all 18 reviews for every variant (default, K, K_freeze, K_hold, K_snare, K_soft, K_gate, K_mem, K_q): rows, records, `--pl-dump`, the gate, signals, S3, pattern, ACF, phase, frame, verifier, memory, tatum and tatum-decision dumps, and stderr but for the off run's own `[TATUM-PERIOD]` line.
 - `restored_402.patch` still applies.
 
