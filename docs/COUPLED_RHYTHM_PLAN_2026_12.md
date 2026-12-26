@@ -90,7 +90,7 @@ Everything else is reported only:
 | Q → lock | Q and `repPred` choose or weight the lock's predictors, in place of K_gate's switch-rate proxy. **Built, reported only** (§5.3b: K_soft while Q < 0.5, else K_snare, as `K_q`, `plvariant` 7). Host screen 2026-12-25: primary +0.035, CI [+0.003, +0.076], 11 won and 5 lost, sign-flip p 0.061: the bar met, so a chip job against K_gate decides. Most of the gain is K_q reading K_soft (82% of cycles against K_gate's 52%) on steady techno and trance; trance-party −0.05. **Chip job a61a7dd32dc8: not met** (ESP32-S3 −0.027 [−0.052, −0.001], nRF52840 −0.001). Not adopted; K_gate stays | PL |
 | 4c | S1's lock as the cycle the fold and the lock signal read. **Built behind a host switch 2026-12-25** (§5.3c: `S1Cycle.h` in AudioTracker's decision, `--s1-cycle`; S1 keeps reading the unfiltered decision). Host screen 2026-12-25: primary (K_q +4c − K_q) +0.002, CI [−0.007, +0.010], 9 won and 7 lost, sign-flip p 0.71: not met, inside the noise. Family flips 9.4 → 3.6 a minute, but PL flat: dubstep −0.048 (a held wrong family), garage +0.046, trap +0.027; K_q's K_soft share unchanged (0.815 → 0.817). No chip setting | PL, switches a minute |
 | 4b | The slot cache of S3's posteriors: recall by prediction, seeding S3 (add, replace) or K_mem's fourth memory C (mem). **Built behind a host switch 2026-12-25** (§5.3d: `SlotCache.h` in RhythmSignals, `--slot-cache`; R6 +80 B). Host screen 2026-12-25: break rows not met (add PL15_f +0.010, replace +0.015, mem +0.006, each Holm p ≥ 0.75; τ not slower); whole track K_mem b=7 +4b add − K_mem b=7 −0.001 [−0.003, +0.001]. It acts rarely (16 seeds on 9 tracks), since S3 survives the breaks. No chip job | PL15, τ |
-| 4d | The picker's pattern bias scaled by Q, shaped by S3's `p_b` | Drum precision without recall loss |
+| 4d | The picker's pattern bias scaled by Q, shaped by S3's `p_b`. **Built behind a host switch 2026-12-26** (§5.3e: `PatternBias.h` in the picker, `--bias-q`; Q in place of conf, capped at today's 1.3, `p_b` one-sided; R6 unchanged). Host screen 2026-12-26: primary (4d q − today) onDrum −0.002 [−0.005, +0.000], kickR50 −0.000, snareR50 +0.001: not met, neither moves; qpb trades precision −0.003 for recall +0.002; β 0.6 onDrum +0.008 [+0.002, +0.014] (Holm p 0.08), but at equal strength Q's gate loses to conf's (−0.009): its gain is the strength. The bias helps on 17 of 18 tracks (today − off drumF +0.012), low-Q ones included, so the gate removes help. PL records byte-identical (198 of 198). No chip setting | Drum precision without recall loss |
 | 4f | Phase correction weighted by S5, with a bounded gain and its stability test (loop L7) | T2, PL |
 | 4e | The verifier as a vote | Its design doc's gates |
 
@@ -3133,6 +3133,102 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
   - It acts too rarely on these reviews to move the lock. Their sections mostly return through breaks that S3 survives, the Q gate closes on 5 tracks, and a seed of 2 pseudo-cycles is soon outweighed by S3's own counts.
   - Replace's gains sit on two tracks where S3 carries K_mem (more than half the weight on 100% and 86% of cycles). Replace moves weight from S3 to F there (minimal-emotion's F share 0.00 → 0.06, dub-groove's 0.14 → 0.20). That is §5.3's finding that S3 is over-weighted, not a section recalled.
 - **By the rule, no chip job.** The switch stays a host row for part C's combination. K_mem and K_q, the rules 4b reaches the lock through, lost on the chips (job a61a7dd32dc8). A chip job for 4b would need either rule adopted first, or the chips' setting built.
+
+### 5.3e 4d: the picker's pattern bias scaled by Q, shaped by S3's `p_b` (part B; designed 2026-12-26, before any number)
+
+**What was found before.**
+- **The bias today** (§2, B4–B5; `AudioTracker::pickOnset`): the picker's δ × (1 + 0.3 · conf · (1 − v)) above conf 0.3. conf is the PLP confidence (ACF strength × signal presence × NN agreement, smoothed), and v the bass-flux fold's pattern at the current phase.
+- **D2** (§4.2, §9 "D2"): the bias helps, mean drum F +0.010, all through precision (techno-deep +0.055). It costs a little on dubstep and trap (−0.011, −0.015), through kick recall, and about 0.02 in the T3-wrong windows of the two minimal techno tracks. It is active where the pattern is wrong: dnb-liquid 92% of the time, with 68% of those windows wrong. conf measures periodicity, not whether the pattern holds.
+- **The owner:** the pattern bias is wanted. Tune it, don't remove it (CLAUDE.md, "Task is Drum-Hit Detection").
+
+**Precedent** (`COUPLED_RHYTHM_LITERATURE_2026_12.md`, verified):
+- Krebs, Böck & Widmer (ISMIR 2013) put the rhythm pattern in the observation model, one onset distribution per bar position. A pattern is a position-dependent prior on onsets.
+- Vogl et al. (ISMIR 2017): beat context helps drum transcription when the beat estimate is good, and the gain vanishes at beat F ≈ 47. A prior is worth what its trust is.
+- Gillet & Richard (ISMIR 2007): a sequence model trained on the piece's own first pass gained BD +1.4 to +2.2 and SD +0.5 to +1.6 F, and style models lost. Gains stay modest because most errors sit far from the decision boundary: **a prior can only fix marginal peaks.** Paulus & Klapuri (ICME 2003) found the same size with periodic N-grams (4.7–7.6% relative). So 4d's effect is expected to be small, a point or two of precision at most.
+- Holzapfel et al. (IEEE TASLP 2012) and Degara et al. (2012): a measured reliability of the rhythm estimate predicts where it fails, and can gate what reads it.
+
+**The rule** (`blinky-things/audio/PatternBias.h`, in `AudioTracker::pickOnset`; a host switch first, the harness's `--bias-q`; a chip setting only if the host screen passes):
+- **Q replaces conf.** The bias is 1 + min(β · Q · (1 − v), 0.3), β = `onsetPatternBias` (0.3).
+  - Q is RhythmSignals' trust (§4.11): the min of two monotone maps fitted as P(the next cycle's kicks are predicted). It is a probability that the pattern holds, so it is the weight of an ε-contaminated prior (Berger, *Statistical Decision Theory and Bayesian Analysis*, 1985, §4.7): π = Q · π_pattern + (1 − Q) · π_flat. That prior moves the picker's threshold, to first order, linearly in Q and in the pattern's deficit (1 − v). That is today's form with Q where conf was.
+  - No 0.3 floor: Q is calibrated, and Q = 0 is the flat prior. Until Q has a value there is no bias.
+  - Q is read as of the previous frame (the picker runs before RhythmSignals' frame step): causal.
+  - On the 18 reviews (staging's rows, before any drum number), the mean suppression term is close either way: today's conf · (1 − v) above 0.3 averages 0.26 over the tracks, and Q · (1 − v) 0.22 (read from the rows' `beat_trust`, Q × presence). So β = 0.3 changes where the bias acts more than how much. Q is far below conf on techno-minimal-01 (0.04 against conf 0.39 active 95% of the time), trap (0.20 against 0.43), dnb-liquid (0.12 against 0.33) and goa, and close to it on techno-deep, trance-party and machine-drum.
+- **The bound is the override** ("a strong onset overrides", phase 4's 4d). With the threshold at mean + δ × bias, an ODF value at least 1.3 δ above its local mean passes wherever it falls, whatever Q and the pattern say. 1.3 is today's largest bias at the default (β 0.3, conf 1), so no onset that passes today's strongest bias is ever refused. In this picker an override on activation strength is the same thing (the activation is a function of (o − mean)/δ), so the cap is the whole rule. At β = 0.3 it never binds; at β = 0.6 (the tuning row) it does.
+- **The shaping by `p_b`** (`--bias-q=qpb`, a row): v becomes max(v, p_b), with p_b S3's kick posterior at the current phase.
+  - The bin is the one S3 would learn a kick at this phase into (lround(phase × nb), the last half bin wrapping to bin 0), and the read is the largest of it and its two neighbours, as `repPred`'s ic reads a kept hit.
+  - It is read only while S3 holds a cycle of the period in force, within 4% (`ratioOne`); otherwise its bins index another cycle.
+  - It is one-sided: S3 only lowers the bias where it expects a kick, never raises it. Kick recall is what the bias costs on dubstep and trap (D2). S3 holds kicks only, so it can't shape the bias where it expects nothing: raising the bias there would suppress the snares.
+  - S3's counts come from the un-biased kick events, so loop L4 (§5.4) stays open. S3's alignment defect after a re-referenced cycle (§5.3, "The first screen") can only protect a wrong bin, which costs precision and never recall.
+- **What it replaces:** if a row is adopted, conf's term and its 0.3 floor go from the bias in the same change (CLAUDE.md: replace mechanisms, don't add to them). `plpConfidence_` would then read nothing in the picker. It still gates the tracker's own pattern slots (B11), so it stays.
+
+**The chips' sound.** Host clean-audio gains reversed on the chips three times (K_soft, K_mem, K_q), and Q's inputs read lower through the ESP32-S3's mic (`repPred` 0.34 against 0.52 on goa, §9 "4a"). For 4d that error has one direction: a lower Q means a weaker bias, which moves toward the un-biased picker. Recall is kept and the precision gain shrinks. The worst case on a chip is about D2's bias-off result (mean drum F −0.010), not a new loss. The cap bounds any harm whatever Q reads. The box chip job decides; it reports Q's mean per chip beside the drum metrics.
+
+**Cost:** the switch off runs today's code exactly. Q mode adds a read of Q and a min per frame; `qpb` adds S3's bin (a multiply and a round) and three posteriors (three divisions). It adds no state: R6 stays at 5 108 B and AudioTracker's size is unchanged. Measured on the host in cycles below.
+
+**Loops.** Q → bias → picks is open: the picks are output only (the LEDs' onsets, the record stream and the verifier's reported `vp`), and no estimator reads them (R3). So the pattern lock signal can't move, and the screen checks that rather than assuming it.
+
+**Tests (as built):**
+- `tests/unit/test_pattern_bias.cpp`, known answers by construction at −O1 and −Ofast:
+  - today's rule (the exclusive 0.3 floor, v clamped);
+  - 4d's rule (no Q, Q = 0, Q 0.2 without a floor, the cap at β 0.6, Q clamped);
+  - Q read from RhythmSignals, never conf (none before Q has a value, whatever conf says);
+  - `p_b` through RhythmSignals' S3 on a 64-frame kick drive: the bin and its neighbours at 0, 8.6, 4, 9.6, 30.6 (across the wrap) and 31.7; read within 4% (66), not at 70 or ×2; nothing before S3 holds a cycle;
+  - the shaping (it lowers the bias at a predicted kick and never raises it; Q mode reads no `p_b`).
+- `PB_MUTANT` 1–8 must fail them, wired into CI: Q read as conf, the 0.3 floor on Q, no cap, shaping by min, `p_b` off its period, no neighbours, the bin by floor, Q mode shaped.
+- Harness invariants on every run, any mode (exit 1):
+  - off: the bias is today's rule;
+  - on: the bias is the rule recomputed in the harness from RhythmSignals' trust as the picker read it, the pattern and S3's counts, within [1, 1.3];
+  - `q` reads no `p_b`; `qpb` reads it exactly where S3 holds this period's cycle, at the same bins, and never biases more than `q` at the same inputs.
+- L4: the switch absent and `--bias-q=off`, byte-identical to staging on all 18 reviews for every variant.
+- `restored_402.patch` still applies.
+- `pls::holm` moved into `study_stats.h` (pl_study's own copy before), with known answers and `PLS_MUTANT` 13.
+
+**The host screen** (pre-registered here before any number; C++ `tests/tracker/bias_study.cpp`, the 18 reviews, 60 fps, loop jitter 0.25, seed 1, −50 dB, from the warm-up):
+- **Rows:**
+  - today (the chips' rule);
+  - **4d q** (the primary);
+  - 4d qpb;
+  - 4d q at β 0.6 under the same cap (the tuning row: stronger where trusted, the same override);
+  - off (β 0, D2's reference).
+- **Scoring:** the corpus's C++ drum scorer (`score_drums`, the corpus gate's metrics), every row at today's row's lag, so the rows differ only in their detections. Per track: onDrum (the share of detections on a kick or snare: the precision), kickR50, snareR50, drumF, loneHat.
+- **Primary, each 4d row − today, paired over the reviews** (mean, paired bootstrap 95% CI with 10 000 seeded resamples, exact sign-flip p, won and lost). A row passes with both of:
+  - **precision:** onDrum's mean > 0, its CI's lower end > 0, and its sign-flip p Holm-adjusted over the three 4d rows ≤ 0.05;
+  - **no recall loss:** kickR50's and snareR50's CI lower ends each ≥ −0.01 (non-inferiority, a margin of one point: a third of the bias's own largest per-track recall cost in D2, trap's −0.032).
+- **Secondary** (Benjamini–Hochberg, none decides): drumF and loneHat of each 4d row − today; drumF of each row − off (today − off is D2 on today's build).
+- **PL:** every row's pattern lock record must be byte-identical to today's: under K_gate for every row, and under K_q and K_mem b = 0 (the best host rows) for each 4d row. PL_f's difference is then exactly 0. Any difference fails the study.
+- **Reported per track:** the mean bias used and today's at the same inputs, the shares of frames biased, Q's share and mean, and `p_b`'s share.
+- **What follows:**
+  - a row that passes gets its chip setting built, and a box job on both chips decides (the same rule per chip);
+  - a row that misses is judged on its mechanism per track ("Judge near-misses on evidence"), stays a host row for part C's combination, and nothing is retired.
+
+**As built (2026-12-26):**
+- **L4:** with the switch absent and with `--bias-q=off`, byte-identical to staging `54c0aac` on all 18 reviews for every variant (default, K, K_freeze, K_hold, K_snare, K_soft, K_gate, K_mem, K_q): rows, records, `--pl-dump`, the gate, signals, S3, pattern, ACF, phase, frame, verifier and memory dumps, 162 of 162.
+- **On:** 90 UBSan runs (the 18 reviews × off, q, qpb, q at β 0.6, and qpb under K_q) finished with every invariant held.
+- **Unit tests:** pass at −O1 and −Ofast, and `PB_MUTANT` 1–8 each fail them. `restored_402.patch` applies, and its harness builds.
+- **Cost** (the build host, TSC cycles per picker evidence frame, the median of 101 batches, best of three runs): today's rule 6, q 6–9, qpb 55–66 (S3's bin and three posteriors). That is under 1 µs on the nRF52840, against its 16 ms frame. No state: R6 stays at 5 108 B.
+
+**The host screen (2026-12-26; `bias_study`, the 18 reviews, run on the build host).** No row passes.
+
+| row − today | onDrum (precision) | kickR50 | snareR50 | drumF | loneHat (lower is better) |
+|---|---|---|---|---|---|
+| **4d q** (the primary) | −0.002 [−0.005, +0.000], 8 won, 9 lost, Holm p 0.16 | −0.000 [−0.002, +0.001] | +0.001 [+0.000, +0.003] | −0.002 [−0.004, +0.000] | +0.004 [−0.000, +0.009] |
+| 4d qpb | −0.003 [−0.005, −0.001], 6 won, 11 lost, Holm p 0.08 | +0.002 [−0.001, +0.004] | +0.002 [+0.000, +0.003] | −0.002 [−0.004, −0.000] | +0.007 [+0.003, +0.011] |
+| 4d q, β 0.6 | +0.008 [+0.002, +0.014], 13 won, 4 lost, Holm p 0.08 | −0.005 [−0.009, −0.002] | −0.003 [−0.007, +0.001] | +0.006 [+0.001, +0.011] | −0.019 [−0.034, −0.006] |
+
+- **Primary, not met:** 4d q changes neither precision nor recall (each interval within ±0.005).
+- **qpb does what its shaping was built to do, at the cost of precision:** recall rises slightly on both drums, and precision and lone hats get slightly worse.
+- **β 0.6 meets everything but Holm.** Its precision gain has an interval above 0 (Holm p 0.079 against 0.05), and both recalls stay inside the −0.01 margin (kick's lower end −0.009). Read as a near miss, its mechanism decides, below.
+- **Secondary** (BH over 10): every row beats off on drumF (BH q ≤ 0.001). Today − off is +0.012 [+0.006, +0.019], with 17 tracks won and none lost: D2 on today's build, now with no track down (trap +0.002, dubstep 0.000). The 4d rows − off: q +0.010, qpb +0.010, β 0.6 +0.018.
+- **PL:** all 198 records are byte-identical to today's (K_gate for every row; K_q and K_mem b = 0 for each 4d row), so PL_f's difference is exactly 0, as R3 says it must be.
+- **Mechanism** (means over the tracks):
+  - the mean bias is 1.076 today against 1.062 under q, so Q moved where the bias acts more than how much (as the pre-registration expected);
+  - Q is 0.226 on average; it has a value on 99.5% of frames, and `p_b` is read on 71% of them.
+  - **Where Q moved the bias, it took away help.** The bias helps on nearly every track (today − off: 17 won, 0 lost), including the low-Q ones. techno-minimal-01 (Q 0.04): under q its bias is almost off (1.010 against 1.093), and drumF falls to off's (0.4315 against today's 0.4395 and off's 0.4307). The same on trance-infected (Q 0.16, −0.004), dnb-liquid (Q 0.11, −0.013) and goa (−0.003). Where Q is high it adds a little: techno-deep +0.003, trance-party +0.003, afrobeat +0.003. On trap (Q 0.19), the weaker bias recovered kick recall (+0.005, D2's cost) but lost more precision (−0.007).
+  - This is Gillet & Richard's finding: a prior can only fix marginal peaks, and those are spread over every track, steady or not. The harm D2 saw in the T3-wrong windows (about −0.02 on the minimal tracks) is smaller than the help in their right windows, and Q didn't separate the two here.
+- **β 0.6's gain is its strength, not Q** (two rows added after the numbers above, reported and not tested; `bias_study`'s "POST-HOC"):
+  - 4d q at β 0.6 − today's rule at β 0.6: onDrum −0.009 [−0.015, −0.004] (1 won, 16 lost), drumF −0.007 [−0.012, −0.003]. At equal strength, Q's gate loses to conf's.
+  - today's rule at β 0.6 − today: onDrum +0.017 [+0.009, +0.026], drumF +0.013 [+0.005, +0.021], lone hats −0.035. But it costs kick recall −0.009 [−0.020, −0.002] and snare recall −0.005 [−0.011, −0.001], past the −0.01 margin on both. That is a tuning of today's bias, a trade along its strength, not 4d. It would need its own pre-registered rule.
+- **By the rule, no chip setting is built.** The switch stays a host row for part C's combination, all three rows with it. Q's gate doesn't find where the pattern bias hurts, because the bias hurts almost nowhere on these reviews. A gain would have to come from sharpening what the bias suppresses (the snares the fold can't see, the off-pattern hats), not from when it acts.
 
 ### 5.4 Loops: each one and why it is safe
 

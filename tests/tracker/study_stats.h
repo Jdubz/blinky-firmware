@@ -11,6 +11,8 @@
 //   - signFlipP: two-sided, P(|mean of the deltas with random signs| >= |the observed mean|): the randomisation test
 //     of "no effect on any track". Exact (all 2^n sign assignments) up to SIGN_FLIP_EXACT_MAX_N tracks, else
 //     SIGN_FLIP_DRAWS seeded draws; the method is returned beside p. A delta of 0 counts under both signs.
+//   - holm: Holm (1979), step-down: the i-th smallest of m finite p's times (m - i + 1), capped at 1, made monotone by
+//     a running maximum; a row with no p keeps none.
 //   - bh: Benjamini & Hochberg (1995), step-up: the i-th smallest of m finite p's (from 1) times m / i, capped at 1,
 //     made monotone by a running minimum from the largest down; a row with no p keeps none (NaN) and isn't counted in m.
 //
@@ -19,7 +21,7 @@
 //     (pl_study's and chip_pl's rows read the same).
 //
 // Must-fail mutants (PLS_MUTANT): 3 BH without the sort (the rows taken in the given order), 4 the bootstrap unpaired
-// (each arm resampled on its own), 7 the sign-flip p one-sided.
+// (each arm resampled on its own), 7 the sign-flip p one-sided, 13 Holm without its running maximum.
 
 #include <algorithm>
 #include <cmath>
@@ -143,6 +145,27 @@ inline std::vector<double> bh(const std::vector<double>& p) {
     double run = 1.0;
     for (size_t r = idx.size(); r-- > 0;) {
         run = std::min(run, std::min(1.0, m * p[idx[r]] / static_cast<double>(r + 1)));
+        q[idx[r]] = run;
+    }
+    return q;
+}
+
+// Holm's step-down adjusted p per row (NaN in, NaN out, not counted): the i-th smallest of m finite p's (from 0) times
+// m - i, capped at 1, made monotone by a running maximum from the smallest up (pl_study's break rows, bias_study's
+// primary rows).
+inline std::vector<double> holm(const std::vector<double>& p) {
+    std::vector<size_t> idx;
+    for (size_t i = 0; i < p.size(); i++) {
+        if (std::isnan(p[i])) continue;
+        if (p[i] < 0.0 || p[i] > 1.0) throw std::runtime_error("a p value outside [0, 1]");
+        idx.push_back(i);
+    }
+    std::stable_sort(idx.begin(), idx.end(), [&](size_t x, size_t y) { return p[x] < p[y]; });
+    std::vector<double> q(p.size(), std::numeric_limits<double>::quiet_NaN());
+    double run = 0.0;
+    for (size_t r = 0; r < idx.size(); r++) {
+        const double adj = std::min(1.0, static_cast<double>(idx.size() - r) * p[idx[r]]);
+        run = PLS_MUTANT == 13 ? adj : std::max(run, adj);
         q[idx[r]] = run;
     }
     return q;
