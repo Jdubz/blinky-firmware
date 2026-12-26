@@ -112,6 +112,25 @@ CLAUDE.md asks that a new stage replace a mechanism, not stack on one. The picke
      - Consistent across repeats: at cut-off 0.1, at least 90% of the paired picks are kept or dropped alike, and the per-track gain correlates run 1 against run 2 at r ≥ 0.7.
      - Cut-off 0.3 is reported without a rule: the host chose it for refit weights, and the chips carry the shipped ones.
    - **Step 3 is met** when both chips are readable, behave as offline and are consistent. The mean gain across styles is what counts; a losing track is a later investigation. Met or not, 4e (the verifier as a vote) needs the owner's decision on what it may inform (R1).
+
+   **Step 3's result (2026-12-26): not met as registered.** Both chips separate true from false picks and gain drum F, by wide margins. The consistency bar is missed by 0.7 points on both chips: 89.3% of the paired picks are kept or dropped alike at cut-off 0.1, against the bar of 90%. Every test passed before any number was read: `test_chip_pl.sh` (CPL 1–11, CPV 1–8) and the corpus's `cpp/check.sh` (mutants 1–53). Numbers from `chip_pl --verifier`, on the job and rules above.
+
+   | | host (§ "Built", 18 reviews) | nRF52840 | ESP32-S3 |
+   |---|---|---|---|
+   | picks; with a `vp` | 9,620; 98.8% scored | 16,409; 98.2% (291 none, 2 before the stream; 15 orphan events) | 15,861; 97.9% (329 none; 69 orphan events) |
+   | AUROC, `vp` (pooled [by-track 95%]; within-track) | 0.871; 18/0 (held-out refit 0.877) | **0.920** [0.898, 0.942]; 18/0 | **0.919** [0.891, 0.944]; 18/0 |
+   | AUROC, onset strength | 0.719; 17/1 | 0.655; 16/2 | 0.680; 18/0 |
+   | `vp` − strength [95%] | — | +0.265 [+0.220, +0.305] | +0.239 [+0.189, +0.279] |
+   | mean drum F today → cut-off 0.1 | 0.639 → 0.755 (+0.116 [+0.073, +0.160]), 16/2 | 0.621 → 0.714 (**+0.093** [+0.070, +0.119]), 18/0 | 0.640 → 0.730 (**+0.090** [+0.064, +0.119]), 17/1 |
+   | → cut-off 0.3 | refit 0.769 (+0.130), 16/2 | 0.771 (+0.151 [+0.107, +0.194]), 17/1 | 0.782 (+0.142 [+0.084, +0.198]), 17/1 |
+   | repeats: kept or dropped alike at 0.1 (at 0.3) | — | **89.3%** (86.3%) of 6,802 pairs | **89.3%** (86.4%) of 7,035 pairs |
+   | repeats: paired picks' `vp` r; per-track gain r at 0.1; per-track AUROC r | — | 0.844; 0.973; 0.943 | 0.864; 0.984; 0.905 |
+   | verdict: readable, separates, helps, consistent | | yes, yes, yes, **no** | yes, yes, yes, **no** |
+
+   - **In-sample for the weights.** The shipped hit weights were fitted on the chips' recordings of these same tracks (§ "Built"), so the chips' AUROC compares with the host's in-sample 0.934, not its held-out 0.877. A held-out reading on the chips needs a refit on the chips' candidates held out by track, or new tracks, which the owner has ruled out (2026-12-15).
+   - **Per-track losers.** At 0.1 the only loser is dubstep-edm-halftime on the ESP32-S3: −0.018 (run 1 −0.041, run 2 +0.005). The nRF52840 gains +0.015 there, its smallest gain. At 0.3 dubstep loses on both chips (−0.050 nRF52840, −0.174 ESP32-S3). It is the failure that section 5 predicted: dubstep's picks are already mostly real. Trap gains on the chips (+0.084, +0.065) where the host lost.
+   - **Repeats.** Per track the verifier repeats closely: the gain correlates at 0.97–0.98 run to run, and every other track's gain at 0.1 has the same sign in both runs. Per pick about 11% of the pairs flip across the 0.1 cut-off between runs, and 8% (ESP32-S3) and 14% (nRF52840) of run 1's picks have no partner in run 2 at all.
+   - **Next (a follow-up, not a decision):** find why paired picks flip. Candidates are a `vp` near the cut-off, and the normaliser's state, which differs when the picks before it differ. The flips can be read from these same captures. 4e still needs the owner's decision on what the verifier may inform (R1).
 4. **Only then,** and only as the owner decides, may it influence anything.
 5. **The weights** are fitted by a script in `tests/tracker/` from the study output and written to a generated header with a check that the header matches the script's output. They are refitted and re-scored, the same way, as the owner completes reviews; a refit replaces the header only if step 1 shows a mean gain.
 
