@@ -77,7 +77,7 @@ Everything else is reported only:
 |---|---|---|
 | S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8); L5 done: weak alone, nearly independent of Q | Part C's combination |
 | The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported). L5: held out by track, drum F 0.639 → 0.769 (+0.130 [+0.084, +0.179], 16/2), AUROC 0.877 against strength's 0.719. **Chips (step 3, 2026-12-26, job b5bce43bb5ec): not met as registered.** AUROC 0.920 (nRF52840) and 0.919 (ESP32-S3) against strength's 0.655 and 0.680 (18/0 both; in-sample for the weights); drum F at 0.1 +0.093 [+0.070, +0.119] (18/0) and +0.090 [+0.064, +0.119] (17/1). Consistency missed: 89.3% of paired picks kept or dropped alike (bar 90%), per-track gain r 0.97–0.98. **Why pairs flip (2026-12-26): noise at the boundary.** 89.3% [87.4, 91.5] by track holds 0.90; one homogeneous per-pick noise predicts the flip rate (−0.5 points [−1.2, +0.2]); no normaliser drift (lag-1 r −0.002); 91% of flips are false picks; deciding pairs alike costs no drum F (−0.003 [−0.007, +0.001]); the picker itself repeats at Dice 0.891 and a matched strength cut-off at 76% | 4e its vote: approved by the owner 2026-12-26 (pHit < 0.1 dropped, beside the bias), built behind `verifiervote` (§5.3g); host screen: early passes, wait a near miss, both at about +31 ms on the kicks; the chip job next |
-| The hi-hat grid as period evidence (§4.16) | **Built 2026-12-24** (`Tatum.h` in RhythmSignals, stream `tt`, `tok`, `agt`; reported); matched the Python reference exactly, which is deleted; R6 raised to 5 KB for it. L5 done: `tatumOk` leans right where τ is present (6/1 of 12), but τ is present on about a quarter of windows; `agree_t` ≈ `agree` | L6 on the PR; H2 as a coupling in part B, part C's combination |
+| The hi-hat grid as period evidence (§4.16) | **Built 2026-12-24** (`Tatum.h` in RhythmSignals, stream `tt`, `tok`, `agt`; reported); matched the Python reference exactly, which is deleted; R6 raised to 5 KB for it. L5 done: `tatumOk` leans right where τ is present (6/1 of 12), but τ is present on about a quarter of windows; `agree_t` ≈ `agree` | L6 on the PR; H2 built as a coupling in part B (§5.3h, `tatumperiod`), part C's combination |
 | Pumping as kick evidence (§4.19) | **Built 2026-12-25** (`Pumping.h` in RhythmSignals, stream `dk`, `pmp`; reported); matched the Python it replaced exactly (L3), which is deleted; `rsBytes` 5016 | L6 on the PR; its vote as kick evidence in part B, part C's combination |
 | Swing-aware slots (§4.22) | Not built | No reviewed track swings over 25 ms, so nothing can test it yet |
 | Minor-hit flags, section markers, then phrase position, bar vote, breakdown and drop events (§4.20, §4.21) | Waiting on the owner's review time | After the markers |
@@ -93,6 +93,7 @@ Everything else is reported only:
 | 4d | The picker's pattern bias scaled by Q, shaped by S3's `p_b`. **Built behind a host switch 2026-12-26** (§5.3e: `PatternBias.h` in the picker, `--bias-q`; Q in place of conf, capped at today's 1.3, `p_b` one-sided; R6 unchanged). Host screen 2026-12-26: primary (4d q − today) onDrum −0.002 [−0.005, +0.000], kickR50 −0.000, snareR50 +0.001: not met, neither moves; qpb trades precision −0.003 for recall +0.002; β 0.6 onDrum +0.008 [+0.002, +0.014] (Holm p 0.08), but at equal strength Q's gate loses to conf's (−0.009): its gain is the strength. The bias helps on 17 of 18 tracks (today − off drumF +0.012), low-Q ones included, so the gate removes help. PL records byte-identical (198 of 198). No chip setting | Drum precision without recall loss |
 | 4f | Phase correction weighted by S5, with a bounded gain and its stability test (loop L7). **Built behind a host switch 2026-12-26** (§5.3f: `PhaseS5.h`, `--phase-s5`; each kick event moves the phase by w (100 ms/π) sin(π d/100 ms), w S5's live synchrony, and the fold's pull falls to 0.3 (1 − w); R6 unchanged). L7 (the A7 step, `l7_step.cpp`, CI) passes on every seed (from the 5th kick 0.85 frame; today's 2.35 fails). Host screen 2026-12-26: not met. T2 +0.000 [−0.004, +0.004], T3 −0.001 [−0.003, +0.000]; PL_f K_gate +0.014 [−0.001, +0.033], K_q +0.007, K_mem b = 0 −0.002. The gate is mostly closed on the reviews (mean w 0.21, the kick events 105 ms from the fold's predicted kicks); K_gate's change is its switch, not the phase (the fold's PL +0.000). No chip setting | T2, PL |
 | 4e | The verifier as a vote: picks with pHit < 0.1 dropped, the pattern bias kept (owner, 2026-12-26). **Built behind a setting 2026-12-26** (§5.3g: `VerifierVote.h`, `verifiervote` 0 off, 1 wait, 2 early; R6 +4 B). pHit is decided 2 frames after the pick, so wait holds every scored pick 32 ms, and early emits at once those whose early logit already clears the cut by the late part's 5% quantile. Host screen 2026-12-26: early − today drum F +0.092 [+0.048, +0.136], 14/4, Holm p 0.003: **passes**; wait +0.071 [+0.003, +0.130], Holm p 0.050: a near miss. Both +0.115 to +0.118 at their own lag; the box's latency check moves +31 to +32 ms (its strict rule blocks past 30). PL records byte-identical (144/144). Chip job: `verifiervote` 0 against 2 (and 1) | Drum F; the latency is the owner's call |
+| H2 | The hi-hat grid (tatum) as period evidence: the candidates whose beat isn't a binary multiple of the grid are removed where the tatum is present, today's choice elsewhere. **Built 2026-12-26 behind the chip setting `tatumperiod`** (§5.3h: `TatumPeriod.h` in AudioTracker's decision path, `--tatum-period=off\|beat\|period`; the beat, not the whole period, so no metre is assumed; R6 unchanged). Host screen pre-registered in §5.3h | PL, flips a minute |
 
 4a (Q gating LED effects) stays parked with the LEDs.
 
@@ -1173,6 +1174,10 @@ The owner's roadmap ports every feature before part C judges them in combination
   | trance-party | 0.36 | 0.65 |
 
 - **On the chips** this changes `tok` and `agt` (reported only, R6 unchanged). L5's earlier reading (τ on about a quarter of windows) predates the fix.
+
+#### H2 as a coupling (2026-12-26): §5.3h
+
+The tatum as period evidence is built in the chip's decision path behind the chip setting `tatumperiod` (`TatumPeriod.h`; off by default), testing each candidate's beat rather than its whole period, so no metre is assumed. Its design, tests and screen are in §5.3h.
 
 ### 4.17 A pattern-template phase filter (PIPPET), beside today's phase (§7 item 7; designed 2026-12-06)
 
@@ -2857,7 +2862,7 @@ What flows from each row to each column. "today" = exists now; "rep" = reported 
 | **Trust Q** | 4d: bias scale / gate | — | — | — | — | 4b: save gate | — | 4a: replaces `rhythmStrength` |
 | **Verifier score** | ✗ until the owner approves | — | — | — | — | — | rep | — |
 | **`repS` (offline)** | ✗ never a tuning target (R7) | — | — | — | ✗ | — | ✗ | — |
-| **Tatum, the hat grid (§4.16)** | ✗ (no new path) | rep: `tatumOk` mark and the tatum vote (`agree_t`); 4x: candidates filtered by the tatum, if L5 earns it | — | — | — | — | rep | — |
+| **Tatum, the hat grid (§4.16)** | ✗ (no new path) | rep: `tatumOk` mark and the tatum vote (`agree_t`); H2 (§5.3h): candidates filtered by the tatum, built behind `tatumperiod` (owner 2026-12-26: built and tested before the combination judges it) | — | — | — | — | rep | — |
 | **Phase filter (§4.17)** | — | — | rep: shadow phase `pfPhase`; 4f: replaces today's correction, if it wins L7 | — | — | — | rep (`pfVar`) | — |
 | **Multi-bar memory (§4.18)** | 4d: via `p_b`, as S3 | — | — | — | rep: 2× hypothesis beside 1× | — | rep (`rp2`) | — |
 | **Pumping score (§4.19)** | ✗ (no new path) | — | — | — | 4x: weight S3's evidence by `duck` | — | rep | — |
@@ -3479,6 +3484,63 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **The chip job:** a box job on both chips (nRF52840 and ESP32-S3), all 18 reviews, `verifiervote` 0 (today) against 2 (early), with 1 (wait) as the owner's exact rule. It is a runtime setting, `set verifiervote <v>`, applied after the validation's reset.
 - **The decision rule per chip:** the same as here (drum F, each row − 0, at the run's measured lag). The box's `detection_latency` is reported, and expected at about +31 ms.
 - **The build:** staging once this merges (the setting defaults to 0, so staging's image carries it), or `gh_dev_build` of the merged sha.
+
+### 5.3h H2: the hi-hat grid (tatum) as period evidence (part B; designed 2026-12-26, before any number)
+
+**What was found before.**
+- **§4.16's what-if** (2026-12-07; the reference's τ, a harness hook that dropped candidates before pass 2, 15 reviews): H2 gave T3 +0.005 [+0.001, +0.009], 6 tracks up and none down. Where the period flipped from wrong to right (93 windows on 5 tracks), T3 rose 0.238 → 0.311. Through the kick memory's cycle choice it gave −0.013 (dnb-liquid −0.30). It was never scored by PL.
+- **The port's L5** (2026-12-24): `tatumOk` leans the right way on 6 of the 7 tracks where it decides (of 12 measured). τ is present on about a quarter of the scored windows: on almost none of breakbeat-background, trap, dubstep, reggaeton and techno-dub, and on 84–95% of dnb-liquid, techno-deep, techno-minimal-01 and trance-goa.
+- **The roadmap:** 75% of the tracker's period switches on the 18 reviews are cross-family, mostly 3:2, 5:4 and 8:5. A beat that isn't a binary multiple of the hat grid is exactly such a relation.
+- **What is new here:** the coupling sits in the chip's own decision path, in one pass, behind a chip setting. It is screened on PL under K_gate, K_q and K_mem, and it tests each candidate's beat, not its whole period, so it assumes no metre (below).
+
+**Precedent** (§4.16, "What the published methods say", read in full there):
+- **Klapuri, Eronen & Astola** (IEEE TASLP 14(1), 2006): the tactus is a small whole number of tatums, favouring 2 and 4, and that relation is what fixes the beat's metrical level: a flat relation drops the tactus from 73 to 68 (their Table IV). The measure is a separate relation to the tactus, not to the tatum.
+- **Seppänen, Eronen & Hiipakka** (ISMIR 2006): beat/tatum ratios 2, 4, 6 and 8 favoured over the odd ones.
+- **Gouyon** (2005): swung and triplet hats move the tatum to a third of the beat (the known limit, below).
+- **Peeters** (EURASIP 2007): a ratio constraint helps on some material and hurts on other, so the coupling abstains wherever the tatum isn't measured, and it is judged per track.
+- **Deviation:** a hard filter on the tracker's own candidates, not a joint soft prior. Klapuri's g(x) is published only as a hand-set figure, so no weight would be grounded; the filter's one tolerance is T1's 4%, as `Tatum.h`'s tests.
+
+**The rule** (`blinky-things/audio/TatumPeriod.h`, in `AudioTracker::acfSnapshot`, `acfScoreCandidates` and `acfDecide`; the chip setting `tatumperiod`, runtime only, 0 by default; the harness's `--tatum-period=off|beat|period` sets the same field):
+- **At each ACF decision's snapshot**, the tatum on the high band's last 4.1 s (`Tatum::compute`, §4.16). While it is present, the period in force is chosen only from the candidates it supports. Among those, today's rule picks: the highest score, the first of equal ones (a best kept beside pass 2's running best, as 4c's).
+- **BEAT (1, the coupling):** the candidate's beat, its fractional period over its multiplier (pass 2's beat hypothesis, the one the tempo prior scores), is in the tatum vote's ×1/×2/×4 family (`Tatum::inVoteFamily`, 4%). The beat is a binary multiple of the grid. A beat at 3:2, 5:4 or 8:5 (6, 5 or 6.4 sixteenths) fails.
+- **PERIOD (2, a secondary row):** the whole period in the vote's family after halving into the beat range, §4.16's what-if H2.
+- **No tatum** (the window not full, no supported peak, silence) **or no supported candidate scored: every candidate**, today's choice. τ is absent on about three quarters of the windows, so most decisions are today's.
+- **Why the beat, not the period (decided here).** The what-if's whole-period test rejects a three-beat bar (×3 of the beat), so it assumes a duple metre ("detect, never assume 4/4"). The tatum constrains the tactus (Klapuri's g), not the measure (his f), so BEAT leaves the multiplier free. Its cost: a 3:2 switch between two bars built on the true beat (×2 ↔ ×3) isn't caught. PERIOD catches it, so it is the secondary row.
+- **Hats are never a target (R2):** the high band only marks candidates. Pass 2 still folds the bass sources, the accent fold reads the bass flux, and nothing is scored against hats. L9 (§5.4) stays open: the tatum reads raw high-band flux, which depends on neither the period nor the picks.
+- **With 4c:** H2 is evidence, not the decision's own history, so S1 reads H2's decision (4c's "unfiltered" input is the decision before S1's own filter). 4c chooses only among the candidates H2 keeps while H2 acts. There is no loop: τ never reads a decision. (§5.3c's harness refusal of `--tatum-filter` stays: that hook drops candidates before pass 2.)
+- **The known limit:** a triplet tatum (swing, shuffle, 12/8) doubles to 4/3 of the beat, so the true beat fails. H2 then abstains unless a 4/3-beat candidate was listed. No reviewed track swings more than 25 ms (§4.22).
+
+**State and cost:** `TatumPeriod` is 32 B in AudioTracker (a kept best, τ and the mode) plus the setting's byte. RhythmSignals is unchanged (R6 5108 B). Off, nothing is measured at the snapshot and RhythmSignals measures τ at the decision's report, as today. On, τ is measured at the snapshot and the report reuses it (`RhythmSignals::onDecision`'s `tauIn`), so a decision measures τ once either way (stage `rsStageUs` 8). Per scored candidate: one family test, a few float operations.
+
+**Tests:**
+- `tests/unit/test_tatum_period.cpp`, known answers by construction at −O1 and −Ofast (UBSan):
+  - the tatum measured on 16th hats at 128 BPM: the best-scoring 3:2 candidate rejected, and 5:4 and 8:5 too, with the bar put in force;
+  - no tatum (the window not full, white noise, silence): today's choice;
+  - nothing supported: abstain;
+  - a three-beat bar kept by BEAT and dropped by PERIOD;
+  - the fractional beat; the 4% edges; no stale τ; the triplet limit.
+- `TP_MUTANT` 1–5 must fail them: the whole period in the beat mode, no abstain, H1 (`Tatum::ok`) for the vote's family, a stale τ, the integer beat.
+- **Harness invariants** on every run with `--tatum-period` (exit 1): τ and its presence are the window's at the snapshot, measured again there by the harness; the action is the rule's from every scored candidate's test, recomputed in double (4% edges within 1e-5 counted as ties, not judged); H2's decision is the first best-scored passing candidate (today's when off, absent or abstaining); with 4c off it is the period in force; with 4c on the period in force passes the test whenever H2 kept one.
+- **The synthetic known-answer test** (`tests/tracker/tatum_period_scene.cpp`, CI; synth.py's kick and hat in C++, `scene_synth.h`, shared with `l7_step.cpp`). The 3-3-2 kick at 128 BPM (kicks on 16th steps 0, 6, 12) with closed hats on every 16th, seeds 0–3, from 8 s:
+  - off: today's choice is cross-family on at least a third of the decisions;
+  - beat: τ present on at least 90% and within 2% of the 16th, every decision H2 acted on in whole beats, the cross-family share at most a tenth of off's;
+  - the same kicks without hats: τ absent at every decision, and the rows byte-identical to off, for both modes.
+- **L4:** with the switch absent and with `--tatum-period=off`, byte-identical to staging on all 18 reviews for every variant (default, K, K_freeze, K_hold, K_snare, K_soft, K_gate, K_mem, K_q): rows, records, `--pl-dump`, the gate, signals, S3, pattern, ACF, phase, frame, verifier, memory, tatum and tatum-decision dumps, and stderr but for the off run's own `[TATUM-PERIOD]` line.
+- `restored_402.patch` still applies.
+
+**The host screen** (pre-registered here before any number; C++ `pl_study --screen tatum`; the 18 complete reviews; 60 fps, loop jitter 0.25, seed 1, −50 dB (the device level); at the kick events' known lag, from the warm-up):
+- **Rows:** K_gate (today), K_gate +H2 (beat); K_q, K_q +H2; K_mem b = 0, K_mem b = 0 +H2; the fold, the fold +H2; K_gate +H2 period. Every row's cycles must be those of the first row on its period (the variant moves only the signal's bins), or the study fails.
+- **Primary:** PL_f, K_gate +H2 − K_gate, per track on the windows both score (`pair_micro`): the mean over the 18, a paired bootstrap 95% CI by track (10 000 seeded resamples), won and lost, and the exact sign-flip p. The bar is K_soft's: a mean of at least +0.03 with the CI's lower end above 0.
+- **Secondary** (Benjamini–Hochberg over six, none decides):
+  - PL_f: K_q +H2 − K_q; K_mem b = 0 +H2 − K_mem b = 0; the fold +H2 − the fold; K_gate +H2 period − K_gate;
+  - T2 (phase 1's, `phase_metrics.h`): K_gate +H2 − K_gate;
+  - family flips a minute (`plc::stability`): K_gate +H2 − K_gate.
+- **Reported per track, not tested:** H2's actions (the shares of decisions with τ absent, abstaining and kept, and of those whose period H2 moved), flips and jumps a minute per period, and K_soft's shares under K_gate and K_q.
+- **How it is read:**
+  - the mean across the 18 tracks, so across styles, decides. A single losing track is a later investigation, not a veto.
+  - A near miss (CI spanning 0) is judged on its mechanism plus the CIs: where H2 acts, where it moves the period, and whether those tracks gain. It is never shelved on the margin alone.
+- **The mic risk:** host clean-audio gains reversed on the chips three times (K_soft, K_mem, K_q). The tatum reads the 2–8 kHz band, which the chips' mics hear through the room. There τ may be absent more often (H2 then abstains: today's choice) or present at a wrong grid (H2 then filters wrongly). A chip job decides, and it reports H2's action shares per chip.
+- **What follows, whatever the screen shows:** H2 enters part C as an item through `tatumperiod` (both modes). No box job runs from this screen. The box's chip jobs must learn to set `tatumperiod`, as they did for `plvariant` (blinky_time#636, #637).
 
 ### 5.4 Loops: each one and why it is safe
 

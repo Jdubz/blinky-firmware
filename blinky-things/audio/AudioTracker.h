@@ -4,6 +4,7 @@
 #include "RsOwnTime.h"
 #include "CostWindow.h"
 #include "S1Cycle.h"
+#include "TatumPeriod.h"
 #include "PhaseS5.h"
 #include "VerifierVote.h"
 #include "AudioControl.h"
@@ -221,6 +222,23 @@ public:
     using PhaseTraceHook = void (*)(void* ctx, char kind, uint32_t signalFrame, const double* v, int nv,
                                     const float* pattern, int n);
     void setPhaseTraceHook(PhaseTraceHook hook, void* ctx) { phaseTraceHook_ = hook; phaseTraceCtx_ = ctx; }
+    // Test hook (plan 5.3h, H2's invariants): once per decision, after H2 and 4c chose, with the snapshot's frame on
+    // RhythmSignals' clock, H2's state (its tau and action), every scored candidate (fractional period, integer period,
+    // multiplier, score; n of them, in pass 2's order), the running best's fractional period (0: none), H2's decision
+    // (what S1 reads; 0: none) and the period put in force (0: none). Unset (the default, and every device build):
+    // nothing is called.
+    struct TatumPeriodTrace {
+        uint32_t snapSignalFrame;
+        const TatumPeriod* tp;
+        const float* periodF;
+        const int16_t* period;
+        const uint8_t* multiplier;
+        const float* score;
+        int n;
+        float unfilteredF, h2F, inForceF;
+    };
+    using TatumPeriodHook = void (*)(void* ctx, const TatumPeriodTrace& t);
+    void setTatumPeriodHook(TatumPeriodHook hook, void* ctx) { tatumPeriodHook_ = hook; tatumPeriodCtx_ = ctx; }
 #endif
 
     // Alias for JSON audio stream ("onset" field)
@@ -356,6 +374,7 @@ public:
     uint32_t getSlotResetCount() const { return slotResets_; }
     const RhythmSignals& getRhythmSignals() const { return rhythmSignals_; }
     const S1Cycle& getS1Cycle() const { return s1c_; }   // 4c (plan 5.3c): the last decision's lock and choice
+    const TatumPeriod& getTatumPeriod() const { return tp_; }   // H2 (plan 5.3h): the last decision's tatum and action
     const struct PatternSlot& getSlot(int i) const { return slots_[i]; }
     static constexpr int getSlotCount() { return SLOT_COUNT; }
     void resetSlots();
@@ -409,6 +428,10 @@ public:
     // K_MEM's bias b (plan 5.3; PatternLockSignal::memBias): serial `plmembias`, runtime only, so the box can run K_MEM
     // at each b on the chips. Applied at each cycle call; no other variant reads it.
     uint8_t patternLockMemBias = PatternLockSignal::MEM_BIAS;
+    // H2, the hi-hat grid as period evidence (plan 5.3h; TatumPeriod::Mode): serial `tatumperiod`, runtime only, so
+    // part C can run it on the chips. 0 off (the default: today's decision), 1 the candidates' beat in the tatum's
+    // family, 2 the whole period in it. Read at each decision's snapshot.
+    uint8_t tatumPeriod = TatumPeriod::OFF;
     // Plan 4a: beat-synced effects gate on the trust Q (control.beatGate = Q rescaled) instead of rhythmStrength.
     // Off by default (the owner turns it on after the before/after); runtime setting beatgatetrust.
     bool beatGateTrust = false;
@@ -695,6 +718,9 @@ private:
     // 4c (plan 5.3c; S1Cycle.h): the bests kept in S1's lock's family beside the running best above, which stays the
     // unfiltered decision S1 reads; the host switch S1Cycle::mode() is OFF on the chips (nothing kept, as before)
     S1Cycle s1c_;
+    // H2 (plan 5.3h; TatumPeriod.h): the best kept among the candidates the tatum supports, beside the running best;
+    // tatumPeriod 0 (the default) keeps nothing, as before
+    TatumPeriod tp_;
     // Snapshot
     int acfSnapCount_[3] = {0, 0, 0};
     float acfSnapLevelEnv_ = 0.0f;
@@ -731,6 +757,15 @@ private:
     PhaseTraceHook phaseTraceHook_ = nullptr;
     void* phaseTraceCtx_ = nullptr;
     bool acfCandKeep_[ACF_MAX_CANDIDATES] = {};
+    TatumPeriodHook tatumPeriodHook_ = nullptr;
+    void* tatumPeriodCtx_ = nullptr;
+    uint32_t acfSnapSignalFrame_ = 0;   // the snapshot's frame on RhythmSignals' clock (H2's trace)
+    // pass 2's scored candidates, in its order (H2's trace)
+    float acfScoredF_[ACF_MAX_CANDIDATES] = {};
+    int16_t acfScoredP_[ACF_MAX_CANDIDATES] = {};
+    uint8_t acfScoredM_[ACF_MAX_CANDIDATES] = {};
+    float acfScoredS_[ACF_MAX_CANDIDATES] = {};
+    int acfScoredN_ = 0;
 #endif
     uint32_t lastFrameEndSampleIdx_ = 0;  // See getLastFrameEndSampleIdx()
     bool haveFrameEnd_ = false;           // lastFrameEndSampleIdx_ is a real frame end (PhaseClock)
