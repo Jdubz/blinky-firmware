@@ -4023,13 +4023,13 @@ The firmware's bass-flux picker (the kick events, before the kick evidence rejec
 
 | Labelled kicks | S3 recordings | nRF recordings |
 |---|---|---|
-| Main picker misses, a track | 15 | 18 (without trance-goa-mantra) |
-| Of those, the bass picker has | 11 (73%) | 13 (73%) |
+| Main picker misses, all tracks | 278 | 299 (without trance-goa-mantra) |
+| Of those, the bass picker has | 190 (68%) | 230 (77%) |
 | edm-trap-electro | 80 of 80 | 66 of 66 |
 | dubstep-edm-halftime | 16 of 74 | 22 of 62 |
 
 - The bass picker's false events before the gate were not counted, so this is what could be recovered at best, not a gain.
-- The kick evidence keeps few of these events: on the missed kicks 1 of the 11 on the S3 and 1 to 2 of the 13 on the nRF52840.
+- The kick evidence keeps few of these events: on the missed kicks 22 of the 190 on the S3 and 26 of the 230 on the nRF52840.
 - **Next, if taken up:** let a bass-flux event start a candidate for the hit score beside the main picker's, so the score decides, with its rule written first (kick recall up, drum F not down, lock not down). It should help edm-trap-electro most and dubstep-edm-halftime partly.
 
 ### 5.4 Loops: each one and why it is safe
