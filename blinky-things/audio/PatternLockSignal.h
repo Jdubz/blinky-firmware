@@ -287,7 +287,8 @@ public:
     // Every frame (after its candidates): at most one hypothesis's spread fold advances by at most BarCycle::READS
     // reads (a, b: MAX_BINS floats of scratch, free between calls; nullptr: nothing). When its last bin is in, the
     // hypothesis's prequential Brier score updates its weight (BarCycle.h, "SCORING").
-    void barStep(uint32_t frame, float* a, float* b) {
+    // Not inlined: its locals stay out of AudioTracker::processFrame's frame, which is under the listener's deepest path.
+    __attribute__((noinline)) void barStep(uint32_t frame, float* a, float* b) {
         if (!bar_.on() || bar_.n_ == 0 || !a || !b || !haveFrame_) return;
         if (bar_.cur_ == BarCycle::NONE) {
             const int due = bar_.due(frame);
@@ -1057,19 +1058,29 @@ private:
         const int64_t s = -(int64_t)backQ;
         const Reader rd(this, at);
         if (v == K_MEM) return predictMem(rd, at, s, pQ, periodF, nb, a, b, m, s3, slotC, hook);
-        if (v != K_SOFT) {
-            const bool snare = v == K_SNARE;
-            int64_t e0s[EPOCHS];
-            const int E = epochs(rd, at, s, pQ, v == K_FREEZE, e0s);
-            if (E < 2) return 1;
-            KickTrain tr = {&rd, snare};
-            foldBins(e0s, E, nb, pQ, tr, 1.0f / (float)Q, a, b);
-            shape(a, b, nb, pQ, m);
-            return nb;
-        }
-        // K_SOFT: the fold at the bar, read over this cycle. The bar is today's (barMultiple of the period) unless
-        // Design 1 chose another hypothesis's (softBarF; BarCycle.h, "OUTPUT"), then that bar, tiled over the cycle
-        // when the cycle is longer.
+        if (v == K_SOFT) return predictSoft(rd, at, s, pQ, periodF, nb, a, b, m);
+        return predictFold(rd, at, s, pQ, nb, v, a, b, m);
+    }
+
+    // The listener's deepest path runs through predict() (tools/check_stack_depth.py), so no variant's locals sit in its
+    // frame: each fold, predictMem and the shadow's aloneMasks are functions of their own, not inlined.
+    __attribute__((noinline)) int predictFold(const Reader& rd, uint32_t at, int64_t s, int32_t pQ, int nb, uint8_t v,
+                                              float* a, float* b, uint8_t* m) {
+        const bool snare = v == K_SNARE;
+        int64_t e0s[EPOCHS];
+        const int E = epochs(rd, at, s, pQ, v == K_FREEZE, e0s);
+        if (E < 2) return 1;
+        KickTrain tr = {&rd, snare};
+        foldBins(e0s, E, nb, pQ, tr, 1.0f / (float)Q, a, b);
+        shape(a, b, nb, pQ, m);
+        return nb;
+    }
+
+    // K_SOFT: the fold at the bar, read over this cycle. The bar is today's (barMultiple of the period) unless
+    // Design 1 chose another hypothesis's (softBarF; BarCycle.h, "OUTPUT"), then that bar, tiled over the cycle
+    // when the cycle is longer. Not inlined, as predictFold.
+    __attribute__((noinline)) int predictSoft(const Reader& rd, uint32_t at, int64_t s, int32_t pQ, float periodF, int nb,
+                                              float* a, float* b, uint8_t* m) {
         const int q = barMultiple(periodF);
         const float softF = softBarF(periodF);
         const bool d1 = softF != periodF * (float)q;
@@ -1143,8 +1154,9 @@ private:
     // K_MEM's memories F, S3 and C each alone (the harness's memReadings, the same arithmetic): its p into b, then the
     // lock's reading into its mask; length nb when present, else 0. The templates T (a host switch, off on the chips)
     // are no expert.
-    void aloneMasks(uint32_t at, int32_t backQ, int32_t pQ, float periodF, float* a, float* b, const MemoryView* s3,
-                    const SlotCache::Slot* slotC, Shadow& sh) {
+    __attribute__((noinline)) void aloneMasks(uint32_t at, int32_t backQ, int32_t pQ, float periodF, float* a,
+                                              float* b, const MemoryView* s3, const SlotCache::Slot* slotC,
+                                              Shadow& sh) {
         for (int e = Shadow::F; e <= Shadow::C; e++) {
             sh.len[e] = 0;
             memset(sh.mask[e], 0, MASK_BYTES);
@@ -1395,8 +1407,9 @@ private:
         if (slotC && slotC->nb > 0 && ratioOne(slotC->periodF(), periodF)) mem.c = slotC;
     }
 
-    int predictMem(const Reader& rd, uint32_t at, int64_t s, int32_t pQ, float periodF, int nb, float* a, float* b,
-                   uint8_t* m, const MemoryView* s3, const SlotCache::Slot* slotC, bool hook) {
+    __attribute__((noinline)) int predictMem(const Reader& rd, uint32_t at, int64_t s, int32_t pQ, float periodF,
+                                             int nb, float* a, float* b, uint8_t* m, const MemoryView* s3,
+                                             const SlotCache::Slot* slotC, bool hook) {
         Memories mem;
         gatherMem(rd, at, s, pQ, periodF, nb, a, s3, slotC, mem);
         float wn[MEMS];
