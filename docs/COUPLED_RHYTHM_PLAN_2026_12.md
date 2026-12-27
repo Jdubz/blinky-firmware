@@ -4066,7 +4066,53 @@ Counted first (descriptive, before the rule; all 18 tracks; a hit is a labelled 
 - **It works where it was expected to.** edm-trap-electro: kick recall 0.519 → 0.759 (S3) and 0.580 → 0.798 (nRF), drum F +0.08 and +0.07, PL_f +0.10 and +0.05. dubstep-edm-halftime gains 0.04 to 0.05 of kick recall and 0.015 to 0.017 of drum F, and its lock doesn't move. No track loses kick recall.
 - **It fails on one kind of track.** dnb-liquid-jungle loses 0.06 (S3) and 0.09 (nRF) of drum F and 0.02 to 0.04 of PL_f. It has 30 of the S3's 58 false hits and 37 of the nRF52840's 82. The cause wasn't measured; a moving bass line read as kicks is the first thing to check.
 - **Without edm-trap-electro** the drum F mean is −0.003 (S3) and −0.000 (nRF): the gain is that track's.
-- No cut other than 0.5 was tried on these tracks. The hit score was fitted on the main picker's candidates only, so it has never seen a bass event that isn't a drum. Fitting it on both kinds is the next design, if taken up, with its own rule and leave-one-track-out fits.
+- No cut other than 0.5 was tried on these tracks. The hit score was fitted on the main picker's candidates only, so it has never seen a bass event that isn't a drum. Fitting it on both kinds was the next design ("The bass score" below: not met, and it shows that these scores were flattered by weights that had seen the tracks).
+
+**The bass score (2026-12-27, the owner: "check the bass line then retrain the hit score").**
+
+What the false hits are (the clean track read at each event; medians, S3 / nRF52840):
+
+| | Events | Low band (30-200 Hz) rise | Click (above 2 kHz) rise |
+|---|---|---|---|
+| dnb-liquid-jungle, false bass hits at 0.5 or more | 29 / 35 | −0.3 / −0.8 dB | −1.4 / −2.0 dB |
+| dnb-liquid-jungle, kicks the main picker found | 53 / 51 | +7.3 / +7.6 dB | +13.6 / +13.6 dB |
+| edm-trap-electro, kicks only the bass picker has | 40 / 26 | +20.1 / +20.8 dB | −3.4 / −2.5 dB |
+
+They are the bass, but not its notes starting: the low band holds its level through them, and its pitch steps there about as often as at the bass events scored under 0.1 (55-60% against 46-51%). So the bass-flux picker fires inside held notes. A score that has seen such events could tell them from kicks: attack1_b0, the lowest band's rise, is one of its columns.
+
+**The design under test:** the bass candidates above, each scored by a second set of weights on the same 50 columns. The main picker's candidates keep the shipped hit score, so nothing existing moves.
+- **Data:** every scored candidate of both chips' recordings, main and bass, with its truth (a labelled kick or snare matched one to one, main candidates first). Minor hits and doubles of a found hit are left out.
+- **Fit:** hit_refit.h's L2 logistic (Part C, Design 2). Held out by track: a track's bass candidates are scored by weights fitted on the other 17 tracks, both chips. Its two choices, the L2 weight (1, 10, 100, 1000) and the rows (main and bass together, or bass alone), are made by the bass candidates' log loss in an inner leave-one-track-out over those 17.
+- **The cut stays 0.5**, and the score is the weight in K_soft's train, as before.
+
+**The rule (written before any fit):** the bass candidates' rule above, unchanged, on the held-out scores: drum F's and kick recall's CI low above 0 on both chips' recordings; clean drum F's CI low above −0.01; PL_f's CI low above −0.01 on all three sources and at most 3 tracks down by more than 0.05; with the early vote on in both, drum F's mean above 0 on both recordings. Reported beside: snare recall, K_soft, Design 1, everything without edm-trap-electro, and the held-out AUROC on the bass candidates against the shipped score's (whose weights saw all 18 tracks, an advantage to it).
+- A pass earns a build behind a switch, with R6's cost asked first, and a chip job. This is the second design read on these tracks for the same purpose, so a pass is weaker evidence than its interval says; the chip job decides.
+
+**Result (2026-12-27): not met. Not adopted, and no chip job.** The held-out bass score is worse than the shipped one, and a correction to the test above comes with it.
+
+| Bass score held out, against today | Clean | S3 recordings | nRF52840 recordings | Rule |
+|---|---|---|---|---|
+| Drum F | +0.001 [+0.000, +0.002] | −0.006 [−0.020, +0.004] | −0.001 [−0.020, +0.012] | not met |
+| Kick recall | +0.003 [+0.001, +0.006] | +0.011 [+0.005, +0.021] | +0.023 [+0.011, +0.037] | met |
+| PL_f | −0.001 [−0.004, +0.001] | +0.002 [−0.004, +0.012] | −0.001 [−0.011, +0.006] | not met (nRF52840) |
+| Tracks down by more than 0.05 in PL_f | 0 | 0 | 1 | met |
+| Drum F, early vote on in both | +0.001 | −0.007 | −0.002 | not met |
+
+Snare recall +0.003, +0.007, +0.009. K_soft −0.003, +0.002, −0.001. Without edm-trap-electro drum F is −0.007 (S3) and −0.003 (nRF52840). The main picks are unchanged on 18 of 18 tracks.
+
+On the bass candidates alone (both chips' recordings together: 501 real missed hits, 5809 false):
+
+| Score | Real, at 0.5 or more | False, at 0.5 or more | AUROC |
+|---|---|---|---|
+| Shipped (fitted on all 18 tracks) | 186 | 119 | 0.863 |
+| The shipped recipe, held out | 243 | 629 | 0.817 |
+| This design, held out | 100 | 182 | 0.812 [0.697, 0.897] |
+
+- **Correction to "The bass candidates" above:** its scores were the shipped weights, whose fit had seen all 18 tracks. The same recipe held out passes about five times as many false bass hits, so that test (already not met) flattered the idea, edm-trap-electro's gain included.
+- **The early vote doesn't rest on this.** Its candidates are the main picker's, and it was tested held out: drum F +0.116 and +0.130 offline, against +0.118 and +0.115 for its selection with the shipped weights (5.3g).
+- **Why seeing the events didn't help:** the difference that is clear on the clean track isn't clear at the mic. dnb-liquid-jungle's false hits at 0.5 or more rise 4.4 dB in the lowest band there (median; −1.4 to 10.1 from the 10th to the 90th percentile), edm-trap-electro's missed hits 8.9 dB (3.5 to 23.2), and its other bass events 6.6 dB. The best single column, the strength, reaches AUROC 0.77. Held out, dnb-liquid-jungle still gets 127 false hits (64 with the shipped score).
+- **The real missed hits are few and uneven:** 152 of the 501 are edm-trap-electro's, and 9 tracks have 11 or fewer. Weights fitted without edm-trap-electro keep 30 of its 152.
+- The bass-only candidate isn't taken further on these columns. It would need an input that tells a held bass note from a kick at the mic.
 
 ### 5.4 Loops: each one and why it is safe
 
