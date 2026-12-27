@@ -317,7 +317,10 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // (below); off, it goes out here as before. A held onset still goes out if the vote is switched off.
     BLINKY_ASSERT_ONCE(verifierVote < VerifierVote::MODES, "AudioTracker: verifierVote out of range");
     const bool voteOn = verifierVote != VerifierVote::OFF || vote_.holding();
-    if (!voteOn) emitOnset(pulse, currentFrameEndUs_);
+    if (!voteOn) {
+        vote_.idle();
+        emitOnset(pulse, currentFrameEndUs_);
+    }
 
     // --- Rhythm buffers ---
     // Bass-only flux for ACF period detection — isolates kick energy.
@@ -360,6 +363,18 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
         // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
         rsSpan(RS_STAGE_SNARE, snFrameUs_, time_.costExceptions() == xSn);
         rsFrameUs_ += snFrameUs_;
+        // Part C's Design 1 (BarCycle.h): at most one hypothesis's spread fold advances (updatePlpAnalysis' buffers
+        // are free between calls), timed as the pattern lock's work
+        rhythmSignals_.setBarCycle(barCycle);
+        if (barCycle) {
+            const uint32_t xB = time_.costExceptions();
+            const uint32_t tB = time_.costTicks();
+            rhythmSignals_.onBarFrame(signalFrame_, scratchRaw_, scratchVar_);
+            const uint32_t dB = time_.costTicks() - tB;
+            // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
+            rsSpan(RS_STAGE_PATTERN_LOCK, dB, time_.costExceptions() == xB);
+            rsFrameUs_ += dB;
+        }
 #ifdef BLINKY_HOST_HARNESS
         if (signalsTraceHook_) {
             float in[4 + KickEvidence::NB] = {static_cast<float>(signalFrame_), bassFlux, spectral_.getHighFlux(),
@@ -483,6 +498,7 @@ void AudioTracker::addOssSample(float ungatedFlux) {
 // Pass 1 scans beat lags ACF_MIN_LAG..ACF_MAX_LAG in steps of ACF_STEP.
 static constexpr int ACF_MIN_LAG = 20;    // ~200 BPM beat rate
 static constexpr int ACF_MAX_LAG = 80;    // ~49 BPM beat rate
+static_assert(Tatum::VOTE_MIN == ACF_MIN_LAG && Tatum::REDUCE_MAX == ACF_MAX_LAG, "the hi-hat grid's beat range is the ACF's");
 static constexpr int ACF_STEP = 2;
 static constexpr int BAR_PEAK_RADIUS = 2;  // frames: a bar-level candidate's own ACF peak around its nominal lag
 
@@ -982,6 +998,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
 
     acfNumCands_ = numCandidates;
     acfNextCand_ = 0;
+    for (int c = 0; c < numCandidates; c++) acfCandScore_[c] = -1.0f;   // Design 1: none scored yet
 #ifdef BLINKY_HOST_HARNESS
     for (int c = 0; c < numCandidates; c++) acfCandKeep_[c] = true;
     if (candFilterHook_ && numCandidates > 0) {
@@ -1015,7 +1032,8 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             tatumPeriod < TatumPeriod::MODES ? static_cast<TatumPeriod::Mode>(tatumPeriod) : TatumPeriod::OFF;
         float tau = 0.0f;
         bool have = false;
-        if (tm != TatumPeriod::OFF && rhythmSignalsEnabled) {
+        // Design 1 reads the same tatum for H2's soft factor (barCycleDecision), so it measures it here too when on
+        if ((tm != TatumPeriod::OFF || barCycle) && rhythmSignalsEnabled) {
             const uint32_t xTa = time_.costExceptions();
             const uint32_t tTa = time_.costTicks();
             have = rhythmSignals_.tatumWindow().compute(tau);
@@ -1026,6 +1044,8 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             rsFrameUs_ += dTa;
         }
         tp_.begin(tm, have, tau);
+        barTauMeasured_ = barCycle && rhythmSignalsEnabled;
+        barTau_ = Tatum::Measured{barTauMeasured_ && have && tau > 0.0f, barTauMeasured_ && have ? tau : 0.0f};
     }
 #ifdef BLINKY_HOST_HARNESS
     acfSnapSignalFrame_ = signalFrame_;
@@ -1075,7 +1095,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
 
         // Recency-weighted epoch fold at the candidate's fractional period: epoch k starts k periods before the
         // newest one, its frames read between samples (as 4g's accent fold).
-        const float periodF = acfRefinePeriod(cSource, cPeriod, cand.multiplier, cand.derived);
+        const float periodF = acfRefinePeriod(cSource, cPeriod);
         float* fold = scratchFold_;
         memset(fold, 0, cPeriod * sizeof(float));
         float totalWeight = 0.0f;
@@ -1120,6 +1140,8 @@ void AudioTracker::acfScoreCandidates(int upTo) {
             float oct = log2f(beatLag / (OSS_FRAMES_PER_MIN / 120.0f)) / acfJobPriorWidth_;
             score *= expf(-0.5f * oct * oct);
         }
+        acfCandScore_[c] = score;   // Design 1 (BarCycle.h): every scored candidate's score, for its families
+        acfCandPeriodF_[c] = periodF;
 
 #ifdef BLINKY_HOST_HARNESS
         acfScoredF_[acfScoredN_] = periodF;
@@ -1190,14 +1212,13 @@ void AudioTracker::acfScoreCandidates(int upTo) {
 // folded at 29 lost three quarters of its contrast while x3 at 88 (87.9) kept it, so lag quantization decided
 // between candidates (2026-12-22, plan section 9 "The bar candidates' own evidence"). Folding at a trial fractional
 // period is epoch folding as the period search does it (Leahy et al. 1983); 4g's accent fold already did.
-float AudioTracker::acfRefinePeriod(int src, int period, int multiplier, bool derived) {
+float AudioTracker::acfRefinePeriod(int src, int period) {
     // --- Fractional period ---
     // Candidate periods are integer frames (the fold needs integer bins), but
     // a real tempo almost never is: 124 BPM = 30.24 frames. Advancing phase
     // by 1/30 would gain ~1% per beat and rely on corrections to claw it
-    // back. Refine the beat-level lag at FULL resolution (the scan used
-    // step 2) with parabolic interpolation on the candidate's source, then
-    // scale by the multiplier.
+    // back. Refine the lag at FULL resolution (the scan used step 2) with
+    // parabolic interpolation on the candidate's source.
     //
     // Every bar-level candidate (x2-x4 and the syncopation-derived, #166) sits
     // at its own ACF peak (ownPeak) and is refined there, not rescaled from
@@ -1205,13 +1226,10 @@ float AudioTracker::acfRefinePeriod(int src, int period, int multiplier, bool de
     // need not be twice or four times of. Until 2026-12-23 an ordinary xm one
     // was refined at period / m and fell back to the integer period when that
     // landed more than 1.5 frames away (dubstep: 201 of 1,210 decisions).
-    (void)multiplier;
-    (void)derived;
     float periodF = static_cast<float>(period);
     {
         const int count = acfSnapCount_[src];
-        const int refineMultiplier = 1;
-        int lag = period / refineMultiplier;
+        int lag = period;
         // UNBIASED estimator (divide by overlap). The plain sum shrinks
         // linearly with lag, which tilts the peak toward shorter lags —
         // measured ~0.7% short (29.07 vs 29.30 frames at 128 BPM), a steady
@@ -1265,7 +1283,7 @@ float AudioTracker::acfRefinePeriod(int src, int period, int multiplier, bool de
                 // change inside the buffer).
                 if (fabsf(refined - lagF) < 0.75f) lagF = refined;
             }
-            periodF = lagF * static_cast<float>(refineMultiplier);
+            periodF = lagF;
             // The fold's integer period must stay the nearest integer.
             if (fabsf(periodF - static_cast<float>(period)) > 1.5f) {
                 periodF = static_cast<float>(period);
@@ -1522,11 +1540,94 @@ void AudioTracker::acfDecide() {
     }
     prevBpm_ = bpm_;
 
+    // Part C's Design 1: this decision's families and their bars (the tables are still the snapshot's)
+    // (timed as its fold's frames are, processFrame())
+    if (rhythmSignalsEnabled && barCycle) {
+        const uint32_t xB = time_.costExceptions();
+        const uint32_t tB = time_.costTicks();
+        barCycleDecision(periodF);
+        const uint32_t dB = time_.costTicks() - tB;
+        // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
+        rsSpan(RS_STAGE_PATTERN_LOCK, dB, time_.costExceptions() == xB);
+        rsFrameUs_ += dB;
+    }
+
     const uint32_t tEnd = costNow();
     const uint32_t nowMs = time_.millis();
     acfStageCost_[ACF_STAGE_REFINE].add(costUs(tAccent - tRefine), nowMs);
     acfStageCost_[ACF_STAGE_ACCENT].add(costUs(tApply - tAccent), nowMs);
     acfJobTicks_ += tEnd - tRefine;
+}
+
+// Davies & Plumbley's duple/triple sums for a beat of `beat` frames (BarCycle::triple): over the three sources, the
+// normalised unbiased ACF summed over BarCycle::WIN lags around 2, 3, 4 and 6 beats, d += (W3 + W6) - (W2 + W4), var +=
+// BarCycle::metreVar(N). A source with no energy (its zero lag), or a window outside its table or half its count, is
+// not read.
+void AudioTracker::acfMetre(float beat, float& d, float& var) {
+    static const int K[4] = {2, 3, 4, 6};
+    static const float SIGN[4] = {-1.0f, 1.0f, -1.0f, 1.0f};
+    d = var = 0.0f;
+    for (int src = 0; src < 3; src++) {
+        const int count = acfSnapCount_[src];
+        if (count < 2) continue;
+        const float r0 = acfCentered(src, 0) / static_cast<float>(count);
+        if (!(r0 > 1e-12f)) continue;   // silence: a source with no energy has no metre to read (duple is correct)
+        float ds = 0.0f;
+        bool ok = true;
+        for (int k = 0; k < 4 && ok; k++) {
+            const int l0 = static_cast<int>(floorf(static_cast<float>(K[k]) * beat)) - 1;
+            float w = 0.0f;
+            for (int l = l0; l < l0 + BarCycle::WIN; l++) {
+                if (l < 1 || l > ACF_TABLE_MAX_LAG || l >= count / 2) {
+                    ok = false;
+                    break;
+                }
+                w += acfCentered(src, l) / static_cast<float>(count - l);
+            }
+            ds += SIGN[k] * w / r0;
+        }
+        if (!ok) continue;
+        d += ds;
+        var += BarCycle::metreVar(count);
+    }
+}
+
+// Design 1 (BarCycle.h, "HYPOTHESES"): pass 2's scored candidates collapsed into at most BarCycle::N families, the
+// one in force among them; each takes Davies & Plumbley's duple/triple test at its canonical beat (acfMetre); H2's
+// factor where H2 provides one.
+void AudioTracker::barCycleDecision(float cycleF) {
+    BarCycle::Cand cs[ACF_MAX_CANDIDATES];
+    int decided = -1;
+    for (int c = 0; c < acfNumCands_; c++) {
+        const AcfCandidate& k = acfCands_[c];
+        cs[c] = {acfCandPeriodF_[c], acfCandScore_[c], static_cast<uint8_t>(k.multiplier)};
+        if (decided < 0 && cs[c].score >= 0.0f && cs[c].periodF == acfBestPeriodF_ &&
+            k.multiplier == acfBestMultiplier_ && k.derived == acfBestDerived_ && k.source == acfBestSource_)
+            decided = c;
+    }
+    BarCycle::Family f[BarCycle::N + 1];   // and the tatum's own (BarCycle::propose)
+    int trk = -1;
+    int nf = BarCycle::collapse(cs, acfNumCands_, decided, f, trk);
+    // H2's soft factor at the snapshot's tatum (BarCycle.h, "WEIGHTS"): (0, 1] by construction
+    const auto h2 = [this](float beat) {
+        const float w = TatumPeriod::factor(barTau_, beat);
+        BLINKY_ASSERT_ONCE(w > 0.0f && w <= 1.0f, "[FALLBACK] H2's factor outside (0, 1]: read as 1");
+        return w > 0.0f && w <= 1.0f ? w : 1.0f;
+    };
+    rhythmSignals_.refreshBarH2(h2);
+    for (int i = 0; i < nf; i++) {
+        float d = 0.0f, var = 0.0f;
+        acfMetre(f[i].beat, d, var);
+        f[i].triple = BarCycle::triple(d, var);
+        f[i].mult = BarCycle::barBeats(f[i].beat, f[i].triple);
+        f[i].h2 = h2(f[i].beat);
+    }
+    if (barTau_.have && BarCycle::propose(f, nf, Tatum::vote(barTau_.tau), f[nf])) {
+        // its beat measured at bar length: a 2% error smears the fold it is scored by
+        BarCycle::rebeat(f[nf], rhythmSignals_.tatumWindow().refined(f[nf].beat));
+        nf++;
+    }
+    rhythmSignals_.onBarDecision(signalFrame_, f, nf, trk, cycleF);
 }
 
 // ============================================================================
@@ -1619,10 +1720,11 @@ void AudioTracker::signalsDecision(float periodF) {
     const uint32_t vo0 = RsProfile::acc()[RsProfile::VOTES];
     const uint32_t ta0 = RsProfile::acc()[RsProfile::TATUM];
     const uint32_t tRs = time_.costTicks();
-    // H2 on (plan 5.3h): the tatum measured at this decision's snapshot, reused (its cost counted there, in the same
-    // stage); off: measured here, as before
-    const Tatum::Measured pre{tp_.hasTau(), tp_.tau()};
-    const bool reuse = tp_.currentMode() != TatumPeriod::OFF;
+    // H2 on (plan 5.3h) or Design 1 on (BarCycle.h, plan 5.3-D1): the tatum measured at this decision's snapshot,
+    // reused (its cost counted there, in the same stage); both off: measured here, as before
+    const bool h2On = tp_.currentMode() != TatumPeriod::OFF;
+    const Tatum::Measured pre = h2On ? Tatum::Measured{tp_.hasTau(), tp_.tau()} : barTau_;
+    const bool reuse = h2On || barTauMeasured_;
     rhythmSignals_.onDecision(signalFrame_, periodF, srcBestLag_, srcBestStr_, reuse ? &pre : nullptr);
     const uint32_t dDe = time_.costTicks() - tRs;
     const uint32_t vo = RsProfile::acc()[RsProfile::VOTES] - vo0;
@@ -1912,7 +2014,12 @@ void AudioTracker::correctPlpPhase(float targetPhase, float gain) {
         // (until 2026-12-09 both came, 21 times on 10 of the 18 reviews; plan 4.26, "Cycles in report order").
     } else if (p < 0.0f) {
         p += 1.0f;
-        skipNextWrap_ = true;   // stepped back across an accent already counted
+        // stepped back across an accent: its crossing ahead isn't counted again, unless it is another one (a snap to
+        // another period)
+        const float period = (plpPeriodF_ > 1.0f) ? plpPeriodF_ : 33.0f;
+        skipNextWrap_ = haveCycle_ &&
+                        PhaseClock::sameAccentAhead(static_cast<int32_t>(signalFrame_ - lastCycleFrame_),
+                                                    lastCycleBack_, (1.0f - p) * period, period);
     }
     plpPhase_ = p;
 }
@@ -2064,8 +2171,6 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     // confidence and pattern level), never a hard gate; onsetPatternBias 0
     // turns it off. One value per spectral frame (the PLP phase steps per
     // spectral frame).
-    static constexpr float plpBiasMinConfidence = 0.3f;  // only above 30% confidence
-    static_assert(plpBiasMinConfidence == PatternBias::CONF_MIN, "PatternBias::today() is this rule");
     float patternBias = 1.0f;
     // 4d (plan 5.3e; PatternBias.h): a host switch, the chips run OFF (today's rule, below, unchanged)
     const PatternBias::Mode biasMode = PatternBias::mode();
@@ -2079,12 +2184,8 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
                                                  rhythmSignals_);
 #endif
     } else {
-        if (plpConfidence_ > plpBiasMinConfidence) {
-            float patternVal = clampf(plpPulseValue_, 0.0f, 1.0f);
-            // At pattern minimum (0.0): bias = 1 + onsetPatternBias; at maximum: 1.0
-            float suppressAmount = onsetPatternBias * plpConfidence_ * (1.0f - patternVal);
-            patternBias = 1.0f + suppressAmount;
-        }
+        // at the pattern's minimum 1 + onsetPatternBias x confidence, at its maximum 1; only above CONF_MIN confidence
+        patternBias = PatternBias::today(onsetPatternBias, plpConfidence_, plpPulseValue_);
 #ifdef BLINKY_HOST_HARNESS
         if (PatternBias::hook) {
             PatternBias::Inputs in;
@@ -2261,7 +2362,7 @@ void AudioTracker::checkPatternSlots() {
         activeSlot_ = bestSlot;
         // Refresh LRU ages
         for (int i = 0; i < SLOT_COUNT; i++) {
-            if (slots_[i].valid && i != activeSlot_) slots_[i].age++;
+            if (slots_[i].valid && i != activeSlot_ && slots_[i].age < UINT8_MAX) slots_[i].age++;
         }
         slots_[activeSlot_].age = 0;
         // Blend cached pattern into PLP (slotSeedBlend controls mix ratio)
@@ -2295,7 +2396,7 @@ void AudioTracker::checkPatternSlots() {
         slots_[newSlot].seeded = false;
         // Age all other slots
         for (int i = 0; i < SLOT_COUNT; i++) {
-            if (i != newSlot && slots_[i].valid) slots_[i].age++;
+            if (i != newSlot && slots_[i].valid && slots_[i].age < UINT8_MAX) slots_[i].age++;
         }
         activeSlot_ = newSlot;
 
@@ -2355,7 +2456,7 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
     //                    snares), decays exponentially. Triggers visual events.
     //
     //   plpPulse  (0-1)  Breathing curve. Repeating pattern shape at detected
-    //                    tempo. Cosine fallback when no rhythm detected.
+    //                    tempo. 0 with no rhythm (no cosine fallback).
     //
     // Generators consume ONLY these signals. They don't know about mic levels,
     // FFT, BPM, or detection internals.

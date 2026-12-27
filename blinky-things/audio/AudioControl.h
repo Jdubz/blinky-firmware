@@ -13,7 +13,7 @@
  * - BPM detection algorithms
  * - Beat tracking internals
  *
- * Memory: 36 bytes
+ * Memory: 48 bytes
  */
 struct AudioControl {
     // === ENERGY ===
@@ -107,7 +107,7 @@ struct AudioControl {
      * Get beat-synced pulse intensity for breathing/pulsing effects.
      * Returns the PLP extracted pattern value — the actual repeating energy
      * shape of the music. Peaks at rhythmically periodic positions.
-     * When PLP confidence is low, falls back to cosine pulse.
+     * With no rhythm it is 0 (no cosine fallback).
      */
     inline float phaseToPulse() const {
         return plpPulse;

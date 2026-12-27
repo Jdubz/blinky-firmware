@@ -267,6 +267,24 @@ static void testAnomaly() {
     CHECK(v.anomalies() == 1 && o.pulse == 0.7f && !v.holding(), "another candidate's decision: anomaly, onset kept");
 }
 
+// The vote off for a while (its caller skips step() and calls idle()), candidates decided meanwhile: on again, the first
+// step has nothing decided now, so it learns nothing.
+static void testBackOn() {
+    VV v;
+    FakeScore s;
+    s.start(0);
+    step(v, VV::EARLY, s, 0);
+    v.idle();
+    s.decide(0.5f, 0.2f);
+    step(v, VV::EARLY, s, 10);
+    CHECK(v.learnt() == 0, "back on: learned %u", v.learnt());
+    s.start(11);
+    step(v, VV::EARLY, s, 11);
+    s.decide(0.5f, 0.2f);
+    step(v, VV::EARLY, s, 13);
+    CHECK(v.learnt() == 1, "then the next decided one: %u", v.learnt());
+}
+
 int main() {
     testWait();
     testUnmatched();
@@ -277,6 +295,7 @@ int main() {
     testSameFrame();
     testLearnScoredOnly();
     testAnomaly();
+    testBackOn();
     if (failures) {
         std::printf("%d check(s) FAILED\n", failures);
         return 1;

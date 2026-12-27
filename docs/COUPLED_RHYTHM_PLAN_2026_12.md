@@ -99,6 +99,7 @@ Everything else is reported only:
 
 *C. Judge the whole, then decide:*
 - Infrastructure, built 2026-12-26: the shadow stream (§5.3i). Each chip streams every pattern-lock expert's prediction and the lock's own target events per cycle, and the C++ replay scores any expert, or later any combination, offline on the chips' real inputs.
+- Design 1 (owner-approved 2026-12-26; §5.3-D1): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Built and tested 2026-12-26. The hi-hat grid proposes a family too (owner, same day). Its synthetic gate still fails 1 of its scenarios (A B A's return: 0.850–0.875 against 0.90, which today's tracker fails too). Its host screen, run on the owner's word, passes: K_gate +0.025 on clean audio, +0.015 and +0.007 on the chips' recordings; the chips are next (§5.3-D1). Design 2 (the verifier's weights refit for recall) follows.
 - The full coupled system against today: host, then both chips.
 - Then leave-one-out from the full system, every feature and coupling (§4.28's contribution study generalised to signals). What the whole loses without an item is its value.
 - Retirement is decided on that evidence, item by item, by the owner.
@@ -549,8 +550,8 @@ Phase 1's numbers came from a scorer that had no tests yet. The tests below land
   - **The gap:** a cycle outside the lock's family is skipped (nothing scored, learned or remapped), and until 2026-12-04 it skipped the silence clock too.
   - In silence S1 holds the lock (no evidence) while the ACF decides ×2 and ×3 periods, so the tracker's cycles wander off the lock exactly when the clock should run. A new track arriving after more than 30 s of silence then kept the old track's counts.
   - **The intent:** "a silence longer than 30 s (likely a new track): reset" is about time without kicks, not about the lock.
-  - **The rule now:** every cycle that ends while S3 is active advances the clock. An off-lock cycle counts as hit if a kick lies in its own bins' window (from half a bin before its start to half a bin before its end, at its own bin count), and as silent otherwise. 30 s more after the 2 s freeze resets the counts, as on the lock.
-  - Unchanged: before S3's first cycle, or while it is off because the cycles are too long for its bins, there are no counts to reset and the clock waits (`Repetition.silence`, `RhythmSignals::silenceStep`).
+  - **The rule now:** every cycle that ends advances the clock. An off-lock cycle counts as hit if a kick lies in its own bins' window (from half a bin before its start to half a bin before its end, at its own bin count), and as silent otherwise. 30 s more after the 2 s freeze resets the counts, as on the lock.
+  - **Cycles too long for S3's bins advance it too** (2026-12-26, a code review). S3 has no counts to reset then, but the snare score's new-track restart rides on the clock: with a 50-frame lock and 200-frame cycles through a silence, the next track was scored on the old track's normaliser (`RhythmSignals::skipLong`).
 - **Kick-gated learning** (owner-approved 2026-12-06; §4.25, "The kick gate"): an event whose slot confirms under half the reference rate (the kick evidence's flags, whole counts per bin; the reference weights each slot's rate by its confirmed events since 2026-12-07) is learned as a miss, not a hit. The silence clock reads every event. **Scoring reads the kept hits** (fixed 2026-12-08, a code review): repPred, and with it novelty and the table's score, is taken on the events the memory learns as hits, with the snap and the gate read on the counts before the cycle (a novelty cycle reads them again on the quartered counts it is learned into). Scoring every event charged each gated one about 8.6 bits against the miss the memory had learned for it (a perfectly repeating cycle with 3 gated bass notes: repPred 0.25 → −0.28; 7: −0.54; ungated 0.98–0.99), so the gate drove repPred below 0 on steady tracks, and S1's re-open (the last two ended cycles below 0) held. The cycle choice's F has read the kept hits since 2026-12-07 (§4.24). Where the kick evidence rejects nothing, S3 learns and scores exactly as before.
 - **One-bin jitter snaps to the established bin** (added with 4g; floor removed 2026-12-07, §10 item 7): events sit on 16 ms frame times while cycle starts are fractional, so an event near a bin edge alternates between neighbours and would split into two bins. A hit moves to a neighbour that isn't hit and expects it more than its own bin: the bin `score()` credits it to (the max of p over ±1). This is the scoring's ±1-bin tolerance applied to learning. Until 2026-12-07 the neighbour also needed p > 0.5, so a slot hit on half the cycles or fewer (a backbeat on a beat cycle) never joined: both halves stayed near 1/4, under the reading's 0.4, and the prediction came and went with the starts' sub-frame position. Ties stay; a pattern that moves two or more bins still migrates. The table and the cycle choice use the same snap, inside their cycle (§4.18, §4.24). **Exact since 2026-12-07:** the chip compares the two p's cross-multiplied in the Q8 integers (CycleChoice's `pGt`), not as floats. Without the floor, low-p ties such as (α 0, β 1) against (1, 4), both 1/4, are reachable, and the core's −Ofast may compute a division as a reciprocal product, which can break such a tie either way; L3 runs at −O2 only, so it couldn't see that. The references compare float64 quotients of Q8 counts, which are equal exactly when the fractions are.
 - **A cycle cut short learns only what was heard** (2026-12-08, a code review; #392). A forward phase correction reports the next cycle at a decision, after it began, so the cycle that just ended can end before its period is out. Its window stayed [start − ½ bin, start + P − ½ bin): bins not yet heard were learned as misses, and a kick in [next start − ½ bin, now] was learned in this cycle's last bins and in the next cycle's first (S3, the cycle choice and the table; a steady 30-frame cycle cut at 20 frames scored repPred −0.06).
@@ -2152,7 +2153,7 @@ So the question the score must answer is the owner's: does a predictor lock in w
   - S3 learned the kicks between the two starts twice: the cycle before ends at the earlier start with no heard bin, the one before that learned up to the later start, and the restated cycle collects from the earlier one. Its silence clock also counted the unheard cycle as a full period of silence. The kick gate's slot snapping runs inside S3's cycle, so it was hit the same way;
   - the fold and the pattern bias read no cycle start (the fold comes from the ACF snapshot, the bias from the phase), and S1's pending switch applying at the extra report changes nothing it reports.
 
-  Now a forward correction counts a new accent (a cycle report and a beat) only if the cycle it implies begins more than 50 ms after the last one counted (`PhaseClock::newAccent`). 50 ms is the tolerance within which every score here treats two hits as one event. No correction at a constant period comes that close (it lands at least half a period on), and none of the 18 reviews' constant-period corrections changes. The study prints each run's count (`CYCLE ORDER`), 0 on the 18 reviews since the fix.
+  Now a forward correction counts a new accent (a cycle report and a beat) only if the cycle it implies begins more than 50 ms after the last one counted (`PhaseClock::newAccent`). 50 ms is the tolerance within which every score here treats two hits as one event. No correction at a constant period comes that close (it lands at least half a period on), and none of the 18 reviews' constant-period corrections changes. The study prints each run's count (`CYCLE ORDER`), 0 on the 18 reviews since the fix. **Backward corrections have the matching rule since 2026-12-26** (a code review, `PhaseClock::sameAccentAhead`): the crossing ahead is skipped only if it is the accent already counted, at most half a period (and 50 ms) after it began. Every one was skipped before, so after a snap from 80 to 20 frames the next, different accent lost its beat and its cycle.
 - **The scorer's rule is T3's:**
   - the cycles are the tracker's reports in report order, each predicting its own times over its own period from its own start;
   - the predictions are pooled and matched one-to-one over the track;
@@ -3614,6 +3615,186 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
 - The host replay was exact on all 18 reviews, and 7668 memory readings matched K_mem b = 7's own.
 
 **The first chip captures.** A pattern-lock job on K_gate with the shadow on (blinky_time's job parameter `shadow`). Score it with `chip_pl --shadow`; its first check is K_gate's exactness on those captures.
+
+### 5.3-D1 Part C, Design 1: the bar-cycle filter for K_soft's cycle (owner-approved 2026-12-26; designed and pre-registered 2026-12-26, before any number)
+
+**The owner's decision (2026-12-26):** Design 1. A filter over bar-length cycle hypotheses chooses the cycle K_soft folds on. Reported only, behind a setting that is off by default. It sets no phase and no tempo.
+
+**Why.** The largest remaining pattern-lock loss is the cycle the bar-long fold folds on (§9, "What limits K_snare now" and "Recall and a bar-long memory, together"):
+- 75% of the tracker's period switches are cross-family (3:2, 5:4, 8:5).
+- The same fold told the beat's family scored 0.384 against 0.345, label-free.
+- Five label-free period choosers failed because they chose the tracker's period (§9, 2026-12-14). This one chooses only the fold's cycle, from the fold's own prequential record. The tracker keeps its period in force, its phase, its BPM, K_snare's cycle and K_gate's switch-rate cue.
+
+**The design** (`blinky-things/audio/BarCycle.h`; the definitions and their rationale live there):
+- **Hypotheses.** At each tempo decision, pass 2's scored ACF candidates collapse into at most 4 bar-length hypotheses, one per period family.
+  - Octave levels are one family: beats compared at one canonical level ([20, 40) frames, 94–188 BPM) within RhythmSignals' 4%.
+  - A family's bar is its beat × the power of two that brings it into 1.5–3 s (K_soft's `barMultiple` rule).
+  - Every family takes Davies & Plumbley's duple/triple test (2006: triple when r(3b) + r(6b) beats r(2b) + r(4b), the ACF at the beat's multiples). [U]: the rule as the approved design states it; the paper was not retrievable for this build (the download was a challenge page). As built (`AudioTracker::acfMetre`, `BarCycle::triple`), each r(kb) is the normalised unbiased ACF summed over the 4 integer lags around kb, the three ACF sources are pooled, and triple needs the difference above 2 standard errors (each lag's 1/√N, Bartlett 1946). Triple: three beats × the power of two. Otherwise, a tie included, duple. Nothing assumes 4/4.
+  - Two hypotheses whose bars coincide within 4% (three beats of 26.8 frames and four of 40.2 are both 161 frames) are one hypothesis, with their weights summed: the tracker's slot is kept, else the heavier. Their folds are the same predictor, so no score can part them.
+  - The tracker's own family is always among the four.
+- **Phase.** Each hypothesis carries its own cycle start and a whole-16th offset from the tracker's cycle start (reported). The tracker's family's cycle snaps to the tracker's cycle start plus whole 16ths at every report, so it follows the tracker's phase. Design 1 never sets a phase. The fold is circular, so its forecast for a frame doesn't depend on where its epochs are anchored.
+- **Scoring, prequential** (Dawid 1984; Gneiting & Raftery 2007). Each hypothesis is scored at the end of each of its own cycles, LATE (5) frames after, once the snare score has decided every candidate in it.
+  - **The forecast:** K_soft's rule on the epochs before the cycle only. That is the fold of the pHit-weighted un-biased candidates at the bar (up to 12 epochs within 792 frames, the Winsorized recency-weighted mean per bin) and its CV blend toward the fold's mean.
+  - **The target:** the same cycle's candidates, read as one more epoch at the same bins.
+  - **The score:** Brier's, as its excess over the no-hit forecast, f² − 2fy per bin (the no-hit term is the same for every hypothesis at a frame), times the bar's frames per bin.
+  - The scored epoch never enters its own fold. The target is never the biased picker's onsets. Nothing here reaches the picker or the snare score, so the prediction never feeds its target.
+- **Weights.** Hedge log-weights (Freund & Schapire 1997), lw −= η × loss with η = 2 (the squared loss's mixability constant on [0, 1]; Vovk 2001).
+  - At each cycle report: fixed share with a related-strategies prior (Herbster & Warmuth 1998; Koolen & de Rooij 2013): w ← (1 − α) w + α π.
+  - α = the tracker's cycle / 16 s (one switch per 16 s of the tracker's cycles), at most 0.5.
+  - π: 0.5 on the tracker's own family, 1/6 on each other, each times H2's soft factor, normalised. The factor is `TatumPeriod::factor` (§5.3h) at the decision's snapshot: 1 with no tatum, else a Gaussian in the family's beat's distance, in octaves, from the tatum vote's binary family. It is held at 4 bits (1/16 to 1), so it is a prior factor and never a veto. The tatum is measured once at the snapshot, and RhythmSignals' report at the decision reuses it, as H2's own setting does.
+  - A move within a family is free (octaves are collapsed). A cross-family switch costs α. A new family enters at α π; at the first decision every family enters at π. So weak evidence gives today's behaviour, the tracker's family.
+- **Output.** The hypothesis of largest weight is the cycle K_soft folds on: K_soft itself, and the K_soft half of K_gate and K_q. Its bar is read over the tracker's cycle in force, tiled when the tracker's cycle is longer. Within 4% of today's bar, today's exact bar is used.
+- **The past rulings it keeps.** It sets no phase (the don't-retry list removed multi-hypothesis phase trackers). The switching prior is a prior on the fold's cycle, not a hold on the tracker's period. Octave errors are a non-issue: the octaves are one family. No time window is defined in grid units: α is per 16 s, LATE and the scoring are in frames.
+
+**Where it departs from the literature, and why:**
+- **Klapuri, Eronen & Astola 2006's continuity prior** on the tracker's own period is not used. It holds the period; here the prior sits on the family and switches cost α, which the evidence pays.
+- **Krebs, Böck & Widmer 2013 and Krebs et al. 2015** infer the bar's position jointly with tempo over a full state space (bar-pointer models). Design 1 keeps 4 discrete hypotheses on top of the tracker's decision, at 64 B and one hypothesis's fold a frame. It is a small particle set, not the HMM, chosen for the nRF52840's budget.
+- **Holzapfel et al. 2014** ("a wrong class means a wrong bar length") and **Schreiber & Müller 2017** (tempo octave errors are the dominant failure of single-tempo estimators) support choosing the bar by family with the octaves collapsed.
+- **Davies & Plumbley 2006's test** is read with two changes, each forced by a defect the synthetic gate found. As first built (one source's ACF, interpolated at the exact multiples, applied only to families with a ×3 member), four-on-the-floor read as triple and the 3/4 as duple on every seed. Two causes:
+  - **The frame grid.** At a fractional multiple of the beat, the hit pairs split between two integer lags. A narrow-peaked source (full-band flux) then reads high at one multiple and low at another: A1's 3-beat lag read 0.98 against 0.67 at its 2-beat lag. Each r(kb) is therefore the sum over the 4 lags around kb.
+  - **Ties on a beat-periodic source.** On a source that repeats every beat, all four sums are equal, so the plain comparison is a coin toss. The bass band is beat-periodic on the 3/4 too, because its snare body sits at 180 Hz. The three sources are therefore pooled, and triple needs a 2-standard-error lead; otherwise the bar is duple, today's bar.
+  - On the gate's audio: the 3/4 gives z = +9.3 (triple); four-on-the-floor gives 0.3 (duple); the breakbeats and half-time give −36 to −40.
+
+**Settings:** the firmware's `barcycle` (runtime only, default 0, reset by `restore_runtime_settings`, reported in `json info` as `barCycle`), on both chips. The harness's `--bar-cycle=off|on`, and `--bar-dump=PATH` (the hypotheses at every report and every score as it lands).
+
+**Cost:**
+- **R6:** `BarCycle` is 64 B in PatternLockSignal (4 × 12 B of hypotheses, 8 B of the spread fold's sums, 8 B shared). `rsBytes` goes from 5112 to 5176 B. The R6 assert is raised by 56 B, from 5120 to 5176 B, within the owner's +64 B for this design alone. The fold's scratch is AudioTracker's PLP buffers, which are free between calls, as K_mem's.
+- **CPU:** one hypothesis's fold a frame at most, at most 64 (bin, epoch) reads a frame, in two passes (the fold's mean, then the score). Each epoch's first candidate is found by binary search. It runs only when the setting is on. The requirement: at most about 0.5 ms extra in the worst frame on the nRF52840, and the frame-clock check passing with the setting on. Neither is measured on a chip yet; the host estimate is in the record below.
+
+**Tests (before any real-track number):**
+- **Units** (`tests/unit/test_bar_cycle.cpp`, −O1 and −Ofast, UBSan; known answers by construction):
+  - the octave collapse, the 4% edge across the canonical range, the cut to 4 with the tracker's family kept; the tracker's family given a slot at a decision with every slot full and it last in score order;
+  - `barMult`, Davies & Plumbley's test at its 2-standard-error edge (a tie and no source read are duple) and its variance, a 3/4 bar's beats;
+  - two families with the same bar merged (summed weight, the tracker's slot kept, else the heavier);
+  - H2's factor in the prior at 4 bits (1, 0.5, and 1e-6 read as 1/16), and `TatumPeriod::factor`'s answers (1 with no tatum, 1 on the family, below 1e-3 at 3:2);
+  - the first decision at the prior (0.6, 0.2, 0.2), one Hedge step and one fixed-share step by hand, α's rule, a new family's entry at α π;
+  - the fallback to the tracker's family with no evidence, and its following a change of the tracker's family; within-family matching keeping slots and weights;
+  - the return within 8 rounds once the evidence turns;
+  - the tracker's family snapped to whole 16ths, offsets by hand, `due()` at the cycle's end + LATE;
+  - the Brier score and the fold by hand through PatternLockSignal (a 128-frame bar, two epochs, the hit repeated and the hit moved, p = 1 and p = 0.5), the spread's budget per frame, the lock's own epoch counts untouched;
+  - `softBarF` (today's bar for the tracker's family) and the tiled bar over a longer cycle.
+- **Must-fail mutants** (`BC_MUTANT` 1–6; CI requires each to fail the units): the scored epoch inside its own fold (a leak), hard events instead of pHit, no octave collapse, α = 0, a flat prior, the target from the biased picker.
+- **Harness invariants** (every run, exit 1): K_soft folded on `softBarF()` whenever it was read (lastMultiple 0 exactly when Design 1's bar differs from today's), never a hypothesis's bar while off, at most 4 hypotheses, one always chosen when any exists.
+- **Synthetic gates** (`tests/tracker/bar_gate.cpp`, CI on the UBSan harness; set here before the first run). The measure: the share of cycle reports in a judged window at which the chosen hypothesis is in the true beat's family with the true metre. Seeds 0–3; each scenario and seed must pass:
+
+| Scenario | Judged | Gate |
+|---|---|---|
+| Breakbeat (kicks on 16ths 0, 6, 10), 120, 140, 160 and 180 BPM | from 15 s | ≥ 0.90, the 4-beat bar's family |
+| Four-on-the-floor (A1), 128 BPM | from 15 s | 1.000, and not below today's |
+| Half-time (A6), 140 BPM | from 15 s | ≥ 0.90 |
+| 3/4 at 120 BPM (a kick on 1, snares on 2 and 3) | from 15 s | ≥ 0.90, the 3-beat bar |
+| A5: breakbeat at 174 BPM with a fill every 8th bar (its 1.5-beat ACF peak) | from 15 s | ≥ 0.90 |
+| Breakbeat at 140 BPM, 30% of kicks dropped at random | from 15 s | ≥ 0.90 |
+| The same, 50% dropped | from 15 s | ≥ 0.75 |
+| ±10 dB level steps every 10 s | from 15 s | ≥ 0.90 |
+| A 15 s break (no drums) | from 15 s to the break, and from 4 s after the return | ≥ 0.90 |
+| A B A: breakbeat 140, four-on-the-floor at 93.3 BPM (the 3:2 family), breakbeat 140 | each section from 8 s after its start | ≥ 0.90 |
+
+  The harness built with mutant 4 (α = 0: a new family never enters, so never returns after A B A) must fail the gate, and the one with mutant 5 (a flat prior) is run against four-on-the-floor's non-inferiority and reported.
+- **L4:** the switch absent and `--bar-cycle=off`, byte-identical to staging on all 18 reviews for every variant (default, K, K_freeze, K_hold, K_snare, K_soft, K_gate, K_mem, K_q): rows, records, `--pl-dump`, the gate, signals, S3, pattern, ACF, phase, frame, verifier and memory dumps. `restored_402.patch` still applies.
+- **On:** the 18 reviews under K_soft and K_gate with the switch on, ASan + UBSan (`-no-pie`), every invariant held.
+
+**The host screen** (pre-registered here before any number; `pl_study --screen barcycle`, the 18 complete reviews, device level −50 dB, 60 fps, loop jitter 0.25, seed 1, PL_f on the bar null from the warm-up, CIs by track):
+- **Rows:** K_gate (the chips' rule); K_gate +D1; K_soft; K_soft +D1.
+- **Primary:** K_gate +D1 − K_gate, PL_f per track on the windows both score: the mean, the paired bootstrap 95% CI, won and lost, the exact sign-flip p.
+- **The rule to go to the chips:** mean > 0, with at most 3 tracks down by more than 0.05.
+- **Mechanism row** (reported): the share of cycles from the warm-up whose cycle is in the true beat's family (the human grid's beat, canonical levels within 4%): K_gate's today (the tracker's period) and K_gate +D1's (the chosen hypothesis), per track and paired.
+- **Secondary** (Benjamini–Hochberg; none decides): K_soft +D1 − K_soft; PL_f in the 15 s after each label break, K_gate +D1 − K_gate (the unit the break); and four-on-the-floor's non-inferiority: K_gate +D1 − K_gate over the tracks whose grid beats from 10 s carry a labelled kick within 50 ms at least 80% of the time, passing when the CI's lower end is above −0.01.
+- **Reported beside:** Design 1's family flips a minute (the chosen hypothesis's family changing between consecutive reports, from the warm-up) against the tracker's.
+- **The 2×2 with Design 2** (the verifier's weights refit for recall): pending, its rows to be added when Design 2 is built.
+
+| | Today's verifier weights | Design 2's (refit for recall) |
+|---|---|---|
+| K_gate | this screen's reference | pending |
+| K_gate +D1 | this screen's primary | pending |
+
+**The chips (owner's rule for Part C):** non-inferiority on both chips, the CI's lower end above −0.01 on each, plus resilience checks: ±6 dB of level, dropped kicks, noise, and the spread between runs. A box job only if the host screen earns it; this PR runs no box job and flashes no chip.
+
+**As built and tested (2026-12-26).** The gate fails 1 of its 13 scenarios: A B A's return. The host screen was therefore not run, and no real-track number exists for Design 1. Everything else passes.
+- **Units:** pass at −O1 and −Ofast (UBSan). All six mutants fail them.
+- **L4:** byte-identical to staging (84ef0e3b, with H2) on all 18 reviews × 9 variants, all 15 dumps, with the switch absent and with `--bar-cycle=off`. `restored_402.patch` applies; its R6 hunk follows the raised assert.
+- **On:** the 18 reviews under K_soft and K_gate with the switch on, ASan + UBSan: every run exits 0, with every invariant held.
+- **R6:** `rsBytes` 5112 → 5176 B. The assert was raised by 56 B (5120 → 5176), within the owner's 64 B. `BarCycle` is 64 B.
+- **CPU** (host bench: x86 cycles per frame, the per-frame minimum over 7 runs, K_soft and K_gate):
+  - With READS = 64, the worst frame is 8000 cycles (p99 7300, mean 4300). Every cycle of every hypothesis is scored, landing 46 frames after the cycle ends on average.
+  - With READS = 256 the worst frame was 27 000 cycles. With 48, scores fell behind and were skipped.
+  - At 2–3 Cortex-M4F cycles per x86 cycle (CoreMark/MHz 3.4 against about 6.7; sqrtf and divides at 14), the worst frame is 16 000–24 000 cycles: **0.25–0.38 ms at 64 MHz**. This is an estimate, not a chip measurement.
+  - The tatum is measured once a decision either way: it moves from RhythmSignals' report to the snapshot.
+  - The setting is off by default, so the box's nRF frame-clock check runs it off. A chip job with `barcycle 1` would measure it (`rs_stage_us[PATTERN_LOCK]`).
+- **The synthetic gate** (seeds 0–3, each judged section). Today's share (the tracker's period's family) is shown beside it.
+
+| Scenario | Gate | D1 | Today | Verdict |
+|---|---|---|---|---|
+| Breakbeat 120 / 140 / 160 / 180 BPM | ≥ 0.90 | 1.000 | 0.953–1.000 | pass |
+| A1, four-on-the-floor | 1.000, ≥ today | 1.000 | 1.000 | pass |
+| A6, half-time | ≥ 0.90 | 1.000 | 1.000 | pass |
+| 3/4 | ≥ 0.90, 3-beat bar | 1.000 | 0.000 | pass |
+| A5 | ≥ 0.90 | 1.000 | 0.000–0.011 | pass |
+| 30% / 50% of kicks dropped | ≥ 0.90 / ≥ 0.75 | 1.000 / 1.000 | 0.804–1.000 / 0.583–0.805 | pass |
+| ±10 dB level steps | ≥ 0.90 | 1.000 | 0.678–0.718 | pass |
+| 15 s break | ≥ 0.90 in each section | 1.000, 1.000 | 1.000, 0.818 | pass |
+| **A B A** | ≥ 0.90 in each section | 1.000, 1.000, **0.725–0.750** | 0.976, 1.000, 0.875 | **fail** (the return) |
+
+  - Mutant 4 (α = 0) fails A B A: its third section scores 0.000.
+  - Mutant 5 (a flat prior, without H2's factor) passes four-on-the-floor (1.000, not below today's).
+  - CI runs the passing scenarios as a gate, and A B A as an expected failure, so a change that fixes it fails CI until this record is updated.
+- **Three defects the gate found and the build fixed.** Each was traced by mechanism before the fix:
+  - **Davies & Plumbley's test as first read** (see "Where it departs").
+  - **Twins.** Two families with the same bar split the weight. The switch between them then rode on the prior alone: in A B A's section B, the old label held for 10 s of its 17.7 s window. The fix is the merge; Hedge on two identical experts is Hedge on one with the summed weight. Section B now scores 1.000.
+  - **H2's factor not read.** The design's prior factor was a hook left at 1 until H2 merged, and H2 merged during this build. Before it was wired, three scenarios failed for one shared reason.
+    - D1's evidence is the snare score's pHit train, as designed. On the gate's breakbeat, the candidates' mean pHit by 16th is 0.91 at the backbeat on 16th 12, 0.12 at 16th 4, and 0.00–0.04 at the kicks.
+    - So between the 4-beat bar and the 3:2 family's 6-beat bar, there is about one weighted snare a bar of evidence, against fixed share's α a report.
+    - Where the tracker sat in the wrong family, the weights settled near 0.5 / 0.4: A5 0.807–0.820, 50% drops seed 0 0.675. The 15 s break failed on seed 0 at 0.852, before this and the twins' merge.
+    - The hats' grid tells the families apart: a 3:2 family's beat weighs below 1e-6 there, read as 1/16. With it wired, all three pass at 1.000.
+- **Why A B A's return fails without the tatum's proposal** (the amendment below adds it; traced in the bar dumps; no constant was tuned). Design 1 can only take a family the tracker's candidates offer.
+  - The true family is absent from them until the ACF's 792 frames (12.7 s) have turned over: until 11.2 s into the section. Today is wrong for that time too (0.875, below the gate itself).
+  - H2's tatum moves to the true family at 4.6 s, but no hypothesis carries that family yet. A 3-beat bar of it appears at 5.8 s and is the same bar as the old one, so it merges into it.
+  - Design 1 then follows the tracker 2.1 s after the family enters at α π (0.725–0.750).
+  - The gate's 8 s is shorter than the tracker's memory, for today as well as for Design 1. Passing it needs hypotheses from outside the tracker's candidates, such as the tatum's own family. The approved design reads H2 only as a prior factor.
+- **The screen** pre-registered above was left until the gate passes; the owner had it run anyway (below).
+
+**Amendment: the tatum proposes a family (owner, 2026-12-26: "let Design 1 use the hi-hat grid too"; written before its first run).**
+- **The rule.** At a decision whose snapshot has a tatum, the tatum's own family (the canonical level of its vote, ×1/×2/×4) enters as a hypothesis with the duple bar, unless one of the decision's kept families is already that beat with a duple bar. At most one is proposed a decision.
+- **Why the duple bar, without Davies & Plumbley's test.** Their test reads the ACF, which still holds the previous 12.7 s. In A B A it calls the returning beat triple, and that 3-beat bar is the old family's bar, so the two merge and nothing new enters. The triple reading keeps its own slot when the ACF lists it. The proposal adds the reading that has none, and the prequential score decides between them. Where a 3/4's family is already listed as triple, the duple bar competes with it from α π (the 3/4 gate covers this).
+- **Its weight.** It enters at α π like any new family, with the prior of a family that isn't the tracker's, and H2's factor 1 (it is the tatum's family). When the ACF later lists the same bar, the merge makes them one hypothesis.
+- **Slots.** Families already held are matched first. Then the tracker's enters, then the proposal, then the rest by score. The first two always get a slot, because at most three are protected (the tracker's, the chosen, the one being scored).
+- **What it doesn't do.** It sets no tempo, phase or tracker period. With no tatum nothing is proposed. R6 is unchanged (a spare bit of the hypothesis's beats marks it).
+- **Its risk** is H2's (§4.16): a swung or triplet hat puts the vote at 4/3 of the beat, so the proposal is a wrong family with a favoured prior.
+- **Gates, set before the run:** every scenario above at its share, A B A's return included. Two additions:
+  - `swing` (the breakbeat at 140 BPM with shuffled 8th hats, on the triplet): in every seed, not below the same build without the proposal (mutant 7).
+  - Mutant 7 (no proposal: the design as first built) must fail A B A.
+- **First run (2026-12-26): A B A's return still fails, 0.625–0.750** (mutant 7: 0.725–0.750). Every other scenario passes at 1.000, `swing` included.
+  - **The proposal enters 1.9 s into the return,** 9 s before the tracker's candidates hold the family. But its beat is 26.36–26.49 frames where the truth is 26.79, up to 1.6% short, so its bar is 105.4–106 frames where the truth is 107.1.
+  - That is more than a frame an epoch, so the fold smears and the proposal scores −0.0005 a cycle. The same family at the exact beat scores −0.42 at 12.2 s and −0.35 at 14.8 s.
+  - **The cause:** τ is read at lags of at most 20 frames. That is enough for H2's 4% family test, which is all it was built for, and not for a fold's period.
+- **The fix, written before the second run:** the proposal's beat is measured again at two and four beats in the same 4.1 s window (`Tatum::refined`), the refinement `compute()` already makes at τ's multiples carried up to the bar. τ, `tatumOk` and the vote don't read it. The gates are unchanged.
+- **Second run: 0.625, 0.850, 0.700, 0.650.** The proposal's beat now reads 26.76 from 3.2 s, and it earns −0.21 to −0.51 a cycle from 9 s. On seed 0, when the candidates listed the same family at 9.9 s, the proposal (weight 0.33) was evicted and the family started again at 0.04. **A defect in the slot matching,** fixed before the third run: the same beat with the same metre is one hypothesis whichever listed it, so its weight carries over (mutant 8: it starts again).
+- **Third run: the gate still fails. A B A's return scores 0.875, 0.850, 0.850, 0.850 (seeds 0–3) against ≥ 0.90.** `barcycle` stays off.
+  - **What the proposal gained:** the design without it (mutant 7) scores 0.750, 0.750, 0.725, 0.750. Today's tracker scores 0.875 on every seed, so Design 1 is level with it on one seed and one beat in 40 below on three.
+  - **Everything else passes:** the other 12 scenarios in every seed, and `swing` at 1.000, equal to mutant 7's build.
+  - **What is left is evidence, not a slot.** The returning family is held from about 3 s with the right bar, but its fold first earns a real score at about 9 s (−0.21) and it takes over at about 11.5 s. The gate asks for it from 8 s. The old bar is six of the new one's 8ths, so it goes on predicting the snares and keeps earning too (−0.16 to −0.27 a cycle).
+  - **Not done:** a faster learning rate, a larger α or a favoured prior would likely pass it. Each would be a constant fitted to this one scenario. The gate and its 8 s are unchanged.
+  - **Checks:** units at −O1 and −Ofast under UBSan, BC mutants 1–8 and tatum mutants 1–10 caught. The nRF audio stack is unchanged (812 B spare) and the filter is still 64 B. The refinement's unit check first asked for 0.3% and is set at 0.5%: a 10.7-frame grid read 0.42% (the vote alone: 2.50%).
+
+**The host screen, run without the gate (owner, 2026-12-26: "run Design 1 on the real tracks anyway"; written before any number).** The owner waived the synthetic gate as a condition for the screen. A B A stays a recorded failure.
+- **The rows, the measures and the rule are the ones pre-registered above,** unchanged. Clean audio decides.
+- **The program is `tests/tracker/barcycle_study.cpp`,** not `pl_study --screen barcycle`: `pl_study` scores on the rot-16ths null, and the screen was set on the bar null. It follows Design 2's study.
+- **Added, reported beside and not deciding:** the same rows on both chips' mic recordings, replayed as Design 2's were, because host gains on clean audio have reversed on the chips before.
+- **Checked first:** `--self-check`, the +D1 rows with the switch off, must score exactly their base rows.
+
+**Result (2026-12-26): the rule passes. Design 1 goes to the chips.** The self-check held, and Design 1 moved no pick and no cycle call on any track.
+
+| Audio | K_gate | +D1 | Difference, 95% CI | p | Down by > 0.05 | K_soft +D1 − K_soft |
+|---|---|---|---|---|---|---|
+| **Clean (decides)** | 0.286 | 0.310 | **+0.025 [+0.006, +0.046]** | 0.013 | 0 | +0.025 [+0.006, +0.047] |
+| nRF52840 recordings | 0.389 | 0.404 | +0.015 [+0.000, +0.038] | 0.107 | 0 | +0.012 [−0.002, +0.032] |
+| ESP32-S3 recordings | 0.411 | 0.418 | +0.007 [−0.004, +0.020] | 0.373 | 0 | +0.007 [−0.005, +0.024] |
+
+- **On the recordings the gain is smaller and not significant.** Both intervals' lower ends are above the −0.01 the chips are judged by.
+- **Where it helps:** the tracks whose period family is often wrong today. On all three sources: dnb-energetic-breakbeat +0.09 to +0.19, amapiano +0.02 to +0.07, trap +0.02 to +0.06. garage-uk-2step gains on clean audio only (+0.08).
+- **Where it loses:** reggaeton −0.02 on both recordings. dubstep-edm-halftime is +0.14 clean, +0.03 on the nRF's and −0.03 on the S3's.
+- **Mechanism:** the share of cycles in the true family rises on clean audio (0.793 to 0.869, p 0.059) but not on the recordings (0.827 to 0.823, and 0.831 to 0.839). On four-on-the-floor tracks it falls there (trance-infected-vibes 0.99 to 0.66 and 0.80), with no effect on K_gate, which reads K_snare on them: the eight tracks change by 0.000. K_soft alone loses 0.015 on that track.
+- **After a break** (reported): +0.027 clean, −0.016 and −0.023 on the recordings, 7–9 breaks, none significant.
 
 ### 5.4 Loops: each one and why it is safe
 

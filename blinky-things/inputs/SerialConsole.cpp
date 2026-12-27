@@ -154,7 +154,6 @@ void SerialConsole::registerSettings() {
     settings_.setListenerPort(&kListenerSettingsPort);
     settings_.beginListenerOwned();
     registerAudioSettings();
-    registerAgcSettings();
     // (registerTransientSettings/registerDetectionSettings/registerEnsembleSettings removed v67)
     // (registerRhythmSettings removed v74 — replaced by AudioTracker)
     registerTrackerSettings();
@@ -257,14 +256,6 @@ void SerialConsole::registerAudioSettings() {
         "Peak release speed (s)", 1.0f, 30.0f);
 }
 
-// === GAIN SETTINGS (v72: AGC removed, hardware gain fixed at platform default) ===
-void SerialConsole::registerAgcSettings() {
-    // AGC removed (v72) — hardware gain is fixed at platform optimal level.
-    // Window/range normalization handles all dynamic range adaptation.
-    // No user-tunable AGC parameters remain.
-    // Function retained for ConfigStorage compatibility.
-}
-
 // (registerTransientSettings/registerDetectionSettings/registerEnsembleSettings removed v67 — BandFlux pipeline removed)
 
 // === TRACKER SETTINGS (AudioTracker — ACF+PLP, v80) ===
@@ -303,16 +294,17 @@ void SerialConsole::registerTrackerSettings() {
         "Fold accent + pattern at the fractional period (plan 4g; 0 = integer, the old fold)");
     settings_.registerUint8("plvariant", &audioCtrl_->patternLockVariant, "tracker",
         "Pattern lock signal's predicted hits (plan 4.27; reported only): 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate, 6 K_mem, 7 K_q",
-        0, PatternLockSignal::VARIANTS - 1, nullptr, false);
+        0, PatternLockSignal::VARIANTS - 1);
     settings_.registerUint8("plmembias", &audioCtrl_->patternLockMemBias, "tracker",
         "K_mem's bias b: memory weights max(H, 1e-3)^-b (plan 5.3; reported only; 0 = equal weights)",
-        0, PatternLockSignal::MEM_BIAS_MAX, nullptr, false);
+        0, PatternLockSignal::MEM_BIAS_MAX);
+    settings_.registerBool("barcycle", &audioCtrl_->barCycle, "tracker",
+        "Part C Design 1: bar-cycle filter picks K_soft's cycle (reported only; runtime only, off by default)");
     settings_.registerUint8("tatumperiod", &audioCtrl_->tatumPeriod, "tracker",
         "H2, the hi-hat grid as period evidence (plan 5.3h; runtime only): 0 off, 1 the candidates' beat in the tatum's family, 2 the whole period",
-        0, TatumPeriod::MODES - 1, nullptr, false);
+        0, TatumPeriod::MODES - 1);
     settings_.registerBool("plshadow", &audioCtrl_->patternLockShadow, "tracker",
-        "Pattern lock shadow record (plan Part C; reported only): every expert's mask and the lock's events per cycle, stream pls",
-        nullptr, false);
+        "Pattern lock shadow record (plan Part C; reported only): every expert's mask and the lock's events per cycle, stream pls");
 
     // Rhythm activation
     settings_.registerFloat("activationthreshold", &audioCtrl_->activationThreshold, "tracker",
@@ -344,23 +336,22 @@ void SerialConsole::registerTrackerSettings() {
     // Shared onset gates (AudioTracker::pickOnset, both detectors). Runtime
     // only: not persisted, so a test setting is gone after a reboot.
     settings_.registerFloat("onsetpatternbias", &audioCtrl_->onsetPatternBias, "tracker",
-        "Onset rhythm-pattern bias: max threshold boost off-pattern (0=off)", 0.0f, 2.0f,
-        nullptr, false);
+        "Onset rhythm-pattern bias: max threshold boost off-pattern (0=off)", 0.0f, 2.0f);
     // 4e, the onset verifier as a vote (VerifierVote.h, coupled-rhythm plan 5.3g). Runtime only.
     settings_.registerUint8("verifiervote", &audioCtrl_->verifierVote, "tracker",
         "Onset verifier vote (plan 5.3g): 0 off, 1 wait (hold each scored pick 32 ms, drop pHit < 0.1), 2 early",
-        0, VerifierVote::MODES - 1, nullptr, false);
+        0, VerifierVote::MODES - 1);
     // Online peak picker windows (Boeck 2012; AudioTracker.h). Runtime only.
     settings_.registerUint8("onsetmaxframes", &audioCtrl_->onsetMaxFrames, "tracker",
         "Onset picker: peak must be the max of this many previous frames (W1)", 0,
-        AudioTracker::PICKER_WINDOW_MAX_FRAMES, nullptr, false);
+        AudioTracker::PICKER_WINDOW_MAX_FRAMES);
     settings_.registerUint8("onsetmingap", &audioCtrl_->onsetMinGapFrames, "tracker",
-        "Onset picker: minimum frames between onsets (W5)", 0, 30, nullptr, false);
+        "Onset picker: minimum frames between onsets (W5)", 0, 30);
     settings_.registerFloat("pulsedecay", &audioCtrl_->pulseDecayMs, "tracker",
-        "Pulse envelope decay time constant after each onset (ms)", 30.0f, 600.0f, nullptr, false);
+        "Pulse envelope decay time constant after each onset (ms)", 30.0f, 600.0f);
     settings_.registerUint8("fluxavgframes", &audioCtrl_->fluxAverageFrames, "tracker",
         "Spectral-flux picker: moving-average frames before the peak (W3)", 0,
-        AudioTracker::PICKER_WINDOW_MAX_FRAMES, nullptr, false);
+        AudioTracker::PICKER_WINDOW_MAX_FRAMES);
 
     // (Percival ACF harmonic enhancement removed v80 — percival2/percival4)
 
@@ -1441,12 +1432,15 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->plpConfAlpha = 0.25f;
         audioCtrl_->plpNovGain = 1.0f;
         audioCtrl_->plpSignalFloor = 0.10f;
+        audioCtrl_->audioAmp = 1.0f;
+        audioCtrl_->nnProfile = false;
         audioCtrl_->plpVarianceSens = 0.0f;
         audioCtrl_->plpDecayRate = 0.2f;
         audioCtrl_->plpFoldFractional = true;  // plan 4g (runtime only, not persisted)
         audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
         audioCtrl_->patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;   // plan 4.27 (runtime only)
         audioCtrl_->patternLockMemBias = PatternLockSignal::MEM_BIAS;          // plan 5.3 (runtime only)
+        audioCtrl_->barCycle = false;                                          // Part C Design 1 (runtime only)
         audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)
         audioCtrl_->patternLockShadow = false;                                 // plan Part C (runtime only)
         // Pulse detection
@@ -1473,6 +1467,9 @@ void SerialConsole::restoreDefaults() {
 
         // Restore spectral processing defaults
         SharedSpectralAnalysis& spectral = audioCtrl_->getSpectral();
+        spectral.bassFluxWeight = 0.5f;
+        spectral.midFluxWeight = 0.2f;
+        spectral.highFluxWeight = 0.3f;
         spectral.compressorEnabled = true;
         spectral.compThresholdDb = -30.0f;
         spectral.compRatio = 3.0f;
@@ -2044,7 +2041,7 @@ void SerialConsole::streamTick() {
             // activation of whichever detector runs (OnsetDetector.h).
             line.print(F(",\"nn\":"));
             line.printFloat(audioCtrl_->getOnsetActivation(), 3);
-            line.print(F(",\"per\":"));  // ACF period in ~66Hz analysis frames
+            line.print(F(",\"per\":"));  // ACF period in 62.5 Hz analysis frames
             line.print(audioCtrl_->getPlpPeriod());
 
             // Debug mode: add diagnostics
@@ -2162,18 +2159,18 @@ void SerialConsole::streamTick() {
                     // a scorer places both predictors on the chip's frame clock.
                     const PatternLockSignal& pl = rs.patternLock();
                     const uint32_t sf = audioCtrl_->getSignalFrame();   // once: pln and sf name the same frame
+                    const PatternLockSignal::Live lv = pl.live(sf);   // one report's, whole
                     line.print(F(",\"plk\":"));
-                    line.print(pl.locked() ? 1 : 0);
+                    line.print(lv.locked ? 1 : 0);
                     line.print(F(",\"plc\":["));
-                    line.print(pl.hits());
+                    line.print(lv.hits);
                     line.print(',');
-                    line.print(pl.historyLength());
+                    line.print(lv.history);
                     line.print(F("],\"pln\":"));
-                    float next = 0.0f;
-                    if (!pl.nextHit(sf, next)) line.print(F("null"));
-                    else line.printFloat(next, 1);
+                    if (!lv.haveNext) line.print(F("null"));
+                    else line.printFloat(lv.next, 1);
                     line.print(F(",\"plm\":"));
-                    line.print(pl.predictedCount());
+                    line.print(lv.predicted);
                     line.print(F(",\"sf\":"));
                     line.print(sf);
                     PatternLockSignal::Record rec;

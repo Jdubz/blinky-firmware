@@ -54,7 +54,6 @@ struct Setting {
     float minVal;               // Minimum allowed value
     float maxVal;               // Maximum allowed value
     SettingCallback onChange;   // Optional callback when value changes
-    bool persistent;            // Whether to include in save/load
     bool listenerOwned;         // The audio listener owns the value (set by registerSetting)
 };
 
@@ -75,27 +74,26 @@ public:
     // Registration methods - return true if successful
     bool registerUint8(const char* name, uint8_t* value, const char* category,
                        const char* desc, uint8_t minVal = 0, uint8_t maxVal = 255,
-                       SettingCallback onChange = nullptr, bool persistent = true);
+                       SettingCallback onChange = nullptr);
 
     bool registerInt8(const char* name, int8_t* value, const char* category,
                       const char* desc, int8_t minVal = -128, int8_t maxVal = 127,
-                      SettingCallback onChange = nullptr, bool persistent = true);
+                      SettingCallback onChange = nullptr);
 
     bool registerUint16(const char* name, uint16_t* value, const char* category,
                         const char* desc, uint16_t minVal = 0, uint16_t maxVal = 65535,
-                        SettingCallback onChange = nullptr, bool persistent = true);
+                        SettingCallback onChange = nullptr);
 
     bool registerUint32(const char* name, uint32_t* value, const char* category,
                         const char* desc, uint32_t minVal = 0, uint32_t maxVal = 0xFFFFFFFF,
-                        SettingCallback onChange = nullptr, bool persistent = true);
+                        SettingCallback onChange = nullptr);
 
     bool registerFloat(const char* name, float* value, const char* category,
                        const char* desc, float minVal = 0.0f, float maxVal = 1.0f,
-                       SettingCallback onChange = nullptr, bool persistent = true);
+                       SettingCallback onChange = nullptr);
 
     bool registerBool(const char* name, bool* value, const char* category,
-                      const char* desc, SettingCallback onChange = nullptr,
-                      bool persistent = true);
+                      const char* desc, SettingCallback onChange = nullptr);
 
     // Command handling - returns true if command was handled
     bool handleCommand(const char* cmd);

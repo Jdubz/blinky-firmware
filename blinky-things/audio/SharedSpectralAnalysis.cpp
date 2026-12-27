@@ -1,4 +1,5 @@
 #include "SharedSpectralAnalysis.h"
+#include "EventBands.h"
 #include "../types/BlinkyAssert.h"
 #include <math.h>
 
@@ -1176,24 +1177,19 @@ float SharedSpectralAnalysis::getSpectralFlatness() const {
     return 0.0f;  // no energy: flatness undefined, 0 = silence sentinel
 }
 
-// The snare score's 11 bands (SnareScore.h's SnareFeat::EDGES; FFT bins of 62.5 Hz). File-local: the nRF52840 core
-// builds C++11, where a static constexpr member array read by index would need an out-of-line definition.
-static constexpr int SNARE_BANDS = 11;
-static constexpr int SNARE_BAND_EDGES[SNARE_BANDS + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128};
-
 void SharedSpectralAnalysis::computeSnareBandFlux() {
     // Snare stage D (SNARE_DETECTION_RESEARCH_2026_12.md 9, D.3): per band, the plain half-wave difference of the
     // compressed magnitudes against the previous frame's, as a per-bin mean (no max filter: the host harness's frame
     // dump columns f0-f10 the snare score was fitted on); summed over the noise bands (6-9) and over all 11. Every
     // frame, the first included (prevMagnitudes_ is zero after reset(), as the dump's own copy is).
     float noise = 0.0f, all = 0.0f;
-    for (int b = 0; b < SNARE_BANDS; b++) {
+    for (int b = 0; b < EventBands::NB; b++) {
         float f = 0.0f;
-        for (int i = SNARE_BAND_EDGES[b]; i < SNARE_BAND_EDGES[b + 1]; i++) {
+        for (int i = EventBands::EDGES[b]; i < EventBands::EDGES[b + 1]; i++) {
             const float d = magnitudes_[i] - prevMagnitudes_[i];
             if (d > 0.0f) f += d;
         }
-        f /= static_cast<float>(SNARE_BAND_EDGES[b + 1] - SNARE_BAND_EDGES[b]);
+        f /= static_cast<float>(EventBands::EDGES[b + 1] - EventBands::EDGES[b]);
         all += f;
         if (b >= 6 && b <= 9) noise += f;
     }

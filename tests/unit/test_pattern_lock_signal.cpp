@@ -150,9 +150,11 @@ static void testSize() {
     std::printf("sizeof(PatternLockSignal) = %zu, sizeof(RhythmSignals) = %zu\n", sizeof(PatternLockSignal),
                 sizeof(RhythmSignals));
     // 1328 B on the host (the rings 272 + 136 B, three masks, two checks with their open runs: the signal's and the
-    // fold's; K_SOFT's 160 candidates of 3 B; K_GATE's switch count and choice; K_MEM's memories and weights, 4 B)
-    CHECK(sizeof(PatternLockSignal) <= 1328, "PatternLockSignal %zu B over its 1328 B share", sizeof(PatternLockSignal));
-    CHECK(sizeof(RhythmSignals) <= 5120, "RhythmSignals %zu B over R6 (5 KB, owner 2026-12-24)", sizeof(RhythmSignals));
+    // fold's; K_SOFT's 160 candidates of 3 B; K_GATE's switch count and choice; K_MEM's memories and weights, 4 B), and
+    // Part C's Design 1, BarCycle's 64 B: 1392 B
+    CHECK(sizeof(PatternLockSignal) <= 1392, "PatternLockSignal %zu B over its 1392 B share", sizeof(PatternLockSignal));
+    CHECK(sizeof(RhythmSignals) <= 5176, "RhythmSignals %zu B over R6 (5176 B: 5 KB, owner 2026-12-24, + Design 1, 2026-12-26)",
+          sizeof(RhythmSignals));
 }
 
 // --- 2 ---
@@ -577,8 +579,17 @@ static void testRecordFields() {
     const uint32_t even = PatternLockSignalTest::seq(d.pl);
     PatternLockSignalTest::setSeq(d.pl, even + 1u);
     CHECK(!d.pl.record(r), "a record taken while onCycle runs");
+    CHECK(!d.pl.live(r.frame).haveNext, "the stream's next hit while onCycle runs");
     PatternLockSignalTest::setSeq(d.pl, even);
     CHECK(d.pl.record(r), "no record once onCycle is done");
+    {
+        float next = 0.0f;
+        const bool have = d.pl.nextHit(r.frame, next);
+        const PatternLockSignal::Live v = d.pl.live(r.frame);
+        CHECK(have && v.haveNext && v.next == next && v.locked == d.pl.locked() && v.hits == d.pl.hits() &&
+                  v.history == d.pl.historyLength() && v.predicted == d.pl.predictedCount(),
+              "the stream's fields: next %d %g, want %d %g", v.haveNext, (double)v.next, have, (double)next);
+    }
 }
 
 static void testRecordText() {
