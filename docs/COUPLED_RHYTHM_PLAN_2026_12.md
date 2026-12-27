@@ -3839,7 +3839,7 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
 |---|---|---|---|---|---|---|
 | Clean | 0.287 | 0.314 | 0.296 | 0.313 | 0.364 | +0.023 to +0.031, every CI above 0 |
 | nRF52840 recordings | 0.391 | 0.401 | 0.396 | 0.408 | 0.416 | −0.003 to +0.025, one CI of five above 0 |
-| ESP32-S3 recordings | 0.407 | 0.424 | 0.416 | 0.418 | 0.440 | +0.001 to +0.027, three CIs of five above 0 |
+| ESP32-S3 recordings | 0.407 | 0.424 | 0.416 | 0.418 | 0.440 | +0.001 to +0.027, two CIs of five above 0 (a third touches it) |
 
 - **Seed 1 was low for the nRF52840.** Its +0.004 is +0.011 over five seeds. By seed, the CI's lower end clears the −0.01 bar in three of five there and in four of five on the ESP32-S3's.
 - **The noise is one track.** dnb-energetic-breakbeat's full-system PL_f has a standard deviation over seeds of 0.17 and 0.15 on the two chips' recordings. No other track passes 0.06. With 2 runs a config, the chip job can miss its bar on that track alone, so its result is read with and without it.
