@@ -493,6 +493,14 @@ public:
     // until its pHit is known, 2 frames, and dropped below 0.1), 2 early (wait, except picks whose early score already
     // clears the cut). The pattern bias above stays beside it.
     uint8_t verifierVote = VerifierVote::OFF;
+    // Part C's Design 2, recall at the bar through soft evidence (COUPLED_RHYTHM_PLAN_2026_12.md, "Part C, Design 2";
+    // owner 2026-12-26): serial `softrecall`, runtime only. 0 off (the default: today's candidates and hit score), 1 on:
+    // the un-biased shadow's candidates at a lower floor (SnareWeightsRefit.h's FLOOR, a share of the picker's delta)
+    // and the snare score's hit weight pHit from the refit (its weights and pumping terms). Only the un-biased
+    // candidates and what reads them change (the snare score, so K_snare's events, K_soft's fold and the verifier's
+    // pHit); the picks, and so the LED onsets, never do.
+    enum SoftRecall : uint8_t { SOFT_RECALL_OFF = 0, SOFT_RECALL_ON = 1, SOFT_RECALL_MODES = 2 };
+    uint8_t softRecall = SOFT_RECALL_OFF;
 
     // Pulse envelope decay (synthesizeOutputs). Shorter than the gaps between
     // drum hits, so each hit shows as its own flash: kick+snare inter-onset

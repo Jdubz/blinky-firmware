@@ -138,6 +138,14 @@
 //   cycle and levels), never with a seed; a seed only under add or replace, its slot active; a recall only of a slot in
 //   S3's family that beat S3 on this and the previous scored cycle with none unscored between; K_mem's C only under mem
 //   with a recall in force.
+// --soft-recall=off|on: Part C's Design 2, recall at the bar through soft evidence (plan, "Part C, Design 2";
+//   AudioTracker::softRecall, the firmware setting softrecall). on: the un-biased shadow's candidates at the refit's
+//   floor (a share of the picker's delta) and the snare score's pHit from the refit weights (SnareWeightsRefit.h, or
+//   --hit-refit=FILE: the host table SnareRefitHost, hit_refit.cpp's per-fold files: "floor F", "bias B",
+//   "pump 0|1 W0 W1", "raw N W..", "z N W.." in any order, each once). The picks never change. --refit-dump=PATH: each
+//   decided candidate, frame,dframe,t_s,scored,refit,phit,duck,inforce, then the 50 features and 50 z values (t_s: the
+//   candidate frame's end on the audio clock, seconds; duck, inforce: its SnareCtx). With the switch given, one stderr
+//   line "[SOFT-RECALL] mode=... floor=... decided=N scored=N cand_dropped=N".
 // --bias-q=off|q|qpb: 4d, the picker's pattern bias scaled by the trust Q (plan 5.3e; blinky-things/audio/
 //   PatternBias.h, AudioTracker::pickOnset's own path, a host switch: the chips run off). q: 1 + min(beta Q (1 - v),
 //   0.3) with beta = onsetPatternBias (--onset-pattern-bias); qpb: v shaped by S3's p_b, max(v, p_b). Every run (any
@@ -269,6 +277,7 @@ int usage() {
         "  --no-kick-gate=1  S3 learns every kick event (the kick gate off; plan 4.25, L4)\n"
         "  --snare-dump=PATH --snare-full-dump=PATH  each snare-score decision (target / full config; stage D)\n"
         "  --snare-restarts=PATH  the frame of each new-track signal (the snare normaliser restarts after it)\n"
+        "  --soft-recall=off|on [--hit-refit=FILE] [--refit-dump=PATH]  Part C Design 2 (the refit hit score, its floor)\n"
         "  --no-snare=1  the snare score off (stage D, L4)\n"
         "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
         "  --s3-events=kicks|high|snare  the events S3 learns (plan 4.28; high and snare need --no-kick-gate=1)\n"
@@ -943,6 +952,74 @@ void summary() {
 }  // namespace BiasCheck
 
 static int g_verifierVote = -1;                  // --verifier-vote=NAME (VerifierVote::Mode; plan 5.3g); -1: not given
+
+// Part C's Design 2 (--soft-recall, --hit-refit, --refit-dump): the switch, the host refit table and the dump.
+static int g_softRecall = -1;                    // AudioTracker::SoftRecall; -1: not given
+static const char* g_hitRefit = nullptr;
+static const char* g_refitDump = nullptr;
+namespace RefitDump {
+FILE* out = nullptr;
+const AudioTracker* tracker = nullptr;
+constexpr uint32_t FRAME_SAMPLES = 256;          // 16 kHz / 62.5 frames a second
+void header() {
+    std::fprintf(out, "frame,dframe,t_s,scored,refit,phit,duck,inforce");
+    for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(out, ",x%d", i);
+    for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(out, ",z%d", i);
+    std::fputc('\n', out);
+}
+void write(const SnareScore& s) {
+    const uint32_t now = tracker->getSignalFrame();
+    const double end = static_cast<double>(tracker->getLastFrameEndSampleIdx()) -
+                       static_cast<double>(now - s.lastFrame()) * FRAME_SAMPLES;
+    std::fprintf(out, "%u,%u,%.6f,%d,%d,%.9g,%.9g,%.9g", s.lastFrame(), now, end / 16000.0, s.lastScored() ? 1 : 0,
+                 SnareScore::debug.refit ? 1 : 0, static_cast<double>(s.pHit()),
+                 static_cast<double>(SnareScore::debug.pump[0]), static_cast<double>(SnareScore::debug.pump[1]));
+    for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(out, ",%.9g", static_cast<double>(SnareScore::debug.x[i]));
+    for (int i = 0; i < SnareFeat::COUNT; i++) std::fprintf(out, ",%.9g", static_cast<double>(SnareScore::debug.z[i]));
+    std::fputc('\n', out);
+}
+// The host table from hit_refit.cpp's file (each key once; a missing, repeated, extra or out-of-range value fails).
+bool load(const char* path) {
+    FILE* f = std::fopen(path, "r");
+    if (!f) { std::fprintf(stderr, "--hit-refit: cannot open %s\n", path); return false; }
+    constexpr int NRAW = SnareRefitTarget::NRAW, NZ = SnareRefitTarget::NZ;
+    bool haveFloor = false, haveBias = false, havePump = false, haveRaw = false, haveZ = false, ok = true;
+    char key[16];
+    while (ok && std::fscanf(f, "%15s", key) == 1) {
+        if (std::strcmp(key, "floor") == 0 && !haveFloor) {
+            ok = std::fscanf(f, "%f", &SnareRefitHost::floor) == 1 && SnareRefitHost::floor > 0.0f &&
+                 SnareRefitHost::floor <= 1.0f;
+            haveFloor = true;
+        } else if (std::strcmp(key, "bias") == 0 && !haveBias) {
+            ok = std::fscanf(f, "%f", &SnareRefitHost::bias) == 1;
+            haveBias = true;
+        } else if (std::strcmp(key, "pump") == 0 && !havePump) {
+            int on = -1;
+            ok = std::fscanf(f, "%d %f %f", &on, &SnareRefitHost::pumpW[0], &SnareRefitHost::pumpW[1]) == 3 &&
+                 (on == 0 || on == 1);
+            SnareRefitHost::pump = on == 1;
+            havePump = true;
+        } else if ((std::strcmp(key, "raw") == 0 && !haveRaw) || (std::strcmp(key, "z") == 0 && !haveZ)) {
+            const bool raw = key[0] == 'r';
+            int n = -1;
+            ok = std::fscanf(f, "%d", &n) == 1 && n == (raw ? NRAW : NZ);
+            for (int i = 0; ok && i < n; i++)
+                ok = std::fscanf(f, "%f", raw ? &SnareRefitHost::wRaw[i] : &SnareRefitHost::wZ[i]) == 1;
+            (raw ? haveRaw : haveZ) = true;
+        } else {
+            ok = false;
+        }
+    }
+    std::fclose(f);
+    if (!ok || !(haveFloor && haveBias && havePump && haveRaw && haveZ)) {
+        std::fprintf(stderr, "--hit-refit: %s is not a refit file (floor in (0, 1], bias, pump, raw %d, z %d; each once)\n",
+                     path, NRAW, NZ);
+        return false;
+    }
+    SnareRefitHost::on = true;
+    return true;
+}
+}  // namespace RefitDump
 
 // 4e's invariants and summary (--verifier-vote; plan 5.3g): every frame's emitted onset, every pick the vote saw against
 // the verifier's own settlement of it (RhythmSignals::verifyHook), and EARLY's quantile against a replica.
@@ -1852,6 +1929,22 @@ int main(int rawArgc, char** rawArgv) {
                 if (g_verifierVote < 0) return usage();
                 continue;
             }
+            if (std::strncmp(a, "--soft-recall=", 14) == 0) {
+                const char* v = eq + 1;
+                g_softRecall = std::strcmp(v, "off") == 0  ? AudioTracker::SOFT_RECALL_OFF
+                               : std::strcmp(v, "on") == 0 ? AudioTracker::SOFT_RECALL_ON
+                                                           : -1;
+                if (g_softRecall < 0) return usage();
+                continue;
+            }
+            if (std::strncmp(a, "--hit-refit=", 12) == 0) {
+                g_hitRefit = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--refit-dump=", 13) == 0) {
+                g_refitDump = eq + 1;
+                continue;
+            }
             if (std::strncmp(a, "--bias-q=", 9) == 0) {
                 const char* v = eq + 1;
                 g_biasQ = std::strcmp(v, "off") == 0   ? PatternBias::OFF
@@ -1982,6 +2075,8 @@ int main(int rawArgc, char** rawArgv) {
     }
     if (g_onsetPatternBias >= 0) tracker.onsetPatternBias = static_cast<float>(g_onsetPatternBias);
     if (g_verifierVote >= 0) tracker.verifierVote = static_cast<uint8_t>(g_verifierVote);
+    if (g_softRecall >= 0) tracker.softRecall = static_cast<uint8_t>(g_softRecall);
+    if (g_hitRefit && !RefitDump::load(g_hitRefit)) return 2;
     VoteCheck::tracker = &tracker;
     VerifierVote::hook() = VoteCheck::hook;
     if (g_plpFoldInteger > 0) tracker.plpFoldFractional = false;
@@ -2006,7 +2101,21 @@ int main(int rawArgc, char** rawArgv) {
         }
         SnareDump::header(SnareDump::out);
         SnareDump::tracker = &tracker;   // the decision's frame (dframe)
-        SnareScore::decideHook = [](const SnareScore& sc) { SnareDump::write(SnareDump::out, sc); };
+    }
+    if (g_refitDump) {
+        RefitDump::out = std::fopen(g_refitDump, "w");
+        if (!RefitDump::out) {
+            std::fprintf(stderr, "cannot open %s\n", g_refitDump);
+            return 2;
+        }
+        RefitDump::tracker = &tracker;
+        RefitDump::header();
+    }
+    if (g_snareDump || g_refitDump) {   // one decision hook for both dumps
+        SnareScore::decideHook = [](const SnareScore& sc) {
+            if (SnareDump::out) SnareDump::write(SnareDump::out, sc);
+            if (RefitDump::out) RefitDump::write(sc);
+        };
     }
     if (g_snareFullDump) {
         SnareDump::fullOut = std::fopen(g_snareFullDump, "w");
@@ -2576,6 +2685,14 @@ int main(int rawArgc, char** rawArgv) {
     if (PhaseCheck::violations) {
         std::fprintf(stderr, "[HARNESS] %u phase-s5 invariant violation(s)\n", PhaseCheck::violations);
         return 1;
+    }
+    if (RefitDump::out) std::fclose(RefitDump::out);
+    if (g_softRecall >= 0) {
+        const RhythmSignals& rs = tracker.getRhythmSignals();
+        std::fprintf(stderr, "[SOFT-RECALL] mode=%s floor=%.6g decided=%u scored=%u cand_dropped=%u\n",
+                     g_softRecall == AudioTracker::SOFT_RECALL_ON ? "on" : "off",
+                     static_cast<double>(SnareScore::Refit::floor()), rs.snare().decided(), rs.snare().scored(),
+                     static_cast<unsigned>(rs.patternLock().candDropped()));
     }
     VoteCheck::finish();
     if (g_verifierVote >= 0) VoteCheck::summary();

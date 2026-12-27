@@ -12,6 +12,10 @@
  *   5. The event equals logit >= LOGIT_TAU, and p is the logistic of the logit.
  *   6. newTrack(): the normaliser restarts at the next candidate (its warm-up again; the candidate's p equals a fresh
  *      score's on the same candidates since the signal), a pending candidate finishes on the old state, the size holds.
+ *   7. Part C's Design 2 refit (SnareCtx, SnareWeightsRefit.h): off, the score is today's whatever the refit holds;
+ *      on, pHit is the refit's (zero weights: exactly its bias; the pumping terms only when the refit has them, each on
+ *      its own term) and the event's p never changes; a candidate keeps the weights it started with; the host table
+ *      (the harness's --hit-refit) replaces the header's; the size holds. Must-fail mutants SRC_MUTANT 1-4.
  *
  * Compile and run (CI: pr-validation.yml, "Tracker Harness"):
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_snare_score.cpp -o build/test_snare_score
@@ -328,6 +332,114 @@ static void testNewTrackRestartsTheNormaliser() {
           "the flag fits the padding");
 }
 
+// Refits for the test: ZERO's column weights are 0 (pHit is exactly its bias), its pumping weights set but PUMP off;
+// PUMP's the same with PUMP on; IDENT is the shipped hit score.
+enum RefitKind { REFIT_ZERO, REFIT_PUMP, REFIT_IDENT };
+template <int K>
+struct RTest {
+    static constexpr int NRAW = 44;
+    static constexpr int NZ = 6;
+    static constexpr float HIT_BIAS = K == REFIT_IDENT ? SnareCfgNrf::HIT_BIAS : -1.25f;
+    static constexpr bool PUMP = K == REFIT_PUMP;
+    static constexpr float FLOOR = 1.0f;
+    static constexpr float hitWRaw(int i) { return K == REFIT_IDENT ? SnareCfgNrf::hitWRaw(i) : 0.0f; }
+    static constexpr float hitWZ(int j) { return K == REFIT_IDENT ? SnareCfgNrf::hitWZ(j) : 0.0f; }
+    static constexpr float pumpW(int k) { return k == 0 ? 0.5f : -2.0f; }
+};
+
+static float sigm(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+
+// The candidates of candidates() with a context on every frame.
+template <class S>
+static void candidatesCtx(S& s, Frames& fr, uint32_t& frame, int n, int seed, const SnareCtx& ctx) {
+    for (int k = 0; k < n; k++) {
+        const float v = 0.002f + 0.001f * static_cast<float>((k * 7 + seed * 3) % 11);
+        fr.set(0.01f, v);
+        fr.f.pulse = 0.2f + 0.05f * static_cast<float>((k * 5 + seed) % 9);
+        s.step(frame++, fr.f, ctx);
+        fr.set(0.01f, 0.002f);
+        fr.f.pulse = 0.0f;
+        for (int i = 0; i < 5; i++) s.step(frame++, fr.f, ctx);
+    }
+}
+
+static void testRefit() {
+    using Base = SnareScoreT<SnareCfgNrf>;
+    using Zero = SnareScoreT<SnareCfgNrf, RTest<REFIT_ZERO>>;
+    using Pump = SnareScoreT<SnareCfgNrf, RTest<REFIT_PUMP>>;
+    using Ident = SnareScoreT<SnareCfgNrf, RTest<REFIT_IDENT>>;
+    CHECK(sizeof(Zero) == sizeof(Base) && sizeof(Pump) == sizeof(Base), "the refit changes the size: %zu vs %zu",
+          sizeof(Zero), sizeof(Base));
+    const SnareCtx off{false, 3.0f, 1.0f}, on{true, 3.0f, 1.0f};
+    const float zeroBias = RTest<REFIT_ZERO>::HIT_BIAS;
+    // the same frames through each: off equals today's; on, ZERO's pHit is its bias (the pumping terms unread), PUMP's
+    // its bias + 0.5 duck - 2 in-force, IDENT's today's; the event's p is today's in every one
+    Base b;
+    Zero zOff, zOn;
+    Pump pOn;
+    Ident iOn;
+    Frames fb, f1, f2, f3, f4;
+    uint32_t nb = 100, n1 = 100, n2 = 100, n3 = 100, n4 = 100;
+    int checked = 0;
+    for (int k = 0; k < 40; k++) {
+        candidates(b, fb, nb, 1, k);
+        candidatesCtx(zOff, f1, n1, 1, k, off);
+        candidatesCtx(zOn, f2, n2, 1, k, on);
+        candidatesCtx(pOn, f3, n3, 1, k, on);
+        candidatesCtx(iOn, f4, n4, 1, k, on);
+        if (!b.lastScored()) continue;
+        checked++;
+        CHECK(zOff.lastScored() && zOff.pHit() == b.pHit() && zOff.p() == b.p(), "off: pHit %g vs %g at %d", zOff.pHit(),
+              b.pHit(), k);
+        CHECK(std::fabs(zOn.pHit() - sigm(zeroBias)) < 2e-6f, "zero refit: pHit %g, not its bias's %g at %d", zOn.pHit(),
+              sigm(zeroBias), k);
+        CHECK(std::fabs(pOn.pHit() - sigm(zeroBias + 0.5f * 3.0f - 2.0f)) < 2e-6f, "pumping refit: pHit %g, not %g at %d",
+              pOn.pHit(), sigm(zeroBias - 0.5f), k);
+        CHECK(iOn.pHit() == b.pHit(), "identity refit: pHit %g vs %g at %d", iOn.pHit(), b.pHit(), k);
+        CHECK(zOn.p() == b.p() && pOn.p() == b.p() && iOn.p() == b.p(), "the refit moved the event's p at %d", k);
+    }
+    CHECK(checked > 20, "refit: checked %d", checked);
+    // a candidate keeps the weights it started with: on at its frame, off for its decision frames, and the reverse
+    {
+        Zero a, c;
+        Frames fa, fc;
+        uint32_t na = 100, nc = 100;
+        candidatesCtx(a, fa, na, 30, 1, off);
+        candidatesCtx(c, fc, nc, 30, 1, off);
+        fa.set(0.01f, 0.006f);
+        fa.f.pulse = 0.5f;
+        a.step(na++, fa.f, on);
+        fa.f.pulse = 0.0f;
+        fa.set(0.01f, 0.002f);
+        for (int i = 0; i < 5; i++) a.step(na++, fa.f, off);
+        CHECK(a.lastScored() && std::fabs(a.pHit() - sigm(zeroBias)) < 2e-6f, "started on, decided off: pHit %g", a.pHit());
+        fc.set(0.01f, 0.006f);
+        fc.f.pulse = 0.5f;
+        c.step(nc++, fc.f, off);
+        fc.f.pulse = 0.0f;
+        fc.set(0.01f, 0.002f);
+        for (int i = 0; i < 5; i++) c.step(nc++, fc.f, on);
+        CHECK(c.lastScored() && std::fabs(c.pHit() - sigm(zeroBias)) > 1e-3f, "started off, decided on: took the refit");
+    }
+    // the host table replaces the header's refit (every weight 0, bias -0.5, pumping 1 per dB) and is left as found
+    {
+        SnareRefitHost::on = true;
+        for (int i = 0; i < SnareFeat::COUNT; i++) SnareRefitHost::wRaw[i] = SnareRefitHost::wZ[i] = 0.0f;
+        SnareRefitHost::bias = -0.5f;
+        SnareRefitHost::pump = true;
+        SnareRefitHost::pumpW[0] = 1.0f;
+        SnareRefitHost::pumpW[1] = 0.0f;
+        Ident h;
+        Frames fh;
+        uint32_t nh = 100;
+        candidatesCtx(h, fh, nh, 30, 1, on);
+        CHECK(h.lastScored() && std::fabs(h.pHit() - sigm(-0.5f + 3.0f)) < 2e-6f, "host table: pHit %g, not %g", h.pHit(),
+              sigm(2.5f));
+        SnareRefitHost::on = false;
+        SnareRefitHost::pump = false;
+    }
+}
+
 int main() {
     testFastLogExp();
     testLayout();
@@ -336,6 +448,7 @@ int main() {
     testSilenceIsFinite();
     testEventIsTheLogitAgainstTau();
     testNewTrackRestartsTheNormaliser();
+    testRefit();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;
