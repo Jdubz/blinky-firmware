@@ -11,6 +11,7 @@
  *      step (lw -= 2 x loss) by hand, one fixed-share step (w <- 0.9 w + 0.1 pi at a 100-frame cycle) by hand, alpha's
  *      rule, a new family entering at alpha x pi; two families with the same bar merged (summed weight, the tracker's
  *      slot kept, else the heavier); H2's soft factor in the prior at 4 bits, and TatumPeriod::factor's answers.
+ *      The tracker's family always gets a slot, every slot full and its family last in score order.
  *   4. The fallback: with no scores the choice is the tracker's family, and follows it when the tracker's family
  *      changes; a decision's families matched within the family keep their slots and weights.
  *   5. The return: after a run where one hypothesis wins, the other wins within 8 rounds of the evidence turning.
@@ -67,6 +68,7 @@ struct BarCycleTest {
     static int bin(const PatternLockSignal& pl) { return pl.bar_.bin_; }
     static bool passB(const PatternLockSignal& pl) { return (pl.bar_.flags_ & BarCycle::F_PASS_B) != 0; }
     static int lastEpochs(const PatternLockSignal& pl) { return pl.lastEpochs_; }
+    static void setCur(BarCycle& c, int h) { c.cur_ = (uint8_t)h; }
 };
 
 static BarCycle::Cand cand(float periodF, float score, int mult = 1, bool derived = false) {
@@ -229,6 +231,23 @@ static void testWeights() {
           "twins merged: %d hypotheses, weights %g %g", n.count(), (double)w[0], (double)w[1]);
 }
 
+// The tracker's family always gets a slot: every slot full (slot 0 the tracker's and the chosen, slot 3 being
+// scored), a cross-family move bringing three new families with the tracker's last in score order.
+static void testTrackerSlot() {
+    BarCycle c;
+    c.setOn(true);
+    const BarCycle::Family f[] = {fam(32.0f), fam(24.0f), fam(21.0f), fam(28.0f)};
+    c.onDecision(0, f, 4, 0, 32.0f);
+    BarCycleTest::setCur(c, 3);
+    CHECK(c.count() == 4 && c.trackerFamily() == 0 && c.chosen() == 0, "four slots, the tracker's chosen");
+    const BarCycle::Family g[] = {fam(36.0f), fam(22.5f), fam(26.0f)};
+    c.onDecision(100, g, 3, 2, 32.0f);
+    const int t = c.trackerFamily();
+    CHECK(t >= 0 && near(c.beat(t), 26.0) && c.count() == 4, "the tracker's new family has a slot: %d (beat %g)", t,
+          t >= 0 ? (double)c.beat(t) : -1.0);
+    CHECK(near(c.beat(3), 28.0), "the scored slot kept (%g)", (double)c.beat(3));
+}
+
 // --- 4 ---
 static void testFallback() {
     BarCycle c;
@@ -236,7 +255,8 @@ static void testFallback() {
     const BarCycle::Family f[] = {fam(32.0f), fam(24.0f), fam(21.0f)};
     c.onDecision(0, f, 3, 1, 32.0f);
     for (int k = 0; k < 50; k++) c.onCycle(32 * (k + 1), 0.0f, 32.0f);
-    CHECK(c.chosen() == 1, "no evidence: the tracker's family (%d)", c.chosen());
+    CHECK(c.chosen() >= 0 && c.chosen() == c.trackerFamily() && near(c.beat(c.chosen()), 24.0),
+          "no evidence: the tracker's family (%d)", c.chosen());
     // the tracker moves to family 2 (its beat within 4%, the same family): its slot is kept, and the choice follows it
     const BarCycle::Family g[] = {fam(32.0f), fam(24.0f), fam(21.5f)};
     const float lw0 = c.logWeight(0);
@@ -396,6 +416,7 @@ int main() {
     testFamilies();
     testBars();
     testWeights();
+    testTrackerSlot();
     testFallback();
     testReturn();
     testPhase();

@@ -255,7 +255,11 @@ public:
         const bool first = n_ == 0;
         bool matched[N] = {false, false, false, false};
         uint8_t newTrk = NONE;
-        for (int i = 0; i < nf; i++) {
+        // the tracker's family first, so it always has a slot: with every slot full, at most three are protected (the
+        // previous tracker's, the chosen and the scored), so one of the four can always give way to it
+        const int first0 = trk >= 0 && trk < nf ? trk : 0;
+        for (int k = 0; k < nf; k++) {
+            const int i = k == 0 ? first0 : (k <= first0 ? k - 1 : k);
             int slot = -1;
             for (int h = 0; h < n_ && slot < 0; h++)
                 if (!matched[h] && famEq(h_[h].beat, f[i].beat)) slot = h;

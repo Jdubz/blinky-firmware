@@ -3624,11 +3624,11 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 
 **Cost:**
 - **R6:** `BarCycle` is 64 B in PatternLockSignal (4 × 12 B of hypotheses, 8 B of the spread fold's sums, 8 B shared). `rsBytes` goes from 5112 to 5176 B. The R6 assert is raised by 56 B, from 5120 to 5176 B, within the owner's +64 B for this design alone. The fold's scratch is AudioTracker's PLP buffers, which are free between calls, as K_mem's.
-- **CPU:** one hypothesis's fold a frame at most, at most 64 (bin, epoch) reads a frame, in two passes (the fold's mean, then the score). Each epoch's first candidate is found by binary search. It runs only when the setting is on. The bar is about 0.5 ms extra in the worst frame on the nRF52840, with the frame-clock check passing with the setting on. Below is the host estimate; no chip has run it on yet.
+- **CPU:** one hypothesis's fold a frame at most, at most 64 (bin, epoch) reads a frame, in two passes (the fold's mean, then the score). Each epoch's first candidate is found by binary search. It runs only when the setting is on. The requirement: at most about 0.5 ms extra in the worst frame on the nRF52840, and the frame-clock check passing with the setting on. Neither is measured on a chip yet; the host estimate is in the record below.
 
 **Tests (before any real-track number):**
 - **Units** (`tests/unit/test_bar_cycle.cpp`, −O1 and −Ofast, UBSan; known answers by construction):
-  - the octave collapse, the 4% edge across the canonical range, the cut to 4 with the tracker's family kept;
+  - the octave collapse, the 4% edge across the canonical range, the cut to 4 with the tracker's family kept; the tracker's family given a slot at a decision with every slot full and it last in score order;
   - `barMult`, Davies & Plumbley's test at its 2-standard-error edge (a tie and no source read are duple) and its variance, a 3/4 bar's beats;
   - two families with the same bar merged (summed weight, the tracker's slot kept, else the heavier);
   - H2's factor in the prior at 4 bits (1, 0.5, and 1e-6 read as 1/16), and `TatumPeriod::factor`'s answers (1 with no tatum, 1 on the family, below 1e-3 at 3:2);
