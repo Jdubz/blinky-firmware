@@ -4052,6 +4052,22 @@ Counted first (descriptive, before the rule; all 18 tracks; a hit is a labelled 
 - Reported beside, deciding nothing: snare recall, K_soft alone, Design 1, and the differences without edm-trap-electro (the track with the most to gain). The nRF52840's trance-goa-mantra recording is misaligned; it stays in, for the count.
 - A pass earns a build behind a switch and a chip job. A miss is recorded as such; if only the lock part misses, the emitted onsets alone may be proposed as another design with its own rule.
 
+**Result (run after the rule was committed, `6a5049d9`): not met on drum F; not adopted.** Bass candidates − without, mean [95% CI]; the main picker's onsets are unchanged on all 18 tracks:
+
+| | Clean | S3 recordings | nRF recordings | Rule |
+|---|---|---|---|---|
+| Drum F | +0.0003 [−0.0000, +0.0007] | +0.002 [−0.009, +0.014] | +0.003 [−0.011, +0.016] | **not met** (CI low above 0 on the recordings) |
+| Kick recall, 50 ms | +0.001 [+0.000, +0.002] | +0.024 [+0.006, +0.052] | +0.032 [+0.013, +0.059] | met |
+| PL_f, K_gate | −0.001 [−0.002, +0.000] | +0.004 [−0.004, +0.017] | +0.001 [−0.006, +0.009] | met; no track down by more than 0.05 |
+| Drum F, early vote on in both | +0.000 | +0.001 | +0.003 | met (mean above 0), by next to nothing |
+| Snare recall (beside) | +0.001 | +0.012 | +0.012 | |
+| Onsets on a drum (beside) | +0.000 | −0.005 | −0.005 | |
+
+- **It works where it was expected to.** edm-trap-electro: kick recall 0.519 → 0.759 (S3) and 0.580 → 0.798 (nRF), drum F +0.08 and +0.07, PL_f +0.10 and +0.05. dubstep-edm-halftime gains 0.04 to 0.05 of kick recall and 0.015 to 0.017 of drum F, and its lock doesn't move. No track loses kick recall.
+- **It fails on one kind of track.** dnb-liquid-jungle loses 0.06 (S3) and 0.09 (nRF) of drum F and 0.02 to 0.04 of PL_f. It has 30 of the S3's 58 false hits and 37 of the nRF52840's 82. The cause wasn't measured; a moving bass line read as kicks is the first thing to check.
+- **Without edm-trap-electro** the drum F mean is −0.003 (S3) and −0.000 (nRF): the gain is that track's.
+- No cut other than 0.5 was tried on these tracks. The hit score was fitted on the main picker's candidates only, so it has never seen a bass event that isn't a drum. Fitting it on both kinds is the next design, if taken up, with its own rule and leave-one-track-out fits.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
