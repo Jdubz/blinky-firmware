@@ -57,6 +57,12 @@
 //     beside them, not tested: H2's actions per track (the harness's [TATUM-PERIOD] line: the shares of decisions
 //     with the tatum absent, abstaining and kept, and those whose period H2 moved), family flips and period jumps a
 //     minute per period
+//   shadow (plan Part C, "The shadow stream": the replay's exactness on the host, no verdict): K_gate run with the
+//     shadow record on (--pl-shadow), and K_snare, K_soft, K_mem b=7 and K_q run alone. Each of those variants rebuilt
+//     from K_gate's records and shadows (tests/tracker/pl_shadow.h) must be its own run's records, bin for bin, and
+//     score its own run's PL exactly (the whole score_cycles result), K_gate's its own too; K_mem's memories F and S3
+//     alone must be K_mem b=7's own readings (--pl-mem-dump). Printed per track: every expert's PL_f (F, S3 and C
+//     alone beside the variants'). Exit 1 on any difference.
 //   The rows with 4c (or H2) run on other cycles than K_gate's: every row's cycle calls must be the first row's of its period
 //   (today's: K_gate; 4c: K_q +4c; 4c own: K_q +4c own), and pairs on different cycles are compared on the windows both
 //   score (pair_micro), as any pair.
@@ -131,6 +137,7 @@
 #include "gate_io.h"
 #include "phase_metrics.h"
 #include "pl_cycles.h"
+#include "pl_shadow.h"
 #include "study_stats.h"
 #include "tracker_metrics.h"
 
@@ -164,6 +171,7 @@ struct RowDef {
     bool fold = false;            // score the chip's fold (the records' reference bins), not the signal
     bool slot = false;            // --slot-dump (4b: the cache's actions)
     int base = -1;                // 4b: the row without the cache (PL_f in the 15 s after each seed against it)
+    bool shadow = false;          // --pl-shadow (plan Part C: the shadow screen's K_gate)
 };
 
 // A compared pair of rows: a - b, per track.
@@ -239,6 +247,19 @@ const std::vector<Screen>& screens() {
          {{3, 0}, {2, 0}, {5, 4}, {6, 1}},
          false,
          "K_q+4c,K_gate+4c,fold+4c"},
+        {"shadow", "PART C SHADOW REPLAY: every variant rebuilt from K_gate's shadow record against its own run",
+         "nothing: a check of the replay, no verdict",
+         {
+             {"K_gate", PatternLockSignal::K_GATE, {"--pl-variant=K_gate"}, false, S::NONE, 0, false, false, -1, true},
+             {"K_snare", PatternLockSignal::K_SNARE, {"--pl-variant=K_snare"}, false},
+             {"K_soft", PatternLockSignal::K_SOFT, {"--pl-variant=K_soft"}, false},
+             {"K_mem b=7", PatternLockSignal::K_MEM, {"--pl-variant=K_mem", "--pl-mem-bias=7"}, true},
+             {"K_q", PatternLockSignal::K_Q, {"--pl-variant=K_q", "--pl-q-gate=q"}, false},
+         },
+         {1, 0},
+         {},
+         false,
+         "K_gate,K_snare,K_soft"},
         {"slot", "PLAN 5.3d HOST SCREEN: 4b (the slot cache of S3's posteriors) under K_mem and K_q, against each without it",
          "a chip job (both chips) decides",
          {
@@ -320,6 +341,7 @@ struct Row {
     std::vector<plc::Record> recs;
     std::vector<plc::MemLine> mem;
     std::vector<plc::GateLine> gate;
+    std::vector<shd::Shadow> shadows;   // --pl-shadow (the shadow screen's K_gate), one per record
     bs::RunScore rs;
     bs::PatternLock pl;
     std::vector<double> starts, bt;
@@ -436,7 +458,7 @@ void runRow(const Track& t, size_t ri, Row& out, const Args& a, const std::strin
     const RowDef& def = rows()[ri];
     const std::string base = tmp + "/" + t.stem + "/row" + std::to_string(ri);
     const std::string rec = base + ".plr", mem = base + ".mem", gdump = base + ".gate", csv = base + ".csv",
-                      sdump = base + ".slot";
+                      sdump = base + ".slot", shdump = base + ".pls";
     char fps[32];
     std::snprintf(fps, sizeof fps, "%g", a.fps);
     std::vector<std::string> argv = {a.harness, t.pcm, csv, fps, JITTER, LOOP_SEED};
@@ -445,6 +467,7 @@ void runRow(const Track& t, size_t ri, Row& out, const Args& a, const std::strin
     if (def.mem) argv.push_back("--pl-mem-dump=" + mem);
     if (def.soft != plc::Soft::NONE) argv.push_back("--pl-gate-dump=" + gdump);
     if (def.slot) argv.push_back("--slot-dump=" + sdump);
+    if (def.shadow) argv.push_back("--pl-shadow=" + shdump);
     auto t0 = std::chrono::steady_clock::now();
     const gate::Run h = gate::run(argv, base + ".harness");
     out.harnessS = seconds(t0);
@@ -460,6 +483,14 @@ void runRow(const Track& t, size_t ri, Row& out, const Args& a, const std::strin
     if (def.mem) out.mem = plc::readMemDump(mem, out.recs);
     if (def.soft != plc::Soft::NONE) out.gate = plc::readGateDump(gdump, out.recs);
     if (def.slot) readSlotDump(sdump, def, out);
+    if (def.shadow) {
+        out.shadows = shd::readShadows(shdump);
+        if (out.shadows.size() != out.recs.size())
+            throw std::runtime_error(std::string(def.name) + ": " + std::to_string(out.shadows.size()) +
+                                     " shadow records against " + std::to_string(out.recs.size()) + " records");
+        for (size_t i = 0; i < out.recs.size(); i++)
+            shd::checkPair(out.recs[i], out.shadows[i], std::string(def.name) + " record " + std::to_string(i + 1));
+    }
 
     // score_cycles' composition, as chip_pattern_lock.score_run (no seek): from the warm-up to the run's end
     const bs::Truth& tr = *t.truth;
@@ -552,7 +583,7 @@ double share(long long a, long long b) { return b > 0 ? static_cast<double>(a) /
 
 int usage(const char* argv0) {
     std::fprintf(stderr,
-                 "usage: %s --harness PATH [--screen kmem|kq|s1cycle|slot|tatum] [--corpus DIR] [--tracks STEM ...] [--jobs N] "
+                 "usage: %s --harness PATH [--screen kmem|kq|s1cycle|slot|tatum|shadow] [--corpus DIR] [--tracks STEM ...] [--jobs N] "
                  "[--ffmpeg PATH] [--json PATH] [--fps F] [--level-db DB] [--diag STEM [--diag-rows K_gate,...]]\n",
                  argv0);
     return 2;
@@ -720,6 +751,68 @@ int runDiag(const Args& a, const std::string& ffmpeg, const std::string& tmp) {
 
 }  // namespace
 
+// --screen shadow (plan Part C): each variant rebuilt from K_gate's records and shadows against its own run, record by
+// record and score by score, and K_mem's memories alone against K_mem b=7's own readings. Exit 1 on any difference.
+int shadowReplay(const std::vector<Track>& tracks, const std::vector<std::vector<Row>>& res) {
+    const size_t nR = rows().size();
+    std::printf("%s\n%zu tracks (complete reviews); PL_f at h = 1 per expert, from K_gate's shadow; exact: each variant's "
+                "rebuilt records and score against its own run\n\n",
+                g_screen->title, tracks.size());
+    std::printf("%-30s %5s", "track", "recs");
+    for (int e = 0; e < shd::EXPERTS; e++) std::printf(" %7s", shd::expertName(e));
+    std::printf("  %s\n", "exact");
+    long long diffs = 0, memChecked = 0;
+    for (size_t i = 0; i < tracks.size(); i++) {
+        const Row& g = res[i][GATE];
+        const bs::Truth& tr = *tracks[i].truth;
+        std::string why;
+        double pl[shd::EXPERTS];
+        for (int e = 0; e < shd::EXPERTS; e++) {
+            std::vector<plc::Record> recs;
+            for (size_t k = 0; k < g.recs.size(); k++) recs.push_back(shd::expertRecord(g.recs[k], g.shadows[k], e));
+            const bs::RunScore rs = bs::score_cycles(plc::placeCycles(recs, plc::KICK_EVENT_S), tr, bs::PL_WARMUP_S, g.end);
+            pl[e] = rs.PL[0];
+            // the variants' own runs
+            for (size_t ri = 0; ri < nR; ri++) {
+                if (shd::expertOf(rows()[ri].variant) != e) continue;
+                const Row& o = res[i][ri];
+                bool same = o.recs.size() == recs.size();
+                for (size_t k = 0; same && k < recs.size(); k++)
+                    same = recs[k].bins == o.recs[k].bins && recs[k].len == o.recs[k].len &&
+                           recs[k].cycle == o.recs[k].cycle && recs[k].frame == o.recs[k].frame &&
+                           recs[k].backQ == o.recs[k].backQ && recs[k].pQ == o.recs[k].pQ;
+                if (!same) why += std::string(" ") + rows()[ri].name + "'s records;";
+                if (bs::json::dump(rs.as_dict(false)) != bs::json::dump(o.rs.as_dict(false)))
+                    why += std::string(" ") + rows()[ri].name + "'s PL;";
+                if (rows()[ri].mem)   // K_mem b=7's memories alone (its dump) against the shadow's F and S3
+                    for (size_t k = 0; k < g.recs.size(); k++)
+                        for (int m = 0; m < 2; m++) {
+                            const int ex = m == 0 ? shd::F : shd::S3;
+                            const bool present = (o.mem[k].memories >> m) & 1;
+                            if (present != (g.shadows[k].len[ex] > 0) || o.mem[k].peaks[m] != g.shadows[k].bins[ex]) {
+                                if (why.find("alone") == std::string::npos)
+                                    why += std::string(" ") + shd::expertName(ex) + " alone (record " +
+                                           std::to_string(k + 1) + ");";
+                            }
+                            memChecked++;
+                        }
+            }
+        }
+        std::printf("%-30s %5zu", tracks[i].stem.c_str(), g.recs.size());
+        for (int e = 0; e < shd::EXPERTS; e++) std::printf(" %7s", f3(pl[e]).c_str());
+        std::printf("  %s\n", why.empty() ? "yes" : ("NO:" + why).c_str());
+        diffs += why.empty() ? 0 : 1;
+    }
+    std::printf("\n%lld memory readings checked against K_mem b=7's own\n", memChecked);
+    if (diffs) {
+        std::printf("[SHADOW FAIL] %lld track(s) where the replay isn't a variant's own run\n", diffs);
+        return 1;
+    }
+    std::printf("SHADOW REPLAY EXACT: every variant rebuilt from K_gate's shadow is its own run, records and PL, on %zu "
+                "tracks\n", tracks.size());
+    return 0;
+}
+
 int main(int argc, char** argv) {
     Args a;
     for (int i = 1; i < argc; i++) {
@@ -751,7 +844,7 @@ int main(int argc, char** argv) {
     for (const auto& sc : screens())
         if (a.screen == sc.key) g_screen = &sc;
     if (!g_screen) {
-        std::fprintf(stderr, "--screen: no screen '%s' (kmem, kq, s1cycle, slot, tatum)\n", a.screen.c_str());
+        std::fprintf(stderr, "--screen: no screen '%s' (kmem, kq, s1cycle, slot, tatum, shadow)\n", a.screen.c_str());
         return usage(argv[0]);
     }
     if (a.diagRows.empty()) a.diagRows = g_screen->diagRows;
@@ -811,6 +904,8 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "[STUDY FAIL] %zu error(s): no verdict\n", errors.size());
         return 1;
     }
+
+    if (std::string(g_screen->key) == "shadow") return shadowReplay(tracks, res);
 
     // ---- the pairs: the primary (against K_gate) first, then the secondary rows ----
     const Screen& sc = *g_screen;
