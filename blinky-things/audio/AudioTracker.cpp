@@ -1591,8 +1591,7 @@ void AudioTracker::barCycleDecision(float cycleF) {
     int decided = -1;
     for (int c = 0; c < acfNumCands_; c++) {
         const AcfCandidate& k = acfCands_[c];
-        cs[c] = {acfCandPeriodF_[c], acfCandScore_[c], static_cast<uint8_t>(k.multiplier),
-                 static_cast<uint8_t>(k.source), k.derived};
+        cs[c] = {acfCandPeriodF_[c], acfCandScore_[c], static_cast<uint8_t>(k.multiplier)};
         if (decided < 0 && cs[c].score >= 0.0f && cs[c].periodF == acfBestPeriodF_ &&
             k.multiplier == acfBestMultiplier_ && k.derived == acfBestDerived_ && k.source == acfBestSource_)
             decided = c;

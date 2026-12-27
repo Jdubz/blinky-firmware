@@ -77,13 +77,11 @@ struct BarCycleTest {
     static void setCur(BarCycle& c, int h) { c.cur_ = (uint8_t)h; }
 };
 
-static BarCycle::Cand cand(float periodF, float score, int mult = 1, bool derived = false) {
+static BarCycle::Cand cand(float periodF, float score, int mult = 1) {
     BarCycle::Cand c;
     c.periodF = periodF;
     c.score = score;
     c.mult = (uint8_t)mult;
-    c.src = 0;
-    c.derived = derived;
     return c;
 }
 
@@ -92,11 +90,7 @@ static BarCycle::Family fam(float beat, bool tri = false) {
     BarCycle::Family f;
     f.beat = beat;
     f.score = 1.0f;
-    f.bestPeriodF = beat;
     f.h2 = 1.0f;
-    f.cand = 0;
-    f.src = 0;
-    f.bestMult = 1;
     f.triple = tri;
     f.tatum = false;
     f.mult = BarCycle::barBeats(beat, tri);
@@ -113,10 +107,10 @@ static void testFamilies() {
     CHECK(nf == 2 && near(f[0].beat, 30.0) && near(f[1].beat, 22.5) && trk == 1,
           "octaves collapse: %d families, beats %g %g, tracker %d", nf, nf > 0 ? (double)f[0].beat : 0.0,
           nf > 1 ? (double)f[1].beat : 0.0, trk);
-    CHECK(nf >= 1 && f[0].cand == 0 && near(f[0].score, 1.0) && f[0].bestMult == 1 && !f[0].triple && f[0].mult == 0,
+    CHECK(nf >= 1 && near(f[0].score, 1.0) && !f[0].triple && f[0].mult == 0,
           "the family's best member, no verdict yet");
     // a derived candidate's beat is its derived beat (90 / 3 = 30): the same family
-    const BarCycle::Cand cd[] = {cand(30.0f, 1.0f), cand(90.0f, 0.5f, 3, true)};
+    const BarCycle::Cand cd[] = {cand(30.0f, 1.0f), cand(90.0f, 0.5f, 3)};
     nf = BarCycle::collapse(cd, 2, 0, f, trk);
     CHECK(nf == 1 && trk == 0, "a derived x3: %d families", nf);
     // the canonical range's edge: 20.2 and 39.9 are one level apart within 4%

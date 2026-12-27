@@ -126,25 +126,19 @@ public:
     static constexpr int WIN = 4;               // the ACF lags summed around each multiple of the beat (acfMetre)
     static constexpr float Z_TRIPLE = 2.0f;     // standard errors the triple sums must lead by
 
-    // One of pass 2's scored candidates (AudioTracker::acfScoreCandidates): its fractional period, multiplier,
-    // whether syncopation-derived, its pass-2 score (< 0: not scored) and source.
+    // One of pass 2's scored candidates (AudioTracker::acfScoreCandidates): its fractional period, multiplier and
+    // pass-2 score (< 0: not scored).
     struct Cand {
         float periodF;
         float score;
         uint8_t mult;
-        uint8_t src;
-        bool derived;
     };
-    // A family at one decision (collapse()): its canonical beat, best score, the best member's index, source and
-    // period, then (AudioTracker) the duple/triple verdict and the bar's beats, and H2's factor in (0, 1].
+    // A family at one decision (collapse()): its canonical beat and best score, then (AudioTracker) the duple/triple
+    // verdict and the bar's beats, and H2's factor in (0, 1].
     struct Family {
         float beat;
         float score;
-        float bestPeriodF;
         float h2;
-        int8_t cand;
-        uint8_t src;
-        uint8_t bestMult;
         uint8_t mult;   // the bar's beats: barMult(beat) (duple) or 3 barMult(3 beat) (triple)
         bool triple;
         bool tatum;     // proposed by the tatum (propose()), not one of the tracker's candidates
@@ -216,11 +210,7 @@ public:
                 Family& g = all[f];
                 g.beat = b;
                 g.score = c.score;
-                g.bestPeriodF = c.periodF;
                 g.h2 = 1.0f;
-                g.cand = (int8_t)bi;
-                g.src = c.src;
-                g.bestMult = c.mult;
                 g.mult = 0;
                 g.triple = false;
                 g.tatum = false;
@@ -246,11 +236,7 @@ public:
             if (!f[i].triple && famEq(f[i].beat, b)) return false;
         out.beat = b;
         out.score = 0.0f;
-        out.bestPeriodF = b;
         out.h2 = 1.0f;
-        out.cand = -1;
-        out.src = 0;
-        out.bestMult = 1;
         out.mult = barBeats(b, false);
         out.triple = false;
         out.tatum = true;
