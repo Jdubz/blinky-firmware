@@ -32,14 +32,12 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <functional>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -53,6 +51,7 @@
 #include "gate_io.h"
 #include "pcm_replay.h"
 #include "pl_cycles.h"
+#include "study_run.h"
 #include "study_stats.h"
 #include "tracker_metrics.h"
 
@@ -138,43 +137,6 @@ struct Row {
     double hitFrom = 0, hitEnd = 0;
     std::array<double, ND> drum{};
 };
-
-std::vector<std::string> completeReviews(const std::string& corpus) {
-    const fs::path dir = fs::path(corpus) / bs::HUMAN_DIR;
-    if (!fs::is_directory(dir)) throw std::runtime_error("no human reviews at " + dir.string());
-    const std::string suffix = ".drums.json";
-    std::vector<std::string> out;
-    for (const auto& e : fs::directory_iterator(dir)) {
-        const std::string n = e.path().filename().string();
-        if (n.size() <= suffix.size() || n.compare(n.size() - suffix.size(), std::string::npos, suffix) != 0) continue;
-        const Value v = bs::json::parse_file(e.path());
-        const Value* c = v.is_object() ? v.find("complete") : nullptr;
-        if (c && c->is_bool() && c->as_bool()) out.push_back(n.substr(0, n.size() - suffix.size()));
-    }
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
-std::vector<std::string> parallelFor(size_t n, unsigned jobs, const std::function<void(size_t)>& fn) {
-    std::vector<std::string> errors;
-    std::mutex mu;
-    std::atomic<size_t> next{0};
-    std::vector<std::thread> pool;
-    for (unsigned t = 0; t < std::min<size_t>(jobs, n); t++)
-        pool.emplace_back([&] {
-            for (size_t i; (i = next++) < n;) {
-                try {
-                    fn(i);
-                } catch (const std::exception& e) {
-                    std::lock_guard<std::mutex> g(mu);
-                    errors.push_back(e.what());
-                }
-            }
-        });
-    for (auto& t : pool) t.join();
-    std::sort(errors.begin(), errors.end());
-    return errors;
-}
 
 // The rows' 4th and 5th columns (c.pulse, c.onset: the emitted onsets), every line.
 std::string onsetColumns(const std::string& csv) {
@@ -474,14 +436,14 @@ int main(int argc, char** argv) {
         const std::vector<RowDef>& ROWS = a.system ? SYSTEM_ROWS : D1_ROWS;
         const size_t NR = ROWS.size();
         a.ffmpeg = gate::findFfmpeg(a.ffmpeg);
-        const std::vector<std::string> stems = a.tracks.empty() ? completeReviews(a.corpus) : a.tracks;
+        const std::vector<std::string> stems = a.tracks.empty() ? study::completeReviews(a.corpus) : a.tracks;
         char tmpl[] = "/tmp/barcycle_study_XXXXXX";
         if (!mkdtemp(tmpl)) throw std::runtime_error("mkdtemp failed");
         const std::string tmp = tmpl;
         std::vector<Track> tracks(stems.size());
         for (size_t i = 0; i < stems.size(); i++) tracks[i].stem = stems[i];
         auto t0 = std::chrono::steady_clock::now();
-        auto err = parallelFor(tracks.size(), a.jobs, [&](size_t i) { prepare(tracks[i], a, tmp); });
+        auto err = study::parallelFor(tracks.size(), a.jobs, [&](size_t i) { prepare(tracks[i], a, tmp); });
         if (err.empty() && !a.pcmDir.empty()) {   // one chip's delays resolved together (pcm_replay.h's resolveRig)
             std::vector<std::string> n;
             std::vector<pcmr::Delay> d;
@@ -499,10 +461,10 @@ int main(int argc, char** argv) {
         }
         std::vector<std::vector<Row>> res(tracks.size(), std::vector<Row>(NR));
         if (err.empty())
-            err = parallelFor(tracks.size() * NR, a.jobs,
+            err = study::parallelFor(tracks.size() * NR, a.jobs,
                               [&](size_t k) { runRow(tracks[k / NR], ROWS[k % NR], k % NR, res[k / NR][k % NR], a, tmp); });
         if (err.empty() && a.system)
-            err = parallelFor(tracks.size(), a.jobs, [&](size_t t) { scoreDrums(tracks[t], res[t], a); });
+            err = study::parallelFor(tracks.size(), a.jobs, [&](size_t t) { scoreDrums(tracks[t], res[t], a); });
         fs::remove_all(tmp);
         if (!err.empty()) {
             for (const auto& e : err) std::fprintf(stderr, "ERROR %s\n", e.c_str());
