@@ -4012,6 +4012,26 @@ Bold survives Benjamini–Hochberg at 0.05.
 - **Worth building properly** if, besides, Design 1 on K_gate so changed keeps 5.3-D1's rule on clean audio (mean > 0, at most 3 tracks down by more than 0.05), is above today's Design 1 on both chips' recordings, and has a mean above 0 on both without dnb-energetic-breakbeat and dubstep-edm-halftime (the two the change was found on).
 - Otherwise it is recorded and dropped. A pass earns a chip job, not adoption.
 
+**Result (run after the rule was committed, `8a52c1fe`): not met, dropped.**
+- **Mechanism, not met:** on dnb-energetic-breakbeat 52–54% of evictions are still of unscored hypotheses (the tracker's family and the tatum's proposal may take any slot), against 88–91% before; the limit was 20%. The true family's share of the list wasn't read separately.
+- **Lock, not met:** changed − today's Design 1 on K_gate is +0.000 [−0.001, +0.002] clean, −0.014 [−0.045, +0.002] on the S3's recordings and +0.001 [−0.000, +0.003] on the nRF52840's. The S3's loss is dnb-energetic-breakbeat (+0.282 → +0.016). Its S3 gain under today's Design 1 has now gone with either of two unrelated changes, so it is luck, not skill.
+- Two faults in how Design 1 weighs and lists its bars are real, and mending either changes nothing in the lock. No further change to the bar chooser is planned.
+
+**Where the dubstep hits go (descriptive).** The picker needs the onset function to rise 4.5 above its 100 ms mean there: the fixed floor (DELTA_MIN), not the peak-relative part, on the found and the missed hits alike. The missed kicks rise about 3, the found ones about 6.5. The function sums log rises over the whole spectrum, so a kick that is large in the lowest bands only stays small.
+
+The firmware's bass-flux picker (the kick events, before the kick evidence rejects any) was read against the same labels:
+
+| Labelled kicks | S3 recordings | nRF recordings |
+|---|---|---|
+| Main picker misses, a track | 15 | 18 (without trance-goa-mantra) |
+| Of those, the bass picker has | 11 (73%) | 13 (73%) |
+| edm-trap-electro | 80 of 80 | 66 of 66 |
+| dubstep-edm-halftime | 16 of 74 | 22 of 62 |
+
+- The bass picker's false events before the gate were not counted, so this is what could be recovered at best, not a gain.
+- The kick evidence keeps few of these events: on the missed kicks 1 of the 11 on the S3 and 1 to 2 of the 13 on the nRF52840.
+- **Next, if taken up:** let a bass-flux event start a candidate for the hit score beside the main picker's, so the score decides, with its rule written first (kick recall up, drum F not down, lock not down). It should help edm-trap-electro most and dubstep-edm-halftime partly.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
