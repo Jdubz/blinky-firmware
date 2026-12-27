@@ -62,6 +62,11 @@
 //   --pl-dump=PATH  after each cycle call: frame,back,period,len,lock,hits,n,run_splits|the predicted bins (indices < len)
 //   --pl-record=PATH  after each cycle call: the cycle record, the stream's "plr" text (PatternLockSignal::
 //                     formatRecord)
+//   --pl-shadow=PATH  the shadow record on (the chips' plshadow; plan Part C): after each cycle call its "pls" text
+//                     (PatternLockSignal::formatShadow: every expert's mask, the gates' choices and the lock's events),
+//                     checked against the signal: the variant's own mask is its expert's (K_gate's and K_q's by their
+//                     choice), the cycle the record's, the events' windows tiling the run, and under K_mem with
+//                     --pl-mem-dump each memory alone its reading there. Every other output unchanged (L4)
 // The onset verifier (owner 2026-12-24; ONSET_VERIFIER_DESIGN_2026_12.md, reported only): the rows end with ver_p (the
 //   last scored picked onset's SnareScore::pHit, nan until one). --verifier-dump=PATH: each settled pick, "frame,status,
 //   phit" (status 0 scored, 1 in the score's warm-up, 2 no un-biased candidate at its frame); the run fails if a pick
@@ -272,6 +277,7 @@ int usage() {
         "  --pl-q-gate=q|rep|peak|q_or_rate|q_and_rate --pl-gate-dump=PATH  K_q's gate and the choices (plan 5.3b)\n"
         "  --pl-mem-bias=B --pl-mem-templates=1 --pl-mem-dump=PATH  K_mem's bias, templates and memories (plan 5.3)\n"
         "  --pl-record=PATH  the pattern lock signal (plan 4.27)\n"
+        "  --pl-shadow=PATH  its shadow record: every expert per cycle (plan Part C)\n"
         "  --level-dump=PATH  each frame's rhythm source 2 (its level) beside the mic's (plan 11)\n"
         "  --tatum-dump=PATH --tatum-decisions=PATH --tatum-filter=N [--tatum-filter-dump=PATH]  the hi-hat grid\n"
         "  --pumping-dump=PATH [--pump-band=low|pad]  the pumping score's decided events\n"
@@ -1173,6 +1179,7 @@ static FILE* g_verifierOut = nullptr;
 static unsigned g_s5Violations = 0;
 static const char* g_plDump = nullptr;        // --pl-dump=PATH: the pattern lock signal after each cycle call (4.27)
 static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle record after each cycle call (the stream's)
+static const char* g_plShadow = nullptr;      // --pl-shadow=PATH: the shadow record after each cycle call (plan Part C)
 static int g_plVariant = -1;                  // --pl-variant=NAME (PatternLockSignal::Variant)
 static double g_plLockOff = -1.0;             // --pl-lock-off=N
 static int g_plMemBias = -1;                  // --pl-mem-bias=B (K_mem's b, plmembias; plan 5.3)
@@ -1232,6 +1239,10 @@ FILE* out = nullptr;
 FILE* s3Out = nullptr;
 FILE* plOut = nullptr;
 FILE* plRecOut = nullptr;
+FILE* plShadowOut = nullptr;                    // --pl-shadow
+PatternLockSignal::Shadow* plShadow = nullptr;  // its store (the tracker's, two slots)
+uint32_t plShadowTo = 0;                        // the last shadow's events end (their windows tile the run)
+bool plShadowSeen = false;
 FILE* plMemOut = nullptr;   // --pl-mem-dump
 FILE* plGateOut = nullptr;  // --pl-gate-dump
 FILE* slotOut = nullptr;    // --slot-dump
@@ -1354,6 +1365,78 @@ void s5Dump(const float* in, const RhythmSignals& r) {
         std::fprintf(s5Out, "%u,%.9g,%.9g,%.9g\n", static_cast<unsigned>(in[0]), r.sync(), r.syncPhaseMs(),
                      r.syncLastOffsetMs());
 }
+// After a cycle call with the shadow on (plan Part C): the shadow record against the signal it shadows, then its line.
+void shadowDump(const PatternLockSignal& pl, uint32_t frame) {
+    typedef PatternLockSignal PL;
+    const PL::Shadow& sh = plShadow[0];
+    auto bad = [&](const char* what) {
+        std::fprintf(stderr, "pattern lock shadow: frame %u cycle %u: %s\n", static_cast<unsigned>(frame),
+                     static_cast<unsigned>(sh.cycle), what);
+        g_plViolations++;
+    };
+    auto onBit = [](const uint8_t* m, int j) { return ((m[j >> 3] >> (j & 7)) & 1u) != 0; };
+    // the copy the stream takes (slot 1), in the same read as the record
+    PL::Record rec = {};
+    if (!pl.record(rec, &plShadow[0], &plShadow[1]) || std::memcmp(&plShadow[0], &plShadow[1], sizeof(PL::Shadow)) != 0)
+        bad("the stream's copy isn't the store");
+    if (sh.cycle != pl.cycles() || sh.frame != frame || sh.backQ != rec.backQ || sh.pQ != rec.pQ)
+        bad("another cycle than the record's");
+    if (sh.memBias != pl.memBias() || ((sh.gate & PL::Shadow::GATE_SOFT) != 0) != pl.gateSoft() ||
+        ((sh.gate & PL::Shadow::Q_SOFT) != 0) != pl.qSoft() || (sh.gate & ~3u))
+        bad("the bias or a gate's choice isn't the signal's");
+    // the variant's own prediction is its expert's, bit for bit
+    const int v = pl.variant();
+    const int own = v == PL::K_SNARE ? PL::Shadow::SNARE
+                    : v == PL::K_SOFT ? PL::Shadow::SOFT
+                    : v == PL::K_MEM  ? PL::Shadow::MEM
+                    : v == PL::K_GATE ? (pl.gateSoft() ? PL::Shadow::SOFT : PL::Shadow::SNARE)
+                    : v == PL::K_Q    ? (pl.qSoft() ? PL::Shadow::SOFT : PL::Shadow::SNARE)
+                                      : -1;
+    if (own >= 0) {
+        bool same = sh.len[own] == pl.len();
+        for (int j = 0; same && j < PL::MASK_BYTES * 8; j++) same = onBit(sh.mask[own], j) == pl.predicted(j);
+        if (!same) bad("the variant's prediction isn't its expert's");
+    }
+    for (int e = 0; e < PL::Shadow::EXPERTS; e++) {
+        const bool mem = e >= PL::Shadow::F;
+        if (sh.len[e] < (mem ? 0 : 1) || sh.len[e] > PL::MAX_BINS) bad("an expert's length out of range");
+        for (int j = sh.len[e] > 0 ? sh.len[e] : 0; j < PL::MASK_BYTES * 8; j++)
+            if (onBit(sh.mask[e], j)) { bad("a bin past an expert's length"); break; }
+    }
+    // under K_mem with the memory dump, each memory alone is its reading there (C is not with that dump)
+    if (v == PL::K_MEM && memReadingSeen) {
+        static const int k[2] = {0, 1};   // MemReading's F, S3
+        for (int i = 0; i < 2; i++) {
+            const bool present = (memReading.present >> k[i]) & 1u;
+            const int e = PL::Shadow::F + i;
+            bool same = present == (sh.len[e] > 0) && (!present || sh.len[e] == memReading.nb);
+            for (int j = 0; same && j < PL::MASK_BYTES * 8; j++) same = onBit(sh.mask[e], j) == onBit(memReading.masks[k[i]], j);
+            if (!same) bad("a memory alone isn't its reading in the memory dump");
+        }
+    }
+    // the events: the windows tile the run (each from the last one's end, unless it reached back EV_REACH), ascending,
+    // inside their window, at least LATE frames back
+    if ((plShadowSeen && sh.from != plShadowTo && static_cast<int32_t>(sh.to - sh.from) != PL::EV_REACH) ||
+        sh.to != frame - static_cast<uint32_t>(PL::LATE) || static_cast<int32_t>(sh.to - sh.from) > PL::EV_REACH ||
+        sh.events > PL::Shadow::EVENTS || (sh.dropped && sh.events != PL::Shadow::EVENTS))
+        bad("the events' window");
+    for (int i = 0; i < sh.events; i++) {
+        const uint32_t f = frame - sh.evBack[i];
+        const uint8_t kind = sh.evKind[i] & (PL::Shadow::EV_KICK | PL::Shadow::EV_SNARE);
+        if (kind == 0 || (sh.evKind[i] & ~7u) || static_cast<int32_t>(f - sh.from) <= 0 ||
+            static_cast<int32_t>(sh.to - f) < 0 || (i && sh.evBack[i] >= sh.evBack[i - 1]) ||
+            (!(sh.evKind[i] & PL::Shadow::EV_VP) && sh.evP[i] != 0)) {
+            bad("an event out of its window, order or kind");
+            break;
+        }
+    }
+    plShadowTo = sh.to;
+    plShadowSeen = true;
+    char buf[PL::SHADOW_CHARS];
+    const int n = PL::formatShadow(sh, buf);
+    if (n <= 0 || n >= PL::SHADOW_CHARS) bad("the text past SHADOW_CHARS");
+    if (plShadowOut) std::fprintf(plShadowOut, "%s\n", buf);
+}
 // After a cycle call: the pattern lock signal's cycle (plan 4.27), and its invariants.
 void plDump(const float* in, const RhythmSignals& r) {
     const PatternLockSignal& pl = r.patternLock();
@@ -1379,6 +1462,7 @@ void plDump(const float* in, const RhythmSignals& r) {
         }
         std::fprintf(plRecOut, "%s\n", buf);
     }
+    if (plShadow) shadowDump(pl, frame);
     // K_mem's memories: none for another variant; with any present, the normalised weights sum to 1 (to rounding)
     const int mem = pl.memories();
     const int wq = static_cast<int>(
@@ -1645,6 +1729,10 @@ int main(int rawArgc, char** rawArgv) {
             }
             if (std::strncmp(a, "--pl-record=", 12) == 0) {
                 g_plRecord = eq + 1;
+                continue;
+            }
+            if (std::strncmp(a, "--pl-shadow=", 12) == 0) {
+                g_plShadow = eq + 1;
                 continue;
             }
             if (std::strncmp(a, "--pl-mem-dump=", 14) == 0) {
@@ -2036,6 +2124,18 @@ int main(int rawArgc, char** rawArgv) {
             return 2;
         }
     }
+    // the shadow record (plan Part C): the chips' plshadow, with the harness's own two-slot store
+    static PatternLockSignal::Shadow shadowStore[2] = {};
+    if (g_plShadow) {
+        SignalsTrace::plShadowOut = std::fopen(g_plShadow, "w");
+        if (!SignalsTrace::plShadowOut) {
+            std::fprintf(stderr, "cannot open %s\n", g_plShadow);
+            return 2;
+        }
+        SignalsTrace::plShadow = shadowStore;
+        tracker.setPlShadowStore(shadowStore);
+        tracker.patternLockShadow = true;
+    }
     if (g_verifierDump) {
         g_verifierOut = std::fopen(g_verifierDump, "w");
         if (!g_verifierOut) {
@@ -2395,6 +2495,7 @@ int main(int rawArgc, char** rawArgv) {
     if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);
     if (FrameDump::out) std::fclose(FrameDump::out);
     if (SignalsTrace::plRecOut) std::fclose(SignalsTrace::plRecOut);
+    if (SignalsTrace::plShadowOut) std::fclose(SignalsTrace::plShadowOut);
     if (LevelDump::out) std::fclose(LevelDump::out);
     if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
     if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);

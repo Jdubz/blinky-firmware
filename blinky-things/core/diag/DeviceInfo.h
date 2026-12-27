@@ -269,6 +269,12 @@ public:
             // H2, the hi-hat grid as period evidence (plan 5.3h): the setting tatumperiod (0 off, 1 beat, 2 period)
             out.print(F(",\"tatumPeriod\":"));
             out.print(a.tatumPeriod);
+            // The shadow record (plan Part C): plshadow (0/1) and its store's heap bytes (0 until it was first on; not in
+            // rsBytes: the stream's buffer, outside R6).
+            out.print(F(",\"plShadow\":"));
+            out.print(a.patternLockShadow ? 1 : 0);
+            out.print(F(",\"plsBytes\":"));
+            out.print(a.plShadowStore() ? AudioTracker::plShadowBytes() : 0u);
         }
         // The debug stream lines' cost to the task that writes them (core/diag/StreamCost.h): mean / max us per
         // line written over the last closed 5 s window of lines, fine cost clock. streamNn: `stream nn`'s line, on
