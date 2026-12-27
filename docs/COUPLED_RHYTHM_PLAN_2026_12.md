@@ -3776,6 +3776,12 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
   - **Not done:** a faster learning rate, a larger α or a favoured prior would likely pass it. Each would be a constant fitted to this one scenario. The gate and its 8 s are unchanged.
   - **Checks:** units at −O1 and −Ofast under UBSan, BC mutants 1–8 and tatum mutants 1–10 caught. The nRF audio stack is unchanged (812 B spare) and the filter is still 64 B. The refinement's unit check first asked for 0.3% and is set at 0.5%: a 10.7-frame grid read 0.42% (the vote alone: 2.50%).
 
+**The host screen, run without the gate (owner, 2026-12-26: "run Design 1 on the real tracks anyway"; written before any number).** The owner waived the synthetic gate as a condition for the screen. A B A stays a recorded failure.
+- **The rows, the measures and the rule are the ones pre-registered above,** unchanged. Clean audio decides.
+- **The program is `tests/tracker/barcycle_study.cpp`,** not `pl_study --screen barcycle`: `pl_study` scores on the rot-16ths null, and the screen was set on the bar null. It follows Design 2's study.
+- **Added, reported beside and not deciding:** the same rows on both chips' mic recordings, replayed as Design 2's were, because host gains on clean audio have reversed on the chips before.
+- **Checked first:** `--self-check`, the +D1 rows with the switch off, must score exactly their base rows.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
