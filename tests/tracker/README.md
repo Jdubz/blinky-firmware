@@ -88,7 +88,7 @@ C++ programs on the harness and the corpus's C++ scorer (blinky-corpus `cpp/`, `
 - **The verdict, as the plan states it** (`study_stats.h`): the primary (K_mem b = 7 or K_q, − K_gate) has its mean, a paired bootstrap 95% CI (10 000 resamples, seeded), wins and losses, the sign-flip p, and the bar (mean ≥ +0.03 and CI lower > 0). The secondary rows (kmem: b = 0, 2, 16, +T and the relock row; kq: K_q − K_snare and the four gates against K_gate) get Benjamini–Hochberg q over paired sign-flip p values (exact up to 22 units, else 100 000 seeded draws).
 - **Failures:** a harness crash, an empty or malformed record, a truth that fails to load, or a row whose cycles differ from K_gate's fails the run with no verdict.
 - **Diagnostics:** `--diag STEM [--diag-rows K_gate,K_mem_b7,K_mem_b0]` runs one track's chosen rows (the screen's). It prints one line per scorer window (each row's F_f, F0, matched/predicted/anchor counts, and the labelled kicks and snares) and one line per cycle (each row's predicted bins; for K_gate and K_q the predictor read, the switch rate and Q; for K_mem the memories, their weights, each memory's own reading and S3's view).
-- **Tests:** `tests/tracker/test_pl_cycles.sh [scorer include dir]` runs the known answers (`test_pl_cycles.cpp`) and the must-fail mutants (`PLS_MUTANT` 1–9).
+- **Tests:** `tests/tracker/test_pl_cycles.sh [scorer include dir]` runs the known answers (`test_pl_cycles.cpp`) and the must-fail mutants (`PLS_MUTANT` 1–13).
 
 ```bash
 g++ -std=c++17 -O2 -pthread -I<blinky-corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/pl_study.cpp -o build/pl_study

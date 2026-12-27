@@ -154,12 +154,12 @@ inline double tempoScore(const Run& r, double gtBpm) {
     return n ? static_cast<double>(ok) / n : NaN;
 }
 
-// The delivered onsets after warm-up: one per onset (a delivered onset can span consecutive loop rows), (t_s, value).
+// The delivered onsets after warm-up, (t_s, value): one per row with one (AudioControl::onset is set only in the update
+// that fires, so two rows in a row are two hits: a held one released just before the next).
 inline std::vector<std::pair<double, double>> onsetEdges(const Run& r, double from = WARMUP_S) {
     std::vector<std::pair<double, double>> out;
     for (size_t i = 0; i < r.t.size(); i++) {
-        const bool on = r.onset[i] > 0, prev = i > 0 && r.onset[i - 1] > 0;
-        if (on && !prev && r.t[i] >= from) out.emplace_back(r.t[i], r.onset[i]);
+        if (r.onset[i] > 0 && r.t[i] >= from) out.emplace_back(r.t[i], r.onset[i]);
     }
     return out;
 }

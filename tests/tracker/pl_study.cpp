@@ -113,7 +113,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -124,7 +123,6 @@
 #include <functional>
 #include <fstream>
 #include <limits>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -138,6 +136,7 @@
 #include "phase_metrics.h"
 #include "pl_cycles.h"
 #include "pl_shadow.h"
+#include "study_run.h"
 #include "study_stats.h"
 #include "tracker_metrics.h"
 
@@ -364,45 +363,6 @@ struct Row {
 
 double seconds(std::chrono::steady_clock::time_point t0) {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-}
-
-// Runs fn(i) for i in [0, n) on `jobs` threads; every failure is kept (item, message), none stops the others.
-std::vector<std::string> parallelFor(size_t n, unsigned jobs, const std::function<void(size_t)>& fn,
-                                     const std::function<std::string(size_t)>& name) {
-    std::vector<std::string> errors;
-    std::mutex mu;
-    std::atomic<size_t> next{0};
-    std::vector<std::thread> pool;
-    for (unsigned t = 0; t < std::min<size_t>(jobs, n); t++)
-        pool.emplace_back([&] {
-            for (size_t i; (i = next++) < n;) {
-                try {
-                    fn(i);
-                } catch (const std::exception& e) {
-                    std::lock_guard<std::mutex> g(mu);
-                    errors.push_back(name(i) + ": " + e.what());
-                }
-            }
-        });
-    for (auto& t : pool) t.join();
-    std::sort(errors.begin(), errors.end());
-    return errors;
-}
-
-std::vector<std::string> completeReviews(const std::string& corpus) {
-    const fs::path dir = fs::path(corpus) / bs::HUMAN_DIR;
-    if (!fs::is_directory(dir)) throw std::runtime_error("no human reviews at " + dir.string());
-    const std::string suffix = ".drums.json";
-    std::vector<std::string> out;
-    for (const auto& e : fs::directory_iterator(dir)) {
-        const std::string n = e.path().filename().string();
-        if (n.size() <= suffix.size() || n.compare(n.size() - suffix.size(), std::string::npos, suffix) != 0) continue;
-        const Value v = bs::json::parse_file(e.path());
-        const Value* c = v.is_object() ? v.find("complete") : nullptr;
-        if (c && c->is_bool() && c->as_bool()) out.push_back(n.substr(0, n.size() - suffix.size()));
-    }
-    std::sort(out.begin(), out.end());
-    return out;
 }
 
 void prepareTrack(Track& t, const Args& a, const std::string& ffmpeg, const std::string& tmp) {
@@ -659,7 +619,7 @@ int runDiag(const Args& a, const std::string& ffmpeg, const std::string& tmp) {
         errors.push_back(t.stem + ": " + e.what());
     }
     if (errors.empty())
-        errors = parallelFor(
+        errors = study::parallelFor(
             which.size(), a.jobs, [&](size_t k) { runRow(t, which[k], res[k], a, tmp); },
             [&](size_t k) { return t.stem + " " + rows()[which[k]].name; });
     if (errors.empty()) {
@@ -858,7 +818,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> stems;
     try {
         ffmpeg = gate::findFfmpeg(a.ffmpeg);
-        stems = a.tracks.empty() ? completeReviews(a.corpus) : a.tracks;
+        stems = a.tracks.empty() ? study::completeReviews(a.corpus) : a.tracks;
     } catch (const std::exception& e) {
         std::fprintf(stderr, "ERROR: %s\n", e.what());
         return 1;
@@ -879,12 +839,12 @@ int main(int argc, char** argv) {
 
     std::vector<Track> tracks(stems.size());
     for (size_t i = 0; i < stems.size(); i++) tracks[i].stem = stems[i];
-    std::vector<std::string> errors = parallelFor(
+    std::vector<std::string> errors = study::parallelFor(
         tracks.size(), a.jobs, [&](size_t i) { prepareTrack(tracks[i], a, ffmpeg, tmp); },
         [&](size_t i) { return tracks[i].stem; });
     std::vector<std::vector<Row>> res(tracks.size(), std::vector<Row>(nR));
     if (errors.empty()) {
-        errors = parallelFor(
+        errors = study::parallelFor(
             tracks.size() * nR, a.jobs, [&](size_t k) { runRow(tracks[k / nR], k % nR, res[k / nR][k % nR], a, tmp); },
             [&](size_t k) { return tracks[k / nR].stem; });
     }

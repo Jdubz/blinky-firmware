@@ -18,8 +18,8 @@
 // shift = seek - d (to 10 ms; the drum score's lag search takes the rest). The capture's own losses are its JSON's: a
 // recording with an error is refused, and lost samples (filled with silence by the capture) are reported.
 //
-// Tested by tests/tracker/test_hit_refit.cpp (a synthetic recording delayed by a known d, the rig's resolution;
-// HRF_MUTANT 9: the shift's sign, 10: the rig's delay the largest clear one, not the median).
+// Tested by tests/tracker/test_studies.cpp (a synthetic recording delayed by a known d, the rig's resolution;
+// PCMR_MUTANT 1: the shift's sign, 2: the rig's delay the largest clear one, not the median).
 
 #include <algorithm>
 #include <cmath>
@@ -32,8 +32,8 @@
 #include "blinky_scoring/json.h"
 #include "gate_io.h"
 
-#ifndef HRF_MUTANT
-#define HRF_MUTANT 0
+#ifndef PCMR_MUTANT
+#define PCMR_MUTANT 0
 #endif
 
 namespace pcmr {
@@ -157,15 +157,14 @@ inline Delay estimateDelay(const std::vector<double>& rec, const std::vector<dou
     return out;
 }
 // The track clock of a harness time on the recording: t + shift.
-inline double shiftOf(double seekS, const Delay& d) { return HRF_MUTANT == 9 ? seekS + d.d : seekS - d.d; }   // mutant 9
-
+inline double shiftOf(double seekS, const Delay& d) { return PCMR_MUTANT == 1 ? seekS + d.d : seekS - d.d; }   // mutant 1
 
 // One recording made ready for the harness: <base>.wav and <base>.json (the capture's) to raw PCM at dir/in.pcm, its
 // delay curve against the clean track (`mp3`, decoded to dir/clean.pcm and removed) and the capture's own losses. A
-// capture with an error, or one not at RATE, is refused. The delay and the shift are set by resolveRig over the chip.
+// capture with an error, or one not at RATE, is refused. resolveRig then sets the delay, over the chip.
 struct Recording {
     std::string pcm;
-    double shift = 0, durationS = 0, trackS = 0, seekS = 0;
+    double durationS = 0, trackS = 0, seekS = 0;
     Delay delay;
     long long lost = 0;
 };
@@ -207,7 +206,7 @@ inline double resolveRig(const std::vector<std::string>& names, std::vector<Dela
                                  " recordings have a clear delay");
     std::sort(clear.begin(), clear.end());
     const size_t n = clear.size();
-    const double med = HRF_MUTANT == 10 ? clear.back() : (n % 2 ? clear[n / 2] : 0.5 * (clear[n / 2 - 1] + clear[n / 2]));
+    const double med = PCMR_MUTANT == 2 ? clear.back() : (n % 2 ? clear[n / 2] : 0.5 * (clear[n / 2 - 1] + clear[n / 2]));
     const int lo = static_cast<int>(std::ceil((med - RIG_SPREAD_S) * RATE / HOP - 1e-9));
     const int hi = static_cast<int>(std::floor((med + RIG_SPREAD_S) * RATE / HOP + 1e-9));
     std::string bad;
