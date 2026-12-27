@@ -87,7 +87,7 @@ struct Args {
 
 struct Track {
     std::string stem, pcm;
-    double endA = 0, shift = 0, trackS = 0;
+    double endA = 0, shift = 0, trackS = 0, seek = 0;
     pcmr::Delay delay;
     long long lost = 0;
     std::optional<bs::Truth> truth;
@@ -177,7 +177,7 @@ void prepare(Track& t, const Args& a, const std::string& tmp) {
         t.pcm = r.pcm;
         t.endA = plc::runSeconds(static_cast<long long>(fs::file_size(t.pcm)));
         t.trackS = r.trackS;
-        t.shift = r.shift;
+        t.seek = r.seekS;   // the shift once the chip's delays are resolved (resolveRig)
         t.delay = r.delay;
         t.lost = r.lost;
     }
@@ -273,11 +273,20 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < stems.size(); i++) tracks[i].stem = stems[i];
         auto t0 = std::chrono::steady_clock::now();
         auto err = parallelFor(tracks.size(), a.jobs, [&](size_t i) { prepare(tracks[i], a, tmp); });
-        if (err.empty() && !a.pcmDir.empty()) {   // one chip's delays agree (pcm_replay.h's rig check)
+        if (err.empty() && !a.pcmDir.empty()) {   // one chip's delays resolved together (pcm_replay.h's resolveRig)
             std::vector<std::string> n;
-            std::vector<double> d;
-            for (const auto& t : tracks) n.push_back(t.stem), d.push_back(t.delay.d);
-            std::fprintf(stderr, "[softrecall_study] the rig's delay: %.2f s (median)\n", pcmr::checkRig(n, d));
+            std::vector<pcmr::Delay> d;
+            for (const auto& t : tracks) n.push_back(t.stem), d.push_back(t.delay);
+            try {
+                std::fprintf(stderr, "[softrecall_study] the rig's delay: %.2f s (median of the clear ones)\n",
+                             pcmr::resolveRig(n, d));
+            } catch (const std::exception& e) {
+                err.push_back(e.what());
+            }
+            for (size_t i = 0; err.empty() && i < tracks.size(); i++) {
+                tracks[i].delay = d[i];
+                tracks[i].shift = pcmr::shiftOf(tracks[i].seek, d[i]);
+            }
         }
         std::vector<std::vector<Row>> res(tracks.size(), std::vector<Row>(NR));
         if (err.empty())
@@ -362,8 +371,9 @@ int main(int argc, char** argv) {
             std::printf("  |");
             for (size_t r = 0; r < NR; r++) std::printf(" %s", pls::f3(res[t][r].rot.micro[0].PL).c_str());
             if (!a.pcmDir.empty())
-                std::printf("  shift %.2f (delay %.2f, peak %.2f, next %.2f) lost %lld", tracks[t].shift, tracks[t].delay.d,
-                            tracks[t].delay.peak, tracks[t].delay.second, tracks[t].lost);
+                std::printf("  shift %.2f (delay %.2f, peak %.2f, next %.2f%s) lost %lld", tracks[t].shift, tracks[t].delay.d,
+                            tracks[t].delay.peak, tracks[t].delay.second, tracks[t].delay.byRig ? ", by the rig" : "",
+                            tracks[t].lost);
             std::printf("\n");
         }
         std::printf("\nPRIMARY (PL_f, bar null; Holm over the two; passes at mean > 0, CI low > 0, Holm p <= %.2f)\n", ALPHA);

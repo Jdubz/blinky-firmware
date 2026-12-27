@@ -136,7 +136,7 @@ struct Cols {
 
 struct TrackRun {
     std::string stem, pcm;
-    double shift = 0.0, durationS = 0.0, lagMs = NAN;
+    double shift = 0.0, durationS = 0.0, lagMs = NAN, seek = 0.0;
     pcmr::Delay delay;
     long long lost = 0;
     std::vector<std::vector<double>> decidedT;   // per floor: every decided candidate's time (track clock)
@@ -158,7 +158,7 @@ void prepare(TrackRun& t, const Args& a, const std::string& tmp) {
     t.durationS = r.durationS;
     t.lost = r.lost;
     t.delay = r.delay;
-    t.shift = r.shift;
+    t.seek = r.seekS;   // the shift once the chip's delays are resolved (resolveRig)
 }
 
 void runFloors(TrackRun& t, const Args& a, const std::string& tmp, const Cols& cols) {
@@ -285,11 +285,19 @@ int fitMain(const Args& a) {
     for (size_t i = 0; i < stems.size(); i++) runs[i].stem = stems[i];
     auto t0 = std::chrono::steady_clock::now();
     std::vector<std::string> err = parallelFor(runs.size(), b.jobs, [&](size_t i) { prepare(runs[i], b, tmp); });
-    if (err.empty() && !a.pcmDir.empty()) {   // one chip's delays agree (pcm_replay.h's rig check)
+    if (err.empty() && !a.pcmDir.empty()) {   // one chip's delays resolved together (pcm_replay.h's resolveRig)
         std::vector<std::string> n;
-        std::vector<double> d;
-        for (const auto& r : runs) n.push_back(r.stem), d.push_back(r.delay.d);
-        std::fprintf(stderr, "[hit_refit] the rig's delay: %.2f s (median)\n", pcmr::checkRig(n, d));
+        std::vector<pcmr::Delay> d;
+        for (const auto& r : runs) n.push_back(r.stem), d.push_back(runs[n.size() - 1].delay);
+        try {
+            std::fprintf(stderr, "[hit_refit] the rig's delay: %.2f s (median of the clear ones)\n", pcmr::resolveRig(n, d));
+        } catch (const std::exception& e) {
+            err.push_back(e.what());
+        }
+        for (size_t i = 0; err.empty() && i < runs.size(); i++) {
+            runs[i].delay = d[i];
+            runs[i].shift = pcmr::shiftOf(runs[i].seek, d[i]);
+        }
     }
     if (err.empty()) err = parallelFor(runs.size(), b.jobs, [&](size_t i) { runFloors(runs[i], b, tmp, cols); });
     if (!err.empty()) {
@@ -342,8 +350,8 @@ int fitMain(const Args& a) {
         std::printf("  %5lld  %6g  %.2f  %.3f %.3f %.3f", tr[t].hits, A[t].model.lambda, C[t].model.floor, C[t].softF,
                     C[t].softFShip, sfToday.back());
         if (!a.pcmDir.empty())
-            std::printf("  delay %.2f s (peak %.2f, next %.2f) lost %lld", runs[t].delay.d, runs[t].delay.peak,
-                        runs[t].delay.second, runs[t].lost);
+            std::printf("  delay %.2f s (peak %.2f, next %.2f%s) lost %lld", runs[t].delay.d, runs[t].delay.peak,
+                        runs[t].delay.second, runs[t].delay.byRig ? ", by the rig" : "", runs[t].lost);
         std::printf("\n");
     }
     std::printf("\nheld-out AUROC, pooled [95%% by-track] against the other arm, within-track wins\n");

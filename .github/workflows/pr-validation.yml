@@ -1038,7 +1038,7 @@ jobs:
         done
 
     # Part C's Design 2 refit tool (tests/tracker/hit_refit.h, pcm_replay.h; plan "Part C, Design 2"): known answers,
-    # every must-fail mutant (HRF_MUTANT 1-9), the tool built, and the generated SnareWeightsRefit.h checked against
+    # every must-fail mutant (HRF_MUTANT 1-10), the tool built, and the generated SnareWeightsRefit.h checked against
     # the committed weights (tests/tracker/hit_refit_weights.json).
     - name: Hit refit tool (tests, mutants, the header check)
       run: tests/tracker/test_hit_refit.sh corpus/cpp build

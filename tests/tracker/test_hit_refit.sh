@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Part C's Design 2 refit (tests/tracker/hit_refit.h, pcm_replay.h): the known-answer tests (test_hit_refit.cpp) at
-# -O0, -O2 and under UBSan + ASan, every must-fail mutant (HRF_MUTANT 1-9: the fit sees the held-out track, the header
+# -O0, -O2 and under UBSan + ASan, every must-fail mutant (HRF_MUTANT 1-10: the fit sees the held-out track, the header
 # check ignores the weights, the floor chosen on the held-out track, pumping kept without the AUROC gain, the raw-scale
-# bias without the means, an AUROC tie a win, the bias penalised, soft F with the minor hits, the PCM shift's sign), the
+# bias without the means, an AUROC tie a win, the bias penalised, soft F with the minor hits, the PCM shift's sign, the rig's delay the largest clear one), the
 # tool built, and the generated header checked against the committed weights (hit_refit --check-header).
 #
 #   tests/tracker/test_hit_refit.sh [SCORER_INCLUDE_DIR] [BUILD_DIR]   (defaults: corpus/cpp, build)
@@ -23,7 +23,7 @@ for variant in "-O0" "-O2" "-O1 -g -fsanitize=undefined,address -no-pie -fno-san
     "$OUT/test_hit_refit"
 done
 survived=0
-for m in $(seq 1 9); do
+for m in $(seq 1 10); do
     "$CXX" "${FLAGS[@]}" -O2 -DHRF_MUTANT="$m" "$SRC" -o "$OUT/test_hit_refit_m$m"
     if "$OUT/test_hit_refit_m$m" > "$OUT/test_hit_refit_mutant_$m.txt" 2>&1; then
         echo "HRF_MUTANT $m passed the tests: they don't catch it"

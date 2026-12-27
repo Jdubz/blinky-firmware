@@ -1,6 +1,6 @@
 // Known-answer tests of Part C's Design 2 refit (tests/tracker/hit_refit.h) and its PCM replay clocks
 // (tests/tracker/pcm_replay.h), on synthetic tracks whose answers are known by construction. Each must-fail mutant
-// (HRF_MUTANT 1-9, hit_refit.h's and pcm_replay.h's headers) must fail at least one check: tests/tracker/test_hit_refit.sh.
+// (HRF_MUTANT 1-10, hit_refit.h's and pcm_replay.h's headers) must fail at least one check: tests/tracker/test_hit_refit.sh.
 
 #include <cmath>
 #include <cstdio>
@@ -205,15 +205,57 @@ void testPcmDelay() {
     for (int i = 0; i < 100 * pcmr::RATE; i++) other.push_back(0.1 * gauss(r));
     const pcmr::Delay o = pcmr::estimateDelay(other, clean, static_cast<size_t>(seek * pcmr::RATE));
     CHECK(!o.clear(), "pcm: noise gave a clear delay %.2f s (peak %.2f, next %.2f)", o.d, o.peak, o.second);
-    // one chip's delays must agree: a track a beat away is refused, the rest pass at their median
-    CHECK(std::fabs(pcmr::checkRig({"a", "b", "c"}, {0.22, 0.24, 0.21}) - 0.22) < 1e-12, "pcm: the rig's median");
-    bool threw = false;
-    try {
-        pcmr::checkRig({"a", "b", "c"}, {0.22, 0.24, 0.77});
-    } catch (const std::exception&) {
-        threw = true;
+    // one chip's delays resolved together: the median of the clear ones, then each recording's peak within 0.1 s of it
+    {
+        auto curve = [](std::vector<std::pair<double, double>> peaks) {   // (delay s, height) triangles 30 ms wide
+            pcmr::Delay d;
+            d.c.assign(101, 0.0);
+            for (auto [t, h] : peaks)
+                for (int L = 0; L <= 100; L++)
+                    d.c[static_cast<size_t>(L)] = std::max(d.c[static_cast<size_t>(L)], h * std::max(0.0, 1.0 - std::fabs(L - t * 100) / 3.0));
+            int best = 0;
+            for (int L = 1; L <= 100; L++)
+                if (d.c[static_cast<size_t>(L)] > d.c[static_cast<size_t>(best)]) best = L;
+            d.d = best / 100.0;
+            d.peak = d.c[static_cast<size_t>(best)];
+            for (int L = 0; L <= 100; L++)
+                if (std::abs(L - best) > 5) d.second = std::max(d.second, d.c[static_cast<size_t>(L)]);
+            return d;
+        };
+        // clear at 0.22, 0.24, 0.21, 0.30; a beat twin (0.66 above 0.23, not clear) and a clear twin (0.68 well above 0.25)
+        std::vector<pcmr::Delay> ds = {curve({{0.22, 0.9}}), curve({{0.24, 0.8}}), curve({{0.21, 0.7}}),
+                                       curve({{0.30, 0.8}}), curve({{0.23, 0.5}, {0.66, 0.55}}),
+                                       curve({{0.25, 0.3}, {0.68, 0.9}})};
+        CHECK(ds[0].clear() && !ds[4].clear() && ds[5].clear(), "pcm: the rig test's premise");
+        double med = -1;
+        try {
+            med = pcmr::resolveRig({"a", "b", "c", "e", "f", "g"}, ds);
+        } catch (const std::exception& e) {
+            CHECK(false, "pcm: the rig refused: %s", e.what());
+        }
+        CHECK(std::fabs(med - 0.24) < 1e-9, "pcm: the rig's delay %.3f, not the clear ones' median 0.24", med);
+        CHECK(std::fabs(ds[4].d - 0.23) < 1e-9 && ds[4].byRig, "pcm: the beat twin kept (%.2f)", ds[4].d);
+        CHECK(std::fabs(ds[5].d - 0.25) < 1e-9 && ds[5].byRig, "pcm: the clear twin kept (%.2f)", ds[5].d);
+        CHECK(std::fabs(ds[0].d - 0.22) < 1e-9 && !ds[0].byRig, "pcm: a clear delay moved (%.2f)", ds[0].d);
+        // no peak in the window, or too few clear: refused
+        std::vector<pcmr::Delay> none = {curve({{0.22, 0.9}}), curve({{0.24, 0.8}}), curve({{0.70, 0.6}})};
+        bool threw = false;
+        try {
+            pcmr::resolveRig({"a", "b", "c"}, none);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw, "pcm: a recording without a peak near the rig's delay passed");
+        std::vector<pcmr::Delay> few = {curve({{0.22, 0.9}}), curve({{0.23, 0.5}, {0.66, 0.55}}),
+                                        curve({{0.23, 0.5}, {0.66, 0.55}})};
+        threw = false;
+        try {
+            pcmr::resolveRig({"a", "b", "c"}, few);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw, "pcm: the rig resolved from fewer than half clear");
     }
-    CHECK(threw, "pcm: a delay a beat away passed the rig check");
     // the recording's time t is the track's t + seek - d: a burst at recording time d + 1 s is at track time seek + 1
     CHECK(std::fabs((d + 1.0 + pcmr::shiftOf(seek, e)) - (seek + 1.0)) <= 0.011, "pcm: the clock is off");
 }

@@ -6,18 +6,20 @@
 // never published, never committed, kept only on the test box and the build host's scratch directory.
 //
 // The clocks. The capture starts before the track plays, so the recording's sample n is the track's sample
-// seek + n - d, d the delay from the capture's start to the sound. d is estimated by cross-correlating the onset
-// envelopes (10 ms frames: the positive part of the log energy's first difference, zero-mean) of the recording and of
-// the clean track from its seek, over lags 0 to MAX_DELAY_S (1 s: the rig's delay is about 0.2 s, and a loop-based
-// track correlates nearly as well a bar later), on the first XCORR_S of the recording; the lag of the
-// largest normalised correlation, with the runner-up outside +-50 ms beside it (the peak's margin; a recording whose
-// margin is under MIN_MARGIN is refused, never guessed). A harness time t
-// on the recording is then t + shift on the track clock, shift = seek - d (to 10 ms; the drum score's lag search
-// takes the rest). The capture's own losses are its JSON's: a recording with an error is refused, and lost samples
-// (filled with silence by the capture) are reported.
+// seek + n - d, d the delay from the capture's start to the sound. Per recording, the normalised cross-correlation of
+// the onset envelopes (10 ms frames: the positive part of the log energy's first difference, zero-mean) of the
+// recording and of the clean track from its seek, over lags 0 to MAX_DELAY_S (1 s), on the first XCORR_S of the
+// recording. Its largest peak is clear when it beats the runner-up outside +-50 ms by MIN_MARGIN.
+// d is the rig's, not the track's (the capture's start to the player's sound, about 0.2 s on the box), while music
+// repeats: a beat's or a bar's twin of the true peak can be as high (a loop-based track a bar later, a trance track a
+// beat later). So the delays of one chip are resolved together (resolveRig): their median over the clear ones (at
+// least half must be clear), then each recording's largest peak within RIG_SPREAD_S of it; a recording without a peak
+// there is refused, never guessed. A harness time t on the recording is then t + shift on the track clock,
+// shift = seek - d (to 10 ms; the drum score's lag search takes the rest). The capture's own losses are its JSON's: a
+// recording with an error is refused, and lost samples (filled with silence by the capture) are reported.
 //
-// Tested by tests/tracker/test_hit_refit.cpp (a synthetic recording delayed by a known d; HRF_MUTANT 9: the shift's
-// sign).
+// Tested by tests/tracker/test_hit_refit.cpp (a synthetic recording delayed by a known d, the rig's resolution;
+// HRF_MUTANT 9: the shift's sign, 10: the rig's delay the largest clear one, not the median).
 
 #include <algorithm>
 #include <cmath>
@@ -39,7 +41,7 @@ namespace pcmr {
 constexpr int RATE = 16000;
 constexpr int HOP = 160;                 // 10 ms
 constexpr double MAX_DELAY_S = 1.0;   // the rig's capture-to-sound delay is ~0.2 s; a bar later would be a loop's twin
-constexpr double RIG_SPREAD_S = 0.1;  // every track of one chip within this of the chip's median delay
+constexpr double RIG_SPREAD_S = 0.1;  // a recording's delay within this of its chip's median (resolveRig)
 constexpr double XCORR_S = 90.0;
 constexpr double MARGIN_EXCLUDE_S = 0.05;
 constexpr double MIN_MARGIN = 0.1;       // a delay whose peak doesn't clear the runner-up by this is refused
@@ -119,6 +121,8 @@ struct Delay {
     double d = 0;        // s, the sound's delay into the recording
     double peak = 0;     // the normalised correlation at d
     double second = 0;   // the largest outside +-MARGIN_EXCLUDE_S of d
+    bool byRig = false;  // d is the peak within the rig's window, not the largest (resolveRig)
+    std::vector<double> c;   // the correlation per lag (HOP each, from 0)
     bool clear() const { return peak - second >= MIN_MARGIN; }
 };
 // The delay of `rec` against `clean` from its sample seekSample (both at RATE).
@@ -141,6 +145,7 @@ inline Delay estimateDelay(const std::vector<double>& rec, const std::vector<dou
         c[static_cast<size_t>(L)] = nr > 0 && nc > 0 ? s / std::sqrt(nr * nc) : 0.0;
     }
     Delay out;
+    out.c = c;
     int best = 0;
     for (int L = 1; L <= maxLag; L++)
         if (c[static_cast<size_t>(L)] > c[static_cast<size_t>(best)]) best = L;
@@ -156,8 +161,8 @@ inline double shiftOf(double seekS, const Delay& d) { return HRF_MUTANT == 9 ? s
 
 
 // One recording made ready for the harness: <base>.wav and <base>.json (the capture's) to raw PCM at dir/in.pcm, its
-// delay against the clean track (`mp3`, decoded to dir/clean.pcm and removed), the shift to the track clock, and the
-// capture's own losses. A capture with an error, or one not at RATE, is refused.
+// delay curve against the clean track (`mp3`, decoded to dir/clean.pcm and removed) and the capture's own losses. A
+// capture with an error, or one not at RATE, is refused. The delay and the shift are set by resolveRig over the chip.
 struct Recording {
     std::string pcm;
     double shift = 0, durationS = 0, trackS = 0, seekS = 0;
@@ -186,26 +191,47 @@ inline Recording prepareRecording(const std::string& ffmpeg, const std::string& 
     std::vector<double> r(rec.size());
     for (size_t i = 0; i < rec.size(); i++) r[i] = rec[i] / 32768.0;
     out.delay = estimateDelay(r, clean, static_cast<size_t>(std::llround(out.seekS * RATE)));
-    if (!out.delay.clear())
-        throw std::runtime_error(base + ": no clear delay against the clean track (peak " + std::to_string(out.delay.peak) +
-                                 " at " + std::to_string(out.delay.d) + " s, the next " + std::to_string(out.delay.second) +
-                                 "): not this track, or not its audio");
-    out.shift = shiftOf(out.seekS, out.delay);
     return out;
 }
 
-// The rig's delay is the capture's, not the track's: one chip's recordings must agree. Throws, naming every track
-// farther than RIG_SPREAD_S from their median (a beat's or a bar's twin taken for the start).
-inline double checkRig(const std::vector<std::string>& names, const std::vector<double>& delays) {
-    if (names.size() != delays.size() || delays.empty()) throw std::runtime_error("checkRig: no delays");
-    std::vector<double> s = delays;
-    std::sort(s.begin(), s.end());
-    const double med = s.size() % 2 ? s[s.size() / 2] : 0.5 * (s[s.size() / 2 - 1] + s[s.size() / 2]);
+// One chip's delays resolved together (the header's rule): the median of the clear ones' (at least half clear), then
+// each recording's largest local peak within RIG_SPREAD_S of it (byRig when that isn't its largest peak overall).
+// Throws naming the recordings without one. Returns the median.
+inline double resolveRig(const std::vector<std::string>& names, std::vector<Delay>& ds) {
+    if (names.size() != ds.size() || ds.empty()) throw std::runtime_error("resolveRig: no delays");
+    std::vector<double> clear;
+    for (const auto& d : ds)
+        if (d.clear()) clear.push_back(d.d);
+    if (2 * clear.size() < ds.size())
+        throw std::runtime_error("resolveRig: only " + std::to_string(clear.size()) + " of " + std::to_string(ds.size()) +
+                                 " recordings have a clear delay");
+    std::sort(clear.begin(), clear.end());
+    const size_t n = clear.size();
+    const double med = HRF_MUTANT == 10 ? clear.back() : (n % 2 ? clear[n / 2] : 0.5 * (clear[n / 2 - 1] + clear[n / 2]));
+    const int lo = static_cast<int>(std::ceil((med - RIG_SPREAD_S) * RATE / HOP - 1e-9));
+    const int hi = static_cast<int>(std::floor((med + RIG_SPREAD_S) * RATE / HOP + 1e-9));
     std::string bad;
-    for (size_t i = 0; i < delays.size(); i++)
-        if (std::fabs(delays[i] - med) > RIG_SPREAD_S) bad += " " + names[i] + " (" + std::to_string(delays[i]) + " s)";
+    for (size_t i = 0; i < ds.size(); i++) {
+        Delay& d = ds[i];
+        int best = -1;
+        for (int L = std::max(1, lo); L <= hi && L + 1 < static_cast<int>(d.c.size()); L++) {
+            const double v = d.c[static_cast<size_t>(L)];
+            if (v >= d.c[static_cast<size_t>(L - 1)] && v >= d.c[static_cast<size_t>(L + 1)] && v > 0 &&
+                (best < 0 || v > d.c[static_cast<size_t>(best)]))
+                best = L;
+        }
+        if (best < 0) {
+            bad += " " + names[i];
+            continue;
+        }
+        const double nd = static_cast<double>(best) * HOP / RATE;
+        d.byRig = std::fabs(nd - d.d) > 1e-9;
+        d.d = nd;
+        d.peak = d.c[static_cast<size_t>(best)];
+    }
     if (!bad.empty())
-        throw std::runtime_error("delays away from the chip's median " + std::to_string(med) + " s:" + bad);
+        throw std::runtime_error("no correlation peak within " + std::to_string(RIG_SPREAD_S) + " s of the rig's delay " +
+                                 std::to_string(med) + " s:" + bad);
     return med;
 }
 
