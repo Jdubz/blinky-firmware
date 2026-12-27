@@ -3497,6 +3497,16 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **Latency:** early's medians are under the box's 30 ms block; single runs go over (nRF 10 of 29, S3 4 of 31). The owner accepts the delay for now (2026-12-27); a data-side optimisation pass follows Part C. This doesn't turn the vote on by default.
 - **The lock** can't be moved by the vote on the host. On the chips PL_f on the bar null read −0.003 [−0.012, +0.006] (nRF) and −0.013 [−0.026, −0.001] (S3) for early: unexplained, and the size of the run-to-run noise is not known yet.
 
+**The vote on its own, a second chip job (written 2026-12-27, before it runs).** Configs `today` {plvariant 5} and `vote` {plvariant 5, verifiervote 2}; the 18 reviews × 2 runs, both chips, firmware 86ce09d9, the shadow stream off (it delays the nRF52840's audio, 5.3j).
+- **Why:** the first job already read early on both chips, validly. What it left open is the ESP32-S3's lock, −0.013 [−0.026, −0.001], which the host says the vote can't cause, and how large the noise between runs is. This job repeats that reading on newer firmware.
+- **The program:** `chip_pl --compare config:vote config:today`. Per track, the mean over its two runs, then the paired bootstrap interval over tracks. Printed again without dnb-energetic-breakbeat.
+- **The rule, per chip:** drum F's interval above 0 at the box's measured lag, and PL_f (bar null) with its interval's low end above −0.01.
+- **The ESP32-S3's lock loss is confirmed** only if this job's PL_f interval is again wholly below 0. If it holds 0, the first reading isn't confirmed; that alone doesn't show there is no loss.
+- **The noise:** PL_f of run 2 − run 1 within each config, per chip, in this job. A vote − today difference no larger than that isn't read as an effect.
+- **Beside, deciding nothing:** kickR50, snareR50, onDrum, the latency check, and both jobs together (four runs a config).
+- **Validity:** a capture that fails `chip_pl`'s frame-clock check is named, and its track is left out on that chip. More than 2 tracks out and that chip isn't read.
+- A pass doesn't turn the vote on by default: that is the owner's decision.
+
 ### 5.3h H2: the hi-hat grid (tatum) as period evidence (part B; designed 2026-12-26, before any number)
 
 **What was found before.**
