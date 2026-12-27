@@ -26,7 +26,7 @@
 //          kept every pick without a `vp` at every cut-off. Cost: +32 ms on every kept onset that had a score.
 //   EARLY  WAIT, except that a pick is emitted at once when its early part already clears the cut by a margin the
 //          delayed terms rarely take back: h_n + q >= logit(CUT), with q the running EARLY_Q (5%) quantile of the
-//          delayed part (h - h_n) over the track's decided candidates. A delayed decision only where it is needed:
+//          delayed part (h - h_n) over the decided candidates (never reset: a new track's come to outweigh the old in about 1/ALPHA). A delayed decision only where it is needed:
 //          detect at once, decide later only the ambiguous ones (the early-exit cascade, Viola & Jones, CVPR 2001; the
 //          delayed decision of real-time percussion classification, Stowell & Plumbley, J. New Music Research 39(3),
 //          2010, whose classifier gained from analysis frames after the onset). Dropping costs no latency (a dropped
@@ -84,6 +84,9 @@ public:
         float strongest() const { return n == 0 ? 0.0f : (n == 1 || pulse[0] >= pulse[1] ? pulse[0] : pulse[1]); }
     };
 
+    // Off and nothing held: the caller skips step(), so what it saw decided last goes stale (step()'s haveDecided_).
+    void idle() { haveDecided_ = false; }
+
     // One spectral frame, after the frame's snare step. pick: the picker's strength this frame (0 = none); frame: the
     // snare score's clock (RhythmSignals' signal frame); us: this frame's time. m = OFF flushes a held onset (the
     // setting switched off, or the rhythm signals disabled) and passes the pick. Writes the frame's emissions, each
@@ -95,7 +98,7 @@ public:
         const uint32_t dec = s.decided();
         const bool decidedNow = haveDecided_ && dec != decidedSeen_;
         decidedSeen_ = dec;
-        haveDecided_ = true;
+        haveDecided_ = m != OFF;   // off, candidates go by unseen: none is "decided now" at the first step on again
         if (m == OFF) {
             if (held_ && VV_MUTANT != 8) {
                 held_ = false;

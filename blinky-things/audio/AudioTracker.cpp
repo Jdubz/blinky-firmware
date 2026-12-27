@@ -317,7 +317,10 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     // (below); off, it goes out here as before. A held onset still goes out if the vote is switched off.
     BLINKY_ASSERT_ONCE(verifierVote < VerifierVote::MODES, "AudioTracker: verifierVote out of range");
     const bool voteOn = verifierVote != VerifierVote::OFF || vote_.holding();
-    if (!voteOn) emitOnset(pulse, currentFrameEndUs_);
+    if (!voteOn) {
+        vote_.idle();
+        emitOnset(pulse, currentFrameEndUs_);
+    }
 
     // --- Rhythm buffers ---
     // Bass-only flux for ACF period detection — isolates kick energy.
@@ -495,6 +498,7 @@ void AudioTracker::addOssSample(float ungatedFlux) {
 // Pass 1 scans beat lags ACF_MIN_LAG..ACF_MAX_LAG in steps of ACF_STEP.
 static constexpr int ACF_MIN_LAG = 20;    // ~200 BPM beat rate
 static constexpr int ACF_MAX_LAG = 80;    // ~49 BPM beat rate
+static_assert(Tatum::VOTE_MIN == ACF_MIN_LAG && Tatum::REDUCE_MAX == ACF_MAX_LAG, "the hi-hat grid's beat range is the ACF's");
 static constexpr int ACF_STEP = 2;
 static constexpr int BAR_PEAK_RADIUS = 2;  // frames: a bar-level candidate's own ACF peak around its nominal lag
 
@@ -1091,7 +1095,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
 
         // Recency-weighted epoch fold at the candidate's fractional period: epoch k starts k periods before the
         // newest one, its frames read between samples (as 4g's accent fold).
-        const float periodF = acfRefinePeriod(cSource, cPeriod, cand.multiplier, cand.derived);
+        const float periodF = acfRefinePeriod(cSource, cPeriod);
         float* fold = scratchFold_;
         memset(fold, 0, cPeriod * sizeof(float));
         float totalWeight = 0.0f;
@@ -1208,14 +1212,13 @@ void AudioTracker::acfScoreCandidates(int upTo) {
 // folded at 29 lost three quarters of its contrast while x3 at 88 (87.9) kept it, so lag quantization decided
 // between candidates (2026-12-22, plan section 9 "The bar candidates' own evidence"). Folding at a trial fractional
 // period is epoch folding as the period search does it (Leahy et al. 1983); 4g's accent fold already did.
-float AudioTracker::acfRefinePeriod(int src, int period, int multiplier, bool derived) {
+float AudioTracker::acfRefinePeriod(int src, int period) {
     // --- Fractional period ---
     // Candidate periods are integer frames (the fold needs integer bins), but
     // a real tempo almost never is: 124 BPM = 30.24 frames. Advancing phase
     // by 1/30 would gain ~1% per beat and rely on corrections to claw it
-    // back. Refine the beat-level lag at FULL resolution (the scan used
-    // step 2) with parabolic interpolation on the candidate's source, then
-    // scale by the multiplier.
+    // back. Refine the lag at FULL resolution (the scan used step 2) with
+    // parabolic interpolation on the candidate's source.
     //
     // Every bar-level candidate (x2-x4 and the syncopation-derived, #166) sits
     // at its own ACF peak (ownPeak) and is refined there, not rescaled from
@@ -1223,13 +1226,10 @@ float AudioTracker::acfRefinePeriod(int src, int period, int multiplier, bool de
     // need not be twice or four times of. Until 2026-12-23 an ordinary xm one
     // was refined at period / m and fell back to the integer period when that
     // landed more than 1.5 frames away (dubstep: 201 of 1,210 decisions).
-    (void)multiplier;
-    (void)derived;
     float periodF = static_cast<float>(period);
     {
         const int count = acfSnapCount_[src];
-        const int refineMultiplier = 1;
-        int lag = period / refineMultiplier;
+        int lag = period;
         // UNBIASED estimator (divide by overlap). The plain sum shrinks
         // linearly with lag, which tilts the peak toward shorter lags —
         // measured ~0.7% short (29.07 vs 29.30 frames at 128 BPM), a steady
@@ -1283,7 +1283,7 @@ float AudioTracker::acfRefinePeriod(int src, int period, int multiplier, bool de
                 // change inside the buffer).
                 if (fabsf(refined - lagF) < 0.75f) lagF = refined;
             }
-            periodF = lagF * static_cast<float>(refineMultiplier);
+            periodF = lagF;
             // The fold's integer period must stay the nearest integer.
             if (fabsf(periodF - static_cast<float>(period)) > 1.5f) {
                 periodF = static_cast<float>(period);
@@ -2014,7 +2014,12 @@ void AudioTracker::correctPlpPhase(float targetPhase, float gain) {
         // (until 2026-12-09 both came, 21 times on 10 of the 18 reviews; plan 4.26, "Cycles in report order").
     } else if (p < 0.0f) {
         p += 1.0f;
-        skipNextWrap_ = true;   // stepped back across an accent already counted
+        // stepped back across an accent: its crossing ahead isn't counted again, unless it is another one (a snap to
+        // another period)
+        const float period = (plpPeriodF_ > 1.0f) ? plpPeriodF_ : 33.0f;
+        skipNextWrap_ = haveCycle_ &&
+                        PhaseClock::sameAccentAhead(static_cast<int32_t>(signalFrame_ - lastCycleFrame_),
+                                                    lastCycleBack_, (1.0f - p) * period, period);
     }
     plpPhase_ = p;
 }
@@ -2166,8 +2171,6 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     // confidence and pattern level), never a hard gate; onsetPatternBias 0
     // turns it off. One value per spectral frame (the PLP phase steps per
     // spectral frame).
-    static constexpr float plpBiasMinConfidence = 0.3f;  // only above 30% confidence
-    static_assert(plpBiasMinConfidence == PatternBias::CONF_MIN, "PatternBias::today() is this rule");
     float patternBias = 1.0f;
     // 4d (plan 5.3e; PatternBias.h): a host switch, the chips run OFF (today's rule, below, unchanged)
     const PatternBias::Mode biasMode = PatternBias::mode();
@@ -2181,12 +2184,8 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
                                                  rhythmSignals_);
 #endif
     } else {
-        if (plpConfidence_ > plpBiasMinConfidence) {
-            float patternVal = clampf(plpPulseValue_, 0.0f, 1.0f);
-            // At pattern minimum (0.0): bias = 1 + onsetPatternBias; at maximum: 1.0
-            float suppressAmount = onsetPatternBias * plpConfidence_ * (1.0f - patternVal);
-            patternBias = 1.0f + suppressAmount;
-        }
+        // at the pattern's minimum 1 + onsetPatternBias x confidence, at its maximum 1; only above CONF_MIN confidence
+        patternBias = PatternBias::today(onsetPatternBias, plpConfidence_, plpPulseValue_);
 #ifdef BLINKY_HOST_HARNESS
         if (PatternBias::hook) {
             PatternBias::Inputs in;
@@ -2363,7 +2362,7 @@ void AudioTracker::checkPatternSlots() {
         activeSlot_ = bestSlot;
         // Refresh LRU ages
         for (int i = 0; i < SLOT_COUNT; i++) {
-            if (slots_[i].valid && i != activeSlot_) slots_[i].age++;
+            if (slots_[i].valid && i != activeSlot_ && slots_[i].age < UINT8_MAX) slots_[i].age++;
         }
         slots_[activeSlot_].age = 0;
         // Blend cached pattern into PLP (slotSeedBlend controls mix ratio)
@@ -2397,7 +2396,7 @@ void AudioTracker::checkPatternSlots() {
         slots_[newSlot].seeded = false;
         // Age all other slots
         for (int i = 0; i < SLOT_COUNT; i++) {
-            if (i != newSlot && slots_[i].valid) slots_[i].age++;
+            if (i != newSlot && slots_[i].valid && slots_[i].age < UINT8_MAX) slots_[i].age++;
         }
         activeSlot_ = newSlot;
 
@@ -2457,7 +2456,7 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
     //                    snares), decays exponentially. Triggers visual events.
     //
     //   plpPulse  (0-1)  Breathing curve. Repeating pattern shape at detected
-    //                    tempo. Cosine fallback when no rhythm detected.
+    //                    tempo. 0 with no rhythm (no cosine fallback).
     //
     // Generators consume ONLY these signals. They don't know about mic levels,
     // FFT, BPM, or detection internals.

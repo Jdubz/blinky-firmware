@@ -1,7 +1,8 @@
 #pragma once
-// Coupled-rhythm signals, reported only (docs/COUPLED_RHYTHM_PLAN_2026_12.md, phase 3).
+// Coupled-rhythm signals (docs/COUPLED_RHYTHM_PLAN_2026_12.md, phase 3).
 //
-// Fed by AudioTracker at four points, it computes signals that nothing else reads yet:
+// Fed by AudioTracker at four points, it computes the signals below. Read elsewhere: the trust (Q) by control_.beatTrust, and
+// with their settings on the beat gate, the verifier vote and H2; the rest is reported:
 //   onFrame     every spectral frame: un-biased kick (bass-flux) and high-band events, gated on un-biased
 //               SuperFlux onsets ("music present", plan 4.4), and the kick evidence (4.25, KickEvidence.h: is each kick
 //               event a percussive column above the kick band or a bass note?); S5 phase synchrony (4.8, Synchrony.h): each
@@ -48,6 +49,7 @@
 #include "SnareScore.h"
 #include "Synchrony.h"
 #include "Tatum.h"
+#include "VerifierVote.h"
 
 // Cost profile (plan L6; json info rsStageUs): time spent in the stages inside RhythmSignals' calls, read by
 // AudioTracker after each call. Static (function-local, C++11-safe), so the state's size (rsBytes) is unchanged;
@@ -108,6 +110,9 @@ public:
     static constexpr int IOI_MIN_COUNT = 4;
     static constexpr float FAMILY_TOL = 0.04f;
     static_assert(PatternLockSignal::MEM_TOL == FAMILY_TOL, "K_MEM reads S3 at S3's family tolerance");
+    static_assert(TATUM_MUTANT != 0 || Tatum::FAMILY_TOL == FAMILY_TOL, "the hi-hat grid's families are S1's");
+    static_assert(VerifierVote::ALPHA == SnareCfgTarget::ALPHA && VerifierVote::Q_STEP == SnareCfgTarget::Q_STEP,
+                  "4e's quantile moves at the snare normaliser's rates");
     static_assert(SlotCache::TOL == FAMILY_TOL, "4b's slots are read in S3's remap family");
     static_assert(SlotCache::SAVE_Q == PatternLockSignal::Q_SOFT, "4b's save gate is the maps' decision point, K_Q's");
     static_assert(BarCycle::TOL == FAMILY_TOL, "Design 1's families are S1's and S3's");
@@ -455,7 +460,7 @@ public:
         // none (L follows g until then, which is not a lock), and a cycle that started before the decision S1 first
         // locked at (a forward phase correction reports the cycle at a decision, `back` frames after its start) started
         // without one. Until 2026-12-05 the chip took L after the call, locked or not.
-        prevLock_ = (locked_ && (float)lockFrame_ <= (float)frame - back) ? L_ : 0.0f;
+        prevLock_ = (locked_ && (float)(int32_t)(frame - lockFrame_) >= back) ? L_ : 0.0f;
         prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
         if (PL_MUTANT != 39) patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, shadow);
     }
@@ -966,7 +971,7 @@ private:
     }
 
     // S3's silence clock (plan 4.7): no kick for FREEZE (2 s) freezes the counts, FREEZE_MAX (30 s) more resets them.
-    // Every cycle that ends while S3 is active advances it, scored or off the lock. Returns true while frozen.
+    // Every cycle that ends advances it: scored, off the lock or too long for S3. Returns true while frozen.
     // The reset is S3's "new track" (repetition.py: IDyOM empties its short-term model per piece): the snare score's
     // track-relative normaliser restarts with it (SnareScore::newTrack; the weights were fitted fresh per track), once
     // per silence: S3 resets again on every cycle until a kick returns.
@@ -981,6 +986,14 @@ private:
             if (first) newTrackSignal();
         }
         return true;
+    }
+
+    // A cycle too long for S3's bins: S3 stops until a shorter one, the silence clock runs on (until 2026-12-26 it
+    // stopped too: four times a 50-frame lock through a silence, and the snare score never restarted for the next track).
+    void skipLong(uint32_t startFrame, float back, float periodF, uint32_t now) {
+        s3Active_ = false;
+        s3SkippedLong_++;
+        silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
     }
 
     // The bins of this cycle heard before the next one began (plan 4.7, 2026-12-08, a code review): a forward phase
@@ -1006,13 +1019,14 @@ private:
         if (lockAtStart > 0.0f && !sameFamily(periodF, lockAtStart)) {
             // Off the lock: nothing scored, learned, remapped or reset by the period; but the silence clock runs, over
             // the cycle's own bins, so a new track arriving after 30 s of silence resets S3 even while the tracker's
-            // cycles wander off the lock (they do in silence, where the ACF decides x2 and x3 periods). Plan 4.7.
-            if (s3Active_) silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
+            // cycles wander off the lock (they do in silence, where the ACF decides x2 and x3 periods). Plan 4.7. While
+            // S3 is inactive too (a cycle too long for it): the snare score's new-track restart rides on this clock.
+            silenceStep(anyKick(startFrame, back, periodF, nBins(periodF), now), periodF);
             return;
         }
         if (!s3Active_) {
             nb_ = nBins(periodF);
-            if (nb_ > MAX_BINS) { s3SkippedLong_++; return; }
+            if (nb_ > MAX_BINS) { skipLong(startFrame, back, periodF, now); return; }
             cycle_ = periodF;
             s3Reset();
             s3Active_ = true;
@@ -1020,7 +1034,7 @@ private:
         } else if (fabsf(periodF / cycle_ - 1.0f) > 1e-3f) {
             if (!s3Remap(periodF, lockAtStart, swAtStart)) {
                 nb_ = nBins(periodF);
-                if (nb_ > MAX_BINS) { s3Active_ = false; s3SkippedLong_++; return; }
+                if (nb_ > MAX_BINS) { skipLong(startFrame, back, periodF, now); return; }
                 cycle_ = periodF;
                 s3Reset();
             }
@@ -1068,6 +1082,7 @@ private:
         for (int i = 0; i < nb_; i++) { sumA += alpha_[i]; sumAll += alpha_[i] + beta_[i]; }
         if (sumAll > 0 && any) {
             const float r = (sumA / 256.0f + 0.5f) / (sumAll / 256.0f + 1.0f);
+            const float bitsHit = log2f(r), bitsMiss = log2f(1.0f - r);   // the same in every bin
             float ic = 0.0f, ic0 = 0.0f;
             for (int i = 0; i < nh; i++) {   // the heard bins: the rest are neither hit nor miss
                 const int ip = (i + nb_ - 1) % nb_, in = (i + 1) % nb_;
@@ -1077,10 +1092,10 @@ private:
                     if (p(ip) > q) q = p(ip);
                     if (p(in) > q) q = p(in);
                     ic -= log2f(q);
-                    ic0 -= log2f(r);
+                    ic0 -= bitsHit;
                 } else if (!covered) {
                     ic -= log2f(1.0f - p(i));
-                    ic0 -= log2f(1.0f - r);
+                    ic0 -= bitsMiss;
                 }
             }
             if (ic0 > 0.0f) {
@@ -1117,7 +1132,11 @@ private:
         }
         // 4b: a recall seeds S3 before it learns the cycle (plan 5.3d)
         // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
-        if (SlotCache::mode() != SlotCache::OFF) slots_.learning(alpha_, beta_, nb_, cycle_, COUNT_CEIL_Q8);
+        if (SlotCache::mode() != SlotCache::OFF && slots_.learning(alpha_, beta_, nb_, cycle_, COUNT_CEIL_Q8)) {
+            // the seed cut the counts: the kick gate's stay within them (n <= alpha + beta), at the same rate
+            for (int i = 0; i < nb_; i++)
+                while (gateN_[i] > ((uint32_t)alpha_[i] + beta_[i]) / 256) { gateN_[i] /= 2; gateC_[i] /= 2; }
+        }
         // learn (no forgetting: build-up section memory), with the count ceiling: a kept event is a hit, a gated one a
         // miss; every event counts in its bin's n, a confirmed one in c. The heard bins only (heardBins).
         for (int i = 0; i < nh; i++) {
@@ -1142,7 +1161,7 @@ private:
         float operator()(int i) const { return rs->p(i); }
     };
     float s3MeanCycles() const {
-        if (nb_ <= 0) return 0.0f;
+        if (!s3Active_ || nb_ <= 0) return 0.0f;   // inactive: nb_ can be past the bins
         float n = 0.0f;
         for (int i = 0; i < nb_; i++) n += (alpha_[i] + beta_[i]) / 256.0f;
         return n / nb_;

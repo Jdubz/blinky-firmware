@@ -459,7 +459,7 @@ public:
     void onCycle(uint32_t frame, float back, float periodF, float* a, float* b, const float* fold = nullptr,
                  int foldLen = 0, const MemoryView* s3 = nullptr, const TrustView* trust = nullptr,
                  const SlotCache::Slot* slotC = nullptr, Shadow* shadow = nullptr) {
-        // odd while the cycle's state changes (record()); on one task (the nRF52840) nothing reads it meanwhile
+        // odd while the cycle's state changes (record()); on one task (the inline profile) nothing reads it meanwhile
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
         const int32_t backQ = (int32_t)lroundf(back * (float)Q);
@@ -690,6 +690,30 @@ public:
         writeShadow(sh, out);
         *out.p = '\0';
         return (int)(out.p - buf);
+    }
+
+    // The stream's per-line fields at `frame` ("plk", "plc", "pln", "plm"), all of one report: under the same sequence
+    // count as record(). While a report is being written (the audio task mid-onCycle) the next hit isn't given (haveNext
+    // false), since the new cycle's bins against the old one's start would name a wrong time.
+    struct Live {
+        bool locked, haveNext;
+        int hits, history, predicted;
+        float next;
+    };
+    Live live(uint32_t frame) const {
+        Live v = {false, false, 0, 0, 0, 0.0f};
+        for (int attempt = 0; attempt < 3; attempt++) {
+            const uint32_t s0 = __atomic_load_n(&seq_, __ATOMIC_ACQUIRE);
+            v.locked = locked();
+            v.hits = hits();
+            v.history = historyLength();
+            v.predicted = predictedCount();
+            v.haveNext = nextHit(frame, v.next);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            if (!(s0 & 1u) && __atomic_load_n(&seq_, __ATOMIC_RELAXED) == s0) return v;
+        }
+        v.haveNext = false;
+        return v;
     }
 
     // The cycle in force as one consistent record: false before the first report, or while onCycle is running (on the

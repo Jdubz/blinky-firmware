@@ -59,48 +59,48 @@ bool SettingsRegistry::storeBits(const Setting& s, uint32_t bits) {
 
 bool SettingsRegistry::registerUint8(const char* name, uint8_t* value, const char* category,
                                       const char* desc, uint8_t minVal, uint8_t maxVal,
-                                      SettingCallback onChange, bool persistent) {
+                                      SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::UINT8, value,
-                 (float)minVal, (float)maxVal, onChange, persistent};
+                 (float)minVal, (float)maxVal, onChange};
     return registerSetting(s);
 }
 
 bool SettingsRegistry::registerInt8(const char* name, int8_t* value, const char* category,
                                      const char* desc, int8_t minVal, int8_t maxVal,
-                                     SettingCallback onChange, bool persistent) {
+                                     SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::INT8, value,
-                 (float)minVal, (float)maxVal, onChange, persistent};
+                 (float)minVal, (float)maxVal, onChange};
     return registerSetting(s);
 }
 
 bool SettingsRegistry::registerUint16(const char* name, uint16_t* value, const char* category,
                                        const char* desc, uint16_t minVal, uint16_t maxVal,
-                                       SettingCallback onChange, bool persistent) {
+                                       SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::UINT16, value,
-                 (float)minVal, (float)maxVal, onChange, persistent};
+                 (float)minVal, (float)maxVal, onChange};
     return registerSetting(s);
 }
 
 bool SettingsRegistry::registerUint32(const char* name, uint32_t* value, const char* category,
                                        const char* desc, uint32_t minVal, uint32_t maxVal,
-                                       SettingCallback onChange, bool persistent) {
+                                       SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::UINT32, value,
-                 (float)minVal, (float)maxVal, onChange, persistent};
+                 (float)minVal, (float)maxVal, onChange};
     return registerSetting(s);
 }
 
 bool SettingsRegistry::registerFloat(const char* name, float* value, const char* category,
                                       const char* desc, float minVal, float maxVal,
-                                      SettingCallback onChange, bool persistent) {
+                                      SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::FLOAT, value,
-                 minVal, maxVal, onChange, persistent};
+                 minVal, maxVal, onChange};
     return registerSetting(s);
 }
 
 bool SettingsRegistry::registerBool(const char* name, bool* value, const char* category,
-                                     const char* desc, SettingCallback onChange, bool persistent) {
+                                     const char* desc, SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::BOOL, value,
-                 0.0f, 1.0f, onChange, persistent};
+                 0.0f, 1.0f, onChange};
     return registerSetting(s);
 }
 

@@ -94,6 +94,27 @@ int main() {
     }
     EXPECT(crossings > 10000, "the sweep made %d forward corrections", crossings);
 
+    // --- sameAccentAhead: after a backward correction across the accent, is the crossing ahead the one counted? ---
+    // A snap 80 -> 20 frames 34 frames after the last accent, to phase 0.95: the crossing a frame ahead is another one.
+    // (Until 2026-12-26 every such crossing was skipped: the beat and its cycle were lost.)
+    EXPECT(!PhaseClock::sameAccentAhead(33, 0.0f, 0.05f * 20.0f, 20.0f), "a snap 80 -> 20: a new accent ahead");
+    EXPECT(PhaseClock::sameAccentAhead(3, 0.2f, 0.05f * 20.0f, 20.0f), "3 frames after the accent: the same one");
+    // At a constant period every backward correction from the last counted accent re-crosses that accent.
+    int backs = 0;
+    for (float P = 20.0f; P <= 250.0f; P += 7.5f)
+        for (float b0 : {0.0f, 0.37f, 0.99f})
+            for (int n = 0; n < static_cast<int>(P); n++) {
+                const float phase = (static_cast<float>(n) + b0) / P;
+                for (float g : {0.3f, 0.5f, 1.0f})
+                    for (float e = -0.5f; e < 0.5f; e += 0.01f) {
+                        const float p = phase + g * e;
+                        if (phase >= 1.0f || p >= 0.0f) continue;
+                        backs++;
+                        EXPECT(PhaseClock::sameAccentAhead(n, b0, -p * P, P), "P %g n %d b0 %g g %g e %g", P, n, b0, g, e);
+                    }
+            }
+    EXPECT(backs > 10000, "the sweep made %d backward corrections", backs);
+
     // The must-fail variant: the old rule counts breakbeat-drive's accent twice.
     EXPECT(newOf(PhaseClock::newAccent, BREAKBEAT) == false, "the rule counts breakbeat-drive's accent once");
     EXPECT(newOf(oldRule, BREAKBEAT) == true, "the old rule counted it twice (the variant must differ)");
@@ -102,6 +123,6 @@ int main() {
         std::printf("%d FAILED\n", g_failed);
         return 1;
     }
-    std::printf("all PhaseClock::newAccent checks passed\n");
+    std::printf("all PhaseClock checks passed\n");
     return 0;
 }

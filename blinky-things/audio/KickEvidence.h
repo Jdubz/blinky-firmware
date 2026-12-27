@@ -1,5 +1,5 @@
 #pragma once
-// Kick evidence (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.25; reported only): does each un-biased kick event look like a
+// Kick evidence (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.25): does each un-biased kick event look like a
 // drum hit or a bass note? Median-filter harmonic/percussive separation (FitzGerald, DAFx 2010) applied to one event,
 // over the 8 bands above the kick band, with Driedger, Mueller & Disch's (ISMIR 2014) separation factor beta = 2.
 //
@@ -12,7 +12,7 @@
 //                 kick = P >= BETA_Q8 (6.02 dB); n = the margins >= BETA_Q8
 //               with fewer than RING frames held the event is abstained (counted, not scored)
 //
-// Nothing on the chip reads it (R1).
+// Read by S3's kick gate and the pattern lock's reject (RhythmSignals.h).
 // The levels come from an integer table log2 and everything after them is integer, so the decisions are exact (L3). No NaN: "not measured" is a has...() flag (the firmware core builds with -Ofast).
 // Frames here are calls, one per spectral frame; an event's frame number is carried for reporting.
 
@@ -20,9 +20,11 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "EventBands.h"
+
 class KickEvidence {
 public:
-    static constexpr int NB = 11;                 // the frame dump's bands
+    static constexpr int NB = EventBands::NB;                 // the frame dump's bands
     static constexpr int U0 = 3;                  // the first band above the kick band (437 Hz)
     static constexpr int NU = NB - U0;            // 8 upper bands
     static constexpr int K = 4;                   // half the time median, and the decision delay (calls)
@@ -39,14 +41,13 @@ public:
     static constexpr int LOG2_SEG_BITS = 5;   // the table: log2(1 + i/32) in Q16, i = 0..32 (in q8db)
     static constexpr int64_t DB_Q8_PER_LOG2_Q16_Q24 = 394566;   // 20 log10(2) * 256 * 2^24 / 2^16
     static constexpr float CONF_TAU = 8.0f * 62.5f;   // kcf: exponential average over decided events, 8 s (frames)
-    static constexpr int LAST_BIN_END = 128;      // the bands end at the last FFT bin (bandMeans' table)
+    static constexpr int LAST_BIN_END = EventBands::EDGES[NB];   // the bands end at the last FFT bin
     // Tables are function-local (static const): the firmware core builds as gnu++11, where a static constexpr array
     // member indexed at run time needs a definition outside the class.
 
     // The 11 bands' mean magnitude, summed bin by bin in order (the reference's order).
-    // FFT bins (62.5 Hz each); tests/tracker/tracker_harness.cpp FrameDump::EDGES is the same table.
     static void bandMeans(const float* mags, float out[NB]) {
-        static const int EDGES[NB + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, LAST_BIN_END};
+        using EventBands::EDGES;
         for (int b = 0; b < NB; b++) {
             float s = 0.0f;
             for (int i = EDGES[b]; i < EDGES[b + 1]; i++) s += mags[i];
