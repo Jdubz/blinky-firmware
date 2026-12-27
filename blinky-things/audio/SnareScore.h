@@ -27,6 +27,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "EventBands.h"
+
 // One spectral frame's inputs (AudioTracker::processFrame; the frame dump's columns of the same names).
 struct SnareFrame {
     float pulse;          // the un-biased shadow picker's strength (0 = none)
@@ -38,7 +40,8 @@ struct SnareFrame {
 
 namespace SnareFeat {
 constexpr int NB = 11;
-constexpr int EDGES[NB + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128};
+using EventBands::EDGES;
+static_assert(NB == EventBands::NB, "the snare score's bands are EventBands'");
 constexpr float BIN_HZ = 62.5f;
 constexpr float EPS_DB = 1e-5f;   // not EPS: the ESP32-S3's xtensa specreg.h defines EPS
 // The 50 base features, stage B's order (the weights files' "base_feature_names", e.g. snare_stage_d_weights_nrf.json).

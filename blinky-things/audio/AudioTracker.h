@@ -281,7 +281,12 @@ public:
     static constexpr int MAX_ONSETS_PER_UPDATE = 9;
     int getOnsetsThisUpdate() const { return onsetsThisUpdate_; }
     int getFramesThisUpdate() const { return framesThisUpdate_; }  // spectral frames the last update() processed
-    float getUpdateOnset(int i) const { return updateOnsets_[i]; }
+    // Scaled by audioAmp as control_.onset is: the audio task publishes these and the renderer reads them in its place.
+    float getUpdateOnset(int i) const {
+        const float x = updateOnsets_[i];
+        if (audioAmp == 1.0f) return x;
+        return x * audioAmp > 1.0f ? 1.0f : x * audioAmp;
+    }
     // When onset i of the last update() happened: its audio frame's completion, micros().
     uint32_t getUpdateOnsetUs(int i) const { return updateOnsetUs_[i]; }
     // Latency budget (`json listener` onsetLatency): when the last update() started, when it
@@ -384,8 +389,6 @@ public:
     // The host harness's own store (two slots, as allocPlShadow's).
     void setPlShadowStore(PatternLockSignal::Shadow* s) { __atomic_store_n(&plShadow_, s, __ATOMIC_RELEASE); }
     static constexpr uint32_t plShadowBytes() { return static_cast<uint32_t>(2 * sizeof(PatternLockSignal::Shadow)); }
-    const S1Cycle& getS1Cycle() const { return s1c_; }   // 4c (plan 5.3c): the last decision's lock and choice
-    const TatumPeriod& getTatumPeriod() const { return tp_; }   // H2 (plan 5.3h): the last decision's tatum and action
     const struct PatternSlot& getSlot(int i) const { return slots_[i]; }
     static constexpr int getSlotCount() { return SLOT_COUNT; }
     void resetSlots();
@@ -561,7 +564,7 @@ private:
     OnsetDetector* detector_ = &fluxDetector_;
     uint32_t lastSpectralFrameCount_ = 0;  // Track new frames via getFrameCount()
 
-    // === OSS buffer (~12 seconds: 792 samples @ ~66 Hz) ===
+    // === OSS buffer (~12 seconds: 792 samples @ 62.5 Hz) ===
     // Sized for 3 epochs at MAX_PATTERN_LEN (264 × 3 = 792)
     static constexpr int OSS_BUFFER_SIZE = 792;
     // THE clock for all rhythm analysis: one OSS sample, one NN inference,
@@ -900,7 +903,7 @@ private:
     void sourceVote(int src, int count, int step, float zeroLag);   // S2's per-source vote (srcBestLag_)
     void sourceVoteAt(int src, int lag, float r);
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)
-    float acfRefinePeriod(int src, int period, int multiplier, bool derived);  // a candidate's fractional period
+    float acfRefinePeriod(int src, int period);  // a candidate's fractional period
     void acfDecide();                            // refinement, accent fold, apply period + phase
     void barCycleDecision(float cycleF);         // Design 1: the decision's families, their bars, to RhythmSignals
     void acfMetre(float beat, float& d, float& var);   // Design 1: Davies & Plumbley's duple/triple sums at a beat

@@ -319,7 +319,6 @@ private:
     // Settings registration helpers (extracted from registerSettings for clarity)
     void registerFireSettings(FireParams* fp);
     void registerAudioSettings();
-    void registerAgcSettings();
     // (registerTransientSettings/registerDetectionSettings/registerEnsembleSettings removed v67)
     void registerTrackerSettings();
 

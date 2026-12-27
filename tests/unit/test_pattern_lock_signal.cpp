@@ -579,8 +579,17 @@ static void testRecordFields() {
     const uint32_t even = PatternLockSignalTest::seq(d.pl);
     PatternLockSignalTest::setSeq(d.pl, even + 1u);
     CHECK(!d.pl.record(r), "a record taken while onCycle runs");
+    CHECK(!d.pl.live(r.frame).haveNext, "the stream's next hit while onCycle runs");
     PatternLockSignalTest::setSeq(d.pl, even);
     CHECK(d.pl.record(r), "no record once onCycle is done");
+    {
+        float next = 0.0f;
+        const bool have = d.pl.nextHit(r.frame, next);
+        const PatternLockSignal::Live v = d.pl.live(r.frame);
+        CHECK(have && v.haveNext && v.next == next && v.locked == d.pl.locked() && v.hits == d.pl.hits() &&
+                  v.history == d.pl.historyLength() && v.predicted == d.pl.predictedCount(),
+              "the stream's fields: next %d %g, want %d %g", v.haveNext, (double)v.next, have, (double)next);
+    }
 }
 
 static void testRecordText() {
