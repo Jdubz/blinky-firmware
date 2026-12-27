@@ -1541,7 +1541,16 @@ void AudioTracker::acfDecide() {
     prevBpm_ = bpm_;
 
     // Part C's Design 1: this decision's families and their bars (the tables are still the snapshot's)
-    if (rhythmSignalsEnabled && barCycle) barCycleDecision(periodF);
+    // (timed as its fold's frames are, processFrame())
+    if (rhythmSignalsEnabled && barCycle) {
+        const uint32_t xB = time_.costExceptions();
+        const uint32_t tB = time_.costTicks();
+        barCycleDecision(periodF);
+        const uint32_t dB = time_.costTicks() - tB;
+        // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
+        rsSpan(RS_STAGE_PATTERN_LOCK, dB, time_.costExceptions() == xB);
+        rsFrameUs_ += dB;
+    }
 
     const uint32_t tEnd = costNow();
     const uint32_t nowMs = time_.millis();

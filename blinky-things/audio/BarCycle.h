@@ -115,7 +115,7 @@ public:
     static constexpr float TOL = 0.04f;      // RhythmSignals::FAMILY_TOL (asserted there)
     static constexpr float BEAT_LO = 20.0f;  // the canonical beat level, frames: [20, 40), 188-94 BPM
     static constexpr float BEAT_HI = 40.0f;
-    static constexpr float BAR_MIN_F = 93.75f;   // 1.5 s: PatternLockSignal::BAR_MIN_F (asserted there)
+    static constexpr float BAR_MIN_F = 93.75f;   // 1.5 s at 62.5 frames a second
     static constexpr float RHO = 0.5f;           // the tracker's own family's prior
     static constexpr float ETA = 2.0f;           // the squared loss's mixability constant on [0, 1]
     static constexpr float SHARE_FRAMES = 1000.0f;   // 16 s at 62.5 frames a second: alpha = cycle / 16 s
@@ -168,7 +168,8 @@ public:
         if (BC_MUTANT == 9) return famEq(a, b);   // mutant 9: an octave merges
         return a > b ? within(a, b) : within(b, a);
     }
-    // The power of two that brings a period into 1.5-3 s (PatternLockSignal::barMultiple's rule; 1 when longer).
+    // The power of two that brings a period into 1.5-3 s (1 when longer): K_SOFT's own rule too
+    // (PatternLockSignal::barMultiple).
     static int barMult(float periodF) {
         int q = 1;
         while (q < 64 && periodF * (float)q < BAR_MIN_F) q *= 2;

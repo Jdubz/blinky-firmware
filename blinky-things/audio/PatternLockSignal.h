@@ -165,12 +165,10 @@ public:
     static constexpr int RUN = 16;                // the matching's items a side per run
     static constexpr int PEND = 8;                // a run's items a side carried from one report to the next
     // K_SOFT: the scored candidates kept (the most in any SN_RING frames on the 18 reviews' recordings, both chips: 163;
-    // the fold reads at most BUFFER + a cycle's back + 2 frames, about 3/4 of that), p's unit, and the bar's span in
-    // frames (1.5 s and 3 s at 62.5 frames a second)
+    // at that peak the three oldest are dropped, counted; the fold reads at most BUFFER + a cycle's back + 2 frames,
+    // about 3/4 of the span, so none it reads), and p's unit
     static constexpr int CANDS = 160;
     static constexpr int P_UNIT = 255;
-    static constexpr float BAR_MIN_F = 93.75f;
-    static constexpr float BAR_MAX_F = 187.5f;
     // K_GATE: a period switch (the cycle's period against the previous cycle's), the rate's decay (frames: 30 s at 62.5
     // frames a second) and the rate (per minute) from which K_SOFT is read; set before any measurement of the gate
     // (the gap between the two groups' rates on job cf06099820de), never fitted
@@ -265,7 +263,6 @@ public:
 
     // --- Part C's Design 1: the bar-cycle filter for K_SOFT's cycle (BarCycle.h; the runtime setting barcycle, off on
     // the chips by default). Off: nothing below runs and K_SOFT folds at barMultiple() of the tracker's period. ---
-    static_assert(BarCycle::BAR_MIN_F == BAR_MIN_F, "the hypotheses' bars use K_SOFT's 1.5 s");
     static_assert(BarCycle::LATE == LATE, "a hypothesis is scored once stage D has decided its cycle");
     void setBarCycle(bool on) { bar_.setOn(on); }
     const BarCycle& barCycle() const { return bar_; }
@@ -335,10 +332,7 @@ public:
             SoftTrain ty(this, frame, BC_MUTANT == 2, true);
             for (int j = j0; j < j1; j++) {
                 // the forecast: K_SOFT's CV blend toward the fold's mean (shape()'s first step)
-                const float mean = a[j];
-                const float cv = mean > 0.01f ? sqrtf(b[j]) / mean : 1.0f;
-                const float rel = 1.0f / (1.0f + cv * cv);
-                const float f = mean * rel + fm * (1.0f - rel);
+                const float f = blend(a[j], b[j], fm);
                 // the target: the scored cycle at the same bin, read as one more epoch
                 const int64_t pos = s + offsetQ(j, barQ, nb);
                 const int32_t i = floorQ(pos);
@@ -623,13 +617,11 @@ public:
         return h;
     }
 #endif
-    // The bar (K_SOFT): the power of two that brings periodF into 1.5-3 s (BAR_MIN_F to BAR_MAX_F frames); 1 when the
+    // The bar (K_SOFT): the power of two that brings periodF into 1.5-3 s (93.75 to 187.5 frames); 1 when the
     // period is longer. At most 64 (a period of 1.5 frames or more reaches the bar by then).
     static int barMultiple(float periodF) {
         if (PL_MUTANT == 24) return 1;   // mutant 24: no bar
-        int q = 1;
-        while (q < 64 && periodF * (float)q < BAR_MIN_F) q *= 2;   // doubling from below 1.5 s stays within 3 s
-        return q;
+        return BarCycle::barMult(periodF);   // doubling from below 1.5 s stays within 3 s
     }
 
     // --- the cycle record ---
@@ -1590,6 +1582,13 @@ private:
         }
     }
 
+    // The CV blend of one bin (its mean and variance over the epochs) toward the fold's mean: shape()'s, and the
+    // forecast Design 1 scores (barStep), one rule.
+    static float blend(float mean, float var, float foldMean) {
+        const float cv = mean > 0.01f ? sqrtf(var) / mean : 1.0f;
+        const float rel = 1.0f / (1.0f + cv * cv);
+        return mean * rel + foldMean * (1.0f - rel);
+    }
     // The fold's pattern from its per-bin means and variances (a, b): the CV blend toward the fold's mean, min-max into
     // a, then the predicted bins into m (the peak rule, one per match window at the period pQ).
     static void shape(float* a, const float* b, int nb, int32_t pQ, uint8_t* m) {
@@ -1598,10 +1597,7 @@ private:
         fm /= (float)nb;
         float mn = 0.0f, mx = 0.0f;
         for (int j = 0; j < nb; j++) {
-            const float mean = a[j];
-            const float cv = mean > 0.01f ? sqrtf(b[j]) / mean : 1.0f;
-            const float rel = 1.0f / (1.0f + cv * cv);
-            a[j] = mean * rel + fm * (1.0f - rel);
+            a[j] = blend(a[j], b[j], fm);
             if (j == 0 || a[j] < mn) mn = a[j];
             if (j == 0 || a[j] > mx) mx = a[j];
         }
