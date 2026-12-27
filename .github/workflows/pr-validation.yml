@@ -853,9 +853,10 @@ jobs:
     # Part C's Design 1, the bar-cycle filter for K_soft's cycle (plan 5.3-D1; blinky-things/audio/BarCycle.h, behind
     # `barcycle`, off): known answers by construction at -O1 and -Ofast (the families, the bars and Davies & Plumbley's
     # test, Hedge and fixed share by hand, the twins' merge, the fallback, the return, the phase, the score through the
-    # signal's spread fold, the output), then each must-fail mutant (BC_MUTANT 1-9: the scored cycle in its own fold,
+    # signal's spread fold, the output), then each must-fail mutant (BC_MUTANT 1-10: the scored cycle in its own fold,
     # hard events, no octave collapse, alpha 0, a flat prior, the biased picker's onsets as the target, no proposal,
-    # no hand-over, bars an octave apart merged) must fail them.
+    # no hand-over, bars an octave apart merged,
+    # a refined proposal keeping its beats) must fail them.
     - name: BarCycle unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
         for opt in -O1 -Ofast; do
@@ -863,7 +864,7 @@ jobs:
             -fno-sanitize-recover=all -Iblinky-things tests/unit/test_bar_cycle.cpp -o build/test_bar_cycle
           build/test_bar_cycle
         done
-        for m in 1 2 3 4 5 6 7 8 9; do
+        for m in 1 2 3 4 5 6 7 8 9 10; do
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -DBC_MUTANT=$m -Iblinky-things tests/unit/test_bar_cycle.cpp \
             -o build/test_bar_cycle_m$m
           if build/test_bar_cycle_m$m > build/bc_mutant_$m.txt; then

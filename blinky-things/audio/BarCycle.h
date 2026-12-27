@@ -93,7 +93,7 @@
 //   3 no octave collapse (each period level its own family), 4 alpha = 0 (no share, a new family enters at 0),
 //   5 a flat prior (every hypothesis present weighs the same), 6 the target from the biased picker's onsets,
 //   7 the tatum never proposes (the design before the amendment), 8 a proposal the candidates come to list starts again,
-//   9 two bars an octave apart merged as one.
+//   9 two bars an octave apart merged as one, 10 a proposal refined across the canonical edge keeps its beats.
 
 #include <math.h>
 #include <stdint.h>
@@ -255,6 +255,14 @@ public:
         out.triple = false;
         out.tatum = true;
         return true;
+    }
+    // The proposal's beat measured again (Tatum::refined). It can cross the canonical range's edge (20.02 to 19.82 is
+    // 39.64), so the bar's beats are set again with it.
+    static void rebeat(Family& p, float beat) {
+        const float b = canonical(beat);
+        if (!(b > 0.0f)) return;
+        p.beat = b;
+        if (BC_MUTANT != 10) p.mult = (uint8_t)barBeats(b, p.triple);   // mutant 10: the beats of the vote's level kept
     }
 
     // --- the hypotheses ---

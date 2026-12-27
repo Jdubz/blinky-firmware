@@ -1612,8 +1612,7 @@ void AudioTracker::barCycleDecision(float cycleF) {
     }
     if (barTau_.have && BarCycle::propose(f, nf, Tatum::vote(barTau_.tau), f[nf])) {
         // its beat measured at bar length: a 2% error smears the fold it is scored by
-        const float b = BarCycle::canonical(rhythmSignals_.tatumWindow().refined(f[nf].beat));
-        if (b > 0.0f) f[nf].beat = b;
+        BarCycle::rebeat(f[nf], rhythmSignals_.tatumWindow().refined(f[nf].beat));
         nf++;
     }
     rhythmSignals_.onBarDecision(signalFrame_, f, nf, trk, cycleF);

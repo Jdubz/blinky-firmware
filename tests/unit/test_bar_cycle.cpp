@@ -29,11 +29,11 @@
  *      reading of its beat, always gets one with every slot full (the tracker's too), and joins the duple bar once the
  *      tracker's candidates list it.
  *
- * Must-fail mutants (BC_MUTANT 1-9, BarCycle.h; CI builds this file once per mutant and requires a failure):
+ * Must-fail mutants (BC_MUTANT 1-10, BarCycle.h; CI builds this file once per mutant and requires a failure):
  *   1 the scored cycle inside its own fold (case 7, the moved hit), 2 hard events (case 7 at p = 0.5), 3 no octave
  *   collapse (case 1), 4 alpha = 0 (cases 3 and 5), 5 a flat prior (case 3), 6 the target from the biased picker's
  *   onsets (case 7), 7 the tatum never proposes, 8 no hand-over (case 9),
- *   9 bars an octave apart merged (case 3).
+ *   9 bars an octave apart merged (case 3), 10 a refined proposal keeps its old beats (case 9).
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_bar_cycle.cpp -o build/test_bar_cycle
  */
@@ -272,6 +272,12 @@ static void testProposal() {
     CHECK(BarCycle::propose(old, 1, 13.4f, p), "proposed: no family at that beat");
     CHECK(!BarCycle::propose(old, 2, 20.1f, p), "a kept duple family (40.2): nothing to propose");
     CHECK(!BarCycle::propose(old, 2, 0.0f, p), "no tatum");
+    // refined 1% across the canonical edge, either way: the bar stays about 160 frames
+    CHECK(BarCycle::propose(old, 0, 20.02f, p) && p.mult == 8, "a vote just above 20: x %d", p.mult);
+    BarCycle::rebeat(p, 19.82f);
+    CHECK(near(p.beat, 39.64, 1e-4) && p.mult == 4, "refined below 20: beat %g x %d", (double)p.beat, p.mult);
+    BarCycle::rebeat(p, 40.1f);
+    CHECK(near(p.beat, 20.05, 1e-4) && p.mult == 8, "refined above 40: beat %g x %d", (double)p.beat, p.mult);
     // A B A's return: the old family (161 frames) the tracker's; the triple reading of the new beat merges into it; the
     // proposal (107 frames) enters beside it at alpha x pi (the tracker's cycle 160.8: alpha 0.1608, pi 1/6)
     BarCycle c;
