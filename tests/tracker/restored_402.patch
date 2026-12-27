@@ -1122,10 +1122,10 @@ index 48883758..f2148f2c 100644
      if (g_onsetMinGap >= 0) tracker.onsetMinGapFrames = static_cast<uint8_t>(g_onsetMinGap);
      if (g_fluxAvgFrames >= 0) tracker.fluxAverageFrames = static_cast<uint8_t>(g_fluxAvgFrames);
 @@ -2550,6 +2617,7 @@ int main(int rawArgc, char** rawArgv) {
-     if (SignalsTrace::out) std::fclose(SignalsTrace::out);
-     if (SignalsTrace::s3Out) std::fclose(SignalsTrace::s3Out);
-     if (SignalsTrace::plOut) std::fclose(SignalsTrace::plOut);
-+    if (SignalsTrace::restoredOut) std::fclose(SignalsTrace::restoredOut);
-     if (SignalsTrace::plMemOut) std::fclose(SignalsTrace::plMemOut);
-     if (SignalsTrace::plGateOut) std::fclose(SignalsTrace::plGateOut);
-     if (SnareDump::out) std::fclose(SnareDump::out);
+     if (SignalsTrace::out) closeOut(SignalsTrace::out);
+     if (SignalsTrace::s3Out) closeOut(SignalsTrace::s3Out);
+     if (SignalsTrace::plOut) closeOut(SignalsTrace::plOut);
++    if (SignalsTrace::restoredOut) closeOut(SignalsTrace::restoredOut);
+     if (SignalsTrace::plMemOut) closeOut(SignalsTrace::plMemOut);
+     if (SignalsTrace::plGateOut) closeOut(SignalsTrace::plGateOut);
+     if (SnareDump::out) closeOut(SnareDump::out);

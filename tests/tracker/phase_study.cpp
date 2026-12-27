@@ -49,14 +49,12 @@
 // phase's cycles, or a primary number that isn't finite on any track.
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <functional>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -69,6 +67,7 @@
 #include "gate_io.h"
 #include "phase_metrics.h"
 #include "pl_cycles.h"
+#include "study_run.h"
 #include "study_stats.h"
 #include "tracker_metrics.h"
 
@@ -134,43 +133,6 @@ struct Args {
     std::vector<std::string> tracks;
     unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
 };
-
-std::vector<std::string> completeReviews(const std::string& corpus) {
-    const fs::path dir = fs::path(corpus) / bs::HUMAN_DIR;
-    if (!fs::is_directory(dir)) throw std::runtime_error("no human reviews at " + dir.string());
-    const std::string suffix = ".drums.json";
-    std::vector<std::string> out;
-    for (const auto& e : fs::directory_iterator(dir)) {
-        const std::string n = e.path().filename().string();
-        if (n.size() <= suffix.size() || n.compare(n.size() - suffix.size(), std::string::npos, suffix) != 0) continue;
-        const Value v = bs::json::parse_file(e.path());
-        const Value* c = v.is_object() ? v.find("complete") : nullptr;
-        if (c && c->is_bool() && c->as_bool()) out.push_back(n.substr(0, n.size() - suffix.size()));
-    }
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
-std::vector<std::string> parallelFor(size_t n, unsigned jobs, const std::function<void(size_t)>& fn) {
-    std::vector<std::string> errors;
-    std::mutex mu;
-    std::atomic<size_t> next{0};
-    std::vector<std::thread> pool;
-    for (unsigned t = 0; t < std::min<size_t>(jobs, n); t++)
-        pool.emplace_back([&] {
-            for (size_t i; (i = next++) < n;) {
-                try {
-                    fn(i);
-                } catch (const std::exception& e) {
-                    std::lock_guard<std::mutex> g(mu);
-                    errors.push_back(e.what());
-                }
-            }
-        });
-    for (auto& t : pool) t.join();
-    std::sort(errors.begin(), errors.end());
-    return errors;
-}
 
 Mech parseMech(const std::string& err, const std::string& what) {
     const size_t at = err.find("[PHASE-S5] ");
@@ -333,13 +295,13 @@ int main(int argc, char** argv) {
     if (a.harness.empty()) return usage(argv[0]);
     try {
         a.ffmpeg = gate::findFfmpeg(a.ffmpeg);
-        const std::vector<std::string> stems = a.tracks.empty() ? completeReviews(a.corpus) : a.tracks;
+        const std::vector<std::string> stems = a.tracks.empty() ? study::completeReviews(a.corpus) : a.tracks;
         if (stems.empty()) throw std::runtime_error("no complete reviews");
         const std::string tmp = fs::temp_directory_path().string() + "/phase_study_" + std::to_string(getpid());
         fs::create_directories(tmp);
         std::vector<Track> ts(stems.size());
         for (size_t i = 0; i < stems.size(); i++) ts[i].stem = stems[i];
-        const std::vector<std::string> errors = parallelFor(ts.size(), a.jobs, [&](size_t i) { runTrack(ts[i], a, tmp); });
+        const std::vector<std::string> errors = study::parallelFor(ts.size(), a.jobs, [&](size_t i) { runTrack(ts[i], a, tmp); });
         fs::remove_all(tmp);
         if (!errors.empty()) {
             for (const auto& e : errors) std::fprintf(stderr, "[STUDY FAIL] %s\n", e.c_str());

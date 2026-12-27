@@ -997,6 +997,17 @@ jobs:
         done
         g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-psabi -pthread -Icorpus/cpp -Iblinky-things -Itests/tracker \
           tests/tracker/phase_study.cpp -o build/phase_study
+        # what the studies share (study_run.h, pcm_replay.h, tracker_metrics.h's onsets): known answers, PCMR_MUTANT 1-2
+        for m in 0 1 2; do
+          g++ -std=c++17 -O1 -Wall -Wextra -Werror -pthread -DPCMR_MUTANT=$m -Icorpus/cpp -Itests/tracker \
+            tests/tracker/test_studies.cpp -o build/test_studies_m$m
+        done
+        build/test_studies_m0
+        for m in 1 2; do
+          if build/test_studies_m$m > build/pcmr_mutant_$m.txt; then
+            echo "PCMR mutant $m passed the tests: they don't catch it"; exit 1
+          fi
+        done
         # Part C's Design 1 screen (plan 5.3-D1): compiled
         g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -DARDUINO_ARCH_NRF52 -Icorpus/cpp -Iblinky-things -Itests/tracker \
           tests/tracker/barcycle_study.cpp -o build/barcycle_study
