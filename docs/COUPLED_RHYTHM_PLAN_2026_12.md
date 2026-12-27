@@ -106,7 +106,7 @@ Everything else is reported only:
 1. This roadmap.
 2. Part A's ports: S5, the verifier, the hi-hat grid, the pumping score. The couplings need them.
 3. Part B one coupling at a time: §5.3's memory combination and Q → lock first, since they carry the owner's "repetition weighs more".
-4. Part C. Design 2 (recall at the bar through soft evidence, §5.3-D2): built behind `softrecall`, off by default.
+4. Part C. Design 2 (recall at the bar through soft evidence, §5.3-D2): built behind `softrecall`, off by default; on the chips' recordings not met (K_soft −0.032 and −0.023), no chip setting.
 
 The owner's label work (minor flags, section markers) runs in parallel when there is time.
 
@@ -3663,9 +3663,42 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **Losers:** dubstep −0.030 (both variants; one of the two tracks whose fold took floor 0.65), edm-trap-electro −0.036 (both), techno-minimal-emotion −0.058 (K_soft).
 - **Reading it:** the gain is the refit's calibration on clean audio, not a lower floor (floor 1 on 16 of 18) or a better ranking (AUROC unchanged). The shipped weights were fitted on the chips' recordings, where they may already be calibrated. So clean audio can't decide this design: the recordings' fit and screen do.
 
-**On the chips' recordings:** pending. Capture 3910416955ad failed before it recorded (no staging build of its sha yet); its re-run, job 1580900493f5, is queued on the box behind the PR queue.
-- **The D1 × D2 2×2:** pending until Design 1 merges.
-- **The header:** stays the bootstrap (floor 1, the shipped weights, no pumping) until the recordings' fit. A clean-audio refit is not what the chips hear, and the header ships to both.
+**The fit on the chips' recordings (2026-12-26; box capture 1580900493f5 on staging 9e38b18, the 18 reviews on both chips, none lost; each chip its own fit):**
+- **The clocks:** the rig's delay is 0.22 s (nRF52840) and 0.19 s (ESP32-S3), the medians of the clear recordings. Two nRF52840 recordings (the trance tracks goa-mantra and infected-vibes) took their peak within 0.1 s of it, from beat twins at 0.66 s. Every lag score_drums then measured lies within −29 to +20 ms.
+
+| Held out, pooled AUROC [95% by track] | nRF52840 refit | shipped | gain | ESP32-S3 refit | shipped | gain |
+|---|---|---|---|---|---|---|
+| A: floor 1, no pumping | 0.863 [0.817, 0.906] | 0.923 | −0.060 [−0.089, −0.031], 3/18 | 0.858 [0.812, 0.904] | 0.924 | −0.066 [−0.097, −0.034], 2/18 |
+| B: +pumping against without | 0.861 | 0.863 | −0.002 [−0.009, +0.002], 5/18 | 0.857 | 0.858 | −0.002 [−0.007, +0.004], 10/18 |
+| C: the nested floor | 0.873 | 0.924 | −0.052 [−0.077, −0.026], 2/18 | 0.859 | 0.922 | −0.063 [−0.093, −0.033], 2/18 |
+
+- **Pumping: not kept** on either chip.
+- **The floor:** the nRF52840's inner choice took 0.65 on 15 of 18 folds, and the ESP32-S3's took 0.8 or 1. The final models: nRF52840 floor 0.65, λ 100; ESP32-S3 floor 1, λ 10.
+- **Soft F, refit at its floor − shipped at floor 1:** −0.073 [−0.088, −0.059] (nRF52840, 0/18) and −0.049 [−0.070, −0.032] (ESP32-S3, 1/17).
+- **The floor alone,** with the shipped weights at each fold's floor against floor 1: −0.003 (nRF52840) and −0.000 (ESP32-S3) soft F. The candidates below the line carry as much false mass as true.
+- **The shipped weights' AUROC is in-sample.** They were fitted on chip recordings of these same 18 tracks (capture 36b085584f82), so 0.92 is not a held-out number. The held-out refit's 0.86 matches the original fit's own held-out 0.877. So the recordings show no refit that ranks better than the weights the chips already carry. They don't show that the shipped weights generalise better either.
+
+**The screen on the chips' recordings (2026-12-26; `softrecall_study --pcm-dir`, each chip's held-out folds):**
+
+| Row | nRF52840 PL_f, bar null | Won / lost | Holm p | ESP32-S3 PL_f, bar null | Won / lost | Holm p |
+|---|---|---|---|---|---|---|
+| K_soft +D2 − K_soft | **−0.032 [−0.056, −0.011]** | 6 / 12 | 0.018 | **−0.023 [−0.042, −0.007]** | 7 / 11 | 0.028 |
+| K_gate +D2 − K_gate | −0.012 [−0.035, +0.005] | 9 / 9 | 0.30 | −0.007 [−0.015, +0.001] | 7 / 9 | 0.15 |
+| K_soft +D2 − K_gate (secondary) | −0.009 [−0.053, +0.033] | | BH q 0.71 | −0.001 [−0.042, +0.040] | | BH q 0.98 |
+
+- The rot-16ths null reads the same (K_soft −0.030 and −0.022; K_gate −0.011 and −0.006).
+- **Identity:** the picks and the cycle calls are unchanged on every track of both chips.
+- **Losers:** K_soft loses most on trance-goa-mantra (−0.166 nRF52840), trance-infected-vibes (−0.118 nRF52840, −0.063 ESP32-S3), techno-minimal-emotion (−0.068, −0.137) and techno-minimal-01 (−0.060, −0.081). Those are the steady four-on-the-floor tracks, where today's sharper weights carry the lock.
+
+**Not met, on either chip, and the clean-audio gain reverses.** That is the fourth time a host clean-audio win has reversed on the chips' sound (after K_soft, K_mem and K_q).
+- **The mechanism.** On clean audio the shipped weights are under-calibrated (mean p 0.50 on the true candidates), and the refit's calibration was the gain. On the chips' recordings the shipped weights are calibrated and sharper (true 0.76, false 0.21 on the nRF52840, against the refit's 0.69 and 0.28). The refit gives up ranking it can't recover held out, and the floor adds nothing the weights can separate.
+- **Non-inferiority on the chips** (the owner's rule for Part C, CI low above −0.01) fails before any chip job: K_soft's CIs end at −0.011 and −0.007, both of their means below 0, and K_gate's lower ends are −0.035 and −0.015.
+- **No chip setting:** `softrecall` stays 0, and no box job.
+- **The header** carries the chips' own final fits behind the setting (nRF52840 floor 0.65, λ 100; ESP32-S3 floor 1, λ 10; no pumping), so Part C's combination can run the design as tested.
+- **The D1 × D2 2×2:** pending. Design 1 (#594) hasn't merged.
+- **Left open:**
+  - a refit in-sample on both captures together (36b085584f82's and this one), which is how the shipped weights were made. It would be a new fit, not this design's held-out one;
+  - the optional stage D features on the overlapped onset STFT.
 
 ### 5.4 Loops: each one and why it is safe
 
