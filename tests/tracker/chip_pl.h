@@ -14,7 +14,8 @@
 // chip-pattern-lock/1): one unit (a track, a row and a run: unit {track, variant, run, mem_bias for K_mem}) with what
 // ran (job, sha, version, variant_name, seek_s, duration_ms, track_s) and per chip, by its platform's public name, its
 // raw capture (the music stream's columns `music.t` and `music.fields`, the measured audio start, the host clock's
-// drift) and the box's drum score. A row is a variant and, for K_mem, its bias b (`set plmembias`, plan 5.3).
+// drift) and the box's drum score. A row is a variant and, for K_mem, its bias b (`set plmembias`, plan 5.3). A job of
+// configs has unit {track, config, settings, run} instead: the row is the config's name.
 //
 // **The clocks.** A line's time on the track clock is t - lag + seek, the firmware clock's drift across the run (the
 // capture's clock.drift_ms) spread linearly over it; the lag is the run's measured audio start for the chip's
@@ -50,7 +51,8 @@
 // drift ignored, 5 the lost cycles' span not skipped, 6 a record sent again read twice, 7 the variant checked from the
 // first record (no switch allowance), 8 the scored span to seek + duration (the lag left out of its end), 9 no limit
 // on lost records, 10 a track's runs pooled in the comparison (each run its own unit), 11 gzip's exit status ignored (a
-// truncated bundle read as its prefix).
+// truncated bundle read as its prefix), 12 a config row's own variant ignored, 13 the latency check without the lag
+// taken off, 14 the bar null left out.
 
 #include <fcntl.h>
 #include <poll.h>
@@ -64,6 +66,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -111,15 +114,28 @@ inline const char* variantName(int v) {
 struct Row {
     int variant = 0;
     int bias = -1;   // K_mem's b; -1 for every other variant
-    bool operator<(const Row& o) const { return variant != o.variant ? variant < o.variant : bias < o.bias; }
-    bool operator==(const Row& o) const { return variant == o.variant && bias == o.bias; }
+    std::string config = {};   // a config row's name: the whole row then (its variant is its bundles')
+    bool operator<(const Row& o) const {
+        if (config != o.config) return config < o.config;
+        if (!config.empty()) return false;
+        return variant != o.variant ? variant < o.variant : bias < o.bias;
+    }
+    bool operator==(const Row& o) const { return !(*this < o) && !(o < *this); }
     std::string name() const {
+        if (!config.empty()) return "config:" + config;
         return std::string(variantName(variant)) + (bias >= 0 ? ":b" + std::to_string(bias) : "");
     }
 };
 
 // "K_gate", "K_mem:b7": K_mem needs its bias (0..16), every other variant takes none.
+// "config:full": the job's config of that name.
 inline Row parseRow(const std::string& s) {
+    if (s.rfind("config:", 0) == 0) {
+        Row c;
+        c.config = s.substr(7);
+        if (c.config.empty()) throw std::runtime_error("a row '" + s + "': no config name");
+        return c;
+    }
     const size_t colon = s.find(':');
     const std::string v = s.substr(0, colon);
     Row r;
@@ -236,6 +252,7 @@ struct Unit {
     std::string file, job, sha, version, track;
     Row row;
     int run = 0;
+    std::string settings;   // a config row's settings, as the bundle has them ("" on a variant row)
     double seek = 0, durationS = 0, trackS = 0;
     bool failed = false;
     std::string failedWhy;
@@ -264,10 +281,12 @@ inline std::string text(const Value& o, const char* key, const std::string& wher
     return v.as_string();
 }
 
-// The asset's name (pattern_lock.asset_name): NNN-<track, unsafe characters as _>-v<variant>[b<bias>]-r<run>.json[.gz]
+// The asset's name (pattern_lock.asset_name): NNN-<track, unsafe characters as _>-v<variant>[b<bias>]-r<run>.json[.gz],
+// or -<config>- for a config row
 inline std::string assetSuffix(const Unit& u) {
     std::string safe;
     for (char c : u.track) safe += (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '-') ? c : '_';
+    if (!u.row.config.empty()) return "-" + safe + "-" + u.row.config + "-r" + std::to_string(u.run);
     return "-" + safe + "-v" + std::to_string(u.row.variant) + (u.row.bias >= 0 ? "b" + std::to_string(u.row.bias) : "") +
            "-r" + std::to_string(u.run);
 }
@@ -289,11 +308,26 @@ inline Unit parseUnit(const Value& b, const std::string& file) {
     const Value& unit = member(b, "unit", file);
     const std::string uw = file + " unit";
     u.track = text(unit, "track", uw);
-    const long long v = integer(unit, "variant", uw), run = integer(unit, "run", uw);
+    const long long run = integer(unit, "run", uw);
+    long long v = 0;
+    if (unit.find("config")) {   // a config row: its settings are its meta's; the variant they set, else the default
+        if (unit.find("variant") || unit.find("mem_bias")) throw std::runtime_error(uw + ": a config and a variant");
+        u.row.config = text(unit, "config", uw);
+        const Value& st = member(unit, "settings", uw);
+        if (u.row.config.empty() || !st.is_object()) throw std::runtime_error(uw + ": a config without a name or settings");
+        u.settings = bs::json::dump(st);
+        if (text(b, "config", file) != u.row.config || bs::json::dump(member(b, "settings", file)) != u.settings)
+            throw std::runtime_error(file + ": the meta's config isn't the unit's");
+        v = st.find("plvariant") && CPL_MUTANT != 12 ? integer(st, "plvariant", uw + " settings")
+                                                      : static_cast<long long>(PatternLockSignal::DEFAULT_VARIANT);
+    } else {
+        v = integer(unit, "variant", uw);
+    }
     if (v < 0 || v >= PatternLockSignal::VARIANTS) throw std::runtime_error(uw + ": variant " + std::to_string(v));
     if (run < 1) throw std::runtime_error(uw + ": run " + std::to_string(run));
     u.row.variant = static_cast<int>(v);
     u.run = static_cast<int>(run);
+    const bool cfg = !u.row.config.empty();
     if (const Value* mb = unit.find("mem_bias")) {
         if (!mb->is_int()) throw std::runtime_error(uw + ": 'mem_bias' is not an integer");
         u.row.bias = static_cast<int>(mb->as_number());
@@ -301,7 +335,7 @@ inline Unit parseUnit(const Value& b, const std::string& file) {
             throw std::runtime_error(uw + ": a mem_bias on " + variantName(u.row.variant) + " (only K_mem reads it)");
         if (u.row.bias < 0 || u.row.bias > PatternLockSignal::MEM_BIAS_MAX)
             throw std::runtime_error(uw + ": mem_bias " + std::to_string(u.row.bias) + " outside 0..16");
-    } else if (u.row.variant == PatternLockSignal::K_MEM) {
+    } else if (u.row.variant == PatternLockSignal::K_MEM && !cfg) {
         throw std::runtime_error(uw + ": K_mem without its mem_bias");
     }
     if (const Value* mb = b.find("mem_bias")) {
@@ -311,10 +345,12 @@ inline Unit parseUnit(const Value& b, const std::string& file) {
     } else if (u.row.bias >= 0) {
         throw std::runtime_error(file + ": the unit's mem_bias without the meta's");
     }
-    const Value& vn = member(b, "variant_name", file);
-    if (!vn.is_string() || vn.as_string() != variantName(u.row.variant))
-        throw std::runtime_error(file + ": variant_name " + bs::json::dump(vn) + " for variant " +
-                                 std::to_string(u.row.variant) + " (" + variantName(u.row.variant) + ")");
+    if (!cfg) {
+        const Value& vn = member(b, "variant_name", file);
+        if (!vn.is_string() || vn.as_string() != variantName(u.row.variant))
+            throw std::runtime_error(file + ": variant_name " + bs::json::dump(vn) + " for variant " +
+                                     std::to_string(u.row.variant) + " (" + variantName(u.row.variant) + ")");
+    }
     u.seek = number(b, "seek_s", file);
     u.durationS = number(b, "duration_ms", file) / 1000.0;
     u.trackS = number(b, "track_s", file);
@@ -586,6 +622,31 @@ inline bool inSpans(double t, const std::vector<std::pair<double, double>>& span
 
 // ---- one run on one chip ----
 
+// The box's own drum scores of the run, at the lag it measured on the audio path (score.drums): an onset emitted later
+// pays for it. NaN where the box has none (a track without snares). checkMs: the music check's offset less that lag, as
+// blinky-server's detection_latency reads it, on the runs it counts (kickR50 at least 0.5, an unambiguous check at most
+// 40 ms wide), else NaN.
+struct Drums {
+    double f = NAN, onDrum = NAN, kickR50 = NAN, snareR50 = NAN, checkMs = NAN;
+};
+inline Drums drumScores(const Value* score, const std::string& where) {
+    Drums d;
+    const Value* s = score && score->is_object() ? score->find("drums") : nullptr;
+    if (!s || !s->is_object()) return d;
+    auto get = [&](const char* k) {
+        const Value* v = s->find(k);
+        return v && !v->is_null() ? number(*s, k, where + " drums") : NAN;
+    };
+    d.f = get("drumF");
+    d.onDrum = get("onDrum");
+    d.kickR50 = get("kickR50");
+    d.snareR50 = get("snareR50");
+    const Value* amb = s->find("lagCheckAmbiguous");
+    const bool counts = d.kickR50 >= 0.5 && amb && amb->is_bool() && !amb->as_bool() && get("lagCheckWidthMs") <= 40.0;
+    if (counts) d.checkMs = CPL_MUTANT == 13 ? get("lagCheckMs") : get("lagCheckMs") - get("lagMs");
+    return d;
+}
+
 struct ChipScore {
     std::string chip;
     std::optional<std::string> error;
@@ -595,6 +656,8 @@ struct ChipScore {
     double lostS = 0;
     FrameClock clock;
     bs::RunScore sig, fold;
+    double bar = NAN;   // the signal's PL_f on the bar null (plan 5.3j's), reading f
+    Drums drums;
 };
 
 // The truth with the anchors in `spans` moved to the don't-care set (chip_pattern_lock.record_rows' skip).
@@ -668,7 +731,20 @@ inline ChipScore scoreChip(const Unit& u, const std::string& chip, const Value& 
     const bs::Truth t = withoutSpans(truth, gaps, out.anchorsSkipped);
     out.sig = bs::score_cycles(cyc.sig, t, out.tFrom, out.end);
     out.fold = bs::score_cycles(cyc.fold, t, out.tFrom, out.end);
-    if (out.sig.error) out.error = *out.sig.error;
+    if (out.sig.error) {
+        out.error = *out.sig.error;
+        return out;
+    }
+    std::vector<double> starts, bt;
+    for (double w : bs::span_window_starts(out.end))
+        if (w >= out.tFrom) starts.push_back(w);
+    for (const auto& b : t.bnd)
+        if (b.t >= out.tFrom) bt.push_back(b.t);
+    const std::vector<bs::Cycle> barNull = bs::bar_cycles(cyc.sig, 1, t.grid.origin_s, t.grid.beat_s);
+    out.bar = bs::pattern_lock(cyc.sig, t.anchors.t, bt, starts, out.end, 1, {}, nullptr, std::nullopt, bs::TAU_CAP_S,
+                               t.minor.empty() ? nullptr : &t.minor, CPL_MUTANT == 14 ? nullptr : &barNull, t.q)
+                  .micro[0].PL;
+    out.drums = drumScores(score, where);
     return out;
 }
 
@@ -680,7 +756,28 @@ struct Scored {
     Row row;
     int run = 0;
     double plf = NAN, plu = NAN;
+    double bar = NAN;
+    Drums drums = {};
 };
+
+// What a comparison reads of a run. A drum recall is absent on a track without that drum: those runs are left out.
+struct Metric {
+    const char* name;
+    std::function<double(const Scored&)> of;
+    bool mayMiss;
+};
+inline const std::vector<Metric>& metrics() {
+    static const std::vector<Metric> m = {
+        {"PL_f", [](const Scored& s) { return s.plf; }, false},
+        {"PL_f (bar null)", [](const Scored& s) { return s.bar; }, false},
+        {"drum F", [](const Scored& s) { return s.drums.f; }, false},
+        {"on drum", [](const Scored& s) { return s.drums.onDrum; }, false},
+        {"kickR50", [](const Scored& s) { return s.drums.kickR50; }, true},
+        {"snareR50", [](const Scored& s) { return s.drums.snareR50; }, true},
+        {"latency (ms)", [](const Scored& s) { return s.drums.checkMs; }, true},
+    };
+    return m;
+}
 
 struct Comparison {
     std::string chip;
@@ -691,18 +788,22 @@ struct Comparison {
     pls::Summary f;
 };
 
-// Row A minus row B on one chip: per track the mean over its runs of the signal's PL_f, the tracks both rows scored,
-// then pl_study's summary (the mean, the paired bootstrap 95% CI, won and lost, the exact sign-flip p).
-inline Comparison compare(const std::vector<Scored>& runs, const std::string& chip, const Row& A, const Row& B) {
+// Row A minus row B on one chip: per track the mean over its runs of one metric (the signal's PL_f unless named), the
+// tracks both rows scored (`without`: one left out), then pl_study's summary (the mean, the paired bootstrap 95% CI, won and lost, the exact sign-flip p).
+inline Comparison compare(const std::vector<Scored>& runs, const std::string& chip, const Row& A, const Row& B,
+                          const Metric& metric = metrics()[0], const std::string& without = "") {
     Comparison c;
     c.chip = chip;
     std::map<std::string, std::vector<double>> ra, rb;
     for (const auto& s : runs) {
-        if (s.chip != chip) continue;
-        if (!std::isfinite(s.plf)) throw std::runtime_error(s.track + " " + s.row.name() + " run " + std::to_string(s.run) +
-                                                            " on " + chip + ": PL_f isn't finite");
-        if (s.row == A) ra[s.track].push_back(s.plf);
-        if (s.row == B) rb[s.track].push_back(s.plf);
+        if (s.chip != chip || (!without.empty() && s.track == without) || !(s.row == A || s.row == B)) continue;
+        const double v = metric.of(s);
+        if (!std::isfinite(v)) {
+            if (metric.mayMiss) continue;
+            throw std::runtime_error(s.track + " " + s.row.name() + " run " + std::to_string(s.run) + " on " + chip + ": " +
+                                     metric.name + " isn't finite");
+        }
+        (s.row == A ? ra : rb)[s.track].push_back(v);
     }
     for (const auto& [t, v] : ra)
         if (!rb.count(t)) c.onlyA.push_back(t);
