@@ -7,6 +7,7 @@
 #include "PatternBias.h"
 #include <math.h>
 #include <string.h>
+#include <new>  // std::nothrow (the shadow record's store)
 
 // Constants moved to AudioTracker public members (v74) for tuning via serial console.
 // Previous hardcoded values: ODF_CONTRAST=2.0, PULSE_THRESHOLD_MULT=2.0,
@@ -1551,6 +1552,14 @@ float AudioTracker::trustToGate(float q) {
     return GY[i] + (q - QX[i]) * (GY[i + 1] - GY[i]) / (QX[i + 1] - QX[i]);
 }
 
+bool AudioTracker::allocPlShadow() {
+    if (plShadowStore()) return true;
+    PatternLockSignal::Shadow* s = new (std::nothrow) PatternLockSignal::Shadow[2]();   // value-initialised: no report yet
+    if (!s) return false;
+    setPlShadowStore(s);
+    return true;
+}
+
 void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // The cycle began where the phase crossed 0: phase x period frames before this frame's end, plus a whole period
     // for each accent crossed after it in the same frame (a multi-beat overrun).
@@ -1582,8 +1591,10 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     BLINKY_ASSERT_ONCE(patternLockMemBias <= PatternLockSignal::MEM_BIAS_MAX, "[FALLBACK] plmembias out of range: 7");
     rhythmSignals_.setPatternLockMemBias(patternLockMemBias);
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
+    // the shadow record (plan Part C) while plshadow is on and its store exists (the loop task allocates it)
+    PatternLockSignal::Shadow* const shadow = patternLockShadow ? plShadowStore() : nullptr;
     rhythmSignals_.onCycle(signalFrame_, back, period, scratchRaw_, scratchVar_,
-                           plpPatternLen_ > 0 ? plpPattern_ : nullptr, plpPatternLen_);
+                           plpPatternLen_ > 0 ? plpPattern_ : nullptr, plpPatternLen_, shadow);
     const uint32_t dCy = time_.costTicks() - tRs;
     const uint32_t pl = RsProfile::acc()[RsProfile::PATTERN_LOCK] - pl0;
     rsFrameUs_ += dCy;
