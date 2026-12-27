@@ -3796,6 +3796,35 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
 - **Mechanism:** the share of cycles in the true family rises on clean audio (0.793 to 0.869, p 0.059) but not on the recordings (0.827 to 0.823, and 0.831 to 0.839). On four-on-the-floor tracks it falls there (trance-infected-vibes 0.99 to 0.66 and 0.80), with no effect on K_gate, which reads K_snare on them: the eight tracks change by 0.000. K_soft alone loses 0.015 on that track.
 - **After a break** (reported): +0.027 clean, −0.016 and −0.023 on the recordings, 7–9 breaks, none significant.
 
+### 5.3j Part C: the full system, then leave-one-out (pre-registered 2026-12-26, before any number)
+
+**What is in it.** Everything Part B and C left standing that acts on an output, at its registered setting:
+
+| Item | Setting | Acts on |
+|---|---|---|
+| Design 1, the bar-cycle filter | `barcycle` 1 | the lock (K_soft's cycle) |
+| H2, the hi-hat grid as a period filter | `tatumperiod` 1 (beat) | the tracker's period, so the lock and the pattern bias |
+| 4e, the verifier's vote | `verifiervote` 2 (early) | the emitted hits only |
+| The pattern bias | `onsetpatternbias` at today's default | the emitted hits only |
+| K_gate's choice between K_snare and K_soft | `plvariant` 5 | the lock |
+
+**What is not, and why.** K_mem and K_q lost on both chips. Design 2 lost on both chips' recordings. 4b, 4c, 4d and 4f were null on the host and have no chip setting. They stay as host rows and are not removed here.
+
+**The host screen** (`barcycle_study --screen system`; the 18 complete reviews, 60 fps, loop jitter 0.25, seed 1, −50 dB; from the warm-up). Clean audio decides. Both chips' mic recordings run beside it and don't decide.
+- **Rows:** today; full; full without each of Design 1, H2, the vote and the bias; full with K_snare alone and with K_soft alone in place of K_gate's choice. "Full without Design 1" is H2 alone on the lock, and "full without H2" is Design 1 alone, so the rows hold their 2×2.
+- **Measures:** PL_f on the bar null, on the windows both rows score; and drum F, every row at today's row's own lag, so the vote's delay is paid for.
+- **The rule to go to the chips:** full − today has PL_f mean > 0 with at most 3 tracks down by more than 0.05 (Design 1's rule), and drum F's CI above 0 (the vote's rule).
+- **Leave-one-out** (reported, Benjamini–Hochberg over the family; none decides): full − full without the item, on PL_f and, where the item can move the hits, on drum F.
+- **Expected, stated now:** H2's own value on the lock may vanish, because Design 1 already reads the same grid twice (its prior and its proposal). The vote and the bias may overlap, because both remove off-pattern false hits.
+- **Identity** (a difference fails the study): the vote moves no pattern lock record; Design 1 moves no pick and no cycle call.
+- **The known risks:** host gains on clean audio have reversed on the chips three times. The vote costs about 31 ms on the kicks, and whether that is acceptable is the owner's decision.
+
+**The chips, if it passes:** one box job on both chips, 18 reviews × 2 runs × 6 configs (today, full, and full without each of the four settings), the shadow stream on, so K_gate's choice is scored from the same captures.
+- **The owner's rule, per chip:** full − today on PL_f has its CI's lower end above −0.01. Drum F is read by 4e's rule.
+- **Resilience,** from the owner's rule: ±6 dB, dropped kicks, noise and the spread between runs, each set before its job.
+- **Winner's curse:** an item kept or dropped on its leave-one-out value is confirmed on a second run that did not choose it.
+- Nothing is retired on the host's numbers.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
