@@ -566,6 +566,30 @@ public:
         return (int)(out.p - buf);
     }
 
+    // The stream's per-line fields at `frame` ("plk", "plc", "pln", "plm"), all of one report: under the same sequence
+    // count as record(). While a report is being written (the audio task mid-onCycle) the next hit isn't given (haveNext
+    // false), since the new cycle's bins against the old one's start would name a wrong time.
+    struct Live {
+        bool locked, haveNext;
+        int hits, history, predicted;
+        float next;
+    };
+    Live live(uint32_t frame) const {
+        Live v = {false, false, 0, 0, 0, 0.0f};
+        for (int attempt = 0; attempt < 3; attempt++) {
+            const uint32_t s0 = __atomic_load_n(&seq_, __ATOMIC_ACQUIRE);
+            v.locked = locked();
+            v.hits = hits();
+            v.history = historyLength();
+            v.predicted = predictedCount();
+            v.haveNext = nextHit(frame, v.next);
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+            if (!(s0 & 1u) && __atomic_load_n(&seq_, __ATOMIC_RELAXED) == s0) return v;
+        }
+        v.haveNext = false;
+        return v;
+    }
+
     // The cycle in force as one consistent record: false before the first report, or while onCycle is running (on the
     // ESP32-S3 it runs on the audio core; the caller tries again later). A sequence count read before and after the
     // copy (odd while onCycle runs) tells a torn copy. With a shadow store (sh, the one onCycle writes) it is copied

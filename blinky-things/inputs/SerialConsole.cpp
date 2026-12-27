@@ -2156,18 +2156,18 @@ void SerialConsole::streamTick() {
                     // a scorer places both predictors on the chip's frame clock.
                     const PatternLockSignal& pl = rs.patternLock();
                     const uint32_t sf = audioCtrl_->getSignalFrame();   // once: pln and sf name the same frame
+                    const PatternLockSignal::Live lv = pl.live(sf);   // one report's, whole
                     line.print(F(",\"plk\":"));
-                    line.print(pl.locked() ? 1 : 0);
+                    line.print(lv.locked ? 1 : 0);
                     line.print(F(",\"plc\":["));
-                    line.print(pl.hits());
+                    line.print(lv.hits);
                     line.print(',');
-                    line.print(pl.historyLength());
+                    line.print(lv.history);
                     line.print(F("],\"pln\":"));
-                    float next = 0.0f;
-                    if (!pl.nextHit(sf, next)) line.print(F("null"));
-                    else line.printFloat(next, 1);
+                    if (!lv.haveNext) line.print(F("null"));
+                    else line.printFloat(lv.next, 1);
                     line.print(F(",\"plm\":"));
-                    line.print(pl.predictedCount());
+                    line.print(lv.predicted);
                     line.print(F(",\"sf\":"));
                     line.print(sf);
                     PatternLockSignal::Record rec;
