@@ -23,6 +23,13 @@
 //     two copies would split the weight and leave the switch between them to the prior alone (the gate's ABA section
 //     B held the old label 10 s after the tracker had moved). Hedge on two identical experts is Hedge on one with the
 //     summed weight; the tracker's slot is the one kept, else the heavier.
+// THE TATUM'S PROPOSAL (owner, 2026-12-26; plan 5.3-D1's amendment). The tracker's candidates hold a returning rhythm only
+// once the ACF's 12.7 s have turned over; the tatum (4.1 s) finds its family sooner. So at a decision with a tatum its own
+// family enters too (propose()), with the duple bar, unless a kept family already is that beat with a duple bar: the
+// duple/triple test isn't asked, since it reads the same old ACF (it called the return triple, whose bar is the old
+// family's, and the two merged). Its beat is measured again at two and four beats (Tatum::refined). It enters at alpha pi
+// like any new family, and the scores decide. When the candidates come to list the same beat and metre, or stop listing
+// it, the hypothesis keeps its slot and its weight.
 // Each hypothesis's bar is its beat times barMultiple (barMult(): the power of two that brings it into 1.5-3 s,
 // PatternLockSignal::barMultiple's rule), or three beats times barMultiple when Davies & Plumbley's duple/triple test
 // says triple (2006: triple when r(3b) + r(6b) beats r(2b) + r(4b), the ACF at the beat's multiples), read by
@@ -84,7 +91,8 @@
 // Must-fail mutants (BC_MUTANT, tests/unit/test_bar_cycle.cpp and tests/tracker/bar_gate.cpp; 0 in every real build):
 //   1 the scored cycle inside its own fold (a leak), 2 hard events (every candidate weighs 1, fold and target),
 //   3 no octave collapse (each period level its own family), 4 alpha = 0 (no share, a new family enters at 0),
-//   5 a flat prior (every hypothesis present weighs the same), 6 the target from the biased picker's onsets.
+//   5 a flat prior (every hypothesis present weighs the same), 6 the target from the biased picker's onsets,
+//   7 the tatum never proposes (the design before the amendment), 8 a proposal the candidates come to list starts again.
 
 #include <math.h>
 #include <stdint.h>
@@ -138,6 +146,7 @@ public:
         uint8_t bestMult;
         uint8_t mult;   // the bar's beats: barMult(beat) (duple) or 3 barMult(3 beat) (triple)
         bool triple;
+        bool tatum;     // proposed by the tatum (propose()), not one of the tracker's candidates
     };
 
     // --- the families (static: AudioTracker's decision) ---
@@ -208,6 +217,7 @@ public:
                 g.bestMult = c.mult;
                 g.mult = 0;
                 g.triple = false;
+                g.tatum = false;
             }
             if (bi == decided) trk = f;
         }
@@ -219,6 +229,26 @@ public:
             trk = m - 1;
         }
         return m;
+    }
+
+    // The tatum's own family ("THE TATUM'S PROPOSAL") at its vote (frames; <= 0: no tatum), given the decision's nf
+    // families with their bars set. False: nothing to propose.
+    static bool propose(const Family* f, int nf, float vote, Family& out) {
+        const float b = canonical(vote);
+        if (BC_MUTANT == 7 || !(b > 0.0f)) return false;   // mutant 7: no proposal
+        for (int i = 0; i < nf; i++)
+            if (!f[i].triple && famEq(f[i].beat, b)) return false;
+        out.beat = b;
+        out.score = 0.0f;
+        out.bestPeriodF = b;
+        out.h2 = 1.0f;
+        out.cand = -1;
+        out.src = 0;
+        out.bestMult = 1;
+        out.mult = barBeats(b, false);
+        out.triple = false;
+        out.tatum = true;
+        return true;
     }
 
     // --- the hypotheses ---
@@ -234,8 +264,9 @@ public:
     int trackerFamily() const { return trk_ == NONE ? -1 : trk_; }
     int scoring() const { return cur_ == NONE ? -1 : cur_; }
     float beat(int h) const { return h_[h].beat; }
-    int beats(int h) const { return h_[h].mult; }
-    float barF(int h) const { return h_[h].beat * (float)h_[h].mult; }
+    int beats(int h) const { return h_[h].mult & BEATS; }
+    bool tatum(int h) const { return (h_[h].mult & TATUM) != 0; }   // entered as the tatum's proposal
+    float barF(int h) const { return h_[h].beat * (float)beats(h); }
     int offset16(int h) const { return h_[h].off; }
     float logWeight(int h) const { return h_[h].lw; }
     float h2(int h) const { return (float)(((h2_[h >> 1] >> ((h & 1) * 4)) & 15) + 1) / 16.0f; }
@@ -255,45 +286,55 @@ public:
         const bool first = n_ == 0;
         bool matched[N] = {false, false, false, false};
         uint8_t newTrk = NONE;
-        // the tracker's family first, so it always has a slot: with every slot full, at most three are protected (the
-        // previous tracker's, the chosen and the scored), so one of the four can always give way to it
-        const int first0 = trk >= 0 && trk < nf ? trk : 0;
-        for (int k = 0; k < nf; k++) {
-            const int i = k == 0 ? first0 : (k <= first0 ? k - 1 : k);
+        const int nn = nf < N + 1 ? nf : N + 1;   // at most N candidates' families and the tatum's
+        // who goes first: the tracker's family, the tatum's proposal, the rest in score order
+        int order[N + 1], m = 0;
+        for (int pass = 0; pass < 3; pass++)
+            for (int i = 0; i < nn; i++) {
+                const int rank = i == trk ? 0 : (f[i].tatum ? 1 : 2);
+                if (rank == pass) order[m++] = i;
+            }
+        // the families already held keep their slots and weights: a candidate's family its own slot, a proposal its own.
+        // Then across the two, when the metre agrees too: the candidates listing what the tatum proposed (or no longer
+        // listing it) is the same hypothesis, so its weight carries over (mutant 8: it starts again). The same beat with
+        // another metre is another hypothesis
+        bool placed[N + 1] = {false, false, false, false, false};
+        for (int k = 0; k < m; k++) {
+            const Family& y = f[order[k]];
             int slot = -1;
             for (int h = 0; h < n_ && slot < 0; h++)
-                if (!matched[h] && famEq(h_[h].beat, f[i].beat)) slot = h;
-            if (slot >= 0) {
-                matched[slot] = true;
-                if (slot != cur_) {   // the hypothesis being scored keeps its bar until its score is in
-                    h_[slot].beat = f[i].beat;
-                    h_[slot].mult = f[i].mult;
-                    setH2(slot, f[i].h2);
-                }
-            } else {
-                if (n_ < N) {
-                    slot = n_++;
-                } else {   // the weakest one not in this decision, not the tracker's, the chosen or the scored
-                    for (int h = 0; h < n_; h++) {
-                        if (matched[h] || h == trk_ || h == arg_ || h == cur_) continue;
-                        if (slot < 0 || h_[h].lw < h_[slot].lw) slot = h;
-                    }
-                    if (slot < 0) continue;
-                }
-                matched[slot] = true;
-                Hyp& y = h_[slot];
-                y.beat = f[i].beat;
-                y.mult = f[i].mult;
-                y.startQ4 = (uint16_t)(frame * Q4);
-                y.off = 0;
-                setH2(slot, f[i].h2);
-                const float pi = priorBase(i == trk) * (BC_MUTANT == 5 ? 1.0f : h2(slot));
-                // the first decision: every family at its prior; later, at the share fixed share switches to it with
-                const float a = first ? 1.0f : alpha(trackerCycleF);
-                y.lw = a > 0.0f ? logf(a * pi) : LW_FLOOR;
-                if (y.lw < LW_FLOOR) y.lw = LW_FLOOR;
+                if (!matched[h] && tatum(h) == y.tatum && famEq(h_[h].beat, y.beat)) slot = h;
+            for (int h = 0; h < n_ && slot < 0 && BC_MUTANT != 8; h++)
+                if (!matched[h] && h != cur_ && famEq(h_[h].beat, y.beat) && (beats(h) % 3 == 0) == y.triple) slot = h;
+            if (slot < 0) continue;
+            placed[k] = matched[slot] = true;
+            if (slot != cur_) {   // the hypothesis being scored keeps its bar until its score is in
+                h_[slot].beat = y.beat;
+                h_[slot].mult = (uint8_t)(y.mult | (y.tatum ? TATUM : 0));
+                setH2(slot, y.h2);
             }
-            if (i == trk) newTrk = (uint8_t)slot;
+            if (order[k] == trk) newTrk = (uint8_t)slot;
+        }
+        // then the new ones enter
+        for (int k = 0; k < m; k++) {
+            if (placed[k]) continue;
+            const Family& f1 = f[order[k]];
+            const bool isTrk = order[k] == trk;
+            const int slot = n_ < N ? n_++ : weakest(matched, newTrk != NONE ? newTrk : trk_, isTrk || f1.tatum);
+            if (slot < 0) continue;
+            matched[slot] = true;
+            Hyp& y = h_[slot];
+            y.beat = f1.beat;
+            y.mult = (uint8_t)(f1.mult | (f1.tatum ? TATUM : 0));
+            y.startQ4 = (uint16_t)(frame * Q4);
+            y.off = 0;
+            setH2(slot, f1.h2);
+            const float pi = priorBase(isTrk) * (BC_MUTANT == 5 ? 1.0f : h2(slot));
+            // the first decision: every family at its prior; later, at the share fixed share switches to it with
+            const float a = first ? 1.0f : alpha(trackerCycleF);
+            y.lw = a > 0.0f ? logf(a * pi) : LW_FLOOR;
+            if (y.lw < LW_FLOOR) y.lw = LW_FLOOR;
+            if (isTrk) newTrk = (uint8_t)slot;
         }
         trk_ = newTrk;
         merge();
@@ -318,7 +359,7 @@ public:
         for (int h = 0; h < n_; h++) {
             Hyp& y = h_[h];
             const float s16 = y.beat * 0.25f * (float)Q4;
-            const int bar16 = 4 * (int)y.mult;
+            const int bar16 = 4 * beats(h);
             if (!(s16 > 0.5f) || bar16 <= 0) continue;
             const float d = (float)(int16_t)(uint16_t)(y.startQ4 - sT);
             int k = (int)floorf(d / s16 + 0.5f) % bar16;
@@ -363,15 +404,29 @@ public:
     }
 
 private:
+    enum : uint8_t { BEATS = 0x7F, TATUM = 0x80 };   // Hyp::mult (a bar is at most 24 beats: canonical beats are >= 20)
     enum : uint8_t { F_ON = 1, F_PASS_B = 2, RR_SHIFT = 2, RR_MASK = 3 << 2 };
     int rr() const { return (flags_ & RR_MASK) >> RR_SHIFT; }
     struct Hyp {
         float beat = 0.0f;       // canonical, frames
         float lw = 0.0f;         // log-weight (normalised at each cycle report)
         uint16_t startQ4 = 0;    // the start of its cycle not yet scored, Q4 frames mod 2^16
-        uint8_t mult = 0;        // the bar's beats
+        uint8_t mult = 0;        // the bar's beats (BEATS), and TATUM: entered as the tatum's proposal
         uint8_t off = 0;         // whole 16ths from the tracker's cycle start at the last report, modulo the bar
     };
+
+    // The slot a new family takes when all are full: the lightest one not in this decision, never the tracker's (trk), the
+    // chosen or the scored. must (the tracker's family, the tatum's proposal): then the lightest in this decision, so
+    // one of the four always gives way. -1: none.
+    int weakest(const bool* matched, uint8_t trk, bool must) const {
+        int slot = -1;
+        for (int pass = 0; pass < (must ? 2 : 1) && slot < 0; pass++)
+            for (int h = 0; h < n_; h++) {
+                if ((pass == 0 && matched[h]) || h == trk || h == arg_ || h == cur_) continue;
+                if (slot < 0 || h_[h].lw < h_[slot].lw) slot = h;
+            }
+        return slot;
+    }
 
     // Hypotheses with the same bar merge ("HYPOTHESES"): log-weights summed (log-sum-exp), the tracker's slot kept,
     // else the heavier; the slot being scored waits for its score (its bar is the scored one until then).

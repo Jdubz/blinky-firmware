@@ -1597,9 +1597,9 @@ void AudioTracker::barCycleDecision(float cycleF) {
             k.multiplier == acfBestMultiplier_ && k.derived == acfBestDerived_ && k.source == acfBestSource_)
             decided = c;
     }
-    BarCycle::Family f[BarCycle::N];
+    BarCycle::Family f[BarCycle::N + 1];   // and the tatum's own (BarCycle::propose)
     int trk = -1;
-    const int nf = BarCycle::collapse(cs, acfNumCands_, decided, f, trk);
+    int nf = BarCycle::collapse(cs, acfNumCands_, decided, f, trk);
     for (int i = 0; i < nf; i++) {
         float d = 0.0f, var = 0.0f;
         acfMetre(f[i].beat, d, var);
@@ -1609,6 +1609,12 @@ void AudioTracker::barCycleDecision(float cycleF) {
         const float w = TatumPeriod::factor(barTau_, f[i].beat);
         BLINKY_ASSERT_ONCE(w > 0.0f && w <= 1.0f, "[FALLBACK] H2's factor outside (0, 1]: read as 1");
         f[i].h2 = w > 0.0f && w <= 1.0f ? w : 1.0f;
+    }
+    if (barTau_.have && BarCycle::propose(f, nf, Tatum::vote(barTau_.tau), f[nf])) {
+        // its beat measured at bar length: a 2% error smears the fold it is scored by
+        const float b = BarCycle::canonical(rhythmSignals_.tatumWindow().refined(f[nf].beat));
+        if (b > 0.0f) f[nf].beat = b;
+        nf++;
     }
     rhythmSignals_.onBarDecision(signalFrame_, f, nf, trk, cycleF);
 }

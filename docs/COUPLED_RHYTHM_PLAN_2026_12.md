@@ -99,7 +99,7 @@ Everything else is reported only:
 
 *C. Judge the whole, then decide:*
 - Infrastructure, built 2026-12-26: the shadow stream (§5.3i). Each chip streams every pattern-lock expert's prediction and the lock's own target events per cycle, and the C++ replay scores any expert, or later any combination, offline on the chips' real inputs.
-- Design 1 (owner-approved 2026-12-26; §5.3-D1): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Built and tested 2026-12-26. Its synthetic gate fails 1 of 13 scenarios (A B A's return, which today's tracker fails too), so its host screen is blocked; §5.3-D1 has the mechanism. Design 2 (the verifier's weights refit for recall) follows.
+- Design 1 (owner-approved 2026-12-26; §5.3-D1): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Built and tested 2026-12-26. The hi-hat grid proposes a family too (owner, same day). Its synthetic gate still fails 1 of its scenarios (A B A's return: 0.850–0.875 against 0.90, which today's tracker fails too), so its host screen is blocked; §5.3-D1 has the mechanism. Design 2 (the verifier's weights refit for recall) follows.
 - The full coupled system against today: host, then both chips.
 - Then leave-one-out from the full system, every feature and coupling (§4.28's contribution study generalised to signals). What the whole loses without an item is its value.
 - Retirement is decided on that evidence, item by item, by the owner.
@@ -3746,12 +3746,35 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
     - So between the 4-beat bar and the 3:2 family's 6-beat bar, there is about one weighted snare a bar of evidence, against fixed share's α a report.
     - Where the tracker sat in the wrong family, the weights settled near 0.5 / 0.4: A5 0.807–0.820, 50% drops seed 0 0.675. The 15 s break failed on seed 0 at 0.852, before this and the twins' merge.
     - The hats' grid tells the families apart: a 3:2 family's beat weighs below 1e-6 there, read as 1/16. With it wired, all three pass at 1.000.
-- **Why A B A's return still fails** (traced in the bar dumps; no constant was tuned). Design 1 can only take a family the tracker's candidates offer.
+- **Why A B A's return fails without the tatum's proposal** (the amendment below adds it; traced in the bar dumps; no constant was tuned). Design 1 can only take a family the tracker's candidates offer.
   - The true family is absent from them until the ACF's 792 frames (12.7 s) have turned over: until 11.2 s into the section. Today is wrong for that time too (0.875, below the gate itself).
   - H2's tatum moves to the true family at 4.6 s, but no hypothesis carries that family yet. A 3-beat bar of it appears at 5.8 s and is the same bar as the old one, so it merges into it.
   - Design 1 then follows the tracker 2.1 s after the family enters at α π (0.725–0.750).
   - The gate's 8 s is shorter than the tracker's memory, for today as well as for Design 1. Passing it needs hypotheses from outside the tracker's candidates, such as the tatum's own family. The approved design reads H2 only as a prior factor.
 - **Not built:** `pl_study --screen barcycle`, the screen pre-registered above. It is left until the gate passes, so that it is built against the design it measures.
+
+**Amendment: the tatum proposes a family (owner, 2026-12-26: "let Design 1 use the hi-hat grid too"; written before its first run).**
+- **The rule.** At a decision whose snapshot has a tatum, the tatum's own family (the canonical level of its vote, ×1/×2/×4) enters as a hypothesis with the duple bar, unless one of the decision's kept families is already that beat with a duple bar. At most one is proposed a decision.
+- **Why the duple bar, without Davies & Plumbley's test.** Their test reads the ACF, which still holds the previous 12.7 s. In A B A it calls the returning beat triple, and that 3-beat bar is the old family's bar, so the two merge and nothing new enters. The triple reading keeps its own slot when the ACF lists it. The proposal adds the reading that has none, and the prequential score decides between them. Where a 3/4's family is already listed as triple, the duple bar competes with it from α π (the 3/4 gate covers this).
+- **Its weight.** It enters at α π like any new family, with the prior of a family that isn't the tracker's, and H2's factor 1 (it is the tatum's family). When the ACF later lists the same bar, the merge makes them one hypothesis.
+- **Slots.** Families already held are matched first. Then the tracker's enters, then the proposal, then the rest by score. The first two always get a slot, because at most three are protected (the tracker's, the chosen, the one being scored).
+- **What it doesn't do.** It sets no tempo, phase or tracker period. With no tatum nothing is proposed. R6 is unchanged (a spare bit of the hypothesis's beats marks it).
+- **Its risk** is H2's (§4.16): a swung or triplet hat puts the vote at 4/3 of the beat, so the proposal is a wrong family with a favoured prior.
+- **Gates, set before the run:** every scenario above at its share, A B A's return included. Two additions:
+  - `swing` (the breakbeat at 140 BPM with shuffled 8th hats, on the triplet): in every seed, not below the same build without the proposal (mutant 7).
+  - Mutant 7 (no proposal: the design as first built) must fail A B A.
+- **First run (2026-12-26): A B A's return still fails, 0.625–0.750** (mutant 7: 0.725–0.750). Every other scenario passes at 1.000, `swing` included.
+  - **The proposal enters 1.9 s into the return,** 9 s before the tracker's candidates hold the family. But its beat is 26.36–26.49 frames where the truth is 26.79, up to 1.6% short, so its bar is 105.4–106 frames where the truth is 107.1.
+  - That is more than a frame an epoch, so the fold smears and the proposal scores −0.0005 a cycle. The same family at the exact beat scores −0.42 at 12.2 s and −0.35 at 14.8 s.
+  - **The cause:** τ is read at lags of at most 20 frames. That is enough for H2's 4% family test, which is all it was built for, and not for a fold's period.
+- **The fix, written before the second run:** the proposal's beat is measured again at two and four beats in the same 4.1 s window (`Tatum::refined`), the refinement `compute()` already makes at τ's multiples carried up to the bar. τ, `tatumOk` and the vote don't read it. The gates are unchanged.
+- **Second run: 0.625, 0.850, 0.700, 0.650.** The proposal's beat now reads 26.76 from 3.2 s, and it earns −0.21 to −0.51 a cycle from 9 s. On seed 0, when the candidates listed the same family at 9.9 s, the proposal (weight 0.33) was evicted and the family started again at 0.04. **A defect in the slot matching,** fixed before the third run: the same beat with the same metre is one hypothesis whichever listed it, so its weight carries over (mutant 8: it starts again).
+- **Third run: the gate still fails. A B A's return scores 0.875, 0.850, 0.850, 0.850 (seeds 0–3) against ≥ 0.90.** The host screen stays blocked and `barcycle` stays off.
+  - **What the proposal gained:** the design without it (mutant 7) scores 0.750, 0.750, 0.725, 0.750. Today's tracker scores 0.875 on every seed, so Design 1 is level with it on one seed and one beat in 40 below on three.
+  - **Everything else passes:** the other 12 scenarios in every seed, and `swing` at 1.000, equal to mutant 7's build.
+  - **What is left is evidence, not a slot.** The returning family is held from about 3 s with the right bar, but its fold first earns a real score at about 9 s (−0.21) and it takes over at about 11.5 s. The gate asks for it from 8 s. The old bar is six of the new one's 8ths, so it goes on predicting the snares and keeps earning too (−0.16 to −0.27 a cycle).
+  - **Not done:** a faster learning rate, a larger α or a favoured prior would likely pass it. Each would be a constant fitted to this one scenario. The gate and its 8 s are unchanged.
+  - **Checks:** units at −O1 and −Ofast under UBSan, BC mutants 1–8 and tatum mutants 1–10 caught. The nRF audio stack is unchanged (812 B spare) and the filter is still 64 B. The refinement's unit check first asked for 0.3% and is set at 0.5%: a 10.7-frame grid read 0.42% (the vote alone: 2.50%).
 
 ### 5.4 Loops: each one and why it is safe
 

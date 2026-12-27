@@ -115,6 +115,32 @@ public:
         return true;
     }
 
+    // A beat of about `beat` frames (> 0; the vote) measured again at two and four beats, the lags within half the
+    // window: compute()'s own refinement (the error divides by the multiple) carried past TAU_MAX. An 8th of 13.39
+    // frames reads up to 2% short from lags of at most 20; over a bar that is a frame or more an epoch, and a fold at
+    // that bar smears. Each step looks for the peak within REFINE_REACH lags of the last estimate's multiple and stops
+    // where there is none. For Design 1's proposal only (BarCycle.h): tau, ok and the vote don't read it. The window
+    // must be full.
+    static constexpr int REFINE_REACH = 2;
+    float refined(float beat) const {
+        if (TATUM_MUTANT == 10 || !full()) return beat;   // mutant 10: the vote as it is
+        const R r(*this);
+        if (!(r.c0 >= ZERO_LAG_MIN)) return beat;
+        for (int m = 2; m <= 4; m *= 2) {
+            const int c = static_cast<int>(floorf(static_cast<float>(m) * beat + 0.5f));
+            if (c + REFINE_REACH + 1 > WINDOW / 2) break;
+            float v[2 * REFINE_REACH + 3];
+            const int l0 = c - REFINE_REACH - 1;
+            for (int i = 0; i < 2 * REFINE_REACH + 3; i++) v[i] = r.unbiased(l0 + i);
+            int k = 1;
+            for (int i = 2; i <= 2 * REFINE_REACH + 1; i++)
+                if (v[i] > v[k]) k = i;
+            if (!(v[k] > 0.0f && v[k] > v[k - 1] && v[k] >= v[k + 1])) break;
+            beat = (static_cast<float>(l0 + k) + vertex(v[k - 1], v[k], v[k + 1])) / static_cast<float>(m);
+        }
+        return beat;
+    }
+
     // P halved until it is at most REDUCE_MAX (exact: halving a float is exact). P > 0.
     static float reduce(float P) {
         while (P > REDUCE_MAX && TATUM_MUTANT != 6) P = P / 2.0f;
@@ -159,6 +185,11 @@ public:
                 done[L >> 3] |= static_cast<uint8_t>(1u << (L & 7));
             }
             return r[L];
+        }
+        // r at any lag below the window's length, not kept (refined() reads past LAG_MAX).
+        float unbiased(int L) const {
+            const float n = static_cast<float>(WINDOW);
+            return (centered(L) / (n - static_cast<float>(L))) / (c0 / n);
         }
         // C[L] in source units^2: SlidingAcf::centered's operations on from-scratch sums (exact in int64).
         float centered(int L) const {
@@ -219,7 +250,9 @@ public:
     }
     // The peak lag of the parabola through r(lag - 1), r(lag), r(lag + 1), its offset clamped to +-0.5.
     static float parabola(R& r, int lag) {
-        const float a = r.at(lag - 1), b = r.at(lag), c = r.at(lag + 1);
+        return static_cast<float>(lag) + vertex(r.at(lag - 1), r.at(lag), r.at(lag + 1));
+    }
+    static float vertex(float a, float b, float c) {
         const float den = a - 2.0f * b + c;
         float delta = 0.0f;
         if (fabsf(den) > 1e-6f) {
@@ -227,7 +260,7 @@ public:
             if (delta < -0.5f) delta = -0.5f;
             if (delta > 0.5f) delta = 0.5f;
         }
-        return static_cast<float>(lag) + delta;
+        return delta;
     }
 
 private:

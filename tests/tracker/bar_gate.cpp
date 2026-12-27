@@ -29,9 +29,12 @@
 //   aba     breakbeat at 140 BPM (15 bars), four-on-the-floor at 93.33 BPM (10 bars: the 3:2 family), breakbeat again
 //           (15 bars): >= 0.90 in each section from 8 s after its start
 //
+//   swing   breakbeat at 140 BPM with shuffled 8th hats (on the triplet: the tatum's vote is 4/3 of the beat), 60 s: not
+//           below the --against build (the filter without the tatum's proposal, mutant 7) from 15 s; no share of its own
+//
 //   g++ -std=c++17 -O2 -Itests/tracker tests/tracker/bar_gate.cpp -o build/bar_gate
 //   build/bar_gate --harness build/tracker_harness [--only a1,aba] [--seeds 0,1,2,3] [--expect pass|fail] [--keep DIR]
-//     [--jobs N]
+//     [--jobs N] [--against HARNESS]   (--against: every judged window also at least that build's share)
 // Exit 0 when the verdict (every scenario and seed passes) is the expected one (default pass), 1 otherwise or on any
 // harness failure (the harness's own invariants included).
 
@@ -249,6 +252,19 @@ Scenario build(const std::string& name, uint64_t seed) {
         b.bars(BREAKBEAT, 140, 15);
         sc.pcm = b.render();
         sc.windows = {{15.0, brk, beatF(140), false}, {back + 4.0, 70.0, beatF(140), false}};
+    } else if (name == "swing") {
+        Builder b(60.0, seed);
+        const double beat = 60.0 / 140.0;
+        for (double t = 0.0; t < 60.0; t += beat) {
+            b.hit(b.H, t);
+            b.hit(b.H, t + beat * 2.0 / 3.0);
+        }
+        Pattern p = BREAKBEAT;
+        p.H.clear();
+        b.bars(p, 140, 35);
+        sc.pcm = b.render();
+        sc.windows = {{15.0, 60.0, beatF(140), false}};
+        sc.minShare = 0.0;
     } else if (name == "aba") {
         Builder b(77.2, seed);
         b.bars(BREAKBEAT, 140, 15);
@@ -340,13 +356,13 @@ Share judge(const std::string& dump, const Scenario& sc) {
 struct Result {
     std::string name;
     int seed;
-    Share s;
+    Share s, other;   // other: the --against build's
     bool pass = false;
     std::string error;
 };
 
 Result runOne(const std::string& harness, const std::string& name, int seed, const std::string& dir,
-              const std::vector<std::string>& extra) {
+              const std::vector<std::string>& extra, const std::string& against) {
     Result r;
     r.name = name;
     r.seed = seed;
@@ -368,6 +384,20 @@ Result runOne(const std::string& harness, const std::string& name, int seed, con
             if (r.s.wn[k] < 5) throw std::runtime_error("fewer than 5 cycle reports in a judged window");
             r.pass = r.pass && static_cast<double>(r.s.wd1[k]) / r.s.wn[k] >= sc.minShare - 1e-12;
         }
+        if (!against.empty()) {   // not below the other build in any judged window
+            argv[0] = against;
+            argv[2] = base + ".against.csv";
+            argv[7] = "--bar-dump=" + base + ".against.bar";
+            const gate::Run o = gate::run(argv, base + ".against");
+            if (o.exitCode != 0)
+                throw std::runtime_error("--against exit " + std::to_string(o.exitCode) + ": " + o.err.substr(0, 2000));
+            r.other = judge(base + ".against.bar", sc);
+            for (size_t k = 0; k < r.s.wn.size(); k++) {
+                if (r.other.wn[k] < 5) throw std::runtime_error("--against: fewer than 5 cycle reports in a window");
+                r.pass = r.pass && static_cast<double>(r.s.wd1[k]) / r.s.wn[k] >=
+                                       static_cast<double>(r.other.wd1[k]) / r.other.wn[k] - 1e-12;
+            }
+        }
     } catch (const std::exception& e) {
         r.error = e.what();
     }
@@ -376,7 +406,7 @@ Result runOne(const std::string& harness, const std::string& name, int seed, con
 
 int usage(const char* a0) {
     std::fprintf(stderr,
-                 "usage: %s --harness PATH [--only a,b] [--seeds 0,1,2,3] [--expect pass|fail] [--keep DIR] [--jobs N] "
+                 "usage: %s --harness PATH [--only a,b] [--seeds 0,1,2,3] [--expect pass|fail] [--keep DIR] [--jobs N] [--against PATH] "
                  "[--harness-arg ARG]...\n",
                  a0);
     return 2;
@@ -393,7 +423,7 @@ std::vector<std::string> split(const std::string& v) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string harness, expect = "pass", keep;
+    std::string harness, expect = "pass", keep, against;
     std::vector<std::string> only = {"bb120", "bb140", "bb160", "bb180", "a1",    "a6",  "waltz",
                                      "a5",    "drop30", "drop50", "level", "break", "aba"};
     std::vector<int> seeds = {0, 1, 2, 3};
@@ -406,6 +436,7 @@ int main(int argc, char** argv) {
         if (k == "--harness") harness = v;
         else if (k == "--expect") expect = v;
         else if (k == "--keep") keep = v;
+        else if (k == "--against") against = v;
         else if (k == "--only") only = split(v);
         else if (k == "--jobs") jobs = std::max(1, std::stoi(v));
         else if (k == "--harness-arg") extra.push_back(v);
@@ -439,7 +470,7 @@ int main(int argc, char** argv) {
                     if (next >= todo.size()) return;
                     i = next++;
                 }
-                res[i] = runOne(harness, todo[i].first, todo[i].second, dir, extra);
+                res[i] = runOne(harness, todo[i].first, todo[i].second, dir, extra, against);
             }
         });
     for (auto& t : pool) t.join();
@@ -460,6 +491,11 @@ int main(int argc, char** argv) {
                 per += b;
             }
         if (!per.empty()) per += "]";
+        if (r.other.n) {
+            char b[48];
+            std::snprintf(b, sizeof b, ", against %.3f", static_cast<double>(r.other.d1) / r.other.n);
+            per += b;
+        }
         std::printf("BAR %-7s seed %d: D1 %.3f (%d/%d), today %.3f%s: %s\n", r.name.c_str(), r.seed,
                     static_cast<double>(r.s.d1) / r.s.n, r.s.d1, r.s.n, static_cast<double>(r.s.today) / r.s.n,
                     per.c_str(), r.pass ? "PASS" : "FAIL");

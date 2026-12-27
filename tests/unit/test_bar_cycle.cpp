@@ -24,10 +24,15 @@
  *   8. The output: softBarF is today's bar for the tracker's family (within 4%) and the hypothesis's otherwise; K_soft
  *      tiles a 96-frame bar over a 192-frame cycle (bins 5, 53, 101 and 149), lastMultiple() 0.
  *
- * Must-fail mutants (BC_MUTANT 1-6, BarCycle.h; CI builds this file once per mutant and requires a failure):
+ *   9. The tatum's proposal (propose()): its canonical beat, the duple bar, none when a kept family is that beat duple or
+ *      there is no tatum, still made beside a triple one; it enters at alpha x pi, keeps its slot beside the triple
+ *      reading of its beat, always gets one with every slot full (the tracker's too), and joins the duple bar once the
+ *      tracker's candidates list it.
+ *
+ * Must-fail mutants (BC_MUTANT 1-8, BarCycle.h; CI builds this file once per mutant and requires a failure):
  *   1 the scored cycle inside its own fold (case 7, the moved hit), 2 hard events (case 7 at p = 0.5), 3 no octave
  *   collapse (case 1), 4 alpha = 0 (cases 3 and 5), 5 a flat prior (case 3), 6 the target from the biased picker's
- *   onsets (case 7).
+ *   onsets (case 7), 7 the tatum never proposes, 8 no hand-over (case 9).
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_bar_cycle.cpp -o build/test_bar_cycle
  */
@@ -92,6 +97,7 @@ static BarCycle::Family fam(float beat, bool tri = false) {
     f.src = 0;
     f.bestMult = 1;
     f.triple = tri;
+    f.tatum = false;
     f.mult = BarCycle::barBeats(beat, tri);
     return f;
 }
@@ -246,6 +252,82 @@ static void testTrackerSlot() {
     CHECK(t >= 0 && near(c.beat(t), 26.0) && c.count() == 4, "the tracker's new family has a slot: %d (beat %g)", t,
           t >= 0 ? (double)c.beat(t) : -1.0);
     CHECK(near(c.beat(3), 28.0), "the scored slot kept (%g)", (double)c.beat(3));
+}
+
+// --- 9 ---
+static void testProposal() {
+    BarCycle::Family p;
+    const BarCycle::Family old[] = {fam(40.2f), fam(26.8f, true)};
+    // the vote 13.4 (a 16th grid's 8ths at 140 BPM): canonical beat 26.8, four beats
+    CHECK(BarCycle::propose(old, 2, 13.4f, p) && near(p.beat, 26.8) && p.mult == 4 && !p.triple && p.tatum && p.h2 == 1.0f,
+          "proposed beside the triple reading: beat %g x %d", (double)p.beat, p.mult);
+    CHECK(BarCycle::propose(old, 1, 13.4f, p), "proposed: no family at that beat");
+    CHECK(!BarCycle::propose(old, 2, 20.1f, p), "a kept duple family (40.2): nothing to propose");
+    CHECK(!BarCycle::propose(old, 2, 0.0f, p), "no tatum");
+    // A B A's return: the old family (161 frames) the tracker's; the triple reading of the new beat merges into it; the
+    // proposal (107 frames) enters beside it at alpha x pi (the tracker's cycle 160.8: alpha 0.1608, pi 1/6)
+    BarCycle c;
+    c.setOn(true);
+    c.onDecision(0, old, 1, 0, 160.8f);
+    BarCycle::Family f[] = {fam(40.2f), fam(26.8f, true), fam(26.8f)};
+    f[2].tatum = true;
+    c.onDecision(100, f, 3, 0, 160.8f);
+    int t = -1;
+    for (int h = 0; h < c.count(); h++)
+        if (c.tatum(h)) t = h;
+    CHECK(c.count() == 2 && t >= 0 && near(c.barF(t), 107.2, 1e-3) && c.beats(t) == 4 &&
+              near(c.logWeight(t), std::log(0.1608 / 6.0), 1e-4),
+          "the proposal's slot: %d hypotheses, slot %d", c.count(), t);
+    // the same proposal keeps its slot and weight
+    if (t >= 0) BarCycleTest::setLw(c, t, -1.0f);
+    c.onDecision(200, f, 3, 0, 160.8f);
+    CHECK(c.count() == 2 && t >= 0 && c.tatum(t) && near(c.logWeight(t), -1.0), "held at the next decision");
+    // the tracker moves to that beat, duple: one hypothesis with it, the tracker's
+    const BarCycle::Family g[] = {fam(26.8f), fam(40.2f)};
+    c.onDecision(300, g, 2, 0, 160.8f);
+    const int k = c.trackerFamily();
+    CHECK(c.count() == 2 && k >= 0 && near(c.beat(k), 26.8) && c.beats(k) == 4 && !c.tatum(k) &&
+              near(c.logWeight(k), -1.0),
+          "joined with the tracker's: %d hypotheses, tracker %d", c.count(), k);
+    // the hand-over with every slot full: a heavy proposal the candidates now list keeps its slot and weight, and back
+    // again when they no longer list it
+    {
+        BarCycle e;
+        e.setOn(true);
+        BarCycle::Family x[] = {fam(40.2f), fam(33.5f), fam(30.1f), fam(26.8f)};
+        x[3].tatum = true;
+        e.onDecision(0, x, 4, 0, 32.0f);
+        int s = -1;   // the proposal's slot (it enters before the rest)
+        for (int h = 0; h < e.count(); h++)
+            if (e.tatum(h)) s = h;
+        CHECK(e.count() == 4 && s >= 0, "every slot full, one the proposal's (%d)", s);
+        if (s < 0) return;
+        BarCycleTest::setLw(e, s, -0.7f);
+        x[3].tatum = false;
+        e.onDecision(100, x, 4, 0, 32.0f);
+        CHECK(e.count() == 4 && near(e.beat(s), 26.8) && !e.tatum(s) && near(e.logWeight(s), -0.7),
+              "handed to the candidates' family: weight %g", (double)e.logWeight(s));
+        x[3].tatum = true;
+        e.onDecision(200, x, 4, 0, 32.0f);
+        CHECK(e.count() == 4 && e.tatum(s) && near(e.logWeight(s), -0.7), "and back: weight %g", (double)e.logWeight(s));
+    }
+    // every slot full and in this decision, the tracker's family new and last, slot 3 being scored: the tracker's and
+    // the proposal both enter, the chosen and the scored stay
+    BarCycle d;
+    d.setOn(true);
+    const BarCycle::Family a[] = {fam(32.0f), fam(24.0f), fam(21.0f), fam(28.0f)};
+    d.onDecision(0, a, 4, 0, 32.0f);
+    BarCycleTest::setCur(d, 3);
+    BarCycle::Family b[] = {fam(24.0f), fam(21.0f), fam(28.0f), fam(36.0f), fam(26.0f)};
+    b[4].tatum = true;
+    d.onDecision(100, b, 5, 3, 32.0f);
+    int q = -1;
+    for (int h = 0; h < d.count(); h++)
+        if (d.tatum(h)) q = h;
+    const int u = d.trackerFamily();
+    CHECK(d.count() == 4 && u >= 0 && near(d.beat(u), 36.0) && q >= 0 && near(d.beat(q), 26.0) &&
+              near(d.beat(3), 28.0) && d.chosen() == 0 && near(d.beat(0), 32.0),
+          "both enter with every slot full: tracker %d, proposal %d", u, q);
 }
 
 // --- 4 ---
@@ -417,6 +499,7 @@ int main() {
     testBars();
     testWeights();
     testTrackerSlot();
+    testProposal();
     testFallback();
     testReturn();
     testPhase();
