@@ -3968,6 +3968,24 @@ Bold survives Benjamini–Hochberg at 0.05.
 
 **From here:** no nRF52840 number is taken with `plshadow` on. The nRF52840's half is to be rerun without it before anything is decided there.
 
+**The audit after the chip job (2026-12-27, the owner's question: are the features a loss, or built wrong?).** Host, the chips' pace, the 18 reviews; a scratch study (every on/off combination of Design 1 and H2 under K_gate, K_soft and K_snare, and an oracle: K_soft folding on the labels' bar). The known rows reproduce the record.
+
+| PL_f, mean [95% CI] | Clean | ESP32-S3 recordings | nRF52840 recordings |
+|---|---|---|---|
+| The true bar on K_gate (the ceiling) | +0.043 [+0.010, +0.085] | +0.028 [+0.004, +0.060] | +0.035 [+0.004, +0.076] |
+| Design 1 on K_gate | +0.028 [+0.006, +0.054] | +0.017 [−0.005, +0.050] | −0.004 [−0.026, +0.011] |
+| The same two without dnb-energetic-breakbeat | +0.034 / +0.020 | +0.015 / +0.003 | +0.022 / +0.005 |
+| H2 on K_gate | +0.007 [−0.003, +0.020] | +0.008 [−0.004, +0.022] | +0.007 [−0.004, +0.021] |
+
+- **The goal is right and mostly unreached through the mics.** Knowing the bar is worth something on every source; Design 1 finds most of it on clean audio only.
+- **H2 doesn't starve Design 1.** K_gate reads K_soft on as many cycles with H2 as without (0.50 → 0.48 clean, 0.46 → 0.49, 0.47 → 0.48).
+- **The suspect: scores that land at different times.** Each hypothesis is scored at the end of its own bar, with a loss measured from the no-hit forecast, so any useful fold gains weight when its score lands and the others wait for theirs. Fixed share pulls the weights together in between. On the recordings the mean lead is 3.1–3.3 nats and one score's p90 is 3.3 nats, and 77–81% of the chosen bar's changes go to the hypothesis scored last (72% clean).
+
+**The change (written before it is run).** The specialists' update (Freund, Schapire, Singer & Warmuth, STOC 1997: experts that don't predict at every step are compared only with the mixture over the steps where they do): a landing score moves its hypothesis by −η (loss − m × bar), with m the weighted mean of the hypotheses' last loss rates per frame (its own included). A fold as good as the mixture doesn't move. No constant is added or changed.
+- **The mechanism is confirmed** if the chosen bar's changes a minute fall and its true-family share on K_soft's cycles rises, on all three sources.
+- **It is worth building properly** if, besides, Design 1 on K_gate so changed keeps 5.3-D1's rule on clean audio (mean > 0, at most 3 tracks down by more than 0.05) and has a mean above 0 on both chips' recordings without dnb-energetic-breakbeat, and above today's Design 1 on both.
+- Otherwise the design's fault isn't this one, and this is recorded as such. The 18 tracks have been read many times; a pass here only earns a chip job.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
