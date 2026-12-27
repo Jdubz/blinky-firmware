@@ -4032,6 +4032,26 @@ The firmware's bass-flux picker (the kick events, before the kick evidence rejec
 - The kick evidence keeps few of these events: on the missed kicks 22 of the 190 on the S3 and 26 of the 230 on the nRF52840.
 - **Next, if taken up:** let a bass-flux event start a candidate for the hit score beside the main picker's, so the score decides, with its rule written first (kick recall up, drum F not down, lock not down). It should help edm-trap-electro most and dubstep-edm-halftime partly.
 
+**Bass candidates (2026-12-27, the owner: "go ahead with the bass detector test").** A kick event of the bass-flux picker starts a hit-score candidate when the un-biased main picker has none within 2 frames. It is scored at its own frame by the hit score as shipped (its strength feature is the onset activation there), on a read-only copy of the normaliser, so no existing candidate or score can move; a main candidate in the next 2 frames takes its place.
+
+Counted first (descriptive, before the rule; all 18 tracks; a hit is a labelled kick or snare the main picker missed, false is any other event, doubles of a found hit included, minor hits left out):
+
+| Score at least | Clean: hits / false | S3 recordings | nRF recordings |
+|---|---|---|---|
+| 0 (every event) | 97 / 606 | 264 / 3229 | 304 / 3231 |
+| 0.1 (the vote's cut) | 31 / 34 | 194 / 768 | 254 / 831 |
+| 0.3 | 11 / 3 | 124 / 222 | 177 / 238 |
+| 0.5 | 5 / 1 | 88 / 58 | 118 / 82 |
+
+**The design under test:** (1) every scored bass candidate joins K_soft's and Design 1's train at its frame with its score as the weight, as every main candidate does; (2) one scoring at least 0.5 (more likely a hit than not) is also emitted as an onset, when it is decided, 2 frames late. The 0.5 was set after seeing the table, on these tracks, so only a chip job can confirm it.
+
+**The rule (written before the run).** With bass candidates − without, 18 tracks, today's system otherwise:
+- **Onsets:** drum F's and kick recall's (50 ms) CI low above 0 on both chips' recordings, at today's lag; on clean audio drum F's CI low above −0.01.
+- **Lock:** PL_f's (K_gate, bar null) CI low above −0.01 on all three sources, and at most 3 tracks down by more than 0.05 on each.
+- **With the early vote on in both:** drum F's mean above 0 on both chips' recordings.
+- Reported beside, deciding nothing: snare recall, K_soft alone, Design 1, and the differences without edm-trap-electro (the track with the most to gain). The nRF52840's trance-goa-mantra recording is misaligned; it stays in, for the count.
+- A pass earns a build behind a switch and a chip job. A miss is recorded as such; if only the lock part misses, the emitted onsets alone may be proposed as another design with its own rule.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
