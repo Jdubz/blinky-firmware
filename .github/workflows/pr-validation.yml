@@ -995,6 +995,9 @@ jobs:
         done
         g++ -std=c++17 -O2 -Wall -Wextra -Werror -Wno-psabi -pthread -Icorpus/cpp -Iblinky-things -Itests/tracker \
           tests/tracker/phase_study.cpp -o build/phase_study
+        # Part C's Design 1 screen (plan 5.3-D1): compiled
+        g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -DARDUINO_ARCH_NRF52 -Icorpus/cpp -Iblinky-things -Itests/tracker \
+          tests/tracker/barcycle_study.cpp -o build/barcycle_study
         # 4e's screen (plan 5.3g): vote_study compiled, and its own rules against known answers
         g++ -std=c++17 -O2 -Wall -Wextra -Werror -pthread -Icorpus/cpp -Itests/tracker tests/tracker/vote_study.cpp \
           -o build/vote_study
