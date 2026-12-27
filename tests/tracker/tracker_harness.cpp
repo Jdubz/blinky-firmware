@@ -1689,6 +1689,15 @@ static int rsDriver() {
     return 0;
 }
 
+// An output that couldn't be written whole (a full disk) fails the run: a record cut at a line's end parses.
+static void closeOut(FILE* f) {
+    const bool bad = std::ferror(f) != 0;
+    if (std::fclose(f) != 0 || bad) {
+        std::fprintf(stderr, "an output wasn't written whole\n");
+        std::exit(6);
+    }
+}
+
 int main(int rawArgc, char** rawArgv) {
     if (rawArgc == 2 && std::strncmp(rawArgv[1], "--rs-driver=", 12) == 0) {
         const std::string dir = rawArgv[1] + 12;
@@ -1957,7 +1966,9 @@ int main(int rawArgc, char** rawArgv) {
                 g_plMemBias = static_cast<int>(b);
                 continue;
             }
-            const double v = std::atof(eq + 1);
+            char* vEnd = nullptr;
+            const double v = std::strtod(eq + 1, &vEnd);
+            if (vEnd == eq + 1 || *vEnd != '\0') return usage();
             if (std::strncmp(a, "--nn-cost-us=", 13) == 0) g_nnCostUs = v;
             else if (std::strncmp(a, "--frame-cost-us=", 16) == 0) g_frameCostUs = v;
             else if (std::strncmp(a, "--render-cost-us=", 17) == 0) g_renderCostUs = v;
@@ -2543,26 +2554,26 @@ int main(int rawArgc, char** rawArgv) {
         prevPhase = c.phase;
         prevFrames = frames;
     }
-    std::fclose(out);
-    if (patternOut) std::fclose(patternOut);
-    if (PhaseTrace::out) std::fclose(PhaseTrace::out);
-    if (SignalsTrace::out) std::fclose(SignalsTrace::out);
-    if (SignalsTrace::s3Out) std::fclose(SignalsTrace::s3Out);
-    if (SignalsTrace::plOut) std::fclose(SignalsTrace::plOut);
-    if (SignalsTrace::plMemOut) std::fclose(SignalsTrace::plMemOut);
-    if (SignalsTrace::plGateOut) std::fclose(SignalsTrace::plGateOut);
-    if (SnareDump::out) std::fclose(SnareDump::out);
-    if (SnareDump::fullOut) std::fclose(SnareDump::fullOut);
-    if (SnareDump::restartsOut) std::fclose(SnareDump::restartsOut);
-    if (FrameDump::out) std::fclose(FrameDump::out);
-    if (SignalsTrace::plRecOut) std::fclose(SignalsTrace::plRecOut);
-    if (SignalsTrace::plShadowOut) std::fclose(SignalsTrace::plShadowOut);
-    if (LevelDump::out) std::fclose(LevelDump::out);
-    if (SignalsTrace::barOut) std::fclose(SignalsTrace::barOut);
-    if (AcfTraceDump::out) std::fclose(AcfTraceDump::out);
-    if (RhythmOracle::dump) std::fclose(RhythmOracle::dump);
-    if (TatumFilter::dump) std::fclose(TatumFilter::dump);
-    if (PeriodFamily::dump) std::fclose(PeriodFamily::dump);
+    closeOut(out);
+    if (patternOut) closeOut(patternOut);
+    if (PhaseTrace::out) closeOut(PhaseTrace::out);
+    if (SignalsTrace::out) closeOut(SignalsTrace::out);
+    if (SignalsTrace::s3Out) closeOut(SignalsTrace::s3Out);
+    if (SignalsTrace::plOut) closeOut(SignalsTrace::plOut);
+    if (SignalsTrace::plMemOut) closeOut(SignalsTrace::plMemOut);
+    if (SignalsTrace::plGateOut) closeOut(SignalsTrace::plGateOut);
+    if (SnareDump::out) closeOut(SnareDump::out);
+    if (SnareDump::fullOut) closeOut(SnareDump::fullOut);
+    if (SnareDump::restartsOut) closeOut(SnareDump::restartsOut);
+    if (FrameDump::out) closeOut(FrameDump::out);
+    if (SignalsTrace::plRecOut) closeOut(SignalsTrace::plRecOut);
+    if (SignalsTrace::plShadowOut) closeOut(SignalsTrace::plShadowOut);
+    if (LevelDump::out) closeOut(LevelDump::out);
+    if (SignalsTrace::barOut) closeOut(SignalsTrace::barOut);
+    if (AcfTraceDump::out) closeOut(AcfTraceDump::out);
+    if (RhythmOracle::dump) closeOut(RhythmOracle::dump);
+    if (TatumFilter::dump) closeOut(TatumFilter::dump);
+    if (PeriodFamily::dump) closeOut(PeriodFamily::dump);
     if (costModel) {
         const double secs = time.us / 1e6;
         std::fprintf(stderr, "[COST] loops=%llu sim_s=%.1f fps=%.1f nn_per_s=%.1f nn_cpu=%.0f%%\n",
@@ -2596,8 +2607,8 @@ int main(int rawArgc, char** rawArgv) {
         std::fprintf(stderr, "[HARNESS] %u firmware assert(s) fired during the run (see [ASSERT] lines on stdout)\n", fired);
         return 3;
     }
-    if (SignalsTrace::s5Out) std::fclose(SignalsTrace::s5Out);
-    if (g_verifierOut) std::fclose(g_verifierOut);
+    if (SignalsTrace::s5Out) closeOut(SignalsTrace::s5Out);
+    if (g_verifierOut) closeOut(g_verifierOut);
     {   // the verifier's invariants: every pick settled once or still waiting, and the ring never filled
         const RhythmSignals& vr = tracker.getRhythmSignals();
         uint32_t settled = 0;
@@ -2608,9 +2619,9 @@ int main(int rawArgc, char** rawArgv) {
             return 1;
         }
     }
-    if (SignalsTrace::tatumOut) std::fclose(SignalsTrace::tatumOut);
-    if (SignalsTrace::tatumDecOut) std::fclose(SignalsTrace::tatumDecOut);
-    if (SignalsTrace::pumpOut) std::fclose(SignalsTrace::pumpOut);
+    if (SignalsTrace::tatumOut) closeOut(SignalsTrace::tatumOut);
+    if (SignalsTrace::tatumDecOut) closeOut(SignalsTrace::tatumDecOut);
+    if (SignalsTrace::pumpOut) closeOut(SignalsTrace::pumpOut);
     {
         const Pumping& pm = tracker.getRhythmSignals().pumpingScore();
         if (pm.dropped() || SignalsTrace::pumpViolations) {
@@ -2633,7 +2644,7 @@ int main(int rawArgc, char** rawArgv) {
         return 1;
     }
     if (PhaseCheck::pending) PhaseCheck::fail("the run ended with an event's phase after missing", 0, 0.0, 1.0);
-    if (PhaseCheck::dump) std::fclose(PhaseCheck::dump);
+    if (PhaseCheck::dump) closeOut(PhaseCheck::dump);
     if (g_phaseS5 >= 0) PhaseCheck::summary();
     if (PhaseCheck::violations) {
         std::fprintf(stderr, "[HARNESS] %u phase-s5 invariant violation(s)\n", PhaseCheck::violations);
@@ -2645,7 +2656,7 @@ int main(int rawArgc, char** rawArgv) {
         std::fprintf(stderr, "[HARNESS] %u verifier vote invariant violation(s)\n", VoteCheck::violations);
         return 1;
     }
-    if (TatumPeriodCheck::dump) std::fclose(TatumPeriodCheck::dump);
+    if (TatumPeriodCheck::dump) closeOut(TatumPeriodCheck::dump);
     if (g_tatumPeriod >= 0) TatumPeriodCheck::summary();
     if (TatumPeriodCheck::violations) {
         std::fprintf(stderr, "[HARNESS] %u tatum-period invariant violation(s)\n", TatumPeriodCheck::violations);
@@ -2656,13 +2667,13 @@ int main(int rawArgc, char** rawArgv) {
         std::fprintf(stderr, "[HARNESS] %u pattern bias invariant violation(s)\n", BiasCheck::violations);
         return 1;
     }
-    if (SignalsTrace::slotOut) std::fclose(SignalsTrace::slotOut);
+    if (SignalsTrace::slotOut) closeOut(SignalsTrace::slotOut);
     if (SignalsTrace::slotViolations) {
         std::fprintf(stderr, "[HARNESS] %u slot cache invariant violation(s)\n", SignalsTrace::slotViolations);
         return 1;
     }
-    if (S3Couple::out) std::fclose(S3Couple::out);
-    if (SignalsTrace::voteOut) std::fclose(SignalsTrace::voteOut);
+    if (S3Couple::out) closeOut(S3Couple::out);
+    if (SignalsTrace::voteOut) closeOut(SignalsTrace::voteOut);
     if (g_s3CoupleFrom && (S3Couple::nextReopen != S3Couple::reopens.size() ||
                            S3Couple::nextRestart != S3Couple::restarts.size())) {
         std::fprintf(stderr, "[S3COUPLE] the run ended with replayed entries left: decisions %zu of %zu, restarts %zu of %zu\n",

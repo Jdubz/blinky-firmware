@@ -52,8 +52,10 @@ struct Run {
 
 inline std::string slurp(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error("cannot read " + path);   // two missing files would compare equal
     std::stringstream s;
-    s << f.rdbuf();
+    if (f.peek() != std::ifstream::traits_type::eof()) s << f.rdbuf();
+    if (f.bad()) throw std::runtime_error("cannot read " + path);
     return s.str();
 }
 
