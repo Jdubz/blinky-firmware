@@ -205,8 +205,8 @@ public:
             for (int k = 0; k < nf && f < 0; k++)
                 if (famEq(all[k].beat, b)) f = k;
             if (f < 0) {
-                if (nf == MAX_FAM) continue;
-                f = nf++;
+                if (nf == MAX_FAM && bi != decided) continue;
+                f = nf < MAX_FAM ? nf++ : MAX_FAM - 1;   // full: the tracker's family takes the last (worst) place
                 Family& g = all[f];
                 g.beat = b;
                 g.score = c.score;

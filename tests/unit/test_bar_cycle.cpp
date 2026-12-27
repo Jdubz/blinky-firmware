@@ -113,6 +113,13 @@ static void testFamilies() {
     const BarCycle::Cand cd[] = {cand(30.0f, 1.0f), cand(90.0f, 0.5f, 3)};
     nf = BarCycle::collapse(cd, 2, 0, f, trk);
     CHECK(nf == 1 && trk == 0, "a derived x3: %d families", nf);
+    // more families than MAX_FAM, the tracker's the worst scored: still among the N, last
+    BarCycle::Cand many[16];
+    float b = 20.5f;
+    for (int i = 0; i < 16; i++, b *= 1.042f) many[i] = cand(b, 1.0f - 0.05f * (float)i);
+    nf = BarCycle::collapse(many, 16, 15, f, trk);
+    CHECK(nf == BarCycle::N && trk == BarCycle::N - 1 && near(f[trk].beat, many[15].periodF, 1e-3),
+          "%d families, the tracker's at %d, beat %g", nf, trk, trk >= 0 ? (double)f[trk].beat : 0.0);
     // the canonical range's edge: 20.2 and 39.9 are one level apart within 4%
     CHECK(BarCycle::famEq(BarCycle::canonical(20.2f), BarCycle::canonical(39.9f)), "20.2 and 39.9: one family");
     CHECK(near(BarCycle::canonical(80.0f), 20.0) && near(BarCycle::canonical(10.0f), 20.0) &&
