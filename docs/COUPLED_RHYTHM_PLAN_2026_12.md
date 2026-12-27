@@ -3865,6 +3865,13 @@ Bold rows in this table survive Benjamini–Hochberg at 0.05.
 - **K_soft alone reads better than K_gate in the full system on all three sources,** though only clean audio's CI excludes 0 and that doesn't survive the correction. K_soft's leads have not held on the chips before. The shadow stream scores it in the same chip job at no extra time.
 - **The vote's price:** at today's lag kickR50 falls 0.198 on clean audio and 0.025 on both chips' recordings, snareR50 0.031 to 0.063.
 
+**Amendment, 2026-12-26 (a code review; written before any number on the recordings at the new pace).** Every number above, and 5.3-D1's screen, is superseded: Design 1 had bugs (`BarCycle.h`: bars an octave apart merged, a twin entering again at every decision, a metre flip keeping the other metre's weight, H2's factor kept from an older decision, a proposal refined across the canonical edge at half or twice its bar), and the study stepped the tracker 60 times a second with jitter, where both chips' audio task steps once per mic block (62.5 a second). The rows, the statistics and both rules stay as registered. What changes:
+
+- the pace is the chips' (`--pace chip`), which has no jitter, so there are no seeds: one run a source. `--pace loop60` stays as a robustness check and decides nothing;
+- two hits in consecutive updates are two hits; the true-family share asks for a duple bar; the pattern bias's PL_f row, zero by construction, leaves the BH family and is an identity check;
+- known before the rerun: a reviewer's clean-audio figures at the new pace with the old Design 1 (PL_f about +0.026, drum F about +0.113), and the fixed Design 1 at the old pace (seed 1, PL_f clean +0.031, nRF -0.003, S3 +0.001; the nRF's fall is dnb-energetic-breakbeat alone, +0.187 to -0.155 for Design 1). The recordings at the new pace haven't been read;
+- the synthetic gate still fails on A B A, now in B (0.30 to 0.41 of its reports) instead of A's return (now 1.00): that scenario's four-on-the-floor kick has almost no hit score, so no hypothesis earns anything there, and with no evidence the weights reach the tracker's family only at alpha's 16 s. The old pass in B came from the metre-flip bug, which gave the new bar the old bar's weight.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
