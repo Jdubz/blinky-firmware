@@ -298,6 +298,8 @@ void SerialConsole::registerTrackerSettings() {
     settings_.registerUint8("plmembias", &audioCtrl_->patternLockMemBias, "tracker",
         "K_mem's bias b: memory weights max(H, 1e-3)^-b (plan 5.3; reported only; 0 = equal weights)",
         0, PatternLockSignal::MEM_BIAS_MAX);
+    settings_.registerBool("barcycle", &audioCtrl_->barCycle, "tracker",
+        "Part C Design 1: bar-cycle filter picks K_soft's cycle (reported only; runtime only, off by default)");
     settings_.registerUint8("tatumperiod", &audioCtrl_->tatumPeriod, "tracker",
         "H2, the hi-hat grid as period evidence (plan 5.3h; runtime only): 0 off, 1 the candidates' beat in the tatum's family, 2 the whole period",
         0, TatumPeriod::MODES - 1);
@@ -1438,6 +1440,7 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
         audioCtrl_->patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;   // plan 4.27 (runtime only)
         audioCtrl_->patternLockMemBias = PatternLockSignal::MEM_BIAS;          // plan 5.3 (runtime only)
+        audioCtrl_->barCycle = false;                                          // Part C Design 1 (runtime only)
         audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)
         audioCtrl_->patternLockShadow = false;                                 // plan Part C (runtime only)
         // Pulse detection

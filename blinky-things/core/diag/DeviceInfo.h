@@ -266,6 +266,8 @@ public:
             out.print(a.getRhythmSignals().patternLock().variant());
             out.print(F(",\"plMemBias\":"));
             out.print(a.getRhythmSignals().patternLock().memBias());
+            out.print(F(",\"barCycle\":"));   // Part C's Design 1 (BarCycle.h), the setting barcycle
+            out.print(a.getRhythmSignals().patternLock().barCycle().on() ? 1 : 0);
             // H2, the hi-hat grid as period evidence (plan 5.3h): the setting tatumperiod (0 off, 1 beat, 2 period)
             out.print(F(",\"tatumPeriod\":"));
             out.print(a.tatumPeriod);

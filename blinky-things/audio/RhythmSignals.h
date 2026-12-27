@@ -115,6 +115,7 @@ public:
                   "4e's quantile moves at the snare normaliser's rates");
     static_assert(SlotCache::TOL == FAMILY_TOL, "4b's slots are read in S3's remap family");
     static_assert(SlotCache::SAVE_Q == PatternLockSignal::Q_SOFT, "4b's save gate is the maps' decision point, K_Q's");
+    static_assert(BarCycle::TOL == FAMILY_TOL, "Design 1's families are S1's and S3's");
     static constexpr float T_SWITCH = 4.5f * FPS;      // S1 window (frames)
     static constexpr float FULL_TOL = 0.15f * FPS;     // S1: the window is full once its run spans T_switch - 0.15 s
     // S1 reads at most one decision per S1_MIN_GAP frames (96 ms), so the 48-entry window holds every decision of the
@@ -246,6 +247,15 @@ public:
     void setPatternLockVariant(uint8_t v) { pl_.setVariant(v); }
     void setPatternLockMemBias(uint8_t b) { pl_.setMemBias(b); }
     void setPatternLockOff(int n) { pl_.setLockOff(n); }
+    // Part C's Design 1, the bar-cycle filter for K_soft's cycle (BarCycle.h; the setting barcycle, off by default):
+    // the switch, a decision's families, and each frame's step of the spread fold (scratch as onCycle's).
+    void setBarCycle(bool on) { pl_.setBarCycle(on); }
+    template <class F>
+    void refreshBarH2(F factor) { pl_.refreshBarH2(factor); }
+    void onBarDecision(uint32_t frame, const BarCycle::Family* f, int nf, int trk, float cycleF) {
+        pl_.onBarDecision(frame, f, nf, trk, cycleF);
+    }
+    void onBarFrame(uint32_t frame, float* scratchA, float* scratchB) { pl_.barStep(frame, scratchA, scratchB); }
     // S2's kick+snare vote at a decision (plan 4.6; onDecision's fifth vote): the mode of the merged kick and high-band
     // event intervals, 0 when it abstains. hasEvidence: a kick event at most 2 s back (S1's and S2's evidence gate).
     // Host reads (the harness's --vote-dump, item 8's family series): the chip's own vote, no mirror.
@@ -294,6 +304,9 @@ public:
     // The onset verifier: one picked onset at `frame` (AudioTracker::pickOnset's pulse), called before onSnareFrame for
     // the same frame, whose step may start the un-biased candidate at that frame.
     void onPick(uint32_t frame) {
+#if BC_MUTANT == 6
+        pl_.onBiasedPick(frame);   // Design 1's mutant 6: the biased picker's onsets as its target
+#endif
         if (!snareOn_ && VER_MUTANT != 4) return;
         verPicks_++;
         // settlePicks leaves at most 2 waiting (the pending candidate's frame and one after it), so the ring can't fill
@@ -1288,5 +1301,6 @@ private:
 
 // R6 (plan 8; the owner's hard cap, 2026-12-07): all of RhythmSignals' state within 4 KB on the nRF52840, raised to
 // 5 KB for the hi-hat grid's exact port (owner, 2026-12-24; ask before going past it), where the json info's rsBytes is
-// this sizeof (it has no pointers, so the host's equals the chip's).
-static_assert(sizeof(RhythmSignals) <= 5120, "RhythmSignals over R6's 5120 B: pack or find room, don't trim features");
+// this sizeof (it has no pointers, so the host's equals the chip's). Raised by 56 B to 5176 for Part C's Design 1
+// (BarCycle, 64 B; the owner allowed up to +64 B for it alone, 2026-12-26): exactly what it needs over 5112 B.
+static_assert(sizeof(RhythmSignals) <= 5176, "RhythmSignals over R6's 5176 B: pack or find room, don't trim features");

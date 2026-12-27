@@ -8,7 +8,8 @@
  *
  * Must-fail mutants (TATUM_MUTANT, CI builds each): 1 the beat-range search, 2 the largest peak instead of the
  * shortest, 3 no refinement at a multiple, 4 no floor, 5 no harmonic support, 6 no reduction, 7 no tolerance, 8 an
- * undoubled vote, 9 a peak's height read at its single largest lag (the fractional-lag defect).
+ * undoubled vote, 9 a peak's height read at its single largest lag (the fractional-lag defect), 10 the vote not
+ * refined at the bar (refined()).
  *
  *   g++ -std=c++17 -Wall -Wextra -Werror -O1 -Iblinky-things tests/unit/test_tatum.cpp -o build/test_tatum
  */
@@ -274,6 +275,33 @@ static void testFractional() {
     static_assert(Tatum::LAG_MAX >= 83, "the pair at 4 tau0 = 82 is inside R");
 }
 
+// refined(): the vote's beat at two and four beats, within 0.5% at any fraction (an 8th at 140 BPM is 13.393 frames),
+// where the vote alone is up to 2.5% off; none where the window has no peak (silence: the beat as given).
+static void testRefined() {
+    for (double period : {13.0, 13.25, 13.393, 13.5, 13.75, 10.7, 15.6}) {
+        int n = 0;
+        double worst = 0.0, raw = 0.0;
+        for (uint64_t seed = 0; seed < 4; seed++) {
+            Tatum t;
+            const std::vector<float> x = nearest(period, 0.01, seed);
+            for (size_t i = 0; i < x.size(); i++) {
+                t.push(x[i]);
+                float tau = 0.0f;
+                if (i < 300 || !t.compute(tau)) continue;
+                n++;
+                const float v = Tatum::vote(tau);
+                worst = std::fmax(worst, std::fabs(t.refined(v) / (2.0 * period) - 1.0));
+                raw = std::fmax(raw, std::fabs(v / (2.0 * period) - 1.0));
+            }
+        }
+        CHECK(n > 2000 && worst <= 0.005, "refined at %.3f frames: worst %.2f%% (the vote's %.2f%%) on %d", period,
+              worst * 100, raw * 100, n);
+    }
+    Tatum q;
+    for (int i = 0; i < Tatum::WINDOW; i++) q.push(0.0f);
+    CHECK(q.refined(26.4f) == 26.4f, "silence: the beat as given");
+}
+
 static void testOkVoteFamily() {
     const float tau = static_cast<float>(B128 / 4);
     struct { float mult; bool ok; } cases[] = {{4, true}, {6, true}, {5, false}, {4.2f, false}, {4.1f, true},
@@ -308,6 +336,7 @@ int main() {
     testKnownAnswers();
     testSupported();
     testFractional();
+    testRefined();
     testOkVoteFamily();
     std::printf("sizeof(Tatum) %zu B\n", sizeof(Tatum));
     if (failures) {
