@@ -99,8 +99,8 @@ Everything else is reported only:
 
 *C. Judge the whole, then decide:*
 - Infrastructure, built 2026-12-26: the shadow stream (§5.3i). Each chip streams every pattern-lock expert's prediction and the lock's own target events per cycle, and the C++ replay scores any expert, or later any combination, offline on the chips' real inputs.
-- Design 1 (owner-approved 2026-12-26; §5.3-D1): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Built and tested 2026-12-26. The hi-hat grid proposes a family too (owner, same day). Its synthetic gate still fails 1 of its scenarios (A B A's return: 0.850–0.875 against 0.90, which today's tracker fails too). Its host screen, run on the owner's word, passes: K_gate +0.025 on clean audio, +0.015 and +0.007 on the chips' recordings; the chips are next (§5.3-D1). Design 2 (the verifier's weights refit for recall) follows.
-- The full coupled system against today: host, then both chips. **The host screen passed 2026-12-26 (§5.3j):** PL_f +0.028, drum F +0.092 on clean audio; the lock's gain is not shown on the chips' recordings. The chip job is next.
+- Design 1 (owner-approved 2026-12-26; §5.3-D1): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Built and tested 2026-12-26. The hi-hat grid proposes a family too (owner, same day). A code review then fixed five bugs in it and the screens' pace. Its synthetic gate still fails 1 scenario (A B A, now in B). Its host screen, run on the owner's word and rerun after the fixes, passes: K_gate +0.023 on clean audio, +0.016 and +0.017 on the chips' recordings (§5.3j, "The rerun"). Design 2 (the verifier's weights refit for recall) follows.
+- The full coupled system against today: host, then both chips. **The host screen passed 2026-12-26 (§5.3j):** rerun after the review's fixes, PL_f +0.028 and drum F +0.113 on clean audio; the lock's gain is not shown on the chips' recordings, where one unstable track decides the interval. The chip job is next.
 - Then leave-one-out from the full system, every feature and coupling (§4.28's contribution study generalised to signals). What the whole loses without an item is its value.
 - Retirement is decided on that evidence, item by item, by the owner.
 
@@ -3782,6 +3782,8 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
 - **Added, reported beside and not deciding:** the same rows on both chips' mic recordings, replayed as Design 2's were, because host gains on clean audio have reversed on the chips before.
 - **Checked first:** `--self-check`, the +D1 rows with the switch off, must score exactly their base rows.
 
+**Superseded: these numbers came from code with bugs, at the wrong loop pace. The rerun is at the end of §5.3j.**
+
 **Result (2026-12-26): the rule passes. Design 1 goes to the chips.** The self-check held, and Design 1 moved no pick and no cycle call on any track.
 
 | Audio | K_gate | +D1 | Difference, 95% CI | p | Down by > 0.05 | K_soft +D1 − K_soft |
@@ -3871,6 +3873,32 @@ Bold rows in this table survive Benjamini–Hochberg at 0.05.
 - two hits in consecutive updates are two hits; the true-family share asks for a duple bar; the pattern bias's PL_f row, zero by construction, leaves the BH family and is an identity check;
 - known before the rerun: a reviewer's clean-audio figures at the new pace with the old Design 1 (PL_f about +0.026, drum F about +0.113), and the fixed Design 1 at the old pace (seed 1, PL_f clean +0.031, nRF -0.003, S3 +0.001; the nRF's fall is dnb-energetic-breakbeat alone, +0.187 to -0.155 for Design 1). The recordings at the new pace haven't been read;
 - the synthetic gate still fails on A B A, now in B (0.30 to 0.41 of its reports) instead of A's return (now 1.00): that scenario's four-on-the-floor kick has almost no hit score, so no hypothesis earns anything there, and with no evidence the weights reach the tracker's family only at alpha's 16 s. The old pass in B came from the metre-flip bug, which gave the new bar the old bar's weight.
+
+**The rerun (2026-12-26; fixed code, the chips' pace, one run a source): both rules pass on all three sources.** Clean audio decides.
+
+| Difference, mean [95% CI] | Clean (decides) | nRF52840 recordings | ESP32-S3 recordings |
+|---|---|---|---|
+| **5.3-D1:** K_gate +D1 − K_gate, PL_f | +0.023 [+0.005, +0.044] | +0.016 [+0.000, +0.040] | +0.017 [−0.005, +0.050] |
+| **5.3j:** full − today, PL_f | +0.028 [+0.007, +0.054] | +0.007 [−0.008, +0.024] | +0.021 [−0.006, +0.059] |
+| the same without dnb-energetic-breakbeat (whole-run means) | +0.023 | +0.011 | +0.005 |
+| **5.3j:** full − today, drum F | +0.113 [+0.070, +0.155] | +0.087 [+0.057, +0.117] | +0.082 [+0.050, +0.117] |
+| Tracks down by > 0.05 (full, PL_f) | 0 | 1 | 0 |
+
+| Full − full without the item | Measure | Clean | nRF52840 recordings | ESP32-S3 recordings |
+|---|---|---|---|---|
+| Design 1 | PL_f | +0.021 [+0.003, +0.044] | −0.001 [−0.012, +0.009] | +0.012 [−0.007, +0.044] |
+| H2 | PL_f | +0.005 [−0.001, +0.013] | −0.009 [−0.043, +0.017] | +0.004 [−0.007, +0.018] |
+| The vote | drum F | **+0.113 [+0.070, +0.155]** | **+0.086 [+0.057, +0.117]** | **+0.082 [+0.050, +0.117]** |
+| The pattern bias | drum F | −0.001 [−0.003, +0.001] | −0.001 [−0.005, +0.003] | +0.001 [−0.002, +0.004] |
+| K_gate's choice, against K_snare | PL_f | +0.027 [+0.006, +0.049] | **+0.042 [+0.018, +0.068]** | **+0.053 [+0.022, +0.091]** |
+| K_gate's choice, against K_soft | PL_f | −0.051 [−0.103, −0.010] | −0.012 [−0.029, +0.006] | −0.019 [−0.049, +0.015] |
+
+Bold survives Benjamini–Hochberg at 0.05.
+
+- **The hits' gain is the vote's and it is solid. The lock's gain is small, and unproven through the mics.** Neither recording's interval excludes 0.
+- **One unstable track moves the lock's result more than anything else.** dnb-energetic-breakbeat reads −0.061 on the nRF52840's recordings and +0.287 on the ESP32-S3's. With the review's fixes to the default code merged in as well (blinky-firmware#599), today's row barely moves (0.001 on every source) but this track reads −0.152 on the nRF52840's, and the full system's interval there becomes +0.003 [−0.021, +0.024]: the host rule still passes, but its low end would miss the chips' −0.01. The chip job is read with and without this track, as already registered.
+- **The vote's price:** at today's lag kickR50 falls 0.171 on clean audio and about 0.023 on the recordings, snareR50 0.030 to 0.043.
+- **The mechanism is not shown.** The share of cycles in the true duple family rises 0.018 to 0.038 with Design 1, with every interval across 0.
 
 ### 5.4 Loops: each one and why it is safe
 
