@@ -302,8 +302,7 @@ void SerialConsole::registerTrackerSettings() {
         "H2, the hi-hat grid as period evidence (plan 5.3h; runtime only): 0 off, 1 the candidates' beat in the tatum's family, 2 the whole period",
         0, TatumPeriod::MODES - 1);
     settings_.registerBool("plshadow", &audioCtrl_->patternLockShadow, "tracker",
-        "Pattern lock shadow record (plan Part C; reported only): every expert's mask and the lock's events per cycle, stream pls",
-        nullptr, false);
+        "Pattern lock shadow record (plan Part C; reported only): every expert's mask and the lock's events per cycle, stream pls");
 
     // Rhythm activation
     settings_.registerFloat("activationthreshold", &audioCtrl_->activationThreshold, "tracker",
@@ -335,8 +334,7 @@ void SerialConsole::registerTrackerSettings() {
     // Shared onset gates (AudioTracker::pickOnset, both detectors). Runtime
     // only: not persisted, so a test setting is gone after a reboot.
     settings_.registerFloat("onsetpatternbias", &audioCtrl_->onsetPatternBias, "tracker",
-        "Onset rhythm-pattern bias: max threshold boost off-pattern (0=off)", 0.0f, 2.0f,
-        nullptr, false);
+        "Onset rhythm-pattern bias: max threshold boost off-pattern (0=off)", 0.0f, 2.0f);
     // 4e, the onset verifier as a vote (VerifierVote.h, coupled-rhythm plan 5.3g). Runtime only.
     settings_.registerUint8("verifiervote", &audioCtrl_->verifierVote, "tracker",
         "Onset verifier vote (plan 5.3g): 0 off, 1 wait (hold each scored pick 32 ms, drop pHit < 0.1), 2 early",
