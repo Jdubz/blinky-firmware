@@ -4068,6 +4068,26 @@ Counted first (descriptive, before the rule; all 18 tracks; a hit is a labelled 
 - **Without edm-trap-electro** the drum F mean is −0.003 (S3) and −0.000 (nRF): the gain is that track's.
 - No cut other than 0.5 was tried on these tracks. The hit score was fitted on the main picker's candidates only, so it has never seen a bass event that isn't a drum. Fitting it on both kinds is the next design, if taken up, with its own rule and leave-one-track-out fits.
 
+**The bass score (2026-12-27, the owner: "check the bass line then retrain the hit score").**
+
+What the false hits are (the clean track read at each event; medians, S3 / nRF52840):
+
+| | Events | Low band (30-200 Hz) rise | Click (above 2 kHz) rise |
+|---|---|---|---|
+| dnb-liquid-jungle, false bass hits at 0.5 or more | 29 / 35 | −0.3 / −0.8 dB | −1.4 / −2.0 dB |
+| dnb-liquid-jungle, kicks the main picker found | 53 / 51 | +7.3 / +7.6 dB | +13.6 / +13.6 dB |
+| edm-trap-electro, kicks only the bass picker has | 40 / 26 | +20.1 / +20.8 dB | −3.4 / −2.5 dB |
+
+They are the bass, but not its notes starting: the low band holds its level through them, and its pitch steps there about as often as at the bass events scored under 0.1 (55-60% against 46-51%). So the bass-flux picker fires inside held notes. A score that has seen such events could tell them from kicks: attack1_b0, the lowest band's rise, is one of its columns.
+
+**The design under test:** the bass candidates above, each scored by a second set of weights on the same 50 columns. The main picker's candidates keep the shipped hit score, so nothing existing moves.
+- **Data:** every scored candidate of both chips' recordings, main and bass, with its truth (a labelled kick or snare matched one to one, main candidates first). Minor hits and doubles of a found hit are left out.
+- **Fit:** hit_refit.h's L2 logistic (Part C, Design 2). Held out by track: a track's bass candidates are scored by weights fitted on the other 17 tracks, both chips. Its two choices, the L2 weight (1, 10, 100, 1000) and the rows (main and bass together, or bass alone), are made by the bass candidates' log loss in an inner leave-one-track-out over those 17.
+- **The cut stays 0.5**, and the score is the weight in K_soft's train, as before.
+
+**The rule (written before any fit):** the bass candidates' rule above, unchanged, on the held-out scores: drum F's and kick recall's CI low above 0 on both chips' recordings; clean drum F's CI low above −0.01; PL_f's CI low above −0.01 on all three sources and at most 3 tracks down by more than 0.05; with the early vote on in both, drum F's mean above 0 on both recordings. Reported beside: snare recall, K_soft, Design 1, everything without edm-trap-electro, and the held-out AUROC on the bass candidates against the shipped score's (whose weights saw all 18 tracks, an advantage to it).
+- A pass earns a build behind a switch, with R6's cost asked first, and a chip job. This is the second design read on these tracks for the same purpose, so a pass is weaker evidence than its interval says; the chip job decides.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
