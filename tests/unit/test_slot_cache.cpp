@@ -574,15 +574,39 @@ static std::vector<Report> runAba(SC::Mode mode, int variant = PatternLockSignal
         if (off == 0) {
             r.onCycle(f, 0.0f, 64.0f, a, b);
             const SC& c = r.slotCache();
-            for (int i = 0; r.s3Active() && i < r.s3Bins(); i++)   // the kick gate's counts stay within S3's, seeds included
-                CHECK(r.s3GateN(i) <= (r.s3Alpha(i) + r.s3Beta(i)) / 256 && r.s3GateC(i) <= r.s3GateN(i),
-                      "frame %u bin %d: gate %u of %u events", f, i, r.s3GateN(i), (r.s3Alpha(i) + r.s3Beta(i)) / 256);
             out.push_back(Report{r.hasRepPred(), r.repPred(), r.trust(), c.action(), c.recalled(),
                                  r.patternLock().memories()});
         }
     }
     SC::mode() = SC::OFF;
     return out;
+}
+
+// The kick gate's counts stay within S3's (n <= alpha + beta) through a seed that cuts S3's: section A (40 cycles),
+// B for 120, A again with no silence, so A's slot seeds an S3 full of B.
+static void testSeedKeepsGateCounts() {
+    for (SC::Mode mode : {SC::ADD, SC::REPLACE}) {
+        SC::mode() = mode;
+        static RhythmSignals r;
+        r.reset();
+        const int lag[3] = {64, 64, 64};
+        const float str[3] = {0.5f, 0.5f, 0.5f};
+        int seeds = 0, over = 0;
+        for (uint32_t f = 0; f < 200 * 64; f++) {
+            const uint32_t off = f % 64, cyc = f / 64;
+            const bool secB = cyc >= 40 && cyc < 160;
+            const bool kick = secB ? (off == 0 || off == 24 || off == 40) : off % 16 == 0;
+            r.onFrame(f, kick ? 1.0f : 0.0f, 0.0f, kick ? 20.0f : 0.0f);
+            if (f % 6 == 0) r.onDecision(f, 64.0f, lag, str);
+            if (off != 0) continue;
+            r.onCycle(f, 0.0f, 64.0f);
+            if (r.slotCache().action() & SC::A_SEED) seeds++;
+            for (int i = 0; r.s3Active() && i < r.s3Bins(); i++)
+                if (r.s3GateN(i) > (r.s3Alpha(i) + r.s3Beta(i)) / 256 || r.s3GateC(i) > r.s3GateN(i)) over++;
+        }
+        CHECK(seeds > 0 && over == 0, "mode %d: %d seeds, %d gate counts past S3's", (int)mode, seeds, over);
+    }
+    SC::mode() = SC::OFF;
 }
 
 static void testEndToEnd() {
@@ -661,6 +685,7 @@ int main() {
     testMem();
     testClearOnSwitch();
     testEndToEnd();
+    testSeedKeepsGateCounts();
     testHook();
     SC::mode() = SC::OFF;
     if (failures) {
