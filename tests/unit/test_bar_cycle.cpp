@@ -256,7 +256,7 @@ static void testTrackerSlot() {
 
 // --- 9 ---
 static void testProposal() {
-    BarCycle::Family p;
+    BarCycle::Family p{};
     const BarCycle::Family old[] = {fam(40.2f), fam(26.8f, true)};
     // the vote 13.4 (a 16th grid's 8ths at 140 BPM): canonical beat 26.8, four beats
     CHECK(BarCycle::propose(old, 2, 13.4f, p) && near(p.beat, 26.8) && p.mult == 4 && !p.triple && p.tatum && p.h2 == 1.0f,

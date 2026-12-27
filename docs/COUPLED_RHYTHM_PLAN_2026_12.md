@@ -99,7 +99,7 @@ Everything else is reported only:
 
 *C. Judge the whole, then decide:*
 - Infrastructure, built 2026-12-26: the shadow stream (§5.3i). Each chip streams every pattern-lock expert's prediction and the lock's own target events per cycle, and the C++ replay scores any expert, or later any combination, offline on the chips' real inputs.
-- Design 1 (owner-approved 2026-12-26; §5.3-D1): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Built and tested 2026-12-26. The hi-hat grid proposes a family too (owner, same day). Its synthetic gate still fails 1 of its scenarios (A B A's return: 0.850–0.875 against 0.90, which today's tracker fails too), so its host screen is blocked; §5.3-D1 has the mechanism. Design 2 (the verifier's weights refit for recall) follows.
+- Design 1 (owner-approved 2026-12-26; §5.3-D1): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Built and tested 2026-12-26. The hi-hat grid proposes a family too (owner, same day). Its synthetic gate still fails 1 of its scenarios (A B A's return: 0.850–0.875 against 0.90, which today's tracker fails too). Its host screen, run on the owner's word, passes: K_gate +0.025 on clean audio, +0.015 and +0.007 on the chips' recordings; the chips are next (§5.3-D1). Design 2 (the verifier's weights refit for recall) follows.
 - The full coupled system against today: host, then both chips.
 - Then leave-one-out from the full system, every feature and coupling (§4.28's contribution study generalised to signals). What the whole loses without an item is its value.
 - Retirement is decided on that evidence, item by item, by the owner.
@@ -3751,7 +3751,7 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
   - H2's tatum moves to the true family at 4.6 s, but no hypothesis carries that family yet. A 3-beat bar of it appears at 5.8 s and is the same bar as the old one, so it merges into it.
   - Design 1 then follows the tracker 2.1 s after the family enters at α π (0.725–0.750).
   - The gate's 8 s is shorter than the tracker's memory, for today as well as for Design 1. Passing it needs hypotheses from outside the tracker's candidates, such as the tatum's own family. The approved design reads H2 only as a prior factor.
-- **Not built:** `pl_study --screen barcycle`, the screen pre-registered above. It is left until the gate passes, so that it is built against the design it measures.
+- **The screen** pre-registered above was left until the gate passes; the owner had it run anyway (below).
 
 **Amendment: the tatum proposes a family (owner, 2026-12-26: "let Design 1 use the hi-hat grid too"; written before its first run).**
 - **The rule.** At a decision whose snapshot has a tatum, the tatum's own family (the canonical level of its vote, ×1/×2/×4) enters as a hypothesis with the duple bar, unless one of the decision's kept families is already that beat with a duple bar. At most one is proposed a decision.
@@ -3769,7 +3769,7 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
   - **The cause:** τ is read at lags of at most 20 frames. That is enough for H2's 4% family test, which is all it was built for, and not for a fold's period.
 - **The fix, written before the second run:** the proposal's beat is measured again at two and four beats in the same 4.1 s window (`Tatum::refined`), the refinement `compute()` already makes at τ's multiples carried up to the bar. τ, `tatumOk` and the vote don't read it. The gates are unchanged.
 - **Second run: 0.625, 0.850, 0.700, 0.650.** The proposal's beat now reads 26.76 from 3.2 s, and it earns −0.21 to −0.51 a cycle from 9 s. On seed 0, when the candidates listed the same family at 9.9 s, the proposal (weight 0.33) was evicted and the family started again at 0.04. **A defect in the slot matching,** fixed before the third run: the same beat with the same metre is one hypothesis whichever listed it, so its weight carries over (mutant 8: it starts again).
-- **Third run: the gate still fails. A B A's return scores 0.875, 0.850, 0.850, 0.850 (seeds 0–3) against ≥ 0.90.** The host screen stays blocked and `barcycle` stays off.
+- **Third run: the gate still fails. A B A's return scores 0.875, 0.850, 0.850, 0.850 (seeds 0–3) against ≥ 0.90.** `barcycle` stays off.
   - **What the proposal gained:** the design without it (mutant 7) scores 0.750, 0.750, 0.725, 0.750. Today's tracker scores 0.875 on every seed, so Design 1 is level with it on one seed and one beat in 40 below on three.
   - **Everything else passes:** the other 12 scenarios in every seed, and `swing` at 1.000, equal to mutant 7's build.
   - **What is left is evidence, not a slot.** The returning family is held from about 3 s with the right bar, but its fold first earns a real score at about 9 s (−0.21) and it takes over at about 11.5 s. The gate asks for it from 8 s. The old bar is six of the new one's 8ths, so it goes on predicting the snares and keeps earning too (−0.16 to −0.27 a cycle).
@@ -3781,6 +3781,20 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
 - **The program is `tests/tracker/barcycle_study.cpp`,** not `pl_study --screen barcycle`: `pl_study` scores on the rot-16ths null, and the screen was set on the bar null. It follows Design 2's study.
 - **Added, reported beside and not deciding:** the same rows on both chips' mic recordings, replayed as Design 2's were, because host gains on clean audio have reversed on the chips before.
 - **Checked first:** `--self-check`, the +D1 rows with the switch off, must score exactly their base rows.
+
+**Result (2026-12-26): the rule passes. Design 1 goes to the chips.** The self-check held, and Design 1 moved no pick and no cycle call on any track.
+
+| Audio | K_gate | +D1 | Difference, 95% CI | p | Down by > 0.05 | K_soft +D1 − K_soft |
+|---|---|---|---|---|---|---|
+| **Clean (decides)** | 0.286 | 0.310 | **+0.025 [+0.006, +0.046]** | 0.013 | 0 | +0.025 [+0.006, +0.047] |
+| nRF52840 recordings | 0.389 | 0.404 | +0.015 [+0.000, +0.038] | 0.107 | 0 | +0.012 [−0.002, +0.032] |
+| ESP32-S3 recordings | 0.411 | 0.418 | +0.007 [−0.004, +0.020] | 0.373 | 0 | +0.007 [−0.005, +0.024] |
+
+- **On the recordings the gain is smaller and not significant.** Both intervals' lower ends are above the −0.01 the chips are judged by.
+- **Where it helps:** the tracks whose period family is often wrong today. On all three sources: dnb-energetic-breakbeat +0.09 to +0.19, amapiano +0.02 to +0.07, trap +0.02 to +0.06. garage-uk-2step gains on clean audio only (+0.08).
+- **Where it loses:** reggaeton −0.02 on both recordings. dubstep-edm-halftime is +0.14 clean, +0.03 on the nRF's and −0.03 on the S3's.
+- **Mechanism:** the share of cycles in the true family rises on clean audio (0.793 to 0.869, p 0.059) but not on the recordings (0.827 to 0.823, and 0.831 to 0.839). On four-on-the-floor tracks it falls there (trance-infected-vibes 0.99 to 0.66 and 0.80), with no effect on K_gate, which reads K_snare on them: the eight tracks change by 0.000. K_soft alone loses 0.015 on that track.
+- **After a break** (reported): +0.027 clean, −0.016 and −0.023 on the recordings, 7–9 breaks, none significant.
 
 ### 5.4 Loops: each one and why it is safe
 
