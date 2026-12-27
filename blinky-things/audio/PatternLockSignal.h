@@ -333,7 +333,7 @@ public:
     void onCycle(uint32_t frame, float back, float periodF, float* a, float* b, const float* fold = nullptr,
                  int foldLen = 0, const MemoryView* s3 = nullptr, const TrustView* trust = nullptr,
                  const SlotCache::Slot* slotC = nullptr, Shadow* shadow = nullptr) {
-        // odd while the cycle's state changes (record()); on one task (the nRF52840) nothing reads it meanwhile
+        // odd while the cycle's state changes (record()); on one task (the inline profile) nothing reads it meanwhile
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
         const int32_t backQ = (int32_t)lroundf(back * (float)Q);

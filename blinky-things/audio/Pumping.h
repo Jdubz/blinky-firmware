@@ -48,6 +48,8 @@
 #include <math.h>
 #include <stdint.h>
 
+#include "EventBands.h"
+
 // Must-fail mutants (tests/unit/test_pumping.cpp, built once per mutant by CI): 0 in every real build, where each
 // `PUMP_MUTANT == n` test is a constant false the compiler removes.
 #ifndef PUMP_MUTANT
@@ -56,7 +58,7 @@
 
 class Pumping {
 public:
-    static constexpr int NB = 11;                 // the frame dump's bands (KickEvidence::bandMeans)
+    static constexpr int NB = EventBands::NB;                 // the frame dump's bands (KickEvidence::bandMeans)
     static constexpr int PAD_LO = 3, PAD_HI = 6;  // bands [3, 6): FFT bins 7-19
     static constexpr int RING = 32;               // e-7 .. e+20: 28 frames held at a decision
     static constexpr int PRE_LO = 7, PRE_HI = 2;  // pre: e-7 .. e-2
@@ -77,7 +79,6 @@ public:
 
     // The pad band's level (dB) from the frame's 11 band means (each band's mean weighted by its bin count).
     static float level(const float bands[NB]) {
-        static const int W[NB] = {2, 2, 2, 3, 4, 6, 8, 12, 16, 24, 48};   // bins per band (KickEvidence's EDGES)
         float s = 0.0f;
         int n = 0;
 #ifdef BLINKY_HOST_HARNESS
@@ -85,7 +86,11 @@ public:
 #else
         const int lo = PAD_LO, hi = PAD_HI;
 #endif
-        for (int b = lo; b < hi; b++) s += bands[b] * static_cast<float>(W[b]), n += W[b];
+        for (int b = lo; b < hi; b++) {
+            const int w = EventBands::EDGES[b + 1] - EventBands::EDGES[b];   // its bins
+            s += bands[b] * static_cast<float>(w);
+            n += w;
+        }
         const float m = s / static_cast<float>(n);
 #if PUMP_MUTANT == 1
         return m * 1000.0f;   // mutant 1: the raw level, not relative (dB)

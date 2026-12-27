@@ -73,6 +73,18 @@ namespace PhaseClock {
         return static_cast<float>(sinceLast) + lastBack - back > SAME_ACCENT_FRAMES;
     }
 
+    /**
+     * Whether the accent `ahead` frames after this frame, about to be crossed after a backward correction across the
+     * accent, is the one already counted (so its crossing isn't counted again). The last cycle counted began
+     * `lastBack` frames before its own report, `sinceLast` frames ago. At a constant period a correction moves the
+     * phase by at most half a period, so the re-crossing comes at most half a period after that cycle began. After a
+     * snap to another period it can be later: then it is a new accent (a snap 80 -> 20 frames 34 frames after the last
+     * accent: until 2026-12-26 that beat and its cycle were lost).
+     */
+    inline bool sameAccentAhead(int32_t sinceLast, float lastBack, float ahead, float periodFrames) {
+        return static_cast<float>(sinceLast) + lastBack + ahead <= 0.5f * periodFrames + SAME_ACCENT_FRAMES;
+    }
+
     /** Spectral frames' worth of time in `samples` mic samples. */
     inline float framesFromSamples(uint32_t samples) {
         return static_cast<float>(samples) / SAMPLES_PER_FRAME;

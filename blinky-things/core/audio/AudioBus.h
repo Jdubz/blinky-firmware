@@ -11,8 +11,8 @@
  * AudioBus — the handoff from the audio listener to the renderer
  * (docs/NEXTGEN_ESP32S3_PLAN.md, "Architecture"; docs/ESP32_REFACTOR_PLAN.md, "AudioBus").
  *
- *   AudioBus<false>  inline: listener and renderer take turns on one task (the nRF52840, and
- *                    the ESP32-S3's single-core profile). read() is the tracker's own
+ *   AudioBus<false>  inline: listener and renderer take turns on one task (the
+ *                    single-task profile; both chips run the audio as a task). read() is the tracker's own
  *                    AudioControl, by reference: nothing is copied and nothing changes.
  *   AudioBus<true>   concurrent: the listener runs as a task (on its own core) and publishes
  *                    one Frame per step; the renderer reads it on its own clock. Neither side

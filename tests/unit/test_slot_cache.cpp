@@ -574,6 +574,9 @@ static std::vector<Report> runAba(SC::Mode mode, int variant = PatternLockSignal
         if (off == 0) {
             r.onCycle(f, 0.0f, 64.0f, a, b);
             const SC& c = r.slotCache();
+            for (int i = 0; r.s3Active() && i < r.s3Bins(); i++)   // the kick gate's counts stay within S3's, seeds included
+                CHECK(r.s3GateN(i) <= (r.s3Alpha(i) + r.s3Beta(i)) / 256 && r.s3GateC(i) <= r.s3GateN(i),
+                      "frame %u bin %d: gate %u of %u events", f, i, r.s3GateN(i), (r.s3Alpha(i) + r.s3Beta(i)) / 256);
             out.push_back(Report{r.hasRepPred(), r.repPred(), r.trust(), c.action(), c.recalled(),
                                  r.patternLock().memories()});
         }

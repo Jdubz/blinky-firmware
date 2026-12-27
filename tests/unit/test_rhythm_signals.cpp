@@ -694,6 +694,18 @@ static bool snareRestartAfterSilence(uint32_t silence) {
 static void testSnareNormaliserRestartsWithS3sNewTrack() {
     CHECK(snareRestartAfterSilence(2190), "35 s of silence: the snare normaliser restart is pending");
     CHECK(!snareRestartAfterSilence(1250), "20 s of silence (a freeze): no snare restart");
+    // the silence's cycles four times a 50-frame lock (200 frames, past S3's bins): S3 stops, the clock doesn't
+    {
+        RhythmSignals r;
+        drive(r, 0, 3000, 50, 50.0f, 50);
+        CHECK(r.s3Active() && !r.snare().restartPending(), "locked at 50, S3 active");
+        for (uint32_t f = 3000; f < 3000 + 2700; f++) {
+            frame(r, f, false);
+            if ((f - 3000) % 200 == 0) r.onCycle(f, 0.0f, 200.0f);
+        }
+        CHECK(!r.s3Active() && r.snare().restartPending(), "43 s of silence in 200-frame cycles: S3 %d, pending %d",
+              r.s3Active(), r.snare().restartPending());
+    }
     RhythmSignals r;
     CHECK(!r.snare().restartPending(), "a fresh RhythmSignals has none");
 }

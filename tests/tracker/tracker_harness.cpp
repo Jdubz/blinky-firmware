@@ -332,7 +332,8 @@ namespace HostCost { void (*onWork)(int) = nullptr; }
 // the high-band flux, and the 11 bands' mean raw (pre-compressor) magnitude.
 namespace FrameDump {
 constexpr int NB = 11;
-constexpr int EDGES[NB + 1] = {1, 3, 5, 7, 10, 14, 20, 28, 40, 56, 80, 128};  // FFT bins, 62.5 Hz each
+using EventBands::EDGES;
+static_assert(NB == EventBands::NB, "the dump's bands are EventBands'");
 static_assert(NB == KickEvidence::NB, "the frame dump's bands are the kick evidence's");
 FILE* out = nullptr;
 const AudioTracker* tracker = nullptr;

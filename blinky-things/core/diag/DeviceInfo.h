@@ -269,6 +269,9 @@ public:
             // H2, the hi-hat grid as period evidence (plan 5.3h): the setting tatumperiod (0 off, 1 beat, 2 period)
             out.print(F(",\"tatumPeriod\":"));
             out.print(a.tatumPeriod);
+            // 4e, the onset verifier's vote (plan 5.3g): the setting verifiervote (0 off, 1 late, 2 early)
+            out.print(F(",\"verifierVote\":"));
+            out.print(a.verifierVote);
             // The shadow record (plan Part C): plshadow (0/1) and its store's heap bytes (0 until it was first on; not in
             // rsBytes: the stream's buffer, outside R6).
             out.print(F(",\"plShadow\":"));
