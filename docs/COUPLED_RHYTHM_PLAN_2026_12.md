@@ -3899,6 +3899,7 @@ Bold survives Benjamini–Hochberg at 0.05.
 - **One unstable track moves the lock's result more than anything else.** dnb-energetic-breakbeat reads −0.061 on the nRF52840's recordings and +0.287 on the ESP32-S3's. With the review's fixes to the default code merged in as well (blinky-firmware#599), today's row barely moves (0.001 on every source) but this track reads −0.152 on the nRF52840's, and the full system's interval there becomes +0.003 [−0.021, +0.024]: the host rule still passes, but its low end would miss the chips' −0.01. The chip job is read with and without this track, as already registered.
 - **The vote's price:** at today's lag kickR50 falls 0.171 on clean audio and about 0.023 on the recordings, snareR50 0.030 to 0.043.
 - **The mechanism is not shown.** The share of cycles in the true duple family rises 0.018 to 0.038 with Design 1, with every interval across 0.
+- **The pattern bias reads the pattern one frame (16 ms) late; reading it on time isn't adopted.** Measured on the same screen, with #599's fixes in: today's drum F moves +0.000 clean, +0.003 on the nRF52840's recordings and +0.000 on the ESP32-S3's, and the nRF52840's is mostly one track (techno-deep-ambience +0.039; 7 up and 4 down by more than 0.002). No lock record moves.
 
 ### 5.4 Loops: each one and why it is safe
 
