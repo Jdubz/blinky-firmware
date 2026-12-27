@@ -112,7 +112,7 @@
 // rounding at the positions' magnitude) and the check's distances tie exactly. C++11 (the nRF52840 core's gnu++11);
 // no NaN anywhere (-Ofast): "none" is a flag.
 //
-// Memory (R6): about 1.3 KB, inside RhythmSignals' 4 KB (the reference's mask and its check: about 0.17 KB of it; K_SOFT's
+// Memory (R6): about 1.4 KB, inside RhythmSignals' R6 cap (the reference's mask and its check: about 0.17 KB of it; K_SOFT's
 // candidates 0.48 KB: CANDS of 3 B, a frame's low 16 bits and p in 1/255, kept for SN_RING frames, the oldest dropped
 // when full, counted: candDropped()). The
 // fold's per-bin values use the caller's scratch (two arrays of MAX_BINS floats: AudioTracker's updatePlpAnalysis
@@ -271,6 +271,8 @@ public:
     const BarCycle& barCycle() const { return bar_; }
     // A tempo decision's families (AudioTracker, BarCycle::collapse) and the tracker's own; cycleF: the tracker's cycle
     // in force (alpha at a new family's entry).
+    template <class F>
+    void refreshBarH2(F factor) { bar_.refreshH2(factor); }   // before onBarDecision: H2's factor for a beat
     void onBarDecision(uint32_t frame, const BarCycle::Family* f, int nf, int trk, float cycleF) {
         bar_.onDecision(frame, f, nf, trk, cycleF);
     }
