@@ -4052,7 +4052,7 @@ Counted first (descriptive, before the rule; all 18 tracks; a hit is a labelled 
 - Reported beside, deciding nothing: snare recall, K_soft alone, Design 1, and the differences without edm-trap-electro (the track with the most to gain). The nRF52840's trance-goa-mantra recording is misaligned; it stays in, for the count.
 - A pass earns a build behind a switch and a chip job. A miss is recorded as such; if only the lock part misses, the emitted onsets alone may be proposed as another design with its own rule.
 
-**Result (run after the rule was committed, `6a5049d9`): not met on drum F; not adopted.** Bass candidates − without, mean [95% CI]; the main picker's onsets are unchanged on all 18 tracks:
+**Result (run after the rule was committed, `63aea598`): not met on drum F; not adopted.** Bass candidates − without, mean [95% CI]; the main picker's onsets are unchanged on all 18 tracks:
 
 | | Clean | S3 recordings | nRF recordings | Rule |
 |---|---|---|---|---|
