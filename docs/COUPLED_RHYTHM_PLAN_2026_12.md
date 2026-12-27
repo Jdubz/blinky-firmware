@@ -3986,6 +3986,20 @@ Bold survives Benjamini–Hochberg at 0.05.
 - **It is worth building properly** if, besides, Design 1 on K_gate so changed keeps 5.3-D1's rule on clean audio (mean > 0, at most 3 tracks down by more than 0.05) and has a mean above 0 on both chips' recordings without dnb-energetic-breakbeat, and above today's Design 1 on both.
 - Otherwise the design's fault isn't this one, and this is recorded as such. The 18 tracks have been read many times; a pass here only earns a chip job.
 
+**Result (run after the rule above was committed, `4acbb2fa`): the change is not adopted, and the asynchronous scores aren't what limits Design 1.**
+
+| | Clean | S3 recordings | nRF recordings |
+|---|---|---|---|
+| Chosen-bar changes a minute, today → changed | 2.7 → 1.3 | 4.0 → 1.1 | 5.3 → 1.4 |
+| True-family share on K_soft's cycles | 0.696 → 0.716 | 0.764 → 0.747 | 0.807 → 0.808 |
+| PL_f on K_gate, changed − today's Design 1 | +0.001 [−0.000, +0.002] | −0.012 [−0.040, +0.005] | +0.003 [−0.000, +0.010] |
+
+- **The mechanism is not confirmed** (the share fell on the S3's recordings) **and the change isn't worth building** (below today's Design 1 there). The switching was real and mostly harmless. The S3 loss is dnb-energetic-breakbeat alone (+0.282 → +0.041), the same track that made most of Design 1's gain on that source; without it the change is +0.002.
+- **Design 1 does what it was built to do on 16 of the 18 tracks** (read after the result, so descriptive). The true family is among the candidates on 95–97% of cycles and chosen on 84–86%; its forecast scores 2.4–2.7 times better per frame than the others'; and on the recordings a right bar is nearly always within 0.5% of the true length.
+- **The two others hold most of the gap to the true bar, and there the evidence is missing.** On dubstep-edm-halftime the true bar's forecast scores about zero on every source: the detected kicks and snares repeat no better at the true bar than at any other, so no weighing of the same scores can find it. (The nRF's 91% true-family share there is false: most of those bars are 2–4% off, inside the family's tolerance.) On dnb-energetic-breakbeat the true bar is a candidate on 45% of cycles (nRF) to 82% (clean), and on the nRF it scores worse than the others.
+- **H2 is right about the hats and sometimes wrong about the beat.** Where a grid is found its beat family is true at 92–96% of decisions. H2 changes the family on 6–7%: to the true one at 78% / 64% / 51% of those (clean / S3 / nRF), from the true one at 17% / 27% / 42%. The wrong moves are mostly edm-trap-electro (the known 3-3-2 case) and techno-machine-drum. The mean gain stays +0.007 to +0.008 with every interval across zero.
+- **So:** no fault was found that explains the chip result, and H2 and Design 1 don't work against each other. Both are small on these tracks: Design 1's ceiling through the mics is about +0.03. The chip run's interval for Design 1 ([−0.018, +0.007]) excludes a large gain and not a small one. What would move the lock is better evidence at the detector on tracks like those two, not another way of choosing the bar.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
