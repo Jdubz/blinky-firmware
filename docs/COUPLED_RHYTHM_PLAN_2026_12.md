@@ -3968,6 +3968,70 @@ Bold survives Benjamini–Hochberg at 0.05.
 
 **From here:** no nRF52840 number is taken with `plshadow` on. The nRF52840's half is to be rerun without it before anything is decided there.
 
+**The audit after the chip job (2026-12-27, the owner's question: are the features a loss, or built wrong?).** Host, the chips' pace, the 18 reviews; a scratch study (every on/off combination of Design 1 and H2 under K_gate, K_soft and K_snare, and an oracle: K_soft folding on the labels' bar). The known rows reproduce the record.
+
+| PL_f, mean [95% CI] | Clean | ESP32-S3 recordings | nRF52840 recordings |
+|---|---|---|---|
+| The true bar on K_gate (the ceiling) | +0.043 [+0.010, +0.085] | +0.028 [+0.004, +0.060] | +0.035 [+0.004, +0.076] |
+| Design 1 on K_gate | +0.028 [+0.006, +0.054] | +0.017 [−0.005, +0.050] | −0.004 [−0.026, +0.011] |
+| The same two without dnb-energetic-breakbeat | +0.034 / +0.020 | +0.015 / +0.003 | +0.022 / +0.005 |
+| H2 on K_gate | +0.007 [−0.003, +0.020] | +0.008 [−0.004, +0.022] | +0.007 [−0.004, +0.021] |
+
+- **The goal is right and mostly unreached through the mics.** Knowing the bar is worth something on every source; Design 1 finds most of it on clean audio only.
+- **H2 doesn't starve Design 1.** K_gate reads K_soft on as many cycles with H2 as without (0.50 → 0.48 clean, 0.46 → 0.49, 0.47 → 0.48).
+- **The suspect: scores that land at different times.** Each hypothesis is scored at the end of its own bar, with a loss measured from the no-hit forecast, so any useful fold gains weight when its score lands and the others wait for theirs. Fixed share pulls the weights together in between. On the recordings the mean lead is 3.1–3.3 nats and one score's p90 is 3.3 nats, and 77–81% of the chosen bar's changes go to the hypothesis scored last (72% clean).
+
+**The change (written before it is run).** The specialists' update (Freund, Schapire, Singer & Warmuth, STOC 1997: experts that don't predict at every step are compared only with the mixture over the steps where they do): a landing score moves its hypothesis by −η (loss − m × bar), with m the weighted mean of the hypotheses' last loss rates per frame (its own included). A fold as good as the mixture doesn't move. No constant is added or changed.
+- **The mechanism is confirmed** if the chosen bar's changes a minute fall and its true-family share on K_soft's cycles rises, on all three sources.
+- **It is worth building properly** if, besides, Design 1 on K_gate so changed keeps 5.3-D1's rule on clean audio (mean > 0, at most 3 tracks down by more than 0.05) and has a mean above 0 on both chips' recordings without dnb-energetic-breakbeat, and above today's Design 1 on both.
+- Otherwise the design's fault isn't this one, and this is recorded as such. The 18 tracks have been read many times; a pass here only earns a chip job.
+
+**Result (run after the rule above was committed, `4acbb2fa`): the change is not adopted, and the asynchronous scores aren't what limits Design 1.**
+
+| | Clean | S3 recordings | nRF recordings |
+|---|---|---|---|
+| Chosen-bar changes a minute, today → changed | 2.7 → 1.3 | 4.0 → 1.1 | 5.3 → 1.4 |
+| True-family share on K_soft's cycles | 0.696 → 0.716 | 0.764 → 0.747 | 0.807 → 0.808 |
+| PL_f on K_gate, changed − today's Design 1 | +0.001 [−0.000, +0.002] | −0.012 [−0.040, +0.005] | +0.003 [−0.000, +0.010] |
+
+- **The mechanism is not confirmed** (the share fell on the S3's recordings) **and the change isn't worth building** (below today's Design 1 there). The switching was real and mostly harmless. The S3 loss is dnb-energetic-breakbeat alone (+0.282 → +0.041), the same track that made most of Design 1's gain on that source; without it the change is +0.002.
+- **Design 1 does what it was built to do on 16 of the 18 tracks** (read after the result, so descriptive). The true family is among the candidates on 95–97% of cycles and chosen on 84–86%; its forecast scores 2.4–2.7 times better per frame than the others'; and on the recordings a right bar is nearly always within 0.5% of the true length.
+- **The two others hold most of the gap to the true bar.** (This point's reading of both was wrong or incomplete: see "The two tracks" below.) On dubstep-edm-halftime the true bar's forecast scores about zero on every source: the detected kicks and snares repeat no better at the true bar than at any other, so no weighing of the same scores can find it. (The nRF's 91% true-family share there is false: most of those bars are 2–4% off, inside the family's tolerance.) On dnb-energetic-breakbeat the true bar is a candidate on 45% of cycles (nRF) to 82% (clean), and on the nRF it scores worse than the others.
+- **H2 is right about the hats and sometimes wrong about the beat.** Where a grid is found its beat family is true at 92–96% of decisions. H2 changes the family on 6–7%: to the true one at 78% / 64% / 51% of those (clean / S3 / nRF), from the true one at 17% / 27% / 42%. The wrong moves are mostly edm-trap-electro (the known 3-3-2 case) and techno-machine-drum. The mean gain stays +0.007 to +0.008 with every interval across zero.
+- **So:** H2 and Design 1 don't work against each other, and both are small on these tracks: Design 1's ceiling through the mics is about +0.03. The chip run's interval for Design 1 ([−0.018, +0.007]) excludes a large gain and not a small one.
+
+**The two tracks (2026-12-27, the owner: "start on those two tracks").** Same sources; a scratch study in C++: the candidates K_soft and Design 1 read, against the labels; the bar's forecast skill (1 − squared error over the target's energy) on the whole track for the true bar and every other length; the list of hypotheses at each decision; the detector's activation at each labelled hit.
+- **Both patterns repeat.** On the labels the true bar's skill is 0.56–0.64 on both tracks, against at most 0.37 for any other length. Hit timing isn't the cause either: its spread is 0.33–0.39 of a frame, as on the other tracks.
+- **dubstep-edm-halftime is a detection problem.** Through the mics the detector's un-biased picker finds 43–51% of the kicks and 41–57% of the snares, with mean hit scores of 0.09–0.29 (misses as 0). The missed kicks rise as far in the low band as the found ones (15 dB against 13–14 dB). Open.
+- **dnb-energetic-breakbeat is a list problem, not an evidence problem.** 88–91% of its hits are found through the mics and the candidates repeat best at the true bar (skill 0.34–0.37 against 0.19–0.24). But the true bar is on the list on only part of the cycles.
+- **The fault: hypotheses are evicted before they are scored.** Decisions come about every 6 frames, and each new family takes the slot of the lightest unlisted hypothesis, whatever its record. On nearly every track 75–95% of evictions are of hypotheses never scored once, at a median age of 6–30 frames; a bar lasts at least 94. The true family is evicted 14–28 times a minute on dnb-energetic-breakbeat and 11–50 on dubstep-edm-halftime. "The scores decide" (BarCycle.h) doesn't hold for the list.
+- **A limit of the study:** on the nRF52840's trance-goa-mantra recording the hits are picked steadily but don't line up with the labels (79% "missed"), so that recording's delay is probably wrong. Its absolute PL_f on that source is not to be read.
+
+**The change (written before it is run): an unscored hypothesis keeps its slot.** A new family may take only the slot of an unlisted hypothesis that has had its first score, or whose first cycle could not be scored. The tracker's family and the tatum's proposal enter as today. This is the lifetime that methods for a changing set of experts give each one before pruning it (Hazan & Seshadhri 2009). No constant is added.
+- **Mechanism:** the true family's share of the list rises on dnb-energetic-breakbeat on all three sources, and under 20% of all evictions are of unscored hypotheses.
+- **Worth building properly** if, besides, Design 1 on K_gate so changed keeps 5.3-D1's rule on clean audio (mean > 0, at most 3 tracks down by more than 0.05), is above today's Design 1 on both chips' recordings, and has a mean above 0 on both without dnb-energetic-breakbeat and dubstep-edm-halftime (the two the change was found on).
+- Otherwise it is recorded and dropped. A pass earns a chip job, not adoption.
+
+**Result (run after the rule was committed, `8a52c1fe`): not met, dropped.**
+- **Mechanism, not met:** on dnb-energetic-breakbeat 52–54% of evictions are still of unscored hypotheses (the tracker's family and the tatum's proposal may take any slot), against 88–91% before; the limit was 20%. The true family's share of the list wasn't read separately.
+- **Lock, not met:** changed − today's Design 1 on K_gate is +0.000 [−0.001, +0.002] clean, −0.014 [−0.045, +0.002] on the S3's recordings and +0.001 [−0.000, +0.003] on the nRF52840's. The S3's loss is dnb-energetic-breakbeat (+0.282 → +0.016). Its S3 gain under today's Design 1 has now gone with either of two unrelated changes, so it is luck, not skill.
+- Two faults in how Design 1 weighs and lists its bars are real, and mending either changes nothing in the lock. No further change to the bar chooser is planned.
+
+**Where the dubstep hits go (descriptive).** The picker needs the onset function to rise 4.5 above its 100 ms mean there: the fixed floor (DELTA_MIN), not the peak-relative part, on the found and the missed hits alike. The missed kicks rise about 3, the found ones about 6.5. The function sums log rises over the whole spectrum, so a kick that is large in the lowest bands only stays small.
+
+The firmware's bass-flux picker (the kick events, before the kick evidence rejects any) was read against the same labels:
+
+| Labelled kicks | S3 recordings | nRF recordings |
+|---|---|---|
+| Main picker misses, all tracks | 278 | 299 (without trance-goa-mantra) |
+| Of those, the bass picker has | 190 (68%) | 230 (77%) |
+| edm-trap-electro | 80 of 80 | 66 of 66 |
+| dubstep-edm-halftime | 16 of 74 | 22 of 62 |
+
+- The bass picker's false events before the gate were not counted, so this is what could be recovered at best, not a gain.
+- The kick evidence keeps few of these events: on the missed kicks 22 of the 190 on the S3 and 26 of the 230 on the nRF52840.
+- **Next, if taken up:** let a bass-flux event start a candidate for the hit score beside the main picker's, so the score decides, with its rule written first (kick recall up, drum F not down, lock not down). It should help edm-trap-electro most and dubstep-edm-halftime partly.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
