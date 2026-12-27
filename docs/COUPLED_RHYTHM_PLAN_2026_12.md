@@ -3901,6 +3901,13 @@ Bold survives Benjamini–Hochberg at 0.05.
 - **The mechanism is not shown.** The share of cycles in the true duple family rises 0.018 to 0.038 with Design 1, with every interval across 0.
 - **The pattern bias reads the pattern one frame (16 ms) late; reading it on time isn't adopted.** Measured on the same screen, with #599's fixes in: today's drum F moves +0.000 clean, +0.003 on the nRF52840's recordings and +0.000 on the ESP32-S3's, and the nRF52840's is mostly one track (techno-deep-ambience +0.039; 7 up and 4 down by more than 0.002). No lock record moves.
 
+**How the chip job is read (written 2026-12-26, before the job).** Configs: `today` {plvariant 5}, `full` {plvariant 5, barcycle 1, tatumperiod 1, verifiervote 2}, and `full-noD1`, `full-noH2`, `full-noVote`, `full-noBias` (the last with onsetpatternbias 0). 18 reviews × 2 runs, both chips, the shadow stream on.
+- **The program:** `chip_pl --compare config:full config:today` and full against each of the others, `--without dnb-energetic-breakbeat`. Per track, the mean over its two runs; then the paired bootstrap interval over tracks.
+- **The lock's rule, per chip:** full − today on PL_f, on the bar null, has its interval's low end above −0.01. It is printed again without dnb-energetic-breakbeat. The rule is read on all 18 tracks: if it fails there and holds without that track, the result is "not met, by that track", never a pass.
+- **The hits:** drum F at the lag the box measured on the audio path, so the vote's delay costs what it costs. It passes, per chip, as 4e's: the interval above 0.
+- **The latency:** the box's own check (`lagCheckMs − lagMs`), full − today, beside the 30 ms at which the box blocks. It decides nothing here; the trade is the owner's.
+- **Leave-one-out** decides nothing by itself (the confirmation run above).
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |

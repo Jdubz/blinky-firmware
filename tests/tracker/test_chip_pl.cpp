@@ -23,7 +23,10 @@
 //      (its name with a space, a quote and a leading '-'), a truncated stream, a file that isn't gzip and a missing
 //      file refused with gzip's exit; a program that isn't there refused, a signal reported.
 //
-// Must-fail mutants (CPL_MUTANT 1-11, chip_pl.h): tests/tracker/test_chip_pl.sh builds this file once per mutant and
+//   8. Config rows: the unit read with its settings' variant, a meta or a name of another config refused; PL_f on the bar
+//      null; the box's drum scores and latency check; comparisons by metric, with a drum or a track left out.
+//
+// Must-fail mutants (CPL_MUTANT 1-14, chip_pl.h): tests/tracker/test_chip_pl.sh builds this file once per mutant and
 // requires a failure.
 //
 //   g++ -std=c++17 -O2 -I<corpus>/cpp -Iblinky-things -Itests/tracker tests/tracker/test_chip_pl.cpp -o build/test_chip_pl
@@ -529,6 +532,84 @@ static void testGunzip() {
     rmdir(dir.c_str());
 }
 
+// ---- 8: config rows ----
+static void testConfigs() {
+    CHECK(cpl::parseRow("config:full-noD1").name() == "config:full-noD1" && !(cpl::parseRow("config:a") == cpl::parseRow("config:b")) &&
+              !(cpl::parseRow("config:a") == cpl::parseRow("K")) && throwsWith([] { cpl::parseRow("config:"); }, "no config name"),
+          "config rows read");
+    // the synthetic run as config "full": K_soft by its settings, not the default
+    const int V = PatternLockSignal::K_SOFT;
+    Value b = runRecord(V, 2, [&](int) { return V; });
+    Value st = Value::object();
+    st.set("plvariant", Value::integer(V));
+    st.set("barcycle", Value(true));
+    Value u = Value::object();
+    u.set("track", Value(STEM));
+    u.set("config", Value("full"));
+    u.set("settings", st);
+    u.set("run", Value::integer(2));
+    b.set("unit", u);
+    b.set("config", Value("full"));
+    b.set("settings", st);
+    Value dr = Value::object();
+    for (const auto& [k, v] : std::vector<std::pair<const char*, double>>{
+             {"drumF", 0.8}, {"onDrum", 0.7}, {"kickR50", 0.9}, {"lagMs", 250.0}, {"lagCheckMs", 281.0}, {"lagCheckWidthMs", 5.0}})
+        dr.set(k, Value::number(v));
+    dr.set("snareR50", Value());
+    dr.set("lagCheckAmbiguous", Value(false));
+    auto withDrums = [&](const Value& d) {
+        Value x = b, chips = b.at("chips"), e = chips.at("esp32s3"), s = Value::object();
+        s.set("drums", d);
+        e.set("score", s);
+        chips.set("esp32s3", e);
+        x.set("chips", chips);
+        return x;
+    };
+    const std::string file = std::string("001-") + STEM + "-full-r2.json.gz";
+    const bs::Truth t = synthTruth();
+    const cpl::Unit cu = cpl::parseUnit(b, file);
+    CHECK(cu.row.name() == "config:full" && cu.row.variant == V, "the config's unit: %s, variant %d", cu.row.name().c_str(), cu.row.variant);
+    const cpl::ChipScore c = scoreRun(withDrums(dr), file, t);
+    CHECK(!c.error, "the config's run: %s", c.error ? c.error->c_str() : "");
+    // the anchors forecast exactly: F 1 on both nulls. The bar null (the same bar's pattern a beat or more away) isn't
+    // the 16ths'; both leave a perfect lock well above 0.5
+    CHECK(c.bar > 0.5 && std::fabs(c.bar - c.sig.PL[0]) > 1e-6, "PL_f on the bar null %.4f, on the 16ths' %.4f", c.bar, c.sig.PL[0]);
+    CHECK(c.drums.f == 0.8 && std::isnan(c.drums.snareR50) && std::fabs(c.drums.checkMs - 31.0) < 1e-9, "the drums: %g, latency %g",
+          c.drums.f, c.drums.checkMs);
+    dr.set("lagCheckAmbiguous", Value(true));
+    CHECK(std::isnan(scoreRun(withDrums(dr), file, t).drums.checkMs), "an ambiguous check counted");
+    // refused: another meta config, other settings, another name, a config beside a variant
+    auto refused = [&](const std::function<void(Value&)>& f, const std::string& name, const std::string& part) {
+        Value x = b;
+        f(x);
+        return throwsWith([&] { cpl::parseUnit(x, name); }, part);
+    };
+    CHECK(refused([](Value& x) { x.set("config", Value("other")); }, file, "isn't the unit's"), "another meta config");
+    CHECK(refused([](Value& x) { x.set("settings", Value::object()); }, file, "isn't the unit's"), "other settings");
+    CHECK(refused([](Value&) {}, std::string("001-") + STEM + "-today-r2.json.gz", "the unit's"), "an asset of another config");
+    CHECK(refused([&](Value& x) { Value w = u; w.set("variant", Value::integer(5)); x.set("unit", w); }, file, "a config and a variant"),
+          "a config beside a variant");
+    // compared by metric, a missing recall left out, a track left out
+    std::vector<cpl::Scored> runs;
+    const cpl::Row A = cpl::parseRow("config:full"), B = cpl::parseRow("config:today");
+    for (int k = 0; k < 3; k++)
+        for (const auto& row : {A, B}) {
+            cpl::Scored s;
+            s.chip = "c";
+            s.track = std::string(1, static_cast<char>('x' + k));
+            s.row = row;
+            s.run = 1;
+            s.plf = s.bar = s.drums.onDrum = 0.0;
+            s.drums.f = 0.5 + (row == A ? 0.1 * (k + 1) : 0.0);
+            if (k) s.drums.kickR50 = 0.5;
+            runs.push_back(s);
+        }
+    const auto& M = cpl::metrics();
+    CHECK(std::fabs(cpl::compare(runs, "c", A, B, M[2]).f.mean - 0.2) < 1e-12, "drum F compared");
+    CHECK(std::fabs(cpl::compare(runs, "c", A, B, M[2], "z").f.mean - 0.15) < 1e-12, "a track left out");
+    CHECK(cpl::compare(runs, "c", A, B, M[4]).tracks.size() == 2, "a track without the drum left out");
+}
+
 int main() {
     testUnit();
     testClocks();
@@ -537,6 +618,7 @@ int main() {
     testRun();
     testCompare();
     testGunzip();
+    testConfigs();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
         return 1;
