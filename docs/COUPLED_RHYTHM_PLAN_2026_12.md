@@ -3833,6 +3833,19 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
 | nRF52840 recordings | 0.389 → 0.393, +0.004 [−0.016, +0.022] | 7 / 5 | 1 | +0.084 [+0.058, +0.112] |
 | ESP32-S3 recordings | 0.411 → 0.430, +0.019 [−0.007, +0.054] | 6 / 7 | 0 | +0.079 [+0.045, +0.115] |
 
+**Repeated on loop seeds 2–5** (beside; the seeds share the same audio, so they measure the run-to-run spread, not new evidence about other music):
+
+| PL_f, mean of 5 seeds | Today | Full | H2 alone | Design 1 alone | Full with K_soft alone | full − today by seed |
+|---|---|---|---|---|---|---|
+| Clean | 0.287 | 0.314 | 0.296 | 0.313 | 0.364 | +0.023 to +0.031, every CI above 0 |
+| nRF52840 recordings | 0.391 | 0.401 | 0.396 | 0.408 | 0.416 | −0.003 to +0.025, one CI of five above 0 |
+| ESP32-S3 recordings | 0.407 | 0.424 | 0.416 | 0.418 | 0.440 | +0.001 to +0.027, three CIs of five above 0 |
+
+- **Seed 1 was low for the nRF52840.** Its +0.004 is +0.011 over five seeds. By seed, the CI's lower end clears the −0.01 bar in three of five there and in four of five on the ESP32-S3's.
+- **The noise is one track.** dnb-energetic-breakbeat's full-system PL_f has a standard deviation over seeds of 0.17 and 0.15 on the two chips' recordings. No other track passes 0.06. With 2 runs a config, the chip job can miss its bar on that track alone, so its result is read with and without it.
+- **H2 earns its place on one track and costs on another.** techno-machine-drum gains 0.10 with it on both chips' recordings, on every seed, where Design 1 alone gains nothing. On the nRF52840's dnb-energetic-breakbeat, Design 1 alone reads 0.358 and the two together 0.173.
+- **Drum F's gain holds on every seed:** +0.091 to +0.108 clean, +0.079 to +0.091 on the recordings.
+
 **What the full system loses without each item** (full − full without it; mean [95% CI]):
 
 | Item | Measure | Clean | nRF52840 recordings | ESP32-S3 recordings |
