@@ -29,11 +29,17 @@
  *      reading of its beat, always gets one with every slot full (the tracker's too), and joins the duple bar once the
  *      tracker's candidates list it.
  *
- * Must-fail mutants (BC_MUTANT 1-9, BarCycle.h; CI builds this file once per mutant and requires a failure):
+ *  10. What a held hypothesis carries: twins listed for 1200 decisions with no evidence leave the prior's weights, take
+ *      no slot, and follow the tracker's family onto the dropped beat; the same beat with another metre enters as
+ *      another hypothesis; H2's factor is this decision's, scored or no longer listed.
+ *
+ * Must-fail mutants (BC_MUTANT 1-13, BarCycle.h; CI builds this file once per mutant and requires a failure):
  *   1 the scored cycle inside its own fold (case 7, the moved hit), 2 hard events (case 7 at p = 0.5), 3 no octave
  *   collapse (case 1), 4 alpha = 0 (cases 3 and 5), 5 a flat prior (case 3), 6 the target from the biased picker's
  *   onsets (case 7), 7 the tatum never proposes, 8 no hand-over (case 9),
- *   9 bars an octave apart merged (case 3).
+ *   9 bars an octave apart merged (case 3), 10 a refined proposal keeps its old beats (case 9), 11 a
+ *   twin enters again at every decision, 12 a metre flip keeps the other metre's weight, 13 H2's factor kept from the
+ *   last decision that listed the hypothesis (case 10).
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_bar_cycle.cpp -o build/test_bar_cycle
  */
@@ -77,13 +83,11 @@ struct BarCycleTest {
     static void setCur(BarCycle& c, int h) { c.cur_ = (uint8_t)h; }
 };
 
-static BarCycle::Cand cand(float periodF, float score, int mult = 1, bool derived = false) {
+static BarCycle::Cand cand(float periodF, float score, int mult = 1) {
     BarCycle::Cand c;
     c.periodF = periodF;
     c.score = score;
     c.mult = (uint8_t)mult;
-    c.src = 0;
-    c.derived = derived;
     return c;
 }
 
@@ -92,11 +96,7 @@ static BarCycle::Family fam(float beat, bool tri = false) {
     BarCycle::Family f;
     f.beat = beat;
     f.score = 1.0f;
-    f.bestPeriodF = beat;
     f.h2 = 1.0f;
-    f.cand = 0;
-    f.src = 0;
-    f.bestMult = 1;
     f.triple = tri;
     f.tatum = false;
     f.mult = BarCycle::barBeats(beat, tri);
@@ -113,12 +113,19 @@ static void testFamilies() {
     CHECK(nf == 2 && near(f[0].beat, 30.0) && near(f[1].beat, 22.5) && trk == 1,
           "octaves collapse: %d families, beats %g %g, tracker %d", nf, nf > 0 ? (double)f[0].beat : 0.0,
           nf > 1 ? (double)f[1].beat : 0.0, trk);
-    CHECK(nf >= 1 && f[0].cand == 0 && near(f[0].score, 1.0) && f[0].bestMult == 1 && !f[0].triple && f[0].mult == 0,
+    CHECK(nf >= 1 && near(f[0].score, 1.0) && !f[0].triple && f[0].mult == 0,
           "the family's best member, no verdict yet");
     // a derived candidate's beat is its derived beat (90 / 3 = 30): the same family
-    const BarCycle::Cand cd[] = {cand(30.0f, 1.0f), cand(90.0f, 0.5f, 3, true)};
+    const BarCycle::Cand cd[] = {cand(30.0f, 1.0f), cand(90.0f, 0.5f, 3)};
     nf = BarCycle::collapse(cd, 2, 0, f, trk);
     CHECK(nf == 1 && trk == 0, "a derived x3: %d families", nf);
+    // more families than MAX_FAM, the tracker's the worst scored: still among the N, last
+    BarCycle::Cand many[16];
+    float b = 20.5f;
+    for (int i = 0; i < 16; i++, b *= 1.042f) many[i] = cand(b, 1.0f - 0.05f * (float)i);
+    nf = BarCycle::collapse(many, 16, 15, f, trk);
+    CHECK(nf == BarCycle::N && trk == BarCycle::N - 1 && near(f[trk].beat, many[15].periodF, 1e-3),
+          "%d families, the tracker's at %d, beat %g", nf, trk, trk >= 0 ? (double)f[trk].beat : 0.0);
     // the canonical range's edge: 20.2 and 39.9 are one level apart within 4%
     CHECK(BarCycle::famEq(BarCycle::canonical(20.2f), BarCycle::canonical(39.9f)), "20.2 and 39.9: one family");
     CHECK(near(BarCycle::canonical(80.0f), 20.0) && near(BarCycle::canonical(10.0f), 20.0) &&
@@ -245,6 +252,86 @@ static void testWeights() {
           o.count());
 }
 
+// What a held hypothesis carries from one decision to the next.
+static void testHeld() {
+    float w[BarCycle::N];
+    // Twins (161 frames twice) listed beside the tracker's family at every decision, 20 a cycle, no scores: the weights
+    // are the prior's over the two folds, 0.5 and 1/6 (normalised 0.75, 0.25), however many decisions there were
+    {
+        BarCycle c;
+        c.setOn(true);
+        const BarCycle::Family t[] = {fam(30.0f), fam(40.2f), fam(26.8f, true)};
+        for (int r = 0; r < 60; r++) {
+            for (int d = 0; d < 20; d++) c.onDecision((uint32_t)(r * 120 + d * 6), t, 3, 0, 120.0f);
+            c.onCycle((uint32_t)(r * 120 + 119), 0.0f, 120.0f);
+        }
+        c.weights(w);
+        const int k = c.trackerFamily();
+        CHECK(c.count() == 2 && k >= 0 && c.chosen() == k && near(w[k], 0.75, 1e-3),
+              "twins and no evidence: %d hypotheses, the tracker's %g", c.count(), k >= 0 ? (double)w[k] : -1.0);
+        // the tracker moves to the dropped twin's beat: the one hypothesis is the tracker's, at its beat and weight
+        const float before = c.logWeight(1 - k);
+        const BarCycle::Family u[] = {fam(26.8f, true), fam(30.0f)};
+        c.onDecision(7300, u, 2, 0, 120.0f);
+        const int j = c.trackerFamily();
+        CHECK(c.count() == 2 && j == 1 - k && near(c.beat(j), 26.8) && c.beats(j) == 6 && c.logWeight(j) == before,
+              "the tracker's twin: slot %d, beat %g", j, j >= 0 ? (double)c.beat(j) : -1.0);
+    }
+    // every slot full: a twin takes no slot from the hypothesis no longer listed
+    {
+        BarCycle c;
+        c.setOn(true);
+        const BarCycle::Family a[] = {fam(30.0f), fam(40.2f), fam(35.0f), fam(24.0f)};
+        c.onDecision(0, a, 4, 0, 120.0f);
+        const BarCycle::Family b[] = {fam(30.0f), fam(40.2f), fam(35.0f), fam(26.8f, true)};
+        c.onDecision(6, b, 4, 0, 120.0f);
+        CHECK(c.count() == 4 && near(c.beat(3), 24.0), "a twin evicts nothing: %d hypotheses", c.count());
+    }
+    // the same beat, now read triple: another fold, so it enters at alpha x pi beside the duple bar, which keeps its
+    // weight and bar
+    {
+        BarCycle c;
+        c.setOn(true);
+        const BarCycle::Family a[] = {fam(40.2f), fam(26.8f)};
+        c.onDecision(0, a, 2, 0, 100.0f);
+        BarCycleTest::setLw(c, 1, -0.05f);
+        const BarCycle::Family b[] = {fam(35.0f), fam(26.8f, true)};
+        c.onDecision(100, b, 2, 0, 100.0f);
+        int tri = -1;
+        for (int h = 0; h < c.count(); h++)
+            if (c.beats(h) % 3 == 0) tri = h;
+        CHECK(c.beats(1) == 4 && near(c.logWeight(1), -0.05), "the duple bar kept: x %d, weight %g", c.beats(1),
+              (double)c.logWeight(1));
+        // (40.2 x 4 is the triple bar's twin, held: they are one hypothesis, so no third fold)
+        CHECK(tri == -1 && c.count() == 3, "the triple bar is the held 161-frame fold: %d hypotheses", c.count());
+        const BarCycle::Family d[] = {fam(32.0f), fam(24.0f)};
+        BarCycle e;
+        e.setOn(true);
+        e.onDecision(0, d, 2, 0, 100.0f);
+        BarCycleTest::setLw(e, 1, -0.05f);
+        const BarCycle::Family g[] = {fam(32.0f), fam(24.0f, true)};
+        e.onDecision(100, g, 2, 0, 100.0f);
+        CHECK(e.count() == 3 && e.beats(1) == 4 && near(e.logWeight(1), -0.05) && e.beats(2) == 6 &&
+                  near(e.logWeight(2), std::log(0.1 * 0.5 / 3.0), 1e-4),
+              "a metre flip: %d hypotheses, x %d at %g", e.count(), e.beats(2), (double)e.logWeight(2));
+    }
+    // H2's factor is this decision's: for the hypothesis being scored, and (refreshH2) for one no longer listed
+    {
+        BarCycle c;
+        c.setOn(true);
+        BarCycle::Family a[] = {fam(32.0f), fam(24.0f), fam(21.0f)};
+        c.onDecision(0, a, 3, 0, 32.0f);
+        BarCycleTest::setCur(c, 1);
+        a[1].h2 = 0.25f;
+        c.onDecision(6, a, 3, 0, 32.0f);
+        CHECK(near(c.h2(1), 0.25) && near(c.beat(1), 24.0), "the scored one's factor: %g", (double)c.h2(1));
+        c.refreshH2([](float beat) { return beat < 22.0f ? 0.5f : 1.0f; });
+        c.onDecision(12, a, 2, 0, 32.0f);
+        CHECK(near(c.h2(2), 0.5) && near(c.h2(1), 0.25) && near(c.h2(0), 1.0), "an unlisted one's factor: %g",
+              (double)c.h2(2));
+    }
+}
+
 // The tracker's family always gets a slot: every slot full (slot 0 the tracker's and the chosen, slot 3 being
 // scored), a cross-family move bringing three new families with the tracker's last in score order.
 static void testTrackerSlot() {
@@ -272,6 +359,12 @@ static void testProposal() {
     CHECK(BarCycle::propose(old, 1, 13.4f, p), "proposed: no family at that beat");
     CHECK(!BarCycle::propose(old, 2, 20.1f, p), "a kept duple family (40.2): nothing to propose");
     CHECK(!BarCycle::propose(old, 2, 0.0f, p), "no tatum");
+    // refined 1% across the canonical edge, either way: the bar stays about 160 frames
+    CHECK(BarCycle::propose(old, 0, 20.02f, p) && p.mult == 8, "a vote just above 20: x %d", p.mult);
+    BarCycle::rebeat(p, 19.82f);
+    CHECK(near(p.beat, 39.64, 1e-4) && p.mult == 4, "refined below 20: beat %g x %d", (double)p.beat, p.mult);
+    BarCycle::rebeat(p, 40.1f);
+    CHECK(near(p.beat, 20.05, 1e-4) && p.mult == 8, "refined above 40: beat %g x %d", (double)p.beat, p.mult);
     // A B A's return: the old family (161 frames) the tracker's; the triple reading of the new beat merges into it; the
     // proposal (107 frames) enters beside it at alpha x pi (the tracker's cycle 160.8: alpha 0.1608, pi 1/6)
     BarCycle c;
@@ -506,6 +599,7 @@ int main() {
     testFamilies();
     testBars();
     testWeights();
+    testHeld();
     testTrackerSlot();
     testProposal();
     testFallback();

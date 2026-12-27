@@ -75,8 +75,9 @@
 // else a Gaussian in the family's beat's distance in octaves from the tatum vote's binary family; held at 4 bits,
 // 1/16 to 1, so it is a prior factor and never a veto), normalised. A move within a family is free (octaves are collapsed). A cross-
 // family switch costs alpha. A new family enters at alpha pi (the share fixed share gives a strategy it switches to),
-// all of them at pi at the first decision. So weak evidence gives today's behaviour: the tracker's family, whose bar is
-// today's K_soft bar. The switching prior accumulates evidence on the fold's cycle; it is not a hold on the tracker's
+// all of them at pi at the first decision. So weak evidence keeps the tracker's family. Its bar is
+// today's K_soft bar when the tracker's period is a power of two of its beat and the test reads it duple; three beats of
+// 36 (108 frames, today's bar) are read as four (144) or, triple, as three. The switching prior accumulates evidence on the fold's cycle; it is not a hold on the tracker's
 // period (Klapuri, Eronen & Astola 2006's continuity prior on the tracker's own period is the opposite, and not used).
 //
 // OUTPUT. The hypothesis of largest weight (ties: the tracker's family, then the lowest slot) is the cycle K_soft folds
@@ -93,7 +94,8 @@
 //   3 no octave collapse (each period level its own family), 4 alpha = 0 (no share, a new family enters at 0),
 //   5 a flat prior (every hypothesis present weighs the same), 6 the target from the biased picker's onsets,
 //   7 the tatum never proposes (the design before the amendment), 8 a proposal the candidates come to list starts again,
-//   9 two bars an octave apart merged as one.
+//   9 two bars an octave apart merged as one, 10 a proposal refined across the canonical edge keeps its beats, 11 a twin enters again
+// at every decision, 12 a metre flip keeps the weight, 13 a stale H2 factor.
 
 #include <math.h>
 #include <stdint.h>
@@ -113,7 +115,7 @@ public:
     static constexpr float TOL = 0.04f;      // RhythmSignals::FAMILY_TOL (asserted there)
     static constexpr float BEAT_LO = 20.0f;  // the canonical beat level, frames: [20, 40), 188-94 BPM
     static constexpr float BEAT_HI = 40.0f;
-    static constexpr float BAR_MIN_F = 93.75f;   // 1.5 s: PatternLockSignal::BAR_MIN_F (asserted there)
+    static constexpr float BAR_MIN_F = 93.75f;   // 1.5 s at 62.5 frames a second
     static constexpr float RHO = 0.5f;           // the tracker's own family's prior
     static constexpr float ETA = 2.0f;           // the squared loss's mixability constant on [0, 1]
     static constexpr float SHARE_FRAMES = 1000.0f;   // 16 s at 62.5 frames a second: alpha = cycle / 16 s
@@ -126,25 +128,19 @@ public:
     static constexpr int WIN = 4;               // the ACF lags summed around each multiple of the beat (acfMetre)
     static constexpr float Z_TRIPLE = 2.0f;     // standard errors the triple sums must lead by
 
-    // One of pass 2's scored candidates (AudioTracker::acfScoreCandidates): its fractional period, multiplier,
-    // whether syncopation-derived, its pass-2 score (< 0: not scored) and source.
+    // One of pass 2's scored candidates (AudioTracker::acfScoreCandidates): its fractional period, multiplier and
+    // pass-2 score (< 0: not scored).
     struct Cand {
         float periodF;
         float score;
         uint8_t mult;
-        uint8_t src;
-        bool derived;
     };
-    // A family at one decision (collapse()): its canonical beat, best score, the best member's index, source and
-    // period, then (AudioTracker) the duple/triple verdict and the bar's beats, and H2's factor in (0, 1].
+    // A family at one decision (collapse()): its canonical beat and best score, then (AudioTracker) the duple/triple
+    // verdict and the bar's beats, and H2's factor in (0, 1].
     struct Family {
         float beat;
         float score;
-        float bestPeriodF;
         float h2;
-        int8_t cand;
-        uint8_t src;
-        uint8_t bestMult;
         uint8_t mult;   // the bar's beats: barMult(beat) (duple) or 3 barMult(3 beat) (triple)
         bool triple;
         bool tatum;     // proposed by the tatum (propose()), not one of the tracker's candidates
@@ -172,7 +168,8 @@ public:
         if (BC_MUTANT == 9) return famEq(a, b);   // mutant 9: an octave merges
         return a > b ? within(a, b) : within(b, a);
     }
-    // The power of two that brings a period into 1.5-3 s (PatternLockSignal::barMultiple's rule; 1 when longer).
+    // The power of two that brings a period into 1.5-3 s (1 when longer): K_SOFT's own rule too
+    // (PatternLockSignal::barMultiple).
     static int barMult(float periodF) {
         int q = 1;
         while (q < 64 && periodF * (float)q < BAR_MIN_F) q *= 2;
@@ -211,16 +208,12 @@ public:
             for (int k = 0; k < nf && f < 0; k++)
                 if (famEq(all[k].beat, b)) f = k;
             if (f < 0) {
-                if (nf == MAX_FAM) continue;
-                f = nf++;
+                if (nf == MAX_FAM && bi != decided) continue;
+                f = nf < MAX_FAM ? nf++ : MAX_FAM - 1;   // full: the tracker's family takes the last (worst) place
                 Family& g = all[f];
                 g.beat = b;
                 g.score = c.score;
-                g.bestPeriodF = c.periodF;
                 g.h2 = 1.0f;
-                g.cand = (int8_t)bi;
-                g.src = c.src;
-                g.bestMult = c.mult;
                 g.mult = 0;
                 g.triple = false;
                 g.tatum = false;
@@ -246,15 +239,19 @@ public:
             if (!f[i].triple && famEq(f[i].beat, b)) return false;
         out.beat = b;
         out.score = 0.0f;
-        out.bestPeriodF = b;
         out.h2 = 1.0f;
-        out.cand = -1;
-        out.src = 0;
-        out.bestMult = 1;
         out.mult = barBeats(b, false);
         out.triple = false;
         out.tatum = true;
         return true;
+    }
+    // The proposal's beat measured again (Tatum::refined). It can cross the canonical range's edge (20.02 to 19.82 is
+    // 39.64), so the bar's beats are set again with it.
+    static void rebeat(Family& p, float beat) {
+        const float b = canonical(beat);
+        if (!(b > 0.0f)) return;
+        p.beat = b;
+        if (BC_MUTANT != 10) p.mult = (uint8_t)barBeats(b, p.triple);   // mutant 10: the beats of the vote's level kept
     }
 
     // --- the hypotheses ---
@@ -309,23 +306,37 @@ public:
             const Family& y = f[order[k]];
             int slot = -1;
             for (int h = 0; h < n_ && slot < 0; h++)
-                if (!matched[h] && tatum(h) == y.tatum && famEq(h_[h].beat, y.beat)) slot = h;
+                if (!matched[h] && tatum(h) == y.tatum && sameMetre(h, y) && famEq(h_[h].beat, y.beat)) slot = h;
             for (int h = 0; h < n_ && slot < 0 && BC_MUTANT != 8; h++)
-                if (!matched[h] && h != cur_ && famEq(h_[h].beat, y.beat) && (beats(h) % 3 == 0) == y.triple) slot = h;
+                if (!matched[h] && h != cur_ && famEq(h_[h].beat, y.beat) && sameMetre(h, y)) slot = h;
             if (slot < 0) continue;
             placed[k] = matched[slot] = true;
             if (slot != cur_) {   // the hypothesis being scored keeps its bar until its score is in
                 h_[slot].beat = y.beat;
                 h_[slot].mult = (uint8_t)(y.mult | (y.tatum ? TATUM : 0));
-                setH2(slot, y.h2);
             }
+            if (BC_MUTANT != 13 || slot != cur_) setH2(slot, y.h2);   // the prior's, not the scored bar's
             if (order[k] == trk) newTrk = (uint8_t)slot;
         }
-        // then the new ones enter
+        // then the new ones enter, unless their bar is one already held ("HYPOTHESES", merge()): a twin has no fold of
+        // its own, and one that entered again at every decision (about every 6 frames) would pour alpha pi each time
+        // into the hypothesis it merges with, evidence or none. The tracker's family takes that hypothesis over
         for (int k = 0; k < m; k++) {
             if (placed[k]) continue;
             const Family& f1 = f[order[k]];
             const bool isTrk = order[k] == trk;
+            const int twin = first || BC_MUTANT == 11 ? -1 : heldBar(f1.beat * (float)f1.mult);   // the first: merge()
+            if (twin >= 0) {
+                matched[twin] = true;
+                if (!isTrk) continue;
+                newTrk = (uint8_t)twin;
+                if (twin != cur_) {
+                    h_[twin].beat = f1.beat;
+                    h_[twin].mult = (uint8_t)(f1.mult | (f1.tatum ? TATUM : 0));
+                }
+                setH2(twin, f1.h2);
+                continue;
+            }
             const int slot = n_ < N ? n_++ : weakest(matched, newTrk != NONE ? newTrk : trk_, isTrk || f1.tatum);
             if (slot < 0) continue;
             matched[slot] = true;
@@ -345,6 +356,14 @@ public:
         trk_ = newTrk;
         merge();
         if (first) choose();
+    }
+
+    // H2's factor at this decision for every hypothesis held (factor(beat), in (0, 1]), before onDecision() sets the
+    // listed families': one no longer listed would otherwise keep the factor of a tatum since gone.
+    template <class F>
+    void refreshH2(F factor) {
+        if (BC_MUTANT == 13) return;   // mutant 13: the last listing's factor
+        for (int h = 0; h < n_; h++) setH2(h, factor(h_[h].beat));
     }
 
     // A cycle report of the tracker (its cycle began `back` frames before `frame`, `periodF` frames long): the tracker's
@@ -410,7 +429,7 @@ public:
     }
 
 private:
-    enum : uint8_t { BEATS = 0x7F, TATUM = 0x80 };   // Hyp::mult (a bar is at most 24 beats: canonical beats are >= 20)
+    enum : uint8_t { BEATS = 0x7F, TATUM = 0x80 };   // Hyp::mult (a bar is at most 8 beats: canonical beats are >= 20)
     enum : uint8_t { F_ON = 1, F_PASS_B = 2, RR_SHIFT = 2, RR_MASK = 3 << 2 };
     int rr() const { return (flags_ & RR_MASK) >> RR_SHIFT; }
     struct Hyp {
@@ -420,6 +439,15 @@ private:
         uint8_t mult = 0;        // the bar's beats (BEATS), and TATUM: entered as the tatum's proposal
         uint8_t off = 0;         // whole 16ths from the tracker's cycle start at the last report, modulo the bar
     };
+
+    // Is a family's metre the held hypothesis's? The same beat duple and triple are two folds (mutant 12: one).
+    bool sameMetre(int h, const Family& y) const { return BC_MUTANT == 12 || (beats(h) % 3 == 0) == y.triple; }
+    // The hypothesis held with this bar (sameBar), -1: none.
+    int heldBar(float bar) const {
+        for (int h = 0; h < n_; h++)
+            if (sameBar(barF(h), bar)) return h;
+        return -1;
+    }
 
     // The slot a new family takes when all are full: the lightest one not in this decision, never the tracker's (trk), the
     // chosen or the scored. must (the tracker's family, the tatum's proposal): then the lightest in this decision, so

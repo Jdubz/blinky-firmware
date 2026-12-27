@@ -1541,7 +1541,16 @@ void AudioTracker::acfDecide() {
     prevBpm_ = bpm_;
 
     // Part C's Design 1: this decision's families and their bars (the tables are still the snapshot's)
-    if (rhythmSignalsEnabled && barCycle) barCycleDecision(periodF);
+    // (timed as its fold's frames are, processFrame())
+    if (rhythmSignalsEnabled && barCycle) {
+        const uint32_t xB = time_.costExceptions();
+        const uint32_t tB = time_.costTicks();
+        barCycleDecision(periodF);
+        const uint32_t dB = time_.costTicks() - tB;
+        // cppcheck-suppress knownConditionTrueFalse ; a hardware counter: it moves when an interrupt lands
+        rsSpan(RS_STAGE_PATTERN_LOCK, dB, time_.costExceptions() == xB);
+        rsFrameUs_ += dB;
+    }
 
     const uint32_t tEnd = costNow();
     const uint32_t nowMs = time_.millis();
@@ -1591,8 +1600,7 @@ void AudioTracker::barCycleDecision(float cycleF) {
     int decided = -1;
     for (int c = 0; c < acfNumCands_; c++) {
         const AcfCandidate& k = acfCands_[c];
-        cs[c] = {acfCandPeriodF_[c], acfCandScore_[c], static_cast<uint8_t>(k.multiplier),
-                 static_cast<uint8_t>(k.source), k.derived};
+        cs[c] = {acfCandPeriodF_[c], acfCandScore_[c], static_cast<uint8_t>(k.multiplier)};
         if (decided < 0 && cs[c].score >= 0.0f && cs[c].periodF == acfBestPeriodF_ &&
             k.multiplier == acfBestMultiplier_ && k.derived == acfBestDerived_ && k.source == acfBestSource_)
             decided = c;
@@ -1600,20 +1608,23 @@ void AudioTracker::barCycleDecision(float cycleF) {
     BarCycle::Family f[BarCycle::N + 1];   // and the tatum's own (BarCycle::propose)
     int trk = -1;
     int nf = BarCycle::collapse(cs, acfNumCands_, decided, f, trk);
+    // H2's soft factor at the snapshot's tatum (BarCycle.h, "WEIGHTS"): (0, 1] by construction
+    const auto h2 = [this](float beat) {
+        const float w = TatumPeriod::factor(barTau_, beat);
+        BLINKY_ASSERT_ONCE(w > 0.0f && w <= 1.0f, "[FALLBACK] H2's factor outside (0, 1]: read as 1");
+        return w > 0.0f && w <= 1.0f ? w : 1.0f;
+    };
+    rhythmSignals_.refreshBarH2(h2);
     for (int i = 0; i < nf; i++) {
         float d = 0.0f, var = 0.0f;
         acfMetre(f[i].beat, d, var);
         f[i].triple = BarCycle::triple(d, var);
         f[i].mult = BarCycle::barBeats(f[i].beat, f[i].triple);
-        // H2's soft factor at the snapshot's tatum (BarCycle.h, "WEIGHTS"): (0, 1] by construction
-        const float w = TatumPeriod::factor(barTau_, f[i].beat);
-        BLINKY_ASSERT_ONCE(w > 0.0f && w <= 1.0f, "[FALLBACK] H2's factor outside (0, 1]: read as 1");
-        f[i].h2 = w > 0.0f && w <= 1.0f ? w : 1.0f;
+        f[i].h2 = h2(f[i].beat);
     }
     if (barTau_.have && BarCycle::propose(f, nf, Tatum::vote(barTau_.tau), f[nf])) {
         // its beat measured at bar length: a 2% error smears the fold it is scored by
-        const float b = BarCycle::canonical(rhythmSignals_.tatumWindow().refined(f[nf].beat));
-        if (b > 0.0f) f[nf].beat = b;
+        BarCycle::rebeat(f[nf], rhythmSignals_.tatumWindow().refined(f[nf].beat));
         nf++;
     }
     rhythmSignals_.onBarDecision(signalFrame_, f, nf, trk, cycleF);
