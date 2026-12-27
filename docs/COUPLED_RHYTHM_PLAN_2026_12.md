@@ -3946,6 +3946,28 @@ Bold survives Benjamini–Hochberg at 0.05.
 - *The firmware or the features:* `vote` or `full` without the shadow stream is at least 0.1 below the vote job's early.
 - Anything else: not resolved, and more is measured. It decides nothing about Part C: it only says whether the nRF52840 half can be rerun without the shadow stream, or the firmware needs a fix first.
 
+**The follow-up's result (2026-12-27, job e93ad2aff458, 15 plays, no failure): the shadow stream is the cause.** Read by the rule above, nRF52840, mean of the three tracks:
+
+| Config | kickR50 | drum F | Lines with the audio > 32 ms behind |
+|---|---|---|---|
+| today | 0.920 | 0.568 | 5% |
+| vote | 0.896 (the vote job's early here: 0.912) | 0.711 | 3% |
+| vote-shadow | **0.692** (−0.203) | 0.553 | 17% |
+| full | 0.907 | 0.703 | 8% |
+| full-shadow | **0.601** (−0.305) | 0.501 | 31% |
+
+- **Both of the rule's conditions hold.** On the same firmware, the full system without the shadow stream keeps the vote's kicks and drum F. The ESP32-S3 is 0% behind in every row.
+- **So the 216-play job's nRF52840 half measured its own instrument.** It is not read, and the nRF52840's lock and hits for the full system are still unmeasured on 18 tracks. Three tracks, one run each, decide nothing about either.
+
+**What the investigation found (2026-12-27; descriptive, from the captures):**
+- **Why the two chips differ.** The ESP32-S3 gives the audio task a core of its own. The nRF52840 has one core and runs audio below the loop, which renders and prints the stream (`hal/nrf52840/TaskHal.h`). In the 216-play job its audio was more than 32 ms behind on 15% (today) to 29% of the lines, mostly just after a cycle report (37 ms against 19 ms elsewhere, for full). In the vote's job it was 3–4%.
+- **Late, not missed.** Full's kicks on the nRF52840 within 50 ms: 0.653; within 100 ms: 0.878 (ESP32-S3 0.876 and 0.892). A held onset is already 32 ms late, so about 18 ms more takes it past the 50 ms window: the vote has little room for delay on this chip.
+- **Design 1 costs time on the nRF52840:** full is behind on 22% of the lines and full without Design 1 on 13% (with the shadow stream); without the stream, full reads 8% against the vote's 3%.
+- **Design 1's and H2's host gain on the ESP32-S3's recordings was one track.** Without dnb-energetic-breakbeat the host had Design 1 at −0.001, H2 at +0.001 and full − today at +0.005 there. The chip's −0.003 [−0.016, +0.010] doesn't contradict that. The clean-audio gain was broader (+0.025 without that track) and isn't seen through either mic.
+- **The job was too small for its margin.** Two plays of one config differ on a track with a standard deviation of about 0.04 (ESP32-S3, PL_f on the bar null). With 2 runs a config, a change with no effect clears −0.01 only about half the time; about 7 runs a config are needed to clear it four times in five.
+
+**From here:** no nRF52840 number is taken with `plshadow` on. The nRF52840's half is to be rerun without it before anything is decided there.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
