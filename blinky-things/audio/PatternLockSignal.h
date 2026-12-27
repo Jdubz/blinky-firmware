@@ -218,6 +218,41 @@ public:
         return g;
     }
 
+    // --- the shadow record (plan Part C, "The shadow stream"; reported only: onCycle writes it only into a store the
+    // caller passes, and nothing reads it but the stream and the host harness) ---
+    // Every expert of the lock at one cycle report, so the C++ replay (tests/tracker/pl_shadow.h) can score any of them
+    // offline on the chips' own inputs:
+    //   SNARE, SOFT, MEM  K_SNARE's, K_SOFT's and K_MEM's predicted bins for this cycle (predict(), whatever the
+    //                     variant; K_MEM at memBias()), each with its length as the record's (1 with none set: no pattern)
+    //   F, S3, C          K_MEM's memories each alone: the lock's reading of that memory's p by itself (readMem: min-max,
+    //                     the peak rule, one per match window; the harness's memReadingHook masks), length 0 when the
+    //                     memory is absent (F under 2 epochs, S3 inactive or off the cycle's 4%, C without 4b's MEM recall)
+    //   gate              K_GATE's choice (bit 0: it read K_SOFT) and K_Q's (bit 1): their predicted bins are SOFT's or
+    //                     SNARE's
+    //   events            the lock's target for those predictions: the gated kick events (EV_KICK) and stage D's events
+    //                     (EV_SNARE) at frames in (from, to], to = the report frame - LATE (where the check stops) and from
+    //                     the last report's to, at most EV_REACH frames back (the snare ring's reach); each its frames
+    //                     before the report, and the hit score's p (1/P_UNIT) of the candidate at its frame (the onset
+    //                     verifier's vp, SnareScore::pHit; EV_VP when there is one). At most EVENTS, oldest first; the rest
+    //                     counted (dropped)
+    // The masks are computed by the same calls the variant's own prediction makes, and the variant's own mask is the
+    // shadow's when it is one of them (onCycle), so replaying the variant from the shadow is the record exactly.
+    struct Shadow {
+        enum Expert : uint8_t { SNARE = 0, SOFT = 1, MEM = 2, F = 3, S3 = 4, C = 5, EXPERTS = 6 };
+        enum : uint8_t { EV_KICK = 1, EV_SNARE = 2, EV_VP = 4 };
+        enum : uint8_t { GATE_SOFT = 1, Q_SOFT = 2 };
+        static constexpr int EVENTS = 32;
+        uint32_t cycle, frame;    // the report: the cycle's number (Record::cycle) and frame
+        int32_t backQ, pQ;        // the cycle in force (Record's)
+        uint32_t from, to;        // the events' frames: (from, to]
+        uint16_t dropped;         // events past EVENTS (saturating)
+        int16_t len[EXPERTS];
+        uint8_t mask[EXPERTS][MASK_BYTES];   // bin j at byte j / 8, bit j % 8
+        uint8_t memBias, gate, events;
+        uint16_t evBack[EVENTS];   // frames before `frame`
+        uint8_t evKind[EVENTS], evP[EVENTS];
+    };
+    static constexpr int32_t EV_REACH = SN_RING - LATE;   // the events' furthest frame back from `to`
     void reset() { *this = PatternLockSignal(); }
     // Out of range runs the default; the caller (AudioTracker, from the range-checked plvariant) asserts first.
     void setVariant(uint8_t v) { variant_ = v < VARIANTS ? v : DEFAULT_VARIANT; }
@@ -422,9 +457,11 @@ public:
     // learned the cycle that ended (K_MEM's memory S3; nullptr: S3 inactive). Under K_MEM, b holds the combined p after
     // the call (len() bins; the host reads it). trust: RhythmSignals' trust at this report (K_Q's; nullptr: none).
     // slotC: 4b's recalled slot in MEM mode (K_MEM's memory C; nullptr: none, always on the chips).
+    // shadow: the store the shadow record of this report goes into (plan Part C; nullptr: none, the default on every
+    // chip); it changes no other output.
     void onCycle(uint32_t frame, float back, float periodF, float* a, float* b, const float* fold = nullptr,
                  int foldLen = 0, const MemoryView* s3 = nullptr, const TrustView* trust = nullptr,
-                 const SlotCache::Slot* slotC = nullptr) {
+                 const SlotCache::Slot* slotC = nullptr, Shadow* shadow = nullptr) {
         // odd while the cycle's state changes (record()); on one task (the nRF52840) nothing reads it meanwhile
         __atomic_store_n(&seq_, seq_ + 1u, __ATOMIC_RELAXED);
         __atomic_thread_fence(__ATOMIC_RELEASE);
@@ -455,7 +492,8 @@ public:
                           : variant_ == K_Q  ? (uint8_t)(qSoft_ ? K_SOFT : K_SNARE)
                                              : variant_;
         uint8_t m[MASK_BYTES];
-        const int len = predict(frame, backQ, pQ, periodF, v, a, b, m, s3, slotC);
+        const int len = shadow ? shadowCycle(frame, backQ, pQ, periodF, v, a, b, m, s3, slotC, *shadow)
+                               : predict(frame, backQ, pQ, periodF, v, a, b, m, s3, slotC);
         if (variant_ == K_HOLD && haveCur_) {
             const bool comparable = rawLen_ == len && curLen_ == len && ratioOne(periodF, curP_);
             bool keep = comparable && !samePattern(m, mask_, len) && !samePattern(m, raw_, len);
@@ -600,10 +638,70 @@ public:
         bool locked, foldLocked;   // both locks after this report's check
         uint8_t mask[MASK_BYTES], fold[MASK_BYTES];   // bin j at byte j / 8, bit j % 8
     };
+    // --- the shadow record (Shadow, above): its text ---
+    // The longest writeShadow() text plus its NUL: [c,f,bq,pq,b,g, 6 x (len,"mask"), from,to,dropped,[back,kind,vp,...]].
+    static constexpr int SHADOW_CHARS = 1 + (10 + 1) * 2 + (11 + 1) * 2 + (2 + 1) + (1 + 1) +
+                                        Shadow::EXPERTS * (3 + 1 + 2 + 2 * MASK_BYTES + 1) + (10 + 1) * 2 + (5 + 1) +
+                                        2 + Shadow::EVENTS * (4 + 1 + 1 + 1 + 3 + 1) + 1 + 1;
+    // The shadow as the stream's "pls" JSON array: [cycle, frame, backQ, pQ, memBias, gate, lenSNARE, "SNARE", lenSOFT,
+    // "SOFT", lenMEM, "MEM", lenF, "F", lenS3, "S3", lenC, "C", from, to, dropped, [back, kind, vp, ...]]: the masks as
+    // the record's (ceil(len / 8) bytes of hex; "" at length 0), the events as flat triples, kind EV_KICK | EV_SNARE and
+    // vp in 1/P_UNIT or -1 without one. Integers only.
+    template <class Out>
+    static void writeShadow(const Shadow& sh, Out& out) {
+        out.put('[');
+        putUint(out, sh.cycle);
+        out.put(',');
+        putUint(out, sh.frame);
+        out.put(',');
+        putInt(out, sh.backQ);
+        out.put(',');
+        putInt(out, sh.pQ);
+        out.put(',');
+        putUint(out, sh.memBias);
+        out.put(',');
+        putUint(out, sh.gate);
+        out.put(',');
+        for (int e = 0; e < Shadow::EXPERTS; e++) {
+            putUint(out, (uint32_t)(sh.len[e] > 0 ? sh.len[e] : 0));
+            putHexMask(out, sh.mask[e], sh.len[e]);
+        }
+        putUint(out, sh.from);
+        out.put(',');
+        putUint(out, sh.to);
+        out.put(',');
+        putUint(out, sh.dropped);
+        out.put(',');
+        out.put('[');
+        for (int i = 0; i < sh.events && i < Shadow::EVENTS; i++) {
+            if (i) out.put(',');
+            putUint(out, sh.evBack[i]);
+            out.put(',');
+            putUint(out, (uint32_t)(sh.evKind[i] & (Shadow::EV_KICK | Shadow::EV_SNARE)));
+            out.put(',');
+            // mutant 65: an event without a candidate written as p 0
+            if ((sh.evKind[i] & Shadow::EV_VP) || PL_MUTANT == 65) putUint(out, sh.evP[i]);
+            else putInt(out, -1);
+        }
+        out.put(']');
+        out.put(']');
+    }
+    // writeShadow into a char buffer of SHADOW_CHARS, NUL-terminated; returns the length (the harness's --pl-shadow).
+    static int formatShadow(const Shadow& sh, char* buf) {
+        struct Chars {
+            char* p;
+            void put(char c) { *p++ = c; }
+        } out = {buf};
+        writeShadow(sh, out);
+        *out.p = '\0';
+        return (int)(out.p - buf);
+    }
+
     // The cycle in force as one consistent record: false before the first report, or while onCycle is running (on the
     // ESP32-S3 it runs on the audio core; the caller tries again later). A sequence count read before and after the
-    // copy (odd while onCycle runs) tells a torn copy.
-    bool record(Record& r) const {
+    // copy (odd while onCycle runs) tells a torn copy. With a shadow store (sh, the one onCycle writes) it is copied
+    // into shCopy inside the same check, so the two belong to one report when shCopy->cycle and frame are the record's.
+    bool record(Record& r, const Shadow* sh = nullptr, Shadow* shCopy = nullptr) const {
         for (int attempt = 0; attempt < 3; attempt++) {
             const uint32_t s0 = __atomic_load_n(&seq_, __ATOMIC_ACQUIRE);
             if ((s0 & 1u) && PL_MUTANT != 12) continue;   // mutant 12: a copy taken while onCycle runs
@@ -619,6 +717,7 @@ public:
             r.foldLocked = ref_.locked;
             memcpy(r.mask, mask_, MASK_BYTES);
             memcpy(r.fold, foldMask_, MASK_BYTES);
+            if (sh && shCopy) memcpy(shCopy, sh, sizeof(Shadow));
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
             if (__atomic_load_n(&seq_, __ATOMIC_RELAXED) == s0) return true;
         }
@@ -945,8 +1044,9 @@ private:
 
     // The predicted bins for a cycle starting backQ before `at` with period pQ under variant v: m gets the mask; returns
     // its length (1 with nothing set when there is no pattern).
+    // hook: K_MEM's host reading hook may run (false for the shadow's other experts: one reading per cycle call).
     int predict(uint32_t at, int32_t backQ, int32_t pQ, float periodF, uint8_t v, float* a, float* b, uint8_t* m,
-                const MemoryView* s3, const SlotCache::Slot* slotC) {
+                const MemoryView* s3, const SlotCache::Slot* slotC, bool hook = true) {
         memset(m, 0, MASK_BYTES);
         lastEpochs_ = lastSkipped_ = 0;
         lastMult_ = 1;
@@ -956,7 +1056,7 @@ private:
         if (!a || !b || nb > MAX_BINS || pQ <= 0) return 1;
         const int64_t s = -(int64_t)backQ;
         const Reader rd(this, at);
-        if (v == K_MEM) return predictMem(rd, at, s, pQ, periodF, nb, a, b, m, s3, slotC);
+        if (v == K_MEM) return predictMem(rd, at, s, pQ, periodF, nb, a, b, m, s3, slotC, hook);
         if (v != K_SOFT) {
             const bool snare = v == K_SNARE;
             int64_t e0s[EPOCHS];
@@ -1008,6 +1108,95 @@ private:
         // cycles on the 18 reviews, every one across the wrap.
         if (PL_MUTANT != 31) oneMatchWindow(b, nb, pQ, m);   // mutant 31: the bar's check only
         return nb;
+    }
+
+    // --- the shadow record (the header's Shadow) ---
+    // The shadow's experts at this report: the memories alone, then K_SNARE's, K_SOFT's and K_MEM's predictions with the
+    // variant's own (v) last, K_MEM's host hook only for the variant's, so every side effect (the scratch, the last
+    // fold's epochs and multiple, K_MEM's memories and weights, the hook's one reading) is the variant's as without the
+    // shadow; then the events. Into m and returned: the variant's prediction, the shadow's own mask when v is one of the
+    // three (one computation: under -Ofast two inlined copies of a float expression may round apart). Not inlined, so
+    // its locals stay out of onCycle's frame on the listener's deepest path (tools/check_stack_depth.py).
+    __attribute__((noinline)) int shadowCycle(uint32_t at, int32_t backQ, int32_t pQ, float periodF, uint8_t v, float* a,
+                                              float* b, uint8_t* m, const MemoryView* s3, const SlotCache::Slot* slotC,
+                                              Shadow& sh) {
+        sh.cycle = cycles_ + 1u;   // onCycle counts this report after the prediction
+        sh.frame = at;
+        sh.backQ = backQ;
+        sh.pQ = pQ;
+        sh.memBias = memBias_;
+        // mutant 61: K_Q's choice read from K_GATE's
+        sh.gate = (uint8_t)((gateSoft_ ? Shadow::GATE_SOFT : 0) | ((PL_MUTANT == 61 ? gateSoft_ : qSoft_) ? Shadow::Q_SOFT : 0));
+        aloneMasks(at, backQ, pQ, periodF, a, b, s3, slotC, sh);
+        static const uint8_t ex[3] = {K_SNARE, K_SOFT, K_MEM};   // Shadow::SNARE, SOFT, MEM
+        const int own = v == K_SNARE ? 0 : (v == K_SOFT ? 1 : (v == K_MEM ? 2 : -1));
+        for (int i = 0; i < 3; i++)
+            if (i != own || PL_MUTANT == 62)   // mutant 62: the variant's own computed first (its side effects lost)
+                sh.len[i] = (int16_t)predict(at, backQ, pQ, periodF, ex[i], a, b, sh.mask[i], s3, slotC, false);
+        shadowEvents(at, sh);
+        if (own < 0) return predict(at, backQ, pQ, periodF, v, a, b, m, s3, slotC);
+        if (PL_MUTANT != 62) sh.len[own] = (int16_t)predict(at, backQ, pQ, periodF, v, a, b, sh.mask[own], s3, slotC);
+        memcpy(m, sh.mask[own], MASK_BYTES);
+        return sh.len[own];
+    }
+
+    // K_MEM's memories F, S3 and C each alone (the harness's memReadings, the same arithmetic): its p into b, then the
+    // lock's reading into its mask; length nb when present, else 0. The templates T (a host switch, off on the chips)
+    // are no expert.
+    void aloneMasks(uint32_t at, int32_t backQ, int32_t pQ, float periodF, float* a, float* b, const MemoryView* s3,
+                    const SlotCache::Slot* slotC, Shadow& sh) {
+        for (int e = Shadow::F; e <= Shadow::C; e++) {
+            sh.len[e] = 0;
+            memset(sh.mask[e], 0, MASK_BYTES);
+        }
+        const int nb = periodF >= 2.0f ? (int)periodF : 2;
+        if (!a || !b || nb > MAX_BINS || pQ <= 0) return;
+        const Reader rd(this, at);
+        Memories mem;
+        gatherMem(rd, at, -(int64_t)backQ, pQ, periodF, nb, a, s3, slotC, mem);
+        static const int ks[3] = {0, 1, 3};   // Memories' F, S3, C
+        for (int i = 0; i < 3; i++) {
+            if (!mem.have(ks[i])) continue;
+            const int k = PL_MUTANT == 63 && i == 1 && mem.have(0) ? 0 : ks[i];   // mutant 63: S3 alone reads F's p
+            for (int j = 0; j < nb; j++) b[j] = mem.p(k, j);   // F's p reads its counts in a: all of b before a is read into
+            readMem(b, nb, pQ, a, sh.mask[Shadow::F + i]);
+            sh.len[Shadow::F + i] = (int16_t)nb;
+        }
+    }
+
+    // The events the lock checks K_SNARE's predictions against, at frames in (from, to] (the header's Shadow): each
+    // frame's gated kick and stage D bits from the rings (final by `to`: the kick evidence decides 4 frames after an
+    // event, stage D 2), and the candidate at the same frame's p.
+    void shadowEvents(uint32_t at, Shadow& sh) const {
+        const uint32_t to = at - (uint32_t)(PL_MUTANT == 59 ? 0 : LATE);   // mutant 59: events not decided yet
+        // mutant 60: from the last report's frame, so its last LATE frames come twice
+        uint32_t from = havePrev_ ? prevFrame_ - (uint32_t)(PL_MUTANT == 60 ? 0 : LATE) : to - (uint32_t)EV_REACH;
+        if ((int32_t)(to - from) > EV_REACH) from = to - (uint32_t)EV_REACH;
+        if ((int32_t)(to - from) < 0) from = to;   // a report before the last one: none
+        sh.from = from;
+        sh.to = to;
+        sh.events = 0;
+        sh.dropped = 0;
+        const Reader rd(this, at);
+        const int32_t ahead = (int32_t)(last_ - at);
+        int k = 0;
+        for (uint32_t f = from + 1u; (int32_t)(to - f) >= 0; f++) {
+            const int32_t rel = (int32_t)(f - at);
+            const bool kick = rd.kick(rel), sn = rd.snare(rel);
+            if (!kick && !sn) continue;
+            if (sh.events == Shadow::EVENTS) {
+                if (sh.dropped < 0xFFFFu) sh.dropped++;
+                continue;
+            }
+            while (k < candN_ && ahead - (int32_t)candAge(k) < rel) k++;
+            const int32_t want = PL_MUTANT == 64 ? rel + 1 : rel;   // mutant 64: the candidate a frame later
+            while (PL_MUTANT == 64 && k < candN_ && ahead - (int32_t)candAge(k) < want) k++;
+            const bool vp = k < candN_ && ahead - (int32_t)candAge(k) == want;
+            const int i = sh.events++;
+            sh.evBack[i] = (uint16_t)(at - f);
+            sh.evKind[i] = (uint8_t)((kick ? Shadow::EV_KICK : 0) | (sn ? Shadow::EV_SNARE : 0) | (vp ? Shadow::EV_VP : 0));
+            sh.evP[i] = vp ? candP_[(candHead_ + k) % CANDS] : 0;
+        }
     }
 
     // --- K_MEM: the memories combined by their certainty (plan 5.3 as designed; the header's K_MEM) ---
@@ -1183,9 +1372,9 @@ private:
 
     // K_MEM's predicted bins for the cycle (s, pQ; nb bins): F's counts into a, the combination into b, its min-max
     // into a, then the lock's reading (the peak rule, one per match window).
-    int predictMem(const Reader& rd, uint32_t at, int64_t s, int32_t pQ, float periodF, int nb, float* a, float* b,
-                   uint8_t* m, const MemoryView* s3, const SlotCache::Slot* slotC) {
-        Memories mem;
+    // The memories present at this report (F's counts into a), for K_MEM and the shadow's memories alone.
+    void gatherMem(const Reader& rd, uint32_t at, int64_t s, int32_t pQ, float periodF, int nb, float* a,
+                   const MemoryView* s3, const SlotCache::Slot* slotC, Memories& mem) {
         mem.nb = nb;
         int64_t e0s[EPOCHS];
         const int E = epochs(rd, at, s, pQ, false, e0s);
@@ -1204,6 +1393,12 @@ private:
         if (mem.counts && memTemplates()) mem.tpl = bestTemplate(a, nb, mem.tMax);
         // C (4b MEM): the recalled slot, on the cycle in force's period as S3 (none on the chips)
         if (slotC && slotC->nb > 0 && ratioOne(slotC->periodF(), periodF)) mem.c = slotC;
+    }
+
+    int predictMem(const Reader& rd, uint32_t at, int64_t s, int32_t pQ, float periodF, int nb, float* a, float* b,
+                   uint8_t* m, const MemoryView* s3, const SlotCache::Slot* slotC, bool hook) {
+        Memories mem;
+        gatherMem(rd, at, s, pQ, periodF, nb, a, s3, slotC, mem);
         float wn[MEMS];
         const int n = combine(mem, PL_MUTANT == 48 ? (float)MEM_BIAS : (float)memBias_, b, wn);   // mutant 48: b ignored
         for (int k = 0; k < MEMS; k++) {
@@ -1212,7 +1407,9 @@ private:
         }
         if (mem.tpl >= 0) memMask_ = (uint8_t)(memMask_ | (mem.tpl << 4));
 #ifdef BLINKY_HOST_HARNESS
-        if (memReadingHook()) memReadings(mem, pQ, s3);   // before a is overwritten: F's counts are in it
+        if (hook && memReadingHook()) memReadings(mem, pQ, s3);   // before a is overwritten: F's counts are in it
+#else
+        (void)hook;
 #endif
         if (n == 0) return 1;
         readMem(b, nb, pQ, a, m);

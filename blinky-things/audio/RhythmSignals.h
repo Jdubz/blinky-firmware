@@ -412,8 +412,9 @@ public:
     // arrays of PatternLockSignal::MAX_BINS floats the pattern lock's fold may overwrite (AudioTracker's
     // updatePlpAnalysis buffers, idle here); without them it predicts nothing. fold, foldLen: the pattern the tracker
     // holds at this report (the one onPattern just read; nullptr: none), the pattern lock's reference.
+    // shadow: the pattern lock's shadow record store (plan Part C; PatternLockSignal::Shadow), or nullptr (the default).
     void onCycle(uint32_t frame, float back, float periodF, float* scratchA = nullptr, float* scratchB = nullptr,
-                 const float* fold = nullptr, int foldLen = 0) {
+                 const float* fold = nullptr, int foldLen = 0, PatternLockSignal::Shadow* shadow = nullptr) {
 #ifdef BLINKY_HOST_HARNESS
         // A coupled run (restartReplay): the snare score's normaliser restarts where the reference run's S3 signalled a
         // new track, at this call (there, inside scoreCycle below; nothing in between reads the snare score).
@@ -423,7 +424,7 @@ public:
         }
 #endif
         // mutant 39 (PatternLockSignal.h's numbering): K_MEM reads S3 before it learns the cycle that ended
-        if (PL_MUTANT == 39) patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
+        if (PL_MUTANT == 39) patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, shadow);
         // cppcheck-suppress knownConditionTrueFalse ; a host switch: the harness sets it, the chips never do
         const bool slotsOn = SlotCache::mode() != SlotCache::OFF;
         if (slotsOn) slots_.begin();
@@ -454,7 +455,7 @@ public:
         // without one. Until 2026-12-05 the chip took L after the call, locked or not.
         prevLock_ = (locked_ && (float)lockFrame_ <= (float)frame - back) ? L_ : 0.0f;
         prevSw_ = switches_;   // the lock's identity: S1's switches so far (S3's "same lock", s3Remap)
-        if (PL_MUTANT != 39) patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen);
+        if (PL_MUTANT != 39) patternLockCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, shadow);
     }
 
     void onPattern(const float* p, int n) {
@@ -490,14 +491,14 @@ private:
     // view (plan 5.3 as designed), none while S3 is inactive; the trust as of this report (Q after the cycle's update)
     // to K_Q (plan 5.3b).
     void patternLockCycle(uint32_t frame, float back, float periodF, float* scratchA, float* scratchB, const float* fold,
-                          int foldLen) {
+                          int foldLen, PatternLockSignal::Shadow* shadow) {
         RsProfScope prof(RsProfile::PATTERN_LOCK);
         const PatternLockSignal::MemoryView s3 = {alpha_, beta_, nb_, cycle_};
         const PatternLockSignal::TrustView q = {haveTrust_, trust_, haveRep_, repMap_, havePeak_, peakMap_};
         // 4b MEM: the recall in force, K_MEM's fourth memory C (plan 5.3d)
         const SlotCache::Slot* c =
             SlotCache::mode() == SlotCache::MEM && slots_.recalled() >= 0 ? &slots_.slot(slots_.recalled()) : nullptr;
-        pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, s3Active_ ? &s3 : nullptr, &q, c);
+        pl_.onCycle(frame, back, periodF, scratchA, scratchB, fold, foldLen, s3Active_ ? &s3 : nullptr, &q, c, shadow);
     }
 
     // --- online Böck picker (the Python pick_events, causal) ---

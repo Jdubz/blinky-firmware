@@ -1,6 +1,6 @@
 /**
  * Part C's Design 1, the bar-cycle filter for K_soft's cycle (blinky-things/audio/BarCycle.h, PatternLockSignal's
- * barStep and softBarF; docs/COUPLED_RHYTHM_PLAN_2026_12.md, 5.3i, Part C's "Design 1"), native C++: known answers by
+ * barStep and softBarF; docs/COUPLED_RHYTHM_PLAN_2026_12.md, 5.3-D1, Part C's "Design 1"), native C++: known answers by
  * construction.
  *
  *   1. The families: the octave collapse (30, 60 x2, 120 x4 and 60 x1 are one family, 45 another), the 4% edge across

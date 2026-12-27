@@ -1,5 +1,5 @@
 #pragma once
-// Part C's Design 1: a bar-cycle filter for K_soft's cycle (docs/COUPLED_RHYTHM_PLAN_2026_12.md, 5.3i, Part C's "Design 1";
+// Part C's Design 1: a bar-cycle filter for K_soft's cycle (docs/COUPLED_RHYTHM_PLAN_2026_12.md, 5.3-D1, Part C's "Design 1";
 // owner-approved 2026-12-26). Reported only, behind the runtime setting `barcycle` (off: the chips' default) and the
 // harness's --bar-cycle=off|on. It sets no phase and no tempo: the tracker keeps its period in force, its phase, the
 // BPM, K_snare's cycle and K_gate's switch-rate cue. It chooses only the cycle K_soft folds on (K_soft itself and

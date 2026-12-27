@@ -374,6 +374,16 @@ public:
     // Slot-cache resets on a tempo jump since begin() (BpmJump::resetsSlots; the host harness's slot_resets column).
     uint32_t getSlotResetCount() const { return slotResets_; }
     const RhythmSignals& getRhythmSignals() const { return rhythmSignals_; }
+    // The pattern lock's shadow record (plan Part C; PatternLockSignal::Shadow, reported only): its store, two slots (0
+    // the one each cycle report writes while `plshadow` is on, 1 the stream's copy, the loop task's alone). On the heap,
+    // allocated the first time the setting is on (allocPlShadow, from the loop task) and kept, so the default costs one
+    // pointer and none of R6 (rsBytes). nullptr until then.
+    PatternLockSignal::Shadow* plShadowStore() const { return __atomic_load_n(&plShadow_, __ATOMIC_ACQUIRE); }
+    // Allocates the store once; false when the heap refused it (the caller logs it).
+    bool allocPlShadow();
+    // The host harness's own store (two slots, as allocPlShadow's).
+    void setPlShadowStore(PatternLockSignal::Shadow* s) { __atomic_store_n(&plShadow_, s, __ATOMIC_RELEASE); }
+    static constexpr uint32_t plShadowBytes() { return static_cast<uint32_t>(2 * sizeof(PatternLockSignal::Shadow)); }
     const S1Cycle& getS1Cycle() const { return s1c_; }   // 4c (plan 5.3c): the last decision's lock and choice
     const TatumPeriod& getTatumPeriod() const { return tp_; }   // H2 (plan 5.3h): the last decision's tatum and action
     const struct PatternSlot& getSlot(int i) const { return slots_[i]; }
@@ -429,7 +439,7 @@ public:
     // K_MEM's bias b (plan 5.3; PatternLockSignal::memBias): serial `plmembias`, runtime only, so the box can run K_MEM
     // at each b on the chips. Applied at each cycle call; no other variant reads it.
     uint8_t patternLockMemBias = PatternLockSignal::MEM_BIAS;
-    // Part C's Design 1 (BarCycle.h; plan 5.3i): the bar-cycle filter for K_soft's cycle, reported only. Serial
+    // Part C's Design 1 (BarCycle.h; plan 5.3-D1): the bar-cycle filter for K_soft's cycle, reported only. Serial
     // `barcycle`, runtime only (off: K_soft folds at barMultiple of the tracker's period, today's), so the box can run it
     // on the chips; the harness's --bar-cycle sets the same field. Read every frame.
     bool barCycle = false;
@@ -437,6 +447,11 @@ public:
     // part C can run it on the chips. 0 off (the default: today's decision), 1 the candidates' beat in the tatum's
     // family, 2 the whole period in it. Read at each decision's snapshot.
     uint8_t tatumPeriod = TatumPeriod::OFF;
+    // The pattern lock's shadow record (plan Part C): every expert's mask and the lock's target events at each cycle
+    // report, in the stream's "pls" (SerialConsole). Serial `plshadow`, runtime only, off by default: on, each cycle
+    // report computes K_SNARE's, K_SOFT's and K_MEM's predictions and the memories alone (a few folds), and the stream
+    // line after it carries up to PatternLockSignal::SHADOW_CHARS more characters. Nothing else changes.
+    bool patternLockShadow = false;
     // Plan 4a: beat-synced effects gate on the trust Q (control.beatGate = Q rescaled) instead of rhythmStrength.
     // Off by default (the owner turns it on after the before/after); runtime setting beatgatetrust.
     bool beatGateTrust = false;
@@ -793,6 +808,7 @@ private:
     // === Frame clock ===
     uint32_t frameClock_ = 0;         // Spectral frames processed since boot
     RhythmSignals rhythmSignals_;     // coupled-rhythm signals, reported only
+    PatternLockSignal::Shadow* plShadow_ = nullptr;   // the shadow record's store (plShadowStore), on the heap
     uint32_t signalFrame_ = 0;        // their clock: frames of audio (processed + lost to overruns), as the phase
     int srcBestLag_[3] = {0, 0, 0};   // each rhythm source's best beat lag at the last snapshot (S2's votes, plan 4.6)
     float srcBestStr_[3] = {0.0f, 0.0f, 0.0f};

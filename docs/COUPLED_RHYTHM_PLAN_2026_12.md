@@ -98,7 +98,8 @@ Everything else is reported only:
 4a (Q gating LED effects) stays parked with the LEDs.
 
 *C. Judge the whole, then decide:*
-- Design 1 (owner-approved 2026-12-26; §5.3i): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Built and tested 2026-12-26. Its synthetic gate fails 1 of 13 scenarios (A B A's return, which today's tracker fails too), so its host screen is blocked; §5.3i has the mechanism. Design 2 (the verifier's weights refit for recall) follows.
+- Infrastructure, built 2026-12-26: the shadow stream (§5.3i). Each chip streams every pattern-lock expert's prediction and the lock's own target events per cycle, and the C++ replay scores any expert, or later any combination, offline on the chips' real inputs.
+- Design 1 (owner-approved 2026-12-26; §5.3-D1): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Built and tested 2026-12-26. Its synthetic gate fails 1 of 13 scenarios (A B A's return, which today's tracker fails too), so its host screen is blocked; §5.3-D1 has the mechanism. Design 2 (the verifier's weights refit for recall) follows.
 - The full coupled system against today: host, then both chips.
 - Then leave-one-out from the full system, every feature and coupling (§4.28's contribution study generalised to signals). What the whole loses without an item is its value.
 - Retirement is decided on that evidence, item by item, by the owner.
@@ -3581,7 +3582,41 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 
 **What follows:** as pre-registered, H2 enters part C through `tatumperiod`, both modes, beside the soft factor for Design 1. The mic risk stands: the chips hear the 2–8 kHz band through the room, and the gains above are on clean audio.
 
-### 5.3i Part C, Design 1: the bar-cycle filter for K_soft's cycle (owner-approved 2026-12-26; designed and pre-registered 2026-12-26, before any number)
+### 5.3i Part C infrastructure: the shadow stream (built 2026-12-26)
+
+**Why.** Host wins on clean audio have reversed on the chips three times (K_mem, K_q, and K_soft's lead through the mics). The owner approved a shadow stream on 2026-12-26: each chip reports every expert the lock signal could read, so a combination can be scored on the chips' own inputs without one chip job per candidate. It is infrastructure: it predicts nothing new and builds no combiner. The combiner waits on research.
+
+**What the chip sends.** The serial setting `plshadow` is runtime only and off by default; `json info` reports `plShadow` and `plsBytes`. While it is on, each cycle report also writes a shadow record (`PatternLockSignal::Shadow`). The stream line that carries that report's `plr` also carries `"pls"`, copied in the same seqlock read. Its form is `[cycle, frame, backQ, pQ, memBias, gate, 6 × (len, "mask"), from, to, dropped, [back, kind, vp, …]]`:
+- the cycle, frame, backQ and pQ are the record's own;
+- the masks are K_snare's, K_soft's and K_mem's predictions (K_mem at `plmembias`), then K_mem's memories F, S3 and C, each read alone (length 0 when absent; C never appears on the chips);
+- `gate` holds K_gate's choice (bit 0, K_soft) and K_q's (bit 1);
+- the events are the lock check's own target, the gated kick events (kind 1) and stage D's events (kind 2), at frames in (the last report − LATE, this report − LATE]. Each carries its frames before the report and the verifier's `vp` (the candidate's `pHit` at its frame, in 1/255, or −1 without one). At most 32 are kept; the rest are counted in `dropped`.
+
+The variant's own prediction is computed last with every side effect it had before. When the variant is one of the experts, its mask is the shadow's own (one computation). So everything the chip did before is unchanged (L4).
+
+**Costs.**
+- *RAM:* nothing in R6 (`rsBytes` unchanged, 5112 with 4e). The store is two 368 B slots, 736 B on the heap, allocated by the loop the first time `plshadow` is on and kept.
+- *Line:* the record is at most 873 characters. With it on, the stream reserves `STREAM_LINE_RESERVE` + 881 B of the 8 KB ring per line.
+- *Compute:* each report also runs the other two of K_snare, K_soft and K_mem, plus the memories alone. On the host this is ×4.7–9 of K_gate's report (TSC cycles 0.18–0.79 M against 0.02–0.17 M at periods 31–264), and about the sum of K_snare, K_soft and K_mem.
+- *On the chips:* the PR's hardware test runs with the shadow on and reads the pattern-lock stage's µs, 60 fps and `frames_late`.
+
+**The replay** (`tests/tracker/pl_shadow.h`). It reads the shadows and checks each against its record:
+- the same cycle;
+- the record's variant, when it is an expert, with the same bins;
+- the event windows tiling report to report.
+
+It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by their bits. Each is placed on the record's start and period. `chip_pl --shadow` scores each one on the run's own clock, span and lost spans. The unit's own variant must score exactly what `plr` scores. `pl_study --screen shadow` pins this on the host: K_gate runs with `--pl-shadow`, and K_snare, K_soft, K_mem b = 7 and K_q run alone. Each rebuilt variant must match its own run, records and the whole score.
+
+**Checked (2026-12-26).**
+- Unit tests and mutants: PL_MUTANT 59–65 and SHD_MUTANT 1–5, each caught.
+- L4: 162 of 162 runs byte-identical to staging (18 reviews × 9 variants, every dump), with the setting absent and with `--pl-shadow`.
+- The harness checks every report and ran clean on all 162: the variant's mask is its expert's, F and S3 alone are K_mem's own readings, and the windows tile.
+- ASan + UBSan: 90 runs.
+- The host replay was exact on all 18 reviews, and 7668 memory readings matched K_mem b = 7's own.
+
+**The first chip captures.** A pattern-lock job on K_gate with the shadow on (blinky_time's job parameter `shadow`). Score it with `chip_pl --shadow`; its first check is K_gate's exactness on those captures.
+
+### 5.3-D1 Part C, Design 1: the bar-cycle filter for K_soft's cycle (owner-approved 2026-12-26; designed and pre-registered 2026-12-26, before any number)
 
 **The owner's decision (2026-12-26):** Design 1. A filter over bar-length cycle hypotheses chooses the cycle K_soft folds on. Reported only, behind a setting that is off by default. It sets no phase and no tempo.
 
