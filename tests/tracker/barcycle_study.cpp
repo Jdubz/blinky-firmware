@@ -28,6 +28,7 @@
 //     tests/tracker/barcycle_study.cpp -o build/barcycle_study
 //   build/barcycle_study --harness build/tracker_harness [--corpus corpus/edm] [--tracks a b ...] [--jobs N]
 //     [--ffmpeg PATH] [--pcm-dir DIR --chip PLATFORM] [--self-check | --screen system]
+//     [--seed N]   (the loop jitter's; the registered screens are seed 1)
 
 #include <algorithm>
 #include <array>
@@ -64,7 +65,6 @@ using bs::json::Value;
 constexpr double DEVICE_LEVEL_DB = -50.0;
 constexpr const char* FPS = "60";
 constexpr const char* JITTER = "0.25";
-constexpr const char* LOOP_SEED = "1";
 constexpr double DOWN = 0.05;      // a track down by more than this counts against the rule
 constexpr int MAX_DOWN = 3;
 constexpr double NONINF = -0.01;   // four-on-the-floor
@@ -103,6 +103,7 @@ const char* const ONSET_LABELS = ".onsets_consensus.json";
 
 struct Args {
     std::string harness, corpus = "corpus/edm", ffmpeg, pcmDir, chip;
+    std::string seed = "1";   // the loop jitter's; the registered screens are seed 1
     bool selfCheck = false, system = false;
     std::vector<std::string> tracks;
     unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
@@ -269,7 +270,7 @@ void prepare(Track& t, const Args& a, const std::string& tmp) {
 
 void runRow(const Track& t, const RowDef& d, size_t ri, Row& out, const Args& a, const std::string& tmp) {
     const std::string base = tmp + "/" + t.stem + "/row" + std::to_string(ri);
-    std::vector<std::string> argv = {a.harness, t.pcm, base + ".csv", FPS, JITTER, LOOP_SEED,
+    std::vector<std::string> argv = {a.harness, t.pcm, base + ".csv", FPS, JITTER, a.seed,
                                      std::string("--pl-variant=") + d.variant, "--pl-record=" + base + ".plr"};
     if (d.d1) argv.push_back(a.selfCheck ? "--bar-cycle=off" : "--bar-cycle=on");
     if (d.d1 && !a.selfCheck) argv.push_back("--bar-dump=" + base + ".bar");
@@ -437,6 +438,7 @@ int main(int argc, char** argv) {
             else if (k == "--pcm-dir") a.pcmDir = val();
             else if (k == "--chip") a.chip = val();
             else if (k == "--self-check") a.selfCheck = true;
+            else if (k == "--seed") a.seed = std::to_string(std::stoul(val()));
             else if (k == "--screen") {
                 const std::string v = val();
                 if (v != "d1" && v != "system") throw std::runtime_error("--screen d1|system, not " + v);
@@ -535,6 +537,7 @@ int main(int argc, char** argv) {
             }
         };
         const std::string src = a.pcmDir.empty() ? "clean audio at -50 dB (decides)" : "the " + a.chip + " recordings (reported beside)";
+        if (a.seed != "1") std::printf("loop seed %s: beside the registered seed 1, decides nothing\n", a.seed.c_str());
         if (a.system) return systemReport(tracks, res, src, runS);
         const auto all = [](size_t) { return true; };
         std::vector<double> ga, gb, sa, sb, fa, fb, ba, bb, ma, mb, xa, xb;
