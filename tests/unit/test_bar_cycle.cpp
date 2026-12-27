@@ -29,10 +29,11 @@
  *      reading of its beat, always gets one with every slot full (the tracker's too), and joins the duple bar once the
  *      tracker's candidates list it.
  *
- * Must-fail mutants (BC_MUTANT 1-8, BarCycle.h; CI builds this file once per mutant and requires a failure):
+ * Must-fail mutants (BC_MUTANT 1-9, BarCycle.h; CI builds this file once per mutant and requires a failure):
  *   1 the scored cycle inside its own fold (case 7, the moved hit), 2 hard events (case 7 at p = 0.5), 3 no octave
  *   collapse (case 1), 4 alpha = 0 (cases 3 and 5), 5 a flat prior (case 3), 6 the target from the biased picker's
- *   onsets (case 7), 7 the tatum never proposes, 8 no hand-over (case 9).
+ *   onsets (case 7), 7 the tatum never proposes, 8 no hand-over (case 9),
+ *   9 bars an octave apart merged (case 3).
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_bar_cycle.cpp -o build/test_bar_cycle
  */
@@ -235,6 +236,13 @@ static void testWeights() {
     CHECK(n.count() == 2 && j >= 0 && near(n.beat(j), 32.0) && near(w[j], 0.6) && near(n.beat(1 - j), 26.8) &&
               near(w[1 - j], 0.4),
           "twins merged: %d hypotheses, weights %g %g", n.count(), (double)w[0], (double)w[1]);
+    // bars nearly an octave apart (three beats of 31.5, 94.5 frames; eight of 23, 184) are two folds, never one
+    BarCycle o;
+    o.setOn(true);
+    const BarCycle::Family oct[] = {fam(31.5f, true), fam(23.0f)};
+    o.onDecision(0, oct, 2, 0, 94.5f);
+    CHECK(o.count() == 2 && near(o.barF(0), 94.5, 1e-3) && near(o.barF(1), 184.0, 1e-3), "octave bars kept apart: %d hypotheses",
+          o.count());
 }
 
 // The tracker's family always gets a slot: every slot full (slot 0 the tracker's and the chosen, slot 3 being

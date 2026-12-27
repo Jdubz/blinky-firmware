@@ -92,7 +92,8 @@
 //   1 the scored cycle inside its own fold (a leak), 2 hard events (every candidate weighs 1, fold and target),
 //   3 no octave collapse (each period level its own family), 4 alpha = 0 (no share, a new family enters at 0),
 //   5 a flat prior (every hypothesis present weighs the same), 6 the target from the biased picker's onsets,
-//   7 the tatum never proposes (the design before the amendment), 8 a proposal the candidates come to list starts again.
+//   7 the tatum never proposes (the design before the amendment), 8 a proposal the candidates come to list starts again,
+//   9 two bars an octave apart merged as one.
 
 #include <math.h>
 #include <stdint.h>
@@ -165,6 +166,11 @@ public:
         if (BC_MUTANT == 3) return within(a > b ? a : b, a > b ? b : a);
         const float hi = a > b ? a : b, lo = a > b ? b : a;
         return within(hi, lo) || within(hi, 2.0f * lo);
+    }
+    // Two bars that coincide. Not famEq: bars of 94.5 and 184 frames are nearly an octave apart, two different folds.
+    static bool sameBar(float a, float b) {
+        if (BC_MUTANT == 9) return famEq(a, b);   // mutant 9: an octave merges
+        return a > b ? within(a, b) : within(b, a);
     }
     // The power of two that brings a period into 1.5-3 s (PatternLockSignal::barMultiple's rule; 1 when longer).
     static int barMult(float periodF) {
@@ -433,7 +439,7 @@ private:
     void merge() {
         for (int h = 0; h < n_; h++) {
             for (int g = h + 1; g < n_; g++) {
-                if (h == cur_ || g == cur_ || !famEq(barF(h), barF(g))) continue;
+                if (h == cur_ || g == cur_ || !sameBar(barF(h), barF(g))) continue;
                 const bool keepH = h == trk_ || (g != trk_ && h_[h].lw >= h_[g].lw);
                 const int k = keepH ? h : g, d = keepH ? g : h;
                 const float hi = h_[k].lw > h_[d].lw ? h_[k].lw : h_[d].lw;
