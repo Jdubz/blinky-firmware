@@ -11,6 +11,10 @@
 // track the mean over its runs of the signal's PL_f; the mean, the paired bootstrap 95% CI (10 000 resamples, seeded),
 // the tracks won and lost and the exact two-sided sign-flip p (tests/tracker/study_stats.h, pl_study's).
 //
+// A job of configs (blinky_time's `configs`: named runtime settings) has rows "config:NAME". Comparing two of them also
+// reads the signal's PL_f on the bar null (plan 5.3j's measure), the box's drum scores at the lag it measured and its
+// latency check. --without TRACK (repeatable): each comparison's summary once more without that track.
+//
 // Exit 2 (no table) on a malformed bundle, a unit seen twice, a track without a complete review, or bad arguments;
 // exit 1 (the table and comparisons printed) when any run failed its checks, a playback failed, or a comparison is
 // unpaired (a track scored for one row and not the other) or empty.
@@ -70,6 +74,7 @@ struct Args {
     std::string corpus = "corpus/edm", json;
     std::vector<std::string> dirs;
     std::vector<std::pair<cpl::Row, cpl::Row>> compare;
+    std::vector<std::string> without;
     unsigned jobs = 0;
     int verifier = 0;   // 1: --verifier-diag (the vp counts), 2: --verifier (the step 3 study), 3: --verifier-flips
     bool shadow = false;   // --shadow: every expert from the shadow record (pl_shadow.h)
@@ -77,8 +82,8 @@ struct Args {
 
 int usage(const char* a0) {
     std::fprintf(stderr,
-                 "usage: %s [--corpus DIR] [--compare ROW ROW ...] [--verifier | --verifier-diag | --verifier-flips] [--shadow] [--jobs N] [--json PATH] DIR [DIR ...]\n"
-                 "  a ROW is a variant (K, K_freeze, K_hold, K_snare, K_soft, K_gate) or K_mem:bN (N 0..16)\n",
+                 "usage: %s [--corpus DIR] [--compare ROW ROW ...] [--without TRACK ...] [--verifier | --verifier-diag | --verifier-flips] [--shadow] [--jobs N] [--json PATH] DIR [DIR ...]\n"
+                 "  a ROW is a variant (K, K_freeze, K_hold, K_snare, K_soft, K_gate) or K_mem:bN (N 0..16), or config:NAME\n",
                  a0);
     return 2;
 }
@@ -416,7 +421,8 @@ int main(int argc, char** argv) {
                 const cpl::Row x = cpl::parseRow(val()), y = cpl::parseRow(val());
                 if (x == y) throw std::runtime_error("--compare of a row against itself");
                 a.compare.push_back({x, y});
-            } else if (k.rfind("--", 0) == 0) return usage(argv[0]);
+            } else if (k == "--without") a.without.push_back(val());
+            else if (k.rfind("--", 0) == 0) return usage(argv[0]);
             else a.dirs.push_back(k);
         }
     } catch (const std::exception& e) {
@@ -524,6 +530,20 @@ int main(int argc, char** argv) {
                              r.unit.job.c_str(), r.unit.track.c_str(), r.unit.row.name().c_str(), r.unit.run);
                 return 2;
             }
+        std::map<std::string, std::string> settings;   // a config's name means one set of settings
+        for (const auto& r : results)
+            if (!r.unit.row.config.empty() && settings.emplace(r.unit.row.config, r.unit.settings).first->second != r.unit.settings) {
+                std::fprintf(stderr, "chip_pl: %s: config %s with other settings than another bundle's\n",
+                             r.unit.file.c_str(), r.unit.row.config.c_str());
+                return 2;
+            }
+        std::set<std::string> tracks;
+        for (const auto& r : results) tracks.insert(r.unit.track);
+        for (const auto& t : a.without)
+            if (!tracks.count(t)) {
+                std::fprintf(stderr, "chip_pl: --without %s: no bundle of that track\n", t.c_str());
+                return 2;
+            }
     }
 
     // ---- the table ----
@@ -563,7 +583,7 @@ int main(int argc, char** argv) {
                         c.anchorsSkipped, 1000 * c.clock.res, 1e6 * c.clock.c1, pls::f3(c.sig.PL[0]).c_str(),
                         pls::f3(c.sig.PL[1]).c_str(), pls::f3(c.fold.PL[0]).c_str(), pls::u3(c.sig.F[0]).c_str(),
                         c.sig.null.c_str());
-            scored.push_back({c.chip, u.track, u.row, u.run, c.sig.PL[0], c.sig.PL[1]});
+            scored.push_back({c.chip, u.track, u.row, u.run, c.sig.PL[0], c.sig.PL[1], c.bar, c.drums});
         }
     }
 
@@ -622,7 +642,22 @@ int main(int argc, char** argv) {
                             pls::summaryLine(c.f).c_str());
             }
             errors += static_cast<int>(c.onlyA.size() + c.onlyB.size());
+            Value more = Value::object();
+            auto also = [&](const cpl::Metric& m, const std::string& w) {
+                const cpl::Comparison x = cpl::compare(scored, chip, A, B, m, w);
+                if (x.tracks.empty()) return;
+                std::printf("      %-16s%s %.3f - %.3f: %s\n", m.name, w.empty() ? "" : (" without " + w).c_str(),
+                            pls::mean(x.a), pls::mean(x.b), pls::summaryLine(x.f).c_str());
+                more.set(std::string(m.name) + (w.empty() ? "" : " without " + w), pls::summaryJson(x.f));
+            };
+            const bool cfg = !A.config.empty() && !B.config.empty();
+            for (size_t m = 0; m < (cfg ? cpl::metrics().size() : 1); m++) {
+                if (m) also(cpl::metrics()[m], "");
+                if (m <= 2)   // the lock and drum F
+                    for (const auto& w : a.without) also(cpl::metrics()[m], w);
+            }
             Value o = Value::object();
+            o.set("more", more);
             o.set("a", Value(A.name()));
             o.set("b", Value(B.name()));
             o.set("chip", Value(chip));
@@ -669,6 +704,9 @@ int main(int argc, char** argv) {
                 if (!c.error) {
                     x.set("sig_h1", scoreJson(c.sig));
                     x.set("fold_h1", scoreJson(c.fold));
+                    x.set("pl_f_bar", pls::num(c.bar));
+                    x.set("drum_f", pls::num(c.drums.f));
+                    x.set("latency_ms", pls::num(c.drums.checkMs));
                 }
                 for (const auto& s : r.shadows) {
                     if (s.chip != c.chip) continue;
