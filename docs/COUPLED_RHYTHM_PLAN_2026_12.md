@@ -100,7 +100,7 @@ Everything else is reported only:
 *C. Judge the whole, then decide:*
 - Infrastructure, built 2026-12-26: the shadow stream (§5.3i). Each chip streams every pattern-lock expert's prediction and the lock's own target events per cycle, and the C++ replay scores any expert, or later any combination, offline on the chips' real inputs.
 - Design 1 (owner-approved 2026-12-26; §5.3-D1): a bar-cycle filter chooses the cycle K_soft folds on, behind `barcycle` (off), reported only. Built and tested 2026-12-26. The hi-hat grid proposes a family too (owner, same day). Its synthetic gate still fails 1 of its scenarios (A B A's return: 0.850–0.875 against 0.90, which today's tracker fails too). Its host screen, run on the owner's word, passes: K_gate +0.025 on clean audio, +0.015 and +0.007 on the chips' recordings; the chips are next (§5.3-D1). Design 2 (the verifier's weights refit for recall) follows.
-- The full coupled system against today: host, then both chips.
+- The full coupled system against today: host, then both chips. **The host screen passed 2026-12-26 (§5.3j):** PL_f +0.028, drum F +0.092 on clean audio; the lock's gain is not shown on the chips' recordings. The chip job is next.
 - Then leave-one-out from the full system, every feature and coupling (§4.28's contribution study generalised to signals). What the whole loses without an item is its value.
 - Retirement is decided on that evidence, item by item, by the owner.
 
@@ -3824,6 +3824,33 @@ It rebuilds eight experts as cycle records: the six sent, plus K_gate and K_q by
 - **Resilience,** from the owner's rule: ±6 dB, dropped kicks, noise and the spread between runs, each set before its job.
 - **Winner's curse:** an item kept or dropped on its leave-one-out value is confirmed on a second run that did not choose it.
 - Nothing is retired on the host's numbers.
+
+**Result (2026-12-26): the rule passes. The full system goes to the chips.** Design 1's own `--self-check` still holds, and both identities held on every source.
+
+| full − today | PL_f | Won / lost | Tracks down > 0.05 | Drum F |
+|---|---|---|---|---|
+| **Clean (decides)** | 0.286 → 0.314, **+0.028 [+0.009, +0.052]** | 13 / 4 | 0 | 0.638 → 0.730, **+0.092 [+0.048, +0.136]** |
+| nRF52840 recordings | 0.389 → 0.393, +0.004 [−0.016, +0.022] | 7 / 5 | 1 | +0.084 [+0.058, +0.112] |
+| ESP32-S3 recordings | 0.411 → 0.430, +0.019 [−0.007, +0.054] | 6 / 7 | 0 | +0.079 [+0.045, +0.115] |
+
+**What the full system loses without each item** (full − full without it; mean [95% CI]):
+
+| Item | Measure | Clean | nRF52840 recordings | ESP32-S3 recordings |
+|---|---|---|---|---|
+| Design 1 | PL_f | +0.018 [+0.002, +0.038] | −0.001 [−0.021, +0.013] | +0.010 [−0.008, +0.038] |
+| H2 | PL_f | +0.004 [−0.003, +0.011] | −0.011 [−0.052, +0.018] | +0.012 [−0.007, +0.039] |
+| The vote | drum F | **+0.092 [+0.048, +0.136]** | **+0.083 [+0.057, +0.111]** | **+0.079 [+0.045, +0.115]** |
+| The pattern bias | drum F | −0.001 [−0.003, +0.001] | −0.002 [−0.007, +0.003] | +0.001 [−0.002, +0.004] |
+| K_gate's choice, against K_snare | PL_f | +0.022 [−0.002, +0.046] | +0.038 [+0.013, +0.065] | **+0.052 [+0.025, +0.086]** |
+| K_gate's choice, against K_soft | PL_f | −0.049 [−0.102, −0.006] | −0.013 [−0.040, +0.010] | −0.015 [−0.040, +0.017] |
+
+Bold rows in this table survive Benjamini–Hochberg at 0.05.
+
+- **The lock's gain is not shown through the mics.** On the nRF52840's recordings the CI's lower end, −0.016, would miss the chips' bar of −0.01.
+- **One track decides that:** dnb-energetic-breakbeat on the nRF52840's recordings reads 0.136 today, 0.323 with Design 1 alone and 0.012 with both. On the ESP32-S3's it is the reverse: 0.046, 0.132 and 0.300. So the two together are unstable there. The cause has not been looked for yet.
+- **Beside the vote, the pattern bias is worth nothing measurable on drum F** (today it is +0.012, §5.3e). It moves no lock record. The chips' leave-one-out decides whether it is a candidate for retirement.
+- **K_soft alone reads better than K_gate in the full system on all three sources,** though only clean audio's CI excludes 0 and that doesn't survive the correction. K_soft's leads have not held on the chips before. The shadow stream scores it in the same chip job at no extra time.
+- **The vote's price:** at today's lag kickR50 falls 0.198 on clean audio and 0.025 on both chips' recordings, snareR50 0.031 to 0.063.
 
 ### 5.4 Loops: each one and why it is safe
 
