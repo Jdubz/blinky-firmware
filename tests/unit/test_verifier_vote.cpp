@@ -21,11 +21,11 @@
  *   9. A decision of another candidate while a pick is held (impossible in the tracker: one pending candidate at a
  *      time) is counted as an anomaly and the onset kept.
  *
- * Must-fail mutants (VV_MUTANT 1-8 and 10, VerifierVote.h; CI builds this file once per mutant and requires a
+ * Must-fail mutants (VV_MUTANT 1-8, 10 and 11, VerifierVote.h; CI builds this file once per mutant and requires a
  * failure): 1 keep iff pHit > 0.1 (case 1), 2 unmatched picks dropped (case 2), 3 warm-up picks dropped (case 3), 4 the
  * early test without the quantile (case 4), 5 the quantile at the median (case 5), 6 a held onset timed at its emission
  * (case 1), 7 early keeps before the warm-up (case 4), 8 a held onset lost when switched off (case 6), 10 two emissions
- * in one frame cut to the stronger (cases 6 and 7). Mutant 9 is in AudioTracker's call: the harness's invariants refuse
+ * in one frame cut to the stronger (cases 6 and 7), 11 a held onset's frame its emission's (case 1). Mutant 9 is in AudioTracker's call: the harness's invariants refuse
  * it (tests/tracker/tracker_harness.cpp, VoteCheck).
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_verifier_vote.cpp -o build/test_verifier_vote
@@ -91,6 +91,9 @@ static Out step(VV& v, VV::Mode m, FakeScore& s, uint32_t f, float pick = 0.0f) 
     Out o;
     const uint8_t n = v.step(m, pick, f, usOf(f), s, o.e);
     CHECK(n == o.e.n && n <= 2, "frame %u: %u emissions", f, n);
+    for (int i = 0; i < n; i++)
+        CHECK(usOf(o.e.frame[i]) == o.e.us[i], "frame %u: an emission's frame (%u) and time (%u) differ", f, o.e.frame[i],
+              o.e.us[i]);
     o.pulse = o.e.strongest();
     o.us = o.e.n == 0 ? 0 : (o.e.n == 1 || o.e.pulse[0] >= o.e.pulse[1] ? o.e.us[0] : o.e.us[1]);
     return o;

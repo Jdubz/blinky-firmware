@@ -28,7 +28,8 @@ def run(tmp_path: Path, x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarr
     """Onset times, and the frame dump's (t, SuperFlux)."""
     p, out, fr = tmp_path / "in.pcm", tmp_path / "o.csv", tmp_path / "f.csv"
     np.clip(np.round(x), -32768, 32767).astype("<i2").tofile(p)
-    subprocess.run([EXE, str(p), str(out), "60", "0.25", "1", f"--frame-features={fr}"], check=True)
+    subprocess.run([EXE, str(p), str(out), "60", "0.25", "1", f"--frame-features={fr}",
+                    "--verifier-vote=off"], check=True)   # the picker's own onsets: the vote drops some of them
     rows = np.genfromtxt(out, delimiter=",", names=True)
     f = np.genfromtxt(fr, delimiter=",", names=True)
     return rows["t_ms"][rows["onset"] > 0] / 1000, f["t"], f["superflux"]

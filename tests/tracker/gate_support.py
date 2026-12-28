@@ -588,6 +588,12 @@ class Run:
         return [(i, ins, out) for i, (k, ins, out) in enumerate(self.trace) if k == "F"]
 
 
+# These gates state what the picker and the estimators do, and that switching a signal off changes nothing else. The vote
+# (on by default) reads those signals to choose what goes out, so it is off here; vote_check.cpp and corpus_gate.cpp
+# cover the default output.
+PICKER_ONLY = "--verifier-vote=off"
+
+
 def harness(exe: str, pcm: Path, d: Path, extra=(), fps: float = 60.0, seed: int = 1) -> dict[str, Path]:
     """Run the harness with every dump this module reads; returns the file paths. seed: the harness's loop-jitter
     seed (1 unless a study measures run to run)."""
@@ -595,7 +601,7 @@ def harness(exe: str, pcm: Path, d: Path, extra=(), fps: float = 60.0, seed: int
     f = {k: d / f"{k}.csv" for k in ("rows", "pat", "frames", "acf", "sig")}
     subprocess.run([exe, str(pcm), str(f["rows"]), str(fps), "0.25", str(seed), f"--pattern-dump={f['pat']}",
                     f"--frame-features={f['frames']}", f"--acf-trace={f['acf']}", f"--signals-trace={f['sig']}",
-                    *extra], check=True)
+                    PICKER_ONLY, *extra], check=True)
     return f
 
 
@@ -826,7 +832,7 @@ def snare_harness(exe: str, pcm: Path, d: Path, extra=(), fps: float = 60.0) -> 
     f = {k: d / f"{k}.csv" for k in ("rows", "frames", "snare", "snare_full", "restarts")}
     subprocess.run([exe, str(pcm), str(f["rows"]), str(fps), "0.25", "1", f"--frame-features={f['frames']}",
                     "--frame-features-exact=1", f"--snare-dump={f['snare']}", f"--snare-full-dump={f['snare_full']}",
-                    f"--snare-restarts={f['restarts']}", *extra], check=True)
+                    f"--snare-restarts={f['restarts']}", PICKER_ONLY, *extra], check=True)
     return f
 
 

@@ -3522,7 +3522,38 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **The noise (run 2 − run 1, the same config, PL_f on the bar null):** nRF52840 +0.008 [−0.016, +0.031] today and −0.001 [−0.022, +0.020] vote; ESP32-S3 −0.002 [−0.020, +0.017] and +0.004 [−0.011, +0.022]. The vote's differences are inside that, so neither is read as an effect, the nRF52840's narrow margin included. Drum F repeats to +0.003 in all four.
 - **Both jobs together (four runs a config; decides nothing):** PL_f −0.003 [−0.009, +0.003] on the nRF52840 and −0.004 [−0.014, +0.005] on the ESP32-S3; drum F +0.069 [+0.045, +0.097] and +0.090 [+0.063, +0.118]. The first job's ESP32-S3 reading still pulls that chip's low end past −0.01, so a small loss there isn't ruled out. The host gives no way for the vote to cause one.
 - **What the vote costs is unchanged:** some real kicks and snares are dropped or arrive late, more on the nRF52840.
-- The vote stays off by default until the owner decides.
+- The owner turned the early vote on for both chips the same day (`VerifierVote::DEFAULT_MODE`).
+
+**Do repeats stay alike? (2026-12-27, asked when the vote was to become the default; both chip jobs' captures, no new plays.)** `consistency.h`'s `rep` and `repS` on the onsets each chip sent, 15 tracks (3 have too few). No job had reported them. No rule was set beforehand.
+
+| Vote − today | nRF52840 | ESP32-S3 |
+|---|---|---|
+| `rep`, early (four runs) | 0.840 → 0.701, −0.138 [−0.177, −0.101], down on 15 of 15 | 0.879 → 0.734, −0.145 [−0.184, −0.109], 15 of 15 |
+| `repS`, early (four runs) | −0.154 [−0.199, −0.113] | −0.170 [−0.213, −0.130] |
+| Real drums caught, or missed, in both repeats, early | 0.942 → 0.912 | 0.939 → 0.929 |
+| `rep`, wait (the first job) | −0.042 [−0.074, −0.011] | −0.049 [−0.074, −0.022] |
+| `rep`, early, repeats matched within 60 ms instead of 32 (the first job) | −0.045 [−0.076, −0.016] | −0.052 [−0.079, −0.024] |
+
+- **Most of early's loss is timing.** It sends some hits at once and others 2 frames (32 ms) later, so the same drum can come early in one repeat and late in the next. Wait delays nearly all alike and loses a third as much, and with a match window that takes in 2 frames, early loses what wait does.
+- **The rest is the choice of hits,** and little of it is real drums: they are alike in both repeats 0.030 (nRF52840) and 0.010 (ESP32-S3) less often, about as much as missing more of them would give by chance.
+- **What it touches:** the moment an onset is sent. Each onset carries the time it was heard, and no estimator reads the picks, so the pattern lock doesn't see it.
+
+**A hit's time is when it was heard (owner, 2026-12-27).** Delaying every hit by 32 ms to make them even is ruled out. The chip knows when each hit started, so everything downstream takes that as its time, not the moment the vote confirmed it. Who used the confirmation time, and what each does now:
+
+| Reader | Before | Now |
+|---|---|---|
+| `TRANSIENT` line (every score, the box's lag search, the hardware checks) | one line per update for its strongest onset, stamped when sent | one line per onset, `timestampMs` less its age; the age is its own field, `heldMs` |
+| `audio.pulse` (stream `p`, the generators) | full strength at confirmation | starts already decayed by the age |
+| The host harness's scores (`tracker_metrics.h`) | the row the onset came out in | that row less the age (column `onsets`) |
+| `audio.onset` with `onsetUs`, HitClock, the late hit layer | the heard time already | unchanged |
+
+- **The age is counted in audio frames** (0 for a hit that wasn't held, 32 ms for a held one), so it is exact. A hit that wasn't held keeps the stamp it had, so the box's calibration (`AUDIO_PATH_MS`) stands and old and new builds compare.
+- **It was a defect in the readers, and it failed the default's hardware test.** The box finds its lag from the hits' arrival times, then reads every other signal at that lag. With the nRF52840's hits held, the lag came out 70 ms behind the ESP32-S3's (10–40 ms before), and activation and frame activity "at the hits" were read after them.
+- **Host, `edm/`, the early vote, the same picks (sent → heard):** lag 52 → 22 ms (22 with the vote off), `rep` 0.688 → 0.774, `repS` 0.481 → 0.575, strong hits found within 50 ms 0.329 → 0.395, kicks within 30 ms 0.680 → 0.778. Drum F 0.752 → 0.753: the scorer's searched lag had hidden the shift there.
+- **What is left of `rep`'s loss** (0.899 with the vote off) is the choice of hits, not their timing.
+- **Where the vote's choice is weak (found 2026-12-27, when the default reached the picker's synthetic tests):** kicks 10–12× over a pink-noise bed: 80 → 65 and 74 → 50 onsets kept, so quiet kicks alone in noise lose 19–32%. The synthetic four-on-the-floor kit over digital silence loses 210 of 221, but that is no real scene: its hits rise about 100 dB out of nothing, far outside what the score was trained on. Through the box's speaker and mics the same kind of groove keeps 75–80 of 80 (nRF52840) and 68–77 (ESP32-S3; some of those lines were lost on USB). The next work on the choice of hits starts here.
+- **What the hold still costs:** a light can't react to a held hit before it is confirmed. That is the visual question, parked (owner, 2026-12-27).
+- **The chips' rule, set before their numbers** (the 18 tracks, both chips, against job 85707f0eaad0's runs of today and early): `rep` above early's sent-time value with its interval clear of 0; drum F no more than 0.02 below early's; the median lag check within 10 ms of today's; every line's `heldMs` a whole number of 16 ms frames.
 
 ### 5.3h H2: the hi-hat grid (tatum) as period evidence (part B; designed 2026-12-26, before any number)
 
