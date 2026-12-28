@@ -67,7 +67,7 @@ def test_scored_picks_carry_the_candidates_phit(name, tmp_path_factory):
 
 def test_picks_are_the_pickers_onsets(tmp_path_factory):
     """Every frame the picker fires on (the frame dump's pulse) is one pick, settled in order (the last may wait)."""
-    v, _, _, d = run("A1", tmp_path_factory)
+    v, _, _, d = run("A1", tmp_path_factory, ("--verifier-vote=off",))   # the dump's pulse is the emitted one
     ff = np.genfromtxt(d / "ff.csv", delimiter=",", names=True)
     picked = ff["sframe"][ff["pulse"] > 0].astype(int)
     got = v["frame"].astype(int)

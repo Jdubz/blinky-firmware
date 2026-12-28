@@ -46,7 +46,7 @@ def test_l4_the_phase_trace_changes_no_output(name, tmp_path_factory):
     off.mkdir(exist_ok=True)
     f = {k: off / f"{k}.csv" for k in ("rows", "pat", "frames", "acf", "sig")}
     subprocess.run([EXE, str(pcm), str(f["rows"]), "60", "0.25", "1", f"--pattern-dump={f['pat']}",
-                    f"--frame-features={f['frames']}", f"--acf-trace={f['acf']}", f"--signals-trace={f['sig']}"],
+                    f"--frame-features={f['frames']}", f"--acf-trace={f['acf']}", f"--signals-trace={f['sig']}", G.PICKER_ONLY],
                    check=True)
     for k, p in f.items():
         assert Path(run.files[k]).read_bytes() == p.read_bytes(), k

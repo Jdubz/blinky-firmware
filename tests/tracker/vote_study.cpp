@@ -157,22 +157,27 @@ Vote parseVote(const std::string& err, const std::string& what) {
     return v;
 }
 
-// The rows' CSV with the emitted onsets (pulse, onset: the 4th and 5th columns; onsets: the last) blanked: what the
-// vote may change.
+// The rows' CSV with the emitted onsets (pulse, onset: the 4th and 5th columns; the one its header names onsets)
+// blanked: what the vote may change.
 std::string withoutOnsets(const std::string& csv) {
     std::string out;
     out.reserve(csv.size());
     size_t i = 0;
+    int onsets = -1;
     while (i < csv.size()) {
         const size_t eol = csv.find('\n', i);
-        std::string line = csv.substr(i, eol == std::string::npos ? std::string::npos : eol - i);
-        line.erase(std::min(line.rfind(','), line.size()));
+        const std::string line = csv.substr(i, eol == std::string::npos ? std::string::npos : eol - i);
+        if (i == 0) {
+            const auto names = gate::splitComma(line);
+            for (size_t k = 0; k < names.size(); k++)
+                if (names[k] == "onsets") onsets = static_cast<int>(k);
+        }
         int col = 0;
         for (char ch : line) {
             if (ch == ',') {
                 col++;
                 out.push_back(ch);
-            } else if (col != 3 && col != 4) {
+            } else if (col != 3 && col != 4 && col != onsets) {
                 out.push_back(ch);
             }
         }
@@ -296,6 +301,8 @@ int selfTest() {
     expect(withoutOnsets("1,2,3,4,5,6") == "1,2,3,,,6\n", "a last line without its newline");
     expect(withoutOnsets("1,2,3,4,5,6\n") != withoutOnsets("1,2,3,4,5,7\n"), "another column still differs");
     expect(withoutOnsets("1,2,3,4,5,6\n") == withoutOnsets("1,2,3,9,8,6\n"), "the onset columns don't");
+    expect(withoutOnsets("a,b,c,pulse,onset,d,onsets\n1,2,3,4,5,6,0:0.5\n") == "a,b,c,,,d,\n1,2,3,,,6,\n",
+           "the onsets column blanked, by its name");
     expect(median({3.0, 1.0, 2.0}) == 2.0 && median({4.0, 1.0, 2.0, 3.0}) == 2.5, "the median");
     expect(std::isnan(median({})), "no median of nothing");
     std::printf("%s\n", bad ? "vote_study self-test FAILED" : "vote_study self-test passed");
