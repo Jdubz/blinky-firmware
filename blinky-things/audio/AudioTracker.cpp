@@ -190,14 +190,14 @@ const AudioControl& AudioTracker::update(float dt) {
         spectral_.process();
         spectralCost_.add(costUs(costNow() - tSpectral), time_.millis());
         BLINKY_HOST_COST(HostCost::FRAME);
-        // When this frame completed: the samples still waiting behind it (already there when
-        // update() started) arrived after it, at the sample rate.
-        currentFrameEndUs_ = updateStartUs_ - static_cast<uint32_t>(
-            static_cast<uint64_t>(samplesBudget) * 1000000ULL /
-            static_cast<uint32_t>(SpectralConstants::SAMPLE_RATE));
         // Absolute mic-sample index at which this window ended. Shared
         // timeline with the record stream (RecordStream).
         const uint32_t frameEnd = mic_.getExternalReadIndex();
+        // When this frame's last sample arrived: now, less the audio heard since (on the mic's sample count, so not
+        // later when update() runs late).
+        currentFrameEndUs_ = time_.micros() - static_cast<uint32_t>(
+            static_cast<uint64_t>(mic_.samplesHeardSince(frameEnd, time_.millis())) * 1000000ULL /
+            static_cast<uint32_t>(SpectralConstants::SAMPLE_RATE));
         // Real time this frame covers on the sample clock (#261): one frame
         // normally, more when an overrun dropped samples inside it. The
         // phase advances by this, so dropped audio doesn't put the beat
@@ -1688,6 +1688,9 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // plvariant is registered 0..VARIANTS-1, so an out-of-range value is a bug: say so (setVariant then runs the default)
     BLINKY_ASSERT_ONCE(patternLockVariant < PatternLockSignal::VARIANTS, "[FALLBACK] plvariant out of range: the default");
     rhythmSignals_.setPatternLockVariant(patternLockVariant);
+    // pllockrule is registered 0..LOCK_RULES-1: an out-of-range value is a bug (setLockRule runs today's rule)
+    BLINKY_ASSERT_ONCE(patternLockRule < PatternLockSignal::LOCK_RULES, "[FALLBACK] pllockrule out of range: 0");
+    rhythmSignals_.setPatternLockRule(patternLockRule);
     // plmembias is registered 0..MEM_BIAS_MAX, so an out-of-range value is a bug: say so (setMemBias runs the default)
     BLINKY_ASSERT_ONCE(patternLockMemBias <= PatternLockSignal::MEM_BIAS_MAX, "[FALLBACK] plmembias out of range: 7");
     rhythmSignals_.setPatternLockMemBias(patternLockMemBias);

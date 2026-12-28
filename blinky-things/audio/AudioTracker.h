@@ -292,11 +292,19 @@ public:
     // The picker's own strength of it (getUpdateOnset() less audioAmp).
     float getUpdateOnsetRaw(int i) const { return updateOnsets_[i]; }
     // How long before the newest processed frame onset i was heard, in audio time: 0 for one of that frame, two frames
-    // for one the vote held (4e). Counted in frames, so it is exact: two onsetUs are each off by up to an update.
-    // Whatever stamps an onset with the time it goes out subtracts this.
+    // for one the vote held (4e). A whole number of frames; the time since then on the clock is getUpdateOnsetHeardAgeMs.
     uint32_t getUpdateOnsetAgeMs(int i) const {
         return (signalFrame_ - updateOnsetFrame_[i]) * static_cast<uint32_t>(SpectralConstants::FFT_SIZE) * 1000u /
                static_cast<uint32_t>(SpectralConstants::SAMPLE_RATE);
+    }
+    // How long before nowMs (millis()) onset i was heard: its frame's age, and the time since the newest processed frame's
+    // last sample arrived, on the mic's sample count. update() runs up to 39 ms after its samples on the nRF52840 (p99;
+    // the tempo job, #537), so an onset stamped by when update() ran is late by that, and by another amount at its next
+    // repeat. Whatever stamps an onset with the time it goes out subtracts this.
+    uint32_t getUpdateOnsetHeardAgeMs(int i, uint32_t nowMs) const {
+        return mic_.samplesHeardSince(lastFrameEndSampleIdx_, nowMs) * 1000u /
+                   static_cast<uint32_t>(SpectralConstants::SAMPLE_RATE) +
+               getUpdateOnsetAgeMs(i);
     }
     // Is the last pick's snapshot (getLastPulseFeatures, getLastPulseGateMask) onset i's? Not for a held onset with a
     // later pick already in.
@@ -452,6 +460,8 @@ public:
     // The pattern lock signal's predicted-hits rule (plan 4.27, PatternLockSignal::Variant; its lock gates voteMemory LOCKED): serial
     // `plvariant`, runtime only, so the box can measure each rule on the chips. Applied at each cycle call.
     uint8_t patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;
+    // The lock's rule (plan 5.3k, PatternLockSignal::LockRule): serial `pllockrule`, runtime only. Applied as plvariant.
+    uint8_t patternLockRule = PatternLockSignal::LOCK_RUNS;
     // K_MEM's bias b (plan 5.3; PatternLockSignal::memBias): serial `plmembias`, runtime only, so the box can run K_MEM
     // at each b on the chips. Applied at each cycle call; no other variant reads it.
     uint8_t patternLockMemBias = PatternLockSignal::MEM_BIAS;
