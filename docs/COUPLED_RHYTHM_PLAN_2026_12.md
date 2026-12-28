@@ -3641,6 +3641,38 @@ If both rows pass, LOCKED goes, unless ALWAYS's `rep` is above LOCKED's with its
 
 **On by default on both chips (LOCKED, `votememory` 1; the owner, 2026-12-28)**, with the near miss on the nRF52840 known (and dnb-energetic-breakbeat's drop, then unexplained: above). The rule above stays recorded as missed; this is the owner's decision, not a pass.
 
+**Why repeats still differ under the vote (2026-12-28; the owner: "look into the vote's uneven timing"). Exploratory: no rule was set, nothing is adopted.** Host replays of both chips' recordings, the shipped vote and memory at heard time. "Off", "score alone" and "shipped" reproduce the memory's host table above. The stamps are even now (above), so what is left is which hits are kept.
+
+| | nRF52840 recordings | ESP32-S3 recordings |
+|---|---|---|
+| Emitted hits whose repeat the vote dropped: labelled drums / other sounds | 0.9% / 4.6% | 0.8% / 5.6% |
+| Pairs with one kept and one dropped: drums / other sounds | 2.5% / 15.9% | 1.7% / 20.2% |
+| Score noise between repeats, per hit (logits, rms): drums / other sounds | 1.19 / 1.11 | 1.08 / 1.09 |
+| The same recording with the frames shifted half a frame: noise per hit / hits that cross the cut | 1.10 / 13.6% | 1.03 / 12.7% |
+| Started 5.008 s later, the same framing | 0.09 / 0.5% | 0.08 / 0.3% |
+
+- **It is the other sounds, near the cut** (about 70% of their pairs average within 1.8 logits of it). Real drums seldom flip on the chips' recordings; on clean audio they do more (11.5% of pairs).
+- **The score depends on where a hit lands in a frame.** Its features read the 256-sample frames, whose hop is their window: a hit is seen once, wherever it falls. That is #178's defect, which SuperFlux left behind with its own overlapped STFT. The largest shares of the half-frame noise are noise_flux and body_rise2, then rawflux.
+- **It is about half of the noise between repeats, not all.** Averaging the logit over 4 framings (quarter frames) leaves 0.70 to 0.80 of the 1.08 to 1.19; over 2, 0.79 to 0.88.
+
+What each cause is worth, against the shipped vote. "True lag" is the metric's own repeat lag, which the chip doesn't know, so those rows are upper limits:
+
+| `rep` / drum F, less shipped's | nRF52840 recordings | ESP32-S3 recordings |
+|---|---|---|
+| Vote off | +0.010 [−0.011, +0.031] / −0.086 | +0.034 [+0.013, +0.055] / −0.089 |
+| Score alone (no memory) | −0.029 / +0.003 | −0.019 / +0.005 |
+| Memory always, not only locked | +0.004 / −0.000 | +0.005 / −0.000 |
+| Memory always, without its 2 sd gate | +0.008 [−0.001, +0.015] / −0.010 [−0.018, −0.003] | +0.019 [+0.009, +0.029] / −0.007 [−0.016, +0.001] |
+| Memory at the true lag | +0.007 / +0.001 | +0.016 / +0.004 |
+| 2 framings averaged, no memory | −0.011 [−0.028, +0.001] / +0.006 [+0.002, +0.009] | +0.002 [−0.006, +0.010] / +0.005 [+0.001, +0.009] |
+| 2 framings and the memory at the true lag | +0.014 [+0.003, +0.025] / +0.001 | +0.033 [+0.022, +0.044] / +0.003 |
+| 4 framings and the memory at the true lag | +0.017 / +0.003 | +0.033 / +0.005 |
+
+- **The memory needs no change.** Its gate protects drum F, and using it without a lock gains next to nothing.
+- **A second framing is the lead:** alone it does for `rep` about what the memory does (+0.018 and +0.021 over the score alone), and the two add up. It costs no drum F. Four framings are little better than two. Not measured: two framings with the chip's own memory and lock.
+- **On a chip** it is a second 256-sample frame half a frame earlier (no added delay), the same weights, and the mean of the two logits. The nRF52840's whole step up to the pick took 5.3 ms on 2026-11-30, 2.4 to 2.8 of it the onset STFT, so a second pass on every frame would cost at most about 3 ms in 16; the state needs the owner's word if it goes past R6. It isn't built.
+- **Found on the way:** the harness's replica of the memory took a repeat exactly 2.5 frames off, which `recall()` leaves out; one replay failed its self-check. The firmware was right, the replica is fixed, and no hit changed.
+
 **Tried before that decision: decide at once (designed 2026-12-27, before any number; the owner: "turn it on now, then fix the uneven timing").** A vote that holds some hits can't be even, and one that holds all of them (wait) costs 32 ms on each. So both keeps and drops are decided at the pick's own frame n. Two ways to read the score there:
 - **NOW:** the shipped hit weights. Keep iff h_n + m ≥ logit(0.1), with h_n the early part and m the running median of the delayed part (early's own quantile code at level 0.5). During its 32-candidate warm-up a pick is emitted, as an unscored one is. No new weights.
 - **NOW-fit:** weights fitted without the 8 delayed columns, so nothing is guessed: keep iff p ≥ 0.1. Fitted by hit_refit.h's L2 logistic on both chips' recordings (the main picker's candidates), held out by track, the L2 weight chosen in an inner leave-one-track-out. The pattern lock keeps the shipped score, decided at n + 2.

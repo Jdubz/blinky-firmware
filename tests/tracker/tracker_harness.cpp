@@ -983,7 +983,7 @@ double judged(uint32_t frame, double x, double bar) {
         const double want = from - bar;
         const std::pair<uint32_t, double>* best = nullptr;
         for (const auto& h : heard)
-            if (std::fabs(h.first - want) <= VoteMemory::TOL + 0.5 &&
+            if (std::fabs(h.first - want) < VoteMemory::TOL + 0.5 &&   // recall()'s own edge: half a frame past TOL is out
                 (!best || std::fabs(h.first - want) <= std::fabs(best->first - want)))
                 best = &h;
         from = best ? best->first : want;
