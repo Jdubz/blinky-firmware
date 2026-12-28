@@ -47,7 +47,7 @@
 // the hold brought into one frame. Both go out, in their order (AudioTracker's onset list carries each with its own
 // time; the frame's pulse is the stronger).
 //
-// The memory (VoteMemory.h; the setting `votememory`, off by default): given a bar's length, a pick with a score is judged
+// The memory (VoteMemory.h; the setting `votememory`, by default while the pattern lock is locked): given a bar's length, a pick with a score is judged
 // on the average of its own and those at the same place in the bars before, and goes out early only when its early bound
 // clears the cut both alone and with them.
 //

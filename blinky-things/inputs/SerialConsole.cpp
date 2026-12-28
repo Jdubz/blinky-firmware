@@ -293,7 +293,7 @@ void SerialConsole::registerTrackerSettings() {
     settings_.registerBool("plpfoldfrac", &audioCtrl_->plpFoldFractional, "tracker",
         "Fold accent + pattern at the fractional period (plan 4g; 0 = integer, the old fold)");
     settings_.registerUint8("plvariant", &audioCtrl_->patternLockVariant, "tracker",
-        "Pattern lock signal's predicted hits (plan 4.27; reported only): 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate, 6 K_mem, 7 K_q",
+        "Pattern lock signal's predicted hits (plan 4.27; its lock gates votememory 1): 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate, 6 K_mem, 7 K_q",
         0, PatternLockSignal::VARIANTS - 1);
     settings_.registerUint8("plmembias", &audioCtrl_->patternLockMemBias, "tracker",
         "K_mem's bias b: memory weights max(H, 1e-3)^-b (plan 5.3; reported only; 0 = equal weights)",
@@ -1453,7 +1453,7 @@ void SerialConsole::restoreDefaults() {
         // Shared onset picker + gates (runtime only, OnsetDetector.h)
         audioCtrl_->onsetPatternBias = AudioTracker::ONSET_PATTERN_BIAS_DEFAULT;
         audioCtrl_->verifierVote = VerifierVote::DEFAULT_MODE;                      // plan 5.3g (runtime only)
-        audioCtrl_->voteMemory = VoteMemory::OFF;                                   // plan 5.3g (runtime only)
+        audioCtrl_->voteMemory = VoteMemory::DEFAULT_MODE;                          // plan 5.3g (runtime only)
         audioCtrl_->onsetMaxFrames = AudioTracker::ONSET_MAX_FRAMES_DEFAULT;
         audioCtrl_->onsetMinGapFrames = AudioTracker::ONSET_MIN_GAP_FRAMES_DEFAULT;
         audioCtrl_->fluxAverageFrames = FluxOnsetDetector::AVERAGE_FRAMES_DEFAULT;

@@ -1,5 +1,6 @@
 #pragma once
-// The pattern lock signal for the LEDs (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.27; reported only).
+// The pattern lock signal for the LEDs (docs/COUPLED_RHYTHM_PLAN_2026_12.md 4.27; reported, and its
+// lock state read by the vote's memory, VoteMemory.h).
 //
 // Held by RhythmSignals, which feeds it: every frame (the ring of the gated kick events advances), each kick event
 // (its frame's bit set), each rejection by the kick evidence (the event's bit cleared: the kick gate), each snare

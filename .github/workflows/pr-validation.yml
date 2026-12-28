@@ -1203,8 +1203,8 @@ jobs:
         build/bar_gate --harness build/tracker_harness_bc_m5 --jobs 4 --only a1 --expect pass || \
           echo "mutant 5 (a flat prior) fails four-on-the-floor (reported, plan 5.3-D1)"
 
-    # 4e's vote on real music (plan 5.3g; tests/tracker/vote_check.cpp): one complete review at -50 dB, the switch
-    # absent and early (the default) byte-identical, wait and early with every path taken (held, kept late, dropped; early keeps) and the
+    # 4e's vote on real music (plan 5.3g; tests/tracker/vote_check.cpp): one complete review at -50 dB, the switches
+    # absent and the defaults (early, its memory while locked) byte-identical, wait and early with every path taken (held, kept late, dropped; early keeps) and the
     # harness's invariants held under UBSan (every emitted onset; every pick against the verifier's own settlement;
     # EARLY's quantile against a replica; the vote's memory against its rule written out again), and mutants 9 (the vote
     # before the snare step) and the memory's 1 (no gate) refused by them.
@@ -1360,7 +1360,7 @@ jobs:
         build/corpus_gate --harness build/tracker_harness --ffmpeg "$FFMPEG" --harness-opt=--verifier-vote=off \
           --min-excess 0.07 --min-tempo 0.66 --min-recall 0.57 \
           --min-kick-recall 0.93 --min-on-drum 0.48 --min-drum-f 0.61
-        # What the chips emit (the default, the early vote; plan 5.3g; each onset at the time it was heard):
+        # What the chips emit (the defaults: the early vote, its memory while locked; plan 5.3g; each onset at the time it was heard):
         # 0.395 recall, 0.779 kick recall, 0.709 on drum, 0.753 drum F at adoption. Recall counts hats, which the vote
         # drops on purpose.
         build/corpus_gate --harness build/tracker_harness --ffmpeg "$FFMPEG" \

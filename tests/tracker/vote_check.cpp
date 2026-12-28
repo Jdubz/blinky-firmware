@@ -4,12 +4,12 @@
 // it reads no drum score.
 //
 // On one complete review (default techno-deep-ambience, at the device's -50 dB, 60 fps, loop jitter 0.25, seed 1):
-//   DEFAULT   the switch absent and --verifier-vote=early (VerifierVote::DEFAULT_MODE) write byte-identical rows, and
-//             off's differ;
-//   WAIT      the harness exits 0 (invariants held) with picks held, kept late and dropped, none early or flushed;
+//   DEFAULT   the switches absent and --verifier-vote=early --vote-memory=locked (the two DEFAULT_MODEs) write
+//             byte-identical rows, and the vote off's differ;
+//   WAIT      (this and EARLY without the memory) the harness exits 0 (invariants held) with picks held, kept late and dropped, none early or flushed;
 //   EARLY     exits 0 with picks early-kept as well, and its quantile warmed up;
 //   MEMORY    --vote-memory=locked and =always exit 0 (every decision the memory's rule, written out again in the
-//             harness), decisions made on repeats and some of them turned; =off's rows are the switch absent's;
+//             harness), decisions made on repeats and some of them turned; their rows aren't =off's;
 //   NO RS     without the rhythm signals there is no score: wait passes every pick, its rows the switch off's;
 //   MUTANT    the harness built with VV_MUTANT=9 (the vote stepped before the frame's snare step) must fail WAIT, and with
 //             VM_MUTANT=1 (--memory-mutant: no gate, a clear score averaged away) must fail MEMORY.
@@ -112,14 +112,15 @@ int main(int argc, char** argv) {
         std::printf("DEFAULT\n");
         const gate::Run absent = run(harness, "absent", {});
         const gate::Run off = run(harness, "off", {"--verifier-vote=off"});
-        const gate::Run e = run(harness, "early", {"--verifier-vote=early"});
-        check(absent.exitCode == 0 && off.exitCode == 0, "the switch absent and off: exit 0");
+        const gate::Run e = run(harness, "early", {"--verifier-vote=early", "--vote-memory=off"});
+        const gate::Run def = run(harness, "default", {"--verifier-vote=early", "--vote-memory=locked"});
+        check(absent.exitCode == 0 && off.exitCode == 0 && def.exitCode == 0, "the switches absent, given and the vote off: exit 0");
         const std::string ra = gate::slurp(tmp + "/absent.csv"), ro = gate::slurp(tmp + "/off.csv");
-        check(!ra.empty() && ra == gate::slurp(tmp + "/early.csv"), "the switch absent: early's rows, byte-identical");
-        check(!ro.empty() && ra != ro, "off: other rows than early's");
+        check(!ra.empty() && ra == gate::slurp(tmp + "/default.csv"), "the switches absent: early with the memory while locked, byte-identical");
+        check(!ro.empty() && ra != ro, "the vote off: other rows than the default's");
 
         std::printf("WAIT\n");
-        const gate::Run w = run(harness, "wait", {"--verifier-vote=wait"});
+        const gate::Run w = run(harness, "wait", {"--verifier-vote=wait", "--vote-memory=off"});
         check(w.exitCode == 0, "wait: exit 0, every invariant held" + (w.exitCode ? ": " + w.err.substr(0, 600) : ""));
         if (w.exitCode == 0) {
             const Counts c = parse(w.err);
@@ -139,8 +140,8 @@ int main(int argc, char** argv) {
         }
 
         std::printf("MEMORY\n");
-        const gate::Run m0 = run(harness, "mem_off", {"--vote-memory=off"});
-        check(m0.exitCode == 0 && gate::slurp(tmp + "/mem_off.csv") == ra, "memory off: the switch absent's rows");
+        const std::string re = gate::slurp(tmp + "/early.csv");
+        check(!re.empty(), "without the memory: rows written");
         for (const char* name : {"locked", "always"}) {
             const std::string tag = std::string("mem_") + name;
             const gate::Run m = run(harness, tag, {"--verifier-vote=early", std::string("--vote-memory=") + name});
@@ -148,7 +149,7 @@ int main(int argc, char** argv) {
             if (m.exitCode != 0) continue;
             const Counts c = parse(m.err);
             check(c.recalled > 0 && c.changed > 0 && c.changed < c.recalled, tag + ": decisions on repeats, some turned");
-            check(gate::slurp(tmp + "/" + tag + ".csv") != ra, tag + ": other rows than without it");
+            check(gate::slurp(tmp + "/" + tag + ".csv") != re, tag + ": other rows than without it");
         }
 
         std::printf("NO RHYTHM SIGNALS\n");
