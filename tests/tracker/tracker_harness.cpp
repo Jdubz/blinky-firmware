@@ -967,8 +967,28 @@ static int g_verifierVote = -1;                  // --verifier-vote=NAME (Verifi
 
 // 4e's invariants and summary (--verifier-vote; plan 5.3g): every frame's emitted onset, every pick the vote saw against
 // the verifier's own settlement of it (RhythmSignals::verifyHook), and EARLY's quantile against a replica.
+static int g_voteMemory = -1;                    // --vote-memory=NAME (VoteMemory::Mode, or placebo); -1: not given
 namespace VoteCheck {
 using VV = VerifierVote;
+// The memory's rule written out again (VoteMemory.h): the scored candidates as learnt, the last N, oldest first.
+std::vector<std::pair<uint32_t, double>> heard;
+double judged(uint32_t frame, double x, double bar) {
+    if (bar <= 2 * VoteMemory::TOL || heard.empty()) return x;
+    double from = frame, sum = 0;
+    int n = 0;
+    for (int k = 0; k < VoteMemory::BARS; k++) {
+        const double want = from - bar;
+        const std::pair<uint32_t, double>* best = nullptr;
+        for (const auto& h : heard)
+            if (std::fabs(h.first - want) <= VoteMemory::TOL + 0.5 &&
+                (!best || std::fabs(h.first - want) <= std::fabs(best->first - want)))
+                best = &h;
+        from = best ? best->first : want;
+        if (best) sum += best->second, n++;
+    }
+    if (!n || std::fabs(x - sum / n) > VoteMemory::GATE_SD * VoteMemory::SIGMA * std::sqrt(1.0 + 1.0 / n)) return x;
+    return (x + sum) / (n + 1);
+}
 const AudioTracker* tracker = nullptr;
 int mode = VV::OFF;
 unsigned violations = 0;
@@ -976,6 +996,7 @@ struct Pick {
     float pulse = 0.0f;
     int first = -1, resolved = -1;   // the vote's event at the pick's frame; a held pick's decision
     uint32_t resolvedAt = 0;
+    double judged = NAN;             // the held pick's score with the memory, by the rule above (NAN: no memory)
     int ver = -1;                    // the verifier's status (RhythmSignals::VerifyStatus), -1 until settled
     float verP = 0.0f;
     uint32_t verAt = 0;
@@ -1013,6 +1034,8 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
         rn = std::min(rn + 1, 255u);
         if (q != rq) fail("the quantile isn't its rule", frame, q, rq);
         if (qn != rn) fail("the quantile's count", frame, qn, rn);
+        heard.emplace_back(pickFrame, VoteMemory::stored(VoteMemory::logitOf(pHit)) / (double)VoteMemory::STEP);
+        if (heard.size() > VoteMemory::N) heard.erase(heard.begin());
         return;
     }
     const bool emits = e == VV::NOW_UNMATCHED || e == VV::NOW_WARMUP || e == VV::NOW_EARLY || e == VV::KEPT_LATE ||
@@ -1033,7 +1056,13 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
         p.pulse = pulse;
         p.first = e;
         if (e == VV::NOW_EARLY || e == VV::HELD) {
-            const bool early = mode == VV::EARLY && rn >= VV::Q_WARMUP && hEarly + rq >= VV::LOGIT_CUT;
+            bool early = mode == VV::EARLY && rn >= VV::Q_WARMUP && hEarly + rq >= VV::LOGIT_CUT;
+            const double bar = tracker->voteBarF();
+            if (early && bar > 0) {
+                const double y = judged(frame, hEarly + rq, bar);
+                early = y >= VV::LOGIT_CUT;
+                if (std::fabs(y - VV::LOGIT_CUT) < 1e-4) early = e == VV::NOW_EARLY;   // float against double, at the cut
+            }
             if ((e == VV::NOW_EARLY) != early) fail("the early keep isn't the rule at the replica's quantile", frame,
                                                    e == VV::NOW_EARLY, early);
         }
@@ -1046,6 +1075,7 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
     }
     it->second.resolved = e;
     it->second.resolvedAt = frame;
+    if (tracker->voteBarF() > 0) it->second.judged = judged(pickFrame, VoteMemory::logitOf(pHit), tracker->voteBarF());
     it->second.verP = pHit;   // checked against the verifier's below
     const uint32_t d = frame - pickFrame;
     maxDelay = std::max(maxDelay, d);
@@ -1124,8 +1154,11 @@ void finish() {
         if (p.ver == RhythmSignals::VER_SCORED) {
             if (p.first != VV::NOW_EARLY && p.first != VV::HELD) fail("a scored pick neither early nor held", f, p.first, VV::HELD);
             if (p.first == VV::HELD) {
-                const int want = p.verP >= VV::CUT ? VV::KEPT_LATE : VV::DROPPED;
-                if (p.resolved != want) fail("a held pick's decision isn't pHit >= 0.1", f, p.resolved, want);
+                int want = p.verP >= VV::CUT ? VV::KEPT_LATE : VV::DROPPED;
+                if (!std::isnan(p.judged) && std::fabs(p.judged - VV::LOGIT_CUT) >= 1e-4)   // float against double
+                    want = p.judged >= VV::LOGIT_CUT ? VV::KEPT_LATE : VV::DROPPED;
+                else if (!std::isnan(p.judged)) want = p.resolved;
+                if (p.resolved != want) fail("a held pick's decision isn't the rule (pHit >= 0.1, or the memory's average)", f, p.resolved, want);
                 if (p.resolvedAt != p.verAt) fail("a held pick decided off its candidate's decision", f, p.resolvedAt, p.verAt);
             }
         }
@@ -1142,10 +1175,11 @@ void summary() {
     std::fprintf(stderr,
                  "[VERIFIER-VOTE] mode=%s picks=%zu unmatched=%lld warmup=%lld early=%lld held=%lld kept_late=%lld "
                  "dropped=%lld flushed=%lld kept=%lld delayed_share=%.6f added_ms=%.4f max_delay_frames=%u "
-                 "double_frames=%lld q_n=%u q=%.6f\n",
+                 "double_frames=%lld q_n=%u q=%.6f recalled=%u changed=%u\n",
                  NAMES[mode], picks.size(), counts[VV::NOW_UNMATCHED], counts[VV::NOW_WARMUP], counts[VV::NOW_EARLY],
                  counts[VV::HELD], counts[VV::KEPT_LATE], counts[VV::DROPPED], counts[VV::FLUSHED], kept, share,
-                 share * 2.0 * frameMs, maxDelay, doubleFrames, rn, (double)rq);
+                 share * 2.0 * frameMs, maxDelay, doubleFrames, rn, (double)rq, tracker->getVerifierVote().recalled(),
+                 tracker->getVerifierVote().changed());
 }
 }  // namespace VoteCheck
 
@@ -1937,6 +1971,16 @@ int main(int rawArgc, char** rawArgv) {
                 if (g_verifierVote < 0) return usage();
                 continue;
             }
+            if (std::strncmp(a, "--vote-memory=", 14) == 0) {
+                const char* v = eq + 1;
+                g_voteMemory = std::strcmp(v, "off") == 0      ? VoteMemory::OFF
+                               : std::strcmp(v, "locked") == 0 ? VoteMemory::LOCKED
+                               : std::strcmp(v, "always") == 0 || std::strcmp(v, "placebo") == 0 ? VoteMemory::ALWAYS
+                                                                                                  : -1;
+                if (g_voteMemory < 0) return usage();
+                if (std::strcmp(v, "placebo") == 0) VoteMemory::barScale() = 0.382f;   // plan 5.3g's PLACEBO row
+                continue;
+            }
             if (std::strncmp(a, "--bias-q=", 9) == 0) {
                 const char* v = eq + 1;
                 g_biasQ = std::strcmp(v, "off") == 0   ? PatternBias::OFF
@@ -2069,6 +2113,7 @@ int main(int rawArgc, char** rawArgv) {
     }
     if (g_onsetPatternBias >= 0) tracker.onsetPatternBias = static_cast<float>(g_onsetPatternBias);
     if (g_verifierVote >= 0) tracker.verifierVote = static_cast<uint8_t>(g_verifierVote);
+    if (g_voteMemory >= 0) tracker.voteMemory = static_cast<uint8_t>(g_voteMemory);
     VoteCheck::tracker = &tracker;
     VerifierVote::hook() = VoteCheck::hook;
     if (g_plpFoldInteger > 0) tracker.plpFoldFractional = false;
