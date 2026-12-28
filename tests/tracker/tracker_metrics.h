@@ -25,7 +25,10 @@
 #include <cmath>
 #include <complex>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -43,6 +46,7 @@ constexpr double NaN = std::numeric_limits<double>::quiet_NaN();
 // A harness run's columns (tests/tracker/tracker_harness.cpp's CSV): t in seconds, tMs as written.
 struct Run {
     std::vector<double> tMs, t, phase, onset, bpm, periodF;
+    std::vector<std::pair<double, double>> hits;   // every onset: (when it was heard, s; strength), in time order
 };
 
 inline Run fromCsv(const gate::Csv& c) {
@@ -53,6 +57,22 @@ inline Run fromCsv(const gate::Csv& c) {
     r.onset = c["onset"];
     r.bpm = c["bpm"];
     r.periodF = c["period_f"];
+    // The `onsets` column: a row's onsets as age_ms:strength joined by '|'. The age is how long before the row the
+    // onset was heard (one the vote held goes out late), as the firmware's TRANSIENT line subtracts it.
+    if (c.onsets.size() != c.rows) throw std::runtime_error("no onsets column");
+    for (size_t i = 0; i < c.rows; i++) {
+        const char* p = c.onsets[i].c_str();
+        while (*p && *p != '-') {
+            double ageMs = 0, strength = 0;
+            int used = 0;
+            if (std::sscanf(p, "%lf:%lf%n", &ageMs, &strength, &used) != 2)
+                throw std::runtime_error("a malformed onsets cell: " + c.onsets[i]);
+            r.hits.emplace_back((r.tMs[i] - ageMs) / 1000.0, strength);
+            p += used;
+            if (*p == '|') p++;
+        }
+    }
+    std::stable_sort(r.hits.begin(), r.hits.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     return r;
 }
 
@@ -119,8 +139,7 @@ inline Rhythm evaluate(const Run& r, const std::vector<double>& onsets, uint64_t
     }
     out.excess = out.lock - median(nulls);
     std::vector<double> fired;
-    for (size_t i = 0; i < r.t.size(); i++)
-        if (r.onset[i] > 0) fired.push_back(r.t[i]);
+    for (const auto& h : r.hits) fired.push_back(h.first);
     size_t hits = 0;
     for (double o : strong) {
         const size_t j = static_cast<size_t>(std::lower_bound(fired.begin(), fired.end(), o) - fired.begin());
@@ -154,13 +173,11 @@ inline double tempoScore(const Run& r, double gtBpm) {
     return n ? static_cast<double>(ok) / n : NaN;
 }
 
-// The delivered onsets after warm-up, (t_s, value): one per row with one (AudioControl::onset is set only in the update
-// that fires, so two rows in a row are two hits: a held one released just before the next).
+// The onsets heard after warm-up, (t_s, value), at the time each was heard.
 inline std::vector<std::pair<double, double>> onsetEdges(const Run& r, double from = WARMUP_S) {
     std::vector<std::pair<double, double>> out;
-    for (size_t i = 0; i < r.t.size(); i++) {
-        if (r.onset[i] > 0 && r.t[i] >= from) out.emplace_back(r.t[i], r.onset[i]);
-    }
+    for (const auto& h : r.hits)
+        if (h.first >= from) out.push_back(h);
     return out;
 }
 

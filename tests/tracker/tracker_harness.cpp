@@ -950,6 +950,19 @@ void summary() {
 }
 }  // namespace BiasCheck
 
+// The CSV's `onsets` cell: the update's onsets as age_ms:strength, joined by '|' ("-": none). The age is how long before
+// the row the onset was heard; readers place it there (tracker_metrics.h), as the box does with the TRANSIENT line.
+static std::string onsetCell(const AudioTracker& t) {
+    std::string out;
+    char b[48];
+    for (int i = 0; i < t.getOnsetsThisUpdate(); i++) {
+        std::snprintf(b, sizeof(b), "%s%u:%.4f", i ? "|" : "", static_cast<unsigned>(t.getUpdateOnsetAgeMs(i)),
+                      static_cast<double>(t.getUpdateOnset(i)));
+        out += b;
+    }
+    return out.empty() ? "-" : out;
+}
+
 static int g_verifierVote = -1;                  // --verifier-vote=NAME (VerifierVote::Mode; plan 5.3g); -1: not given
 
 // 4e's invariants and summary (--verifier-vote; plan 5.3g): every frame's emitted onset, every pick the vote saw against
@@ -970,6 +983,7 @@ struct Pick {
 std::map<uint32_t, Pick> picks;
 float frameEmit = 0.0f;   // the strongest emission the vote reported this frame
 float frameEmits[2] = {0.0f, 0.0f};   // the frame's emissions, in order
+uint32_t frameEmitPick[2] = {0, 0};   // and the frames they were heard at
 unsigned frameEmitN = 0;
 long long doubleFrames = 0;   // frames that emitted two onsets (a held one decided beside the frame's own pick)
 bool frameVoted = false;
@@ -1005,7 +1019,10 @@ void hook(VV::Event e, uint32_t pickFrame, uint32_t frame, float pulse, float pH
                        e == VV::FLUSHED;
     if (emits && pulse > frameEmit) frameEmit = pulse;
     if (emits) {
-        if (frameEmitN < 2) frameEmits[frameEmitN] = pulse;
+        if (frameEmitN < 2) {
+            frameEmits[frameEmitN] = pulse;
+            frameEmitPick[frameEmitN] = pickFrame;
+        }
         frameEmitN++;
     }
     if (e == VV::FLUSHED) fail("a held pick flushed (the mode is fixed for a run)", frame, pickFrame, 0);
@@ -1062,10 +1079,16 @@ void frame() {
         if (frameEmitN > 2 || static_cast<int>(frameEmitN) > n)
             fail("the frame's emissions aren't in the onset list", tracker->getSignalFrame(), n, frameEmitN);
         else
-            for (unsigned j = 0; j < frameEmitN; j++)
+            for (unsigned j = 0; j < frameEmitN; j++) {
+                // its age: the frames since it was heard, 16 ms each (what the TRANSIENT line and the CSV subtract)
+                const uint32_t age = tracker->getUpdateOnsetAgeMs(n - static_cast<int>(frameEmitN) + static_cast<int>(j));
+                if (age != 16u * (tracker->getSignalFrame() - frameEmitPick[j]))
+                    fail("an emission's age isn't the time since it was heard", tracker->getSignalFrame(), age,
+                         16.0 * (tracker->getSignalFrame() - frameEmitPick[j]));
                 if (tracker->getUpdateOnset(n - static_cast<int>(frameEmitN) + static_cast<int>(j)) != frameEmits[j])
                     fail("an emission missing from the onset list", tracker->getSignalFrame(),
                          tracker->getUpdateOnset(n - static_cast<int>(frameEmitN) + static_cast<int>(j)), frameEmits[j]);
+            }
     }
     if (frameEmitN == 2) doubleFrames++;
     frameEmitN = 0;
@@ -2022,7 +2045,7 @@ int main(int rawArgc, char** rawArgv) {
                       "source,slot,accent_phase,pattern_len,plp_phase,"
                       "lock_period,lock_support,agree,agree_lock,rep_pred,rep_n,peakiness,beat_trust,beat_gate,"
                       "kick_conf_share,kick_p_db,snare_decided,snare_events,snare_p,"
-                      "slot_resets,pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t,duck,pump\n");
+                      "slot_resets,pl_lock,pl_hits,pl_n,pl_next,pl_nmask,sync,sync_dph,ver_p,tatum,tatum_ok,agree_t,duck,pump,onsets\n");
 
     HostTime time;
     HostPdm pdm;
@@ -2518,7 +2541,7 @@ int main(int rawArgc, char** rawArgv) {
         uint32_t frames = tracker.getSpectral().getFrameCount();
         std::fprintf(out, "%.3f,%.5f,%.4f,%.4f,%.4f,%u,%.2f,%.3f,%.4f,%u,%.4f,%.4f,%.4f,%.4f,%.4f,"
                           "%.4f,%.4f,%.4f,%.4f,%d,%d,%.4f,%d,%.5f,%.3f,%.4f,%.4f,%.4f,%.4f,%.3f,%.4f,%.4f,%.4f,"
-                          "%.4f,%.4f,%u,%u,%.4f,%u,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f,%.4f,%.0f\n",
+                          "%.4f,%.4f,%u,%u,%.4f,%u,%d,%d,%d,%.3f,%d,%.5f,%.4f,%.5f,%.5f,%.0f,%.4f,%.4f,%.0f,%s\n",
                      time.us / 1000.0, c.phase, c.plpPulse, c.pulse,
                      c.onset, tracker.getBeatCount(),  // delivered (gated) onset, as generators see it
                      tracker.getCurrentBpm(), tracker.getPlpPeriodF(), c.rhythmStrength,
@@ -2543,7 +2566,8 @@ int main(int rawArgc, char** rawArgv) {
                      rsv(rs.hasSync(), rs.sync()), rsv(rs.hasSync(), rs.syncPhaseMs()),
                      rsv(rs.hasVerify(), rs.verifyP()), rsv(rs.hasTatum(), rs.tatum()),
                      rsv(rs.hasTatumOk(), rs.tatumOk() ? 1.0f : 0.0f), rsv(rs.hasAgreeT(), rs.agreeT()),
-                     rsv(rs.hasDuck(), rs.duck()), rsv(rs.hasPumping(), rs.pumping() ? 1.0f : 0.0f));
+                     rsv(rs.hasDuck(), rs.duck()), rsv(rs.hasPumping(), rs.pumping() ? 1.0f : 0.0f),
+                     onsetCell(tracker).c_str());
         // A phase wrap starts a cycle: dump the pattern the tracker will predict it with.
         if (patternOut && c.phase < prevPhase - 0.5f) {
             const int len = tracker.getPlpPatternLen();

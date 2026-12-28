@@ -23,6 +23,6 @@ case ${CORPUS_FAKE:-ok} in
   nanphase) edit phase 'NR == 1000 { $c = "nan" } 1' ;;
   norows) edit phase 'NR == 1' ;;
   none) rm -f "$out" ;;
-  noonsets) edit onset 'NR > 1 { $c = 0 } 1' ;;
+  noonsets) edit onset 'NR > 1 { $c = 0 } 1'; edit onsets 'NR > 1 { $c = "-" } 1' ;;
   *) echo "corpus_gate_fake: unknown CORPUS_FAKE=$CORPUS_FAKE" >&2; exit 2 ;;
 esac

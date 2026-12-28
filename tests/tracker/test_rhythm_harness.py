@@ -23,7 +23,7 @@ def run(tmp: Path, pcm: np.ndarray, tag: str, extra=()):
     pcm.tofile(p)
     out, pd, ff, st = tmp / f"{tag}.csv", tmp / f"{tag}_pat.csv", tmp / f"{tag}_frames.csv", tmp / f"{tag}_sig.csv"
     subprocess.run([EXE, str(p), str(out), "60", "0.25", "1", f"--pattern-dump={pd}", f"--frame-features={ff}",
-                    f"--signals-trace={st}", *extra], check=True)
+                    f"--signals-trace={st}", G.PICKER_ONLY, *extra], check=True)
     return (np.genfromtxt(out, delimiter=",", names=True), G.tracker_cycles(st),
             np.genfromtxt(ff, delimiter=",", names=True), out.read_bytes())
 

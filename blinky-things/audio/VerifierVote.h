@@ -18,13 +18,14 @@
 // weights were fitted with the delayed terms in the model, so it can't be read as pHit at frame n.
 //
 // The modes (`verifiervote`, runtime only; the harness's --verifier-vote):
-//   OFF    today: every pick is emitted at its frame (the chips' default; the vote's code is not called).
+//   OFF    every pick is emitted at its frame (the vote's code is not called).
 //   WAIT   the owner's rule, exact. A pick whose candidate starts at its frame and is past the score's warm-up is held
 //          until the candidate is decided (2 frames), then emitted iff pHit >= CUT. A pick with no candidate at its
 //          frame (the pattern bias moved the picker off the un-biased one, or the score's first 2 frames) or one in the
 //          score's normaliser warm-up has no pHit and never will: it is emitted at once, as the chips' step-3 study
 //          kept every pick without a `vp` at every cut-off. Cost: +32 ms on every kept onset that had a score.
-//   EARLY  WAIT, except that a pick is emitted at once when its early part already clears the cut by a margin the
+//   EARLY  the chips' default (DEFAULT_MODE; owner 2026-12-27, two chip jobs, plan 5.3g).
+//          WAIT, except that a pick is emitted at once when its early part already clears the cut by a margin the
 //          delayed terms rarely take back: h_n + q >= logit(CUT), with q the running EARLY_Q (5%) quantile of the
 //          delayed part (h - h_n) over the decided candidates (never reset: a new track's come to outweigh the old in about 1/ALPHA). A delayed decision only where it is needed:
 //          detect at once, decide later only the ambiguous ones (the early-exit cascade, Viola & Jones, CVPR 2001; the
@@ -54,7 +55,7 @@
 // dropped, 3 a pick in the warm-up dropped, 4 the early test without the quantile (h_n alone against the cut), 5 the
 // quantile at the median, 6 a held onset timed at its emission, 7 early keeps before the warm-up, 8 a held onset lost
 // when the vote is switched off, 9 the vote stepped before the frame's snare step (AudioTracker), 10 two emissions in
-// one frame cut to the stronger.
+// one frame cut to the stronger, 11 a held onset's frame its emission's.
 
 #include <math.h>
 #include <stdint.h>
@@ -66,6 +67,7 @@
 class VerifierVote {
 public:
     enum Mode : uint8_t { OFF = 0, WAIT = 1, EARLY = 2, MODES = 3 };
+    static constexpr Mode DEFAULT_MODE = EARLY;   // not DEFAULT: the ESP32 core's Arduino.h defines that as a macro
     // What happened to a pick (or a learnt candidate), for the host's invariants (hook) and the counts.
     enum Event : uint8_t { NOW_UNMATCHED = 0, NOW_WARMUP, NOW_EARLY, HELD, KEPT_LATE, DROPPED, FLUSHED, LEARN, EVENTS };
 
@@ -81,6 +83,7 @@ public:
         uint8_t n = 0;
         float pulse[2] = {0.0f, 0.0f};
         uint32_t us[2] = {0, 0};
+        uint32_t frame[2] = {0, 0};   // the pick's own frame: when it was heard, on the caller's frame clock
         float strongest() const { return n == 0 ? 0.0f : (n == 1 || pulse[0] >= pulse[1] ? pulse[0] : pulse[1]); }
     };
 
@@ -103,9 +106,9 @@ public:
             if (held_ && VV_MUTANT != 8) {
                 held_ = false;
                 count(FLUSHED, heldFrame_, frame, heldPulse_, s);
-                emit(out, heldPulse_, heldUs_);
+                emit(out, heldPulse_, heldUs_, heldFrame_);
             }
-            if (pick > 0.0f) emit(out, pick, us);
+            if (pick > 0.0f) emit(out, pick, us, frame);
             return out.n;
         }
         if (decidedNow && s.lastScored()) learn(s.lastHitLate(), frame, s);
@@ -115,10 +118,10 @@ public:
             if (s.lastFrame() != heldFrame_) {
                 anomalies_++;   // impossible (see AudioTracker::processFrame); counted, the onset kept
                 count(FLUSHED, heldFrame_, frame, heldPulse_, s);
-                emit(out, heldPulse_, heldUs_);
+                emit(out, heldPulse_, heldUs_, heldFrame_);
             } else if (!s.lastScored() || (VV_MUTANT == 1 ? s.pHit() > CUT : s.pHit() >= CUT)) {
                 count(KEPT_LATE, heldFrame_, frame, heldPulse_, s);
-                emit(out, heldPulse_, VV_MUTANT == 6 ? us : heldUs_);
+                emit(out, heldPulse_, VV_MUTANT == 6 ? us : heldUs_, VV_MUTANT == 11 ? frame : heldFrame_);
             } else {
                 count(DROPPED, heldFrame_, frame, heldPulse_, s);
             }
@@ -128,18 +131,18 @@ public:
             const bool matched = s.pendingCandidate() && s.pendingFrame() == frame;
             if (!matched) {
                 count(NOW_UNMATCHED, frame, frame, pick, s);
-                if (VV_MUTANT != 2) emit(out, pick, us);
+                if (VV_MUTANT != 2) emit(out, pick, us, frame);
             } else if (!s.pendingScored()) {
                 count(NOW_WARMUP, frame, frame, pick, s);
-                if (VV_MUTANT != 3) emit(out, pick, us);
+                if (VV_MUTANT != 3) emit(out, pick, us, frame);
             } else if (m == EARLY && earlyKeep(s.pendingHitLogit())) {
                 count(NOW_EARLY, frame, frame, pick, s);
-                emit(out, pick, us);
+                emit(out, pick, us, frame);
             } else {
                 if (held_) {   // impossible: a candidate can't start while the held one's is pending
                     anomalies_++;
                     count(FLUSHED, heldFrame_, frame, heldPulse_, s);
-                    emit(out, heldPulse_, heldUs_);
+                    emit(out, heldPulse_, heldUs_, heldFrame_);
                 }
                 held_ = true;
                 heldFrame_ = frame;
@@ -177,11 +180,12 @@ public:
 
 private:
     // At most 2 by construction (a frame resolves at most one held onset and has at most one pick).
-    void emit(Emitted& out, float pulse, uint32_t us) {
+    void emit(Emitted& out, float pulse, uint32_t us, uint32_t frame) {
         if (VV_MUTANT == 10 && out.n == 1) {   // mutant 10: the stronger only
             if (pulse > out.pulse[0]) {
                 out.pulse[0] = pulse;
                 out.us[0] = us;
+                out.frame[0] = frame;
             }
             return;
         }
@@ -190,6 +194,7 @@ private:
             return;
         }
         out.pulse[out.n] = pulse;
+        out.frame[out.n] = frame;
         out.us[out.n++] = us;
     }
     template <class S>

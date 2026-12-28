@@ -30,7 +30,7 @@ def run(tmp, name, extra=()):
     files = {k: tmp / f"{k}.csv" for k in ("rows", "pat", "frames", "acf", "sig")}
     subprocess.run([EXE, str(p), str(files["rows"]), "60", "0.25", "1", f"--pattern-dump={files['pat']}",
                     f"--frame-features={files['frames']}", f"--acf-trace={files['acf']}",
-                    f"--signals-trace={files['sig']}", *extra], check=True)
+                    f"--signals-trace={files['sig']}", G.PICKER_ONLY, *extra], check=True)
     return files
 
 
