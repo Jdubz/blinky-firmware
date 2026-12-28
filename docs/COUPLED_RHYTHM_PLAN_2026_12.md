@@ -3619,6 +3619,22 @@ If both rows pass, LOCKED goes, unless ALWAYS's `rep` is above LOCKED's with its
 
 *The chips' run (set before it):* 18 tracks, both chips, two runs each of off and LOCKED on the same build, hits at heard time; conditions 1, 3 and 4 as above, per chip.
 
+**The memory's chip result (2026-12-28, job 9c7f38180f84, build 7ca20a9f, 72 plays): the ESP32-S3 meets the rule; the nRF52840 misses condition 1 by 0.002 and meets the other two. So the rule isn't met on both chips, and the memory stays off unless the owner decides otherwise.**
+
+| LOCKED − off, by the rule | nRF52840 | ESP32-S3 |
+|---|---|---|
+| 1. `rep` (15 tracks) | 0.821 → 0.838: +0.017 [−0.002, +0.036], 9 up, 6 down: **misses** | 0.830 → 0.854: +0.024 [+0.009, +0.042], 12 / 3: met |
+| 3. drum F (18 tracks) | 0.718 → 0.714: −0.004 [−0.010, +0.002]: met, barely (low end −0.0097) | 0.729 → 0.732: +0.003 [−0.004, +0.011]: met |
+| 4. kickR50 | +0.001 [−0.005, +0.008]: met | +0.003 [−0.004, +0.010]: met |
+| Reported: `repS` | 0.615 → 0.636: +0.021 [−0.004, +0.046] | 0.631 → 0.659: +0.028 [+0.009, +0.049] |
+| Reported: snareR50 | +0.004 [−0.003, +0.010] | +0.004 [−0.007, +0.014] |
+
+- **The gain sits in a few tracks.** trance-infected-vibes and trance-goa-mantra gain 0.07–0.09 on both chips, in both runs. amapiano-vibez, techno-dub-groove, techno-minimal-01 and trance-party gain 0.04–0.08 on at least one chip. Most of the rest move by no more than one play does.
+- **The nRF52840's one clear loser is dnb-energetic-breakbeat** (−0.055 and −0.068 in the two runs). The ESP32-S3 shows +0.013 and −0.029 there. The track also repeats poorly without the memory (0.877 and 0.946), so two runs don't say whether the loss is real. Not explained.
+- **More runs would settle little.** One play's `rep` repeats within about 0.02 (standard deviation), which accounts for about 0.005 of the 0.010 standard error. The rest is tracks differing in how much they gain. The rule set two runs, and the job isn't repeated.
+- **The recordings are sound:** no gap over 60 ms in any capture, no playback underrun, no clipping, and the median detection latency is within 2.5 ms of zero on both chips and both rows.
+- One play (062, techno-machine-drum, LOCKED, run 2) failed to upload when the network dropped. Its asset was rebuilt from the box's raw captures, without the box's own score summary. No verdict differs with or without it, and the track has no `rep`.
+
 **Tried before that decision: decide at once (designed 2026-12-27, before any number; the owner: "turn it on now, then fix the uneven timing").** A vote that holds some hits can't be even, and one that holds all of them (wait) costs 32 ms on each. So both keeps and drops are decided at the pick's own frame n. Two ways to read the score there:
 - **NOW:** the shipped hit weights. Keep iff h_n + m ≥ logit(0.1), with h_n the early part and m the running median of the delayed part (early's own quantile code at level 0.5). During its 32-candidate warm-up a pick is emitted, as an unscored one is. No new weights.
 - **NOW-fit:** weights fitted without the 8 delayed columns, so nothing is guessed: keep iff p ≥ 0.1. Fitted by hit_refit.h's L2 logistic on both chips' recordings (the main picker's candidates), held out by track, the L2 weight chosen in an inner leave-one-track-out. The pattern lock keeps the shipped score, decided at n + 2.
