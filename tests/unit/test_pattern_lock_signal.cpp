@@ -1086,6 +1086,33 @@ static void testEvidenceCap() {
     CHECK(pl.lockRule() == PatternLockSignal::LOCK_RUNS, "an unknown rule is today's");
 }
 
+// A prediction just before the check's end waits for its kicks to be final: a repeating event that stops, with a kick
+// 3 frames after each later prediction, rejected 4 frames on by the kick evidence, loses its lock as if there were no kicks,
+// wherever the reports fall; and an event that goes on keeps its lock wherever they fall.
+static void testTrialsWait() {
+    for (uint32_t at = 0; at < 32; at++) {
+        int off[2] = {0, 0};
+        for (int kicks = 0; kicks < 2; kicks++) {
+            PatternLockSignal pl;
+            pl.setVariant(PatternLockSignal::K_SNARE);
+            pl.setLockRule(PatternLockSignal::LOCK_STRICT);
+            float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
+            const uint32_t stop = 32 * 40 + 20;
+            for (uint32_t f = 0; f < 32 * 80; f++) {
+                pl.onFrame(f);
+                if (f >= 2 && (f - 2) % 32 == 13 && f < stop) pl.onSnare(f - 2);
+                if (kicks && f >= stop && f % 32 == 16) pl.onKick(f);
+                if (kicks && f >= stop + 4 && f % 32 == 20) pl.reject(f - 4);
+                if (f >= 64 && f % 32 == at) pl.onCycle(f, 0.0f, 32.0f, a, b);
+                if (f == stop) CHECK(pl.locked(), "reports at %u: locked while the event repeats", (unsigned)at);
+                if (f > stop && !pl.locked() && !off[kicks]) off[kicks] = (int)f;
+            }
+        }
+        CHECK(off[0] > 0 && off[0] == off[1], "reports at %u: lock lost at %d, with rejected kicks at %d", (unsigned)at,
+              off[0], off[1]);
+    }
+}
+
 int main() {
     testSize();
     testSteadyKick();
@@ -1120,6 +1147,7 @@ int main() {
     testGate();
     testChanceLevel();
     testEvidenceCap();
+    testTrialsWait();
     testOwnersCase();
     if (failures) {
         std::printf("%d failure(s)\n", failures);
