@@ -76,7 +76,7 @@ Everything else is reported only:
 | Feature | State | Work |
 |---|---|---|
 | S5 phase synchrony (§4.8) | **Built 2026-12-24** (C++ in RhythmSignals, reported; §4.8); L5 done: weak alone, nearly independent of Q | Part C's combination |
-| The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported). L5: held out by track, drum F 0.639 → 0.769 (+0.130 [+0.084, +0.179], 16/2), AUROC 0.877 against strength's 0.719. **Chips (step 3, 2026-12-26, job b5bce43bb5ec): not met as registered.** AUROC 0.920 (nRF52840) and 0.919 (ESP32-S3) against strength's 0.655 and 0.680 (18/0 both; in-sample for the weights); drum F at 0.1 +0.093 [+0.070, +0.119] (18/0) and +0.090 [+0.064, +0.119] (17/1). Consistency missed: 89.3% of paired picks kept or dropped alike (bar 90%), per-track gain r 0.97–0.98. **Why pairs flip (2026-12-26): noise at the boundary.** 89.3% [87.4, 91.5] by track holds 0.90; one homogeneous per-pick noise predicts the flip rate (−0.5 points [−1.2, +0.2]); no normaliser drift (lag-1 r −0.002); 91% of flips are false picks; deciding pairs alike costs no drum F (−0.003 [−0.007, +0.001]); the picker itself repeats at Dice 0.891 and a matched strength cut-off at 76% | 4e its vote: approved by the owner 2026-12-26 (pHit < 0.1 dropped, beside the bias), built behind `verifiervote` (§5.3g); host screen: early passes, wait a near miss, both at about +31 ms on the kicks; **chips 2026-12-27: both pass on both chips** (§5.3g) |
+| The onset verifier (4e; `ONSET_VERIFIER_DESIGN_2026_12.md`) | **Built 2026-12-24** on `SnareScore::pHit` (`RhythmSignals::onPick`, stream `vp`; reported). L5: held out by track, drum F 0.639 → 0.769 (+0.130 [+0.084, +0.179], 16/2), AUROC 0.877 against strength's 0.719. **Chips (step 3, 2026-12-26, job b5bce43bb5ec): not met as registered.** AUROC 0.920 (nRF52840) and 0.919 (ESP32-S3) against strength's 0.655 and 0.680 (18/0 both; in-sample for the weights); drum F at 0.1 +0.093 [+0.070, +0.119] (18/0) and +0.090 [+0.064, +0.119] (17/1). Consistency missed: 89.3% of paired picks kept or dropped alike (bar 90%), per-track gain r 0.97–0.98. **Why pairs flip (2026-12-26): noise at the boundary.** 89.3% [87.4, 91.5] by track holds 0.90; one homogeneous per-pick noise predicts the flip rate (−0.5 points [−1.2, +0.2]); no normaliser drift (lag-1 r −0.002); 91% of flips are false picks; deciding pairs alike costs no drum F (−0.003 [−0.007, +0.001]); the picker itself repeats at Dice 0.891 and a matched strength cut-off at 76% | 4e its vote: approved by the owner 2026-12-26 (pHit < 0.1 dropped, beside the bias), built behind `verifiervote` (§5.3g); host screen: early passes, wait a near miss, both at about +31 ms on the kicks; **chips 2026-12-27: both pass on both chips**; early alone, repeated (job 85707f0eaad0): drum F +0.068 / +0.088, the lock holds (§5.3g) |
 | The hi-hat grid as period evidence (§4.16) | **Built 2026-12-24** (`Tatum.h` in RhythmSignals, stream `tt`, `tok`, `agt`; reported); matched the Python reference exactly, which is deleted; R6 raised to 5 KB for it. L5 done: `tatumOk` leans right where τ is present (6/1 of 12), but τ is present on about a quarter of windows; `agree_t` ≈ `agree` | L6 on the PR; H2 built as a coupling in part B (§5.3h, `tatumperiod`), part C's combination |
 | Pumping as kick evidence (§4.19) | **Built 2026-12-25** (`Pumping.h` in RhythmSignals, stream `dk`, `pmp`; reported); matched the Python it replaced exactly (L3), which is deleted; `rsBytes` 5016 | L6 on the PR; its vote as kick evidence in part B, part C's combination |
 | Swing-aware slots (§4.22) | Not built | No reviewed track swings over 25 ms, so nothing can test it yet |
@@ -3496,6 +3496,33 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 
 - **Latency:** early's medians are under the box's 30 ms block; single runs go over (nRF 10 of 29, S3 4 of 31). The owner accepts the delay for now (2026-12-27); a data-side optimisation pass follows Part C. This doesn't turn the vote on by default.
 - **The lock** can't be moved by the vote on the host. On the chips PL_f on the bar null read −0.003 [−0.012, +0.006] (nRF) and −0.013 [−0.026, −0.001] (S3) for early: unexplained, and the size of the run-to-run noise is not known yet.
+
+**The vote on its own, a second chip job (written 2026-12-27, before it runs).** Configs `today` {plvariant 5} and `vote` {plvariant 5, verifiervote 2}; the 18 reviews × 2 runs, both chips, firmware 86ce09d9, the shadow stream off (it delays the nRF52840's audio, 5.3j).
+- **Why:** the first job already read early on both chips, validly. What it left open is the ESP32-S3's lock, −0.013 [−0.026, −0.001], which the host says the vote can't cause, and how large the noise between runs is. This job repeats that reading on newer firmware.
+- **The program:** `chip_pl --compare config:vote config:today`. Per track, the mean over its two runs, then the paired bootstrap interval over tracks. Printed again without dnb-energetic-breakbeat.
+- **The rule, per chip:** drum F's interval above 0 at the box's measured lag, and PL_f (bar null) with its interval's low end above −0.01.
+- **The ESP32-S3's lock loss is confirmed** only if this job's PL_f interval is again wholly below 0. If it holds 0, the first reading isn't confirmed; that alone doesn't show there is no loss.
+- **The noise:** PL_f of run 2 − run 1 within each config, per chip, in this job. A vote − today difference no larger than that isn't read as an effect.
+- **Beside, deciding nothing:** kickR50, snareR50, onDrum, the latency check, and both jobs together (four runs a config).
+- **Validity:** a capture that fails `chip_pl`'s frame-clock check is named, and its track is left out on that chip. More than 2 tracks out and that chip isn't read.
+- A pass doesn't turn the vote on by default: that is the owner's decision.
+
+**Its result (2026-12-27, job 85707f0eaad0, 72 plays, no failure): the vote passes on both chips, and the ESP32-S3's lock loss isn't confirmed.** Every capture passes the frame-clock check (worst 6.8 ms, limit 8), so all 18 tracks are read on both chips.
+
+| Vote − today | nRF52840 | ESP32-S3 | Rule |
+|---|---|---|---|
+| **drum F** | **+0.068 [+0.042, +0.097]**, 16 / 2 | **+0.088 [+0.060, +0.118]**, 18 / 0 | met on both |
+| **PL_f, bar null** | −0.003 [−0.0096, +0.005] | +0.004 [−0.003, +0.015] | met on both; on the nRF52840 by 0.0004 |
+| the same, without dnb-energetic-breakbeat | −0.004 [−0.011, +0.004] | +0.000 [−0.005, +0.005] | (printed beside) |
+| onDrum | +0.116 | +0.127 | |
+| kickR50 | −0.044 [−0.064, −0.023] | −0.011 [−0.020, −0.004] | |
+| snareR50 | −0.030 [−0.047, −0.011] | −0.021 [−0.032, −0.011] | |
+| latency check (14 / 15 tracks) | +12.3 ms [+5.2, +19.7] | +19.2 ms [+11.9, +26.4] | |
+
+- **The noise (run 2 − run 1, the same config, PL_f on the bar null):** nRF52840 +0.008 [−0.016, +0.031] today and −0.001 [−0.022, +0.020] vote; ESP32-S3 −0.002 [−0.020, +0.017] and +0.004 [−0.011, +0.022]. The vote's differences are inside that, so neither is read as an effect, the nRF52840's narrow margin included. Drum F repeats to +0.003 in all four.
+- **Both jobs together (four runs a config; decides nothing):** PL_f −0.003 [−0.009, +0.003] on the nRF52840 and −0.004 [−0.014, +0.005] on the ESP32-S3; drum F +0.069 [+0.045, +0.097] and +0.090 [+0.063, +0.118]. The first job's ESP32-S3 reading still pulls that chip's low end past −0.01, so a small loss there isn't ruled out. The host gives no way for the vote to cause one.
+- **What the vote costs is unchanged:** some real kicks and snares are dropped or arrive late, more on the nRF52840.
+- The vote stays off by default until the owner decides.
 
 ### 5.3h H2: the hi-hat grid (tatum) as period evidence (part B; designed 2026-12-26, before any number)
 
