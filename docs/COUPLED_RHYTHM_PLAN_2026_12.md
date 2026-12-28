@@ -3578,7 +3578,7 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 
 *What the literature does.* Seq-NMS (Han et al., arXiv 1602.08465) links detections of one object over frames and gives each the linked scores' average, so a dip doesn't lose it. Drum transcription uses the score one bar earlier as the prior for this one (the repetition-aware bigram that Ishizuka et al. compare with, arXiv 2105.05791). Copying the last *decision* would lock a wrong one in; averaging *scores* doesn't, since every one is a fresh measurement. (Both read as search summaries of the papers, not in full.)
 
-*The design* (`VerifierVote.h`; the setting `votememory`, runtime only, 0 = off, the default):
+*The design* (`VerifierVote.h`; the setting `votememory`, runtime only; 0 = off, the default until 2026-12-28, then 1):
 - Every scored candidate's final hit logit is stored with its frame (a ring of 128; un-biased candidates, so not the vote's own output: no loop).
 - For a pick at frame f with logit x, step back a bar at a time, up to 4 bars: at each step the nearest stored candidate within ±2 frames of a bar before the last one found (or of where it should have been). ±2 frames is `rep`'s own tolerance. The bar is the one K_soft folds on (`softBarF`: the tracker's period times its bar multiple).
 - With n found, their mean m: the pick is judged on (x + n m) / (n + 1) against the same cut, 0.1.
@@ -3630,10 +3630,15 @@ If both rows pass, LOCKED goes, unless ALWAYS's `rep` is above LOCKED's with its
 | Reported: snareR50 | +0.004 [−0.003, +0.010] | +0.004 [−0.007, +0.014] |
 
 - **The gain sits in a few tracks.** trance-infected-vibes and trance-goa-mantra gain 0.07–0.09 on both chips, in both runs. amapiano-vibez, techno-dub-groove, techno-minimal-01 and trance-party gain 0.04–0.08 on at least one chip. Most of the rest move by no more than one play does.
-- **The nRF52840's one clear loser is dnb-energetic-breakbeat** (−0.055 and −0.068 in the two runs). The ESP32-S3 shows +0.013 and −0.029 there. The track also repeats poorly without the memory (0.877 and 0.946), so two runs don't say whether the loss is real. Not explained.
+- **dnb-energetic-breakbeat's drop on the nRF52840 isn't the memory's** (−0.055 and −0.068; investigated the same day). The pattern lock was never on in either of its LOCKED plays (`plk` 0 on all of about 5,940 lines each; the ESP32-S3 the same), and with the lock off the memory isn't read. On the host too, LOCKED and off give this track the same numbers on all three sources. So the difference is between plays that behave alike:
+  - Five nRF52840 plays with the same behaviour (four here, one of job 80ee6b3ab575) give `rep` 0.822, 0.877, 0.877, 0.900 and 0.945. Only 16% of the track counts as repeating, so `rep` rests on about 110 hits, against 150 to 800 on the other scored tracks.
+  - Of the 56 hits without a partner in those plays, 30 had none picked at the repeat and 26 had it picked and dropped by the vote. 27 of the 56 are labelled drums.
+  - After the fact, without this track: nRF52840 `rep` +0.022 [+0.007, +0.040], ESP32-S3 +0.027 [+0.011, +0.045]. That supports the default. It doesn't change the recorded verdict: the rule counted all 15 tracks.
 - **More runs would settle little.** One play's `rep` repeats within about 0.02 (standard deviation), which accounts for about 0.005 of the 0.010 standard error. The rest is tracks differing in how much they gain. The rule set two runs, and the job isn't repeated.
 - **The recordings are sound:** no gap over 60 ms in any capture, no playback underrun, no clipping, and the median detection latency is within 2.5 ms of zero on both chips and both rows.
 - One play (062, techno-machine-drum, LOCKED, run 2) failed to upload when the network dropped. Its asset was rebuilt from the box's raw captures, without the box's own score summary. No verdict differs with or without it, and the track has no `rep`.
+
+**On by default on both chips (LOCKED, `votememory` 1; the owner, 2026-12-28)**, with the near miss on the nRF52840 known (and dnb-energetic-breakbeat's drop, then unexplained: above). The rule above stays recorded as missed; this is the owner's decision, not a pass.
 
 **Tried before that decision: decide at once (designed 2026-12-27, before any number; the owner: "turn it on now, then fix the uneven timing").** A vote that holds some hits can't be even, and one that holds all of them (wait) costs 32 ms on each. So both keeps and drops are decided at the pick's own frame n. Two ways to read the score there:
 - **NOW:** the shipped hit weights. Keep iff h_n + m ≥ logit(0.1), with h_n the early part and m the running median of the delayed part (early's own quantile code at level 0.5). During its 32-candidate warm-up a pick is emitted, as an unscored one is. No new weights.
@@ -4315,6 +4320,32 @@ On the bass candidates alone (both chips' recordings together: 501 real missed h
 - **Why seeing the events didn't help:** the difference that is clear on the clean track isn't clear at the mic. dnb-liquid-jungle's false hits at 0.5 or more rise 4.4 dB in the lowest band there (median; −1.4 to 10.1 from the 10th to the 90th percentile), edm-trap-electro's missed hits 8.9 dB (3.5 to 23.2), and its other bass events 6.6 dB. The best single column, the strength, reaches AUROC 0.77. Held out, dnb-liquid-jungle still gets 127 false hits (64 with the shipped score).
 - **The real missed hits are few and uneven:** 152 of the 501 are edm-trap-electro's, and 9 tracks have 11 or fewer. Weights fitted without edm-trap-electro keep 30 of its 152.
 - The bass-only candidate isn't taken further on these columns. It would need an input that tells a held bass note from a kick at the mic.
+
+**Why the two tracks never lock (2026-12-28, the owner: "find out why those two tracks never lock").** Descriptive: read after the fact, no rule, nothing adopted. A scratch study in C++. The chips' own `PatternLockSignal` (K_gate) is replayed on a logged run of today's tracker, with one input at a time swapped for the truth. Sources: clean audio and one recording per chip (the same recordings as above). "Lock" is the share of the time from 10 s that the lock flag is on. The true cycles are 1, 2, 4 and 8 beats, at a fixed length and phase, averaged over start phases.
+
+| Lock on, % (clean / nRF / S3) | dnb-energetic-breakbeat | dubstep-edm-halftime |
+|---|---|---|
+| Today: heard hits, the tracker's cycles | 0 / 0 / 1 | 0 / 0 / 0 |
+| Heard hits, the true cycle | 70 / 36 / 18 | 43 / 0 / 0 |
+| Decisions whose cycle is 1, 2, 4 or 8 beats | 29 / 6 / 1 | 19 / 36 / 34 |
+| Labelled kicks and snares within 50 ms of a hit the lock reads | 75 / 50 / 49 | 78 / 10 / 12 |
+
+- **The music isn't the reason.** With the labelled hits at the true cycle of one beat both tracks lock 65–73% of the time.
+- **dnb-energetic-breakbeat has the wrong cycle.** The tracker's most common cycle is 1.78 beats (37 frames): 55% of the nRF52840's decisions and 63% of the S3's. It comes from the mic level input, whose scores are the largest because its values swing most (spread 0.24–0.26, against about 0.05 for the bass onsets). At that length the heard hits never lock. A true length is on the list at 60–66% of decisions and loses when it is there. Missed hits come second: with them added the true one-beat cycle locks 73–75%, against 20–37%.
+- **dubstep-edm-halftime has too few hits, and often the wrong cycle too.** 30 and 34 hits reach the lock in 109 s. With them, no cycle locks. With the missed hits added the true one-beat cycle locks 70–72%. The cycle is 3.5 beats at 60–62% of decisions, so both must be right.
+- **The lock reads far fewer hits than the chip hears, on every track.** The un-biased picker's candidates at a hit score of 0.1 or more cover 88% of the labelled kicks and snares through the mics (18-track mean), and the hits the lock reads cover 64% (nRF52840) and 67% (S3). The kick evidence is the main filter: labelled kicks with a bass-picker event go from 93% to 35–37%. On dubstep-edm-halftime the candidates cover 42–45% and the lock's hits 10–12%.
+
+What the lock flag does when it is fed other hits (18-track mean; the false cycles are 1.78 and 3.46 beats):
+
+| Lock on, % (nRF / S3) | The tracker's cycles | True cycles | False cycles |
+|---|---|---|---|
+| Today | 58 / 58 | 51 / 51 | 1 / 1 |
+| The kick evidence rejects nothing | 13 / 11 | 17 / 15 | 3 / 4 |
+| Every candidate at 0.1 or more counts as a hit | 65 / 71 | 80 / 78 | 15 / 13 |
+
+- **The kick evidence should stay.** Without it the lock nearly disappears.
+- **Reading the scored candidates is a possible design, not a result.** It locks more at true cycles and also at false ones, and 1.78 and 3.46 beats are not false on every track. It changes K_snare's predictions as well as the check, and PL_f wasn't measured. On these two tracks it gives 1–3% and 0% on the tracker's cycles, so it is not their fix.
+- **One scale for the three inputs is not new:** it was screened on 2026-12-21 (+0.004 on K_gate, bar null). Tried again here, it raises the right-cycle share on both tracks (dubstep-edm-halftime 34–36% → 74–78%, dnb-energetic-breakbeat 1–6% → 17–20%), and the lock stays at 0–8%.
 
 ### 5.4 Loops: each one and why it is safe
 

@@ -89,14 +89,15 @@ const std::vector<RowDef> D1_ROWS = {
 };
 const char* const H2_ON = "--tatum-period=beat";
 const char* const VOTE_ON = "--verifier-vote=early";
+const char* const VOTE_OFF = "--verifier-vote=off";   // stated: the default is early since 2026-12-27
 const char* const BIAS_OFF = "--onset-pattern-bias=0";
 enum SystemRow { TODAY, FULL, NO_D1, NO_H2, NO_VOTE, NO_BIAS, SNARE_ONLY, SOFT_ONLY };
 const std::vector<RowDef> SYSTEM_ROWS = {
-    {"today", "K_gate", PatternLockSignal::K_GATE, false, TODAY},
+    {"today", "K_gate", PatternLockSignal::K_GATE, false, TODAY, {VOTE_OFF}},
     {"full", "K_gate", PatternLockSignal::K_GATE, true, NO_D1, {H2_ON, VOTE_ON}},
     {"full -D1", "K_gate", PatternLockSignal::K_GATE, false, NO_D1, {H2_ON, VOTE_ON}},
     {"full -H2", "K_gate", PatternLockSignal::K_GATE, true, TODAY, {VOTE_ON}},
-    {"full -vote", "K_gate", PatternLockSignal::K_GATE, true, NO_D1, {H2_ON}},
+    {"full -vote", "K_gate", PatternLockSignal::K_GATE, true, NO_D1, {H2_ON, VOTE_OFF}},
     {"full -bias", "K_gate", PatternLockSignal::K_GATE, true, NO_D1, {H2_ON, VOTE_ON, BIAS_OFF}},
     {"full K_snare", "K_snare", PatternLockSignal::K_SNARE, true, NO_D1, {H2_ON, VOTE_ON}},
     {"full K_soft", "K_soft", PatternLockSignal::K_SOFT, true, NO_D1, {H2_ON, VOTE_ON}},
