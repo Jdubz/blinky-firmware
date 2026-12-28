@@ -500,7 +500,7 @@ public:
     // `verifiervote`, runtime only. 0 off (every pick emitted at its frame), 1 wait (a scored pick held until its
     // pHit is known, 2 frames, and dropped below 0.1), 2 early (the default, owner 2026-12-27: wait, except picks whose
     // early score already clears the cut). The pattern bias above stays beside it.
-    uint8_t verifierVote = VerifierVote::DEFAULT;
+    uint8_t verifierVote = VerifierVote::DEFAULT_MODE;
 
     // Pulse envelope decay (synthesizeOutputs). Shorter than the gaps between
     // drum hits, so each hit shows as its own flash: kick+snare inter-onset
