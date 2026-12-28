@@ -2120,6 +2120,19 @@ void AudioTracker::emitOnset(float pulse, uint32_t us, uint32_t frame) {
     }
 }
 
+// The vote's memory reads at the bar K_soft folds on (PatternLockSignal::softBarF of the tracker's period).
+float AudioTracker::voteBarF() const {
+    BLINKY_ASSERT_ONCE(voteMemory < VoteMemory::MODES, "AudioTracker: voteMemory out of range");
+    if (voteMemory == VoteMemory::OFF || plpPeriodF_ < 2.0f) return 0.0f;
+    const PatternLockSignal& pl = rhythmSignals_.patternLock();
+    if (voteMemory == VoteMemory::LOCKED && !pl.locked()) return 0.0f;
+#ifdef BLINKY_HOST_HARNESS
+    return pl.softBarF(plpPeriodF_) * VoteMemory::barScale();
+#else
+    return pl.softBarF(plpPeriodF_);
+#endif
+}
+
 // 4e (VerifierVote.h, plan 5.3g): the vote on this frame's pick and any held one. Without the rhythm signals there is
 // no score: the vote passes the pick and flushes a held one (OFF).
 void AudioTracker::voteFrame(float pulse) {
@@ -2127,7 +2140,7 @@ void AudioTracker::voteFrame(float pulse) {
         rhythmSignalsEnabled ? static_cast<VerifierVote::Mode>(verifierVote) : VerifierVote::OFF;
     const uint32_t anomalies = vote_.anomalies();
     VerifierVote::Emitted e;
-    vote_.step(m, pulse, signalFrame_, currentFrameEndUs_, rhythmSignals_.snare(), e);
+    vote_.step(m, pulse, signalFrame_, currentFrameEndUs_, rhythmSignals_.snare(), e, voteBarF());
     BLINKY_ASSERT_ONCE(vote_.anomalies() == anomalies,
                        "AudioTracker: the verifier vote held two picks or lost a held pick's candidate (onset kept)");
     // every emission into the onset list, in order with its own time; the frame's pulse is the stronger

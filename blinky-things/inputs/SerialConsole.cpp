@@ -341,6 +341,9 @@ void SerialConsole::registerTrackerSettings() {
     settings_.registerUint8("verifiervote", &audioCtrl_->verifierVote, "tracker",
         "Onset verifier vote (plan 5.3g): 0 off, 1 wait (hold each scored pick 32 ms, drop pHit < 0.1), 2 early",
         0, VerifierVote::MODES - 1);
+    settings_.registerUint8("votememory", &audioCtrl_->voteMemory, "tracker",
+        "Onset vote's memory of the bars before (plan 5.3g): 0 off, 1 while the pattern lock is locked, 2 always",
+        0, VoteMemory::MODES - 1);
     // Online peak picker windows (Boeck 2012; AudioTracker.h). Runtime only.
     settings_.registerUint8("onsetmaxframes", &audioCtrl_->onsetMaxFrames, "tracker",
         "Onset picker: peak must be the max of this many previous frames (W1)", 0,
@@ -1450,6 +1453,7 @@ void SerialConsole::restoreDefaults() {
         // Shared onset picker + gates (runtime only, OnsetDetector.h)
         audioCtrl_->onsetPatternBias = AudioTracker::ONSET_PATTERN_BIAS_DEFAULT;
         audioCtrl_->verifierVote = VerifierVote::DEFAULT_MODE;                      // plan 5.3g (runtime only)
+        audioCtrl_->voteMemory = VoteMemory::OFF;                                   // plan 5.3g (runtime only)
         audioCtrl_->onsetMaxFrames = AudioTracker::ONSET_MAX_FRAMES_DEFAULT;
         audioCtrl_->onsetMinGapFrames = AudioTracker::ONSET_MIN_GAP_FRAMES_DEFAULT;
         audioCtrl_->fluxAverageFrames = FluxOnsetDetector::AVERAGE_FRAMES_DEFAULT;
