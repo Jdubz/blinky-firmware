@@ -513,6 +513,10 @@ public:
     // pHit is known, 2 frames, and dropped below 0.1), 2 early (the default, owner 2026-12-27: wait, except picks whose
     // early score already clears the cut). The pattern bias above stays beside it.
     uint8_t verifierVote = VerifierVote::DEFAULT_MODE;
+    // The vote's memory (VoteMemory.h, plan 5.3g): VoteMemory::Mode, serial `votememory`, runtime only. 0 off (the
+    // default), 1 while the pattern lock is locked, 2 whenever there is a period.
+    uint8_t voteMemory = VoteMemory::OFF;
+    float voteBarF() const;   // the bar the vote's memory reads at, frames; 0 when it isn't read
 
     // Pulse envelope decay (synthesizeOutputs). Shorter than the gaps between
     // drum hits, so each hit shows as its own flash: kick+snare inter-onset

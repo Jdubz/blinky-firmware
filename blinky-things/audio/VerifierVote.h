@@ -47,7 +47,11 @@
 // the hold brought into one frame. Both go out, in their order (AudioTracker's onset list carries each with its own
 // time; the frame's pulse is the stronger).
 //
-// State: 72 B in AudioTracker (not RhythmSignals: R6's rsBytes grows only by SnareScore's 4 B lastHitLate, 5108 to
+// The memory (VoteMemory.h; the setting `votememory`, off by default): given a bar's length, a pick with a score is judged
+// on the average of its own and those at the same place in the bars before, and goes out early only when its early bound
+// clears the cut both alone and with them.
+//
+// State: 72 B and the memory's 392 B in AudioTracker (not RhythmSignals: R6's rsBytes grows only by SnareScore's 4 B lastHitLate, 5108 to
 // 5112). No NaN (-Ofast): "none" is a flag or a count. C++11 (the nRF52840 core's gnu++11). Header-only.
 //
 // Must-fail mutants (VV_MUTANT; tests/unit/test_verifier_vote.cpp, and 9 in AudioTracker's call, refused by the
@@ -55,10 +59,13 @@
 // dropped, 3 a pick in the warm-up dropped, 4 the early test without the quantile (h_n alone against the cut), 5 the
 // quantile at the median, 6 a held onset timed at its emission, 7 early keeps before the warm-up, 8 a held onset lost
 // when the vote is switched off, 9 the vote stepped before the frame's snare step (AudioTracker), 10 two emissions in
-// one frame cut to the stronger, 11 a held onset's frame its emission's.
+// one frame cut to the stronger, 11 a held onset's frame its emission's, 12 early keeps that don't ask the memory, 13 a decision that
+// doesn't.
 
 #include <math.h>
 #include <stdint.h>
+
+#include "VoteMemory.h"
 
 #ifndef VV_MUTANT
 #define VV_MUTANT 0
@@ -94,9 +101,9 @@ public:
     // snare score's clock (RhythmSignals' signal frame); us: this frame's time. m = OFF flushes a held onset (the
     // setting switched off, or the rhythm signals disabled) and passes the pick. Writes the frame's emissions, each
     // with its strength and its own frame's time, and returns how many. S: the snare score's interface (SnareScoreT; a
-    // fake in the unit test).
+    // fake in the unit test). bar: the bar in frames for the memory, 0 for none (the vote on each score alone).
     template <class S>
-    uint8_t step(Mode m, float pick, uint32_t frame, uint32_t us, const S& s, Emitted& out) {
+    uint8_t step(Mode m, float pick, uint32_t frame, uint32_t us, const S& s, Emitted& out, float bar = 0.0f) {
         out = Emitted();
         const uint32_t dec = s.decided();
         const bool decidedNow = haveDecided_ && dec != decidedSeen_;
@@ -111,7 +118,10 @@ public:
             if (pick > 0.0f) emit(out, pick, us, frame);
             return out.n;
         }
-        if (decidedNow && s.lastScored()) learn(s.lastHitLate(), frame, s);
+        if (decidedNow && s.lastScored()) {
+            learn(s.lastHitLate(), frame, s);
+            mem_.push(s.lastFrame(), VoteMemory::logitOf(s.pHit()));
+        }
         if (held_ && decidedNow) {
             // the held pick's candidate is the one just decided (one pending candidate at a time, decided in order)
             held_ = false;
@@ -119,7 +129,7 @@ public:
                 anomalies_++;   // impossible (see AudioTracker::processFrame); counted, the onset kept
                 count(FLUSHED, heldFrame_, frame, heldPulse_, s);
                 emit(out, heldPulse_, heldUs_, heldFrame_);
-            } else if (!s.lastScored() || (VV_MUTANT == 1 ? s.pHit() > CUT : s.pHit() >= CUT)) {
+            } else if (!s.lastScored() || keep(s.pHit(), bar)) {
                 count(KEPT_LATE, heldFrame_, frame, heldPulse_, s);
                 emit(out, heldPulse_, VV_MUTANT == 6 ? us : heldUs_, VV_MUTANT == 11 ? frame : heldFrame_);
             } else {
@@ -135,7 +145,7 @@ public:
             } else if (!s.pendingScored()) {
                 count(NOW_WARMUP, frame, frame, pick, s);
                 if (VV_MUTANT != 3) emit(out, pick, us, frame);
-            } else if (m == EARLY && earlyKeep(s.pendingHitLogit())) {
+            } else if (m == EARLY && earlyKeep(s.pendingHitLogit()) && memoryAgrees(s.pendingHitLogit(), frame, bar)) {
                 count(NOW_EARLY, frame, frame, pick, s);
                 emit(out, pick, us, frame);
             } else {
@@ -161,6 +171,25 @@ public:
         return hEarly + q_ >= LOGIT_CUT;
     }
 
+    // The held pick's decision: pHit against the cut, or with a bar and repeats found, the average judged.
+    bool keep(float pHit, float bar) {
+        const bool alone = VV_MUTANT == 1 ? pHit > CUT : pHit >= CUT;
+        if (bar <= 0.0f || VV_MUTANT == 13) return alone;
+        const VoteMemory::Recall r = mem_.recall(heldFrame_, bar);
+        if (r.n == 0) return alone;
+        const float x = VoteMemory::logitOf(pHit), y = VoteMemory::judge(x, r);
+        if (y == x) return alone;   // another sound: its own score
+        recalled_++;
+        const bool k = y >= LOGIT_CUT;
+        if (k != alone) changed_++;
+        return k;
+    }
+    // Whether the early bound clears the cut with the memory too (true with none).
+    bool memoryAgrees(float hEarly, uint32_t frame, float bar) const {
+        if (bar <= 0.0f || VV_MUTANT == 12) return true;
+        return VoteMemory::judge(hEarly + q_, mem_.recall(frame, bar)) >= LOGIT_CUT;
+    }
+
     bool holding() const { return held_; }
     bool hasQuantile() const { return qn_ >= Q_WARMUP; }
     float quantile() const { return q_; }
@@ -168,6 +197,9 @@ public:
     uint32_t picks() const { return picks_; }
     uint32_t events(Event e) const { return n_[e]; }
     uint32_t anomalies() const { return anomalies_; }
+    uint32_t recalled() const { return recalled_; }   // decisions made on an average, and those it turned
+    uint32_t changed() const { return changed_; }
+    const VoteMemory& memory() const { return mem_; }
 
     // Host only (the harness's invariants): every event, with the pick's frame (the learnt candidate's for LEARN), the
     // frame it happened at, the decided candidate's pHit and the vote's state after it.
@@ -225,7 +257,8 @@ private:
     uint32_t heldFrame_ = 0, heldUs_ = 0, decidedSeen_ = 0;
     float heldPulse_ = 0.0f;
     float q_ = 0.0f, qdev_ = 0.0f, qw_ = 0.0f;   // EARLY's quantile of the delayed part
-    uint32_t picks_ = 0, anomalies_ = 0;
+    uint32_t picks_ = 0, anomalies_ = 0, recalled_ = 0, changed_ = 0;
+    VoteMemory mem_;
     uint32_t n_[EVENTS] = {0};
     uint8_t qn_ = 0;
     bool held_ = false, qInit_ = false, haveDecided_ = false;

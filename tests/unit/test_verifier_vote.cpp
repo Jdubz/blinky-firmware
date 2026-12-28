@@ -21,6 +21,14 @@
  *   9. A decision of another candidate while a pick is held (impossible in the tracker: one pending candidate at a
  *      time) is counted as an anomaly and the onset kept.
  *
+ *  10. The memory alone (VoteMemory.h): repeats a bar apart found and averaged, up to 4; nothing within 2 frames of the
+ *      place found is no repeat; each step starts from the last one found, so a bar 1.5 frames short still links 4; a
+ *      score further from the mean than 2 SD is judged alone; a long gap empties it.
+ *  11. The vote with it: a pick below the cut kept where its repeats are above it, one above the cut dropped where they
+ *      are below, a clear score kept against them, and a pick its early bound would send at once held when the average
+ *      is below the cut. Without a bar, each as its own score says.
+ *
+ * VoteMemory's must-fail mutants: VM_MUTANT 1-5. VV_MUTANT 12 and 13: the early keep and the decision without the memory.
  * Must-fail mutants (VV_MUTANT 1-8, 10 and 11, VerifierVote.h; CI builds this file once per mutant and requires a
  * failure): 1 keep iff pHit > 0.1 (case 1), 2 unmatched picks dropped (case 2), 3 warm-up picks dropped (case 3), 4 the
  * early test without the quantile (case 4), 5 the quantile at the median (case 5), 6 a held onset timed at its emission
@@ -87,9 +95,9 @@ struct Out {
     float pulse;
     uint32_t us;
 };
-static Out step(VV& v, VV::Mode m, FakeScore& s, uint32_t f, float pick = 0.0f) {
+static Out step(VV& v, VV::Mode m, FakeScore& s, uint32_t f, float pick = 0.0f, float bar = 0.0f) {
     Out o;
-    const uint8_t n = v.step(m, pick, f, usOf(f), s, o.e);
+    const uint8_t n = v.step(m, pick, f, usOf(f), s, o.e, bar);
     CHECK(n == o.e.n && n <= 2, "frame %u: %u emissions", f, n);
     for (int i = 0; i < n; i++)
         CHECK(usOf(o.e.frame[i]) == o.e.us[i], "frame %u: an emission's frame (%u) and time (%u) differ", f, o.e.frame[i],
@@ -288,7 +296,105 @@ static void testBackOn() {
     CHECK(v.learnt() == 1, "then the next decided one: %u", v.learnt());
 }
 
+static bool near(float a, float b) { return std::fabs(a - b) < 0.05f; }
+
+static void testMemory() {
+    {   // four bars found and averaged, the fifth not
+        VoteMemory m;
+        const float x[5] = {9.0f, -1.0f, -2.0f, -3.0f, -4.0f};
+        for (int k = 0; k < 5; k++) {
+            m.push(1000 + 100 * k, x[k]);
+            m.push(1040 + 100 * k, 5.0f);   // another sound between
+        }
+        const VoteMemory::Recall r = m.recall(1500, 100.0f);
+        CHECK(r.n == 4 && near(r.mean, -2.5f), "4 bars, mean -2.5: %d, %g", r.n, r.mean);
+        CHECK(near(VoteMemory::judge(-2.0f, r), -2.4f), "judged on the average of 5: %g", VoteMemory::judge(-2.0f, r));
+        CHECK(VoteMemory::judge(1.0f, r) == 1.0f, "3.5 from the mean, past 2 SD (2.01): alone (%g)", VoteMemory::judge(1.0f, r));
+        CHECK(VoteMemory::judge(-0.6f, r) < -2.0f, "1.9 from the mean: averaged (%g)", VoteMemory::judge(-0.6f, r));
+        CHECK(m.recall(1520, 100.0f).n == 0, "20 frames off every one: none (%d)", m.recall(1520, 100.0f).n);
+        CHECK(m.recall(1502, 100.0f).n == 4 && m.recall(1503, 100.0f).n == 0, "2 frames off found, 3 not");
+        CHECK(m.recall(1500, 0.0f).n == 0, "no bar: none");
+    }
+    {   // the real repeat is 101.5 frames, the bar says 100: each step from the last one found
+        VoteMemory m;
+        const uint32_t f[4] = {1000, 1102, 1203, 1305};
+        for (int k = 0; k < 4; k++) m.push(f[k], -1.0f);
+        CHECK(m.recall(1406, 100.0f).n == 4, "a bar 1.5 frames short links all 4: %d", m.recall(1406, 100.0f).n);
+    }
+    {   // a missing bar is stepped over
+        VoteMemory m;
+        m.push(1000, 1.0f);
+        m.push(1200, 2.0f);
+        const VoteMemory::Recall r = m.recall(1300, 100.0f);
+        CHECK(r.n == 2 && near(r.mean, 1.5f), "a gap stepped over: %d, %g", r.n, r.mean);
+    }
+    {   // 65536 frames later the low 16 bits are the same
+        VoteMemory m;
+        m.push(1000, 1.0f);
+        CHECK(m.recall(1100 + 65536, 100.0f).n == 0, "a stale ring isn't read");
+        m.push(1090 + 65536, 1.0f);
+        CHECK(m.size() == (VM_MUTANT == 5 ? 2 : 1), "and is emptied: %d", m.size());
+    }
+    {   // the clamp and the ring's length
+        VoteMemory m;
+        for (int k = 0; k < 300; k++) m.push(1000 + 10 * k, 50.0f);
+        CHECK(m.size() == VoteMemory::N, "the ring holds %d", m.size());
+        CHECK(near(m.recall(4000, 100.0f).mean, VoteMemory::CLAMP), "clamped: %g", m.recall(4000, 100.0f).mean);
+        CHECK(near(VoteMemory::logitOf(0.1f), VV::LOGIT_CUT) && VoteMemory::logitOf(1.0f) > 10.0f &&
+                  VoteMemory::logitOf(0.0f) < -10.0f, "logits finite at 0 and 1");
+    }
+}
+
+static float pOf(float logit) { return 1.0f / (1.0f + std::exp(-logit)); }
+
+static void testVoteMemory() {
+    struct { float past, now; bool alone, with; const char* what; } C[] = {
+        {-1.2f, -2.6f, false, true, "below the cut, its repeats above: kept"},
+        {-3.2f, -1.8f, true, false, "above the cut, its repeats below: dropped"},
+        {-6.0f, -1.0f, true, true, "a clear score against its repeats: its own"},
+        {1.0f, -4.0f, false, false, "a clear miss against its repeats: its own"}};
+    for (const auto& c : C)
+        for (int b = 0; b < 2; b++) {
+            const float bar = b ? 100.0f : 0.0f;
+            VV v;
+            FakeScore s;
+            step(v, VV::WAIT, s, 0, 0.0f, bar);
+            for (int k = 0; k < 4; k++) {
+                s.start(100 + 100 * k);
+                step(v, VV::WAIT, s, 100 + 100 * k, 0.0f, bar);
+                s.decide(pOf(c.past));
+                step(v, VV::WAIT, s, 102 + 100 * k, 0.0f, bar);
+            }
+            s.start(500);
+            step(v, VV::WAIT, s, 500, 0.6f, bar);
+            s.decide(pOf(c.now));
+            const Out o = step(v, VV::WAIT, s, 502, 0.0f, bar);
+            CHECK((o.pulse > 0.0f) == (b ? c.with : c.alone), "%s (bar %g, out %g)", c.what, bar, o.pulse);
+            CHECK(v.changed() == (b && c.with != c.alone ? 1u : 0u), "%s: changed %u", c.what, v.changed());
+        }
+    // the early keep: constant delayed parts of 0, so the early bound is the early part
+    for (int b = 0; b < 2; b++) {
+        const float bar = b ? 100.0f : 0.0f;
+        VV v;
+        FakeScore s;
+        step(v, VV::EARLY, s, 0, 0.0f, bar);
+        for (int k = 0; k < VV::Q_WARMUP + 4; k++) {
+            s.start(100 + 100 * k);
+            step(v, VV::EARLY, s, 100 + 100 * k, 0.0f, bar);
+            s.decide(pOf(-3.2f), 0.0f);
+            step(v, VV::EARLY, s, 102 + 100 * k, 0.0f, bar);
+        }
+        const uint32_t f = 100 + 100 * (VV::Q_WARMUP + 4);
+        s.start(f, true, -1.8f);
+        const Out o = step(v, VV::EARLY, s, f, 0.6f, bar);
+        CHECK(v.holding() == (b == 1) && (o.pulse > 0.0f) == (b == 0),
+              "an early keep its repeats doubt is held (bar %g, out %g)", bar, o.pulse);
+    }
+}
+
 int main() {
+    testMemory();
+    testVoteMemory();
     testWait();
     testUnmatched();
     testWarmup();

@@ -3572,6 +3572,53 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **What is left against today is which hits are kept, not when:** `rep` −0.026 [−0.055, +0.003] and −0.050 [−0.077, −0.024].
 - The hit still leaves the chip when it is confirmed. This corrects the time every reader gives it, not when it can first be acted on.
 
+**The vote's memory (designed 2026-12-27, before any number; the owner: "yes, go ahead with the vote memory design").**
+
+*Why.* With heard time in place, real drums repeat about as evenly with the vote as without it (`repS` of the drum hits: 0.742 against 0.708 on the nRF52840, 0.747 against 0.760 on the ESP32-S3). What is left of `rep`'s loss is mostly onsets that aren't labelled drums and score near the cut: kept in one bar, dropped in the next. Step 3's flip study measured that as one noise of about 0.9 on the logit per pick, with 91% of the flips between false picks. A sound that repeats should be shown each time or not at all.
+
+*What the literature does.* Seq-NMS (Han et al., arXiv 1602.08465) links detections of one object over frames and gives each the linked scores' average, so a dip doesn't lose it. Drum transcription uses the score one bar earlier as the prior for this one (the repetition-aware bigram that Ishizuka et al. compare with, arXiv 2105.05791). Copying the last *decision* would lock a wrong one in; averaging *scores* doesn't, since every one is a fresh measurement. (Both read as search summaries of the papers, not in full.)
+
+*The design* (`VerifierVote.h`; the setting `votememory`, runtime only, 0 = off, the default):
+- Every scored candidate's final hit logit is stored with its frame (a ring of 128; un-biased candidates, so not the vote's own output: no loop).
+- For a pick at frame f with logit x, step back a bar at a time, up to 4 bars: at each step the nearest stored candidate within ±2 frames of a bar before the last one found (or of where it should have been). ±2 frames is `rep`'s own tolerance. The bar is the one K_soft folds on (`softBarF`: the tracker's period times its bar multiple).
+- With n found, their mean m: the pick is judged on (x + n m) / (n + 1) against the same cut, 0.1.
+- **A clear score wins.** If |x − m| > 2 × 0.9 × √(1 + 1/n), it isn't the same sound within the measured noise, and the pick is judged on x alone.
+- Early keeps: a pick goes out at once only if its early bound (h_n + q) clears the cut both alone and with the memory; otherwise it is held as any doubtful pick is.
+- Constants: the noise is the flip study's; 4 bars, 2 standard deviations and ±2 frames were set here, before any number. None is tuned (R7: `rep` and `repS` may judge, never tune).
+- The new edge, tracker period and lock → the vote, ends in the emitted onsets, which nothing reads back (R3).
+
+*Rows* (host; clean audio and both chips' recordings; 18 reviews; hits at heard time): off (today's early), **LOCKED** (the memory used only while the pattern lock is locked), **ALWAYS** (whenever there is a period), and **PLACEBO** (ALWAYS with the bar × 0.382, a lag where the music doesn't repeat).
+
+*The rule, on both chips' recordings, for a row to go to the chips:*
+1. `rep` − off's: its interval above 0, and
+2. `rep` − PLACEBO's: its interval above 0 (the gain comes from the repeat, not from averaging alone), and
+3. drum F − off's: its interval's low end above −0.01, and
+4. kickR50 − off's: its interval's low end above −0.01.
+
+If both rows pass, LOCKED goes, unless ALWAYS's `rep` is above LOCKED's with its interval above 0 on both. Clean audio, `repS`, snareR50, the share of picks kept and the share of decisions the memory changed are reported and decide nothing. Every lock record must be unchanged (identity). The chips then decide by conditions 1, 3 and 4.
+
+**The memory's host result (2026-12-27, run once, after the rule and the code were committed): both rows pass on both chips' recordings; LOCKED goes to the chips.** Every lock record is unchanged, 18 of 18 tracks on each source.
+
+| Means | S3 recordings: today / off / LOCKED / ALWAYS / PLACEBO | nRF52840 recordings: the same |
+|---|---|---|
+| `rep` (15 tracks) | 0.882 / 0.828 / **0.848** / 0.853 / 0.825 | 0.866 / 0.825 / **0.855** / 0.859 / 0.821 |
+| `repS` (15 tracks) | 0.700 / 0.637 / **0.659** / 0.663 / 0.633 | 0.670 / 0.622 / **0.655** / 0.660 / 0.619 |
+| drum F | 0.643 / 0.734 / **0.732** / 0.731 / 0.729 | 0.619 / 0.706 / **0.705** / 0.705 / 0.700 |
+
+| LOCKED, by the rule | S3 recordings | nRF52840 recordings |
+|---|---|---|
+| 1. `rep` − off | +0.020 [+0.009, +0.034], 11 up, 1 down | +0.030 [+0.015, +0.050], 12 / 0 |
+| 2. `rep` − PLACEBO | +0.023 [+0.012, +0.037] | +0.034 [+0.019, +0.053] |
+| 3. drum F − off | −0.003 [−0.008, +0.002] | −0.001 [−0.006, +0.004] |
+| 4. kickR50 − off | +0.001 [+0.000, +0.002] | +0.002 [+0.000, +0.004] |
+
+- **ALWAYS passes too**, but its `rep` isn't above LOCKED's on the S3's recordings (+0.005 [−0.003, +0.012]), so LOCKED goes by the tie-break.
+- **It does little:** LOCKED judges 27–28% of the picks with their repeats and turns about 3% of all picks. It closes 37% of the gap to today on the S3's recordings and 73% on the nRF52840's.
+- **Losers in drum F:** trance-infected-vibes (−0.033 and −0.015) and trance-goa-mantra (−0.018 and −0.032). Both gain `rep` (+0.056 to +0.088): a repeating sound that isn't a labelled drum is now shown each time.
+- **Clean audio** (reported): `rep` +0.034 [+0.019, +0.052], drum F +0.012 [+0.006, +0.020].
+
+*The chips' run (set before it):* 18 tracks, both chips, two runs each of off and LOCKED on the same build, hits at heard time; conditions 1, 3 and 4 as above, per chip.
+
 **Tried before that decision: decide at once (designed 2026-12-27, before any number; the owner: "turn it on now, then fix the uneven timing").** A vote that holds some hits can't be even, and one that holds all of them (wait) costs 32 ms on each. So both keeps and drops are decided at the pick's own frame n. Two ways to read the score there:
 - **NOW:** the shipped hit weights. Keep iff h_n + m ≥ logit(0.1), with h_n the early part and m the running median of the delayed part (early's own quantile code at level 0.5). During its 32-candidate warm-up a pick is emitted, as an unscored one is. No new weights.
 - **NOW-fit:** weights fitted without the 8 delayed columns, so nothing is guessed: keep iff p ≥ 0.1. Fitted by hit_refit.h's L2 logistic on both chips' recordings (the main picker's candidates), held out by track, the L2 weight chosen in an inner leave-one-track-out. The pattern lock keeps the shipped score, decided at n + 2.
