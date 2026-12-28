@@ -18,13 +18,14 @@
 // weights were fitted with the delayed terms in the model, so it can't be read as pHit at frame n.
 //
 // The modes (`verifiervote`, runtime only; the harness's --verifier-vote):
-//   OFF    today: every pick is emitted at its frame (the chips' default; the vote's code is not called).
+//   OFF    every pick is emitted at its frame (the vote's code is not called).
 //   WAIT   the owner's rule, exact. A pick whose candidate starts at its frame and is past the score's warm-up is held
 //          until the candidate is decided (2 frames), then emitted iff pHit >= CUT. A pick with no candidate at its
 //          frame (the pattern bias moved the picker off the un-biased one, or the score's first 2 frames) or one in the
 //          score's normaliser warm-up has no pHit and never will: it is emitted at once, as the chips' step-3 study
 //          kept every pick without a `vp` at every cut-off. Cost: +32 ms on every kept onset that had a score.
-//   EARLY  WAIT, except that a pick is emitted at once when its early part already clears the cut by a margin the
+//   EARLY  the chips' default (DEFAULT; owner 2026-12-27, two chip jobs, plan 5.3g).
+//          WAIT, except that a pick is emitted at once when its early part already clears the cut by a margin the
 //          delayed terms rarely take back: h_n + q >= logit(CUT), with q the running EARLY_Q (5%) quantile of the
 //          delayed part (h - h_n) over the decided candidates (never reset: a new track's come to outweigh the old in about 1/ALPHA). A delayed decision only where it is needed:
 //          detect at once, decide later only the ambiguous ones (the early-exit cascade, Viola & Jones, CVPR 2001; the
@@ -66,6 +67,7 @@
 class VerifierVote {
 public:
     enum Mode : uint8_t { OFF = 0, WAIT = 1, EARLY = 2, MODES = 3 };
+    static constexpr Mode DEFAULT = EARLY;
     // What happened to a pick (or a learnt candidate), for the host's invariants (hook) and the counts.
     enum Event : uint8_t { NOW_UNMATCHED = 0, NOW_WARMUP, NOW_EARLY, HELD, KEPT_LATE, DROPPED, FLUSHED, LEARN, EVENTS };
 

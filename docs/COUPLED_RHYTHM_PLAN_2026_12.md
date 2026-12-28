@@ -3524,6 +3524,20 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **What the vote costs is unchanged:** some real kicks and snares are dropped or arrive late, more on the nRF52840.
 - The vote stays off by default until the owner decides.
 
+**Do repeats stay alike? (2026-12-27, asked when the vote was to become the default; both chip jobs' captures, no new plays.)** `consistency.h`'s `rep` and `repS` on the onsets each chip sent, 15 tracks (3 have too few). No job had reported them. No rule was set beforehand.
+
+| Vote − today | nRF52840 | ESP32-S3 |
+|---|---|---|
+| `rep`, early (four runs) | 0.840 → 0.701, −0.138 [−0.177, −0.101], down on 15 of 15 | 0.879 → 0.734, −0.145 [−0.184, −0.109], 15 of 15 |
+| `repS`, early (four runs) | −0.154 [−0.199, −0.113] | −0.170 [−0.213, −0.130] |
+| Real drums caught, or missed, in both repeats, early | 0.942 → 0.912 | 0.939 → 0.929 |
+| `rep`, wait (the first job) | −0.042 [−0.074, −0.011] | −0.049 [−0.074, −0.022] |
+| `rep`, early, repeats matched within 60 ms instead of 32 (the first job) | −0.045 [−0.076, −0.016] | −0.052 [−0.079, −0.024] |
+
+- **Most of early's loss is timing.** It sends some hits at once and others 2 frames (32 ms) later, so the same drum can come early in one repeat and late in the next. Wait delays nearly all alike and loses a third as much, and with a match window that takes in 2 frames, early loses what wait does.
+- **The rest is the choice of hits,** and little of it is real drums: they are alike in both repeats 0.030 (nRF52840) and 0.010 (ESP32-S3) less often, about as much as missing more of them would give by chance.
+- **What it touches:** the moment an onset is sent. Each onset carries the time it was heard, and no estimator reads the picks, so the pattern lock doesn't see it.
+
 ### 5.3h H2: the hi-hat grid (tatum) as period evidence (part B; designed 2026-12-26, before any number)
 
 **What was found before.**
