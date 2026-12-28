@@ -157,14 +157,16 @@ Vote parseVote(const std::string& err, const std::string& what) {
     return v;
 }
 
-// The rows' CSV with its 4th and 5th columns (c.pulse, c.onset: the emitted onsets) blanked: what the vote may change.
+// The rows' CSV with the emitted onsets (pulse, onset: the 4th and 5th columns; onsets: the last) blanked: what the
+// vote may change.
 std::string withoutOnsets(const std::string& csv) {
     std::string out;
     out.reserve(csv.size());
     size_t i = 0;
     while (i < csv.size()) {
         const size_t eol = csv.find('\n', i);
-        const std::string line = csv.substr(i, eol == std::string::npos ? std::string::npos : eol - i);
+        std::string line = csv.substr(i, eol == std::string::npos ? std::string::npos : eol - i);
+        line.erase(std::min(line.rfind(','), line.size()));
         int col = 0;
         for (char ch : line) {
             if (ch == ',') {

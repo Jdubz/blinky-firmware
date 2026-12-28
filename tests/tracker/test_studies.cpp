@@ -113,12 +113,29 @@ void testPcmDelay() {
 }
 
 void testShared() {
-    // each row with an onset is a hit, two in a row included; none before the warm-up
-    tracker_metrics::Run r;
-    r.t = {9.0, 20.0, 20.016, 20.032, 20.048};
-    r.onset = {1.0, 0.5, 0.7, 0.0, 0.9};
-    const auto on = tracker_metrics::onsetEdges(r, 10.0);
-    CHECK(on.size() == 3 && on[0].second == 0.5 && on[1].second == 0.7 && on[2].first == 20.048, "onsets: %zu, not 3", on.size());
+    // every onset is a hit at the time it was heard (its row less its age), two of one row included; none before the
+    // warm-up; a missing column or a malformed cell throws
+    gate::Csv c;
+    c.rows = 4;
+    for (const char* n : {"phase", "onset", "bpm", "period_f"}) c.col[n] = {0, 0, 0, 0};
+    c.col["t_ms"] = {9000.0, 20000.0, 20032.0, 20048.0};
+    c.onsets = {"0:1.0000", "-", "32:0.5000|0:0.7000", "0:0.9000"};
+    const auto on = tracker_metrics::onsetEdges(tracker_metrics::fromCsv(c), 10.0);
+    CHECK(on.size() == 3 && on[0].first == 20.0 && on[0].second == 0.5 && on[1].first == 20.032 && on[1].second == 0.7 &&
+              on[2].first == 20.048,
+          "onsets: %zu, not 3 at their heard times", on.size());
+    for (const char* bad : {"", "x", "32"}) {
+        gate::Csv b = c;
+        if (*bad) b.onsets[2] = bad;
+        else b.onsets.clear();
+        bool refused = false;
+        try {
+            tracker_metrics::fromCsv(b);
+        } catch (const std::exception&) {
+            refused = true;
+        }
+        CHECK(refused, "a bad onsets column ('%s') was read", bad);
+    }
     // a missing file is an error, not an empty one
     bool threw = false;
     try {

@@ -289,6 +289,18 @@ public:
     }
     // When onset i of the last update() happened: its audio frame's completion, micros().
     uint32_t getUpdateOnsetUs(int i) const { return updateOnsetUs_[i]; }
+    // The picker's own strength of it (getUpdateOnset() less audioAmp).
+    float getUpdateOnsetRaw(int i) const { return updateOnsets_[i]; }
+    // How long before the newest processed frame onset i was heard, in audio time: 0 for one of that frame, two frames
+    // for one the vote held (4e). Counted in frames, so it is exact: two onsetUs are each off by up to an update.
+    // Whatever stamps an onset with the time it goes out subtracts this.
+    uint32_t getUpdateOnsetAgeMs(int i) const {
+        return (signalFrame_ - updateOnsetFrame_[i]) * static_cast<uint32_t>(SpectralConstants::FFT_SIZE) * 1000u /
+               static_cast<uint32_t>(SpectralConstants::SAMPLE_RATE);
+    }
+    // Is the last pick's snapshot (getLastPulseFeatures, getLastPulseGateMask) onset i's? Not for a held onset with a
+    // later pick already in.
+    bool updateOnsetHasFeatures(int i) const { return updateOnsetFrame_[i] == lastPulseFeaturesFrame_; }
     // Latency budget (`json listener` onsetLatency): when the last update() started, when it
     // decided its first onset (pickOnset fired), and the mic samples already waiting when it
     // started (each waited that long before any processing). The pick time is valid only when
@@ -641,6 +653,8 @@ private:
     VerifierVote vote_;               // 4e (VerifierVote.h): untouched while verifierVote is off
     float updateOnsets_[MAX_ONSETS_PER_UPDATE] = {0};  // onsets of the last update(), in order
     uint32_t updateOnsetUs_[MAX_ONSETS_PER_UPDATE] = {0};  // their frames' completion, micros()
+    uint32_t updateOnsetFrame_[MAX_ONSETS_PER_UPDATE] = {0};  // and those frames (signalFrame_)
+    uint32_t lastPulseFeaturesFrame_ = 0;  // the frame lastPulseFeatures_ is from
     uint32_t currentFrameEndUs_ = 0;  // the frame processFrame() is on: when it completed
     uint32_t lastPulseUs_ = 0;        // when the strongest onset of the last update() happened
     int onsetsThisUpdate_ = 0;
@@ -891,7 +905,7 @@ private:
     float acfCentered(int src, int lag);         // mean-subtracted lag sum of the snapshot window
     float acfEpochWeight(int k);                 // epoch k's recency weight in this decision's folds
     void phaseS5Event();                          // 4f: one kick event's coupling (PhaseS5.h)
-    void emitOnset(float pulse, uint32_t us);     // one frame's onset into the outputs (after 4e's vote, if on)
+    void emitOnset(float pulse, uint32_t us, uint32_t frame);     // one frame's onset into the outputs (after 4e's vote, if on)
     void voteFrame(float pulse);                  // 4e: the vote's step (VerifierVote.h)
     void signalsDecision(float periodF);          // feed a tempo decision to rhythmSignals_ (0 = no candidate)
     // a counted accent starts a cycle for rhythmSignals_; laterAccents: accents crossed after it in this frame

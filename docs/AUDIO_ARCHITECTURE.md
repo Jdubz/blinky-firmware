@@ -349,6 +349,7 @@ SharedSpectralAnalysis ─► OnsetDetector ─► OnsetEvidence {count, odf[]} 
   - It used to max-hold the per-frame activation above 0.4, mapped `(a − 0.4) / 0.6`, with a 240 ms decay. That was a second, threshold-only path beside the picker, and its decay equalled the median gap between drum hits (kick+snare gaps are p25 157 ms, p50 240 ms).
   - Host, device level: only 53% of drum hits made a visible flash, although the picker caught 79%. Driving the pulse from onsets raises that to 77% with a 100 ms decay, and 72% with the 150 ms default.
   - Onset strength barely separates drum from non-drum picks (AUC 0.60). So the pulse can't make drums brighter than other onsets; that needs a drum cue in the detector.
+- **An onset's time is when it was heard, not when it was confirmed** (owner, 2026-12-27). The early vote (`verifiervote`) confirms some onsets two frames late. The envelope starts them already decayed by that age, `audio.onsetUs` is the heard time, and each `TRANSIENT` line's `timestampMs` is the heard time with the delay in `heldMs`. Anything new that reads onsets must do the same (`AudioTracker::getUpdateOnsetAgeMs`).
 - `onsetDensity`: picked onsets per second, EMA 0.7/0.3.
 - Gate mask (TRANSIENT stream `gateMask`): bit 1 = pattern bias raised δ. Bits 0, 2 and 3 belonged to the deleted gates and are never set.
 

@@ -140,6 +140,7 @@ inline void decodeTrack(const std::string& ffmpeg, const std::string& src, const
 struct Csv {
     std::vector<std::string> names;
     std::map<std::string, std::vector<double>> col;
+    std::vector<std::string> onsets;   // the harness's `onsets` cells as text (tracker_metrics.h parses them)
     size_t rows = 0;
     bool has(const std::string& c) const { return col.count(c) != 0; }
     const std::vector<double>& operator[](const std::string& c) const {
@@ -177,6 +178,7 @@ inline Csv readCsv(const std::string& path) {
             throw std::runtime_error(path + ":" + std::to_string(lineNo) + ": " + std::to_string(cells.size()) +
                                      " cells, header has " + std::to_string(c.names.size()));
         for (size_t i = 0; i < cells.size(); i++) {
+            if (c.names[i] == "onsets") c.onsets.push_back(cells[i]);
             char* end = nullptr;
             const double v = std::strtod(cells[i].c_str(), &end);
             c.col[c.names[i]].push_back(end != cells[i].c_str() && *end == '\0' ? v : NAN);

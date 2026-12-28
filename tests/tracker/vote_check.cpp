@@ -4,7 +4,8 @@
 // it reads no drum score.
 //
 // On one complete review (default techno-deep-ambience, at the device's -50 dB, 60 fps, loop jitter 0.25, seed 1):
-//   OFF       the switch absent and --verifier-vote=off write byte-identical rows (the vote's code isn't run);
+//   DEFAULT   the switch absent and --verifier-vote=early (VerifierVote::DEFAULT_MODE) write byte-identical rows, and
+//             off's differ;
 //   WAIT      the harness exits 0 (invariants held) with picks held, kept late and dropped, none early or flushed;
 //   EARLY     exits 0 with picks early-kept as well, and its quantile warmed up;
 //   NO RS     without the rhythm signals there is no score: wait passes every pick, its rows the switch off's;
@@ -101,12 +102,14 @@ int main(int argc, char** argv) {
         };
         std::printf("4e vote check on %s\n", track.c_str());
 
-        std::printf("OFF\n");
+        std::printf("DEFAULT\n");
         const gate::Run absent = run(harness, "absent", {});
         const gate::Run off = run(harness, "off", {"--verifier-vote=off"});
+        const gate::Run e = run(harness, "early", {"--verifier-vote=early"});
         check(absent.exitCode == 0 && off.exitCode == 0, "the switch absent and off: exit 0");
         const std::string ra = gate::slurp(tmp + "/absent.csv"), ro = gate::slurp(tmp + "/off.csv");
-        check(!ra.empty() && ra == ro, "the switch absent and off: rows byte-identical");
+        check(!ra.empty() && ra == gate::slurp(tmp + "/early.csv"), "the switch absent: early's rows, byte-identical");
+        check(!ro.empty() && ra != ro, "off: other rows than early's");
 
         std::printf("WAIT\n");
         const gate::Run w = run(harness, "wait", {"--verifier-vote=wait"});
@@ -120,7 +123,6 @@ int main(int argc, char** argv) {
         }
 
         std::printf("EARLY\n");
-        const gate::Run e = run(harness, "early", {"--verifier-vote=early"});
         check(e.exitCode == 0, "early: exit 0, every invariant held" + (e.exitCode ? ": " + e.err.substr(0, 600) : ""));
         if (e.exitCode == 0) {
             const Counts c = parse(e.err);
@@ -130,7 +132,7 @@ int main(int argc, char** argv) {
         }
 
         std::printf("NO RHYTHM SIGNALS\n");
-        const gate::Run nOff = run(harness, "nrs_off", {"--no-rhythm-signals=1"});
+        const gate::Run nOff = run(harness, "nrs_off", {"--no-rhythm-signals=1", "--verifier-vote=off"});
         const gate::Run nWait = run(harness, "nrs_wait", {"--no-rhythm-signals=1", "--verifier-vote=wait"});
         check(nOff.exitCode == 0 && nWait.exitCode == 0,
               "no rhythm signals: exit 0, every invariant held" + (nWait.exitCode ? ": " + nWait.err.substr(0, 600) : ""));

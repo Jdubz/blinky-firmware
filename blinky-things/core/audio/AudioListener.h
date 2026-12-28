@@ -598,18 +598,24 @@ private:
     // processFrame -> ... -> RhythmSignals::scoreCycle) past its 4 KB stack: `json listener` stackFree 0, and the
     // overflow wrote over the heap below it (tools/check_stack_depth.py now checks that path at build time).
     __attribute__((noinline)) void debugLines(uint32_t now) {
-        transientLine(now);
+        transientLines(now);
         nnLine(now);
         pcmLines();
     }
 
-    // A discrete onset event, when `debug transient on`. Uses lastPulseStrength (floor-tracking
-    // baseline + rising-edge + cooldown), NOT audio.pulse (the generators' continuous
-    // envelope, non-zero ~60% of the time in music: ~35 events/s).
-    void transientLine(uint32_t now) {
+    // The discrete onset events, when `debug transient on`: one line per onset of the step (a step can carry one the
+    // vote held and the newest frame's own), NOT audio.pulse (the generators' continuous envelope, non-zero ~60% of
+    // the time in music: ~35 events/s).
+    void transientLines(uint32_t now) {
         if (!SerialConsole::isDebugChannelEnabled(DebugChannel::TRANSIENT)) return;
-        const float onsetStrength = tracker_->getLastOnsetStrength();
-        if (!(onsetStrength > 0.0f)) return;
+        for (int i = 0; i < tracker_->getOnsetsThisUpdate(); i++) transientLine(now, i);
+    }
+
+    // timestampMs is when the onset was heard, never when it was confirmed (owner, 2026-12-27), on the stream's own
+    // clock: what a frame's stream line is stamped with, less the onset's age (0 unless it was held, or its step
+    // caught up on several frames). heldMs is that age, so a delay in the decision stays measurable.
+    void transientLine(uint32_t now, int i) {
+        const uint32_t heldMs = tracker_->getUpdateOnsetAgeMs(i);
         // cppcheck-suppress knownConditionTrueFalse  // always room off the nRF52840 (no SerialOut)
         if (!SerialConsole::streamRoom()) {
             // The host isn't reading: skip this data line whole and count it, as the stream
@@ -625,9 +631,15 @@ private:
         // (FixedFloat, same bytes).
         LineBuffer line(BLINKY_SERIAL);
         line.print(F("{\"type\":\"TRANSIENT\",\"timestampMs\":"));
-        line.print(now);
+        line.print(now - heldMs);
+        line.print(F(",\"heldMs\":"));
+        line.print(heldMs);
         line.print(F(",\"strength\":"));
-        line.printFloat(onsetStrength, 2);
+        line.printFloat(tracker_->getUpdateOnsetRaw(i), 2);
+        if (!tracker_->updateOnsetHasFeatures(i)) {  // the snapshot is a later pick's
+            line.println(F("}"));
+            return;
+        }
         line.print(F(",\"gateMask\":"));
         line.print((unsigned int)tracker_->getLastPulseGateMask());
         line.print(F(",\"features\":{\"flat\":"));

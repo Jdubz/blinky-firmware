@@ -83,7 +83,8 @@ void PlasmaGlobe::generate(PixelMatrix& matrix, const AudioControl& audio) {
     noiseTime_ += noiseRate * dt;
 
     // --- Beat pulse envelope (dt-based decay) ---
-    if (audio.pulse > 0.4f && audio.pulse > pulseEnvelope_) {
+    // Which hits count is judged on the hit's own strength: the pulse of one decided late has decayed since it was heard.
+    if (max((float)audio.onset, (float)audio.pulse) > 0.4f && audio.pulse > pulseEnvelope_) {
         pulseEnvelope_ = min(1.0f, audio.pulse);
         pulseRadiusEnv_ = min(1.0f, audio.pulse);
     }

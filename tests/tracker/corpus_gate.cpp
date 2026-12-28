@@ -166,10 +166,7 @@ trk::Run readRun(const std::string& csv) {
 // Onset F1 / precision after warm-up with the device scoring (the scorer's latency estimate and greedy matching).
 void onsetF1(const trk::Run& r, const std::vector<bs::GtHit>& gt, std::map<std::string, double>& v) {
     std::vector<bs::OnsetDetection> det;
-    for (size_t i = 0; i < r.t.size(); i++) {
-        const bool on = r.onset[i] > 0, prev = i > 0 && r.onset[i - 1] > 0;
-        if (on && !prev && r.t[i] >= trk::WARMUP_S) det.push_back({r.tMs[i], r.onset[i]});
-    }
+    for (const auto& h : trk::onsetEdges(r)) det.push_back({h.first * 1000.0, h.second});
     const double end = r.t.back();
     std::vector<bs::GtHit> hits;
     for (const auto& h : gt)

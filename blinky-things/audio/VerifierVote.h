@@ -55,7 +55,7 @@
 // dropped, 3 a pick in the warm-up dropped, 4 the early test without the quantile (h_n alone against the cut), 5 the
 // quantile at the median, 6 a held onset timed at its emission, 7 early keeps before the warm-up, 8 a held onset lost
 // when the vote is switched off, 9 the vote stepped before the frame's snare step (AudioTracker), 10 two emissions in
-// one frame cut to the stronger.
+// one frame cut to the stronger, 11 a held onset's frame its emission's.
 
 #include <math.h>
 #include <stdint.h>
@@ -83,6 +83,7 @@ public:
         uint8_t n = 0;
         float pulse[2] = {0.0f, 0.0f};
         uint32_t us[2] = {0, 0};
+        uint32_t frame[2] = {0, 0};   // the pick's own frame: when it was heard, on the caller's frame clock
         float strongest() const { return n == 0 ? 0.0f : (n == 1 || pulse[0] >= pulse[1] ? pulse[0] : pulse[1]); }
     };
 
@@ -105,9 +106,9 @@ public:
             if (held_ && VV_MUTANT != 8) {
                 held_ = false;
                 count(FLUSHED, heldFrame_, frame, heldPulse_, s);
-                emit(out, heldPulse_, heldUs_);
+                emit(out, heldPulse_, heldUs_, heldFrame_);
             }
-            if (pick > 0.0f) emit(out, pick, us);
+            if (pick > 0.0f) emit(out, pick, us, frame);
             return out.n;
         }
         if (decidedNow && s.lastScored()) learn(s.lastHitLate(), frame, s);
@@ -117,10 +118,10 @@ public:
             if (s.lastFrame() != heldFrame_) {
                 anomalies_++;   // impossible (see AudioTracker::processFrame); counted, the onset kept
                 count(FLUSHED, heldFrame_, frame, heldPulse_, s);
-                emit(out, heldPulse_, heldUs_);
+                emit(out, heldPulse_, heldUs_, heldFrame_);
             } else if (!s.lastScored() || (VV_MUTANT == 1 ? s.pHit() > CUT : s.pHit() >= CUT)) {
                 count(KEPT_LATE, heldFrame_, frame, heldPulse_, s);
-                emit(out, heldPulse_, VV_MUTANT == 6 ? us : heldUs_);
+                emit(out, heldPulse_, VV_MUTANT == 6 ? us : heldUs_, VV_MUTANT == 11 ? frame : heldFrame_);
             } else {
                 count(DROPPED, heldFrame_, frame, heldPulse_, s);
             }
@@ -130,18 +131,18 @@ public:
             const bool matched = s.pendingCandidate() && s.pendingFrame() == frame;
             if (!matched) {
                 count(NOW_UNMATCHED, frame, frame, pick, s);
-                if (VV_MUTANT != 2) emit(out, pick, us);
+                if (VV_MUTANT != 2) emit(out, pick, us, frame);
             } else if (!s.pendingScored()) {
                 count(NOW_WARMUP, frame, frame, pick, s);
-                if (VV_MUTANT != 3) emit(out, pick, us);
+                if (VV_MUTANT != 3) emit(out, pick, us, frame);
             } else if (m == EARLY && earlyKeep(s.pendingHitLogit())) {
                 count(NOW_EARLY, frame, frame, pick, s);
-                emit(out, pick, us);
+                emit(out, pick, us, frame);
             } else {
                 if (held_) {   // impossible: a candidate can't start while the held one's is pending
                     anomalies_++;
                     count(FLUSHED, heldFrame_, frame, heldPulse_, s);
-                    emit(out, heldPulse_, heldUs_);
+                    emit(out, heldPulse_, heldUs_, heldFrame_);
                 }
                 held_ = true;
                 heldFrame_ = frame;
@@ -179,11 +180,12 @@ public:
 
 private:
     // At most 2 by construction (a frame resolves at most one held onset and has at most one pick).
-    void emit(Emitted& out, float pulse, uint32_t us) {
+    void emit(Emitted& out, float pulse, uint32_t us, uint32_t frame) {
         if (VV_MUTANT == 10 && out.n == 1) {   // mutant 10: the stronger only
             if (pulse > out.pulse[0]) {
                 out.pulse[0] = pulse;
                 out.us[0] = us;
+                out.frame[0] = frame;
             }
             return;
         }
@@ -192,6 +194,7 @@ private:
             return;
         }
         out.pulse[out.n] = pulse;
+        out.frame[out.n] = frame;
         out.us[out.n++] = us;
     }
     template <class S>

@@ -319,7 +319,7 @@ void AudioTracker::processFrame(bool mayRunExpensive, float elapsedFrames) {
     const bool voteOn = verifierVote != VerifierVote::OFF || vote_.holding();
     if (!voteOn) {
         vote_.idle();
-        emitOnset(pulse, currentFrameEndUs_);
+        emitOnset(pulse, currentFrameEndUs_, signalFrame_);
     }
 
     // --- Rhythm buffers ---
@@ -2098,8 +2098,8 @@ float AudioTracker::patternValueAt(float phase) const {
 
 // One frame's onset into the outputs: the frame's pulse, the update's strongest onset and its time, the onset list
 // the listener publishes, the density count and the latency budget's first pick. `us` is when the onset was heard
-// (its frame's completion): a held onset (4e's vote) keeps its own frame's time.
-void AudioTracker::emitOnset(float pulse, uint32_t us) {
+// (its frame's completion) and `frame` that frame: a held onset (4e's vote) keeps its own frame's.
+void AudioTracker::emitOnset(float pulse, uint32_t us, uint32_t frame) {
     lastFramePulse_ = pulse;
     if (pulse > lastPulseStrength_) {
         lastPulseStrength_ = pulse;
@@ -2114,6 +2114,7 @@ void AudioTracker::emitOnset(float pulse, uint32_t us) {
             "AudioTracker: more onsets in one update() than its frame budget (onset dropped)");
         if (onsetsThisUpdate_ < MAX_ONSETS_PER_UPDATE) {
             updateOnsetUs_[onsetsThisUpdate_] = us;
+            updateOnsetFrame_[onsetsThisUpdate_] = frame;
             updateOnsets_[onsetsThisUpdate_++] = pulse;
         }
     }
@@ -2130,8 +2131,8 @@ void AudioTracker::voteFrame(float pulse) {
     BLINKY_ASSERT_ONCE(vote_.anomalies() == anomalies,
                        "AudioTracker: the verifier vote held two picks or lost a held pick's candidate (onset kept)");
     // every emission into the onset list, in order with its own time; the frame's pulse is the stronger
-    if (e.n == 0) emitOnset(0.0f, currentFrameEndUs_);
-    for (uint8_t i = 0; i < e.n; i++) emitOnset(e.pulse[i], e.us[i]);
+    if (e.n == 0) emitOnset(0.0f, currentFrameEndUs_, signalFrame_);
+    for (uint8_t i = 0; i < e.n; i++) emitOnset(e.pulse[i], e.us[i], e.frame[i]);
     lastFramePulse_ = e.strongest();
 }
 
@@ -2270,6 +2271,7 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
             // Bass share of the weighted flux: a feature only (the gate is gone).
             const float broadbandFlux = spectral_.getSpectralFlux();
             const float bassRatio = (broadbandFlux > 0.001f) ? spectral_.getBassFlux() / broadbandFlux : 0.5f;
+            lastPulseFeaturesFrame_ = signalFrame_;
             lastPulseFeatures_.flatness = spectral_.getRawFlatness();
             lastPulseFeatures_.rawFlux = spectral_.getRawSpectralFlux();
             lastPulseFeatures_.centroid = spectral_.getSpectralCentroid();
@@ -2485,9 +2487,10 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
     // --- Pulse envelope (visual generators) ---
     // Driven by the picked onsets only: each onset raises the envelope to its
     // strength (the onset API's 0-1 scale, either detector), which then
-    // decays with pulseDecayMs. Decay first, so an onset shows at full
-    // strength in the update it fires. lastPulseStrength_ is the strongest
-    // onset of the frames this update processed (0 when none fired).
+    // decays with pulseDecayMs. Decay first, so an onset of the newest frame
+    // shows at full strength in the update it fires. The envelope runs from when
+    // each onset was heard, not from when it went out: one the vote held (4e), or
+    // one of an earlier frame of a catch-up, enters already decayed by its age.
     // It used to max-hold a per-frame activation over 0.4, mapped
     // (a - 0.4) / 0.6 with a 240 ms decay: a second, threshold-only path
     // beside the picker, and a decay as long as the median gap between drum
@@ -2495,7 +2498,11 @@ void AudioTracker::synthesizeOutputs(float dt, uint32_t nowMs) {
     // edm/ (host, device level) only 53% of drum hits made a visible flash
     // although the picker caught 79%; onset-driven with 100 ms: 77% (#280).
     pulseEnvelope_ *= expf(-dt * 1000.0f / pulseDecayMs);
-    if (lastPulseStrength_ > pulseEnvelope_) pulseEnvelope_ = lastPulseStrength_;
+    for (int i = 0; i < onsetsThisUpdate_; i++) {
+        const uint32_t ageMs = getUpdateOnsetAgeMs(i);
+        const float now = ageMs ? updateOnsets_[i] * expf(-static_cast<float>(ageMs) / pulseDecayMs) : updateOnsets_[i];
+        if (now > pulseEnvelope_) pulseEnvelope_ = now;
+    }
     if (pulseEnvelope_ < 0.01f) pulseEnvelope_ = 0.0f;
 
     control_.pulse = clampf(pulseEnvelope_, 0.0f, 1.0f);

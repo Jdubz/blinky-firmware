@@ -917,12 +917,12 @@ jobs:
         done
 
     # 4e, the onset verifier as a vote (plan 5.3g; blinky-things/audio/VerifierVote.h, AudioTracker::voteFrame, the
-    # setting verifiervote, default off): known answers by construction at -O1 and -Ofast on a fake snare score (WAIT's
+    # setting verifiervote, default early): known answers by construction at -O1 and -Ofast on a fake snare score (WAIT's
     # hold and its exact cut, the picks without a candidate or in the warm-up, EARLY's test and its quantile, the flush,
-    # both onsets of a frame), then each must-fail mutant (VV_MUTANT 1-8 and 10: keep iff pHit > 0.1, unmatched picks
+    # both onsets of a frame), then each must-fail mutant (VV_MUTANT 1-8, 10 and 11: keep iff pHit > 0.1, unmatched picks
     # dropped, warm-up picks dropped, the early test without the quantile, the quantile at the median, a held onset
     # timed at its emission, early keeps before the warm-up, a held onset lost when switched off, two emissions in one
-    # frame cut to the stronger) must fail them. Mutant 9 (the vote before the snare step) is AudioTracker's: the vote
+    # frame cut to the stronger, a held onset's frame its emission's) must fail them. Mutant 9 (the vote before the snare step) is AudioTracker's: the vote
     # check below refuses it through the harness's invariants.
     - name: 4e verifier vote unit tests and mutants (UBSan; -O1 and -Ofast)
       run: |
@@ -931,7 +931,7 @@ jobs:
             -fno-sanitize-recover=all -Iblinky-things tests/unit/test_verifier_vote.cpp -o build/test_verifier_vote
           build/test_verifier_vote
         done
-        for m in 1 2 3 4 5 6 7 8 10; do
+        for m in 1 2 3 4 5 6 7 8 10 11; do
           g++ -std=c++17 -Wall -Wextra -Werror -O1 -DVV_MUTANT=$m -Iblinky-things tests/unit/test_verifier_vote.cpp \
             -o build/test_verifier_vote_m$m
           if build/test_verifier_vote_m$m > build/vv_mutant_$m.txt; then
@@ -1203,7 +1203,7 @@ jobs:
           echo "mutant 5 (a flat prior) fails four-on-the-floor (reported, plan 5.3-D1)"
 
     # 4e's vote on real music (plan 5.3g; tests/tracker/vote_check.cpp): one complete review at -50 dB, the switch
-    # absent and off byte-identical, wait and early with every path taken (held, kept late, dropped; early keeps) and the
+    # absent and early (the default) byte-identical, wait and early with every path taken (held, kept late, dropped; early keeps) and the
     # harness's invariants held under UBSan (every emitted onset; every pick against the verifier's own settlement;
     # EARLY's quantile against a replica), and mutant 9 (the vote before the snare step) refused by them.
     - name: 4e verifier vote on a review (invariants; must-fail mutant 9)
@@ -1355,10 +1355,11 @@ jobs:
         build/corpus_gate --harness build/tracker_harness --ffmpeg "$FFMPEG" --harness-opt=--verifier-vote=off \
           --min-excess 0.07 --min-tempo 0.66 --min-recall 0.57 \
           --min-kick-recall 0.93 --min-on-drum 0.48 --min-drum-f 0.61
-        # What the chips emit (the default, the early vote; plan 5.3g): 0.329 recall, 0.778 kick recall, 0.708 on drum,
-        # 0.752 drum F at adoption. Recall counts hats, which the vote drops on purpose.
+        # What the chips emit (the default, the early vote; plan 5.3g; each onset at the time it was heard):
+        # 0.395 recall, 0.779 kick recall, 0.709 on drum, 0.753 drum F at adoption. Recall counts hats, which the vote
+        # drops on purpose.
         build/corpus_gate --harness build/tracker_harness --ffmpeg "$FFMPEG" \
-          --min-excess 0.07 --min-tempo 0.66 --min-recall 0.30 \
+          --min-excess 0.07 --min-tempo 0.66 --min-recall 0.36 \
           --min-kick-recall 0.75 --min-on-drum 0.68 --min-drum-f 0.72
 
   model-input-check:
