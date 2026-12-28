@@ -3555,6 +3555,87 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **What the hold still costs:** a light can't react to a held hit before it is confirmed. That is the visual question, parked (owner, 2026-12-27).
 - **The chips' rule, set before their numbers** (the 18 tracks, both chips, against job 85707f0eaad0's runs of today and early): `rep` above early's sent-time value with its interval clear of 0; drum F no more than 0.02 below early's; the median lag check within 10 ms of today's; every line's `heldMs` a whole number of 16 ms frames.
 
+**The chips' result (2026-12-27, job 80ee6b3ab575 at staging 8f51eea7, 18 tracks, one run each; against 85707f0eaad0's two): the rule is met on both chips.** "Sent" and "heard" are read from the same hits (`heldMs`), so their difference is timing alone.
+
+| Means | nRF52840: today / early sent / now sent / now heard | ESP32-S3: today / early sent / now sent / now heard |
+|---|---|---|
+| `rep` (15 tracks) | 0.840 / 0.700 / 0.703 / **0.814** | 0.878 / 0.735 / 0.733 / **0.828** |
+| `repS` (15 tracks) | 0.631 / 0.476 / 0.491 / **0.612** | 0.690 / 0.522 / 0.521 / **0.628** |
+| drum F | 0.619 / 0.687 / 0.696 / **0.711** | 0.638 / 0.727 / 0.728 / **0.728** |
+| kickR30 | 0.871 / 0.543 / 0.572 / **0.877** | 0.891 / 0.609 / 0.615 / **0.880** |
+| kickR50 | 0.890 / 0.847 / 0.859 / **0.883** | 0.894 / 0.883 / 0.882 / **0.881** |
+| median lag over the box's (ms) | 2.0 / 11.6 / 6.7 / **2.3** | −1.5 / 26.6 / 26.9 / **−1.2** |
+
+- `rep`, heard − early sent: +0.115 [+0.096, +0.132] and +0.092 [+0.074, +0.109], 15 of 15 tracks up on each chip.
+- Drum F, heard − early sent: +0.024 [+0.007, +0.039] and +0.001 [−0.006, +0.009].
+- The median lag is within 1 ms of today's on both. All 12,455 hits carry `heldMs`, every one a whole number of frames; 61% were held.
+- **What is left against today is which hits are kept, not when:** `rep` −0.026 [−0.055, +0.003] and −0.050 [−0.077, −0.024].
+- The hit still leaves the chip when it is confirmed. This corrects the time every reader gives it, not when it can first be acted on.
+
+**Tried before that decision: decide at once (designed 2026-12-27, before any number; the owner: "turn it on now, then fix the uneven timing").** A vote that holds some hits can't be even, and one that holds all of them (wait) costs 32 ms on each. So both keeps and drops are decided at the pick's own frame n. Two ways to read the score there:
+- **NOW:** the shipped hit weights. Keep iff h_n + m ≥ logit(0.1), with h_n the early part and m the running median of the delayed part (early's own quantile code at level 0.5). During its 32-candidate warm-up a pick is emitted, as an unscored one is. No new weights.
+- **NOW-fit:** weights fitted without the 8 delayed columns, so nothing is guessed: keep iff p ≥ 0.1. Fitted by hit_refit.h's L2 logistic on both chips' recordings (the main picker's candidates), held out by track, the L2 weight chosen in an inner leave-one-track-out. The pattern lock keeps the shipped score, decided at n + 2.
+
+**The test (host, clean audio and both chips' recordings; the 18 reviews):** drum F, kickR50 and snareR50 at today's lag; `rep` and `repS` on the emitted onsets. Rows: today, early, wait, NOW, NOW-fit.
+**The rule, on both chips' recordings, for a row to go to the chips:**
+1. `rep` above early's, its interval above 0, and
+2. drum F − early's with its interval's low end above −0.02 (about a quarter of the vote's gain), and
+3. drum F − today's with its interval above 0.
+If both pass, NOW goes unless NOW-fit's drum F is above NOW's with its interval above 0 on both recordings (new weights must earn their place). The chips then decide by the same three conditions. The picks and every estimator must be unchanged (identity). NOW-fit is held out, early and NOW read weights that saw the tracks: that favours them.
+
+**Result (2026-12-27): neither decides well enough at once; both miss the rule.** Every lock record is unchanged, 18 of 18 tracks on each source.
+
+| Row (means; `rep` over 15 tracks) | S3 recordings: `rep` / drum F | nRF52840 recordings: `rep` / drum F |
+|---|---|---|
+| today | 0.882 / 0.643 | 0.866 / 0.619 |
+| early | 0.723 / 0.725 | 0.721 / 0.706 |
+| wait | 0.827 / 0.719 | 0.823 / 0.705 |
+| NOW | 0.766 / 0.661 | 0.756 / 0.625 |
+| NOW-fit (held out) | 0.865 / 0.652 | 0.854 / 0.628 |
+
+- Drum F against early: NOW −0.064 [−0.103, −0.023] and −0.081 [−0.114, −0.047]; NOW-fit −0.072 [−0.107, −0.040] and −0.078 [−0.105, −0.053]. Condition 2 fails for both, on both.
+- NOW also drops real kicks (kickR50 −0.085 and −0.108 against early), and a hit near its cut-off flips from repeat to repeat.
+- NOW-fit's held-out AUROC is 0.80 on the main picker's candidates, against 0.88 for the shipped recipe held out: what follows the hit is what tells a drum from a hat.
+
+**Round two: an even delay (designed 2026-12-27, after the table above and before any number of its own rows).** Every pick, scored or not, goes out the same number of frames after its own, so the timing between hits is the picker's.
+- **EVEN2:** decided at n + 2 on the shipped pHit (wait's decision), and the picks with no score held the same 2 frames. 32 ms on every hit.
+- **EVEN1:** decided at n + 1 on weights fitted without the 4 columns that need n + 2 (the three decays there and noise_outlasts_body), held out by track as NOW-fit was, keep iff p ≥ 0.1. 16 ms on every hit.
+
+**The rule:** the three conditions above, unchanged, on both recordings. If both pass, EVEN1 goes to the chips, for half the delay, if its drum F − EVEN2's has its interval's low end above −0.02 on both; else EVEN2. This is the second round on the same tracks, so the chips' run decides. An even 32 ms reads about +32 ms on the box's `detection_latency`, which blocks beyond 30: EVEN2 would need the owner's word on that rule.
+
+**Round two's result (2026-12-27): EVEN2 passes on both recordings, EVEN1 misses.** The lock records are unchanged, 18 of 18 on each source.
+
+| Against early | S3 recordings | nRF52840 recordings |
+|---|---|---|
+| EVEN2 `rep` | +0.106 [+0.076, +0.138], 15 of 15 | +0.105 [+0.077, +0.138], 15 of 15 |
+| EVEN2 drum F | −0.005 [−0.013, +0.001] | −0.001 [−0.006, +0.002] |
+| EVEN2 drum F, against today | +0.077 [+0.040, +0.116] | +0.085 [+0.055, +0.117] |
+| EVEN1 (held out) `rep` | +0.135 [+0.096, +0.175] | +0.131 [+0.092, +0.177] |
+| EVEN1 drum F | −0.055 [−0.077, −0.034]: **misses** | −0.052 [−0.071, −0.035]: **misses** |
+
+- **EVEN2 is wait in all but name:** wait already holds 95% of the kept picks, and the two read the same (`rep` 0.829 against 0.827, and 0.826 against 0.823; drum F within 0.001). So the built and tested wait mode stands for it, and no code is added.
+- **EVEN1 loses to its score,** not its timing: p ≥ 0.1 on the n + 1 features keeps more false hits (held-out AUROC 0.867). Its cut-off wasn't tuned.
+
+**Wait on the chips, by the same three conditions (the first vote job, fc263cd8576b, 18 reviews × 2 runs; no new plays):**
+
+| Wait − early | ESP32-S3 | nRF52840 |
+|---|---|---|
+| 1. `rep` | +0.099 [+0.072, +0.127], 15 of 15: met | +0.094 [+0.072, +0.122], 15 of 15: met |
+| 2. drum F at the box's lag | −0.001 [−0.008, +0.007]: met | −0.019 [−0.035, −0.004]: **not met** (low end not above −0.02) |
+| 3. drum F, against today | +0.090 [+0.061, +0.121]: met | +0.052 [+0.019, +0.084]: met |
+| the latency check | +14.5 ms (against today +31.7) | +18.5 ms (against today +33.5) |
+- **By the rule, wait doesn't pass on the nRF52840.** The miss is the fixed delay, not the choice of hits: that chip's onsets already come later in the scorer's ±50 ms window, and 32 ms more pushes some kicks past it.
+- **With wait's 2 frames (32 ms, known by design) taken off the lag** (a diagnosis made after the miss; early has no one delay to take off, so it is read as sent):
+
+| Drum F | today | early | wait | wait less 32 ms | less 32 ms, against early | less 32 ms, against today |
+|---|---|---|---|---|---|---|
+| nRF52840 | 0.620 | 0.690 | 0.672 | **0.715** | +0.024 [+0.016, +0.033], 16 / 2 | +0.095 [+0.073, +0.119], 18 / 0 |
+| ESP32-S3 | 0.640 | 0.731 | 0.730 | **0.733** | +0.002 [−0.005, +0.009], 10 / 8 | +0.093 [+0.065, +0.123], 18 / 0 |
+
+  KickR50 less the 32 ms: −0.011 [−0.024, +0.002] (nRF52840) and −0.015 [−0.027, −0.007] (ESP32-S3) against today, where early loses 0.041 and 0.017.
+- **What is left of `rep`'s loss with wait** (−0.04 to −0.05 against today) is the choice of hits, not their timing.
+- **Closed by the owner (2026-12-27): no uniform delay.** A hit's time is when it was heard, and every reader uses that (above). It gives early the timing "wait less 32 ms" stood for here, and nothing is held that needn't be. Wait stays a setting; NOW, NOW-fit, EVEN1 and EVEN2 are not built.
+
 ### 5.3h H2: the hi-hat grid (tatum) as period evidence (part B; designed 2026-12-26, before any number)
 
 **What was found before.**
