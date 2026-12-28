@@ -297,7 +297,6 @@ int main(int argc, char** argv) {
         const double fc = pls::mean(col([&](const Track& t) { return t.falseOn[k]; }));
         std::printf("%-7s U %.3f, locked %.3f, false cycles %.3f", NAME[k], pls::mean(col([&](const Track& t) { return t.U[k]; })),
                     pls::mean(col([&](const Track& t) { return t.lockOn[k]; })), fc);
-        for (int m = 0; m < 4; m++) std::printf(", %s %.4f", METRIC[m], pls::mean(col([&](const Track& t) { return t.sys[k][static_cast<size_t>(m)]; })));
         std::printf("\n");
         if (!k) continue;
         const auto u = col([&](const Track& t) { return t.U[k]; }), u0 = col([&](const Track& t) { return t.U[0]; });
@@ -309,10 +308,16 @@ int main(int argc, char** argv) {
                     (rec ? ci.first > 0 : d > 0) && down <= MAX_DOWN ? "met" : "NOT MET", fc <= FALSE_MAX ? "met" : "NOT MET");
         const double low[] = {-0.01, -0.01, -0.02};
         for (int m = 0; m < 4; m++) {
-            const auto x = col([&](const Track& t) { return t.sys[k][static_cast<size_t>(m)]; });
-            const auto y = col([&](const Track& t) { return t.sys[0][static_cast<size_t>(m)]; });
+            // a track without the metric under any rule (no kicks in the span, no repetition) is left out: n shows it
+            std::vector<double> x, y;
+            for (const auto& t : T) {
+                const double p = t.sys[k][static_cast<size_t>(m)], q = t.sys[0][static_cast<size_t>(m)];
+                if (std::isfinite(p) != std::isfinite(q)) throw std::runtime_error(t.stem + ": " + METRIC[m] + " under one rule only");
+                if (std::isfinite(p)) x.push_back(p), y.push_back(q);
+                else if (m == 0) throw std::runtime_error(t.stem + ": no drum F");
+            }
             const auto c = pls::pairedBootstrapCI(x, y);
-            std::printf("; %s %+.4f [%+.4f, %+.4f]%s", METRIC[m], pls::mean(x) - pls::mean(y), c.first, c.second,
+            std::printf("; %s (n %zu) %+.4f [%+.4f, %+.4f]%s", METRIC[m], x.size(), pls::mean(x) - pls::mean(y), c.first, c.second,
                         m == 3 || !rec ? "" : c.first > low[m] ? " met" : " NOT MET");
         }
         std::printf("\n");

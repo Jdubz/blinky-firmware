@@ -4375,6 +4375,37 @@ The owner, 2026-12-28: "when there is a consistant pattern with additional hits 
 
 X is the design under test. If it misses and S passes, S may be proposed instead, and the report says that two arms were tried. A pass earns a request to the owner for a chip job, which decides. A miss is recorded and nothing is tuned.
 
+**Result (2026-12-28, run after the rule was committed, `0c19f3b9`): X, the scored arm, meets all four; S does too.** `tests/tracker/lock_rule_study.cpp`. The rules' predictions are identical on every track (checked). One recording per chip.
+
+1. **The owner's case** (unit test `testOwnersCase`), locked from the sixth bar:
+
+| Extra hits a second | Today | S | X |
+|---|---|---|---|
+| 0 / 0.5 / 1 | 100 / 99 / 94% | 100 / 100 / 100% | 100 / 100 / 100% |
+| 2 | 44% | 99% | 100% |
+| 4 | 1% | 95% | 98% |
+| Only random hits, any rate | 0–1% | 0–5% | 0–1% |
+
+2. to 4., arm − today:
+
+| | Clean | nRF52840 recordings | S3 recordings |
+|---|---|---|---|
+| U today | 0.347 | 0.491 | 0.607 |
+| U, X | +0.147 [+0.028, +0.273], 3 down | +0.180 [+0.113, +0.255], 0 down | +0.151 [+0.071, +0.237], 2 down |
+| U, S | +0.153 [+0.027, +0.287], 3 down | +0.151 [+0.070, +0.236], 1 down | +0.116 [+0.049, +0.186], 1 down |
+| Locked on false cycles: today / S / X | 6.7 / 4.1 / 1.6% | 0.8 / 0.5 / 0.0% | 0.7 / 0.6 / 0.3% |
+| Drum F, X | −0.001 | +0.001 [−0.001, +0.003] | +0.002 [+0.000, +0.004] |
+| kickR50, X | −0.000 | −0.000 [−0.001, +0.000] | +0.001 [+0.000, +0.003] |
+| rep, X (15 tracks) | +0.003 | +0.004 [+0.001, +0.008] | +0.003 [−0.002, +0.008] |
+
+**What the pass does not show (read after the result):**
+- **U is a weak test on its own.** Labelled time where the prediction is wrong is only 15% of the judged time on the nRF52840's recordings and 10% on the S3's, so a lock that is always on would score 0.707 and 0.794, above X's 0.671 and 0.758. What an always-on lock fails is points 1 and 3. X's gain is real time locked on right predictions, and its caution is shown by the false cycles and the random hits, not by U.
+- **On the tracker's own cycles X doesn't leave a wrong stretch sooner.** Where a track is mostly right and wrong for a few seconds (breakbeat-drive, reggaeton-fuego-lento) it stays on through it.
+- **X barely moves the hits.** Drum F, kick recall and rep change by at most 0.004. The gain is in the lock signal.
+- **The two tracks:** dubstep-edm-halftime stays at 0%, dnb-energetic-breakbeat at 0% on both recordings, as expected.
+- The nRF52840's trance-goa-mantra recording is misaligned (above), so its U isn't to be read.
+- **Cost, not yet measured on a chip:** the chance level reads 792 frames once per cycle report. Memory is unchanged at 5176 B (the flags packed into one byte made the room).
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
