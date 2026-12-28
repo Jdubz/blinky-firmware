@@ -1688,6 +1688,9 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // plvariant is registered 0..VARIANTS-1, so an out-of-range value is a bug: say so (setVariant then runs the default)
     BLINKY_ASSERT_ONCE(patternLockVariant < PatternLockSignal::VARIANTS, "[FALLBACK] plvariant out of range: the default");
     rhythmSignals_.setPatternLockVariant(patternLockVariant);
+    // pllockrule is registered 0..LOCK_RULES-1: an out-of-range value is a bug (setLockRule runs today's rule)
+    BLINKY_ASSERT_ONCE(patternLockRule < PatternLockSignal::LOCK_RULES, "[FALLBACK] pllockrule out of range: 0");
+    rhythmSignals_.setPatternLockRule(patternLockRule);
     // plmembias is registered 0..MEM_BIAS_MAX, so an out-of-range value is a bug: say so (setMemBias runs the default)
     BLINKY_ASSERT_ONCE(patternLockMemBias <= PatternLockSignal::MEM_BIAS_MAX, "[FALLBACK] plmembias out of range: 7");
     rhythmSignals_.setPatternLockMemBias(patternLockMemBias);

@@ -2132,7 +2132,7 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noSnare > 0) tracker.setSnareForTest(false);
     if (g_plVariant >= 0) tracker.patternLockVariant = static_cast<uint8_t>(g_plVariant);
     if (g_plLockOff > 0) tracker.setPatternLockOffForTest(static_cast<int>(g_plLockOff));
-    if (g_plLockRule >= 0) tracker.setPatternLockRuleForTest(static_cast<uint8_t>(g_plLockRule));
+    if (g_plLockRule >= 0) tracker.patternLockRule = static_cast<uint8_t>(g_plLockRule);
     if (g_plMemBias >= 0) tracker.patternLockMemBias = static_cast<uint8_t>(g_plMemBias);
     if (g_plMemTemplates > 0) PatternLockSignal::memTemplates() = true;
     if (g_plQGate >= 0) PatternLockSignal::qGate() = static_cast<PatternLockSignal::QGate>(g_plQGate);

@@ -205,7 +205,6 @@ public:
     void setKickGateForTest(bool on) { rhythmSignals_.setKickGate(on); }
     void setSnareForTest(bool on) { rhythmSignals_.setSnare(on); }
     void setPatternLockOffForTest(int n) { rhythmSignals_.setPatternLockOff(n); }
-    void setPatternLockRuleForTest(uint8_t r) { rhythmSignals_.setPatternLockRule(r); }   // plan 5.3k
     using RhythmOverrideHook = float (*)(void* ctx, int src, float value);
     void setRhythmOverrideHook(RhythmOverrideHook hook, void* ctx) { rhythmOverrideHook_ = hook; rhythmOverrideCtx_ = ctx; }
     // Test hook (plan 4.16, the hi-hat grid's what-if): once per decision, after pass 1 has listed its candidates and
@@ -453,6 +452,8 @@ public:
     // The pattern lock signal's predicted-hits rule (plan 4.27, PatternLockSignal::Variant; its lock gates voteMemory LOCKED): serial
     // `plvariant`, runtime only, so the box can measure each rule on the chips. Applied at each cycle call.
     uint8_t patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;
+    // The lock's rule (plan 5.3k, PatternLockSignal::LockRule): serial `pllockrule`, runtime only. Applied as plvariant.
+    uint8_t patternLockRule = PatternLockSignal::LOCK_RUNS;
     // K_MEM's bias b (plan 5.3; PatternLockSignal::memBias): serial `plmembias`, runtime only, so the box can run K_MEM
     // at each b on the chips. Applied at each cycle call; no other variant reads it.
     uint8_t patternLockMemBias = PatternLockSignal::MEM_BIAS;

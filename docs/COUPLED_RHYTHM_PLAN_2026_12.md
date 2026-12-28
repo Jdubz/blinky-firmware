@@ -4406,6 +4406,15 @@ X is the design under test. If it misses and S passes, S may be proposed instead
 - The nRF52840's trance-goa-mantra recording is misaligned (above), so its U isn't to be read.
 - **Cost, not yet measured on a chip:** the chance level reads 792 frames once per cycle report. Memory is unchanged at 5176 B (the flags packed into one byte made the room).
 
+**The chips' run (the owner, 2026-12-28: "yes, set up the chip run for the new lock rule"; written before the job).** The setting `pllockrule`, 0 (today) against 2 (X), all else at the defaults. The 18 reviews, both chips, 2 runs each, 72 plays. Each run is scored from its own cycle records: the lock holds from one report to the next, and right and wrong time are as above. A track's value is the mean of its runs. X passes on a chip when all of these hold:
+1. **U**, X − today: the 95% interval above 0.
+2. **Wrong locks:** the share of the judged time that is wrong and locked rises by at most 0.05 (the 18-track mean).
+3. **The two tracks that have no pattern to lock to** (dnb-energetic-breakbeat, dubstep-edm-halftime): each locked at most 10% of the time under X.
+4. **The hits:** drum F and kickR50 with the interval's low end above −0.01, and rep above −0.02.
+5. **The chip keeps up:** no late frame and no audio lost under X that today's rule doesn't have.
+
+False cycles can't be played to a chip, so points 2 and 3 stand in for them. What an always-on lock would score is printed beside U. A pass on both chips goes to the owner as a proposed default.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
