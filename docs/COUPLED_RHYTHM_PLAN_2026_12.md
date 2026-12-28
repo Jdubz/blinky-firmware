@@ -3578,7 +3578,7 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 
 *What the literature does.* Seq-NMS (Han et al., arXiv 1602.08465) links detections of one object over frames and gives each the linked scores' average, so a dip doesn't lose it. Drum transcription uses the score one bar earlier as the prior for this one (the repetition-aware bigram that Ishizuka et al. compare with, arXiv 2105.05791). Copying the last *decision* would lock a wrong one in; averaging *scores* doesn't, since every one is a fresh measurement. (Both read as search summaries of the papers, not in full.)
 
-*The design* (`VerifierVote.h`; the setting `votememory`, runtime only, 0 = off, the default):
+*The design* (`VerifierVote.h`; the setting `votememory`, runtime only; 0 = off, the default until 2026-12-28, then 1):
 - Every scored candidate's final hit logit is stored with its frame (a ring of 128; un-biased candidates, so not the vote's own output: no loop).
 - For a pick at frame f with logit x, step back a bar at a time, up to 4 bars: at each step the nearest stored candidate within ±2 frames of a bar before the last one found (or of where it should have been). ±2 frames is `rep`'s own tolerance. The bar is the one K_soft folds on (`softBarF`: the tracker's period times its bar multiple).
 - With n found, their mean m: the pick is judged on (x + n m) / (n + 1) against the same cut, 0.1.
@@ -3634,6 +3634,8 @@ If both rows pass, LOCKED goes, unless ALWAYS's `rep` is above LOCKED's with its
 - **More runs would settle little.** One play's `rep` repeats within about 0.02 (standard deviation), which accounts for about 0.005 of the 0.010 standard error. The rest is tracks differing in how much they gain. The rule set two runs, and the job isn't repeated.
 - **The recordings are sound:** no gap over 60 ms in any capture, no playback underrun, no clipping, and the median detection latency is within 2.5 ms of zero on both chips and both rows.
 - One play (062, techno-machine-drum, LOCKED, run 2) failed to upload when the network dropped. Its asset was rebuilt from the box's raw captures, without the box's own score summary. No verdict differs with or without it, and the track has no `rep`.
+
+**On by default on both chips (LOCKED, `votememory` 1; the owner, 2026-12-28)**, with the near miss on the nRF52840 and the unexplained loss on dnb-energetic-breakbeat known. The rule above stays recorded as missed; this is the owner's decision, not a pass.
 
 **Tried before that decision: decide at once (designed 2026-12-27, before any number; the owner: "turn it on now, then fix the uneven timing").** A vote that holds some hits can't be even, and one that holds all of them (wait) costs 32 ms on each. So both keeps and drops are decided at the pick's own frame n. Two ways to read the score there:
 - **NOW:** the shipped hit weights. Keep iff h_n + m ≥ logit(0.1), with h_n the early part and m the running median of the delayed part (early's own quantile code at level 0.5). During its 32-candidate warm-up a pick is emitted, as an unscored one is. No new weights.

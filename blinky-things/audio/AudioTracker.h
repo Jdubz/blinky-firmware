@@ -445,10 +445,11 @@ public:
     // period jump (the phase snaps). false = the fold's largest value, as before (harness --no-phase-prior=1).
     bool plpPhasePrior = true;
     static constexpr float PHASE_PRIOR_SIGMA = 0.25f;   // periods
-    // Coupled-rhythm signals, reported only (plan phase 3): nothing in the tracker reads them. false = not
+    // Coupled-rhythm signals, reported only (plan phase 3): nothing in the tracker reads them but the vote
+    // (the hit score) and its memory (the pattern lock's state). false = not
     // computed (harness --no-rhythm-signals=1 proves the existing outputs don't depend on them, plan L4).
     bool rhythmSignalsEnabled = true;
-    // The pattern lock signal's predicted-hits rule (plan 4.27, PatternLockSignal::Variant; reported only): serial
+    // The pattern lock signal's predicted-hits rule (plan 4.27, PatternLockSignal::Variant; its lock gates voteMemory LOCKED): serial
     // `plvariant`, runtime only, so the box can measure each rule on the chips. Applied at each cycle call.
     uint8_t patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;
     // K_MEM's bias b (plan 5.3; PatternLockSignal::memBias): serial `plmembias`, runtime only, so the box can run K_MEM
@@ -513,9 +514,9 @@ public:
     // pHit is known, 2 frames, and dropped below 0.1), 2 early (the default, owner 2026-12-27: wait, except picks whose
     // early score already clears the cut). The pattern bias above stays beside it.
     uint8_t verifierVote = VerifierVote::DEFAULT_MODE;
-    // The vote's memory (VoteMemory.h, plan 5.3g): VoteMemory::Mode, serial `votememory`, runtime only. 0 off (the
-    // default), 1 while the pattern lock is locked, 2 whenever there is a period.
-    uint8_t voteMemory = VoteMemory::OFF;
+    // The vote's memory (VoteMemory.h, plan 5.3g): VoteMemory::Mode, serial `votememory`, runtime only. 0 off,
+    // 1 while the pattern lock is locked (the default, owner 2026-12-28), 2 whenever there is a period.
+    uint8_t voteMemory = VoteMemory::DEFAULT_MODE;
     float voteBarF() const;   // the bar the vote's memory reads at, frames; 0 when it isn't read
 
     // Pulse envelope decay (synthesizeOutputs). Shorter than the gaps between

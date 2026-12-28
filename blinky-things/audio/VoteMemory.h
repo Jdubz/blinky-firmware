@@ -31,6 +31,7 @@
 class VoteMemory {
 public:
     enum Mode : uint8_t { OFF = 0, LOCKED = 1, ALWAYS = 2, MODES = 3 };   // when AudioTracker hands the vote a bar
+    static constexpr Mode DEFAULT_MODE = LOCKED;   // owner 2026-12-28, after the chips' run (plan 5.3g)
     static constexpr int N = 128;            // candidates kept: 4 bars of 3 s at 10 a second
     static constexpr int BARS = 4;
     static constexpr int TOL = 2;            // frames

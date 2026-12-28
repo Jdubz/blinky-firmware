@@ -92,8 +92,8 @@ struct RowDef {
 };
 const std::vector<RowDef> ROWS = {
     {"today", {"--verifier-vote=off"}},
-    {"wait", {"--verifier-vote=wait"}},
-    {"early", {"--verifier-vote=early"}},
+    {"wait", {"--verifier-vote=wait", "--vote-memory=off"}},
+    {"early", {"--verifier-vote=early", "--vote-memory=off"}},
 };
 constexpr size_t TODAY = 0, WAIT = 1, EARLY = 2;
 const std::vector<size_t> VOTE = {WAIT, EARLY};

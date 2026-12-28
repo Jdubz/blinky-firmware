@@ -24,6 +24,7 @@ import subprocess
 import numpy as np
 import pytest
 
+import gate_support as G
 import harness_lag as HL
 import synth as SY
 
@@ -117,8 +118,10 @@ def test_a10_dropped_kicks_keep_the_lock(tmp_path):
                                    ("--pl-variant=K_gate",),
                                    ("--pl-variant=K_freeze", "--pl-lock-off=3")])
 def test_switches_change_only_the_signal(tmp_path, extra):
-    base = run(tmp_path / "base", "A4")
-    other = run(tmp_path / "other", "A4", *extra)
+    """The picks and every estimator. The vote is off: its memory (on by default while the lock is on) reads the lock, so
+    the emitted onsets do follow the variant (plan 5.3g)."""
+    base = run(tmp_path / "base", "A4", G.PICKER_ONLY)
+    other = run(tmp_path / "other", "A4", G.PICKER_ONLY, *extra)
 
     def head(path):
         lines = [line.split(",") for line in path.read_text().splitlines()]
