@@ -4321,6 +4321,32 @@ On the bass candidates alone (both chips' recordings together: 501 real missed h
 - **The real missed hits are few and uneven:** 152 of the 501 are edm-trap-electro's, and 9 tracks have 11 or fewer. Weights fitted without edm-trap-electro keep 30 of its 152.
 - The bass-only candidate isn't taken further on these columns. It would need an input that tells a held bass note from a kick at the mic.
 
+**Why the two tracks never lock (2026-12-28, the owner: "find out why those two tracks never lock").** Descriptive: read after the fact, no rule, nothing adopted. A scratch study in C++. The chips' own `PatternLockSignal` (K_gate) is replayed on a logged run of today's tracker, with one input at a time swapped for the truth. Sources: clean audio and one recording per chip (the same recordings as above). "Lock" is the share of the time from 10 s that the lock flag is on. The true cycles are 1, 2, 4 and 8 beats, at a fixed length and phase, averaged over start phases.
+
+| Lock on, % (clean / nRF / S3) | dnb-energetic-breakbeat | dubstep-edm-halftime |
+|---|---|---|
+| Today: heard hits, the tracker's cycles | 0 / 0 / 1 | 0 / 0 / 0 |
+| Heard hits, the true cycle | 70 / 36 / 18 | 43 / 0 / 0 |
+| Decisions whose cycle is 1, 2, 4 or 8 beats | 29 / 6 / 1 | 19 / 36 / 34 |
+| Labelled kicks and snares within 50 ms of a hit the lock reads | 75 / 50 / 49 | 78 / 10 / 12 |
+
+- **The music isn't the reason.** With the labelled hits at the true cycle of one beat both tracks lock 65–73% of the time.
+- **dnb-energetic-breakbeat has the wrong cycle.** The tracker's most common cycle is 1.78 beats (37 frames): 55% of the nRF52840's decisions and 63% of the S3's. It comes from the mic level input, whose scores are the largest because its values swing most (spread 0.24–0.26, against about 0.05 for the bass onsets). At that length the heard hits never lock. A true length is on the list at 60–66% of decisions and loses when it is there. Missed hits come second: with them added the true one-beat cycle locks 73–75%, against 20–37%.
+- **dubstep-edm-halftime has too few hits, and often the wrong cycle too.** 30 and 34 hits reach the lock in 109 s. With them, no cycle locks. With the missed hits added the true one-beat cycle locks 70–72%. The cycle is 3.5 beats at 60–62% of decisions, so both must be right.
+- **The lock reads far fewer hits than the chip hears, on every track.** The un-biased picker's candidates at a hit score of 0.1 or more cover 88% of the labelled kicks and snares through the mics (18-track mean), and the hits the lock reads cover 64% (nRF52840) and 67% (S3). The kick evidence is the main filter: labelled kicks with a bass-picker event go from 93% to 35–37%. On dubstep-edm-halftime the candidates cover 42–45% and the lock's hits 10–12%.
+
+What the lock flag does when it is fed other hits (18-track mean; the false cycles are 1.78 and 3.46 beats):
+
+| Lock on, % (nRF / S3) | The tracker's cycles | True cycles | False cycles |
+|---|---|---|---|
+| Today | 58 / 58 | 51 / 51 | 1 / 1 |
+| The kick evidence rejects nothing | 13 / 11 | 17 / 15 | 3 / 4 |
+| Every candidate at 0.1 or more counts as a hit | 65 / 71 | 80 / 78 | 15 / 13 |
+
+- **The kick evidence should stay.** Without it the lock nearly disappears.
+- **Reading the scored candidates is a possible design, not a result.** It locks more at true cycles and also at false ones, and 1.78 and 3.46 beats are not false on every track. It changes K_snare's predictions as well as the check, and PL_f wasn't measured. On these two tracks it gives 1–3% and 0% on the tracker's cycles, so it is not their fix.
+- **One scale for the three inputs is not new:** it was screened on 2026-12-21 (+0.004 on K_gate, bar null). Tried again here, it raises the right-cycle share on both tracks (dubstep-edm-halftime 34–36% → 74–78%, dnb-energetic-breakbeat 1–6% → 17–20%), and the lock stays at 0–8%.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
