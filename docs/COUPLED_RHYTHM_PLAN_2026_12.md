@@ -3555,6 +3555,23 @@ What has changed since: the lock signal (§4.27) is what's measured, and S3 reac
 - **What the hold still costs:** a light can't react to a held hit before it is confirmed. That is the visual question, parked (owner, 2026-12-27).
 - **The chips' rule, set before their numbers** (the 18 tracks, both chips, against job 85707f0eaad0's runs of today and early): `rep` above early's sent-time value with its interval clear of 0; drum F no more than 0.02 below early's; the median lag check within 10 ms of today's; every line's `heldMs` a whole number of 16 ms frames.
 
+**The chips' result (2026-12-27, job 80ee6b3ab575 at staging 8f51eea7, 18 tracks, one run each; against 85707f0eaad0's two): the rule is met on both chips.** "Sent" and "heard" are read from the same hits (`heldMs`), so their difference is timing alone.
+
+| Means | nRF52840: today / early sent / now sent / now heard | ESP32-S3: today / early sent / now sent / now heard |
+|---|---|---|
+| `rep` (15 tracks) | 0.840 / 0.700 / 0.703 / **0.814** | 0.878 / 0.735 / 0.733 / **0.828** |
+| `repS` (15 tracks) | 0.631 / 0.476 / 0.491 / **0.612** | 0.690 / 0.522 / 0.521 / **0.628** |
+| drum F | 0.619 / 0.687 / 0.696 / **0.711** | 0.638 / 0.727 / 0.728 / **0.728** |
+| kickR30 | 0.871 / 0.543 / 0.572 / **0.877** | 0.891 / 0.609 / 0.615 / **0.880** |
+| kickR50 | 0.890 / 0.847 / 0.859 / **0.883** | 0.894 / 0.883 / 0.882 / **0.881** |
+| median lag over the box's (ms) | 2.0 / 11.6 / 6.7 / **2.3** | −1.5 / 26.6 / 26.9 / **−1.2** |
+
+- `rep`, heard − early sent: +0.115 [+0.096, +0.132] and +0.092 [+0.074, +0.109], 15 of 15 tracks up on each chip.
+- Drum F, heard − early sent: +0.024 [+0.007, +0.039] and +0.001 [−0.006, +0.009].
+- The median lag is within 1 ms of today's on both. All 12,455 hits carry `heldMs`, every one a whole number of frames; 61% were held.
+- **What is left against today is which hits are kept, not when:** `rep` −0.026 [−0.055, +0.003] and −0.050 [−0.077, −0.024].
+- The hit still leaves the chip when it is confirmed. This corrects the time every reader gives it, not when it can first be acted on.
+
 **Tried before that decision: decide at once (designed 2026-12-27, before any number; the owner: "turn it on now, then fix the uneven timing").** A vote that holds some hits can't be even, and one that holds all of them (wait) costs 32 ms on each. So both keeps and drops are decided at the pick's own frame n. Two ways to read the score there:
 - **NOW:** the shipped hit weights. Keep iff h_n + m ≥ logit(0.1), with h_n the early part and m the running median of the delayed part (early's own quantile code at level 0.5). During its 32-candidate warm-up a pick is emitted, as an unscored one is. No new weights.
 - **NOW-fit:** weights fitted without the 8 delayed columns, so nothing is guessed: keep iff p ≥ 0.1. Fitted by hit_refit.h's L2 logistic on both chips' recordings (the main picker's candidates), held out by track, the L2 weight chosen in an inner leave-one-track-out. The pattern lock keeps the shipped score, decided at n + 2.
