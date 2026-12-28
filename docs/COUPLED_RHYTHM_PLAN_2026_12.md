@@ -4347,6 +4347,75 @@ What the lock flag does when it is fed other hits (18-track mean; the false cycl
 - **Reading the scored candidates is a possible design, not a result.** It locks more at true cycles and also at false ones, and 1.78 and 3.46 beats are not false on every track. It changes K_snare's predictions as well as the check, and PL_f wasn't measured. On these two tracks it gives 1–3% and 0% on the tracker's cycles, so it is not their fix.
 - **One scale for the three inputs is not new:** it was screened on 2026-12-21 (+0.004 on K_gate, bar null). Tried again here, it raises the right-cycle share on both tracks (dubstep-edm-halftime 34–36% → 74–78%, dnb-energetic-breakbeat 1–6% → 17–20%), and the lock stays at 0–8%.
 
+### 5.3k The lock judges its predictions only (designed 2026-12-28, the owner's go-ahead; before any number)
+
+The owner, 2026-12-28: "when there is a consistant pattern with additional hits around it, the additional hits dont mean that the pattern has changed, for example if there is a kick on the 1 and a snare on the 3 throughout the entire track, but there are other detected hits that dont repeat [...] the hits on the 1 and 3 should be enough to maintain the pattern."
+
+**The fault.** Today's check pushes a miss for an unmatched prediction and for an unmatched event alike (4.27). In the owner's example one extra hit between the 1 and the 3 stops three hits in a row, so the lock can't come on however well the pattern repeats. It rarely turns a lock off, which takes 8 misses in a row. The check also reads only the gated kicks and stage D's events, 64–67% of the labelled drums ("Why the two tracks never lock", above).
+
+**The design.** The predictions and the pattern's learning are unchanged. Only the lock flag changes.
+- **Each prediction is one trial.** An event that matches no prediction is never a miss. Its only effect is through the chance level below.
+- **The evidence w in [0, 1]** at a prediction is the largest weight of any event within 50 ms of it. X, the extra-hits arm: a gated kick weighs 1 and every scored candidate its hit score p. S, the strict arm: today's events, each 1.
+- **The chance level q** is the mean of the same w over every frame of the 792 before the report (the fold's reach): what a prediction placed at random would have read. Busier music raises q, so a match proves less. With n frames read, q = (sum + 0.5) / (n + 1).
+- **The hypotheses:** the pattern is wrong (mean w = q), or right (mean w = q + (1 − q)/2, halfway from chance to certain). Each trial adds w ln(h/q) + (1 − w) ln((1 − h)/(1 − q)), with h the second mean.
+- **The state** is that sum held in [0, A], A = ln 99 (Wald's bound for 1% errors): on at A, off at 0. This is Page's CUSUM (1954) with a cap, so an old lock can be lost as fast as a new one. For orientation: at q = 0.2 five clear hits turn it on and seven misses turn it off.
+- **No constant is fitted.** 0.5, 1% and 792 frames are set here and don't move after a number is read.
+
+**What is measured.** The 18 complete reviews, on clean audio and on one recording per chip. The predictions are the same in all arms, so PL_f can't change except through the vote's memory.
+- **Right and wrong time.** Every 0.25 s from 10 s, the predictions of the next 4 s against the labelled kicks and snares (50 ms; one on a minor hit is left out). Precision, corrected for chance: (precision − c)/(1 − c), c the share of those 4 s within 50 ms of a label. Right at 0.5 or more, wrong at 0 or less, otherwise not judged, as with fewer than 3 predictions or no label.
+- **U** = the share of a track's judged time that is right and locked, less the share that is wrong and locked.
+- **False cycles:** the same hits on fixed cycles of 1.777 and 3.46 true beats, four phases each. How often the lock is on there.
+- **The system:** the whole tracker with the arm's lock read by the vote's memory (the default). Drum F, kickR50 and rep.
+
+**The rule.** An arm passes when all of these hold:
+1. **The owner's case** (constructed: a kick on the 1 and a snare on the 3 of a 2 s bar, extra hits at random times that never repeat, up to 4 a second, 20 seeds): locked at least 95% of the time from the sixth bar at every rate. With the same predictions and only random hits, at most 5%.
+2. **U**, arm − today: the 95% interval above 0 on both chips' recordings, the mean above 0 on clean audio, and at most 3 tracks down by more than 0.05 on each source.
+3. **False cycles:** on at most 5% of the time, the 18-track mean on every source.
+4. **The system:** drum F and kickR50 with the interval's low end above −0.01 and rep above −0.02, on both chips' recordings.
+
+X is the design under test. If it misses and S passes, S may be proposed instead, and the report says that two arms were tried. A pass earns a request to the owner for a chip job, which decides. A miss is recorded and nothing is tuned.
+
+**Result (2026-12-28, run after the rule was committed, `0c19f3b9`): X, the scored arm, meets all four; S does too.** `tests/tracker/lock_rule_study.cpp`. The rules' predictions are identical on every track (checked). One recording per chip.
+
+1. **The owner's case** (unit test `testOwnersCase`), locked from the sixth bar:
+
+| Extra hits a second | Today | S | X |
+|---|---|---|---|
+| 0 / 0.5 / 1 | 100 / 99 / 94% | 100 / 100 / 100% | 100 / 100 / 100% |
+| 2 | 44% | 99% | 100% |
+| 4 | 1% | 95% | 98% |
+| Only random hits, any rate | 0–1% | 0–5% | 0–1% |
+
+2. to 4., arm − today:
+
+| | Clean | nRF52840 recordings | S3 recordings |
+|---|---|---|---|
+| U today | 0.347 | 0.491 | 0.607 |
+| U, X | +0.147 [+0.028, +0.273], 3 down | +0.180 [+0.113, +0.255], 0 down | +0.151 [+0.071, +0.237], 2 down |
+| U, S | +0.153 [+0.027, +0.287], 3 down | +0.151 [+0.070, +0.236], 1 down | +0.116 [+0.049, +0.186], 1 down |
+| Locked on false cycles: today / S / X | 6.7 / 4.1 / 1.6% | 0.8 / 0.5 / 0.0% | 0.7 / 0.6 / 0.3% |
+| Drum F, X | −0.001 | +0.001 [−0.001, +0.003] | +0.002 [+0.000, +0.004] |
+| kickR50, X | −0.000 | −0.000 [−0.001, +0.000] | +0.001 [+0.000, +0.003] |
+| rep, X (15 tracks) | +0.003 | +0.004 [+0.001, +0.008] | +0.003 [−0.002, +0.008] |
+
+**What the pass does not show (read after the result):**
+- **U is a weak test on its own.** Labelled time where the prediction is wrong is only 15% of the judged time on the nRF52840's recordings and 10% on the S3's, so a lock that is always on would score 0.707 and 0.794, above X's 0.671 and 0.758. What an always-on lock fails is points 1 and 3. X's gain is real time locked on right predictions, and its caution is shown by the false cycles and the random hits, not by U.
+- **On the tracker's own cycles X doesn't leave a wrong stretch sooner.** Where a track is mostly right and wrong for a few seconds (breakbeat-drive, reggaeton-fuego-lento) it stays on through it.
+- **X barely moves the hits.** Drum F, kick recall and rep change by at most 0.004. The gain is in the lock signal.
+- **The two tracks:** dubstep-edm-halftime stays at 0%, dnb-energetic-breakbeat at 0% on both recordings, as expected.
+- The nRF52840's trance-goa-mantra recording is misaligned (above), so its U isn't to be read.
+- **Cost (dev loop, one track on both chips):** the chance level reads 792 frames once per cycle report. It added about 2 ms to the nRF52840's longest pattern-lock step (about 12 to 14 ms of wall time, other tasks included) and 1 ms to the S3's, with no late frame and no audio lost. The window's maximum was made cheaper after that (same values); the job measures it again. Memory is unchanged at 5176 B (the flags packed into one byte made the room).
+- **Corrected the same day (PR review):** a prediction in the last frames before a report was judged while the kick evidence could still reject its kick. It now waits for the next report (`SETTLED`; `testTrialsWait`, mutant 74). The study was run again: every verdict is the same. The table above is the first run's; X's U is now +0.146, +0.179 and +0.151, its false cycles 1.6, 0.0 and 0.3%, and no other mean moved by more than 0.0004.
+
+**The chips' run (the owner, 2026-12-28: "yes, set up the chip run for the new lock rule"; written before the job).** The setting `pllockrule`, 0 (today) against 2 (X), all else at the defaults. The 18 reviews, both chips, 2 runs each, 72 plays. Each run is scored from its own cycle records: the lock holds from one report to the next, and right and wrong time are as above. A track's value is the mean of its runs. X passes on a chip when all of these hold:
+1. **U**, X − today: the 95% interval above 0.
+2. **Wrong locks:** the share of the judged time that is wrong and locked rises by at most 0.05 (the 18-track mean).
+3. **The two tracks that have no pattern to lock to** (dnb-energetic-breakbeat, dubstep-edm-halftime): each locked at most 10% of the time under X.
+4. **The hits:** drum F and kickR50 with the interval's low end above −0.01, and rep above −0.02.
+5. **The chip keeps up:** no late frame and no audio lost under X that today's rule doesn't have.
+
+False cycles can't be played to a chip, so points 2 and 3 stand in for them. What an always-on lock would score is printed beside U. A pass on both chips goes to the owner as a proposed default.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
