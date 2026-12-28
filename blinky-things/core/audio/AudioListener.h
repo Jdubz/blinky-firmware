@@ -611,11 +611,11 @@ private:
         for (int i = 0; i < tracker_->getOnsetsThisUpdate(); i++) transientLine(now, i);
     }
 
-    // timestampMs is when the onset was heard, never when it was confirmed (owner, 2026-12-27), on the stream's own
-    // clock: what a frame's stream line is stamped with, less the onset's age (0 unless it was held, or its step
-    // caught up on several frames). heldMs is that age, so a delay in the decision stays measurable.
+    // timestampMs is when the onset was heard, never when it was confirmed (owner, 2026-12-27) nor when its frame was
+    // processed. heldMs is what was taken off the time the line goes out: the vote's hold, the frames of a catch-up and
+    // how late the step ran. timestampMs + heldMs is when the line went out.
     void transientLine(uint32_t now, int i) {
-        const uint32_t heldMs = tracker_->getUpdateOnsetAgeMs(i);
+        const uint32_t heldMs = tracker_->getUpdateOnsetHeardAgeMs(i, now);
         // cppcheck-suppress knownConditionTrueFalse  // always room off the nRF52840 (no SerialOut)
         if (!SerialConsole::streamRoom()) {
             // The host isn't reading: skip this data line whole and count it, as the stream
