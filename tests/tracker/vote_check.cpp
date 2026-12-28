@@ -8,10 +8,14 @@
 //             off's differ;
 //   WAIT      the harness exits 0 (invariants held) with picks held, kept late and dropped, none early or flushed;
 //   EARLY     exits 0 with picks early-kept as well, and its quantile warmed up;
+//   MEMORY    --vote-memory=locked and =always exit 0 (every decision the memory's rule, written out again in the
+//             harness), decisions made on repeats and some of them turned; =off's rows are the switch absent's;
 //   NO RS     without the rhythm signals there is no score: wait passes every pick, its rows the switch off's;
-//   MUTANT    the harness built with VV_MUTANT=9 (the vote stepped before the frame's snare step) must fail WAIT.
+//   MUTANT    the harness built with VV_MUTANT=9 (the vote stepped before the frame's snare step) must fail WAIT, and with
+//             VM_MUTANT=1 (--memory-mutant: no gate, a clear score averaged away) must fail MEMORY.
 //   g++ -std=c++17 -O2 -Itests/tracker tests/tracker/vote_check.cpp -o build/vote_check
-//   build/vote_check --harness build/tracker_harness_ubsan [--mutant build/tracker_harness_vv_m9] [--ffmpeg PATH]
+//   build/vote_check --harness build/tracker_harness_ubsan [--mutant build/tracker_harness_vv_m9]
+//     [--memory-mutant build/tracker_harness_vm_m1] [--ffmpeg PATH]
 //     [--corpus corpus/edm] [--track STEM]
 // Exit 0 when every check holds, 1 otherwise.
 
@@ -28,7 +32,7 @@ namespace {
 
 struct Counts {
     long long picks = -1, unmatched = -1, warmup = -1, early = -1, held = -1, keptLate = -1, dropped = -1,
-              flushed = -1, qn = -1;
+              flushed = -1, qn = -1, recalled = -1, changed = -1;
 };
 
 long long field(const std::string& line, const char* k) {
@@ -53,6 +57,8 @@ Counts parse(const std::string& err) {
     c.dropped = field(line, "dropped");
     c.flushed = field(line, "flushed");
     c.qn = field(line, "q_n");
+    c.recalled = field(line, "recalled");
+    c.changed = field(line, "changed");
     return c;
 }
 
@@ -65,7 +71,7 @@ void check(bool ok, const std::string& what) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string harness, mutant, ffmpeg, corpus = "corpus/edm", track = "techno-deep-ambience";
+    std::string harness, mutant, memMutant, ffmpeg, corpus = "corpus/edm", track = "techno-deep-ambience";
     for (int i = 1; i < argc; i++) {
         const std::string k = argv[i];
         if (i + 1 >= argc) {
@@ -75,6 +81,7 @@ int main(int argc, char** argv) {
         const std::string v = argv[++i];
         if (k == "--harness") harness = v;
         else if (k == "--mutant") mutant = v;
+        else if (k == "--memory-mutant") memMutant = v;
         else if (k == "--ffmpeg") ffmpeg = v;
         else if (k == "--corpus") corpus = v;
         else if (k == "--track") track = v;
@@ -131,6 +138,19 @@ int main(int argc, char** argv) {
             check(c.unmatched + c.warmup + c.early + c.held == c.picks, "early: every pick accounted for");
         }
 
+        std::printf("MEMORY\n");
+        const gate::Run m0 = run(harness, "mem_off", {"--vote-memory=off"});
+        check(m0.exitCode == 0 && gate::slurp(tmp + "/mem_off.csv") == ra, "memory off: the switch absent's rows");
+        for (const char* name : {"locked", "always"}) {
+            const std::string tag = std::string("mem_") + name;
+            const gate::Run m = run(harness, tag, {"--verifier-vote=early", std::string("--vote-memory=") + name});
+            check(m.exitCode == 0, tag + ": exit 0, every invariant held" + (m.exitCode ? ": " + m.err.substr(0, 600) : ""));
+            if (m.exitCode != 0) continue;
+            const Counts c = parse(m.err);
+            check(c.recalled > 0 && c.changed > 0 && c.changed < c.recalled, tag + ": decisions on repeats, some turned");
+            check(gate::slurp(tmp + "/" + tag + ".csv") != ra, tag + ": other rows than without it");
+        }
+
         std::printf("NO RHYTHM SIGNALS\n");
         const gate::Run nOff = run(harness, "nrs_off", {"--no-rhythm-signals=1", "--verifier-vote=off"});
         const gate::Run nWait = run(harness, "nrs_wait", {"--no-rhythm-signals=1", "--verifier-vote=wait"});
@@ -144,6 +164,12 @@ int main(int argc, char** argv) {
             const gate::Run m = run(mutant, "mutant", {"--verifier-vote=wait"});
             check(m.exitCode != 0 && m.err.find("verifier vote invariant") != std::string::npos,
                   "mutant 9: the invariants refuse it");
+        }
+        if (!memMutant.empty()) {
+            std::printf("MEMORY MUTANT 1 (no gate: a clear score averaged away)\n");
+            const gate::Run m = run(memMutant, "mem_mutant", {"--verifier-vote=early", "--vote-memory=always"});
+            check(m.exitCode != 0 && m.err.find("verifier vote invariant") != std::string::npos,
+                  "memory mutant 1: the invariants refuse it");
         }
         std::filesystem::remove_all(tmp);
     } catch (const std::exception& ex) {

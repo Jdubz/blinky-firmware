@@ -274,6 +274,8 @@ public:
             // 4e, the onset verifier's vote (plan 5.3g): the setting verifiervote (0 off, 1 late, 2 early)
             out.print(F(",\"verifierVote\":"));
             out.print(a.verifierVote);
+            out.print(F(",\"voteMemory\":"));   // its memory (VoteMemory.h): the setting votememory
+            out.print(a.voteMemory);
             // The shadow record (plan Part C): plshadow (0/1) and its store's heap bytes (0 until it was first on; not in
             // rsBytes: the stream's buffer, outside R6).
             out.print(F(",\"plShadow\":"));

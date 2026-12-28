@@ -1206,7 +1206,8 @@ jobs:
     # 4e's vote on real music (plan 5.3g; tests/tracker/vote_check.cpp): one complete review at -50 dB, the switch
     # absent and early (the default) byte-identical, wait and early with every path taken (held, kept late, dropped; early keeps) and the
     # harness's invariants held under UBSan (every emitted onset; every pick against the verifier's own settlement;
-    # EARLY's quantile against a replica), and mutant 9 (the vote before the snare step) refused by them.
+    # EARLY's quantile against a replica; the vote's memory against its rule written out again), and mutants 9 (the vote
+    # before the snare step) and the memory's 1 (no gate) refused by them.
     - name: 4e verifier vote on a review (invariants; must-fail mutant 9)
       run: |
         g++ -std=c++17 -O2 -Wall -Wextra -Werror -Itests/tracker tests/tracker/vote_check.cpp -o build/vote_check
@@ -1215,9 +1216,12 @@ jobs:
           blinky-things/types/BlinkyAssert.cpp"
         FLAGS="-std=c++17 -DBLINKY_HOST_HARNESS -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 \
           -Iblinky-simulator/include -Iblinky-things"
-        g++ $FLAGS -O2 -DVV_MUTANT=9 $SRCS -o build/tracker_harness_vv_m9
+        g++ $FLAGS -O2 -DVV_MUTANT=9 $SRCS -o build/tracker_harness_vv_m9 & P9=$!
+        g++ $FLAGS -O2 -DVM_MUTANT=1 $SRCS -o build/tracker_harness_vm_m1 & P2=$!
+        wait $P9; wait $P2
         FFMPEG="$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')"
-        build/vote_check --harness build/tracker_harness_ubsan --mutant build/tracker_harness_vv_m9 --ffmpeg "$FFMPEG"
+        build/vote_check --harness build/tracker_harness_ubsan --mutant build/tracker_harness_vv_m9 \
+          --memory-mutant build/tracker_harness_vm_m1 --ffmpeg "$FFMPEG"
 
     # H2's synthetic known answers (plan 5.3h; tests/tracker/tatum_period_scene.cpp): the 3-3-2 kick with 16th hats,
     # where today's period is cross-family and H2 (beat) puts whole beats in force; the same kicks bare, where the

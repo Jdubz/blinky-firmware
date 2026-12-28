@@ -1453,6 +1453,7 @@ void SerialConsole::restoreDefaults() {
         // Shared onset picker + gates (runtime only, OnsetDetector.h)
         audioCtrl_->onsetPatternBias = AudioTracker::ONSET_PATTERN_BIAS_DEFAULT;
         audioCtrl_->verifierVote = VerifierVote::DEFAULT_MODE;                      // plan 5.3g (runtime only)
+        audioCtrl_->voteMemory = VoteMemory::OFF;                                   // plan 5.3g (runtime only)
         audioCtrl_->onsetMaxFrames = AudioTracker::ONSET_MAX_FRAMES_DEFAULT;
         audioCtrl_->onsetMinGapFrames = AudioTracker::ONSET_MIN_GAP_FRAMES_DEFAULT;
         audioCtrl_->fluxAverageFrames = FluxOnsetDetector::AVERAGE_FRAMES_DEFAULT;

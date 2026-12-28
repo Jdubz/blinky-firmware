@@ -293,6 +293,7 @@ int usage() {
         "  --slot-cache=off|add|replace|mem [--slot-clear-on-switch=1] [--slot-dump=PATH]  4b's slot cache (plan 5.3d)\n"
         "  --bias-q=off|q|qpb  4d: the pattern bias scaled by Q, shaped by S3's p_b with qpb (plan 5.3e)\n"
         "  --verifier-vote=off|wait|early  4e: the onset verifier as a vote (plan 5.3g)\n"
+        "  --vote-memory=off|locked|always|placebo  the vote's memory of the bars before (placebo: at 0.382 bars)\n"
         "  --phase-s5=off|on|events [--phase-s5-dump=PATH]  4f: the phase correction weighted by S5 (plan 5.3f)\n"
         "  --tatum-period=off|beat|period [--tatum-period-dump=PATH]  H2: the hi-hat grid as period evidence (plan 5.3h)\n");
     return 2;
