@@ -247,6 +247,7 @@ public:
     void setPatternLockVariant(uint8_t v) { pl_.setVariant(v); }
     void setPatternLockMemBias(uint8_t b) { pl_.setMemBias(b); }
     void setPatternLockOff(int n) { pl_.setLockOff(n); }
+    void setPatternLockRule(uint8_t r) { pl_.setLockRule(r); }
     // Part C's Design 1, the bar-cycle filter for K_soft's cycle (BarCycle.h; the setting barcycle, off by default):
     // the switch, a decision's families, and each frame's step of the spread fold (scratch as onCycle's).
     void setBarCycle(bool on) { pl_.setBarCycle(on); }
