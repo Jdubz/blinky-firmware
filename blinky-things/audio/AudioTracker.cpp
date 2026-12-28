@@ -190,14 +190,14 @@ const AudioControl& AudioTracker::update(float dt) {
         spectral_.process();
         spectralCost_.add(costUs(costNow() - tSpectral), time_.millis());
         BLINKY_HOST_COST(HostCost::FRAME);
-        // When this frame completed: the samples still waiting behind it (already there when
-        // update() started) arrived after it, at the sample rate.
-        currentFrameEndUs_ = updateStartUs_ - static_cast<uint32_t>(
-            static_cast<uint64_t>(samplesBudget) * 1000000ULL /
-            static_cast<uint32_t>(SpectralConstants::SAMPLE_RATE));
         // Absolute mic-sample index at which this window ended. Shared
         // timeline with the record stream (RecordStream).
         const uint32_t frameEnd = mic_.getExternalReadIndex();
+        // When this frame's last sample arrived: now, less the audio heard since (on the mic's sample count, so not
+        // later when update() runs late).
+        currentFrameEndUs_ = time_.micros() - static_cast<uint32_t>(
+            static_cast<uint64_t>(mic_.samplesHeardSince(frameEnd, time_.millis())) * 1000000ULL /
+            static_cast<uint32_t>(SpectralConstants::SAMPLE_RATE));
         // Real time this frame covers on the sample clock (#261): one frame
         // normally, more when an overrun dropped samples inside it. The
         // phase advances by this, so dropped audio doesn't put the beat
