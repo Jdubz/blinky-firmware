@@ -32,6 +32,7 @@
 #include "blinky_scoring/pattern_lock_score.h"
 #include "consistency.h"
 #include "gate_io.h"
+#include "lock_rule.h"
 #include "pcm_replay.h"
 #include "pl_cycles.h"
 #include "study_stats.h"
@@ -40,9 +41,9 @@
 namespace fs = std::filesystem;
 namespace bs = blinky_scoring;
 
-constexpr double FPS = 62.5, LEVEL_DB = -50.0, WARM_S = 10.0, STEP_S = 0.25, AHEAD_S = 4.0, TOL_S = 0.05;
-constexpr double RIGHT = 0.5, WRONG = 0.0, DOWN = 0.05;
-constexpr int MIN_PRED = 3, MAX_DOWN = 3, RULES = 3, PHASES = 4;
+constexpr double FPS = 62.5, LEVEL_DB = -50.0, WARM_S = 10.0;
+constexpr double DOWN = 0.05;
+constexpr int MAX_DOWN = 3, RULES = 3, PHASES = 4;
 constexpr double FALSE_CYCLES[] = {1.777, 3.46}, FALSE_MAX = 0.05;
 const char* const NAME[RULES] = {"today", "strict", "scored"};
 const char* const METRIC[] = {"drumF", "kickR50", "rep", "repS"};
@@ -65,10 +66,6 @@ struct Track {
     std::string err;
 };
 
-static bool nearAny(const std::vector<double>& v, double t) {
-    const auto it = std::lower_bound(v.begin(), v.end(), t - TOL_S);
-    return it != v.end() && *it <= t + TOL_S;
-}
 static std::vector<Ev> readLog(const std::string& path) {
     std::vector<Ev> e;
     std::ifstream in(path);
@@ -146,37 +143,13 @@ static void theLock(Track& t, const std::vector<Ev>& log) {
     }
     std::vector<double> p;
     for (double x : r[0].pred) p.push_back(x / FPS + t.shift - plc::KICK_EVENT_S);
-    double nR = 0, nW = 0, onR[RULES] = {0}, onW[RULES] = {0};
     const double end = std::min(static_cast<double>(r[0].on.size()) / FPS + t.shift, t.trackS);
-    for (double at = WARM_S; at + t.shift + AHEAD_S <= end; at += STEP_S) {
-        const double lo = at + t.shift, hi = lo + AHEAD_S;
-        if (std::none_of(t.labels.begin(), t.labels.end(), [&](double x) { return x >= lo && x < hi; })) continue;
-        int n = 0, ok = 0;
-        for (double x : p) {
-            if (x < lo || x >= hi) continue;
-            const bool hit = nearAny(t.labels, x);
-            if (!hit && nearAny(t.minor, x)) continue;
-            n++;
-            ok += hit;
-        }
-        if (n < MIN_PRED) continue;
-        double c = 0;
-        const int G = 1000;
-        for (int g = 0; g < G; g++) c += nearAny(t.labels, lo + (g + 0.5) * AHEAD_S / G);
-        c /= G;
-        if (c >= 1) continue;
-        const double skill = (static_cast<double>(ok) / n - c) / (1 - c);
-        const size_t i = static_cast<size_t>(at * FPS);
-        if (skill >= RIGHT) { nR++; for (int k = 0; k < RULES; k++) onR[k] += r[k].on[i]; }
-        else if (skill <= WRONG) { nW++; for (int k = 0; k < RULES; k++) onW[k] += r[k].on[i]; }
-    }
-    if (nR + nW == 0) throw std::runtime_error("no judged time");
-    t.right = nR / (nR + nW);
-    t.wrong = 1 - t.right;
     for (int k = 0; k < RULES; k++) {
-        t.U[k] = (onR[k] - onW[k]) / (nR + nW);
-        t.onRight[k] = nR ? onR[k] / nR : NAN;
-        t.onWrong[k] = nW ? onW[k] / nW : NAN;
+        const lockrule::Judged u = lockrule::judge(p, t.labels, t.minor, t.shift + WARM_S, end, [&](double x) {
+            return r[k].on[static_cast<size_t>((x - t.shift) * FPS)] != 0;
+        });
+        t.right = u.right, t.wrong = 1 - u.right;
+        t.U[k] = u.U, t.onRight[k] = u.onRight, t.onWrong[k] = u.onWrong;
         const double beat = t.truth->grid.beat_s * FPS;
         for (double m : FALSE_CYCLES)
             for (int q = 0; q < PHASES; q++) t.falseOn[k] += onShare(replay(log, k, m * beat, q * m * beat / PHASES)) / (2 * PHASES);
