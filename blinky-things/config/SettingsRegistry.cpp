@@ -1,4 +1,5 @@
 #include "SettingsRegistry.h"
+#include "../types/FiniteBits.h"
 #include <string.h>
 #include <stdlib.h>
 #include "../types/BlinkyAssert.h"
@@ -61,7 +62,7 @@ bool SettingsRegistry::registerUint8(const char* name, uint8_t* value, const cha
                                       const char* desc, uint8_t minVal, uint8_t maxVal,
                                       SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::UINT8, value,
-                 (float)minVal, (float)maxVal, onChange};
+                 (float)minVal, (float)maxVal, onChange, false};
     return registerSetting(s);
 }
 
@@ -69,7 +70,7 @@ bool SettingsRegistry::registerInt8(const char* name, int8_t* value, const char*
                                      const char* desc, int8_t minVal, int8_t maxVal,
                                      SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::INT8, value,
-                 (float)minVal, (float)maxVal, onChange};
+                 (float)minVal, (float)maxVal, onChange, false};
     return registerSetting(s);
 }
 
@@ -77,7 +78,7 @@ bool SettingsRegistry::registerUint16(const char* name, uint16_t* value, const c
                                        const char* desc, uint16_t minVal, uint16_t maxVal,
                                        SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::UINT16, value,
-                 (float)minVal, (float)maxVal, onChange};
+                 (float)minVal, (float)maxVal, onChange, false};
     return registerSetting(s);
 }
 
@@ -85,7 +86,7 @@ bool SettingsRegistry::registerUint32(const char* name, uint32_t* value, const c
                                        const char* desc, uint32_t minVal, uint32_t maxVal,
                                        SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::UINT32, value,
-                 (float)minVal, (float)maxVal, onChange};
+                 (float)minVal, (float)maxVal, onChange, false};
     return registerSetting(s);
 }
 
@@ -93,14 +94,14 @@ bool SettingsRegistry::registerFloat(const char* name, float* value, const char*
                                       const char* desc, float minVal, float maxVal,
                                       SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::FLOAT, value,
-                 minVal, maxVal, onChange};
+                 minVal, maxVal, onChange, false};
     return registerSetting(s);
 }
 
 bool SettingsRegistry::registerBool(const char* name, bool* value, const char* category,
                                      const char* desc, SettingCallback onChange) {
     Setting s = {name, category, desc, SettingType::BOOL, value,
-                 0.0f, 1.0f, onChange};
+                 0.0f, 1.0f, onChange, false};
     return registerSetting(s);
 }
 
@@ -164,49 +165,28 @@ SettingsRegistry::SetResult SettingsRegistry::setValue(Setting* s, const char* v
     bool boolVal;
     uint32_t bits = 0;  // the new value, in its low bytes (storeBits)
 
+    // A value outside the setting's range is refused, never moved to the nearest bound.
     switch (s->type) {
-        case SettingType::UINT8: {
+        case SettingType::UINT8:
+        case SettingType::INT8:
+        case SettingType::UINT16:
             if (!parseInt(valueStr, intVal)) return SetResult::Invalid;
-            const uint8_t v = (uint8_t)constrain(intVal, (int32_t)s->minVal, (int32_t)s->maxVal);
-            memcpy(&bits, &v, sizeof(v));
+            if (intVal < (int32_t)s->minVal || intVal > (int32_t)s->maxVal) return SetResult::OutOfRange;
+            memcpy(&bits, &intVal, valueBytes(s->type));  // little-endian: the low bytes
             break;
-        }
-        case SettingType::INT8: {
-            if (!parseInt(valueStr, intVal)) return SetResult::Invalid;
-            const int8_t v = (int8_t)constrain(intVal, (int32_t)s->minVal, (int32_t)s->maxVal);
-            memcpy(&bits, &v, sizeof(v));
+        case SettingType::UINT32:
+            if (!parseUint32(valueStr, bits)) return SetResult::Invalid;
+            if (bits < (uint32_t)s->minVal || bits > (uint32_t)s->maxVal) return SetResult::OutOfRange;
             break;
-        }
-        case SettingType::UINT16: {
-            if (!parseInt(valueStr, intVal)) return SetResult::Invalid;
-            const uint16_t v = (uint16_t)constrain(intVal, (int32_t)s->minVal, (int32_t)s->maxVal);
-            memcpy(&bits, &v, sizeof(v));
-            break;
-        }
-        case SettingType::UINT32: {
-            uint32_t uintVal;
-            if (!parseUint32(valueStr, uintVal)) return SetResult::Invalid;
-            // Use manual min/max to avoid signed/unsigned issues
-            uint32_t minU = (uint32_t)s->minVal;
-            uint32_t maxU = (uint32_t)s->maxVal;
-            if (uintVal < minU) uintVal = minU;
-            if (uintVal > maxU) uintVal = maxU;
-            bits = uintVal;
-            break;
-        }
         case SettingType::FLOAT:
-            if (!parseFloat(valueStr, floatVal)) return SetResult::Invalid;
-            floatVal = constrain(floatVal, s->minVal, s->maxVal);
+            if (!parseFloat(valueStr, floatVal) || !finiteBits(floatVal)) return SetResult::Invalid;
+            if (floatVal < s->minVal || floatVal > s->maxVal) return SetResult::OutOfRange;
             memcpy(&bits, &floatVal, sizeof(floatVal));
             break;
-
         case SettingType::BOOL:
             if (!parseBool(valueStr, boolVal)) return SetResult::Invalid;
             memcpy(&bits, &boolVal, sizeof(boolVal));
             break;
-
-        default:
-            return SetResult::Invalid;
     }
 
     if (!storeBits(*s, bits)) return SetResult::Refused;
@@ -323,6 +303,16 @@ bool SettingsRegistry::handleCommand(const char* cmd) {
             // The audio listener's mailbox is full: it is stalled or far behind.
             out_->print(F("[ERROR] audio listener busy, not applied: "));
             out_->println(nameBuf);
+        } else if (r == SetResult::OutOfRange) {
+            out_->print(F("[ERROR] out of range, not applied: "));
+            out_->print(nameBuf);
+            out_->print(F(" = "));
+            out_->print(valueBuf);
+            out_->print(F(" (range "));
+            out_->print(s->minVal);
+            out_->print(F(" to "));
+            out_->print(s->maxVal);
+            out_->println(F(")"));
         } else {
             out_->print(F("Invalid value: "));
             out_->println(valueBuf);
@@ -532,8 +522,9 @@ const char* SettingsRegistry::typeString(SettingType t) {
         case SettingType::UINT32: return "uint32";
         case SettingType::FLOAT:  return "float";
         case SettingType::BOOL:   return "bool";
-        default:                  return "unknown";
     }
+    BLINKY_ASSERT(false, "SettingsRegistry: unhandled SettingType");
+    return "invalid";
 }
 
 // Helper to print a single setting as JSON object (without leading comma)

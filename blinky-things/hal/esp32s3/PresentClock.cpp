@@ -7,6 +7,7 @@
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
 #include "../../core/diag/PresentStats.h"
 #include "../../render/RenderClock.h"
+#include "../../types/BlinkyAssert.h"
 
 namespace esp32s3 {
 
@@ -58,7 +59,7 @@ bool PresentClock::begin(PresentHook hook) {
     return true;
 }
 
-void PresentClock::waitRenderSlot() {
+bool PresentClock::waitRenderSlot() {
     // The lead for the coming slots, from the measured render time (see kLeadStartUs).
     const uint32_t peak = PresentStats::renderPeakUs();
     if (peak) {
@@ -69,13 +70,9 @@ void PresentClock::waitRenderSlot() {
         PresentStats::noteLead(lead);
     }
     if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)) == 0) {
-        // The clock stopped: render anyway, for now (a frozen slot time would stop every
-        // animation's clock too), and say so once: presents have stopped, the LEDs hold.
-        if (waitTimeouts_++ == 0) {
-            BLINKY_SERIAL.println(F("[ERROR] PresentClock: no render event for 100 ms (the frame clock stopped): rendering on the loop's own time, frames not presented"));
-        }
-        RenderClock::setSlot(static_cast<uint64_t>(esp_timer_get_time()));
-        return;
+        waitTimeouts_++;
+        BLINKY_ASSERT_ONCE(false, "PresentClock: no render event for 100 ms (the frame clock stopped)");
+        return false;
     }
     // A render woken for a slot whose present time has already passed (the loop reached its
     // wait late, after the event fired): render for the next slot instead. Rendering for a
@@ -88,6 +85,7 @@ void PresentClock::waitRenderSlot() {
         pastSlotWakes_++;
     }
     RenderClock::setSlot(slotUs);
+    return true;
 }
 
 bool PresentClock::onAlarm(gptimer_handle_t timer, const gptimer_alarm_event_data_t* edata, void*) {

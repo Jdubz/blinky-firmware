@@ -26,13 +26,13 @@ SerialOut& SerialOut::instance() {
     return out;
 }
 
-void SerialOut::begin() {
-    if (drainTask_ != nullptr) return;
+bool SerialOut::begin() {
+    if (drainTask_ != nullptr) return true;
     SemaphoreHandle_t m = xSemaphoreCreateMutex();
     SemaphoreHandle_t sp = xSemaphoreCreateBinary();
     if (m == nullptr || sp == nullptr) {
-        Serial.println(F("[FALLBACK] SerialOut: no semaphores; USB serial writes stay blocking (#23)"));
-        return;
+        Serial.println(F("[ERROR] SerialOut: no semaphores"));
+        return false;
     }
     mutex_ = m;
     space_ = sp;
@@ -41,10 +41,11 @@ void SerialOut::begin() {
     // (vTaskDelay each iteration), and the loop preempts it the moment it
     // wakes. It blocks on task notifications, so it costs nothing idle.
     if (!rt::start<rt::TaskId::SerialOut>(drainMain, this, &h)) {
-        Serial.println(F("[FALLBACK] SerialOut: drain task not started; USB serial writes stay blocking (#23)"));
-        return;
+        Serial.println(F("[ERROR] SerialOut: drain task not started"));
+        return false;
     }
     drainTask_ = h;  // last: writers switch to the ring from here on
+    return true;
 }
 
 size_t SerialOut::write(const uint8_t* data, size_t size) {

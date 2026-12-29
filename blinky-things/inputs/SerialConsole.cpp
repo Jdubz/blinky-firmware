@@ -272,7 +272,7 @@ void SerialConsole::registerTrackerSettings() {
 
     // Tempo range
     settings_.registerFloat("bpmmin", &audioCtrl_->bpmMin, "tracker",
-        "Minimum detectable BPM", 10.0f, 120.0f, onParamChanged);
+        "Minimum detectable BPM", 10.0f, 119.0f, onParamChanged);
     settings_.registerFloat("bpmmax", &audioCtrl_->bpmMax, "tracker",
         "Maximum detectable BPM", 120.0f, 240.0f, onParamChanged);
     // (rayleighBpm + combFeedback removed v80 — comb filter bank removed)
@@ -601,8 +601,6 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
 #ifdef BLINKY_PLATFORM_NRF52840
         src.recordTask = recordStream_ ? recordStream_->senderTask() : nullptr;
 #endif
-        extern bool ledModeDegraded;  // the sketch's, from LedFactory::create()
-        src.ledDegraded = ledModeDegraded;
         src.resetReason = resetReason_;
         src.lastFault = platform::FaultCapture::last();
         DeviceInfo::printJson(out_, src);
@@ -885,9 +883,7 @@ bool SerialConsole::handleTestCommand(const char* cmd) {
             out_.println(F(",\"error\":\"no device config: strand count unknown\"}"));
             return true;
         }
-        // A degraded multi-strand init (LedFactory) runs every pixel on one strand while the config keeps ledPin2.
-        extern bool ledModeDegraded;  // the sketch's, from LedFactory::create()
-        const int strands = (configStorage_->getDeviceConfig().ledPin2 != 0 && !ledModeDegraded) ? 2 : 1;
+        const int strands = configStorage_->getDeviceConfig().ledPin2 != 0 ? 2 : 1;
         const int perStrand = (m.getTotalPixels() + strands - 1) / strands;
         out_.print(F(",\"pixels\":"));
         out_.print(m.getTotalPixels());
@@ -1144,7 +1140,7 @@ bool SerialConsole::handleConfigCommand(const char* cmd) {
     if (strcmp(cmd, "load") == 0) {
         if (configStorage_ && fireGenerator_ && waterGenerator_ && plasmaGenerator_ && mic_) {
             // Generators and audio alike, at the listener's frame boundary (the loop waits).
-            const bool ok = onListener([](void* c) {
+            const bool ok = configStorage_->settingsInRange() && onListener([](void* c) {
                 SerialConsole* self = static_cast<SerialConsole*>(c);
                 self->configStorage_->loadConfiguration(
                     self->fireGenerator_->getParamsMutable(),

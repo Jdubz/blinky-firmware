@@ -1,4 +1,5 @@
 #include "ConfigStorage.h"
+#include "StoredRanges.h"
 #include "../inputs/SerialConsole.h"
 #include "../audio/AudioTracker.h"
 #include "../types/BlinkyAssert.h"
@@ -302,83 +303,24 @@ void ConfigStorage::end() {
     Backend::end();  // ESP32-S3: closes the NVS handle (`reboot`, after flushPendingSave())
 }
 
+bool ConfigStorage::settingsInRange() const {
+    const bool ok = storedSettingsInRange(data_, [](const char* name, float v, float lo, float hi) {
+        BLINKY_SERIAL.print(F("[ERROR] stored setting out of range: "));
+        BLINKY_SERIAL.print(name);
+        BLINKY_SERIAL.print(F(" = "));
+        BLINKY_SERIAL.print(v, 4);
+        BLINKY_SERIAL.print(F(" (range "));
+        BLINKY_SERIAL.print(lo, 3);
+        BLINKY_SERIAL.print(F(" to "));
+        BLINKY_SERIAL.print(hi, 3);
+        BLINKY_SERIAL.println(F(")"));
+    });
+    BLINKY_ASSERT(ok, "ConfigStorage: a stored setting is out of range");
+    return ok;
+}
+
 void ConfigStorage::loadConfiguration(FireParams& fireParams, WaterParams& waterParams, PlasmaGlobeParams& plasmaParams,
                                       AdaptiveMic& mic, AudioTracker* tracker) {
-    // Validation helpers — clamp individual bad params to nearest bound.
-    // Preserves all other settings instead of wiping everything.
-    int fixedCount = 0;
-
-    // Out-of-range stored config values are configuration corruption — flash
-    // bit-rot, downgrade across an incompatible schema, or a bad save path.
-    // Always log at ERROR (no opt-out) and bump the global error counter so
-    // the corruption shows up in `show errors` even when WARN is gated off.
-    // Clamp is the recovery path so the device boots with usable values; it
-    // is not the silent-fallback path. See CLAUDE.md "No Silent Fallbacks".
-    auto validateFloat = [&](float& value, float min, float max, const __FlashStringHelper* name) {
-        if (value < min || value > max) {
-            float clamped = value < min ? min : max;
-            BLINKY_SERIAL.print(F("[ERROR] Corrupt config "));
-            BLINKY_SERIAL.print(name);
-            BLINKY_SERIAL.print(F(": "));
-            BLINKY_SERIAL.print(value);
-            BLINKY_SERIAL.print(F(" out of ["));
-            BLINKY_SERIAL.print(min);
-            BLINKY_SERIAL.print(F(", "));
-            BLINKY_SERIAL.print(max);
-            BLINKY_SERIAL.print(F("], clamped to "));
-            BLINKY_SERIAL.println(clamped);
-            BlinkyAssert::failCount++;
-            value = clamped;
-            fixedCount++;
-        }
-    };
-
-    // Macro-based integer validator — works with uint8_t, uint16_t, uint32_t
-    // (lambdas can't be templated in C++11)
-    // Integer counterpart to validateFloat above. Same loud-failure rules:
-    // ERROR-level log (no opt-out), bumps BlinkyAssert::failCount, then clamps
-    // so the device still boots. See CLAUDE.md "No Silent Fallbacks".
-    #define VALIDATE_INT(value, lo, hi, name) do { \
-        if ((value) < (lo) || (value) > (hi)) { \
-            auto _clamped = (value) < (lo) ? (lo) : (hi); \
-            BLINKY_SERIAL.print(F("[ERROR] Corrupt config ")); \
-            BLINKY_SERIAL.print(name); \
-            BLINKY_SERIAL.print(F(": ")); \
-            BLINKY_SERIAL.print(value); \
-            BLINKY_SERIAL.print(F(" out of [")); \
-            BLINKY_SERIAL.print(lo); \
-            BLINKY_SERIAL.print(F(", ")); \
-            BLINKY_SERIAL.print(hi); \
-            BLINKY_SERIAL.print(F("], clamped to ")); \
-            BLINKY_SERIAL.println(_clamped); \
-            BlinkyAssert::failCount++; \
-            (value) = _clamped; \
-            fixedCount++; \
-        } \
-    } while(0)
-
-    // Validate critical parameters - if out of range, use defaults
-    validateFloat(data_.fire.baseSpawnChance, 0.0f, 1.0f, F("baseSpawnChance"));
-    validateFloat(data_.fire.audioSpawnBoost, 0.0f, 2.0f, F("audioSpawnBoost"));
-
-    // Validate window/range normalization parameters
-    validateFloat(data_.mic.peakTau, 0.5f, 10.0f, F("peakTau"));
-    validateFloat(data_.mic.releaseTau, 1.0f, 30.0f, F("releaseTau"));
-
-    // (StoredMusicParams validation removed v76 — 174 lines of dead validation for
-    //  CBSS, Bayesian, octave, spectral, noise estimation params. See git history.)
-
-    if (fixedCount > 0) {
-        BLINKY_SERIAL.print(F("[WARN] Fixed "));
-        BLINKY_SERIAL.print(fixedCount);
-        BLINKY_SERIAL.println(F(" bad config param(s) (other settings preserved)"));
-    }
-
-    // Debug: show loaded values
-    if (SerialConsole::getGlobalLogLevel() >= LogLevel::DEBUG) {
-        BLINKY_SERIAL.print(F("[DEBUG] baseSpawnChance=")); BLINKY_SERIAL.println(data_.fire.baseSpawnChance, 2);
-    }
-
     fireParams.baseSpawnChance = data_.fire.baseSpawnChance;
     fireParams.audioSpawnBoost = data_.fire.audioSpawnBoost;
     fireParams.windVariation = data_.fire.windVariation;
@@ -426,13 +368,6 @@ void ConfigStorage::loadConfiguration(FireParams& fireParams, WaterParams& water
     waterParams.maxParticles = data_.water.maxParticles;
 
     // === PLASMA GLOBE PARAMETERS ===
-    validateFloat(data_.plasma.backgroundDim, 0.0f, 0.1f, F("p_bgdim"));
-    validateFloat(data_.plasma.orbBrightness, 0.0f, 1.0f, F("p_orbbright"));
-    validateFloat(data_.plasma.orbRadius, 0.05f, 0.5f, F("p_orbradius"));
-    validateFloat(data_.plasma.driftSpeed, 0.001f, 0.1f, F("p_driftspeed"));
-    validateFloat(data_.plasma.pulseDecay, 0.8f, 0.99f, F("p_pulsedecay"));
-    validateFloat(data_.plasma.pulseBrightness, 0.0f, 1.0f, F("p_pulsebright"));
-    validateFloat(data_.plasma.pulseExpand, 0.0f, 1.0f, F("p_pulseexpand"));
 
     plasmaParams.backgroundDim = data_.plasma.backgroundDim;
     plasmaParams.orbBrightness = data_.plasma.orbBrightness;
@@ -448,42 +383,6 @@ void ConfigStorage::loadConfiguration(FireParams& fireParams, WaterParams& water
 
     // AudioTracker params (v74)
     if (tracker) {
-        // Validate tracker params
-        validateFloat(data_.tracker.bpmMin, 10.0f, 120.0f, F("tracker.bpmMin"));
-        validateFloat(data_.tracker.bpmMax, 120.0f, 240.0f, F("tracker.bpmMax"));
-        // Cross-field: ensure bpmMin < bpmMax after individual clamping
-        if (data_.tracker.bpmMin >= data_.tracker.bpmMax) {
-            data_.tracker.bpmMin = 15.0f;
-            data_.tracker.bpmMax = 200.0f;
-            fixedCount++;
-        }
-        validateFloat(data_.tracker.tempoSmoothing, 0.5f, 0.99f, F("tracker.tempoSmooth"));
-        validateFloat(data_.tracker.activationThreshold, 0.0f, 1.0f, F("tracker.actThresh"));
-        validateFloat(data_.tracker.pulseOnsetFloor, 0.0f, 1.0f, F("tracker.pulseOnsetFloor"));
-        validateFloat(data_.tracker.odfContrast, 0.1f, 4.0f, F("tracker.odfContrast"));
-        validateFloat(data_.tracker.fluxPeakWeight, 0.0f, 1.0f, F("tracker.fluxPeakWeight"));
-        validateFloat(data_.tracker.odfPeakHoldDecay, 0.5f, 0.99f, F("tracker.odfPkDecay"));
-        validateFloat(data_.tracker.energyMicWeight, 0.0f, 1.0f, F("tracker.eMicW"));
-        validateFloat(data_.tracker.energyMelWeight, 0.0f, 1.0f, F("tracker.eMelW"));
-        validateFloat(data_.tracker.energyOdfWeight, 0.0f, 1.0f, F("tracker.eOdfW"));
-        validateFloat(data_.tracker.plpActivation, 0.0f, 1.0f, F("tracker.plpAct"));
-        validateFloat(data_.tracker.plpConfAlpha, 0.01f, 0.5f, F("tracker.plpConfAlpha"));
-        validateFloat(data_.tracker.plpNovGain, 0.1f, 5.0f, F("tracker.plpNovGain"));
-        validateFloat(data_.tracker.plpSignalFloor, 0.01f, 0.5f, F("tracker.plpSigFloor"));
-        validateFloat(data_.tracker.plpVarianceSens, 0.0f, 50.0f, F("tracker.plpVarSens"));
-        validateFloat(data_.tracker.plpDecayRate, 0.05f, 1.0f, F("tracker.plpDecay"));
-        validateFloat(data_.tracker.bassFluxWeight, 0.0f, 1.0f, F("tracker.bassFluxW"));
-        validateFloat(data_.tracker.midFluxWeight, 0.0f, 1.0f, F("tracker.midFluxW"));
-        validateFloat(data_.tracker.highFluxWeight, 0.0f, 1.0f, F("tracker.highFluxW"));
-        VALIDATE_INT(data_.tracker.acfPeriodMs, 50, 500, F("tracker.acfPeriod"));
-
-        // Pattern slot cache (v82)
-        validateFloat(data_.tracker.slotSwitchThreshold, 0.50f, 0.95f, F("tracker.slotSwitch"));
-        validateFloat(data_.tracker.slotNewThreshold, 0.20f, 0.60f, F("tracker.slotNew"));
-        validateFloat(data_.tracker.slotUpdateRate, 0.05f, 0.40f, F("tracker.slotUpdate"));
-        validateFloat(data_.tracker.slotSaveMinConf, 0.20f, 0.80f, F("tracker.slotSaveConf"));
-        validateFloat(data_.tracker.slotSeedBlend, 0.30f, 0.95f, F("tracker.slotSeedBlend"));
-
         // Copy to AudioTracker
         tracker->bpmMin = data_.tracker.bpmMin;
         tracker->bpmMax = data_.tracker.bpmMax;
@@ -517,7 +416,6 @@ void ConfigStorage::loadConfiguration(FireParams& fireParams, WaterParams& water
         tracker->slotSeedBlend = data_.tracker.slotSeedBlend;
     }
 
-    #undef VALIDATE_INT
 }
 
 void ConfigStorage::saveConfiguration(const FireParams& fireParams, const WaterParams& waterParams, const PlasmaGlobeParams& plasmaParams,

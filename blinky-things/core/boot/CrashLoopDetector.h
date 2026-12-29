@@ -5,6 +5,7 @@
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
 #include "../../inputs/SerialLine.h"  // run-time lines: one write each
 #include "../rt/Tasks.h"              // the clear task's row: rt::TaskId::CrashClear
+#include "../../types/BlinkyAssert.h"
 
 /**
  * CrashLoopDetector — the crash-loop policy, written once for both platforms
@@ -161,24 +162,18 @@ public:
     static void tickStable(uint32_t nowMs) {
         if (stableMarked_ || clearStarted_) return;
         if (nowMs < STABLE_UPTIME_MS) return;
-        if (static_cast<int32_t>(nowMs - nextSyncAttemptMs_) < 0) return;
+        if (static_cast<int32_t>(nowMs - nextAttemptMs_) < 0) return;
         clearStarted_ = true;
         if (flashCounter_ == 0) {  // nothing to write
             stableMarked_ = true;
             logCleared();
             return;
         }
-        if (!rt::start<rt::TaskId::CrashClear>(clearTaskMain, nullptr, nullptr)) {
-            BLINKY_SERIAL.println(F("[FALLBACK] RebootFrequencyCounter: clear task not started, "
-                                    "clearing on the loop (it stalls frames, blinky-firmware#4)"));
-            if (Counter::write(0)) {
-                flashCounter_ = 0;
-                stableMarked_ = true;
-                logCleared();
-            } else {
-                clearStarted_ = false;  // retry, at most once a CLEAR_RETRY_MS
-                nextSyncAttemptMs_ = nowMs + CLEAR_RETRY_MS;
-            }
+        const bool started = rt::start<rt::TaskId::CrashClear>(clearTaskMain, nullptr, nullptr);
+        BLINKY_ASSERT(started, "RebootFrequencyCounter: clear task not started, the count stays; retried");
+        if (!started) {
+            clearStarted_ = false;
+            nextAttemptMs_ = nowMs + CLEAR_RETRY_MS;
         }
     }
 
@@ -219,7 +214,7 @@ private:
     // What this boot left in storage. tickStable() skips the clear when it's 0.
     static volatile uint8_t flashCounter_;
     static uint32_t lastResetReason_;
-    static uint32_t nextSyncAttemptMs_;  // the on-loop fallback's next try
+    static uint32_t nextAttemptMs_;  // when to try starting the clear task again
 };
 
 template <class C, class R, class V>
@@ -235,4 +230,4 @@ volatile uint8_t CrashLoopDetector<C, R, V>::flashCounter_ = 0;
 template <class C, class R, class V>
 uint32_t CrashLoopDetector<C, R, V>::lastResetReason_ = 0;
 template <class C, class R, class V>
-uint32_t CrashLoopDetector<C, R, V>::nextSyncAttemptMs_ = 0;
+uint32_t CrashLoopDetector<C, R, V>::nextAttemptMs_ = 0;

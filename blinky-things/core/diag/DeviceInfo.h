@@ -45,7 +45,6 @@ public:
         AudioTracker* audio = nullptr;
         const BleNus* nus = nullptr;          // "ble": empty without a BLE stack
         TaskHandle_t recordTask = nullptr;    // "recStackFree": the record sender, while it runs
-        bool ledDegraded = false;             // "ledMode" (LedFactory)
         uint32_t resetReason = 0;             // RESETREAS bits (RebootFrequencyCounter)
         const FaultRecord* lastFault = nullptr;   // "lastFault": the fault before this boot
     };
@@ -97,14 +96,7 @@ public:
             if (cfg.ledPin2 != 0) {
                 out.print(F(",\"ledPin2\":"));
                 out.print(cfg.ledPin2);
-                // ledMode signals whether the multi-strand path is live or
-                // whether init fell back to single-strand on ledPin only —
-                // surfaced so fleet tooling can flag a sealed device whose
-                // LED layout doesn't match its config without log triage
-                // (PR #139 review).
-                out.print(F(",\"ledMode\":\""));
-                out.print(src.ledDegraded ? F("degraded") : F("multistrand"));
-                out.print(F("\""));
+                out.print(F(",\"ledMode\":\"multistrand\""));
             }
             out.print(F(",\"configured\":true}"));
         } else {
