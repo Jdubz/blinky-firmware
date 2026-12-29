@@ -30,10 +30,8 @@ public:
           n1_(strand1 ? strand1->numPixels() : 0),
           n2_(strand2 ? strand2->numPixels() : 0) {
         if (s1_ == nullptr || s2_ == nullptr) {
-            // The .ino path is required to fall back to single-strand on
-            // strand-alloc failure rather than wrapping nulls. Reaching
-            // here means the caller missed that check — refuse to run
-            // silently with broken pixel routing.
+            // LedFactory makes no strip when a strand's allocation fails, and setup() halts on that.
+            // Reaching here means a caller missed the check: refuse to run with broken pixel routing.
             Serial.println(F("[FATAL] CompositeLedStrip constructed with null strand — halting"));
             Serial.flush();
             while (true) { /* halt */ }
