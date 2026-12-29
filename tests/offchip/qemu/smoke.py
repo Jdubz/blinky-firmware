@@ -39,6 +39,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from emu_common import check_console, elf_symbols  # noqa: E402
 
+# The emulated chip starts with no config: the first boot is safe mode (no LEDs). The config goes in over the console,
+# and the second boot runs the LED driver, the frame clock and the generators.
+DEVICE_CONFIG = ('{"deviceId":"emulated","deviceName":"Emulated","ledWidth":8,"ledHeight":8,"ledPin":10,"ledType":82,'
+                 '"orientation":0,"layoutType":0,"brightness":40}')
+
 # Console script, per boot: the delay (s) before each line, from "Ready.".
 # QEMU runs without -icount, so guest time follows wall time.
 COMMANDS_BOOT = [
@@ -46,9 +51,10 @@ COMMANDS_BOOT = [
     (1.0, "device show"),
     (0.5, "stream on"),
     (3.0, "stream off"),
-    (1.0, "reboot"),
+    (1.0, f"device upload {DEVICE_CONFIG}"),
+    (2.0, "reboot"),
 ]
-COMMANDS_AFTER_REBOOT = [(1.0, "json info")]
+COMMANDS_AFTER_REBOOT = [(1.0, "json info"), (0.5, "stream on"), (3.0, "stream off")]
 SETTLE_S = 2.0          # keep running this long after the last command
 BOOT_TIMEOUT_S = 60.0   # from (re)boot to "Ready."
 

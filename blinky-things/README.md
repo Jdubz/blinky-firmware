@@ -21,8 +21,7 @@ blinky-things/
 ├── core/                          # Platform-neutral logic written once: led/, boot/,
 │                                  #   comms/NusLink (over hal/<platform>/ back ends)
 ├── config/                        # ConfigStorage (flash), SettingsRegistry, DeviceConfigLoader
-├── devices/                       # DeviceConfig struct + TestChipConfig (fallback for
-│                                  #   unconfigured chips); other *Config.h are legacy
+├── devices/                       # DeviceConfig struct; other *Config.h are legacy
 ├── effects/                       # HueRotationEffect, NoOpEffect
 │   └── tests/                     # On-device effect tests (ENABLE_TESTING only)
 ├── generators/                    # Fire, Water, PlasmaGlobe ("lightning"), Audio

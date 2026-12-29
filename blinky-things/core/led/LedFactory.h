@@ -15,77 +15,55 @@
  * 0..N/2-1 to strand 1 (pin) and N/2..N-1 to strand 2 (pin2); the renderer sees one strip
  * of N pixels, and the two wires run concurrently.
  *
- * If the count is odd (no even split), or either strand (or the composite) can't be built,
- * the whole count goes on pin alone, with a [FALLBACK] line saying why and `degraded` set:
- * json info reports `ledMode: "degraded"` (the mode it runs), so the fleet console sees it
- * without log triage (PR #139 review). Recovery if this path crashes mid-init:
- * RebootFrequencyCounter's quarantine invalidates the config (safe mode next boot).
- *
- * Returns nullptr when even the single strand can't be built (logged); the caller halts.
+ * One path per config: two strands or, with pin2 0, one. A strand or the composite that can't be built returns nullptr
+ * (logged) and the caller halts; a two-strand device never runs on one strand. An odd LED count with pin2 set is refused
+ * with the config (DeviceConfigLoader::validate). A config that keeps failing here ends in the quarantine, then safe
+ * mode (RebootFrequencyCounter).
  */
 namespace LedFactory {
 
 template <class Strip>
-ILedStrip* create(uint16_t numLeds, int16_t pin, int16_t pin2, uint32_t ledType, bool& degraded) {
-    degraded = false;
-    if (pin2 != 0 && (numLeds % 2 != 0)) {
-        BLINKY_SERIAL.print(F("[FALLBACK] ledPin2 "));
-        BLINKY_SERIAL.print(pin2);
-        BLINKY_SERIAL.print(F(" set but the LED count "));
-        BLINKY_SERIAL.print(numLeds);
-        BLINKY_SERIAL.print(F(" is odd (two strands need an even split): all on "));
-        BLINKY_SERIAL.print(Strip::pinLabel());
-        BLINKY_SERIAL.print(pin);
-        BLINKY_SERIAL.println(F(", ledMode degraded"));
-        degraded = true;
-    } else if (pin2 != 0) {
-        const uint16_t halfLeds = numLeds / 2;
-        BLINKY_SERIAL.print(F("[INFO] Multi-strand init: "));
-        BLINKY_SERIAL.print(halfLeds);
-        BLINKY_SERIAL.print(F(" LEDs on "));
-        BLINKY_SERIAL.print(Strip::pinLabel());
-        BLINKY_SERIAL.print(pin);
-        BLINKY_SERIAL.print(F(" + "));
-        BLINKY_SERIAL.print(halfLeds);
-        BLINKY_SERIAL.print(F(" LEDs on "));
-        BLINKY_SERIAL.print(Strip::pinLabel());
-        BLINKY_SERIAL.println(pin2);
-
-        Strip* s1 = new(std::nothrow) Strip(halfLeds, pin, ledType);
-        Strip* s2 = new(std::nothrow) Strip(halfLeds, pin2, ledType);
-        const bool ok1 = s1 && s1->isValid();
-        const bool ok2 = s2 && s2->isValid();
-        if (ok1 && ok2) {
-            auto* composite = new(std::nothrow) CompositeLedStrip(s1, s2);
-            if (composite) {
-                BLINKY_SERIAL.println(F("[INFO]   composite wrap OK"));
-                return composite;
-            }
-            BLINKY_SERIAL.println(F("[ERROR] CompositeLedStrip alloc failed — falling back to single-strand"));
-        } else {
-            BLINKY_SERIAL.print(F("[ERROR] strand alloc/validity failed (strand 1 "));
-            BLINKY_SERIAL.print(ok1 ? F("ok") : F("FAILED"));
-            BLINKY_SERIAL.print(F(", strand 2 "));
-            BLINKY_SERIAL.print(ok2 ? F("ok") : F("FAILED"));
-            BLINKY_SERIAL.println(F(") — falling back to single-strand"));
+ILedStrip* create(uint16_t numLeds, int16_t pin, int16_t pin2, uint32_t ledType) {
+    if (pin2 == 0) {
+        Strip* strip = new(std::nothrow) Strip(numLeds, pin, ledType);
+        if (!strip || !strip->isValid()) {
+            delete strip;
+            return nullptr;
         }
-        delete s1;
-        delete s2;
-        degraded = true;
+        BLINKY_SERIAL.print(F("[INFO] LED driver: "));
+        BLINKY_SERIAL.print(Strip::name());
+        BLINKY_SERIAL.print(F(" (async, "));
+        BLINKY_SERIAL.print(numLeds);
+        BLINKY_SERIAL.println(F(" LEDs)"));
+        return strip;
     }
 
-    Strip* strip = new(std::nothrow) Strip(numLeds, pin, ledType);
-    if (!strip || !strip->isValid()) {
-        delete strip;
-        return nullptr;
-    }
-    BLINKY_SERIAL.print(F("[INFO] LED driver: "));
-    BLINKY_SERIAL.print(Strip::name());
-    BLINKY_SERIAL.print(F(" (async, "));
-    BLINKY_SERIAL.print(numLeds);
-    BLINKY_SERIAL.println(degraded ? F(" LEDs, DEGRADED — multi-strand requested but fell back to single)")
-                                   : F(" LEDs)"));
-    return strip;
+    const uint16_t halfLeds = numLeds / 2;  // even: DeviceConfigLoader::validate
+    BLINKY_SERIAL.print(F("[INFO] Multi-strand init: "));
+    BLINKY_SERIAL.print(halfLeds);
+    BLINKY_SERIAL.print(F(" LEDs on "));
+    BLINKY_SERIAL.print(Strip::pinLabel());
+    BLINKY_SERIAL.print(pin);
+    BLINKY_SERIAL.print(F(" + "));
+    BLINKY_SERIAL.print(halfLeds);
+    BLINKY_SERIAL.print(F(" LEDs on "));
+    BLINKY_SERIAL.print(Strip::pinLabel());
+    BLINKY_SERIAL.println(pin2);
+
+    Strip* s1 = new(std::nothrow) Strip(halfLeds, pin, ledType);
+    Strip* s2 = new(std::nothrow) Strip(halfLeds, pin2, ledType);
+    const bool ok1 = s1 && s1->isValid();
+    const bool ok2 = s2 && s2->isValid();
+    ILedStrip* composite = ok1 && ok2 ? new(std::nothrow) CompositeLedStrip(s1, s2) : nullptr;
+    if (composite) return composite;
+    BLINKY_SERIAL.print(F("[ERROR] multi-strand init failed: strand 1 "));
+    BLINKY_SERIAL.print(ok1 ? F("ok") : F("FAILED"));
+    BLINKY_SERIAL.print(F(", strand 2 "));
+    BLINKY_SERIAL.print(ok2 ? F("ok") : F("FAILED"));
+    BLINKY_SERIAL.println(F(", composite FAILED"));
+    delete s1;
+    delete s2;
+    return nullptr;
 }
 
 }  // namespace LedFactory

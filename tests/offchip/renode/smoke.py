@@ -36,15 +36,21 @@ HERE = Path(__file__).resolve().parent
 MODELS = ["NRF52840_NVMC.cs", "NRF52840_RegisterStub.cs", "NRF52840_RTCSync.cs", "NRF52840_TimerSync.cs",
           "NRF52840_ClockPower.cs", "NRF52840_PWM.cs", "NRF52840_TEMP.cs"]
 
+# The emulated chip starts with no config: the first boot is safe mode (no LEDs). The config goes in over the console,
+# and the second boot runs the LED driver, the frame clock and the generators.
+DEVICE_CONFIG = ('{"deviceId":"emulated","deviceName":"Emulated","ledWidth":8,"ledHeight":8,"ledPin":10,"ledType":82,'
+                 '"orientation":0,"layoutType":0,"brightness":40}')
+
 # Console script, per boot: the delay (virtual s) before each line, from "Ready.".
 COMMANDS_BOOT = [
     (1.0, "json info"),
     (1.0, "device show"),
     (0.5, "stream on"),
     (3.0, "stream off"),
-    (1.0, "reboot"),
+    (1.0, f"device upload {DEVICE_CONFIG}"),
+    (2.0, "reboot"),
 ]
-COMMANDS_AFTER_REBOOT = [(1.0, "json info")]
+COMMANDS_AFTER_REBOOT = [(1.0, "json info"), (0.5, "stream on"), (3.0, "stream off")]
 
 # CDC entry points the console stubs replace, and the hooks that only watch.
 STUBS = {

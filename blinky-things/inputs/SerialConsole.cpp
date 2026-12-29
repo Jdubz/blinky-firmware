@@ -601,8 +601,6 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
 #ifdef BLINKY_PLATFORM_NRF52840
         src.recordTask = recordStream_ ? recordStream_->senderTask() : nullptr;
 #endif
-        extern bool ledModeDegraded;  // the sketch's, from LedFactory::create()
-        src.ledDegraded = ledModeDegraded;
         src.resetReason = resetReason_;
         src.lastFault = platform::FaultCapture::last();
         DeviceInfo::printJson(out_, src);
@@ -885,9 +883,7 @@ bool SerialConsole::handleTestCommand(const char* cmd) {
             out_.println(F(",\"error\":\"no device config: strand count unknown\"}"));
             return true;
         }
-        // A degraded multi-strand init (LedFactory) runs every pixel on one strand while the config keeps ledPin2.
-        extern bool ledModeDegraded;  // the sketch's, from LedFactory::create()
-        const int strands = (configStorage_->getDeviceConfig().ledPin2 != 0 && !ledModeDegraded) ? 2 : 1;
+        const int strands = configStorage_->getDeviceConfig().ledPin2 != 0 ? 2 : 1;
         const int perStrand = (m.getTotalPixels() + strands - 1) / strands;
         out_.print(F(",\"pixels\":"));
         out_.print(m.getTotalPixels());

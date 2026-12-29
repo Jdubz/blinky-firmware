@@ -21,6 +21,7 @@
 // NOTE: Adafruit_NeoPixel must be first. PDM.h is included separately in
 // Nrf52PdmMic.cpp to avoid pinDefinitions.h redefinition (Seeeduino mbed platform bug)
 #include <Adafruit_NeoPixel.h>
+#include "types/BlinkyAssert.h"
 #include "hal/Platform.h"
 
 // Pinned-toolchain guard (#252). The TinyUSB this build links must carry the
@@ -48,7 +49,6 @@
 #include "render/RenderClock.h"            // the time a frame is rendered for (the frame clock's slot)
 #include "render/HitLayer.h"               // the late hit layer (frame clock)
 #include "config/DeviceConfigLoader.h"       // Runtime device config loading
-#include "devices/TestChipConfig.h"           // Fallback config for unconfigured chips
 #include "hal/Uf2BootloaderOverride.h"       // Fix 1200-baud touch → UF2 mode (not serial DFU)
 #include "hal/SafeBootWatchdog.h"            // Hardware WDT + auto-recovery to UF2 bootloader
 #include "hal/RebootFrequencyCounter.h"      // Flash-backed crash-loop detector (survives power cycles)
@@ -81,11 +81,6 @@ LEDMapper ledMapper;
 // Hardware abstraction layer for testability
 // A pointer, built in setup() (static initialization order fiasco)
 ILedStrip* leds = nullptr;
-// Set true when a multi-strand config (ledPin2 != 0) was requested but
-// the multi-strand alloc failed and we fell back to single-strand on
-// ledPin only. Surfaces in `json info` as `ledMode: "degraded"` so the
-// fleet console can spot it without log triage (PR #139 review).
-bool ledModeDegraded = false;
 
 // New Generator-Effect-Render Architecture
 // === ARCHITECTURE STATUS ===
@@ -265,7 +260,7 @@ void setup() {
   // past the 15 s task watchdog: "loopTask (CPU 1)", with core 1 idle (the box's S3,
   // first boot after every flash). Through the ring, setup()'s output waits in RAM for the
   // host, or is dropped and counted after one STALL_MS wait.
-  SerialOut::instance().begin();
+  if (!SerialOut::instance().begin()) haltWithError(F("ERROR: SerialOut: no memory for its task"));
 #endif
   delay(1000);  // Give serial time to initialize
   SafeBootWatchdog::feed();
@@ -289,8 +284,7 @@ void setup() {
   }
 
   // Initialize configuration storage and load device config from flash.
-  // Falls back to TEST_CHIP_CONFIG if no config stored — avoids safe mode
-  // on bare chips so audio analysis and serial commands still work.
+  // No stored config: safe mode (below), never another device's config in its place.
   configStorage.begin();
   // Wire the crash-loop quarantine hook BEFORE checkAndIncrement so that if
   // the threshold is tripped on this boot, the stored device config is
@@ -310,11 +304,6 @@ void setup() {
   // See docs/BOOTLOADER_WORKFLOW.md §5b (F4).
   RebootFrequencyCounter::checkAndIncrement();
   validDeviceConfig = DeviceConfigLoader::loadFromFlash(configStorage, config);
-  if (!validDeviceConfig) {
-    config = TEST_CHIP_CONFIG;
-    validDeviceConfig = true;
-    BLINKY_SERIAL.println(F("[INFO] No stored config — using Test Chip defaults"));
-  }
 
   // Reinitialize serial if configured baud rate differs from default. Not with SerialOut:
   // both of its consoles are USB CDC, where the baud rate means nothing, and Serial.end()
@@ -357,10 +346,6 @@ void setup() {
     // Validate critical configuration parameters
     if (config.matrix.width <= 0 || config.matrix.height <= 0) {
       haltWithError(F("ERROR: Invalid matrix dimensions"));
-    }
-    if (config.matrix.brightness > 255) {
-      SerialConsole::logWarn(F("Brightness clamped to 255"));
-      config.matrix.brightness = 255;
     }
   }
 
@@ -410,7 +395,7 @@ void setup() {
   uint16_t audioSampleRate = validDeviceConfig ? config.microphone.sampleRate : 16000;
   bool audioOk = audioController->begin(audioSampleRate);
   if (!audioOk) {
-    SerialConsole::logError(F("Audio controller failed to start"));
+    BLINKY_ASSERT(false, "AudioTracker::begin() failed: no audio");
   } else {
     SerialConsole::logDebug(F("Audio controller initialized"));
   }
@@ -428,16 +413,15 @@ void setup() {
     // and the transmit task starts it when the wire frees, the newest frame winning (#14).
     // Pre-allocated buffers, no per-frame malloc. The nRF52840's hard upper bound is 1365
     // LEDs (PWM SEQ[n].CNT 15-bit limit, enforced in begin()). ledPin2 != 0 splits the
-    // pixels across two strands (LedFactory.h, which also covers the fallback and the
-    // crash-loop recovery for a config that crashes this path).
+    // pixels across two strands (LedFactory.h).
     const uint16_t numLeds = config.matrix.width * config.matrix.height;
     leds = LedFactory::create<PlatformLedStrip>(numLeds, config.matrix.ledPin, config.matrix.ledPin2,
-                                                config.matrix.ledType, ledModeDegraded);
+                                                config.matrix.ledType);
     if (!leds) {
       haltWithError(F("ERROR: LED strip allocation failed"));
     }
     leds->begin();
-    leds->setBrightness(min((int)config.matrix.brightness, 255));
+    leds->setBrightness(config.matrix.brightness);
     leds->show();
     // Basic LED test - light up first few LEDs to verify hardware
     if (SerialConsole::getGlobalLogLevel() >= LogLevel::DEBUG) {
@@ -499,24 +483,21 @@ void setup() {
       Water* waterGen = pipeline->getWaterGenerator();
       PlasmaGlobe* plasmaGen = pipeline->getPlasmaGlobeGenerator();
 
-      if (fireGen && waterGen && plasmaGen) {
-        configStorage.loadConfiguration(
-          fireGen->getParamsMutable(),
-          waterGen->getParamsMutable(),
-          plasmaGen->getParamsMutable(),
-          audioController->getMicForTuning(),
-          audioController
-        );
-        SerialConsole::logDebug(F("Loaded effect params from flash"));
+      // all three exist: pipeline->begin() succeeded
+      configStorage.loadConfiguration(
+        fireGen->getParamsMutable(),
+        waterGen->getParamsMutable(),
+        plasmaGen->getParamsMutable(),
+        audioController->getMicForTuning(),
+        audioController
+      );
+      SerialConsole::logDebug(F("Loaded effect params from flash"));
 
-        // CRITICAL: Sync physics params to force adapters after loading from flash
-        // The force adapters were initialized with default params before we loaded
-        // the saved values, so we must explicitly update them now
-        fireGen->syncPhysicsParams();
-        waterGen->syncPhysicsParams();
-      } else {
-        SerialConsole::logWarn(F("Generator pointers invalid, using defaults"));
-      }
+      // CRITICAL: Sync physics params to force adapters after loading from flash
+      // The force adapters were initialized with default params before we loaded
+      // the saved values, so we must explicitly update them now
+      fireGen->syncPhysicsParams();
+      waterGen->syncPhysicsParams();
     } else {
       SerialConsole::logDebug(F("Using default effect params"));
     }
@@ -575,8 +556,7 @@ void setup() {
     // SoftDevice enable failed (most likely: config needs more SRAM than
     // the linker reserves). BLE — including BLE-DFU recovery — is dead.
     // Don't halt: USB CDC/UF2 remain the recovery path. Log loudly.
-    BLINKY_SERIAL.println(F("[FALLBACK] Bluefruit.begin() FAILED — BLE unavailable (NUS, BLE-DFU, record mode)"));
-    BLINKY_SERIAL.println(F("[FALLBACK] Likely SoftDevice RAM: check configPrphBandwidth vs linker RAM origin"));
+    BLINKY_ASSERT(false, "Bluefruit.begin() failed: no BLE (likely SoftDevice RAM: configPrphBandwidth vs the linker's origin)");
   }
   SafeBootWatchdog::feed();
   // Every BLE service below needs an enabled SoftDevice; skip them all if
@@ -615,10 +595,9 @@ void setup() {
     {
       err_t bleDfuErr = bleDfu.begin();
       if (bleDfuErr != ERROR_NONE) {
-        BLINKY_SERIAL.print(F("[FALLBACK] bleDfu.begin() failed err=0x"));
+        BLINKY_SERIAL.print(F("[ERROR] bleDfu.begin() err=0x"));
         BLINKY_SERIAL.println((unsigned)bleDfuErr, HEX);
-        BLINKY_SERIAL.println(F("[FALLBACK] Bootloader-mode BLE DFU advertisement may be unavailable."));
-        BLINKY_SERIAL.println(F("[FALLBACK] App-mode `bootloader ble` command still works via NUS."));
+        BLINKY_ASSERT(false, "bleDfu.begin() failed: no BLE DFU service");
       }
     }
     SafeBootWatchdog::feed();

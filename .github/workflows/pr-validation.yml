@@ -288,6 +288,18 @@ jobs:
           tests/unit/test_led_brightness.cpp -o build/test_led_brightness
         build/test_led_brightness
 
+    # `set` refuses a value outside the setting's range (no move to the nearest bound), NaN and text,
+    # and keeps the old value; the bounds themselves are accepted.
+    - name: Settings registry (UBSan, -O1 and -Ofast)
+      run: |
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -fsanitize=undefined -fno-sanitize-recover=all \
+            -DARDUINO_ARCH_NRF52 -DBLINKY_PLATFORM_NRF52840 -I blinky-simulator/include -I blinky-things \
+            tests/unit/test_settings_registry.cpp blinky-things/config/SettingsRegistry.cpp \
+            blinky-things/types/BlinkyAssert.cpp -o build/test_settings_registry
+          build/test_settings_registry
+        done
+
     # device upload's JSON parser (config/DeviceConfigJson.h) on the pinned ArduinoJson: a key it
     # doesn't name (the removed buttonPin) changes nothing, and StoredDeviceConfig's flash layout holds.
     - name: Device config JSON (UBSan)
