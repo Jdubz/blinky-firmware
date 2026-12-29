@@ -1181,7 +1181,7 @@ void AudioTracker::acfScoreCandidates(int upTo) {
         // ties toward musically common tempi without forbidding any.
         if (acfJobPriorWidth_ > 0.0f) {
             float beatLag = static_cast<float>(cPeriod) / static_cast<float>(cand.multiplier);
-            float oct = log2f(beatLag / (OSS_FRAMES_PER_MIN / 120.0f)) / tempoPriorWidth;
+            float oct = log2f(beatLag / (OSS_FRAMES_PER_MIN / 120.0f)) / acfJobPriorWidth_;
             score *= expf(-0.5f * oct * oct);
         }
         acfCandScore_[c] = score;   // Design 1 (BarCycle.h): every scored candidate's score, for its families
