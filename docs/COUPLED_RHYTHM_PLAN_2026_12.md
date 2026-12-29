@@ -4714,6 +4714,19 @@ The track has a kick on every beat and a snare on every second one. K_snare fold
 3. If `share` passes but one of the other two parts doesn't earn its place, nothing is adopted from this job on that combination: it wasn't measured. What was measured is read as in 2.
 - trance-goa and techno-minimal-emotion are reported by name (what sharing is for), and the nRF52840's trance-goa with the rest: the chips' own clock places it, not the host's recording.
 
+**The host screen with sharing (2026-12-29): `share` goes to the chips.** Off is today: the output and the records are byte-identical, for K_gate and K_soft (two tracks). `rsBytes` stays 5176.
+
+| PL_f (bar null), mean over 18 | today | long+soft | long+soft+share | share less today [95% CI] | Without its best track | share less long+soft |
+|---|---|---|---|---|---|---|
+| nRF52840 recordings | 0.393 | 0.446 | 0.459 | +0.066 [+0.027, +0.112] | +0.051 [+0.020, +0.090] | +0.013 [+0.003, +0.024] |
+| ESP32-S3 recordings | 0.409 | 0.469 | 0.484 | +0.075 [+0.034, +0.129] | +0.054 [+0.027, +0.086] | +0.014 [-0.001, +0.036] |
+| Clean audio | 0.288 | 0.379 | 0.402 | +0.114 [+0.059, +0.175] | +0.096 [+0.049, +0.151] | +0.023 [+0.005, +0.041] |
+
+- Drum F: -0.002, -0.002 and +0.004.
+- Down by more than 0.02 against today: trance-goa on both chips' recordings (-0.03, -0.04; without sharing -0.10, -0.20), and garage on the nRF52840's (-0.02).
+- Sharing itself costs techno-machine-drum (-0.02, -0.01, -0.07 on clean audio), breakbeat-drive (-0.03 on the ESP32-S3's) and dnb-energetic (-0.02 on both chips'): the tracks whose beats differ most.
+- At one half a beat never heard stays silent: its bin reaches at most (q - 1) / (2q - 1) of its copies', under the peak rule's half.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |

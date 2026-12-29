@@ -49,7 +49,11 @@
  *      from one hearing, a low mean score, a repeat 4 frames off, or hits older than the last bar; none within 6 frames
  *      of a prediction already there, across the cycle's edge and the previous cycle's included; off, nothing changes.
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-33, 70-80. CI builds this file once per mutant and requires a failure
+ *  15. Beats share their evidence (plan 5.3n): a hit scored too low on some of the bar's beats is silent there without
+ *      it and predicted with it; one heard on some beats only is never predicted on the others, whole periods or not; at
+ *      a cycle of a whole bar nothing changes; off, nothing changes.
+ *
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-33, 70-83. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
@@ -1179,7 +1183,58 @@ static void testFill() {
     }
 }
 
+// --- 15 ---
+// K_SOFT with a candidate `at` frames into every cycle of `P` frames, its p by the cycle's place in the bar (p[i], 0: none;
+// 4 cycles from frame 64). Returns the bins predicted in each of the bar's 4 cycles, after 40 cycles.
+static std::vector<std::vector<int>> shareBar(double P, double at, const std::vector<float>& p, bool on) {
+    std::vector<std::vector<int>> out;
+    Drive d(PatternLockSignal::K_SOFT);
+    d.pl.setShare(on);
+    const int bar = (int)p.size();
+    std::vector<std::pair<uint32_t, float>> cs;
+    for (int c = 0; c < 48; c++)
+        if (p[(size_t)(c % bar)] > 0.0f) cs.push_back({(uint32_t)std::lround(64.0 + P * c + at), p[(size_t)(c % bar)]});
+    int rep = 0;
+    for (uint32_t f = 0; out.size() < (size_t)bar; f++) {
+        d.pl.onFrame(f);
+        for (const auto& c : cs)
+            if (c.first + 2 == f) d.pl.onCandidate(c.first, c.second);
+        const double s = 64.0 + P * rep;
+        if ((double)f < s) continue;
+        d.cycle(f, (float)((double)f - s), (float)P);
+        if (rep >= 40 - 40 % bar) out.push_back(d.bins());
+        rep++;
+    }
+    return out;
+}
+static void testShare() {
+    const std::vector<int> none;
+    const auto near = [](const std::vector<int>& v, int bin) { return v.size() == 1 && std::abs(v[0] - bin) <= 1; };
+    for (double P : {32.0, 27.17}) {   // the second as trance-goa's: neither the period nor the bar is a whole frame
+        // the bar's four beats, trance-goa's shape: kick alone (scored low), with a snare, kick alone, with a snare
+        const std::vector<float> goa{0.27f, 0.83f, 0.27f, 0.83f};
+        const auto off = shareBar(P, 5.0, goa, false), on = shareBar(P, 5.0, goa, true);
+        CHECK(off[0].empty() && off[2].empty() && near(off[1], 5) && near(off[3], 5), "P %.2f, off: %s | %s | %s | %s", P, str(off[0]).c_str(),
+              str(off[1]).c_str(), str(off[2]).c_str(), str(off[3]).c_str());
+        for (int k = 0; k < 4; k++)
+            CHECK(near(on[(size_t)k], 5), "P %.2f, shared, beat %d: %s, want one near 5", P, k, str(on[(size_t)k]).c_str());
+        // heard on one, two and three of the beats: never on another
+        for (const std::vector<float>& p : {std::vector<float>{0.9f, 0, 0, 0}, {0.9f, 0, 0.9f, 0}, {0.9f, 0.9f, 0.9f, 0}}) {
+            const auto v = shareBar(P, 5.0, p, true);
+            for (int k = 0; k < 4; k++)
+                CHECK(p[(size_t)k] > 0 ? near(v[(size_t)k], 5) : v[(size_t)k] == none, "P %.2f, heard on %g %g %g %g, beat %d: %s", P,
+                      (double)p[0], (double)p[1], (double)p[2], (double)p[3], k, str(v[(size_t)k]).c_str());
+        }
+    }
+    // a cycle of a whole bar (100 frames): nothing to share
+    CHECK(shareBar(100.0, 40.0, {0.9f, 0.3f}, true) == shareBar(100.0, 40.0, {0.9f, 0.3f}, false), "a cycle of a bar changed");
+    // the longest period with two in the bar (93.7 frames, the most bins the shared mean holds), a hit in its last frames
+    const auto longest = shareBar(93.7, 91.0, {0.9f, 0.4f}, true);
+    CHECK(near(longest[0], 91) && near(longest[1], 91), "P 93.7: %s | %s", str(longest[0]).c_str(), str(longest[1]).c_str());
+}
+
 int main() {
+    testShare();
     testFill();
     testSize();
     testSteadyKick();

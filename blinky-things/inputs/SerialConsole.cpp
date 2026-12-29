@@ -302,6 +302,8 @@ void SerialConsole::registerTrackerSettings() {
         "Part C Design 1: bar-cycle filter picks K_soft's cycle (reported only; runtime only, off by default)");
     settings_.registerBool("plfill", &audioCtrl_->patternLockFill, "tracker",
         "Pattern lock: fill its gaps from hits repeated a bar apart with a high score (plan 5.3m; runtime only, off by default)");
+    settings_.registerBool("plshare", &audioCtrl_->patternLockShare, "tracker",
+        "Pattern lock: K_soft's beats share their evidence round the bar (plan 5.3n; runtime only, off by default)");
     settings_.registerBool("longcycle", &audioCtrl_->longCycle, "tracker",
         "Tempo: each input's own strongest repeat above the beat range is a candidate (plan 5.3n; runtime only, off by default)");
     settings_.registerUint8("tatumperiod", &audioCtrl_->tatumPeriod, "tracker",
@@ -1444,6 +1446,7 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;   // plan 4.27 (runtime only)
         audioCtrl_->patternLockMemBias = PatternLockSignal::MEM_BIAS;          // plan 5.3 (runtime only)
         audioCtrl_->patternLockFill = false;                                   // plan 5.3m (runtime only)
+        audioCtrl_->patternLockShare = false;                                  // plan 5.3n (runtime only)
         audioCtrl_->longCycle = false;                                         // plan 5.3n (runtime only)
         audioCtrl_->barCycle = false;                                          // Part C Design 1 (runtime only)
         audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)

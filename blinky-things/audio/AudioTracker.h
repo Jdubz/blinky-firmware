@@ -469,6 +469,9 @@ public:
     // The lock's gaps filled from repeated confident hits (plan 5.3m; PatternLockSignal::fillGaps): serial `plfill`,
     // runtime only, so the box can measure it against today's lock on the chips. Applied at each cycle call.
     bool patternLockFill = false;
+    // K_soft's beats share their evidence round the bar (plan 5.3n; PatternLockSignal::shareBeats): serial `plshare`,
+    // runtime only, so the box can measure it on the chips. Applied at each cycle call.
+    bool patternLockShare = false;
     // Each input's own strongest repeat above the beat range as a tempo candidate (plan 5.3n; acfLongCandidates): serial
     // `longcycle`, runtime only, so the box can measure it against today's candidates on the chips. Read at each
     // decision's snapshot.

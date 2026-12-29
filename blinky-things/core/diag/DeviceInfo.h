@@ -262,6 +262,8 @@ public:
             out.print(a.getRhythmSignals().patternLock().barCycle().on() ? 1 : 0);
             out.print(F(",\"plFill\":"));   // the lock's gaps filled (plan 5.3m), the setting plfill
             out.print(a.getRhythmSignals().patternLock().fill() ? 1 : 0);
+            out.print(F(",\"plShare\":"));   // K_soft's beats share their evidence (plan 5.3n), the setting plshare
+            out.print(a.getRhythmSignals().patternLock().share() ? 1 : 0);
             out.print(F(",\"longCycle\":"));   // each input's own long repeat a tempo candidate (plan 5.3n), the setting longcycle
             out.print(a.longCycle ? 1 : 0);
             // H2, the hi-hat grid as period evidence (plan 5.3h): the setting tatumperiod (0 off, 1 beat, 2 period)

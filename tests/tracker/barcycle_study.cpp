@@ -27,7 +27,8 @@
 // fill moves no cycle call (exit 1).
 //
 // --screen long: each input's own long repeat as a tempo candidate, and K_soft always in K_gate's place (plan 5.3n, its
-// rule set before any number). Rows: today; soft; long (--long-cycle=on); long+soft. PL_f and the drum scores as above.
+// rule set before any number). Rows: today; soft; long (--long-cycle=on); long+soft;
+// long+soft+share (--pl-share=on). PL_f and the drum scores as above.
 //
 // --self-check runs the +D1 rows with the switch off: every difference must be exactly 0 (exit 1 otherwise).
 //
@@ -118,12 +119,14 @@ const std::vector<RowDef> FILL_ROWS = {
     {"fill +D1", "K_gate", PatternLockSignal::K_GATE, true, F_TODAY, {FILL_ON}},
 };
 const char* const LONG_ON = "--long-cycle=on";
-enum LongRow { L_TODAY, L_SOFT, L_LONG, L_BOTH };
+const char* const SHARE_ON = "--pl-share=on";
+enum LongRow { L_TODAY, L_SOFT, L_LONG, L_BOTH, L_SHARE };
 const std::vector<RowDef> LONG_ROWS = {
     {"today", "K_gate", PatternLockSignal::K_GATE, false, L_TODAY},
     {"soft", "K_soft", PatternLockSignal::K_SOFT, false, L_SOFT},
     {"long", "K_gate", PatternLockSignal::K_GATE, false, L_LONG, {LONG_ON}},
     {"long+soft", "K_soft", PatternLockSignal::K_SOFT, false, L_BOTH, {LONG_ON}},
+    {"long+soft+share", "K_soft", PatternLockSignal::K_SOFT, false, L_SHARE, {LONG_ON, SHARE_ON}},
 };
 const char* const DRUM[] = {"drumF", "onDrum", "kickR50", "snareR50"};
 constexpr size_t ND = 4;
@@ -422,7 +425,7 @@ int systemReport(const std::vector<Track>& tracks, const std::vector<std::vector
 
 using Pairs = std::vector<std::pair<size_t, size_t>>;
 const Pairs FILL_PAIRS = {{F_FILL, F_TODAY}, {F_BOTH, F_D1}, {F_D1, F_TODAY}, {F_BOTH, F_TODAY}};
-const Pairs LONG_PAIRS = {{L_BOTH, L_TODAY}, {L_SOFT, L_TODAY}, {L_LONG, L_TODAY}, {L_BOTH, L_SOFT}, {L_BOTH, L_LONG}};
+const Pairs LONG_PAIRS = {{L_SHARE, L_TODAY}, {L_SHARE, L_BOTH}, {L_BOTH, L_TODAY}, {L_SOFT, L_TODAY}, {L_LONG, L_TODAY}, {L_BOTH, L_SOFT}, {L_BOTH, L_LONG}};
 
 // The fill and long screens' report (plan 5.3m, 5.3n): PL_f per track and row, then each pair's PL_f and drum scores.
 int rowsReport(const char* title, const std::vector<RowDef>& rows, const Pairs& pairs, const std::vector<Track>& tracks, const std::vector<std::vector<Row>>& res, const std::string& src,
