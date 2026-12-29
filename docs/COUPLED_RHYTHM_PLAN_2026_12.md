@@ -8420,7 +8420,7 @@ The missed ones rise about 3 over the mean, the found ones about 6.5. Nearly all
 | the same, 1.6 x | 0.719 / 0.696 | +0.009 / +0.011 | +0.001 / -0.001 | 33 |
 
 - **They are recoverable, and it doesn't help the lock.** Dubstep's own PL_f stays between -0.03 and +0.04 in every row: its limit is the tracker's cycle (3.5 beats where the bar is 2 or 4), as the 2026-12-16 bound said.
-- **Leaving the highs out isn't free:** dnb-energetic-breakbeat falls from 0.82 to about 0.64, its snares being mostly highs. Judging the band groups apart (Klapuri 1999; Duxbury et al. 2002) avoids that, but at a scale steady noise allows (1.2) it gains nothing.
+- **Leaving the highs out isn't free:** dnb-energetic-breakbeat falls from 0.82 to about 0.64 (which of its hits go was not traced). Judging the band groups apart (Klapuri 1999; Duxbury et al. 2002) avoids that, but at a scale steady noise allows (1.2) it gains nothing.
 - **So the floor is a noise rule paid for by quiet, narrow hits.** The weighting and scale values above were all read on the same 18 tracks: the best row is a lead, not a result.
 - **Lead kept, not designed:** the highs at half weight, the only one that raises mean drum F on both chips. It needs its rule written first, the noise check and a refitted vote (the hit score reads SuperFlux), and it isn't a pattern-lock gain.
 
