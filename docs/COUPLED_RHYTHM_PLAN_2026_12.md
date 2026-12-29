@@ -4431,7 +4431,7 @@ What the lock flag does when it is fed other hits (18-track mean; the false cycl
 - **The other scores, the grid less today (95%):** kickR50 +0.009 [+0.004, +0.014] on the nRF52840 and -0.003 [-0.008, +0.002] on the ESP32-S3; on-drum -0.007 [-0.014, -0.000] and -0.003; `rep` +0.007 [+0.000, +0.014] and +0.000. 5.3k's judge: U +0.000 and +0.006, wrong and locked +0.004 and -0.006, none beyond noise.
 - **5.3k's judge under the other two:** Design 1 alone misses its point 3 on both chips (dnb-energetic-breakbeat locked 25% and 11% of the time, against a limit of 10%), but there the predictions got better, not worse (U 0.00 -> 0.36 and 0.14; wrong and locked 0.01), so that isn't a fault. Dubstep-edm-halftime is one on the nRF52840: wrong and locked 0.00 -> 0.18. `full` has no U: on one ESP32-S3 play of dubstep-edm-halftime the lock made 19 predictions, too few to judge, and the tool refuses the table.
 - **For 5.3m:** Design 1 has no place, so `barcycle` stays off in the fill-in job.
-- Turning the grid on, and retiring Design 1, are the owner's decisions. Until then every setting stays at its default.
+- **Design 1 is retired (the owner, 2026-12-29):** its code goes once the fill-in job (5.3m) has run. Turning the grid on is still the owner's decision; until then it stays off.
 
 **Why Design 1 gains so little (2026-12-29, the owner: "investigate why design 1 is not as effective as we'd hoped before retiring it"; exploratory, no rule written first).** Scratch C++: the rerun's captures, and today's code replayed on both chips' recordings with the labels' true bar as an oracle.
 
