@@ -4558,6 +4558,28 @@ So no audio change explains it. b321's code scored 0.713, 0.702, 0.717 and 0.715
 
 **The deciding run (written before it).** Both release images on the box in turn, b321, b324, b321, b324, ..., four new suites each; the earlier suites don't count. The drop is real if drum F (b324 less b321, the box's own `compare`) is below -2 standard errors on the new suites alone. If so the images are bisected on the chip; otherwise it was chance and the verdict is read from all suites pooled.
 
+### 5.3m Filling the lock's gaps from repeated confident hits (designed 2026-12-28, the owner's go-ahead; before any number of the build)
+
+The exploratory result is in 5.3j ("Can a parked feature fill a gap"). This is the same idea in the firmware.
+
+**The design (`plfill`).** At each cycle report, after the lock's own predictions:
+- Source: the scored candidates the soft fold already keeps (frame, hit score p). No new store.
+- The bar B is the one the soft fold reads (`softBarF`; Design 1's when it is on).
+- A candidate c repeats when another lies within 3 frames of c - B (the nearest one). When the mean p of the two is >= 0.65, c + B (and further whole bars, where the cycle is longer) is predicted if it falls in the new cycle.
+- It is left out within 100 ms (6 frames) of any prediction already there: the cycle's own, a period either side (the edge), the previous cycle's, or an earlier fill-in.
+- The lock judges the fill-ins with the rest (5.3k). The vote's memory reads the lock as today.
+- The constants are the exploratory study's and don't move: 0.65, 3 and 6 frames, two bars.
+
+**The host screen (bugs and a sanity gate, not the decision).** The 18 reviews on clean audio and on each chip's recordings. It goes to the chips if the mean PL_f gain (bar null) is above 0 on both chips' recordings and drum F falls by no more than 0.005 on either.
+
+**The chips decide.** `today` against `fill`, 18 reviews x 3 runs, both chips, no shadow stream. If the rerun (5.3j) gives Design 1 a place, `barcycle` is on in both. It passes when all hold:
+1. PL_f, fill less today: the 95% interval over tracks above 0 on one chip, its low end above -0.01 on the other.
+2. The same on condition 1 without the track that gains most.
+3. Drum F and kickR50: low ends above -0.01 on both chips.
+4. The share of time wrong and locked rises by no more than 0.02 on either chip.
+5. The frame clock and load rules pass (no late frames).
+Printed beside: `rep`, `repS`, U, the share of labels predicted, predictions a minute. If it passes it replaces today's rule and the switch is deleted; if not the code is deleted.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
