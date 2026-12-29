@@ -4702,6 +4702,18 @@ The track has a kick on every beat and a snare on every second one. K_snare fold
 
   At 1/2, trance-goa's ESP32-S3 row is 0.64 (0.48 without, 0.68 today). breakbeat-drive and dnb-energetic lose about 0.02 there, techno-machine-drum 0.01-0.02 (0.07 on clean audio). w was read on the tracks it is judged on, so none of this decides.
 
+**Beat sharing (`plshare`; designed 2026-12-29, the owner's go-ahead to build it and add it to the same chip job; before any number of the build and before the job).** It is the lead above with w fixed at 1/2.
+- In K_soft's fold, after the bar's per-bin means and before the peak rule: each bin becomes half its own mean and half the average of the bins a period apart round the bar (the q copies, q = `barMultiple`, 2 or more). A bar of one period (q = 1) has nothing to share, so it is unchanged. The bins' variances stay the bar's.
+- **w = 1/2 doesn't move.** It is the equal-weight choice. It isn't the best row on every source above (3/4 leads on clean audio), and no other value goes to the chips.
+- It reads the tracker's period only, no metre: on a period of 4 beats or a whole phrase there is nothing to share.
+- **Tests:** known answers (a weak beat under the half-height rule is silent without it and predicted with it; a hit on one beat of the bar only, with nothing on the others, stays on that beat alone; q = 1 is unchanged; off is today's), each with a mutant that must fail: no sharing, sharing whole (w = 1), the copies at a wrong distance. The host screen gains the row long+soft+share; its gate is the one above, against today.
+
+**The chip job, as it will run (replaces the four configs above; written before it starts).** A fifth config, `share` {plvariant 4, longcycle 1, plshare 1}, 18 reviews x 3 runs, both chips. The looks are in a fixed order, each only if the one before calls for it, so the 95% intervals stay:
+1. `share` against `today` by conditions 1-5. If it passes, sharing must earn its place: `share` less `longsoft`, a mean PL_f gain above 0 on both chips. If it does, `share` is the candidate; the long cycle and K_soft must then each earn theirs as written above (`longsoft` less `soft`, `longsoft` less `long`).
+2. If `share` fails, or sharing doesn't earn its place: `plshare` is deleted, and `longsoft` is read as written above.
+3. If `share` passes but one of the other two parts doesn't earn its place, nothing is adopted from this job on that combination: it wasn't measured. What was measured is read as in 2.
+- trance-goa and techno-minimal-emotion are reported by name (what sharing is for), and the nRF52840's trance-goa with the rest: the chips' own clock places it, not the host's recording.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
