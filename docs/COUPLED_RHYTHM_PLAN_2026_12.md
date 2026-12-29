@@ -4416,6 +4416,23 @@ What the lock flag does when it is fed other hits (18-track mean; the false cycl
 - The lock now feeds the vote's memory, so drum F, kickR50 and `rep` can move with it: all are printed. So is 5.3k's judge (U, wrong and locked).
 - Retiring or keeping is the owner's decision.
 
+**The rerun's result (2026-12-29, job 4d14ad41e8e6): the hi-hat grid alone earns a place, by a little. Design 1 doesn't, alone or with it.** Valid: 0 of 216 captures per chip fail the frame-clock check, and `today`'s kickR50 is 0.882 (nRF52840) and 0.883 (ESP32-S3), against 0.883 and 0.881 in 5.3k's job. A PR's hardware test and one staging suite ran in between; the job put its own firmware back before the next play.
+
+| Less `today` (98.3% interval) | nRF52840 PL_f, bar null | ESP32-S3 PL_f, bar null | Lowest drum F end | Place |
+|---|---|---|---|---|
+| `full-noD1`: the hi-hat grid alone | +0.009 [+0.001, +0.018] | +0.008 [-0.004, +0.022] | -0.008 | **yes** |
+| the same without dnb-energetic-breakbeat | +0.008 [+0.001, +0.017] | +0.006 [-0.005, +0.019] | -0.008 | holds |
+| `full-noH2`: Design 1 alone | +0.016 [-0.003, +0.038] | -0.004 [-0.024, +0.019] | -0.008 | no |
+| `full`: both | +0.020 [-0.001, +0.053] | +0.016 [-0.005, +0.050] | -0.009 | no |
+
+- **The owner's rule** (full less today, 95%, low end above -0.01) holds on both chips: +0.020 [+0.001, +0.046] on the nRF52840, and on the ESP32-S3 the wider 98.3% interval's low end is already -0.005. Without dnb-energetic-breakbeat `full` gains +0.009 and +0.005.
+- **How firm the grid's place is.** Not very. The nRF52840's low end stays at or just above 0 with three other bootstrap seeds (100 000 resamples; +0.000 without that track), but the exact sign-flip test on the same differences gives p = 0.019 (0.034 without that track), over the 0.0167 that three tries ask. The gain is also half of what this run was said to resolve. In its favour, added after the rule: with Design 1 on in both, the grid reads +0.020 [+0.006, +0.036] (95%) on the ESP32-S3 and +0.004 [-0.012, +0.024] on the nRF52840, so all four readings are above 0.
+- **Design 1 on top of the grid** adds +0.011 and +0.008, nearly all of it dnb-energetic-breakbeat (+0.001 and -0.001 without it).
+- **The other scores, the grid less today (95%):** kickR50 +0.009 [+0.004, +0.014] on the nRF52840 and -0.003 [-0.008, +0.002] on the ESP32-S3; on-drum -0.007 [-0.014, -0.000] and -0.003; `rep` +0.007 [+0.000, +0.014] and +0.000. 5.3k's judge: U +0.000 and +0.006, wrong and locked +0.004 and -0.006, none beyond noise.
+- **5.3k's judge under the other two:** Design 1 alone breaks its point 3 on both chips (a track with no true cycle locked more than 10% of the time). `full` has no U: on one ESP32-S3 play of dubstep-edm-halftime the lock made 19 predictions, too few to judge, and the tool refuses the table.
+- **For 5.3m:** Design 1 has no place, so `barcycle` stays off in the fill-in job.
+- Turning the grid on, and retiring Design 1, are the owner's decisions. Until then every setting stays at its default.
+
 **Can a parked feature fill a gap in today's system? (2026-12-28, the owner's question; exploratory, no rule was written first, so nothing here adopts anything.)** Scratch C++ studies replaying the chips' captures: job 9e9f679fd307 (ESP32-S3 half; its shadow stream holds every predictor) and the lock-rule job db58f38374d8 (both chips, today's rule). 18 reviews, 2 plays, today = K_gate.
 
 *What today misses:* 40% of the labelled kicks and snares have no prediction. 86% of those were heard as onsets, 70% sit where a labelled hit was in both bars before, 62% are both. The material for a better prediction reaches the chip and isn't used.
