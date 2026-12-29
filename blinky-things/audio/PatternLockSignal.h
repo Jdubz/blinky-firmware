@@ -92,16 +92,16 @@
 // same time), into a 16-outcome history. K_SNARE's predictions are matched to the gated kick events and stage D's events
 // together, a kick within 3 frames (48 ms) of a stage D event being the same hit, counted once. Stage D decides an event
 // 2 frames after its frame, so that check stops LATE (5) frames before the report, where every event and every pair is
-// known; the last frames wait for the next report. On after 3 hits in a row, off after LOCK_OFF (8) misses in a row, unchanged
-// between (the dead band). That is LOCK_RUNS, the default; setLockRule() selects a rule that judges the predictions only
-// (LockRule, plan 5.3k). Confidence: the hits among the history. (Plan 4.27 first checked each cycle against the
+// known; the last frames wait for the next report. The lock judges the predictions only (LOCK_A, plan 5.3k): extra hits
+// never end it. A variant checked on the kicks alone, and the fold beside it, lock after 3 hits in a row and unlock after
+// LOCK_OFF (8) misses in a row, unchanged between (the dead band). Confidence: the hits among the history. (Plan 4.27 first checked each cycle against the
 // events in [start - 50 ms, next start - 50 ms): a hit predicted in a cycle's last 50 ms then had its event in the
 // next window, two misses for a right prediction, found writing these tests, 2026-12-10.)
 //
 // The chip's fold beside it (the reference every pre-registered row pairs against, plan 4.27): at each cycle report
 // the pattern AudioTracker holds (plpPattern_, the bass-flux fold the pattern bias reads) gives its predicted bins by
 // the same peak rule (local maxima >= 0.5, circular; none under 3 bins), placed at j P / n of the cycle in force, and
-// the same lock rule runs on them against the gated kick events (whatever the variant), so the fold has a lock state too.
+// the run-counting lock runs on them against the gated kick events (whatever the variant), so the fold has a lock state too.
 //
 // The cycle record (reported only; plan 4.27, "The pattern lock signal on the box's chips"): what a scorer needs to
 // place each cycle's predictions on the chip's frame clock, for the signal and the fold alike: the cycle's number,
@@ -164,12 +164,10 @@ public:
     static constexpr int LOCK_ON = 3;
     static constexpr int LOCK_OFF = 8;
     static constexpr int HIST = 16;
-    // The lock's rule (plan 5.3k; LOCK_RUNS, today's, unless set). LOCK_STRICT and LOCK_SCORED judge the predictions
-    // only: each is one trial against the chance level, summed in [0, LOCK_A] (Page 1954), on at LOCK_A, off at 0. An
-    // event no prediction matches is never a miss; it only raises the chance level. The events: STRICT the check's own
-    // (each 1), SCORED every scored candidate at its p and the gated kicks at 1. They act on the variants
-    // checked on both kinds of event (checksBoth), else today's rule runs; the constants were set before any measurement and aren't fitted.
-    enum LockRule : uint8_t { LOCK_RUNS = 0, LOCK_STRICT = 1, LOCK_SCORED = 2, LOCK_RULES = 3 };
+    // The lock of the variants checked on both kinds of event (checksBoth; plan 5.3k): each prediction is one trial
+    // against the chance level, summed in [0, LOCK_A] (Page 1954), on at LOCK_A, off at 0. An event no prediction
+    // matches is never a miss; it only raises the chance level. The events: every scored candidate at its p, the gated
+    // kicks at 1. The constants were set before any measurement and aren't fitted.
     static constexpr float LOCK_A = 4.59512f;    // ln 99: Wald's bound at 1% errors
     static constexpr float LOCK_RIGHT = 0.5f;    // a right pattern's mean evidence: this share of the way from chance to 1
     static constexpr int32_t NEAR = 3;           // whole frames within TOL_Q
@@ -286,16 +284,6 @@ public:
         return true;
     }
     uint8_t memBias() const { return memBias_; }
-    // A change starts the evidence again and leaves the lock as it was.
-    bool setLockRule(uint8_t r) {
-        if (r >= LOCK_RULES) return false;
-        if (r == lockRule_) return true;
-        setEvidence(sig_.locked ? LOCK_A : 0.0f);
-        haveWait_ = false;
-        lockRule_ = r;
-        return true;
-    }
-    uint8_t lockRule() const { return lockRule_; }
     float lockEvidence() const { return (float)evidence_ / EV_UNIT; }
     void setLockOff(int n) { lockOff_ = (uint8_t)(n < 1 ? 1 : (n > HIST ? HIST : n)); }
 
@@ -1697,7 +1685,7 @@ private:
     void outcome(Check& c, bool hit) const {
         c.hist = (uint16_t)((c.hist << 1) | (hit ? 1u : 0u));
         if (c.histN < HIST) c.histN++;
-        if (&c == &sig_ && judged()) return;   // the lock is trial()'s
+        if (&c == &sig_ && checksBoth()) return;   // the lock is trial()'s
         const int off = PL_MUTANT == 1 ? 1 : lockOff_;   // mutant 1: no dead band
         if (c.histN >= LOCK_ON && (c.hist & lowMask(LOCK_ON)) == lowMask(LOCK_ON)) c.locked = true;
         else if (c.histN >= off && (c.hist & lowMask(off)) == 0) c.locked = false;
@@ -1811,16 +1799,13 @@ private:
         return (variant_ == K_SNARE || variant_ == K_SOFT || variant_ == K_GATE || variant_ == K_MEM || variant_ == K_Q) &&
                PL_MUTANT != 19;
     }
-    // The evidence rules decide the lock (never for a kick-only variant: its check has no LATE frames to wait in).
-    bool judged() const { return lockRule_ != LOCK_RUNS && checksBoth(); }
     void setEvidence(float e) {
         const float top = PL_MUTANT == 73 ? 7.9f : LOCK_A;   // mutant 73: a higher cap
         evidence_ = (uint16_t)((e < 0.0f ? 0.0f : e > top ? top : e) * EV_UNIT + 0.5f);
     }
-    // The evidence rules (LOCK_STRICT, LOCK_SCORED): an event's weight at a frame relative to the report, 0 with none.
+    // An event's weight at a frame relative to the report, 0 with none.
     // k: the candidate search's place, for calls in ascending rel (0 at the first).
-    float evWeight(const Reader& rd, int32_t rel, bool both, int& k) const {
-        if (lockRule_ == LOCK_STRICT) return rd.hit(rel, both) ? 1.0f : 0.0f;
+    float evWeight(const Reader& rd, int32_t rel, int& k) const {
         if (rd.kick(rel)) return 1.0f;
         // a candidate's place relative to the report: the newest frame's (maxRel) less its age
         while (k < candN_ && rd.maxRel - (int32_t)candAge(k) < rel) k++;
@@ -1829,7 +1814,7 @@ private:
         return (float)candP_[(candHead_ + k) % CANDS] / (float)P_UNIT;
     }
     // What a prediction placed at random over the last BUFFER frames before the check's end would have read.
-    float chanceLevel(const Reader& rd, uint32_t at, bool both, int32_t late) const {
+    float chanceLevel(const Reader& rd, uint32_t at, int32_t late) const {
         const int64_t heard = (int64_t)(int32_t)(at - first_) + 1 - late;
         const int n = heard < BUFFER ? (int)(heard < 0 ? 0 : heard) : BUFFER;
         static_assert(2 * NEAR + 1 <= 8, "the window fits its ring");
@@ -1840,7 +1825,7 @@ private:
         int32_t mAt = from - NEAR;
         for (int32_t r = from - NEAR; r <= -late + NEAR; r++) {
             // past the check's end the kicks may still be rejected and candidates undecided: read none there
-            const float x = r <= -late ? evWeight(rd, r, both, k) : 0.0f;
+            const float x = r <= -late ? evWeight(rd, r, k) : 0.0f;
             win[r & 7] = x;
             if (x >= m) {
                 m = x;
@@ -1855,11 +1840,11 @@ private:
         return (sum + 0.5f) / ((float)n + 1.0f);
     }
     // One prediction at t (Q16, relative to the report) judged: the largest weight within 50 ms of it against chance q.
-    void trial(Check& c, const Reader& rd, int64_t t, float q, bool both) {
+    void trial(Check& c, const Reader& rd, int64_t t, float q) {
         float w = 0.0f;
         int k = 0;
         for (int32_t r = -floorQ(-(t - TOL_Q)); (int64_t)r * Q <= t + TOL_Q; r++) {
-            const float x = evWeight(rd, r, both, k);
+            const float x = evWeight(rd, r, k);
             if (x > w) w = x;
         }
         if (PL_MUTANT == 71) q = 0.05f;   // mutant 71: busy music not allowed for
@@ -1903,11 +1888,11 @@ private:
         c.lateN = 0;
         int iCarried = 0;
         const Reader rd(this, at);
-        const bool judging = &c == &sig_ && judged();
-        const float q = judging ? chanceLevel(rd, at, both, late) : 0.0f;
+        const bool judging = &c == &sig_ && checksBoth();
+        const float q = judging ? chanceLevel(rd, at, late) : 0.0f;
         if (judging && haveWait_) {   // the last report's waiting prediction (a new stream: too long ago to judge)
             haveWait_ = false;
-            if (cont) trial(c, rd, (int64_t)wait_ * WAIT_UNIT - (int64_t)(SETTLED + (int32_t)(at - (c.fed + (uint32_t)late))) * Q, q, both);
+            if (cont) trial(c, rd, (int64_t)wait_ * WAIT_UNIT - (int64_t)(SETTLED + (int32_t)(at - (c.fed + (uint32_t)late))) * Q, q);
         }
         const int64_t sCur = -(int64_t)curBackQ_;
         // the lower bound (exclusive): the last report's frame; a new stream starts at this cycle's start less TOL
@@ -1963,7 +1948,7 @@ private:
                         wait_ = (uint16_t)((t + (int64_t)SETTLED * Q) / WAIT_UNIT);
                         haveWait_ = true;
                     } else {
-                        trial(c, rd, t, q, both);
+                        trial(c, rd, t, q);
                     }
                 }
                 pr[np++].t = (int32_t)t;
@@ -2007,12 +1992,12 @@ private:
     uint32_t seq_ = 0;   // the record's sequence count: odd while onCycle runs
     int32_t curBackQ_ = 0, curPQ_ = 0, prevBackQ_ = 0, prevPQ_ = 0;
     float curP_ = 0.0f;
-    uint16_t evidence_ = 0;   // LOCK_STRICT, LOCK_SCORED: the sum of the trials, in 1 / EV_UNIT
+    uint16_t evidence_ = 0;   // the sum of the trials, in 1 / EV_UNIT
     uint16_t wait_ = 0;       // and the prediction waiting to be judged: its time after SETTLED before its report, / WAIT_UNIT
     float swCount_ = 0.0f;   // K_GATE: the leaky count of period switches
     int16_t curLen_ = 0, rawLen_ = 0, foldLen_ = 0;
     uint8_t lockOff_ = LOCK_OFF, variant_ = DEFAULT_VARIANT, memBias_ = MEM_BIAS, lastEpochs_ = 0, lastSkipped_ = 0, lastMult_ = 1;
-    uint8_t candHead_ = 0, candN_ = 0, lockRule_ = LOCK_RUNS;
+    uint8_t candHead_ = 0, candN_ = 0;
     uint8_t memMask_ = 0, memW_[3] = {0, 0, 0};   // K_MEM's memories (and template) and weights at the last report
     // one byte (R6); set in the constructor: C++11 has no initializers for bit-fields
     bool haveFrame_ : 1, haveEvicted_ : 1, haveCur_ : 1, havePrev_ : 1;

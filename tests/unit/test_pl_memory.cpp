@@ -101,7 +101,10 @@ struct Drive {
     void run(uint32_t to, const Events& snare) {
         for (;; next++) {
             pl.onFrame(next);
-            if (snare && next >= 2 && snare(next - 2)) pl.onSnare(next - 2);
+            if (snare && next >= 2 && snare(next - 2)) {
+                pl.onCandidate(next - 2, 1.0f);   // stage D's events are scored candidates: the lock reads those
+                pl.onSnare(next - 2);
+            }
             if (next == to) { next++; return; }
         }
     }

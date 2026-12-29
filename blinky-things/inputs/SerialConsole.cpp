@@ -295,9 +295,6 @@ void SerialConsole::registerTrackerSettings() {
     settings_.registerUint8("plvariant", &audioCtrl_->patternLockVariant, "tracker",
         "Pattern lock signal's predicted hits (plan 4.27; its lock gates votememory 1): 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate, 6 K_mem, 7 K_q",
         0, PatternLockSignal::VARIANTS - 1);
-    settings_.registerUint8("pllockrule", &audioCtrl_->patternLockRule, "tracker",
-        "Pattern lock's rule (plan 5.3k): 0 runs of hits and misses, 1 predictions only, 2 predictions only on every scored hit",
-        0, PatternLockSignal::LOCK_RULES - 1);
     settings_.registerUint8("plmembias", &audioCtrl_->patternLockMemBias, "tracker",
         "K_mem's bias b: memory weights max(H, 1e-3)^-b (plan 5.3; reported only; 0 = equal weights)",
         0, PatternLockSignal::MEM_BIAS_MAX);
@@ -1445,7 +1442,6 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->plpFoldFractional = true;  // plan 4g (runtime only, not persisted)
         audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
         audioCtrl_->patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;   // plan 4.27 (runtime only)
-        audioCtrl_->patternLockRule = PatternLockSignal::LOCK_RUNS;            // plan 5.3k (runtime only)
         audioCtrl_->patternLockMemBias = PatternLockSignal::MEM_BIAS;          // plan 5.3 (runtime only)
         audioCtrl_->barCycle = false;                                          // Part C Design 1 (runtime only)
         audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)

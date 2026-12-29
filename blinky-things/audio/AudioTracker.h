@@ -459,8 +459,6 @@ public:
     // The pattern lock signal's predicted-hits rule (plan 4.27, PatternLockSignal::Variant; its lock gates voteMemory LOCKED): serial
     // `plvariant`, runtime only, so the box can measure each rule on the chips. Applied at each cycle call.
     uint8_t patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;
-    // The lock's rule (plan 5.3k, PatternLockSignal::LockRule): serial `pllockrule`, runtime only. Applied as plvariant.
-    uint8_t patternLockRule = PatternLockSignal::LOCK_RUNS;
     // K_MEM's bias b (plan 5.3; PatternLockSignal::memBias): serial `plmembias`, runtime only, so the box can run K_MEM
     // at each b on the chips. Applied at each cycle call; no other variant reads it.
     uint8_t patternLockMemBias = PatternLockSignal::MEM_BIAS;

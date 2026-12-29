@@ -91,7 +91,10 @@ struct Drive {
         for (;; next++) {
             pl.onFrame(next);
             if (kick(next)) pl.onKick(next);
-            if (snare && next >= 2 && snare(next - 2)) pl.onSnare(next - 2);   // stage D decides 2 frames late
+            if (snare && next >= 2 && snare(next - 2)) {   // stage D decides 2 frames late
+                if (pl.variant() == PatternLockSignal::K_SNARE) pl.onCandidate(next - 2, 1.0f);   // read by the lock only
+                pl.onSnare(next - 2);
+            }
             if (next == to) { next++; return; }
         }
     }
@@ -116,7 +119,7 @@ static std::string str(const std::vector<int>& v) {
 struct PatternLockSignalTest {
     // the evidence rules' chance level at the newest frame, as a check on both kinds of event reads it
     static float chance(const PatternLockSignal& pl) {
-        return pl.chanceLevel(PatternLockSignal::Reader(&pl, pl.last_), pl.last_, true, PatternLockSignal::LATE);
+        return pl.chanceLevel(PatternLockSignal::Reader(&pl, pl.last_), pl.last_, PatternLockSignal::LATE);
     }
     static void setSeq(PatternLockSignal& pl, uint32_t s) { pl.seq_ = s; }
     static uint32_t seq(const PatternLockSignal& pl) { return pl.seq_; }
@@ -725,8 +728,8 @@ static void testSnareTrain() {
     drive(k, every32(21), every32(13), nullptr);
     CHECK(sn.bins() == one(13), "K_snare reads stage D's events alone: %s", str(sn.bins()).c_str());
     CHECK(k.bins() == one(21), "K reads the kicks alone: %s", str(k.bins()).c_str());
-    // the kick it doesn't predict is a miss every cycle: hit, miss, hit, miss never locks
-    CHECK(!sn.pl.locked() && sn.pl.hits() == 8 && sn.pl.historyLength() == 16, "an unpredicted kick is a miss: %d/%d",
+    // the kick it doesn't predict is a miss in the history every cycle, and never costs the lock
+    CHECK(sn.pl.locked() && sn.pl.hits() == 8 && sn.pl.historyLength() == 16, "an unpredicted kick is a miss: %d/%d",
           sn.pl.hits(), sn.pl.historyLength());
     // the fold on the kicks locks: its check reads the gated kicks only, so stage D's events aren't its misses
     CHECK(sn.pl.foldLocked() && sn.pl.foldHits() == 16, "the fold's lock stays on the kicks: %d/%d", sn.pl.foldHits(),
@@ -741,7 +744,7 @@ static void testSnareTrain() {
         Drive d(PatternLockSignal::K_SNARE);
         drive(d, every32((uint32_t)(13 + off)), every32(13), nullptr);
         const bool same = off >= -3 && off <= 3;
-        CHECK(d.bins() == one(13) && d.pl.locked() == same && d.pl.hits() == (same ? 16 : 8),
+        CHECK(d.bins() == one(13) && d.pl.locked() && d.pl.hits() == (same ? 16 : 8),
               "a kick %d frames from the event: %d/%d", off, d.pl.hits(), d.pl.historyLength());
     }
     // a kick the kick evidence rejects (4 frames after it) is no miss, wherever it falls against the report
@@ -991,7 +994,7 @@ static void testGate() {
           "variants differ on %d", first, wrong, differ);
 }
 
-// --- 14: the evidence rules (plan 5.3k) ---
+// --- 14: the lock judges its predictions only (plan 5.3k) ---
 struct Xorshift {
     uint32_t s;
     double next() { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s / 4294967296.0; }
@@ -1000,11 +1003,10 @@ struct Xorshift {
 // random times at `rate` a second. With `random`, the two hits come at random times too, so nothing repeats and only the
 // prediction (frozen on the pattern: the cycles before `random` starts) is left. Returns the locked share from the sixth
 // bar (of the random part, if there is one).
-static double ownersCase(uint8_t rule, double rate, uint32_t seed, bool random) {
+static double ownersCase(double rate, uint32_t seed, bool random) {
     const uint32_t BAR = 125, BARS = 60;
     PatternLockSignal pl;
     pl.setVariant(PatternLockSignal::K_SNARE);
-    pl.setLockRule(rule);
     static float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
     Xorshift r{seed * 2654435761u + 1u};
     long on = 0, n = 0;
@@ -1030,47 +1032,38 @@ static double ownersCase(uint8_t rule, double rate, uint32_t seed, bool random) 
     return (double)on / (double)n;
 }
 static void testOwnersCase() {
-    const char* const NAME[] = {"today", "strict", "scored"};
     for (int random = 0; random < 2; random++)
         for (double rate : {0.0, 0.5, 1.0, 2.0, 4.0}) {
-            double m[3] = {0, 0, 0};
-            for (uint8_t rule = 0; rule < 3; rule++)
-                for (uint32_t s = 1; s <= 20; s++) m[rule] += ownersCase(rule, rate, s, random != 0) / 20;
-            std::printf("%s, %.1f extra hits/s: locked today %.0f%%, strict %.0f%%, scored %.0f%%\n",
-                        random ? "only random hits" : "kick on 1, snare on 3", rate, 100 * m[0], 100 * m[1], 100 * m[2]);
-            for (int rule = 1; rule < 3; rule++)
-                CHECK(random ? m[rule] <= 0.05 : m[rule] >= 0.95, "%s, %s, %.1f/s: locked %.3f", NAME[rule],
-                      random ? "random" : "the owner's case", rate, m[rule]);
+            double m = 0;
+            for (uint32_t s = 1; s <= 20; s++) m += ownersCase(rate, s, random != 0) / 20;
+            std::printf("%s, %.1f extra hits/s: locked %.0f%%\n", random ? "only random hits" : "kick on 1, snare on 3", rate,
+                        100 * m);
+            CHECK(random ? m <= 0.05 : m >= 0.95, "%s, %.1f/s: locked %.3f", random ? "random" : "the owner's case", rate, m);
         }
 }
 // Known answers: one stage D event every 32 frames covers 7 of 32 frames, so q = (sum + 0.5) / 793.
 static void testChanceLevel() {
-    for (int half = 0; half < 2; half++) {
-        PatternLockSignal pl;
-        pl.setLockRule(half ? PatternLockSignal::LOCK_SCORED : PatternLockSignal::LOCK_STRICT);
-        int covered = 0;
-        const uint32_t last = 2000, end = last - 5;
-        for (uint32_t f = 0; f <= last; f++) {
-            pl.onFrame(f);
-            if (f >= 2 && (f - 2) % 32 == 13) { pl.onSnare(f - 2); pl.onCandidate(f - 2, 0.6f); }
-        }
-        for (uint32_t f = end - 791; f <= end; f++)
-            for (int d = -3; d <= 3; d++) covered += (f + (uint32_t)d) % 32 == 13 && f + (uint32_t)d <= end;
-        const double want = (covered * (half ? 0.6 : 1.0) + 0.5) / 793.0, got = PatternLockSignalTest::chance(pl);
-        CHECK(std::fabs(got - want) < 1e-5, "chance level %s: %.6f, want %.6f", half ? "scored" : "strict", got, want);
+    PatternLockSignal pl;
+    int covered = 0;
+    const uint32_t last = 2000, end = last - 5;
+    for (uint32_t f = 0; f <= last; f++) {
+        pl.onFrame(f);
+        if (f >= 2 && (f - 2) % 32 == 13) { pl.onSnare(f - 2); pl.onCandidate(f - 2, 0.6f); }
     }
+    for (uint32_t f = end - 791; f <= end; f++)
+        for (int d = -3; d <= 3; d++) covered += (f + (uint32_t)d) % 32 == 13 && f + (uint32_t)d <= end;
+    const double want = (covered * 0.6 + 0.5) / 793.0, got = PatternLockSignalTest::chance(pl);
+    CHECK(std::fabs(got - want) < 1e-5, "chance level: %.6f, want %.6f", got, want);
     PatternLockSignal empty;
-    empty.setLockRule(PatternLockSignal::LOCK_SCORED);
     empty.onFrame(0);
     CHECK(PatternLockSignalTest::chance(empty) == 0.5f, "nothing heard yet: %.3f", PatternLockSignalTest::chance(empty));
 }
-// The evidence is capped, so a long lock is lost as fast as a new one; the default and an unknown rule are today's.
+// The evidence is capped, so a long lock is lost as fast as a new one.
 static void testEvidenceCap() {
     int off[2] = {0, 0};
     for (int k = 0; k < 2; k++) {
         const uint32_t stop = k ? 32u * 200 : 32u * 40;
         Drive d(PatternLockSignal::K_SNARE);
-        d.pl.setLockRule(PatternLockSignal::LOCK_STRICT);
         const Events s = [=](uint32_t f) { return f < stop && f % 32 == 13; }, none = [](uint32_t) { return false; };
         for (uint32_t c = 64; c < stop + 32 * 30; c += 32) {
             d.run(c, none, s);
@@ -1081,9 +1074,6 @@ static void testEvidenceCap() {
     }
     CHECK(off[0] > 0 && off[0] == off[1], "cycles to lose a lock: %d after 40 cycles, %d after 200", off[0], off[1]);
     PatternLockSignal pl;
-    CHECK(pl.lockRule() == PatternLockSignal::LOCK_RUNS, "the default is today's rule");
-    CHECK(pl.setLockRule(PatternLockSignal::LOCK_SCORED) && !pl.setLockRule(PatternLockSignal::LOCK_RULES) &&
-          pl.lockRule() == PatternLockSignal::LOCK_SCORED, "an unknown rule is refused, the rule kept");
     CHECK(pl.setVariant(PatternLockSignal::K_SOFT) && !pl.setVariant(PatternLockSignal::VARIANTS) &&
           pl.variant() == PatternLockSignal::K_SOFT, "an unknown variant is refused, the variant kept");
 }
@@ -1097,12 +1087,11 @@ static void testTrialsWait() {
         for (int kicks = 0; kicks < 2; kicks++) {
             PatternLockSignal pl;
             pl.setVariant(PatternLockSignal::K_SNARE);
-            pl.setLockRule(PatternLockSignal::LOCK_STRICT);
             float a[PatternLockSignal::MAX_BINS], b[PatternLockSignal::MAX_BINS];
             const uint32_t stop = 32 * 40 + 20;
             for (uint32_t f = 0; f < 32 * 80; f++) {
                 pl.onFrame(f);
-                if (f >= 2 && (f - 2) % 32 == 13 && f < stop) pl.onSnare(f - 2);
+                if (f >= 2 && (f - 2) % 32 == 13 && f < stop) { pl.onCandidate(f - 2, 1.0f); pl.onSnare(f - 2); }
                 if (kicks && f >= stop && f % 32 == 16) pl.onKick(f);
                 if (kicks && f >= stop + 4 && f % 32 == 20) pl.reject(f - 4);
                 if (f >= 64 && f % 32 == at) pl.onCycle(f, 0.0f, 32.0f, a, b);
