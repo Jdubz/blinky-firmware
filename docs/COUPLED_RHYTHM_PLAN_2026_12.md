@@ -4680,6 +4680,28 @@ Whatever passes becomes the only path and its switch is deleted; whatever doesn'
 - **Down by more than 0.02:** trance-goa (0.32 to 0.22, 0.68 to 0.48), and on the nRF52840 techno-minimal-emotion (0.63 to 0.58). Both are K_soft's; the long cycle doesn't move them.
 - **What this doesn't show.** The idea came from these tracks, and host gains have reversed on the chips three times. The chips decide.
 
+**Why trance-goa loses under K_soft (2026-12-29, the owner's question; exploratory, nothing adopted).** Scratch traces of both predictors on the host. K_soft isn't wrong there, it is silent: it predicts nothing in 30% of the beat-long cycles on the ESP32-S3's recording (K_snare 3%), and 93% of its on-beat predictions are right.
+
+The track has a kick on every beat and a snare on every second one. K_snare folds one beat, so all its beats share their evidence. K_soft folds the 4-beat bar, so each beat stands alone, and a bin is predicted only at half the fold's range or more. On the ESP32-S3's recording:
+
+| Beat of the bar | 1 | 2 (snare) | 3 | 4 (snare) |
+|---|---|---|---|---|
+| Hit score summed within 66 ms, mean | 0.38-0.40 | 0.83 | 0.58 | 0.82-0.84 |
+| Height in the fold (0.5 is needed) | 0.38-0.40 | 0.88 | 0.62 | 0.86 |
+| Reports in which the beat is silent | 76-80% | 6-8% | 33-41% | 6-8% |
+
+- The hit score rates this track's kick lower where no snare plays with it. The strong beats set the scale, and the weak ones fall under half of it. techno-minimal-emotion is the same, milder (0.11-0.32 silent a beat); trance-party has it on beat 1 only.
+- **The nRF52840's recording of trance-goa is about 50 ms misplaced** (its delay is the rig's, not its own). Moved by 50 ms it reads K_snare 0.69, K_soft 0.57: the same loss as the ESP32-S3's, not the 0.32 and 0.22 of the table.
+- **A lead: share evidence between the beats.** Each bar bin moved part of the way (w) to the mean of the bins a period apart, before the peak rule: the bar's estimate backed off to the beat's, as interpolated smoothing does between context lengths in IDyOM (Pearce 2005) and n-gram models. With the long cycle on, PL_f:
+
+| Mean PL_f, long+soft | today | w 0 | w 1/4 | w 1/2 | w 3/4 | w 1 (beat only) | w 1/2 less w 0 [95% CI] |
+|---|---|---|---|---|---|---|---|
+| nRF52840 recordings | 0.393 | 0.446 | 0.454 | 0.459 | 0.458 | 0.446 | +0.013 [+0.003, +0.023] |
+| ESP32-S3 recordings | 0.409 | 0.469 | 0.479 | 0.482 | 0.480 | 0.464 | +0.012 [-0.002, +0.034] |
+| Clean audio | 0.288 | 0.379 | 0.388 | 0.398 | 0.412 | 0.405 | +0.020 [+0.002, +0.037] |
+
+  At 1/2, trance-goa's ESP32-S3 row is 0.64 (0.48 without, 0.68 today). breakbeat-drive and dnb-energetic lose about 0.02 there, techno-machine-drum 0.01-0.02 (0.07 on clean audio). w was read on the tracks it is judged on, so none of this decides.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
