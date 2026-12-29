@@ -4667,6 +4667,19 @@ Then each part must earn its place: `longsoft` less `soft` for the long cycle, a
 
 Whatever passes becomes the only path and its switch is deleted; whatever doesn't has its code deleted. If K_soft is adopted, K_gate and K_snare's prediction retire (the owner's decision).
 
+**The host screen (2026-12-29, `barcycle_study --screen long`): it goes to the chips.** With the setting off the output is today's, byte for byte (two tracks). The firmware equals the batch reference on every decision on the 18 tracks, on and off (23,581 each).
+
+| PL_f (bar null), mean over 18 | today | soft | long | long+soft | long+soft less today [95% CI] | Without its best track |
+|---|---|---|---|---|---|---|
+| nRF52840 recordings | 0.393 | 0.415 | 0.409 | 0.446 | +0.053 [+0.008, +0.106] | +0.037 [-0.002, +0.083] |
+| ESP32-S3 recordings | 0.409 | 0.434 | 0.431 | 0.469 | +0.061 [+0.007, +0.123] | +0.037 [-0.003, +0.077] |
+| Clean audio | 0.288 | 0.339 | 0.329 | 0.379 | +0.091 [+0.040, +0.148] | +0.075 [+0.031, +0.127] |
+
+- Drum F: -0.002 on both chips' recordings, +0.003 on clean audio (the limit is -0.005).
+- Each part adds on top of the other on all three: the long cycle +0.031, +0.036 and +0.040, K_soft +0.037, +0.039 and +0.049. On the chips' recordings most of the long cycle's part is dubstep and dnb-energetic, the tracks it is for: without the better one it is +0.015 and +0.013, with 0 inside the interval.
+- **Down by more than 0.02:** trance-goa (0.32 to 0.22, 0.68 to 0.48), and on the nRF52840 techno-minimal-emotion (0.63 to 0.58). Both are K_soft's; the long cycle doesn't move them.
+- **What this doesn't show.** The idea came from these tracks, and host gains have reversed on the chips three times. The chips decide.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |

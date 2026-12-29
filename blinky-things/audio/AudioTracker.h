@@ -469,6 +469,10 @@ public:
     // The lock's gaps filled from repeated confident hits (plan 5.3m; PatternLockSignal::fillGaps): serial `plfill`,
     // runtime only, so the box can measure it against today's lock on the chips. Applied at each cycle call.
     bool patternLockFill = false;
+    // Each input's own strongest repeat above the beat range as a tempo candidate (plan 5.3n; acfLongCandidates): serial
+    // `longcycle`, runtime only, so the box can measure it against today's candidates on the chips. Read at each
+    // decision's snapshot.
+    bool longCycle = false;
     // H2, the hi-hat grid as period evidence (plan 5.3h; TatumPeriod::Mode): serial `tatumperiod`, runtime only, so
     // part C can run it on the chips. 0 off (the default: today's decision), 1 the candidates' beat in the tatum's
     // family, 2 the whole period in it. Read at each decision's snapshot.
@@ -746,14 +750,16 @@ private:
         float acfStrength;
         int period;
         int source;
-        int multiplier;   // 1=beat, 2/3/4=bar-level
+        int multiplier;   // 1=beat, 2/3/4=bar-level (6 and 8 too for a long repeat, longCycle)
         bool derived;     // syncopation-derived (#166): score scaled by syncopatedCandidateScale
     };
     static constexpr int ACF_TOP_N = 5;
     static constexpr int ACF_NUM_MULTIPLIERS = 4;
     static constexpr int ACF_SYNC_FRACS = 2;
     static constexpr int ACF_SYNC_MULTS = 2;
-    static constexpr int ACF_MAX_CANDIDATES = ACF_TOP_N * (ACF_NUM_MULTIPLIERS + ACF_SYNC_FRACS * ACF_SYNC_MULTS);
+    static constexpr int ACF_SOURCES = 3;
+    // each beat peak's multiples and derived bars, and one long repeat per source (longCycle)
+    static constexpr int ACF_MAX_CANDIDATES = ACF_TOP_N * (ACF_NUM_MULTIPLIERS + ACF_SYNC_FRACS * ACF_SYNC_MULTS) + ACF_SOURCES;
     static constexpr int ACF_MAX_PASS2_GROUPS = 3;
     AcfCandidate acfCands_[ACF_MAX_CANDIDATES] = {};
     int acfNumCands_ = 0;
@@ -931,6 +937,7 @@ private:
     void acfSnapshot(int periodFrames);          // frame 0: linearize, pass 1, candidates
     void sourceVote(int src, int count, int step, float zeroLag);   // S2's per-source vote (srcBestLag_)
     void sourceVoteAt(int src, int lag, float r);
+    int acfLongCandidates(int n, const float* zeroLags);   // longCycle: each source's strongest repeat; the new count
     void acfScoreCandidates(int upTo);           // pass 2 for candidates [acfNextCand_, upTo)
     float acfRefinePeriod(int src, int period);  // a candidate's fractional period
     void acfDecide();                            // refinement, accent fold, apply period + phase

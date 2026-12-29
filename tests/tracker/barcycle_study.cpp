@@ -26,12 +26,15 @@
 // K_gate on the chips' defaults: today; fill (--pl-fill=on); both with D1. PL_f and the drum scores as above. IDENTITY: the
 // fill moves no cycle call (exit 1).
 //
+// --screen long: each input's own long repeat as a tempo candidate, and K_soft always in K_gate's place (plan 5.3n, its
+// rule set before any number). Rows: today; soft; long (--long-cycle=on); long+soft. PL_f and the drum scores as above.
+//
 // --self-check runs the +D1 rows with the switch off: every difference must be exactly 0 (exit 1 otherwise).
 //
 //   g++ -std=c++17 -O2 -pthread -DARDUINO_ARCH_NRF52 -I<corpus>/cpp -Iblinky-things -Itests/tracker
 //     tests/tracker/barcycle_study.cpp -o build/barcycle_study
 //   build/barcycle_study --harness build/tracker_harness [--corpus corpus/edm] [--tracks a b ...] [--jobs N]
-//     [--ffmpeg PATH] [--pcm-dir DIR --chip PLATFORM] [--self-check | --screen system|fill]
+//     [--ffmpeg PATH] [--pcm-dir DIR --chip PLATFORM] [--self-check | --screen system|fill|long]
 //     [--pace loop60 [--seed N]]   (beside the chips' pace)
 
 #include <algorithm>
@@ -114,6 +117,14 @@ const std::vector<RowDef> FILL_ROWS = {
     {"today +D1", "K_gate", PatternLockSignal::K_GATE, true, F_TODAY},
     {"fill +D1", "K_gate", PatternLockSignal::K_GATE, true, F_TODAY, {FILL_ON}},
 };
+const char* const LONG_ON = "--long-cycle=on";
+enum LongRow { L_TODAY, L_SOFT, L_LONG, L_BOTH };
+const std::vector<RowDef> LONG_ROWS = {
+    {"today", "K_gate", PatternLockSignal::K_GATE, false, L_TODAY},
+    {"soft", "K_soft", PatternLockSignal::K_SOFT, false, L_SOFT},
+    {"long", "K_gate", PatternLockSignal::K_GATE, false, L_LONG, {LONG_ON}},
+    {"long+soft", "K_soft", PatternLockSignal::K_SOFT, false, L_BOTH, {LONG_ON}},
+};
 const char* const DRUM[] = {"drumF", "onDrum", "kickR50", "snareR50"};
 constexpr size_t ND = 4;
 const char* const ONSET_LABELS = ".onsets_consensus.json";
@@ -122,8 +133,8 @@ struct Args {
     std::string harness, corpus = "corpus/edm", ffmpeg, pcmDir, chip;
     Pace pace = PACES[0];
     std::string seed = "1";   // loop60's jitter
-    bool selfCheck = false, system = false, fill = false;
-    bool scoresDrums() const { return system || fill; }
+    bool selfCheck = false, system = false, fill = false, longCycle = false;
+    bool scoresDrums() const { return system || fill || longCycle; }
     std::vector<std::string> tracks;
     unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
 };
@@ -409,15 +420,21 @@ int systemReport(const std::vector<Track>& tracks, const std::vector<std::vector
     return 0;
 }
 
-// The fill screen's report (plan 5.3m).
-int fillReport(const std::vector<Track>& tracks, const std::vector<std::vector<Row>>& res, const std::string& src,
+using Pairs = std::vector<std::pair<size_t, size_t>>;
+const Pairs FILL_PAIRS = {{F_FILL, F_TODAY}, {F_BOTH, F_D1}, {F_D1, F_TODAY}, {F_BOTH, F_TODAY}};
+const Pairs LONG_PAIRS = {{L_BOTH, L_TODAY}, {L_SOFT, L_TODAY}, {L_LONG, L_TODAY}, {L_BOTH, L_SOFT}, {L_BOTH, L_LONG}};
+
+// The fill and long screens' report (plan 5.3m, 5.3n): PL_f per track and row, then each pair's PL_f and drum scores.
+int rowsReport(const char* title, const std::vector<RowDef>& rows, const Pairs& pairs, const std::vector<Track>& tracks, const std::vector<std::vector<Row>>& res, const std::string& src,
                const char* fps, double runS) {
-    std::printf("barcycle_study --screen fill (plan 5.3m): %zu complete reviews, %s, %s steps a second; %.0f s\n\n", tracks.size(), src.c_str(), fps, runS);
-    std::printf("PL_f (bar null) per track: today | fill | today +D1 | fill +D1\n");
-    std::array<double, 4> sum{};
+    std::printf("barcycle_study --screen %s: %zu complete reviews, %s, %s steps a second; %.0f s\n\n", title, tracks.size(), src.c_str(), fps, runS);
+    std::printf("PL_f (bar null) per track:");
+    for (size_t k = 0; k < rows.size(); k++) std::printf("%s%s", k ? " | " : " ", rows[k].name);
+    std::printf("\n");
+    std::vector<double> sum(rows.size(), 0.0);
     for (size_t t = 0; t < tracks.size(); t++) {
         std::printf("  %-28s", tracks[t].stem.c_str());
-        for (size_t k = 0; k < FILL_ROWS.size(); k++) {
+        for (size_t k = 0; k < rows.size(); k++) {
             sum[k] += res[t][k].bar.micro[0].PL;
             std::printf(" %s", pls::f3(res[t][k].bar.micro[0].PL).c_str());
         }
@@ -426,10 +443,9 @@ int fillReport(const std::vector<Track>& tracks, const std::vector<std::vector<R
     std::printf("  %-28s", "mean");
     for (double v : sum) std::printf(" %s", pls::f3(v / static_cast<double>(tracks.size())).c_str());
     std::printf("\n\n");
-    const std::pair<size_t, size_t> PAIRS[] = {{F_FILL, F_TODAY}, {F_BOTH, F_D1}, {F_D1, F_TODAY}, {F_BOTH, F_TODAY}};
-    for (const auto& [x, y] : PAIRS) {
+    for (const auto& [x, y] : pairs) {
         std::vector<double> d;
-        std::printf("%s - %s, PL_f:  %s\n", FILL_ROWS[x].name, FILL_ROWS[y].name, pls::summaryLine(lockPair(res, x, y, &d)).c_str());
+        std::printf("%s - %s, PL_f:  %s\n", rows[x].name, rows[y].name, pls::summaryLine(lockPair(res, x, y, &d)).c_str());
         const size_t top = static_cast<size_t>(std::max_element(d.begin(), d.end()) - d.begin());
         std::vector<std::vector<Row>> rest(res);
         rest.erase(rest.begin() + static_cast<std::ptrdiff_t>(top));
@@ -465,9 +481,10 @@ int main(int argc, char** argv) {
             } else if (k == "--seed") a.seed = std::to_string(std::stoul(val()));
             else if (k == "--screen") {
                 const std::string v = val();
-                if (v != "d1" && v != "system" && v != "fill") throw std::runtime_error("--screen d1|system|fill, not " + v);
+                if (v != "d1" && v != "system" && v != "fill" && v != "long") throw std::runtime_error("--screen d1|system|fill|long, not " + v);
                 a.system = v == "system";
                 a.fill = v == "fill";
+                a.longCycle = v == "long";
             } else if (k == "--jobs") a.jobs = static_cast<unsigned>(std::stoul(val()));
             else if (k == "--tracks") {
                 while (i + 1 < argc && argv[i + 1][0] != '-') a.tracks.push_back(argv[++i]);
@@ -479,7 +496,7 @@ int main(int argc, char** argv) {
         if (a.harness.empty()) throw std::runtime_error("--harness is required");
         if (!a.pcmDir.empty() && a.chip.empty()) throw std::runtime_error("--pcm-dir needs --chip");
         if (a.scoresDrums() && a.selfCheck) throw std::runtime_error("--self-check is the d1 screen's");
-        const std::vector<RowDef>& ROWS = a.system ? SYSTEM_ROWS : (a.fill ? FILL_ROWS : D1_ROWS);
+        const std::vector<RowDef>& ROWS = a.system ? SYSTEM_ROWS : (a.fill ? FILL_ROWS : (a.longCycle ? LONG_ROWS : D1_ROWS));
         const size_t NR = ROWS.size();
         a.ffmpeg = gate::findFfmpeg(a.ffmpeg);
         const std::vector<std::string> stems = a.tracks.empty() ? study::completeReviews(a.corpus) : a.tracks;
@@ -567,7 +584,8 @@ int main(int argc, char** argv) {
         if (a.pace.name != std::string("chip")) std::printf("pace %s, seed %s: beside the chips' pace, decides nothing\n", a.pace.name, a.seed.c_str());
         const char* const fps = a.pace.fps;
         if (a.system) return systemReport(tracks, res, src, fps, runS);
-        if (a.fill) return fillReport(tracks, res, src, fps, runS);
+        if (a.fill) return rowsReport("fill (plan 5.3m)", FILL_ROWS, FILL_PAIRS, tracks, res, src, fps, runS);
+        if (a.longCycle) return rowsReport("long (plan 5.3n)", LONG_ROWS, LONG_PAIRS, tracks, res, src, fps, runS);
         const auto all = [](size_t) { return true; };
         std::vector<double> ga, gb, sa, sb, fa, fb, ba, bb, ma, mb, xa, xb;
         arms(1, 0, all, ga, gb);

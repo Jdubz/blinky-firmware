@@ -1177,6 +1177,8 @@ jobs:
           fi
         done
         build/acf_gate --harness build/tracker_harness --ffmpeg "$FFMPEG"
+        # and with each input's own long repeat a candidate (plan 5.3n, the setting longcycle)
+        build/acf_gate --harness build/tracker_harness --ffmpeg "$FFMPEG" --long-cycle
 
     # The restored build (plan 4.28): the cycle choice and the pattern-sequence table back from their own C++ (removed
     # in #402), host harness only. test_s3_source_harness.py reads it (its S3 must be the plain build's).

@@ -59,6 +59,8 @@
 //                    its p alone, empty when absent (PatternLockSignal::memReadingHook; the signal's own bins when it
 //                    is alone, checked). Host only: the stream's record and every other output are unchanged)
 //   --pl-lock-off=N  the misses in a row that turn the lock off (default 8)
+//   --long-cycle=off|on  each input's own strongest repeat above the beat range is a tempo candidate (plan 5.3n; the
+//                    chips' setting longcycle, default off).
 //   --pl-fill=off|on  the pattern lock's gaps filled from hits repeated a bar apart (plan 5.3m; the chips' setting
 //                    plfill, default off).
 //   --bar-cycle=off|on  Part C's Design 1, the bar-cycle filter for K_soft's cycle (blinky-things/audio/BarCycle.h; the
@@ -292,6 +294,7 @@ int usage() {
         "  --pumping-dump=PATH [--pump-band=low|pad]  the pumping score's decided events\n"
         "  --family=PATH --family-filter=N [--family-filter-dump=PATH]  the period what-if (plan 4.5, item 8)\n"
         "  --s1-cycle=0|1|2  4c: S1's lock as the cycle (plan 5.3c; 1 its family, 2 its own multiple then family)\n"
+        "  --long-cycle=off|on  each input's own strongest long repeat is a tempo candidate (plan 5.3n)\n"
         "  --pl-fill=off|on  the pattern lock's gaps filled from repeated confident hits (plan 5.3m)\n"
         "  --bar-cycle=off|on [--bar-dump=PATH]  Part C's Design 1: the bar-cycle filter for K_soft's cycle\n"
         "  --slot-cache=off|add|replace|mem [--slot-clear-on-switch=1] [--slot-dump=PATH]  4b's slot cache (plan 5.3d)\n"
@@ -506,6 +509,7 @@ void hook(void*, const AudioTracker::AcfTrace& t) {
     if (!out) return;
     AcfRefParams prm{tracker->plpDecayRate, tracker->syncopatedCandidateScale, tracker->tempoPriorWidth,
                      tracker->plpFoldFractional};
+    prm.longCycle = tracker->longCycle;
     prm.priorBin = t.valid ? t.priorBin : -1.0f;   // the running phase's prediction (the reference has none)
     const AcfRefDecision r = acfReferenceDecision(t.sources, t.counts, prm);
     std::fprintf(out, "%u,%u,%d,%d,%d,%d,%d,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.7f,%.7f,%.7f,%.7f",
@@ -1256,6 +1260,7 @@ static int g_plMemBias = -1;                  // --pl-mem-bias=B (K_mem's b, plm
 static double g_plMemTemplates = -1.0;        // --pl-mem-templates=1 (K_mem reads the templates)
 static const char* g_plMemDump = nullptr;     // --pl-mem-dump=PATH: K_mem's memories and weights after each cycle call
 static int g_plQGate = -1;                    // --pl-q-gate=NAME (PatternLockSignal::QGate; plan 5.3b)
+static int g_longCycle = -1;                  // --long-cycle=off|on (plan 5.3n; the setting longcycle); -1: not given
 static int g_plFill = -1;                     // --pl-fill=off|on (plan 5.3m; the setting plfill); -1: not given
 static int g_barCycle = -1;                   // --bar-cycle=off|on (Design 1; the setting barcycle); -1: not given
 static const char* g_barDump = nullptr;       // --bar-dump=PATH: Design 1's hypotheses and scores
@@ -1858,6 +1863,12 @@ int main(int rawArgc, char** rawArgv) {
                 g_plGateDump = eq + 1;
                 continue;
             }
+            if (std::strncmp(a, "--long-cycle=", 13) == 0) {
+                const char* v = eq + 1;
+                g_longCycle = std::strcmp(v, "off") == 0 ? 0 : (std::strcmp(v, "on") == 0 ? 1 : -2);
+                if (g_longCycle < 0) return usage();
+                continue;
+            }
             if (std::strncmp(a, "--pl-fill=", 10) == 0) {
                 const char* v = eq + 1;
                 g_plFill = std::strcmp(v, "off") == 0 ? 0 : (std::strcmp(v, "on") == 0 ? 1 : -2);
@@ -2142,6 +2153,7 @@ int main(int rawArgc, char** rawArgv) {
     if (g_plMemBias >= 0) tracker.patternLockMemBias = static_cast<uint8_t>(g_plMemBias);
     if (g_plMemTemplates > 0) PatternLockSignal::memTemplates() = true;
     if (g_plQGate >= 0) PatternLockSignal::qGate() = static_cast<PatternLockSignal::QGate>(g_plQGate);
+    if (g_longCycle >= 0) tracker.longCycle = g_longCycle == 1;
     if (g_plFill >= 0) tracker.patternLockFill = g_plFill == 1;
     if (g_barCycle >= 0) tracker.barCycle = g_barCycle == 1;
     if (g_snareDump) {

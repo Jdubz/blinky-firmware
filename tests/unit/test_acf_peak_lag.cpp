@@ -64,6 +64,11 @@
  *      near-integer multiple's ACF exceed a split beat's on either estimator, which is why a family shares one
  *      strength, case 8.)
  *
+ *  13. The long cycle (plan 5.3n, longCycle): a 167-frame phrase whose hits share no beat lag is a candidate at its own
+ *      length and is decided. Wrong variant (longCycle = false, the candidates from beat peaks only): neither.
+ *  14. Its strength is the biased ACF, 1 - 167/N. Wrong variant (longBiased = false): the unbiased value, 1.
+ *  15. An even kick train's decision (case 9's tempos) is the same with the long candidate and without.
+ *
  * Compile and run (CI: pr-validation.yml, the tracker harness job):
  *   g++ -std=c++17 -O2 -I blinky-things tests/unit/test_acf_peak_lag.cpp -o build/test_acf_peak_lag
  *   build/test_acf_peak_lag
@@ -265,7 +270,7 @@ static BarSweep barSweep(bool localMax, bool ownLag, bool oneEstimator = true) {
             prm.refineOwnLag = ownLag;
             prm.oneEstimator = oneEstimator;
             const AcfRefDecision d = acfReferenceDecision(src, counts, prm);
-            for (int c = 0; c < d.numCandidates && c < 40; c++) {
+            for (int c = 0; c < d.numCandidates && c < 43; c++) {
                 if (d.candMult[c] == 1 && !d.candDerived[c]) continue;
                 const int L = d.candPeriod[c];
                 out.cands++;
@@ -283,6 +288,27 @@ static BarSweep barSweep(bool localMax, bool ownLag, bool oneEstimator = true) {
             }
         }
     return out;
+}
+
+// Cases 13 and 14 (plan 5.3n): hits at `at` frames within a phrase of `phrase` frames (one-frame attack, decay 0.3) on
+// one source (0), the others silent.
+static AcfRefDecision phrase(float phraseLen, const std::vector<float>& at, bool longCycle, bool biased = true) {
+    std::vector<float> lvl(N, 0.0f), zero(N, 0.0f);
+    for (float p0 = 0.4f; p0 < N; p0 += phraseLen)
+        for (float h : at) {
+            float v = 1.0f;
+            for (int i = static_cast<int>(p0 + h); i < N && v > 1e-4f; i++, v *= 0.3f) lvl[i] += v;
+        }
+    double mean = 0.0;
+    for (float x : lvl) mean += x;
+    mean /= N;
+    for (float& x : lvl) x -= static_cast<float>(mean);
+    const float* src[3] = { lvl.data(), zero.data(), zero.data() };
+    const int counts[3] = { N, N, N };
+    AcfRefParams prm{0.2f, 1.0f, 0.8f};
+    prm.longCycle = longCycle;
+    prm.longBiased = biased;
+    return acfReferenceDecision(src, counts, prm);
 }
 
 static bool inFamily(float ratio) {
@@ -369,6 +395,29 @@ int main() {
            bsUnbiased.offBiased, bsUnbiased.cands);
     std::printf("bar patterns: %d derived; strengths off the biased ACF %d (unbiased %d)\n", bs.derived, bs.offBiased,
                 bsUnbiased.offBiased);
+    // Case 13: a phrase of 167 frames (8 beats of 334 ms) whose hits share no beat: their distances are all different, so
+    // no beat-range lag repeats more than one of them. Each input's own long repeat finds the phrase and it is decided;
+    // the wrong variant (longCycle = false, the rule before) has no candidate there and decides something else.
+    const std::vector<float> ruler{0.0f, 23.0f, 58.0f, 76.0f, 129.0f};
+    const AcfRefDecision ph = phrase(167.0f, ruler, true), phOld = phrase(167.0f, ruler, false);
+    const int cp = candidateIn(ph, 167, 167);
+    EXPECT(cp >= 0 && ph.candMult[cp] == 4, "167-frame phrase: candidate %d, x%d, want one at 167, x4 (prior over sqrt(m): 0.872 / 2 = 0.436 at a 41.8-frame beat, x6 0.978 / 2.449 = 0.399)",
+           cp, cp >= 0 ? ph.candMult[cp] : 0);
+    EXPECT(ph.valid && ph.period == 167, "167-frame phrase: decision %d, want 167", ph.period);
+    EXPECT(candidateIn(phOld, 164, 170) < 0 && phOld.period != 167, "the wrong variant (no long candidate) must miss the phrase: %d", phOld.period);
+    std::printf("167-frame phrase: %d (x%d); without the long candidate %d (x%d)\n", ph.period, ph.multiplier, phOld.period, phOld.multiplier);
+    // Case 14: its strength on pass 1's estimator: 1 - 167/N of an exact repeat, not 1 (the wrong variant).
+    const AcfRefDecision phU = phrase(167.0f, ruler, true, false);
+    const int cu = candidateIn(phU, 167, 167);
+    const float want = 1.0f - 167.0f / static_cast<float>(N);
+    EXPECT(cp >= 0 && std::fabs(ph.candStrength[cp] - want) < 0.03f, "167-frame phrase: strength %.3f, want %.3f", cp >= 0 ? ph.candStrength[cp] : 0.0f, want);
+    EXPECT(cu >= 0 && phU.candStrength[cu] > want + 0.1f, "the wrong variant (unbiased strength) must exceed it");
+    // Case 15: an even kick train's decision stays, 120-180 BPM by 2: its long repeats are its own beats.
+    for (float bpm = 120.0f; bpm <= 180.0f; bpm += 2.0f) {
+        const float beat = 62.5f * 60.0f / bpm;
+        const AcfRefDecision on = phrase(beat, {0.0f}, true), off = phrase(beat, {0.0f}, false);
+        EXPECT(on.period == off.period, "kick train at %.0f BPM: decision %d with the long candidate, %d without", bpm, on.period, off.period);
+    }
     std::printf("flank train peaks:");
     for (int k = 0; k < 5; k++) std::printf(" %d(%.2f)", fl.beatPeakLag[k], fl.beatPeakStrength[k]);
     std::printf("; from zeros:");
