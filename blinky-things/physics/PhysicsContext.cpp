@@ -41,7 +41,6 @@ SpawnRegion* PhysicsContext::createSpawnRegion(
 
         case MATRIX_LAYOUT:
         case RANDOM_LAYOUT:
-        default:
             // Matrix layouts use edge spawning based on effect type
             switch (generator) {
                 case GeneratorType::FIRE:
@@ -53,7 +52,7 @@ SpawnRegion* PhysicsContext::createSpawnRegion(
                     return new (buffer) EdgeSpawnRegion(Edge::TOP, width, height);
 
                 case GeneratorType::LIGHTNING:
-                default:
+                case GeneratorType::AUDIO:
                     // Lightning spawns randomly
                     return new (buffer) RandomSpawnRegion(width, height);
             }
@@ -76,7 +75,6 @@ BoundaryBehavior* PhysicsContext::createBoundary(
 
         case MATRIX_LAYOUT:
         case RANDOM_LAYOUT:
-        default:
             // Matrix behavior depends on effect type
             switch (generator) {
                 case GeneratorType::FIRE:
@@ -85,7 +83,7 @@ BoundaryBehavior* PhysicsContext::createBoundary(
                     return new (buffer) KillBoundary();
 
                 case GeneratorType::LIGHTNING:
-                default:
+                case GeneratorType::AUDIO:
                     // Lightning bolts bounce
                     return new (buffer) BounceBoundary(0.8f);
             }
@@ -101,7 +99,6 @@ ForceAdapter* PhysicsContext::createForceAdapter(
 
         case MATRIX_LAYOUT:
         case RANDOM_LAYOUT:
-        default:
             return new (buffer) MatrixForceAdapter();
     }
 }
@@ -115,7 +112,6 @@ BackgroundModel* PhysicsContext::createBackground(
 
         case MATRIX_LAYOUT:
         case RANDOM_LAYOUT:
-        default:
             return new (buffer) MatrixBackground(style);
     }
 }

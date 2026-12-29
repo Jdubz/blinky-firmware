@@ -160,6 +160,8 @@ If you need to test against harder material, do it *after* edm/ is solid and rep
 
 ## CRITICAL: No Silent Fallbacks
 
+**Hard rule (owner, 2026-12-28): one code path, and it fails loud. Never add a fallback.** Not a second path for when the first fails, not a default for a bad value, not an old mode kept in case the new one is worse. Two versions are compared as two builds; the better one stays and the other is deleted. A log line does not make a fallback acceptable. When a check fails: say so, then let wrong data go on, or refuse the operation if going on would leave a buffer (`types/BlinkyAssert.h`). Recovery for a sealed device that can't run its app (`SafeBootWatchdog`, the config quarantine, the bootloader) is not a fallback: it is how the device stays reachable.
+
 **Errors must fail LOUDLY. Never silently substitute defaults, zero-fills, clamps, or empty values for invalid state.** A silent fallback is a production bug waiting to happen — it lets configuration drift, version mismatches, hardware faults, and model corruption masquerade as "working." When in doubt, assert, panic, or log at ERROR — never quietly continue with degraded data.
 
 **The reference incident (2026-04-27, v33):** `MelBandDef MEL_BANDS[NUM_MEL_BANDS] = { /* 30 entries */ }` was left at the v32 size when `NUM_MEL_BANDS` bumped 30 → 50. C++ aggregate-init silently zero-filled the missing 20 entries to `{0,0,0}`, all reading FFT bin 0 (DC). The neural network received garbage in 40% of its input bands and the activation distribution collapsed. There was no compile error, no runtime error, no warning. Two weeks of training experiments and threshold sweeps were spent chasing a model-side hypothesis for a firmware-side data corruption.
@@ -167,16 +169,16 @@ If you need to test against harder material, do it *after* edm/ is solid and rep
 **Concrete patterns to refuse:**
 
 1. **Array literals smaller than the declared size.** Always either (a) static_assert that the initializer count equals the size, or (b) generate the full table programmatically. *Never rely on aggregate-init zero-fill for tail entries.*
-2. **Ternary fallbacks that mask invalid state.** `(weightSum > 0) ? sum / weightSum : 0.0f` is wrong when `weightSum == 0` represents a configuration bug, not a runtime case — assert instead. The principled exception is denormal/silence handling where 0 is the *correct* answer (e.g., NaN guards on FFT magnitudes during true silence) — those must be commented as such.
+2. **Ternary fallbacks that mask invalid state.** `(weightSum > 0) ? sum / weightSum : 0.0f` is wrong when `weightSum == 0` represents a configuration bug, not a runtime case — assert instead. The principled exception is silence, where 0 is the *correct* answer (a quiet frame has no centroid) — comment it as such.
 3. **`validate*` / `clamp*` functions that silently coerce out-of-range values.** A corrupt config value should boot-loop with a logged error, not silently clamp to a default. If clamping is intentional (e.g., user-typed input), log every coercion at WARN with the original value.
 4. **Functions that return `false` / `0` / `nullptr` / empty without a serial log.** Callers may not check; the symptom is a feature that "just doesn't work." If returning a sentinel is unavoidable, log on the way out.
 5. **`switch` defaults / catchall `else` branches that absorb unexpected enum values.** Either handle every case explicitly or `panic("unhandled <enum>")` in the default. The whole point of the enum is exhaustiveness.
 6. **`if (!initialized) { init_with_defaults(); }` patterns.** Lazy init can mask a forgotten explicit init. Fail at the call site if state is uninitialized.
 7. **TFLite / TF status checks like `if (status != kTfLiteOk) return;` without a serial log.** The model silently stops inferring; the visualizer keeps running on stale activations.
 8. **`#ifdef` / `#elif` chains with an unguarded `#else` that compiles to a placeholder.** Use `#error` in the unhandled case so the wrong build never ships.
-9. **NaN/Inf substitution to 0** is acceptable only for known denormal cases (must be commented). For everything else, increment a counter *and* log on first occurrence.
+9. **NaN/Inf replaced by 0, or tested with `isfinite`/`isnan`.** Never replace one: say so (`BLINKY_ASSERT_ONCE(finiteBits(sum), …)`, once per frame on a sum, which any NaN reaches) and let it go on. The nRF52840 core's `-Ofast` compiles `isfinite(x)` to `true`, so checks written with it never existed on the chip (found 2026-12-28); `tools/check_isfinite.sh` refuses them in CI.
 
-When you discover a silent fallback, the fix is to (a) assert / panic at the failing site, (b) add a `[FALLBACK]` serial log with file:line and the offending value, or (c) add a compile-time check that prevents the bad state. Do not just "improve" the comment.
+When you discover a silent fallback, the fix is to (a) assert / panic at the failing site, (b) remove the second path, or (c) add a compile-time check that prevents the bad state. Do not just add a log line or "improve" the comment.
 
 ## Build Workflow
 

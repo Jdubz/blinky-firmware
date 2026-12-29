@@ -1,7 +1,7 @@
 #pragma once
 
 #include <stdint.h>
-#include <math.h>  // isfinite() used by safeIsFinite() inline member
+#include <math.h>
 #include "../hal/Platform.h"
 #include "../hal/interfaces/ISystemTime.h"
 
@@ -156,7 +156,7 @@ public:
      * ONSET_TIMING_WINDOW_MS window; 0 until one closes. `json info` reports them. Timed on
      * the clock's fine cost clock (ISystemTime::costTicks: TIMER4 on the nRF52840).
      */
-    void setClock(const ISystemTime* clock) { clock_ = clock; }
+    void setClock(const ISystemTime* clock) { clock_ = clock; }  // before the first process()
     uint32_t getOnsetUs() const { return onsetUsMean_; }
     uint32_t getOnsetMaxUs() const { return onsetUsMaxClosed_; }
     static constexpr uint32_t ONSET_TIMING_WINDOW_MS = 5000;
@@ -381,10 +381,9 @@ public:
      * level. 0 on the first onset frame. This one: the newest onset frame.
      */
     float getSuperFlux() const { return superFlux_[ONSET_FRAMES_LAST]; }
-    // The SuperFlux ODF of onset frame i (0 = oldest) of the last spectral
-    // frame: SpectralConstants::ONSET_FRAMES_PER_FRAME values, 8 ms apart,
-    // the last one ending at the spectral frame's last sample (#178).
-    float getSuperFlux(int i) const;
+    // The SuperFlux ODF of the last spectral frame's onset frames (0 = oldest), 8 ms apart, the last one ending at the
+    // spectral frame's last sample (#178). The array's size is in its type: a loop over it can't leave it.
+    const float (&getSuperFluxFrames() const)[SpectralConstants::ONSET_FRAMES_PER_FRAME] { return superFlux_; }
 
     /**
      * Get bass-only half-wave rectified spectral flux (bins 1-6, 62-375 Hz).
@@ -628,10 +627,6 @@ private:
     void computeOnsetFFT();   // onsetIn_ (windowed) -> onsetOut_ (CMSIS rfft layout)
     void savePrevCompressedMagnitudes();
     void computeSnareBandFlux();   // before savePrevCompressedMagnitudes (snare stage D)
-
-    static bool safeIsFinite(float x) {
-        return isfinite(x);
-    }
 
     // Clamp to 0-1 range
     static float clamp01(float x) {

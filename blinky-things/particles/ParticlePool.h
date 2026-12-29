@@ -1,6 +1,8 @@
 #pragma once
 
 #include "Particle.h"
+#include "../types/BlinkyAssert.h"
+#include "../types/FiniteBits.h"
 #include <new>
 
 /**
@@ -57,10 +59,9 @@ public:
                     float mass, uint8_t flags) {
         if (!particles_) return nullptr;
 
-        // Validate inputs to prevent NaN, infinity, and extreme values
-        if (!isfinite(x) || !isfinite(y) || !isfinite(vx) || !isfinite(vy) || !isfinite(mass)) {
-            return nullptr;  // Reject invalid floating-point values
-        }
+        const bool finite = finiteBits(x) && finiteBits(y) && finiteBits(vx) && finiteBits(vy) && finiteBits(mass);
+        BLINKY_ASSERT_ONCE(finite, "ParticlePool::spawn: non-finite particle (refused)");
+        if (!finite) return nullptr;
         if (intensity == 0) {
             return nullptr;  // Don't spawn invisible particles
         }

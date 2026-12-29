@@ -67,30 +67,16 @@ PixelMatrix& PixelMatrix::operator=(const PixelMatrix& other) {
     return *this;
 }
 
-RGB& PixelMatrix::getPixel(int x, int y) {
-    BLINKY_ASSERT(pixels_ && isValidCoordinate(x, y), "PixelMatrix::getPixel OOB");
-    // Use a per-instance fallback pixel instead of static local to avoid
-    // shared-state bugs when multiple OOB calls return references to the
-    // same static. The fallback is reset to black on each OOB access.
-    if (!pixels_ || !isValidCoordinate(x, y)) {
-        fallbackPixel_ = RGB(0, 0, 0);
-        return fallbackPixel_;
-    }
-    return pixels_[y * width_ + x];
-}
-
-const RGB& PixelMatrix::getPixel(int x, int y) const {
-    BLINKY_ASSERT(pixels_ && isValidCoordinate(x, y), "PixelMatrix::getPixel const OOB");
-    if (!pixels_ || !isValidCoordinate(x, y)) {
-        fallbackPixel_ = RGB(0, 0, 0);
-        return fallbackPixel_;
-    }
-    return pixels_[y * width_ + x];
+RGB PixelMatrix::getPixel(int x, int y) const {
+    const bool inside = pixels_ && isValidCoordinate(x, y);
+    BLINKY_ASSERT(inside, "PixelMatrix::getPixel OOB (refused)");
+    return inside ? pixels_[y * width_ + x] : RGB();
 }
 
 void PixelMatrix::setPixel(int x, int y, const RGB& color) {
-    BLINKY_ASSERT(pixels_ && isValidCoordinate(x, y), "PixelMatrix::setPixel OOB");
-    if (pixels_ && isValidCoordinate(x, y)) {
+    const bool inside = pixels_ && isValidCoordinate(x, y);
+    BLINKY_ASSERT(inside, "PixelMatrix::setPixel OOB (refused)");
+    if (inside) {
         pixels_[y * width_ + x] = color;
     }
 }
@@ -113,13 +99,6 @@ void PixelMatrix::fill(const RGB& color) {
 
 void PixelMatrix::fill(uint8_t r, uint8_t g, uint8_t b) {
     fill(RGB(r, g, b));
-}
-
-RGB PixelMatrix::getPixelSafe(int x, int y) const {
-    if (isValidCoordinate(x, y)) {
-        return getPixel(x, y);
-    }
-    return RGB(0, 0, 0); // Return black for out of bounds
 }
 
 bool PixelMatrix::isValidCoordinate(int x, int y) const {

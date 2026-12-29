@@ -272,19 +272,28 @@ public:
         : haveFrame_(false), haveEvicted_(false), haveCur_(false), havePrev_(false), haveWait_(false), gateSoft_(false), qSoft_(false) {}
     void reset() { *this = PatternLockSignal(); }
     // Out of range runs the default; the caller (AudioTracker, from the range-checked plvariant) asserts first.
-    void setVariant(uint8_t v) { variant_ = v < VARIANTS ? v : DEFAULT_VARIANT; }
+    // The settings below refuse a value out of range: false, and nothing changes. The caller says so (AudioTracker).
+    bool setVariant(uint8_t v) {
+        if (v >= VARIANTS) return false;
+        variant_ = v;
+        return true;
+    }
     uint8_t variant() const { return variant_; }
-    // K_MEM's bias b (serial `plmembias`, runtime only; the harness's --pl-mem-bias). Out of range runs the default;
-    // the caller (AudioTracker, from the range-checked plmembias) asserts first. No other variant reads it.
-    void setMemBias(uint8_t b) { memBias_ = b <= MEM_BIAS_MAX ? b : MEM_BIAS; }
+    // K_MEM's bias b (serial `plmembias`, runtime only; the harness's --pl-mem-bias). No other variant reads it.
+    bool setMemBias(uint8_t b) {
+        if (b > MEM_BIAS_MAX) return false;
+        memBias_ = b;
+        return true;
+    }
     uint8_t memBias() const { return memBias_; }
-    // Out of range runs today's rule. A change starts the evidence again and leaves the lock as it was.
-    void setLockRule(uint8_t r) {
-        const uint8_t v = r < LOCK_RULES ? r : (uint8_t)LOCK_RUNS;
-        if (v == lockRule_) return;
+    // A change starts the evidence again and leaves the lock as it was.
+    bool setLockRule(uint8_t r) {
+        if (r >= LOCK_RULES) return false;
+        if (r == lockRule_) return true;
         setEvidence(sig_.locked ? LOCK_A : 0.0f);
         haveWait_ = false;
-        lockRule_ = v;
+        lockRule_ = r;
+        return true;
     }
     uint8_t lockRule() const { return lockRule_; }
     float lockEvidence() const { return (float)evidence_ / EV_UNIT; }

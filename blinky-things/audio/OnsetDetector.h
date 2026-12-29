@@ -118,7 +118,8 @@ public:
     OnsetEvidence process(const SharedSpectralAnalysis& spectral,
                           const OnsetDetectorParams&, bool) override {
         OnsetEvidence ev{SpectralConstants::ONSET_FRAMES_PER_FRAME, {}};
-        for (int i = 0; i < SpectralConstants::ONSET_FRAMES_PER_FRAME; i++) ev.odf[i] = spectral.getSuperFlux(i);
+        const float (&flux)[SpectralConstants::ONSET_FRAMES_PER_FRAME] = spectral.getSuperFluxFrames();
+        for (int i = 0; i < SpectralConstants::ONSET_FRAMES_PER_FRAME; i++) ev.odf[i] = flux[i];
         return ev;
     }
     int evidenceRate() const override { return SpectralConstants::ONSET_FRAMES_PER_FRAME; }

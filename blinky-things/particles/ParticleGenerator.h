@@ -3,6 +3,7 @@
 #include "../generators/Generator.h"
 #include "ParticlePool.h"
 #include "Particle.h"
+#include "../types/BlinkyAssert.h"
 #include "../physics/PhysicsContext.h"
 #include "../physics/SpawnRegion.h"
 #include "../physics/BoundaryBehavior.h"
@@ -62,20 +63,12 @@ public:
         // Initialize physics context - subclasses implement this
         initPhysicsContext();
 
-        // DEBUG: Verify subclass properly initialized physics components
-        // These are required for the particle system to function correctly.
-        // Null pointers are handled gracefully at runtime, but indicate
-        // a bug in the subclass initPhysicsContext() implementation.
+        // Every particle uses all three, so a subclass that leaves one out doesn't start (the caller halts, saying so).
+        const bool physicsOk = spawnRegion_ && boundary_ && forceAdapter_;
+        BLINKY_ASSERT(physicsOk, "ParticleGenerator: initPhysicsContext() left a part of the physics out");
+        if (!physicsOk) return false;
+
         #ifdef BLINKY_DEBUG
-        if (!spawnRegion_) {
-            Serial.println(F("WARN: spawnRegion_ null after initPhysicsContext"));
-        }
-        if (!boundary_) {
-            Serial.println(F("WARN: boundary_ null after initPhysicsContext"));
-        }
-        if (!forceAdapter_) {
-            Serial.println(F("WARN: forceAdapter_ null after initPhysicsContext"));
-        }
         Serial.print(F("[INFO] Particle pool: "));
         Serial.print(capacity);
         Serial.print(F(" particles ("));
@@ -97,7 +90,7 @@ public:
         spawnParticles(FrameTiming::physicsSpan(frameDt));
         const FrameTiming::Steps steps = FrameTiming::physicsSteps(frameDt);
         for (int i = 0; i < steps.count; i++) {
-            if (forceAdapter_) forceAdapter_->update(steps.dt);
+            forceAdapter_->update(steps.dt);
             updateParticles(steps.dt);  // position, velocity, age, death
         }
 
@@ -216,13 +209,7 @@ protected:
      * Returns layout-appropriate spawn coordinates
      */
     void getSpawnPosition(float& x, float& y) {
-        if (spawnRegion_) {
-            spawnRegion_->getSpawnPosition(x, y);
-        } else {
-            // Fallback: random position
-            x = random(width_ * 100) / 100.0f;
-            y = random(height_ * 100) / 100.0f;
-        }
+        spawnRegion_->getSpawnPosition(x, y);
     }
 
     /**
@@ -230,13 +217,7 @@ protected:
      * Returns layout-appropriate velocity direction
      */
     void getInitialVelocity(float speed, float& vx, float& vy) {
-        if (spawnRegion_) {
-            spawnRegion_->getInitialVelocity(speed, vx, vy);
-        } else {
-            // Fallback: upward for fire-like behavior
-            vx = 0;
-            vy = -speed;
-        }
+        spawnRegion_->getInitialVelocity(speed, vx, vy);
     }
 
     /**
@@ -291,11 +272,9 @@ protected:
             updateParticle(p, dt);
 
             // Apply forces through adapter
-            if (forceAdapter_) {
-                forceAdapter_->applyGravity(p, dt, gravity_);
-                forceAdapter_->applyWind(p, dt);
-                forceAdapter_->applyDrag(p, dt, drag_);
-            }
+            forceAdapter_->applyGravity(p, dt, gravity_);
+            forceAdapter_->applyWind(p, dt);
+            forceAdapter_->applyDrag(p, dt, drag_);
 
             // CRITICAL: Clamp velocity BEFORE position update to prevent tunneling
             p->vx = constrain(p->vx, -MAX_PARTICLE_VELOCITY, MAX_PARTICLE_VELOCITY);
@@ -309,19 +288,17 @@ protected:
             ageParticle(p, dt);
 
             // Handle boundaries through abstraction
-            if (boundary_) {
-                BoundaryAction action = boundary_->checkBounds(p, width_, height_);
-                switch (action) {
-                    case BoundaryAction::KILL:
-                        pool_.kill(p);
-                        break;
-                    case BoundaryAction::BOUNCE:
-                    case BoundaryAction::WRAP:
-                        boundary_->applyCorrection(p, width_, height_);
-                        break;
-                    case BoundaryAction::NONE:
-                        break;
-                }
+            BoundaryAction action = boundary_->checkBounds(p, width_, height_);
+            switch (action) {
+                case BoundaryAction::KILL:
+                    pool_.kill(p);
+                    break;
+                case BoundaryAction::BOUNCE:
+                case BoundaryAction::WRAP:
+                    boundary_->applyCorrection(p, width_, height_);
+                    break;
+                case BoundaryAction::NONE:
+                    break;
             }
         });
     }

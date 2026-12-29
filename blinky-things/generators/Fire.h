@@ -137,9 +137,7 @@ public:
     // Sync physics parameters to force adapter (call after params change at runtime)
     void syncPhysicsParams() {
         drag_ = params_.drag;
-        if (forceAdapter_) {
-            forceAdapter_->setWind(0.0f, scaledWindVar());
-        }
+        forceAdapter_->setWind(0.0f, scaledWindVar());
     }
 
 protected:
