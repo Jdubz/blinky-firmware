@@ -267,7 +267,8 @@ public:
     };
     static constexpr int32_t EV_REACH = SN_RING - LATE;   // the events' furthest frame back from `to`
     PatternLockSignal()
-        : haveFrame_(false), haveEvicted_(false), haveCur_(false), havePrev_(false), haveWait_(false), gateSoft_(false), qSoft_(false) {}
+        : haveFrame_(false), haveEvicted_(false), haveCur_(false), havePrev_(false), haveWait_(false), gateSoft_(false), qSoft_(false),
+          fill_(false) {}
     void reset() { *this = PatternLockSignal(); }
     // The settings below refuse a value out of range: false, and nothing changes. The caller says so (AudioTracker).
     bool setVariant(uint8_t v) {
@@ -290,6 +291,9 @@ public:
     // the chips by default). Off: nothing below runs and K_SOFT folds at barMultiple() of the tracker's period. ---
     static_assert(BarCycle::LATE == LATE, "a hypothesis is scored once stage D has decided its cycle");
     void setBarCycle(bool on) { bar_.setOn(on); }
+    // Fill the prediction's gaps from repeated confident hits (plan 5.3m; the runtime setting plfill): fillGaps.
+    void setFill(bool on) { fill_ = on; }
+    bool fill() const { return fill_; }
     const BarCycle& barCycle() const { return bar_; }
     // A tempo decision's families (AudioTracker, BarCycle::collapse) and the tracker's own; cycleF: the tracker's cycle
     // in force (alpha at a new family's entry).
@@ -514,8 +518,9 @@ public:
                           : variant_ == K_Q  ? (uint8_t)(qSoft_ ? K_SOFT : K_SNARE)
                                              : variant_;
         uint8_t m[MASK_BYTES];
-        const int len = shadow ? shadowCycle(frame, backQ, pQ, periodF, v, a, b, m, s3, slotC, *shadow)
-                               : predict(frame, backQ, pQ, periodF, v, a, b, m, s3, slotC);
+        int len = shadow ? shadowCycle(frame, backQ, pQ, periodF, v, a, b, m, s3, slotC, *shadow)
+                         : predict(frame, backQ, pQ, periodF, v, a, b, m, s3, slotC);
+        if (fill_) len = fillGaps(frame, backQ, pQ, periodF, m, len);
         if (variant_ == K_HOLD && haveCur_) {
             const bool comparable = rawLen_ == len && curLen_ == len && ratioOne(periodF, curP_);
             bool keep = comparable && !samePattern(m, mask_, len) && !samePattern(m, raw_, len);
@@ -1159,6 +1164,69 @@ private:
         // cycles on the 18 reviews, every one across the wrap.
         if (PL_MUTANT != 31) oneMatchWindow(b, nb, pQ, m);   // mutant 31: the bar's check only
         return nb;
+    }
+
+    // --- fill-ins (plan 5.3m) ---
+    // Predictions added to a cycle's own (m, len bins; the new length is returned) from K_SOFT's candidates: one in the
+    // last bar before the cycle, with another within FILL_TOL frames of a bar earlier (the nearest) and a mean p of at
+    // least FILL_P over the two, is predicted again at every whole bar on that falls in the cycle, unless a prediction
+    // lies within FILL_GAP frames: the cycle's own (a period either side too, so across its edges), the previous
+    // cycle's before this one's start, or an earlier fill-in. The bar is the one K_SOFT folds on (softBarF). Not
+    // inlined, as shadowCycle.
+    static constexpr int FILL_TOL = 3, FILL_GAP = 6;
+    static constexpr int FILL_P2 = 332;   // the two p's sum in 1/P_UNIT: 2 x 0.65 x 255, rounded up
+    __attribute__((noinline)) int fillGaps(uint32_t at, int32_t backQ, int32_t pQ, float periodF, uint8_t* m,
+                                           int len) const {
+        const int nb = periodF >= 2.0f ? (int)periodF : 0;
+        if (nb < 2 || nb > MAX_BINS || pQ <= 0) return len;
+        const int64_t barQ = (int64_t)lroundf(softBarF(periodF) * (float)Q);
+        if (barQ <= 2 * (int64_t)FILL_GAP * Q) return len;
+        const int64_t s = -(int64_t)backQ;
+        for (int k = 0; k < candN_; k++) {
+            const int64_t c = (int64_t)(int32_t)(candFrame(k) - at) * Q;
+            if (c >= s) break;
+            if (c < s - barQ && PL_MUTANT != 75) continue;   // mutant 75: hits of any bar before, not the last one's
+            int64_t best = (int64_t)FILL_TOL * Q + 1;
+            int mate = -1;
+            for (int i = 0; i < k; i++) {                  // oldest first
+                int64_t d = (int64_t)(int32_t)(candFrame(i) - at) * Q - (c - barQ);
+                if (d > (int64_t)FILL_TOL * Q) break;
+                if (d < 0) d = -d;
+                if (d < best) best = d, mate = i;
+            }
+            if (mate < 0 && PL_MUTANT != 76) continue;     // mutant 76: no repeat needed
+            const int p = candP_[(candHead_ + k) % CANDS];
+            const int p2 = p + (mate < 0 ? p : candP_[(candHead_ + mate) % CANDS]);
+            if (p2 < FILL_P2 && PL_MUTANT != 77) continue;   // mutant 77: any score
+            for (int64_t off = c + barQ - s; off < pQ; off += barQ) {
+                if (off < 0 || (PL_MUTANT != 78 && filled(at, s, off, pQ, m, len))) continue;   // mutant 78: doubles
+                if (len != nb) {   // no pattern of its own: the cycle's bins, none set
+                    memset(m, 0, MASK_BYTES);
+                    len = nb;
+                }
+                const int64_t j = (off * nb + pQ / 2) / pQ;
+                set(m, (uint32_t)(j > nb - 1 ? nb - 1 : j));
+            }
+        }
+        return len;
+    }
+    // Whether a prediction lies within FILL_GAP frames of `off` into the cycle that starts at s (Q16 from `at`).
+    bool filled(uint32_t at, int64_t s, int64_t off, int32_t pQ, const uint8_t* m, int len) const {
+        const int64_t gap = (int64_t)FILL_GAP * Q;
+        for (int j = 0; j < len; j++) {
+            if (!bitAt(m, (uint32_t)j)) continue;
+            int64_t d = off - offsetQ(j, pQ, len);
+            if (d < 0) d = -d;
+            if (d <= gap || (pQ - d <= gap && PL_MUTANT != 79)) return true;   // mutant 79: not across the cycle's edge
+        }
+        if (!havePrev_ || sig_.prevLen <= 0 || off > gap) return false;
+        const int64_t p0 = (int64_t)(int32_t)(prevFrame_ - at) * Q - prevBackQ_ - s;   // its start, from this one's
+        for (int j = 0; j < sig_.prevLen; j++) {
+            if (!bitAt(sig_.prevMask, (uint32_t)j)) continue;
+            const int64_t t = p0 + offsetQ(j, prevPQ_, sig_.prevLen);
+            if (t < 0 && off - t <= gap && PL_MUTANT != 80) return true;   // mutant 80: the previous cycle's ignored
+        }
+        return false;
     }
 
     // --- the shadow record (the header's Shadow) ---
@@ -2002,5 +2070,6 @@ private:
     bool haveFrame_ : 1, haveEvicted_ : 1, haveCur_ : 1, havePrev_ : 1;
     bool haveWait_ : 1;
     bool gateSoft_ : 1, qSoft_ : 1;   // K_GATE's and K_Q's choice at the last report
+    bool fill_ : 1;                   // fillGaps (the setting plfill)
     BarCycle bar_;   // Design 1 (off: never read)
 };

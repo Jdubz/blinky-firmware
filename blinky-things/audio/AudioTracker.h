@@ -466,6 +466,9 @@ public:
     // `barcycle`, runtime only (off: K_soft folds at barMultiple of the tracker's period, today's), so the box can run it
     // on the chips; the harness's --bar-cycle sets the same field. Read every frame.
     bool barCycle = false;
+    // The lock's gaps filled from repeated confident hits (plan 5.3m; PatternLockSignal::fillGaps): serial `plfill`,
+    // runtime only, so the box can measure it against today's lock on the chips. Applied at each cycle call.
+    bool patternLockFill = false;
     // H2, the hi-hat grid as period evidence (plan 5.3h; TatumPeriod::Mode): serial `tatumperiod`, runtime only, so
     // part C can run it on the chips. 0 off (the default: today's decision), 1 the candidates' beat in the tatum's
     // family, 2 the whole period in it. Read at each decision's snapshot.

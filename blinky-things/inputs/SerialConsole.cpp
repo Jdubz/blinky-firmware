@@ -300,6 +300,8 @@ void SerialConsole::registerTrackerSettings() {
         0, PatternLockSignal::MEM_BIAS_MAX);
     settings_.registerBool("barcycle", &audioCtrl_->barCycle, "tracker",
         "Part C Design 1: bar-cycle filter picks K_soft's cycle (reported only; runtime only, off by default)");
+    settings_.registerBool("plfill", &audioCtrl_->patternLockFill, "tracker",
+        "Pattern lock: fill its gaps from hits repeated a bar apart with a high score (plan 5.3m; runtime only, off by default)");
     settings_.registerUint8("tatumperiod", &audioCtrl_->tatumPeriod, "tracker",
         "H2, the hi-hat grid as period evidence (plan 5.3h; runtime only): 0 off, 1 the candidates' beat in the tatum's family, 2 the whole period",
         0, TatumPeriod::MODES - 1);
@@ -1439,6 +1441,7 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
         audioCtrl_->patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;   // plan 4.27 (runtime only)
         audioCtrl_->patternLockMemBias = PatternLockSignal::MEM_BIAS;          // plan 5.3 (runtime only)
+        audioCtrl_->patternLockFill = false;                                   // plan 5.3m (runtime only)
         audioCtrl_->barCycle = false;                                          // Part C Design 1 (runtime only)
         audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)
         audioCtrl_->patternLockShadow = false;                                 // plan Part C (runtime only)

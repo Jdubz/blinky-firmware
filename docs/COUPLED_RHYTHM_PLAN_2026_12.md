@@ -4408,6 +4408,49 @@ What the lock flag does when it is fed other hits (18-track mean; the false cycl
 - **Reading the scored candidates is a possible design, not a result.** It locks more at true cycles and also at false ones, and 1.78 and 3.46 beats are not false on every track. It changes K_snare's predictions as well as the check, and PL_f wasn't measured. On these two tracks it gives 1–3% and 0% on the tracker's cycles, so it is not their fix.
 - **One scale for the three inputs is not new:** it was screened on 2026-12-21 (+0.004 on K_gate, bar null). Tried again here, it raises the right-cycle share on both tracks (dubstep-edm-halftime 34–36% → 74–78%, dnb-energetic-breakbeat 1–6% → 17–20%), and the lock stays at 0–8%.
 
+**The rerun (2026-12-28, the owner: "run the full test"; written before the job).** Since the first job the vote (`verifiervote` 2), its memory and the lock's prediction rule (5.3k) became today's system, on their own evidence. What is left to decide is Design 1 and H2. So the configs are four, not six: `today` {}, `full` {barcycle 1, tatumperiod 1}, `full-noD1` {tatumperiod 1} and `full-noH2` {barcycle 1}, every other setting at its default, which makes the 2x2. 18 reviews x 3 runs, both chips, firmware 0d7a01fc, **no shadow stream**. The vote and the pattern bias aren't left out again: the vote is decided, and the bias read -0.003 [-0.008, +0.003] on drum F.
+- **Valid** per chip if at most 2 of its 216 captures fail `chip_pl`'s frame-clock check, and `today`'s kickR50 is within 0.05 of 5.3k's job (run under the old lock rule, which moved it by at most 0.002).
+- **The owner's rule, as registered:** full - today on PL_f (bar null) has its interval's low end above -0.01, per chip.
+- **What earns a place (added now, since harmless isn't useful):** a row (full, or either feature alone) less today has PL_f's interval above 0 on one chip, its low end above -0.01 on the other, and drum F's low end above -0.01 on both. It holds without dnb-energetic-breakbeat too, or it is "that track's". The three rows are three tries: the interval is at 98.3%.
+- **What it can resolve:** two plays differ with a deviation of about 0.04, so 3 runs x 18 tracks give a standard error of about 0.005 from the plays. A gain of 0.02 would show nearly always, one of 0.01 often not. A null here means "no gain of 0.02", not "no gain".
+- The lock now feeds the vote's memory, so drum F, kickR50 and `rep` can move with it: all are printed. So is 5.3k's judge (U, wrong and locked).
+- Retiring or keeping is the owner's decision.
+
+**Can a parked feature fill a gap in today's system? (2026-12-28, the owner's question; exploratory, no rule was written first, so nothing here adopts anything.)** Scratch C++ studies replaying the chips' captures: job 9e9f679fd307 (ESP32-S3 half; its shadow stream holds every predictor) and the lock-rule job db58f38374d8 (both chips, today's rule). 18 reviews, 2 plays, today = K_gate.
+
+*What today misses:* 40% of the labelled kicks and snares have no prediction. 86% of those were heard as onsets, 70% sit where a labelled hit was in both bars before, 62% are both. The material for a better prediction reaches the chip and isn't used.
+
+*The parked predictors.* The control is a second play of today's own setting, which differs from the first by chance alone.
+
+| Its predictions where K_gate has none | Correct | Chance | Skill |
+|---|---|---|---|
+| Control: K_gate, the other play | 0.57 | 0.17 | 0.47 |
+| K_soft | 0.52 | 0.13 | 0.44 |
+| K_snare | 0.56 | 0.20 | 0.42 |
+| F | 0.44 | 0.19 | 0.29 |
+| The chip's fold | 0.35 | 0.19 | 0.17 |
+| K_mem | 0.34 | 0.22 | 0.13 |
+| S3 | 0.26 | 0.24 | 0.01 |
+
+- None beats the control, and 138 switches between K_gate and another predictor on a signal (held out by track) found nothing beyond "K_soft always" (+0.015 of the time; +0.004 [-0.009, +0.019] on PL_f). Q, S1's period, S5, pumping, kick evidence and the hi-hat grid don't tell a good moment from a bad one within a track (AUROC about 0.5).
+- **Agreement between predictors** does so weakly (AUROC 0.60; the lock's own confidence 0.55).
+- **Hits the vote drops** (p < 0.1) that K_gate predicted are real 18% of the time, against 2% elsewhere: still mostly false, so not worth restoring.
+- **Design 1** helps where the tracker's period is in a wrong family (15% of the time, 8 tracks): right 0.46 -> 0.58 of the time. Over all tracks its PL_f is +0.005 [-0.010, +0.023], and -0.002 without dnb-energetic-breakbeat. The rerun decides it.
+
+*The pairing that works: the memory's idea on the vote's score.* Each hit with a repeat one bar earlier (within the match tolerance) and a mean vote score >= 0.65 over the two is predicted again a bar later, only where K_gate predicts nothing within 100 ms. Every hit used is at least 0.1 s older than the cycle's start.
+
+| PL_f less today's | S3, 9e9f | S3, db58 | nRF, db58 |
+|---|---|---|---|
+| The tracker's bar | +0.019 [+0.011, +0.028], 7/0 | +0.019 [+0.009, +0.030], 8/0 | +0.017 [+0.008, +0.027], 7/0 |
+| The labels' bar (the ceiling) | +0.030 [+0.017, +0.048] | +0.033 [+0.017, +0.052] | +0.034 [+0.017, +0.056] |
+| A bar 7% wrong (control; score >= 0.30) | -0.086 | -0.079 | -0.082 |
+
+(n/m: tracks up / down by more than 0.02.)
+- **It fills gaps, it doesn't replace the lock:** the recall alone is below today on all three (-0.015 to -0.027).
+- **It adds to Design 1:** on `full-noVote`, whose cycles are Design 1's (with H2 and the bias), +0.016 [+0.007, +0.027] over that row. A truer bar doubles the gain, so the two should couple.
+- **It needs the heard time.** On `full-noH2`, recorded before 5.3g's stamps, the vote's hits are late and the gain was +0.003; moved back 16-32 ms it is +0.016 to +0.017.
+- **Limits.** The same 18 tracks, plays of the same music, three thresholds and three bars tried after two versions that read worse (-0.02 at the same score). Those put the recalled hit beside its own prediction across a cycle's edge, a double that cost trance -0.1 to -0.2; the 100 ms rule across the edge came from seeing that. The gain is about the size the rerun can just resolve. It earns a build and a chip run under a rule written first, nothing more.
+
 ### 5.3k The lock judges its predictions only (designed 2026-12-28, the owner's go-ahead; before any number)
 
 The owner, 2026-12-28: "when there is a consistant pattern with additional hits around it, the additional hits dont mean that the pattern has changed, for example if there is a kick on the 1 and a snare on the 3 throughout the entire track, but there are other detected hits that dont repeat [...] the hits on the 1 and 3 should be enough to maintain the pattern."
@@ -4499,6 +4542,55 @@ False cycles can't be played to a chip, so points 2 and 3 stand in for them. Wha
 **So X passes on both chips, and goes to the owner as a proposed default.**
 
 **Decided (the owner, 2026-12-28: "yes, turn the lock rule on"): X is the lock's rule on both chips, and the only one.** `pllockrule`, today's rule for the variants that predict from the kit and S are deleted, and `lock_rule_study.cpp`, which compared them through the setting, with them. The kick-only variants and the bass-flux fold keep the run-counting lock: X was not tested on them. Going back is a revert.
+
+### 5.3l Why b324 scored below b321 (2026-12-28)
+
+The box: drum F 0.715 -> 0.702 (noise 0.008), on-drum share 0.634 -> 0.613 (0.014), `repS` 0.614 -> 0.651, nRF52840. Traced with scratch C++ on the chips' mic recordings and captures:
+
+| Suspect | Test | Result |
+|---|---|---|
+| The hit-finding code, commit by commit (#627, #628, #632) | The same recordings through each version | Every score identical on both chips |
+| The lock rule (#635) | The same | Drum F +0.001 (nRF52840), +0.002 (ESP32-S3); on the chip, job db58f38374d8, 0.710 -> 0.715 |
+| The onset time stamps (#628) | The same 72 plays per chip, stamped both ways, each at its best offset | Drum F differs by at most 0.001 |
+| The box's noise estimate | 25 runs of 9 builds run more than once | Run means spread as the tracks predict (variance ratio 0.96) |
+
+So no audio change explains it. b321's code scored 0.713, 0.702, 0.717 and 0.715 (four suites); the five suites after it 0.700 to 0.706. The suites were grouped after they were read, so that isn't evidence of its own.
+
+**The deciding run (written before it).** Both release images on the box in turn, b321, b324, b321, b324, ..., four new suites each; the earlier suites don't count. The drop is real if drum F (b324 less b321, the box's own `compare`) is below -2 standard errors on the new suites alone. If so the images are bisected on the chip; otherwise it was chance and the verdict is read from all suites pooled.
+
+### 5.3m Filling the lock's gaps from repeated confident hits (designed 2026-12-28, the owner's go-ahead; before any number of the build)
+
+The exploratory result is in 5.3j ("Can a parked feature fill a gap"). This is the same idea in the firmware.
+
+**The design (`plfill`).** At each cycle report, after the lock's own predictions:
+- Source: the scored candidates the soft fold already keeps (frame, hit score p). No new store.
+- The bar B is the one the soft fold reads (`softBarF`; Design 1's when it is on).
+- A candidate c repeats when another lies within 3 frames of c - B (the nearest one). When the mean p of the two is >= 0.65, c + B (and further whole bars, where the cycle is longer) is predicted if it falls in the new cycle.
+- It is left out within 100 ms (6 frames) of any prediction already there: the cycle's own, a period either side (the edge), the previous cycle's, or an earlier fill-in.
+- The lock judges the fill-ins with the rest (5.3k). The vote's memory reads the lock as today.
+- The constants are the exploratory study's and don't move: 0.65, 3 and 6 frames, two bars.
+
+**The host screen (bugs and a sanity gate, not the decision).** The 18 reviews on clean audio and on each chip's recordings. It goes to the chips if the mean PL_f gain (bar null) is above 0 on both chips' recordings and drum F falls by no more than 0.005 on either.
+
+**The chips decide.** `today` against `fill`, 18 reviews x 3 runs, both chips, no shadow stream. If the rerun (5.3j) gives Design 1 a place, `barcycle` is on in both. It passes when all hold:
+1. PL_f, fill less today: the 95% interval over tracks above 0 on one chip, its low end above -0.01 on the other.
+2. The same on condition 1 without the track that gains most.
+3. Drum F and kickR50: low ends above -0.01 on both chips.
+4. The share of time wrong and locked rises by no more than 0.02 on either chip.
+5. The frame clock and load rules pass (no late frames).
+Printed beside: `rep`, `repS`, U, the share of labels predicted, predictions a minute. If it passes it replaces today's rule and the switch is deleted; if not the code is deleted.
+
+**The host screen (2026-12-28, `barcycle_study --screen fill`): it goes to the chips.** With the switch off every output is today's (drum F and the hits, both chips' recordings). The fill-ins cost no RAM (5176 B as before).
+
+| PL_f (bar null), fill less today | Mean [95% CI] | Tracks up / down by more than 0.02 | Without its best track |
+|---|---|---|---|
+| nRF52840 recordings | 0.393 -> 0.424, +0.030 [+0.013, +0.052] | 9 / 0 | +0.023 [+0.009, +0.038] |
+| ESP32-S3 recordings | 0.409 -> 0.446, +0.037 [+0.019, +0.057] | 11 / 0 | +0.032 [+0.016, +0.049] |
+| Clean audio | 0.288 -> 0.310, +0.022 [+0.011, +0.037] | 7 / 0 | +0.015 [+0.009, +0.021] |
+
+- Drum F moves by less than 0.001 on all three; kick recall by at most -0.001.
+- **On top of Design 1** the gain is the same: +0.026, +0.037 and +0.022. Both together less today: +0.022 [-0.006, +0.047] on the nRF52840 recordings, +0.055 [+0.025, +0.092] on the ESP32-S3's. Design 1 alone reads -0.004 and +0.017 there.
+- **What this doesn't show.** These are the 18 tracks the idea came from, and three host gains before it reversed on the chips. The chips decide.
 
 ### 5.4 Loops: each one and why it is safe
 

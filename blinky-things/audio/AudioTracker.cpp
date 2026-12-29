@@ -1679,6 +1679,7 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     const bool variantOk = rhythmSignals_.setPatternLockVariant(patternLockVariant);
     BLINKY_ASSERT_ONCE(variantOk, "AudioTracker: plvariant out of range (refused)");
     const bool biasOk = rhythmSignals_.setPatternLockMemBias(patternLockMemBias);
+    rhythmSignals_.setPatternLockFill(patternLockFill);
     BLINKY_ASSERT_ONCE(biasOk, "AudioTracker: plmembias out of range (refused)");
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
     // the shadow record (plan Part C) while plshadow is on and its store exists (the loop task allocates it)
