@@ -22,12 +22,16 @@
 // K_gate's choice taken out (K_snare alone, K_soft alone). Each row: PL_f as above, and the drum scores at today's row's own
 // lag (score_drums, as vote_study.cpp). IDENTITY: the vote and the bias move no record, D1 no pick and no cycle call (exit 1).
 //
+// --screen fill: the lock's gaps filled from repeated confident hits (plan 5.3m, its rule set before any number). Rows, all
+// K_gate on the chips' defaults: today; fill (--pl-fill=on); both with D1. PL_f and the drum scores as above. IDENTITY: the
+// fill moves no cycle call (exit 1).
+//
 // --self-check runs the +D1 rows with the switch off: every difference must be exactly 0 (exit 1 otherwise).
 //
 //   g++ -std=c++17 -O2 -pthread -DARDUINO_ARCH_NRF52 -I<corpus>/cpp -Iblinky-things -Itests/tracker
 //     tests/tracker/barcycle_study.cpp -o build/barcycle_study
 //   build/barcycle_study --harness build/tracker_harness [--corpus corpus/edm] [--tracks a b ...] [--jobs N]
-//     [--ffmpeg PATH] [--pcm-dir DIR --chip PLATFORM] [--self-check | --screen system]
+//     [--ffmpeg PATH] [--pcm-dir DIR --chip PLATFORM] [--self-check | --screen system|fill]
 //     [--pace loop60 [--seed N]]   (beside the chips' pace)
 
 #include <algorithm>
@@ -102,6 +106,14 @@ const std::vector<RowDef> SYSTEM_ROWS = {
     {"full K_snare", "K_snare", PatternLockSignal::K_SNARE, true, NO_D1, {H2_ON, VOTE_ON}},
     {"full K_soft", "K_soft", PatternLockSignal::K_SOFT, true, NO_D1, {H2_ON, VOTE_ON}},
 };
+const char* const FILL_ON = "--pl-fill=on";
+enum FillRow { F_TODAY, F_FILL, F_D1, F_BOTH };
+const std::vector<RowDef> FILL_ROWS = {
+    {"today", "K_gate", PatternLockSignal::K_GATE, false, F_TODAY},
+    {"fill", "K_gate", PatternLockSignal::K_GATE, false, F_TODAY, {FILL_ON}},
+    {"today +D1", "K_gate", PatternLockSignal::K_GATE, true, F_TODAY},
+    {"fill +D1", "K_gate", PatternLockSignal::K_GATE, true, F_TODAY, {FILL_ON}},
+};
 const char* const DRUM[] = {"drumF", "onDrum", "kickR50", "snareR50"};
 constexpr size_t ND = 4;
 const char* const ONSET_LABELS = ".onsets_consensus.json";
@@ -110,7 +122,8 @@ struct Args {
     std::string harness, corpus = "corpus/edm", ffmpeg, pcmDir, chip;
     Pace pace = PACES[0];
     std::string seed = "1";   // loop60's jitter
-    bool selfCheck = false, system = false;
+    bool selfCheck = false, system = false, fill = false;
+    bool scoresDrums() const { return system || fill; }
     std::vector<std::string> tracks;
     unsigned jobs = std::max(1u, std::thread::hardware_concurrency());
 };
@@ -254,7 +267,7 @@ void runRow(const Track& t, const RowDef& d, size_t ri, Row& out, const Args& a,
         throw std::runtime_error(t.stem + " " + d.name + ": harness exit " + std::to_string(h.exitCode) + ": " +
                                  h.err.substr(0, 2000));
     out.onsets = onsetColumns(gate::slurp(base + ".csv"));
-    if (a.system) {
+    if (a.scoresDrums()) {
         const tracker_metrics::Run run = tracker_metrics::fromCsv(gate::readCsv(base + ".csv"));
         if (run.t.empty()) throw std::runtime_error(t.stem + " " + d.name + ": no rows");
         out.hits = tracker_metrics::onsetEdges(run);
@@ -396,6 +409,37 @@ int systemReport(const std::vector<Track>& tracks, const std::vector<std::vector
     return 0;
 }
 
+// The fill screen's report (plan 5.3m).
+int fillReport(const std::vector<Track>& tracks, const std::vector<std::vector<Row>>& res, const std::string& src,
+               const char* fps, double runS) {
+    std::printf("barcycle_study --screen fill (plan 5.3m): %zu complete reviews, %s, %s steps a second; %.0f s\n\n", tracks.size(), src.c_str(), fps, runS);
+    std::printf("PL_f (bar null) per track: today | fill | today +D1 | fill +D1\n");
+    std::array<double, 4> sum{};
+    for (size_t t = 0; t < tracks.size(); t++) {
+        std::printf("  %-28s", tracks[t].stem.c_str());
+        for (size_t k = 0; k < FILL_ROWS.size(); k++) {
+            sum[k] += res[t][k].bar.micro[0].PL;
+            std::printf(" %s", pls::f3(res[t][k].bar.micro[0].PL).c_str());
+        }
+        std::printf("\n");
+    }
+    std::printf("  %-28s", "mean");
+    for (double v : sum) std::printf(" %s", pls::f3(v / static_cast<double>(tracks.size())).c_str());
+    std::printf("\n\n");
+    const std::pair<size_t, size_t> PAIRS[] = {{F_FILL, F_TODAY}, {F_BOTH, F_D1}, {F_D1, F_TODAY}, {F_BOTH, F_TODAY}};
+    for (const auto& [x, y] : PAIRS) {
+        std::vector<double> d;
+        std::printf("%s - %s, PL_f:  %s\n", FILL_ROWS[x].name, FILL_ROWS[y].name, pls::summaryLine(lockPair(res, x, y, &d)).c_str());
+        const size_t top = static_cast<size_t>(std::max_element(d.begin(), d.end()) - d.begin());
+        std::vector<std::vector<Row>> rest(res);
+        rest.erase(rest.begin() + static_cast<std::ptrdiff_t>(top));
+        std::printf("    without its best (%s): %s\n", tracks[top].stem.c_str(), pls::summaryLine(lockPair(rest, x, y)).c_str());
+        for (size_t m = 0; m < ND; m++)
+            std::printf("    %-8s %s\n", DRUM[m], pls::summaryLine(drumPair(res, x, y, m)).c_str());
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -421,8 +465,9 @@ int main(int argc, char** argv) {
             } else if (k == "--seed") a.seed = std::to_string(std::stoul(val()));
             else if (k == "--screen") {
                 const std::string v = val();
-                if (v != "d1" && v != "system") throw std::runtime_error("--screen d1|system, not " + v);
+                if (v != "d1" && v != "system" && v != "fill") throw std::runtime_error("--screen d1|system|fill, not " + v);
                 a.system = v == "system";
+                a.fill = v == "fill";
             } else if (k == "--jobs") a.jobs = static_cast<unsigned>(std::stoul(val()));
             else if (k == "--tracks") {
                 while (i + 1 < argc && argv[i + 1][0] != '-') a.tracks.push_back(argv[++i]);
@@ -433,8 +478,8 @@ int main(int argc, char** argv) {
         }
         if (a.harness.empty()) throw std::runtime_error("--harness is required");
         if (!a.pcmDir.empty() && a.chip.empty()) throw std::runtime_error("--pcm-dir needs --chip");
-        if (a.system && a.selfCheck) throw std::runtime_error("--self-check is the d1 screen's");
-        const std::vector<RowDef>& ROWS = a.system ? SYSTEM_ROWS : D1_ROWS;
+        if (a.scoresDrums() && a.selfCheck) throw std::runtime_error("--self-check is the d1 screen's");
+        const std::vector<RowDef>& ROWS = a.system ? SYSTEM_ROWS : (a.fill ? FILL_ROWS : D1_ROWS);
         const size_t NR = ROWS.size();
         a.ffmpeg = gate::findFfmpeg(a.ffmpeg);
         const std::vector<std::string> stems = a.tracks.empty() ? study::completeReviews(a.corpus) : a.tracks;
@@ -464,7 +509,7 @@ int main(int argc, char** argv) {
         if (err.empty())
             err = study::parallelFor(tracks.size() * NR, a.jobs,
                               [&](size_t k) { runRow(tracks[k / NR], ROWS[k % NR], k % NR, res[k / NR][k % NR], a, tmp); });
-        if (err.empty() && a.system)
+        if (err.empty() && a.scoresDrums())
             err = study::parallelFor(tracks.size(), a.jobs, [&](size_t t) { scoreDrums(tracks[t], res[t], a); });
         fs::remove_all(tmp);
         if (!err.empty()) {
@@ -479,7 +524,8 @@ int main(int argc, char** argv) {
                 const Row& x = res[t][r];
                 const Row& b = res[t][static_cast<size_t>(ROWS[r].base)];
                 // the system screen's rows differ from their base in the vote or the bias too: picks compared on full only
-                const bool picks = !a.system || ROWS[r].extra == ROWS[static_cast<size_t>(ROWS[r].base)].extra;
+                // (and with the vote's memory on, the lock and its bar reach the picks)
+                const bool picks = a.fill ? false : !a.system || ROWS[r].extra == ROWS[static_cast<size_t>(ROWS[r].base)].extra;
                 if (picks && x.onsets != b.onsets) {
                     std::fprintf(stderr, "IDENTITY %s %s: the onset columns differ from %s's\n", tracks[t].stem.c_str(),
                                  ROWS[r].name, ROWS[ROWS[r].base].name);
@@ -521,6 +567,7 @@ int main(int argc, char** argv) {
         if (a.pace.name != std::string("chip")) std::printf("pace %s, seed %s: beside the chips' pace, decides nothing\n", a.pace.name, a.seed.c_str());
         const char* const fps = a.pace.fps;
         if (a.system) return systemReport(tracks, res, src, fps, runS);
+        if (a.fill) return fillReport(tracks, res, src, fps, runS);
         const auto all = [](size_t) { return true; };
         std::vector<double> ga, gb, sa, sb, fa, fb, ba, bb, ma, mb, xa, xb;
         arms(1, 0, all, ga, gb);

@@ -45,7 +45,11 @@
  *      and with a flapping period it reads K_SOFT's mask once the rate reaches 10 a minute and K_SNARE's before,
  *      report for report against both run on the same input.
  *
- * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-31. CI builds this file once per mutant and requires a failure
+ *  14. Fill-ins (plan 5.3m): a confident hit repeated a bar apart is predicted once, a bar on, and by nothing else: not
+ *      from one hearing, a low mean score, a repeat 4 frames off, or hits older than the last bar; none within 6 frames
+ *      of a prediction already there, across the cycle's edge and the previous cycle's included; off, nothing changes.
+ *
+ * Must-fail mutants: PatternLockSignal.h's PL_MUTANT 1-33, 70-80. CI builds this file once per mutant and requires a failure
  * (pr-validation.yml, "PatternLockSignal unit tests").
  *
  *   g++ -std=c++17 -O1 -I blinky-things tests/unit/test_pattern_lock_signal.cpp -o build/test_pattern_lock_signal
@@ -1104,7 +1108,79 @@ static void testTrialsWait() {
     }
 }
 
+// --- 14 ---
+// K_SNARE at cycles of 100 frames (the bar is the cycle: 1.6 s), no kicks or snares unless given: every prediction is a
+// fill-in. Candidates {frame, p}, each decided 2 frames late; reports at the cycles' starts from 100 to `to`.
+struct Cand { uint32_t f; float p; };
+static void fillRun(Drive& d, const std::vector<Cand>& cs, uint32_t to, bool on, const Events& kick = nullptr) {
+    d.pl.setFill(on);
+    for (uint32_t f = d.next; f <= to; f++) {
+        d.pl.onFrame(f);
+        if (kick && kick(f)) d.pl.onKick(f);
+        for (const Cand& c : cs)
+            if (c.f + 2 == f) d.pl.onCandidate(c.f, c.p);
+        if (f >= 100 && f % 100 == 0) d.cycle(f, 0.0f, 100.0f);
+    }
+    d.next = to + 1;
+}
+static std::vector<int> filledBins(const std::vector<Cand>& cs, uint32_t to = 300, bool on = true) {
+    Drive d(PatternLockSignal::K_SNARE);
+    fillRun(d, cs, to, on);
+    return d.bins();
+}
+static void testFill() {
+    const std::vector<int> none;
+    struct Case { const char* what; std::vector<Cand> cs; std::vector<int> want; };
+    const Case cases[] = {
+        {"a repeat of 0.7 and 0.6", {{140, 0.7f}, {240, 0.6f}}, one(40)},
+        {"a mean just under 0.65", {{140, 0.7f}, {240, 0.59f}}, none},
+        {"heard once", {{240, 0.9f}}, none},
+        {"a repeat 3 frames off, placed by the later", {{137, 0.9f}, {240, 0.9f}}, one(40)},
+        {"a repeat 4 frames off", {{136, 0.9f}, {240, 0.9f}}, none},
+        {"the nearest of two repeats is read", {{138, 0.9f}, {141, 0.2f}, {240, 0.9f}}, none},
+        {"two hits 6 frames apart: the first only", {{140, 0.9f}, {146, 0.9f}, {240, 0.9f}, {246, 0.9f}}, one(40)},
+        {"two hits 7 frames apart: both", {{140, 0.9f}, {147, 0.9f}, {240, 0.9f}, {247, 0.9f}}, {40, 47}},
+        {"across the edge: 97 is 5 from the next cycle's 2", {{102, 0.9f}, {197, 0.9f}, {202, 0.9f}, {297, 0.9f}}, one(2)},
+        {"a hit gone since the last bar", {{40, 0.9f}, {140, 0.9f}}, none},
+    };
+    for (const Case& c : cases) {
+        const std::vector<int> got = filledBins(c.cs);
+        CHECK(got == c.want, "fill, %s: %s, want %s", c.what, str(got).c_str(), str(c.want).c_str());
+        CHECK(filledBins(c.cs, 300, false).empty(), "fill off, %s: a prediction", c.what);
+    }
+    // the cycle's own predictions stay and keep the fill-ins 6 frames off: kicks at 20 of every cycle (K folds
+    // them), hits at 26 (6 from the kick: left out) and 60 (kept)
+    std::vector<Cand> cs;
+    for (uint32_t c = 0; c < 20; c++) cs.push_back({c * 100 + 26, 0.9f}), cs.push_back({c * 100 + 60, 0.9f});
+    const Events kick = [](uint32_t f) { return f % 100 == 20; };
+    Drive own(PatternLockSignal::K), with(PatternLockSignal::K);
+    fillRun(own, cs, 2000, false, kick);
+    fillRun(with, cs, 2000, true, kick);
+    CHECK(own.bins() == one(20), "the kicks alone: %s", str(own.bins()).c_str());
+    CHECK(with.bins() == (std::vector<int>{20, 60}), "beside the kicks: %s", str(with.bins()).c_str());
+    // the previous cycle's prediction just before this one's start: the cycle at 300 predicts its bin 97 (397, not heard);
+    // the one at 400 has only the hit at 302 repeating, which would be predicted at 402, 5 frames after it
+    const std::vector<Cand> edge = {{197, 0.9f}, {202, 0.9f}, {297, 0.9f}, {302, 0.9f}};
+    Drive p(PatternLockSignal::K_SNARE);
+    fillRun(p, edge, 300, true);
+    CHECK(p.bins() == one(97), "the cycle at 300: %s", str(p.bins()).c_str());
+    fillRun(p, edge, 400, true);
+    CHECK(p.bins() == none, "the cycle at 400, 5 frames after a prediction: %s", str(p.bins()).c_str());
+    // a bar of four cycles of 25 frames: the hit is predicted in its own cycle of the bar only
+    for (uint32_t k = 0; k < 4; k++) {
+        Drive b(PatternLockSignal::K_SNARE);
+        b.pl.setFill(true);
+        for (uint32_t f = 0; f <= 400 + 25 * k; f++) {
+            b.pl.onFrame(f);
+            if (f % 100 == 37) b.pl.onCandidate(f - 2, 0.9f);
+            if (f >= 100 && f % 25 == 0) b.cycle(f, 0.0f, 25.0f);
+        }
+        CHECK(b.bins() == (k == 1 ? one(10) : none), "a bar of four cycles, cycle %u: %s", (unsigned)k, str(b.bins()).c_str());
+    }
+}
+
 int main() {
+    testFill();
     testSize();
     testSteadyKick();
     testTooFewEpochs();
