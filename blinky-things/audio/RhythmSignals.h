@@ -251,6 +251,7 @@ public:
     // the switch, a decision's families, and each frame's step of the spread fold (scratch as onCycle's).
     void setBarCycle(bool on) { pl_.setBarCycle(on); }
     void setPatternLockFill(bool on) { pl_.setFill(on); }   // plan 5.3m, the setting plfill
+    void setPatternLockShare(bool on) { pl_.setShare(on); }   // plan 5.3n, the setting plshare
     template <class F>
     void refreshBarH2(F factor) { pl_.refreshBarH2(factor); }
     void onBarDecision(uint32_t frame, const BarCycle::Family* f, int nf, int trk, float cycleF) {

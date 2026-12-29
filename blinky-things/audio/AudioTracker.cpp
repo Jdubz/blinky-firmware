@@ -985,6 +985,7 @@ void AudioTracker::acfSnapshot(int periodFrames) {
             }
         }
     }
+    if (longCycle) numCandidates = acfLongCandidates(numCandidates, zeroLags);
     const uint32_t tEnd = costNow();
 
     acfNumCands_ = numCandidates;
@@ -1062,6 +1063,59 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     acfStageCost_[ACF_STAGE_LINEARIZE].add(costUs(tP1 - tLin), nowMs);
     acfStageCost_[ACF_STAGE_PASS1].add(costUs(tSync - tP1), nowMs);
     acfStageCost_[ACF_STAGE_SYNC].add(costUs(tEnd - tSync), nowMs);
+}
+
+int AudioTracker::acfLongCandidates(int n, const float* zeroLags) {
+    // The long cycle (plan 5.3n). Every other candidate is built from a beat peak, so a phrase that repeats while its
+    // beat doesn't (dubstep's and dnb-energetic's 8 beats) was never offered. Here each source offers the strongest
+    // local maximum of its own ACF above the beat range: the measure's period from its own periodicity (Klapuri,
+    // Eronen & Astola 2006). Located on the unbiased ACF, its strength the biased one (as ownPeak's), and scored by
+    // pass 2 as the rest. Its multiplier (the prior's beat and the sqrt(m) penalty) is the one of MULTS with its beat
+    // in the beat range that those two terms rate highest.
+    static constexpr int MULTS[] = { 2, 3, 4, 6, 8 };
+    static_assert(MAX_PATTERN_LEN <= 8 * ACF_MAX_LAG && ACF_MAX_LAG >= 2 * ACF_MIN_LAG,
+                  "every long lag has a multiplier with its beat in the beat range");
+    for (int src = 0; src < ACF_SOURCES; src++) {
+        const int count = acfSnapCount_[src];
+        if (zeroLags[src] < 1e-10f) continue;   // silent, or too short a window for pass 1
+        const float perFrame = zeroLags[src] / static_cast<float>(count);
+        auto rAt = [&](int L) -> float { return acfCentered(src, L) / static_cast<float>(count - L) / perFrame; };
+        const int hi = min(MAX_PATTERN_LEN, count / 2 - 2);   // two epochs, and the lag after it readable
+        int lag = 0;
+        float best = 0.0f;
+        float before = rAt(ACF_MAX_LAG), at = rAt(ACF_MAX_LAG + 1);
+        for (int L = ACF_MAX_LAG + 1; L <= hi; L++) {
+            const float after = rAt(L + 1);
+            if (at > before && at >= after && at > best) { best = at; lag = L; }
+            before = at;
+            at = after;
+        }
+        if (lag == 0) continue;   // no peak up there
+        const float strength = clampf(acfCentered(src, lag) / zeroLags[src], 0.0f, 1.0f);
+        if (strength < 0.05f) continue;
+        int mult = 0;
+        float bestWeight = -1.0f;
+        for (const int m : MULTS) {
+            const float beat = static_cast<float>(lag) / static_cast<float>(m);
+            if (beat < ACF_MIN_LAG || beat > ACF_MAX_LAG) continue;
+            const float octaves = log2f(beat / (OSS_FRAMES_PER_MIN / 120.0f)) / tempoPriorWidth;
+            const float weight = expf(-0.5f * octaves * octaves) / sqrtf(static_cast<float>(m));
+            if (weight > bestWeight) { bestWeight = weight; mult = m; }
+        }
+        // One rule for every same-source candidate within 10%: the higher own-lag ACF stays (as the derived bars').
+        int dup = -1;
+        for (int c = 0; c < n; c++) {
+            if (acfCands_[c].source == src && abs(lag - acfCands_[c].period) <= lag / 10) { dup = c; break; }
+        }
+        if (dup >= 0) {
+            if (lag != acfCands_[dup].period && strength > acfCentered(src, acfCands_[dup].period) / zeroLags[src])
+                acfCands_[dup] = { strength, lag, src, mult, false };
+        } else {
+            BLINKY_ASSERT_ONCE(n < ACF_MAX_CANDIDATES, "AudioTracker: no room for a long candidate");
+            if (n < ACF_MAX_CANDIDATES) acfCands_[n++] = { strength, lag, src, mult, false };
+        }
+    }
+    return n;
 }
 
 void AudioTracker::acfScoreCandidates(int upTo) {
@@ -1680,6 +1734,7 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     BLINKY_ASSERT_ONCE(variantOk, "AudioTracker: plvariant out of range (refused)");
     const bool biasOk = rhythmSignals_.setPatternLockMemBias(patternLockMemBias);
     rhythmSignals_.setPatternLockFill(patternLockFill);
+    rhythmSignals_.setPatternLockShare(patternLockShare);
     BLINKY_ASSERT_ONCE(biasOk, "AudioTracker: plmembias out of range (refused)");
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
     // the shadow record (plan Part C) while plshadow is on and its store exists (the loop task allocates it)

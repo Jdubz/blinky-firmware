@@ -268,7 +268,7 @@ public:
     static constexpr int32_t EV_REACH = SN_RING - LATE;   // the events' furthest frame back from `to`
     PatternLockSignal()
         : haveFrame_(false), haveEvicted_(false), haveCur_(false), havePrev_(false), haveWait_(false), gateSoft_(false), qSoft_(false),
-          fill_(false) {}
+          fill_(false), share_(false) {}
     void reset() { *this = PatternLockSignal(); }
     // The settings below refuse a value out of range: false, and nothing changes. The caller says so (AudioTracker).
     bool setVariant(uint8_t v) {
@@ -294,6 +294,9 @@ public:
     // Fill the prediction's gaps from repeated confident hits (plan 5.3m; the runtime setting plfill): fillGaps.
     void setFill(bool on) { fill_ = on; }
     bool fill() const { return fill_; }
+    // K_SOFT's beats share their evidence round the bar (plan 5.3n; the runtime setting plshare): shareBeats.
+    void setShare(bool on) { share_ = on; }
+    bool share() const { return share_; }
     const BarCycle& barCycle() const { return bar_; }
     // A tempo decision's families (AudioTracker, BarCycle::collapse) and the tracker's own; cycleF: the tracker's cycle
     // in force (alpha at a new family's entry).
@@ -1139,6 +1142,7 @@ private:
         if (E < 2) return 1;
         SoftTrain tr(this, at);
         foldBins(e0s, E, nbBar, (int32_t)barQ, tr, 1.0f / ((float)Q * (float)P_UNIT), a, b);
+        if (share_ && !d1 && q > 1) shareBeats(a, nbBar, q);
         uint8_t mb[MASK_BYTES];
         memset(mb, 0, MASK_BYTES);
         shape(a, b, nbBar, (int32_t)barQ, mb);
@@ -1164,6 +1168,38 @@ private:
         // cycles on the 18 reviews, every one across the wrap.
         if (PL_MUTANT != 31) oneMatchWindow(b, nb, pQ, m);   // mutant 31: the bar's check only
         return nb;
+    }
+
+    // The beats share their evidence (plan 5.3n). A bar fold keeps its beats apart, and the peak rule predicts a bin only
+    // at half the fold's range or more, so a kick whose hit score is lower on the beats without a snare went silent there
+    // (trance-goa: nothing predicted in 30% of its beats). Each bar bin becomes half its own mean and half the average of
+    // the q bins a period apart round the bar: the bar's estimate backed off to the beat's, as interpolated smoothing
+    // backs a long context off to a shorter one (n-gram models; IDyOM, Pearce 2005). At one half a bin never heard stays
+    // under the peak rule however strong its copies are: at most (q - 1) / (2q - 1) of theirs, below 1/2.
+    // a: the bar's nb means, q >= 2 periods of nb / q bins (not whole), read between bins.
+    static constexpr int SHARE_BINS = 96;
+    static_assert(BarCycle::BAR_MIN_F + 2.0f <= (float)SHARE_BINS, "a period with q >= 2 (barMultiple), and the bin after its last");
+    __attribute__((noinline)) static void shareBeats(float* a, int nb, int q) {
+        const float own = PL_MUTANT == 81 ? 1.0f : (PL_MUTANT == 82 ? 0.0f : 0.5f);   // 81: no sharing; 82: shared whole
+        const float step = (float)nb / (float)(PL_MUTANT == 83 ? q + 1 : q);          // 83: the copies at a wrong distance
+        float mean[SHARE_BINS];
+        const int n = (int)step + 2;
+        for (int i = 0; i < n; i++) {
+            float sum = 0.0f;
+            for (int k = 0; k < q; k++) {
+                const float x = (float)i + (float)k * step;
+                const int at = (int)x;
+                const float f = x - (float)at;
+                sum += a[at % nb] * (1.0f - f) + a[(at + 1) % nb] * f;
+            }
+            mean[i] = sum / (float)q;
+        }
+        for (int j = 0; j < nb; j++) {
+            const float r = (float)j - step * (float)(int)((float)j / step);   // in [0, step), up to rounding
+            const int at = r > 0.0f ? (int)r : 0;
+            const float f = r > 0.0f ? r - (float)at : 0.0f;
+            a[j] = own * a[j] + (1.0f - own) * (mean[at] * (1.0f - f) + mean[at + 1] * f);
+        }
     }
 
     // --- fill-ins (plan 5.3m) ---
@@ -2071,5 +2107,6 @@ private:
     bool haveWait_ : 1;
     bool gateSoft_ : 1, qSoft_ : 1;   // K_GATE's and K_Q's choice at the last report
     bool fill_ : 1;                   // fillGaps (the setting plfill)
+    bool share_ : 1;                  // shareBeats (the setting plshare)
     BarCycle bar_;   // Design 1 (off: never read)
 };
