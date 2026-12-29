@@ -13,8 +13,8 @@
  *     below the core's LittleFS. A save only writes flash; the erases happen at boot
  *     (prepare()), while nothing renders.
  *   - /config.bin in LittleFS (InternalFS): a copy of the journal's state, refreshed at boot
- *     and before a reset (beforeReset()), for a firmware that predates the journal, and the
- *     fallback when the journal is off. The journal records the copy's CRC (SYNC): a
+ *     and before a reset (beforeReset()), for a firmware that predates the journal. Never
+ *     written in the journal's place: with the journal off a save is refused. The journal records the copy's CRC (SYNC): a
  *     /config.bin that no longer matches was written by something else (an older firmware,
  *     after a downgrade) and wins at the next load().
  *   - The fresh-build check (OPEN_ISSUES §3.4): on the first boot of a new FIRMWARE_BUILD,

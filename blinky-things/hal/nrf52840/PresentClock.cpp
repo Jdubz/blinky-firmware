@@ -6,12 +6,12 @@
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
 #include "../../core/diag/PresentStats.h"
 #include "../../render/RenderClock.h"
+#include "../../types/BlinkyAssert.h"
 
 namespace nrf52840 {
 
 bool PresentClock::started_ = false;
-const PresentClock::HardwareStart* PresentClock::hw_ = nullptr;
-uint64_t PresentClock::prepareTicks_ = 0;
+void (*PresentClock::presented_)(uint32_t) = nullptr;
 TaskHandle_t PresentClock::loopTask_ = nullptr;
 PresentClock::PresentHook PresentClock::hook_ = nullptr;
 uint64_t PresentClock::t0Us_ = 0;
@@ -56,7 +56,7 @@ void PresentClock::arm(uint8_t cc, uint64_t at) {
     if (nowTicks() + 1 >= at) NVIC_SetPendingIRQ(RTC2_IRQn);
 }
 
-bool PresentClock::begin(PresentHook hook, const HardwareStart* hw) {
+bool PresentClock::begin(PresentHook hook, const HardwareStart& hw) {
     if (started_ || !hook) return false;
     // The slot clock is only as good as the crystal: an RC LFCLK is off by percent, which would
     // make every animation visibly fast or slow. Refuse it rather than pace on it.
@@ -76,18 +76,14 @@ bool PresentClock::begin(PresentHook hook, const HardwareStart* hw) {
     NRF_RTC2->EVENTS_COMPARE[0] = 0;
     NRF_RTC2->EVENTS_COMPARE[1] = 0;
     // The hardware start: compare 1's event routed (EVTEN) to the PPI, which starts every strip.
-    hw_ = nullptr;
-    if (hw && hw->setup) {
-        NRF_RTC2->EVTENSET = RTC_EVTENSET_COMPARE1_Msk;
-        if (hw->setup(&NRF_RTC2->EVENTS_COMPARE[1])) {
-            hw_ = hw;
-        } else {
-            NRF_RTC2->EVTENCLR = RTC_EVTENCLR_COMPARE1_Msk;
-            BLINKY_SERIAL.println(F("[WARN] PresentClock: no PPI for the hardware start: the transmit task starts the wire (up to ~1 ms of jitter)"));
-        }
+    NRF_RTC2->EVTENSET = RTC_EVTENSET_COMPARE1_Msk;
+    if (!hw.setup(&NRF_RTC2->EVENTS_COMPARE[1])) {
+        NRF_RTC2->EVTENCLR = RTC_EVTENCLR_COMPARE1_Msk;
+        BLINKY_SERIAL.println(F("[ERROR] PresentClock: no PPI channels to start the wire"));
+        return false;
     }
-    prepareTicks_ = hw_ ? (static_cast<uint64_t>(kPrepareUs) * kTickHz + 999999ULL) / 1000000ULL : 0;
-    NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE0_Msk | (hw_ ? RTC_INTENSET_COMPARE1_Msk : 0u);
+    presented_ = hw.presented;
+    NRF_RTC2->INTENSET = RTC_INTENSET_COMPARE0_Msk | RTC_INTENSET_COMPARE1_Msk;
     NVIC_SetPriority(RTC2_IRQn, kIrqPriority);
     NVIC_ClearPendingIRQ(RTC2_IRQn);
     NVIC_EnableIRQ(RTC2_IRQn);
@@ -99,10 +95,8 @@ bool PresentClock::begin(PresentHook hook, const HardwareStart* hw) {
     PresentStats::seedRenderPeak(kRenderPeakSeedUs);
     armedAt[0] = prepareAt(0) - leadTicks();
     NRF_RTC2->CC[0] = static_cast<uint32_t>(armedAt[0]);
-    if (hw_) {
-        armedAt[1] = presentAt(0);
-        NRF_RTC2->CC[1] = static_cast<uint32_t>(armedAt[1]);
-    }
+    armedAt[1] = presentAt(0);
+    NRF_RTC2->CC[1] = static_cast<uint32_t>(armedAt[1]);
     NRF_RTC2->TASKS_START = 1;
     // Map ticks onto millis()'s base: tick 0 is now (to the millisecond; only differences and
     // the audio's millis() timestamps are compared with it).
@@ -111,7 +105,7 @@ bool PresentClock::begin(PresentHook hook, const HardwareStart* hw) {
     return true;
 }
 
-void PresentClock::waitRenderSlot() {
+bool PresentClock::waitRenderSlot() {
     // The lead for the coming slots, from the measured render time (see kLeadStartUs).
     const uint32_t peak = PresentStats::renderPeakUs();
     if (peak) {
@@ -123,14 +117,9 @@ void PresentClock::waitRenderSlot() {
     }
     const TickType_t before = xTaskGetTickCount();
     if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)) == 0) {
-        // The clock stopped: render anyway (a frozen slot time would stop every animation's
-        // clock too), and say so once: presents have stopped, the LEDs hold. From millis()
-        // (RTC1), not RTC2's counter, which is what may have stopped.
-        if (waitTimeouts_++ == 0) {
-            BLINKY_SERIAL.println(F("[ERROR] PresentClock: no render event for 100 ms (the frame clock stopped): rendering on the loop's own time, frames not presented"));
-        }
-        RenderClock::setSlot(static_cast<uint64_t>(millis()) * 1000ULL);
-        return;
+        waitTimeouts_++;
+        BLINKY_ASSERT_ONCE(false, "PresentClock: no render event for 100 ms (the frame clock stopped)");
+        return false;
     }
     // A render woken for a slot whose present has already passed (the loop reached its wait
     // late, after the event fired): render for the next slot instead, as on the ESP32-S3.
@@ -142,8 +131,7 @@ void PresentClock::waitRenderSlot() {
     taskEXIT_CRITICAL();
     // With the hardware start a slot can't be armed after its prepare: render for one whose prepare
     // is still ahead.
-    const uint64_t prepUs = hw_ ? kPrepareUs : 0;
-    while (slotUs <= nowUs + prepUs) {
+    while (slotUs <= nowUs + kPrepareUs) {
         slotUs += 1000000ULL / kHz;
         pastSlotWakes_++;
     }
@@ -164,6 +152,7 @@ void PresentClock::waitRenderSlot() {
     // block (the loop overran its slot, e.g. at a large LED count) gives it a tick, or the listener
     // would starve, its heartbeat stale, and the watchdog reset the chip. The frame is late already.
     if (xTaskGetTickCount() == before) vTaskDelay(1);
+    return true;
 }
 
 bool PresentClock::armStillInTime() {
@@ -175,18 +164,13 @@ bool PresentClock::armStillInTime() {
 
 void PresentClock::onIrq() {
     // Each compare's work when its event fired, or when it's due with no event (arm() pended the
-    // interrupt by hand: a compare written within a tick may never fire). Compare 1 only with the
-    // hardware start (its event still sets without it: cleared, nothing to do).
+    // interrupt by hand: a compare written within a tick may never fire).
     // A compare neither fired nor due (pended a tick early) is armed again, so it can't be lost:
     // arm() re-pends it while it's within a tick, until it's due.
-    if (hw_) {
-        if (NRF_RTC2->EVENTS_COMPARE[1] || nowTicks() >= armedAt[1]) {
-            onPresentCompare();
-        } else {
-            arm(1, armedAt[1]);
-        }
+    if (NRF_RTC2->EVENTS_COMPARE[1] || nowTicks() >= armedAt[1]) {
+        onPresentCompare();
     } else {
-        NRF_RTC2->EVENTS_COMPARE[1] = 0;
+        arm(1, armedAt[1]);
     }
     if (NRF_RTC2->EVENTS_COMPARE[0] || nowTicks() >= armedAt[0]) {
         onSlotCompare();
@@ -256,7 +240,7 @@ void PresentClock::onPresentCompare() {
         arm(1, armedAt[1]);
         return;
     }
-    if (hw_ && hw_->presented) hw_->presented(static_cast<uint32_t>(tickUs(presentAt(presentSlot_))));
+    presented_(static_cast<uint32_t>(tickUs(presentAt(presentSlot_))));
     presentSlot_++;
     // A present held off past the next slot's: that slot had no compare, so nothing started in
     // it. Not counted here: compare 0's state machine counts every slot it couldn't serve, and

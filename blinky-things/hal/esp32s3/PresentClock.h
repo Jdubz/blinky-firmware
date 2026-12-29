@@ -26,10 +26,10 @@
  * shown faster to make up.
  *
  *   setup():  PresentClock::begin(hook)   on the loop task, after the LEDs began; false: no
- *                                         timer (the caller logs it and the loop free-runs)
- *   loop():   PresentClock::waitRenderSlot()   instead of LoopTick::wait()
+ *                                         timer (the caller asserts it, and nothing is rendered)
+ *   loop():   PresentClock::waitRenderSlot()   before rendering
  *
- * The loop task's notifications are this clock's (LoopTick is not started alongside it).
+ * The loop task's notifications are this clock's.
  * Compiled through BlinkyImplementations.h (PresentClock.cpp).
  */
 namespace esp32s3 {
@@ -62,8 +62,9 @@ public:
     // Block until the next render event (at most 100 ms: the watchdog), then set RenderClock to
     // that slot's presentation time. A render that missed its slot finds the next event already
     // pending and returns at once: it renders for the next slot, never the missed one.
-    static void waitRenderSlot();
-    // Render waits that timed out (the clock stopped; logged once): json info, never expected.
+    // False: no event came (the clock stopped, asserted once): there is no slot to render for.
+    static bool waitRenderSlot();
+    // Render waits that timed out (the clock stopped; asserted once): json info, never expected.
     static uint32_t waitTimeouts() { return waitTimeouts_; }
     // Renders woken for a slot already past, moved to the next slot (the loop overran): json info.
     static uint32_t pastSlotWakes() { return pastSlotWakes_; }

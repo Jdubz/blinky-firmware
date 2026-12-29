@@ -272,7 +272,7 @@ void SerialConsole::registerTrackerSettings() {
 
     // Tempo range
     settings_.registerFloat("bpmmin", &audioCtrl_->bpmMin, "tracker",
-        "Minimum detectable BPM", 10.0f, 120.0f, onParamChanged);
+        "Minimum detectable BPM", 10.0f, 119.0f, onParamChanged);
     settings_.registerFloat("bpmmax", &audioCtrl_->bpmMax, "tracker",
         "Maximum detectable BPM", 120.0f, 240.0f, onParamChanged);
     // (rayleighBpm + combFeedback removed v80 — comb filter bank removed)
@@ -1140,7 +1140,7 @@ bool SerialConsole::handleConfigCommand(const char* cmd) {
     if (strcmp(cmd, "load") == 0) {
         if (configStorage_ && fireGenerator_ && waterGenerator_ && plasmaGenerator_ && mic_) {
             // Generators and audio alike, at the listener's frame boundary (the loop waits).
-            const bool ok = onListener([](void* c) {
+            const bool ok = configStorage_->settingsInRange() && onListener([](void* c) {
                 SerialConsole* self = static_cast<SerialConsole*>(c);
                 self->configStorage_->loadConfiguration(
                     self->fireGenerator_->getParamsMutable(),

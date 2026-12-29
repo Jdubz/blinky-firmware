@@ -368,6 +368,9 @@ public:
      * Load/save all persisted generator, mic, and tracker parameters.
      * AudioTracker params persisted v74 (StoredTrackerParams).
      */
+    // Whether every stored setting is in its range (StoredRanges.h): each one that isn't is named, and asserted. setup()
+    // boots safe mode on false; loadConfiguration() copies the values as they are.
+    bool settingsInRange() const;
     void loadConfiguration(FireParams& fireParams, WaterParams& waterParams, PlasmaGlobeParams& plasmaParams,
                           AdaptiveMic& mic, AudioTracker* tracker = nullptr);
     void saveConfiguration(const FireParams& fireParams, const WaterParams& waterParams, const PlasmaGlobeParams& plasmaParams,

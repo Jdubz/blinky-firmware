@@ -8,6 +8,7 @@
 #include "../../config/SettingsJournal.h"
 #include "../../config/NrfJournalFlash.h"
 #include "../../inputs/SerialConsole.h"
+#include "../../types/BlinkyAssert.h"
 #include "../../types/Version.h"
 
 namespace nrf52840 {
@@ -29,8 +30,8 @@ const char* CONFIG_FILENAME = "/config.bin";
 // through to "missing" → triggers the same reformat path.
 const char* FW_BUILD_MARKER_FILE = "/.fw_build";
 // Settings journal (#49): run-time saves only write flash; erases happen at
-// boot. /config.bin stays as a copy, refreshed at boot, for older firmware
-// and as the fallback. Pointers, created in begin() (SIOF, as configFile).
+// boot. /config.bin stays as a copy, refreshed at boot, for older firmware.
+// nullptr: this firmware can't save (asserted). Pointers, created in begin() (SIOF, as configFile).
 NrfJournalFlash* journalFlash = nullptr;
 static_assert(sizeof(ConfigStorage::ConfigData) <= SettingsJournal::MAX_STATE,
               "ConfigData must fit the settings journal's state buffer");
@@ -315,13 +316,13 @@ bool ConfigBackend::prepare(const uint8_t* d, size_t n) {
     // becomes its state, its current page keeps room and the other pages
     // are erased, so this session's saves only write.
     if (!journal->prepare(d, static_cast<uint16_t>(n))) {
-        SerialConsole::logError(F("[FALLBACK] settings journal could not be prepared: saves use /config.bin (stall the loop, #49)"));
+        BLINKY_ASSERT(false, "settings journal: not prepared, nothing is saved this boot");
         journal = nullptr;
         return false;
     }
     const uint32_t crc = SettingsJournal::crc32(0, d, n);
-    // Keep /config.bin a copy of the journal's state (for older firmware,
-    // and the fallback) and record the copy's CRC in the journal (SYNC),
+    // Keep /config.bin a copy of the journal's state (for older firmware)
+    // and record the copy's CRC in the journal (SYNC),
     // which is how the next boot tells whether someone else wrote it.
     bool fileOk = bootFileLen == n && bootFileCrc == crc;
     if (!fileOk) fileOk = bootFileRewritten = writeConfigFile(d, n);
@@ -334,35 +335,28 @@ bool ConfigBackend::prepare(const uint8_t* d, size_t n) {
 }
 
 bool ConfigBackend::write(const uint8_t* d, size_t n) {
-    if (journal != nullptr) {
-        // Writes only, in short chunks: no page erase while the loop runs (#49).
-        const SettingsJournal::Result r = journal->append(d, static_cast<uint16_t>(n), /*allowErase=*/true);
-        if (r == SettingsJournal::Result::WRITTEN || r == SettingsJournal::Result::UNCHANGED) {
-            SerialConsole::logDebug(F("Config saved to the settings journal"));
-            return true;
-        }
-        if (r == SettingsJournal::Result::WRITTEN_AFTER_ERASE) {
-            // Every journal page was used this session (hundreds of saves):
-            // a page had to be erased, halting the CPU up to 85 ms. The next
-            // boot compacts the journal.
-            SerialConsole::logWarn(F("Settings journal full: erased a page (one frame stalled, #49); a reboot compacts it"));
-            return true;
-        }
-        // Off for the rest of the session: /config.bin is now newer than
-        // the journal (the next boot sees its CRC changed and loads it),
-        // and every later save must go there too.
-        SerialConsole::logError(F("[FALLBACK] settings journal write failed: saves use /config.bin until reboot (stall the loop, #49)"));
-        journal = nullptr;
+    BLINKY_ASSERT(journal != nullptr, "settings journal off: not saved");
+    if (journal == nullptr) return false;
+    // Writes only, in short chunks: no page erase while the loop runs (#49).
+    const SettingsJournal::Result r = journal->append(d, static_cast<uint16_t>(n), /*allowErase=*/true);
+    BLINKY_ASSERT(r != SettingsJournal::Result::FAILED, "settings journal: write failed, not saved");
+    if (r == SettingsJournal::Result::FAILED) return false;   // the last saved record stays; the next save tries again
+    if (r == SettingsJournal::Result::WRITTEN_AFTER_ERASE) {
+        // Every journal page was used this session (hundreds of saves):
+        // a page had to be erased, halting the CPU up to 85 ms. The next
+        // boot compacts the journal.
+        SerialConsole::logWarn(F("Settings journal full: erased a page (one frame stalled, #49); a reboot compacts it"));
+    } else {
+        SerialConsole::logDebug(F("Config saved to the settings journal"));
     }
-    return writeConfigFile(d, n);
+    return true;
 }
 
 void ConfigBackend::beforeReset() {
     // A reset follows (reboot, bootloader, ota commit): bring /config.bin
     // up to the journal's state, so a firmware that predates the journal,
     // flashed next, reads this session's saves too. The stall is harmless:
-    // the loop is about to stop. Under ConfigStore's write lock: a failed
-    // write clears the journal pointer (write()).
+    // the loop is about to stop. Under ConfigStore's write lock.
     if (journal != nullptr && journal->hasState()) {
         const uint32_t crc = SettingsJournal::crc32(0, journal->state(), journal->stateLen());
         if (!(journal->hasSync() && journal->syncValue() == crc) &&
@@ -392,12 +386,9 @@ int ConfigBackend::readCopy(int i, uint8_t* buf, size_t n) {
 }
 
 void ConfigBackend::printStatus(Print& out) {
-    // One read of the pointer: the writer task clears it after a failed
-    // write (write()), and this runs on the console's task, which can block
-    // in a print below while the writer runs. The object itself is never freed.
-    SettingsJournal* const j = journal;
+    const SettingsJournal* const j = journal;
     if (j == nullptr) {
-        out.println(F("storage: /config.bin (settings journal off: saves erase flash and stall the loop, #49)"));
+        out.println(F("storage: none (settings journal off: nothing is saved)"));
         return;
     }
     out.print(F("storage: journal page "));

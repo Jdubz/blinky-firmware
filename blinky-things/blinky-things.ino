@@ -58,7 +58,6 @@
 #include "core/audio/AudioListener.h"        // The audio side: settings mailbox, update, AudioBus
 #include "hal/PresentClock.h"                 // The 60 fps hardware frame clock (GPTimer / RTC2)
 #ifdef BLINKY_PLATFORM_ESP32S3
-#include "hal/esp32s3/LoopTick.h"            // The loop's sleep: until its own core's next tick
 #endif
 
 // Runtime Device Configuration (v28+)
@@ -304,6 +303,9 @@ void setup() {
   // See docs/BOOTLOADER_WORKFLOW.md §5b (F4).
   RebootFrequencyCounter::checkAndIncrement();
   validDeviceConfig = DeviceConfigLoader::loadFromFlash(configStorage, config);
+  // A stored setting out of range is corrupt data: it is named (and asserted), and the device boots safe mode.
+  const bool settingsOk = configStorage.settingsInRange();
+  if (!settingsOk) validDeviceConfig = false;
 
   // Reinitialize serial if configured baud rate differs from default. Not with SerialOut:
   // both of its consoles are USB CDC, where the baud rate means nothing, and Serial.end()
@@ -329,7 +331,12 @@ void setup() {
 
   if (!validDeviceConfig) {
     // SAFE MODE: No valid device configuration
-    BLINKY_SERIAL.println(F("\n!!! SAFE MODE - NO DEVICE CONFIG !!!"));
+    if (settingsOk) {
+      BLINKY_SERIAL.println(F("\n!!! SAFE MODE - NO DEVICE CONFIG !!!"));
+    } else {
+      BLINKY_SERIAL.println(F("\n!!! SAFE MODE - A STORED SETTING IS OUT OF RANGE (named above) !!!"));
+      BLINKY_SERIAL.println(F("First clear the stored settings: wipe_device_identity"));
+    }
     BLINKY_SERIAL.println(F("LED output DISABLED"));
     BLINKY_SERIAL.println(F("Audio analysis ENABLED"));
     BLINKY_SERIAL.println(F("Serial console ENABLED"));
@@ -701,34 +708,21 @@ void setup() {
   if (audioController) audioListener().startTask();
   // The 60 fps frame clock (hal/PresentClock.h; owner, 2026-11-30: exactly 60 fps): the loop
   // renders each slot's frame at the clock's render event and the LED driver starts it at the
-  // present event. Only with LEDs to present (a device in safe mode free-runs). Without it the
-  // loop sleeps until its core's next tick on the ESP32-S3 (hal/esp32s3/LoopTick.h), or one
-  // slot's time on the nRF52840 (its listener runs below the loop and needs the rest).
-  bool frameClock = false;
-  if (validDeviceConfig && leds) {
+  // present event. Only with LEDs to present. Without a clock
+  // nothing is rendered: the LEDs stay dark, and the console, the audio and Bluetooth run on.
+  if (validDeviceConfig) {
     PlatformLedStrip::setClocked(true);
+    PlatformLedStrip::setLateLayer(&hitLayerLift);   // a hit decided after its slot's body was rendered (render/HitLayer.h)
 #ifdef BLINKY_PLATFORM_NRF52840
-    // The wire started by the clock's compare through the PPI (hal/nrf52840/PresentClock.h):
-    // without free PPI channels it falls back to the transmit task starting it, as on the S3.
+    // The wire started by the clock's compare through the PPI (hal/nrf52840/PresentClock.h).
     static const nrf52840::PresentClock::HardwareStart hwStart = {
         &PlatformLedStrip::enableHardwareStart, &PlatformLedStrip::presentedFromIsr};
-    frameClock = platform::PresentClock::begin(&PlatformLedStrip::presentFromIsr, &hwStart);
+    const bool frameClock = platform::PresentClock::begin(&PlatformLedStrip::presentFromIsr, hwStart);
 #else
-    frameClock = platform::PresentClock::begin(&PlatformLedStrip::presentFromIsr);
+    const bool frameClock = platform::PresentClock::begin(&PlatformLedStrip::presentFromIsr);
 #endif
-    // The late hit layer (render/HitLayer.h): a hit decided after this slot's body was rendered
-    // still flashes in it, lifted at the present event.
-    if (frameClock) PlatformLedStrip::setLateLayer(&hitLayerLift);
-    if (!frameClock) {
-      PlatformLedStrip::setClocked(false);
-      BLINKY_SERIAL.println(F("[ERROR] PresentClock: no hardware frame clock: the loop free-runs, frames not paced at 60 fps"));
-    }
+    BLINKY_ASSERT(frameClock, "PresentClock: no hardware frame clock, the LEDs stay dark");
   }
-#ifdef BLINKY_PLATFORM_ESP32S3
-  if (!frameClock && !esp32s3::LoopTick::begin()) {
-    BLINKY_SERIAL.println(F("[ERROR] LoopTick: no tick-hook slot on the loop's core: the loop sleeps with vTaskDelay(1), frames 1-2 ms"));
-  }
-#endif
 }
 
 void loop() {
@@ -832,17 +826,13 @@ void loop() {
   recordStream.onLoop();
 #endif
 
-  // The loop's wait. On the frame clock: until the next slot's render event (it sets RenderClock to the slot's
-  // presentation time). Otherwise until the loop core's next tick (ESP32-S3), or one slot's
-  // time (nRF52840: the listener runs below the loop and needs the CPU the loop leaves).
+  // The loop's wait: to the next slot's render event (it sets RenderClock to the slot's presentation time). With no
+  // clock (safe mode, or its start failed: asserted in setup()) there is nothing to render, only the console to poll.
+  bool slot = false;
   if (platform::PresentClock::active()) {
-    platform::PresentClock::waitRenderSlot();
+    slot = platform::PresentClock::waitRenderSlot();
   } else {
-#ifdef BLINKY_PLATFORM_ESP32S3
-    esp32s3::LoopTick::wait();
-#else
     vTaskDelay(pdMS_TO_TICKS(16));
-#endif
   }
 
   // Advance fake audio clock when enabled
@@ -869,7 +859,7 @@ void loop() {
 
   // Render current generator through the effect pipeline (only if valid config)
   if (validDeviceConfig) {
-    renderFrame();
+    if (slot) renderFrame();
 
     // Auto-save dirty settings to flash (debounced)
     if (audioController && pipeline) {
