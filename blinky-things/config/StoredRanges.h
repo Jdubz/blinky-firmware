@@ -14,9 +14,10 @@ template <class D, class Bad>
 bool storedSettingsInRange(const D& d, Bad bad) {
     bool ok = true;
     const auto in = [&](const char* name, float v, float lo, float hi) {
-        if (finiteBits(v) && v >= lo && v <= hi) return;
+        if (finiteBits(v) && v >= lo && v <= hi) return true;
         ok = false;
         bad(name, v, lo, hi);
+        return false;
     };
     in("baseSpawnChance", d.fire.baseSpawnChance, 0.0f, 1.0f);
     in("audioSpawnBoost", d.fire.audioSpawnBoost, 0.0f, 2.0f);
@@ -33,9 +34,10 @@ bool storedSettingsInRange(const D& d, Bad bad) {
     in("releaseTau", d.mic.releaseTau, 1.0f, 30.0f);
 
     // `set bpmmin` stops at 119, but took 120 until 2026-12-28: a stored 120 is good unless bpmMax is 120 too
-    in("tracker.bpmMin", d.tracker.bpmMin, 10.0f, 120.0f);
-    in("tracker.bpmMax", d.tracker.bpmMax, 120.0f, 240.0f);
-    if (d.tracker.bpmMin == 120.0f && d.tracker.bpmMax == 120.0f) {
+    // (compared only once both are in range: under -Ofast a NaN can compare equal)
+    const bool minOk = in("tracker.bpmMin", d.tracker.bpmMin, 10.0f, 120.0f);
+    const bool maxOk = in("tracker.bpmMax", d.tracker.bpmMax, 120.0f, 240.0f);
+    if (minOk && maxOk && d.tracker.bpmMin >= d.tracker.bpmMax) {
         ok = false;
         bad("tracker.bpmMin (equal to bpmMax)", d.tracker.bpmMin, 10.0f, 119.0f);
     }
