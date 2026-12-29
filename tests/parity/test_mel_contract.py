@@ -53,7 +53,7 @@ def golden_path(spec: dict) -> Path:
 
 
 def firmware_bands() -> list[list[int]]:
-    body = re.search(r"static const MelBandDef MEL_BANDS\[[^\]]*\]\s*=\s*\{(.*?)\n\};",
+    body = re.search(r"static constexpr MelBandDef MEL_BANDS\[[^\]]*\]\s*=\s*\{(.*?)\n\};",
                      CPP.read_text(encoding="utf-8"), re.S)
     if body is None:
         raise AssertionError(f"MEL_BANDS[] not found in {CPP}")

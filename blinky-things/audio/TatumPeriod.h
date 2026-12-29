@@ -72,7 +72,7 @@ public:
 
     // A decision's snapshot: the mode and the tatum as measured there (have false: absent). The kept best starts empty.
     void begin(Mode m, bool have, float tau) {
-        mode_ = m < MODES ? m : OFF;
+        mode_ = m;
         if (TP_MUTANT == 4 && !have && haveTau_) have = true, tau = tau_;   // mutant 4: a stale tau
         haveTau_ = mode_ != OFF && have && tau > 0.0f;
         tau_ = haveTau_ ? tau : 0.0f;

@@ -2662,7 +2662,7 @@ int main(int rawArgc, char** rawArgv) {
     // failed Invoke once and returns 0, which would otherwise pass silently.
     // This build exists to run the real model, so a model refused at begin()
     // (e.g. width mismatch, initError 5) is a hard failure too: otherwise the
-    // run silently measures the fallback ODF.
+    // run measures nothing.
     {
         const FrameOnsetNN& nn = tracker.getFrameOnsetNN();
         if (!nn.isReady()) {

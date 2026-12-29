@@ -42,10 +42,6 @@ bool IMUHelper::getAccel(float &ax, float &ay, float &az) {
     ay = senseIMU.readFloatAccelY();
     az = senseIMU.readFloatAccelZ();
 
-    if (!isfinite(ax) || !isfinite(ay) || !isfinite(az)) {
-        ax = ay = az = 0;
-        return false;
-    }
     return true;
 #else
     ax = ay = az = 0;
@@ -61,10 +57,6 @@ bool IMUHelper::getGyro(float &gx, float &gy, float &gz) {
     gy = senseIMU.readFloatGyroY();
     gz = senseIMU.readFloatGyroZ();
 
-    if (!isfinite(gx) || !isfinite(gy) || !isfinite(gz)) {
-        gx = gy = gz = 0;
-        return false;
-    }
     return true;
 #else
     gx = gy = gz = 0;

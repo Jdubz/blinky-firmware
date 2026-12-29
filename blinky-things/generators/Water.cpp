@@ -40,9 +40,7 @@ void Water::initPhysicsContext() {
 
     // Force adapter: 2D for matrix, 1D for linear
     forceAdapter_ = PhysicsContext::createForceAdapter(layout_, forceBuffer_);
-    if (forceAdapter_) {
-        forceAdapter_->setWind(params_.windBase, scaledWindVar());
-    }
+    forceAdapter_->setWind(params_.windBase, scaledWindVar());
 
     // Background model: water surface with height variation for matrix, uniform for linear
     background_ = PhysicsContext::createBackground(
@@ -73,10 +71,8 @@ void Water::generate(PixelMatrix& matrix, const AudioControl& audio) {
     noiseTime_ += timeSpeed * blendedBreathing * frames60;
 
     // Render noise background first (tropical sea underlayer)
-    if (background_) {
-        background_->setIntensity(params_.backgroundIntensity);
-        background_->render(matrix, width_, height_, noiseTime_, audio);
-    }
+    background_->setIntensity(params_.backgroundIntensity);
+    background_->render(matrix, width_, height_, noiseTime_, audio);
 
     // --- Depth gradient (matrix only): darken lower rows for depth perception ---
     if (PhysicsContext::isPrimaryAxisVertical(layout_) && height_ > 2) {

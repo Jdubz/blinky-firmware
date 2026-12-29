@@ -108,9 +108,7 @@ public:
     void syncPhysicsParams() {
         gravity_ = params_.gravity * traversalDim_;
         drag_ = params_.drag;
-        if (forceAdapter_) {
-            forceAdapter_->setWind(params_.windBase, scaledWindVar());
-        }
+        forceAdapter_->setWind(params_.windBase, scaledWindVar());
     }
 
 protected:

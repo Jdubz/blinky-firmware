@@ -479,15 +479,15 @@ static void testEndToEnd() {
 static double h2d(double p) { return -(p * std::log2(p) + (1.0 - p) * std::log2(1.0 - p)); }
 
 static void testBias() {
-    // the setting's range: 7 by default, 0..16 kept, out of range the default
+    // the setting's range: 7 by default, 0..16 kept, out of range refused
     PL r;
     CHECK(r.memBias() == 7 && PL::MEM_BIAS == 7 && PL::MEM_BIAS_MAX == 16, "the default bias %d", r.memBias());
     r.setMemBias(0);
     const uint8_t b0 = r.memBias();
     r.setMemBias(16);
     const uint8_t b16 = r.memBias();
-    r.setMemBias(17);
-    CHECK(b0 == 0 && b16 == 16 && r.memBias() == PL::MEM_BIAS, "the bias set 0, 16, 17: %d %d %d", b0, b16,
+    const bool took17 = r.setMemBias(17);
+    CHECK(b0 == 0 && b16 == 16 && !took17 && r.memBias() == 16, "the bias set 0, 16, 17: %d %d %d", b0, b16,
           r.memBias());
 
     // F (stage D's events at 13 + 32 n, 12 epochs at the report at 1000: bin 5) and S3 (16 bins of 2 frames, a hit

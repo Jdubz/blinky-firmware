@@ -99,8 +99,7 @@ void Audio::drawTransientRows(PixelMatrix& matrix, float intensity) {
 
     // intensity comes from AudioControl (0-1 range)
     BLINKY_ASSERT(intensity >= 0.0f && intensity <= 1.0f, "Audio: intensity out of 0-1");
-    float clampedIntensity = intensity;
-    uint8_t maxGreen = (uint8_t)(params_.transientBrightness * clampedIntensity);
+    uint8_t maxGreen = (uint8_t)(params_.transientBrightness * intensity);
 
     // Draw gradient from top: brightest at top, fading down
     for (int i = 0; i < transientRows; i++) {

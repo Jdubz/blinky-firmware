@@ -20,7 +20,7 @@
 // too, and as an ACF source it pulled straight 4/4 to 2/3 tempo (#155).
 //
 // Consumes raw mel bands from SharedSpectralAnalysis::getRawMelBands().
-// Falls back to mic energy if model fails to load.
+// If the model fails to load there are no onsets, and AudioTracker::begin() says so.
 //
 // ============================================================================
 

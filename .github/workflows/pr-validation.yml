@@ -323,6 +323,16 @@ jobs:
           build/test_fixed_float
         done
 
+    # The firmware's NaN/Inf test holds at -Ofast (the nRF52840 core's flags fold isfinite() to true), and nothing in
+    # the firmware uses isfinite/isnan/isinf instead.
+    - name: Finite-number test (-O1 and -Ofast)
+      run: |
+        for opt in -O1 -Ofast; do
+          g++ -std=c++17 -Wall -Wextra -Werror $opt -g -I blinky-things tests/unit/test_finite_bits.cpp -o build/test_finite_bits
+          build/test_finite_bits
+        done
+        bash tools/check_isfinite.sh
+
     # SerialOut on the ESP32-S3 against a fake HWCDC: a false "no host" reading (ESP-IDF v5.5's
     # SOF race, inputs/UsbLinkGate.h) loses nothing, a real disconnect never waits and counts
     # every dropped byte and line, a host that stops reading still stalls once (#120).

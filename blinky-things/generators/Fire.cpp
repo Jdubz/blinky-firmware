@@ -42,9 +42,7 @@ void Fire::initPhysicsContext() {
         layout_, GeneratorType::FIRE, wrap, boundaryBuffer_);
 
     forceAdapter_ = PhysicsContext::createForceAdapter(layout_, forceBuffer_);
-    if (forceAdapter_) {
-        forceAdapter_->setWind(0.0f, scaledWindVar());
-    }
+    forceAdapter_->setWind(0.0f, scaledWindVar());
 }
 
 void Fire::generate(PixelMatrix& matrix, const AudioControl& audio) {
@@ -128,17 +126,15 @@ void Fire::generate(PixelMatrix& matrix, const AudioControl& audio) {
     //   matrix → sparks launch upward from the bottom edge and fade
     //   linear → "splashes" spawn at random points and travel outward, fade
     // Layered ON TOP of the ember floor as the "launch spike" accent.
-    if (forceAdapter_) {
-        // PR #149 review: restore audio-reactive wind gust amplitude.
-        // The old generate() modulated wind by (1 + 2-3 × pulse/plpPulse)
-        // so curl-noise turbulence visibly intensified on beats; the
-        // initial heightmap rewrite removed that, leaving wind fixed
-        // at scaledWindVar(). audioEnvelope_ provides the same beat-
-        // tracking envelope used by the heightmap height-boost, so
-        // wind now breathes with the same envelope.
-        float gust = 1.0f + 2.5f * audioEnvelope_;
-        forceAdapter_->setWind(0.0f, scaledWindVar() * gust);
-    }
+    // PR #149 review: restore audio-reactive wind gust amplitude.
+    // The old generate() modulated wind by (1 + 2-3 × pulse/plpPulse)
+    // so curl-noise turbulence visibly intensified on beats; the
+    // initial heightmap rewrite removed that, leaving wind fixed
+    // at scaledWindVar(). audioEnvelope_ provides the same beat-
+    // tracking envelope used by the heightmap height-boost, so
+    // wind now breathes with the same envelope.
+    float gust = 1.0f + 2.5f * audioEnvelope_;
+    forceAdapter_->setWind(0.0f, scaledWindVar() * gust);
     // The heat grid is a 2D Eulerian buoyancy field (sparks → hot columns →
     // upward reinforcement). It has no meaning on a 1D strip where splashes
     // travel outward rather than rising, so it's matrix-only. With the grid
@@ -146,7 +142,7 @@ void Fire::generate(PixelMatrix& matrix, const AudioControl& audio) {
     spawnParticles(FrameTiming::physicsSpan(dt));
     const FrameTiming::Steps steps = FrameTiming::physicsSteps(dt);
     for (int i = 0; i < steps.count; i++) {
-        if (forceAdapter_) forceAdapter_->update(steps.dt);
+        forceAdapter_->update(steps.dt);
         if (!isLinear) updateHeatGrid(steps.dt);
         updateParticles(steps.dt);
     }

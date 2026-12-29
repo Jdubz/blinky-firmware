@@ -1,21 +1,19 @@
 #pragma once
 
 /**
- * BlinkyAssert - Non-fatal runtime assertions for embedded safety.
+ * BlinkyAssert: runtime checks that make a bug visible.
  *
- * Philosophy: On a controlled embedded system, unexpected conditions are bugs.
- * Silent fallbacks hide bugs. BLINKY_ASSERT makes them visible without bricking.
+ * A failed check logs `[ASSERT] <message>` and counts (failCount, in `show errors`). The test box fails a build on any
+ * such line. It never halts: a sealed device that resets on every bug ends in its bootloader.
  *
- * Behavior:
- * - Logs error message via Serial (when connected)
- * - Increments global error counter (visible via "show errors" serial command)
- * - NEVER halts the CPU - device continues running
- * - The caller still provides safe fallback behavior (preventing UB/bricking)
- *   but now the error is visible for debugging
+ * There is no fallback after a check (owner's rule, 2026-12-28): one code path, no substitute value, no other mode.
+ *   - The data is wrong: say so, and let it go on. Replacing it with a 0 or a default hides how wrong things are.
+ *   - Going on would write or read outside a buffer: say so, and refuse the operation (no write, no onset, no spawn).
+ *   - It can be known at compile time: static_assert, not this.
  *
- * Usage:
- *   BLINKY_ASSERT(index >= 0 && index < MAX, "OOB index in getConfig");
- *   // Then handle gracefully (return fallback, clamp, etc.)
+ *   BLINKY_ASSERT(index >= 0 && index < MAX, "setFoo: index out of range (refused)");
+ *
+ * NaN and Inf: finiteBits() (types/FiniteBits.h). isfinite() is compiled away on the nRF52840.
  */
 
 #include <Arduino.h>
@@ -32,11 +30,8 @@ namespace BlinkyAssert {
 #define BLINKY_ASSERT(cond, msg) \
     do { if (!(cond)) ::BlinkyAssert::onFail(F(msg)); } while(0)
 
-// BLINKY_ASSERT_ONCE - latches per call site, so a hot-loop NaN doesn't
-// flood Serial. Use for silent-fallback enforcement in audio DSP / NN
-// hot paths where a real bug would otherwise spam the log every frame.
-// Counter still increments on each failure so the rate is observable
-// via "show errors"; only the message is suppressed after first hit.
+// BLINKY_ASSERT_ONCE: the same check for code that runs every frame. The message is logged once per call site; every
+// failure counts, so `show errors` gives the rate.
 #define BLINKY_ASSERT_ONCE(cond, msg) \
     do { \
         static bool _blinky_warned = false; \

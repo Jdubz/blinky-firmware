@@ -1,5 +1,6 @@
 #include "AudioTracker.h"
 #include "../types/BlinkyAssert.h"
+#include "../types/FiniteBits.h"
 #include "HostCostHook.h"
 #include "BpmJump.h"
 #include "SeedTemplates.h"
@@ -56,19 +57,16 @@ bool AudioTracker::begin(uint32_t sampleRate) {
 
     // Onset detector selection (OnsetDetector.h).
 #if BLINKY_ONSET_NN_ENABLED
-    const bool nnOk = nnDetector_.begin();
-    // NN init failure is a build-time / model-export bug, not a runtime
-    // condition. Assert loudly (serial + error counter) so the build that
-    // falls back to spectral flux is never mistaken for an NN build.
-    BLINKY_ASSERT(nnOk,
-        "FrameOnsetNN failed to initialize — check getInitError(); onsets fall back to spectral flux");
-    detector_ = nnOk ? static_cast<OnsetDetector*>(&nnDetector_) : &fluxDetector_;
+    // An NN build has one detector: if the model doesn't initialize (a build or model-export bug), it says so and
+    // detects no onsets. It never runs another detector in the NN's name.
+    BLINKY_ASSERT(nnDetector_.begin(), "FrameOnsetNN failed to initialize (getInitError()): no onsets");
+    detector_ = &nnDetector_;
 #  ifdef ONSET_MODEL_USE_PCEN
-    if (nnOk) nnDetector_.model().setPcenEnabled(true);
+    nnDetector_.model().setPcenEnabled(true);
 #  endif
 #else
     // Disabled by design (see BLINKY_ONSET_NN_ENABLED in AudioTracker.h):
-    // onsets come from spectral flux. Not a fallback; `show nn` says so.
+    // onsets come from spectral flux, the only detector in this build (`show nn` says so).
     detector_ = &fluxDetector_;
 #endif
 
@@ -506,18 +504,11 @@ void AudioTracker::pushRhythmSample(int src, float x) {
     // The rhythm sources are in [0, 1]: bass flux contrast and mic level are
     // clamped there, whitened mel energy is a ratio to its running max. The
     // table's int64 bound relies on it (SlidingAcf.h).
-    if (!(x >= 0.0f && x <= 1.0f)) {
-        BLINKY_ASSERT_ONCE(false, "AudioTracker: rhythm source outside [0, 1] (ACF table input clamped)");
-        x = (x > 1.0f) ? 1.0f : 0.0f;  // NaN -> 0
-    }
-    if (!acfTable_[src].push(RhythmAcf::quantize(x))) {
-        // Held past ACF_TABLE_SLACK frames: a scheduling bug (runAcfJob reads
-        // the table at most 4 frames after a snapshot). Catch up and say so.
-        BLINKY_ASSERT_ONCE(false, "AudioTracker: ACF table held past its slack");
-        acfTable_[src].applyPending();
-        acfTablesChanged();
-        acfTable_[src].push(RhythmAcf::quantize(x));
-    }
+    BLINKY_ASSERT_ONCE(finiteBits(x) && x >= 0.0f && x <= 1.0f, "AudioTracker: rhythm source outside [0, 1]");
+    // Refused once held past ACF_TABLE_SLACK frames: a scheduling bug (runAcfJob reads the table at most 4 frames
+    // after a snapshot).
+    const bool pushed = acfTable_[src].push(RhythmAcf::quantize(x));
+    BLINKY_ASSERT_ONCE(pushed, "AudioTracker: ACF table held past its slack (sample lost)");
 }
 
 const float* AudioTracker::acfSource(int src) const {
@@ -527,7 +518,7 @@ const float* AudioTracker::acfSource(int src) const {
         case 2: return nnLinear_;
     }
     BLINKY_ASSERT(false, "AudioTracker: unknown rhythm source");
-    return ossLinear_;
+    return nullptr;  // never another source in its place
 }
 
 float AudioTracker::acfCentered(int src, int lag) {
@@ -1026,10 +1017,9 @@ void AudioTracker::acfSnapshot(int periodFrames) {
     // Off (the default) measures nothing here; on, RhythmSignals' report at the decision reuses this measurement
     // (signalsDecision), so a decision still measures tau once.
     {
-        // tatumperiod is registered 0..MODES-1, so an out-of-range value is a bug: say so, and run off
-        BLINKY_ASSERT_ONCE(tatumPeriod < TatumPeriod::MODES, "[FALLBACK] tatumperiod out of range: off");
-        const TatumPeriod::Mode tm =
-            tatumPeriod < TatumPeriod::MODES ? static_cast<TatumPeriod::Mode>(tatumPeriod) : TatumPeriod::OFF;
+        // tatumperiod is registered 0..MODES-1, so an out-of-range value is a bug
+        BLINKY_ASSERT_ONCE(tatumPeriod < TatumPeriod::MODES, "AudioTracker: tatumperiod out of range");
+        const TatumPeriod::Mode tm = static_cast<TatumPeriod::Mode>(tatumPeriod);
         float tau = 0.0f;
         bool have = false;
         // Design 1 reads the same tatum for H2's soft factor (barCycleDecision), so it measures it here too when on
@@ -1611,8 +1601,8 @@ void AudioTracker::barCycleDecision(float cycleF) {
     // H2's soft factor at the snapshot's tatum (BarCycle.h, "WEIGHTS"): (0, 1] by construction
     const auto h2 = [this](float beat) {
         const float w = TatumPeriod::factor(barTau_, beat);
-        BLINKY_ASSERT_ONCE(w > 0.0f && w <= 1.0f, "[FALLBACK] H2's factor outside (0, 1]: read as 1");
-        return w > 0.0f && w <= 1.0f ? w : 1.0f;
+        BLINKY_ASSERT_ONCE(w > 0.0f && w <= 1.0f, "AudioTracker: H2's factor outside (0, 1]");
+        return w;
     };
     rhythmSignals_.refreshBarH2(h2);
     for (int i = 0; i < nf; i++) {
@@ -1685,15 +1675,13 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // and the tracker's pattern fits the pattern lock's reference mask (its predicted bins at this report)
     // cppcheck-suppress knownConditionTrueFalse  // equal today; the assert guards a later change
     static_assert(MAX_PATTERN_LEN <= PatternLockSignal::MAX_BINS, "the tracker's pattern fits the pattern lock's mask");
-    // plvariant is registered 0..VARIANTS-1, so an out-of-range value is a bug: say so (setVariant then runs the default)
-    BLINKY_ASSERT_ONCE(patternLockVariant < PatternLockSignal::VARIANTS, "[FALLBACK] plvariant out of range: the default");
-    rhythmSignals_.setPatternLockVariant(patternLockVariant);
-    // pllockrule is registered 0..LOCK_RULES-1: an out-of-range value is a bug (setLockRule runs today's rule)
-    BLINKY_ASSERT_ONCE(patternLockRule < PatternLockSignal::LOCK_RULES, "[FALLBACK] pllockrule out of range: 0");
-    rhythmSignals_.setPatternLockRule(patternLockRule);
-    // plmembias is registered 0..MEM_BIAS_MAX, so an out-of-range value is a bug: say so (setMemBias runs the default)
-    BLINKY_ASSERT_ONCE(patternLockMemBias <= PatternLockSignal::MEM_BIAS_MAX, "[FALLBACK] plmembias out of range: 7");
-    rhythmSignals_.setPatternLockMemBias(patternLockMemBias);
+    // Registered in range, so a value the pattern lock refuses is a bug: it says so and runs what it ran
+    const bool variantOk = rhythmSignals_.setPatternLockVariant(patternLockVariant);
+    BLINKY_ASSERT_ONCE(variantOk, "AudioTracker: plvariant out of range (refused)");
+    const bool ruleOk = rhythmSignals_.setPatternLockRule(patternLockRule);
+    BLINKY_ASSERT_ONCE(ruleOk, "AudioTracker: pllockrule out of range (refused)");
+    const bool biasOk = rhythmSignals_.setPatternLockMemBias(patternLockMemBias);
+    BLINKY_ASSERT_ONCE(biasOk, "AudioTracker: plmembias out of range (refused)");
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];
     // the shadow record (plan Part C) while plshadow is on and its store exists (the loop task allocates it)
     PatternLockSignal::Shadow* const shadow = patternLockShadow ? plShadowStore() : nullptr;
@@ -2223,17 +2211,16 @@ float AudioTracker::pickOnset(const OnsetEvidence& ev, const OnsetDetectorParams
     // windows keep their length in time (32 / 96 / 32 ms; the paper's online
     // values are 30 / 100 / 30 ms).
     const int rate = detector_->evidenceRate();
-    BLINKY_ASSERT_ONCE(rate >= 1 && rate <= ONSET_EVIDENCE_MAX && ev.count <= ONSET_EVIDENCE_MAX,
-                       "onset evidence rate out of range");
-    int w1 = onsetMaxFrames * rate;
-    if (w1 > ONSET_HISTORY_MAX) w1 = ONSET_HISTORY_MAX;
-    int w3 = detector_->averageFrames(params) * rate;
-    if (w3 > ONSET_HISTORY_MAX) w3 = ONSET_HISTORY_MAX;
-    BLINKY_ASSERT_ONCE(onsetMaxFrames <= PICKER_WINDOW_MAX_FRAMES &&
-                       detector_->averageFrames(params) <= PICKER_WINDOW_MAX_FRAMES,
-                       "onset picker window exceeds PICKER_WINDOW_MAX_FRAMES");
+    // The windows index odfHistory_, so a setting past their range is refused: no onsets, said and counted.
+    const bool windowsOk = rate >= 1 && rate <= ONSET_EVIDENCE_MAX && ev.count <= ONSET_EVIDENCE_MAX &&
+                           onsetMaxFrames <= PICKER_WINDOW_MAX_FRAMES &&
+                           detector_->averageFrames(params) <= PICKER_WINDOW_MAX_FRAMES;
+    BLINKY_ASSERT_ONCE(windowsOk, "onset picker: evidence rate or window out of range (no onsets)");
+    if (!windowsOk) return 0.0f;
+    const int w1 = onsetMaxFrames * rate;
+    const int w3 = detector_->averageFrames(params) * rate;
     const uint32_t w5 = static_cast<uint32_t>(onsetMinGapFrames) * static_cast<uint32_t>(rate);
-    const int steps = (ev.count <= ONSET_EVIDENCE_MAX) ? ev.count : ONSET_EVIDENCE_MAX;
+    const int steps = ev.count;
 
     float maxAct = 0.0f;
     float shadowPulse = 0.0f;
