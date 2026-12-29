@@ -50,6 +50,11 @@ public:
         layout_ = config.matrix.layoutType;
         orientation_ = config.matrix.orientation;
 
+        // Refused before anything is made for it: every known layout and generator gets every physics part.
+        const bool layoutOk = layout_ == MATRIX_LAYOUT || layout_ == LINEAR_LAYOUT || layout_ == RANDOM_LAYOUT;
+        BLINKY_ASSERT(layoutOk, "ParticleGenerator: unknown layout");
+        if (!layoutOk) return false;
+
         computeDimensionScales();
 
         // Allocate particle pool based on device size and generator density

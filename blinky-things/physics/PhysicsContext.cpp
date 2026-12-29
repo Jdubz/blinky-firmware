@@ -59,7 +59,7 @@ SpawnRegion* PhysicsContext::createSpawnRegion(
             }
     }
     BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
-    return nullptr;  // the generator's begin() refuses it
+    return nullptr;  // unreachable: ParticleGenerator::begin() refuses an unknown layout first
 }
 
 BoundaryBehavior* PhysicsContext::createBoundary(
@@ -92,7 +92,7 @@ BoundaryBehavior* PhysicsContext::createBoundary(
             }
     }
     BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
-    return nullptr;  // the generator's begin() refuses it
+    return nullptr;  // unreachable: ParticleGenerator::begin() refuses an unknown layout first
 }
 
 ForceAdapter* PhysicsContext::createForceAdapter(
@@ -107,7 +107,7 @@ ForceAdapter* PhysicsContext::createForceAdapter(
             return new (buffer) MatrixForceAdapter();
     }
     BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
-    return nullptr;  // the generator's begin() refuses it
+    return nullptr;  // unreachable: ParticleGenerator::begin() refuses an unknown layout first
 }
 
 BackgroundModel* PhysicsContext::createBackground(
@@ -122,5 +122,5 @@ BackgroundModel* PhysicsContext::createBackground(
             return new (buffer) MatrixBackground(style);
     }
     BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
-    return nullptr;  // the generator's begin() refuses it
+    return nullptr;  // unreachable: ParticleGenerator::begin() refuses an unknown layout first
 }
