@@ -4433,6 +4433,16 @@ What the lock flag does when it is fed other hits (18-track mean; the false cycl
 - **For 5.3m:** Design 1 has no place, so `barcycle` stays off in the fill-in job.
 - Turning the grid on, and retiring Design 1, are the owner's decisions. Until then every setting stays at its default.
 
+**Why Design 1 gains so little (2026-12-29, the owner: "investigate why design 1 is not as effective as we'd hoped before retiring it"; exploratory, no rule written first).** Scratch C++: the rerun's captures, and today's code replayed on both chips' recordings with the labels' true bar as an oracle.
+
+- **There is little to win.** The tracker's period is in a wrong family 15% of the time on the chips, and at most 5% of the time on 10 of the 18 tracks on both chips. Told the true bar, today's lock gains +0.035 [+0.004, +0.076] (nRF52840 recordings) and +0.028 [+0.004, +0.060] (ESP32-S3).
+- **Two tracks hold 81% and 73% of that:** dnb-energetic-breakbeat and dubstep-edm-halftime. On the other 16 the true bar is worth +0.007 and +0.008, and Design 1 gets +0.005 and +0.006 of it on the replays. The chips read +0.008 and -0.011 there (PL_f), which is noise at this size.
+- **On those two it doesn't find the bar.** Dubstep: about 0 with it, 0.15 to 0.24 with the true bar (its hits are mostly missed, 5.3j "The two tracks"). Dnb: a coin toss. Three plays of the same setting on the nRF52840 read 0.04, 0.34 and 0.31, on the ESP32-S3 0.10, 0.43 and 0.06; today's six are 0.06 to 0.16. On the replays an unrelated change (no 3-beat bars) moved it from 0.00 to 0.34 on one source and from 0.28 to 0.01 on the other.
+- **It also breaks right bars.** Where K_soft is read it corrects the family on 6 to 7% of cycles and spoils a right one on 2 to 4%. Reggaeton-fuego-lento loses 0.02 and 0.04 on the replays, where the true bar loses nothing.
+- **Not the causes:** K_gate's choice (opened whenever Design 1 disagrees: the same on the nRF52840's, +0.007 more on the ESP32-S3's, all of it dnb); the 3-beat bars (without them the mean moves only by dnb). Scoring order and early eviction were ruled out on 2026-12-27.
+- **So the design works about as built, and the problem it solves is rare outside two tracks it can't solve.** A better chooser on the other 16 could add at most about 0.003 more.
+- **Seen beside it, not a result:** K_soft read always, in place of K_gate, is +0.022 [-0.003, +0.048] and +0.025 [-0.011, +0.055] on the replays: larger than Design 1's gain, but not shown (on the ESP32-S3 captures of 5.3j's job it was +0.004 [-0.009, +0.019]).
+
 **Can a parked feature fill a gap in today's system? (2026-12-28, the owner's question; exploratory, no rule was written first, so nothing here adopts anything.)** Scratch C++ studies replaying the chips' captures: job 9e9f679fd307 (ESP32-S3 half; its shadow stream holds every predictor) and the lock-rule job db58f38374d8 (both chips, today's rule). 18 reviews, 2 plays, today = K_gate.
 
 *What today misses:* 40% of the labelled kicks and snares have no prediction. 86% of those were heard as onsets, 70% sit where a labelled hit was in both bars before, 62% are both. The material for a better prediction reaches the chip and isn't used.
