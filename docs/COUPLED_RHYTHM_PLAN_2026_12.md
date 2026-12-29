@@ -4496,7 +4496,9 @@ False cycles can't be played to a chip, so points 2 and 3 stand in for them. Wha
 - X scores no better in U than an always-on lock would (0.792 against 0.788, 0.770 against 0.790). What it adds is staying off where there is no pattern: an always-on lock is wrong nearly all the time on the two tracks above.
 - **Point 5 is met, measured after the job.** The job doesn't record late frames or lost audio, so four tracks (techno-minimal-01, breakbeat-drive, reggaeton-fuego-lento, garage-uk-2step) were played with the chips' own counters read before and after. Today's rule, one pass on the job's build: 0 late frames, 0 samples lost on both chips. X, two passes: 0 and 0 on both chips. X's passes ran on a later build (23dd3dc0, #632), because the PR queue flashed the chips between the passes; the lock rule itself is the same in both (only its setter changed: it refuses an unknown value).
 
-**So X passes on both chips, and goes to the owner as a proposed default.** Until then `pllockrule` stays 0.
+**So X passes on both chips, and goes to the owner as a proposed default.**
+
+**Decided (the owner, 2026-12-28: "yes, turn the lock rule on"): X is the lock's rule on both chips, and the only one.** `pllockrule`, today's rule for the variants that predict from the kit and S are deleted, and `lock_rule_study.cpp`, which compared them through the setting, with them. The kick-only variants and the bass-flux fold keep the run-counting lock: X was not tested on them. Going back is a revert.
 
 ### 5.4 Loops: each one and why it is safe
 
