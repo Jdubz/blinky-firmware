@@ -272,7 +272,7 @@ void SerialConsole::registerTrackerSettings() {
 
     // Tempo range
     settings_.registerFloat("bpmmin", &audioCtrl_->bpmMin, "tracker",
-        "Minimum detectable BPM", 10.0f, 120.0f, onParamChanged);
+        "Minimum detectable BPM", 10.0f, 119.0f, onParamChanged);
     settings_.registerFloat("bpmmax", &audioCtrl_->bpmMax, "tracker",
         "Maximum detectable BPM", 120.0f, 240.0f, onParamChanged);
     // (rayleighBpm + combFeedback removed v80 — comb filter bank removed)
@@ -295,9 +295,6 @@ void SerialConsole::registerTrackerSettings() {
     settings_.registerUint8("plvariant", &audioCtrl_->patternLockVariant, "tracker",
         "Pattern lock signal's predicted hits (plan 4.27; its lock gates votememory 1): 0 K, 1 K_freeze, 2 K_hold, 3 K_snare, 4 K_soft, 5 K_gate, 6 K_mem, 7 K_q",
         0, PatternLockSignal::VARIANTS - 1);
-    settings_.registerUint8("pllockrule", &audioCtrl_->patternLockRule, "tracker",
-        "Pattern lock's rule (plan 5.3k): 0 runs of hits and misses, 1 predictions only, 2 predictions only on every scored hit",
-        0, PatternLockSignal::LOCK_RULES - 1);
     settings_.registerUint8("plmembias", &audioCtrl_->patternLockMemBias, "tracker",
         "K_mem's bias b: memory weights max(H, 1e-3)^-b (plan 5.3; reported only; 0 = equal weights)",
         0, PatternLockSignal::MEM_BIAS_MAX);
@@ -604,8 +601,6 @@ bool SerialConsole::handleJsonCommand(const char* cmd) {
 #ifdef BLINKY_PLATFORM_NRF52840
         src.recordTask = recordStream_ ? recordStream_->senderTask() : nullptr;
 #endif
-        extern bool ledModeDegraded;  // the sketch's, from LedFactory::create()
-        src.ledDegraded = ledModeDegraded;
         src.resetReason = resetReason_;
         src.lastFault = platform::FaultCapture::last();
         DeviceInfo::printJson(out_, src);
@@ -888,9 +883,7 @@ bool SerialConsole::handleTestCommand(const char* cmd) {
             out_.println(F(",\"error\":\"no device config: strand count unknown\"}"));
             return true;
         }
-        // A degraded multi-strand init (LedFactory) runs every pixel on one strand while the config keeps ledPin2.
-        extern bool ledModeDegraded;  // the sketch's, from LedFactory::create()
-        const int strands = (configStorage_->getDeviceConfig().ledPin2 != 0 && !ledModeDegraded) ? 2 : 1;
+        const int strands = configStorage_->getDeviceConfig().ledPin2 != 0 ? 2 : 1;
         const int perStrand = (m.getTotalPixels() + strands - 1) / strands;
         out_.print(F(",\"pixels\":"));
         out_.print(m.getTotalPixels());
@@ -1147,7 +1140,7 @@ bool SerialConsole::handleConfigCommand(const char* cmd) {
     if (strcmp(cmd, "load") == 0) {
         if (configStorage_ && fireGenerator_ && waterGenerator_ && plasmaGenerator_ && mic_) {
             // Generators and audio alike, at the listener's frame boundary (the loop waits).
-            const bool ok = onListener([](void* c) {
+            const bool ok = configStorage_->settingsInRange() && onListener([](void* c) {
                 SerialConsole* self = static_cast<SerialConsole*>(c);
                 self->configStorage_->loadConfiguration(
                     self->fireGenerator_->getParamsMutable(),
@@ -1445,7 +1438,6 @@ void SerialConsole::restoreDefaults() {
         audioCtrl_->plpFoldFractional = true;  // plan 4g (runtime only, not persisted)
         audioCtrl_->beatGateTrust = false;     // plan 4a (runtime only, not persisted)
         audioCtrl_->patternLockVariant = PatternLockSignal::DEFAULT_VARIANT;   // plan 4.27 (runtime only)
-        audioCtrl_->patternLockRule = PatternLockSignal::LOCK_RUNS;            // plan 5.3k (runtime only)
         audioCtrl_->patternLockMemBias = PatternLockSignal::MEM_BIAS;          // plan 5.3 (runtime only)
         audioCtrl_->barCycle = false;                                          // Part C Design 1 (runtime only)
         audioCtrl_->tatumPeriod = TatumPeriod::OFF;                            // plan 5.3h (runtime only)

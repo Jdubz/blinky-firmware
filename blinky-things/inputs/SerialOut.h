@@ -86,7 +86,7 @@ public:
     static SerialOut& instance();
 
     // Start the drain task. Call once, right after Serial.begin().
-    void begin();
+    bool begin();  // false: no memory for it (logged); the caller halts
 
     size_t write(uint8_t c) override { return write(&c, 1); }
     size_t write(const uint8_t* data, size_t size) override;

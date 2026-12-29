@@ -59,7 +59,6 @@
 //                    its p alone, empty when absent (PatternLockSignal::memReadingHook; the signal's own bins when it
 //                    is alone, checked). Host only: the stream's record and every other output are unchanged)
 //   --pl-lock-off=N  the misses in a row that turn the lock off (default 8)
-//   --pl-lock-rule=N the lock's rule (PatternLockSignal::LockRule: 0 today's, 1 strict, 2 scored; plan 5.3k)
 //   --bar-cycle=off|on  Part C's Design 1, the bar-cycle filter for K_soft's cycle (blinky-things/audio/BarCycle.h; the
 //                    chips' setting barcycle, default off). --bar-dump=PATH: after each cycle call
 //                    "C,frame,n,chosen,tracker,softbar,period|beat:beats:off16:w:h2;..." (the hypotheses, their bars'
@@ -280,7 +279,7 @@ int usage() {
         "  --vote-dump=PATH  S2's kick+snare vote at each decision (item 8's vote series; needs --signals-trace)\n"
         "  --s3-events=kicks|high|snare  the events S3 learns (plan 4.28; high and snare need --no-kick-gate=1)\n"
         "  --s3-couple-dump=PATH | --s3-couple-from=PATH  record / replay S3's couplings (S1's re-open, restarts)\n"
-        "  --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_mem|K_q --pl-lock-off=N --pl-lock-rule=0|1|2\n"
+        "  --pl-variant=K|K_freeze|K_hold|K_snare|K_soft|K_gate|K_mem|K_q --pl-lock-off=N\n"
         "  --pl-dump=PATH\n"
         "  --pl-q-gate=q|rep|peak|q_or_rate|q_and_rate --pl-gate-dump=PATH  K_q's gate and the choices (plan 5.3b)\n"
         "  --pl-mem-bias=B --pl-mem-templates=1 --pl-mem-dump=PATH  K_mem's bias, templates and memories (plan 5.3)\n"
@@ -1250,7 +1249,6 @@ static const char* g_plRecord = nullptr;      // --pl-record=PATH: its cycle rec
 static const char* g_plShadow = nullptr;      // --pl-shadow=PATH: the shadow record after each cycle call (plan Part C)
 static int g_plVariant = -1;                  // --pl-variant=NAME (PatternLockSignal::Variant)
 static double g_plLockOff = -1.0;             // --pl-lock-off=N
-static double g_plLockRule = -1.0;            // --pl-lock-rule=N
 static int g_plMemBias = -1;                  // --pl-mem-bias=B (K_mem's b, plmembias; plan 5.3)
 static double g_plMemTemplates = -1.0;        // --pl-mem-templates=1 (K_mem reads the templates)
 static const char* g_plMemDump = nullptr;     // --pl-mem-dump=PATH: K_mem's memories and weights after each cycle call
@@ -2052,7 +2050,6 @@ int main(int rawArgc, char** rawArgv) {
             else if (std::strncmp(a, "--no-kick-gate=", 15) == 0) g_noKickGate = v;
             else if (std::strncmp(a, "--no-snare=", 11) == 0) g_noSnare = v;
             else if (std::strncmp(a, "--pl-lock-off=", 14) == 0) g_plLockOff = v;
-            else if (std::strncmp(a, "--pl-lock-rule=", 15) == 0) g_plLockRule = v;
             else if (std::strncmp(a, "--pl-mem-templates=", 19) == 0) g_plMemTemplates = v;
             else if (std::strncmp(a, "--slot-clear-on-switch=", 23) == 0) g_slotClear = v;
             else if (std::strncmp(a, "--beat-gate-trust=", 18) == 0) g_beatGateTrust = v;
@@ -2132,7 +2129,6 @@ int main(int rawArgc, char** rawArgv) {
     if (g_noSnare > 0) tracker.setSnareForTest(false);
     if (g_plVariant >= 0) tracker.patternLockVariant = static_cast<uint8_t>(g_plVariant);
     if (g_plLockOff > 0) tracker.setPatternLockOffForTest(static_cast<int>(g_plLockOff));
-    if (g_plLockRule >= 0) tracker.patternLockRule = static_cast<uint8_t>(g_plLockRule);
     if (g_plMemBias >= 0) tracker.patternLockMemBias = static_cast<uint8_t>(g_plMemBias);
     if (g_plMemTemplates > 0) PatternLockSignal::memTemplates() = true;
     if (g_plQGate >= 0) PatternLockSignal::qGate() = static_cast<PatternLockSignal::QGate>(g_plQGate);

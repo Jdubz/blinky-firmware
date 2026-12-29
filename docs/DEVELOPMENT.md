@@ -178,12 +178,7 @@ static_assert(sizeof(StoredMicParams) == 8,
 
 **Purpose**: Helps debug padding issues across platforms
 
-**Parameter Validation** (ConfigStorage.cpp):
-```cpp
-validateFloat(data_.mic.peakTau, 0.5f, 10.0f, F("peakTau"));
-```
-
-**Purpose**: Catches corrupt/garbage data from flash. An out-of-range value is logged at `[ERROR]`, counted in `BlinkyAssert::failCount` (visible in `show errors`), and clamped so the device still boots. Integers use the `VALIDATE_INT` macro.
+**Stored settings** (`config/StoredRanges.h`): every stored setting with a range is checked at boot, before anything is lit. One out of range is corrupt data: it is named at `[ERROR]`, asserted, and the device boots safe mode; no other value takes its place. To recover: `wipe_device_identity`, then upload the device config. The ranges are the ones `set` accepts, so a value set on the console never trips it.
 
 ### Safety Tests
 

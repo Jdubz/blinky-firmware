@@ -28,8 +28,6 @@
  *     re-encoded is never started. The interrupt that follows only does the bookkeeping
  *     (presented, booked at the compare's tick: the hardware starts the wire then, so
  *     presentIntervalUs shows the tick grid, not a measured jitter; or late).
- * Without the hardware start (the PPI channels taken), prepare runs at P(n) itself and the
- * transmit task starts the wire, as on the ESP32-S3.
  *
  * The slot's time for the renderer is the ideal grid, t0 + n * 1e6 / 60 us, on millis()'s base
  * (FreeRTOS's tick, RTC1, the same crystal: the two can't drift apart), so dt is exact.
@@ -37,8 +35,9 @@
  * Never early, never caught up: an event held off past its time counts each slot whose present
  * has passed as late and the schedule continues from the next slot ahead.
  *
- *   setup():  PresentClock::begin(hook, hw)   on the loop task, after the LEDs began; false: RTC2
- *                                             didn't start (the caller logs it; the loop free-runs)
+ *   setup():  PresentClock::begin(hook, hw)   on the loop task, after the LEDs began; false: the
+ *                                             LFXO isn't running or no PPI channel is free (the
+ *                                             caller asserts it, and nothing is rendered)
  *   loop():   PresentClock::waitRenderSlot()  before rendering
  *
  * The loop task's notifications are this clock's. Compiled through BlinkyImplementations.h.
@@ -72,18 +71,17 @@ public:
         void (*presented)(uint32_t startUs);
     };
 
-    static bool begin(PresentHook hook, const HardwareStart* hw = nullptr);
+    static bool begin(PresentHook hook, const HardwareStart& hw);
     static bool active() { return started_; }
-    // The wire starts on the crystal (PPI), not from the transmit task.
-    static bool hardwareStart() { return hw_ != nullptr; }
     // Block until the next render event (at most 100 ms: the watchdog), then set RenderClock to
     // that slot's presentation time. A render that missed its slot finds the next event already
     // pending and returns at once: it renders for the next slot, never the missed one.
-    static void waitRenderSlot();
+    // False: no event came (the clock stopped, asserted once): there is no slot to render for.
+    static bool waitRenderSlot();
     // The transmit task, before it arms the PPI: is the opened slot's present still ahead (with
     // a margin)? Arming after it would start a stale frame at the next slot instead.
     static bool armStillInTime();
-    // Render waits that timed out (the clock stopped; logged once): json info, never expected.
+    // Render waits that timed out (the clock stopped; asserted once): json info, never expected.
     static uint32_t waitTimeouts() { return waitTimeouts_; }
     // Renders woken for a slot already past, moved to the next slot (the loop overran): json info.
     static uint32_t pastSlotWakes() { return pastSlotWakes_; }
@@ -97,8 +95,9 @@ private:
     // A compare written within one tick of the counter may not fire (nRF52840 RTC, "COMPARE"):
     // an event this close is treated as already passed.
     static constexpr uint64_t kMinAheadTicks = 2;
+    static constexpr uint64_t kPrepareTicks = (static_cast<uint64_t>(kPrepareUs) * kTickHz + 999999ULL) / 1000000ULL;
     static uint64_t presentAt(uint64_t n) { return kFirstTicks + (n * 8192u) / 15u; }
-    static uint64_t prepareAt(uint64_t n) { return presentAt(n) - prepareTicks_; }
+    static uint64_t prepareAt(uint64_t n) { return presentAt(n) - kPrepareTicks; }
     static uint64_t slotUsAt(uint64_t n) { return t0Us_ + (kFirstTicks * 1000000ULL) / kTickHz + (n * 1000000ULL) / kHz; }
     static uint64_t tickUs(uint64_t ticks) { return t0Us_ + ticks * 1000000ULL / kTickHz; }
     static uint64_t leadTicks();
@@ -108,8 +107,7 @@ private:
     static void onPresentCompare();    // compare 1: the hardware start's bookkeeping
 
     static bool started_;
-    static const HardwareStart* hw_;
-    static uint64_t prepareTicks_;
+    static void (*presented_)(uint32_t startUs);
     static TaskHandle_t loopTask_;
     static PresentHook hook_;
     static uint64_t t0Us_;               // millis() base, us, at tick 0

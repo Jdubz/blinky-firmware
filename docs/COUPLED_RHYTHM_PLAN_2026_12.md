@@ -3670,8 +3670,36 @@ What each cause is worth, against the shipped vote. "True lag" is the metric's o
 
 - **The memory needs no change.** Its gate protects drum F, and using it without a lock gains next to nothing.
 - **A second framing is the lead:** alone it does for `rep` about what the memory does (+0.018 and +0.021 over the score alone), and the two add up. It costs no drum F. Four framings are little better than two. Not measured: two framings with the chip's own memory and lock.
-- **On a chip** it is a second 256-sample frame half a frame earlier (no added delay), the same weights, and the mean of the two logits. The nRF52840's whole step up to the pick took 5.3 ms on 2026-11-30, 2.4 to 2.8 of it the onset STFT, so a second pass on every frame would cost at most about 3 ms in 16; the state needs the owner's word if it goes past R6. It isn't built.
+- **On a chip** it is a second 256-sample frame half a frame earlier (no added delay), the same weights, and the mean of the two logits (built and lost: see "Two slices" below; the second frame has to be the later one for half of the hits). The nRF52840's whole step up to the pick took 5.3 ms on 2026-11-30, 2.4 to 2.8 of it the onset STFT, so a second pass on every frame would cost at most about 3 ms in 16; the state needs the owner's word if it goes past R6.
 - **Found on the way:** the harness's replica of the memory took a repeat exactly 2.5 frames off, which `recall()` leaves out; one replay failed its self-check. The firmware was right, the replica is fixed, and no hit changed.
+
+**Two slices (built 2026-12-28; the owner: "build the two-slice average and test it. keep the better one, we dont want fallbacks").** The hit score reads two slices of the audio, the frame and the one half a frame earlier, and takes the mean of every feature. It replaced the one-slice score on a branch: no switch, so the comparison is between two builds and the loser is deleted. **It lost: one slice stays, the build is deleted (result below).**
+- **What others do (read at the source):** bonk~, Pure Data's drum classifier, analyses 256 samples every 128 (Puckette, Apel & Zicarelli 1998; `bonk~.c`, DEFNPOINTS and DEFPERIOD). The smart cajón (Turchet et al. 2018) computes its features on 1,024 samples placed at the hit. Coifman & Donoho 1995 considered the best single shift and chose the average over shifts. Zhang 2019 and Azulay & Weiss 2019 describe the same fault in image networks. No published test of it on a drum score was found.
+- **The best-aligned slice instead of the mean (measured first, replays):** the slice with the largest attack gives `rep` 0.825 (nRF52840 recordings) and 0.838 (ESP32-S3), the mean 0.844 and 0.850, one slice 0.826 and 0.829. So the mean.
+- **Differences from that replay:** one normaliser reads the mean features (the replay ran two), the candidate, its strength and ACT are the frame's own, and the second slice is always the earlier one (the later one would add 8 ms).
+
+**The rule (written before the build's first number).** The one-slice build (staging) against the two-slice build, the shipped settings, both chips' recordings, 18 reviews (`rep` on the 15 with repeats). Two slices go to the chips if:
+1. `rep`, two less one, is above 0 on each chip's recordings, and over the tracks (each track's mean over the two chips) its 95% interval is above 0; and
+2. drum F and kickR50, two less one, have their intervals' low ends above -0.01 on each chip's recordings; and
+3. the pattern lock's record and every column but the onsets are byte-identical (the lock reads the kick evidence, not this score).
+
+On the chips the same 1 and 2 decide, and 3 becomes: no late frame and no lost audio that the one-slice build doesn't have. A miss deletes the two-slice build; a pass on the chips merges it, and one slice is gone.
+
+**Result (2026-12-28, replays of both chips' recordings): the two-slice build misses 1, 2 and 3.** Two less one:
+
+| | nRF52840 recordings | ESP32-S3 recordings | Track means over both |
+|---|---|---|---|
+| `rep` | +0.002 [-0.011, +0.015] | +0.013 [-0.004, +0.027] | +0.007 [-0.006, +0.018] |
+| Drum F | -0.017 [-0.036, -0.003] | -0.004 [-0.015, +0.006] | -0.011 [-0.022, -0.000] |
+| kickR50 | -0.009 [-0.039, +0.011] | +0.002 [-0.000, +0.005] | -0.003 [-0.019, +0.007] |
+| *Matched slice, no delay counted (upper limit):* `rep` | +0.005 [-0.005, +0.014] | +0.016 [+0.009, +0.024] | +0.011 [+0.004, +0.018] |
+| *Matched:* drum F | +0.000 [-0.003, +0.003] | +0.002 [-0.003, +0.008] | +0.001 [-0.002, +0.005] |
+
+- **Why: the earlier slice doesn't hold every hit.** In the replay the second framing's own picker chose its frame, and that was the earlier slice for half of the hits and the later one for the other half. Always taking the earlier one gives the score a slice from before the hit when it lands late in the frame, which its weights never saw: for those hits the noise prominence term falls by 0.91 logits and the attack terms rise by as much. Over all candidates the score rises by 0.28, so more non-drums pass the fixed cut.
+- **The slices themselves were right:** the earlier one equalled a separate analysis started half a frame later, field by field, and a click's level varied 1.01 times with its place over the two slices against 9 times over one. Every spectral column was unchanged on the 36 recordings.
+- **Rule 3 rested on a mistake:** the shipped lock (K_gate) does read this score: it folds K_snare's events, or K_soft's hit scores while the period flaps. A change to the score changes the lock, so a later one needs a lock metric in its rule. With the kick-only lock (`--pl-variant=K`) the records are identical.
+- **The upper limit is small.** "Matched" is the shipped firmware with its own memory and lock, given the mean with the slice that holds the hit, as if at no delay. On a chip the later slice ends 8 ms after the frame, so half of the hits would be decided one frame (16 ms) later.
+- **Weights fitted on the two-slice features** would need no delay. Not tried.
 
 **Tried before that decision: decide at once (designed 2026-12-27, before any number; the owner: "turn it on now, then fix the uneven timing").** A vote that holds some hits can't be even, and one that holds all of them (wait) costs 32 ms on each. So both keeps and drops are decided at the pick's own frame n. Two ways to read the score there:
 - **NOW:** the shipped hit weights. Keep iff h_n + m ≥ logit(0.1), with h_n the early part and m the running median of the delayed part (early's own quantile code at level 0.5). During its 32-candidate warm-up a pick is emitted, as an unscored one is. No new weights.
@@ -4448,6 +4476,29 @@ X is the design under test. If it misses and S passes, S may be proposed instead
 5. **The chip keeps up:** no late frame and no audio lost under X that today's rule doesn't have.
 
 False cycles can't be played to a chip, so points 2 and 3 stand in for them. What an always-on lock would score is printed beside U. A pass on both chips goes to the owner as a proposed default.
+
+**The chips' result (job db58f38374d8, build 184f0013, 72 plays; X = `pllockrule` 2 less today's rule, 18-track means, 95% bootstrap over tracks).** Points 1 to 4 are met on both chips.
+
+| | nRF52840: today → X, difference | ESP32-S3: today → X, difference |
+|---|---|---|
+| U | 0.592 → 0.792, +0.200 [+0.103, +0.303] | 0.566 → 0.770, +0.204 [+0.131, +0.277] |
+| locked | 0.582 → 0.781, +0.199 [+0.108, +0.296] | 0.558 → 0.771, +0.213 [+0.124, +0.315] |
+| locked when the prediction is right | 0.609 → 0.812, +0.203 | 0.615 → 0.852, +0.237 |
+| wrong and locked | 0.006 → 0.009, +0.003 | 0.007 → 0.016, +0.008 |
+| dnb-energetic-breakbeat, dubstep-edm-halftime locked, X | 0.00, 0.00 | 0.00, 0.00 |
+| drum F | +0.005 [−0.002, +0.015] | −0.002 [−0.006, +0.001] |
+| kickR50 | +0.002 [−0.007, +0.013] | −0.000 [−0.004, +0.004] |
+| rep | −0.001 [−0.017, +0.014] | +0.005 [−0.004, +0.014] |
+| U of a lock that is always on | 0.788 | 0.790 |
+
+- U rises by more than 0.02 on 12 of 18 tracks (nRF52840) and 14 of 18 (ESP32-S3), and falls by more than 0.02 on one each: dnb-liquid-jungle, 0.92 → 0.90 and 0.97 → 0.94.
+- The largest cost is reggaeton-fuego-lento on the ESP32-S3: wrong and locked 0.00 → 0.15, while its U rises from 0.10 to 0.54.
+- X scores no better in U than an always-on lock would (0.792 against 0.788, 0.770 against 0.790). What it adds is staying off where there is no pattern: an always-on lock is wrong nearly all the time on the two tracks above.
+- **Point 5 is met, measured after the job.** The job doesn't record late frames or lost audio, so four tracks (techno-minimal-01, breakbeat-drive, reggaeton-fuego-lento, garage-uk-2step) were played with the chips' own counters read before and after. Today's rule, one pass on the job's build: 0 late frames, 0 samples lost on both chips. X, two passes: 0 and 0 on both chips. X's passes ran on a later build (23dd3dc0, #632), because the PR queue flashed the chips between the passes; the lock rule itself is the same in both (only its setter changed: it refuses an unknown value).
+
+**So X passes on both chips, and goes to the owner as a proposed default.**
+
+**Decided (the owner, 2026-12-28: "yes, turn the lock rule on"): X is the lock's rule on both chips, and the only one.** `pllockrule`, today's rule for the variants that predict from the kit and S are deleted, and `lock_rule_study.cpp`, which compared them through the setting, with them. The kick-only variants and the bass-flux fold keep the run-counting lock: X was not tested on them. Going back is a revert.
 
 ### 5.4 Loops: each one and why it is safe
 

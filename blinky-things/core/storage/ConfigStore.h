@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <string.h>
 #include "../../inputs/SerialOut.h"  // BLINKY_SERIAL (#23)
+#include "../../types/BlinkyAssert.h"
 #include "../rt/Tasks.h"            // the writer's row: rt::TaskId::ConfigWriter
 
 /**
@@ -53,7 +54,7 @@ public:
         TaskHandle_t h = nullptr;
         if (stateMutex_ == nullptr || writeMutex_ == nullptr || writerWake_ == nullptr ||
             !rt::start<rt::TaskId::ConfigWriter>(writerMain, this, &h)) {
-            BLINKY_SERIAL.println(F("[FALLBACK] config writer task not started: saves will stall the loop (#191)"));
+            BLINKY_ASSERT(false, "config writer task not started: settings can't be saved this session");
             writerTask_ = nullptr;
             return;
         }
@@ -80,10 +81,7 @@ public:
             return;
         }
         if (writerTask_ == nullptr) {
-            // begin() couldn't start the writer (logged at boot). Write here rather than lose
-            // the setting, and say so every time: this stalls the loop (#191).
-            BLINKY_SERIAL.println(F("[FALLBACK] config writer task missing: saving on the loop task (stalls)"));
-            saveSync(d);
+            BLINKY_ASSERT(false, "no config writer task: settings not saved");
             return;
         }
         const uint32_t crc = crc32(d, N);
@@ -129,7 +127,7 @@ public:
     // False, after logging an error, on timeout.
     bool flush(uint32_t timeoutMs = 3000) {
         auto mtx = static_cast<SemaphoreHandle_t>(stateMutex_);
-        if (mtx == nullptr || writerTask_ == nullptr) {  // no writer: saves were synchronous
+        if (mtx == nullptr || writerTask_ == nullptr) {  // no writer: only saveSync() wrote
             beforeReset();
             return true;
         }

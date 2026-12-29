@@ -18,6 +18,7 @@
 #include "../../hal/DefaultHal.h"         // the fine cost clock: the NN line's cost
 #include "../diag/StreamCost.h"           // json info streamNnUs
 #include "../../config/Constants.h"      // MIN_FRAME_TIME
+#include "../../types/BlinkyAssert.h"
 
 /**
  * AudioListener — the audio side of the renderer/listener split
@@ -219,7 +220,7 @@ private:
     bool startTask(std::false_type) { return true; }
     bool startTask(std::true_type) {
         if (rt::start<AudioListenerTaskNames<Concurrent>::kTask>(taskMain, this, &task_)) return true;
-        BLINKY_SERIAL.println(F("[ERROR] audio listener task not started (out of heap): no audio, visuals in organic mode"));
+        BLINKY_ASSERT(false, "audio listener task not started (out of heap): no audio");
         return false;
     }
     static void taskMain(void* self) { static_cast<AudioListener*>(self)->run(); }
@@ -344,9 +345,10 @@ private:
             inStale_ = true;
             char line[128];
             snprintf(line, sizeof(line),
-                     "[FALLBACK] AudioBus: no audio frame for %lu ms (listener stalled or off): visuals in organic mode",
+                     "[ERROR] AudioBus: no audio frame for %lu ms: the visuals run as in silence",
                      static_cast<unsigned long>(s.ageMs));
             SerialLine::write(BLINKY_SERIAL, line);  // one write: the listener task writes too
+            BLINKY_ASSERT(off_, "AudioBus: the audio listener stalled");   // off_: stopped by the bench command
         } else if (inStale_ && !s.stale) {
             inStale_ = false;
             char line[96];

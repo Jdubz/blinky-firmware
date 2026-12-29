@@ -134,7 +134,7 @@ private:
     bool listenerOwnedNext_ = false;
 
     bool registerSetting(const Setting& setting);
-    enum class SetResult : uint8_t { Ok, Invalid, Refused };
+    enum class SetResult : uint8_t { Ok, Invalid, OutOfRange, Refused };
     SetResult setValue(Setting* s, const char* valueStr);
     // The value's size, its current bits (a listener-owned setting's pending write first), and
     // storing new bits (through the listener's mailbox when it owns the value).

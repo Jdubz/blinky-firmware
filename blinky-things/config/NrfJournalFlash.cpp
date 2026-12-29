@@ -6,6 +6,7 @@
 #include <nrf_sdm.h>
 #include <nrf_soc.h>
 #include "../inputs/SerialConsole.h"
+#include "../types/BlinkyAssert.h"
 
 namespace {
 // The one journal operation in flight (the writer task's, or setup()'s).
@@ -124,13 +125,13 @@ bool NrfJournalFlash::usable() {
     static void (*volatile hook)(uint32_t) = __wrap_flash_nrf5x_event_cb;
     if (hook == nullptr) return false;
     if (NRF_UICR->NRFFW[0] != BOOTLOADER_START) {
-        SerialConsole::logError(F("[FALLBACK] settings journal off: bootloader not at 0xF4000 (saves use LittleFS and stall, #49)"));
+        BLINKY_ASSERT(false, "settings journal off: bootloader not at 0xF4000");
         return false;
     }
     const uint32_t imageEnd = reinterpret_cast<uint32_t>(&__etext) +
         (reinterpret_cast<uint32_t>(&__data_end__) - reinterpret_cast<uint32_t>(&__data_start__));
     if (imageEnd > BASE) {
-        SerialConsole::logError(F("[FALLBACK] settings journal off: firmware image reaches 0xEA000 (saves use LittleFS and stall, #49)"));
+        BLINKY_ASSERT(false, "settings journal off: firmware image reaches 0xEA000");
         return false;
     }
     return true;
