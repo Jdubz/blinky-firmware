@@ -2,6 +2,7 @@
 
 #include "BackgroundModel.h"
 #include "../math/SimplexNoise.h"
+#include "../types/BlinkyAssert.h"
 #include <Arduino.h>
 
 /**
@@ -71,10 +72,9 @@ public:
             case BackgroundStyle::LIGHTNING:
                 // Slightly brighter at bottom (horizon glow)
                 return 0.7f + normalizedY * 0.3f;
-
-            default:
-                return 1.0f;
         }
+        BLINKY_ASSERT_ONCE(false, "MatrixBackground: unknown style (dark)");
+        return 0.0f;
     }
 
 private:

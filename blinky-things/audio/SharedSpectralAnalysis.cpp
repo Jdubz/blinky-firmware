@@ -1,6 +1,7 @@
 #include "SharedSpectralAnalysis.h"
 #include "EventBands.h"
 #include "../types/BlinkyAssert.h"
+#include "../types/FiniteBits.h"
 #include <math.h>
 
 // CMSIS-DSP Radix-4 FFT — ~2x faster than ArduinoFFT's Radix-2 on Cortex-M4F.
@@ -15,7 +16,6 @@
 #elif defined(BLINKY_PLATFORM_NRF52840)
 #include <arm_math.h>
 static arm_rfft_fast_instance_f32 rfftInstance;
-static bool rfftInitialized = false;
 static arm_rfft_fast_instance_f32 onsetRfftInstance;  // ONSET_FFT_SIZE, set up in begin()
 #elif defined(BLINKY_PLATFORM_ESP32S3)
 // ESP-DSP (Espressif's DSP library, bundled with arduino-esp32 as espressif__esp-dsp): its
@@ -28,8 +28,9 @@ static arm_rfft_fast_instance_f32 onsetRfftInstance;  // ONSET_FFT_SIZE, set up 
 // S3's SIMD build (_aes3) loads 16 bytes at a time: both buffers must be 16-byte aligned.
 alignas(16) static float dspTwiddles_[SpectralConstants::ONSET_FFT_SIZE];
 alignas(16) static float dspWork_[2 * SpectralConstants::ONSET_FFT_SIZE];  // interleaved re, im
-static bool dspReady_ = false;
-static void dspRealFftRaw(const float* in, int n) {
+// Forward FFT of n real samples (n a power of two, <= ONSET_FFT_SIZE) into dspWork_ as
+// interleaved complex bins 0..n-1 (bin k at [2k], [2k+1]). After dspInit() (begin()).
+static void dspRealFft(const float* in, int n) {
     for (int i = 0; i < n; i++) {
         dspWork_[2 * i] = in[i];
         dspWork_[2 * i + 1] = 0.0f;
@@ -47,7 +48,7 @@ static void dspSelfCheck() {
         x[n] = 0.25f + sinf(2.0f * 3.14159265f * 5.0f * n / N) +
                0.5f * cosf(2.0f * 3.14159265f * 37.0f * n / N);
     }
-    dspRealFftRaw(x, N);
+    dspRealFft(x, N);
     float worst = 0.0f;
     for (int k = 0; k < N / 2; k++) {
         double re = 0.0, im = 0.0;
@@ -65,17 +66,9 @@ static void dspSelfCheck() {
     BLINKY_ASSERT(worst < 0.01f, "ESP-DSP FFT disagrees with a direct DFT (self-check)");
 }
 static void dspInit() {
-    if (dspReady_) return;
     const esp_err_t err = dsps_fft2r_init_fc32(dspTwiddles_, SpectralConstants::ONSET_FFT_SIZE);
     BLINKY_ASSERT(err == ESP_OK, "ESP-DSP FFT init failed");
-    dspReady_ = (err == ESP_OK);
-    if (dspReady_) dspSelfCheck();
-}
-// Forward FFT of n real samples (n a power of two, <= ONSET_FFT_SIZE) into dspWork_ as
-// interleaved complex bins 0..n-1 (bin k at [2k], [2k+1]).
-static void dspRealFft(const float* in, int n) {
-    dspInit();
-    dspRealFftRaw(in, n);
+    dspSelfCheck();  // after a failed init too: it says how wrong the spectra are
 }
 #else
 #error "SharedSpectralAnalysis: no FFT for this platform (add one; never a silent placeholder)"
@@ -122,7 +115,7 @@ static_assert(SpectralConstants::NUM_MEL_BANDS == 50
 // Mel Front End Contract job) fails if the two differ or if computeMelBandsFrom()
 // stops producing tests/parity/spec/mel_golden_v1.npz.
 // Changing it means a new spec version and a retrain (#295).
-static const MelBandDef MEL_BANDS[SpectralConstants::NUM_MEL_BANDS] = {
+static constexpr MelBandDef MEL_BANDS[SpectralConstants::NUM_MEL_BANDS] = {
     {   0,   1,   2 },  // 0:     66 Hz center
     {   1,   2,   3 },  // 1:    105 Hz center
     {   1,   2,   3 },  // 2:    145 Hz center
@@ -174,6 +167,15 @@ static const MelBandDef MEL_BANDS[SpectralConstants::NUM_MEL_BANDS] = {
     { 109, 115, 122 },  // 48:   7194 Hz center
     { 115, 121, 127 },  // 49:   7587 Hz center
 };
+// Every band in order and its centre bin inside the spectrum: the centre's weight is 1, so no band's weights sum to 0
+// (a tail left out of the table reads {0, 0, 0}, which the order between bands refuses).
+constexpr bool melBandsValid(int b) {
+    return b == SpectralConstants::NUM_MEL_BANDS ||
+           (MEL_BANDS[b].startBin <= MEL_BANDS[b].centerBin && MEL_BANDS[b].centerBin <= MEL_BANDS[b].endBin &&
+            MEL_BANDS[b].centerBin > 0 && MEL_BANDS[b].centerBin < SpectralConstants::NUM_BINS &&
+            (b == 0 || MEL_BANDS[b].centerBin >= MEL_BANDS[b - 1].centerBin) && melBandsValid(b + 1));
+}
+static_assert(melBandsValid(0), "MEL_BANDS[]: a band out of order, outside the spectrum or missing");
 
 // SuperFlux filterbank edges (onset STFT bins): band m is the triangle
 // EDGES[m] .. EDGES[m+1] (peak 1, not area-normalised) .. EDGES[m+2].
@@ -252,6 +254,7 @@ SharedSpectralAnalysis::SharedSpectralAnalysis()
 void SharedSpectralAnalysis::begin() {
     // Precompute inverse weight sums for linear mel band computation (PCEN).
     // Weights are constant (triangular filterbank from MEL_BANDS[]).
+    // Every band's weights sum to at least 1 (melBandsValid, a static_assert), so the division is safe.
     for (int band = 0; band < SpectralConstants::NUM_MEL_BANDS; band++) {
         const MelBandDef& def = MEL_BANDS[band];
         float weightSum = 0.0f;
@@ -266,13 +269,7 @@ void SharedSpectralAnalysis::begin() {
             }
             weightSum += weight;
         }
-        // weightSum==0 means MEL_BANDS[band] is degenerate (startBin>endBin or
-        // all bins out of NUM_BINS range) — a build-time table error. Loud
-        // assert at boot so corruption is visible; the 0.0f fallback exists
-        // only to keep the device booting until serial is available to log.
-        BLINKY_ASSERT(weightSum > 0.0f,
-            "MEL_BANDS[band] yields weightSum==0 — corrupt mel filterbank table");
-        linearMelInvWeightSum_[band] = (weightSum > 0) ? 1.0f / weightSum : 0.0f;
+        linearMelInvWeightSum_[band] = 1.0f / weightSum;
     }
 
     // Onset STFT tables (#178).
@@ -290,6 +287,8 @@ void SharedSpectralAnalysis::begin() {
         }
     }
 #if defined(BLINKY_PLATFORM_NRF52840) && !defined(BLINKY_PARITY_HARNESS) && !defined(BLINKY_HOST_HARNESS)
+    BLINKY_ASSERT(arm_rfft_fast_init_f32(&rfftInstance, SpectralConstants::FFT_SIZE) == ARM_MATH_SUCCESS,
+                  "mel rfft init failed");
     BLINKY_ASSERT(arm_rfft_fast_init_f32(&onsetRfftInstance, N) == ARM_MATH_SUCCESS,
                   "onset rfft init failed");
 #elif defined(BLINKY_PLATFORM_ESP32S3) && !defined(BLINKY_PARITY_HARNESS) && !defined(BLINKY_HOST_HARNESS)
@@ -297,12 +296,6 @@ void SharedSpectralAnalysis::begin() {
 #endif
     onsetTablesReady_ = true;
     reset();
-}
-
-float SharedSpectralAnalysis::getSuperFlux(int i) const {
-    BLINKY_ASSERT_ONCE(i >= 0 && i < SpectralConstants::ONSET_FRAMES_PER_FRAME,
-                       "getSuperFlux: onset frame index out of range");
-    return superFlux_[(i >= 0 && i < SpectralConstants::ONSET_FRAMES_PER_FRAME) ? i : ONSET_FRAMES_LAST];
 }
 
 void SharedSpectralAnalysis::reset() {
@@ -388,13 +381,12 @@ void SharedSpectralAnalysis::process() {
 
     // SuperFlux on the onset STFT (#178): ONSET_FRAMES_PER_FRAME frames, one
     // hop apart, the last ending at this frame's newest sample.
-    BLINKY_ASSERT_ONCE(clock_ != nullptr, "SharedSpectralAnalysis: no clock (setClock)");
     // The fine cost clock (ISystemTime::costTicks; audio/CostWindow.h), wall time in us.
-    const uint32_t onsetT0 = clock_ ? clock_->costTicks() : 0;
+    const uint32_t onsetT0 = clock_->costTicks();
     for (int j = 0; j < SpectralConstants::ONSET_FRAMES_PER_FRAME; j++) {
         computeOnsetFrame((ONSET_FRAMES_LAST - j) * SpectralConstants::ONSET_HOP, j);
     }
-    if (clock_) {
+    {
         const uint32_t dt = (clock_->costTicks() - onsetT0) / clock_->costTicksPerUs();
         onsetUsSum_ += dt;
         onsetUsCount_++;
@@ -571,10 +563,6 @@ void SharedSpectralAnalysis::computeFFT() {
     // CMSIS-DSP Radix-4 real FFT — hardware-optimized for Cortex-M4F.
     // arm_rfft_fast_f32 operates in-place: input is real samples in vReal_,
     // output is interleaved complex [Re0, Re(N/2), Re1, Im1, Re2, Im2, ...].
-    if (!rfftInitialized) {
-        arm_rfft_fast_init_f32(&rfftInstance, SpectralConstants::FFT_SIZE);
-        rfftInitialized = true;
-    }
     // rfft needs a separate output buffer (cannot be truly in-place for real FFT)
     float fftOutput[SpectralConstants::FFT_SIZE];
     arm_rfft_fast_f32(&rfftInstance, vReal_, fftOutput, 0);
@@ -602,28 +590,12 @@ void SharedSpectralAnalysis::computeFFT() {
 void SharedSpectralAnalysis::computeMagnitudesAndPhases() {
     // Compute magnitude and phase for each frequency bin
     // Only need first half (bins 0 to NUM_BINS-1) due to symmetry.
-    // FFT output should always be finite; non-finite values indicate
-    // an upstream bug (arena overflow, ringbuffer corruption, etc.).
-    // BLINKY_ASSERT_ONCE makes the first hit visible without flooding
-    // Serial if the bug fires every frame. Each safeIsFinite result is
-    // cached and reused across the assert + fallback to keep the hot
-    // loop tight (per PR 135 review feedback).
+    // Finite by construction (int16 samples through an FFT). A NaN or Inf from an upstream bug goes on as it is, and
+    // the frame's sums say so (computeShapeFeaturesRaw, computeDerivedFeatures): never replaced by a 0.
     for (int i = 0; i < SpectralConstants::NUM_BINS; i++) {
-        float real = vReal_[i];
-        float imag = vImag_[i];
-
-        const bool realOk = safeIsFinite(real);
-        const bool imagOk = safeIsFinite(imag);
-        BLINKY_ASSERT_ONCE(realOk, "FFT real non-finite");
-        BLINKY_ASSERT_ONCE(imagOk, "FFT imag non-finite");
-        if (!realOk) real = 0.0f;
-        if (!imagOk) imag = 0.0f;
-
-        // Magnitude: sqrt(real^2 + imag^2)
-        float mag = sqrtf(real * real + imag * imag);
-        const bool magOk = safeIsFinite(mag);
-        BLINKY_ASSERT_ONCE(magOk, "FFT magnitude non-finite");
-        magnitudes_[i] = magOk ? mag : 0.0f;
+        const float real = vReal_[i];
+        const float imag = vImag_[i];
+        magnitudes_[i] = sqrtf(real * real + imag * imag);
         // (Per-bin phase via atan2f was computed here for every frame but
         // had no consumer — removed b208, ~128 atan2f/frame.)
     }
@@ -673,20 +645,21 @@ void SharedSpectralAnalysis::computeOnsetFrame(int endOffset, int slot) {
     onsetMag_[0] = fabsf(onsetOut_[0]);
     for (int k = 1; k < SpectralConstants::ONSET_NUM_BINS; k++) {
         const float re = onsetOut_[2 * k], im = onsetOut_[2 * k + 1];
-        const float mag = sqrtf(re * re + im * im);
-        BLINKY_ASSERT_ONCE(safeIsFinite(mag), "onset FFT magnitude non-finite");
-        onsetMag_[k] = mag;
+        onsetMag_[k] = sqrtf(re * re + im * im);
     }
 
     float logBands[SpectralConstants::SUPERFLUX_BANDS];
     int w = 0;
+    float total = 0.0f;  // a NaN or Inf in any band reaches it; the flux below would drop it (d > 0 is false)
     for (int m = 0; m < SpectralConstants::SUPERFLUX_BANDS; m++) {
         const int lo = SUPERFLUX_EDGES[m], hi = SUPERFLUX_EDGES[m + 2];
         // Edge bins have weight 0: only lo < k < hi contribute.
         float sum = 0.0f;
         for (int k = lo + 1; k < hi; k++) sum += onsetMag_[k] * superFluxWeights_[w++];
         logBands[m] = log10f(superFluxLambda * sum + 1.0f);
+        total += logBands[m];
     }
+    BLINKY_ASSERT_ONCE(finiteBits(total), "onset spectrum non-finite");
     float flux = 0.0f;
     const bool spliced = onsetSpliceFrames_ > 0;  // markDiscontinuity()
     if (spliced) onsetSpliceFrames_--;
@@ -705,7 +678,6 @@ void SharedSpectralAnalysis::computeOnsetFrame(int endOffset, int slot) {
             if (d > 0.0f) flux += d;
         }
     }
-    BLINKY_ASSERT_ONCE(safeIsFinite(flux), "SuperFlux non-finite");
     superFlux_[slot] = flux;
     for (int m = 0; m < SpectralConstants::SUPERFLUX_BANDS; m++) prevLogBands_[m] = logBands[m];
     hasPrevOnsetFrame_ = !spliced;
@@ -800,7 +772,7 @@ void SharedSpectralAnalysis::computeMelBandsFrom(const float* inputMagnitudes, f
             weightSum += weight;
         }
 
-        float bandEnergy = (weightSum > 0) ? sum / weightSum : 0.0f;
+        float bandEnergy = sum / weightSum;  // weightSum >= 1 (melBandsValid)
 
         // Special-case silence to ensure mel bands are truly zero. Training
         // reproduces this (ml-training/spec/mel_frontend_v1.json, #295).
@@ -816,11 +788,7 @@ void SharedSpectralAnalysis::computeMelBandsFrom(const float* inputMagnitudes, f
         logEnergy = (logEnergy + SpectralConstants::MEL_DB_RANGE)
                   / SpectralConstants::MEL_DB_RANGE;
 
-        // bandEnergy passed silenceThreshold above (>=1e-6), so logEnergy
-        // should be finite. Non-finite here means a magnitude poisoned the
-        // band sum upstream — log once per power-cycle.
-        BLINKY_ASSERT_ONCE(safeIsFinite(logEnergy), "mel logEnergy non-finite");
-        outputMelBands[band] = safeIsFinite(logEnergy) ? clamp01(logEnergy) : 0.0f;
+        outputMelBands[band] = clamp01(logEnergy);
     }
 }
 
@@ -947,12 +915,8 @@ void SharedSpectralAnalysis::applyCompressor() {
     float alpha = (gainDb < smoothedGainDb_) ? attackAlpha : releaseAlpha;
     smoothedGainDb_ += alpha * (gainDb - smoothedGainDb_);
 
-    // Apply linear gain to all magnitudes. Non-finite linearGain indicates
-    // smoothedGainDb_ went out of physical range — almost always means the
-    // compressor input was non-finite earlier. Log once.
+    // Apply linear gain to all magnitudes (a non-finite gain shows in computeDerivedFeatures' energy).
     float linearGain = powf(10.0f, smoothedGainDb_ / 20.0f);
-    BLINKY_ASSERT_ONCE(safeIsFinite(linearGain), "compressor linearGain non-finite");
-    if (!safeIsFinite(linearGain)) linearGain = 1.0f;
 
     for (int i = 0; i < SpectralConstants::NUM_BINS; i++) {
         magnitudes_[i] *= linearGain;
@@ -972,27 +936,13 @@ void SharedSpectralAnalysis::computeDerivedFeatures() {
         magSum += mag;
     }
 
-    // Total spectral energy. NaN/Inf here would mean magnitudes_[] contains
-    // non-finite values — an upstream bug (FFT/compressor/whitening). The
-    // safeIsFinite-guard prevents NaN propagation into the NN input window;
-    // BLINKY_ASSERT_ONCE makes the bug visible without flooding Serial.
-    BLINKY_ASSERT_ONCE(safeIsFinite(energy), "totalEnergy non-finite");
-    totalEnergy_ = safeIsFinite(energy) ? energy : 0.0f;
+    // Every magnitude after the compressor is in this sum, so one test finds a NaN or Inf from the FFT, the noise
+    // estimate or the gain. It is said and counted, and the value goes on.
+    BLINKY_ASSERT_ONCE(finiteBits(energy), "compressed spectrum non-finite");
+    totalEnergy_ = energy;
 
-    // Spectral centroid (center of mass, in Hz). Two cases land in the else
-    // branch:
-    //   1. magSum == 0  — legitimate denormal case (true silence has no
-    //      spectral mass; centroid is undefined and 0 is the correct sentinel).
-    //      No log on this path.
-    //   2. !safeIsFinite(weightedSum) — upstream-bug case (mirror of
-    //      totalEnergy above). Logged via BLINKY_ASSERT_ONCE.
-    BLINKY_ASSERT_ONCE(safeIsFinite(weightedSum), "centroid weightedSum non-finite");
-    if (magSum > 0.0f && safeIsFinite(weightedSum)) {
-        float centroidBin = weightedSum / magSum;
-        spectralCentroid_ = centroidBin * SpectralConstants::BIN_FREQ_HZ;
-    } else {
-        spectralCentroid_ = 0.0f;
-    }
+    // Spectral centroid (centre of mass, in Hz). Silence has no spectral mass and no centroid: 0 says so.
+    spectralCentroid_ = magSum > 0.0f ? weightedSum / magSum * SpectralConstants::BIN_FREQ_HZ : 0.0f;
 }
 
 void SharedSpectralAnalysis::computeRawSpectralFluxAndSavePrev() {
@@ -1094,25 +1044,18 @@ void SharedSpectralAnalysis::computeShapeFeaturesRaw() {
         magFloorSum += magFloor;
     }
 
-    // Pre-whitened raw shape features. magSum<=1e-10 / energySum<=1e-10 are
-    // legitimate denormal cases (quiet frames over the FIRST..LAST band slice);
-    // !safeIsFinite branches are upstream bugs and get logged via
-    // BLINKY_ASSERT_ONCE. Same separation as computeDerivedFeatures.
-    BLINKY_ASSERT_ONCE(safeIsFinite(weightedSum), "rawCentroid weightedSum non-finite");
-    rawCentroid_ = (magSum > 1e-10f && safeIsFinite(weightedSum))
-        ? (weightedSum / magSum)
-        : 0.0f;
-
-    BLINKY_ASSERT_ONCE(safeIsFinite(energySum), "rawCrest energySum non-finite");
-    if (energySum > 1e-10f && safeIsFinite(energySum)) {
+    // Every pre-compressor magnitude is in energySum, so one test finds a NaN or Inf from the FFT.
+    BLINKY_ASSERT_ONCE(finiteBits(energySum), "raw spectrum non-finite");
+    // A quiet frame (sums <= 1e-10, denormals) has no centroid and no crest: 0 says so.
+    rawCentroid_ = magSum > 1e-10f ? weightedSum / magSum : 0.0f;
+    if (energySum > 1e-10f) {
         float rms = sqrtf(energySum / static_cast<float>(N));
         rawCrest_ = (rms > 1e-10f) ? (peakMag / rms) : 0.0f;
     } else {
         rawCrest_ = 0.0f;
     }
 
-    BLINKY_ASSERT_ONCE(safeIsFinite(hfcSum), "rawHFC hfcSum non-finite");
-    rawHFC_ = safeIsFinite(hfcSum) ? hfcSum : 0.0f;
+    rawHFC_ = hfcSum;
 
     // Raw flatness — Wiener entropy on floored mags over ALL bins. Matches
     // the Python training pipeline's `append_hybrid_features` bit-for-bit

@@ -35,7 +35,6 @@ private:
     RGB* pixels_;
     int width_;
     int height_;
-    mutable RGB fallbackPixel_;  // Per-instance fallback for OOB getPixel() calls
 
 public:
     PixelMatrix(int width, int height);
@@ -52,8 +51,8 @@ public:
     bool isValid() const { return pixels_ != nullptr && width_ > 0 && height_ > 0; }
 
     // Pixel access
-    RGB& getPixel(int x, int y);
-    const RGB& getPixel(int x, int y) const;
+    // Out of bounds is a bug: said and counted every time, nothing read or written (a read gives black).
+    RGB getPixel(int x, int y) const;
     void setPixel(int x, int y, const RGB& color);
     void setPixel(int x, int y, uint8_t r, uint8_t g, uint8_t b);
 
@@ -63,7 +62,6 @@ public:
     void fill(uint8_t r, uint8_t g, uint8_t b);
 
     // Testing helpers
-    RGB getPixelSafe(int x, int y) const; // Returns black if out of bounds
     bool isValidCoordinate(int x, int y) const;
 
     // Debug output

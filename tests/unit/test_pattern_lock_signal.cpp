@@ -1082,8 +1082,10 @@ static void testEvidenceCap() {
     CHECK(off[0] > 0 && off[0] == off[1], "cycles to lose a lock: %d after 40 cycles, %d after 200", off[0], off[1]);
     PatternLockSignal pl;
     CHECK(pl.lockRule() == PatternLockSignal::LOCK_RUNS, "the default is today's rule");
-    pl.setLockRule(PatternLockSignal::LOCK_RULES);
-    CHECK(pl.lockRule() == PatternLockSignal::LOCK_RUNS, "an unknown rule is today's");
+    CHECK(pl.setLockRule(PatternLockSignal::LOCK_SCORED) && !pl.setLockRule(PatternLockSignal::LOCK_RULES) &&
+          pl.lockRule() == PatternLockSignal::LOCK_SCORED, "an unknown rule is refused, the rule kept");
+    CHECK(pl.setVariant(PatternLockSignal::K_SOFT) && !pl.setVariant(PatternLockSignal::VARIANTS) &&
+          pl.variant() == PatternLockSignal::K_SOFT, "an unknown variant is refused, the variant kept");
 }
 
 // A prediction just before the check's end waits for its kicks to be final: a repeating event that stops, with a kick

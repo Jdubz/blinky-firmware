@@ -33,8 +33,7 @@
 // ESP-NN kernels is the P3 investigation, #50), and takes the stub below.
 #include "FrameOnsetNN.h"
 #else
-// Host builds without TFLite (default tests/tracker/ harness): the tracker
-// runs its NN-unavailable path (spectral-flux pulses, mic-level NN buffer).
+// Builds without TFLite have no onset NN (BLINKY_ONSET_NN_ENABLED 0): spectral flux is their detector.
 struct FrameOnsetNN {
     static constexpr int INPUT_MEL_BANDS = 26;
     bool begin()                                    { return false; }

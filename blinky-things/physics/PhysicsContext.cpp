@@ -1,4 +1,5 @@
 #include "PhysicsContext.h"
+#include "../types/BlinkyAssert.h"
 #include "EdgeSpawnRegion.h"
 #include "RandomSpawnRegion.h"
 #include "KillBoundary.h"
@@ -41,7 +42,6 @@ SpawnRegion* PhysicsContext::createSpawnRegion(
 
         case MATRIX_LAYOUT:
         case RANDOM_LAYOUT:
-        default:
             // Matrix layouts use edge spawning based on effect type
             switch (generator) {
                 case GeneratorType::FIRE:
@@ -53,11 +53,13 @@ SpawnRegion* PhysicsContext::createSpawnRegion(
                     return new (buffer) EdgeSpawnRegion(Edge::TOP, width, height);
 
                 case GeneratorType::LIGHTNING:
-                default:
+                case GeneratorType::AUDIO:
                     // Lightning spawns randomly
                     return new (buffer) RandomSpawnRegion(width, height);
             }
     }
+    BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
+    return nullptr;  // unreachable: ParticleGenerator::begin() refuses an unknown layout first
 }
 
 BoundaryBehavior* PhysicsContext::createBoundary(
@@ -76,7 +78,6 @@ BoundaryBehavior* PhysicsContext::createBoundary(
 
         case MATRIX_LAYOUT:
         case RANDOM_LAYOUT:
-        default:
             // Matrix behavior depends on effect type
             switch (generator) {
                 case GeneratorType::FIRE:
@@ -85,11 +86,13 @@ BoundaryBehavior* PhysicsContext::createBoundary(
                     return new (buffer) KillBoundary();
 
                 case GeneratorType::LIGHTNING:
-                default:
+                case GeneratorType::AUDIO:
                     // Lightning bolts bounce
                     return new (buffer) BounceBoundary(0.8f);
             }
     }
+    BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
+    return nullptr;  // unreachable: ParticleGenerator::begin() refuses an unknown layout first
 }
 
 ForceAdapter* PhysicsContext::createForceAdapter(
@@ -101,9 +104,10 @@ ForceAdapter* PhysicsContext::createForceAdapter(
 
         case MATRIX_LAYOUT:
         case RANDOM_LAYOUT:
-        default:
             return new (buffer) MatrixForceAdapter();
     }
+    BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
+    return nullptr;  // unreachable: ParticleGenerator::begin() refuses an unknown layout first
 }
 
 BackgroundModel* PhysicsContext::createBackground(
@@ -115,7 +119,8 @@ BackgroundModel* PhysicsContext::createBackground(
 
         case MATRIX_LAYOUT:
         case RANDOM_LAYOUT:
-        default:
             return new (buffer) MatrixBackground(style);
     }
+    BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
+    return nullptr;  // unreachable: ParticleGenerator::begin() refuses an unknown layout first
 }

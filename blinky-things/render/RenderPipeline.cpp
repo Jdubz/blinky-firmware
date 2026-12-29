@@ -1,4 +1,5 @@
 #include "RenderPipeline.h"
+#include "../types/BlinkyAssert.h"
 #include <new>
 
 RenderPipeline::RenderPipeline()
@@ -129,9 +130,9 @@ bool RenderPipeline::setGenerator(GeneratorType type) {
         case GeneratorType::AUDIO:
             newGen = audioVis_;
             break;
-        default:
-            return false;
     }
+    BLINKY_ASSERT(newGen, "RenderPipeline::setGenerator: unknown type (refused)");
+    if (!newGen) return false;
 
     // All generator pointers are guaranteed valid after begin()
     newGen->reset();
@@ -161,10 +162,9 @@ bool RenderPipeline::setEffect(EffectType type) {
             currentEffect_ = hueRotation_;
             effectType_ = EffectType::HUE_ROTATION;
             return true;
-
-        default:
-            return false;
     }
+    BLINKY_ASSERT(false, "RenderPipeline::setEffect: unknown type (refused)");
+    return false;
 }
 
 EffectType RenderPipeline::getEffectType() const {
@@ -177,9 +177,9 @@ const char* RenderPipeline::getEffectName() const {
             return "None";
         case EffectType::HUE_ROTATION:
             return "HueRotation";
-        default:
-            return "Unknown";
     }
+    BLINKY_ASSERT(false, "RenderPipeline: unknown effect type");
+    return "invalid";
 }
 
 // Parameter access - returns mutable pointers to generator params
@@ -203,38 +203,25 @@ AudioParams* RenderPipeline::getAudioVisParams() {
 // so parameter modifications take effect immediately with no sync step.
 
 // Static helpers for listing options
-const char* RenderPipeline::getGeneratorNameByIndex(int index) {
-    switch (index) {
-        case 0: return "fire";
-        case 1: return "water";
-        case 2: return "plasma";
-        case 3: return "audio";
-        default: return nullptr;
-    }
-}
+// Indexed by callers that loop to NUM_GENERATORS / NUM_EFFECTS.
+namespace {
+struct GeneratorEntry { const char* name; GeneratorType type; };
+struct EffectEntry { const char* name; EffectType type; };
+const GeneratorEntry GENERATORS[] = {
+    {"fire", GeneratorType::FIRE},
+    {"water", GeneratorType::WATER},
+    {"plasma", GeneratorType::LIGHTNING},
+    {"audio", GeneratorType::AUDIO},
+};
+const EffectEntry EFFECTS[] = {
+    {"none", EffectType::NONE},
+    {"hue", EffectType::HUE_ROTATION},
+};
+static_assert(sizeof(GENERATORS) / sizeof(GENERATORS[0]) == RenderPipeline::NUM_GENERATORS, "one entry per generator");
+static_assert(sizeof(EFFECTS) / sizeof(EFFECTS[0]) == RenderPipeline::NUM_EFFECTS, "one entry per effect");
+}  // namespace
 
-const char* RenderPipeline::getEffectNameByIndex(int index) {
-    switch (index) {
-        case 0: return "none";
-        case 1: return "hue";
-        default: return nullptr;
-    }
-}
-
-GeneratorType RenderPipeline::getGeneratorTypeByIndex(int index) {
-    switch (index) {
-        case 0: return GeneratorType::FIRE;
-        case 1: return GeneratorType::WATER;
-        case 2: return GeneratorType::LIGHTNING;
-        case 3: return GeneratorType::AUDIO;
-        default: return GeneratorType::FIRE;
-    }
-}
-
-EffectType RenderPipeline::getEffectTypeByIndex(int index) {
-    switch (index) {
-        case 0: return EffectType::NONE;
-        case 1: return EffectType::HUE_ROTATION;
-        default: return EffectType::NONE;
-    }
-}
+const char* RenderPipeline::getGeneratorNameByIndex(int index) { return GENERATORS[index].name; }
+const char* RenderPipeline::getEffectNameByIndex(int index) { return EFFECTS[index].name; }
+GeneratorType RenderPipeline::getGeneratorTypeByIndex(int index) { return GENERATORS[index].type; }
+EffectType RenderPipeline::getEffectTypeByIndex(int index) { return EFFECTS[index].type; }

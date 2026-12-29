@@ -1,4 +1,5 @@
 #include "HueRotationEffect.h"
+#include "../types/BlinkyAssert.h"
 #include <Arduino.h>
 
 HueRotationEffect::HueRotationEffect(float initialHueShift, float rotationSpeed)
@@ -126,7 +127,10 @@ RGB HueRotationEffect::hsvToRgb(float h, float s, float v) const {
         case 3: r = p; g = q; b = v; break;
         case 4: r = t; g = p; b = v; break;
         case 5: r = v; g = p; b = q; break;
-        default: r = g = b = 0.0f; break;
+        default:  // a hue below 0
+            BLINKY_ASSERT_ONCE(false, "HueRotationEffect: hue below 0 (black)");
+            r = g = b = 0.0f;
+            break;
     }
 
     return RGB{
