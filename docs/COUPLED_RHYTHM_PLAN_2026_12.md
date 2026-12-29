@@ -4585,6 +4585,18 @@ So no audio change explains it. b321's code scored 0.713, 0.702, 0.717 and 0.715
 
 **The deciding run (written before it).** Both release images on the box in turn, b321, b324, b321, b324, ..., four new suites each; the earlier suites don't count. The drop is real if drum F (b324 less b321, the box's own `compare`) is below -2 standard errors on the new suites alone. If so the images are bisected on the chip; otherwise it was chance and the verdict is read from all suites pooled.
 
+**Result (2026-12-29): chance, b324 is not worse.** Drum F on the new suites alone is 0.708 for b324's code and 0.703 for b321, +0.005 (two standard errors: 0.006), so nothing is bisected. All suites pooled (6 and 5):
+
+| nRF52840 | b324's code | b321 | difference | two standard errors |
+|---|---|---|---|---|
+| drum F | 0.706 | 0.705 | +0.001 | 0.005 |
+| on-drum share | 0.617 | 0.618 | -0.001 | 0.007 |
+| kick recall | 0.865 | 0.867 | -0.002 | 0.008 |
+| snare recall | 0.885 | 0.894 | -0.009 | 0.011 |
+| `repS` | 0.652 | 0.629 | **+0.023** | 0.011 |
+
+**Not as registered:** the runs didn't alternate. The box refuses a candidate as a release (correctly: b324 isn't stable), so b324's four suites failed at once and were rerun after b321's, as the staging build of the same code (0d7a01fc). A slow drift of the rig between the two blocks (about 2 hours) would read as a difference between the builds.
+
 ### 5.3m Filling the lock's gaps from repeated confident hits (designed 2026-12-28, the owner's go-ahead; before any number of the build)
 
 The exploratory result is in 5.3j ("Can a parked feature fill a gap"). This is the same idea in the firmware.
