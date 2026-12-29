@@ -1678,8 +1678,6 @@ void AudioTracker::signalsCycle(float period, uint32_t laterAccents) {
     // Registered in range, so a value the pattern lock refuses is a bug: it says so and runs what it ran
     const bool variantOk = rhythmSignals_.setPatternLockVariant(patternLockVariant);
     BLINKY_ASSERT_ONCE(variantOk, "AudioTracker: plvariant out of range (refused)");
-    const bool ruleOk = rhythmSignals_.setPatternLockRule(patternLockRule);
-    BLINKY_ASSERT_ONCE(ruleOk, "AudioTracker: pllockrule out of range (refused)");
     const bool biasOk = rhythmSignals_.setPatternLockMemBias(patternLockMemBias);
     BLINKY_ASSERT_ONCE(biasOk, "AudioTracker: plmembias out of range (refused)");
     const uint32_t pl0 = RsProfile::acc()[RsProfile::PATTERN_LOCK];

@@ -264,8 +264,6 @@ public:
             out.print(static_cast<uint32_t>(sizeof(PatternLockSignal)));
             out.print(F(",\"plVariant\":"));
             out.print(a.getRhythmSignals().patternLock().variant());
-            out.print(F(",\"plLockRule\":"));   // the lock's rule in force (plan 5.3k), the setting pllockrule
-            out.print(a.getRhythmSignals().patternLock().lockRule());
             out.print(F(",\"plMemBias\":"));
             out.print(a.getRhythmSignals().patternLock().memBias());
             out.print(F(",\"barCycle\":"));   // Part C's Design 1 (BarCycle.h), the setting barcycle

@@ -57,13 +57,14 @@ static TV tv(float q, bool hasQ = true) { return TV{hasQ, q, false, 0.0f, false,
 
 // One run: reports at the cumulative frames of `periods` from 64. Scored candidates (p 0.9) at 5 frames into every 32,
 // stage D's events at 21 frames into every 32 (decided 2 frames late): K_SNARE predicts the events' bin, K_SOFT the
-// candidates'. Each report's bins, K_Q's and K_GATE's choice, the rate and the lock.
+// candidates'. With `scored`, stage D's events are scored candidates too (p 1), as on a chip: the lock reads the
+// candidates. Each report's bins, K_Q's and K_GATE's choice, the rate and the lock.
 struct QRun {
     std::vector<std::vector<int>> bins;
     std::vector<bool> qSoft, gateSoft, locked;
     std::vector<float> rate;
 };
-static QRun qRun(uint8_t variant, const std::vector<float>& periods, const TrustAt& trust) {
+static QRun qRun(uint8_t variant, const std::vector<float>& periods, const TrustAt& trust, bool scored = false) {
     PL pl;
     pl.setVariant(variant);
     static float a[PL::MAX_BINS], b[PL::MAX_BINS];
@@ -74,7 +75,10 @@ static QRun qRun(uint8_t variant, const std::vector<float>& periods, const Trust
         pl.onFrame(f);
         if (f >= 2 && f - 2 >= 64) {
             if ((f - 2 - 64) % 32 == 5) pl.onCandidate(f - 2, 0.9f);
-            if ((f - 2 - 64) % 32 == 21) pl.onSnare(f - 2);
+            if ((f - 2 - 64) % 32 == 21) {
+                if (scored) pl.onCandidate(f - 2, 1.0f);
+                pl.onSnare(f - 2);
+            }
         }
         if (f == (uint32_t)std::lround(at)) {
             pl.onCycle(f, (float)(f - at), periods[k], a, b, nullptr, 0, nullptr, trust ? trust(k) : nullptr);
@@ -226,7 +230,7 @@ static void testRateAndLock() {
     CHECK(g.rate == q.rate && g.gateSoft == q.gateSoft, "the switch rate under K_q isn't K_gate's");
     // under K_Q's K_SNARE choice the lock is K_SNARE's (checked against stage D's events too): on, as K_SNARE's
     const std::vector<float> steady(60, 32.0f);
-    const QRun sn = qRun(PL::K_SNARE, steady, nullptr), qs = qRun(PL::K_Q, steady, [&](size_t) { return &hi; });
+    const QRun sn = qRun(PL::K_SNARE, steady, nullptr, true), qs = qRun(PL::K_Q, steady, [&](size_t) { return &hi; }, true);
     CHECK(sn.locked == qs.locked && qs.locked.back(), "K_q's lock isn't K_snare's (locked at the end %d, K_snare %d)",
           (int)qs.locked.back(), (int)sn.locked.back());
     // and the cycle record carries variant 7
