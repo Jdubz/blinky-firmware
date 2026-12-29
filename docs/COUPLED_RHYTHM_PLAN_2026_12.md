@@ -4477,6 +4477,27 @@ X is the design under test. If it misses and S passes, S may be proposed instead
 
 False cycles can't be played to a chip, so points 2 and 3 stand in for them. What an always-on lock would score is printed beside U. A pass on both chips goes to the owner as a proposed default.
 
+**The chips' result (job db58f38374d8, build 184f0013, 72 plays; X = `pllockrule` 2 less today's rule, 18-track means, 95% bootstrap over tracks).** Points 1 to 4 are met on both chips.
+
+| | nRF52840: today → X, difference | ESP32-S3: today → X, difference |
+|---|---|---|
+| U | 0.592 → 0.792, +0.200 [+0.103, +0.303] | 0.566 → 0.770, +0.204 [+0.131, +0.277] |
+| locked | 0.582 → 0.781, +0.199 [+0.108, +0.296] | 0.558 → 0.771, +0.213 [+0.124, +0.315] |
+| locked when the prediction is right | 0.609 → 0.812, +0.203 | 0.615 → 0.852, +0.237 |
+| wrong and locked | 0.006 → 0.009, +0.003 | 0.007 → 0.016, +0.008 |
+| dnb-energetic-breakbeat, dubstep-edm-halftime locked, X | 0.00, 0.00 | 0.00, 0.00 |
+| drum F | +0.005 [−0.002, +0.015] | −0.002 [−0.006, +0.001] |
+| kickR50 | +0.002 [−0.007, +0.013] | −0.000 [−0.004, +0.004] |
+| rep | −0.001 [−0.017, +0.014] | +0.005 [−0.004, +0.014] |
+| U of a lock that is always on | 0.788 | 0.790 |
+
+- U rises by more than 0.02 on 12 of 18 tracks (nRF52840) and 14 of 18 (ESP32-S3), and falls by more than 0.02 on one each: dnb-liquid-jungle, 0.92 → 0.90 and 0.97 → 0.94.
+- The largest cost is reggaeton-fuego-lento on the ESP32-S3: wrong and locked 0.00 → 0.15, while its U rises from 0.10 to 0.54.
+- X scores no better in U than an always-on lock would (0.792 against 0.788, 0.770 against 0.790). What it adds is staying off where there is no pattern: an always-on lock is wrong nearly all the time on the two tracks above.
+- **Point 5 is met, measured after the job.** The job doesn't record late frames or lost audio, so four tracks (techno-minimal-01, breakbeat-drive, reggaeton-fuego-lento, garage-uk-2step) were played with the chips' own counters read before and after. Today's rule, one pass on the job's build: 0 late frames, 0 samples lost on both chips. X, two passes: 0 and 0 on both chips. X's passes ran on a later build (23dd3dc0, #632), because the PR queue flashed the chips between the passes; the lock rule itself is the same in both (only its setter changed: it refuses an unknown value).
+
+**So X passes on both chips, and goes to the owner as a proposed default.** Until then `pllockrule` stays 0.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
