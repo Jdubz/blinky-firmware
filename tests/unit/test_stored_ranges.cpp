@@ -54,6 +54,13 @@ int main(int argc, char** argv) {
     if (g_bad) return 1;
     for (int i = 0; i < N; i++) v[i] = r[i].lo;
     CHECK(check(nullptr), "the low bounds are in range");
+    // the tempo limits: a stored 120 is good (`set bpmmin` took it once), both at 120 aren't
+    v[11] = 120.0f;
+    v[12] = 121.0f;
+    CHECK(r[11].name == "tracker.bpmMin" && r[12].name == "tracker.bpmMax" && check(nullptr), "bpmMin 120 under bpmMax 121");
+    v[12] = 120.0f;
+    std::vector<Range> eq;
+    CHECK(!check(&eq) && eq.size() == 1 && eq[0].name == "tracker.bpmMin (equal to bpmMax)", "both tempo limits at 120: refused and named");
     for (int i = 0; i < N; i++) v[i] = r[i].hi;
     CHECK(check(nullptr), "the high bounds are in range");
     uint32_t nanBits = 0x7FC00000u;
@@ -68,7 +75,6 @@ int main(int argc, char** argv) {
         }
         v[i] = keep;
     }
-    CHECK(r[11].name == "tracker.bpmMin" && r[12].name == "tracker.bpmMax" && r[11].hi < r[12].lo, "the tempo limits can't cross");
 
     // `set`'s ranges against these, by the member's name
     const std::string dir = argv[1], table = slurp(dir + "/config/StoredRanges.h"), con = slurp(dir + "/inputs/SerialConsole.cpp");

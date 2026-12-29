@@ -3,7 +3,7 @@
 #include "../types/FiniteBits.h"
 
 /**
- * The range of every stored setting that has one, the same as `set` accepts (inputs/SerialConsole.cpp). A record outside
+ * The range of every stored setting that has one, at least what `set` accepts (inputs/SerialConsole.cpp). A record outside
  * them is corrupt (flash rot, a downgrade across an incompatible schema, a bad save path): nothing puts another value in
  * its place, and the device boots safe mode (ConfigStorage::settingsInRange, the sketch's setup()).
  *
@@ -32,9 +32,13 @@ bool storedSettingsInRange(const D& d, Bad bad) {
     in("peakTau", d.mic.peakTau, 0.5f, 10.0f);
     in("releaseTau", d.mic.releaseTau, 1.0f, 30.0f);
 
-    // bpmMin's top is under bpmMax's bottom, so the two can't cross
-    in("tracker.bpmMin", d.tracker.bpmMin, 10.0f, 119.0f);
+    // `set bpmmin` stops at 119, but took 120 until 2026-12-28: a stored 120 is good unless bpmMax is 120 too
+    in("tracker.bpmMin", d.tracker.bpmMin, 10.0f, 120.0f);
     in("tracker.bpmMax", d.tracker.bpmMax, 120.0f, 240.0f);
+    if (d.tracker.bpmMin == 120.0f && d.tracker.bpmMax == 120.0f) {
+        ok = false;
+        bad("tracker.bpmMin (equal to bpmMax)", d.tracker.bpmMin, 10.0f, 119.0f);
+    }
     in("tracker.tempoSmooth", d.tracker.tempoSmoothing, 0.5f, 0.99f);
     in("tracker.actThresh", d.tracker.activationThreshold, 0.0f, 1.0f);
     in("tracker.pulseOnsetFloor", d.tracker.pulseOnsetFloor, 0.0f, 1.0f);
