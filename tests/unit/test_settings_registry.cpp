@@ -42,6 +42,9 @@ int main() {
         r.handleCommand(v);
         CHECK(f == 2.0f, v);
     }
+    Serial.text.clear();
+    r.handleCommand("set u8 17");
+    CHECK(Serial.text.find("[ERROR] out of range, not applied") != std::string::npos, "the refusal is said");
     r.handleCommand("set b on");
     CHECK(b, "a bool");
     r.handleCommand("set b 2");
