@@ -4543,6 +4543,21 @@ False cycles can't be played to a chip, so points 2 and 3 stand in for them. Wha
 
 **Decided (the owner, 2026-12-28: "yes, turn the lock rule on"): X is the lock's rule on both chips, and the only one.** `pllockrule`, today's rule for the variants that predict from the kit and S are deleted, and `lock_rule_study.cpp`, which compared them through the setting, with them. The kick-only variants and the bass-flux fold keep the run-counting lock: X was not tested on them. Going back is a revert.
 
+### 5.3l Why b324 scored below b321 (2026-12-28)
+
+The box: drum F 0.715 -> 0.702 (noise 0.008), on-drum share 0.634 -> 0.613 (0.014), `repS` 0.614 -> 0.651, nRF52840. Traced with scratch C++ on the chips' mic recordings and captures:
+
+| Suspect | Test | Result |
+|---|---|---|
+| The hit-finding code, commit by commit (#627, #628, #632) | The same recordings through each version | Every score identical on both chips |
+| The lock rule (#635) | The same | Drum F +0.001 (nRF52840), +0.002 (ESP32-S3); on the chip, job db58f38374d8, 0.710 -> 0.715 |
+| The onset time stamps (#628) | The same 72 plays per chip, stamped both ways, each at its best offset | Drum F differs by at most 0.001 |
+| The box's noise estimate | 25 runs of 9 builds run more than once | Run means spread as the tracks predict (variance ratio 0.96) |
+
+So no audio change explains it. b321's code scored 0.713, 0.702, 0.717 and 0.715 (four suites); the five suites after it 0.700 to 0.706. The suites were grouped after they were read, so that isn't evidence of its own.
+
+**The deciding run (written before it).** Both release images on the box in turn, b321, b324, b321, b324, ..., four new suites each; the earlier suites don't count. The drop is real if drum F (b324 less b321, the box's own `compare`) is below -2 standard errors on the new suites alone. If so the images are bisected on the chip; otherwise it was chance and the verdict is read from all suites pooled.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
