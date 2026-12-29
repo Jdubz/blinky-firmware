@@ -1,4 +1,5 @@
 #include "PhysicsContext.h"
+#include "../types/BlinkyAssert.h"
 #include "EdgeSpawnRegion.h"
 #include "RandomSpawnRegion.h"
 #include "KillBoundary.h"
@@ -57,6 +58,8 @@ SpawnRegion* PhysicsContext::createSpawnRegion(
                     return new (buffer) RandomSpawnRegion(width, height);
             }
     }
+    BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
+    return nullptr;  // the generator's begin() refuses it
 }
 
 BoundaryBehavior* PhysicsContext::createBoundary(
@@ -88,6 +91,8 @@ BoundaryBehavior* PhysicsContext::createBoundary(
                     return new (buffer) BounceBoundary(0.8f);
             }
     }
+    BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
+    return nullptr;  // the generator's begin() refuses it
 }
 
 ForceAdapter* PhysicsContext::createForceAdapter(
@@ -101,6 +106,8 @@ ForceAdapter* PhysicsContext::createForceAdapter(
         case RANDOM_LAYOUT:
             return new (buffer) MatrixForceAdapter();
     }
+    BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
+    return nullptr;  // the generator's begin() refuses it
 }
 
 BackgroundModel* PhysicsContext::createBackground(
@@ -114,4 +121,6 @@ BackgroundModel* PhysicsContext::createBackground(
         case RANDOM_LAYOUT:
             return new (buffer) MatrixBackground(style);
     }
+    BLINKY_ASSERT(false, "PhysicsContext: unknown layout or generator");
+    return nullptr;  // the generator's begin() refuses it
 }
