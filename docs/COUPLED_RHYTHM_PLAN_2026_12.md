@@ -4580,6 +4580,18 @@ The exploratory result is in 5.3j ("Can a parked feature fill a gap"). This is t
 5. The frame clock and load rules pass (no late frames).
 Printed beside: `rep`, `repS`, U, the share of labels predicted, predictions a minute. If it passes it replaces today's rule and the switch is deleted; if not the code is deleted.
 
+**The host screen (2026-12-28, `barcycle_study --screen fill`): it goes to the chips.** With the switch off every output is today's (drum F and the hits, both chips' recordings). The fill-ins cost no RAM (5176 B as before).
+
+| PL_f (bar null), fill less today | Mean [95% CI] | Tracks up / down by more than 0.02 | Without its best track |
+|---|---|---|---|
+| nRF52840 recordings | 0.393 -> 0.424, +0.030 [+0.013, +0.052] | 9 / 0 | +0.023 [+0.009, +0.038] |
+| ESP32-S3 recordings | 0.409 -> 0.446, +0.037 [+0.019, +0.057] | 11 / 0 | +0.032 [+0.016, +0.049] |
+| Clean audio | 0.288 -> 0.310, +0.022 [+0.011, +0.037] | 7 / 0 | +0.015 [+0.009, +0.021] |
+
+- Drum F moves by less than 0.001 on all three; kick recall by at most -0.001.
+- **On top of Design 1** the gain is the same: +0.026, +0.037 and +0.022. Both together less today: +0.022 [-0.006, +0.047] on the nRF52840 recordings, +0.055 [+0.025, +0.092] on the ESP32-S3's. Design 1 alone reads -0.004 and +0.017 there.
+- **What this doesn't show.** These are the 18 tracks the idea came from, and three host gains before it reversed on the chips. The chips decide.
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
