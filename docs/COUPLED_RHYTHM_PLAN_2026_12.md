@@ -8424,6 +8424,33 @@ The missed ones rise about 3 over the mean, the found ones about 6.5. Nearly all
 - **So the floor is a noise rule paid for by quiet, narrow hits.** The weighting and scale values above were all read on the same 18 tracks: the best row is a lead, not a result.
 - **Lead kept, not designed:** the highs at half weight, the only one that raises mean drum F on both chips. It needs its rule written first, the noise check and a refitted vote (the hit score reads SuperFlux), and it isn't a pattern-lock gain.
 
+### The two tracks that never lock: their cycle is never offered (2026-12-29; host replay of the chips' recordings, exploratory, decides nothing)
+
+**The question** (owner: "look into dubstep's wrong 3.5 beat cycle"). Scratch C++: every decision's candidates and scores, on the recordings of both chips and on clean audio. Beats are of the 180 BPM grid (20.83 frames), so 8 beats are 2.67 s.
+
+- **3.5 beats is a real distance, not noise.** 75% of dubstep's kicks have another kick 3.5 beats later. But the pattern repeats every 8 beats: 84% of all its labelled hits recur there, 54% at 3.5 and 27% at 4.
+- **The tracker hears the right one best and can't choose it.** In the mic level input (2), which wins nearly every decision, the mean correlation is 0.60 at 8 beats and 0.46 at 3.5. A long cycle is only ever proposed as 2, 3 or 4 times a peak at 20-80 frames, or from the 1.5- and 2.5-beat ratios. 8 beats is 8 times this track's beat, and 4 times a 2-beat peak that input doesn't have. The only 8-beat candidates come from another input, whose values swing about a fifth as much, and lose on contrast.
+- **dnb-energetic-breakbeat has the same fault.** Its hits recur at 8 beats (0.86) and its strongest correlation in inputs 0 and 2 is there (0.32, 0.30, against 0.22 at the winning 1.78 beats). No input has a beat peak to multiply.
+
+**What offering it does** (mean PL_f, 18 tracks; today's floor and vote; "long peak": each input also proposes its strongest own correlation peak above 80 frames, with the same strength, contrast, prior and penalty as the others):
+
+| nRF52840 / S3 | dubstep | dnb-energetic | dnb-liquid | mean of 18 |
+|---|---|---|---|---|
+| today (K_gate) | -0.02 / 0.03 | 0.16 / 0.03 | 0.57 / 0.51 | 0.393 / 0.409 |
+| x8 added to the multiples | 0.23 / 0.23 | 0.15 / 0.03 | 0.57 / 0.53 | 0.406 / 0.421 |
+| long peak | 0.11 / 0.09 | 0.44 / 0.44 | 0.46 / 0.46 | 0.409 / 0.431 |
+| today, K_soft always | -0.02 / 0.04 | 0.20 / 0.06 | 0.64 / 0.62 | 0.415 / 0.434 |
+| long peak, K_soft always | **0.29 / 0.25** | **0.48 / 0.49** | 0.63 / 0.62 | **0.446 / 0.469** |
+
+- **x8 is the wrong repair:** it needs an exact beat. On clean audio the beat peak sits at 22 frames, x8 lands on 176, not 167, and nothing is gained (-0.01).
+- **The long peak holds the right cycle** (dubstep: 8 beats at 81-82% of decisions, from about 0; on clean audio its PL_f goes from -0.03 to 0.27 and the mean from 0.288 to 0.329, [+0.008, +0.084]).
+- **Then K_gate reads the wrong predictor.** It takes K_soft while the period flaps and K_snare when it is steady. A steady 8-beat cycle therefore moves it to K_snare, which predicts almost nothing on dubstep (0.04 / 0.02). dnb-liquid's loss is the same: neither predictor changes by more than 0.02 there, only which one is read.
+- **What it costs:** over today's K_gate, "long peak, K_soft always" gives +0.053 / +0.060 on the mean. It loses on trance-goa-mantra (-0.10 / -0.20, K_soft's known loss) and on techno-minimal-emotion (-0.05 / -0.01). Most of the long peak's own gain is on these two tracks: without the best one, long against today under K_soft is +0.015 / +0.013, both intervals across 0.
+
+**What it isn't yet.** Host replay only, and three host wins have reversed on the chips. The designs were compared on the 18 tracks they were found on. The cost on the nRF52840 (up to three more candidates, folds of up to 264 frames) isn't measured.
+
+**The next step, if the owner agrees:** one design, registered before its numbers: the long peak (Klapuri, Eronen & Astola 2006 estimate the measure's period beside the beat's, not as a multiple of it), with K_gate's choice reconsidered in the same design, since its flapping proxy fails once the cycle is right. Then the unit and scenario tests, the nRF52840's cost, and a chip run.
+
 ### Trap, the period decision against the literature, and the lag-20 edge (2026-12-21; host screens, the chips' recordings)
 
 Owner, 2026-12-21: "keep investigating trap. marking the hits correctly is less important than consistancy ... The north star is pattern lock, NOT onset type. continue improving, testing, and fixing the pattern detection. be sure to carefully review all imlementations and compare our implementations to the literature and research to find flaws."
