@@ -8395,6 +8395,35 @@ Item 8 held the tracker's period to S1's lock and judged the fold (within noise)
 - **A narrow-band kick ODF would also bring back the bass-note problem** (the kick events' precision 0.24; #492, #501). Not designed.
 - **What is left for the pattern lock is the tracker's cycle:** perfect hits score 0.405 at its cycles and 0.566 on a true 4-beat bar. Five period choosers and the hold have missed; it stays closed without new evidence about the period.
 
+### Dubstep's missed hits, with the early vote running (2026-12-29; host screens, exploratory, decides nothing): not built
+
+**The question** (owner: "look into the missed dubstep drum hits"): 4.5 was kept on 2026-12-13, before a vote removed false hits after the picker. Can the floor, or the onset sum, change now? Scratch C++ on both chips' recordings (18 tracks, one play each).
+
+**Where dubstep's hits go** (share of the labelled hits):
+
+| | heard | under the 4.5 floor | dropped by the vote | other |
+|---|---|---|---|---|
+| kicks, nRF52840 / S3 | 0.48 / 0.42 | **0.44 / 0.56** | 0.01 / 0.02 | 0.08 / 0.00 |
+| snares, nRF52840 / S3 | 0.29 / 0.47 | **0.53 / 0.40** | 0.07 / 0.12 | 0.10 / 0.02 |
+
+The missed ones rise about 3 over the mean, the found ones about 6.5. Nearly all of it is in 200-2000 Hz: the bands under 200 Hz give 0.01-0.09 of the sum (4 of its 85 bands), so weighting them up doesn't help. The bands over 2 kHz add little at these hits and most of the false peaks: at 2.5 false peaks a second over the 18 tracks, leaving them out finds 0.67 / 0.77 of dubstep's hits instead of 0.32 / 0.43.
+
+**Three ways to get them, in the real picker with the vote on** (change against today, nRF52840 / S3; noise: onsets in 10 minutes of steady noise, the worst of three, the rule behind 4.5 being fewer than one):
+
+| | dubstep drum F (0.570 / 0.568 today) | mean drum F | mean PL_f | noise |
+|---|---|---|---|---|
+| floor 3.5 | 0.667 / 0.681 | -0.006 / -0.000 | +0.005 [+0.001, +0.009] / +0.005 [+0.001, +0.009] | 4 (the vote removes none) |
+| floor 3.0 | 0.709 / 0.729 | -0.009 / -0.002 | +0.004 / +0.006 | 17 |
+| no bands over 2 kHz, floor 3.0 | 0.685 / 0.660 | +0.014 / +0.001 | +0.002 / -0.010 | not run |
+| those bands at half weight, floor 3.5 | 0.660 / 0.651 | +0.015 [+0.004, +0.027] / +0.012 [+0.001, +0.025] | +0.004 / -0.004 | not run |
+| the larger of the whole sum and 1.2 x the part under 2 kHz | 0.591 / 0.589 | -0.000 / +0.001 | -0.002 / +0.002 | 0 |
+| the same, 1.6 x | 0.719 / 0.696 | +0.009 / +0.011 | +0.001 / -0.001 | 33 |
+
+- **They are recoverable, and it doesn't help the lock.** Dubstep's own PL_f stays between -0.03 and +0.04 in every row: its limit is the tracker's cycle (3.5 beats where the bar is 2 or 4), as the 2026-12-16 bound said.
+- **Leaving the highs out isn't free:** dnb-energetic-breakbeat falls from 0.82 to about 0.64, its snares being mostly highs. Judging the band groups apart (Klapuri 1999; Duxbury et al. 2002) avoids that, but at a scale steady noise allows (1.2) it gains nothing.
+- **So the floor is a noise rule paid for by quiet, narrow hits.** The weighting and scale values above were all read on the same 18 tracks: the best row is a lead, not a result.
+- **Lead kept, not designed:** the highs at half weight, the only one that raises mean drum F on both chips. It needs its rule written first, the noise check and a refitted vote (the hit score reads SuperFlux), and it isn't a pattern-lock gain.
+
 ### Trap, the period decision against the literature, and the lag-20 edge (2026-12-21; host screens, the chips' recordings)
 
 Owner, 2026-12-21: "keep investigating trap. marking the hits correctly is less important than consistancy ... The north star is pattern lock, NOT onset type. continue improving, testing, and fixing the pattern detection. be sure to carefully review all imlementations and compare our implementations to the literature and research to find flaws."
