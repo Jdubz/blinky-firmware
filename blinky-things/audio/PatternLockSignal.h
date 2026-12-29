@@ -269,7 +269,6 @@ public:
     PatternLockSignal()
         : haveFrame_(false), haveEvicted_(false), haveCur_(false), havePrev_(false), haveWait_(false), gateSoft_(false), qSoft_(false) {}
     void reset() { *this = PatternLockSignal(); }
-    // Out of range runs the default; the caller (AudioTracker, from the range-checked plvariant) asserts first.
     // The settings below refuse a value out of range: false, and nothing changes. The caller says so (AudioTracker).
     bool setVariant(uint8_t v) {
         if (v >= VARIANTS) return false;
