@@ -4431,7 +4431,17 @@ What the lock flag does when it is fed other hits (18-track mean; the false cycl
 - **The other scores, the grid less today (95%):** kickR50 +0.009 [+0.004, +0.014] on the nRF52840 and -0.003 [-0.008, +0.002] on the ESP32-S3; on-drum -0.007 [-0.014, -0.000] and -0.003; `rep` +0.007 [+0.000, +0.014] and +0.000. 5.3k's judge: U +0.000 and +0.006, wrong and locked +0.004 and -0.006, none beyond noise.
 - **5.3k's judge under the other two:** Design 1 alone misses its point 3 on both chips (dnb-energetic-breakbeat locked 25% and 11% of the time, against a limit of 10%), but there the predictions got better, not worse (U 0.00 -> 0.36 and 0.14; wrong and locked 0.01), so that isn't a fault. Dubstep-edm-halftime is one on the nRF52840: wrong and locked 0.00 -> 0.18. `full` has no U: on one ESP32-S3 play of dubstep-edm-halftime the lock made 19 predictions, too few to judge, and the tool refuses the table.
 - **For 5.3m:** Design 1 has no place, so `barcycle` stays off in the fill-in job.
-- Turning the grid on, and retiring Design 1, are the owner's decisions. Until then every setting stays at its default.
+- **Design 1 is retired (the owner, 2026-12-29):** its code goes once the fill-in job (5.3m) has run. Turning the grid on is still the owner's decision; until then it stays off.
+
+**Why Design 1 gains so little (2026-12-29, the owner: "investigate why design 1 is not as effective as we'd hoped before retiring it"; exploratory, no rule written first).** Scratch C++: the rerun's captures, and today's code replayed on both chips' recordings with the labels' true bar as an oracle.
+
+- **There is little to win.** The tracker's period is in a wrong family 15% of the time on the chips, and at most 5% of the time on 10 of the 18 tracks on both chips. Told the true bar, today's lock gains +0.035 [+0.004, +0.076] (nRF52840 recordings) and +0.028 [+0.004, +0.060] (ESP32-S3).
+- **Two tracks hold 81% and 73% of that:** dnb-energetic-breakbeat and dubstep-edm-halftime. On the other 16 the true bar is worth +0.007 and +0.008, and Design 1 gets +0.005 and +0.006 of it on the replays. The chips read +0.008 and -0.011 there (PL_f), which is noise at this size.
+- **On those two it doesn't find the bar.** Dubstep: about 0 with it, 0.15 to 0.24 with the true bar (its hits are mostly missed, 5.3j "The two tracks"). Dnb: a coin toss. Three plays of the same setting on the nRF52840 read 0.04, 0.34 and 0.31, on the ESP32-S3 0.10, 0.43 and 0.06; today's six are 0.06 to 0.16. On the replays an unrelated change (no 3-beat bars) moved it from 0.00 to 0.34 on one source and from 0.28 to 0.01 on the other.
+- **It also breaks right bars.** Where K_soft is read it corrects the family on 6 to 7% of cycles and spoils a right one on 2 to 4%. Reggaeton-fuego-lento loses 0.02 and 0.04 on the replays, where the true bar loses nothing.
+- **Not the causes:** K_gate's choice (opened whenever Design 1 disagrees: the same on the nRF52840's, +0.007 more on the ESP32-S3's, all of it dnb); the 3-beat bars (without them the mean moves only by dnb). Scoring order and early eviction were ruled out on 2026-12-27.
+- **So the design works about as built, and the problem it solves is rare outside two tracks it can't solve.** A better chooser on the other 16 could add at most about 0.003 more.
+- **Seen beside it, not a result:** K_soft read always, in place of K_gate, is +0.022 [-0.003, +0.048] and +0.025 [-0.011, +0.055] on the replays: larger than Design 1's gain, but not shown (on the ESP32-S3 captures of 5.3j's job it was +0.004 [-0.009, +0.019]).
 
 **Can a parked feature fill a gap in today's system? (2026-12-28, the owner's question; exploratory, no rule was written first, so nothing here adopts anything.)** Scratch C++ studies replaying the chips' captures: job 9e9f679fd307 (ESP32-S3 half; its shadow stream holds every predictor) and the lock-rule job db58f38374d8 (both chips, today's rule). 18 reviews, 2 plays, today = K_gate.
 
@@ -4574,6 +4584,18 @@ The box: drum F 0.715 -> 0.702 (noise 0.008), on-drum share 0.634 -> 0.613 (0.01
 So no audio change explains it. b321's code scored 0.713, 0.702, 0.717 and 0.715 (four suites); the five suites after it 0.700 to 0.706. The suites were grouped after they were read, so that isn't evidence of its own.
 
 **The deciding run (written before it).** Both release images on the box in turn, b321, b324, b321, b324, ..., four new suites each; the earlier suites don't count. The drop is real if drum F (b324 less b321, the box's own `compare`) is below -2 standard errors on the new suites alone. If so the images are bisected on the chip; otherwise it was chance and the verdict is read from all suites pooled.
+
+**Result (2026-12-29): chance, b324 is not worse.** Drum F on the new suites alone is 0.708 for b324's code and 0.703 for b321, +0.005 (two standard errors: 0.006), so nothing is bisected. All suites pooled (6 and 5):
+
+| nRF52840 | b324's code | b321 | difference | two standard errors |
+|---|---|---|---|---|
+| drum F | 0.706 | 0.705 | +0.001 | 0.005 |
+| on-drum share | 0.617 | 0.618 | -0.001 | 0.007 |
+| kick recall | 0.865 | 0.867 | -0.002 | 0.008 |
+| snare recall | 0.885 | 0.894 | -0.009 | 0.011 |
+| `repS` | 0.652 | 0.629 | **+0.023** | 0.011 |
+
+**Not as registered:** the runs didn't alternate. The box refuses a candidate as a release (correctly: b324 isn't stable), so b324's four suites failed at once and were rerun after b321's, as the staging build of the same code (0d7a01fc). A slow drift of the rig between the two blocks (about 2 hours) would read as a difference between the builds.
 
 ### 5.3m Filling the lock's gaps from repeated confident hits (designed 2026-12-28, the owner's go-ahead; before any number of the build)
 
@@ -8384,6 +8406,62 @@ Item 8 held the tracker's period to S1's lock and judged the fold (within noise)
 - **The bound rules it out:** perfect human hits at the tracker's own cycles score 0.08 on dubstep (the snare score 0.01) and 0.38 on trap (0.20), from "What limits K_snare now". Both tracks with perfect hits add at most +0.014 to the 18-track mean, under the +0.03 every recent rule asked for, before any loss elsewhere. On the true 2-beat cycle dubstep reaches 0.31: its limit is the tracker's cycle, not the hits.
 - **A narrow-band kick ODF would also bring back the bass-note problem** (the kick events' precision 0.24; #492, #501). Not designed.
 - **What is left for the pattern lock is the tracker's cycle:** perfect hits score 0.405 at its cycles and 0.566 on a true 4-beat bar. Five period choosers and the hold have missed; it stays closed without new evidence about the period.
+
+### Dubstep's missed hits, with the early vote running (2026-12-29; host screens, exploratory, decides nothing): not built
+
+**The question** (owner: "look into the missed dubstep drum hits"): 4.5 was kept on 2026-12-13, before a vote removed false hits after the picker. Can the floor, or the onset sum, change now? Scratch C++ on both chips' recordings (18 tracks, one play each).
+
+**Where dubstep's hits go** (share of the labelled hits):
+
+| | heard | under the 4.5 floor | dropped by the vote | other |
+|---|---|---|---|---|
+| kicks, nRF52840 / S3 | 0.48 / 0.42 | **0.44 / 0.56** | 0.01 / 0.02 | 0.08 / 0.00 |
+| snares, nRF52840 / S3 | 0.29 / 0.47 | **0.53 / 0.40** | 0.07 / 0.12 | 0.10 / 0.02 |
+
+The missed ones rise about 3 over the mean, the found ones about 6.5. Nearly all of it is in 200-2000 Hz: the bands under 200 Hz give 0.01-0.09 of the sum (4 of its 85 bands), so weighting them up doesn't help. The bands over 2 kHz add little at these hits and most of the false peaks: at 2.5 false peaks a second over the 18 tracks, leaving them out finds 0.67 / 0.77 of dubstep's hits instead of 0.32 / 0.43.
+
+**Three ways to get them, in the real picker with the vote on** (change against today, nRF52840 / S3; noise: onsets in 10 minutes of steady noise, the worst of three, the rule behind 4.5 being fewer than one):
+
+| | dubstep drum F (0.570 / 0.568 today) | mean drum F | mean PL_f | noise |
+|---|---|---|---|---|
+| floor 3.5 | 0.667 / 0.681 | -0.006 / -0.000 | +0.005 [+0.001, +0.009] / +0.005 [+0.001, +0.009] | 4 (the vote removes none) |
+| floor 3.0 | 0.709 / 0.729 | -0.009 / -0.002 | +0.004 / +0.006 | 17 |
+| no bands over 2 kHz, floor 3.0 | 0.685 / 0.660 | +0.014 / +0.001 | +0.002 / -0.010 | not run |
+| those bands at half weight, floor 3.5 | 0.660 / 0.651 | +0.015 [+0.004, +0.027] / +0.012 [+0.001, +0.025] | +0.004 / -0.004 | not run |
+| the larger of the whole sum and 1.2 x the part under 2 kHz | 0.591 / 0.589 | -0.000 / +0.001 | -0.002 / +0.002 | 0 |
+| the same, 1.6 x | 0.719 / 0.696 | +0.009 / +0.011 | +0.001 / -0.001 | 33 |
+
+- **They are recoverable, and it doesn't help the lock.** Dubstep's own PL_f stays between -0.03 and +0.04 in every row: its limit is the tracker's cycle (3.5 beats where the bar is 2 or 4), as the 2026-12-16 bound said.
+- **Leaving the highs out isn't free:** dnb-energetic-breakbeat falls from 0.82 to about 0.64 (which of its hits go was not traced). Judging the band groups apart (Klapuri 1999; Duxbury et al. 2002) avoids that, but at a scale steady noise allows (1.2) it gains nothing.
+- **So the floor is a noise rule paid for by quiet, narrow hits.** The weighting and scale values above were all read on the same 18 tracks: the best row is a lead, not a result.
+- **Lead kept, not designed:** the highs at half weight, the only one that raises mean drum F on both chips. It needs its rule written first, the noise check and a refitted vote (the hit score reads SuperFlux), and it isn't a pattern-lock gain.
+
+### The two tracks that never lock: their cycle is never offered (2026-12-29; host replay of the chips' recordings, exploratory, decides nothing)
+
+**The question** (owner: "look into dubstep's wrong 3.5 beat cycle"). Scratch C++: every decision's candidates and scores, on the recordings of both chips and on clean audio. Beats are of the 180 BPM grid (20.83 frames), so 8 beats are 2.67 s.
+
+- **3.5 beats is a real distance, not noise.** 75% of dubstep's kicks have another kick 3.5 beats later. But the pattern repeats every 8 beats: 84% of all its labelled hits recur there, 54% at 3.5 and 27% at 4.
+- **The tracker hears the right one best and can't choose it.** In the mic level input (2), which wins nearly every decision, the mean correlation is 0.60 at 8 beats and 0.46 at 3.5. A long cycle is only ever proposed as 2, 3 or 4 times a peak at 20-80 frames, or from the 1.5- and 2.5-beat ratios. 8 beats is 8 times this track's beat, and 4 times a 2-beat peak that input doesn't have. The only 8-beat candidates come from another input, whose values swing about a fifth as much, and lose on contrast.
+- **dnb-energetic-breakbeat has the same fault.** Its hits recur at 8 beats (0.86) and its strongest correlation in inputs 0 and 2 is there (0.32, 0.30, against 0.22 at the winning 1.78 beats). No input has a beat peak to multiply.
+
+**What offering it does** (mean PL_f, 18 tracks; today's floor and vote; "long peak": each input also proposes its strongest own correlation peak above 80 frames, with the same strength, contrast, prior and penalty as the others):
+
+| nRF52840 / S3 | dubstep | dnb-energetic | dnb-liquid | mean of 18 |
+|---|---|---|---|---|
+| today (K_gate) | -0.02 / 0.03 | 0.16 / 0.03 | 0.57 / 0.51 | 0.393 / 0.409 |
+| x8 added to the multiples | 0.23 / 0.23 | 0.15 / 0.03 | 0.57 / 0.53 | 0.406 / 0.421 |
+| long peak | 0.11 / 0.09 | 0.44 / 0.44 | 0.46 / 0.46 | 0.409 / 0.431 |
+| today, K_soft always | -0.02 / 0.04 | 0.20 / 0.06 | 0.64 / 0.62 | 0.415 / 0.434 |
+| long peak, K_soft always | **0.29 / 0.25** | **0.48 / 0.49** | 0.63 / 0.62 | **0.446 / 0.469** |
+
+- **x8 is the wrong repair:** it needs an exact beat. On clean audio the beat peak sits at 22 frames, x8 lands on 176, not 167, and nothing is gained (-0.01).
+- **The long peak holds the right cycle** (dubstep: 8 beats at 81-82% of decisions, from about 0; on clean audio its PL_f goes from -0.03 to 0.27 and the mean from 0.288 to 0.329, [+0.008, +0.084]).
+- **Then K_gate reads the wrong predictor.** It takes K_soft while the period flaps and K_snare when it is steady. A steady 8-beat cycle therefore moves it to K_snare, which predicts almost nothing on dubstep (0.04 / 0.02). dnb-liquid's loss is the same: neither predictor changes by more than 0.02 there, only which one is read.
+- **What it costs:** over today's K_gate, "long peak, K_soft always" gives +0.053 / +0.060 on the mean. It loses on trance-goa-mantra (-0.10 / -0.20, K_soft's known loss) and on techno-minimal-emotion (-0.05 / -0.01). Most of the long peak's own gain is on these two tracks: without the best one, long against today under K_soft is +0.015 / +0.013, both intervals across 0.
+
+**What it isn't yet.** Host replay only, and three host wins have reversed on the chips. The designs were compared on the 18 tracks they were found on. The cost on the nRF52840 (up to three more candidates, folds of up to 264 frames) isn't measured.
+
+**The next step, if the owner agrees:** one design, registered before its numbers: the long peak (Klapuri, Eronen & Astola 2006 estimate the measure's period beside the beat's, not as a multiple of it), with K_gate's choice reconsidered in the same design, since its flapping proxy fails once the cycle is right. Then the unit and scenario tests, the nRF52840's cost, and a chip run.
 
 ### Trap, the period decision against the literature, and the lag-20 edge (2026-12-21; host screens, the chips' recordings)
 
