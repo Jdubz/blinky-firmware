@@ -4631,6 +4631,42 @@ Printed beside: `rep`, `repS`, U, the share of labels predicted, predictions a m
 - **On top of Design 1** the gain is the same: +0.026, +0.037 and +0.022. Both together less today: +0.022 [-0.006, +0.047] on the nRF52840 recordings, +0.055 [+0.025, +0.092] on the ESP32-S3's. Design 1 alone reads -0.004 and +0.017 there.
 - **What this doesn't show.** These are the 18 tracks the idea came from, and three host gains before it reversed on the chips. The chips decide.
 
+### 5.3n The long cycle, and which predictor reads it (designed 2026-12-29, the owner's go-ahead; before any number of the build)
+
+The exploratory result is in 5.3j ("The two tracks that never lock"). Dubstep and dnb-energetic repeat every 8 beats. The tracker builds every candidate from a beat peak (x1 to x4, or a syncopation-derived bar), so that repeat is never offered.
+
+**Part 1, the design (`longcycle`).** At each tempo decision, after today's candidates:
+- Each of the three inputs proposes one more: the strongest local maximum of its own autocorrelation between 81 frames and 264, or half the window if that is shorter. It is located on the unbiased estimate; its strength is the biased one, as for every other bar candidate; below 0.05 there is none.
+- Its multiplier m is the one of 2, 3, 4, 6 and 8 that puts its beat inside 20-80 frames and has the highest tempo prior over sqrt(m). Pass 2 then scores it exactly as it scores the others.
+- Against a candidate of the same input within 10%, the one with the higher autocorrelation stays: the rule the derived bars have.
+- **Precedent:** Klapuri, Eronen & Astola (2006) estimate the measure's period from its own periodicity, jointly with the beat's, not as a multiple of a beat already chosen. We keep our fold score instead of their probabilistic model.
+- **No constant is new** but the multiplier set. A x8 multiple was the alternative: it needs a beat peak, which these two tracks lack, and gained +0.001 on clean audio.
+
+**Part 2, the predictor.** K_gate takes a steady period as the sign that K_snare is the better reader. A long cycle found at last is steady, so the gate moves those tracks to K_snare, which folds stage D's snares only and reads them worse. The simplest answer is one predictor and no gate: K_soft always (`plvariant 4`, already on the chips). No new choosing rule is tried: six label-free choosers failed on the chips or missed their screens (section 9; 5.3b).
+- **Known cost:** the steady tracks. In the exploratory run trance-goa lost 0.10/0.20 and techno-minimal-emotion 0.05/0.01.
+- **Known doubt:** K_soft tied K_gate on the chips before (section 9, 2026-12-14/15). It hasn't been compared there since the vote, its memory and the new lock rule.
+
+**Tests:**
+- *Known answers* (`test_acf_peak_lag`, on the batch reference): an 8-beat phrase with no beat peak is decided at its own length; an even kick train's decision doesn't change. Must fail: no long candidate, and its strength on the unbiased estimate.
+- *The firmware against the batch reference:* `acf_gate` runs a second time with the setting on.
+- *Off is today:* every output byte-identical with the setting off.
+- *Cost:* 3 more candidates (about 100 B of the tracker, none of `rsBytes`), one more scan in the snapshot frame, up to 3 more folds. The hardware test's clock and load rules decide; the ACF stage's time is reported for both chips, off and on.
+
+**The host screen (bugs and a sanity gate, not the decision).** `barcycle_study --screen long`: today, soft, long, long+soft, on clean audio and each chip's recordings. long+soft goes to the chips if its mean PL_f gain (bar null) is above 0 on both chips' recordings and drum F falls by no more than 0.005 on either.
+
+**The chips decide.** Four configs, 18 reviews x 3 runs, both chips, no shadow stream: `today` {plvariant 5}, `soft` {plvariant 4}, `long` {plvariant 5, longcycle 1}, `longsoft` {plvariant 4, longcycle 1}. It runs after the fill-ins' job (5.3m); whatever that decides is in all four.
+
+`longsoft` passes against `today` when all hold:
+1. PL_f: the 95% interval over tracks above 0 on one chip, its low end above -0.01 on the other.
+2. Without the track that gains most, the mean gain is above 0 on both chips.
+3. Drum F and kickR50: low ends above -0.01 on both chips.
+4. The share of time wrong and locked rises by no more than 0.02 on either chip.
+5. The frame clock and load rules pass (no late frames).
+
+Then each part must earn its place: `longsoft` less `soft` for the long cycle, and `longsoft` less `long` for K_soft, a mean PL_f gain above 0 on both chips. A part that doesn't is deleted, and the other is adopted alone only if its own config passes 1-5 against `today`. If `longsoft` fails, `long` and `soft` are each read against `today` by the same five rules with 97.5% intervals (two looks).
+
+Whatever passes becomes the only path and its switch is deleted; whatever doesn't has its code deleted. If K_soft is adopted, K_gate and K_snare's prediction retire (the owner's decision).
+
 ### 5.4 Loops: each one and why it is safe
 
 | Loop | Path | Type | Why it can't run away | Tested by |
