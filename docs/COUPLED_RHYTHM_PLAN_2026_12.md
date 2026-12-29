@@ -4416,6 +4416,41 @@ What the lock flag does when it is fed other hits (18-track mean; the false cycl
 - The lock now feeds the vote's memory, so drum F, kickR50 and `rep` can move with it: all are printed. So is 5.3k's judge (U, wrong and locked).
 - Retiring or keeping is the owner's decision.
 
+**Can a parked feature fill a gap in today's system? (2026-12-28, the owner's question; exploratory, no rule was written first, so nothing here adopts anything.)** Scratch C++ studies replaying the chips' captures: job 9e9f679fd307 (ESP32-S3 half; its shadow stream holds every predictor) and the lock-rule job db58f38374d8 (both chips, today's rule). 18 reviews, 2 plays, today = K_gate.
+
+*What today misses:* 40% of the labelled kicks and snares have no prediction. 86% of those were heard as onsets, 70% sit where a labelled hit was in both bars before, 62% are both. The material for a better prediction reaches the chip and isn't used.
+
+*The parked predictors.* The control is a second play of today's own setting, which differs from the first by chance alone.
+
+| Its predictions where K_gate has none | Correct | Chance | Skill |
+|---|---|---|---|
+| Control: K_gate, the other play | 0.57 | 0.17 | 0.47 |
+| K_soft | 0.52 | 0.13 | 0.44 |
+| K_snare | 0.56 | 0.20 | 0.42 |
+| F | 0.44 | 0.19 | 0.29 |
+| The chip's fold | 0.35 | 0.19 | 0.17 |
+| K_mem | 0.34 | 0.22 | 0.13 |
+| S3 | 0.26 | 0.24 | 0.01 |
+
+- None beats the control, and 138 switches between K_gate and another predictor on a signal (held out by track) found nothing beyond "K_soft always" (+0.015 of the time; +0.004 [-0.009, +0.019] on PL_f). Q, S1's period, S5, pumping, kick evidence and the hi-hat grid don't tell a good moment from a bad one within a track (AUROC about 0.5).
+- **Agreement between predictors** does so weakly (AUROC 0.60; the lock's own confidence 0.55).
+- **Hits the vote drops** (p < 0.1) that K_gate predicted are real 18% of the time, against 2% elsewhere: still mostly false, so not worth restoring.
+- **Design 1** helps where the tracker's period is in a wrong family (15% of the time, 8 tracks): right 0.46 -> 0.58 of the time. Over all tracks its PL_f is +0.005 [-0.010, +0.023], and -0.002 without dnb-energetic-breakbeat. The rerun decides it.
+
+*The pairing that works: the memory's idea on the vote's score.* Each hit with a repeat one bar earlier (within the match tolerance) and a mean vote score >= 0.65 over the two is predicted again a bar later, only where K_gate predicts nothing within 100 ms. Every hit used is at least 0.1 s older than the cycle's start.
+
+| PL_f less today's | S3, 9e9f | S3, db58 | nRF, db58 |
+|---|---|---|---|
+| The tracker's bar | +0.019 [+0.011, +0.028], 7/0 | +0.019 [+0.009, +0.030], 8/0 | +0.017 [+0.008, +0.027], 7/0 |
+| The labels' bar (the ceiling) | +0.030 [+0.017, +0.048] | +0.033 [+0.017, +0.052] | +0.034 [+0.017, +0.056] |
+| A bar 7% wrong (control; score >= 0.30) | -0.086 | -0.079 | -0.082 |
+
+(n/m: tracks up / down by more than 0.02.)
+- **It fills gaps, it doesn't replace the lock:** the recall alone is below today on all three (-0.015 to -0.027).
+- **It adds to Design 1:** on `full-noVote`, whose cycles are Design 1's (with H2 and the bias), +0.016 [+0.007, +0.027] over that row. A truer bar doubles the gain, so the two should couple.
+- **It needs the heard time.** On `full-noH2`, recorded before 5.3g's stamps, the vote's hits are late and the gain was +0.003; moved back 16-32 ms it is +0.016 to +0.017.
+- **Limits.** The same 18 tracks, plays of the same music, three thresholds and three bars tried after two versions that read worse (-0.02 at the same score). Those put the recalled hit beside its own prediction across a cycle's edge, a double that cost trance -0.1 to -0.2; the 100 ms rule across the edge came from seeing that. The gain is about the size the rerun can just resolve. It earns a build and a chip run under a rule written first, nothing more.
+
 ### 5.3k The lock judges its predictions only (designed 2026-12-28, the owner's go-ahead; before any number)
 
 The owner, 2026-12-28: "when there is a consistant pattern with additional hits around it, the additional hits dont mean that the pattern has changed, for example if there is a kick on the 1 and a snare on the 3 throughout the entire track, but there are other detected hits that dont repeat [...] the hits on the 1 and 3 should be enough to maintain the pattern."
