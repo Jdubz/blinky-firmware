@@ -1,5 +1,5 @@
 // mic_path.h against made-up rooms with known answers: a filter, a delay, a clock drift, noise, distortion and a
-// speaker whose highs drop under loud bass. MICP_MUTANT 1-6 must fail.
+// speaker whose highs drop under loud bass. MICP_MUTANT 1-7 must fail.
 #include <cstdio>
 #include <functional>
 
@@ -39,6 +39,14 @@ static double errDb(const V& a, const V& b, double loHz, double hiHz) {   // a -
     return db(d / e);
 }
 
+// An impulse response's level in each third of an octave, dB
+static V levels(const V& ir) {
+    const CV X = spectrum(ir, 32768);
+    V o;
+    for (double f : thirds()) o.push_back(db(third(X, f)));
+    return o;
+}
+
 int main() {
     const auto linear = [](V x) { return x; };
     std::printf("a linear room: the filter, the delay, the drift, the noise\n");
@@ -67,6 +75,28 @@ int main() {
     for (size_t i = 0; i < got.size(); i++) rest[i] = got[i] - want[i], s += rest[i] * rest[i];
     CHECK(std::fabs(std::sqrt(s / static_cast<double>(rest.size())) / 5e-4 - 1) < 0.15, "apply is %.3g from the room's own, the noise is 5e-4",
           std::sqrt(s / static_cast<double>(rest.size())));
+
+    std::printf("another room: a tilted response, no delay\n");
+    CHECK(vary(m.path, 0).ir == m.path.ir, "seed 0 changed the path");
+    const V tilt0 = levels(m.path.ir);
+    double most = 0;
+    for (uint64_t k = 1; k <= 20; k++) {
+        const Path o = vary(m.path, k);
+        const V t = levels(o.ir);
+        std::mt19937_64 g(k);   // the same draws: level, noise, tilt
+        double d[3];
+        for (double& v : d) v = 2 * (static_cast<double>(g() >> 11) / 9007199254740992.0) - 1;
+        for (size_t i = 3; i < 23; i++) {
+            const double want = 6 * d[0] + d[2] * std::log2(thirds()[i] / 1000);
+            CHECK(std::fabs(t[i] - tilt0[i] - want) < 0.5, "seed %d, %.0f Hz: %+.2f dB, want %+.2f", static_cast<int>(k), thirds()[i], t[i] - tilt0[i], want);
+        }
+        const size_t at0 = static_cast<size_t>(std::max_element(m.path.ir.begin(), m.path.ir.end()) - m.path.ir.begin());
+        const size_t at1 = static_cast<size_t>(std::max_element(o.ir.begin(), o.ir.end()) - o.ir.begin());
+        CHECK(at0 == at1, "seed %d moved the direct sound from %zu to %zu", static_cast<int>(k), at0, at1);
+        CHECK(std::fabs(20 * std::log10(noiseRms(o) / noiseRms(m.path)) - 6 * d[1]) < 1e-6, "the noise's level");
+        most = std::max(most, std::fabs(d[2]));
+    }
+    CHECK(most > 0.5, "no real tilt was drawn");
 
     std::printf("a square-law speaker: the second harmonic, at every level\n");
     const Measured q = measure(chip([](V x) { for (double& v : x) v += 0.1 * v * v; return x; }, 0.15, -40, 0));

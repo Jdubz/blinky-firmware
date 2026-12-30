@@ -18,7 +18,7 @@
 // apply(): song at 16 kHz * impulse response (absolute gain, so a song keeps its own level) + noise with the measured
 // spectrum. What it can't copy is what isn't linear (measured here: harmonics, level, bass) and other sounds in the room.
 //
-// Known answers and must-fail mutants (MICP_MUTANT 1-6): test_mic_path.cpp. Recordings are room audio: never published.
+// Known answers and must-fail mutants (MICP_MUTANT 1-7): test_mic_path.cpp. Recordings are room audio: never published.
 
 #include <algorithm>
 #include <cmath>
@@ -199,6 +199,25 @@ inline Path load(const std::string& file) {
     p.ir = block("ir", PRE + POST);
     p.noise = block("noise", NOISE_N / 2 + 1);
     if ((!(f >> word) || word != "end") && MICP_MUTANT != 4) throw std::runtime_error(file + ": cut short");
+    return p;
+}
+// Another room of the same kind, for a training song: the level and the noise each up or down by as much as 6 dB, and the
+// response tilted about 1 kHz by up to 1 dB an octave either way (the tilt has no delay, so the hits stay where they are).
+// Seed 0 is the path as measured.
+inline Path vary(Path p, uint64_t seed) {
+    if (seed == 0) return p;
+    std::mt19937_64 rng(seed);
+    const auto draw = [&](double most) { return most * (2 * (static_cast<double>(rng() >> 11) / 9007199254740992.0) - 1); };
+    const double level = draw(6), noise = draw(6), tilt = draw(1);
+    const size_t n = pow2(4 * p.ir.size());
+    CV a = spectrum(p.ir, n);
+    for (size_t k = 0; k < n; k++) {
+        const double hz = std::clamp(static_cast<double>(std::min(k, n - k)) * RATE / static_cast<double>(n), 40.0, 8000.0);
+        a[k] *= fromDb(level + (MICP_MUTANT == 7 ? -1 : 1) * tilt * std::log2(hz / 1000));   // mutant 7: tilted the other way
+    }
+    fft(a, true);
+    for (size_t i = 0; i < p.ir.size(); i++) p.ir[i] = a[i].real();
+    for (double& v : p.noise) v *= std::pow(10.0, noise / 10);
     return p;
 }
 // A song (16 kHz, full scale 1) as the chip's microphone would hear it.
