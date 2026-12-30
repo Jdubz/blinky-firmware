@@ -21,6 +21,11 @@
 
 namespace {
 
+// A hit's strength: its spectral flux against the track's own. The score standardises only the features it weights, and
+// writes 0 for the rest.
+constexpr SnareFeat::Id STRENGTH = SnareFeat::FLUX;
+static_assert(SnareCfgS3::zIdx(STRENGTH) >= 0, "the ESP32-S3's score doesn't standardise this feature");
+
 std::vector<std::string> split(const std::string& s) {
     std::vector<std::string> out(1);
     for (char c : s) {
@@ -52,7 +57,7 @@ std::vector<nudge::Candidate> readCandidates(const std::string& path) {
     };
     const size_t frame = col("frame"), at = col("dframe"), scored = col("scored"), p = col("phit"),
                  low = col("x" + std::to_string(static_cast<int>(SnareFeat::LOW_SHARE))),
-                 strength = col("z" + std::to_string(static_cast<int>(SnareFeat::STRENGTH)));
+                 strength = col("z" + std::to_string(static_cast<int>(STRENGTH)));
     std::vector<nudge::Candidate> out;
     for (size_t i = 1; i < lines.size(); i++) {
         const std::string where = path + ":" + std::to_string(i + 1);

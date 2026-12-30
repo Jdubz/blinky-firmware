@@ -9,7 +9,7 @@
 //   places   the cycle's period halved or doubled until it is 6 to 12 frames (96 to 192 ms): a 16th of the bar at any
 //            of the tracker's octaves. A bar is 16 places. A cycle shorter than a place has none and is refused.
 //   back k   (k = 1..BACK) the likeliest scored candidate within half a place of the same place k bars earlier: its
-//            pHit, how far off the place it was, its share of low energy and its strength against the track's own. p is
+//            pHit, how far off the place it was, its share of low energy and its strength (spectral flux) against the track's own. p is
 //            -1 when that bar began before the recording (not known); all are 0 when nothing was heard.
 //   estimate the lock's own, the one its peak rule reads (0-1): the highest bin within half a place, on the bar's
 //            circle. -1 when the cycle had none (too little heard yet).
